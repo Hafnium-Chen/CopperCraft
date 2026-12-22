@@ -760,3 +760,39 @@ fn a_class_the_schematic_gives_is_not_renamed_twice() {
     assert_eq!((class(&s, "Power"), class(&s, "Mine")), (vec!["B".to_string()], vec!["B".to_string()]), "{r}");
     assert_eq!(r["constraints_renamed"], json!([{"from": "A", "to": "B", "in": ["class Mine"]}]), "{r}");
 }
+
+#[test]
+fn constraints_that_miss_a_new_channel_are_named() {
+    // The channel's net by its label, then by the name it gets without one.
+    for (labelled, constrained) in [(true, true), (false, true), (true, false)] {
+        let mut s = channel();
+        if !labelled {
+            let id = s.project.sheets[1].items.iter().find(|i| matches!(i.kind, coppercraft_model::sch::Kind::NetLabel(_))).unwrap().id.0;
+            s.run("edit.delete", json!({"items": [{"in": "sheet", "sheet": 1, "id": id}]})).unwrap();
+        }
+        // A class from the schematic reaches every channel by itself.
+        s.run("sch.place.directives.parameter_set", json!({"sheet": 1, "at": [mil(2400), mil(2000)], "params": {"ClassName": "Drawn"}})).unwrap();
+        use_channel(&mut s, "R10", 5000);
+        update(&mut s);
+        let mid = pad_net(&s, "R1", "2");
+        if constrained {
+            s.run("pcb.class.set", json!({"name": "Power", "nets": [mid]})).unwrap();
+            width_rule(&mut s, "Supply", &format!("InNet('{mid}')"));
+        }
+        use_channel(&mut s, "R11", 3000);
+        let r = update(&mut s);
+        let (first, second) = (pad_net(&s, "R1.1", "2"), pad_net(&s, "R1.2", "2"));
+        assert!(first != mid && first != second);
+        assert_eq!(class(&s, "Drawn"), [first.clone(), second.clone()], "{r}");
+        let w = warnings(&r);
+        if constrained {
+            assert_eq!((class(&s, "Power"), scope(&s, "Supply")), (vec![first.clone()], format!("InNet('{first}')")), "{r}");
+            let says = ["class Power", "rule Supply", &format!("{first} but not {second}."), "pcb.class.set", "rules.set"].iter().all(|t| w[0].contains(t));
+            assert!(w.len() == 1 && says && !w[0].contains("Drawn") && !w[0].contains("pair"), "{w:?}");
+        } else {
+            assert_eq!(w, [""; 0]);
+        }
+        // Said once.
+        assert_eq!(warnings(&update(&mut s)), [""; 0]);
+    }
+}

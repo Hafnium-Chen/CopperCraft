@@ -83,10 +83,12 @@ fn rename_constraints(b: &mut pcb::Board, to: &BTreeMap<String, String>) {
     }
 }
 
-/// What [`follow_pads`] did, as JSON for the answer, and what it left for the user.
+/// What [`follow_pads`] did, and what it left for the user.
 pub(super) struct Followed {
+    /// For the answer.
     pub copper_moved: Vec<serde_json::Value>,
-    pub constraints_renamed: Vec<serde_json::Value>,
+    /// Old name, new name, and the classes, pairs and rules that took it.
+    pub constraints_renamed: Vec<(String, String, Vec<String>)>,
     pub warnings: Vec<String>,
 }
 
@@ -124,7 +126,7 @@ pub(super) fn follow_pads(b: &mut pcb::Board, was: &PadNets) -> Followed {
             let alone = !now.get(&m).is_some_and(|d| d.contains(&Some(m))) && now.keys().filter(|k| went(**k) == Some(m)).count() == 1;
             if alone {
                 names.insert(name(n), name(m));
-                if !on.is_empty() { renamed.push(json!({"from": name(n), "to": name(m), "in": on})) }
+                if !on.is_empty() { renamed.push((name(n), name(m), on)) }
             } else if !on.is_empty() {
                 warnings.push(format!("the pads of net {} joined those of other nets on {}{}", name(n), name(m), still(&name(n))));
             }
@@ -147,6 +149,40 @@ pub(super) fn follow_pads(b: &mut pcb::Board, was: &PadNets) -> Followed {
     }
     rename_constraints(b, &names);
     Followed { copper_moved: moved, constraints_renamed: renamed, warnings }
+}
+
+/// Warnings for a sheet that went from one channel to several: a class, pair or rule on its net
+/// MID followed to MID.1 (`renamed`), and the same net of the new channels has none of it. `same`
+/// gives the new parts (R1.2) drawn as the same part as a renamed one (R1.1).
+pub(super) fn new_channels_uncovered(b: &pcb::Board, was: &PadNets, renamed: &[(String, String, Vec<String>)], same: &BTreeMap<&str, Vec<&str>>) -> Vec<String> {
+    let pads = |d: &str| b.components.iter().find(|c| c.designator == d).into_iter().flat_map(|c| &c.footprint.items).filter_map(|i| match &i.kind {
+        pcb::Kind::Pad(p) => Some((p.name.as_str(), net_of(i)?)),
+        _ => None,
+    }).collect::<Vec<_>>();
+    // The nets new channels have where the first has each net; ones in use before are not theirs.
+    let mut twins: BTreeMap<NetId, BTreeSet<NetId>> = BTreeMap::new();
+    for (first, new) in same {
+        let on = pads(first);
+        for (pad, net) in new.iter().flat_map(|d| pads(d)).filter(|(_, n)| !was.contains_key(n)) {
+            for (_, m) in on.iter().filter(|(p, m)| *p == pad && *m != net) { twins.entry(*m).or_default().insert(net); }
+        }
+    }
+    renamed.iter().filter_map(|(old, new, on)| {
+        let (mut nets, mut left) = (vec![], BTreeSet::new());
+        for t in twins.get(&b.net(new)?)?.iter().filter_map(|t| b.net_name(*t)) {
+            let has = constraints_on(b, t);
+            let lacks: Vec<&String> = on.iter().filter(|c| !has.contains(c)).collect();
+            if !lacks.is_empty() { nets.push(t) }
+            left.extend(lacks);
+        }
+        let list: Vec<&str> = on.iter().filter(|c| left.contains(c)).map(String::as_str).collect();
+        let fixes: Vec<&str> = [
+            ("class ", "add the nets to the class with pcb.class.set `add`"),
+            ("differential pair ", "make a pair for each new channel with pcb.diff_pair.set"),
+            ("rule ", "add the nets to the rule's scope with rules.set, or give it a net class"),
+        ].into_iter().filter(|(k, _)| list.iter().any(|c| c.starts_with(k))).map(|(_, f)| f).collect();
+        (!nets.is_empty()).then(|| format!("net {old} is now a net in each channel: {} cover{} {new} but not {}. If the new channels need the same, {}", list.join(", "), if list.len() == 1 { "s" } else { "" }, nets.join(", "), fixes.join("; ")))
+    }).collect()
 }
 
 /// A part's pad, written "U1.3".
