@@ -340,7 +340,7 @@ fn marks(
                     if let Some(f) = c.footprints.first() {
                         t.push(format!("Footprint: {f}"));
                     }
-                    t.extend(c.params.iter().filter(|p| !p.value.is_empty()).map(|p| format!("{}: {}", p.name, p.value)));
+                    t.extend(c.params.iter().filter(|p| !p.value.is_empty() && !p.name.starts_with('_')).map(|p| format!("{}: {}", p.name, p.value)));
                     m.notes.push((coppercraft_model::sch::part_designator(c), t.join("\n"), coppercraft_model::sch::component_extent(c)));
                     for pin in c.symbol.pins.iter().filter(|pin| !pin.hidden && (pin.part == 0 || pin.part == c.part)) {
                         if let Some(&name) = pin_nets.get(&(c.designator.as_str(), pin.number.as_str())) {

@@ -472,7 +472,12 @@ fn a_project_without_a_board_makes_its_schematic_outputs() {
 
 #[test]
 fn schematic_pdf_carries_component_and_net_hover_notes() {
-    let project = led_project();
+    let mut project = led_project();
+    for item in &mut project.sheets[0].items {
+        if let coppercraft_model::sch::Kind::Component(c) = &mut item.kind {
+            c.params.push(coppercraft_model::Param { name: "_DesignatorOffset".into(), value: "0,635000".into() });
+        }
+    }
     let default_pdf = coppercraft_render::pdf::text(&crate::pdfs::schematic(&project, "2026-12-21").unwrap());
     assert!(!default_pdf.contains("/Subtype /Square"));
     assert!(default_pdf.contains(r"/Title (Components \(") && default_pdf.contains(r"/Title (Nets \("));
@@ -481,6 +486,7 @@ fn schematic_pdf_carries_component_and_net_hover_notes() {
     let pdf = coppercraft_render::pdf::text(&crate::pdfs::schematic_with_settings(&project, "2026-12-21", settings).unwrap());
     assert!(pdf.contains("/Subtype /Square"), "no hover notes");
     assert!(pdf.contains("Footprint: ") || pdf.contains("Library reference: "), "component notes lack the library data");
+    assert!(!pdf.contains("_DesignatorOffset"), "CopperCraft's own parameters are not for the reader");
     assert!(pdf.contains("/T (Net "), "no net notes");
     // Notes must not draw: no border, no colour, no appearance stream.
     assert!(pdf.contains("/C [] /BS << /W 0 >>") && !pdf.contains("/AP"), "a note would change the rendered page");
