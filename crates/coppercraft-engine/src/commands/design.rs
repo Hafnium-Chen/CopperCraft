@@ -528,6 +528,7 @@ cmd!(EXPORT_GERBERS, "export.gerbers", "Gerber Files", "Write Gerber X2 layers, 
             (Some(p), true) => project_dir(p).join(&a.dir),
             _ => a.dir.clone(),
         };
+        coppercraft_gerber::check_vias(b).map_err(Error::Refused)?;
         let opts = coppercraft_gerber::Options { stem: a.stem, mechanical: a.mechanical, ..Default::default() };
         let files = coppercraft_gerber::export(b, &dir, &opts).map_err(|e| Error::Refused(format!("could not write Gerbers: {e}")))?;
         let warnings = coppercraft_gerber::silk_warnings(b, &opts);

@@ -52,6 +52,9 @@ pub enum Error {
     /// A copper output of a board with an out-of-date pour; the message names it and the fix.
     #[error("{0}")]
     StalePours(String),
+    /// A via on a layer the board's stack does not have; the message names it and the fix.
+    #[error("{0}")]
+    Vias(String),
     /// The output kind is modelled but not implemented yet.
     #[error("output `{0}` is not implemented yet")]
     Soon(String),
