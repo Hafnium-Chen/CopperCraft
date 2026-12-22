@@ -787,6 +787,8 @@ struct Tool {
     diameter: Coord,
     slot: Coord,
     plated: bool,
+    /// The copper layers a blind or buried via is drilled between.
+    span: Option<(u8, u8)>,
 }
 
 /// Every hole on the board, grouped by size and plating.
@@ -796,10 +798,10 @@ fn holes(b: &Board) -> BTreeMap<Tool, Vec<Point>> {
         match k {
             pcb::Kind::Pad(p) => {
                 if let Some(h) = &p.hole {
-                    out.entry(Tool { diameter: h.diameter, slot: h.slot.unwrap_or(0), plated: h.plated }).or_default().push(p.at);
+                    out.entry(Tool { diameter: h.diameter, slot: h.slot.unwrap_or(0), plated: h.plated, span: None }).or_default().push(p.at);
                 }
             }
-            pcb::Kind::Via(v) => out.entry(Tool { diameter: v.hole, slot: 0, plated: true }).or_default().push(v.at),
+            pcb::Kind::Via(v) => out.entry(Tool { diameter: v.hole, slot: 0, plated: true, span: coppercraft_gerber::via_span(b, &v) }).or_default().push(v.at),
             _ => {}
         }
     }
@@ -945,7 +947,10 @@ pub fn fab_drawing(project: &Project, board_index: usize, date: &str) -> Result<
         .iter()
         .map(|(t, pts)| {
             let size = if t.slot > 0 { format!("{} x {} slot", fmt_mm(t.diameter), fmt_mm(t.slot)) } else { fmt_mm(t.diameter) };
-            vec![String::new(), size, if t.plated { "PTH" } else { "NPTH" }.into(), pts.len().to_string()]
+            vec![String::new(), size, match t.span {
+                Some(s) => coppercraft_gerber::span_name(s),
+                None => if t.plated { "PTH" } else { "NPTH" }.into(),
+            }, pts.len().to_string()]
         })
         .chain(std::iter::once(vec!["Total".into(), String::new(), String::new(), tools.values().map(Vec::len).sum::<usize>().to_string()]))
         .collect();

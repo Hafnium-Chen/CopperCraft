@@ -10,6 +10,14 @@ pub struct Drill {
     /// End points of a routed slot; the hole is round when absent.
     pub slot: Option<(Point, Point)>,
     pub plated: bool,
+    /// The first and last copper position (0 is the top) of a blind or buried via; `None` goes
+    /// right through the board.
+    pub span: Option<(u8, u8)>,
+}
+
+/// "L1-L2", as the drill file of a blind or buried span is named.
+pub fn span_name((a, b): (u8, u8)) -> String {
+    format!("L{}-L{}", a + 1, b + 1)
 }
 
 /// Millimetres with up to six decimals, at least one.
@@ -61,10 +69,18 @@ fn file(drills: &[&Drill], function: &str) -> String {
     s
 }
 
-/// The plated and non-plated files; every hole goes through all `copper` layers.
-pub fn files(drills: &[Drill], copper: usize) -> (String, String) {
-    let p: Vec<&Drill> = drills.iter().filter(|d| d.plated).collect();
-    let n: Vec<&Drill> = drills.iter().filter(|d| !d.plated).collect();
+/// The drill files as (name suffix, file function, text): through plated holes (PTH), non-plated
+/// holes (NPTH), then one for each blind or buried span, which must not be drilled right through.
+pub fn files(drills: &[Drill], copper: usize) -> Vec<(String, String, String)> {
     let n_cu = copper.max(2);
-    (file(&p, &format!("Plated,1,{n_cu},PTH")), file(&n, &format!("NonPlated,1,{n_cu},NPTH")))
+    let of = |plated: bool, span: Option<(u8, u8)>| -> Vec<&Drill> { drills.iter().filter(|d| d.plated == plated && d.span == span).collect() };
+    let mut out = vec![("PTH".to_string(), format!("Plated,1,{n_cu},PTH"), of(true, None)), ("NPTH".to_string(), format!("NonPlated,1,{n_cu},NPTH"), of(false, None))];
+    let mut spans: Vec<(u8, u8)> = drills.iter().filter_map(|d| d.span).collect();
+    spans.sort_unstable();
+    spans.dedup();
+    for (a, b) in spans {
+        let kind = if a == 0 || usize::from(b) + 1 == n_cu { "Blind" } else { "Buried" };
+        out.push((span_name((a, b)), format!("Plated,{},{},{kind}", a + 1, b + 1), of(true, Some((a, b)))));
+    }
+    out.into_iter().map(|(suffix, function, holes)| (suffix, function.clone(), file(&holes, &function))).collect()
 }
