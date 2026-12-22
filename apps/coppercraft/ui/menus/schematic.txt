@@ -339,6 +339,7 @@ Tools
     Back Annotate Schematics...                 sch.tools.annotation.back_annotate_schematics
     Number Schematic Sheets...                  sch.tools.annotation.number_schematic_sheets
     Import Component Designators                sch.tools.annotation.import_component_designators
+  Tidy Designators                              sch.labels.tidy
   Annotate Schematic Quietly                    sch.tools.annotate_schematic_quietly
   Reset Schematic Designators                   sch.tools.reset_schematic_designators
   Parameter Manager...                          sch.tools.parameter_manager
