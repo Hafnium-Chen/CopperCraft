@@ -66,6 +66,24 @@ fn glyph(c: char) -> &'static str {
         '*' => "0,4 4,2|0,2 4,4|2,5 2,1",
         '<' => "4,5 0,3 4,1",
         '>' => "0,5 4,3 0,1",
+        '#' => "0.80,0 1.40,6|2.60,0 3.20,6|0,2 3.80,2|0.20,4 4,4",
+        '$' => "3.60,4.60 2.90,5.10 2,5.30 1,5.10 0.40,4.60 0.30,4 0.80,3.40 2,3 3.20,2.60 3.70,2 3.60,1.40 3,0.90 2,0.70 1,0.90 0.40,1.40|2,0 2,6",
+        '%' => "0,0 4,6|0,6 1.40,6 1.40,4.60 0,4.60 0,6|2.60,1.40 4,1.40 4,0 2.60,0 2.60,1.40",
+        '&' => "4,0 0.90,3.90 0.70,4.90 1.10,5.70 1.90,6 2.70,5.70 3,4.90 2.60,4.10 0.50,2.50 0,1.50 0.30,0.60 1.10,0 2.20,0 3.20,0.80 4,2.40",
+        '\'' => "2,6 2,4.50",
+        '"' => "1.30,6 1.30,4.50|2.70,6 2.70,4.50",
+        ';' => "2,4 2,4|2,1 1.20,-0.80",
+        '@' => "3,2.20 2.60,1.80 1.80,1.80 1.30,2.40 1.30,3.60 1.80,4.20 2.60,4.20 3,3.80|3,4.20 3,2.20 3.40,1.80 3.80,2.20 4,3.20 3.80,4.60 3.10,5.60 2,6 0.90,5.60 0.20,4.40 0,3 0.20,1.60 0.90,0.40 2,0 3.20,0.20",
+        '[' => "3,6 1.50,6 1.50,0 3,0",
+        ']' => "1,6 2.50,6 2.50,0 1,0",
+        '\\' => "0,6 4,0",
+        '^' => "0.50,4 2,6 3.50,4",
+        '`' => "1.50,6 2.50,4.80",
+        '{' => "3,6 2.20,5.60 2.20,3.60 1.30,3 2.20,2.40 2.20,0.40 3,0",
+        '}' => "1,6 1.80,5.60 1.80,3.60 2.70,3 1.80,2.40 1.80,0.40 1,0",
+        '~' => "0,2.60 0.70,3.50 1.40,3.50 2.60,2.50 3.30,2.50 4,3.40",
+        '|' => "2,0 2,6",
+        '?' => "0,5 1,6 3,6 4,5 4,4 2,3 2,2|2,0 2,0",
         ' ' => "",
         _ => "0,5 1,6 3,6 4,5 4,4 2,3 2,2|2,0 2,0",
     }
@@ -125,7 +143,10 @@ pub fn width(text: &str, height: Coord) -> Coord {
 mod tests {
     use super::*;
 
-    const CHARS: &str = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ-+._/():,=!*<>?";
+    /// Every printable ASCII character but the space. Lowercase letters draw as capitals.
+    fn chars() -> impl Iterator<Item = char> + Clone {
+        ('!'..='~').filter(|c| !c.is_ascii_lowercase())
+    }
 
     fn reach(s: &[(Point, Point)]) -> Coord {
         s.iter().flat_map(|(a, b)| [a.x, b.x]).max().unwrap_or(0)
@@ -145,13 +166,20 @@ mod tests {
         assert_eq!(width("A ", h), width("A", h), "trailing spaces");
         assert!(width("A B", h) > width("AB", h));
         assert_eq!(strokes("a", h, false), strokes("A", h, false));
+        for c in (' '..='~').map(String::from) {
+            assert!((width(&c, h) - reach(&strokes(&c, h, false))).abs() <= 1, "{c:?}");
+        }
+        let unknown = strokes("?", h, false);
+        for c in chars().filter(|c| *c != '?') {
+            assert_ne!(strokes(&c.to_string(), h, false), unknown, "{c} has no glyph of its own");
+        }
     }
 
     #[test]
     fn neighbouring_glyphs_stay_a_stroke_apart_at_the_default_silk_size() {
         let (h, stroke) = (1_000_000, 150_000);
-        for a in CHARS.chars() {
-            for b in CHARS.chars() {
+        for a in chars() {
+            for b in chars() {
                 let first = strokes(&a.to_string(), h, false);
                 // The second glyph on its own, moved to where the pair puts it.
                 let pair = strokes(&format!("{a}{b}"), h, false);
@@ -169,7 +197,7 @@ mod tests {
     #[test]
     fn every_glyph_fits_its_cell() {
         // One glyph at 6 mm: at most 4 mm wide, 6 mm high (the comma drops below the baseline).
-        for c in CHARS.chars() {
+        for c in chars() {
             let s = strokes(&c.to_string(), 6_000_000, false);
             assert!(!s.is_empty(), "{c} has no strokes");
             for p in s.iter().flat_map(|(a, b)| [a, b]) {

@@ -64,6 +64,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn plotted_text_is_as_wide_as_it_measures() {
+        use coppercraft_model::pcb::{Layer, Text};
+        let text = "R1.1 +3V3 USB_D-";
+        let t = Text { layer: Layer::TopOverlay, at: pt(2_000_000, 0), text: text.into(), height: 1_000_000, stroke: 150_000, angle: 0.0, mirror: false, font: Default::default() };
+        let r: coppercraft_geom::Rect = board_text(&t).iter().flat_map(|(a, b)| [*a, *b]).collect();
+        assert_eq!((r.min.x, r.max.x), (2_000_000, 2_000_000 + coppercraft_model::stroke_font::width(text, t.height)));
+    }
+
+    #[test]
     fn bottom_text_is_mirrored_and_plots_the_same_placed_or_free() {
         use coppercraft_geom::Placement;
         use coppercraft_model::pcb::{Layer, Text};
