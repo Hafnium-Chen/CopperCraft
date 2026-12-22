@@ -386,7 +386,7 @@ fn hierarchical_schematic_pdf_numbers_sheets_in_hierarchy_order() {
     for (sheet, designator) in [(0, "R1"), (2, "R2")] {
         s.run("sch.place.part", json!({"sheet":sheet, "part":"RES-0603", "at":["1100mil","500mil"], "designator":designator})).unwrap();
     }
-    let settings = SchematicPdfSettings { include_hover_notes: true };
+    let settings = SchematicPdfSettings { include_hover_notes: true, ..Default::default() };
     let pdf = coppercraft_render::pdf::text(&crate::pdfs::schematic_with_settings(&s.project, "2026-12-21", settings).unwrap());
     let annotations = |subtype: &str| -> Vec<[f32; 4]> {
         pdf.lines().filter(|line| line.contains(subtype)).map(|line| {
@@ -465,7 +465,7 @@ fn schematic_pdf_carries_component_and_net_hover_notes() {
     assert!(!default_pdf.contains("/Subtype /Square"));
     assert!(default_pdf.contains(r"/Title (Components \(") && default_pdf.contains(r"/Title (Nets \("));
 
-    let settings = SchematicPdfSettings { include_hover_notes: true };
+    let settings = SchematicPdfSettings { include_hover_notes: true, ..Default::default() };
     let pdf = coppercraft_render::pdf::text(&crate::pdfs::schematic_with_settings(&project, "2026-12-21", settings).unwrap());
     assert!(pdf.contains("/Subtype /Square"), "no hover notes");
     assert!(pdf.contains("Footprint: ") || pdf.contains("Library reference: "), "component notes lack the library data");
@@ -492,7 +492,7 @@ fn legacy_schematic_output_loads_with_hover_notes_disabled() {
     assert!(!job.to_text().contains("\"settings\""));
 
     let mut enabled = job;
-    enabled.containers[0].outputs[0].kind = Kind::SchematicPdf(Some(SchematicPdfSettings { include_hover_notes: true }));
+    enabled.containers[0].outputs[0].kind = Kind::SchematicPdf(Some(SchematicPdfSettings { include_hover_notes: true, ..Default::default() }));
     let text = enabled.to_text();
     assert!(text.contains("\"include_hover_notes\": true"));
     assert_eq!(OutJob::parse(&text).unwrap(), enabled);
@@ -511,4 +511,25 @@ fn schematic_pdf_uses_the_face_recorded_on_text() {
     assert!(pdf.contains("/LiberationSerif-BoldItalic"));
     assert!(pdf.contains("(Measured 10 kΩ) Tj"));
     assert!(pdf.contains("(At 25°C) Tj"));
+}
+
+#[test]
+fn schematic_pdf_page_setup_sets_paper_orientation_margins_and_colour() {
+    use crate::{ColourSet, Orientation, Paper, ScaleMode};
+    let project = led_project();
+    let boxes = |s: SchematicPdfSettings| -> Vec<Vec<f32>> {
+        let pdf = coppercraft_render::pdf::text(&crate::pdfs::schematic_with_settings(&project, "2026-12-21", s).unwrap());
+        pdf.lines().filter_map(|l| l.split_once("/MediaBox [")).map(|(_, r)| r.split_once(']').unwrap().0.split_whitespace().map(|v| v.parse().unwrap()).collect()).collect()
+    };
+    let a4 = boxes(SchematicPdfSettings { paper: Paper::A4, orientation: Orientation::Portrait, margin_mm: 10.0, ..Default::default() });
+    assert!(!a4.is_empty());
+    for b in &a4 {
+        assert!((b[2] - 595.28).abs() < 1.0 && (b[3] - 841.89).abs() < 1.0, "A4 portrait, got {b:?}");
+    }
+    let wide = boxes(SchematicPdfSettings { paper: Paper::A3, orientation: Orientation::Landscape, scale_mode: ScaleMode::Percent, scale_percent: 50.0, ..Default::default() });
+    assert!(wide.iter().all(|b| b[2] > b[3] && (b[2] - 1190.55).abs() < 1.0), "{wide:?}");
+    // Colour sets rewrite fills and strokes; the default leaves them.
+    let streams = |c: ColourSet| coppercraft_render::pdf::text(&crate::pdfs::schematic_with_settings(&project, "2026-12-21", SchematicPdfSettings { colour_set: c, ..Default::default() }).unwrap());
+    let (colour, mono) = (streams(ColourSet::Colour), streams(ColourSet::Mono));
+    assert_ne!(colour, mono);
 }

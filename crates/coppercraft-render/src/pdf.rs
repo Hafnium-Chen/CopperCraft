@@ -191,6 +191,43 @@ impl Page {
         Page { width: size.0, height: size.1, ..Page::default() }
     }
 
+    /// Put the drawing on a page of `size`, centred inside `margin` points on every side: scaled
+    /// by `scale` (1.0 is its own size), or as large as fits when `None`. Links and notes move with it.
+    pub fn place(&mut self, size: (f32, f32), margin: f32, scale: Option<f32>) {
+        let (w, h) = (self.width.max(1.0), self.height.max(1.0));
+        let room = ((size.0 - 2.0 * margin).max(1.0), (size.1 - 2.0 * margin).max(1.0));
+        let s = scale.unwrap_or_else(|| (room.0 / w).min(room.1 / h));
+        let (tx, ty) = ((size.0 - w * s) / 2.0, (size.1 - h * s) / 2.0);
+        self.content = format!("q {s:.5} 0 0 {s:.5} {tx:.2} {ty:.2} cm\n{}Q\n", self.content);
+        let map = |r: (f32, f32, f32, f32)| (r.0 * s + tx, r.1 * s + ty, r.2 * s + tx, r.3 * s + ty);
+        self.links.iter_mut().for_each(|l| l.rect = map(l.rect));
+        self.notes.iter_mut().for_each(|n| n.rect = map(n.rect));
+        (self.width, self.height) = size;
+    }
+
+    /// Rewrite every colour on the page: `gray` keeps its lightness, `mono` makes anything but
+    /// near-white black. Pictures are left as they are.
+    pub fn recolour(&mut self, mono: bool) {
+        let lines: Vec<String> = self.content.split('\n').map(|line| {
+            let mut t: Vec<String> = line.split(' ').map(String::from).collect();
+            for i in 3..t.len() {
+                if t[i] != "rg" && t[i] != "RG" {
+                    continue;
+                }
+                let v: Vec<Option<f32>> = (i - 3..i).map(|j| t[j].parse().ok()).collect();
+                if let [Some(r), Some(g), Some(b)] = v[..] {
+                    let l = 0.299 * r + 0.587 * g + 0.114 * b;
+                    let l = if mono { if l > 0.92 { 1.0 } else { 0.0 } } else { l };
+                    for j in i - 3..i {
+                        t[j] = format!("{l:.3}");
+                    }
+                }
+            }
+            t.join(" ")
+        }).collect();
+        self.content = lines.join("\n");
+    }
+
     fn alpha(&mut self, a: u8) {
         if a < 255 {
             self.alphas.insert(a);

@@ -43,6 +43,7 @@ mod pair_tools;
 mod tune_tool;
 mod checks;
 mod smart_pdf;
+mod page_setup;
 mod eco;
 mod findbox;
 mod font_pick;
@@ -247,6 +248,7 @@ pub struct Shell {
     areas: areas::Areas,
     /// Paste Special and Paste Array on boards (shell/boardpaste.rs).
     bpaste: boardpaste::BoardPaste,
+    page: page_setup::PageSetup,
     /// Teardrops and via stitching dialogs (shell/stitching.rs).
     stitch: stitching::Stitching,
     pad_array: pad_array::PadArray,
@@ -328,6 +330,7 @@ impl Shell {
             cross: Default::default(),
             areas: Default::default(),
             bpaste: Default::default(),
+            page: Default::default(),
             stitch: Default::default(),
             pad_array: Default::default(),
             dimtool: Default::default(),
@@ -1234,6 +1237,7 @@ impl eframe::App for Shell {
         self.eco_window(&ctx);
         self.pour_manager(&ctx);
         self.bpaste_window(&ctx);
+        self.page_setup_window(&ctx);
         self.stitch_window(&ctx);
         self.pad_array_window(&ctx);
         self.align_window(&ctx);

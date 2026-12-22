@@ -145,7 +145,7 @@ impl Shell {
                 self.wizard_create();
             } else if let Some(k) = c.strip_prefix("k:") {
                 self.press_run(k);
-            } else if self.dock_dev(&c) || self.bpaste_dev(&c) || self.stitch_dev(&c) || self.pad_array_dev(&c) || self.dim_dev(&c) || self.align_dev(&c) || self.panelize_dev(&c) {
+            } else if self.dock_dev(&c) || self.bpaste_dev(&c) || self.page_dev(&c) || self.stitch_dev(&c) || self.pad_array_dev(&c) || self.dim_dev(&c) || self.align_dev(&c) || self.panelize_dev(&c) {
             } else if let Some((how, rest)) = c.split_once(':').filter(|(h, _)| *h == "drag" || *h == "hold") {
                 let Some((a, b)) = rest.split_once('>').and_then(|(a, b)| Some((point(a)?, point(b)?))) else { continue };
                 self.drag_begin(a, tol);

@@ -1,0 +1,197 @@
+//! File > Page Setup and Print Preview for schematics: paper, orientation, scale, margins and
+//! colour set. The same settings go to Print and Smart PDF (`export.pdf.schematic`), and the
+//! preview draws the current sheet on the paper they describe.
+
+use super::Shell;
+use coppercraft_outjob::{ColourSet, Orientation, Paper, ScaleMode, SchematicPdfSettings};
+use egui::{Color32, Stroke, vec2};
+
+const PT_PER_NM: f32 = 72.0 / 25.4 / 1_000_000.0;
+
+#[derive(Default)]
+pub struct PageSetup {
+    pub setup_open: bool,
+    pub preview_open: bool,
+    pub settings: SchematicPdfSettings,
+    /// The sheet picture the preview shows, with what it was made from.
+    tex: Option<((usize, ColourSet, u64), egui::TextureHandle, (f32, f32))>,
+}
+
+impl Shell {
+    /// The engine parameters for a schematic PDF with the Page Setup applied.
+    pub(super) fn page_setup_params(&self, mut p: serde_json::Value) -> serde_json::Value {
+        if let (Some(o), Ok(serde_json::Value::Object(s))) = (p.as_object_mut(), serde_json::to_value(self.page.settings)) {
+            o.extend(s);
+        }
+        p
+    }
+
+    /// File > Page Setup and Print Preview. False for any other command.
+    pub(super) fn page_setup_command(&mut self, command: &str) -> bool {
+        let open = match command {
+            "app.page_setup" => &mut self.page.setup_open,
+            "app.print_preview" if self.board_index().is_none() => &mut self.page.preview_open,
+            _ => return false,
+        };
+        if self.session.project.sheets.is_empty() {
+            self.messages.push("Page Setup: add a schematic sheet first".into());
+        } else {
+            *open = true;
+        }
+        true
+    }
+
+    /// Screenshot hooks: `page:paper=A4`, `page:portrait`, `page:landscape`, `page:fit`, `page:percent=50`,
+    /// `page:margin=10`, `page:mono`, `page:gray`, `page:colour`.
+    pub(super) fn page_dev(&mut self, c: &str) -> bool {
+        let Some(c) = c.strip_prefix("page:") else { return false };
+        let s = &mut self.page.settings;
+        match c {
+            "portrait" => s.orientation = Orientation::Portrait,
+            "landscape" => s.orientation = Orientation::Landscape,
+            "fit" => s.scale_mode = ScaleMode::Fit,
+            "mono" => s.colour_set = ColourSet::Mono,
+            "gray" => s.colour_set = ColourSet::Gray,
+            "colour" => s.colour_set = ColourSet::Colour,
+            c => {
+                if let Some(p) = c.strip_prefix("paper=") {
+                    s.paper = Paper::ALL.into_iter().find(|x| x.label().eq_ignore_ascii_case(p)).unwrap_or_default();
+                } else if let Some(n) = c.strip_prefix("percent=") {
+                    (s.scale_mode, s.scale_percent) = (ScaleMode::Percent, n.parse().unwrap_or(100.0));
+                } else if let Some(n) = c.strip_prefix("margin=") {
+                    s.margin_mm = n.parse().unwrap_or(0.0);
+                }
+            }
+        }
+        true
+    }
+
+    pub(super) fn page_setup_window(&mut self, ctx: &egui::Context) {
+        if self.page.setup_open {
+            let (mut open, mut preview, mut close) = (true, false, false);
+            let s = &mut self.page.settings;
+            super::dialog::window(ctx, "Page Setup", super::dialog::Size::Small).id(egui::Id::new("page_setup")).open(&mut open).fade_in(false).show(ctx, |ui| {
+                egui::Grid::new("page_setup_grid").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
+                    ui.label("Paper");
+                    egui::ComboBox::from_id_salt("page_paper").selected_text(s.paper.label()).show_ui(ui, |ui| {
+                        for p in Paper::ALL {
+                            ui.selectable_value(&mut s.paper, p, p.label());
+                        }
+                    });
+                    ui.end_row();
+                    ui.label("Orientation");
+                    ui.horizontal(|ui| {
+                        ui.radio_value(&mut s.orientation, Orientation::Auto, "As drawn");
+                        ui.radio_value(&mut s.orientation, Orientation::Portrait, "Portrait");
+                        ui.radio_value(&mut s.orientation, Orientation::Landscape, "Landscape");
+                    });
+                    ui.end_row();
+                    ui.label("Scaling");
+                    ui.horizontal(|ui| {
+                        ui.radio_value(&mut s.scale_mode, ScaleMode::Fit, "Fit document on page");
+                        ui.radio_value(&mut s.scale_mode, ScaleMode::Percent, "Scale");
+                        ui.add_enabled(s.scale_mode == ScaleMode::Percent, egui::DragValue::new(&mut s.scale_percent).range(1.0..=1000.0).suffix(" %"));
+                    });
+                    ui.end_row();
+                    ui.label("Margins");
+                    ui.add(egui::DragValue::new(&mut s.margin_mm).range(0.0..=100.0).suffix(" mm"));
+                    ui.end_row();
+                    ui.label("Colour set");
+                    ui.horizontal(|ui| {
+                        ui.radio_value(&mut s.colour_set, ColourSet::Colour, "Colour");
+                        ui.radio_value(&mut s.colour_set, ColourSet::Gray, "Gray");
+                        ui.radio_value(&mut s.colour_set, ColourSet::Mono, "Mono");
+                    });
+                    ui.end_row();
+                });
+                ui.separator();
+                ui.horizontal(|ui| {
+                    if ui.button("Print Preview...").clicked() {
+                        preview = true;
+                    }
+                    if ui.button("Reset").clicked() {
+                        *s = SchematicPdfSettings::default();
+                    }
+                    if ui.button("Close").clicked() {
+                        close = true;
+                    }
+                });
+            });
+            self.page.preview_open |= preview;
+            self.page.setup_open = open && !close;
+        }
+        if self.page.preview_open {
+            self.page_preview(ctx);
+        }
+    }
+
+    fn page_preview(&mut self, ctx: &egui::Context) {
+        let Some(si) = self.sheet_index().or(Some(0)).filter(|&i| i < self.session.project.sheets.len()) else {
+            self.page.preview_open = false;
+            return;
+        };
+        let (set, edits) = (self.page.settings, self.session.edits as u64);
+        let key = (si, set.colour_set, edits);
+        if self.page.tex.as_ref().is_none_or(|t| t.0 != key) {
+            let sheet = &self.session.project.sheets[si];
+            let extent = coppercraft_render::sheet_extent(sheet);
+            let own = if sheet.size.x > 0 && sheet.size.y > 0 { (sheet.size.x as f32, sheet.size.y as f32) } else { (extent.width() as f32, extent.height() as f32) };
+            self.page.tex = coppercraft_render::sheet_png(sheet, 1400).ok().and_then(|png| image::load_from_memory(&png).ok()).map(|img| {
+                let mut img = img.to_rgba8();
+                let (w, h) = (img.width() as usize, img.height() as usize);
+                if set.colour_set != ColourSet::Colour {
+                    for px in img.pixels_mut() {
+                        let l = (0.299 * f32::from(px[0]) + 0.587 * f32::from(px[1]) + 0.114 * f32::from(px[2])) / 255.0;
+                        let l = if set.colour_set == ColourSet::Mono { if l > 0.92 { 1.0 } else { 0.0 } } else { l };
+                        let v = (l * 255.0) as u8;
+                        px.0 = [v, v, v, px[3]];
+                    }
+                }
+                let ci = egui::ColorImage::from_rgba_unmultiplied([w, h], img.as_raw());
+                (key, ctx.load_texture("page_preview", ci, egui::TextureOptions::LINEAR), own)
+            });
+        }
+        let mut open = true;
+        let (mut print, mut close) = (false, false);
+        let name = self.session.project.sheets[si].name.clone();
+        let total = self.session.project.sheets.len();
+        let tex = self.page.tex.as_ref().map(|t| (t.1.clone(), t.2));
+        super::dialog::window(ctx, "Print Preview", super::dialog::Size::Large).id(egui::Id::new("print_preview")).open(&mut open).fade_in(false).show(ctx, |ui| {
+            let Some((tex, own)) = tex else {
+                ui.label("This sheet is empty, so there is nothing to print.");
+                return;
+            };
+            let page = set.page_pt(own);
+            let margin = set.margin_mm.max(0.0) * 72.0 / 25.4;
+            let room = ((page.0 - 2.0 * margin).max(1.0), (page.1 - 2.0 * margin).max(1.0));
+            let (ow, oh) = (own.0 * PT_PER_NM, own.1 * PT_PER_NM);
+            let scale = if set.scale_mode == ScaleMode::Percent { set.scale_percent.max(1.0) / 100.0 } else { (room.0 / ow.max(1.0)).min(room.1 / oh.max(1.0)) };
+            ui.label(format!("Page 1 of {total}: {name}   |   {:.0} x {:.0} mm   |   scale {:.0} %", page.0 * 25.4 / 72.0, page.1 * 25.4 / 72.0, scale * 100.0));
+            let avail = ui.available_size() - vec2(0.0, 40.0);
+            let k = (avail.x / page.0).min(avail.y / page.1).max(0.05);
+            let (rect, _) = ui.allocate_exact_size(vec2(page.0 * k, page.1 * k), egui::Sense::hover());
+            let p = ui.painter_at(rect);
+            p.rect_filled(rect, 0.0, Color32::WHITE);
+            let inner = egui::Rect::from_min_size(rect.min + vec2(margin, margin) * k, vec2(room.0, room.1) * k);
+            p.rect_stroke(inner, 0.0, Stroke::new(1.0, Color32::from_gray(190)), egui::StrokeKind::Inside);
+            let drawn = egui::Rect::from_center_size(rect.center(), vec2(ow, oh) * scale * k);
+            p.image(tex.id(), drawn, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
+            p.rect_stroke(rect, 0.0, Stroke::new(1.0, Color32::from_gray(90)), egui::StrokeKind::Outside);
+        });
+        ui_buttons(ctx, &mut print, &mut close);
+        self.page.preview_open = open && !close;
+        if print {
+            self.print_pdf();
+        }
+    }
+}
+
+/// The Print and Close buttons under the preview.
+fn ui_buttons(ctx: &egui::Context, print: &mut bool, close: &mut bool) {
+    egui::Area::new(egui::Id::new("print_preview_buttons")).order(egui::Order::Tooltip).anchor(egui::Align2::CENTER_BOTTOM, vec2(0.0, -8.0)).show(ctx, |ui| {
+        ui.horizontal(|ui| {
+            *print = ui.button("Print...").clicked();
+            *close = ui.button("Close").clicked();
+        });
+    });
+}

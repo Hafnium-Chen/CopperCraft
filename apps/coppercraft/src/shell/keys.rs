@@ -459,6 +459,7 @@ impl Shell {
             "sch.tools.reset_schematic_designators" => {
                 self.engine("sch.tools.annotation.reset_schematic_designators", json!({}));
             }
+            c if self.page_setup_command(c) => {}
             "app.print" | "app.print_preview" => self.print_pdf(),
             "view.show_hidden_pins" => {
                 use std::sync::atomic::Ordering::Relaxed;

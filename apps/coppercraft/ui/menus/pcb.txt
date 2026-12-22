@@ -64,7 +64,6 @@ File
   Smart PDF...                                  app.smart_pdf
   Print Preview...                              app.print_preview
   Print...                                      app.print
-  Default Prints...                             app.default_prints
   Page Setup...                                 app.page_setup
   ---
   Recent Documents

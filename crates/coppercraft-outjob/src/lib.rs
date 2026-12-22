@@ -302,11 +302,123 @@ pub struct FabNotesSettings {
     pub file: String,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SchematicPdfSettings {
     /// Embed component parameters and net connections as PDF hover notes.
     pub include_hover_notes: bool,
+    /// The paper every page is printed on; `as_sheet` keeps each sheet's own size.
+    pub paper: Paper,
+    pub orientation: Orientation,
+    /// `fit` scales each sheet as large as the margins allow; `percent` uses `scale_percent`.
+    pub scale_mode: ScaleMode,
+    pub scale_percent: f32,
+    /// Blank border on every side, in millimetres.
+    pub margin_mm: f32,
+    pub colour_set: ColourSet,
+}
+
+impl Default for SchematicPdfSettings {
+    fn default() -> Self {
+        Self { include_hover_notes: false, paper: Paper::default(), orientation: Orientation::default(), scale_mode: ScaleMode::default(), scale_percent: 100.0, margin_mm: 0.0, colour_set: ColourSet::default() }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Paper {
+    #[default]
+    AsSheet,
+    A4,
+    A3,
+    A2,
+    A1,
+    A0,
+    Letter,
+    Legal,
+    Tabloid,
+}
+
+impl Paper {
+    pub const ALL: [Paper; 9] = [Paper::AsSheet, Paper::A4, Paper::A3, Paper::A2, Paper::A1, Paper::A0, Paper::Letter, Paper::Legal, Paper::Tabloid];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Paper::AsSheet => "As the sheet",
+            Paper::A4 => "A4",
+            Paper::A3 => "A3",
+            Paper::A2 => "A2",
+            Paper::A1 => "A1",
+            Paper::A0 => "A0",
+            Paper::Letter => "Letter",
+            Paper::Legal => "Legal",
+            Paper::Tabloid => "Tabloid",
+        }
+    }
+
+    /// Width and height in millimetres, portrait; `None` for `as_sheet`.
+    pub fn mm(self) -> Option<(f32, f32)> {
+        Some(match self {
+            Paper::AsSheet => return None,
+            Paper::A4 => (210.0, 297.0),
+            Paper::A3 => (297.0, 420.0),
+            Paper::A2 => (420.0, 594.0),
+            Paper::A1 => (594.0, 841.0),
+            Paper::A0 => (841.0, 1189.0),
+            Paper::Letter => (215.9, 279.4),
+            Paper::Legal => (215.9, 355.6),
+            Paper::Tabloid => (279.4, 431.8),
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Orientation {
+    /// Each sheet keeps the way round it is drawn.
+    #[default]
+    Auto,
+    Landscape,
+    Portrait,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScaleMode {
+    #[default]
+    Fit,
+    Percent,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ColourSet {
+    #[default]
+    Colour,
+    Gray,
+    Mono,
+}
+
+impl SchematicPdfSettings {
+    /// Whether the pages need re-laying out or recolouring after they are drawn.
+    pub fn changes_pages(&self) -> bool {
+        self.paper != Paper::AsSheet || self.orientation != Orientation::Auto || self.scale_mode != ScaleMode::Fit || self.margin_mm > 0.0 || self.colour_set != ColourSet::Colour
+    }
+
+    /// The page size in points for a drawing of `own` points, or `own` if the paper is the sheet's.
+    pub fn page_pt(&self, own: (f32, f32)) -> (f32, f32) {
+        const PT: f32 = 72.0 / 25.4;
+        let (w, h) = match self.paper.mm() {
+            Some((w, h)) => (w * PT, h * PT),
+            None => (own.0.min(own.1), own.0.max(own.1)),
+        };
+        let landscape = match self.orientation {
+            Orientation::Auto => own.0 >= own.1,
+            Orientation::Landscape => true,
+            Orientation::Portrait => false,
+        };
+        if landscape { (h, w) } else { (w, h) }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
