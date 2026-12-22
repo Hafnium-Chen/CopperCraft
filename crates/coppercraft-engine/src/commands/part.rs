@@ -326,7 +326,7 @@ cmd!(PART_OPEN, "part.open", "Edit Component", "Open a part in the symbol and fo
                     None => return Err(Error::Refused(format!("{} holds {} parts; say which with `part` ({})", path.display(), all.len(), all.iter().take(8).map(|p| p.id.as_str()).collect::<Vec<_>>().join(", ")))),
                 };
                 let p = all.swap_remove(at);
-                s.part_files.insert(p.id.clone(), path.clone());
+                s.record_part_file(&p.id, path);
                 p
             }
             (Some(id), None) => s.library.get(edited.as_ref().map_or(id, |e| &e.1)).cloned().ok_or_else(|| Error::Refused(format!("no part `{id}` in the library (try library.search)")))?,
@@ -334,7 +334,7 @@ cmd!(PART_OPEN, "part.open", "Edit Component", "Open a part in the symbol and fo
         };
         let pinned = (a.path.is_none() && !s.project_parts.contains(&part.id)).then(|| s.pinned.get(&part.id).cloned()).flatten();
         if let Some((_, file)) = &pinned {
-            s.part_files.insert(part.id.clone(), file.clone());
+            s.record_part_file(&part.id, file);
         }
         let builtin = a.path.is_none() && edited.is_none() && builtin(s, &part.id);
         if let Some(id) = a.new_id.clone().or_else(|| builtin.then(|| format!("{}-EDIT", part.id))) {
@@ -350,7 +350,7 @@ cmd!(PART_OPEN, "part.open", "Edit Component", "Open a part in the symbol and fo
             return Ok(json!({"part": open.id, "already_open": true}));
         }
         if let Some(path) = &a.path {
-            s.part_files.insert(part.id.clone(), path.clone());
+            s.record_part_file(&part.id, path);
         }
         let mut out = summary(&part);
         out["copy"] = json!(builtin);
@@ -543,7 +543,7 @@ cmd!(PART_SAVE, "part.save", "Save Component", "Save an open part into a .cclib 
                 s.add_project_part(q);
             }
         }
-        s.part_files.insert(part.id.clone(), path.clone());
+        s.record_part_file(&part.id, &path);
         let mut out = summary(&part);
         out["path"] = json!(path);
         if let Some(lib) = pinned {

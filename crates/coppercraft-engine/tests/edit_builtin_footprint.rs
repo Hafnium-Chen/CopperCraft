@@ -202,3 +202,77 @@ fn board_updates_never_pass_over_an_edited_copy_in_silence() {
     assert_eq!(["R1", "R2"].map(|d| width(&s, d)), [1_900_000; 2]);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Pad 1's width in library file `lib`'s RES-0603-EDIT.
+fn saved_width(lib: &Path) -> i64 {
+    let parts = coppercraft_parts::cclib::load(lib).unwrap();
+    let p = parts.iter().find(|p| p.id == "RES-0603-EDIT").expect("the copy is in the library");
+    p.footprint.items.iter().find_map(|i| if let Kind::Pad(p) = &i.kind { (p.name == "1").then_some(p.size.x) } else { None }).unwrap()
+}
+
+#[test]
+fn a_part_saved_after_save_as_goes_to_the_new_projects_library() {
+    for (command, name) in [("project.save_as", "saveas"), ("project.save", "savepath")] {
+        let dir = dir(name);
+        std::fs::create_dir_all(dir.join("v2")).unwrap();
+        let mut s = design(&dir);
+        edit(&mut s, "1.7mm");
+        s.run("project.save", json!({})).unwrap();
+        // Left open across Save As, as a tab in the app is.
+        s.run("part.open", json!({"part": "RES-0603-EDIT"})).unwrap();
+        s.run(command, json!({"path": dir.join("v2/d.ccprj")})).unwrap();
+        let v1 = std::fs::read(dir.join("d.cclib")).unwrap();
+        s.run("part.pad.set", json!({"part": "RES-0603-EDIT", "pad": "1", "size": ["1.9mm", "1mm"]})).unwrap();
+        s.run("part.save", json!({"part": "RES-0603-EDIT"})).unwrap();
+        assert!(std::fs::read(dir.join("d.cclib")).unwrap() == v1, "{command}: the first project's library is untouched");
+        assert_eq!(saved_width(&dir.join("v2/d.cclib")), 1_900_000, "{command}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[test]
+fn a_part_saved_after_opening_another_project_goes_to_that_projects_library() {
+    let (a, b) = (dir("open-a"), dir("open-b"));
+    edit(&mut design(&b), "1.5mm");
+    let mut s = design(&a);
+    edit(&mut s, "1.7mm");
+    // A part of the first project kept in a file of its own: the second has one with the same id.
+    let own = a.join("own.cclib");
+    s.run("part.open", json!({"part": "CAP-0603", "as": "RES-0603-B"})).unwrap();
+    s.run("part.save", json!({"part": "RES-0603-B", "path": own})).unwrap();
+    s.run("part.close", json!({"part": "RES-0603-B"})).unwrap();
+    // A copy with an id of its own: the second project's part of that id is no copy of RES-0603.
+    s.run("part.open", json!({"part": "RES-0603", "as": "MYRES"})).unwrap();
+    s.run("part.close", json!({"part": "MYRES"})).unwrap();
+    let before = [a.join("d.cclib"), own.clone()].map(|f| std::fs::read(f).unwrap());
+
+    s.run("project.open", json!({"path": b.join("d.ccprj")})).unwrap();
+    edit(&mut s, "1.9mm");
+    for (from, id) in [("CAP-0603", "RES-0603-B"), ("CAP-0603", "MYRES")] {
+        s.run("part.open", json!({"part": from, "as": id})).unwrap();
+        s.run("part.save", json!({"part": id})).unwrap();
+    }
+    assert!([a.join("d.cclib"), own].map(|f| std::fs::read(f).unwrap()) == before, "the first project's libraries are untouched");
+    assert_eq!(saved_width(&b.join("d.cclib")), 1_900_000);
+    let ids: Vec<String> = coppercraft_parts::cclib::load(&b.join("d.cclib")).unwrap().into_iter().map(|p| p.id).collect();
+    assert!(["RES-0603-B", "MYRES"].iter().all(|id| ids.iter().any(|i| i == id)), "{ids:?}");
+    assert_eq!(saved_users(&s, "MYRES"), [], "a capacitor is not offered to the resistors");
+    let _ = (std::fs::remove_dir_all(&a), std::fs::remove_dir_all(&b));
+}
+
+#[test]
+fn a_part_opened_from_another_library_file_still_saves_back_there() {
+    let dir = dir("outside");
+    let mut s = design(&dir);
+    let file = dir.join("team.cclib");
+    s.run("part.open", json!({"part": "RES-0603", "as": "TEAM-R"})).unwrap();
+    s.run("part.save", json!({"part": "TEAM-R", "path": file})).unwrap();
+    s.run("part.close", json!({"part": "TEAM-R"})).unwrap();
+    s.run("part.open", json!({"path": file, "part": "TEAM-R"})).unwrap();
+    s.run("part.set", json!({"part": "TEAM-R", "value": "47k"})).unwrap();
+    std::fs::create_dir_all(dir.join("v2")).unwrap();
+    s.run("project.save_as", json!({"path": dir.join("v2/d.ccprj")})).unwrap();
+    let r = s.run("part.save", json!({"part": "TEAM-R"})).unwrap();
+    assert_eq!(r["path"], json!(file));
+    let _ = std::fs::remove_dir_all(&dir);
+}
