@@ -167,7 +167,7 @@ pub struct GerberSettings {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub exclude: Vec<String>,
     /// Mechanical layers to plot, by number; None (the default) plots every one in use, as
-    /// Altium's "Used On", but for the assembly (13), board-edge (14) and courtyard (15) layers.
+    /// Altium's "Used On", but for the assembly (13), board-edge (14) and courtyard (15, 16) layers.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mechanical: Option<Vec<u8>>,
     pub mask_expansion_mm: f64,
