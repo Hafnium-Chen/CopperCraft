@@ -192,14 +192,19 @@ impl Session {
     pub fn load_project_parts(&mut self) {
         self.library.parts.truncate(self.library.base);
         self.project_parts.clear();
-        let Some(file) = self.path.as_ref().map(|p| coppercraft_model::file::locate(p).unwrap_or_else(|_| p.clone())) else { return };
-        let dir = file.parent().map(std::path::Path::to_path_buf).unwrap_or_default();
+        // An unsaved project has no folder: only libraries listed by an absolute path (or url) load.
+        let dir = self.path.as_ref().map(|p| coppercraft_model::file::locate(p).unwrap_or_else(|_| p.clone())).and_then(|f| f.parent().map(std::path::Path::to_path_buf));
         let own = self.project_lib_path();
         let builtin = coppercraft_parts::starter();
         // A library entry names a file in the project folder, or (with a url) in the shared checkout.
         self.pinned.clear();
         for pin in self.project.libraries.clone().iter().filter(|l| !l.path.is_empty()) {
-            let at = if pin.url.is_empty() { dir.join(&pin.path) } else { self.cache.join(&pin.name).join(&pin.path) };
+            let at = match &dir {
+                _ if !pin.url.is_empty() => self.cache.join(&pin.name).join(&pin.path),
+                Some(dir) => dir.join(&pin.path),
+                None if std::path::Path::new(&pin.path).is_absolute() => pin.path.clone().into(),
+                None => continue,
+            };
             // A pinned folder (`.` or `passives`) loads every .cclib under it.
             let files = if !pin.url.is_empty() && commands::libs::is_folder(&pin.path) { cclib_files(&at) } else { vec![at] };
             for at in files {
@@ -348,6 +353,9 @@ impl Session {
         (before.stamp, before.templates) = (self.project.stamp.clone(), self.project.templates.clone());
         let now = (std::mem::replace(&mut self.project, before), std::mem::replace(&mut self.editing, parts));
         self.project_generation = self.project_generation.wrapping_add(1);
+        if self.project.libraries != now.0.libraries {
+            self.load_project_parts();
+        }
         self.redo.push((title.clone(), now.0, now.1));
         self.dirty = true;
         self.edits += 1;
@@ -359,6 +367,9 @@ impl Session {
         (after.stamp, after.templates) = (self.project.stamp.clone(), self.project.templates.clone());
         let now = (std::mem::replace(&mut self.project, after), std::mem::replace(&mut self.editing, parts));
         self.project_generation = self.project_generation.wrapping_add(1);
+        if self.project.libraries != now.0.libraries {
+            self.load_project_parts();
+        }
         self.undo.push_back((title.clone(), now.0, now.1));
         self.dirty = true;
         self.edits += 1;

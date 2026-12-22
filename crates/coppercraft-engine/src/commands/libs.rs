@@ -236,12 +236,15 @@ fn files_now(dir: &Path, path: &str) -> Vec<coppercraft_parts::Part> {
         .filter_map(|f| coppercraft_parts::cclib::load(f).ok()).flatten().collect()
 }
 
-cmd!(LIB_ADD, "library.add", "Add Library", "Pin a parts library kept in git: `url` (a git address or a local path) and `path` (the .cclib file inside it, a folder whose .cclib files all load such as \"passives\", or \".\" for every .cclib in the repository). It is cloned, or fetched, with system git into the cache shared by every project, checked out at `rev` (a commit, tag or branch; default the repository's latest) and pinned by commit in the project file. Its parts then show in library.search and sch.place.part. Refused with the fix when git cannot reach the url, the revision does not exist, or the file is not in the repository. Parts you place are copied into the project's own library on save, so the project opens without the cache.", edits: true,
+cmd!(LIB_ADD, "library.add", "Add Library", "Add a parts library to the project, so its parts show in the Projects and Components panels and stay after save and reopen. A library file on this computer needs only `path` (a .cclib file; `name` is optional, taken from the file name): its parts are read where the file is, and `part.save` of one of them writes back into it. For a library shared in git give `url` (a git address or a local path) and `path` (the .cclib file inside it, a folder whose .cclib files all load such as \"passives\", or \".\" for every .cclib in the repository). It is cloned, or fetched, with system git into the cache shared by every project, checked out at `rev` (a commit, tag or branch; default the repository's latest) and pinned by commit in the project file. Its parts then show in library.search and sch.place.part. Refused with the fix when git cannot reach the url, the revision does not exist, or the file is not in the repository. Parts you place are copied into the project's own library on save, so the project opens without the cache.", edits: true,
     example: json!({"name": "team-parts", "url": "https://git.example.com/team/parts.git", "path": "parts.cclib"}),
     run: |s, v| {
         #[derive(Deserialize)]
-        struct A { name: String, url: String, path: String, #[serde(default)] rev: Option<String> }
+        struct A { #[serde(default)] name: String, #[serde(default)] url: String, path: String, #[serde(default)] rev: Option<String> }
         let a: A = params("library.add", v)?;
+        if a.url.is_empty() {
+            return add_local(s, &a.name, &a.path);
+        }
         check_name(&a.name)?;
         check_path(&a.path)?;
         if a.url.trim().is_empty() || a.url.starts_with('-') {
@@ -258,6 +261,60 @@ cmd!(LIB_ADD, "library.add", "Add Library", "Pin a parts library kept in git: `u
         s.load_project_parts();
         Ok(json!({"name": a.name, "rev": rev, "parts": parts.len(), "checkout": dir, "next": "library.search finds its parts; sch.place.part places them"}))
     });
+
+/// The library file a local entry (no url) names, against the project's folder.
+pub fn local_file(s: &Session, path: &str) -> PathBuf {
+    let dir = s.path.as_deref().map(|p| coppercraft_model::file::locate(p).unwrap_or_else(|_| p.to_path_buf())).and_then(|f| f.parent().map(Path::to_path_buf));
+    dir.map_or_else(|| PathBuf::from(path), |d| d.join(path))
+}
+
+/// Whether `file` is a library the project lists by a local path (not the project's own).
+pub(super) fn is_added_file(s: &Session, file: &Path) -> bool {
+    let same = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+    s.project_lib_path().is_none_or(|own| same(&own) != same(file))
+        && s.project.libraries.iter().any(|l| l.url.is_empty() && same(&local_file(s, &l.path)) == same(file))
+}
+
+/// List a .cclib file on this computer as one of the project's libraries.
+fn add_local(s: &mut Session, name: &str, path: &str) -> Result<serde_json::Value> {
+    let given = Path::new(path);
+    if given.extension().is_none_or(|e| e != coppercraft_parts::cclib::EXT) {
+        return Err(refuse(format!("`path` is a library file ending in .cclib, not `{path}`; for a KiCad or Altium library use library.import.kicad or library.import.altium, for a library in git give `url` too")));
+    }
+    let file = local_file(s, path);
+    if !file.is_file() {
+        return Err(refuse(format!("no library file at {}; give the path of a .cclib on this computer", file.display())));
+    }
+    let file = std::path::absolute(&file).map_err(|e| refuse(format!("cannot locate {}: {e}", file.display())))?;
+    let parts = coppercraft_parts::cclib::load(&file).map_err(|e| refuse(format!("{} is not a readable .cclib: {e}", file.display())))?;
+    let same = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+    if s.project_lib_path().is_some_and(|own| same(&own) == same(&file)) {
+        return Err(refuse(format!("{} is this project's own library; its parts are already listed", file.display())));
+    }
+    if let Some(l) = s.project.libraries.iter().find(|l| l.url.is_empty() && same(&local_file(s, &l.path)) == same(&file)) {
+        return Err(refuse(format!("the project already lists {} as library `{}`", file.display(), l.name)));
+    }
+    let taken = |n: &str| n.eq_ignore_ascii_case("project") || s.project.libraries.iter().any(|l| l.name.eq_ignore_ascii_case(n));
+    let name = if name.is_empty() {
+        let stem: String = file.file_stem().map(|x| x.to_string_lossy().chars().map(|c| if c.is_ascii_alphanumeric() || "._-".contains(c) { c } else { '-' }).collect()).unwrap_or_default();
+        let stem = stem.trim_start_matches('.');
+        let stem = if stem.is_empty() { "library" } else { stem };
+        std::iter::once(stem.to_string()).chain((2..).map(|n| format!("{stem}-{n}"))).find(|n| !taken(n)).expect("a free name")
+    } else {
+        check_name(name)?;
+        if taken(name) {
+            return Err(refuse(format!("the project already lists a library `{name}` (or the name is reserved); give another `name`")));
+        }
+        name.to_string()
+    };
+    // Kept relative when the file is inside the project folder, so the folder can move.
+    let dir = s.path.as_deref().map(|p| coppercraft_model::file::locate(p).unwrap_or_else(|_| p.to_path_buf())).and_then(|f| f.parent().map(Path::to_path_buf));
+    let stored = dir.and_then(|d| same(&file).strip_prefix(same(&d)).ok().map(Path::to_path_buf)).unwrap_or_else(|| file.clone());
+    let stored = stored.to_string_lossy().to_string();
+    s.project.libraries.push(LibraryPin { name: name.clone(), url: String::new(), rev: String::new(), path: stored });
+    s.load_project_parts();
+    Ok(json!({"name": name, "path": file, "parts": parts.len(), "ids": parts.iter().take(100).map(|p| &p.id).collect::<Vec<_>>(), "next": "library.search finds its parts; sch.place.part places them; save the project to keep the library listed"}))
+}
 
 cmd!(LIB_UPDATE, "library.update", "Update Library", "Move a pinned library to a newer commit (`rev`: a commit, tag or branch; default the repository's latest). Without `apply` it fetches and shows what would change: `changed` parts (what differs: symbol, footprint, fields, verification), `new`, `removed`, and which of them `used_by_design` places. With `apply: true` it checks that commit out and moves the pin. Components already placed keep the copy they have.", edits: true,
     example: json!({"name": "team-parts"}),
@@ -296,13 +353,16 @@ cmd!(LIB_UPDATE, "library.update", "Update Library", "Move a pinned library to a
             "next": if a.apply { "parts placed from now on use the new commit" } else { "run again with \"apply\": true to move the pin" }}))
     });
 
-cmd!(LIB_REMOVE, "library.remove", "Remove Library", "Unpin a library from the project. Its checkout stays in the shared cache for other projects. Parts of it the design uses stay in the project's own library, so the project still opens and builds.", edits: true,
+cmd!(LIB_REMOVE, "library.remove", "Remove Library", "Take a library (git or a local .cclib file) off the project. A local file is left as it is; a git checkout stays in the shared cache for other projects. Parts of it the design uses stay in the project's own library, so the project still opens and builds.", edits: true,
     example: json!({"name": "team-parts"}),
     run: |s, v| {
         #[derive(Deserialize)]
         struct A { name: String }
         let a: A = params("library.remove", v)?;
-        let pin = pin_of(s, &a.name)?;
+        let pin = match s.project.libraries.iter().find(|l| l.name.eq_ignore_ascii_case(&a.name) && l.url.is_empty() && l.name != "project") {
+            Some(l) => l.clone(),
+            None => pin_of(s, &a.name)?,
+        };
         s.project.libraries.retain(|l| l.name != pin.name);
         s.load_project_parts();
         Ok(json!({"removed": pin.name}))
@@ -439,6 +499,46 @@ mod tests {
         sh(&work, &["commit", "-q", "-m", "first"]);
         sh(&work, &["push", "-q", "origin", "HEAD:main"]);
         (root, work)
+    }
+
+    #[test]
+    fn a_local_library_is_added_kept_through_save_and_reopen_and_removed() {
+        let root = std::env::temp_dir().join(format!("coppercraft-local-lib-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("proj")).unwrap();
+        let mut part = coppercraft_parts::builtin().into_iter().find(|p| p.id == "RES-0603").unwrap();
+        (part.id, part.mpn) = ("TEAM-R1".into(), "R-ONE".into());
+        let lib = root.join("team.cclib");
+        coppercraft_parts::cclib::save(&lib, &[part]).unwrap();
+
+        let mut s = Session::default();
+        // Before the first save: listed and usable at once.
+        let r = s.run("project.add_existing_to_project", json!({"path": lib})).unwrap();
+        assert_eq!((r["name"].as_str(), r["parts"].as_u64()), (Some("team"), Some(1)));
+        assert_eq!(s.part_source("TEAM-R1"), "team");
+        let e = s.run("library.add", json!({"path": lib})).unwrap_err().to_string();
+        assert!(e.contains("already lists"), "{e}");
+        let e = s.run("library.add", json!({"path": root.join("nope.cclib")})).unwrap_err().to_string();
+        assert!(e.contains("no library file"), "{e}");
+        s.undo();
+        assert!(s.library.get("TEAM-R1").is_none());
+        s.redo();
+        assert!(s.library.get("TEAM-R1").is_some());
+
+        let file = root.join("proj/p.ccprj");
+        s.run("project.save", json!({"path": file})).unwrap();
+        let mut again = Session::default();
+        again.run("project.open", json!({"path": file})).unwrap();
+        assert_eq!(again.part_source("TEAM-R1"), "team");
+        // Editing one of its parts saves back into the library's file.
+        again.run("part.open", json!({"part": "TEAM-R1"})).unwrap();
+        again.run("part.set", json!({"part": "TEAM-R1", "description": "changed"})).unwrap();
+        again.run("part.save", json!({"part": "TEAM-R1"})).unwrap();
+        assert_eq!(coppercraft_parts::cclib::load(&lib).unwrap()[0].description, "changed");
+        assert_eq!(again.part_source("TEAM-R1"), "team");
+        again.run("library.remove", json!({"name": "team"})).unwrap();
+        assert!(again.library.get("TEAM-R1").is_none() && lib.is_file());
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
