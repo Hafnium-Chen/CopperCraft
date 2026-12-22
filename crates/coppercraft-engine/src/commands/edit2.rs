@@ -134,9 +134,46 @@ pub(super) fn rename(c: &mut pcb::Component, new: String) {
     c.designator = new;
 }
 
+/// The layers an object's copper or drawing is on.
+fn layers_of(k: &mut pcb::Kind) -> Vec<&mut pcb::Layer> {
+    match k {
+        pcb::Kind::Track { layer, .. } | pcb::Kind::Arc { layer, .. } | pcb::Kind::Fill { layer, .. } | pcb::Kind::Region { layer, .. } => vec![layer],
+        pcb::Kind::Text(t) => vec![&mut t.layer],
+        pcb::Kind::Pour(p) => vec![&mut p.layer],
+        pcb::Kind::Dimension(d) => vec![&mut d.layer],
+        pcb::Kind::Pad(p) => vec![&mut p.layer],
+        pcb::Kind::Via(v) => vec![&mut v.from, &mut v.to],
+    }
+}
+
+/// Move a board clipboard's copper layers onto `b`'s stack: its bottom copper to `b`'s bottom
+/// copper, its inner layers to the same ones, refusing one `b` does not have. With `chosen`, the
+/// free objects that "paste on layer" moves are left for it. Does nothing to a clipboard that
+/// does not say its bottom layer.
+pub(super) fn onto_stack(clip: &mut Clip, b: &pcb::Board, chosen: bool) -> Result<()> {
+    let Some(from) = clip.last_copper.take() else { return Ok(()) };
+    let to = b.stack.copper_count().max(2) as u8 - 1;
+    let has: Vec<pcb::Layer> = b.stack.layers.iter().filter(|l| matches!(l.kind, pcb::StackKind::Signal | pcb::StackKind::Plane)).filter_map(|l| l.layer).collect();
+    let free = clip.board_items.iter_mut().filter(|i| !chosen || matches!(i.kind, pcb::Kind::Via(_) | pcb::Kind::Pad(_)));
+    for i in free.chain(clip.components.iter_mut().flat_map(|c| &mut c.footprint.items)) {
+        for l in layers_of(&mut i.kind) {
+            let pcb::Layer::Copper(k) = *l else { continue };
+            if k == from {
+                *l = pcb::Layer::Copper(to);
+            } else if k != 0 && (k >= to || !has.is_empty() && !has.contains(l)) {
+                return Err(Error::Refused(format!("the clipboard has copper on inner layer {k}, which this board does not have: add the layer (pcb.stackup), leave those objects out of the copy, or paste them onto one layer (edit.paste_special with `layer`)")));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Add the clipboard's objects to sheet or board `target`, moved by `delta`. Returns them, and a
 /// warning when some had to be left on no net.
-pub(super) fn insert(s: &mut Session, clip: Clip, delta: Point, target: usize) -> Result<(Vec<Sel>, Option<&'static str>)> {
+pub(super) fn insert(s: &mut Session, mut clip: Clip, delta: Point, target: usize) -> Result<(Vec<Sel>, Option<&'static str>)> {
+    if clip.kind == "board" {
+        onto_stack(&mut clip, board_mut(s, target)?, false)?;
+    }
     let mut out = vec![];
     let mut named = true;
     match clip.kind.as_str() {

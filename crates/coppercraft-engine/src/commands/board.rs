@@ -409,6 +409,32 @@ mod tests {
     }
 
     #[test]
+    fn a_bottom_designator_moved_reads_the_way_asked() {
+        for part in [0.0, 45.0, 90.0] {
+            let mut s = crate::Session::default();
+            s.run("pcb.board.add", serde_json::json!({"name": "Main"})).unwrap();
+            s.run("pcb.place.footprint", serde_json::json!({"board": 0, "part": "RES-0603", "at": ["10mm", "10mm"], "designator": "R1", "bottom": true, "rotation": part})).unwrap();
+            for command in ["pcb.text.move", "edit.align.position_component_text"] {
+                let params = match command {
+                    "pcb.text.move" => serde_json::json!({"board": 0, "designator": "R1", "rotation": 0}),
+                    _ => serde_json::json!({"board": 0, "designator": "top"}),
+                };
+                s.run(command, params).unwrap();
+                let c = &s.project.boards[0].components[0];
+                assert!(c.placement.mirror);
+                let t = c.footprint.items.iter().find_map(|i| match &i.kind {
+                    pcb::Kind::Text(t) if t.text == "R1" || t.text == ".Designator" => Some(t),
+                    _ => None,
+                }).unwrap();
+                let placed = coppercraft_gerber::font::placed_text(&pcb::Text { text: "R1".into(), ..t.clone() }, &c.placement.xf());
+                // As free bottom text at the same anchor, reading left to right.
+                let free = pcb::Text { angle: 0.0, mirror: true, ..placed.clone() };
+                assert_eq!(coppercraft_gerber::font::board_text(&placed), coppercraft_gerber::font::board_text(&free), "{command}, part at {part}");
+            }
+        }
+    }
+
+    #[test]
     fn polygon_outline_rounds_corners_and_refuses_bad_shapes() {
         let mut s = board();
         let r = s.run("pcb.outline.polygon", json!({"points": [[0, 0], ["40mm", 0], ["40mm", "20mm"], ["20mm", "30mm"], [0, "20mm"]], "corner_radius": "1mm"})).unwrap();
