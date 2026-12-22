@@ -1,20 +1,44 @@
-//! The Home page: a document tab shown at start when no project was given, with ways in (new,
-//! open, examples, Altium import), the last ten projects and the shortcuts to learn first.
-//! Recent projects live in the app data folder (recent.txt, one path per line). Dev runs
+//! The Home page: a document tab shown at start when no project was given. A grid of sections:
+//! Start (new, open, Altium import) and the last ten projects with when they were opened, What's
+//! new in this version (release-notes.toml), picture cards for the bundled examples
+//! (assets/home, made by scripts/home-images.sh) and Learn (the guide and the first shortcuts).
+//! Recent projects live in the app data folder (recent.txt, one `unix seconds<TAB>path` per line). Dev runs
 //! (`COPPERCRAFT_SHOT`) start in the editor unless `COPPERCRAFT_HOME=1`, and never touch Recent.
 
-use super::{Shell, new_project};
+use super::{Shell, new_project, release_notes};
 use egui::{Align2, Color32, FontId, Rect, RichText, Sense, Stroke, StrokeKind, TextureHandle, Vec2, pos2, vec2};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 const RECENT_MAX: usize = 10;
 const COPPER: Color32 = Color32::from_rgb(0xE8, 0x8D, 0x55);
 const GOLD: Color32 = Color32::from_rgb(0xD6, 0xAF, 0x5F); // "Craft": the brand mark's gold mid-tone
 
-const EXAMPLES: [(&str, &str, &str); 3] = [
-    ("LED Board", "A header, a resistor and an LED on a small two-layer board", new_project::LED_BOARD),
-    ("USB LED Board", "USB-C, a 3.3 V LDO, an LED and a button, routed", new_project::USB_LED_BOARD),
-    ("RP2040 Hierarchy Demo", "Six schematic sheets and a routed 33-part board", new_project::RP2040_HIERARCHY),
+/// A bundled example: its picture (made by scripts/home-images.sh) and the command script it
+/// opens, which is also a file under examples/.
+pub(super) struct Example {
+    pub name: &'static str,
+    pub about: &'static str,
+    /// The script, relative to the repository root.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub path: &'static str,
+    pub source: &'static str,
+    pub picture: &'static [u8],
+}
+
+macro_rules! example {
+    ($name:expr, $about:expr, $path:expr, $pic:expr) => {
+        Example { name: $name, about: $about, path: $path, source: include_str!(concat!("../../../../", $path)), picture: include_bytes!(concat!("../../assets/home/", $pic, ".png")) }
+    };
+}
+
+pub(super) const EXAMPLES: [Example; 6] = [
+    example!("LED Board", "A header, a resistor and an LED on a small two-layer board", "examples/led-board/design.json", "led-board"),
+    example!("USB LED Board", "USB-C, a 3.3 V LDO, an LED and a button, routed", "examples/usb_led_board.json", "usb-led-board"),
+    example!("RP2040 Minimal", "An RP2040 with USB-C, flash and a crystal on two layers", "examples/rp2040-min/design.json", "rp2040-min"),
+    example!("RP2040 Hierarchy Demo", "Six schematic sheets and a routed 33-part board", "examples/rp2040-hierarchy/design.json", "rp2040-hierarchy"),
+    example!("USB 4-Layer", "USB-C to a microcontroller on a four-layer stack-up", "examples/usb-4layer/design.json", "usb-4layer"),
+    example!("USB Hub", "A 4-port USB 2.0 hub controller test board", "examples/usb-hub/design.json", "usb-hub"),
 ];
 
 const SHORTCUTS: [(&[&str], &str); 5] = [
@@ -29,13 +53,19 @@ pub struct State {
     /// The Home tab is the one shown.
     pub active: bool,
     recent: Vec<PathBuf>,
+    /// When each recent project was last opened, in unix seconds.
+    opened: HashMap<PathBuf, u64>,
     logo: Option<TextureHandle>,
+    pictures: Vec<Option<TextureHandle>>,
+    /// What's new lists every release instead of the running one.
+    all_notes: bool,
     error: Option<String>,
 }
 
 impl State {
     pub fn new(show: bool) -> Self {
-        Self { active: show, recent: load_recent(), logo: None, error: None }
+        let (recent, opened) = load_recent();
+        Self { active: show, recent, opened, logo: None, pictures: vec![], all_notes: false, error: None }
     }
 
     /// Recent projects, newest first.
@@ -46,6 +76,7 @@ impl State {
     /// File > Recent Projects > Clear Recent Projects.
     pub fn clear_recent(&mut self) {
         self.recent.clear();
+        self.opened.clear();
         if let Some(file) = recent_file() {
             let _ = std::fs::remove_file(file);
         }
@@ -58,10 +89,11 @@ impl State {
         }
         let path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
         self.recent.retain(|p| *p != path);
+        self.opened.insert(path.clone(), now());
         self.recent.insert(0, path);
         self.recent.truncate(RECENT_MAX);
         if let Some(file) = recent_file() {
-            let text: String = self.recent.iter().map(|p| format!("{}\n", p.display())).collect();
+            let text: String = self.recent.iter().map(|p| format!("{}\t{}\n", self.opened.get(p).copied().unwrap_or(0), p.display())).collect();
             let _ = std::fs::create_dir_all(file.parent().unwrap_or(Path::new("."))).and_then(|_| std::fs::write(&file, text));
         }
     }
@@ -82,9 +114,40 @@ fn recent_file() -> Option<PathBuf> {
     eframe::storage_dir("Coppercraft").map(|d| d.join("recent.txt"))
 }
 
-fn load_recent() -> Vec<PathBuf> {
+fn now() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+fn load_recent() -> (Vec<PathBuf>, HashMap<PathBuf, u64>) {
     let text = recent_file().and_then(|f| std::fs::read_to_string(f).ok()).unwrap_or_default();
-    text.lines().filter(|l| !l.trim().is_empty()).map(PathBuf::from).take(RECENT_MAX).collect()
+    let mut opened = HashMap::new();
+    let recent = text
+        .lines()
+        .filter_map(|l| {
+            let (secs, path) = l.split_once('\t')?;
+            let path = PathBuf::from(path);
+            opened.insert(path.clone(), secs.parse().ok()?);
+            Some(path)
+        })
+        .take(RECENT_MAX)
+        .collect();
+    (recent, opened)
+}
+
+/// "5 minutes ago", "yesterday", "3 weeks ago" for a time `then` seen at `now` (unix seconds).
+fn ago(now: u64, then: u64) -> String {
+    let s = now.saturating_sub(then);
+    let n = |v: u64, unit: &str| format!("{v} {unit}{} ago", if v == 1 { "" } else { "s" });
+    match s {
+        0..60 => "just now".into(),
+        60..3600 => n(s / 60, "minute"),
+        3600..86_400 => n(s / 3600, "hour"),
+        86_400..172_800 => "yesterday".into(),
+        172_800..1_209_600 => n(s / 86_400, "day"),
+        1_209_600..5_184_000 => n(s / 604_800, "week"),
+        5_184_000..31_536_000 => n(s / 2_592_000, "month"),
+        _ => n(s / 31_536_000, "year"),
+    }
 }
 
 enum Act {
@@ -94,6 +157,7 @@ enum Act {
     Example(usize),
     Recent(PathBuf),
     Guide,
+    Notes,
 }
 
 impl Shell {
@@ -123,6 +187,12 @@ impl Shell {
         self.home.active = true;
     }
 
+    /// Help > Release Notes: Home, with What's new listing every release.
+    pub(super) fn home_notes(&mut self) {
+        self.home.active = true;
+        self.home.all_notes = true;
+    }
+
     /// Draw the Home page in place of the editor; false when another document is shown.
     pub(super) fn home_page(&mut self, ui: &mut egui::Ui) -> bool {
         if !self.home.active {
@@ -133,11 +203,11 @@ impl Shell {
         let t = solidcraft_theme::Tokens::get();
         let mut act = None;
         egui::CentralPanel::default().frame(egui::Frame::NONE.fill(t.file_background)).show(ui, |ui| {
-            egui::ScrollArea::vertical().show(ui, |ui| act = self.home_body(ui));
+            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| act = self.home_body(ui));
         });
         match act {
             None => {}
-            Some(Act::New) => self.np_show(),
+            Some(Act::New) => self.dispatch("app.new.project"),
             Some(Act::Open) => self.dispatch("app.open_project"),
             Some(Act::Import) => {
                 if let Some(path) = crate::shell::dialog::FileDialog::new().add_filter("Altium project or document", &["PrjPcb", "SchDoc", "PcbDoc"]).pick_file() {
@@ -153,6 +223,9 @@ impl Shell {
                 ui.ctx().request_repaint();
             }
             Some(Act::Guide) => self.dispatch("help.getting_started"),
+            Some(Act::Notes) => {
+                self.home.all_notes = !self.home.all_notes;
+            }
             Some(Act::Recent(path)) => {
                 self.open(&path);
                 if self.home.active {
@@ -164,7 +237,7 @@ impl Shell {
     }
 
     pub(super) fn open_home_example(&mut self, index: usize) {
-        let (name, _, source) = EXAMPLES[index];
+        let Example { name, source, .. } = EXAMPLES[index];
         match new_project::session_from(&new_project::script(source)) {
             Ok(s) => self.np_use(s, format!("opened the {name} example (File > Save Project As to keep a copy)")),
             Err(e) => self.home.error = Some(format!("The {name} example did not build: {e}")),
@@ -175,11 +248,10 @@ impl Shell {
         let t = solidcraft_theme::Tokens::get();
         let mut act = None;
         let full = ui.available_width();
-        let width = full.clamp(640.0, 1180.0);
+        let width = (full - 2.0 * 32.0).clamp(560.0, 1640.0);
         let margin = ((full - width) / 2.0).max(24.0);
         let logo = self.home.logo.get_or_insert_with(|| crate::splash::logo_texture(ui.ctx())).id();
-        // Sit a little below the top on tall windows rather than hugging the tab bar.
-        ui.add_space((ui.available_height() * 0.1).clamp(40.0, 140.0));
+        ui.add_space((ui.available_height() * 0.06).clamp(28.0, 72.0));
         ui.horizontal(|ui| {
             ui.add_space(margin);
             ui.add(egui::Image::new((logo, Vec2::splat(64.0))));
@@ -194,65 +266,192 @@ impl Shell {
                 ui.label(RichText::new(super::home_version_line()).color(t.file_dim));
             });
         });
-        ui.add_space(28.0);
+        ui.add_space(26.0);
         if let Some(e) = &self.home.error {
             ui.horizontal(|ui| {
                 ui.add_space(margin);
-                ui.label(RichText::new(e).color(solidcraft_theme::Tokens::get().error));
+                ui.label(RichText::new(e).color(t.error));
             });
             ui.add_space(12.0);
         }
         let gap = 28.0;
-        let col = (width - 2.0 * gap) / 3.0;
+        // Start, Recent and What's new side by side; one under another on a narrow window.
+        let wide = width >= 1000.0;
+        let col = if wide { (width - 2.0 * gap) / 3.0 } else { width };
+        let sections: [fn(&mut Self, &mut egui::Ui, f32) -> Option<Act>; 3] = [Self::home_start, Self::home_recent, Self::home_news];
+        if wide {
+            ui.horizontal_top(|ui| {
+                ui.add_space(margin);
+                ui.spacing_mut().item_spacing.x = gap;
+                for section in sections {
+                    column(ui, col, |ui| act = act.take().or(section(self, ui, col)));
+                }
+            });
+        } else {
+            for section in sections {
+                ui.horizontal_top(|ui| {
+                    ui.add_space(margin);
+                    column(ui, col, |ui| act = act.take().or(section(self, ui, col)));
+                });
+                ui.add_space(gap);
+            }
+        }
+        ui.add_space(34.0);
         ui.horizontal_top(|ui| {
             ui.add_space(margin);
-            ui.spacing_mut().item_spacing.x = gap;
-            column(ui, col, |ui| {
-                heading(ui, "Start");
-                if tile(ui, "new", "New Project", "A folder with a schematic, a board and version control") {
-                    act = Some(Act::New);
+            column(ui, width, |ui| act = act.take().or(self.home_examples(ui, width, gap)));
+        });
+        ui.add_space(34.0);
+        ui.horizontal_top(|ui| {
+            ui.add_space(margin);
+            column(ui, width, |ui| act = act.take().or(self.home_learn(ui, width, gap)));
+        });
+        ui.add_space(48.0);
+        act
+    }
+
+    fn home_start(&mut self, ui: &mut egui::Ui, _w: f32) -> Option<Act> {
+        let mut act = None;
+        heading(ui, "Start");
+        if tile(ui, "new", "New Project", "A folder with a schematic, a board and version control") {
+            act = Some(Act::New);
+        }
+        if tile(ui, "open", "Open Project", "A .ccprj project, a document or a command script") {
+            act = Some(Act::Open);
+        }
+        if tile(ui, "import", "Import Altium Project", "A .PrjPcb with its schematics and boards") {
+            act = Some(Act::Import);
+        }
+        act
+    }
+
+    fn home_recent(&mut self, ui: &mut egui::Ui, _w: f32) -> Option<Act> {
+        let t = solidcraft_theme::Tokens::get();
+        let mut act = None;
+        heading(ui, "Recent projects");
+        if self.home.recent.is_empty() {
+            ui.label(RichText::new("Projects you create, open or save appear here.").color(t.file_dim));
+        }
+        let now = now();
+        for p in &self.home.recent {
+            let when = self.home.opened.get(p).filter(|s| **s > 0).map(|s| ago(now, *s));
+            if recent_row(ui, p, when.as_deref()) {
+                act = Some(Act::Recent(p.clone()));
+            }
+        }
+        act
+    }
+
+    /// What's new in the running version (or every release, after "See all release notes").
+    fn home_news(&mut self, ui: &mut egui::Ui, w: f32) -> Option<Act> {
+        let t = solidcraft_theme::Tokens::get();
+        let mut act = None;
+        let version = crate::version_label();
+        let Some((newest, exact)) = release_notes::for_version(&version) else {
+            heading(ui, "What's new");
+            ui.label(RichText::new("No release notes are bundled with this build.").color(t.file_dim));
+            return None;
+        };
+        let all = self.home.all_notes;
+        heading(ui, &if all { "Release notes".to_string() } else { format!("What's new in Version {}", newest.version) });
+        let releases: &[release_notes::Release] = if all { release_notes::all() } else { std::slice::from_ref(newest) };
+        let frame = egui::Frame::new().fill(t.file_surface).stroke(Stroke::new(1.0, t.file_border)).corner_radius(8.0).inner_margin(egui::Margin { left: 20, right: 16, top: 14, bottom: 14 });
+        let r = frame.show(ui, |ui| {
+            ui.set_width(w - 38.0);
+            ui.spacing_mut().item_spacing.y = 0.0;
+            for (n, rel) in releases.iter().enumerate() {
+                if n > 0 {
+                    ui.add_space(10.0);
+                    ui.separator();
+                    ui.add_space(8.0);
                 }
-                if tile(ui, "open", "Open Project", "A .ccprj project, a document or a command script") {
-                    act = Some(Act::Open);
+                if all {
+                    ui.label(RichText::new(format!("Version {}", rel.version)).size(13.5).strong().color(t.text));
                 }
-                if tile(ui, "import", "Import Altium Project", "A .PrjPcb with its schematics and boards") {
-                    act = Some(Act::Import);
+                ui.label(RichText::new(format!("{}  ·  {}", rel.title, rel.date)).size(12.0).color(GOLD));
+                ui.add_space(8.0);
+                for item in &rel.items {
+                    news_item(ui, w - 38.0, &item.title, &item.about);
                 }
-                ui.add_space(14.0);
-                heading(ui, "Open Example");
-                for (i, (name, about, _)) in EXAMPLES.iter().enumerate() {
-                    if tile(ui, "board", name, about) {
+            }
+            if !exact && !all {
+                ui.add_space(2.0);
+                ui.label(RichText::new(format!("This is development build {version}; these are the notes for the newest release.")).size(11.5).color(t.file_dim));
+            }
+            ui.add_space(8.0);
+            if ui.link(if all { "Show only this version" } else { "See all release notes" }).clicked() {
+                act = Some(Act::Notes);
+            }
+        });
+        // The brand's gold edge on the card.
+        let edge = r.response.rect;
+        ui.painter().line_segment([edge.left_top() + vec2(1.0, 8.0), edge.left_bottom() + vec2(1.0, -8.0)], Stroke::new(3.0, GOLD));
+        act
+    }
+
+    /// Picture cards for the bundled examples.
+    fn home_examples(&mut self, ui: &mut egui::Ui, width: f32, gap: f32) -> Option<Act> {
+        let mut act = None;
+        heading(ui, "Example projects");
+        let cols = if width >= 1000.0 { 3 } else if width >= 700.0 { 2 } else { 1 };
+        let card_w = (width - gap * (cols - 1) as f32) / cols as f32;
+        if self.home.pictures.is_empty() {
+            self.home.pictures = EXAMPLES.iter().map(|e| load_picture(ui.ctx(), e)).collect();
+        }
+        for row in (0..EXAMPLES.len()).collect::<Vec<_>>().chunks(cols) {
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = gap;
+                for &i in row {
+                    if example_card(ui, card_w, &EXAMPLES[i], self.home.pictures[i].as_ref()) {
                         act = Some(Act::Example(i));
                     }
                 }
             });
-            column(ui, col, |ui| {
-                heading(ui, "Recent projects");
-                if self.home.recent.is_empty() {
-                    ui.label(RichText::new("Projects you create, open or save appear here.").color(t.file_dim));
-                }
-                for p in &self.home.recent {
-                    if recent_row(ui, p) {
-                        act = Some(Act::Recent(p.clone()));
-                    }
-                }
-            });
-            column(ui, col, |ui| {
-                heading(ui, "Getting started");
-                ui.label(RichText::new("Shortcuts are key sequences: press the letters one after another, in the editor.").color(t.file_dim));
-                ui.add_space(8.0);
-                for (keys, what) in SHORTCUTS {
-                    shortcut_row(ui, keys, what);
-                }
-                shortcut_row(ui, &["File", "Fabrication Outputs"], "Gerber and drill files for the fab");
-                if ui.link("Step-by-step guide: Help > Getting Started").clicked() {
-                    act = Some(Act::Guide);
-                }
-            });
-        });
-        ui.add_space(40.0);
+            ui.add_space(gap - 6.0);
+        }
         act
     }
+
+    fn home_learn(&mut self, ui: &mut egui::Ui, width: f32, gap: f32) -> Option<Act> {
+        let t = solidcraft_theme::Tokens::get();
+        let mut act = None;
+        heading(ui, "Learn");
+        let two = width >= 800.0;
+        let col = if two { (width - gap) / 2.0 } else { width };
+        let guide = |ui: &mut egui::Ui, act: &mut Option<Act>| {
+            if tile(ui, "guide", "Getting Started", "From an empty project to fab files, step by step") {
+                *act = Some(Act::Guide);
+            }
+            if tile(ui, "notes", "Release Notes", "Everything that is new, release by release") {
+                *act = Some(Act::Notes);
+            }
+        };
+        let keys = |ui: &mut egui::Ui| {
+            ui.label(RichText::new("Shortcuts are key sequences: press the letters one after another, in the editor.").color(t.file_dim));
+            ui.add_space(4.0);
+            for (keys, what) in SHORTCUTS {
+                shortcut_row(ui, keys, what);
+            }
+            shortcut_row(ui, &["File", "Fabrication Outputs"], "Gerber and drill files for the fab");
+        };
+        if two {
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = gap;
+                column(ui, col, |ui| guide(ui, &mut act));
+                column(ui, col, keys);
+            });
+        } else {
+            guide(ui, &mut act);
+            keys(ui);
+        }
+        act
+    }
+}
+
+fn load_picture(ctx: &egui::Context, e: &Example) -> Option<TextureHandle> {
+    let img = image::load_from_memory(e.picture).ok()?.to_rgba8();
+    let opts = egui::TextureOptions { mipmap_mode: Some(egui::TextureFilter::Linear), ..egui::TextureOptions::LINEAR };
+    Some(ctx.load_texture(format!("home-example-{}", e.name), egui::ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], img.as_raw()), opts))
 }
 
 fn column(ui: &mut egui::Ui, w: f32, body: impl FnOnce(&mut egui::Ui)) {
@@ -266,6 +465,26 @@ fn column(ui: &mut egui::Ui, w: f32, body: impl FnOnce(&mut egui::Ui)) {
 fn heading(ui: &mut egui::Ui, text: &str) {
     ui.label(RichText::new(text.to_uppercase()).size(11.5).strong().color(solidcraft_theme::Tokens::get().file_dim));
     ui.add_space(2.0);
+}
+
+/// Wrapped text laid out at `wrap` points wide, at most `rows` lines.
+fn wrapped(ui: &egui::Ui, text: &str, size: f32, color: Color32, wrap: f32, rows: usize) -> std::sync::Arc<egui::Galley> {
+    let mut job = egui::text::LayoutJob::simple(text.to_string(), FontId::proportional(size), color, wrap);
+    job.wrap.max_rows = rows;
+    job.wrap.break_anywhere = false;
+    ui.fonts_mut(|f| f.layout_job(job))
+}
+
+/// One headline of What's new: a gold bullet, the title and a wrapped line of help.
+fn news_item(ui: &mut egui::Ui, width: f32, title: &str, about: &str) {
+    let t = solidcraft_theme::Tokens::get();
+    let indent = 18.0;
+    let head = wrapped(ui, title, 13.5, t.text, width - indent, 2);
+    let body = wrapped(ui, about, 12.0, t.file_dim, width - indent, 4);
+    let (r, _) = ui.allocate_exact_size(vec2(width, head.size().y + 2.0 + body.size().y + 11.0), Sense::hover());
+    ui.painter().circle_filled(pos2(r.left() + 4.0, r.top() + 8.0), 3.0, GOLD);
+    ui.painter().galley(pos2(r.left() + indent, r.top()), head.clone(), t.text);
+    ui.painter().galley(pos2(r.left() + indent, r.top() + head.size().y + 2.0), body, t.file_dim);
 }
 
 /// A clickable card with a glyph, a title and one line of help.
@@ -283,10 +502,38 @@ fn tile(ui: &mut egui::Ui, glyph: &str, title: &str, about: &str) -> bool {
     resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
 }
 
-fn recent_row(ui: &mut egui::Ui, path: &Path) -> bool {
+/// An example: its picture over a title and a line of help; the border warms on hover.
+fn example_card(ui: &mut egui::Ui, w: f32, e: &Example, picture: Option<&TextureHandle>) -> bool {
+    let t = solidcraft_theme::Tokens::get();
+    let pic_h = (w * 0.625).round();
+    let (r, resp) = ui.allocate_exact_size(vec2(w, pic_h + 74.0), Sense::click());
+    let hover = resp.hovered();
+    let p = ui.painter();
+    p.rect(r, 8.0, if hover { t.file_rail_hover } else { t.file_surface }, Stroke::new(1.0, if hover { COPPER } else { t.file_border }), StrokeKind::Inside);
+    let pic = Rect::from_min_size(r.min + vec2(1.0, 1.0), vec2(w - 2.0, pic_h));
+    match picture {
+        Some(tex) => {
+            egui::Image::new((tex.id(), pic.size())).corner_radius(egui::CornerRadius { nw: 7, ne: 7, sw: 0, se: 0 }).paint_at(ui, pic);
+        }
+        None => {
+            ui.painter().rect_filled(pic, egui::CornerRadius { nw: 7, ne: 7, sw: 0, se: 0 }, t.file_background);
+        }
+    }
+    let p = ui.painter();
+    p.line_segment([pic.left_bottom(), pic.right_bottom()], Stroke::new(1.0, t.file_border));
+    p.text(pos2(r.left() + 16.0, pic.bottom() + 20.0), Align2::LEFT_CENTER, e.name, FontId::proportional(15.0), t.text);
+    if hover {
+        p.text(pos2(r.right() - 16.0, pic.bottom() + 20.0), Align2::RIGHT_CENTER, "Open example", FontId::proportional(12.0), COPPER);
+    }
+    let about = wrapped(ui, e.about, 12.0, t.file_dim, w - 32.0, 2);
+    ui.painter().galley(pos2(r.left() + 16.0, pic.bottom() + 36.0), about, t.file_dim);
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+}
+
+fn recent_row(ui: &mut egui::Ui, path: &Path, when: Option<&str>) -> bool {
     let t = solidcraft_theme::Tokens::get();
     let missing = !path.exists();
-    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 42.0), Sense::click());
+    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 44.0), Sense::click());
     if resp.hovered() && !missing {
         ui.painter().rect_filled(r, 5.0, t.file_rail_hover);
     }
@@ -296,9 +543,16 @@ fn recent_row(ui: &mut egui::Ui, path: &Path) -> bool {
     let dir = if !home.is_empty() && dir.starts_with(&home) { format!("~{}", &dir[home.len()..]) } else { dir };
     paint_glyph(ui.painter(), Rect::from_center_size(pos2(r.left() + 16.0, r.center().y), Vec2::splat(16.0)), "board", if missing { t.file_dim } else { COPPER });
     let ink = if missing { t.file_dim } else { t.text };
-    ui.painter().text(pos2(r.left() + 34.0, r.top() + 13.0), Align2::LEFT_CENTER, if missing { format!("{name} (missing)") } else { name }, FontId::proportional(13.5), ink);
+    // The time sits at the right of the name line; the name gives way to it.
+    let time = when.map(|w| ui.painter().layout_no_wrap(w.to_string(), FontId::proportional(11.5), t.file_dim));
+    let time_w = time.as_ref().map_or(0.0, |g| g.size().x + 12.0);
+    if let Some(g) = time {
+        ui.painter().galley(pos2(r.right() - g.size().x - 6.0, r.top() + 13.0 - g.size().y / 2.0), g, t.file_dim);
+    }
+    let title = egui::WidgetText::from(RichText::new(if missing { format!("{name} (missing)") } else { name }).size(13.5).color(ink)).into_galley(ui, Some(egui::TextWrapMode::Truncate), r.width() - 40.0 - time_w, egui::TextStyle::Body);
+    ui.painter().galley(pos2(r.left() + 34.0, r.top() + 13.0 - title.size().y / 2.0), title, ink);
     let dir = egui::WidgetText::from(RichText::new(dir).size(11.5).color(t.file_dim)).into_galley(ui, Some(egui::TextWrapMode::Truncate), r.width() - 40.0, egui::TextStyle::Body);
-    ui.painter().galley(pos2(r.left() + 34.0, r.top() + 22.0), dir, t.file_dim);
+    ui.painter().galley(pos2(r.left() + 34.0, r.top() + 24.0), dir, t.file_dim);
     let resp = resp.on_hover_text(path.display().to_string());
     !missing && resp.clicked()
 }
@@ -344,11 +598,85 @@ fn paint_glyph(p: &egui::Painter, r: Rect, glyph: &str, ink: Color32) {
             p.line_segment([at(0.02, 0.50), at(0.62, 0.50)], s);
             p.line(vec![at(0.45, 0.33), at(0.62, 0.50), at(0.45, 0.67)], s);
         }
+        "guide" => {
+            // An open book.
+            p.line(vec![at(0.50, 0.22), at(0.30, 0.12), at(0.04, 0.16), at(0.04, 0.84), at(0.30, 0.80), at(0.50, 0.90)], s);
+            p.line(vec![at(0.50, 0.22), at(0.70, 0.12), at(0.96, 0.16), at(0.96, 0.84), at(0.70, 0.80), at(0.50, 0.90)], s);
+            p.line_segment([at(0.50, 0.22), at(0.50, 0.90)], s);
+            p.line_segment([at(0.66, 0.34), at(0.84, 0.36)], Stroke::new(1.6, COPPER));
+        }
+        "notes" => {
+            // A sheet with a star-less list: a gold bullet and lines.
+            p.rect_stroke(Rect::from_min_max(at(0.15, 0.05), at(0.85, 0.95)), 2.0, s, StrokeKind::Middle);
+            for y in [0.28, 0.50, 0.72] {
+                p.circle_filled(at(0.30, y), r.width() * 0.045, COPPER);
+                p.line_segment([at(0.44, y), at(0.72, y)], s);
+            }
+        }
         _ => {
             // A board: an outline with a trace and a via.
             p.rect_stroke(Rect::from_min_max(at(0.05, 0.12), at(0.95, 0.88)), 3.0, s, StrokeKind::Middle);
             p.line(vec![at(0.22, 0.66), at(0.45, 0.66), at(0.62, 0.40)], Stroke::new(1.8, COPPER));
             p.circle_stroke(at(0.70, 0.36), r.width() * 0.09, Stroke::new(1.6, COPPER));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn root() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+    }
+
+    /// Every card points at a script in examples/, has a decodable picture, and is one scripts/home_images.py draws.
+    #[test]
+    fn every_example_card_points_at_an_existing_example() {
+        let images = std::fs::read_to_string(root().join("scripts/home_images.py")).unwrap();
+        for e in &EXAMPLES {
+            assert!(root().join(e.path).is_file(), "{}: {} does not exist", e.name, e.path);
+            assert!(e.path.starts_with("examples/"), "{}: only our own examples belong on Home", e.name);
+            serde_json::from_str::<serde_json::Value>(e.source).unwrap_or_else(|err| panic!("{}: {err}", e.name));
+            assert!(images.contains(e.path), "{}: scripts/home_images.py does not draw {}", e.name, e.path);
+            let pic = image::load_from_memory(e.picture).unwrap_or_else(|err| panic!("{}: bad picture: {err}", e.name));
+            assert!(e.picture.len() < 150 * 1024, "{}: picture is {} KB, aim under 150", e.name, e.picture.len() / 1024);
+            assert_eq!(pic.width() * 10, pic.height() * 16, "{}: pictures are 16:10", e.name);
+            assert!(!e.about.is_empty() && !e.about.contains('\u{2014}'));
+        }
+    }
+
+    #[test]
+    fn times_read_naturally() {
+        assert_eq!(ago(1000, 990), "just now");
+        assert_eq!(ago(1000, 1000 - 60), "1 minute ago");
+        assert_eq!(ago(10_000, 10_000 - 3 * 3600), "3 hours ago");
+        assert_eq!(ago(1_000_000, 1_000_000 - 86_400), "yesterday");
+        assert_eq!(ago(1_000_000, 1_000_000 - 5 * 86_400), "5 days ago");
+        assert_eq!(ago(10_000_000, 10_000_000 - 3 * 604_800), "3 weeks ago");
+        assert_eq!(ago(100_000_000, 100_000_000 - 90 * 86_400), "3 months ago");
+    }
+
+    /// The Home page draws, in a narrow and a very wide window, with and without What's new in full.
+    #[test]
+    fn the_page_draws_at_any_width() {
+        let ctx = egui::Context::default();
+        let mut shell = Shell::new(&ctx, None);
+        shell.home.active = true;
+        for (w, all) in [(700.0, false), (1280.0, false), (2560.0, true)] {
+            shell.home.all_notes = all;
+            let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(w, 1000.0))), ..Default::default() }, |ui| {
+                shell.home_body(ui);
+            });
+            out.textures_delta.clear();
+        }
+    }
+
+    #[test]
+    fn help_release_notes_shows_the_full_notes_on_home() {
+        let mut shell = Shell::new(&egui::Context::default(), None);
+        shell.home.active = false;
+        shell.dispatch("help.release_notes");
+        assert!(shell.home.active && shell.home.all_notes);
     }
 }

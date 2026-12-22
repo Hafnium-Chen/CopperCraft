@@ -72,6 +72,14 @@ pub fn logo_texture(ctx: &egui::Context) -> TextureHandle {
 /// line up.
 const HEADLESS: Vec2 = vec2(1600.0, 1000.0);
 
+/// `COPPERCRAFT_WINDOW=2560x1440` sets the size of an automated run (logical points), to check how a page lays out.
+fn headless_size() -> Vec2 {
+    std::env::var("COPPERCRAFT_WINDOW")
+        .ok()
+        .and_then(|v| v.split_once('x').and_then(|(w, h)| Some(vec2(w.trim().parse().ok()?, h.trim().parse().ok()?))))
+        .unwrap_or(HEADLESS)
+}
+
 /// An automated run (COPPERCRAFT_SHOT, _SHOT_SPLASH, _CLICKS, _KEYS, _FPS, or COPPERCRAFT_NO_PROMPT
 /// other than 0): the window must never be seen or take focus. It opens borderless far off
 /// screen (a hidden window is never painted, so it could not take a screenshot), does not
@@ -87,7 +95,7 @@ pub fn native_options(splash: bool) -> eframe::NativeOptions {
     if headless() {
         let viewport = egui::ViewportBuilder::default()
             .with_title("CopperCraft")
-            .with_inner_size(if splash { SPLASH } else { HEADLESS })
+            .with_inner_size(if splash { SPLASH } else { headless_size() })
             .with_position([-20_000.0, -20_000.0])
             .with_decorations(false)
             .with_active(false)
@@ -330,7 +338,7 @@ impl Boot {
             if headless() {
                 // Stay borderless and off screen: no frame, no maximise, no focus, never hidden
                 // (a hidden window would not paint the shots).
-                ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(HEADLESS));
+                ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(headless_size()));
                 self.phase = Phase::Fading(Instant::now());
             } else {
                 Self::grow(&ctx);
