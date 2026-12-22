@@ -879,7 +879,7 @@ impl Shell {
             }
         });
         ui.add_space(8.0);
-        if !self.tool_active() && self.st.tool.is_none() && self.pn_sheet_entry_props(ui) {
+        if !self.tool_active() && self.st.tool.is_none() && (self.pn_sheet_entry_props(ui) || self.pn_part_text_props(ui)) {
             return;
         }
         // The sheet's options only with no tool in hand: they would push the tool's fields out of sight.

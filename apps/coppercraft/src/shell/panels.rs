@@ -12,6 +12,7 @@ mod navigator;
 pub(super) use library::{PartDrag, footprint_preview};
 mod objects;
 mod params;
+pub(in crate::shell) mod part_text;
 mod query;
 mod schfilter;
 mod schprops;
