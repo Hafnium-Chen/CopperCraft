@@ -58,10 +58,10 @@ fn sample() -> Project {
             file: format!("{name}.SchDoc"),
             size: pt(mil(11000.0), mil(8500.0)),
             items: vec![
-                sch::Item { id: Id(100 + id.0), origin: None, kind: sch::Kind::Wire { points: vec![pt(0, 0), pt(mil(100.0), 0)], style: Default::default() } }.into(),
-                sch::Item { id: Id(200 + id.0), origin: None, kind: sch::Kind::Junction { at: pt(-5, 7) } }.into(),
-                sch::Item { id: Id(300 + id.0), origin: None, kind: sch::Kind::SignalHarness { points: vec![pt(0, 0), pt(mil(500.0), 0)], name: "SPI0".into() } }.into(),
-                sch::Item { id: Id(400 + id.0), origin: None, kind: sch::Kind::HarnessConnector(sch::HarnessConnector { at: pt(0, 0), size: pt(mil(1000.0), mil(600.0)), type_name: "SPI".into(), side: sch::Side::Right, entries: vec![sch::HarnessEntry { name: "SCK".into(), offset: mil(200.0) }], exit: None }) }.into(),
+                sch::Item { id: Id(100 + id.0), origin: None, style: Default::default(), kind: sch::Kind::Wire { points: vec![pt(0, 0), pt(mil(100.0), 0)], style: Default::default() } }.into(),
+                sch::Item { id: Id(200 + id.0), origin: None, style: Default::default(), kind: sch::Kind::Junction { at: pt(-5, 7) } }.into(),
+                sch::Item { id: Id(300 + id.0), origin: None, style: Default::default(), kind: sch::Kind::SignalHarness { points: vec![pt(0, 0), pt(mil(500.0), 0)], name: "SPI0".into() } }.into(),
+                sch::Item { id: Id(400 + id.0), origin: None, style: Default::default(), kind: sch::Kind::HarnessConnector(sch::HarnessConnector { at: pt(0, 0), size: pt(mil(1000.0), mil(600.0)), type_name: "SPI".into(), side: sch::Side::Right, entries: vec![sch::HarnessEntry { name: "SCK".into(), offset: mil(200.0) }], exit: None }) }.into(),
             ],
             params: vec![],
             template: if name == "Power" { "Compact".into() } else { String::new() },
@@ -69,6 +69,7 @@ fn sample() -> Project {
             frame: if name == "Power" { sch::SheetFrame { x_zones: 6, y_zones: 4, margin: mil(200.0), border_color: Some(0x112233) } } else { Default::default() },
             // Round-trips the header flag that shows port cross references.
             port_xrefs: name == "Power",
+            imported: u32::from(name == "Power"),
         }.into());
     }
     let bid = p.new_id();
@@ -299,7 +300,7 @@ fn schematic_text_fonts_round_trip_and_the_default_writes_none() {
     let text = |font| sch::Kind::Text(sch::Text { at: pt(0, 0), text: "Note".into(), size: 1_270_000, angle: 0.0, justify: sch::Justify::BottomLeft, font });
     for kind in [label(pcb::TextFont::Stroke), label(tt.clone()), text(pcb::TextFont::Stroke), text(tt.clone())] {
         let id = p.new_id();
-        p.sheets[0].items.push(sch::Item { id, origin: None, kind }.into());
+        p.sheets[0].items.push(sch::Item { id, origin: None, style: Default::default(), kind }.into());
     }
     let s = sheet_text(&p.sheets[0]).unwrap();
     assert_eq!(parse_sheet(&s, "").unwrap(), *p.sheets[0]);
@@ -313,7 +314,7 @@ fn drawing_order_round_trips_and_restacking_one_item_changes_its_line_only() {
     let mut p = sample();
     for n in 0..4 {
         let id = p.new_id();
-        p.sheets[0].items.push(sch::Item { id, origin: None, kind: sch::Kind::Junction { at: pt(n, 0) } }.into());
+        p.sheets[0].items.push(sch::Item { id, origin: None, style: Default::default(), kind: sch::Kind::Junction { at: pt(n, 0) } }.into());
     }
     let before = sheet_text(&p.sheets[0]).unwrap();
     assert!(!before.contains("\"z\""), "items in Id order write no layer");
@@ -335,7 +336,7 @@ fn legacy_schematic_without_layers_reads_items_in_file_order() {
     let sheet = &mut project.sheets[0];
     sheet.items.clear();
     for id in [Id(23), Id(37)] {
-        sheet.items.push(sch::Item { id, origin: None, kind: sch::Kind::Junction { at: pt(0, 0) } }.into());
+        sheet.items.push(sch::Item { id, origin: None, style: Default::default(), kind: sch::Kind::Junction { at: pt(0, 0) } }.into());
     }
     // Write the original ccsch 1 record directly, without the new layer wrapper.
     let canonical = sheet_text(sheet).unwrap();
@@ -360,7 +361,7 @@ fn restacking_an_already_layered_sheet_has_a_deterministic_round_trip() {
     let sheet = &mut project.sheets[0];
     sheet.items.clear();
     for id in [1, 3, 5, 2, 4, 6] {
-        sheet.items.push(sch::Item { id: Id(id), origin: None, kind: sch::Kind::Junction { at: pt(0, 0) } }.into());
+        sheet.items.push(sch::Item { id: Id(id), origin: None, style: Default::default(), kind: sch::Kind::Junction { at: pt(0, 0) } }.into());
     }
     let layered = sheet_text(sheet).unwrap();
     assert!(layered.contains("\"z\":"));

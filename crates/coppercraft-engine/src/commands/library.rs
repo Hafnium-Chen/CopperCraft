@@ -77,11 +77,15 @@ pub fn build_part(s: &Session, a: &Value) -> Result<(coppercraft_parts::Part, Ve
                 pins.push(PinSpec { number: number.into(), name: "EP".into(), kind: make::Kind2::Passive, side: Some(make::SideName::Bottom) });
             }
             source = Some(record);
+            let mut fp = fp;
+            super::part_3d::add_estimated_body(&mut fp);
             fp
         }
         FootprintArg::Gen(v) => {
             let g = v.get("generator").and_then(Value::as_str).ok_or_else(|| Error::Refused(format!("`footprint` is {{\"generator\": name, ...params}} or a library part id; generators: {}", coppercraft_parts::generate::GENERATORS.iter().map(|g| g.0).collect::<Vec<_>>().join(", "))))?;
-            coppercraft_parts::generate::footprint_for(g, &v).map_err(Error::Refused)?
+            let mut fp = coppercraft_parts::generate::footprint_for(g, &v).map_err(Error::Refused)?;
+            super::part_3d::add_estimated_body(&mut fp);
+            fp
         }
     };
     let params = match a.params {
@@ -123,6 +127,9 @@ cmd!(LIB_CREATE_PART, "library.create_part", "Make Part", "Make a part that is n
         } else if s.project_parts.contains(&part.id) && !replace {
             return Err(Error::Refused(format!("the project already has a part `{}`; send \"replace\": true to overwrite it, or give another `id`", part.id)));
         }
+        if pinned.is_none() && !s.project_parts.contains(&part.id) && let Some((from, _)) = s.pinned.get(&part.id) {
+            return Err(Error::Refused(format!("library `{from}` already has a part `{}`, which would hide one in the project's library; give this one another `id`", part.id)));
+        }
         if let Some(b) = coppercraft_parts::builtin().iter().find(|b| b.id.eq_ignore_ascii_case(&part.id) || (!part.mpn.is_empty() && b.mpn.eq_ignore_ascii_case(&part.mpn))) {
             return Err(Error::Refused(format!("the library already has `{}` (MPN {}); place that part with sch.place.part, or give this one another `id` and `mpn`", b.id, b.mpn)));
         }
@@ -149,18 +156,7 @@ fn project_lib(s: &Session) -> Result<std::path::PathBuf> {
 /// Where an import goes: `out` (a .cclib) or the project's own library. Merges `parts` in and, for the
 /// project's library, makes them searchable now. Returns the file written.
 pub(super) fn store_import(s: &mut Session, out: Option<&str>, parts: Vec<coppercraft_parts::Part>) -> Result<std::path::PathBuf> {
-    let own = s.project_lib_path();
-    let (file, into_project) = match out {
-        Some(o) => {
-            let f = std::path::PathBuf::from(o);
-            if f.extension().is_none_or(|e| e != coppercraft_parts::cclib::EXT) {
-                return Err(Error::Refused(format!("`out` is one library file ending in .cclib, not {o}; for example \"KiCad-Device.cclib\"")));
-            }
-            let same = own.as_ref() == Some(&f);
-            (f, same)
-        }
-        None => (project_lib(s)?, true),
-    };
+    let (file, into_project) = import_file(s, out)?;
     if !parts.is_empty() {
         coppercraft_parts::cclib::merge_into(&file, parts.iter().cloned()).map_err(|e| Error::Refused(e.to_string()))?;
     }
@@ -170,6 +166,65 @@ pub(super) fn store_import(s: &mut Session, out: Option<&str>, parts: Vec<copper
         }
     }
     Ok(file)
+}
+
+/// The library file an import writes (`out`, or the project's own), and whether that is the
+/// project's own.
+fn import_file(s: &mut Session, out: Option<&str>) -> Result<(std::path::PathBuf, bool)> {
+    let own = s.project_lib_path();
+    Ok(match out {
+        Some(o) => {
+            let f = std::path::PathBuf::from(o);
+            if f.extension().is_none_or(|e| e != coppercraft_parts::cclib::EXT) {
+                return Err(Error::Refused(format!("`out` is one library file ending in .cclib, not {o}; for example \"KiCad-Device.cclib\"")));
+            }
+            let same = own.as_ref() == Some(&f);
+            (f, same)
+        }
+        None => (project_lib(s)?, true),
+    })
+}
+
+/// Name a STEP file in `dir` for each part whose footprint has a model, and link it. A name that
+/// holds different bytes, on disk or for another footprint of this import, is left alone and the
+/// next of `name-2.step`, `name-3.step`... is used. Returns the files to write and what was renamed.
+fn model_files(dir: &std::path::Path, parts: &mut [coppercraft_parts::Part], models: &std::collections::BTreeMap<String, (String, Vec<u8>)>) -> (Vec<(String, Vec<u8>)>, Vec<String>) {
+    let (mut write, mut renamed): (Vec<(String, Vec<u8>)>, Vec<String>) = (vec![], vec![]);
+    let mut chosen: Vec<(String, &[u8])> = vec![];
+    for p in parts {
+        let Some((_, step)) = models.get(&p.footprint.name) else { continue };
+        let stem: String = p.footprint.name.chars().map(|c| if c.is_ascii_alphanumeric() || "-_.+".contains(c) { c } else { '_' }).collect();
+        let mut k = 1;
+        let file = loop {
+            let file = if k == 1 { format!("{stem}.step") } else { format!("{stem}-{k}.step") };
+            k += 1;
+            // Some file systems ignore case.
+            if let Some((n, b)) = chosen.iter().find(|(n, _)| n.eq_ignore_ascii_case(&file)) {
+                if *b == step.as_slice() {
+                    break n.clone();
+                }
+                continue;
+            }
+            let dest = dir.join(&file);
+            if dest.exists() {
+                if std::fs::read(&dest).ok().as_deref() != Some(step.as_slice()) {
+                    continue;
+                }
+            } else {
+                write.push((file.clone(), step.clone()));
+            }
+            chosen.push((file.clone(), step));
+            break file;
+        };
+        if file != format!("{stem}.step") {
+            let why = format!("the model of footprint {} is models/{file}: models/{stem}.step holds a different one", p.footprint.name);
+            if !renamed.contains(&why) {
+                renamed.push(why);
+            }
+        }
+        p.model3d = format!("models/{file}");
+    }
+    (write, renamed)
 }
 
 /// A path, or a list of them.
@@ -254,7 +309,7 @@ cmd!(LIB_IMPORT_KICAD, "library.import.kicad", "Import KiCad Library", "Turn KiC
             "next": "library.search {\"query\": ...} finds them; sch.place.part {\"part\": id}. They are Unverified until library.verify."}))
     });
 
-cmd!(LIB_IMPORT_ALTIUM, "library.import.altium", "Import Altium Library", "Turn Altium libraries and designs into parts, added to the library file `out` (a .cclib; default: the project's own library, where library.search finds them). `files` is a .SchLib, .PcbLib, .IntLib, .SchDoc, .PcbDoc or .PrjPcb, or a list of them: a project brings in every part placed in its sheets and board. Each symbol is paired with the footprint it names, found in the PcbLibs or boards given; a footprint used many times is stored once. `only` limits it to named symbols (library references). 3D models are left out (body outlines and heights are kept). Parts come in Unverified with their source recorded; check them against the datasheet before library.verify. Title blocks and symbols whose footprint is in none of the files are listed in `skipped` with the reason.", edits: false,
+cmd!(LIB_IMPORT_ALTIUM, "library.import.altium", "Import Altium Library", "Turn Altium libraries and designs into parts, added to the library file `out` (a .cclib; default: the project's own library, where library.search finds them). `files` is a .SchLib, .PcbLib, .IntLib, .SchDoc, .PcbDoc or .PrjPcb, or a list of them: a project brings in every part placed in its sheets and board. Each symbol is paired with the footprint it names, found in the PcbLibs or boards given; a footprint used many times is stored once. `only` limits it to named symbols (library references). A footprint's embedded STEP model is written to models/<footprint>.step beside `out` and linked as the part's 3D model (as <footprint>-2.step and so on when that name already holds a different model) with its offset, rotation about X, Y and Z, and standoff kept on the part's body. Parts come in Unverified with their source recorded; check them against the datasheet before library.verify. Title blocks and symbols whose footprint is in none of the files are listed in `skipped` with the reason.", edits: false,
     example: json!({"files": ["/path/to/Parts.SchLib", "/path/to/Parts.PcbLib"], "out": "Altium-Parts.cclib"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -270,11 +325,23 @@ cmd!(LIB_IMPORT_ALTIUM, "library.import.altium", "Import Altium Library", "Turn 
         if let Some(f) = files.iter().find(|f| !f.is_file()) {
             return Err(Error::Refused(format!("no file at {} (give the path of a .SchLib, .PcbLib, .IntLib, .SchDoc, .PcbDoc or .PrjPcb)", f.display())));
         }
-        let h = coppercraft_altium_import::library::harvest(&files, &a.only).map_err(|e| Error::Refused(e.to_string()))?;
+        let mut h = coppercraft_altium_import::library::harvest(&files, &a.only).map_err(|e| Error::Refused(e.to_string()))?;
+        // Each part whose footprint had an embedded STEP model links it as models/<footprint>.step beside the library.
+        let file = import_file(s, a.out.as_deref())?.0;
+        let dir = file.parent().unwrap_or(std::path::Path::new(".")).join("models");
+        let (models, renamed) = model_files(&dir, &mut h.parts, &h.models);
+        h.warnings.extend(renamed);
         let ids: Vec<String> = h.parts.iter().map(|p| p.id.clone()).collect();
         let skipped: Vec<_> = h.skipped.iter().take(100).map(|(n, why)| json!({"symbol": n, "reason": why})).collect();
-        let file = store_import(s, a.out.as_deref(), h.parts)?;
-        Ok(json!({"imported": ids.len(), "ids": ids, "out": file, "files": files.len(), "footprints": h.footprint_names, "skipped": skipped, "skipped_count": h.skipped.len(), "warnings": h.warnings,
+        if !models.is_empty() {
+            std::fs::create_dir_all(&dir).map_err(|e| Error::Refused(format!("cannot create {}: {e}", dir.display())))?;
+            for (n, b) in &models {
+                std::fs::write(dir.join(n), b).map_err(|e| Error::Refused(format!("cannot write {}: {e}", dir.join(n).display())))?;
+            }
+        }
+        let model_count = h.parts.iter().filter(|p| h.models.contains_key(&p.footprint.name)).map(|p| p.model3d.as_str()).collect::<std::collections::BTreeSet<_>>().len();
+        let file = store_import(s, a.out.as_deref(), h.parts.clone())?;
+        Ok(json!({"imported": ids.len(), "ids": ids, "out": file, "models": model_count, "files": files.len(), "footprints": h.footprint_names, "skipped": skipped, "skipped_count": h.skipped.len(), "warnings": h.warnings,
             "next": "library.search {\"query\": ...} finds them; sch.place.part {\"part\": id}. They are Unverified until library.verify."}))
     });
 
@@ -493,6 +560,22 @@ cmd!(LIB_UPDATE_FROM, "library.update_from", "Update From Library", "Bring the p
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn footprints_whose_names_make_one_file_name_keep_their_own_models() {
+        let base = crate::Session::default().library.get("RES-0603").expect("a built-in resistor").clone();
+        let mut parts: Vec<coppercraft_parts::Part> = ["A/B", "A:B", "A/B"].iter().map(|n| {
+            let mut p = base.clone();
+            p.footprint.name = n.to_string();
+            p
+        }).collect();
+        let models = [("A/B", "one"), ("A:B", "two")].into_iter().map(|(n, b)| (n.to_string(), (n.to_string(), b.as_bytes().to_vec()))).collect();
+        let dir = std::env::temp_dir().join(format!("coppercraft-no-models-{}", std::process::id()));
+        let (write, renamed) = super::model_files(&dir, &mut parts, &models);
+        assert_eq!(write, [("A_B.step".to_string(), b"one".to_vec()), ("A_B-2.step".to_string(), b"two".to_vec())]);
+        assert_eq!(parts.iter().map(|p| p.model3d.as_str()).collect::<Vec<_>>(), ["models/A_B.step", "models/A_B-2.step", "models/A_B.step"]);
+        assert_eq!(renamed.len(), 1, "{renamed:?}");
+    }
+
     use crate::Session;
     use serde_json::json;
 

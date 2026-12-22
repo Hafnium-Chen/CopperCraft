@@ -24,10 +24,55 @@ pub(super) struct Clip {
     pub board_items: Vec<pcb::Item>,
     #[serde(default)]
     pub components: Vec<pcb::Component>,
+    /// The names of the copied copper's nets: every net number in the clipboard indexes this list,
+    /// since one board's numbers mean other nets on another board.
+    #[serde(default)]
+    pub nets: Vec<String>,
+}
+
+/// Every net number of a board object: the item's own, and a pad's or pour's.
+pub(super) fn each_net(i: &mut pcb::Item, f: &mut impl FnMut(&mut Option<pcb::NetId>)) {
+    f(&mut i.net);
+    match &mut i.kind {
+        pcb::Kind::Pad(p) => f(&mut p.net),
+        pcb::Kind::Pour(p) => f(&mut p.net),
+        _ => {}
+    }
+}
+
+/// Renumber the nets of a copy from board `b` into `names`.
+fn name_nets(i: &mut pcb::Item, b: &pcb::Board, names: &mut Vec<String>) {
+    each_net(i, &mut |net| {
+        *net = net.and_then(|n| b.net_name(n)).map(|name| {
+            let at = names.iter().position(|x| x == name).unwrap_or_else(|| {
+                names.push(name.to_string());
+                names.len() - 1
+            });
+            pcb::NetId(at as u32)
+        });
+    });
+}
+
+/// Turn the clipboard's net numbers into `b`'s, adding nets it does not have yet. False when a
+/// number had no name, so that object is left on no net.
+fn bind_nets(i: &mut pcb::Item, names: &[String], b: &mut pcb::Board) -> bool {
+    let mut all = true;
+    each_net(i, &mut |net| {
+        let Some(n) = *net else { return };
+        let Some(name) = names.get(n.0 as usize) else {
+            (*net, all) = (None, false);
+            return;
+        };
+        *net = Some(b.net(name).unwrap_or_else(|| {
+            b.nets.push(pcb::Net { name: name.clone() });
+            pcb::NetId(b.nets.len() as u32 - 1)
+        }));
+    });
+    all
 }
 
 pub(super) fn collect(s: &Session, items: &[Sel]) -> Result<Clip> {
-    let mut clip = Clip { kind: String::new(), at: Point::ZERO, sheet_items: vec![], board_items: vec![], components: vec![] };
+    let mut clip = Clip { kind: String::new(), at: Point::ZERO, sheet_items: vec![], board_items: vec![], components: vec![], nets: vec![] };
     let mut bounds = Rect::EMPTY;
     for &sel in items {
         let kind = match sel {
@@ -47,9 +92,13 @@ pub(super) fn collect(s: &Session, items: &[Sel]) -> Result<Clip> {
             Sel::Board { board, id } => {
                 let b = s.project.boards.get(board).map(|x| &**x).ok_or_else(|| Error::Refused(format!("no board {board}")))?;
                 if let Some(c) = b.components.iter().find(|c| c.id == Id(id)) {
-                    clip.components.push((**c).clone());
+                    let mut c = (**c).clone();
+                    c.footprint.items.iter_mut().for_each(|i| name_nets(i, b, &mut clip.nets));
+                    clip.components.push(c);
                 } else {
-                    clip.board_items.push((**b.items.iter().find(|i| i.id == Id(id)).ok_or_else(|| Error::Refused(format!("no item {id} on board {board}")))?).clone());
+                    let mut i = (**b.items.iter().find(|i| i.id == Id(id)).ok_or_else(|| Error::Refused(format!("no item {id} on board {board}")))?).clone();
+                    name_nets(&mut i, b, &mut clip.nets);
+                    clip.board_items.push(i);
                 }
             }
         }
@@ -80,8 +129,11 @@ pub(super) fn rename(c: &mut pcb::Component, new: String) {
     c.designator = new;
 }
 
-pub(super) fn insert(s: &mut Session, clip: Clip, delta: Point, target: usize) -> Result<Vec<Sel>> {
+/// Add the clipboard's objects to sheet or board `target`, moved by `delta`. Returns them, and a
+/// warning when some had to be left on no net.
+pub(super) fn insert(s: &mut Session, clip: Clip, delta: Point, target: usize) -> Result<(Vec<Sel>, Option<&'static str>)> {
     let mut out = vec![];
+    let mut named = true;
     match clip.kind.as_str() {
         "sheet" => {
             for mut item in clip.sheet_items {
@@ -99,6 +151,7 @@ pub(super) fn insert(s: &mut Session, clip: Clip, delta: Point, target: usize) -
             for mut item in clip.board_items {
                 item.id = s.project.new_id();
                 item.origin = None;
+                named &= bind_nets(&mut item, &clip.nets, board_mut(s, target)?);
                 out.push(Sel::Board { board: target, id: item.id.0 });
                 board_mut(s, target)?.items.push(item.into());
             }
@@ -107,6 +160,10 @@ pub(super) fn insert(s: &mut Session, clip: Clip, delta: Point, target: usize) -
                 c.origin = None;
                 let new = unannotated(&c.designator);
                 rename(&mut c, new);
+                let b = board_mut(s, target)?;
+                for i in &mut c.footprint.items {
+                    named &= bind_nets(i, &clip.nets, b);
+                }
                 c.unique_id.clear();
                 out.push(Sel::Board { board: target, id: c.id.0 });
                 board_mut(s, target)?.components.push(c.into());
@@ -133,7 +190,15 @@ pub(super) fn insert(s: &mut Session, clip: Clip, delta: Point, target: usize) -
             return Err(Error::Refused("the pasted object goes beyond the coordinate range; move the paste point or reduce the array step".into()));
         }
     }
-    Ok(out)
+    Ok((out, (!named).then_some("the clipboard does not name its nets, so copper is pasted on no net: copy it again, or set the nets")))
+}
+
+/// A paste command's reply, with `insert`'s warning when there is one.
+pub(super) fn pasted(mut reply: Value, warning: Option<&str>) -> Value {
+    if let Some(w) = warning {
+        reply["warnings"] = json!([w]);
+    }
+    reply
 }
 
 fn index_of(sels: &[Sel]) -> usize {
@@ -152,7 +217,7 @@ cmd!(EDIT_COPY, "edit.copy", "Copy", "Copy `items` (or the selection) and return
         Ok(json!({"count": items.len(), "clipboard": clip}))
     });
 
-cmd!(EDIT_PASTE, "edit.paste", "Paste", "Paste a clipboard from edit.copy so its middle lands on `at`. Everything gets a new id and the new objects become the selection. Schematic parts get the designator `R?` (annotate again); board footprints lose their schematic link; nets are kept. Goes to the sheet or board the objects came from unless `sheet` or `board` says otherwise.", edits: true,
+cmd!(EDIT_PASTE, "edit.paste", "Paste", "Paste a clipboard from edit.copy so its middle lands on `at`. Everything gets a new id and the new objects become the selection. Schematic parts get the designator `R?` (annotate again); board footprints lose their schematic link; nets are kept by name, and added to the board if it has not got them. Goes to the sheet or board the objects came from unless `sheet` or `board` says otherwise.", edits: true,
     example: json!({"clipboard": {"kind": "sheet", "at": [0, 0], "sheet_items": []}, "at": ["2000mil", "1000mil"], "sheet": 0}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -163,9 +228,9 @@ cmd!(EDIT_PASTE, "edit.paste", "Paste", "Paste a clipboard from edit.copy so its
         let clip: Clip = params("edit.paste", raw)?;
         let target = if clip.kind == "board" { a.board } else { a.sheet }.unwrap_or(0);
         let delta = a.at.pt() - clip.at;
-        let new = insert(s, clip, delta, target)?;
+        let (new, warning) = insert(s, clip, delta, target)?;
         s.selection = new.clone();
-        Ok(json!({"pasted": new.len(), "items": new}))
+        Ok(pasted(json!({"pasted": new.len(), "items": new}), warning))
     });
 
 cmd!(EDIT_DUPLICATE, "edit.duplicate", "Duplicate", "Copy `items` (or the selection) and paste the copy `offset` away (default 100mil right and down). The copies become the selection.", edits: true,
@@ -177,7 +242,7 @@ cmd!(EDIT_DUPLICATE, "edit.duplicate", "Duplicate", "Copy `items` (or the select
         let items = targets(s, a.t)?;
         let clip = collect(s, &items)?;
         let delta = a.offset.map(P::pt).unwrap_or(pt(25_400 * 100, -25_400 * 100));
-        let new = insert(s, clip, delta, index_of(&items))?;
+        let (new, _) = insert(s, clip, delta, index_of(&items))?;
         s.selection = new.clone();
         Ok(json!({"duplicated": new.len(), "items": new}))
     });
@@ -207,7 +272,7 @@ pub(super) fn extent(s: &Session, sel: Sel) -> Option<Rect> {
                 pcb::Kind::Arc { arc, width, .. } => arc.bbox().inflate(width / 2),
                 pcb::Kind::Via(v) => Rect::new(v.at, v.at).inflate(v.diameter / 2),
                 pcb::Kind::Pad(p) => Rect::new(p.at, p.at).inflate(p.size.x.max(p.size.y) / 2),
-                pcb::Kind::Fill { a, b, .. } => pts(&[*a, *b]),
+                pcb::Kind::Fill { a, b, angle, .. } => pts(&coppercraft_model::outline::fill_ring(*a, *b, *angle)),
                 pcb::Kind::Region { polygon, .. } => polygon.bbox(),
                 pcb::Kind::Pour(p) => pts(&p.outline),
                 pcb::Kind::Text(t) => super::align::board_text_box(t),
@@ -336,7 +401,7 @@ cmd!(EDIT_SPACING, "edit.spacing", "Set Spacing", "Change the gaps between `item
         Ok(json!({"moved": n, "step": step * sign}))
     });
 
-cmd!(EDIT_MIRROR, "edit.mirror", "Mirror", "Flip `items` (or the selection) about `about`, or about the middle of the selection. `axis` \"x\" swaps left and right, \"y\" swaps top and bottom. Schematic parts also flip their symbol; board footprints only move (use the bottom side for a real flip).", edits: true,
+cmd!(EDIT_MIRROR, "edit.mirror", "Mirror", "Flip `items` (or the selection) about `about`, or about the middle of the selection. `axis` \"x\" swaps left and right, \"y\" swaps top and bottom. Schematic parts also flip their symbol. A placed board part cannot be mirrored (the command changes nothing): flip it to the other side with pcb.flip or rotate it.", edits: true,
     example: json!({"axis": "x"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -575,6 +640,97 @@ mod tests {
     }
 
     #[test]
+    fn mirror_reflects_board_angles_and_twice_gives_the_original() {
+        use coppercraft_model::geom::{Point, pt};
+        for axis in ["x", "y"] {
+            let mut s = Session::default();
+            s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+            s.run("pcb.place.arc", json!({"board": 0, "layer": "top", "centre": ["10mm", "10mm"], "radius": "2mm", "start": 20, "end": 110, "width": "0.2mm"})).unwrap();
+            let ends = |s: &Session| {
+                let pcb::Kind::Arc { arc, .. } = &s.project.boards[0].items[0].kind else { panic!() };
+                [arc.start, arc.start + arc.sweep].map(|a| arc.centre + pt(arc.radius, 0).rotated(a))
+            };
+            for (i, end) in ends(&s).into_iter().enumerate() {
+                let from = [format!("{}mm", 4 * i), "1mm".into()];
+                s.run("pcb.place.line", json!({"board": 0, "layer": 0, "points": [from, [end.x, end.y]], "width": "0.2mm"})).unwrap();
+            }
+            s.run("pcb.place.fill", json!({"board": 0, "a": ["1mm", "3mm"], "b": ["5mm", "4mm"]})).unwrap();
+            s.run("pcb.place.pad", json!({"board": 0, "at": ["3mm", "6mm"], "size": ["2mm", "1mm"], "shape": "rect", "name": "1"})).unwrap();
+            s.run("pcb.place.dimension", json!({"board": 0, "a": [0, 0], "b": ["25mm", "3mm"], "direction": "horizontal"})).unwrap();
+            for i in &mut s.project.boards[0].items {
+                match &mut i.kind {
+                    pcb::Kind::Fill { angle, .. } => *angle = 30.0,
+                    pcb::Kind::Pad(p) => p.angle = 30.0,
+                    pcb::Kind::Dimension(d) => d.angle = 30.0,
+                    _ => {}
+                }
+            }
+            let before = s.project.boards[0].clone();
+            let corners = |s: &Session| -> Vec<Point> {
+                let p = s.project.boards[0].items.iter().find_map(|i| match &i.kind { pcb::Kind::Pad(p) => Some(p), _ => None }).unwrap();
+                [(1, 1), (-1, 1), (-1, -1), (1, -1)].into_iter().map(|(x, y)| p.at + pt(x * p.size.x / 2, y * p.size.y / 2).rotated(p.angle)).collect()
+            };
+            let outline = corners(&s);
+            let value = |s: &Session| s.project.boards[0].items.iter().find_map(|i| match &i.kind { pcb::Kind::Dimension(d) => Some(d.values()[0].round()), _ => None }).unwrap();
+            let measured = value(&s);
+            let items: Vec<Sel> = before.items.iter().map(|i| Sel::Board { board: 0, id: i.id.0 }).collect();
+            s.run("edit.mirror", json!({"items": items, "axis": axis, "about": [0, 0]})).unwrap();
+
+            let flip = |p: Point| if axis == "x" { pt(-p.x, p.y) } else { pt(p.x, -p.y) };
+            let now = ends(&s);
+            let track_ends: Vec<Point> = s.project.boards[0].items.iter().filter_map(|i| match &i.kind { pcb::Kind::Track { b, .. } => Some(*b), _ => None }).collect();
+            assert_eq!(track_ends.len(), 2);
+            for c in corners(&s) {
+                assert!(outline.iter().map(|&o| flip(o)).any(|o| (o.x - c.x).abs() <= 2 && (o.y - c.y).abs() <= 2), "{axis}: the pad does not cover its mirror image: {c:?}");
+            }
+            for t in track_ends {
+                assert!(now.iter().any(|e| (e.x - t.x).abs() <= 2 && (e.y - t.y).abs() <= 2), "{axis}: the arc left the track at {t:?}: {now:?}");
+            }
+            for i in &s.project.boards[0].items {
+                match &i.kind {
+                    pcb::Kind::Fill { angle, .. } => assert_eq!(*angle, 330.0, "{axis}: fill"),
+                    pcb::Kind::Pad(p) => assert_eq!(p.angle, 330.0, "{axis}: pad"),
+                    _ => {}
+                }
+            }
+            assert_eq!(value(&s), measured, "{axis}: a mirrored dimension measures the same");
+
+            s.run("edit.mirror", json!({"items": items, "axis": axis, "about": [0, 0]})).unwrap();
+            for (a, b) in before.items.iter().zip(&s.project.boards[0].items) {
+                assert_eq!(a.kind, b.kind, "{axis}: twice gives it back");
+            }
+        }
+    }
+
+    #[test]
+    fn mirror_refuses_a_placed_part_and_changes_nothing() {
+        for axis in ["x", "y"] {
+            let mut s = board_with(&[("R1", 10, 5)]);
+            s.run("pcb.place.line", json!({"board": 0, "layer": 0, "points": [["1mm", "1mm"], ["5mm", "2mm"]], "width": "0.2mm"})).unwrap();
+            let before = s.project.boards[0].clone();
+            let items = [Sel::Board { board: 0, id: before.items[0].id.0 }, Sel::Board { board: 0, id: before.components[0].id.0 }];
+            let e = s.run("edit.mirror", json!({"items": items, "axis": axis})).unwrap_err().to_string();
+            assert!(e.contains("R1 is a placed part and cannot be mirrored"), "{e}");
+            assert_eq!(s.project.boards[0].items[0].kind, before.items[0].kind, "{axis}: the track stayed");
+            assert_eq!(s.project.boards[0].components[0].placement, before.components[0].placement);
+        }
+    }
+
+    #[test]
+    fn mirror_reflects_sheet_arcs() {
+        use coppercraft_model::sch::Shape;
+        let mut s = Session::default();
+        s.run("sch.sheet.add", json!({"name": "S"})).unwrap();
+        s.run("sch.place.drawing_tools.arc", json!({"sheet": 0, "centre": ["1000mil", "1000mil"], "radius": "100mil", "start": 20, "end": 110})).unwrap();
+        let start = |s: &Session| s.project.sheets[0].items.iter().find_map(|i| match &i.kind { sch::Kind::Shape(Shape::Arc { arc, .. }) => Some(arc.start), _ => None }).unwrap();
+        let id = s.project.sheets[0].items.last().unwrap().id.0;
+        for (axis, want) in [("x", 70.0), ("y", 200.0)] {
+            s.run("edit.mirror", json!({"items": [{"in": "sheet", "sheet": 0, "id": id}], "axis": axis})).unwrap();
+            assert_eq!(start(&s), want, "{axis}");
+        }
+    }
+
+    #[test]
     fn select_connected_follows_the_net() {
         let mut s = Session::default();
         s.run("pcb.board.add", json!({"name": "B"})).unwrap();
@@ -589,6 +745,92 @@ mod tests {
         s.project.boards[0].items[0].net = None;
         assert!(s.run("pcb.select_connected", json!({"item": {"in": "board", "board": 0, "id": first}})).is_err());
         let _: Value = json!(null);
+    }
+
+    /// Two boards whose net lists are in a different order, with GND copper of every sort on the
+    /// first: a track, a via, a pour, a free pad and a part. Returns the clipboard of all of it.
+    fn gnd_on_two_boards() -> (Session, Value) {
+        let mut s = Session::new(coppercraft_model::Project::new("t"));
+        for (i, nets) in [["GND", "VBUS"], ["VBUS", "GND"]].iter().enumerate() {
+            s.run("pcb.board.add", json!({"name": format!("B{i}")})).unwrap();
+            for (k, net) in nets.iter().enumerate() {
+                s.run("pcb.place.via", json!({"board": i, "at": [format!("{}mm", 30 + k), "30mm"], "net": net, "diameter": "24mil", "hole": "12mil"})).unwrap();
+            }
+        }
+        s.run("pcb.place.line", json!({"board": 0, "layer": 0, "net": "GND", "points": [["2mm", "2mm"], ["6mm", "2mm"]], "width": "0.25mm"})).unwrap();
+        s.run("pcb.pour.add", json!({"board": 0, "layer": "bottom", "net": "GND", "points": [[0, 0], ["25mm", 0], ["25mm", "15mm"], [0, "15mm"]]})).unwrap();
+        s.run("pcb.place.pad", json!({"board": 0, "at": ["12mm", "3mm"], "name": "TP1", "net": "GND", "size": ["1.6mm", "1.6mm"]})).unwrap();
+        s.run("pcb.place.footprint", json!({"board": 0, "part": "RES-0603", "at": ["10mm", "10mm"], "designator": "R1"})).unwrap();
+        let gnd = s.project.boards[0].net("GND").unwrap();
+        for i in &mut s.project.boards[0].components[0].footprint.items {
+            if let pcb::Kind::Pad(p) = &mut i.kind {
+                p.net = Some(gnd);
+                i.net = Some(gnd);
+            }
+        }
+        // Everything on the first board but its VBUS via.
+        let b = &s.project.boards[0];
+        let vbus = b.net("VBUS");
+        let ids = b.items.iter().filter(|i| i.net != vbus).map(|i| i.id.0).chain(b.components.iter().map(|c| c.id.0));
+        let all: Vec<_> = ids.map(|id| json!({"in": "board", "board": 0, "id": id})).collect();
+        let clip = s.run("edit.copy", json!({"items": all})).unwrap()["clipboard"].clone();
+        (s, clip)
+    }
+
+    /// The net name in every net field of the pasted (selected) copies on `board`.
+    fn pasted_nets(s: &Session, board: usize) -> Vec<Option<String>> {
+        let b = &s.project.boards[board];
+        let name = |n: Option<pcb::NetId>| n.map(|n| b.net_name(n).unwrap_or("?").to_string());
+        let mut out = vec![];
+        let mut add = |i: &pcb::Item| match &i.kind {
+            pcb::Kind::Pad(p) => out.extend([name(i.net), name(p.net)]),
+            pcb::Kind::Pour(p) => out.push(name(p.net)),
+            pcb::Kind::Track { .. } | pcb::Kind::Via(_) => out.push(name(i.net)),
+            _ => {}
+        };
+        for sel in &s.selection {
+            let Sel::Board { id, .. } = *sel else { continue };
+            b.items.iter().filter(|i| i.id.0 == id).for_each(|i| add(i));
+            b.components.iter().filter(|c| c.id.0 == id).for_each(|c| c.footprint.items.iter().filter(|i| matches!(i.kind, pcb::Kind::Pad(_))).for_each(|i| add(i)));
+        }
+        out
+    }
+
+    #[test]
+    fn paste_onto_another_board_keeps_nets_by_name() {
+        for (cmd, extra) in [("edit.paste", json!({})), ("edit.paste_special", json!({})), ("edit.paste_array", json!({"count": 2}))] {
+            for board in [1, 0] {
+                let (mut s, clip) = gnd_on_two_boards();
+                let mut p = json!({"clipboard": clip, "at": ["20mm", "20mm"], "board": board});
+                p.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+                s.run(cmd, p).unwrap();
+                let nets = pasted_nets(&s, board);
+                assert!(nets.len() >= 7 && nets.iter().all(|n| n.as_deref() == Some("GND")), "{cmd} onto board {board}: {nets:?}");
+            }
+        }
+        // A board without the net gets it.
+        let (mut s, clip) = gnd_on_two_boards();
+        s.run("pcb.board.add", json!({"name": "B2"})).unwrap();
+        s.run("edit.paste", json!({"clipboard": clip, "at": [0, 0], "board": 2})).unwrap();
+        assert!(pasted_nets(&s, 2).iter().all(|n| n.as_deref() == Some("GND")));
+        assert_eq!(s.project.boards[2].nets.len(), 1);
+    }
+
+    #[test]
+    fn a_clipboard_without_net_names_pastes_on_no_net_and_says_so() {
+        let (mut s, mut clip) = gnd_on_two_boards();
+        clip.as_object_mut().unwrap().remove("nets");
+        let r = s.run("edit.paste", json!({"clipboard": clip, "at": [0, 0], "board": 1})).unwrap();
+        assert!(pasted_nets(&s, 1).iter().all(Option::is_none), "{:?}", pasted_nets(&s, 1));
+        assert!(r["warnings"][0].as_str().unwrap().contains("no net"), "{r}");
+    }
+
+    #[test]
+    fn paste_special_without_nets_clears_pads_too() {
+        let (mut s, clip) = gnd_on_two_boards();
+        let r = s.run("edit.paste_special", json!({"clipboard": clip, "at": [0, 0], "board": 1, "keep_nets": false})).unwrap();
+        assert!(pasted_nets(&s, 1).iter().all(Option::is_none), "{:?}", pasted_nets(&s, 1));
+        assert!(r.get("warnings").is_none(), "{r}");
     }
 }
 
@@ -654,7 +896,7 @@ fn pack_rows(boxes: &[(Sel, Rect)], x0: i64, y0: i64, w: i64, h: i64, gap: i64) 
     Ok(moves)
 }
 
-cmd!(PCB_ARRANGE_SHEET, "pcb.arrange.by_sheet", "Arrange By Sheet", "Tools > Component Placement > Arrange Within Room, one room per schematic sheet: group the board's parts by the sheet they are drawn on. Each sheet gets a room named after it (an existing room of that name is reused and its bounding box filled; otherwise a new room is made, sized to fit and laid in a row to the right of the board, `gap` apart, default 2mm). The parts are packed into their room, largest first. Locked parts stay put. Refuses when parts do not fit an existing room. Parts not on any sheet are left alone.", edits: true,
+cmd!(PCB_ARRANGE_SHEET, "pcb.arrange.by_sheet", "Arrange By Sheet", "Tools > Component Placement > Arrange Within Room, one room per schematic sheet: group the board's parts by the sheet they are drawn on. Each sheet gets a room named after it, and a sheet used several times gets one for each channel, such as `Amp.2` (an existing room of that name is reused and its bounding box filled; otherwise a new room is made, sized to fit and laid in a row to the right of the board, `gap` apart, default 2mm). The parts are packed into their room, largest first. Locked parts stay put. Refuses when parts do not fit an existing room. Parts not on any sheet are left alone.", edits: true,
     example: json!({"board": 0, "gap": "2mm"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -667,12 +909,12 @@ cmd!(PCB_ARRANGE_SHEET, "pcb.arrange.by_sheet", "Arrange By Sheet", "Tools > Com
         // Sheet of each designator (the first sheet it is drawn on), in sheet order.
         let mut groups: Vec<(String, Vec<Sel>, Vec<Sel>)> = vec![];
         let mut seen: Vec<String> = vec![];
-        for sheet in &s.project.sheets {
-            let masked = sch::masked(sheet);
+        let design = coppercraft_connect::channels::expand(&s.project); // without masked parts
+        for (sheet, inst) in design.project.sheets.iter().zip(&design.instances) {
             let (mut free, mut locked) = (vec![], vec![]);
             for item in &sheet.items {
                 let sch::Kind::Component(c) = &item.kind else { continue };
-                if masked.contains(&item.id) || seen.contains(&c.designator) { continue }
+                if seen.contains(&c.designator) { continue }
                 seen.push(c.designator.clone());
                 if let Some(bc) = s.project.boards[a.board].components.iter().find(|bc| bc.designator == c.designator) {
                     let sel = Sel::Board { board: a.board, id: bc.id.0 };
@@ -680,9 +922,10 @@ cmd!(PCB_ARRANGE_SHEET, "pcb.arrange.by_sheet", "Arrange By Sheet", "Tools > Com
                 }
             }
             if !free.is_empty() {
-                groups.push((sheet.name.clone(), free, locked));
+                groups.push((format!("{}{}", sheet.name, inst.suffix), free, locked));
             }
         }
+        drop(design);
         if groups.is_empty() {
             return Err(Error::Refused("no board parts belong to a schematic sheet; run pcb.update_from_schematic first".into()));
         }

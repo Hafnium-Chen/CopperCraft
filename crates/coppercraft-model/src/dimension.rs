@@ -4,6 +4,7 @@
 //! view, the Gerber and the PDF plot.
 
 use crate::pcb::{Kind, Layer, Text};
+use crate::stroke_font::width as text_width;
 use coppercraft_geom::{Arc, Coord, Placement, Point, Rect, mm, pt};
 use serde::{Deserialize, Serialize};
 
@@ -218,16 +219,6 @@ fn unit_vec(a: Point, b: Point) -> Option<Dir> {
 
 fn dist(a: Point, b: Point) -> f64 {
     ((b - a).x as f64).hypot((b - a).y as f64)
-}
-
-/// The width of `text` in the board's stroke font (coppercraft-gerber's: a 6-unit advance per letter on a
-/// 6-unit-high cell, letters 4 units wide).
-pub fn text_width(text: &str, height: Coord) -> Coord {
-    let n = text.chars().count();
-    if n == 0 {
-        return 0;
-    }
-    (((n as f64 - 1.0) * 6.0 + 4.0) * height as f64 / 6.0).round() as Coord
 }
 
 fn readable(deg: f64) -> f64 {

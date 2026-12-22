@@ -377,6 +377,7 @@ pub fn write(project: &Project, bi: usize, variant: Option<&str>, when: &str, wa
     let mut lines: Vec<BomLine> = vec![];
     let mut index: BTreeMap<(String, String, String), usize> = BTreeMap::new();
     let mut part_of: BTreeMap<String, String> = BTreeMap::new();
+    let parts = coppercraft_connect::channels::parts(project).project;
     for comp in &board.components {
         let mut params = comp.params.clone();
         if let Some(v) = var {
@@ -387,7 +388,7 @@ pub fn write(project: &Project, bi: usize, variant: Option<&str>, when: &str, wa
                 }
             }
         }
-        if let Some((_, k)) = project.sch_components().find(|(_, k)| k.designator == comp.designator) {
+        if let Some((_, k)) = parts.sch_components().find(|(_, k)| k.designator == comp.designator) {
             for p in &k.params {
                 if param(&params, &p.name).is_none() {
                     params.push(p.clone());

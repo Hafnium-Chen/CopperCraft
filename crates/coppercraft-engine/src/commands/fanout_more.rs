@@ -124,7 +124,7 @@ cmd!(FAN_PAD, "pcb.route.fanout.fan_out_pad", "Fan Out Pad", "Fan out one SMD pa
         let Some(pad) = a.pad.clone() else { return Err(Error::Refused("give the `pad` to fan out, such as \"U1.3\"".into())) };
         let (d, num) = pad.rsplit_once('.').ok_or_else(|| Error::Refused(format!("`{pad}` is not a pad: write it as designator.pad, such as U1.3")))?;
         let b = s.project.boards.get(a.board).map(|x| &**x).ok_or_else(|| Error::Refused(format!("no board {}", a.board)))?;
-        let c = b.components.iter().find(|c| c.designator == d).ok_or_else(|| Error::Refused(format!("no component {d} on the board (update the PCB first)")))?;
+        let c = &b.components[super::channels::part_index(b, d, num)?];
         let net = c.footprint.items.iter().find_map(|i| match &i.kind {
             pcb::Kind::Pad(p) if p.name == num => Some(p.net.or(i.net)),
             _ => None,
@@ -155,7 +155,7 @@ cmd!(FAN_CONNECTION, "pcb.route.fanout.fan_out_connection", "Fan Out Connection"
         let rat = match (&a.pad, &a.at) {
             (Some(pad), _) => {
                 let (d, num) = pad.rsplit_once('.').ok_or_else(|| Error::Refused(format!("`{pad}` is not a pad: write it as designator.pad, such as U1.3")))?;
-                let c = b.components.iter().find(|c| c.designator == d).ok_or_else(|| Error::Refused(format!("no component {d} on the board (update the PCB first)")))?;
+                let c = &b.components[super::channels::part_index(b, d, num)?];
                 let at = c.footprint.items.iter().find_map(|i| match &i.kind {
                     pcb::Kind::Pad(p) if p.name == num => Some(c.placement.apply(p.at)),
                     _ => None,

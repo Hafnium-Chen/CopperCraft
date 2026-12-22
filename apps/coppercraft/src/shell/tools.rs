@@ -16,7 +16,7 @@ const SHEET_GRID: Coord = 2_540_000;
 #[cfg(test)]
 const BOARD_GRID: Coord = 250_000;
 /// How near (in screen pixels) the cursor must be to pick an object or snap to a pad.
-const PICK_PX: f32 = 8.0;
+pub(super) const PICK_PX: f32 = 8.0;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Tool {
@@ -384,7 +384,7 @@ impl Shell {
         if self.opts.resume() && matches!(click, Click::Left | Click::Double) {
             return;
         }
-        if click == Click::Ctrl {
+        if click == Click::Ctrl && !self.plan_on() {
             // Highlight the net under the cursor on every document; on nothing, or copper on no
             // net, clear it.
             let name = match (self.board_index(), self.sheet_index()) {
@@ -426,8 +426,8 @@ impl Shell {
         if click == Click::Double && self.tool == Tool::Select && self.opts.carry == 0 && !self.opts.shift {
             if self.select_sheet_entry(raw, tol) {
                 self.dispatch("edit.properties");
-            } else if let Some(Sel::Sheet { sheet, id }) = self.pick_at(raw, tol) {
-                self.open_clicked_sheet_symbol(sheet, id);
+            } else if let Some(hit) = self.pick_at(raw, tol) {
+                self.sch_double_click(hit);
             }
             return;
         }
@@ -539,8 +539,11 @@ impl Shell {
 
     /// Canvas input and the tool overlay, after the document is drawn.
     pub(super) fn tool_frame(&mut self, resp: &egui::Response, p: &egui::Painter, xf: view::Xf) {
+        self.plan_guard();
         let tol = (PICK_PX / xf.zoom * view::NM_PER_MIL) as Coord;
         let raw = self.dev.cursor.or_else(|| resp.hover_pos().map(|s| xf.world(s)));
+        // Read before the click: the right click that ends a tool must not also open the menu.
+        let busy = self.tool != Tool::Select || self.opts.carry != 0;
         if let Some(raw) = raw {
             let ctrl = resp.ctx.input(|i| i.modifiers.command || i.modifiers.ctrl);
             self.opts.shift = resp.ctx.input(|i| i.modifiers.shift) || self.dev.shift;
@@ -573,8 +576,8 @@ impl Shell {
         }
         // The net under the cursor, for the status bar.
         self.lib_board_menu(resp, raw, tol);
-        self.sch_sheet_symbol_menu(resp, raw);
-        self.hover_net = raw.and_then(|q| {
+        self.sch_menu(resp, raw, tol, busy);
+        self.hover_net = raw.filter(|_| !self.plan_on()).and_then(|q| {
             let b = self.session.project.boards.get(self.board_index()?)?;
             Some(view::copper_at(b, q, tol)?.and_then(|n| b.net_name(n)).unwrap_or("No Net").to_string())
         });
@@ -654,7 +657,10 @@ impl Shell {
     }
 
     /// What is under a raw point in the active document.
-    fn pick_at(&self, raw: Point, tol: Coord) -> Option<Sel> {
+    pub(super) fn pick_at(&self, raw: Point, tol: Coord) -> Option<Sel> {
+        if self.plan_on() {
+            return None;
+        }
         let (sheet, board) = (self.sheet_index(), self.board_index());
         match (sheet, board) {
             (Some(sheet), _) => self.session.project.sheets.get(sheet).and_then(|s| super::sch_filter::pick(s, raw, tol, super::sch_filter::filter())).map(|id| Sel::Sheet { sheet, id }),
@@ -670,6 +676,9 @@ impl Shell {
 
     /// Press on an object to drag it (and the rest of the selection, if it was selected).
     pub(super) fn drag_begin(&mut self, start: Point, tol: Coord) {
+        if self.plan_on() {
+            return;
+        }
         self.st.selected_entry = None;
         self.opts.drag_refused = None;
         // A component's designator drags on its own, as in Altium.
@@ -811,6 +820,9 @@ impl Shell {
                 view::sheet_entry(p, xf, symbol, entry, true);
             }
             view::sheet_glow(p, xf, &self.sheet_cache, sh, &ids, Color32::from_rgba_unmultiplied(0x00, 0xB4, 0xFF, 130), 2.5);
+            for q in view::label_marks(sh, s, self.cross.netlist.as_ref().map(|(_, n)| n), &ids) {
+                view::label_mark(p, xf, q);
+            }
             let hot = hover.and_then(|q| view::grip_at(sh, &ids, q, tol));
             for g in view::sheet_grips(sh, &ids) {
                 view::draw_grip(p, xf, g.at, hot == Some(g));
@@ -926,7 +938,8 @@ impl Shell {
             }
             Tool::Label { text } => {
                 cross(navy);
-                p.text(c, Align2::LEFT_BOTTOM, text, FontId::proportional(xf.len(2_540_000).max(9.0)), Color32::BLACK);
+                view::net_label(p, xf, &coppercraft_model::sch::Label { at, text: text.clone(), angle: self.sch_label_angle(), size: 0, font: Default::default() });
+                view::label_mark(p, xf, at);
             }
             Tool::Paste { clip } => {
                 self.paste_ghost_draw(p, xf, clip, at);

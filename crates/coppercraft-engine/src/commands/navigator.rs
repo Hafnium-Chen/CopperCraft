@@ -65,9 +65,12 @@ cmd!(PROJECT_NAVIGATOR, "project.navigator", "Navigator", "What the Navigator pa
         if let Some(i) = a.sheet.filter(|&i| i >= p.sheets.len()) {
             return Err(Error::Refused(format!("no sheet {i} (the project has {} sheets)", p.sheets.len())));
         }
+        // Each channel of a repeated sheet is there with its own parts, on the one drawn sheet.
+        let design = coppercraft_connect::channels::parts(p);
+        let drawn = |si: usize| design.instances.get(si).map_or(si, |i| i.sheet);
         let documents: Vec<Value> = match a.view.as_str() {
-            "" | "hierarchy" => walk(p).into_iter().map(|(si, depth, path, symbol)| json!({"sheet": si, "name": p.sheets[si].name, "depth": depth, "path": path, "symbol": symbol})).collect(),
-            "flattened" => walk(p).into_iter().map(|(si, _, path, symbol)| json!({"sheet": si, "name": p.sheets[si].name, "depth": 0, "path": path, "symbol": symbol})).collect(),
+            "" | "hierarchy" => walk(&design.project).into_iter().map(|(si, depth, path, symbol)| json!({"sheet": drawn(si), "name": design.project.sheets[si].name, "depth": depth, "path": path, "symbol": symbol})).collect(),
+            "flattened" => walk(&design.project).into_iter().map(|(si, _, path, symbol)| json!({"sheet": drawn(si), "name": design.project.sheets[si].name, "depth": 0, "path": path, "symbol": symbol})).collect(),
             "sheets" => p.sheets.iter().enumerate().map(|(si, sh)| json!({"sheet": si, "name": sh.name, "depth": 0, "path": sh.name, "symbol": null})).collect(),
             other => return Err(Error::Refused(format!("no view `{other}` (hierarchy, flattened or sheets)"))),
         };
@@ -79,7 +82,7 @@ cmd!(PROJECT_NAVIGATOR, "project.navigator", "Navigator", "What the Navigator pa
             }
         }
         let mut components = vec![];
-        for (si, sheet) in p.sheets.iter().enumerate().filter(|(si, _)| a.sheet.is_none_or(|x| x == *si)) {
+        for (si, sheet) in design.instances.iter().map(|i| i.sheet).zip(&design.project.sheets).filter(|(si, _)| a.sheet.is_none_or(|x| x == *si)) {
             for item in &sheet.items {
                 let sch::Kind::Component(c) = &item.kind else { continue };
                 let pins: Vec<Value> = c.symbol.pins.iter().filter(|pin| pin.part == 0 || pin.part == c.part).map(|pin| json!({"number": pin.number, "name": pin.name, "net": net_of.get(&(c.designator.as_str(), pin.number.as_str()))})).collect();
@@ -90,7 +93,8 @@ cmd!(PROJECT_NAVIGATOR, "project.navigator", "Navigator", "What the Navigator pa
         // Ports and power ports that name a net, by net name.
         let mut ports: BTreeMap<&str, Vec<Value>> = BTreeMap::new();
         for ((si, id), net) in &nl.items {
-            if let Some(it) = p.sheets.get(*si).and_then(|sh| sh.items.iter().find(|i| i.id == *id))
+            let si = drawn(*si);
+            if let Some(it) = p.sheets.get(si).and_then(|sh| sh.items.iter().find(|i| i.id == *id))
                 && let sch::Kind::Port(port) = &it.kind
             {
                 ports.entry(net.as_str()).or_default().push(json!({"sheet": si, "id": id.0, "name": port.name}));
@@ -98,9 +102,14 @@ cmd!(PROJECT_NAVIGATOR, "project.navigator", "Navigator", "What the Navigator pa
         }
         let mut on_net: BTreeMap<&str, Vec<Value>> = BTreeMap::new();
         for ((si, id), net) in &nl.items {
-            on_net.entry(net.as_str()).or_default().push(json!({"sheet": si, "id": id.0}));
+            on_net.entry(net.as_str()).or_default().push(json!({"sheet": drawn(*si), "id": id.0}));
         }
-        let nets: Vec<Value> = nl.nets.iter().filter(|n| a.sheet.is_none_or(|x| n.pins.iter().any(|pr| p.sheets[x].items.iter().any(|i| matches!(&i.kind, sch::Kind::Component(c) if c.designator == pr.designator))))).map(|n| json!({"name": n.name, "pins": n.pins.iter().map(|pr| format!("{}.{}", pr.designator, pr.pin)).collect::<Vec<_>>(), "ports": ports.get(n.name.as_str()).cloned().unwrap_or_default(), "items": on_net.get(n.name.as_str()).cloned().unwrap_or_default()})).collect();
+        // A net shared by several channels passes the same drawn object in each.
+        for list in ports.values_mut().chain(on_net.values_mut()).filter(|_| design.repeated()) {
+            let mut seen = std::collections::HashSet::new();
+            list.retain(|v| seen.insert((v["sheet"].as_u64(), v["id"].as_u64())));
+        }
+        let nets: Vec<Value> = nl.nets.iter().filter(|n| a.sheet.is_none_or(|x| n.pins.iter().any(|pr| design.uses(x).any(|k| design.project.sheets[k].items.iter().any(|i| matches!(&i.kind, sch::Kind::Component(c) if c.designator == pr.designator)))))).map(|n| json!({"name": n.name, "pins": n.pins.iter().map(|pr| format!("{}.{}", pr.designator, pr.pin)).collect::<Vec<_>>(), "ports": ports.get(n.name.as_str()).cloned().unwrap_or_default(), "items": on_net.get(n.name.as_str()).cloned().unwrap_or_default()})).collect();
         Ok(json!({"view": if a.view.is_empty() { "hierarchy" } else { &a.view }, "documents": documents, "components": components, "nets": nets}))
     });
 
@@ -116,7 +125,8 @@ cmd!(SCH_NAVIGATOR_NET, "sch.navigator.net", "Interactive Navigation", "The net 
             return Err(Error::Refused(format!("item {} on sheet {} is not on a net that has pins (click a wire, label, port or power port that is connected to a part)", a.id, a.sheet)));
         };
         let pins: Vec<String> = nl.get(name).map(|n| n.pins.iter().map(|p| format!("{}.{}", p.designator, p.pin)).collect()).unwrap_or_default();
-        let items: Vec<Value> = nl.items.iter().filter(|(_, n)| *n == name).map(|((si, id), _)| json!({"sheet": si, "id": id.0})).collect();
+        let on: std::collections::BTreeSet<(usize, u64)> = nl.items.iter().filter(|(_, n)| *n == name).map(|((si, id), _)| (nl.drawn.get(*si).copied().unwrap_or(*si), id.0)).collect();
+        let items: Vec<Value> = on.into_iter().map(|(si, id)| json!({"sheet": si, "id": id})).collect();
         Ok(json!({"name": name, "pins": pins, "items": items}))
     });
 

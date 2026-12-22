@@ -202,8 +202,10 @@ keys = "Esc"
 command = "app.cancel"
 
 [[bind]]
+# V,F is Fit Board in the PCB editor (see below).
 keys = "V,F"
 command = "view.zoom_fit"
+context = "schematic"
 
 [[bind]]
 keys = "PageUp"
@@ -233,8 +235,10 @@ keys = "Tab"
 command = "edit.properties"
 
 [[bind]]
+# Ctrl+F is Flip Board in the PCB editor, so Find Text takes it in schematics only.
 keys = "Ctrl+F"
 command = "edit.find"
+context = "schematic"
 
 # Added with the shell's menus (Altium defaults).
 
@@ -341,6 +345,11 @@ context = "pcb"
 [[bind]]
 keys = "Ctrl+M"
 command = "reports.measure_distance"
+context = "pcb"
+
+[[bind]]
+keys = "Shift+E"
+command = "view.grids.toggle_electrical_grid"
 context = "pcb"
 
 [[bind]]
@@ -715,3 +724,30 @@ context = "schematic"
 keys = "T,A,I"
 command = "sch.tools.annotation.reset_duplicate_schematic_designators"
 context = "schematic"
+
+# The macOS Settings shortcut (Cmd+,), which the native menu also carries.
+[[bind]]
+keys = "Ctrl+,"
+command = "app.preferences"
+
+# Edit > Move > Move Selection by X, Y.
+[[bind]]
+keys = "E,M,X"
+command = "edit.move.move_selection_by_x_y"
+context = "schematic"
+
+[[bind]]
+keys = "E,M,X"
+command = "edit.move.move_selection_by_x_y"
+context = "pcb"
+
+# Altium lists M,X for it on boards; on schematics the same chord is our choice, to match.
+[[bind]]
+keys = "M,X"
+command = "edit.move.move_selection_by_x_y"
+context = "schematic"
+
+[[bind]]
+keys = "M,X"
+command = "edit.move.move_selection_by_x_y"
+context = "pcb"

@@ -97,6 +97,11 @@ fn state<R>(f: impl FnOnce(&mut State) -> R) -> R {
     f(&mut STATE.lock().unwrap_or_else(|e| e.into_inner()))
 }
 
+/// Drop what was worked out from the project as it was.
+pub(super) fn forget() {
+    state(|s| (s.ready, s.layers) = (None, None));
+}
+
 /// The project's folder: beside its .ccprj (or the folder it was saved as).
 pub(super) fn project_dir(path: Option<&Path>) -> Option<PathBuf> {
     path.map(|p| if p.is_dir() { p.to_path_buf() } else { p.parent().map(Path::to_path_buf).unwrap_or_default() })
@@ -297,6 +302,8 @@ fn destination(c: &Container, outputs: &str, project: &str, board: &str, variant
 /// A setting's name in words: "mask_expansion_mm" is "Mask expansion (mm)".
 fn setting_label(key: &str) -> String {
     let named = match key {
+        "include_hover_notes" => "Include component parameters and net information (hover notes)",
+        "include_bookmarks" => "Include bookmarks (sheets, parts and nets)",
         "stem" => "File name stem",
         "file" => "File name",
         "layers" => "Layers",
@@ -634,6 +641,21 @@ impl Shell {
             self.active = d;
             self.home.active = false;
             self.tool = super::tools::Tool::Select;
+        }
+    }
+
+    /// Dev hook (`outjob:<file>|<Container/Output>`): open the job and, when an output is named, its Configure window.
+    pub(super) fn dev_outjob(&mut self, spec: &str) {
+        let (file, output) = spec.split_once('|').map_or((spec, None), |(f, o)| (f, Some(o)));
+        let path = PathBuf::from(file.trim());
+        self.open_outjob(path.clone());
+        let Some(output) = output.map(str::trim) else { return };
+        let Some(job) = std::fs::read_to_string(&path).ok().and_then(|t| OutJob::parse(&t).ok()) else { return };
+        let found = job.containers.iter().flat_map(|c| c.outputs.iter().map(move |o| (c, o))).find(|(c, o)| format!("{}/{}", c.name, o.name) == output);
+        if let Some((_, o)) = found {
+            let settings = serde_json::to_value(&o.kind).ok().map(|v| v["settings"].clone()).unwrap_or(Value::Null);
+            let title = format!("{}: {}", o.name, kind_title(&o.kind));
+            state(|s| s.config = Some(Config { job: path, output: output.into(), title, fields: fields(&settings), large: false }));
         }
     }
 
@@ -1497,6 +1519,10 @@ impl Shell {
                         ui.end_row();
                     }
                 });
+                if fields.iter().any(|(k, _, _)| k == "include_hover_notes") {
+                    ui.add_space(t.space_4);
+                    ui.label(RichText::new("The variant is chosen on the output's row: parts it leaves off are crossed out in red. Each kind of object is its own PDF layer a reader can hide.").color(t.text_dim).size(t.font_small));
+                }
             }
             ui.add_space(t.space_8);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {

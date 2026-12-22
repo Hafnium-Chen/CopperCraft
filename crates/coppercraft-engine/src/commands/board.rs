@@ -215,23 +215,23 @@ fn default_stroke(height: Coord) -> Coord {
 pub(crate) fn font_arg(base: &pcb::TextFont, font: Option<&str>, bold: Option<bool>, italic: Option<bool>) -> Result<pcb::TextFont> {
     let families = coppercraft_gerber::ttf::FAMILIES.join(", ");
     let (family, b0, i0) = match (font.map(str::trim), base) {
-        (Some(f), _) if f.eq_ignore_ascii_case("stroke") => {
+        (Some(f), _) if f.eq_ignore_ascii_case("stroke") || f.eq_ignore_ascii_case(&pcb::TextFont::StrokeAltium.label("stroke")) => {
             if bold == Some(true) || italic == Some(true) {
                 return Err(Error::Refused(format!("bold and italic are TrueType styles: give a TrueType font ({families})")));
             }
-            return Ok(pcb::TextFont::Stroke);
+            return Ok(pcb::TextFont::from_label(f));
         }
         (Some(f), base) => {
             let family = coppercraft_gerber::ttf::FAMILIES.iter().find(|x| x.eq_ignore_ascii_case(f)).ok_or_else(|| Error::Refused(format!("no font `{f}`: use \"stroke\" or one of {families}")))?;
-            let (b, i) = match base { pcb::TextFont::TrueType { bold, italic, .. } => (*bold, *italic), pcb::TextFont::Stroke => (false, false) };
+            let (b, i) = match base { pcb::TextFont::TrueType { bold, italic, .. } => (*bold, *italic), pcb::TextFont::Stroke | pcb::TextFont::StrokeAltium => (false, false) };
             (family.to_string(), b, i)
         }
         (None, pcb::TextFont::TrueType { family, bold, italic }) => (family.clone(), *bold, *italic),
-        (None, pcb::TextFont::Stroke) => {
+        (None, stroke @ (pcb::TextFont::Stroke | pcb::TextFont::StrokeAltium)) => {
             if bold == Some(true) || italic == Some(true) {
                 return Err(Error::Refused(format!("bold and italic are TrueType styles: give a font too, e.g. \"font\": \"Inter\" ({families})")));
             }
-            return Ok(pcb::TextFont::Stroke);
+            return Ok(stroke.clone());
         }
     };
     Ok(pcb::TextFont::TrueType { family, bold: bold.unwrap_or(b0), italic: italic.unwrap_or(i0) })
@@ -240,7 +240,7 @@ pub(crate) fn font_arg(base: &pcb::TextFont, font: Option<&str>, bold: Option<bo
 /// The width of `text` in `font` at `height`, as it will plot.
 pub(crate) fn text_width(text: &str, font: &pcb::TextFont, height: Coord) -> Coord {
     match font {
-        pcb::TextFont::Stroke => coppercraft_gerber::font::strokes(text, height, false).iter().flat_map(|(p, q)| [p.x, q.x]).max().unwrap_or(0),
+        pcb::TextFont::Stroke | pcb::TextFont::StrokeAltium => coppercraft_gerber::font::strokes_spaced(text, height, false, font.altium_spacing()).iter().flat_map(|(p, q)| [p.x, q.x]).max().unwrap_or(0),
         pcb::TextFont::TrueType { family, bold, italic } => coppercraft_gerber::ttf::advance_styled(text, family, *bold, *italic, height),
     }
 }
@@ -417,6 +417,16 @@ mod tests {
         assert!(s.run("pcb.outline.polygon", json!({"points": [[0, 0], ["10mm", 0]]})).unwrap_err().to_string().contains("three"));
         assert!(s.run("pcb.outline.polygon", json!({"points": [[0, 0], ["2mm", 0], ["0", "2mm"]], "corner_radius": "3mm"})).unwrap_err().to_string().contains("radius"));
         assert_eq!(s.project, before);
+    }
+
+    #[test]
+    fn a_font_command_takes_either_stroke_spacing_by_name() {
+        let font = |base: &pcb::TextFont, f| super::font_arg(base, f, None, None).ok();
+        let (new, altium) = (pcb::TextFont::Stroke, pcb::TextFont::StrokeAltium);
+        assert_eq!(font(&new, Some("stroke (Altium spacing)")), Some(altium.clone()));
+        assert_eq!(font(&altium, Some("stroke")), Some(new.clone()));
+        assert_eq!(font(&altium, None), Some(altium));
+        assert_eq!(font(&new, Some("stroke bold")), None);
     }
 
     #[test]

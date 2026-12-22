@@ -3,7 +3,7 @@
 //! its own pads, silk, regions and body. Rings are closed polygons in board nanometres.
 
 use crate::pcb::{Component, Kind, PadShape};
-use coppercraft_geom::{Arc, Coord, Point, pt};
+use coppercraft_geom::{Arc, Coord, Placement, Point, pt};
 
 pub type Ring = Vec<Point>;
 
@@ -43,6 +43,18 @@ pub fn oriented_box(c: Point, w: Coord, h: Coord, deg: f64) -> Ring {
     [(-hx, -hy), (hx, -hy), (hx, hy), (-hx, hy)].iter().map(|(x, y)| c + pt(*x, *y).rotated(deg)).collect()
 }
 
+/// A fill's outline: the rectangle from `a` to `b`, turned `angle` about its centre.
+pub fn fill_ring(a: Point, b: Point, angle: f64) -> Ring {
+    oriented_box(pt((a.x + b.x) / 2, (a.y + b.y) / 2), (b.x - a.x).abs(), (b.y - a.y).abs(), angle)
+}
+
+/// Carry a footprint's fill to the board: its centre moves, its half sizes stay and its angle turns.
+pub fn place_fill(a: &mut Point, b: &mut Point, angle: &mut f64, pl: &Placement) {
+    let c = pl.apply(pt((a.x + b.x) / 2, (a.y + b.y) / 2));
+    let half = pt((b.x - a.x).abs() / 2, (b.y - a.y).abs() / 2);
+    (*a, *b, *angle) = (c - half, c + half, pl.angle(*angle));
+}
+
 /// The rings of one primitive (angles and points as given), `None` for texts and kinds with no outline.
 /// `min_r` keeps hairlines visible. `map` carries footprint points to the board.
 fn kind_rings(k: &Kind, min_r: Coord, map: &dyn Fn(Point) -> Point) -> Option<Vec<Ring>> {
@@ -68,10 +80,7 @@ fn kind_rings(k: &Kind, min_r: Coord, map: &dyn Fn(Point) -> Point) -> Option<Ve
             };
             vec![m(r)]
         }
-        Kind::Fill { a, b, angle, .. } => {
-            let c = pt((a.x + b.x) / 2, (a.y + b.y) / 2);
-            vec![m(oriented_box(c, (b.x - a.x).abs(), (b.y - a.y).abs(), *angle))]
-        }
+        Kind::Fill { a, b, angle, .. } => vec![m(fill_ring(*a, *b, *angle))],
         Kind::Region { polygon, .. } => vec![m(polygon.outline.clone())],
         Kind::Pour(p) => vec![m(p.outline.clone())],
         Kind::Dimension(d) => d.shapes().iter().filter_map(|s| kind_rings(s, min_r, map)).flatten().collect(),

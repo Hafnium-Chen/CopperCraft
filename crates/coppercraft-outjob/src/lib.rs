@@ -167,7 +167,7 @@ pub struct GerberSettings {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub exclude: Vec<String>,
     /// Mechanical layers to plot, by number; None (the default) plots every one in use, as
-    /// Altium's "Used On", but for the assembly (13), board-edge (14) and courtyard (15) layers.
+    /// Altium's "Used On", but for the assembly (13), board-edge (14) and courtyard (15, 16) layers.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mechanical: Option<Vec<u8>>,
     pub mask_expansion_mm: f64,
@@ -328,6 +328,8 @@ pub struct FabNotesSettings {
 pub struct SchematicPdfSettings {
     /// Embed component parameters and net connections as PDF hover notes.
     pub include_hover_notes: bool,
+    /// Write the bookmark tree (sheets, parts, nets) in the reader's side panel.
+    pub include_bookmarks: bool,
     /// The paper every page is printed on; `as_sheet` keeps each sheet's own size.
     pub paper: Paper,
     pub orientation: Orientation,
@@ -341,7 +343,7 @@ pub struct SchematicPdfSettings {
 
 impl Default for SchematicPdfSettings {
     fn default() -> Self {
-        Self { include_hover_notes: false, paper: Paper::default(), orientation: Orientation::default(), scale_mode: ScaleMode::default(), scale_percent: 100.0, margin_mm: 0.0, colour_set: ColourSet::default() }
+        Self { include_hover_notes: false, include_bookmarks: true, paper: Paper::default(), orientation: Orientation::default(), scale_mode: ScaleMode::default(), scale_percent: 100.0, margin_mm: 0.0, colour_set: ColourSet::default() }
     }
 }
 

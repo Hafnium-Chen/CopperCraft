@@ -28,8 +28,11 @@ pub enum Layer {
 
 impl Layer {
     /// Footprint courtyards (the area a part needs, body or pads plus 0.25 mm) live on Mechanical 15,
-    /// as in Altium's IPC footprint wizard. A bottom-side part's courtyard is on the bottom.
+    /// as in Altium's IPC footprint wizard. It pairs with Mechanical 16: a part on the bottom
+    /// shows its courtyard there ([`Layer::paired_mechanical`]).
     pub const COURTYARD: Layer = Layer::Mechanical(15);
+    /// The courtyard layer of bottom-side parts.
+    pub const BOTTOM_COURTYARD: Layer = Layer::Mechanical(16);
     /// A line on Mechanical 14 in a footprint marks where the board edge goes (the front of an
     /// edge connector such as USB-C): such a part may overhang the outline.
     pub const BOARD_EDGE: Layer = Layer::Mechanical(14);
@@ -39,6 +42,22 @@ impl Layer {
     /// Marks that go into the board outline (profile) Gerber beside the outline itself, such as
     /// the V-score lines and "V-CUT" text JLCPCB asks for there; Mechanical 10.
     pub const OUTLINE_MARKS: Layer = Layer::Mechanical(10);
+
+    /// Altium's component layer pairs for mechanical layers: the courtyards. Any other layer is
+    /// returned as is. Every place that flips a part to the other side applies this.
+    pub fn paired_mechanical(self) -> Layer {
+        match self {
+            Layer::COURTYARD => Layer::BOTTOM_COURTYARD,
+            Layer::BOTTOM_COURTYARD => Layer::COURTYARD,
+            l => l,
+        }
+    }
+
+    /// Either courtyard layer. A footprint imported from a file that drew a bottom part's
+    /// courtyard unpaired holds it on the other one.
+    pub fn is_courtyard(self) -> bool {
+        matches!(self, Layer::COURTYARD | Layer::BOTTOM_COURTYARD)
+    }
 
     pub fn is_copper(self) -> bool {
         matches!(self, Layer::Copper(_) | Layer::Plane(_) | Layer::MultiLayer)
@@ -148,7 +167,7 @@ pub struct BoardOptions {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub regions: Vec<RegionName>,
     /// The font new text and designators take (Preferences > PCB Editor > Defaults in Altium).
-    #[serde(default, skip_serializing_if = "TextFont::is_stroke")]
+    #[serde(default, skip_serializing_if = "TextFont::is_default")]
     pub text_font: TextFont,
 }
 
@@ -254,7 +273,7 @@ pub struct Text {
     pub angle: f64,
     pub mirror: bool,
     /// Stroke (the default, as Altium) or a TrueType font drawn as filled outlines.
-    #[serde(default, skip_serializing_if = "TextFont::is_stroke")]
+    #[serde(default, skip_serializing_if = "TextFont::is_default")]
     pub font: TextFont,
 }
 
@@ -267,6 +286,9 @@ pub struct Text {
 pub enum TextFont {
     #[default]
     Stroke,
+    /// The Stroke font with Altium's spacing, one text height a character, so that text
+    /// imported from Altium covers what it did there.
+    StrokeAltium,
     TrueType {
         family: String,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -278,7 +300,17 @@ pub enum TextFont {
 
 impl TextFont {
     pub fn is_stroke(&self) -> bool {
+        matches!(self, TextFont::Stroke | TextFont::StrokeAltium)
+    }
+
+    /// The default font, which files leave out.
+    pub fn is_default(&self) -> bool {
         matches!(self, TextFont::Stroke)
+    }
+
+    /// Stroke text set at Altium's spacing rather than each character's own width.
+    pub fn altium_spacing(&self) -> bool {
+        matches!(self, TextFont::StrokeAltium)
     }
 
     /// One line for lists and Find Similar: `stroke` (what Stroke is called there), or the family
@@ -286,6 +318,7 @@ impl TextFont {
     pub fn label(&self, stroke: &str) -> String {
         match self {
             TextFont::Stroke => stroke.to_string(),
+            TextFont::StrokeAltium => format!("{stroke} (Altium spacing)"),
             TextFont::TrueType { family, bold, italic } => format!("{family}{}{}", if *bold { " Bold" } else { "" }, if *italic { " Italic" } else { "" }),
         }
     }
@@ -294,6 +327,11 @@ impl TextFont {
     /// end in " Bold", " Italic" or both. The family is not checked here.
     pub fn from_label(text: &str) -> TextFont {
         let mut t = text.trim().to_string();
+        if let Some(name) = t.to_ascii_lowercase().strip_suffix(" (altium spacing)")
+            && (name == "stroke" || name == "default")
+        {
+            return TextFont::StrokeAltium;
+        }
         let mut strip = |w: &str| match t.to_ascii_lowercase().strip_suffix(w) {
             Some(rest) => {
                 t.truncate(rest.len());
@@ -320,6 +358,7 @@ mod text_font_tests {
         assert_eq!(f.label("Default"), "Inter Bold Italic");
         assert_eq!(TextFont::from_label("Inter Bold Italic"), f);
         assert_eq!(TextFont::from_label(" Default "), TextFont::Stroke);
+        assert_eq!(TextFont::from_label(&TextFont::StrokeAltium.label("Stroke")), TextFont::StrokeAltium);
         assert_eq!(TextFont::from_label("liberation sans"), TextFont::TrueType { family: "liberation sans".into(), bold: false, italic: false });
     }
 }

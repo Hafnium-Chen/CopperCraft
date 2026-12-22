@@ -4,6 +4,7 @@
 use super::msgs::{Kind, Sev, rule_class};
 use super::{DocKind, Shell};
 use crate::view;
+use coppercraft_engine::commands::NO_ERC_RULES;
 use coppercraft_drc::Rat;
 use coppercraft_model::geom::Point;
 use coppercraft_model::{Id, Project, pcb, sch};
@@ -23,7 +24,7 @@ fn erc_target(project: &Project, violation: &serde_json::Value) -> Option<(Id, P
         let id = Id(r["id"].as_u64()?);
         let item = sheet.items.iter().find(|i| i.id == id)?;
         if let (sch::Kind::Component(c), Some(pin)) = (&item.kind, r["pin"].as_str())
-            && let Some(number) = pin.strip_prefix(c.designator.as_str()).and_then(|s| s.strip_prefix('.'))
+            && let Some(number) = pin.strip_prefix(c.designator.as_str()).and_then(|s| s.strip_prefix('.')).map(|s| s.rsplit('.').next().unwrap_or(s))
             && let Some(pin) = c.symbol.pins.iter().find(|p| p.number == number && (p.part == 0 || p.part == c.part))
         {
             return Some((sheet.id, c.placement.apply(pin.hot())));
@@ -268,6 +269,9 @@ impl Shell {
             m.detail = fix.trim_start_matches("; ").to_string();
             m.source = "Electrical Rules Check".into();
             m.sch = target;
+            // A marker only takes effect on the pin or edge ERC names, not on a guessed centre.
+            let exact = x["at"]["x"].is_i64() || x["items"].as_array().into_iter().flatten().any(|r| r["pin"].is_string());
+            m.waive = x["kind"].as_str().filter(|k| exact && NO_ERC_RULES.iter().any(|(rule, _)| rule == k)).map(str::to_string);
         }
         if list.is_empty() {
             self.messages.note(Sev::Info, Kind::Erc, "", "No electrical rule violations".into()).source = "Electrical Rules Check".into();
@@ -275,6 +279,12 @@ impl Shell {
         // ERC covers the whole project, so its rows name no one document.
         self.messages.set_doc_from(from, "");
         self.er_open(&v);
+    }
+
+    /// Messages > right-click > Place No ERC: mark the violation's place, for one kind or every kind.
+    pub(super) fn place_no_erc(&mut self, sheet: Id, at: Point, violation: Option<String>) {
+        let Some(si) = self.session.project.sheets.iter().position(|s| s.id == sheet) else { return };
+        self.engine("sch.place.no_erc", json!({"sheet": si, "at": [at.x, at.y], "violation": violation}));
     }
 
     /// File > Fabrication Outputs: the default job (Gerbers, drill, job file, BOM, pick and place)
@@ -344,6 +354,24 @@ mod tests {
         assert_eq!(marks[0].messages, ["GND needs more spokes", "GND still has an open connection"]);
         assert_eq!(marks[1].style, MarkStyle::Thermal);
         assert_eq!(marks[2].style, MarkStyle::Open);
+    }
+
+    #[test]
+    fn a_violation_row_places_a_no_erc_that_silences_it() {
+        let mut shell = Shell::new(&egui::Context::default(), None);
+        shell.engine("sch.sheet.add", json!({"name": "Main"})).unwrap();
+        shell.engine("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["2000mil", "3000mil"], "designator": "R1"})).unwrap();
+        let unconnected = |s: &mut Shell| s.engine("sch.erc", json!({})).unwrap()["violations"].as_array().unwrap().iter().filter(|v| v["kind"] == "unconnected_pin").count();
+        for specific in [true, false] {
+            let before = unconnected(&mut shell);
+            assert!(before > 0);
+            shell.messages.items.clear();
+            shell.run_erc();
+            let row = shell.messages.items.iter().find(|m| m.waive.as_deref() == Some("unconnected_pin")).expect("a row that can be waived");
+            let ((sheet, at), kind) = (row.sch.unwrap(), row.waive.clone());
+            shell.place_no_erc(sheet, at, kind.filter(|_| specific));
+            assert_eq!(unconnected(&mut shell), before - 1, "specific: {specific}");
+        }
     }
 
     #[test]

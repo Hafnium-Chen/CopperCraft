@@ -152,7 +152,7 @@ fn find_sheet(s: &Session, v: &Value) -> Result<usize> {
     }
 }
 
-cmd!(SCH_SHEET_SYMBOL, "sch.place.sheet_symbol", "Sheet Symbol", "Place a sheet symbol for `child_sheet` (index or name) with its top left corner at `at`. A sheet entry is made for each port on the child sheet (inputs and bidirectional ports on the left, outputs on the right); `size` defaults to fit them. Without `child_sheet`, give `name`, `file` and `entries` yourself. Set `create_child` to also create the named sheet in the same undo step.", edits: true,
+cmd!(SCH_SHEET_SYMBOL, "sch.place.sheet_symbol", "Sheet Symbol", "Place a sheet symbol for `child_sheet` (index or name) with its top left corner at `at`. A sheet entry is made for each port on the child sheet (inputs and bidirectional ports on the left, outputs on the right); `size` defaults to fit them. Without `child_sheet`, give `name`, `file` and `entries` yourself. Set `create_child` to also create the named sheet in the same undo step. Place several symbols for one child sheet, or name one `Repeat(Name, 1, 4)`, to use its circuit several times: each use gets its own parts (R1.1, R1.2).", edits: true,
     example: json!({"sheet": 0, "at": ["1600mil", "1400mil"], "child_sheet": "Power"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -163,7 +163,7 @@ cmd!(SCH_SHEET_SYMBOL, "sch.place.sheet_symbol", "Sheet Symbol", "Place a sheet 
         }
         let (mut name, mut file) = (a.name.unwrap_or_default(), a.file.unwrap_or_default());
         if a.create_child && file.is_empty() {
-            file = format!("{name}.SchDoc");
+            file = format!("{}.SchDoc", coppercraft_connect::channels::symbol_name(&name));
         }
         let mut entries: Vec<sch::SheetEntry> = a.entries.into_iter().map(EntryArgs::entry).collect();
         if let Some(c) = &a.child_sheet {
@@ -225,10 +225,11 @@ cmd!(SCH_SHEET_FROM_SYMBOL, "sch.design.create_sheet_from_symbol", "Create Sheet
         if coppercraft_connect::child_sheet(&s.project, &ss).is_some() {
             return Err(Error::Refused(format!("a sheet for {} already exists; open it, or rename the symbol to make another", ss.name)));
         }
+        let name = coppercraft_connect::channels::symbol_name(&ss.name).to_string();
         let id = s.project.new_id();
-        let file = if ss.file.is_empty() { format!("{}.SchDoc", ss.name) } else { ss.file.clone() };
+        let file = if ss.file.is_empty() { format!("{name}.SchDoc") } else { ss.file.clone() };
         let size = s.project.sheets[a.sheet].size;
-        s.project.sheets.push(sch::Sheet { id, name: ss.name.clone(), file, size, ..Default::default() }.into());
+        s.project.sheets.push(sch::Sheet { id, name, file, size, ..Default::default() }.into());
         let child = s.project.sheets.len() - 1;
         let (mut l, mut r) = (0, 0);
         for e in &ss.entries {
@@ -236,7 +237,7 @@ cmd!(SCH_SHEET_FROM_SYMBOL, "sch.design.create_sheet_from_symbol", "Create Sheet
             let slot = if out { &mut r } else { &mut l };
             *slot += 1;
             let at = pt(mil(if out { 3000.0 } else { 1000.0 }), mil(4000.0 - 200.0 * *slot as f64));
-            push_sch(s, child, sch::Kind::Port(sch::Port { at, name: e.name.clone(), io: e.io, width: mil(600.0), height: mil(100.0), vertical: false, ..Default::default() }))?;
+            push_sch(s, child, sch::Kind::Port(sch::Port { at, name: coppercraft_connect::channels::port_name(&e.name).into(), io: e.io, width: mil(600.0), height: mil(100.0), vertical: false, ..Default::default() }))?;
         }
         Ok(json!({"sheet": child, "ports": ss.entries.len()}))
     });
@@ -360,13 +361,13 @@ cmd!(SCH_SYNC_ENTRIES, "sch.design.synchronize_sheet_entries_and_ports", "Synchr
                         low = Some(low.map_or(p.at.y, |y: i64| y.min(p.at.y)));
                     }
                 }
-                let missing: Vec<_> = ss.entries.iter().filter(|e| names.insert(e.name.as_str())).cloned().collect();
+                let missing: Vec<_> = ss.entries.iter().filter(|e| names.insert(coppercraft_connect::channels::port_name(&e.name))).cloned().collect();
                 let low = low.unwrap_or(mil(4200.0));
                 // New ports go in a column at the left, below the ports already there.
                 for (k, e) in missing.into_iter().enumerate() {
                     let at = pt(mil(1000.0), (low - mil(200.0) * (k as i64 + 1)).max(mil(200.0)));
-                    let r = push_sch(s, ci, sch::Kind::Port(sch::Port { at, name: e.name.clone(), io: e.io, width: mil(600.0), height: mil(100.0), vertical: false, ..Default::default() }))?;
-                    ports_added.push(json!({"sheet": ci, "id": r["id"], "name": e.name}));
+                    let r = push_sch(s, ci, sch::Kind::Port(sch::Port { at, name: coppercraft_connect::channels::port_name(&e.name).into(), io: e.io, width: mil(600.0), height: mil(100.0), vertical: false, ..Default::default() }))?;
+                    ports_added.push(json!({"sheet": ci, "id": r["id"], "name": coppercraft_connect::channels::port_name(&e.name)}));
                 }
             }
         }
@@ -383,12 +384,12 @@ cmd!(SCH_SYNC_ENTRIES, "sch.design.synchronize_sheet_entries_and_ports", "Synchr
                 seen
             };
             let Some(sch::Kind::SheetSymbol(ss)) = s.project.sheets[si].items.iter().find(|i| i.id == id).map(|i| i.kind.clone()) else { continue };
-            let missing_entries: Vec<_> = ports.iter().filter(|(n, _)| !ss.entries.iter().any(|e| e.name == *n)).cloned().collect();
+            let missing_entries: Vec<_> = ports.iter().filter(|(n, _)| !ss.entries.iter().any(|e| coppercraft_connect::channels::port_name(&e.name) == *n)).cloned().collect();
             for (n, _) in missing_entries.iter().filter(|_| a.report_only || !want_entries) {
                 unmatched.push(json!({"sheet": si, "id": id.0, "symbol": ss.name, "name": n, "problem": "port with no sheet entry"}));
             }
             if a.report_only || !want_ports {
-                for e in ss.entries.iter().filter(|e| !ports.iter().any(|(n, _)| *n == e.name)) {
+                for e in ss.entries.iter().filter(|e| !ports.iter().any(|(n, _)| *n == coppercraft_connect::channels::port_name(&e.name))) {
                     unmatched.push(json!({"sheet": si, "id": id.0, "symbol": ss.name, "name": e.name, "problem": "sheet entry with no port"}));
                 }
             }
@@ -460,7 +461,7 @@ cmd!(EDIT_BREAK_WIRE, "edit.break_wire", "Break Wire", "Cut the wire (or bus) un
         for part in [first, second] {
             if keep(&part) {
                 let id = if ids.is_empty() { old.id } else { s.project.new_id() };
-                s.project.sheets[a.sheet].items.insert(at_i, sch::Item { id, origin: None, kind: make(part) }.into());
+                s.project.sheets[a.sheet].items.insert(at_i, sch::Item { id, origin: None, style: Default::default(), kind: make(part) }.into());
                 at_i += 1;
                 ids.push(id.0);
             }
@@ -817,6 +818,11 @@ fn set_one(item: &mut sch::Item, name: &str, val_: &Value) -> Result<()> {
                 ("width", sch::Shape::Line { width, .. } | sch::Shape::Polyline { width, .. } | sch::Shape::Polygon { width, .. } | sch::Shape::Rect { width, .. } | sch::Shape::RoundRect { width, .. } | sch::Shape::Arc { width, .. } | sch::Shape::Ellipse { width, .. } | sch::Shape::Bezier { width, .. }) => *width = val::<Len>("width", val_)?.0,
                 ("filled", sch::Shape::Polygon { filled, .. } | sch::Shape::Rect { filled, .. } | sch::Shape::RoundRect { filled, .. } | sch::Shape::Ellipse { filled, .. }) => *filled = val("filled", val_)?,
                 _ => return Err(unknown("drawing shape", "width, and filled for closed shapes; move or redraw it for the rest")),
+            },
+            sch::Kind::Image(m) => match key.as_str() {
+                "keep_aspect" => m.keep_aspect = val("keep_aspect", val_)?,
+                "border" => m.border = val("border", val_)?,
+                _ => return Err(unknown("image", "keep_aspect and border; move or resize it with the handles")),
             },
             sch::Kind::Wire { style, .. } => line_prop(style, sch::LineWidth::Small, &key, val_)?,
             sch::Kind::Bus { style, .. } => line_prop(style, sch::LineWidth::Large, &key, val_)?,

@@ -16,6 +16,8 @@ pub struct Collected {
     pub edge: Vec<Prim>,
     /// Mechanical layers by number (Mechanical 10, the outline marks, goes in `edge` instead).
     pub mech: std::collections::BTreeMap<u8, Vec<Prim>>,
+    /// Mechanical layers holding board objects, not only what component footprints draw.
+    pub free_mech: std::collections::BTreeSet<u8>,
     pub drills: Vec<Drill>,
 }
 
@@ -92,7 +94,7 @@ pub fn collect(board: &Board, opts: &Options) -> Collected {
         layers,
         mask_exp,
         paste_exp,
-        out: Collected { copper: vec![vec![]; n], silk: Default::default(), mask: Default::default(), paste: Default::default(), edge: vec![], mech: Default::default(), drills: vec![] },
+        out: Collected { copper: vec![vec![]; n], silk: Default::default(), mask: Default::default(), paste: Default::default(), edge: vec![], mech: Default::default(), free_mech: Default::default(), drills: vec![] },
         net: None,
         comp: None,
         bare: vec![],
@@ -244,8 +246,11 @@ impl Ctx {
             Layer::TopPaste => vec![Target::Paste(flip(0))],
             Layer::BottomPaste => vec![Target::Paste(flip(1))],
             l if l == Layer::OUTLINE_MARKS => vec![Target::Edge],
-            Layer::Mechanical(n) => vec![Target::Mech(n)],
-            _ => vec![],
+            // A bottom-side part's courtyard is on the paired layer.
+            l => match if mirror { l.paired_mechanical() } else { l } {
+                Layer::Mechanical(n) => vec![Target::Mech(n)],
+                _ => vec![],
+            },
         }
     }
 
@@ -277,7 +282,12 @@ impl Ctx {
                     let a = self.attr(func, None);
                     self.out.copper[i].push((prim.clone(), a));
                 }
-                t => self.bucket(t).push(prim.clone()),
+                t => {
+                    if let (Target::Mech(n), None) = (&t, xf.0) {
+                        self.out.free_mech.insert(*n);
+                    }
+                    self.bucket(t).push(prim.clone());
+                }
             }
         }
     }

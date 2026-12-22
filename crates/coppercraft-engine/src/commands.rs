@@ -82,6 +82,7 @@ mod paste_special;
 mod backanno;
 mod back_annotate;
 mod board;
+mod channels;
 mod check;
 pub use check::NO_ERC_RULES;
 mod classes;
@@ -126,6 +127,8 @@ mod paste;
 pub use paste::{PASTE_ARRAY_LIMIT, paste_array_copies, paste_array_position};
 pub mod part;
 pub mod part_fp;
+pub mod part_3d;
+pub mod libsync;
 mod side;
 mod place;
 mod pour;
@@ -227,6 +230,8 @@ pub fn all() -> Vec<&'static Command> {
     v.extend(variants::all());
     v.extend(part::all());
     v.extend(part_fp::all());
+    v.extend(part_3d::all());
+    v.extend(libsync::all());
     v.extend(side::all());
     v.extend(rules::all());
     v.extend(pcb_route::all());
@@ -470,6 +475,7 @@ pub fn sch_anchor(i: &sch::Item) -> Point {
             sch::Kind::Text(t) => t.at,
             sch::Kind::Shape(sh) => sh.bbox().centre(),
             sch::Kind::TextFrame(f) => f.a,
+            sch::Kind::Image(m) => m.a,
             sch::Kind::ParameterSet(p) => p.at,
             sch::Kind::CompileMask { a, .. } => *a,
             sch::Kind::Blanket(b) => b.points.first().copied().unwrap_or_default(),
@@ -520,7 +526,7 @@ pub(crate) fn transform(s: &mut Session, sel: Sel, f: &dyn Fn(Point) -> Point, t
                 sch::Kind::Text(t) => (t.at, t.angle) = (f(t.at), (t.angle + turn).rem_euclid(360.0)),
                 sch::Kind::Shape(sh) => sh.map(f, turn),
                 sch::Kind::ParameterSet(p) => (p.at, p.angle) = (f(p.at), (p.angle + turn).rem_euclid(360.0)),
-                sch::Kind::TextFrame(sch::TextFrame { a, b, .. }) | sch::Kind::CompileMask { a, b } => (*a, *b) = (f(*a), f(*b)),
+                sch::Kind::TextFrame(sch::TextFrame { a, b, .. }) | sch::Kind::Image(sch::Image { a, b, .. }) | sch::Kind::CompileMask { a, b } => (*a, *b) = (f(*a), f(*b)),
                 sch::Kind::Blanket(b) => b.points.iter_mut().for_each(|q| *q = f(*q)),
             }
         }
@@ -570,16 +576,47 @@ pub(crate) fn transform(s: &mut Session, sel: Sel, f: &dyn Fn(Point) -> Point, t
     Ok(())
 }
 
+/// Mirror one object: `f` moves its points, `swap_x` says left to right (else top to bottom).
+/// Angles that describe geometry are reflected; text keeps its angle, so it stays readable.
 fn reflect(s: &mut Session, sel: Sel, f: &dyn Fn(Point) -> Point, swap_x: bool) -> Result<()> {
-    transform(s, sel, f, 0.0)?;
-    if let Sel::Sheet { sheet, id } = sel
-        && let Some(sch::Item { kind: sch::Kind::Component(c), .. }) = sheet_mut(s, sheet)?.items.iter_mut().find(|i| i.id == Id(id)).map(|i| &mut **i)
+    // A direction at `a` degrees points at `half_turn - a` once mirrored.
+    let half_turn = if swap_x { 180.0 } else { 0.0 };
+    let flip = |a: f64| (half_turn - a).rem_euclid(360.0);
+    // An arc runs counter-clockwise either way round, so its old end is its new start.
+    let flip_arc = |arc: &mut coppercraft_model::geom::Arc| arc.start = flip(arc.start + arc.sweep);
+    // A footprint cannot be mirrored: moving only its origin would take its pads off their tracks.
+    if let Sel::Board { board, id } = sel
+        && let Some(c) = board_mut(s, board)?.components.iter().find(|c| c.id == Id(id))
     {
-        // A placement mirrors in local coordinates before it rotates. A document-axis
-        // reflection reverses that rotation and, for a Y flip, adds a half turn.
-        let half_turn = if swap_x { 0.0 } else { 180.0 };
-        c.placement.rotation = (half_turn - c.placement.rotation).rem_euclid(360.0);
-        c.placement.mirror = !c.placement.mirror;
+        return Err(Error::Refused(format!("{} is a placed part and cannot be mirrored: flip it to the other side (pcb.flip, or L) or rotate it, or leave it out of the selection", c.designator)));
+    }
+    if let Sel::Board { board, id } = sel
+        && let Some(pcb::Kind::Dimension(d)) = board_mut(s, board)?.items.iter_mut().find(|i| i.id == Id(id)).map(|i| &mut i.kind)
+    {
+        // A dimension also has a side its line is drawn on, so it needs the whole reflection.
+        d.transform(&coppercraft_model::geom::Placement { at: f(Point::default()), rotation: if swap_x { 0.0 } else { 180.0 }, mirror: true });
+        return Ok(());
+    }
+    transform(s, sel, f, 0.0)?;
+    match sel {
+        Sel::Sheet { sheet, id } => match sheet_mut(s, sheet)?.items.iter_mut().find(|i| i.id == Id(id)).map(|i| &mut i.kind) {
+            Some(sch::Kind::Component(c)) => {
+                // A placement mirrors in local coordinates before it rotates. A document-axis
+                // reflection reverses that rotation and, for a Y flip, adds a half turn.
+                let half_turn = if swap_x { 0.0 } else { 180.0 };
+                c.placement.rotation = (half_turn - c.placement.rotation).rem_euclid(360.0);
+                c.placement.mirror = !c.placement.mirror;
+            }
+            Some(sch::Kind::Shape(sch::Shape::Arc { arc, .. })) => flip_arc(arc),
+            _ => {}
+        },
+        Sel::Board { board, id } => match board_mut(s, board)?.items.iter_mut().find(|i| i.id == Id(id)).map(|i| &mut i.kind) {
+            Some(pcb::Kind::Arc { arc, .. }) => flip_arc(arc),
+            // Pad and fill shapes are the same either way up, so only the turn changes sense.
+            Some(pcb::Kind::Fill { angle, .. }) => *angle = (360.0 - *angle).rem_euclid(360.0),
+            Some(pcb::Kind::Pad(p)) => p.angle = (360.0 - p.angle).rem_euclid(360.0),
+            _ => {}
+        },
     }
     Ok(())
 }
@@ -588,7 +625,7 @@ fn reflect(s: &mut Session, sel: Sel, f: &dyn Fn(Point) -> Point, swap_x: bool) 
 
 pub(crate) fn push_sch(s: &mut Session, sheet: usize, kind: sch::Kind) -> Result<Value> {
     let id = s.project.new_id();
-    sheet_mut(s, sheet)?.items.push(sch::Item { id, origin: None, kind }.into());
+    sheet_mut(s, sheet)?.items.push(sch::Item { id, origin: None, style: Default::default(), kind }.into());
     Ok(json!({"id": id.0}))
 }
 
@@ -657,7 +694,7 @@ cmd!(SCH_SET_PARAM, "sch.set_param", "Set Parameter", "Set a component's designa
             (None, Some(d)) => {
                 // Every unit of a multi-unit part takes a parameter, so set it on each one.
                 let hits: Vec<(usize, u64)> = s.project.sheets.iter().enumerate().flat_map(|(si, sh)| sh.items.iter().filter(|i| matches!(&i.kind, sch::Kind::Component(c) if c.designator == *d)).map(move |i| (si, i.id.0))).collect();
-                let Some(&first) = hits.first() else { return Err(Error::Refused(format!("no component {d} on any sheet (sch.tools.find_component lists them)"))) };
+                let Some(&first) = hits.first() else { return Err(channels::no_component(&s.project, d, &format!("no component {d} on any sheet (sch.tools.find_component lists them)"))) };
                 if !a.name.eq_ignore_ascii_case("designator") {
                     for &(si, id) in &hits[1..] {
                         if let Some(sch::Kind::Component(c)) = s.project.sheets[si].items.iter_mut().find(|i| i.id == Id(id)).map(|i| &mut i.kind) {

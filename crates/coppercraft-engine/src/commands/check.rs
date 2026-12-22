@@ -65,9 +65,14 @@ fn pins(p: &Project) -> BTreeMap<(String, String), PinInfo> {
 /// Electrical rules check of the schematic.
 pub fn erc(p: &Project) -> Vec<ErcViolation> {
     // Objects inside a compile mask are not checked.
-    let p = &*coppercraft_connect::compiled(p);
-    let mut out = vec![];
-    let netlist = coppercraft_connect::netlist(p);
+    let masked = coppercraft_connect::compiled(p);
+    // A sheet used several times is checked once for each use, but its drawing only once.
+    let design = coppercraft_connect::channels::expand(p);
+    let (drawing, p) = (&*masked, &*design.project);
+    let drawn_names = design.drawn_names();
+    let drawn = |d: &str| drawn_names.get(d).cloned().unwrap_or_else(|| d.to_string());
+    let mut out: Vec<ErcViolation> = design.issues.iter().map(|i| ErcViolation { kind: "repeated_sheet", severity: "error", message: i.message.clone(), fix: i.fix.clone(), at: drawing.sheets[i.sheet].items.iter().find(|x| x.id == i.id).and_then(|x| if let sch::Kind::SheetSymbol(ss) = &x.kind { Some(ss.at) } else { None }), items: vec![SchRef { sheet: i.sheet, id: i.id.0, pin: None }] }).collect();
+    let netlist = coppercraft_connect::netlist_of(&design);
     let pins = pins(p);
     let waivers: Vec<_> = p.sheets.iter().enumerate().flat_map(|(sheet, data)| {
         data.items.iter().filter_map(move |item| {
@@ -113,28 +118,34 @@ pub fn erc(p: &Project) -> Vec<ErcViolation> {
     let mut dups: Vec<_> = seen.into_iter().filter(|(_, v)| v.len() > 1).collect();
     dups.sort_by(|a, b| a.0.cmp(&b.0));
     for ((d, _), items) in dups {
-        out.push(ErcViolation { kind: "duplicate_designator", severity: "error", message: format!("{} components are all called {d}", items.len()), fix: format!("rename all but one with sch.set_param {{\"name\": \"Designator\"}}, or set them to {}? and run sch.tools.annotate", d.trim_end_matches(|c: char| c.is_ascii_digit())), at: None, items });
+        out.push(ErcViolation { kind: "duplicate_designator", severity: "error", message: format!("{} components are all called {d}", items.len()), fix: { let d = drawn(&d); format!("rename all but one with sch.set_param {{\"name\": \"Designator\"}}, or set them to {}? and run sch.tools.annotate", d.trim_end_matches(|c: char| c.is_ascii_digit())) }, at: None, items });
     }
 
     // Units of a multi-unit part that are not on any sheet: their pins float.
     for (d, (count, placed, at, representative)) in units {
         let missing: Vec<String> = (1..=count).filter(|u| !placed.contains(u)).map(|u| format!("{d}{}", (b'A' + (u - 1) as u8) as char)).collect();
         if !missing.is_empty() {
-            out.push(ErcViolation { kind: "missing_unit", severity: "warning", message: format!("{} not placed (the other units of {d} are)", missing.join(", ")), fix: format!("place the unit with sch.place.part {{\"part\": ..., \"designator\": \"{d}\"}}, or ignore it if the unit is deliberately unused"), at: Some(at), items: vec![representative] });
+            out.push(ErcViolation { kind: "missing_unit", severity: "warning", message: format!("{} not placed (the other units of {d} are)", missing.join(", ")), fix: format!("place the unit with sch.place.part {{\"part\": ..., \"designator\": \"{}\"}}, or ignore it if the unit is deliberately unused", drawn(&d)), at: Some(at), items: vec![representative] });
         }
     }
 
-    // Text on top of other text, a part body or a wire.
-    for (si, sheet) in p.sheets.iter().enumerate() {
-        for (t, hit) in sch::text_overlaps(sheet) {
-            let fix = if t.label != 0 { "sch.labels.tidy {} moves part text to a clear spot, or sch.label.move one by hand" } else { "move the text, port or wire so they no longer cross" };
-            out.push(ErcViolation { kind: "overlapping_text", severity: "warning", message: format!("{} overlaps {hit}", t.what), fix: fix.into(), at: Some(t.rect.centre()), items: vec![SchRef { sheet: si, id: t.item.0, pin: None }] });
+    // Text on top of other text, a part body, a wire or a port symbol; then symbols and wires
+    // on top of each other.
+    for (si, sheet) in drawing.sheets.iter().enumerate() {
+        let r = |id: coppercraft_model::Id| SchRef { sheet: si, id: id.0, pin: None };
+        for (t, hit, other) in sch::text_overlaps(sheet) {
+            let fix = if t.label != 0 { "sch.labels.tidy {} moves part text to a clear spot, or sch.label.move one by hand; if neither finds room, move the part, port or wire (edit.move)" } else { "move the text, port or wire so they no longer cross (edit.move), or shorten the text" };
+            out.push(ErcViolation { kind: "overlapping_text", severity: "warning", message: format!("{} overlaps {hit} on sheet {}", t.what, sheet.name), fix: fix.into(), at: Some(t.rect.centre()), items: vec![r(t.item), r(other)] });
+        }
+        for c in sch::symbol_overlaps(sheet) {
+            let [a, b] = &c.what;
+            out.push(ErcViolation { kind: "overlapping_objects", severity: "warning", message: format!("{a} overlaps {b} on sheet {}", sheet.name), fix: "move one of them apart (edit.move) or redraw the wire around it; for pin names, shorten or hide them in the symbol".into(), at: Some(c.at), items: vec![r(c.items[0]), r(c.items[1])] });
         }
     }
 
     // Objects past the sheet border or under the title block: they print off the page or hide it.
-    for (si, sheet) in p.sheets.iter().enumerate() {
-        let Some((area, block)) = coppercraft_model::frame::drawing_area(p, sheet) else { continue };
+    for (si, sheet) in drawing.sheets.iter().enumerate() {
+        let Some((area, block)) = coppercraft_model::frame::drawing_area(drawing, sheet) else { continue };
         for item in &sheet.items {
             let b = coppercraft_model::frame::item_box(item);
             if b.is_empty() {
@@ -275,24 +286,26 @@ pub fn erc(p: &Project) -> Vec<ErcViolation> {
             let ports: Vec<&str> = child.items.iter().filter_map(|i| if let sch::Kind::Port(x) = &i.kind { Some(x.name.as_str()) } else { None }).collect();
             let base = |n: &str| n.split('[').next().unwrap_or(n).to_string();
             for e in &ss.entries {
-                if ports.contains(&e.name.as_str()) {
+                // `Repeat(SIG)` is port SIG of each channel.
+                let name = coppercraft_connect::channels::port_name(&e.name);
+                if ports.contains(&name) {
                     continue;
                 }
                 let at = coppercraft_connect::entry_point(ss, e);
                 let items = vec![SchRef { sheet: si, id: item.id.0, pin: None }];
-                let width = coppercraft_connect::expand(&e.name).len();
-                if width > 1 && let Some(other) = ports.iter().find(|n| base(n) == base(&e.name) && coppercraft_connect::expand(n).len() != width) {
+                let width = coppercraft_connect::expand(name).len();
+                if width > 1 && let Some(other) = ports.iter().find(|n| base(n) == base(name) && coppercraft_connect::expand(n).len() != width) {
                     if waived(si, at, Some("bus_width_mismatch")) {
                         continue;
                     }
                     out.push(ErcViolation { kind: "bus_width_mismatch", severity: "error", message: format!("sheet entry {} on {} is {width} wide but port {other} on {} is {} wide", e.name, sheet.name, child.name, coppercraft_connect::expand(other).len()), fix: format!("make both the same range: rename the entry or the port (sch.set_property {{\"name\": \"name\"}}) so they read alike, for example {}", e.name), at: Some(at), items });
                 } else if !waived(si, at, Some("sheet_entry_no_port")) {
-                    out.push(ErcViolation { kind: "sheet_entry_no_port", severity: "warning", message: format!("sheet entry {} on {} has no port {} on sheet {}", e.name, sheet.name, e.name, child.name), fix: format!("place a port named {} on sheet {} (sch.place.port), or remove the entry", e.name, child.name), at: Some(at), items });
+                    out.push(ErcViolation { kind: "sheet_entry_no_port", severity: "warning", message: format!("sheet entry {} on {} has no port {name} on sheet {}", e.name, sheet.name, child.name), fix: format!("place a port named {name} on sheet {} (sch.place.port), or remove the entry", child.name), at: Some(at), items });
                 }
             }
         }
     }
-    for w in &netlist.warnings {
+    for w in netlist.warnings.iter().filter(|w| !design.issues.iter().any(|i| i.message == **w)) {
         if w.starts_with("sheet entry ") && w.contains(" has no port ") {
             continue;
         }
@@ -307,6 +320,14 @@ pub fn erc(p: &Project) -> Vec<ErcViolation> {
             true
         }),
     });
+    // Point at the drawn sheets, and say once what is the same in every channel.
+    if design.repeated() {
+        let mut said = HashSet::new();
+        out.retain_mut(|v| {
+            v.items.iter_mut().for_each(|r| r.sheet = design.instances[r.sheet].sheet);
+            said.insert((v.kind, v.message.clone(), v.at, v.items.iter().map(|r| (r.sheet, r.id, r.pin.clone())).collect::<Vec<_>>()))
+        });
+    }
     out
 }
 
@@ -417,7 +438,7 @@ cmd!(SCH_NO_ERC, "sch.place.no_erc", "Generic No ERC", "Mark a pin as deliberate
             (Some(r), _) => {
                 let (d, n) = r.rsplit_once('.').ok_or_else(|| Error::Refused(format!("`{r}` is not a pin (write it as J1.SBU1)")))?;
                 let all = pins(&s.project);
-                let pi = all.get(&(d.to_string(), n.to_string())).ok_or_else(|| Error::Refused(format!("no schematic pin {r}{} (inspect.pins lists a part's pins)", super::design::name_hint(&s.project, d, n))))?;
+                let pi = all.get(&(super::channels::drawn(&s.project, d), n.to_string())).ok_or_else(|| Error::Refused(format!("no schematic pin {r}{} (inspect.pins lists a part's pins)", super::design::name_hint(&s.project, &super::channels::drawn(&s.project, d), n))))?;
                 (pi.sheet, pi.at)
             }
             (None, Some(p)) => (a.sheet.unwrap_or(0), p.pt()),
@@ -460,7 +481,7 @@ fn edge_connectors(b: &pcb::Board) -> Vec<Value> {
             continue;
         }
         let mut pts: Vec<Point> = c.footprint.items.iter().filter_map(|i| match &i.kind {
-            pcb::Kind::Track { layer, a, b, .. } if *layer == pcb::Layer::COURTYARD => Some([*a, *b]),
+            pcb::Kind::Track { layer, a, b, .. } if layer.is_courtyard() => Some([*a, *b]),
             _ => None,
         }).flatten().collect();
         if pts.is_empty() {
@@ -520,6 +541,8 @@ cmd!(DESIGN_CHECK, "design.check", "Check Design for Fabrication", "One verdict 
         let mut checks = vec![];
         checks.push(check("outline", true, if b.outline.is_empty() { vec![json!("the board has no outline")] } else { vec![] }, "pcb.outline.rect or pcb.outline.polygon"));
 
+        // The parts the board should have, one for each channel of a repeated sheet.
+        let parts = coppercraft_connect::channels::parts(p).project;
         let e = erc(p);
         let (errs, warns): (Vec<_>, Vec<_>) = e.into_iter().partition(ErcViolation::blocking);
         checks.push(check("erc", true, errs.iter().map(|x| json!({"message": x.message, "fix": x.fix, "severity": x.severity})).collect(), "run sch.erc for item ids; fix each violation in the schematic"));
@@ -543,13 +566,13 @@ cmd!(DESIGN_CHECK, "design.check", "Check Design for Fabrication", "One verdict 
         let mut no_lcsc: Vec<Value> = if jlc { b.components.iter().filter(|c| param(&c.params, "LCSC").unwrap_or("").trim().is_empty() && !c.designator.starts_with("FID")).map(|c| json!(format!("{}: no LCSC number", c.designator))).collect() } else { vec![] };
         no_lcsc.sort_by_key(|v| v.to_string());
         checks.push(check("lcsc", false, no_lcsc, "set the supplier number from jlcpcb.com/parts: sch.set_param {\"name\": \"LCSC\", \"value\": \"C98220\"} on the schematic part, then pcb.update_from_schematic; starter parts get one when placed if a confirmed number is known"));
-        checks.push(check("value", false, b.components.iter().filter(|c| param(&c.params, "Value").or_else(|| p.sch_components().find(|(_, k)| k.designator == c.designator).and_then(|(_, k)| param(&k.params, "Value"))).unwrap_or("").trim().is_empty() && !c.designator.starts_with("FID")).map(|c| json!(format!("{}: no Value, so its BOM line has no Comment to check against", c.designator))).collect(), "sch.set_param {\"name\": \"Value\", \"value\": \"10k\"} (or the part name) on the schematic part, then pcb.update_from_schematic"));
+        checks.push(check("value", false, b.components.iter().filter(|c| param(&c.params, "Value").or_else(|| parts.sch_components().find(|(_, k)| k.designator == c.designator).and_then(|(_, k)| param(&k.params, "Value"))).unwrap_or("").trim().is_empty() && !c.designator.starts_with("FID")).map(|c| json!(format!("{}: no Value, so its BOM line has no Comment to check against", c.designator))).collect(), "sch.set_param {\"name\": \"Value\", \"value\": \"10k\"} (or the part name) on the schematic part, then pcb.update_from_schematic"));
         checks.push(check("annotated", true, unann, "sch.tools.annotate {}, then pcb.update_from_schematic"));
 
         // Board against schematic: every part present, every pad on the schematic's net.
         let netlist = coppercraft_connect::netlist(p);
         let mut mismatch = vec![];
-        let sch_des: std::collections::BTreeSet<&str> = p.sch_components().map(|(_, c)| c.designator.as_str()).collect();
+        let sch_des: std::collections::BTreeSet<&str> = parts.sch_components().map(|(_, c)| c.designator.as_str()).collect();
         for d in &sch_des {
             if !d.ends_with('?') && !b.components.iter().any(|c| sch_name(&c.designator) == *d) {
                 mismatch.push(json!(format!("{d} is in the schematic but not on the board")));
@@ -659,7 +682,7 @@ mod tests {
         s.run("sch.place.directives.blanket", json!({"sheet": 0, "a": ["1000mil", "1000mil"], "b": ["2200mil", "2000mil"]})).unwrap();
         let has_unconnected = |designator: &str, project: &Project| erc(project).iter().any(|violation| {
             violation.kind == "unconnected_pin" && violation.items.iter().any(|item| {
-                item.pin.as_deref().and_then(|pin| pin.split_once('.')).is_some_and(|(name, _)| name == designator)
+                item.pin.as_deref().and_then(|pin| pin.rsplit_once('.')).is_some_and(|(name, _)| name == designator)
             })
         });
         assert!(has_unconnected("R1", &s.project));
@@ -1017,6 +1040,34 @@ mod tests {
             hits += 1;
         }
         assert!(hits >= 16, "only {hits} plated holes");
+    }
+
+    #[test]
+    fn a_connector_courtyard_on_either_courtyard_layer_reaches_the_edge() {
+        use coppercraft_model::geom::{BoardPlacement, mm, pt};
+        use coppercraft_model::pcb::{Board, Component, Edge, Item, Kind, Layer};
+        let c = [pt(0, 0), pt(mm(30.0), 0), pt(mm(30.0), mm(30.0)), pt(0, mm(30.0))];
+        let outline: Vec<Edge> = (0..4).map(|i| Edge::Line { a: c[i], b: c[(i + 1) % 4] }).collect();
+        for layer in [Layer::COURTYARD, Layer::BOTTOM_COURTYARD] {
+            // The body reaches the left edge; the part's own centre is 5 mm in.
+            let mut fp = coppercraft_parts::builtin()[0].footprint.clone();
+            fp.name = "USB_C".into();
+            let q = [pt(mm(-5.0), mm(-2.0)), pt(mm(2.0), mm(-2.0)), pt(mm(2.0), mm(2.0)), pt(mm(-5.0), mm(2.0))];
+            // A pad well inboard, so ignoring the courtyard would report the part.
+            let mut pad = fp.items.iter().find(|i| matches!(i.kind, Kind::Pad(_))).unwrap().clone();
+            if let Kind::Pad(p) = &mut pad.kind {
+                p.at = pt(0, 0);
+            }
+            fp.items = (0..4).map(|i| Item { id: coppercraft_model::Id(i as u64 + 1), origin: None, net: None, kind: Kind::Track { layer, a: q[i], b: q[(i + 1) % 4], width: 50_000 } }).chain([pad]).collect();
+            let comp = Component { id: coppercraft_model::Id(9), origin: None, designator: "J1".into(), placement: BoardPlacement { at: pt(mm(5.0), mm(15.0)), rotation: 0.0, mirror: false }, footprint: fp, params: vec![], unique_id: String::new(), locked: false };
+            let mut b = Board { outline: outline.clone(), components: vec![comp.into()], ..Default::default() };
+            assert_eq!(super::edge_connectors(&b), Vec::<serde_json::Value>::new(), "{layer:?}");
+            // Moved in, it is still reported.
+            let mut far = (*b.components[0]).clone();
+            far.placement.at = pt(mm(15.0), mm(15.0));
+            b.components[0] = far.into();
+            assert_eq!(super::edge_connectors(&b).len(), 1, "{layer:?}");
+        }
     }
 
     #[test]

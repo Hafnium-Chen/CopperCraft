@@ -478,6 +478,24 @@ fn mechanical_layers_in_use_are_plotted_unless_left_out() {
 }
 
 #[test]
+fn a_bottom_parts_courtyard_is_on_the_bottom_courtyard_layer_and_left_out_of_the_plot() {
+    let mut b = board();
+    let line = item(Kind::Track { layer: Layer::COURTYARD, a: pt(mm(-1.0), 0), b: pt(mm(1.0), 0), width: mm(0.05) });
+    let p = Placement { at: pt(mm(10.0), mm(10.0)), rotation: 0.0, mirror: true };
+    b.components = vec![comp("C1", p, vec![line]).into()];
+    let f: HashMap<_, _> = render(&b, &Options::default()).into_iter().collect();
+    assert!(!f.contains_key("demo-Mechanical_15.gbr") && !f.contains_key("demo-Mechanical_16.gbr"));
+    let f: HashMap<_, _> = render(&b, &Options { mechanical: Some(vec![15, 16]), ..Options::default() }).into_iter().collect();
+    assert!(!f.contains_key("demo-Mechanical_15.gbr") && f.contains_key("demo-Mechanical_16.gbr"));
+    // A board that draws fab notes of its own on Mechanical 16 keeps that layer in the plot.
+    b.items.push(item(Kind::Track { layer: Layer::BOTTOM_COURTYARD, a: pt(0, 0), b: pt(mm(5.0), 0), width: mm(0.1) }).into());
+    let f: HashMap<_, _> = render(&b, &Options::default()).into_iter().collect();
+    assert!(!f.contains_key("demo-Mechanical_15.gbr") && f.contains_key("demo-Mechanical_16.gbr"));
+    let f: HashMap<_, _> = render(&b, &Options { mechanical: Some(vec![]), ..Options::default() }).into_iter().collect();
+    assert!(!f.contains_key("demo-Mechanical_16.gbr"), "an explicit list wins");
+}
+
+#[test]
 fn a_region_hole_erases_nothing_drawn_before_it() {
     // A pour-like square with a hole, drawn after a smaller copper island inside that hole: the
     // island must survive (clear polarity for the hole would erase it).

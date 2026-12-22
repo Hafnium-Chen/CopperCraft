@@ -58,7 +58,7 @@ fn ordered(a: &ItemRef, b: &ItemRef) -> (ItemRef, ItemRef) {
 /// turned to read.
 fn text_box(t: &Text, xf: Xf) -> Option<Vec<Point>> {
     let r: Rect = match &t.font {
-        coppercraft_model::pcb::TextFont::Stroke => coppercraft_gerber::font::strokes(&t.text, t.height, t.mirror).iter().flat_map(|(a, b)| [*a, *b]).collect(),
+        coppercraft_model::pcb::TextFont::Stroke | coppercraft_model::pcb::TextFont::StrokeAltium => coppercraft_gerber::font::strokes_spaced(&t.text, t.height, t.mirror, t.font.altium_spacing()).iter().flat_map(|(a, b)| [*a, *b]).collect(),
         coppercraft_model::pcb::TextFont::TrueType { family, bold, italic } => {
             coppercraft_gerber::ttf::outlines(&t.text, family, *bold, *italic, t.height, t.mirror).iter().flat_map(|p| p.outline.iter().copied()).collect()
         }
