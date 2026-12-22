@@ -652,3 +652,197 @@ fn a_placed_part_whose_library_part_loses_its_footprint_stays() {
     s.run("edit.delete", json!({"items": [{"in": "sheet", "sheet": 1, "id": r2}]})).unwrap();
     assert_eq!(update(&mut s)["removed"], json!(["R2.1"]));
 }
+
+/// A Width rule on one net that every track of [`copper`] breaks, and how often the DRC says so.
+fn width_rule(s: &mut Session, name: &str, scope: &str) {
+    s.run("rules.set", json!({"name": name, "kind": "Width", "scope1": scope, "values": {"MINLIMIT": "3mm", "PREFEREDWIDTH": "3mm", "MAXLIMIT": "4mm"}})).unwrap();
+}
+fn broken(s: &mut Session, rule: &str) -> usize {
+    s.run("pcb.drc", json!({"board": 0})).unwrap().to_string().matches(&format!("({rule})")).count()
+}
+fn scope(s: &Session, rule: &str) -> String {
+    s.project.boards[0].rules.iter().find(|r| r.name() == rule).unwrap().scope1().to_string()
+}
+fn class(s: &Session, name: &str) -> Vec<String> {
+    s.project.boards[0].classes.iter().find(|c| c.name == name).unwrap().nets.clone()
+}
+/// Another name for the wire at y whose label is `old`. Returns the new label.
+fn relabel(s: &mut Session, old: u64, y: i64, net: &str) -> u64 {
+    delete(s, &[old]);
+    label(s, 2500, y, net);
+    s.project.sheets[0].items.iter().map(|i| i.id.0).max().unwrap()
+}
+
+#[test]
+fn classes_pairs_and_rules_follow_a_renamed_net() {
+    let (mut s, [a, _]) = two_nets();
+    let label = relabel(&mut s, a[1], 2000, "3V3");
+    update(&mut s);
+    copper(&mut s, "3V3", 10);
+    s.run("pcb.class.set", json!({"name": "Power", "nets": ["3V3", "B"]})).unwrap();
+    s.run("pcb.diff_pair.set", json!({"name": "PAIR", "positive": "3V3", "negative": "B"})).unwrap();
+    width_rule(&mut s, "Supply", "InNet('3V3')");
+    width_rule(&mut s, "Loose", "not (innet( \"3v3\" ) or InNet('B')) and InNetClass('3V3')");
+    let was = broken(&mut s, "Supply");
+    assert!(was > 0);
+    relabel(&mut s, label, 2000, "+3V3");
+    let r = update(&mut s);
+    assert_eq!(pad_net(&s, "R1", "2"), "+3V3");
+    assert_eq!((scope(&s, "Supply").as_str(), broken(&mut s, "Supply")), ("InNet('+3V3')", was), "{r}");
+    assert_eq!(scope(&s, "Loose"), "not (innet( \"+3V3\" ) or InNet('B')) and InNetClass('3V3')");
+    assert_eq!(class(&s, "Power"), ["+3V3", "B"]);
+    let p = &s.project.boards[0].pairs[0];
+    assert_eq!((p.positive.as_str(), p.negative.as_str()), ("+3V3", "B"));
+    assert_eq!(r["constraints_renamed"], json!([{"from": "3V3", "to": "+3V3", "in": ["class Power", "differential pair PAIR", "rule Supply", "rule Loose"]}]), "{r}");
+    assert_eq!(warnings(&r), [""; 0]);
+    let again = update(&mut s);
+    assert!(again.get("constraints_renamed").is_none(), "{again}");
+}
+
+#[test]
+fn classes_and_rules_of_nets_that_swap_names_swap_too() {
+    // With no copper: what names the net follows its pads all the same.
+    let (mut s, [a, b]) = two_nets();
+    update(&mut s);
+    s.run("pcb.class.set", json!({"name": "First", "nets": ["A"]})).unwrap();
+    s.run("pcb.class.set", json!({"name": "Second", "nets": ["B"]})).unwrap();
+    width_rule(&mut s, "One", "InNet('A')");
+    width_rule(&mut s, "Both", "InNet('A') or InNet('B') and IsVia");
+    relabel(&mut s, a[1], 2000, "B");
+    relabel(&mut s, b[1], 3000, "A");
+    let r = update(&mut s);
+    assert_eq!((class(&s, "First"), class(&s, "Second")), (vec!["B".to_string()], vec!["A".to_string()]), "{r}");
+    assert_eq!((scope(&s, "One").as_str(), scope(&s, "Both").as_str()), ("InNet('B')", "InNet('B') or InNet('A') and IsVia"));
+    assert_eq!(warnings(&r), [""; 0]);
+}
+
+#[test]
+fn classes_and_rules_of_a_net_that_splits_or_joins_another_are_named() {
+    for with_copper in [true, false] {
+        let (mut s, [a, _]) = two_nets();
+        update(&mut s);
+        if with_copper { copper(&mut s, "A", 10); }
+        s.run("pcb.class.set", json!({"name": "Power", "nets": ["A"]})).unwrap();
+        width_rule(&mut s, "Supply", "InNet('A')");
+        delete(&mut s, &a);
+        for (x, net) in [(2200, "LEFT"), (2600, "RIGHT")] {
+            wire(&mut s, 0, &[(x, 2000), (x + 200, 2000)]);
+            label(&mut s, x + 100, 2000, net);
+        }
+        let r = update(&mut s);
+        assert_eq!((class(&s, "Power"), scope(&s, "Supply").as_str()), (vec!["A".to_string()], "InNet('A')"), "{r}");
+        let w = warnings(&r);
+        assert!(w.len() == 1 && ["LEFT", "RIGHT", "class Power", "rule Supply"].iter().all(|t| w[0].contains(t)), "{w:?}");
+        assert_eq!(w[0].contains("tracks"), with_copper, "{w:?}");
+    }
+    // A joins B, which keeps its own pads: a rule for A is not made to cover B.
+    let (mut s, [a, _]) = two_nets();
+    update(&mut s);
+    width_rule(&mut s, "Supply", "InNet('A')");
+    relabel(&mut s, a[1], 2000, "B");
+    let r = update(&mut s);
+    assert_eq!(scope(&s, "Supply"), "InNet('A')");
+    let w = warnings(&r);
+    assert!(w.len() == 1 && ["net A ", "B", "rule Supply"].iter().all(|t| w[0].contains(t)), "{w:?}");
+}
+
+#[test]
+fn a_class_the_schematic_gives_is_not_renamed_twice() {
+    let (mut s, [a, b]) = two_nets();
+    // Net A is in class Power by a directive on its wire, and in Mine on the board.
+    s.run("sch.place.directives.parameter_set", json!({"sheet": 0, "at": [mil(2400), mil(2000)], "params": {"ClassName": "Power"}})).unwrap();
+    update(&mut s);
+    assert_eq!(class(&s, "Power"), ["A"]);
+    s.run("pcb.class.set", json!({"name": "Mine", "nets": ["A"]})).unwrap();
+    relabel(&mut s, a[1], 2000, "B");
+    relabel(&mut s, b[1], 3000, "A");
+    let r = update(&mut s);
+    assert_eq!((class(&s, "Power"), class(&s, "Mine")), (vec!["B".to_string()], vec!["B".to_string()]), "{r}");
+    assert_eq!(r["constraints_renamed"], json!([{"from": "A", "to": "B", "in": ["class Mine"]}]), "{r}");
+}
+
+#[test]
+fn constraints_that_miss_a_new_channel_are_named() {
+    // The channel's net by its label, then by the name it gets without one.
+    for (labelled, constrained) in [(true, true), (false, true), (true, false)] {
+        let mut s = channel();
+        if !labelled {
+            let id = s.project.sheets[1].items.iter().find(|i| matches!(i.kind, coppercraft_model::sch::Kind::NetLabel(_))).unwrap().id.0;
+            s.run("edit.delete", json!({"items": [{"in": "sheet", "sheet": 1, "id": id}]})).unwrap();
+        }
+        // A class from the schematic reaches every channel by itself.
+        s.run("sch.place.directives.parameter_set", json!({"sheet": 1, "at": [mil(2400), mil(2000)], "params": {"ClassName": "Drawn"}})).unwrap();
+        use_channel(&mut s, "R10", 5000);
+        update(&mut s);
+        let mid = pad_net(&s, "R1", "2");
+        if constrained {
+            s.run("pcb.class.set", json!({"name": "Power", "nets": [mid]})).unwrap();
+            width_rule(&mut s, "Supply", &format!("InNet('{mid}')"));
+        }
+        use_channel(&mut s, "R11", 3000);
+        let r = update(&mut s);
+        let (first, second) = (pad_net(&s, "R1.1", "2"), pad_net(&s, "R1.2", "2"));
+        assert!(first != mid && first != second);
+        assert_eq!(class(&s, "Drawn"), [first.clone(), second.clone()], "{r}");
+        let w = warnings(&r);
+        if constrained {
+            assert_eq!((class(&s, "Power"), scope(&s, "Supply")), (vec![first.clone()], format!("InNet('{first}')")), "{r}");
+            let says = ["class Power", "rule Supply", &format!("{first} but not {second} of"), "pcb.class.set", "rules.set"].iter().all(|t| w[0].contains(t));
+            assert!(w.len() == 1 && says && !w[0].contains("Drawn") && !w[0].contains("pair"), "{w:?}");
+        } else {
+            assert_eq!(w, [""; 0]);
+        }
+        // Said once.
+        assert_eq!(warnings(&update(&mut s)), [""; 0]);
+    }
+}
+
+#[test]
+fn constraints_that_leave_a_net_still_in_use_are_named() {
+    let (mut s, [a, _]) = two_nets();
+    update(&mut s);
+    s.run("pcb.class.set", json!({"name": "Power", "nets": ["A"]})).unwrap();
+    width_rule(&mut s, "Supply", "InNet('A')");
+    // R1 and R2 go to VCCA, and new parts take the name A.
+    relabel(&mut s, a[1], 2000, "VCCA");
+    res(&mut s, 0, "R5", 2000, 4000);
+    res(&mut s, 0, "R6", 3000, 4000);
+    wire(&mut s, 0, &[(2200, 4000), (2800, 4000)]);
+    label(&mut s, 2500, 4000, "A");
+    let r = update(&mut s);
+    assert_eq!((class(&s, "Power"), scope(&s, "Supply").as_str()), (vec!["VCCA".to_string()], "InNet('VCCA')"), "{r}");
+    let w = warnings(&r);
+    assert!(w.len() == 1 && ["class Power", "rule Supply", "VCCA but not A, which R5.2 is on", "add A to the class", "rules.set"].iter().all(|t| w[0].contains(t)), "{w:?}");
+    assert_eq!(warnings(&update(&mut s)), [""; 0]);
+}
+
+#[test]
+fn a_rule_whose_pattern_misses_the_new_name_is_named() {
+    let (mut s, [a, _]) = two_nets();
+    let old = relabel(&mut s, a[1], 2000, "3V3");
+    update(&mut s);
+    width_rule(&mut s, "Starts", "Net Like '3V3*'");
+    width_rule(&mut s, "Ends", "Net Like '*3V3'");
+    relabel(&mut s, old, 2000, "+3V3");
+    let r = update(&mut s);
+    assert_eq!(scope(&s, "Starts"), "Net Like '3V3*'");
+    let w = warnings(&r);
+    assert!(w.len() == 1 && ["3V3 became +3V3", "rule Starts", "'3V3*'", "rules.set"].iter().all(|t| w[0].contains(t)), "{w:?}");
+}
+
+#[test]
+fn constraints_on_every_channel_but_a_new_one_are_named() {
+    let (mut s, _) = two_copies();
+    update(&mut s);
+    s.run("pcb.class.set", json!({"name": "Power", "nets": ["MID.1", "MID.2"]})).unwrap();
+    s.run("pcb.class.set", json!({"name": "First", "nets": ["MID.1"]})).unwrap();
+    width_rule(&mut s, "Supply", "InNet('MID.1') or InNet('MID.2')");
+    use_channel(&mut s, "R12", 1000);
+    let r = update(&mut s);
+    assert_eq!(pad_net(&s, "R1.3", "2"), "MID.3");
+    assert_eq!(class(&s, "Power"), ["MID.1", "MID.2"]);
+    // First is on one channel only, so nothing says it is meant for the others.
+    let w = warnings(&r);
+    assert!(w.len() == 1 && ["class Power, rule Supply cover MID.1, MID.2 but not MID.3", "pcb.class.set", "rules.set"].iter().all(|t| w[0].contains(t)) && !w[0].contains("First"), "{w:?}");
+    assert_eq!(warnings(&update(&mut s)), [""; 0]);
+}
