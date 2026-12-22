@@ -211,17 +211,22 @@ pub fn erc(p: &Project) -> Vec<ErcViolation> {
         }
         // Waiving one pin does not change what drives its net or waive other pins.
         let outputs = refs("output_conflict", PinType::Output);
-        if outputs.len() > 1 && let Some(severity) = opts.pins(PinType::Output, PinType::Output).report_code() {
+        // Pins of one placed symbol (a part's two VOUT pins) do not fight each other; another unit does.
+        if outputs.iter().any(|r| (r.sheet, r.id) != (outputs[0].sheet, outputs[0].id)) && let Some(severity) = opts.pins(PinType::Output, PinType::Output).report_code() {
             out.push(ErcViolation { kind: "output_conflict", severity, message: format!("net {}: {} outputs drive each other", net.name, outputs.len()), fix: "only one output per net: split the net or use open-collector pins".into(), at: None, items: outputs });
         }
-        // The first pin of each type covers unlike pairs. Same-type pairs need one more pin.
+        // The first pin of each type covers unlike pairs. Same-type pairs need one more pin, which
+        // for a supply output must be on another symbol.
         let mut representatives = [[None; 2]; SLOTS];
         for (i, (_, pin)) in kinds.iter().enumerate() {
             if waived_pin(pin, "pin_conflict") {
                 continue;
             }
-            if let Some(rep) = representatives[slot(pin.kind)].iter_mut().find(|rep| rep.is_none()) {
-                *rep = Some(i);
+            let [first, second] = &mut representatives[slot(pin.kind)];
+            match *first {
+                None => *first = Some(i),
+                Some(f) if second.is_none() && (pin.kind != PinType::PowerOutput || (kinds[f].1.sheet, kinds[f].1.id) != (pin.sheet, pin.id)) => *second = Some(i),
+                _ => {}
             }
         }
         let mut pairs = Vec::new();
@@ -890,6 +895,38 @@ mod tests {
         let o = s.run("sch.erc.options", json!({})).unwrap();
         assert_eq!(o["pin_types"][8], "Power Output");
         assert_eq!(o["matrix"].as_array().unwrap().len(), 9);
+    }
+
+    #[test]
+    fn two_output_pins_of_one_part_do_not_clash_but_another_part_does() {
+        for kind in [PinType::Output, PinType::PowerOutput] {
+            let mut s = Session::default();
+            s.run("sch.sheet.add", json!({"name": "Top"})).unwrap();
+            for (designator, x) in [("R1", "2000mil"), ("R2", "4000mil")] {
+                s.run("sch.place.part", json!({"sheet": 0, "at": [x, "2000mil"], "part": "RES-0603", "designator": designator})).unwrap();
+                let c = s.project.sheets[0].items.iter_mut().find_map(|i| match &mut i.kind {
+                    sch::Kind::Component(c) if c.designator == designator => Some(c),
+                    _ => None,
+                }).unwrap();
+                c.symbol.pins.iter_mut().for_each(|p| p.electrical = kind);
+            }
+            let clashes = |s: &mut Session| kinds(&s.run("sch.erc", json!({})).unwrap()).iter().filter(|k| *k == "pin_conflict" || *k == "output_conflict").count();
+            s.run("sch.connect", json!({"from": "R1.1", "to": "R1.2"})).unwrap();
+            assert_eq!(clashes(&mut s), 0, "{kind:?}");
+            s.run("sch.connect", json!({"from": "R2.1", "to": "R1.1"})).unwrap();
+            assert_eq!(clashes(&mut s), 1, "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn outputs_of_two_units_of_one_part_still_clash() {
+        let mut s = Session::default();
+        s.run("sch.sheet.add", json!({"name": "Top"})).unwrap();
+        for (unit, x) in [(1, "2000mil"), (2, "4000mil")] {
+            s.run("sch.place.part", json!({"sheet": 0, "at": [x, "2000mil"], "part": "LM358DR", "designator": "U1", "unit": unit})).unwrap();
+        }
+        s.run("sch.connect", json!({"from": "U1.1", "to": "U1.7"})).unwrap();
+        assert!(kinds(&s.run("sch.erc", json!({})).unwrap()).iter().any(|k| k == "output_conflict"));
     }
 
     #[test]

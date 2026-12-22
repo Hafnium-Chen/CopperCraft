@@ -197,7 +197,7 @@ pub fn all() -> Vec<Part> {
         pk::sot223(),
     ));
     v.push(device("AP2112K-3.3TRG1", "Diodes Incorporated", "", "U", "3.3 V 600 mA LDO regulator with enable, SOT-23-5", table("1 VIN p L\n3 EN i L\n2 GND p B\n4 NC c B\n5 VOUT s R"), super::generate::sot23(5)));
-    v.push(device("MCP1700T-3302E/TT", "Microchip", "", "U", "3.3 V 250 mA low-quiescent LDO regulator, SOT-23-3", table("3 VIN p L\n1 GND p B\n2 VOUT o R"), super::generate::sot23(3)));
+    v.push(device("MCP1700T-3302E/TT", "Microchip", "", "U", "3.3 V 250 mA low-quiescent LDO regulator, SOT-23-3", table("3 VIN p L\n1 GND p B\n2 VOUT s R"), super::generate::sot23(3)));
     v.push(device("AO3400A", "Alpha & Omega Semiconductor", "", "Q", "N-channel MOSFET 30 V 5.7 A, SOT-23: 1 gate, 2 source, 3 drain", nmos_symbol("1", "3", "2"), super::generate::sot23(3)));
     v.push(device("AO3401A", "Alpha & Omega Semiconductor", "", "Q", "P-channel MOSFET -30 V -4 A, SOT-23: 1 gate, 2 source, 3 drain", pmos_symbol("1", "3", "2"), super::generate::sot23(3)));
     v.push(device("BSS138", "", "", "Q", "N-channel MOSFET 50 V 220 mA logic level, SOT-23: 1 gate, 2 source, 3 drain", nmos_symbol("1", "3", "2"), super::generate::sot23(3)));

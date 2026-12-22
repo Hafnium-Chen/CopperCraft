@@ -1455,7 +1455,7 @@ impl Shell {
                 ui.end_row();
                 ui.label("Type");
                 egui::ComboBox::from_id_salt("pe_new_pin_type").selected_text(st.pin_type.clone()).show_ui(ui, |ui| {
-                    for t in ["in", "out", "bidir", "power", "passive"] {
+                    for t in PIN_TYPES {
                         ui.selectable_value(&mut st.pin_type, t.to_string(), t);
                     }
                 });
