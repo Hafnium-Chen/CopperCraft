@@ -928,6 +928,7 @@ impl Shell {
                 view::power_port(p, xf, &sch::PowerPort { at, net: net.clone(), style, angle: self.sch_power_angle(ground), show_net: true, label: Default::default(), ..Default::default() });
             }
             Tool::Label { text } => {
+                cross(navy);
                 view::net_label(p, xf, &coppercraft_model::sch::Label { at, text: text.clone(), angle: self.sch_label_angle(), size: 0, font: Default::default() });
                 view::label_mark(p, xf, at);
             }

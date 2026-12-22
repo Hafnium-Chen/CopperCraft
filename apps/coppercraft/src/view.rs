@@ -2253,6 +2253,13 @@ mod tests {
         let text = |id: u64| sheet.items.iter().find(|i| i.id.0 == id).map(|i| sheet_item_box(i)).unwrap();
         assert!(text(20).max.x > off[0].x && text(20).min.x >= off[0].x - mil);
         assert!(text(22).min.x < off[2].x && text(22).max.x <= off[2].x + mil);
+        // Only the canvas overlay draws it, never the sheet itself (which pictures are made from).
+        let xf = Xf { screen: Pos2::new(400.0, 400.0), centre: Pos2::new(400.0, 400.0), zoom: 1.0 };
+        let project = coppercraft_model::Project { sheets: vec![sheet.clone().into()], ..Default::default() };
+        let mut cache = SheetCache::default();
+        cache.update(0, &project, 0, None);
+        let drawn = scene(|p| sheet_cached(p, &xf, &cache, &sheet));
+        assert!(!drawn.iter().any(|s| matches!(s, Shape::Rect(r) if (r.rect.width() - 7.0).abs() < 0.01)));
         // The same size at every zoom, centred on the point.
         for zoom in [0.05, 1.0, 8.0] {
             let xf = Xf { screen: Pos2::new(200.0, 200.0), centre: Pos2::new(200.0, 700.0), zoom };
