@@ -30,7 +30,7 @@ pub struct Prefs {
     /// The electrical grid: schematic tools jump to a pin end, wire or port within `elec_range`.
     pub elec_grid: bool,
     pub elec_range: Coord,
-    /// Object's Electrical Hot Spot: grabbing a schematic object by its body holds its nearest pin end, port end or wire vertex.
+    /// Object's Electrical Hot Spot (true): grabbing a schematic object by its body holds its nearest pin end, port end or wire vertex. Center Of Object (false): it holds the object's reference point.
     pub hot_spot: bool,
     pub autosave_secs: u64,
     pub keymap: Preset,
@@ -617,16 +617,9 @@ impl Shell {
             }
             Page::Sch(SchPage::Graphical) => {
                 title(ui, "Schematic - Graphical Editing", "How objects are grabbed and edited on a sheet.");
-                if let Some(kind) = super::panel_fields::kind("prefs.schematic.graphical_editing") {
-                    for (label, _) in kind.sections.iter().flat_map(|s| &s.1).filter(|f| f.1) {
-                        ui.horizontal(|ui| {
-                            ui.add_sized([135.0, ui.spacing().interact_size.y], egui::Label::new(label.as_str()));
-                            if label == "Object's Electrical Hot Spot" {
-                                ui.checkbox(&mut p.hot_spot, "Grabbing a part by its body holds its nearest pin end; Space, X and Y turn it about that pin");
-                            }
-                        });
-                    }
-                }
+                ui.label("Object grab reference");
+                ui.radio_value(&mut p.hot_spot, false, "Center Of Object").on_hover_text("A drag holds the object's own reference point, wherever on it you grab.");
+                ui.radio_value(&mut p.hot_spot, true, "Object's Electrical Hot Spot").on_hover_text("A drag holds the pin end, port end or wire vertex nearest where you grab.");
             }
             Page::Sch(page) => {
                 let name = SCH_PAGES.iter().find(|s| s.0 == page).map_or("", |s| s.2);

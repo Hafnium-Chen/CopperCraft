@@ -148,14 +148,14 @@ pub enum MenuSet {
 }
 
 impl MenuSet {
-    /// The set for a document of `kind`; `part_tab` is Some(true) on a part's symbol tab and
-    /// Some(false) on its footprint tab, None for sheets and boards.
-    pub fn of(kind: DocKind, part_tab: Option<bool>) -> Self {
-        match (part_tab, kind) {
-            (Some(true), _) => Self::SchLib,
-            (Some(false), _) => Self::PcbLib,
-            (None, DocKind::Schematic) => Self::Schematic,
-            (None, DocKind::Pcb) => Self::Pcb,
+    /// The set for a document of `kind`; `in_part` is true on a part's tab (its symbol is a
+    /// schematic-kind document, its footprint a board-kind one), false on sheets and boards.
+    pub fn of(kind: DocKind, in_part: bool) -> Self {
+        match (in_part, kind) {
+            (true, DocKind::Schematic) => Self::SchLib,
+            (true, DocKind::Pcb) => Self::PcbLib,
+            (false, DocKind::Schematic) => Self::Schematic,
+            (false, DocKind::Pcb) => Self::Pcb,
         }
     }
 
@@ -216,7 +216,7 @@ impl Shell {
 
     /// The menu set the active document shows.
     pub(super) fn menu_set(&self) -> MenuSet {
-        MenuSet::of(self.kind(), self.pe_tab())
+        MenuSet::of(self.kind(), self.in_part_tab())
     }
 
     pub(super) fn menus_of(&self, set: MenuSet) -> &[Node] {
@@ -457,17 +457,17 @@ mod tests {
         use MenuSet::*;
         // Sheets and boards keep their editors' bars; the part's symbol tab (a Schematic-kind
         // document) and footprint tab (a Pcb-kind one) get the library editors'.
-        assert_eq!(MenuSet::of(DocKind::Schematic, None), Schematic);
-        assert_eq!(MenuSet::of(DocKind::Pcb, None), Pcb);
-        assert_eq!(MenuSet::of(DocKind::Schematic, Some(true)), SchLib);
-        assert_eq!(MenuSet::of(DocKind::Pcb, Some(false)), PcbLib);
+        assert_eq!(MenuSet::of(DocKind::Schematic, false), Schematic);
+        assert_eq!(MenuSet::of(DocKind::Pcb, false), Pcb);
+        assert_eq!(MenuSet::of(DocKind::Schematic, true), SchLib);
+        assert_eq!(MenuSet::of(DocKind::Pcb, true), PcbLib);
         assert_eq!((SchLib.context(), PcbLib.context()), (Context::Schematic, Context::Pcb));
     }
 
     #[test]
     fn the_shell_shows_the_menu_set_of_the_active_tab() {
         let mut s = Shell::new(&egui::Context::default(), None);
-        assert_eq!(s.menu_set(), MenuSet::of(s.kind(), None));
+        assert_eq!(s.menu_set(), MenuSet::of(s.kind(), false));
         s.dispatch("app.new.library.pcb_library");
         assert_eq!(s.menu_set(), MenuSet::PcbLib);
         let labels = |s: &Shell| s.menus_of(s.menu_set()).iter().map(|n| n.label.clone()).collect::<Vec<_>>();

@@ -191,15 +191,13 @@ pub fn orthogonal(points: &[Point]) -> bool {
     points.windows(2).all(|w| w[0].x == w[1].x || w[0].y == w[1].y)
 }
 
-/// The point that is held when dragging the items `ids` from `press`: with Object's Electrical
-/// Hot Spot (`hot`) the pin end, wire end or port nearest the press, else the nearest item's
-/// anchor; without it the press itself. A drag lands this point on the grid.
+/// The point that is held when dragging the items `ids` from `press`. With Object's Electrical
+/// Hot Spot (`hot`) it is the pin end, wire end or port nearest the press (the anchor when the
+/// item has none); with Center Of Object it is the nearest item's reference point (its anchor),
+/// not the cursor. A drag lands this point on the grid.
 pub fn grab_point(sheet: &sch::Sheet, ids: &[Id], press: Point, hot: bool) -> Point {
-    if !hot {
-        return press;
-    }
     let moved = sheet.items.iter().filter(|i| ids.contains(&i.id));
-    let pts: Vec<Point> = moved.clone().flat_map(item_points).map(|p| p.0).collect();
+    let pts: Vec<Point> = if hot { moved.clone().flat_map(item_points).map(|p| p.0).collect() } else { vec![] };
     let anchors: Vec<Point> = moved.filter_map(|i| anchor(i)).collect();
     let best = |v: &[Point]| v.iter().copied().min_by(|a, b| a.distance(press).total_cmp(&b.distance(press)));
     best(&pts).or_else(|| best(&anchors)).unwrap_or(press)
@@ -404,8 +402,12 @@ mod tests {
         let held = grab_point(&s.project.sheets[0], &ids, press, true);
         assert_eq!(held, before.iter().copied().min_by(|a, b| a.distance(press).total_cmp(&b.distance(press))).unwrap());
         assert_eq!(held, before[1]);
-        // With the hot spot off the press itself is held.
-        assert_eq!(grab_point(&s.project.sheets[0], &ids, press, false), press);
+        // With Center Of Object the part's own reference point is held, not the cursor.
+        let origin = match &s.project.sheets[0].items.iter().find(|i| i.id == id).unwrap().kind {
+            sch::Kind::Component(c) => c.placement.at,
+            _ => unreachable!(),
+        };
+        assert_eq!(grab_point(&s.project.sheets[0], &ids, press, false), origin);
         for _ in 0..4 {
             s.run("edit.rotate", json!({"items": [{"in": "sheet", "sheet": 0, "id": id.0}], "angle": 90, "about": [held.x, held.y]})).unwrap();
             assert!(pins(&s).contains(&held), "the grabbed pin stays where it was grabbed");
