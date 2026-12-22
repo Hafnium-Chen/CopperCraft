@@ -48,6 +48,34 @@ fn source<'a>(s: &'a Session, sheet: Option<&sch::Component>, name: &str) -> std
     Ok(super::docs::footprint_part(s, name))
 }
 
+/// The id of the library part to open for a board part's footprint: as `source`, but refused when
+/// only the footprint's name is known and several parts use it, as each can have its own pads.
+pub fn part_to_edit(s: &Session, board_i: usize, designator: &str) -> Result<String> {
+    let c = board(s, board_i)?.components.iter().find(|c| c.designator == designator).ok_or_else(|| Error::Refused(format!("no component {designator} on the board")))?;
+    let name = &c.footprint.name;
+    let sheet = sheet_parts(s);
+    let sheet = sheet.get(designator);
+    let part = source(s, sheet, name).map_err(|id| Error::Refused(format!("{designator}'s footprint was chosen from part {id}, which is in no library: add that part to the project library, or choose another footprint in Tools > Footprint Manager")))?;
+    if let (Some(c), Some(p)) = (sheet, part)
+        && [super::choosefp::chosen_id(c), Some(&c.lib_ref)].into_iter().flatten().any(|id| id.eq_ignore_ascii_case(&p.id))
+    {
+        return Ok(p.id.clone());
+    }
+    let mut same: Vec<&str> = vec![];
+    for p in s.library.parts.iter().filter(|p| p.footprint.name.eq_ignore_ascii_case(name)) {
+        if !same.iter().any(|id| id.eq_ignore_ascii_case(&p.id)) {
+            same.push(&p.id);
+        }
+    }
+    match same[..] {
+        [] => return Err(Error::Refused(format!("{designator}'s footprint {name} is in no library part (it came from an import); make a part for it with File > New > Library > PCB Library"))),
+        [one] => return Ok(one.to_string()),
+        _ => {}
+    }
+    let more = if same.len() > 8 { format!(" and {} more", same.len() - 8) } else { String::new() };
+    Err(Error::Refused(format!("{designator} does not say which part its footprint {name} came from, and {} parts use that name: {}{more}. Open the right one from the Components panel", same.len(), same[..same.len().min(8)].join(", "))))
+}
+
 fn chosen_gone(designator: &str, id: &str) -> Value {
     json!(format!("{designator}: its footprint was chosen from part {id}, which is in no library, so it is left as it is (add that part to the project library, or choose a footprint with sch.tools.footprint_manager.set)"))
 }

@@ -9,7 +9,7 @@
 //! placing, the shared-footprint warning and Update From Library for placed copies after a save.
 
 use super::{DocKind, Fit, Shell, panels::PART_DOC, tools::Tool};
-use coppercraft_engine::commands::part_fp;
+use coppercraft_engine::commands::{libupdate::part_to_edit, part_fp};
 use coppercraft_model::geom::{Coord, Point, pt};
 use egui::{Color32, RichText, Ui, vec2};
 use serde_json::json;
@@ -83,12 +83,6 @@ impl Shell {
         }
     }
 
-    /// The library part behind a board component: the newest part with its footprint's name.
-    pub(super) fn lib_component_part(&self, board: usize, designator: &str) -> Option<String> {
-        let c = self.session.project.boards.get(board)?.components.iter().find(|c| c.designator == designator)?;
-        self.session.library.parts.iter().rev().find(|p| p.footprint.name.eq_ignore_ascii_case(&c.footprint.name)).map(|p| p.id.clone())
-    }
-
     /// Edit Footprint on a board component (the canvas menu's, else the one selected).
     fn lib_edit_component(&mut self) {
         let picked = state(|s| s.menu.take()).or_else(|| {
@@ -101,12 +95,9 @@ impl Shell {
             self.messages.push("Edit Footprint: select a component on the board first (or right-click it)".into());
             return;
         };
-        match self.lib_component_part(board, &d) {
-            Some(id) => self.lib_edit_footprint(&id),
-            None => {
-                let name = self.session.project.boards[board].components.iter().find(|c| c.designator == d).map(|c| c.footprint.name.clone()).unwrap_or_default();
-                self.messages.push(format!("{d}'s footprint {name} is in no library part (it came from an import); make a part for it with File > New > Library > PCB Library"));
-            }
+        match part_to_edit(&self.session, board, &d) {
+            Ok(id) => self.lib_edit_footprint(&id),
+            Err(e) => self.messages.push(format!("Edit Footprint: {e}")),
         }
     }
 
@@ -502,12 +493,59 @@ mod tests {
         let mut s = shell();
         s.active = s.docs.iter().position(|d| d.kind == DocKind::Pcb).expect("the new project has a board");
         s.session.run("pcb.place.footprint", json!({"board": 0, "part": "RES-0603", "at": ["10mm", "10mm"], "designator": "R7"})).unwrap();
-        assert_eq!(s.lib_component_part(0, "R7").as_deref(), Some("RES-0603"));
+        assert_eq!(part_to_edit(&s.session, 0, "R7").unwrap(), "RES-0603");
         let id = s.session.project.boards[0].components.iter().find(|c| c.designator == "R7").unwrap().id.0;
         s.session.run("edit.select", json!({"items": [{"in": "board", "board": 0, "id": id}]})).unwrap();
         s.dispatch("pcb.edit_footprint");
         let (p, symbol) = s.pe_active().expect("a part tab");
         assert!(!symbol);
         assert_eq!(p.id, "RES-0603-EDIT");
+    }
+
+    /// The part shown by Edit Footprint on `d`, else what the Messages panel said.
+    fn edit_from_board(s: &mut Shell, d: &str) -> Result<String, String> {
+        s.session.editing.clear();
+        s.messages.items.clear();
+        s.active = s.docs.iter().position(|d| d.kind == DocKind::Pcb).expect("the board");
+        let id = s.session.project.boards[0].components.iter().find(|c| c.designator == d).unwrap().id.0;
+        s.session.run("edit.select", json!({"items": [{"in": "board", "board": 0, "id": id}]})).unwrap();
+        s.dispatch("pcb.edit_footprint");
+        s.session.editing.first().map(|p| p.id.clone()).ok_or_else(|| s.messages.last().cloned().unwrap_or_default())
+    }
+
+    #[test]
+    fn edit_footprint_opens_the_components_own_part_or_names_the_candidates() {
+        let mut s = shell();
+        for (d, x) in [("R1", "0mil"), ("R2", "1000mil")] {
+            s.session.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": [x, 0], "designator": d})).unwrap();
+        }
+        // Three parts with one footprint name; TWIN-LAST is the one a lookup by name finds.
+        for id in ["TWIN-CHOSEN", "TWIN-LAST"] {
+            let mut p = s.session.library.get("RES-0603").unwrap().clone();
+            p.id = id.into();
+            s.session.library.add([p]);
+        }
+        s.session.run("sch.tools.footprint_manager.set", json!({"designators": ["R1"], "footprint": "TWIN-CHOSEN"})).unwrap();
+        s.session.run("pcb.update_from_schematic", json!({"board": 0})).unwrap();
+        s.rebuild_docs();
+        let opened = |r: Result<String, String>| r.unwrap().trim_end_matches("-EDIT").to_string();
+        assert_eq!(opened(edit_from_board(&mut s, "R1")), "TWIN-CHOSEN");
+        assert_eq!(opened(edit_from_board(&mut s, "R2")), "RES-0603");
+
+        // Placed on the board only, so nothing says which part it came from.
+        s.session.run("pcb.place.footprint", json!({"board": 0, "part": "RES-0603", "at": ["10mm", "10mm"], "designator": "R7"})).unwrap();
+        let e = edit_from_board(&mut s, "R7").unwrap_err();
+        assert!(["R7", "RES-0603", "TWIN-CHOSEN", "TWIN-LAST"].iter().all(|w| e.contains(w)), "{e}");
+
+        // Its own part is gone and two others share the name.
+        s.session.library.parts.retain(|p| p.id != "RES-0603");
+        let e = edit_from_board(&mut s, "R2").unwrap_err();
+        assert!(["R2", "TWIN-CHOSEN", "TWIN-LAST"].iter().all(|w| e.contains(w)), "{e}");
+        // The chosen part is gone: its name is known, so another part is never opened for it.
+        s.session.library.parts.retain(|p| p.id != "TWIN-CHOSEN");
+        let e = edit_from_board(&mut s, "R1").unwrap_err();
+        assert!(e.contains("R1") && e.contains("TWIN-CHOSEN"), "{e}");
+        // One part left with that footprint: no doubt which.
+        assert_eq!(opened(edit_from_board(&mut s, "R2")), "TWIN-LAST");
     }
 }
