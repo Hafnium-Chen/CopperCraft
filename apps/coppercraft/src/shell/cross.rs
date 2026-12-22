@@ -27,17 +27,20 @@ pub struct Cross {
 /// The board parts for selected schematic parts, and the schematic parts (every unit, every
 /// sheet) for selected board parts, matched by designator.
 pub fn counterparts(p: &Project, sel: &[Sel]) -> Vec<Sel> {
+    // A part on a repeated sheet is one board part for each channel: R1 is R1.1 and R1.2.
+    let drawn = coppercraft_connect::channels::expand(p).drawn_names();
     let mut names: Vec<(bool, &str)> = vec![];
     for s in sel {
         match *s {
             Sel::Sheet { sheet, id } => {
                 if let Some(sch::Kind::Component(c)) = p.sheets.get(sheet).and_then(|sh| sh.items.iter().find(|i| i.id.0 == id)).map(|i| &i.kind) {
                     names.push((true, c.designator.as_str()));
+                    names.extend(drawn.iter().filter(|(_, d)| **d == c.designator).map(|(n, _)| (true, n.as_str())));
                 }
             }
             Sel::Board { board, id } => {
                 if let Some(c) = p.boards.get(board).and_then(|b| b.components.iter().find(|c| c.id.0 == id)) {
-                    names.push((false, c.designator.as_str()));
+                    names.push((false, drawn.get(&c.designator).unwrap_or(&c.designator)));
                 }
             }
         }
@@ -155,19 +158,22 @@ impl Shell {
         let project = self.session.project.clone();
         let Some(sheet) = project.sheets.get(si) else { return };
         let n = self.sheet_netlist();
+        // Pins of the net by drawn designator: on a repeated sheet it may be any channel's.
+        let drawn = coppercraft_connect::channels::expand(&project).drawn_names();
+        let pins: std::collections::HashSet<(&str, &str)> = n.get(&name).map(|x| x.pins.iter().map(|p| (drawn.get(&p.designator).unwrap_or(&p.designator).as_str(), p.pin.as_str())).collect()).unwrap_or_default();
         let glow = Stroke::new(xf.len(25_400 * 12).max(5.0), Color32::from_rgba_unmultiplied(0x20, 0xA0, 0xFF, 110));
         let dot = |at: Point| p.circle_filled(xf.p(at), xf.len(25_400 * 18).max(6.0), Color32::from_rgba_unmultiplied(0x20, 0xA0, 0xFF, 140));
         for i in &sheet.items {
             match &i.kind {
                 sch::Kind::Component(c) => {
                     for pin in c.symbol.pins.iter().filter(|q| q.part == 0 || q.part == c.part) {
-                        if n.net_of(&c.designator, &pin.number) == Some(name.as_str()) {
+                        if pins.contains(&(c.designator.as_str(), pin.number.as_str())) {
                             p.line_segment([xf.p(c.placement.apply(pin.hot())), xf.p(c.placement.apply(pin.at))], glow);
                             dot(c.placement.apply(pin.hot()));
                         }
                     }
                 }
-                _ if n.items.get(&(si, i.id)) != Some(&name) => {}
+                _ if !n.nets_at(si, i.id).any(|x| x == name) => {}
                 sch::Kind::Wire { points } => {
                     p.add(egui::Shape::line(points.iter().map(|q| xf.p(*q)).collect(), glow));
                 }
@@ -207,5 +213,24 @@ mod tests {
         assert_eq!(counterparts(p, &[Sel::Board { board: 0, id: r2_board }]), vec![Sel::Sheet { sheet: 0, id: r2_sheet }]);
         // A wire or track has no counterpart.
         assert!(counterparts(p, &[Sel::Sheet { sheet: 0, id: 9999 }]).is_empty());
+    }
+
+    #[test]
+    fn a_part_on_a_repeated_sheet_selects_every_channel() {
+        let mut s = Session::new(Project::new("t"));
+        s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
+        s.run("sch.sheet.add", json!({"name": "Channel"})).unwrap();
+        s.run("sch.place.part", json!({"sheet": 1, "part": "RES-0603", "at": ["1000mil", "1000mil"], "designator": "R1"})).unwrap();
+        for y in ["2000mil", "4000mil"] {
+            s.run("sch.place.sheet_symbol", json!({"sheet": 0, "at": ["2000mil", y], "child_sheet": "Channel"})).unwrap();
+        }
+        s.run("pcb.board.add", json!({"name": "Main"})).unwrap();
+        s.run("pcb.update_from_schematic", json!({})).unwrap();
+        let p = &s.project;
+        let r1 = Sel::Sheet { sheet: 1, id: p.sheets[1].items[0].id.0 };
+        let board: Vec<Sel> = p.boards[0].components.iter().map(|c| Sel::Board { board: 0, id: c.id.0 }).collect();
+        assert_eq!(board.len(), 2);
+        assert_eq!(counterparts(p, &[r1]), board);
+        assert_eq!(counterparts(p, &board[1..]), vec![r1]);
     }
 }

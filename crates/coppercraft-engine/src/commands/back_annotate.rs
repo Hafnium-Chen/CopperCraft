@@ -33,11 +33,12 @@ pub(crate) fn parse_mapping(text: &str) -> Result<Vec<(String, String)>, Error> 
 
 /// Designator changes the board implies: parts linked by unique id, then renames found by
 /// `sch.update_from_pcb` (a board part the schematic lacks matched by footprint and nets).
-fn from_board(s: &Session, board: usize) -> Result<Vec<(String, String)>, Error> {
+fn from_board(s: &Session, board: usize) -> Result<(Vec<(String, String)>, Vec<String>), Error> {
     let b = s.project.boards.get(board).ok_or_else(|| Error::Refused(format!("no board {board}; add one with pcb.board.add")))?;
     let mut out: Vec<(String, String)> = vec![];
+    let design = coppercraft_connect::channels::parts(&s.project);
     for c in b.components.iter().filter(|c| !c.unique_id.is_empty()) {
-        if let Some((_, p)) = s.project.sch_components().find(|(_, p)| p.unique_id == c.unique_id)
+        if let Some((_, p)) = design.project.sch_components().find(|(_, p)| p.unique_id == c.unique_id)
             && p.designator != c.designator
             && !out.iter().any(|(f, _)| *f == p.designator)
         {
@@ -50,7 +51,7 @@ fn from_board(s: &Session, board: usize) -> Result<Vec<(String, String)>, Error>
         }
     }
     out.retain(|(f, t)| f != t);
-    Ok(out)
+    Ok(super::channels::drawn_renames(s, out))
 }
 
 cmd!(SCH_BACK_ANNOTATE, "sch.back_annotate", "Back Annotate Schematics", "Give schematic parts the designators they have somewhere else, on every sheet at once and as one undo step. Source: `file` (text, one `Current New` pair per line, which is also Import Component Designators), `mapping` (a list of {from, to}), or by default the board `board` (parts linked by unique id, plus renames Update Schematics in Project finds). Swaps such as R1 to R2 and R2 to R1 are fine. It refuses when a new designator is already used by a part that is not itself being renamed, or when a Current designator does not exist. `preview: true` only returns the change list.", edits: true,
@@ -61,17 +62,22 @@ cmd!(SCH_BACK_ANNOTATE, "sch.back_annotate", "Back Annotate Schematics", "Give s
         #[derive(Deserialize)]
         struct A { #[serde(default)] board: usize, mapping: Option<Vec<Pair>>, file: Option<String>, #[serde(default)] preview: bool }
         let a: A = params("sch.back_annotate", v)?;
+        let mut warnings = vec![];
         let pairs: Vec<(String, String)> = match (&a.mapping, &a.file) {
             (Some(m), _) => m.iter().map(|p| (p.from.clone(), p.to.clone())).collect(),
             (None, Some(f)) => parse_mapping(&std::fs::read_to_string(f).map_err(|e| Error::Refused(format!("cannot read {f}: {e}")))?)?,
-            _ => from_board(s, a.board)?,
+            _ => {
+                let (pairs, why) = from_board(s, a.board)?;
+                warnings = why;
+                pairs
+            }
         };
         let pairs: Vec<(String, String)> = pairs.into_iter().filter(|(f, t)| f != t).collect();
         let existing: BTreeSet<String> = s.project.sch_components().map(|(_, c)| c.designator.clone()).collect();
         let mut map: BTreeMap<&str, &str> = BTreeMap::new();
         for (f, t) in &pairs {
             if !existing.contains(f) {
-                return Err(Error::Refused(format!("no part {f} in the schematic (Current column); check the designator or run Annotate first")));
+                return Err(super::channels::no_component(&s.project, f, &format!("no part {f} in the schematic (Current column); check the designator or run Annotate first")));
             }
             if map.insert(f, t).is_some() {
                 return Err(Error::Refused(format!("{f} is renamed twice in the mapping; keep one line per Current designator")));
@@ -102,7 +108,11 @@ cmd!(SCH_BACK_ANNOTATE, "sch.back_annotate", "Back Annotate Schematics", "Give s
                 }
             }
         }
-        Ok(json!({"renamed": map.len(), "changes": changes, "preview": a.preview}) as Value)
+        let mut out: Value = json!({"renamed": map.len(), "changes": changes, "preview": a.preview});
+        if !warnings.is_empty() {
+            out["warnings"] = json!(warnings);
+        }
+        Ok(out)
     });
 
 #[cfg(test)]

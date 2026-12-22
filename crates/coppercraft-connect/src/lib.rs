@@ -213,7 +213,7 @@ pub fn child_sheet(project: &Project, ss: &SheetSymbol) -> Option<usize> {
         .iter()
         .position(|s| !ss.file.is_empty() && low(&s.file) == low(&ss.file))
         .or_else(|| project.sheets.iter().position(|s| !ss.file.is_empty() && stem(&s.file) == stem(&ss.file)))
-        .or_else(|| project.sheets.iter().position(|s| !ss.name.is_empty() && low(&s.name) == low(&ss.name)))
+        .or_else(|| project.sheets.iter().position(|s| !ss.name.is_empty() && low(&s.name) == low(channels::symbol_name(&ss.name))))
 }
 
 fn group(uf: &mut Uf, global: &mut HashMap<(Strength, String), usize>, key: (Strength, String)) -> usize {

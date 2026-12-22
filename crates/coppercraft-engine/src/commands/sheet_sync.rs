@@ -3,10 +3,11 @@
 //! chosen updates in either direction as one undoable step.
 //!
 //! Matching follows the connectivity compiler: an entry joins every port on the child sheet
-//! with exactly its name, off sheet connectors included.
+//! with exactly its name, off sheet connectors included. `Repeat(SIG)` is an entry for port SIG.
 
 use super::{params, push_sch, sheet_mut};
 use crate::{Command, Error, Result, Session};
+use coppercraft_connect::channels::port_name;
 use coppercraft_model::geom::{Coord, Point, distance_to_segment, mil, pt};
 use coppercraft_model::{Id, Project, sch};
 use serde::{Deserialize, Serialize};
@@ -99,7 +100,7 @@ fn sharing(project: &Project, sheet: usize, id: u64, child: usize, name: &str) -
         for it in &sh.items {
             if let sch::Kind::SheetSymbol(ss) = &it.kind
                 && !(si == sheet && it.id.0 == id)
-                && ss.entries.iter().any(|e| e.name == name)
+                && ss.entries.iter().any(|e| port_name(&e.name) == name)
                 && coppercraft_connect::child_sheet(project, ss) == Some(child)
             {
                 v.push(format!("{} on {}", ss.name, sh.name));
@@ -145,14 +146,15 @@ pub fn preview(project: &Project, sheet: usize, id: u64) -> Result<(usize, Vec<R
     let mut used = vec![false; groups.len()];
     let mut rows = vec![];
     for e in &ss.entries {
-        let twin = ss.entries.iter().filter(|o| o.name.eq_ignore_ascii_case(&e.name)).count() > 1;
-        let exact = groups.iter().position(|g| g.0 == e.name);
+        let wants = port_name(&e.name);
+        let twin = ss.entries.iter().filter(|o| port_name(&o.name).eq_ignore_ascii_case(wants)).count() > 1;
+        let exact = groups.iter().position(|g| g.0 == wants);
         // A port whose name differs only in case, when no entry has its exact name.
-        let near = exact.is_none().then(|| groups.iter().position(|g| g.0.eq_ignore_ascii_case(&e.name) && !ss.entries.iter().any(|o| o.name == g.0))).flatten();
+        let near = exact.is_none().then(|| groups.iter().position(|g| g.0.eq_ignore_ascii_case(wants) && !ss.entries.iter().any(|o| port_name(&o.name) == g.0))).flatten();
         let Some(g) = exact.or(near) else {
             let (status, note) = if twin { (Status::Ambiguous, "another entry has this name".to_string()) } else { (Status::EntryOnly, String::new()) };
             // What a new port of this name would join besides this symbol.
-            let shared = sharing(project, sheet, id, child, &e.name);
+            let shared = sharing(project, sheet, id, child, wants);
             rows.push(Row { entry: Some(e.name.clone()), entry_io: Some(e.io), port: None, port_io: None, ports: 0, status, note, shared });
             continue;
         };
@@ -171,8 +173,8 @@ pub fn preview(project: &Project, sheet: usize, id: u64) -> Result<(usize, Vec<R
         };
         let mut shared = sharing(project, sheet, id, child, name);
         // Renaming the port to the entry's name must not join anything new either.
-        if *name != e.name {
-            for x in rename_joins(project, sheet, id, child, name, &e.name) {
+        if *name != wants {
+            for x in rename_joins(project, sheet, id, child, name, wants) {
                 if !shared.contains(&x) {
                     shared.push(x);
                 }
@@ -332,7 +334,7 @@ fn apply(s: &mut Session, sheet: usize, id: u64, child: usize, a: &Action) -> Re
             let only_off = ports(&s.project.sheets[child]).filter(|p| p.name == *port).all(|p| p.io == sch::PortIo::OffSheet);
             let io = if only_off && ports(&s.project.sheets[child]).any(|p| p.name == *port) { sch::PortIo::Unspecified } else { port_io(s, child, port)? };
             let (ss, _) = symbol(&s.project, sheet, id)?;
-            if ss.entries.iter().any(|e| e.name.eq_ignore_ascii_case(port)) {
+            if ss.entries.iter().any(|e| port_name(&e.name).eq_ignore_ascii_case(port)) {
                 return Err(Error::Refused(format!("{} already has an entry {port}", ss.name)));
             }
             // As the bulk command places them: outputs down the right, the rest down the left.
@@ -348,12 +350,13 @@ fn apply(s: &mut Session, sheet: usize, id: u64, child: usize, a: &Action) -> Re
             let ss = symbol_mut(s, sheet, id)?;
             let io = ss.entries[entry_index(ss, entry)?].io;
             local(io, entry)?;
+            let entry = port_name(entry);
             if ports(&s.project.sheets[child]).any(|p| p.name.eq_ignore_ascii_case(entry)) {
                 return Err(Error::Refused(format!("the child sheet already has a port {entry}")));
             }
             not_shared(s, sheet, id, child, entry, "add")?;
             let at = free_port_spot(s, child)?;
-            push_sch(s, child, sch::Kind::Port(sch::Port { at, name: entry.clone(), io, width: mil(600.0), height: mil(100.0), vertical: false, ..Default::default() }))?;
+            push_sch(s, child, sch::Kind::Port(sch::Port { at, name: entry.into(), io, width: mil(600.0), height: mil(100.0), vertical: false, ..Default::default() }))?;
         }
         Action::EntryIoFromPort { entry, port } => {
             let io = port_io(s, child, port)?;
@@ -385,13 +388,14 @@ fn apply(s: &mut Session, sheet: usize, id: u64, child: usize, a: &Action) -> Re
             }
             let ss = symbol_mut(s, sheet, id)?;
             let k = entry_index(ss, entry)?;
-            if ss.entries.iter().enumerate().any(|(i, e)| i != k && e.name.eq_ignore_ascii_case(port)) {
+            if ss.entries.iter().enumerate().any(|(i, e)| i != k && port_name(&e.name).eq_ignore_ascii_case(port)) {
                 return Err(Error::Refused(format!("{} already has an entry {port}", ss.name)));
             }
-            ss.entries[k].name = port.clone();
+            ss.entries[k].name = if port_name(entry) == entry { port.clone() } else { format!("Repeat({port})") };
         }
         Action::RenamePort { entry, port } => {
             entry_index(symbol_mut(s, sheet, id)?, entry)?;
+            let entry = port_name(entry);
             if !ports(&s.project.sheets[child]).any(|p| p.name == *port) {
                 return Err(Error::Refused(format!("the child sheet has no port {port}")));
             }
@@ -408,7 +412,7 @@ fn apply(s: &mut Session, sheet: usize, id: u64, child: usize, a: &Action) -> Re
                 if let sch::Kind::Port(p) = &mut it.kind
                     && p.name == *port
                 {
-                    p.name = entry.clone();
+                    p.name = entry.into();
                 }
             }
         }

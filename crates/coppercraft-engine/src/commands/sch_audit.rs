@@ -275,11 +275,11 @@ cmd!(SWAP_PARTS, "sch.tools.swap_parts", "Swap Parts", "Replace the library part
         }
         if let Some(m) = refuse { return Err(Error::Refused(m)) }
         if let Some(d) = a.designators.iter().find(|d| !swapped.contains(d)) {
-            return Err(Error::Refused(format!("no component {d} in the schematic")));
+            return Err(super::channels::no_component(&s.project, d, &format!("no component {d} in the schematic")));
         }
         for bi in 0..s.project.boards.len() {
-            for d in &swapped {
-                if s.project.boards[bi].components.iter().any(|c| c.designator == *d) {
+            for d in swapped.iter().flat_map(|d| coppercraft_connect::channels::names(&s.project, d)).collect::<Vec<_>>() {
+                if s.project.boards[bi].components.iter().any(|c| c.designator == d) {
                     s.run("pcb.component.set", json!({"board": bi, "designator": d, "footprint": part.footprint.name}))?;
                 }
             }

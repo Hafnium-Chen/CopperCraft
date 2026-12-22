@@ -1,0 +1,337 @@
+//! Multi-channel design: several sheet symbols for one sheet, and `Repeat(Name, First, Last)`,
+//! give each channel its own parts (R1.1, R1.2) and local nets, on the board too.
+
+use coppercraft_engine::Session;
+use coppercraft_model::pcb;
+use serde_json::{Value, json};
+
+fn mil(x: i64) -> String {
+    format!("{x}mil")
+}
+
+/// A resistor at (x, y) mil, its pins 200 mil to the left (1) and right (2).
+fn res(s: &mut Session, sheet: usize, des: &str, x: i64, y: i64) {
+    s.run("sch.place.part", json!({"sheet": sheet, "part": "RES-0603", "at": [mil(x), mil(y)], "designator": des, "value": "10k"})).unwrap();
+}
+fn wire(s: &mut Session, sheet: usize, pts: &[(i64, i64)]) {
+    s.run("sch.place.wire", json!({"sheet": sheet, "points": pts.iter().map(|p| json!([mil(p.0), mil(p.1)])).collect::<Vec<_>>()})).unwrap();
+}
+fn power(s: &mut Session, sheet: usize, x: i64, y: i64) {
+    s.run("sch.place.power_port", json!({"sheet": sheet, "at": [mil(x), mil(y)], "net": "GND"})).unwrap();
+}
+
+/// Sheet 1, Channel: port SIG - R1 - net MID - R2 - GND. Sheet 0, Main, is empty.
+fn channel() -> Session {
+    let mut s = Session::default();
+    s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
+    s.run("sch.sheet.add", json!({"name": "Channel"})).unwrap();
+    res(&mut s, 1, "R1", 2000, 2000);
+    res(&mut s, 1, "R2", 3000, 2000);
+    s.run("sch.place.port", json!({"sheet": 1, "at": ["1000mil", "2000mil"], "name": "SIG", "width": "400mil"})).unwrap();
+    wire(&mut s, 1, &[(1400, 2000), (1800, 2000)]);
+    wire(&mut s, 1, &[(2200, 2000), (2800, 2000)]);
+    s.run("sch.place.net_label", json!({"sheet": 1, "at": ["2500mil", "2000mil"], "text": "MID"})).unwrap();
+    wire(&mut s, 1, &[(3200, 2000), (3400, 2000)]);
+    power(&mut s, 1, 3400, 2000);
+    s
+}
+
+/// A symbol for the Channel sheet on Main whose SIG entry (left, 200 mil down) is wired to pin 2 of
+/// a resistor `des`, whose pin 1 is on GND. Returns the symbol's id.
+fn use_channel(s: &mut Session, des: &str, y: i64) -> u64 {
+    let id = s.run("sch.place.sheet_symbol", json!({"sheet": 0, "at": ["4000mil", mil(y)], "child_sheet": "Channel"})).unwrap()["id"].as_u64().unwrap();
+    res(s, 0, des, 3000, y - 200);
+    wire(s, 0, &[(3200, y - 200), (4000, y - 200)]);
+    power(s, 0, 2800, y - 200);
+    id
+}
+
+fn two_copies() -> (Session, [u64; 2]) {
+    let mut s = channel();
+    let ids = [use_channel(&mut s, "R10", 5000), use_channel(&mut s, "R11", 3000)];
+    (s, ids)
+}
+
+/// The pins on the net that has `pin`.
+fn on_net(s: &mut Session, pin: &str) -> Vec<String> {
+    let nl = s.run("design.netlist", json!({})).unwrap();
+    let pins = |n: &Value| n["pins"].as_array().unwrap().iter().map(|p| format!("{}.{}", p["designator"].as_str().unwrap(), p["pin"].as_str().unwrap())).collect::<Vec<_>>();
+    nl["nets"].as_array().unwrap().iter().map(pins).find(|ps| ps.iter().any(|p| p == pin)).unwrap_or_default()
+}
+
+fn update(s: &mut Session) -> Value {
+    if s.project.boards.is_empty() {
+        s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+    }
+    s.run("pcb.update_from_schematic", json!({})).unwrap()
+}
+
+fn on_board(s: &Session) -> Vec<String> {
+    let mut d: Vec<String> = s.project.boards[0].components.iter().map(|c| c.designator.clone()).collect();
+    d.sort();
+    d
+}
+
+/// The net of a board pad.
+fn pad_net(s: &Session, des: &str, pad: &str) -> String {
+    let b = &s.project.boards[0];
+    let c = b.components.iter().find(|c| c.designator == des).unwrap_or_else(|| panic!("no {des} on the board"));
+    let net = c.footprint.items.iter().find_map(|i| match &i.kind { pcb::Kind::Pad(p) if p.name == pad => p.net, _ => None }).unwrap();
+    b.nets[net.0 as usize].name.clone()
+}
+
+#[test]
+fn two_copies_of_a_symbol_give_two_sets_of_parts() {
+    let (mut s, _) = two_copies();
+    let r = update(&mut s);
+    assert_eq!(on_board(&s), ["R1.1", "R1.2", "R10", "R11", "R2.1", "R2.2"], "{r}");
+    assert_eq!(r["warnings"], json!([]));
+    // Each symbol's entry reaches its own channel only.
+    assert_eq!(on_net(&mut s, "R10.2"), ["R1.1.1", "R10.2"]);
+    assert_eq!(on_net(&mut s, "R11.2"), ["R1.2.1", "R11.2"]);
+    // The nets inside a channel are its own; power is shared.
+    assert_eq!(on_net(&mut s, "R1.1.2"), ["R1.1.2", "R2.1.1"]);
+    assert_eq!(on_net(&mut s, "R1.2.2"), ["R1.2.2", "R2.2.1"]);
+    assert_eq!(on_net(&mut s, "R10.1"), ["R10.1", "R11.1", "R2.1.2", "R2.2.2"]);
+    assert_eq!((pad_net(&s, "R1.1", "2"), pad_net(&s, "R1.2", "2")), ("MID.1".into(), "MID.2".into()));
+    assert_eq!((pad_net(&s, "R1.1", "1"), pad_net(&s, "R11", "2")), ("SIG.1".into(), "SIG.2".into()));
+    // The drawing still has one R1, and ERC has nothing against it.
+    assert_eq!(s.project.sch_components().filter(|(_, c)| c.designator == "R1").count(), 1);
+    let erc = s.run("sch.erc", json!({})).unwrap();
+    assert_eq!(erc["errors"], 0, "{erc:#}");
+}
+
+fn at(s: &Session, des: &str) -> coppercraft_model::geom::Point {
+    s.project.boards[0].components.iter().find(|c| c.designator == des).unwrap_or_else(|| panic!("no {des} on the board")).placement.at
+}
+fn place(s: &mut Session, des: &str, x: i64) {
+    s.run("pcb.component.place", json!({"designator": des, "at": [format!("{x}mm"), "77mm"]})).unwrap();
+}
+fn refusal(s: &mut Session, id: &str, v: Value) -> String {
+    s.run(id, v).unwrap_err().to_string()
+}
+fn drawn(s: &Session, des: &str) -> coppercraft_model::sch::Component {
+    s.project.sch_components().find(|(_, c)| c.designator == des).unwrap_or_else(|| panic!("no {des} drawn")).1.clone()
+}
+
+#[test]
+fn a_second_update_changes_nothing() {
+    let (mut s, _) = two_copies();
+    update(&mut s);
+    let before = s.project.boards[0].clone();
+    let r = update(&mut s);
+    assert_eq!((&r["added"], &r["removed"], &r["renamed"]), (&json!([]), &json!([]), &Value::Null), "{r}");
+    assert!(before == s.project.boards[0], "the board changed");
+    assert_eq!(s.run("sch.update_from_pcb", json!({})).unwrap(), json!({"changes": [], "warnings": []}));
+    let check = s.run("design.check", json!({})).unwrap();
+    let of = |n: &str| check["checks"].as_array().unwrap().iter().find(|c| c["name"] == n).unwrap().clone();
+    assert_eq!(of("board_matches_schematic")["ok"], true, "{check:#}");
+}
+
+#[test]
+fn removing_a_copy_removes_only_its_parts() {
+    let mut s = channel();
+    let ids = [use_channel(&mut s, "R10", 7000), use_channel(&mut s, "R11", 5000), use_channel(&mut s, "R12", 3000)];
+    update(&mut s);
+    for (d, x) in [("R1.1", 11), ("R1.2", 12), ("R1.3", 13), ("R2.3", 23)] {
+        place(&mut s, d, x);
+    }
+    let (first, last) = (at(&s, "R1.1"), at(&s, "R1.3"));
+    let r2 = at(&s, "R2.3");
+    // Without the middle symbol the third becomes channel 2: same parts, same places, new names.
+    s.run("edit.delete", json!({"items": [{"sheet": 0, "id": ids[1]}]})).unwrap();
+    let r = update(&mut s);
+    assert_eq!(on_board(&s), ["R1.1", "R1.2", "R10", "R11", "R12", "R2.1", "R2.2"], "{r}");
+    assert_eq!(r["removed"].as_array().unwrap().len(), 2, "{r}");
+    assert_eq!((at(&s, "R1.1"), at(&s, "R1.2"), at(&s, "R2.2")), (first, last, r2));
+    // Down to one use: plain names again, still in place, and nothing left over.
+    s.run("edit.delete", json!({"items": [{"sheet": 0, "id": ids[0]}]})).unwrap();
+    update(&mut s);
+    assert_eq!(on_board(&s), ["R1", "R10", "R11", "R12", "R2"]);
+    assert_eq!((at(&s, "R1"), at(&s, "R2")), (last, r2));
+}
+
+#[test]
+fn a_second_copy_keeps_the_first_ones_layout_and_variants() {
+    let mut s = channel();
+    let first = use_channel(&mut s, "R10", 5000);
+    update(&mut s);
+    assert_eq!(on_board(&s), ["R1", "R10", "R2"]);
+    assert_eq!(s.project.boards[0].components.iter().filter(|c| !c.unique_id.is_empty()).count(), 0);
+    place(&mut s, "R1", 11);
+    let was = at(&s, "R1");
+    s.run("project.variant.add", json!({"name": "Lite", "active": true})).unwrap();
+    s.run("project.variant.fit", json!({"designators": ["R1"], "fitted": false})).unwrap();
+    use_channel(&mut s, "R11", 3000);
+    let r = update(&mut s);
+    assert_eq!(r["renamed"], json!([{"from": "R1", "to": "R1.1"}, {"from": "R2", "to": "R2.1"}]), "{r}");
+    assert_eq!(on_board(&s), ["R1.1", "R1.2", "R10", "R11", "R2.1", "R2.2"]);
+    assert_eq!(at(&s, "R1.1"), was);
+    assert_eq!(s.project.variants[0].not_fitted, ["R1.1", "R1.2"]);
+    // Moving a symbol changes neither names nor links.
+    let before = s.project.boards[0].clone();
+    s.run("edit.move", json!({"items": [{"sheet": 0, "id": first}], "by": ["0mil", "-4000mil"]})).unwrap();
+    let r = update(&mut s);
+    assert_eq!((&r["added"], &r["removed"], &r["renamed"]), (&json!([]), &json!([]), &Value::Null), "{r}");
+    let links = |b: &pcb::Board| b.components.iter().map(|c| (c.designator.clone(), c.unique_id.clone(), c.placement.at)).collect::<Vec<_>>();
+    assert_eq!(links(&before), links(&s.project.boards[0]));
+}
+
+#[test]
+fn repeat_and_nested_symbols_reach_the_board() {
+    let mut s = channel();
+    s.run("sch.place.sheet_symbol", json!({"sheet": 0, "at": ["4000mil", "5000mil"], "name": "Repeat(Ch, 1, 3)", "file": "Channel", "entries": []})).unwrap();
+    update(&mut s);
+    assert_eq!(on_board(&s), ["R1.1", "R1.2", "R1.3", "R2.1", "R2.2", "R2.3"]);
+
+    // Main opens Mid twice; Mid opens Channel twice.
+    let mut s = channel();
+    s.run("sch.sheet.add", json!({"name": "Mid"})).unwrap();
+    for (sheet, child) in [(0, "Mid"), (2, "Channel")] {
+        for y in [3000, 5000] {
+            s.run("sch.place.sheet_symbol", json!({"sheet": sheet, "at": ["4000mil", mil(y)], "child_sheet": child})).unwrap();
+        }
+    }
+    update(&mut s);
+    assert_eq!(on_board(&s), ["R1.1.1", "R1.1.2", "R1.2.1", "R1.2.2", "R2.1.1", "R2.1.2", "R2.2.1", "R2.2.2"]);
+    assert_eq!(on_net(&mut s, "R1.2.1.2"), ["R1.2.1.2", "R2.2.1.1"]);
+    let r = update(&mut s);
+    assert_eq!((&r["added"], &r["removed"]), (&json!([]), &json!([])), "{r}");
+}
+
+#[test]
+fn bad_repeats_and_loops_are_refused_with_the_fix() {
+    let bad = |name: &str| {
+        let mut s = channel();
+        s.run("sch.place.sheet_symbol", json!({"sheet": 0, "at": ["4000mil", "5000mil"], "name": name, "file": "Channel", "entries": []})).unwrap();
+        s
+    };
+    let mut s = bad("Repeat(Ch, 4, 1)");
+    let erc = s.run("sch.erc", json!({})).unwrap();
+    let v: Vec<&Value> = erc["violations"].as_array().unwrap().iter().filter(|v| v["kind"] == "repeated_sheet").collect();
+    assert!(v.len() == 1 && v[0]["severity"] == "error" && v[0]["fix"].as_str().unwrap().contains("Repeat(Channel, 1, 4)"), "{erc:#}");
+    s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+    assert!(refusal(&mut s, "pcb.update_from_schematic", json!({})).contains("after the last 1"));
+    // Two Repeats that both make channel 2.
+    let mut s = bad("Repeat(A, 1, 2)");
+    s.run("sch.place.sheet_symbol", json!({"sheet": 0, "at": ["4000mil", "3000mil"], "name": "Repeat(B, 2, 3)", "file": "Channel", "entries": []})).unwrap();
+    s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+    assert!(refusal(&mut s, "pcb.update_from_schematic", json!({})).contains("both make channel 2"));
+    // Channel opens Main, which opens Channel.
+    let (mut s, _) = two_copies();
+    s.run("sch.place.sheet_symbol", json!({"sheet": 1, "at": ["6000mil", "5000mil"], "name": "Main", "file": "Main", "entries": []})).unwrap();
+    s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+    assert!(refusal(&mut s, "pcb.update_from_schematic", json!({})).contains("would never end"));
+}
+
+#[test]
+fn pin_references_split_at_the_last_dot() {
+    let (mut s, _) = two_copies();
+    update(&mut s);
+    // On the sheet R1.1 is pin 1 of the drawn R1, and R1.2.2 pin 2 of its second channel.
+    s.run("sch.place.no_erc", json!({"pin": "R1.1"})).unwrap();
+    s.run("sch.place.no_erc", json!({"pin": "R1.2.1"})).unwrap();
+    let marks: Vec<_> = s.project.sheets[1].items.iter().filter_map(|i| match &i.kind { coppercraft_model::sch::Kind::NoErc { at, .. } => Some(*at), _ => None }).collect();
+    assert!(marks.len() == 2 && marks[0] == marks[1], "{marks:?}");
+    // On the board R1.1 is a part, and plain R1 is two of them.
+    let e = refusal(&mut s, "pcb.swap_pins", json!({"pins": ["R1.1", "R1.2"]}));
+    assert!(e.contains("not a pad: write R1.1.1"), "{e}");
+    let e = refusal(&mut s, "pcb.swap_pins", json!({"pins": ["R1.7", "R1.8"]}));
+    assert!(e.contains("once for each channel (R1.1, R1.2): write R1.1.7"), "{e}");
+    s.run("pcb.swap_pins", json!({"pins": ["R1.1.1", "R1.1.2"]})).unwrap();
+    assert_eq!((pad_net(&s, "R1.1", "2"), pad_net(&s, "R1.2", "2")), ("SIG.1".into(), "MID.2".into()));
+    // Commands that change the drawn part say where to go.
+    let e = refusal(&mut s, "sch.set_param", json!({"designator": "R1.2", "name": "Value", "value": "1k"}));
+    assert!(e.contains("one channel of R1"), "{e}");
+    let e = refusal(&mut s, "pcb.component.set", json!({"designator": "R1.2", "new_designator": "R9"}));
+    assert!(e.contains("rename R1 on the sheet"), "{e}");
+    let e = refusal(&mut s, "project.variant.exclude", json!({"designators": ["R1"]}));
+    assert!(e.contains("R1.1, R1.2"), "{e}");
+}
+
+#[test]
+fn board_changes_go_back_only_when_every_channel_agrees() {
+    let (mut s, _) = two_copies();
+    update(&mut s);
+    // One channel swapped: the one drawn part cannot follow.
+    s.run("pcb.swap_pins", json!({"pins": ["R1.1.1", "R1.1.2"]})).unwrap();
+    s.run("pcb.component.set", json!({"designator": "R1.1", "footprint": "RES-0805"})).unwrap();
+    let before = s.project.sheets.clone();
+    let r = s.run("sch.update_from_pcb", json!({})).unwrap();
+    assert_eq!((&r["changes"], r["warnings"].as_array().unwrap().len()), (&json!([]), 2), "{r}");
+    assert!(before == s.project.sheets);
+    // Both: one change each on the drawn part.
+    s.run("pcb.swap_pins", json!({"pins": ["R1.2.1", "R1.2.2"]})).unwrap();
+    s.run("pcb.component.set", json!({"designator": "R1.2", "footprint": "RES-0805"})).unwrap();
+    let r = s.run("sch.update_from_pcb", json!({})).unwrap();
+    let actions: Vec<&str> = r["changes"].as_array().unwrap().iter().map(|c| c["action"].as_str().unwrap()).collect();
+    assert_eq!((actions, &r["warnings"]), (vec!["Change Footprint", "Swap Pins"], &json!([])), "{r}");
+    assert!(drawn(&s, "R1").footprints[0].contains("0805"));
+    let r = update(&mut s);
+    assert_eq!((&r["added"], &r["removed"]), (&json!([]), &json!([])), "{r}");
+    assert_eq!(pad_net(&s, "R1.2", "2"), "SIG.2");
+}
+
+#[test]
+fn renaming_the_drawn_part_renames_every_channel() {
+    let (mut s, _) = two_copies();
+    update(&mut s);
+    place(&mut s, "R1.2", 12);
+    let was = at(&s, "R1.2");
+    s.run("sch.tools.reset_unique_identifiers", json!({})).unwrap();
+    s.run("sch.set_param", json!({"designator": "R1", "name": "Designator", "value": "R5"})).unwrap();
+    let r = update(&mut s);
+    assert_eq!(on_board(&s), ["R10", "R11", "R2.1", "R2.2", "R5.1", "R5.2"], "{r}");
+    assert_eq!((&r["removed"], at(&s, "R5.2")), (&json!([]), was), "{r}");
+    // Named R7 in every channel on the board: the drawn part follows. In one only: a reason.
+    for c in &mut s.project.boards[0].components {
+        c.designator = c.designator.replace("R5.", "R7.");
+    }
+    let r = s.run("sch.back_annotate", json!({})).unwrap();
+    assert_eq!(r["renamed"], 1, "{r}");
+    assert_eq!(drawn(&s, "R7").designator, "R7");
+    s.project.boards[0].components.iter_mut().find(|c| c.designator == "R7.1").unwrap().designator = "R99".into();
+    let r = s.run("sch.back_annotate", json!({})).unwrap();
+    assert_eq!(r["renamed"], 0, "{r}");
+    assert!(r["warnings"][0].as_str().unwrap().contains("rename R7 on the sheet"), "{r}");
+}
+
+#[test]
+fn lists_and_netlists_have_every_channel() {
+    let (mut s, _) = two_copies();
+    let nl = s.run("sch.design.generate_netlist", json!({"format": "protel", "sheet": 1})).unwrap();
+    assert_eq!(nl["components"], 4, "{nl}");
+    assert!(nl["text"].as_str().unwrap().contains("[\nR1.2\n"), "{nl}");
+    let nav = s.run("project.navigator", json!({"sheet": 1})).unwrap();
+    let parts: Vec<(&str, u64)> = nav["components"].as_array().unwrap().iter().map(|c| (c["designator"].as_str().unwrap(), c["sheet"].as_u64().unwrap())).collect();
+    assert_eq!(parts, [("R1.1", 1), ("R1.2", 1), ("R2.1", 1), ("R2.2", 1)]);
+    assert_eq!(nav["documents"].as_array().unwrap().iter().map(|d| d["sheet"].as_u64().unwrap()).collect::<Vec<_>>(), [0, 1, 1]);
+    // GND passes both channels' power ports, which are one drawn object.
+    let gnd = nav["nets"].as_array().unwrap().iter().find(|n| n["name"] == "GND").unwrap();
+    let items = gnd["items"].as_array().unwrap();
+    assert!(items.iter().all(|i| i["sheet"].as_u64().unwrap() < 2 && items.iter().filter(|j| *j == i).count() == 1), "{gnd}");
+    let r = s.run("reports.component_cross_reference", json!({})).unwrap();
+    assert_eq!(r["rows"].as_array().unwrap().len(), 6, "{r}");
+    // Drawing faults are said once, electrical ones for each channel.
+    res(&mut s, 1, "R3", 2000, 1000);
+    let erc = s.run("sch.erc", json!({})).unwrap();
+    let pins: Vec<&str> = erc["violations"].as_array().unwrap().iter().filter(|v| v["kind"] == "unconnected_pin").map(|v| v["items"][0]["pin"].as_str().unwrap()).collect();
+    assert_eq!(pins, ["R3.1.1", "R3.1.2", "R3.2.1", "R3.2.2"], "{erc:#}");
+    assert!(erc["violations"].as_array().unwrap().iter().all(|v| v["items"].as_array().unwrap().iter().all(|i| i["sheet"].as_u64().unwrap() < 2)));
+}
+
+#[test]
+fn a_repeat_entry_is_its_port_when_sheets_are_synchronized() {
+    let mut s = Session::default();
+    s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
+    let id = s.run("sch.place.sheet_symbol", json!({"sheet": 0, "at": ["4000mil", "5000mil"], "name": "Repeat(Channel, 1, 2)", "file": "", "entries": [{"name": "Repeat(SIG)", "side": "left", "offset": "200mil", "io": "input"}]})).unwrap()["id"].clone();
+    s.run("sch.design.create_sheet_from_symbol", json!({"sheet": 0, "id": id})).unwrap();
+    assert_eq!(s.project.sheets[1].name, "Channel");
+    let r = s.run("sch.design.synchronize_sheet_entries_and_ports", json!({})).unwrap();
+    assert_eq!((&r["entries_added"], &r["ports_added"], &r["unmatched"]), (&json!([]), &json!([]), &json!([])), "{r}");
+    let r = s.run("sch.design.sheet_sync.preview", json!({"sheet": 0, "id": id})).unwrap();
+    assert_eq!((&r["rows"][0]["status"], &r["rows"][0]["port"]), (&json!("matched"), &json!("SIG")), "{r}");
+    res(&mut s, 1, "R1", 2000, 2000);
+    update(&mut s);
+    assert_eq!(on_board(&s), ["R1.1", "R1.2"]);
+}

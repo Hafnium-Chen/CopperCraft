@@ -136,6 +136,16 @@ pub fn repeat_port(entry: &str) -> Option<&str> {
     call(entry, "Repeat").map(str::trim).filter(|p| !p.is_empty())
 }
 
+/// The port a sheet entry stands for: `SIG` for both `SIG` and `Repeat(SIG)`.
+pub fn port_name(entry: &str) -> &str {
+    repeat_port(entry).unwrap_or(entry)
+}
+
+/// The name in a sheet symbol's name: `Channel` for both `Channel` and `Repeat(Channel, 1, 4)`.
+pub fn symbol_name(name: &str) -> &str {
+    call(name, "Repeat").and_then(|a| a.split(',').next()).map(str::trim).filter(|n| !n.is_empty()).unwrap_or(name)
+}
+
 /// `Repeat(Name, First, Last)` as a sheet symbol's name: `None` for an ordinary name, an error in
 /// words for a range that makes no sense.
 pub fn repeat_range(name: &str) -> Option<Result<(i64, i64), String>> {

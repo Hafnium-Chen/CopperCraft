@@ -16,13 +16,15 @@ pub(crate) fn pin_ref(s: &str) -> Result<(&str, &str)> {
     s.rsplit_once('.').ok_or_else(|| Error::Refused(format!("`{s}` is not a pin (write it as R1.2)")))
 }
 
-/// Where a schematic pin's wire end is, and the sheet it is on.
+/// Where a schematic pin's wire end is, and the sheet it is on. `R1.1` is pin 1 of the drawn R1;
+/// `R1.2.1`, pin 1 of its second channel, is the same pin on the sheet.
 fn sch_pin(s: &Session, r: &str) -> Result<(usize, Point)> {
     let (des, num) = pin_ref(r)?;
+    let des = &super::channels::drawn(&s.project, des);
     for (si, sheet) in s.project.sheets.iter().enumerate() {
         for item in &sheet.items {
             if let sch::Kind::Component(c) = &item.kind
-                && c.designator == des
+                && c.designator == *des
                 && let Some(p) = c.symbol.pins.iter().find(|p| p.number == num && (p.part == 0 || p.part == c.part))
             {
                 return Ok((si, c.placement.apply(p.hot())));
@@ -248,7 +250,6 @@ fn footprint_bbox(f: &pcb::Footprint) -> Rect {
     }).collect()
 }
 
-use coppercraft_model::designator_key;
 
 fn board_bbox(b: &pcb::Board) -> Rect {
     b.outline.iter().flat_map(|e| match e {
@@ -257,7 +258,7 @@ fn board_bbox(b: &pcb::Board) -> Rect {
     }).collect()
 }
 
-cmd!(PCB_UPDATE, "pcb.update_from_schematic", "Update PCB Document", "Bring the board in line with the schematic: add missing footprints (packed in rows to the right of the board, one block per sheet), remove ones no longer in the schematic, and set every pad's net.", edits: true,
+cmd!(PCB_UPDATE, "pcb.update_from_schematic", "Update PCB Document", "Bring the board in line with the schematic: add missing footprints (packed in rows to the right of the board, one block per sheet), remove ones no longer in the schematic, and set every pad's net. A sheet that several sheet symbols open, or a `Repeat(Name, First, Last)` symbol repeats, gives one set of parts for each use, called R1.1, R1.2 and so on; `renamed` lists parts that changed name when a sheet symbol was added or removed (they keep their place).", edits: true,
     example: json!({"board": 0}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -267,22 +268,15 @@ cmd!(PCB_UPDATE, "pcb.update_from_schematic", "Update PCB Document", "Bring the 
         if !unannotated.is_empty() {
             return Err(Error::Refused(format!("annotate first: {} not numbered", unannotated.join(", "))));
         }
-        let netlist = coppercraft_connect::netlist(&s.project);
-        let blankets = super::blanket::plan_blankets(&s.project, &netlist);
-        // Each part once, with the sheet it is first on, in sheet then designator order.
-        let mut wanted: Vec<sch::Component> = vec![];
-        let mut sheet_of: Vec<usize> = vec![];
-        for (si, sheet) in s.project.sheets.iter().enumerate() {
-            let masked = sch::masked(sheet);
-            for item in &sheet.items {
-                let sch::Kind::Component(c) = &item.kind else { continue };
-                if masked.contains(&item.id) { continue }
-                if !wanted.iter().any(|w| w.designator == c.designator) { wanted.push(c.clone()); sheet_of.push(si) }
-            }
-        }
-        let mut order: Vec<usize> = (0..wanted.len()).collect();
-        order.sort_by_key(|&i| (sheet_of[i], designator_key(&wanted[i].designator)));
-        let (wanted, sheet_of): (Vec<sch::Component>, Vec<usize>) = order.into_iter().map(|i| (wanted[i].clone(), sheet_of[i])).unzip();
+        // One of each part for each channel its sheet is used in, in sheet then designator order.
+        let design = coppercraft_connect::channels::expand(&s.project);
+        super::channels::sound(&design)?;
+        let netlist = coppercraft_connect::netlist_of(&design);
+        let blankets = super::blanket::plan_blankets(&design.project, &netlist);
+        let wants = super::channels::wanted(&design);
+        drop(design);
+        let sheet_of: Vec<(usize, usize)> = wants.iter().map(|w| w.block).collect();
+        let wanted: Vec<sch::Component> = wants.iter().map(|w| w.part.clone()).collect();
         let mut footprints = vec![];
         for c in &wanted {
             let part = s.library.get(&c.lib_ref).ok_or_else(|| Error::Refused(format!("{}: part `{}` is not in the library", c.designator, c.lib_ref)))?;
@@ -290,9 +284,10 @@ cmd!(PCB_UPDATE, "pcb.update_from_schematic", "Update PCB Document", "Bring the 
         }
         let ids: Vec<coppercraft_model::Id> = wanted.iter().map(|_| s.project.new_id()).collect();
         let b = board_mut(s, a.board)?;
+        let (renames, gone) = super::channels::follow(b, &wants);
         let mut removed = vec![];
         b.components.retain(|c| {
-            let keep = wanted.iter().any(|w| w.designator == c.designator);
+            let keep = !gone.contains(&c.id) && wanted.iter().any(|w| w.designator == c.designator);
             if !keep { removed.push(c.designator.clone()) }
             keep
         });
@@ -309,7 +304,7 @@ cmd!(PCB_UPDATE, "pcb.update_from_schematic", "Update PCB Document", "Bring the 
         let wrap = if area.is_empty() { mm(40.0) } else { area.width().max(mm(30.0)) };
         let (mut x, mut y, mut row_h, mut block) = (x0, if area.is_empty() { 0 } else { area.max.y }, 0, None);
         let mut added = vec![];
-        for (((c, mut fp), id), sheet) in wanted.iter().zip(footprints).zip(ids).zip(sheet_of) {
+        for ((((c, mut fp), id), sheet), want) in wanted.iter().zip(footprints).zip(ids).zip(sheet_of).zip(&wants) {
             if b.components.iter().any(|k| k.designator == c.designator) { continue }
             for item in &mut fp.items {
                 if let pcb::Kind::Text(t) = &mut item.kind { t.text = t.text.replace(".Designator", &c.designator) }
@@ -324,7 +319,7 @@ cmd!(PCB_UPDATE, "pcb.update_from_schematic", "Update PCB Document", "Bring the 
             x += bb.width() + mm(2.0);
             row_h = row_h.max(bb.height());
             let params = c.params.clone();
-            b.components.push(pcb::Component { id, origin: None, designator: c.designator.clone(), placement: coppercraft_model::geom::BoardPlacement { at, rotation: 0.0, mirror: false }, footprint: fp, params, unique_id: String::new(), locked: false }.into());
+            b.components.push(pcb::Component { id, origin: None, designator: c.designator.clone(), placement: coppercraft_model::geom::BoardPlacement { at, rotation: 0.0, mirror: false }, footprint: fp, params, unique_id: if want.channel { want.link.clone() } else { String::new() }, locked: false }.into());
             added.push(c.designator.clone());
         }
         // Parameters follow the schematic part (as Altium's ECO does); ones set only on the PCB stay.
@@ -357,7 +352,12 @@ cmd!(PCB_UPDATE, "pcb.update_from_schematic", "Update PCB Document", "Bring the 
                 item.net = net;
             }
         }
-        Ok(json!({"added": added, "removed": removed, "pads_changed": changed, "params_changed": params_changed, "nets": netlist.nets.len(), "warnings": netlist.warnings}))
+        super::channels::follow_variants(&mut s.project, &renames, &wants);
+        let mut out = json!({"added": added, "removed": removed, "pads_changed": changed, "params_changed": params_changed, "nets": netlist.nets.len(), "warnings": netlist.warnings});
+        if !renames.is_empty() {
+            out["renamed"] = json!(renames.iter().map(|(from, to)| json!({"from": from, "to": to})).collect::<Vec<_>>());
+        }
+        Ok(out)
     });
 
 cmd!(PCB_OUTLINE_RECT, "pcb.outline.rect", "Board Shape: Rectangle", "Make the board outline a rectangle from corner `a` to corner `b`, with optional rounded corners.", edits: true,
@@ -389,7 +389,7 @@ cmd!(PCB_OUTLINE_RECT, "pcb.outline.rect", "Board Shape: Rectangle", "Make the b
 /// A pad's board position, layer and net, by "R1.2".
 pub(crate) fn board_pad(b: &pcb::Board, r: &str) -> Result<(Point, pcb::Layer, Option<pcb::NetId>)> {
     let (des, num) = pin_ref(r)?;
-    let c = b.components.iter().find(|c| c.designator == des).ok_or_else(|| Error::Refused(format!("no component {des} on the board (update the PCB first)")))?;
+    let c = &b.components[super::channels::part_index(b, des, num)?];
     let pad = c.footprint.items.iter().find_map(|i| match &i.kind { pcb::Kind::Pad(p) if p.name == num => Some(p), _ => None }).ok_or_else(|| Error::Refused(format!("{des} has no pad {num}")))?;
     let last = pcb::Layer::Copper(b.stack.copper_count().max(2) as u8 - 1);
     let layer = match pad.layer {
