@@ -284,9 +284,12 @@ cmd!(PCB_UPDATE, "pcb.update_from_schematic", "Update PCB Document", "Bring the 
         order.sort_by_key(|&i| (sheet_of[i], designator_key(&wanted[i].designator)));
         let (wanted, sheet_of): (Vec<sch::Component>, Vec<usize>) = order.into_iter().map(|i| (wanted[i].clone(), sheet_of[i])).unzip();
         let mut footprints = vec![];
+        let mut model_warnings: Vec<String> = vec![];
         for c in &wanted {
-            let part = s.library.get(&c.lib_ref).ok_or_else(|| Error::Refused(format!("{}: part `{}` is not in the library", c.designator, c.lib_ref)))?;
-            footprints.push(part.footprint.clone());
+            let part = s.library.get(&c.lib_ref).ok_or_else(|| Error::Refused(format!("{}: part `{}` is not in the library", c.designator, c.lib_ref)))?.clone();
+            let (fp, warning) = super::part_3d::footprint_with_model(s, &part);
+            model_warnings.extend(warning);
+            footprints.push(fp);
         }
         let ids: Vec<coppercraft_model::Id> = wanted.iter().map(|_| s.project.new_id()).collect();
         let b = board_mut(s, a.board)?;
@@ -352,7 +355,11 @@ cmd!(PCB_UPDATE, "pcb.update_from_schematic", "Update PCB Document", "Bring the 
                 }
             }
         }
-        Ok(json!({"added": added, "removed": removed, "pads_changed": changed, "params_changed": params_changed, "nets": netlist.nets.len(), "warnings": netlist.warnings}))
+        let mut out = json!({"added": added, "removed": removed, "pads_changed": changed, "params_changed": params_changed, "nets": netlist.nets.len(), "warnings": netlist.warnings});
+        if !model_warnings.is_empty() {
+            if let Some(w) = out["warnings"].as_array_mut() { w.extend(model_warnings.into_iter().map(Value::from)) }
+        }
+        Ok(out)
     });
 
 cmd!(PCB_OUTLINE_RECT, "pcb.outline.rect", "Board Shape: Rectangle", "Make the board outline a rectangle from corner `a` to corner `b`, with optional rounded corners.", edits: true,

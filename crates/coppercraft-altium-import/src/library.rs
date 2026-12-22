@@ -25,6 +25,8 @@ pub struct Harvest {
     pub footprints: usize,
     /// Footprint names read; more footprints than names means some placed copies differ.
     pub footprint_names: usize,
+    /// STEP models by footprint name (model name, bytes): the first body's model of each footprint.
+    pub models: BTreeMap<String, (String, Vec<u8>)>,
 }
 
 /// A symbol and what it says about its part, before pairing with a footprint.
@@ -49,6 +51,7 @@ struct Found {
     placed: Vec<(String, Footprint)>,
     warnings: Vec<String>,
     dropped_models: usize,
+    models: BTreeMap<String, (String, Vec<u8>)>,
 }
 
 fn ext(p: &Path) -> String {
@@ -99,7 +102,7 @@ pub fn close(a: &Footprint, b: &Footprint) -> bool {
 /// A footprint in canonical form, as a library holds it: no nets, ids or origins; the placed
 /// designator and comment strings (`designator`, `comment`) and their positions replaced by one
 /// `.Designator` above the pads; geometry snapped (see [`snap`]), track ends and arcs in one
-/// direction and items in a fixed order; 3D models left out (counted in `dropped`).
+/// direction and items in a fixed order; 3D models left out (counted in `dropped`; `harvest` keeps the STEP files apart).
 pub fn canonical(f: Footprint, designator: &str, comment: Option<&str>, dropped: &mut usize) -> Footprint {
     let mut f = f;
     f.items.retain(|it| !matches!(&it.kind, Kind::Text(t) if t.text == designator || t.text == ".Designator" || t.text == ".Comment" || comment == Some(t.text.as_str())));
@@ -167,6 +170,10 @@ impl Found {
         let mut w = vec![];
         let b = board(&mut p, doc, file, &mut w);
         for c in b.components {
+            let step = c.footprint.bodies.iter().find_map(|bd| bd.model).and_then(|id| p.models.iter().find(|m| m.id == id)).filter(|m| !m.step.is_empty());
+            if let Some(m) = step {
+                self.models.entry(c.footprint.name.clone()).or_insert_with(|| (m.name.clone(), m.step.clone()));
+            }
             let comment = coppercraft_model::param(&c.params, "Comment").map(str::to_string);
             let f = canonical(c.footprint, &c.designator, comment.as_deref(), &mut self.dropped_models);
             let f = self.footprint(f);
@@ -343,7 +350,7 @@ pub fn harvest(paths: &[PathBuf], only: &[String]) -> Result<Harvest, Error> {
     for p in paths {
         f.read(p)?;
     }
-    let mut out = Harvest { footprints: f.fps.values().map(Vec::len).sum(), footprint_names: f.fps.len(), warnings: std::mem::take(&mut f.warnings), ..Default::default() };
+    let mut out = Harvest { footprints: f.fps.values().map(Vec::len).sum(), footprint_names: f.fps.len(), warnings: std::mem::take(&mut f.warnings), models: std::mem::take(&mut f.models), ..Default::default() };
     // Parts by id; a symbol already taken with the same footprint is the same part placed again.
     let mut by_id: BTreeMap<String, Part> = BTreeMap::new();
     for s in f.syms {
@@ -391,7 +398,7 @@ pub fn harvest(paths: &[PathBuf], only: &[String]) -> Result<Harvest, Error> {
         by_id.insert(id, part);
     }
     if f.dropped_models > 0 {
-        out.warnings.push(format!("{} 3D models were left out (the body outlines and heights are kept)", f.dropped_models));
+        out.warnings.push(format!("{} placed 3D models were not linked to a part (the body outlines and heights are kept; the model's position is not kept)", f.dropped_models));
     }
     out.parts = by_id.into_values().collect();
     // A symbol placed many times is skipped once.

@@ -27,7 +27,7 @@ pub fn open_part<'a>(s: &'a mut Session, id: &str) -> Result<&'a mut Part> {
 }
 
 /// The open part, marked Unverified: an edited symbol or footprint has not been checked.
-fn edit<'a>(s: &'a mut Session, id: &str) -> Result<&'a mut Part> {
+pub(super) fn edit<'a>(s: &'a mut Session, id: &str) -> Result<&'a mut Part> {
     let p = open_part(s, id)?;
     p.verified = None;
     p.checked_against.clear();
@@ -96,7 +96,7 @@ fn pad_shape(s: &str) -> Result<pcb::PadShape> {
 }
 
 /// A footprint graphics layer by name: silk (top overlay), courtyard (Mechanical 15) and the rest.
-fn fp_layer(l: &str) -> Result<pcb::Layer> {
+pub(super) fn fp_layer(l: &str) -> Result<pcb::Layer> {
     Ok(match l.to_ascii_lowercase().replace([' ', '_', '-', '.'], "").as_str() {
         "silk" | "topsilk" | "topoverlay" | "overlay" => pcb::Layer::TopOverlay,
         "courtyard" | "mechanical15" | "mech15" => pcb::Layer::COURTYARD,
@@ -169,7 +169,7 @@ fn make_pad(name: String, at: Point, size: Point, shape: Option<&str>, hole: Opt
     })
 }
 
-fn summary(p: &Part) -> Value {
+pub(super) fn summary(p: &Part) -> Value {
     json!({"part": p.id, "pins": p.pins().count(), "units": p.unit_count(), "shapes": p.symbol.shapes.len(), "pads": pads(&p.footprint).count(), "footprint": p.footprint.name, "verified": p.trust().label()})
 }
 
@@ -907,6 +907,8 @@ cmd!(PART_FOOTPRINT_GENERATE, "part.footprint.generate", "Footprint Wizard", "Re
         let a: A = params("part.footprint.generate", v)?;
         let density = coppercraft_parts::ipc::Density::parse(&a.density).map_err(Error::Refused)?;
         let (fp, record) = coppercraft_parts::ipc::generate_at(&a.kind, &a.dims, density).map_err(Error::Refused)?;
+        let mut fp = fp;
+        super::part_3d::add_estimated_body(&mut fp);
         let p = edit(s, &a.part)?;
         let count = pads(&fp).count();
         p.footprint = fp;

@@ -79,7 +79,10 @@ cmd!(PCB_COMPONENT_SET, "pcb.component.set", "Component Properties", "Set a boar
         }
         let a: A = params("pcb.component.set", v)?;
         let fp = match &a.footprint {
-            Some(f) => Some(footprint(s, f)?),
+            Some(f) => {
+                let part = footprint_part(s, f).cloned().ok_or_else(|| Error::Refused(format!("no footprint or part `{f}` in the library (try library.search)")))?;
+                Some(super::part_3d::footprint_with_model(s, &part).0)
+            }
             None => None,
         };
         let bottom = match a.layer.as_deref().map(|l| l.trim().to_ascii_lowercase()) {
@@ -156,11 +159,6 @@ cmd!(PCB_COMPONENT_SET, "pcb.component.set", "Component Properties", "Set a boar
     });
 
 /// A library footprint by part id, or by footprint name.
-fn footprint(s: &Session, name: &str) -> Result<pcb::Footprint> {
-    footprint_part(s, name).map(|p| p.footprint.clone())
-        .ok_or_else(|| Error::Refused(format!("no footprint or part `{name}` in the library (try library.search)")))
-}
-
 pub(super) fn footprint_part<'a>(s: &'a Session, name: &str) -> Option<&'a coppercraft_parts::Part> {
     s.library.get(name).or_else(|| s.library.parts.iter().rev().find(|p| p.footprint.name.eq_ignore_ascii_case(name)))
 }

@@ -77,11 +77,15 @@ pub fn build_part(s: &Session, a: &Value) -> Result<(coppercraft_parts::Part, Ve
                 pins.push(PinSpec { number: number.into(), name: "EP".into(), kind: make::Kind2::Passive, side: Some(make::SideName::Bottom) });
             }
             source = Some(record);
+            let mut fp = fp;
+            super::part_3d::add_estimated_body(&mut fp);
             fp
         }
         FootprintArg::Gen(v) => {
             let g = v.get("generator").and_then(Value::as_str).ok_or_else(|| Error::Refused(format!("`footprint` is {{\"generator\": name, ...params}} or a library part id; generators: {}", coppercraft_parts::generate::GENERATORS.iter().map(|g| g.0).collect::<Vec<_>>().join(", "))))?;
-            coppercraft_parts::generate::footprint_for(g, &v).map_err(Error::Refused)?
+            let mut fp = coppercraft_parts::generate::footprint_for(g, &v).map_err(Error::Refused)?;
+            super::part_3d::add_estimated_body(&mut fp);
+            fp
         }
     };
     let params = match a.params {
@@ -254,7 +258,7 @@ cmd!(LIB_IMPORT_KICAD, "library.import.kicad", "Import KiCad Library", "Turn KiC
             "next": "library.search {\"query\": ...} finds them; sch.place.part {\"part\": id}. They are Unverified until library.verify."}))
     });
 
-cmd!(LIB_IMPORT_ALTIUM, "library.import.altium", "Import Altium Library", "Turn Altium libraries and designs into parts, added to the library file `out` (a .cclib; default: the project's own library, where library.search finds them). `files` is a .SchLib, .PcbLib, .IntLib, .SchDoc, .PcbDoc or .PrjPcb, or a list of them: a project brings in every part placed in its sheets and board. Each symbol is paired with the footprint it names, found in the PcbLibs or boards given; a footprint used many times is stored once. `only` limits it to named symbols (library references). 3D models are left out (body outlines and heights are kept). Parts come in Unverified with their source recorded; check them against the datasheet before library.verify. Title blocks and symbols whose footprint is in none of the files are listed in `skipped` with the reason.", edits: false,
+cmd!(LIB_IMPORT_ALTIUM, "library.import.altium", "Import Altium Library", "Turn Altium libraries and designs into parts, added to the library file `out` (a .cclib; default: the project's own library, where library.search finds them). `files` is a .SchLib, .PcbLib, .IntLib, .SchDoc, .PcbDoc or .PrjPcb, or a list of them: a project brings in every part placed in its sheets and board. Each symbol is paired with the footprint it names, found in the PcbLibs or boards given; a footprint used many times is stored once. `only` limits it to named symbols (library references). A footprint's embedded STEP model is written to models/<footprint>.step beside `out` and linked as the part's 3D model (the model's position is not kept; set it with part.body.set). Parts come in Unverified with their source recorded; check them against the datasheet before library.verify. Title blocks and symbols whose footprint is in none of the files are listed in `skipped` with the reason.", edits: false,
     example: json!({"files": ["/path/to/Parts.SchLib", "/path/to/Parts.PcbLib"], "out": "Altium-Parts.cclib"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -270,11 +274,29 @@ cmd!(LIB_IMPORT_ALTIUM, "library.import.altium", "Import Altium Library", "Turn 
         if let Some(f) = files.iter().find(|f| !f.is_file()) {
             return Err(Error::Refused(format!("no file at {} (give the path of a .SchLib, .PcbLib, .IntLib, .SchDoc, .PcbDoc or .PrjPcb)", f.display())));
         }
-        let h = coppercraft_altium_import::library::harvest(&files, &a.only).map_err(|e| Error::Refused(e.to_string()))?;
+        let mut h = coppercraft_altium_import::library::harvest(&files, &a.only).map_err(|e| Error::Refused(e.to_string()))?;
+        // Each part whose footprint had an embedded STEP model links it as models/<footprint>.step beside the library.
+        let mut models: Vec<(String, Vec<u8>)> = vec![];
+        for p in &mut h.parts {
+            if let Some((_, step)) = h.models.get(&p.footprint.name) {
+                let file = format!("{}.step", p.footprint.name.chars().map(|c| if c.is_ascii_alphanumeric() || "-_.+".contains(c) { c } else { '_' }).collect::<String>());
+                if !models.iter().any(|(n, _)| *n == file) {
+                    models.push((file.clone(), step.clone()));
+                }
+                p.model3d = format!("models/{file}");
+            }
+        }
         let ids: Vec<String> = h.parts.iter().map(|p| p.id.clone()).collect();
         let skipped: Vec<_> = h.skipped.iter().take(100).map(|(n, why)| json!({"symbol": n, "reason": why})).collect();
         let file = store_import(s, a.out.as_deref(), h.parts)?;
-        Ok(json!({"imported": ids.len(), "ids": ids, "out": file, "files": files.len(), "footprints": h.footprint_names, "skipped": skipped, "skipped_count": h.skipped.len(), "warnings": h.warnings,
+        if !models.is_empty() {
+            let dir = file.parent().unwrap_or(std::path::Path::new(".")).join("models");
+            std::fs::create_dir_all(&dir).map_err(|e| Error::Refused(format!("cannot create {}: {e}", dir.display())))?;
+            for (n, b) in &models {
+                std::fs::write(dir.join(n), b).map_err(|e| Error::Refused(format!("cannot write {}: {e}", dir.join(n).display())))?;
+            }
+        }
+        Ok(json!({"imported": ids.len(), "ids": ids, "out": file, "models": models.len(), "files": files.len(), "footprints": h.footprint_names, "skipped": skipped, "skipped_count": h.skipped.len(), "warnings": h.warnings,
             "next": "library.search {\"query\": ...} finds them; sch.place.part {\"part\": id}. They are Unverified until library.verify."}))
     });
 
