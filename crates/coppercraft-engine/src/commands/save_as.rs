@@ -37,6 +37,38 @@ fn copy_tree(from: &Path, to: &Path, avoid: &Path, top: bool, copied: &mut Vec<P
     Ok(())
 }
 
+/// The visible `.ccprj` files in `dir`.
+fn projects_in(dir: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(dir) else { return vec![] };
+    entries.flatten().map(|e| e.path()).filter(|p| {
+        p.extension().is_some_and(|x| x.eq_ignore_ascii_case("ccprj")) && !p.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.'))
+    }).collect()
+}
+
+/// Refuse a save to a new place in a folder that holds another project: sheets and boards are
+/// named after themselves, so the two projects would write to the same files. `dest` is the
+/// file the save would write; saving to the project's current file is always allowed.
+pub(super) fn check_folder(s: &crate::Session, dest: &Path) -> crate::Result<()> {
+    if !dest.extension().is_some_and(|x| x.eq_ignore_ascii_case("ccprj")) {
+        return Ok(());
+    }
+    let real = |p: &Path| p.canonicalize().ok();
+    let (dest_real, current) = (real(dest), s.path.as_deref().and_then(|p| coppercraft_model::file::locate(p).ok()).and_then(|p| real(&p)));
+    if dest_real.is_some() && dest_real == current {
+        return Ok(());
+    }
+    let dir = dest.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let Some(other) = projects_in(dir).into_iter().find(|p| dest_real.is_none() || real(p) != dest_real) else { return Ok(()) };
+    let stem = dest.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+    let own = (1..).map(|n| if n == 1 { stem.clone() } else { format!("{stem}-{n}") }).map(|n| dir.join(&n)).find(|d| !d.exists() || d.is_dir() && projects_in(d).is_empty());
+    let suggestion = own.map(|d| d.join(format!("{stem}.ccprj"))).unwrap_or_default();
+    Err(Error::Refused(format!(
+        "nothing was saved: this folder already holds `{}`, and two projects in one folder would write to the same sheets and boards. Save it in a folder of its own, such as {}",
+        other.file_name().unwrap_or_default().to_string_lossy(),
+        suggestion.display()
+    )))
+}
+
 /// Refuse, before anything is written, a save to `to` that would lose library parts: the library
 /// there (or one copied there from the old folder) must take the design's parts, and the old
 /// project's own library must be readable, or its parts would be left behind.
@@ -45,7 +77,9 @@ fn check_libs(s: &mut crate::Session, to: &Path, old_dir: Option<&Path>, old_lib
     super::name_from_path(s, to);
     let dest = coppercraft_model::file::destination(&s.project, to).map_err(|e| Error::Refused(e.to_string()));
     s.project.name = name;
-    let new_lib = dest?.with_extension(coppercraft_parts::cclib::EXT);
+    let dest = dest?;
+    check_folder(s, &dest)?;
+    let new_lib = dest.with_extension(coppercraft_parts::cclib::EXT);
     if let Some(old) = old_lib.filter(|f| *f != new_lib && f.is_file()) {
         coppercraft_parts::cclib::load(old).map_err(|e| Error::Refused(format!("nothing was saved: cannot read {}: {e}, so its parts would be left behind. Mend the file or move it elsewhere, then save again", old.display())))?;
     }
@@ -55,7 +89,7 @@ fn check_libs(s: &mut crate::Session, to: &Path, old_dir: Option<&Path>, old_lib
     Ok(())
 }
 
-cmd!(PROJECT_SAVE_AS, "project.save_as", "Save Project As", "Save the project under a new name or in a new folder (`path`: a .ccprj, or a folder for <name>.ccprj) and carry on working there. Everything else in the old project folder (libraries, notes, output job settings) is copied along, except its git history, autosaves and Project Outputs; files already at the new place are kept. A new folder outside any git repository becomes one.", edits: false,
+cmd!(PROJECT_SAVE_AS, "project.save_as", "Save Project As", "Save the project under a new name or in a new folder (`path`: a .ccprj, or a folder for <name>.ccprj) and carry on working there. A folder holds one project, so a folder that already has another is refused. Everything else in the old project folder (libraries, notes, output job settings) is copied along, except its git history, autosaves and Project Outputs; files already at the new place are kept. A new folder outside any git repository becomes one.", edits: false,
     example: json!({"path": "/path/to/copy/design.ccprj"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -98,7 +132,7 @@ cmd!(PROJECT_SAVE_AS, "project.save_as", "Save Project As", "Save the project un
         Ok(json!({"path": path, "copied": copied, "new_repository": repo}))
     });
 
-cmd!(PROJECT_SAVE_COPY, "project.save_copy", "Save Copy As", "Write a copy of the project to `path` (a .ccprj, or a folder for <name>.ccprj), with the other files of its folder as project.save_as copies them, and keep working on the original: the open project, where it saves and its unsaved changes stay as they were. Use it for a snapshot to send or to try something in.", edits: false,
+cmd!(PROJECT_SAVE_COPY, "project.save_copy", "Save Copy As", "Write a copy of the project to `path` (a .ccprj, or a folder for <name>.ccprj), with the other files of its folder as project.save_as copies them (in a folder of its own: beside another project it is refused), and keep working on the original: the open project, where it saves and its unsaved changes stay as they were. Use it for a snapshot to send or to try something in.", edits: false,
     example: json!({"path": "/path/to/snapshot/design.ccprj"}),
     run: |s, v| {
         let (project, path, dirty) = (s.project.clone(), s.path.clone(), s.dirty);
@@ -126,6 +160,43 @@ mod tests {
         assert!(dir.join("b/snap.ccprj").exists(), "{r}");
         assert!(s.path.as_ref().unwrap().ends_with("a/orig.ccprj"), "{:?}", s.path);
         assert!(s.dirty);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    fn files(dir: &std::path::Path) -> std::collections::BTreeMap<String, Vec<u8>> {
+        std::fs::read_dir(dir).unwrap().flatten().filter(|e| e.path().is_file()).map(|e| (e.file_name().to_string_lossy().into_owned(), std::fs::read(e.path()).unwrap())).collect()
+    }
+
+    /// Two projects in one folder would share sheet and board files, so a save that would make
+    /// that is refused before anything is written, and names a path that works.
+    #[test]
+    fn a_save_beside_another_project_is_refused() {
+        let dir = std::env::temp_dir().join(format!("coppercraft-shared-folder-{}", std::process::id()));
+        std::fs::remove_dir_all(&dir).ok();
+        let mut s = Session::default();
+        s.run("pcb.board.add", json!({"name": "Main"})).unwrap();
+        s.run("project.save", json!({"path": dir.join("orig.ccprj")})).unwrap();
+        s.run("pcb.outline.rect", json!({"a": [0, 0], "b": ["20mm", "10mm"]})).unwrap();
+        let before = files(&dir);
+        for command in ["project.save_copy", "project.save_as", "project.save"] {
+            let e = s.run(command, json!({"path": dir.join("orig copy.ccprj")})).unwrap_err().to_string();
+            assert!(e.contains("orig.ccprj") && e.contains("folder of its own"), "{e}");
+        }
+        let mut other = Session::default();
+        other.run("pcb.board.add", json!({"name": "Main"})).unwrap();
+        other.run("project.save", json!({"path": dir.join("new.ccprj")})).unwrap_err();
+        assert_eq!(files(&dir), before, "nothing written or changed");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().flatten().filter(|e| e.path().is_dir() && e.file_name().to_string_lossy().starts_with("orig")).count(), 0, "no folder made");
+        assert!(s.dirty);
+        // The suggested path works, and the plain save still does.
+        s.run("project.save_copy", json!({"path": dir.join("orig copy/orig copy.ccprj")})).unwrap();
+        s.run("project.save", json!({"path": dir.join("orig.ccprj")})).unwrap();
+        s.run("project.save", json!({})).unwrap();
+        // A folder that already holds two projects can still be saved where it was opened.
+        std::fs::copy(dir.join("orig.ccprj"), dir.join("twin.ccprj")).unwrap();
+        s.run("pcb.outline.rect", json!({"a": [0, 0], "b": ["30mm", "10mm"]})).unwrap();
+        s.run("project.save", json!({})).unwrap();
+        s.run("project.save", json!({"path": dir.join("orig.ccprj")})).unwrap();
         std::fs::remove_dir_all(&dir).ok();
     }
 }
