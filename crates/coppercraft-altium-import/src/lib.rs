@@ -5,7 +5,7 @@
 
 use coppercraft_model::pcb::Board;
 use coppercraft_model::sch::{Kind, Sheet};
-use coppercraft_model::{Id, Origin, Project, Shared};
+use coppercraft_model::{Id, Origin, Param, Project, Shared};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -114,8 +114,10 @@ pub fn import(path: &Path) -> Result<Imported, Error> {
         let more = if special.len() > 10 { format!(" and {} more", special.len() - 10) } else { String::new() };
         out.warnings.push(format!("{}{more}: Altium gives these parts a special type (such as No BOM or Net Tie), which CopperCraft does not read yet. They were imported as Standard, so they will be in the BOM; check them in Altium and set each one's Type in Properties", special[..special.len().min(10)].join(", ")));
     }
-    for b in &mut out.project.boards {
-        params_from_schematic(&out.project.sheets, b);
+    let unsure: Vec<String> = out.project.boards.iter_mut().flat_map(|b| params_from_schematic(&out.project.sheets, b)).collect();
+    if !unsure.is_empty() {
+        let more = if unsure.len() > 10 { format!(" and {} more", unsure.len() - 10) } else { String::new() };
+        out.warnings.push(format!("{}{more} could be more than one schematic part, so the parameters those parts do not agree on (in brackets) were not copied: give each schematic part its own designator and import again", unsure[..unsure.len().min(10)].join(", ")));
     }
     if timing {
         let ms = |d: std::time::Duration| d.as_secs_f64() * 1e3;
@@ -125,23 +127,67 @@ pub fn import(path: &Path) -> Result<Imported, Error> {
 }
 
 /// A PcbDoc holds only a part's comment and description: its other parameters are on the
-/// schematic. Each board part gets those it lacks from the schematic part with its designator, as
-/// Update PCB would give them.
-pub(crate) fn params_from_schematic(sheets: &[Shared<Sheet>], board: &mut Board) {
-    let mut by_designator = HashMap::new();
+/// schematic. Each board part gets those it lacks from its schematic part, as Update PCB would
+/// give them: the one its unique id links to (every channel of a repeated sheet links to the same
+/// one), else the one with its designator; the units of a multi-unit part count as one. Where
+/// several schematic parts could be its own, it gets what they agree on, and is returned with the
+/// names of the parameters they do not.
+pub(crate) fn params_from_schematic(sheets: &[Shared<Sheet>], board: &mut Board) -> Vec<String> {
+    let mut by_uid: HashMap<&str, Vec<_>> = HashMap::new();
+    let mut by_designator: HashMap<&str, Vec<_>> = HashMap::new();
     for item in sheets.iter().flat_map(|s| &s.items) {
         if let Kind::Component(c) = &item.kind {
-            by_designator.entry(c.designator.as_str()).or_insert(&c.params);
+            if !c.unique_id.is_empty() {
+                by_uid.entry(c.unique_id.as_str()).or_default().push(c);
+            }
+            by_designator.entry(c.designator.as_str()).or_default().push(c);
         }
     }
+    let mut unsure = vec![];
     for c in &mut board.components {
-        for p in by_designator.get(c.designator.as_str()).copied().into_iter().flatten() {
-            // Names starting `_` are the schematic's own (where its texts sit), not the part's.
-            if !p.name.starts_with('_') && coppercraft_model::param(&c.params, &p.name).is_none() {
-                c.params.push(p.clone());
+        let linked = c.unique_id.rsplit('\\').next().and_then(|u| by_uid.get(u));
+        let Some(mut found) = linked.or_else(|| by_designator.get(c.designator.as_str())).cloned() else { continue };
+        if found.iter().any(|p| p.designator == c.designator) {
+            found.retain(|p| p.designator == c.designator);
+        }
+        // The other units of a multi-unit part (U1B beside U1A) are the same part.
+        for f in found.clone().into_iter().filter(|f| f.part_count > 1) {
+            for u in by_designator.get(f.designator.as_str()).into_iter().flatten() {
+                if u.lib_ref == f.lib_ref && u.part_count > 1 && !found.iter().any(|x| x.part == u.part) {
+                    found.push(u);
+                }
             }
         }
+        let one_part = found.iter().enumerate().all(|(i, f)| f.part_count > 1 && f.designator == found[0].designator && f.lib_ref == found[0].lib_ref && !found[..i].iter().any(|x| x.part == f.part));
+        let mut names: Vec<&str> = vec![];
+        for p in found.iter().flat_map(|f| &f.params) {
+            // Names starting `_` are the schematic's own (where its texts sit), not the part's.
+            if !p.name.starts_with('_') && !names.iter().any(|n| n.eq_ignore_ascii_case(&p.name)) {
+                names.push(&p.name);
+            }
+        }
+        let mut differ = vec![];
+        for name in names {
+            if coppercraft_model::param(&c.params, name).is_some() {
+                continue;
+            }
+            let each: Vec<Option<&Param>> = found.iter().map(|f| f.params.iter().find(|p| p.name.eq_ignore_ascii_case(name))).collect();
+            // Units of one part share what any of them says; different parts must all say it.
+            let mut said = each.iter().flatten().filter(|p| !one_part || !p.value.is_empty());
+            let first = said.next().or_else(|| each.iter().flatten().next());
+            let Some(first) = first else { continue };
+            let agree = said.all(|p| p.value == first.value) && (one_part || each.iter().all(|p| p.is_some_and(|p| p.value == first.value)));
+            if agree {
+                c.params.push((*first).clone());
+            } else {
+                differ.push(name);
+            }
+        }
+        if !differ.is_empty() {
+            unsure.push(format!("{} ({})", c.designator, differ.join(", ")));
+        }
     }
+    unsure
 }
 
 /// A fresh id from the project.
@@ -166,5 +212,64 @@ pub(crate) fn family_of(name: &str) -> &'static str {
         "Inter"
     } else {
         "Liberation Sans"
+    }
+}
+
+#[cfg(test)]
+mod channel_params_tests {
+    use super::*;
+    use coppercraft_model::pcb::{Component as Placed, Footprint};
+    use coppercraft_model::sch::{Component, Item};
+    use coppercraft_model::param;
+
+    fn sheet_part(designator: &str, unique_id: &str, mpn: &str) -> Item {
+        let params = vec![Param { name: "MPN".into(), value: mpn.into() }, Param { name: "_Comment".into(), value: "x".into() }];
+        let kind = Kind::Component(Component { designator: designator.into(), part: 1, part_count: 1, placement: Default::default(), symbol: Default::default(), lib_ref: "Res".into(), description: String::new(), params, footprints: vec![], unique_id: unique_id.into(), shown: None, attrs: Default::default() });
+        Item { id: Id(0), origin: None, kind, style: Default::default() }
+    }
+
+    fn unit(designator: &str, part: u32, params: &[(&str, &str)]) -> Item {
+        let mut i = sheet_part(designator, &format!("{designator}{part}"), "");
+        let Kind::Component(c) = &mut i.kind else { unreachable!() };
+        (c.part, c.part_count) = (part, 2);
+        c.params = params.iter().map(|(n, v)| Param { name: (*n).into(), value: (*v).into() }).collect();
+        i
+    }
+
+    fn board_part(designator: &str, unique_id: &str) -> Placed {
+        Placed { id: Id(0), origin: None, designator: designator.into(), placement: Default::default(), footprint: Footprint { name: String::new(), description: String::new(), items: vec![], bodies: vec![] }, params: vec![], unique_id: unique_id.into(), locked: false }
+    }
+
+    #[test]
+    fn parts_of_a_repeated_sheet_get_their_parameters_and_ambiguous_ones_are_named() {
+        let sheet = Sheet { items: vec![sheet_part("R1", "AAAAAAAA", "one").into(), sheet_part("R7", "BBBBBBBB", "two").into(), sheet_part("R7", "CCCCCCCC", "three").into()], ..Default::default() };
+        let mut board = Board::default();
+        for (d, u) in [("R1_CH1", "\\SYMONE\\AAAAAAAA"), ("R1_CH2", "\\SYMTWO\\AAAAAAAA"), ("R7", "\\UNKNOWN"), ("R9", "")] {
+            board.components.push(board_part(d, u).into());
+        }
+        let unsure = params_from_schematic(&[sheet.into()], &mut board);
+        let mpn: Vec<_> = board.components.iter().map(|c| param(&c.params, "MPN")).collect();
+        assert_eq!(mpn, [Some("one"), Some("one"), None, None]);
+        assert!(board.components.iter().all(|c| param(&c.params, "_Comment").is_none()));
+        assert_eq!(unsure, ["R7 (MPN)"]);
+    }
+
+    #[test]
+    fn units_of_one_part_share_their_parameters() {
+        let items = [
+            unit("U1", 1, &[("MPN", "q"), ("Tol", "")]),
+            unit("U1", 2, &[("MPN", ""), ("Tol", "1%"), ("Extra", "e")]),
+            unit("U2", 1, &[("MPN", "q"), ("Tol", "1%")]),
+            unit("U2", 2, &[("MPN", "q"), ("Tol", "5%")]),
+        ];
+        let sheet = Sheet { items: items.into_iter().map(Into::into).collect(), ..Default::default() };
+        let mut board = Board::default();
+        board.components.push(board_part("U1", "").into());
+        board.components.push(board_part("U2", "").into());
+        let unsure = params_from_schematic(&[sheet.into()], &mut board);
+        let got = |i: usize, n: &str| param(&board.components[i].params, n);
+        assert_eq!([got(0, "MPN"), got(0, "Tol"), got(0, "Extra")], [Some("q"), Some("1%"), Some("e")]);
+        assert_eq!([got(1, "MPN"), got(1, "Tol")], [Some("q"), None]);
+        assert_eq!(unsure, ["U2 (Tol)"]);
     }
 }
