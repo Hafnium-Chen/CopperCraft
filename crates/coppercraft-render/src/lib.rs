@@ -316,7 +316,7 @@ pub fn layer_color(l: pcb::Layer, copper: usize) -> u32 {
 fn layer_rank(l: pcb::Layer) -> i32 {
     use pcb::Layer::*;
     match l {
-        BottomOverlay | BottomPaste | BottomSolder => 0,
+        BottomOverlay | BottomPaste | BottomSolder | Mechanical(16) => 0,
         Plane(n) => 1 + n as i32,
         Copper(n) => 40 - (n as i32).min(30),
         MultiLayer => 50,
@@ -344,7 +344,7 @@ pub fn swap_side(l: pcb::Layer, copper: usize) -> pcb::Layer {
         BottomPaste => TopPaste,
         TopSolder => BottomSolder,
         BottomSolder => TopSolder,
-        l => l,
+        l => l.paired_mechanical(),
     }
 }
 

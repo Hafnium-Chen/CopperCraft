@@ -51,6 +51,9 @@ pub struct Netlist {
     /// The first channel (R1.1) of each repeated drawn part (R1), which [`Netlist::net_of`] also finds.
     #[serde(skip)]
     pub first_channel: BTreeMap<String, String>,
+    /// The drawn part (R1) of each channel's part (R1.2).
+    #[serde(skip)]
+    pub drawn_names: BTreeMap<String, String>,
 }
 
 impl Netlist {
@@ -640,7 +643,7 @@ pub fn netlist_of(design: &channels::Design) -> Netlist {
             }
         }
     }
-    Netlist { nets: out, warnings, items, port_groups, params, drawn: design.instances.iter().map(|i| i.sheet).collect(), first_channel }
+    Netlist { nets: out, warnings, items, port_groups, params, drawn: design.instances.iter().map(|i| i.sheet).collect(), first_channel, drawn_names: design.drawn_names() }
 }
 
 /// The range name of the bus a `Repeat(port)` entry at `at` reaches: on the bus itself, or through

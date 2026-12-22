@@ -163,7 +163,7 @@ as the open project, then `project.save`. From a shell: `coppercraft-cli convert
    inside the outline; Gerbers draw it on the edge layer and DRC keeps copper its edge clearance away). A keepout line is
    `pcb.place.keepout_track {"board": 0, "points": [..], "width": "0.25mm"}`. Layer names: top, bottom, inner1..,
    top_overlay, top_paste, top_solder, mechanical1..32, keepout, multilayer (and the bottom_ ones).
-   Every built-in footprint has a courtyard (pads and body plus 0.25 mm, on Mechanical 15, KiCad's CrtYd) and silk
+   Every built-in footprint has a courtyard (pads and body plus 0.25 mm, on Mechanical 15, KiCad's CrtYd; a bottom-side part's shows on Mechanical 16) and silk
    that stays 0.15 mm clear of each pad's mask opening (the starter SilkToSolderMaskClearance) (LEDs keep a cathode bar beside pad 1). Place connectors a cable plugs into (USB, barrel jack, RJ45, card edge) with the
    front of the body on the outline: the HRO USB-C body front is 3.65 mm from its origin, away from its pads, so a
    part at y = 3.65 mm, rotation 0 sits flush with a y = 0 edge; design.check warns (`edge_connectors`) when one is
@@ -321,8 +321,8 @@ as the open project, then `project.save`. From a shell: `coppercraft-cli convert
 11. **Save and output.** `project.save {"path": "led.ccprj"}`, then `export.gerbers {"board": 0, "dir": "gerbers"}` or
     `outjob.run {"board": 0}` (Gerbers, drill, BOM and pick-and-place zipped; `dir` defaults to the saved project's Project Outputs folder).
     Every mechanical layer with something on it gets its own Gerber (`Mechanical_1` for dimensions, `V_Score` for
-    Mechanical 9), as Altium's "Used On", except the assembly drawing (13), board-edge marks (14) and courtyards (15),
-    which a fab does not build; `export.gerbers {"mechanical": [1, 15]}` plots only those (courtyards included), and an
+    Mechanical 9), as Altium's "Used On", except the assembly drawing (13), board-edge marks (14) and courtyards (15, and 16 for bottom-side parts),
+    which a fab does not build; `export.gerbers {"mechanical": [1, 15, 16]}` plots only those (courtyards included), and an
     outjob's Gerber settings take `layers` (file suffixes to keep), `exclude` (suffixes to drop) and `mechanical`.
     Drill files carry the local date and time they were written.
     Say what the fab builds first: `pcb.stackup {"board": 0, "thickness": "1.6mm", "copper": "1oz", "finish": "ENIG", "mask": "green", "silk": "white"}`
@@ -631,7 +631,7 @@ A part with several units (library id `OPAMP-DUAL-SOIC8`, a dual op-amp) is plac
 ## Hierarchy
 
 - `sch.place.sheet_symbol` (with `child_sheet`, or `name`, `file` and `entries`), `sch.place.sheet_entry`, `sch.place.port`, `sch.place.bus` and `sch.place.bus_entry` (name a bus `D[0..7]`); connectivity follows entries to same-named ports and bus members across sheets.
-- The same sheet several times (multi-channel): place one `sch.place.sheet_symbol` with the same `child_sheet` for each copy, or one symbol named `Repeat(Name, First, Last)`, such as `Repeat(Channel, 1, 4)`. Draw the sheet once: its R1 stays R1 there, and the board gets R1.1, R1.2 and so on (R1.2.1 is channel 1 inside channel 2). A sheet used once keeps plain R1.
+- The same sheet several times (multi-channel): place one `sch.place.sheet_symbol` with the same `child_sheet` for each copy, or one symbol named `Repeat(Name, First, Last)`, such as `Repeat(Channel, 1, 4)`. Draw the sheet once: its R1 stays R1 there, and the board gets R1.1, R1.2 and so on (R1.2.1 is channel 1 inside channel 2). A sheet used once keeps plain R1. Plain copies are numbered in the order they were added; this order has not been checked against Altium, so use `Repeat` when the numbers must match an Altium project.
   - Each channel has its own nets (`MID.1`, `MID.2`); power ports are shared, as are labels and ports when `sch.set_net_scope` makes them global. Each symbol's entries reach only its own channel. On a Repeat symbol an entry `SIG` joins that port of every channel; an entry `Repeat(SIG)` wired to a bus `D[1..4]` gives each channel one member, in order.
   - `pcb.update_from_schematic` adds, renames and removes channels and keeps each part where it is. It returns `renamed`, for example R1 to R1.1 when a second symbol is added. When a copy is deleted the later ones move up a number.
   - Change the drawn part (`sch.set_param {designator: "R1"}`) to change every channel. Variants, the BOM and pick and place use the board names (R1.1). `sch.update_from_pcb` carries a pin or footprint swap back only when every channel has it, and `warnings` says what is missing.
