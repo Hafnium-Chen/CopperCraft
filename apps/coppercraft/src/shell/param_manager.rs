@@ -170,9 +170,26 @@ impl Shell {
             }
             let heads: Vec<&str> = std::iter::once("Designator").chain(columns.iter().map(String::as_str)).collect();
             // The header stays put; only the rows in view are built.
-            egui::ScrollArea::horizontal().auto_shrink([false, false]).show(ui, |ui| {
+            // Only the columns in the horizontal view are built (the Designator always is); the
+            // ones off to either side are a blank gap of the same width.
+            let (cw, sp) = (120.0, ui.spacing().item_spacing.x);
+            let n = columns.len();
+            egui::ScrollArea::horizontal().auto_shrink([false, false]).show_viewport(ui, |ui, view| {
+                let lo = (((view.min.x - 90.0 - sp) / (cw + sp)).floor().max(0.0) as usize).min(n);
+                let hi = (((view.max.x - 90.0 - sp) / (cw + sp)).ceil().max(0.0) as usize + 1).clamp(lo, n);
+                let gap = |ui: &mut egui::Ui, k: usize| {
+                    if k > 0 {
+                        ui.add_space(k as f32 * (cw + sp) - sp);
+                    }
+                };
                 ui.horizontal(|ui| {
                     for (c, h) in heads.iter().enumerate() {
+                        if c > 0 && !(lo + 1..=hi).contains(&c) {
+                            continue;
+                        }
+                        if c == lo + 1 {
+                            gap(ui, lo);
+                        }
                         let arrow = match pm.sort {
                             Some((s, up)) if s == c => if up { " ^" } else { " v" },
                             _ => "",
@@ -216,6 +233,10 @@ impl Shell {
                             });
                         }
                     }
+                    if hi == lo {
+                        gap(ui, lo);
+                    }
+                    gap(ui, n - hi);
                 });
                 let row_h = ui.spacing().interact_size.y + ui.spacing().item_spacing.y;
                 egui::ScrollArea::vertical().auto_shrink([false, false]).show_rows(ui, row_h, rows.len(), |ui, range| {
@@ -226,10 +247,15 @@ impl Shell {
                         let key = (sheet, id, "Designator".to_string());
                         let designator = r["designator"].as_str().unwrap_or("");
                         let mut cells: Vec<(String, String, bool)> = vec![("Designator".into(), pm.pending.get(&key).cloned().unwrap_or_else(|| designator.to_string()), designator.starts_with('~'))];
-                        for c in columns {
+                        for c in &columns[lo..hi] {
                             cells.push((c.clone(), pm.pending.get(&(sheet, id, c.clone())).cloned().unwrap_or_else(|| cell_now(r, c)), false));
                         }
-                        for (i, (name, mut text, _)) in cells.into_iter().enumerate() {
+                        let count = cells.len();
+                        for (k, (name, mut text, _)) in cells.into_iter().enumerate() {
+                            let i = if k == 0 { 0 } else { lo + k };
+                            if k == 1 {
+                                gap(ui, lo);
+                            }
                             let now = if i == 0 { designator.to_string() } else { cell_now(r, &name) };
                             let edited = pm.pending.contains_key(&(sheet, id, name.clone()));
                             if readonly {
@@ -243,7 +269,7 @@ impl Shell {
                                 ui.visuals_mut().override_text_color = Some(Color32::from_rgb(255, 200, 80));
                             }
                             let w = if i == 0 { 90.0 } else { 120.0 };
-                            let resp = ui.add_sized([w, ui.spacing().interact_size.y], egui::TextEdit::singleline(&mut text));
+                            let resp = ui.add_sized([w, ui.spacing().interact_size.y], egui::TextEdit::singleline(&mut text).id_salt((sheet, id, i)));
                             ui.visuals_mut().override_text_color = None;
                             if resp.changed() {
                                 let k = (sheet, id, name.clone());
@@ -257,6 +283,10 @@ impl Shell {
                                 cross = Some((sheet, id));
                             }
                         }
+                        if count == 1 {
+                            gap(ui, lo);
+                        }
+                        gap(ui, n - hi);
                       });
                     }
                 });
