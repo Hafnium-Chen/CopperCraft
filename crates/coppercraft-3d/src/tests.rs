@@ -251,3 +251,86 @@ fn the_key_light_keeps_its_screen_direction_on_both_sides_of_the_board() {
     }
     assert!(top[1] > 0.0 && top[2] > 0.0);
 }
+
+/// Every model is the same 2 x 1 x 0.5 mm box with its corner at the origin.
+struct BoxModels(Arc<Mesh>);
+
+impl BoxModels {
+    fn new() -> BoxModels {
+        let mut b = geo::Builder::default();
+        let (x, y, z) = (2.0, 1.0, 0.5);
+        let p = |a: f64, b: f64, c: f64| Vec3::new(a, b, c);
+        b.quad(p(0.0, 0.0, z), p(x, 0.0, z), p(x, y, z), p(0.0, y, z), Vec3::Z);
+        b.quad(p(0.0, 0.0, 0.0), p(0.0, y, 0.0), p(x, y, 0.0), p(x, 0.0, 0.0), Vec3::new(0.0, 0.0, -1.0));
+        b.quad(p(0.0, 0.0, 0.0), p(x, 0.0, 0.0), p(x, 0.0, z), p(0.0, 0.0, z), Vec3::new(0.0, -1.0, 0.0));
+        BoxModels(Arc::new(b.mesh))
+    }
+}
+
+impl Models for BoxModels {
+    fn mesh(&self, _: &ModelRef) -> Option<Arc<Mesh>> {
+        Some(self.0.clone())
+    }
+}
+
+fn with_models(board: &mut pcb::Board) {
+    for c in &mut board.components {
+        c.footprint.bodies.iter_mut().for_each(|b| b.model = None);
+        c.params.push(coppercraft_model::Param { name: "3D Model".into(), value: "box.step".into() });
+    }
+}
+
+/// Parts that share a model share one mesh, each placed by its own map, and each lands where
+/// copying the model into board space put it.
+#[test]
+fn parts_with_one_model_share_its_mesh() {
+    let mut board = usb_board();
+    with_models(&mut board);
+    board.components[1].placement.mirror = true;
+    board.components[2].placement.rotation = 30.0;
+    let models = BoxModels::new();
+    let b = build(&board, &models);
+    let placed: Vec<&Piece> = b.pieces.iter().filter(|p| p.xf.is_some()).collect();
+    assert_eq!(placed.len(), board.components.len());
+    assert!(placed.iter().all(|p| Arc::ptr_eq(&p.mesh, &models.0)), "one mesh for every part");
+    let t = b.thickness;
+    for (i, c) in board.components.iter().enumerate() {
+        let frame = bodies::Frame::new(c, t + board::COPPER, -board::COPPER);
+        let p = placed.iter().find(|p| p.what == What::Body(i)).unwrap();
+        let world = p.world();
+        // A model with no placement of its own sits in the footprint frame as it is.
+        let near = |a: Vec3, b: Vec3| (a.x - b.x).abs() + (a.y - b.y).abs() + (a.z - b.z).abs() < 1e-5;
+        assert!(world.positions.iter().zip(&models.0.positions).all(|(w, m)| near(*w, frame.p(*m))), "{} moved", c.designator);
+        assert!(world.positions.iter().all(|v| v.x >= p.bounds.min.x - 1e-9 && v.x <= p.bounds.max.x + 1e-9 && v.z >= p.bounds.min.z - 1e-9 && v.z <= p.bounds.max.z + 1e-9));
+    }
+    // A ray straight down onto the middle of a placed part picks that part.
+    let i = 2;
+    let w = placed.iter().find(|p| p.what == What::Body(i)).unwrap().world();
+    let mid = w.positions.iter().fold(Vec3::new(0.0, 0.0, 0.0), |a, v| Vec3::new(a.x + v.x, a.y + v.y, a.z + v.z));
+    let n = w.positions.len() as f64;
+    assert_eq!(pick(&b, Vec3::new(mid.x / n, mid.y / n, 50.0), Vec3::new(0.0, 0.0, -1.0)), Some(i));
+}
+
+/// Past the view's limits parts show their generated body instead of their model, and the
+/// build says how many; forgetting them asks for the models again.
+#[test]
+fn limits_fall_back_to_generated_bodies_and_say_so() {
+    let mut board = usb_board();
+    with_models(&mut board);
+    let models = BoxModels::new();
+    let full = build(&board, &models);
+    let drawn: usize = full.pieces.iter().map(|p| p.mesh.triangles.len()).sum();
+    let parts = board.components.len();
+    let mut cache = BodyCache::limited(Limits { bytes: usize::MAX, triangles: drawn - 3 * models.0.triangles.len() });
+    let b = build_cached(&board, &models, &mut cache);
+    assert!(b.capped >= 3 && b.capped < parts, "{} of {parts} capped", b.capped);
+    assert_eq!(b.missing, 0);
+    assert_eq!(b.bodies.iter().filter(|i| matches!(i.source, Source::Generated { .. })).count(), b.capped);
+    // Missing models are counted too.
+    let none = build_cached(&board, &NoModels, &mut BodyCache::default());
+    assert_eq!((none.missing, none.capped), (parts, 0));
+    cache.limits = None;
+    cache.retry();
+    let again = build_cached(&board, &models, &mut cache);
+    assert_eq!((again.missing, again.capped), (0, 0));
+}

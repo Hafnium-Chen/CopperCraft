@@ -228,7 +228,7 @@ mod tests {
             Some((FULL_SCALE, now)), Some((FULL_SCALE, now)), Some((FULL_SCALE, now)),
             Some((FULL_SCALE, now)), Some((FULL_SCALE, now)), Some((FULL_SCALE, now)),
         ], now);
-        assert_eq!(axes, [1.0; 6]);
+        assert!(axes.into_iter().all(|axis| (axis - 1.0).abs() < 1e-12));
 
         let mut camera = Camera::default();
         let before = (camera.target, camera.distance, camera.basis());

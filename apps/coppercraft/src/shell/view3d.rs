@@ -50,7 +50,10 @@ impl PendingScene {
                 ctx.request_repaint();
             }
             let t = Instant::now();
-            let scene = coppercraft_3d::build_display_cached(&board, &coppercraft_models::StepModels::for_display(&project), &mut cache);
+            cache.limits = Some(coppercraft_3d::Limits::VIEW);
+            // Parts with a STEP model show it once it has been read in the background; until
+            // then, and past the view's limits, a generated body.
+            let scene = coppercraft_3d::build_display_cached(&board, &models().models(&project), &mut cache);
             let elapsed_ms = t.elapsed().as_secs_f64() * 1000.0;
             let _ = tx.send(SceneBuild::Complete { scene, cache, elapsed_ms });
             ctx.request_repaint();
@@ -83,6 +86,27 @@ struct Board {
     queued: Vec<&'static str>,
     /// The board's meshes on the GPU, when eframe draws with wgpu.
     gpu: Option<gpu::Gpu>,
+    /// The models' generation the last build saw, and when it was made: models read since
+    /// build the board again, at most once a second while more are coming.
+    models_seen: u64,
+    built_at: Option<std::time::Instant>,
+    /// When the view opened, and whether every model has arrived since (timing runs).
+    opened: Option<std::time::Instant>,
+    framed: bool,
+    ready: bool,
+    /// The number of parts over the limits the Messages panel was last told of.
+    told: usize,
+}
+
+/// STEP models for every 3D view, read in the background and kept simplified.
+fn models() -> &'static coppercraft_models::background::Background {
+    static BG: std::sync::OnceLock<coppercraft_models::background::Background> = std::sync::OnceLock::new();
+    BG.get_or_init(|| coppercraft_models::background::Background::new(coppercraft_models::background::BUDGET))
+}
+
+/// Timing runs wait for the models before counting frames, so the frames timed show them.
+pub(super) fn loading() -> bool {
+    timing() && models().pending() > 0
 }
 
 #[derive(Default)]
@@ -133,6 +157,7 @@ impl State {
                             board.cache = cache;
                             if job.key == key {
                                 board.built = Some((key, Arc::new(scene)));
+                                board.built_at = Some(std::time::Instant::now());
                                 board.rev += 1;
                                 if timing() {
                                     eprintln!("3d-timing build{} {elapsed_ms:.2} ms", job.timing_note);
@@ -280,16 +305,27 @@ impl Shell {
         #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
         let device_moving = false;
         let Some(v) = s.on.get_mut(&bi) else { return false };
+        let opened = *v.opened.get_or_insert_with(std::time::Instant::now);
+        let (generation, models_pending) = (models().generation(), models().pending());
+        if models_pending > 0 {
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
+        }
+        let arrived = generation != v.models_seen && (models_pending == 0 || v.built_at.is_none_or(|t| t.elapsed().as_secs_f64() > 1.0));
         let key = self.v3_key();
         let rebuild = rebuild && v.benchmark_rebuild != Some(frame);
-        if worker_free && v.failed != Some(key) && (rebuild || v.built.as_ref().is_none_or(|(e, _)| *e != key)) {
+        if worker_free && v.failed != Some(key) && (rebuild || arrived || v.built.as_ref().is_none_or(|(e, _)| *e != key)) {
             let Some(board) = self.session.project.boards.get(bi) else { return true };
             if rebuild {
                 v.benchmark_rebuild = Some(frame);
             }
             let cache = if cold { BodyCache::default() } else { std::mem::take(&mut v.cache) };
+            let mut cache = cache;
+            if arrived {
+                cache.retry();
+            }
+            v.models_seen = generation;
             // Take only the board and its project model library. Schematic sheets are not used.
-            let preview_started = (!rebuild).then(Instant::now);
+            let preview_started = (!rebuild && !arrived).then(Instant::now);
             let project = Project { models: self.session.project.models.clone(), ..Default::default() };
             let note = if cold { " (all parts)" } else if rebuild { " (cached parts)" } else { "" };
             match PendingScene::start(bi, key, board.clone(), project, cache, ui.ctx().clone(), preview_started, note) {
@@ -301,6 +337,11 @@ impl Shell {
         let timing = timing_enabled && !s.pending.as_ref().is_some_and(|job| job.board == bi && !job.discard);
         let reselect = reselect && timing;
         let v = s.on.get_mut(&bi).unwrap();
+        // Read again: the build has just queued the models it wants.
+        if timing && models().pending() == 0 && !v.ready {
+            v.ready = true;
+            eprintln!("3d-timing models ready {:.2} ms", opened.elapsed().as_secs_f64() * 1000.0);
+        }
         let preview = v.preview.as_ref().filter(|(built, _, _)| *built == key);
         let detailed = v.built.as_ref().filter(|(built, _)| *built == key).map(|(_, scene)| scene);
         let Some(b3) = detailed.or_else(|| preview.map(|(_, scene, _)| scene)).cloned() else {
@@ -336,6 +377,13 @@ impl Shell {
             return true;
         };
         let preview_started = preview.map(|(_, _, started)| *started);
+        // The preview has no models, so only the detailed scene can say how many were capped.
+        if detailed.is_some() && b3.capped != v.told {
+            if b3.capped > 0 {
+                self.messages.push(format!("3D: {} of {} parts show a plain body instead of their 3D model, to keep the 3D view within its memory limit", b3.capped, b3.bodies.len()));
+            }
+            v.told = b3.capped;
+        }
         // The selected parts lit, keyed by the build and the selection.
         let comps = &self.session.project.boards[bi].components;
         let mut lit: Vec<usize> = comps.iter().enumerate().filter(|(_, c)| self.session.selection.contains(&Sel::Board { board: bi, id: c.id.0 })).map(|(i, _)| i).collect();
@@ -495,8 +543,15 @@ impl Shell {
         if timing {
             let ms = started.elapsed().as_secs_f64() * 1000.0;
             let n = b3.pieces.iter().map(|p| p.mesh.triangles.len()).sum::<usize>();
-            eprintln!("3d-timing {path} frame {} {ms:.2} ms ({n} triangles, {:.0}x{:.0} pt)", s.timed, rect.width(), rect.height());
-            s.timed += 1;
+            let gpu = s.on.get(&bi).and_then(|v| v.gpu.as_ref()).map_or(0, |g| g.bytes() >> 20);
+            if let Some(v) = s.on.get_mut(&bi).filter(|v| !v.framed) {
+                v.framed = true;
+                eprintln!("3d-timing first frame {:.2} ms after the view opened", v.opened.map_or(0.0, |o| o.elapsed().as_secs_f64() * 1000.0));
+            }
+            if !loading() {
+                eprintln!("3d-timing {path} frame {} {ms:.2} ms ({n} triangles, {gpu} MB on the GPU, {} capped, {:.0}x{:.0} pt)", s.timed, b3.capped, rect.width(), rect.height());
+                s.timed += 1;
+            }
         }
         let Some(cam) = s.on.get(&bi).and_then(|v| v.cam.as_ref()) else { return true };
         let flipped = cam.pitch < 0.0;

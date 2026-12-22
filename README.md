@@ -1,42 +1,80 @@
+![CopperCraft](docs/images/header.webp)
+
 # CopperCraft
 
-CopperCraft is a schematic and PCB editor written in Rust, built so that people and AI agents can design circuit boards with the same tools.
+**A schematic and PCB editor, written in Rust, that people and AI agents use with the same tools.**
 
-- **For people:** a modern desktop editor that works the way Altium users expect: the same menus, panels and shortcut chords (`P,W` places a wire, `P,T` routes, `D,U` updates the PCB), with our own look.
-- **For agents:** every action in the app is a named command with JSON parameters. The CLI and the MCP server run the same commands headless, so an agent can build a board from a written spec, check it, and produce fab files without ever opening a window.
-- **For teams:** every design file is plain text with one object per line, so projects live in git, diff cleanly and merge. Every save can be a revision; the app compares any two and git merges them object by object.
+[Quick start](#quick-start) · [Use it from an AI agent](#use-it-from-an-ai-agent) · [Desktop app](#the-desktop-app) · [What works today](#what-works-today) · [Contributing](CONTRIBUTING.md)
 
-CopperCraft opens Altium Designer files (SchDoc, PcbDoc, SchLib), exports KiCad projects, and writes Gerber X2, Excellon drill, BOM and pick-and-place files.
+- **For people:** a desktop editor with the menus, panels and shortcut chords Altium users know. `P,W` places a wire, `P,T` routes, `D,U` updates the PCB.
+- **For agents:** everything that changes a design is a named command with JSON parameters. An agent can build a board from a written spec, check it and make the fab files without opening a window.
+- **For teams:** design files are plain text with one object per line, so they diff cleanly and merge in git.
 
-> Status: early and moving fast. Things marked **Soon** in the app are not built yet. See [Status](#status).
+![The USB hub example open in the PCB editor](docs/images/board.webp)
 
-## Build a board without knowing how
+This four-layer USB hub is one of the [examples](examples). It is built from start to finish by a [675-step command script](examples/usb-hub/design.json) and passes the design rule check with no problems. Here it is in 3D, drawn without a window:
+
+![The USB hub example in 3D](docs/images/board-3d.webp)
+
+> [!NOTE]
+> CopperCraft is early and moving fast. Check your fab files before you order. Features that are not built yet have a **Soon** badge in the app.
+
+## Quick start
+
+You need a recent stable [Rust](https://rustup.rs). The first build takes a while.
 
 ```sh
 cargo build --release
-# Build the example LED board from a 35-step command script, check it, and make fab files
+
+# Build the LED board example from a 35-step script
 ./target/release/coppercraft-cli run examples/led-board/design.json --save led/LED.ccprj
+
+# Check it against the design rules
 ./target/release/coppercraft-cli do pcb.drc --open led/LED.ccprj
+
+# Make the fab files
 ./target/release/coppercraft-cli do outjob.run '{"dir": "Project Outputs"}' --open led/LED.ccprj
 ```
 
-That gives you a zipped Gerber and drill pack plus a BOM and pick-and-place CSV. The script is just a list of commands:
+`led/Project Outputs` now holds a zip of Gerber and drill files, a BOM, a pick-and-place file and a schematic PDF.
+
+A script is a list of commands. This one places a resistor and an LED, wires them together, then routes the track on a new board:
 
 ```json
-{"command": "sch.place.part", "params": {"part": "RES-0603", "at": ["1000mil", "500mil"], "value": "1k"}},
-{"command": "sch.connect",    "params": {"from": "R1.2", "to": "D1.2"}},
-{"command": "pcb.route",      "params": {"from": "R1.2", "to": "D1.2", "width": "0.25mm"}}
+[
+  {"command": "sch.sheet.add", "params": {"name": "Main"}},
+  {"command": "sch.place.part", "params": {"sheet": 0, "part": "RES-0603", "at": ["1000mil", "1000mil"], "value": "1k"}},
+  {"command": "sch.place.part", "params": {"sheet": 0, "part": "LED-0603", "at": ["2000mil", "1000mil"]}},
+  {"command": "sch.tools.annotate", "params": {}},
+  {"command": "sch.connect", "params": {"from": "R1.2", "to": "D1.2"}},
+  {"command": "pcb.board.add", "params": {"name": "Main"}},
+  {"command": "pcb.outline.rect", "params": {"a": [0, 0], "b": ["20mm", "10mm"]}},
+  {"command": "pcb.update_from_schematic", "params": {}},
+  {"command": "pcb.component.place", "params": {"board": 0, "designator": "R1", "at": ["5mm", "5mm"]}},
+  {"command": "pcb.component.place", "params": {"board": 0, "designator": "D1", "at": ["15mm", "5mm"], "rotation": 180}},
+  {"command": "pcb.route", "params": {"from": "R1.2", "to": "D1.2", "width": "0.25mm"}}
+]
 ```
 
-List every command with an example: `coppercraft-cli commands --json`.
+`coppercraft-cli commands --json` lists every command (more than 400) with an example.
 
-### Use it from an AI agent
+## Use it from an AI agent
+
+Add the MCP server to Claude Code, using the full path to your build:
 
 ```sh
 claude mcp add coppercraft -s project -- /path/to/coppercraft-cli mcp
 ```
 
-The MCP server exposes every command as a tool, plus `screenshot` (a PNG of any sheet or board) and `skill_reference` (workflow guides). Agents get structured results and refusals that say how to fix the problem, for example `R1.1 is on VIN and D1.1 is on GND`.
+Then describe the board you want. The agent gets:
+
+- **Every command as a tool**, or five core tools with `mcp --core`.
+- **`screenshot`**: a picture of any sheet or board, in 2D or 3D.
+- **Checks as data**: ERC and DRC results as JSON.
+- **Errors that name the problem**, such as `R1.1 is on VIN and D1.1 is on GND`. A failed command changes nothing.
+- **`skill_reference`**: guides to the workflow and units, with a worked example.
+
+To watch the agent work in the open app, and undo what it does, use `mcp --attach`.
 
 ## The desktop app
 
@@ -44,61 +82,95 @@ The MCP server exposes every command as a tool, plus `screenshot` (a PNG of any 
 cargo run --release -p coppercraft
 ```
 
-The Home page opens an example board or starts a new project. **Help > Getting Started** walks through a whole board, naming the menu and keys for each step:
+Open an example from the Home page, or start a project:
 
-1. **File > New > Project** (`F,N,P`), then place parts with **Place > Part** (`P,P`) and wire them with **Place > Wire** (`P,W`).
-2. **Design > Update PCB Document** (`D,U`) puts the footprints beside the board.
-3. On the board tab: **Design > Board Shape > Define from Rectangle**, drag the parts inside, route with **Route > Interactive Routing** (`P,T`) and pour copper with **Place > Polygon Pour** (`P,G`).
-4. **Tools > Design Rule Check** (`T,D,R`), then **File > Fabrication Outputs > Gerber Files** writes the fab zip, BOM and pick and place into `Project Outputs`.
+| Step | Menu | Keys |
+|---|---|---|
+| Start a project | File > New > Project | `F,N,P` |
+| Place parts | Place > Part | `P,P` |
+| Wire them | Place > Wire | `P,W` |
+| Send the design to the board | Design > Update PCB Document | `D,U` |
+| Draw the board shape | Design > Board Shape > Define from Rectangle | `D,B,D` |
+| Route | Route > Interactive Routing | `P,T` |
+| Pour copper | Place > Polygon Pour | `P,G` |
+| Check | Tools > Design Rule Check | `T,D,R` |
 
-Right-drag pans and the wheel zooms. Ctrl+Z undoes and **Edit > Undo History** lists every step. **Project > Show Differences** shows what changed since the last revision.
+Press the keys one after another. [Getting started](docs/getting-started.md) covers each step through to the fab files.
+
+## What works today
+
+| Area | What you can do |
+|---|---|
+| **Schematic** | Multi-sheet and hierarchical designs, buses and harnesses, directives, ERC, variants |
+| **PCB** | Walkaround and push-and-shove routing, differential pairs, length tuning, copper pours, impedance profiles, design rules and DRC, panels |
+| **3D** | View the assembled board, export STEP |
+| **Parts** | Built-in starter library, symbol and footprint editing, footprint generators, Altium and KiCad library import, supplier search |
+| **Outputs** | Gerber X2, Excellon drill, IPC-2581, BOM, pick-and-place, PDF, reusable output jobs |
+| **Altium** | Import projects, schematics and boards; write supported edits back to the original files |
+| **KiCad** | Export a project for KiCad 10 |
+| **Revisions** | Built-in git history, visual compare, object-level merge, push and pull |
+
+Known limits:
+
+- STEP export uses simple bodies for parts, not their own 3D models.
+- Parts not checked against the manufacturer's datasheet are flagged as unverified, or as reference-checked if they were only compared with KiCad's library. Check both kinds before you order.
+
+The [roadmap](docs/roadmap.md) says what comes next, and [benchmarks](docs/benchmarks.md) covers speed on large designs.
 
 ## Files
 
-One text file per thing, named like their Altium counterparts:
-
-| File | What it is | Altium equivalent |
+| File | What it holds | Altium equivalent |
 |---|---|---|
-| `.ccprj` | project: documents, variants, parameters | `.PrjPcb` |
-| `.ccsch` | schematic sheet | `.SchDoc` |
-| `.ccpcb` | board | `.PcbDoc` |
-| `.cclib` | a library in one file: parts (MPN, parameters) with their shared symbols and footprints | (no equivalent) |
-| `.ccoutjob` | output job: Gerber, drill, BOM, pick-and-place | `.OutJob` |
-| `.ccrules` | design rules | `.RUL` |
+| `.ccprj` | Project: documents, variants, parameters | `.PrjPcb` |
+| `.ccsch` | Schematic sheet | `.SchDoc` |
+| `.ccpcb` | Board | `.PcbDoc` |
+| `.cclib` | Library: parts with their symbols and footprints | None |
+| `.ccoutjob` | Output job | `.OutJob` |
+| `.ccrules` | Design rules | `.RUL` |
 
-Each document is a header line followed by one JSON line per object, sorted by a stable id, so moving a part changes one line.
+Schematics and boards have a header line, then one line of JSON per object, sorted by a stable id. Moving a part changes one line.
 
-Libraries are not Altium-style. A component is one line of a `.cclib` library file created from its manufacturer part number, a library is one file in git, and you find parts by searching, not browsing.
+Libraries are the one place CopperCraft does not follow Altium. A library is one text file in git, and you find parts by searching, for example by manufacturer part number.
 
-## Workspace
+## Contributing
+
+Start with [CONTRIBUTING.md](CONTRIBUTING.md) and [AGENTS.md](AGENTS.md), which apply to people and agents alike. The [agent workflow](docs/agent-workflow.md) covers branches, reviews and checks.
+
+<details>
+<summary>What each crate does</summary>
 
 | Crate | Purpose |
 |---|---|
-| `coppercraft-geom` | integer nanometre geometry, Y up |
-| `coppercraft-model` | the design model and native files |
-| `coppercraft-engine` | the session: every change is an undoable command |
-| `coppercraft-connect` | schematic connectivity and netlists |
-| `coppercraft-parts` | `.cclib` libraries and the built-in starter parts |
-| `coppercraft-drc` | design rule check |
-| `coppercraft-rules` | Altium-compatible design rules and scope queries |
-| `coppercraft-pour` | copper pours |
-| `coppercraft-gerber` | Gerber X2, Excellon drill, Gerber job file |
-| `coppercraft-outjob` | output jobs, BOM, pick-and-place |
-| `coppercraft-altium` | Altium SchDoc/SchLib/PcbDoc reading and writing |
+| `apps/coppercraft` | Desktop app |
+| `apps/coppercraft-cli` | Command line |
+| `coppercraft-engine` | The session: every change is an undoable command |
+| `coppercraft-model` | Design model and native files |
+| `coppercraft-geom` | Integer nanometre geometry |
+| `coppercraft-connect` | Schematic connectivity and netlists |
+| `coppercraft-parts` | Libraries and the starter parts |
+| `coppercraft-rules` | Design rules and scope queries |
+| `coppercraft-drc` | Design rule check |
+| `coppercraft-route` | Interactive routing |
+| `coppercraft-pour` | Copper pours |
+| `coppercraft-render` | PNG and PDF drawings without a window |
+| `coppercraft-3d` | 3D board view |
+| `coppercraft-models` | STEP models for parts |
+| `coppercraft-gerber` | Gerber X2 and Excellon drill |
+| `coppercraft-outjob` | Output jobs, BOM, pick-and-place |
+| `coppercraft-altium` | Altium file reading and writing |
+| `coppercraft-altium-import` | Altium designs into the native model |
 | `coppercraft-kicad` | KiCad project export |
+| `coppercraft-vcs` | Git revisions and object-level diffs |
 | `coppercraft-mcp` | MCP server for agents |
-| `coppercraft-keymap` | Altium-style shortcut chords |
-| `apps/coppercraft` | desktop app |
-| `apps/coppercraft-cli` | command line |
+| `coppercraft-keymap` | Shortcut chords |
+| `coppercraft-macos-update` | Updates for the packaged Mac app |
 
-The GUI uses the open-source UI crates from [SolidCraft](https://github.com/tangency-labs/solidcraft) as a pinned git dependency.
+</details>
 
-## Status
-
-Working: from-scratch schematic and PCB through commands or the app, netlists, update PCB from schematic, interactive placement and routing, copper pour, DRC, Gerber/drill/BOM/pick-and-place output jobs, text project files, git revisions with visual compare and merge, autosave and crash recovery, Altium file reading, KiCad export, the MCP server.
-
-Next: push-and-shove routing, symbol and footprint editors, Altium write-back, 3D.
+The app uses the open-source UI crates from [SolidCraft](https://github.com/tangency-labs/solidcraft).
 
 ## License
 
-GPL-3.0-or-later. Altium and Altium Designer are trademarks of Altium Limited; CopperCraft is not affiliated with or endorsed by Altium. KiCad is a trademark of the KiCad project.
+GPL-3.0-or-later.
+
+Altium and Altium Designer are trademarks of Altium Limited. CopperCraft is not affiliated with or endorsed by Altium. KiCad is a trademark of the KiCad project.
