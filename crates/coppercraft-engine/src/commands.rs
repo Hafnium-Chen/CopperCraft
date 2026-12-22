@@ -158,7 +158,7 @@ pub fn selection_extent(s: &Session) -> Option<coppercraft_model::geom::Rect> {
 pub fn all() -> Vec<&'static Command> {
     let mut v = vec![
         &PROJECT_NEW, &PROJECT_OPEN, &PROJECT_SAVE, &PROJECT_SUMMARY, &EDIT_UNDO, &EDIT_REDO, &EDIT_SELECT, &EDIT_DELETE, &EDIT_MOVE, &EDIT_ROTATE,
-        &SCH_SHEET_ADD, &SCH_WIRE, &SCH_NET_LABEL, &SCH_POWER, &SCH_JUNCTION, &SCH_SET_PARAM, &SCH_ANNOTATE, &SCH_ANNOTATE_PREVIEW, &PCB_BOARD_ADD, &PCB_TRACK, &PCB_VIA, &PCB_MOVE_COMPONENT, &INSPECT_LIST,
+        &SCH_SHEET_ADD, &SCH_WIRE, &SCH_NET_LABEL, &SCH_POWER, &SCH_JUNCTION, &SCH_SET_PARAM, &SCH_ANNOTATE, &PCB_BOARD_ADD, &PCB_TRACK, &PCB_VIA, &PCB_MOVE_COMPONENT, &INSPECT_LIST,
     ];
     v.extend(altium::all());
     v.extend(fab_outputs::all());
@@ -683,122 +683,44 @@ fn rename_sch_component(s: &mut Session, sheet: usize, id: u64, name: &str) -> R
     Ok(())
 }
 
-/// The order a sheet's parts are numbered in (Altium's Processing Order).
-#[derive(Deserialize, Clone, Copy, Default, PartialEq, Eq, Debug)]
-#[serde(rename_all = "snake_case")]
-pub enum AnnotateOrder {
-    /// Row by row from the top, each row left to right (the default).
-    #[default]
-    AcrossThenDown,
-    /// Row by row from the bottom, each row left to right.
-    AcrossThenUp,
-    /// Column by column from the left, each column top to bottom.
-    DownThenAcross,
-    /// Column by column from the left, each column bottom to top.
-    UpThenAcross,
-}
-
-#[derive(Deserialize, Default)]
-struct AnnotateParams {
-    #[serde(default)]
-    order: AnnotateOrder,
-    /// Sheet indexes to number; every sheet when absent.
-    sheets: Option<Vec<usize>>,
-}
-
-fn annotate(s: &mut Session, p: &AnnotateParams) -> usize {
-    let mut used: std::collections::HashSet<String> = s.project.sch_components().map(|(_, c)| c.designator.clone()).collect();
-    let mut todo: Vec<(usize, usize)> = vec![];
-    for (si, sheet) in s.project.sheets.iter().enumerate() {
-        if p.sheets.as_ref().is_some_and(|l| !l.contains(&si)) {
-            continue;
+cmd!(SCH_ANNOTATE, "sch.tools.annotate", "Annotate Schematics", "Number every designator ending in `?` (R? -> next free R number), sheet by sheet, top to bottom then left to right.", edits: true,
+    example: json!({}),
+    run: |s, _| {
+        let mut used: std::collections::HashSet<String> = s.project.sch_components().map(|(_, c)| c.designator.clone()).collect();
+        let mut todo: Vec<(usize, usize)> = vec![];
+        for (si, sheet) in s.project.sheets.iter().enumerate() {
+            let mut order: Vec<usize> = (0..sheet.items.len()).filter(|&i| matches!(&sheet.items[i].kind, sch::Kind::Component(c) if c.designator.ends_with('?'))).collect();
+            order.sort_by_key(|&i| match &sheet.items[i].kind { sch::Kind::Component(c) => (-c.placement.at.y, c.placement.at.x), _ => (0, 0) });
+            todo.extend(order.into_iter().map(|i| (si, i)));
         }
-        let mut order: Vec<usize> = (0..sheet.items.len()).filter(|&i| matches!(&sheet.items[i].kind, sch::Kind::Component(c) if c.designator.ends_with('?'))).collect();
-        order.sort_by_key(|&i| match &sheet.items[i].kind {
-            sch::Kind::Component(c) => {
-                let (x, y) = (c.placement.at.x, c.placement.at.y);
-                match p.order {
-                    AnnotateOrder::AcrossThenDown => (-y, x),
-                    AnnotateOrder::AcrossThenUp => (y, x),
-                    AnnotateOrder::DownThenAcross => (x, -y),
-                    AnnotateOrder::UpThenAcross => (x, y),
+        // The units of one multi-unit part (U?A, U?B) share a number: a unit joins the open group
+        // of its part when that group lacks its unit, otherwise it starts a new one.
+        let mut groups: Vec<(String, String, Vec<u32>, String)> = vec![];
+        let mut n = 0;
+        for (si, i) in todo {
+            let item = &mut s.project.sheets[si].items[i];
+            let sch::Kind::Component(c) = &mut item.kind else { continue };
+            let prefix = c.designator.trim_end_matches('?').to_string();
+            let open = (c.part_count > 1).then(|| groups.iter().position(|g| g.0 == prefix && g.1 == c.lib_ref && !g.2.contains(&c.part) && g.2.len() < c.part_count as usize)).flatten();
+            let name = match open {
+                Some(g) => {
+                    groups[g].2.push(c.part);
+                    groups[g].3.clone()
                 }
-            }
-            _ => (0, 0),
-        });
-        todo.extend(order.into_iter().map(|i| (si, i)));
-    }
-    // The units of one multi-unit part (U?A, U?B) share a number: a unit joins the open group
-    // of its part when that group lacks its unit, otherwise it starts a new one.
-    let mut groups: Vec<(String, String, Vec<u32>, String)> = vec![];
-    let mut n = 0;
-    for (si, i) in todo {
-        let item = &mut s.project.sheets[si].items[i];
-        let sch::Kind::Component(c) = &mut item.kind else { continue };
-        let prefix = c.designator.trim_end_matches('?').to_string();
-        let open = (c.part_count > 1).then(|| groups.iter().position(|g| g.0 == prefix && g.1 == c.lib_ref && !g.2.contains(&c.part) && g.2.len() < c.part_count as usize)).flatten();
-        let name = match open {
-            Some(g) => {
-                groups[g].2.push(c.part);
-                groups[g].3.clone()
-            }
-            None => {
-                let k = (1..).find(|k| !used.contains(&format!("{prefix}{k}"))).unwrap();
-                let name = format!("{prefix}{k}");
-                used.insert(name.clone());
-                if c.part_count > 1 {
-                    groups.push((prefix, c.lib_ref.clone(), vec![c.part], name.clone()));
-                }
-                name
-            }
-        };
-        c.designator = name;
-        n += 1;
-    }
-    n
-}
-
-cmd!(SCH_ANNOTATE, "sch.tools.annotate", "Annotate Schematics", "Number every designator ending in `?` (R? -> next free R number). `order` is the processing order within a sheet: across_then_down (default: row by row from the top, left to right), across_then_up, down_then_across (column by column) or up_then_across. `sheets` limits it to those sheet indexes.", edits: true,
-    example: json!({"order": "across_then_down"}),
-    run: |s, v| {
-        let p: AnnotateParams = params("sch.tools.annotate", v)?;
-        Ok(json!({"annotated": annotate(s, &p)}))
-    });
-
-cmd!(SCH_ANNOTATE_PREVIEW, "sch.tools.annotation.preview", "Annotate Preview", "List the designator changes Annotate would make, without changing anything: `changes` has the sheet, item id, current and proposed designator of each. Takes the same `order` and `sheets` as sch.tools.annotate, and `all: true` to preview Force Annotate (every part numbered again).", edits: false,
-    example: json!({"order": "across_then_down", "all": false}),
-    run: |s, v| {
-        #[derive(Deserialize, Default)]
-        struct A {
-            #[serde(default)]
-            all: bool,
-        }
-        let a: A = params("sch.tools.annotation.preview", v.clone())?;
-        let p: AnnotateParams = params("sch.tools.annotation.preview", v)?;
-        let saved = s.project.clone();
-        let designators = |p: &coppercraft_model::Project| -> Vec<(usize, u64, String)> {
-            let mut v = vec![];
-            for (si, sheet) in p.sheets.iter().enumerate() {
-                for i in &sheet.items {
-                    if let sch::Kind::Component(c) = &i.kind {
-                        v.push((si, i.id.0, c.designator.clone()));
+                None => {
+                    let k = (1..).find(|k| !used.contains(&format!("{prefix}{k}"))).unwrap();
+                    let name = format!("{prefix}{k}");
+                    used.insert(name.clone());
+                    if c.part_count > 1 {
+                        groups.push((prefix, c.lib_ref.clone(), vec![c.part], name.clone()));
                     }
+                    name
                 }
-            }
-            v
-        };
-        let before = designators(&saved);
-        if a.all {
-            reset_designators::reset(s, |si, _, _| p.sheets.as_ref().is_none_or(|l| l.contains(&si)));
+            };
+            c.designator = name;
+            n += 1;
         }
-        annotate(s, &p);
-        let after: std::collections::HashMap<u64, String> = designators(&s.project).into_iter().map(|(_, id, d)| (id, d)).collect();
-        s.project = saved;
-        let changes: Vec<Value> = before.into_iter().filter_map(|(si, id, was)| {
-            let now = after.get(&id)?;
-            (*now != was).then(|| json!({"sheet": si, "id": id, "from": was, "to": now}))
-        }).collect();
-        Ok(json!({"changes": changes}))
+        Ok(json!({"annotated": n}))
     });
 
 // ---- board
@@ -960,34 +882,6 @@ mod tests {
         assert_eq!(s.run("sch.tools.annotate", json!({})).unwrap()["annotated"], 3);
         let names: Vec<String> = s.project.sch_components().map(|(_, c)| c.designator.clone()).collect();
         assert_eq!(names, ["R1", "R3", "R2", "C1"]);
-    }
-
-    #[test]
-    fn annotate_preview_matches_apply_for_every_order_and_changes_nothing() {
-        let mut s = Session::default();
-        s.run("sch.sheet.add", json!({"name": "A"})).unwrap();
-        let comp = |d: &str, x: i64, y: i64| sch::Kind::Component(sch::Component {
-            designator: d.into(), part: 1, part_count: 1, placement: coppercraft_model::geom::Placement { at: pt(x, y), ..Default::default() }, symbol: Default::default(),
-            lib_ref: "RES".into(), description: String::new(), params: vec![], footprints: vec![], unique_id: String::new(), shown: None,
-        });
-        for (x, y) in [(0, 0), (10, 0), (0, 10), (10, 10)] {
-            push_sch(&mut s, 0, comp("R?", x, y)).unwrap();
-        }
-        let original = s.project.clone();
-        for order in ["across_then_down", "across_then_up", "down_then_across", "up_then_across"] {
-            let preview = s.run("sch.tools.annotation.preview", json!({"order": order})).unwrap();
-            assert_eq!(s.project, original, "a preview changes nothing");
-            let proposed: Vec<String> = preview["changes"].as_array().unwrap().iter().map(|c| c["to"].as_str().unwrap().to_string()).collect();
-            s.run("sch.tools.annotate", json!({"order": order})).unwrap();
-            let applied: Vec<String> = s.project.sch_components().map(|(_, c)| c.designator.clone()).collect();
-            assert_eq!(proposed, applied, "{order}");
-            s.undo().unwrap();
-            assert_eq!(s.project, original);
-        }
-        // Items are (0,0) (10,0) (0,10) (10,10): the top row is y = 10.
-        s.run("sch.tools.annotate", json!({"order": "across_then_down"})).unwrap();
-        let names: Vec<String> = s.project.sch_components().map(|(_, c)| c.designator.clone()).collect();
-        assert_eq!(names, ["R3", "R4", "R1", "R2"]);
     }
 
     #[test]
