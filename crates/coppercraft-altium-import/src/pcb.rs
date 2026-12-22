@@ -560,7 +560,8 @@ fn capsule(a: Point, b: Point, w: Coord) -> Polygon {
 
 /// Internal planes as positive copper: a pour over the board on the plane's net, kept back
 /// from the edge by the plane's pullback, with PlaneClearance and PlaneConnect as its settings,
-/// and filled here. Lines drawn on a plane layer split it, so they become cutouts.
+/// and filled here. An Altium plane keeps every neck of copper between its anti-pads, so the
+/// pour has no minimum width (that pass was also most of a large board's import time). Lines drawn on a plane layer split it, so they become cutouts.
 fn planes(d: &PcbDoc, cx: &Ctx, b: &mut Board, project: &mut Project, warnings: &mut Vec<String>) {
     use coppercraft_model::rules::board_wide;
     let rec = d.board();
@@ -586,7 +587,7 @@ fn planes(d: &PcbDoc, cx: &Ctx, b: &mut Board, project: &mut Project, warnings: 
         if netid.is_none() {
             warnings.push(format!("{}: plane {} has no net, so it fills as unconnected copper (set the pour's net, then pcb.pour.repour)", cx.file, l.name));
         }
-        let settings = PourSettings { clearance, edge_clearance: Some(len(key(format!("LAYER{}PULLBACKDISTANCE", l.id))).unwrap_or(508_000)), pads: connect, vias: connect, min_width: None };
+        let settings = PourSettings { clearance, edge_clearance: Some(len(key(format!("LAYER{}PULLBACKDISTANCE", l.id))).unwrap_or(508_000)), pads: connect, vias: connect, min_width: Some(0) };
         made.push(add_plane(b, project, cx.file, layer, &l.name, netid, settings));
     }
     fill_planes(b, &made, cx.file, warnings);
