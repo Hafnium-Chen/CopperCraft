@@ -970,3 +970,90 @@ fn each_channel_is_compared_with_the_drawn_part() {
     update(&mut s);
     assert_eq!(said(&mut s), Vec::<String>::new());
 }
+
+/// Two channels on a board, and variant Lite with these overrides.
+fn lite(overrides: &[(&str, &str, &str)]) -> Session {
+    let (mut s, _) = two_copies();
+    update(&mut s);
+    s.run("project.variant.add", json!({"name": "Lite", "active": true})).unwrap();
+    give(&mut s, overrides);
+    s
+}
+fn give(s: &mut Session, overrides: &[(&str, &str, &str)]) {
+    for (d, n, v) in overrides {
+        s.run("project.variant.set_param", json!({"designator": d, "name": n, "value": v})).unwrap();
+    }
+}
+fn rename(s: &mut Session, from: &str, to: &str) {
+    s.run("sch.set_param", json!({"designator": from, "name": "Designator", "value": to})).unwrap();
+}
+/// The overrides of part `d` in Lite as "Value=4k7", sorted.
+fn given(s: &Session, d: &str) -> Vec<String> {
+    let mut all: Vec<String> = s.project.variants[0].overrides.iter().filter(|(x, _)| x == d).map(|(_, q)| format!("{}={}", q.name, q.value)).collect();
+    all.sort();
+    all
+}
+/// The value of part `d` in Lite's BOM and pick and place.
+fn shown(s: &mut Session, d: &str) -> [String; 2] {
+    ["reports.bill_of_materials", "reports.pick_place"].map(|id| {
+        let r = s.run(id, json!({"variant": "Lite", "group": false, "columns": ["Designator", "Comment"]})).unwrap();
+        let row = r["rows"].as_array().unwrap().iter().find(|r| r[0] == d).unwrap_or_else(|| panic!("no {d}: {r}"));
+        row[1].as_str().unwrap().to_string()
+    })
+}
+
+#[test]
+fn an_override_set_on_the_new_name_before_the_update_wins() {
+    // What moves from R1.2, what is set on R5.2, what R5.2 has after the update, and the value shown.
+    type Case = (&'static [(&'static str, &'static str)], (&'static str, &'static str), &'static [&'static str], &'static str);
+    const CASES: [Case; 5] = [
+        (&[("Value", "4k7")], ("Value", "1k"), &["Value=1k"], "1k"),
+        (&[("Value", "4k7")], ("value", "1k"), &["value=1k"], "1k"),
+        (&[("Value", "4k7")], ("MPN", "NEW-1"), &["MPN=NEW-1", "Value=4k7"], "4k7"),
+        (&[("Value", "4k7"), ("MPN", "OLD-1")], ("Comment", "1k"), &["Comment=1k", "MPN=OLD-1"], "1k"),
+        (&[("Comment", "4k7")], ("Value", "1k"), &["Value=1k"], "1k"),
+    ];
+    for (old, new, want, value) in CASES {
+        let old: Vec<_> = old.iter().map(|(n, v)| ("R1.2", *n, *v)).collect();
+        let mut s = lite(&old);
+        rename(&mut s, "R1", "R5");
+        give(&mut s, &[("R5.2", new.0, new.1)]);
+        // A second update changes nothing.
+        for _ in 0..2 {
+            update(&mut s);
+            assert_eq!(given(&s, "R5.2"), want, "{old:?} {new:?}");
+            assert!(given(&s, "R1.2").is_empty() && given(&s, "R5.1").is_empty());
+            assert_eq!(shown(&mut s, "R5.2"), [value, value], "{old:?} {new:?}");
+        }
+    }
+}
+
+#[test]
+fn an_alternate_chosen_on_the_new_name_takes_nothing_from_the_old() {
+    let mut s = lite(&[("R1.2", "MPN", "OLD-1"), ("R1.2", "Value", "4k7"), ("R1.2", "Tolerance", "1%")]);
+    rename(&mut s, "R1", "R5");
+    s.run("project.variant.alternate", json!({"designator": "R5.2", "part": "CAP-0603"})).unwrap();
+    let mut want = given(&s, "R5.2");
+    want.push("Tolerance=1%".into());
+    want.sort();
+    update(&mut s);
+    assert_eq!(given(&s, "R5.2"), want);
+}
+
+#[test]
+fn overrides_of_parts_that_swap_or_shift_names_all_move() {
+    let mut s = lite(&[("R1.2", "Value", "4k7"), ("R2.2", "Value", "1k")]);
+    // R1 and R2 swap.
+    for (from, to) in [("R1", "R9"), ("R2", "R1"), ("R9", "R2")] {
+        rename(&mut s, from, to);
+    }
+    update(&mut s);
+    assert_eq!((given(&s, "R1.2"), given(&s, "R2.2")), (vec!["Value=1k".to_string()], vec!["Value=4k7".to_string()]));
+    assert_eq!((shown(&mut s, "R1.2")[0].as_str(), shown(&mut s, "R2.2")[1].as_str()), ("1k", "4k7"));
+    // R2 becomes R3 and R1 becomes R2.
+    rename(&mut s, "R2", "R3");
+    rename(&mut s, "R1", "R2");
+    update(&mut s);
+    assert_eq!((given(&s, "R2.2"), given(&s, "R3.2")), (vec!["Value=1k".to_string()], vec!["Value=4k7".to_string()]));
+    assert_eq!(s.project.variants[0].overrides.len(), 2);
+}
