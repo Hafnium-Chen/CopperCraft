@@ -16,6 +16,7 @@ pub mod planning;
 pub mod sch;
 pub mod sch_look;
 pub mod shared;
+pub mod stroke_font;
 
 pub use shared::Shared;
 

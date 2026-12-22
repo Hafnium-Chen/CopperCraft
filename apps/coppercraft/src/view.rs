@@ -1218,9 +1218,10 @@ pub fn board_extent(b: &pcb::Board) -> coppercraft_model::geom::Rect {
     r
 }
 
-/// The corners of a board text's box: each character advances one text height.
+/// The corners of a board text's box. Outline fonts are taken as one text height a character.
 fn text_corners(t: &pcb::Text) -> [Point; 4] {
-    let len = t.height as f64 * t.text.chars().count() as f64 * if t.mirror { -1.0 } else { 1.0 };
+    let wide = if t.font.is_stroke() { coppercraft_model::stroke_font::width(&t.text, t.height) as f64 } else { t.height as f64 * t.text.chars().count() as f64 };
+    let len = wide * if t.mirror { -1.0 } else { 1.0 };
     let (s, c) = t.angle.to_radians().sin_cos();
     let along = coppercraft_model::geom::pt((len * c).round() as i64, (len * s).round() as i64);
     let up = coppercraft_model::geom::pt((-(t.height as f64) * s).round() as i64, (t.height as f64 * c).round() as i64);
