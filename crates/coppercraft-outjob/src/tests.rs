@@ -669,6 +669,20 @@ fn a_dnp_part_is_not_fitted_in_ipc2581_step_and_assembly_pdf() {
 }
 
 #[test]
+fn a_no_bom_part_stays_on_the_ipc2581_board_but_not_in_its_bom() {
+    use coppercraft_model::sch::{Kind, PartType};
+    let mut p = led_project();
+    let d1 = p.sheets.iter_mut().flat_map(|s| &mut s.items).find_map(|i| match &mut i.kind { Kind::Component(c) if c.designator == "D1" => Some(c), _ => None }).unwrap();
+    d1.attrs.kind = PartType::StandardNoBom;
+    let (with, without) = (ipc(&led_project()).0, ipc(&p).0);
+    let count = |x: &str, s: &str| x.matches(s).count();
+    assert_eq!((count(&with, "<RefDes name=\"D1\""), count(&without, "<RefDes name=\"D1\"")), (1, 0));
+    assert_eq!(count(&with, "<RefDes "), count(&without, "<RefDes ") + 1);
+    assert_eq!(count(&with, "<Component "), count(&without, "<Component "));
+    assert!(without.contains("refDes=\"D1\""));
+}
+
+#[test]
 fn ipc2581_of_a_v_scored_panel_says_to_send_the_score_gerber() {
     use coppercraft_geom::{mm, pt};
     use coppercraft_model::pcb::{Kind, Layer};
