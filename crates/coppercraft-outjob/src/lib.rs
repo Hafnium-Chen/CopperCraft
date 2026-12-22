@@ -21,7 +21,7 @@ mod preview_tests;
 mod step_tests;
 
 pub use altium::import_altium;
-pub use outputs::{bom_table, bom_xlsx, pnp_table};
+pub use outputs::{bom_table, bom_text, not_fitted, bom_xlsx, pnp_table, xml_escape};
 
 /// A one-sheet Excel workbook of a table (header row in bold, Quantity and Item # as numbers).
 pub fn xlsx_workbook(sheet: &str, header: &[String], rows: &[Vec<String>]) -> Result<Vec<u8>> {
@@ -140,7 +140,7 @@ pub enum Units {
 pub enum BomFormat {
     Csv,
     Xlsx,
-    /// Tab-separated text, as Altium's .txt export.
+    /// Tab-separated text, one line per BOM row (opens in any spreadsheet).
     Tsv,
     Html,
 }
@@ -197,10 +197,8 @@ pub struct BomSettings {
     pub group_by: Vec<String>,
     /// Row order: column names, each optionally followed by `asc` or `desc`; the first is the most significant.
     /// Empty keeps the designator order.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub sort: Vec<String>,
     /// List the parts the variant or a DNP parameter leaves off too, marked in a `Fitted` column.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub include_not_fitted: bool,
     pub format: BomFormat,
     /// File name template; empty means `{project}-BOM.csv`.

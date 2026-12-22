@@ -344,7 +344,7 @@ fn layer_text(l: pcb::Layer, last: u8) -> String {
     }
 }
 
-cmd!(REPORTS_BOM, "reports.bill_of_materials", "Bill of Materials", "The bill of materials of board `board` as a table: `columns` and `rows` (grouped by `group_by`, default Comment, Footprint and MPN, unless `group` is false), for `variant` (default the active variant; \"\" for the base design) with its `not_fitted` parts listed apart, with `warnings` such as parts that have no MPN, and `available` (every column name you can ask for: the standard ones, then each parameter name the parts carry). `columns` picks and orders the columns; `sort` orders the rows (column names, each optionally followed by asc or desc, such as Quantity desc; default by designator); `include_not_fitted` also lists the parts left off, marked in a Fitted column; Altium's set is Designator, Comment, Description, Footprint, Quantity, Manufacturer, MPN, Supplier, Supplier PN. A part whose DNP parameter is yes, or that the variant does not fit, is left out. outjob.run and reports.export_xlsx write the same table to a file.", edits: false,
+cmd!(REPORTS_BOM, "reports.bill_of_materials", "Bill of Materials", "The bill of materials of board `board` as a table: `columns` and `rows` (grouped by `group_by`, default Comment, Footprint and MPN, unless `group` is false), for `variant` (default the active variant; \"\" for the base design) with its `not_fitted` parts (left off by the variant or a DNP parameter) listed apart, with `warnings` such as parts that have no MPN, and `available` (every column name you can ask for: the standard ones, then each parameter name the parts carry). `columns` picks and orders the columns; `sort` orders the rows (column names, each optionally followed by asc or desc, such as Quantity desc; default by designator); `include_not_fitted` also lists the parts left off, marked in a Fitted column; Altium's set is Designator, Comment, Description, Footprint, Quantity, Manufacturer, MPN, Supplier, Supplier PN. A part whose DNP parameter is yes, or that the variant does not fit, is left out. outjob.run and reports.export_xlsx write the same table to a file (xlsx, csv, tsv or html; Altium's PDF and XML BOM outputs are not built).", edits: false,
     example: json!({"board": 0, "group": true, "group_by": ["Comment", "Footprint", "MPN"], "columns": ["Designator", "Comment", "Description", "Footprint", "Quantity", "Manufacturer", "MPN", "Supplier", "Supplier PN"]}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -368,7 +368,7 @@ cmd!(REPORTS_BOM, "reports.bill_of_materials", "Bill of Materials", "The bill of
                 available.push(p.name.clone());
             }
         }
-        let not_fitted: Vec<String> = variant.as_deref().and_then(|n| s.project.variants.iter().find(|x| x.name == n)).map(|x| x.not_fitted.iter().filter(|d| b.components.iter().any(|c| c.designator == **d)).cloned().collect()).unwrap_or_default();
+        let not_fitted = coppercraft_outjob::not_fitted(&s.project, b, variant.as_deref());
         Ok(json!({"columns": columns, "rows": rows, "warnings": warnings, "variant": variant, "not_fitted": not_fitted, "available": available}))
     });
 

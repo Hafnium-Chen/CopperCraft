@@ -290,6 +290,8 @@ fn setting_label(key: &str) -> String {
         "jlcpcb" => "JLCPCB layout",
         "group" => "Group identical parts",
         "group_by" => "Group by",
+        "include_not_fitted" => "List parts not fitted",
+        "sort" => "Sort by (Column, Column desc)",
         "units" => "Units",
         "format" => "Format",
         "columns" => "Columns",
