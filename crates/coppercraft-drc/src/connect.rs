@@ -135,6 +135,9 @@ impl Ctx<'_> {
                 }
                 let inside: Vec<bool> = ring.iter().map(|q| p.fill.iter().any(|f| f.contains(*q))).collect();
                 let good = spokes_at_least(&inside, step, conductor_width);
+                if good >= spokes as usize {
+                    continue;
+                }
                 // A spoke the pad's own footprint is in the way of cannot be had; anything else
                 // can be moved. One spoke at least is always asked for.
                 let blocked = self.spokes_blocked_by_footprint(o, spokes, angle, conductor_width, air_gap, s.clearance);

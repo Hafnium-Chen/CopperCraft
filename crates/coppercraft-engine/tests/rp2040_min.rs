@@ -7,7 +7,6 @@ use coppercraft_engine::Session;
 use serde_json::{Value, json};
 
 #[test]
-#[ignore = "slow in debug: CI's full suite runs it with --ignored"]
 fn rp2040_min_example_is_clean_and_exports() {
     let script: Value = serde_json::from_str(include_str!("../../../examples/rp2040-min/design.json")).unwrap();
     let dir = std::env::temp_dir().join(format!("coppercraft-rp2040-min-{}", std::process::id()));
