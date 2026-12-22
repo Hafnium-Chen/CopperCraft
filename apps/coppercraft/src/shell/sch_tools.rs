@@ -127,7 +127,8 @@ pub struct State {
     /// The sheet a new sheet symbol stands for.
     child: Option<usize>,
     pub(super) selected_entry: Option<SelectedEntry>,
-    pub(super) symbol_menu: Option<(coppercraft_model::Id, coppercraft_model::Id)>,
+    /// The document the right-click menu was opened on, and the object under the click.
+    pub(super) menu: Option<(coppercraft_model::Id, Option<coppercraft_model::Id>)>,
     /// Design > Synchronize Sheet Entries and Ports, while its modal is open.
     pub(super) sheet_sync: Option<sheet_sync::Dialog>,
     /// For each visited child sheet, the symbol used to enter it.
@@ -167,7 +168,7 @@ pub struct State {
 
 impl Default for State {
     fn default() -> Self {
-        Self { tool: None, port: "Port1".into(), port_io: 0, entry: "Entry1".into(), entry_io: 1, child: None, selected_entry: None, symbol_menu: None, hierarchy_parents: Default::default(), text: "Text".into(), dir: 0, harness_type: "SPI".into(), harness_signals: "SCK, MOSI, MISO, CS".into(), harness_side: 0, harness_entry: "SIG1".into(), harness_name: String::new(), frame_text: "Note text".into(), pset_name: String::new(), pset_class: "Power".into(), pair_neg: false, no_erc_rule: 0, blanket_pairs: false, blanket_imp: String::new(), names: String::new(), paste_as: 0, count: 4, step: [0, -100], cols: 1, col_step: 100, increment: 1, direction: 0, fit: true, paste_ghost: None, sheet_sync: None }
+        Self { tool: None, port: "Port1".into(), port_io: 0, entry: "Entry1".into(), entry_io: 1, child: None, selected_entry: None, menu: None, hierarchy_parents: Default::default(), text: "Text".into(), dir: 0, harness_type: "SPI".into(), harness_signals: "SCK, MOSI, MISO, CS".into(), harness_side: 0, harness_entry: "SIG1".into(), harness_name: String::new(), frame_text: "Note text".into(), pset_name: String::new(), pset_class: "Power".into(), pair_neg: false, no_erc_rule: 0, blanket_pairs: false, blanket_imp: String::new(), names: String::new(), paste_as: 0, count: 4, step: [0, -100], cols: 1, col_step: 100, increment: 1, direction: 0, fit: true, paste_ghost: None, sheet_sync: None }
     }
 }
 
@@ -678,47 +679,6 @@ impl Shell {
         let params = json!({"sheet": sheet, "id": id, "entry": index, "name": name, "io": io});
         if self.engine("sch.sheet_entry.set", params).is_some() {
             self.st.selected_entry = Some(SelectedEntry { sheet, symbol: id, index, edits: self.session.edits });
-        }
-    }
-
-    /// Act on the symbol under the right-click, independently of the canvas selection.
-    pub(super) fn sch_sheet_symbol_menu(&mut self, resp: &egui::Response, raw: Option<Point>) {
-        let Some(sheet) = self.sheet_index() else { return };
-        if self.tool_active() || self.st.tool.is_some() {
-            return;
-        }
-        let Some(document) = self.session.project.sheets.get(sheet) else { return };
-        if resp.secondary_clicked() {
-            let target = raw.and_then(|at| document.items.iter().rev().find_map(|item| {
-                let sch::Kind::SheetSymbol(symbol) = &item.kind else { return None };
-                let corner = symbol.at + Point { x: symbol.size.x, y: -symbol.size.y };
-                coppercraft_model::geom::Rect::new(symbol.at, corner).contains(at).then_some(item.id)
-            }));
-            self.st.symbol_menu = target.map(|id| (document.id, id));
-        }
-        let Some((document_id, id)) = self.st.symbol_menu else { return };
-        if document_id != document.id {
-            return;
-        }
-        let Some(sch::Kind::SheetSymbol(symbol)) = document.items.iter().find(|item| item.id == id).map(|item| &item.kind) else { return };
-        let unlinked = coppercraft_connect::child_sheet(&self.session.project, symbol).is_none();
-        let (mut create, mut sync) = (false, false);
-        resp.context_menu(|ui| {
-            ui.weak(&symbol.name);
-            if ui.add_enabled(unlinked, egui::Button::new("Create Sheet From Sheet Symbol")).clicked() {
-                create = true;
-                ui.close();
-            }
-            if ui.add_enabled(!unlinked, egui::Button::new("Synchronize Sheet Entries and Ports")).clicked() {
-                sync = true;
-                ui.close();
-            }
-        });
-        if create {
-            self.engine("sch.design.create_sheet_from_symbol", json!({"sheet": sheet, "id": id.0}));
-        }
-        if sync {
-            self.sheet_sync_open(Some((sheet, id.0)));
         }
     }
 

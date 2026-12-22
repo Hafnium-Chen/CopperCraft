@@ -32,6 +32,7 @@ mod sch_extra;
 mod fp_manager;
 mod reports;
 mod rules_editor;
+mod sch_menu;
 mod sch_tools;
 mod sch_snap;
 mod wire_grips;
@@ -417,7 +418,7 @@ impl Shell {
         self.board_pick_cache = Default::default();
         self.cross.netlist = None;
         self.st.hierarchy_parents.clear();
-        self.st.symbol_menu = None;
+        self.st.menu = None;
         self.st.selected_entry = None;
         self.pn.pe.sel = None;
         self.messages.clear(msgs::Dest::Messages);

@@ -426,8 +426,8 @@ impl Shell {
         if click == Click::Double && self.tool == Tool::Select && self.opts.carry == 0 && !self.opts.shift {
             if self.select_sheet_entry(raw, tol) {
                 self.dispatch("edit.properties");
-            } else if let Some(Sel::Sheet { sheet, id }) = self.pick_at(raw, tol) {
-                self.open_clicked_sheet_symbol(sheet, id);
+            } else if let Some(hit) = self.pick_at(raw, tol) {
+                self.sch_double_click(hit);
             }
             return;
         }
@@ -542,6 +542,8 @@ impl Shell {
         self.plan_guard();
         let tol = (PICK_PX / xf.zoom * view::NM_PER_MIL) as Coord;
         let raw = self.dev.cursor.or_else(|| resp.hover_pos().map(|s| xf.world(s)));
+        // Read before the click: the right click that ends a tool must not also open the menu.
+        let busy = self.tool != Tool::Select || self.opts.carry != 0;
         if let Some(raw) = raw {
             let ctrl = resp.ctx.input(|i| i.modifiers.command || i.modifiers.ctrl);
             self.opts.shift = resp.ctx.input(|i| i.modifiers.shift) || self.dev.shift;
@@ -574,7 +576,7 @@ impl Shell {
         }
         // The net under the cursor, for the status bar.
         self.lib_board_menu(resp, raw, tol);
-        self.sch_sheet_symbol_menu(resp, raw);
+        self.sch_menu(resp, raw, tol, busy);
         self.hover_net = raw.filter(|_| !self.plan_on()).and_then(|q| {
             let b = self.session.project.boards.get(self.board_index()?)?;
             Some(view::copper_at(b, q, tol)?.and_then(|n| b.net_name(n)).unwrap_or("No Net").to_string())
