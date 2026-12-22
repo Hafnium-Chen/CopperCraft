@@ -268,8 +268,9 @@ fn sheet_frame(head: Option<&Record>) -> coppercraft_model::sch::SheetFrame {
     }
 }
 
-/// Bumped when the importer starts keeping something write-back would otherwise remove from a
-/// SchDoc (1: pictures, `=CurrentDate` and `=CurrentTime`).
+/// Bumped when the importer starts keeping something write-back would otherwise remove or move
+/// (1: a sheet's pictures, `=CurrentDate` and `=CurrentTime`; a board's courtyards on Mechanical
+/// 15 and 16, which change places when a part is on the bottom).
 pub(crate) const IMPORT_REV: u32 = 1;
 
 /// Altium's special strings: a text that is `=Name` shows the sheet's parameter Name, else the

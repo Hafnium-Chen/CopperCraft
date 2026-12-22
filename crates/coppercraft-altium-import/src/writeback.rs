@@ -74,11 +74,19 @@ pub fn export(project: &Project, source: &Path, dir: &Path) -> Result<Report, Er
 pub fn render(project: &Project, source: &Path) -> Result<(Vec<(String, Vec<u8>)>, Report), Error> {
     let src_dir = source.parent().unwrap_or(Path::new(".")).to_path_buf();
     let mut rel: Vec<PathBuf> = vec![];
+    let mut changed_params = None;
     match ext(source).as_str() {
         "prjpcb" => {
             let text = std::fs::read(source).map_err(io(source))?;
             rel.push(PathBuf::from(file_name(source)));
-            for d in crate::prj::Prj::parse(&String::from_utf8_lossy(&text)).documents() {
+            let prj = crate::prj::Prj::parse(&String::from_utf8_lossy(&text));
+            // The project file is copied as it is, so say when its parameters no longer match.
+            let mut was = Project::new("");
+            prj.apply(&mut was);
+            if was.params != project.params {
+                changed_params = Some(format!("{}: changed project parameters (the Net Identifier Scope and ERC settings are among them) are not written back to the .PrjPcb yet: change them in Altium under Project Options", file_name(source)));
+            }
+            for d in prj.documents() {
                 let r = PathBuf::from(d.replace('\\', "/"));
                 if src_dir.join(&r).is_file() {
                     rel.push(r);
@@ -104,8 +112,15 @@ pub fn render(project: &Project, source: &Path) -> Result<(Vec<(String, Vec<u8>)
         {
             return Err(Error::Reimport(s.name.clone()));
         }
+        if ext(r) == "pcbdoc"
+            && let Some(b) = project.boards.iter().find(|b| b.file.eq_ignore_ascii_case(&name))
+            && b.imported < crate::sch::IMPORT_REV
+        {
+            return Err(Error::ReimportBoard(b.name.clone()));
+        }
     }
     let mut report = Report::default();
+    report.warnings.extend(changed_params);
     let mut files = vec![];
     for r in rel {
         let from = src_dir.join(&r);
@@ -250,7 +265,7 @@ fn fields(cv: &Conv, it: &Item, pl: Option<Placement>) -> Result<Vec<f64>, Strin
         Kind::Text(t) => {
             let q = at(pl, t.at);
             let mirror = t.mirror ^ pl.is_some_and(|pl| pl.mirror);
-            vec![u(q.x), u(q.y), pl.map_or(t.angle, |pl| norm(t.angle + pl.rotation)), net, lay(t.layer)?, u(t.height), u(t.stroke), f64::from(u8::from(mirror))]
+            vec![u(q.x), u(q.y), pl.map_or(t.angle, |pl| norm(if pl.mirror { pl.rotation - t.angle } else { pl.rotation + t.angle })), net, lay(t.layer)?, u(t.height), u(t.stroke), f64::from(u8::from(mirror))]
         }
         Kind::Fill { layer, a, b, angle } => {
             let (mut a, mut b, mut ang) = (*a, *b, *angle);
@@ -692,14 +707,15 @@ fn carry(doc: &mut PcbDoc, cv: &Conv, ci: u16, m: Move, seen: &dyn Fn(u32) -> bo
             count(report, s);
         }
     }
-    let dr = m.new.rotation - m.old.rotation;
     for (i, t) in doc.texts_mut().iter_mut().enumerate() {
         if t.component() == Some(ci) && !seen(i as u32) {
             let (x, y) = m.p(f64::from(t.x()), f64::from(t.y()));
             t.set_x(x.round() as i32);
             t.set_y(y.round() as i32);
-            if dr != 0.0 {
-                t.set_rotation(norm(t.rotation() + dr));
+            // Record angles, not frame angles: this is also right for a text that changes side.
+            let turned = m.angle(t.rotation());
+            if turned != norm(t.rotation()) {
+                t.set_rotation(turned);
             }
             if flips {
                 t.set_mirrored(!t.mirrored());

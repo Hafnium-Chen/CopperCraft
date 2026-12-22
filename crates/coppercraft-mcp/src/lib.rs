@@ -157,7 +157,10 @@ impl CoppercraftTools {
                     return text_result(format!("no board {index}: the project has {} (pcb_board_add makes one)", p.boards.len()), true);
                 };
                 // A panel shows every copy of its Embedded Board Arrays.
-                let flat = (!b.arrays.is_empty()).then(|| coppercraft_model::panel::flatten(p, index).ok()).flatten();
+                let flat = match (!b.arrays.is_empty()).then(|| coppercraft_model::panel::flatten(p, index)).transpose() {
+                    Ok(f) => f,
+                    Err(e) => return text_result(e, true),
+                };
                 let b = flat.as_ref().unwrap_or(b);
                 let layers = match parse_layers(&a["layers"], b.stack.copper_count().max(2)) {
                     Ok(l) => l,

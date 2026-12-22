@@ -51,6 +51,8 @@ pub struct Files {
     pub unmapped_rules: Vec<String>,
     /// The `.kicad_wks` drawing sheet made from the first sheet's template.
     pub worksheet: Option<PathBuf>,
+    /// Copper and mask data the export could not write, each naming the parts. Not exported.
+    pub warnings: Vec<String>,
 }
 
 impl Files {
@@ -166,6 +168,7 @@ pub fn write_project(project: &Project, dir: &Path, name: &str) -> Result<Files,
         let p = dir.join(file);
         write(&p, &pcb::board_file(b, bi, &fpn).to_text())?;
         files.boards.push(p);
+        files.warnings.extend(pcb::unwritten(b));
     }
 
     // Libraries and tables.
