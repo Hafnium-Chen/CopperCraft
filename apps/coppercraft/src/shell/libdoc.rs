@@ -42,12 +42,18 @@ fn mm(c: Coord) -> String {
 /// Set Reference's menu commands (E,F,1 / E,F,C / E,F,L).
 const SET_REFERENCE: [&str; 3] = ["edit.set_reference.pin1", "edit.set_reference.center", "edit.set_reference.location"];
 
+/// Starts Edit Footprint's status lines; opening a part takes them off again.
+const EDIT_FOOTPRINT: &str = "Edit Footprint";
+
 impl Shell {
     /// Show the open part `id` at its symbol (Schematic) or footprint (Pcb) tab.
     pub(super) fn lib_show(&mut self, id: &str, kind: DocKind) {
         self.rebuild_docs();
         let Some(i) = self.session.editing.iter().position(|p| p.id.eq_ignore_ascii_case(id)) else { return };
         let Some(d) = self.docs.iter().position(|d| d.index == PART_DOC + i && d.kind == kind) else { return };
+        if self.notice.starts_with(EDIT_FOOTPRINT) {
+            self.notice.clear();
+        }
         self.active = d;
         self.home.active = false;
         self.tool = Tool::Select;
@@ -92,12 +98,13 @@ impl Shell {
             })
         });
         let Some((board, d)) = picked else {
-            self.messages.push("Edit Footprint: select a component on the board first (or right-click it)".into());
+            self.notice = format!("{EDIT_FOOTPRINT}: select a component on the board first (or right-click it)");
+            self.messages.push(self.notice.clone());
             return;
         };
         match part_to_edit(&self.session, board, &d) {
             Ok(id) => self.lib_edit_footprint(&id),
-            Err(e) => self.messages.push(format!("Edit Footprint: {e}")),
+            Err(e) => self.transfer_failed(EDIT_FOOTPRINT, &e.to_string()),
         }
     }
 
@@ -510,7 +517,14 @@ mod tests {
         let id = s.session.project.boards[0].components.iter().find(|c| c.designator == d).unwrap().id.0;
         s.session.run("edit.select", json!({"items": [{"in": "board", "board": 0, "id": id}]})).unwrap();
         s.dispatch("pcb.edit_footprint");
-        s.session.editing.first().map(|p| p.id.clone()).ok_or_else(|| s.messages.last().cloned().unwrap_or_default())
+        if let Some(p) = s.session.editing.first() {
+            assert_eq!(s.notice, "", "an opened part takes the last refusal off the status bar");
+            return Ok(p.id.clone());
+        }
+        assert_eq!(s.notice, "Edit Footprint failed: see Messages");
+        assert_eq!(s.messages.design_len(), 1, "one row in the Messages panel");
+        assert_eq!(s.messages.items.last().unwrap().sev, super::super::msgs::Sev::Error);
+        Err(s.messages.last().cloned().unwrap())
     }
 
     #[test]
@@ -547,5 +561,21 @@ mod tests {
         assert!(e.contains("R1") && e.contains("TWIN-CHOSEN"), "{e}");
         // One part left with that footprint: no doubt which.
         assert_eq!(opened(edit_from_board(&mut s, "R2")), "TWIN-LAST");
+
+        // In no library at all.
+        s.session.library.parts.retain(|p| p.id != "TWIN-LAST");
+        let e = edit_from_board(&mut s, "R2").unwrap_err();
+        assert!(e.contains("R2") && e.contains("PCB Library"), "{e}");
+
+        // Nothing selected: the status line says what to do. Another command's failure stays put.
+        s.active = s.docs.iter().position(|d| d.kind == DocKind::Pcb).unwrap();
+        s.session.selection.clear();
+        s.dispatch("pcb.edit_footprint");
+        assert!(s.notice.contains("select a component"), "{}", s.notice);
+        s.lib_edit_footprint("CAP-0603");
+        assert_eq!(s.notice, "");
+        s.transfer_failed("Gerber Files", "no outline");
+        s.lib_edit_footprint("CAP-0603");
+        assert_eq!(s.notice, "Gerber Files failed: see Messages");
     }
 }
