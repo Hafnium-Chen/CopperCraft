@@ -190,11 +190,15 @@ fn replace(s: &mut Session, t: &Target, part: &Part, value: Option<String>) -> R
         let fp_changed = was_fp != part.footprint.name || old.is_none_or(|o| o.footprint != part.footprint);
         let earlier = coppercraft_model::param(&c.params, REPLACED);
         let mut names: Vec<&str> = earlier.into_iter().flat_map(|v| v.split('|')).collect();
+        // Coming back to an earlier footprint: drop its old marker, or Update PCB would reset the part's
+        // board-edited pads every time. Done before the push, so a footprint with the same name and other
+        // pads is still marked for a swap.
+        if was_fp != part.footprint.name {
+            names.retain(|n| *n != part.footprint.name);
+        }
         if fp_changed && !was_fp.is_empty() && !names.contains(&was_fp.as_str()) {
             names.push(&was_fp);
         }
-        // Never the footprint it has now: Update PCB would reset its board-edited pads every time.
-        names.retain(|n| *n != part.footprint.name);
         dropped.extend(lost_hidden(c).map(str::to_string));
         if !names.is_empty() {
             next.params.push(Param { name: REPLACED.into(), value: names.join("|") });
@@ -407,6 +411,36 @@ mod tests {
         let u = s.run("pcb.update_from_schematic", json!({})).unwrap();
         assert!(u.get("swapped_footprints").is_none(), "{u}");
         assert!(s.project.boards[0].components[0].footprint == edited);
+    }
+
+    #[test]
+    fn same_footprint_name_with_other_pads_is_still_swapped() {
+        let mut s = Session::default();
+        s.run("sch.sheet.add", json!({"name": "Top"})).unwrap();
+        let mut other = s.library.get("RES-0603").unwrap().clone();
+        other.id = "RES-0603-WIDE".into();
+        for i in &mut other.footprint.items {
+            if let coppercraft_model::pcb::Kind::Pad(p) = &mut i.kind {
+                p.size.x += 200_000;
+            }
+        }
+        let pad_sizes = |f: &coppercraft_model::pcb::Footprint| -> Vec<_> {
+            f.items.iter().filter_map(|i| match &i.kind { coppercraft_model::pcb::Kind::Pad(p) => Some(p.size), _ => None }).collect()
+        };
+        let wide = pad_sizes(&other.footprint);
+        let mut same = other.clone();
+        same.id = "RES-0603-WIDE-2".into();
+        s.library.add([other, same]);
+        s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["1000mil", "1000mil"], "designator": "R1"})).unwrap();
+        s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+        s.run("pcb.update_from_schematic", json!({})).unwrap();
+        // A second replace with identical pads, before the board is updated, keeps the mark.
+        for p in ["RES-0603-WIDE", "RES-0603-WIDE-2"] {
+            s.run("sch.component.replace", json!({"designator": "R1", "part": p})).unwrap();
+        }
+        let u = s.run("pcb.update_from_schematic", json!({})).unwrap();
+        assert_eq!(u["swapped_footprints"], json!(["R1"]), "{u}");
+        assert_eq!(pad_sizes(&s.project.boards[0].components[0].footprint), wide);
     }
 
     #[test]
