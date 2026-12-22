@@ -81,6 +81,19 @@ fn sk_path(paths: &[&[Xy]], close: bool) -> Option<tiny_skia::Path> {
 }
 
 impl Canvas for Pixmap {
+    /// Text in the bundled Arial-metric face: the stroke font has capitals only, which makes
+    /// "1m" and "1M" look alike.
+    fn font_text(&mut self, s: &str, at: Xy, size: f32, angle: f32, anchor: (f32, f32), rgb: u32) -> bool {
+        const FACE: &str = "Liberation Sans";
+        // Outlines in thousandths of a pixel, Y up, around `at`.
+        let m = coppercraft_gerber::ttf::em_metrics(&coppercraft_gerber::ttf::face(FACE, false, false));
+        let cell = (f64::from(size) * (m.ascender - m.descender) * 1000.0).round() as Coord;
+        for poly in coppercraft_gerber::ttf::placed(s, FACE, false, false, cell, pt(0, 0), f64::from(angle), (f64::from(anchor.0), f64::from(anchor.1))) {
+            let rings: Vec<Vec<Xy>> = std::iter::once(&poly.outline).chain(&poly.holes).map(|r| r.iter().map(|p| (at.0 + p.x as f32 / 1000.0, at.1 - p.y as f32 / 1000.0)).collect()).collect();
+            Canvas::fill(self, &rings.iter().map(Vec::as_slice).collect::<Vec<_>>(), rgb, 255);
+        }
+        true
+    }
     fn stroke(&mut self, paths: &[&[Xy]], close: bool, width: f32, rgb: u32, alpha: u8) {
         let Some(path) = sk_path(paths, close) else { return };
         let stroke = Stroke { width: width.max(0.75), line_cap: LineCap::Round, line_join: LineJoin::Round, ..Stroke::default() };
@@ -267,10 +280,16 @@ impl<'a> View<'a> {
         let rgb = self.tint.color.unwrap_or(rgb);
         let at = if self.box_bottom && anchor.1 == 0.0 { at + pt(0, (height as f64 * sch::EM * 0.212).round() as Coord).rotated(angle) } else { at };
         // Upright text on a page that is not seen from below goes in the font, readable as Altium
-        // keeps it (turned half round when it would read upside down).
-        if !mirror && self.sx > 0.0 && self.sy > 0.0 && !text.contains('\n') {
+        // keeps it (turned half round when it would read upside down). `sy` only says whether the
+        // canvas counts down (a picture) or up (a PDF page).
+        if !mirror && self.sx > 0.0 {
             let (a, an) = if upside_down(angle) && !self.as_is { (angle - 180.0, (1.0 - anchor.0, 1.0 - anchor.1)) } else { (angle, anchor) };
-            if self.canvas.font_text(text, self.xy(at), self.len(height) * sch::EM as f32, a as f32, (an.0 as f32, an.1 as f32), rgb) {
+            // A line at a time, one height apart.
+            let drawn = text.lines().enumerate().all(|(i, line)| {
+                let position = at + pt(0, -(i as i64) * height).rotated(angle);
+                self.canvas.font_text(line, self.xy(position), self.len(height) * sch::EM as f32, a as f32, (an.0 as f32, an.1 as f32), rgb)
+            });
+            if drawn {
                 return;
             }
         }
