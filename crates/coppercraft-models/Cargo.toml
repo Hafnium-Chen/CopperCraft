@@ -11,6 +11,9 @@ coppercraft-model = { path = "../coppercraft-model" }
 # SolidCraft's STEP reader and mesher, and the mesh type, at the same pinned rev as the UI crates.
 solidcraft-io = { git = "https://github.com/tangency-labs/solidcraft", rev = "feb7a6ceaafe7c436fd439ac3932cfeb60b3b636" }
 cad-mesh = { git = "https://github.com/tangency-labs/solidcraft", rev = "feb7a6ceaafe7c436fd439ac3932cfeb60b3b636" }
+cad-values = { git = "https://github.com/tangency-labs/solidcraft", rev = "feb7a6ceaafe7c436fd439ac3932cfeb60b3b636" }
+# Keys the on-disk mesh cache; bump `disk::MESHER` in src/disk.rs when the rev above changes.
+sha2 = "0.10"
 
 [lints]
 workspace = true
