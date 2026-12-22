@@ -13,6 +13,7 @@ use serde_json::json;
 
 mod array;
 mod nav;
+pub(super) mod paste;
 
 #[derive(Clone, PartialEq)]
 pub enum Tool {
@@ -147,11 +148,13 @@ pub struct State {
     col_step: i64,
     increment: i64,
     fit: bool,
+    /// The paste tool's ghost (sch_tools/paste.rs).
+    paste_ghost: Option<paste::Ghost>,
 }
 
 impl Default for State {
     fn default() -> Self {
-        Self { tool: None, port: "Port1".into(), port_io: 0, entry: "Entry1".into(), entry_io: 1, child: None, selected_entry: None, symbol_menu: None, hierarchy_parents: Default::default(), text: "Text".into(), dir: 0, harness_type: "SPI".into(), harness_signals: "SCK, MOSI, MISO, CS".into(), harness_side: 0, harness_entry: "SIG1".into(), harness_name: String::new(), frame_text: "Note text".into(), pset_name: String::new(), pset_class: "Power".into(), pair_neg: false, no_erc_rule: 0, blanket_pairs: false, blanket_imp: String::new(), names: String::new(), paste_as: 0, count: 4, step: [0, -100], cols: 1, col_step: 100, increment: 1, fit: true }
+        Self { tool: None, port: "Port1".into(), port_io: 0, entry: "Entry1".into(), entry_io: 1, child: None, selected_entry: None, symbol_menu: None, hierarchy_parents: Default::default(), text: "Text".into(), dir: 0, harness_type: "SPI".into(), harness_signals: "SCK, MOSI, MISO, CS".into(), harness_side: 0, harness_entry: "SIG1".into(), harness_name: String::new(), frame_text: "Note text".into(), pset_name: String::new(), pset_class: "Power".into(), pair_neg: false, no_erc_rule: 0, blanket_pairs: false, blanket_imp: String::new(), names: String::new(), paste_as: 0, count: 4, step: [0, -100], cols: 1, col_step: 100, increment: 1, fit: true, paste_ghost: None }
     }
 }
 

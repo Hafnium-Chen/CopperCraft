@@ -102,6 +102,7 @@ mod sch_audit;
 mod sch_design;
 mod sch_more;
 mod edit2;
+pub use edit2::unannotated;
 mod kicad;
 mod find;
 mod labels;

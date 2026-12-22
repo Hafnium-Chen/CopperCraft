@@ -578,6 +578,7 @@ impl Shell {
         if let (Some(raw), Tool::Route { .. }) = (raw, &self.tool) {
             self.live_move(self.tool_point(raw, tol));
         }
+        self.paste_ghost_sync();
         if let Some(raw) = raw {
             self.draw_tool(p, &xf, self.tool_point(raw, tol));
             if self.kind() == DocKind::Schematic {
@@ -907,6 +908,7 @@ impl Shell {
                 p.text(c, Align2::LEFT_BOTTOM, text, FontId::proportional(xf.len(2_540_000).max(9.0)), Color32::BLACK);
             }
             Tool::Paste { clip } => {
+                self.paste_ghost_draw(p, xf, clip, at);
                 cross(navy);
                 let n = ["sheet_items", "board_items", "components"].iter().filter_map(|k| clip[k].as_array()).map(Vec::len).sum::<usize>();
                 p.text(c + egui::vec2(8.0, 8.0), Align2::LEFT_TOP, format!("Paste {n}"), FontId::proportional(11.0), navy);

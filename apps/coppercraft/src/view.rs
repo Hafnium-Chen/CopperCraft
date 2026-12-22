@@ -560,6 +560,46 @@ fn sheet_items(
     view
 }
 
+/// Copied sheet objects drawn as they will land, for the paste tool: built once per clipboard,
+/// then drawn each frame moved by the paste offset.
+pub struct SheetGhost {
+    sheet: sch::Sheet,
+    cache: SheetCache,
+}
+
+impl SheetGhost {
+    pub fn new(items: Vec<sch::Item>, font: sch::Font) -> Self {
+        let sheet = sch::Sheet { items, system_font: font, ..Default::default() };
+        let room = sch::LabelRoom::new(&sheet);
+        let cache = SheetCache {
+            labels: sheet.items.iter().map(|i| if let sch::Kind::Component(c) = &i.kind { Some(room.labels(c)) } else { None }).collect(),
+            junctions: sch::junction_points(&sheet),
+            pin_ends: pin_ends(&sheet).into_iter().collect(),
+            boxes: vec![None; sheet.items.len()],
+            ..Default::default()
+        };
+        Self { sheet, cache }
+    }
+
+    #[cfg(test)]
+    pub fn len(&self) -> usize {
+        self.sheet.items.len()
+    }
+
+    #[cfg(test)]
+    pub fn designators(&self) -> Vec<String> {
+        self.sheet.items.iter().filter_map(|i| if let sch::Kind::Component(c) = &i.kind { Some(c.designator.clone()) } else { None }).collect()
+    }
+
+    /// Draw faintly, every object moved by `delta`: the view is shifted rather than the objects.
+    pub fn draw(&self, p: &egui::Painter, xf: &Xf, delta: Point) {
+        let xf = Xf { centre: xf.centre - vec2(delta.x as f32 / NM_PER_MIL, delta.y as f32 / NM_PER_MIL), ..*xf };
+        let mut p = p.clone();
+        p.multiply_opacity(0.6);
+        sheet_cached(&p, &xf, &self.cache, &self.sheet);
+    }
+}
+
 /// Everything placed on a sheet, for Fit All Objects.
 pub fn sheet_extent(sheet: &sch::Sheet) -> coppercraft_model::geom::Rect {
     let mut r = coppercraft_model::geom::Rect::EMPTY;

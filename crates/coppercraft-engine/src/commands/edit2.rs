@@ -64,7 +64,7 @@ pub(super) fn collect(s: &Session, items: &[Sel]) -> Result<Clip> {
 }
 
 /// "R12" -> "R?": a pasted part gets a fresh designator when the design is annotated again.
-fn unannotated(d: &str) -> String {
+pub fn unannotated(d: &str) -> String {
     format!("{}?", d.trim_end_matches('?').trim_end_matches(|c: char| c.is_ascii_digit()))
 }
 
