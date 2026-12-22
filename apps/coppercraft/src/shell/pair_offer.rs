@@ -217,6 +217,58 @@ mod tests {
     }
 
     #[test]
+    fn a_rejected_destination_keeps_the_pair_start_pad() {
+        use super::super::tools::Click;
+
+        let mut s = blanket_shell();
+        for (designator, x) in [("R1", "10mm"), ("R2", "20mm"), ("R5", "30mm")] {
+            s.session.run("pcb.component.place", json!({"board": 0, "designator": designator, "at": [x, "10mm"]})).unwrap();
+        }
+        let pad = |designator: &str, number: &str| {
+            let board = &s.session.project.boards[0];
+            let part = board.components.iter().find(|c| c.designator == designator).unwrap();
+            part.footprint.items.iter().find_map(|i| match &i.kind {
+                coppercraft_model::pcb::Kind::Pad(p) if p.name == number => Some(part.placement.apply(p.at)),
+                _ => None,
+            }).unwrap()
+        };
+        let start = pad("R1", "2");
+        let incomplete = pad("R2", "1");
+        let wrong_pair = pad("R5", "2");
+        assert!(s.pair_tool("pcb.route.diff_pair"));
+        assert!(s.pair_tool_click(start, Click::Left, 100_000));
+        let chosen = Tool::DiffPair { from: Some(("R1".into(), "USB_D".into(), start)) };
+        assert!(s.tool == chosen);
+        let before = s.session.project.boards[0].items.clone();
+        for target in [wrong_pair, incomplete] {
+            assert!(s.pair_tool_click(target, Click::Left, 100_000));
+            assert!(s.tool == chosen, "the dashed line still starts at the selected pad");
+            assert_eq!(s.session.project.boards[0].items, before);
+        }
+
+        // An explicit pair may share the negative net of a pair inferred from names.
+        s.session.run("pcb.diff_pair.delete", json!({"name": "USB_D"})).unwrap();
+        s.session.run("pcb.diff_pair.set", json!({"name": "AUX", "positive": "SLOW", "negative": "USB_D_N"})).unwrap();
+        let board = &mut s.session.project.boards[0];
+        let neg = board.net("USB_D_N").unwrap();
+        let r2 = board.components.iter_mut().find(|c| c.designator == "R2").unwrap();
+        for item in &mut r2.footprint.items {
+            if let coppercraft_model::pcb::Kind::Pad(p) = &mut item.kind
+                && p.name == "1"
+            {
+                p.net = Some(neg);
+                item.net = Some(neg);
+            }
+        }
+        let first = coppercraft_route::pairs(board).into_iter().find(|p| p.pos == neg || p.neg == neg).unwrap();
+        assert_eq!(first.name, "AUX");
+        let error = s.session.run("pcb.route.diff_pair", json!({"board": 0, "from": "R1", "to": "R2", "pair": "USB_D"})).unwrap_err();
+        assert!(s.pair_tool_click(incomplete, Click::Left, 100_000));
+        assert_eq!(s.messages.items.last().unwrap().text, error.to_string());
+        assert!(s.tool == chosen, "the selected pair and its start pad stay fixed");
+    }
+
+    #[test]
     fn a_route_started_on_a_pair_offers_the_pair() {
         let mut s = blanket_shell();
         // The pair's rules name the 90R diff profile: the hint carries the target.

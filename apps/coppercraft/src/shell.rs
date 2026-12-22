@@ -1165,10 +1165,11 @@ fn show_entries(ui: &mut egui::Ui, entries: &[outline::Node], chosen: &mut Optio
 }
 
 impl eframe::App for Shell {
-    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw: &mut egui::RawInput) {
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
         native_menu::note_cmd_w(&raw.events);
         self.dock_raw_input(raw);
         self.dev_raw_input(raw);
+        self.pcb_tab_raw_input(ctx, raw);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
@@ -1191,8 +1192,7 @@ impl eframe::App for Shell {
             self.handle_keys(&ctx);
         }
         self.sync_recent_menus();
-        self.native_menu_frame(&ctx);
-        if self.window_menu_bar() {
+        if !self.native_menu_frame(&ctx) {
             egui::Panel::top("menu").show(ui, |ui| self.menu_bar(ui));
         }
         if viewcmds::status_shown() {
