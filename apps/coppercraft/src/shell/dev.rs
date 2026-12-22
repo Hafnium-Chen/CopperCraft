@@ -83,6 +83,12 @@ pub struct Fps {
     op: Vec<f32>,
 }
 
+impl Fps {
+    pub(super) fn has_frames(&self) -> bool {
+        self.left > 0
+    }
+}
+
 fn stats(v: &mut [f32]) -> String {
     if v.is_empty() {
         return "none".into();
@@ -218,6 +224,7 @@ impl Shell {
         ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaintWhileHidden);
         ctx.request_repaint();
         if waiting {
+            f.last = None;
             return;
         }
         self.dev.frame += 1;

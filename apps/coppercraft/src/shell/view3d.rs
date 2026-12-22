@@ -30,6 +30,7 @@ struct PendingScene {
     key: BuildKey,
     result: mpsc::Receiver<SceneBuild>,
     timing_note: &'static str,
+    discard: bool,
 }
 
 impl PendingScene {
@@ -45,7 +46,7 @@ impl PendingScene {
             let _ = tx.send(SceneBuild { scene, cache, elapsed_ms });
             ctx.request_repaint();
         })?;
-        Ok(Self { board: index, key, result, timing_note })
+        Ok(Self { board: index, key, result, timing_note, discard: false })
     }
 }
 
@@ -87,6 +88,16 @@ struct State {
 }
 
 impl State {
+    fn clear_views(&mut self) {
+        self.on.clear();
+        self.timed = 0;
+        // The previous worker still owns its snapshot. Preserve the slot until it replies
+        // so rapid project changes cannot start several large builds at the same time.
+        if let Some(job) = &mut self.pending {
+            job.discard = true;
+        }
+    }
+
     fn poll_scene(&mut self, key: BuildKey) {
         let Some(job) = &self.pending else { return };
         let result = job.result.try_recv();
@@ -94,6 +105,9 @@ impl State {
             return;
         }
         let job = self.pending.take().unwrap();
+        if job.discard {
+            return;
+        }
         let Some(board) = self.on.get_mut(&job.board) else { return };
         match result {
             Ok(SceneBuild { scene, cache, elapsed_ms }) => {
@@ -145,17 +159,16 @@ impl Shell {
     }
 
     pub(super) fn v3_reset(&self) {
-        let mut s = st();
-        s.on.clear();
-        s.pending = None;
-        s.timed = 0;
+        st().clear_views();
     }
 
     pub(super) fn v3_benchmark_waiting(&self) -> bool {
         let Some(index) = self.v3_board().filter(|_| timing()) else { return false };
         let key = self.v3_key();
-        st().on.get(&index).is_some_and(|board| {
-            board.failed != Some(key) && board.built.as_ref().is_none_or(|(current, _)| *current != key)
+        let s = st();
+        s.on.get(&index).is_some_and(|board| {
+            board.failed != Some(key) && (board.built.as_ref().is_none_or(|(current, _)| *current != key)
+                || s.pending.as_ref().is_some_and(|job| job.board == index && !job.discard))
         })
     }
 
@@ -221,7 +234,9 @@ impl Shell {
         let timing = timing();
         // Timing runs: rebuild every 30th frame as an edit would, and select another part and
         // pick at the centre every 10th, as a click does.
-        let (rebuild, reselect) = (timing && s.timed % 30 == 29, timing && s.timed % 10 == 9);
+        let sample = self.dev.fps.as_ref().is_none_or(|fps| fps.has_frames());
+        let rebuild = timing && sample && s.timed % 30 == 29;
+        let reselect = timing && s.timed % 10 == 9;
         let fake_sel = s.timed / 10;
         // Every other timed rebuild starts from an empty cache, as every build did before it.
         let cold = rebuild && (s.timed / 30) % 2 == 0;
@@ -243,6 +258,9 @@ impl Shell {
                 Err(_) => v.failed = Some(key),
             }
         }
+        // Time orbit frames separately from the background builds the benchmark requests.
+        let timing = timing && !s.pending.as_ref().is_some_and(|job| job.board == bi && !job.discard);
+        let reselect = reselect && timing;
         let v = s.on.get_mut(&bi).unwrap();
         let Some((_, b3)) = v.built.as_ref().filter(|(built, _)| *built == key).cloned() else {
             let failed = v.failed == Some(key);
@@ -473,7 +491,7 @@ mod tests {
         state.on.insert(0, Board::default());
         let key = (0, 1);
         let (tx, result) = mpsc::channel();
-        state.pending = Some(PendingScene { board: 0, key, result, timing_note: "" });
+        state.pending = Some(PendingScene { board: 0, key, result, timing_note: "", discard: false });
         state.poll_scene(key);
         assert!(state.pending.is_some());
         assert!(state.on[&0].built.is_none());
@@ -486,7 +504,7 @@ mod tests {
         assert!(state.on[&0].built.is_none());
 
         let (tx, result) = mpsc::channel();
-        state.pending = Some(PendingScene { board: 0, key: edited, result, timing_note: "" });
+        state.pending = Some(PendingScene { board: 0, key: edited, result, timing_note: "", discard: false });
         assert!(tx.send(SceneBuild { scene, cache: BodyCache::default(), elapsed_ms: 0.0 }).is_ok());
         state.poll_scene(edited);
         assert_eq!(state.on[&0].built.as_ref().unwrap().0, edited);
@@ -494,11 +512,28 @@ mod tests {
     }
 
     #[test]
+    fn replacing_the_project_keeps_the_worker_slot_until_the_old_build_finishes() {
+        let mut state = State::default();
+        let key = (0, 0);
+        let (tx, result) = mpsc::channel();
+        state.pending = Some(PendingScene { board: 0, key, result, timing_note: "", discard: false });
+        state.clear_views();
+        state.on.insert(0, Board::default());
+        state.poll_scene(key);
+        assert!(state.pending.as_ref().unwrap().discard);
+        let scene = coppercraft_3d::build(&pcb::Board::default(), &coppercraft_3d::NoModels);
+        assert!(tx.send(SceneBuild { scene, cache: BodyCache::default(), elapsed_ms: 0.0 }).is_ok());
+        state.poll_scene(key);
+        assert!(state.pending.is_none());
+        assert!(state.on[&0].built.is_none());
+    }
+
+    #[test]
     fn leaving_3d_discards_the_finished_scene_and_a_disconnected_worker_can_be_retried() {
         let mut state = State::default();
         let key = (0, 1);
         let (tx, result) = mpsc::channel();
-        state.pending = Some(PendingScene { board: 0, key, result, timing_note: "" });
+        state.pending = Some(PendingScene { board: 0, key, result, timing_note: "", discard: false });
         let scene = coppercraft_3d::build(&pcb::Board::default(), &coppercraft_3d::NoModels);
         assert!(tx.send(SceneBuild { scene, cache: BodyCache::default(), elapsed_ms: 0.0 }).is_ok());
         state.poll_scene(key);
@@ -507,7 +542,7 @@ mod tests {
 
         state.on.insert(0, Board::default());
         let (tx, result) = mpsc::channel();
-        state.pending = Some(PendingScene { board: 0, key, result, timing_note: "" });
+        state.pending = Some(PendingScene { board: 0, key, result, timing_note: "", discard: false });
         drop(tx);
         state.poll_scene(key);
         assert!(state.pending.is_none());
