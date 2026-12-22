@@ -37,6 +37,9 @@ pub struct Netlist {
     /// highlighting a net on the sheets.
     #[serde(skip)]
     pub items: BTreeMap<(usize, coppercraft_model::Id), String>,
+    /// Net labels that touch no wire, bus, pin or other connection, by (sheet, item id).
+    #[serde(skip)]
+    pub loose_labels: std::collections::BTreeSet<(usize, coppercraft_model::Id)>,
     /// Ports in the same compiled connection share a group, even without component pins.
     #[serde(skip)]
     pub port_groups: BTreeMap<(usize, coppercraft_model::Id), usize>,
@@ -282,6 +285,7 @@ pub fn netlist_of(design: &channels::Design) -> Netlist {
     let mut ports: Vec<(usize, String, usize, bool)> = vec![];
     let mut entries: Vec<(usize, usize, String, usize, bool)> = vec![]; // (sheet, child, name, node, on bus)
     let mut symbol_notes: Vec<(usize, String, Option<usize>)> = vec![];
+    let mut loose_labels = std::collections::BTreeSet::new();
     let mut item_nodes: Vec<(usize, coppercraft_model::Id, usize)> = vec![];
     let mut port_nodes = Vec::new();
 
@@ -289,6 +293,7 @@ pub fn netlist_of(design: &channels::Design) -> Netlist {
         // Every connectable thing on this sheet: (node, kind of contact).
         let mut segs: Vec<(usize, Point, Point)> = vec![];
         let mut ends: Vec<(usize, Point)> = vec![]; // wire ends
+        let mut label_nodes: HashMap<usize, coppercraft_model::Id> = HashMap::new();
         let mut points: Vec<(usize, Point)> = vec![]; // pin ends, labels, ports, power ports
         let mut pin_nodes: HashSet<usize> = HashSet::new();
         let mut junctions = vec![];
@@ -357,6 +362,7 @@ pub fn netlist_of(design: &channels::Design) -> Netlist {
                     let g = group(&mut uf, &mut global, (Strength::Label, label_key(si, &l.text)));
                     uf.join(n, g);
                     points.push((n, l.at));
+                    label_nodes.insert(n, item.id);
                 }
                 Kind::PowerPort(p) => {
                     let n = uf.add();
@@ -461,6 +467,20 @@ pub fn netlist_of(design: &channels::Design) -> Netlist {
                 None => {
                     by_point.insert(p, n);
                 }
+            }
+        }
+        // A label on bare sheet, or only on another label or a parameter set, names nothing here.
+        let notes: HashSet<usize> = psets.iter().map(|p| p.0).collect();
+        let mut others: HashMap<Point, bool> = HashMap::new();
+        for &(n, p) in &points {
+            *others.entry(p).or_default() |= !label_nodes.contains_key(&n) && !notes.contains(&n);
+        }
+        for &(n, p) in &points {
+            if let Some(&id) = label_nodes.get(&n)
+                && !others[&p]
+                && !wires.near(p).iter().chain(&buses.near(p)).any(|(_, a, b)| on(p, *a, *b))
+            {
+                loose_labels.insert((si, id));
             }
         }
         let on_bus = |pts: &[Point]| pts.iter().any(|p| buses.near(*p).iter().any(|(_, a, b)| on(*p, *a, *b)));
@@ -643,7 +663,7 @@ pub fn netlist_of(design: &channels::Design) -> Netlist {
             }
         }
     }
-    Netlist { nets: out, warnings, items, port_groups, params, drawn: design.instances.iter().map(|i| i.sheet).collect(), first_channel, drawn_names: design.drawn_names() }
+    Netlist { nets: out, warnings, items, loose_labels, port_groups, params, drawn: design.instances.iter().map(|i| i.sheet).collect(), first_channel, drawn_names: design.drawn_names() }
 }
 
 /// The range name of the bus a `Repeat(port)` entry at `at` reaches: on the bus itself, or through
@@ -1148,6 +1168,26 @@ mod tests {
         assert_eq!(n.net_of("R1", "2"), n.net_of("R2", "1"));
         // Repeat(X, 3, 3) is one channel, and one use keeps the plain name.
         assert_eq!(parts(&repeated(&[("Repeat(Ch, 3, 3)", &[])])), ["R2"]);
+    }
+
+    #[test]
+    fn a_label_is_loose_until_it_touches_a_wire_bus_or_pin() {
+        let mut p = two_sheets();
+        let s = &mut p.sheets[0];
+        s.items.clear();
+        push(s, Kind::Wire { points: vec![pt(0, 0), pt(mil(1000.0), 0)], style: Default::default() });
+        push(s, Kind::Bus { points: vec![pt(0, mil(500.0)), pt(mil(1000.0), mil(500.0))], style: Default::default() });
+        let mut at = |text: &str, x: f64, y: f64| {
+            label(s, text, (x, y));
+            s.items.last().unwrap().id
+        };
+        let (wire, bus) = (at("A", 500.0, 0.0), at("D[0..3]", 300.0, 500.0));
+        let off = [at("B", 500.0, 25.0), at("C", 2000.0, 0.0), at("C2", 2000.0, 0.0)];
+        push(s, Kind::PowerPort(sch::PowerPort { at: pt(mil(3000.0), 0), ..sch::PowerPort::default() }));
+        label(s, "P", (3000.0, 0.0));
+        let n = netlist(&p);
+        assert_eq!(n.loose_labels, off.into_iter().map(|id| (0, id)).collect());
+        assert!(!n.loose_labels.contains(&(0, wire)) && !n.loose_labels.contains(&(0, bus)));
     }
 
     #[test]

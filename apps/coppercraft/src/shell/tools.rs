@@ -811,6 +811,9 @@ impl Shell {
                 view::sheet_entry(p, xf, symbol, entry, true);
             }
             view::sheet_glow(p, xf, &self.sheet_cache, sh, &ids, Color32::from_rgba_unmultiplied(0x00, 0xB4, 0xFF, 130), 2.5);
+            for q in view::label_marks(sh, s, self.cross.netlist.as_ref().map(|(_, n)| n), &ids) {
+                view::label_mark(p, xf, q);
+            }
             let hot = hover.and_then(|q| view::grip_at(sh, &ids, q, tol));
             for g in view::sheet_grips(sh, &ids) {
                 view::draw_grip(p, xf, g.at, hot == Some(g));
@@ -925,8 +928,8 @@ impl Shell {
                 view::power_port(p, xf, &sch::PowerPort { at, net: net.clone(), style, angle: self.sch_power_angle(ground), show_net: true, label: Default::default(), ..Default::default() });
             }
             Tool::Label { text } => {
-                cross(navy);
-                p.text(c, Align2::LEFT_BOTTOM, text, FontId::proportional(xf.len(2_540_000).max(9.0)), Color32::BLACK);
+                view::net_label(p, xf, &coppercraft_model::sch::Label { at, text: text.clone(), angle: self.sch_label_angle(), size: 0, font: Default::default() });
+                view::label_mark(p, xf, at);
             }
             Tool::Paste { clip } => {
                 self.paste_ghost_draw(p, xf, clip, at);
