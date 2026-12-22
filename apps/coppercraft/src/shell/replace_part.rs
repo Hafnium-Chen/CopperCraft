@@ -10,6 +10,8 @@ use std::cell::RefCell;
 
 #[derive(Clone)]
 struct Pending {
+    /// The project it was asked in: sheet and ids mean nothing in another.
+    project: u64,
     sheet: usize,
     ids: Vec<u64>,
     names: String,
@@ -46,15 +48,27 @@ impl Shell {
         };
         found.retain(|f| f.0 == sheet);
         let names = found.iter().map(|f| f.2.as_str()).collect::<Vec<_>>().join(", ");
-        set(Some(Pending { sheet, ids: found.iter().map(|f| f.1).collect(), names }));
+        set(Some(Pending { project: self.session.project_replacement(), sheet, ids: found.iter().map(|f| f.1).collect(), names }));
         self.tool = super::tools::Tool::Select;
         self.opts.search_focus = true;
         self.show_panel("view.panel.components");
     }
 
+    /// Drop a pending replace: another project is opening.
+    pub(super) fn replace_forget(&mut self) {
+        set(None);
+    }
+
+    fn replace_pending(&mut self) -> Option<Pending> {
+        if pending().is_some_and(|p| p.project != self.session.project_replacement()) {
+            self.replace_forget();
+        }
+        pending()
+    }
+
     /// Library part `part` was picked: true when that was the answer to Replace Component.
     pub(super) fn replace_take(&mut self, part: &str) -> bool {
-        let Some(p) = pending() else { return false };
+        let Some(p) = self.replace_pending() else { return false };
         let Some(out) = self.engine("sch.component.replace", json!({"sheet": p.sheet, "ids": p.ids, "part": part})) else {
             return true; // Refused, with the reason in Messages: another part may still fit.
         };
@@ -84,7 +98,7 @@ impl Shell {
         if DROP_DRAG.take() {
             egui::DragAndDrop::clear_payload(ctx);
         }
-        let Some(p) = pending() else { return };
+        let Some(p) = self.replace_pending() else { return };
         let mut cancel = ctx.input(|i| i.key_pressed(egui::Key::Escape));
         egui::Window::new("Replace Component").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_TOP, [0.0, 130.0]).show(ctx, |ui| {
             ui.label(format!("Replacing {}: double-click the new part in the Components panel.", p.names));
@@ -93,5 +107,23 @@ impl Shell {
         if cancel {
             set(None);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_pending_replace_does_not_outlive_its_project() {
+        let mut shell = Shell::new(&egui::Context::default(), None);
+        let ask = || set(Some(Pending { project: 0, sheet: 0, ids: vec![1], names: "R1".into() }));
+        ask();
+        shell.replace_project_session(coppercraft_engine::Session::new(coppercraft_model::Project::new("Other")));
+        assert!(pending().is_none(), "a new session");
+        ask();
+        shell.session.replace(coppercraft_model::Project::new("Third"), None);
+        assert!(!shell.replace_take("RES-0805"), "the same session with another project");
+        assert!(pending().is_none());
     }
 }
