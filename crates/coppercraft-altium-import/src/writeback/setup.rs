@@ -41,9 +41,18 @@ pub(super) fn rule_record(code: u16, r: &Rule) -> RuleRecord {
 // ---------------------------------------------------------------------------------------------
 // Rules
 
-/// Properties of ours on an imported rule: whether Altium's batch check covers its kind, and the
-/// impedance profile by name (Altium's own keys point at it by id).
-const OURS: [&str; 2] = ["DRCCHECK", "IMPEDANCEPROFILE"];
+/// Properties of ours on a rule: whether Altium's batch check covers its kind, the impedance
+/// profile by name (Altium's own keys point at it by id), and [`BOUNDARY`].
+const OURS: [&str; 3] = ["DRCCHECK", "IMPEDANCEPROFILE", BOUNDARY];
+
+/// Component Clearance's "Check clearance by component boundary". No Altium file seen so far shows
+/// a key for it (66 such rules in 42 public boards), so it is reported, not written.
+const BOUNDARY: &str = "CC_BOUNDARYCHECK";
+const BOUNDARY_LOST: &str = "\"Check clearance by component boundary\" (set it in Altium under Design > Rules)";
+
+fn by_boundary(r: &Rule) -> bool {
+    r.get(BOUNDARY).is_some_and(|v| v.eq_ignore_ascii_case("TRUE"))
+}
 
 /// Whether `r` is still the disabled rule the import `added` for a kind the Altium design has none of.
 fn filler(r: &Rule, added: &[Rule]) -> bool {
@@ -107,6 +116,9 @@ pub(super) fn write_rules(board: &Board, reference: &Board, doc: &mut PcbDoc, fi
         if differs("DRCCHECK") {
             unwritten.push((r.name().into(), "whether the batch check covers it (Altium sets that per kind, under Tools > Design Rule Check)".into()));
         }
+        if by_boundary(r) != by_boundary(old) {
+            unwritten.push((r.name().into(), BOUNDARY_LOST.into()));
+        }
         if differs("IMPEDANCEPROFILE") {
             follow(&mut now, &mut unwritten);
         }
@@ -152,6 +164,9 @@ pub(super) fn write_rules(board: &Board, reference: &Board, doc: &mut PcbDoc, fi
         if ours != checked.as_ref().is_some_and(|c| !c.contains(&code)) {
             let what = if ours { "that the batch check leaves it out" } else { "that the batch check covers it: the file leaves its kind out" };
             unwritten.push((r.name().into(), format!("{what} (Altium sets that per kind, under Tools > Design Rule Check)")));
+        }
+        if by_boundary(&r) {
+            unwritten.push((r.name().into(), BOUNDARY_LOST.into()));
         }
         if r.get("IMPEDANCEPROFILE").is_some() {
             follow(&mut r, &mut unwritten);

@@ -134,3 +134,16 @@ fn a_rule_edit_the_file_cannot_hold_is_named() {
     assert!(r.warnings.len() == 1 && r.warnings[0].contains("Clearance") && r.warnings[0].contains("50R"), "{:?}", r.warnings);
     assert!(std::fs::read(file).unwrap() == original);
 }
+
+#[test]
+fn a_component_boundary_check_is_reported_and_not_written() {
+    let d = Dir::new("boundary");
+    let mut imp = import(&d.source()).unwrap();
+    let mut r = Rule::new(RuleKind::ComponentClearance, "Parts", 1);
+    r.set("CC_BOUNDARYCHECK", "TRUE");
+    rules(&mut imp).push(r);
+    let (r, file) = d.export(&imp, "out");
+    assert_eq!(r.added.get("Rules6"), Some(&1));
+    assert!(r.unwritten.iter().any(|u| u.object == "Parts" && u.what.contains("component boundary")), "{:?}", r.unwritten);
+    assert!(PcbDoc::read(&file).unwrap().rules().iter().all(|r| r.get("CC_BOUNDARYCHECK").is_none()));
+}
