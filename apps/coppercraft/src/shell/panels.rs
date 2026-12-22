@@ -290,6 +290,7 @@ impl Shell {
                 p if p.starts_with("hl:") => self.set_net_hl(Some(p[3..].to_string())),
                 p if p.starts_with("be:") => self.be_dev(&p[3..]),
                 p if p.starts_with("bp:") => self.bp_dev(&p[3..]),
+                p if p.starts_with("sf:") => self.sf_dev(&p[3..]),
                 "drc" => {
                     if let Some(b) = self.pn_board() {
                         self.pn_run_drc(b);

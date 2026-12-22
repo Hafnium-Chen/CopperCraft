@@ -25,6 +25,15 @@ pub(super) fn sheet_step() -> Coord {
     if SHEET_SNAP.load(Relaxed) { prefs::sheet_grid() } else { 1 }
 }
 
+/// Whether schematic tools snap to the sheet grid.
+pub(super) fn sheet_snap_on() -> bool {
+    SHEET_SNAP.load(Relaxed)
+}
+
+pub(super) fn set_sheet_snap(on: bool) {
+    SHEET_SNAP.store(on, Relaxed);
+}
+
 /// A view command waiting for clicks on the canvas.
 #[derive(Clone, Copy, PartialEq)]
 enum Pick {

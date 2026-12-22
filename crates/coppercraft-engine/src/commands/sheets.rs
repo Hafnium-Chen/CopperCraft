@@ -40,6 +40,10 @@ pub(crate) struct SheetFields {
     pub margin: Option<Len>,
     /// The border colour as #RRGGBB, or null for the template's.
     pub border_color: Option<Value>,
+    /// The document font pin names and numbers are drawn in: "stroke" or a bundled family.
+    pub font: Option<String>,
+    /// The document font's height.
+    pub font_size: Option<Len>,
     pub title: Option<String>,
     pub rev: Option<String>,
     pub drawn_by: Option<String>,
@@ -80,6 +84,12 @@ pub(crate) fn apply_sheet_fields(templates: &[coppercraft_model::frame::Template
     if let Some(h) = f.height {
         sheet.size.y = h.0;
     }
+    if let Some(name) = &f.font {
+        sheet.system_font.face = super::board::font_arg(&sheet.system_font.face, Some(name), None, None)?;
+    }
+    if let Some(h) = f.font_size {
+        sheet.system_font.size = h.0.max(0);
+    }
     if let Some(n) = f.x_zones {
         sheet.frame.x_zones = n;
     }
@@ -103,7 +113,7 @@ pub(crate) fn apply_sheet_fields(templates: &[coppercraft_model::frame::Template
     Ok(())
 }
 
-cmd!(SCH_SHEET_SET, "sch.sheet.set", "Sheet Options", "Set a sheet's name, paper (`size`: A4 A3 A2 A1 A0 or ANSI A B C D E, also Letter and Tabloid; or `width` and `height`), `orientation` (landscape or portrait), `x_zones`, `y_zones` and `margin` (the zone count across, down and the zone strip width; 0 keeps the template's) and `border_color` (#RRGGBB), `template` (the border and title block, see sch.sheet.template.list) and title block parameters (`title`, `number`, `rev`, `drawn_by`, `checked_by`, `date`, `company`, or any `params`). A sheet parameter wins over the project parameter of the same name; leave Revision and Date unset to get them from version control and the last save.", edits: true,
+cmd!(SCH_SHEET_SET, "sch.sheet.set", "Sheet Options", "Set a sheet's name, paper (`size`: A4 A3 A2 A1 A0 or ANSI A B C D E, also Letter and Tabloid; or `width` and `height`), `orientation` (landscape or portrait), `x_zones`, `y_zones` and `margin` (the zone count across, down and the zone strip width; 0 keeps the template's) `border_color` (#RRGGBB), the document font (`font`: stroke or a bundled family, `font_size`), `template` (the border and title block, see sch.sheet.template.list) and title block parameters (`title`, `number`, `rev`, `drawn_by`, `checked_by`, `date`, `company`, or any `params`). A sheet parameter wins over the project parameter of the same name; leave Revision and Date unset to get them from version control and the last save.", edits: true,
     example: json!({"sheet": 0, "size": "A3", "orientation": "landscape", "template": "Standard", "title": "Power", "drawn_by": "TH"}),
     run: |s, v| {
         #[derive(Deserialize)]

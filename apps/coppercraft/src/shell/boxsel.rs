@@ -154,7 +154,7 @@ impl Shell {
     fn box_result(&self, b: &BoxSel, cur: Point) -> Vec<Sel> {
         let (r, window) = (Rect::new(b.start, cur), b.window(cur));
         let hits: Vec<Sel> = if let Some(sheet) = self.sheet_index() {
-            self.session.project.sheets.get(sheet).map(|s| sheet_hits(s, r, window).into_iter().map(|id| Sel::Sheet { sheet, id }).collect()).unwrap_or_default()
+            self.session.project.sheets.get(sheet).map(|s| { let mut ids = sheet_hits(s, r, window); super::sch_filter::retain(s, &mut ids, super::sch_filter::filter()); ids.into_iter().map(|id| Sel::Sheet { sheet, id }).collect() }).unwrap_or_default()
         } else if let Some(board) = self.board_index() {
             let shown = |l: pcb::Layer| self.layers.iter().find(|x| x.id == l).is_none_or(|x| x.visible);
             let n = self.layers.iter().filter_map(|l| if let pcb::Layer::Copper(n) = l.id { Some(n) } else { None }).max().unwrap_or(1);

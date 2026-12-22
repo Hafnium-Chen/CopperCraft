@@ -591,6 +591,9 @@ impl Shell {
     pub(super) fn select_sheet_entry(&mut self, raw: Point, tol: Coord) -> bool {
         self.st.selected_entry = None;
         let Some(sheet) = self.sheet_index() else { return false };
+        if !super::sch_filter::entries_pickable() {
+            return false;
+        }
         let Some((symbol, index)) = view::pick_sheet_entry(&self.session.project.sheets[sheet], raw, tol) else { return false };
         let _ = self.session.run("edit.select", json!({"items": []}));
         self.st.selected_entry = Some(SelectedEntry { sheet, symbol, index, edits: self.session.edits });

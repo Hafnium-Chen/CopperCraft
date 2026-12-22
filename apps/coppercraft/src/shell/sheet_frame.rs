@@ -126,7 +126,7 @@ impl super::Shell {
         let project = &self.session.project;
         let Some(sheet) = project.sheets.get(index) else { return };
         let paper = frame::paper_of(sheet.size);
-        let (frame_opts, mm) = (sheet.frame, self.units_mm);
+        let (frame_opts, mm, sys_font) = (sheet.frame, self.units_mm, sheet.system_font.clone());
         let orient = Orientation::of(sheet.size);
         let choices = frame::templates(project);
         let has_default_logo = frame::find(&choices, &sheet.template).or_else(|| frame::find(&choices, frame::DEFAULT)).is_some_and(|t| t.coppercraft_logo);
@@ -176,6 +176,13 @@ impl super::Shell {
                 if let Some(t) = text_field(ui, ("sheet-margin", index), &if frame_opts.margin > 0 { show_len(frame_opts.margin, mm) } else { String::new() }, "from template") {
                     run.push(("sch.sheet.set", json!({"sheet": index, "margin": if t.trim().is_empty() { json!(0) } else { json!(t) }})));
                 }
+                ui.end_row();
+                ui.label("Document Font");
+                ui.horizontal(|ui| {
+                    if let Some(f) = super::font_pick::picker_as(ui, &format!("sheet-font-{index}"), &sys_font.face, "Default", "The schematic's stroke look on screen") {
+                        run.push(("sch.sheet.set", json!({"sheet": index, "font": match &f { coppercraft_model::pcb::TextFont::Stroke => "stroke".to_string(), coppercraft_model::pcb::TextFont::TrueType { family, .. } => family.clone() }})));
+                    }
+                });
                 ui.end_row();
                 ui.label("Border Colour");
                 if let Some(t) = text_field(ui, ("sheet-border", index), &frame_opts.border_color.map_or(String::new(), |c| format!("#{c:06X}")), "#RRGGBB, or from template") {

@@ -645,7 +645,7 @@ impl Shell {
     fn pick_at(&self, raw: Point, tol: Coord) -> Option<Sel> {
         let (sheet, board) = (self.sheet_index(), self.board_index());
         match (sheet, board) {
-            (Some(sheet), _) => self.session.project.sheets.get(sheet).and_then(|s| view::pick_sheet(s, raw, tol)).map(|id| Sel::Sheet { sheet, id }),
+            (Some(sheet), _) => self.session.project.sheets.get(sheet).and_then(|s| super::sch_filter::pick(s, raw, tol, super::sch_filter::filter())).map(|id| Sel::Sheet { sheet, id }),
             (_, Some(board)) => self.session.project.boards.get(board).and_then(|b| super::board_props::pick(b, raw, tol, super::board_props::filter())).map(|id| Sel::Board { board, id }),
             _ => None,
         }

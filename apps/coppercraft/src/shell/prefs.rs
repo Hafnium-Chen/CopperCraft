@@ -145,6 +145,18 @@ pub fn elec_range() -> Coord {
     if p.elec_grid { p.elec_range } else { 0 }
 }
 
+/// The electrical grid range kept in Preferences, whether the grid is on or not.
+pub fn elec_range_setting() -> Coord {
+    get().elec_range
+}
+
+/// Set how far the schematic electrical grid reaches, and remember it.
+pub fn set_elec_range(range: Coord) -> Result<(), String> {
+    let mut p = get();
+    p.elec_range = range;
+    store(&p)
+}
+
 /// Turn the schematic electrical grid on or off, and remember it.
 pub fn set_elec_grid(on: bool) -> Result<(), String> {
     let mut p = get();
