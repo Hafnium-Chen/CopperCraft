@@ -174,3 +174,31 @@ fn a_renamed_copy_is_still_offered_to_the_parts_it_was_opened_for() {
     assert!(s.run("pcb.tools.update_footprint_from_library", json!({"part": "NOPE", "designators": ["R1"]})).is_err());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn board_updates_never_pass_over_an_edited_copy_in_silence() {
+    let dir = dir("silent");
+    let mut s = design(&dir);
+    let old = width(&s, "R1");
+    let warned = |v: &Value, words: &[&str]| v["warnings"].as_array().into_iter().flatten().filter_map(|w| w.as_str()).any(|w| words.iter().all(|x| w.contains(x)));
+    let quiet = s.run("pcb.tools.update_from_pcb_libraries", json!({})).unwrap();
+    assert_eq!(quiet["warnings"], json!([]));
+    edit(&mut s, "1.7mm");
+    // Nobody gave R1 and R2 the copy, so they stay, and every way of updating says how to give it.
+    for (id, p) in [("pcb.update_from_schematic", json!({})), ("pcb.tools.update_from_library", json!({"apply": true})), ("pcb.tools.update_from_pcb_libraries", json!({}))] {
+        let r = s.run(id, p).unwrap();
+        assert!(warned(&r, &["R1, R2", "RES-0603-EDIT", "update_footprint_from_library"]), "{id}: {r}");
+        assert_eq!(["R1", "R2"].map(|d| width(&s, d)), [old; 2], "{id}");
+    }
+    // By `designators`, as the warning says.
+    s.run("pcb.tools.update_footprint_from_library", json!({"board": 0, "designators": ["R1", "R2"], "part": "RES-0603-EDIT"})).unwrap();
+    assert_eq!(["R1", "R2"].map(|d| width(&s, d)), [1_700_000; 2]);
+    // From now on a new edit arrives with Update From PCB Libraries; Update PCB says so.
+    edit(&mut s, "1.9mm");
+    let r = s.run("pcb.update_from_schematic", json!({})).unwrap();
+    assert!(warned(&r, &["R1, R2", "update_from_pcb_libraries"]), "{r}");
+    let r = s.run("pcb.tools.update_from_pcb_libraries", json!({})).unwrap();
+    assert_eq!((&r["updated"], &r["warnings"]), (&json!(["R1", "R2"]), &json!([])));
+    assert_eq!(["R1", "R2"].map(|d| width(&s, d)), [1_900_000; 2]);
+    let _ = std::fs::remove_dir_all(&dir);
+}

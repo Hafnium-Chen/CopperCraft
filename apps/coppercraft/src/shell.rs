@@ -566,6 +566,11 @@ impl Shell {
                 match id {
                     "export.altium" | "export.kicad" | "export.gerbers" => self.transfer_warnings("Exported", title, &v),
                     "library.import.kicad" | "library.import.altium" => self.transfer_warnings("Imported", title, &v),
+                    "pcb.tools.update_from_pcb_libraries" | "pcb.tools.update_footprint_from_library" => {
+                        for w in v["warnings"].as_array().into_iter().flatten().filter_map(|w| w.as_str()) {
+                            self.messages.note(msgs::Sev::Warning, msgs::Kind::General, "", w.to_string()).source = title.to_string();
+                        }
+                    }
                     _ => {}
                 }
                 Some(v)

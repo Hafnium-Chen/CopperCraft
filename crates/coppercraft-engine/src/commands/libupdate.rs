@@ -113,6 +113,34 @@ pub fn saved_users(s: &Session, id: &str) -> Vec<(usize, String)> {
     v
 }
 
+/// The parts on a board (of `only`, if given) whose built-in has an edited copy with another
+/// footprint that they were not given, one line for each copy: they keep the built-in's pads.
+pub(super) fn copies_not_given(s: &Session, board_i: usize, only: Option<&[(usize, String)]>) -> Vec<String> {
+    let Some(b) = s.project.boards.get(board_i) else { return vec![] };
+    let copies: Vec<(&Part, &Part)> = s.library.parts.iter().filter_map(|p| Some((copied_from(s, &p.id)?, p))).filter(|(base, p)| base.footprint != p.footprint).collect();
+    if copies.is_empty() {
+        return vec![];
+    }
+    let sheet = sheet_parts(s);
+    copies.into_iter().filter_map(|(base, copy)| {
+        let on: Vec<&str> = b.components.iter().filter(|c| only.is_none_or(|o| o.iter().any(|(bi, d)| *bi == board_i && *d == c.designator))).filter(|c| {
+            sheet.get(&c.designator).is_some_and(|k| matches!(source(s, Some(k), &c.footprint.name), Ok(Some(p)) if p.id == base.id && named(k, p)))
+        }).map(|c| c.designator.as_str()).collect();
+        (!on.is_empty()).then(|| format!("{} still use the built-in {}, not your edited copy {}: to give them the copy, choose it in Tools > Footprint Manager, or run pcb.tools.update_footprint_from_library {{\"board\": {board_i}, \"designators\": {}, \"part\": \"{}\"}}", on.join(", "), base.id, copy.id, json!(on), copy.id))
+    }).collect()
+}
+
+/// Update PCB leaves placed footprints alone: the parts whose chosen library part has changed since.
+pub(super) fn chosen_changed(s: &Session, board_i: usize) -> Option<String> {
+    let b = s.project.boards.get(board_i)?;
+    let sheet = sheet_parts(s);
+    let on: Vec<&str> = b.components.iter().filter(|c| {
+        sheet.get(&c.designator).filter(|k| k.footprints.first().is_some_and(|f| f.eq_ignore_ascii_case(&c.footprint.name))).and_then(super::choosefp::chosen_id).and_then(|id| s.library.get(id))
+            .is_some_and(|p| super::libsync::footprint_changes(b, c, p).is_some())
+    }).map(|c| c.designator.as_str()).collect();
+    (!on.is_empty()).then(|| format!("the footprint chosen for {} has changed in the library, and this update leaves placed footprints alone: use Tools > Update From PCB Libraries (pcb.tools.update_from_pcb_libraries {{\"board\": {board_i}}})", on.join(", ")))
+}
+
 fn chosen_gone(designator: &str, id: &str) -> Value {
     json!(format!("{designator}: its footprint was chosen from part {id}, which is in no library, so it is left as it is (add that part to the project library, or choose a footprint with sch.tools.footprint_manager.set)"))
 }
@@ -172,6 +200,11 @@ fn update(s: &mut Session, targets: &[(usize, String)], part: Option<&Part>) -> 
     }
     // In the order asked for, then the other channels and boards a choice on the sheet reached.
     updated.sort_by_key(|u| targets.iter().position(|t| t == u).unwrap_or(usize::MAX));
+    if part.is_none() {
+        let mut boards: Vec<usize> = targets.iter().map(|t| t.0).collect();
+        boards.dedup();
+        warnings.extend(boards.into_iter().flat_map(|b| copies_not_given(s, b, Some(targets))).map(Value::from));
+    }
     let unchanged = targets.iter().filter(|t| !updated.contains(t)).count() - missing.len();
     Ok(json!({"updated": updated.into_iter().map(|u| u.1).collect::<Vec<_>>(), "unchanged": unchanged, "missing": missing, "warnings": warnings}))
 }
@@ -248,11 +281,15 @@ cmd!(UPDATE_PREVIEW, "pcb.tools.update_from_library", "Update From Library (Prev
                 None => same += 1,
             }
         }
+        let shown: Vec<_> = b.components.iter().filter(|c| a.designators.as_ref().is_none_or(|d| d.contains(&c.designator))).map(|c| (a.board, c.designator.clone())).collect();
+        let not_given = copies_not_given(s, a.board, Some(&shown));
         let names: Vec<String> = changes.iter().filter_map(|e| e["designator"].as_str().map(String::from)).collect();
         let applied = a.apply && !names.is_empty();
         if applied {
             warnings.extend(update(s, &names.into_iter().map(|d| (a.board, d)).collect::<Vec<_>>(), None)?["warnings"].as_array().into_iter().flatten().cloned());
         }
+        warnings.retain(|w| !not_given.iter().any(|n| w == n));
+        warnings.extend(not_given.into_iter().map(Value::from));
         Ok(json!({"applied": applied, "warnings": warnings, "changes": changes, "count": changes.len(), "up_to_date": same, "missing": missing,
             "next": if applied { "run pcb.drc: pads that moved or grew can break clearances" } else if changes.is_empty() { "nothing to update" } else { "pcb.tools.update_from_library {\"apply\": true} applies these" }}))
     });
