@@ -1246,7 +1246,6 @@ impl eframe::App for Shell {
         self.oj_config_window(&ctx);
         self.component_links(&ctx);
         self.bom_window(&ctx);
-        self.param_window(&ctx);
         self.class_window(&ctx);
         self.compare_chooser(&ctx);
         self.bpaste_window(&ctx);

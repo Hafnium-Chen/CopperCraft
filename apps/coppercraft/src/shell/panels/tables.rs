@@ -242,21 +242,11 @@ impl Shell {
         }
     }
 
-    /// Edit > Parameter Manager: the window, while it is open.
-    pub(in crate::shell) fn param_window(&mut self, ctx: &egui::Context) {
-        if !self.pn.param_open {
-            return;
-        }
-        let mut open = true;
-        crate::shell::dialog::window(ctx, "Parameter Manager", crate::shell::dialog::Size::Large).id(egui::Id::unique("param_window")).open(&mut open).fade_in(false).show(ctx, |ui| self.pn_parameters(ui));
-        self.pn.param_open = open;
-    }
-
     /// Altium's Parameter Manager: one row per component (the units of a multi-unit part share
     /// one row, as they share their parameters), one column per parameter. Columns fit their
     /// text; a header click sorts, its right-click menu renames or removes the column on every
     /// part. Editing a cell runs sch.set_param.
-    fn pn_parameters(&mut self, ui: &mut Ui) {
+    pub(super) fn pn_parameters(&mut self, ui: &mut Ui) {
         let p = &self.session.project;
         let mut names: Vec<String> = vec![];
         let mut rows: Vec<ParamRow> = vec![];

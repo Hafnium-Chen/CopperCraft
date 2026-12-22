@@ -107,8 +107,6 @@ pub struct State {
     bom_pnp: bool,
     /// The Bill of Materials window is open.
     bom_open: bool,
-    /// The Parameter Manager window is open.
-    pub(in crate::shell) param_open: bool,
     bom_flat: bool,
     /// The BOM columns shown, in order, and the columns that make two parts one line.
     bom_cols: Vec<String>,
@@ -196,6 +194,7 @@ impl Shell {
             "view.panel.pcb" => self.pn_pcb(ui),
             "view.panel.pcb_list" => self.pn_pcb_list(ui),
             "view.panel.sch_list" => self.pn_sch_list(ui),
+            "view.panel.parameter_manager" => self.pn_parameters(ui),
             "view.panel.view_configuration" => self.pn_view_config(ui, true),
             "view.panel.pcb_filter" => self.pn_filter(ui),
             "view.panel.pcb_rules_and_violations" => self.pn_rules(ui),
