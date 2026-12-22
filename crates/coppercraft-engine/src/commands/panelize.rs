@@ -878,6 +878,8 @@ mod tests {
             ("reports.test_point_report", json!({"dir": dir})),
             ("export.ipc2581", json!({"path": dir})),
             ("export.step", json!({"path": dir})),
+            ("reports.bill_of_materials", json!({})),
+            ("reports.pick_place", json!({})),
             ("pcb.drc", json!({})),
             ("design.check", json!({})),
         ] {
@@ -995,24 +997,90 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A 2 x 3 panel of the LED board, and the folder to write to.
+    fn six(name: &str) -> (Session, usize, std::path::PathBuf) {
+        let mut s = led();
+        let pi = s.run("pcb.panel.new", json!({"board": 0, "rows": 2, "cols": 3})).unwrap()["board"].as_u64().unwrap() as usize;
+        let dir = std::env::temp_dir().join(format!("coppercraft-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        (s, pi, dir)
+    }
+
     #[test]
     fn ipc2581_and_step_cover_every_copy() {
-        let mut s = led();
-        let n = s.project.boards[0].components.len();
-        let d = s.project.boards[0].components[0].designator.clone();
-        let pi = s.run("pcb.panel.new", json!({"board": 0, "cols": 2})).unwrap()["board"].clone();
-        let dir = std::env::temp_dir().join(format!("coppercraft-panel-ipc-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        let r = s.run("export.ipc2581", json!({"board": pi, "path": dir})).unwrap();
-        assert_eq!(r["components"], 2 * n, "{r}");
-        let x = std::fs::read_to_string(r["path"].as_str().unwrap()).unwrap();
-        assert_eq!(x.matches("<Component ").count(), 2 * n);
-        let r = s.run("export.step", json!({"board": pi, "path": dir})).unwrap();
-        let step = std::fs::read_to_string(r["path"].as_str().unwrap()).unwrap();
-        for k in 1..=2 {
-            assert!(x.contains(&format!("\"{d}_{k}\"")), "IPC-2581 has no {d}_{k}");
-            assert!(step.contains(&format!("'{d}_{k}'")), "STEP has no {d}_{k}");
+        let (mut s, pi, dir) = six("panel-ipc");
+        let read = |r: serde_json::Value| std::fs::read_to_string(r["path"].as_str().unwrap()).unwrap();
+        let one = read(s.run("export.ipc2581", json!({"board": 0, "path": dir.join("one.xml")})).unwrap());
+        let x = read(s.run("export.ipc2581", json!({"board": pi, "path": dir.join("panel.xml")})).unwrap());
+        let step = read(s.run("export.step", json!({"board": pi, "path": dir.join("panel.step")})).unwrap());
+        let b = &s.project.boards[0];
+        // Drills: six boards' and the panel's own tooling holes and mouse bites.
+        let drills = |b: &coppercraft_model::pcb::Board| coppercraft_gerber::collect(b, &Default::default()).drills.len();
+        let own = drills(&s.project.boards[pi]);
+        assert!(own > 0);
+        assert_eq!((one.matches("<Hole ").count(), x.matches("<Hole ").count()), (drills(b), 6 * drills(b) + own));
+        assert_eq!(x.matches("<Component ").count(), 6 * b.components.len());
+        for k in 1..=6 {
+            // Copper: every copy has as much on each net as the board.
+            for n in &b.nets {
+                let sets = one.matches(&format!("<Set net=\"{}\"", n.name)).count();
+                assert_eq!(x.matches(&format!("<Set net=\"{}_{k}\"", n.name)).count(), sets, "{}_{k}", n.name);
+                assert!(sets > 0, "{} has no copper", n.name);
+            }
+            for c in &b.components {
+                assert!(x.contains(&format!("\"{}_{k}\"", c.designator)), "IPC-2581 has no {}_{k}", c.designator);
+                assert!(step.contains(&format!("'{}_{k}'", c.designator)), "STEP has no {}_{k}", c.designator);
+            }
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The part reports count every copy, as the output job's BOM and pick and place do.
+    #[test]
+    fn reports_on_a_panel_list_every_copy() {
+        let (mut s, pi, _) = six("panel-reports");
+        let n = s.project.boards[0].components.len();
+        let r = s.run("reports.pick_place", json!({"board": pi})).unwrap();
+        assert_eq!(r["rows"].as_array().unwrap().len(), 6 * n, "{r}");
+        let quantity = |s: &mut Session, b: usize| -> u64 {
+            let r = s.run("reports.bill_of_materials", json!({"board": b, "columns": ["Designator", "Quantity"]})).unwrap();
+            r["rows"].as_array().unwrap().iter().map(|r| r[1].as_u64().or_else(|| r[1].as_str()?.parse().ok()).unwrap()).sum()
+        };
+        assert_eq!((quantity(&mut s, 0), quantity(&mut s, pi)), (n as u64, 6 * n as u64));
+        for id in ["reports.pick_place", "reports.bill_of_materials"] {
+            assert!(s.run(id, json!({"board": 7})).unwrap_err().to_string().contains("there is no board 7"));
+        }
+    }
+
+    #[test]
+    fn a_kicad_export_says_a_panels_boards_are_left_out() {
+        let (mut s, pi, dir) = six("panel-kicad");
+        let w = s.run("export.kicad", json!({"dir": dir})).unwrap()["warnings"].clone();
+        let name = &s.project.boards[pi].name;
+        let named: Vec<&str> = w.as_array().unwrap().iter().filter_map(|w| w.as_str()).filter(|w| w.contains(&format!("`{name}`"))).collect();
+        assert!(named.len() == 1 && named[0].contains("export.gerbers"), "{w}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The panel took the board's rules when it was made; the board's mask rule has changed since.
+    #[test]
+    fn a_boards_new_mask_rule_reaches_its_panel() {
+        use coppercraft_model::pcb::{Kind, RuleKind};
+        let mut s = rect_board();
+        s.run("pcb.place.pad", json!({"board": 0, "at": ["10mm", "10mm"], "size": ["1.5mm", "1.5mm"], "layer": "top", "shape": "round"})).unwrap();
+        let pi = s.run("pcb.panel.new", json!({"board": 0, "cols": 2})).unwrap()["board"].as_u64().unwrap() as usize;
+        let b = &mut s.project.boards[0];
+        b.rules.retain(|r| r.kind() != RuleKind::SolderMaskExpansion);
+        let mut r = coppercraft_model::pcb::Rule::new(RuleKind::SolderMaskExpansion, "mask", 1);
+        r.set("EXPANSION", "0.17mm");
+        b.rules.push(r);
+        s.run("pcb.panel.auto", json!({"board": pi, "cols": 2})).unwrap();
+        let dir = std::env::temp_dir().join(format!("coppercraft-panel-newmask-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let g = s.run("export.gerbers", json!({"board": pi, "dir": dir})).unwrap();
+        let f = g["files"].as_array().unwrap().iter().map(|f| f.as_str().unwrap()).find(|f| f.contains("F_Mask")).unwrap();
+        let t = std::fs::read_to_string(dir.join(f)).unwrap();
+        assert!(t.contains("C,1.840000") && !s.project.boards[pi].items.iter().any(|i| matches!(&i.kind, Kind::Pad(p) if p.size.x == 1_500_000)), "{t}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
