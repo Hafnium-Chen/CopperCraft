@@ -126,3 +126,16 @@ fn project_flag_saves_where_it_points() {
     assert_eq!(again.tools().session.project.sheets.len(), 1);
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn a_sheet_picture_keeps_lower_case() {
+    let picture = |value: &str| {
+        let mut s = server(None, false).unwrap();
+        call(&mut s, 1, "call_command", json!({"id": "sch.sheet.add", "params": {"name": "Main"}}));
+        call(&mut s, 2, "call_command", json!({"id": "sch.place.text", "params": {"sheet": 0, "at": ["1000mil", "1000mil"], "text": value}}));
+        render::sheet_png(&s.tools().session.project, 0, 600).unwrap()
+    };
+    for (lower, upper) in [("1m", "1M"), ("R\n4k7", "R\n4K7")] {
+        assert!(picture(lower) != picture(upper), "{lower:?} draws as {upper:?}");
+    }
+}
