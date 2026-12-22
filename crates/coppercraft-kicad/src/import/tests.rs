@@ -351,3 +351,43 @@ fn what_a_custom_pad_loses_is_said() {
     assert!(w.iter().any(|w| w.contains("pad 1") && w.contains("mask and paste") && w.contains("anchor")), "{w:?}");
     assert!(w.iter().any(|w| w.contains("pad 1") && w.contains("gr_arc") && w.contains("dropped")), "{w:?}");
 }
+
+#[test]
+fn a_hole_without_a_mask_layer_gets_no_mask_opening() {
+    let text = r#"(footprint "THERMAL"
+      (pad "1" thru_hole circle (at 0 0) (size 0.5 0.5) (drill 0.2) (layers "*.Cu"))
+      (pad "2" thru_hole circle (at 2 0) (size 0.5 0.5) (drill 0.2) (layers "*.Cu" "*.Mask"))
+      (pad "3" thru_hole circle (at 4 0) (size 0.5 0.5) (drill 0.2) (layers "*.Cu" "F.Mask")))"#;
+    let p = parse_footprint(text).unwrap();
+    assert_eq!(pads(&p.footprint).iter().map(|d| closed(d.size, d.expansion.mask)).collect::<Vec<_>>(), [true, false, false]);
+    assert_eq!(p.warnings.len(), 1, "{:?}", p.warnings);
+    assert!(p.warnings[0].contains("pad 3") && p.warnings[0].contains("one side"), "{:?}", p.warnings);
+}
+
+#[test]
+fn a_custom_opening_keeps_its_drawn_shape() {
+    let text = r#"(footprint "OPENING"
+      (pad "" smd custom (at 1 0) (size 0.15 0.15) (layers "F.Paste") (options (anchor circle))
+        (primitives (gr_poly (pts (xy 0.2 -0.1) (xy 0 0.1) (xy -0.2 0.1) (xy -0.2 -0.1)) (width 0) (fill yes))
+          (gr_arc (start 0 0) (mid 1 1) (end 2 0) (width 0.2)))))"#;
+    let p = parse_footprint(text).unwrap();
+    let corner = pt(mm(1.2), mm(0.1));
+    assert!(p.footprint.items.iter().any(|i| matches!(&i.kind, Kind::Region { layer: Layer::TopPaste, polygon, .. } if polygon.outline.contains(&corner))));
+    assert!(!p.footprint.items.iter().any(|i| matches!(&i.kind, Kind::Region { layer: Layer::Copper(_), .. } | Kind::Pad(_))));
+    assert!(p.warnings.iter().any(|w| w.contains("gr_arc")), "{:?}", p.warnings);
+}
+
+#[test]
+fn a_filled_circle_is_a_disc() {
+    let text = r#"(footprint "DOT"
+      (fp_circle (center 0 0) (end 0.5 0) (stroke (width 0) (type solid)) (fill yes) (layer "F.Paste"))
+      (fp_circle (center 3 0) (end 3.5 0) (stroke (width 0.2) (type solid)) (fill yes) (layer "F.Mask"))
+      (fp_circle (center 6 0) (end 6.5 0) (stroke (width 0.1) (type solid)) (fill no) (layer "F.SilkS")))"#;
+    let f = parse_footprint(text).unwrap().footprint;
+    let discs: Vec<(Layer, i64)> = f.items.iter().filter_map(|i| match &i.kind {
+        Kind::Region { layer, polygon, .. } => Some((*layer, polygon.outline.iter().map(|q| q.x).max().unwrap() - polygon.outline.iter().map(|q| q.x).min().unwrap())),
+        _ => None,
+    }).collect();
+    assert_eq!(discs, [(Layer::TopPaste, mm(1.0)), (Layer::TopSolder, mm(1.2))]);
+    assert_eq!(f.items.iter().filter(|i| matches!(i.kind, Kind::Arc { .. })).count(), 1);
+}
