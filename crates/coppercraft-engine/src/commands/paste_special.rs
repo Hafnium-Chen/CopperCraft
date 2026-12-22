@@ -186,16 +186,23 @@ mod tests {
             s.run("pcb.place.line", json!({"board": from, "layer": if from == 0 { 1 } else { 3 }, "points": [["2mm", "2mm"], ["6mm", "2mm"]], "width": "0.25mm"})).unwrap();
             s.run("pcb.place.via", json!({"board": from, "at": ["6mm", "2mm"], "net": "GND", "diameter": "0.6mm", "hole": "0.3mm"})).unwrap();
             s.run("pcb.place.text", json!({"board": from, "at": ["10mm", "10mm"], "text": "REV A", "layer": "bottom"})).unwrap();
+            s.run("pcb.place.fill", json!({"board": from, "layer": "bottom", "a": ["2mm", "6mm"], "b": ["4mm", "7mm"]})).unwrap();
+            s.run("pcb.place.region", json!({"board": from, "layer": "bottom", "points": [["6mm", "6mm"], ["8mm", "6mm"], ["8mm", "7mm"]]})).unwrap();
+            s.run("pcb.place.pad", json!({"board": from, "layer": "bottom", "at": ["2mm", "9mm"], "size": ["1mm", "1mm"], "name": "TP1"})).unwrap();
+            s.run("pcb.pour.add", json!({"board": from, "net": "GND", "layer": "bottom", "points": [["12mm", "2mm"], ["16mm", "2mm"], ["16mm", "6mm"]]})).unwrap();
             let items: Vec<_> = s.project.boards[from].items[start..].iter().map(|i| json!({"in": "board", "board": from, "id": i.id.0})).collect();
             let clip = s.run("edit.copy", json!({"items": items})).unwrap();
             for cmd in ["edit.paste", "edit.paste_special"] {
                 s.run(cmd, json!({"clipboard": clip, "at": ["20mm", "20mm"], "board": to})).unwrap();
                 let new = &s.project.boards[to].items;
-                for i in &new[new.len() - 3..] {
+                for i in &new[new.len() - 7..] {
                     match &i.kind {
                         pcb::Kind::Track { layer, .. } => assert_eq!(*layer, pcb::Layer::Copper(last), "{cmd} {from} to {to}"),
                         pcb::Kind::Via(v) => assert_eq!((v.from, v.to), (pcb::Layer::Copper(0), pcb::Layer::Copper(last)), "{cmd} {from} to {to}"),
                         pcb::Kind::Text(t) => assert_eq!((t.layer, t.mirror), (pcb::Layer::Copper(last), true), "{cmd} {from} to {to}"),
+                        pcb::Kind::Fill { layer, .. } | pcb::Kind::Region { layer, .. } => assert_eq!(*layer, pcb::Layer::Copper(last), "{cmd} {from} to {to}"),
+                        pcb::Kind::Pad(p) => assert_eq!(p.layer, pcb::Layer::Copper(last), "{cmd} {from} to {to}"),
+                        pcb::Kind::Pour(p) => assert_eq!(p.layer, pcb::Layer::Copper(last), "{cmd} {from} to {to}"),
                         k => panic!("{k:?}"),
                     }
                 }

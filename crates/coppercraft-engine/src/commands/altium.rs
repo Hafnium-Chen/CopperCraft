@@ -214,8 +214,6 @@ mod tests {
         println!("pcb.component.set rename and move: {} records changed", r["changed"].as_object().unwrap().values().filter_map(|v| v.as_u64()).sum::<u64>());
     }
 
-    /// A bottom part's surface-mount pads have one shape, so they come in with no second one, and
-    /// writing the untouched board back changes nothing.
     /// R110: tidying after a drag stores the label's place in a `_` parameter, which Altium has
     /// no record for; the part must still move, or its wires leave it behind.
     #[test]
@@ -250,12 +248,24 @@ mod tests {
         let down = 7_620_000;
         let y = at.y - down + 3_000_000;
         s.run("sch.place.wire", json!({"sheet": 0, "points": [[at.x - 3_810_000, y], [at.x + 3_810_000, y]]})).unwrap();
+        // An Altium sheet may have its own parameter starting with `_`; a new export writes none,
+        // so it goes out under another name and is renamed in the file.
+        let id = part(&s).0;
+        s.run("sch.set_property", json!({"sheet": 0, "id": id, "name": "ZFoo", "value": "1"})).unwrap();
         s.run("export.altium", json!({"dir": dir.join("in")})).unwrap();
 
+        for f in std::fs::read_dir(dir.join("in")).unwrap().map(|e| e.unwrap().path()).filter(|p| p.extension().is_some_and(|e| e == "SchDoc")) {
+            let mut doc = coppercraft_altium::sch::SchDoc::read(&f).unwrap();
+            for r in doc.objects_mut().iter_mut().filter(|r| r.get_str("NAME").is_some_and(|n| n == "ZFoo")) {
+                r.set("NAME", "_Foo");
+            }
+            doc.write(&f).unwrap();
+        }
         let mut s = Session::default();
         let prj = std::fs::read_dir(dir.join("in")).unwrap().map(|e| e.unwrap().path()).find(|p| p.extension().is_some_and(|e| e == "PrjPcb")).unwrap();
         s.run("project.import_altium", json!({"path": prj})).unwrap();
         let (id, was) = part(&s);
+        s.run("sch.set_property", json!({"sheet": 0, "id": id, "name": "_Foo", "value": "2"})).unwrap();
         s.run("sch.drag", json!({"items": [{"in": "sheet", "sheet": 0, "id": id}], "dx": 0, "dy": -down})).unwrap();
         let (_, moved) = part(&s);
         assert!(moved.params.iter().any(|p| p.name.starts_with('_')), "the drag stored a label offset");
@@ -268,12 +278,15 @@ mod tests {
         s.run("project.import_altium", json!({"path": dir.join("out").join(prj.file_name().unwrap())})).unwrap();
         let (_, back) = part(&s);
         assert_eq!(back.placement.at, was.placement.at - pt(0, down), "{}", r["warnings"]);
+        assert_eq!(coppercraft_model::param(&back.params, "_Foo"), Some("2"), "{}", r["warnings"]);
         let ends = ends(&s);
         assert!(pins(&back).iter().all(|p| ends.contains(p)), "pins meet wire ends");
         assert!(r["warnings"].as_array().unwrap().iter().any(|w| w.as_str().is_some_and(|w| w.contains("R1") && w.contains("designator or comment text") && w.contains("footprint chosen"))), "{}", r["warnings"]);
         std::fs::remove_dir_all(&dir).ok();
     }
 
+    /// A bottom part's surface-mount pads have one shape, so they come in with no second one, and
+    /// writing the untouched board back changes nothing.
     #[test]
     fn a_bottom_surface_mount_pad_is_imported_with_one_shape() {
         use coppercraft_model::pcb::Kind;
