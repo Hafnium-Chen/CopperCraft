@@ -989,6 +989,14 @@ impl Shell {
                         ui.end_row();
                         ui.label("Numbering");
                         ui.checkbox(&mut self.opts.increment_label, "Increment numeric suffix");
+                        ui.end_row();
+                        ui.label("Rotation");
+                        let turn = &mut self.ssnap.turn;
+                        egui::ComboBox::from_id_salt("label_rotation").selected_text(format!("{:.0} degrees", turn.rem_euclid(360.0))).show_ui(ui, |ui| {
+                            for a in [0.0, 90.0, 180.0, 270.0] {
+                                ui.selectable_value(turn, a, format!("{a:.0} degrees"));
+                            }
+                        });
                     }
                     Tool::PlacePart { part, rotation } => {
                         ui.label("Part");
