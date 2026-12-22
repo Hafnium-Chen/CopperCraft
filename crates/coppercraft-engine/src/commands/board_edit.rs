@@ -16,7 +16,7 @@ pub fn all() -> Vec<&'static Command> {
 }
 
 fn board(s: &crate::Session, i: usize) -> Result<&pcb::Board> {
-    s.project.boards.get(i).ok_or_else(|| Error::Refused(format!("no board {i} (the project has {})", s.project.boards.len())))
+    s.project.boards.get(i).map(|x| &**x).ok_or_else(|| Error::Refused(format!("no board {i} (the project has {})", s.project.boards.len())))
 }
 
 fn item_net(i: &pcb::Item) -> Option<pcb::NetId> {
@@ -261,7 +261,7 @@ cmd!(PLACE_PAD, "pcb.place.pad", "Pad", "Place a free pad (a test point, a mount
         let shape = a.shape.pad();
         let n = b.items.iter().filter(|i| matches!(i.kind, pcb::Kind::Pad(_))).count() + 1;
         let pad = pcb::Pad { name: a.name.unwrap_or_else(|| n.to_string()), at: a.at.pt(), angle: a.angle, layer: l, shape, size, bottom: None, expansion: Default::default(), hole: a.hole.map(|h| pcb::Hole { diameter: h.0, slot: None, plated: true }), net };
-        b.items.push(pcb::Item { id, origin: None, net, kind: pcb::Kind::Pad(pad) });
+        b.items.push(pcb::Item { id, origin: None, net, kind: pcb::Kind::Pad(pad) }.into());
         Ok(json!({"id": id.0}))
     });
 
@@ -289,7 +289,7 @@ cmd!(PLACE_ARC, "pcb.place.arc", "Arc", "Place an arc of track: `centre`, `radiu
         }
         let net = if l.is_copper() { net_id(b, a.net) } else { None };
         let arc = Arc::from_angles(a.centre.pt(), a.radius.0, a.start.rem_euclid(360.0), a.end.rem_euclid(360.0));
-        b.items.push(pcb::Item { id, origin: None, net, kind: pcb::Kind::Arc { layer: l, arc, width } });
+        b.items.push(pcb::Item { id, origin: None, net, kind: pcb::Kind::Arc { layer: l, arc, width } }.into());
         let (p, q) = (arc.start_point(), arc.end_point());
         Ok(json!({"id": id.0, "from": [p.x, p.y], "to": [q.x, q.y]}))
     });

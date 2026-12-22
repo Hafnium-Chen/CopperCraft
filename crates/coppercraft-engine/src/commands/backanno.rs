@@ -161,7 +161,7 @@ cmd!(SCH_UPDATE_FROM_PCB, "sch.update_from_pcb", "Update Schematics in Project",
         #[derive(Deserialize)]
         struct A { #[serde(default)] board: usize }
         let a: A = params("sch.update_from_pcb", v)?;
-        let b = s.project.boards.get(a.board).ok_or_else(|| Error::Refused(format!("no board {}", a.board)))?.clone();
+        let b = s.project.boards.get(a.board).map(|x| &**x).ok_or_else(|| Error::Refused(format!("no board {}", a.board)))?.clone();
         let mut changes: Vec<Value> = vec![];
         let mut warnings: Vec<String> = vec![];
 

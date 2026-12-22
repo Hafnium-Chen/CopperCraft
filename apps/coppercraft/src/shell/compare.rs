@@ -63,7 +63,7 @@ fn word(k: ChangeKind) -> &'static str {
 /// The box of object `id` on the sheet or board with id `doc`.
 fn object_box(p: &Project, on: &str, doc: u64, id: u64) -> Option<GRect> {
     match on {
-        "sheet" => p.sheets.iter().find(|s| s.id.0 == doc)?.items.iter().find(|i| i.id.0 == id).map(view::sheet_item_box),
+        "sheet" => p.sheets.iter().find(|s| s.id.0 == doc)?.items.iter().find(|i| i.id.0 == id).map(|i| view::sheet_item_box(i)),
         "board" => view::board_item_box(p.boards.iter().find(|b| b.id.0 == doc)?, id),
         _ => None,
     }

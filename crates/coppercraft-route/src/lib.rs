@@ -212,7 +212,7 @@ impl Proposal {
         for m in &self.moved {
             match m {
                 Moved::Via { id, at } => {
-                    if let Some(pcb::Item { kind: pcb::Kind::Via(v), .. }) = board.items.iter_mut().find(|it| it.id == *id) {
+                    if let Some(pcb::Item { kind: pcb::Kind::Via(v), .. }) = board.items.iter_mut().find(|it| it.id == *id).map(|it| &mut **it) {
                         v.at = *at;
                     }
                 }
@@ -239,7 +239,7 @@ impl Proposal {
         for v in &self.vias {
             add.push(pcb::Item { id: next(), origin: None, net, kind: pcb::Kind::Via(pcb::Via { at: v.at, diameter: v.diameter, hole: v.hole, from: v.from, to: v.to }) });
         }
-        board.items.extend(add);
+        board.items.extend(add.into_iter().map(Into::into));
         out
     }
 }

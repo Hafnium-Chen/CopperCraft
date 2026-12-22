@@ -18,14 +18,14 @@ fn part(s: &mut Session, des: &str, at: Point, net: u32, size: f64, through: boo
     let pad = Pad { name: "1".into(), at: pt(0, 0), angle: 0.0, layer, shape: PadShape::Round, size: p(size, size), bottom: None, expansion: Default::default(), hole, net: Some(NetId(net)) };
     let footprint = Footprint { name: "PAD".into(), description: String::new(), items: vec![Item { id: pid, origin: None, net: Some(NetId(net)), kind: Kind::Pad(pad) }], bodies: vec![] };
     let c = Component { id: cid, origin: None, designator: des.into(), placement: BoardPlacement { at, rotation: 0.0, mirror: false }, footprint, params: vec![], unique_id: String::new(), locked: false };
-    s.project.boards[0].components.push(c);
+    s.project.boards[0].components.push(c.into());
 }
 
 fn track(s: &mut Session, net: u32, pts: &[Point]) -> Vec<u64> {
     pts.windows(2)
         .map(|w| {
             let id = s.project.new_id();
-            s.project.boards[0].items.push(Item { id, origin: None, net: Some(NetId(net)), kind: Kind::Track { layer: Layer::Copper(0), a: w[0], b: w[1], width: mm(0.25) } });
+            s.project.boards[0].items.push(Item { id, origin: None, net: Some(NetId(net)), kind: Kind::Track { layer: Layer::Copper(0), a: w[0], b: w[1], width: mm(0.25) } }.into());
             id.0
         })
         .collect()
@@ -143,7 +143,7 @@ fn soic(s: &mut Session) {
         items.push(Item { id: s.project.new_id(), origin: None, net: Some(NetId(net)), kind: Kind::Pad(pad) });
     }
     let footprint = Footprint { name: "SOIC".into(), description: String::new(), items, bodies: vec![] };
-    s.project.boards[0].components.push(Component { id: cid, origin: None, designator: "U1".into(), placement: BoardPlacement { at: p(15.0, 10.0), rotation: 0.0, mirror: false }, footprint, params: vec![], unique_id: String::new(), locked: false });
+    s.project.boards[0].components.push(Component { id: cid, origin: None, designator: "U1".into(), placement: BoardPlacement { at: p(15.0, 10.0), rotation: 0.0, mirror: false }, footprint, params: vec![], unique_id: String::new(), locked: false }.into());
 }
 
 #[test]
@@ -268,7 +268,7 @@ fn dragging_a_via_in_push_mode_pushes_its_neighbour() {
     let mut s = session();
     b_line(&mut s);
     let id = s.project.new_id();
-    s.project.boards[0].items.push(Item { id, origin: None, net: Some(NetId(0)), kind: Kind::Via(coppercraft_model::pcb::Via { at: p(15.0, 7.0), diameter: mm(0.6), hole: mm(0.3), from: Layer::Copper(0), to: Layer::Copper(1) }) });
+    s.project.boards[0].items.push(Item { id, origin: None, net: Some(NetId(0)), kind: Kind::Via(coppercraft_model::pcb::Via { at: p(15.0, 7.0), diameter: mm(0.6), hole: mm(0.3), from: Layer::Copper(0), to: Layer::Copper(1) }) }.into());
     let r = s.run("pcb.drag", json!({"items": [{"in": "board", "board": 0, "id": id.0}], "dx": 0, "dy": "3mm", "mode": "shove"})).unwrap();
     assert_eq!(r["pushed"], json!(1), "{r}");
     only_unfinished(&s);

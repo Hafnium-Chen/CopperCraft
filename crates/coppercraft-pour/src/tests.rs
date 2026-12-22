@@ -6,7 +6,7 @@ use crate::flat::Geo;
 fn led() -> Board {
     let mut s = coppercraft_engine::Session::default();
     s.run_script(&serde_json::from_str(include_str!("../../../examples/led-board/design.json")).unwrap()).unwrap();
-    s.project.boards[0].clone()
+    (*s.project.boards[0]).clone()
 }
 
 fn next_id(b: &Board) -> Id {
@@ -16,13 +16,13 @@ fn next_id(b: &Board) -> Id {
 fn add_pour(b: &mut Board, layer: Layer, net: Option<NetId>, a: Point, c: Point) -> Id {
     let id = next_id(b);
     let outline = vec![a, pt(c.x, a.y), c, pt(a.x, c.y)];
-    b.items.push(Item { id, origin: None, net: None, kind: Kind::Pour(Pour { name: "P".into(), layer, outline, net, order: 0, remove_islands: true, settings: Default::default(), fill: vec![], poured: 0 }) });
+    b.items.push(Item { id, origin: None, net: None, kind: Kind::Pour(Pour { name: "P".into(), layer, outline, net, order: 0, remove_islands: true, settings: Default::default(), fill: Default::default(), poured: 0 }) }.into());
     id
 }
 
 fn track(b: &mut Board, layer: Layer, net: Option<NetId>, a: Point, c: Point, width: Coord) {
     let id = next_id(b);
-    b.items.push(Item { id, origin: None, net, kind: Kind::Track { layer, a, b: c, width } });
+    b.items.push(Item { id, origin: None, net, kind: Kind::Track { layer, a, b: c, width } }.into());
 }
 
 fn fill_of(b: &Board, id: Id) -> &[Polygon] {

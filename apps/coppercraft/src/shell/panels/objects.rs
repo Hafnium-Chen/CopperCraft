@@ -477,9 +477,9 @@ impl Shell {
         }
         if zoom {
             let r = match doc {
-                (DocKind::Schematic, i) => self.session.project.sheets.get(i).and_then(|sh| sh.items.iter().filter(|x| here.contains(&x.id.0)).map(view::sheet_item_box).reduce(GRect::union)),
+                (DocKind::Schematic, i) => self.session.project.sheets.get(i).and_then(|sh| sh.items.iter().filter(|x| here.contains(&x.id.0)).map(|i| view::sheet_item_box(i)).reduce(GRect::union)),
                 (DocKind::Pcb, i) => self.session.project.boards.get(i).and_then(|b| {
-                    here.iter().filter_map(|id| view::board_item_box(b, *id).or_else(|| b.components.iter().find(|c| c.id.0 == *id).map(view::footprint_box))).reduce(GRect::union)
+                    here.iter().filter_map(|id| view::board_item_box(b, *id).or_else(|| b.components.iter().find(|c| c.id.0 == *id).map(|c| view::footprint_box(c)))).reduce(GRect::union)
                 }),
             };
             if let Some(r) = r {

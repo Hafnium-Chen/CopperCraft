@@ -23,7 +23,7 @@ pub struct NetRow {
 
 pub fn net_rows(b: &pcb::Board) -> Vec<NetRow> {
     let mut rows: Vec<NetRow> = b.nets.iter().enumerate().map(|(i, n)| NetRow { id: pcb::NetId(i as u32), name: n.name.clone(), nodes: 0, length: 0.0 }).collect();
-    let pads = b.components.iter().flat_map(|c| c.footprint.items.iter()).chain(b.items.iter());
+    let pads = b.components.iter().flat_map(|c| c.footprint.items.iter()).chain(b.items.iter().map(|i| &**i));
     for i in pads {
         if let pcb::Kind::Pad(p) = &i.kind
             && let Some(n) = p.net.or(i.net)
@@ -132,19 +132,8 @@ impl Shell {
             return self.pn_nav_sch(ui);
         }
         let mut act: Option<Act> = None;
-        // Nets come from the connectivity of the whole design.
-        let sch_nets: Vec<(String, usize)> = if self.pn_sheet().is_none() {
-            vec![]
-        } else {
-            self.session
-                .run("design.netlist", json!({}))
-                .ok()
-                .and_then(|v| v.get("nets").and_then(Value::as_array).cloned())
-                .unwrap_or_default()
-                .iter()
-                .map(|n| (n.get("name").and_then(Value::as_str).unwrap_or("?").to_string(), n.get("pins").and_then(Value::as_array).map_or(0, Vec::len)))
-                .collect()
-        };
+        // Nets come from the connectivity of the whole design, compiled once per edit (not per frame).
+        let sch_nets: Vec<(String, usize)> = if self.pn_sheet().is_none() { vec![] } else { self.sheet_netlist().nets.iter().map(|n| (n.name.clone(), n.pins.len())).collect() };
         egui::ScrollArea::vertical().show(ui, |ui| {
             heading(ui, "Documents", Some(self.docs.len()));
             for (i, d) in self.docs.iter().enumerate() {
@@ -186,7 +175,7 @@ impl Shell {
             } else if let Some(si) = self.pn_sheet()
                 && let Some(sheet) = p.sheets.get(si)
             {
-                let parts: Vec<(&sch::Item, &sch::Component)> = sheet.items.iter().filter_map(|i| if let sch::Kind::Component(c) = &i.kind { Some((i, c)) } else { None }).collect();
+                let parts: Vec<(&sch::Item, &sch::Component)> = sheet.items.iter().filter_map(|i| if let sch::Kind::Component(c) = &i.kind { Some((&**i, c)) } else { None }).collect();
                 egui::CollapsingHeader::new(format!("Components ({})", parts.len())).default_open(true).show(ui, |ui| {
                     for (i, c) in parts {
                         let value = coppercraft_model::param(&c.params, "Value").unwrap_or(&c.lib_ref);
@@ -205,7 +194,7 @@ impl Shell {
                 egui::CollapsingHeader::new(format!("Nets ({})", nets.len())).default_open(true).show(ui, |ui| {
                     for (name, pins) in nets {
                         if ui.selectable_label(false, format!("{name}   {pins} pins")).clicked() {
-                            let hits: Vec<&sch::Item> = sheet.items.iter().filter(|i| matches!(&i.kind, sch::Kind::NetLabel(l) if l.text == name) || matches!(&i.kind, sch::Kind::PowerPort(pp) if pp.net == name)).collect();
+                            let hits: Vec<&sch::Item> = sheet.items.iter().filter(|i| matches!(&i.kind, sch::Kind::NetLabel(l) if l.text == name) || matches!(&i.kind, sch::Kind::PowerPort(pp) if pp.net == name)).map(|i| &**i).collect();
                             let sel: Vec<Sel> = hits.iter().map(|i| Sel::Sheet { sheet: si, id: i.id.0 }).collect();
                             let r = hits.iter().map(|i| view::sheet_item_box(i)).reduce(|a, b| a.union(b));
                             act = Some(Box::new(move |s: &mut Shell| {
@@ -662,7 +651,7 @@ impl Shell {
                 let mut r: Option<GRect> = None;
                 for s in &self.session.selection {
                     if let Sel::Board { id, .. } = s {
-                        let x = view::board_item_box(b, *id).or_else(|| b.components.iter().find(|c| c.id.0 == *id).map(view::footprint_box));
+                        let x = view::board_item_box(b, *id).or_else(|| b.components.iter().find(|c| c.id.0 == *id).map(|c| view::footprint_box(c)));
                         if let Some(x) = x {
                             r = Some(r.map_or(x, |r| r.union(x)));
                         }
@@ -943,7 +932,7 @@ mod tests {
         let mut s = super::super::State::default();
         let mut b = pcb::Board::default();
         let o = coppercraft_model::geom::Point { x: 0, y: 0 };
-        b.items.push(pcb::Item { id: coppercraft_model::Id(1), origin: None, net: None, kind: pcb::Kind::Fill { layer: Copper(0), a: o, b: coppercraft_model::geom::Point { x: 1_000_000, y: 1_000_000 }, angle: 0.0 } });
+        b.items.push(pcb::Item { id: coppercraft_model::Id(1), origin: None, net: None, kind: pcb::Kind::Fill { layer: Copper(0), a: o, b: coppercraft_model::geom::Point { x: 1_000_000, y: 1_000_000 }, angle: 0.0 } }.into());
         assert_eq!(s.board_view(&b).items.len(), 1);
         s.show.kinds[crate::view::object_kind(&b.items[0].kind)] = false;
         assert_eq!(crate::view::OBJECT_KINDS[crate::view::object_kind(&b.items[0].kind)], "Fills");

@@ -340,7 +340,7 @@ struct BomLine {
 /// Write the IPC-2581C document for board `bi`. `variant` decides which parts are populated;
 /// `when` is the creation time (`YYYY-MM-DDTHH:MM:SS`).
 pub fn write(project: &Project, bi: usize, variant: Option<&str>, when: &str, warnings: &mut Vec<String>) -> Result<String, String> {
-    let board = project.boards.get(bi).ok_or_else(|| format!("no board {bi} in the project (it has {})", project.boards.len()))?;
+    let board = project.boards.get(bi).map(|x| &**x).ok_or_else(|| format!("no board {bi} in the project (it has {})", project.boards.len()))?;
     if board.outline.is_empty() {
         return Err("the board has no outline (Design > Board Shape first)".into());
     }

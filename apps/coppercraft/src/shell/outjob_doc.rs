@@ -104,7 +104,22 @@ pub(super) fn project_dir(path: Option<&Path>) -> Option<PathBuf> {
 
 /// The .ccoutjob files in the project's folder, sorted by name.
 pub(super) fn list(dir: Option<&Path>) -> Vec<PathBuf> {
-    dir.map(OutJob::files_in).unwrap_or_default()
+    // Panels ask every frame: read the folder again only when its modification time changes
+    // (adding, removing or renaming a file changes it).
+    type Listing = Option<(PathBuf, std::time::SystemTime, Vec<PathBuf>)>;
+    static LAST: Mutex<Listing> = Mutex::new(None);
+    let Some(d) = dir else { return vec![] };
+    let stamp = std::fs::metadata(d).and_then(|m| m.modified()).ok();
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    if let (Some(t), Some((p, at, files))) = (stamp, last.as_ref())
+        && p == d
+        && *at == t
+    {
+        return files.clone();
+    }
+    let files = OutJob::files_in(d);
+    *last = stamp.map(|t| (d.to_path_buf(), t, files.clone()));
+    files
 }
 
 fn stem(p: &Path) -> String {
@@ -1367,7 +1382,7 @@ impl Shell {
         if let Some(l) = state(|s| s.layers.as_ref().filter(|(k, _)| *k == key).map(|(_, l)| l.clone())) {
             return l;
         }
-        let l = self.session.project.boards.get(board).map(gerber_layers).unwrap_or_default();
+        let l = self.session.project.boards.get(board).map(|b| gerber_layers(b)).unwrap_or_default();
         state(|s| s.layers = Some((key, l.clone())));
         l
     }

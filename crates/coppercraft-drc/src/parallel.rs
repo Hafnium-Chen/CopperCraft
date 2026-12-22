@@ -188,7 +188,7 @@ mod tests {
         let mut rule = Rule::new(RuleKind::ParallelSegment, "Parallel", 1);
         rule.set("PARALLELGAP", coppercraft_rules::format_length(mm(1.0)));
         rule.set("PARALLELLIMIT", coppercraft_rules::format_length(mm(10.0)));
-        Board { outline, nets: vec![Net { name: "A".into() }, Net { name: "B".into() }], rules: vec![rule], items: vec![track(1, 0, (5.0, 10.0), (30.0, 10.0)), second], ..Default::default() }
+        Board { outline, nets: vec![Net { name: "A".into() }, Net { name: "B".into() }], rules: vec![rule], items: vec![track(1, 0, (5.0, 10.0), (30.0, 10.0)).into(), second.into()], ..Default::default() }
     }
 
     pub(super) fn found(b: &Board) -> Vec<String> {
@@ -226,7 +226,7 @@ mod compatibility_tests {
             ("LIMIT".into(), "400mil".into()),
         ]);
         assert!(found(&b).is_empty());
-        b.items.push(track(3, 1, (12.0, 10.5), (21.0, 10.5)));
+        b.items.push(track(3, 1, (12.0, 10.5), (21.0, 10.5)).into());
         let results = found(&b);
         assert_eq!(results.len(), 1);
         assert!(results[0].contains("run parallel for 16mm"), "{results:?}");
@@ -245,7 +245,7 @@ mod compatibility_tests {
     #[test]
     fn distinct_parallel_runs_count_on_both_sides_regardless_of_net_order() {
         let mut b = board(track(2, 1, (5.0, 10.5), (21.0, 10.5)));
-        b.items.push(track(3, 1, (5.0, 9.5), (21.0, 9.5)));
+        b.items.push(track(3, 1, (5.0, 9.5), (21.0, 9.5)).into());
         b.rules[0].set("LIMIT", "20mm");
         for _ in 0..2 {
             let results = found(&b);

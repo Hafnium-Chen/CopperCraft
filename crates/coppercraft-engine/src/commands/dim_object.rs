@@ -48,7 +48,7 @@ pub(super) fn split<T: serde::de::DeserializeOwned>(id: &str, v: Value) -> crate
 
 /// Apply `look` to `d`, refusing copper layers, unknown units or formats.
 fn apply(s: &Session, board: usize, d: &mut Dimension, look: Look) -> crate::Result<()> {
-    let b = s.project.boards.get(board).ok_or_else(|| Error::Refused(format!("no board {board}")))?;
+    let b = s.project.boards.get(board).map(|x| &**x).ok_or_else(|| Error::Refused(format!("no board {board}")))?;
     if let Some(l) = &look.layer {
         let l = layer(b, l)?;
         if matches!(l, pcb::Layer::Copper(_) | pcb::Layer::Plane(_) | pcb::Layer::MultiLayer) {
@@ -300,7 +300,7 @@ cmd!(PCB_DIMENSION_SET, "pcb.dimension.set", "Set Dimension Properties", "Change
         #[serde(deny_unknown_fields)]
         struct A { #[serde(default)] board: usize, id: u64, points: Option<Vec<P>>, point: Option<(usize, P)>, angle: Option<f64>, offset: Option<Len>, step: Option<Len>, #[serde(default, with = "double")] label_at: Option<Option<P>> }
         let (a, look): (A, Look) = split("pcb.dimension.set", v)?;
-        let b = s.project.boards.get(a.board).ok_or_else(|| Error::Refused(format!("no board {}", a.board)))?;
+        let b = s.project.boards.get(a.board).map(|x| &**x).ok_or_else(|| Error::Refused(format!("no board {}", a.board)))?;
         let Some(pcb::Kind::Dimension(old)) = b.items.iter().find(|i| i.id.0 == a.id).map(|i| &i.kind) else {
             return Err(Error::Refused(format!("board item {} is not a dimension (place one with pcb.place.dimension, or pick its id from pcb.objects)", a.id)));
         };

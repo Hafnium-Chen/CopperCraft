@@ -20,7 +20,7 @@ impl Shell {
     /// Open `sheet`, then select and/or zoom to its items `ids`.
     pub(in crate::shell) fn nav_go(&mut self, sheet: usize, ids: Vec<u64>, select: bool, zoom: bool) {
         self.pn_open_doc(DocKind::Schematic, sheet);
-        let rect = self.session.project.sheets.get(sheet).and_then(|s| s.items.iter().filter(|i| ids.contains(&i.id.0)).map(view::sheet_item_box).reduce(|a, b| a.union(b)));
+        let rect = self.session.project.sheets.get(sheet).and_then(|s| s.items.iter().filter(|i| ids.contains(&i.id.0)).map(|i| view::sheet_item_box(i)).reduce(|a, b| a.union(b)));
         if select {
             self.pn_select(ids.iter().map(|&id| Sel::Sheet { sheet, id }).collect());
         }

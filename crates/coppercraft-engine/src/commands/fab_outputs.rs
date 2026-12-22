@@ -95,7 +95,7 @@ cmd!(TEST_POINT_REPORT, "reports.test_point_report", "Test Point Report", "Write
         let a: A = params("reports.test_point_report", v)?;
         let p = document_project(s);
         let flat = coppercraft_model::panel::flatten_project(&p, a.board).map_err(Error::Refused)?;
-        let b = flat.boards.get(a.board).ok_or_else(|| Error::Refused(format!("the project has no board {}", a.board)))?;
+        let b = flat.boards.get(a.board).map(|x| &**x).ok_or_else(|| Error::Refused(format!("the project has no board {}", a.board)))?;
         let mm = |n: i64| n as f64 / 1e6;
         let top = Layer::Copper(0);
         let mut rows = vec![];
