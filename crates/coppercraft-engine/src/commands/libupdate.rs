@@ -17,7 +17,6 @@ pub fn all() -> Vec<&'static Command> {
 struct A {
     #[serde(default)]
     board: usize,
-    designators: Option<Vec<String>>,
 }
 
 fn board(s: &Session, i: usize) -> Result<&pcb::Board> {
@@ -48,67 +47,171 @@ fn source<'a>(s: &'a Session, sheet: Option<&sch::Component>, name: &str) -> std
     Ok(super::docs::footprint_part(s, name))
 }
 
+/// The id of the library part to open for a board part's footprint: as `source`, but refused when
+/// only the footprint's name is known and several parts use it, as each can have its own pads.
+pub fn part_to_edit(s: &Session, board_i: usize, designator: &str) -> Result<String> {
+    let c = board(s, board_i)?.components.iter().find(|c| c.designator == designator).ok_or_else(|| Error::Refused(format!("no component {designator} on the board")))?;
+    let name = &c.footprint.name;
+    let sheet = sheet_parts(s);
+    let sheet = sheet.get(designator);
+    let part = source(s, sheet, name).map_err(|id| Error::Refused(format!("{designator}'s footprint was chosen from part {id}, which is in no library: add that part to the project library, or choose another footprint in Tools > Footprint Manager")))?;
+    if let (Some(c), Some(p)) = (sheet, part)
+        && named(c, p)
+    {
+        return Ok(p.id.clone());
+    }
+    let mut same: Vec<&str> = vec![];
+    for p in s.library.parts.iter().filter(|p| p.footprint.name.eq_ignore_ascii_case(name)) {
+        if !same.iter().any(|id| id.eq_ignore_ascii_case(&p.id)) {
+            same.push(&p.id);
+        }
+    }
+    match same[..] {
+        [] => return Err(Error::Refused(format!("{designator}'s footprint {name} is in no library part (it came from an import); make a part for it with File > New > Library > PCB Library"))),
+        [one] => return Ok(one.to_string()),
+        _ => {}
+    }
+    let more = if same.len() > 8 { format!(" and {} more", same.len() - 8) } else { String::new() };
+    Err(Error::Refused(format!("{designator} does not say which part its footprint {name} came from, and {} parts use that name: {}{more}. Open the right one from the Components panel", same.len(), same[..same.len().min(8)].join(", "))))
+}
+
+/// Is `p` the part the sheet names for this component: the one its footprint was chosen from, or its own?
+fn named(c: &sch::Component, p: &Part) -> bool {
+    [super::choosefp::chosen_id(c), Some(&c.lib_ref)].into_iter().flatten().any(|id| id.eq_ignore_ascii_case(&p.id))
+}
+
+/// The built-in part that `id` is an editable copy of (see part.open).
+fn copied_from<'a>(s: &'a Session, id: &str) -> Option<&'a Part> {
+    let builtin = |b: &str| s.library.get(b).filter(|p| s.part_source(&p.id) == "Built-in");
+    s.copied_from.get(id).and_then(|b| builtin(b)).or_else(|| builtin(id.strip_suffix("-EDIT")?))
+}
+
+/// Board parts to offer the footprint of the just saved part `id`, by board then designator: those
+/// whose part is that one, shares its footprint, or is the built-in it is a copy of, and those
+/// with its footprint name that name no part. Parts known to come from another part are left out.
+pub fn saved_users(s: &Session, id: &str) -> Vec<(usize, String)> {
+    let Some(saved) = s.library.get(id) else { return vec![] };
+    let base = copied_from(s, id);
+    let sheet = sheet_parts(s);
+    let mut v = vec![];
+    for (bi, b) in s.project.boards.iter().enumerate() {
+        for c in &b.components {
+            let name = &c.footprint.name;
+            let same = name.eq_ignore_ascii_case(&saved.footprint.name);
+            let on_sheet = sheet.get(&c.designator);
+            let wanted = match (on_sheet, source(s, on_sheet, name)) {
+                (Some(k), Ok(Some(p))) if named(k, p) => p.id == saved.id || base.is_some_and(|b| b.id == p.id) || (same && p.footprint == saved.footprint),
+                (_, Ok(_)) => same,
+                (_, Err(_)) => false,
+            };
+            if wanted {
+                v.push((bi, c.designator.clone()));
+            }
+        }
+    }
+    v.sort();
+    v
+}
+
 fn chosen_gone(designator: &str, id: &str) -> Value {
     json!(format!("{designator}: its footprint was chosen from part {id}, which is in no library, so it is left as it is (add that part to the project library, or choose a footprint with sch.tools.footprint_manager.set)"))
 }
 
-/// Reload the footprint of each named part from the library (see `source`). Parts whose footprint
-/// is in no library are listed in `missing`.
-fn update(s: &mut Session, board_i: usize, names: Vec<String>) -> Result<Value> {
-    let b = board(s, board_i)?;
+/// Reload the footprint of each board part (board, designator) from the library (see `source`), or
+/// give it `part`'s, which is then recorded as chosen on the sheet, so every channel of a repeated
+/// sheet takes it. Parts whose footprint is in no library are listed in `missing`.
+fn update(s: &mut Session, targets: &[(usize, String)], part: Option<&Part>) -> Result<Value> {
     let sheet = sheet_parts(s);
-    let mut todo = vec![];
+    let (mut todo, mut choose) = (vec![], vec![]);
     let (mut missing, mut warnings) = (vec![], vec![]);
-    for d in &names {
-        let c = b.components.iter().find(|c| c.designator == *d).ok_or_else(|| Error::Refused(format!("no component {d} on the board")))?;
+    let drawn = coppercraft_connect::channels::expand(&s.project).drawn_names();
+    for (bi, d) in targets {
+        let c = board(s, *bi)?.components.iter().find(|c| c.designator == *d).ok_or_else(|| Error::Refused(format!("no component {d} on the board")))?;
         let name = &c.footprint.name;
-        match source(s, sheet.get(d), name) {
-            Ok(Some(p)) => todo.push((d.clone(), p.id.clone(), c.footprint.clone())),
-            Ok(None) => missing.push(json!({"designator": d, "footprint": name})),
-            Err(id) => {
+        let on_sheet = sheet.get(d);
+        match (source(s, on_sheet, name), part) {
+            (Ok(Some(p)), Some(new)) if on_sheet.is_some_and(|c| named(c, p)) && p.footprint == new.footprint => todo.push((*bi, d.clone(), p.id.clone())),
+            (_, Some(new)) if on_sheet.is_none() => todo.push((*bi, d.clone(), new.id.clone())),
+            (_, Some(_)) => {
+                let d = drawn.get(d).unwrap_or(d);
+                if !choose.contains(d) {
+                    choose.push(d.clone());
+                }
+            }
+            (Ok(Some(p)), None) => todo.push((*bi, d.clone(), p.id.clone())),
+            (Ok(None), None) => missing.push(json!({"designator": d, "footprint": name})),
+            (Err(id), None) => {
                 missing.push(json!({"designator": d, "footprint": name, "chosen_part": id}));
                 warnings.push(chosen_gone(d, &id));
             }
         }
     }
-    let mut updated = vec![];
-    for (d, part, before) in todo {
-        let r = s.run("pcb.component.set", json!({"board": board_i, "designator": &d, "footprint": part}))?;
+    // The commands' own code, not `Session::run`: the whole update is one undo step.
+    let before = s.project.boards.clone();
+    if let Some(new) = part.filter(|_| !choose.is_empty()) {
+        let set = s.command("sch.tools.footprint_manager.set").expect("registered Set Footprint command").run;
+        set(s, json!({"designators": choose, "footprint": new.id}))?;
+    }
+    let set = s.command("pcb.component.set").expect("registered PCB component command").run;
+    for (bi, d, part) in todo {
+        let r = set(s, json!({"board": bi, "designator": d, "footprint": part}))?;
         for w in r["component"]["warnings"].as_array().into_iter().flatten() {
             if !warnings.contains(w) {
                 warnings.push(w.clone());
             }
         }
-        let after = board(s, board_i)?.components.iter().find(|c| c.designator == d).map(|c| &c.footprint);
-        let pads = |f: &pcb::Footprint| f.items.iter().filter(|i| !matches!(i.kind, pcb::Kind::Text(_))).map(|i| (i.kind.clone(), i.net)).collect::<Vec<_>>();
-        if after.is_some_and(|a| pads(a) != pads(&before) || a.bodies != before.bodies) {
-            updated.push(d);
+    }
+    let pads = |f: &pcb::Footprint| f.items.iter().filter(|i| !matches!(i.kind, pcb::Kind::Text(_))).map(|i| (i.kind.clone(), i.net)).collect::<Vec<_>>();
+    let mut updated: Vec<(usize, String)> = vec![];
+    for (bi, (old, new)) in before.iter().zip(&s.project.boards).enumerate() {
+        for (o, n) in old.components.iter().zip(&new.components) {
+            if pads(&o.footprint) != pads(&n.footprint) || o.footprint.bodies != n.footprint.bodies {
+                updated.push((bi, n.designator.clone()));
+            }
         }
     }
-    Ok(json!({"updated": updated, "unchanged": names.len() - updated.len() - missing.len(), "missing": missing, "warnings": warnings}))
+    // In the order asked for, then the other channels and boards a choice on the sheet reached.
+    updated.sort_by_key(|u| targets.iter().position(|t| t == u).unwrap_or(usize::MAX));
+    let unchanged = targets.iter().filter(|t| !updated.contains(t)).count() - missing.len();
+    Ok(json!({"updated": updated.into_iter().map(|u| u.1).collect::<Vec<_>>(), "unchanged": unchanged, "missing": missing, "warnings": warnings}))
 }
 
-cmd!(UPDATE_FOOTPRINT, "pcb.tools.update_footprint_from_library", "Update Footprint From Library", "Reload the footprint of the selected board parts (or `designators`) from the library, after the library part was edited: from the part it was chosen from, else the component's own part, else by footprint name. Pad nets carry over by pad number; placement, designator and parameters stay. Returns the `updated` designators, how many were `unchanged`, and any whose footprint is in no library (`missing`).", edits: true,
+cmd!(UPDATE_FOOTPRINT, "pcb.tools.update_footprint_from_library", "Update Footprint From Library", "Reload the footprint of the selected board parts (or `designators`) from the library, after the library part was edited: from the part it was chosen from, else the component's own part, else by footprint name. With `part` (a library part id, such as the RES-0603-EDIT that editing a built-in saves) they take that part's footprint instead, and it is recorded on the schematic as chosen for them, so later updates keep it; a part on a repeated sheet changes in every channel. `placed` ([{board, designator}], as part.footprint.users returns) names parts on several boards in place of `board` and `designators`. Pad nets carry over by pad number; placement, designator and parameters stay. Returns the `updated` designators, how many were `unchanged`, and any whose footprint is in no library (`missing`).", edits: true,
     example: json!({"board": 0, "designators": ["R1"]}),
     run: |s, v| {
+        #[derive(Deserialize)]
+        struct At { #[serde(default)] board: usize, designator: String }
+        #[derive(Deserialize)]
+        struct A { #[serde(default)] board: usize, designators: Option<Vec<String>>, part: Option<String>, placed: Option<Vec<At>> }
         let a: A = params("pcb.tools.update_footprint_from_library", v)?;
-        let b = board(s, a.board)?;
-        let names = a.designators.unwrap_or_else(|| s.selection.iter().filter_map(|x| match x {
-            Sel::Board { board, id } if *board == a.board => b.components.iter().find(|c| c.id.0 == *id).map(|c| c.designator.clone()),
-            _ => None,
-        }).collect());
-        if names.is_empty() {
+        let part = match &a.part {
+            Some(id) => Some(s.library.get(id).filter(|p| !p.symbol_only()).cloned().ok_or_else(|| Error::Refused(format!("no part `{id}` with a footprint in the library (save it with part.save, or try library.search)")))?),
+            None => None,
+        };
+        let targets: Vec<(usize, String)> = match (a.placed, a.designators) {
+            (Some(_), Some(_)) => return Err(Error::Refused("give `placed` or `designators`, not both".into())),
+            (Some(p), None) => p.into_iter().map(|p| (p.board, p.designator)).collect(),
+            (None, Some(d)) => d.into_iter().map(|d| (a.board, d)).collect(),
+            (None, None) => {
+                let b = board(s, a.board)?;
+                s.selection.iter().filter_map(|x| match x {
+                    Sel::Board { board, id } if *board == a.board => b.components.iter().find(|c| c.id.0 == *id).map(|c| (a.board, c.designator.clone())),
+                    _ => None,
+                }).collect()
+            }
+        };
+        if targets.is_empty() {
             return Err(Error::Refused("select the parts to update first, or give `designators`".into()));
         }
-        update(s, a.board, names)
+        update(s, &targets, part.as_ref())
     });
 
 cmd!(UPDATE_ALL, "pcb.tools.update_from_pcb_libraries", "Update From PCB Libraries", "Reload every board part's footprint from the library, as Update Footprint From Library does for the selection. Returns the `updated` designators, how many were `unchanged`, and any whose footprint is in no library (`missing`).", edits: true,
     example: json!({"board": 0}),
     run: |s, v| {
         let a: A = params("pcb.tools.update_from_pcb_libraries", v)?;
-        let names = board(s, a.board)?.components.iter().map(|c| c.designator.clone()).collect();
-        update(s, a.board, names)
+        let all: Vec<_> = board(s, a.board)?.components.iter().map(|c| (a.board, c.designator.clone())).collect();
+        update(s, &all, None)
     });
 
 cmd!(UPDATE_PREVIEW, "pcb.tools.update_from_library", "Update From Library (Preview)", "Show what reloading board parts from the library would change, then apply it. Without `apply` it only lists, per part, the pads added, removed or changed, a silkscreen or other graphics change, the body or 3D model change, and counts the unchanged; with `apply: true` the listed parts are reloaded as pcb.tools.update_footprint_from_library does (pad nets carry over by pad number). `designators` limits it; the default is every part on the board. Parts whose footprint is in no library are listed in `missing`.", edits: true,
@@ -148,7 +251,7 @@ cmd!(UPDATE_PREVIEW, "pcb.tools.update_from_library", "Update From Library (Prev
         let names: Vec<String> = changes.iter().filter_map(|e| e["designator"].as_str().map(String::from)).collect();
         let applied = a.apply && !names.is_empty();
         if applied {
-            warnings.extend(update(s, a.board, names)?["warnings"].as_array().into_iter().flatten().cloned());
+            warnings.extend(update(s, &names.into_iter().map(|d| (a.board, d)).collect::<Vec<_>>(), None)?["warnings"].as_array().into_iter().flatten().cloned());
         }
         Ok(json!({"applied": applied, "warnings": warnings, "changes": changes, "count": changes.len(), "up_to_date": same, "missing": missing,
             "next": if applied { "run pcb.drc: pads that moved or grew can break clearances" } else if changes.is_empty() { "nothing to update" } else { "pcb.tools.update_from_library {\"apply\": true} applies these" }}))

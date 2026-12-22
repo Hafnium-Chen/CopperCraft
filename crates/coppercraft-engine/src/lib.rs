@@ -80,6 +80,8 @@ pub struct Session {
     pub editing: Vec<coppercraft_parts::Part>,
     /// The .cclib file each part opened by path came from (part.save writes it back there).
     pub part_files: std::collections::HashMap<String, std::path::PathBuf>,
+    /// Editable copies of built-in parts made by part.open: copy id -> built-in id.
+    pub(crate) copied_from: std::collections::HashMap<String, String>,
     /// Parts that came from a pinned library: part id -> (library name, its .cclib file in the checkout).
     pub pinned: std::collections::HashMap<String, (String, std::path::PathBuf)>,
     /// Where pinned libraries are checked out (`library_cache()`; tests point it elsewhere).
@@ -117,7 +119,7 @@ impl Default for Session {
 
 impl Session {
     pub fn new(project: Project) -> Session {
-        let mut s = Session { project, document_baseline: None, project_generation: 0, project_replacement: 0, path: None, selection: vec![], undo: VecDeque::new(), redo: vec![], dirty: false, edits: 0, registry: commands::all(), library: coppercraft_parts::Library::default(), project_parts: vec![], editing: vec![], part_files: Default::default(), pinned: Default::default(), cache: library_cache(), supplier_cache: library_cache().with_file_name("supplier-search"), supplier_fixture: None, altium_source: None, follow_pours: false, device_sheet_folders: vec![] };
+        let mut s = Session { project, document_baseline: None, project_generation: 0, project_replacement: 0, path: None, selection: vec![], undo: VecDeque::new(), redo: vec![], dirty: false, edits: 0, registry: commands::all(), library: coppercraft_parts::Library::default(), project_parts: vec![], editing: vec![], part_files: Default::default(), copied_from: Default::default(), pinned: Default::default(), cache: library_cache(), supplier_cache: library_cache().with_file_name("supplier-search"), supplier_fixture: None, altium_source: None, follow_pours: false, device_sheet_folders: vec![] };
         s.refresh_stamp();
         s
     }
