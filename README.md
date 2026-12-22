@@ -14,7 +14,7 @@
 
 ![The USB hub example open in the PCB editor](docs/images/board.webp)
 
-This four-layer USB hub is one of the [examples](examples). It is built from start to finish by a [586-step command script](examples/usb-hub/design.json) and passes the design rule check with no problems. Here it is in 3D, drawn without a window:
+This four-layer USB hub is one of the [examples](examples). It is built from start to finish by a [585-step command script](examples/usb-hub/design.json) and passes the design rule check with no problems. Here it is in 3D, drawn without a window:
 
 ![The USB hub example in 3D](docs/images/board-3d.webp)
 
