@@ -30,7 +30,15 @@ fn usb_hub_goes_to_altium_and_back() {
     eprintln!("export warnings: {}", warnings.len());
     let prj = files.iter().find(|f| f.ends_with(".PrjPcb")).unwrap();
     let mut back = Session::default();
-    back.run("project.import_altium", json!({"path": dir.join(prj)})).unwrap();
+    let imported = back.run("project.import_altium", json!({"path": dir.join(prj)})).unwrap();
+    // Its own part is not in the library after the import: the result says so, and the command it
+    // names brings the part in under the id the schematic uses.
+    let said = imported["warnings"].as_array().unwrap().iter().filter_map(Value::as_str).find(|w| w.contains("library.import.altium")).expect("no library warning").to_string();
+    assert!(said.contains("USB2514B"), "{said}");
+    assert!(back.library.get("USB2514B").is_none());
+    back.run("project.save", json!({"path": root.join("back/back.ccprj")})).unwrap();
+    back.run("library.import.altium", json!({"files": dir.join(prj)})).unwrap();
+    assert!(back.library.get("USB2514B").is_some());
     let (a, b) = (&s.project.boards[0].clone(), &back.project.boards[0].clone());
 
     // Diff pairs and the class the blanket made.
