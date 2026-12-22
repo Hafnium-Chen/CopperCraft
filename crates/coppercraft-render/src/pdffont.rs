@@ -2,9 +2,7 @@
 //! composite (Type0, Identity-H) TrueType font. Text is written as glyph ids, with a ToUnicode
 //! map, so any character the face has can be shown, and copied or searched as the text it is.
 
-use std::collections::{BTreeMap, BTreeSet};
-
-const REQUIRED: [&[u8; 4]; 10] = [b"cmap", b"head", b"hhea", b"hmtx", b"maxp", b"name", b"OS/2", b"post", b"glyf", b"loca"];
+use std::collections::BTreeSet;
 /// The whole-file OpenType checksum after setting `head.checkSumAdjustment`.
 const SFNT_CHECKSUM: u32 = 0xB1B0AFBA;
 
@@ -72,17 +70,7 @@ pub fn advance(font: &[u8], s: &str) -> f32 {
 /// Cut `font` down to `chars`. None when the file is not a TrueType font.
 pub fn subset(font: &[u8], chars: &BTreeSet<char>) -> Option<Embedded> {
     let face = ttf_parser::Face::parse(font, 0).ok()?;
-    let n_tables = u16_at(font, 4);
-    let mut tables: BTreeMap<[u8; 4], &[u8]> = BTreeMap::new();
-    for i in 0..n_tables {
-        let r = 12 + 16 * i;
-        let tag = [font[r], font[r + 1], font[r + 2], font[r + 3]];
-        let (off, len) = (u32_at(font, r + 8), u32_at(font, r + 12));
-        tables.insert(tag, font.get(off..off + len)?);
-    }
-    if !REQUIRED.iter().all(|&tag| tables.contains_key(tag)) {
-        return None;
-    }
+    let tables = coppercraft_gerber::ttf::pdf_subset_tables(font)?;
     let head = *tables.get(b"head")?;
     let (glyf, loca_raw) = (*tables.get(b"glyf")?, *tables.get(b"loca")?);
     let long = u16_at(head, 50) == 1;
@@ -163,7 +151,7 @@ mod tests {
 
     #[test]
     fn the_subset_parses_and_keeps_only_the_glyphs_it_was_asked_for() {
-        let font = coppercraft_gerber::ttf::face("Times New Roman", false, false).data;
+        let font = coppercraft_gerber::ttf::face("Liberation Serif", false, false).data;
         let chars: BTreeSet<char> = "A \u{b5}\u{3a9}".chars().collect();
         let e = subset(font, &chars).unwrap();
         assert!(e.file.len() < font.len() / 4, "{} of {}", e.file.len(), font.len());
@@ -181,7 +169,7 @@ mod tests {
         let e = subset(input, &"AΩ".chars().collect()).unwrap();
         let count = u16_at(&e.file, 4);
         let records = &e.file[12..12 + count * 16];
-        for tag in REQUIRED {
+        for tag in coppercraft_gerber::ttf::PDF_SUBSET_TABLES {
             assert!(records.chunks_exact(16).any(|r| &r[..4] == tag), "missing {:?}", String::from_utf8_lossy(tag));
         }
         for r in records.chunks_exact(16) {
@@ -195,6 +183,24 @@ mod tests {
             assert_eq!(sum, u32_at(r, 4) as u32, "{:?}", String::from_utf8_lossy(&r[..4]));
         }
         assert_eq!(checksum(&e.file), SFNT_CHECKSUM);
+    }
+
+    #[test]
+    fn an_incomplete_system_font_cannot_reach_the_pdf() {
+        use coppercraft_gerber::ttf::{first_embeddable, font_file};
+        let bundled = font_file("Liberation Serif", false);
+        let chars = ['A'].into_iter().collect();
+        let post = (12..12 + 16 * u16_at(bundled, 4)).step_by(16)
+            .find(|&at| &bundled[at..at + 4] == b"post").unwrap();
+        let mut missing = bundled.to_vec();
+        missing[post..post + 4].copy_from_slice(b"skip");
+        let mut truncated = bundled.to_vec();
+        truncated[post + 8..post + 12].copy_from_slice(&u32::MAX.to_be_bytes());
+        for candidate in [missing, truncated] {
+            assert!(ttf_parser::Face::parse(&candidate, 0).is_ok());
+            assert!(subset(&candidate, &chars).is_none());
+            assert_eq!(first_embeddable([candidate, bundled.to_vec()]).as_deref(), Some(bundled));
+        }
     }
 
     struct Sink;

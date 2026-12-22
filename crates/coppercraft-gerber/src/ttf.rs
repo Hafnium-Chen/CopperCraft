@@ -11,7 +11,7 @@ use i_overlay::core::overlay::{Overlay, ShapeType};
 use i_overlay::core::overlay_rule::OverlayRule;
 use i_overlay::i_float::int::point::IntPoint;
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 /// The bundled families, in the order the font picker lists them. An unknown family draws in
 /// the first. Liberation Sans and Liberation Serif have Arial's and Times New Roman's metrics, so
@@ -76,8 +76,8 @@ fn family_index(family: &str) -> usize {
     }
 }
 
-/// Resolve a font name and style to a bundled face, with real bold and italic where the family
-/// has them (Liberation Sans and Serif have all four; Inter has bold; JetBrains Mono regular).
+/// Resolve a font name and style, preferring embeddable system Arial or Times New Roman
+/// when requested and falling back to the bundled faces.
 pub fn face(family: &str, bold: bool, italic: bool) -> Face {
     resolve(family, bold, italic, true)
 }
@@ -121,30 +121,33 @@ fn resolve(family: &str, bold: bool, italic: bool, use_system: bool) -> Face {
     Face { family: FAMILIES[i], ps_name: name, data, synth_bold: bold && !has_bold, synth_italic: italic && !has_italic }
 }
 
-/// Whether a font file can be embedded in a PDF by the outline subsetter: TrueType outlines (not
-/// CFF, not a collection) with the tables it copies, and an OS/2 `fsType` that allows it (not
-/// restricted, not no-subsetting, not bitmap-only).
-pub fn embeddable(bytes: &[u8]) -> bool {
-    let u16_at = |o: usize| bytes.get(o..o + 2).map(|b| u16::from_be_bytes([b[0], b[1]]));
-    if !matches!(bytes.get(..4), Some([0, 1, 0, 0] | b"true")) || ttf_parser::Face::parse(bytes, 0).is_err() {
-        return false;
+/// Tables required when embedding a standalone TrueType face as a PDF subset.
+pub const PDF_SUBSET_TABLES: [&[u8; 4]; 10] = [b"cmap", b"head", b"hhea", b"hmtx", b"maxp", b"name", b"OS/2", b"post", b"glyf", b"loca"];
+
+/// Read the same validated table directory for choosing a system font and embedding it.
+pub fn pdf_subset_tables(bytes: &[u8]) -> Option<BTreeMap<[u8; 4], &[u8]>> {
+    if !matches!(bytes.get(..4), Some([0, 1, 0, 0] | b"true")) {
+        return None;
     }
-    let Some(n) = u16_at(4) else { return false };
-    let mut tags = vec![];
-    let mut fs_type = None;
-    for i in 0..usize::from(n) {
-        let r = 12 + 16 * i;
-        let Some(tag) = bytes.get(r..r + 4) else { return false };
-        tags.push(tag);
-        if tag == b"OS/2" {
-            let off = bytes.get(r + 8..r + 12).map_or(0, |b| u32::from_be_bytes([b[0], b[1], b[2], b[3]]) as usize);
-            fs_type = u16_at(off + 8);
+    let n = usize::from(u16::from_be_bytes(bytes.get(4..6)?.try_into().ok()?));
+    let mut tables = BTreeMap::new();
+    for record in bytes.get(12..12 + 16 * n)?.chunks_exact(16) {
+        let tag = record[..4].try_into().ok()?;
+        let off = u32::from_be_bytes(record[8..12].try_into().ok()?) as usize;
+        let len = u32::from_be_bytes(record[12..16].try_into().ok()?) as usize;
+        if tables.insert(tag, bytes.get(off..off.checked_add(len)?)?).is_some() {
+            return None;
         }
     }
-    let has = |t: &[u8; 4]| tags.iter().any(|x| *x == t);
-    // Missing OS/2 means no restriction was declared.
-    ["head", "hhea", "hmtx", "maxp", "glyf", "loca", "cmap"].iter().all(|t| has(t.as_bytes().try_into().unwrap()))
-        && fs_type.is_none_or(|f| f & (0x0002 | 0x0100 | 0x0200) == 0)
+    PDF_SUBSET_TABLES.iter().all(|tag| tables.contains_key(*tag)).then_some(tables)
+}
+
+/// Whether a system font can be subsetted and embedded under its OS/2 embedding flags.
+pub fn embeddable(bytes: &[u8]) -> bool {
+    let Some(tables) = pdf_subset_tables(bytes) else { return false };
+    let Some([a, b]) = tables[b"OS/2"].get(8..10) else { return false };
+    let fs_type = u16::from_be_bytes([*a, *b]);
+    fs_type & (0x0002 | 0x0100 | 0x0200) == 0 && ttf_parser::Face::parse(bytes, 0).is_ok()
 }
 
 /// The first candidate file that [`embeddable`] accepts, so one unusable file does not hide a
@@ -192,7 +195,7 @@ pub fn has_bold(family: &str) -> bool {
     family_index(family) != 1
 }
 
-/// The TrueType file of a bundled face, for embedding (a PDF carries its fonts).
+/// The TrueType file of the resolved face, for embedding in a PDF.
 pub fn font_file(family: &str, bold: bool) -> &'static [u8] {
     face(family, bold, false).data
 }
