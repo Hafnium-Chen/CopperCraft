@@ -222,7 +222,6 @@ impl Shell {
             "view.panel.components" => Some("panel.components"),
             "view.panel.pcb" => Some("panel.pcb"),
             "view.panel.pcb_filter" => Some("panel.pcb_filter"),
-            "view.panel.layer_stack_manager" => Some("panel.layer_stack_manager"),
             _ => None,
         };
         match kind {

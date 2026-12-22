@@ -222,7 +222,7 @@ pub struct Shell {
     /// The last board the ratsnest was worked out for, and its connections.
     rats: Option<(pcb::Board, Vec<coppercraft_drc::Rat>)>,
     /// Violation markers from the last Design Rule Check, by board.
-    drc: Option<(usize, Vec<coppercraft_model::geom::Point>)>,
+    drc: Option<(usize, Vec<checks::DrcMarker>)>,
     check_reports: Vec<drc_doc::Report>,
     /// Messages that point at a place: (message index, board, location).
     /// State of the panels in shell/panels.rs.
@@ -385,6 +385,8 @@ impl Shell {
         self.cancel_pending_tab_close();
         self.document_change_revision = None;
         self.annotation = None;
+        // A preview of the old project's sheet symbols means nothing in the new one.
+        self.st.sheet_sync = None;
         self.pn.fpm = None;
         self.session.follow_pours = true;
         self.reset_project_references();
@@ -590,7 +592,10 @@ impl Shell {
             "design.make_part" => return self.open_part_wizard(),
             "app.new.output_job_file" | "project.add_new_to_project.output_job_file" => return self.new_outjob(),
             "pcb.rules" if self.kind() == DocKind::Pcb => return self.open_rules_editor(board),
-            "pcb.layer_stack" if self.kind() == DocKind::Pcb => return self.show_panel("view.panel.layer_stack_manager"),
+            "pcb.layer_stack" if self.kind() == DocKind::Pcb => {
+                self.pn.stack_open = true;
+                return;
+            }
             "pcb.design.classes" if self.kind() == DocKind::Pcb => return self.show_panel("view.panel.net_classes"),
             // File > New > Output Job from Template, Design > Import Rules from Template.
             c if c.starts_with("template.") => {
@@ -941,7 +946,8 @@ impl Shell {
                         viewcmds::draw_rats(&p, &xf, board, checks::rats(&mut self.rats, board));
                     }
                     if let Some((_, marks)) = self.drc.as_ref().filter(|d| d.0 == doc.index) {
-                        checks::draw_marks(&p, &xf, marks);
+                        let mark_hover = (!over_panel && self.tool == tools::Tool::Select).then(|| resp.hover_pos()).flatten();
+                        checks::draw_marks(&p, &xf, doc.index, marks, mark_hover);
                     }
                 }
             }
@@ -1160,10 +1166,11 @@ fn show_entries(ui: &mut egui::Ui, entries: &[outline::Node], chosen: &mut Optio
 }
 
 impl eframe::App for Shell {
-    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw: &mut egui::RawInput) {
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
         native_menu::note_cmd_w(&raw.events);
         self.dock_raw_input(raw);
         self.dev_raw_input(raw);
+        self.pcb_tab_raw_input(ctx, raw);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
@@ -1186,8 +1193,7 @@ impl eframe::App for Shell {
             self.handle_keys(&ctx);
         }
         self.sync_recent_menus();
-        self.native_menu_frame(&ctx);
-        if !Self::native_menu_on() || (!self.home.active && self.kind() == DocKind::Schematic) {
+        if !self.native_menu_frame(&ctx) {
             egui::Panel::top("menu").show(ui, |ui| self.menu_bar(ui));
         }
         if viewcmds::status_shown() {
@@ -1222,6 +1228,8 @@ impl eframe::App for Shell {
             });
         });
         self.rules_editor(&ctx);
+        self.pn_stack_window(&ctx);
+        self.sheet_sync_window(&ctx);
         self.pn_similar_window(&ctx);
         self.part_wizard(&ctx);
         self.eco_window(&ctx);

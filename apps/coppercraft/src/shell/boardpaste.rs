@@ -113,6 +113,8 @@ impl Shell {
                 self.engine("edit.paste_special", opts);
             }
             None => {
+                // On a sheet the copy moves by whole grid steps, so its objects stay on the grid.
+                let at = if clip["kind"] == "sheet" { super::sch_tools::paste::grid_paste_point(&clip, at) } else { at };
                 self.engine("edit.paste", json!({"clipboard": clip, "at": [at.x, at.y], "sheet": sheet, "board": board}));
             }
         }
