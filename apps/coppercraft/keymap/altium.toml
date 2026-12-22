@@ -472,6 +472,13 @@ command = "edit.align.distribute_horizontally"
 [[bind]]
 keys = "Ctrl+Shift+V"
 command = "edit.align.distribute_vertically"
+context = "pcb"
+
+# Altium gives Shift+Ctrl+V to Smart Paste on schematics; distribute vertically keeps it on the board.
+[[bind]]
+keys = "Ctrl+Shift+V"
+command = "edit.smart_paste"
+context = "schematic"
 
 [[bind]]
 keys = "A"
