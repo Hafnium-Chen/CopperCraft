@@ -963,6 +963,7 @@ impl Shell {
         }
         if kind == DocKind::Schematic {
             let si = self.docs.get(self.active).map_or(0, |d| d.index);
+            view::port_xrefs(&p, &xf, &self.session.project, si);
             self.cross_draw_sheet(&p, &xf, si);
         }
         if let Some(d) = self.docs.get(self.active) {

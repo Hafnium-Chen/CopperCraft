@@ -741,6 +741,13 @@ fn harness_connector(p: &egui::Painter, xf: &Xf, c: &sch::HarnessConnector) {
     p.rect_filled(egui::Rect::from_center_size(ex, vec2(s, s)), 0.0, rgb(HARNESS));
 }
 
+/// The port cross references of sheet `si`, worked out from the design when the sheet shows them.
+pub fn port_xrefs(p: &egui::Painter, xf: &Xf, project: &coppercraft_model::Project, si: usize) {
+    for x in coppercraft_connect::xref::port_xrefs(project, si) {
+        text(p, xf, x.at, &x.text, look::PORT_TEXT_H, anchor(x.justify), 0.0, rgb(PORT_TEXT));
+    }
+}
+
 fn anchor(j: sch::Justify) -> Align2 {
     use sch::Justify::*;
     match j {

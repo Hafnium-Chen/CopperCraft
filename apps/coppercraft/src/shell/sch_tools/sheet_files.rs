@@ -40,8 +40,8 @@ impl Shell {
                 let missing = r["missing"].as_array().map_or(String::new(), |m| m.iter().map(|x| format!("; could not read {}: {}", x["path"].as_str().unwrap_or(""), x["problem"].as_str().unwrap_or(""))).collect());
                 format!("Update Schematics in Sheet: {} device sheet(s) reloaded{missing}", count("updated"))
             }
-            "reports.port_cross_reference.add_to_sheet" => format!("Port Cross Reference: {} port(s) labelled", count("added")),
-            _ => format!("Port Cross Reference: {} removed", r["removed"].as_u64().unwrap_or(0)),
+            "reports.port_cross_reference.add_to_sheet" => format!("Port Cross Reference: shown beside {} port(s)", count("shown")),
+            _ => "Port Cross Reference: hidden".into(),
         };
         self.messages.push(msg);
     }

@@ -1250,7 +1250,7 @@ mod tests {
         // A port on the top sheet with the same name points at the one on Power.
         shell.session.run("sch.place.port", json!({"sheet": 0, "at": ["5000mil", "3000mil"], "name": "VIN", "io": "output"})).unwrap();
         shell.sheet_file_command("reports.port_cross_reference.add_to_sheet");
-        let xrefs = |shell: &Shell| shell.session.project.sheets[0].items.iter().filter(|i| matches!(&i.kind, sch::Kind::Text(t) if t.text.starts_with("[Power"))).count();
+        let xrefs = |shell: &Shell| coppercraft_connect::xref::port_xrefs(&shell.session.project, 0).iter().filter(|x| x.text.starts_with("[Power")).count();
         assert_eq!(xrefs(&shell), 1);
         shell.sheet_file_command("reports.port_cross_reference.remove_from_sheet");
         assert_eq!(xrefs(&shell), 0);
