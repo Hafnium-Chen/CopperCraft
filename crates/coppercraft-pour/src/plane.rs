@@ -7,6 +7,7 @@
 use super::*;
 use coppercraft_model::pcb::NetId;
 use flat::Geo;
+use geo::Shape;
 
 #[derive(Clone, Copy)]
 enum Join {
@@ -52,8 +53,9 @@ pub(crate) fn fill(board: &Board, cu: &[Cu], layers: &[Layer], net: Option<NetId
     let clear_rules = of_kind(&board.rules, &RuleKind::PlaneClearance);
     let connect_rules = of_kind(&board.rules, &RuleKind::PlaneConnect);
     let mut obstacles: Vec<Contour> = vec![];
-    let (mut outer, mut inner) = (vec![], vec![]);
-    let mut bars: Vec<Contour> = vec![];
+    // Each relief's air gap less its own spokes; Altium clears them all, so one relief's gap cuts
+    // through a neighbour's spokes and copper.
+    let (mut gaps, mut holed): (Vec<Contour>, Vec<Shape>) = (vec![], vec![]);
     for c in cu {
         let plated = match c.role {
             Role::Hole(plated) => plated,
@@ -86,6 +88,7 @@ pub(crate) fn fill(board: &Board, cu: &[Cu], layers: &[Layer], net: Option<NetId
             Join::Direct => {}
             Join::Clear => c.geo.grown(clearance, tol, &mut obstacles),
             Join::Relief { expansion, gap, width, spokes } => {
+                let (mut outer, mut inner, mut bars) = (vec![], vec![], vec![]);
                 c.geo.grown(expansion + gap, tol, &mut outer);
                 c.geo.grown(expansion, tol, &mut inner);
                 for i in 0..spokes.max(1) {
@@ -100,17 +103,17 @@ pub(crate) fn fill(board: &Board, cu: &[Cu], layers: &[Layer], net: Option<NetId
                     let from = (at.x as f64, at.y as f64);
                     bars.extend(geo::bar(from, (from.0 + d.0 * len, from.1 + d.1 * len), width / 2.0 - 2.0));
                 }
+                let ring = geo::op(&geo::union(&outer), &geo::union(&inner), OverlayRule::Difference);
+                for piece in geo::op(&ring, &geo::union(&bars), OverlayRule::Difference) {
+                    if piece.len() == 1 { gaps.extend(piece) } else { holed.push(piece) }
+                }
             }
         }
     }
-    let allowed = geo::op(&allowed, &geo::union(&obstacles), OverlayRule::Difference);
-    // The air gap is the ring between the two circles: the copper inside it stays, held by spokes.
-    let ring = geo::op(&geo::union(&outer), &geo::union(&inner), OverlayRule::Difference);
-    let mut fill = geo::op(&allowed, &ring, OverlayRule::Difference);
-    fill = geo::open(&fill, s.min_width as f64 / 2.0, tol);
-    let spokes = spokes(bars, &allowed, &fill);
-    if !spokes.is_empty() {
-        fill = geo::op(&fill, &geo::union(&spokes), OverlayRule::Union);
+    let mut fill = geo::op(&allowed, &geo::union(&obstacles), OverlayRule::Difference);
+    fill = geo::op(&fill, &geo::union(&gaps), OverlayRule::Difference);
+    if !holed.is_empty() {
+        fill = geo::op(&fill, &holed, OverlayRule::Difference);
     }
-    fill
+    geo::open(&fill, s.min_width as f64 / 2.0, tol)
 }

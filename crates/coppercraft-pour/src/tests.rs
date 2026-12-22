@@ -265,6 +265,26 @@ fn a_plane_clears_whole_antipads_and_relieves_its_own_holes() {
     assert!(inside(&fill, pt(mm(7.0) + mm(1.0), mm(5.0))));
 }
 
+/// Two reliefs close together: each one's air gap cuts through the other's copper, as Altium's
+/// negative plane images them.
+#[test]
+fn a_relief_gap_cuts_a_neighbouring_relief() {
+    use coppercraft_model::pcb::{LayerStack, StackKind, StackLayer, Via};
+    let sl = |layer, kind| StackLayer { layer: Some(layer), name: format!("{layer:?}"), kind, thickness: 35_000, material: String::new(), dielectric_constant: None };
+    let mut b = plain();
+    b.stack = LayerStack { layers: vec![sl(Layer::Copper(0), StackKind::Signal), sl(Layer::Plane(0), StackKind::Plane), sl(Layer::Copper(2), StackKind::Signal)] };
+    let id = add_pour(&mut b, Layer::Plane(0), Some(NetId(0)), pt(0, 0), pt(mm(10.0), mm(10.0)));
+    for x in [mm(4.0), mm(5.0)] {
+        let id = next_id(&b);
+        let v = Via { at: pt(x, mm(5.0)), diameter: mm(0.6), hole: mm(0.3), from: Layer::Copper(0), to: Layer::Copper(2) };
+        b.items.push(Item { id, origin: None, net: Some(NetId(0)), kind: Kind::Via(v) });
+    }
+    let fill = pour(&b, id, &Settings { min_width: 0, ..Settings::default() }).unwrap();
+    // 0.85 mm from the first via is in its air gap (0.658 to 0.912 mm), and 0.15 mm from the second.
+    assert!(!inside(&fill, pt(mm(4.85), mm(5.0))), "the first via's gap clears the second's copper");
+    assert!(inside(&fill, pt(mm(5.0) + mm(0.5), mm(5.0))), "the second via keeps its own copper away from the first");
+}
+
 /// Altium splits a plane with polygons on its layer: a hole in a split joins by the split's net,
 /// even when the plane itself has none.
 #[test]
