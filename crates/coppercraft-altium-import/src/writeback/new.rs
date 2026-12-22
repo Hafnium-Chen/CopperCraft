@@ -910,7 +910,8 @@ mod tests {
         let red = LineStyle { width: Some(LineWidth::Large), color: Some(0xFF0000) };
         let sheet = one_sheet(vec![
             Kind::Wire { points: line.clone(), style: red.clone() },
-            Kind::Bus { points: line.clone(), style: red.clone() },
+            // A Large bus is the bus default, which the model stores as no width at all.
+            Kind::Bus { points: line.clone(), style: LineStyle { width: Some(LineWidth::Medium), ..red.clone() } },
             Kind::Wire { points: line.clone(), style: Default::default() },
             Kind::Bus { points: line.clone(), style: Default::default() },
         ]);
