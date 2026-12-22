@@ -53,20 +53,22 @@ fn check_query(field: &str, q: &str) -> Result<()> {
     })
 }
 
-/// Whether a key's value is a length: from the kind's typed keys, else from the Altium
-/// defaults or the key's name.
+/// Whether a key's value is a length: from the kind's typed keys, else as [`written_in_mil`].
 fn is_length_key(kind: &RuleKind, key: &str) -> bool {
     if layer_width(key).is_some() {
         return true;
     }
-    if let Some((_, length)) = known_keys(kind).into_iter().find(|(k, _)| k == key) {
-        return length;
-    }
+    known_keys(kind).into_iter().find(|(k, _)| *k == key).map_or_else(|| written_in_mil(kind, key), |(_, length)| length)
+}
+
+/// Whether a length string for this key is stored in mil, as the Altium defaults write it (else
+/// by the key's name). Other lengths are stored as given, so they do not round.
+fn written_in_mil(kind: &RuleKind, key: &str) -> bool {
     let defaults = RuleSet::altium_defaults();
     if let Some(v) = defaults.rules.iter().filter(|r| &r.kind() == kind).find_map(|r| r.get(key)) {
         return v.ends_with("mil");
     }
-    ["GAP", "WIDTH", "LIMIT", "CLEARANCE", "EXPANSION", "RING", "HOLE", "AIRGAP", "DISTANCE", "HEIGHT", "LENGTH"].iter().any(|w| key.contains(w))
+    layer_width(key).is_some() || ["GAP", "WIDTH", "LIMIT", "CLEARANCE", "EXPANSION", "RING", "HOLE", "AIRGAP", "DISTANCE", "HEIGHT", "LENGTH"].iter().any(|w| key.contains(w))
 }
 
 /// The layer of a per layer width key (`TOPLAYER_PREFWIDTH`).
@@ -153,7 +155,8 @@ fn required_keys(kind: &RuleKind) -> &'static [&'static [&'static str]] {
     }
 }
 
-/// A bare number (nanometres) nearer zero than this is a unit mistake, not a limit.
+/// A bare number (nanometres) nearer zero than this is taken for a missing unit. Any size can
+/// still be given as a string with its unit.
 const SMALLEST_NM: i64 = 10_000;
 
 /// A value from JSON in Altium's text form: lengths to mil (numbers are nanometres), booleans
@@ -165,7 +168,8 @@ fn value_text(kind: &RuleKind, key: &str, v: &Value) -> Result<String> {
         Value::Number(n) if length => {
             let nm = n.as_f64().unwrap_or(0.0).round() as i64;
             if n.as_f64() != Some(0.0) && nm.unsigned_abs() < SMALLEST_NM.unsigned_abs() {
-                return Err(Error::Refused(format!("{key}: a number is in nanometres, and {n} nm is too small to be a real limit: write it with a unit, like \"{n}mm\" or \"{n}mil\"")));
+                let um = n.as_f64().unwrap_or(0.0) / 1000.0;
+                return Err(Error::Refused(format!("{key}: a bare number is nanometres, and {n} nm is too small to be meant: write a string with the unit, \"{n}mm\" or \"{n}mil\", or \"{um}um\" if you do mean {n} nm")));
             }
             format_length(nm)
         }
@@ -174,8 +178,10 @@ fn value_text(kind: &RuleKind, key: &str, v: &Value) -> Result<String> {
             let t = t.trim();
             let unit = t.ends_with(|c: char| c.is_ascii_alphabetic());
             match parse_length(t) {
-                Some(nm) if unit || nm == 0 => format_length(nm),
-                Some(_) => return Err(Error::Refused(format!("{key}: `{t}` has no unit: write \"{t}mm\" or \"{t}mil\""))),
+                Some(nm) if unit || nm == 0 => {
+                    if written_in_mil(kind, key) { format_length(nm) } else { t.to_string() }
+                }
+                Some(_) => return Err(Error::Refused(format!("{key}: `{t}` has no unit: write one in the string, like \"0.25mm\" or \"10mil\", or send a plain number for nanometres"))),
                 None => return Err(Error::Refused(format!("{key}: `{t}` is not a length (write it like \"0.25mm\" or \"10mil\")"))),
             }
         }

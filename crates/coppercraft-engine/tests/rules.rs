@@ -118,10 +118,17 @@ fn rule_keys_that_are_allowed() {
     // A count, not a length, though its key is LIMIT.
     let r = ok(json!({"name": "Vias", "kind": "MaximumViaCount", "values": {"LIMIT": 4}}));
     assert_eq!(r["rule"]["values"]["LIMIT"], "4");
+    // Small values go in with their unit; the refusal of a bare number says how.
+    for v in ["0.005mm", "5um"] {
+        let r = ok(json!({"name": "SolderMaskExpansion", "values": {"EXPANSION": v}}));
+        assert_eq!(r["rule"]["values"]["EXPANSION"], "0.1969mil", "{v}");
+    }
     // Zero needs no unit.
     ok(json!({"name": "PasteMaskExpansion", "values": {"EXPANSION": 0}}));
     ok(json!({"name": "PasteMaskExpansion", "values": {"EXPANSION": "0"}}));
     ok(json!({"name": "Direct", "kind": "PolygonConnect", "values": {"CONNECTSTYLE": "Direct"}}));
+    let e = s.run("rules.set", json!({"name": "SolderMaskExpansion", "values": {"EXPANSION": 5000}})).unwrap_err().to_string();
+    assert!(e.contains("\"5um\""), "{e}");
     // A key an imported design brought with it can still be changed.
     s.project.boards[0].rules.iter_mut().find(|r| r.name() == "Clearance").unwrap().set("SOMETHINGNEW", "1");
     s.run("rules.set", json!({"name": "Clearance", "values": {"SOMETHINGNEW": "2"}})).unwrap();
