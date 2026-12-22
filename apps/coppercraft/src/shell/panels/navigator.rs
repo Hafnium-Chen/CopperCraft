@@ -254,12 +254,15 @@ mod tests {
     #[test]
     fn the_picked_net_is_looked_up_once_per_edit() {
         let mut s = shell();
-        s.session.run("sch.place.wire", json!({"sheet": 0, "points": [["1000mil", "1000mil"], ["1500mil", "1000mil"]]})).unwrap();
+        let pins = s.session.run("inspect.pins", json!({"designator": "R1"})).unwrap();
+        let p = pins["pins"].as_array().unwrap().iter().find(|p| p["pin"] == "1").unwrap()["at"].clone();
+        let (x, y) = (p["x"].as_i64().unwrap(), p["y"].as_i64().unwrap());
+        s.session.run("sch.place.wire", json!({"sheet": 0, "points": [[x, y], [x - 25400 * 500, y]]})).unwrap();
         let id = s.session.project.sheets[0].items.iter().find(|i| matches!(i.kind, sch::Kind::Wire { .. })).unwrap().id.0;
         let first = s.pn_net(0, id);
         assert!(first.is_ok(), "{first:?}");
         assert_eq!(s.pn.net_cache.as_ref().unwrap().0, (s.session.edits, 0, id));
-        s.session.run("sch.place.wire", json!({"sheet": 0, "points": [["1500mil", "1000mil"], ["2000mil", "1000mil"]]})).unwrap();
+        s.session.run("sch.place.wire", json!({"sheet": 0, "points": [[x - 25400 * 500, y], [x - 25400 * 900, y]]})).unwrap();
         s.pn_net(0, id).ok();
         assert_eq!(s.pn.net_cache.as_ref().unwrap().0, (s.session.edits, 0, id), "an edit looks the net up again");
     }

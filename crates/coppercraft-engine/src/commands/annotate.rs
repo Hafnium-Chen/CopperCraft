@@ -97,7 +97,7 @@ pub fn plan(project: &coppercraft_model::Project, o: &Opts) -> Vec<(usize, usize
     for (si, i, _) in todo {
         let sch::Kind::Component(c) = &project.sheets[si].items[i].kind else { continue };
         let numbered = !c.designator.ends_with('?');
-        if numbered && let Some(n) = kept.get(&c.designator) {
+        if numbered && c.part_count > 1 && let Some(n) = kept.get(&c.designator) {
             out.push((si, i, n.clone()));
             continue;
         }
@@ -115,7 +115,7 @@ pub fn plan(project: &coppercraft_model::Project, o: &Opts) -> Vec<(usize, usize
                 if c.part_count > 1 {
                     groups.push((prefix, c.lib_ref.clone(), vec![c.part], name.clone()));
                 }
-                if numbered {
+                if numbered && c.part_count > 1 {
                     kept.insert(c.designator.clone(), name.clone());
                 }
                 name
