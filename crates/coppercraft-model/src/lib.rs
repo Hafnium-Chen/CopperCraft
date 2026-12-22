@@ -87,6 +87,43 @@ pub struct Model {
     pub name: String,
     #[serde(skip)]
     pub step: Vec<u8>,
+    /// [`Model::sha256`] once worked out. Never change `step` in place: make a new model.
+    #[serde(skip)]
+    pub hash: StepHash,
+}
+
+impl Model {
+    pub fn new(id: Id, name: String, step: Vec<u8>) -> Self {
+        Model { id, name, step, hash: StepHash::default() }
+    }
+
+    /// The SHA-256 of the STEP bytes in hex, which names the model's file. Worked out once per
+    /// model (copies of the project keep it), so saving does not hash unchanged models again.
+    pub fn sha256(&self) -> &str {
+        self.hash.0.get_or_init(|| {
+            use sha2::Digest;
+            sha2::Sha256::digest(&self.step).iter().map(|b| format!("{b:02x}")).collect()
+        })
+    }
+}
+
+/// A remembered [`Model::sha256`]. It never makes two models unequal: only their bytes do.
+#[derive(Debug, Clone, Default)]
+pub struct StepHash(std::sync::OnceLock<String>);
+
+impl StepHash {
+    /// A hash already known, such as the content name of the file the bytes were read from.
+    pub fn known(hex: String) -> Self {
+        let h = StepHash::default();
+        let _ = h.0.set(hex);
+        h
+    }
+}
+
+impl PartialEq for StepHash {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
