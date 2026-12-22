@@ -1056,7 +1056,7 @@ pub fn component_labels(c: &Component) -> (LabelPlace, Option<LabelPlace>) {
     let beside = (c.placement.rotation.rem_euclid(180.0) - 90.0).abs() < 1.0 && c.symbol.pins.len() <= 3;
     let (dpos, danchor, cpos, canchor) = if beside {
         let at = Point { x: r.max.x + 1_270_000, y: r.centre().y };
-        (at, (0.0, 0.0), at, (0.0, 1.0))
+        (at + SIDE_GAP, (0.0, 0.0), at - SIDE_GAP, (0.0, 1.0))
     } else {
         (Point { x: r.centre().x, y: r.max.y + gap }, (0.5, 0.0), Point { x: r.centre().x, y: r.min.y - gap }, (0.5, 1.0))
     };
@@ -1103,6 +1103,7 @@ impl LabelRoom {
                     }
                 }
                 Kind::Port(p) => boxes.push((0, port_box(p))),
+                Kind::NoErc { at, .. } => boxes.push((0, no_erc_box(*at))),
                 Kind::Text(x) => boxes.push((0, text_rect(&x.text, x.at, justify_anchor(x.justify), x.size.max(1_270_000), x.angle))),
                 _ => {}
             }
@@ -1143,8 +1144,8 @@ impl LabelRoom {
         let sides = [
             (top + up, (0.5, 0.0), top, (0.5, 0.0)),
             (bottom, (0.5, 1.0), bottom - Point { x: 0, y: line }, (0.5, 1.0)),
-            (right, (0.0, 0.0), right, (0.0, 1.0)),
-            (left, (1.0, 0.0), left, (1.0, 1.0)),
+            (right + SIDE_GAP, (0.0, 0.0), right - SIDE_GAP, (0.0, 1.0)),
+            (left + SIDE_GAP, (1.0, 0.0), left - SIDE_GAP, (1.0, 1.0)),
         ];
         for (da, dn, ka, kn) in sides {
             let d = LabelPlace { at: da, anchor: dn, ..base.0.clone() };
@@ -1230,6 +1231,13 @@ pub fn part_designator(c: &Component) -> String {
         c.designator.clone()
     }
 }
+
+/// How far a designator and value set beside a part stand above and below its middle.
+const SIDE_GAP: Point = Point { x: 0, y: 300_000 };
+
+/// How far text keeps from a no-connect mark's middle: the cross is 762 um each way, and text
+/// beside it needs more room than text above or below, as pins sit 2.54 mm apart.
+pub const NO_ERC_REACH: Point = Point { x: 1_524_000, y: 762_000 };
 
 /// Height of a part's designator and value text.
 pub const LABEL_H: i64 = 2_032_000;
@@ -1353,7 +1361,7 @@ pub fn text_hits(sheet: &Sheet, texts: &[SheetText], t: &SheetText) -> Vec<Strin
     let mine = shrink(t.rect, 100_000);
     let mut out = vec![];
     for o in texts.iter().filter(|o| !(o.item == t.item && o.label == t.label)) {
-        if rects_meet(mine, shrink(o.rect, 100_000)) {
+        if texts_meet(t, o) {
             out.push(o.what.clone());
         }
     }
@@ -1363,7 +1371,9 @@ pub fn text_hits(sheet: &Sheet, texts: &[SheetText], t: &SheetText) -> Vec<Strin
                 if rects_meet(mine, shrink(component_extent(c), 100_000)) {
                     out.push(format!("the body of {}", part_designator(c)));
                 }
+                out.extend(pin_names(sheet, c).into_iter().filter(|(_, r)| rects_meet(mine, shrink(*r, 100_000))).map(|(name, _)| format!("pin name {name} of {}", part_designator(c))));
             }
+            Kind::NoErc { at, .. } if rects_meet(mine, no_erc_box(*at)) => out.push("a no-connect mark".into()),
             Kind::Wire { points } if points.windows(2).any(|w| seg_meets_rect(w[0], w[1], mine)) => out.push("a wire".into()),
             Kind::PowerPort(p) if i.id != t.item && rects_meet(mine, shrink(power_box(p), 100_000)) => out.push(format!("the symbol of power port {}", p.net)),
             Kind::Port(p) if i.id != t.item && rects_meet(mine, shrink(port_box(p), 100_000)) => out.push(format!("port {}", p.name)),
@@ -1371,6 +1381,26 @@ pub fn text_hits(sheet: &Sheet, texts: &[SheetText], t: &SheetText) -> Vec<Strin
         }
     }
     out
+}
+
+/// Whether two texts collide. A part's own designator and value must also keep a visible gap.
+fn texts_meet(a: &SheetText, b: &SheetText) -> bool {
+    let pair = a.item == b.item && matches!((a.label, b.label), (1, 2) | (2, 1));
+    let by = if pair { -100_000 } else { 100_000 };
+    rects_meet(shrink(a.rect, by), shrink(b.rect, by.max(0)))
+}
+
+/// The box a no-connect mark at `at` covers.
+pub fn no_erc_box(at: Point) -> coppercraft_geom::Rect {
+    coppercraft_geom::Rect::new(at - NO_ERC_REACH, at + NO_ERC_REACH)
+}
+
+/// The names drawn inside a part's body, each with the box it covers.
+fn pin_names(sheet: &Sheet, c: &Component) -> Vec<(String, coppercraft_geom::Rect)> {
+    let size = sheet.system_font.height(crate::sch_look::PIN_NAME_H);
+    let pins = c.symbol.pins.iter().filter(|p| !p.hidden && (p.part == 0 || p.part == c.part));
+    let labels = pins.filter_map(|p| pin_label(&c.symbol, p, &c.placement));
+    labels.map(|l| (l.text.clone(), label_rect(&LabelPlace { text: l.text, at: l.at, anchor: l.anchor, size, angle: l.angle }))).collect()
 }
 
 /// The box a power port's symbol (stem and ground bars, arrow and so on) covers.
@@ -1410,7 +1440,11 @@ pub fn text_overlaps(sheet: &Sheet) -> Vec<(SheetText, String, Id)> {
     let mut item_boxes = Vec::new();
     for (i, item) in sheet.items.iter().enumerate() {
         match &item.kind {
-            Kind::Component(c) => item_boxes.push((i, shrink(component_extent(c), 100_000))),
+            Kind::Component(c) => {
+                item_boxes.push((i, shrink(component_extent(c), 100_000)));
+                item_boxes.extend(pin_names(sheet, c).into_iter().map(|(_, r)| (i, shrink(r, 100_000))));
+            }
+            Kind::NoErc { at, .. } => item_boxes.push((i, no_erc_box(*at))),
             Kind::Wire { points } => item_boxes.extend(points.windows(2).map(|w| (i, seg_box(w[0], w[1])))),
             Kind::PowerPort(p) => item_boxes.push((i, shrink(power_box(p), 100_000))),
             Kind::Port(p) => item_boxes.push((i, shrink(port_box(p), 100_000))),
@@ -1434,19 +1468,25 @@ pub fn text_overlaps(sheet: &Sheet) -> Vec<(SheetText, String, Id)> {
     let mut out = vec![];
     for t in &texts {
         let mine = shrink(t.rect, 100_000);
-        let text_hits = meeting(&text_boxes, mine).into_iter().map(|i| &texts[i])
-            .filter(|o| (o.item, o.label) != (t.item, t.label)).map(|o| (o.what.clone(), o.item));
-        let item_hits = meeting(&item_boxes, mine).into_iter().filter_map(|i| {
+        let text_hits = meeting(&text_boxes, shrink(t.rect, -200_000)).into_iter().map(|i| &texts[i])
+            .filter(|o| (o.item, o.label) != (t.item, t.label) && texts_meet(t, o)).map(|o| (o.what.clone(), o.item));
+        let item_hits = meeting(&item_boxes, mine).into_iter().flat_map(|i| {
             let item = &sheet.items[i];
+            if let Kind::Component(c) = &item.kind {
+                // The grid holds the body and each pin name of a part: say which were hit.
+                let body = rects_meet(mine, shrink(component_extent(c), 100_000)).then(|| format!("the body of {}", part_designator(c)));
+                let names = pin_names(sheet, c).into_iter().filter(|(_, r)| rects_meet(mine, shrink(*r, 100_000))).map(|(name, _)| format!("pin name {name} of {}", part_designator(c)));
+                return body.into_iter().chain(names).map(|what| (what, item.id)).collect::<Vec<_>>();
+            }
             let what = match &item.kind {
-                Kind::Component(c) => format!("the body of {}", part_designator(c)),
+                Kind::NoErc { .. } => "a no-connect mark".into(),
                 Kind::PowerPort(p) if item.id != t.item => format!("the symbol of power port {}", p.net),
-                Kind::PowerPort(_) => return None,
+                Kind::PowerPort(_) => return vec![],
                 Kind::Port(p) if item.id != t.item => format!("port {}", p.name),
-                Kind::Port(_) => return None,
+                Kind::Port(_) => return vec![],
                 _ => "a wire".into(),
             };
-            Some((what, item.id))
+            vec![(what, item.id)]
         });
         let mut seen = std::collections::BTreeSet::new();
         // A text pair is found in both directions. Keep the one whose name sorts first.
@@ -1550,7 +1590,31 @@ pub fn symbol_overlaps(sheet: &Sheet) -> Vec<Collision> {
             }
         }
     }
+    for item in &sheet.items {
+        if let Kind::Component(c) = &item.kind {
+            pin_name_collisions(sheet, c, item.id, &mut out);
+        }
+    }
     out
+}
+
+/// Pin names of one part that sit on each other or across an outline of its body.
+fn pin_name_collisions(sheet: &Sheet, c: &Component, id: Id, out: &mut Vec<Collision>) {
+    let names: Vec<_> = pin_names(sheet, c).into_iter().map(|(n, r)| (n, shrink(r, 100_000))).collect();
+    let des = part_designator(c);
+    let outlines = c.symbol.shapes.iter().filter_map(|s| match s {
+        Shape::Rect { a, b, .. } => Some(coppercraft_geom::Rect::new(c.placement.apply(*a), c.placement.apply(*b))),
+        _ => None,
+    });
+    let outlines: Vec<_> = outlines.collect();
+    for (i, (name, r)) in names.iter().enumerate() {
+        let inside = |o: &coppercraft_geom::Rect| o.contains(r.min) && o.contains(r.max);
+        let other = names[i + 1..].iter().find(|o| rects_meet(*r, o.1)).map(|o| format!("pin name {} of {des}", o.0));
+        let across = outlines.iter().any(|o| rects_meet(*r, *o) && !inside(o)).then(|| format!("the body outline of {des}"));
+        if let Some(hit) = other.or(across) {
+            out.push(Collision { what: [format!("pin name {name} of {des}"), hit], items: [id, id], at: r.centre() });
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1616,6 +1680,21 @@ mod tests {
                 assert_eq!(polygon.iter().filter(|p| depth(**p) == back).count(), if inside_tip { 1 } else { 2 });
             }
         }
+    }
+
+    #[test]
+    fn a_side_labelled_parts_designator_and_value_keep_a_gap() {
+        let mil = |x: i64, y: i64| pt(x * 25_400, y * 25_400);
+        let pin = |n: &str, at, angle| Pin { number: n.into(), name: n.into(), at, length: 100 * 25_400, angle, electrical: PinType::Passive, hidden: false, part: 0 };
+        let symbol = Symbol { pins: vec![pin("1", mil(-100, 0), 180.0), pin("2", mil(100, 0), 0.0)], shapes: vec![Shape::Rect { a: mil(-100, 40), b: mil(100, -40), width: 254_000, filled: false }], ..Default::default() };
+        let mut c = Component { designator: "C10".into(), part: 1, part_count: 1, placement: Default::default(), symbol, lib_ref: "CAP".into(), description: String::new(), params: vec![Param { name: "Comment".into(), value: "100n".into() }], footprints: vec![], unique_id: String::new(), shown: None };
+        c.placement.rotation = 90.0;
+        let (d, v) = component_labels(&c);
+        let v = v.expect("a value");
+        assert!(label_rect(&d).min.y - label_rect(&v).max.y >= 500_000);
+        let mut sheet = Sheet::default();
+        sheet.items.push(Item { id: Id(1), origin: None, kind: Kind::Component(c) }.into());
+        assert!(text_overlaps(&sheet).is_empty());
     }
 
     #[test]

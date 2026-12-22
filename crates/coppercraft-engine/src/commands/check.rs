@@ -134,7 +134,7 @@ pub fn erc(p: &Project) -> Vec<ErcViolation> {
         }
         for c in sch::symbol_overlaps(sheet) {
             let [a, b] = &c.what;
-            out.push(ErcViolation { kind: "overlapping_objects", severity: "warning", message: format!("{a} overlaps {b} on sheet {}", sheet.name), fix: "move one of them apart (edit.move) or redraw the wire around it".into(), at: Some(c.at), items: vec![r(c.items[0]), r(c.items[1])] });
+            out.push(ErcViolation { kind: "overlapping_objects", severity: "warning", message: format!("{a} overlaps {b} on sheet {}", sheet.name), fix: "move one of them apart (edit.move) or redraw the wire around it; for pin names, shorten or hide them in the symbol".into(), at: Some(c.at), items: vec![r(c.items[0]), r(c.items[1])] });
         }
     }
 
