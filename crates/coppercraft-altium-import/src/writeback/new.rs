@@ -923,6 +923,27 @@ mod tests {
     }
 
     #[test]
+    fn an_untouched_part_writes_back_and_only_a_changed_type_or_lock_is_refused() {
+        use coppercraft_model::geom::Placement;
+        let sheet = one_sheet(vec![Kind::Component(part())]);
+        let bytes = sheet_doc(&sheet, "Main.SchDoc", &BTreeMap::new(), &mut BTreeMap::new(), &mut Report::default()).unwrap();
+        let mut doc = coppercraft_altium::sch::SchDoc::from_compound(coppercraft_altium::ole::Compound::from_bytes(&bytes).unwrap()).unwrap();
+        let n = doc.objects().len();
+        let kids: Vec<Vec<usize>> = (0..n).map(|i| doc.children(i).collect()).collect();
+        let at = (0..n).find(|&i| doc.objects()[i].kind() == Some(coppercraft_altium::sch::RecordType::Component)).unwrap();
+        let was = Kind::Component(part());
+        // Moved, attributes as imported: written.
+        let mut moved = part();
+        moved.placement = Placement { at: moved.placement.at + pt(2_540_000, 0), ..moved.placement };
+        super::super::sch::write_item(&mut doc, &kids, at, &was, &Kind::Component(moved)).unwrap();
+        // Type or lock changed by the user: refused, naming what could not be written.
+        let mut locked = part();
+        locked.attrs.locked = true;
+        let e = super::super::sch::write_item(&mut doc, &kids, at, &was, &Kind::Component(locked)).unwrap_err();
+        assert!(e.contains("Type and lock"), "{e}");
+    }
+
+    #[test]
     fn data_the_altium_sheet_cannot_hold_is_refused_by_name() {
         let mut p = Project::new("scratch");
         let mut sheet = one_sheet(vec![Kind::Component(part())]);

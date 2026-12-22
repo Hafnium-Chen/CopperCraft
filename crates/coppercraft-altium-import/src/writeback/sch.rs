@@ -428,7 +428,7 @@ fn sheet_symbol(doc: &mut SchDoc, kids: &[Vec<usize>], i: usize, a: &SheetSymbol
 }
 
 /// Write one item's changes into record `i`; the error names what could not be written.
-fn write_item(doc: &mut SchDoc, kids: &[Vec<usize>], i: usize, was: &Kind, now: &Kind) -> Result<(), &'static str> {
+pub(super) fn write_item(doc: &mut SchDoc, kids: &[Vec<usize>], i: usize, was: &Kind, now: &Kind) -> Result<(), &'static str> {
     match (was, now) {
         (Kind::Component(a), Kind::Component(b)) => return component(doc, kids, i, a, b),
         (Kind::SheetSymbol(a), Kind::SheetSymbol(b)) => return sheet_symbol(doc, kids, i, a, b),
