@@ -5,7 +5,7 @@
 
 use coppercraft_geom::{Arc, Coord, Point, Polygon, Rect, to_mm};
 use coppercraft_gerber::{Ap, Attr, Prim};
-use coppercraft_model::pcb::{Board, Component, Edge, Kind, Layer, PadShape, StackKind};
+use coppercraft_model::pcb::{Board, Component, Edge, Kind, Layer, PadShape, RegionKind, StackKind};
 use coppercraft_model::{Project, param};
 use std::collections::BTreeMap;
 use std::fmt::Write;
@@ -344,6 +344,8 @@ pub fn write(project: &Project, bi: usize, variant: Option<&str>, when: &str, wa
     if board.outline.is_empty() {
         return Err("the board has no outline (Design > Board Shape first)".into());
     }
+    coppercraft_gerber::check_vias(board)?;
+    warnings.extend(coppercraft_gerber::blind_warning(board).filter(|w| !warnings.contains(w)));
     let var = variant.and_then(|v| project.variants.iter().find(|x| x.name == v));
     if let (Some(v), None) = (variant, var) {
         warnings.push(format!("variant `{v}` is not in the project: building the base design"));
@@ -373,7 +375,8 @@ pub fn write(project: &Project, bi: usize, variant: Option<&str>, when: &str, wa
         pkg_of.insert(comp.designator.clone(), name);
     }
     // Bill of materials, grouped by value, MPN and footprint.
-    let fitted = |d: &str| !var.is_some_and(|v| v.not_fitted.iter().any(|x| x == d));
+    let left_off = crate::not_fitted(project, board, variant);
+    let fitted = |d: &str| !left_off.iter().any(|x| x == d);
     let mut lines: Vec<BomLine> = vec![];
     let mut index: BTreeMap<(String, String, String), usize> = BTreeMap::new();
     let mut part_of: BTreeMap<String, String> = BTreeMap::new();
@@ -426,6 +429,12 @@ pub fn write(project: &Project, bi: usize, variant: Option<&str>, when: &str, wa
             l.oem = o;
         }
     }
+    // A part whose Type keeps it out of the BOM stays on the board, with its part name.
+    let listed: std::collections::HashMap<&str, bool> = parts.sch_components().map(|(_, k)| (k.designator.as_str(), k.attrs.kind.in_bom())).collect();
+    for l in &mut lines {
+        l.refs.retain(|(d, _, _)| listed.get(d.as_str()).or_else(|| listed.get(coppercraft_model::panel::base_designator(d)?)).copied().unwrap_or(true));
+    }
+    lines.retain(|l| !l.refs.is_empty());
     let makers: Vec<String> = {
         let mut m: Vec<String> = lines.iter().filter(|l| !l.mpn.is_empty()).map(|l| if l.maker.is_empty() { "Unknown".into() } else { qname(&l.maker) }).collect();
         m.sort();
@@ -498,6 +507,15 @@ pub fn write(project: &Project, bi: usize, variant: Option<&str>, when: &str, wa
     let (drill, rout) = ("Drill", "Rout");
     let _ = writeln!(o, "<Layer name=\"{drill}\" layerFunction=\"DRILL\" side=\"ALL\" polarity=\"POSITIVE\"><Span fromLayer=\"{}\" toLayer=\"{}\"/></Layer>", esc(&top), esc(&bottom));
     let _ = writeln!(o, "<Layer name=\"{rout}\" layerFunction=\"ROUT\" side=\"ALL\" polarity=\"POSITIVE\"><Span fromLayer=\"{}\" toLayer=\"{}\"/></Layer>", esc(&top), esc(&bottom));
+    // A drill layer for each blind or buried span, so those holes are not drilled right through.
+    let mut spans: Vec<(u8, u8)> = c.drills.iter().filter_map(|d| d.span).collect();
+    spans.sort_unstable();
+    spans.dedup();
+    let drill_name = |s: Option<(u8, u8)>| s.map_or_else(|| drill.to_string(), |s| format!("{drill}_{}", coppercraft_gerber::span_name(s)));
+    for &(a, b) in &spans {
+        let at = |p: u8| copper.get(usize::from(p)).map_or_else(String::new, |&li| esc(&layers[li].name).to_string());
+        let _ = writeln!(o, "<Layer name=\"{}\" layerFunction=\"DRILL\" side=\"ALL\" polarity=\"POSITIVE\"><Span fromLayer=\"{}\" toLayer=\"{}\"/></Layer>", drill_name(Some((a, b))), at(a), at(b));
+    }
     let total: Coord = layers.iter().map(|l| l.thickness).sum();
     let _ = writeln!(o, "<Stackup name=\"Stackup\" overallThickness=\"{t}\" tolPlus=\"0.0\" tolMinus=\"0.0\" whereMeasured=\"MASK\" stackupStatus=\"PROPOSED\"><StackupGroup name=\"Stackup_Group\" thickness=\"{t}\" tolPlus=\"0.0\" tolMinus=\"0.0\">", t = mm(total));
     for (i, l) in layers.iter().enumerate() {
@@ -522,7 +540,21 @@ pub fn write(project: &Project, bi: usize, variant: Option<&str>, when: &str, wa
             None => warnings.push(format!("board cutout {k} is not a closed loop: left out of the profile")),
         }
     }
+    // Cutouts drawn as regions, on the board or in a footprint (as the Gerber outline has them).
+    let free = board.items.iter().map(|i| (&i.kind, None));
+    let placed = board.components.iter().flat_map(|c| c.footprint.items.iter().map(|i| (&i.kind, Some(c.placement.xf()))));
+    for (kind, xf) in free.chain(placed) {
+        let Kind::Region { polygon, kind: RegionKind::BoardCutout, .. } = kind else { continue };
+        let ring: Vec<Point> = polygon.outline.iter().map(|p| xf.map_or(*p, |x| x.apply(*p))).collect();
+        if let [first, rest @ ..] = ring.as_slice() {
+            let steps: Vec<Step> = rest.iter().chain([first]).map(|p| (*p, None)).collect();
+            o.push_str(&profile_polygon("Cutout", *first, &steps));
+        }
+    }
     o.push_str("</Profile>\n");
+    if board.items.iter().any(|i| matches!(&i.kind, Kind::Track { layer, .. } if *layer == Layer::VSCORE)) {
+        warnings.push("the V-score lines (Mechanical 9) are not in the IPC-2581 file: send the V-score Gerber (the -V_Score.gbr file of export.gerbers) with it".into());
+    }
 
     for p in &pkg_xml {
         o.push_str(p);
@@ -620,13 +652,13 @@ pub fn write(project: &Project, bi: usize, variant: Option<&str>, when: &str, wa
             net_at.entry((at.x, at.y)).or_insert((a.net.clone(), a.func == Some("ViaPad")));
         }
     }
-    let (mut holes, mut slots): (BTreeMap<Option<String>, String>, BTreeMap<Option<String>, String>) = Default::default();
+    let (mut holes, mut slots): (BTreeMap<(Option<(u8, u8)>, Option<String>), String>, BTreeMap<Option<String>, String>) = Default::default();
     for (k, d) in c.drills.iter().enumerate() {
         let (net, via) = net_at.get(&(d.at.x, d.at.y)).cloned().unwrap_or((None, false));
         let plating = if !d.plated { "NONPLATED" } else if via { "VIA" } else { "PLATED" };
         match d.slot {
             None => {
-                let _ = write!(holes.entry(net).or_default(), "<Hole name=\"H{}\" diameter=\"{}\" platingStatus=\"{plating}\" plusTol=\"0.0\" minusTol=\"0.0\" {}/>", k + 1, mm(d.dia), xy(d.at));
+                let _ = write!(holes.entry((d.span, net)).or_default(), "<Hole name=\"H{}\" diameter=\"{}\" platingStatus=\"{plating}\" plusTol=\"0.0\" minusTol=\"0.0\" {}/>", k + 1, mm(d.dia), xy(d.at));
             }
             Some((a, b)) => {
                 let len = ((b.x - a.x) as f64).hypot((b.y - a.y) as f64).round() as Coord + d.dia;
@@ -644,10 +676,14 @@ pub fn write(project: &Project, bi: usize, variant: Option<&str>, when: &str, wa
             }
         }
     }
-    for (layer, sets) in [(drill, holes), (rout, slots)] {
-        if sets.is_empty() {
-            continue;
-        }
+    let mut drilled: BTreeMap<String, Vec<(Option<String>, String)>> = BTreeMap::new();
+    for ((span, net), body) in holes {
+        drilled.entry(drill_name(span)).or_default().push((net, body));
+    }
+    if !slots.is_empty() {
+        drilled.insert(rout.into(), slots.into_iter().collect());
+    }
+    for (layer, sets) in drilled {
         let _ = writeln!(o, "<LayerFeature layerRef=\"{layer}\">");
         for (net, body) in sets {
             let n = net.map(|n| format!(" net=\"{}\"", qname(&n))).unwrap_or_default();

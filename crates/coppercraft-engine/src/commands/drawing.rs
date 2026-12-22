@@ -10,7 +10,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 pub fn all() -> Vec<&'static Command> {
-    vec![&LINE, &RECTANGLE, &ROUNDED_RECTANGLE, &ARC, &FULL_CIRCLE, &ELLIPSE, &POLYGON, &BEZIER, &TEXT_FRAME, &NOTE, &PARAMETER_SET, &COMPILE_MASK]
+    vec![&LINE, &RECTANGLE, &ROUNDED_RECTANGLE, &ARC, &FULL_CIRCLE, &ELLIPSE, &POLYGON, &BEZIER, &TEXT_FRAME, &NOTE, &GRAPHIC, &PARAMETER_SET, &COMPILE_MASK]
 }
 
 fn width(w: Option<Len>) -> Coord {
@@ -153,7 +153,7 @@ fn frame(s: &mut Session, id: &str, v: Value, note: bool) -> Result<Value> {
     let a: FrameArgs = params(id, v)?;
     let (p, q) = corners(if note { "note" } else { "text frame" }, a.a, a.b)?;
     let size = a.size.map_or(mil(if note { 80.0 } else { 100.0 }), |l| l.0);
-    let f = sch::TextFrame { a: p, b: q, text: a.text, size, border: a.border.unwrap_or(true), fill: a.fill, note, author: a.author, font: super::board::font_arg(&Default::default(), a.font.as_deref(), a.bold, a.italic)?, style: Default::default() };
+    let f = sch::TextFrame { a: p, b: q, text: a.text, size, border: a.border.unwrap_or(true), fill: a.fill, note, author: a.author, font: super::board::font_arg(&Default::default(), a.font.as_deref(), a.bold, a.italic)?, color: None, style: Default::default() };
     let lines = coppercraft_gerber::ttf::frame_lines(&f, (q.x - p.x).abs() - 2 * (size / 3));
     let fits = (((q.y - p.y).abs() - size / 3) / (size * 3 / 2)).max(0) as usize;
     let mut out = push_sch(s, a.sheet, sch::Kind::TextFrame(f))?;
@@ -172,6 +172,32 @@ cmd!(NOTE, "sch.place.drawing_tools.note", "Note", "Place a note: a yellow stick
     example: json!({"sheet": 0, "a": ["1000mil", "3000mil"], "b": ["3000mil", "2000mil"], "text": "Check the LED current with the final supply.", "author": "Sam"}),
     run: |s, v| frame(s, "sch.place.drawing_tools.note", v, true));
 
+cmd!(GRAPHIC, "sch.place.drawing_tools.graphic", "Image", "Place a picture on a sheet from the PNG file at `path` (relative paths are from the project folder). Give corner `a` and either the opposite corner `b`, or a `width` (default 50mm) and the height follows the picture's proportions. `keep_aspect` (default true) fits the picture inside the box without stretching it; `border` draws a frame. The picture is stored once in the project (images/<hash>.png) however often it is placed. The result has the `hash` and the pixel size.", edits: true,
+    example: json!({"sheet": 0, "path": "/path/to/diagram.png", "a": ["1000mil", "1000mil"], "width": "80mm"}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        struct A { sheet: usize, path: std::path::PathBuf, a: P, b: Option<P>, width: Option<Len>, keep_aspect: Option<bool>, #[serde(default)] border: bool }
+        let a: A = params("sch.place.drawing_tools.graphic", v)?;
+        let path = if a.path.is_relative() { s.path.as_deref().map(super::design::project_dir).unwrap_or_default().join(&a.path) } else { a.path };
+        let bytes = std::fs::read(&path).map_err(|e| Error::Refused(format!("could not read {}: {e}", path.display())))?;
+        let Some((w, h)) = super::frames::png_size(&bytes).filter(|&(w, h)| w > 0 && h > 0) else {
+            return Err(Error::Refused(format!("{} is not a PNG image; convert the picture to PNG first", path.display())));
+        };
+        let p = a.a.pt();
+        let q = match a.b {
+            Some(b) => corners("image", a.a, b)?.1,
+            None => {
+                let width = a.width.map_or(mil(1968.5), |l| l.0).max(1);
+                p + pt(width, (width as f64 * f64::from(h) / f64::from(w)).round() as Coord)
+            }
+        };
+        let hash = s.project.add_image(bytes);
+        let mut out = push_sch(s, a.sheet, sch::Kind::Image(sch::Image { a: p, b: q, hash: hash.clone(), keep_aspect: a.keep_aspect.unwrap_or(true), border: a.border }))?;
+        out["hash"] = json!(hash);
+        out["pixels"] = json!([w, h]);
+        Ok(out)
+    });
+
 cmd!(PARAMETER_SET, "sch.place.directives.parameter_set", "Parameter Set", "Give a net parameters: place the directive with its tip `at` a point on a wire of that net. `params` is an object of name and value; `ClassName` puts the net in that PCB net class on the next Update PCB (so class rules apply to it). `name` is a label shown on the flag. The result names the net it landed on.", edits: true,
     example: json!({"sheet": 0, "at": ["1000mil", "1000mil"], "params": {"ClassName": "Power"}}),
     run: |s, v| {
@@ -182,7 +208,7 @@ cmd!(PARAMETER_SET, "sch.place.directives.parameter_set", "Parameter Set", "Give
             return Err(Error::Refused("give the parameter set at least one parameter, e.g. \"params\": {\"ClassName\": \"Power\"}".into()));
         }
         let ps: Vec<Param> = a.params.into_iter().map(|(name, v)| Param { name, value: v.as_str().map_or_else(|| v.to_string(), str::to_string) }).collect();
-        let mut out = push_sch(s, a.sheet, sch::Kind::ParameterSet(sch::ParameterSet { at: a.at.pt(), angle: a.angle, name: a.name, params: ps }))?;
+        let mut out = push_sch(s, a.sheet, sch::Kind::ParameterSet(sch::ParameterSet { at: a.at.pt(), angle: a.angle, name: a.name, params: ps, hidden: vec![] }))?;
         let netlist = coppercraft_connect::netlist(&s.project);
         let id = coppercraft_model::Id(out["id"].as_u64().unwrap_or(0));
         let on = touching_net(s, a.sheet, id, &netlist);

@@ -412,4 +412,30 @@ mod tests {
         assert!(on.changes.iter().any(|c| c.change == ChangeKind::Removed), "the first sheet's part is missing from this one: {:?}", on.changes.len());
         assert_eq!(s.session.project, before, "comparing changes nothing");
     }
+
+    #[test]
+    fn another_unsaved_project_ends_compare() {
+        let mut s = Shell::new(&egui::Context::default(), None);
+        s.session.run("sch.sheet.add", json!({"name": "Second"})).unwrap();
+        s.rebuild_docs();
+        s.compare_documents(1);
+        s.compare_choose();
+        assert!(s.cmp.on.is_some() && s.cmp.chooser.is_some());
+        s.engine("project.new", json!({"name": "Other"})).expect("a new project");
+        assert!(s.cmp.on.is_none(), "still comparing the old project's documents");
+        assert!(s.cmp.chooser.is_none(), "the chooser lists the old project's documents");
+    }
+
+    #[test]
+    fn undo_and_redo_keep_compare_on() {
+        let mut s = Shell::new(&egui::Context::default(), None);
+        s.engine("sch.sheet.add", json!({"name": "Second"})).expect("a sheet");
+        s.rebuild_docs();
+        s.compare_documents(1);
+        s.compare_choose();
+        s.engine("edit.undo", json!({})).expect("undo");
+        assert!(s.cmp.on.is_some() && s.cmp.chooser.is_some(), "undo closed Compare");
+        s.engine("edit.redo", json!({})).expect("redo");
+        assert!(s.cmp.on.is_some() && s.cmp.chooser.is_some(), "redo closed Compare");
+    }
 }

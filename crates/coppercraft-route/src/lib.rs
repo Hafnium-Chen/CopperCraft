@@ -294,7 +294,8 @@ impl InteractiveRoute {
                     _ => None,
                 }).ok_or_else(|| format!("{des} has no pad {num}"))?;
                 let l = match pad.layer {
-                    Layer::Copper(0) if c.bottom() => ix.world.layers.last().copied(),
+                    // A part on the bottom swaps sides, both ways.
+                    Layer::Copper(n) if c.bottom() => ix.world.layers.iter().rev().nth(n.into()).or(ix.world.layers.first()).copied(),
                     Layer::MultiLayer => None,
                     l => Some(l),
                 };

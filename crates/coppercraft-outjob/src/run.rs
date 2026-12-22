@@ -125,6 +125,10 @@ pub type Made<'a> = dyn Fn(&Kind) -> Option<Vec<(String, Vec<u8>)>> + 'a;
 fn generate(out: &Output, project: &Project, board_index: Option<usize>, variant: Option<&str>, ctx: &Ctx, warnings: &mut Vec<String>, made: &Made) -> Result<Vec<(String, Vec<u8>)>> {
     let bi = board_index.unwrap_or(0);
     let board = &project.boards[bi];
+    if matches!(out.kind, Kind::Gerber(_) | Kind::NcDrill(_) | Kind::GerberJob(_)) {
+        coppercraft_gerber::check_vias(board).map_err(Error::Vias)?;
+        warnings.extend(coppercraft_gerber::blind_warning(board).filter(|w| !warnings.contains(w)));
+    }
     Ok(match &out.kind {
         Kind::Gerber(s) => gerber_files(board, s, &[".gbr"], true),
         Kind::NcDrill(s) => gerber_files(board, s, &[".drl"], false),
@@ -140,7 +144,7 @@ fn generate(out: &Output, project: &Project, board_index: Option<usize>, variant
             warnings.push("no schematic sheets, so no schematic PDF (add sheets with sch.sheet.add, or turn this output off)".into());
             vec![]
         }
-        Kind::SchematicPdf(settings) => vec![(ctx.expand("{project}-Schematic.pdf"), crate::pdfs::schematic_with_settings(project, &ctx.date, settings.unwrap_or_default()).map_err(Error::Pdf)?)],
+        Kind::SchematicPdf(settings) => vec![(ctx.expand("{project}-Schematic.pdf"), crate::pdfs::schematic_variant(project, &ctx.date, settings.unwrap_or_default(), variant).map_err(Error::Pdf)?)],
         Kind::AssemblyPdf => vec![(ctx.expand("{project}-Assembly.pdf"), crate::pdfs::assembly(project, bi, variant, &ctx.date, warnings).map_err(Error::Pdf)?)],
         Kind::FabDrawingPdf => vec![(ctx.expand("{project}-Fab-Drawing.pdf"), crate::pdfs::fab_drawing(project, bi, &ctx.date).map_err(Error::Pdf)?)],
         Kind::Ipc2581 => vec![(ctx.expand("{project}-IPC-2581C.xml"), crate::ipc2581::write(project, bi, variant, &crate::ipc2581::now(), warnings).map_err(Error::Ipc2581)?.into_bytes())],
@@ -187,6 +191,19 @@ pub fn run_with(job: &OutJob, project: &Project, board_index: usize, out_root: &
     // Outputs made from another board (their data source) get that board, flattened once.
     let mut others: std::collections::HashMap<usize, Project> = Default::default();
     let whole = project;
+    // Refuse before anything is written: an out-of-date pour would put wrong copper in the files.
+    // With no board yet those outputs are skipped below, whatever board they name.
+    for c in job.containers.iter().filter(|_| !boardless) {
+        for o in c.outputs.iter().filter(|o| selected(c, o, only) && matches!(o.kind, Kind::Gerber(_) | Kind::Ipc2581)) {
+            let bi = match o.source.as_deref().filter(|n| !n.is_empty()) {
+                Some(n) => whole.boards.iter().position(|b| b.name == n).ok_or_else(|| Error::NoSource(o.name.clone(), n.into()))?,
+                None => board_index,
+            };
+            if let Some(why) = coppercraft_pour::out_of_date(whole, bi) {
+                return Err(Error::StalePours(why));
+            }
+        }
+    }
     let project = &flat;
     let board = &project.boards[board_index];
     // A job that names no variant builds the project's active one.

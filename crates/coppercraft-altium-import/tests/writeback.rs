@@ -102,6 +102,70 @@ fn only_track_moved(orig: &[u8], edited: &[u8], k: usize) {
 }
 
 #[test]
+fn a_board_from_an_older_import_is_refused_and_nothing_written() {
+    let dir = scratch("old-board");
+    let (source, out) = (dir.join("Main.PcbDoc"), dir.join("out"));
+    synthetic(&source);
+    let mut p = coppercraft_altium_import::import(&source).unwrap().project;
+    assert!(coppercraft_altium_import::writeback::render(&p, &source).is_ok());
+    // Saved and opened again it is still current.
+    coppercraft_model::file::save(&p, &dir.join("Main.ccprj")).unwrap();
+    let saved = coppercraft_model::file::open(&dir.join("Main.ccprj")).unwrap();
+    coppercraft_altium_import::writeback::render(&saved, &source).unwrap();
+    p.boards[0].imported = 0;
+    let err = coppercraft_altium_import::writeback::export(&p, &source, &out).unwrap_err().to_string();
+    assert!(err.contains("Mechanical 15 and 16") && err.contains("import it again first"), "{err}");
+    assert!(!out.exists(), "nothing was written");
+}
+
+/// Write-back keeps the original's layer stack, so with another copper layer count the copper
+/// would land on the wrong Altium layer: refused, and writing new files instead works (R123).
+#[test]
+fn a_changed_copper_layer_count_is_refused_over_the_original() {
+    use coppercraft_model::pcb::{Layer, StackKind};
+    for (was, now) in [(4usize, 2usize), (2, 4)] {
+        let dir = scratch(&format!("layers-{was}-{now}"));
+        let src = dir.join("Board.PcbDoc");
+        synthetic(&src);
+        let mut doc = PcbDoc::read(&src).unwrap();
+        let chain: &[(u8, u8)] = if was == 2 { &[(1, 32), (32, 0)] } else { &[(1, 2), (2, 3), (3, 32), (32, 0)] };
+        let kv: Vec<(String, String)> = chain.iter().map(|&(id, next)| (format!("LAYER{id}NEXT"), next.to_string())).collect();
+        let kv: Vec<(&str, String)> = kv.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
+        doc.board_records_mut()[0] = PropRecord::from_pairs(&kv);
+        doc.to_compound().write(&src).unwrap();
+        let mut p = coppercraft_altium_import::import(&src).unwrap().project;
+        assert_eq!(p.boards[0].stack.copper_count(), was);
+        // Unchanged, it still writes back byte for byte.
+        coppercraft_altium_import::writeback::export(&p, &src, &dir.join("same")).unwrap();
+        assert!(std::fs::read(dir.join("same/Board.PcbDoc")).unwrap() == std::fs::read(&src).unwrap());
+
+        // The stack as pcb.stackup leaves it, with a track on the new bottom layer.
+        let b = &mut p.boards[0];
+        let cu = |i: usize| b.stack.layers.iter().filter(|l| matches!(l.kind, StackKind::Signal)).nth(i).unwrap().clone();
+        let (top, bottom) = (cu(0), cu(was - 1));
+        let mut layers = vec![top.clone()];
+        layers.extend((1..now - 1).map(|i| coppercraft_model::pcb::StackLayer { layer: Some(Layer::Copper(i as u8)), name: format!("Mid-Layer {i}"), ..top.clone() }));
+        layers.push(coppercraft_model::pcb::StackLayer { layer: Some(Layer::Copper(now as u8 - 1)), ..bottom });
+        b.stack.layers = layers;
+        let t = Item { id: coppercraft_model::Id(9_999_999), origin: None, net: None, kind: Kind::Track { layer: Layer::Copper(now as u8 - 1), a: pt(0, 0), b: pt(DX, DX), width: DX } };
+        b.items.push(t.into());
+        let out = dir.join("changed");
+        let e = coppercraft_altium_import::writeback::export(&p, &src, &out).expect_err("refused").to_string();
+        assert!(e.contains(&format!("board Board has {now} copper layers")) && e.contains(&format!("has {was}")) && e.contains("without `source`"), "{e}");
+        assert!(!out.exists(), "nothing was written");
+
+        // The way out the message gives.
+        coppercraft_altium_import::writeback::export_new(&p, &dir.join("new")).unwrap();
+        let pcb = std::fs::read_dir(dir.join("new")).unwrap().map(|f| f.unwrap().path()).find(|f| f.extension().is_some_and(|x| x == "PcbDoc")).unwrap();
+        let back = coppercraft_altium_import::import(&pcb).unwrap().project;
+        assert_eq!(back.boards[0].stack.copper_count(), now);
+        let bottom = Layer::Copper(now as u8 - 1);
+        assert!(back.boards[0].items.iter().any(|i| matches!(i.kind, Kind::Track { layer, .. } if layer == bottom)), "bottom copper stays on the bottom");
+        std::fs::remove_dir_all(dir).ok();
+    }
+}
+
+#[test]
 fn synthetic_track_move_round_trips() {
     let dir = scratch("synthetic");
     let src = dir.join("in").join("Board.PcbDoc");
@@ -279,7 +343,8 @@ fn corpus_component_move_round_trips() {
     let ci = (0..b.components.len()).filter(|&c| b.components[c].footprint.items.iter().any(|i| matches!(i.kind, Kind::Pad(_)))).max_by_key(|&c| extra(c as u16)).unwrap();
     b.components[ci].placement.at = b.components[ci].placement.at + pt(DX, -DX);
     let (files, r) = coppercraft_altium_import::writeback::render(&imp.project, &prj).unwrap();
-    assert!(r.warnings.is_empty(), "{} warnings", r.warnings.len());
+    // Moving parts moves copper under and around the pours, so they are named for repouring.
+    assert!(r.warnings.iter().all(|w| w.contains("no longer suits")), "{} warnings", r.warnings.len());
     assert_eq!(r.changed.get("Components6"), Some(&1));
     assert!(r.changed.get("Pads6").copied().unwrap_or(0) >= 1);
     let bytes = &files.iter().find(|(f, _)| f.rsplit('/').next() == Some(file.as_str())).unwrap().1;
@@ -723,7 +788,8 @@ fn corpus_through_hole_stacks_follow_the_side() {
         pl.mirror = !pl.mirror;
     }
     let (files, r) = coppercraft_altium_import::writeback::render(&imp.project, &path).unwrap();
-    assert!(r.warnings.is_empty(), "{} warnings", r.warnings.len());
+    // Moving parts moves copper under and around the pours, so they are named for repouring.
+    assert!(r.warnings.iter().all(|w| w.contains("no longer suits")), "{} warnings", r.warnings.len());
     let out = PcbDoc::from_bytes(&files[0].1).unwrap();
     for (k, &(i, _)) in picks.iter().enumerate() {
         let p = &out.pads()[i];
@@ -785,7 +851,7 @@ fn corpus_pour_edits_round_trip() {
         let regions = fills(&doc, pi).len();
         assert_eq!(r.changed.get("Polygons6"), Some(&1));
         assert_eq!(r.changed.values().sum::<usize>(), 1 + regions, "only the pour and its fill regions change");
-        assert!(r.warnings.len() == 1 && r.warnings[0].contains("repour"), "{} warnings", r.warnings.len());
+        assert!(r.warnings.len() <= 2 && !r.warnings.is_empty() && r.warnings.iter().all(|w| w.contains("repour")), "{} warnings", r.warnings.len());
         let (_, out) = files.iter().find(|(f, _)| f.rsplit('/').next() == Some(file.as_str())).unwrap();
         let out = PcbDoc::from_bytes(out).unwrap();
         for (j, rec) in out.polygons().iter().enumerate() {
@@ -808,7 +874,7 @@ fn corpus_pour_edits_round_trip() {
     p.outline.iter_mut().for_each(|q| *q = pt(q.x + DX, q.y - DX));
     let (files, r) = coppercraft_altium_import::writeback::render(&imp.project, &prj).unwrap();
     assert_eq!(r.changed.get("Polygons6"), Some(&1));
-    assert!(r.warnings.len() == 1 && r.warnings[0].contains("repour"), "{} warnings", r.warnings.len());
+    assert!(r.warnings.len() <= 2 && !r.warnings.is_empty() && r.warnings.iter().all(|w| w.contains("repour")), "{} warnings", r.warnings.len());
     let (_, out) = files.iter().find(|(f, _)| f.rsplit('/').next() == Some(file.as_str())).unwrap();
     let out = PcbDoc::from_bytes(out).unwrap();
     let back = coppercraft_altium_import::board(&mut coppercraft_model::Project::new("back"), &out, &file, &mut vec![]);
@@ -1154,4 +1220,187 @@ mod sheets {
         }
         println!("sheet symbol edit: {} of {} records changed, re-import matches", differ.len(), tree.len());
     }
+}
+
+/// One part per `(side, rotation)`, each with a silkscreen text at record angle `angle` and a
+/// hidden designator at record angle 20.
+fn synthetic_part_texts(path: &Path, parts: &[(&str, f64)], angle: f64) {
+    use coppercraft_altium::pcb::{Primitive, build};
+    let mut doc = PcbDoc::from_compound(Compound::default());
+    doc.board_records_mut().push(PropRecord::from_pairs(&[("LAYER1NAME", "Top Layer")]));
+    for (c, (side, rotation)) in parts.iter().enumerate() {
+        let y = (1000 * (c + 1)).to_string() + "mil";
+        doc.components_mut().push(PropRecord::from_pairs(&[("X", "1000mil".into()), ("Y", y), ("ROTATION", rotation.to_string()), ("LAYER", side.to_string()), ("SOURCEDESIGNATOR", format!("R{c}")), ("NAMEON", "FALSE".into())]));
+        for (text, role, a) in [("AB", None, angle), ("R", Some(true), 20.0)] {
+            let wide = doc.wide_strings().len() as u32;
+            doc.wide_strings_mut().push(build::wide_string(wide, text));
+            let mut t = build::text(text, wide, role);
+            t.set_layer_id(if *side == "BOTTOM" { 34 } else { 33 });
+            t.set_x(12_000_000);
+            t.set_y(10_000_000 * (c as i32 + 1) + 500_000);
+            t.set_height(600_000);
+            t.set_stroke_width(60_000);
+            t.set_rotation(a);
+            t.set_mirrored(*side == "BOTTOM");
+            t.set_component(Some(c as u16));
+            doc.texts_mut().push(t);
+        }
+    }
+    doc.to_compound().write(path).unwrap();
+}
+
+fn same_angle(a: f64, b: f64) -> bool {
+    let d = (a - b).rem_euclid(360.0);
+    !(1e-6..=360.0 - 1e-6).contains(&d)
+}
+
+/// The board text of part `c` as the Gerber, app view and PDF place it.
+fn placed(p: &coppercraft_model::Project, c: usize) -> coppercraft_model::pcb::Text {
+    let part = &p.boards[0].components[c];
+    let t = part.footprint.items.iter().find_map(|i| match &i.kind {
+        Kind::Text(t) => Some(t),
+        _ => None,
+    });
+    coppercraft_gerber::font::placed_text(t.expect("a text on the part"), &part.placement.xf())
+}
+
+/// Each part's text, imported from `doc`, plots at its record's angle, position and mirror.
+fn assert_texts_match(p: &coppercraft_model::Project, doc: &PcbDoc, parts: usize) {
+    for c in 0..parts {
+        let (rec, t) = (&doc.texts()[2 * c], placed(p, c));
+        assert!(same_angle(t.angle, rec.rotation()), "part {c}: plots at {} for a record at {}", t.angle, rec.rotation());
+        assert!((t.at.x - i64::from(rec.x()) * 254 / 100).abs() <= 3 && (t.at.y - i64::from(rec.y()) * 254 / 100).abs() <= 3, "part {c}: position");
+        assert_eq!(t.mirror, rec.mirrored(), "part {c}: mirror");
+    }
+}
+
+#[test]
+fn part_texts_plot_at_the_records_angle_on_both_sides() {
+    let parts = [("BOTTOM", 45.0), ("BOTTOM", 90.0), ("TOP", 45.0), ("TOP", 90.0)];
+    for (n, angle) in [0.0, 30.0].into_iter().enumerate() {
+        let dir = scratch(&format!("part-texts-{n}"));
+        let src = dir.join("in").join("Board.PcbDoc");
+        std::fs::create_dir_all(src.parent().unwrap()).unwrap();
+        synthetic_part_texts(&src, &parts, angle);
+        let mut imp = coppercraft_altium_import::import(&src).unwrap();
+        assert_texts_match(&imp.project, &PcbDoc::read(&src).unwrap(), parts.len());
+
+        let r = coppercraft_altium_import::writeback::export(&imp.project, &src, &dir.join("same")).unwrap();
+        assert!(r.changed.is_empty() && r.warnings.is_empty(), "{:?} {:?}", r.changed, r.warnings);
+        assert!(std::fs::read(dir.join("same/Board.PcbDoc")).unwrap() == std::fs::read(&src).unwrap());
+
+        // Turn the first and third parts, flip the second and fourth: both texts of each follow.
+        for (c, part) in imp.project.boards[0].components.iter_mut().enumerate() {
+            let part = &mut **part;
+            if c % 2 == 0 {
+                part.placement.rotation += 30.0;
+            } else {
+                part.placement.mirror = !part.placement.mirror;
+            }
+        }
+        coppercraft_altium_import::writeback::export(&imp.project, &src, &dir.join("edit")).unwrap();
+        let doc = PcbDoc::read(&dir.join("edit/Board.PcbDoc")).unwrap();
+        assert_texts_match(&imp.project, &doc, parts.len());
+        let back = coppercraft_altium_import::import(&dir.join("edit/Board.PcbDoc")).unwrap();
+        assert_texts_match(&back.project, &doc, parts.len());
+        // The hidden designator has no twin in the design; it turns or flips with its part.
+        let orig = PcbDoc::read(&src).unwrap();
+        for (c, (side, rotation)) in parts.iter().enumerate() {
+            let (was, now) = (orig.texts()[2 * c + 1].rotation(), doc.texts()[2 * c + 1].rotation());
+            // Flipped: a part at r keeps a text at r - a (bottom) or a - r (top) in its own frame.
+            let want = if c % 2 == 0 { was + 30.0 } else { 2.0 * rotation - was };
+            assert!(same_angle(now, want), "{side} part {c}: hidden designator at {now}, not {want}");
+        }
+    }
+}
+
+/// Parts R1 to R`n` with `kind` in their component record, and an ordinary C1.
+fn typed_parts(path: &Path, n: usize, kind: &str) {
+    use coppercraft_altium::ole::Stream;
+    use coppercraft_altium::sch::{Record as R, RecordStream};
+    let rec = |s: String| R::from_payload(0, format!("{s}\0").into_bytes());
+    let mut records = vec![rec("|HEADER=Protel for Windows - Schematic Capture Binary File Version 5.0|".into()), rec("|RECORD=31|FONTIDCOUNT=1|SIZE1=10|FONTNAME1=Arial|".into())];
+    let parts = (1..=n).map(|i| (format!("R{i}"), kind)).chain([("C1".into(), "|COMPONENTKIND=0")]);
+    for (i, (d, kind)) in parts.enumerate() {
+        let me = records.len() - 1; // OWNERINDEX counts objects after the header record
+        records.push(rec(format!("|RECORD=1|LIBREFERENCE=X|PARTCOUNT=2|CURRENTPARTID=1|LOCATION.X={}|LOCATION.Y=100{kind}|", 100 * (i + 1))));
+        records.push(rec(format!("|RECORD=34|OWNERINDEX={me}|NAME=Designator|TEXT={d}|")));
+    }
+    let data = RecordStream { records, trailing: vec![] }.encode().unwrap();
+    Compound { streams: vec![Stream { path: "/FileHeader".into(), data }], ..Compound::default() }.write(path).unwrap();
+}
+
+#[test]
+fn parts_with_a_special_altium_type_are_named_on_import_and_keep_it_on_write_back() {
+    use coppercraft_altium::sch::SchDoc;
+    let path = scratch("types").join("Main.SchDoc");
+    let special = |p: &Path| -> Vec<String> { coppercraft_altium_import::import(p).unwrap().warnings.into_iter().filter(|w| w.contains("special type")).collect() };
+    for kind in ["|COMPONENTKIND=4", "|COMPONENTKINDVERSION2=5"] {
+        typed_parts(&path, 2, kind);
+        let w = special(&path);
+        assert!(w.len() == 1 && w[0].contains("R1, R2:") && !w[0].contains("C1") && w[0].contains("BOM"), "{w:?}");
+    }
+    typed_parts(&path, 12, "|COMPONENTKINDVERSION2=5");
+    let w = special(&path);
+    assert!(w.len() == 1 && w[0].contains("R10 and 2 more:") && !w[0].contains("R11"), "{w:?}");
+    typed_parts(&path, 2, "");
+    assert!(special(&path).is_empty());
+
+    // Move R1 and write the sheet back: both parts still have the type Altium gave them.
+    typed_parts(&path, 2, "|COMPONENTKINDVERSION2=5");
+    let mut p = coppercraft_altium_import::import(&path).unwrap().project;
+    let moved = p.sheets[0].items.iter_mut().find_map(|i| match &mut i.kind { coppercraft_model::sch::Kind::Component(c) if c.designator == "R1" => Some(c), _ => None }).unwrap();
+    moved.placement.at = moved.placement.at + pt(2_540_000, 0);
+    let (files, _) = coppercraft_altium_import::writeback::render(&p, &path).unwrap();
+    let (before, after) = (SchDoc::read(&path).unwrap(), SchDoc::from_compound(Compound::from_bytes(&files[0].1).unwrap()).unwrap());
+    let kinds = |d: &SchDoc| d.objects().iter().filter_map(|r| r.get_i64("COMPONENTKINDVERSION2")).collect::<Vec<_>>();
+    assert_eq!((kinds(&before), kinds(&after)), (vec![5, 5], vec![5, 5]));
+    let changed = before.objects().iter().zip(after.objects()).filter(|(a, b)| a != b).count();
+    assert!(changed == 1 || changed == 2, "only R1's own records change: {changed}");
+}
+
+/// An internal plane's position in the stack has no Altium signal layer, and the plane itself is
+/// negative: new copper on either was written to an unused Mid-Layer, or would cut the plane.
+#[test]
+fn copper_on_an_internal_plane_is_not_written() {
+    use coppercraft_altium::pcb::Primitive;
+    use coppercraft_model::pcb::{Layer, Pour, Via};
+    let dir = scratch("plane");
+    let src = dir.join("Board.PcbDoc");
+    synthetic(&src);
+    // Top, Internal Plane 1, Internal Plane 2, Bottom.
+    let mut doc = PcbDoc::read(&src).unwrap();
+    doc.board_records_mut()[0] = PropRecord::from_pairs(&[("LAYER1NEXT", "39"), ("LAYER39NEXT", "40"), ("LAYER40NEXT", "32"), ("LAYER32NEXT", "0")]);
+    doc.to_compound().write(&src).unwrap();
+    let orig = PcbDoc::read(&src).unwrap();
+    let mut p = coppercraft_altium_import::import(&src).unwrap().project;
+    coppercraft_altium_import::writeback::export(&p, &src, &dir.join("same")).unwrap();
+    assert!(std::fs::read(dir.join("same/Board.PcbDoc")).unwrap() == std::fs::read(&src).unwrap());
+
+    let b = &mut p.boards[0];
+    // Two of the file's tracks moved: to a plane's position, and onto a plane itself.
+    for (index, to) in [(0, Layer::Copper(1)), (1, Layer::Plane(0))] {
+        let it = b.items.iter_mut().find(|i| i.origin.as_ref().is_some_and(|o| o.stream == "Tracks6" && o.index == index)).unwrap();
+        let Kind::Track { layer, .. } = &mut it.kind else { panic!("not a track") };
+        *layer = to;
+    }
+    let track = |layer| Kind::Track { layer, a: pt(0, 0), b: pt(DX, DX), width: DX };
+    let outline = vec![pt(0, 0), pt(DX * 10, 0), pt(DX * 10, DX * 10)];
+    let pour = Pour { name: "Fill".into(), layer: Layer::Copper(2), outline, net: None, order: 0, remove_islands: false, settings: Default::default(), fill: Default::default(), poured: 0 };
+    let via = Via { at: pt(0, 0), diameter: DX * 2, hole: DX, from: Layer::Copper(0), to: Layer::Copper(2) };
+    for (k, kind) in [track(Layer::Copper(3)), track(Layer::Copper(2)), track(Layer::Plane(1)), Kind::Via(via), Kind::Pour(pour)].into_iter().enumerate() {
+        b.items.push(Item { id: coppercraft_model::Id(9_999_000 + k as u64), origin: None, net: None, kind }.into());
+    }
+    let r = coppercraft_altium_import::writeback::export(&p, &src, &dir.join("add")).unwrap();
+    let back = PcbDoc::read(&dir.join("add/Board.PcbDoc")).unwrap();
+    // Only the bottom track is new, and the moved ones are as the file had them.
+    assert_eq!((back.tracks().len(), back.vias().len(), back.polygons().len()), (4, 0, 0), "{:?}", r.warnings);
+    assert_eq!(back.tracks()[3].layer().id(), Some(32));
+    for i in 0..3 {
+        assert_eq!(back.tracks()[i].raw(), orig.tracks()[i].raw(), "track {i}");
+    }
+    for (what, layer) in [("Tracks6 record 0", "Copper(1)"), ("Tracks6 record 1", "Plane(0)"), ("new track", "Copper(2)"), ("new track", "Plane(1)"), ("new via", "Copper(2)"), ("new polygon Fill", "Copper(2)")] {
+        assert!(r.warnings.iter().any(|w| w.contains(what) && w.contains(layer)), "{what} {layer}: {:?}", r.warnings);
+    }
+    std::fs::remove_dir_all(dir).ok();
 }

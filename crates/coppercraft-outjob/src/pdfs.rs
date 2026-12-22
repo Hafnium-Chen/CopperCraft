@@ -176,6 +176,50 @@ pub fn schematic(project: &Project, date: &str) -> Result<Vec<u8>, String> {
 }
 
 pub fn schematic_with_settings(project: &Project, date: &str, settings: crate::SchematicPdfSettings) -> Result<Vec<u8>, String> {
+    schematic_variant(project, date, settings, None)
+}
+
+/// The schematic as built for `variant` (the active one when `None`): parts it leaves off are
+/// crossed out in red on their own layer and carry no hover note.
+pub fn schematic_variant(project: &Project, date: &str, settings: crate::SchematicPdfSettings, variant: Option<&str>) -> Result<Vec<u8>, String> {
+    let variant = match variant {
+        // An empty name asks for the base design, whatever variant is active.
+        Some("") => None,
+        Some(name) if project.variants.iter().any(|v| v.name == name) => Some(name),
+        Some(name) => return Err(format!("no variant named {name} (the project has: {})", project.variants.iter().map(|v| v.name.as_str()).collect::<Vec<_>>().join(", "))),
+        None => project.active_variant().map(|v| v.name.as_str()),
+    };
+    // Parts go by channel name (R1.2); the board decides for those it has, as for the BOM.
+    let design = coppercraft_connect::channels::parts(project);
+    let mut off: std::collections::BTreeSet<String> = crate::outputs::not_fitted_on_sheets(&design.project, variant).into_iter().collect();
+    if let Some(b) = project.boards.first() {
+        for c in &b.components {
+            off.remove(&c.designator);
+        }
+        off.extend(crate::not_fitted(&design.project, b, variant));
+    }
+    // A repeated sheet is drawn once: cross a part out when every channel leaves it off, else name those that do.
+    let mut unfitted = std::collections::BTreeSet::new();
+    let mut partly = std::collections::BTreeMap::new();
+    for (si, sheet) in project.sheets.iter().enumerate() {
+        for it in &sheet.items {
+            let coppercraft_model::sch::Kind::Component(c) = &it.kind else { continue };
+            let mut names = design.designators(si, &c.designator);
+            if names.is_empty() {
+                names.push(c.designator.clone());
+            }
+            let gone: Vec<&str> = names.iter().filter(|n| off.contains(*n)).map(String::as_str).collect();
+            if gone.len() == names.len() {
+                unfitted.insert(c.designator.clone());
+            } else if !gone.is_empty() {
+                partly.insert(c.designator.clone(), gone.join(", "));
+            }
+        }
+    }
+    schematic_pages(project, date, settings, &unfitted, &partly)
+}
+
+fn schematic_pages(project: &Project, date: &str, settings: crate::SchematicPdfSettings, unfitted: &std::collections::BTreeSet<String>, partly: &std::collections::BTreeMap<String, String>) -> Result<Vec<u8>, String> {
     if project.sheets.is_empty() {
         return Err("the project has no schematic sheets: add one first (sch.sheet.add)".into());
     }
@@ -211,7 +255,7 @@ pub fn schematic_with_settings(project: &Project, date: &str, settings: crate::S
         } else {
             // Fitted to what is drawn, not the whole sheet, so small sheets stay readable.
             let extent = extent.inflate(5_080_000);
-            let mut v = View::fit(&mut p, extent, area, false, false);
+            let mut v = View::fit(&mut p, extent, area, false, false).with_images(&project.images);
             coppercraft_render::draw_sheet(&mut v, sheet);
             coppercraft_render::draw_port_xrefs(&mut v, project, i);
             aff = Some(Aff::of(&v));
@@ -219,7 +263,35 @@ pub fn schematic_with_settings(project: &Project, date: &str, settings: crate::S
         doc.pages.push(p);
         maps.push(aff);
     }
-    navigation(project, &order, &maps, &mut doc, settings.include_hover_notes);
+    // Parts the variant leaves off: a red cross over each.
+    if !unfitted.is_empty() || !partly.is_empty() {
+        for (page, &si) in order.iter().enumerate() {
+            let Some(aff) = maps[page] else { continue };
+            for it in &project.sheets[si].items {
+                let coppercraft_model::sch::Kind::Component(c) = &it.kind else { continue };
+                let named = partly.get(&c.designator);
+                if !unfitted.contains(&c.designator) && named.is_none() {
+                    continue;
+                }
+                let r = coppercraft_model::sch::component_extent(c);
+                let (a, b) = (aff.at(r.min), aff.at(r.max));
+                let pg = &mut doc.pages[page];
+                pg.layer(Some("Not fitted"));
+                if let Some(n) = named {
+                    pg.text((a.0, a.1 - 7.0), 6.0, &format!("not fitted: {n}"), 0xFF0000, false, 0.0);
+                    pg.layer(None);
+                    continue;
+                }
+                pg.stroke(&[&[a, b]], false, 0.8, 0xFF0000, 255);
+                pg.stroke(&[&[(a.0, b.1), (b.0, a.1)]], false, 0.8, 0xFF0000, 255);
+                pg.layer(None);
+            }
+        }
+    }
+    navigation(project, &order, &maps, &mut doc, settings.include_hover_notes, unfitted);
+    if !settings.include_bookmarks {
+        doc.outline.clear();
+    }
     if settings.changes_pages() {
         const PT: f32 = 72.0 / 25.4;
         for p in &mut doc.pages {
@@ -278,6 +350,7 @@ fn marks(
     nets: &coppercraft_connect::Netlist,
     include_hover_notes: bool,
     pin_nets: &BTreeMap<(&str, &str), &str>,
+    unfitted: &std::collections::BTreeSet<String>,
 ) -> Marks {
     use coppercraft_model::sch::Kind;
     let sheet = &project.sheets[si];
@@ -286,7 +359,8 @@ fn marks(
         let net = nets.items.get(&(si, it.id)).cloned();
         match &it.kind {
             Kind::Component(c) => {
-                if include_hover_notes {
+                // A part the variant leaves off is crossed out and says nothing on hover.
+                if include_hover_notes && !unfitted.contains(&c.designator) {
                     let mut t = vec![];
                     if !c.description.is_empty() {
                         t.push(c.description.clone());
@@ -297,7 +371,7 @@ fn marks(
                     if let Some(f) = c.footprints.first() {
                         t.push(format!("Footprint: {f}"));
                     }
-                    t.extend(c.params.iter().filter(|p| !p.value.is_empty()).map(|p| format!("{}: {}", p.name, p.value)));
+                    t.extend(c.params.iter().filter(|p| !p.value.is_empty() && !p.name.starts_with('_')).map(|p| format!("{}: {}", p.name, p.value)));
                     m.notes.push((coppercraft_model::sch::part_designator(c), t.join("\n"), coppercraft_model::sch::component_extent(c)));
                     for pin in c.symbol.pins.iter().filter(|pin| !pin.hidden && (pin.part == 0 || pin.part == c.part)) {
                         if let Some(&name) = pin_nets.get(&(c.designator.as_str(), pin.number.as_str())) {
@@ -357,7 +431,7 @@ fn net_note_rect(a: Point, b: Point) -> Rect {
 /// Bookmarks (a tree of sheets, each with its parts and nets) and clickable links: a sheet symbol
 /// opens its sheet, its entries and that sheet's ports open each other, and a port with no
 /// parent symbol opens the next sheet with a port on the same compiled connection.
-fn navigation(project: &Project, order: &[usize], maps: &[Option<Aff>], doc: &mut Doc, include_hover_notes: bool) {
+fn navigation(project: &Project, order: &[usize], maps: &[Option<Aff>], doc: &mut Doc, include_hover_notes: bool, unfitted: &std::collections::BTreeSet<String>) {
     let nets = coppercraft_connect::netlist(project);
     let mut pin_nets = BTreeMap::new();
     if include_hover_notes {
@@ -367,7 +441,7 @@ fn navigation(project: &Project, order: &[usize], maps: &[Option<Aff>], doc: &mu
             }
         }
     }
-    let all: Vec<Marks> = order.iter().map(|&si| marks(project, si, &nets, include_hover_notes, &pin_nets)).collect();
+    let all: Vec<Marks> = order.iter().map(|&si| marks(project, si, &nets, include_hover_notes, &pin_nets, unfitted)).collect();
     let page_of: BTreeMap<usize, usize> = order.iter().enumerate().map(|(p, &si)| (si, p)).collect();
     let top = |p: usize, r: Rect| maps[p].map(|a| a.at(Point { x: r.min.x, y: r.max.y }));
     let corner = |p: usize, r: Rect| maps[p].map(|a| (a.at(r.min), a.at(r.max)));
@@ -420,7 +494,7 @@ fn navigation(project: &Project, order: &[usize], maps: &[Option<Aff>], doc: &mu
         // "include component parameters and net information").
         let pins: BTreeMap<&str, &Vec<coppercraft_connect::PinRef>> = nets.nets.iter().map(|n| (n.name.as_str(), &n.pins)).collect();
         for (p, m) in all.iter().enumerate() {
-            for (title, text, r) in &m.notes {
+            for (title, text, r) in m.notes.iter() {
                 if let Some((lo, hi)) = corner(p, *r) {
                     doc.pages[p].note(lo, hi, title, text);
                 }
@@ -499,14 +573,36 @@ fn natural(s: &str) -> Vec<(String, u64)> {
     out
 }
 
-/// Sheet `i` on its own paper at full size, with the frame its template draws. Frame text is set
+/// The margin Altium leaves round a sheet on the paper, in points (measured from its PDF of a project's sheets).
+const PAGE_MARGIN: f32 = 6.7;
+
+/// The paper (points, landscape or portrait as the sheet is) and the scale for a sheet `w` by `h` points: the smallest
+/// ISO A paper from A4 to A0 that holds the sheet inside the margin, with the sheet scaled to fill it; a sheet
+/// bigger than A0 is scaled down onto A0. A sheet that is itself a paper size (ISO A, Letter or Tabloid) prints
+/// on that paper at 1:1, without the margin.
+pub(crate) fn paper_fit(w: f32, h: f32) -> ((f32, f32), f32) {
+    const A: [(f32, f32); 5] = [(841.89, 595.28), (1190.55, 841.89), (1683.78, 1190.55), (2383.94, 1683.78), (3370.39, 2383.94)];
+    let portrait = h > w;
+    let ps = |(a, b): (f32, f32)| if portrait { (b, a) } else { (a, b) };
+    const US: [(f32, f32); 2] = [(792.0, 612.0), (1224.0, 792.0)];
+    // Within half a millimetre.
+    if let Some(paper) = A.iter().chain(&US).map(|&a| ps(a)).find(|&(pw, ph)| (w - pw).abs() < 1.4 && (h - ph).abs() < 1.4) {
+        return (paper, 1.0);
+    }
+    let (pw, ph) = A.iter().map(|&a| ps(a)).find(|&(pw, ph)| w + 2.0 * PAGE_MARGIN <= pw && h + 2.0 * PAGE_MARGIN <= ph).unwrap_or_else(|| ps(A[4]));
+    ((pw, ph), ((pw - 2.0 * PAGE_MARGIN) / w).min((ph - 2.0 * PAGE_MARGIN) / h))
+}
+
+/// Sheet `i` on its own paper, with the frame its template draws. Frame text is set
 /// in Helvetica (selectable and searchable), shrunk to fit its cell.
 fn framed_sheet(project: &Project, i: usize, prims: &[coppercraft_model::frame::Prim]) -> (Page, Aff) {
     let sheet = &project.sheets[i];
-    let pts = |c: Coord| (to_mm(c) as f32) * PT_PER_MM;
-    let (w, h) = (pts(sheet.size.x), pts(sheet.size.y));
-    let mut p = Page::new((w, h));
-    let mut v = View::fit(&mut p, coppercraft_render::frame::sheet_page(sheet), (0.0, 0.0, w, h), false, false);
+    let (w, h) = ((to_mm(sheet.size.x) as f32) * PT_PER_MM, (to_mm(sheet.size.y) as f32) * PT_PER_MM);
+    // Altium prints a sheet on the smallest ISO paper that holds it with a small margin, scaled up to fill that paper.
+    let ((pw, ph), scale) = paper_fit(w, h);
+    let pts = |c: Coord| (to_mm(c) as f32) * PT_PER_MM * scale;
+    let mut p = Page::new((pw, ph));
+    let mut v = View::fit(&mut p, coppercraft_render::frame::sheet_page(sheet), ((pw - w * scale) / 2.0, (ph - h * scale) / 2.0, w * scale, h * scale), false, false).with_images(&project.images);
     coppercraft_render::frame::draw_prims(&mut v, prims, true);
     coppercraft_render::draw_sheet(&mut v, sheet);
     coppercraft_render::draw_port_xrefs(&mut v, project, i);
@@ -516,7 +612,7 @@ fn framed_sheet(project: &Project, i: usize, prims: &[coppercraft_model::frame::
     let mut texts: Vec<_> = prims
         .iter()
         .filter_map(|pr| match pr {
-            coppercraft_model::frame::Prim::Text { text, at: q, height, anchor, bold, rgb, fit } => Some((text.clone(), at(*q), pts(*height), *anchor, *bold, *rgb, pts(*fit))),
+            coppercraft_model::frame::Prim::Text { text, at: q, height, anchor, bold, rgb, fit, serif } => Some((text.clone(), at(*q), pts(*height), *anchor, *bold, *rgb, pts(*fit), *serif)),
             coppercraft_model::frame::Prim::Logo { min, max, fallback, coppercraft_logo } => {
                 let png = coppercraft_model::frame::logo_png(&project.logo, *coppercraft_logo);
                 logos.push((at(*min), at(*max), fallback.clone(), pts(((max.y - min.y) / 5).min(3_000_000)), pts(max.x - min.x), png));
@@ -529,19 +625,20 @@ fn framed_sheet(project: &Project, i: usize, prims: &[coppercraft_model::frame::
     for (a, b, fallback, cap, width, png) in logos {
         let (lo, hi) = ((a.0.min(b.0), a.1.min(b.1)), (a.0.max(b.0), a.1.max(b.1)));
         if !p.png(png, lo, (hi.0 - lo.0, hi.1 - lo.1)) {
-            texts.push((fallback, ((lo.0 + hi.0) / 2.0, (lo.1 + hi.1) / 2.0), cap, (0.5, 0.5), true, coppercraft_model::frame::INK, width));
+            texts.push((fallback, ((lo.0 + hi.0) / 2.0, (lo.1 + hi.1) / 2.0), cap, (0.5, 0.5), true, coppercraft_model::frame::INK, width, false));
         }
     }
-    for (text, (x, y), cap, anchor, bold, rgb, fit) in texts {
+    for (text, (x, y), cap, anchor, bold, rgb, fit, serif) in texts {
         // `cap` is the capitals' height; the face's own capital height gives the size.
-        let capital = coppercraft_render::pdf::Style::sans(bold).cap_em();
+        let style = if serif { coppercraft_render::pdf::Style::new("Times New Roman", bold, false) } else { coppercraft_render::pdf::Style::sans(bold) };
+        let capital = style.cap_em();
         let mut size = cap / capital;
-        let tw = text_width(&text, size, bold);
+        let tw = coppercraft_render::pdf::text_width_in(&text, size, &style);
         if fit > 0.0 && tw > fit {
             size *= fit / tw;
         }
         let y = y - anchor.1 as f32 * size * capital;
-        p.text((x, y), size, &text, rgb, bold, anchor.0 as f32);
+        p.text_in((x, y), size, &text, rgb, &style, anchor.0 as f32);
     }
     (p, aff)
 }
@@ -571,7 +668,8 @@ fn courtyard_layer(l: Layer) -> bool {
 
 fn kind_bbox(k: &pcb::Kind) -> Rect {
     match k {
-        pcb::Kind::Track { a, b, .. } | pcb::Kind::Fill { a, b, .. } => [*a, *b].into_iter().collect(),
+        pcb::Kind::Track { a, b, .. } => [*a, *b].into_iter().collect(),
+        pcb::Kind::Fill { a, b, angle, .. } => coppercraft_model::outline::fill_ring(*a, *b, *angle).into_iter().collect(),
         pcb::Kind::Arc { arc, .. } => arc.bbox(),
         pcb::Kind::Pad(p) => coppercraft_render::pad_outline(p.at, p.angle, p.shape, p.size).into_iter().collect(),
         pcb::Kind::Region { polygon, .. } => polygon.outline.iter().copied().collect(),
@@ -665,8 +763,8 @@ pub fn assembly(project: &Project, board_index: usize, variant: Option<&str>, da
         return Err("the board is empty: give it an outline (pcb.outline.rect) and place parts first".into());
     }
     let info = Info::of(project, date);
-    let var = variant.and_then(|v| project.variants.iter().find(|x| x.name == v));
-    let fitted = |d: &str| var.is_none_or(|v| !v.not_fitted.iter().any(|x| x == d));
+    let left_off = crate::not_fitted(project, b, variant);
+    let fitted = |d: &str| !left_off.iter().any(|x| x == d);
     let mut pages: Vec<(Page, String)> = vec![];
     for bottom in [false, true] {
         let n = side_parts(b, bottom).count();
@@ -720,6 +818,8 @@ struct Tool {
     diameter: Coord,
     slot: Coord,
     plated: bool,
+    /// The copper layers a blind or buried via is drilled between.
+    span: Option<(u8, u8)>,
 }
 
 /// Every hole on the board, grouped by size and plating.
@@ -729,10 +829,10 @@ fn holes(b: &Board) -> BTreeMap<Tool, Vec<Point>> {
         match k {
             pcb::Kind::Pad(p) => {
                 if let Some(h) = &p.hole {
-                    out.entry(Tool { diameter: h.diameter, slot: h.slot.unwrap_or(0), plated: h.plated }).or_default().push(p.at);
+                    out.entry(Tool { diameter: h.diameter, slot: h.slot.unwrap_or(0), plated: h.plated, span: None }).or_default().push(p.at);
                 }
             }
-            pcb::Kind::Via(v) => out.entry(Tool { diameter: v.hole, slot: 0, plated: true }).or_default().push(v.at),
+            pcb::Kind::Via(v) => out.entry(Tool { diameter: v.hole, slot: 0, plated: true, span: coppercraft_gerber::via_span(b, &v) }).or_default().push(v.at),
             _ => {}
         }
     }
@@ -878,7 +978,10 @@ pub fn fab_drawing(project: &Project, board_index: usize, date: &str) -> Result<
         .iter()
         .map(|(t, pts)| {
             let size = if t.slot > 0 { format!("{} x {} slot", fmt_mm(t.diameter), fmt_mm(t.slot)) } else { fmt_mm(t.diameter) };
-            vec![String::new(), size, if t.plated { "PTH" } else { "NPTH" }.into(), pts.len().to_string()]
+            vec![String::new(), size, match t.span {
+                Some(s) => coppercraft_gerber::span_name(s),
+                None => if t.plated { "PTH" } else { "NPTH" }.into(),
+            }, pts.len().to_string()]
         })
         .chain(std::iter::once(vec!["Total".into(), String::new(), String::new(), tools.values().map(Vec::len).sum::<usize>().to_string()]))
         .collect();
@@ -1006,7 +1109,7 @@ mod tests {
         let pin_nets = netlist.nets.iter().flat_map(|net| net.pins.iter().map(|pin| {
             ((pin.designator.as_str(), pin.pin.as_str()), net.name.as_str())
         })).collect();
-        let notes = marks(project, 0, &netlist, true, &pin_nets).net_notes;
+        let notes = marks(project, 0, &netlist, true, &pin_nets, &Default::default()).net_notes;
         let items = &project.sheets[0].items;
         assert!(items.iter().any(|item| {
             let Kind::Wire { points, .. } = &item.kind else { return false };
@@ -1022,7 +1125,7 @@ mod tests {
                 notes.contains(&(net.into(), net_note_rect(a, b)))
             })
         }));
-        assert!(marks(project, 0, &netlist, false, &pin_nets).net_notes.is_empty());
+        assert!(marks(project, 0, &netlist, false, &pin_nets, &Default::default()).net_notes.is_empty());
     }
 
     #[test]

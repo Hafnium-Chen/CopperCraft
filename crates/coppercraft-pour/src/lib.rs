@@ -8,7 +8,7 @@ mod flat;
 mod geo;
 
 use coppercraft_geom::{Coord, Point, Polygon, mil, mm};
-use coppercraft_model::Id;
+use coppercraft_model::{Id, Project};
 use coppercraft_model::pcb::{Board, Component, Edge, Item, Kind, Layer, PourConnect, PourSettings, RegionKind, Rule, RuleKind};
 use coppercraft_model::rules::{ObjectInfo, ObjectKind, of_kind, values::{ConnectStyle, RuleValues}};
 use flat::{Cu, Role};
@@ -312,6 +312,35 @@ pub fn stale(board: &Board) -> Vec<Id> {
     }).collect()
 }
 
+/// Why fab files of board `bi` would have the wrong copper, with the fix: a pour of the board, or
+/// of a board its panel arrays embed, is [`stale`]. None when every pour is current.
+pub fn out_of_date(project: &Project, bi: usize) -> Option<String> {
+    let mut boards = vec![bi];
+    for a in &project.boards.get(bi)?.arrays {
+        if let Ok((i, _)) = coppercraft_model::panel::child(project, a)
+            && !boards.contains(&i)
+        {
+            boards.push(i);
+        }
+    }
+    let (mut found, mut fix) = (vec![], vec![]);
+    for i in boards {
+        let Some(board) = project.boards.get(i) else { continue };
+        let old = stale(board);
+        let names: Vec<String> = old.iter().filter_map(|id| board.items.iter().find(|it| it.id == *id)).filter_map(|it| match &it.kind {
+            Kind::Pour(p) if p.name.is_empty() => Some(it.id.0.to_string()),
+            Kind::Pour(p) => Some(format!("{:?}", p.name)),
+            _ => None,
+        }).collect();
+        if !names.is_empty() {
+            found.push(format!("{} on board {:?}", names.join(", "), board.name));
+            let ids: Vec<String> = old.iter().map(|id| id.0.to_string()).collect();
+            fix.push(format!("pcb.pour.repour {{\"board\": {i}, \"ids\": [{}]}}", ids.join(", ")));
+        }
+    }
+    (!found.is_empty()).then(|| format!("out-of-date pour {}, so the files would have the wrong copper: repour those with {} (or Tools > Polygon Pours > Repour All)", found.join("; pour "), fix.join(" and ")))
+}
+
 /// Recompute one pour and store its fill.
 pub fn repour(board: &mut Board, id: Id, s: &Settings) -> Result<(), Error> {
     let fill = pour(board, id, s)?;
@@ -347,7 +376,8 @@ pub fn restamp(board: &mut Board, ids: &[Id]) {
 }
 
 /// [`restamp`] every pour with a fill but no hash: a fill that came with the design (an import)
-/// is current until something changes. Pours with no fill stay unpoured.
+/// is current until something changes. Pours with no fill stay unpoured, so DRC reports them and
+/// exports refuse: the polygon may never have been poured, or filling a plane failed.
 pub fn adopt(board: &mut Board) {
     let ids: Vec<Id> = board.items.iter().filter(|it| matches!(&it.kind, Kind::Pour(p) if p.poured == 0 && !p.fill.is_empty())).map(|it| it.id).collect();
     if !ids.is_empty() {

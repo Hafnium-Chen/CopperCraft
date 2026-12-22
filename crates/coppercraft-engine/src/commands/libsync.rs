@@ -63,11 +63,13 @@ fn same_shapes(a: &[pcb::Kind], mut b: Vec<pcb::Kind>) -> bool {
 /// What differs between a placed footprint and the library's: pads added, removed or changed (by
 /// pad name, ignoring nets), silk and other graphics, and body outlines or heights. None when
 /// they match. Footprints are held top side up, so the side a part is on does not matter.
-pub(super) fn footprint_changes(c: &pcb::Component, part: &coppercraft_parts::Part) -> Option<Value> {
+pub(super) fn footprint_changes(b: &pcb::Board, c: &pcb::Component, part: &coppercraft_parts::Part) -> Option<Value> {
     let old = &c.footprint;
     let model_to_embed = model_missing(part, old);
     // The library part as the board holds it: a model brings a body when the footprint has none.
     let mut new = part.footprint.clone();
+    // A footprint the board cannot take compares as it is; updating then says why.
+    let _ = super::stackup::onto_board(&mut new, b);
     if embeddable(part) && let Some(id) = old.bodies.iter().find_map(|b| b.model) && new.bodies.is_empty() {
         super::part_3d::link_model(&mut new, id);
     }
@@ -248,7 +250,7 @@ cmd!(WHERE_USED, "library.where_used", "Where Used", "List where a library part 
             for c in &b.components {
                 let linked = designators.iter().any(|(d, u)| *d == c.designator || (!u.is_empty() && *u == c.unique_id));
                 if !(linked && part.is_some() || c.footprint.name.eq_ignore_ascii_case(&fp_name)) { continue }
-                let current = lib_part.map(|p| footprint_changes(c, p).is_none());
+                let current = lib_part.map(|p| footprint_changes(b, c, p).is_none());
                 boards.push(json!({"designator": c.designator, "board": bi, "footprint": c.footprint.name, "footprint_current": current}));
             }
         }

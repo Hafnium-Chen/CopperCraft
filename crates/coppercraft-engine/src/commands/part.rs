@@ -76,12 +76,13 @@ fn pin_type(t: &str) -> Result<sch::PinType> {
         "in" | "input" => Input,
         "out" | "output" => Output,
         "bidir" | "io" | "inout" => Io,
-        "power" | "power_in" | "power_out" | "pwr" => Power,
+        "power" | "power_in" | "pwr" => Power,
+        "power_out" | "power_output" => PowerOutput,
         "passive" | "nc" | "" => Passive,
         "open_collector" | "oc" => OpenCollector,
         "open_emitter" | "oe" => OpenEmitter,
         "hiz" | "hi_z" | "tristate" => HiZ,
-        t => return Err(Error::Refused(format!("`{t}` is not a pin type (use in, out, bidir, power, passive, open_collector, open_emitter or hiz)"))),
+        t => return Err(Error::Refused(format!("`{t}` is not a pin type (use in, out, bidir, power, power_out, passive, open_collector, open_emitter or hiz)"))),
     })
 }
 
@@ -306,12 +307,16 @@ cmd!(PART_NEW, "part.new", "New Component", "Start a new, empty part in the symb
         Ok(out)
     });
 
-cmd!(PART_OPEN, "part.open", "Edit Component", "Open a part in the symbol and footprint editor: a library part by id (`part`), or a part inside a .cclib file (`path`, with `part` naming it unless the file holds one). A built-in part opens as an editable copy named `as` (default <id>-EDIT), since built-ins cannot change; a project part is edited in place. Nothing changes until part.save.", edits: true,
+cmd!(PART_OPEN, "part.open", "Edit Component", "Open a part in the symbol and footprint editor: a library part by id (`part`), or a part inside a .cclib file (`path`, with `part` naming it unless the file holds one). A built-in part opens as an editable copy named `as` (default <id>-EDIT), since built-ins cannot change; when <id>-EDIT was saved before, that copy opens in place (`existing_copy_of`), so its edits are kept. A project part is edited in place. Nothing changes until part.save.", edits: true,
     example: json!({"part": "RES-0603", "as": "RES-0603-WIDE"}),
     run: |s, v| {
         #[derive(Deserialize)]
         struct A { part: Option<String>, path: Option<std::path::PathBuf>, #[serde(rename = "as")] new_id: Option<String> }
         let a: A = params("part.open", v)?;
+        let builtin = |s: &Session, id: &String| !s.project_parts.contains(id) && !s.pinned.contains_key(id);
+        // A built-in already edited: its saved copy, not a fresh one whose save would replace it.
+        let edited = a.part.as_deref().filter(|_| a.path.is_none() && a.new_id.is_none()).and_then(|id| s.library.get(id)).filter(|p| builtin(s, &p.id))
+            .and_then(|p| Some((p.id.clone(), s.library.get(&format!("{}-EDIT", p.id))?.id.clone())));
         let mut part = match (&a.part, &a.path) {
             (id, Some(path)) => {
                 let mut all = coppercraft_parts::cclib::load(path).map_err(|e| Error::Refused(format!("cannot read {}: {e}", path.display())))?;
@@ -321,20 +326,23 @@ cmd!(PART_OPEN, "part.open", "Edit Component", "Open a part in the symbol and fo
                     None => return Err(Error::Refused(format!("{} holds {} parts; say which with `part` ({})", path.display(), all.len(), all.iter().take(8).map(|p| p.id.as_str()).collect::<Vec<_>>().join(", ")))),
                 };
                 let p = all.swap_remove(at);
-                s.part_files.insert(p.id.clone(), path.clone());
+                s.record_part_file(&p.id, path);
                 p
             }
-            (Some(id), None) => s.library.get(id).cloned().ok_or_else(|| Error::Refused(format!("no part `{id}` in the library (try library.search)")))?,
+            (Some(id), None) => s.library.get(edited.as_ref().map_or(id, |e| &e.1)).cloned().ok_or_else(|| Error::Refused(format!("no part `{id}` in the library (try library.search)")))?,
             (None, None) => return Err(Error::Refused("give `part` (a library id) or `path` (a .cclib file)".into())),
         };
         let pinned = (a.path.is_none() && !s.project_parts.contains(&part.id)).then(|| s.pinned.get(&part.id).cloned()).flatten();
         if let Some((_, file)) = &pinned {
-            s.part_files.insert(part.id.clone(), file.clone());
+            s.record_part_file(&part.id, file);
         }
-        let builtin = a.path.is_none() && !s.project_parts.contains(&part.id) && pinned.is_none();
+        let builtin = a.path.is_none() && edited.is_none() && builtin(s, &part.id);
         if let Some(id) = a.new_id.clone().or_else(|| builtin.then(|| format!("{}-EDIT", part.id))) {
             if s.library.get(&id).is_some() && a.new_id.is_some() {
                 return Err(Error::Refused(format!("the library already has `{id}`; pick another `as`")));
+            }
+            if builtin {
+                s.copied_from.insert(id.clone(), part.id.clone());
             }
             part.id = id;
         }
@@ -342,10 +350,14 @@ cmd!(PART_OPEN, "part.open", "Edit Component", "Open a part in the symbol and fo
             return Ok(json!({"part": open.id, "already_open": true}));
         }
         if let Some(path) = &a.path {
-            s.part_files.insert(part.id.clone(), path.clone());
+            s.record_part_file(&part.id, path);
         }
         let mut out = summary(&part);
         out["copy"] = json!(builtin);
+        if let Some((from, id)) = edited {
+            out["note"] = json!(format!("{from} is a built-in part and the library already has your edited copy {id}, so that copy is open; give `as` to start another"));
+            out["existing_copy_of"] = json!(from);
+        }
         s.record_saved_part(&part);
         s.editing.push(part);
         Ok(out)
@@ -396,7 +408,12 @@ cmd!(PART_SET, "part.set", "Component Properties", "Change an open part's fields
             }
         }
         if let Some(id) = a.id {
-            p.id = id;
+            let old = std::mem::replace(&mut p.id, id.clone());
+            let out = summary(p);
+            if let Some(from) = s.copied_from.get(&old).cloned() {
+                s.copied_from.insert(id, from);
+            }
+            return Ok(out);
         }
         Ok(summary(p))
     });
@@ -516,8 +533,8 @@ cmd!(PART_SAVE, "part.save", "Save Component", "Save an open part into a .cclib 
             q
         }).collect();
         coppercraft_parts::cclib::merge_into(&path, std::iter::once(part.clone()).chain(shared.iter().cloned())).map_err(|e| Error::Refused(format!("cannot write {}: {e}", path.display())))?;
-        if pinned.is_some() {
-            // Edited in place in a pinned library's checkout: reload it, and commit there to review the change.
+        if pinned.is_some() || super::libs::is_added_file(s, &path) {
+            // Edited in place in an added library or a pinned library's checkout: reload it, and commit there to review the change.
             s.load_project_parts();
         } else {
             s.add_project_part(part.clone());
@@ -526,7 +543,7 @@ cmd!(PART_SAVE, "part.save", "Save Component", "Save an open part into a .cclib 
                 s.add_project_part(q);
             }
         }
-        s.part_files.insert(part.id.clone(), path.clone());
+        s.record_part_file(&part.id, &path);
         let mut out = summary(&part);
         out["path"] = json!(path);
         if let Some(lib) = pinned {
@@ -626,7 +643,7 @@ cmd!(PART_PIN_ADD, "part.pin.add", "Place Pin", "Add a pin to an open part's sym
         // The pin is stored by its body end, `length` back from the electrical end.
         let at = Point::polar(hot, length, angle + 180.0);
         let name = if a.name.is_empty() { number.clone() } else { a.name };
-        let pin = sch::Pin { number: number.clone(), name, at, length, angle: angle.rem_euclid(360.0), electrical, hidden: a.hidden, part: 0 };
+        let pin = sch::Pin { number: number.clone(), name, at, length, angle: angle.rem_euclid(360.0), electrical, hidden: a.hidden, hide_number: false, hide_name: false, part: 0, number_size: 0, name_size: 0 };
         let index = on_unit(p, a.unit, |u| {
             let index = u.pins.len();
             u.pins.push(pin);
@@ -800,7 +817,7 @@ cmd!(PART_SHAPE_REMOVE, "part.shape.remove", "Delete Symbol Graphic", "Remove a 
             if a.index >= u.shapes.len() {
                 return Err(Error::Refused(format!("`{id}` has {} symbol shapes (0 to {})", u.shapes.len(), u.shapes.len().saturating_sub(1))));
             }
-            u.shapes.remove(a.index);
+            u.remove_shape(a.index);
             Ok(u.shapes.len())
         })?;
         Ok(json!({"shapes": left}))

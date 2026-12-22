@@ -108,7 +108,7 @@ cmd!(JUMP_COMPONENT, "pcb.jump.component", "Jump to Component", "Find a componen
     });
 
 /// A footprint pad's layer once its part is on the bottom side.
-fn side(l: pcb::Layer, bottom: bool, last: u8) -> pcb::Layer {
+pub(super) fn side(l: pcb::Layer, bottom: bool, last: u8) -> pcb::Layer {
     match l {
         pcb::Layer::Copper(n) if bottom => pcb::Layer::Copper(last - n.min(last)),
         l => l,
@@ -297,6 +297,7 @@ cmd!(PLACE_ARC, "pcb.place.arc", "Arc", "Place an arc of track: `centre`, `radiu
 fn options_json(o: &pcb::BoardOptions) -> Value {
     let font = match &o.text_font {
         pcb::TextFont::Stroke => json!({"font": "stroke"}),
+        pcb::TextFont::StrokeAltium => json!({"font": o.text_font.label("stroke")}),
         pcb::TextFont::TrueType { family, bold, italic } => json!({"font": family, "bold": bold, "italic": italic}),
     };
     json!({"origin": [o.origin.x, o.origin.y], "grid": o.grid, "units": o.mm.map(|m| if m { "mm" } else { "mil" }), "text_font": font})

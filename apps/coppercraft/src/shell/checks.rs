@@ -4,6 +4,7 @@
 use super::msgs::{Kind, Sev, rule_class};
 use super::{DocKind, Shell};
 use crate::view;
+use coppercraft_engine::commands::NO_ERC_RULES;
 use coppercraft_drc::Rat;
 use coppercraft_model::geom::Point;
 use coppercraft_model::{Id, Project, pcb, sch};
@@ -268,6 +269,11 @@ impl Shell {
             m.detail = fix.trim_start_matches("; ").to_string();
             m.source = "Electrical Rules Check".into();
             m.sch = target;
+            // A marker only takes effect on the pin or edge ERC names, not on a guessed centre.
+            let pin = x["items"].as_array().into_iter().flatten().find_map(|r| r["pin"].as_str());
+            let exact = x["at"]["x"].is_i64() || pin.is_some();
+            m.waive = x["kind"].as_str().filter(|k| exact && NO_ERC_RULES.iter().any(|(rule, _)| rule == k))
+                .map(|k| (k.to_string(), pin.map_or_else(|| "this sheet entry".into(), |p| format!("pin {p}"))));
         }
         if list.is_empty() {
             self.messages.note(Sev::Info, Kind::Erc, "", "No electrical rule violations".into()).source = "Electrical Rules Check".into();
@@ -275,6 +281,12 @@ impl Shell {
         // ERC covers the whole project, so its rows name no one document.
         self.messages.set_doc_from(from, "");
         self.er_open(&v);
+    }
+
+    /// Messages > right-click > Place No ERC: mark the violation's place, for one kind or every kind.
+    pub(super) fn place_no_erc(&mut self, sheet: Id, at: Point, violation: Option<String>) {
+        let Some(si) = self.session.project.sheets.iter().position(|s| s.id == sheet) else { return };
+        self.engine("sch.place.no_erc", json!({"sheet": si, "at": [at.x, at.y], "violation": violation}));
     }
 
     /// File > Fabrication Outputs: the default job (Gerbers, drill, job file, BOM, pick and place)
@@ -289,16 +301,21 @@ impl Shell {
                 None => return,
             },
         };
-        let Some(v) = self.engine("outjob.run", json!({"board": board, "dir": dir})) else { return };
+        let Some(v) = self.engine("outjob.run", json!({"board": board, "dir": dir})) else {
+            // Not in `engine`, because the Output Job tab shows its own runs' errors.
+            if let Some(e) = self.messages.last().cloned() {
+                let name = self.messages.source.clone();
+                self.transfer_failed(&name, &e);
+            }
+            return;
+        };
         for o in v["outputs"].as_array().into_iter().flatten() {
             self.messages.note(Sev::Info, Kind::Output, "", format!("{}: {}", o["output"].as_str().unwrap_or("?"), o["path"].as_str().unwrap_or(""))).source = "Fabrication Outputs".into();
             for f in o["files"].as_array().into_iter().flatten() {
                 self.messages.note(Sev::Info, Kind::Output, "", f.as_str().unwrap_or("").to_string()).source = "Fabrication Outputs".into();
             }
         }
-        for w in v["warnings"].as_array().into_iter().flatten() {
-            self.messages.note(Sev::Warning, Kind::Output, "", w.as_str().unwrap_or("").to_string()).source = "Fabrication Outputs".into();
-        }
+        self.transfer_warnings("Exported", "Fabrication Outputs", &v);
         self.messages.set_doc_from(from, &self.board_doc(board));
     }
 
@@ -344,6 +361,49 @@ mod tests {
         assert_eq!(marks[0].messages, ["GND needs more spokes", "GND still has an open connection"]);
         assert_eq!(marks[1].style, MarkStyle::Thermal);
         assert_eq!(marks[2].style, MarkStyle::Open);
+    }
+
+    #[test]
+    fn a_violation_row_places_a_no_erc_that_silences_it() {
+        let mut shell = Shell::new(&egui::Context::default(), None);
+        shell.engine("sch.sheet.add", json!({"name": "Main"})).unwrap();
+        shell.engine("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["2000mil", "3000mil"], "designator": "R1"})).unwrap();
+        let unconnected = |s: &mut Shell| s.engine("sch.erc", json!({})).unwrap()["violations"].as_array().unwrap().iter().filter(|v| v["kind"] == "unconnected_pin").count();
+        for specific in [true, false] {
+            let before = unconnected(&mut shell);
+            assert!(before > 0);
+            shell.messages.items.clear();
+            shell.run_erc();
+            let row = shell.messages.items.iter().find(|m| m.waive.as_ref().is_some_and(|w| w.0 == "unconnected_pin")).expect("a row that can be waived");
+            let ((sheet, at), kind) = (row.sch.unwrap(), row.waive.clone().map(|w| w.0));
+            shell.place_no_erc(sheet, at, kind.filter(|_| specific));
+            assert_eq!(unconnected(&mut shell), before - 1, "specific: {specific}");
+        }
+    }
+
+    #[test]
+    fn every_kind_offered_a_generic_no_erc_is_silenced_by_one() {
+        let offered: Vec<_> = NO_ERC_RULES.iter().map(|(rule, _)| *rule).filter(|k| super::super::msgs::generic_waives(k)).collect();
+        assert_eq!(offered, ["unconnected_pin", "single_pin_net"]);
+        for kind in offered {
+            let mut shell = Shell::new(&egui::Context::default(), None);
+            shell.engine("sch.sheet.add", json!({"name": "Main"})).unwrap();
+            shell.engine("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["2000mil", "3000mil"], "designator": "R1"})).unwrap();
+            if kind == "single_pin_net" {
+                let erc = shell.engine("sch.erc", json!({})).unwrap();
+                let pin = erc["violations"].as_array().unwrap().iter().find(|v| v["items"][0]["pin"] == "R1.1").unwrap();
+                shell.engine("sch.place.net_label", json!({"sheet": 0, "at": [pin["at"]["x"], pin["at"]["y"]], "text": "LONE"})).unwrap();
+            }
+            let count = |s: &mut Shell| s.engine("sch.erc", json!({})).unwrap()["violations"].as_array().unwrap().iter().filter(|v| v["kind"] == kind).count();
+            let before = count(&mut shell);
+            assert!(before > 0, "{kind}");
+            shell.run_erc();
+            let row = shell.messages.items.iter().find(|m| m.waive.as_ref().is_some_and(|w| w.0 == kind)).expect(kind);
+            assert!(row.waive.as_ref().unwrap().1.starts_with("pin R1."), "{kind}");
+            let (sheet, at) = row.sch.unwrap();
+            shell.place_no_erc(sheet, at, None);
+            assert_eq!(count(&mut shell), before - 1, "{kind}");
+        }
     }
 
     #[test]

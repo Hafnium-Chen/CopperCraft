@@ -16,6 +16,8 @@ pub struct Collected {
     pub edge: Vec<Prim>,
     /// Mechanical layers by number (Mechanical 10, the outline marks, goes in `edge` instead).
     pub mech: std::collections::BTreeMap<u8, Vec<Prim>>,
+    /// Mechanical layers holding board objects, not only what component footprints draw.
+    pub free_mech: std::collections::BTreeSet<u8>,
     pub drills: Vec<Drill>,
 }
 
@@ -73,11 +75,101 @@ impl Xf {
     }
 }
 
-pub fn collect(board: &Board, opts: &Options) -> Collected {
-    let mut layers: Vec<Layer> = board.stack.layers.iter().filter(|l| matches!(l.kind, StackKind::Signal | StackKind::Plane)).filter_map(|l| l.layer).collect();
-    if layers.is_empty() {
-        layers = vec![Layer::Copper(0), Layer::Copper(1)];
+/// The copper layers from top to bottom.
+fn copper_layers(board: &Board) -> Vec<Layer> {
+    let layers: Vec<Layer> = board.stack.layers.iter().filter(|l| matches!(l.kind, StackKind::Signal | StackKind::Plane)).filter_map(|l| l.layer).collect();
+    if layers.is_empty() { vec![Layer::Copper(0), Layer::Copper(1)] } else { layers }
+}
+
+/// The copper positions (0 is the top) a via is drilled between, when it does not go right
+/// through: a blind or buried via.
+pub fn via_span(board: &Board, v: &Via) -> Option<(u8, u8)> {
+    span(&copper_layers(board), v)
+}
+
+/// The position of copper layer `l`: where the stack lists it, else by its number (a stack that
+/// lists an internal plane as `Plane` still has copper layer `i` in position `i`).
+fn cu_pos(layers: &[Layer], l: Layer) -> Option<usize> {
+    layers.iter().position(|x| *x == l).or(match l {
+        Layer::Copper(i) if (i as usize) < layers.len() => Some(i as usize),
+        _ => None,
+    })
+}
+
+/// Refuse a via, free or in a footprint, that starts or ends on a layer the stack does not have:
+/// it cannot be drilled as drawn.
+pub fn check_vias(board: &Board) -> Result<(), String> {
+    let layers = copper_layers(board);
+    let name = |l: Layer| match l {
+        Layer::Copper(i) => format!("copper layer {}", u16::from(i) + 1),
+        l => format!("{l:?}"),
+    };
+    let mut bad = vec![];
+    let mut note = |v: &Via, at: Point, owner: &str| {
+        if cu_pos(&layers, v.from).is_none() || cu_pos(&layers, v.to).is_none() {
+            bad.push(format!("the via at ({:.3}, {:.3}) mm{owner} from {} to {}", at.x as f64 / 1e6, at.y as f64 / 1e6, name(v.from), name(v.to)));
+        }
+    };
+    for it in &board.items {
+        if let Kind::Via(v) = &it.kind {
+            note(v, v.at, "");
+        }
     }
+    for c in &board.components {
+        let xf = c.placement.xf();
+        for it in &c.footprint.items {
+            if let Kind::Via(v) = &it.kind {
+                note(v, xf.apply(v.at), &format!(" (in {}'s footprint)", c.designator));
+            }
+        }
+    }
+    if bad.is_empty() {
+        return Ok(());
+    }
+    let more = if bad.len() > 5 { format!("; and {} more", bad.len() - 5) } else { String::new() };
+    bad.truncate(5);
+    Err(format!("vias use copper layers that this {}-layer stack does not have: {}{more}. Delete or replace them (or the footprint holding them), or give the board those layers again with pcb.stackup", layers.len(), bad.join("; ")))
+}
+
+/// What to tell the user when fab files have blind or buried drill files: how many vias, between
+/// which layers, and which parts' footprints hold some.
+pub fn blind_warning(board: &Board) -> Option<String> {
+    let layers = copper_layers(board);
+    let (mut n, mut pairs, mut parts) = (0, std::collections::BTreeSet::new(), Vec::<&str>::new());
+    let mut note = |k: &Kind| {
+        let Kind::Via(v) = k else { return false };
+        let Some(s) = span(&layers, v) else { return false };
+        n += 1;
+        pairs.insert(s);
+        true
+    };
+    for it in &board.items {
+        note(&it.kind);
+    }
+    for c in &board.components {
+        // Every one is counted, so no `any`, which stops at the first.
+        if c.footprint.items.iter().filter(|it| note(&it.kind)).count() > 0 {
+            parts.push(&c.designator);
+        }
+    }
+    if n == 0 {
+        return None;
+    }
+    let pairs = pairs.into_iter().map(crate::drill::span_name).collect::<Vec<_>>().join(", ");
+    let more = if parts.len() > 10 { format!(" and {} more", parts.len() - 10) } else { String::new() };
+    parts.truncate(10);
+    let held = if parts.is_empty() { String::new() } else { format!(", some in the footprints of {}{more}", parts.join(", ")) };
+    Some(format!("blind or buried vias: {n} ({pairs}){held}. They are drilled from their own files: check they are meant to be blind and that the fab offers them"))
+}
+
+fn span(layers: &[Layer], v: &Via) -> Option<(u8, u8)> {
+    let (a, b) = (cu_pos(layers, v.from)?, cu_pos(layers, v.to)?);
+    let (a, b) = (a.min(b), a.max(b));
+    (a != 0 || b + 1 != layers.len()).then_some((a as u8, b as u8))
+}
+
+pub fn collect(board: &Board, opts: &Options) -> Collected {
+    let layers = copper_layers(board);
     let mut mask_exp = opts.mask_expansion;
     let mut paste_exp = opts.paste_expansion;
     let wide = |k: RuleKind| coppercraft_model::rules::board_wide(&board.rules, &k).and_then(|r| r.length("EXPANSION"));
@@ -92,7 +184,7 @@ pub fn collect(board: &Board, opts: &Options) -> Collected {
         layers,
         mask_exp,
         paste_exp,
-        out: Collected { copper: vec![vec![]; n], silk: Default::default(), mask: Default::default(), paste: Default::default(), edge: vec![], mech: Default::default(), drills: vec![] },
+        out: Collected { copper: vec![vec![]; n], silk: Default::default(), mask: Default::default(), paste: Default::default(), edge: vec![], mech: Default::default(), free_mech: Default::default(), drills: vec![] },
         net: None,
         comp: None,
         bare: vec![],
@@ -215,10 +307,7 @@ impl Ctx {
     }
 
     fn cu_pos(&self, l: Layer) -> Option<usize> {
-        self.layers.iter().position(|x| *x == l).or(match l {
-            Layer::Copper(i) if (i as usize) < self.n() => Some(i as usize),
-            _ => None,
-        })
+        cu_pos(&self.layers, l)
     }
 
     fn side(&self, pos: usize) -> Option<usize> {
@@ -280,7 +369,12 @@ impl Ctx {
                     let a = self.attr(func, None);
                     self.out.copper[i].push((prim.clone(), a));
                 }
-                t => self.bucket(t).push(prim.clone()),
+                t => {
+                    if let (Target::Mech(n), None) = (&t, xf.0) {
+                        self.out.free_mech.insert(*n);
+                    }
+                    self.bucket(t).push(prim.clone());
+                }
             }
         }
     }
@@ -351,7 +445,8 @@ impl Ctx {
             let attr = self.attr("ViaPad", None);
             self.out.copper[p].push((Prim::Flash(at, Ap::C(v.diameter)), attr));
         }
-        self.out.drills.push(Drill { at, dia: v.hole, slot: None, plated: true });
+        let span = span(&self.layers, v);
+        self.out.drills.push(Drill { at, dia: v.hole, slot: None, plated: true, span });
     }
 
     fn pad(&mut self, pad: &Pad, xf: Xf) {
@@ -363,7 +458,9 @@ impl Ctx {
             l => self.cu_pos(l).into_iter().collect(),
         };
         // A non-plated hole with no pad bigger than the hole has no copper, only a mask opening.
-        let bare = pad.hole.as_ref().is_some_and(|h| !h.plated && pad.size.x.max(pad.size.y) <= h.diameter);
+        // A slot runs along the pad's x axis: its length is compared with that side.
+        let slot_len = pad.hole.as_ref().map(|h| h.slot.map_or(h.diameter, |s| s.max(h.diameter)));
+        let bare = pad.hole.as_ref().zip(slot_len).is_some_and(|(h, len)| !h.plated && pad.size.x <= len && pad.size.y <= h.diameter);
         let func = match (&pad.hole, &self.comp) {
             // A panel's fiducial (a free pad called Fiducial).
             (None, None) if pad.name == "Fiducial" => "FiducialPad,Global",
@@ -381,7 +478,12 @@ impl Ctx {
                 self.out.copper[wp].extend(pad_prims(at, angle, shape, size, 0).into_iter().map(|q| (q, attr.clone())));
             }
             if let Some(side) = self.side(wp) {
-                let m = pad_prims(at, angle, shape, size, pad.expansion.mask.unwrap_or(self.mask_exp));
+                // The opening of a bare slot covers the whole slot.
+                let open = match (&pad.hole, slot_len) {
+                    (Some(h), Some(len)) if bare => pt(size.x.max(len), size.y.max(h.diameter)),
+                    _ => size,
+                };
+                let m = pad_prims(at, angle, shape, open, pad.expansion.mask.unwrap_or(self.mask_exp));
                 self.out.mask[side].extend(m);
                 // A paste expansion that shrinks the pad to nothing (fiducials) means no stencil opening.
                 let no_paste = pad.expansion.paste.is_some_and(|e| 2 * e <= -size.x.min(size.y));
@@ -396,7 +498,7 @@ impl Ctx {
                 let half = pt((len - h.diameter) / 2, 0).rotated(angle);
                 (at - half, at + half)
             });
-            self.out.drills.push(Drill { at, dia: h.diameter, slot, plated: h.plated });
+            self.out.drills.push(Drill { at, dia: h.diameter, slot, plated: h.plated, span: None });
         }
     }
 }

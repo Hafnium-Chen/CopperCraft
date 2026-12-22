@@ -75,6 +75,32 @@ fn spokes_at_least(inside: &[bool], step: f64, width: Coord) -> usize {
 }
 
 impl Ctx<'_> {
+    /// How many of a pad's spoke directions run into another pad of its footprint.
+    fn spokes_blocked_by_footprint(&self, pad: &Obj, spokes: u8, angle: f64, width: Coord, air_gap: Coord, clearance: Coord) -> usize {
+        let (ItemRef::Pad { designator, .. }, Some(&(at, axis))) = (&pad.key, self.pad_frames.get(&pad.owner)) else { return 0 };
+        let siblings: Vec<&Obj> = self.objs.iter().filter(|o| o.is_pad && o.layer == pad.layer && o.owner != pad.owner && o.net != pad.net
+            && matches!(&o.key, ItemRef::Pad { designator: d, .. } if d == designator)).collect();
+        if siblings.is_empty() {
+            return 0;
+        }
+        let far = ((pad.geo.bbox.width() as f64).hypot(pad.geo.bbox.height() as f64)).max(1.0);
+        (0..spokes).filter(|&i| {
+            let a = (axis + angle + 360.0 * f64::from(i) / f64::from(spokes)).to_radians();
+            let along = |r: f64| pt(at.x + (a.cos() * r).round() as Coord, at.y + (a.sin() * r).round() as Coord);
+            // Where the direction leaves the pad.
+            let (mut lo, mut hi) = (0.0, far);
+            while hi - lo > 1_000.0 {
+                let mid = (lo + hi) / 2.0;
+                let q = along(mid);
+                if distance(&Geo::capsule(q, q, 0), &pad.geo).0 <= 0.0 { lo = mid } else { hi = mid }
+            }
+            // Half the spoke's width: with less clear than that, less than three quarters of a
+            // spoke is left, which is not one.
+            let bar = Geo::capsule(at, along(lo + (air_gap + width) as f64), width / 2);
+            siblings.iter().any(|o| distance(&bar, &o.geo).0 < clearance as f64)
+        }).count()
+    }
+
     /// Pads and vias on a pour's net whose thermal relief has fewer spokes than the rule asks.
     pub(crate) fn polygon_connect(&mut self, board: &Board) {
         if of_kind(self.rules, &RuleKind::PolygonConnect).is_empty() {
@@ -97,7 +123,7 @@ impl Ctx<'_> {
                 }
                 let Some(rule) = applicable(self.rules, &RuleKind::PolygonConnect, info, None) else { continue };
                 let connect = coppercraft_pour::polygon_connection(&s, &p.settings, Some(rule), info.kind == ObjectKind::Via);
-                let Connect::Relief { spokes, conductor_width, air_gap, .. } = connect else { continue };
+                let Connect::Relief { spokes, angle, conductor_width, air_gap } = connect else { continue };
                 if spokes == 0 || !seen.insert((o.owner, item.id)) || !bounds.inflate(air_gap + conductor_width).intersects(&o.geo.bbox) {
                     continue;
                 }
@@ -110,6 +136,12 @@ impl Ctx<'_> {
                 let inside: Vec<bool> = ring.iter().map(|q| p.fill.iter().any(|f| f.contains(*q))).collect();
                 let good = spokes_at_least(&inside, step, conductor_width);
                 if good >= spokes as usize {
+                    continue;
+                }
+                // A spoke the pad's own footprint is in the way of cannot be had; anything else
+                // can be moved. One spoke at least is always asked for.
+                let blocked = self.spokes_blocked_by_footprint(o, spokes, angle, conductor_width, air_gap, s.clearance);
+                if good >= (spokes as usize).saturating_sub(blocked).max(1) {
                     continue;
                 }
                 let net_name = info.net.clone().unwrap_or_default();
@@ -226,5 +258,55 @@ mod tests {
         let pcb::Kind::Pour(p) = &mut b.items[0].kind else { unreachable!() };
         p.settings.pads = Some(PourConnect::Direct);
         assert!(connects(&b).is_empty());
+    }
+
+    /// Turns the pad into part `U1`: pad 1 on the pour's net, and pads of net B at `others`,
+    /// 0.4 mm clear of it.
+    fn part(b: &mut Board, others: &[(f64, f64)]) {
+        let pad = b.items.pop().unwrap();
+        let mut items = vec![pad.into_inner()];
+        for (k, (x, y)) in others.iter().enumerate() {
+            let at = pt(mm(10.0 + x), mm(10.0 + y));
+            let pad = Pad { name: (k + 2).to_string(), at, angle: 0.0, layer: Layer::Copper(0), shape: PadShape::Rect, size: pt(mm(1.0), mm(1.0)), bottom: None, expansion: Default::default(), hole: None, net: Some(NetId(1)) };
+            items.push(Item { id: Id(3 + k as u64), origin: None, net: Some(NetId(1)), kind: pcb::Kind::Pad(pad) });
+        }
+        b.components.push(pcb::Component {
+            id: Id(20), origin: None, designator: "U1".into(),
+            placement: Default::default(),
+            footprint: pcb::Footprint { name: "Custom".into(), items, ..Default::default() },
+            params: vec![], unique_id: String::new(), locked: false,
+        }.into());
+    }
+
+    #[test]
+    fn a_spoke_toward_a_pad_of_the_same_footprint_is_not_asked_for() {
+        // A chip part: the other pad is in the way of one spoke.
+        let mut b = board();
+        part(&mut b, &[(1.4, 0.0)]);
+        coppercraft_pour::repour_all(&mut b).unwrap();
+        assert!(connects(&b).is_empty(), "{:?}", connects(&b));
+        // The same pad belonging to another part is something the designer can move.
+        let mut c = board();
+        part(&mut c, &[]);
+        let other = Pad { name: "1".into(), at: pt(mm(11.4), mm(10.0)), angle: 0.0, layer: Layer::Copper(0), shape: PadShape::Rect, size: pt(mm(1.0), mm(1.0)), bottom: None, expansion: Default::default(), hole: None, net: Some(NetId(1)) };
+        let mut second = (*c.components[0]).clone();
+        second.id = Id(30);
+        second.designator = "R1".into();
+        second.footprint.items = vec![Item { id: Id(31), origin: None, net: Some(NetId(1)), kind: pcb::Kind::Pad(other) }];
+        c.components.push(second.into());
+        coppercraft_pour::repour_all(&mut c).unwrap();
+        let v = connects(&c);
+        assert_eq!(v.len(), 1, "{v:?}");
+        assert!(v[0].message.contains("3 thermal spoke(s)") && v[0].message.contains("asks for 4"), "{}", v[0].message);
+    }
+
+    #[test]
+    fn a_pad_its_own_footprint_boxes_in_is_still_reported() {
+        let mut b = board();
+        part(&mut b, &[(1.4, 0.0), (-1.4, 0.0), (0.0, 1.4), (0.0, -1.4)]);
+        coppercraft_pour::repour_all(&mut b).unwrap();
+        let v = connects(&b);
+        assert_eq!(v.len(), 1, "{v:?}");
+        assert!(v[0].message.contains("0 thermal spoke(s)"), "{}", v[0].message);
     }
 }

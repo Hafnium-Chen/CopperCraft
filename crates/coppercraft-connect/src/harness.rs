@@ -290,7 +290,7 @@ mod tests {
     use coppercraft_model::sch::{self, PortIo, SheetEntry, SheetSymbol};
 
     fn push(s: &mut sch::Sheet, kind: Kind) {
-        s.items.push(sch::Item { id: Id(s.items.len() as u64 + 1), origin: None, kind }.into());
+        s.items.push(sch::Item { id: Id(s.items.len() as u64 + 1), origin: None, style: Default::default(), kind }.into());
     }
     fn res(s: &mut sch::Sheet, d: &str, at: (f64, f64)) {
         let part = coppercraft_parts::Library::default().get("RES-0603").unwrap().clone();

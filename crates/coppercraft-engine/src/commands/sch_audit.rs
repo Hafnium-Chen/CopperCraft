@@ -170,25 +170,28 @@ cmd!(FOOTPRINT_CANDIDATES, "sch.tools.footprint_manager.candidates", "Footprints
         Ok(json!({"count": footprints.len(), "pins": pins, "footprints": footprints}))
     });
 
-cmd!(FOOTPRINT_SET, "sch.tools.footprint_manager.set", "Set Footprint", "Give components a footprint from the library: `footprint` is a footprint name some library part uses (library.search finds them), for the parts named in `designators` (every unit of each). Parts already on a board take the new footprint there too. Refuses a footprint with different pad numbers from the pins of any selected component.", edits: true,
+cmd!(FOOTPRINT_SET, "sch.tools.footprint_manager.set", "Set Footprint", "Give components a footprint from the library: `footprint` is a footprint name some library part uses, or a library part id (library.search finds both), for the parts named in `designators` (every unit of each). Parts already on a board take the new footprint there too. Refuses a footprint with different pad numbers from the pins of any selected component, naming them. A footprint other than the part's own marks the component Unverified.", edits: true,
     example: json!({"designators": ["R1"], "footprint": "RES-0603"}),
     run: |s, v| {
         #[derive(Deserialize)]
         struct A { designators: Vec<String>, footprint: String }
         let a: A = params("sch.tools.footprint_manager.set", v)?;
-        let name = s.library.parts.iter().map(|p| p.footprint.name.clone()).find(|n| n.eq_ignore_ascii_case(a.footprint.trim()))
-            .ok_or_else(|| Error::Refused(format!("no library has a footprint `{}`; find one with library.search or make it with library.create_part", a.footprint)))?;
-        let part = super::docs::footprint_part(s, &name)
-            .ok_or_else(|| Error::Refused(format!("no library has a footprint {name}")))?;
+        let want = a.footprint.trim();
+        let part = super::docs::footprint_part(s, want).filter(|p| !p.symbol_only()).cloned()
+            .ok_or_else(|| Error::Refused(format!("no library has a footprint `{want}`; find one with library.search or make it with library.create_part")))?;
+        let name = part.footprint.name.clone();
         let pads = footprint_pads(&part.footprint);
         let selected = selected_footprint_parts(s, &a.designators)?;
-        if let Some((c, _)) = selected.iter().find(|(_, needed)| *needed != pads) {
-            return Err(Error::Refused(format!("{name} does not match the pin numbers of {}", c.designator)));
+        if let Some((c, needed)) = selected.iter().find(|(_, needed)| *needed != pads) {
+            let (no_pad, no_pin) = super::choosefp::pairing(needed.iter().copied(), &part.footprint);
+            let why = super::choosefp::mismatch_text(&no_pad, &no_pin).unwrap_or_default();
+            return Err(Error::Refused(format!("{name} does not match the pin numbers of {}: {why}. Choose a footprint with the same numbers, or change the part's pins (part.open)", c.designator)));
         }
         let mut changed = vec![];
         for sh in &mut s.project.sheets {
             for it in &mut sh.items {
                 if let sch::Kind::Component(c) = &mut it.kind && a.designators.contains(&c.designator) {
+                    super::choosefp::record(c, &part, s.library.get(&c.lib_ref));
                     c.footprints.retain(|f| *f != name);
                     c.footprints.insert(0, name.clone());
                     if !changed.contains(&c.designator) { changed.push(c.designator.clone()) }
@@ -199,17 +202,27 @@ cmd!(FOOTPRINT_SET, "sch.tools.footprint_manager.set", "Set Footprint", "Give co
         let set_board_component = s.command("pcb.component.set").expect("registered PCB component command").run;
         let mut on_board = vec![];
         for bi in 0..s.project.boards.len() {
-            for d in &changed {
-                if s.project.boards[bi].components.iter().any(|c| c.designator == *d) {
-                    set_board_component(s, json!({"board": bi, "designator": d, "footprint": name}))?;
-                    on_board.push(d.clone());
+            for drawn in &changed {
+                // A sheet used several times gives one board part for each channel.
+                for d in coppercraft_connect::channels::names(&s.project, drawn) {
+                    if !s.project.boards[bi].components.iter().any(|c| c.designator == d) {
+                        continue;
+                    }
+                    set_board_component(s, json!({"board": bi, "designator": d, "footprint": part.id}))?;
+                    let trust = s.project.sch_components().find(|(_, c)| c.designator == *drawn).and_then(|(_, c)| coppercraft_model::param(&c.params, "Verified").map(str::to_string));
+                    if let Some(trust) = trust
+                        && let Some(c) = s.project.boards[bi].components.iter_mut().find(|c| c.designator == d)
+                    {
+                        set_param(&mut c.params, "Verified", &trust);
+                    }
+                    on_board.push(d);
                 }
             }
         }
-        Ok(json!({"footprint": name, "changed": changed, "on_board": on_board}))
+        Ok(json!({"footprint": name, "from": part.id, "changed": changed, "on_board": on_board}))
     });
 
-cmd!(RULE_CHECK, "sch.tools.component_rule_check", "Component Rule Check", "Check every schematic component for what a build needs: no footprint, no footprint in any library, no MPN (a part number to order), and a library part nobody checked against its datasheet (`unverified`). Each finding names the component and the fix. Nothing changes; `ok` is true when there are no findings.", edits: false,
+cmd!(RULE_CHECK, "sch.tools.component_rule_check", "Component Rule Check", "Check every schematic component for what a build needs: no footprint, no footprint in any library, no MPN (a part number to order), and a library part nobody checked against its datasheet, or a footprint other than the one it was checked with (`unverified`). Each finding names the component and the fix. Nothing changes; `ok` is true when there are no findings.", edits: false,
     example: json!({}),
     run: |s, _| {
         let known: Vec<String> = s.library.parts.iter().map(|p| p.footprint.name.to_lowercase()).collect();
@@ -229,13 +242,34 @@ cmd!(RULE_CHECK, "sch.tools.component_rule_check", "Component Rule Check", "Chec
             }
             if part.is_none_or(|p| p.trust() != coppercraft_parts::Trust::Verified) {
                 add("unverified", format!("{} is part {}, which no one has verified against its datasheet", c.designator, c.lib_ref), "check its symbol and footprint against the datasheet, then library.verify");
+            } else if super::choosefp::changed(s, c) {
+                add("unverified", format!("{} does not have the footprint part {} was verified with: another one was chosen for it", c.designator, c.lib_ref), "check the chosen footprint against the datasheet, or give the part's own back with sch.tools.footprint_manager.set");
             }
         }
         let count = findings.len();
         Ok(json!({"ok": count == 0, "count": count, "findings": findings}))
     });
 
-cmd!(SWAP_PARTS, "sch.tools.swap_parts", "Swap Parts", "Replace the library part of components with another that has the same pins: `designators` become library part `part` (same pin numbers, so the wires stay). Position, designator and unit stay; the symbol, description, footprint and part parameters follow the new part, and a board's footprint changes with it. Refuses when the pin numbers differ and lists them.", edits: true,
+/// The parameters that say what to order.
+pub(super) const ORDER_FIELDS: [&str; 6] = ["MPN", "Manufacturer", "LCSC", "LCSC Part #", "Supplier", "Supplier PN"];
+
+/// Make the order fields the new part's: one it lacks is emptied, not removed, so that it
+/// reaches a board that has the old part's number.
+fn order_as(params: &mut Vec<coppercraft_model::Param>, part: &coppercraft_parts::Part) {
+    for name in ORDER_FIELDS {
+        let own = match name {
+            "MPN" => part.mpn.as_str(),
+            "Manufacturer" => part.manufacturer.as_str(),
+            _ => "",
+        };
+        let val = part.param(name).filter(|v| !v.is_empty()).unwrap_or(own);
+        if !val.is_empty() || params.iter().any(|p| p.name.eq_ignore_ascii_case(name)) {
+            set_param(params, name, val);
+        }
+    }
+}
+
+cmd!(SWAP_PARTS, "sch.tools.swap_parts", "Swap Parts", "Replace the library part of components with another that has the same pins: `designators` become library part `part` (same pin numbers, so the wires stay). Position, designator and unit stay; the symbol, description, footprint and part parameters follow the new part, and a board's footprint changes with it. The order fields (MPN, Manufacturer, LCSC, Supplier and their part numbers) are the new part's on both; one the new part lacks is left empty. Refuses when the pin numbers differ and lists them.", edits: true,
     example: json!({"designators": ["R1"], "part": "RES-0805"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -260,16 +294,12 @@ cmd!(SWAP_PARTS, "sch.tools.swap_parts", "Swap Parts", "Replace the library part
                 c.description = part.description.clone();
                 c.footprints = vec![part.footprint.name.clone()];
                 c.part_count = part.unit_count();
-                for name in ["Value", "MPN", "Manufacturer"] {
-                    match (name, part.param(name)) {
-                        (_, Some(val)) if !val.is_empty() => set_param(&mut c.params, name, val),
-                        ("MPN", _) if !part.mpn.is_empty() => set_param(&mut c.params, name, &part.mpn),
-                        ("Manufacturer", _) if !part.manufacturer.is_empty() => set_param(&mut c.params, name, &part.manufacturer),
-                        ("MPN", _) => c.params.retain(|p| !p.name.eq_ignore_ascii_case("MPN")),
-                        _ => {}
-                    }
+                if let Some(val) = part.param("Value").filter(|v| !v.is_empty()) {
+                    set_param(&mut c.params, "Value", val);
                 }
+                order_as(&mut c.params, &part);
                 set_param(&mut c.params, "Verified", part.trust().label());
+                super::choosefp::forget(c);
                 if !swapped.contains(&c.designator) { swapped.push(c.designator.clone()) }
             }
         }
@@ -280,7 +310,10 @@ cmd!(SWAP_PARTS, "sch.tools.swap_parts", "Swap Parts", "Replace the library part
         for bi in 0..s.project.boards.len() {
             for d in swapped.iter().flat_map(|d| coppercraft_connect::channels::names(&s.project, d)).collect::<Vec<_>>() {
                 if s.project.boards[bi].components.iter().any(|c| c.designator == d) {
-                    s.run("pcb.component.set", json!({"board": bi, "designator": d, "footprint": part.footprint.name}))?;
+                    s.run("pcb.component.set", json!({"board": bi, "designator": d, "footprint": part.id}))?;
+                    for c in s.project.boards[bi].components.iter_mut().filter(|c| c.designator == d) {
+                        order_as(&mut c.params, &part);
+                    }
                 }
             }
         }
@@ -334,6 +367,18 @@ mod tests {
         s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["1000mil", "1000mil"], "designator": "R1"})).unwrap();
         s.run("sch.place.part", json!({"sheet": 1, "part": "CAP-0603", "at": ["1000mil", "1000mil"], "designator": "C1"})).unwrap();
         s
+    }
+
+    #[test]
+    fn rule_check_flags_a_verified_part_with_another_footprint() {
+        let mut s = two_resistors();
+        s.library.parts.iter_mut().find(|p| p.id == "RES-0603").unwrap().verified = Some(Default::default());
+        let unverified = |s: &mut Session| s.run("sch.tools.component_rule_check", json!({})).unwrap()["findings"].as_array().unwrap().iter().any(|f| f["designator"] == "R1" && f["rule"] == "unverified");
+        assert!(!unverified(&mut s));
+        s.run("sch.tools.footprint_manager.set", json!({"designators": ["R1"], "footprint": "RES-0805"})).unwrap();
+        assert!(unverified(&mut s), "another footprint than the one that was checked");
+        s.run("sch.tools.footprint_manager.set", json!({"designators": ["R1"], "footprint": "RES-0603"})).unwrap();
+        assert!(!unverified(&mut s));
     }
 
     #[test]
@@ -462,6 +507,38 @@ mod tests {
         assert!(err.contains("same pin numbers"), "{err}");
         assert!(s.run("sch.tools.swap_parts", json!({"designators": ["R1"], "part": "NOPE"})).is_err());
         assert!(s.run("sch.tools.swap_parts", json!({"designators": ["R9"], "part": "RES-0805"})).is_err());
+    }
+
+    #[test]
+    fn swap_parts_puts_that_parts_pads_on_the_board() {
+        let mut s = two_resistors();
+        s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+        s.run("pcb.update_from_schematic", json!({"board": 0})).unwrap();
+        // Two parts name their footprint the same but have different pads; the other loads later.
+        let small = coppercraft_parts::Part { id: "SAME-SMALL".into(), ..s.library.get("RES-0603").unwrap().clone() };
+        let mut other = coppercraft_parts::Part { id: "SAME-WIDE".into(), footprint: s.library.get("RES-0805").unwrap().footprint.clone(), ..small.clone() };
+        other.footprint.name = small.footprint.name.clone();
+        let sizes = |f: &coppercraft_model::pcb::Footprint| f.items.iter().filter_map(|i| if let coppercraft_model::pcb::Kind::Pad(p) = &i.kind { Some((p.name.clone(), p.size)) } else { None }).collect::<Vec<_>>();
+        let (want, wrong) = (sizes(&small.footprint), sizes(&other.footprint));
+        assert_ne!(want, wrong);
+        s.library.add([small, other]);
+        for (part, pads) in [("SAME-SMALL", &want), ("SAME-WIDE", &wrong)] {
+            s.run("sch.tools.swap_parts", json!({"designators": ["R1"], "part": part})).unwrap();
+            let on_board = s.project.boards[0].components.iter().find(|c| c.designator == "R1").unwrap();
+            assert_eq!(&sizes(&on_board.footprint), pads, "{part}");
+        }
+    }
+
+    #[test]
+    fn update_pcb_names_the_chosen_footprints_part_in_its_fix() {
+        let mut s = two_resistors();
+        s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+        s.run("pcb.update_from_schematic", json!({"board": 0})).unwrap();
+        s.run("sch.tools.footprint_manager.set", json!({"designators": ["R1"], "footprint": "RES-0805"})).unwrap();
+        s.run("pcb.component.set", json!({"designator": "R1", "footprint": "RES-0402"})).unwrap();
+        let r = s.run("pcb.update_from_schematic", json!({"board": 0})).unwrap();
+        // The sheet has the 0805 footprint chosen for it, so that is what the fix must put on.
+        assert!(r.to_string().contains(r#"\"footprint\": \"RES-0805\""#), "{r}");
     }
 
     #[test]

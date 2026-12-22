@@ -100,6 +100,7 @@ fn board() -> Board {
     ];
     Board {
         schematic_constraints: Default::default(),
+        imported: 0,
         id: Id(50),
         name: "Main".into(),
         file: "Main.PcbDoc".into(),
@@ -157,6 +158,20 @@ fn project() -> Project {
     p.sheets = vec![sheet(1, "Power", "R1", true).into(), sheet(2, "Logic", "R2", false).into()];
     p.boards = vec![board().into()];
     p
+}
+
+#[test]
+fn internal_parameters_stay_out_of_the_schematic() {
+    let mut r = resistor("R1", "1k", pt(mm(100.0), mm(100.0)), "uid-R1");
+    r.params.push(coppercraft_model::Param { name: "_FootprintName".into(), value: "R_0402".into() });
+    let mut p = Project::new("demo");
+    p.sheets = vec![Sheet { id: Id(1), name: "Main".into(), file: "Main.SchDoc".into(), size: pt(mm(297.0), mm(210.0)), items: vec![item(1, sch::Kind::Component(r)).into()], ..Default::default() }.into()];
+    let dir = temp_dir("internal");
+    let files = coppercraft_kicad::write_project(&p, &dir, "demo").unwrap();
+    let text: String = files.schematics.iter().chain([&files.symbol_lib]).map(|f| std::fs::read_to_string(f).unwrap()).collect();
+    std::fs::remove_dir_all(&dir).ok();
+    assert!(text.contains("\"Tolerance\""), "ordinary parameters are written");
+    assert!(!text.contains("_FootprintName"), "internal ones are not");
 }
 
 #[test]
@@ -309,4 +324,168 @@ fn board_extras_reach_the_files() {
     let dru = std::fs::read_to_string(files.rules.as_ref().expect("a rules file")).unwrap();
     assert!(dru.contains("(constraint clearance (min 0.4mm))"), "{dru}");
     assert!(files.unmapped_rules.iter().any(|r| r.starts_with("Tall")), "{:?}", files.unmapped_rules);
+}
+
+/// A 10 mm square of copper with a 2 mm square hole in the middle.
+fn holed(layer: Layer, kind: pcb::RegionKind) -> pcb::Item {
+    let square = |a: f64, b: f64| vec![pt(mm(a), mm(a)), pt(mm(b), mm(a)), pt(mm(b), mm(b)), pt(mm(a), mm(b))];
+    let polygon = Polygon { outline: square(0.0, 10.0), holes: vec![square(4.0, 6.0)] };
+    pcb::Item { id: Id(200), origin: None, net: None, kind: pcb::Kind::Region { layer, polygon, kind } }
+}
+
+/// Points of every `head` polygon in `text`.
+fn points(text: &str, head: &str) -> Vec<usize> {
+    text.split(&format!("({head}")).skip(1).map(|s| s.split("(stroke").next().unwrap().matches("(xy ").count()).collect()
+}
+
+#[test]
+fn copper_regions_keep_their_holes() {
+    let mut p = project();
+    p.boards[0].items.push(holed(Layer::Copper(0), pcb::RegionKind::Copper).into());
+    p.boards[0].components[0].footprint.items.push(holed(Layer::Copper(0), pcb::RegionKind::Copper));
+    let dir = temp_dir("holes");
+    let files = coppercraft_kicad::write_project(&p, &dir, "demo").unwrap();
+    let board = std::fs::read_to_string(&files.boards[0]).unwrap();
+    // Four outline corners, four hole corners and the two ends of the slit that joins them.
+    assert_eq!(points(&board, "gr_poly"), [10], "board region");
+    assert_eq!(points(&board, "fp_poly"), [10], "footprint region");
+    let lib = files.footprints.iter().map(|f| std::fs::read_to_string(f).unwrap()).find(|t| t.contains("(fp_poly")).expect("a library footprint with the region");
+    assert_eq!(points(&lib, "fp_poly"), [10], "library footprint");
+}
+
+#[test]
+fn pads_keep_their_own_mask_and_paste_margins() {
+    let mut p = project();
+    for i in &mut p.boards[0].components[0].footprint.items {
+        if let pcb::Kind::Pad(pad) = &mut i.kind
+            && pad.name == "1"
+        {
+            pad.expansion = pcb::Expansion { mask: Some(mm(0.2)), paste: Some(mm(-0.05)) };
+        }
+    }
+    let dir = temp_dir("margins");
+    let files = coppercraft_kicad::write_project(&p, &dir, "demo").unwrap();
+    let board = std::fs::read_to_string(&files.boards[0]).unwrap();
+    assert_eq!(board.matches("(solder_mask_margin 0.2)").count(), 1, "one pad of R1");
+    assert_eq!(board.matches("(solder_paste_margin -0.05)").count(), 1, "one pad of R1");
+    assert!(files.warnings.is_empty(), "{:?}", files.warnings);
+}
+
+#[test]
+fn what_cannot_be_written_is_warned_about_by_part() {
+    let mut p = project();
+    for c in [0, 1] {
+        let items = &mut p.boards[0].components[c].footprint.items;
+        for i in items.iter_mut() {
+            if let pcb::Kind::Pad(pad) = &mut i.kind
+                && pad.name == "3"
+            {
+                pad.bottom = Some((PadShape::Rect, pt(mm(2.5), mm(2.5))));
+            }
+        }
+        let item = |kind| pcb::Item { id: Id(201), origin: None, net: None, kind };
+        items.push(item(pcb::Kind::Via(pcb::Via { at: pt(0, 0), diameter: mm(0.8), hole: mm(0.4), from: Layer::Copper(0), to: Layer::Copper(1) })));
+        items.push(item(pcb::Kind::Pour(pcb::Pour { name: "p".into(), layer: Layer::Copper(0), outline: vec![], net: None, order: 1, remove_islands: true, settings: Default::default(), fill: Default::default(), poured: 0 })));
+        items.push(holed(Layer::Copper(0), pcb::RegionKind::Cutout));
+        items.push(holed(Layer::Copper(0), pcb::RegionKind::KeepOut));
+    }
+    let dir = temp_dir("warnings");
+    let files = coppercraft_kicad::write_project(&p, &dir, "demo").unwrap();
+    let all = files.warnings.join("\n");
+    for what in ["bottom side", "via", "pour", "cutout", "keepout"] {
+        let w = files.warnings.iter().find(|w| w.contains(what)).unwrap_or_else(|| panic!("no warning for {what}: {all}"));
+        assert!(w.contains("R1, R2"), "{w}");
+    }
+    let board = std::fs::read_to_string(&files.boards[0]).unwrap();
+    assert!(!board.contains("(fp_poly"), "a keepout is not copper");
+}
+
+/// KiCad's own plot of the silkscreen: every text starts where our Gerber starts it, on both
+/// sides, for board text and part text.
+#[test]
+fn kicad_plots_silkscreen_text_where_our_gerbers_do() {
+    let Some(cli) = kicad_cli() else {
+        eprintln!("kicad-cli not found, skipping");
+        return;
+    };
+    const H: f64 = 2.0;
+    let text = |layer, at, angle, mirror| pcb::Text { layer, at, text: "HIH".into(), height: mm(H), stroke: mm(0.15), angle, mirror, font: Default::default() };
+    let it = |kind| pcb::Item { id: Id(300), origin: None, net: None, kind };
+    let mut p = project();
+    let b = &mut p.boards[0];
+    let mut template = b.components[0].clone();
+    b.components.clear();
+    b.items.clear();
+    // What our Gerber plots: the layer and the placed text of each case.
+    let mut want = Vec::new();
+    for (column, angle) in [0.0, 45.0, 90.0, 180.0, 270.0].into_iter().enumerate() {
+        let x = 20.0 * column as f64;
+        for (row, bottom) in [false, true].into_iter().enumerate() {
+            let layer = if bottom { Layer::BottomOverlay } else { Layer::TopOverlay };
+            let t = text(layer, pt(mm(x), mm(20.0 * row as f64)), angle, bottom);
+            want.push((bottom, t.clone()));
+            b.items.push(it(pcb::Kind::Text(t)).into());
+            // Part text, in a part turned 90 degrees.
+            let local = text(Layer::TopOverlay, pt(mm(3.0), mm(1.0)), angle, false);
+            let at = pt(mm(x), mm(40.0 + 20.0 * row as f64));
+            let place = Placement { at, rotation: 90.0, mirror: bottom };
+            want.push((bottom, coppercraft_gerber::font::placed_text(&local, &place)));
+            // The usual designator text: KiCad's own reference field must not print a second one.
+            template.designator = "HIH".into();
+            template.placement = coppercraft_model::geom::BoardPlacement::from_xf(place);
+            template.footprint = Footprint { name: "T".into(), description: String::new(), items: vec![it(pcb::Kind::Text(local))], bodies: vec![] };
+            b.components.push(template.clone());
+        }
+    }
+    let dir = temp_dir("silk");
+    let files = coppercraft_kicad::write_project(&p, &dir, "demo").unwrap();
+    let out = dir.join("gerbers");
+    let o = run(&cli, &["pcb", "export", "gerbers", "--layers", "F.SilkS,B.SilkS", "--no-protel-ext", "-o", out.to_str().unwrap(), files.boards[0].to_str().unwrap()]);
+    check_ok(&o, "gerber export");
+    let plot = |suffix: &str| -> Vec<(f64, f64)> {
+        let file = std::fs::read_dir(&out).unwrap().map(|e| e.unwrap().path()).find(|p| p.to_string_lossy().ends_with(suffix)).unwrap();
+        let number = |s: &str| s.parse::<f64>().unwrap() / 1e6;
+        std::fs::read_to_string(file)
+            .unwrap()
+            .lines()
+            .filter_map(|l| {
+                let (x, rest) = l.strip_prefix('X')?.split_once('Y')?;
+                Some((number(x), number(&rest[..rest.find(['D', 'I'])?])))
+            })
+            .collect()
+    };
+    let (top, bottom) = (plot("F_Silkscreen.gbr"), plot("B_Silkscreen.gbr"));
+    let mut wrong = Vec::new();
+    for (under, t) in &want {
+        // The box in the text's own frame: x along the reading direction, y up the letters.
+        let (sin, cos) = t.angle.to_radians().sin_cos();
+        let (ax, ay) = (t.at.x as f64 / 1e6, t.at.y as f64 / 1e6);
+        let local = |(x, y): (f64, f64)| {
+            let (dx, dy) = (x - ax, y - ay);
+            let u = dx * cos + dy * sin;
+            (if t.mirror { -u } else { u }, dy * cos - dx * sin)
+        };
+        let points: Vec<_> = if *under { &bottom } else { &top }.iter().map(|&p| local(p)).filter(|&(u, v)| u.abs() < 6.0 && v.abs() < 6.0).collect();
+        let low = points.iter().fold((f64::MAX, f64::MAX), |a, p| (a.0.min(p.0), a.1.min(p.1)));
+        let high = points.iter().fold((f64::MIN, f64::MIN), |a, p| (a.0.max(p.0), a.1.max(p.1)));
+        // The fonts differ, so only the anchored corner and the letter height are the same.
+        // KiCad's glyphs sit a side bearing (0.3 of the height) in from the corner; centred
+        // text would be a whole height or more out.
+        let near = |a: f64, b: f64, within: f64| (a - b).abs() < within * H;
+        if points.is_empty() || !(near(low.0, 0.0, 0.35) && near(low.1, 0.0, 0.2) && near(high.1, H, 0.2) && high.0 > H) {
+            wrong.push(format!("{:?} at {},{} angle {} mirror {}: {low:.2?} to {high:.2?}", t.layer, ax, ay, t.angle, t.mirror));
+        }
+    }
+    assert!(wrong.is_empty(), "{} of {} texts moved:\n{}", wrong.len(), want.len(), wrong.join("\n"));
+}
+
+#[test]
+fn kicad_never_prints_a_reference_of_its_own() {
+    // A part whose designator is turned off has no silkscreen text, and our Gerbers print none.
+    let dir = temp_dir("reference");
+    let files = coppercraft_kicad::write_project(&project(), &dir, "demo").unwrap();
+    let board = std::fs::read_to_string(&files.boards[0]).unwrap();
+    let references: Vec<&str> = board.split("(property \"Reference\"").skip(1).map(|s| s.split("(property").next().unwrap()).collect();
+    assert_eq!(references.len(), 2);
+    assert!(references.iter().all(|r| r.contains("(hide yes)")), "{references:?}");
 }

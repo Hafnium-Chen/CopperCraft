@@ -345,7 +345,7 @@ pub(crate) fn follow(before: &coppercraft_model::Project, project: &mut coppercr
                 pcb::Kind::Arc { arc, width, .. } => arc.bbox().inflate(width / 2),
                 pcb::Kind::Via(v) => Rect::new(v.at, v.at).inflate(v.diameter / 2),
                 pcb::Kind::Pad(p) => Rect::new(p.at, p.at).inflate(p.size.x.max(p.size.y) / 2),
-                pcb::Kind::Fill { a, b, .. } => pts(&[*a, *b]),
+                pcb::Kind::Fill { a, b, angle, .. } => pts(&coppercraft_model::outline::fill_ring(*a, *b, *angle)),
                 pcb::Kind::Region { polygon, .. } => polygon.bbox(),
                 pcb::Kind::Pour(_) | pcb::Kind::Text(_) | pcb::Kind::Dimension(_) => Rect::EMPTY,
             }
@@ -554,6 +554,35 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
+    /// A polygon Altium never poured has no copper to take as current, so it stays unpoured.
+    #[test]
+    fn an_imported_empty_polygon_is_not_exported() {
+        use coppercraft_altium::ole::Compound;
+        use coppercraft_altium::pcb::{PcbDoc, PropRecord};
+        let dir = std::env::temp_dir().join(format!("coppercraft-pour-bare-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("Board.PcbDoc");
+        let mut doc = PcbDoc::from_compound(Compound::default());
+        // With the board's outline, which Gerbers need: adding one later would itself date the pour.
+        doc.board_records_mut().push(PropRecord::from_pairs(&[("LAYER1NAME", "Top Layer"), ("KIND0", "0"), ("VX0", "0mil"), ("VY0", "0mil"), ("KIND1", "0"), ("VX1", "1000mil"), ("VY1", "0mil"), ("KIND2", "0"), ("VX2", "1000mil"), ("VY2", "1000mil")]));
+        doc.nets_mut().push(PropRecord::from_pairs(&[("NAME", "GND")]));
+        doc.polygons_mut().push(PropRecord::from_pairs(&[("LAYER", "TOP"), ("NET", "0"), ("NAME", "Ground"), ("KIND0", "0"), ("VX0", "0mil"), ("VY0", "0mil"), ("KIND1", "0"), ("VX1", "900mil"), ("VY1", "0mil"), ("KIND2", "0"), ("VX2", "900mil"), ("VY2", "900mil")]));
+        doc.to_compound().write(&path).unwrap();
+
+        let mut s = Session::default();
+        s.run("project.import_altium", json!({"path": path})).unwrap();
+        // Altium's "UnpouredPolygon" rule, which this hand-made file lacks.
+        use coppercraft_model::rules::{Rule, RuleKind};
+        s.project.boards[0].rules.push(Rule::new(RuleKind::ModifiedPolygon, "UnpouredPolygon", 1));
+        let drc = s.run("pcb.drc", json!({"board": 0})).unwrap();
+        assert!(drc["violations"].as_array().unwrap().iter().any(|v| v["kind"] == "unpoured_polygon" && v["message"].as_str().unwrap().contains("has not been poured")), "{drc}");
+        let err = s.run("export.gerbers", json!({"dir": dir.join("out")})).unwrap_err().to_string();
+        let id = s.project.boards[0].items.iter().find(|i| matches!(i.kind, coppercraft_model::pcb::Kind::Pour(_))).unwrap().id.0;
+        assert!(err.contains("\"Ground\"") && err.contains(&format!("pcb.pour.repour {{\"board\": 0, \"ids\": [{id}]}}")), "{err}");
+        assert!(!dir.join("out").exists());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
     #[test]
     fn a_via_dropped_on_a_pour_stitches_it() {
         let mut s = led();
@@ -618,5 +647,30 @@ mod tests {
             }
         }
         assert!(pads >= 1, "the LED board has a GND pad on top");
+    }
+
+    #[test]
+    fn moving_a_turned_fill_beside_a_pour_repours_it() {
+        use coppercraft_model::pcb;
+        let mut s = Session::default();
+        s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+        s.run("pcb.outline.rect", json!({"a": [0, 0], "b": ["40mm", "50mm"]})).unwrap();
+        s.run("pcb.pour.add", json!({"layer": "top", "points": [["1mm", "1mm"], ["25mm", "1mm"], ["25mm", "20mm"], ["1mm", "20mm"]]})).unwrap();
+        // Square to the board it stays well above the pour; turned, its lower end reaches into it.
+        let fill = s.run("pcb.place.fill", json!({"board": 0, "a": ["5mm", "34.5mm"], "b": ["25mm", "35.5mm"]})).unwrap()["id"].as_u64().unwrap();
+        for i in s.project.boards[0].items.iter_mut() {
+            if let pcb::Kind::Fill { angle, .. } = &mut i.kind {
+                *angle = 45.0;
+            }
+        }
+        s.follow_pours = true;
+        s.run("edit.move", json!({"items": [{"in": "board", "board": 0, "id": fill}], "dx": 0, "dy": "-8mm"})).unwrap();
+        let filled = |s: &Session| s.project.boards[0].items.iter().find_map(|i| match &i.kind {
+            pcb::Kind::Pour(p) => Some(p.fill.clone()),
+            _ => None,
+        }).unwrap();
+        let followed = filled(&s);
+        s.run("pcb.pour.repour", json!({"board": 0})).unwrap();
+        assert!(followed == filled(&s), "the pour kept copper a full repour takes away");
     }
 }

@@ -354,6 +354,7 @@ pub fn pin_type_name(p: PinType) -> &'static str {
         PinType::Output => "out",
         PinType::Io => "bidir",
         PinType::Power => "power",
+        PinType::PowerOutput => "power_out",
         _ => "passive",
     }
 }
@@ -364,7 +365,7 @@ const LINE: Coord = 254_000; // 10 mil symbol lines
 const SILK: Coord = 150_000;
 
 fn pin(number: &str, name: &str, at: Point, angle: f64, length: Coord) -> Pin {
-    Pin { number: number.into(), name: name.into(), at, length, angle, electrical: PinType::Passive, hidden: false, part: 0 }
+    Pin { number: number.into(), name: name.into(), at, length, angle, electrical: PinType::Passive, hidden: false, hide_number: false, hide_name: false, part: 0, number_size: 0, name_size: 0 }
 }
 
 fn mils(x: f64, y: f64) -> Point {
@@ -430,7 +431,7 @@ fn chip(name: &str, pitch: f64, pad: (f64, f64), _body: (f64, f64), polarised: b
 
 fn two_pin_symbol(shapes: Vec<Shape>, names: [&str; 2], numbers: [&str; 2], half: f64) -> Symbol {
     let len = mil(200.0 - half);
-    Symbol { pins: vec![pin(numbers[0], names[0], mils(-half, 0.0), 180.0, len), pin(numbers[1], names[1], mils(half, 0.0), 0.0, len)], shapes }
+    Symbol { pins: vec![pin(numbers[0], names[0], mils(-half, 0.0), 180.0, len), pin(numbers[1], names[1], mils(half, 0.0), 0.0, len)], shapes, styles: vec![] }
 }
 
 /// The starter parts: chip resistors, capacitors and LEDs, transistors, regulators, ICs in
@@ -631,7 +632,12 @@ mod tests {
         assert_eq!(part.mpn, "TYPE-C-31-M-12");
         let got = pads("USB-C-16P");
         let contacts: Vec<_> = got.iter().take(12).collect();
-        let want = [("GND", -3.25, 0.6), ("VBUS", -2.45, 0.6), ("SBU2", -1.75, 0.3), ("CC1", -1.25, 0.3), ("D-", -0.75, 0.3), ("D+", -0.25, 0.3), ("D-", 0.25, 0.3), ("D+", 0.75, 0.3), ("SBU1", 1.25, 0.3), ("CC2", 1.75, 0.3), ("VBUS", 2.45, 0.6), ("GND", 3.25, 0.6)];
+        let want = [("A1B12", -3.25, 0.6), ("A4B9", -2.45, 0.6), ("B8", -1.75, 0.3), ("A5", -1.25, 0.3), ("B7", -0.75, 0.3), ("A6", -0.25, 0.3), ("A7", 0.25, 0.3), ("B6", 0.75, 0.3), ("A8", 1.25, 0.3), ("B5", 1.75, 0.3), ("B4A9", 2.45, 0.6), ("B1A12", 3.25, 0.6)];
+        let signals = [("A1B12", "GND"), ("A4B9", "VBUS"), ("B8", "SBU2"), ("A5", "CC1"), ("B7", "D-"), ("A6", "D+"), ("A7", "D-"), ("B6", "D+"), ("A8", "SBU1"), ("B5", "CC2"), ("B4A9", "VBUS"), ("B1A12", "GND"), ("S1", "SHIELD")];
+        assert_eq!(part.symbol.pins.len(), signals.len());
+        for (number, name) in signals {
+            assert!(part.symbol.pins.iter().any(|p| p.number == number && p.name == name), "{number} is {name}");
+        }
         for (g, w) in contacts.iter().zip(want) {
             assert!(g.0 == w.0 && (g.1 - w.1).abs() < 1e-9 && (g.2 - 4.045).abs() < 1e-9 && (g.3 - w.2).abs() < 1e-9 && (g.4 - 1.45).abs() < 1e-9, "{g:?}");
         }
@@ -640,7 +646,7 @@ mod tests {
         let holes: Vec<&Pad> = part.footprint.items.iter().filter_map(|i| if let pcb::Kind::Pad(p) = &i.kind { Some(p) } else { None }).skip(12).collect();
         assert_eq!(holes.len(), 6);
         // Four plated shield slots (0.6 x 1.7 and 0.6 x 1.2), two 0.65 mm NPTH pegs.
-        let slots: Vec<_> = holes.iter().filter(|p| p.name == "SHIELD").map(|p| (p.at.x / 10_000, p.at.y / 10_000, p.hole.as_ref().unwrap().diameter, p.hole.as_ref().unwrap().slot.unwrap())).collect();
+        let slots: Vec<_> = holes.iter().filter(|p| p.name == "S1").map(|p| (p.at.x / 10_000, p.at.y / 10_000, p.hole.as_ref().unwrap().diameter, p.hole.as_ref().unwrap().slot.unwrap())).collect();
         assert_eq!(slots, vec![(-432, 313, mm(0.6), mm(1.7)), (-432, -105, mm(0.6), mm(1.2)), (432, 313, mm(0.6), mm(1.7)), (432, -105, mm(0.6), mm(1.2))]);
         assert!(holes.iter().filter(|p| p.name.is_empty()).all(|p| p.hole.as_ref().is_some_and(|h| !h.plated && h.diameter == mm(0.65) && p.at.y == mm(2.6))));
     }
@@ -826,6 +832,41 @@ mod tests {
         assert!(note.contains("unconfirmed"), "{note}");
     }
 
+    /// A pin number is the contact's or pad's designator (`4`, `A6`, `A1B12`, `S1`), never a
+    /// signal name: a name there draws outside the symbol and hides the pin's name.
+    #[test]
+    fn pin_numbers_are_designators_not_signal_names() {
+        // Letters then digits, once or more; "EP" is the exposed pad.
+        let designator = |n: &str| {
+            let mut rest = n;
+            while !rest.is_empty() {
+                let letters = rest.len() - rest.trim_start_matches(|c: char| c.is_ascii_uppercase()).len();
+                let after = rest[letters..].trim_start_matches(|c: char| c.is_ascii_digit());
+                if letters > 2 || after.len() == rest.len() - letters {
+                    return false;
+                }
+                rest = after;
+            }
+            !n.is_empty()
+        };
+        let mut bad = vec![];
+        for p in &Library::default().parts {
+            for pin in p.pins() {
+                if !designator(&pin.number) && pin.number != "EP" {
+                    bad.push(format!("{}: pin {} ({})", p.id, pin.number, pin.name));
+                }
+            }
+            for i in &p.footprint.items {
+                if let pcb::Kind::Pad(a) = &i.kind
+                    && !a.name.is_empty() && !designator(&a.name) && a.name != "EP"
+                {
+                    bad.push(format!("{}: pad {}", p.id, a.name));
+                }
+            }
+        }
+        assert!(bad.is_empty(), "{} names used as numbers:\n{}", bad.len(), bad.join("\n"));
+    }
+
     /// Pin numbers and pin names are drawn as text next to the pins; no two of either may overlap on a symbol.
     #[test]
     fn symbol_labels_do_not_overlap() {
@@ -833,25 +874,27 @@ mod tests {
         type Labels = Vec<(String, Box_, u32)>;
         let hit = |a: &Box_, b: &Box_| a.0 < b.2 && b.0 < a.2 && a.1 < b.3 && b.1 < a.3;
         let lib = Library::default();
+        // The sizes the labels are drawn at.
+        let (number_h, name_h) = (coppercraft_model::sch_look::PIN_NUMBER_H as f64 / 1e6, coppercraft_model::sch_look::PIN_NAME_H as f64 / 1e6);
         for (p, sym) in lib.parts.iter().flat_map(|p| if p.units.is_empty() { vec![(p, &p.symbol)] } else { p.units.iter().map(|u| (p, u)).collect() }) {
             let (mut numbers, mut names): (Labels, Labels) = (vec![], vec![]);
             for pin in &sym.pins {
                 let (body, hot) = (pin.at, pin.hot());
                 let mm = |c: Coord| c as f64 / 1e6;
-                // Pin numbers: flat text 1.524 mm high centred above the middle of the pin (as coppercraft-mcp draws it).
+                // Pin numbers: flat text centred above the middle of the pin (as coppercraft-mcp draws it).
                 let (mx, my) = (mm((body.x + hot.x) / 2), mm((body.y + hot.y) / 2));
-                let w = pin.number.chars().count() as f64 * 0.6 * 1.524;
-                numbers.push((pin.number.clone(), (mx - w / 2.0, my + 0.254, mx + w / 2.0, my + 0.254 + 1.524), pin.part));
+                let w = pin.number.chars().count() as f64 * 0.6 * number_h;
+                numbers.push((pin.number.clone(), (mx - w / 2.0, my + 0.254, mx + w / 2.0, my + 0.254 + number_h), pin.part));
                 if let Some(l) = coppercraft_model::sch::pin_label(sym, pin, &Default::default()) {
-                    let len = l.text.chars().count() as f64 * 0.6 * 1.27;
+                    let len = l.text.chars().count() as f64 * 0.6 * name_h;
                     let (x, y) = (mm(l.at.x), mm(l.at.y));
                     let up = l.anchor.0 == 0.0;
                     names.push((l.text.clone(), if l.angle == 0.0 {
                         let (x0, x1) = if up { (x, x + len) } else { (x - len, x) };
-                        (x0, y - 0.635, x1, y + 0.635)
+                        (x0, y - name_h / 2.0, x1, y + name_h / 2.0)
                     } else {
                         let (y0, y1) = if up { (y, y + len) } else { (y - len, y) };
-                        (x - 0.635, y0, x + 0.635, y1)
+                        (x - name_h / 2.0, y0, x + name_h / 2.0, y1)
                     }, pin.part));
                 }
             }

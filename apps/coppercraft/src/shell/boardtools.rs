@@ -311,9 +311,6 @@ impl Shell {
                     "pcb.layer.flip" if has_parts => {
                         self.engine("pcb.flip", json!({}));
                     }
-                    "edit.mirror_x" | "edit.mirror_y" if board.is_some() && has_parts => {
-                        self.messages.push("A footprint is mirrored by putting it on the bottom side: press L".into());
-                    }
                     "edit.mirror_x" | "edit.mirror_y" => {
                         self.engine("edit.mirror", json!({"axis": &command[command.len() - 1..]}));
                     }
@@ -359,5 +356,28 @@ mod rotation_tests {
         assert_eq!(preview.rotation, 90.0);
         shell.drag_end(end);
         assert_eq!(shell.session.project.boards[0].components[0].placement, preview);
+    }
+
+    #[test]
+    fn mirroring_a_held_footprint_says_why_and_keeps_the_drag() {
+        let mut shell = Shell::new(&egui::Context::default(), None);
+        shell.active = shell.docs.iter().position(|doc| doc.kind == super::super::DocKind::Pcb).unwrap();
+        let (start, end) = (pt(mm(20.0), mm(20.0)), pt(mm(25.0), mm(25.0)));
+        let id = shell.session.run("pcb.place.footprint", json!({
+            "board": 0, "part": "RES-0603", "at": [start.x, start.y], "designator": "R1",
+        })).unwrap()["id"].as_u64().unwrap();
+        shell.session.run("edit.select", json!({"items": [Sel::Board { board: 0, id }]})).unwrap();
+        shell.drag = Some(start);
+        shell.opts.plain_move = true;
+        shell.drag_preview(end);
+        for command in ["edit.mirror_x", "edit.mirror_y"] {
+            shell.messages.items.clear();
+            shell.dispatch(command);
+            assert!(shell.messages.items.iter().any(|m| m.text.contains("R1 is a placed part and cannot be mirrored")), "{command}");
+            assert!(shell.drag.is_some(), "{command} dropped the drag");
+            assert_eq!(shell.drag_view.as_ref().unwrap().1.boards[0].components[0].placement.at, end);
+        }
+        shell.drag_end(end);
+        assert_eq!(shell.session.project.boards[0].components[0].placement.at, end);
     }
 }

@@ -1,7 +1,8 @@
 //! Which nets a new via would join: the copper it lands on, on any layer (a through via reaches
 //! them all). pcb.place.via refuses when that is more than one net, and the app asks.
 
-use coppercraft_model::geom::{Coord, Point, distance_to_segment};
+use coppercraft_model::geom::{Coord, Point, Polygon, distance_to_segment};
+use coppercraft_model::outline::fill_ring;
 use coppercraft_model::pcb;
 
 /// The nets of the copper a through via of `diameter` at `at` touches, in board net order:
@@ -26,8 +27,10 @@ pub fn touching_nets(b: &pcb::Board, at: Point, diameter: Coord) -> Vec<pcb::Net
                 let (x, y) = (d.x as f64 * a.cos() - d.y as f64 * a.sin(), d.x as f64 * a.sin() + d.y as f64 * a.cos());
                 return (x.abs() < p.size.x as f64 / 2.0 + r && y.abs() < p.size.y as f64 / 2.0 + r).then_some(p.net.or(net)).flatten();
             }
-            pcb::Kind::Fill { layer, a, b, .. } => {
-                layer.is_copper() && (a.x.min(b.x) as f64 - r..=a.x.max(b.x) as f64 + r).contains(&(at.x as f64)) && (a.y.min(b.y) as f64 - r..=a.y.max(b.y) as f64 + r).contains(&(at.y as f64))
+            pcb::Kind::Fill { layer, a, b, angle } => {
+                let fill = Polygon::new(fill_ring(*a, *b, *angle));
+                let o = &fill.outline;
+                layer.is_copper() && (fill.contains(at) || (0..o.len()).any(|i| distance_to_segment(at, o[i], o[(i + 1) % o.len()]) < r))
             }
             pcb::Kind::Region { layer, polygon, .. } => layer.is_copper() && polygon.contains(at),
             pcb::Kind::Pour(p) => return p.fill.iter().any(|f| f.contains(at)).then_some(p.net).flatten(),
@@ -40,7 +43,7 @@ pub fn touching_nets(b: &pcb::Board, at: Point, diameter: Coord) -> Vec<pcb::Net
     nets
 }
 
-/// "VIN and GND", "VIN, GND and 3V3".
+/// "VIN and GND", "VIN, GND and +3V3".
 pub(crate) fn and_list(names: &[&str]) -> String {
     match names {
         [] => String::new(),
@@ -52,6 +55,7 @@ pub(crate) fn and_list(names: &[&str]) -> String {
 #[cfg(test)]
 mod tests {
     use crate::Session;
+    use coppercraft_model::geom::{mm, pt};
     use serde_json::json;
 
     fn two_nets() -> Session {
@@ -80,5 +84,23 @@ mod tests {
         // One net under it: taken without asking.
         let one = s.run("pcb.place.via", json!({"board": 0, "at": ["8mm", "-0.3mm"], "diameter": "0.6mm", "hole": "0.3mm"})).unwrap();
         assert_eq!(one["net"], "VIN");
+    }
+
+    #[test]
+    fn a_via_joins_a_turned_fill_where_its_outline_is() {
+        use coppercraft_model::pcb;
+        let mut s = two_nets();
+        s.run("pcb.place.fill", json!({"board": 0, "a": ["3mm", "2.9mm"], "b": ["7mm", "3.1mm"], "net": "VIN"})).unwrap();
+        for i in s.project.boards[0].items.iter_mut() {
+            if let pcb::Kind::Fill { angle, .. } = &mut i.kind {
+                *angle = 45.0;
+            }
+        }
+        let b = &s.project.boards[0];
+        let vin = b.nets.iter().position(|n| n.name == "VIN").map(|i| pcb::NetId(i as u32)).unwrap();
+        let at = |x: f64, y: f64| super::touching_nets(b, pt(mm(x), mm(y)), mm(0.6));
+        assert_eq!(at(6.4, 4.4), [vin], "on the turned end");
+        assert_eq!(at(6.7, 4.4), [vin], "the via's edge reaches it");
+        assert!(at(6.9, 3.0).is_empty(), "where the fill lay before it turned");
     }
 }

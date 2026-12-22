@@ -127,6 +127,9 @@ cmd!(LIB_CREATE_PART, "library.create_part", "Make Part", "Make a part that is n
         } else if s.project_parts.contains(&part.id) && !replace {
             return Err(Error::Refused(format!("the project already has a part `{}`; send \"replace\": true to overwrite it, or give another `id`", part.id)));
         }
+        if pinned.is_none() && !s.project_parts.contains(&part.id) && let Some((from, _)) = s.pinned.get(&part.id) {
+            return Err(Error::Refused(format!("library `{from}` already has a part `{}`, which would hide one in the project's library; give this one another `id`", part.id)));
+        }
         if let Some(b) = coppercraft_parts::builtin().iter().find(|b| b.id.eq_ignore_ascii_case(&part.id) || (!part.mpn.is_empty() && b.mpn.eq_ignore_ascii_case(&part.mpn))) {
             return Err(Error::Refused(format!("the library already has `{}` (MPN {}); place that part with sch.place.part, or give this one another `id` and `mpn`", b.id, b.mpn)));
         }
@@ -342,7 +345,7 @@ cmd!(LIB_IMPORT_ALTIUM, "library.import.altium", "Import Altium Library", "Turn 
             "next": "library.search {\"query\": ...} finds them; sch.place.part {\"part\": id}. They are Unverified until library.verify."}))
     });
 
-cmd!(PART_CREATE, "part.create", "Pair Symbol and Footprint", "Bind one KiCad symbol to one footprint you choose and add the part to `out` (a .cclib; default the project's library). `symbol` is `\"/path/Device.kicad_sym:R\"` (file, colon, symbol name) or the id of a library part to take the symbol from; `footprint` is a `.kicad_mod` file or the id of a library part to take the footprint from. Refused, naming the pins, when a symbol pin has no pad. The part comes in Unverified. `mpn`, `id`, `manufacturer`, `description` are optional.", edits: false,
+cmd!(PART_CREATE, "part.create", "Pair Symbol and Footprint", "Bind one KiCad symbol to one footprint you choose and add the part to `out` (a .cclib; default the project's library). `symbol` is `\"/path/Device.kicad_sym:R\"` (file, colon, symbol name) or the id of a library part to take the symbol from; `footprint` is a `.kicad_mod` file or the id of a library part to take the footprint from. Refused, naming the pins, when a symbol pin has no pad. The part comes in Unverified; `warnings` lists what was left out of the KiCad files. `mpn`, `id`, `manufacturer`, `description` are optional.", edits: false,
     example: json!({"symbol": "/path/to/Device.kicad_sym:R", "footprint": "/path/to/Resistor_SMD.pretty/R_0603_1608Metric.kicad_mod", "id": "R-0603-IMPORT", "mpn": "RC0603FR-0710KL"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -363,16 +366,21 @@ cmd!(PART_CREATE, "part.create", "Pair Symbol and Footprint", "Bind one KiCad sy
         let a: A = params("part.create", v)?;
         let sym_file = a.symbol.rsplit_once(':').filter(|(f, _)| f.ends_with(".kicad_sym"));
         let fp_file = a.footprint.ends_with(".kicad_mod").then(|| std::path::PathBuf::from(&a.footprint));
+        let mut warnings: Vec<String> = vec![];
         let mut part = match (sym_file, &fp_file) {
             (Some((f, n)), Some(m)) => {
-                coppercraft_kicad::import::pair(std::path::Path::new(f), n, m).map_err(Error::Refused)?.part
+                let imp = coppercraft_kicad::import::pair(std::path::Path::new(f), n, m).map_err(Error::Refused)?;
+                warnings = imp.warnings;
+                imp.part
             }
             _ => {
                 let from = |id: &str, what: &str| s.library.get(id).cloned().ok_or_else(|| Error::Refused(format!("no part `{id}` in the library to take the {what} from (library.search finds ids), and it is not a `file.kicad_sym:Name` or a .kicad_mod file")));
                 let mut part = match sym_file {
                     Some((f, n)) => {
                         let (all, _) = coppercraft_kicad::import::parse_symbols(&std::fs::read_to_string(f).map_err(|e| Error::Refused(format!("{f}: {e}")))?, "x").map_err(Error::Refused)?;
-                        all.into_iter().find(|(i, _)| i.part.source.rsplit(':').next() == Some(n)).ok_or_else(|| Error::Refused(format!("no symbol `{n}` in {f}")))?.0.part
+                        let imp = all.into_iter().find(|(i, _)| i.part.source.rsplit(':').next() == Some(n)).ok_or_else(|| Error::Refused(format!("no symbol `{n}` in {f}")))?.0;
+                        warnings.extend(imp.warnings);
+                        imp.part
                     }
                     None => from(&a.symbol, "symbol")?,
                 };
@@ -381,6 +389,7 @@ cmd!(PART_CREATE, "part.create", "Pair Symbol and Footprint", "Bind one KiCad sy
                         let p = coppercraft_kicad::import::parse_footprint(&std::fs::read_to_string(m).map_err(|e| Error::Refused(format!("{}: {e}", m.display())))?).map_err(Error::Refused)?;
                         part.footprint = p.footprint;
                         part.model3d = p.model3d;
+                        warnings.extend(p.warnings);
                     }
                     None => {
                         let other = from(&a.footprint, "footprint")?;
@@ -399,7 +408,7 @@ cmd!(PART_CREATE, "part.create", "Pair Symbol and Footprint", "Bind one KiCad sy
         if part.source.is_empty() { part.source = format!("paired {} with {}", a.symbol, a.footprint); }
         let id = part.id.clone();
         let file = store_import(s, a.out.as_deref(), vec![part])?;
-        Ok(json!({"id": id, "out": file, "next": "sch.place.part {\"part\": id}; library.verify after checking it against the datasheet"}))
+        Ok(json!({"id": id, "out": file, "warnings": warnings, "next": "sch.place.part {\"part\": id}; library.verify after checking it against the datasheet"}))
     });
 
 cmd!(LIB_IMPORT_PINS, "library.import_pins", "Import Pin Table", "Parse a pin table pasted from a datasheet (lines of `number, name, type, side`, separated by commas, tabs or semicolons; type and side are optional) into the `pins` list library.create_part takes. Types: in, out, bidir, power_in, power_out, passive, nc. A missing type is guessed from the name and listed in `guessed`.", edits: false,
@@ -435,10 +444,12 @@ fn store_trust(s: &mut Session, part: coppercraft_parts::Part) -> Result<Value> 
         Some(p) => p.value = label.into(),
         None => ps.push(Param { name: "Verified".into(), value: label.into() }),
     };
+    // A component given another footprint stays Unverified whatever its part is.
+    let others: Vec<String> = s.project.sch_components().filter(|(_, c)| super::choosefp::changed(s, c)).map(|(_, c)| c.designator.clone()).collect();
     let mut designators = vec![];
     for sheet in &mut s.project.sheets {
         for item in &mut sheet.items {
-            if let coppercraft_model::sch::Kind::Component(c) = &mut item.kind && c.lib_ref == part.id {
+            if let coppercraft_model::sch::Kind::Component(c) = &mut item.kind && c.lib_ref == part.id && !others.contains(&c.designator) {
                 set(&mut c.params);
                 designators.push(c.designator.clone());
             }
@@ -524,7 +535,7 @@ cmd!(LIB_UPDATE_FROM, "library.update_from", "Update From Library", "Bring the p
         }
         let other = coppercraft_parts::cclib::load(&file).map_err(|e| Error::Refused(format!("cannot read {}: {e}", file.display())))?;
         let own = project_lib(s)?;
-        let mut mine: Vec<coppercraft_parts::Part> = s.project_parts.iter().filter_map(|i| s.library.get(i).cloned()).collect();
+        let mine: Vec<coppercraft_parts::Part> = s.project_parts.iter().filter_map(|i| s.library.get(i).cloned()).collect();
         let (mut changed, mut new, mut same) = (vec![], vec![], vec![]);
         let mut copy = vec![];
         for o in other.into_iter().filter(|o| a.only.is_empty() || a.only.iter().any(|n| n.eq_ignore_ascii_case(&o.id))) {
@@ -544,9 +555,7 @@ cmd!(LIB_UPDATE_FROM, "library.update_from", "Update From Library", "Bring the p
         }
         let copied: Vec<String> = copy.iter().map(|p| p.id.clone()).collect();
         if a.apply && !copy.is_empty() {
-            mine.retain(|m| !copied.contains(&m.id));
-            mine.extend(copy.iter().cloned());
-            coppercraft_parts::cclib::save(&own, &mine).map_err(|e| Error::Refused(e.to_string()))?;
+            coppercraft_parts::cclib::merge_into(&own, copy.iter().cloned()).map_err(|e| Error::Refused(e.to_string()))?;
             for p in copy {
                 s.add_project_part(p);
             }

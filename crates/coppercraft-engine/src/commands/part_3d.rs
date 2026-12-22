@@ -163,7 +163,7 @@ cmd!(PART_BODY_REMOVE, "part.body.remove", "Remove 3D Body", "Remove a 3D body o
     });
 
 /// The folder the library holds an open part's models in: beside the file `part.save` writes.
-fn library_dir(s: &Session, id: &str) -> Option<PathBuf> {
+pub(super) fn library_dir(s: &Session, id: &str) -> Option<PathBuf> {
     super::part_fp::save_path(s, id).and_then(|f| f.parent().map(Path::to_path_buf))
 }
 
@@ -356,6 +356,30 @@ mod tests {
         assert_eq!(super::open_part(&mut s, "BOX-1").unwrap().footprint.bodies.len(), 1);
         s.run("part.body.remove", json!({"part": "BOX-1"})).unwrap();
         assert!(s.run("part.body.remove", json!({"part": "BOX-1"})).unwrap_err().to_string().contains("no 3D body"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn update_pcb_embeds_no_model_for_a_part_already_on_the_board() {
+        let (mut s, dir) = project("unused-model");
+        part(&mut s);
+        s.run("part.save", json!({"part": "BOX-1"})).unwrap();
+        s.run("sch.place.part", json!({"sheet": 0, "part": "BOX-1", "at": ["1000mil", "1000mil"]})).unwrap();
+        s.run("sch.tools.annotate", json!({})).unwrap();
+        s.run("pcb.update_from_schematic", json!({})).unwrap();
+        // The part gains a model after it was placed: the placed footprint keeps its own bodies.
+        std::fs::write(dir.join("late.step"), STEP).unwrap();
+        s.run("part.model.set", json!({"part": "BOX-1", "path": "late.step"})).unwrap();
+        s.run("part.save", json!({"part": "BOX-1"})).unwrap();
+        s.run("pcb.update_from_schematic", json!({})).unwrap();
+        assert!(s.project.models.is_empty(), "nothing on the board uses it");
+        // A part that is added gets it.
+        s.run("sch.place.part", json!({"sheet": 0, "part": "BOX-1", "at": ["2000mil", "1000mil"]})).unwrap();
+        s.run("sch.tools.annotate", json!({})).unwrap();
+        s.run("pcb.update_from_schematic", json!({})).unwrap();
+        assert_eq!(s.project.models.len(), 1);
+        let used = s.project.boards[0].components.iter().filter(|c| c.footprint.bodies.iter().any(|b| b.model == Some(s.project.models[0].id))).count();
+        assert_eq!(used, 1);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

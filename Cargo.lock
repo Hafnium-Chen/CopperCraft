@@ -1332,6 +1332,8 @@ dependencies = [
  "coppercraft-outjob",
  "coppercraft-parts",
  "coppercraft-pour",
+ "flate2",
+ "image",
  "serde_json",
  "thiserror 2.0.21",
 ]
@@ -1446,7 +1448,10 @@ dependencies = [
 name = "coppercraft-kicad"
 version = "0.1.0"
 dependencies = [
+ "coppercraft-connect",
  "coppercraft-drc",
+ "coppercraft-engine",
+ "coppercraft-gerber",
  "coppercraft-model",
  "coppercraft-parts",
  "coppercraft-pour",
@@ -1482,6 +1487,7 @@ version = "0.1.0"
 dependencies = [
  "coppercraft-geom",
  "coppercraft-rules",
+ "jiff",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -1513,6 +1519,7 @@ dependencies = [
  "coppercraft-gerber",
  "coppercraft-model",
  "coppercraft-models",
+ "coppercraft-pour",
  "coppercraft-render",
  "i_overlay",
  "serde",

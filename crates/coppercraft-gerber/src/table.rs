@@ -12,14 +12,18 @@ fn rows_from(board: &Board, kind: TableKind, drills: &[Drill]) -> (&'static str,
     match kind {
         TableKind::Drill => {
             // One row per size, plated first, then by size; slots after round holes of a size.
-            let mut sizes: Vec<(bool, Coord, Coord)> = drills.iter().map(|d| (d.plated, d.dia, slot_len(d))).collect();
-            sizes.sort_by_key(|&(plated, dia, len)| (!plated, dia, len));
+            let key = |d: &Drill| (d.plated, d.span, d.dia, slot_len(d));
+            let mut sizes: Vec<_> = drills.iter().map(key).collect();
+            sizes.sort_by_key(|&(plated, span, dia, len)| (!plated, span, dia, len));
             sizes.dedup();
             let mut rows = vec![vec!["Size (mm)".into(), "Shape".into(), "Plated".into(), "Count".into()]];
-            for (plated, dia, len) in sizes {
-                let n = drills.iter().filter(|d| (d.plated, d.dia, slot_len(d)) == (plated, dia, len)).count();
+            for (plated, span, dia, len) in sizes {
+                let n = drills.iter().filter(|d| key(d) == (plated, span, dia, len)).count();
                 let size = if len > 0 { format!("{} x {}", mm(dia), mm(len)) } else { mm(dia) };
-                rows.push(vec![size, if len > 0 { "Slot" } else { "Round" }.into(), if plated { "Yes" } else { "No" }.into(), n.to_string()]);
+                rows.push(vec![size, if len > 0 { "Slot" } else { "Round" }.into(), match span {
+                    Some(s) => crate::span_name(s),
+                    None => if plated { "Yes" } else { "No" }.into(),
+                }, n.to_string()]);
             }
             rows.push(vec!["Total".into(), String::new(), String::new(), drills.len().to_string()]);
             ("DRILL TABLE", rows)
@@ -63,8 +67,8 @@ pub(crate) fn kinds(board: &Board, t: &FabTable, drills: &[Drill]) -> Vec<Kind> 
     let h = t.height.max(100_000);
     let (pad, row_h, stroke) = (h / 2, 2 * h, (h / 8).max(25_000));
     let cols = rows.iter().map(Vec::len).max().unwrap_or(0);
-    // Each column as wide as its widest text (the font advances one text height a character).
-    let widths: Vec<Coord> = (0..cols).map(|c| rows.iter().filter_map(|r| r.get(c)).map(|s| s.chars().count() as Coord * h).max().unwrap_or(0) + 2 * pad).collect();
+    // Each column as wide as its widest text.
+    let widths: Vec<Coord> = (0..cols).map(|c| rows.iter().filter_map(|r| r.get(c)).map(|s| crate::font::strokes(s, h, false).iter().flat_map(|(a, b)| [a.x, b.x]).max().unwrap_or(0)).max().unwrap_or(0) + 2 * pad).collect();
     let width: Coord = widths.iter().sum();
     let at = t.at;
     let mut out = vec![];

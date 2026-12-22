@@ -18,6 +18,7 @@ mod schprops;
 mod partedit;
 pub(super) use partedit::{PART_DOC, PeTool};
 mod project;
+mod project_libs;
 mod supplier;
 mod tables;
 
@@ -95,7 +96,8 @@ pub struct State {
     net_cache: Option<((u64, usize, u64), Result<serde_json::Value, String>)>,
     filter: String,
     pub show: Show,
-    drc: Option<Vec<Found>>,
+    /// The last Run DRC here: the board and edit count it checked, and what it found.
+    drc: Option<((usize, u64), Vec<Found>)>,
     explorer: Option<(std::path::PathBuf, Vec<files::Entry>)>,
     git: Option<files::Git>,
     /// Text of the table cell being edited, by cell key.
@@ -169,6 +171,8 @@ pub struct State {
     pub(in crate::shell) sch_mask: Option<(usize, Vec<u64>)>,
     /// Net Classes: the name typed for a new class.
     class_new: String,
+    /// The Add/Remove Library window is open.
+    pub(in crate::shell) libs_open: bool,
     /// The Object Class Explorer window is open, and the class kind it shows.
     pub(in crate::shell) classes_open: bool,
     class_kind: usize,
@@ -182,6 +186,11 @@ pub struct State {
 type NamesKey = ((Option<std::path::PathBuf>, Vec<(u64, String)>), coppercraft_model::file::DocNames);
 
 impl State {
+    /// Drop what was worked out from the project as it was.
+    pub(super) fn forget(&mut self) {
+        (self.nav_cache, self.net_cache, self.bom_table, self.drc) = (None, None, None, None);
+    }
+
     /// The board as the canvas should draw it, without the object kinds hidden in View Configuration.
     pub fn board_view<'a>(&self, b: &'a pcb::Board) -> std::borrow::Cow<'a, pcb::Board> {
         let s = &self.show;
