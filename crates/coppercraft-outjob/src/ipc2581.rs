@@ -499,6 +499,15 @@ pub fn write(project: &Project, bi: usize, variant: Option<&str>, when: &str, wa
     let (drill, rout) = ("Drill", "Rout");
     let _ = writeln!(o, "<Layer name=\"{drill}\" layerFunction=\"DRILL\" side=\"ALL\" polarity=\"POSITIVE\"><Span fromLayer=\"{}\" toLayer=\"{}\"/></Layer>", esc(&top), esc(&bottom));
     let _ = writeln!(o, "<Layer name=\"{rout}\" layerFunction=\"ROUT\" side=\"ALL\" polarity=\"POSITIVE\"><Span fromLayer=\"{}\" toLayer=\"{}\"/></Layer>", esc(&top), esc(&bottom));
+    // A drill layer for each blind or buried span, so those holes are not drilled right through.
+    let mut spans: Vec<(u8, u8)> = c.drills.iter().filter_map(|d| d.span).collect();
+    spans.sort_unstable();
+    spans.dedup();
+    let drill_name = |s: Option<(u8, u8)>| s.map_or_else(|| drill.to_string(), |s| format!("{drill}_{}", coppercraft_gerber::span_name(s)));
+    for &(a, b) in &spans {
+        let at = |p: u8| copper.get(usize::from(p)).map_or_else(String::new, |&li| esc(&layers[li].name).to_string());
+        let _ = writeln!(o, "<Layer name=\"{}\" layerFunction=\"DRILL\" side=\"ALL\" polarity=\"POSITIVE\"><Span fromLayer=\"{}\" toLayer=\"{}\"/></Layer>", drill_name(Some((a, b))), at(a), at(b));
+    }
     let total: Coord = layers.iter().map(|l| l.thickness).sum();
     let _ = writeln!(o, "<Stackup name=\"Stackup\" overallThickness=\"{t}\" tolPlus=\"0.0\" tolMinus=\"0.0\" whereMeasured=\"MASK\" stackupStatus=\"PROPOSED\"><StackupGroup name=\"Stackup_Group\" thickness=\"{t}\" tolPlus=\"0.0\" tolMinus=\"0.0\">", t = mm(total));
     for (i, l) in layers.iter().enumerate() {
@@ -635,13 +644,13 @@ pub fn write(project: &Project, bi: usize, variant: Option<&str>, when: &str, wa
             net_at.entry((at.x, at.y)).or_insert((a.net.clone(), a.func == Some("ViaPad")));
         }
     }
-    let (mut holes, mut slots): (BTreeMap<Option<String>, String>, BTreeMap<Option<String>, String>) = Default::default();
+    let (mut holes, mut slots): (BTreeMap<(Option<(u8, u8)>, Option<String>), String>, BTreeMap<Option<String>, String>) = Default::default();
     for (k, d) in c.drills.iter().enumerate() {
         let (net, via) = net_at.get(&(d.at.x, d.at.y)).cloned().unwrap_or((None, false));
         let plating = if !d.plated { "NONPLATED" } else if via { "VIA" } else { "PLATED" };
         match d.slot {
             None => {
-                let _ = write!(holes.entry(net).or_default(), "<Hole name=\"H{}\" diameter=\"{}\" platingStatus=\"{plating}\" plusTol=\"0.0\" minusTol=\"0.0\" {}/>", k + 1, mm(d.dia), xy(d.at));
+                let _ = write!(holes.entry((d.span, net)).or_default(), "<Hole name=\"H{}\" diameter=\"{}\" platingStatus=\"{plating}\" plusTol=\"0.0\" minusTol=\"0.0\" {}/>", k + 1, mm(d.dia), xy(d.at));
             }
             Some((a, b)) => {
                 let len = ((b.x - a.x) as f64).hypot((b.y - a.y) as f64).round() as Coord + d.dia;
@@ -659,10 +668,14 @@ pub fn write(project: &Project, bi: usize, variant: Option<&str>, when: &str, wa
             }
         }
     }
-    for (layer, sets) in [(drill, holes), (rout, slots)] {
-        if sets.is_empty() {
-            continue;
-        }
+    let mut drilled: BTreeMap<String, Vec<(Option<String>, String)>> = BTreeMap::new();
+    for ((span, net), body) in holes {
+        drilled.entry(drill_name(span)).or_default().push((net, body));
+    }
+    if !slots.is_empty() {
+        drilled.insert(rout.into(), slots.into_iter().collect());
+    }
+    for (layer, sets) in drilled {
         let _ = writeln!(o, "<LayerFeature layerRef=\"{layer}\">");
         for (net, body) in sets {
             let n = net.map(|n| format!(" net=\"{}\"", qname(&n))).unwrap_or_default();

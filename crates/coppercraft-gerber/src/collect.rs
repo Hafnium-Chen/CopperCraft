@@ -75,11 +75,27 @@ impl Xf {
     }
 }
 
+/// The copper layers from top to bottom.
+fn copper_layers(board: &Board) -> Vec<Layer> {
+    let layers: Vec<Layer> = board.stack.layers.iter().filter(|l| matches!(l.kind, StackKind::Signal | StackKind::Plane)).filter_map(|l| l.layer).collect();
+    if layers.is_empty() { vec![Layer::Copper(0), Layer::Copper(1)] } else { layers }
+}
+
+/// The copper positions (0 is the top) a via is drilled between, when it does not go right
+/// through: a blind or buried via.
+pub fn via_span(board: &Board, v: &Via) -> Option<(u8, u8)> {
+    span(&copper_layers(board), v)
+}
+
+fn span(layers: &[Layer], v: &Via) -> Option<(u8, u8)> {
+    let pos = |l: Layer| layers.iter().position(|x| *x == l);
+    let (a, b) = (pos(v.from)?, pos(v.to)?);
+    let (a, b) = (a.min(b), a.max(b));
+    (a != 0 || b + 1 != layers.len()).then_some((a as u8, b as u8))
+}
+
 pub fn collect(board: &Board, opts: &Options) -> Collected {
-    let mut layers: Vec<Layer> = board.stack.layers.iter().filter(|l| matches!(l.kind, StackKind::Signal | StackKind::Plane)).filter_map(|l| l.layer).collect();
-    if layers.is_empty() {
-        layers = vec![Layer::Copper(0), Layer::Copper(1)];
-    }
+    let layers = copper_layers(board);
     let mut mask_exp = opts.mask_expansion;
     let mut paste_exp = opts.paste_expansion;
     let wide = |k: RuleKind| coppercraft_model::rules::board_wide(&board.rules, &k).and_then(|r| r.length("EXPANSION"));
@@ -358,7 +374,8 @@ impl Ctx {
             let attr = self.attr("ViaPad", None);
             self.out.copper[p].push((Prim::Flash(at, Ap::C(v.diameter)), attr));
         }
-        self.out.drills.push(Drill { at, dia: v.hole, slot: None, plated: true });
+        let span = span(&self.layers, v);
+        self.out.drills.push(Drill { at, dia: v.hole, slot: None, plated: true, span });
     }
 
     fn pad(&mut self, pad: &Pad, xf: Xf) {
@@ -410,7 +427,7 @@ impl Ctx {
                 let half = pt((len - h.diameter) / 2, 0).rotated(angle);
                 (at - half, at + half)
             });
-            self.out.drills.push(Drill { at, dia: h.diameter, slot, plated: h.plated });
+            self.out.drills.push(Drill { at, dia: h.diameter, slot, plated: h.plated, span: None });
         }
     }
 }

@@ -557,3 +557,27 @@ fn truetype_text_plots_as_filled_regions_with_its_counters_cut_in() {
     let r: coppercraft_geom::Rect = polys.iter().flat_map(|p| p.iter().copied()).collect();
     assert!(r.min.y >= mm(4.99) && r.min.y < mm(5.1) && r.max.y <= mm(7.01) && r.min.x >= mm(5.0), "{r:?}");
 }
+
+/// A blind via drills only its own layers: its hole goes in a file of its own, not with the through holes.
+#[test]
+fn blind_and_buried_vias_get_their_own_drill_files() {
+    let mut b = board();
+    let cu = |i: u8| StackLayer { layer: Some(Layer::Copper(i)), name: format!("L{}", i + 1), kind: StackKind::Signal, thickness: 35_000, material: String::new(), dielectric_constant: None };
+    b.stack.layers = [0, 2, 3, 1].into_iter().map(cu).collect();
+    let via = |x: f64, from: u8, to: u8| Kind::Via(Via { at: pt(mm(x), mm(3.0)), diameter: mm(0.6), hole: mm(0.3), from: Layer::Copper(from), to: Layer::Copper(to) });
+    let drills = |b: &Board| -> HashMap<String, String> { render(b, &Options::default()).into_iter().filter(|(n, _)| n.ends_with(".drl") || n.ends_with(".gbrjob")).collect() };
+    let names = |f: &HashMap<String, String>| { let mut n: Vec<String> = f.keys().cloned().collect(); n.sort(); n };
+    let through = drills(&b);
+    assert_eq!(names(&through), ["demo-NPTH.drl", "demo-PTH.drl", "demo-job.gbrjob"]);
+
+    b.items.push(item(via(8.0, 0, 2)).into());
+    b.items.push(item(via(9.0, 2, 3)).into());
+    let f = drills(&b);
+    assert_eq!(names(&f), ["demo-L1-L2.drl", "demo-L2-L3.drl", "demo-NPTH.drl", "demo-PTH.drl", "demo-job.gbrjob"]);
+    let pth = &f["demo-PTH.drl"];
+    assert!(pth.contains("X25.0Y15.0") && !pth.contains("X8.0Y3.0") && !pth.contains("X9.0Y3.0"), "{pth}");
+    for (name, function, hole) in [("demo-L1-L2.drl", "Plated,1,2,Blind", "X8.0Y3.0"), ("demo-L2-L3.drl", "Plated,2,3,Buried", "X9.0Y3.0")] {
+        assert!(f[name].contains(&format!("TF.FileFunction,{function}\n")) && f[name].contains(hole), "{}", f[name]);
+        assert!(f["demo-job.gbrjob"].contains(&format!("{function},Drill")) && f["demo-job.gbrjob"].contains(name));
+    }
+}

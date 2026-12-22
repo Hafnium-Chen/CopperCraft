@@ -496,6 +496,10 @@ fn fabs(rep: &mut Report, a: &[File], b: &[File], tol: Tolerance) {
             let text = String::from_utf8_lossy(&f.bytes).into_owned();
             let (l, x2) = read_text_with_x2(&f.rel, &text);
             let mut key = format!("{:?} {:?} {:?}{}", l.kind, l.side, l.copper, if l.function.contains("NonPlated") { " NonPlated" } else { "" });
+            // Each blind or buried span is a layer of its own.
+            if l.function.contains("Blind") || l.function.contains("Buried") {
+                key = format!("{key} {}", l.function);
+            }
             let n = seen.entry(key.clone()).or_default();
             *n += 1;
             if *n > 1 {
