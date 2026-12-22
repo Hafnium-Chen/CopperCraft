@@ -128,7 +128,8 @@ It also names parts with a special Altium type (such as No BOM), which come in a
    `project.variant.set_param {"variant": "Lite", "designator": "R1", "name": "Value", "value": "4k7"}` (an empty value
    removes the change), or `project.variant.alternate {"designator": "U2", "part": "<library id>"}` fits another library
    part with the same footprint: its value, description and order fields (MPN, Manufacturer, LCSC, Supplier and their part numbers) go to
-   that variant's BOM. An order field the alternate lacks is empty there, never the original part's; `warning` says when it has no
+   that variant's BOM. An alternate with no value shows its library id. A description or order field it lacks is empty there, never the original part's, and
+   `Verified` is its own status (`no` when it was checked with another footprint than the board has); `warning` says when it has no
    order number, so give it one with `project.variant.set_param`. `"part": ""` goes back to the part itself. An output job builds one variant for all its outputs or
    one per output, for example a BOM per variant: `outjob.set_variant {"job": "JLCPCB.ccoutjob", "output": "Assembly/BOM",
    "variant": "Lite"}` (leave out `output` for the whole job; an empty variant goes back to the job's, or the active one). `reports.export_csv {"report": "bill_of_materials", "path": "bom.csv"}` writes a table to

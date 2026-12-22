@@ -3,7 +3,7 @@
 
 use super::P;
 use super::sch_audit::{ORDER_FIELDS, order_value};
-use crate::{Command, Error, Result, params};
+use crate::{Command, Error, Result, Session, params};
 use coppercraft_model::{Project, Variant, sch};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -226,7 +226,34 @@ fn set_override(var: &mut Variant, d: &str, name: &str, value: &str) {
     var.overrides.sort_by_key(|(x, _)| designator_key(x));
 }
 
-cmd!(SET_PARAM, "project.variant.set_param", "Variant Parameter", "Give part `designator` a different parameter value in `variant` (default the active one), as Altium's Variant Management does: `name` such as Comment, Value or MPN, and `value`. An empty `value` removes the override, so the part's own value comes back (an order field such as MPN or LCSC of a part with an alternate is empty instead: the part's own number is not the alternate's). The part is fitted in that variant; the BOM of the variant shows the new value.", edits: true,
+/// Write each alternate part's present status (`Verified`) into its variant. One that is not in
+/// the library is left as it is, and one with no status is unverified.
+pub(super) fn refresh_trust(s: &mut Session) {
+    let mut set = vec![];
+    {
+        let parts = coppercraft_connect::channels::parts(&s.project).project;
+        for (i, v) in s.project.variants.iter().enumerate() {
+            for (d, q) in v.overrides.iter().filter(|(_, q)| q.name.eq_ignore_ascii_case("LibReference")) {
+                // An entry from before its sheet was repeated names the drawn part.
+                let c = parts.sch_components().chain(s.project.sch_components()).map(|(_, c)| c).find(|c| c.designator == *d);
+                let (Some(c), Some(alt)) = (c, s.library.get(&q.value)) else { continue };
+                let label = super::choosefp::alternate_trust(s, c, alt).label();
+                if v.value(d, "Verified").unwrap_or("no") != label {
+                    set.push((i, d.clone(), label));
+                }
+            }
+        }
+    }
+    for (i, d, label) in set {
+        // Not a change to the part, so one that is not fitted stays so.
+        let var = &mut s.project.variants[i];
+        let left_off = var.not_fitted.clone();
+        set_override(var, &d, "Verified", label);
+        var.not_fitted = left_off;
+    }
+}
+
+cmd!(SET_PARAM, "project.variant.set_param", "Variant Parameter", "Give part `designator` a different parameter value in `variant` (default the active one), as Altium's Variant Management does: `name` such as Comment, Value or MPN, and `value`. An empty `value` removes the override, so the part's own value comes back (for a part with an alternate, an order field such as MPN or LCSC and the Description are empty instead: the part's own are not the alternate's). The part is fitted in that variant; the BOM of the variant shows the new value.", edits: true,
     example: json!({"variant": "Lite", "designator": "R1", "name": "Value", "value": "4k7"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -244,7 +271,7 @@ cmd!(SET_PARAM, "project.variant.set_param", "Variant Parameter", "Give part `de
         Ok(variant_json(var))
     });
 
-cmd!(ALTERNATE, "project.variant.alternate", "Alternate Part", "Fit library part `part` in place of `designator` in `variant` (default the active one): the variant's BOM takes that part's library reference, value, description and order fields (MPN, Manufacturer, LCSC, Supplier and their part numbers). An order field the alternate lacks is empty in the variant, never the original's, and `warning` says when there is no number to order by. The footprint stays the same, so pick a part with the same footprint (a different value, tolerance or maker). `part: \"\"` goes back to the part itself, with all its own fields.", edits: true,
+cmd!(ALTERNATE, "project.variant.alternate", "Alternate Part", "Fit library part `part` in place of `designator` in `variant` (default the active one): the variant's BOM takes that part's library reference, value (its library reference when it has none), description, order fields (MPN, Manufacturer, LCSC, Supplier and their part numbers) and Verified status, which is `no` when it was checked with another footprint than the board has. A description or order field the alternate lacks is empty in the variant, never the original's, and `warning` says when there is no number to order by. The footprint stays the same, so pick a part with the same footprint (a different value, tolerance or maker). `part: \"\"` goes back to the part itself, with all its own fields.", edits: true,
     example: json!({"variant": "Lite", "designator": "R1", "part": "RES-0603"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -252,7 +279,7 @@ cmd!(ALTERNATE, "project.variant.alternate", "Alternate Part", "Fit library part
         let a: A = params("project.variant.alternate", v)?;
         let i = variant_or_active(&s.project, a.variant.as_ref())?;
         known(&s.project, &a.designator)?;
-        const NAMES: [&str; 3] = ["LibReference", "Value", "Description"];
+        const NAMES: [&str; 4] = ["LibReference", "Value", "Description", "Verified"];
         split_channels(&mut s.project, i);
         let part = a.part.trim();
         if part.is_empty() {
@@ -263,14 +290,17 @@ cmd!(ALTERNATE, "project.variant.alternate", "Alternate Part", "Fit library part
             return Ok(variant_json(var));
         }
         let lib = s.library.get(part).cloned().ok_or_else(|| Error::Refused(format!("no part `{part}` in the library (try library.search)")))?;
-        let own = coppercraft_connect::channels::parts(&s.project).project.sch_components().map(|(_, c)| c).find(|c| c.designator == a.designator).map(|c| c.footprints.first().cloned().unwrap_or_default());
+        let own = coppercraft_connect::channels::parts(&s.project).project.sch_components().map(|(_, c)| c).find(|c| c.designator == a.designator).cloned();
+        // A part only on the board has no library part to compare footprints with.
+        let trust = own.as_ref().map_or(coppercraft_parts::Trust::Unverified, |c| super::choosefp::alternate_trust(s, c, &lib));
+        let own = own.map(|c| c.footprints.first().cloned().unwrap_or_default());
         let mut warnings = vec![];
         if let Some(fp) = own.filter(|fp| !fp.is_empty() && *fp != lib.footprint.name) {
             warnings.push(format!("{part} has footprint {} but {} has {fp}: the board keeps {fp}, so check the alternate fits", lib.footprint.name, a.designator));
         }
-        let value = coppercraft_model::param(&lib.params, "Value").unwrap_or_default().to_string();
+        let value = lib.param("Value").filter(|v| !v.trim().is_empty()).unwrap_or(&lib.id).to_string();
         let var = &mut s.project.variants[i];
-        for (n, val) in NAMES.iter().zip([lib.id.clone(), value, lib.description.clone()]) {
+        for (n, val) in NAMES.iter().zip([lib.id.clone(), value, lib.description.clone(), trust.label().to_string()]) {
             set_override(var, &a.designator, n, &val);
         }
         for n in ORDER_FIELDS {
