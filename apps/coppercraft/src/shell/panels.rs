@@ -103,8 +103,12 @@ pub struct State {
     names: Option<NamesKey>,
     /// The Find Similar Objects window.
     similar: Option<objects::Similar>,
-    /// The Bill of Materials panel shows pick and place; one line per part instead of grouped.
+    /// The Bill of Materials window shows pick and place; one line per part instead of grouped.
     bom_pnp: bool,
+    /// The Bill of Materials window is open.
+    bom_open: bool,
+    /// The Parameter Manager window is open.
+    pub(in crate::shell) param_open: bool,
     bom_flat: bool,
     /// The BOM columns shown, in order, and the columns that make two parts one line.
     bom_cols: Vec<String>,
@@ -186,7 +190,6 @@ impl Shell {
             "view.panel.pcb" => self.pn_pcb(ui),
             "view.panel.pcb_list" => self.pn_pcb_list(ui),
             "view.panel.sch_list" => self.pn_sch_list(ui),
-            "view.panel.parameter_manager" => self.pn_parameters(ui),
             "view.panel.view_configuration" => self.pn_view_config(ui, true),
             "view.panel.net_classes" => self.pn_classes(ui),
             "view.panel.pcb_filter" => self.pn_filter(ui),
@@ -194,7 +197,6 @@ impl Shell {
             "view.panel.explorer" => self.pn_explorer(ui),
             "view.panel.storage_manager" => self.pn_storage(ui),
             "view.panel.differences" => self.compare_panel(ui),
-            "view.panel.bill_of_materials" => self.pn_bom(ui),
             _ => {
                 ui.add_space(12.0);
                 ui.horizontal(|ui| {
@@ -320,10 +322,6 @@ impl Shell {
         // Dock tab strip, panel header and a margin, then about 20 points per line.
         let lines = |n: usize, extra: usize, max: f32| Some((((n + extra) as f32) * 20.0 + 48.0).clamp(160.0, max));
         match shown.as_deref()? {
-            "view.panel.bill_of_materials" => {
-                let parts = self.pn_board().and_then(|b| self.session.project.boards.get(b)).map_or(0, |b| b.components.len());
-                lines(parts, 10, 460.0)
-            }
             "view.panel.messages" => lines(self.messages.design_len(), 1, 320.0),
             "view.panel.log" => lines(self.messages.len() - self.messages.design_len(), 1, 320.0),
             "view.panel.storage_manager" | "view.panel.differences" => Some(320.0),

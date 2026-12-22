@@ -1233,6 +1233,8 @@ impl eframe::App for Shell {
         self.part_wizard(&ctx);
         self.eco_window(&ctx);
         self.pour_manager(&ctx);
+        self.bom_window(&ctx);
+        self.param_window(&ctx);
         self.bpaste_window(&ctx);
         self.stitch_window(&ctx);
         self.pad_array_window(&ctx);

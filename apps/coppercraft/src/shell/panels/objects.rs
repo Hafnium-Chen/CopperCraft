@@ -274,7 +274,7 @@ impl Shell {
     /// Menu commands the panels carry out. True when `command` was one.
     pub(in crate::shell) fn pn_command(&mut self, command: &str) -> bool {
         match command {
-            "reports.bill_of_materials" | "reports.simple_bom" => self.show_panel("view.panel.bill_of_materials"),
+            "reports.bill_of_materials" | "reports.simple_bom" => self.pn.bom_open = true,
             "pcb.view.single_layer_mode" => {
                 self.pn.show.single = !self.pn.show.single;
                 self.messages.push(format!("Single layer mode {}", if self.pn.show.single { "on (Shift+S again to leave)" } else { "off" }));
@@ -447,10 +447,19 @@ impl Shell {
         }
     }
 
-    /// The Bill of Materials panel: the BOM, or the pick-and-place table, of the open (or first)
-    /// board for the active variant, with its not-fitted parts and CSV export. Reports > Bill of
-    /// Materials opens it too, so there is one BOM view.
-    pub(in crate::shell) fn pn_bom(&mut self, ui: &mut Ui) {
+    /// Reports > Bill of Materials: the window, while it is open.
+    pub(in crate::shell) fn bom_window(&mut self, ctx: &egui::Context) {
+        if !self.pn.bom_open {
+            return;
+        }
+        let mut open = true;
+        crate::shell::dialog::window(ctx, "Bill of Materials", crate::shell::dialog::Size::Large).id(egui::Id::unique("bom_window")).open(&mut open).fade_in(false).show(ctx, |ui| self.pn_bom(ui));
+        self.pn.bom_open = open;
+    }
+
+    /// The BOM, or the pick-and-place table, of the open (or first) board for the active variant,
+    /// with its not-fitted parts and CSV and Excel export.
+    fn pn_bom(&mut self, ui: &mut Ui) {
         let board = self.docs.get(self.active).filter(|d| d.kind == DocKind::Pcb).map(|d| d.index).or_else(|| (!self.session.project.boards.is_empty()).then_some(0));
         let Some(board) = board else {
             ui.weak("The project has no board yet: the BOM lists the parts placed on a board (Design > Update PCB)");

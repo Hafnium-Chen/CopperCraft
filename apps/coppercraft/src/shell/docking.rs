@@ -749,7 +749,7 @@ mod tests {
     fn layout_round_trips_through_layout_json() {
         let registry = registry(&panels());
         let mut service = LayoutService::new(registry.clone(), default_layout(&registry).unwrap(), HostCapabilities { native_windows: false, persistence: true, max_native_hosts: 0 }).unwrap();
-        // Move Properties to a floating card and open the BOM on the left.
+        // Move Properties to a floating card and open Snippets on the left.
         let props = InstanceId::new("view.panel.properties").unwrap();
         service
             .dispatch(LayoutAction::Apply {
@@ -760,8 +760,8 @@ mod tests {
                         destination: Destination::NewSection { section: section("float"), index: 0, location: SectionLocation::Floating { origin: Point { x: 300.0, y: 200.0 } }, size: Size { width: 300.0, height: 320.0 } },
                     },
                     Mutation::Open {
-                        kind: PanelKind::new("view.panel.bill_of_materials").unwrap(),
-                        instance: InstanceId::new("view.panel.bill_of_materials").unwrap(),
+                        kind: PanelKind::new("view.panel.snippets").unwrap(),
+                        instance: InstanceId::new("view.panel.snippets").unwrap(),
                         destination: Some(Destination::JoinTab { section: section("left"), index: 1 }),
                     },
                     Mutation::Close { instance: InstanceId::new("view.panel.messages").unwrap() },
