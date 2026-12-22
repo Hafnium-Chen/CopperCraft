@@ -222,7 +222,7 @@ cmd!(FOOTPRINT_SET, "sch.tools.footprint_manager.set", "Set Footprint", "Give co
         Ok(json!({"footprint": name, "from": part.id, "changed": changed, "on_board": on_board}))
     });
 
-cmd!(RULE_CHECK, "sch.tools.component_rule_check", "Component Rule Check", "Check every schematic component for what a build needs: no footprint, no footprint in any library, no MPN (a part number to order), and a library part nobody checked against its datasheet (`unverified`). Each finding names the component and the fix. Nothing changes; `ok` is true when there are no findings.", edits: false,
+cmd!(RULE_CHECK, "sch.tools.component_rule_check", "Component Rule Check", "Check every schematic component for what a build needs: no footprint, no footprint in any library, no MPN (a part number to order), and a library part nobody checked against its datasheet, or a footprint other than the one it was checked with (`unverified`). Each finding names the component and the fix. Nothing changes; `ok` is true when there are no findings.", edits: false,
     example: json!({}),
     run: |s, _| {
         let known: Vec<String> = s.library.parts.iter().map(|p| p.footprint.name.to_lowercase()).collect();
@@ -242,6 +242,8 @@ cmd!(RULE_CHECK, "sch.tools.component_rule_check", "Component Rule Check", "Chec
             }
             if part.is_none_or(|p| p.trust() != coppercraft_parts::Trust::Verified) {
                 add("unverified", format!("{} is part {}, which no one has verified against its datasheet", c.designator, c.lib_ref), "check its symbol and footprint against the datasheet, then library.verify");
+            } else if super::choosefp::changed(s, c) {
+                add("unverified", format!("{} does not have the footprint part {} was verified with: another one was chosen for it", c.designator, c.lib_ref), "check the chosen footprint against the datasheet, or give the part's own back with sch.tools.footprint_manager.set");
             }
         }
         let count = findings.len();
@@ -348,6 +350,18 @@ mod tests {
         s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["1000mil", "1000mil"], "designator": "R1"})).unwrap();
         s.run("sch.place.part", json!({"sheet": 1, "part": "CAP-0603", "at": ["1000mil", "1000mil"], "designator": "C1"})).unwrap();
         s
+    }
+
+    #[test]
+    fn rule_check_flags_a_verified_part_with_another_footprint() {
+        let mut s = two_resistors();
+        s.library.parts.iter_mut().find(|p| p.id == "RES-0603").unwrap().verified = Some(Default::default());
+        let unverified = |s: &mut Session| s.run("sch.tools.component_rule_check", json!({})).unwrap()["findings"].as_array().unwrap().iter().any(|f| f["designator"] == "R1" && f["rule"] == "unverified");
+        assert!(!unverified(&mut s));
+        s.run("sch.tools.footprint_manager.set", json!({"designators": ["R1"], "footprint": "RES-0805"})).unwrap();
+        assert!(unverified(&mut s), "another footprint than the one that was checked");
+        s.run("sch.tools.footprint_manager.set", json!({"designators": ["R1"], "footprint": "RES-0603"})).unwrap();
+        assert!(!unverified(&mut s));
     }
 
     #[test]
