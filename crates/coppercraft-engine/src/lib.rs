@@ -371,6 +371,10 @@ impl Session {
         }
         let (before, parts, generation, replacement) = (self.project.clone(), self.editing.clone(), self.project_generation, self.project_replacement);
         let ran = (cmd.run)(self, params).and_then(|v| if self.follow_pours && !id.starts_with("pcb.pour.") { commands::follow_pours(&before, &mut self.project).map(|()| v) } else { Ok(v) });
+        // A via or pad that copper has come to join gets its pad back, however the copper came.
+        if ran.is_ok() && self.project_replacement == replacement {
+            commands::restore_joined_pads(&before, &mut self.project);
+        }
         match ran {
             Ok(v) => {
                 if self.project != before || self.editing != parts {

@@ -182,6 +182,70 @@ fn joined(b: &pcb::Board, l: pcb::Layer, net: Option<pcb::NetId>, at: Point, r: 
     })
 }
 
+/// Where a [`pcb::Stripped`] entry is: (net, centre, radius) of each via or pad it names.
+type Spot = (Option<pcb::NetId>, Point, Coord);
+
+fn spots(b: &pcb::Board) -> std::collections::HashMap<(Id, Option<String>), Vec<Spot>> {
+    let mut out: std::collections::HashMap<(Id, Option<String>), Vec<Spot>> = Default::default();
+    let size = |p: &pcb::Pad| p.size.x.max(p.size.y) / 2;
+    for i in &b.items {
+        match &i.kind {
+            pcb::Kind::Via(v) => out.entry((i.id, None)).or_default().push((i.net, v.at, v.diameter / 2)),
+            pcb::Kind::Pad(p) => out.entry((i.id, None)).or_default().push((p.net.or(i.net), p.at, size(p))),
+            _ => {}
+        }
+    }
+    for c in &b.components {
+        for i in &c.footprint.items {
+            match &i.kind {
+                pcb::Kind::Via(v) => out.entry((i.id, None)).or_default().push((i.net, c.placement.apply(v.at), v.diameter / 2)),
+                pcb::Kind::Pad(p) => out.entry((c.id, Some(p.name.clone()))).or_default().push((p.net.or(i.net), c.placement.apply(p.at), size(p))),
+                _ => {}
+            }
+        }
+    }
+    out
+}
+
+/// Put back the pad of a stripped via or pad on every layer where an edit from `before` to
+/// `after` made copper of its net come to join it, whichever command did it. A layer that
+/// copper joined already is left as it was, so flags from an Altium file stay as they came.
+pub(crate) fn restore_joined_pads(before: &coppercraft_model::Project, after: &mut coppercraft_model::Project) {
+    for board in &mut after.boards {
+        if board.stripped.is_empty() {
+            continue;
+        }
+        let Some(old) = before.boards.iter().find(|b| b.id == board.id) else { continue };
+        if coppercraft_model::Shared::same(old, board) {
+            continue;
+        }
+        let kept: std::collections::HashSet<*const pcb::Item> = old.items.iter().map(|i| &**i as *const _).collect();
+        // Only the copper this edit made or changed can newly join something that stayed put.
+        let changed = pcb::Board { items: board.items.iter().filter(|i| !kept.contains(&(&***i as *const _))).cloned().collect(), ..Default::default() };
+        let (now, was) = (spots(board), spots(old));
+        let mut back: Vec<(usize, pcb::Layer)> = vec![];
+        for (k, s) in board.stripped.iter().enumerate() {
+            let key = (s.id, s.pad.clone());
+            let Some(at_now) = now.get(&key) else { continue };
+            let at_was = was.get(&key);
+            let copper = if at_was == Some(at_now) { &changed } else { &**board };
+            for l in &s.layers {
+                let on = |b: &pcb::Board, spots: &[Spot]| spots.iter().any(|(net, at, r)| joined(b, *l, *net, *at, *r));
+                if on(copper, at_now) && !at_was.is_some_and(|w| on(old, w)) {
+                    back.push((k, *l));
+                }
+            }
+        }
+        if back.is_empty() {
+            continue;
+        }
+        for (k, l) in back {
+            board.stripped[k].layers.retain(|x| *x != l);
+        }
+        board.stripped.retain(|s| !s.layers.is_empty());
+    }
+}
+
 fn via_on(v: &pcb::Via, b: &pcb::Board, l: pcb::Layer) -> bool {
     let pos = |x: pcb::Layer| b.stack.layers.iter().filter_map(|s| s.layer).position(|y| y == x);
     match (pos(v.from), pos(v.to), pos(l)) {
@@ -190,7 +254,7 @@ fn via_on(v: &pcb::Via, b: &pcb::Board, l: pcb::Layer) -> bool {
     }
 }
 
-cmd!(REMOVE_UNUSED, "pcb.tools.remove_unused_pad_shapes", "Remove Unused Pad Shapes", "Take the pad shape off inner layers where nothing connects to a via or through-hole pad, as fabs prefer for dense boards; the hole stays and the Gerbers leave those pads out. Works on `items` or the selection, or every via and through-hole pad with `all: true`. `restore: true` puts the pad shapes back. Needs a board with inner layers.", edits: true,
+cmd!(REMOVE_UNUSED, "pcb.tools.remove_unused_pad_shapes", "Remove Unused Pad Shapes", "Take the pad shape off inner layers where nothing connects to a via or through-hole pad, as fabs prefer for dense boards; the hole stays and the Gerbers leave those pads out. Works on `items` or the selection, or every via and through-hole pad with `all: true`. `restore: true` puts the pad shapes back; a pad also comes back by itself on a layer where a track, arc or pour of its net comes to join it. Needs a board with inner layers.", edits: true,
     example: json!({"board": 0, "all": true}),
     run: |s, v| {
         let a: A = params("pcb.tools.remove_unused_pad_shapes", v)?;
@@ -373,6 +437,31 @@ mod tests {
         let all = vias(&s);
         assert!(all.iter().all(|(_, v)| v.from == pcb::Layer::Copper(0) && v.to == pcb::Layer::Copper(1) && v.hole < v.diameter));
         assert!(all.iter().find(|x| x.0 == id).unwrap().1.diameter != 800_000, "back to the rule's size");
+    }
+
+    #[test]
+    fn a_pad_comes_back_when_copper_is_routed_to_it() {
+        let mut s = usb_led();
+        s.run("pcb.stackup", json!({"board": 0, "layers": 4})).unwrap();
+        s.run("pcb.tools.remove_unused_pad_shapes", json!({"all": true})).unwrap();
+        let before = s.project.boards[0].stripped.clone();
+        let (id, at, net) = {
+            let b = &s.project.boards[0];
+            let i = b.items.iter().find(|i| i.net.is_some() && matches!(i.kind, pcb::Kind::Via(_)) && !b.stripped_layers(i.id, None).is_empty()).unwrap();
+            let pcb::Kind::Via(v) = &i.kind else { unreachable!() };
+            (i.id, v.at, b.net_name(i.net.unwrap()).unwrap().to_string())
+        };
+        let layer = s.project.boards[0].stripped_layers(id, None)[0];
+        let pcb::Layer::Copper(n) = layer else { panic!("{layer:?}") };
+        // An edit elsewhere leaves every flag alone.
+        s.run("pcb.place.line", json!({"board": 0, "layer": n, "points": [[-50_000_000, -50_000_000], [-49_000_000, -50_000_000]], "width": "0.2mm", "net": net})).unwrap();
+        assert_eq!(s.project.boards[0].stripped, before);
+        s.run("pcb.place.line", json!({"board": 0, "layer": n, "points": [[at.x, at.y], [at.x + 2_000_000, at.y]], "width": "0.2mm", "net": net})).unwrap();
+        let b = &s.project.boards[0];
+        assert!(!b.stripped_layers(id, None).contains(&layer));
+        assert!(before.iter().filter(|x| x.id != id).all(|x| b.stripped.contains(x)));
+        s.run("edit.undo", json!({})).unwrap();
+        assert_eq!(s.project.boards[0].stripped, before);
     }
 
     #[test]
