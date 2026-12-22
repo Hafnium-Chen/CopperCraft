@@ -32,6 +32,9 @@ pub(in crate::shell) enum PeTool {
     ThPad,
     Silk,
     Courtyard,
+    Fill,
+    Region,
+    Keepout,
 }
 
 impl PeTool {
@@ -51,6 +54,9 @@ impl PeTool {
             PeTool::ThPad => "Through-Hole Pad",
             PeTool::Silk => "Silk Line",
             PeTool::Courtyard => "Courtyard Line",
+            PeTool::Fill => "Fill",
+            PeTool::Region => "Solid Region",
+            PeTool::Keepout => "Keepout Region",
         }
     }
     fn command(self) -> &'static str {
@@ -70,18 +76,21 @@ impl PeTool {
             PeTool::ThPad => "part.tool.th_pad",
             PeTool::Silk => "part.tool.silk",
             PeTool::Courtyard => "part.tool.courtyard",
+            PeTool::Fill => "part.tool.fill",
+            PeTool::Region => "part.tool.region",
+            PeTool::Keepout => "part.tool.keepout",
         }
     }
     const SYMBOL: [PeTool; 10] = [PeTool::Select, PeTool::Pin, PeTool::Line, PeTool::Rect, PeTool::RoundRect, PeTool::Polygon, PeTool::Ellipse, PeTool::Bezier, PeTool::Arc, PeTool::Text];
     /// Tools that take any number of points and finish on a right click: the fewest they need.
     fn open_points(self) -> Option<usize> {
         match self {
-            PeTool::Polygon => Some(3),
+            PeTool::Polygon | PeTool::Region | PeTool::Keepout => Some(3),
             PeTool::Bezier => Some(4),
             _ => None,
         }
     }
-    const FOOTPRINT: [PeTool; 6] = [PeTool::Select, PeTool::Pad, PeTool::ThPad, PeTool::Silk, PeTool::Courtyard, PeTool::Arc];
+    const FOOTPRINT: [PeTool; 10] = [PeTool::Select, PeTool::Pad, PeTool::ThPad, PeTool::Silk, PeTool::Courtyard, PeTool::Arc, PeTool::Text, PeTool::Fill, PeTool::Region, PeTool::Keepout];
 }
 
 /// What is selected in the part editor.
@@ -288,6 +297,8 @@ fn pick(part: &coppercraft_parts::Part, symbol: bool, q: Point, tol: Coord, unit
         pcb::Kind::Track { a, b, width, .. } => seg_dist(q, *a, *b) <= tol + *width as f64 / 2.0,
         pcb::Kind::Arc { arc, .. } => (((q.x - arc.centre.x) as f64).hypot((q.y - arc.centre.y) as f64) - arc.radius as f64).abs() <= tol,
         pcb::Kind::Text(t) => seg_dist(q, t.at, t.at) <= tol * 3.0,
+        pcb::Kind::Fill { a, b, .. } => (a.x.min(b.x)..=a.x.max(b.x)).contains(&q.x) && (a.y.min(b.y)..=a.y.max(b.y)).contains(&q.y),
+        pcb::Kind::Region { polygon, .. } => polygon.contains(q),
         _ => false,
     }).map(|i| PeSel::Item(i.id.0))
 }
@@ -547,8 +558,19 @@ impl Shell {
             if let Some(least) = self.pn.pe.tool.open_points()
                 && self.pn.pe.points.len() >= least
             {
+                let tool = self.pn.pe.tool;
+                if !symbol {
+                    // A footprint's solid region or keepout, as a polygon through the points.
+                    let pts: Vec<Value> = self.pn.pe.points.iter().map(|q| json!([mms(q.x), mms(q.y)])).collect();
+                    let shape = if tool == PeTool::Keepout { "keepout" } else { "region" };
+                    if let Some(v) = self.pe_run("part.graphic.add", json!({"shape": shape, "points": pts})) {
+                        self.pn.pe.sel = v["ids"][0].as_u64().map(PeSel::Item);
+                    }
+                    self.pn.pe.points.clear();
+                    return true;
+                }
                 let pts: Vec<Value> = self.pn.pe.points.iter().map(|q| json!([mils(q.x), mils(q.y)])).collect();
-                let kind = if self.pn.pe.tool == PeTool::Polygon { "polygon" } else { "bezier" };
+                let kind = if tool == PeTool::Polygon { "polygon" } else { "bezier" };
                 // A bezier keeps whole curves: 4, 7, 10... points.
                 let keep = if kind == "bezier" { 1 + (pts.len() - 1) / 3 * 3 } else { pts.len() };
                 let p = self.pe_unit(&part, json!({"shape": kind, "points": &pts[..keep], "filled": kind == "polygon"}));
@@ -597,7 +619,18 @@ impl Shell {
                     }
                 }
             }
-            PeTool::Polygon | PeTool::Bezier => st.points.push(at),
+            PeTool::Polygon | PeTool::Bezier | PeTool::Region | PeTool::Keepout => st.points.push(at),
+            PeTool::Fill => {
+                st.points.push(at);
+                if let [a, b] = st.points[..] {
+                    st.points.clear();
+                    if a.x != b.x && a.y != b.y
+                        && let Some(v) = self.pe_run("part.graphic.add", json!({"shape": "fill", "a": [mms(a.x), mms(a.y)], "b": [mms(b.x), mms(b.y)]}))
+                    {
+                        self.pn.pe.sel = v["ids"][0].as_u64().map(PeSel::Item);
+                    }
+                }
+            }
             PeTool::RoundRect | PeTool::Ellipse => {
                 st.points.push(at);
                 if let [a, b] = st.points[..] {
@@ -631,6 +664,13 @@ impl Shell {
                             self.pe_run("part.shape.add", p);
                         }
                     }
+                }
+            }
+            PeTool::Text if !symbol => {
+                // Footprint text goes on the top overlay, 1 mm high.
+                let p = json!({"shape": "text", "at": [mms(at.x), mms(at.y)], "text": st.text, "angle": (st.pin_angle + 180.0) % 180.0, "layer": "silk"});
+                if let Some(v) = self.pe_run("part.graphic.add", p) {
+                    self.pn.pe.sel = v["ids"][0].as_u64().map(PeSel::Item);
                 }
             }
             PeTool::Text => {
@@ -782,6 +822,9 @@ impl Shell {
                     }
                     pcb::Kind::Track { a, b, .. } => drop(p.line_segment([xf.p(*a), xf.p(*b)], hl)),
                     pcb::Kind::Arc { arc, .. } => drop(p.circle_stroke(xf.p(arc.centre), xf.len(arc.radius), hl)),
+                    pcb::Kind::Fill { a, b, .. } => drop(p.rect_stroke(egui::Rect::from_two_pos(xf.p(*a), xf.p(*b)), 0.0, hl, egui::StrokeKind::Outside)),
+                    pcb::Kind::Region { polygon, .. } => drop(p.add(egui::Shape::closed_line(polygon.outline.iter().map(|q| xf.p(*q)).collect(), hl))),
+                    pcb::Kind::Text(t) => drop(p.circle_stroke(xf.p(t.at), 4.0, hl)),
                     _ => {}
                 }
             }
@@ -1082,7 +1125,7 @@ impl Shell {
                     p.line_segment([xf.p(*a), xf.p(at)], s);
                 }
             }
-            PeTool::Rect | PeTool::RoundRect => {
+            PeTool::Rect | PeTool::RoundRect | PeTool::Fill => {
                 if let Some(a) = st.points.first() {
                     let round = if st.tool == PeTool::RoundRect { xf.len(20 * MIL) } else { 0.0 };
                     p.rect_stroke(egui::Rect::from_two_pos(xf.p(*a), xf.p(at)), round, s, egui::StrokeKind::Middle);
@@ -1093,9 +1136,9 @@ impl Shell {
                     p.add(egui::Shape::ellipse_stroke(xf.p(*c), vec2(xf.len((at.x - c.x).abs()), xf.len((at.y - c.y).abs())), s));
                 }
             }
-            PeTool::Polygon | PeTool::Bezier => {
+            PeTool::Polygon | PeTool::Bezier | PeTool::Region | PeTool::Keepout => {
                 let mut pts: Vec<Pos2> = st.points.iter().chain([&at]).map(|q| xf.p(*q)).collect();
-                if st.tool == PeTool::Polygon && pts.len() > 2 {
+                if st.tool != PeTool::Bezier && pts.len() > 2 {
                     pts.push(pts[0]);
                 }
                 if pts.len() > 1 {
@@ -1117,7 +1160,7 @@ impl Shell {
                 _ => {}
             },
             PeTool::Text => {
-                let t = sch::Text { at, text: st.text.clone(), size: 50 * MIL, angle: (st.pin_angle + 180.0) % 180.0, justify: sch::Justify::BottomLeft, font: Default::default() };
+                let t = sch::Text { at, text: st.text.clone(), size: if symbol { 50 * MIL } else { 1_000_000 }, angle: (st.pin_angle + 180.0) % 180.0, justify: sch::Justify::BottomLeft, font: Default::default() };
                 sym_text(p, xf, &t, ink);
             }
             PeTool::Pad | PeTool::ThPad => {
@@ -1154,12 +1197,15 @@ impl Shell {
                                 PeTool::Pin => " (P, P)",
                                 PeTool::Line => " (P, L)",
                                 PeTool::Rect => " (P, R)",
-                                PeTool::Text => " (P, T)",
+                                PeTool::Text => if symbol { " (P, T)" } else { " (P, S)" },
                                 PeTool::Arc => " (P, A)",
                                 PeTool::RoundRect => " (P, O)",
                                 PeTool::Polygon => " (P, Y); right click to finish",
                                 PeTool::Ellipse => " (P, E)",
                                 PeTool::Bezier => " (P, B); 4, 7, 10... points, right click to finish",
+                                PeTool::Fill => " (P, F)",
+                                PeTool::Region => " (P, R); right click to finish",
+                                PeTool::Keepout => "; no copper may enter it; right click to finish",
                                 _ => "",
                             };
                             if tool_button(ui, t, self.pn.pe.tool == t).on_hover_text(format!("{}{keys}", t.name())).clicked() {
@@ -1452,8 +1498,12 @@ impl Shell {
                 ui.weak("Click two corners; the corners round by 20 mil.");
                 ui.end_row();
             }
-            PeTool::Polygon | PeTool::Bezier => {
-                ui.weak(if st.tool == PeTool::Polygon { "Click the corners, then right click to close it." } else { "Click a start, then two control points and an end for each curve; right click to finish." });
+            PeTool::Fill => {
+                ui.weak("Click two corners of a solid copper rectangle.");
+                ui.end_row();
+            }
+            PeTool::Polygon | PeTool::Bezier | PeTool::Region | PeTool::Keepout => {
+                ui.weak(if st.tool != PeTool::Bezier { "Click the corners, then right click to close it." } else { "Click a start, then two control points and an end for each curve; right click to finish." });
                 ui.end_row();
             }
             PeTool::Text => {
@@ -1516,6 +1566,16 @@ fn tool_button(ui: &mut Ui, t: PeTool, on: bool) -> egui::Response {
         PeTool::ThPad => {
             p.circle_filled(at(8.0, 8.0), b.width() / 16.0 * 6.0, ink);
             p.circle_filled(at(8.0, 8.0), b.width() / 16.0 * 2.5, ui.visuals().window_fill);
+        }
+        PeTool::Fill => drop(p.rect_filled(egui::Rect::from_min_max(at(2.0, 4.0), at(14.0, 12.0)), 0.0, ink)),
+        PeTool::Region => drop(p.add(egui::Shape::convex_polygon(vec![at(2.0, 13.0), at(5.0, 3.0), at(14.0, 5.0), at(12.0, 13.0)], ink, Stroke::NONE))),
+        PeTool::Keepout => {
+            // A hatched outline: the area copper stays out of.
+            let ring = vec![at(2.0, 3.0), at(14.0, 3.0), at(14.0, 13.0), at(2.0, 13.0)];
+            p.add(egui::Shape::closed_line(ring, thin));
+            for k in [5.0, 9.0, 13.0] {
+                p.line_segment([at(k - 3.0, 13.0), at(k + 1.0, 3.0)], Stroke::new(1.0, ink));
+            }
         }
         PeTool::Courtyard => {
             let dash = Stroke::new(1.0, ink);

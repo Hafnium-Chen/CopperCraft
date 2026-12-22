@@ -774,25 +774,32 @@ cmd!(PART_PAD_REMOVE, "part.pad.remove", "Delete Pad", "Remove a pad, by name, f
         Ok(json!({"pads": pads(&p.footprint).count()}))
     });
 
-cmd!(PART_GRAPHIC_ADD, "part.graphic.add", "Place Footprint Graphic", "Draw on an open part's footprint: `shape` line (a to b), rect (four lines, corners a and b) or arc (`centre`, `radius`, `start`, `end`), on `layer` silk (default), bottom silk, courtyard, assembly, mechanical1 to mechanical32 or keepout. Width defaults to 0.15 mm on silk and 0.05 mm on the courtyard. Returns the new item `ids`.", edits: true,
+cmd!(PART_GRAPHIC_ADD, "part.graphic.add", "Place Footprint Graphic", "Draw on an open part's footprint: `shape` line (a to b, or through `points`), rect (four lines, corners a and b), arc (`centre`, `radius`, `start`, `end`), text (`text` at `at`, `height` default 1 mm, `angle`), fill (a solid rectangle, corners a and b, on top copper unless `layer` says), region (a solid polygon through 3 or more `points`, top copper unless `layer` says) or keepout (a polygon through `points` that no copper may enter; `layer` top for top copper only, else every layer). `layer` is silk (default), bottom silk, courtyard, assembly, mechanical1 to mechanical32, top or keepout. Width defaults to 0.15 mm on silk and 0.05 mm on the courtyard. Returns the new item `ids`.", edits: true,
     example: json!({"part": "RES-0603-WIDE", "shape": "line", "a": ["-0.3mm", "0.7mm"], "b": ["0.3mm", "0.7mm"], "layer": "silk"}),
     run: |s, v| {
         #[derive(Deserialize)]
-        struct A { part: String, shape: String, a: Option<P>, b: Option<P>, centre: Option<P>, radius: Option<Len>, #[serde(default)] start: f64, #[serde(default = "full")] end: f64, width: Option<Len>, #[serde(default = "silk")] layer: String }
+        struct A { part: String, shape: String, a: Option<P>, b: Option<P>, centre: Option<P>, radius: Option<Len>, #[serde(default)] start: f64, #[serde(default = "full")] end: f64, width: Option<Len>, layer: Option<String>, #[serde(default)] points: Vec<P>, at: Option<P>, text: Option<String>, height: Option<Len>, #[serde(default)] angle: f64 }
         fn full() -> f64 {
             360.0
         }
-        fn silk() -> String {
-            "silk".into()
-        }
         let a: A = params("part.graphic.add", v)?;
-        let layer = fp_layer(&a.layer)?;
+        let shape = a.shape.to_ascii_lowercase().replace([' ', '-'], "_");
+        let solid = matches!(shape.as_str(), "fill" | "region" | "solid_region" | "keepout");
+        let layer = match (&a.layer, shape.as_str()) {
+            (None, "keepout") => pcb::Layer::KeepOut,
+            (None, _) if solid => pcb::Layer::Copper(0),
+            (l, _) => fp_layer(l.as_deref().unwrap_or("silk"))?,
+        };
         let width = a.width.map_or(if layer == pcb::Layer::COURTYARD { 50_000 } else { 150_000 }, |w| w.0);
         let ends = || match (a.a, a.b) {
             (Some(x), Some(y)) if x.pt() != y.pt() => Ok((x.pt(), y.pt())),
             _ => Err(Error::Refused(format!("a {} needs two different points `a` and `b`", a.shape))),
         };
-        let kinds: Vec<pcb::Kind> = match a.shape.to_ascii_lowercase().as_str() {
+        let kinds: Vec<pcb::Kind> = match shape.as_str() {
+            "line" | "polyline" if a.points.len() >= 2 => {
+                let pts: Vec<Point> = a.points.iter().map(|p| p.pt()).collect();
+                pts.windows(2).filter(|w| w[0] != w[1]).map(|w| pcb::Kind::Track { layer, a: w[0], b: w[1], width }).collect()
+            }
             "line" => {
                 let (x, y) = ends()?;
                 vec![pcb::Kind::Track { layer, a: x, b: y, width }]
@@ -806,7 +813,36 @@ cmd!(PART_GRAPHIC_ADD, "part.graphic.add", "Place Footprint Graphic", "Draw on a
                 let (Some(c), Some(r)) = (a.centre, a.radius.filter(|r| r.0 > 0)) else { return Err(Error::Refused("an arc needs `centre` and a `radius` more than 0".into())) };
                 vec![pcb::Kind::Arc { layer, arc: Arc::from_angles(c.pt(), r.0, a.start, a.end), width }]
             }
-            k => return Err(Error::Refused(format!("`{k}` is not a footprint graphic (use line, rect or arc)"))),
+            "text" | "string" => {
+                let text = a.text.clone().filter(|t| !t.trim().is_empty()).ok_or_else(|| Error::Refused("a text needs `text`, such as \"+\" or \"1\"".into()))?;
+                let at = a.at.or(a.a).ok_or_else(|| Error::Refused("a text needs `at`, its lower left corner".into()))?.pt();
+                if !matches!(layer, pcb::Layer::TopOverlay | pcb::Layer::BottomOverlay | pcb::Layer::Mechanical(_) | pcb::Layer::Copper(0)) {
+                    return Err(Error::Refused("footprint text goes on silk, bottom silk, a mechanical layer or top copper".into()));
+                }
+                let height = a.height.map_or(mm(1.0), |h| h.0);
+                if height <= 0 {
+                    return Err(Error::Refused("text `height` must be more than 0, such as \"1mm\"".into()));
+                }
+                let stroke = a.width.map_or((height / 7).max(mm(0.1)), |w| w.0);
+                vec![pcb::Kind::Text(pcb::Text { layer, at, text, height, stroke, angle: a.angle.rem_euclid(360.0), mirror: layer == pcb::Layer::BottomOverlay, font: Default::default() })]
+            }
+            "fill" => {
+                let (x, y) = ends()?;
+                if x.x == y.x || x.y == y.y {
+                    return Err(Error::Refused("a fill needs an area: corners `a` and `b` must differ both ways".into()));
+                }
+                vec![pcb::Kind::Fill { layer, a: pt(x.x.min(y.x), x.y.min(y.y)), b: pt(x.x.max(y.x), x.y.max(y.y)), angle: a.angle }]
+            }
+            "region" | "solid_region" | "keepout" => {
+                let keep = shape == "keepout" || layer == pcb::Layer::KeepOut;
+                let ring = super::areas::ring(&a.points, if keep { "keepout" } else { "region" })?;
+                if keep && !matches!(layer, pcb::Layer::Copper(_) | pcb::Layer::KeepOut) {
+                    return Err(Error::Refused("a keepout goes on top copper (`layer`: top) or every layer (leave `layer` out)".into()));
+                }
+                let kind = if keep { pcb::RegionKind::KeepOut } else { pcb::RegionKind::Copper };
+                vec![pcb::Kind::Region { layer, polygon: coppercraft_model::geom::Polygon::new(ring), kind }]
+            }
+            k => return Err(Error::Refused(format!("`{k}` is not a footprint graphic (use line, rect, arc, text, fill, region or keepout)"))),
         };
         let p = edit(s, &a.part)?;
         let mut ids = vec![];
@@ -910,6 +946,31 @@ cmd!(PART_SYMBOL_FROM_PINS, "part.symbol.from_pins", "Symbol From Pin Table", "R
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn footprint_text_fills_regions_and_keepouts_are_drawn() {
+        let mut s = Session::default();
+        s.run("part.new", json!({"id": "FP"})).unwrap();
+        let add = |s: &mut Session, v: Value| s.run("part.graphic.add", v);
+        add(&mut s, json!({"part": "FP", "shape": "text", "at": [0, "2mm"], "text": "+"})).unwrap();
+        add(&mut s, json!({"part": "FP", "shape": "fill", "a": ["1mm", "1mm"], "b": [0, 0]})).unwrap();
+        add(&mut s, json!({"part": "FP", "shape": "region", "points": [[0, 0], ["1mm", 0], [0, "1mm"]]})).unwrap();
+        add(&mut s, json!({"part": "FP", "shape": "keepout", "points": [[0, 0], ["2mm", 0], ["2mm", "2mm"], [0, "2mm"]]})).unwrap();
+        add(&mut s, json!({"part": "FP", "shape": "line", "points": [[0, 0], ["1mm", 0], ["1mm", "1mm"]]})).unwrap();
+        let items = &s.editing[0].footprint.items;
+        assert!(matches!(&items[0].kind, pcb::Kind::Text(t) if t.layer == pcb::Layer::TopOverlay && t.height == mm(1.0) && t.text == "+"));
+        assert!(matches!(&items[1].kind, pcb::Kind::Fill { layer: pcb::Layer::Copper(0), a, b, .. } if *a == pt(0, 0) && *b == pt(mm(1.0), mm(1.0))));
+        assert!(matches!(&items[2].kind, pcb::Kind::Region { layer: pcb::Layer::Copper(0), kind: pcb::RegionKind::Copper, .. }));
+        assert!(matches!(&items[3].kind, pcb::Kind::Region { layer: pcb::Layer::KeepOut, kind: pcb::RegionKind::KeepOut, .. }));
+        assert_eq!(items.len(), 6, "a polyline through three points is two lines");
+        // Refusals say what to give instead, and change nothing.
+        let e = add(&mut s, json!({"part": "FP", "shape": "region", "points": [[0, 0], ["1mm", 0]]})).unwrap_err().to_string();
+        assert!(e.contains("three or more"), "{e}");
+        let e = add(&mut s, json!({"part": "FP", "shape": "keepout", "layer": "silk", "points": [[0, 0], ["1mm", 0], [0, "1mm"]]})).unwrap_err().to_string();
+        assert!(e.contains("keepout goes on top copper"), "{e}");
+        assert!(add(&mut s, json!({"part": "FP", "shape": "text", "at": [0, 0]})).is_err());
+        assert_eq!(s.editing[0].footprint.items.len(), 6);
+    }
 
     #[test]
     fn symbol_polygons_ellipses_beziers_and_rounded_rectangles_are_drawn() {

@@ -14,7 +14,7 @@ pub fn all() -> Vec<&'static Command> {
 }
 
 /// The closed ring through `points`, refused when it has no area or its sides cross.
-fn ring(points: &[P], what: &str) -> Result<Vec<Point>> {
+pub(crate) fn ring(points: &[P], what: &str) -> Result<Vec<Point>> {
     let mut ring: Vec<Point> = points.iter().map(|p| p.pt()).collect();
     ring.dedup();
     if ring.len() > 1 && ring.first() == ring.last() {
