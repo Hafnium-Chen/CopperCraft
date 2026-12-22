@@ -27,7 +27,7 @@ use coppercraft_model::designator_key;
 
 /// Every designator in the schematic or on a board, sorted.
 fn designators(p: &Project) -> Vec<String> {
-    let mut all: Vec<String> = p.sch_components().map(|(_, c)| c.designator.clone()).chain(p.boards.iter().flat_map(|b| b.components.iter().map(|c| c.designator.clone()))).collect();
+    let mut all: Vec<String> = coppercraft_connect::channels::parts(p).project.sch_components().map(|(_, c)| c.designator.clone()).chain(p.boards.iter().flat_map(|b| b.components.iter().map(|c| c.designator.clone()))).collect();
     all.sort_by_key(|d| designator_key(d));
     all.dedup();
     all
@@ -122,7 +122,7 @@ cmd!(FIT, "project.variant.fit", "Fit or Not Fit", "Mark parts `designators` (a 
         let known = designators(&s.project);
         let unknown: Vec<&String> = ds.iter().filter(|d| !known.contains(d)).collect();
         if !unknown.is_empty() {
-            return Err(Error::Refused(format!("no component {} in the design (designators are case sensitive; annotate first if parts are still R?)", unknown.iter().map(|d| d.as_str()).collect::<Vec<_>>().join(", "))));
+            return Err(super::channels::no_component(&s.project, unknown[0], &format!("no component {} in the design (designators are case sensitive; annotate first if parts are still R?)", unknown.iter().map(|d| d.as_str()).collect::<Vec<_>>().join(", "))));
         }
         let var = &mut s.project.variants[i];
         for d in ds {
@@ -154,7 +154,7 @@ cmd!(EXCLUDE, "project.variant.exclude", "Make Excluded From Variants", "Take pa
         let known = designators(&s.project);
         let unknown: Vec<&str> = ds.iter().filter(|d| !known.contains(d)).map(String::as_str).collect();
         if !unknown.is_empty() {
-            return Err(Error::Refused(format!("no component {} in the design (designators are case sensitive; annotate first if parts are still R?)", unknown.join(", "))));
+            return Err(super::channels::no_component(&s.project, unknown[0], &format!("no component {} in the design (designators are case sensitive; annotate first if parts are still R?)", unknown.join(", "))));
         }
         if s.project.variants.is_empty() {
             return Err(Error::Refused("the project has no variants, so every part is already fitted in every build (add one with project.variant.add)".into()));
@@ -201,7 +201,7 @@ fn known(p: &Project, d: &str) -> Result<()> {
     if designators(p).iter().any(|x| x == d) {
         return Ok(());
     }
-    Err(Error::Refused(format!("no component {d} in the design (designators are case sensitive; annotate first if parts are still R?)")))
+    Err(super::channels::no_component(p, d, &format!("no component {d} in the design (designators are case sensitive; annotate first if parts are still R?)")))
 }
 
 /// Set (or with an empty value remove) one parameter override; a part with overrides is fitted.
@@ -249,7 +249,7 @@ cmd!(ALTERNATE, "project.variant.alternate", "Alternate Part", "Fit library part
             return Ok(variant_json(var));
         }
         let lib = s.library.get(part).cloned().ok_or_else(|| Error::Refused(format!("no part `{part}` in the library (try library.search)")))?;
-        let own = s.project.sch_components().map(|(_, c)| c).find(|c| c.designator == a.designator).map(|c| c.footprints.first().cloned().unwrap_or_default());
+        let own = coppercraft_connect::channels::parts(&s.project).project.sch_components().map(|(_, c)| c).find(|c| c.designator == a.designator).map(|c| c.footprints.first().cloned().unwrap_or_default());
         let mut warning = None;
         if let Some(fp) = own.filter(|fp| !fp.is_empty() && *fp != lib.footprint.name) {
             warning = Some(format!("{part} has footprint {} but {} has {fp}: the board keeps {fp}, so check the alternate fits", lib.footprint.name, a.designator));
@@ -276,7 +276,8 @@ cmd!(CROSS_REFERENCE, "reports.component_cross_reference", "Component Cross Refe
         type Key = (usize, (String, u64, String));
         let mut rows: BTreeMap<Key, Vec<String>> = BTreeMap::new();
         let mut seen: BTreeMap<String, (usize, (String, u64, String))> = BTreeMap::new();
-        for (si, sheet) in p.sheets.iter().enumerate() {
+        let design = coppercraft_connect::channels::parts(p);
+        for (si, sheet) in design.instances.iter().map(|i| i.sheet).zip(&design.project.sheets) {
             for item in &sheet.items {
                 let sch::Kind::Component(c) = &item.kind else { continue };
                 if let Some(key) = seen.get(&c.designator) {

@@ -28,7 +28,8 @@ cmd!(PCB_SWAP_PINS, "pcb.swap_pins", "Swap Pins", "Swap the nets of two pads of 
             return Err(Error::Refused(format!("{} is the same pin twice", a.pins[0])));
         }
         let b = board_mut(s, a.board)?;
-        let c = b.components.iter_mut().find(|c| c.designator == d0).ok_or_else(|| Error::Refused(format!("no component {d0} on the board (update the PCB first)")))?;
+        let k = super::channels::part_index(b, d0, p0)?;
+        let c = &mut *b.components[k];
         let net = |c: &pcb::Component, p: &str| c.footprint.items.iter().find_map(|i| match &i.kind { pcb::Kind::Pad(pad) if pad.name == p => Some(pad.net.or(i.net)), _ => None });
         let (n0, n1) = (net(c, p0).ok_or_else(|| Error::Refused(format!("{d0} has no pad {p0}")))?, net(c, p1).ok_or_else(|| Error::Refused(format!("{d0} has no pad {p1}")))?);
         for item in &mut c.footprint.items {
@@ -53,15 +54,13 @@ fn pad_nets(b: &pcb::Board, c: &pcb::Component) -> BTreeMap<String, Option<Strin
     }).collect()
 }
 
-/// Schematic parts once each, by designator: (designator, unique id, first footprint).
-fn sch_parts(s: &Session) -> Vec<(String, String, String)> {
-    let mut v: Vec<(String, String, String)> = vec![];
-    for (_, c) in s.project.sch_components() {
-        if !v.iter().any(|p| p.0 == c.designator) {
-            v.push((c.designator.clone(), c.unique_id.clone(), c.footprints.first().cloned().unwrap_or_default()));
-        }
-    }
-    v
+/// Schematic parts once each, by designator: (designator, unique id, first footprint, whether it
+/// is one channel's part). A channel's part has its channel link for a unique id.
+fn sch_parts(s: &Session) -> Vec<(String, String, String, bool)> {
+    super::channels::wanted(&coppercraft_connect::channels::parts(&s.project)).into_iter().map(|w| {
+        let uid = if w.channel { w.link } else { w.part.unique_id };
+        (w.part.designator, uid, w.part.footprints.first().cloned().unwrap_or_default(), w.channel)
+    }).collect()
 }
 
 cmd!(PCB_COMPONENT_LINKS, "pcb.component_links", "Component Links", "List how each board part is tied to a schematic part, as Altium's Component Links dialog does. A board part is linked to the schematic part with the same unique id, else with the same designator. `links` has one row per part: `designator`, `schematic` (the linked schematic designator or null), `link` (\"unique_id\", \"designator\" or null), `footprint`, `schematic_footprint` and `status` (\"linked\", \"board only\" or \"schematic only\"). Fix a row with pcb.component_link.set.", edits: false,
@@ -110,8 +109,15 @@ cmd!(PCB_COMPONENT_LINK_SET, "pcb.component_link.set", "Link Component", "Tie bo
             return Err(Error::Refused(format!("no component {} on the board (update the PCB first)", a.component)));
         }
         let Some(existing) = sch_parts(s).into_iter().find(|p| p.0 == want) else {
-            return Err(Error::Refused(format!("no schematic component {want}: use a designator from pcb.component_links")));
+            return Err(super::channels::no_component(&s.project, want, &format!("no schematic component {want}: use a designator from pcb.component_links")));
         };
+        if existing.3 {
+            // The link names the channel, so only one board part can have it.
+            for c in &mut board_mut(s, a.board)?.components {
+                if c.designator == a.component { c.unique_id = existing.1.clone() } else if c.unique_id == existing.1 { c.unique_id.clear() }
+            }
+            return Ok(json!({"component": a.component, "schematic": want, "unique_id": existing.1}));
+        }
         let uid = if existing.1.is_empty() { super::sch_audit::unique_letters(s.project.new_id().0) } else { existing.1 };
         edit_sch_parts(s, |c| c.designator == want && c.unique_id != uid, |c| c.unique_id = uid.clone());
         if let Some(c) = board_mut(s, a.board)?.components.iter_mut().find(|c| c.designator == a.component) { c.unique_id = uid.clone() }
@@ -120,9 +126,11 @@ cmd!(PCB_COMPONENT_LINK_SET, "pcb.component_link.set", "Link Component", "Tie bo
 
 /// Designators renamed on the board: a board part the schematic lacks, paired with a schematic
 /// part the board lacks (matched by link, else by footprint and pad nets), as (schematic, board).
+/// Parts of a repeated sheet go by their channel's name on both sides.
 pub(crate) fn board_renames(s: &Session, b: &pcb::Board) -> Vec<(String, String)> {
     let mut sch_parts: Vec<sch::Component> = vec![];
-    for (_, c) in s.project.sch_components() {
+    let design = coppercraft_connect::channels::parts(&s.project);
+    for (_, c) in design.project.sch_components() {
         if !sch_parts.iter().any(|p| p.designator == c.designator) {
             sch_parts.push(c.clone());
         }
@@ -154,7 +162,8 @@ cmd!(SCH_UPDATE_FROM_PCB, "sch.update_from_pcb", "Update Schematics in Project",
         let mut warnings: Vec<String> = vec![];
 
         // 1. Designators renamed on the board.
-        let renames = board_renames(s, &b);
+        let (renames, why) = super::channels::drawn_renames(s, board_renames(s, &b));
+        warnings.extend(why);
         let renamed: HashMap<&str, &str> = renames.iter().map(|(o, n)| (o.as_str(), n.as_str())).collect();
         edit_sch_parts(s, |c| renamed.contains_key(c.designator.as_str()), |c| {
             if let Some(n) = renamed.get(c.designator.as_str()) {
@@ -165,16 +174,35 @@ cmd!(SCH_UPDATE_FROM_PCB, "sch.update_from_pcb", "Update Schematics in Project",
             changes.push(change("Change Designator", o.clone(), format!("{o} to {n}")));
         }
 
-        // 2. Footprints swapped on the board.
+        // The drawn part of each channel's part, and what the board has for it: a drawn part follows
+        // the board only where all its channels agree.
+        let design = coppercraft_connect::channels::parts(&s.project);
+        let names = design.drawn_names();
+        let compiled = design.project.into_owned();
+        let drawn = |d: &str| names.get(d).cloned().unwrap_or_else(|| d.to_string());
+        let mut channels: BTreeMap<String, Vec<&pcb::Component>> = BTreeMap::new();
         for c in &b.components {
+            if let Some(d) = names.get(&c.designator) {
+                channels.entry(d.clone()).or_default().push(c);
+            }
+        }
+        let first = |c: &pcb::Component| names.get(&c.designator).is_none_or(|d| channels[d][0].id == c.id);
+
+        // 2. Footprints swapped on the board.
+        for c in b.components.iter().filter(|c| first(c)) {
+            let drawn = drawn(&c.designator);
+            if let Some(other) = channels.get(&drawn).and_then(|all| all.iter().find(|o| o.footprint.name != c.footprint.name)) {
+                warnings.push(format!("{} has footprint {} on the board but {} has {}: they are channels of one part, {drawn}, so give them the same footprint first", c.designator, c.footprint.name, other.designator, other.footprint.name));
+                continue;
+            }
             let mut was = None;
-            edit_sch_parts(s, |sc| sc.designator == c.designator && sc.footprints.first() != Some(&c.footprint.name), |sc| {
+            edit_sch_parts(s, |sc| sc.designator == drawn && sc.footprints.first() != Some(&c.footprint.name), |sc| {
                 was = was.take().or(sc.footprints.first().cloned());
                 sc.footprints.retain(|f| *f != c.footprint.name);
                 sc.footprints.insert(0, c.footprint.name.clone());
             });
             if let Some(w) = was {
-                changes.push(change("Change Footprint", c.designator.clone(), format!("{w} to {}", c.footprint.name)));
+                changes.push(change("Change Footprint", drawn, format!("{w} to {}", c.footprint.name)));
             }
         }
 
@@ -205,8 +233,9 @@ cmd!(SCH_UPDATE_FROM_PCB, "sch.update_from_pcb", "Update Schematics in Project",
             }
             votes.into_iter().max_by_key(|v| v.1).map(|v| v.0.to_string()).or(n)
         };
+        let mut swaps: Vec<(&pcb::Component, BTreeMap<String, String>, HashMap<String, (String, sch::PinType)>)> = vec![];
         for c in &b.components {
-            let Some(symbol) = s.project.sch_components().find(|(_, sc)| sc.designator == c.designator).map(|(_, sc)| sc.symbol.clone()) else { continue };
+            let Some(symbol) = compiled.sch_components().find(|(_, sc)| sc.designator == c.designator).map(|(_, sc)| sc.symbol.clone()) else { continue };
             let off: Vec<(String, Option<String>, Option<String>)> = pad_nets(&b, c).into_iter().filter_map(|(pad, n)| {
                 let n = as_sch(n, &c.designator);
                 let want = netlist.net_of(&c.designator, &pad).map(str::to_string);
@@ -236,8 +265,21 @@ cmd!(SCH_UPDATE_FROM_PCB, "sch.update_from_pcb", "Update Schematics in Project",
                 continue;
             }
             let ident: HashMap<String, (String, sch::PinType)> = symbol.pins.iter().map(|p| (p.number.clone(), (p.name.clone(), p.electrical))).collect();
-            let swaps = |sc: &sch::Component| sc.designator == c.designator && sc.symbol.pins.iter().any(|p| to.get(&p.number).is_some_and(|n| ident.contains_key(n)));
-            edit_sch_parts(s, swaps, |sc| {
+            swaps.push((c, to, ident));
+        }
+        for (c, to, ident) in &swaps {
+            let drawn = drawn(&c.designator);
+            if let Some(all) = channels.get(&drawn) {
+                if !all.iter().all(|o| swaps.iter().any(|x| x.0.id == o.id && x.1 == *to)) {
+                    warnings.push(format!("{} has pins swapped on the board, but not every channel of {drawn} has the same swap: swap the same pins on {}, or run Update PCB to undo it", c.designator, all.iter().map(|o| o.designator.as_str()).filter(|d| *d != c.designator).collect::<Vec<_>>().join(", ")));
+                    continue;
+                }
+                if !first(c) {
+                    continue;
+                }
+            }
+            let hit = |sc: &sch::Component| sc.designator == drawn && sc.symbol.pins.iter().any(|p| to.get(&p.number).is_some_and(|n| ident.contains_key(n)));
+            edit_sch_parts(s, hit, |sc| {
                 for p in &mut sc.symbol.pins {
                     if let Some(new) = to.get(&p.number)
                         && let Some((name, ty)) = ident.get(new)
@@ -247,13 +289,13 @@ cmd!(SCH_UPDATE_FROM_PCB, "sch.update_from_pcb", "Update Schematics in Project",
                 }
             });
             let mut done: Vec<&String> = vec![];
-            for (spot, new) in &to {
+            for (spot, new) in to {
                 if done.contains(&spot) {
                     continue;
                 }
                 done.extend([spot, new]);
                 let name = |n: &str| ident.get(n).map_or(String::new(), |i| i.0.clone());
-                changes.push(change("Swap Pins", format!("{0}.{spot} and {0}.{new}", c.designator), format!("{} and {}", name(spot), name(new))));
+                changes.push(change("Swap Pins", format!("{drawn}.{spot} and {drawn}.{new}"), format!("{} and {}", name(spot), name(new))));
             }
         }
         Ok(json!({"changes": changes, "warnings": warnings}))

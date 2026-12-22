@@ -29,7 +29,7 @@ pub fn label(project: &Project, i: usize, name: &str) -> Option<String> {
         for it in &sh.items {
             let at = match &it.kind {
                 Kind::Port(p) if k != i && p.name == name => p.at,
-                Kind::SheetSymbol(ss) if crate::child_sheet(project, ss) == Some(i) && ss.entries.iter().any(|e| e.name == name) => ss.at,
+                Kind::SheetSymbol(ss) if crate::child_sheet(project, ss) == Some(i) && ss.entries.iter().any(|e| crate::channels::port_name(&e.name) == name) => ss.at,
                 _ => continue,
             };
             let r = match coppercraft_model::frame::zone_at(project, k, at) {

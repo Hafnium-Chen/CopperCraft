@@ -6,6 +6,7 @@
 //! join across sheets. Hidden pins join globally by name. A net takes its name from a net
 //! label, then a power port, a port, a sheet entry, or the first pin.
 
+pub mod channels;
 pub mod erc_options;
 pub mod harness;
 pub mod xref;
@@ -43,11 +44,23 @@ pub struct Netlist {
     /// net in that PCB net class).
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub params: BTreeMap<String, Vec<coppercraft_model::Param>>,
+    /// The drawn sheet of each compiled one: a sheet used by several channels is compiled once for
+    /// each. The first channel keeps the drawn sheet's index, so `items` finds it directly.
+    #[serde(skip)]
+    pub drawn: Vec<usize>,
+    /// The first channel (R1.1) of each repeated drawn part (R1), which [`Netlist::net_of`] also finds.
+    #[serde(skip)]
+    pub first_channel: BTreeMap<String, String>,
 }
 
 impl Netlist {
     pub fn net_of(&self, designator: &str, pin: &str) -> Option<&str> {
-        self.nets.iter().find(|n| n.pins.iter().any(|p| p.designator == designator && p.pin == pin)).map(|n| n.name.as_str())
+        let find = |d: &str| self.nets.iter().find(|n| n.pins.iter().any(|p| p.designator == d && p.pin == pin)).map(|n| n.name.as_str());
+        find(designator).or_else(|| find(self.first_channel.get(designator)?))
+    }
+    /// The nets a drawn object is on: one, or one for each channel of its sheet.
+    pub fn nets_at(&self, sheet: usize, id: coppercraft_model::Id) -> impl Iterator<Item = &str> {
+        self.drawn.iter().enumerate().filter(move |(_, d)| **d == sheet).filter_map(move |(si, _)| self.items.get(&(si, id)).map(String::as_str))
     }
     pub fn get(&self, name: &str) -> Option<&Net> {
         self.nets.iter().find(|n| n.name == name)
@@ -200,7 +213,7 @@ pub fn child_sheet(project: &Project, ss: &SheetSymbol) -> Option<usize> {
         .iter()
         .position(|s| !ss.file.is_empty() && low(&s.file) == low(&ss.file))
         .or_else(|| project.sheets.iter().position(|s| !ss.file.is_empty() && stem(&s.file) == stem(&ss.file)))
-        .or_else(|| project.sheets.iter().position(|s| !ss.name.is_empty() && low(&s.name) == low(&ss.name)))
+        .or_else(|| project.sheets.iter().position(|s| !ss.name.is_empty() && low(&s.name) == low(channels::symbol_name(&ss.name))))
 }
 
 fn group(uf: &mut Uf, global: &mut HashMap<(Strength, String), usize>, key: (Strength, String)) -> usize {
@@ -237,7 +250,12 @@ pub fn compiled(project: &Project) -> std::borrow::Cow<'_, Project> {
 }
 
 pub fn netlist(project: &Project) -> Netlist {
-    let project = &*compiled(project);
+    netlist_of(&channels::expand(project))
+}
+
+/// The netlist of an expanded design, with sheet indexes into `design.project`.
+pub fn netlist_of(design: &channels::Design) -> Netlist {
+    let project = &*design.project;
     let mut psets: Vec<(usize, Vec<coppercraft_model::Param>)> = vec![];
     // Parameter sets whose tip sits on a blanket edge belong to the blanket, not to a net.
     let mut on_blanket: HashSet<usize> = HashSet::new();
@@ -254,7 +272,9 @@ pub fn netlist(project: &Project) -> Netlist {
     let mut pins: Vec<(usize, PinRef)> = vec![];
     let mut names: Vec<(usize, Strength, String, usize)> = vec![];
     let mut global: HashMap<(Strength, String), usize> = HashMap::new();
-    let mut warnings = vec![];
+    let mut warnings: Vec<String> = design.issues.iter().map(|i| i.message.clone()).collect();
+    // `Repeat(SIG)` entries: (sheet, child, port, node of what the entry is wired to, channel).
+    let mut fans: Vec<(usize, usize, String, Option<String>, channels::Repeat)> = vec![];
     // (sheet, name, node, touches a bus) for ports; entries carry the symbol's child sheet.
     let mut ports: Vec<(usize, String, usize, bool)> = vec![];
     let mut entries: Vec<(usize, usize, String, usize, bool)> = vec![]; // (sheet, child, name, node, on bus)
@@ -358,7 +378,12 @@ pub fn netlist(project: &Project) -> Netlist {
                 Kind::SheetSymbol(ss) => {
                     let child = child_sheet(project, ss).filter(|&c| c != si);
                     symbol_notes.push((si, ss.name.clone(), child));
+                    let repeat = design.repeats.get(&(si, ii)).copied();
                     for e in &ss.entries {
+                        if let (Some(r), Some(c), Some(port)) = (repeat, child, channels::repeat_port(&e.name)) {
+                            fans.push((si, c, port.to_string(), fan_bus(sheet, entry_point(ss, e), port), r));
+                            continue;
+                        }
                         let n = uf.add();
                         names.push((n, Strength::Entry, e.name.clone(), si));
                         let at = entry_point(ss, e);
@@ -494,6 +519,28 @@ pub fn netlist(project: &Project) -> Netlist {
         }
     }
 
+    // A Repeat entry gives each channel's port the matching member of the bus it is wired to.
+    for (si, child, name, bus, ch) in &fans {
+        let (parent, below) = (&project.sheets[*si].name, &project.sheets[*child].name);
+        let mut on_port = ports.iter().filter(|p| p.0 == *child && p.1 == *name).map(|p| p.2).peekable();
+        if on_port.peek().is_none() {
+            warnings.push(format!("sheet entry Repeat({name}) on {parent} has no port {name} on sheet {below}"));
+        }
+        let Some(bus) = bus else {
+            warnings.push(format!("sheet entry Repeat({name}) on {parent} is not wired to a bus with a range, so its channels are not joined to {parent}; end its wire on a bus labelled {name}[{}..{}]", ch.first, ch.last));
+            continue;
+        };
+        let (_, a, b, _) = bus_range(bus).unwrap_or_default();
+        // Channel 3 takes member 3; when the bus counts differently (D[0..3] for channels 1 to 4), the third takes the third.
+        let k = if (a.min(b)..=a.max(b)).contains(&ch.first) && (a.min(b)..=a.max(b)).contains(&ch.last) { (ch.index - a).unsigned_abs() } else { (ch.index - ch.first) as u64 };
+        if a.abs_diff(b) < ch.last.abs_diff(ch.first) {
+            warnings.push(format!("bus {bus} on {parent} has {} nets but Repeat({name}) needs {}, one for each channel", a.abs_diff(b) + 1, ch.last - ch.first + 1));
+        }
+        let Some(member) = expand(bus).into_iter().nth(k as usize) else { continue };
+        let net = group(&mut uf, &mut global, (Strength::Label, label_key(*si, &member)));
+        on_port.for_each(|n| uf.join(n, net));
+    }
+
     // Harnesses: an entry joins the same-named entry on every connector of its signal harness.
     let mut shared: HashMap<(usize, &str), usize> = HashMap::new();
     for (si, ii, name, n) in &harness_nodes {
@@ -507,6 +554,7 @@ pub fn netlist(project: &Project) -> Netlist {
         }
     }
 
+    let suffix_of = |si: usize| design.instances.get(si).map_or("", |i| i.suffix.as_str());
     // Group pins and names by root.
     type Group = (BTreeSet<PinRef>, Vec<(Strength, String, usize)>);
     let mut groups: BTreeMap<usize, Group> = BTreeMap::new();
@@ -525,15 +573,18 @@ pub fn netlist(project: &Project) -> Netlist {
             continue;
         }
         nm.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2)));
+        // A name local to one channel carries the channel; one that channels share does not.
+        let suffix = nm.iter().take_while(|x| (x.0, &x.1) == (nm[0].0, &nm[0].1)).map(|x| suffix_of(x.2).to_string()).reduce(|a, b| channels::common(&a, &b)).unwrap_or_default();
         nm.dedup_by(|a, b| a.0 == b.0 && a.1 == b.1);
         let (name, sheet) = match nm.first() {
             Some((_, n, si)) => {
-                // Two different names from labels, power ports or ports are a conflict.
-                let others: BTreeSet<&str> = nm.iter().filter(|x| x.0 > Strength::Entry && x.1 != *n).map(|x| x.1.as_str()).collect();
+                // Two different names from labels, power ports or ports are a conflict; a repeated
+                // sheet's port has to join nets of other names.
+                let others: BTreeSet<&str> = nm.iter().filter(|x| x.0 > Strength::Entry && x.1 != *n && !(x.0 == Strength::Port && !suffix_of(x.2).is_empty())).map(|x| x.1.as_str()).collect();
                 if !others.is_empty() {
                     warnings.push(format!("net {n} also named {}", others.into_iter().collect::<Vec<_>>().join(", ")));
                 }
-                (n.clone(), *si)
+                (channels::net_name(n, &suffix), *si)
             }
             None if pins.len() < 2 => continue,
             None => {
@@ -575,7 +626,60 @@ pub fn netlist(project: &Project) -> Netlist {
             None => warnings.push(format!("a parameter set ({}) touches no net; put its tip on a wire", ps.iter().map(|p| format!("{}={}", p.name, p.value)).collect::<Vec<_>>().join(", "))),
         }
     }
-    Netlist { nets: out, warnings, items, port_groups, params }
+    if project.sheets.len() > design.instances.iter().map(|i| i.sheet + 1).max().unwrap_or(0) {
+        // Each channel says the same of its own copy of the sheet.
+        let mut said = HashSet::new();
+        warnings.retain(|w| said.insert(w.clone()));
+    }
+    // A drawn sheet's own index holds its first channel.
+    let mut first_channel = BTreeMap::new();
+    for (k, i) in design.instances.iter().enumerate().filter(|(k, i)| *k == i.sheet && !i.suffix.is_empty()) {
+        for item in &project.sheets[k].items {
+            if let Kind::Component(c) = &item.kind && let Some(d) = c.designator.strip_suffix(i.suffix.as_str()) {
+                first_channel.insert(d.to_string(), c.designator.clone());
+            }
+        }
+    }
+    Netlist { nets: out, warnings, items, port_groups, params, drawn: design.instances.iter().map(|i| i.sheet).collect(), first_channel }
+}
+
+/// The range name of the bus a `Repeat(port)` entry at `at` reaches: on the bus itself, or through
+/// a wire (and bus entry) that ends on it. Without a drawn way there, a bus named after the port.
+fn fan_bus(sheet: &coppercraft_model::sch::Sheet, at: Point, port: &str) -> Option<String> {
+    let touch = |p: Point, line: &[Point]| line.windows(2).any(|w| on(p, w[0], w[1]));
+    let of = |bus: bool| {
+        let mut out: Vec<Vec<Point>> = vec![];
+        for i in &sheet.items {
+            match &i.kind {
+                Kind::Bus { points, .. } if bus => out.push(points.clone()),
+                Kind::Wire { points, .. } if !bus => out.push(points.clone()),
+                Kind::BusEntry { a, b } if !bus => out.push(vec![*a, *b]),
+                _ => {}
+            }
+        }
+        out
+    };
+    // Everything joined end to end with the lines already in `net`.
+    let flood = |lines: &[Vec<Point>], mut net: Vec<bool>| {
+        loop {
+            let more: Vec<usize> = (0..lines.len()).filter(|&i| !net[i] && (0..lines.len()).any(|j| net[j] && meet(&lines[i], &lines[j]))).collect();
+            if more.is_empty() { return net }
+            more.into_iter().for_each(|i| net[i] = true);
+        }
+    };
+    let (wires, buses) = (of(false), of(true));
+    let mine = flood(&wires, wires.iter().map(|w| touch(at, w)).collect());
+    let reached = |b: &Vec<Point>| touch(at, b) || wires.iter().zip(&mine).any(|(w, m)| *m && [w.first(), w.last()].into_iter().flatten().any(|p| touch(*p, b)));
+    let mine = flood(&buses, buses.iter().map(reached).collect());
+    let ranges: Vec<(&str, Point)> = sheet.items.iter().filter_map(|i| if let Kind::NetLabel(l) = &i.kind { bus_range(&l.text).map(|_| (l.text.as_str(), l.at)) } else { None }).collect();
+    let on_mine = |p: Point| buses.iter().zip(&mine).any(|(b, m)| *m && touch(p, b));
+    ranges.iter().find(|r| on_mine(r.1)).or_else(|| ranges.iter().find(|r| bus_range(r.0).is_some_and(|b| b.0 == port && b.3.is_empty()))).map(|r| r.0.to_string())
+}
+
+/// Whether an end of one line lies on the other.
+fn meet(a: &[Point], b: &[Point]) -> bool {
+    let ends = |x: &[Point], y: &[Point]| [x.first(), x.last()].into_iter().flatten().any(|p| y.windows(2).any(|w| on(*p, w[0], w[1])));
+    ends(a, b) || ends(b, a)
 }
 
 #[cfg(test)]
@@ -1007,5 +1111,154 @@ mod tests {
         place(&mut p.sheets[0], "RES-0603", "R9", (1000.0, 1400.0), 90.0); // pin ends (1000,1200) and (1000,1600)
         wire(&mut p.sheets[0], &[(1000.0, 1200.0), (1200.0, 1200.0)]);
         assert_eq!(netlist(&p).net_of("R1", "2"), Some("NetR1_2"));
+    }
+    /// Child: port SIG - R2.1, R2.2 - label MID. `tops` are the symbols on Top, one per 2000 mil.
+    fn repeated(tops: &[(&str, &[&str])]) -> Project {
+        let mut p = two_sheets();
+        let mut top = named("Top");
+        for (i, (name, entries)) in tops.iter().enumerate() {
+            let y = 20000.0 - 2000.0 * i as f64;
+            symbol(&mut top, "Child", (1600.0, y), entries);
+            if let Kind::SheetSymbol(ss) = &mut top.items.last_mut().unwrap().kind {
+                ss.name = (*name).into();
+            }
+        }
+        let child = &mut *p.sheets[1];
+        wire(child, &[(1200.0, 1000.0), (1400.0, 1000.0)]);
+        label(child, "MID", (1400.0, 1000.0));
+        p.sheets[0] = top.into();
+        p
+    }
+    fn parts(p: &Project) -> Vec<String> {
+        let d = channels::expand(p);
+        let mut v: Vec<String> = d.project.sch_components().map(|(_, c)| c.designator.clone()).collect();
+        v.sort();
+        v
+    }
+
+    #[test]
+    fn a_sheet_used_once_compiles_as_drawn() {
+        let p = two_sheets();
+        let d = channels::expand(&p);
+        assert!(matches!(d.project, std::borrow::Cow::Borrowed(_)) && !d.repeated() && d.issues.is_empty());
+        let n = netlist(&p);
+        assert_eq!(n.net_of("R1", "2"), n.net_of("R2", "1"));
+        // Repeat(X, 3, 3) is one channel, and one use keeps the plain name.
+        assert_eq!(parts(&repeated(&[("Repeat(Ch, 3, 3)", &[])])), ["R2"]);
+    }
+
+    #[test]
+    fn two_symbols_for_one_sheet_are_two_channels() {
+        let mut p = repeated(&[("A", &["SIG"]), ("B", &["SIG"])]);
+        assert_eq!(parts(&p), ["R2.1", "R2.2"]);
+        let n = netlist(&p);
+        assert_ne!(n.net_of("R2.1", "1"), n.net_of("R2.2", "1"), "{:?}", n.nets);
+        assert_eq!((n.net_of("R2.1", "2"), n.net_of("R2.2", "2")), (Some("MID.1"), Some("MID.2")));
+        // The drawn part stands for its first channel; the drawn label is on a net in each.
+        assert_eq!(n.net_of("R2", "2"), Some("MID.1"));
+        let label = p.sheets[1].items.last().unwrap().id;
+        assert_eq!(n.nets_at(1, label).collect::<Vec<_>>(), ["MID.1", "MID.2"]);
+        assert_eq!(channels::names(&p, "R2"), ["R2.1", "R2.2"]);
+        // One wire to both entries joins the channels, on purpose.
+        wire(&mut p.sheets[0], &[(1600.0, 19800.0), (1600.0, 17800.0)]);
+        let n = netlist(&p);
+        assert_eq!(n.net_of("R2.1", "1"), n.net_of("R2.2", "1"));
+        // A power port is shared under every scope; a global label too when labels are global.
+        power(&mut p.sheets[1], "GND", (800.0, 1000.0));
+        assert_eq!(netlist(&p).net_of("R2.1", "1"), Some("GND"));
+        p.params.push(coppercraft_model::Param { name: SCOPE_PARAM.into(), value: "Global".into() });
+        let n = netlist(&p);
+        assert_eq!((n.net_of("R2.1", "2"), n.net_of("R2.2", "2")), (Some("MID"), Some("MID")));
+    }
+
+    #[test]
+    fn repeat_names_channels_by_its_range_and_fans_a_bus_out() {
+        let mut p = repeated(&[("Repeat(Ch, 2, 4)", &["Repeat(SIG)"])]);
+        assert_eq!(parts(&p), ["R2.2", "R2.3", "R2.4"]);
+        // Entry at (1600, 19800), on a bus D[1..4]; R9 on D3.
+        let top = &mut *p.sheets[0];
+        push(top, Kind::Bus { points: vec![pt(mil(1000.0), mil(19800.0)), pt(mil(1600.0), mil(19800.0))], style: Default::default() });
+        label(top, "D[1..4]", (1000.0, 19800.0));
+        place(top, "RES-0603", "R9", (5000.0, 5000.0), 0.0);
+        wire(top, &[(5200.0, 5000.0), (5400.0, 5000.0)]);
+        label(top, "D3", (5400.0, 5000.0));
+        let n = netlist(&p);
+        assert_eq!(n.net_of("R9", "2"), n.net_of("R2.3", "1"), "{:?} {:?}", n.nets, n.warnings);
+        assert!(n.net_of("R9", "2").is_some());
+        assert_eq!((n.net_of("R2.2", "1"), n.net_of("R2.4", "1")), (Some("SIG.2"), Some("SIG.4")));
+        assert_eq!(n.warnings, Vec::<String>::new());
+        // A plain entry on a Repeat joins every channel.
+        let p = repeated(&[("Repeat(Ch, 1, 2)", &["SIG"])]);
+        let n = netlist(&p);
+        assert_eq!(n.net_of("R2.1", "1"), n.net_of("R2.2", "1"));
+        assert!(n.net_of("R2.1", "1").is_some());
+    }
+
+    #[test]
+    fn bad_repeats_say_what_is_wrong() {
+        let why = |name: &str| {
+            let d = channels::expand(&repeated(&[(name, &[])])).issues;
+            d.first().map(|i| i.message.clone()).unwrap_or_default()
+        };
+        assert!(why("Repeat(Ch, 4, 1)").contains("the first channel 4 is after the last 1"), "{}", why("Repeat(Ch, 4, 1)"));
+        assert!(why("Repeat(Ch, 1)").contains("needs a name, a first channel and a last"));
+        assert!(why("Repeat(Ch, a, b)").contains("whole numbers"));
+        assert!(why("Repeat(Ch, -1, 2)").contains("negative"));
+        assert!(why("Repeat(Ch, 0, 9000000000000000000)").contains("more than"));
+        let p = repeated(&[("Repeat(A, 1, 2)", &[]), ("Repeat(B, 2, 3)", &[])]);
+        let d = channels::expand(&p);
+        assert!(d.issues.len() == 1 && d.issues[0].message.contains("both make channel 2"), "{:?}", d.issues);
+        assert_eq!(parts(&p), ["R2.1", "R2.2"]);
+        // A plain symbol takes a number the Repeat leaves free.
+        assert_eq!(parts(&repeated(&[("X", &[]), ("Repeat(A, 1, 2)", &[])])), ["R2.1", "R2.2", "R2.3"]);
+    }
+
+    #[test]
+    fn repeats_nest_and_loops_are_refused() {
+        // Top has two Mid; Mid has two Child, whose part is R2.
+        let mut p = repeated(&[("A", &[]), ("B", &[])]);
+        let mut mid = named("Mid");
+        place(&mut mid, "RES-0603", "R5", (9000.0, 9000.0), 0.0);
+        symbol(&mut mid, "Child", (1600.0, 4000.0), &[]);
+        symbol(&mut mid, "Child", (1600.0, 2000.0), &[]);
+        let mut top = named("Top");
+        symbol(&mut top, "Mid", (1600.0, 4000.0), &[]);
+        symbol(&mut top, "Mid", (1600.0, 2000.0), &[]);
+        p.sheets[0] = top.into();
+        p.sheets.push(mid.into());
+        assert_eq!(parts(&p), ["R2.1.1", "R2.1.2", "R2.2.1", "R2.2.2", "R5.1", "R5.2"]);
+        let n = netlist(&p);
+        assert_eq!(n.net_of("R2.2.1", "2"), Some("MID.2.1"), "{:?}", n.nets);
+        // Child opens Mid again: the loop is cut and reported.
+        symbol(&mut p.sheets[1], "Mid", (9000.0, 4000.0), &[]);
+        let d = channels::expand(&p);
+        assert!(d.issues.iter().any(|i| i.message.contains("would never end")), "{:?}", d.issues);
+        // A sheet that opens itself.
+        let mut p = two_sheets();
+        symbol(&mut p.sheets[1], "Child", (9000.0, 4000.0), &[]);
+        assert!(netlist(&p).warnings.iter().any(|w| w.contains("would never end")));
+    }
+
+    #[test]
+    fn links_stay_when_symbols_move_or_are_added() {
+        let link = |p: &Project, name: &str| {
+            let d = channels::expand(p);
+            d.project.sch_components().find(|(_, c)| c.designator == name).unwrap().1.unique_id.clone()
+        };
+        let mut p = repeated(&[("A", &[]), ("B", &[])]);
+        let (one, two) = (link(&p, "R2.1"), link(&p, "R2.2"));
+        assert!(one != two && channels::linked_item(&one).is_some());
+        symbol(&mut p.sheets[0], "Child", (9000.0, 30000.0), &[]);
+        if let Kind::SheetSymbol(ss) = &mut p.sheets[0].items[0].kind {
+            ss.at.x += 1000;
+        }
+        assert_eq!((link(&p, "R2.1"), link(&p, "R2.2")), (one, two.clone()));
+        // Without A, B is channel 1 and its parts keep their link.
+        p.sheets[0].items.remove(0);
+        assert_eq!(link(&p, "R2.1"), two);
+        // Alone, B's part has its plain name and the same link.
+        p.sheets[0].items.pop();
+        let d = channels::expand(&p);
+        assert_eq!(d.link(1, channels::linked_item(&two).unwrap()), two);
     }
 }
