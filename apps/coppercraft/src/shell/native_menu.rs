@@ -478,12 +478,12 @@ mod tests {
         s.dispatch("app.new.library.pcb_library");
         assert_eq!(s.menu_set(), MenuSet::PcbLib);
         let labels = |s: &Shell| s.menus_of(s.menu_set()).iter().map(|n| n.label.clone()).collect::<Vec<_>>();
-        assert_eq!(labels(&s), ["File", "Edit", "View", "Place", "Tools", "Reports", "Window", "Help"]);
+        assert_eq!(labels(&s), ["File", "Edit", "View", "Project", "Place", "Tools", "Reports", "Window", "Help"]);
         let tools = s.menus_of(MenuSet::PcbLib).iter().find(|n| n.label == "Tools").unwrap();
         assert!(tools.children.iter().any(|n| n.command.as_deref() == Some("part.wizard")));
         s.dispatch("app.new.library.schematic_library");
         assert_eq!(s.menu_set(), MenuSet::SchLib);
-        assert_eq!(labels(&s), ["File", "Edit", "View", "Place", "Tools", "Reports", "Window", "Help"]);
+        assert_eq!(labels(&s), ["File", "Edit", "View", "Project", "Place", "Tools", "Reports", "Window", "Help"]);
         // The native bar built for each set carries that set's own Place menu.
         let place = |set| dump(&s.native_bar(set))["menus"].as_array().unwrap().iter().find(|m| m["label"] == "Place").cloned().unwrap();
         assert_ne!(place(MenuSet::PcbLib), place(MenuSet::Pcb));

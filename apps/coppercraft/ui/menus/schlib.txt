@@ -1,4 +1,4 @@
-# Altium Designer Schematic Library editor menus: the ones that differ from the Schematic Editor. File, Edit, View, Window and Help are the Schematic Editor's (see Ui::load).
+# Altium Designer Schematic Library editor menus: the ones that differ from the Schematic Editor. File, Edit, View, Project, Window and Help are the Schematic Editor's (see Ui::load).
 Place
   Pin                                           part.tool.pin
   Line                                          part.tool.line

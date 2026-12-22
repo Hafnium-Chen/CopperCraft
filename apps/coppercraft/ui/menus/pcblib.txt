@@ -1,4 +1,4 @@
-# Altium Designer PCB Library editor menus: the ones that differ from the PCB Editor. File, Edit, View, Window and Help are the PCB Editor's (see Ui::load).
+# Altium Designer PCB Library editor menus: the ones that differ from the PCB Editor. File, Edit, View, Project, Window and Help are the PCB Editor's (see Ui::load).
 Place
   Arc
     Arc (Center)                                pcb.place.arc
