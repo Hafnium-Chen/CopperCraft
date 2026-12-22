@@ -125,6 +125,9 @@ pub type Made<'a> = dyn Fn(&Kind) -> Option<Vec<(String, Vec<u8>)>> + 'a;
 fn generate(out: &Output, project: &Project, board_index: Option<usize>, variant: Option<&str>, ctx: &Ctx, warnings: &mut Vec<String>, made: &Made) -> Result<Vec<(String, Vec<u8>)>> {
     let bi = board_index.unwrap_or(0);
     let board = &project.boards[bi];
+    if matches!(out.kind, Kind::Gerber(_) | Kind::NcDrill(_) | Kind::GerberJob(_)) {
+        coppercraft_gerber::check_vias(board).map_err(Error::Vias)?;
+    }
     Ok(match &out.kind {
         Kind::Gerber(s) => gerber_files(board, s, &[".gbr"], true),
         Kind::NcDrill(s) => gerber_files(board, s, &[".drl"], false),
