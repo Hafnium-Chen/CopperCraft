@@ -337,17 +337,32 @@ impl Shell {
     pub(super) fn messages_panel(&mut self, ui: &mut egui::Ui) {
         // Chips with counts, the text filter and Clear.
         let counts: Vec<usize> = (0..5).map(|c| self.messages.items.iter().filter(|m| m.dest() == Dest::Messages && in_chip(m, c) && !(matches!(c, 3 | 4) && m.sev == Sev::Info)).count()).collect();
-        let narrow = ui.available_width() < 460.0;
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 3.0;
-            ui.spacing_mut().button_padding.x = 3.0;
+        // Taken before the toolbar, which would widen the panel's contents if it did not fit.
+        let total = ui.available_width();
+        let narrow = total < 460.0;
+        let chips = |ui: &mut egui::Ui, view: &mut View| {
             const SHORT: [&str; 5] = ["Err", "Warn", "Info", "DRC", "ERC"];
             for (i, name) in CHIPS.iter().enumerate() {
                 let label = format!("{} {}", if narrow { SHORT[i] } else { *name }, counts[i]);
-                let r = ui.selectable_label(self.msg_view.on[i], egui::RichText::new(label).size(11.0));
+                let r = ui.selectable_label(view.on[i], egui::RichText::new(label).size(11.0));
                 if r.on_hover_text(*name).clicked() {
-                    self.msg_view.on[i] = !self.msg_view.on[i];
+                    view.on[i] = !view.on[i];
                 }
+            }
+        };
+        // A narrow panel has no room for the filter and Clear beside the chips: they go below.
+        if narrow {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 3.0;
+                ui.spacing_mut().button_padding.x = 3.0;
+                chips(ui, &mut self.msg_view);
+            });
+        }
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 3.0;
+            ui.spacing_mut().button_padding.x = 3.0;
+            if !narrow {
+                chips(ui, &mut self.msg_view);
             }
             let w = (ui.available_width() - 44.0).max(40.0);
             ui.add(egui::TextEdit::singleline(&mut self.msg_view.filter).hint_text("Filter").desired_width(w));
@@ -356,7 +371,6 @@ impl Shell {
                 self.msg_view.sel = None;
             }
         });
-        let total = ui.available_width();
         let wide = total >= 520.0;
         let mut widths = self.msg_view.widths;
         if !wide {
@@ -866,6 +880,32 @@ mod tests {
         assert_eq!(date(0, -3600), "1969-12-31");
         assert_eq!(date(0, 0), "1970-01-01");
         assert_eq!(date(86_399, 3600), "1970-01-02");
+    }
+
+    #[test]
+    fn everything_fits_the_panel_at_default_dock_width() {
+        let ctx = egui::Context::default();
+        let mut shell = Shell::new(&ctx, None);
+        shell.messages = msgs();
+        for _ in 0..2000 {
+            shell.messages.note(Sev::Error, Kind::Drc, "", "Short".into());
+        }
+        shell.messages.note(Sev::Warning, Kind::Transfer, "", "a long warning ".repeat(20));
+        shell.msg_view.sort = (6, false);
+        for width in [240.0, 264.0, 459.0, 460.0, 700.0] {
+            let screen_rect = Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(width, 400.0)));
+            for _ in 0..2 {
+                let mut out = ctx.run_ui(egui::RawInput { screen_rect, ..Default::default() }, |ui| shell.messages_panel(ui));
+                out.textures_delta.clear();
+                let right = |want: &str| out.shapes.iter().filter_map(|s| match &s.shape {
+                    egui::Shape::Text(t) if t.galley.job.text.starts_with(want) => Some(t.galley.rect.right() + t.pos.x),
+                    _ => None,
+                }).fold(f32::NAN, f32::max);
+                for want in ["Clear", "Filter", "ERC", "Message", "a long warning"] {
+                    assert!(right(want) <= width, "{want} ends at {} in a panel {width} wide", right(want));
+                }
+            }
+        }
     }
 
     #[test]
