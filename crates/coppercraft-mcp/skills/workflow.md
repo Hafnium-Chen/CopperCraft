@@ -34,16 +34,19 @@ as the open project, then `project.save`. From a shell: `coppercraft-cli convert
    A net label names the net at a wire or pin end: `sch.place.net_label {"sheet": 0, "at": [...], "text": "SDA", "angle": 180}`;
    `angle` points it away from that end (0 for a pin on a part's right side, 180 for the left; it still reads left to right).
    Check with `design.netlist {}`. A pin left open on purpose (USB D+/D-, SBU, an NC pin) gets
-   `sch.place.no_erc {"pin": "J1.SBU1"}`; then `sch.erc {}` must return `count: 0` (it reports unnumbered or
+   `sch.place.no_erc {"pin": "J1.A8"}` (a USB-C SBU1); then `sch.erc {}` must return `count: 0` (it reports unnumbered or
    repeated designators, open pins, single-pin nets and undriven power, each with a `fix`).
 - ERC options (Project Options): `sch.erc.options {}` shows the pin connection matrix and levels; `sch.erc.set_matrix {a, b, level}` changes how two pin types on one net are reported (Altium defaults, `pin_conflict`); `sch.erc.set_level {kind, level}` sets a violation kind to No Report, Warning, Error or Fatal Error. `sch.erc` reports Fatal Error as `fatal` and counts it as a blocking error.
    Starter parts get an orderable MPN and Manufacturer from their value when placed (resistors `"5.1k"`,
    capacitors `"1u"`, LEDs `"Red"`, LDOs `"3.3V"`); for anything else give `mpn` (and `manufacturer`) to
    `sch.place.part`, or set it later by designator: `sch.set_param {"designator": "C1", "name": "MPN", "value": "CL10C180JB8NNNC"}`.
+   USB-C receptacle (`USB-C-16P`): pins go by contact number, not signal name (`inspect.pins` lists both):
+   VBUS `A4B9` and `B4A9`, GND `A1B12` and `B1A12`, CC1 `A5`, CC2 `B5`, D+ `A6` and `B6`, D- `A7` and `B7`,
+   SBU1 `A8`, SBU2 `B8`, shell `S1`. Connect every one of the repeated pins (`sch.connect {"from": "J1.B4A9", "to": "J1.A4B9"}`).
    USB-C power input (a 5 V sink): the receptacle's CC1 and CC2 pins are real signals, so leave neither open. Hang a 5.1k
    resistor from each to ground and the source will supply 5 V; ERC flags an unwired CC pin as `unconnected_pin`.
    Place `RES-0402` twice with value `5.1k`, then (R1 on CC1, R2 on CC2, each pin 1 to a GND port):
-   `sch.connect {"from": "J1.CC1", "to": "R1.2"}`, `sch.connect {"from": "J1.CC2", "to": "R2.2"}`,
+   `sch.connect {"from": "J1.A5", "to": "R1.2"}`, `sch.connect {"from": "J1.B5", "to": "R2.2"}`,
    `sch.connect {"from": "R1.1", "to": ["900mil", "5400mil"]}`, `sch.connect {"from": "R2.1", "to": ["1200mil", "5400mil"]}`,
    and `sch.place.power_port {"sheet": 0, "at": ["900mil", "5400mil"], "net": "GND", "style": "power_ground", "angle": 270}` at each point.
    `examples/rp2040-min/design.json` does this for a USB-C, ESD, LDO and MCU board.
@@ -525,7 +528,7 @@ Then save and make fab files:
 
 ## Electrical rule waivers
 
-- Use `sch.place.no_erc {pin: "J1.SBU1"}` to waive the unconnected or single-pin check at a pin. Add `violation: "pin_conflict"` or another electrical kind reported by `sch.erc` to waive only that kind. A marker at `{sheet, at}` on a blanket edge applies the same rule inside the blanket. Rule-specific waivers are stored in the native project and omitted from Altium and KiCad exports.
+- Use `sch.place.no_erc {pin: "J1.A8"}` to waive the unconnected or single-pin check at a pin. Add `violation: "pin_conflict"` or another electrical kind reported by `sch.erc` to waive only that kind. A marker at `{sheet, at}` on a blanket edge applies the same rule inside the blanket. Rule-specific waivers are stored in the native project and omitted from Altium and KiCad exports.
 
 ## Hierarchy, buses and sheet properties
 

@@ -16,6 +16,15 @@ pub(crate) fn pin_ref(s: &str) -> Result<(&str, &str)> {
     s.rsplit_once('.').ok_or_else(|| Error::Refused(format!("`{s}` is not a pin (write it as R1.2)")))
 }
 
+/// For a pin reference that matched no number: when it is a pin's name, the numbers to use.
+pub(crate) fn name_hint(p: &coppercraft_model::Project, des: &str, name: &str) -> String {
+    let mut refs: Vec<String> = p.sch_components().filter(|(_, c)| c.designator == des)
+        .flat_map(|(_, c)| c.symbol.pins.iter().filter(|q| (q.part == 0 || q.part == c.part) && q.name.eq_ignore_ascii_case(name)).map(|q| format!("{des}.{}", q.number)))
+        .collect();
+    refs.dedup();
+    if refs.is_empty() { String::new() } else { format!(": {name} is a pin name, and pins are written by number: {} (connect each one)", refs.join(", ")) }
+}
+
 /// Where a schematic pin's wire end is, and the sheet it is on.
 fn sch_pin(s: &Session, r: &str) -> Result<(usize, Point)> {
     let (des, num) = pin_ref(r)?;
@@ -29,7 +38,7 @@ fn sch_pin(s: &Session, r: &str) -> Result<(usize, Point)> {
             }
         }
     }
-    Err(Error::Refused(format!("no schematic pin {r}")))
+    Err(Error::Refused(format!("no schematic pin {r}{}", name_hint(&s.project, des, num))))
 }
 
 cmd!(LIB_SEARCH, "library.search", "Search Parts", "Search the parts library by words in the id, MPN, description or parameters, best match first (every word must match; a misspelt word like resitor still finds the part). Narrow it with `package` (a word of the footprint name: 0603, SOIC), `category` (Resistor, Capacitor, Inductor, Diode, Transistor, IC, Crystal, Connector, Switch...), `trust` (verified, reference-checked or unverified), `has_mpn` and `params` ({\"Tolerance\": \"1%\"}). Gives at most `limit` parts (default 25) as `{id, mpn, manufacturer, description, category, package, trust, pins (a count), params, source, duplicate_mpn}`; `pins: true` adds the pin list. `duplicate_mpn` is true when another part with a different id has the same MPN.", edits: false,
@@ -432,7 +441,7 @@ cmd!(PCB_OUTLINE_RECT, "pcb.outline.rect", "Board Shape: Rectangle", "Make the b
 pub(crate) fn board_pad(b: &pcb::Board, r: &str) -> Result<(Point, pcb::Layer, Option<pcb::NetId>)> {
     let (des, num) = pin_ref(r)?;
     let c = b.components.iter().find(|c| c.designator == des).ok_or_else(|| Error::Refused(format!("no component {des} on the board (update the PCB first)")))?;
-    let pad = c.footprint.items.iter().find_map(|i| match &i.kind { pcb::Kind::Pad(p) if p.name == num => Some(p), _ => None }).ok_or_else(|| Error::Refused(format!("{des} has no pad {num}")))?;
+    let pad = c.footprint.items.iter().find_map(|i| match &i.kind { pcb::Kind::Pad(p) if p.name == num => Some(p), _ => None }).ok_or_else(|| Error::Refused(format!("{des} has no pad {num} (pads go by number, not signal name: inspect.pins lists both)")))?;
     let last = pcb::Layer::Copper(b.stack.copper_count().max(2) as u8 - 1);
     let layer = match pad.layer {
         pcb::Layer::Copper(0) if c.bottom() => last,
@@ -593,6 +602,26 @@ pub(super) fn project_dir(p: &std::path::Path) -> std::path::PathBuf {
 mod tests {
     use crate::Session;
     use coppercraft_model::pcb;
+
+    #[test]
+    fn usb_c_pins_go_by_contact_number_and_every_vbus_pin_connects() {
+        use serde_json::json;
+        let mut s = Session::default();
+        s.run("sch.sheet.add", json!({"name": "S"})).unwrap();
+        s.run("sch.place.part", json!({"sheet": 0, "part": "USB-C-16P", "at": ["3000mil", "3000mil"], "designator": "J1"})).unwrap();
+        let e = s.run("sch.connect", json!({"from": "J1.VBUS", "to": ["1000mil", "3000mil"]})).unwrap_err().to_string();
+        assert!(e.contains("J1.A4B9") && e.contains("J1.B4A9"), "{e}");
+        let e = s.run("sch.place.no_erc", json!({"pin": "J1.D+"})).unwrap_err().to_string();
+        assert!(e.contains("J1.A6, J1.B6"), "{e}");
+        s.run("sch.connect", json!({"from": "J1.A4B9", "to": "J1.B4A9"})).unwrap();
+        s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+        s.run("pcb.outline.rect", json!({"a": [0, 0], "b": ["50mm", "50mm"]})).unwrap();
+        s.run("pcb.update_from_schematic", json!({})).unwrap();
+        let b = &s.project.boards[0];
+        let net = |n: &str| super::board_pad(b, &format!("J1.{n}")).unwrap().2;
+        assert!(net("A4B9").is_some());
+        assert_eq!(net("A4B9"), net("B4A9"));
+    }
 
     #[test]
     fn a_placed_unit_switches_to_the_next_and_swaps_with_its_twin() {
