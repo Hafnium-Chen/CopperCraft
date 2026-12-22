@@ -114,12 +114,16 @@ pub struct State {
     /// The BOM columns shown, in order, and the columns that make two parts one line.
     bom_cols: Vec<String>,
     bom_group_by: Vec<String>,
+    /// The last table, keyed by the edit count, the project and the request that made it.
+    bom_table: Option<((u64, u64, String), Result<serde_json::Value, String>)>,
     /// Dev hook commands to run after the clicks.
     later: Vec<String>,
     /// The panel at the front of the bottom dock last frame, to size the dock when it changes.
     bottom_last: Option<String>,
     /// The part highlighted in the Components panel.
     lib_pick: Option<String>,
+    /// The library the Components list is scoped to (empty: all of them).
+    lib_scope: String,
     /// The Libraries section of the Components panel: the add form and the last result.
     lib_form: [String; 3],
     lib_out: Option<Result<String, String>>,

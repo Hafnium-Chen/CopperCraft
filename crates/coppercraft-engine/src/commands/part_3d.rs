@@ -263,7 +263,7 @@ pub fn footprint_with_model(s: &mut Session, part: &Part) -> (pcb::Footprint, Op
         Some(m) => m.id,
         None => {
             let id = s.project.new_id();
-            s.project.models.push(Model { id, name, step: bytes });
+            s.project.models.push(Model::new(id, name, bytes));
             id
         }
     };

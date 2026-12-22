@@ -140,7 +140,16 @@ fn pads(f: &pcb::Footprint) -> impl Iterator<Item = &pcb::Pad> {
 
 /// The next number after the highest numeric one (pins or pads), as Altium's auto-increment.
 fn next_number<'a>(names: impl Iterator<Item = &'a str>) -> String {
-    (names.filter_map(|n| n.parse::<u64>().ok()).max().unwrap_or(0) + 1).to_string()
+    next_number_by(names, 1)
+}
+
+/// Like [`next_number`] but `step` further on (Altium's Secondary increment); a negative step counts
+/// down from the lowest number instead, and never goes below 0.
+fn next_number_by<'a>(names: impl Iterator<Item = &'a str>, step: i64) -> String {
+    let numbers: Vec<i64> = names.filter_map(|n| n.parse::<i64>().ok()).collect();
+    let from = if step < 0 { numbers.iter().min() } else { numbers.iter().max() };
+    let next = if numbers.is_empty() { step.abs().max(1) } else { from.copied().unwrap_or(0) + step };
+    next.max(0).to_string()
 }
 
 fn make_pad(name: String, at: Point, size: Point, shape: Option<&str>, hole: Option<Coord>, angle: f64) -> Result<pcb::Pad> {
@@ -167,6 +176,104 @@ fn make_pad(name: String, at: Point, size: Point, shape: Option<&str>, hole: Opt
         hole: hole.map(|d| pcb::Hole { diameter: d, slot: None, plated: true }),
         net: None,
     })
+}
+
+/// A pad's stack beyond its size and hole, as Altium's Pad properties: mask and paste
+/// expansions, a slot, the rounded rectangle's corner, plating and a different bottom side.
+#[derive(Deserialize, Default)]
+struct Stack { mask: Option<Exp>, paste: Option<Exp>, slot: Option<Len>, corner: Option<u8>, plated: Option<bool>, bottom_size: Option<P>, bottom_shape: Option<String> }
+
+/// An expansion: a length (negative shrinks), or "rule" to follow the board's rules.
+#[derive(Deserialize, Clone)]
+#[serde(untagged)]
+enum Exp { L(Len), S(String) }
+
+impl Exp {
+    fn get(&self, what: &str) -> Result<Option<Coord>> {
+        match self {
+            Exp::L(l) => Ok(Some(l.0)),
+            Exp::S(s) if matches!(s.to_ascii_lowercase().as_str(), "rule" | "rules" | "auto" | "default") => Ok(None),
+            Exp::S(s) => Err(Error::Refused(format!("`{s}` is not a {what} expansion: give a length such as \"0.05mm\" (negative shrinks it), or \"rule\" to follow the board rules"))),
+        }
+    }
+}
+
+impl Stack {
+    /// Set the given fields on `pad` (`shape` is the one the caller asked for, if any), then check
+    /// that the whole stack still fits together.
+    fn apply(&self, pad: &mut pcb::Pad, shape: Option<&str>) -> Result<()> {
+        if let Some(m) = &self.mask {
+            pad.expansion.mask = m.get("solder mask")?;
+        }
+        if let Some(m) = &self.paste {
+            pad.expansion.paste = m.get("paste")?;
+        }
+        if let Some(c) = self.corner {
+            if c > 100 {
+                return Err(Error::Refused(format!("a {c}% corner is more than round: give `corner` from 0 (square) to 100 (fully round ends)")));
+            }
+            if let Some(s) = shape {
+                if !matches!(pad_shape(s)?, pcb::PadShape::RoundRect(_)) {
+                    return Err(Error::Refused(format!("`corner` rounds a roundrect pad, not a {s} one: give `shape` \"roundrect\" or leave out `corner`")));
+                }
+            }
+            pad.shape = pcb::PadShape::RoundRect(c);
+        }
+        let name = pad.name.clone();
+        let th = |what: &str| Error::Refused(format!("pad {name} has no hole, so it has no {what}: give it a `hole` first"));
+        if let Some(pl) = self.plated {
+            pad.hole.as_mut().ok_or_else(|| th("plating"))?.plated = pl;
+        }
+        if let Some(l) = self.slot {
+            let h = pad.hole.as_mut().ok_or_else(|| th("slot"))?;
+            h.slot = match l.0 {
+                l if l <= 0 => None,
+                l if l <= h.diameter => return Err(Error::Refused(format!("a slot must be longer than its {:.2} mm hole; give a longer `slot`, or 0 for a round hole", h.diameter as f64 / 1e6))),
+                l => Some(l),
+            };
+        }
+        if self.bottom_size.is_some() || self.bottom_shape.is_some() {
+            if pad.hole.is_none() {
+                return Err(th("bottom side"));
+            }
+            let (shape, size) = pad.bottom.unwrap_or((pad.shape, pad.size));
+            let size = self.bottom_size.map_or(size, P::pt);
+            pad.bottom = if size.x == 0 && size.y == 0 { None } else { Some((self.bottom_shape.as_deref().map_or(Ok(shape), pad_shape)?, size)) };
+        }
+        if let Some(h) = &pad.hole {
+            // A non-plated slot may be the whole pad; a plated one needs copper around its ends.
+            let long = pad.size.x.max(pad.size.y);
+            if let Some(l) = h.slot.filter(|l| *l > long || (h.plated && *l == long)) {
+                return Err(Error::Refused(format!("a {:.2} mm slot does not fit in pad {name}; make the pad longer or the slot shorter", l as f64 / 1e6)));
+            }
+            if pad.bottom.is_some_and(|(_, z)| h.diameter >= z.x.min(z.y)) {
+                return Err(Error::Refused(format!("pad {name}'s bottom side must be bigger than its {:.2} mm hole both ways; give a larger `bottom_size`, or [0, 0] for the same as the top", h.diameter as f64 / 1e6)));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// A radius as one length (round) or [x, y] (an ellipse, a corner).
+#[derive(Deserialize, Clone, Copy)]
+#[serde(untagged)]
+enum Radius {
+    One(Len),
+    Two(P),
+}
+
+impl Radius {
+    /// The radius as [x, y]; both must be more than 0.
+    fn xy(self, what: &str) -> Result<Point> {
+        let r = match self {
+            Radius::One(l) => pt(l.0, l.0),
+            Radius::Two(p) => p.pt(),
+        };
+        if r.x <= 0 || r.y <= 0 {
+            return Err(Error::Refused(format!("`{what}` must be more than 0, such as \"50mil\" or [\"80mil\", \"40mil\"]")));
+        }
+        Ok(r)
+    }
 }
 
 pub(super) fn summary(p: &Part) -> Value {
@@ -494,11 +601,11 @@ pub fn save_for_tab_close(s: &mut crate::Session, ids: &std::collections::BTreeS
 
 // ---- symbol
 
-cmd!(PART_PIN_ADD, "part.pin.add", "Place Pin", "Add a pin to an open part's symbol. `at` is the electrical end where wires connect; `side` (left, right, top, bottom) or `angle` says which way the pin points out of the body (0 right, 90 up, 180 left, 270 down). `number` defaults to the next free number; `type` is in, out, bidir, power, passive (default), open_collector, open_emitter or hiz; `length` defaults to 200 mil; `hidden` hides a pin (such as a supply pin joined by name). `unit` (from 1) puts it on that unit of a multi-unit part.", edits: true,
+cmd!(PART_PIN_ADD, "part.pin.add", "Place Pin", "Add a pin to an open part's symbol. `at` is the electrical end where wires connect; `side` (left, right, top, bottom) or `angle` says which way the pin points out of the body (0 right, 90 up, 180 left, 270 down). `number` defaults to the next free number (`increment`, default 1, is the step from the highest pin number; negative counts down from the lowest); `type` is in, out, bidir, power, passive (default), open_collector, open_emitter or hiz; `length` defaults to 200 mil; `hidden` hides a pin (such as a supply pin joined by name). `unit` (from 1) puts it on that unit of a multi-unit part.", edits: true,
     example: json!({"part": "RES-0603-WIDE", "at": ["-300mil", "0mil"], "side": "left", "name": "A", "type": "passive"}),
     run: |s, v| {
         #[derive(Deserialize)]
-        struct A { part: String, at: P, angle: Option<f64>, side: Option<String>, number: Option<String>, #[serde(default)] name: String, #[serde(rename = "type", default)] kind: String, length: Option<Len>, #[serde(default)] hidden: bool, unit: Option<u32> }
+        struct A { part: String, at: P, angle: Option<f64>, side: Option<String>, number: Option<String>, #[serde(default)] name: String, #[serde(rename = "type", default)] kind: String, length: Option<Len>, #[serde(default)] hidden: bool, unit: Option<u32>, increment: Option<i64> }
         let a: A = params("part.pin.add", v)?;
         let electrical = pin_type(&a.kind)?;
         let angle = match (&a.side, a.angle) {
@@ -507,7 +614,7 @@ cmd!(PART_PIN_ADD, "part.pin.add", "Place Pin", "Add a pin to an open part's sym
             (Some(_), Some(_)) => return Err(Error::Refused("give `side` or `angle`, not both".into())),
         };
         let p = edit(s, &a.part)?;
-        let number = a.number.unwrap_or_else(|| next_number(p.pins().map(|p| p.number.as_str())));
+        let number = a.number.unwrap_or_else(|| next_number_by(p.pins().map(|p| p.number.as_str()), a.increment.unwrap_or(1)));
         if p.pins().any(|q| q.number == number) {
             return Err(Error::Refused(format!("`{}` already has pin {number}; give another `number` or change that pin with part.pin.set", p.id)));
         }
@@ -617,12 +724,12 @@ cmd!(PART_PIN_REMOVE, "part.pin.remove", "Delete Pin", "Remove a pin from an ope
         Ok(json!({"pins": p.pins().count()}))
     });
 
-cmd!(PART_SHAPE_ADD, "part.shape.add", "Place Symbol Graphic", "Draw on an open part's symbol: `shape` line (a to b), rect (corners a and b, `filled` optional), arc (`centre`, `radius`, `start` and `end` angles counter-clockwise) or text (`text` at `at`, `size` default 50 mil, `angle`, `justify` such as middle_centre). Width defaults to 10 mil. `unit` (from 1) draws on that unit of a multi-unit part. Returns the shape's `index` for part.shape.remove.", edits: true,
+cmd!(PART_SHAPE_ADD, "part.shape.add", "Place Symbol Graphic", "Draw on an open part's symbol: `shape` line (a to b, or `points` for a polyline), rect (corners a and b), round_rect (corners a and b, `corner` radius default 20 mil, or [x, y]), arc (`centre`, `radius`, `start` and `end` angles counter-clockwise), ellipse (`centre`, `radius` [x, y] or one length), polygon (3 or more `points`), bezier (`points`: 4, 7, 10... each curve 3 more) or text (`text` at `at`, `size` default 50 mil, `angle`, `justify` such as middle_centre). `filled` fills a rect, round_rect, ellipse or polygon. Width defaults to 10 mil. `unit` (from 1) draws on that unit of a multi-unit part. Returns the shape's `index` for part.shape.remove.", edits: true,
     example: json!({"part": "RES-0603-WIDE", "shape": "rect", "a": ["-100mil", "40mil"], "b": ["100mil", "-40mil"]}),
     run: |s, v| {
         #[derive(Deserialize)]
-        struct A { part: String, shape: String, a: Option<P>, b: Option<P>, centre: Option<P>, radius: Option<Len>, #[serde(default)] start: f64, #[serde(default = "full")] end: f64, width: Option<Len>, #[serde(default)] filled: bool,
-            at: Option<P>, #[serde(default)] text: String, size: Option<Len>, #[serde(default)] angle: f64, justify: Option<sch::Justify>, unit: Option<u32> }
+        struct A { part: String, shape: String, a: Option<P>, b: Option<P>, centre: Option<P>, radius: Option<Radius>, #[serde(default)] start: f64, #[serde(default = "full")] end: f64, width: Option<Len>, #[serde(default)] filled: bool,
+            at: Option<P>, #[serde(default)] text: String, size: Option<Len>, #[serde(default)] angle: f64, justify: Option<sch::Justify>, unit: Option<u32>, #[serde(default)] points: Vec<P>, corner: Option<Radius> }
         fn full() -> f64 {
             360.0
         }
@@ -632,7 +739,9 @@ cmd!(PART_SHAPE_ADD, "part.shape.add", "Place Symbol Graphic", "Draw on an open 
             (Some(x), Some(y)) if x.pt() != y.pt() => Ok((x.pt(), y.pt())),
             _ => Err(Error::Refused(format!("a {} needs two different points `a` and `b`", a.shape))),
         };
-        let shape = match a.shape.to_ascii_lowercase().as_str() {
+        let points: Vec<Point> = a.points.iter().map(|q| q.pt()).collect();
+        let shape = match a.shape.to_ascii_lowercase().replace([' ', '-'], "_").as_str() {
+            "line" | "polyline" if points.len() >= 2 => sch::Shape::Polyline { points, width },
             "line" => {
                 let (x, y) = ends()?;
                 sch::Shape::Line { a: x, b: y, width }
@@ -641,10 +750,23 @@ cmd!(PART_SHAPE_ADD, "part.shape.add", "Place Symbol Graphic", "Draw on an open 
                 let (x, y) = ends()?;
                 sch::Shape::Rect { a: x, b: y, width, filled: a.filled }
             }
-            "arc" | "circle" => {
-                let (Some(c), Some(r)) = (a.centre, a.radius.filter(|r| r.0 > 0)) else { return Err(Error::Refused("an arc needs `centre` and a `radius` more than 0".into())) };
-                sch::Shape::Arc { arc: Arc::from_angles(c.pt(), r.0, a.start, a.end), width }
+            "round_rect" | "rounded_rectangle" | "roundrect" => {
+                let (x, y) = ends()?;
+                let radius = a.corner.map_or(Ok(pt(mm(0.508), mm(0.508))), |r| r.xy("corner"))?;
+                sch::Shape::RoundRect { a: x, b: y, radius, width, filled: a.filled }
             }
+            "arc" | "circle" => {
+                let (Some(c), Some(r)) = (a.centre, a.radius.map(|r| r.xy("radius")).transpose()?.map(|r| r.x)) else { return Err(Error::Refused("an arc needs `centre` and a `radius` more than 0".into())) };
+                sch::Shape::Arc { arc: Arc::from_angles(c.pt(), r, a.start, a.end), width }
+            }
+            "ellipse" => {
+                let (Some(c), Some(radius)) = (a.centre, a.radius.map(|r| r.xy("radius")).transpose()?) else { return Err(Error::Refused("an ellipse needs `centre` and `radius` [x, y]".into())) };
+                sch::Shape::Ellipse { centre: c.pt(), radius, width, filled: a.filled }
+            }
+            "polygon" if points.len() >= 3 => sch::Shape::Polygon { points, width, filled: a.filled },
+            "polygon" => return Err(Error::Refused("a polygon needs 3 or more `points`, such as [[0, 0], [\"100mil\", 0], [0, \"100mil\"]]".into())),
+            "bezier" if points.len() >= 4 && (points.len() - 1) % 3 == 0 => sch::Shape::Bezier { points, width },
+            "bezier" => return Err(Error::Refused(format!("a bezier takes 4, 7, 10... `points` (a start, then two control points and an end for each curve); {} were given", points.len()))),
             "text" | "label" => {
                 let Some(at) = a.at.or(a.a) else { return Err(Error::Refused("text needs `at`, the point it is anchored to".into())) };
                 if a.text.trim().is_empty() {
@@ -656,7 +778,7 @@ cmd!(PART_SHAPE_ADD, "part.shape.add", "Place Symbol Graphic", "Draw on an open 
                 }
                 sch::Shape::Text(sch::Text { at: at.pt(), text: a.text.clone(), size, angle: a.angle.rem_euclid(360.0), justify: a.justify.unwrap_or_default(), font: Default::default() })
             }
-            k => return Err(Error::Refused(format!("`{k}` is not a symbol shape (use line, rect, arc or text)"))),
+            k => return Err(Error::Refused(format!("`{k}` is not a symbol shape (use line, rect, round_rect, arc, ellipse, polygon, bezier or text)"))),
         };
         let p = edit(s, &a.part)?;
         let index = on_unit(p, a.unit, |u| {
@@ -726,15 +848,16 @@ cmd!(PART_UNIT_REMOVE, "part.unit.remove", "Remove Part", "Remove unit `unit` (f
 
 // ---- footprint
 
-cmd!(PART_PAD_ADD, "part.pad.add", "Place Pad", "Add a pad to an open part's footprint. SMD by default; give `hole` (drill diameter) for a plated through-hole pad. `name` (matching a pin number) defaults to the next free number; `shape` is rect, round, roundrect (SMD default) or octagon.", edits: true,
+cmd!(PART_PAD_ADD, "part.pad.add", "Place Pad", "Add a pad to an open part's footprint. SMD by default; give `hole` (drill diameter) for a plated through-hole pad. `name` (matching a pin number) defaults to the next free number; `shape` is rect, round, roundrect (SMD default) or octagon. The stack: `mask` and `paste` expansions (a length, negative shrinks; \"rule\" follows the board rules), `corner` (a rounded rectangle's corner, 0 to 100 percent), `slot` (a through-hole's slot length, longer than the hole), `plated` (default true) and, for a through-hole pad, `bottom_size` and `bottom_shape` when the bottom side differs.", edits: true,
     example: json!({"part": "RES-0603-WIDE", "at": ["-0.8mm", "0mm"], "size": ["0.9mm", "1mm"]}),
     run: |s, v| {
         #[derive(Deserialize)]
-        struct A { part: String, at: P, size: P, name: Option<String>, shape: Option<String>, hole: Option<Len>, #[serde(default)] angle: f64 }
+        struct A { part: String, at: P, size: P, name: Option<String>, shape: Option<String>, hole: Option<Len>, #[serde(default)] angle: f64, #[serde(flatten)] stack: Stack }
         let a: A = params("part.pad.add", v)?;
         let p = edit(s, &a.part)?;
         let name = a.name.unwrap_or_else(|| next_number(pads(&p.footprint).map(|p| p.name.as_str())));
-        let pad = make_pad(name.clone(), a.at.pt(), a.size.pt(), a.shape.as_deref(), a.hole.map(|h| h.0), a.angle)?;
+        let mut pad = make_pad(name.clone(), a.at.pt(), a.size.pt(), a.shape.as_deref(), a.hole.map(|h| h.0), a.angle)?;
+        a.stack.apply(&mut pad, a.shape.as_deref())?;
         let id = next_item_id(&p.footprint);
         p.footprint.items.push(pcb::Item { id: Id(id), origin: None, net: None, kind: pcb::Kind::Pad(pad) });
         Ok(json!({"pad": name, "id": id}))
@@ -744,7 +867,7 @@ cmd!(PART_PAD_ARRAY, "part.pad.array", "Place Pad Array", "Add a row (or grid) o
     example: json!({"part": "RES-0603-WIDE", "at": ["0mm", "0mm"], "count": 4, "pitch": ["2.54mm", "0mm"], "size": ["1.7mm", "1.7mm"], "hole": "1mm"}),
     run: |s, v| {
         #[derive(Deserialize)]
-        struct A { part: String, at: P, count: usize, pitch: P, size: P, start: Option<u64>, #[serde(default = "one")] rows: usize, row_pitch: Option<P>, shape: Option<String>, hole: Option<Len>, #[serde(default)] angle: f64 }
+        struct A { part: String, at: P, count: usize, pitch: P, size: P, start: Option<u64>, #[serde(default = "one")] rows: usize, row_pitch: Option<P>, shape: Option<String>, hole: Option<Len>, #[serde(default)] angle: f64, #[serde(flatten)] stack: Stack }
         fn one() -> usize {
             1
         }
@@ -767,7 +890,8 @@ cmd!(PART_PAD_ARRAY, "part.pad.array", "Place Pad Array", "Add a row (or grid) o
                     return Err(Error::Refused(format!("`{}` already has pad {n}; give another `start`", p.id)));
                 }
                 let at = a.at.pt() + step * i as i64 + row * r as i64;
-                let pad = make_pad(n.to_string(), at, a.size.pt(), a.shape.as_deref(), a.hole.map(|h| h.0), a.angle)?;
+                let mut pad = make_pad(n.to_string(), at, a.size.pt(), a.shape.as_deref(), a.hole.map(|h| h.0), a.angle)?;
+                a.stack.apply(&mut pad, a.shape.as_deref())?;
                 p.footprint.items.push(pcb::Item { id: Id(id), origin: None, net: None, kind: pcb::Kind::Pad(pad) });
                 names.push(n.to_string());
                 id += 1;
@@ -776,11 +900,11 @@ cmd!(PART_PAD_ARRAY, "part.pad.array", "Place Pad Array", "Add a row (or grid) o
         Ok(json!({"pads": names}))
     });
 
-cmd!(PART_PAD_SET, "part.pad.set", "Pad Properties", "Change one pad of an open part, found by name (`pad`): `name`, `at`, `size`, `shape`, `hole` (a drill for through-hole, or 0 to make it SMD), `angle`. Only the fields you give change.", edits: true,
+cmd!(PART_PAD_SET, "part.pad.set", "Pad Properties", "Change one pad of an open part, found by name (`pad`): `name`, `at`, `size`, `shape`, `hole` (a drill for through-hole, or 0 to make it SMD), `angle`, and the stack fields of part.pad.add (`mask`, `paste`, `corner`, `slot`, `plated`, `bottom_size`, `bottom_shape`). Only the fields you give change.", edits: true,
     example: json!({"part": "RES-0603-WIDE", "pad": "1", "size": ["1.1mm", "1mm"]}),
     run: |s, v| {
         #[derive(Deserialize)]
-        struct A { part: String, pad: String, name: Option<String>, at: Option<P>, size: Option<P>, shape: Option<String>, hole: Option<Len>, angle: Option<f64> }
+        struct A { part: String, pad: String, name: Option<String>, at: Option<P>, size: Option<P>, shape: Option<String>, hole: Option<Len>, angle: Option<f64>, #[serde(flatten)] stack: Stack }
         let a: A = params("part.pad.set", v)?;
         let p = edit(s, &a.part)?;
         let id = p.id.clone();
@@ -805,8 +929,23 @@ cmd!(PART_PAD_SET, "part.pad.set", "Pad Properties", "Change one pad of an open 
                 pcb::PadShape::RoundRect(_) => "roundrect",
             }.into())
         });
-        let new = make_pad(a.name.unwrap_or(pad.name.clone()), a.at.map_or(pad.at, P::pt), a.size.map_or(pad.size, P::pt), shape.as_deref(), hole, a.angle.unwrap_or(pad.angle))?;
-        *pad = pcb::Pad { expansion: pad.expansion, bottom: pad.bottom, ..new };
+        let mut new = make_pad(a.name.unwrap_or(pad.name.clone()), a.at.map_or(pad.at, P::pt), a.size.map_or(pad.size, P::pt), shape.as_deref(), hole, a.angle.unwrap_or(pad.angle))?;
+        // A pad keeps its corner, slot, plating and bottom side unless they are given.
+        if let (pcb::PadShape::RoundRect(c), pcb::PadShape::RoundRect(_), None) = (pad.shape, new.shape, &a.shape) {
+            new.shape = pcb::PadShape::RoundRect(c);
+        }
+        if let (Some(h), Some(old)) = (new.hole.as_mut(), pad.hole.as_ref()) {
+            (h.slot, h.plated) = (old.slot.filter(|l| *l > h.diameter), old.plated);
+        }
+        new.expansion = pad.expansion;
+        new.bottom = if new.hole.is_some() { pad.bottom } else { None };
+        new.net = pad.net;
+        // A surface pad stays on its side of the board.
+        if new.hole.is_none() && pad.hole.is_none() {
+            new.layer = pad.layer;
+        }
+        a.stack.apply(&mut new, a.shape.as_deref())?;
+        *pad = new;
         Ok(json!({"pad": pad.name}))
     });
 
@@ -825,25 +964,32 @@ cmd!(PART_PAD_REMOVE, "part.pad.remove", "Delete Pad", "Remove a pad, by name, f
         Ok(json!({"pads": pads(&p.footprint).count()}))
     });
 
-cmd!(PART_GRAPHIC_ADD, "part.graphic.add", "Place Footprint Graphic", "Draw on an open part's footprint: `shape` line (a to b), rect (four lines, corners a and b) or arc (`centre`, `radius`, `start`, `end`), on `layer` silk (default), bottom silk, courtyard, assembly, mechanical1 to mechanical32 or keepout. Width defaults to 0.15 mm on silk and 0.05 mm on the courtyard. Returns the new item `ids`.", edits: true,
+cmd!(PART_GRAPHIC_ADD, "part.graphic.add", "Place Footprint Graphic", "Draw on an open part's footprint: `shape` line (a to b, or through `points`), rect (four lines, corners a and b), arc (`centre`, `radius`, `start`, `end`), text (`text` at `at`, `height` default 1 mm, `angle`), fill (a solid rectangle, corners a and b, on top copper unless `layer` says), region (a solid polygon through 3 or more `points`, top copper unless `layer` says) or keepout (a polygon through `points` that no copper may enter; `layer` top for top copper only, else every layer). `layer` is silk (default), bottom silk, courtyard, assembly, mechanical1 to mechanical32, top or keepout. Width defaults to 0.15 mm on silk and 0.05 mm on the courtyard. Returns the new item `ids`.", edits: true,
     example: json!({"part": "RES-0603-WIDE", "shape": "line", "a": ["-0.3mm", "0.7mm"], "b": ["0.3mm", "0.7mm"], "layer": "silk"}),
     run: |s, v| {
         #[derive(Deserialize)]
-        struct A { part: String, shape: String, a: Option<P>, b: Option<P>, centre: Option<P>, radius: Option<Len>, #[serde(default)] start: f64, #[serde(default = "full")] end: f64, width: Option<Len>, #[serde(default = "silk")] layer: String }
+        struct A { part: String, shape: String, a: Option<P>, b: Option<P>, centre: Option<P>, radius: Option<Len>, #[serde(default)] start: f64, #[serde(default = "full")] end: f64, width: Option<Len>, layer: Option<String>, #[serde(default)] points: Vec<P>, at: Option<P>, text: Option<String>, height: Option<Len>, #[serde(default)] angle: f64 }
         fn full() -> f64 {
             360.0
         }
-        fn silk() -> String {
-            "silk".into()
-        }
         let a: A = params("part.graphic.add", v)?;
-        let layer = fp_layer(&a.layer)?;
+        let shape = a.shape.to_ascii_lowercase().replace([' ', '-'], "_");
+        let solid = matches!(shape.as_str(), "fill" | "region" | "solid_region" | "keepout");
+        let layer = match (&a.layer, shape.as_str()) {
+            (None, "keepout") => pcb::Layer::KeepOut,
+            (None, _) if solid => pcb::Layer::Copper(0),
+            (l, _) => fp_layer(l.as_deref().unwrap_or("silk"))?,
+        };
         let width = a.width.map_or(if layer == pcb::Layer::COURTYARD { 50_000 } else { 150_000 }, |w| w.0);
         let ends = || match (a.a, a.b) {
             (Some(x), Some(y)) if x.pt() != y.pt() => Ok((x.pt(), y.pt())),
             _ => Err(Error::Refused(format!("a {} needs two different points `a` and `b`", a.shape))),
         };
-        let kinds: Vec<pcb::Kind> = match a.shape.to_ascii_lowercase().as_str() {
+        let kinds: Vec<pcb::Kind> = match shape.as_str() {
+            "line" | "polyline" if a.points.len() >= 2 => {
+                let pts: Vec<Point> = a.points.iter().map(|p| p.pt()).collect();
+                pts.windows(2).filter(|w| w[0] != w[1]).map(|w| pcb::Kind::Track { layer, a: w[0], b: w[1], width }).collect()
+            }
             "line" => {
                 let (x, y) = ends()?;
                 vec![pcb::Kind::Track { layer, a: x, b: y, width }]
@@ -857,7 +1003,36 @@ cmd!(PART_GRAPHIC_ADD, "part.graphic.add", "Place Footprint Graphic", "Draw on a
                 let (Some(c), Some(r)) = (a.centre, a.radius.filter(|r| r.0 > 0)) else { return Err(Error::Refused("an arc needs `centre` and a `radius` more than 0".into())) };
                 vec![pcb::Kind::Arc { layer, arc: Arc::from_angles(c.pt(), r.0, a.start, a.end), width }]
             }
-            k => return Err(Error::Refused(format!("`{k}` is not a footprint graphic (use line, rect or arc)"))),
+            "text" | "string" => {
+                let text = a.text.clone().filter(|t| !t.trim().is_empty()).ok_or_else(|| Error::Refused("a text needs `text`, such as \"+\" or \"1\"".into()))?;
+                let at = a.at.or(a.a).ok_or_else(|| Error::Refused("a text needs `at`, its lower left corner".into()))?.pt();
+                if !matches!(layer, pcb::Layer::TopOverlay | pcb::Layer::BottomOverlay | pcb::Layer::Mechanical(_) | pcb::Layer::Copper(0)) {
+                    return Err(Error::Refused("footprint text goes on silk, bottom silk, a mechanical layer or top copper".into()));
+                }
+                let height = a.height.map_or(mm(1.0), |h| h.0);
+                if height <= 0 {
+                    return Err(Error::Refused("text `height` must be more than 0, such as \"1mm\"".into()));
+                }
+                let stroke = a.width.map_or((height / 7).max(mm(0.1)), |w| w.0);
+                vec![pcb::Kind::Text(pcb::Text { layer, at, text, height, stroke, angle: a.angle.rem_euclid(360.0), mirror: layer == pcb::Layer::BottomOverlay, font: Default::default() })]
+            }
+            "fill" => {
+                let (x, y) = ends()?;
+                if x.x == y.x || x.y == y.y {
+                    return Err(Error::Refused("a fill needs an area: corners `a` and `b` must differ both ways".into()));
+                }
+                vec![pcb::Kind::Fill { layer, a: pt(x.x.min(y.x), x.y.min(y.y)), b: pt(x.x.max(y.x), x.y.max(y.y)), angle: a.angle }]
+            }
+            "region" | "solid_region" | "keepout" => {
+                let keep = shape == "keepout" || layer == pcb::Layer::KeepOut;
+                let ring = super::areas::ring(&a.points, if keep { "keepout" } else { "region" })?;
+                if keep && !matches!(layer, pcb::Layer::Copper(_) | pcb::Layer::KeepOut) {
+                    return Err(Error::Refused("a keepout goes on top copper (`layer`: top) or every layer (leave `layer` out)".into()));
+                }
+                let kind = if keep { pcb::RegionKind::KeepOut } else { pcb::RegionKind::Copper };
+                vec![pcb::Kind::Region { layer, polygon: coppercraft_model::geom::Polygon::new(ring), kind }]
+            }
+            k => return Err(Error::Refused(format!("`{k}` is not a footprint graphic (use line, rect, arc, text, fill, region or keepout)"))),
         };
         let p = edit(s, &a.part)?;
         let mut ids = vec![];
@@ -963,6 +1138,100 @@ cmd!(PART_SYMBOL_FROM_PINS, "part.symbol.from_pins", "Symbol From Pin Table", "R
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pad_stacks_take_expansions_slots_corners_and_a_bottom_side() {
+        let mut s = Session::default();
+        s.run("part.new", json!({"id": "STACK"})).unwrap();
+        s.run("part.pad.add", json!({"part": "STACK", "at": [0, 0], "size": ["1mm", "0.6mm"], "corner": 50, "mask": "0.05mm", "paste": "-0.02mm"})).unwrap();
+        s.run("part.pad.add", json!({"part": "STACK", "at": ["3mm", 0], "size": ["3mm", "1.6mm"], "hole": "0.8mm", "slot": "2mm", "bottom_size": ["2mm", "1.6mm"], "bottom_shape": "rect"})).unwrap();
+        let pad = |s: &Session, n: &str| pads(&s.editing[0].footprint).find(|p| p.name == n).unwrap().clone();
+        let p1 = pad(&s, "1");
+        assert_eq!((p1.shape, p1.expansion.mask, p1.expansion.paste), (pcb::PadShape::RoundRect(50), Some(mm(0.05)), Some(-mm(0.02))));
+        let p2 = pad(&s, "2");
+        assert_eq!(p2.hole.as_ref().unwrap().slot, Some(mm(2.0)));
+        assert_eq!(p2.bottom, Some((pcb::PadShape::Rect, pt(mm(2.0), mm(1.6)))));
+        // Moving a pad keeps its stack; "rule" hands the mask back to the board rules.
+        s.run("part.pad.set", json!({"part": "STACK", "pad": "1", "at": ["0.1mm", 0], "mask": "rule"})).unwrap();
+        let p1 = pad(&s, "1");
+        assert_eq!((p1.shape, p1.expansion.mask, p1.expansion.paste), (pcb::PadShape::RoundRect(50), None, Some(-mm(0.02))));
+        s.run("part.pad.set", json!({"part": "STACK", "pad": "2", "at": ["3.1mm", 0], "plated": false})).unwrap();
+        let p2 = pad(&s, "2");
+        assert_eq!((p2.hole.as_ref().unwrap().slot, p2.hole.as_ref().unwrap().plated, p2.bottom.is_some()), (Some(mm(2.0)), false, true));
+        // Refusals name the pad and the fix, and change nothing.
+        let before = s.editing[0].footprint.clone();
+        for (change, says) in [
+            (json!({"pad": "1", "slot": "1mm"}), "pad 1 has no hole"),
+            (json!({"pad": "1", "plated": false}), "pad 1 has no hole"),
+            (json!({"pad": "1", "bottom_size": ["1mm", "1mm"]}), "pad 1 has no hole"),
+            (json!({"pad": "2", "slot": "0.5mm"}), "longer than"),
+            (json!({"pad": "2", "plated": true, "slot": "3mm"}), "does not fit"),
+            (json!({"pad": "2", "size": ["1.8mm", "1.6mm"]}), "does not fit"),
+            (json!({"pad": "2", "bottom_size": ["0.5mm", "1.6mm"]}), "bottom side must be bigger"),
+            (json!({"pad": "2", "hole": "1.6mm", "size": ["3mm", "2mm"]}), "bottom side must be bigger"),
+            (json!({"pad": "2", "bottom_shape": "star"}), "not a pad shape"),
+            (json!({"pad": "1", "corner": 150}), "from 0 (square) to 100"),
+            (json!({"pad": "1", "corner": 50, "shape": "round"}), "roundrect"),
+            (json!({"pad": "1", "mask": "lots"}), "\"rule\""),
+            (json!({"pad": "1", "paste": "lots"}), "\"rule\""),
+        ] {
+            let mut p = change.clone();
+            p["part"] = json!("STACK");
+            let e = s.run("part.pad.set", p).unwrap_err().to_string();
+            assert!(e.contains(says), "{change}: {e}");
+            assert_eq!(s.editing[0].footprint, before, "{change} changed the footprint");
+        }
+        // A non-plated slot may fill its pad, and arrays take the stack too.
+        s.run("part.pad.set", json!({"part": "STACK", "pad": "2", "slot": "3mm"})).unwrap();
+        s.run("part.pad.array", json!({"part": "STACK", "at": [0, "5mm"], "count": 2, "pitch": ["3mm", 0], "size": ["2mm", "1mm"], "start": 3, "mask": "0.1mm"})).unwrap();
+        assert_eq!((pad(&s, "3").expansion.mask, pad(&s, "4").expansion.mask), (Some(mm(0.1)), Some(mm(0.1))));
+    }
+
+    #[test]
+    fn footprint_text_fills_regions_and_keepouts_are_drawn() {
+        let mut s = Session::default();
+        s.run("part.new", json!({"id": "FP"})).unwrap();
+        let add = |s: &mut Session, v: Value| s.run("part.graphic.add", v);
+        add(&mut s, json!({"part": "FP", "shape": "text", "at": [0, "2mm"], "text": "+"})).unwrap();
+        add(&mut s, json!({"part": "FP", "shape": "fill", "a": ["1mm", "1mm"], "b": [0, 0]})).unwrap();
+        add(&mut s, json!({"part": "FP", "shape": "region", "points": [[0, 0], ["1mm", 0], [0, "1mm"]]})).unwrap();
+        add(&mut s, json!({"part": "FP", "shape": "keepout", "points": [[0, 0], ["2mm", 0], ["2mm", "2mm"], [0, "2mm"]]})).unwrap();
+        add(&mut s, json!({"part": "FP", "shape": "line", "points": [[0, 0], ["1mm", 0], ["1mm", "1mm"]]})).unwrap();
+        let items = &s.editing[0].footprint.items;
+        assert!(matches!(&items[0].kind, pcb::Kind::Text(t) if t.layer == pcb::Layer::TopOverlay && t.height == mm(1.0) && t.text == "+"));
+        assert!(matches!(&items[1].kind, pcb::Kind::Fill { layer: pcb::Layer::Copper(0), a, b, .. } if *a == pt(0, 0) && *b == pt(mm(1.0), mm(1.0))));
+        assert!(matches!(&items[2].kind, pcb::Kind::Region { layer: pcb::Layer::Copper(0), kind: pcb::RegionKind::Copper, .. }));
+        assert!(matches!(&items[3].kind, pcb::Kind::Region { layer: pcb::Layer::KeepOut, kind: pcb::RegionKind::KeepOut, .. }));
+        assert_eq!(items.len(), 6, "a polyline through three points is two lines");
+        // Refusals say what to give instead, and change nothing.
+        let e = add(&mut s, json!({"part": "FP", "shape": "region", "points": [[0, 0], ["1mm", 0]]})).unwrap_err().to_string();
+        assert!(e.contains("three or more"), "{e}");
+        let e = add(&mut s, json!({"part": "FP", "shape": "keepout", "layer": "silk", "points": [[0, 0], ["1mm", 0], [0, "1mm"]]})).unwrap_err().to_string();
+        assert!(e.contains("keepout goes on top copper"), "{e}");
+        assert!(add(&mut s, json!({"part": "FP", "shape": "text", "at": [0, 0]})).is_err());
+        assert_eq!(s.editing[0].footprint.items.len(), 6);
+    }
+
+    #[test]
+    fn symbol_polygons_ellipses_beziers_and_rounded_rectangles_are_drawn() {
+        let mut s = Session::default();
+        s.run("part.new", json!({"id": "SHAPES"})).unwrap();
+        let add = |s: &mut Session, v: Value| s.run("part.shape.add", v).map(|r| r["index"].as_u64().unwrap());
+        assert_eq!(add(&mut s, json!({"part": "SHAPES", "shape": "polygon", "points": [[0, 0], ["100mil", 0], [0, "100mil"]], "filled": true})).unwrap(), 0);
+        add(&mut s, json!({"part": "SHAPES", "shape": "ellipse", "centre": [0, 0], "radius": ["80mil", "40mil"]})).unwrap();
+        add(&mut s, json!({"part": "SHAPES", "shape": "bezier", "points": [[0, 0], ["50mil", "50mil"], ["100mil", "50mil"], ["150mil", 0]]})).unwrap();
+        add(&mut s, json!({"part": "SHAPES", "shape": "round_rect", "a": [0, 0], "b": ["200mil", "100mil"], "corner": "30mil"})).unwrap();
+        add(&mut s, json!({"part": "SHAPES", "shape": "line", "points": [[0, 0], ["100mil", 0], ["100mil", "100mil"]]})).unwrap();
+        let shapes = &s.editing[0].symbol.shapes;
+        assert!(matches!(&shapes[0], sch::Shape::Polygon { points, filled: true, .. } if points.len() == 3));
+        assert!(matches!(&shapes[1], sch::Shape::Ellipse { radius, .. } if *radius == pt(mm(2.032), mm(1.016))));
+        assert!(matches!(&shapes[2], sch::Shape::Bezier { points, .. } if points.len() == 4));
+        assert!(matches!(&shapes[3], sch::Shape::RoundRect { radius, .. } if *radius == pt(762_000, 762_000)));
+        assert!(matches!(&shapes[4], sch::Shape::Polyline { points, .. } if points.len() == 3));
+        let e = add(&mut s, json!({"part": "SHAPES", "shape": "bezier", "points": [[0, 0], [1, 1], [2, 2]]})).unwrap_err().to_string();
+        assert!(e.contains("4, 7, 10"), "{e}");
+        assert!(add(&mut s, json!({"part": "SHAPES", "shape": "polygon", "points": [[0, 0], [1, 1]]})).unwrap_err().to_string().contains("3 or more"));
+    }
 
     #[test]
     fn a_new_part_is_drawn_saved_and_placed() {

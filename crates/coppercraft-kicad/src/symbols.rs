@@ -311,12 +311,12 @@ fn build_power(name: &str, net: &str, style: PowerStyle) -> Node {
             g.push(node("circle").child(xy_node("center", (0.0, 1.27))).child(node("radius").num(0.635)).child(stroke(0.0)).child(fill(false)));
             label_y = 2.4;
         }
-        PowerStyle::Arrow => {
+        PowerStyle::Arrow | PowerStyle::GostArrow => {
             g.push(line(&[(0.0, 0.0), (0.0, 1.27)]));
             g.push(line(&[(-0.762, 1.27), (0.0, 2.54), (0.762, 1.27), (-0.762, 1.27)]));
             label_y = 3.2;
         }
-        PowerStyle::Bar => {
+        PowerStyle::Bar | PowerStyle::GostBar => {
             g.push(line(&[(0.0, 0.0), (0.0, 1.27)]));
             g.push(line(&[(-1.016, 1.27), (1.016, 1.27)]));
         }
@@ -324,7 +324,7 @@ fn build_power(name: &str, net: &str, style: PowerStyle) -> Node {
             g.push(line(&[(0.0, 0.0), (0.0, 1.016)]));
             g.push(line(&[(-1.016, 1.27), (-0.5, 1.6), (0.5, 0.9), (1.016, 1.27)]));
         }
-        PowerStyle::PowerGround | PowerStyle::SignalGround | PowerStyle::Earth => {
+        PowerStyle::PowerGround | PowerStyle::SignalGround | PowerStyle::Earth | PowerStyle::GostPowerGround | PowerStyle::GostEarth => {
             // Ground symbols hang below the pin.
             g.push(line(&[(0.0, 0.0), (0.0, -1.27)]));
             g.push(line(&[(-1.27, -1.27), (1.27, -1.27)]));
@@ -370,7 +370,7 @@ fn build_power(name: &str, net: &str, style: PowerStyle) -> Node {
 
 /// Whether the symbol hangs below its anchor, so the instance needs no extra rotation tweak.
 pub fn power_points_down(style: PowerStyle) -> bool {
-    matches!(style, PowerStyle::PowerGround | PowerStyle::SignalGround | PowerStyle::Earth)
+    style.is_ground()
 }
 
 #[cfg(test)]

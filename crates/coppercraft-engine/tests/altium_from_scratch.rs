@@ -61,7 +61,7 @@ fn usb_led_board_goes_to_altium_and_back() {
         use coppercraft_model::geom::pt;
         use coppercraft_model::pcb::{Body, Layer, ModelPlacement};
         let model = coppercraft_model::Id(0xC0FFEE);
-        s.project.models.push(coppercraft_model::Model { id: model, name: "part.step".into(), step: b"ISO-10303-21;\nHEADER;\nENDSEC;\nEND-ISO-10303-21;\n".repeat(50) });
+        s.project.models.push(coppercraft_model::Model::new(model, "part.step".into(), b"ISO-10303-21;\nHEADER;\nENDSEC;\nEND-ISO-10303-21;\n".repeat(50)));
         let square = vec![pt(-700_000, -400_000), pt(700_000, -400_000), pt(700_000, 400_000), pt(-700_000, 400_000)];
         let b = &mut s.project.boards[0];
         let bottom = b.components.iter().position(|c| c.placement.mirror);

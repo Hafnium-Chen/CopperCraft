@@ -1,7 +1,7 @@
 //! Library > Update From Libraries and Where Used: show what changed in a library part since a
 //! design took its copy, apply it with a preview first, and list where a part is used.
 
-use crate::{Command, Error, Result, Session, params};
+use crate::{Command, Error, params};
 use coppercraft_model::{pcb, sch};
 use serde::Deserialize;
 use serde_json::{Value, json};
