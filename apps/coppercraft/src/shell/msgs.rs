@@ -308,13 +308,21 @@ fn icon(p: &egui::Painter, c: egui::Pos2, sev: Sev) {
 
 const ROW: f32 = 20.0;
 
+/// The rows that show between `min` and `max`, given each row's top and, last, the end of them all.
+fn in_view(tops: &[f32], min: f32, max: f32) -> std::ops::Range<usize> {
+    let n = tops.len() - 1;
+    let end = tops.partition_point(|&t| t < max).min(n);
+    tops.partition_point(|&t| t <= min).saturating_sub(1).min(end)..end
+}
+
 impl Shell {
     /// Every warning in an import's or export's result, listed in the Messages panel, which
-    /// opens, with one status line such as "Imported with 7 warnings: see Messages". Nothing at
-    /// all when there are none.
+    /// opens, with one status line such as "Imported with 7 warnings: see Messages". With
+    /// none, only the last one's status line goes.
     pub(super) fn transfer_warnings(&mut self, done: &str, source: &str, result: &serde_json::Value) {
         let list: Vec<&str> = result["warnings"].as_array().into_iter().flatten().filter_map(serde_json::Value::as_str).collect();
         if list.is_empty() {
+            self.notice.clear();
             return;
         }
         for w in &list {
@@ -413,11 +421,19 @@ impl Shell {
         let mut clear_all = false;
         let newest_last = matches!(self.msg_view.sort, (4..=6, true));
         let area = egui::ScrollArea::vertical().id_salt("messages").max_height(h).auto_shrink([false, false]).stick_to_bottom(newest_last && !wraps);
+        // Only a wrapped row needs its text laid out to know its height (egui keeps the layout).
+        let wrap = |ui: &egui::Ui, m: &Msg| (m.kind == Kind::Transfer && widths[3] > 16.0).then(|| ui.painter().layout(m.text.clone(), FontId::proportional(12.0), ui.visuals().text_color(), widths[3] - 12.0));
+        let row_height = |g: &Option<std::sync::Arc<egui::Galley>>| g.as_ref().map_or(ROW, |g| (g.size().y + 6.0).max(ROW));
+        let gap = ui.spacing().item_spacing.y;
+        let mut tops = vec![0.0];
+        for &i in &order {
+            tops.push(tops[tops.len() - 1] + row_height(&wrap(ui, &self.messages.items[i])) + gap);
+        }
         let rows = |ui: &mut egui::Ui, range: std::ops::Range<usize>| {
             for &i in &order[range] {
                 let m = &self.messages.items[i];
-                let wrapped = (m.kind == Kind::Transfer && widths[3] > 16.0).then(|| ui.painter().layout(m.text.clone(), FontId::proportional(12.0), ui.visuals().text_color(), widths[3] - 12.0));
-                let height = wrapped.as_ref().map_or(ROW, |g| (g.size().y + 6.0).max(ROW));
+                let wrapped = wrap(ui, m);
+                let height = row_height(&wrapped);
                 let (r, resp) = ui.allocate_exact_size(vec2(total, height), Sense::click());
                 let sel = self.msg_view.sel == Some(m.no);
                 let bg = if sel { ui.visuals().selection.bg_fill } else if m.no % 2 == 0 { ui.visuals().faint_bg_color } else { Color32::TRANSPARENT };
@@ -505,15 +521,18 @@ impl Shell {
                 });
             }
         };
-        // Rows of one height are drawn only where visible; wrapped ones are all laid out.
-        if wraps {
-            area.show(ui, |ui| {
-                let mut rows = rows;
-                rows(ui, 0..order.len());
+        // The whole height is allocated for the scroll bar; only the rows in view are drawn.
+        area.show_viewport(ui, |ui, view| {
+            let mut rows = rows;
+            ui.set_height((tops[order.len()] - gap).max(0.0));
+            let range = in_view(&tops, view.min.y, view.max.y);
+            let area = Rect::from_x_y_ranges(ui.max_rect().x_range(), ui.max_rect().top() + tops[range.start]..=ui.max_rect().top() + tops[range.end]);
+            ui.scope_builder(egui::UiBuilder::new().max_rect(area), |ui| {
+                // Ids go by row, so a row keeps its own as the list scrolls.
+                ui.skip_ahead_auto_ids(range.start);
+                rows(ui, range);
             });
-        } else {
-            area.show_rows(ui, ROW, order.len(), rows);
-        }
+        });
         // The chosen message in full, with its fix.
         if let Some(m) = self.msg_view.sel.and_then(|n| self.messages.items.iter().find(|m| m.no == n)) {
             egui::ScrollArea::vertical().id_salt("messages_detail").max_height(strip - 4.0).show(ui, |ui| {
@@ -678,6 +697,65 @@ mod tests {
         assert_eq!(shell.messages.design_len(), rows + 2);
         assert_eq!(shell.notice, "Imported with 2 warnings: see Messages");
         assert_eq!(View::default().order(&shell.messages.items).len(), rows + 2);
+        // A later clean one does not leave the last one's line in the status bar.
+        shell.transfer_warnings("Exported", "Export", &serde_json::json!({}));
+        assert!(shell.notice.is_empty() && shell.messages.design_len() == rows + 2);
+    }
+
+    /// One frame of the Messages panel, and the message rows it painted: text and place.
+    fn frame(ctx: &egui::Context, shell: &mut Shell, time: f64, events: Vec<egui::Event>) -> Vec<(String, Rect)> {
+        let screen_rect = Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(700.0, 400.0)));
+        let mut out = ctx.run_ui(egui::RawInput { screen_rect, time: Some(time), events, ..Default::default() }, |ui| shell.messages_panel(ui));
+        out.textures_delta.clear();
+        let mut rows: Vec<(String, Rect)> = out.shapes.iter().filter_map(|s| match &s.shape {
+            egui::Shape::Text(t) if t.galley.job.text.starts_with("row ") => Some((t.galley.job.text.clone(), t.galley.rect.translate(t.pos.to_vec2()))),
+            _ => None,
+        }).collect();
+        // The hover tooltip repeats a row's text, outside the Message column.
+        let column = rows[0].1.left();
+        rows.retain(|(_, r)| r.left() == column);
+        rows
+    }
+
+    #[test]
+    fn a_wrapped_row_among_thousands_paints_only_the_visible_ones() {
+        const N: usize = 5000;
+        let ctx = egui::Context::default();
+        let mut shell = Shell::new(&ctx, None);
+        shell.messages = Msgs::default();
+        shell.msg_view.sort = (6, true);
+        for i in 1..=N {
+            let (kind, text) = if i == 3 { (Kind::Transfer, format!("row {i} {}", "a long warning ".repeat(40))) } else { (Kind::Drc, format!("row {i}")) };
+            shell.messages.note(Sev::Warning, kind, "", text);
+        }
+        let mut time = 0.0;
+        let mut step = |shell: &mut Shell, events| {
+            time += 0.1;
+            frame(&ctx, shell, time, events)
+        };
+        let at = pos2(300.0, 200.0);
+        let click = |p: egui::Pos2, pressed| egui::Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        let wheel = |y: f32| egui::Event::MouseWheel { source: egui::MouseWheelSource::Wheel, unit: egui::MouseWheelUnit::Point, delta: vec2(0.0, y), phase: egui::TouchPhase::Move, modifiers: Default::default() };
+        step(&mut shell, vec![egui::Event::PointerMoved(at)]);
+        for (scroll, has) in [(0.0, "row 1"), (-40_000.0, ""), (-1e6, "row 5000")] {
+            step(&mut shell, vec![egui::Event::PointerMoved(at), wheel(scroll)]);
+            for _ in 0..30 {
+                step(&mut shell, vec![]);
+            }
+            let rows = step(&mut shell, vec![]);
+            assert!((5..=20).contains(&rows.len()), "{} rows painted", rows.len());
+            assert!(has.is_empty() || rows.iter().any(|(t, r)| t == has && r.bottom() <= 400.0), "{has} is not in view");
+            assert!(rows.windows(2).all(|w| w[0].1.bottom() <= w[1].1.top()), "rows overlap");
+            // A click on a row chooses that row.
+            let (text, place) = rows[rows.len() / 2].clone();
+            let no: u32 = text.split(' ').nth(1).unwrap().parse().unwrap();
+            let p = pos2(at.x, place.center().y);
+            step(&mut shell, vec![egui::Event::PointerMoved(p)]);
+            step(&mut shell, vec![click(p, true)]);
+            step(&mut shell, vec![click(p, false)]);
+            assert_eq!(shell.msg_view.sel, Some(no));
+            shell.msg_view.sel = None;
+        }
     }
 
     #[test]
