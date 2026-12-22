@@ -4,6 +4,8 @@
 
 mod accel;
 mod annotation;
+mod component_links;
+mod stack_doc;
 mod back_annotate;
 mod param_manager;
 mod autopanel;
@@ -114,6 +116,7 @@ enum DocKey {
     Erc,
     Drc(coppercraft_model::Id),
     Gerber(std::path::PathBuf),
+    Stack(u64),
     OutputJob(std::path::PathBuf),
 }
 
@@ -587,7 +590,12 @@ impl Shell {
                 return self.open_eco(board);
             }
             "pcb.design.update_schematics_in_project" => return self.open_eco_back(board),
-            "project.show_differences" => return self.compare_start("HEAD"),
+            "project.show_differences" => return self.compare_choose(),
+            "project.component_links" => {
+                self.pn.links_board = Some(board);
+                return;
+            }
+            "project.output_jobs" => return self.show_output_jobs(),
             "app.new.project" => return self.np_show(),
             "app.new.schematic" => return self.add_document(DocKind::Schematic),
             "app.new.pcb" => return self.add_document(DocKind::Pcb),
@@ -615,10 +623,13 @@ impl Shell {
             "app.new.output_job_file" | "project.add_new_to_project.output_job_file" => return self.new_outjob(),
             "pcb.rules" if self.kind() == DocKind::Pcb => return self.open_rules_editor(board),
             "pcb.layer_stack" if self.kind() == DocKind::Pcb => {
-                self.pn.stack_open = true;
+                self.st_open(board);
                 return;
             }
-            "pcb.design.classes" if self.kind() == DocKind::Pcb => return self.show_panel("view.panel.net_classes"),
+            "pcb.design.classes" if self.kind() == DocKind::Pcb => {
+                self.pn.classes_open = true;
+                return;
+            }
             // File > New > Output Job from Template, Design > Import Rules from Template.
             c if c.starts_with("template.") => {
                 if let Some((kind, name)) = c["template.".len()..].split_once('.')
@@ -630,6 +641,8 @@ impl Shell {
                 return;
             }
             "app.fabrication_outputs.gerber_files" | "app.fabrication_outputs.gerber_x2_files" => return self.fab_outputs(board),
+            "app.fabrication_outputs.gerber_setup" => return self.output_setup("gerber"),
+            "app.fabrication_outputs.nc_drill_setup" => return self.output_setup("nc_drill"),
             "app.smart_pdf" => return self.smart_pdf(board),
             "app.export.gerber_files" | "pcb.fabrication.gerber_files" => {
                 if let Some(dir) = crate::shell::dialog::FileDialog::new().set_title("Folder for Gerber and drill files").pick_folder() {
@@ -831,6 +844,7 @@ impl Shell {
             }
             if self.kind() == DocKind::Pcb
                 && !self.dr_is(self.active)
+                && !self.st_is(self.active)
                 && let Some((_, rats)) = &self.rats
             {
                 ui.separator();
@@ -848,7 +862,7 @@ impl Shell {
     }
 
     fn canvas(&mut self, ui: &mut egui::Ui, over_panel: bool) {
-        if self.dr_canvas(ui) || self.gv_canvas(ui, over_panel) || self.pe_canvas(ui, over_panel) || self.oj_canvas(ui) || self.v3_canvas(ui, over_panel) {
+        if self.dr_canvas(ui) || self.st_canvas(ui) || self.gv_canvas(ui, over_panel) || self.pe_canvas(ui, over_panel) || self.oj_canvas(ui) || self.v3_canvas(ui, over_panel) {
             return;
         }
         let kind = self.kind();
@@ -1204,6 +1218,7 @@ impl eframe::App for Shell {
         native_menu::note_cmd_w(&raw.events);
         self.dock_raw_input(raw);
         self.dev_raw_input(raw);
+        self.dock_intercept(raw);
         self.pcb_tab_raw_input(ctx, raw);
     }
 
@@ -1246,7 +1261,7 @@ impl eframe::App for Shell {
         // over the canvas between them.
         self.doc_tab_strip(ui);
         let none = self.pn_none_open();
-        if self.kind() == DocKind::Pcb && !none && !self.dr_is(self.active) {
+        if self.kind() == DocKind::Pcb && !none && !self.dr_is(self.active) && !self.st_is(self.active) {
             egui::Panel::bottom("layer_tabs").show(ui, |ui| self.layer_tabs(ui));
         }
         self.docks(ui, |this, ui, documents, over_panel| {
@@ -1266,12 +1281,16 @@ impl eframe::App for Shell {
             });
         });
         self.rules_editor(&ctx);
-        self.pn_stack_window(&ctx);
         self.sheet_sync_window(&ctx);
         self.pn_similar_window(&ctx);
         self.part_wizard(&ctx);
         self.eco_window(&ctx);
         self.pour_manager(&ctx);
+        self.oj_config_window(&ctx);
+        self.component_links(&ctx);
+        self.bom_window(&ctx);
+        self.class_window(&ctx);
+        self.compare_chooser(&ctx);
         self.bpaste_window(&ctx);
         self.page_setup_window(&ctx);
         self.stitch_window(&ctx);

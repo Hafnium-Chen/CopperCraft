@@ -286,8 +286,56 @@ impl Shell {
         }
     }
 
-    /// Design > Classes: make, rename and delete net classes and move nets in and out of them.
-    pub(super) fn pn_classes(&mut self, ui: &mut Ui) {
+    /// Design > Classes: the Object Class Explorer window, while it is open.
+    pub(in crate::shell) fn class_window(&mut self, ctx: &egui::Context) {
+        if !self.pn.classes_open {
+            return;
+        }
+        let mut open = true;
+        crate::shell::dialog::window(ctx, "Object Class Explorer", crate::shell::dialog::Size::Large).id(egui::Id::unique("class_window")).open(&mut open).fade_in(false).show(ctx, |ui| {
+            let kinds = ["Net Classes", "Differential Pair Classes", "Component Classes", "Design Channel Classes", "From-To Classes", "Layer Classes", "Pad Classes", "Polygon Classes", "Structure Classes"];
+            // The model has net classes and differential pairs; the rest are listed as Soon.
+            let built = 2;
+            ui.horizontal_top(|ui| {
+                ui.vertical(|ui| {
+                    ui.set_width(200.0);
+                    for (i, k) in kinds.iter().enumerate() {
+                        let r = ui.add_enabled(i < built, egui::Button::selectable(self.pn.class_kind == i, *k).min_size(vec2(ui.available_width(), 0.0)));
+                        if i >= built {
+                            crate::shell::soon::pill(ui, r.rect.right() - 4.0, r.rect.center().y);
+                        } else if r.clicked() {
+                            self.pn.class_kind = i;
+                        }
+                    }
+                });
+                ui.separator();
+                ui.vertical(|ui| match self.pn.class_kind {
+                    1 => self.pair_classes(ui),
+                    _ => self.pn_classes(ui),
+                });
+            });
+        });
+        self.pn.classes_open = open;
+    }
+
+    /// The pairs of the Differential Pairs Editor, as the Object Class Explorer lists them.
+    fn pair_classes(&mut self, ui: &mut Ui) {
+        let Some(bi) = self.pn_board() else {
+            ui.weak("Open a PCB document");
+            return;
+        };
+        let Some(b) = self.session.project.boards.get(bi) else { return };
+        heading(ui, "Differential Pair Classes", Some(b.pairs.len()));
+        if b.pairs.is_empty() {
+            ui.weak("No differential pairs yet. Define them in Design > Differential Pairs Editor.");
+        }
+        for p in &b.pairs {
+            ui.label(format!("{}: {} / {}", p.name, p.positive, p.negative));
+        }
+    }
+
+    /// Make, rename and delete net classes and move nets in and out of them.
+    fn pn_classes(&mut self, ui: &mut Ui) {
         let Some(bi) = self.pn_board() else {
             ui.weak("Open a PCB document");
             return;
@@ -454,41 +502,9 @@ impl Shell {
     }
 
 
-    /// Design > Layer Stack Manager (D,K and the planning Active Bar): a modal centred on the
-    /// window holding the stackup and impedance tabs, closed with Close or Esc.
-    pub(in crate::shell) fn pn_stack_window(&mut self, ctx: &egui::Context) {
-        if !self.pn.stack_open {
-            return;
-        }
-        if self.pn_board().is_none() {
-            self.pn.stack_open = false;
-            return;
-        }
-        let size = crate::shell::dialog::Size::Large.of(ctx);
-        let modal = crate::shell::dialog::modal(egui::Id::unique("layer_stack_manager")).show(ctx, |ui| {
-            ui.set_min_size(size);
-            ui.set_max_width(size.x);
-            ui.heading("Layer Stack Manager");
-            ui.separator();
-            egui::ScrollArea::both().max_height(size.y - 70.0).auto_shrink([false, false]).show(ui, |ui| {
-                self.pn_stack(ui);
-                crate::shell::panel_fields::draw(ui, "panel.layer_stack_manager");
-            });
-            ui.separator();
-            ui.horizontal(|ui| ui.button("Close").clicked()).inner
-        });
-        if modal.inner || modal.should_close() {
-            self.pn.stack_open = false;
-        }
-    }
-
     /// The Layer Stack Manager: the copper count, finished thickness and copper weights for the
     /// whole board, and each layer's name, kind, material, thickness and Dk, all as commands.
-    pub(super) fn pn_stack(&mut self, ui: &mut Ui) {
-        let Some(bi) = self.pn_board() else {
-            ui.weak("Open a PCB document");
-            return;
-        };
+    pub(in crate::shell) fn pn_stack(&mut self, ui: &mut Ui, bi: usize) {
         // Altium's two tabs: the stack itself, and impedance profiles solved from it.
         let tab = egui::Id::unique("layer_stack_tab");
         let mut impedance: bool = ui.data(|d| d.get_temp(tab)).unwrap_or(false);
@@ -923,14 +939,21 @@ mod tests {
         assert!(s.board_view(&b).items.is_empty());
     }
 
-    /// Design > Layer Stack Manager opens a modal, and the stack is no longer a dockable panel.
+    /// Design > Layer Stack Manager opens a document tab tied to its board, and the stack is no longer a dockable panel.
     #[test]
-    fn layer_stack_manager_is_a_modal_not_a_panel() {
+    fn layer_stack_manager_is_a_document_tab_not_a_panel() {
         use crate::shell::{DocKind, Shell};
         let mut s = Shell::new(&egui::Context::default(), None);
         s.active = s.docs.iter().position(|d| d.kind == DocKind::Pcb).expect("the new project has a board");
+        let before = s.docs.len();
         s.dispatch("pcb.layer_stack");
-        assert!(s.pn.stack_open, "D,K opens the modal");
+        assert_eq!(s.docs.len(), before + 1, "D,K opens a tab");
+        assert!(s.st_is(s.active) && s.docs[s.active].name.starts_with("Layer Stack Manager"));
+        s.dispatch("pcb.layer_stack");
+        assert_eq!(s.docs.len(), before + 1, "a second D,K shows the same tab");
+        let tab = s.active;
+        s.dt_close_for_test(tab);
+        assert_eq!(s.docs.len(), before, "closing the tab leaves the board");
         assert!(!s.open_panels.iter().any(|p| p.contains("layer_stack")), "no docked stack panel");
         assert!(!crate::shell::outline::Ui::load().panels.iter().any(|p| p.label == "Layer Stack Manager"));
     }
