@@ -11,9 +11,9 @@
 + Units
 + Visible Grid
 + Snap Grid
-- Snap to Electrical Object Hotspots
-- Document Font
-- Sheet Border
++ Snap to Electrical Object Hotspots
++ Document Font
++ Sheet Border
 - Sheet Color
 - Show Reference Zones
 - Show Border
@@ -22,11 +22,19 @@
 + Size
 + Orientation
 + Template
-- Margin and Zone Setup
-- Custom Width
-- Custom Height
++ Margin and Zone Setup
++ Custom Width
++ Custom Height
 + Title Block
 + Default Template Fields
+# Selection Filter
++ Selection Filter Buttons
+# Snap Options
++ Grids
++ Objects Hotspots
++ Snap Distance
+- Guides
+- Axes
 # Parameters
 - Parameters Table
 - Add Parameter
@@ -71,8 +79,8 @@
 
 [sch.wire]
 # General
-- Wire Width
-- Color
++ Wire Width
++ Color
 - Net Name
 # Vertices
 - Vertex Table
@@ -145,7 +153,7 @@
 # General
 + Text
 + Font
-- Colour
++ Colour
 + Justification
 # Location
 + Location X
@@ -153,10 +161,10 @@
 + Rotation
 - Mirrored
 # Text Frame
-- Word Wrap
++ Word Wrap
 + Show Border
 - Clip To Area
-- Fill Colour
++ Fill Colour
 - Border Width
 
 [pcb.board]
