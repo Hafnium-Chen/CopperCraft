@@ -255,7 +255,7 @@ fn font_of(tt: Option<(String, bool, bool)>) -> coppercraft_model::pcb::TextFont
 pub fn board(project: &mut Project, d: &PcbDoc, file: &str, warnings: &mut Vec<String>) -> Board {
     let copper: Vec<u8> = d.copper_layers().iter().map(|l| l.id).collect();
     let cx = Ctx { file, copper };
-    let mut b = Board { id: id(project), name: file.trim_end_matches(".PcbDoc").trim_end_matches(".pcbdoc").into(), file: file.into(), stack: stack(d, &cx), ..Default::default() };
+    let mut b = Board { id: id(project), name: file.trim_end_matches(".PcbDoc").trim_end_matches(".pcbdoc").into(), file: file.into(), stack: stack(d, &cx), imported: crate::sch::IMPORT_REV, ..Default::default() };
 
     b.outline = d.board().map(outline_edges).unwrap_or_default();
     if b.outline.is_empty() {

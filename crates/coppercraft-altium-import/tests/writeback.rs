@@ -102,6 +102,23 @@ fn only_track_moved(orig: &[u8], edited: &[u8], k: usize) {
 }
 
 #[test]
+fn a_board_from_an_older_import_is_refused_and_nothing_written() {
+    let dir = scratch("old-board");
+    let (source, out) = (dir.join("Main.PcbDoc"), dir.join("out"));
+    synthetic(&source);
+    let mut p = coppercraft_altium_import::import(&source).unwrap().project;
+    assert!(coppercraft_altium_import::writeback::render(&p, &source).is_ok());
+    // Saved and opened again it is still current.
+    coppercraft_model::file::save(&p, &dir.join("Main.ccprj")).unwrap();
+    let saved = coppercraft_model::file::open(&dir.join("Main.ccprj")).unwrap();
+    coppercraft_altium_import::writeback::render(&saved, &source).unwrap();
+    p.boards[0].imported = 0;
+    let err = coppercraft_altium_import::writeback::export(&p, &source, &out).unwrap_err().to_string();
+    assert!(err.contains("Mechanical 15 and 16") && err.contains("import it again first"), "{err}");
+    assert!(!out.exists(), "nothing was written");
+}
+
+#[test]
 fn synthetic_track_move_round_trips() {
     let dir = scratch("synthetic");
     let src = dir.join("in").join("Board.PcbDoc");

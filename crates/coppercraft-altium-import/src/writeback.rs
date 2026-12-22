@@ -112,6 +112,12 @@ pub fn render(project: &Project, source: &Path) -> Result<(Vec<(String, Vec<u8>)
         {
             return Err(Error::Reimport(s.name.clone()));
         }
+        if ext(r) == "pcbdoc"
+            && let Some(b) = project.boards.iter().find(|b| b.file.eq_ignore_ascii_case(&name))
+            && b.imported < crate::sch::IMPORT_REV
+        {
+            return Err(Error::ReimportBoard(b.name.clone()));
+        }
     }
     let mut report = Report::default();
     report.warnings.extend(changed_params);

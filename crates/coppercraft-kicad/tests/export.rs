@@ -100,6 +100,7 @@ fn board() -> Board {
     ];
     Board {
         schematic_constraints: Default::default(),
+        imported: 0,
         id: Id(50),
         name: "Main".into(),
         file: "Main.PcbDoc".into(),
