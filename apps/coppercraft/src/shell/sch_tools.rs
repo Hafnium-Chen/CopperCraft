@@ -100,6 +100,9 @@ const AREAS: &[(&str, &str, &str)] = &[
     ("edit.deselect.touching_rectangle", "Deselect Touching Rectangle", "box"),
     ("edit.deselect.touching_line", "Deselect Touching Line", "line"),
     ("edit.deselect.toggle_selection", "Toggle Selection", "click"),
+    ("edit.change", "Change", "click"),
+    ("edit.move.bring_to_front_of", "Bring To Front Of", "click"),
+    ("edit.move.send_to_back_of", "Send To Back Of", "click"),
 ];
 
 #[derive(Clone, Copy)]
@@ -508,7 +511,15 @@ impl Shell {
                 let (cmd, _, mode) = AREAS[kind];
                 match (first, mode) {
                     (_, "click") => {
-                        self.engine(cmd, json!({"sheet": sheet, "at": [raw.x, raw.y]}));
+                        let done = self.engine(cmd, json!({"sheet": sheet, "at": [raw.x, raw.y]})).is_some();
+                        if cmd == "edit.change" && done {
+                            // As Altium: the picked object opens in Properties. The tool ends, or
+                            // Properties would keep showing the tool's options instead.
+                            self.st.tool = None;
+                            self.show_panel("view.panel.properties");
+                        } else if cmd.ends_with("_of") && done {
+                            self.st.tool = None;
+                        }
                     }
                     (None, _) => self.st.tool = Some(Tool::Area { kind, first: Some(at) }),
                     (Some(a), _) => {

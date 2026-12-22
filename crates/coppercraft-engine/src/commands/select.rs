@@ -252,6 +252,23 @@ fn picked(s: &Session, id: &str, a: &A, doc: Doc, geos: &[(Sel, Geo)]) -> Result
     }
 }
 
+/// The object `item` names, else the one under the point `at` on `sheet` or `board` (Edit > Change,
+/// Bring To Front Of): the same pick as Toggle Selection.
+pub(super) fn object_at(s: &Session, id: &str, v: &Value) -> Result<Sel> {
+    let mut p = serde_json::Map::new();
+    for k in ["sheet", "board", "at", "item", "tolerance"] {
+        if let Some(x) = v.get(k) {
+            p.insert(k.into(), x.clone());
+        }
+    }
+    let a: A = params(id, Value::Object(p))?;
+    if a.item.is_none() && a.at.is_none() {
+        return Err(Error::Refused(format!("{id}: give the point `at` (and its `sheet` or `board`) or the `item`")));
+    }
+    let doc = document(s, &a)?;
+    picked(s, id, &a, doc, &geos(s, doc))
+}
+
 /// The wires of the physical connection holding `seed`, and what sits on them.
 fn connection(s: &Session, sheet: usize, seed: u64) -> Result<Vec<Sel>> {
     let sh = s.project.sheets.get(sheet).ok_or_else(|| Error::Refused(format!("no sheet {sheet}")))?;
