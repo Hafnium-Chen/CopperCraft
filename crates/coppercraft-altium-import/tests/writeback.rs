@@ -1172,3 +1172,95 @@ mod sheets {
         println!("sheet symbol edit: {} of {} records changed, re-import matches", differ.len(), tree.len());
     }
 }
+
+/// One part per `(side, rotation)`, each with a silkscreen text at record angle `angle` and a
+/// hidden designator at record angle 20.
+fn synthetic_part_texts(path: &Path, parts: &[(&str, f64)], angle: f64) {
+    use coppercraft_altium::pcb::{Primitive, build};
+    let mut doc = PcbDoc::from_compound(Compound::default());
+    doc.board_records_mut().push(PropRecord::from_pairs(&[("LAYER1NAME", "Top Layer")]));
+    for (c, (side, rotation)) in parts.iter().enumerate() {
+        let y = (1000 * (c + 1)).to_string() + "mil";
+        doc.components_mut().push(PropRecord::from_pairs(&[("X", "1000mil".into()), ("Y", y), ("ROTATION", rotation.to_string()), ("LAYER", side.to_string()), ("SOURCEDESIGNATOR", format!("R{c}")), ("NAMEON", "FALSE".into())]));
+        for (text, role, a) in [("AB", None, angle), ("R", Some(true), 20.0)] {
+            let wide = doc.wide_strings().len() as u32;
+            doc.wide_strings_mut().push(build::wide_string(wide, text));
+            let mut t = build::text(text, wide, role);
+            t.set_layer_id(if *side == "BOTTOM" { 34 } else { 33 });
+            t.set_x(12_000_000);
+            t.set_y(10_000_000 * (c as i32 + 1) + 500_000);
+            t.set_height(600_000);
+            t.set_stroke_width(60_000);
+            t.set_rotation(a);
+            t.set_mirrored(*side == "BOTTOM");
+            t.set_component(Some(c as u16));
+            doc.texts_mut().push(t);
+        }
+    }
+    doc.to_compound().write(path).unwrap();
+}
+
+fn same_angle(a: f64, b: f64) -> bool {
+    let d = (a - b).rem_euclid(360.0);
+    !(1e-6..=360.0 - 1e-6).contains(&d)
+}
+
+/// The board text of part `c` as the Gerber, app view and PDF place it.
+fn placed(p: &coppercraft_model::Project, c: usize) -> coppercraft_model::pcb::Text {
+    let part = &p.boards[0].components[c];
+    let t = part.footprint.items.iter().find_map(|i| match &i.kind {
+        Kind::Text(t) => Some(t),
+        _ => None,
+    });
+    coppercraft_gerber::font::placed_text(t.expect("a text on the part"), &part.placement.xf())
+}
+
+/// Each part's text, imported from `doc`, plots at its record's angle, position and mirror.
+fn assert_texts_match(p: &coppercraft_model::Project, doc: &PcbDoc, parts: usize) {
+    for c in 0..parts {
+        let (rec, t) = (&doc.texts()[2 * c], placed(p, c));
+        assert!(same_angle(t.angle, rec.rotation()), "part {c}: plots at {} for a record at {}", t.angle, rec.rotation());
+        assert!((t.at.x - i64::from(rec.x()) * 254 / 100).abs() <= 3 && (t.at.y - i64::from(rec.y()) * 254 / 100).abs() <= 3, "part {c}: position");
+        assert_eq!(t.mirror, rec.mirrored(), "part {c}: mirror");
+    }
+}
+
+#[test]
+fn part_texts_plot_at_the_records_angle_on_both_sides() {
+    let parts = [("BOTTOM", 45.0), ("BOTTOM", 90.0), ("TOP", 45.0), ("TOP", 90.0)];
+    for (n, angle) in [0.0, 30.0].into_iter().enumerate() {
+        let dir = scratch(&format!("part-texts-{n}"));
+        let src = dir.join("in").join("Board.PcbDoc");
+        std::fs::create_dir_all(src.parent().unwrap()).unwrap();
+        synthetic_part_texts(&src, &parts, angle);
+        let mut imp = coppercraft_altium_import::import(&src).unwrap();
+        assert_texts_match(&imp.project, &PcbDoc::read(&src).unwrap(), parts.len());
+
+        let r = coppercraft_altium_import::writeback::export(&imp.project, &src, &dir.join("same")).unwrap();
+        assert!(r.changed.is_empty() && r.warnings.is_empty(), "{:?} {:?}", r.changed, r.warnings);
+        assert!(std::fs::read(dir.join("same/Board.PcbDoc")).unwrap() == std::fs::read(&src).unwrap());
+
+        // Turn the first and third parts, flip the second and fourth: both texts of each follow.
+        for (c, part) in imp.project.boards[0].components.iter_mut().enumerate() {
+            let part = &mut **part;
+            if c % 2 == 0 {
+                part.placement.rotation += 30.0;
+            } else {
+                part.placement.mirror = !part.placement.mirror;
+            }
+        }
+        coppercraft_altium_import::writeback::export(&imp.project, &src, &dir.join("edit")).unwrap();
+        let doc = PcbDoc::read(&dir.join("edit/Board.PcbDoc")).unwrap();
+        assert_texts_match(&imp.project, &doc, parts.len());
+        let back = coppercraft_altium_import::import(&dir.join("edit/Board.PcbDoc")).unwrap();
+        assert_texts_match(&back.project, &doc, parts.len());
+        // The hidden designator has no twin in the design; it turns or flips with its part.
+        let orig = PcbDoc::read(&src).unwrap();
+        for (c, (side, rotation)) in parts.iter().enumerate() {
+            let (was, now) = (orig.texts()[2 * c + 1].rotation(), doc.texts()[2 * c + 1].rotation());
+            // Flipped: a part at r keeps a text at r - a (bottom) or a - r (top) in its own frame.
+            let want = if c % 2 == 0 { was + 30.0 } else { 2.0 * rotation - was };
+            assert!(same_angle(now, want), "{side} part {c}: hidden designator at {now}, not {want}");
+        }
+    }
+}
