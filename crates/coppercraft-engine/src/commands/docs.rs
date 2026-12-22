@@ -187,6 +187,14 @@ cmd!(PCB_COMPONENT_SET, "pcb.component.set", "Component Properties", "Set a boar
                     }
                 }
             }
+            // Variants name parts by designator. A name the sheet gives to another part is that part's.
+            if renamed > 0 || !s.project.sch_components().any(|(_, c)| c.designator == d) {
+                for v in &mut s.project.variants {
+                    v.not_fitted.retain(|x| x != d);
+                    v.overrides.retain(|(x, _)| x != d);
+                    v.not_fitted.iter_mut().chain(v.overrides.iter_mut().map(|(x, _)| x)).filter(|x| **x == a.designator).for_each(|x| *x = d.to_string());
+                }
+            }
         }
         Ok(json!({"component": out, "schematic_renamed": renamed}))
     });
