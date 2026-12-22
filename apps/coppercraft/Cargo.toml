@@ -40,16 +40,22 @@ image = { version = "0.25", default-features = false, features = ["png"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 eframe = { workspace = true, features = ["x11"] }
+hidapi = { version = "2.6.7", default-features = false, features = ["linux-native-basic-udev"] }
 
 # Files that Finder, Open With and the Dock ask the app to open. Keeps the unsafe Objective-C
 # glue out of this crate.
 [target.'cfg(target_os = "macos")'.dependencies]
 fmv-macos-events = "0.2"
+solidcraft-3dx-client = { git = "https://github.com/tangency-labs/solidcraft", rev = "feb7a6ceaafe7c436fd439ac3932cfeb60b3b636" }
+hidapi = { version = "2.6.7", default-features = false, features = ["macos-shared-device"] }
 muda = { version = "0.21.2", default-features = false }
 coppercraft-macos-update = { path = "../../crates/coppercraft-macos-update" }
 # Automated runs start as an accessory app (no Dock icon, never frontmost); see `splash::headless`.
 # The workspace patch makes this the same winit that eframe uses.
 winit = { version = "0.30", default-features = false }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+hidapi = { version = "2.6.7", default-features = false, features = ["windows-native"] }
 
 [dev-dependencies]
 solidcraft-mcp-server = { git = "https://github.com/tangency-labs/solidcraft", rev = "feb7a6ceaafe7c436fd439ac3932cfeb60b3b636" }
