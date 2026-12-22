@@ -330,7 +330,7 @@ as the open project, then `project.save`. From a shell: `coppercraft-cli convert
     source page). It sets the copper count, weights and every dielectric ply, keeping layer names and plane kinds. Pour the inner planes with `pcb.pour.add {"layer": 1, ...}`
     and drop pads to them with vias (`pcb.fanout {"net": "GND"}`). `examples/usb-4layer/design.json` is a complete 4-layer
     USB-C board: Sig/GND/PWR/Sig, the USB pair routed with `pcb.route.diff_pair` and tuned, ready for design.check.
-    One layer at a time (the Layer Stack Manager panel): `pcb.stackup.layer {"board": 0}` lists the rows, then
+    One layer at a time (Design > Layer Stack Manager): `pcb.stackup.layer {"board": 0}` lists the rows, then
     `pcb.stackup.layer {"board": 0, "layer": "Core", "thickness": "1.4mm", "dk": 4.6, "material": "FR-4"}` sets a
     dielectric (by name or row number; `dk` is for impedance), and `{"layer": 0, "thickness": "2oz", "kind": "plane"}` a
     copper layer. Controlled impedance (the panel's Impedance tab): `pcb.impedance.profile {"board": 0, "name": "50R", "target": 50}`

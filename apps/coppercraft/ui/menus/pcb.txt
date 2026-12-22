@@ -222,7 +222,6 @@ View
     PCB                                         view.panel.pcb
     PCB Filter                                  view.panel.pcb_filter
     View Configuration                          view.panel.view_configuration
-    Layer Stack Manager                         view.panel.layer_stack_manager
     PCB List                                    view.panel.pcb_list
     Net Class Panel                             view.panel.net_classes
     Board Insight                               view.panel.board_insight

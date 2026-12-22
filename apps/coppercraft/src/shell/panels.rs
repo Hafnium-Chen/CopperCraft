@@ -144,6 +144,8 @@ pub struct State {
     query_go: bool,
     /// Net Classes: the name typed for a new class.
     class_new: String,
+    /// Design > Layer Stack Manager is open (a modal over the board).
+    pub stack_open: bool,
 }
 
 type NamesKey = ((Option<std::path::PathBuf>, Vec<(u64, String)>), coppercraft_model::file::DocNames);
@@ -189,7 +191,6 @@ impl Shell {
             "view.panel.parameter_manager" => self.pn_parameters(ui),
             "view.panel.view_configuration" => self.pn_view_config(ui, true),
             "view.panel.layers" => self.pn_view_config(ui, false),
-            "view.panel.layer_stack_manager" => self.pn_stack(ui),
             "view.panel.net_classes" => self.pn_classes(ui),
             "view.panel.pcb_filter" => self.pn_filter(ui),
             "view.panel.pcb_rules_and_violations" => self.pn_rules(ui),

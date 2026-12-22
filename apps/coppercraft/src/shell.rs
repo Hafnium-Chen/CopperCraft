@@ -590,7 +590,10 @@ impl Shell {
             "design.make_part" => return self.open_part_wizard(),
             "app.new.output_job_file" | "project.add_new_to_project.output_job_file" => return self.new_outjob(),
             "pcb.rules" if self.kind() == DocKind::Pcb => return self.open_rules_editor(board),
-            "pcb.layer_stack" if self.kind() == DocKind::Pcb => return self.show_panel("view.panel.layer_stack_manager"),
+            "pcb.layer_stack" if self.kind() == DocKind::Pcb => {
+                self.pn.stack_open = true;
+                return;
+            }
             "pcb.design.classes" if self.kind() == DocKind::Pcb => return self.show_panel("view.panel.net_classes"),
             // File > New > Output Job from Template, Design > Import Rules from Template.
             c if c.starts_with("template.") => {
@@ -1222,6 +1225,7 @@ impl eframe::App for Shell {
             });
         });
         self.rules_editor(&ctx);
+        self.pn_stack_window(&ctx);
         self.pn_similar_window(&ctx);
         self.part_wizard(&ctx);
         self.eco_window(&ctx);
