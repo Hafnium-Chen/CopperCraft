@@ -1,46 +1,138 @@
-//! Dragging a part's designator or comment text on its own.
+//! A part's designator and comment text on their own: place, angle, font and size.
 
-use super::Len;
-use crate::{Command, Error, params};
-use coppercraft_model::sch::{self, COMMENT_OFFSET, DESIGNATOR_OFFSET};
+use super::{Len, P};
+use crate::{Command, Error, Result, Session, params};
+use coppercraft_model::part_text::{self, COMMENT_TEXT, DESIGNATOR_TEXT, PartText};
+use coppercraft_model::sch::{self, COMMENT_OFFSET, DESIGNATOR_OFFSET, LabelPlace};
 use serde::Deserialize;
 use serde_json::json;
 
 pub fn all() -> Vec<&'static Command> {
-    vec![&SCH_LABEL_MOVE, &SCH_LABELS_TIDY]
+    vec![&SCH_LABEL_MOVE, &SCH_LABEL_SET, &SCH_LABELS_TIDY]
 }
 
-cmd!(SCH_LABEL_MOVE, "sch.label.move", "Move Designator", "Move a part's designator (or its comment text, with `which`: \"comment\") by dx, dy without moving the part (`unit`: which unit of a multi-unit part, from 1). `reset: true` puts the text back where it is placed by default.", edits: true,
+/// One of a part's two texts: where to find it and how it draws now.
+struct Text {
+    sheet: usize,
+    item: usize,
+    comment: bool,
+    drawn: LabelPlace,
+}
+
+impl Text {
+    fn names(&self) -> (&'static str, &'static str) {
+        if self.comment { (COMMENT_TEXT, COMMENT_OFFSET) } else { (DESIGNATOR_TEXT, DESIGNATOR_OFFSET) }
+    }
+}
+
+fn find(s: &Session, designator: &str, unit: Option<u32>, which: Option<&str>) -> Result<Text> {
+    let comment = match which {
+        None | Some("designator") => false,
+        Some("comment" | "value") => true,
+        Some(w) => return Err(Error::Refused(format!("`which` is \"designator\" or \"comment\", not \"{w}\""))),
+    };
+    for (si, sheet) in s.project.sheets.iter().enumerate() {
+        for (ii, item) in sheet.items.iter().enumerate() {
+            let sch::Kind::Component(c) = &item.kind else { continue };
+            if c.designator != designator || unit.is_some_and(|u| u != c.part) {
+                continue;
+            }
+            let (d, k) = sch::LabelRoom::new(sheet).labels(c);
+            let drawn = if comment { k } else { Some(d) };
+            let what = if comment { "comment (value)" } else { "designator" };
+            let drawn = drawn.filter(|l| !l.text.is_empty()).ok_or_else(|| {
+                Error::Refused(format!("{designator} shows no {what} text (sch.component.set_param with `visible`: true shows it first)"))
+            })?;
+            return Ok(Text { sheet: si, item: ii, comment, drawn });
+        }
+    }
+    Err(Error::Refused(format!("no component {designator} on any sheet")))
+}
+
+fn component<'a>(s: &'a mut Session, t: &Text) -> &'a mut sch::Component {
+    match &mut s.project.sheets[t.sheet].items[t.item].kind {
+        sch::Kind::Component(c) => c,
+        _ => unreachable!("find returns parts"),
+    }
+}
+
+/// Fix the text at `at`, reading at `angle` degrees on the sheet (Autoposition off).
+fn fix(c: &mut sch::Component, t: &Text, style: &mut PartText, at: coppercraft_model::geom::Point, angle: f64) {
+    // The anchor as it is before the turn that keeps text upright, then the new angle.
+    let (_, anchor) = sch::upright(t.drawn.angle, t.drawn.anchor);
+    let p = super::comp_params::to_param_text(c, "", &LabelPlace { at, angle, anchor, ..t.drawn.clone() });
+    (style.at, style.angle, style.justify, style.auto) = (Some(p.at), p.angle, p.justify, false);
+    let offset = t.names().1;
+    c.params.retain(|p| !p.name.eq_ignore_ascii_case(offset));
+}
+
+/// Autoposition on: forget the hand-set place.
+fn unfix(c: &mut sch::Component, t: &Text, style: &mut PartText) {
+    (style.at, style.angle, style.justify, style.auto) = (None, 0.0, Default::default(), c.shown.is_some());
+    let offset = t.names().1;
+    c.params.retain(|p| !p.name.eq_ignore_ascii_case(offset));
+}
+
+/// The sheet angle the text reads at.
+fn sheet_angle(c: &sch::Component, t: &Text) -> f64 {
+    let style = part_text::get(c, t.names().0);
+    style.at.map_or(t.drawn.angle, |_| c.placement.angle(style.angle)).rem_euclid(360.0).round()
+}
+
+cmd!(SCH_LABEL_MOVE, "sch.label.move", "Move Designator", "Move a part's designator (or its comment text, with `which`: \"comment\") by dx, dy without moving the part (`unit`: which unit of a multi-unit part, from 1). This turns the text's Autoposition off; `reset: true` turns it on again, putting the text back where it is placed by default.", edits: true,
     example: json!({"designator": "U1", "dx": "100mil", "dy": "200mil"}),
     run: |s, v| {
         #[derive(Deserialize)]
         struct A { designator: String, #[serde(default)] unit: Option<u32>, #[serde(default)] which: Option<String>, #[serde(default)] dx: Option<Len>, #[serde(default)] dy: Option<Len>, #[serde(default)] reset: bool }
         let a: A = params("sch.label.move", v)?;
-        let name = match a.which.as_deref() {
-            None | Some("designator") => DESIGNATOR_OFFSET,
-            Some("comment") => COMMENT_OFFSET,
-            Some(w) => return Err(Error::Refused(format!("`which` is \"designator\" or \"comment\", not \"{w}\""))),
-        };
-        for sheet in &mut s.project.sheets {
-            for item in &mut sheet.items {
-                let sch::Kind::Component(c) = &mut item.kind else { continue };
-                if c.designator != a.designator || a.unit.is_some_and(|u| u != c.part) {
-                    continue;
-                }
-                let now = sch::label_offset(c, name);
-                let to = if a.reset { coppercraft_model::geom::pt(0, 0) } else { now + coppercraft_model::geom::pt(a.dx.map_or(0, |l| l.0), a.dy.map_or(0, |l| l.0)) };
-                c.params.retain(|p| !p.name.eq_ignore_ascii_case(name));
-                if to != coppercraft_model::geom::pt(0, 0) {
-                    c.params.push(coppercraft_model::Param { name: name.into(), value: format!("{},{}", to.x, to.y) });
-                }
-                return Ok(json!({"designator": a.designator, "offset": [to.x, to.y]}));
-            }
+        let t = find(s, &a.designator, a.unit, a.which.as_deref())?;
+        let by = coppercraft_model::geom::pt(a.dx.map_or(0, |l| l.0), a.dy.map_or(0, |l| l.0));
+        let c = component(s, &t);
+        let mut style = part_text::get(c, t.names().0);
+        if a.reset {
+            unfix(c, &t, &mut style);
+        } else if by != coppercraft_model::geom::pt(0, 0) {
+            let angle = sheet_angle(c, &t);
+            fix(c, &t, &mut style, t.drawn.at + by, angle);
         }
-        Err(Error::Refused(format!("no component {} on any sheet", a.designator)))
+        part_text::set(c, t.names().0, &style);
+        Ok(json!({"designator": a.designator, "autoposition": style.at.is_none()}))
+    });
+
+cmd!(SCH_LABEL_SET, "sch.label.set", "Part Text Properties", "Set how a part's designator (or its comment/value text, with `which`: \"comment\") looks on the sheet: `at` [x, y] on the sheet, `rotation` 0, 90, 180 or 270, `font` (\"stroke\" or a TrueType family, with `bold` and `italic`), `size` (text height) and `autoposition`. Setting a place or rotation turns Autoposition off; `autoposition: true` puts the text back by the part. The text still follows the part when it moves, rotates or mirrors.", edits: true,
+    example: json!({"designator": "U1", "rotation": 90, "size": "80mil", "font": "stroke"}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        struct A { designator: String, unit: Option<u32>, which: Option<String>, at: Option<P>, rotation: Option<f64>, font: Option<String>, bold: Option<bool>, italic: Option<bool>, size: Option<Len>, autoposition: Option<bool> }
+        let a: A = params("sch.label.set", v)?;
+        if a.autoposition == Some(true) && (a.at.is_some() || a.rotation.is_some()) {
+            return Err(Error::Refused("Autoposition chooses the place and rotation: leave out `autoposition`, or `at` and `rotation`".into()));
+        }
+        if let Some(r) = a.rotation.filter(|r| ![0.0, 90.0, 180.0, 270.0].contains(&r.rem_euclid(360.0))) {
+            return Err(Error::Refused(format!("rotation is 0, 90, 180 or 270, not {r}")));
+        }
+        if a.size.is_some_and(|l| l.0 <= 0) {
+            return Err(Error::Refused("size is the text height, above 0 (such as \"100mil\")".into()));
+        }
+        let t = find(s, &a.designator, a.unit, a.which.as_deref())?;
+        let c = component(s, &t);
+        let mut style = part_text::get(c, t.names().0);
+        style.font = super::board::font_arg(&style.font, a.font.as_deref(), a.bold, a.italic)?;
+        if let Some(l) = a.size {
+            style.size = l.0;
+        }
+        if a.autoposition == Some(true) {
+            unfix(c, &t, &mut style);
+        } else if a.at.is_some() || a.rotation.is_some() || a.autoposition == Some(false) {
+            let angle = a.rotation.unwrap_or_else(|| sheet_angle(c, &t));
+            fix(c, &t, &mut style, a.at.map_or(t.drawn.at, |p| p.pt()), angle);
+        }
+        part_text::set(c, t.names().0, &style);
+        Ok(json!({"designator": a.designator, "autoposition": style.at.is_none()}))
     });
 
 
-cmd!(SCH_LABELS_TIDY, "sch.labels.tidy", "Tidy Designators", "Move each part's designator and value text to the nearest spot that is clear of other text, part bodies and wires (the default spot first, then above, below and to the sides, nearest first). `sheet` limits it to one sheet and `designators` to some parts. Text that finds no clear spot is listed in `stuck` and left where it is; move the power port or wire in its way.", edits: true,
+cmd!(SCH_LABELS_TIDY, "sch.labels.tidy", "Tidy Designators", "Move each part's designator and value text to the nearest spot that is clear of other text, part bodies and wires (the default spot first, then above, below and to the sides, nearest first), turning Autoposition back on for text placed by hand. `sheet` limits it to one sheet and `designators` to some parts. Text that finds no clear spot is listed in `stuck` and left where it is; move the power port or wire in its way.", edits: true,
     example: json!({"sheet": 0}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -74,6 +166,11 @@ pub(crate) fn tidy_sheet(sheet: &mut sch::Sheet, only: Option<&[coppercraft_mode
         for &i in &order {
             if let sch::Kind::Component(c) = &mut sheet.items[i].kind {
                 c.params.retain(|p| !p.name.eq_ignore_ascii_case(DESIGNATOR_OFFSET) && !p.name.eq_ignore_ascii_case(COMMENT_OFFSET));
+                // Tidying turns Autoposition back on; the font and size chosen stay.
+                for name in [DESIGNATOR_TEXT, COMMENT_TEXT] {
+                    let t = part_text::get(c, name);
+                    part_text::set(c, name, &PartText { size: t.size, font: t.font, auto: t.auto, ..Default::default() });
+                }
             }
         }
     }
@@ -81,6 +178,8 @@ pub(crate) fn tidy_sheet(sheet: &mut sch::Sheet, only: Option<&[coppercraft_mode
         for (label, name) in [(1u8, DESIGNATOR_OFFSET), (2u8, COMMENT_OFFSET)] {
             let step = 635_000;
             let now = match &sheet.items[i].kind {
+                // Autoposition is off: the text is where a person put it.
+                sch::Kind::Component(c) if part_text::get(c, if label == 1 { DESIGNATOR_TEXT } else { COMMENT_TEXT }).at.is_some() => continue,
                 sch::Kind::Component(c) => sch::label_offset(c, name),
                 _ => continue,
             };

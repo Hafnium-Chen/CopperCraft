@@ -959,9 +959,10 @@ fn component(p: &egui::Painter, xf: &Xf, c: &sch::Component, labels: (sch::Label
         }
     }
     let (d, v) = labels;
-    text(p, xf, d.at, &d.text, d.size, align(d.anchor), d.angle, rgb(DESIGNATOR));
+    use coppercraft_model::part_text::{self, COMMENT_TEXT, DESIGNATOR_TEXT};
+    text_in(p, xf, &part_text::get(c, DESIGNATOR_TEXT).font, d.at, &d.text, d.size, align(d.anchor), d.angle, rgb(DESIGNATOR));
     if let Some(v) = v {
-        text(p, xf, v.at, &v.text, v.size, align(v.anchor), v.angle, rgb(PARAMETER));
+        text_in(p, xf, &part_text::get(c, COMMENT_TEXT).font, v.at, &v.text, v.size, align(v.anchor), v.angle, rgb(PARAMETER));
     }
     // Visible parameters, each its own text as in Altium.
     for (_, l) in coppercraft_model::params::component_params(c) {

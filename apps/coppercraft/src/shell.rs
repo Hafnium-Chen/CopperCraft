@@ -35,6 +35,7 @@ mod update_symbols;
 mod reports;
 mod measure_snap;
 mod rules_editor;
+mod replace_part;
 mod sch_menu;
 mod sch_tools;
 mod sch_snap;
@@ -881,7 +882,7 @@ impl Shell {
             }
         });
         ui.add_space(8.0);
-        if !self.tool_active() && self.st.tool.is_none() && self.pn_sheet_entry_props(ui) {
+        if !self.tool_active() && self.st.tool.is_none() && (self.pn_sheet_entry_props(ui) || self.pn_part_text_props(ui)) {
             return;
         }
         // The sheet's options only with no tool in hand: they would push the tool's fields out of sight.
@@ -1413,6 +1414,7 @@ impl eframe::App for Shell {
         self.reports_windows(&ctx);
         self.jump_window(&ctx);
         self.sx_windows(&ctx);
+        self.replace_window(&ctx);
         self.fpm_window(&ctx);
         self.usym_window(&ctx);
         self.view_windows(&ctx);

@@ -336,8 +336,9 @@ fn place_part(doc: &mut SchDoc, kids: &[Vec<usize>], i: usize, o: &Frame5, n: &F
 /// footprint), which Altium has no record for and which never stop a part being written. Only
 /// the names CopperCraft writes: an Altium sheet may have its own that start with `_`.
 fn altium_param(p: &&Param) -> bool {
+    use coppercraft_model::part_text::{COMMENT_TEXT, DESIGNATOR_TEXT};
     use coppercraft_model::sch::{COMMENT_OFFSET, DESIGNATOR_OFFSET};
-    ![DESIGNATOR_OFFSET, COMMENT_OFFSET, "_Footprint", "_FootprintName"].contains(&p.name.as_str())
+    ![DESIGNATOR_OFFSET, COMMENT_OFFSET, DESIGNATOR_TEXT, COMMENT_TEXT, "_Footprint", "_FootprintName"].contains(&p.name.as_str())
 }
 
 /// What of `b`'s own parameters the SchDoc cannot take, so the export has to say so.
@@ -346,6 +347,9 @@ fn unwritten(a: Option<&Component>, b: &Component) -> Vec<&'static str> {
     let mut out = vec![];
     if differs(coppercraft_model::sch::DESIGNATOR_OFFSET) || differs(coppercraft_model::sch::COMMENT_OFFSET) {
         out.push("where its designator or comment text was moved to");
+    }
+    if differs(coppercraft_model::part_text::DESIGNATOR_TEXT) || differs(coppercraft_model::part_text::COMMENT_TEXT) {
+        out.push("the place, rotation, font or size set on its designator or comment text");
     }
     if differs("_Footprint") || differs("_FootprintName") {
         out.push("the footprint chosen for it");

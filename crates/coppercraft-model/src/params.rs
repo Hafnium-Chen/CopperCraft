@@ -106,6 +106,11 @@ pub fn shown_label(c: &Component, t: &ParamText) -> Option<LabelPlace> {
         return None;
     }
     let text = if t.show_name { format!("{}: {value}", t.name) } else { value };
+    text_place(c, t, text)
+}
+
+/// Where `text` draws when it is placed as `t` says.
+pub(crate) fn text_place(c: &Component, t: &ParamText, text: String) -> Option<LabelPlace> {
     let turned = c.placement.angle(t.angle);
     let (angle, anchor) = upright(turned, justify_anchor(t.justify));
     let flipped = (turned.rem_euclid(360.0) - 180.0).abs() < 1.0;
