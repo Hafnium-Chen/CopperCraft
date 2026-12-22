@@ -2349,7 +2349,7 @@ mod tests {
                     outline, net: None, order: 0, remove_islands: false, settings: Default::default(), poured: 0,
                 })),
                 item(3, Some(pcb::NetId(1)), pcb::Kind::Via(pcb::Via { at: pt(0, mm), diameter: mm, hole: mm / 2, from: top, to: inner })),
-                item(4, None, pcb::Kind::Fill { layer: pcb::Layer::TopSolder, a: pt(-mm, mm / 2), b: pt(mm, 3 * mm / 2) }),
+                item(4, None, pcb::Kind::Fill { layer: pcb::Layer::TopSolder, a: pt(-mm, mm / 2), b: pt(mm, 3 * mm / 2), angle: 0.0 }),
                 item(5, None, pcb::Kind::Pad(pcb::Pad {
                     name: "1".into(), at: pt(0, 0), angle: 0.0, layer: inner, shape: pcb::PadShape::Rect,
                     size: pt(2 * mm, mm), bottom: None, expansion: Default::default(), hole: None, net: None,
