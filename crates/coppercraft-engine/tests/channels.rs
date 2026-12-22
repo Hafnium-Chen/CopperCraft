@@ -1057,3 +1057,16 @@ fn overrides_of_parts_that_swap_or_shift_names_all_move() {
     assert_eq!((given(&s, "R2.2"), given(&s, "R3.2")), (vec!["Value=1k".to_string()], vec!["Value=4k7".to_string()]));
     assert_eq!(s.project.variants[0].overrides.len(), 2);
 }
+
+#[test]
+fn overrides_of_renumbered_channels_follow_their_parts() {
+    let (mut s, ids) = three_on_two_boards();
+    give(&mut s, &[("R1.1", "Value", "9k1"), ("R1.2", "Value", "1k"), ("R1.3", "Value", "4k7")]);
+    // R1.1 goes, R1.2 becomes R1.1 and R1.3 becomes R1.2. The second board's update moves nothing again.
+    delete_symbol(&mut s, ids[0]);
+    for b in [0, 1] {
+        update_board(&mut s, b);
+        assert_eq!(variant(&s).1, ["R1.1=1k", "R1.2=4k7"], "board {b}");
+        assert_eq!((shown(&mut s, "R1.1"), shown(&mut s, "R1.2")), (["1k", "1k"].map(String::from), ["4k7", "4k7"].map(String::from)), "board {b}");
+    }
+}
