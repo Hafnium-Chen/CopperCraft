@@ -349,7 +349,8 @@ fn component_node(ctx: &mut Ctx, pg: &Page, sheet_idx: usize, item_id: u64, c: &
         ["reference", "value", "footprint", "datasheet", "description"].iter().map(|s| s.to_string()).collect();
     for p in &c.params {
         let key = p.name.trim();
-        if key.is_empty() || !seen.insert(key.to_lowercase()) {
+        // Names starting with `_` are our own notes on the part.
+        if key.is_empty() || key.starts_with('_') || !seen.insert(key.to_lowercase()) {
             continue;
         }
         n = n.child(prop(key, &p.value, x, y, true));
