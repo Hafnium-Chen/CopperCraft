@@ -425,7 +425,9 @@ as the open project, then `project.save`. From a shell: `coppercraft-cli convert
     routed gap, tabs with rows of 0.6 mm holes, slid along each side clear of edge silkscreen), "tab" (plain tabs) or
     "vscore" (score lines on Mechanical 9, no gap, rectangular boards only; with the JLCPCB preset `vcut_marks` also
     draws them on the outline layer with a "V-CUT" label in the rails, as JLCPCB asks; `vcut_marks: false` leaves that
-    out). Running it again replaces the arrays, outline and what it made before; objects you added stay. Every number
+    out). Running it again replaces the arrays, outline and what it made before; objects you added stay. It also takes
+    the board's layer stack again: a panel must have as many copper layers as its board, so after changing the board's
+    layer count run it again, or every output, `pcb.drc` and `screenshot` of the panel is refused. Every number
     not given comes from `preset` ("JLCPCB" or "PCBWay": templates/panels/*.ccpanel, each with its source page and a
     `note` where the fab's pages disagree); `warnings` lists what breaks a fab limit (JLCPCB: V-score panels 70 to 475
     mm, routed panels up to 250 mm a side). The result has `board` (the panel's index), `size_mm`, `tabs`,

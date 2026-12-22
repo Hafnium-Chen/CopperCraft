@@ -245,7 +245,7 @@ cmd!(PCB_PANEL_NEW, "pcb.panel.new", "New Panel", "Make a panel of board `board`
         auto_panel(s, pi, a.board, &a)
     });
 
-cmd!(PCB_PANEL_AUTO, "pcb.panel.auto", "Auto Panel", "Lay out panel `board` from a fab preset: a `rows` x `cols` Embedded Board Array of its board (`child`, by file or name; default the board it already embeds), the outline, rails (`rails`: {width, sides: \"top_bottom\" | \"left_right\" | \"all\" | \"none\"}), fiducials and tooling holes on the rails, and the breakaway features: `separation` \"vscore\" (straight score lines on Mechanical 9, no gap; rectangular boards only; with `vcut_marks` (the JLCPCB default) the lines are also drawn on the outline layer with a \"V-CUT\" label in the rails, as the fab asks), \"mousebite\" (routed gaps with tabs perforated by rows of small non-plated holes; the default) or \"tab\" (plain tabs). Every number not given comes from `preset` (\"JLCPCB\", the default, or \"PCBWay\": templates/panels lists each with its source page). Running it again replaces the arrays, outline and everything it made before; objects added by hand stay. Outputs, pcb.drc and design.check on the panel see every copy; designators get the copy number (R1_1, R1_2...).", edits: true,
+cmd!(PCB_PANEL_AUTO, "pcb.panel.auto", "Auto Panel", "Lay out panel `board` from a fab preset: a `rows` x `cols` Embedded Board Array of its board (`child`, by file or name; default the board it already embeds), the outline, rails (`rails`: {width, sides: \"top_bottom\" | \"left_right\" | \"all\" | \"none\"}), fiducials and tooling holes on the rails, and the breakaway features: `separation` \"vscore\" (straight score lines on Mechanical 9, no gap; rectangular boards only; with `vcut_marks` (the JLCPCB default) the lines are also drawn on the outline layer with a \"V-CUT\" label in the rails, as the fab asks), \"mousebite\" (routed gaps with tabs perforated by rows of small non-plated holes; the default) or \"tab\" (plain tabs). Every number not given comes from `preset` (\"JLCPCB\", the default, or \"PCBWay\": templates/panels lists each with its source page). Running it again replaces the arrays, outline and everything it made before; objects added by hand stay, and the panel takes the board's layer stack as it is now. Outputs, pcb.drc and design.check on the panel see every copy; designators get the copy number (R1_1, R1_2...).", edits: true,
     example: json!({"board": 1, "rows": 2, "cols": 3, "separation": "vscore", "rails": {"sides": "all"}, "preset": "JLCPCB"}),
     run: |s, v| {
         let a: A = params("pcb.panel.auto", v)?;
@@ -554,13 +554,18 @@ fn auto_panel(s: &mut Session, pi: usize, ci: usize, a: &A) -> crate::Result<Val
         let items: Vec<Item> = m.items.drain(..).map(|k| Item { id: s.project.new_id(), origin: Some(origin.clone()), net: None, kind: k }).collect();
         let pb = &mut s.project.boards[pi];
         pb.items.retain(|i| !is_auto(i));
+        // The board's stack as it is now; copper added by hand on the panel's bottom stays there.
+        if pb.stack.copper_count() != child.stack.copper_count() {
+            super::stackup::renumber(pb, child.stack.copper_count().max(2))?;
+        }
+        pb.stack = child.stack.clone();
         pb.items.extend(items.into_iter().map(Into::into));
         (pb.outline, pb.cutouts, pb.arrays) = (outline, cutouts, vec![array]);
         Ok(json!({"board": pi, "name": pb.name, "child": child.name, "copies": a.rows * a.cols, "size_mm": [wmm, hmm], "separation": format!("{sep:?}").to_ascii_lowercase(), "gap": gap, "rail_width": if any_rail { rw } else { 0 },
             "vscores": m.vscores, "vcut_labels": m.vcut_labels, "tabs": m.tabs, "mouse_bites": m.bites, "fiducials": m.fiducials, "tooling_holes": m.tooling, "preset": r.name, "warnings": warnings}))
 }
 
-cmd!(PCB_PLACE_EMBEDDED, "pcb.place.embedded_board", "Embedded Board Array", "Place an Embedded Board Array on panel `board`: `rows` x `cols` copies of the board `child` (by file or name), the first copy's origin at `at`, `spacing` origin to origin (default: the child's size, copies touching), turned `rotation` degrees. With `id` it edits that array instead, changing only the fields given. The copies follow the child as it changes. pcb.panel.auto lays out a whole panel (rails, fiducials, breakaway) in one step.", edits: true,
+cmd!(PCB_PLACE_EMBEDDED, "pcb.place.embedded_board", "Embedded Board Array", "Place an Embedded Board Array on panel `board`: `rows` x `cols` copies of the board `child` (by file or name), the first copy's origin at `at`, `spacing` origin to origin (default: the child's size, copies touching), turned `rotation` degrees. With `id` it edits that array instead, changing only the fields given. The copies follow the child as it changes; the child must have as many copper layers as the panel. pcb.panel.auto lays out a whole panel (rails, fiducials, breakaway) in one step.", edits: true,
     example: json!({"board": 1, "child": "Main", "at": ["5mm", "5mm"], "rows": 2, "cols": 2}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -586,6 +591,7 @@ cmd!(PCB_PLACE_EMBEDDED, "pcb.place.embedded_board", "Embedded Board Array", "Pl
         if !child.arrays.is_empty() {
             return Err(Error::Refused(format!("`{}` is itself a panel: embed the single board", child.name)));
         }
+        panel::check_layers(&s.project.boards[a.board], child).map_err(Error::Refused)?;
         let bb = panel::outline_box(child);
         if let Some(p) = a.at { arr.at = p.pt(); }
         if let Some(n) = a.rows { arr.rows = n.clamp(1, 50); }
@@ -840,5 +846,84 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let r = s.run("pcb.panel.new", json!({"board": 0, "rows": 2, "cols": 2, "separation": "vscore", "vcut_marks": false, "name": "Plain"})).unwrap();
         assert_eq!(r["vcut_labels"], 0, "{r}");
+    }
+
+    /// A 2-layer panel whose board has since grown to 4 layers: tracks T, IN1 and B on its top,
+    /// first inner and bottom layers, and one laid by hand on the panel's own bottom.
+    fn outgrown() -> (Session, usize) {
+        let mut s = rect_board();
+        let line = |b: usize, layer: usize, y: &str, net: &str| json!({"board": b, "layer": layer, "points": [["5mm", y], ["10mm", y]], "width": "0.2mm", "net": net});
+        s.run("pcb.place.line", line(0, 1, "5mm", "B")).unwrap();
+        let pi = s.run("pcb.panel.new", json!({"board": 0, "cols": 2})).unwrap()["board"].as_u64().unwrap() as usize;
+        s.run("pcb.place.line", line(pi, 1, "2mm", "HAND")).unwrap();
+        s.run("pcb.stackup", json!({"board": 0, "layers": 4})).unwrap();
+        s.run("pcb.place.line", line(0, 1, "8mm", "IN1")).unwrap();
+        (s, pi)
+    }
+
+    /// Copper layers are numbered from the top, so a 4-layer board in a 2-layer panel would plot
+    /// its first inner layer as the panel's bottom and lose the real bottom.
+    #[test]
+    fn a_panel_with_another_layer_count_is_refused_by_every_output() {
+        let (mut s, pi) = outgrown();
+        let dir = std::env::temp_dir().join(format!("coppercraft-panel-layers-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        for (id, more) in [
+            ("export.gerbers", json!({"dir": dir})),
+            ("export.nc_drill", json!({"dir": dir})),
+            ("export.pick_and_place", json!({"dir": dir})),
+            ("export.pdf.fab_drawing", json!({"path": dir.join("fab.pdf")})),
+            ("export.pdf.assembly", json!({"path": dir.join("asm.pdf")})),
+            ("outjob.run", json!({"dir": dir})),
+            ("reports.test_point_report", json!({"dir": dir})),
+            ("pcb.drc", json!({})),
+            ("design.check", json!({})),
+        ] {
+            let mut v = more;
+            v["board"] = json!(pi);
+            let e = s.run(id, v).map_or_else(|e| e.to_string(), |r| panic!("{id} ran: {r}"));
+            for want in ["`R` has 4 copper layers", "`R Panel` has 2", "pcb.panel.auto", "pcb.stackup"] {
+                assert!(e.contains(want), "{id}: no `{want}` in: {e}");
+            }
+        }
+        assert!(!dir.exists() || std::fs::read_dir(&dir).unwrap().next().is_none(), "a refused output wrote files");
+    }
+
+    #[test]
+    fn placing_a_board_with_another_layer_count_is_refused() {
+        let (mut s, pi) = outgrown();
+        let before = s.project.boards[pi].arrays.clone();
+        let e = s.run("pcb.place.embedded_board", json!({"board": pi, "child": "R"})).unwrap_err().to_string();
+        assert!(e.contains("`R` has 4 copper layers") && e.contains("`R Panel` has 2"), "{e}");
+        assert_eq!(s.project.boards[pi].arrays, before);
+        // Giving the panel the layers by hand is the other way out.
+        s.run("pcb.stackup", json!({"board": pi, "layers": 4})).unwrap();
+        s.run("pcb.place.embedded_board", json!({"board": pi, "child": "R"})).unwrap();
+    }
+
+    #[test]
+    fn auto_panel_takes_the_boards_stack_again() {
+        use coppercraft_model::pcb::{Kind, Layer};
+        let (mut s, pi) = outgrown();
+        s.run("pcb.panel.auto", json!({"board": pi, "cols": 2})).unwrap();
+        assert_eq!(s.project.boards[pi].stack, s.project.boards[0].stack);
+        let flat = coppercraft_model::panel::flatten(&s.project, pi).unwrap();
+        let on = |net: &str| flat.items.iter().find_map(|i| match i.kind {
+            Kind::Track { layer, .. } if i.net.and_then(|n| flat.net_name(n)) == Some(net) => Some(layer),
+            _ => None,
+        });
+        // The track laid by hand on the panel's bottom is still on its bottom.
+        assert_eq!([on("A_2"), on("IN1_2"), on("B_2"), on("HAND")], [0, 1, 3, 3].map(|n| Some(Layer::Copper(n))));
+        let col = coppercraft_gerber::collect(&flat, &coppercraft_gerber::Options::default());
+        assert_eq!(col.copper.len(), 4);
+        s.run("pcb.drc", json!({"board": pi})).unwrap();
+        // Back to 2 layers with hand-laid copper on an inner layer: refused, not moved elsewhere.
+        s.run("pcb.place.line", json!({"board": pi, "layer": 2, "points": [["5mm", "3mm"], ["10mm", "3mm"]], "width": "0.2mm"})).unwrap();
+        let inner: Vec<_> = s.project.boards[0].items.iter().filter(|i| matches!(i.kind, Kind::Track { layer: Layer::Copper(1), .. })).map(|i| i.id).collect();
+        s.project.boards[0].items.retain(|i| !inner.contains(&i.id));
+        s.run("pcb.stackup", json!({"board": 0, "layers": 2})).unwrap();
+        let e = s.run("pcb.panel.auto", json!({"board": pi, "cols": 2})).unwrap_err().to_string();
+        assert!(e.contains("delete or move them first"), "{e}");
+        assert_eq!(s.project.boards[pi].stack.copper_count(), 4);
     }
 }
