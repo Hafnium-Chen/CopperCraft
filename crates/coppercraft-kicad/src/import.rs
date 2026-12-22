@@ -53,8 +53,12 @@ fn pin_hidden(n: &Node) -> bool {
     }
 }
 
+fn stroke_of(n: &Node) -> f64 {
+    n.find("stroke").and_then(|s| child_text(s, "width")).or_else(|| child_text(n, "width")).and_then(|s| s.parse().ok()).unwrap_or(0.0)
+}
+
 fn width_of(n: &Node) -> i64 {
-    let w = n.find("stroke").and_then(|s| child_text(s, "width")).or_else(|| child_text(n, "width")).and_then(|s| s.parse::<f64>().ok()).unwrap_or(0.0);
+    let w = stroke_of(n);
     if w <= 0.0 { LINE } else { mm(w) }
 }
 
@@ -419,7 +423,17 @@ pub fn parse_footprint(text: &str) -> Result<ParsedFootprint, String> {
                     "fp_circle" => {
                         let (c0, e) = (p2(c, "center"), p2(c, "end"));
                         let r = mm(((e.0 - c0.0).powi(2) + (e.1 - c0.1).powi(2)).sqrt());
-                        items.push(ids.item(Kind::Arc { layer, arc: Arc { centre: fp(c0), radius: r, start: 0.0, sweep: 360.0 }, width: w }));
+                        if filled(c) {
+                            // The stroke straddles the radius, so half of it widens the disc.
+                            let r = (r + mm(stroke_of(c).max(0.0)) / 2) as f64;
+                            let outline = (0..48).map(|i| {
+                                let a = f64::from(i) * std::f64::consts::TAU / 48.0;
+                                fp(c0) + pt((r * a.cos()).round() as i64, (r * a.sin()).round() as i64)
+                            }).collect();
+                            items.push(ids.item(Kind::Region { layer, polygon: Polygon { outline, holes: vec![] }, kind: RegionKind::Copper }));
+                        } else {
+                            items.push(ids.item(Kind::Arc { layer, arc: Arc { centre: fp(c0), radius: r, start: 0.0, sweep: 360.0 }, width: w }));
+                        }
                     }
                     "fp_arc" => match c.find("mid").and_then(|_| arc3((p2(c, "start").0, -p2(c, "start").1), (p2(c, "mid").0, -p2(c, "mid").1), (p2(c, "end").0, -p2(c, "end").1))) {
                         Some(arc) => items.push(ids.item(Kind::Arc { layer, arc, width: w })),
@@ -524,33 +538,36 @@ fn pad(c: &Node, ids: &mut Ids, items: &mut Vec<Item>, warnings: &mut Vec<String
         warnings.push(format!("pad {} has an offset drill; the hole was centred", c.arg(0).unwrap_or("")));
     }
     let origin = fp((at.0, at.1));
-    if layer != Layer::MultiLayer {
-        if !front {
-            // No copper: a mask or paste opening of its own.
-            let mut any = false;
-            for (side, kind, l, grow) in [("F", "Paste", Layer::TopPaste, expansion.paste), ("F", "Mask", Layer::TopSolder, expansion.mask), ("B", "Paste", Layer::BottomPaste, expansion.paste), ("B", "Mask", Layer::BottomSolder, expansion.mask)] {
-                let outline = outline(shape, size, origin, angle, grow.unwrap_or(0));
-                if on(side, kind) && outline.len() >= 3 {
-                    items.push(ids.item(Kind::Region { layer: l, polygon: Polygon { outline, holes: vec![] }, kind: RegionKind::Copper }));
-                    any = true;
-                }
+    // Shrinking a pad to nothing is how an opening is left off.
+    let none = Some(-(size.x.min(size.y) + 1) / 2);
+    // Where the pad's custom shapes go.
+    let mut on_layers = vec![Layer::Copper(0)];
+    if layer != Layer::MultiLayer && !front {
+        // No copper: a mask or paste opening of its own.
+        on_layers.clear();
+        for (side, kind, l, grow) in [("F", "Paste", Layer::TopPaste, expansion.paste), ("F", "Mask", Layer::TopSolder, expansion.mask), ("B", "Paste", Layer::BottomPaste, expansion.paste), ("B", "Mask", Layer::BottomSolder, expansion.mask)] {
+            let outline = outline(shape, size, origin, angle, grow.unwrap_or(0));
+            if on(side, kind) && outline.len() >= 3 {
+                items.push(ids.item(Kind::Region { layer: l, polygon: Polygon { outline, holes: vec![] }, kind: RegionKind::Copper }));
+                on_layers.push(l);
             }
-            if !any {
-                warnings.push(format!("{who} has no copper, mask or paste layer and was left out"));
-            }
+        }
+        if on_layers.is_empty() {
+            warnings.push(format!("{who} has no copper, mask or paste layer and was left out"));
             return;
         }
-        // Shrinking a pad to nothing is how an opening is left off.
-        let none = Some(-(size.x.min(size.y) + 1) / 2);
+    } else {
         if !mask {
             expansion.mask = none;
+        } else if layer == Layer::MultiLayer && !layers.is_empty() && on("F", "Mask") != on("B", "Mask") {
+            warnings.push(format!("{who} has a mask opening on one side only; it was opened on both sides"));
         }
-        if !paste {
+        if layer != Layer::MultiLayer && !paste {
             expansion.paste = none;
         }
+        items.push(ids.item(Kind::Pad(Pad { name: c.arg(0).unwrap_or("").into(), at: origin, angle, layer, shape, size, bottom: None, expansion, hole, net: None })));
     }
-    items.push(ids.item(Kind::Pad(Pad { name: c.arg(0).unwrap_or("").into(), at: origin, angle, layer, shape, size, bottom: None, expansion, hole, net: None })));
-    // A custom pad is its anchor plus copper shapes, which come in the pad's own frame.
+    // A custom pad is its anchor plus drawn shapes, which come in the pad's own frame.
     if let Some(prims) = c.find("primitives") {
         let local = |p: (f64, f64)| origin + pt(mm(p.0), mm(-p.1)).rotated(norm(at.2));
         let mut shapes = 0;
@@ -562,18 +579,24 @@ fn pad(c: &Node, ids: &mut Ids, items: &mut Vec<Item>, warnings: &mut Vec<String
                 Some("gr_poly") => {
                     let pts: Vec<Point> = xy_list(g).into_iter().map(local).collect();
                     if pts.len() >= 3 {
-                        items.push(ids.item(Kind::Region { layer: Layer::Copper(0), polygon: Polygon { outline: pts, holes: vec![] }, kind: RegionKind::Copper }));
+                        for &layer in &on_layers {
+                            items.push(ids.item(Kind::Region { layer, polygon: Polygon { outline: pts.clone(), holes: vec![] }, kind: RegionKind::Copper }));
+                        }
                         shapes += 1;
                     }
                 }
                 Some("gr_line") => {
-                    items.push(ids.item(Kind::Track { layer: Layer::Copper(0), a: local(p2(g, "start")), b: local(p2(g, "end")), width: w }));
+                    for &layer in &on_layers {
+                        items.push(ids.item(Kind::Track { layer, a: local(p2(g, "start")), b: local(p2(g, "end")), width: w }));
+                    }
                     shapes += 1;
                 }
                 Some("gr_rect") => {
                     let (a, b) = (p2(g, "start"), p2(g, "end"));
                     let pts = [a, (b.0, a.1), b, (a.0, b.1)].map(local).to_vec();
-                    items.push(ids.item(Kind::Region { layer: Layer::Copper(0), polygon: Polygon { outline: pts, holes: vec![] }, kind: RegionKind::Copper }));
+                    for &layer in &on_layers {
+                        items.push(ids.item(Kind::Region { layer, polygon: Polygon { outline: pts.clone(), holes: vec![] }, kind: RegionKind::Copper }));
+                    }
                     shapes += 1;
                 }
                 Some("gr_circle") => {
@@ -583,7 +606,9 @@ fn pad(c: &Node, ids: &mut Ids, items: &mut Vec<Item>, warnings: &mut Vec<String
                         let a = i as f64 * std::f64::consts::TAU / 24.0;
                         local((c0.0 + r * a.cos(), c0.1 + r * a.sin()))
                     }).collect();
-                    items.push(ids.item(Kind::Region { layer: Layer::Copper(0), polygon: Polygon { outline: pts, holes: vec![] }, kind: RegionKind::Copper }));
+                    for &layer in &on_layers {
+                        items.push(ids.item(Kind::Region { layer, polygon: Polygon { outline: pts.clone(), holes: vec![] }, kind: RegionKind::Copper }));
+                    }
                     shapes += 1;
                 }
                 other => dropped.extend(other),
@@ -594,7 +619,7 @@ fn pad(c: &Node, ids: &mut Ids, items: &mut Vec<Item>, warnings: &mut Vec<String
         }
         if shapes == 0 {
             warnings.push(format!("custom {who} kept only its anchor shape"));
-        } else if mask || paste {
+        } else if front && (mask || paste) {
             warnings.push(format!("custom {who}: the mask and paste openings cover only its anchor, not the added copper; add openings in the footprint editor"));
         }
     }
