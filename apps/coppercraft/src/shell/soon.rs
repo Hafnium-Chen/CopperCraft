@@ -104,6 +104,7 @@ pub const BUILT: &[&str] = &[
     "sch.tools.footprint_manager",
     "sch.tools.update_from_libraries",
     "sch.tools.component_rule_check",
+    "sch.component.replace",
     "sch.tools.swap_parts",
     "sch.tools.reset_unique_identifiers",
     "sch.design.make_schematic_library",

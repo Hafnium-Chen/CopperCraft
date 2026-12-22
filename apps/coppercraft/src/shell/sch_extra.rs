@@ -35,6 +35,7 @@ impl Shell {
     pub(super) fn sx_command(&mut self, command: &str) -> bool {
         match command {
             "sch.tools.find_component" => self.sx_ask(Ask::Find, ""),
+            "sch.component.replace" => self.replace_ask(),
             "sch.tools.swap_parts" => self.sx_ask(Ask::Swap, ""),
             "sch.tools.set_net_class" => self.sx_ask(Ask::NetClass, ""),
             "sch.tools.net_color_override" => {

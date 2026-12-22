@@ -516,6 +516,11 @@ It also names parts with a special Altium type (such as No BOM), which come in a
 13. **Recover after a crash.** The app autosaves to `.coppercraft/autosave/` (ignored by git). When `project.open`
     returns a `recovery` entry, `project.recover {}` restores the unsaved work, or `project.recover {"discard": true}`
     throws it away.
+- To change which library part a placed component is (other pins, other package), use
+  `sch.component.replace {"designators": ["R1"], "part": "RES-0805"}`. Read its `warnings`, `pins_off_wire`,
+  `pins_new_contacts`, `pins_added` and `pins_removed`, fix the wires, then run `pcb.update_from_schematic`,
+  which swaps the footprint (`swapped_footprints`). Your own parameters stay; order numbers and datasheet are
+  the new part's. `sch.tools.swap_parts` is the narrower one for parts with the same pins.
 
 ## Worked example: a powered LED
 
@@ -646,7 +651,8 @@ Then save and make fab files:
 
 ## Labels and junction dots (schematic)
 
-- `sch.label.move {designator, which?: "designator"|"comment", dx?, dy?, reset?}` nudges a part's designator or value text without moving the part. Offsets are stored as the `_DesignatorOffset` and `_CommentOffset` params.
+- `sch.label.move {designator, which?: "designator"|"comment", dx?, dy?, reset?}` nudges a part's designator or value text without moving the part. That turns the text's Autoposition off; `reset: true` turns it on again.
+- `sch.label.set {designator, which?, at?: [x, y], rotation?: 0|90|180|270, font?, bold?, italic?, size?, autoposition?}` sets one of those two texts: its place on the sheet, which way it reads, its font and height. The text follows the part when it moves, rotates or mirrors. Saved as the `_DesignatorText` and `_CommentText` params, only when something is set. Altium export: a new SchDoc keeps place, rotation and size but not a chosen font, and writing back into an imported SchDoc keeps none of them; both say so in the warnings. Other visible parameters take a place, size and angle with `sch.component.set_param`, but no font.
 - Junction dots are drawn automatically wherever three or more connections meet (a wire ending on another wire's side, a three-way corner). They appear and vanish as wires change. Crossing wires still join only through `sch.place.manual_junction`. A pin joins a wire only where the wire ends or turns on the pin's end (or under a junction): a wire drawn straight across a pin end leaves it unconnected, and ERC warns `wire_through_pin`.
 
 ## Multi-unit parts (schematic)
@@ -659,7 +665,7 @@ A part with several units (library id `OPAMP-DUAL-SOIC8`, a dual op-amp) is plac
 
 ## Text overlap and placement helpers
 
-- `sch.labels.tidy {sheet?, designators?}` resets designator and value text to the clearest spot (clear of other text, part bodies and wires). New and moved parts tidy their own text automatically. Power-port and net-label text is not moved by it; the ERC warning `overlapping_text` reports every text that sits on another text, a part body, a pin name, a wire, a no-connect mark or a power or sheet port symbol, and a designator touching its own value, with the fix. `overlapping_objects` reports drawn things on top of each other (a wire through a part body, pin or port, two symbols or bodies overlapping, pin names that cross each other or the body outline). Run `sch.erc` (or `design.check`) after drawing and fix every `overlapping_` finding: each has the sheet in `message`, a point `at`, the two `items` and a `fix`.
+- `sch.labels.tidy {sheet?, designators?}` resets designator and value text to the clearest spot (clear of other text, part bodies and wires). New and moved parts tidy their own text automatically. Power-port and net-label text is not moved by it; the ERC warning `overlapping_text` reports every text that sits on another text, a part body, a pin name, a wire, a no-connect mark or a power or sheet port symbol, and a designator touching its own value, with the fix. `overlapping_objects` reports drawn things on top of each other (a wire through a part body, pin or port, two symbols or bodies overlapping, pin names that cross each other or the body outline). Run `sch.erc` (or `design.check`) after drawing and fix every `overlapping_` finding: each has the sheet in `message`, a point `at`, the two `items` and a `fix`. It also turns Autoposition back on for text placed by hand (font and size stay); automatic tidying after a place or move leaves such text where it was put.
 - Draw so a person can read it: parts hang directly off the node they connect to (short stubs), real wires between neighbours and net labels only where a wire would be messy, signal flow left to right with supplies up and grounds down, no four-way junctions, and a one-line `sch.place.text` note beside any block whose job is not obvious. Leave room above and below a part for its designator and value: bring its supply and ground pins out sideways if they would run through them.
 - A multi-unit part is one BOM line per package (U1A and U1B count once).
 - Schematic drag: `sch.drag {items?, dx, dy}` moves parts, ports and wires with the wires attached to them stretching square (Ctrl+drag in the app); `edit.move` leaves the wires behind. `sch.drag {items?, angle: 90, about: [x, y]}` or `{mirror: "x"|"y", about}` turns or flips them in place with the wires still following (Space, X and Y in the middle of a Ctrl+drag).
