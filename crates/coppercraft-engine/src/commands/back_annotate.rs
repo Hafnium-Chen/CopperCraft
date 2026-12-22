@@ -96,11 +96,11 @@ cmd!(SCH_BACK_ANNOTATE, "sch.back_annotate", "Back Annotate Schematics", "Give s
         }
         if !a.preview {
             let owned: BTreeMap<String, String> = map.iter().map(|(f, t)| (f.to_string(), t.to_string())).collect();
-            for item in s.project.sheets.iter_mut().flat_map(|d| d.items.iter_mut()) {
-                if let sch::Kind::Component(c) = &mut item.kind && let Some(t) = owned.get(&c.designator) {
+            super::edit_sch_parts(s, |c| owned.contains_key(&c.designator), |c| {
+                if let Some(t) = owned.get(&c.designator) {
                     c.designator = t.clone();
                 }
-            }
+            });
         }
         Ok(json!({"renamed": map.len(), "changes": changes, "preview": a.preview}) as Value)
     });
