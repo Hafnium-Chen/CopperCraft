@@ -92,3 +92,13 @@ fn refuses_what_it_cannot_draw_and_changes_nothing() {
     }
     assert_eq!(saved(&s), plain);
 }
+
+#[test]
+fn tidy_turns_autoposition_back_on_and_keeps_the_size() {
+    let mut s = session();
+    let auto = labels(&s).0;
+    run(&mut s, "sch.label.set", json!({"designator": "R1", "at": ["3000mil", "3000mil"], "size": "80mil"}));
+    run(&mut s, "sch.labels.tidy", json!({}));
+    let d = labels(&s).0;
+    assert_eq!((d.at, d.size), (auto.at, 80 * MIL));
+}

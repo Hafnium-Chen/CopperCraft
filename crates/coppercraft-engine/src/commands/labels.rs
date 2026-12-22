@@ -132,7 +132,7 @@ cmd!(SCH_LABEL_SET, "sch.label.set", "Part Text Properties", "Set how a part's d
     });
 
 
-cmd!(SCH_LABELS_TIDY, "sch.labels.tidy", "Tidy Designators", "Move each part's designator and value text to the nearest spot that is clear of other text, part bodies and wires (the default spot first, then above, below and to the sides, nearest first). `sheet` limits it to one sheet and `designators` to some parts. Text that finds no clear spot is listed in `stuck` and left where it is; move the power port or wire in its way.", edits: true,
+cmd!(SCH_LABELS_TIDY, "sch.labels.tidy", "Tidy Designators", "Move each part's designator and value text to the nearest spot that is clear of other text, part bodies and wires (the default spot first, then above, below and to the sides, nearest first), turning Autoposition back on for text placed by hand. `sheet` limits it to one sheet and `designators` to some parts. Text that finds no clear spot is listed in `stuck` and left where it is; move the power port or wire in its way.", edits: true,
     example: json!({"sheet": 0}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -166,6 +166,11 @@ pub(crate) fn tidy_sheet(sheet: &mut sch::Sheet, only: Option<&[coppercraft_mode
         for &i in &order {
             if let sch::Kind::Component(c) = &mut sheet.items[i].kind {
                 c.params.retain(|p| !p.name.eq_ignore_ascii_case(DESIGNATOR_OFFSET) && !p.name.eq_ignore_ascii_case(COMMENT_OFFSET));
+                // Tidying turns Autoposition back on; the font and size chosen stay.
+                for name in [DESIGNATOR_TEXT, COMMENT_TEXT] {
+                    let t = part_text::get(c, name);
+                    part_text::set(c, name, &PartText { size: t.size, font: t.font, auto: t.auto, ..Default::default() });
+                }
             }
         }
     }
