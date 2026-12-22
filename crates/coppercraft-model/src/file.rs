@@ -575,6 +575,14 @@ fn parse_board(text: &str, path: &str) -> Result<pcb::Board, Error> {
             BoardLine::Impedance(v) => b.impedance.push(v),
         }
     }
+    // The outer layers always have their pads: older versions could leave a flag there.
+    if !b.stripped.is_empty() {
+        let cu: Vec<pcb::Layer> = b.stack.layers.iter().filter(|l| matches!(l.kind, pcb::StackKind::Signal | pcb::StackKind::Plane)).filter_map(|l| l.layer).collect();
+        for s in &mut b.stripped {
+            s.layers.retain(|l| Some(l) != cu.first() && Some(l) != cu.last());
+        }
+        b.stripped.retain(|s| !s.layers.is_empty());
+    }
     Ok(b)
 }
 
@@ -793,3 +801,23 @@ pub fn open_with(file: &Path, read: Read) -> Result<Project, Error> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod outer_flag_tests {
+    use super::*;
+
+    #[test]
+    fn a_stale_flag_on_an_outer_layer_is_dropped_on_reading() {
+        let mut b = pcb::Board { id: crate::Id(1), name: "B".into(), file: "B.ccpcb".into(), ..Default::default() };
+        let layer = |l: u8| serde_json::from_value::<pcb::StackLayer>(serde_json::json!({"name": format!("L{l}"), "kind": "signal", "layer": {"copper": l}, "thickness": 35000})).unwrap();
+        b.stack.layers = (0..4).map(layer).collect();
+        b.stripped = vec![pcb::Stripped { id: crate::Id(2), pad: None, layers: vec![pcb::Layer::Copper(1), pcb::Layer::Copper(3)] }];
+        let mut p = crate::Project::new("P");
+        p.boards.push(b.into());
+        let dir = std::env::temp_dir().join(format!("coppercraft-outer-flags-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let back = open(&save(&p, &dir.join("p.ccprj")).unwrap()).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(back.boards[0].stripped[0].layers, [pcb::Layer::Copper(1)]);
+    }
+}

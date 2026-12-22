@@ -1050,6 +1050,7 @@ fn write_board(board: &Board, sheets: &[Shared<Sheet>], doc: &mut PcbDoc, file: 
 
     let cur = by_origin(board, file);
     let old = by_origin(&reference, file);
+    warn_returned_pads(board, &reference, file, report);
     let seen = |i: u32| cur.contains_key(&("Texts6".to_string(), i));
 
     // Components first: their records, then their primitives follow through the comparison below
@@ -1278,6 +1279,32 @@ fn delete(doc: &mut PcbDoc, stream: &str, idx: &[usize]) {
             }
             true
         });
+    }
+}
+
+/// A pad that has come back where the original via record says removed: the record is not
+/// rewritten yet, so the written file would still be missing it.
+fn warn_returned_pads(board: &coppercraft_model::pcb::Board, reference: &coppercraft_model::pcb::Board, file: &str, report: &mut Report) {
+    use coppercraft_model::pcb::{Board, Item, Kind};
+    fn items(b: &Board) -> impl Iterator<Item = &Item> {
+        b.items.iter().map(|i| &**i).chain(b.components.iter().flat_map(|c| &c.footprint.items))
+    }
+    let was: std::collections::HashMap<_, &Item> = items(reference).map(|i| (i.id, i)).collect();
+    let now: std::collections::HashMap<_, &Item> = items(board).filter_map(|i| i.origin.as_ref().filter(|o| o.file == file).map(|o| ((o.stream.as_str(), o.index), i))).collect();
+    let back: Vec<String> = reference
+        .stripped
+        .iter()
+        .filter_map(|s| {
+            let o = was.get(&s.id)?.origin.as_ref()?;
+            let i = now.get(&(o.stream.as_str(), o.index))?;
+            let Kind::Via(v) = &i.kind else { return None };
+            let removed = board.stripped_layers(i.id, None);
+            s.layers.iter().any(|l| !removed.contains(l)).then(|| format!("({:.3}, {:.3}) mm", v.at.x as f64 / 1e6, v.at.y as f64 / 1e6))
+        })
+        .collect();
+    if !back.is_empty() {
+        let more = if back.len() > 5 { format!(" and {} more", back.len() - 5) } else { String::new() };
+        report.warnings.push(format!("{file}: inner pads have come back on {} vias, which the written file still marks as removed (not written back yet): restore those pads in Altium before making outputs: vias at {}{more}", back.len(), back[..back.len().min(5)].join(", ")));
     }
 }
 
