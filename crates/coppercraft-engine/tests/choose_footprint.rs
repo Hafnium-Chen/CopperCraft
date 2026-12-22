@@ -102,3 +102,18 @@ fn the_part_a_footprint_was_chosen_from_stays_with_the_project() {
     assert!(e.contains("R1") && e.contains("TEAM-0805") && e.contains("library.add"), "{e}");
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn a_footprint_reaches_every_channel_of_a_repeated_sheet() {
+    let mut s = Session::default();
+    run(&mut s, "sch.sheet.add", json!({"name": "Main"}));
+    run(&mut s, "sch.sheet.add", json!({"name": "Channel"}));
+    run(&mut s, "sch.place.part", json!({"sheet": 1, "part": "RES-0603", "at": [0, 0], "designator": "R1"}));
+    run(&mut s, "sch.place.sheet_symbol", json!({"sheet": 0, "at": ["4000mil", "5000mil"], "name": "Repeat(Ch, 1, 2)", "file": "Channel", "entries": []}));
+    run(&mut s, "pcb.board.add", json!({"name": "B"}));
+    run(&mut s, "pcb.update_from_schematic", json!({"board": 0}));
+    let out = run(&mut s, "sch.tools.footprint_manager.set", json!({"designators": ["R1"], "footprint": "RES-0805"}));
+    assert_eq!(out["on_board"], json!(["R1.1", "R1.2"]));
+    let big = pads(&s.library.get("RES-0805").unwrap().footprint);
+    assert!(s.project.boards[0].components.iter().all(|c| pads(&c.footprint) == big));
+}

@@ -1,8 +1,8 @@
 //! Paste Special: paste the clipboard from `edit.copy` with options (keep nets, keep designators,
 //! paste onto one layer), and the circular form of Paste Array.
 
-use super::board::{LayerArg, layer};
-use super::edit2::{Clip, insert, rename};
+use super::board::{LayerArg, layer, move_text};
+use super::edit2::{Clip, each_net, insert, pasted, rename};
 use super::{P, transform};
 use crate::{Command, Error, Result, Sel, Session, params};
 use coppercraft_model::geom::Point;
@@ -24,7 +24,8 @@ fn clip_of(v: Value) -> Result<Clip> {
 fn on_layer(k: &mut pcb::Kind) -> Option<&mut pcb::Layer> {
     match k {
         pcb::Kind::Track { layer, .. } | pcb::Kind::Arc { layer, .. } | pcb::Kind::Fill { layer, .. } | pcb::Kind::Region { layer, .. } => Some(layer),
-        pcb::Kind::Text(t) => Some(&mut t.layer),
+        // Text is moved by `move_text`, which also keeps it readable.
+        pcb::Kind::Text(_) => None,
         pcb::Kind::Pour(p) => Some(&mut p.layer),
         pcb::Kind::Dimension(d) => Some(&mut d.layer),
         pcb::Kind::Via(_) | pcb::Kind::Pad(_) => None,
@@ -48,26 +49,25 @@ cmd!(PASTE_SPECIAL, "edit.paste_special", "Paste Special", "Paste a clipboard fr
         if let Some(l) = &a.layer {
             let b = s.project.boards.get(target).map(|x| &**x).ok_or_else(|| Error::Refused(format!("no board {target}")))?;
             let l = layer(b, l)?;
+            let last = pcb::Layer::Copper(b.stack.copper_count().max(2) as u8 - 1);
             for i in &mut clip.board_items {
                 let copper = i.net.is_some() || matches!(i.kind, pcb::Kind::Pour(_));
                 if copper && !l.is_copper() {
                     return Err(Error::Refused(format!("the clipboard has copper on a net and {l:?} is not copper: paste onto a copper layer, or set keep_nets false")));
                 }
-                if let Some(at) = on_layer(&mut i.kind) {
+                if let pcb::Kind::Text(t) = &mut i.kind {
+                    move_text(t, l, last, true);
+                } else if let Some(at) = on_layer(&mut i.kind) {
                     *at = l;
                 }
             }
         }
         if !a.keep_nets {
-            for i in &mut clip.board_items {
-                i.net = None;
+            for i in clip.board_items.iter_mut().chain(clip.components.iter_mut().flat_map(|c| &mut c.footprint.items)) {
+                each_net(i, &mut |net| *net = None);
                 if let pcb::Kind::Pour(p) = &mut i.kind {
-                    p.net = None;
                     p.fill.clear();
                 }
-            }
-            for c in &mut clip.components {
-                c.footprint.items.iter_mut().for_each(|i| i.net = None);
             }
         }
         let names: Vec<String> = if board {
@@ -76,12 +76,12 @@ cmd!(PASTE_SPECIAL, "edit.paste_special", "Paste Special", "Paste a clipboard fr
             clip.sheet_items.iter().filter_map(|i| match &i.kind { sch::Kind::Component(c) => Some(c.designator.clone()), _ => None }).collect()
         };
         let delta = a.at.pt() - clip.at;
-        let new = insert(s, clip, delta, target)?;
+        let (new, warning) = insert(s, clip, delta, target)?;
         if a.keep_designators {
             restore_designators(s, &new, &names);
         }
         s.selection = new.clone();
-        Ok(json!({"pasted": new.len(), "items": new}))
+        Ok(pasted(json!({"pasted": new.len(), "items": new}), warning))
     });
 
 /// Put the copied designators back on the pasted parts, in the order they were pasted.

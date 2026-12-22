@@ -38,6 +38,11 @@ pub fn route(kind: Kind) -> Dest {
     }
 }
 
+/// Whether a No ERC marker that names no kind silences a violation of `kind`.
+pub(super) fn generic_waives(kind: &str) -> bool {
+    matches!(kind, "unconnected_pin" | "single_pin_net")
+}
+
 #[derive(Clone, Debug)]
 pub struct Msg {
     pub no: u32,
@@ -56,6 +61,9 @@ pub struct Msg {
     pub at: Option<(usize, Point)>,
     /// Sheet index and place to cross probe to on the schematic (ERC rows).
     pub sch: Option<(coppercraft_model::Id, Point)>,
+    /// The ERC kind a No ERC marker at `sch` would waive and what the marker would sit on,
+    /// when the row is at a pin or an edge.
+    pub waive: Option<(String, String)>,
 }
 
 impl Msg {
@@ -110,7 +118,7 @@ impl Msgs {
             Some(p) => (p.kind, p.source.clone(), p.doc.clone()),
             None => (Kind::General, self.source.clone(), self.doc.clone()),
         };
-        self.add(Msg { no: 0, sev, kind, rule: String::new(), doc, source, text, detail: String::new(), secs: 0, at: None, sch: None });
+        self.add(Msg { no: 0, sev, kind, rule: String::new(), doc, source, text, detail: String::new(), secs: 0, at: None, sch: None, waive: None });
     }
 
     pub fn extend(&mut self, lines: impl IntoIterator<Item = String>) {
@@ -136,7 +144,7 @@ impl Msgs {
     /// A message of `sev` and `kind` from the running command.
     pub fn note(&mut self, sev: Sev, kind: Kind, rule: &str, text: String) -> &mut Msg {
         let text = if rule.is_empty() { text } else { drop_rule_prefix(text) };
-        self.add(Msg { no: 0, sev, kind, rule: rule.into(), doc: String::new(), source: String::new(), text, detail: String::new(), secs: 0, at: None, sch: None });
+        self.add(Msg { no: 0, sev, kind, rule: rule.into(), doc: String::new(), source: String::new(), text, detail: String::new(), secs: 0, at: None, sch: None, waive: None });
         self.items.last_mut().unwrap()
     }
 
@@ -376,6 +384,7 @@ impl Shell {
         let h = (ui.clip_rect().bottom() - ui.cursor().top() - 4.0 - strip).max(60.0);
         let mut probe: Option<(usize, Point)> = None;
         let mut probe_sheet: Option<(coppercraft_model::Id, Point)> = None;
+        let mut waive: Option<(coppercraft_model::Id, Point, Option<String>)> = None;
         let mut clear: Option<usize> = None;
         let mut clear_all = false;
         let newest_last = matches!(self.msg_view.sort, (4..=6, true));
@@ -448,6 +457,17 @@ impl Shell {
                         ui.ctx().copy_text(format!("{}\t{}\t{}\t{}\t{}\t{}\t{}{d}", m.class(), m.doc, m.source, m.text, clock(m.secs, off), date(m.secs, off), m.no));
                         ui.close();
                     }
+                    if let (Some((sheet, at)), Some((kind, place))) = (m.sch, &m.waive) {
+                        let specific = ("Place Specific No ERC for this violation", Some(kind), format!("Marks {place} only, for this kind of violation. Any other pin in the violation is still reported."));
+                        // ERC honours a generic marker for these kinds only.
+                        let generic = generic_waives(kind).then(|| ("Place Generic No ERC for this violation", None, format!("Marks {place} only, as deliberately left unconnected.")));
+                        for (label, violation, hover) in std::iter::once(specific).chain(generic) {
+                            if ui.button(label).on_hover_text(hover).clicked() {
+                                waive = Some((sheet, at, violation.cloned()));
+                                ui.close();
+                            }
+                        }
+                    }
                     if ui.add_enabled(m.at.is_some() || m.sch.is_some(), egui::Button::new("Cross Probe")).clicked() {
                         probe = m.at;
                         probe_sheet = m.sch;
@@ -474,6 +494,9 @@ impl Shell {
         }
         if let Some((board, at)) = probe {
             self.go_to(board, at);
+        }
+        if let Some((sheet, at, violation)) = waive {
+            self.place_no_erc(sheet, at, violation);
         }
         if let Some((sheet, at)) = probe_sheet {
             self.go_to_sheet(sheet, at);

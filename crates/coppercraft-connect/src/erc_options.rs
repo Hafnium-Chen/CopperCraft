@@ -62,7 +62,10 @@ impl Level {
 }
 
 /// Size of Altium's connection matrix.
-pub const SLOTS: usize = 17;
+const ALTIUM_SLOTS: usize = 17;
+
+/// Altium's matrix plus CopperCraft's Power Output pin, which is the last row and column.
+pub const SLOTS: usize = ALTIUM_SLOTS + 1;
 
 /// Altium's default connection matrix, as its documentation draws it (the "Connection Matrix"
 /// tab of Project Options, <https://www.altium.com/documentation/altium-designer/project-options-connection-matrix>,
@@ -71,24 +74,28 @@ pub const SLOTS: usize = 17;
 /// Pin, Passive Pin, HiZ Pin, Open Emitter Pin, Power Pin, Input Port, Output Port, Bidirectional
 /// Port, Unspecified Port, Input Sheet Entry, Output Sheet Entry, Bidirectional Sheet Entry,
 /// Unspecified Sheet Entry, Unconnected. Only the pin slots are checked so far.
+///
+/// The last row and column, Power Output, are CopperCraft's: an output that may feed Power pins,
+/// and clashes with another Output or Power Output.
 pub const DEFAULT_MATRIX: [&str; SLOTS] = [
-    "NNNNNNNNNNNWNNNWW",
-    "NNWNNNNWWWNWNWNWN",
-    "NWEENEEEENEWNEEWN",
-    "NNENNNWEENNWNENWN",
-    "NNNNNNNNNNNNNNNNN",
-    "NNENNNNEENNWNENWN",
-    "NNEWNNWEENNWNENWN",
-    "NWEENEENEEENNEENN",
-    "NWEENEEEENEWNEEWW",
-    "NWNNNNNENNEWNNEWN",
-    "NNENNNNEEENWNENWN",
-    "WWWWNWWNWWWNWWWNN",
-    "NNNNNNNNNNNWNNNWW",
-    "NWEENEEEENEWNEEWW",
-    "NNENNNNEEENWNENWW",
-    "WWWWNWWNWWWNWWWNW",
-    "WNNNNNNNWNNNWWWWN",
+    "NNNNNNNNNNNWNNNWWN",
+    "NNWNNNNWWWNWNWNWNW",
+    "NWEENEEEENEWNEEWNE",
+    "NNENNNWEENNWNENWNE",
+    "NNNNNNNNNNNNNNNNNN",
+    "NNENNNNEENNWNENWNE",
+    "NNEWNNWEENNWNENWNE",
+    "NWEENEENEEENNEENNN",
+    "NWEENEEEENEWNEEWWE",
+    "NWNNNNNENNEWNNEWNN",
+    "NNENNNNEEENWNENWNE",
+    "WWWWNWWNWWWNWWWNNW",
+    "NNNNNNNNNNNWNNNWWN",
+    "NWEENEEEENEWNEEWWE",
+    "NNENNNNEEENWNENWWE",
+    "WWWWNWWNWWWNWWWNWW",
+    "WNNNNNNNWNNNWWWWNN",
+    "NWEENEENENEWNEEWNE",
 ];
 
 /// The matrix slot of a pin type.
@@ -102,6 +109,7 @@ pub fn slot(t: PinType) -> usize {
         PinType::HiZ => 5,
         PinType::OpenEmitter => 6,
         PinType::Power => 7,
+        PinType::PowerOutput => ALTIUM_SLOTS,
     }
 }
 
@@ -122,17 +130,23 @@ impl Default for ErcOptions {
 }
 
 impl ErcOptions {
+    /// 18 rows, or Altium's 17 with Power Output at its defaults.
     fn from_rows(rows: &[String]) -> Option<ErcOptions> {
-        if rows.len() != SLOTS {
+        let n = rows.len();
+        if n != SLOTS && n != ALTIUM_SLOTS {
             return None;
         }
         let mut matrix = [[Level::NoReport; SLOTS]; SLOTS];
+        for (i, row) in DEFAULT_MATRIX.iter().enumerate() {
+            for (j, c) in row.chars().enumerate() {
+                matrix[i][j] = Level::parse(&c.to_string())?;
+            }
+        }
         for (i, row) in rows.iter().enumerate() {
-            let cells: Vec<char> = row.chars().collect();
-            if cells.len() != SLOTS {
+            if row.chars().count() != n {
                 return None;
             }
-            for (j, c) in cells.into_iter().enumerate() {
+            for (j, c) in row.chars().enumerate() {
                 matrix[i][j] = Level::parse(&c.to_string())?;
             }
         }
@@ -157,8 +171,14 @@ impl ErcOptions {
     /// Writes the options into a project's parameters, leaving out what is at its default.
     pub fn store(&self, params: &mut Vec<Param>) {
         params.retain(|p| !p.name.eq_ignore_ascii_case(MATRIX_PARAM) && !p.name.to_ascii_lowercase().starts_with(&LEVEL_PREFIX.to_ascii_lowercase()));
-        let rows: Vec<String> = self.matrix.iter().map(|r| r.iter().map(|l| l.letter()).collect()).collect();
+        let mut rows: Vec<String> = self.matrix.iter().map(|r| r.iter().map(|l| l.letter()).collect()).collect();
         if rows.iter().map(String::as_str).ne(DEFAULT_MATRIX) {
+            // With Power Output untouched, keep Altium's 17 x 17 form.
+            let default = ErcOptions::default().matrix;
+            if self.matrix[ALTIUM_SLOTS] == default[ALTIUM_SLOTS] {
+                rows.truncate(ALTIUM_SLOTS);
+                rows.iter_mut().for_each(|r| r.truncate(ALTIUM_SLOTS));
+            }
             params.push(Param { name: MATRIX_PARAM.into(), value: rows.join("|") });
         }
         for (k, l) in &self.levels {
@@ -197,6 +217,9 @@ mod tests {
         }
         assert_eq!(o.pins(PinType::Output, PinType::Output), Level::Error);
         assert_eq!(o.pins(PinType::Output, PinType::Power), Level::Error);
+        assert_eq!(o.pins(PinType::PowerOutput, PinType::Power), Level::NoReport);
+        assert_eq!(o.pins(PinType::PowerOutput, PinType::Output), Level::Error);
+        assert_eq!(o.pins(PinType::PowerOutput, PinType::PowerOutput), Level::Error);
         assert_eq!(o.pins(PinType::Output, PinType::Io), Level::Warning);
         assert_eq!(o.pins(PinType::Input, PinType::Output), Level::NoReport);
         assert_eq!(o.pins(PinType::Passive, PinType::Output), Level::NoReport);
@@ -216,5 +239,9 @@ mod tests {
         assert_eq!(back.pins(PinType::Power, PinType::Output), Level::NoReport);
         assert_eq!(back.level("unconnected_pin", Level::Error), Level::Warning);
         assert_eq!(back.level("single_pin_net", Level::Error), Level::Error);
+        assert_eq!(params[0].value.split('|').count(), ALTIUM_SLOTS);
+        o.set_pins(PinType::PowerOutput, PinType::Power, Level::Warning);
+        o.store(&mut params);
+        assert_eq!(ErcOptions::from_params(&params), o);
     }
 }

@@ -177,7 +177,7 @@ fn joined(b: &pcb::Board, l: pcb::Layer, net: Option<pcb::NetId>, at: Point, r: 
         pcb::Kind::Arc { layer, arc, width } => *layer == l && i.net == Some(net) && arc.flatten(ERR).windows(2).any(|w| distance_to_segment(at, w[0], w[1]) <= (r + width / 2) as f64),
         pcb::Kind::Pour(p) => p.layer == l && p.net.or(i.net) == Some(net) && p.fill.iter().any(|f| f.contains(at)),
         pcb::Kind::Region { layer, polygon, kind: pcb::RegionKind::Copper } => *layer == l && i.net == Some(net) && polygon.contains(at),
-        pcb::Kind::Fill { layer, a, b: e, .. } => *layer == l && i.net == Some(net) && (a.x.min(e.x)..=a.x.max(e.x)).contains(&at.x) && (a.y.min(e.y)..=a.y.max(e.y)).contains(&at.y),
+        pcb::Kind::Fill { layer, a, b: e, angle } => *layer == l && i.net == Some(net) && coppercraft_model::geom::Polygon::new(coppercraft_model::outline::fill_ring(*a, *e, *angle)).contains(at),
         _ => false,
     })
 }
@@ -391,5 +391,24 @@ mod tests {
         assert_eq!(back.boards[0].stripped, s.project.boards[0].stripped);
         s.run("pcb.tools.remove_unused_pad_shapes", json!({"all": true, "restore": true})).unwrap();
         assert_eq!(inner_flashes(&s), before);
+    }
+
+    #[test]
+    fn a_pad_is_joined_by_a_turned_fill_where_its_outline_is() {
+        use coppercraft_model::geom::{mm, pt};
+        let mut s = Session::default();
+        s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+        s.run("pcb.place.line", json!({"board": 0, "layer": 0, "points": [[0, 0], ["10mm", 0]], "width": "0.25mm", "net": "VIN"})).unwrap();
+        s.run("pcb.place.fill", json!({"board": 0, "a": ["3mm", "2.9mm"], "b": ["7mm", "3.1mm"], "net": "VIN"})).unwrap();
+        for i in s.project.boards[0].items.iter_mut() {
+            if let pcb::Kind::Fill { angle, .. } = &mut i.kind {
+                *angle = 45.0;
+            }
+        }
+        let b = &s.project.boards[0];
+        let net = b.items.iter().find_map(|i| i.net);
+        let joined = |x: f64, y: f64| super::joined(b, pcb::Layer::Copper(0), net, pt(mm(x), mm(y)), mm(0.3));
+        assert!(joined(6.4, 4.4), "on the turned end");
+        assert!(!joined(6.9, 3.0), "where the fill lay before it turned");
     }
 }

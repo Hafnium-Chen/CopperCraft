@@ -31,7 +31,9 @@ mod jump;
 mod sch_extra;
 mod fp_manager;
 mod reports;
+mod measure_snap;
 mod rules_editor;
+mod sch_menu;
 mod sch_tools;
 mod sch_snap;
 mod wire_grips;
@@ -399,6 +401,10 @@ impl Shell {
         session.track_document_saves();
         self.session = session;
         self.v3_reset();
+        self.param_manager = None;
+        // Compare and its chooser are about the old project's documents.
+        self.cmp = Default::default();
+        self.forget_variant_part();
         self.docs.clear();
         self.closed_part_tabs.clear();
         self.cancel_pending_tab_close();
@@ -417,8 +423,14 @@ impl Shell {
         self.board_cache = Default::default();
         self.board_pick_cache = Default::default();
         self.cross.netlist = None;
+        // These are kept by edit count, which another project may have too.
+        self.forget_variant_rows();
+        self.pn.forget();
+        self.align.pours.forget();
+        self.page.forget();
+        outjob_doc::forget();
         self.st.hierarchy_parents.clear();
-        self.st.symbol_menu = None;
+        self.st.menu = None;
         self.st.selected_entry = None;
         self.pn.pe.sel = None;
         self.messages.clear(msgs::Dest::Messages);
@@ -430,6 +442,10 @@ impl Shell {
     fn refresh_project_references(&mut self, previous_generation: u64, previous_replacement: u64) {
         if self.session.project_replacement() != previous_replacement {
             self.v3_reset();
+            self.param_manager = None;
+            // Compare and its chooser are about the old project's documents.
+            self.cmp = Default::default();
+            self.forget_variant_part();
             self.docs.clear();
             self.closed_part_tabs.clear();
             self.cancel_pending_tab_close();
@@ -547,6 +563,18 @@ impl Shell {
         self.docs.get(self.active).map(|d| d.kind).unwrap_or(DocKind::Schematic)
     }
 
+    /// Help > Check for Updates: Sparkle's window in the installed macOS app; it does nothing in a
+    /// development build, so say where updates come from.
+    fn check_for_updates(&mut self) {
+        #[cfg(target_os = "macos")]
+        {
+            coppercraft_macos_update::check();
+            self.messages.push("checking for updates (the installed app shows the result)".into());
+        }
+        #[cfg(not(target_os = "macos"))]
+        self.messages.push("updates are checked from the macOS app only: download the latest release".into());
+    }
+
     /// Every menu item, tool and shortcut ends here. Shell-level commands run now; the rest are
     /// logged until the engine (day 8) owns them.
     pub fn dispatch(&mut self, command: &str) {
@@ -615,6 +643,8 @@ impl Shell {
             "sch.tools.schematic_preferences" => return self.prefs_show_page("schematic"),
             "sch.tools.cross_select_mode" | "pcb.tools.cross_select_mode" => return self.prefs_toggle_cross_select(),
             "help.about" => return crate::splash::request_about(),
+            "help.shortcut_keys" | "help.keyboard_shortcuts" => return self.prefs_show_page("keys"),
+            "help.check_for_updates" => return self.check_for_updates(),
             "app.open" | "app.open_project" => {
                 if let Some(path) = crate::shell::dialog::FileDialog::new().add_filter("CopperCraft project", &["ccprj", "ccsch", "ccpcb"]).add_filter("CopperCraft library", &["cclib"]).add_filter("Command script", &["json"]).pick_file() {
                     self.open(&path);
@@ -700,7 +730,7 @@ impl Shell {
                 let _ = self.session.run("edit.select", serde_json::json!({"items": []}));
             }
             // Outside a tool, Properties shows the selection's properties.
-            "edit.properties" => self.show_panel("view.panel.properties"),
+            "edit.properties" | "sch.tools.properties" => self.show_panel("view.panel.properties"),
             // Outside routing, the corner mode is set for the next track.
             "edit.cycle_corner_mode" if self.kind() == DocKind::Pcb => {
                 self.opts.corner = (self.opts.corner + 1) % boardtools::CORNERS.len() as u8;
@@ -970,6 +1000,7 @@ impl Shell {
                     let committed = self.cross.netlist.as_ref()
                         .filter(|_| net_colours && self.drag_view.is_none()).map(|(_, nets)| nets);
                     self.sheet_cache.update(key, project, doc.index, committed);
+                    view::load_pictures(p.ctx(), &project.images);
                     view::sheet_cached(&p, &xf, &self.sheet_cache, sheet);
                     if let Some((_, ids)) = self.pn.sch_mask.as_ref().filter(|(s, _)| *s == doc.index) {
                         view::sheet_mask(&p, &xf, &self.sheet_cache, sheet, ids);
@@ -989,8 +1020,9 @@ impl Shell {
                     planning::draw(&p, &xf, doc.index, board);
                 } else if let Some(board) = project.boards.get(doc.index) {
                     // A panel shows every copy of its Embedded Board Arrays, drawn from the child board.
-                    let flat = (!board.arrays.is_empty()).then(|| coppercraft_model::panel::flatten(project, doc.index).ok()).flatten();
-                    let board = flat.as_ref().unwrap_or(board);
+                    let flat = (!board.arrays.is_empty()).then(|| coppercraft_model::panel::flatten(project, doc.index));
+                    let refused = flat.as_ref().and_then(|f| f.as_ref().err());
+                    let board = flat.as_ref().and_then(|f| f.as_ref().ok()).unwrap_or(board);
                     let shown = self.pn.board_view(board);
                     let key = {
                         use std::hash::{Hash, Hasher};
@@ -1011,6 +1043,13 @@ impl Shell {
                     if let Some((_, marks)) = self.drc.as_ref().filter(|d| d.0 == doc.index) {
                         let mark_hover = (!over_panel && self.tool == tools::Tool::Select).then(|| resp.hover_pos()).flatten();
                         checks::draw_marks(&p, &xf, doc.index, marks, mark_hover);
+                    }
+                    // The copies cannot be drawn: say why over the bare panel.
+                    if let Some(e) = refused {
+                        let text = p.layout(format!("The boards on this panel are not shown: {e}"), egui::FontId::proportional(14.0), Color32::WHITE, (rect.width() - 80.0).clamp(120.0, 640.0));
+                        let at = pos2(rect.center().x - text.size().x / 2.0, rect.top() + 64.0);
+                        p.rect_filled(Rect::from_min_size(at, text.size()).expand(10.0), 4.0, Color32::from_rgb(0x8A, 0x24, 0x1C));
+                        p.galley(at, text, Color32::WHITE);
                     }
                 }
             }
@@ -1361,6 +1400,41 @@ mod sheet_cache_tests {
             shell.replace_project_session(session);
             assert_eq!(shell.sheet_netlist().items.get(&(0, wire)).map(String::as_str), Some(name));
         }
+    }
+
+    #[test]
+    fn an_unedited_project_does_not_show_the_last_ones_rows() {
+        let project = |des: &str, net: &str| {
+            let mut s = Session::default();
+            s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
+            s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": [0, 0], "designator": des})).unwrap();
+            s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+            s.run("pcb.pour.add", json!({"board": 0, "net": net, "layer": "top", "points": [[0, 0], ["5mm", 0], ["5mm", "5mm"]], "settings": {"remove_islands": false}})).unwrap();
+            s.project
+        };
+        let (a, b) = (project("R1", "NETA"), project("C7", "NETB"));
+        let mut shell = Shell::new(&egui::Context::default(), None);
+        let mut check = |shell: &mut Shell, des: &str, net: &str, not: &str| {
+            let (rows, nav) = (shell.variant_rows().to_string(), shell.pn_nav(0).unwrap().to_string());
+            assert!(rows.contains(des) && !rows.contains(not), "Variant Management: {rows}");
+            assert!(nav.contains(des) && !nav.contains(not), "Navigator: {nav}");
+            assert_eq!(shell.pour_rows(0)[0].net.as_deref(), Some(net));
+        };
+        // Another project opened: a new session, whose edit count starts at 0 again.
+        for (p, des, net, not) in [(&a, "R1", "NETA", "C7"), (&b, "C7", "NETB", "R1")] {
+            shell.replace_project_session(Session::new(p.clone()));
+            assert_eq!(shell.session.edits, 0);
+            check(&mut shell, des, net, not);
+            shell.show_param_manager();
+        }
+        // The same session with another project in it, as restoring a revision does.
+        let (generation, replacement) = (shell.session.project_generation(), shell.session.project_replacement());
+        shell.session.replace(a, None);
+        shell.refresh_project_references(generation, replacement);
+        assert_eq!(shell.session.edits, 0);
+        check(&mut shell, "R1", "NETA", "C7");
+        // Values typed for the old project's parts are not kept for the new one's.
+        assert!(shell.param_manager.is_none());
     }
 
     #[test]

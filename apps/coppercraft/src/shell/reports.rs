@@ -4,7 +4,7 @@
 
 use super::{DocKind, Shell};
 use crate::view;
-use coppercraft_model::geom::Point;
+use coppercraft_model::geom::{Coord, Point};
 use egui::{Align2, Color32, FontId, Stroke, StrokeKind, vec2};
 use serde_json::{Value, json};
 
@@ -121,13 +121,13 @@ impl Shell {
 
     /// A click while measuring: the first point, then the second (which reports the distance),
     /// then a new first point.
-    pub(super) fn measure_click(&mut self, raw: Point) -> bool {
+    pub(super) fn measure_click(&mut self, raw: Point, tol: Coord) -> bool {
         let Some((a, b)) = self.rep.measure else { return false };
         if self.board_index().is_none() {
             self.rep.measure = None;
             return false;
         }
-        let at = super::tools::snap(raw, super::board_props::step());
+        let at = self.measure_snap(raw, tol).0;
         match (a, b) {
             (Some(a), None) => {
                 self.rep.measure = Some((Some(a), Some(at)));
@@ -144,6 +144,27 @@ impl Shell {
         true
     }
 
+    /// Where a measuring point goes for a raw cursor point, and what it snapped to: an object
+    /// (Snap To Objects), else the grid and axes as the placement tools have them.
+    fn measure_snap(&self, raw: Point, tol: Coord) -> (Point, Option<String>) {
+        let Some(b) = self.board_index().and_then(|i| self.session.project.boards.get(i)) else { return (raw, None) };
+        let o = super::board_props::snap();
+        let seen = |l| self.layers.iter().find(|x| x.id == l).is_none_or(|x| x.visible);
+        match super::measure_snap::find(b, raw, tol, &o, &seen) {
+            Some(hit) => (hit.at, Some(hit.what)),
+            None => (o.free(Some(b), raw, super::prefs::board_grid()), None),
+        }
+    }
+
+    /// Both measured points, once both are clicked.
+    #[cfg(test)]
+    pub(super) fn measured(&self) -> Option<(Point, Point)> {
+        match self.rep.measure {
+            Some((Some(a), Some(b))) => Some((a, b)),
+            _ => None,
+        }
+    }
+
     /// The Measure Distance tool on the canvas. Returns true while it is active.
     pub(super) fn measure_frame(&mut self, resp: &egui::Response, p: &egui::Painter, xf: view::Xf) -> bool {
         if self.rep.measure.is_none() {
@@ -154,14 +175,25 @@ impl Shell {
             self.rep.measure = None;
             return true;
         }
+        let tol = (super::tools::PICK_PX / xf.zoom * view::NM_PER_MIL) as Coord;
         if resp.clicked()
             && let Some(raw) = raw
         {
-            self.measure_click(raw);
+            self.measure_click(raw, tol);
+        }
+        let ink = Color32::from_rgb(0xFF, 0xE0, 0x40);
+        // What the next click would take, marked and named beside the cursor.
+        let next = raw.map(|r| self.measure_snap(r, tol));
+        if let Some((at, Some(what))) = &next {
+            let q = xf.p(*at);
+            p.rect_stroke(egui::Rect::from_center_size(q, vec2(11.0, 11.0)), 0.0, Stroke::new(1.5, ink), egui::StrokeKind::Middle);
+            let g = p.layout_no_wrap(what.clone(), FontId::proportional(12.0), ink);
+            let at = q + vec2(10.0, 10.0);
+            p.rect_filled(egui::Rect::from_min_size(at - vec2(3.0, 2.0), g.size() + vec2(6.0, 4.0)), 3.0, Color32::from_black_alpha(200));
+            p.galley(at, g, ink);
         }
         let Some((Some(a), b)) = self.rep.measure else { return true };
-        let Some(b) = b.or(raw.map(|r| super::tools::snap(r, super::board_props::step()))) else { return true };
-        let ink = Color32::from_rgb(0xFF, 0xE0, 0x40);
+        let Some(b) = b.or(next.map(|n| n.0)) else { return true };
         let (pa, pb) = (xf.p(a), xf.p(b));
         p.line_segment([pa, pb], Stroke::new(1.5, ink));
         for q in [pa, pb] {
@@ -324,6 +356,27 @@ impl Shell {
         self.rep.xref &= open;
     }
 
+    /// Drop the rows of the project as it was.
+    pub(super) fn forget_variant_rows(&mut self) {
+        self.rep.rows = None;
+    }
+
+    /// Another project is open: drop the part picked in the old one and what was typed for it.
+    pub(super) fn forget_variant_part(&mut self) {
+        self.rep.cell = None;
+        self.rep.edits.clear();
+    }
+
+    /// The parts Variant Management lists, worked out once per edit: a design with repeated sheets
+    /// is compiled for it.
+    pub(super) fn variant_rows(&mut self) -> Value {
+        let edits = self.session.edits;
+        if self.rep.rows.as_ref().is_none_or(|x| x.0 != edits) {
+            self.rep.rows = Some((edits, self.session.run("reports.component_cross_reference", json!({})).unwrap_or_default()));
+        }
+        self.rep.rows.as_ref().map(|x| x.1.clone()).unwrap_or_default()
+    }
+
     /// Variant Management, as Altium's: parts as rows, variants as columns, each cell Fitted,
     /// Not Fitted or Alternate; the part picked below edits its parameters in that variant.
     fn variants_window(&mut self, ctx: &egui::Context) {
@@ -332,12 +385,7 @@ impl Shell {
         }
         let mut open = true;
         let mut run: Vec<(&str, Value)> = vec![];
-        // Worked out once per edit: a design with repeated sheets is compiled for it.
-        let edits = self.session.edits;
-        if self.rep.rows.as_ref().is_none_or(|x| x.0 != edits) {
-            self.rep.rows = Some((edits, self.session.run("reports.component_cross_reference", json!({})).unwrap_or_default()));
-        }
-        let xref = self.rep.rows.as_ref().map(|x| x.1.clone()).unwrap_or_default();
+        let xref = self.variant_rows();
         let picked = self.rep.cell.as_ref().map(|x| x.1.clone()).map(|d| (self.sheet_netlist().drawn_names.get(&d).unwrap_or(&d).clone(), d));
         let project = &self.session.project;
         let r = &mut self.rep;

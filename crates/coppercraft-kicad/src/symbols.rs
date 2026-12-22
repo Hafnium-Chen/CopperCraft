@@ -48,6 +48,7 @@ fn pin_type(t: PinType) -> &'static str {
         PinType::HiZ => "tri_state",
         PinType::OpenEmitter => "open_emitter",
         PinType::Power => "power_in",
+        PinType::PowerOutput => "power_out",
     }
 }
 

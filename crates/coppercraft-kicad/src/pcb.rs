@@ -130,6 +130,12 @@ fn pad_node(lm: &LayerMap, frame: &Frame, nets: Option<&Nets>, pad: &Pad, item_n
         let _ = nets;
         n = n.child(node("net").int(id).str(&name));
     }
+    if let Some(m) = pad.expansion.mask {
+        n = n.child(node("solder_mask_margin").num(mm(m)));
+    }
+    if let Some(m) = pad.expansion.paste {
+        n = n.child(node("solder_paste_margin").num(mm(m)));
+    }
     n.child(node("uuid").str(&uuid(seed)))
 }
 
@@ -148,14 +154,22 @@ fn fill_corners(a: Point, b: Point, angle: f64) -> [Point; 4] {
     [(-hx, -hy), (hx, -hy), (hx, hy), (-hx, hy)].map(|(x, y)| Point { x, y }.rotated(angle) + c)
 }
 
-fn text_effects(height: Coord, stroke_w: Coord, mirror: bool) -> Node {
+/// Our board text starts at its lower left corner, or its lower right when mirrored (it runs the
+/// other way); KiCad centres text unless told otherwise. Where it would read upside down the
+/// Gerbers turn it 180 degrees in place (`font::board_text`), so here the angle turns and the
+/// anchor moves to the opposite corner. Returns the angle to write and the effects.
+fn text_effects(height: Coord, stroke_w: Coord, angle: f64, mirror: bool) -> (f64, Node) {
+    let reads = norm_angle(if mirror { -angle } else { angle }).round();
+    let turned = reads > 90.0 && reads <= 270.0;
     let h = if height > 0 { mm(height) } else { 1.0 };
     let t = if stroke_w > 0 { mm(stroke_w) } else { h * 0.15 };
-    let mut e = node("effects").child(node("font").child(node("size").num(h).num(h)).child(node("thickness").num(t)));
+    let e = node("effects").child(node("font").child(node("size").num(h).num(h)).child(node("thickness").num(t)));
+    let (x, y) = if turned { ("right", "top") } else { ("left", "bottom") };
+    let mut justify = node("justify").atom(x).atom(y);
     if mirror {
-        e = e.child(node("justify").atom("mirror"));
+        justify = justify.atom("mirror");
     }
-    e
+    (norm_angle(if turned { angle + 180.0 } else { angle }), e.child(justify))
 }
 
 /// Items with each dimension replaced by the lines and text it draws (KiCad gets them as graphics).
@@ -229,23 +243,30 @@ pub fn footprint_items(
                 out.push(poly_node("fp_poly", &pts_, &lm.name(*layer, fl), true, 0, &s));
             }
             Kind::Region { layer, polygon, kind } => {
-                if matches!(kind, RegionKind::Cutout | RegionKind::BoardCutout) {
+                // A filled polygon would put copper where these forbid it; `unwritten` warns.
+                if matches!(kind, RegionKind::Cutout | RegionKind::BoardCutout | RegionKind::KeepOut) {
                     continue;
                 }
-                let pts_: Vec<_> = polygon.outline.iter().map(|&p| frame.pt(p)).collect();
+                let pts_: Vec<_> = bridged(polygon).iter().map(|&p| frame.pt(p)).collect();
                 out.push(poly_node("fp_poly", &pts_, &lm.name(*layer, fl), true, 0, &s));
             }
             Kind::Text(t) => {
                 let l = lm.name(t.layer, fl);
-                let mirror = t.mirror != fl || l.starts_with("B.");
+                // Placed as the Gerbers place it: a part on the bottom mirrors its text and
+                // turns it the other way.
+                let mirror = t.mirror != frame.place.mirror;
+                let angle = if frame.place.mirror { frame.place.rotation - t.angle } else { frame.place.rotation + t.angle };
                 let (x, y) = frame.pt(t.at);
+                let (angle, effects) = text_effects(t.height, t.stroke, angle, mirror);
                 out.push(
                     node("fp_text")
                         .atom("user")
                         .str(&t.text)
-                        .child(at_angle(x, y, frame.angle(t.angle)))
+                        .child(at_angle(x, y, angle))
+                        // Stops KiCad turning part text by its own rule.
+                        .child(node("unlocked").atom("yes"))
                         .child(node("layer").str(&l))
-                        .child(text_effects(t.height, t.stroke, mirror))
+                        .child(effects)
                         .child(node("uuid").str(&uuid(&s))),
                 );
             }
@@ -302,6 +323,9 @@ fn component_node(
     let (silk, fab) = if c.placement.mirror { ("B.SilkS", "B.Fab") } else { ("F.SilkS", "F.Fab") };
     let value = param(&c.params, "Value").or_else(|| param(&c.params, "Comment")).unwrap_or(&c.footprint.name);
     let (x, y) = (mm(c.placement.at.x), -mm(c.placement.at.y));
+    // The footprint's own designator text is the one the Gerbers plot; KiCad's field would add a
+    // second one over the pads.
+    let has_designator_text = c.footprint.items.iter().any(|i| matches!(&i.kind, Kind::Text(t) if t.layer == Layer::TopOverlay && t.text == c.designator));
     let mut n = node("footprint").str(&format!("{fp_nick}:{lib_name}"));
     if c.locked {
         n = n.child(node("locked").atom("yes"));
@@ -311,7 +335,7 @@ fn component_node(
         .child(node("uuid").str(&uuid(seed)))
         .child(at_angle(x, y, frame.orientation()))
         .child(node("descr").str(&c.footprint.description))
-        .child(field("Reference", &c.designator, silk, false, &format!("{seed}/ref"), bottom))
+        .child(field("Reference", &c.designator, silk, has_designator_text, &format!("{seed}/ref"), bottom))
         .child(field("Value", value, fab, false, &format!("{seed}/val"), bottom))
         .child(field("Datasheet", "", fab, true, &format!("{seed}/ds"), bottom))
         .child(field("Description", "", fab, true, &format!("{seed}/desc"), bottom));
@@ -322,6 +346,42 @@ fn component_node(
         .children(items)
         .child_opt(crate::models::model_node(&c.footprint.name))
         .child(node("embedded_fonts").atom("no"))
+}
+
+/// What `board_file` cannot write of `b`'s copper and mask: one warning per kind, naming the parts.
+pub fn unwritten(b: &Board) -> Vec<String> {
+    const KINDS: [&str; 5] = [
+        "a pad with a different shape on the bottom side is written with its top shape on both sides; fix the pad in KiCad",
+        "a via inside the footprint is left out; add it on the board in KiCad",
+        "a pour inside the footprint is left out; draw it as a zone in KiCad",
+        "a cutout inside the footprint is left out, so copper may fill it; add a zone keepout in KiCad",
+        "a keepout inside the footprint is left out; add a rule area in KiCad",
+    ];
+    let mut named: [Vec<String>; 5] = Default::default();
+    let mut note = |k: usize, who: &str| {
+        if !named[k].iter().any(|n| n == who) {
+            named[k].push(who.into());
+        }
+    };
+    let two_shapes = |p: &Pad| p.layer == Layer::MultiLayer && p.bottom.is_some_and(|x| x != (p.shape, p.size));
+    for c in &b.components {
+        for it in &c.footprint.items {
+            match &it.kind {
+                Kind::Pad(p) if two_shapes(p) => note(0, &c.designator),
+                Kind::Via(_) => note(1, &c.designator),
+                Kind::Pour(_) => note(2, &c.designator),
+                Kind::Region { kind: RegionKind::Cutout | RegionKind::BoardCutout, .. } => note(3, &c.designator),
+                Kind::Region { kind: RegionKind::KeepOut, .. } => note(4, &c.designator),
+                _ => {}
+            }
+        }
+    }
+    for (i, it) in dimensions_drawn(&b.items).iter().enumerate() {
+        if matches!(&it.kind, Kind::Pad(p) if two_shapes(p)) {
+            note(0, &format!("H{}", i + 1));
+        }
+    }
+    KINDS.iter().zip(named).filter(|(_, n)| !n.is_empty()).map(|(what, n)| format!("{}: {what}", n.join(", "))).collect()
 }
 
 /// One KiCad filled polygon from a fill piece: holes are joined to the outline by a zero-width
@@ -608,7 +668,11 @@ pub fn board_file(b: &Board, bi: usize, fpn: &FpNames) -> Node {
             Kind::Region { layer, polygon, kind } => {
                 let p: Vec<_> = polygon.outline.iter().map(|&q| frame_pt(q)).collect();
                 match kind {
-                    RegionKind::Copper | RegionKind::Teardrop => n = n.child(poly_node("gr_poly", &p, &lm.name(*layer, false), true, 0, &s)),
+                    RegionKind::Copper | RegionKind::Teardrop => {
+                        // Holes are cut out of the fill: filling them in could short nets.
+                        let p: Vec<_> = bridged(polygon).iter().map(|&q| frame_pt(q)).collect();
+                        n = n.child(poly_node("gr_poly", &p, &lm.name(*layer, false), true, 0, &s));
+                    }
                     RegionKind::Cutout => n = n.child(keepout_zone(&lm, *layer, &polygon.outline, true, &s)),
                     RegionKind::KeepOut => n = n.child(keepout_zone(&lm, *layer, &polygon.outline, false, &s)),
                     RegionKind::BoardCutout => {
@@ -622,15 +686,15 @@ pub fn board_file(b: &Board, bi: usize, fpn: &FpNames) -> Node {
             }
             Kind::Text(t) => {
                 let l = lm.name(t.layer, false);
-                let mirror = t.mirror || l.starts_with("B.");
                 let (x, y) = frame_pt(t.at);
+                let (angle, effects) = text_effects(t.height, t.stroke, t.angle, t.mirror);
                 n = n.child(
                     node("gr_text")
                         .str(&t.text)
-                        .child(at_angle(x, y, norm_angle(t.angle)))
+                        .child(at_angle(x, y, angle))
                         .child(node("layer").str(&l))
                         .child(node("uuid").str(&uuid(&s)))
-                        .child(text_effects(t.height, t.stroke, mirror)),
+                        .child(effects),
                 );
             }
             Kind::Pour(p) => {

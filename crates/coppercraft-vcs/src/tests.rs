@@ -154,3 +154,20 @@ fn release_outputs_are_committed_kept_and_tagged() {
     assert_eq!(tags, ["release/v2", "release/v1"]);
     let _ = std::fs::remove_dir_all(&d);
 }
+
+#[test]
+fn a_fill_that_only_turned_says_so() {
+    use coppercraft_model::geom::pt;
+    use coppercraft_model::pcb;
+    let kind = pcb::Kind::Fill { layer: pcb::Layer::Copper(0), a: pt(0, 0), b: pt(2_000_000, 1_000_000), angle: 0.0 };
+    let board = pcb::Board { items: vec![pcb::Item { id: coppercraft_model::Id(1), origin: None, net: None, kind }.into()].into(), ..Default::default() };
+    let a = coppercraft_model::Project { boards: vec![board.into()], ..Default::default() };
+    let mut b = a.clone();
+    for i in b.boards[0].items.iter_mut() {
+        if let pcb::Kind::Fill { angle, .. } = &mut i.kind {
+            *angle = 45.0;
+        }
+    }
+    let changes = diff(&a, &b);
+    assert!(changes.len() == 1 && changes[0].summary.contains("rotated"), "{:?}", changes.iter().map(|c| &c.summary).collect::<Vec<_>>());
+}

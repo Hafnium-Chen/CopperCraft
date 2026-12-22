@@ -22,12 +22,13 @@ pub fn pin_type(t: &str) -> Result<PinType, String> {
         "in" | "i" | "input" | "di" | "ai" | "analog_in" => Input,
         "out" | "o" | "output" | "do" | "ao" | "analog_out" => Output,
         "bidir" | "io" | "i/o" | "inout" | "bidirectional" => Io,
-        "power" | "power_in" | "power_out" | "pwr" | "p" | "supply" | "ground" | "gnd" | "g" => Power,
+        "power" | "power_in" | "pwr" | "p" | "supply" | "ground" | "gnd" | "g" => Power,
+        "power_out" | "power_output" | "pwr_out" => PowerOutput,
         "passive" | "nc" | "" | "analog" | "a" | "-" => Passive,
         "open_collector" | "oc" | "od" | "open_drain" => OpenCollector,
         "open_emitter" | "oe" => OpenEmitter,
         "hiz" | "hi_z" | "tristate" | "z" => HiZ,
-        t => return Err(format!("`{t}` is not a pin type (use in, out, bidir, power, passive, open_collector, open_emitter or hiz)")),
+        t => return Err(format!("`{t}` is not a pin type (use in, out, bidir, power, power_out, passive, open_collector, open_emitter or hiz)")),
     })
 }
 
@@ -95,7 +96,7 @@ fn place(rows: &[PinRow]) -> Vec<Side> {
         PinType::Power if is_ground(&r.name) => Some(Side::Bottom),
         PinType::Power => Some(Side::Top),
         PinType::Input => Some(Side::Left),
-        PinType::Output | PinType::OpenCollector | PinType::OpenEmitter | PinType::HiZ => Some(Side::Right),
+        PinType::Output | PinType::PowerOutput | PinType::OpenCollector | PinType::OpenEmitter | PinType::HiZ => Some(Side::Right),
         _ => None,
     })).collect();
     for i in 0..sides.len() {
@@ -114,6 +115,7 @@ pub fn type_word(t: PinType) -> &'static str {
         PinType::Output => "out",
         PinType::Io => "bidir",
         PinType::Power => "power",
+        PinType::PowerOutput => "power_out",
         PinType::OpenCollector => "open_collector",
         PinType::OpenEmitter => "open_emitter",
         PinType::HiZ => "hiz",
@@ -158,7 +160,7 @@ pub fn table_of(sym: &Symbol) -> String {
 fn group(t: PinType) -> u8 {
     match t {
         PinType::Input => 0,
-        PinType::Output => 1,
+        PinType::Output | PinType::PowerOutput => 1,
         PinType::OpenCollector | PinType::OpenEmitter | PinType::HiZ => 2,
         PinType::Io => 3,
         PinType::Power => 5,
@@ -208,6 +210,15 @@ pub fn symbol(rows: &[PinRow]) -> Result<Symbol, String> {
 mod tests {
     use super::*;
     use coppercraft_model::sch::Shape;
+
+    #[test]
+    fn power_out_is_its_own_type_and_reads_back() {
+        for word in ["power_out", "power_output", "Power Output"] {
+            assert_eq!(pin_type(word).unwrap(), PinType::PowerOutput, "{word}");
+        }
+        assert_eq!(pin_type(type_word(PinType::PowerOutput)).unwrap(), PinType::PowerOutput);
+        assert_eq!(pin_type("power").unwrap(), PinType::Power);
+    }
 
     #[test]
     fn a_pasted_table_lays_out_power_inputs_and_outputs() {

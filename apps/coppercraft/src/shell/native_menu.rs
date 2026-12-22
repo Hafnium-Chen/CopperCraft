@@ -299,7 +299,7 @@ impl Shell {
                     *CMD_W.lock().unwrap() = Some((std::time::Instant::now(), true));
                 }
                 if id == "app.check_updates" {
-                    coppercraft_macos_update::check();
+                    self.check_for_updates();
                 } else if super::keys::is_save_shortcut(&id) {
                     if !self.prefs_capturing() {
                         self.queue_key_save(ctx, id, None);

@@ -63,8 +63,8 @@ pub(crate) fn kinds(board: &Board, t: &FabTable, drills: &[Drill]) -> Vec<Kind> 
     let h = t.height.max(100_000);
     let (pad, row_h, stroke) = (h / 2, 2 * h, (h / 8).max(25_000));
     let cols = rows.iter().map(Vec::len).max().unwrap_or(0);
-    // Each column as wide as its widest text (the font advances one text height a character).
-    let widths: Vec<Coord> = (0..cols).map(|c| rows.iter().filter_map(|r| r.get(c)).map(|s| s.chars().count() as Coord * h).max().unwrap_or(0) + 2 * pad).collect();
+    // Each column as wide as its widest text.
+    let widths: Vec<Coord> = (0..cols).map(|c| rows.iter().filter_map(|r| r.get(c)).map(|s| crate::font::strokes(s, h, false).iter().flat_map(|(a, b)| [a.x, b.x]).max().unwrap_or(0)).max().unwrap_or(0) + 2 * pad).collect();
     let width: Coord = widths.iter().sum();
     let at = t.at;
     let mut out = vec![];

@@ -110,7 +110,8 @@ fn pin_type(t: &str) -> PinType {
         "tri_state" => PinType::HiZ,
         "open_collector" => PinType::OpenCollector,
         "open_emitter" => PinType::OpenEmitter,
-        "power_in" | "power_out" => PinType::Power,
+        "power_in" => PinType::Power,
+        "power_out" => PinType::PowerOutput,
         _ => PinType::Passive,
     }
 }
@@ -180,7 +181,11 @@ fn symbol_pin(n: &Node) -> Pin {
         angle,
         electrical: pin_type(n.arg(0).unwrap_or("passive")),
         hidden,
+        hide_number: false,
+        hide_name: false,
         part: 0,
+        number_size: 0,
+        name_size: 0,
     }
 }
 

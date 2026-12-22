@@ -246,16 +246,16 @@ fn owner(comp: Option<u16>, count: usize) -> Option<usize> {
 }
 
 /// An Altium TrueType font as the nearest bundled family ([`crate::family_of`]), keeping bold
-/// and italic. Stroke and barcode text stay stroke.
+/// and italic. Stroke and barcode text stay stroke, at Altium's spacing.
 fn font_of(tt: Option<(String, bool, bool)>) -> coppercraft_model::pcb::TextFont {
-    let Some((name, bold, italic)) = tt else { return Default::default() };
+    let Some((name, bold, italic)) = tt else { return coppercraft_model::pcb::TextFont::StrokeAltium };
     coppercraft_model::pcb::TextFont::TrueType { family: crate::family_of(&name).into(), bold, italic }
 }
 
 pub fn board(project: &mut Project, d: &PcbDoc, file: &str, warnings: &mut Vec<String>) -> Board {
     let copper: Vec<u8> = d.copper_layers().iter().map(|l| l.id).collect();
     let cx = Ctx { file, copper };
-    let mut b = Board { id: id(project), name: file.trim_end_matches(".PcbDoc").trim_end_matches(".pcbdoc").into(), file: file.into(), stack: stack(d, &cx), ..Default::default() };
+    let mut b = Board { id: id(project), name: file.trim_end_matches(".PcbDoc").trim_end_matches(".pcbdoc").into(), file: file.into(), stack: stack(d, &cx), imported: crate::sch::IMPORT_REV, ..Default::default() };
 
     b.outline = d.board().map(outline_edges).unwrap_or_default();
     if b.outline.is_empty() {
@@ -408,7 +408,8 @@ pub fn board(project: &mut Project, d: &PcbDoc, file: &str, warnings: &mut Vec<S
         if let Some(c) = comp {
             let fr = &frames[c];
             tx.at = fr.p(tx.at);
-            tx.angle = norm(tx.angle - fr.pl.rotation);
+            // The inverse of `font::placed_text`: on a mirrored part a text plots at part - text.
+            tx.angle = norm(if fr.pl.mirror { fr.pl.rotation - tx.angle } else { tx.angle - fr.pl.rotation });
             tx.mirror ^= fr.pl.mirror;
             tx.layer = side(comp, tx.layer);
         }
@@ -718,7 +719,7 @@ mod font_tests {
     #[test]
     fn altium_fonts_map_to_the_nearest_bundled_family() {
         let tt = |f: &str, b, i| TextFont::TrueType { family: f.into(), bold: b, italic: i };
-        assert_eq!(super::font_of(None), TextFont::Stroke);
+        assert_eq!(super::font_of(None), TextFont::StrokeAltium);
         assert_eq!(super::font_of(Some(("Arial".into(), true, false))), tt("Arial", true, false));
         assert_eq!(super::font_of(Some(("Inter".into(), false, false))), tt("Inter", false, false));
         assert_eq!(super::font_of(Some(("Courier New".into(), false, true))), tt("JetBrains Mono", false, true));

@@ -185,6 +185,11 @@ pub struct State {
 type NamesKey = ((Option<std::path::PathBuf>, Vec<(u64, String)>), coppercraft_model::file::DocNames);
 
 impl State {
+    /// Drop what was worked out from the project as it was.
+    pub(super) fn forget(&mut self) {
+        (self.nav_cache, self.net_cache, self.bom_table) = (None, None, None);
+    }
+
     /// The board as the canvas should draw it, without the object kinds hidden in View Configuration.
     pub fn board_view<'a>(&self, b: &'a pcb::Board) -> std::borrow::Cow<'a, pcb::Board> {
         let s = &self.show;

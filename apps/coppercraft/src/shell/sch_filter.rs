@@ -39,7 +39,7 @@ pub fn object_of(k: &sch::Kind) -> usize {
         Port(_) => 7,
         PowerPort(_) => 8,
         Text(_) | TextFrame(_) => 9,
-        Shape(_) => 10,
+        Shape(_) | Image(_) => 10,
         Junction { .. } | NoErc { .. } | HarnessConnector(_) | SignalHarness { .. } | CompileMask { .. } | Blanket(_) => 11,
     }
 }
@@ -108,8 +108,8 @@ mod tests {
 
     #[test]
     fn the_filter_decides_what_a_click_or_box_can_pick() {
-        let wire = sch::Item { id: coppercraft_model::Id(1), origin: None, kind: sch::Kind::Wire { points: vec![pt(0, 0), pt(10_000_000, 0)], style: Default::default() } };
-        let junction = sch::Item { id: coppercraft_model::Id(2), origin: None, kind: sch::Kind::Junction { at: pt(5_000_000, 0) } };
+        let wire = sch::Item { id: coppercraft_model::Id(1), origin: None, style: Default::default(), kind: sch::Kind::Wire { points: vec![pt(0, 0), pt(10_000_000, 0)], style: Default::default() } };
+        let junction = sch::Item { id: coppercraft_model::Id(2), origin: None, style: Default::default(), kind: sch::Kind::Junction { at: pt(5_000_000, 0) } };
         let sheet = sch::Sheet { items: vec![wire.into(), junction.into()], ..Default::default() };
         let q = pt(5_000_000, 0);
         // Everything on: the junction wins on top of the wire.

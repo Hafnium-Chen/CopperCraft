@@ -76,12 +76,13 @@ fn pin_type(t: &str) -> Result<sch::PinType> {
         "in" | "input" => Input,
         "out" | "output" => Output,
         "bidir" | "io" | "inout" => Io,
-        "power" | "power_in" | "power_out" | "pwr" => Power,
+        "power" | "power_in" | "pwr" => Power,
+        "power_out" | "power_output" => PowerOutput,
         "passive" | "nc" | "" => Passive,
         "open_collector" | "oc" => OpenCollector,
         "open_emitter" | "oe" => OpenEmitter,
         "hiz" | "hi_z" | "tristate" => HiZ,
-        t => return Err(Error::Refused(format!("`{t}` is not a pin type (use in, out, bidir, power, passive, open_collector, open_emitter or hiz)"))),
+        t => return Err(Error::Refused(format!("`{t}` is not a pin type (use in, out, bidir, power, power_out, passive, open_collector, open_emitter or hiz)"))),
     })
 }
 
@@ -626,7 +627,7 @@ cmd!(PART_PIN_ADD, "part.pin.add", "Place Pin", "Add a pin to an open part's sym
         // The pin is stored by its body end, `length` back from the electrical end.
         let at = Point::polar(hot, length, angle + 180.0);
         let name = if a.name.is_empty() { number.clone() } else { a.name };
-        let pin = sch::Pin { number: number.clone(), name, at, length, angle: angle.rem_euclid(360.0), electrical, hidden: a.hidden, part: 0 };
+        let pin = sch::Pin { number: number.clone(), name, at, length, angle: angle.rem_euclid(360.0), electrical, hidden: a.hidden, hide_number: false, hide_name: false, part: 0, number_size: 0, name_size: 0 };
         let index = on_unit(p, a.unit, |u| {
             let index = u.pins.len();
             u.pins.push(pin);
@@ -800,7 +801,7 @@ cmd!(PART_SHAPE_REMOVE, "part.shape.remove", "Delete Symbol Graphic", "Remove a 
             if a.index >= u.shapes.len() {
                 return Err(Error::Refused(format!("`{id}` has {} symbol shapes (0 to {})", u.shapes.len(), u.shapes.len().saturating_sub(1))));
             }
-            u.shapes.remove(a.index);
+            u.remove_shape(a.index);
             Ok(u.shapes.len())
         })?;
         Ok(json!({"shapes": left}))

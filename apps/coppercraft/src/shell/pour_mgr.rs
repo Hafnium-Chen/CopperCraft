@@ -32,6 +32,12 @@ pub struct PourMgr {
     cache: Option<(usize, u64, Vec<Row>)>,
 }
 
+impl PourMgr {
+    pub(super) fn forget(&mut self) {
+        self.cache = None;
+    }
+}
+
 impl Shell {
     /// The board's pours in pour order, then the shelved ones.
     pub(super) fn pour_rows(&mut self, board: usize) -> Vec<Row> {

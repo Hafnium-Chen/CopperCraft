@@ -185,6 +185,28 @@ fn paste_array_columns_count_down_each_column_first() {
 }
 
 #[test]
+fn pictures_are_stored_once_and_sized_from_the_png() {
+    // A 2x1 pixel PNG.
+    let png: Vec<u8> = [
+        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 0x0D, 0x49, 0x48, 0x44, 0x52, 0, 0, 0, 2, 0, 0, 0, 1, 8, 2, 0, 0, 0, 0x7B, 0x40, 0xE8, 0xDD, 0, 0, 0, 0x0C, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9C, 0x63, 0xF8, 0xCF, 0xC0, 0xC0, 0, 0, 0x03, 0x01, 0x01, 0, 0xC9, 0xFE, 0x92, 0xEF, 0, 0, 0, 0, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+    ]
+    .to_vec();
+    let path = std::env::temp_dir().join(format!("cc-picture-{}.png", std::process::id()));
+    std::fs::write(&path, &png).unwrap();
+    let mut s = led();
+    let p = path.to_str().unwrap();
+    let r = s.run("sch.place.drawing_tools.graphic", json!({"sheet": 0, "path": p, "a": ["1000mil", "1000mil"], "width": "40mm"})).unwrap();
+    assert_eq!(r["pixels"], json!([2, 1]));
+    let sch::Kind::Image(m) = item(&s, &r["id"]) else { panic!() };
+    assert_eq!((m.b.x - m.a.x, m.b.y - m.a.y), (40_000_000, 20_000_000), "the height follows the picture's proportions");
+    s.run("sch.place.drawing_tools.graphic", json!({"sheet": 0, "path": p, "a": ["3000mil", "1000mil"], "b": ["4000mil", "1500mil"], "keep_aspect": false})).unwrap();
+    assert_eq!(s.project.images.len(), 1, "the same picture is stored once");
+    let e = s.run("sch.place.drawing_tools.graphic", json!({"sheet": 0, "path": "/nonexistent.png", "a": ["0", "0"]})).unwrap_err().to_string();
+    assert!(e.contains("could not read"), "{e}");
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
 fn paste_array_direction_picks_which_way_names_count() {
     let mut s = led();
     let id = s.run("sch.place.net_label", json!({"sheet": 0, "at": ["4000mil", "3000mil"], "text": "D0"})).unwrap()["id"].clone();

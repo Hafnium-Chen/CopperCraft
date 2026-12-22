@@ -389,10 +389,13 @@ impl Docking {
             }
             Request::Toggle(panel) => {
                 let id = instance(&panel).ok_or("bad panel id")?;
-                if self.runtime.layout().layout().instance(&id).is_ok_and(|i| i.requested_open) {
-                    self.apply(models, vec![Mutation::Close { instance: id }]).map_err(err)?;
-                } else {
+                // A panel behind another tab looks closed, so choosing it brings it forward.
+                if !self.runtime.layout().layout().instance(&id).is_ok_and(|i| i.requested_open) {
                     self.open_panel(models, &panel)?;
+                } else if self.front_of(&id).is_some_and(|f| f != id) {
+                    self.apply(models, vec![Mutation::Activate { instance: id }]).map_err(err)?;
+                } else {
+                    self.apply(models, vec![Mutation::Close { instance: id }]).map_err(err)?;
                 }
             }
             Request::Show(panel) => {

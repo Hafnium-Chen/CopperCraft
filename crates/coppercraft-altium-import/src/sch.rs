@@ -5,6 +5,7 @@ use crate::{id, origin};
 use coppercraft_altium::sch::{Record, RecordType as T, SchDoc, mil_e5_to_nm};
 use coppercraft_model::geom::{Arc, Placement, Point, mil, pt};
 use coppercraft_model::sch::*;
+use crate::pictures;
 use coppercraft_model::pcb::TextFont;
 use coppercraft_model::{Param, Project};
 
@@ -147,6 +148,24 @@ fn justify(n: i64) -> Justify {
     [BottomLeft, BottomCentre, BottomRight, MiddleLeft, MiddleCentre, MiddleRight, TopLeft, TopCentre, TopRight][n.clamp(0, 8) as usize]
 }
 
+/// Altium's colour number (blue in the top byte order, BGR) as `0xRRGGBB`; the same swap turns
+/// `0xRRGGBB` back into Altium's.
+pub(crate) fn rgb(n: i64) -> u32 {
+    ((n & 255) << 16 | (n >> 8 & 255) << 8 | (n >> 16 & 255)) as u32
+}
+
+/// The colours and line style a record was drawn with. A drawn object (shape, text, picture) that
+/// names no colour is black, as Altium draws it; other objects keep the schematic's own colour
+/// unless they name one.
+fn style_of(r: &Record, drawn: bool) -> Style {
+    Style {
+        color: r.get_i64("COLOR").map(rgb).or(drawn.then_some(0)),
+        fill: if flag(r, "ISSOLID") { r.get_i64("AREACOLOR").map(rgb) } else { None },
+        dash: Dash::from_altium(r.get_i64("LINESTYLEEXT").or_else(|| r.get_i64("LINESTYLE")).unwrap_or(0)),
+        hollow: drawn && !flag(r, "ISSOLID"),
+    }
+}
+
 /// A graphic record as a shape in frame `f`, if it is one.
 fn shape(r: &Record, f: &Frame, fonts: &Fonts) -> Option<Shape> {
     let w = width(r);
@@ -249,12 +268,23 @@ fn sheet_frame(head: Option<&Record>) -> coppercraft_model::sch::SheetFrame {
     }
 }
 
+/// Bumped when the importer starts keeping something write-back would otherwise remove or move
+/// (1: a sheet's pictures, `=CurrentDate` and `=CurrentTime`; a board's courtyards on Mechanical
+/// 15 and 16, which change places when a part is on the bottom).
+pub(crate) const IMPORT_REV: u32 = 1;
+
 /// Altium's special strings: a text that is `=Name` shows the sheet's parameter Name, else the
 /// project's (names in any case), or `*` when there is none, as Altium does.
-fn special(t: &str, sheet: &[Param], project: &[Param], file: &str) -> String {
+fn special(t: &str, sheet: &[Param], project: &[Param], file: &str, project_name: &str) -> String {
     let Some(name) = t.strip_prefix('=').filter(|n| !n.is_empty() && !n.contains(' ')) else { return t.to_string() };
-    let find = |ps: &[Param]| ps.iter().find(|p| p.name.eq_ignore_ascii_case(name)).map(|p| p.value.clone());
-    find(sheet).or_else(|| find(project)).or_else(|| name.eq_ignore_ascii_case("DocumentName").then(|| file.to_string())).unwrap_or_else(|| "*".into())
+    // Altium stores `*` for a field it fills in when it prints (document and project names), so that is not an answer.
+    let find = |ps: &[Param]| ps.iter().find(|p| p.name.eq_ignore_ascii_case(name) && p.value != "*").map(|p| p.value.clone());
+    find(sheet)
+        .or_else(|| find(project))
+        .or_else(|| name.eq_ignore_ascii_case("DocumentName").then(|| file.to_string()))
+        .or_else(|| name.eq_ignore_ascii_case("ProjectName").then(|| project_name.to_string()))
+        // Altium fills the date and time in when it prints, so they stay a special string to resolve then.
+        .unwrap_or_else(|| if coppercraft_model::params::live(name).is_some() { t.to_string() } else { "*".into() })
 }
 
 /// A text frame or note as text hanging from its top left corner.
@@ -290,8 +320,10 @@ pub fn sheet(project: &mut Project, d: &SchDoc, file: &str, warnings: &mut Vec<S
     let size = sheet_size(head);
     let name = file.trim_end_matches(".SchDoc").trim_end_matches(".schdoc").to_string();
     let system_font = fonts.nth(0);
-    let mut sh = Sheet { id: id(project), name, file: file.into(), size, items: vec![], params: vec![], template: template(head), system_font, frame: sheet_frame(head), port_xrefs: false };
+    let mut sh = Sheet { id: id(project), name, file: file.into(), size, items: vec![], params: vec![], template: template(head), system_font, frame: sheet_frame(head), port_xrefs: false, imported: IMPORT_REV };
     let mut skipped = 0;
+    let mut linked = 0;
+    let pictures = d.compound.stream("/Storage").map(pictures::storage).unwrap_or_default();
     let mut templates = vec![];
     for (i, r) in objs.iter().enumerate() {
         // Children are read with their parents.
@@ -343,7 +375,23 @@ pub fn sheet(project: &mut Project, d: &SchDoc, file: &str, warnings: &mut Vec<S
                 Kind::SheetSymbol(SheetSymbol { at: at(r), size: pt(c(r, "XSIZE"), c(r, "YSIZE")), name: child_text(T::SheetName), file: child_text(T::FileName), entries, name_font: child_font(T::SheetName), file_font: child_font(T::FileName) })
             }
             Some(T::Label) => Kind::Text(Text { at: at(r), text: text(r, "TEXT"), size: fonts.size(r), angle: int(r, "ORIENTATION") as f64 * 90.0, justify: justify(int(r, "JUSTIFICATION")), font: fonts.font(r) }),
-            Some(T::TextFrame | T::Note) => Kind::Text(text_frame(r, &fonts)),
+            // A text frame keeps its box (border, fill), a note its yellow paper, folded corner and author.
+            Some(f @ (T::TextFrame | T::Note)) => {
+                let note = f == T::Note;
+                Kind::TextFrame(coppercraft_model::sch::TextFrame {
+                    a: at(r),
+                    b: corner(r),
+                    text: text(r, "TEXT").replace("~1", "\n"),
+                    size: fonts.size(r),
+                    border: flag(r, "SHOWBORDER"),
+                    fill: flag(r, "ISSOLID"),
+                    note,
+                    author: if note { text(r, "AUTHOR") } else { String::new() },
+                    font: fonts.font(r),
+                    color: Some(rgb(int(r, "TEXTCOLOR"))),
+                    style: coppercraft_model::sch::FrameStyle { align: frame_align(int(r, "ALIGNMENT")), ..Default::default() },
+                })
+            }
             Some(T::Parameter) => {
                 sh.params.push(Param { name: text(r, "NAME"), value: text(r, "TEXT") });
                 continue;
@@ -354,13 +402,22 @@ pub fn sheet(project: &mut Project, d: &SchDoc, file: &str, warnings: &mut Vec<S
                 angle: int(r, "ORIENTATION") as f64 * 90.0,
                 name: text(r, "NAME"),
                 params: children[i].iter().map(|&k| &objs[k]).filter(|k| k.kind() == Some(T::Parameter)).map(|k| Param { name: text(k, "NAME"), value: text(k, "TEXT") }).collect(),
+                hidden: children[i].iter().map(|&k| &objs[k]).filter(|k| k.kind() == Some(T::Parameter) && flag(k, "ISHIDDEN")).map(|k| text(k, "NAME")).collect(),
             }),
-            Some(T::Blanket) => Kind::Blanket(Blanket { points: vertices(r), name: String::new(), params: vec![] }),
+            Some(T::Blanket) => Kind::Blanket(Blanket { points: vertices(r), ..Default::default() }),
             Some(T::Template) => {
                 templates.push(i);
                 continue;
             }
             Some(T::Sheet | T::Designator | T::HarnessConnector | T::SignalHarness) => continue,
+            Some(T::Image) => {
+                let png = if flag(r, "EMBEDIMAGE") { pictures::find(&pictures, &text(r, "FILENAME")).and_then(pictures::to_png) } else { None };
+                let Some(png) = png else {
+                    linked += 1;
+                    continue;
+                };
+                Kind::Image(coppercraft_model::sch::Image { a: at(r), b: corner(r), hash: project.add_image(png), keep_aspect: flag(r, "KEEPASPECT"), border: flag(r, "BORDERON") })
+            }
             _ => match shape(r, &Frame::SHEET, &fonts) {
                 Some(s) => Kind::Shape(s),
                 None => {
@@ -369,13 +426,36 @@ pub fn sheet(project: &mut Project, d: &SchDoc, file: &str, warnings: &mut Vec<S
                 }
             },
         };
-        sh.items.push(Item { id: id(project), origin: origin(file, "FileHeader", i), kind }.into());
+        let mut style = if matches!(kind, Kind::Component(_)) { Style::default() } else { style_of(r, matches!(kind, Kind::Shape(_) | Kind::Text(_) | Kind::TextFrame(_) | Kind::Image(_))) };
+        // A junction Altium placed itself is drawn in its preference colour, whatever it stores.
+        if matches!(kind, Kind::Junction { .. }) && int(r, "INDEXINSHEET") == -1 {
+            style.color = None;
+        }
+        let mut kind = kind;
+        match &mut kind {
+            // A wire's colour is part of its own line style, so that editing it shows.
+            Kind::Wire { .. } | Kind::Bus { .. } => style.color = None,
+            // So are a text frame's box colours; a note keeps its item colours.
+            Kind::TextFrame(f) if !f.note => {
+                (f.style.border_color, f.style.fill_color) = (style.color.take(), style.fill.take());
+            }
+            _ => {}
+        }
+        sh.items.push(Item { id: id(project), origin: origin(file, "FileHeader", i), style, kind }.into());
     }
     // The sheet's template (its own border and title block) is graphics owned by a template record.
     for &t in &templates {
         for &k in &children[t] {
             let r = &objs[k];
             let kind = match (r.kind(), shape(r, &Frame::SHEET, &fonts)) {
+                (Some(T::Image), _) => {
+                    let png = if flag(r, "EMBEDIMAGE") { pictures::find(&pictures, &text(r, "FILENAME")).and_then(pictures::to_png) } else { None };
+                    let Some(png) = png else {
+                        linked += 1;
+                        continue;
+                    };
+                    Kind::Image(coppercraft_model::sch::Image { a: at(r), b: corner(r), hash: project.add_image(png), keep_aspect: flag(r, "KEEPASPECT"), border: flag(r, "BORDERON") })
+                }
                 (Some(T::TextFrame | T::Note), _) => Kind::Text(text_frame(r, &fonts)),
                 (_, Some(s)) => Kind::Shape(s),
                 _ => {
@@ -383,28 +463,38 @@ pub fn sheet(project: &mut Project, d: &SchDoc, file: &str, warnings: &mut Vec<S
                     continue;
                 }
             };
-            sh.items.push(Item { id: id(project), origin: origin(file, "FileHeader", k), kind }.into());
+            let mut style = style_of(r, matches!(kind, Kind::Shape(_) | Kind::Text(_)));
+            if let Some(n) = r.get_i64("TEXTCOLOR") {
+                style.color = Some(rgb(n));
+            }
+            sh.items.push(Item { id: id(project), origin: origin(file, "FileHeader", k), style, kind }.into());
         }
     }
+    // Newer files keep their blankets in /Additional.
+    for (i, r) in d.additional.iter().flat_map(|a| a.records.iter().skip(1).enumerate()).filter(|(_, r)| r.kind() == Some(T::Blanket)) {
+        let style = style_of(r, false);
+        sh.items.push(Item { id: id(project), origin: origin(file, "Additional", i), style, kind: Kind::Blanket(Blanket { points: vertices(r), ..Default::default() }) }.into());
+    }
     attach_to_blankets(&mut sh.items);
+    let pname = if project.name.is_empty() { String::new() } else { format!("{}.PrjPcb", project.name) };
     // Special strings (=Title) show their parameter's value.
     for it in &mut sh.items {
         match &mut it.kind {
-            Kind::Text(t) | Kind::Shape(Shape::Text(t)) => t.text = special(&t.text, &sh.params, &project.params, file),
+            Kind::Text(t) | Kind::Shape(Shape::Text(t)) => t.text = special(&t.text, &sh.params, &project.params, file, &pname),
             // A part's own texts and `=Name` parameters naming none of its own (a title block
             // drawn as a part) show the sheet's or the project's parameter.
             Kind::Component(c) => {
                 let sheet: Vec<Param> = c.params.iter().chain(&sh.params).cloned().collect();
                 for s in &mut c.symbol.shapes {
                     if let Shape::Text(t) = s {
-                        t.text = special(&t.text, &sheet, &project.params, file);
+                        t.text = special(&t.text, &sheet, &project.params, file, &pname);
                     }
                 }
                 let own: Vec<Param> = c.params.clone();
                 for p in &mut c.params {
                     let named = p.value.strip_prefix('=').map(str::trim).unwrap_or("");
                     if !named.is_empty() && coppercraft_model::param(&own, named).is_none() && !coppercraft_model::params::BUILT_IN.iter().any(|b| b.eq_ignore_ascii_case(named)) {
-                        p.value = special(&p.value, &sh.params, &project.params, file);
+                        p.value = special(&p.value, &sh.params, &project.params, file, &pname);
                     }
                 }
             }
@@ -420,11 +510,14 @@ pub fn sheet(project: &mut Project, d: &SchDoc, file: &str, warnings: &mut Vec<S
             {
                 project.harness_types.push(HarnessType { name, signals });
             }
-            sh.items.push(Item { id: id(project), origin: origin(file, if n == 0 { "FileHeader" } else { "Additional" }, i), kind }.into());
+            sh.items.push(Item { id: id(project), origin: origin(file, if n == 0 { "FileHeader" } else { "Additional" }, i), style: Default::default(), kind }.into());
         }
     }
     if skipped > 0 {
-        warnings.push(format!("{file}: {skipped} objects of kinds CopperCraft does not draw yet (images) were left out"));
+        warnings.push(format!("{file}: {skipped} objects of kinds CopperCraft does not draw yet were left out"));
+    }
+    if linked > 0 {
+        warnings.push(format!("{file}: {linked} images linked to a file on disk, or in a format CopperCraft cannot read (it reads embedded PNG, BMP and JPEG), were left out"));
     }
     sh
 }
@@ -451,6 +544,8 @@ fn attach_to_blankets(items: &mut Vec<coppercraft_model::Shared<Item>>) {
         if let Kind::Blanket(b) = &mut items[bi].kind {
             b.name = p.name;
             b.params = p.params;
+            b.tag = Some((p.at, p.angle));
+            b.hidden = p.hidden;
         }
         taken.push(si);
     }
@@ -596,11 +691,12 @@ mod tests {
     fn special_strings_show_sheet_then_project_parameters() {
         let p = |n: &str, v: &str| Param { name: n.into(), value: v.into() };
         let (sheet, project) = (vec![p("Title", "Power")], vec![p("Title", "Board"), p("Revision", "B")]);
-        assert_eq!(special("=title", &sheet, &project, "a.SchDoc"), "Power");
-        assert_eq!(special("=Revision", &sheet, &project, "a.SchDoc"), "B");
-        assert_eq!(special("=DocumentName", &sheet, &project, "a.SchDoc"), "a.SchDoc");
-        assert_eq!(special("=Nothing", &sheet, &project, "a.SchDoc"), "*");
-        assert_eq!(special("x = 1", &sheet, &project, "a.SchDoc"), "x = 1");
+        assert_eq!(special("=title", &sheet, &project, "a.SchDoc", "P.PrjPcb"), "Power");
+        assert_eq!(special("=Revision", &sheet, &project, "a.SchDoc", "P.PrjPcb"), "B");
+        assert_eq!(special("=DocumentName", &sheet, &project, "a.SchDoc", "P.PrjPcb"), "a.SchDoc");
+        assert_eq!(special("=Nothing", &sheet, &project, "a.SchDoc", "P.PrjPcb"), "*");
+        assert_eq!(special("=ProjectName", &[p("ProjectName", "*")], &project, "a.SchDoc", "P.PrjPcb"), "P.PrjPcb", "a * stored by Altium is not a value");
+        assert_eq!(special("x = 1", &sheet, &project, "a.SchDoc", "P.PrjPcb"), "x = 1");
     }
 
     /// A part's designator and comment are drawn where Altium shows them, with their font size,
@@ -638,6 +734,94 @@ mod tests {
         let (d, _) = component_labels(&component(&objs, &children, 7, &f, None));
         assert_eq!((d.at, d.angle, d.anchor), (pt(mil(1750.0), mil(2300.0)), 0.0, (0.0, 0.0)));
     }
+
+    /// A package name framed inside a symbol is kept, centred, in its own colour; a pin keeps the
+    /// custom font size Altium gave it.
+    #[test]
+    fn symbol_text_frames_and_pin_fonts_survive_import() {
+        let objs = [
+            rec("|RECORD=31|FONTIDCOUNT=2|SIZE1=10|FONTNAME1=Times New Roman|SIZE2=6|FONTNAME2=Times New Roman|SYSTEMFONT=1|"),
+            rec("|RECORD=1|LOCATION.X=100|LOCATION.Y=100|CURRENTPARTID=1|"),
+            rec("|RECORD=28|OWNERINDEX=1|OWNERPARTID=1|LOCATION.X=90|LOCATION.Y=100|CORNER.X=150|CORNER.Y=120|FONTID=1|TEXT=SOIC-8|TEXTCOLOR=16711680|"),
+            rec("|RECORD=2|OWNERINDEX=1|OWNERPARTID=1|LOCATION.X=90|LOCATION.Y=100|PINLENGTH=20|PINCONGLOMERATE=26|NAME=A|DESIGNATOR=1|NAME_CUSTOMFONTID=2|PINNAME_POSITIONCONGLOMERATE=16|DESIGNATOR_CUSTOMFONTID=2|"),
+        ];
+        let c = component(&objs, &[vec![], vec![2, 3], vec![], vec![]], 1, &fonts(Some(&objs[0])), None);
+        assert!(matches!(&c.symbol.shapes[..], [Shape::Text(t)] if t.text == "SOIC-8" && t.justify == Justify::TopCentre && t.at == pt(mil(200.0), mil(200.0))));
+        assert_eq!(c.symbol.styles[0].color, Some(0x0000FF));
+        assert_eq!((c.symbol.pins[0].name_size, c.symbol.pins[0].number_size), (mil(60.0), 0));
+    }
+
+    /// Dashed and dotted lines keep their style, and every drawn object keeps its colours (Altium
+    /// stores them as BGR), so they come out the way Altium drew them.
+    #[test]
+    fn line_style_and_colours_survive_import() {
+        let dashed = style_of(&rec("|RECORD=6|LINEWIDTH=1|LINESTYLE=1|COLOR=16711680|LOCATIONCOUNT=2|X1=1|Y1=1|X2=9|Y2=1|LINESTYLEEXT=1|"), true);
+        assert_eq!((dashed.dash, dashed.color), (Dash::Dashed, Some(0x0000FF)));
+        let dotted = style_of(&rec("|RECORD=13|LINESTYLE=2|COLOR=128|"), true);
+        assert_eq!((dotted.dash, dotted.color), (Dash::Dotted, Some(0x800000)));
+        assert_eq!(style_of(&rec("|RECORD=6|LINESTYLE=3|"), true).dash, Dash::DashDot);
+        assert_eq!(style_of(&rec("|RECORD=6|"), true).dash, Dash::Solid);
+        // Drawn objects that name no colour are black; a wire keeps the schematic's own colour.
+        assert_eq!(style_of(&rec("|RECORD=6|"), true).color, Some(0));
+        assert_eq!(style_of(&rec("|RECORD=27|"), false).color, None);
+        // A solid shape fills with its area colour, an open one is a hollow outline.
+        let solid = style_of(&rec("|RECORD=14|ISSOLID=T|AREACOLOR=11599871|COLOR=128|"), true);
+        assert_eq!((solid.fill, solid.hollow), (Some(0xFFFFB0), false));
+        assert!(style_of(&rec("|RECORD=14|AREACOLOR=11599871|"), true).hollow);
+    }
+
+    /// A part's shapes keep their own style by position, also when some have none.
+    #[test]
+    fn a_symbols_shapes_keep_their_styles() {
+        let objs = vec![
+            rec("|RECORD=31|"),
+            rec("|RECORD=1|LOCATION.X=100|LOCATION.Y=200|CURRENTPARTID=1|"),
+            rec("|RECORD=6|OWNERINDEX=1|OWNERPARTID=1|LINESTYLE=1|LOCATIONCOUNT=2|X1=0|Y1=0|X2=10|Y2=0|"),
+            rec("|RECORD=14|OWNERINDEX=1|OWNERPARTID=1|LOCATION.X=0|LOCATION.Y=0|CORNER.X=10|CORNER.Y=10|ISSOLID=T|AREACOLOR=255|COLOR=128|"),
+        ];
+        let mut children: Vec<Vec<usize>> = vec![vec![]; objs.len()];
+        for (i, r) in objs.iter().enumerate() {
+            if let Some(o) = r.owner_index() {
+                children[o].push(i);
+            }
+        }
+        let c = component(&objs, &children, 1, &fonts(Some(&objs[0])), None);
+        assert_eq!(c.symbol.shapes.len(), 2);
+        assert_eq!(c.symbol.style(0).dash, Dash::Dashed);
+        assert_eq!((c.symbol.style(1).fill, c.symbol.style(1).color), (Some(0xFF0000), Some(0x800000)));
+    }
+
+    /// The date and time are filled in when printing, so they stay special strings.
+    #[test]
+    fn current_date_and_time_stay_special_strings() {
+        assert_eq!(special("=CurrentDate", &[], &[], "a.SchDoc", "P.PrjPcb"), "=CurrentDate");
+        assert_eq!(special("=CurrentTime", &[], &[], "a.SchDoc", "P.PrjPcb"), "=CurrentTime");
+    }
+}
+
+/// A text frame's ALIGNMENT: as for ports none is centred; 1 is left, 2 right.
+pub(crate) fn frame_align(code: i64) -> coppercraft_model::sch::FrameAlign {
+    use coppercraft_model::sch::FrameAlign;
+    match code {
+        1 => FrameAlign::Left,
+        2 => FrameAlign::Right,
+        _ => FrameAlign::Centre,
+    }
+}
+
+/// The ALIGNMENT [`frame_align`] reads as `a`.
+pub(crate) fn align_code(a: coppercraft_model::sch::FrameAlign) -> i64 {
+    use coppercraft_model::sch::FrameAlign;
+    match a {
+        FrameAlign::Centre => 0,
+        FrameAlign::Left => 1,
+        FrameAlign::Right => 2,
+    }
+}
+
+/// A pin's own font size for its number or name, 0 when it uses the sheet's system font.
+fn pin_font(r: &Record, fonts: &Fonts, conglom: &str, id: &str) -> i64 {
+    if int(r, conglom) & 16 == 0 { 0 } else { fonts.nth(int(r, id)).size }
 }
 
 /// Component record `i` with its children, drawing part `part` (default: the one placed).
@@ -675,7 +859,11 @@ pub(crate) fn component(objs: &[Record], children: &[Vec<usize>], i: usize, font
                     angle: f.angle((conglom & 3) as f64 * 90.0),
                     electrical: pin_type(int(o, "ELECTRICAL")),
                     hidden: conglom & 4 != 0,
+                    hide_name: conglom & 8 == 0,
+                    hide_number: conglom & 16 == 0,
                     part: owner_part.max(0) as u32,
+                    number_size: pin_font(o, fonts, "PINDESIGNATOR_POSITIONCONGLOMERATE", "DESIGNATOR_CUSTOMFONTID"),
+                    name_size: pin_font(o, fonts, "PINNAME_POSITIONCONGLOMERATE", "NAME_CUSTOMFONTID"),
                 });
             }
             Some(T::Designator) => {
@@ -699,7 +887,20 @@ pub(crate) fn component(objs: &[Record], children: &[Vec<usize>], i: usize, font
                     }
                 }
             }
-            _ if mine => symbol.shapes.extend(shape(o, &f, fonts)),
+            // A text frame or note inside a symbol (a package name in its body): centred at the top.
+            Some(T::TextFrame | T::Note) if mine => {
+                let (a, b) = (at(o), corner(o));
+                symbol.styles.resize(symbol.shapes.len(), Style::default());
+                symbol.shapes.push(Shape::Text(Text { at: f.p(pt((a.x + b.x) / 2, a.y.max(b.y))), text: text(o, "TEXT").replace("~1", "\n"), size: fonts.size(o), angle: 0.0, justify: Justify::TopCentre, font: fonts.font(o) }));
+                symbol.styles.push(Style { color: o.get_i64("TEXTCOLOR").map(rgb), ..Default::default() });
+            }
+            _ if mine => {
+                if let Some(sh) = shape(o, &f, fonts) {
+                    symbol.styles.resize(symbol.shapes.len(), Style::default());
+                    symbol.shapes.push(sh);
+                    symbol.styles.push(style_of(o, true));
+                }
+            }
             _ => {}
         }
     }

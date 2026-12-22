@@ -1,6 +1,6 @@
 use super::*;
 use coppercraft_geom::{pt, segment_distance};
-use coppercraft_model::pcb::{Item, NetId, Pour};
+use coppercraft_model::pcb::{Item, NetId, Pour, Text, TextFont};
 use crate::flat::Geo;
 
 fn led() -> Board {
@@ -232,4 +232,24 @@ fn svg_dump() {
     }
     svg += "</svg>";
     std::fs::write(path, svg).unwrap();
+}
+
+#[test]
+fn the_box_round_outline_text_on_copper_covers_what_is_drawn() {
+    let mut b = led();
+    let height = 2_000_000;
+    for text in ["1.1", "111"] {
+        b.items.clear();
+        b.components.clear();
+        let font = TextFont::TrueType { family: "JetBrains Mono".into(), bold: false, italic: false };
+        let id = next_id(&b);
+        b.items.push(Item { id, origin: None, net: None, kind: Kind::Text(Text { layer: Layer::Copper(0), at: pt(0, 0), text: text.into(), height, stroke: 0, angle: 0.0, mirror: false, font }) }.into());
+        let cu = crate::flat::flatten(&b, 100);
+        let (lo, hi) = cu.iter().map(|c| c.geo.bounds()).reduce(|a, c| (pt(a.0.x.min(c.0.x), a.0.y.min(c.0.y)), pt(a.1.x.max(c.1.x), a.1.y.max(c.1.y)))).unwrap();
+        let drawn = coppercraft_gerber::ttf::outlines(text, "JetBrains Mono", false, false, height, false);
+        assert!(!drawn.is_empty());
+        for p in drawn.iter().flat_map(|g| &g.outline) {
+            assert!(p.x >= lo.x && p.x <= hi.x && p.y >= lo.y && p.y <= hi.y, "{text}: {p:?} is outside {lo:?} {hi:?}");
+        }
+    }
 }

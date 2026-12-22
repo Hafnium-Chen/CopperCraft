@@ -215,32 +215,47 @@ fn default_stroke(height: Coord) -> Coord {
 pub(crate) fn font_arg(base: &pcb::TextFont, font: Option<&str>, bold: Option<bool>, italic: Option<bool>) -> Result<pcb::TextFont> {
     let families = coppercraft_gerber::ttf::FAMILIES.join(", ");
     let (family, b0, i0) = match (font.map(str::trim), base) {
-        (Some(f), _) if f.eq_ignore_ascii_case("stroke") => {
+        (Some(f), _) if f.eq_ignore_ascii_case("stroke") || f.eq_ignore_ascii_case(&pcb::TextFont::StrokeAltium.label("stroke")) => {
             if bold == Some(true) || italic == Some(true) {
                 return Err(Error::Refused(format!("bold and italic are TrueType styles: give a TrueType font ({families})")));
             }
-            return Ok(pcb::TextFont::Stroke);
+            return Ok(pcb::TextFont::from_label(f));
         }
         (Some(f), base) => {
             let family = coppercraft_gerber::ttf::FAMILIES.iter().find(|x| x.eq_ignore_ascii_case(f)).ok_or_else(|| Error::Refused(format!("no font `{f}`: use \"stroke\" or one of {families}")))?;
-            let (b, i) = match base { pcb::TextFont::TrueType { bold, italic, .. } => (*bold, *italic), pcb::TextFont::Stroke => (false, false) };
+            let (b, i) = match base { pcb::TextFont::TrueType { bold, italic, .. } => (*bold, *italic), pcb::TextFont::Stroke | pcb::TextFont::StrokeAltium => (false, false) };
             (family.to_string(), b, i)
         }
         (None, pcb::TextFont::TrueType { family, bold, italic }) => (family.clone(), *bold, *italic),
-        (None, pcb::TextFont::Stroke) => {
+        (None, stroke @ (pcb::TextFont::Stroke | pcb::TextFont::StrokeAltium)) => {
             if bold == Some(true) || italic == Some(true) {
                 return Err(Error::Refused(format!("bold and italic are TrueType styles: give a font too, e.g. \"font\": \"Inter\" ({families})")));
             }
-            return Ok(pcb::TextFont::Stroke);
+            return Ok(stroke.clone());
         }
     };
     Ok(pcb::TextFont::TrueType { family, bold: bold.unwrap_or(b0), italic: italic.unwrap_or(i0) })
 }
 
+/// Put `t` on `layer` of a board whose bottom copper is `last`. Crossing to the other side flips
+/// `mirror` so the text still reads, and with `keep_place` moves the anchor by the text width, as
+/// pcb.place.text does, so it stays where it was as seen from the top.
+pub(super) fn move_text(t: &mut pcb::Text, layer: pcb::Layer, last: pcb::Layer, keep_place: bool) {
+    let bottom = |l| l == last || matches!(l, pcb::Layer::BottomOverlay | pcb::Layer::BottomPaste | pcb::Layer::BottomSolder);
+    if bottom(t.layer) != bottom(layer) {
+        if keep_place {
+            let along = pt(text_width(&t.text, &t.font, t.height), 0).rotated(t.angle);
+            t.at = if t.mirror { t.at - along } else { t.at + along };
+        }
+        t.mirror = !t.mirror;
+    }
+    t.layer = layer;
+}
+
 /// The width of `text` in `font` at `height`, as it will plot.
 pub(crate) fn text_width(text: &str, font: &pcb::TextFont, height: Coord) -> Coord {
     match font {
-        pcb::TextFont::Stroke => coppercraft_gerber::font::strokes(text, height, false).iter().flat_map(|(p, q)| [p.x, q.x]).max().unwrap_or(0),
+        pcb::TextFont::Stroke | pcb::TextFont::StrokeAltium => coppercraft_gerber::font::strokes_spaced(text, height, false, font.altium_spacing()).iter().flat_map(|(p, q)| [p.x, q.x]).max().unwrap_or(0),
         pcb::TextFont::TrueType { family, bold, italic } => coppercraft_gerber::ttf::advance_styled(text, family, *bold, *italic, height),
     }
 }
@@ -284,6 +299,7 @@ cmd!(PCB_SET_TEXT, "pcb.set_text", "Edit String", "Change a free board text item
         let a: A = params("pcb.set_text", v)?;
         let b = board_mut(s, a.board)?;
         let l = a.layer.as_ref().map(|l| layer(b, l)).transpose()?;
+        let last = pcb::Layer::Copper(b.stack.copper_count().max(2) as u8 - 1);
         let item = b.items.iter_mut().find(|i| i.id == Id(a.id)).ok_or_else(|| Error::Refused(format!("no board item {} (inspect.list lists them)", a.id)))?;
         let pcb::Kind::Text(t) = &mut item.kind else { return Err(Error::Refused(format!("item {} is not text", a.id))) };
         if let Some(x) = a.text { t.text = x }
@@ -291,12 +307,14 @@ cmd!(PCB_SET_TEXT, "pcb.set_text", "Edit String", "Change a free board text item
             t.height = h.0;
             t.stroke = default_stroke(h.0);
         }
-        if let Some(l) = l { t.layer = l }
         if let Some(r) = a.rotation { t.angle = r.rem_euclid(360.0) }
-        if let Some(p) = a.at { t.at = p.pt() }
         if a.font.is_some() || a.bold.is_some() || a.italic.is_some() {
             t.font = font_arg(&t.font, a.font.as_deref(), a.bold, a.italic)?;
         }
+        // After the other changes, so the width is that of the text as it will be. A given `at`
+        // is taken as it is.
+        if let Some(l) = l { move_text(t, l, last, a.at.is_none()) }
+        if let Some(p) = a.at { t.at = p.pt() }
         Ok(json!({}))
     });
 
@@ -420,6 +438,16 @@ mod tests {
     }
 
     #[test]
+    fn a_font_command_takes_either_stroke_spacing_by_name() {
+        let font = |base: &pcb::TextFont, f| super::font_arg(base, f, None, None).ok();
+        let (new, altium) = (pcb::TextFont::Stroke, pcb::TextFont::StrokeAltium);
+        assert_eq!(font(&new, Some("stroke (Altium spacing)")), Some(altium.clone()));
+        assert_eq!(font(&altium, Some("stroke")), Some(new.clone()));
+        assert_eq!(font(&altium, None), Some(altium));
+        assert_eq!(font(&new, Some("stroke bold")), None);
+    }
+
+    #[test]
     fn text_takes_a_truetype_font_and_the_boards_default() {
         let mut s = board();
         let tt = |f: &str, b: bool, i: bool| pcb::TextFont::TrueType { family: f.into(), bold: b, italic: i };
@@ -512,5 +540,37 @@ mod tests {
         assert_eq!(c.placement.apply(t.at), pt(mm(12.0), mm(5.0)));
         assert_eq!(c.placement.angle(t.angle), 0.0);
         assert!(s.run("pcb.text.move", json!({"designator": "R9", "dx": "1mm"})).unwrap_err().to_string().contains("R9"));
+    }
+
+    #[test]
+    fn text_moved_to_the_other_side_still_reads_and_stays_put() {
+        let mut s = board();
+        let id = s.run("pcb.place.text", json!({"at": ["10mm", "10mm"], "text": "REV A", "rotation": 90})).unwrap()["id"].as_u64().unwrap();
+        let text = |s: &Session, id: u64| match &s.project.boards[0].items.iter().find(|i| i.id.0 == id).unwrap().kind {
+            pcb::Kind::Text(t) => t.clone(),
+            _ => panic!(),
+        };
+        let extent = |t: &pcb::Text| coppercraft_gerber::font::board_outline(t).iter().flat_map(|p| p.outline.clone()).collect::<coppercraft_model::geom::Rect>();
+        let top = text(&s, id);
+        let clip = s.run("edit.copy", json!({"items": [{"in": "board", "board": 0, "id": id}]})).unwrap()["clipboard"].clone();
+        let same_place = |t: &pcb::Text| {
+            let (a, b) = (extent(&top), extent(t));
+            assert!((a.min.x - b.min.x).abs() < mm(0.2) && (a.min.y - b.min.y).abs() < mm(0.2), "{a:?} {b:?}");
+        };
+
+        for layer in ["bottom_silk", "bottom"] {
+            s.run("pcb.set_text", json!({"id": id, "layer": layer})).unwrap();
+            assert!(text(&s, id).mirror, "{layer}");
+            same_place(&text(&s, id));
+        }
+        s.run("pcb.set_text", json!({"id": id, "layer": "top_silk"})).unwrap();
+        assert_eq!(text(&s, id), top);
+
+        // Paste Special onto the other side, at the copy's own reference point.
+        let at = clip["at"].clone();
+        s.run("edit.paste_special", json!({"clipboard": clip, "at": [at["x"], at["y"]], "layer": "bottom_silk"})).unwrap();
+        let pasted = s.project.boards[0].items.last().unwrap().id.0;
+        assert!(text(&s, pasted).mirror);
+        same_place(&text(&s, pasted));
     }
 }
