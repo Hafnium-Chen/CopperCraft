@@ -121,7 +121,12 @@ impl Shell {
         const SHOWN: usize = 300;
         let hits = self.pn.lib_hits.as_ref().map(|h| h.2.as_slice()).unwrap_or_default();
         let total = hits.len();
-        let found: Vec<coppercraft_parts::Part> = hits.iter().take(SHOWN).map(|&i| lib.parts[i].clone()).collect();
+        let mut found: Vec<coppercraft_parts::Part> = hits.iter().take(SHOWN).map(|&i| lib.parts[i].clone()).collect();
+        let folder = |s: &coppercraft_engine::Session, p: &coppercraft_parts::Part| format!("{} / {}", s.part_source(&p.id), p.category());
+        if self.pn.lib_tree {
+            let sess = &self.session;
+            found.sort_by_cached_key(|p| folder(sess, p));
+        }
         let more = if total > SHOWN { format!(" Showing the first {SHOWN}; type more to narrow.") } else { String::new() };
         ui.weak(format!("{total} of {} parts.{more} Double-click or drag onto the sheet to place.", lib.parts.len()));
         if self.pn.lib_pick.as_ref().is_none_or(|id| !found.iter().any(|p| &p.id == id)) {
@@ -130,7 +135,22 @@ impl Shell {
         let (mut place, mut dragging, mut edit_fp) = (None, None, None);
         let list_h = (ui.available_height() - 330.0).max(140.0);
         egui::ScrollArea::vertical().id_salt("lib_list").max_height(list_h).auto_shrink([false, true]).show(ui, |ui| {
+            let mut group = String::new();
             for part in &found {
+                if self.pn.lib_tree {
+                    let f = folder(&self.session, part);
+                    if f != group {
+                        let n = found.iter().filter(|q| folder(&self.session, q) == f).count();
+                        let shut = self.pn.lib_closed.contains(&f);
+                        if ui.selectable_label(false, RichText::new(format!("{} {f} ({n})", if shut { "\u{25b6}" } else { "\u{25bc}" })).strong()).clicked() && !self.pn.lib_closed.remove(&f) {
+                            self.pn.lib_closed.insert(f.clone());
+                        }
+                        group = f;
+                    }
+                    if self.pn.lib_closed.contains(&group) {
+                        continue;
+                    }
+                }
                 let (badge, colour, why) = trust(part);
                 let on = self.pn.lib_pick.as_deref() == Some(part.id.as_str()) || placing.as_deref() == Some(part.id.as_str());
                 let r = ui
@@ -220,6 +240,7 @@ impl Shell {
             if ui.checkbox(&mut m, "Has MPN").changed() {
                 f.has_mpn = m.then_some(true);
             }
+            ui.checkbox(&mut self.pn.lib_tree, "Folders").on_hover_text("Group the list into Source / Kind folders");
             if !f.is_empty() && ui.small_button("Clear").clicked() {
                 *f = Default::default();
             }

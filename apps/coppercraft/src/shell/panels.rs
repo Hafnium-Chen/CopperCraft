@@ -139,6 +139,9 @@ pub struct State {
     /// The Components panel filters, and the MPNs two parts share (with the library size it was made for).
     lib_filter: coppercraft_parts::Filter,
     lib_dups: Option<(usize, std::collections::HashSet<String>)>,
+    /// Components panel: list parts under Source / Kind folders; `lib_closed` holds the folded ones.
+    lib_tree: bool,
+    lib_closed: std::collections::HashSet<String>,
     /// The part being placed and the value it is placed with.
     place_value: (String, String),
     /// The designator typed for the part being placed (empty: the prefix and `?`); it counts up.
