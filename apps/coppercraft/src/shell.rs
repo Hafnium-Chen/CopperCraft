@@ -509,7 +509,9 @@ impl Shell {
                 self.offer_recovery(Some(path));
                 // A folder opens its .ccprj; Recent lists the file.
                 self.home_opened(&coppercraft_model::file::locate(path).unwrap_or_else(|_| path.to_path_buf()));
-                self.transfer_warnings("Imported", "Import Altium Project", &opened);
+                // project.open answers with `recovery`; an import does not.
+                let (done, source) = if opened.get("recovery").is_some() { ("Opened", "Open Project") } else { ("Imported", "Import Altium Project") };
+                self.transfer_warnings(done, source, &opened);
             }
             Err(e) => {
                 self.messages.push(format!("could not open {}: {e}", path.display()));

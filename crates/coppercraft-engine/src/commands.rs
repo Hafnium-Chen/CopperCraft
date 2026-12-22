@@ -286,7 +286,8 @@ cmd!(PROJECT_OPEN, "project.open", "Open Project", "Open a .ccprj project, or a 
         let p = coppercraft_model::file::open(&a.path).map_err(|e| Error::Refused(e.to_string()))?;
         let recovery = crate::autosave::pending(Some(&a.path));
         s.replace(p, Some(a.path));
-        Ok(json!({"recovery": recovery}))
+        let warnings: Vec<String> = s.project_lib_path().filter(|f| f.is_file()).and_then(|f| coppercraft_parts::cclib::load(&f).err().map(|e| format!("cannot read {}: {e}. Its parts are not loaded, and saving is refused while the design uses parts: mend the file or move it elsewhere", f.display()))).into_iter().collect();
+        Ok(json!({"recovery": recovery, "warnings": warnings}))
     });
 
 cmd!(PROJECT_SAVE, "project.save", "Save Project", "Save as text files for git: the .ccprj and its .ccsch/.ccpcb documents beside it, to `path` (a .ccprj, or a folder for <name>.ccprj) or where it was opened from. An Untitled project takes its name from the file (or folder) it is first saved to. The first save of a new project outside any git repository makes one there (see vcs.commit).", edits: false,
@@ -297,7 +298,14 @@ cmd!(PROJECT_SAVE, "project.save", "Save Project", "Save as text files for git: 
         let a: A = params("project.save", v)?;
         let (first, old) = (s.path.is_none(), s.path.clone());
         let path = a.path.or(s.path.clone()).ok_or_else(|| Error::Refused("no path to save to".into()))?;
+        // The library is checked before any file is written, so a refusal changes nothing.
+        let name = s.project.name.clone();
         name_from_path(s, &path);
+        let checked = coppercraft_model::file::destination(&s.project, &path).map_err(|e| Error::Refused(e.to_string())).and_then(|to| s.project_lib_parts(&to.with_extension(coppercraft_parts::cclib::EXT)));
+        if let Err(e) = checked {
+            s.project.name = name;
+            return Err(e);
+        }
         let path = coppercraft_model::file::save(&s.project, &path).map_err(|e| Error::Refused(e.to_string()))?;
         s.path = Some(path.clone());
         save_project_lib(s, &path)?;

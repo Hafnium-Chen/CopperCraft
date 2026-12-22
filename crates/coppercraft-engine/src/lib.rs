@@ -75,6 +75,9 @@ pub struct Session {
     pub library: coppercraft_parts::Library,
     /// Ids of the library parts that came from this project's own `.cclib`.
     pub project_parts: Vec<String>,
+    /// The parts this session has had from each project library file (id in lower case). Saving
+    /// keeps every other part such a file holds: it was never loaded, so never deleted here.
+    seen_parts: std::collections::HashSet<(std::path::PathBuf, String)>,
     /// Parts open in the symbol and footprint editor (`part.*` commands). Undo covers them as it
     /// does the project.
     pub editing: Vec<coppercraft_parts::Part>,
@@ -117,7 +120,7 @@ impl Default for Session {
 
 impl Session {
     pub fn new(project: Project) -> Session {
-        let mut s = Session { project, document_baseline: None, project_generation: 0, project_replacement: 0, path: None, selection: vec![], undo: VecDeque::new(), redo: vec![], dirty: false, edits: 0, registry: commands::all(), library: coppercraft_parts::Library::default(), project_parts: vec![], editing: vec![], part_files: Default::default(), pinned: Default::default(), cache: library_cache(), supplier_cache: library_cache().with_file_name("supplier-search"), supplier_fixture: None, altium_source: None, follow_pours: false, device_sheet_folders: vec![] };
+        let mut s = Session { project, document_baseline: None, project_generation: 0, project_replacement: 0, path: None, selection: vec![], undo: VecDeque::new(), redo: vec![], dirty: false, edits: 0, registry: commands::all(), library: coppercraft_parts::Library::default(), project_parts: vec![], seen_parts: Default::default(), editing: vec![], part_files: Default::default(), pinned: Default::default(), cache: library_cache(), supplier_cache: library_cache().with_file_name("supplier-search"), supplier_fixture: None, altium_source: None, follow_pours: false, device_sheet_folders: vec![] };
         s.refresh_stamp();
         s
     }
@@ -139,6 +142,7 @@ impl Session {
         self.altium_source = None;
         // The old project's parts must not be carried into this one.
         self.project_parts.clear();
+        self.seen_parts.clear();
         self.load_project_parts();
         self.selection.clear();
         self.dirty = false;
@@ -240,6 +244,7 @@ impl Session {
             let pinned = &self.pinned;
             let keep: Vec<_> = parts.into_iter().filter(|p| !builtin.contains(p) && !pinned.contains_key(&p.id)).collect();
             for p in keep {
+                self.seen_parts.insert((own.clone(), p.id.to_ascii_lowercase()));
                 self.add_project_part(p);
             }
         }
@@ -250,12 +255,10 @@ impl Session {
         }
     }
 
-    /// Write `<project>.cclib`: the project's own parts and every library part the design uses,
-    /// so the project opens on a machine with no other library. The library is listed in the
-    /// `.ccprj` (the caller saves it again when this adds the entry). Nothing is written for a
-    /// design that uses no parts. Returns the file written.
-    pub fn write_project_lib(&mut self) -> Result<Option<std::path::PathBuf>> {
-        let Some(path) = self.project_lib_path() else { return Ok(None) };
+    /// What `<project>.cclib` at `path` is to hold: the project's own parts and every library
+    /// part the design uses (returned second, on their own), plus whatever else the file holds.
+    /// Refused when writing that would lose a part. `None` when the design uses no parts.
+    pub(crate) fn project_lib_parts(&self, path: &std::path::Path) -> Result<Option<(Vec<coppercraft_parts::Part>, Vec<String>)>> {
         let mut ids: Vec<String> = self.project_parts.clone();
         for sheet in &self.project.sheets {
             for item in &sheet.items {
@@ -271,15 +274,39 @@ impl Session {
         if parts.is_empty() {
             return Ok(None);
         }
-        // A project part hidden by an added library's part of the same id stays in the file.
-        if let Ok(old) = coppercraft_parts::cclib::load(&path) {
-            let hidden = |o: &coppercraft_parts::Part| self.pinned.contains_key(&o.id) && !ids.iter().any(|i| i.eq_ignore_ascii_case(&o.id)) && self.library.get(&o.id) != Some(o);
-            parts.extend(old.into_iter().filter(hidden));
+        let mine: Vec<String> = parts.iter().map(|p| p.id.to_ascii_lowercase()).collect();
+        let old = if path.exists() {
+            coppercraft_parts::cclib::load(path).map_err(|e| Error::Refused(format!("nothing was saved: cannot read {}: {e}. Saving would replace it and lose its parts. Mend the file (a merge conflict, or a newer CopperCraft wrote it) or move it elsewhere, then save again", path.display())))?
+        } else {
+            vec![]
+        };
+        for o in old {
+            // A part of an added library wins over the project's copy, which only records it.
+            let pinned = self.pinned.contains_key(&o.id);
+            let seen = self.seen_parts.contains(&(path.to_path_buf(), o.id.to_ascii_lowercase()));
+            match parts.iter().find(|p| p.id.eq_ignore_ascii_case(&o.id)) {
+                Some(p) if *p == o || seen || pinned => {}
+                Some(p) => return Err(Error::Refused(format!("nothing was saved: {} already has a part `{}` that differs from the design's `{}`, and saving would replace it. Save the project under another name (project.save_as), or move that file elsewhere, then save again", path.display(), o.id, p.id))),
+                // Had from this file and gone since: deleted.
+                None if seen || pinned && self.library.get(&o.id) == Some(&o) => {}
+                None => parts.push(o),
+            }
         }
+        Ok(Some((parts, mine)))
+    }
+
+    /// Write `<project>.cclib` (see [`Session::project_lib_parts`]), so the project opens on a
+    /// machine with no other library. The library is listed in the `.ccprj` (the caller saves it
+    /// again when this adds the entry). Nothing is written for a design that uses no parts.
+    /// Returns the file written.
+    pub fn write_project_lib(&mut self) -> Result<Option<std::path::PathBuf>> {
+        let Some(path) = self.project_lib_path() else { return Ok(None) };
+        let Some((parts, mine)) = self.project_lib_parts(&path)? else { return Ok(None) };
         let text = coppercraft_parts::cclib::to_text(&parts);
         if std::fs::read_to_string(&path).ok().as_deref() != Some(text.as_str()) {
             coppercraft_parts::cclib::save(&path, &parts).map_err(|e| Error::Refused(format!("cannot write {}: {e}", path.display())))?;
         }
+        self.seen_parts.extend(mine.into_iter().map(|id| (path.clone(), id)));
         let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
         if !self.project.libraries.iter().any(|l| l.url.is_empty() && l.path == name) {
             self.project.libraries.push(coppercraft_model::LibraryPin { name: "project".into(), url: String::new(), rev: String::new(), path: name });

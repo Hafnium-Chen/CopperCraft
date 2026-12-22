@@ -706,6 +706,13 @@ fn dir_of(path: &Path) -> PathBuf {
 /// Save the project. `path` is the `.ccprj` to write, a folder to write `<name>.ccprj` in, or a
 /// lone `.ccsch`/`.ccpcb` when the project is
 /// just that one document. Returns the file written, which is the path to open it again.
+/// The file [`save`] of `project` to `path` would write as the project (or lone document).
+pub fn destination(project: &Project, path: &Path) -> Result<PathBuf, Error> {
+    Ok(match target(project, path)? {
+        Target::Lone(file) | Target::Project(file) => file,
+    })
+}
+
 pub fn save(project: &Project, path: &Path) -> Result<PathBuf, Error> {
     let header = match target(project, path)? {
         Target::Lone(doc) => return save_lone(project, &doc),
