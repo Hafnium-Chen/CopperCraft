@@ -154,7 +154,8 @@ impl Part {
     /// so a missing one must stay flagged).
     pub fn default_value(&self) -> String {
         if let Some(v) = self.param("Value").filter(|v| !v.trim().is_empty()) { return v.to_string() }
-        if matches!(self.prefix.as_str(), "R" | "C" | "L") { return String::new() }
+        // A ferrite is passive too, but its MPN stands in for a value.
+        if kind_of_prefix(&self.prefix).passive && self.prefix != "FB" { return String::new() }
         if !self.mpn.trim().is_empty() { self.mpn.clone() } else { self.id.clone() }
     }
     /// Every pin of every unit (the one symbol's pins for an ordinary part).
@@ -175,17 +176,7 @@ impl Part {
     /// "100nf" does not find 10nF.
     pub fn score(&self, query: &str) -> Option<u32> {
         // What a newcomer types for the kind of part: "button" finds the tactile switch.
-        let kind = match self.prefix.as_str() {
-            "SW" => "switch button push",
-            "J" | "P" | "CN" => "connector socket plug",
-            "R" => "resistor",
-            "C" => "capacitor cap",
-            "L" => "inductor",
-            "D" => "diode",
-            "Y" | "X" => "crystal oscillator",
-            "U" => "ic chip",
-            _ => "",
-        };
+        let kind = kind_of_prefix(&self.prefix).words;
         let hay = format!("{} {} {} {} {} {} {kind}", self.id, self.mpn, self.manufacturer, self.description, self.footprint.name, self.params.iter().map(|p| p.value.as_str()).collect::<Vec<_>>().join(" ")).to_lowercase();
         let words: Vec<&str> = hay.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
         let (id, mpn) = (self.id.to_lowercase(), self.mpn.to_lowercase());
@@ -218,25 +209,46 @@ impl Part {
     }
 }
 
+/// What a designator prefix says a part is: the one map behind the library's kind filter, the
+/// words a newcomer types to find it ("button" finds a switch) and which kinds take a value when
+/// placed. Use [`kind_of_prefix`]; do not match on prefixes elsewhere.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PrefixKind {
+    /// The name `library.search` filters by (`category`).
+    pub name: &'static str,
+    /// Extra search words for the kind, lower case.
+    pub words: &'static str,
+    /// Resistors, capacitors, inductors and ferrites: the value is chosen when placing.
+    pub passive: bool,
+}
+
+/// The kind a designator prefix (`R`, `C`, `SW`...) stands for; `Other` for anything unlisted.
+pub fn kind_of_prefix(prefix: &str) -> PrefixKind {
+    let k = |name, words, passive| PrefixKind { name, words, passive };
+    match prefix {
+        "R" => k("Resistor", "resistor", true),
+        // Networks and variable resistors take no typed value when placed.
+        "RN" | "RV" | "VR" => k("Resistor", "", false),
+        "C" => k("Capacitor", "capacitor cap", true),
+        "L" => k("Inductor", "inductor", true),
+        "FB" => k("Ferrite", "", true),
+        "D" | "LED" => k("Diode", "diode", false),
+        "Q" => k("Transistor", "", false),
+        "U" | "IC" => k("IC", "ic chip", false),
+        "Y" | "X" => k("Crystal", "crystal oscillator", false),
+        "J" | "P" | "CN" | "H" => k("Connector", "connector socket plug", false),
+        "SW" | "S" => k("Switch", "switch button push", false),
+        "F" => k("Fuse", "", false),
+        "TP" => k("Test point", "", false),
+        "FID" => k("Fiducial", "", false),
+        _ => k("Other", "", false),
+    }
+}
+
 impl Part {
     /// The kind of part a newcomer filters by, from the designator prefix.
     pub fn category(&self) -> &'static str {
-        match self.prefix.as_str() {
-            "R" | "RN" | "RV" | "VR" => "Resistor",
-            "C" => "Capacitor",
-            "L" => "Inductor",
-            "FB" => "Ferrite",
-            "D" | "LED" => "Diode",
-            "Q" => "Transistor",
-            "U" | "IC" => "IC",
-            "Y" | "X" => "Crystal",
-            "J" | "P" | "CN" | "H" => "Connector",
-            "SW" | "S" => "Switch",
-            "F" => "Fuse",
-            "TP" => "Test point",
-            "FID" => "Fiducial",
-            _ => "Other",
-        }
+        kind_of_prefix(&self.prefix).name
     }
 }
 
@@ -279,7 +291,7 @@ pub struct Library {
 
 impl Default for Library {
     fn default() -> Library {
-        let parts = starter();
+        let parts = starter().to_vec();
         Library { base: parts.len(), parts }
     }
 }
@@ -435,8 +447,8 @@ pub fn builtin() -> Vec<Part> {
 /// generated standard library ([`stdlib::families`]: every chip resistor and capacitor value,
 /// LEDs, headers, USB, crystals). Generated parts are all unverified and carry their
 /// `footprint_source`; the ones that fail [`stdlib::check`] or repeat a built-in id are left out.
-/// Built once per process.
-pub fn starter() -> Vec<Part> {
+/// Built once per process and shared: reading it again costs nothing.
+pub fn starter() -> &'static [Part] {
     static CACHE: std::sync::OnceLock<Vec<Part>> = std::sync::OnceLock::new();
     CACHE.get_or_init(|| {
         let mut parts = builtin();
@@ -454,7 +466,7 @@ pub fn starter() -> Vec<Part> {
             }
         }
         parts
-    }).clone()
+    })
 }
 
 #[cfg(test)]
@@ -464,14 +476,17 @@ mod tests {
     #[test]
     fn a_new_project_can_place_an_0603_resistor_from_the_starter_library() {
         let lib = Library::default();
-        let p = lib.get("RES-0603-10k").expect("generated 0603 10k");
+        // Generated parts with a known orderable number are named by it (this one is Yageo's 10k 0603).
+        let p = lib.get("RC0603FR-0710KL").expect("generated 0603 10k");
+        assert_eq!((p.param("Value"), p.param("Package")), (Some("10k"), Some("0603")));
         assert!(p.trust() == Trust::Unverified && p.footprint_source.is_some());
         assert!(lib.parts.len() > 300 && lib.base == lib.parts.len());
         let mut ids: Vec<String> = lib.parts.iter().map(|p| p.id.to_ascii_lowercase()).collect();
         ids.sort();
         ids.dedup();
         assert_eq!(ids.len(), lib.parts.len(), "ids are unique");
-        assert!(lib.parts.iter().filter(|p| p.id.starts_with("RES-0603-")).all(|p| p.trust() == Trust::Unverified));
+        let built_in: std::collections::HashSet<String> = builtin().into_iter().map(|p| p.id).collect();
+        assert!(lib.parts.iter().filter(|p| !built_in.contains(&p.id)).all(|p| p.trust() == Trust::Unverified));
     }
 
     #[test]
@@ -541,7 +556,9 @@ mod tests {
                 }
             }
         }
-        assert_eq!(lib.search("0603 led").count(), 1);
+        // The hand-picked set has one 0603 LED; the starter library adds one per colour.
+        let hand = builtin();
+        assert_eq!(Library { base: hand.len(), parts: hand }.search("0603 led").count(), 1);
         for id in ["RES-0402", "CAP-0805", "LED-1206", "SOT23-NPN", "SOT23-NMOS", "LDO-SOT23-5", "SOIC-8", "TSSOP-20", "HDR-2x05-2.54", "JST-PH-4", "SW-TACT-6MM", "XTAL-3225", "USB-C-16P"] {
             assert!(lib.get(id).is_some(), "{id}");
         }
@@ -577,13 +594,19 @@ mod tests {
         expect("RES-0805", &[("1", -0.9125, 0.0, 1.025, 1.4), ("2", 0.9125, 0.0, 1.025, 1.4)]);
         expect("RES-1206", &[("1", -1.4625, 0.0, 1.125, 1.75), ("2", 1.4625, 0.0, 1.125, 1.75)]);
         expect("LED-1206", &[("1", -1.4, 0.0, 1.25, 1.75), ("2", 1.4, 0.0, 1.25, 1.75)]);
-        // One land pattern per package: the built-in SOT-23 parts use the IPC-7351 generator's pads.
-        for (id, n) in [("SOT23-NPN", 3), ("SOT23-5", 5), ("SOT23-6", 6)] {
-            let (fp, _) = ipc::generate("sot23", &serde_json::json!({"pins": n})).unwrap();
-            let want: Vec<(String, f64, f64, f64, f64)> = fp.items.iter().filter_map(|i| if let pcb::Kind::Pad(p) = &i.kind { Some((p.name.clone(), p.at.x as f64 / 1e6, p.at.y as f64 / 1e6, p.size.x as f64 / 1e6, p.size.y as f64 / 1e6)) } else { None }).collect();
-            let w: Vec<(&str, f64, f64, f64, f64)> = want.iter().map(|(a, b, c, d, e)| (a.as_str(), *b, *c, *d, *e)).collect();
-            expect(id, &w);
-        }
+        // SOT-23-5 (SOT23-5, LDO-SOT23-5): TI DBV0005A, E 2.60 to 3.00, L 0.30 to 0.60, b 0.30 to 0.50,
+        // e 0.95, at IPC-7351B density level B. Same numbers as `sot23_5_ti_dbv0005a` in ipc.rs.
+        let five = [("1", -1.155, 0.95, 1.41, 0.59), ("2", -1.155, 0.0, 1.41, 0.59), ("3", -1.155, -0.95, 1.41, 0.59), ("4", 1.155, -0.95, 1.41, 0.59), ("5", 1.155, 0.95, 1.41, 0.59)];
+        expect("SOT23-5", &five);
+        expect("LDO-SOT23-5", &five);
+        // SOT-23-3: span 2.10 to 2.64, b 0.30 to 0.50 and e 0.95 as TI DBZ0003A (4214838/F, in
+        // https://www.ti.com/lit/ds/symlink/tlv431.pdf). Lead length 0.40 to 0.60 is the generator's TO-236
+        // value and is NOT confirmed: TI's drawing excepts TO-236's minimum foot length and gives 0.20.
+        // SOT-23-6: TI DBV0006A (4214840/G, in https://www.ti.com/lit/ds/symlink/tlv9061.pdf); its b starts
+        // at 0.25, which is 0.01 mm narrower than the 0.30 used here. Both numbers are IPC-7351B level B
+        // worked from those ranges; the parts stay unverified.
+        expect("SOT23-NPN", &[("1", -0.9275, 0.95, 1.495, 0.59), ("2", -0.9275, -0.95, 1.495, 0.59), ("3", 0.9275, 0.0, 1.495, 0.59)]);
+        expect("SOT23-6", &[("1", -1.155, 0.95, 1.41, 0.59), ("2", -1.155, 0.0, 1.41, 0.59), ("3", -1.155, -0.95, 1.41, 0.59), ("4", 1.155, -0.95, 1.41, 0.59), ("5", 1.155, 0.0, 1.41, 0.59), ("6", 1.155, 0.95, 1.41, 0.59)]);
         let soic = pads("SOIC-8");
         assert_eq!((soic[0].1, soic[0].2, soic[0].3, soic[0].4), (-2.475, 1.905, 1.95, 0.6));
         assert_eq!((soic[7].1, soic[7].2), (2.475, 1.905));
@@ -752,7 +775,9 @@ mod tests {
         assert_eq!((pin("CH340C", "2"), pin("CH340C", "3"), pin("CH340C", "16")), ("TXD".into(), "RXD".into(), "VCC".into()));
         assert_eq!((pin("W25Q16JVSNIQ", "1"), pin("W25Q16JVSNIQ", "8")), ("~CS".into(), "VCC".into()));
         assert_eq!((pin("USBLC6-2SC6", "2"), pin("USBLC6-2SC6", "5")), ("GND".into(), "VBUS".into()));
-        assert!(lib.parts.iter().all(|p| p.param("LCSC").is_none()), "LCSC numbers come only from a real lookup");
+        // LCSC numbers come only from a real lookup: none on the hand-picked parts, and the generated ones only from the looked-up table.
+        assert!(builtin().iter().all(|p| p.param("LCSC").is_none()));
+        assert!(lib.parts.iter().all(|p| p.param("LCSC").is_none_or(|c| lcsc::lcsc_for(&p.mpn) == Some(c))));
         // Typed pins: supplies are power, the clock input an input.
         let rp = lib.get("RP2040").unwrap();
         assert_eq!(rp.symbol.pins.iter().find(|p| p.number == "1").unwrap().electrical, coppercraft_model::sch::PinType::Power);
@@ -841,10 +866,11 @@ mod tests {
         let mut failures = vec![];
         for p in &Library::default().parts {
             let mut b = pcb::Board::default();
-            let (lo, hi) = (pt(mm(0.0), mm(0.0)), pt(mm(100.0), mm(100.0)));
+            // Big enough for the longest header (40 x 2.54 mm running down from pin 1) placed in the middle.
+            let (lo, hi) = (pt(mm(0.0), mm(0.0)), pt(mm(300.0), mm(300.0)));
             let c = [lo, pt(hi.x, lo.y), hi, pt(lo.x, hi.y)];
             b.outline = (0..4).map(|i| pcb::Edge::Line { a: c[i], b: c[(i + 1) % 4] }).collect();
-            b.components.push(pcb::Component { id: coppercraft_model::Id(1), origin: None, designator: "U1".into(), placement: BoardPlacement { at: pt(mm(50.0), mm(50.0)), rotation: 0.0, mirror: false }, footprint: p.footprint.clone(), params: vec![], unique_id: String::new(), locked: false });
+            b.components.push(pcb::Component { id: coppercraft_model::Id(1), origin: None, designator: "U1".into(), placement: BoardPlacement { at: pt(mm(150.0), mm(150.0)), rotation: 0.0, mirror: false }, footprint: p.footprint.clone(), params: vec![], unique_id: String::new(), locked: false });
             for v in coppercraft_drc::check(&b).into_iter().filter(|v| v.kind != coppercraft_drc::Kind::MaskSliver) {
                 failures.push(format!("{}: {}", p.id, v.message));
             }

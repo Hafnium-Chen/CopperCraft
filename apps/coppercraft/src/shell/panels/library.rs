@@ -18,7 +18,7 @@ fn default_value(part: &coppercraft_parts::Part) -> String {
 
 /// Resistors, capacitors, inductors and ferrites: parts whose value is chosen when placing.
 fn passive(prefix: &str) -> bool {
-    matches!(prefix, "R" | "C" | "L" | "FB")
+    coppercraft_parts::kind_of_prefix(prefix).passive
 }
 
 /// Verified, Reference-checked or Unverified, from the part's trust fields.
