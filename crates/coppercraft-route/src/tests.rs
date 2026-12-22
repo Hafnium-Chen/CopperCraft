@@ -25,7 +25,7 @@ fn next_id(b: &Board) -> u64 {
 fn pad(b: &mut Board, net: u32, at: Point, size: f64) -> Id {
     let id = Id(next_id(b));
     let kind = Kind::Pad(Pad { name: "1".into(), at, angle: 0.0, layer: Layer::Copper(0), shape: PadShape::Round, size: pt(mm(size), mm(size)), bottom: None, expansion: Default::default(), hole: None, net: Some(NetId(net)) });
-    b.items.push(Item { id, origin: None, net: Some(NetId(net)), kind });
+    b.items.push(Item { id, origin: None, net: Some(NetId(net)), kind }.into());
     id
 }
 
@@ -33,7 +33,7 @@ fn track(b: &mut Board, net: u32, pts: &[Point]) -> Vec<Id> {
     pts.windows(2)
         .map(|w| {
             let id = Id(next_id(b));
-            b.items.push(Item { id, origin: None, net: Some(NetId(net)), kind: Kind::Track { layer: Layer::Copper(0), a: w[0], b: w[1], width: mm(0.25) } });
+            b.items.push(Item { id, origin: None, net: Some(NetId(net)), kind: Kind::Track { layer: Layer::Copper(0), a: w[0], b: w[1], width: mm(0.25) } }.into());
             id
         })
         .collect()
@@ -41,7 +41,7 @@ fn track(b: &mut Board, net: u32, pts: &[Point]) -> Vec<Id> {
 
 fn via(b: &mut Board, net: u32, at: Point) -> Id {
     let id = Id(next_id(b));
-    b.items.push(Item { id, origin: None, net: Some(NetId(net)), kind: Kind::Via(Via { at, diameter: mm(0.6), hole: mm(0.3), from: Layer::Copper(0), to: Layer::Copper(1) }) });
+    b.items.push(Item { id, origin: None, net: Some(NetId(net)), kind: Kind::Via(Via { at, diameter: mm(0.6), hole: mm(0.3), from: Layer::Copper(0), to: Layer::Copper(1) }) }.into());
     id
 }
 
@@ -265,7 +265,7 @@ fn keepouts_are_obstacles() {
     let mut b = board();
     let id = Id(next_id(&b));
     let polygon = coppercraft_geom::Polygon { outline: square(p(15.0, 10.0), 1.5), holes: vec![] };
-    b.items.push(Item { id, origin: None, net: None, kind: Kind::Region { layer: Layer::KeepOut, polygon, kind: coppercraft_model::pcb::RegionKind::KeepOut } });
+    b.items.push(Item { id, origin: None, net: None, kind: Kind::Region { layer: Layer::KeepOut, polygon, kind: coppercraft_model::pcb::RegionKind::KeepOut } }.into());
     let mut stop = route(&b, Mode::Stop);
     let prop = stop.move_to(p(25.0, 10.0));
     assert!(!prop.reached && prop.blocked == vec![ItemRef::Item(id)], "{prop:?}");
@@ -292,8 +292,8 @@ fn board_cutouts_are_obstacles() {
 fn tracks_cut_through_pours_which_repour_around_them() {
     let mut b = board();
     let id = Id(next_id(&b));
-    let pour = coppercraft_model::pcb::Pour { name: "B".into(), layer: Layer::Copper(0), outline: square(p(15.0, 10.0), 4.0), net: Some(NetId(1)), order: 0, remove_islands: false, settings: Default::default(), fill: vec![], poured: 0 };
-    b.items.push(Item { id, origin: None, net: Some(NetId(1)), kind: Kind::Pour(pour) });
+    let pour = coppercraft_model::pcb::Pour { name: "B".into(), layer: Layer::Copper(0), outline: square(p(15.0, 10.0), 4.0), net: Some(NetId(1)), order: 0, remove_islands: false, settings: Default::default(), fill: Default::default(), poured: 0 };
+    b.items.push(Item { id, origin: None, net: Some(NetId(1)), kind: Kind::Pour(pour) }.into());
     coppercraft_pour::repour_all(&mut b).unwrap();
     let mut r = route(&b, Mode::Walkaround);
     let prop = r.move_to(p(25.0, 10.0));

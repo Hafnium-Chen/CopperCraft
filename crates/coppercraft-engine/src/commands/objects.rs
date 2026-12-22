@@ -387,7 +387,7 @@ cmd!(REPORTS_BOM, "reports.bill_of_materials", "Bill of Materials", "The bill of
         let a: A = params("reports.bill_of_materials", v)?;
         // No `variant` builds the active one; "" builds the base design.
         let variant = a.variant.clone().or_else(|| s.project.active_variant().map(|v| v.name.clone())).filter(|v| !v.is_empty());
-        let b = s.project.boards.get(a.board).ok_or_else(|| Error::Refused(format!("there is no board {} (add one with pcb.board.add)", a.board)))?;
+        let b = s.project.boards.get(a.board).map(|x| &**x).ok_or_else(|| Error::Refused(format!("there is no board {} (add one with pcb.board.add)", a.board)))?;
         let mut set = coppercraft_outjob::BomSettings { group: a.group, sort: a.sort, include_not_fitted: a.include_not_fitted, ..Default::default() };
         if let Some(c) = a.columns {
             set.columns = c;
@@ -415,7 +415,7 @@ cmd!(REPORTS_PICK_PLACE, "reports.pick_place", "Pick and Place", "The pick-and-p
         let a: A = params("reports.pick_place", v)?;
         // No `variant` builds the active one; "" builds the base design.
         let variant = a.variant.clone().or_else(|| s.project.active_variant().map(|v| v.name.clone())).filter(|v| !v.is_empty());
-        let b = s.project.boards.get(a.board).ok_or_else(|| Error::Refused(format!("there is no board {} (add one with pcb.board.add)", a.board)))?;
+        let b = s.project.boards.get(a.board).map(|x| &**x).ok_or_else(|| Error::Refused(format!("there is no board {} (add one with pcb.board.add)", a.board)))?;
         let set = coppercraft_outjob::PnpSettings { units: a.units.unwrap_or(coppercraft_outjob::Units::Mm), ..Default::default() };
         let mut warnings = vec![];
         let (columns, rows) = coppercraft_outjob::pnp_table(&s.project, b, variant.as_deref(), &set, &mut warnings);

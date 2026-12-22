@@ -15,7 +15,7 @@ fn session() -> Session {
     b.items = ids.iter().enumerate().map(|(i, id)| {
         let y = mm(0.3) * i as i64;
         Item { id: *id, origin: None, net: Some(NetId(i as u32)), kind: pcb::Kind::Track { layer: Layer::Copper(0), a: pt(0, y), b: pt(mm(5.0), y), width: mm(0.2) } }
-    }).collect();
+    }).map(Into::into).collect();
     s
 }
 

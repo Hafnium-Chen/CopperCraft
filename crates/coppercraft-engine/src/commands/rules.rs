@@ -16,7 +16,7 @@ pub fn all() -> Vec<&'static Command> {
 pub const CCRULES_HEADER: &str = r#"{"format":"ccrules 1"}"#;
 
 fn board(s: &Session, i: usize) -> Result<&coppercraft_model::pcb::Board> {
-    s.project.boards.get(i).ok_or_else(|| Error::Refused(format!("no board {i}")))
+    s.project.boards.get(i).map(|x| &**x).ok_or_else(|| Error::Refused(format!("no board {i}")))
 }
 
 /// A relative path is taken from the project's folder (or the working folder when unsaved).

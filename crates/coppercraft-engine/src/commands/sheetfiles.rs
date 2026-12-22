@@ -139,7 +139,7 @@ cmd!(SCH_UPDATE_DEVICE_SHEETS, "sch.design.update_schematics_in_sheet", "Update 
                 Ok(_) => { missing.push(json!({"sheet": i, "path": path, "problem": "the file has no sheet"})); continue }
                 Err(e) => { missing.push(json!({"sheet": i, "path": path, "problem": e.to_string()})); continue }
             };
-            let mut items = inc.sheets.into_iter().next().map(|x| x.items).unwrap_or_default();
+            let mut items = inc.sheets.into_iter().next().map(|x| x.items.clone()).unwrap_or_default();
             for it in &mut items {
                 it.id = s.project.new_id();
             }

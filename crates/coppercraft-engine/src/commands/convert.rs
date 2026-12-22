@@ -101,8 +101,9 @@ cmd!(ARCS_TO_TRACKS, "pcb.tools.convert.convert_selected_arcs_to_tracks", "Conve
             let new: Vec<Id> = (1..pts.len()).map(|k| if k == 1 { id } else { s.project.new_id() }).collect();
             let b = board_mut(s, a.board)?;
             let at = b.items.iter().position(|i| i.id == id).unwrap_or(b.items.len());
-            let tracks = pts.windows(2).zip(&new).map(|(w, nid)| pcb::Item { id: *nid, origin: None, net, kind: pcb::Kind::Track { layer, a: w[0], b: w[1], width } });
-            b.items.splice(at..(at + 1).min(b.items.len()), tracks);
+            let tracks = pts.windows(2).zip(&new).map(|(w, nid)| pcb::Item { id: *nid, origin: None, net, kind: pcb::Kind::Track { layer, a: w[0], b: w[1], width } }.into());
+            let end = (at + 1).min(b.items.len());
+            b.items.splice(at..end, tracks);
             out.extend(new.iter().map(|i| i.0));
         }
         Ok(json!({"ids": out}))
@@ -175,7 +176,7 @@ cmd!(EXPLODE, "pcb.tools.convert.explode_component_to_free_primitives", "Explode
     run: |s, v| {
         let a: A = params("pcb.tools.convert.explode_component_to_free_primitives", v)?;
         let ids = picked(s, a.board, &a.items);
-        let b = s.project.boards.get(a.board).ok_or_else(|| Error::Refused(format!("no board {}", a.board)))?;
+        let b = s.project.boards.get(a.board).map(|x| &**x).ok_or_else(|| Error::Refused(format!("no board {}", a.board)))?;
         let comps: Vec<usize> = match &a.designators {
             Some(ds) => ds.iter().map(|d| b.components.iter().position(|c| &c.designator == d).ok_or_else(|| Error::Refused(format!("no component {d} on the board")))).collect::<Result<_>>()?,
             None => (0..b.components.len()).filter(|&k| ids.contains(&b.components[k].id.0)).collect(),
@@ -207,7 +208,7 @@ cmd!(EXPLODE, "pcb.tools.convert.explode_component_to_free_primitives", "Explode
                 i.id = s.project.new_id();
             }
             out.insert(d, json!(items.iter().map(|i| i.id.0).collect::<Vec<_>>()));
-            board_mut(s, a.board)?.items.extend(items);
+            board_mut(s, a.board)?.items.extend(items.into_iter().map(Into::into));
         }
         let b = board_mut(s, a.board)?;
         let gone: Vec<Id> = comps.iter().map(|&k| b.components[k].id).collect();

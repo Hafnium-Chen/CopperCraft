@@ -379,7 +379,7 @@ pub fn write(project: &Project, bi: usize, variant: Option<&str>, when: &str, wa
 /// [`write`] with a source of part 3D models: a part whose model `models` can tessellate is
 /// placed from it, the others are built from their footprints. [`write`] reads the project's embedded models and the STEP files its footprints name.
 pub fn write_with(project: &Project, bi: usize, variant: Option<&str>, when: &str, warnings: &mut Vec<String>, models: &dyn Models) -> Result<String, String> {
-    let mut board = project.boards.get(bi).ok_or_else(|| format!("no board {bi}"))?.clone();
+    let mut board = project.boards.get(bi).map(|x| &**x).ok_or_else(|| format!("no board {bi}"))?.clone();
     let var = variant.and_then(|v| project.variants.iter().find(|x| x.name == v));
     if let (Some(v), None) = (variant, var) {
         warnings.push(format!("variant `{v}` is not in the project: building the base design"));

@@ -7,7 +7,7 @@ fn usb_board() -> pcb::Board {
     let at = steps.iter().position(|c| c["command"] == "project.save").unwrap_or(steps.len());
     let mut s = coppercraft_engine::Session::default();
     s.run_script(&serde_json::Value::Array(steps[..at].to_vec())).unwrap();
-    s.project.boards[0].clone()
+    (*s.project.boards[0]).clone()
 }
 
 fn tris(b: &Board3d, what: What) -> usize {
@@ -136,7 +136,7 @@ fn hub_parts() -> pcb::Board {
     // The USB-A receptacle is in the standard library, not the built-in one.
     s.library.add(coppercraft_parts::stdlib::usb());
     s.run("pcb.place.footprint", serde_json::json!({"part": "USB-A-RECEPTACLE-THT", "at": ["20mm", "17.5mm"], "rotation": 180, "designator": "J1"})).unwrap();
-    s.project.boards[0].clone()
+    (*s.project.boards[0]).clone()
 }
 
 #[test]

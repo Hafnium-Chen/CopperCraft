@@ -166,7 +166,7 @@ impl Found {
         let mut p = Project::new("harvest");
         let mut w = vec![];
         let b = board(&mut p, doc, file, &mut w);
-        for c in b.components {
+        for c in b.components.into_iter().map(|c| c.into_inner()) {
             let comment = coppercraft_model::param(&c.params, "Comment").map(str::to_string);
             let f = canonical(c.footprint, &c.designator, comment.as_deref(), &mut self.dropped_models);
             let f = self.footprint(f);
