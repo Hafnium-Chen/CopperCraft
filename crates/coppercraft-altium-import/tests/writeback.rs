@@ -296,7 +296,8 @@ fn corpus_component_move_round_trips() {
     let ci = (0..b.components.len()).filter(|&c| b.components[c].footprint.items.iter().any(|i| matches!(i.kind, Kind::Pad(_)))).max_by_key(|&c| extra(c as u16)).unwrap();
     b.components[ci].placement.at = b.components[ci].placement.at + pt(DX, -DX);
     let (files, r) = coppercraft_altium_import::writeback::render(&imp.project, &prj).unwrap();
-    assert!(r.warnings.is_empty(), "{} warnings", r.warnings.len());
+    // Moving parts moves copper under and around the pours, so they are named for repouring.
+    assert!(r.warnings.iter().all(|w| w.contains("no longer suits")), "{} warnings", r.warnings.len());
     assert_eq!(r.changed.get("Components6"), Some(&1));
     assert!(r.changed.get("Pads6").copied().unwrap_or(0) >= 1);
     let bytes = &files.iter().find(|(f, _)| f.rsplit('/').next() == Some(file.as_str())).unwrap().1;
@@ -740,7 +741,8 @@ fn corpus_through_hole_stacks_follow_the_side() {
         pl.mirror = !pl.mirror;
     }
     let (files, r) = coppercraft_altium_import::writeback::render(&imp.project, &path).unwrap();
-    assert!(r.warnings.is_empty(), "{} warnings", r.warnings.len());
+    // Moving parts moves copper under and around the pours, so they are named for repouring.
+    assert!(r.warnings.iter().all(|w| w.contains("no longer suits")), "{} warnings", r.warnings.len());
     let out = PcbDoc::from_bytes(&files[0].1).unwrap();
     for (k, &(i, _)) in picks.iter().enumerate() {
         let p = &out.pads()[i];
@@ -802,7 +804,7 @@ fn corpus_pour_edits_round_trip() {
         let regions = fills(&doc, pi).len();
         assert_eq!(r.changed.get("Polygons6"), Some(&1));
         assert_eq!(r.changed.values().sum::<usize>(), 1 + regions, "only the pour and its fill regions change");
-        assert!(r.warnings.len() == 1 && r.warnings[0].contains("repour"), "{} warnings", r.warnings.len());
+        assert!(r.warnings.len() <= 2 && !r.warnings.is_empty() && r.warnings.iter().all(|w| w.contains("repour")), "{} warnings", r.warnings.len());
         let (_, out) = files.iter().find(|(f, _)| f.rsplit('/').next() == Some(file.as_str())).unwrap();
         let out = PcbDoc::from_bytes(out).unwrap();
         for (j, rec) in out.polygons().iter().enumerate() {
@@ -825,7 +827,7 @@ fn corpus_pour_edits_round_trip() {
     p.outline.iter_mut().for_each(|q| *q = pt(q.x + DX, q.y - DX));
     let (files, r) = coppercraft_altium_import::writeback::render(&imp.project, &prj).unwrap();
     assert_eq!(r.changed.get("Polygons6"), Some(&1));
-    assert!(r.warnings.len() == 1 && r.warnings[0].contains("repour"), "{} warnings", r.warnings.len());
+    assert!(r.warnings.len() <= 2 && !r.warnings.is_empty() && r.warnings.iter().all(|w| w.contains("repour")), "{} warnings", r.warnings.len());
     let (_, out) = files.iter().find(|(f, _)| f.rsplit('/').next() == Some(file.as_str())).unwrap();
     let out = PcbDoc::from_bytes(out).unwrap();
     let back = coppercraft_altium_import::board(&mut coppercraft_model::Project::new("back"), &out, &file, &mut vec![]);

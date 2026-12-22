@@ -133,3 +133,42 @@ fn an_older_import_that_kept_a_shelved_polygon_on_the_board_leaves_it_shelved() 
     assert!(r.changed.is_empty() && r.warnings.is_empty(), "{:?} {:?}", r.changed, r.warnings);
     assert!(bytes == std::fs::read(&src).unwrap());
 }
+
+/// R114: the file keeps the copper Altium poured, so a track moved into it sits on top of that
+/// copper until the polygon is repoured there, whether or not it was repoured here.
+#[test]
+fn a_pour_whose_copper_changed_is_named_for_repouring() {
+    let (src, _) = synthetic("stale", "FALSE");
+    // A track of no net well above the polygon: 100 mil long at y = 2000 mil.
+    let mut d = vec![1u8, 0x0C, 0x00, 0xFF, 0xFF];
+    d.extend_from_slice(&[0xFF; 8]);
+    for v in [1_000_000i32, 20_000_000, 2_000_000, 20_000_000, 100_000] {
+        d.extend_from_slice(&v.to_le_bytes());
+    }
+    d.extend_from_slice(&[0; 12]);
+    let mut raw = vec![4u8];
+    raw.extend_from_slice(&(d.len() as u32).to_le_bytes());
+    raw.extend(d);
+    let mut doc = PcbDoc::read(&src).unwrap();
+    doc.tracks_mut().push(coppercraft_altium::pcb::Track::from_raw(raw));
+    doc.to_compound().write(&src).unwrap();
+
+    let mut p = coppercraft_altium_import::import(&src).unwrap().project;
+    let (r, _, bytes) = write_back(&p, &src);
+    assert!(r.warnings.is_empty(), "{:?}", r.warnings);
+    assert!(bytes == std::fs::read(&src).unwrap());
+
+    for it in &mut p.boards[0].items {
+        if let Kind::Track { a, b, .. } = &mut it.kind {
+            (a.y, b.y) = (a.y - 38_100_000, b.y - 38_100_000);
+        }
+    }
+    let named = |p: &Project| {
+        let (r, ..) = write_back(p, &src);
+        assert!(r.warnings.iter().any(|w| w.contains("Ground") && w.contains("Repour All")), "{:?}", r.warnings);
+    };
+    named(&p);
+    coppercraft_pour::repour_all(&mut p.boards[0]).unwrap();
+    assert!(coppercraft_pour::stale(&p.boards[0]).is_empty());
+    named(&p);
+}
