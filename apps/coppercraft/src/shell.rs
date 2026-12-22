@@ -445,7 +445,8 @@ impl Shell {
             return self.gv_open(path.to_path_buf());
         }
         if path.extension().is_some_and(|e| e == coppercraft_parts::cclib::EXT) {
-            // A library opens its first part in the part editor; the others open with Edit Part.
+            // A library is added to the project, so the Projects panel lists all its parts, and the
+            // first one opens in the part editor.
             let parts = match coppercraft_parts::cclib::load(path) {
                 Ok(p) if !p.is_empty() => p,
                 Ok(_) => return self.messages.push(format!("{} holds no parts", path.display())),
@@ -454,8 +455,11 @@ impl Shell {
             if self.docs.is_empty() {
                 self.new_project();
             }
+            // Refused (and said in Messages) when it is already listed or is the project's own.
+            let listed = self.session.run("library.add", json!({"path": path})).is_ok();
+            self.show_panel("view.panel.projects");
             if parts.len() > 1 {
-                self.messages.push(format!("{} holds {} parts; opened {} (the rest open from the Components panel with Edit Part)", path.display(), parts.len(), parts[0].id));
+                self.messages.push(format!("{} holds {} parts, listed under Libraries in Projects{}; opened {}", path.display(), parts.len(), if listed { " (library added to the project)" } else { "" }, parts[0].id));
             }
             return self.pe_open(json!({"path": path, "part": parts[0].id}));
         }
@@ -1316,6 +1320,7 @@ impl eframe::App for Shell {
         self.component_links(&ctx);
         self.bom_window(&ctx);
         self.class_window(&ctx);
+        self.libs_window(&ctx);
         self.compare_chooser(&ctx);
         self.bpaste_window(&ctx);
         self.page_setup_window(&ctx);

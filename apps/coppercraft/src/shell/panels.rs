@@ -18,6 +18,7 @@ mod schprops;
 mod partedit;
 pub(super) use partedit::{PART_DOC, PeTool};
 mod project;
+mod project_libs;
 mod supplier;
 mod tables;
 
@@ -169,6 +170,8 @@ pub struct State {
     pub(in crate::shell) sch_mask: Option<(usize, Vec<u64>)>,
     /// Net Classes: the name typed for a new class.
     class_new: String,
+    /// The Add/Remove Library window is open.
+    pub(in crate::shell) libs_open: bool,
     /// The Object Class Explorer window is open, and the class kind it shows.
     pub(in crate::shell) classes_open: bool,
     class_kind: usize,

@@ -366,6 +366,8 @@ impl Shell {
                 _ => {}
             }
         }
+        // A new part's library is beside the project file, so an unsaved project is saved first.
+        save_project |= self.session.path.is_none() && parts.iter().any(|p| !self.session.part_files.contains_key(p));
         if save_project {
             self.dispatch("app.save_project");
             self.update_document_changes();

@@ -515,6 +515,7 @@ pub const BUILT: &[&str] = &[
     "app.new.library.schematic_library",
     // The footprint side of the part editor (shell/libdoc.rs).
     "app.new.library.pcb_library",
+    "sch.design.add_remove_library",
     "project.add_new_to_project.pcb_library",
     "edit.set_reference.pin1",
     "edit.set_reference.center",

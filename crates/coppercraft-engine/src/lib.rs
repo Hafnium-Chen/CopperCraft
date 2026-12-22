@@ -137,6 +137,8 @@ impl Session {
         self.project_generation = self.project_generation.wrapping_add(1);
         self.path = path;
         self.altium_source = None;
+        // The old project's parts must not be carried into this one.
+        self.project_parts.clear();
         self.load_project_parts();
         self.selection.clear();
         self.dirty = false;
@@ -160,6 +162,11 @@ impl Session {
         let p = self.path.as_ref()?;
         let file = coppercraft_model::file::locate(p).unwrap_or_else(|_| p.clone());
         Some(file.with_extension(coppercraft_parts::cclib::EXT))
+    }
+
+    /// Whether a component on a sheet came from library part `id`.
+    pub(crate) fn uses_part(&self, id: &str) -> bool {
+        self.project.sheets.iter().flat_map(|s| &s.items).any(|i| matches!(&i.kind, coppercraft_model::sch::Kind::Component(c) if c.lib_ref.eq_ignore_ascii_case(id)))
     }
 
     /// Put one project part into the library, replacing an older one with the same id.
@@ -190,16 +197,27 @@ impl Session {
     /// Reload the libraries a project lists and its own: pinned `.cclib` files first, then
     /// `<project>.cclib`, so the project's own parts win. Forget the previous project's.
     pub fn load_project_parts(&mut self) {
+        // With no folder yet, parts kept from a removed library exist only here.
+        let held: Vec<coppercraft_parts::Part> = if self.path.is_none() {
+            self.project_parts.iter().filter(|id| self.uses_part(id)).filter_map(|id| self.library.get(id).cloned()).collect()
+        } else {
+            vec![]
+        };
         self.library.parts.truncate(self.library.base);
         self.project_parts.clear();
-        let Some(file) = self.path.as_ref().map(|p| coppercraft_model::file::locate(p).unwrap_or_else(|_| p.clone())) else { return };
-        let dir = file.parent().map(std::path::Path::to_path_buf).unwrap_or_default();
+        // An unsaved project has no folder: only libraries listed by an absolute path (or url) load.
+        let dir = self.path.as_ref().map(|p| coppercraft_model::file::locate(p).unwrap_or_else(|_| p.clone())).and_then(|f| f.parent().map(std::path::Path::to_path_buf));
         let own = self.project_lib_path();
         let builtin = coppercraft_parts::starter();
         // A library entry names a file in the project folder, or (with a url) in the shared checkout.
         self.pinned.clear();
         for pin in self.project.libraries.clone().iter().filter(|l| !l.path.is_empty()) {
-            let at = if pin.url.is_empty() { dir.join(&pin.path) } else { self.cache.join(&pin.name).join(&pin.path) };
+            let at = match &dir {
+                _ if !pin.url.is_empty() => self.cache.join(&pin.name).join(&pin.path),
+                Some(dir) => dir.join(&pin.path),
+                None if std::path::Path::new(&pin.path).is_absolute() => pin.path.clone().into(),
+                None => continue,
+            };
             // A pinned folder (`.` or `passives`) loads every .cclib under it.
             let files = if !pin.url.is_empty() && commands::libs::is_folder(&pin.path) { cclib_files(&at) } else { vec![at] };
             for at in files {
@@ -225,6 +243,11 @@ impl Session {
                 self.add_project_part(p);
             }
         }
+        for p in held {
+            if self.library.get(&p.id).is_none() {
+                self.add_project_part(p);
+            }
+        }
     }
 
     /// Write `<project>.cclib`: the project's own parts and every library part the design uses,
@@ -244,9 +267,14 @@ impl Session {
                 }
             }
         }
-        let parts: Vec<coppercraft_parts::Part> = ids.iter().filter_map(|i| self.library.get(i).cloned()).collect();
+        let mut parts: Vec<coppercraft_parts::Part> = ids.iter().filter_map(|i| self.library.get(i).cloned()).collect();
         if parts.is_empty() {
             return Ok(None);
+        }
+        // A project part hidden by an added library's part of the same id stays in the file.
+        if let Ok(old) = coppercraft_parts::cclib::load(&path) {
+            let hidden = |o: &coppercraft_parts::Part| self.pinned.contains_key(&o.id) && !ids.iter().any(|i| i.eq_ignore_ascii_case(&o.id)) && self.library.get(&o.id) != Some(o);
+            parts.extend(old.into_iter().filter(hidden));
         }
         let text = coppercraft_parts::cclib::to_text(&parts);
         if std::fs::read_to_string(&path).ok().as_deref() != Some(text.as_str()) {
@@ -348,6 +376,9 @@ impl Session {
         (before.stamp, before.templates) = (self.project.stamp.clone(), self.project.templates.clone());
         let now = (std::mem::replace(&mut self.project, before), std::mem::replace(&mut self.editing, parts));
         self.project_generation = self.project_generation.wrapping_add(1);
+        if self.project.libraries != now.0.libraries {
+            self.load_project_parts();
+        }
         self.redo.push((title.clone(), now.0, now.1));
         self.dirty = true;
         self.edits += 1;
@@ -359,6 +390,9 @@ impl Session {
         (after.stamp, after.templates) = (self.project.stamp.clone(), self.project.templates.clone());
         let now = (std::mem::replace(&mut self.project, after), std::mem::replace(&mut self.editing, parts));
         self.project_generation = self.project_generation.wrapping_add(1);
+        if self.project.libraries != now.0.libraries {
+            self.load_project_parts();
+        }
         self.undo.push_back((title.clone(), now.0, now.1));
         self.dirty = true;
         self.edits += 1;
