@@ -37,7 +37,7 @@ fn reset(s: &mut Session, mut pick: impl FnMut(usize, usize, &sch::Component) ->
     json!({"reset": changed.len(), "was": changed})
 }
 
-cmd!(SCH_RESET_DESIGNATORS, "sch.tools.annotation.reset_schematic_designators", "Reset Schematic Designators", "Take every numbered designator back to its prefix and `?` (R12 -> R?), on every sheet. Run sch.tools.annotate afterwards to number them again from 1.", edits: true,
+cmd!(SCH_RESET_DESIGNATORS, "sch.tools.annotation.reset_schematic_designators", "Reset Schematic Designators", "Take every numbered designator back to its prefix and `?` (R12 -> R?), on every sheet. Run sch.tools.annotate afterwards to number them again from 1. Refused while a variant names one of them, as unnumbered parts cannot be told apart: use Force Annotate, which keeps the entries.", edits: true,
     example: json!({}),
     run: |s, _| Ok(reset(s, |_, _, _| true)));
 

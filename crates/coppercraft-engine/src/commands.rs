@@ -108,6 +108,8 @@ mod drag_push;
 mod drawing;
 mod blanket;
 mod sch_audit;
+mod variant_follow;
+pub(crate) use variant_follow::follow as follow_renames;
 mod sch_design;
 mod sch_more;
 mod edit2;

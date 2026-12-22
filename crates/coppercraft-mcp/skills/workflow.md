@@ -124,7 +124,10 @@ It also names parts with a special Altium type (such as No BOM), which come in a
    `project.variant.fit {"variant": "Lite", "designators": ["D1", "R5"], "fitted": false}`. `project.variant.set_active
    {"variant": "Lite"}` (null for the base design) picks the one the BOM, pick and place, IPC-2581, STEP and output jobs build when
    none is named; the BOM then lists the variant's `not_fitted` parts apart. `project.variant.list`, `.rename` and
-   `.remove` manage them; `project.variant.exclude {"designators": ["J1"]}` fits parts in every variant. A variant can also change a part instead of leaving it off:
+   `.remove` manage them. Variants name parts by designator and follow a part that is renamed or annotated (on the sheet or the board). A rename
+   that would lose an entry is refused: `sch.tools.annotation.reset_schematic_designators` on parts a variant names (use
+   `...force_annotate_all_schematics` to number again), or giving a part the name of one the variant treats differently (swap names with
+   `sch.back_annotate`). `project.variant.exclude {"designators": ["J1"]}` fits parts in every variant. A variant can also change a part instead of leaving it off:
    `project.variant.set_param {"variant": "Lite", "designator": "R1", "name": "Value", "value": "4k7"}` (an empty value
    removes the change), or `project.variant.alternate {"designator": "U2", "part": "<library id>"}` fits another library
    part with the same footprint: its value, description and order fields (MPN, Manufacturer, LCSC, Supplier and their part numbers) go to
@@ -341,7 +344,8 @@ It also names parts with a special Altium type (such as No BOM), which come in a
     In the app, 3 (View > 3D Layout Mode) shows the same, 2 goes back, 0 looks straight down and V,B flips the board.
     Fix and re-run until clean. Before ordering run `design.check {"board": 0}`:
     `ready: true` means outline, ERC, DRC, routing, MPNs, annotation, schematic sync, placement and keepouts all pass;
-    each failing check carries a `fix`. `examples/usb_led_board.json` is a complete USB-C, LDO, LED and button board
+    each failing check carries a `fix`. Schematic sync covers Value and the order numbers: after `sch.set_param` on a
+    part that is on the board, run `pcb.update_from_schematic` again. `examples/usb_led_board.json` is a complete USB-C, LDO, LED and button board
     built this way (pours, holes, text, design.check, outjob.run).
 11. **Save and output.** `project.save {"path": "led.ccprj"}`, then `export.gerbers {"board": 0, "dir": "gerbers"}` or
     `outjob.run {"board": 0}` (Gerbers, drill, BOM and pick-and-place zipped; `dir` defaults to the saved project's Project Outputs folder).
