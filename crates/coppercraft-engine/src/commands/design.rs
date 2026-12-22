@@ -385,6 +385,7 @@ cmd!(PCB_UPDATE, "pcb.update_from_schematic", "Update PCB Document", "Bring the 
         for ((((c, fp), id), sheet), want) in wanted.iter().zip(footprints).zip(ids).zip(sheet_of).zip(&wants) {
             let Some(mut fp) = fp else { continue };
             if b.components.iter().any(|k| k.designator == c.designator) { continue }
+            super::stackup::onto_board(&mut fp, b).map_err(|e| Error::Refused(format!("{}: {e}", c.designator)))?;
             for item in &mut fp.items {
                 if let pcb::Kind::Text(t) = &mut item.kind { t.text = t.text.replace(".Designator", &c.designator) }
             }
@@ -531,7 +532,8 @@ cmd!(EXPORT_GERBERS, "export.gerbers", "Gerber Files", "Write Gerber X2 layers, 
         coppercraft_gerber::check_vias(b).map_err(Error::Refused)?;
         let opts = coppercraft_gerber::Options { stem: a.stem, mechanical: a.mechanical, ..Default::default() };
         let files = coppercraft_gerber::export(b, &dir, &opts).map_err(|e| Error::Refused(format!("could not write Gerbers: {e}")))?;
-        let warnings = coppercraft_gerber::silk_warnings(b, &opts);
+        let mut warnings = coppercraft_gerber::silk_warnings(b, &opts);
+        warnings.extend(coppercraft_gerber::blind_warning(b));
         Ok(json!({"dir": dir, "files": files.iter().filter_map(|f| f.file_name()).map(|f| f.to_string_lossy().into_owned()).collect::<Vec<_>>(), "warnings": warnings}))
     });
 

@@ -128,6 +128,10 @@ cmd!(PCB_COMPONENT_SET, "pcb.component.set", "Component Properties", "Set a boar
                 return Err(Error::Refused(why));
             }
         }
+        let mut fp = fp;
+        if let Some(fp) = &mut fp {
+            super::stackup::onto_board(fp, b)?;
+        }
         let c = &mut *b.components[ci];
         if c.locked && a.locked != Some(false) && (a.x.is_some() || a.y.is_some() || a.rotation.is_some() || bottom.is_some()) {
             return Err(Error::Refused(format!("{0} is locked; unlock it first (pcb.unlock or locked: false) before moving it", c.designator)));
