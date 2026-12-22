@@ -183,3 +183,17 @@ fn paste_array_columns_count_down_each_column_first() {
     assert_eq!(labels, vec![("D0".into(), 5000, 3000), ("D1".into(), 5000, 2900), ("D2".into(), 5500, 3000), ("D3".into(), 5500, 2900)]);
     assert!(s.run("edit.paste_array", json!({"clipboard": clip, "at": [0, 0], "count": 300, "columns": 2})).unwrap_err().to_string().contains("from 1 to 500"));
 }
+
+#[test]
+fn paste_array_direction_picks_which_way_names_count() {
+    let mut s = led();
+    let id = s.run("sch.place.net_label", json!({"sheet": 0, "at": ["4000mil", "3000mil"], "text": "D0"})).unwrap()["id"].clone();
+    let clip = s.run("edit.copy", json!({"items": [{"in": "sheet", "sheet": 0, "id": id}]})).unwrap();
+    for (direction, want) in [("horizontal_first", ["D0", "D2", "D1", "D3"]), ("none", ["D0"; 4]), ("vertical_first", ["D0", "D1", "D2", "D3"])] {
+        let n = s.project.sheets[0].items.len();
+        s.run("edit.paste_array", json!({"clipboard": clip, "at": ["5000mil", "3000mil"], "count": 2, "columns": 2, "column_step": ["500mil", 0], "direction": direction, "sheet": 0})).unwrap();
+        let names: Vec<String> = s.project.sheets[0].items[n..].iter().filter_map(|i| if let sch::Kind::NetLabel(l) = &i.kind { Some(l.text.clone()) } else { None }).collect();
+        assert_eq!(names, want, "{direction}");
+    }
+    assert!(s.run("edit.paste_array", json!({"clipboard": clip, "at": [0, 0], "count": 1, "direction": "up"})).unwrap_err().to_string().contains("direction"));
+}

@@ -1,4 +1,4 @@
-//! The query box PCB Filter and SCH Filter share: the query with Ctrl+Enter, option rows, Apply
+//! The query box PCB Filter and SCH Filter share: the query with Ctrl+Enter (Cmd+Enter on a Mac), option rows, Apply
 //! and Clear, examples, and the result with its warnings. Only the options, the extra buttons and
 //! the command each panel runs differ.
 
@@ -24,7 +24,8 @@ pub(super) fn query_box(ui: &mut Ui, query: &mut String, intro: &str, hint: &str
     }
     options(ui);
     ui.horizontal(|ui| {
-        if ui.button("Apply").on_hover_text("Run the query (Ctrl+Enter)").clicked() {
+        let keys = ui.ctx().format_shortcut(&egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::Enter));
+        if ui.button("Apply").on_hover_text(format!("Run the query ({keys})")).clicked() {
             act = Act::Apply;
         }
         if ui.button("Clear").on_hover_text("Clear the query and the selection").clicked() {

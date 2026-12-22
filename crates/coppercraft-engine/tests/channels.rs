@@ -105,7 +105,7 @@ fn at(s: &Session, des: &str) -> coppercraft_model::geom::Point {
     s.project.boards[0].components.iter().find(|c| c.designator == des).unwrap_or_else(|| panic!("no {des} on the board")).placement.at
 }
 fn place(s: &mut Session, des: &str, x: i64) {
-    s.run("pcb.component.place", json!({"designator": des, "at": [format!("{x}mm"), "77mm"]})).unwrap();
+    s.run("pcb.component.place", json!({"board": 0, "designator": des, "at": [format!("{x}mm"), "77mm"]})).unwrap();
 }
 fn refusal(s: &mut Session, id: &str, v: Value) -> String {
     s.run(id, v).unwrap_err().to_string()
@@ -139,13 +139,13 @@ fn removing_a_copy_removes_only_its_parts() {
     let (first, last) = (at(&s, "R1.1"), at(&s, "R1.3"));
     let r2 = at(&s, "R2.3");
     // Without the middle symbol the third becomes channel 2: same parts, same places, new names.
-    s.run("edit.delete", json!({"items": [{"sheet": 0, "id": ids[1]}]})).unwrap();
+    s.run("edit.delete", json!({"items": [{"in": "sheet", "sheet": 0, "id": ids[1]}]})).unwrap();
     let r = update(&mut s);
     assert_eq!(on_board(&s), ["R1.1", "R1.2", "R10", "R11", "R12", "R2.1", "R2.2"], "{r}");
     assert_eq!(r["removed"].as_array().unwrap().len(), 2, "{r}");
     assert_eq!((at(&s, "R1.1"), at(&s, "R1.2"), at(&s, "R2.2")), (first, last, r2));
     // Down to one use: plain names again, still in place, and nothing left over.
-    s.run("edit.delete", json!({"items": [{"sheet": 0, "id": ids[0]}]})).unwrap();
+    s.run("edit.delete", json!({"items": [{"in": "sheet", "sheet": 0, "id": ids[0]}]})).unwrap();
     update(&mut s);
     assert_eq!(on_board(&s), ["R1", "R10", "R11", "R12", "R2"]);
     assert_eq!((at(&s, "R1"), at(&s, "R2")), (last, r2));
@@ -170,7 +170,7 @@ fn a_second_copy_keeps_the_first_ones_layout_and_variants() {
     assert_eq!(s.project.variants[0].not_fitted, ["R1.1", "R1.2"]);
     // Moving a symbol changes neither names nor links.
     let before = s.project.boards[0].clone();
-    s.run("edit.move", json!({"items": [{"sheet": 0, "id": first}], "by": ["0mil", "-4000mil"]})).unwrap();
+    s.run("edit.move", json!({"items": [{"in": "sheet", "sheet": 0, "id": first}], "dx": 0, "dy": "-4000mil"})).unwrap();
     let r = update(&mut s);
     assert_eq!((&r["added"], &r["removed"], &r["renamed"]), (&json!([]), &json!([]), &Value::Null), "{r}");
     let links = |b: &pcb::Board| b.components.iter().map(|c| (c.designator.clone(), c.unique_id.clone(), c.placement.at)).collect::<Vec<_>>();

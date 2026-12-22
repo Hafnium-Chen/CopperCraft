@@ -124,7 +124,7 @@ fn own_column(name: &str, what: &str) -> Result<()> {
     Ok(())
 }
 
-cmd!(SCH_COMPONENT_SET_PARAM, "sch.component.set_param", "Set Component Parameter", "Add or change a parameter of a schematic part, as in Altium's Properties panel. Name the part by `sheet` and `id` or by `designator`. `value` sets the value (a new name adds the parameter; `Designator` renames the part; a `Comment` of `=Value` shows the Value parameter). `new_name` renames the parameter. `visible` shows or hides it on the sheet; `show_name` draws `Name: value`; `at` (sheet point) or `by` (a move, e.g. [\"100mil\", 0]), `size`, `angle` and `justify` (bottom_left ... top_right) place its text. Parameters go to the BOM and to the footprint on Update PCB.", edits: true,
+cmd!(SCH_COMPONENT_SET_PARAM, "sch.component.set_param", "Set Component Parameter", "Add or change a parameter of a schematic part, as in Altium's Properties panel. Name the part by `sheet` and `id` or by `designator`. `value` sets the value (a new name adds the parameter; `Designator` renames the part; a `Comment` of `=Value` shows the Value parameter). `new_name` renames the parameter. `visible` shows or hides it on the sheet; `show_name` draws `Name: value`; `at` (sheet point) or `by` (a move, e.g. [\"100mil\", 0]), `size`, `angle` and `justify` (bottom_left ... top_right) place its text. Parameters go to the BOM and to the footprint on Update PCB. Automatic text placement keeps clear of other objects, and (a CopperCraft choice, not Altium's) a connector's comment that only repeats its library name is left off the sheet when there is no room for it.", edits: true,
     example: json!({"designator": "R1", "name": "Tolerance", "value": "1%", "visible": true}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -388,6 +388,20 @@ mod tests {
         lone.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": [0, 0], "designator": "R1", "value": "1k"})).unwrap();
         let coppercraft_model::sch::Kind::Component(c) = &lone.project.sheets[0].items[0].kind else { panic!() };
         assert_eq!(coppercraft_model::sch::component_labels_in(&lone.project.sheets[0], c), coppercraft_model::sch::component_labels(c));
+    }
+
+    #[test]
+    fn a_connector_comment_that_repeats_its_library_name_is_dropped_when_it_has_no_room() {
+        let mut s = Session::default();
+        let script: Vec<serde_json::Value> = serde_json::from_str(include_str!("../../../../examples/led-board/design.json")).unwrap();
+        let end = script.iter().position(|c| c["command"] == "project.save").unwrap_or(script.len());
+        s.run_script(&serde_json::Value::Array(script[..end].to_vec())).unwrap();
+        let sheet = &s.project.sheets[0];
+        let room = coppercraft_model::sch::LabelRoom::new(sheet);
+        let (_, j1) = s.project.sch_components().find(|(_, c)| c.designator == "J1").unwrap();
+        let (designator, comment) = room.labels(j1);
+        assert!(comment.is_none(), "J1's HDR-1x02-2.54 comment would sit on its wires: {comment:?}");
+        assert!(room.clear(j1, coppercraft_model::sch::label_rect(&designator)));
     }
 
     fn session() -> Session {

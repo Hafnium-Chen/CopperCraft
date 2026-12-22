@@ -26,7 +26,8 @@ impl Shell {
             self.messages.push("Smart PDF: nothing to print yet (add a schematic sheet or a board first)".into());
         }
         for id in ids {
-            if let Some(v) = self.engine(id, json!({"board": board, "path": dir})) {
+            let params = if id == "export.pdf.schematic" { self.page_setup_params(json!({"board": board, "path": dir})) } else { json!({"board": board, "path": dir}) };
+            if let Some(v) = self.engine(id, params) {
                 for w in v["warnings"].as_array().into_iter().flatten() {
                     self.messages.push(format!("  warning: {}", w.as_str().unwrap_or("")));
                 }
@@ -44,7 +45,7 @@ impl Shell {
                 self.messages.push("Print: nothing to print yet (add a schematic sheet or a board first)".into());
                 return;
             }
-            None => ("export.pdf.schematic", json!({"path": dir})),
+            None => ("export.pdf.schematic", self.page_setup_params(json!({"path": dir}))),
         };
         let Some(v) = self.engine(id, params) else { return };
         let Some(path) = v["path"].as_str().map(std::path::PathBuf::from) else { return };

@@ -710,7 +710,7 @@ fn sheet_doc(sheet: &Sheet, file: &str, renamed: &BTreeMap<String, String>, link
                 R::new(T::NetLabel).s("COLOR", LINE).s("FONTID", font).at(l.at).int("ORIENTATION", quarter(l.angle)).text("TEXT", &l.text)
             }
             Kind::PowerPort(p) => {
-                let style = [PowerStyle::Circle, PowerStyle::Arrow, PowerStyle::Bar, PowerStyle::Wave, PowerStyle::PowerGround, PowerStyle::SignalGround, PowerStyle::Earth].iter().position(|&s| s == p.style).unwrap_or(2);
+                let style = PowerStyle::ALL.iter().position(|&s| s == p.style).unwrap_or(2);
                 R::new(T::PowerPort).s("COLOR", LINE).int("STYLE", style as i64).at(p.at).int("ORIENTATION", quarter(p.angle)).s("SHOWNETNAME", if p.show_net { "T" } else { "F" }).text("TEXT", &p.net)
             }
             Kind::Port(p) => R::new(T::Port)

@@ -679,17 +679,37 @@ pub(crate) fn set_sch_param(s: &mut Session, sheet: usize, id: u64, name: &str, 
     if name.eq_ignore_ascii_case("designator") {
         return rename_sch_component(s, sheet, id, &value);
     }
-    let item = sheet_mut(s, sheet)?.items.iter().find(|i| i.id == Id(id)).ok_or_else(|| Error::Refused(format!("no item {id} on sheet {sheet}")))?;
+    let item = s.project.sheets.get(sheet).ok_or_else(|| Error::Refused(format!("no sheet {sheet}")))?.items.iter().find(|i| i.id == Id(id)).ok_or_else(|| Error::Refused(format!("no item {id} on sheet {sheet}")))?;
     let sch::Kind::Component(c) = &item.kind else { return Err(Error::Refused("not a component".into())) };
     let (lib, des, multi) = (c.lib_ref.clone(), c.designator.clone(), c.part_count > 1);
     let name = sheets::canonical(name);
-    for it in s.project.sheets.iter_mut().flat_map(|sh| &mut sh.items) {
-        let hit = it.id == Id(id) || (multi && matches!(&it.kind, sch::Kind::Component(u) if u.designator == des && u.lib_ref == lib && u.part_count > 1));
-        if hit && let sch::Kind::Component(u) = &mut it.kind {
+    let hit = |it: &sch::Item| it.id == Id(id) || (multi && matches!(&it.kind, sch::Kind::Component(u) if u.designator == des && u.lib_ref == lib && u.part_count > 1));
+    edit_sch_items(s, hit, |it| {
+        if let sch::Kind::Component(u) = &mut it.kind {
             sheets::set_param(&mut u.params, &name, value.clone());
         }
-    }
+    });
     Ok(())
+}
+
+/// Runs `f` on every schematic item `hit` picks. Only the sheets and items it picks are copied:
+/// the rest stay shared with the undo snapshot.
+pub(crate) fn edit_sch_items(s: &mut Session, hit: impl Fn(&sch::Item) -> bool, mut f: impl FnMut(&mut sch::Item)) {
+    for sheet in s.project.sheets.iter_mut().filter(|sh| sh.items.iter().any(|i| hit(i))) {
+        for it in sheet.items.iter_mut().filter(|i| hit(i)) {
+            f(it);
+        }
+    }
+}
+
+/// Runs `f` on every schematic part `hit` picks, copying only the sheets and items it changes.
+pub(crate) fn edit_sch_parts(s: &mut Session, hit: impl Fn(&sch::Component) -> bool, mut f: impl FnMut(&mut sch::Component)) {
+    let part = |i: &sch::Item| matches!(&i.kind, sch::Kind::Component(c) if hit(c));
+    edit_sch_items(s, part, |i| {
+        if let sch::Kind::Component(c) = &mut i.kind {
+            f(c);
+        }
+    });
 }
 
 /// Rename all units of the selected schematic component's package.
@@ -699,13 +719,7 @@ pub(crate) fn rename_sch_component(s: &mut Session, sheet: usize, id: u64, name:
     let old = std::mem::replace(&mut c.designator, name.to_string());
     if c.part_count > 1 {
         let lib = c.lib_ref.clone();
-        for item in s.project.sheets.iter_mut().flat_map(|sheet| &mut sheet.items) {
-            if let sch::Kind::Component(unit) = &mut item.kind
-                && unit.designator == old && unit.lib_ref == lib && unit.part_count > 1
-            {
-                unit.designator = name.to_string();
-            }
-        }
+        edit_sch_parts(s, |u| u.designator == old && u.lib_ref == lib && u.part_count > 1, |u| u.designator = name.to_string());
     }
     Ok(())
 }
