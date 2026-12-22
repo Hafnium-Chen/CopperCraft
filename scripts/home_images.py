@@ -1,13 +1,13 @@
 """Draws the Home page example pictures. Run through scripts/home-images.sh, which passes the
 coppercraft-cli binary. Each example's command script runs in an MCP session (files it would
 write are skipped), the board is rendered in 3D with the same headless renderer the MCP
-screenshot tool uses, then cropped to a 16:10 card, scaled and palette-optimised."""
+screenshot tool uses, then cropped to a 2:1 card, scaled and palette-optimised."""
 import base64, io, json, subprocess, sys, tempfile
 from pathlib import Path
 from PIL import Image
 
 CLI, ROOT = sys.argv[1], Path(sys.argv[2])
-W, H = 720, 450  # twice the card's usual size, for sharp edges on high-DPI screens
+W, H = 720, 360  # twice the card's usual size, for sharp edges on high-DPI screens
 # (picture name, script, 3D view). Only our own boards in examples/ belong here.
 EXAMPLES = [
     ("led-board", "examples/led-board/design.json", "iso"),
@@ -65,10 +65,10 @@ def card(img):
     solid = Image.new("RGB", img.size, bg)
     from PIL import ImageChops
     box = ImageChops.difference(img, solid).point(lambda v: 255 if v > 12 else 0).convert("L").getbbox() or (0, 0, *img.size)
-    # A 16:10 window around the board that fills most of the card, kept inside the render so the
+    # A 2:1 window around the board that fills most of the card, kept inside the render so the
     # background gradient is never padded with a flat colour.
     bw, bh = box[2] - box[0], box[3] - box[1]
-    w = min(max(bw / 0.74, bh / 0.70 * W / H), img.width, img.height * W / H)
+    w = min(max(bw / 0.90, bh / 0.84 * W / H), img.width, img.height * W / H)
     h = w * H / W
     x = min(max((box[0] + box[2]) / 2 - w / 2, 0), img.width - w)
     y = min(max((box[1] + box[3]) / 2 - h / 2, 0), img.height - h)

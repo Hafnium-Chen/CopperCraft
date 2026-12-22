@@ -554,8 +554,8 @@ fn tile(ui: &mut egui::Ui, glyph: &str, title: &str, about: &str) -> bool {
 /// An example: its picture over a title and a line of help; the border warms on hover.
 fn example_card(ui: &mut egui::Ui, w: f32, e: &Example, picture: Option<&TextureHandle>) -> bool {
     let t = solidcraft_theme::Tokens::get();
-    let pic_h = (w * 0.625).round();
-    let (r, resp) = ui.allocate_exact_size(vec2(w, pic_h + 74.0), Sense::click());
+    let pic_h = (w * 0.5).round();
+    let (r, resp) = ui.allocate_exact_size(vec2(w, pic_h + 66.0), Sense::click());
     let hover = resp.hovered();
     let p = ui.painter();
     p.rect(r, 8.0, if hover { t.file_rail_hover } else { t.file_surface }, Stroke::new(1.0, if hover { COPPER } else { t.file_border }), StrokeKind::Inside);
@@ -575,7 +575,7 @@ fn example_card(ui: &mut egui::Ui, w: f32, e: &Example, picture: Option<&Texture
         p.text(pos2(r.right() - 16.0, pic.bottom() + 20.0), Align2::RIGHT_CENTER, "Open example", FontId::proportional(12.0), COPPER);
     }
     let about = wrapped(ui, e.about, 12.0, t.file_dim, w - 32.0, 2);
-    ui.painter().galley(pos2(r.left() + 16.0, pic.bottom() + 36.0), about, t.file_dim);
+    ui.painter().galley(pos2(r.left() + 16.0, pic.bottom() + 34.0), about, t.file_dim);
     resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
 }
 
@@ -690,7 +690,7 @@ mod tests {
             assert!(images.contains(e.path), "{}: scripts/home_images.py does not draw {}", e.name, e.path);
             let pic = image::load_from_memory(e.picture).unwrap_or_else(|err| panic!("{}: bad picture: {err}", e.name));
             assert!(e.picture.len() < 150 * 1024, "{}: picture is {} KB, aim under 150", e.name, e.picture.len() / 1024);
-            assert_eq!(pic.width() * 10, pic.height() * 16, "{}: pictures are 16:10", e.name);
+            assert_eq!(pic.width(), pic.height() * 2, "{}: pictures are 2:1", e.name);
             assert!(!e.about.is_empty() && !e.about.contains('\u{2014}'));
         }
     }
