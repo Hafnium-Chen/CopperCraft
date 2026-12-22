@@ -64,9 +64,13 @@ pub fn render_new(project: &Project) -> Result<(Vec<(String, Vec<u8>)>, Report),
             return Err(Error::Read { path: file.clone(), msg: format!("part {} has a Type or lock set, which Altium export cannot write yet (set Type back to Standard and unlock it with sch.set_property)", c.designator) });
         }
         let bytes = sheet_doc(sheet, &project.images, file, &renamed, &mut links, &mut report).map_err(|e| Error::Read { path: file.clone(), msg: e.to_string() })?;
+        report.warnings.extend(super::sch::off_sheet_warning(file, sheet));
         files.push((file.clone(), bytes));
     }
     for (board, file) in project.boards.iter().zip(&board_files) {
+        if !board.arrays.is_empty() {
+            report.warnings.push(format!("{file}: board {} is a panel, and only its own items are written, not the copies of the boards it embeds: add an Embedded Board Array of that board's .PcbDoc in Altium", board.name));
+        }
         let bytes = board_doc(board, &project.models, file, &links, &mut report).map_err(|msg| Error::Read { path: file.clone(), msg })?;
         files.push((file.clone(), bytes));
     }

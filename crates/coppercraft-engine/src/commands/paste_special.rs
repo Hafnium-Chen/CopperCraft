@@ -50,13 +50,14 @@ cmd!(PASTE_SPECIAL, "edit.paste_special", "Paste Special", "Paste a clipboard fr
             let b = s.project.boards.get(target).map(|x| &**x).ok_or_else(|| Error::Refused(format!("no board {target}")))?;
             let l = layer(b, l)?;
             let last = pcb::Layer::Copper(b.stack.copper_count().max(2) as u8 - 1);
+            let was_last = clip.last_copper.map_or(last, pcb::Layer::Copper);
             for i in &mut clip.board_items {
                 let copper = i.net.is_some() || matches!(i.kind, pcb::Kind::Pour(_));
                 if copper && !l.is_copper() {
                     return Err(Error::Refused(format!("the clipboard has copper on a net and {l:?} is not copper: paste onto a copper layer, or set keep_nets false")));
                 }
                 if let pcb::Kind::Text(t) = &mut i.kind {
-                    move_text(t, l, last, true);
+                    move_text(t, l, was_last, last, true);
                 } else if let Some(at) = on_layer(&mut i.kind) {
                     *at = l;
                 }
@@ -154,6 +155,20 @@ mod tests {
         assert!(c.designator == "R?" && silk(c) > 0);
         // A track on a net cannot go to a silk layer while it keeps its net.
         assert!(s.run("edit.paste_special", json!({"clipboard": clip, "at": [0, 0], "layer": "top_overlay"})).is_err());
+    }
+
+    #[test]
+    fn bottom_text_still_reads_on_a_board_with_more_or_fewer_layers() {
+        let mut s = board();
+        s.run("pcb.board.add", json!({"name": "Four"})).unwrap();
+        s.run("pcb.stackup", json!({"board": 1, "layers": 4})).unwrap();
+        for (from, to, last) in [(0, 1, 3), (1, 0, 1)] {
+            let id = s.run("pcb.place.text", json!({"board": from, "at": ["10mm", "10mm"], "text": "REV A", "layer": "bottom"})).unwrap()["id"].clone();
+            let clip = s.run("edit.copy", json!({"items": [{"in": "board", "board": from, "id": id}]})).unwrap();
+            s.run("edit.paste_special", json!({"clipboard": clip, "at": ["20mm", "20mm"], "board": to, "layer": "bottom"})).unwrap();
+            let pcb::Kind::Text(t) = &s.project.boards[to].items.last().unwrap().kind else { panic!() };
+            assert_eq!((t.layer, t.mirror), (pcb::Layer::Copper(last), true), "board {from} to {to}");
+        }
     }
 
     #[test]

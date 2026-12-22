@@ -440,3 +440,33 @@ fn a_free_pad_ends_a_pushed_line() {
     assert_eq!(moved, &ids[1..], "the piece before the pad is not part of the pushed line");
     assert_eq!(path.first(), Some(&p(10.0, 11.5)));
 }
+
+#[test]
+fn a_line_with_copper_joined_between_its_ends_is_not_shoved() {
+    let line = [p(10.0, 13.0), p(10.0, 11.0), p(10.7, 10.3), p(19.3, 10.3), p(20.0, 11.0), p(20.0, 13.0)];
+    for (what, from, to, width, x, dir) in [("a branch at its middle", p(15.0, 10.3), p(15.0, 12.0), 0.25, 14.0, -1.0), ("a thinner branch at a corner", line[3], p(19.3, 8.5), 0.1, 19.0, -1.0)] {
+        let mut b = board();
+        pad(&mut b, 1, line[0], 1.0);
+        pad(&mut b, 1, line[5], 1.0);
+        track(&mut b, 1, &line);
+        let id = Id(next_id(&b));
+        b.items.push(Item { id, origin: None, net: Some(NetId(1)), kind: Kind::Track { layer: Layer::Copper(0), a: from, b: to, width: mm(width) } }.into());
+        // A track dropped on the line, clear of the branch.
+        let y = if x > 18.0 { 10.45 } else { 10.3 };
+        let dragged = track(&mut b, 0, &[p(12.0, y), p(x, y)]);
+        let moved = push_aside(&b, &dragged, p(0.0, dir));
+        assert!(moved.is_err(), "{what}: {moved:?}");
+    }
+}
+
+#[test]
+fn a_via_line_with_a_branch_at_its_middle_stays_put() {
+    let mut b = board();
+    pad(&mut b, 1, p(19.0, 10.4), 1.0);
+    via(&mut b, 1, p(15.0, 10.4));
+    track(&mut b, 1, &[p(19.0, 10.4), p(15.0, 10.4)]);
+    track(&mut b, 1, &[p(17.0, 10.4), p(17.0, 12.0)]);
+    let mut r = route(&b, Mode::Shove);
+    let prop = r.move_to(p(15.5, 10.0));
+    assert!(!prop.moved.iter().any(|m| matches!(m, Moved::Via { .. })), "{:?}", prop.moved);
+}
