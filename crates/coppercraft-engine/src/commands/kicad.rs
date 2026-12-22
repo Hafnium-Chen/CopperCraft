@@ -8,7 +8,7 @@ pub fn all() -> Vec<&'static Command> {
     vec![&EXPORT_KICAD]
 }
 
-cmd!(EXPORT_KICAD, "export.kicad", "KiCad Project", "Write the project into `dir` as a KiCad 10 project: .kicad_pro, schematics, boards (with pours, nets, 3D models for standard chip footprints), a footprint and symbol library, and a .kicad_dru for design rules. `unmapped_rules` lists design rules KiCad cannot express and `warnings` lists what it could not write (copper, mask, variants, compile masks, repeated sheets), naming the parts (nothing is dropped silently). A relative `dir` is taken from the project's folder (or the working folder when unsaved).", edits: false,
+cmd!(EXPORT_KICAD, "export.kicad", "KiCad Project", "Write the project into `dir` as a KiCad 10 project: .kicad_pro, schematics, boards (with pours, nets, 3D models for standard chip footprints), a footprint and symbol library, and a .kicad_dru for design rules. `unmapped_rules` lists design rules KiCad cannot express and `warnings` lists panels, which are written without the boards on them, and what it could not write (copper, mask, variants, compile masks, repeated sheets), naming the parts (nothing is dropped silently). A relative `dir` is taken from the project's folder (or the working folder when unsaved).", edits: false,
     example: json!({"dir": "kicad", "name": "MyBoard"}),
     run: |s, v| {
         #[derive(Deserialize)]
