@@ -342,6 +342,10 @@ fn layer_of(name: &str) -> Option<Layer> {
         "F.SilkS" | "F.Silkscreen" => Layer::TopOverlay,
         "B.SilkS" | "B.Silkscreen" => Layer::BottomOverlay,
         "F.CrtYd" | "F.Courtyard" => Layer::COURTYARD,
+        "F.Mask" => Layer::TopSolder,
+        "B.Mask" => Layer::BottomSolder,
+        "F.Paste" => Layer::TopPaste,
+        "B.Paste" => Layer::BottomPaste,
         "F.Fab" => Layer::Mechanical(13),
         "B.Fab" => Layer::Mechanical(12),
         _ => return None,
@@ -468,6 +472,13 @@ fn pad(c: &Node, ids: &mut Ids, items: &mut Vec<Item>, warnings: &mut Vec<String
         Node::List(v) => v.iter().skip(1).filter_map(Node::text).collect(),
         _ => vec![],
     }).unwrap_or_default();
+    // `F.Cu`, `*.Cu` and `F&B.Cu` all name the front; a pad with no layer list is an ordinary front pad.
+    let on = |side: &str, kind: &str| layers.iter().any(|l| l.strip_suffix(kind).is_some_and(|p| p.strip_suffix('.').is_some_and(|p| p == side || p == "*" || p == "F&B")));
+    let (front, back, mask, paste) = if layers.is_empty() { (true, false, true, true) } else { (on("F", "Cu"), on("B", "Cu"), on("F", "Mask") || on("B", "Mask"), on("F", "Paste") || on("B", "Paste")) };
+    let who = match c.arg(0).unwrap_or("") {
+        "" => "an unnumbered pad".to_string(),
+        n => format!("pad {n}"),
+    };
     let through = matches!(kind, "thru_hole" | "np_thru_hole");
     // Our slots run along the pad's X: a KiCad slot along Y turns the pad (but not a custom pad's
     // own shapes) a quarter turn.
@@ -479,8 +490,11 @@ fn pad(c: &Node, ids: &mut Ids, items: &mut Vec<Item>, warnings: &mut Vec<String
     });
     let layer = if through || hole.is_some() {
         Layer::MultiLayer
-    } else if layers.contains(&"B.Cu") && !layers.contains(&"F.Cu") && !layers.contains(&"*.Cu") {
-        Layer::Copper(1)
+    } else if !front && back {
+        // A footprint layer counts copper from the top, so there is none that is the bottom of
+        // every board it may be placed on.
+        warnings.push(format!("{who} is only on the back copper and was left out; add it in the footprint editor on your board's bottom layer"));
+        return;
     } else {
         Layer::Copper(0)
     };
@@ -505,16 +519,42 @@ fn pad(c: &Node, ids: &mut Ids, items: &mut Vec<Item>, warnings: &mut Vec<String
     }
     let angle = norm(at.2 + if turned { 90.0 } else { 0.0 });
     let margin = |n: &str| child_text(c, n).and_then(|s| s.parse::<f64>().ok()).map(mm);
-    let expansion = pcb::Expansion { mask: margin("solder_mask_margin"), paste: margin("solder_paste_margin") };
+    let mut expansion = pcb::Expansion { mask: margin("solder_mask_margin"), paste: margin("solder_paste_margin") };
     if c.find("drill").and_then(|d| d.find("offset")).is_some() {
         warnings.push(format!("pad {} has an offset drill; the hole was centred", c.arg(0).unwrap_or("")));
     }
     let origin = fp((at.0, at.1));
+    if layer != Layer::MultiLayer {
+        if !front {
+            // No copper: a mask or paste opening of its own.
+            let mut any = false;
+            for (side, kind, l, grow) in [("F", "Paste", Layer::TopPaste, expansion.paste), ("F", "Mask", Layer::TopSolder, expansion.mask), ("B", "Paste", Layer::BottomPaste, expansion.paste), ("B", "Mask", Layer::BottomSolder, expansion.mask)] {
+                let outline = outline(shape, size, origin, angle, grow.unwrap_or(0));
+                if on(side, kind) && outline.len() >= 3 {
+                    items.push(ids.item(Kind::Region { layer: l, polygon: Polygon { outline, holes: vec![] }, kind: RegionKind::Copper }));
+                    any = true;
+                }
+            }
+            if !any {
+                warnings.push(format!("{who} has no copper, mask or paste layer and was left out"));
+            }
+            return;
+        }
+        // Shrinking a pad to nothing is how an opening is left off.
+        let none = Some(-(size.x.min(size.y) + 1) / 2);
+        if !mask {
+            expansion.mask = none;
+        }
+        if !paste {
+            expansion.paste = none;
+        }
+    }
     items.push(ids.item(Kind::Pad(Pad { name: c.arg(0).unwrap_or("").into(), at: origin, angle, layer, shape, size, bottom: None, expansion, hole, net: None })));
     // A custom pad is its anchor plus copper shapes, which come in the pad's own frame.
     if let Some(prims) = c.find("primitives") {
         let local = |p: (f64, f64)| origin + pt(mm(p.0), mm(-p.1)).rotated(norm(at.2));
         let mut shapes = 0;
+        let mut dropped: Vec<&str> = vec![];
         let Node::List(v) = prims else { return };
         for g in v {
             let w = width_of(g);
@@ -546,13 +586,47 @@ fn pad(c: &Node, ids: &mut Ids, items: &mut Vec<Item>, warnings: &mut Vec<String
                     items.push(ids.item(Kind::Region { layer: Layer::Copper(0), polygon: Polygon { outline: pts, holes: vec![] }, kind: RegionKind::Copper }));
                     shapes += 1;
                 }
-                _ => {}
+                other => dropped.extend(other),
             }
         }
+        if !dropped.is_empty() {
+            warnings.push(format!("custom {who}: {} shapes were dropped ({}); draw them in the footprint editor", dropped.len(), dropped.join(", ")));
+        }
         if shapes == 0 {
-            warnings.push(format!("custom pad {} kept only its anchor shape", c.arg(0).unwrap_or("")));
+            warnings.push(format!("custom {who} kept only its anchor shape"));
+        } else if mask || paste {
+            warnings.push(format!("custom {who}: the mask and paste openings cover only its anchor, not the added copper; add openings in the footprint editor"));
         }
     }
+}
+
+/// A pad's outline grown by `grow`, empty when nothing is left: each corner is an arc of the
+/// shape's corner radius (none for a rectangle, one straight cut for an octagon).
+fn outline(shape: PadShape, size: Point, at: Point, angle: f64, grow: i64) -> Vec<Point> {
+    let (w, h) = (size.x + 2 * grow, size.y + 2 * grow);
+    if w <= 0 || h <= 0 {
+        return vec![];
+    }
+    let short = w.min(h) as f64;
+    let (r, steps) = match shape {
+        PadShape::Rect => (0.0, 0),
+        PadShape::Round => (short / 2.0, 6),
+        PadShape::RoundRect(pct) => (short * f64::from(pct) / 200.0, 6),
+        PadShape::Octagon => (short * 0.29, 1),
+    };
+    let mut pts: Vec<Point> = vec![];
+    for (quarter, (sx, sy)) in [(1.0, 1.0), (-1.0, 1.0), (-1.0, -1.0), (1.0, -1.0)].into_iter().enumerate() {
+        let (cx, cy) = (sx * (w as f64 / 2.0 - r), sy * (h as f64 / 2.0 - r));
+        for k in 0..=steps {
+            let a = (quarter as f64 + f64::from(k) / f64::from(steps.max(1))) * std::f64::consts::FRAC_PI_2;
+            let p = if steps == 0 { pt(cx.round() as i64, cy.round() as i64) } else { pt((cx + r * a.cos()).round() as i64, (cy + r * a.sin()).round() as i64) };
+            let p = at + p.rotated(angle);
+            if pts.last() != Some(&p) && pts.first() != Some(&p) {
+                pts.push(p);
+            }
+        }
+    }
+    pts
 }
 
 // ------------------------------------------------------------------ import
@@ -600,7 +674,9 @@ pub fn import(symbols: &Path, footprints: &[PathBuf], opts: &Options) -> Result<
                 imp.part.model3d = p.model3d.clone();
                 imp.warnings.extend(p.warnings.iter().cloned());
                 if let Err(e) = check_pairing(&imp.part) {
-                    report.skipped.push((name, e));
+                    // A pad left out is why its pin has none.
+                    let why: Vec<&str> = p.warnings.iter().filter(|w| w.contains("left out")).map(String::as_str).collect();
+                    report.skipped.push((name, if why.is_empty() { e } else { format!("{e} ({})", why.join("; ")) }));
                     continue;
                 }
                 report.parts.push(imp);
