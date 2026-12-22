@@ -501,6 +501,7 @@ pub const BUILT: &[&str] = &[
     "project.add_existing_to_project",
     "project.remove_from_project",
     "project.project_options",
+    "sch.tools.net_identifier_scope",
     "project.version_control.diff",
     "project.version_control.revert",
     "app.save_copy_as",
