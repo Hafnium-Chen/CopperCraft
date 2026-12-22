@@ -337,7 +337,7 @@ impl Shell {
     /// Right-click on a board component with the select tool: Edit Footprint, as Altium's
     /// component menu. Runs after the canvas has handled the click.
     pub(super) fn lib_board_menu(&mut self, resp: &egui::Response, raw: Option<Point>, tol: Coord) {
-        if self.tool != Tool::Select || self.pe_active().is_some() {
+        if self.tool != Tool::Select || self.pe_active().is_some() || self.plan_on() {
             return;
         }
         let Some(board) = self.board_index() else { return };

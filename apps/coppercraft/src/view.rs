@@ -950,21 +950,6 @@ pub fn default_layer_color(l: pcb::Layer, copper: usize) -> Color32 {
     }
 }
 
-fn swap_side(l: pcb::Layer, copper: usize) -> pcb::Layer {
-    use pcb::Layer::*;
-    let last = copper.max(2) as u8 - 1;
-    match l {
-        Copper(n) => Copper(last - n.min(last)),
-        TopOverlay => BottomOverlay,
-        BottomOverlay => TopOverlay,
-        TopPaste => BottomPaste,
-        BottomPaste => TopPaste,
-        TopSolder => BottomSolder,
-        BottomSolder => TopSolder,
-        l => l,
-    }
-}
-
 /// Altium's default name for a layer on a board with `copper` copper layers.
 pub fn layer_name(l: pcb::Layer, copper: usize) -> String {
     use pcb::Layer::*;
@@ -1030,7 +1015,7 @@ fn primitives(b: &pcb::Board) -> Vec<(pcb::Layer, pcb::Kind, Option<pcb::NetId>)
         let pl = c.placement.xf();
         for i in &c.footprint.items {
             let mut k = i.kind.clone();
-            let side = |l: pcb::Layer| if pl.mirror { swap_side(l, copper) } else { l };
+            let side = |l: pcb::Layer| if pl.mirror { coppercraft_render::swap_side(l, copper) } else { l };
             match &mut k {
                 pcb::Kind::Track { layer, a, b, .. } => (*layer, *a, *b) = (side(*layer), pl.apply(*a), pl.apply(*b)),
                 pcb::Kind::Arc { layer, arc, .. } => {
@@ -1313,6 +1298,28 @@ impl BoardCache {
     }
 }
 
+fn bottom_side(l: pcb::Layer) -> bool {
+    matches!(l, pcb::Layer::BottomOverlay | pcb::Layer::BottomPaste | pcb::Layer::BottomSolder | pcb::Layer::BOTTOM_COURTYARD)
+}
+
+/// Paint order: bottom side and inner layers, then top, overlays. The active layer goes on
+/// top of its kind: active copper over the other copper but still under pads, mask and the
+/// overlays (copper is drawn see-through, so silk under it would turn orange); any other
+/// active layer goes last.
+fn paint_order(mut order: Vec<pcb::Layer>, active: pcb::Layer) -> Vec<pcb::Layer> {
+    order.sort_by_key(|l| match l {
+        _ if *l == active && matches!(l, pcb::Layer::Copper(_) | pcb::Layer::Plane(_)) => 15,
+        _ if *l == active => 30,
+        _ if bottom_side(*l) => 0,
+        pcb::Layer::Copper(n) => 10 - (*n as i32).min(9),
+        pcb::Layer::MultiLayer => 20,
+        pcb::Layer::TopSolder | pcb::Layer::TopPaste => 21,
+        pcb::Layer::TopOverlay => 22,
+        _ => 23,
+    });
+    order
+}
+
 /// Draw the board, bottom layers first and the active layer on top. With `hl`, that net is
 /// drawn as is and everything else dimmed, as Altium does for a highlighted net.
 pub fn board(p: &egui::Painter, xf: &Xf, b: &pcb::Board, layers: &[LayerLook], active: pcb::Layer, hl: Option<pcb::NetId>) {
@@ -1333,22 +1340,8 @@ pub fn board_cached(p: &egui::Painter, xf: &Xf, cache: &mut BoardCache, b: &pcb:
     let on_screen = cache.cull([xf.world(clip.left_top()), xf.world(clip.right_bottom())].into_iter().collect());
     let visible = |l: pcb::Layer| layers.iter().find(|x| x.layer == l).is_none_or(|x| x.visible);
     let color = |l: pcb::Layer| layers.iter().find(|x| x.layer == l).map(|x| x.color).unwrap_or(rgb(0xC0C0C0));
-    // Paint order: bottom side and inner layers, then top, overlays. The active layer goes on
-    // top of its kind: active copper over the other copper but still under pads, mask and the
-    // overlays (copper is drawn see-through, so silk under it would turn orange); any other
-    // active layer goes last.
-    let mut order: Vec<pcb::Layer> = layers.iter().map(|l| l.layer).collect();
-    order.sort_by_key(|l| match l {
-        _ if *l == active && matches!(l, pcb::Layer::Copper(_) | pcb::Layer::Plane(_)) => 15,
-        _ if *l == active => 30,
-        pcb::Layer::BottomOverlay | pcb::Layer::BottomPaste | pcb::Layer::BottomSolder => 0,
-        pcb::Layer::Copper(n) => 10 - (*n as i32).min(9),
-        pcb::Layer::MultiLayer => 20,
-        pcb::Layer::TopSolder | pcb::Layer::TopPaste => 21,
-        pcb::Layer::TopOverlay => 22,
-        _ => 23,
-    });
-    let bottom = |l: pcb::Layer| matches!(l, pcb::Layer::BottomOverlay | pcb::Layer::BottomPaste | pcb::Layer::BottomSolder);
+    let order = paint_order(layers.iter().map(|l| l.layer).collect(), active);
+    let bottom = bottom_side;
     let last_copper = layers.iter().filter_map(|l| if let pcb::Layer::Copper(n) = l.layer { Some(n) } else { None }).max();
     let from_below = bottom(active) || matches!(active, pcb::Layer::Copper(n) if n > 0 && Some(n) == last_copper);
     let show_holes = visible(pcb::Layer::MultiLayer);
@@ -1357,7 +1350,7 @@ pub fn board_cached(p: &egui::Painter, xf: &Xf, cache: &mut BoardCache, b: &pcb:
         if !visible(l) {
             continue;
         }
-        // Bottom overlay, paste and mask read dimmed through the board while working from the
+        // Bottom overlay, paste, mask and courtyards read dimmed through the board while working from the
         // top, as in Altium, so the far side's silk does not mix with top copper into a red ghost.
         let c = if bottom(l) && !from_below { color(l).gamma_multiply(0.35) } else { color(l) };
         let Some((_, indices)) = cache.layers.iter().find(|x| x.0 == l) else { continue };
@@ -1383,7 +1376,7 @@ pub fn board_cached(p: &egui::Painter, xf: &Xf, cache: &mut BoardCache, b: &pcb:
         for c in &b.components {
             let pl = c.placement.xf();
             for body in c.footprint.bodies.iter().filter(|x| x.outline.len() > 2) {
-                let l = if pl.mirror { swap_side(body.layer, copper) } else { body.layer };
+                let l = if pl.mirror { coppercraft_render::swap_side(body.layer, copper) } else { body.layer };
                 if visible(l) {
                     p.add(Shape::closed_line(body.outline.iter().map(|q| xf.p(pl.apply(*q))).collect(), Stroke::new(1.0, color(l))));
                 }
@@ -2347,6 +2340,23 @@ mod tests {
         let shapes = scene(|p| sheet_glow(p, &xf, &cache, &sheet, &[1, 2], glow, 2.5));
         let strokes: Vec<Color32> = shapes.iter().filter_map(|s| if let Shape::Path(path) = s { if let egui::epaint::ColorMode::Solid(c) = path.stroke.color { Some(c) } else { None } } else { None }).collect();
         assert_eq!(strokes, vec![glow, glow], "net-coloured wires take the highlight colour");
+    }
+
+    /// A bottom-side part's courtyard is on the bottom courtyard layer, painted below the top
+    /// copper and dimmed with the far side; the top one stays above.
+    #[test]
+    fn courtyards_follow_their_part_in_layer_and_paint_order() {
+        use pcb::Layer::*;
+        let line = pcb::Item { id: coppercraft_model::Id(1), origin: None, net: None, kind: pcb::Kind::Track { layer: pcb::Layer::COURTYARD, a: pt(0, 0), b: pt(1_000_000, 0), width: 50_000 } };
+        let part = |mirror| pcb::Component { id: coppercraft_model::Id(2), origin: None, designator: "C1".into(), placement: coppercraft_model::geom::BoardPlacement { at: pt(0, 0), rotation: 0.0, mirror }, footprint: coppercraft_model::pcb::Footprint { items: vec![line.clone()], ..Default::default() }, params: vec![], unique_id: String::new(), locked: false };
+        let b = pcb::Board { components: vec![part(false).into(), part(true).into()], ..Default::default() };
+        let layers: Vec<pcb::Layer> = primitives(&b).into_iter().map(|p| p.0).collect();
+        assert_eq!(layers, [Mechanical(15), Mechanical(16)]);
+        let order = paint_order(vec![Copper(0), Copper(1), Mechanical(15), Mechanical(16), TopOverlay], Copper(0));
+        let at = |l| order.iter().position(|x| *x == l).unwrap();
+        assert!(at(Mechanical(16)) < at(Copper(1)) && at(Mechanical(16)) < at(Copper(0)), "{order:?}");
+        assert!(at(Mechanical(15)) > at(TopOverlay), "{order:?}");
+        assert!(bottom_side(Mechanical(16)) && !bottom_side(Mechanical(15)));
     }
 
     /// A part with one 3D body, a 2 mm square on Mechanical 13, and a Comment of 10k.

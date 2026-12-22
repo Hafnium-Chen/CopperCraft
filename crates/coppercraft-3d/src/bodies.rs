@@ -188,12 +188,12 @@ fn courtyard(c: &Component) -> Rect {
     let mut r = Rect::EMPTY;
     for i in &c.footprint.items {
         match &i.kind {
-            Kind::Track { layer, a, b, .. } if *layer == Layer::COURTYARD => {
+            Kind::Track { layer, a, b, .. } if layer.is_courtyard() => {
                 r.add(*a);
                 r.add(*b);
             }
-            Kind::Arc { layer, arc, .. } if *layer == Layer::COURTYARD => arc.flatten(10_000).into_iter().for_each(|p| r.add(p)),
-            Kind::Region { layer, polygon, .. } if *layer == Layer::COURTYARD => polygon.outline.iter().for_each(|p| r.add(*p)),
+            Kind::Arc { layer, arc, .. } if layer.is_courtyard() => arc.flatten(10_000).into_iter().for_each(|p| r.add(p)),
+            Kind::Region { layer, polygon, .. } if layer.is_courtyard() => polygon.outline.iter().for_each(|p| r.add(*p)),
             _ => {}
         }
     }

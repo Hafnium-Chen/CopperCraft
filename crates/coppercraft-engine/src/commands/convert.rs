@@ -120,7 +120,7 @@ fn other_side(l: pcb::Layer, last: u8) -> pcb::Layer {
         L::BottomPaste => L::TopPaste,
         L::TopSolder => L::BottomSolder,
         L::BottomSolder => L::TopSolder,
-        l => l,
+        l => l.paired_mechanical(),
     }
 }
 

@@ -73,7 +73,7 @@ impl Ctx<'_> {
             Layer::BottomPaste => Layer::TopPaste,
             Layer::TopSolder => Layer::BottomSolder,
             Layer::BottomSolder => Layer::TopSolder,
-            l => l,
+            l => l.paired_mechanical(),
         }
     }
 }
