@@ -682,7 +682,7 @@ impl W {
         self.push(r.done());
         let own = Some((me, c.part.max(1)));
         for p in &c.symbol.pins {
-            let electrical = [PinType::Input, PinType::Io, PinType::Output, PinType::OpenCollector, PinType::Passive, PinType::HiZ, PinType::OpenEmitter, PinType::Power].iter().position(|&t| t == p.electrical).unwrap_or(4);
+            let electrical = [PinType::Input, PinType::Io, PinType::Output, PinType::OpenCollector, PinType::Passive, PinType::HiZ, PinType::OpenEmitter, PinType::Power].iter().position(|&t| t == if p.electrical == PinType::PowerOutput { PinType::Power } else { p.electrical }).unwrap_or(4); // Altium has no Power Output
             let conglom = quarter(f.angle(p.angle)) | if p.hidden { 4 } else { 0 } | if p.hide_name { 0 } else { 8 } | if p.hide_number { 0 } else { 16 };
             let part = if p.part == 0 { c.part.max(1) } else { p.part };
             let r = R::new(T::Pin).owner(Some((me, part))).int("ELECTRICAL", electrical as i64).s("PINCONGLOMERATE", conglom).c("PINLENGTH", p.length).at(f.p(p.at)).text("NAME", &p.name).text("DESIGNATOR", &p.number);

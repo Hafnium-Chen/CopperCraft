@@ -373,8 +373,9 @@ pub fn restamp(board: &mut Board, ids: &[Id]) {
     }
 }
 
-/// [`restamp`] every pour with a fill but no hash: a fill that came with the design (an import)
-/// is current until something changes. Pours with no fill stay unpoured.
+/// [`restamp`] every pour without a hash: a fill that came with the design (an import)
+/// is current until something changes. An empty fill is adopted too, so an unedited import still
+/// exports; the importer warns about each polygon that came with no copper.
 pub fn adopt(board: &mut Board) {
     let ids: Vec<Id> = board.items.iter().filter(|it| matches!(&it.kind, Kind::Pour(p) if p.poured == 0)).map(|it| it.id).collect();
     if !ids.is_empty() {

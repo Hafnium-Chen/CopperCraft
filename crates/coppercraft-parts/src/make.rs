@@ -59,7 +59,8 @@ impl Kind2 {
             Kind2::In => PinType::Input,
             Kind2::Out => PinType::Output,
             Kind2::Bidir => PinType::Io,
-            Kind2::PowerIn | Kind2::PowerOut => PinType::Power,
+            Kind2::PowerIn => PinType::Power,
+            Kind2::PowerOut => PinType::PowerOutput,
             Kind2::Passive | Kind2::Nc => PinType::Passive,
         }
     }

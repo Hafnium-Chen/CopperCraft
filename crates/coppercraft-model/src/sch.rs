@@ -756,6 +756,8 @@ pub enum PinType {
     HiZ,
     OpenEmitter,
     Power,
+    /// The output of a supply (a regulator's VOUT): it sources a power net.
+    PowerOutput,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

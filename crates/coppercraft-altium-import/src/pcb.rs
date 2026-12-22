@@ -255,7 +255,7 @@ fn font_of(tt: Option<(String, bool, bool)>) -> coppercraft_model::pcb::TextFont
 pub fn board(project: &mut Project, d: &PcbDoc, file: &str, warnings: &mut Vec<String>) -> Board {
     let copper: Vec<u8> = d.copper_layers().iter().map(|l| l.id).collect();
     let cx = Ctx { file, copper };
-    let mut b = Board { id: id(project), name: file.trim_end_matches(".PcbDoc").trim_end_matches(".pcbdoc").into(), file: file.into(), stack: stack(d, &cx), ..Default::default() };
+    let mut b = Board { id: id(project), name: file.trim_end_matches(".PcbDoc").trim_end_matches(".pcbdoc").into(), file: file.into(), stack: stack(d, &cx), imported: crate::sch::IMPORT_REV, ..Default::default() };
 
     b.outline = d.board().map(outline_edges).unwrap_or_default();
     if b.outline.is_empty() {
@@ -360,9 +360,10 @@ pub fn board(project: &mut Project, d: &PcbDoc, file: &str, warnings: &mut Vec<S
             pd.layer = side(comp, pd.layer);
             // Altium's top and bottom stacks are board sides; the model's are footprint sides.
             if frames[c].pl.mirror
-                && let Some(bottom) = pd.bottom.replace((pd.shape, pd.size))
+                && let Some((shape, size)) = &mut pd.bottom
             {
-                (pd.shape, pd.size) = bottom;
+                std::mem::swap(&mut pd.shape, shape);
+                std::mem::swap(&mut pd.size, size);
             }
         }
         let netid = pd.net;
@@ -408,7 +409,8 @@ pub fn board(project: &mut Project, d: &PcbDoc, file: &str, warnings: &mut Vec<S
         if let Some(c) = comp {
             let fr = &frames[c];
             tx.at = fr.p(tx.at);
-            tx.angle = norm(tx.angle - fr.pl.rotation);
+            // The inverse of `font::placed_text`: on a mirrored part a text plots at part - text.
+            tx.angle = norm(if fr.pl.mirror { fr.pl.rotation - tx.angle } else { tx.angle - fr.pl.rotation });
             tx.mirror ^= fr.pl.mirror;
             tx.layer = side(comp, tx.layer);
         }
@@ -469,6 +471,14 @@ pub fn board(project: &mut Project, d: &PcbDoc, file: &str, warnings: &mut Vec<S
             fill: if pr.get_bool("SHELVED") == Some(true) { Default::default() } else { fill.into() },
             poured: 0,
         };
+        // Adopted as current all the same, so say which would export bare. A shelved polygon is
+        // bare in Altium too, and a hatched one pours as tracks and arcs.
+        let hatched = || d.tracks().iter().any(|t| t.polygon().map(usize::from) == Some(i)) || d.arcs().iter().any(|a| a.polygon().map(usize::from) == Some(i));
+        if pour.fill.is_empty() && pr.get_bool("SHELVED") != Some(true) && !hatched() {
+            let net = netid.map_or("no net".into(), |n| format!("net {}", b.nets[n.0 as usize].name));
+            let on = b.stack.layers.iter().find(|l| l.layer == Some(layer)).map_or_else(|| format!("{layer:?}"), |l| l.name.clone());
+            warnings.push(format!("{file}: polygon \"{}\" ({net}, {on}): no poured copper came with it, repour if it should have some (pcb.pour.repour)", pour.name));
+        }
         put(&mut b, project, None, "Polygons6", i, netid, Kind::Pour(pour));
     }
     bodies(project, d, &cx, &frames, &mut b, warnings);

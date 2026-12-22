@@ -24,7 +24,7 @@ cmd!(EXPORT_STEP, "export.step", "STEP 3D Model", "Write the assembled board `bo
     example: json!({"board": 0, "path": "Project Outputs"}),
     run: |s, v| {
         let a: A = params("export.step", v)?;
-        let p = document_project(s);
+        let p = coppercraft_model::panel::flatten_project(&document_project(s), a.board).map_err(Error::Refused)?;
         let mut warnings = vec![];
         let step = coppercraft_outjob::step::write(&p, a.board, a.variant.as_deref(), &coppercraft_outjob::ipc2581::now(), &mut warnings).map_err(Error::Refused)?;
         let base = s.path.as_deref().map(project_dir).unwrap_or_default();

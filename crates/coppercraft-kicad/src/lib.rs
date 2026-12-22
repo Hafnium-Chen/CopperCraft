@@ -51,6 +51,8 @@ pub struct Files {
     pub unmapped_rules: Vec<String>,
     /// The `.kicad_wks` drawing sheet made from the first sheet's template.
     pub worksheet: Option<PathBuf>,
+    /// What the export could not write, each naming the parts or sheets. Not exported.
+    pub warnings: Vec<String>,
 }
 
 impl Files {
@@ -150,6 +152,7 @@ pub fn write_project(project: &Project, dir: &Path, name: &str) -> Result<Files,
         files.schematics.push(p);
     }
     files.root_sheet = dir.join(&plan.root_file);
+    files.warnings = sch::unwritten(project);
 
     // Boards.
     for (bi, b) in project.boards.iter().enumerate() {
@@ -166,6 +169,7 @@ pub fn write_project(project: &Project, dir: &Path, name: &str) -> Result<Files,
         let p = dir.join(file);
         write(&p, &pcb::board_file(b, bi, &fpn).to_text())?;
         files.boards.push(p);
+        files.warnings.extend(pcb::unwritten(b));
     }
 
     // Libraries and tables.

@@ -285,13 +285,105 @@ fn cross_point(a: Point, r: Point, c: Point, q: Point) -> Option<Point> {
     Some(pt(a.x + (r.x as f64 * t).round() as i64, a.y + (r.y as f64 * t).round() as i64))
 }
 
-/// Pad centres on the board, footprints included.
-fn pad_centres(b: &pcb::Board) -> Vec<Point> {
-    let mut out: Vec<Point> = b.items.iter().filter_map(|i| if let pcb::Kind::Pad(p) = &i.kind { Some(p.at) } else { None }).collect();
-    for c in &b.components {
-        out.extend(c.footprint.items.iter().filter_map(|i| if let pcb::Kind::Pad(p) = &i.kind { Some(c.placement.apply(p.at)) } else { None }));
+/// Copper that track and arc ends can be plugged into: a pad, a via or the end of a line.
+struct Port {
+    at: Point,
+    net: Option<pcb::NetId>,
+    from: pcb::Layer,
+    to: pcb::Layer,
+    pad: Option<pcb::Pad>,
+    /// Nothing farther from `at` than this, in x or in y, is in the port.
+    reach: i64,
+}
+
+/// Rounding between an arc's end and the track that meets it.
+const TOUCH: i64 = 2;
+
+fn same_net(a: Option<pcb::NetId>, b: Option<pcb::NetId>) -> bool {
+    a.is_none() || b.is_none() || a == b
+}
+
+impl Port {
+    fn line_end(at: Point, net: Option<pcb::NetId>, layer: pcb::Layer) -> Port {
+        Port { at, net, from: layer, to: layer, pad: None, reach: TOUCH }
+    }
+
+    /// The pad or via `item` of the board, if it is one.
+    fn of(kind: &pcb::Kind, net: Option<pcb::NetId>) -> Option<Port> {
+        match kind {
+            pcb::Kind::Via(v) => Some(Port { at: v.at, net, from: v.from, to: v.to, pad: None, reach: v.diameter / 2 }),
+            pcb::Kind::Pad(p) => {
+                let size = p.bottom.map_or(p.size, |(_, b)| pt(b.x.max(p.size.x), b.y.max(p.size.y)));
+                Some(Port { at: p.at, net: p.net.or(net), from: p.layer, to: p.layer, pad: Some(p.clone()), reach: size.x.max(size.y) })
+            }
+            _ => None,
+        }
+    }
+
+    fn on(&self, layer: pcb::Layer) -> bool {
+        use pcb::Layer as L;
+        match (self.from, self.to, layer) {
+            (L::MultiLayer, _, L::Copper(_)) => true,
+            (L::Copper(f), L::Copper(t), L::Copper(n)) => (f.min(t)..=f.max(t)).contains(&n),
+            (f, t, l) => l == f || l == t,
+        }
+    }
+
+    /// Whether an end at `q` on `layer` of `net` is plugged into this.
+    fn holds(&self, layer: pcb::Layer, net: Option<pcb::NetId>, q: Point) -> bool {
+        let off = q - self.at;
+        if off.x.abs() > self.reach || off.y.abs() > self.reach || !self.on(layer) || !same_net(self.net, net) {
+            return false;
+        }
+        if off.x.abs() <= TOUCH && off.y.abs() <= TOUCH {
+            return true;
+        }
+        match &self.pad {
+            Some(p) => in_pad(p, layer, q),
+            None => self.at.distance(q) <= self.reach as f64,
+        }
+    }
+}
+
+/// Whether `q` is on the copper of pad `p` on `layer`.
+fn in_pad(p: &pcb::Pad, layer: pcb::Layer, q: Point) -> bool {
+    let (shape, size) = match p.bottom {
+        Some(b) if p.layer == pcb::Layer::MultiLayer && layer != pcb::Layer::Copper(0) => b,
+        _ => (p.shape, p.size),
+    };
+    let (sin, cos) = (-p.angle).to_radians().sin_cos();
+    let v = q - p.at;
+    let x = (v.x as f64 * cos - v.y as f64 * sin).abs();
+    let y = (v.x as f64 * sin + v.y as f64 * cos).abs();
+    let (hw, hh) = (size.x as f64 / 2.0, size.y as f64 / 2.0);
+    let m = hw.min(hh);
+    let r = match shape {
+        pcb::PadShape::Round => m,
+        pcb::PadShape::RoundRect(pct) => f64::from(pct.min(100)) / 100.0 * m,
+        _ => 0.0,
+    };
+    x <= hw + 0.5 && y <= hh + 0.5 && (x - (hw - r)).max(0.0).hypot((y - (hh - r)).max(0.0)) <= r + 0.5 && (shape != pcb::PadShape::Octagon || hw - x + hh - y >= m / 2.0)
+}
+
+/// The pads and vias of the board, footprints' included, leaving out the items `but`.
+fn ports(b: &pcb::Board, but: &[u64]) -> Vec<Port> {
+    let mut out: Vec<Port> = b.items.iter().filter(|i| !but.contains(&i.id.0)).filter_map(|i| Port::of(&i.kind, i.net)).collect();
+    for c in b.components.iter().filter(|c| !but.contains(&c.id.0)) {
+        out.extend(part_ports(b, c));
     }
     out
+}
+
+fn part_ports<'a>(b: &pcb::Board, c: &'a pcb::Component) -> impl Iterator<Item = Port> + 'a {
+    let (pl, last) = (c.placement.xf(), (b.stack.copper_count().max(2) - 1) as u8);
+    c.footprint.items.iter().filter(|i| matches!(i.kind, pcb::Kind::Pad(_) | pcb::Kind::Via(_))).filter_map(move |i| Port::of(&super::convert::placed(&i.kind, &pl, last, ""), i.net))
+}
+
+/// Whether `q` lies on the drawn line of `arc`.
+fn on_arc(arc: &coppercraft_model::geom::Arc, q: Point) -> bool {
+    let near = |p: Point| (p.x - q.x).abs() <= TOUCH && (p.y - q.y).abs() <= TOUCH;
+    let v = q - arc.centre;
+    near(arc.start_point()) || near(arc.end_point()) || ((arc.centre.distance(q) - arc.radius as f64).abs() <= TOUCH as f64 && arc.covers((v.y as f64).atan2(v.x as f64).to_degrees()))
 }
 
 /// One track dragged by `d`: it slides square to itself; at each end a single non-parallel
@@ -313,14 +405,15 @@ fn drag_track(s: &mut Session, board: usize, id: u64, d: Point) -> Result<serde_
     if off == Point::ZERO {
         return Ok(json!({"moved": 0}));
     }
-    let (start, pads) = (a + off, pad_centres(b));
-    let vias: Vec<Point> = b.items.iter().filter_map(|i| if let pcb::Kind::Via(v) = &i.kind { Some(v.at) } else { None }).collect();
+    let (start, lands) = (a + off, ports(b, &[]));
     let mut new_ends = [a, e];
     let mut joins = vec![];
     for (slot, end) in [a, e].into_iter().enumerate() {
         let neighbours: Vec<usize> = (0..b.items.len()).filter(|&j| j != i && matches!(b.items[j].kind, pcb::Kind::Track { layer: l, a: p, b: q, .. } if l == layer && (p == end || q == end))).collect();
+        // In a pad or via, or on an arc: none of those stretches, so a new piece joins them.
+        let held = lands.iter().any(|p| p.holds(layer, net, end)) || b.items.iter().any(|i| matches!(&i.kind, pcb::Kind::Arc { layer: l, arc, .. } if *l == layer && same_net(i.net, net) && on_arc(arc, end)));
         let slide = match neighbours.as_slice() {
-            [j] if !pads.contains(&end) && !vias.contains(&end) => {
+            [j] if !held => {
                 let pcb::Kind::Track { a: p, b: q, .. } = b.items[*j].kind else { unreachable!() };
                 cross_point(p, q - p, start, dir).map(|x| (*j, x))
             }
@@ -335,12 +428,25 @@ fn drag_track(s: &mut Session, board: usize, id: u64, d: Point) -> Result<serde_
             }
             None => {
                 new_ends[slot] = end + off;
-                if !neighbours.is_empty() || pads.contains(&end) || vias.contains(&end) {
+                if !neighbours.is_empty() || held {
                     joins.push((end, end + off));
                 }
             }
         }
     }
+    // Whatever is joined to the middle of the track gets a piece across to where it went.
+    let mid = |q: Point| q != a && q != e && on_segment(q, (a, e));
+    let mut tees: Vec<Point> = lands.iter().filter(|p| p.on(layer) && same_net(p.net, net) && mid(p.at)).map(|p| p.at).collect();
+    for (_, item) in b.items.iter().enumerate().filter(|(j, item)| *j != i && same_net(item.net, net)) {
+        match &item.kind {
+            pcb::Kind::Track { layer: l, a: p, b: q, .. } if *l == layer => tees.extend([*p, *q].into_iter().filter(|&q| mid(q))),
+            pcb::Kind::Arc { layer: l, arc, .. } if *l == layer => tees.extend([arc.start_point(), arc.end_point()].into_iter().filter(|&q| mid(q))),
+            _ => {}
+        }
+    }
+    tees.sort_by_key(|p| (p.x, p.y));
+    tees.dedup();
+    joins.extend(tees.into_iter().map(|q| (q, nearest_on(&new_ends, q + off))).filter(|(p, q)| p != q));
     if let pcb::Kind::Track { a: p, b: q, .. } = &mut b.items[i].kind {
         (*p, *q) = (new_ends[0], new_ends[1]);
     }
@@ -352,7 +458,7 @@ fn drag_track(s: &mut Session, board: usize, id: u64, d: Point) -> Result<serde_
     Ok(json!({"moved": 1, "tracks_added": added}))
 }
 
-cmd!(PCB_DRAG, "pcb.drag", "Drag", "Move `items` (or the selection) by dx, dy keeping connections: track ends on moved pads, vias and tracks follow. One track alone slides square to itself, keeping its corners' angles. With `mode` \"shove\" (Push Obstacles) other nets' tracks and vias in the way are pushed aside ahead of the drag, keeping the clearance rules; the drag is refused, naming it, when a pad, a part or the board edge is in the way.", edits: true,
+cmd!(PCB_DRAG, "pcb.drag", "Drag", "Move `items` (or the selection) by dx, dy keeping connections: track ends of the same net and layer on moved pads, vias and tracks follow, as do arcs and a via in a moved pad. One track alone slides square to itself, keeping its corners' angles, and whatever is joined to it stays joined. With `mode` \"shove\" (Push Obstacles) other nets' tracks and vias in the way are pushed aside ahead of the drag, keeping the clearance rules; the drag is refused, naming it, when a pad, a part or the board edge is in the way.", edits: true,
     example: json!({"dx": "0.5mm", "dy": 0}),
     run: |s, v| {
         let a: DragArgs = params("pcb.drag", v)?;
@@ -378,48 +484,99 @@ fn drag_board(s: &mut Session, items: &[Sel], d: Point) -> Result<serde_json::Va
     {
         return drag_track(s, *board, *id, d);
     }
-    // Every point a track may be plugged into, before it moves.
-    let mut anchors: Vec<(usize, Point)> = vec![];
+    // Every place a track may be plugged into, before it moves.
+    let mut moving: Vec<(usize, Port)> = vec![];
     for sel in items {
         let Sel::Board { board, id } = *sel else { continue };
         let Some(b) = s.project.boards.get(board) else { continue };
         if let Some(c) = b.components.iter().find(|c| c.id == Id(id)) {
-            anchors.extend(c.footprint.items.iter().filter_map(|i| if let pcb::Kind::Pad(p) = &i.kind { Some((board, c.placement.apply(p.at))) } else { None }));
+            moving.extend(part_ports(b, c).map(|p| (board, p)));
         } else if let Some(i) = b.items.iter().find(|i| i.id == Id(id)) {
             match &i.kind {
-                pcb::Kind::Via(v) => anchors.push((board, v.at)),
-                pcb::Kind::Pad(p) => anchors.push((board, p.at)),
-                pcb::Kind::Track { a, b, .. } => anchors.extend([(board, *a), (board, *b)]),
-                _ => {}
+                pcb::Kind::Track { layer, a, b, .. } => moving.extend([*a, *b].map(|q| (board, Port::line_end(q, i.net, *layer)))),
+                pcb::Kind::Arc { layer, arc, .. } => moving.extend([arc.start_point(), arc.end_point()].map(|q| (board, Port::line_end(q, i.net, *layer)))),
+                k => moving.extend(Port::of(k, i.net).map(|p| (board, p))),
             }
         }
     }
+    let selected = |board: usize, id: Id| items.contains(&Sel::Board { board, id: id.0 });
+    // A via in a moved pad of its own net goes with it, and so does what ends on the via.
+    let mut carried: Vec<(usize, Id)> = vec![];
+    let boards: std::collections::BTreeSet<usize> = moving.iter().map(|e| e.0).collect();
+    for &bi in &boards {
+        let Some(b) = s.project.boards.get(bi) else { continue };
+        let mut vias = vec![];
+        for item in b.items.iter().filter(|i| !selected(bi, i.id)) {
+            let pcb::Kind::Via(v) = &item.kind else { continue };
+            let Some(via) = Port::of(&item.kind, item.net) else { continue };
+            if moving.iter().any(|(pb, p)| *pb == bi && p.pad.as_ref().is_some_and(|pad| same_net(p.net, item.net) && (pad.layer == pcb::Layer::MultiLayer || via.on(pad.layer)) && v.at.distance(p.at) <= p.reach as f64 && in_pad(pad, pad.layer, v.at))) {
+                carried.push((bi, item.id));
+                vias.push((bi, via));
+            }
+        }
+        moving.extend(vias);
+    }
+    let still: std::collections::BTreeMap<usize, Vec<Port>> = boards.iter().filter_map(|&bi| {
+        let gone: Vec<u64> = items.iter().filter_map(|i| if let Sel::Board { board, id } = *i && board == bi { Some(id) } else { None }).chain(carried.iter().filter(|c| c.0 == bi).map(|c| c.1.0)).collect();
+        Some((bi, ports(s.project.boards.get(bi)?, &gone).into_iter().filter(|p| p.pad.is_some()).collect()))
+    }).collect();
     for sel in items {
         transform(s, *sel, &|p| p + d, 0.0)?;
     }
-    let mut followed = 0;
-    let boards: std::collections::BTreeSet<usize> = anchors.iter().map(|e| e.0).collect();
-    for bi in boards {
-        let here: Vec<Point> = anchors.iter().filter(|e| e.0 == bi).map(|e| e.1).collect();
-        for item in &mut board_mut(s, bi)?.items {
-            if items.contains(&Sel::Board { board: bi, id: item.id.0 }) {
+    let (mut followed, mut added) = (0, 0);
+    for (bi, fixed) in &still {
+        let here: Vec<&Port> = moving.iter().filter(|e| e.0 == *bi).map(|e| &e.1).collect();
+        // Off the centre of what moves but on a pad that stays: it stays with that pad.
+        let goes = |layer: pcb::Layer, net: Option<pcb::NetId>, q: Point| {
+            let mut off_centre = false;
+            for p in here.iter().filter(|p| p.holds(layer, net, q)) {
+                if (p.at.x - q.x).abs() <= TOUCH && (p.at.y - q.y).abs() <= TOUCH {
+                    return true;
+                }
+                off_centre = true;
+            }
+            off_centre && !fixed.iter().any(|p| p.holds(layer, net, q))
+        };
+        let mut joins = vec![];
+        for item in &mut board_mut(s, *bi)?.items {
+            if selected(*bi, item.id) {
                 continue;
             }
-            if let pcb::Kind::Track { a, b, .. } = &mut item.kind {
-                let mut hit = false;
-                for end in [a, b] {
-                    if here.contains(end) {
-                        *end = *end + d;
-                        hit = true;
+            let net = item.net;
+            let taken = carried.contains(&(*bi, item.id));
+            match &mut item.kind {
+                pcb::Kind::Via(v) if taken => v.at = v.at + d,
+                pcb::Kind::Track { layer, a, b, .. } => {
+                    let mut hit = false;
+                    for end in [a, b] {
+                        if goes(*layer, net, *end) {
+                            *end = *end + d;
+                            hit = true;
+                        }
+                    }
+                    followed += usize::from(hit);
+                }
+                // An arc held at both ends moves whole; held at one, a new piece keeps it on.
+                pcb::Kind::Arc { layer, arc, width } if !arc.is_circle() => {
+                    let ends = [arc.start_point(), arc.end_point()];
+                    match ends.map(|q| goes(*layer, net, q)) {
+                        [true, true] => arc.centre = arc.centre + d,
+                        [false, false] => {}
+                        [first, _] => joins.push((net, *layer, ends[usize::from(!first)], *width)),
                     }
                 }
-                if hit {
-                    followed += 1;
-                }
+                _ => {}
+            }
+        }
+        if d != Point::ZERO {
+            added += joins.len();
+            for (net, layer, q, width) in joins {
+                let id = s.project.new_id();
+                board_mut(s, *bi)?.items.push(pcb::Item { id, origin: None, net, kind: pcb::Kind::Track { layer, a: q, b: q + d, width } }.into());
             }
         }
     }
-    Ok(json!({"moved": items.len(), "tracks_followed": followed}))
+    Ok(json!({"moved": items.len(), "tracks_followed": followed, "tracks_added": added}))
 }
 
 #[cfg(test)]
@@ -770,5 +927,108 @@ mod follow_tests {
         let out = drag(&mut s, r, json!({"dx": 2 * G, "dy": G}));
         assert_eq!(out["wires_stretched"], 0);
         assert_eq!(at(&s, junction), pin);
+    }
+}
+
+#[cfg(test)]
+mod board_tests {
+    use super::*;
+    use serde_json::Value;
+
+    const MM: i64 = 1_000_000;
+
+    fn board() -> Session {
+        let mut s = Session::default();
+        s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+        s
+    }
+    fn pad(s: &mut Session) -> u64 {
+        s.run("pcb.place.pad", json!({"board": 0, "at": [0, 0], "size": ["1.6mm", "1.6mm"], "shape": "rect", "name": "1", "net": "A"})).unwrap()["id"].as_u64().unwrap()
+    }
+    fn line(s: &mut Session, layer: u8, a: (i64, i64), b: (i64, i64), net: &str) -> u64 {
+        s.run("pcb.place.line", json!({"board": 0, "layer": layer, "points": [[a.0, a.1], [b.0, b.1]], "width": "0.2mm", "net": net})).unwrap()["ids"][0].as_u64().unwrap()
+    }
+    fn arc(s: &mut Session, centre: (i64, i64), start: f64, end: f64) {
+        s.run("pcb.place.arc", json!({"board": 0, "layer": 0, "centre": [centre.0, centre.1], "radius": "2mm", "start": start, "end": end, "width": "0.2mm", "net": "A"})).unwrap();
+    }
+    fn ends(s: &Session, id: u64) -> (Point, Point) {
+        match s.project.boards[0].items.iter().find(|i| i.id == Id(id)).map(|i| &i.kind) {
+            Some(pcb::Kind::Track { a, b, .. }) => (*a, *b),
+            _ => panic!("no track {id}"),
+        }
+    }
+    fn joined(s: &Session, p: Point, q: Point) -> bool {
+        s.project.boards[0].items.iter().any(|i| matches!(i.kind, pcb::Kind::Track { a, b, .. } if (a, b) == (p, q) || (a, b) == (q, p)))
+    }
+    fn drag(s: &mut Session, id: u64, dy: i64) -> Value {
+        s.run("pcb.drag", json!({"items": [{"in": "board", "board": 0, "id": id}], "dx": 0, "dy": dy})).unwrap()
+    }
+
+    #[test]
+    fn a_dragged_pad_takes_only_copper_of_its_net_and_layer() {
+        let mut s = board();
+        let p = pad(&mut s);
+        let own = line(&mut s, 0, (-5 * MM, 0), (0, 0), "A");
+        let other = line(&mut s, 1, (-5 * MM, MM), (0, 0), "B");
+        let under = line(&mut s, 1, (-5 * MM, -MM), (0, 0), "A");
+        let off = line(&mut s, 0, (-5 * MM, 3 * MM), (-300_000, 200_000), "A");
+        let via = s.run("pcb.place.via", json!({"board": 0, "at": [500_000, 0], "diameter": "0.4mm", "hole": "0.2mm", "net": "A"})).unwrap()["id"].as_u64().unwrap();
+        let below = line(&mut s, 1, (500_000, 0), (5 * MM, 0), "A");
+        drag(&mut s, p, 2 * MM);
+        assert_eq!(ends(&s, own).1, pt(0, 2 * MM), "own track");
+        assert_eq!(ends(&s, other).1, pt(0, 0), "other net on the other layer");
+        assert_eq!(ends(&s, under).1, pt(0, 0), "a top pad does not take a bottom track");
+        assert_eq!(ends(&s, off).1, pt(-300_000, 2_200_000), "off-centre end");
+        assert_eq!(ends(&s, below).0, pt(500_000, 2 * MM), "track on the via in the pad");
+        assert!(s.project.boards[0].items.iter().any(|i| i.id == Id(via) && matches!(&i.kind, pcb::Kind::Via(v) if v.at == pt(500_000, 2 * MM))), "via in pad");
+    }
+
+    #[test]
+    fn an_arc_on_a_dragged_pad_stays_joined_to_it() {
+        let mut s = board();
+        let p = pad(&mut s);
+        arc(&mut s, (0, -2 * MM), 0.0, 90.0);
+        drag(&mut s, p, 2 * MM);
+        assert!(joined(&s, pt(0, 0), pt(0, 2 * MM)));
+    }
+
+    #[test]
+    fn a_dragged_track_stays_on_the_arc_it_ended_on() {
+        let mut s = board();
+        let t = line(&mut s, 0, (0, 0), (5 * MM, 0), "A");
+        arc(&mut s, (5 * MM, 2 * MM), 270.0, 0.0);
+        drag(&mut s, t, -MM);
+        assert!(joined(&s, pt(5 * MM, 0), pt(5 * MM, -MM)));
+    }
+
+    #[test]
+    fn a_dragged_track_stays_in_the_pad_it_ended_off_centre_in() {
+        let mut s = board();
+        pad(&mut s);
+        let t = line(&mut s, 0, (300_000, 200_000), (5 * MM, 200_000), "A");
+        drag(&mut s, t, -2 * MM);
+        assert!(joined(&s, pt(300_000, 200_000), pt(300_000, -1_800_000)));
+    }
+
+    #[test]
+    fn a_branch_from_the_middle_of_a_dragged_track_stays_joined() {
+        let mut s = board();
+        let t = line(&mut s, 0, (0, 0), (10 * MM, 0), "A");
+        line(&mut s, 0, (5 * MM, 0), (7 * MM, 5 * MM), "A");
+        drag(&mut s, t, -MM);
+        assert!(joined(&s, pt(5 * MM, 0), pt(5 * MM, -MM)));
+    }
+
+    #[test]
+    fn a_dragged_part_leaves_another_nets_track_under_its_pad() {
+        let mut s = Session::default();
+        let script: Value = serde_json::from_str(include_str!("../../../../examples/led-board/design.json")).unwrap();
+        s.run_script(&script).unwrap();
+        let r1 = s.project.boards[0].components.iter().find(|c| c.designator == "R1").unwrap();
+        let p = r1.footprint.items.iter().find_map(|i| if let pcb::Kind::Pad(p) = &i.kind { Some(r1.placement.apply(p.at)) } else { None }).unwrap();
+        let id = r1.id.0;
+        let other = line(&mut s, 1, (p.x - 3 * MM, p.y - 3 * MM), (p.x, p.y), "OTHER");
+        drag(&mut s, id, MM);
+        assert_eq!(ends(&s, other).1, p);
     }
 }
