@@ -450,7 +450,7 @@ fn fmt_mil(units: i32) -> String {
 /// The Altium font of a text: (name, bold, italic) for TrueType, none for stroke.
 fn true_type(t: &coppercraft_model::pcb::Text) -> Option<(&str, bool, bool)> {
     match &t.font {
-        coppercraft_model::pcb::TextFont::Stroke => None,
+        coppercraft_model::pcb::TextFont::Stroke | coppercraft_model::pcb::TextFont::StrokeAltium => None,
         coppercraft_model::pcb::TextFont::TrueType { family, bold, italic } => Some((family.as_str(), *bold, *italic)),
     }
 }

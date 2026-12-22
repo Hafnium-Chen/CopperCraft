@@ -1220,7 +1220,7 @@ pub fn board_extent(b: &pcb::Board) -> coppercraft_model::geom::Rect {
 
 /// The corners of a board text's box. Outline fonts are taken as one text height a character.
 fn text_corners(t: &pcb::Text) -> [Point; 4] {
-    let wide = if t.font.is_stroke() { coppercraft_model::stroke_font::width(&t.text, t.height) as f64 } else { t.height as f64 * t.text.chars().count() as f64 };
+    let wide = if t.font.is_stroke() { coppercraft_model::stroke_font::width_spaced(&t.text, t.height, t.font.altium_spacing()) as f64 } else { t.height as f64 * t.text.chars().count() as f64 };
     let len = wide * if t.mirror { -1.0 } else { 1.0 };
     let (s, c) = t.angle.to_radians().sin_cos();
     let along = coppercraft_model::geom::pt((len * c).round() as i64, (len * s).round() as i64);
@@ -2149,7 +2149,7 @@ fn pin_name(p: &egui::Painter, xf: &Xf, symbol: &sch::Symbol, pin: &sch::Pin, pl
     }
     let w = match &font.face {
         coppercraft_model::pcb::TextFont::TrueType { family, bold, italic } => xf.len(coppercraft_gerber::ttf::advance_styled(&l.text, family, *bold, *italic, size)),
-        coppercraft_model::pcb::TextFont::Stroke => p.layout_no_wrap(l.text.clone(), FontId::proportional(px), rgb(PIN)).size().x,
+        coppercraft_model::pcb::TextFont::Stroke | coppercraft_model::pcb::TextFont::StrokeAltium => p.layout_no_wrap(l.text.clone(), FontId::proportional(px), rgb(PIN)).size().x,
     };
     let (u, n) = if l.angle == 0.0 { (egui::vec2(1.0, 0.0), egui::vec2(0.0, -1.0)) } else { (egui::vec2(0.0, -1.0), egui::vec2(-1.0, 0.0)) };
     let start = xf.p(l.at) - u * (l.anchor.0 as f32 * w) + n * (px * 0.55);

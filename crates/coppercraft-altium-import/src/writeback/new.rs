@@ -573,7 +573,7 @@ impl W {
     fn font_in(&mut self, size: i64, font: &coppercraft_model::pcb::TextFont) -> i64 {
         let pts = ((size as f64 / 254_000.0).round() as i64).max(1);
         let want = match font {
-            coppercraft_model::pcb::TextFont::Stroke => (pts, "Times New Roman".to_string(), false, false),
+            coppercraft_model::pcb::TextFont::Stroke | coppercraft_model::pcb::TextFont::StrokeAltium => (pts, "Times New Roman".to_string(), false, false),
             coppercraft_model::pcb::TextFont::TrueType { family, bold, italic } => (pts, super::sch::altium_family(family).to_string(), *bold, *italic),
         };
         let i = self.fonts.iter().position(|f| *f == want).unwrap_or_else(|| {

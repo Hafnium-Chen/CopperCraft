@@ -167,7 +167,7 @@ pub struct BoardOptions {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub regions: Vec<RegionName>,
     /// The font new text and designators take (Preferences > PCB Editor > Defaults in Altium).
-    #[serde(default, skip_serializing_if = "TextFont::is_stroke")]
+    #[serde(default, skip_serializing_if = "TextFont::is_default")]
     pub text_font: TextFont,
 }
 
@@ -273,7 +273,7 @@ pub struct Text {
     pub angle: f64,
     pub mirror: bool,
     /// Stroke (the default, as Altium) or a TrueType font drawn as filled outlines.
-    #[serde(default, skip_serializing_if = "TextFont::is_stroke")]
+    #[serde(default, skip_serializing_if = "TextFont::is_default")]
     pub font: TextFont,
 }
 
@@ -286,6 +286,9 @@ pub struct Text {
 pub enum TextFont {
     #[default]
     Stroke,
+    /// The Stroke font with Altium's spacing, one text height a character, so that text
+    /// imported from Altium covers what it did there.
+    StrokeAltium,
     TrueType {
         family: String,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -297,7 +300,17 @@ pub enum TextFont {
 
 impl TextFont {
     pub fn is_stroke(&self) -> bool {
+        matches!(self, TextFont::Stroke | TextFont::StrokeAltium)
+    }
+
+    /// The default font, which files leave out.
+    pub fn is_default(&self) -> bool {
         matches!(self, TextFont::Stroke)
+    }
+
+    /// Stroke text set at Altium's spacing rather than each character's own width.
+    pub fn altium_spacing(&self) -> bool {
+        matches!(self, TextFont::StrokeAltium)
     }
 
     /// One line for lists and Find Similar: `stroke` (what Stroke is called there), or the family
@@ -305,6 +318,7 @@ impl TextFont {
     pub fn label(&self, stroke: &str) -> String {
         match self {
             TextFont::Stroke => stroke.to_string(),
+            TextFont::StrokeAltium => format!("{stroke} (Altium spacing)"),
             TextFont::TrueType { family, bold, italic } => format!("{family}{}{}", if *bold { " Bold" } else { "" }, if *italic { " Italic" } else { "" }),
         }
     }
@@ -313,6 +327,11 @@ impl TextFont {
     /// end in " Bold", " Italic" or both. The family is not checked here.
     pub fn from_label(text: &str) -> TextFont {
         let mut t = text.trim().to_string();
+        if let Some(name) = t.to_ascii_lowercase().strip_suffix(" (altium spacing)")
+            && (name == "stroke" || name == "default")
+        {
+            return TextFont::StrokeAltium;
+        }
         let mut strip = |w: &str| match t.to_ascii_lowercase().strip_suffix(w) {
             Some(rest) => {
                 t.truncate(rest.len());
@@ -339,6 +358,7 @@ mod text_font_tests {
         assert_eq!(f.label("Default"), "Inter Bold Italic");
         assert_eq!(TextFont::from_label("Inter Bold Italic"), f);
         assert_eq!(TextFont::from_label(" Default "), TextFont::Stroke);
+        assert_eq!(TextFont::from_label(&TextFont::StrokeAltium.label("Stroke")), TextFont::StrokeAltium);
         assert_eq!(TextFont::from_label("liberation sans"), TextFont::TrueType { family: "liberation sans".into(), bold: false, italic: false });
     }
 }

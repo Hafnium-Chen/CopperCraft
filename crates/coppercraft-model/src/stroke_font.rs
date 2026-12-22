@@ -11,6 +11,8 @@ const HEIGHT: f64 = 6.0;
 /// Between the centre lines of neighbouring glyphs, in grid units: 0.3 mm on 1 mm text, which
 /// leaves one stroke width of clear space at the default 0.15 mm stroke.
 const GAP: f64 = 1.8;
+/// Altium's advance: one text height a character.
+const ADVANCE: f64 = HEIGHT;
 /// A space's own width.
 const SPACE: f64 = 3.2;
 
@@ -98,12 +100,21 @@ fn lines(c: char) -> impl Iterator<Item = Vec<(f64, f64)>> {
 
 /// Walk `text`, calling `draw` with each polyline moved to its place, and return where the last
 /// glyph ends (trailing spaces do not count), all in grid units.
-fn layout(text: &str, mut draw: impl FnMut(&[(f64, f64)])) -> f64 {
+fn layout(text: &str, altium: bool, mut draw: impl FnMut(&[(f64, f64)])) -> f64 {
     let (mut pen, mut end) = (0.0, 0.0);
     for c in text.chars() {
         let mut glyph: Vec<Vec<(f64, f64)>> = lines(c).collect();
         let xs = glyph.iter().flatten().map(|p| p.0);
         let (lo, hi) = xs.fold((f64::MAX, f64::MIN), |(lo, hi), x| (lo.min(x), hi.max(x)));
+        if altium {
+            // Each glyph where it sits in its 4 unit cell, a cell every 6 units.
+            for line in &mut glyph {
+                line.iter_mut().for_each(|p| p.0 += pen);
+                draw(line);
+            }
+            (pen, end) = (pen + ADVANCE, pen + ADVANCE - 2.0);
+            continue;
+        }
         if lo > hi {
             pen += SPACE;
             continue;
@@ -121,9 +132,16 @@ fn layout(text: &str, mut draw: impl FnMut(&[(f64, f64)])) -> f64 {
 /// Line segments for `text`, anchored bottom left at the origin, before rotation. With `mirror`
 /// the text runs to the left and its glyphs flip.
 pub fn strokes(text: &str, height: Coord, mirror: bool) -> Vec<(Point, Point)> {
+    strokes_spaced(text, height, mirror, false)
+}
+
+/// [`strokes`], at Altium's spacing when `altium` ([`TextFont::altium_spacing`]).
+///
+/// [`TextFont::altium_spacing`]: crate::pcb::TextFont::altium_spacing
+pub fn strokes_spaced(text: &str, height: Coord, mirror: bool, altium: bool) -> Vec<(Point, Point)> {
     let s = height as f64 / HEIGHT;
     let mut out = Vec::new();
-    layout(text, |line| {
+    layout(text, altium, |line| {
         let pts: Vec<Point> = line.iter().map(|&(x, y)| pt(if mirror { -x * s } else { x * s }.round() as Coord, (y * s).round() as Coord)).collect();
         if pts.len() == 1 {
             out.push((pts[0], pts[0]));
@@ -136,7 +154,12 @@ pub fn strokes(text: &str, height: Coord, mirror: bool) -> Vec<(Point, Point)> {
 /// How far `text` reaches along its baseline, as [`strokes`] draws it (the stroke itself adds
 /// half its width at each end).
 pub fn width(text: &str, height: Coord) -> Coord {
-    (layout(text, |_| {}) * height as f64 / HEIGHT).round() as Coord
+    width_spaced(text, height, false)
+}
+
+/// [`width`] at Altium's spacing when `altium`.
+pub fn width_spaced(text: &str, height: Coord, altium: bool) -> Coord {
+    (layout(text, altium, |_| {}) * height as f64 / HEIGHT).round() as Coord
 }
 
 #[cfg(test)]
@@ -192,6 +215,18 @@ mod tests {
                 assert!(clear >= (stroke - 2) as f64, "{a}{b}: {clear}");
             }
         }
+    }
+
+    #[test]
+    fn altium_spacing_is_one_height_a_character() {
+        let h = 6_000_000;
+        for (text, n) in [("1", 1), ("R1.1", 4), ("A B ", 4)] {
+            assert_eq!(width_spaced(text, h, true), (6 * n - 2) * 1_000_000, "{text:?}");
+        }
+        // The dot sits in its cell, not against its neighbours.
+        let dot = strokes_spaced("1.", h, false, true);
+        assert!(dot.last().unwrap().0.x > 6_000_000);
+        assert!(width("R1.1", h) < width_spaced("R1.1", h, true));
     }
 
     #[test]

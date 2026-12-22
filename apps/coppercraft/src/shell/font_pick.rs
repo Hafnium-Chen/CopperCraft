@@ -22,13 +22,19 @@ pub(super) fn picker_mixed(ui: &mut egui::Ui, id: &str, now: &TextFont, stroke: 
     let mut selected = false;
     let shown = if mixed { "Mixed" } else { match now {
         TextFont::Stroke => stroke,
+        TextFont::StrokeAltium => "Stroke (Altium spacing)",
         TextFont::TrueType { family, .. } => family.as_str(),
     }};
     ui.horizontal(|ui| {
         ui.label("Font");
         egui::ComboBox::from_id_salt(id).selected_text(shown).show_ui(ui, |ui| {
-            if ui.selectable_label(!mixed && now.is_stroke(), stroke).on_hover_text(stroke_hover).clicked() {
+            if ui.selectable_label(!mixed && now.is_default(), stroke).on_hover_text(stroke_hover).clicked() {
                 out = TextFont::Stroke;
+                selected = true;
+            }
+            // Board text only: a schematic's "Default" is not the Stroke font.
+            if stroke == "Stroke" && ui.selectable_label(!mixed && now.altium_spacing(), "Stroke (Altium spacing)").on_hover_text("The Stroke font, one text height a character, as text imported from Altium").clicked() {
+                out = TextFont::StrokeAltium;
                 selected = true;
             }
             for f in coppercraft_gerber::ttf::FAMILIES {
@@ -61,6 +67,9 @@ pub fn params(f: &TextFont, prefix: &str) -> serde_json::Map<String, serde_json:
     match f {
         TextFont::Stroke => {
             m.insert(format!("{prefix}font"), "stroke".into());
+        }
+        TextFont::StrokeAltium => {
+            m.insert(format!("{prefix}font"), f.label("stroke").into());
         }
         TextFont::TrueType { family, bold, italic } => {
             m.insert(format!("{prefix}font"), family.clone().into());

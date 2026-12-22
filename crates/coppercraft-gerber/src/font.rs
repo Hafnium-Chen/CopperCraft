@@ -2,7 +2,7 @@
 //! [`coppercraft_model::stroke_font`].
 
 use coppercraft_geom::{Point, pt};
-pub use coppercraft_model::stroke_font::strokes;
+pub use coppercraft_model::stroke_font::{strokes, strokes_spaced};
 
 /// A footprint's text as it lands on the board under `pl`: a part on the bottom side mirrors its
 /// text and turns it the other way. Plot the result with [`board_text`]. The layer is left as it
@@ -26,7 +26,7 @@ pub fn board_text(t: &coppercraft_model::pcb::Text) -> Vec<(Point, Point)> {
             .flat_map(|r| (0..r.len()).map(move |i| (r[i], r[(i + 1) % r.len()])))
             .collect();
     }
-    let segs = strokes(&t.text, t.height, t.mirror);
+    let segs = strokes_spaced(&t.text, t.height, t.mirror, t.font.altium_spacing());
     let flip = upright(t, segs.iter().flat_map(|(a, b)| [*a, *b]));
     let at = |p: Point| t.at + flip.map_or(p, |c2| c2 - p).rotated(t.angle);
     segs.into_iter().map(|(a, b)| (at(a), at(b))).collect()
@@ -65,11 +65,17 @@ mod tests {
 
     #[test]
     fn plotted_text_is_as_wide_as_it_measures() {
-        use coppercraft_model::pcb::{Layer, Text};
-        let text = "R1.1 +3V3 USB_D-";
-        let t = Text { layer: Layer::TopOverlay, at: pt(2_000_000, 0), text: text.into(), height: 1_000_000, stroke: 150_000, angle: 0.0, mirror: false, font: Default::default() };
-        let r: coppercraft_geom::Rect = board_text(&t).iter().flat_map(|(a, b)| [*a, *b]).collect();
-        assert_eq!((r.min.x, r.max.x), (2_000_000, 2_000_000 + coppercraft_model::stroke_font::width(text, t.height)));
+        use coppercraft_model::pcb::{Layer, Text, TextFont};
+        let text = "R1.1 +3V3 USB_DD";
+        let plotted = |font| {
+            let t = Text { layer: Layer::TopOverlay, at: pt(2_000_000, 0), text: text.into(), height: 1_200_000, stroke: 150_000, angle: 0.0, mirror: false, font };
+            let r: coppercraft_geom::Rect = board_text(&t).iter().flat_map(|(a, b)| [*a, *b]).collect();
+            assert_eq!(r.min.x, 2_000_000);
+            r.max.x - r.min.x
+        };
+        assert_eq!(plotted(TextFont::Stroke), coppercraft_model::stroke_font::width(text, 1_200_000));
+        // Text from Altium keeps one height a character: 16 characters, less the last gap.
+        assert_eq!(plotted(TextFont::StrokeAltium), (16 * 6 - 2) * 200_000);
     }
 
     #[test]
