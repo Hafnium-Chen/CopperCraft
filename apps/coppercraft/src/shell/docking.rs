@@ -108,6 +108,15 @@ struct Script {
     events: VecDeque<Vec<egui::Event>>,
 }
 
+/// The icon buttons on a panel's card header.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Header {
+    Menu,
+    Close,
+}
+
+const HEADER_BUTTON: f32 = 20.0;
+
 pub(super) struct Docking {
     runtime: PanelRuntime,
     host: WorkspacePanelHost,
@@ -131,6 +140,9 @@ pub(super) struct Docking {
     /// The Altium-style right-click menu on a panel's title bar or tab: where it was opened and for which panel.
     menu: Option<(egui::Pos2, InstanceId)>,
     menu_id: egui::Id,
+    /// The icon button held down on a panel's card header, and one clicked and not yet carried out.
+    held: Option<(InstanceId, Header)>,
+    clicked: Option<(InstanceId, Header, egui::Rect)>,
     /// Allow Dock per panel: (horizontally, vertically). Missing means both.
     allow: std::collections::HashMap<String, (bool, bool)>,
     /// A floating panel's origin and size before Maximize.
@@ -328,7 +340,7 @@ impl Docking {
         let mut host = WorkspacePanelHost::new(options)?;
         host.set_float_on_empty_drop(true);
         let saved_revision = runtime.layout().inspect().revision;
-        Ok(Self { runtime, host, native: InAppNativeAdapter, store: DirectLayoutStore, registry, nodes: panels.to_vec(), save: !automated, saved_revision, script: Script::default(), wheel_started_on_panel: false, trackpad_gesture: false, dark: solidcraft_theme::is_dark(), restore: None, menu: None, menu_id: egui::Id::unique("panel-menu"), allow: Default::default(), unmaximized: Default::default() })
+        Ok(Self { runtime, host, native: InAppNativeAdapter, store: DirectLayoutStore, registry, nodes: panels.to_vec(), save: !automated, saved_revision, script: Script::default(), wheel_started_on_panel: false, trackpad_gesture: false, dark: solidcraft_theme::is_dark(), restore: None, menu: None, menu_id: egui::Id::unique("panel-menu"), held: None, clicked: None, allow: Default::default(), unmaximized: Default::default() })
     }
 
     fn apply(&mut self, models: &Models, mutations: Vec<Mutation>) -> PanelResult<LayoutReply> {
@@ -482,7 +494,35 @@ impl Docking {
                 s.tabs.iter().find(|t| egui_rect(t.bounds).contains(p)).map_or_else(|| s.instance.clone(), |t| t.instance.clone())
             })
         };
+        let buttons = self.header_button_rects();
+        let over = |p: egui::Pos2| buttons.iter().find(|(_, _, r)| r.contains(p)).map(|(i, k, r)| (i.clone(), *k, *r));
+        let (mut held, mut clicked) = (self.held.clone(), None);
         let mut opened = None;
+        raw.events.retain(|e| match e {
+            egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, .. } => match over(*pos) {
+                Some((i, k, r)) if *pressed => {
+                    held = Some((i, k));
+                    let _ = r;
+                    false
+                }
+                Some((i, k, r)) if held.as_ref() == Some(&(i.clone(), k)) => {
+                    held = None;
+                    clicked = Some((i, k, r));
+                    false
+                }
+                _ => {
+                    if !*pressed {
+                        held = None;
+                    }
+                    true
+                }
+            },
+            _ => true,
+        });
+        self.held = held;
+        if clicked.is_some() {
+            self.clicked = clicked;
+        }
         raw.events.retain(|e| match e {
             egui::Event::PointerButton { pos, button: egui::PointerButton::Secondary, pressed, .. } => match hit(*pos) {
                 Some(i) => {
@@ -497,6 +537,45 @@ impl Docking {
         });
         if opened.is_some() {
             self.menu = opened;
+        }
+    }
+
+    /// Where the card header buttons are: right-aligned on each presented section's header.
+    fn header_button_rects(&self) -> Vec<(InstanceId, Header, egui::Rect)> {
+        let Some(frame) = self.host.frame() else { return vec![] };
+        let mut out = vec![];
+        for s in frame.layout.sections.iter().filter(|s| !s.peek) {
+            let h = egui_rect(s.header);
+            if h.width() < 160.0 {
+                continue;
+            }
+            let size = egui::vec2(HEADER_BUTTON, HEADER_BUTTON);
+            let close = egui::Rect::from_center_size(egui::pos2(h.right() - 4.0 - HEADER_BUTTON / 2.0, h.center().y), size);
+            out.push((s.instance.clone(), Header::Close, close));
+            out.push((s.instance.clone(), Header::Menu, close.translate(egui::vec2(-HEADER_BUTTON - 2.0, 0.0))));
+        }
+        out
+    }
+
+    /// Paints the header buttons and carries out a click on one: the menu button opens the panel menu below it, the close button closes the panel.
+    fn header_buttons(&mut self, ctx: &egui::Context, models: &Models) -> Option<String> {
+        let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Middle, self.menu_id.with("header")));
+        let hover = ctx.pointer_hover_pos();
+        let ink = ctx.global_style().visuals.text_color();
+        for (_, kind, r) in self.header_button_rects() {
+            if hover.is_some_and(|p| r.contains(p)) {
+                painter.rect_filled(r, 4.0, ink.gamma_multiply(0.18));
+            }
+            let name = if kind == Header::Menu { "panel-menu" } else { "panel-close" };
+            super::icons::paint(&painter, r.shrink(3.0), name, ink.gamma_multiply(0.8));
+        }
+        let (panel, kind, rect) = self.clicked.take()?;
+        match kind {
+            Header::Menu => {
+                self.menu = Some((rect.left_bottom(), panel));
+                None
+            }
+            Header::Close => self.apply(models, vec![Mutation::Close { instance: panel }]).err().map(|e| format!("panels: {e}")),
         }
     }
 
@@ -683,6 +762,9 @@ impl Shell {
         }
         if let Err(e) = result {
             log_once(&mut self.messages, format!("panels: {e}"));
+        }
+        if let Some(e) = d.header_buttons(ui.ctx(), &models) {
+            log_once(&mut self.messages, e);
         }
         let titles: Vec<(String, String)> = self.ui.panels.iter().filter_map(|p| Some((p.command.clone()?, p.label.clone()))).collect();
         if let Some(e) = d.show_menu(ui.ctx(), &models, &|i: &InstanceId| titles.iter().find(|(c, _)| *c == i.0).map_or_else(|| i.0.clone(), |t| t.1.clone())) {
