@@ -130,6 +130,31 @@ cmd!(PCB_COMPONENT_LINK_SET, "pcb.component_link.set", "Link Component", "Tie bo
         Ok(json!({"component": a.component, "schematic": want, "unique_id": uid}))
     });
 
+/// Designators renamed on the board: a board part the schematic lacks, paired with a schematic
+/// part the board lacks (matched by link, else by footprint and pad nets), as (schematic, board).
+pub(crate) fn board_renames(s: &Session, b: &pcb::Board) -> Vec<(String, String)> {
+    let mut sch_parts: Vec<sch::Component> = vec![];
+    for (_, c) in s.project.sch_components() {
+        if !sch_parts.iter().any(|p| p.designator == c.designator) {
+            sch_parts.push(c.clone());
+        }
+    }
+    let netlist = coppercraft_connect::netlist(&s.project);
+    let on_board = |d: &str| b.components.iter().any(|c| c.designator == d);
+    let mut free: Vec<&sch::Component> = sch_parts.iter().filter(|c| !on_board(&c.designator)).collect();
+    let mut renames: Vec<(String, String)> = vec![];
+    for c in b.components.iter().filter(|c| !sch_parts.iter().any(|p| p.designator == c.designator)) {
+        let nets = pad_nets(b, c);
+        let same_nets = |p: &sch::Component| nets.iter().all(|(pad, n)| n.is_none() || netlist.net_of(&p.designator, pad) == n.as_deref());
+        let linked = free.iter().position(|p| !c.unique_id.is_empty() && p.unique_id == c.unique_id);
+        let found = linked.or_else(|| free.iter().position(|p| p.footprints.first() == Some(&c.footprint.name) && nets.values().any(Option::is_some) && same_nets(p)));
+        if let Some(k) = found {
+            renames.push((free.remove(k).designator.clone(), c.designator.clone()));
+        }
+    }
+    renames
+}
+
 cmd!(SCH_UPDATE_FROM_PCB, "sch.update_from_pcb", "Update Schematics in Project", "Carry board changes back to the schematic: designators renamed on the board (matched by schematic link, else by footprint and pad nets), footprints swapped on the board, and pins swapped on the board (pcb.swap_pins; the schematic symbol's pin numbers and names follow). `changes` lists each change; `warnings` lists pads whose net differs but have no pin to swap with (run Update PCB for those).", edits: true,
     example: json!({"board": 0}),
     run: |s, v| {
@@ -140,27 +165,8 @@ cmd!(SCH_UPDATE_FROM_PCB, "sch.update_from_pcb", "Update Schematics in Project",
         let mut changes: Vec<Value> = vec![];
         let mut warnings: Vec<String> = vec![];
 
-        // 1. Designators renamed on the board: a board part the schematic lacks, paired with a
-        // schematic part the board lacks.
-        let mut sch_parts: Vec<sch::Component> = vec![];
-        for (_, c) in s.project.sch_components() {
-            if !sch_parts.iter().any(|p| p.designator == c.designator) {
-                sch_parts.push(c.clone());
-            }
-        }
-        let netlist = coppercraft_connect::netlist(&s.project);
-        let on_board = |d: &str| b.components.iter().any(|c| c.designator == d);
-        let mut free: Vec<&sch::Component> = sch_parts.iter().filter(|c| !on_board(&c.designator)).collect();
-        let mut renames: Vec<(String, String)> = vec![];
-        for c in b.components.iter().filter(|c| !sch_parts.iter().any(|p| p.designator == c.designator)) {
-            let nets = pad_nets(&b, c);
-            let same_nets = |p: &sch::Component| nets.iter().all(|(pad, n)| n.is_none() || netlist.net_of(&p.designator, pad) == n.as_deref());
-            let linked = free.iter().position(|p| !c.unique_id.is_empty() && p.unique_id == c.unique_id);
-            let found = linked.or_else(|| free.iter().position(|p| p.footprints.first() == Some(&c.footprint.name) && nets.values().any(Option::is_some) && same_nets(p)));
-            if let Some(k) = found {
-                renames.push((free.remove(k).designator.clone(), c.designator.clone()));
-            }
-        }
+        // 1. Designators renamed on the board.
+        let renames = board_renames(s, &b);
         let renamed: HashMap<&str, &str> = renames.iter().map(|(o, n)| (o.as_str(), n.as_str())).collect();
         for item in s.project.sheets.iter_mut().flat_map(|sh| sh.items.iter_mut()) {
             if let sch::Kind::Component(c) = &mut item.kind

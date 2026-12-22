@@ -199,7 +199,7 @@ fn file_icon(p: &Path) -> &'static str {
     match p.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).as_deref() {
         Some("zip") => "board",
         Some("pdf") => "drawing",
-        Some("csv" | "xlsx") => "table",
+        Some("csv" | "xlsx" | "tsv") => "table",
         Some("drl" | "txt") if p.to_string_lossy().contains("drill") => "via",
         Some("step" | "stp") => "polygon",
         Some("xml" | "cvg") => "board",
@@ -290,6 +290,8 @@ fn setting_label(key: &str) -> String {
         "jlcpcb" => "JLCPCB layout",
         "group" => "Group identical parts",
         "group_by" => "Group by",
+        "include_not_fitted" => "List parts not fitted",
+        "sort" => "Sort by (Column, Column desc)",
         "units" => "Units",
         "format" => "Format",
         "columns" => "Columns",
@@ -312,7 +314,7 @@ fn fields(settings: &Value) -> Vec<(String, Field, Value)> {
     settings.as_object().into_iter().flatten().map(|(k, v)| {
         let f = match (k.as_str(), v) {
             ("units", Value::String(s)) => Field::Choice(s.clone(), &["mm", "mil"]),
-            ("format", Value::String(s)) => Field::Choice(s.clone(), &["csv", "xlsx"]),
+            ("format", Value::String(s)) => Field::Choice(s.clone(), &["csv", "xlsx", "tsv", "html"]),
             (_, Value::Bool(b)) => Field::Bool(*b),
             (_, Value::Number(n)) => Field::Num(n.as_f64().unwrap_or(0.0)),
             ("mechanical", Value::Null) => Field::Nums(String::new()),

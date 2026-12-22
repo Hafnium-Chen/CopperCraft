@@ -13,7 +13,6 @@ Snippets  view.panel.snippets  dock=right  editors=sch,pcb
 To-Do  view.panel.todo  dock=bottom  editors=sch,pcb
 SCH Filter  view.panel.sch_filter  dock=left  editors=sch
 SCH List  view.panel.sch_list  dock=bottom  editors=sch
-Parameter Manager  view.panel.parameter_manager  dock=bottom  editors=sch
 PCB  view.panel.pcb  dock=left  editors=pcb
 PCB Filter  view.panel.pcb_filter  dock=left  editors=pcb
 PCB List  view.panel.pcb_list  dock=bottom  editors=pcb

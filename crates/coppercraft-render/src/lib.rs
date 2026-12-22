@@ -692,7 +692,7 @@ pub fn sheet_extent(sheet: &sch::Sheet) -> Rect {
                 r.add(Point::polar(p.at, 5_842_000, p.angle));
             }
             sch::Kind::Junction { at } | sch::Kind::NoErc { at, .. } => r.add(*at),
-            sch::Kind::Port(p) => port_outline(p).into_iter().for_each(|q| r.add(q)),
+            sch::Kind::Port(p) => p.shape().into_iter().for_each(|q| r.add(q)),
             sch::Kind::SheetSymbol(s) => {
                 r.add(s.at);
                 r.add(s.at + pt(s.size.x, -s.size.y));
@@ -714,14 +714,6 @@ pub fn sheet_extent(sheet: &sch::Sheet) -> Rect {
         }
     }
     r
-}
-
-/// The port body used by the renderer and by PDF link annotations.
-pub fn port_outline(p: &sch::Port) -> [Point; 4] {
-    let half = p.height / 2;
-    [pt(0, half), pt(p.width, half), pt(p.width, -half), pt(0, -half)].map(|q| {
-        p.at + if p.vertical { pt(-q.y, q.x) } else { q }
-    })
 }
 
 pub fn sheet_png(sheet: &sch::Sheet, size: u32) -> Result<Vec<u8>, String> {
@@ -814,11 +806,11 @@ pub fn draw_sheet(v: &mut View, sheet: &sch::Sheet) {
             }
             sch::Kind::PowerPort(pp) => power_port(v, pp, thin),
             sch::Kind::Port(p) => {
-                let r = port_outline(p);
+                let r = p.shape();
                 v.fill(&[&r], PORT_FILL, 255);
                 v.polyline(&r, thin, PORT_LINE, 255, true);
-                let (offset, angle) = if p.vertical { (pt(0, look::TEXT_GAP), 90.0) } else { (pt(look::TEXT_GAP, 0), 0.0) };
-                v.text_in(&p.font.face, &p.name, p.at + offset, p.font.height(look::PORT_TEXT_H), angle, (0.0, 0.5), thin, PORT_TEXT);
+                let (at, angle, anchor) = p.text_place(look::TEXT_GAP);
+                v.text_in(&p.font.face, &p.name, at, p.font.height(look::PORT_TEXT_H), angle, (anchor, 0.5), thin, PORT_TEXT);
             }
             sch::Kind::SheetSymbol(s) => {
                 let r = [s.at, s.at + pt(s.size.x, 0), s.at + pt(s.size.x, -s.size.y), s.at - pt(0, s.size.y)];

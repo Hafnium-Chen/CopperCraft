@@ -27,17 +27,7 @@ pub fn ratsnest(board: &Board) -> Vec<Rat> {
         }
     }
     let objs = &cx.objs;
-    // Copper islands: one owner's copies, and same-net copper that touches on a layer.
-    let mut uf = Uf::new(objs.len());
-    let mut first: HashMap<usize, usize> = HashMap::new();
-    for (i, o) in objs.iter().enumerate() {
-        match first.get(&o.owner) {
-            Some(&j) => uf.union(i, j),
-            None => {
-                first.insert(o.owner, i);
-            }
-        }
-    }
+    let mut uf = cx.copper_islands();
     for layer in 0..cx.layers.len() {
         let mut idx: Vec<usize> = (0..objs.len()).filter(|&i| objs[i].layer == layer && objs[i].net.is_some()).collect();
         idx.sort_by_key(|&i| objs[i].geo.bbox.min.x);
