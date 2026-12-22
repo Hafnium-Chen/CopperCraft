@@ -52,8 +52,8 @@ impl Shell {
         let sheet = self.snap_sheet();
         let (at, hot) = sch_snap::point(sheet, raw, viewcmds::sheet_step(), range);
         if matches!(self.st.tool, Some(SchTool::NoErc { .. }))
-            && !matches!(hot, Some(sch_snap::Hot::PinEnd | sch_snap::Hot::Object))
             && let Some(edge) = sheet.and_then(|sheet| sch_snap::blanket_edge(sheet, raw, range))
+            && (hot.is_none() || edge.distance(raw) < at.distance(raw))
         {
             return edge;
         }

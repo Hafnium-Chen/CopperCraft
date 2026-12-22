@@ -1251,11 +1251,14 @@ mod tests {
         shell.session.run("sch.place.directives.blanket", json!({
             "sheet": 0, "a": ["1003mil", "1000mil"], "b": ["2200mil", "2000mil"],
         })).unwrap();
+        shell.session.run("sch.place.net_label", json!({
+            "sheet": 0, "at": ["1017mil", "1500mil"], "text": "NEARBY",
+        })).unwrap();
         let raw = coppercraft_model::geom::pt(1007 * MIL, 1500 * MIL);
         let preview = shell.sch_point(raw);
         assert_eq!(preview, coppercraft_model::geom::pt(1003 * MIL, 1500 * MIL));
         assert!(shell.sch_tool_click(raw, Click::Left));
-        assert!(matches!(&shell.session.project.sheets[0].items[1].kind,
+        assert!(matches!(&shell.session.project.sheets[0].items[2].kind,
             sch::Kind::NoErc { at, violation: Some(rule) } if *at == preview && rule == "wire_through_pin"));
     }
 
