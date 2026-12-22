@@ -397,7 +397,7 @@ mod tests {
     }
 
     #[test]
-    fn tab_grows_a_selected_track_to_its_run_then_its_net() {
+    fn tab_does_not_select_disconnected_routing_on_the_same_net() {
         let mut s = shell();
         let mm = |m: i64| m * 1_000_000;
         s.session.run("pcb.place.line", json!({"board": 0, "layer": 0, "points": [[mm(10), mm(70)], [mm(20), mm(70)], [mm(20), mm(80)]], "width": "0.25mm", "net": "GND"})).unwrap();
@@ -405,11 +405,11 @@ mod tests {
         let b = &s.session.project.boards[0];
         let first = b.items.iter().find(|i| matches!(&i.kind, pcb::Kind::Track { a, .. } if (a.x, a.y) == (mm(10), mm(70)))).unwrap().id.0;
         s.session.run("edit.select", json!({"items": [{"in": "board", "board": 0, "id": first}]})).unwrap();
-        // The first Tab takes the run up to its ends, the second every GND track.
-        s.key_command("edit.properties");
-        assert_eq!(s.session.selection.len(), 2);
-        s.key_command("edit.properties");
-        assert_eq!(s.session.selection.len(), 3);
+        // All three stages stay on the connected run even when no via or new layer is reached.
+        for _ in 0..3 {
+            s.key_command("edit.properties");
+            assert_eq!(s.session.selection.len(), 2);
+        }
         assert!(s.tool == Tool::Select && !s.opts.paused);
     }
 }

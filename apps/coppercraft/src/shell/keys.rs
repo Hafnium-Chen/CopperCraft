@@ -791,10 +791,11 @@ mod tests {
                     }).collect(),
                     ..Default::default()
                 };
-                let _ = ctx.run_ui(input, |ui| {
+                let mut output = ctx.run_ui(input, |ui| {
                     shell.handle_keys(ui.ctx());
                     ui.text_edit_singleline(&mut panel_field);
                 });
+                output.textures_delta.clear();
             };
             let tab = egui::Key::Tab;
             let mut assert_stage = |shell: &mut Shell, events: &[(egui::Key, bool)], count| {
