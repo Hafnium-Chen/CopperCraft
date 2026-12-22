@@ -169,6 +169,82 @@ fn make_pad(name: String, at: Point, size: Point, shape: Option<&str>, hole: Opt
     })
 }
 
+/// A pad's stack beyond its size and hole, as Altium's Pad properties: mask and paste
+/// expansions, a slot, the rounded rectangle's corner, plating and a different bottom side.
+#[derive(Deserialize, Default)]
+struct Stack { mask: Option<Exp>, paste: Option<Exp>, slot: Option<Len>, corner: Option<u8>, plated: Option<bool>, bottom_size: Option<P>, bottom_shape: Option<String> }
+
+/// An expansion: a length (negative shrinks), or "rule" to follow the board's rules.
+#[derive(Deserialize, Clone)]
+#[serde(untagged)]
+enum Exp { L(Len), S(String) }
+
+impl Exp {
+    fn get(&self, what: &str) -> Result<Option<Coord>> {
+        match self {
+            Exp::L(l) => Ok(Some(l.0)),
+            Exp::S(s) if matches!(s.to_ascii_lowercase().as_str(), "rule" | "rules" | "auto" | "default") => Ok(None),
+            Exp::S(s) => Err(Error::Refused(format!("`{s}` is not a {what} expansion: give a length such as \"0.05mm\" (negative shrinks it), or \"rule\" to follow the board rules"))),
+        }
+    }
+}
+
+impl Stack {
+    /// Set the given fields on `pad` (`shape` is the one the caller asked for, if any), then check
+    /// that the whole stack still fits together.
+    fn apply(&self, pad: &mut pcb::Pad, shape: Option<&str>) -> Result<()> {
+        if let Some(m) = &self.mask {
+            pad.expansion.mask = m.get("solder mask")?;
+        }
+        if let Some(m) = &self.paste {
+            pad.expansion.paste = m.get("paste")?;
+        }
+        if let Some(c) = self.corner {
+            if c > 100 {
+                return Err(Error::Refused(format!("a {c}% corner is more than round: give `corner` from 0 (square) to 100 (fully round ends)")));
+            }
+            if let Some(s) = shape {
+                if !matches!(pad_shape(s)?, pcb::PadShape::RoundRect(_)) {
+                    return Err(Error::Refused(format!("`corner` rounds a roundrect pad, not a {s} one: give `shape` \"roundrect\" or leave out `corner`")));
+                }
+            }
+            pad.shape = pcb::PadShape::RoundRect(c);
+        }
+        let name = pad.name.clone();
+        let th = |what: &str| Error::Refused(format!("pad {name} has no hole, so it has no {what}: give it a `hole` first"));
+        if let Some(pl) = self.plated {
+            pad.hole.as_mut().ok_or_else(|| th("plating"))?.plated = pl;
+        }
+        if let Some(l) = self.slot {
+            let h = pad.hole.as_mut().ok_or_else(|| th("slot"))?;
+            h.slot = match l.0 {
+                l if l <= 0 => None,
+                l if l <= h.diameter => return Err(Error::Refused(format!("a slot must be longer than its {:.2} mm hole; give a longer `slot`, or 0 for a round hole", h.diameter as f64 / 1e6))),
+                l => Some(l),
+            };
+        }
+        if self.bottom_size.is_some() || self.bottom_shape.is_some() {
+            if pad.hole.is_none() {
+                return Err(th("bottom side"));
+            }
+            let (shape, size) = pad.bottom.unwrap_or((pad.shape, pad.size));
+            let size = self.bottom_size.map_or(size, P::pt);
+            pad.bottom = if size.x == 0 && size.y == 0 { None } else { Some((self.bottom_shape.as_deref().map_or(Ok(shape), pad_shape)?, size)) };
+        }
+        if let Some(h) = &pad.hole {
+            // A non-plated slot may be the whole pad; a plated one needs copper around its ends.
+            let long = pad.size.x.max(pad.size.y);
+            if let Some(l) = h.slot.filter(|l| *l > long || (h.plated && *l == long)) {
+                return Err(Error::Refused(format!("a {:.2} mm slot does not fit in pad {name}; make the pad longer or the slot shorter", l as f64 / 1e6)));
+            }
+            if pad.bottom.is_some_and(|(_, z)| h.diameter >= z.x.min(z.y)) {
+                return Err(Error::Refused(format!("pad {name}'s bottom side must be bigger than its {:.2} mm hole both ways; give a larger `bottom_size`, or [0, 0] for the same as the top", h.diameter as f64 / 1e6)));
+            }
+        }
+        Ok(())
+    }
+}
+
 /// A radius as one length (round) or [x, y] (an ellipse, a corner).
 #[derive(Deserialize, Clone, Copy)]
 #[serde(untagged)]
@@ -675,15 +751,16 @@ cmd!(PART_UNIT_REMOVE, "part.unit.remove", "Remove Part", "Remove unit `unit` (f
 
 // ---- footprint
 
-cmd!(PART_PAD_ADD, "part.pad.add", "Place Pad", "Add a pad to an open part's footprint. SMD by default; give `hole` (drill diameter) for a plated through-hole pad. `name` (matching a pin number) defaults to the next free number; `shape` is rect, round, roundrect (SMD default) or octagon.", edits: true,
+cmd!(PART_PAD_ADD, "part.pad.add", "Place Pad", "Add a pad to an open part's footprint. SMD by default; give `hole` (drill diameter) for a plated through-hole pad. `name` (matching a pin number) defaults to the next free number; `shape` is rect, round, roundrect (SMD default) or octagon. The stack: `mask` and `paste` expansions (a length, negative shrinks; \"rule\" follows the board rules), `corner` (a rounded rectangle's corner, 0 to 100 percent), `slot` (a through-hole's slot length, longer than the hole), `plated` (default true) and, for a through-hole pad, `bottom_size` and `bottom_shape` when the bottom side differs.", edits: true,
     example: json!({"part": "RES-0603-WIDE", "at": ["-0.8mm", "0mm"], "size": ["0.9mm", "1mm"]}),
     run: |s, v| {
         #[derive(Deserialize)]
-        struct A { part: String, at: P, size: P, name: Option<String>, shape: Option<String>, hole: Option<Len>, #[serde(default)] angle: f64 }
+        struct A { part: String, at: P, size: P, name: Option<String>, shape: Option<String>, hole: Option<Len>, #[serde(default)] angle: f64, #[serde(flatten)] stack: Stack }
         let a: A = params("part.pad.add", v)?;
         let p = edit(s, &a.part)?;
         let name = a.name.unwrap_or_else(|| next_number(pads(&p.footprint).map(|p| p.name.as_str())));
-        let pad = make_pad(name.clone(), a.at.pt(), a.size.pt(), a.shape.as_deref(), a.hole.map(|h| h.0), a.angle)?;
+        let mut pad = make_pad(name.clone(), a.at.pt(), a.size.pt(), a.shape.as_deref(), a.hole.map(|h| h.0), a.angle)?;
+        a.stack.apply(&mut pad, a.shape.as_deref())?;
         let id = next_item_id(&p.footprint);
         p.footprint.items.push(pcb::Item { id: Id(id), origin: None, net: None, kind: pcb::Kind::Pad(pad) });
         Ok(json!({"pad": name, "id": id}))
@@ -693,7 +770,7 @@ cmd!(PART_PAD_ARRAY, "part.pad.array", "Place Pad Array", "Add a row (or grid) o
     example: json!({"part": "RES-0603-WIDE", "at": ["0mm", "0mm"], "count": 4, "pitch": ["2.54mm", "0mm"], "size": ["1.7mm", "1.7mm"], "hole": "1mm"}),
     run: |s, v| {
         #[derive(Deserialize)]
-        struct A { part: String, at: P, count: usize, pitch: P, size: P, start: Option<u64>, #[serde(default = "one")] rows: usize, row_pitch: Option<P>, shape: Option<String>, hole: Option<Len>, #[serde(default)] angle: f64 }
+        struct A { part: String, at: P, count: usize, pitch: P, size: P, start: Option<u64>, #[serde(default = "one")] rows: usize, row_pitch: Option<P>, shape: Option<String>, hole: Option<Len>, #[serde(default)] angle: f64, #[serde(flatten)] stack: Stack }
         fn one() -> usize {
             1
         }
@@ -716,7 +793,8 @@ cmd!(PART_PAD_ARRAY, "part.pad.array", "Place Pad Array", "Add a row (or grid) o
                     return Err(Error::Refused(format!("`{}` already has pad {n}; give another `start`", p.id)));
                 }
                 let at = a.at.pt() + step * i as i64 + row * r as i64;
-                let pad = make_pad(n.to_string(), at, a.size.pt(), a.shape.as_deref(), a.hole.map(|h| h.0), a.angle)?;
+                let mut pad = make_pad(n.to_string(), at, a.size.pt(), a.shape.as_deref(), a.hole.map(|h| h.0), a.angle)?;
+                a.stack.apply(&mut pad, a.shape.as_deref())?;
                 p.footprint.items.push(pcb::Item { id: Id(id), origin: None, net: None, kind: pcb::Kind::Pad(pad) });
                 names.push(n.to_string());
                 id += 1;
@@ -725,11 +803,11 @@ cmd!(PART_PAD_ARRAY, "part.pad.array", "Place Pad Array", "Add a row (or grid) o
         Ok(json!({"pads": names}))
     });
 
-cmd!(PART_PAD_SET, "part.pad.set", "Pad Properties", "Change one pad of an open part, found by name (`pad`): `name`, `at`, `size`, `shape`, `hole` (a drill for through-hole, or 0 to make it SMD), `angle`. Only the fields you give change.", edits: true,
+cmd!(PART_PAD_SET, "part.pad.set", "Pad Properties", "Change one pad of an open part, found by name (`pad`): `name`, `at`, `size`, `shape`, `hole` (a drill for through-hole, or 0 to make it SMD), `angle`, and the stack fields of part.pad.add (`mask`, `paste`, `corner`, `slot`, `plated`, `bottom_size`, `bottom_shape`). Only the fields you give change.", edits: true,
     example: json!({"part": "RES-0603-WIDE", "pad": "1", "size": ["1.1mm", "1mm"]}),
     run: |s, v| {
         #[derive(Deserialize)]
-        struct A { part: String, pad: String, name: Option<String>, at: Option<P>, size: Option<P>, shape: Option<String>, hole: Option<Len>, angle: Option<f64> }
+        struct A { part: String, pad: String, name: Option<String>, at: Option<P>, size: Option<P>, shape: Option<String>, hole: Option<Len>, angle: Option<f64>, #[serde(flatten)] stack: Stack }
         let a: A = params("part.pad.set", v)?;
         let p = edit(s, &a.part)?;
         let id = p.id.clone();
@@ -754,8 +832,23 @@ cmd!(PART_PAD_SET, "part.pad.set", "Pad Properties", "Change one pad of an open 
                 pcb::PadShape::RoundRect(_) => "roundrect",
             }.into())
         });
-        let new = make_pad(a.name.unwrap_or(pad.name.clone()), a.at.map_or(pad.at, P::pt), a.size.map_or(pad.size, P::pt), shape.as_deref(), hole, a.angle.unwrap_or(pad.angle))?;
-        *pad = pcb::Pad { expansion: pad.expansion, bottom: pad.bottom, ..new };
+        let mut new = make_pad(a.name.unwrap_or(pad.name.clone()), a.at.map_or(pad.at, P::pt), a.size.map_or(pad.size, P::pt), shape.as_deref(), hole, a.angle.unwrap_or(pad.angle))?;
+        // A pad keeps its corner, slot, plating and bottom side unless they are given.
+        if let (pcb::PadShape::RoundRect(c), pcb::PadShape::RoundRect(_), None) = (pad.shape, new.shape, &a.shape) {
+            new.shape = pcb::PadShape::RoundRect(c);
+        }
+        if let (Some(h), Some(old)) = (new.hole.as_mut(), pad.hole.as_ref()) {
+            (h.slot, h.plated) = (old.slot.filter(|l| *l > h.diameter), old.plated);
+        }
+        new.expansion = pad.expansion;
+        new.bottom = if new.hole.is_some() { pad.bottom } else { None };
+        new.net = pad.net;
+        // A surface pad stays on its side of the board.
+        if new.hole.is_none() && pad.hole.is_none() {
+            new.layer = pad.layer;
+        }
+        a.stack.apply(&mut new, a.shape.as_deref())?;
+        *pad = new;
         Ok(json!({"pad": pad.name}))
     });
 
@@ -946,6 +1039,54 @@ cmd!(PART_SYMBOL_FROM_PINS, "part.symbol.from_pins", "Symbol From Pin Table", "R
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pad_stacks_take_expansions_slots_corners_and_a_bottom_side() {
+        let mut s = Session::default();
+        s.run("part.new", json!({"id": "STACK"})).unwrap();
+        s.run("part.pad.add", json!({"part": "STACK", "at": [0, 0], "size": ["1mm", "0.6mm"], "corner": 50, "mask": "0.05mm", "paste": "-0.02mm"})).unwrap();
+        s.run("part.pad.add", json!({"part": "STACK", "at": ["3mm", 0], "size": ["3mm", "1.6mm"], "hole": "0.8mm", "slot": "2mm", "bottom_size": ["2mm", "1.6mm"], "bottom_shape": "rect"})).unwrap();
+        let pad = |s: &Session, n: &str| pads(&s.editing[0].footprint).find(|p| p.name == n).unwrap().clone();
+        let p1 = pad(&s, "1");
+        assert_eq!((p1.shape, p1.expansion.mask, p1.expansion.paste), (pcb::PadShape::RoundRect(50), Some(mm(0.05)), Some(-mm(0.02))));
+        let p2 = pad(&s, "2");
+        assert_eq!(p2.hole.as_ref().unwrap().slot, Some(mm(2.0)));
+        assert_eq!(p2.bottom, Some((pcb::PadShape::Rect, pt(mm(2.0), mm(1.6)))));
+        // Moving a pad keeps its stack; "rule" hands the mask back to the board rules.
+        s.run("part.pad.set", json!({"part": "STACK", "pad": "1", "at": ["0.1mm", 0], "mask": "rule"})).unwrap();
+        let p1 = pad(&s, "1");
+        assert_eq!((p1.shape, p1.expansion.mask, p1.expansion.paste), (pcb::PadShape::RoundRect(50), None, Some(-mm(0.02))));
+        s.run("part.pad.set", json!({"part": "STACK", "pad": "2", "at": ["3.1mm", 0], "plated": false})).unwrap();
+        let p2 = pad(&s, "2");
+        assert_eq!((p2.hole.as_ref().unwrap().slot, p2.hole.as_ref().unwrap().plated, p2.bottom.is_some()), (Some(mm(2.0)), false, true));
+        // Refusals name the pad and the fix, and change nothing.
+        let before = s.editing[0].footprint.clone();
+        for (change, says) in [
+            (json!({"pad": "1", "slot": "1mm"}), "pad 1 has no hole"),
+            (json!({"pad": "1", "plated": false}), "pad 1 has no hole"),
+            (json!({"pad": "1", "bottom_size": ["1mm", "1mm"]}), "pad 1 has no hole"),
+            (json!({"pad": "2", "slot": "0.5mm"}), "longer than"),
+            (json!({"pad": "2", "plated": true, "slot": "3mm"}), "does not fit"),
+            (json!({"pad": "2", "size": ["1.8mm", "1.6mm"]}), "does not fit"),
+            (json!({"pad": "2", "bottom_size": ["0.5mm", "1.6mm"]}), "bottom side must be bigger"),
+            (json!({"pad": "2", "hole": "1.6mm", "size": ["3mm", "2mm"]}), "bottom side must be bigger"),
+            (json!({"pad": "2", "bottom_shape": "star"}), "not a pad shape"),
+            (json!({"pad": "1", "corner": 150}), "from 0 (square) to 100"),
+            (json!({"pad": "1", "corner": 50, "shape": "round"}), "roundrect"),
+            (json!({"pad": "1", "mask": "lots"}), "\"rule\""),
+            (json!({"pad": "1", "paste": "lots"}), "\"rule\""),
+        ] {
+            let mut p = change.clone();
+            p["part"] = json!("STACK");
+            let e = s.run("part.pad.set", p).unwrap_err().to_string();
+            assert!(e.contains(says), "{change}: {e}");
+            assert_eq!(s.editing[0].footprint, before, "{change} changed the footprint");
+        }
+        // A non-plated slot may fill its pad, and arrays take the stack too.
+        s.run("part.pad.set", json!({"part": "STACK", "pad": "2", "slot": "3mm"})).unwrap();
+        s.run("part.pad.array", json!({"part": "STACK", "at": [0, "5mm"], "count": 2, "pitch": ["3mm", 0], "size": ["2mm", "1mm"], "start": 3, "mask": "0.1mm"})).unwrap();
+        assert_eq!((pad(&s, "3").expansion.mask, pad(&s, "4").expansion.mask), (Some(mm(0.1)), Some(mm(0.1))));
+    }
 
     #[test]
     fn footprint_text_fills_regions_and_keepouts_are_drawn() {
