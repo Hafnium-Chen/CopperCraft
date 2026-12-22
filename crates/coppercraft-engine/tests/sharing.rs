@@ -65,3 +65,35 @@ fn a_preview_refuses_commands_with_other_effects() {
     assert!(!path.exists(), "nothing written");
     assert_eq!(s.undo().as_deref(), Some("Add Board"), "the history is as it was");
 }
+
+/// A parameter edit or a rename copies only the sheets holding the part's units.
+#[test]
+fn a_parameter_edit_copies_only_the_sheets_it_changes() {
+    let mut s = Session::default();
+    for name in ["A", "B", "C"] {
+        s.run("sch.sheet.add", json!({"name": name})).unwrap();
+    }
+    let u1a = s.run("sch.place.part", json!({"sheet": 0, "part": "OPAMP-DUAL-SOIC8", "at": ["1000mil", "1000mil"], "designator": "U1"})).unwrap();
+    s.run("sch.place.part", json!({"sheet": 1, "part": "OPAMP-DUAL-SOIC8", "at": ["1000mil", "1000mil"], "designator": "U1"})).unwrap();
+    s.run("sch.place.part", json!({"sheet": 2, "part": "RES-0603", "at": ["1000mil", "1000mil"], "designator": "R1"})).unwrap();
+    let shared = |a: &coppercraft_model::Project, b: &coppercraft_model::Project| (0..3).map(|i| Shared::same(&a.sheets[i], &b.sheets[i])).collect::<Vec<_>>();
+    let mpn = |s: &Session, sheet: usize| s.project.sheets[sheet].items.iter().find_map(|i| match &i.kind { coppercraft_model::sch::Kind::Component(c) => c.params.iter().find(|p| p.name == "MPN").map(|p| p.value.clone()), _ => None });
+
+    let before = s.project.clone();
+    s.run("sch.set_param", json!({"sheet": 2, "id": s.project.sheets[2].items[0].id.0, "name": "Value", "value": "10k"})).unwrap();
+    assert_eq!(shared(&before, &s.project), [true, true, false]);
+
+    for params in [json!({"designator": "U1", "name": "MPN", "value": "LM358"}), json!({"sheet": 0, "id": u1a["id"], "name": "MPN", "value": "TLV9062"})] {
+        let before = s.project.clone();
+        s.run("sch.set_param", params).unwrap();
+        assert_eq!(shared(&before, &s.project), [false, false, true], "both units change, R1's sheet stays shared");
+        assert_eq!(mpn(&s, 0), mpn(&s, 1));
+    }
+    assert_eq!(mpn(&s, 1).as_deref(), Some("TLV9062"));
+
+    let before = s.project.clone();
+    s.run("sch.set_param", json!({"sheet": 0, "id": u1a["id"], "name": "Designator", "value": "U5"})).unwrap();
+    assert_eq!(shared(&before, &s.project), [false, false, true]);
+    let names: Vec<String> = s.project.sch_components().map(|(_, c)| c.designator.clone()).collect();
+    assert_eq!(names.iter().filter(|d| *d == "U5").count(), 2, "{names:?}");
+}
