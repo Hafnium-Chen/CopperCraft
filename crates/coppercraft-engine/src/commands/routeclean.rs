@@ -3,6 +3,8 @@
 
 use super::board_mut;
 use crate::{Command, Error, Result, Sel, Session, params};
+use coppercraft_drc::ItemRef;
+use coppercraft_drc::world::{Shape, World};
 use coppercraft_model::geom::{Coord, Point, distance_to_segment};
 use coppercraft_model::pcb;
 use coppercraft_model::rules::ObjectKind;
@@ -37,6 +39,43 @@ struct Graph {
     nodes: Vec<Node>,
     /// Item id, end nodes, and for straight tracks the end points.
     edges: Vec<(u64, [usize; 2], Option<[Point; 2]>)>,
+    /// Per edge, its copper.
+    runs: Vec<Run>,
+    pads: Vec<coppercraft_model::geom::Rect>,
+    /// Via id, place and radius.
+    vias: Vec<(u64, Point, Coord)>,
+}
+
+/// A track or arc as copper: its layer, centreline and width.
+struct Run {
+    layer: pcb::Layer,
+    line: Vec<Point>,
+    width: Coord,
+}
+
+impl Run {
+    fn distance(&self, p: Point) -> f64 {
+        self.line.windows(2).map(|w| distance_to_segment(p, w[0], w[1])).fold(f64::MAX, f64::min)
+    }
+
+    /// `p`, the end of a track `width` wide, lands on this one away from its own ends.
+    fn joined_at(&self, p: Point, width: Coord) -> bool {
+        let reach = (self.width + width) as f64 / 2.0;
+        let end = |q: &Point| ((p.x - q.x) as f64).hypot((p.y - q.y) as f64) <= self.width.max(width) as f64 / 2.0;
+        self.distance(p) <= reach && !self.line.first().is_some_and(end) && !self.line.last().is_some_and(end)
+    }
+}
+
+/// Where two straight segments cross inside both.
+fn crossing(a: Point, b: Point, c: Point, d: Point) -> Option<Point> {
+    let v = |p: Point, q: Point| ((q.x - p.x) as f64, (q.y - p.y) as f64);
+    let (r, q, o) = (v(a, b), v(c, d), v(a, c));
+    let den = r.0 * q.1 - r.1 * q.0;
+    if den == 0.0 {
+        return None;
+    }
+    let (t, u) = ((o.0 * q.1 - o.1 * q.0) / den, (o.0 * r.1 - o.1 * r.0) / den);
+    (t > 0.0 && t < 1.0 && u > 0.0 && u < 1.0).then(|| Point { x: a.x + (r.0 * t).round() as Coord, y: a.y + (r.1 * t).round() as Coord })
 }
 
 fn near(p: Point, q: Point) -> bool {
@@ -46,7 +85,7 @@ fn near(p: Point, q: Point) -> bool {
 fn graph(b: &pcb::Board, net: pcb::NetId) -> Graph {
     let pads: Vec<(Option<pcb::Layer>, coppercraft_model::geom::Rect)> = super::selmore::pieces(b, 0).into_iter().filter_map(|(p, _)| Some((p.layer, p.pad?))).collect();
     let vias: Vec<(u64, Point, Coord)> = b.items.iter().filter(|i| i.net == Some(net)).filter_map(|i| match &i.kind { pcb::Kind::Via(v) => Some((i.id.0, v.at, v.diameter / 2)), _ => None }).collect();
-    let mut g = Graph { nodes: vias.iter().map(|v| Node::Via(v.0)).collect(), edges: vec![] };
+    let mut g = Graph { nodes: vias.iter().map(|v| Node::Via(v.0)).collect(), edges: vec![], runs: vec![], pads: pads.iter().map(|p| p.1).collect(), vias: vias.clone() };
     let node = |g: &mut Graph, p: Point, l: pcb::Layer| -> usize {
         let key = if let Some(k) = pads.iter().position(|(pl, r)| pl.is_none_or(|pl| pl == l || pl == pcb::Layer::MultiLayer) && r.contains(p)) {
             Node::Pad(k)
@@ -61,15 +100,71 @@ fn graph(b: &pcb::Board, net: pcb::NetId) -> Graph {
         })
     };
     for i in b.items.iter().filter(|i| i.net == Some(net)) {
-        let (l, a, z, straight) = match &i.kind {
-            pcb::Kind::Track { layer, a, b, .. } => (*layer, *a, *b, true),
-            pcb::Kind::Arc { layer, arc, .. } => (*layer, arc.start_point(), arc.end_point(), false),
+        let (l, a, z, straight, line, width) = match &i.kind {
+            pcb::Kind::Track { layer, a, b, width } => (*layer, *a, *b, true, vec![*a, *b], *width),
+            pcb::Kind::Arc { layer, arc, width } => {
+                let line = (0..=72).map(|k| Point::polar(arc.centre, arc.radius, arc.start + arc.sweep * f64::from(k) / 72.0)).collect();
+                (*layer, arc.start_point(), arc.end_point(), false, line, *width)
+            }
             _ => continue,
         };
+        g.runs.push(Run { layer: l, line, width });
         let ends = [node(&mut g, a, l), node(&mut g, z, l)];
         g.edges.push((i.id.0, ends, straight.then_some([a, z])));
     }
     g
+}
+
+/// For each edge of `g`, the nodes of copper that touches it part-way along: a branch, pad, via
+/// or crossing track.
+fn part_way(b: &pcb::Board, world: &World, net: pcb::NetId, g: &mut Graph) -> Vec<Vec<usize>> {
+    let runs = std::mem::take(&mut g.runs);
+    let pad_obj = |k: &ItemRef| match k {
+        ItemRef::Item(id) => b.items.iter().any(|i| i.id == *id && matches!(i.kind, pcb::Kind::Pad(_))),
+        _ => true,
+    };
+    let solid: Vec<_> = world.objs.iter().filter(|o| o.net == Some(net) && pad_obj(&o.key)).filter_map(|o| Some((o, g.pads.iter().position(|r| r.contains(o.shape.bbox.centre()))?))).collect();
+    let mut mids = vec![vec![]; runs.len()];
+    for (e, run) in runs.iter().enumerate() {
+        for (other, r) in runs.iter().enumerate().filter(|(o, r)| *o != e && r.layer == run.layer) {
+            for (p, n) in [(r.line[0], g.edges[other].1[0]), (r.line[r.line.len() - 1], g.edges[other].1[1])] {
+                if run.joined_at(p, r.width) {
+                    mids[e].push(n);
+                }
+            }
+        }
+        for v in &g.vias {
+            if run.distance(v.1) <= v.2 as f64 + run.width as f64 / 2.0 {
+                mids[e].extend(g.nodes.iter().position(|n| *n == Node::Via(v.0)));
+            }
+        }
+        let layer = world.layer_pos(run.layer);
+        for (o, k) in &solid {
+            if Some(o.layer) == layer && run.line.windows(2).any(|w| coppercraft_drc::world::distance(&Shape::capsule(w[0], w[1], run.width), &o.shape).0 < 0.5) {
+                let n = g.nodes.iter().position(|n| *n == Node::Pad(*k)).unwrap_or_else(|| {
+                    g.nodes.push(Node::Pad(*k));
+                    g.nodes.len() - 1
+                });
+                mids[e].push(n);
+            }
+        }
+    }
+    // Two tracks crossing are joined where they cross.
+    for i in 0..runs.len() {
+        for j in i + 1..runs.len() {
+            let (r, q) = (&runs[i], &runs[j]);
+            if r.layer != q.layer {
+                continue;
+            }
+            let x = r.line.windows(2).flat_map(|a| q.line.windows(2).filter_map(|c| crossing(a[0], a[1], c[0], c[1]))).next();
+            if let Some(p) = x {
+                g.nodes.push(Node::Free(r.layer, p));
+                mids[i].push(g.nodes.len() - 1);
+                mids[j].push(g.nodes.len() - 1);
+            }
+        }
+    }
+    mids
 }
 
 fn nets_of(b: &pcb::Board, net: &Option<String>) -> Result<Vec<pcb::NetId>> {
@@ -89,36 +184,56 @@ fn find(p: &mut [usize], mut x: usize) -> usize {
 
 /// The tracks and arcs to take out so no net has a loop: the newest routing is kept, the
 /// older copper that closes a loop goes, and so do the stubs left hanging by it.
-fn loops(b: &pcb::Board, net: pcb::NetId) -> Vec<u64> {
-    let g = graph(b, net);
+fn loops(b: &pcb::Board, world: &World, net: pcb::NetId) -> Vec<u64> {
+    let mut g = graph(b, net);
+    let mids = part_way(b, world, net, &mut g);
+    // What each track connects: its ends and whatever joins it part-way.
+    let joins: Vec<Vec<usize>> = g
+        .edges
+        .iter()
+        .zip(&mids)
+        .map(|((_, ends, _), mids)| ends.iter().chain(mids).copied().collect::<BTreeSet<_>>().into_iter().collect())
+        .collect();
+    let degree = |gone: &[bool], n: usize| joins.iter().zip(gone).filter(|(j, x)| !**x && j.contains(&n)).count();
+    // The nodes of track `e` that lead somewhere: pads, vias, and meeting points with other tracks.
+    let leads = |gone: &[bool], e: usize| -> Vec<usize> { joins[e].iter().copied().filter(|&n| !matches!(g.nodes[n], Node::Free(..)) || degree(gone, n) > 1).collect() };
     let mut order: Vec<usize> = (0..g.edges.len()).collect();
-    order.sort_by_key(|&e| std::cmp::Reverse(g.edges[e].0));
-    let mut parent: Vec<usize> = (0..g.nodes.len()).collect();
+    order.sort_by_key(|&e| g.edges[e].0);
     let mut gone = vec![false; g.edges.len()];
+    // Oldest first: a track goes when everything it leads to stays joined without it.
     for e in order {
-        let [u, v] = g.edges[e].1;
-        let (ru, rv) = (find(&mut parent, u), find(&mut parent, v));
-        if ru == rv {
+        let need = leads(&gone, e);
+        if need.len() < 2 && joins[e].len() > 1 {
+            continue;
+        }
+        let mut parent: Vec<usize> = (0..g.nodes.len()).collect();
+        for (_, j) in joins.iter().enumerate().filter(|(k, _)| *k != e && !gone[*k]) {
+            for &n in &j[1..] {
+                let (ru, rv) = (find(&mut parent, j[0]), find(&mut parent, n));
+                parent[ru] = rv;
+            }
+        }
+        if need.iter().all(|&n| find(&mut parent, n) == find(&mut parent, need[0])) {
             gone[e] = true;
-        } else {
-            parent[ru] = rv;
         }
     }
     if !gone.iter().any(|g| *g) {
         return vec![];
     }
-    let degree = |gone: &[bool], n: usize| g.edges.iter().zip(gone).filter(|((_, ends, _), x)| !*x && ends.contains(&n)).count();
     let all = vec![false; g.edges.len()];
     let before: Vec<usize> = (0..g.nodes.len()).map(|n| degree(&all, n)).collect();
     // Pads and vias are where routes legitimately end; a meeting point of tracks left with one
-    // track after a removal is the hanging end of the old route.
+    // track after a removal is the hanging end of the old route, unless that track still joins
+    // two other things.
     loop {
         let mut changed = false;
         for n in 0..g.nodes.len() {
             if !matches!(g.nodes[n], Node::Free(..)) || degree(&gone, n) != 1 || before[n] < 2 {
                 continue;
             }
-            if let Some(e) = (0..g.edges.len()).find(|&e| !gone[e] && g.edges[e].1.contains(&n)) {
+            if let Some(e) = (0..g.edges.len()).find(|&e| !gone[e] && joins[e].contains(&n))
+                && leads(&gone, e).len() < 2
+            {
                 gone[e] = true;
                 changed = true;
             }
@@ -214,7 +329,7 @@ cmd!(RETRACE, "pcb.route.retrace_selected", "Retrace Selected", "Give the select
         let a: A = params("pcb.route.retrace_selected", v)?;
         let ids: BTreeSet<u64> = a.items.clone().map(|v| v.into_iter().collect()).unwrap_or_else(|| s.selection.iter().filter_map(|x| match x { Sel::Board { board, id } if *board == a.board => Some(*id), _ => None }).collect());
         let b = board_mut(s, a.board)?;
-        let w = coppercraft_drc::world::World::new(b);
+        let w = World::new(b);
         let mut new: Vec<(u64, Coord)> = vec![];
         let mut seen = 0;
         for i in b.items.iter().filter(|i| ids.contains(&i.id.0)) {
@@ -242,14 +357,15 @@ cmd!(RETRACE, "pcb.route.retrace_selected", "Retrace Selected", "Give the select
         Ok(json!({"changed": new.len(), "tracks": seen}))
     });
 
-cmd!(REMOVE_LOOPS, "pcb.route.remove_loops", "Remove Loops", "Where a net's routing makes a loop (two routes between the same points, usually after rerouting a connection), keep the newest route and delete the older tracks that close the loop, with any stubs they leave hanging (vias stay). Every net, or only `net`. Returns the `removed` ids.", edits: true,
+cmd!(REMOVE_LOOPS, "pcb.route.remove_loops", "Remove Loops", "Where a net's routing makes a loop (two routes between the same points, usually after rerouting a connection), keep the newest route and delete the older tracks that close the loop, with any stubs they leave hanging (vias stay). A track that a branch, pad or via joins part-way, and that is still needed to reach it, is kept whole, even where part of it now hangs. Every net, or only `net`. Returns the `removed` ids.", edits: true,
     example: json!({"board": 0}),
     run: |s, v| {
         let a: A = params("pcb.route.remove_loops", v)?;
         let b = board_mut(s, a.board)?;
         let mut removed = vec![];
+        let world = World::new(b);
         for net in nets_of(b, &a.net)? {
-            removed.extend(loops(b, net));
+            removed.extend(loops(b, &world, net));
         }
         b.items.retain(|i| !removed.contains(&i.id.0));
         s.selection.retain(|x| !matches!(x, Sel::Board { board, id } if *board == a.board && removed.contains(id)));
@@ -314,6 +430,68 @@ mod tests {
         assert!(new.iter().all(|i| left.contains(i)));
         assert_eq!(tracks(&s), 2);
         assert_eq!(s.run("pcb.route.remove_loops", json!({})).unwrap()["removed"].as_array().unwrap().len(), 0);
+    }
+
+    fn unrouted(s: &mut Session) -> Vec<serde_json::Value> {
+        let r = s.run("pcb.drc", json!({})).unwrap();
+        r["violations"].as_array().unwrap().iter().filter(|v| v["kind"] == "unrouted").cloned().collect()
+    }
+
+    fn pad(s: &mut Session, name: &str, x: &str, y: &str) {
+        s.run("pcb.place.pad", json!({"at": [x, y], "hole": "0.8mm", "name": name, "net": "N", "size": ["1.6mm", "1.6mm"]})).unwrap();
+    }
+
+    /// An old detour between TP1 and TP2 (left, top, right), a newer straight route, and a
+    /// branch to TP3 that joins the middle of one side of the detour.
+    fn detour_with_branch(branch: serde_json::Value, tp3: (&str, &str)) -> (Session, Vec<u64>) {
+        let mut s = board();
+        pad(&mut s, "TP1", "5mm", "5mm");
+        pad(&mut s, "TP2", "25mm", "5mm");
+        pad(&mut s, "TP3", tp3.0, tp3.1);
+        let old = line(&mut s, json!([["5mm", "5mm"], ["5mm", "15mm"], ["25mm", "15mm"], ["25mm", "5mm"]]), "N");
+        line(&mut s, branch, "N");
+        line(&mut s, json!([["5mm", "5mm"], ["25mm", "5mm"]]), "N");
+        (s, old)
+    }
+
+    #[test]
+    fn remove_loops_keeps_what_a_branch_joins_part_way() {
+        for (branch, tp3, keep) in [
+            (json!([["15mm", "15mm"], ["15mm", "25mm"]]), ("15mm", "25mm"), 1),
+            (json!([["5mm", "10mm"], ["1mm", "10mm"]]), ("1mm", "10mm"), 0),
+            (json!([["25mm", "10mm"], ["30mm", "10mm"]]), ("30mm", "10mm"), 2),
+        ] {
+            let (mut s, old) = detour_with_branch(branch.clone(), tp3);
+            assert_eq!(unrouted(&mut s), Vec::<serde_json::Value>::new());
+            let r = s.run("pcb.route.remove_loops", json!({})).unwrap();
+            assert_eq!(unrouted(&mut s), Vec::<serde_json::Value>::new(), "{branch}: {r}");
+            assert!(s.project.boards[0].items.iter().any(|i| i.id.0 == old[keep]), "{branch}: {r}");
+            assert!(!r["removed"].as_array().unwrap().is_empty(), "{branch}: the loop is still broken");
+        }
+    }
+
+    #[test]
+    fn remove_loops_keeps_a_track_through_a_pad_or_via() {
+        for via in [false, true] {
+            let mut s = board();
+            pad(&mut s, "TP1", "5mm", "5mm");
+            pad(&mut s, "TP2", "25mm", "5mm");
+            // The old detour's top runs over a third pad, or a via with a bottom track to it.
+            let old = line(&mut s, json!([["5mm", "5mm"], ["5mm", "15mm"], ["25mm", "15mm"], ["25mm", "5mm"]]), "N");
+            if via {
+                pad(&mut s, "TP3", "15mm", "25mm");
+                s.run("pcb.place.via", json!({"board": 0, "at": ["15mm", "15mm"], "diameter": "0.6mm", "hole": "0.3mm", "net": "N"})).unwrap();
+                s.run("pcb.place.line", json!({"board": 0, "layer": 1, "points": [["15mm", "15mm"], ["15mm", "25mm"]], "width": "0.25mm", "net": "N"})).unwrap();
+            } else {
+                pad(&mut s, "TP3", "15mm", "15mm");
+            }
+            line(&mut s, json!([["5mm", "5mm"], ["25mm", "5mm"]]), "N");
+            assert_eq!(unrouted(&mut s), Vec::<serde_json::Value>::new());
+            let r = s.run("pcb.route.remove_loops", json!({})).unwrap();
+            assert_eq!(unrouted(&mut s), Vec::<serde_json::Value>::new(), "via {via}: {r}");
+            assert!(s.project.boards[0].items.iter().any(|i| i.id.0 == old[1]), "{r}");
+            assert_eq!(r["removed"].as_array().unwrap().len(), 1, "via {via}: {r}");
+        }
     }
 
     #[test]
