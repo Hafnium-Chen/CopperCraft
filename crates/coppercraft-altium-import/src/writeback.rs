@@ -20,8 +20,8 @@
 use crate::pcb::Ctx;
 use crate::{Error, file_name};
 use coppercraft_altium::pcb::{self as ap, Layer as AL, PcbDoc, Primitive, PropRecord};
-use coppercraft_model::geom::{Arc, BoardPlacement, Placement, Point, pt};
-use coppercraft_model::pcb::{Board, Item, Kind, Layer, NetId, PadShape, Pour};
+use coppercraft_model::geom::{Arc, BoardPlacement, Placement, Point, Polygon, pt};
+use coppercraft_model::pcb::{Board, Item, Kind, Layer, NetId, PadShape, Pour, RegionKind};
 use coppercraft_model::sch::Sheet;
 use coppercraft_model::{Origin, Project, Shared};
 use std::collections::BTreeMap;
@@ -120,7 +120,8 @@ pub fn render(project: &Project, source: &Path) -> Result<(Vec<(String, Vec<u8>)
             return Err(Error::ReimportBoard(b.name.clone()));
         }
         // The layer stack is not written back, so copper is only placed right when the count
-        // matches. (With the same count each copper layer keeps its position in the stack.)
+        // matches. (With the same count each copper item keeps its position, and `Conv::layer` refuses a
+        // position where the file has no signal layer.)
         if ext(r) == "pcbdoc"
             && let Some(b) = project.boards.iter().find(|b| b.file.eq_ignore_ascii_case(&name))
         {
@@ -242,9 +243,9 @@ struct Conv<'a> {
 impl Conv<'_> {
     /// The one byte Altium layer that imports as `l`.
     fn layer(&self, l: Layer) -> Option<f64> {
-        // A Mid-Layer outside the stack is unused: an internal plane's position has no other
-        // signal layer, so nothing new can go there.
-        let other = (1..=74u8).filter(|&id| !matches!(AL::from_id(id), AL::Mid(_)));
+        // Copper only goes on the file's own copper layers: any other id is unused, and an
+        // internal plane's position has no signal layer at all.
+        let other = if matches!(l, Layer::Copper(_)) { 1..=0 } else { 1..=74u8 };
         self.cx.copper.iter().copied().chain(other).find(|&id| self.cx.layer(AL::from_id(id)) == l).map(f64::from)
     }
     /// Board-space layer of a footprint item.
@@ -257,6 +258,16 @@ impl Conv<'_> {
             Some(NetId(k)) => ((k as usize) < self.nets.min(0xFFFF)).then_some(f64::from(k)),
         }
     }
+}
+
+/// Why `k` cannot be put where it is: an Altium internal plane is negative.
+fn on_plane(k: &Kind) -> Option<String> {
+    let l = match k {
+        Kind::Track { layer, .. } | Kind::Arc { layer, .. } | Kind::Fill { layer, .. } => *layer,
+        Kind::Text(t) => t.layer,
+        _ => return None,
+    };
+    matches!(l, Layer::Plane(_)).then(|| format!("layer {l:?} is an internal plane, which Altium reads as negative, so copper drawn there would cut the plane"))
 }
 
 fn at(pl: Option<Placement>, p: Point) -> Point {
@@ -1004,6 +1015,22 @@ fn pours_to_repour(board: &Board, reference: &Board, doc: &PcbDoc, file: &str) -
     }).collect()
 }
 
+/// The voids the import made in internal planes from tracks, arcs and fills, by the record each
+/// came from. [`by_origin`] leaves them out, so an edit to one is found here. (Voids from regions
+/// are compared with the other regions.)
+fn voids<'a>(b: &'a Board, file: &str) -> BTreeMap<(&'a str, u32), Vec<(Layer, &'a Polygon)>> {
+    let mut out: BTreeMap<_, Vec<_>> = BTreeMap::new();
+    for it in &b.items {
+        if let (Some(Origin { file: f, stream, index }), Kind::Region { layer, polygon, kind: RegionKind::Cutout }) = (&it.origin, &it.kind)
+            && f == file
+            && matches!(stream.as_str(), "Tracks6" | "Arcs6" | "Fills6")
+        {
+            out.entry((stream.as_str(), *index)).or_default().push((*layer, polygon));
+        }
+    }
+    out
+}
+
 /// Patch `doc` so it matches `board`, recording what changed in `report`.
 fn write_board(board: &Board, sheets: &[Shared<Sheet>], doc: &mut PcbDoc, file: &str, report: &mut Report) {
     let mut scratch = Project::new("reference");
@@ -1066,6 +1093,11 @@ fn write_board(board: &Board, sheets: &[Shared<Sheet>], doc: &mut PcbDoc, file: 
         }
         if !STREAMS.contains(&stream) || other_fields_differ(&it.kind, &was.kind) {
             *skipped.entry(stream.to_string()).or_default() += 1;
+            continue;
+        }
+        // Only a move onto a plane: what the file already draws there stays editable.
+        if let Some(e) = on_plane(&it.kind).filter(|_| on_plane(&was.kind).is_none()) {
+            warn(report, format!("{stream} record {} was not written back: {e}", key.1));
             continue;
         }
         let (now, then) = match (fields(&cv, it, pl), fields(&cv, was, wpl)) {
@@ -1159,6 +1191,12 @@ fn write_board(board: &Board, sheets: &[Shared<Sheet>], doc: &mut PcbDoc, file: 
     let pours = pours_to_repour(board, &reference, doc, file);
     if !pours.is_empty() {
         warn(report, format!("the copper of polygon {} in the file is still what Altium poured, and it no longer suits the board: repour in Altium (Tools > Polygon Pours > Repour All) before making outputs", pours.join(", ")));
+    }
+    let now = voids(board, file);
+    for ((stream, i), was) in voids(&reference, file) {
+        if now.get(&(stream, i)) != Some(&was) {
+            warn(report, format!("{stream} record {i} is a void in an internal plane, and moving or deleting it is not written back: the file keeps it as it was (change it in Altium)"));
+        }
     }
     add_new(board, doc, &cv, report, file);
 }
@@ -1394,6 +1432,9 @@ fn text_role(t: &coppercraft_model::pcb::Text, owner: Option<Owner>) -> (String,
 fn add_item(doc: &mut PcbDoc, cv: &Conv, it: &Item, owner: Option<Owner>, file: &str) -> Result<(), String> {
     use ap::build;
     let pl = owner.map(|o| o.c.placement.xf());
+    if let Some(e) = on_plane(&it.kind) {
+        return Err(e);
+    }
     let f = fields(cv, it, pl)?;
     let stream = stream_of(&it.kind);
     let free = |p: &ap::Prim| p.sub(0).get(5..9) == Some(&[0xFF; 4][..]);

@@ -18,6 +18,8 @@ pub struct State {
     closing: Option<After>,
     /// The user chose; let the window close.
     may_close: bool,
+    /// Why the last Save from the question failed.
+    problem: Option<String>,
     /// Checked for an autosave of a never-saved project at start-up.
     started: bool,
     title: String,
@@ -69,6 +71,7 @@ impl Shell {
     /// Close the project, open another, or quit: first asking about unsaved changes (not in automated runs).
     pub(super) fn guard(&mut self, after: After) {
         self.rec.closing = Some(after);
+        self.rec.problem = None;
     }
 
     pub(super) fn cancel_pending_tab_close(&mut self) {
@@ -82,17 +85,22 @@ impl Shell {
         matches!(self.rec.closing, Some(After::Window)) || self.rec.may_close
     }
 
-    fn dirty_example_parts(&self) -> impl Iterator<Item = &str> {
+    fn dirty_parts(&self) -> impl Iterator<Item = &str> {
         self.session.editing.iter().zip(self.session.document_changes().parts)
             .filter_map(|(part, (symbol, footprint))| (symbol || footprint).then_some(part.id.as_str()))
     }
 
-    /// A Home example replaces the whole session, including working library parts.
-    fn save_before_example(&mut self) -> bool {
+    /// The project, or an open part: saving the project leaves part edits open.
+    fn unsaved(&mut self) -> bool {
+        self.session.dirty || self.dirty_parts().next().is_some()
+    }
+
+    /// Save the parts and the project before the session goes. False leaves it unsaved.
+    fn save_all(&mut self) -> bool {
         if self.session.path.is_none() && !self.save_design(false) {
             return false;
         }
-        let parts = self.dirty_example_parts().map(str::to_string).collect();
+        let parts = self.dirty_parts().map(str::to_string).collect();
         if let Err(error) = coppercraft_engine::commands::part::save_for_tab_close(&mut self.session, &parts) {
             self.messages.push(error.to_string());
             return false;
@@ -105,13 +113,17 @@ impl Shell {
         true
     }
 
+    /// Whether `after` would lose work, so must ask first.
+    fn needs_save(&mut self, after: &After) -> bool {
+        match after {
+            After::Tabs(docs) => self.dt_need_save(docs),
+            _ => self.unsaved(),
+        }
+    }
+
     fn finish_guard_if_ready(&mut self, ctx: &egui::Context) {
-        let needs_save = match self.rec.closing.clone() {
-            Some(After::Tabs(docs)) => self.dt_need_save(&docs),
-            Some(After::Example(_)) => self.session.dirty || self.dirty_example_parts().next().is_some(),
-            Some(_) => self.session.dirty,
-            None => return,
-        };
+        let Some(after) = self.rec.closing.clone() else { return };
+        let needs_save = self.needs_save(&after);
         if (!needs_save || automated()) && let Some(after) = self.rec.closing.take() {
             self.carry_out(ctx, after);
         }
@@ -151,9 +163,9 @@ impl Shell {
         }
         self.title(ctx);
 
-        if ctx.input(|i| i.viewport().close_requested()) && self.session.dirty && !self.rec.may_close && !super::native_menu::close_swallowed() {
+        if ctx.input(|i| i.viewport().close_requested()) && !self.rec.may_close && self.unsaved() && !super::native_menu::close_swallowed() {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
-            self.rec.closing = Some(After::Window);
+            self.guard(After::Window);
         }
         let choice = if let Some(after) = &self.rec.closing {
             let name = self.display_name();
@@ -164,7 +176,11 @@ impl Shell {
                 After::Example(_) => "opening the example",
                 After::Tabs(_) => "closing the selected tabs",
             };
-            ask(ctx, "Save changes?", &format!("{name} has changes that are not saved. Save them before {doing}?"), &[("Save", Choice::Save), ("Don't Save", Choice::DontSave), ("Cancel", Choice::Cancel)])
+            let mut text = format!("{name} has changes that are not saved. Save them before {doing}?");
+            if let Some(problem) = &self.rec.problem {
+                text = format!("Not saved: {problem}\n\n{text}");
+            }
+            ask(ctx, "Save changes?", &text, &[("Save", Choice::Save), ("Don't Save", Choice::DontSave), ("Cancel", Choice::Cancel)])
         } else if let Some((path, p)) = &self.rec.offer {
             let name = path.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "A project that was never saved".into());
             let text = format!("{name} has work from {} that was autosaved but never saved, probably because CopperCraft closed unexpectedly. Recover it, or discard it and keep the files as they are?", ago(p.saved_at));
@@ -181,12 +197,13 @@ impl Shell {
             Some(Choice::Save) => {
                 match self.rec.closing.clone() {
                     Some(After::Tabs(docs)) => self.dt_save_before_close(&docs),
-                    Some(After::Example(_)) => {
-                        if !self.save_before_example() {
+                    _ => {
+                        let seen = self.messages.len();
+                        if !self.save_all() {
+                            self.rec.problem = self.messages.last().filter(|_| self.messages.len() > seen).cloned();
                             return;
                         }
                     }
-                    _ => self.dispatch("app.save"),
                 }
                 self.finish_guard_if_ready(ctx);
             }
@@ -319,19 +336,72 @@ mod tests {
         shell.session.run("part.pin.set", json!({"part": "LOCAL-R", "pin": "1", "name": "IN"})).unwrap();
         shell.session.run("project.save", json!({"path": project})).unwrap();
         assert!(!shell.session.dirty);
-        assert_eq!(shell.dirty_example_parts().collect::<Vec<_>>(), ["LOCAL-R"]);
+        assert_eq!(shell.dirty_parts().collect::<Vec<_>>(), ["LOCAL-R"]);
 
         shell.guard(super::After::Example(0));
         if !automated() {
             let _ = ctx.run_logic(&egui::RawInput::default(), |ctx| shell.finish_guard_if_ready(ctx));
             assert!(matches!(shell.rec.closing, Some(super::After::Example(0))));
         }
-        assert!(shell.save_before_example());
+        assert!(shell.save_all());
         let _ = ctx.run_logic(&egui::RawInput::default(), |ctx| shell.finish_guard_if_ready(ctx));
         assert_eq!(shell.session.project.name, "LED Board");
         let saved = coppercraft_parts::cclib::load(&library).unwrap();
         assert_eq!(saved.iter().find(|part| part.id == "LOCAL-R").unwrap().symbol.pins[0].name, "IN");
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Quit, Close and Open must not drop part edits that saving the project left open.
+    #[test]
+    fn quitting_closing_and_opening_save_part_edits() {
+        use serde_json::json;
+
+        let ctx = egui::Context::default();
+        let mut shell = Shell::new(&ctx, None);
+        let dir = std::env::temp_dir().join(format!("cc-quit-part-save-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let project = dir.join("Working.ccprj");
+        let library = dir.join("Working.cclib");
+        let mut part = shell.session.library.get("RES-0603").unwrap().clone();
+        part.id = "LOCAL-R".into();
+        coppercraft_parts::cclib::merge_into(&library, [part]).unwrap();
+
+        shell.session.run("part.open", json!({"part": "LOCAL-R", "path": library})).unwrap();
+        shell.session.run("part.pin.set", json!({"part": "LOCAL-R", "pin": "1", "name": "IN"})).unwrap();
+        shell.session.run("project.save", json!({"path": project})).unwrap();
+        assert!(!shell.session.dirty);
+        for after in [super::After::Window, super::After::Close, super::After::Open(project.clone())] {
+            assert!(shell.needs_save(&after), "part edits are unsaved");
+        }
+
+        assert!(shell.save_all());
+        assert!(!shell.needs_save(&super::After::Window));
+        let saved = coppercraft_parts::cclib::load(&library).unwrap();
+        assert_eq!(saved.iter().find(|part| part.id == "LOCAL-R").unwrap().symbol.pins[0].name, "IN");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A new part in a project never saved has nowhere to go until the project has a file.
+    /// One that cannot be saved yet keeps the question up.
+    #[test]
+    fn saving_before_quit_keeps_a_new_part_with_no_library() {
+        use serde_json::json;
+
+        let ctx = egui::Context::default();
+        let mut shell = Shell::new(&ctx, None);
+        shell.session.run("part.new", json!({"id": "NEW-1", "prefix": "U"})).unwrap();
+        shell.session.dirty = false;
+        assert!(shell.needs_save(&super::After::Window));
+
+        assert!(!shell.save_all(), "a part with no pins cannot be saved");
+        assert!(shell.messages.last().unwrap().contains("part.pin.add"), "{:?}", shell.messages.last());
+        assert!(shell.needs_save(&super::After::Window));
+
+        shell.session.run("part.pin.add", json!({"part": "NEW-1", "at": [0, 0], "name": "A"})).unwrap();
+        assert!(shell.save_all());
+        assert!(!shell.needs_save(&super::After::Window));
+        let library = shell.session.project_lib_path().unwrap();
+        assert!(coppercraft_parts::cclib::load(&library).unwrap().iter().any(|part| part.id == "NEW-1"));
     }
 
     #[test]
