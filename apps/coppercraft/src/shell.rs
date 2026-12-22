@@ -400,6 +400,8 @@ impl Shell {
         self.session = session;
         self.v3_reset();
         self.param_manager = None;
+        // Compare and its chooser are about the old project's documents.
+        self.cmp = Default::default();
         self.forget_variant_part();
         self.docs.clear();
         self.closed_part_tabs.clear();
@@ -439,6 +441,8 @@ impl Shell {
         if self.session.project_replacement() != previous_replacement {
             self.v3_reset();
             self.param_manager = None;
+            // Compare and its chooser are about the old project's documents.
+            self.cmp = Default::default();
             self.forget_variant_part();
             self.docs.clear();
             self.closed_part_tabs.clear();
