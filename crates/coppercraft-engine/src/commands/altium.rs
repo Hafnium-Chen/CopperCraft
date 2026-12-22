@@ -36,7 +36,21 @@ cmd!(PROJECT_IMPORT_ALTIUM, "project.import_altium", "Import Altium Project", "R
         Ok(out)
     });
 
-cmd!(EXPORT_ALTIUM, "export.altium", "Altium Project", "Write the design back as Altium files into the folder `dir`, starting from the Altium originals it was imported from (`source`, default the file given to project.import_altium). Only what was edited changes: an untouched board comes back byte for byte, a moved track changes only that track's record. Written back on boards: tracks, arcs, vias and fills (position, size, layer, net), pads (position, size, shape, net, name, mask and paste expansion), texts (position, height, stroke, layer, net, mirror, string), component designators (their designator texts follow), comments, descriptions and locks, component moves, rotations and flips to the other side with everything they own, pours (net, name, order, island removal, a moved vertex or a moved pour; the fill stays as Altium poured it, so repour in Altium as `warnings` says), deleted primitives, and new objects: tracks, arcs, vias, pads, fills, texts, pours, nets and components with their footprints. On sheets: parts moved, rotated or mirrored with their designators and parameter values, wires, buses, junctions, net labels, power ports, ports, texts and sheet symbols with their entries, deleted objects (with what they own), and new wires, labels, ports, power ports, texts and copies of parts already on the sheet. The project file is copied unchanged. A design that did not come from Altium (no `source`) is written from scratch instead: a .PrjPcb, a .SchDoc per sheet (parts with their symbols, pins, parameters and footprint links, wires, buses, junctions, net labels, power ports, ports, sheet symbols, texts and graphics) and a .PcbDoc per board (layer stack, outline, board cutouts, nets, net classes, design rules, components with their pads and 3D bodies with embedded STEP models, tracks, arcs, vias, fills, texts and pours, which Altium fills on the next repour; differential pairs and signal integrity rules are left out). `warnings` lists edits that could not be written back. A relative `dir` is taken from the project's folder (or the working folder when unsaved).", edits: false,
+impl crate::Session {
+    /// Whether any sheet or board came from an Altium file, so export.altium should be given that
+    /// original as `source`. An import from before revisions were recorded (`imported` 0) is
+    /// known by its objects' origins.
+    pub fn came_from_altium(&self) -> bool {
+        let altium = |o: &Option<coppercraft_model::Origin>| o.as_ref().is_some_and(|o| {
+            let f = o.file.to_ascii_lowercase();
+            f.ends_with(".schdoc") || f.ends_with(".pcbdoc")
+        });
+        self.project.sheets.iter().any(|s| s.imported > 0 || s.items.iter().any(|i| altium(&i.origin)))
+            || self.project.boards.iter().any(|b| b.imported > 0 || b.items.iter().any(|i| altium(&i.origin)) || b.components.iter().any(|c| altium(&c.origin)))
+    }
+}
+
+cmd!(EXPORT_ALTIUM, "export.altium", "Altium Project", "Write the design back as Altium files into the folder `dir`, starting from the Altium originals it was imported from (`source`, default the file given to project.import_altium). Only what was edited changes: an untouched board comes back byte for byte, a moved track changes only that track's record. Written back on boards: tracks, arcs, vias and fills (position, size, layer, net), pads (position, size, shape, net, name, mask and paste expansion), texts (position, height, stroke, layer, net, mirror, string), component designators (their designator texts follow), comments, descriptions and locks, component moves, rotations and flips to the other side with everything they own, pours (net, name, order, island removal, a moved vertex or a moved pour; the fill stays as Altium poured it, so repour in Altium as `warnings` says), deleted primitives, and new objects: tracks, arcs, vias, pads, fills, texts, pours, nets and components with their footprints. On sheets: parts moved, rotated or mirrored with their designators and parameter values, wires, buses, junctions, net labels, power ports, ports, texts and sheet symbols with their entries, deleted objects (with what they own), and new wires, labels, ports, power ports, texts and copies of parts already on the sheet. The project file is copied unchanged. A design that did not come from Altium (no `source`) is written from scratch instead: a .PrjPcb, a .SchDoc per sheet (parts with their symbols, pins, parameters and footprint links, wires, buses, junctions, net labels, power ports, ports, sheet symbols, texts and graphics) and a .PcbDoc per board (layer stack, outline, board cutouts, nets, net classes, design rules, components with their pads and 3D bodies with embedded STEP models, tracks, arcs, vias, fills, texts and pours, which Altium fills on the next repour; differential pairs and signal integrity rules are left out). `warnings` lists what was not written back: edits that cannot be written yet (sheet parameters, paper size, template, frame and system font, some fonts), sheets and boards added since the import (not written) or removed (still copied), off-sheet connectors (written as Unspecified ports) and, from scratch, the embedded copies of a panel. A relative `dir` is taken from the project's folder (or the working folder when unsaved).", edits: false,
     example: json!({"dir": "altium-out"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -49,7 +63,12 @@ cmd!(EXPORT_ALTIUM, "export.altium", "Altium Project", "Write the design back as
         let r = match a.source.or_else(|| s.altium_source.clone()) {
             Some(source) => coppercraft_altium_import::writeback::export(&s.project, &source, &dir),
             None if s.project.sheets.is_empty() && s.project.boards.is_empty() => return Err(Error::Refused("the project has no sheets and no boards to write; add a sheet (sch.sheet.add) or a board (pcb.board.add), or give `source`, an Altium .PrjPcb or .PcbDoc this design came from".into())),
-            None => coppercraft_altium_import::writeback::export_new(&s.project, &dir),
+            None => coppercraft_altium_import::writeback::export_new(&s.project, &dir).map(|mut r| {
+                if s.came_from_altium() {
+                    r.warnings.insert(0, "this design came from Altium, but with no `source` new files were written from scratch: give `source`, the original .PrjPcb, to keep what Altium had".into());
+                }
+                r
+            }),
         }
         .map_err(|e| Error::Refused(format!("could not write the Altium files: {e}")))?;
         Ok(json!({ "dir": dir, "files": r.files, "changed": r.changed, "added": r.added, "deleted": r.deleted, "warnings": r.warnings }))
