@@ -460,7 +460,7 @@ fn edge_connectors(b: &pcb::Board) -> Vec<Value> {
             continue;
         }
         let mut pts: Vec<Point> = c.footprint.items.iter().filter_map(|i| match &i.kind {
-            pcb::Kind::Track { layer, a, b, .. } if *layer == pcb::Layer::COURTYARD => Some([*a, *b]),
+            pcb::Kind::Track { layer, a, b, .. } if layer.is_courtyard() => Some([*a, *b]),
             _ => None,
         }).flatten().collect();
         if pts.is_empty() {

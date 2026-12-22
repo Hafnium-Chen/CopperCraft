@@ -44,18 +44,22 @@ pub fn tidy(points: &[Point]) -> Vec<Point> {
 
 /// A wire whose end moved by `d` stays square: when its first leg is followed by a square
 /// corner that leg slides with the end, otherwise a corner goes on the first leg's line.
-fn stretch(points: &mut Vec<Point>, first: bool, d: Point) {
+/// Returns how far a slid leg moved sideways (zero when nothing slid).
+fn stretch(points: &mut Vec<Point>, first: bool, d: Point) -> Point {
     if !first {
         points.reverse();
     }
     let (e, n, e2) = (points[0], points[1], points[0] + d);
     let next = points.get(2).copied();
+    let mut slid = Point::ZERO;
     if e.y == n.y && d.y != 0 && next.is_some_and(|q| q.x == n.x) {
         points[1].y += d.y;
         points[0] = e2;
+        slid = pt(0, d.y);
     } else if e.x == n.x && d.x != 0 && next.is_some_and(|q| q.y == n.y) {
         points[1].x += d.x;
         points[0] = e2;
+        slid = pt(d.x, 0);
     } else {
         let corner = if e.y == n.y { pt(e2.x, e.y) } else if e.x == n.x { pt(e.x, e2.y) } else { e2 };
         points[0] = corner;
@@ -65,6 +69,30 @@ fn stretch(points: &mut Vec<Point>, first: bool, d: Point) {
     if !first {
         points.reverse();
     }
+    slid
+}
+
+/// A wire that was stretched: how it ran before and after, and the leg that slid sideways.
+struct Stretched {
+    before: Vec<Point>,
+    after: Vec<Point>,
+    leg: (Point, Point),
+    slid: Point,
+}
+
+fn on_segment(q: Point, (a, b): (Point, Point)) -> bool {
+    coppercraft_model::geom::distance_to_segment(q, a, b) < 1.0
+}
+
+/// The point of the path `points` closest to `q`.
+fn nearest_on(points: &[Point], q: Point) -> Point {
+    let on = points.windows(2).map(|w| {
+        let (a, ab) = (w[0], w[1] - w[0]);
+        let len = ab.dot(ab) as f64;
+        let t = if len == 0.0 { 0.0 } else { ((q - a).dot(ab) as f64 / len).clamp(0.0, 1.0) };
+        a + pt((ab.x as f64 * t).round() as i64, (ab.y as f64 * t).round() as i64)
+    });
+    on.min_by(|a, b| q.distance(*a).total_cmp(&q.distance(*b))).unwrap_or(q)
 }
 
 #[derive(Deserialize)]
@@ -96,7 +124,7 @@ pub(super) fn refuse_locked(s: &Session, items: &[Sel]) -> Result<()> {
     Ok(())
 }
 
-cmd!(SCH_DRAG, "sch.drag", "Drag", "Move `items` (or the selection) by dx, dy, dragging the ends of wires attached to moved pins and ports, and of wires teed onto a moved wire, so the wires stay square. With `angle` (degrees counter-clockwise) or `mirror` (\"x\" swaps left and right, \"y\" top and bottom) about `about` it turns or flips them instead, the wires still following, as Space, X and Y do in the middle of an Altium drag.", edits: true,
+cmd!(SCH_DRAG, "sch.drag", "Drag", "Move `items` (or the selection) by dx, dy, dragging the ends of wires attached to moved pins and ports, and of wires teed onto a moved wire, so the wires stay square. Net labels, No ERC markers, parameter set directives and junctions on a moved pin, or on a wire that moves or stretches, stay on it. With `angle` (degrees counter-clockwise) or `mirror` (\"x\" swaps left and right, \"y\" top and bottom) about `about` it turns or flips them instead, the wires still following, as Space, X and Y do in the middle of an Altium drag.", edits: true,
     example: json!({"dx": "100mil", "dy": 0}),
     run: |s, v| {
         let a: SchDragArgs = params("sch.drag", v)?;
@@ -147,7 +175,7 @@ cmd!(SCH_DRAG, "sch.drag", "Drag", "Move `items` (or the selection) by dx, dy, d
                 transform(s, *sel, &f, angle)?;
             }
         }
-        let mut stretched = 0;
+        let (mut stretched, mut followed) = (0, 0);
         let sheets: std::collections::BTreeSet<usize> = ends.iter().map(|e| e.0).collect();
         for si in sheets {
             let here: Vec<Point> = ends.iter().filter(|e| e.0 == si).map(|e| e.1).collect();
@@ -173,6 +201,7 @@ cmd!(SCH_DRAG, "sch.drag", "Drag", "Move `items` (or the selection) by dx, dy, d
                     break;
                 }
             }
+            let mut changed: Vec<Stretched> = vec![];
             for item in &mut sheet_mut(s, si)?.items {
                 let id = item.id;
                 if items.contains(&Sel::Sheet { sheet: si, id: id.0 }) {
@@ -194,12 +223,40 @@ cmd!(SCH_DRAG, "sch.drag", "Drag", "Move `items` (or the selection) by dx, dy, d
                     points.iter_mut().for_each(|p| *p = f(*p));
                 } else {
                     let end = if first { points[0] } else { points[n - 1] };
-                    stretch(points, first, f(end) - end);
+                    let leg = if first { (points[0], points[1]) } else { (points[n - 2], points[n - 1]) };
+                    let before = points.clone();
+                    let slid = stretch(points, first, f(end) - end);
                     if points.len() < 2 {
                         return Err(Error::Refused(format!("drag would leave wire {} with no length", id.0)));
                     }
+                    changed.push(Stretched { before, after: points.clone(), leg, slid });
                 }
                 stretched += 1;
+            }
+            // What is pinned to a moved pin or wire goes with it (turning with it); what sits
+            // on a stretched wire stays on the wire.
+            let marks: Vec<(Id, Point)> = s.project.sheets[si].items.iter().filter_map(|item| {
+                let at = match &item.kind {
+                    sch::Kind::NetLabel(l) => l.at,
+                    sch::Kind::NoErc { at, .. } | sch::Kind::Junction { at } => *at,
+                    sch::Kind::ParameterSet(p) => p.at,
+                    _ => return None,
+                };
+                (!items.contains(&Sel::Sheet { sheet: si, id: item.id.0 })).then_some((item.id, at))
+            }).collect();
+            for (id, at) in marks {
+                let sel = Sel::Sheet { sheet: si, id: id.0 };
+                if held(at, &sides) {
+                    transform(s, sel, &f, angle)?;
+                    followed += 1;
+                } else if let Some(w) = changed.iter().find(|w| w.before.windows(2).any(|g| on_segment(at, (g[0], g[1])))) {
+                    let shift = if on_segment(at, w.leg) { w.slid } else { Point::ZERO };
+                    let to = nearest_on(&w.after, at + shift);
+                    if to != at {
+                        transform(s, sel, &|_| to, 0.0)?;
+                        followed += 1;
+                    }
+                }
             }
         }
         // Part text follows the part and steps clear of anything it now sits on.
@@ -209,7 +266,7 @@ cmd!(SCH_DRAG, "sch.drag", "Drag", "Move `items` (or the selection) by dx, dy, d
                 super::labels::tidy_sheet(sh, Some(&[Id(id)]), false, &mut vec![], &mut vec![]);
             }
         }
-        Ok(json!({"moved": items.len(), "wires_stretched": stretched}))
+        Ok(json!({"moved": items.len(), "wires_stretched": stretched, "followed": followed}))
     });
 
 /// Where the lines a+t*r and c+u*q cross, or None when parallel.
@@ -560,5 +617,126 @@ mod tests {
         assert_eq!(sch::junction_points(&s.project.sheets[0]).len(), 1, "the remaining branch is still a tee");
         s.run("edit.delete", json!({"items": [{"in": "sheet", "sheet": 0, "id": c["id"]}]})).unwrap();
         assert!(sch::junction_points(&s.project.sheets[0]).is_empty(), "no branches, no dot");
+    }
+}
+
+#[cfg(test)]
+mod follow_tests {
+    use crate::Session;
+    use coppercraft_model::geom::{Point, pt};
+    use coppercraft_model::sch;
+    use serde_json::{Value, json};
+
+    const G: i64 = 2_540_000;
+
+    fn place(s: &mut Session, id: &str, mut params: Value) -> u64 {
+        params["sheet"] = json!(0);
+        s.run(id, params).unwrap()["id"].as_u64().unwrap()
+    }
+
+    fn at(s: &Session, id: u64) -> Point {
+        let item = s.project.sheets[0].items.iter().find(|i| i.id.0 == id).unwrap();
+        match &item.kind {
+            sch::Kind::NetLabel(l) => l.at,
+            sch::Kind::NoErc { at, .. } | sch::Kind::Junction { at } => *at,
+            sch::Kind::ParameterSet(p) => p.at,
+            _ => unreachable!(),
+        }
+    }
+
+    fn drag(s: &mut Session, id: u64, mut params: Value) -> Value {
+        params["items"] = json!([{"in": "sheet", "sheet": 0, "id": id}]);
+        s.run("sch.drag", params).unwrap()
+    }
+
+    /// One of each marker at `p`.
+    fn marks(s: &mut Session, p: Point) -> [u64; 4] {
+        let at = [p.x, p.y];
+        [
+            place(s, "sch.place.net_label", json!({"text": "A", "at": at})),
+            place(s, "sch.place.no_erc", json!({"at": at})),
+            place(s, "sch.place.manual_junction", json!({"at": at})),
+            place(s, "sch.place.directives.parameter_set", json!({"at": at, "params": {"ClassName": "Power"}})),
+        ]
+    }
+
+    /// A resistor with one pin end, and where that end is.
+    fn resistor(s: &mut Session) -> (u64, Point) {
+        let id = place(s, "sch.place.part", json!({"part": "RES-0603", "at": [10 * G, 10 * G]}));
+        let item = s.project.sheets[0].items.iter().find(|i| i.id.0 == id).unwrap();
+        let sch::Kind::Component(c) = &item.kind else { unreachable!() };
+        (id, c.placement.apply(c.symbol.pins[0].hot()))
+    }
+
+    fn session() -> Session {
+        let mut s = Session::default();
+        s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
+        s
+    }
+
+    #[test]
+    fn markers_on_a_moved_pin_follow_moves_turns_and_flips() {
+        for (params, f) in [
+            (json!({"dx": G, "dy": 2 * G}), (|p: Point, _: Point| p + pt(G, 2 * G)) as fn(Point, Point) -> Point),
+            (json!({"angle": 90}), |p, c| (p - c).rotated(90.0) + c),
+            (json!({"mirror": "x"}), |p, c| pt(2 * c.x - p.x, p.y)),
+            (json!({"mirror": "y"}), |p, c| pt(p.x, 2 * c.y - p.y)),
+        ] {
+            let mut s = session();
+            let (r, pin) = resistor(&mut s);
+            let ids = marks(&mut s, pin);
+            let about = pt(8 * G, 8 * G);
+            let mut params = params;
+            if params.get("dx").is_none() {
+                params["about"] = json!([about.x, about.y]);
+            }
+            let out = drag(&mut s, r, params.clone());
+            assert_eq!(out["followed"], 4, "{params}");
+            for id in ids {
+                assert_eq!(at(&s, id), f(pin, about), "{params}");
+            }
+        }
+    }
+
+    #[test]
+    fn markers_stay_on_a_wire_that_moves_or_stretches() {
+        let mut s = session();
+        let (r, pin) = resistor(&mut s);
+        // Out from the pin, up, then on: the first leg slides when the pin moves up.
+        let way = [pin, pin - pt(4 * G, 0), pin + pt(-4 * G, 6 * G), pin + pt(-8 * G, 6 * G)];
+        place(&mut s, "sch.place.wire", json!({"points": way.map(|p| [p.x, p.y])}));
+        let on_leg = marks(&mut s, pin - pt(2 * G, 0));
+        let on_riser = marks(&mut s, pin + pt(-4 * G, G));
+        let on_far = marks(&mut s, pin + pt(-6 * G, 6 * G));
+        drag(&mut s, r, json!({"dx": 0, "dy": 2 * G}));
+        for i in 0..4 {
+            assert_eq!(at(&s, on_leg[i]), pin + pt(-2 * G, 2 * G), "slid leg");
+            // The riser now starts above it.
+            assert_eq!(at(&s, on_riser[i]), pin + pt(-4 * G, 2 * G), "shortened riser");
+            assert_eq!(at(&s, on_far[i]), pin + pt(-6 * G, 6 * G), "untouched leg");
+        }
+
+        // A wire dragged on its own takes its markers with it.
+        let mut s = session();
+        let a = pt(20 * G, 20 * G);
+        let w = place(&mut s, "sch.place.wire", json!({"points": [[a.x, a.y], [a.x + 4 * G, a.y]]}));
+        let ids = marks(&mut s, a + pt(G, 0));
+        drag(&mut s, w, json!({"dx": 0, "dy": G}));
+        for id in ids {
+            assert_eq!(at(&s, id), a + pt(G, G));
+        }
+
+        // A straight wire that gains a corner keeps them, or takes them to its new end.
+        let mut s = session();
+        let (r, pin) = resistor(&mut s);
+        let far = pin - pt(8 * G, 0);
+        place(&mut s, "sch.place.wire", json!({"points": [[pin.x, pin.y], [far.x, far.y]]}));
+        let near = marks(&mut s, pin - pt(G, 0));
+        let further = marks(&mut s, pin - pt(5 * G, 0));
+        drag(&mut s, r, json!({"dx": -2 * G, "dy": 2 * G}));
+        for i in 0..4 {
+            assert_eq!(at(&s, near[i]), pin - pt(2 * G, 0));
+            assert_eq!(at(&s, further[i]), pin - pt(5 * G, 0));
+        }
     }
 }
