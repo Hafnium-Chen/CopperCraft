@@ -94,11 +94,18 @@ pub fn import_altium(text: &str) -> (OutJob, Vec<String>) {
             };
             // Altium can build each output for its own variant.
             let own = s.get(&format!("OutputVariantName{n}"));
-            if own.is_some_and(|v| v.starts_with('[')) && let Some(v) = &job.variant {
-                warnings.push(format!("{gname} / {name}: builds the base design in Altium, variant `{v}` here"));
+            let base = own.is_some_and(|v| v.starts_with('['));
+            let group = named(s.get("VariantName"));
+            o.variant = named(own).or_else(|| group.clone().filter(|_| !base)).filter(|v| job.variant.as_ref() != Some(v));
+            // Altium's VariantScope says which of the two wins; its values are not known here, so
+            // the output's own is kept and a disagreement is reported.
+            let effective = o.variant.clone().or_else(|| job.variant.clone());
+            let show = |v: &Option<String>| v.as_ref().map_or("the base design".to_string(), |v| format!("variant `{v}`"));
+            if base && effective.is_some() {
+                warnings.push(format!("{gname} / {name}: set to the base design, which cannot be held over the job's variant: it builds {} here, check it", show(&effective)));
+            } else if let Some(g) = group.filter(|g| base || named(own).is_some_and(|v| v != *g)) {
+                warnings.push(format!("{gname} / {name}: the output and its group name different things (group: variant `{g}`): it builds {} here, check it", show(&effective)));
             }
-            let group = || if own.is_some_and(|v| v.starts_with('[')) { None } else { named(s.get("VariantName")) };
-            o.variant = named(own).or_else(group).filter(|v| job.variant.as_ref() != Some(v));
             if let Some(p) = s.get(&format!("OutputDocumentPath{n}")).filter(|p| !p.is_empty()) {
                 o.extra.insert("altium_document_path".into(), Value::String(p.clone()));
             }

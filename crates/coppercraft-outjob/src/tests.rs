@@ -325,11 +325,18 @@ fn altium_import_reads_the_variant_an_output_group_names() {
     let (job, warnings) = import_altium(&text);
     assert_eq!((job.variant.clone(), outputs(&job)), (None, vec![some("Lite"), some("Full"), None, some("Full")]));
     assert!(warnings.iter().any(|w| w.contains("different variants")), "{warnings:?}");
+    assert!(warnings.iter().any(|w| w.starts_with("G4 / Bill of Materials:") && w.contains("check it")), "{warnings:?}");
+
+    // An output set to the base design in a group that names a variant is reported.
+    let text = bom(1, "VariantName=Lite\nOutputVariantName1=[No Variations]\n") + &bom(2, "VariantName=Full\n");
+    let (job, warnings) = import_altium(&text);
+    assert_eq!(outputs(&job), vec![None, some("Full")]);
+    assert!(warnings.iter().any(|w| w.starts_with("G1 / Bill of Materials:") && w.contains("check it")), "{warnings:?}");
 
     // The file's own variant still wins, and an output set to the base design is called out.
     let (job, warnings) = import_altium(&("[OutputJobFile]\nVariantName=Full\n".to_string() + &bom(1, "VariantName=Lite\nOutputVariantName1=[No Variations]\n")));
     assert_eq!(job.variant, some("Full"));
-    assert!(warnings.iter().any(|w| w.contains("base design")), "{warnings:?}");
+    assert!(warnings.iter().any(|w| w.contains("set to the base design")), "{warnings:?}");
 }
 
 #[test]
