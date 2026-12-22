@@ -248,6 +248,33 @@ impl InteractiveRoute {
         out
     }
 
+    /// True when via `v` sits in a pad of its net, or has on it an arc or a track of its net that
+    /// is not one of `lines`: moving it would leave those behind.
+    fn holds_more(&self, v: &pcb::Via, net: Option<pcb::NetId>, span: &std::ops::RangeInclusive<usize>, lines: &HashSet<usize>) -> bool {
+        let probe = Shape::capsule(v.at, v.at, 0);
+        let in_pad = span.clone().any(|l| {
+            self.ix.near(l, Rect::new(v.at, v.at)).any(|i| {
+                let o = &self.ix.obs[i];
+                // A footprint's pad, or a free one.
+                let pad = matches!(o.key, Some(coppercraft_drc::ItemRef::Pad { .. })) || o.src.is_some_and(|s| matches!(self.board.items[s].kind, pcb::Kind::Pad(_)));
+                o.net == net && pad && distance(&probe, &o.shape).0 <= 0.0
+            })
+        });
+        let reach = v.diameter as f64 / 2.0;
+        let on = |l: pcb::Layer| self.ix.world.layer_pos(l).is_some_and(|l| span.contains(&l));
+        in_pad || self.board.items.iter().enumerate().any(|(i, item)| {
+            item.net == net && !lines.contains(&i) && match &item.kind {
+                pcb::Kind::Track { layer, a, b, .. } => on(*layer) && v.at.distance(closest(v.at, *a, *b)) <= reach,
+                pcb::Kind::Arc { layer, arc, .. } => {
+                    let d = v.at - arc.centre;
+                    let beside = arc.covers((d.y as f64).atan2(d.x as f64).to_degrees()) && (arc.centre.distance(v.at) - arc.radius as f64).abs() <= reach;
+                    on(*layer) && (beside || [arc.start_point(), arc.end_point()].iter().any(|p| v.at.distance(*p) <= reach))
+                }
+                _ => false,
+            }
+        })
+    }
+
     /// Step a via the shortest way (in one of eight directions) clear of the walls and bring the
     /// lines that end on it along.
     fn shove_via(&self, walls: &mut Vec<Wall>, it: usize, v: &pcb::Via, done: &mut Pushed) -> Result<Vec<usize>, usize> {
@@ -274,6 +301,11 @@ impl InteractiveRoute {
             })
             .collect();
         if conns.iter().any(|(items, _)| items.iter().any(|i| done.items.contains(i))) {
+            return Err(it);
+        }
+        // Only the lines ending on its centre follow a via, so one holding anything else stays.
+        let lines: HashSet<usize> = conns.iter().flat_map(|c| c.0.iter().copied()).collect();
+        if self.holds_more(v, net, &span, &lines) {
             return Err(it);
         }
         // Ahead of a drag, else away from our nearest copper first.

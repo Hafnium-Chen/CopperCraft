@@ -170,25 +170,28 @@ cmd!(FOOTPRINT_CANDIDATES, "sch.tools.footprint_manager.candidates", "Footprints
         Ok(json!({"count": footprints.len(), "pins": pins, "footprints": footprints}))
     });
 
-cmd!(FOOTPRINT_SET, "sch.tools.footprint_manager.set", "Set Footprint", "Give components a footprint from the library: `footprint` is a footprint name some library part uses (library.search finds them), for the parts named in `designators` (every unit of each). Parts already on a board take the new footprint there too. Refuses a footprint with different pad numbers from the pins of any selected component.", edits: true,
+cmd!(FOOTPRINT_SET, "sch.tools.footprint_manager.set", "Set Footprint", "Give components a footprint from the library: `footprint` is a footprint name some library part uses, or a library part id (library.search finds both), for the parts named in `designators` (every unit of each). Parts already on a board take the new footprint there too. Refuses a footprint with different pad numbers from the pins of any selected component, naming them. A footprint other than the part's own marks the component Unverified.", edits: true,
     example: json!({"designators": ["R1"], "footprint": "RES-0603"}),
     run: |s, v| {
         #[derive(Deserialize)]
         struct A { designators: Vec<String>, footprint: String }
         let a: A = params("sch.tools.footprint_manager.set", v)?;
-        let name = s.library.parts.iter().map(|p| p.footprint.name.clone()).find(|n| n.eq_ignore_ascii_case(a.footprint.trim()))
-            .ok_or_else(|| Error::Refused(format!("no library has a footprint `{}`; find one with library.search or make it with library.create_part", a.footprint)))?;
-        let part = super::docs::footprint_part(s, &name)
-            .ok_or_else(|| Error::Refused(format!("no library has a footprint {name}")))?;
+        let want = a.footprint.trim();
+        let part = super::docs::footprint_part(s, want).filter(|p| !p.symbol_only()).cloned()
+            .ok_or_else(|| Error::Refused(format!("no library has a footprint `{want}`; find one with library.search or make it with library.create_part")))?;
+        let name = part.footprint.name.clone();
         let pads = footprint_pads(&part.footprint);
         let selected = selected_footprint_parts(s, &a.designators)?;
-        if let Some((c, _)) = selected.iter().find(|(_, needed)| *needed != pads) {
-            return Err(Error::Refused(format!("{name} does not match the pin numbers of {}", c.designator)));
+        if let Some((c, needed)) = selected.iter().find(|(_, needed)| *needed != pads) {
+            let (no_pad, no_pin) = super::choosefp::pairing(needed.iter().copied(), &part.footprint);
+            let why = super::choosefp::mismatch_text(&no_pad, &no_pin).unwrap_or_default();
+            return Err(Error::Refused(format!("{name} does not match the pin numbers of {}: {why}. Choose a footprint with the same numbers, or change the part's pins (part.open)", c.designator)));
         }
         let mut changed = vec![];
         for sh in &mut s.project.sheets {
             for it in &mut sh.items {
                 if let sch::Kind::Component(c) = &mut it.kind && a.designators.contains(&c.designator) {
+                    super::choosefp::record(c, &part, s.library.get(&c.lib_ref));
                     c.footprints.retain(|f| *f != name);
                     c.footprints.insert(0, name.clone());
                     if !changed.contains(&c.designator) { changed.push(c.designator.clone()) }
@@ -201,12 +204,18 @@ cmd!(FOOTPRINT_SET, "sch.tools.footprint_manager.set", "Set Footprint", "Give co
         for bi in 0..s.project.boards.len() {
             for d in &changed {
                 if s.project.boards[bi].components.iter().any(|c| c.designator == *d) {
-                    set_board_component(s, json!({"board": bi, "designator": d, "footprint": name}))?;
+                    set_board_component(s, json!({"board": bi, "designator": d, "footprint": part.id}))?;
+                    let trust = s.project.sch_components().find(|(_, c)| c.designator == *d).and_then(|(_, c)| coppercraft_model::param(&c.params, "Verified").map(str::to_string));
+                    if let Some(trust) = trust
+                        && let Some(c) = s.project.boards[bi].components.iter_mut().find(|c| c.designator == *d)
+                    {
+                        set_param(&mut c.params, "Verified", &trust);
+                    }
                     on_board.push(d.clone());
                 }
             }
         }
-        Ok(json!({"footprint": name, "changed": changed, "on_board": on_board}))
+        Ok(json!({"footprint": name, "from": part.id, "changed": changed, "on_board": on_board}))
     });
 
 cmd!(RULE_CHECK, "sch.tools.component_rule_check", "Component Rule Check", "Check every schematic component for what a build needs: no footprint, no footprint in any library, no MPN (a part number to order), and a library part nobody checked against its datasheet (`unverified`). Each finding names the component and the fix. Nothing changes; `ok` is true when there are no findings.", edits: false,
@@ -270,6 +279,7 @@ cmd!(SWAP_PARTS, "sch.tools.swap_parts", "Swap Parts", "Replace the library part
                     }
                 }
                 set_param(&mut c.params, "Verified", part.trust().label());
+                super::choosefp::forget(c);
                 if !swapped.contains(&c.designator) { swapped.push(c.designator.clone()) }
             }
         }

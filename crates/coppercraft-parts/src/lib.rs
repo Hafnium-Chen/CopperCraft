@@ -354,6 +354,7 @@ pub fn pin_type_name(p: PinType) -> &'static str {
         PinType::Output => "out",
         PinType::Io => "bidir",
         PinType::Power => "power",
+        PinType::PowerOutput => "power_out",
         _ => "passive",
     }
 }

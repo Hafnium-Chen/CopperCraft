@@ -442,21 +442,34 @@ pub fn shield(board: &Board, net: NetId, nets: &[NetId], pitch: Coord, via: ViaS
     place_vias(board, net, via, None, pts.into_iter(), (pitch as f64 * 0.6) as Coord)
 }
 
-/// Vias of `net` (or any net) with no track or arc ending on them: the ones stitching and
-/// shielding place, and any other via that only joins pours.
+/// Vias of `net` (or any net) that only join pours: the ones stitching and shielding place. A via
+/// that a track or arc ends on or passes over on its own net, or that sits in a pad of its net
+/// (thermal vias), is not one.
 pub fn stitching_vias(board: &Board, net: Option<NetId>) -> Vec<Id> {
-    let ends: Vec<(Point, Coord)> = board.items.iter().flat_map(|i| match &i.kind {
-        pcb::Kind::Track { a, b, width, .. } => vec![(*a, *width), (*b, *width)],
-        pcb::Kind::Arc { arc, width, .. } => vec![(arc.start_point(), *width), (arc.end_point(), *width)],
-        _ => vec![],
-    }).collect();
+    let mut ends: Vec<(Point, Coord)> = vec![];
+    let mut runs: Vec<(NetId, Point, Point, Coord)> = vec![];
+    for i in &board.items {
+        let (points, width) = match &i.kind {
+            pcb::Kind::Track { a, b, width, .. } => (vec![*a, *b], *width),
+            pcb::Kind::Arc { arc, width, .. } => (arc.flatten(10_000), *width),
+            _ => continue,
+        };
+        ends.extend(points.first().into_iter().chain(points.last()).map(|p| (*p, width)));
+        if let Some(net) = i.net {
+            runs.extend(points.windows(2).map(|s| (net, s[0], s[1], width)));
+        }
+    }
+    let pads: Vec<Spot> = spots(board, &World::new(board)).into_iter().filter(|s| s.kind != Anchor::Via).collect();
     board.items.iter().filter_map(|i| {
         let pcb::Kind::Via(v) = &i.kind else { return None };
         if net.is_some_and(|n| i.net != Some(n)) {
             return None;
         }
-        let touched = ends.iter().any(|(p, w)| p.distance(v.at) <= (v.diameter + w) as f64 / 2.0);
-        (!touched).then_some(i.id)
+        let reach = |w: Coord| (v.diameter + w) as f64 / 2.0;
+        let used = ends.iter().any(|(p, w)| p.distance(v.at) <= reach(*w))
+            || runs.iter().any(|(n, a, b, w)| i.net == Some(*n) && distance_to_segment(v.at, *a, *b) <= reach(*w))
+            || pads.iter().any(|p| i.net == Some(p.net) && p.contains(v.at));
+        (!used).then_some(i.id)
     }).collect()
 }
 

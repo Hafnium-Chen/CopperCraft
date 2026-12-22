@@ -258,6 +258,33 @@ fn layers_of(k: &mut pcb::Kind) -> Vec<&mut pcb::Layer> {
     }
 }
 
+/// Renumber the free copper of `b` for a stack of `m` copper layers: the old bottom's moves to the
+/// new bottom; copper on an inner layer the new stack drops is refused.
+pub(super) fn renumber(b: &mut pcb::Board, m: usize) -> Result<()> {
+    let n = b.stack.copper_count().max(2);
+    let map = |l: pcb::Layer| -> std::result::Result<pcb::Layer, usize> {
+        match l {
+            pcb::Layer::Copper(i) if i as usize + 1 == n => Ok(pcb::Layer::Copper(m as u8 - 1)),
+            pcb::Layer::Copper(i) if i > 0 && i as usize + 1 >= m => Err(i as usize),
+            _ => Ok(l),
+        }
+    };
+    let mut gone: Vec<usize> = vec![];
+    for it in b.items.iter_mut() {
+        for l in layers_of(&mut it.kind) {
+            match map(*l) {
+                Ok(x) => *l = x,
+                Err(i) => gone.push(i),
+            }
+        }
+    }
+    if let Some(i) = gone.iter().min() {
+        let name = b.stack.layers.iter().find(|s| s.layer == Some(pcb::Layer::Copper(*i as u8))).map(|s| s.name.clone()).unwrap_or_else(|| format!("copper layer {i}"));
+        return Err(Error::Refused(format!("{} items (tracks, vias, pours) use {name}, which a {m}-layer stack drops: delete or move them first", gone.len())));
+    }
+    Ok(())
+}
+
 /// Rebuild the copper layers (top to bottom) with FR-4 between them, keeping the finished
 /// thickness and the outer copper weight. Free copper on the old bottom moves to the new bottom;
 /// copper on an inner layer the new stack drops is refused.
@@ -289,27 +316,7 @@ fn set_layers(b: &mut pcb::Board, arg: LayersArg) -> Result<()> {
             return Err(Error::Refused(format!("`{n}` is an outer layer and parts sit on it: only inner layers can be planes")));
         }
     }
-    let n = b.stack.copper_count().max(2);
-    let map = |l: pcb::Layer| -> std::result::Result<pcb::Layer, usize> {
-        match l {
-            pcb::Layer::Copper(i) if i as usize + 1 == n => Ok(pcb::Layer::Copper(m as u8 - 1)),
-            pcb::Layer::Copper(i) if i > 0 && i as usize + 1 >= m => Err(i as usize),
-            _ => Ok(l),
-        }
-    };
-    let mut gone: Vec<usize> = vec![];
-    for it in b.items.iter_mut() {
-        for l in layers_of(&mut it.kind) {
-            match map(*l) {
-                Ok(x) => *l = x,
-                Err(i) => gone.push(i),
-            }
-        }
-    }
-    if let Some(i) = gone.iter().min() {
-        let name = b.stack.layers.iter().find(|s| s.layer == Some(pcb::Layer::Copper(*i as u8))).map(|s| s.name.clone()).unwrap_or_else(|| format!("copper layer {i}"));
-        return Err(Error::Refused(format!("{} items (tracks, vias, pours) use {name}, which a {m}-layer stack drops: delete or move them first", gone.len())));
-    }
+    renumber(b, m)?;
     let total = b.thickness();
     let old_cu: Vec<&pcb::StackLayer> = b.stack.layers.iter().filter(|l| matches!(l.kind, StackKind::Signal | StackKind::Plane)).collect();
     let outer = old_cu.first().map(|l| l.thickness).unwrap_or(35_000);

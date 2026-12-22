@@ -206,6 +206,34 @@ mod tests {
         assert!(s.run("pcb.route.fanout.fan_out_selected_components", json!({})).unwrap_err().to_string().contains("select the parts"));
     }
 
+    #[test]
+    fn fan_out_gives_each_of_two_pads_with_one_name_its_own_via() {
+        use coppercraft_model::pcb;
+        for via_in_pad in [false, true] {
+            let mut s = Session::default();
+            s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+            s.run("pcb.outline.rect", json!({"a": [0, 0], "b": ["40mm", "40mm"]})).unwrap();
+            s.run("pcb.place.footprint", json!({"part": "RES-0603", "at": ["20mm", "20mm"], "designator": "J1"})).unwrap();
+            let b = &mut s.project.boards[0];
+            let net = pcb::NetId(b.nets.len() as u32);
+            b.nets.push(pcb::Net { name: "GND".into() });
+            // A connector shell: both pads are called SH.
+            for i in &mut b.components[0].footprint.items {
+                if let pcb::Kind::Pad(p) = &mut i.kind {
+                    (p.name, p.net, i.net) = ("SH".into(), Some(net), Some(net));
+                }
+            }
+            let c = &b.components[0];
+            let pads: Vec<_> = c.footprint.items.iter().filter_map(|i| if let pcb::Kind::Pad(p) = &i.kind { Some(c.placement.apply(p.at)) } else { None }).collect();
+            s.run("pcb.fanout", json!({"net": "GND", "via_in_pad": via_in_pad})).unwrap();
+            let vias: Vec<_> = s.project.boards[0].items.iter().filter_map(|i| if let pcb::Kind::Via(v) = &i.kind { Some(v.at) } else { None }).collect();
+            assert_eq!(vias.len(), 2, "via_in_pad {via_in_pad}: {vias:?}");
+            for (pad, other) in [(pads[0], pads[1]), (pads[1], pads[0])] {
+                assert!(vias.iter().any(|v| v.distance(pad) < v.distance(other) && (!via_in_pad || *v == pad)), "via_in_pad {via_in_pad}: no via for {pad:?}: {vias:?}");
+            }
+        }
+    }
+
     /// Fan Out Pad, Connection and Component on the USB LED board, placed but not routed, with the
     /// JLCPCB rules: each adds stubs and vias, and DRC finds nothing new but fewer open ends.
     #[test]

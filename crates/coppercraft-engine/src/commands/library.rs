@@ -438,10 +438,12 @@ fn store_trust(s: &mut Session, part: coppercraft_parts::Part) -> Result<Value> 
         Some(p) => p.value = label.into(),
         None => ps.push(Param { name: "Verified".into(), value: label.into() }),
     };
+    // A component given another footprint stays Unverified whatever its part is.
+    let others: Vec<String> = s.project.sch_components().filter(|(_, c)| super::choosefp::changed(s, c)).map(|(_, c)| c.designator.clone()).collect();
     let mut designators = vec![];
     for sheet in &mut s.project.sheets {
         for item in &mut sheet.items {
-            if let coppercraft_model::sch::Kind::Component(c) = &mut item.kind && c.lib_ref == part.id {
+            if let coppercraft_model::sch::Kind::Component(c) = &mut item.kind && c.lib_ref == part.id && !others.contains(&c.designator) {
                 set(&mut c.params);
                 designators.push(c.designator.clone());
             }
