@@ -362,7 +362,32 @@ impl Shell {
         {
             let (sheet, id) = (*sheet, *id);
             self.pn_sch_params(ui, sheet, id);
+            self.pn_sch_pins(ui, sheet, id);
         }
+    }
+
+    /// Altium's Pins tab: every pin of the selected part with its number, name and electrical type.
+    fn pn_sch_pins(&mut self, ui: &mut Ui, sheet: usize, id: u64) {
+        let Some(c) = self.session.project.sheets.get(sheet).and_then(|s| s.items.iter().find(|i| i.id.0 == id)).and_then(|i| match &i.kind {
+            sch::Kind::Component(c) => Some(c),
+            _ => None,
+        }) else { return };
+        let pins: Vec<&sch::Pin> = c.symbol.pins.iter().filter(|p| p.part == 0 || p.part == c.part).collect();
+        ui.add_space(4.0);
+        egui::CollapsingHeader::new(egui::RichText::new(format!("Pins ({})", pins.len())).strong()).id_salt(("sch_pins", sheet, id)).default_open(true).show(ui, |ui| {
+            egui::Grid::new(("sch_pins_grid", sheet, id)).num_columns(3).spacing(vec2(10.0, 2.0)).show(ui, |ui| {
+                ui.weak("Pin");
+                ui.weak("Name");
+                ui.weak("Type");
+                ui.end_row();
+                for p in pins {
+                    ui.label(&p.number);
+                    ui.label(&p.name);
+                    ui.label(format!("{:?}", p.electrical));
+                    ui.end_row();
+                }
+            });
+        });
     }
 }
 
