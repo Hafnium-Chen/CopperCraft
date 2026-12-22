@@ -217,6 +217,37 @@ mod tests {
     }
 
     #[test]
+    fn a_rejected_destination_keeps_the_pair_start_pad() {
+        use super::super::tools::Click;
+
+        let mut s = blanket_shell();
+        for (designator, x) in [("R1", "10mm"), ("R2", "20mm"), ("R5", "30mm")] {
+            s.session.run("pcb.component.place", json!({"board": 0, "designator": designator, "at": [x, "10mm"]})).unwrap();
+        }
+        let pad = |designator: &str, number: &str| {
+            let board = &s.session.project.boards[0];
+            let part = board.components.iter().find(|c| c.designator == designator).unwrap();
+            part.footprint.items.iter().find_map(|i| match &i.kind {
+                coppercraft_model::pcb::Kind::Pad(p) if p.name == number => Some(part.placement.apply(p.at)),
+                _ => None,
+            }).unwrap()
+        };
+        let start = pad("R1", "2");
+        let incomplete = pad("R2", "1");
+        let wrong_pair = pad("R5", "2");
+        assert!(s.pair_tool("pcb.route.diff_pair"));
+        assert!(s.pair_tool_click(start, Click::Left, 100_000));
+        let chosen = Tool::DiffPair { from: Some(("R1".into(), "USB_D".into(), start)) };
+        assert!(s.tool == chosen);
+        let before = s.session.project.boards[0].items.clone();
+        for target in [wrong_pair, incomplete] {
+            assert!(s.pair_tool_click(target, Click::Left, 100_000));
+            assert!(s.tool == chosen, "the dashed line still starts at the selected pad");
+            assert_eq!(s.session.project.boards[0].items, before);
+        }
+    }
+
+    #[test]
     fn a_route_started_on_a_pair_offers_the_pair() {
         let mut s = blanket_shell();
         // The pair's rules name the 90R diff profile: the hint carries the target.
