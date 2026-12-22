@@ -269,10 +269,16 @@ pub fn sheet_glow(p: &egui::Painter, xf: &Xf, cache: &SheetCache, sheet: &sch::S
     GLOW.set(None);
 }
 
+struct CachedGalley {
+    raster: std::sync::Arc<egui::Galley>,
+    scaled: Option<(f32, std::sync::Arc<egui::Galley>)>,
+}
+
+type GalleyKey = (String, u32, u32, Color32);
+
 thread_local! {
-    /// Laid-out labels by text, size and colour. egui keeps a galley only while the last frame
-    /// used it, so zooming back and forth would lay every label out again at each size step.
-    static GALLEYS: std::cell::RefCell<std::collections::HashMap<(String, u32, u32, Color32), std::sync::Arc<egui::Galley>>> = Default::default();
+    /// Keep bucketed glyph layouts and at most one precise size per cached label.
+    static GALLEYS: std::cell::RefCell<std::collections::HashMap<GalleyKey, CachedGalley>> = Default::default();
     /// A small label laid out once per pass. egui drops its own galleys whenever it rebuilds
     /// the glyph atlas (atlas full, new fonts, new text options), so a probe that comes back as a
     /// different galley means the kept ones point into a stale atlas too.
@@ -299,8 +305,29 @@ fn laid_out(p: &egui::Painter, s: &str, px: f32, color: Color32) -> std::sync::A
         if stale || g.len() > 50_000 {
             g.clear();
         }
-        let key = (s.to_string(), px.to_bits(), p.ctx().pixels_per_point().to_bits(), color);
-        g.entry(key).or_insert_with(|| p.layout_no_wrap(s.to_string(), FontId::proportional(px), color)).clone()
+        // Reuse the nearest raster size. Scale its geometry to the actual canvas zoom so
+        // text grows with the schematic, even while both frames use the same atlas glyphs.
+        let bucket = 2f32.powf((px.log2() * 8.0).round() / 8.0);
+        if std::env::var_os("TXTDBG").is_some() {
+            eprintln!("TXT {bucket} {} {:.3}", s.len(), p.ctx().fonts(|f| f.font_atlas_fill_ratio()));
+        }
+        let key = (s.to_string(), bucket.to_bits(), p.ctx().pixels_per_point().to_bits(), color);
+        let cached = g.entry(key).or_insert_with(|| CachedGalley {
+            raster: p.layout_no_wrap(s.to_string(), FontId::proportional(bucket), color),
+            scaled: None,
+        });
+        if px == bucket {
+            return cached.raster.clone();
+        }
+        if let Some((size, galley)) = &cached.scaled
+            && *size == px
+        {
+            return galley.clone();
+        }
+        let mut shape = egui::epaint::TextShape::new(Pos2::ZERO, cached.raster.clone(), color);
+        shape.transform(egui::emath::TSTransform::from_scaling(px / bucket));
+        cached.scaled = Some((px, shape.galley.clone()));
+        shape.galley
     })
 }
 
@@ -309,9 +336,6 @@ fn text(p: &egui::Painter, xf: &Xf, at: Point, s: &str, size: Coord, anchor: Ali
     if px < 3.0 || s.is_empty() {
         return;
     }
-    // Font sizes snap to eighth octaves (within 4.5%): egui rasterizes glyphs and lays out text
-    // per size, so a free size would redo every label on every frame of a zoom.
-    let px = 2f32.powf((px.log2() * 8.0).round() / 8.0); if std::env::var_os("TXTDBG").is_some() { eprintln!("TXT {px} {} {:.3}", s.len(), p.ctx().fonts(|f| f.font_atlas_fill_ratio())); }
     let galley = laid_out(p, s, px, color);
     let pos = anchor.anchor_size(xf.p(at), galley.size()).min;
     if angle.rem_euclid(360.0) == 0.0 {
@@ -1865,6 +1889,23 @@ mod tests {
         let mut shapes = vec![];
         out.shapes.into_iter().for_each(|cs| flat(cs.shape, &mut shapes));
         shapes
+    }
+
+    #[test]
+    fn default_schematic_text_scales_within_a_raster_bucket() {
+        let ctx = egui::Context::default();
+        let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let p = ui.painter();
+            let raster = laid_out(p, "Schematic label", 16.0, Color32::BLACK);
+            let first = laid_out(p, "Schematic label", 16.1, Color32::BLACK);
+            let second = laid_out(p, "Schematic label", 16.4, Color32::BLACK);
+            assert!(first.size().y > raster.size().y && second.size().y > first.size().y);
+            let expected = raster.size() * (16.4 / 16.0);
+            assert!((second.size() - expected).length() < 0.001);
+            assert_eq!(second.rows[0].row.visuals.mesh.vertices[0].uv, raster.rows[0].row.visuals.mesh.vertices[0].uv);
+            let stationary = laid_out(p, "Schematic label", 16.4, Color32::BLACK);
+            assert!(std::sync::Arc::ptr_eq(&second, &stationary));
+        });
     }
 
     #[test]
