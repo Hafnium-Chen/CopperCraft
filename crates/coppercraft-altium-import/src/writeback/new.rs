@@ -226,7 +226,7 @@ fn board_doc(b: &Board, models: &[coppercraft_model::Model], file: &str, links: 
             it.origin = None;
         }
     }
-    write_board(&nb, &mut doc, file, report);
+    write_board(&nb, &[], &mut doc, file, report);
     bodies(&nb, models, &mut doc, file, report);
     doc.to_bytes().map_err(|e| e.to_string())
 }
