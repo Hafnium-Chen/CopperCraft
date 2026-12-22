@@ -286,7 +286,7 @@ impl<'a> View<'a> {
             let (a, an) = if upside_down(angle) && !self.as_is { (angle - 180.0, (1.0 - anchor.0, 1.0 - anchor.1)) } else { (angle, anchor) };
             // A line at a time, one height apart.
             let drawn = text.lines().enumerate().all(|(i, line)| {
-                let position = at + pt(0, -(i as i64) * height).rotated(angle);
+                let position = line_at(at, height, angle, a != angle, i, text.lines().count());
                 self.canvas.font_text(line, self.xy(position), self.len(height) * sch::EM as f32, a as f32, (an.0 as f32, an.1 as f32), rgb)
             });
             if drawn {
@@ -308,24 +308,26 @@ impl View<'_> {
         };
         let rgb = self.tint.color.unwrap_or(rgb);
         if self.sx > 0.0 && self.sy > 0.0 {
+            let turned = upside_down(angle) && !self.as_is;
             let style = pdf::Style::new(family, *bold, *italic);
             let face = coppercraft_gerber::ttf::face(family, *bold, *italic);
             let metrics = coppercraft_gerber::ttf::em_metrics(&face);
             let at = if self.box_bottom && anchor.1 == 0.0 { at + pt(0, (height as f64 * -metrics.descender / (metrics.ascender - metrics.descender)).round() as Coord).rotated(angle) } else { at };
             let size = self.len(height) / (metrics.ascender - metrics.descender) as f32;
-            let (angle, anchor) = if upside_down(angle) && !self.as_is {
+            let (upright, anchor) = if turned {
                 (angle - 180.0, (1.0 - anchor.0, 1.0 - anchor.1))
             } else {
                 (angle, anchor)
             };
             let anchor = (anchor.0 as f32, anchor.1 as f32);
+            let count = text.lines().count();
             let mut lines = text.lines().enumerate();
             if let Some((_, first)) = lines.next()
-                && self.canvas.styled_text(first, self.xy(at), size, angle as f32, anchor, rgb, &style)
+                && self.canvas.styled_text(first, self.xy(line_at(at, height, angle, turned, 0, count)), size, upright as f32, anchor, rgb, &style)
             {
                 for (index, line) in lines {
-                    let position = at + pt(0, -(index as i64) * height).rotated(angle);
-                    self.canvas.styled_text(line, self.xy(position), size, angle as f32, anchor, rgb, &style);
+                    let position = line_at(at, height, angle, turned, index, count);
+                    self.canvas.styled_text(line, self.xy(position), size, upright as f32, anchor, rgb, &style);
                 }
                 return;
             }
@@ -336,6 +338,14 @@ impl View<'_> {
             self.fill(&rings, rgb, 255);
         }
     }
+}
+
+/// Where line `i` of `count` sits: one height apart below `at` for text written at `angle`. Text
+/// turned half round to read upright takes the same places in the other order, so it still reads
+/// from the top.
+fn line_at(at: Point, height: Coord, angle: f64, turned: bool, i: usize, count: usize) -> Point {
+    let i = if turned { count.saturating_sub(1 + i) } else { i };
+    at + pt(0, -(i as i64) * height).rotated(angle)
 }
 
 fn png_view(extent: Rect, size: u32, background: u32) -> Option<Pixmap> {
@@ -1345,5 +1355,48 @@ mod dash_tests {
         let square = [(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)];
         let closed: f32 = dash_path(&square, true, &[3.0, 1.0]).iter().map(|d| d.windows(2).map(|w| ((w[1].0 - w[0].0).powi(2) + (w[1].1 - w[0].1).powi(2)).sqrt()).sum::<f32>()).sum();
         assert!((closed - 30.0).abs() < 1.0, "three quarters of the 40 round: {closed}");
+    }
+}
+
+#[cfg(test)]
+mod line_tests {
+    use super::*;
+
+    /// Records where each line of text goes.
+    #[derive(Default)]
+    struct Lines(Vec<(String, i64, f32)>);
+    impl Canvas for Lines {
+        fn stroke(&mut self, _: &[&[Xy]], _: bool, _: f32, _: u32, _: u8) {}
+        fn fill(&mut self, _: &[&[Xy]], _: u32, _: u8) {}
+        fn disc(&mut self, _: Xy, _: f32, _: u32, _: u8) {}
+        fn ring(&mut self, _: Xy, _: f32, _: f32, _: u32) {}
+        fn hairline(&self) -> f32 {
+            1.0
+        }
+        fn font_text(&mut self, s: &str, at: Xy, _: f32, angle: f32, _: (f32, f32), _: u32) -> bool {
+            self.0.push((s.into(), at.1.round() as i64, angle));
+            true
+        }
+        fn styled_text(&mut self, s: &str, at: Xy, size: f32, angle: f32, anchor: (f32, f32), rgb: u32, _: &pdf::Style) -> bool {
+            self.font_text(s, at, size, angle, anchor, rgb)
+        }
+    }
+
+    #[test]
+    fn upside_down_lines_read_from_the_top_in_the_same_places() {
+        let faces = [coppercraft_model::pcb::TextFont::Stroke, coppercraft_model::pcb::TextFont::TrueType { family: "Inter".into(), bold: false, italic: false }];
+        for font in faces {
+            let draw = |angle: f64| {
+                let mut lines = Lines::default();
+                // One canvas unit to the nanometre, y up.
+                let extent = Rect::new(pt(0, 0), pt(1000, 1000));
+                View::fit(&mut lines, extent, (0.0, 0.0, 1000.0, 1000.0), false, false).text_in(&font, "A\nB\nC", pt(500, 500), 100, angle, (0.0, 0.0), 1.0, 0);
+                lines.0
+            };
+            let row = |s: &str, y| (s.to_string(), y, 0.0);
+            assert_eq!(draw(0.0), [row("A", 500), row("B", 400), row("C", 300)], "{font:?}");
+            // Written at 180 the block runs upwards from the point; A is still on top.
+            assert_eq!(draw(180.0), [row("A", 700), row("B", 600), row("C", 500)], "{font:?}");
+        }
     }
 }

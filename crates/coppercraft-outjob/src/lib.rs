@@ -49,6 +49,9 @@ pub enum Error {
     Format(String),
     #[error("the project has no board {0}")]
     NoBoard(usize),
+    /// A copper output of a board with an out-of-date pour; the message names it and the fix.
+    #[error("{0}")]
+    StalePours(String),
     /// The output kind is modelled but not implemented yet.
     #[error("output `{0}` is not implemented yet")]
     Soon(String),

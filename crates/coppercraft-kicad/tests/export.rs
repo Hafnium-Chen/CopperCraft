@@ -161,6 +161,20 @@ fn project() -> Project {
 }
 
 #[test]
+fn internal_parameters_stay_out_of_the_schematic() {
+    let mut r = resistor("R1", "1k", pt(mm(100.0), mm(100.0)), "uid-R1");
+    r.params.push(coppercraft_model::Param { name: "_FootprintName".into(), value: "R_0402".into() });
+    let mut p = Project::new("demo");
+    p.sheets = vec![Sheet { id: Id(1), name: "Main".into(), file: "Main.SchDoc".into(), size: pt(mm(297.0), mm(210.0)), items: vec![item(1, sch::Kind::Component(r)).into()], ..Default::default() }.into()];
+    let dir = temp_dir("internal");
+    let files = coppercraft_kicad::write_project(&p, &dir, "demo").unwrap();
+    let text: String = files.schematics.iter().chain([&files.symbol_lib]).map(|f| std::fs::read_to_string(f).unwrap()).collect();
+    std::fs::remove_dir_all(&dir).ok();
+    assert!(text.contains("\"Tolerance\""), "ordinary parameters are written");
+    assert!(!text.contains("_FootprintName"), "internal ones are not");
+}
+
+#[test]
 fn writes_every_file_and_they_parse() {
     let dir = temp_dir("export");
     let files = coppercraft_kicad::write_project(&project(), &dir, "demo").unwrap();
