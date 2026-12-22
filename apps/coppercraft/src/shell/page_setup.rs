@@ -157,9 +157,9 @@ impl Shell {
         let total = self.session.project.sheets.len();
         let tex = self.page.tex.as_ref().map(|t| (t.1.clone(), t.2));
         super::dialog::window(ctx, "Print Preview", super::dialog::Size::Large).id(egui::Id::new("print_preview")).open(&mut open).fade_in(false).show(ctx, |ui| {
-            let Some((tex, own)) = tex else {
-                ui.label("This sheet is empty, so there is nothing to print.");
-                return;
+            let (tex, own) = match tex {
+                Some((t, own)) => (Some(t), own),
+                None => (None, (297_000_000.0, 210_000_000.0)),
             };
             let page = set.page_pt(own);
             let margin = set.margin_mm.max(0.0) * 72.0 / 25.4;
@@ -167,7 +167,7 @@ impl Shell {
             let (ow, oh) = (own.0 * PT_PER_NM, own.1 * PT_PER_NM);
             let scale = if set.scale_mode == ScaleMode::Percent { set.scale_percent.max(1.0) / 100.0 } else { (room.0 / ow.max(1.0)).min(room.1 / oh.max(1.0)) };
             ui.label(format!("Page 1 of {total}: {name}   |   {:.0} x {:.0} mm   |   scale {:.0} %", page.0 * 25.4 / 72.0, page.1 * 25.4 / 72.0, scale * 100.0));
-            let avail = ui.available_size() - vec2(0.0, 40.0);
+            let avail = ui.available_size() - vec2(0.0, 50.0);
             let k = (avail.x / page.0).min(avail.y / page.1).max(0.05);
             let (rect, _) = ui.allocate_exact_size(vec2(page.0 * k, page.1 * k), egui::Sense::hover());
             let p = ui.painter_at(rect);
@@ -175,23 +175,19 @@ impl Shell {
             let inner = egui::Rect::from_min_size(rect.min + vec2(margin, margin) * k, vec2(room.0, room.1) * k);
             p.rect_stroke(inner, 0.0, Stroke::new(1.0, Color32::from_gray(190)), egui::StrokeKind::Inside);
             let drawn = egui::Rect::from_center_size(rect.center(), vec2(ow, oh) * scale * k);
-            p.image(tex.id(), drawn, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
+            match tex {
+                Some(tex) => p.image(tex.id(), drawn, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE),
+                None => p.rect_stroke(drawn, 0.0, Stroke::new(1.0, Color32::from_gray(150)), egui::StrokeKind::Inside),
+            }
             p.rect_stroke(rect, 0.0, Stroke::new(1.0, Color32::from_gray(90)), egui::StrokeKind::Outside);
+            ui.horizontal(|ui| {
+                print = ui.button("Print...").clicked();
+                close = ui.button("Close").clicked();
+            });
         });
-        ui_buttons(ctx, &mut print, &mut close);
-        self.page.preview_open = open && !close;
+                self.page.preview_open = open && !close;
         if print {
             self.print_pdf();
         }
     }
-}
-
-/// The Print and Close buttons under the preview.
-fn ui_buttons(ctx: &egui::Context, print: &mut bool, close: &mut bool) {
-    egui::Area::new(egui::Id::new("print_preview_buttons")).order(egui::Order::Tooltip).anchor(egui::Align2::CENTER_BOTTOM, vec2(0.0, -8.0)).show(ctx, |ui| {
-        ui.horizontal(|ui| {
-            *print = ui.button("Print...").clicked();
-            *close = ui.button("Close").clicked();
-        });
-    });
 }
