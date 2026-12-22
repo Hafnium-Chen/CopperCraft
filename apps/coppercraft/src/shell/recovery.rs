@@ -237,7 +237,7 @@ impl Shell {
 /// A small modal question; returns the button pressed this frame.
 fn ask(ctx: &egui::Context, title: &str, text: &str, buttons: &[(&str, Choice)]) -> Option<Choice> {
     let mut picked = None;
-    egui::Modal::new(egui::Id::unique(("coppercraft.ask", title))).show(ctx, |ui| {
+    crate::shell::dialog::modal(egui::Id::unique(("coppercraft.ask", title))).show(ctx, |ui| {
         ui.set_max_width(380.0);
         ui.heading(title);
         ui.add_space(6.0);

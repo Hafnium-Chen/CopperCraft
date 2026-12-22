@@ -356,9 +356,9 @@ fn run(s: &mut Session, v: Value, id: &str, how: How, add: bool) -> Result<Value
     Ok(json!({"matched": hit.len(), "selected": s.selection.len(), "changed": s.selection.len().abs_diff(before), "items": hit}))
 }
 
-cmd!(LASSO, "edit.select.lasso_select", "Lasso Select", "Select every board object that lies wholly inside the shape drawn through `points` (three or more corners).", edits: false,
+cmd!(LASSO, "edit.select.lasso_select", "Lasso Select", "Select every object of `board` (or of schematic `sheet`) that lies wholly inside the shape drawn through `points` (three or more corners).", edits: false,
     example: json!({"board": 0, "points": [["0mm", "0mm"], ["20mm", "0mm"], ["10mm", "15mm"]]}),
-    run: |s, v| run(s, v, "edit.select.lasso_select", How::Lasso, true));
+    run: |s, v| if v.get("sheet").is_some() { super::select::lasso(s, v) } else { run(s, v, "edit.select.lasso_select", How::Lasso, true) });
 cmd!(SEL_LAYER, "edit.select.all_on_layer", "Select All on Layer", "Select every object on `layer`: tracks, pads, text and pours on it, vias and through-hole pads for a copper layer, and the parts placed on that side for top or bottom copper.", edits: false,
     example: json!({"board": 0, "layer": "top"}),
     run: |s, v| run(s, v, "edit.select.all_on_layer", How::Layer, true));

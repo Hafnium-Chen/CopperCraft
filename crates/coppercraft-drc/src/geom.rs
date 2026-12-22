@@ -13,6 +13,7 @@ pub struct Geo {
     pub r: f64,
     /// Filled rings, even-odd (outline first, then holes). Empty for strokes.
     pub rings: Vec<Vec<Point>>,
+    ring_bounds: Vec<Rect>,
     /// Bounds of the segments alone.
     pub core: Rect,
     /// Bounds including the radius.
@@ -100,7 +101,7 @@ impl Geo {
     pub fn capsule(a: Point, b: Point, width: i64) -> Geo {
         let r = width as f64 / 2.0;
         let core = Rect::new(a, b);
-        Geo { segs: vec![(a, b)], r, rings: vec![], core, bbox: core.inflate(r.ceil() as i64), grid: None }
+        Geo { segs: vec![(a, b)], r, rings: vec![], ring_bounds: vec![], core, bbox: core.inflate(r.ceil() as i64), grid: None }
     }
 
     /// Filled rings, even-odd (outline first, then holes).
@@ -116,13 +117,14 @@ impl Geo {
             }
         }
         let grid = (segs.len() >= GRID_MIN).then(|| Arc::new(Grid::new(&segs, ring_of, core)));
-        Geo { segs, r: 0.0, rings, core, bbox: core, grid }
+        let ring_bounds = rings.iter().map(|ring| ring.iter().copied().collect()).collect();
+        Geo { segs, r: 0.0, rings, ring_bounds, core, bbox: core, grid }
     }
 
     fn filled_contains(&self, p: Point) -> bool {
         match &self.grid {
             Some(g) => g.contains(&self.segs, p, self.core),
-            None => self.rings.iter().filter(|r| ring_contains(r, p)).count() % 2 == 1,
+            None => self.rings.iter().zip(&self.ring_bounds).filter(|(ring, bounds)| bounds.contains(p) && ring_contains(ring, p)).count() % 2 == 1,
         }
     }
 }
@@ -222,6 +224,33 @@ fn seg_closest(a: Point, b: Point, c: Point, d: Point) -> (f64, (f64, f64)) {
     best
 }
 
+/// Whether the shapes touch within a nonnegative tolerance. Skip irrelevant
+/// edges and stop at the first contact, since connectivity needs no marker.
+pub fn touches(a: &Geo, b: &Geo, tolerance: f64) -> bool {
+    if b.segs.first().is_some_and(|&(p, _)| a.filled_contains(p))
+        || a.segs.first().is_some_and(|&(p, _)| b.filled_contains(p))
+    {
+        return true;
+    }
+    let margin = (a.r + b.r + tolerance).ceil() as i64;
+    for &(p, q) in &a.segs {
+        let bounds = Rect::new(p, q);
+        let near = Rect {
+            min: pt(bounds.min.x.saturating_sub(margin), bounds.min.y.saturating_sub(margin)),
+            max: pt(bounds.max.x.saturating_add(margin), bounds.max.y.saturating_add(margin)),
+        };
+        if !near.intersects(&b.core) {
+            continue;
+        }
+        for &(c, d) in &b.segs {
+            if near.intersects(&Rect::new(c, d)) && seg_closest(p, q, c, d).0 - a.r - b.r <= tolerance {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 /// Edge to edge distance (negative when they overlap) and a point near where it is smallest.
 pub fn distance(a: &Geo, b: &Geo) -> (f64, Point) {
     // Nothing to measure from (an empty or degenerate shape) is infinitely far away.
@@ -311,5 +340,40 @@ mod tests {
         }
         // On a hole's edge: the outline and the hole both hold it, so it is not in the copper.
         assert_eq!(fast.filled_contains(pt(5_000, 6_000)), slow.filled_contains(pt(5_000, 6_000)));
+    }
+}
+
+
+#[cfg(test)]
+mod contact_tests {
+    use super::*;
+
+    #[test]
+    fn contact_query_matches_distance_for_crossings_clearances_and_filled_rings() {
+        let square = |lo, hi| vec![pt(lo, lo), pt(lo, hi), pt(hi, hi), pt(hi, lo)];
+        let ring = Geo::polygon(vec![square(0, 100), square(25, 75)]);
+        assert!(touches(&ring, &Geo::capsule(pt(20, 50), pt(20, 50), 0), 1.0));
+        assert!(!touches(&ring, &Geo::capsule(pt(50, 50), pt(50, 50), 0), 1.0));
+        let mut shapes = vec![ring, Geo::polygon(vec![square(30, 60)]), Geo::polygon(vec![square(50, 90)])];
+        for x in -5..=105 {
+            shapes.push(Geo::capsule(pt(x, 50), pt(x, 50), 5));
+        }
+        shapes.push(Geo::capsule(pt(-20, 50), pt(120, 50), 1));
+        shapes.push(Geo::capsule(pt(20, 20), pt(80, 80), 3));
+        shapes.push(Geo::capsule(pt(50, -20), pt(50, -4), 6));
+        shapes.push(Geo::capsule(pt(50, -20), pt(50, -5), 9));
+        for a in &shapes {
+            for b in &shapes {
+                assert_eq!(touches(a, b, 1.0), distance(a, b).0 <= 1.0, "{a:?} versus {b:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn contact_bounds_do_not_overflow_at_coordinate_limits() {
+        for x in [i64::MIN, i64::MAX] {
+            let point = Geo::capsule(pt(x, 0), pt(x, 0), 0);
+            assert!(touches(&point, &point, 1.0));
+        }
     }
 }

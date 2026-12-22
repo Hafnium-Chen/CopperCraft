@@ -5,6 +5,7 @@
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, mpsc};
+use std::time::Instant;
 
 use coppercraft_3d::{Board3d, BodyCache, Camera};
 use coppercraft_model::{Project, pcb};
@@ -19,10 +20,9 @@ mod gpu;
 // distinguishes reloads and the edit count distinguishes ordinary edits and undo.
 type BuildKey = (u64, u64);
 
-struct SceneBuild {
-    scene: Board3d,
-    cache: BodyCache,
-    elapsed_ms: f64,
+enum SceneBuild {
+    Preview(Board3d, Instant),
+    Complete { scene: Board3d, cache: BodyCache, elapsed_ms: f64 },
 }
 
 struct PendingScene {
@@ -36,14 +36,21 @@ struct PendingScene {
 impl PendingScene {
     fn start(
         index: usize, key: BuildKey, board: coppercraft_model::Shared<pcb::Board>, project: Project, mut cache: BodyCache,
-        ctx: egui::Context, timing_note: &'static str,
+        ctx: egui::Context, preview_started: Option<Instant>, timing_note: &'static str,
     ) -> std::io::Result<Self> {
         let (tx, result) = mpsc::channel();
         std::thread::Builder::new().name("coppercraft-3d-scene".into()).spawn(move || {
-            let t = std::time::Instant::now();
-            let scene = coppercraft_3d::build_cached(&board, &coppercraft_models::StepModels::new(&project), &mut cache);
+            if let Some(started) = preview_started {
+                let scene = coppercraft_3d::preview(&board);
+                if tx.send(SceneBuild::Preview(scene, started)).is_err() {
+                    return;
+                }
+                ctx.request_repaint();
+            }
+            let t = Instant::now();
+            let scene = coppercraft_3d::build_display_cached(&board, &coppercraft_models::StepModels::new(&project), &mut cache);
             let elapsed_ms = t.elapsed().as_secs_f64() * 1000.0;
-            let _ = tx.send(SceneBuild { scene, cache, elapsed_ms });
+            let _ = tx.send(SceneBuild::Complete { scene, cache, elapsed_ms });
             ctx.request_repaint();
         })?;
         Ok(Self { board: index, key, result, timing_note, discard: false })
@@ -55,6 +62,7 @@ struct Board {
     cam: Option<Camera>,
     /// The scene and the edit count it was built at.
     built: Option<(BuildKey, Arc<Board3d>)>,
+    preview: Option<(BuildKey, Arc<Board3d>, Instant)>,
     failed: Option<BuildKey>,
     /// The last scripted rebuild request, so multiple frames cannot request it again.
     benchmark_rebuild: Option<usize>,
@@ -99,29 +107,39 @@ impl State {
     }
 
     fn poll_scene(&mut self, key: BuildKey) {
-        let Some(job) = &self.pending else { return };
-        let result = job.result.try_recv();
-        if matches!(result, Err(mpsc::TryRecvError::Empty)) {
-            return;
-        }
-        let job = self.pending.take().unwrap();
-        if job.discard {
-            return;
-        }
-        let Some(board) = self.on.get_mut(&job.board) else { return };
-        match result {
-            Ok(SceneBuild { scene, cache, elapsed_ms }) => {
-                board.cache = cache;
-                if job.key == key {
-                    board.built = Some((key, Arc::new(scene)));
-                    board.rev += 1;
-                    if timing() {
-                        eprintln!("3d-timing build{} {elapsed_ms:.2} ms", job.timing_note);
+        while let Some(job) = &self.pending {
+            let result = job.result.try_recv();
+            match result {
+                Err(mpsc::TryRecvError::Empty) => return,
+                Ok(SceneBuild::Preview(scene, started)) => {
+                    if !job.discard && job.key == key && let Some(board) = self.on.get_mut(&job.board) {
+                        board.preview = Some((key, Arc::new(scene), started));
+                        board.rev += 1;
+                    }
+                }
+                result => {
+                    let job = self.pending.take().unwrap();
+                    if job.discard {
+                        return;
+                    }
+                    let Some(board) = self.on.get_mut(&job.board) else { return };
+                    board.preview = None;
+                    match result {
+                        Ok(SceneBuild::Complete { scene, cache, elapsed_ms }) => {
+                            board.cache = cache;
+                            if job.key == key {
+                                board.built = Some((key, Arc::new(scene)));
+                                board.rev += 1;
+                                if timing() {
+                                    eprintln!("3d-timing build{} {elapsed_ms:.2} ms", job.timing_note);
+                                }
+                            }
+                        }
+                        Err(_) if job.key == key => board.failed = Some(key),
+                        _ => {}
                     }
                 }
             }
-            Err(_) if job.key == key => board.failed = Some(key),
-            Err(_) => {}
         }
     }
 }
@@ -200,14 +218,18 @@ impl Shell {
             },
             "view.2d_layout_mode" => {
                 if let Some(b) = board {
-                    st().on.remove(&b);
+                    let mut s = st();
+                    s.on.remove(&b);
+                    if let Some(job) = &mut s.pending && job.board == b {
+                        job.discard = true;
+                    }
                 }
             }
             "view.flip_board" | "view.3d_top_view" => {
                 let mut s = st();
                 match board.and_then(|b| s.on.get_mut(&b)) {
-                    Some(v) => match (v.cam.as_mut(), v.built.as_ref()) {
-                        (Some(cam), Some((_, b3))) => camera_cmd(command, cam, b3),
+                    Some(v) => match (v.cam.as_mut(), v.preview.as_ref().map(|(_, b3, _)| b3).or_else(|| v.built.as_ref().map(|(_, b3)| b3))) {
+                        (Some(cam), Some(b3)) => camera_cmd(command, cam, b3),
                         _ => v.queued.push(if command == "view.flip_board" { "view.flip_board" } else { "view.3d_top_view" }),
                     },
                     None => {
@@ -231,12 +253,12 @@ impl Shell {
         }
         let (rect, resp) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
         self.cursor_mils = None;
-        let timing = timing();
+        let timing_enabled = timing();
         // Timing runs: rebuild every 30th frame as an edit would, and select another part and
         // pick at the centre every 10th, as a click does.
         let sample = self.dev.fps.as_ref().is_none_or(|fps| fps.has_frames());
-        let rebuild = timing && sample && s.timed % 30 == 29;
-        let reselect = timing && s.timed % 10 == 9;
+        let rebuild = timing_enabled && sample && s.timed % 30 == 29;
+        let reselect = timing_enabled && s.timed % 10 == 9;
         let fake_sel = s.timed / 10;
         // Every other timed rebuild starts from an empty cache, as every build did before it.
         let cold = rebuild && (s.timed / 30) % 2 == 0;
@@ -251,18 +273,21 @@ impl Shell {
             }
             let cache = if cold { BodyCache::default() } else { std::mem::take(&mut v.cache) };
             // Take only the board and its project model library. Schematic sheets are not used.
+            let preview_started = (!rebuild).then(Instant::now);
             let project = Project { models: self.session.project.models.clone(), ..Default::default() };
             let note = if cold { " (all parts)" } else if rebuild { " (cached parts)" } else { "" };
-            match PendingScene::start(bi, key, board.clone(), project, cache, ui.ctx().clone(), note) {
+            match PendingScene::start(bi, key, board.clone(), project, cache, ui.ctx().clone(), preview_started, note) {
                 Ok(job) => s.pending = Some(job),
                 Err(_) => v.failed = Some(key),
             }
         }
         // Time orbit frames separately from the background builds the benchmark requests.
-        let timing = timing && !s.pending.as_ref().is_some_and(|job| job.board == bi && !job.discard);
+        let timing = timing_enabled && !s.pending.as_ref().is_some_and(|job| job.board == bi && !job.discard);
         let reselect = reselect && timing;
         let v = s.on.get_mut(&bi).unwrap();
-        let Some((_, b3)) = v.built.as_ref().filter(|(built, _)| *built == key).cloned() else {
+        let preview = v.preview.as_ref().filter(|(built, _, _)| *built == key);
+        let detailed = v.built.as_ref().filter(|(built, _)| *built == key).map(|(_, scene)| scene);
+        let Some(b3) = detailed.or_else(|| preview.map(|(_, scene, _)| scene)).cloned() else {
             let failed = v.failed == Some(key);
             drop(s);
             let p = ui.painter_at(rect);
@@ -294,6 +319,7 @@ impl Shell {
             }
             return true;
         };
+        let preview_started = preview.map(|(_, _, started)| *started);
         // The selected parts lit, keyed by the build and the selection.
         let comps = &self.session.project.boards[bi].components;
         let mut lit: Vec<usize> = comps.iter().enumerate().filter(|(_, c)| self.session.selection.contains(&Sel::Board { board: bi, id: c.id.0 })).map(|(i, _)| i).collect();
@@ -388,7 +414,7 @@ impl Shell {
         let rs = s.rs.clone();
         let Some(v) = s.on.get_mut(&bi) else { return false };
         let Some(cam) = v.cam.as_ref() else { return false };
-        let path = if let Some(rs) = rs {
+        let (path, new_scene) = if let Some(rs) = rs {
             // On the GPU: the meshes go up once per build; a new camera or selection only redraws.
             let t = std::time::Instant::now();
             let fresh = v.gpu.as_ref().is_none_or(|g| g.scene != v.rev);
@@ -405,16 +431,17 @@ impl Shell {
             let (w, hh) = ((rect.width() * ppp).round() as u32, (rect.height() * ppp).round() as u32);
             backdrop(&p, rect);
             // Drawn every frame: the texture is the GPU's own and a redraw costs microseconds.
-            let id = g.draw(&b3, cam, w, hh, timing);
+            let id = g.draw(&b3, cam, w, hh, timing || (timing_enabled && fresh && preview_started.is_some()));
             p.image(id, rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
-            "gpu"
+            ("gpu", fresh)
         } else {
             // Without wgpu, the CPU picture: at half resolution while it moves, sharp once it stops.
             let rough = moving || (!wheel_over_panel && ui.input(|i| i.smooth_scroll_delta != egui::Vec2::ZERO));
             let scale = if rough { 0.5 } else { ppp.min(2.0) };
             let (w, hh) = ((rect.width() * scale).round().max(1.0) as usize, (rect.height() * scale).round().max(1.0) as usize);
+            let fresh = v.shown.as_ref().is_none_or(|(k, _)| *k != scene);
             if v.drawn.as_ref().is_none_or(|(k, r)| *k != key || (*r && !rough)) || v.tex.is_none() {
-                if v.shown.as_ref().is_none_or(|(k, _)| *k != scene) {
+                if fresh {
                     v.shown = Some((scene, if lit.is_empty() { b3.clone() } else { Arc::new(coppercraft_3d::highlighted(&b3, &lit)) }));
                 }
                 let Some((_, shown)) = &v.shown else { return false };
@@ -432,8 +459,18 @@ impl Shell {
             if let Some(t) = &v.tex {
                 p.image(t.id(), rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
             }
-            "cpu"
+            ("cpu", fresh)
         };
+        if let Some(started) = preview_started {
+            // Detect a disconnected worker even when the preview is idle.
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
+            if new_scene && timing_enabled {
+                eprintln!("3d-timing preview {:.2} ms", started.elapsed().as_secs_f64() * 1000.0);
+            }
+            p.text(free.left_top() + egui::vec2(12.0, 12.0), Align2::LEFT_TOP,
+                "3D preview · Loading copper, drills and detailed models…",
+                FontId::proportional(13.0), Color32::from_gray(0xDF));
+        }
         if timing {
             let ms = started.elapsed().as_secs_f64() * 1000.0;
             let n = b3.pieces.iter().map(|p| p.mesh.triangles.len()).sum::<usize>();
@@ -497,7 +534,7 @@ mod tests {
         assert!(state.on[&0].built.is_none());
 
         let scene = coppercraft_3d::build(&pcb::Board::default(), &coppercraft_3d::NoModels);
-        assert!(tx.send(SceneBuild { scene: scene.clone(), cache: BodyCache::default(), elapsed_ms: 0.0 }).is_ok());
+        assert!(tx.send(SceneBuild::Complete { scene: scene.clone(), cache: BodyCache::default(), elapsed_ms: 0.0 }).is_ok());
         let edited = (0, 2);
         state.poll_scene(edited);
         assert!(state.pending.is_none());
@@ -505,10 +542,37 @@ mod tests {
 
         let (tx, result) = mpsc::channel();
         state.pending = Some(PendingScene { board: 0, key: edited, result, timing_note: "", discard: false });
-        assert!(tx.send(SceneBuild { scene, cache: BodyCache::default(), elapsed_ms: 0.0 }).is_ok());
+        assert!(tx.send(SceneBuild::Complete { scene, cache: BodyCache::default(), elapsed_ms: 0.0 }).is_ok());
         state.poll_scene(edited);
         assert_eq!(state.on[&0].built.as_ref().unwrap().0, edited);
         assert_eq!(state.on[&0].rev, 1);
+    }
+
+    #[test]
+    fn preview_is_displayed_before_completion_and_discarded_when_stale() {
+        let mut state = State::default();
+        state.on.insert(0, Board::default());
+        let key = (0, 1);
+        let (tx, result) = mpsc::channel();
+        state.pending = Some(PendingScene { board: 0, key, result, timing_note: "", discard: false });
+        let source = pcb::Board::default();
+        assert!(tx.send(SceneBuild::Preview(coppercraft_3d::preview(&source), Instant::now())).is_ok());
+        state.poll_scene(key);
+        assert!(state.pending.is_some());
+        assert_eq!(state.on[&0].preview.as_ref().unwrap().0, key);
+        assert!(state.on[&0].built.is_none());
+        let scene = coppercraft_3d::build(&source, &coppercraft_3d::NoModels);
+        assert!(tx.send(SceneBuild::Complete { scene, cache: BodyCache::default(), elapsed_ms: 0.0 }).is_ok());
+        state.poll_scene(key);
+        assert!(state.on[&0].preview.is_none());
+        assert_eq!(state.on[&0].built.as_ref().unwrap().0, key);
+        assert_eq!(state.on[&0].rev, 2);
+
+        let (tx, result) = mpsc::channel();
+        state.pending = Some(PendingScene { board: 0, key, result, timing_note: "", discard: false });
+        assert!(tx.send(SceneBuild::Preview(coppercraft_3d::preview(&source), Instant::now())).is_ok());
+        state.poll_scene((0, 2));
+        assert!(state.on[&0].preview.is_none());
     }
 
     #[test]
@@ -522,7 +586,7 @@ mod tests {
         state.poll_scene(key);
         assert!(state.pending.as_ref().unwrap().discard);
         let scene = coppercraft_3d::build(&pcb::Board::default(), &coppercraft_3d::NoModels);
-        assert!(tx.send(SceneBuild { scene, cache: BodyCache::default(), elapsed_ms: 0.0 }).is_ok());
+        assert!(tx.send(SceneBuild::Complete { scene, cache: BodyCache::default(), elapsed_ms: 0.0 }).is_ok());
         state.poll_scene(key);
         assert!(state.pending.is_none());
         assert!(state.on[&0].built.is_none());
@@ -535,7 +599,7 @@ mod tests {
         let (tx, result) = mpsc::channel();
         state.pending = Some(PendingScene { board: 0, key, result, timing_note: "", discard: false });
         let scene = coppercraft_3d::build(&pcb::Board::default(), &coppercraft_3d::NoModels);
-        assert!(tx.send(SceneBuild { scene, cache: BodyCache::default(), elapsed_ms: 0.0 }).is_ok());
+        assert!(tx.send(SceneBuild::Complete { scene, cache: BodyCache::default(), elapsed_ms: 0.0 }).is_ok());
         state.poll_scene(key);
         assert!(state.pending.is_none());
         assert!(state.on.is_empty());

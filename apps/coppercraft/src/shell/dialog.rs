@@ -208,12 +208,19 @@ pub fn window<'a>(ctx: &egui::Context, title: impl Into<egui::WidgetText>, size:
     let s = size.of(ctx);
     egui::Window::new(title)
         .order(egui::Order::Foreground)
+        .fade_in(false)
         .collapsible(false)
         .resizable(true)
         .default_size(s)
         .min_size(s * 0.5)
         .pivot(egui::Align2::CENTER_CENTER)
         .default_pos(ctx.content_rect().center())
+}
+
+/// A modal dialog (backdrop and centred frame). Like [`window`] it appears at full opacity from its
+/// first frame, so a click that lands while it opens hits the control under it.
+pub fn modal(id: egui::Id) -> egui::Modal {
+    egui::Modal::new(id).area(egui::Modal::default_area(id).fade_in(false))
 }
 
 #[cfg(test)]
@@ -234,6 +241,7 @@ mod size_tests {
         let mut files = vec![];
         walk(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut files);
         let needle = ["Window", "::new("].concat();
+        let modal = ["Modal", "::new("].concat();
         let (mut bare, mut sized) = (vec![], 0);
         for f in &files {
             let text = std::fs::read_to_string(f).unwrap();
@@ -242,6 +250,9 @@ mod size_tests {
                 continue;
             }
             for (i, line) in text.lines().enumerate() {
+                if line.contains(&modal) && !line.trim_start().starts_with("//") {
+                    bare.push(format!("{}:{} (use dialog::modal)", f.display(), i + 1));
+                }
                 if line.contains(&needle) && !line.trim_start().starts_with("//") {
                     bare.push(format!("{}:{}", f.display(), i + 1));
                 }
