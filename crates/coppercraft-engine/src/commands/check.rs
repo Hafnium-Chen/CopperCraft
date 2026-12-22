@@ -2,7 +2,7 @@
 
 use super::{P, push_sch};
 use crate::{Command, Error, params};
-use coppercraft_connect::erc_options::{ErcOptions, Level, SLOTS, slot};
+use coppercraft_connect::erc_options::{ErcOptions, KINDS, Level, SLOTS, slot};
 use coppercraft_model::geom::{Point, Rect, RectGrid, distance_to_segment, ring_contains, to_mm};
 use coppercraft_model::sch::PinType;
 use coppercraft_model::{Project, param, pcb, sch};
@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 pub fn all() -> Vec<&'static Command> {
-    vec![&SCH_ERC, &SCH_NO_ERC, &SCH_ERC_OPTIONS, &SCH_ERC_SET_LEVEL, &SCH_ERC_SET_MATRIX, &DESIGN_CHECK]
+    vec![&SCH_ERC, &SCH_NO_ERC, &SCH_ERC_OPTIONS, &SCH_ERC_SET_LEVEL, &SCH_ERC_SET_MATRIX, &SCH_ERC_RESET, &DESIGN_CHECK]
 }
 
 /// A schematic item a violation points at.
@@ -362,27 +362,40 @@ cmd!(SCH_ERC, "sch.erc", "Electrical Rules Check", "Check the schematic: unnumbe
     example: json!({}),
     run: |s, _| Ok(erc_json(&s.project, &erc(&s.project))));
 
-cmd!(SCH_ERC_OPTIONS, "sch.erc.options", "ERC Options", "Show the ERC options: the pin connection matrix (pairs of pin types that are reported, as `W` warning, `E` error, `F` fatal, `N` no report) and the level set for each kind of violation.", edits: false,
+cmd!(SCH_ERC_OPTIONS, "sch.erc.options", "ERC Options", "Show the ERC options: the pin connection matrix (pairs of pin types that are reported, as `W` warning, `E` error, `F` fatal, `N` no report) and the level set for each kind of violation. `kinds` lists every kind with its name, its default level (`From matrix` for the pin conflicts) and the level in force.", edits: false,
     example: json!({}),
     run: |s, _| {
         let o = ErcOptions::from_params(&s.project.params);
         let pins = ["Input", "IO", "Output", "Open Collector", "Passive", "HiZ", "Open Emitter", "Power", "Power Output"];
         let shown = [0, 1, 2, 3, 4, 5, 6, 7, slot(PinType::PowerOutput)];
         let rows: Vec<String> = shown.iter().map(|&a| shown.iter().map(|&b| o.matrix[a][b].name().chars().next().unwrap_or('N')).collect()).collect();
-        Ok(json!({"pin_types": pins, "matrix": rows, "levels": o.levels.iter().map(|(k, l)| (k.clone(), l.name())).collect::<BTreeMap<_, _>>()}))
+        let kinds: Vec<Value> = KINDS.iter().map(|&(kind, label, default)| {
+            let default = default.map_or("From matrix", Level::name);
+            json!({"kind": kind, "label": label, "default": default, "level": o.levels.get(kind).map_or(default, |l| l.name())})
+        }).collect();
+        Ok(json!({"pin_types": pins, "matrix": rows, "levels": o.levels.iter().map(|(k, l)| (k.clone(), l.name())).collect::<BTreeMap<_, _>>(), "kinds": kinds}))
     });
 
-cmd!(SCH_ERC_SET_LEVEL, "sch.erc.set_level", "Set ERC Level", "Choose how a kind of ERC violation is reported (`kind` as in sch.erc output, `level`: No Report, Warning, Error or Fatal Error). No Report hides it.", edits: true,
+cmd!(SCH_ERC_SET_LEVEL, "sch.erc.set_level", "Set ERC Level", "Choose how a kind of ERC violation is reported (`kind` as in sch.erc output, `level`: No Report, Warning, Error or Fatal Error, or Default to go back to the built-in one). No Report hides it.", edits: true,
     example: json!({"kind": "single_pin_net", "level": "Warning"}),
     run: |s, v| {
         #[derive(Deserialize)]
         struct A { kind: String, level: String }
         let a: A = params("sch.erc.set_level", v)?;
-        let level = Level::parse(&a.level).ok_or_else(|| Error::Refused(format!("`{}` is not a level (No Report, Warning, Error or Fatal Error)", a.level)))?;
+        if !KINDS.iter().any(|k| k.0 == a.kind) {
+            return Err(Error::Refused(format!("`{}` is not a kind of violation (sch.erc.options lists them under `kinds`)", a.kind)));
+        }
+        let level = match a.level.trim().eq_ignore_ascii_case("default") {
+            true => None,
+            false => Some(Level::parse(&a.level).ok_or_else(|| Error::Refused(format!("`{}` is not a level (No Report, Warning, Error, Fatal Error or Default)", a.level)))?),
+        };
         let mut o = ErcOptions::from_params(&s.project.params);
-        o.levels.insert(a.kind.clone(), level);
+        match level {
+            Some(l) => o.levels.insert(a.kind.clone(), l),
+            None => o.levels.remove(&a.kind),
+        };
         o.store(&mut s.project.params);
-        Ok(json!({"kind": a.kind, "level": level.name()}))
+        Ok(json!({"kind": a.kind, "level": level.map_or("Default", Level::name)}))
     });
 
 cmd!(SCH_ERC_SET_MATRIX, "sch.erc.set_matrix", "Set ERC Connection Matrix Cell", "Choose how two pin types sharing a net are reported (`a`, `b`: Input, IO, Output, Open Collector, Passive, HiZ, Open Emitter, Power (a supply input) or Power Output (a supply's output); `level`: No Report, Warning, Error or Fatal Error).", edits: true,
@@ -410,6 +423,25 @@ cmd!(SCH_ERC_SET_MATRIX, "sch.erc.set_matrix", "Set ERC Connection Matrix Cell",
         o.set_pins(pin(&a.a)?, pin(&a.b)?, level);
         o.store(&mut s.project.params);
         Ok(json!({"a": a.a, "b": a.b, "level": level.name()}))
+    });
+
+cmd!(SCH_ERC_RESET, "sch.erc.reset", "Set ERC Options To Defaults", "Put the ERC options back to their defaults: `section` is `error_reporting` (the level of each kind of violation), `connection_matrix` (the pin pairs), or left out for both.", edits: true,
+    example: json!({"section": "connection_matrix"}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        struct A { section: Option<String> }
+        let a: A = params("sch.erc.reset", v)?;
+        let (levels, matrix) = match a.section.as_deref() {
+            None => (true, true),
+            Some("error_reporting") => (true, false),
+            Some("connection_matrix") => (false, true),
+            Some(x) => return Err(Error::Refused(format!("`{x}` is not a section (error_reporting or connection_matrix, or none for both)"))),
+        };
+        let mut o = ErcOptions::from_params(&s.project.params);
+        if levels { o.levels.clear() }
+        if matrix { o.matrix = ErcOptions::default().matrix }
+        o.store(&mut s.project.params);
+        Ok(json!({"error_reporting": levels, "connection_matrix": matrix}))
     });
 
 /// Electrical violations that can be scoped to a pin, sheet entry or blanket edge.

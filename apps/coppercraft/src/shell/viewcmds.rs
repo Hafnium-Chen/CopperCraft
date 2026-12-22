@@ -475,10 +475,14 @@ impl Shell {
     fn vw_options_window(&mut self, ctx: &egui::Context) {
         let mut open = true;
         let mut scope_pick: Option<&'static str> = None;
+        let mut erc = vec![];
         let s = &self.session;
         let p = &s.project;
         let scope = coppercraft_model::param(&p.params, "NetIdentifierScope").unwrap_or("Automatic").to_string();
-        super::dialog::window(ctx, "Project Options", super::dialog::Size::Medium).open(&mut open).show(ctx, |ui| {
+        super::dialog::window(ctx, "Project Options", super::dialog::Size::Large).open(&mut open).show(ctx, |ui| {
+            if super::erc_tabs::show(ui, &p.params, &mut erc) {
+                return;
+            }
             egui::Grid::new("vw_options").num_columns(2).spacing([16.0, 4.0]).show(ui, |ui| {
                 let mut row = |k: &str, v: String| {
                     ui.label(k);
@@ -506,6 +510,9 @@ impl Shell {
             ui.label(egui::RichText::new("Parameters, variants and outputs are edited in Properties, Project > Variants and Output Jobs.").small());
         });
         vw().options = open;
+        for (command, params) in erc {
+            self.engine(command, params);
+        }
         if let Some(o) = scope_pick.filter(|o| *o != scope) {
             self.engine("sch.set_net_scope", json!({"scope": o}));
         }

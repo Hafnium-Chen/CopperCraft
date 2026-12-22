@@ -4,6 +4,7 @@
 
 mod accel;
 mod annotation;
+mod erc_tabs;
 mod component_links;
 mod stack_doc;
 mod back_annotate;
