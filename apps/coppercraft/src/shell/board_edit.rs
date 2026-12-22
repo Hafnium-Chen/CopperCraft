@@ -163,6 +163,8 @@ pub struct State {
     pub pad_net: Option<String>,
     pub arc_width: String,
     pub move_open: bool,
+    /// Set as the move dialog opens: the next frame puts the cursor in X.
+    move_focus: bool,
     pub dx: String,
     pub dy: String,
     pub jump_open: bool,
@@ -181,7 +183,7 @@ pub struct State {
 
 impl Default for State {
     fn default() -> Self {
-        Self { pad_size: "1.6mm".into(), pad_hole: "0.8mm".into(), pad_shape: "round", pad_net: None, arc_width: "0.25mm".into(), move_open: false, dx: "0".into(), dy: "0".into(), jump_open: false, jump: String::new(), jump_go: false, opts_open: false, grid: String::new(), ox: String::new(), oy: String::new(), pairs_open: false, pair: Default::default(), msg: String::new(), seen: None }
+        Self { pad_size: "1.6mm".into(), pad_hole: "0.8mm".into(), pad_shape: "round", pad_net: None, arc_width: "0.25mm".into(), move_open: false, move_focus: false, dx: "0".into(), dy: "0".into(), jump_open: false, jump: String::new(), jump_go: false, opts_open: false, grid: String::new(), ox: String::new(), oy: String::new(), pairs_open: false, pair: Default::default(), msg: String::new(), seen: None }
     }
 }
 
@@ -222,7 +224,7 @@ impl Shell {
                 }
                 _ => {}
             },
-            "edit.move.move_selection_by_x_y" => self.be.move_open = true,
+            "edit.move.move_selection_by_x_y" => (self.be.move_open, self.be.move_focus) = (true, true),
             "edit.jump.jump_to_component" => self.be.jump_open = true,
             _ if board.is_none() => return false,
             "edit.select.net" => match self.net_hl.filter(|h| h.0 == b).and_then(|h| self.be_board()?.net_name(h.1).map(str::to_string)) {
@@ -611,6 +613,11 @@ impl Shell {
     }
 
     /// The dialogs, and the board's grid and units, once a frame.
+    /// Close Move Selection by X, Y. False when it was not open.
+    pub(super) fn close_move_dialog(&mut self) -> bool {
+        std::mem::take(&mut self.be.move_open)
+    }
+
     pub(super) fn edit_windows(&mut self, ctx: &egui::Context) {
         let bi = self.board_index();
         let opts = self.be_board().and_then(|b| b.options.clone());
@@ -632,6 +639,8 @@ impl Shell {
         self.be_pairs_window(ctx);
     }
 
+    /// Move Selection by X, Y, driven from the keyboard: it opens in X with the value selected,
+    /// Tab goes to Y, Enter moves and Esc closes (`handle_keys`, so Esc does not also deselect).
     fn be_move_window(&mut self, ctx: &egui::Context) {
         if !self.be.move_open {
             return;
@@ -639,17 +648,30 @@ impl Shell {
         let (mut open, mut go) = (true, false);
         let n = self.session.selection.len();
         let s = &mut self.be;
+        let focus = std::mem::take(&mut s.move_focus);
         super::dialog::window(ctx, "Move Selection by X, Y", super::dialog::Size::Small).open(&mut open).show(ctx, |ui| {
-            ui.weak(format!("{n} selected object{}; a bare number is in the current units", if n == 1 { "" } else { "s" }));
+            if n == 0 {
+                ui.label("Nothing is selected. Select the objects to move, then open this again.");
+            } else {
+                ui.weak(format!("{n} selected object{}; a bare number is in the current units", if n == 1 { "" } else { "s" }));
+            }
             egui::Grid::new("be_move_grid").num_columns(2).show(ui, |ui| {
-                ui.label("X offset");
-                ui.add(egui::TextEdit::singleline(&mut s.dx).desired_width(120.0));
-                ui.end_row();
-                ui.label("Y offset");
-                ui.add(egui::TextEdit::singleline(&mut s.dy).desired_width(120.0));
-                ui.end_row();
+                for (label, value, first) in [("X offset", &mut s.dx, true), ("Y offset", &mut s.dy, false)] {
+                    ui.label(label);
+                    let mut field = egui::TextEdit::singleline(value).desired_width(120.0).show(ui);
+                    if focus && first {
+                        field.response.request_focus();
+                    }
+                    if focus && first || field.response.gained_focus() {
+                        let all = egui::text::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(value.chars().count()));
+                        field.state.cursor.set_char_range(Some(all));
+                        field.state.store(ui.ctx(), field.response.id);
+                    }
+                    ui.end_row();
+                }
             });
-            go = ui.add_enabled(n > 0, egui::Button::new("Move")).clicked();
+            let enter = !focus && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            go = ui.add_enabled(n > 0, egui::Button::new("Move")).clicked() || enter && n > 0;
         });
         self.be.move_open = open;
         if go {
@@ -876,6 +898,95 @@ mod tests {
         assert_eq!(super::angle(pt(0, 0), pt(10, 0)), 0.0);
         assert_eq!(super::angle(pt(0, 0), pt(0, 10)), 90.0);
         assert_eq!(super::angle(pt(0, 0), pt(0, -10)), 270.0);
+    }
+
+    /// E, M, X (or M, X) typed on a sheet and on a board opens the dialog in X; typed offsets, Tab and Enter
+    /// move the selection exactly, as one undo step; Esc changes nothing.
+    #[test]
+    fn e_m_x_moves_the_selection_from_the_keyboard() {
+        use super::super::keys::Keys;
+        use super::super::{DocKind, Shell};
+        use coppercraft_engine::Sel;
+        use egui::{Event, Key, Modifiers};
+        use serde_json::json;
+        const ID: &str = "edit.move.move_selection_by_x_y";
+        let ctx = egui::Context::default();
+        let mut s = Shell::new(&ctx, None);
+        s.set_keymap(Keys::altium().base);
+        s.home.active = false;
+        for c in [("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["2000mil", "3000mil"], "designator": "R1"})), ("pcb.outline.rect", json!({"a": [0, 0], "b": ["60mm", "30mm"]})), ("pcb.place.footprint", json!({"part": "RES-0603", "at": ["10mm", "10mm"], "designator": "R7"}))] {
+            s.session.run(c.0, c.1).unwrap();
+        }
+        let key = |k: Key| Event::Key { key: k, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE };
+        let frame = |s: &mut Shell, events: Vec<Event>| {
+            let mut out = ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| {
+                s.handle_keys(ui.ctx());
+                s.edit_windows(ui.ctx());
+            });
+            out.textures_delta.clear();
+        };
+        // A letter arrives as its key and its text in one frame.
+        let typed = |k: Key, t: &str| vec![key(k), Event::Text(t.into())];
+        for kind in [DocKind::Schematic, DocKind::Pcb] {
+            s.active = s.docs.iter().position(|d| d.kind == kind).expect("a document of each kind");
+            let sel = match kind {
+                DocKind::Schematic => Sel::Sheet { sheet: 0, id: s.session.project.sheets[0].items.last().unwrap().id.0 },
+                _ => Sel::Board { board: 0, id: s.session.project.boards[0].components[0].id.0 },
+            };
+            s.session.run("edit.select", json!({"items": [sel]})).unwrap();
+            frame(&mut s, vec![]);
+            let at = |s: &Shell| match kind {
+                DocKind::Schematic => match &s.session.project.sheets[0].items.last().unwrap().kind {
+                    coppercraft_model::sch::Kind::Component(c) => c.placement.at,
+                    _ => unreachable!(),
+                },
+                _ => s.session.project.boards[0].components[0].placement.at,
+            };
+            let start = at(&s);
+            let open = |s: &mut Shell| {
+                for (k, t) in [(Key::E, "e"), (Key::M, "m"), (Key::X, "x")] {
+                    frame(s, typed(k, t));
+                }
+                frame(s, vec![]);
+                assert!(s.be.move_open, "{kind:?}: E,M,X opens the dialog");
+                assert!(ctx.egui_wants_keyboard_input(), "{kind:?}: the cursor is in X");
+            };
+
+            open(&mut s);
+            frame(&mut s, vec![Event::Text("7mm".into())]);
+            frame(&mut s, vec![key(Key::Escape)]);
+            frame(&mut s, vec![]);
+            assert!(!s.be.move_open, "{kind:?}: Esc closes");
+            assert_eq!(at(&s), start, "{kind:?}: Esc moves nothing");
+            assert_eq!(s.session.selection, vec![sel], "{kind:?}: Esc keeps the selection");
+
+            // The last values are selected, so typing replaces them.
+            open(&mut s);
+            frame(&mut s, vec![Event::Text("2mm".into())]);
+            frame(&mut s, vec![key(Key::Tab)]);
+            frame(&mut s, vec![]);
+            frame(&mut s, vec![Event::Text("-100mil".into())]);
+            frame(&mut s, vec![key(Key::Enter)]);
+            assert!(!s.be.move_open, "{kind:?}: Enter moves and closes");
+            assert_eq!(at(&s), coppercraft_model::geom::pt(start.x + 2_000_000, start.y - 2_540_000), "{kind:?}");
+            s.session.run("edit.undo", json!({})).unwrap();
+            assert_eq!(at(&s), start, "{kind:?}: one undo takes the move back");
+            // M,X is the short chord for the same dialog.
+            for (k, t) in [(Key::M, "m"), (Key::X, "x")] {
+                frame(&mut s, typed(k, t));
+            }
+            assert!(s.be.move_open, "{kind:?}: M,X opens the dialog");
+            frame(&mut s, vec![]);
+            frame(&mut s, vec![key(Key::Escape)]);
+            assert!(!s.be.move_open, "{kind:?}");
+        }
+        // The menu underlines the same letters.
+        for menus in [&s.ui.sch_menus, &s.ui.pcb_menus] {
+            fn path<'a>(ns: &'a [super::super::outline::Node]) -> Option<&'a str> {
+                ns.iter().find_map(|n| if n.command.as_deref() == Some(ID) { n.attr("path") } else { path(&n.children) })
+            }
+            assert_eq!(path(menus), Some("E,M,X"));
+        }
     }
 
     /// J,C: a designator in the jump field selects the part (any case), zooms to it and closes the prompt.
