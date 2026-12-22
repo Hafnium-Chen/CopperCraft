@@ -187,7 +187,7 @@ for x in [10200] + caps:
 wire((11200, 9900), (11200, 9800))
 gnd(11200, 9800)
 noerc("U2", "4")
-note(12200, 9650, "3V3 decoupling: C6-C11 100n at the six hub supply pins")
+note(12200, 9550, "C6-C11: 100n per hub supply pin")
 # 10u on VBUS beside each downstream connector.
 rail(9200, 9900, 10400, 11000, 11600, 12200)
 power("VBUS", 9900, 9200)
@@ -251,8 +251,8 @@ note(9700, 3400, "Each name matches a hub pin. R12 sets the USB bias current.")
 note(600, 500, "J1 5.1k to GND: upstream (device). J2-J5 56k to VBUS: downstream (host).")
 cmd("sch.labels.tidy", sheet=0)
 # The hub's name goes under its lower left corner, clear of the pins and their nets.
-cmd("sch.label.move", designator="U1", dx="-1550mil", dy="-1800mil")
-cmd("sch.label.move", designator="U1", which="comment", dx="-1550mil", dy="-1800mil")
+cmd("sch.label.move", designator="U1", dx="600mil", dy="-1850mil")
+cmd("sch.label.move", designator="U1", which="comment", dx="600mil", dy="-1850mil")
 # Part numbers by designator (no item ids): the MPN where the library's default is not the one
 # wanted, and the LCSC number for each, read from the JLC/LCSC catalogue. LCSC fills itself in
 # from the MPN only at placement, so a part whose MPN changes afterwards gets it here too.
