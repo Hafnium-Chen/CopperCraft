@@ -2,7 +2,7 @@
 //! paste onto one layer), and the circular form of Paste Array.
 
 use super::board::{LayerArg, layer, move_text};
-use super::edit2::{Clip, each_net, insert, pasted, rename};
+use super::edit2::{Clip, each_net, insert, onto_stack, pasted, rename};
 use super::{P, transform};
 use crate::{Command, Error, Result, Sel, Session, params};
 use coppercraft_model::geom::Point;
@@ -46,11 +46,16 @@ cmd!(PASTE_SPECIAL, "edit.paste_special", "Paste Special", "Paste a clipboard fr
         if a.layer.is_some() && !board {
             return Err(Error::Refused("`layer` is for board objects; leave it out when pasting on a sheet".into()));
         }
+        let from = clip.last_copper;
+        if board {
+            let b = s.project.boards.get(target).map(|x| &**x).ok_or_else(|| Error::Refused(format!("no board {target}")))?;
+            onto_stack(&mut clip, b, a.layer.is_some())?;
+        }
         if let Some(l) = &a.layer {
             let b = s.project.boards.get(target).map(|x| &**x).ok_or_else(|| Error::Refused(format!("no board {target}")))?;
             let l = layer(b, l)?;
             let last = pcb::Layer::Copper(b.stack.copper_count().max(2) as u8 - 1);
-            let was_last = clip.last_copper.map_or(last, pcb::Layer::Copper);
+            let was_last = from.map_or(last, pcb::Layer::Copper);
             for i in &mut clip.board_items {
                 let copper = i.net.is_some() || matches!(i.kind, pcb::Kind::Pour(_));
                 if copper && !l.is_copper() {
@@ -169,6 +174,43 @@ mod tests {
             let pcb::Kind::Text(t) = &s.project.boards[to].items.last().unwrap().kind else { panic!() };
             assert_eq!((t.layer, t.mirror), (pcb::Layer::Copper(last), true), "board {from} to {to}");
         }
+    }
+
+    #[test]
+    fn plain_paste_keeps_bottom_copper_on_the_bottom() {
+        let mut s = board();
+        s.run("pcb.board.add", json!({"name": "Four"})).unwrap();
+        s.run("pcb.stackup", json!({"board": 1, "layers": 4})).unwrap();
+        for (from, to, last) in [(0, 1, 3), (1, 0, 1)] {
+            let start = s.project.boards[from].items.len();
+            s.run("pcb.place.line", json!({"board": from, "layer": if from == 0 { 1 } else { 3 }, "points": [["2mm", "2mm"], ["6mm", "2mm"]], "width": "0.25mm"})).unwrap();
+            s.run("pcb.place.via", json!({"board": from, "at": ["6mm", "2mm"], "net": "GND", "diameter": "0.6mm", "hole": "0.3mm"})).unwrap();
+            s.run("pcb.place.text", json!({"board": from, "at": ["10mm", "10mm"], "text": "REV A", "layer": "bottom"})).unwrap();
+            let items: Vec<_> = s.project.boards[from].items[start..].iter().map(|i| json!({"in": "board", "board": from, "id": i.id.0})).collect();
+            let clip = s.run("edit.copy", json!({"items": items})).unwrap();
+            for cmd in ["edit.paste", "edit.paste_special"] {
+                s.run(cmd, json!({"clipboard": clip, "at": ["20mm", "20mm"], "board": to})).unwrap();
+                let new = &s.project.boards[to].items;
+                for i in &new[new.len() - 3..] {
+                    match &i.kind {
+                        pcb::Kind::Track { layer, .. } => assert_eq!(*layer, pcb::Layer::Copper(last), "{cmd} {from} to {to}"),
+                        pcb::Kind::Via(v) => assert_eq!((v.from, v.to), (pcb::Layer::Copper(0), pcb::Layer::Copper(last)), "{cmd} {from} to {to}"),
+                        pcb::Kind::Text(t) => assert_eq!((t.layer, t.mirror), (pcb::Layer::Copper(last), true), "{cmd} {from} to {to}"),
+                        k => panic!("{k:?}"),
+                    }
+                }
+            }
+        }
+        // An inner layer the target lacks is refused by name, and nothing is pasted.
+        let id = s.run("pcb.place.line", json!({"board": 1, "layer": 2, "points": [["2mm", "4mm"], ["6mm", "4mm"]], "width": "0.25mm"})).unwrap()["ids"][0].clone();
+        let clip = s.run("edit.copy", json!({"items": [{"in": "board", "board": 1, "id": id}]})).unwrap();
+        let n = s.project.boards[0].items.len();
+        let e = s.run("edit.paste", json!({"clipboard": clip, "at": [0, 0], "board": 0})).unwrap_err().to_string();
+        assert!(e.contains("inner layer 2"), "{e}");
+        assert_eq!(s.project.boards[0].items.len(), n);
+        // Choosing a layer moves it there instead.
+        s.run("edit.paste_special", json!({"clipboard": clip, "at": ["20mm", "20mm"], "board": 0, "layer": "bottom"})).unwrap();
+        assert!(matches!(s.project.boards[0].items.last().unwrap().kind, pcb::Kind::Track { layer: pcb::Layer::Copper(1), .. }));
     }
 
     #[test]
