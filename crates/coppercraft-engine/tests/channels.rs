@@ -877,6 +877,29 @@ fn constraints_on_every_channel_but_a_new_one_are_named() {
 }
 
 #[test]
+fn a_parameter_override_outlives_a_swap_and_the_update_in_new_channels() {
+    let mut s = channel();
+    use_channel(&mut s, "R10", 5000);
+    s.run("sch.set_param", json!({"designator": "R1", "name": "LCSC", "value": "C98220"})).unwrap();
+    update(&mut s);
+    s.run("project.variant.add", json!({"name": "Lite", "active": true})).unwrap();
+    s.run("project.variant.set_param", json!({"designator": "R1", "name": "MPN", "value": "LITE-1"})).unwrap();
+    use_channel(&mut s, "R11", 3000);
+    // The board still has R1 when the part is swapped.
+    s.run("sch.tools.swap_parts", json!({"designators": ["R1"], "part": "RES-0805"})).unwrap();
+    update(&mut s);
+    let v = &s.project.variants[0];
+    assert_eq!(v.overrides.iter().map(|(d, q)| (d.as_str(), q.value.as_str())).collect::<Vec<_>>(), [("R1.1", "LITE-1"), ("R1.2", "LITE-1")]);
+    // Both channels lose the old part's number, and only the variant has its own.
+    let mut bom = |variant: &str| {
+        let r = s.run("reports.bill_of_materials", json!({"variant": variant, "group": false, "columns": ["Designator", "MPN", "LCSC"]})).unwrap();
+        r["rows"].as_array().unwrap().iter().filter(|r| r[0].as_str().unwrap().starts_with("R1.")).cloned().collect::<Vec<_>>()
+    };
+    assert_eq!(bom("Lite"), [json!(["R1.1", "LITE-1", ""]), json!(["R1.2", "LITE-1", ""])]);
+    assert!(bom("").iter().all(|r| r[1] != "LITE-1" && r[2] == ""));
+}
+
+#[test]
 fn a_swapped_part_drops_the_old_order_numbers_in_every_channel() {
     let (mut s, _) = two_copies();
     s.run("sch.set_param", json!({"designator": "R1", "name": "LCSC", "value": "C98220"})).unwrap();

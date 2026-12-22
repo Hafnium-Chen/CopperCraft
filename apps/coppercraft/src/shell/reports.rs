@@ -4,6 +4,7 @@
 
 use super::{DocKind, Shell};
 use crate::view;
+use coppercraft_connect::channels::{LeftOff, left_off};
 use coppercraft_model::geom::{Coord, Point};
 use egui::{Align2, Color32, FontId, Stroke, StrokeKind, vec2};
 use serde_json::{Value, json};
@@ -56,18 +57,17 @@ fn table(ui: &mut egui::Ui, id: &str, v: &Value) {
     });
 }
 
-/// The drawn parts with channels that `not_fitted` leaves out: `None` when it is all of them, else
-/// their names ("R1.1, R1.3"). `drawn` gives the drawn part (R1) of each channel's part (R1.2).
-fn left_off(not_fitted: &[String], drawn: &BTreeMap<String, String>) -> HashMap<String, Option<String>> {
-    let mut off: HashMap<&String, Vec<&str>> = HashMap::new();
-    for d in not_fitted {
-        if let Some(of) = drawn.get(d) {
-            off.entry(of).or_default().push(d);
-        }
+/// The mark of every drawn part with channels. `drawn` gives the drawn part (R1) of each channel's
+/// part (R1.2); an entry for R1 itself is from before its sheet was repeated and counts for each.
+fn channel_marks(not_fitted: &[String], drawn: &BTreeMap<String, String>) -> HashMap<String, LeftOff> {
+    let mut names: HashMap<&String, Vec<String>> = HashMap::new();
+    for (n, of) in drawn {
+        names.entry(of).or_default().push(n.clone());
     }
-    off.into_iter().map(|(of, names)| {
-        let all = not_fitted.contains(of) || drawn.values().filter(|d| *d == of).count() == names.len();
-        (of.clone(), (!all).then(|| names.join(", ")))
+    names.into_iter().map(|(of, mut names)| {
+        names.sort_by_cached_key(|n| coppercraft_model::designator_key(n));
+        let all = not_fitted.contains(of);
+        (of.clone(), left_off(&names, |n| all || not_fitted.iter().any(|d| d == n)))
     }).collect()
 }
 
@@ -231,7 +231,7 @@ impl Shell {
             return;
         }
         // The sheet has one R1 for its channels R1.1 and R1.2.
-        let off = if kind == DocKind::Schematic { left_off(&self.session.project.active_variant().expect("checked above").not_fitted.clone(), &self.sheet_netlist().drawn_names) } else { Default::default() };
+        let off = if kind == DocKind::Schematic { channel_marks(&self.session.project.active_variant().expect("checked above").not_fitted.clone(), &self.sheet_netlist().drawn_names) } else { Default::default() };
         let project = &self.session.project;
         let rect = |r: coppercraft_model::geom::Rect| egui::Rect::from_two_pos(xf.p(r.min), xf.p(r.max));
         match kind {
@@ -239,18 +239,19 @@ impl Shell {
                 let red = Stroke::new(2.0, Color32::from_rgb(0xE0, 0x20, 0x20));
                 for item in project.sheets.get(index).map(|s| s.items.as_slice()).unwrap_or_default() {
                     let coppercraft_model::sch::Kind::Component(c) = &item.kind else { continue };
-                    let some = match off.get(&c.designator) {
-                        Some(some) => some,
-                        None if project.fitted(&c.designator) => continue,
-                        None => &None,
+                    let mark = match off.get(&c.designator) {
+                        Some(mark) => mark,
+                        None if project.fitted(&c.designator) => &LeftOff::None,
+                        None => &LeftOff::All,
                     };
                     let r = rect(view::component_box(c).inflate(1_270_000));
-                    match some {
+                    match mark {
+                        LeftOff::None => {}
                         // Only some channels leave it out: name them, below the value, instead of crossing it out.
-                        Some(names) => {
-                            p.text(r.center_bottom() + vec2(0.0, xf.len(2_000_000)), Align2::CENTER_TOP, format!("{names} not fitted"), FontId::proportional(xf.len(1_270_000).clamp(8.0, 14.0)), red.color);
+                        LeftOff::Some(names) => {
+                            p.text(r.center_bottom() + vec2(0.0, xf.len(2_000_000)), Align2::CENTER_TOP, format!("not fitted: {names}"), FontId::proportional(xf.len(1_270_000).clamp(8.0, 14.0)), red.color);
                         }
-                        None => {
+                        LeftOff::All => {
                             p.line_segment([r.left_top(), r.right_bottom()], red);
                             p.line_segment([r.right_top(), r.left_bottom()], red);
                         }
@@ -581,12 +582,14 @@ impl Shell {
 
 #[cfg(test)]
 mod tests {
-    use super::left_off;
+    use super::{LeftOff, channel_marks};
 
     #[test]
     fn a_drawn_part_is_crossed_out_when_every_channel_leaves_it_out() {
         let drawn = [("R1.1", "R1"), ("R1.2", "R1"), ("R2.1", "R2"), ("R2.2", "R2"), ("R3.1", "R3")].map(|(a, b)| (a.to_string(), b.to_string())).into();
-        let off = left_off(&["R1.1", "R1.2", "R2.2", "C7"].map(String::from), &drawn);
-        assert_eq!((off.len(), &off["R1"], &off["R2"]), (2, &None, &Some("R2.2".to_string())));
+        let off = channel_marks(&["R1.1", "R1.2", "R2.2", "C7"].map(String::from), &drawn);
+        assert_eq!((&off["R1"], &off["R2"], &off["R3"]), (&LeftOff::All, &LeftOff::Some("R2.2".into()), &LeftOff::None));
+        // Not fitted before its sheet was repeated: not fitted in any channel.
+        assert_eq!(channel_marks(&["R2".to_string()], &drawn)["R2"], LeftOff::All);
     }
 }

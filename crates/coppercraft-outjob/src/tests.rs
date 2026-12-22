@@ -758,4 +758,10 @@ fn the_schematic_pdf_crosses_out_dnp_parts_and_names_the_channel_of_a_repeated_o
     b.components.iter_mut().find(|c| c.designator == "R1.1").unwrap().params.push(dnp());
     let t = pdf(&p);
     assert!(crossed(&t) && !t.contains("not fitted: "));
+    // A variant entry from before the sheet was repeated counts for both, with no board yet.
+    p.boards.clear();
+    assert!(!crossed(&pdf(&p)));
+    p.variants.push(coppercraft_model::Variant { name: "Lite".into(), not_fitted: vec!["R1".into()], active: true, ..Default::default() });
+    let t = pdf(&p);
+    assert!(crossed(&t) && !t.contains("not fitted: "));
 }

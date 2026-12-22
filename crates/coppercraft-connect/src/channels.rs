@@ -148,6 +148,28 @@ pub fn spread(v: &mut Variant, of: &BTreeMap<String, Vec<String>>, keep: bool) {
     v.overrides.sort_by_cached_key(|(d, _)| coppercraft_model::designator_key(d));
 }
 
+/// How a part that is drawn once is marked for the channels a build leaves out.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LeftOff {
+    /// Every channel is fitted: no mark.
+    None,
+    /// No channel is fitted: cross the part out.
+    All,
+    /// These channels are not fitted ("R1.1, R1.3"): name them beside the part.
+    Some(String),
+}
+
+/// The mark for a drawn part called `names` on the board, where `off` says which are not fitted.
+/// The sheet editor and the schematic PDF both use it.
+pub fn left_off(names: &[String], off: impl Fn(&str) -> bool) -> LeftOff {
+    let gone: Vec<&str> = names.iter().map(String::as_str).filter(|n| off(n)).collect();
+    match gone.len() {
+        0 => LeftOff::None,
+        n if n == names.len() => LeftOff::All,
+        _ => LeftOff::Some(gone.join(", ")),
+    }
+}
+
 /// What a drawn part is called on the board: R1, or R1.1 and R1.2 when its sheet is used twice.
 pub fn names(project: &Project, designator: &str) -> Vec<String> {
     let d = parts(project);
