@@ -758,4 +758,63 @@ fn the_schematic_pdf_crosses_out_dnp_parts_and_names_the_channel_of_a_repeated_o
     b.components.iter_mut().find(|c| c.designator == "R1.1").unwrap().params.push(dnp());
     let t = pdf(&p);
     assert!(crossed(&t) && !t.contains("not fitted: "));
+    // A variant entry from before the sheet was repeated counts for both, with no board yet.
+    p.boards.clear();
+    assert!(!crossed(&pdf(&p)));
+    p.variants.push(coppercraft_model::Variant { name: "Lite".into(), not_fitted: vec!["R1".into()], active: true, ..Default::default() });
+    let t = pdf(&p);
+    assert!(crossed(&t) && !t.contains("not fitted: "));
+}
+
+#[test]
+fn a_bom_without_a_board_gives_an_alternate_part_only_its_own_order_numbers() {
+    use serde_json::json;
+    let mut s = coppercraft_engine::Session::default();
+    s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
+    s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": [0, 0], "designator": "R1", "value": "10k"})).unwrap();
+    s.run("sch.set_param", json!({"designator": "R1", "name": "MPN", "value": "OWN-1"})).unwrap();
+    s.run("sch.set_param", json!({"designator": "R1", "name": "LCSC", "value": "C98220"})).unwrap();
+    s.run("project.variant.add", json!({"name": "Lite"})).unwrap();
+    s.run("project.variant.alternate", json!({"variant": "Lite", "designator": "R1", "part": "CAP-0603"})).unwrap();
+    let set = BomSettings { columns: ["Designator", "Value", "MPN", "LCSC"].map(String::from).to_vec(), ..BomSettings::default() };
+    let bom = |v| String::from_utf8(crate::outputs::bom(&s.project, None, v, &set, &mut vec![]).unwrap()).unwrap();
+    assert!(bom(None).contains("R1,10k,OWN-1,C98220"), "{}", bom(None));
+    assert!(bom(Some("Lite")).contains("R1,100n,,"), "{}", bom(Some("Lite")));
+    // A Comment the variant changes on the part itself is its value.
+    s.run("project.variant.alternate", json!({"variant": "Lite", "designator": "R1", "part": ""})).unwrap();
+    s.run("project.variant.set_param", json!({"variant": "Lite", "designator": "R1", "name": "Comment", "value": "4k7"})).unwrap();
+    let lite = String::from_utf8(crate::outputs::bom(&s.project, None, Some("Lite"), &set, &mut vec![]).unwrap()).unwrap();
+    assert!(lite.contains("R1,4k7,OWN-1,C98220"), "{lite}");
+}
+
+/// With and without a board: no Value shows the Comment, `=Name` followed. With no Comment
+/// either, or one that leads nowhere, the board's BOM is blank (and warns) and the other names the library part.
+#[test]
+fn a_part_with_only_a_comment_shows_it_with_and_without_a_board() {
+    use serde_json::json;
+    let mut s = coppercraft_engine::Session::default();
+    s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
+    for (i, d) in ["R1", "R2", "R3", "R4"].iter().enumerate() {
+        s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": [format!("{i}000mil"), 0], "designator": d, "value": "1k"})).unwrap();
+        s.run("sch.set_param", json!({"designator": d, "name": "MPN", "value": "OWN"})).unwrap();
+    }
+    for i in &mut s.project.sheets[0].items {
+        if let coppercraft_model::sch::Kind::Component(c) = &mut i.kind {
+            c.params.retain(|p| !["Value", "Comment"].contains(&p.name.as_str()));
+            let comment = match c.designator.as_str() { "R1" => "10k", "R2" => "=MPN", "R3" => "=Value", _ => continue };
+            c.params.push(coppercraft_model::Param { name: "Comment".into(), value: comment.into() });
+        }
+    }
+    s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+    s.run("pcb.update_from_schematic", json!({})).unwrap();
+    let set = BomSettings { columns: ["Designator", "Value"].map(String::from).to_vec(), group: false, ..BomSettings::default() };
+    let bom = |board| {
+        let mut warnings = vec![];
+        (String::from_utf8(crate::outputs::bom(&s.project, board, None, &set, &mut warnings).unwrap()).unwrap(), warnings)
+    };
+    let lib = s.project.sch_components().next().unwrap().1.lib_ref.clone();
+    assert_eq!(bom(None).0, format!("Designator,Value\nR1,10k\nR2,OWN\nR3,{lib}\nR4,{lib}\n"));
+    let (text, warnings) = bom(Some(&*s.project.boards[0]));
+    assert_eq!(text, "Designator,Value\nR1,10k\nR2,OWN\nR3,\nR4,\n");
+    assert!(warnings.iter().any(|w| w.starts_with("no Comment for R3; R4:")), "{warnings:?}");
 }

@@ -462,6 +462,7 @@ fn store_trust(s: &mut Session, part: coppercraft_parts::Part) -> Result<Value> 
     }
     let out = json!({"id": part.id, "status": part.trust().label(), "verified": part.verified, "datasheet": part.datasheet, "datasheet_rev": part.datasheet_rev, "updated_instances": designators});
     s.add_project_part(part);
+    super::variants::refresh_trust(s);
     Ok(out)
 }
 

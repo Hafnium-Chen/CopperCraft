@@ -189,14 +189,15 @@ pub fn schematic_variant(project: &Project, date: &str, settings: crate::Schemat
         Some(name) => return Err(format!("no variant named {name} (the project has: {})", project.variants.iter().map(|v| v.name.as_str()).collect::<Vec<_>>().join(", "))),
         None => project.active_variant().map(|v| v.name.as_str()),
     };
+    use coppercraft_connect::channels::{LeftOff, left_off};
     // Parts go by channel name (R1.2); the board decides for those it has, as for the BOM.
     let design = coppercraft_connect::channels::parts(project);
-    let mut off: std::collections::BTreeSet<String> = crate::outputs::not_fitted_on_sheets(&design.project, variant).into_iter().collect();
+    let mut off: std::collections::BTreeSet<String> = crate::outputs::not_fitted_on_sheets(project, variant).into_iter().collect();
     if let Some(b) = project.boards.first() {
         for c in &b.components {
             off.remove(&c.designator);
         }
-        off.extend(crate::not_fitted(&design.project, b, variant));
+        off.extend(crate::not_fitted(project, b, variant));
     }
     // A repeated sheet is drawn once: cross a part out when every channel leaves it off, else name those that do.
     let mut unfitted = std::collections::BTreeSet::new();
@@ -208,11 +209,10 @@ pub fn schematic_variant(project: &Project, date: &str, settings: crate::Schemat
             if names.is_empty() {
                 names.push(c.designator.clone());
             }
-            let gone: Vec<&str> = names.iter().filter(|n| off.contains(*n)).map(String::as_str).collect();
-            if gone.len() == names.len() {
-                unfitted.insert(c.designator.clone());
-            } else if !gone.is_empty() {
-                partly.insert(c.designator.clone(), gone.join(", "));
+            match left_off(&names, |n| off.contains(n)) {
+                LeftOff::None => {}
+                LeftOff::All => { unfitted.insert(c.designator.clone()); }
+                LeftOff::Some(gone) => { partly.insert(c.designator.clone(), gone); }
             }
         }
     }

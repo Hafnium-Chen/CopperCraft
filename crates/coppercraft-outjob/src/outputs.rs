@@ -3,8 +3,8 @@
 use crate::{BomFormat, BomSettings, NetlistSettings, PnpSettings, Result, Units};
 use coppercraft_geom::{to_mil, to_mm};
 use coppercraft_model::pcb::Board;
-use coppercraft_model::{Param, Project, param};
-use std::collections::BTreeMap;
+use coppercraft_model::{Param, Project, Variant, panel, param, params, sch};
+use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write;
 
 pub(crate) fn csv_field(s: &str) -> String {
@@ -49,8 +49,51 @@ struct Line {
 }
 
 /// A DNP (do not populate) parameter set to yes, true or 1 leaves the part out of the build files.
-fn is_dnp(params: &[Param]) -> bool {
+pub fn is_dnp(params: &[Param]) -> bool {
     ["DNP", "Do Not Populate"].iter().any(|n| param(params, n).is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "yes" | "true" | "1" | "dnp")))
+}
+
+/// The first schematic part of each designator.
+pub fn schematic_parts(project: &Project) -> HashMap<&str, &sch::Component> {
+    let mut parts = HashMap::new();
+    for (_, k) in project.sch_components() {
+        parts.entry(k.designator.as_str()).or_insert(k);
+    }
+    parts
+}
+
+/// The schematic part of board part `designator`: a panel copy (`R1_3`) takes the one of the board it came from.
+pub fn schematic_part<'a>(parts: &HashMap<&str, &'a sch::Component>, designator: &str) -> Option<&'a sch::Component> {
+    parts.get(designator).or_else(|| parts.get(panel::base_designator(designator)?)).copied()
+}
+
+/// The parameters every build file gives a part: its `own`, those only its schematic part has, then what
+/// the variant changes. With no Value after that, its Comment is the value, `=Name` followed; one
+/// that leads nowhere is none. An alternate always has a value by then, so it never takes the original's Comment.
+pub fn built_params(designator: &str, own: &[Param], sch: Option<&sch::Component>, variant: Option<&Variant>) -> Vec<Param> {
+    let mut all = own.to_vec();
+    for p in sch.iter().flat_map(|k| &k.params) {
+        if param(&all, &p.name).is_none() {
+            all.push(p.clone());
+        }
+    }
+    // After the schematic's, so a `=Name` comment finds a parameter only the schematic part has.
+    if let Some(v) = variant {
+        v.apply(designator, &mut all);
+    }
+    if param(&all, "Value").is_none_or(|v| v.trim().is_empty()) {
+        let comment = match sch {
+            Some(k) => params::comment_with_params(k, &all),
+            None => param(&all, "Comment").and_then(|c| params::reference_name(c).map_or(Some(c), |n| param(&all, n))).map(str::to_string),
+        };
+        if let Some(value) = comment.filter(|c| !c.trim().is_empty() && c != "*" && params::reference_name(c).is_none()) {
+            match all.iter_mut().find(|p| p.name.eq_ignore_ascii_case("Value")) {
+                Some(p) => p.value = value,
+                None => all.push(Param { name: "Value".into(), value }),
+            }
+        }
+    }
+    all
 }
 
 /// The one fitted decision: a part left off (by the variant or DNP) is dropped unless the BOM lists not-fitted
@@ -73,6 +116,7 @@ fn lines_with(project: &Project, board: Option<&Board>, variant: Option<&str>, w
     if let (Some(v), None) = (variant, var) {
         warnings.push(format!("variant `{v}` is not in the project: building the base design"));
     }
+    let described = |d: &str, own: &str| var.map_or(own, |v| v.description(d, own)).to_string();
     let mut out: Vec<Line> = vec![];
     // A project without a board takes its bill from the schematic, one line per part.
     let Some(board) = board else {
@@ -81,62 +125,31 @@ fn lines_with(project: &Project, board: Option<&Board>, variant: Option<&str>, w
             if !seen.insert(k.designator.clone()) {
                 continue;
             }
-            let mut params = k.params.clone();
             let mut fitted = true;
-            if let Some(v) = var {
-                if !keep(&mut fitted, v.not_fitted.contains(&k.designator), keep_unfitted) {
-                    continue;
-                }
-                for (d, p) in &v.overrides {
-                    if *d == k.designator {
-                        match params.iter_mut().find(|q| q.name.eq_ignore_ascii_case(&p.name)) {
-                            Some(q) => q.value = p.value.clone(),
-                            None => params.push(p.clone()),
-                        }
-                    }
-                }
+            if !keep(&mut fitted, var.is_some_and(|v| v.not_fitted.contains(&k.designator)), keep_unfitted) {
+                continue;
             }
+            let mut params = built_params(&k.designator, &k.params, Some(k), var);
             if !keep(&mut fitted, is_dnp(&params), keep_unfitted) {
                 continue;
             }
             if param(&params, "Value").is_none() {
-                let value = coppercraft_model::params::comment_with_params(k, &params).unwrap_or_else(|| k.lib_ref.clone());
-                params.push(Param { name: "Value".into(), value });
+                params.push(Param { name: "Value".into(), value: k.lib_ref.clone() });
             }
-            out.push(Line { designator: k.designator.clone(), params, footprint: k.footprints.first().cloned().unwrap_or_default(), description: k.description.clone(), fitted, in_bom: k.attrs.kind.in_bom() });
+            out.push(Line { designator: k.designator.clone(), params, footprint: k.footprints.first().cloned().unwrap_or_default(), description: described(&k.designator, &k.description), fitted, in_bom: k.attrs.kind.in_bom() });
         }
         out.sort_by_key(|l| designator_key(&l.designator));
         return out;
     };
+    let parts = schematic_parts(project);
     for c in &board.components {
         let mut fitted = true;
         if !keep(&mut fitted, var.is_some_and(|v| v.not_fitted.contains(&c.designator)), keep_unfitted) {
             continue;
         }
-        let mut params = c.params.clone();
-        if let Some(v) = var {
-            for (d, p) in &v.overrides {
-                if *d == c.designator {
-                    match params.iter_mut().find(|q| q.name.eq_ignore_ascii_case(&p.name)) {
-                        Some(q) => q.value = p.value.clone(),
-                        None => params.push(p.clone()),
-                    }
-                }
-            }
-        }
-        // A panel copy (`R1_3`) takes the schematic part of the board it came from.
-        let sch = project.sch_components().map(|(_, k)| k).find(|k| k.designator == c.designator).or_else(|| {
-            let base = coppercraft_model::panel::base_designator(&c.designator)?;
-            project.sch_components().map(|(_, k)| k).find(|k| k.designator == base)
-        });
-        let description = sch.map(|k| k.description.clone()).unwrap_or_default();
-        if let Some(k) = sch {
-            for p in &k.params {
-                if param(&params, &p.name).is_none() {
-                    params.push(p.clone());
-                }
-            }
-        }
+        let sch = schematic_part(&parts, &c.designator);
+        let description = described(&c.designator, sch.map_or("", |k| &k.description));
+        let params = built_params(&c.designator, &c.params, sch, var);
         if !keep(&mut fitted, is_dnp(&params), keep_unfitted) {
             continue;
         }

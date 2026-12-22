@@ -69,6 +69,66 @@ pub struct Variant {
     pub active: bool,
 }
 
+/// The parameters that say what to order.
+pub const ORDER_FIELDS: [&str; 6] = ["MPN", "Manufacturer", "LCSC", "LCSC Part #", "Supplier", "Supplier PN"];
+
+impl Variant {
+    /// What this variant gives `name` of part `designator`, when it is not empty.
+    pub fn value(&self, designator: &str, name: &str) -> Option<&str> {
+        self.overrides.iter().find(|(d, q)| d == designator && q.name.eq_ignore_ascii_case(name)).map(|(_, q)| q.value.as_str()).filter(|v| !v.trim().is_empty())
+    }
+    /// The library part fitted in place of `designator`'s own.
+    pub fn alternate(&self, designator: &str) -> Option<&str> {
+        self.value(designator, "LibReference")
+    }
+    /// The description of `designator` in this variant, `own` being the part's. The part's never
+    /// stands for its alternate.
+    pub fn description<'a>(&'a self, designator: &str, own: &'a str) -> &'a str {
+        let own = if self.alternate(designator).is_some() { "" } else { own };
+        self.value(designator, "Description").unwrap_or(own)
+    }
+    /// What this variant gives `name` of a part with parameters `params`, `=Name` followed one step
+    /// (for an alternate only to a field the variant gives). None when that leads nowhere.
+    fn resolved<'a>(&'a self, designator: &str, name: &str, params: &'a [Param]) -> Option<&'a str> {
+        let given = self.value(designator, name)?;
+        let own = |n| param(params, n).filter(|_| self.alternate(designator).is_none()).filter(|v| !v.trim().is_empty());
+        let v = params::reference_name(given).map_or(Some(given), |n| self.value(designator, n).or_else(|| own(n)));
+        v.filter(|v| params::reference_name(v).is_none())
+    }
+    /// What the BOM shows as the value of `designator`, a part with parameters `params`, when this
+    /// variant changes it: the Value it gives, else its Comment, as Altium variants change a value
+    /// through the Comment, else the library reference of an alternate. None is the part's own.
+    pub fn shown_value<'a>(&'a self, designator: &str, params: &'a [Param]) -> Option<&'a str> {
+        self.resolved(designator, "Value", params).or_else(|| self.resolved(designator, "Comment", params)).or_else(|| self.alternate(designator))
+    }
+    /// Turn a part's parameters into the ones it has in this variant, its value being
+    /// [`Self::shown_value`]. The part's own order fields, description, value and datasheet check
+    /// never stand for its alternate: an order field or description the variant does not give is
+    /// empty, and the alternate is unverified.
+    pub fn apply(&self, designator: &str, params: &mut Vec<Param>) {
+        let value = self.shown_value(designator, params).map(str::to_string);
+        let comment = self.resolved(designator, "Comment", params).map(str::to_string).or_else(|| value.clone().filter(|_| self.alternate(designator).is_some()));
+        let mut set = |name: &str, value: &str| match params.iter_mut().find(|q| q.name.eq_ignore_ascii_case(name)) {
+            Some(q) => q.value = value.to_string(),
+            None => params.push(Param { name: name.to_string(), value: value.to_string() }),
+        };
+        if self.alternate(designator).is_some() {
+            ORDER_FIELDS.iter().chain(&["Description"]).for_each(|n| set(n, ""));
+            set("Verified", "no");
+        }
+        self.overrides.iter().filter(|(d, _)| d == designator).for_each(|(_, q)| set(&q.name, &q.value));
+        for (name, v) in [("Value", value), ("Comment", comment)] {
+            if let Some(v) = v {
+                set(name, &v);
+            }
+        }
+    }
+    /// The alternate of `designator` when this variant has no number to order it by.
+    pub fn unorderable(&self, designator: &str) -> Option<&str> {
+        self.alternate(designator).filter(|_| ["MPN", "LCSC", "LCSC Part #", "Supplier PN"].iter().all(|n| self.value(designator, n).is_none()))
+    }
+}
+
 /// A part library the project uses, like a lockfile entry. A pinned library is one `.cclib`
 /// file (`path`) in a git repository (`url`) at a commit (`rev`). With no `url` the file is
 /// local, `path` relative to the project: the project's own library is listed this way.

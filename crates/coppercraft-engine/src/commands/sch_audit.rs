@@ -219,6 +219,7 @@ cmd!(FOOTPRINT_SET, "sch.tools.footprint_manager.set", "Set Footprint", "Give co
                 }
             }
         }
+        super::variants::refresh_trust(s);
         Ok(json!({"footprint": name, "from": part.id, "changed": changed, "on_board": on_board}))
     });
 
@@ -250,19 +251,23 @@ cmd!(RULE_CHECK, "sch.tools.component_rule_check", "Component Rule Check", "Chec
         Ok(json!({"ok": count == 0, "count": count, "findings": findings}))
     });
 
-/// The parameters that say what to order.
-pub(super) const ORDER_FIELDS: [&str; 6] = ["MPN", "Manufacturer", "LCSC", "LCSC Part #", "Supplier", "Supplier PN"];
+pub(super) use coppercraft_model::ORDER_FIELDS;
+
+/// What library part `part` gives for order field `name`, empty when it has none.
+pub(super) fn order_value<'a>(part: &'a coppercraft_parts::Part, name: &str) -> &'a str {
+    let own = match name {
+        "MPN" => part.mpn.as_str(),
+        "Manufacturer" => part.manufacturer.as_str(),
+        _ => "",
+    };
+    part.param(name).filter(|v| !v.is_empty()).unwrap_or(own)
+}
 
 /// Make the order fields the new part's: one it lacks is emptied, not removed, so that it
 /// reaches a board that has the old part's number.
 fn order_as(params: &mut Vec<coppercraft_model::Param>, part: &coppercraft_parts::Part) {
     for name in ORDER_FIELDS {
-        let own = match name {
-            "MPN" => part.mpn.as_str(),
-            "Manufacturer" => part.manufacturer.as_str(),
-            _ => "",
-        };
-        let val = part.param(name).filter(|v| !v.is_empty()).unwrap_or(own);
+        let val = order_value(part, name);
         if !val.is_empty() || params.iter().any(|p| p.name.eq_ignore_ascii_case(name)) {
             set_param(params, name, val);
         }
@@ -317,6 +322,7 @@ cmd!(SWAP_PARTS, "sch.tools.swap_parts", "Swap Parts", "Replace the library part
                 }
             }
         }
+        super::variants::refresh_trust(s);
         Ok(json!({"part": part.id, "swapped": swapped, "status": part.trust().label()}))
     });
 

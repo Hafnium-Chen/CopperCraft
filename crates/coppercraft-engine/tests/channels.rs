@@ -455,6 +455,35 @@ fn a_board_part_cannot_take_a_channel_parts_name() {
     assert!(e.contains("R20 is already on the schematic"), "{e}");
 }
 
+/// R1's channels and whether the cross reference says they are fitted.
+fn fitted_rows(s: &mut Session) -> Vec<(String, String)> {
+    let r = s.run("reports.component_cross_reference", json!({})).unwrap();
+    r["rows"].as_array().unwrap().iter().map(|r| (r[0].as_str().unwrap().to_string(), r[6].as_str().unwrap().to_string())).filter(|r| r.0.starts_with("R1.")).collect()
+}
+
+#[test]
+fn a_not_fitted_part_stays_so_in_new_channels_before_the_board_is_updated() {
+    let mut s = channel();
+    use_channel(&mut s, "R10", 5000);
+    update(&mut s);
+    s.run("project.variant.add", json!({"name": "Lite", "active": true})).unwrap();
+    s.run("project.variant.fit", json!({"designators": ["R1"], "fitted": false})).unwrap();
+    s.run("project.variant.set_param", json!({"designator": "R2", "name": "Value", "value": "4k7"})).unwrap();
+    use_channel(&mut s, "R11", 3000);
+    let is = |a: &str, b: &str| vec![("R1.1".to_string(), a.to_string()), ("R1.2".to_string(), b.to_string())];
+    assert_eq!(fitted_rows(&mut s), is("no", "no"));
+    let project = &*coppercraft_connect::channels::parts(&s.project).project;
+    let v = &project.variants[0];
+    assert_eq!(v.not_fitted, ["R1", "R1.1", "R1.2"], "R1 is still what the board has");
+    assert_eq!(v.overrides.iter().map(|o| o.0.as_str()).collect::<Vec<_>>(), ["R2", "R2.1", "R2.2"]);
+    // Fitting one of them leaves the other out, now and after the update.
+    s.run("project.variant.fit", json!({"designators": ["R1.2"], "fitted": true})).unwrap();
+    assert_eq!(fitted_rows(&mut s), is("no", "yes"));
+    update(&mut s);
+    assert_eq!(fitted_rows(&mut s), is("no", "yes"));
+    assert_eq!(s.project.variants[0].not_fitted, ["R1.1"]);
+}
+
 /// A track, a via and a pour on `net`, near x mm. Returns their ids.
 fn copper(s: &mut Session, net: &str, x: i64) -> Vec<u64> {
     let mm = |v: i64| format!("{v}mm");
@@ -848,6 +877,29 @@ fn constraints_on_every_channel_but_a_new_one_are_named() {
 }
 
 #[test]
+fn a_parameter_override_outlives_a_swap_and_the_update_in_new_channels() {
+    let mut s = channel();
+    use_channel(&mut s, "R10", 5000);
+    s.run("sch.set_param", json!({"designator": "R1", "name": "LCSC", "value": "C98220"})).unwrap();
+    update(&mut s);
+    s.run("project.variant.add", json!({"name": "Lite", "active": true})).unwrap();
+    s.run("project.variant.set_param", json!({"designator": "R1", "name": "MPN", "value": "LITE-1"})).unwrap();
+    use_channel(&mut s, "R11", 3000);
+    // The board still has R1 when the part is swapped.
+    s.run("sch.tools.swap_parts", json!({"designators": ["R1"], "part": "RES-0805"})).unwrap();
+    update(&mut s);
+    let v = &s.project.variants[0];
+    assert_eq!(v.overrides.iter().map(|(d, q)| (d.as_str(), q.value.as_str())).collect::<Vec<_>>(), [("R1.1", "LITE-1"), ("R1.2", "LITE-1")]);
+    // Both channels lose the old part's number, and only the variant has its own.
+    let mut bom = |variant: &str| {
+        let r = s.run("reports.bill_of_materials", json!({"variant": variant, "group": false, "columns": ["Designator", "MPN", "LCSC"]})).unwrap();
+        r["rows"].as_array().unwrap().iter().filter(|r| r[0].as_str().unwrap().starts_with("R1.")).cloned().collect::<Vec<_>>()
+    };
+    assert_eq!(bom("Lite"), [json!(["R1.1", "LITE-1", ""]), json!(["R1.2", "LITE-1", ""])]);
+    assert!(bom("").iter().all(|r| r[1] != "LITE-1" && r[2] == ""));
+}
+
+#[test]
 fn a_swapped_part_drops_the_old_order_numbers_in_every_channel() {
     let (mut s, _) = two_copies();
     s.run("sch.set_param", json!({"designator": "R1", "name": "LCSC", "value": "C98220"})).unwrap();
@@ -863,4 +915,145 @@ fn a_swapped_part_drops_the_old_order_numbers_in_every_channel() {
     }
     s.undo();
     assert_eq!(serde_json::to_value(&s.project).unwrap(), before, "one undo step");
+}
+
+#[test]
+fn an_alternate_part_in_a_repeated_sheet_has_no_order_number_of_the_original() {
+    let bom = |s: &mut Session| {
+        let r = s.run("reports.bill_of_materials", json!({"group": false, "columns": ["Designator", "Value", "MPN", "LCSC"]})).unwrap();
+        r["rows"].as_array().unwrap().iter().filter(|r| r[0].as_str().unwrap().starts_with("R1.")).cloned().collect::<Vec<_>>()
+    };
+    let own = |d: &str| json!([d, "10k", "RC0603FR-0710KL", "C98220"]);
+    let alt = |d: &str| json!([d, "100n", "", ""]);
+    let start = |s: &mut Session| {
+        for (n, v) in [("MPN", "RC0603FR-0710KL"), ("LCSC", "C98220")] {
+            s.run("sch.set_param", json!({"designator": "R1", "name": n, "value": v})).unwrap();
+        }
+        update(s);
+        s.run("project.variant.add", json!({"name": "Lite", "active": true})).unwrap();
+    };
+    // One channel only, and back.
+    let (mut s, _) = two_copies();
+    start(&mut s);
+    s.run("project.variant.alternate", json!({"designator": "R1.2", "part": "CAP-0603"})).unwrap();
+    assert_eq!(bom(&mut s), [own("R1.1"), alt("R1.2")]);
+    // Each channel is checked as the part it has.
+    let check = s.run("design.check", json!({})).unwrap();
+    let said = check["checks"].as_array().unwrap().iter().find(|c| c["name"] == "unverified_parts").unwrap()["details"].to_string();
+    assert!(said.contains("\"R1.2 (CAP-0603, the alternate in variant Lite) is unverified") && said.contains("R1.1, ") && said.contains("(RES-0603) is"), "{said}");
+    let mpn = check["checks"].as_array().unwrap().iter().find(|c| c["name"] == "mpn").unwrap().to_string();
+    assert!(mpn.contains("\"R1.2 (CAP-0603, the alternate in variant Lite)\"") && !mpn.contains("R1.1"), "{mpn}");
+    s.run("project.variant.alternate", json!({"designator": "R1.2", "part": ""})).unwrap();
+    assert_eq!(bom(&mut s), [own("R1.1"), own("R1.2")]);
+    // Chosen while the sheet was used once: both channels have it, before the update and after.
+    let mut s = channel();
+    use_channel(&mut s, "R10", 5000);
+    start(&mut s);
+    s.run("project.variant.alternate", json!({"designator": "R1", "part": "CAP-0603"})).unwrap();
+    use_channel(&mut s, "R11", 3000);
+    update(&mut s);
+    assert_eq!(bom(&mut s), [alt("R1.1"), alt("R1.2")]);
+}
+
+#[test]
+fn each_channel_is_compared_with_the_drawn_part() {
+    let (mut s, _) = two_copies();
+    update(&mut s);
+    let said = |s: &mut Session| {
+        let v = s.run("design.check", json!({})).unwrap();
+        v["checks"].as_array().unwrap().iter().find(|c| c["name"] == "board_matches_schematic").unwrap()["details"].as_array().unwrap().iter().map(|d| d.as_str().unwrap().to_string()).collect::<Vec<_>>()
+    };
+    assert_eq!(said(&mut s), Vec::<String>::new());
+    s.run("sch.set_param", json!({"designator": "R1", "name": "MPN", "value": "NEW-R1"})).unwrap();
+    let d = said(&mut s);
+    assert!(d.len() == 2 && d[0].starts_with("R1.1: MPN is ") && d[1].starts_with("R1.2: MPN is "), "{d:?}");
+    update(&mut s);
+    assert_eq!(said(&mut s), Vec::<String>::new());
+}
+
+/// Two channels on a board, and variant Lite with these overrides.
+fn lite(overrides: &[(&str, &str, &str)]) -> Session {
+    let (mut s, _) = two_copies();
+    update(&mut s);
+    s.run("project.variant.add", json!({"name": "Lite", "active": true})).unwrap();
+    give(&mut s, overrides);
+    s
+}
+fn give(s: &mut Session, overrides: &[(&str, &str, &str)]) {
+    for (d, n, v) in overrides {
+        s.run("project.variant.set_param", json!({"designator": d, "name": n, "value": v})).unwrap();
+    }
+}
+fn rename(s: &mut Session, from: &str, to: &str) {
+    s.run("sch.set_param", json!({"designator": from, "name": "Designator", "value": to})).unwrap();
+}
+/// The overrides of part `d` in Lite as "Value=4k7", sorted.
+fn given(s: &Session, d: &str) -> Vec<String> {
+    let mut all: Vec<String> = s.project.variants[0].overrides.iter().filter(|(x, _)| x == d).map(|(_, q)| format!("{}={}", q.name, q.value)).collect();
+    all.sort();
+    all
+}
+/// The value of part `d` in Lite's BOM and pick and place.
+fn shown(s: &mut Session, d: &str) -> [String; 2] {
+    ["reports.bill_of_materials", "reports.pick_place"].map(|id| {
+        let r = s.run(id, json!({"variant": "Lite", "group": false, "columns": ["Designator", "Comment"]})).unwrap();
+        let row = r["rows"].as_array().unwrap().iter().find(|r| r[0] == d).unwrap_or_else(|| panic!("no {d}: {r}"));
+        row[1].as_str().unwrap().to_string()
+    })
+}
+
+#[test]
+fn an_override_set_on_the_new_name_before_the_update_wins() {
+    // What moves from R1.2, what is set on R5.2, what R5.2 has after the update, and the value shown.
+    type Case = (&'static [(&'static str, &'static str)], (&'static str, &'static str), &'static [&'static str], &'static str);
+    const CASES: [Case; 5] = [
+        (&[("Value", "4k7")], ("Value", "1k"), &["Value=1k"], "1k"),
+        (&[("Value", "4k7")], ("value", "1k"), &["value=1k"], "1k"),
+        (&[("Value", "4k7")], ("MPN", "NEW-1"), &["MPN=NEW-1", "Value=4k7"], "4k7"),
+        (&[("Value", "4k7"), ("MPN", "OLD-1")], ("Comment", "1k"), &["Comment=1k", "MPN=OLD-1"], "1k"),
+        (&[("Comment", "4k7")], ("Value", "1k"), &["Value=1k"], "1k"),
+    ];
+    for (old, new, want, value) in CASES {
+        let old: Vec<_> = old.iter().map(|(n, v)| ("R1.2", *n, *v)).collect();
+        let mut s = lite(&old);
+        rename(&mut s, "R1", "R5");
+        give(&mut s, &[("R5.2", new.0, new.1)]);
+        // A second update changes nothing.
+        for _ in 0..2 {
+            update(&mut s);
+            assert_eq!(given(&s, "R5.2"), want, "{old:?} {new:?}");
+            assert!(given(&s, "R1.2").is_empty() && given(&s, "R5.1").is_empty());
+            assert_eq!(shown(&mut s, "R5.2"), [value, value], "{old:?} {new:?}");
+        }
+    }
+}
+
+#[test]
+fn an_alternate_chosen_on_the_new_name_takes_nothing_from_the_old() {
+    let mut s = lite(&[("R1.2", "MPN", "OLD-1"), ("R1.2", "Value", "4k7"), ("R1.2", "Tolerance", "1%")]);
+    rename(&mut s, "R1", "R5");
+    s.run("project.variant.alternate", json!({"designator": "R5.2", "part": "CAP-0603"})).unwrap();
+    let mut want = given(&s, "R5.2");
+    want.push("Tolerance=1%".into());
+    want.sort();
+    update(&mut s);
+    assert_eq!(given(&s, "R5.2"), want);
+}
+
+#[test]
+fn overrides_of_parts_that_swap_or_shift_names_all_move() {
+    let mut s = lite(&[("R1.2", "Value", "4k7"), ("R2.2", "Value", "1k")]);
+    // R1 and R2 swap.
+    for (from, to) in [("R1", "R9"), ("R2", "R1"), ("R9", "R2")] {
+        rename(&mut s, from, to);
+    }
+    update(&mut s);
+    assert_eq!((given(&s, "R1.2"), given(&s, "R2.2")), (vec!["Value=1k".to_string()], vec!["Value=4k7".to_string()]));
+    assert_eq!((shown(&mut s, "R1.2")[0].as_str(), shown(&mut s, "R2.2")[1].as_str()), ("1k", "4k7"));
+    // R2 becomes R3 and R1 becomes R2.
+    rename(&mut s, "R2", "R3");
+    rename(&mut s, "R1", "R2");
+    update(&mut s);
+    assert_eq!((given(&s, "R2.2"), given(&s, "R3.2")), (vec!["Value=1k".to_string()], vec!["Value=4k7".to_string()]));
+    assert_eq!(s.project.variants[0].overrides.len(), 2);
 }

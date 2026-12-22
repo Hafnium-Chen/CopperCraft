@@ -124,16 +124,20 @@ It also names parts with a special Altium type (such as No BOM), which come in a
    `project.variant.fit {"variant": "Lite", "designators": ["D1", "R5"], "fitted": false}`. `project.variant.set_active
    {"variant": "Lite"}` (null for the base design) picks the one the BOM, pick and place, IPC-2581, STEP and output jobs build when
    none is named; the BOM then lists the variant's `not_fitted` parts apart. `project.variant.list`, `.rename` and
-   `.remove` manage them; `project.variant.exclude {"designators": ["J1"]}` fits parts in every variant. A variant can also change a part instead of leaving it off:
+   `.remove` manage them. Variants name parts by designator and do not follow a part that is renamed or annotated on the schematic:
+   after a rename, run `pcb.update_from_schematic` first, then check `project.variant.list` and set the part again under its new name if it is missing. `project.variant.exclude {"designators": ["J1"]}` fits parts in every variant. A variant can also change a part instead of leaving it off:
    `project.variant.set_param {"variant": "Lite", "designator": "R1", "name": "Value", "value": "4k7"}` (an empty value
    removes the change), or `project.variant.alternate {"designator": "U2", "part": "<library id>"}` fits another library
-   part with the same footprint (its value and MPN go to that variant's BOM). An output job builds one variant for all its outputs or
+   part with the same footprint: its value, description and order fields (MPN, Manufacturer, LCSC, Supplier and their part numbers) go to
+   that variant's BOM. An alternate with no value shows the Comment the variant gives it, or its library id. A Comment the variant changes without a Value is shown as the value, as Altium variants do. `design.check` looks at the active variant's alternates in place of the parts they replace, so one with no MPN means not ready; parts the variant does not fit need none, nor do parts with a `DNP` parameter. A description or order field it lacks is empty there, never the original part's, and
+   `Verified` is its own status (`no` when it was checked with another footprint than the board has); `warning` says when it has no
+   order number, so give it one with `project.variant.set_param`. `"part": ""` goes back to the part itself. An output job builds one variant for all its outputs or
    one per output, for example a BOM per variant: `outjob.set_variant {"job": "JLCPCB.ccoutjob", "output": "Assembly/BOM",
    "variant": "Lite"}` (leave out `output` for the whole job; an empty variant goes back to the job's, or the active one). `reports.export_csv {"report": "bill_of_materials", "path": "bom.csv"}` writes a table to
    CSV (also `pick_place` and `component_cross_reference`). Altium-style BOM: `reports.bill_of_materials` takes
    `group_by` (column names, default Comment, Footprint, MPN), `sort` (`["Quantity desc", "Comment"]`), `include_not_fitted` (also lists DNP and variant-unfitted parts, with a Fitted column) and returns `available` (every column and parameter name
    you can ask for); the columns Manufacturer, MPN, Supplier and Supplier PN read same-named parameters (Supplier falls
-   back to LCSC when an LCSC parameter exists). A part with a `DNP` parameter of yes/true/1 is left off. So is one whose Type is Standard (No BOM), Net Tie or Graphical (`sch.set_property {sheet, id, "name": "type", "value": "Standard (No BOM)"}`), but it stays in pick and place. `reports.export_xlsx
+   back to LCSC when an LCSC parameter exists). A part with no Value shows its Comment there, in pick and place and in IPC-2581. A part with a `DNP` parameter of yes/true/1 is left off. So is one whose Type is Standard (No BOM), Net Tie or Graphical (`sch.set_property {sheet, id, "name": "type", "value": "Standard (No BOM)"}`), but it stays in pick and place. `reports.export_xlsx
    {"path": "bom.xlsx"}` writes the same table as an Excel file (same params as the BOM); an output job BOM with
    `"format": "xlsx"` does too. `reports.component_cross_reference {}` lists every part
    with its sheet, footprint, whether it is on the board and whether it is fitted; `reports.report_project_hierarchy {}`
@@ -338,7 +342,8 @@ It also names parts with a special Altium type (such as No BOM), which come in a
     In the app, 3 (View > 3D Layout Mode) shows the same, 2 goes back, 0 looks straight down and V,B flips the board.
     Fix and re-run until clean. Before ordering run `design.check {"board": 0}`:
     `ready: true` means outline, ERC, DRC, routing, MPNs, annotation, schematic sync, placement and keepouts all pass;
-    each failing check carries a `fix`. `examples/usb_led_board.json` is a complete USB-C, LDO, LED and button board
+    each failing check carries a `fix`. Schematic sync covers the value (or the Comment standing in for it), order numbers and DNP: after `sch.set_param` on a
+    part that is on the board, run `pcb.update_from_schematic` again. `examples/usb_led_board.json` is a complete USB-C, LDO, LED and button board
     built this way (pours, holes, text, design.check, outjob.run).
 11. **Save and output.** `project.save {"path": "led.ccprj"}`, then `export.gerbers {"board": 0, "dir": "gerbers"}` or
     `outjob.run {"board": 0}` (Gerbers, drill, BOM and pick-and-place zipped; `dir` defaults to the saved project's Project Outputs folder).
@@ -681,7 +686,7 @@ A part with several units (library id `OPAMP-DUAL-SOIC8`, a dual op-amp) is plac
   - Each channel has its own nets (`MID.1`, `MID.2`); power ports are shared, as are labels and ports when `sch.set_net_scope` makes them global. Each symbol's entries reach only its own channel. On a Repeat symbol an entry `SIG` joins that port of every channel; an entry `Repeat(SIG)` wired to a bus `D[1..4]` gives each channel one member, in order.
   - `pcb.update_from_schematic` adds, renames and removes channels and keeps each part where it is. It returns `renamed`, for example R1 to R1.1 when a second symbol is added. When a copy is deleted the later ones move up a number.
   - On an imported Altium board the channel parts may have other names (R1A, R1_CH1). `pcb.update_from_schematic` then refuses, because it would replace the placed parts: tie each to its channel with `pcb.component_link.set {"component": "R1A", "schematic": "R1.1"}` and run it again.
-  - Change the drawn part (`sch.set_param {designator: "R1"}`) to change every channel. Variants, the BOM and pick and place use the board names (R1.1). `sch.update_from_pcb` carries a pin or footprint swap back only when every channel has it, and `warnings` says what is missing.
+  - Change the drawn part (`sch.set_param {designator: "R1"}`) to change every channel. Variants, the BOM and pick and place use the board names (R1.1). A part that was not fitted before its sheet was repeated is not fitted in any channel until you fit one (`project.variant.fit {designators: ["R1.2"], fitted: true}`). `sch.update_from_pcb` carries a pin or footprint swap back only when every channel has it, and `warnings` says what is missing.
   - ERC reports a bad range, two Repeats with the same channel number and a sheet that contains itself as `repeated_sheet`, and `pcb.update_from_schematic` refuses until they are fixed.
 - `sch.design.create_sheet_from_symbol {sheet, id}` makes the sheet a symbol stands for, with a port per entry. `sch.sheet_entry.set {sheet, id, entry, name?, io?}` edits one entry by its zero-based index without moving its wire anchor. `sch.design.create_symbol_from_sheet {sheet, at, child_sheet}` goes the other way.
 - `edit.break_wire {sheet, at, gap}` cuts a wire in two (a gap separates the nets); `edit.move.bring_to_front` / `edit.move.send_to_back` change which schematic objects draw on top.

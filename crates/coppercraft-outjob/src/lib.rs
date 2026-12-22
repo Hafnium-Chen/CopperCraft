@@ -21,7 +21,7 @@ mod preview_tests;
 mod step_tests;
 
 pub use altium::import_altium;
-pub use outputs::{bom_table, bom_text, not_fitted, bom_xlsx, pnp_table, xml_escape};
+pub use outputs::{bom_table, bom_text, bom_xlsx, built_params, is_dnp, not_fitted, pnp_table, schematic_part, schematic_parts, xml_escape};
 
 /// A one-sheet Excel workbook of a table (header row in bold, Quantity and Item # as numbers).
 pub fn xlsx_workbook(sheet: &str, header: &[String], rows: &[Vec<String>]) -> Result<Vec<u8>> {

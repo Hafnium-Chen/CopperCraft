@@ -9,7 +9,7 @@
 
 use crate::{child_sheet, compiled};
 use coppercraft_model::sch::{Kind, SheetSymbol};
-use coppercraft_model::{Id, Project};
+use coppercraft_model::{Id, Project, Variant};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -81,6 +81,16 @@ impl Design<'_> {
         }
         out
     }
+    /// The channel names (R1.1, R1.2) of every drawn part that has them, by drawn designator. A
+    /// name that a part outside the channels has as well is left out.
+    pub fn channels_of(&self) -> BTreeMap<String, Vec<String>> {
+        let mut out: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for (n, d) in self.drawn_names() {
+            out.entry(d).or_default().push(n);
+        }
+        out.retain(|d, _| !self.project.sch_components().any(|(_, c)| c.designator == *d));
+        out
+    }
     /// What ties a board part to the part `id` on compiled sheet `sheet`: the sheet symbols above
     /// it and the part, by item id. Moving, renaming or adding symbols does not change it.
     pub fn link(&self, sheet: usize, id: Id) -> String {
@@ -101,10 +111,63 @@ pub fn linked_item(unique_id: &str) -> Option<Id> {
 }
 
 /// The project with every channel's parts, for bills of materials and netlists. It is the
-/// project itself, masked parts included, when no sheet is repeated.
+/// project itself, masked parts included, when no sheet is repeated. A variant entry for a drawn
+/// part (R1, from before its sheet was repeated) counts for each channel too; R1 itself stays, as
+/// a board that has not been updated still has it.
 pub fn parts(project: &Project) -> Design<'_> {
-    let d = expand(project);
-    if d.repeated() { d } else { Design { project: Cow::Borrowed(project), ..d } }
+    let mut d = expand(project);
+    if !d.repeated() {
+        return Design { project: Cow::Borrowed(project), ..d };
+    }
+    if project.variants.iter().any(|v| !v.not_fitted.is_empty() || !v.overrides.is_empty()) {
+        let of = d.channels_of();
+        for v in &mut d.project.to_mut().variants {
+            spread(v, &of, true);
+        }
+    }
+    d
+}
+
+/// Give each channel the variant entries of its drawn part, unless it has its own; `keep` leaves
+/// the drawn part's entry in place as well. `of` is [`Design::channels_of`].
+pub fn spread(v: &mut Variant, of: &BTreeMap<String, Vec<String>>, keep: bool) {
+    for d in std::mem::take(&mut v.not_fitted) {
+        let names = of.get(&d).map_or(&[][..], Vec::as_slice);
+        for n in names.iter().chain((keep || names.is_empty()).then_some(&d)) {
+            if !v.not_fitted.contains(n) { v.not_fitted.push(n.clone()) }
+        }
+    }
+    v.not_fitted.sort_by_cached_key(|d| coppercraft_model::designator_key(d));
+    let old = std::mem::take(&mut v.overrides);
+    for (d, q) in &old {
+        let names = of.get(d).map_or(&[][..], Vec::as_slice);
+        for n in names.iter().filter(|n| !old.iter().any(|(x, o)| x == *n && o.name.eq_ignore_ascii_case(&q.name))).chain((keep || names.is_empty()).then_some(d)) {
+            v.overrides.push((n.clone(), q.clone()));
+        }
+    }
+    v.overrides.sort_by_cached_key(|(d, _)| coppercraft_model::designator_key(d));
+}
+
+/// How a part that is drawn once is marked for the channels a build leaves out.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LeftOff {
+    /// Every channel is fitted: no mark.
+    None,
+    /// No channel is fitted: cross the part out.
+    All,
+    /// These channels are not fitted ("R1.1, R1.3"): name them beside the part.
+    Some(String),
+}
+
+/// The mark for a drawn part called `names` on the board, where `off` says which are not fitted.
+/// The sheet editor and the schematic PDF both use it.
+pub fn left_off(names: &[String], off: impl Fn(&str) -> bool) -> LeftOff {
+    let gone: Vec<&str> = names.iter().map(String::as_str).filter(|n| off(n)).collect();
+    match gone.len() {
+        0 => LeftOff::None,
+        n if n == names.len() => LeftOff::All,
+        _ => LeftOff::Some(gone.join(", ")),
+    }
 }
 
 /// What a drawn part is called on the board: R1, or R1.1 and R1.2 when its sheet is used twice.

@@ -42,6 +42,15 @@ fn what_is_not_written_back_is_warned_about() {
     // Unedited: no warnings.
     assert_eq!(export(&mut s, &root.join("same"), Some(&prj)), Vec::<String>::new());
 
+    // Variants stay in CopperCraft; which one is active is no change.
+    s.run("project.variant.add", json!({"name": "Lite", "active": true})).unwrap();
+    s.run("project.variant.alternate", json!({"designator": "R1", "part": "CAP-0603"})).unwrap();
+    let w = export(&mut s, &root.join("variants"), Some(&prj));
+    assert!(w.len() == 1 && w[0].contains("changed variants"), "{w:?}");
+    s.altium_source = None;
+    assert!(export(&mut s, &root.join("variants-new"), None).iter().any(|w| w.contains("the variants (Lite) are not written")));
+    s.project.variants.clear();
+
     // A sheet and a board added, another sheet removed.
     s.run("sch.sheet.add", json!({"name": "Extra"})).unwrap();
     s.run("pcb.board.add", json!({"name": "Daughter"})).unwrap();
