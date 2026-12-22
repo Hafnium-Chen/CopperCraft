@@ -592,7 +592,8 @@ fn planes(d: &PcbDoc, cx: &Ctx, b: &mut Board, project: &mut Project, warnings: 
     fill_planes(b, &made, cx.file, warnings);
 }
 
-/// The pour standing for plane `layer`; its split lines (strokes on the layer) become cutouts.
+/// The pour standing for plane `layer`; its split lines (strokes on the layer), fills and regions
+/// become cutouts.
 fn add_plane(b: &mut Board, project: &mut Project, file: &str, layer: Layer, name: &str, netid: Option<NetId>, settings: PourSettings) -> Id {
     let mut cuts = vec![];
     b.items.retain(|it| match &it.kind {
@@ -603,6 +604,18 @@ fn add_plane(b: &mut Board, project: &mut Project, file: &str, layer: Layer, nam
         Kind::Arc { layer: x, arc, width } if *x == layer => {
             let pts = arc.flatten(1_000);
             cuts.extend(pts.windows(2).map(|w| (it.origin.clone(), capsule(w[0], w[1], *width))));
+            false
+        }
+        // Altium images a plane in negative: a fill or region drawn on it is a void, whatever its net.
+        Kind::Fill { layer: x, a, b: e, angle } if *x == layer => {
+            let (c, (s, co)) = (((a.x + e.x) as f64 / 2.0, (a.y + e.y) as f64 / 2.0), angle.to_radians().sin_cos());
+            let (hw, hh) = ((e.x - a.x).abs() as f64 / 2.0, (e.y - a.y).abs() as f64 / 2.0);
+            let outline = [(-hw, -hh), (hw, -hh), (hw, hh), (-hw, hh)].map(|(x, y)| pt((c.0 + x * co - y * s).round() as Coord, (c.1 + x * s + y * co).round() as Coord));
+            cuts.push((it.origin.clone(), Polygon { outline: outline.to_vec(), holes: vec![] }));
+            false
+        }
+        Kind::Region { layer: x, polygon, kind: RegionKind::Copper | RegionKind::Teardrop } if *x == layer => {
+            cuts.push((it.origin.clone(), polygon.clone()));
             false
         }
         _ => true,
@@ -661,6 +674,8 @@ mod tests {
         }
         // A split line across the plane at y = 10mm.
         b.items.push(Item { id: id(&mut project), origin: None, net: None, kind: Kind::Track { layer: Layer::Plane(0), a: pt(0, mm(10.0)), b: pt(mm(20.0), mm(10.0)), width: mm(0.5) } });
+        // A fill on the plane, on the plane's own net: Altium images it as a void.
+        b.items.push(Item { id: id(&mut project), origin: None, net: Some(NetId(0)), kind: Kind::Fill { layer: Layer::Plane(0), a: pt(mm(2.0), mm(14.0)), b: pt(mm(4.0), mm(18.0)), angle: 0.0 } });
         let settings = PourSettings { edge_clearance: Some(mm(0.5)), ..Default::default() };
         let pid = add_plane(&mut b, &mut project, "t", Layer::Plane(0), "Plane1", Some(NetId(0)), settings);
         let mut w = vec![];
@@ -673,6 +688,8 @@ mod tests {
         assert!(!inside(pt(mm(15.0), mm(15.0) + mm(0.5))), "the SIG hole is cleared");
         assert!(inside(pt(mm(15.0), mm(15.0) + mm(1.0))), "the antipad is measured from the hole, not the pad");
         assert!(!inside(pt(mm(10.0), mm(10.0))), "the split line cuts the plane");
+        assert!(!inside(pt(mm(3.0), mm(16.0))) && inside(pt(mm(5.0), mm(16.0))), "a fill on the plane is a void");
+        assert!(!b.items.iter().any(|i| matches!(i.kind, Kind::Fill { .. })), "and not copper in the Gerber");
         assert!(!inside(pt(mm(0.2), mm(2.0))), "pulled back from the edge");
         // The inner (plane) Gerber carries the fill as positive regions.
         let files = coppercraft_gerber::render(&b, &coppercraft_gerber::Options::default());
