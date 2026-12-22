@@ -106,10 +106,10 @@ fn a_footprint_edit_of_a_built_in_saves_and_stays_in_the_library() {
         s.run("part.footprint.origin", json!({"part": "RES-0603-EDIT", "to": "pin1"})).unwrap();
         s.run("part.save", json!({"part": "RES-0603-EDIT"})).unwrap();
         let footprint = |id: &str| coppercraft_parts::cclib::load(&lib).unwrap().into_iter().find(|p| p.id == id).unwrap().footprint;
-        let edited = footprint("RES-0603-EDIT");
-        assert_eq!(footprint("RES-0603"), edited, "part.save shares the footprint");
+        let (edited, built_in) = (footprint("RES-0603-EDIT"), footprint("RES-0603"));
+        assert_ne!(edited, built_in, "part.save leaves the record of the built-in alone");
         s.run("project.save", json!({})).unwrap_or_else(|e| panic!("reopen {reopen}: {e}"));
-        assert_eq!(footprint("RES-0603"), edited, "reopen {reopen}");
+        assert_eq!((footprint("RES-0603-EDIT"), footprint("RES-0603")), (edited, built_in), "reopen {reopen}");
         let first = files(&dir);
         s.run("project.save", json!({})).unwrap();
         assert_eq!(files(&dir), first);

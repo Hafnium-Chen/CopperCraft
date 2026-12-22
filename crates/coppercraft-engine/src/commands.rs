@@ -68,7 +68,7 @@ mod selmore;
 mod boardshape;
 mod planning;
 mod routeclean;
-mod libupdate;
+pub mod libupdate;
 pub mod choosefp;
 mod stdlib;
 mod fanout_more;

@@ -403,7 +403,7 @@ impl Boot {
                 fmv_macos_events::Event::Open(paths) => {
                     for p in paths {
                         match &mut self.shell {
-                            Some(shell) => shell.open_path(&p),
+                            Some(shell) => shell.open_from_os(ctx, &p),
                             None => self.open = Some(p),
                         }
                     }

@@ -165,9 +165,50 @@ enum Act {
 }
 
 impl Shell {
-    /// Open a project or script by path (also used for files macOS hands the app).
-    pub fn open_path(&mut self, path: &Path) {
+    /// Open a project or script macOS hands the app.
+    pub fn open_from_os(&mut self, ctx: &egui::Context, path: &Path) {
+        self.open_or_ask(path.to_path_buf());
+        // The question needs a window to be seen in.
+        if self.quit_or_replace_waiting() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        }
+        ctx.request_repaint();
+    }
+
+    /// A project clicked in Home's Recent list.
+    pub(super) fn home_open_recent(&mut self, path: PathBuf) {
+        self.open_or_ask(path);
+    }
+
+    /// Home > Import Altium Project, once a file is picked.
+    pub(super) fn home_import(&mut self, path: PathBuf) {
+        let after = super::recovery::After::Import(path.clone());
+        if self.needs_save(&after) {
+            self.guard(after);
+        } else {
+            self.home_import_now(&path);
+        }
+    }
+
+    pub(super) fn home_import_now(&mut self, path: &Path) {
+        let mut s = coppercraft_engine::Session::default();
+        match s.run("project.import_altium", serde_json::json!({"path": path})) {
+            Ok(v) => {
+                self.np_use(s, format!("imported {} (File > Save Project As to keep it)", path.display()));
+                self.transfer_warnings("Imported", "Import Altium Project", &v);
+            }
+            Err(e) => self.home.error = Some(format!("Could not import {}: {e}", path.display())),
+        }
+    }
+
+    /// Open, saying a failure on the Home page too.
+    pub(super) fn open_reporting(&mut self, path: &std::path::Path) {
         self.open(path);
+        if self.home.active {
+            self.home.error = self.messages.last().filter(|m| m.starts_with("could not open")).cloned();
+        }
     }
 
     /// Called when a project opened: remember it and show the editor.
@@ -216,14 +257,8 @@ impl Shell {
             Some(Act::Open) => self.dispatch("app.open_project"),
             Some(Act::Import) => {
                 if let Some(path) = crate::shell::dialog::FileDialog::new().add_filter("Altium project or document", &["PrjPcb", "SchDoc", "PcbDoc"]).pick_file() {
-                    let mut s = coppercraft_engine::Session::default();
-                    match s.run("project.import_altium", serde_json::json!({"path": path})) {
-                        Ok(v) => {
-                            self.np_use(s, format!("imported {} (File > Save Project As to keep it)", path.display()));
-                            self.transfer_warnings("Imported", "Import Altium Project", &v);
-                        }
-                        Err(e) => self.home.error = Some(format!("Could not import {}: {e}", path.display())),
-                    }
+                    self.home_import(path);
+                    ui.ctx().request_repaint();
                 }
             }
             Some(Act::Example(i)) => {
@@ -235,10 +270,8 @@ impl Shell {
                 self.home.all_notes = !self.home.all_notes;
             }
             Some(Act::Recent(path)) => {
-                self.open(&path);
-                if self.home.active {
-                    self.home.error = self.messages.last().cloned();
-                }
+                self.home_open_recent(path);
+                ui.ctx().request_repaint();
             }
         }
         true

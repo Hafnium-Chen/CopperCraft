@@ -83,6 +83,8 @@ pub struct Session {
     pub editing: Vec<coppercraft_parts::Part>,
     /// The .cclib file each part opened by path came from (part.save writes it back there).
     pub part_files: std::collections::HashMap<String, std::path::PathBuf>,
+    /// Editable copies of built-in parts made by part.open: copy id -> built-in id.
+    pub(crate) copied_from: std::collections::HashMap<String, String>,
     /// Parts that came from a pinned library: part id -> (library name, its .cclib file in the checkout).
     pub pinned: std::collections::HashMap<String, (String, std::path::PathBuf)>,
     /// Where pinned libraries are checked out (`library_cache()`; tests point it elsewhere).
@@ -120,7 +122,7 @@ impl Default for Session {
 
 impl Session {
     pub fn new(project: Project) -> Session {
-        let mut s = Session { project, document_baseline: None, project_generation: 0, project_replacement: 0, path: None, selection: vec![], undo: VecDeque::new(), redo: vec![], dirty: false, edits: 0, registry: commands::all(), library: coppercraft_parts::Library::default(), project_parts: vec![], seen_parts: Default::default(), editing: vec![], part_files: Default::default(), pinned: Default::default(), cache: library_cache(), supplier_cache: library_cache().with_file_name("supplier-search"), supplier_fixture: None, altium_source: None, follow_pours: false, device_sheet_folders: vec![] };
+        let mut s = Session { project, document_baseline: None, project_generation: 0, project_replacement: 0, path: None, selection: vec![], undo: VecDeque::new(), redo: vec![], dirty: false, edits: 0, registry: commands::all(), library: coppercraft_parts::Library::default(), project_parts: vec![], seen_parts: Default::default(), editing: vec![], part_files: Default::default(), copied_from: Default::default(), pinned: Default::default(), cache: library_cache(), supplier_cache: library_cache().with_file_name("supplier-search"), supplier_fixture: None, altium_source: None, follow_pours: false, device_sheet_folders: vec![] };
         s.refresh_stamp();
         s
     }
@@ -290,8 +292,8 @@ impl Session {
             let pinned = self.pinned.contains_key(&o.id);
             let seen = self.seen_parts.contains(&(path.to_path_buf(), o.id.to_ascii_lowercase()));
             match parts.iter_mut().find(|p| p.id.eq_ignore_ascii_case(&o.id)) {
-                // The file's copy of a built-in was changed after it was read (part.save shares a
-                // footprint with it) while the session holds the untouched built-in: the file's stays.
+                // The file's copy of a built-in was changed after it was read (a pull, or an
+                // older part.save) while the session holds the untouched built-in: the file's stays.
                 Some(p) if seen && !pinned && *p != o && builtin.contains(p) => *p = o,
                 Some(p) if *p == o || seen || pinned => {}
                 Some(p) => return Err(Error::Refused(format!("nothing was saved: {} already has a part `{}` that differs from the design's `{}`, and saving would replace it. Save the project under another name (project.save_as), or move that file elsewhere, then save again", path.display(), o.id, p.id))),

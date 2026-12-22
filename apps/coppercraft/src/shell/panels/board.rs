@@ -716,7 +716,8 @@ impl Shell {
         let Some(v) = self.engine("pcb.drc", json!({"board": board})) else { return };
         let found = v.get("violations").and_then(Value::as_array).cloned().unwrap_or_default();
         let text = |v: &Value| v.as_str().map(String::from).unwrap_or_else(|| v.to_string());
-        self.pn.drc = Some(
+        self.pn.drc = Some((
+            (board, self.session.edits),
             found
                 .iter()
                 .map(|f| Found {
@@ -725,7 +726,7 @@ impl Shell {
                     at: f.get("at").and_then(|a| serde_json::from_value::<Point>(a.clone()).ok()).unwrap_or_default(),
                 })
                 .collect(),
-        );
+        ));
         // The same markers Tools > Design Rule Check leaves on the board.
         self.drc = Some((board, super::super::checks::drc_markers(&v)));
     }
@@ -742,6 +743,7 @@ impl Shell {
         let mut sets: Vec<Value> = vec![];
         let mut delete = None;
         let mm = self.units_mm;
+        let edits = self.session.edits;
         let cells = &mut self.pn.cells;
         egui::ScrollArea::vertical().show(ui, |ui| {
             heading(ui, "Rules", Some(b.rules.len()));
@@ -798,7 +800,7 @@ impl Shell {
             });
             ui.separator();
             ui.horizontal(|ui| {
-                heading(ui, "Violations", self.pn.drc.as_ref().map(Vec::len));
+                heading(ui, "Violations", self.pn.drc.as_ref().filter(|(of, _)| *of == (bi, edits)).map(|(_, v)| v.len()));
                 if ui.button("Run DRC").clicked() {
                     run = true;
                 }
@@ -810,10 +812,13 @@ impl Shell {
                 None => {
                     ui.weak("Run DRC to list violations");
                 }
-                Some(v) if v.is_empty() => {
+                Some((of, _)) if *of != (bi, edits) => {
+                    ui.label("The board has changed since this check: run DRC again");
+                }
+                Some((_, v)) if v.is_empty() => {
                     ui.label("No violations");
                 }
-                Some(v) => {
+                Some((_, v)) => {
                     for f in v {
                         if ui.selectable_label(false, format!("[{}] {}", f.kind, f.message)).on_hover_text("Zoom to it").clicked() {
                             zoom = Some(GRect::new(f.at, f.at).inflate(1_000_000));
@@ -912,6 +917,53 @@ pub(in crate::shell) fn layer_looks(layers: &[crate::shell::Layer], active: usiz
 mod tests {
     use super::super::Show;
     use coppercraft_model::pcb::Layer::*;
+
+    #[test]
+    fn a_check_made_before_an_edit_or_in_another_project_is_not_shown_as_the_boards() {
+        use crate::shell::{DocKind, Shell};
+        use serde_json::json;
+        let ctx = egui::Context::default();
+        let mut shell = Shell::new(&ctx, None);
+        let show_board = |shell: &mut Shell| shell.active = shell.docs.iter().position(|d| d.kind == DocKind::Pcb).expect("a board");
+        // Everything the Rules And Violations panel writes.
+        let text = |shell: &mut Shell| {
+            let mut all = String::new();
+            for _ in 0..3 {
+                let screen_rect = Some(egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(900.0, 1600.0)));
+                let mut out = ctx.run_ui(egui::RawInput { screen_rect, ..Default::default() }, |ui| shell.pn_rules(ui));
+                out.textures_delta.clear();
+                all = out.shapes.iter().filter_map(|s| match &s.shape {
+                    egui::Shape::Text(t) => Some(t.galley.job.text.clone()),
+                    _ => None,
+                }).collect::<Vec<_>>().join("\n");
+            }
+            all
+        };
+        const STALE: &str = "The board has changed since this check: run DRC again";
+        show_board(&mut shell);
+        shell.pn_run_drc(0);
+        assert!(text(&mut shell).contains("No violations"));
+        // Looking and selecting are not changes.
+        shell.session.selection.clear();
+        shell.dispatch("view.fit_document");
+        assert!(text(&mut shell).contains("No violations"));
+        for net in ["A", "B"] {
+            assert!(shell.engine("pcb.place.pad", json!({"board": 0, "at": ["10mm", "10mm"], "net": net})).is_some(), "{:?}", shell.messages.last());
+        }
+        let after = text(&mut shell);
+        assert!(!after.contains("No violations") && after.contains(STALE), "{after}");
+        shell.pn_run_drc(0);
+        let after = text(&mut shell);
+        assert!(!after.contains(STALE) && !after.contains("No violations") && after.contains('['), "a short is found: {after}");
+        shell.new_project();
+        show_board(&mut shell);
+        shell.pn_run_drc(0);
+        assert!(text(&mut shell).contains("No violations"));
+        shell.new_project();
+        show_board(&mut shell);
+        let after = text(&mut shell);
+        assert!(!after.contains("No violations") && after.contains("Run DRC to list violations"), "{after}");
+    }
 
     #[test]
     fn inactive_layers_dim_and_single_layer_mode_hides_them() {

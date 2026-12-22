@@ -347,6 +347,9 @@ impl Shell {
                 // Messages names the part and its tabs, not the command's raw result.
                 let m = self.messages.note(super::super::msgs::Sev::Info, super::super::msgs::Kind::General, "", format!("opened {id} (its Symbol and Footprint tabs)"));
                 m.source = "Edit Component".into();
+                if let Some(note) = v["note"].as_str() {
+                    self.messages.push(note.to_string());
+                }
                 self.pe_show(id, DocKind::Schematic);
             }
             Err(e) => {
