@@ -520,7 +520,9 @@ It also names parts with a special Altium type (such as No BOM), which come in a
   `sch.component.replace {"designators": ["R1"], "part": "RES-0805"}`. Read its `warnings`, `pins_off_wire`,
   `pins_new_contacts`, `pins_added` and `pins_removed`, fix the wires, then run `pcb.update_from_schematic`,
   which swaps the footprint (`swapped_footprints`). Your own parameters stay; order numbers and datasheet are
-  the new part's. `sch.tools.swap_parts` is the narrower one for parts with the same pins.
+  the new part's. The swap goes by footprint name, so also read Update PCB's `warnings`: if it says a replaced
+  part's pads differ from its library footprint, run the `pcb.component.set` it names before making fab files.
+  `sch.tools.swap_parts` is the narrower one for parts with the same pins.
 
 ## Worked example: a powered LED
 

@@ -15,7 +15,7 @@ pub fn all() -> Vec<&'static Command> {
 
 /// The hidden component parameter listing the footprint names a replaced part had, so Update PCB
 /// knows the placed footprint is to be swapped and not one chosen on the board.
-const REPLACED: &str = "_Replaced";
+pub(super) const REPLACED: &str = "_Replaced";
 
 /// Parameters every placed part gets from its library part, so none of them is the user's own.
 const STANDARD: [&str; 4] = ["Value", "Verified", "Comment", "Description"];
@@ -441,6 +441,49 @@ mod tests {
         let u = s.run("pcb.update_from_schematic", json!({})).unwrap();
         assert_eq!(u["swapped_footprints"], json!(["R1"]), "{u}");
         assert_eq!(pad_sizes(&s.project.boards[0].components[0].footprint), wide);
+    }
+
+    #[test]
+    fn old_pads_kept_under_the_wanted_name_are_warned_about_until_fixed() {
+        let mut s = Session::default();
+        s.run("sch.sheet.add", json!({"name": "Top"})).unwrap();
+        let mut wide = s.library.get("RES-0603").unwrap().clone();
+        wide.id = "RES-0603-WIDE".into();
+        for i in &mut wide.footprint.items {
+            if let coppercraft_model::pcb::Kind::Pad(p) = &mut i.kind {
+                p.size.x += 200_000;
+            }
+        }
+        let pad_sizes = |f: &coppercraft_model::pcb::Footprint| -> Vec<_> {
+            f.items.iter().filter_map(|i| match &i.kind { coppercraft_model::pcb::Kind::Pad(p) => Some(p.size), _ => None }).collect()
+        };
+        let wanted = pad_sizes(&wide.footprint);
+        s.library.add([wide]);
+        s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["1000mil", "1000mil"], "designator": "R1"})).unwrap();
+        s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+        s.run("pcb.update_from_schematic", json!({})).unwrap();
+        let warned = |u: &serde_json::Value| u["warnings"].to_string().contains("R1: its pads on the board differ");
+        s.run("sch.component.replace", json!({"designator": "R1", "part": "RES-0805"})).unwrap();
+        let u = s.run("pcb.update_from_schematic", json!({})).unwrap();
+        assert!(!warned(&u), "an ordinary replace: {u}");
+        for p in ["RES-0805", "RES-0603"] {
+            s.run("sch.component.replace", json!({"designator": "R1", "part": p})).unwrap();
+        }
+        s.run("pcb.update_from_schematic", json!({})).unwrap();
+        // Back on 0603: replace to 0805 and on to the wide 0603 with no update in between.
+        for p in ["RES-0805", "RES-0603-WIDE"] {
+            s.run("sch.component.replace", json!({"designator": "R1", "part": p})).unwrap();
+        }
+        for _ in 0..2 {
+            let u = s.run("pcb.update_from_schematic", json!({})).unwrap();
+            assert!(warned(&u), "{u}");
+            assert!(u["warnings"].to_string().contains(r#"pcb.component.set {\"designator\": \"R1\", \"footprint\": \"RES-0603-WIDE\"}"#), "{u}");
+        }
+        assert_ne!(pad_sizes(&s.project.boards[0].components[0].footprint), wanted);
+        s.run("pcb.component.set", json!({"designator": "R1", "footprint": "RES-0603-WIDE"})).unwrap();
+        assert_eq!(pad_sizes(&s.project.boards[0].components[0].footprint), wanted);
+        let u = s.run("pcb.update_from_schematic", json!({})).unwrap();
+        assert!(!warned(&u), "{u}");
     }
 
     #[test]
