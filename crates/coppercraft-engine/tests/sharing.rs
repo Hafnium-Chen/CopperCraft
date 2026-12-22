@@ -51,3 +51,17 @@ fn a_preview_returns_the_edited_copy_and_leaves_the_session_alone() {
     assert_eq!(s.undo().as_deref(), Some("Add Board"), "a preview adds no undo step");
     assert!(s.preview("sch.place.wire", json!({"sheet": 9, "points": [["0mil", "0mil"], ["1mil", "0mil"]]})).is_err());
 }
+
+/// Only drags and placements preview: undo, save and the like are refused and change nothing.
+#[test]
+fn a_preview_refuses_commands_with_other_effects() {
+    let mut s = two_sheets_and_a_board();
+    let dir = std::env::temp_dir().join(format!("cc-preview-{}", std::process::id()));
+    let path = dir.join("p.ccprj");
+    for (id, params) in [("edit.undo", json!({})), ("edit.redo", json!({})), ("project.save", json!({"path": path.to_string_lossy()}))] {
+        let e = s.preview(id, params).unwrap_err().to_string();
+        assert!(e.contains("cannot be previewed"), "{id}: {e}");
+    }
+    assert!(!path.exists(), "nothing written");
+    assert_eq!(s.undo().as_deref(), Some("Add Board"), "the history is as it was");
+}

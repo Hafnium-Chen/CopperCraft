@@ -54,6 +54,9 @@ pub use document_changes::DocumentChanges;
 // Each entry owns a project snapshot until document-level undo is available.
 const UNDO_LIMIT: usize = 64;
 
+/// The commands [`Session::preview`] runs: drags and placements that change only the project.
+pub const PREVIEWS: &[&str] = &["edit.move", "pcb.drag", "pcb.text.move", "sch.component.set_param", "sch.drag", "sch.label.move", "sch.wire.vertex", "sch.place.wire"];
+
 pub struct Session {
     pub project: Project,
     document_baseline: Option<document_changes::Baseline>,
@@ -302,12 +305,17 @@ impl Session {
     /// Run an editing command on a copy of the project and return the copy, leaving the session
     /// as it was (no undo step, no message). Drag previews use it once per mouse move; the copy
     /// shares every document the command leaves alone, so it costs what the command changes.
+    /// Only the drag and place commands in [`PREVIEWS`] can be previewed: they change nothing
+    /// but the project, so putting it back leaves no trace (no file written, no history moved).
     pub fn preview(&mut self, id: &str, params: Value) -> Result<Project> {
         let cmd = self.command(id).ok_or_else(|| Error::Unknown(id.into()))?;
-        let keep = (self.project.clone(), self.editing.clone(), self.selection.clone(), self.dirty);
+        if !cmd.edits || !PREVIEWS.contains(&id) {
+            return Err(Error::Refused(format!("{id} cannot be previewed (only {} can); run it instead", PREVIEWS.join(", "))));
+        }
+        let keep = (self.project.clone(), self.editing.clone(), self.selection.clone(), self.dirty, self.project_generation, self.project_replacement);
         let ran = (cmd.run)(self, params);
         let after = std::mem::replace(&mut self.project, keep.0);
-        (self.editing, self.selection, self.dirty) = (keep.1, keep.2, keep.3);
+        (self.editing, self.selection, self.dirty, self.project_generation, self.project_replacement) = (keep.1, keep.2, keep.3, keep.4, keep.5);
         ran.map(|_| after)
     }
 
