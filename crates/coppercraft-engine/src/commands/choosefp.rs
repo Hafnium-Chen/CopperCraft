@@ -14,6 +14,8 @@ pub fn all() -> Vec<&'static Command> {
 
 /// The hidden component parameter naming the library part whose footprint was chosen for it.
 const CHOICE: &str = "_Footprint";
+/// The footprint name the choice gave, so it lapses when the sheet names another one.
+const CHOICE_NAME: &str = "_FootprintName";
 
 /// Pin numbers with no pad of that name, and pad names with no pin. Unnamed pads are
 /// mechanical and need none.
@@ -35,16 +37,24 @@ pub fn mismatch_text(pins_without_pad: &[String], pads_without_pin: &[String]) -
     (!out.is_empty()).then(|| out.join("; "))
 }
 
-/// The part whose footprint was chosen for a placed component, while the choice still stands:
-/// naming another footprint on the sheet, or back-annotating one, replaces it.
+/// The id of the library part a placed component's footprint was chosen from, while the choice
+/// still stands: naming another footprint on the sheet, or back-annotating one, replaces it.
+pub(crate) fn chosen_id(c: &sch::Component) -> Option<&str> {
+    let name = coppercraft_model::param(&c.params, CHOICE_NAME)?;
+    c.footprints.first().filter(|f| *f == name)?;
+    coppercraft_model::param(&c.params, CHOICE)
+}
+
+/// The part whose footprint was chosen; None when there is no choice or the part is missing.
 pub(super) fn chosen<'a>(s: &'a Session, c: &sch::Component) -> Option<&'a Part> {
-    let part = s.library.get(coppercraft_model::param(&c.params, CHOICE)?)?;
-    c.footprints.first().is_some_and(|f| *f == part.footprint.name).then_some(part)
+    s.library.get(chosen_id(c)?)
 }
 
 /// Is the component's footprint another one than its library part was made (and checked) with?
+/// A chosen footprint whose part is missing cannot be vouched for.
 pub(super) fn changed(s: &Session, c: &sch::Component) -> bool {
-    let (Some(new), Some(own)) = (chosen(s, c), s.library.get(&c.lib_ref)) else { return false };
+    if chosen_id(c).is_none() { return false }
+    let (Some(new), Some(own)) = (chosen(s, c), s.library.get(&c.lib_ref)) else { return true };
     !same_land(&new.footprint, &own.footprint)
 }
 
@@ -55,7 +65,7 @@ fn same_land(a: &pcb::Footprint, b: &pcb::Footprint) -> bool {
 
 /// Forget a chosen footprint, as when the component is changed to another part.
 pub(super) fn forget(c: &mut sch::Component) {
-    c.params.retain(|p| p.name != CHOICE);
+    c.params.retain(|p| p.name != CHOICE && p.name != CHOICE_NAME);
 }
 
 fn set_param(ps: &mut Vec<Param>, name: &str, value: &str) {
@@ -73,6 +83,7 @@ pub(super) fn record(c: &mut sch::Component, new: &Part, own: Option<&Part>) {
         _ => Trust::Unverified,
     };
     set_param(&mut c.params, CHOICE, &new.id);
+    set_param(&mut c.params, CHOICE_NAME, &new.footprint.name);
     set_param(&mut c.params, "Verified", trust.label());
 }
 
