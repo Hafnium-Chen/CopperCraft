@@ -1,4 +1,4 @@
-# The USB2514B pin table (Microchip USB2514B/M2 QFN-36 datasheet, 6x6 mm, 0.5 mm pitch, EP = VSS).
+# The USB2514B pin table (Microchip USB2514B/M2 datasheet DS00001692C, Figure 9-1 36SQFN-3706-6x6B rev B, 6x6 mm, 0.5 mm pitch, EP = VSS).
 TABLE = """number, name, type, side
 31,USBDP_UP,io,left
 30,USBDM_UP,io,left
@@ -38,4 +38,4 @@ TABLE = """number, name, type, side
 23,VDD33,power,top
 37,VSS,power,bottom
 """
-DIMS = {"pins": 36, "pitch": 0.5, "body": [5.9, 6.1], "lead_len": [0.3, 0.5], "lead_w": [0.18, 0.3], "ep": [3.6, 3.8]}
+DIMS = {"pins": 36, "pitch": 0.5, "body": [5.9, 6.1], "lead_len": [0.3, 0.5], "lead_w": [0.18, 0.3], "ep": [3.7, 3.7]}

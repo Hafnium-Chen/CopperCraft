@@ -700,7 +700,7 @@ mod tests {
         s.run("project.new", json!({"name": "Q"})).unwrap();
         s.run("project.save", json!({"path": d.join("q.ccprj")})).unwrap();
         let pins: String = (1..=36).map(|n| format!("{n}, P{n}, bidir\n")).collect();
-        let dims = json!({"pins": 36, "pitch": 0.5, "body": [5.9, 6.1], "lead_len": [0.3, 0.5], "lead_w": [0.18, 0.3], "ep": [3.6, 3.8]});
+        let dims = json!({"pins": 36, "pitch": 0.5, "body": [5.9, 6.1], "lead_len": [0.3, 0.5], "lead_w": [0.18, 0.3], "ep": [3.7, 3.7]});
         let r = s.run("library.create_part", json!({"mpn": "TEST-QFN36", "manufacturer": "Test", "description": "QFN-36 6x6", "pins_csv": pins, "footprint": {"ipc": "qfn", "dims": dims}})).unwrap();
         assert_eq!((r["pins"].as_u64(), r["pads"].as_u64()), (Some(37), Some(37)), "{r}");
         let part = s.library.get("TEST-QFN36").unwrap();

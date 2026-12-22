@@ -1116,7 +1116,7 @@ mod tests {
     #[test]
     fn the_exposed_pad_is_numbered_after_the_last_lead() {
         let name = |extra: Value| {
-            let mut dims = json!({"pins": 36, "pitch": 0.5, "body": [5.9, 6.1], "lead_len": [0.3, 0.5], "lead_w": [0.18, 0.3], "ep": [3.6, 3.8]});
+            let mut dims = json!({"pins": 36, "pitch": 0.5, "body": [5.9, 6.1], "lead_len": [0.3, 0.5], "lead_w": [0.18, 0.3], "ep": [3.7, 3.7]});
             dims.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
             generate("qfn", &dims).map(|(fp, rec)| {
                 let at_centre = fp.items.iter().find_map(|i| match &i.kind { pcb::Kind::Pad(p) if p.at.x == 0 && p.at.y == 0 => Some(p.name.clone()), _ => None });
@@ -1160,7 +1160,7 @@ mod tests {
     #[test]
     fn pin_1_sits_where_ipc_7351b_zero_orientation_puts_it() {
         let pads = |fp: &Footprint| fp.items.iter().filter_map(|i| match &i.kind { pcb::Kind::Pad(p) => Some((p.name.clone(), p.at.x, p.at.y)), _ => None }).collect::<Vec<_>>();
-        let usb2514b = json!({"pins": 36, "pitch": 0.5, "body": [5.9, 6.1], "lead_len": [0.3, 0.5], "lead_w": [0.18, 0.3], "ep": [3.6, 3.8]});
+        let usb2514b = json!({"pins": 36, "pitch": 0.5, "body": [5.9, 6.1], "lead_len": [0.3, 0.5], "lead_w": [0.18, 0.3], "ep": [3.7, 3.7]});
         let son = json!({"pins": 8, "pitch": 0.65, "body_w": [2.9, 3.1], "body_l": [2.9, 3.1], "lead_len": [0.3, 0.5], "lead_w": [0.25, 0.35]});
         let extra = [("qfn 36", generate("qfn", &usb2514b).unwrap().0), ("son 8", generate("son", &son).unwrap().0)];
         let mut checked = std::collections::BTreeSet::new();

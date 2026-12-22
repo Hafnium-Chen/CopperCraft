@@ -203,7 +203,7 @@ fn a_rebuild_reuses_the_bodies_of_unchanged_parts() {
 #[test]
 fn a_qfn_body_takes_the_package_size_from_its_name() {
     let mut board = hub_parts();
-    let dims = serde_json::json!({"pins": 36, "pitch": 0.5, "body": [5.9, 6.1], "lead_len": [0.3, 0.5], "lead_w": [0.18, 0.3], "ep": [3.6, 3.8]});
+    let dims = serde_json::json!({"pins": 36, "pitch": 0.5, "body": [5.9, 6.1], "lead_len": [0.3, 0.5], "lead_w": [0.18, 0.3], "ep": [3.7, 3.7]});
     let (fp, _) = coppercraft_parts::ipc::generate("qfn", &dims).unwrap();
     assert!(fp.name.contains("6x6mm"), "{}", fp.name);
     board.components[0].footprint = fp;

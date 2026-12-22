@@ -50,7 +50,7 @@ cmd("part.new", id="USB2514B", prefix="U", description="4-port USB 2.0 hub contr
 cmd("part.symbol.from_pins", part="USB2514B", table=TABLE)
 cmd("part.footprint.generate", part="USB2514B", kind="qfn", dims=DIMS)
 cmd("part.set", part="USB2514B", value="USB2514B", mpn="USB2514B-I/M2", manufacturer="Microchip",
-    datasheet="https://ww1.microchip.com/downloads/en/DeviceDoc/USB2514B-Data-Sheet-DS00001692.pdf")
+    datasheet="https://ww1.microchip.com/downloads/aemDocuments/documents/OTH/ProductDocuments/DataSheets/00001692C.pdf")
 cmd("part.save", part="USB2514B")
 
 # ---------------------------------------------------------------- schematic
