@@ -152,9 +152,11 @@ pub fn view(project: &Project, name: Option<&str>, board: Option<&pcb::Board>) -
 }
 
 /// The parts of `board` that have no key, so that no entry for a schematic part applies to them,
-/// when the schematic has a part of their name.
-pub fn unkeyed<'a>(index: &Index, board: &'a pcb::Board) -> Vec<&'a str> {
-    board.components.iter().filter(|c| c.part.is_empty() && index.key(&c.designator).is_some()).map(|c| c.designator.as_str()).collect()
+/// when the schematic has a part of their name and none of `variants` names them as a part only
+/// on a board.
+pub fn unkeyed<'a>(index: &Index, variants: &[StoredVariant], board: &'a pcb::Board) -> Vec<&'a str> {
+    let named = |id: Id| variants.iter().flat_map(|v| v.not_fitted.iter().chain(v.overrides.iter().map(|(r, _)| r))).any(|r| matches!(r, PartRef::BoardPart { board_part, .. } if *board_part == id));
+    board.components.iter().filter(|c| c.part.is_empty() && index.key(&c.designator).is_some() && !named(c.id)).map(|c| c.designator.as_str()).collect()
 }
 
 /// Replace each name written on its own by the part it means: the schematic part of that name or

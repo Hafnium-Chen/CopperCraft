@@ -115,7 +115,7 @@ pub(crate) fn variant_for(design: &coppercraft_connect::channels::Design, board:
     };
     let index = coppercraft_connect::variants::Index::new(design);
     if let Some(board) = board.filter(|_| !def.not_fitted.is_empty() || !def.overrides.is_empty()) {
-        let unkeyed = coppercraft_connect::variants::unkeyed(&index, board);
+        let unkeyed = coppercraft_connect::variants::unkeyed(&index, std::slice::from_ref(def), board);
         if !unkeyed.is_empty() {
             warnings.push(format!("variant {name} applies to none of {}: the board does not say which schematic part it is, so run Update PCB", unkeyed.join(", ")));
         }

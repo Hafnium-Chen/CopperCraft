@@ -569,7 +569,7 @@ cmd!(DESIGN_CHECK, "design.check", "Check Design for Fabrication", "One verdict 
         // Variant entries go by part: say which apply to nothing, and which parts they cannot find.
         let (mut broken, mut dormant) = (vec![], vec![]);
         if p.variants.iter().any(|v| !v.not_fitted.is_empty() || !v.overrides.is_empty()) {
-            let unkeyed = coppercraft_connect::variants::unkeyed(&index, b);
+            let unkeyed = coppercraft_connect::variants::unkeyed(&index, &p.variants, b);
             if !unkeyed.is_empty() {
                 broken.push(json!(format!("no variant entry applies to {}: the board does not say which schematic part it is (pcb.update_from_schematic)", unkeyed.join(", "))));
             }
