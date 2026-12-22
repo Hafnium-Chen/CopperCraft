@@ -1,0 +1,128 @@
+//! An Altium internal plane is a negative layer: what is drawn on it is a void (R131, R132).
+//! Hand-made files only.
+
+use coppercraft_altium::ole::Compound;
+use coppercraft_altium::pcb::{Layer as AL, OutlineVertex, PcbDoc, Primitive, PropRecord, Record, build};
+use coppercraft_altium_import::writeback::export;
+use coppercraft_model::geom::{Point, pt};
+use coppercraft_model::pcb::{Item, Kind, Layer, RegionKind};
+use std::path::{Path, PathBuf};
+
+/// Altium units (0.1 mil) to nanometres.
+fn nm(mil: i32) -> i64 {
+    i64::from(mil) * 25_400
+}
+
+/// Top, Internal Plane 1 on GND, Bottom. On the plane: a fill and a copper region, each
+/// reaching over a GND via and a VCC via, and `extra` to add to the file.
+fn synthetic(name: &str, extra: impl FnOnce(&mut PcbDoc)) -> (PathBuf, PathBuf) {
+    let dir = std::env::temp_dir().join(format!("coppercraft-planes-{}", std::process::id())).join(name);
+    std::fs::remove_dir_all(&dir).ok();
+    std::fs::create_dir_all(dir.join("in")).unwrap();
+    let mut doc = PcbDoc::from_compound(Compound::default());
+    let mut board: Vec<(String, String)> = [("LAYER1NEXT", "39"), ("LAYER39NEXT", "32"), ("LAYER32NEXT", "0"), ("PLANE1NETNAME", "GND")].map(|(k, v)| (k.into(), v.into())).to_vec();
+    let corners = [(0, 0), (3000, 0), (3000, 3000), (0, 3000), (0, 0)];
+    for (k, (x, y)) in corners.iter().enumerate() {
+        board.extend([(format!("KIND{k}"), "0".into()), (format!("VX{k}"), format!("{x}mil")), (format!("VY{k}"), format!("{y}mil"))]);
+    }
+    let board: Vec<(&str, String)> = board.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
+    doc.board_records_mut().push(PropRecord::from_pairs(&board));
+    doc.nets_mut().push(PropRecord::from_pairs(&[("NAME", "GND")]));
+    doc.nets_mut().push(PropRecord::from_pairs(&[("NAME", "VCC")]));
+    for y in [1000, 2000] {
+        for (net, x) in [(0, 1000), (1, 1400)] {
+            let mut v = build::via();
+            v.set_x(x * 10_000);
+            v.set_y(y * 10_000);
+            v.set_diameter(500_000);
+            v.set_hole(250_000);
+            v.set_layers(1, 32);
+            v.set_net(Some(net));
+            doc.vias_mut().push(v);
+        }
+    }
+    let mut f = build::fill();
+    f.set_layer(AL::Plane(1));
+    f.set_x1(9_000_000);
+    f.set_y1(9_500_000);
+    f.set_x2(15_000_000);
+    f.set_y2(10_500_000);
+    doc.fills_mut().push(f);
+    let outline: Vec<OutlineVertex> = [(900, 1950), (1500, 1950), (1500, 2050), (900, 2050)].iter().map(|&(x, y)| OutlineVertex { x: x * 10_000, y: y * 10_000, arc: None }).collect();
+    doc.regions_mut().push(build::region(39, &PropRecord::from_pairs(&[("V7_LAYER", "PLANE1")]), &outline, false));
+    extra(&mut doc);
+    let src = dir.join("in/Board.PcbDoc");
+    doc.to_compound().write(&src).unwrap();
+    (dir, src)
+}
+
+/// Whether the plane's Gerber has copper at `p`.
+fn plane_copper(b: &coppercraft_model::pcb::Board, p: Point) -> bool {
+    let files = coppercraft_gerber::render(b, &coppercraft_gerber::Options::default());
+    let (name, text) = files.iter().find(|(n, _)| n.ends_with(".g1") || n.ends_with(".G1") || n.contains("In1") || n.ends_with(".gp1") || n.ends_with(".GP1")).unwrap_or_else(|| panic!("no inner layer in {:?}", files.iter().map(|f| &f.0).collect::<Vec<_>>()));
+    coppercraft_gerber::read::read_text(name, text).dark_at(p)
+}
+
+fn cutouts(items: &[coppercraft_model::Shared<Item>]) -> usize {
+    items.iter().filter(|i| matches!(i.kind, Kind::Region { layer: Layer::Plane(0), kind: RegionKind::Cutout, .. })).count()
+}
+
+fn records(path: &Path) -> (Vec<Vec<u8>>, Vec<Vec<u8>>) {
+    let d = PcbDoc::read(path).unwrap();
+    (d.fills().iter().map(|f| f.raw().to_vec()).collect(), d.regions().iter().map(|r| r.raw().to_vec()).collect())
+}
+
+#[test]
+fn a_fill_and_a_region_on_a_plane_are_voids_and_stay_as_they_were_in_altium() {
+    let (dir, src) = synthetic("voids", |_| {});
+    let p = coppercraft_altium_import::import(&src).unwrap().project;
+    let b = &p.boards[0];
+    assert!(!b.items.iter().any(|i| matches!(i.kind, Kind::Fill { .. } | Kind::Region { kind: RegionKind::Copper, .. })), "no copper on the plane");
+    assert_eq!(cutouts(&b.items), 2);
+    assert!(plane_copper(b, pt(nm(2500), nm(2500))), "the plane itself");
+    // Between the two vias, which are on different nets.
+    assert!(!plane_copper(b, pt(nm(1200), nm(1000))), "the fill would short GND to VCC");
+    assert!(!plane_copper(b, pt(nm(1200), nm(2000))), "the region would short GND to VCC");
+
+    let r = export(&p, &src, &dir.join("same")).unwrap();
+    assert!(r.warnings.is_empty(), "{:?}", r.warnings);
+    assert!(records(&dir.join("same/Board.PcbDoc")) == records(&src));
+}
+
+#[test]
+fn moving_or_deleting_a_void_is_named_and_leaves_the_record() {
+    let (dir, src) = synthetic("edited", |_| {});
+    let p = coppercraft_altium_import::import(&src).unwrap().project;
+    for stream in ["Fills6", "Regions6"] {
+        for delete in [false, true] {
+            let mut p = p.clone();
+            let items = &mut p.boards[0].items;
+            let k = items.iter().position(|i| i.origin.as_ref().is_some_and(|o| o.stream == stream)).unwrap();
+            if delete {
+                items.remove(k);
+            } else if let Kind::Region { polygon, .. } = &mut items[k].kind {
+                polygon.outline.iter_mut().for_each(|q| q.x += nm(100));
+            }
+            let out = dir.join(format!("{stream}-{delete}"));
+            let r = export(&p, &src, &out).unwrap();
+            assert!(r.warnings.iter().any(|w| w.contains(stream)), "{stream} delete={delete}: {:?}", r.warnings);
+            assert!(records(&out.join("Board.PcbDoc")) == records(&src));
+        }
+    }
+}
+
+#[test]
+fn text_on_a_plane_and_a_split_plane_are_warned_about() {
+    let (_, src) = synthetic("warned", |doc| {
+        let mut t = build::text("X", 0, None);
+        t.set_layer(AL::Plane(1));
+        doc.texts_mut().push(t);
+        doc.polygons_mut().push(PropRecord::from_pairs(&[("LAYER", "PLANE1"), ("NET", "1"), ("KIND0", "0"), ("VX0", "0mil"), ("VY0", "0mil"), ("KIND1", "0"), ("VX1", "500mil"), ("VY1", "0mil"), ("KIND2", "0"), ("VX2", "500mil"), ("VY2", "500mil")]));
+    });
+    let w = coppercraft_altium_import::import(&src).unwrap().warnings;
+    assert!(w.iter().any(|w| w.contains("1 text") && w.contains("negative") && w.contains("Gerber")), "{w:?}");
+    assert!(w.iter().any(|w| w.contains("split") && w.contains("do not make fab files")), "{w:?}");
+    let (_, plain) = synthetic("plain", |_| {});
+    let w = coppercraft_altium_import::import(&plain).unwrap().warnings;
+    assert!(!w.iter().any(|w| w.contains("split") || w.contains("negative")), "{w:?}");
+}

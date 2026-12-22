@@ -20,8 +20,8 @@
 use crate::pcb::Ctx;
 use crate::{Error, file_name};
 use coppercraft_altium::pcb::{self as ap, Layer as AL, PcbDoc, Primitive, PropRecord};
-use coppercraft_model::geom::{Arc, BoardPlacement, Placement, Point, pt};
-use coppercraft_model::pcb::{Board, Item, Kind, Layer, NetId, PadShape, Pour};
+use coppercraft_model::geom::{Arc, BoardPlacement, Placement, Point, Polygon, pt};
+use coppercraft_model::pcb::{Board, Item, Kind, Layer, NetId, PadShape, Pour, RegionKind};
 use coppercraft_model::sch::Sheet;
 use coppercraft_model::{Origin, Project, Shared};
 use std::collections::BTreeMap;
@@ -1016,6 +1016,22 @@ fn pours_to_repour(board: &Board, reference: &Board, doc: &PcbDoc, file: &str) -
 }
 
 /// Patch `doc` so it matches `board`, recording what changed in `report`.
+/// The voids the import made in internal planes from tracks, arcs and fills, by the record each
+/// came from. [`by_origin`] leaves them out, so an edit to one is found here. (Voids from regions
+/// are compared with the other regions.)
+fn voids<'a>(b: &'a Board, file: &str) -> BTreeMap<(&'a str, u32), Vec<(Layer, &'a Polygon)>> {
+    let mut out: BTreeMap<_, Vec<_>> = BTreeMap::new();
+    for it in &b.items {
+        if let (Some(Origin { file: f, stream, index }), Kind::Region { layer, polygon, kind: RegionKind::Cutout }) = (&it.origin, &it.kind)
+            && f == file
+            && matches!(stream.as_str(), "Tracks6" | "Arcs6" | "Fills6")
+        {
+            out.entry((stream.as_str(), *index)).or_default().push((*layer, polygon));
+        }
+    }
+    out
+}
+
 fn write_board(board: &Board, sheets: &[Shared<Sheet>], doc: &mut PcbDoc, file: &str, report: &mut Report) {
     let mut scratch = Project::new("reference");
     let mut reference = crate::pcb::board(&mut scratch, doc, file, &mut vec![]);
@@ -1175,6 +1191,12 @@ fn write_board(board: &Board, sheets: &[Shared<Sheet>], doc: &mut PcbDoc, file: 
     let pours = pours_to_repour(board, &reference, doc, file);
     if !pours.is_empty() {
         warn(report, format!("the copper of polygon {} in the file is still what Altium poured, and it no longer suits the board: repour in Altium (Tools > Polygon Pours > Repour All) before making outputs", pours.join(", ")));
+    }
+    let now = voids(board, file);
+    for ((stream, i), was) in voids(&reference, file) {
+        if now.get(&(stream, i)) != Some(&was) {
+            warn(report, format!("{stream} record {i} is a void in an internal plane, and moving or deleting it is not written back: the file keeps it as it was (change it in Altium)"));
+        }
     }
     add_new(board, doc, &cv, report, file);
 }
