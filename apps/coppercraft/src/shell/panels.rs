@@ -119,7 +119,7 @@ pub struct State {
     lib_form: [String; 3],
     lib_out: Option<Result<String, String>>,
     lib_open: bool,
-    /// The Manufacturer Part Search panel: query, last answer, picked row and last action result.
+    /// The Supplier Search panel: query, last answer, picked row and last action result.
     sup_query: String,
     sup_result: Option<Result<serde_json::Value, String>>,
     sup_pick: Option<usize>,
