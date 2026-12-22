@@ -339,6 +339,40 @@ fn fanout_goes_out_from_the_middle_of_the_pads_not_the_origin() {
     assert!(vias.iter().filter(|v| v.y <= p(0.0, 6.0).y).count() == 2 && vias.iter().filter(|v| v.y >= p(0.0, 14.0).y).count() == 1, "{vias:?}");
 }
 
+/// A part on the bottom swaps sides: its top-layer pads are on the bottom and its bottom-layer
+/// pads on top, and each stub starts on the side its pad is really on.
+#[test]
+fn fanout_of_a_bottom_part_draws_each_stub_on_the_side_of_its_pad() {
+    let mut s = session();
+    soic(&mut s);
+    let c = s.project.boards[0].components.iter_mut().find(|c| c.designator == "U1").unwrap();
+    c.placement.mirror = true;
+    for item in &mut c.footprint.items {
+        if let Kind::Pad(pad) = &mut item.kind
+            && pad.name == "7"
+        {
+            pad.layer = Layer::Copper(1);
+        }
+    }
+    let r = s.run("pcb.fanout", json!({"net": "B", "component": "U1"})).unwrap();
+    assert_eq!(r["fanned"], json!(["U1.2", "U1.4", "U1.7"]), "{r}");
+    let b = &s.project.boards[0];
+    let c = b.components.iter().find(|c| c.designator == "U1").unwrap();
+    assert!(c.placement.mirror);
+    for item in &c.footprint.items {
+        let Kind::Pad(pad) = &item.kind else { continue };
+        if !["2", "4", "7"].contains(&pad.name.as_str()) {
+            continue;
+        }
+        let at = c.placement.apply(pad.at);
+        let side = if pad.name == "7" { Layer::Copper(0) } else { Layer::Copper(1) };
+        let stubs: Vec<Layer> = b.items.iter().filter_map(|i| if let Kind::Track { layer, a, b, .. } = i.kind { (a == at || b == at).then_some(layer) } else { None }).collect();
+        assert_eq!(stubs, vec![side], "U1.{}", pad.name);
+    }
+    let v = coppercraft_drc::check(b);
+    assert!(v.iter().all(|v| v.kind == coppercraft_drc::Kind::Unrouted), "{:#?}", v.iter().map(|v| &v.message).collect::<Vec<_>>());
+}
+
 /// `via_in_pad` puts the via in the middle of each pad, with no stub.
 #[test]
 fn fanout_via_in_pad() {

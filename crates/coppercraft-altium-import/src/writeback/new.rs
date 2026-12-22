@@ -226,7 +226,7 @@ fn board_doc(b: &Board, models: &[coppercraft_model::Model], file: &str, links: 
             it.origin = None;
         }
     }
-    write_board(&nb, &mut doc, file, report);
+    write_board(&nb, &[], &mut doc, file, report);
     bodies(&nb, models, &mut doc, file, report);
     doc.to_bytes().map_err(|e| e.to_string())
 }
@@ -770,7 +770,8 @@ impl W {
         let d = R::new(T::Designator).s("OWNERINDEX", me).s("OWNERPARTID", -1).s("NAME", "Designator").s("COLOR", BLUE).s("READONLYSTATE", 1).text("TEXT", &c.designator);
         let d = place(self, d, "Designator").done();
         self.push(d);
-        for p in &c.params {
+        // Names starting with `_` are our own notes on the part.
+        for p in c.params.iter().filter(|p| !p.name.starts_with('_')) {
             let r = R::new(T::Parameter).s("OWNERINDEX", me).s("OWNERPARTID", -1).s("COLOR", BLUE).text("NAME", &p.name).text("TEXT", &p.value);
             let r = place(self, r, &p.name).done();
             self.push(r);
@@ -1085,6 +1086,19 @@ mod tests {
                 _ => assert_eq!(want, got),
             }
         }
+    }
+
+    #[test]
+    fn internal_parameters_stay_out_of_a_new_sheet() {
+        let mut c = part();
+        c.params.push(Param { name: "_FootprintName".into(), value: "R0402".into() });
+        c.params.push(Param { name: "Tolerance".into(), value: "1%".into() });
+        let sheet = Sheet { name: "Main".into(), file: "Main.SchDoc".into(), size: pt(279_400_000, 215_900_000), items: vec![Item { id: Default::default(), origin: None, style: Default::default(), kind: Kind::Component(c) }.into()], ..Default::default() };
+        let bytes = sheet_doc(&sheet, &BTreeMap::new(), "Main.SchDoc", &BTreeMap::new(), &mut BTreeMap::new(), &mut Report::default()).unwrap();
+        let doc = coppercraft_altium::sch::SchDoc::from_compound(coppercraft_altium::ole::Compound::from_bytes(&bytes).unwrap()).unwrap();
+        let names: Vec<_> = doc.objects().iter().filter(|r| r.kind() == Some(T::Parameter)).filter_map(|r| r.get_str("NAME")).collect();
+        assert!(names.iter().any(|n| *n == "Comment") && names.iter().any(|n| *n == "Tolerance"), "{names:?}");
+        assert!(!names.iter().any(|n| n.starts_with('_')), "{names:?}");
     }
 
     #[test]

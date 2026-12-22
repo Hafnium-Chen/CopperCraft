@@ -136,7 +136,7 @@ mod tests {
             _ => None,
         };
         assert_eq!(
-            for_people(r#"wire it with sch.connect {"from": "J1.CC1", ...}, or mark it unused with sch.place.no_erc {"pin": "J1.CC1"}"#, name),
+            for_people(r#"wire it with sch.connect {"from": "J1.A5", ...}, or mark it unused with sch.place.no_erc {"pin": "J1.B5"}"#, name),
             "wire it with Place > Wire, or mark it unused with Place > Directives > No ERC (P,V,N)"
         );
         assert_eq!(for_people("pcb.component.place each listed part inside the outline", name), "Edit > Move > Component each listed part inside the outline");

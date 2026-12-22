@@ -17,7 +17,8 @@ window's design. The app listens on 127.0.0.1 (port 27879, or the next free one)
 folder; `--port <port>` picks another. Without `--attach` the server works headless on its own copy.
 
 Starting from an Altium design: `project.import_altium {"path": "design.PrjPcb"}` (or one .SchDoc/.PcbDoc) loads it
-as the open project, then `project.save`. From a shell: `coppercraft-cli convert design.PrjPcb out/`.
+as the open project, then `project.save`. From a shell: `coppercraft-cli convert design.PrjPcb out/`. Board parts take their
+parameters from the schematic part with the same designator (a PcbDoc holds only the comment and description).
 
 ## Steps
 
@@ -34,16 +35,21 @@ as the open project, then `project.save`. From a shell: `coppercraft-cli convert
    A net label names the net at a wire or pin end: `sch.place.net_label {"sheet": 0, "at": [...], "text": "SDA", "angle": 180}`;
    `angle` points it away from that end (0 for a pin on a part's right side, 180 for the left; it still reads left to right).
    Check with `design.netlist {}`. A pin left open on purpose (USB D+/D-, SBU, an NC pin) gets
-   `sch.place.no_erc {"pin": "J1.SBU1"}`; then `sch.erc {}` must return `count: 0` (it reports unnumbered or
+   `sch.place.no_erc {"pin": "J1.A8"}` (a USB-C SBU1); then `sch.erc {}` must return `count: 0` (it reports unnumbered or
    repeated designators, open pins, single-pin nets and undriven power, each with a `fix`).
 - ERC options (Project Options): `sch.erc.options {}` shows the pin connection matrix and levels; `sch.erc.set_matrix {a, b, level}` changes how two pin types on one net are reported (Altium defaults, `pin_conflict`); a regulator's supply output is `power_out` (Power Output), which sources its rail and may feed `power` pins, but clashes with an `out` or another `power_out`; `sch.erc.set_level {kind, level}` sets a violation kind to No Report, Warning, Error or Fatal Error. `sch.erc` reports Fatal Error as `fatal` and counts it as a blocking error.
    Starter parts get an orderable MPN and Manufacturer from their value when placed (resistors `"5.1k"`,
    capacitors `"1u"`, LEDs `"Red"`, LDOs `"3.3V"`); for anything else give `mpn` (and `manufacturer`) to
    `sch.place.part`, or set it later by designator: `sch.set_param {"designator": "C1", "name": "MPN", "value": "CL10C180JB8NNNC"}`.
+   USB-C receptacle (`USB-C-16P`): pins go by contact number, not signal name (`inspect.pins` lists both):
+   VBUS `A4B9` and `B4A9`, GND `A1B12` and `B1A12`, CC1 `A5`, CC2 `B5`, D+ `A6` and `B6`, D- `A7` and `B7`,
+   SBU1 `A8`, SBU2 `B8`, shell `S1`. Connect every one of the repeated pins (`sch.connect {"from": "J1.B4A9", "to": "J1.A4B9"}`).
+   A data net that ends on two contacts is auto-named after a number (`NetJ1_A6`), which pairs with nothing: put a
+   net label ending `+` and `-` on the connector side (`CON_D+`, `CON_D-`) so `pcb.route.diff_pair` finds the pair.
    USB-C power input (a 5 V sink): the receptacle's CC1 and CC2 pins are real signals, so leave neither open. Hang a 5.1k
    resistor from each to ground and the source will supply 5 V; ERC flags an unwired CC pin as `unconnected_pin`.
    Place `RES-0402` twice with value `5.1k`, then (R1 on CC1, R2 on CC2, each pin 1 to a GND port):
-   `sch.connect {"from": "J1.CC1", "to": "R1.2"}`, `sch.connect {"from": "J1.CC2", "to": "R2.2"}`,
+   `sch.connect {"from": "J1.A5", "to": "R1.2"}`, `sch.connect {"from": "J1.B5", "to": "R2.2"}`,
    `sch.connect {"from": "R1.1", "to": ["900mil", "5400mil"]}`, `sch.connect {"from": "R2.1", "to": ["1200mil", "5400mil"]}`,
    and `sch.place.power_port {"sheet": 0, "at": ["900mil", "5400mil"], "net": "GND", "style": "power_ground", "angle": 270}` at each point.
    `examples/rp2040-min/design.json` does this for a USB-C, ESD, LDO and MCU board.
@@ -336,6 +342,9 @@ as the open project, then `project.save`. From a shell: `coppercraft-cli convert
     which a fab does not build; Mechanical 16 is still written when the board has its own objects on it, such as fab notes; `export.gerbers {"mechanical": [1, 15, 16]}` plots only those (courtyards included), and an
     outjob's Gerber settings take `layers` (file suffixes to keep), `exclude` (suffixes to drop) and `mechanical`.
     Drill files carry the local date and time they were written.
+    `export.gerbers`, `export.ipc2581` and an output job's Gerber or IPC-2581 outputs are refused, writing nothing, while a
+    polygon pour is out of date (something moved or was added near it since it was poured): the error names the pours, and
+    `pcb.pour.repour {"board": 0}` (Tools > Polygon Pours > Repour All) fixes it.
     Say what the fab builds first: `pcb.stackup {"board": 0, "thickness": "1.6mm", "copper": "1oz", "finish": "ENIG", "mask": "green", "silk": "white"}`
     (`pcb.stackup {"board": 0}` alone shows it; the default is 1.6 mm, 1 oz, lead-free HASL, green, white).
     More copper layers: `pcb.stackup {"board": 0, "layers": ["Top Layer", {"name": "GND", "kind": "plane"}, {"name": "PWR", "kind": "plane"}, "Bottom Layer"]}`
@@ -453,7 +462,9 @@ as the open project, then `project.save`. From a shell: `coppercraft-cli convert
     stock 3D models). Its `unmapped_rules` lists Altium-style rules KiCad has no equivalent for, and `warnings`
     lists what it could not write (panels, which go without the boards on them; a pad's bottom shape; vias, pours, cutouts and keepouts inside
     a footprint; parts not fitted or under a compile mask; pins shared by every unit; repeated
-    sheets and Repeat symbols), naming the parts to fix in KiCad.
+    sheets and Repeat symbols), naming the parts to fix in KiCad. It also names the nets KiCad reads differently: joined
+    only by a signal harness, or by a hidden pin that is not of type Power (KiCad leaves them apart), and one name on two
+    nets, such as a net label and a port, or power ports under Strict Hierarchical scope (KiCad joins them).
     For Altium users, a design made here: `export.altium {"dir": "altium"}` writes a new Altium project. Plane layers are
     written as signal layers with their pours (Altium's internal planes cannot hold pours); Repour All in Altium.
     Back to Altium: after `project.import_altium`, `export.altium {"dir": "altium-out", "source"?: "design.PrjPcb"}` writes the edited design over copies of the original files: only what you edited changes (a moved track changes that one record, an untouched board is byte for byte the same). Boards: tracks, arcs, vias, fills, pads (size, shape, net, name, expansions), texts and their strings, component designators (designator texts follow), comments, descriptions and locks, component moves, rotations and flips to the other side (their regions, 3D bodies and texts come along, layers swap sides), pours (net, name, order, island removal, outline vertices, moving the whole pour; Altium's fill is kept, so repour in Altium as `warnings` asks), deletions and new free tracks/arcs/vias. Sheets: parts moved, rotated or mirrored, designators, parameter values, wires, buses, junctions, net labels, power ports, ports, texts, the fonts of net labels, texts and text frames (Liberation Sans writes as Arial, JetBrains Mono as Courier New, the default as Times New Roman; a font the sheet's table lacks is added to it), sheet symbols and their entries, deletions, and new wires, labels, ports, power ports, texts and copies of parts already on that sheet (a new part needs one with the same symbol to copy). `warnings` lists what it did not write: edits it cannot write yet (sheet parameters, paper size, template, frame, system font, fonts of power ports, ports and sheet symbols), sheets and boards added since the import (they are not written) or removed (the original is still copied), and off-sheet connectors (written as Unspecified ports); a from-scratch export also names each panel, whose embedded copies are not written. `changed`/`added`/`deleted` count records per stream (`FileHeader` for sheets): check them. A design made here (not imported) goes the same way with no `source`: `export.altium {"dir": "altium-out"}` writes a new .PrjPcb, one .SchDoc per sheet (parts with symbols, pins, parameters and footprint names, wires, labels, ports, power ports, sheet symbols, texts) and one .PcbDoc per board (stack, outline, cutouts, nets, net classes, rules, components with pads and 3D bodies with their STEP models, tracks, arcs, vias, fills, texts, pours to repour in Altium); `warnings` names what is left out (differential pairs, signal integrity rules).
@@ -544,7 +555,7 @@ Then save and make fab files:
 
 ## Electrical rule waivers
 
-- Use `sch.place.no_erc {pin: "J1.SBU1"}` to waive the unconnected or single-pin check at a pin. Add `violation: "pin_conflict"` or another electrical kind reported by `sch.erc` to waive only that kind. A marker at `{sheet, at}` on a blanket edge applies the same rule inside the blanket. Rule-specific waivers are stored in the native project and omitted from Altium and KiCad exports.
+- Use `sch.place.no_erc {pin: "J1.A8"}` to waive the unconnected or single-pin check at a pin. Add `violation: "pin_conflict"` or another electrical kind reported by `sch.erc` to waive only that kind. A marker at `{sheet, at}` on a blanket edge applies the same rule inside the blanket. Rule-specific waivers are stored in the native project and omitted from Altium and KiCad exports.
 
 ## Hierarchy, buses and sheet properties
 
@@ -677,7 +688,7 @@ A part with several units (library id `OPAMP-DUAL-SOIC8`, a dual op-amp) is plac
 - `library.import.kicad {symbols, footprints, out}`: `out` is one .cclib (default: the project's library). `coppercraft-cli lib import-kicad` writes `<symbol library name>.cclib`.
 - `symbols` and `footprints` of `library.import.kicad` may also be folders: KiCad's whole `SharedSupport/symbols` and `SharedSupport/footprints` import in one call (about 18000 parts, half a minute, a 50 MB .cclib, so give it an `out`). Symbols that name no footprint (Device:R) need `footprint`, or are listed in `skipped`. Multi-unit symbols, every pad shape, courtyard, silk, fab and the 3D model path come across; everything is Unverified with `source` recorded.
 - `library.import.altium {files, out?, only?}` does the same for Altium: `files` are .SchLib, .PcbLib, .IntLib, .SchDoc, .PcbDoc or .PrjPcb (a project harvests every part placed in its sheets and board). Each symbol pairs with the footprint it names from the PcbLibs or boards given; a footprint placed many times is stored once. 3D models are left out (body outlines and heights are kept). `coppercraft-cli lib import-altium <files>... [--out x.cclib]` writes `<first file name>.cclib`.
-- `part.create {symbol, footprint, id?, mpn?, out?}` binds one symbol (`file.kicad_sym:Name`, or a library part id) to one footprint you choose (a `.kicad_mod` file, or a library part id). It refuses, naming the pins, when a symbol pin has no pad.
+- `part.create {symbol, footprint, id?, mpn?, out?}` binds one symbol (`file.kicad_sym:Name`, or a library part id) to one footprint you choose (a `.kicad_mod` file, or a library part id). It refuses, naming the pins, when a symbol pin has no pad. Read `warnings`: it lists what the KiCad files had that the part does not.
 - To give a part you are editing an existing footprint: `part.footprint.use {part, from}`, where `from` is a library part id, a footprint name or a `.kicad_mod` file. It copies the real pads, names pins with no pad and pads with no pin (read them), and leaves the part Unverified. Then `part.save`. `part.set footprint` only renames; never draw a footprint from memory when one exists.
 - `library.update_from {library}` compares the project's parts with another .cclib (a path, or the name of a library listed in the project) and lists what is `changed` (and whether symbol, footprint, fields or verification differ), `new` and `same`. Nothing is copied until you send `apply: true` (and `add: true` to take the new parts too).
 - A `.cclib` file on this computer is added with `library.add {"path": "/path/to/team.cclib"}` (or `project.add_existing_to_project` with the same path; `name` is optional). Its parts show in `library.search`, work with `sch.place.part` at once (also before the project is first saved) and stay listed after save and reopen. The file is read where it is: `part.open` then `part.save` of one of its parts writes back into it. `library.remove {name}` takes it off the project and leaves the file. A library with a part whose id belongs to a different part already in the project is not added: the error names each one and where the project's copy is. `library.update` with `apply` refuses the same way when the newer commit brings such an id. Rename one of them, or send `use_library: true` to use the library's copy; on the next save it replaces the project's own copy of any such id that a placed part uses.

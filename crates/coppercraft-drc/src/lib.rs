@@ -400,6 +400,8 @@ struct Ctx<'a> {
     objs: Vec<Obj>,
     out: Vec<Violation>,
     owners: usize,
+    /// Centre and angle of each pad, by owner: where its thermal spokes point.
+    pad_frames: HashMap<usize, (Point, f64)>,
 }
 
 /// Footprint frame to world.
@@ -538,7 +540,7 @@ impl<'a> Ctx<'a> {
 
     /// Every copper primitive of the board, checking sizes against `rules` on the way.
     fn flatten(board: &'a Board, rules: &'a [Rule]) -> Ctx<'a> {
-        let mut cx = Ctx { board, rules, profile_widths: HashMap::new(), infos: vec![], layers: copper_layers(board), objs: vec![], out: vec![], owners: 0 };
+        let mut cx = Ctx { board, rules, profile_widths: HashMap::new(), infos: vec![], layers: copper_layers(board), objs: vec![], out: vec![], owners: 0, pad_frames: HashMap::new() };
         for item in &board.items {
             cx.item(item, Xf(None), None);
         }
@@ -774,6 +776,7 @@ impl<'a> Ctx<'a> {
         let n = self.n();
         let at = xf.p(pad.at);
         let angle = xf.angle(pad.angle);
+        self.pad_frames.insert(owner, (at, angle));
         let net = pad.net.or(item.net);
         let positions: Vec<usize> = match pad.layer {
             Layer::MultiLayer => (0..n).collect(),

@@ -429,8 +429,8 @@ fn waivable_kind(kind: &str) -> bool {
     NO_ERC_RULES.iter().any(|(rule, _)| *rule == kind)
 }
 
-cmd!(SCH_NO_ERC, "sch.place.no_erc", "Generic No ERC", "Mark a pin as deliberately unconnected (`pin`: \"J1.SBU1\") or place the marker at `at` on `sheet`, so ERC does not report it. Set `violation` to an ERC kind such as `pin_conflict` to waive only that check. On a blanket edge the marker applies within that blanket.", edits: true,
-    example: json!({"pin": "J1.SBU1"}),
+cmd!(SCH_NO_ERC, "sch.place.no_erc", "Generic No ERC", "Mark a pin as deliberately unconnected (`pin`: \"J1.A8\") or place the marker at `at` on `sheet`, so ERC does not report it. Set `violation` to an ERC kind such as `pin_conflict` to waive only that check. On a blanket edge the marker applies within that blanket.", edits: true,
+    example: json!({"pin": "J1.A8"}),
     run: |s, v| {
         #[derive(Deserialize)]
         struct A { pin: Option<String>, sheet: Option<usize>, at: Option<P>, violation: Option<String> }
@@ -444,7 +444,7 @@ cmd!(SCH_NO_ERC, "sch.place.no_erc", "Generic No ERC", "Mark a pin as deliberate
             (Some(r), _) => {
                 let (d, n) = r.rsplit_once('.').ok_or_else(|| Error::Refused(format!("`{r}` is not a pin (write it as J1.SBU1)")))?;
                 let all = pins(&s.project);
-                let pi = all.get(&(super::channels::drawn(&s.project, d), n.to_string())).ok_or_else(|| Error::Refused(format!("no schematic pin {r} (inspect.pins lists a part's pins)")))?;
+                let pi = all.get(&(super::channels::drawn(&s.project, d), n.to_string())).ok_or_else(|| Error::Refused(format!("no schematic pin {r}{} (inspect.pins lists a part's pins)", super::design::name_hint(&s.project, &super::channels::drawn(&s.project, d), n))))?;
                 (pi.sheet, pi.at)
             }
             (None, Some(p)) => (a.sheet.unwrap_or(0), p.pt()),

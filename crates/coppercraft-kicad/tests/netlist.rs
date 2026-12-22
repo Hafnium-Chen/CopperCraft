@@ -29,7 +29,8 @@ fn differences(cli: &Path, project: &Project, tag: &str) -> Option<String> {
         .collect();
     std::fs::remove_dir_all(&dir).ok();
     if ours == theirs {
-        return None;
+        let false_alarm = files.warnings.iter().find(|w| ["signal harness", "KiCad joins", "hidden pins joined"].iter().any(|k| w.contains(k)));
+        return false_alarm.map(|w| format!("{tag}\n  the same nets, but warned: {w}\n"));
     }
     let only = |a: &Groups, b: &Groups| a.difference(b).map(|g| format!("{g:?}")).collect::<Vec<_>>().join(" ");
     Some(format!("{tag}\n  only ours:  {}\n  only KiCad: {}\n", only(&ours, &theirs), only(&theirs, &ours)))
@@ -67,6 +68,31 @@ impl Draw {
     fn port(&mut self, x: f64, y: f64, name: &str) -> &mut Draw {
         let port = sch::Port { at: pt(mm(x), mm(y)), name: name.into(), io: PortIo::Bidirectional, width: mm(10.0), height: mm(2.0), vertical: false, ..Default::default() };
         self.add(item(self.next(), Kind::Port(port)))
+    }
+    fn power(&mut self, x: f64, y: f64, net: &str) -> &mut Draw {
+        self.ground(x, y);
+        if let Kind::PowerPort(p) = &mut self.0.items.last_mut().unwrap().kind {
+            p.net = net.into();
+        }
+        self
+    }
+    /// A resistor whose pin 1, unwired, is hidden and called `name`.
+    fn hidden(&mut self, designator: &str, x: f64, y: f64, name: &str, electrical: sch::PinType) -> &mut Draw {
+        self.r(designator, x, y);
+        if let Kind::Component(c) = &mut self.0.items.last_mut().unwrap().kind {
+            let pin = &mut c.symbol.pins[0];
+            (pin.name, pin.hidden, pin.electrical) = (name.into(), true, electrical);
+        }
+        self
+    }
+    /// Two resistors in parallel, wired together at their right pins, (120, y) free to name.
+    fn pair(&mut self, a: &str, b: &str, y: f64) -> &mut Draw {
+        self.r(a, 100.0, y).r(b, 100.0, y - 10.0).wire(&[(105.08, y), (120.0, y)]).wire(&[(105.08, y - 10.0), (110.0, y - 10.0), (110.0, y)])
+    }
+    /// A harness connector with entries SCK and MOSI on its left, 5 and 10 mm down.
+    fn connector(&mut self, x: f64, y: f64, side: sch::Side) -> &mut Draw {
+        let entries = [("SCK", 5.0), ("MOSI", 10.0)].map(|(n, o)| sch::HarnessEntry { name: n.into(), offset: mm(o) }).to_vec();
+        self.add(item(self.next(), Kind::HarnessConnector(sch::HarnessConnector { at: pt(mm(x), mm(y)), size: pt(mm(10.0), mm(20.0)), type_name: "SPI".into(), side, entries, exit: None })))
     }
     fn child(&mut self, name: &str, at: Point) -> &mut Draw {
         let entry = sch::SheetEntry { name: "SIG".into(), side: sch::Side::Left, offset: mm(10.0), io: PortIo::Bidirectional, ..Default::default() };
@@ -123,10 +149,6 @@ fn kicad_reads_the_same_netlist() {
     let Some(cli) = kicad_cli() else {
         eprintln!("kicad-cli not found, skipping");
         return;
-    };
-    let scoped = |mut p: Project, scope: &str| {
-        p.params.push(Param { name: coppercraft_connect::SCOPE_PARAM.into(), value: scope.into() });
-        p
     };
     let designs = [
         ("flat", flat()),
@@ -206,4 +228,102 @@ fn what_kicad_cannot_say_is_warned_about() {
     let files = coppercraft_kicad::write_project(&flat(), &dir, "demo").unwrap();
     std::fs::remove_dir_all(&dir).ok();
     assert!(files.warnings.is_empty(), "{:?}", files.warnings);
+}
+
+fn scoped(mut p: Project, scope: &str) -> Project {
+    p.params.push(Param { name: coppercraft_connect::SCOPE_PARAM.into(), value: scope.into() });
+    p
+}
+
+/// Designs KiCad may read as other nets, and what the warning must name (nothing: the same nets).
+fn renamed() -> Vec<(&'static str, Project, Vec<&'static str>)> {
+    let sheet = |id, name: &str, f: &dyn Fn(&mut Draw)| {
+        let mut d = Draw::new(id, name);
+        f(&mut d);
+        d
+    };
+    let two = |a: &dyn Fn(&mut Draw), b: &dyn Fn(&mut Draw)| project(vec![sheet(1, "A", a), sheet(2, "B", b)]);
+    // Two connectors joined by a harness: R1 to R3 is SCK, R2 to R4 is MOSI.
+    let harness = |labelled: bool| {
+        two(
+            &|d| {
+                d.connector(150.0, 100.0, sch::Side::Right).connector(200.0, 100.0, sch::Side::Left);
+                d.add(item(d.next(), Kind::SignalHarness { points: vec![pt(mm(160.0), mm(90.0)), pt(mm(200.0), mm(90.0))], name: "SPI".into() }));
+                d.r("R1", 100.0, 95.0).wire(&[(105.08, 95.0), (150.0, 95.0)]).r("R2", 100.0, 90.0).wire(&[(105.08, 90.0), (150.0, 90.0)]);
+                d.r("R3", 230.0, 95.0).wire(&[(210.0, 95.0), (224.92, 95.0)]).r("R4", 230.0, 90.0).wire(&[(210.0, 90.0), (224.92, 90.0)]);
+                if labelled {
+                    d.label(120.0, 95.0, "SCK").label(215.0, 95.0, "SCK").label(120.0, 90.0, "MOSI").label(215.0, 90.0, "MOSI");
+                }
+            },
+            &|d| {
+                d.r("R9", 100.0, 100.0);
+            },
+        )
+    };
+    let powers = || two(&|d| { d.pair("R1", "R2", 100.0).power(120.0, 100.0, "VCC"); }, &|d| { d.pair("R3", "R4", 100.0).power(120.0, 100.0, "VCC"); });
+    // SIG names one net by a port and another by a label.
+    let same = || two(&|d| { d.pair("R1", "R2", 100.0).port(120.0, 100.0, "SIG"); d.pair("R3", "R4", 60.0).label(120.0, 60.0, "SIG"); }, &|d| { d.r("R9", 100.0, 100.0); });
+    let apart = || two(&|d| { d.pair("R1", "R2", 100.0).port(120.0, 100.0, "SIG"); }, &|d| { d.pair("R3", "R4", 100.0).label(120.0, 100.0, "SIG"); });
+    let ports = || two(&|d| { d.pair("R1", "R2", 100.0).port(120.0, 100.0, "SIG"); d.pair("R3", "R4", 60.0).port(120.0, 60.0, "SIG"); }, &|d| { d.r("R9", 100.0, 100.0); });
+    let label_power = || two(&|d| { d.pair("R1", "R2", 100.0).label(120.0, 100.0, "VCC"); }, &|d| { d.pair("R3", "R4", 100.0).power(120.0, 100.0, "VCC"); });
+    let port_power = || two(&|d| { d.pair("R1", "R2", 100.0).port(120.0, 100.0, "VCC"); }, &|d| { d.pair("R3", "R4", 100.0).power(120.0, 100.0, "VCC"); });
+    let port_power_here = || two(&|d| { d.pair("R1", "R2", 100.0).port(120.0, 100.0, "VCC"); d.pair("R3", "R4", 60.0).power(120.0, 60.0, "VCC"); }, &|d| { d.r("R9", 100.0, 100.0); });
+    // The parent's own net SIG beside a child's entry SIG.
+    let entry = || {
+        let mut top = Draw::new(1, "A");
+        top.pair("R1", "R2", 100.0).wire(&[(120.0, 100.0), (150.0, 100.0)]).child("B", pt(mm(150.0), mm(110.0)));
+        top.pair("R3", "R4", 60.0).label(120.0, 60.0, "SIG");
+        let mut b = Draw::new(2, "B");
+        b.pair("R5", "R6", 100.0).port(120.0, 100.0, "SIG");
+        project(vec![top, b])
+    };
+    let hidden = |kind| two(&|d| { d.pair("R1", "R2", 100.0).power(120.0, 100.0, "VCC"); d.hidden("R3", 100.0, 60.0, "VCC", kind); }, &|d| { d.hidden("R4", 100.0, 60.0, "VCC", kind); });
+    let wired = || two(&|d| { d.pair("R1", "R2", 100.0).power(120.0, 100.0, "VCC"); d.hidden("R3", 100.0, 60.0, "VCC", sch::PinType::Passive).wire(&[(94.92, 60.0), (80.0, 60.0)]).power(80.0, 60.0, "VCC"); }, &|_| {});
+    let hidden_label = || two(&|d| { d.pair("R1", "R2", 100.0).label(120.0, 100.0, "VCC"); d.hidden("R3", 100.0, 60.0, "VCC", sch::PinType::Power).hidden("R4", 100.0, 40.0, "VCC", sch::PinType::Power); }, &|_| {});
+    vec![
+        ("harness", harness(false), vec!["signal harness", "R1.2 to R3.1", "R2.2 to R4.1"]),
+        ("harness-labelled", harness(true), vec![]),
+        ("strict", scoped(powers(), "Strict Hierarchical"), vec!["Strict Hierarchical", "VCC (on A, B)"]),
+        ("not-strict", scoped(powers(), "Hierarchical"), vec![]),
+        ("same-hier", scoped(same(), "Hierarchical"), vec!["more than one net", "SIG (on A)"]),
+        ("same-flat", scoped(same(), "Flat"), vec!["more than one net", "SIG (on A)"]),
+        ("same-global", scoped(same(), "Global"), vec!["more than one net", "SIG (on A)"]),
+        ("apart-hier", scoped(apart(), "Hierarchical"), vec![]),
+        ("apart-flat", scoped(apart(), "Flat"), vec![]),
+        ("apart-global", scoped(apart(), "Global"), vec!["more than one net", "SIG (on A, B)"]),
+        ("ports-hier", scoped(ports(), "Hierarchical"), vec!["more than one net", "SIG (on A)"]),
+        ("label-power-hier", scoped(label_power(), "Hierarchical"), vec![]),
+        ("label-power-global", scoped(label_power(), "Global"), vec!["more than one net", "VCC (on A, B)"]),
+        ("port-power-hier", scoped(port_power(), "Hierarchical"), vec![]),
+        ("port-power-flat", scoped(port_power(), "Flat"), vec!["more than one net", "VCC (on A, B)"]),
+        ("port-power-here", scoped(port_power_here(), "Hierarchical"), vec!["more than one net", "VCC (on A)"]),
+        ("entry", entry(), vec![]),
+        ("hidden-passive", hidden(sch::PinType::Passive), vec!["type Power", "R3.1 (VCC)", "R4.1 (VCC)"]),
+        ("hidden-power", hidden(sch::PinType::Power), vec![]),
+        ("hidden-wired", wired(), vec![]),
+        ("hidden-label", scoped(hidden_label(), "Hierarchical"), vec!["more than one net", "VCC (on A)"]),
+    ]
+}
+
+/// The warnings and KiCad's own netlist agree on which designs come out different.
+#[test]
+fn nets_kicad_joins_or_leaves_apart_are_warned_about() {
+    let cli = kicad_cli();
+    let mut wrong = String::new();
+    for (tag, p, want) in renamed() {
+        let dir = temp_dir(tag);
+        let said = coppercraft_kicad::write_project(&p, &dir, "demo").unwrap().warnings;
+        std::fs::remove_dir_all(&dir).ok();
+        let ok = if want.is_empty() { said.is_empty() } else { said.len() == 1 && want.iter().all(|w| said[0].contains(w)) };
+        if !ok {
+            wrong += &format!("{tag}: wanted {want:?}, warned {said:?}\n");
+        }
+        if let Some(cli) = &cli {
+            let d = differences(cli, &p, tag);
+            if d.is_some() == want.is_empty() {
+                wrong += &format!("{tag}: KiCad differs: {d:?}\n");
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong}");
 }
