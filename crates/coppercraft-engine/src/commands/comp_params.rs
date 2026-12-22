@@ -42,7 +42,7 @@ fn justify_of(anchor: (f64, f64)) -> Justify {
 }
 
 /// A text drawn at `l` (sheet frame, upright) as a parameter text of `c` (symbol frame).
-fn to_param_text(c: &sch::Component, name: &str, l: &LabelPlace) -> ParamText {
+pub(super) fn to_param_text(c: &sch::Component, name: &str, l: &LabelPlace) -> ParamText {
     // The symbol-frame angle that the placement turns to the label's sheet angle.
     let angle = if c.placement.mirror { 180.0 - (l.angle - c.placement.rotation) } else { l.angle - c.placement.rotation };
     ParamText { name: name.into(), at: c.placement.unapply(l.at), size: l.size, angle: angle.rem_euclid(360.0), justify: justify_of(l.anchor), show_name: false }
@@ -60,6 +60,11 @@ fn make_explicit(c: &mut sch::Component, drawn: (sch::LabelPlace, Option<sch::La
     }
     if let Some(v) = v {
         list.push(to_param_text(c, "Comment", &v));
+    }
+    // Places and sizes set by hand are now in the list; a chosen font stays with the part.
+    for name in [coppercraft_model::part_text::DESIGNATOR_TEXT, coppercraft_model::part_text::COMMENT_TEXT] {
+        let font = coppercraft_model::part_text::get(c, name).font;
+        coppercraft_model::part_text::set(c, name, &coppercraft_model::part_text::PartText { font, ..Default::default() });
     }
     // The dragged offsets are now part of the positions.
     c.params.retain(|p| !p.name.eq_ignore_ascii_case(sch::DESIGNATOR_OFFSET) && !p.name.eq_ignore_ascii_case(sch::COMMENT_OFFSET));

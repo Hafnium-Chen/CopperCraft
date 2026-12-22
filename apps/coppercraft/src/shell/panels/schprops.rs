@@ -325,6 +325,9 @@ impl Shell {
         let mm = self.units_mm;
         let mut set: Vec<(String, Value)> = vec![];
         ui.strong(if targets.len() > 1 { format!("{title} ({} selected)", targets.len()) } else { title.to_string() });
+        if title == "Component" {
+            self.replace_button(ui);
+        }
         let cells = &mut self.pn.cells;
         let mut section = "";
         let mut font_done = font.is_none();
@@ -393,6 +396,9 @@ impl Shell {
                 }
             }
             self.engine("sch.set_property", json!({"items": targets, "props": props}));
+        }
+        if let [Sel::Sheet { sheet, id }] = targets.as_slice() {
+            self.pn_sch_net(ui, *sheet, *id);
         }
         if let [Sel::Sheet { sheet, id }] = self.session.selection.as_slice()
             && matches!(items_kind(&self.session.project, *sheet, *id), Some("Component"))

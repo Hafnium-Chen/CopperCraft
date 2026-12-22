@@ -312,7 +312,7 @@ pub(super) fn follow_params(sheet: &[Param], board: &mut Vec<Param>) -> usize {
     changed
 }
 
-cmd!(PCB_UPDATE, "pcb.update_from_schematic", "Update PCB Document", "Bring the board in line with the schematic: add missing footprints (packed in rows to the right of the board, one block per sheet), remove ones no longer in the schematic, and set every pad's net. When all of a net's pads go to one other net (a renamed net), its tracks, vias and pours go too (`copper_moved`), and so do the board's own net classes, differential pairs and InNet rule scopes that name it (`constraints_renamed`); what it cannot place, when pads split between nets or join a net in use, is named in `warnings`, and so are classes, pairs and rules that miss another net after a rename: the old name when other parts are on it, or a new channel's, and so are placed parts whose footprint is not the schematic's, and symbol pins with no pad of the same number on the board, which stay unconnected. A sheet that several sheet symbols open, or a `Repeat(Name, First, Last)` symbol repeats, gives one set of parts for each use, called R1.1, R1.2 and so on; `renamed` lists parts that changed name when a sheet symbol was added or removed (they keep their place). Parts with no footprint (symbol-only) are not added and are listed in `no_footprint`; one that is on the board already is kept, with a warning.", edits: true,
+cmd!(PCB_UPDATE, "pcb.update_from_schematic", "Update PCB Document", "Bring the board in line with the schematic: give parts replaced with sch.component.replace their new footprint where they stand (`swapped_footprints`), add missing footprints (packed in rows to the right of the board, one block per sheet), remove ones no longer in the schematic, and set every pad's net. When all of a net's pads go to one other net (a renamed net), its tracks, vias and pours go too (`copper_moved`), and so do the board's own net classes, differential pairs and InNet rule scopes that name it (`constraints_renamed`); what it cannot place, when pads split between nets or join a net in use, is named in `warnings`, and so are classes, pairs and rules that miss another net after a rename: the old name when other parts are on it, or a new channel's, and so are placed parts whose footprint is not the schematic's, and symbol pins with no pad of the same number on the board, which stay unconnected. A sheet that several sheet symbols open, or a `Repeat(Name, First, Last)` symbol repeats, gives one set of parts for each use, called R1.1, R1.2 and so on; `renamed` lists parts that changed name when a sheet symbol was added or removed (they keep their place). Parts with no footprint (symbol-only) are not added and are listed in `no_footprint`; one that is on the board already is kept, with a warning.", edits: true,
     example: json!({"board": 0}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -322,6 +322,8 @@ cmd!(PCB_UPDATE, "pcb.update_from_schematic", "Update PCB Document", "Bring the 
         if !unannotated.is_empty() {
             return Err(Error::Refused(format!("annotate first: {} not numbered", unannotated.join(", "))));
         }
+        // Parts replaced on the schematic (sch.component.replace) take their new footprint where they stand.
+        let swapped = super::replace::swap_footprints(s, a.board)?;
         // One of each part for each channel its sheet is used in, in sheet then designator order.
         let design = coppercraft_connect::channels::expand(&s.project);
         super::channels::sound(&design)?;
@@ -382,6 +384,12 @@ cmd!(PCB_UPDATE, "pcb.update_from_schematic", "Update PCB Document", "Bring the 
             let on = &c.footprint.name;
             if !on.is_empty() && *on != fp.name && !w.footprints.contains(on) {
                 more_warnings.push(format!("{} has footprint {on} on the board but {} in the schematic, and the update leaves placed footprints alone: use pcb.component.set {{\"designator\": \"{}\", \"footprint\": \"{}\"}} to change the board, or sch.update_from_pcb to keep the board's", w.designator, fp.name, w.designator, part.id));
+            }
+            // A replaced part is only swapped by footprint name (replace::swap_footprints), so old pads
+            // can stay under the new part's name. Said on every run, as long as they differ.
+            if *on == fp.name && coppercraft_model::param(&w.params, super::replace::REPLACED).is_some() && super::libsync::footprint_changes(b, c, part).is_some_and(|d| ["pads_added", "pads_removed", "pads_changed"].iter().any(|k| d[*k].as_array().is_some_and(|a| !a.is_empty()))) {
+                let board = if a.board == 0 { String::new() } else { format!("\"board\": {}, ", a.board) };
+                more_warnings.push(format!("{}: its pads on the board differ from the footprint of library part {} (it was replaced, and the footprint name alone does not show which pads the board has, or they were edited on the board): to take the library's pads, losing any board edits to them, use pcb.component.set {{{board}\"designator\": \"{}\", \"footprint\": \"{}\"}}", w.designator, part.id, w.designator, part.id));
             }
         }
         let kept: Vec<&str> = no_footprint.iter().map(String::as_str).filter(|d| b.components.iter().any(|c| c.designator == *d)).collect();
@@ -483,6 +491,9 @@ cmd!(PCB_UPDATE, "pcb.update_from_schematic", "Update PCB Document", "Bring the 
         more_warnings.extend(super::libupdate::chosen_changed(s, a.board));
         more_warnings.extend(super::libupdate::copies_not_given(s, a.board, None));
         let mut out = json!({"added": added, "removed": removed, "pads_changed": changed, "params_changed": params_changed, "nets": netlist.nets.len(), "warnings": netlist.warnings, "no_footprint": no_footprint});
+        if !swapped.is_empty() {
+            out["swapped_footprints"] = json!(swapped);
+        }
         if !renames.is_empty() {
             out["renamed"] = json!(renames.iter().map(|(from, to)| json!({"from": from, "to": to})).collect::<Vec<_>>());
         }

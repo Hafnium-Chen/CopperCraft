@@ -81,20 +81,32 @@ pub(super) fn footprint_changes(b: &pcb::Board, c: &pcb::Component, part: &coppe
     let name = |p: &pcb::Pad| p.name.clone();
     let added: Vec<String> = pn.iter().filter(|n| !po.iter().any(|o| o.name == n.name)).map(name).collect();
     let removed: Vec<String> = po.iter().filter(|o| !pn.iter().any(|n| n.name == o.name)).map(name).collect();
+    // Pads of one number are compared as a group: a SOT-223's tab repeats a number.
     let mut changed: Vec<Value> = vec![];
-    for n in &pn {
-        for o in po.iter().filter(|o| o.name == n.name) {
-            if o != n {
-                let mut what = vec![];
-                if o.at != n.at || o.angle != n.angle { what.push("moved") }
-                if o.shape != n.shape || o.size != n.size { what.push("shape or size") }
-                if o.hole != n.hole { what.push("hole") }
-                if o.layer != n.layer { what.push("layer") }
-                if what.is_empty() { what.push("other") }
-                changed.push(json!({"pad": n.name, "changes": what}));
-                break;
-            }
+    for (i, first) in pn.iter().enumerate() {
+        if pn[..i].iter().any(|p| p.name == first.name) {
+            continue;
         }
+        let mut was: Vec<&pcb::Pad> = po.iter().filter(|o| o.name == first.name).collect();
+        let now: Vec<&pcb::Pad> = pn.iter().filter(|n| n.name == first.name).collect();
+        if was.is_empty() {
+            continue; // added
+        }
+        let count = was.len() != now.len();
+        let new_only: Vec<&pcb::Pad> = now.into_iter().filter(|n| was.iter().position(|o| o == n).map(|k| was.swap_remove(k)).is_none()).collect();
+        if !count && new_only.is_empty() {
+            continue;
+        }
+        let mut what = vec![];
+        if let (Some(n), Some(o)) = (new_only.first(), was.first()) {
+            if o.at != n.at || o.angle != n.angle { what.push("moved") }
+            if o.shape != n.shape || o.size != n.size { what.push("shape or size") }
+            if o.hole != n.hole { what.push("hole") }
+            if o.layer != n.layer { what.push("layer") }
+            if what.is_empty() { what.push("other") }
+        }
+        if count { what.push("count") }
+        changed.push(json!({"pad": first.name, "changes": what}));
     }
     let strip = |f: &pcb::Footprint| f.bodies.iter().cloned().map(|mut b| { b.model = None; b }).collect::<Vec<_>>();
     let bodies = strip(old) != strip(new);
@@ -276,6 +288,33 @@ mod tests {
     }
 
     #[test]
+    fn pads_sharing_a_number_are_compared_as_a_group() {
+        use coppercraft_model::pcb;
+        let mut s = Session::default();
+        s.run("sch.sheet.add", json!({"name": "S"})).unwrap();
+        s.run("sch.place.part", json!({"sheet": 0, "part": "SOT-223", "at": ["600mil", "2100mil"], "designator": "U1"})).unwrap();
+        s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+        s.run("pcb.update_from_schematic", json!({})).unwrap();
+        let part = s.library.get("SOT-223").unwrap().clone();
+        let board = s.project.boards[0].clone();
+        let placed = &board.components[0];
+        let twos: Vec<usize> = placed.footprint.items.iter().enumerate().filter_map(|(i, x)| matches!(&x.kind, pcb::Kind::Pad(p) if p.name == "2").then_some(i)).collect();
+        assert!(twos.len() > 1, "SOT-223 repeats pad 2");
+        assert_eq!(super::footprint_changes(&board, placed, &part), None);
+        for &i in &twos {
+            let mut c = (**placed).clone();
+            if let pcb::Kind::Pad(p) = &mut c.footprint.items[i].kind {
+                p.size.x += 100_000;
+            }
+            let d = super::footprint_changes(&board, &c, &part).unwrap();
+            assert_eq!(d["pads_changed"], json!([{"pad": "2", "changes": ["shape or size"]}]), "{d}");
+            c.footprint.items.remove(i);
+            let d = super::footprint_changes(&board, &c, &part).unwrap();
+            assert_eq!(d["pads_changed"], json!([{"pad": "2", "changes": ["count"]}]), "{d}");
+        }
+    }
+
+    #[test]
     fn a_changed_library_part_is_previewed_then_pushed_into_the_design() {
         let mut s = placed();
         let r = s.run("library.where_used", json!({"part": "RES-0603"})).unwrap();
@@ -328,6 +367,22 @@ mod tests {
             assert_eq!(s.project.boards[0].components[0].placement.mirror, layer == "bottom");
             assert_eq!(text(&s), placed_text, "{layer}: applying keeps the designator where the user put it");
         }
+    }
+
+    #[test]
+    fn a_refused_update_changes_nothing_and_one_undo_takes_an_update_back() {
+        let mut s = placed();
+        s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["2000mil", "2100mil"], "designator": "R2"})).unwrap();
+        let lib = s.library.parts.iter_mut().rev().find(|p| p.id == "RES-0603").unwrap();
+        lib.symbol.pins.truncate(1);
+        lib.units.clear();
+        let before = s.project.clone();
+        assert!(s.run("library.update_symbols", json!({"apply": true})).is_err());
+        assert_eq!(s.project, before);
+        let r = s.run("library.update_symbols", json!({"apply": true, "allow_pin_changes": true})).unwrap();
+        assert_eq!(r["count"], 2, "{r}");
+        s.run("edit.undo", json!({})).unwrap();
+        assert_eq!(s.project, before);
     }
 
     #[test]

@@ -46,6 +46,8 @@ struct Line {
     fitted: bool,
     /// False for a part whose Type keeps it out of the BOM, such as Standard (No BOM).
     in_bom: bool,
+    /// This part's place in `board.components` (0 on a schematic-only line): designators can repeat.
+    index: usize,
 }
 
 /// A DNP (do not populate) parameter set to yes, true or 1 leaves the part out of the build files.
@@ -136,13 +138,13 @@ fn lines_with(project: &Project, board: Option<&Board>, variant: Option<&str>, w
             if param(&params, "Value").is_none() {
                 params.push(Param { name: "Value".into(), value: k.lib_ref.clone() });
             }
-            out.push(Line { designator: k.designator.clone(), params, footprint: k.footprints.first().cloned().unwrap_or_default(), description: described(&k.designator, &k.description), fitted, in_bom: k.attrs.kind.in_bom() });
+            out.push(Line { designator: k.designator.clone(), params, footprint: k.footprints.first().cloned().unwrap_or_default(), description: described(&k.designator, &k.description), fitted, in_bom: k.attrs.kind.in_bom(), index: 0 });
         }
         out.sort_by_key(|l| designator_key(&l.designator));
         return out;
     };
     let parts = schematic_parts(project);
-    for c in &board.components {
+    for (index, c) in board.components.iter().enumerate() {
         let mut fitted = true;
         if !keep(&mut fitted, var.is_some_and(|v| v.not_fitted.contains(&c.designator)), keep_unfitted) {
             continue;
@@ -153,7 +155,7 @@ fn lines_with(project: &Project, board: Option<&Board>, variant: Option<&str>, w
         if !keep(&mut fitted, is_dnp(&params), keep_unfitted) {
             continue;
         }
-        out.push(Line { designator: c.designator.clone(), params, footprint: c.footprint.name.clone(), description, fitted, in_bom: sch.is_none_or(|k| k.attrs.kind.in_bom()) });
+        out.push(Line { designator: c.designator.clone(), params, footprint: c.footprint.name.clone(), description, fitted, in_bom: sch.is_none_or(|k| k.attrs.kind.in_bom()), index });
     }
     out.sort_by_key(|l| designator_key(&l.designator));
     out
@@ -243,6 +245,8 @@ fn bom_table_from_lines(mut all: Vec<Line>, s: &BomSettings, warnings: &mut Vec<
         let mut index: BTreeMap<Vec<String>, usize> = BTreeMap::new();
         for l in &all {
             let mut key: Vec<String> = by.iter().map(|c| cell(&[l], split_column(c).1)).collect();
+            // One line is one orderable part, whatever it is grouped by: never merge different order numbers.
+            key.extend(["LCSC", "Supplier PN"].map(|c| cell(&[l], c).trim().to_string()));
             key.push(l.fitted.to_string());
             let i = *index.entry(key).or_insert_with(|| {
                 groups.push(vec![]);
@@ -358,7 +362,7 @@ pub fn pnp_table(project: &Project, board: &Board, variant: Option<&str>, s: &Pn
     let suffix = if altium { if s.units == Units::Mm { "mm" } else { "mil" } } else { "" };
     let mut rows = vec![];
     for l in &all {
-        let Some(c) = board.components.iter().find(|c| c.designator == l.designator) else { continue };
+        let c = &board.components[l.index];
         let rot = if s.jlcpcb { crate::jlc::cpl_rotation(c) } else { c.placement.rotation.rem_euclid(360.0) };
         let rot = if rot.abs() < 1e-9 { 0.0 } else { rot };
         let at = if s.jlcpcb { crate::jlc::centroid(c) } else { c.placement.at };
@@ -474,4 +478,42 @@ pub(crate) fn netlist(project: &Project, s: &NetlistSettings, warnings: &mut Vec
         }
     }
     out
+}
+
+#[cfg(test)]
+mod order_number_tests {
+    use super::*;
+
+    fn part(designator: &str, number: Option<(&str, &str)>) -> Line {
+        let mut params = vec![Param { name: "Value".into(), value: "100n".into() }, Param { name: "MPN".into(), value: "X".into() }];
+        params.extend(number.map(|(name, value)| Param { name: name.into(), value: value.into() }));
+        Line { designator: designator.into(), params, footprint: "C_0603".into(), description: String::new(), fitted: true, in_bom: true, index: 0 }
+    }
+
+    fn designators(a: Option<(&str, &str)>, b: Option<(&str, &str)>) -> Vec<String> {
+        let s = BomSettings { columns: vec!["Designator".into()], group_by: vec!["Comment".into()], group: true, ..Default::default() };
+        bom_table_from_lines(vec![part("C1", a), part("C2", b)], &s, &mut vec![]).1.into_iter().map(|mut r| r.remove(0)).collect()
+    }
+
+    #[test]
+    fn different_order_numbers_never_share_a_bom_line() {
+        for name in ["LCSC", "LCSC Part #", "Supplier PN"] {
+            assert_eq!(designators(Some((name, "C14663")), Some((name, "C1591"))), ["C1", "C2"], "{name}");
+            assert_eq!(designators(Some((name, "C14663")), Some((name, "C14663"))), ["C1, C2"], "{name}");
+            assert_eq!(designators(Some((name, "C14663")), None), ["C1", "C2"], "{name}");
+        }
+        assert_eq!(designators(Some(("LCSC", "C14663")), Some(("LCSC Part #", "C14663"))), ["C1, C2"]);
+    }
+
+    #[test]
+    fn pick_and_place_keeps_each_parts_own_position_when_designators_repeat() {
+        let at = |x| coppercraft_model::pcb::Component {
+            id: coppercraft_model::Id(1), origin: None, designator: "R1".into(),
+            placement: coppercraft_geom::BoardPlacement::from_xf(coppercraft_geom::Placement { at: coppercraft_geom::pt(x, 0), rotation: 0.0, mirror: false }),
+            footprint: Default::default(), params: vec![], unique_id: String::new(), locked: false,
+        };
+        let board = Board { components: vec![at(1_000_000).into(), at(2_000_000).into()], ..Default::default() };
+        let s = PnpSettings { columns: vec!["X".into()], ..Default::default() };
+        assert_eq!(pnp_table(&Project::default(), &board, None, &s, &mut vec![]).1, [["1.0000"], ["2.0000"]]);
+    }
 }

@@ -17,6 +17,10 @@ use std::path::Path;
 /// Write `project` as new Altium files into `dir`: `<name>.PrjPcb`, its SchDocs and PcbDocs.
 pub fn export_new(project: &Project, dir: &Path) -> Result<Report, Error> {
     let (files, report) = render_new(project)?;
+    // Written from scratch, a file holds only what CopperCraft models: never over an existing one.
+    if let Some(to) = files.iter().map(|(rel, _)| dir.join(rel)).find(|to| to.symlink_metadata().is_ok()) {
+        return Err(Error::Read { path: to.display().to_string(), msg: "already exists (nothing was written); choose an empty folder, or pass `source` with the original Altium project so its files are used as the base".into() });
+    }
     for (rel, bytes) in files {
         let to = dir.join(&rel);
         if let Some(parent) = to.parent() {
@@ -753,13 +757,24 @@ impl W {
         let (auto_d, auto_k) = room.labels(c);
         let drawn = if coppercraft_model::param(&c.params, "Comment").is_some() { "Comment" } else { "Value" };
         let shown = |name: &str| c.shown.as_ref().and_then(|l| l.iter().find(|t| t.name.eq_ignore_ascii_case(name)));
+        // Text placed or sized by hand is written as it draws, not as it was imported.
+        let by_hand = |name: &str| {
+            use coppercraft_model::part_text::{self, COMMENT_TEXT, DESIGNATOR_TEXT};
+            let key = match () {
+                _ if name.eq_ignore_ascii_case("Designator") => DESIGNATOR_TEXT,
+                _ if name.eq_ignore_ascii_case(drawn) || name.eq_ignore_ascii_case("Comment") => COMMENT_TEXT,
+                _ => return false,
+            };
+            let t = part_text::get(c, key);
+            t.at.is_some() || t.auto || t.size > 0
+        };
         let place = |w: &mut W, r: R, name: &str| -> R {
-            if let Some(t) = shown(name) {
+            if let Some(t) = shown(name).filter(|_| !by_hand(name)) {
                 let font = w.font(t.size);
                 return r.at(f.p(t.at)).int("ORIENTATION", quarter(f.angle(t.angle))).int("JUSTIFICATION", justification(t.justify)).s("FONTID", font).flag("SHOWNAME", t.show_name);
             }
             let auto = match () {
-                _ if c.shown.is_some() => None,
+                _ if c.shown.is_some() && !by_hand(name) => None,
                 _ if name.eq_ignore_ascii_case("Designator") => Some(&auto_d),
                 _ if name.eq_ignore_ascii_case(drawn) => auto_k.as_ref(),
                 _ => None,
@@ -772,6 +787,11 @@ impl W {
                 None => r.at(pl.at).flag("ISHIDDEN", true),
             }
         };
+        for key in [coppercraft_model::part_text::DESIGNATOR_TEXT, coppercraft_model::part_text::COMMENT_TEXT] {
+            if !coppercraft_model::part_text::get(c, key).font.is_default() {
+                *self.skipped.entry("fonts chosen for part texts").or_default() += 1;
+            }
+        }
         let d = R::new(T::Designator).s("OWNERINDEX", me).s("OWNERPARTID", -1).s("NAME", "Designator").s("COLOR", BLUE).s("READONLYSTATE", 1).text("TEXT", &c.designator);
         let d = place(self, d, "Designator").done();
         self.push(d);

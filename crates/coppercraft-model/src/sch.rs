@@ -1413,6 +1413,21 @@ pub fn entry_look(ss: &SheetSymbol, e: &SheetEntry, text_h: i64) -> EntryLook {
 /// The designator and the comment (Value) of a placed component, upright and clear of its body
 /// and pins: above and below an IC, beside a small part standing on end. Dragged offsets apply.
 pub fn component_labels(c: &Component) -> (LabelPlace, Option<LabelPlace>) {
+    styled_labels(c, plain_labels(c), || {
+        let bare = Component { shown: None, ..c.clone() };
+        plain_labels(&bare)
+    })
+}
+
+/// Lays the hand-set places, sizes and angles over `drawn`; `auto` is where autoposition would
+/// put the text of an imported part.
+fn styled_labels(c: &Component, drawn: (LabelPlace, Option<LabelPlace>), auto: impl Fn() -> (LabelPlace, Option<LabelPlace>)) -> (LabelPlace, Option<LabelPlace>) {
+    use crate::part_text::{COMMENT_TEXT, DESIGNATOR_TEXT, styled};
+    let d = if drawn.0.text.is_empty() { drawn.0 } else { styled(c, DESIGNATOR_TEXT, drawn.0, || Some(auto().0)) };
+    (d, drawn.1.map(|k| styled(c, COMMENT_TEXT, k, || auto().1)))
+}
+
+fn plain_labels(c: &Component) -> (LabelPlace, Option<LabelPlace>) {
     let d = label_offset(c, DESIGNATOR_OFFSET);
     if let Some(shown) = &c.shown {
         let find = |n: &str, off: Point| shown.iter().find(|t| t.name.eq_ignore_ascii_case(n)).and_then(|t| crate::params::shown_label(c, t)).map(|mut l| {
@@ -1494,7 +1509,14 @@ impl LabelRoom {
     /// Altium's autoposition does: designator above and comment below, else both above, both
     /// below, both right, both left. Dragged offsets apply to the side chosen.
     pub fn labels(&self, c: &Component) -> (LabelPlace, Option<LabelPlace>) {
-        let base = component_labels(c);
+        styled_labels(c, self.automatic(c), || {
+            let bare = Component { shown: None, ..c.clone() };
+            self.automatic(&bare)
+        })
+    }
+
+    fn automatic(&self, c: &Component) -> (LabelPlace, Option<LabelPlace>) {
+        let base = plain_labels(c);
         if c.shown.is_some() {
             return base;
         }

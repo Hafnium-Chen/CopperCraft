@@ -208,6 +208,7 @@ pub fn collect(board: &Board, opts: &Options) -> Collected {
             cx.net = net_name(item);
             cx.bare = match &item.kind {
                 Kind::Pad(p) => board.stripped_layers(comp.id, Some(&p.name)).to_vec(),
+                Kind::Via(_) => board.stripped_layers(item.id, None).to_vec(),
                 _ => vec![],
             };
             cx.item(item, Xf(Some(comp.placement.xf())));
