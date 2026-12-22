@@ -63,8 +63,8 @@ struct E {
     delete: Vec<String>,
 }
 
-cmd!(EDIT_NETS, "pcb.design.netlist.edit_nets", "Edit Nets", "Change the board's nets directly: `add` new nets by name, `rename` some ({\"VCC\": \"3V3\"}; classes, differential pairs and InNet rule scopes follow), move pads with `pads` ({\"R1.1\": \"SENSE\"}, null for no net) and `delete` nets (their copper keeps no net). Done in that order. With none of these it lists the nets and how many pads each has. Update PCB puts pads back on the schematic's nets, so make lasting changes in the schematic.", edits: true,
-    example: json!({"board": 0, "add": ["SENSE"], "rename": {"VCC": "3V3"}, "pads": {"R1.1": "SENSE"}}),
+cmd!(EDIT_NETS, "pcb.design.netlist.edit_nets", "Edit Nets", "Change the board's nets directly: `add` new nets by name, `rename` some ({\"VCC\": \"+3V3\"}; classes, differential pairs and InNet rule scopes follow), move pads with `pads` ({\"R1.1\": \"SENSE\"}, null for no net) and `delete` nets (their copper keeps no net). Done in that order. With none of these it lists the nets and how many pads each has. Update PCB puts pads back on the schematic's nets, so make lasting changes in the schematic.", edits: true,
+    example: json!({"board": 0, "add": ["SENSE"], "rename": {"VCC": "+3V3"}, "pads": {"R1.1": "SENSE"}}),
     run: |s, v| {
         let a: E = params("pcb.design.netlist.edit_nets", v)?;
         let b = board_mut(s, a.board)?;

@@ -301,7 +301,7 @@
   {"command": "sch.place.power_port", "params": {"sheet": 0, "at": ["11000mil", "8800mil"], "net": "GND", "style": "power_ground", "angle": 270}},
   {"command": "sch.place.power_port", "params": {"sheet": 0, "at": ["11600mil", "8800mil"], "net": "GND", "style": "power_ground", "angle": 270}},
   {"command": "sch.place.power_port", "params": {"sheet": 0, "at": ["12200mil", "8800mil"], "net": "GND", "style": "power_ground", "angle": 270}},
-  {"command": "sch.place.text", "params": {"sheet": 0, "at": ["12500mil", "9000mil"], "size": "100mil", "text": "C15-C18: one per downstream port"}},
+  {"command": "sch.place.text", "params": {"sheet": 0, "at": ["12700mil", "9000mil"], "size": "100mil", "text": "C15-C18: one per downstream port"}},
   {"command": "sch.place.power_port", "params": {"sheet": 0, "at": ["14800mil", "9400mil"], "net": "+3V3", "angle": 90}},
   {"command": "sch.place.wire", "params": {"sheet": 0, "points": [["14800mil", "9000mil"], ["14800mil", "8800mil"]]}},
   {"command": "sch.place.net_label", "params": {"sheet": 0, "at": ["14800mil", "8900mil"], "text": "PWR_K"}},
