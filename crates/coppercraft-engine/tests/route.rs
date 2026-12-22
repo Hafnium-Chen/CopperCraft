@@ -5,6 +5,7 @@ use coppercraft_engine::Session;
 use coppercraft_model::geom::{BoardPlacement, Point, mm, pt};
 use coppercraft_model::pcb::{Component, Edge, Footprint, Hole, Item, Kind, Layer, Net, NetId, Pad, PadShape};
 use coppercraft_model::rules::RuleSet;
+use coppercraft_route::{InteractiveRoute, Options, Start};
 use serde_json::{Value, json};
 
 fn p(x: f64, y: f64) -> Point {
@@ -371,6 +372,27 @@ fn fanout_of_a_bottom_part_draws_each_stub_on_the_side_of_its_pad() {
     }
     let v = coppercraft_drc::check(b);
     assert!(v.iter().all(|v| v.kind == coppercraft_drc::Kind::Unrouted), "{:#?}", v.iter().map(|v| &v.message).collect::<Vec<_>>());
+}
+
+/// Starting a route on a pad of a bottom-side part starts on the side the pad is really on.
+#[test]
+fn a_route_from_a_pad_of_a_bottom_part_starts_on_the_side_of_the_pad() {
+    let mut s = session();
+    soic(&mut s);
+    let c = s.project.boards[0].components.iter_mut().find(|c| c.designator == "U1").unwrap();
+    c.placement.mirror = true;
+    for item in &mut c.footprint.items {
+        if let Kind::Pad(pad) = &mut item.kind
+            && pad.name == "7"
+        {
+            pad.layer = Layer::Copper(1);
+        }
+    }
+    let b = &s.project.boards[0];
+    for (pad, side) in [("U1.2", Layer::Copper(1)), ("U1.7", Layer::Copper(0))] {
+        let r = InteractiveRoute::start(b, Start::Pad(pad.into()), None, Options::default()).unwrap();
+        assert_eq!(r.layer(), side, "{pad}");
+    }
 }
 
 /// `via_in_pad` puts the via in the middle of each pad, with no stub.

@@ -20,6 +20,7 @@ Starting from an Altium design: `project.import_altium {"path": "design.PrjPcb"}
 as the open project, then `project.save`. From a shell: `coppercraft-cli convert design.PrjPcb out/`. Board parts take their
 parameters from the schematic part with the same designator (a PcbDoc holds only the comment and description). The import fills no library: its
 `warnings` names the parts missing, and after `project.save`, `library.import.altium {"files": "design.PrjPcb"}` adds them.
+It also names parts with a special Altium type (such as No BOM), which come in as Standard: set each one with `sch.set_property` (`type`).
 
 ## Steps
 
@@ -345,6 +346,8 @@ parameters from the schematic part with the same designator (a PcbDoc holds only
     the PTH file. They cost more and not every fab offers them: use through vias unless the design needs them.
     A via on a layer the stack does not have refuses the Gerber, drill, IPC-2581 and KiCad exports and names the via:
     delete or replace it, or give the board the layer again with `pcb.stackup`.
+    A library footprint's bottom copper goes to the board's bottom, however many layers it has. A board saved before this
+    may hold footprint vias or pads on an inner layer: `pcb.tools.update_from_library` shows and fixes them.
     Every mechanical layer with something on it gets its own Gerber (`Mechanical_1` for dimensions, `V_Score` for
     Mechanical 9), as Altium's "Used On", except the assembly drawing (13), board-edge marks (14) and courtyards (15, and 16 for bottom-side parts),
     which a fab does not build; Mechanical 16 is still written when the board has its own objects on it, such as fab notes; `export.gerbers {"mechanical": [1, 15, 16]}` plots only those (courtyards included), and an

@@ -86,6 +86,7 @@ pub fn import(path: &Path) -> Result<Imported, Error> {
     // COPPERCRAFT_TIMING: how long reading and mapping each kind of document took, in total.
     let timing = std::env::var_os("COPPERCRAFT_TIMING").is_some_and(|v| !v.is_empty() && v != "0");
     let mut spent = [std::time::Duration::ZERO; 4];
+    let mut special = vec![];
     for d in docs {
         let name = file_name(&d);
         let read_err = |e: coppercraft_altium::Error| Error::Read { path: name.clone(), msg: e.to_string() };
@@ -95,6 +96,7 @@ pub fn import(path: &Path) -> Result<Imported, Error> {
             let m = std::time::Instant::now();
             spent[0] += m - t;
             let s = sheet(&mut out.project, &doc, &name, &mut out.warnings);
+            special.extend(sch::special_types(&doc, &s));
             out.project.sheets.push(s.into());
             spent[1] += m.elapsed();
         } else {
@@ -105,6 +107,12 @@ pub fn import(path: &Path) -> Result<Imported, Error> {
             out.project.boards.push(b.into());
             spent[3] += m.elapsed();
         }
+    }
+    special.sort_by_cached_key(|d| coppercraft_model::designator_key(d));
+    special.dedup();
+    if !special.is_empty() {
+        let more = if special.len() > 10 { format!(" and {} more", special.len() - 10) } else { String::new() };
+        out.warnings.push(format!("{}{more}: Altium gives these parts a special type (such as No BOM or Net Tie), which CopperCraft does not read yet. They were imported as Standard, so they will be in the BOM; check them in Altium and set each one's Type in Properties", special[..special.len().min(10)].join(", ")));
     }
     let unsure: Vec<String> = out.project.boards.iter_mut().flat_map(|b| params_from_schematic(&out.project.sheets, b)).collect();
     if !unsure.is_empty() {

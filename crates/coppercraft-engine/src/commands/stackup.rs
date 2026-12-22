@@ -258,6 +258,33 @@ fn layers_of(k: &mut pcb::Kind) -> Vec<&mut pcb::Layer> {
     }
 }
 
+/// Move a library footprint's copper to the layers of the board it goes onto. A library counts
+/// its own copper from the top (at least two layers), so its highest one is its bottom: that goes
+/// to the board's bottom. An inner layer stays where it is, and is refused when the board has no
+/// such inner layer. Every way a library footprint reaches a board goes through here, and so does
+/// the comparison that says a placed one differs from the library.
+pub(super) fn onto_board(fp: &mut pcb::Footprint, b: &pcb::Board) -> Result<()> {
+    let m = b.stack.copper_count().max(2) as u8;
+    let mut used = vec![];
+    for it in &fp.items {
+        used.extend(layers_of(&mut it.kind.clone()).into_iter().filter_map(|l| if let pcb::Layer::Copper(i) = *l { Some(i) } else { None }));
+    }
+    let bottom = used.iter().copied().max().unwrap_or(1).max(1);
+    if let Some(i) = used.iter().find(|&&i| i != 0 && i != bottom && i + 1 >= m) {
+        return Err(Error::Refused(format!("footprint {} has copper on its inner layer {i}, which this {m}-layer board does not have: give the board more layers with pcb.stackup, or choose another footprint", fp.name)));
+    }
+    if bottom + 1 != m {
+        for it in &mut fp.items {
+            for l in layers_of(&mut it.kind) {
+                if *l == pcb::Layer::Copper(bottom) {
+                    *l = pcb::Layer::Copper(m - 1);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Renumber the copper of `b`, free and in its footprints, for a stack of `m` copper layers: the old bottom's moves to the
 /// new bottom; copper on an inner layer the new stack drops is refused.
 pub(super) fn renumber(b: &mut pcb::Board, m: usize) -> Result<()> {

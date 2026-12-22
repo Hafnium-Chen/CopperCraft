@@ -131,6 +131,37 @@ pub fn check_vias(board: &Board) -> Result<(), String> {
     Err(format!("vias use copper layers that this {}-layer stack does not have: {}{more}. Delete or replace them (or the footprint holding them), or give the board those layers again with pcb.stackup", layers.len(), bad.join("; ")))
 }
 
+/// What to tell the user when fab files have blind or buried drill files: how many vias, between
+/// which layers, and which parts' footprints hold some.
+pub fn blind_warning(board: &Board) -> Option<String> {
+    let layers = copper_layers(board);
+    let (mut n, mut pairs, mut parts) = (0, std::collections::BTreeSet::new(), Vec::<&str>::new());
+    let mut note = |k: &Kind| {
+        let Kind::Via(v) = k else { return false };
+        let Some(s) = span(&layers, v) else { return false };
+        n += 1;
+        pairs.insert(s);
+        true
+    };
+    for it in &board.items {
+        note(&it.kind);
+    }
+    for c in &board.components {
+        // Every one is counted, so no `any`, which stops at the first.
+        if c.footprint.items.iter().filter(|it| note(&it.kind)).count() > 0 {
+            parts.push(&c.designator);
+        }
+    }
+    if n == 0 {
+        return None;
+    }
+    let pairs = pairs.into_iter().map(crate::drill::span_name).collect::<Vec<_>>().join(", ");
+    let more = if parts.len() > 10 { format!(" and {} more", parts.len() - 10) } else { String::new() };
+    parts.truncate(10);
+    let held = if parts.is_empty() { String::new() } else { format!(", some in the footprints of {}{more}", parts.join(", ")) };
+    Some(format!("blind or buried vias: {n} ({pairs}){held}. They are drilled from their own files: check they are meant to be blind and that the fab offers them"))
+}
+
 fn span(layers: &[Layer], v: &Via) -> Option<(u8, u8)> {
     let (a, b) = (cu_pos(layers, v.from)?, cu_pos(layers, v.to)?);
     let (a, b) = (a.min(b), a.max(b));

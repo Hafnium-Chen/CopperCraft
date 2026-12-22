@@ -136,7 +136,7 @@ cmd!(UPDATE_PREVIEW, "pcb.tools.update_from_library", "Update From Library (Prev
                     continue;
                 }
             };
-            match super::libsync::footprint_changes(c, p) {
+            match super::libsync::footprint_changes(b, c, p) {
                 Some(mut e) => {
                     e["designator"] = json!(c.designator);
                     e["footprint"] = json!(c.footprint.name);
