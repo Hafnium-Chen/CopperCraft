@@ -126,3 +126,23 @@ fn text_on_a_plane_and_a_split_plane_are_warned_about() {
     let w = coppercraft_altium_import::import(&plain).unwrap().warnings;
     assert!(!w.iter().any(|w| w.contains("split") || w.contains("negative")), "{w:?}");
 }
+
+/// Whether a region on another net is a void or a split area is not known: it is not guessed.
+#[test]
+fn a_region_on_another_net_is_warned_about_as_a_split_plane() {
+    let (_, src) = synthetic("other-net", |doc| {
+        for (net, y) in [(1, 2300), (0, 2600)] {
+            let outline: Vec<OutlineVertex> = [(500, y), (900, y), (900, y + 100), (500, y + 100)].iter().map(|&(x, y)| OutlineVertex { x: x * 10_000, y: y * 10_000, arc: None }).collect();
+            let mut r = build::region(39, &PropRecord::from_pairs(&[("V7_LAYER", "PLANE1")]), &outline, false);
+            r.set_net(Some(net));
+            doc.regions_mut().push(r);
+        }
+    });
+    let imp = coppercraft_altium_import::import(&src).unwrap();
+    let w = &imp.warnings;
+    assert!(w.iter().any(|w| w.contains("may be a split plane") && w.contains("Internal Plane 1") && w.contains("VCC") && w.contains("do not make fab files")), "{w:?}");
+    let items = &imp.project.boards[0].items;
+    // The plane's own net: a void like the others. The other net's region stays as it was.
+    assert_eq!(cutouts(items), 3);
+    assert_eq!(items.iter().filter(|i| matches!(i.kind, Kind::Region { kind: RegionKind::Copper, .. }) && i.net.is_some()).count(), 1);
+}

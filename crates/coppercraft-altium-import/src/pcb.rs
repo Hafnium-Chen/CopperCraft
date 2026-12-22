@@ -568,8 +568,8 @@ fn capsule(a: Point, b: Point, w: Coord) -> Polygon {
 /// Internal planes as positive copper: a pour over the board on the plane's net, kept back
 /// from the edge by the plane's pullback, with PlaneClearance and PlaneConnect as its settings,
 /// and filled here. Altium images a plane in negative: lines, fills and regions drawn on it are
-/// voids, so they become cutouts. Text and footprint objects on a plane, and split planes, are
-/// not converted and are warned about.
+/// voids, so they become cutouts. Text and footprint objects on a plane, regions on another net
+/// and split planes are not converted and are warned about.
 fn planes(d: &PcbDoc, cx: &Ctx, b: &mut Board, project: &mut Project, warnings: &mut Vec<String>) {
     use coppercraft_model::rules::board_wide;
     let rec = d.board();
@@ -595,7 +595,7 @@ fn planes(d: &PcbDoc, cx: &Ctx, b: &mut Board, project: &mut Project, warnings: 
         if netid.is_none() {
             warnings.push(format!("{}: plane {} has no net, so it fills as unconnected copper (set the pour's net, then pcb.pour.repour)", cx.file, l.name));
         }
-        warn_plane(d, b, cx.file, k, layer, &l.name, name.as_deref().filter(|_| netid.is_some()), warnings);
+        warn_plane(d, b, cx.file, k, layer, &l.name, netid, warnings);
         let settings = PourSettings { clearance, edge_clearance: Some(len(key(format!("LAYER{}PULLBACKDISTANCE", l.id))).unwrap_or(508_000)), pads: connect, vias: connect, min_width: None };
         made.push(add_plane(b, project, cx.file, layer, &l.name, netid, settings));
     }
@@ -604,7 +604,7 @@ fn planes(d: &PcbDoc, cx: &Ctx, b: &mut Board, project: &mut Project, warnings: 
 
 /// What of internal plane `k` the import cannot bring across as Altium images it.
 #[allow(clippy::too_many_arguments)]
-fn warn_plane(d: &PcbDoc, b: &Board, file: &str, k: u8, layer: Layer, name: &str, net: Option<&str>, warnings: &mut Vec<String>) {
+fn warn_plane(d: &PcbDoc, b: &Board, file: &str, k: u8, layer: Layer, name: &str, netid: Option<NetId>, warnings: &mut Vec<String>) {
     let text = |it: &Item| matches!(&it.kind, Kind::Text(t) if t.layer == layer);
     let drawn = |it: &Item| match &it.kind {
         Kind::Track { layer: l, .. } | Kind::Arc { layer: l, .. } | Kind::Fill { layer: l, .. } => *l == layer,
@@ -616,10 +616,16 @@ fn warn_plane(d: &PcbDoc, b: &Board, file: &str, k: u8, layer: Layer, name: &str
     if texts + parts > 0 {
         warnings.push(format!("{file}: plane {name} has {texts} text(s) and {parts} object(s) of component footprints on it, which are drawn here as copper although Altium reads a plane as negative (they are voids there): check that layer's Gerber before ordering, and move them off the plane"));
     }
-    let v7 = format!("PLANE{k}");
-    let split = d.polygons().iter().filter(|p| p.get("LAYER").is_some_and(|l| l.eq_ignore_ascii_case(&v7))).count();
+    let net = |n: NetId| b.nets.get(n.0 as usize).map_or("?", |n| n.name.as_str());
+    let on = netid.map_or_else(|| "no net".to_string(), |n| format!("net {}", net(n)));
+    // Not checked against a real split-plane file, so anything that could be a split is warned about.
+    let others: std::collections::BTreeSet<&str> = b.items.iter().filter(|it| matches!(it.kind, Kind::Region { layer: l, kind: RegionKind::Copper | RegionKind::Teardrop, .. } if l == layer)).filter_map(|it| it.net.filter(|&n| Some(n) != netid).map(net)).collect();
+    if !others.is_empty() {
+        let others = others.into_iter().collect::<Vec<_>>().join(", ");
+        warnings.push(format!("{file}: plane {name} ({on}) has region(s) on net {others}: this may be a split plane, which is not imported properly. They were left as copper on their own net; do not make fab files from this board before checking that layer"));
+    }
+    let split = d.polygons().iter().filter(|p| p.get("LAYER").and_then(|l| AL::from_v7_name(&l)) == Some(AL::Plane(k))).count();
     if split > 0 {
-        let on = net.map_or_else(|| "no net".to_string(), |n| format!("net {n}"));
         warnings.push(format!("{file}: plane {name} is split ({split} polygon(s) on it) and split planes are not imported properly: it was filled as one plane on {on}; do not make fab files from this board before checking that layer"));
     }
 }
@@ -645,7 +651,7 @@ fn add_plane(b: &mut Board, project: &mut Project, file: &str, layer: Layer, nam
             cuts.push((it.origin.clone(), Polygon { outline: outline.to_vec(), holes: vec![] }));
             false
         }
-        Kind::Region { layer: x, polygon, kind: RegionKind::Copper | RegionKind::Teardrop } if *x == layer => {
+        Kind::Region { layer: x, polygon, kind: RegionKind::Copper | RegionKind::Teardrop } if *x == layer && it.net.is_none_or(|n| Some(n) == netid) => {
             cuts.push((it.origin.clone(), polygon.clone()));
             false
         }
