@@ -567,7 +567,8 @@ impl Shell {
             (first, 0, layer)
         };
 
-        let mut args = json!({"board": board, "item": seed, "scope": ["layer", "vias", "all"][step], "replace": true});
+        let scope = ["layer", "vias", "all"][step];
+        let mut args = json!({"board": board, "item": seed, "scope": scope, "replace": true});
         if let Some(layer) = layer {
             args["layer"] = super::areas::layer_arg(layer);
         }
