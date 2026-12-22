@@ -147,7 +147,7 @@ impl Shell {
         if self.pn.lib_pick.as_ref().is_none_or(|id| !found.iter().any(|p| &p.id == id)) {
             self.pn.lib_pick = found.first().map(|p| p.id.clone());
         }
-        let (mut place, mut dragging, mut edit_fp) = (None, None, None);
+        let (mut place, mut dragging, mut edit_fp, mut similar) = (None, None, None, None);
         let list_h = (ui.available_height() - 330.0).max(220.0);
         egui::ScrollArea::vertical().id_salt("lib_list").max_height(list_h).auto_shrink([false, true]).show(ui, |ui| {
             let mut group = String::new();
@@ -190,7 +190,17 @@ impl Shell {
                     .on_hover_text(&part.description);
                 ui.add(egui::Label::new(RichText::new(&part.description).small().weak()).truncate());
                 let r = r.interact(Sense::click_and_drag());
-                if r.clicked() {
+                r.context_menu(|ui| {
+                    if ui.button("Place").clicked() {
+                        place = Some(part.id.clone());
+                        ui.close();
+                    }
+                    if ui.button("Find Similar").on_hover_text("List the parts of the same kind in the same package").clicked() {
+                        similar = Some(part.id.clone());
+                        ui.close();
+                    }
+                });
+                if r.clicked() || r.secondary_clicked() {
                     self.pn.lib_pick = Some(part.id.clone());
                 }
                 if r.double_clicked() {
@@ -209,6 +219,9 @@ impl Shell {
             let p = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("part_drag")));
             p.text(at + vec2(12.0, 12.0), egui::Align2::LEFT_TOP, format!("Place {id}"), egui::FontId::proportional(12.0), ui.visuals().strong_text_color());
         }
+        if let Some(id) = similar {
+            self.lib_find_similar(&id);
+        }
         if let Some(id) = edit_fp {
             self.lib_edit_footprint(&id);
         } else if let Some(id) = place {
@@ -226,6 +239,15 @@ impl Shell {
             return;
         };
         self.pn_part_details(ui, &part);
+    }
+
+    /// Narrow the list to parts of `id`'s kind in its package. The filters show why, and Clear undoes it.
+    fn lib_find_similar(&mut self, id: &str) {
+        let Some(part) = self.session.library.get(id) else { return };
+        self.pn.lib_filter = coppercraft_parts::Filter { category: part.category().to_string(), package: part.footprint.name.clone(), ..Default::default() };
+        self.pn.lib_scope.clear();
+        self.opts.search.clear();
+        self.pn.lib_pick = Some(id.to_string());
     }
 
     /// Category, package, trust and MPN filters under the search box.
@@ -705,5 +727,23 @@ mod tests {
         let edits = s.session.edits;
         assert!(s.part_action("edit.part_actions.next_part"));
         assert_eq!(s.session.edits, edits, "a two-unit selection must not swap twice");
+    }
+}
+
+#[cfg(test)]
+mod similar_tests {
+    use super::super::super::Shell;
+
+    #[test]
+    fn find_similar_keeps_the_kind_and_package() {
+        let mut s = Shell::new(&egui::Context::default(), None);
+        s.opts.search = "10k".into();
+        s.lib_find_similar("RES-0603");
+        let lib = &s.session.library;
+        let hits = lib.hits_filtered(&s.opts.search, &s.pn.lib_filter);
+        assert!(hits.iter().any(|&i| lib.parts[i].id == "RES-0603"));
+        assert!(hits.len() < lib.parts.len());
+        let want = lib.get("RES-0603").unwrap();
+        assert!(hits.iter().all(|&i| lib.parts[i].category() == want.category() && lib.parts[i].footprint.name.contains(&want.footprint.name)));
     }
 }
