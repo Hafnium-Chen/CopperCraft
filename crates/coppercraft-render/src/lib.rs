@@ -692,7 +692,7 @@ pub fn sheet_extent(sheet: &sch::Sheet) -> Rect {
                 r.add(Point::polar(p.at, 5_842_000, p.angle));
             }
             sch::Kind::Junction { at } | sch::Kind::NoErc { at, .. } => r.add(*at),
-            sch::Kind::Port(p) => port_outline(p).into_iter().for_each(|q| r.add(q)),
+            sch::Kind::Port(p) => p.shape().into_iter().for_each(|q| r.add(q)),
             sch::Kind::SheetSymbol(s) => {
                 r.add(s.at);
                 r.add(s.at + pt(s.size.x, -s.size.y));
@@ -714,14 +714,6 @@ pub fn sheet_extent(sheet: &sch::Sheet) -> Rect {
         }
     }
     r
-}
-
-/// The port body used by the renderer and by PDF link annotations.
-pub fn port_outline(p: &sch::Port) -> [Point; 4] {
-    let half = p.height / 2;
-    [pt(0, half), pt(p.width, half), pt(p.width, -half), pt(0, -half)].map(|q| {
-        p.at + if p.vertical { pt(-q.y, q.x) } else { q }
-    })
 }
 
 pub fn sheet_png(sheet: &sch::Sheet, size: u32) -> Result<Vec<u8>, String> {

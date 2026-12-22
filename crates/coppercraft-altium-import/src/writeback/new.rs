@@ -714,9 +714,9 @@ fn sheet_doc(sheet: &Sheet, file: &str, renamed: &BTreeMap<String, String>, link
                 R::new(T::PowerPort).s("COLOR", LINE).int("STYLE", style as i64).at(p.at).int("ORIENTATION", quarter(p.angle)).s("SHOWNETNAME", if p.show_net { "T" } else { "F" }).text("TEXT", &p.net)
             }
             Kind::Port(p) => R::new(T::Port)
-                .s("STYLE", if p.vertical { 7 } else { 3 })
+                .int("STYLE", p.style_code())
                 .int("IOTYPE", io_type(p.io))
-                .s("ALIGNMENT", 1)
+                .int("ALIGNMENT", p.align.code())
                 .c("WIDTH", p.width)
                 .c("HEIGHT", p.height)
                 .s("AREACOLOR", BODY)

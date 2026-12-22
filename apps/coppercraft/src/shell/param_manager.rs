@@ -32,6 +32,18 @@ pub(super) struct ParamManager {
 }
 
 /// The table for one state of the design and of the dialog's controls.
+/// What a click in the table asks for, done after the table is drawn.
+enum Action {
+    /// Run the change order.
+    Execute(Value),
+    /// Leave the change order.
+    Back,
+    Rename(String, String),
+    Remove(String),
+    /// Move a column left (-1) or right (1).
+    Move(String, i32),
+}
+
 struct Cache {
     key: (u64, String, String, Option<(usize, bool)>),
     table: Value,
@@ -118,7 +130,7 @@ impl Shell {
         let cache = pm.cache.take().unwrap_or_else(|| unreachable!("the cache was just built"));
         let (table, columns, rows) = (&cache.table, &cache.columns, &cache.rows);
         let cell_now = |r: &Value, name: &str| r["values"][name].as_str().unwrap_or("").to_string();
-        let (mut accept, mut revert, mut cross, mut column_op): (bool, bool, Option<(usize, u64)>, Option<(String, Option<String>, i32)>) = (false, false, None, None);
+        let (mut accept, mut revert, mut cross, mut column_op): (bool, bool, Option<(usize, u64)>, Option<Action>) = (false, false, None, None);
         let mut add_column: Option<String> = None;
         dialog::window(ctx, "Parameter Table Editor", Size::Large).id(egui::Id::new("pm_table")).open(open).show(ctx, |ui| {
             ui.horizontal_wrapped(|ui| {
@@ -160,10 +172,10 @@ impl Shell {
                 ui.horizontal(|ui| {
                     if ui.button("Execute").clicked() {
                         let changes: Vec<Value> = order.iter().map(|c| json!({"sheet": c.sheet, "id": c.id, "name": c.name, "value": c.to})).collect();
-                        column_op = Some((String::new(), Some(json!(changes).to_string()), 99));
+                        column_op = Some(Action::Execute(json!(changes)));
                     }
                     if ui.button("Back").clicked() {
-                        column_op = Some((String::new(), None, 98));
+                        column_op = Some(Action::Back);
                     }
                 });
                 return;
@@ -213,21 +225,21 @@ impl Shell {
                                     ui.horizontal(|ui| {
                                         let e = ui.add(egui::TextEdit::singleline(typed).desired_width(110.0));
                                         if (ui.button("Rename Column").clicked() || (e.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))) && typed.trim() != *h {
-                                            column_op = Some((h.to_string(), Some(typed.trim().to_string()), 0));
+                                            column_op = Some(Action::Rename(h.to_string(), typed.trim().to_string()));
                                             ui.close();
                                         }
                                     });
                                     if ui.button("Remove Column").clicked() {
-                                        column_op = Some((h.to_string(), None, 0));
+                                        column_op = Some(Action::Remove(h.to_string()));
                                         ui.close();
                                     }
                                 }
                                 if ui.add_enabled(c > 1, egui::Button::new("Move Left")).clicked() {
-                                    column_op = Some((h.to_string(), None, -1));
+                                    column_op = Some(Action::Move(h.to_string(), -1));
                                     ui.close();
                                 }
                                 if ui.add_enabled(c < columns.len(), egui::Button::new("Move Right")).clicked() {
-                                    column_op = Some((h.to_string(), None, 1));
+                                    column_op = Some(Action::Move(h.to_string(), 1));
                                     ui.close();
                                 }
                             });
@@ -314,33 +326,76 @@ impl Shell {
         if let Some((sheet, id)) = cross {
             self.nav_go(sheet, vec![id], true, true);
         }
-        if let Some((name, to, kind)) = column_op {
-            match kind {
-                98 => pm.review = None,
-                99 => {
-                    let changes: Value = serde_json::from_str(&to.unwrap_or_default()).unwrap_or(json!([]));
-                    if self.engine("sch.parameters.apply", json!({"changes": changes})).is_some() {
-                        pm.pending.clear();
-                        pm.review = None;
-                    }
+        match column_op {
+            None => {}
+            Some(Action::Back) => pm.review = None,
+            Some(Action::Execute(changes)) => {
+                if self.engine("sch.parameters.apply", json!({"changes": changes})).is_some() {
+                    pm.pending.clear();
+                    pm.review = None;
                 }
-                -1 | 1 => {
-                    let mut order = columns.clone();
-                    if let Some(i) = order.iter().position(|c| *c == name) {
-                        let j = (i as i32 + kind).clamp(0, order.len() as i32 - 1) as usize;
-                        order.swap(i, j);
-                        self.engine("sch.parameters.set_columns", json!({"columns": order}));
-                    }
+            }
+            Some(Action::Move(name, by)) => {
+                let mut order = columns.clone();
+                if let Some(i) = order.iter().position(|c| *c == name) {
+                    let j = (i as i32 + by).clamp(0, order.len() as i32 - 1) as usize;
+                    order.swap(i, j);
+                    self.engine("sch.parameters.set_columns", json!({"columns": order}));
                 }
-                _ => {
-                    pm.pending.retain(|k, _| k.2 != name);
-                    match to {
-                        Some(to) => self.engine("sch.parameters.rename_column", json!({"name": name, "to": to})),
-                        None => self.engine("sch.parameters.remove_column", json!({"name": name})),
-                    };
-                }
+            }
+            Some(Action::Rename(name, to)) => {
+                pm.pending.retain(|k, _| k.2 != name);
+                self.engine("sch.parameters.rename_column", json!({"name": name, "to": to}));
+            }
+            Some(Action::Remove(name)) => {
+                pm.pending.retain(|k, _| k.2 != name);
+                self.engine("sch.parameters.remove_column", json!({"name": name}));
             }
         }
         pm.cache = Some(cache);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn frame(shell: &mut Shell, ctx: &egui::Context) {
+        let _ = ctx.run_ui(egui::RawInput::default(), |ui| shell.param_manager_dialog(&ui.ctx().clone()));
+    }
+
+    #[test]
+    fn the_table_is_built_once_per_edit_and_rebuilt_after_one() {
+        let ctx = egui::Context::default();
+        let mut shell = Shell::new(&ctx, None);
+        shell.session.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["1000mil", "1000mil"], "designator": "R1"})).unwrap();
+        shell.show_param_manager();
+        shell.param_manager.as_mut().unwrap().options = false;
+        frame(&mut shell, &ctx);
+        let key = shell.param_manager.as_ref().unwrap().cache.as_ref().map(|c| c.key.clone()).expect("the first frame builds the table");
+        assert_eq!(key.0, shell.session.edits);
+        shell.param_manager.as_mut().unwrap().cache.as_mut().unwrap().rows.clear();
+        frame(&mut shell, &ctx);
+        assert!(shell.param_manager.as_ref().unwrap().cache.as_ref().unwrap().rows.is_empty(), "no edit, so the cached table is reused");
+        shell.session.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["2000mil", "1000mil"], "designator": "R2"})).unwrap();
+        frame(&mut shell, &ctx);
+        let cache = shell.param_manager.as_ref().unwrap().cache.as_ref().unwrap();
+        assert_eq!((cache.key.0, cache.rows.len()), (shell.session.edits, 2), "an edit rebuilds it");
+    }
+
+    #[test]
+    fn the_filter_and_sort_are_part_of_the_cache_key() {
+        let ctx = egui::Context::default();
+        let mut shell = Shell::new(&ctx, None);
+        for (d, x) in [("R1", 1000), ("C1", 2000)] {
+            shell.session.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": [format!("{x}mil"), "1000mil"], "designator": d})).unwrap();
+        }
+        shell.show_param_manager();
+        shell.param_manager.as_mut().unwrap().options = false;
+        frame(&mut shell, &ctx);
+        assert_eq!(shell.param_manager.as_ref().unwrap().cache.as_ref().unwrap().rows.len(), 2);
+        shell.param_manager.as_mut().unwrap().filter = "c1".into();
+        frame(&mut shell, &ctx);
+        assert_eq!(shell.param_manager.as_ref().unwrap().cache.as_ref().unwrap().rows.len(), 1);
     }
 }

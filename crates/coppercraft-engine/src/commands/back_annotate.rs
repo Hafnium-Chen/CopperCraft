@@ -44,13 +44,9 @@ fn from_board(s: &Session, board: usize) -> Result<Vec<(String, String)>, Error>
             out.push((p.designator.clone(), c.designator.clone()));
         }
     }
-    let mut copy = Session::new(s.project.clone());
-    copy.library = s.library.clone();
-    let r = copy.run("sch.update_from_pcb", json!({"board": board}))?;
-    for c in r["changes"].as_array().into_iter().flatten().filter(|c| c["action"] == "Change Designator") {
-        let (from, to) = (c["object"].as_str().unwrap_or_default(), c["detail"].as_str().unwrap_or_default().rsplit(" to ").next().unwrap_or_default());
-        if !out.iter().any(|(f, _)| f == from) {
-            out.push((from.to_string(), to.to_string()));
+    for (from, to) in super::backanno::board_renames(s, b) {
+        if !out.iter().any(|(f, _)| *f == from) {
+            out.push((from, to));
         }
     }
     out.retain(|(f, t)| f != t);

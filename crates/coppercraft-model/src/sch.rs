@@ -591,7 +591,32 @@ impl PortAlign {
     }
 }
 
+impl PortAlign {
+    /// Altium's ALIGNMENT value: 0 Center, 1 Left, 2 Right (a record without one is Center).
+    pub fn from_code(n: i64) -> Self {
+        match n {
+            1 => Self::Left,
+            2 => Self::Right,
+            _ => Self::Center,
+        }
+    }
+
+    pub fn code(self) -> i64 {
+        match self {
+            Self::Center => 0,
+            Self::Left => 1,
+            Self::Right => 2,
+        }
+    }
+}
+
 impl Port {
+    /// Altium's port STYLE value: 0 none, 1 point left, 2 point right, 3 both, plus 4 for a vertical port.
+    pub fn style_code(&self) -> i64 {
+        let (l, r) = self.points();
+        l as i64 | (r as i64) << 1 | if self.vertical { 4 } else { 0 }
+    }
+
     /// The style with Automatic resolved from the I/O type: (point at the left end, point at the right end).
     pub fn points(&self) -> (bool, bool) {
         match self.style {

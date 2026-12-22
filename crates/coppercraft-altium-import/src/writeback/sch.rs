@@ -671,6 +671,8 @@ fn add(doc: &mut SchDoc, kids: &[Vec<usize>], refs: &[(usize, &Item)], it: &Kind
             set_at(&mut r, p.at);
             put_text(&mut r, "NAME", &p.name)?;
             set_int(&mut r, "IOTYPE", index_of(&IO, &p.io));
+            set_int(&mut r, "STYLE", p.style_code());
+            set_int(&mut r, "ALIGNMENT", p.align.code());
             set_coord(&mut r, "WIDTH", e5(p.width));
             set_coord(&mut r, "HEIGHT", e5(p.height));
         }

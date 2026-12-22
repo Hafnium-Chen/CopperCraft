@@ -29,6 +29,27 @@ impl Shell {
         }
     }
 
+    /// The Navigator's rows for a documents view. Compiling the project walks every part and pin,
+    /// so it is done once per edit, not per frame.
+    fn pn_nav(&mut self, view: usize) -> Result<Value, String> {
+        let key = (self.session.edits, view.min(2));
+        if self.pn.nav_cache.as_ref().is_none_or(|(k, _)| *k != key) {
+            let r = self.session.run("project.navigator", json!({"view": VIEWS[key.1].0})).map_err(|e| e.to_string());
+            self.pn.nav_cache = Some((key, r));
+        }
+        self.pn.nav_cache.as_ref().map(|(_, r)| r.clone()).unwrap_or_else(|| Err(String::new()))
+    }
+
+    /// The net under a picked object, looked up once per edit.
+    fn pn_net(&mut self, sheet: usize, id: u64) -> Result<Value, String> {
+        let key = (self.session.edits, sheet, id);
+        if self.pn.net_cache.as_ref().is_none_or(|(k, _)| *k != key) {
+            let r = self.session.run("sch.navigator.net", json!({"sheet": sheet, "id": id})).map_err(|e| e.to_string());
+            self.pn.net_cache = Some((key, r));
+        }
+        self.pn.net_cache.as_ref().map(|(_, r)| r.clone()).unwrap_or_else(|| Err(String::new()))
+    }
+
     pub(super) fn pn_nav_sch(&mut self, ui: &mut Ui) {
         let Some(si) = self.pn_sheet() else { return };
         let mut acts: Vec<Act> = vec![];
@@ -41,10 +62,10 @@ impl Shell {
                 ui.selectable_value(&mut self.pn.nav_view, i, *label);
             }
         });
-        let nav = match self.session.run("project.navigator", json!({"view": VIEWS[self.pn.nav_view.min(2)].0})) {
+        let nav = match self.pn_nav(self.pn.nav_view) {
             Ok(v) => v,
             Err(e) => {
-                ui.label(e.to_string());
+                ui.label(e);
                 return;
             }
         };
@@ -58,7 +79,7 @@ impl Shell {
                 None => {
                     ui.weak("Click a wire, net label, port or power port on the sheet.");
                 }
-                Some((sheet, id)) => match self.session.run("sch.navigator.net", json!({"sheet": sheet, "id": id})) {
+                Some((sheet, id)) => match self.pn_net(sheet, id) {
                     Ok(n) => {
                         let pins = n["pins"].as_array().cloned().unwrap_or_default();
                         ui.strong(format!("Net {}  ({} pins)", text(&n, "name"), pins.len()));
@@ -203,5 +224,43 @@ impl Shell {
         for a in acts {
             a(self);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn shell() -> Shell {
+        let mut s = Shell::new(&egui::Context::default(), None);
+        s.session.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["1000mil", "1000mil"], "designator": "R1"})).unwrap();
+        s
+    }
+
+    #[test]
+    fn the_navigator_is_compiled_once_per_edit() {
+        let mut s = shell();
+        let first = s.pn_nav(0).unwrap();
+        s.session.project.sheets[0].name = "changed behind the cache".into();
+        assert_eq!(s.pn_nav(0).unwrap(), first, "no edit, so the cached rows are served");
+        assert_eq!(s.pn.nav_cache.as_ref().unwrap().0, (s.session.edits, 0));
+        s.session.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["2000mil", "1000mil"], "designator": "R2"})).unwrap();
+        s.pn_nav(0).unwrap();
+        assert_eq!(s.pn.nav_cache.as_ref().unwrap().0, (s.session.edits, 0), "an edit rebuilds the rows");
+        s.pn_nav(1).unwrap();
+        assert_eq!(s.pn.nav_cache.as_ref().unwrap().0, (s.session.edits, 1));
+    }
+
+    #[test]
+    fn the_picked_net_is_looked_up_once_per_edit() {
+        let mut s = shell();
+        s.session.run("sch.place.wire", json!({"sheet": 0, "points": [["1000mil", "1000mil"], ["1500mil", "1000mil"]]})).unwrap();
+        let id = s.session.project.sheets[0].items.iter().find(|i| matches!(i.kind, sch::Kind::Wire { .. })).unwrap().id.0;
+        let first = s.pn_net(0, id);
+        assert!(first.is_ok(), "{first:?}");
+        assert_eq!(s.pn.net_cache.as_ref().unwrap().0, (s.session.edits, 0, id));
+        s.session.run("sch.place.wire", json!({"sheet": 0, "points": [["1500mil", "1000mil"], ["2000mil", "1000mil"]]})).unwrap();
+        s.pn_net(0, id).ok();
+        assert_eq!(s.pn.net_cache.as_ref().unwrap().0, (s.session.edits, 0, id), "an edit looks the net up again");
     }
 }

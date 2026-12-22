@@ -35,8 +35,6 @@ pub enum Only {
     /// Parts whose designator still ends in `?`.
     #[default]
     Unannotated,
-    /// The parts a Reset Schematic Designators left open: the same set as `unannotated`.
-    Reset,
     /// Every part that is not locked, numbered again.
     All,
 }
@@ -65,16 +63,18 @@ pub fn locked(c: &sch::Component) -> bool {
     coppercraft_model::param(&c.params, "DesignatorLocked").is_some_and(|v| v.eq_ignore_ascii_case("true") || v == "T")
 }
 
+/// Prefix of a designator: drop `?`, a numbered tail and any letter suffix after the number.
+pub fn prefix(d: &str) -> String {
+    let d = d.trim_end_matches('?');
+    let lettered = d.trim_end_matches(|c: char| c.is_ascii_alphabetic());
+    let d = if lettered.ends_with(|c: char| c.is_ascii_digit()) { lettered } else { d };
+    d.trim_end_matches(|c: char| c.is_ascii_digit()).to_string()
+}
+
 /// (sheet, item index, new designator) for each part the options would change.
 pub fn plan(project: &coppercraft_model::Project, o: &Opts) -> Vec<(usize, usize, String)> {
     let in_scope = |si: usize| o.sheets.is_empty() || o.sheets.contains(&si);
-    // Prefix of a designator: drop `?`, a numbered tail and any letter suffix after the number.
-    let strip = |d: &str| -> String {
-        let d = d.trim_end_matches('?');
-        let lettered = d.trim_end_matches(|c: char| c.is_ascii_alphabetic());
-        let d = if lettered.ends_with(|c: char| c.is_ascii_digit()) { lettered } else { d };
-        d.trim_end_matches(|c: char| c.is_ascii_digit()).to_string()
-    };
+    let strip = prefix;
     let wanted = |c: &sch::Component| !locked(c) && (o.only == Only::All || c.designator.ends_with('?'));
     // Names that stay are taken; the rest are numbered in reading order, sheet by sheet.
     let mut used: HashSet<String> = HashSet::new();

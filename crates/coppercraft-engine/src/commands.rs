@@ -662,15 +662,29 @@ cmd!(SCH_SET_PARAM, "sch.set_param", "Set Parameter", "Set a component's designa
             }
             (None, None) => return Err(Error::Refused("say which component: `designator` (\"R1\") or `sheet` and `id`".into())),
         };
-        if a.name.eq_ignore_ascii_case("designator") {
-            rename_sch_component(s, sheet, id, &a.value)?;
-        } else {
-            let item = sheet_mut(s, sheet)?.items.iter_mut().find(|i| i.id == Id(id)).ok_or_else(|| Error::Refused(format!("no item {id} on sheet {sheet}")))?;
-            let sch::Kind::Component(c) = &mut item.kind else { return Err(Error::Refused("not a component".into())) };
-            sheets::set_param(&mut c.params, &sheets::canonical(&a.name), a.value);
-        }
+        set_sch_param(s, sheet, id, &a.name, a.value)?;
         Ok(json!({}))
     });
+
+/// Set a parameter on a schematic part and on every other unit of its package (a multi-part
+/// component shares them); `Designator` renames them all.
+pub(crate) fn set_sch_param(s: &mut Session, sheet: usize, id: u64, name: &str, value: String) -> Result<()> {
+    if name.eq_ignore_ascii_case("designator") {
+        return rename_sch_component(s, sheet, id, &value);
+    }
+    let item = sheet_mut(s, sheet)?.items.iter().find(|i| i.id == Id(id)).ok_or_else(|| Error::Refused(format!("no item {id} on sheet {sheet}")))?;
+    let sch::Kind::Component(c) = &item.kind else { return Err(Error::Refused("not a component".into())) };
+    let (lib, des, multi) = (c.lib_ref.clone(), c.designator.clone(), c.part_count > 1);
+    let name = sheets::canonical(name);
+    for it in s.project.sheets.iter_mut().flat_map(|sh| &mut sh.items) {
+        if let sch::Kind::Component(u) = &mut it.kind
+            && (it.id == Id(id) || (multi && u.designator == des && u.lib_ref == lib && u.part_count > 1))
+        {
+            sheets::set_param(&mut u.params, &name, value.clone());
+        }
+    }
+    Ok(())
+}
 
 /// Rename all units of the selected schematic component's package.
 pub(crate) fn rename_sch_component(s: &mut Session, sheet: usize, id: u64, name: &str) -> Result<()> {

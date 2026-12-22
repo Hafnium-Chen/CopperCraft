@@ -134,16 +134,7 @@ cmd!(SCH_PARAMS_APPLY, "sch.parameters.apply", "Accept Parameter Changes", "Para
                 continue;
             }
             order.push(json!({"designator": c.designator, "sheet": sheet, "id": id, "name": name, "from": from, "to": ch.value}));
-            if name.eq_ignore_ascii_case("Designator") {
-                super::rename_sch_component(&mut draft, sheet, id, &ch.value)?;
-            } else {
-                let (lib, des, multi) = (c.lib_ref.clone(), c.designator.clone(), c.part_count > 1);
-                for it in draft.project.sheets.iter_mut().flat_map(|sh| &mut sh.items) {
-                    if let sch::Kind::Component(u) = &mut it.kind && (it.id == Id(id) || (multi && u.designator == des && u.lib_ref == lib && u.part_count > 1)) {
-                        set_param(&mut u.params, &name, ch.value.clone());
-                    }
-                }
-            }
+            super::set_sch_param(&mut draft, sheet, id, &name, ch.value.clone())?;
         }
         if !a.preview && !order.is_empty() {
             s.project = draft.project;

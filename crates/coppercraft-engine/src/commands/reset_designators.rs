@@ -15,7 +15,7 @@ fn unnumbered(designator: &str) -> Option<String> {
     if designator.is_empty() || designator.contains('?') {
         return None;
     }
-    let prefix = designator.trim_end_matches(|c: char| c.is_ascii_digit());
+    let prefix = super::annotate::prefix(designator);
     (!prefix.is_empty()).then(|| format!("{prefix}?"))
 }
 
@@ -41,12 +41,15 @@ cmd!(SCH_RESET_DESIGNATORS, "sch.tools.annotation.reset_schematic_designators", 
     example: json!({}),
     run: |s, _| Ok(reset(s, |_, _, _| true)));
 
-cmd!(SCH_FORCE_ANNOTATE, "sch.tools.annotation.force_annotate_all_schematics", "Force Annotate All Schematics", "Number every part again from 1, ignoring the designators they have now: reset them all to prefix and `?`, then annotate sheet by sheet, top to bottom then left to right. One undo step. The board follows on the next Update PCB.", edits: true,
+cmd!(SCH_FORCE_ANNOTATE, "sch.tools.annotation.force_annotate_all_schematics", "Force Annotate All Schematics", "Number every part again from 1, ignoring the designators they have now: Annotate with `only: all` (it takes the same options: order, start_index, suffix, sheets, preview). One undo step. The board follows on the next Update PCB.", edits: true,
     example: json!({}),
     run: |s, v| {
-        let r = reset(s, |_, _, _| true);
-        let a = (super::SCH_ANNOTATE.run)(s, v)?;
-        Ok(json!({"reset": r["reset"], "annotated": a["annotated"]}))
+        // The same run as Annotate with every unlocked part wanted, so the options (order, start index, suffix, sheets) apply.
+        let mut v = v;
+        if let Some(o) = v.as_object_mut() {
+            o.insert("only".into(), json!("all"));
+        }
+        (super::SCH_ANNOTATE.run)(s, v)
     });
 
 cmd!(SCH_RESET_DUPLICATES, "sch.tools.annotation.reset_duplicate_schematic_designators", "Reset Duplicate Schematic Designators", "Where two parts share a designator, keep it on the first (top sheet, then top to bottom, left to right) and take the others back to prefix and `?`. Units of one multi-unit part sharing a designator are not duplicates. Run sch.tools.annotate afterwards.", edits: true,
@@ -124,7 +127,7 @@ mod tests {
     fn force_annotate_numbers_from_one() {
         let mut s = setup();
         let r = s.run("sch.tools.annotation.force_annotate_all_schematics", json!({})).unwrap();
-        assert_eq!(r["reset"], 5, "{r}");
+        assert!(r["annotated"].as_u64().unwrap_or(0) >= 3, "{r}");
         let n = names(&s);
         assert!(n.iter().all(|d| !d.contains('?')), "{n:?}");
         assert!(n.contains(&"R1".to_string()) && n.contains(&"R2".to_string()) && n.contains(&"R3".to_string()) && n.contains(&"C1".to_string()), "{n:?}");

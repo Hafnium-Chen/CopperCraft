@@ -311,7 +311,7 @@ fn marks(
                 }
             }
             Kind::Port(p) => {
-                let r = coppercraft_render::port_outline(p).into_iter().collect();
+                let r = p.shape().into_iter().collect();
                 m.ports.push(PortMark { name: p.name.clone(), rect: r, group: nets.port_groups.get(&(si, it.id)).copied() });
                 if let Some(n) = net {
                     m.nets.push((n, r));

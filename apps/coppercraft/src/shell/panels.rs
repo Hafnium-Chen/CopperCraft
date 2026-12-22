@@ -88,6 +88,9 @@ pub struct State {
     nav_view: usize,
     nav_interactive: bool,
     nav_zoom: bool,
+    /// Compiled once per edit: the Navigator's rows for (edit count, view), and Interactive Navigation's net for (edit count, sheet, item).
+    nav_cache: Option<((u64, usize), Result<serde_json::Value, String>)>,
+    net_cache: Option<((u64, usize, u64), Result<serde_json::Value, String>)>,
     filter: String,
     pub show: Show,
     drc: Option<Vec<Found>>,
