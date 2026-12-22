@@ -465,15 +465,31 @@ mod tests {
     }
 
     #[test]
-    fn exports_that_cannot_write_removed_pads_refuse_or_warn() {
+    fn exports_leave_removed_pads_out_or_say_they_cannot() {
         let mut s = usb_led();
         s.run("pcb.stackup", json!({"board": 0, "layers": 4})).unwrap();
         s.run("pcb.tools.remove_unused_pad_shapes", json!({"all": true})).unwrap();
         let n = s.project.boards[0].stripped_count();
         assert!(n > 0);
         let dir = std::env::temp_dir().join(format!("coppercraft-stripped-exports-{}", std::process::id()));
-        let e = s.run("export.ipc2581", json!({"path": dir})).unwrap_err().to_string();
-        assert!(e.contains(&format!("{n} vias or pads")) && e.contains("restore"), "{e}");
+        // IPC-2581 writes the pads as removed: a stripped via is on the top layer's copper there
+        // and not on the inner layer's.
+        let file = dir.join("x.xml");
+        s.run("export.ipc2581", json!({"path": file})).unwrap();
+        let b = &s.project.boards[0];
+        let (at, layer) = b.items.iter().find_map(|i| match &i.kind {
+            pcb::Kind::Via(v) => b.stripped_layers(i.id, None).first().map(|l| (v.at, *l)),
+            _ => None,
+        }).unwrap();
+        let name = |l: pcb::Layer| b.stack.layers.iter().find(|x| x.layer == Some(l)).unwrap().name.clone();
+        let xml = std::fs::read_to_string(&file).unwrap();
+        let mm = |v: i64| {
+            let t = format!("{:.6}", v as f64 / 1e6).trim_end_matches('0').to_string();
+            if t.ends_with('.') { format!("{t}0") } else { t }
+        };
+        let flash = format!("<Location x=\"{}\" y=\"{}\"/>", mm(at.x), mm(at.y));
+        let has = |l: pcb::Layer| xml.split("<LayerFeature ").find(|x| x.starts_with(&format!("layerRef=\"{}\"", name(l)))).is_some_and(|x| x.split("</LayerFeature>").next().unwrap().contains(&flash));
+        assert!(has(pcb::Layer::Copper(0)) && !has(layer), "{flash}");
         for id in ["export.kicad", "export.altium"] {
             let r = s.run(id, json!({"dir": dir.join(id)})).unwrap();
             assert!(r["warnings"].to_string().contains(&format!("{n} vias or pads")), "{id}: {r}");
@@ -481,7 +497,6 @@ mod tests {
         // Layer 2 of 4 becomes the bottom of 2: no pad there may stay removed.
         s.run("pcb.stackup", json!({"board": 0, "layers": 2})).unwrap();
         assert!(s.project.boards[0].stripped.is_empty());
-        s.run("export.ipc2581", json!({"path": dir})).unwrap();
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -345,11 +345,6 @@ pub fn write(project: &Project, bi: usize, variant: Option<&str>, when: &str, wa
         return Err("the board has no outline (Design > Board Shape first)".into());
     }
     coppercraft_gerber::check_vias(board)?;
-    // This writer draws every pad on every layer: copper a stripped pad left room for would short.
-    let stripped = if board.arrays.is_empty() { board.stripped_count() } else { coppercraft_model::panel::flatten(project, bi)?.stripped_count() };
-    if stripped > 0 {
-        return Err(format!("{stripped} vias or pads have unused pad shapes removed, which IPC-2581 export cannot write yet: it would draw full pads that can short. Export Gerbers instead (export.gerbers), or put the pads back with pcb.tools.remove_unused_pad_shapes {{\"all\": true, \"restore\": true}} (on each board of a panel) and run DRC again"));
-    }
     warnings.extend(coppercraft_gerber::blind_warning(board).filter(|w| !warnings.contains(w)));
     let var = variant.and_then(|v| project.variants.iter().find(|x| x.name == v));
     if let (Some(v), None) = (variant, var) {
