@@ -479,15 +479,21 @@ impl Shell {
         let variant = self.session.project.active_variant().map_or("[No Variations]: every part fitted".to_string(), |v| format!("Variant {}", v.name));
         ui.weak(format!("{}, {variant}", self.session.project.boards[board].name));
         ui.separator();
-        let r = if self.pn.bom_pnp {
-            self.session.run("reports.pick_place", json!({"board": board, "units": if self.units_mm { "mm" } else { "mil" }}))
+        let (cmd, params) = if self.pn.bom_pnp {
+            ("reports.pick_place", json!({"board": board, "units": if self.units_mm { "mm" } else { "mil" }}))
         } else {
-            self.session.run("reports.bill_of_materials", json!({"board": board, "group": !self.pn.bom_flat, "columns": self.pn.bom_cols, "group_by": self.pn.bom_group_by}))
+            ("reports.bill_of_materials", json!({"board": board, "group": !self.pn.bom_flat, "columns": self.pn.bom_cols, "group_by": self.pn.bom_group_by}))
         };
-        let v = match r {
-            Ok(v) => v,
+        // Worked out again when the design or the request changes, not on every frame.
+        let key = (self.session.edits, self.session.project_replacement(), format!("{cmd} {params}"));
+        if self.pn.bom_table.as_ref().is_none_or(|(k, _)| *k != key) {
+            let r = self.session.run(cmd, params).map_err(|e| e.to_string());
+            self.pn.bom_table = Some((key, r));
+        }
+        let v = match &self.pn.bom_table.as_ref().expect("just set").1 {
+            Ok(v) => v.clone(),
             Err(e) => {
-                ui.weak(e.to_string());
+                ui.weak(e.as_str());
                 return;
             }
         };
