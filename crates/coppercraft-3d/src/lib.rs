@@ -11,7 +11,7 @@ pub mod simplify;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use cad_mesh::Mesh;
+pub use cad_mesh::Mesh;
 pub use cad_values::Vec3;
 use coppercraft_model::pcb;
 pub use solidcraft_viewport::{Camera, Rgb, Scene, SceneMesh, StandardView};
@@ -41,9 +41,15 @@ pub struct Piece {
 }
 
 impl Piece {
-    fn new(what: What, color: Rgb, mesh: Arc<Mesh>) -> Piece {
+    pub fn new(what: What, color: Rgb, mesh: Arc<Mesh>) -> Piece {
         let bounds = local_bounds(&mesh);
         Piece { what, color, mesh, xf: None, bounds }
+    }
+
+    /// A piece drawn through `xf`, its box taken from the mesh.
+    pub fn at(what: What, color: Rgb, mesh: Arc<Mesh>, xf: Xf) -> Piece {
+        let local = local_bounds(&mesh);
+        Piece::placed(what, color, mesh, xf, &local)
     }
 
     fn placed(what: What, color: Rgb, mesh: Arc<Mesh>, xf: Xf, local: &Bounds) -> Piece {
