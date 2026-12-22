@@ -270,8 +270,10 @@ impl Shell {
             m.source = "Electrical Rules Check".into();
             m.sch = target;
             // A marker only takes effect on the pin or edge ERC names, not on a guessed centre.
-            let exact = x["at"]["x"].is_i64() || x["items"].as_array().into_iter().flatten().any(|r| r["pin"].is_string());
-            m.waive = x["kind"].as_str().filter(|k| exact && NO_ERC_RULES.iter().any(|(rule, _)| rule == k)).map(str::to_string);
+            let pin = x["items"].as_array().into_iter().flatten().find_map(|r| r["pin"].as_str());
+            let exact = x["at"]["x"].is_i64() || pin.is_some();
+            m.waive = x["kind"].as_str().filter(|k| exact && NO_ERC_RULES.iter().any(|(rule, _)| rule == k))
+                .map(|k| (k.to_string(), pin.map_or_else(|| "this sheet entry".into(), |p| format!("pin {p}"))));
         }
         if list.is_empty() {
             self.messages.note(Sev::Info, Kind::Erc, "", "No electrical rule violations".into()).source = "Electrical Rules Check".into();
@@ -367,10 +369,35 @@ mod tests {
             assert!(before > 0);
             shell.messages.items.clear();
             shell.run_erc();
-            let row = shell.messages.items.iter().find(|m| m.waive.as_deref() == Some("unconnected_pin")).expect("a row that can be waived");
-            let ((sheet, at), kind) = (row.sch.unwrap(), row.waive.clone());
+            let row = shell.messages.items.iter().find(|m| m.waive.as_ref().is_some_and(|w| w.0 == "unconnected_pin")).expect("a row that can be waived");
+            let ((sheet, at), kind) = (row.sch.unwrap(), row.waive.clone().map(|w| w.0));
             shell.place_no_erc(sheet, at, kind.filter(|_| specific));
             assert_eq!(unconnected(&mut shell), before - 1, "specific: {specific}");
+        }
+    }
+
+    #[test]
+    fn every_kind_offered_a_generic_no_erc_is_silenced_by_one() {
+        let offered: Vec<_> = NO_ERC_RULES.iter().map(|(rule, _)| *rule).filter(|k| super::super::msgs::generic_waives(k)).collect();
+        assert_eq!(offered, ["unconnected_pin", "single_pin_net"]);
+        for kind in offered {
+            let mut shell = Shell::new(&egui::Context::default(), None);
+            shell.engine("sch.sheet.add", json!({"name": "Main"})).unwrap();
+            shell.engine("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["2000mil", "3000mil"], "designator": "R1"})).unwrap();
+            if kind == "single_pin_net" {
+                let erc = shell.engine("sch.erc", json!({})).unwrap();
+                let pin = erc["violations"].as_array().unwrap().iter().find(|v| v["items"][0]["pin"] == "R1.1").unwrap();
+                shell.engine("sch.place.net_label", json!({"sheet": 0, "at": [pin["at"]["x"], pin["at"]["y"]], "text": "LONE"})).unwrap();
+            }
+            let count = |s: &mut Shell| s.engine("sch.erc", json!({})).unwrap()["violations"].as_array().unwrap().iter().filter(|v| v["kind"] == kind).count();
+            let before = count(&mut shell);
+            assert!(before > 0, "{kind}");
+            shell.run_erc();
+            let row = shell.messages.items.iter().find(|m| m.waive.as_ref().is_some_and(|w| w.0 == kind)).expect(kind);
+            assert!(row.waive.as_ref().unwrap().1.starts_with("pin R1."), "{kind}");
+            let (sheet, at) = row.sch.unwrap();
+            shell.place_no_erc(sheet, at, None);
+            assert_eq!(count(&mut shell), before - 1, "{kind}");
         }
     }
 
