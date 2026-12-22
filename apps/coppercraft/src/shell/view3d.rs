@@ -35,7 +35,7 @@ struct PendingScene {
 
 impl PendingScene {
     fn start(
-        index: usize, key: BuildKey, board: pcb::Board, project: Project, mut cache: BodyCache,
+        index: usize, key: BuildKey, board: coppercraft_model::Shared<pcb::Board>, project: Project, mut cache: BodyCache,
         ctx: egui::Context, timing_note: &'static str,
     ) -> std::io::Result<Self> {
         let (tx, result) = mpsc::channel();
