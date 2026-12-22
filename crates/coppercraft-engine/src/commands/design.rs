@@ -286,7 +286,7 @@ fn board_bbox(b: &pcb::Board) -> Rect {
     }).collect()
 }
 
-cmd!(PCB_UPDATE, "pcb.update_from_schematic", "Update PCB Document", "Bring the board in line with the schematic: add missing footprints (packed in rows to the right of the board, one block per sheet), remove ones no longer in the schematic, and set every pad's net.", edits: true,
+cmd!(PCB_UPDATE, "pcb.update_from_schematic", "Update PCB Document", "Bring the board in line with the schematic: add missing footprints (packed in rows to the right of the board, one block per sheet), remove ones no longer in the schematic, and set every pad's net. Parts with no footprint (symbol-only) stay off the board and are listed in `no_footprint`.", edits: true,
     example: json!({"board": 0}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -312,6 +312,19 @@ cmd!(PCB_UPDATE, "pcb.update_from_schematic", "Update PCB Document", "Bring the 
         let mut order: Vec<usize> = (0..wanted.len()).collect();
         order.sort_by_key(|&i| (sheet_of[i], designator_key(&wanted[i].designator)));
         let (wanted, sheet_of): (Vec<sch::Component>, Vec<usize>) = order.into_iter().map(|i| (wanted[i].clone(), sheet_of[i])).unzip();
+        // A symbol-only part (a net tie, a drawing symbol, an imported part with no footprint)
+        // has nothing to put on the board; it is listed in the answer instead.
+        let mut no_footprint = vec![];
+        let (mut kept, mut kept_sheets) = (vec![], vec![]);
+        for (c, si) in wanted.into_iter().zip(sheet_of) {
+            if s.library.get(&c.lib_ref).is_some_and(|p| p.symbol_only()) {
+                no_footprint.push(c.designator);
+            } else {
+                kept.push(c);
+                kept_sheets.push(si);
+            }
+        }
+        let (wanted, sheet_of) = (kept, kept_sheets);
         let mut footprints = vec![];
         for c in &wanted {
             let part = s.library.get(&c.lib_ref).ok_or_else(|| Error::Refused(format!("{}: part `{}` is not in the library", c.designator, c.lib_ref)))?;
@@ -381,7 +394,7 @@ cmd!(PCB_UPDATE, "pcb.update_from_schematic", "Update PCB Document", "Bring the 
                 }
             }
         }
-        Ok(json!({"added": added, "removed": removed, "pads_changed": changed, "params_changed": params_changed, "nets": netlist.nets.len(), "warnings": netlist.warnings}))
+        Ok(json!({"added": added, "removed": removed, "pads_changed": changed, "params_changed": params_changed, "nets": netlist.nets.len(), "warnings": netlist.warnings, "no_footprint": no_footprint}))
     });
 
 cmd!(PCB_OUTLINE_RECT, "pcb.outline.rect", "Board Shape: Rectangle", "Make the board outline a rectangle from corner `a` to corner `b`, with optional rounded corners.", edits: true,

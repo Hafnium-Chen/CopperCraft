@@ -353,6 +353,12 @@ pub fn harvest(paths: &[PathBuf], only: &[String]) -> Result<Harvest, Error> {
         // The part's own board footprint when it was placed, else the library one it names.
         let own = (!s.unique_id.is_empty()).then(|| f.placed.iter().find(|(u, fp)| u.ends_with(s.unique_id.as_str()) && (s.footprints.is_empty() || s.footprints.contains(&fp.name)))).flatten().map(|(_, fp)| fp.clone());
         let fp = own.or_else(|| s.footprints.iter().find_map(|n| f.fps.get(n).and_then(|v| v.first().cloned())));
+        // A symbol with pins and no footprint is a legal Altium part (a net tie, a generic
+        // symbol): it comes over as a symbol-only part, which the rule check flags.
+        let fp = match fp {
+            None if s.footprints.is_empty() && s.units.iter().any(|u| !u.pins.is_empty()) => Some(Footprint::default()),
+            other => other,
+        };
         let Some(fp) = fp else {
             let why = if s.units.iter().all(|u| u.pins.is_empty()) && s.footprints.is_empty() {
                 "has no pins and no footprint (a drawing such as a title block)".to_string()
@@ -360,8 +366,12 @@ pub fn harvest(paths: &[PathBuf], only: &[String]) -> Result<Harvest, Error> {
             out.skipped.push((s.lib_ref, why));
             continue;
         };
-        if let Err(e) = pairing(&s.units, &fp) {
+        if let Err(e) = (!fp.name.is_empty()).then(|| pairing(&s.units, &fp)).unwrap_or(Ok(())) {
             out.skipped.push((s.lib_ref, e));
+            continue;
+        }
+        if s.lib_ref.is_empty() && fp.name.is_empty() {
+            out.skipped.push((String::new(), "has no name and no footprint".to_string()));
             continue;
         }
         let mut id = if s.lib_ref.is_empty() { fp.name.clone() } else { s.lib_ref.clone() };
@@ -389,6 +399,10 @@ pub fn harvest(paths: &[PathBuf], only: &[String]) -> Result<Harvest, Error> {
             ..Part::default()
         };
         by_id.insert(id, part);
+    }
+    let symbol_only = by_id.values().filter(|p| p.symbol_only()).count();
+    if symbol_only > 0 {
+        out.warnings.push(format!("{symbol_only} parts are symbol-only (they name no footprint): they place on schematics, stay off the board, and sch.tools.component_rule_check flags them"));
     }
     if f.dropped_models > 0 {
         out.warnings.push(format!("{} 3D models were left out (the body outlines and heights are kept)", f.dropped_models));

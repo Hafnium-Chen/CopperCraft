@@ -512,6 +512,30 @@ mod tests {
     }
 
     #[test]
+    fn symbol_only_parts_place_stay_off_the_board_and_are_flagged() {
+        let d = dir("symonly");
+        let mut s = Session::default();
+        let mut p = s.library.get("RES-0603").unwrap().clone();
+        (p.id, p.footprint, p.mpn) = ("NET-TIE".into(), Default::default(), String::new());
+        assert!(p.symbol_only());
+        s.library.add([p]);
+        s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
+        s.run("sch.place.part", json!({"sheet": 0, "part": "NET-TIE", "at": ["1000mil", "1000mil"], "designator": "NT1"})).unwrap();
+        s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["3000mil", "1000mil"], "designator": "R1"})).unwrap();
+        s.run("pcb.board.add", json!({"name": "PCB1"})).unwrap();
+        let r = s.run("pcb.update_from_schematic", json!({})).unwrap();
+        assert_eq!(r["no_footprint"], json!(["NT1"]), "{r}");
+        assert_eq!(r["added"].as_array().map_or(0, |a| a.len()), 1, "{r}");
+        let c = s.run("sch.tools.component_rule_check", json!({})).unwrap().to_string();
+        assert!(c.contains("missing_footprint") && c.contains("NT1"), "{c}");
+        // A library file keeps it.
+        let path = d.join("sy.cclib");
+        coppercraft_parts::cclib::save(&path, &s.library.parts.iter().filter(|p| p.id == "NET-TIE").cloned().collect::<Vec<_>>()).unwrap();
+        let back = coppercraft_parts::cclib::load(&path).unwrap();
+        assert!(back.len() == 1 && back[0].symbol_only());
+    }
+
+    #[test]
     fn search_filters_limits_and_flags_duplicates() {
         let mut s = Session::default();
         let all = s.run("library.search", json!({})).unwrap();
