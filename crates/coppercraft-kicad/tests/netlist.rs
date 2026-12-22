@@ -203,7 +203,8 @@ fn kicad_reads_the_examples_netlists() {
 #[test]
 fn what_kicad_cannot_say_is_warned_about() {
     let mut p = flat();
-    p.variants.push(coppercraft_model::Variant { name: "Lite".into(), active: true, not_fitted: vec!["R1".into()], ..Default::default() });
+    p.variants.push(coppercraft_model::Variant { name: "Lite".into(), active: true, not_fitted: vec!["R1".into()], ..Default::default() }.into());
+    coppercraft_connect::variants::load(&mut p);
     let mut a = Draw::new(1, "A");
     std::mem::swap(&mut a.0, &mut p.sheets[0]);
     // R2 is under a compile mask; U1 has a supply pin that belongs to both of its units.

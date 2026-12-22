@@ -123,7 +123,7 @@ pub mod library;
 mod net;
 mod objects;
 mod netreports;
-mod variants;
+pub(crate) mod variants;
 mod paste;
 pub use paste::{PASTE_ARRAY_LIMIT, paste_array_copies, paste_array_position};
 pub mod part;
@@ -291,11 +291,14 @@ cmd!(PROJECT_OPEN, "project.open", "Open Project", "Open a .ccprj project, or a 
         #[derive(Deserialize)]
         struct A { path: std::path::PathBuf }
         let a: A = params("project.open", v)?;
-        let p = coppercraft_model::file::open(&a.path).map_err(|e| Error::Refused(e.to_string()))?;
+        let mut p = coppercraft_model::file::open(&a.path).map_err(|e| Error::Refused(e.to_string()))?;
+        let unmatched = coppercraft_connect::variants::load(&mut p);
         let recovery = crate::autosave::pending(Some(&a.path));
         let closed = close_parts(s);
         s.replace(p, Some(a.path));
-        let warnings: Vec<String> = s.project_lib_path().filter(|f| f.is_file()).and_then(|f| coppercraft_parts::cclib::load(&f).err().map(|e| format!("cannot read {}: {e}. Its parts are not loaded, and saving is refused while the design uses parts: mend the file or move it elsewhere", f.display()))).into_iter().collect();
+        let warnings: Vec<String> = s.project_lib_path().filter(|f| f.is_file()).and_then(|f| coppercraft_parts::cclib::load(&f).err().map(|e| format!("cannot read {}: {e}. Its parts are not loaded, and saving is refused while the design uses parts: mend the file or move it elsewhere", f.display()))).into_iter()
+            .chain(unmatched.into_iter().map(|(v, n)| format!("variant {v} names {n}, which is no part of the design: that entry applies to nothing (design.check lists it)")))
+            .collect();
         let mut out = json!({"recovery": recovery, "warnings": warnings});
         if !closed.is_empty() {
             out["parts_closed"] = json!(closed);

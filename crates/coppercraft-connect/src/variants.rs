@@ -1,0 +1,240 @@
+//! Which parts a stored variant is about. Entries name a schematic part by key, so nothing here
+//! goes by designator except reading a variant written by name.
+
+use crate::channels::{self, Design};
+use coppercraft_model::sch::Kind;
+use coppercraft_model::variant::covers;
+use coppercraft_model::{Id, PartRef, Param, Project, StoredVariant, Variant, designator_key, pcb};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+
+/// The keys of the sheets' parts.
+pub struct Index {
+    /// Every unit's key of each designator, the part's own (the lowest unit's) first.
+    units: BTreeMap<String, Vec<String>>,
+    of: HashMap<String, String>,
+}
+
+/// A part a variant can be about: its name, its key (empty when it has none) and, for a part on
+/// a board, its id there.
+#[derive(Clone, Copy)]
+pub struct Target<'a> {
+    pub name: &'a str,
+    pub key: &'a str,
+    pub id: Option<Id>,
+}
+
+impl Index {
+    /// `d` is [`channels::parts`] of the project.
+    pub fn new(d: &Design) -> Index {
+        let mut found: BTreeMap<&str, Vec<(u32, u64, &str)>> = BTreeMap::new();
+        for (sheet, i) in d.project.sheets.iter().zip(&d.instances) {
+            for item in &sheet.items {
+                if let Kind::Component(c) = &item.kind {
+                    found.entry(&c.designator).or_default().push((c.part, item.id.0, i.path.as_str()));
+                }
+            }
+        }
+        let units: BTreeMap<String, Vec<String>> = found.into_iter().map(|(d, mut u)| {
+            u.sort_unstable();
+            (d.to_string(), u.into_iter().map(|(_, id, path)| if path.is_empty() { id.to_string() } else { format!("{path}/{id}") }).collect())
+        }).collect();
+        let of = units.iter().flat_map(|(d, keys)| keys.iter().map(move |k| (k.clone(), d.clone()))).collect();
+        Index { units, of }
+    }
+
+    /// Every part of the sheets by designator, with its key.
+    pub fn parts(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.units.iter().map(|(d, keys)| (d.as_str(), keys[0].as_str()))
+    }
+
+    /// Every part of the sheets by designator, with the keys of all its units.
+    pub fn units(&self) -> impl Iterator<Item = (&str, &[String])> {
+        self.units.iter().map(|(d, keys)| (d.as_str(), keys.as_slice()))
+    }
+
+    pub fn key(&self, designator: &str) -> Option<&str> {
+        self.units.get(designator).map(|k| k[0].as_str())
+    }
+
+    /// The designator on the sheets of the part with key `key`.
+    pub fn name_of(&self, key: &str) -> Option<&str> {
+        self.of.get(key).map(String::as_str)
+    }
+
+    /// The key an entry for the part with key `key` is stored under: a part drawn once on a
+    /// sheet used once is that part in whatever channels its sheet comes to have (a bare item
+    /// id); one of several channels is that channel's.
+    pub fn entry_key(&self, key: &str) -> String {
+        let item = key.rsplit('/').next().unwrap_or(key);
+        let uses = self.of.keys().filter(|k| k.rsplit('/').next() == Some(item)).count();
+        if uses == 1 { item.to_string() } else { key.to_string() }
+    }
+
+    /// Whether `entry` is about the part with key `key`: the key itself or another of its units.
+    pub fn about(&self, entry: &str, key: &str) -> bool {
+        !key.is_empty() && (covers(entry, key) || self.name_of(key).is_some_and(|d| self.units[d].iter().any(|k| covers(entry, k))))
+    }
+
+    pub fn is(&self, r: &PartRef, t: Target) -> bool {
+        match r {
+            PartRef::Part { part, .. } => self.about(part, t.key),
+            PartRef::BoardPart { board_part, .. } => t.id == Some(*board_part),
+            PartRef::Legacy(_) | PartRef::Name { .. } => false,
+        }
+    }
+
+    /// The parts of `board`, or of the sheets (and those only on a board) with none.
+    fn targets<'a>(&'a self, project: &'a Project, board: Option<&'a pcb::Board>) -> Vec<Target<'a>> {
+        fn on(c: &pcb::Component) -> Target<'_> {
+            Target { name: &c.designator, key: &c.part, id: Some(c.id) }
+        }
+        match board {
+            Some(b) => b.components.iter().map(|c| on(c)).collect(),
+            None => {
+                let only = project.boards.iter().flat_map(|b| &b.components).filter(|c| c.part.is_empty() && !self.units.contains_key(&c.designator)).map(|c| on(c));
+                self.parts().map(|(name, key)| Target { name, key, id: None }).chain(only).collect()
+            }
+        }
+    }
+
+    /// `def` by designator, for `board`, or for the sheets with none.
+    pub fn view(&self, project: &Project, def: &StoredVariant, board: Option<&pcb::Board>) -> Variant {
+        let mut not_fitted: Vec<String> = vec![];
+        let mut overrides: Vec<(String, Param)> = vec![];
+        // An entry for one channel says more than one for all of them.
+        let mut ordered: Vec<&(PartRef, Param)> = def.overrides.iter().collect();
+        ordered.sort_by_key(|(r, _)| match r {
+            PartRef::Part { part, .. } => part.matches('/').count(),
+            _ => 0,
+        });
+        for t in self.targets(project, board) {
+            if def.not_fitted.iter().any(|r| self.is(r, t)) {
+                not_fitted.push(t.name.to_string());
+            }
+            for (_, q) in ordered.iter().filter(|(r, _)| self.is(r, t)) {
+                overrides.retain(|(d, o)| !(d == t.name && o.name.eq_ignore_ascii_case(&q.name)));
+                overrides.push((t.name.to_string(), q.clone()));
+            }
+        }
+        not_fitted.sort_by_cached_key(|d| designator_key(d));
+        not_fitted.dedup();
+        overrides.sort_by_cached_key(|(d, _)| designator_key(d));
+        Variant { name: def.name.clone(), not_fitted, overrides, active: def.active }
+    }
+
+    /// The entries of `def` that are about no part of the sheets, nor (for a part only on a
+    /// board) of any board.
+    pub fn dormant<'a>(&self, project: &Project, def: &'a StoredVariant) -> Vec<&'a PartRef> {
+        let mut out: Vec<&PartRef> = def.not_fitted.iter().chain(def.overrides.iter().map(|(r, _)| r)).filter(|r| match r {
+            PartRef::Part { part, .. } => !self.units.values().flatten().any(|k| covers(part, k)),
+            PartRef::BoardPart { board_part, .. } => !project.boards.iter().any(|b| b.components.iter().any(|c| c.id == *board_part)),
+            PartRef::Legacy(_) | PartRef::Name { .. } => true,
+        }).collect();
+        out.sort();
+        out.dedup();
+        out
+    }
+
+    /// The boards' parts that `r` still applies to, as (board, designator).
+    pub fn on_boards(&self, project: &Project, r: &PartRef) -> Vec<(String, String)> {
+        project.boards.iter().flat_map(|b| b.components.iter().filter(|c| self.is(r, Target { name: &c.designator, key: &c.part, id: Some(c.id) })).map(|c| (b.name.clone(), c.designator.clone()))).collect()
+    }
+}
+
+/// The variant called `name`, or the active one with none, by the designators of `board`, or of
+/// the sheets with no board.
+pub fn view(project: &Project, name: Option<&str>, board: Option<&pcb::Board>) -> Option<Variant> {
+    let def = match name {
+        Some(n) => project.variants.iter().find(|v| v.name == n),
+        None => project.active_variant(),
+    }?;
+    Some(Index::new(&channels::parts(project)).view(project, def, board))
+}
+
+/// The parts of `board` that have no key, so that no entry for a schematic part applies to them,
+/// when the schematic has a part of their name.
+pub fn unkeyed<'a>(index: &Index, board: &'a pcb::Board) -> Vec<&'a str> {
+    board.components.iter().filter(|c| c.part.is_empty() && index.key(&c.designator).is_some()).map(|c| c.designator.as_str()).collect()
+}
+
+/// Replace each name written on its own by the part it means: the schematic part of that name or
+/// with the Altium unique id `uids` gives it, the drawn part in every channel, what a board calls
+/// that, else it stays a name. Returns (variant, name) for those.
+pub fn resolve(project: &mut Project, uids: &BTreeMap<String, String>) -> Vec<(String, String)> {
+    let legacy = |r: &PartRef| matches!(r, PartRef::Legacy(_));
+    if !project.variants.iter().any(|v| v.not_fitted.iter().chain(v.overrides.iter().map(|(r, _)| r)).any(legacy)) {
+        return vec![];
+    }
+    let found: BTreeMap<String, Vec<PartRef>> = {
+        let d = channels::parts(project);
+        let index = Index::new(&d);
+        let channels = d.channels_of();
+        let mut by_uid: HashMap<&str, BTreeSet<&str>> = HashMap::new();
+        for (_, c) in d.project.sch_components().filter(|(_, c)| !c.unique_id.is_empty()) {
+            by_uid.entry(&c.unique_id).or_default().insert(&c.designator);
+        }
+        let of = |name: &str| -> Vec<PartRef> {
+            let part = |key: &str| PartRef::Part { part: index.entry_key(key), was: name.to_string() };
+            // A drawn name on a repeated sheet is that part in every channel.
+            let drawn = |names: &[&str]| names.first().and_then(|n| index.key(n)).map(|k| part(k.rsplit('/').next().unwrap_or(k)));
+            if let Some(names) = uids.get(name).and_then(|u| by_uid.get(u.rsplit('\\').next().unwrap_or(u)).or_else(|| by_uid.get(u.as_str()))) {
+                // In several channels the id does not say which: the name has to.
+                if names.len() == 1 {
+                    return names.first().and_then(|n| index.key(n)).map(part).into_iter().collect();
+                }
+            }
+            if let Some(key) = index.key(name) {
+                return vec![part(key)];
+            }
+            if let Some(r) = channels.get(name).and_then(|n| drawn(&n.iter().map(String::as_str).collect::<Vec<_>>())) {
+                return vec![r];
+            }
+            let mut on: Vec<PartRef> = project.boards.iter().flat_map(|b| &b.components).filter(|c| c.designator == name).map(|c| if c.part.is_empty() { PartRef::BoardPart { board_part: c.id, was: name.to_string() } } else { part(&c.part) }).collect();
+            on.sort();
+            on.dedup();
+            on
+        };
+        project.variants.iter().flat_map(|v| v.not_fitted.iter().chain(v.overrides.iter().map(|(r, _)| r))).filter(|r| legacy(r)).map(|r| (r.was().to_string(), of(r.was()))).collect()
+    };
+    let mut unmatched = vec![];
+    for v in &mut project.variants {
+        let mut new = |r: &PartRef, variant: &str| -> Vec<PartRef> {
+            let PartRef::Legacy(n) = r else { return vec![r.clone()] };
+            match found.get(n).filter(|f| !f.is_empty()) {
+                Some(f) => f.clone(),
+                None => {
+                    let line = (variant.to_string(), n.clone());
+                    if !unmatched.contains(&line) {
+                        unmatched.push(line);
+                    }
+                    vec![PartRef::Name { name: n.clone() }]
+                }
+            }
+        };
+        v.not_fitted = v.not_fitted.iter().flat_map(|r| new(r, &v.name)).collect();
+        v.overrides = v.overrides.iter().flat_map(|(r, q)| new(r, &v.name).into_iter().map(|r| (r, q.clone()))).collect();
+    }
+    unmatched
+}
+
+/// Ready a project that was just read: key the board parts that have no key, then resolve
+/// variant entries written by name.
+pub fn load(project: &mut Project) -> Vec<(String, String)> {
+    if project.boards.iter().any(|b| b.components.iter().any(|c| c.part.is_empty())) {
+        let mut boards = std::mem::take(&mut project.boards);
+        {
+            let d = channels::parts(project);
+            for b in &mut boards {
+                if b.components.iter().any(|c| c.part.is_empty()) {
+                    let mut new = (**b).clone();
+                    channels::key_board(&d, &mut new);
+                    if new != **b {
+                        *b = new.into();
+                    }
+                }
+            }
+        }
+        project.boards = boards;
+    }
+    resolve(project, &BTreeMap::new())
+}

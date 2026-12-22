@@ -122,55 +122,6 @@ pub(super) fn known(b: &pcb::Board, wanted: &[Want], gone: &[Id], ids: &BTreeMap
         if one { "looks like a part" } else { "look like parts" }, if one { "it" } else { "them" }, if one { "it" } else { "them" })))
 }
 
-/// The names of a board's channel parts, by link.
-pub(super) fn linked(b: &pcb::Board) -> BTreeMap<String, String> {
-    b.components.iter().filter(|c| linked_item(&c.unique_id).is_some()).map(|c| (c.unique_id.clone(), c.designator.clone())).collect()
-}
-
-/// Carry what [`follow`] did on board `board` into the variants: entries of renamed parts follow
-/// them, entries of parts `gone` with their channel go too, and an entry for a part that is now
-/// in several channels goes to each. The boards share the variants, so when another board already
-/// follows the schematic its update has done this, and names the design has now are left alone.
-/// `was` is [`linked`] before the update. Returns a warning when the boards were at different
-/// stages, so that an entry could mean either board's part.
-pub(super) fn follow_variants(p: &mut Project, board: usize, was: &BTreeMap<String, String>, renames: &[(String, String)], gone: &[String], wanted: &[Want]) -> Option<String> {
-    if p.variants.iter().all(|v| v.not_fitted.is_empty() && v.overrides.is_empty()) {
-        return None;
-    }
-    let (mut done, mut unsure) = (false, None);
-    if !renames.is_empty() || !gone.is_empty() {
-        for (_, other) in p.boards.iter().enumerate().filter(|(i, _)| *i != board) {
-            let names = linked(other);
-            let (r, g) = follow(&mut (**other).clone(), wanted);
-            if r.is_empty() && g.is_empty() {
-                done |= !names.is_empty() || !wanted.iter().any(|w| w.channel);
-            } else if names.iter().any(|(link, n)| was.get(link).is_some_and(|m| m != n)) {
-                unsure = Some(format!("board {} was last updated at a different time from this one and its channels had other numbers, so a variant entry could mean either: check the variants (project.variant.list), then update that board too", other.name));
-            }
-        }
-    }
-    let now: HashSet<&str> = wanted.iter().map(|w| w.part.designator.as_str()).collect();
-    let to: BTreeMap<&str, &str> = renames.iter().map(|(from, to)| (from.as_str(), to.as_str())).collect();
-    let of = |d: &str| -> Vec<String> {
-        if done && now.contains(d) {
-            return vec![d.to_string()];
-        }
-        let all: Vec<String> = wanted.iter().filter(|w| w.channel && w.drawn == d && !now.contains(d)).map(|w| w.part.designator.clone()).collect();
-        match to.get(d) {
-            _ if !all.is_empty() => all,
-            Some(to) => vec![to.to_string()],
-            None if gone.iter().any(|g| g == d) => vec![],
-            None => vec![d.to_string()],
-        }
-    };
-    for v in &mut p.variants {
-        let mut seen = HashSet::new();
-        v.not_fitted = v.not_fitted.iter().flat_map(|d| of(d)).filter(|d| seen.insert(d.clone())).collect();
-        v.overrides = v.overrides.iter().flat_map(|(d, q)| of(d).into_iter().map(|d| (d, q.clone()))).collect();
-    }
-    unsure.filter(|_| !done)
-}
-
 /// The drawn part `designator` means on the sheets: itself, or R1 for the channel name R1.2.
 pub(super) fn drawn(p: &Project, designator: &str) -> String {
     if p.sch_components().any(|(_, c)| c.designator == designator) {

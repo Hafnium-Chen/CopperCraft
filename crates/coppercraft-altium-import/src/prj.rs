@@ -1,6 +1,7 @@
 //! PrjPcb: an INI file listing the documents, variants and project parameters.
 
-use coppercraft_model::{Param, Project, Variant};
+use coppercraft_model::{Param, PartRef, Project, StoredVariant};
+use std::collections::BTreeMap;
 
 pub struct Prj {
     sections: Vec<(String, Vec<(String, String)>)>,
@@ -42,7 +43,7 @@ impl Prj {
     /// A warning naming the alternate parts the project file gives no order number for.
     pub fn alternate_warning(&self, p: &Project) -> Option<String> {
         let mut found: Vec<String> = vec![];
-        for v in &p.variants {
+        for v in p.variants.iter().map(StoredVariant::as_written) {
             for (d, _) in v.overrides.iter().filter(|(_, q)| q.name == "LibReference") {
                 if let Some(alt) = v.unorderable(d) {
                     found.push(format!("{d} in {} ({alt})", v.name));
@@ -53,6 +54,23 @@ impl Prj {
         found.truncate(10);
         let more = if more > 0 { format!(" and {more} more") } else { String::new() };
         (!found.is_empty()).then(|| format!("no order number was read for the alternate part of {}{more}: its MPN and supplier numbers are empty in that variant's BOM, and a value it does not list is shown as the alternate's Comment or library reference. Set them with project.variant.set_param, or choose the library part with project.variant.alternate", found.join(", ")))
+    }
+
+    /// The Altium unique id each variant's Variation lines give a designator, which finds the
+    /// part whatever it is called now.
+    pub fn unique_ids(&self) -> BTreeMap<String, String> {
+        let mut out = BTreeMap::new();
+        for (k, val) in self.sections("ProjectVariant").flatten() {
+            if !k.starts_with("Variation") {
+                continue;
+            }
+            let fields: Vec<(&str, &str)> = val.split('|').filter_map(|f| f.split_once('=')).collect();
+            let f = |name: &str| fields.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| *v);
+            if let (Some(d), Some(u)) = (f("Designator"), f("UniqueId").filter(|u| !u.is_empty())) {
+                out.insert(d.to_string(), u.to_string());
+            }
+        }
+        out
     }
 
     /// Project parameters and variants.
@@ -72,17 +90,17 @@ impl Prj {
             }
         }
         for kv in self.sections("ProjectVariant") {
-            let mut v = Variant { name: get(kv, "Description").unwrap_or_default().to_string(), ..Default::default() };
+            let mut v = StoredVariant { name: get(kv, "Description").unwrap_or_default().to_string(), ..Default::default() };
             for (k, val) in kv {
                 if k.strip_prefix("Variation").is_some_and(|r| r.bytes().all(|c| c.is_ascii_digit()) && !r.is_empty()) {
                     let fields: Vec<(&str, &str)> = val.split('|').filter_map(|f| f.split_once('=')).collect();
                     let f = |name: &str| fields.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| *v);
                     // Kind 1 is Not Fitted; Kind 2 fits an alternate part, named in AlternatePart.
                     match (f("Kind"), f("Designator")) {
-                        (Some("1"), Some(d)) => v.not_fitted.push(d.to_string()),
+                        (Some("1"), Some(d)) => v.not_fitted.push(PartRef::Legacy(d.to_string())),
                         (Some("2"), Some(d)) => {
                             if let Some(alt) = f("AlternatePart").map(str::trim).filter(|a| !a.is_empty()) {
-                                v.overrides.push((d.to_string(), Param { name: "LibReference".into(), value: alt.to_string() }));
+                                v.overrides.push((PartRef::Legacy(d.to_string()), Param { name: "LibReference".into(), value: alt.to_string() }));
                             }
                         }
                         _ => {}
@@ -97,7 +115,7 @@ impl Prj {
                 let f = |name: &str| fields.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| *v);
                 let d = get(kv, &format!("ParamDesignator{n}")).or(f("Designator"));
                 if let (Some(d), Some(name), Some(value)) = (d, f("ParameterName"), f("VariantValue")) {
-                    v.overrides.push((d.to_string(), Param { name: name.into(), value: value.into() }));
+                    v.overrides.push((PartRef::Legacy(d.to_string()), Param { name: name.into(), value: value.into() }));
                 }
             }
             p.variants.push(v);
@@ -120,7 +138,8 @@ mod tests {
         let mut pr = Project::new("x");
         p.apply(&mut pr);
         assert_eq!(pr.variants[0].name, "Lite");
-        assert_eq!(pr.variants[0].not_fitted, ["R5"]);
+        assert_eq!(pr.variants[0].as_written().not_fitted, ["R5"]);
+        assert_eq!(p.unique_ids()["R5"], "\\ABC");
     }
 
     #[test]
@@ -128,18 +147,19 @@ mod tests {
         let p = Prj::parse("[ProjectVariant1]\nDescription=Hi\nVariationCount=1\nVariation1=Designator=U2|UniqueId=\\X|Kind=2|AlternatePart=LM1117-3.3\nParamVariationCount=1\nParamVariation1=ParameterName=Comment|VariantValue=4k7\nParamDesignator1=R7\n");
         let mut pr = Project::new("x");
         p.apply(&mut pr);
-        let o: Vec<(&str, &str, &str)> = pr.variants[0].overrides.iter().map(|(d, q)| (d.as_str(), q.name.as_str(), q.value.as_str())).collect();
+        let written = pr.variants[0].as_written();
+        let o: Vec<(&str, &str, &str)> = written.overrides.iter().map(|(d, q)| (d.as_str(), q.name.as_str(), q.value.as_str())).collect();
         assert_eq!(o, [("U2", "LibReference", "LM1117-3.3"), ("R7", "Comment", "4k7")]);
         assert!(pr.variants[0].not_fitted.is_empty());
         // U2's own number does not stand for the alternate's.
         let mut params = vec![Param { name: "MPN".into(), value: "OLD".into() }, Param { name: "Value".into(), value: "3.3V".into() }];
-        pr.variants[0].apply("U2", &mut params);
+        pr.variants[0].as_written().apply("U2", &mut params);
         assert_eq!((coppercraft_model::param(&params, "MPN"), coppercraft_model::param(&params, "Value")), (Some(""), Some("LM1117-3.3")));
         let w = p.alternate_warning(&pr).unwrap();
         assert!(w.contains("U2 in Hi (LM1117-3.3)") && !w.contains("R7"), "{w}");
         // One the project file gives a number for keeps it.
-        pr.variants[0].overrides.push(("U2".into(), Param { name: "MPN".into(), value: "NEW".into() }));
-        pr.variants[0].apply("U2", &mut params);
+        pr.variants[0].overrides.push((PartRef::Legacy("U2".into()), Param { name: "MPN".into(), value: "NEW".into() }));
+        pr.variants[0].as_written().apply("U2", &mut params);
         assert_eq!((coppercraft_model::param(&params, "MPN"), p.alternate_warning(&pr)), (Some("NEW"), None));
     }
 
@@ -151,7 +171,7 @@ mod tests {
             let mut pr = Project::new("x");
             p.apply(&mut pr);
             let mut params = vec![Param { name: "Value".into(), value: "OLD".into() }, Param { name: "Comment".into(), value: "OLD".into() }];
-            pr.variants[0].apply("U2", &mut params);
+            pr.variants[0].as_written().apply("U2", &mut params);
             ["Value", "Comment"].map(|n| coppercraft_model::param(&params, n).unwrap().to_string())
         };
         assert_eq!(shown(&[]), ["LM1117-3.3", "LM1117-3.3"]);

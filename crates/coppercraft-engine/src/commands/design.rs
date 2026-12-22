@@ -351,11 +351,9 @@ cmd!(PCB_UPDATE, "pcb.update_from_schematic", "Update PCB Document", "Bring the 
         let ids: Vec<coppercraft_model::Id> = wanted.iter().map(|_| s.project.new_id()).collect();
         let sheet_ids = super::channels::sheet_ids(&s.project);
         let b = board_mut(s, a.board)?;
-        let was = super::channels::linked(b);
         let (renames, gone) = super::channels::follow(b, &wants);
         super::channels::known(b, &wants, &gone, &sheet_ids)?;
         let pads_were = super::netedit::pad_nets(b);
-        let gone_names: Vec<String> = b.components.iter().filter(|c| gone.contains(&c.id)).map(|c| c.designator.clone()).collect();
         let mut removed = vec![];
         b.components.retain(|c| {
             let keep = !gone.contains(&c.id) && wanted.iter().any(|w| w.designator == c.designator);
@@ -486,7 +484,6 @@ cmd!(PCB_UPDATE, "pcb.update_from_schematic", "Update PCB Document", "Bring the 
         let more: Vec<_> = more.into_values().filter(|(before, after)| before.len() > 1 && !after.is_empty()).collect();
         more_warnings.extend(super::netedit::left_out(b, &pads_were, &followed, &same, &more));
         let super::netedit::Followed { copper_moved, constraints_renamed, .. } = followed;
-        more_warnings.extend(super::channels::follow_variants(&mut s.project, a.board, &was, &renames, &gone_names, &wants));
         more_warnings.extend(wanted.iter().zip(&parts).filter(|(w, _)| !no_footprint.contains(&w.designator)).filter_map(|(w, part)| super::choosefp::pins_off_board(s, a.board, w, part, pins.get(&w.designator)?)));
         more_warnings.extend(super::libupdate::chosen_changed(s, a.board));
         more_warnings.extend(super::libupdate::copies_not_given(s, a.board, None));

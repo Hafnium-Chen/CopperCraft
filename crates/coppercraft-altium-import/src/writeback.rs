@@ -89,8 +89,15 @@ pub fn render(project: &Project, source: &Path) -> Result<(Vec<(String, Vec<u8>)
                 changed_params = Some(format!("{}: changed project parameters (the Net Identifier Scope and ERC settings are among them) are not written back to the .PrjPcb yet: change them in Altium under Project Options", file_name(source)));
             }
             // Which variant is active is ours alone.
-            let built = |p: &Project| p.variants.iter().map(|v| coppercraft_model::Variant { active: false, ..v.clone() }).collect::<Vec<_>>();
-            if built(&was) != built(project) {
+            // By what they apply to now: the file names parts, the project says which.
+            let mut read = project.clone();
+            read.variants = std::mem::take(&mut was.variants);
+            coppercraft_connect::variants::resolve(&mut read, &prj.unique_ids());
+            let built = |p: &Project| {
+                let index = coppercraft_connect::variants::Index::new(&coppercraft_connect::channels::parts(p));
+                p.variants.iter().map(|v| coppercraft_model::Variant { active: false, ..index.view(p, v, None) }).collect::<Vec<_>>()
+            };
+            if built(&read) != built(project) {
                 changed_variants = Some(format!("{}: changed variants (parts not fitted, alternate parts and variant parameters) are not written back to the .PrjPcb yet: change them in Altium under Project > Variants", file_name(source)));
             }
             for d in prj.documents() {

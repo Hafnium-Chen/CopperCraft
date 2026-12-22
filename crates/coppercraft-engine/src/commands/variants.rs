@@ -4,10 +4,13 @@
 use super::P;
 use super::sch_audit::{ORDER_FIELDS, order_value};
 use crate::{Command, Error, Result, Session, params};
-use coppercraft_model::{Project, Variant, sch};
+use coppercraft_connect::channels;
+use coppercraft_connect::variants::Index;
+use coppercraft_model::variant::covers;
+use coppercraft_model::{Param, PartRef, Project, StoredVariant, sch};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub fn all() -> Vec<&'static Command> {
     vec![&LIST, &ADD, &RENAME, &REMOVE, &FIT, &EXCLUDE, &SET_ACTIVE, &SET_PARAM, &ALTERNATE, &OUTJOB_VARIANT, &CROSS_REFERENCE, &HIERARCHY, &MEASURE, &EXPORT_CSV]
@@ -34,9 +37,168 @@ fn designators(p: &Project) -> Vec<String> {
     all
 }
 
-fn variant_json(v: &Variant) -> Value {
-    let overrides: Vec<Value> = v.overrides.iter().map(|(d, q)| json!({"designator": d, "name": q.name, "value": q.value})).collect();
-    json!({"name": v.name, "active": v.active, "not_fitted": v.not_fitted, "overrides": overrides})
+/// A variant as project.variant.list shows it: by the names the sheets use now, with each entry's
+/// key and what the boards call it where that differs.
+fn variant_json(p: &Project, v: &StoredVariant) -> Value {
+    let index = Index::new(&channels::parts(p));
+    let view = index.view(p, v, None);
+    let overrides: Vec<Value> = view.overrides.iter().map(|(d, q)| json!({"designator": d, "name": q.name, "value": q.value})).collect();
+    let dormant = index.dormant(p, v);
+    let mut refs: Vec<&PartRef> = v.not_fitted.iter().chain(v.overrides.iter().map(|(r, _)| r)).collect();
+    refs.sort();
+    refs.dedup();
+    let entries: Vec<Value> = refs.into_iter().map(|r| {
+        let mut e = serde_json::to_value(r).unwrap_or_default();
+        let name = match r {
+            PartRef::Part { part, .. } => index.name_of(part).map(str::to_string),
+            _ => None,
+        };
+        let mut boards = serde_json::Map::new();
+        for (board, d) in index.on_boards(p, r) {
+            if name.as_deref() != Some(d.as_str()) {
+                boards.insert(board, json!(d));
+            }
+        }
+        e["designator"] = json!(name);
+        if !boards.is_empty() {
+            e["boards"] = Value::Object(boards);
+        }
+        e["dormant"] = json!(dormant.contains(&r));
+        e
+    }).collect();
+    json!({"name": v.name, "active": v.active, "not_fitted": view.not_fitted, "overrides": overrides, "entries": entries})
+}
+
+/// A part a command names: by designator, or by the key project.variant.list shows.
+#[derive(Deserialize, Clone)]
+#[serde(untagged)]
+enum Which {
+    Name(String),
+    Key { part: String },
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Whichs {
+    One(Which),
+    Many(Vec<Which>),
+}
+
+impl Whichs {
+    fn list(self) -> Vec<Which> {
+        match self {
+            Whichs::One(d) => vec![d],
+            Whichs::Many(d) => d,
+        }
+    }
+}
+
+/// The part a command named: what to call it, the entries that mean it, and whether it is only
+/// left in a variant (no such part any more).
+struct Named {
+    name: String,
+    refs: Vec<PartRef>,
+    gone: bool,
+}
+
+/// Which part `x` is. A name means the sheets' part and whatever the boards call that; when those
+/// are different parts it is refused.
+fn lookup(p: &Project, index: &Index, x: &Which) -> Result<Named> {
+    let entries = || p.variants.iter().flat_map(|v| v.not_fitted.iter().chain(v.overrides.iter().map(|(r, _)| r)));
+    let n = match x {
+        Which::Key { part } => {
+            let on_sheets = index.parts().find(|(d, k)| index.about(part, k) || index.name_of(part) == Some(*d)).map(|(d, _)| d.to_string());
+            let on_board = || p.boards.iter().flat_map(|b| &b.components).find(|c| covers(part, &c.part)).map(|c| c.designator.clone());
+            let written = entries().find(|r| matches!(r, PartRef::Part { part: k, .. } if k == part)).map(|r| r.was().to_string());
+            let gone = on_sheets.is_none() && on_board().is_none();
+            let name = on_sheets.or_else(on_board).or(written).ok_or_else(|| Error::Refused(format!("no part has the key `{part}` (project.variant.list shows the keys of the variants' parts)")))?;
+            return Ok(Named { refs: vec![PartRef::Part { part: part.clone(), was: name.clone() }], name, gone });
+        }
+        Which::Name(n) => n.as_str(),
+    };
+    // Key to the places that call that part `n`.
+    let mut hits: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    if let Some(k) = index.key(n) {
+        hits.entry(k.to_string()).or_default().push("on the sheets".into());
+    }
+    let mut only = vec![];
+    for b in &p.boards {
+        for c in b.components.iter().filter(|c| c.designator == n) {
+            if !c.part.is_empty() {
+                let k = index.name_of(&c.part).and_then(|d| index.key(d)).map_or_else(|| c.part.clone(), str::to_string);
+                hits.entry(k).or_default().push(format!("on board {}", b.name));
+            } else if index.key(n).is_none() {
+                only.push(PartRef::BoardPart { board_part: c.id, was: n.to_string() });
+            }
+        }
+    }
+    if hits.len() > 1 {
+        let each: Vec<String> = hits.iter().map(|(k, at)| format!("{{\"part\": \"{k}\"}} {}{}", at.join(" and "), index.name_of(k).filter(|d| *d != n).map(|d| format!(" (called {d} on the sheets)")).unwrap_or_default())).collect();
+        return Err(Error::Refused(format!("{n} is more than one part: {}. Update the PCB (design.update_pcb) first, or name the one you mean by its key", each.join(", "))));
+    }
+    if let Some((k, _)) = hits.into_iter().next() {
+        let name = index.name_of(&k).unwrap_or(n).to_string();
+        only.insert(0, PartRef::Part { part: index.entry_key(&k), was: name.clone() });
+        return Ok(Named { name, refs: only, gone: false });
+    }
+    if !only.is_empty() {
+        return Ok(Named { name: n.to_string(), refs: only, gone: false });
+    }
+    let left: BTreeSet<PartRef> = entries().filter(|r| r.was() == n).cloned().collect();
+    Ok(Named { name: n.to_string(), refs: left.into_iter().collect(), gone: true })
+}
+
+/// Look up every part named, refusing names no part has; with `clear`, a name or key that only a
+/// variant still has is taken too, so its entry can be removed.
+fn named(p: &Project, index: &Index, which: &[Which], clear: bool) -> Result<Vec<Named>> {
+    let all: Vec<Named> = which.iter().map(|x| lookup(p, index, x)).collect::<Result<_>>()?;
+    let unknown: Vec<&str> = all.iter().filter(|n| n.refs.is_empty() || (n.gone && !clear)).map(|n| n.name.as_str()).collect();
+    if !unknown.is_empty() {
+        return Err(super::channels::no_component(p, unknown[0], &format!("no component {} in the design (designators are case sensitive; annotate first if parts are still R?)", unknown.join(", "))));
+    }
+    Ok(all)
+}
+
+/// Whether entry `e` says something about the part `r` names.
+fn same(index: &Index, e: &PartRef, r: &PartRef) -> bool {
+    match (e, r) {
+        (PartRef::Part { part: e, .. }, PartRef::Part { part: k, .. }) => e == k || index.about(e, k) || covers(k, e),
+        (PartRef::BoardPart { board_part: a, .. }, PartRef::BoardPart { board_part: b, .. }) => a == b,
+        (PartRef::Legacy(n) | PartRef::Name { name: n }, _) => n == r.was(),
+        _ => e == r,
+    }
+}
+
+/// What is left of entry `e` without the part `r`: an entry for that part in every channel
+/// becomes one for each other channel.
+fn without(index: &Index, e: PartRef, r: &PartRef) -> Vec<PartRef> {
+    if !same(index, &e, r) {
+        return vec![e];
+    }
+    match (&e, r) {
+        (PartRef::Part { part: e, .. }, PartRef::Part { part: k, .. }) => index.parts().filter(|(_, other)| index.about(e, other) && !index.about(k, other) && !covers(k, other)).map(|(d, other)| PartRef::Part { part: other.to_string(), was: d.to_string() }).collect(),
+        _ => vec![],
+    }
+}
+
+fn sort(v: &mut StoredVariant) {
+    v.not_fitted.sort_by_cached_key(|r| (designator_key(r.was()), r.clone()));
+    v.not_fitted.dedup();
+    v.overrides.sort_by_cached_key(|(r, _)| designator_key(r.was()));
+}
+
+/// Fit or leave off the part `r`.
+fn set_fitted(v: &mut StoredVariant, index: &Index, r: &PartRef, fitted: bool) {
+    let off = match r {
+        PartRef::Part { part, .. } => v.not_fitted.iter().any(|e| matches!(e, PartRef::Part { part: e, .. } if index.about(e, part))),
+        _ => v.not_fitted.contains(r),
+    };
+    if fitted {
+        v.not_fitted = std::mem::take(&mut v.not_fitted).into_iter().flat_map(|e| without(index, e, r)).collect();
+    } else if !off {
+        v.not_fitted.push(r.clone());
+    }
+    sort(v);
 }
 
 fn new_name(p: &Project, name: &str, except: Option<usize>) -> Result<String> {
@@ -54,7 +216,7 @@ cmd!(LIST, "project.variant.list", "Variants", "List the project's variants: eac
     example: json!({}),
     run: |s, _v| {
         let p = &s.project;
-        Ok(json!({"variants": p.variants.iter().map(variant_json).collect::<Vec<_>>(), "active": p.active_variant().map(|v| v.name.clone()), "components": designators(p)}))
+        Ok(json!({"variants": p.variants.iter().map(|v| variant_json(p, v)).collect::<Vec<_>>(), "active": p.active_variant().map(|v| v.name.clone()), "components": designators(p)}))
     });
 
 cmd!(ADD, "project.variant.add", "Add Variant", "Add a variant called `name`. Everything is fitted until you mark parts with project.variant.fit, unless `from` names a variant to copy. `active: true` also makes it the active variant.", edits: true,
@@ -65,8 +227,8 @@ cmd!(ADD, "project.variant.add", "Add Variant", "Add a variant called `name`. Ev
         let a: A = params("project.variant.add", v)?;
         let name = new_name(&s.project, &a.name, None)?;
         let mut var = match &a.from {
-            Some(f) => Variant { active: false, ..s.project.variants[find(&s.project, f)?].clone() },
-            None => Variant::default(),
+            Some(f) => StoredVariant { active: false, ..s.project.variants[find(&s.project, f)?].clone() },
+            None => StoredVariant::default(),
         };
         var.name = name.clone();
         if a.active {
@@ -104,73 +266,50 @@ cmd!(FIT, "project.variant.fit", "Fit or Not Fit", "Mark parts `designators` (a 
     example: json!({"variant": "Lite", "designators": ["R1"], "fitted": false}),
     run: |s, v| {
         #[derive(Deserialize)]
-        #[serde(untagged)]
-        enum Ds { One(String), Many(Vec<String>) }
-        #[derive(Deserialize)]
-        struct A { variant: Option<Value>, designators: Ds, fitted: bool }
+        struct A { variant: Option<Value>, designators: Whichs, fitted: bool }
         let a: A = params("project.variant.fit", v)?;
-        let i = match &a.variant {
-            Some(x) => find(&s.project, x)?,
-            None => s.project.variants.iter().position(|v| v.active).ok_or_else(|| Error::Refused("no variant is active: name one with `variant`, or choose one with project.variant.set_active".into()))?,
-        };
-        let ds = match a.designators {
-            Ds::One(d) => vec![d],
-            Ds::Many(d) => d,
-        };
+        let i = variant_or_active(&s.project, a.variant.as_ref())?;
+        let ds = a.designators.list();
         if ds.is_empty() {
             return Err(Error::Refused("`designators` is empty: list the parts to change, such as [\"R1\", \"C3\"]".into()));
         }
-        let known = designators(&s.project);
-        let unknown: Vec<&String> = ds.iter().filter(|d| !known.contains(d)).collect();
-        if !unknown.is_empty() {
-            return Err(super::channels::no_component(&s.project, unknown[0], &format!("no component {} in the design (designators are case sensitive; annotate first if parts are still R?)", unknown.iter().map(|d| d.as_str()).collect::<Vec<_>>().join(", "))));
-        }
-        split_channels(&mut s.project, i);
+        let index = Index::new(&channels::parts(&s.project));
+        let parts = named(&s.project, &index, &ds, a.fitted)?;
         let var = &mut s.project.variants[i];
-        for d in ds {
-            var.not_fitted.retain(|x| *x != d);
-            if !a.fitted {
-                var.not_fitted.push(d);
-            }
+        for r in parts.iter().flat_map(|p| &p.refs) {
+            set_fitted(var, &index, r, a.fitted);
         }
-        var.not_fitted.sort_by_key(|d| designator_key(d));
-        Ok(json!({"variant": var.name, "not_fitted": var.not_fitted}))
+        Ok(json!({"variant": var.name, "not_fitted": index.view(&s.project, &s.project.variants[i], None).not_fitted}))
     });
 
 cmd!(EXCLUDE, "project.variant.exclude", "Make Excluded From Variants", "Take parts `designators` (a list, or one as \"R5\") out of every variant: they are fitted, with their own parameters, in every build. Use it for parts every version needs, such as the connector or the regulator.", edits: true,
     example: json!({"designators": ["R1"]}),
     run: |s, v| {
         #[derive(Deserialize)]
-        #[serde(untagged)]
-        enum Ds { One(String), Many(Vec<String>) }
-        #[derive(Deserialize)]
-        struct A { designators: Ds }
+        struct A { designators: Whichs }
         let a: A = params("project.variant.exclude", v)?;
-        let ds = match a.designators {
-            Ds::One(d) => vec![d],
-            Ds::Many(d) => d,
-        };
+        let ds = a.designators.list();
         if ds.is_empty() {
             return Err(Error::Refused("`designators` is empty: list the parts every variant fits, such as [\"J1\", \"U1\"]".into()));
         }
-        let known = designators(&s.project);
-        let unknown: Vec<&str> = ds.iter().filter(|d| !known.contains(d)).map(String::as_str).collect();
-        if !unknown.is_empty() {
-            return Err(super::channels::no_component(&s.project, unknown[0], &format!("no component {} in the design (designators are case sensitive; annotate first if parts are still R?)", unknown.join(", "))));
-        }
+        let index = Index::new(&channels::parts(&s.project));
+        let parts = named(&s.project, &index, &ds, true)?;
         if s.project.variants.is_empty() {
             return Err(Error::Refused("the project has no variants, so every part is already fitted in every build (add one with project.variant.add)".into()));
         }
         let mut changed = vec![];
         for var in &mut s.project.variants {
-            let before = (var.not_fitted.len(), var.overrides.len());
-            var.not_fitted.retain(|d| !ds.contains(d));
-            var.overrides.retain(|(d, _)| !ds.contains(d));
-            if before != (var.not_fitted.len(), var.overrides.len()) {
+            let before = var.clone();
+            for r in parts.iter().flat_map(|p| &p.refs) {
+                var.not_fitted = std::mem::take(&mut var.not_fitted).into_iter().flat_map(|e| without(&index, e, r)).collect();
+                var.overrides = std::mem::take(&mut var.overrides).into_iter().flat_map(|(e, q)| without(&index, e, r).into_iter().map(move |e| (e, q.clone()))).collect();
+            }
+            sort(var);
+            if *var != before {
                 changed.push(var.name.clone());
             }
         }
-        Ok(json!({"designators": ds, "changed": changed}))
+        Ok(json!({"designators": parts.iter().map(|p| p.name.clone()).collect::<Vec<_>>(), "changed": changed}))
     });
 
 cmd!(SET_ACTIVE, "project.variant.set_active", "Active Variant", "Choose the variant the editors show and that the BOM and pick and place build when none is named: `variant` is its name or index, or null (or \"\") for the base design with every part fitted. It is saved with the project.", edits: true,
@@ -198,32 +337,17 @@ fn variant_or_active(p: &Project, v: Option<&Value>) -> Result<usize> {
     }
 }
 
-/// Before a channel's part (R1.2) gets an entry of its own, turn entries for the drawn part (R1,
-/// from before its sheet was repeated) into one for each channel, so the others keep theirs.
-fn split_channels(p: &mut Project, i: usize) {
-    let of = coppercraft_connect::channels::expand(p).channels_of();
-    let v = &mut p.variants[i];
-    if v.not_fitted.iter().chain(v.overrides.iter().map(|(d, _)| d)).any(|d| of.contains_key(d)) {
-        coppercraft_connect::channels::spread(v, &of, false);
-    }
-}
-
-/// Refuse a designator the design does not have.
-fn known(p: &Project, d: &str) -> Result<()> {
-    if designators(p).iter().any(|x| x == d) {
-        return Ok(());
-    }
-    Err(super::channels::no_component(p, d, &format!("no component {d} in the design (designators are case sensitive; annotate first if parts are still R?)")))
-}
-
 /// Set (or with an empty value remove) one parameter override; a part with overrides is fitted.
-fn set_override(var: &mut Variant, d: &str, name: &str, value: &str) {
-    var.overrides.retain(|(x, q)| !(x == d && q.name.eq_ignore_ascii_case(name)));
+fn set_override(var: &mut StoredVariant, index: &Index, r: &PartRef, name: &str, value: &str) {
+    var.overrides = std::mem::take(&mut var.overrides).into_iter().flat_map(|(e, q)| {
+        let left = if q.name.eq_ignore_ascii_case(name) { without(index, e, r) } else { vec![e] };
+        left.into_iter().map(move |e| (e, q.clone()))
+    }).collect();
     if !value.is_empty() {
-        var.overrides.push((d.to_string(), coppercraft_model::Param { name: name.to_string(), value: value.to_string() }));
-        var.not_fitted.retain(|x| x != d);
+        var.overrides.push((r.clone(), Param { name: name.to_string(), value: value.to_string() }));
+        set_fitted(var, index, r, true);
     }
-    var.overrides.sort_by_key(|(x, _)| designator_key(x));
+    sort(var);
 }
 
 /// Write each alternate part's present status (`Verified`) into its variant. One that is not in
@@ -231,25 +355,27 @@ fn set_override(var: &mut Variant, d: &str, name: &str, value: &str) {
 pub(super) fn refresh_trust(s: &mut Session) {
     let mut set = vec![];
     {
-        let parts = coppercraft_connect::channels::parts(&s.project).project;
+        let d = channels::parts(&s.project);
+        let index = Index::new(&d);
         for (i, v) in s.project.variants.iter().enumerate() {
-            for (d, q) in v.overrides.iter().filter(|(_, q)| q.name.eq_ignore_ascii_case("LibReference")) {
-                // An entry from before its sheet was repeated names the drawn part.
-                let c = parts.sch_components().chain(s.project.sch_components()).map(|(_, c)| c).find(|c| c.designator == *d);
+            for (r, q) in v.overrides.iter().filter(|(_, q)| q.name.eq_ignore_ascii_case("LibReference")) {
+                let PartRef::Part { part, .. } = r else { continue };
+                let name = index.parts().find(|(_, k)| index.about(part, k)).map(|(d, _)| d);
+                let c = name.and_then(|n| d.project.sch_components().map(|(_, c)| c).find(|c| c.designator == n));
                 let (Some(c), Some(alt)) = (c, s.library.get(&q.value)) else { continue };
                 let label = super::choosefp::alternate_trust(s, c, alt).label();
-                if v.value(d, "Verified").unwrap_or("no") != label {
-                    set.push((i, d.clone(), label));
+                if !v.overrides.iter().any(|(x, q)| x == r && q.name.eq_ignore_ascii_case("Verified") && q.value == label) {
+                    set.push((i, r.clone(), label));
                 }
             }
         }
     }
-    for (i, d, label) in set {
+    for (i, r, label) in set {
         // Not a change to the part, so one that is not fitted stays so.
         let var = &mut s.project.variants[i];
-        let left_off = var.not_fitted.clone();
-        set_override(var, &d, "Verified", label);
-        var.not_fitted = left_off;
+        var.overrides.retain(|(x, q)| !(*x == r && q.name.eq_ignore_ascii_case("Verified")));
+        var.overrides.push((r, Param { name: "Verified".into(), value: label.to_string() }));
+        sort(var);
     }
 }
 
@@ -257,60 +383,68 @@ cmd!(SET_PARAM, "project.variant.set_param", "Variant Parameter", "Give part `de
     example: json!({"variant": "Lite", "designator": "R1", "name": "Value", "value": "4k7"}),
     run: |s, v| {
         #[derive(Deserialize)]
-        struct A { variant: Option<Value>, designator: String, name: String, #[serde(default)] value: String }
+        struct A { variant: Option<Value>, designator: Which, name: String, #[serde(default)] value: String }
         let a: A = params("project.variant.set_param", v)?;
         let i = variant_or_active(&s.project, a.variant.as_ref())?;
-        known(&s.project, &a.designator)?;
         let name = a.name.trim();
         if name.is_empty() || name.eq_ignore_ascii_case("designator") {
             return Err(Error::Refused("`name` is the parameter to change, such as Comment, Value or MPN (a variant cannot change a designator)".into()));
         }
-        split_channels(&mut s.project, i);
+        let index = Index::new(&channels::parts(&s.project));
+        let part = named(&s.project, &index, std::slice::from_ref(&a.designator), a.value.trim().is_empty())?.remove(0);
         let var = &mut s.project.variants[i];
-        set_override(var, &a.designator, name, a.value.trim());
-        Ok(variant_json(var))
+        for r in &part.refs {
+            set_override(var, &index, r, name, a.value.trim());
+        }
+        Ok(variant_json(&s.project, &s.project.variants[i]))
     });
 
 cmd!(ALTERNATE, "project.variant.alternate", "Alternate Part", "Fit library part `part` in place of `designator` in `variant` (default the active one): the variant's BOM takes that part's library reference, value (its library reference when it has none), description, order fields (MPN, Manufacturer, LCSC, Supplier and their part numbers) and Verified status, which is `no` when it was checked with another footprint than the board has. A description or order field the alternate lacks is empty in the variant, never the original's, and `warning` says when there is no number to order by. The footprint stays the same, so pick a part with the same footprint (a different value, tolerance or maker). `part: \"\"` goes back to the part itself, with all its own fields.", edits: true,
     example: json!({"variant": "Lite", "designator": "R1", "part": "RES-0603"}),
     run: |s, v| {
         #[derive(Deserialize)]
-        struct A { variant: Option<Value>, designator: String, part: String }
+        struct A { variant: Option<Value>, designator: Which, part: String }
         let a: A = params("project.variant.alternate", v)?;
         let i = variant_or_active(&s.project, a.variant.as_ref())?;
-        known(&s.project, &a.designator)?;
         const NAMES: [&str; 5] = ["LibReference", "Value", "Comment", "Description", "Verified"];
-        split_channels(&mut s.project, i);
+        let index = Index::new(&channels::parts(&s.project));
         let part = a.part.trim();
+        let Named { name: designator, refs, .. } = named(&s.project, &index, std::slice::from_ref(&a.designator), part.is_empty())?.remove(0);
         if part.is_empty() {
             let var = &mut s.project.variants[i];
-            for n in NAMES.into_iter().chain(ORDER_FIELDS) {
-                set_override(var, &a.designator, n, "");
+            for r in &refs {
+                for n in NAMES.into_iter().chain(ORDER_FIELDS) {
+                    set_override(var, &index, r, n, "");
+                }
             }
-            return Ok(variant_json(var));
+            return Ok(variant_json(&s.project, &s.project.variants[i]));
         }
         let lib = s.library.get(part).cloned().ok_or_else(|| Error::Refused(format!("no part `{part}` in the library (try library.search)")))?;
-        let own = coppercraft_connect::channels::parts(&s.project).project.sch_components().map(|(_, c)| c).find(|c| c.designator == a.designator).cloned();
+        let own = channels::parts(&s.project).project.sch_components().map(|(_, c)| c).find(|c| c.designator == designator).cloned();
         // A part only on the board has no library part to compare footprints with.
         let trust = own.as_ref().map_or(coppercraft_parts::Trust::Unverified, |c| super::choosefp::alternate_trust(s, c, &lib));
         let own = own.map(|c| c.footprints.first().cloned().unwrap_or_default());
         let mut warnings = vec![];
         if let Some(fp) = own.filter(|fp| !fp.is_empty() && *fp != lib.footprint.name) {
-            warnings.push(format!("{part} has footprint {} but {} has {fp}: the board keeps {fp}, so check the alternate fits", lib.footprint.name, a.designator));
+            warnings.push(format!("{part} has footprint {} but {designator} has {fp}: the board keeps {fp}, so check the alternate fits", lib.footprint.name));
         }
         // With no value the BOM shows a Comment typed for it, or its library reference.
         let value = lib.param("Value").unwrap_or_default().trim().to_string();
         let var = &mut s.project.variants[i];
-        for (n, val) in NAMES.iter().zip([lib.id.clone(), value, String::new(), lib.description.clone(), trust.label().to_string()]) {
-            set_override(var, &a.designator, n, &val);
+        for r in &refs {
+            for (n, val) in NAMES.iter().zip([lib.id.clone(), value.clone(), String::new(), lib.description.clone(), trust.label().to_string()]) {
+                set_override(var, &index, r, n, &val);
+            }
+            for n in ORDER_FIELDS {
+                set_override(var, &index, r, n, order_value(&lib, n));
+            }
         }
-        for n in ORDER_FIELDS {
-            set_override(var, &a.designator, n, order_value(&lib, n));
+        let var = &s.project.variants[i];
+        let view = index.view(&s.project, var, None);
+        if view.unorderable(&designator).is_some() {
+            warnings.push(format!("{part} has no order number, so {designator} has none in variant {}'s BOM: give it one with project.variant.set_param {{\"variant\": \"{}\", \"designator\": \"{designator}\", \"name\": \"MPN\", \"value\": ...}}", var.name, var.name));
         }
-        if var.unorderable(&a.designator).is_some() {
-            warnings.push(format!("{part} has no order number, so {} has none in variant {}'s BOM: give it one with project.variant.set_param {{\"variant\": \"{}\", \"designator\": \"{}\", \"name\": \"MPN\", \"value\": ...}}", a.designator, var.name, var.name, a.designator));
-        }
-        let mut r = variant_json(var);
+        let mut r = variant_json(&s.project, var);
         if !warnings.is_empty() {
             r["warning"] = json!(warnings.join("; "));
         }
@@ -327,6 +461,7 @@ cmd!(CROSS_REFERENCE, "reports.component_cross_reference", "Component Cross Refe
         let mut rows: BTreeMap<Key, Vec<String>> = BTreeMap::new();
         let mut seen: BTreeMap<String, (usize, (String, u64, String))> = BTreeMap::new();
         let design = coppercraft_connect::channels::parts(p);
+        let off = coppercraft_connect::variants::view(p, None, None).map(|v| v.not_fitted).unwrap_or_default();
         for (si, sheet) in design.instances.iter().map(|i| i.sheet).zip(&design.project.sheets) {
             for item in &sheet.items {
                 let sch::Kind::Component(c) = &item.kind else { continue };
@@ -341,7 +476,7 @@ cmd!(CROSS_REFERENCE, "reports.component_cross_reference", "Component Cross Refe
                 let key = (si, designator_key(&c.designator));
                 seen.insert(c.designator.clone(), key.clone());
                 let yes = |b: bool| if b { "yes" } else { "no" }.to_string();
-                rows.insert(key, vec![c.designator.clone(), value, c.footprints.first().cloned().unwrap_or_default(), sheet.name.clone(), c.lib_ref.clone(), yes(on_board(&c.designator)), yes(design.project.fitted(&c.designator))]);
+                rows.insert(key, vec![c.designator.clone(), value, c.footprints.first().cloned().unwrap_or_default(), sheet.name.clone(), c.lib_ref.clone(), yes(on_board(&c.designator)), yes(!off.contains(&c.designator))]);
             }
         }
         let rows: Vec<Vec<String>> = rows.into_values().collect();
@@ -460,6 +595,75 @@ cmd!(OUTJOB_VARIANT, "outjob.set_variant", "Output Variant", "Choose the variant
         std::fs::write(&path, job.to_text()).map_err(|e| Error::Refused(format!("could not write {}: {e}", path.display())))?;
         Ok(json!({"job": path, "output": set, "variant": variant}))
     });
+
+/// After an edit: move entries and board keys off a deleted unit of a part onto one that is
+/// left, and say which entries the edit left without a part.
+pub(crate) fn after_edit(before: &Project, after: &mut Project, result: &mut Value) {
+    let empty = |p: &Project| p.variants.iter().all(|v| v.not_fitted.is_empty() && v.overrides.is_empty());
+    let keyed = |p: &Project| p.boards.iter().any(|b| b.components.iter().any(|c| !c.part.is_empty()));
+    if (before.sheets == after.sheets && before.boards == after.boards) || (empty(after) && !keyed(after)) {
+        return;
+    }
+    let was = Index::new(&channels::parts(before));
+    let mut now = Index::new(&channels::parts(after));
+    if before.sheets != after.sheets {
+        // Old key to the key of the same part now.
+        let mut moved: BTreeMap<String, String> = BTreeMap::new();
+        for (_, units) in was.units() {
+            let left = units.iter().find_map(|k| now.name_of(k)).and_then(|d| now.key(d));
+            if let Some(left) = left {
+                moved.extend(units.iter().filter(|k| now.name_of(k).is_none()).map(|k| (k.clone(), left.to_string())));
+            }
+        }
+        if !moved.is_empty() {
+            let item = |k: &str| k.rsplit('/').next().unwrap_or(k).to_string();
+            let bare: BTreeMap<String, String> = moved.iter().map(|(a, b)| (item(a), item(b))).collect();
+            let change = |r: &mut PartRef| {
+                if let PartRef::Part { part, .. } = r
+                    && let Some(k) = moved.get(part).or_else(|| bare.get(part))
+                {
+                    *part = k.clone();
+                }
+            };
+            for v in &mut after.variants {
+                v.not_fitted.iter_mut().for_each(&change);
+                v.overrides.iter_mut().for_each(|(r, _)| change(r));
+            }
+            for b in &mut after.boards {
+                if b.components.iter().any(|c| moved.contains_key(&c.part)) {
+                    for c in &mut b.components {
+                        if let Some(k) = moved.get(&c.part) {
+                            c.part = k.clone();
+                        }
+                    }
+                }
+            }
+            now = Index::new(&channels::parts(after));
+        }
+    }
+    let mut said = vec![];
+    for v in &after.variants {
+        let already: Vec<&PartRef> = before.variants.iter().find(|b| b.name == v.name).map(|b| was.dormant(before, b)).unwrap_or_default();
+        for r in now.dormant(after, v).into_iter().filter(|r| !already.contains(r)) {
+            // An entry this same command wrote is not one it took a part from.
+            if !before.variants.iter().any(|b| b.not_fitted.contains(r) || b.overrides.iter().any(|(x, _)| x == r)) {
+                continue;
+            }
+            let key = serde_json::to_string(r).unwrap_or_default();
+            let still: Vec<String> = now.on_boards(after, r).into_iter().map(|(b, d)| format!("{d} on board {b}")).collect();
+            let still = if still.is_empty() { String::new() } else { format!(" It still applies to {} until the PCB is updated.", still.join(", ")) };
+            said.push(format!("variant {} has an entry for {}, which this removed: it now applies to no part of the schematic, so another part called {} is fitted.{still} Undo, or drop the entry with project.variant.exclude {{\"designators\": [{key}]}}", v.name, r.was(), r.was()));
+        }
+    }
+    if !said.is_empty()
+        && let Value::Object(o) = result
+    {
+        match o.entry("warnings").or_insert_with(|| json!([])) {
+            Value::Array(a) => a.extend(said.into_iter().map(Value::String)),
+            other => *other = json!(said),
+        }
+    }
+}
 
 #[cfg(test)]
 mod tests {

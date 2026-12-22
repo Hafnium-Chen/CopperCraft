@@ -32,7 +32,7 @@
 //! then removes the documents and models the previous `.ccprj` listed that the project no longer
 //! has. Files it never listed are never touched. A lone `.ccsch` or `.ccpcb` opens as a project of that one document and saves back to it.
 
-use crate::{Id, LibraryPin, Model, Param, Project, StepHash, Variant, pcb, sch};
+use crate::{Id, LibraryPin, Model, Param, Project, StepHash, StoredVariant, pcb, sch};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -85,7 +85,7 @@ struct ModelRef {
 #[serde(rename_all = "snake_case")]
 enum ProjectLine {
     Param(Param),
-    Variant(Variant),
+    Variant(StoredVariant),
     Library(LibraryPin),
     HarnessType(crate::sch::HarnessType),
     Sheet(DocRef),
