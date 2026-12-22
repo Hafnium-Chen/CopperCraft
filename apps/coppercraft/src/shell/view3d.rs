@@ -305,7 +305,9 @@ impl Shell {
         let device_moving = false;
         let Some(v) = s.on.get_mut(&bi) else { return false };
         let opened = *v.opened.get_or_insert_with(std::time::Instant::now);
-        let (generation, models_pending) = (models().generation(), models().pending());
+        // Read pending first so the final completion either changes generation now
+        // or leaves this frame scheduled to check again.
+        let (models_pending, generation) = (models().pending(), models().generation());
         if models_pending > 0 {
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
         }
