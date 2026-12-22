@@ -911,6 +911,9 @@ impl Shell {
                         .filter(|_| net_colours && self.drag_view.is_none()).map(|(_, nets)| nets);
                     self.sheet_cache.update(key, project, doc.index, committed);
                     view::sheet_cached(&p, &xf, &self.sheet_cache, sheet);
+                    if let Some((_, ids)) = self.pn.sch_mask.as_ref().filter(|(s, _)| *s == doc.index) {
+                        view::sheet_mask(&p, &xf, &self.sheet_cache, sheet, ids);
+                    }
                 }
             }
             DocKind::Pcb => {

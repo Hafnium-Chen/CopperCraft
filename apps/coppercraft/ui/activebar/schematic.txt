@@ -1,6 +1,6 @@
 # Altium Designer (AD24/AD25) Schematic Editor Active Bar groups, per public Altium documentation and product knowledge.
 Filter and Selection
-  Filter and Selection                          sch.select.filter icon=select
+  Filter and Selection                          view.panel.sch_filter icon=select
   Lasso Select                                  edit.select.lasso_select icon=select
   Rectangle Select                              edit.select.inside_area icon=select
   Select Connected                              edit.select.connection icon=select

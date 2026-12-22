@@ -257,6 +257,12 @@ pub fn draw_grip(p: &egui::Painter, xf: &Xf, at: Point, hot: bool) {
     p.rect(r, 0.0, if hot { blue } else { Color32::WHITE }, Stroke::new(1.0, blue), egui::StrokeKind::Middle);
 }
 
+/// The SCH Filter's Mask: everything but the sheet objects `ids` fades behind a veil.
+pub fn sheet_mask(p: &egui::Painter, xf: &Xf, cache: &SheetCache, sheet: &sch::Sheet, ids: &[u64]) {
+    p.rect_filled(p.clip_rect(), 0.0, Color32::from_rgba_unmultiplied(0xF0, 0xF0, 0xF0, 0xC8));
+    sheet_items(p, xf, cache, sheet, Some(ids));
+}
+
 /// The sheet objects `ids` drawn again in `color` (translucent) with strokes `widen` pixels
 /// wider, over the sheet: the selection or hover highlight, shaped as each object is.
 #[allow(clippy::too_many_arguments)]
