@@ -354,6 +354,7 @@ as the open project, then `project.save`. From a shell: `coppercraft-cli convert
     Run a single container with `"only": "Fabrication"` to skip validation.
     Change an output's settings with `outjob.output.set {"job": "JLCPCB.ccoutjob", "output": "Assembly/Pick and Place", "settings": {"units": "mil"}}`
     (only the values to change; a wrong name is refused with the names that output has).
+    `pcb.component_links {"board": 0}` lists how each board part is tied to a schematic part (linked, board only, schematic only); `pcb.component_link.set {"component": "R7", "schematic": "R2"}` ties a board part to a schematic part by unique id (omit `schematic` to unlink).
     `outjob.setup {"kind": "gerber"}` (or `nc_drill`) finds the project's Gerber or NC Drill output, adding the default job and the output when missing, and returns its `job`, `output` and current `settings` (the Gerber Setup and NC Drill Setup dialogs edit exactly these).
     Add an output with `outjob.output.add {"job": "JLCPCB.ccoutjob", "kind": "design_check"}` (kinds: gerber, nc_drill, gerber_job, fab_notes,
     fab_drawing_pdf, ipc2581, pick_and_place, assembly_pdf, schematic_pdf, step, bom, netlist, drc_report, erc_report, design_check; it joins the

@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap};
 
 pub fn all() -> Vec<&'static Command> {
-    vec![&PCB_SWAP_PINS, &SCH_UPDATE_FROM_PCB]
+    vec![&PCB_SWAP_PINS, &SCH_UPDATE_FROM_PCB, &PCB_COMPONENT_LINKS, &PCB_COMPONENT_LINK_SET]
 }
 
 cmd!(PCB_SWAP_PINS, "pcb.swap_pins", "Swap Pins", "Swap the nets of two pads of one board part (`pins`, as [\"U1.3\", \"U1.4\"]) to untangle routing, as a pin swap does. Only swap pins the part treats as equal (gate inputs, GPIOs). The schematic catches up with sch.update_from_pcb.", edits: true,
@@ -60,6 +60,70 @@ fn units_mut<'a>(s: &'a mut Session, designator: &'a str) -> impl Iterator<Item 
         _ => None,
     })
 }
+
+/// Schematic parts once each, by designator: (designator, unique id, first footprint).
+fn sch_parts(s: &Session) -> Vec<(String, String, String)> {
+    let mut v: Vec<(String, String, String)> = vec![];
+    for (_, c) in s.project.sch_components() {
+        if !v.iter().any(|p| p.0 == c.designator) {
+            v.push((c.designator.clone(), c.unique_id.clone(), c.footprints.first().cloned().unwrap_or_default()));
+        }
+    }
+    v
+}
+
+cmd!(PCB_COMPONENT_LINKS, "pcb.component_links", "Component Links", "List how each board part is tied to a schematic part, as Altium's Component Links dialog does. A board part is linked to the schematic part with the same unique id, else with the same designator. `links` has one row per part: `designator`, `schematic` (the linked schematic designator or null), `link` (\"unique_id\", \"designator\" or null), `footprint`, `schematic_footprint` and `status` (\"linked\", \"board only\" or \"schematic only\"). Fix a row with pcb.component_link.set.", edits: false,
+    example: json!({"board": 0}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        struct A { #[serde(default)] board: usize }
+        let a: A = params("pcb.component_links", v)?;
+        let b = s.project.boards.get(a.board).ok_or_else(|| Error::Refused(format!("no board {} (add or open a board first)", a.board)))?;
+        let parts = sch_parts(s);
+        let mut used = vec![false; parts.len()];
+        let mut links: Vec<Value> = vec![];
+        for c in &b.components {
+            let by_id = (!c.unique_id.is_empty()).then(|| parts.iter().position(|p| p.1 == c.unique_id)).flatten();
+            let by_name = || parts.iter().position(|p| p.0 == c.designator && !p.0.ends_with('?'));
+            let (hit, how) = match by_id { Some(i) => (Some(i), Some("unique_id")), None => (by_name(), by_name().map(|_| "designator")) };
+            if let Some(i) = hit { used[i] = true }
+            links.push(json!({"designator": c.designator, "component": c.id.0, "schematic": hit.map(|i| &parts[i].0), "link": how, "footprint": c.footprint.name,
+                "schematic_footprint": hit.map(|i| &parts[i].2), "status": if hit.is_some() { "linked" } else { "board only" }}));
+        }
+        for (i, p) in parts.iter().enumerate().filter(|(i, _)| !used[*i]) {
+            let _ = i;
+            links.push(json!({"designator": null, "component": null, "schematic": p.0, "link": null, "footprint": null, "schematic_footprint": p.2, "status": "schematic only"}));
+        }
+        let n = |st: &str| links.iter().filter(|l| l["status"] == st).count();
+        Ok(json!({"board": a.board, "linked": n("linked"), "board_only": n("board only"), "schematic_only": n("schematic only"), "links": links}))
+    });
+
+cmd!(PCB_COMPONENT_LINK_SET, "pcb.component_link.set", "Link Component", "Tie board part `component` (a designator) to schematic part `schematic` (a designator) by giving them the same unique id, so Update PCB keeps them together even when their designators differ. Leave `schematic` out to remove the link. A schematic part without a unique id is given one.", edits: true,
+    example: json!({"board": 0, "component": "R1", "schematic": "R1"}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        struct A { #[serde(default)] board: usize, component: String, schematic: Option<String> }
+        let a: A = params("pcb.component_link.set", v)?;
+        let Some(want) = a.schematic.as_deref() else {
+            let c = board_mut(s, a.board)?.components.iter_mut().find(|c| c.designator == a.component).ok_or_else(|| Error::Refused(format!("no component {} on the board (update the PCB first)", a.component)))?;
+            c.unique_id.clear();
+            return Ok(json!({"component": a.component, "schematic": null}));
+        };
+        if !board_mut(s, a.board)?.components.iter().any(|c| c.designator == a.component) {
+            return Err(Error::Refused(format!("no component {} on the board (update the PCB first)", a.component)));
+        }
+        let Some(existing) = sch_parts(s).into_iter().find(|p| p.0 == want) else {
+            return Err(Error::Refused(format!("no schematic component {want}: use a designator from pcb.component_links")));
+        };
+        let uid = if existing.1.is_empty() { super::sch_audit::unique_letters(s.project.new_id().0) } else { existing.1 };
+        for sh in &mut s.project.sheets {
+            for it in &mut sh.items {
+                if let sch::Kind::Component(c) = &mut it.kind && c.designator == want { c.unique_id = uid.clone() }
+            }
+        }
+        if let Some(c) = board_mut(s, a.board)?.components.iter_mut().find(|c| c.designator == a.component) { c.unique_id = uid.clone() }
+        Ok(json!({"component": a.component, "schematic": want, "unique_id": uid}))
+    });
 
 cmd!(SCH_UPDATE_FROM_PCB, "sch.update_from_pcb", "Update Schematics in Project", "Carry board changes back to the schematic: designators renamed on the board (matched by schematic link, else by footprint and pad nets), footprints swapped on the board, and pins swapped on the board (pcb.swap_pins; the schematic symbol's pin numbers and names follow). `changes` lists each change; `warnings` lists pads whose net differs but have no pin to swap with (run Update PCB for those).", edits: true,
     example: json!({"board": 0}),
@@ -223,6 +287,24 @@ mod tests {
 
     fn sch_part(s: &Session, d: &str) -> Option<sch::Component> {
         s.project.sch_components().find(|(_, c)| c.designator == d).map(|(_, c)| c.clone())
+    }
+
+    #[test]
+    fn component_links_list_and_relink_by_unique_id() {
+        let mut s = session();
+        let r = s.run("pcb.component_links", json!({})).unwrap();
+        assert_eq!((r["linked"].clone(), r["board_only"].clone(), r["schematic_only"].clone()), (json!(2), json!(0), json!(0)), "{r}");
+        // Rename R2 on the board only: it is now board only, and R2 is schematic only.
+        s.project.boards[0].components.iter_mut().find(|c| c.designator == "R2").unwrap().designator = "R7".into();
+        let r = s.run("pcb.component_links", json!({})).unwrap();
+        assert_eq!((r["linked"].clone(), r["board_only"].clone(), r["schematic_only"].clone()), (json!(1), json!(1), json!(1)), "{r}");
+        s.run("pcb.component_link.set", json!({"component": "R7", "schematic": "R2"})).unwrap();
+        let r = s.run("pcb.component_links", json!({})).unwrap();
+        assert_eq!((r["linked"].clone(), r["board_only"].clone()), (json!(2), json!(0)), "{r}");
+        assert!(r["links"].as_array().unwrap().iter().any(|l| l["designator"] == "R7" && l["link"] == "unique_id"), "{r}");
+        s.run("pcb.component_link.set", json!({"component": "R7"})).unwrap();
+        assert_eq!(s.run("pcb.component_links", json!({})).unwrap()["board_only"], json!(1));
+        assert!(s.run("pcb.component_link.set", json!({"component": "R9", "schematic": "R1"})).is_err());
     }
 
     #[test]

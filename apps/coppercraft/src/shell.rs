@@ -4,6 +4,7 @@
 
 mod accel;
 mod annotation;
+mod component_links;
 mod autopanel;
 mod dev;
 mod doc_tabs;
@@ -567,6 +568,10 @@ impl Shell {
             }
             "pcb.design.update_schematics_in_project" => return self.open_eco_back(board),
             "project.show_differences" => return self.compare_choose(),
+            "project.component_links" => {
+                self.pn.links_board = Some(board);
+                return;
+            }
             "project.output_jobs" => return self.show_output_jobs(),
             "app.new.project" => return self.np_show(),
             "app.new.schematic" => return self.add_document(DocKind::Schematic),
@@ -1236,6 +1241,7 @@ impl eframe::App for Shell {
         self.eco_window(&ctx);
         self.pour_manager(&ctx);
         self.oj_config_window(&ctx);
+        self.component_links(&ctx);
         self.bom_window(&ctx);
         self.param_window(&ctx);
         self.class_window(&ctx);

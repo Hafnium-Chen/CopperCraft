@@ -151,6 +151,9 @@ pub struct State {
     /// The Object Class Explorer window is open, and the class kind it shows.
     pub(in crate::shell) classes_open: bool,
     class_kind: usize,
+    /// Component Links: the board it shows while open, and the schematic part picked for each unlinked part.
+    pub(in crate::shell) links_board: Option<usize>,
+    pub(in crate::shell) links_pick: std::collections::HashMap<String, String>,
     /// Design > Layer Stack Manager is open (a modal over the board).
     pub stack_open: bool,
 }

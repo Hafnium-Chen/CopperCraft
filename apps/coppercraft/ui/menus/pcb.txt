@@ -276,6 +276,7 @@ Project
   Add Existing to Project...                    project.add_existing_to_project
   Remove from Project...                        project.remove_from_project
   Show Differences...                           project.show_differences
+  Component Links...                            project.component_links
   Output Jobs                                   project.output_jobs
   Variants...                                   project.variants
   Version Control

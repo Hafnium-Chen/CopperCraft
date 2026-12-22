@@ -349,6 +349,7 @@ pub const BUILT: &[&str] = &[
     "pcb.view.single_layer_mode",
     "project.show_differences",
     "project.output_jobs",
+    "project.component_links",
     "edit.undo_history",
     "help.getting_started",
     "app.close",
