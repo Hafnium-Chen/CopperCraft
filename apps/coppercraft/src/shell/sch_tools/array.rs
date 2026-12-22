@@ -14,12 +14,7 @@ const MIL: Coord = 25_400;
 /// Each copied item's box, relative to the clipboard's reference point. A part's box takes in its
 /// designator and comment, so fitted copies never print over each other.
 pub fn boxes(clip: &Value) -> Vec<Rect> {
-    // The reference point is {x, y} from edit.copy, or [x, y] once a reference click set it.
-    let n = |v: &Value| v.as_i64().unwrap_or(0);
-    let at = match &clip["at"] {
-        Value::Array(a) if a.len() == 2 => pt(n(&a[0]), n(&a[1])),
-        v => pt(n(&v["x"]), n(&v["y"])),
-    };
+    let at = super::paste::clip_at(clip);
     let Ok(items) = serde_json::from_value::<Vec<sch::Item>>(clip["sheet_items"].clone()) else { return vec![] };
     let back = |r: Rect| Rect { min: r.min - at, max: r.max - at };
     items

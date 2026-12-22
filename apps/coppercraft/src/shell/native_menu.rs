@@ -176,11 +176,6 @@ pub struct Native {
 }
 
 impl Shell {
-    /// Whether the system menu bar replaces the in-window one.
-    pub(super) fn native_menu_on() -> bool {
-        cfg!(target_os = "macos") && std::env::var_os("COPPERCRAFT_MENU").is_none()
-    }
-
     pub(super) fn invalidate_native_menu(&mut self) {
         #[cfg(target_os = "macos")]
         {
@@ -222,7 +217,8 @@ impl Shell {
         }
     }
 
-    pub(super) fn native_menu_frame(&mut self, ctx: &egui::Context) {
+    /// Process native menus and return whether the system menu bar is installed.
+    pub(super) fn native_menu_frame(&mut self, ctx: &egui::Context) -> bool {
         if !self.native.dumped
             && let Some(path) = std::env::var_os("COPPERCRAFT_NATIVE_MENU")
         {
@@ -233,8 +229,8 @@ impl Shell {
         #[cfg(target_os = "macos")]
         {
             use solidcraft_ui_kit::window_chrome::native_menu::{MenuTable, NativeMenu};
-            if super::recovery::automated() || crate::splash::headless() {
-                return;
+            if std::env::var_os("COPPERCRAFT_MENU").is_some() || super::recovery::automated() || crate::splash::headless() {
+                return false;
             }
             self.native.can_update.get_or_insert_with(coppercraft_macos_update::start);
             // Resolve the queued keys with the bar that produced them before a tab
@@ -285,9 +281,13 @@ impl Shell {
                     Err(error) => self.messages.push(format!("menu bar: {error}")),
                 }
             }
+            self.native.menu.is_some()
         }
         #[cfg(not(target_os = "macos"))]
-        let _ = ctx;
+        {
+            let _ = ctx;
+            false
+        }
     }
 }
 

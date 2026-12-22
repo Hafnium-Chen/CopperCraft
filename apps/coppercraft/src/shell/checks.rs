@@ -7,7 +7,8 @@ use crate::view;
 use coppercraft_drc::Rat;
 use coppercraft_model::geom::Point;
 use coppercraft_model::{Id, Project, pcb, sch};
-use egui::{Color32, Stroke, pos2};
+use egui::{Color32, Pos2, Stroke, pos2, vec2};
+use std::collections::HashMap;
 use serde_json::json;
 
 /// A point from ERC itself, or the first referenced pin or object's location.
@@ -47,14 +48,111 @@ pub fn draw_rats(p: &egui::Painter, xf: &view::Xf, rats: &[Rat]) {
     }
 }
 
-/// A ring and cross on each DRC violation, the same size at every zoom.
-pub fn draw_marks(p: &egui::Painter, xf: &view::Xf, marks: &[Point]) {
-    let s = Stroke::new(2.0, Color32::from_rgb(0x30, 0xFF, 0x70));
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+enum MarkStyle {
+    Rule,
+    Thermal,
+    Open,
+}
+
+impl MarkStyle {
+    fn from_kind(kind: &str) -> Self {
+        match kind {
+            "unrouted" | "unconnected_pin" => Self::Open,
+            "polygon_connect" => Self::Thermal,
+            _ => Self::Rule,
+        }
+    }
+}
+
+pub(super) struct DrcMarker {
+    at: Point,
+    style: MarkStyle,
+    messages: Vec<String>,
+}
+
+/// Keep every finding in the report, but stack findings at the same board position in one badge.
+pub(super) fn drc_markers(drc: &serde_json::Value) -> Vec<DrcMarker> {
+    let mut markers: Vec<DrcMarker> = Vec::new();
+    let mut by_position: HashMap<Point, usize> = HashMap::new();
+    for v in drc["violations"].as_array().into_iter().flatten() {
+        let (Some(x), Some(y)) = (v["at"]["x"].as_i64(), v["at"]["y"].as_i64()) else { continue };
+        let at = Point { x, y };
+        let style = MarkStyle::from_kind(v["kind"].as_str().unwrap_or_default());
+        let message = v["message"].as_str().unwrap_or_default();
+        let index = *by_position.entry(at).or_insert_with(|| {
+            markers.push(DrcMarker { at, style, messages: vec![] });
+            markers.len() - 1
+        });
+        let m = &mut markers[index];
+        m.style = m.style.max(style);
+        if !m.messages.iter().any(|s| s == message) {
+            m.messages.push(message.to_owned());
+        }
+    }
+    markers
+}
+
+fn draw_connection_badge(p: &egui::Painter, at: Pos2, style: MarkStyle) -> Pos2 {
+    let clip = p.clip_rect();
+    let dx = if at.x + 24.0 > clip.right() { -14.0 } else { 14.0 };
+    let dy = if at.y - 24.0 < clip.top() { 14.0 } else { -14.0 };
+    let c = at + vec2(dx, dy);
+    let ink = if style == MarkStyle::Open { Color32::from_rgb(255, 199, 115) } else { Color32::from_rgb(138, 216, 254) };
+    let dark = Color32::from_rgb(22, 27, 34);
+    p.line_segment([at, c], Stroke::new(2.5, dark));
+    p.line_segment([at, c], Stroke::new(1.0, ink));
+    p.circle(c, 8.5, dark, Stroke::new(1.3, ink));
+    let s = Stroke::new(1.4, ink);
+    if style == MarkStyle::Open {
+        // Two separate terminals, with a gap between them.
+        p.circle_stroke(c + vec2(-3.5, 0.0), 2.2, s);
+        p.circle_stroke(c + vec2(3.5, 0.0), 2.2, s);
+    } else {
+        p.circle_stroke(c, 2.3, s);
+        for d in [vec2(-1.0, 0.0), vec2(1.0, 0.0), vec2(0.0, 1.0)] {
+            p.line_segment([c + 2.3 * d, c + 5.2 * d], s);
+        }
+    }
+    c
+}
+
+pub(super) fn draw_marks(p: &egui::Painter, xf: &view::Xf, board: usize, marks: &[DrcMarker], hover: Option<Pos2>) {
+    let generic = Stroke::new(2.0, Color32::from_rgb(0x30, 0xFF, 0x70));
+    let mut hovered = None;
     for m in marks {
-        let c = xf.p(*m);
-        p.circle_stroke(c, 9.0, s);
-        p.line_segment([c + egui::vec2(-4.0, -4.0), c + egui::vec2(4.0, 4.0)], s);
-        p.line_segment([c + egui::vec2(-4.0, 4.0), c + egui::vec2(4.0, -4.0)], s);
+        let at = xf.p(m.at);
+        if !p.clip_rect().expand(24.0).contains(at) {
+            continue;
+        }
+        let c = if m.style == MarkStyle::Rule {
+            p.circle_stroke(at, 9.0, generic);
+            p.line_segment([at + vec2(-4.0, -4.0), at + vec2(4.0, 4.0)], generic);
+            p.line_segment([at + vec2(-4.0, 4.0), at + vec2(4.0, -4.0)], generic);
+            at
+        } else {
+            draw_connection_badge(p, at, m.style)
+        };
+        if let Some(q) = hover {
+            let d = q.distance_sq(c);
+            if d <= 100.0 && hovered.as_ref().is_none_or(|(_, _, closest)| d < *closest) {
+                hovered = Some((m, c, d));
+            }
+        }
+    }
+    if let Some((m, c, _)) = hovered {
+        let id = egui::Id::new(("pcb-drc-marker", board, m.at));
+        let title = match m.style {
+            MarkStyle::Rule => "Design rule violation",
+            MarkStyle::Thermal => "Thermal relief",
+            MarkStyle::Open => "Open connection",
+        };
+        egui::Tooltip::always_open(p.ctx().clone(), p.layer_id(), id, c + vec2(0.0, 10.0)).show(|ui| {
+            ui.strong(title);
+            for message in &m.messages {
+                ui.label(message);
+            }
+        });
     }
 }
 
@@ -64,7 +162,7 @@ impl Shell {
     pub(super) fn run_drc(&mut self, board: usize) {
         let from = self.messages.len();
         let Some(v) = self.engine("pcb.drc", json!({"board": board})) else { return };
-        let mut marks = vec![];
+        let marks = drc_markers(&v);
         let mut per_rule: std::collections::BTreeMap<String, usize> = Default::default();
         for x in v["violations"].as_array().into_iter().flatten() {
             let at = Point { x: x["at"]["x"].as_i64().unwrap_or(0), y: x["at"]["y"].as_i64().unwrap_or(0) };
@@ -74,11 +172,11 @@ impl Shell {
             let m = self.messages.note(sev, Kind::Drc, &class, x["message"].as_str().unwrap_or("").to_string());
             m.at = Some((board, at));
             m.source = "Design Rule Check".into();
-            marks.push(at);
         }
         // The summary rows say what ran; the DRC chip counts only the violations above.
         let checked = coppercraft_engine::commands::drc_report::evaluated(&v).map_or(per_rule.len(), |c| c.len());
-        let text = if marks.is_empty() && checked == 0 { "No rules were checked: every design rule is turned off".to_string() } else if marks.is_empty() { format!("DRC passed: {checked} rule(s) checked, 0 violations") } else { format!("DRC finished: {} violation(s) in {} of {} rules", marks.len(), per_rule.len(), checked.max(per_rule.len())) };
+        let count: usize = per_rule.values().sum();
+        let text = if count == 0 && checked == 0 { "No rules were checked: every design rule is turned off".to_string() } else if count == 0 { format!("DRC passed: {checked} rule(s) checked, 0 violations") } else { format!("DRC finished: {count} violation(s) in {} of {} rules", per_rule.len(), checked.max(per_rule.len())) };
         self.messages.note(Sev::Info, Kind::Drc, "", text).source = "Design Rule Check".into();
         for (class, n) in &per_rule {
             self.messages.note(Sev::Info, Kind::Drc, class, format!("{class}: {n} violation(s)")).source = "Design Rule Check".into();
@@ -231,6 +329,22 @@ impl Shell {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn connection_markers_stack_findings_at_one_pad() {
+        let findings = json!({"violations": [
+            {"kind": "polygon_connect", "at": {"x": 10, "y": 20}, "message": "GND needs more spokes"},
+            {"kind": "unrouted", "at": {"x": 10, "y": 20}, "message": "GND still has an open connection"},
+            {"kind": "polygon_connect", "at": {"x": 30, "y": 40}, "message": "VBUS needs more spokes"},
+            {"kind": "unconnected_pin", "at": {"x": 50, "y": 60}, "message": "A pad has no copper connection"},
+        ]});
+        let marks = drc_markers(&findings);
+        assert_eq!(marks.len(), 3);
+        assert_eq!(marks[0].style, MarkStyle::Open);
+        assert_eq!(marks[0].messages, ["GND needs more spokes", "GND still has an open connection"]);
+        assert_eq!(marks[1].style, MarkStyle::Thermal);
+        assert_eq!(marks[2].style, MarkStyle::Open);
+    }
 
     #[test]
     fn restoring_history_discards_stale_erc_results() {

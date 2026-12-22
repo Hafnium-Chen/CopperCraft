@@ -20,7 +20,6 @@ PCB  view.panel.pcb  dock=left  editors=pcb
 PCB Filter  view.panel.pcb_filter  dock=left  editors=pcb
 PCB List  view.panel.pcb_list  dock=bottom  editors=pcb
 View Configuration  view.panel.view_configuration  dock=right  editors=pcb
-Layer Stack Manager  view.panel.layer_stack_manager  dock=bottom  editors=pcb
 Net Classes  view.panel.net_classes  dock=left  editors=pcb
 PCB Rules and Violations  view.panel.pcb_rules_and_violations  dock=bottom  editors=pcb
 Board Insight  view.panel.board_insight  dock=right  editors=pcb
