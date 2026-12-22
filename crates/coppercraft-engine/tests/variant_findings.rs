@@ -338,6 +338,21 @@ fn a_variant_written_by_name_is_read_onto_its_parts() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A beta project saved between a rename and Update PCB can name one part twice.
+#[test]
+fn a_part_written_under_both_names_takes_what_was_set_on_the_new_one() {
+    let mut s = flat();
+    rename(&mut s, "R1", "R5");
+    let value = |name: &str, v: &str| (coppercraft_model::PartRef::Legacy(name.into()), coppercraft_model::Param { name: "Value".into(), value: v.into() });
+    s.project.variants[0].not_fitted.clear();
+    // The new name first in the file, so that order alone cannot decide it.
+    s.project.variants[0].overrides = vec![value("R5", "new"), value("R1", "old")];
+    assert!(coppercraft_connect::variants::resolve(&mut s.project, &Default::default()).is_empty());
+    let v = coppercraft_connect::variants::view(&s.project, Some("Lite"), None).unwrap();
+    assert_eq!(v.overrides.iter().map(|(d, q)| (d.as_str(), q.value.as_str())).collect::<Vec<_>>(), [("R5", "new")]);
+    assert_eq!(s.project.variants[0].overrides.len(), 1);
+}
+
 /// An Altium variation names a part by its unique id first, then by designator.
 #[test]
 fn an_altium_variation_is_matched_by_unique_id_then_name() {

@@ -167,9 +167,11 @@ pub fn resolve(project: &mut Project, uids: &BTreeMap<String, String>) -> Vec<(S
     if !project.variants.iter().any(|v| v.not_fitted.iter().chain(v.overrides.iter().map(|(r, _)| r)).any(legacy)) {
         return vec![];
     }
+    let on_sheets: BTreeSet<String>;
     let found: BTreeMap<String, Vec<PartRef>> = {
         let d = channels::parts(project);
         let index = Index::new(&d);
+        on_sheets = index.parts().map(|(name, _)| name.to_string()).collect();
         let channels = d.channels_of();
         let mut by_uid: HashMap<&str, BTreeSet<&str>> = HashMap::new();
         for (_, c) in d.project.sch_components().filter(|(_, c)| !c.unique_id.is_empty()) {
@@ -214,7 +216,18 @@ pub fn resolve(project: &mut Project, uids: &BTreeMap<String, String>) -> Vec<(S
             }
         };
         v.not_fitted = v.not_fitted.iter().flat_map(|r| new(r, &v.name)).collect();
-        v.overrides = v.overrides.iter().flat_map(|(r, q)| new(r, &v.name).into_iter().map(|r| (r, q.clone()))).collect();
+        // A part renamed and not yet updated on the board can be written under both names: what was
+        // set on the name the sheets have now is the newer.
+        let mut overrides: Vec<&(PartRef, Param)> = v.overrides.iter().collect();
+        overrides.sort_by_key(|(r, _)| on_sheets.contains(r.was()));
+        let mut kept: Vec<(PartRef, Param)> = vec![];
+        for (r, q) in overrides {
+            for r in new(r, &v.name) {
+                kept.retain(|(x, o)| !(x.same_part(&r) && o.name.eq_ignore_ascii_case(&q.name)));
+                kept.push((r, q.clone()));
+            }
+        }
+        v.overrides = kept;
     }
     unmatched
 }

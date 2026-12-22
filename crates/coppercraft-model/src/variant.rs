@@ -30,6 +30,15 @@ pub enum PartRef {
 
 impl PartRef {
     /// The name it had when the entry was made.
+    /// The same part, whatever it was called when each was written.
+    pub fn same_part(&self, other: &PartRef) -> bool {
+        match (self, other) {
+            (PartRef::Part { part: a, .. }, PartRef::Part { part: b, .. }) => a == b,
+            (PartRef::BoardPart { board_part: a, .. }, PartRef::BoardPart { board_part: b, .. }) => a == b,
+            _ => self == other,
+        }
+    }
+
     pub fn was(&self) -> &str {
         match self {
             PartRef::Legacy(n) | PartRef::Name { name: n } => n,

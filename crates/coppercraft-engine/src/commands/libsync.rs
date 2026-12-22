@@ -331,6 +331,22 @@ mod tests {
     }
 
     #[test]
+    fn a_refused_update_changes_nothing_and_one_undo_takes_an_update_back() {
+        let mut s = placed();
+        s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["2000mil", "2100mil"], "designator": "R2"})).unwrap();
+        let lib = s.library.parts.iter_mut().rev().find(|p| p.id == "RES-0603").unwrap();
+        lib.symbol.pins.truncate(1);
+        lib.units.clear();
+        let before = s.project.clone();
+        assert!(s.run("library.update_symbols", json!({"apply": true})).is_err());
+        assert_eq!(s.project, before);
+        let r = s.run("library.update_symbols", json!({"apply": true, "allow_pin_changes": true})).unwrap();
+        assert_eq!(r["count"], 2, "{r}");
+        s.run("edit.undo", json!({})).unwrap();
+        assert_eq!(s.project, before);
+    }
+
+    #[test]
     fn removing_a_pin_is_refused_until_allowed() {
         let mut s = placed();
         let lib = s.library.parts.iter_mut().rev().find(|p| p.id == "RES-0603").unwrap();
