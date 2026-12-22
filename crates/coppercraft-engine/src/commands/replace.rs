@@ -487,6 +487,24 @@ mod tests {
     }
 
     #[test]
+    fn a_footprint_that_repeats_a_pad_number_is_not_warned_about_until_edited() {
+        let mut s = Session::default();
+        s.run("sch.sheet.add", json!({"name": "Top"})).unwrap();
+        s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["1000mil", "1000mil"], "designator": "R1"})).unwrap();
+        s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+        s.run("pcb.update_from_schematic", json!({})).unwrap();
+        s.run("sch.component.replace", json!({"designator": "R1", "part": "SOT-223"})).unwrap();
+        for _ in 0..2 {
+            let u = s.run("pcb.update_from_schematic", json!({})).unwrap();
+            assert!(!u["warnings"].to_string().contains("pads on the board differ"), "{u}");
+        }
+        let pad = s.project.boards[0].components[0].footprint.items.iter_mut().rev().find_map(|i| match &mut i.kind { coppercraft_model::pcb::Kind::Pad(p) if p.name == "2" => Some(p), _ => None }).unwrap();
+        pad.size.x += 100_000;
+        let u = s.run("pcb.update_from_schematic", json!({})).unwrap();
+        assert!(u["warnings"].to_string().contains("R1: its pads on the board differ"), "{u}");
+    }
+
+    #[test]
     fn units_that_do_not_fit_are_refused_and_nothing_changes() {
         let mut s = Session::default();
         s.run("project.new", json!({"name": "T"})).unwrap();
