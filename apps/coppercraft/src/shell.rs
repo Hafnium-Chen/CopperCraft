@@ -388,6 +388,7 @@ impl Shell {
     fn replace_project_session(&mut self, mut session: Session) {
         session.track_document_saves();
         self.session = session;
+        self.v3_reset();
         self.docs.clear();
         self.closed_part_tabs.clear();
         self.cancel_pending_tab_close();
@@ -417,6 +418,7 @@ impl Shell {
 
     fn refresh_project_references(&mut self, previous_generation: u64, previous_replacement: u64) {
         if self.session.project_replacement() != previous_replacement {
+            self.v3_reset();
             self.docs.clear();
             self.closed_part_tabs.clear();
             self.cancel_pending_tab_close();
@@ -1235,7 +1237,9 @@ impl eframe::App for Shell {
                     }
                     let t = std::time::Instant::now();
                     this.canvas(ui, over_panel);
-                    if let Some(f) = this.dev.fps.as_mut().filter(|_| this.dev.frame > 5) {
+                    if this.dev.frame > 5 && !this.v3_benchmark_waiting()
+                        && let Some(f) = this.dev.fps.as_mut()
+                    {
                         f.canvas.push(t.elapsed().as_secs_f32() * 1000.0);
                     }
                 });

@@ -104,7 +104,7 @@ as the open project, then `project.save`. From a shell: `coppercraft-cli convert
    one per output, for example a BOM per variant: `outjob.set_variant {"job": "JLCPCB.ccoutjob", "output": "Assembly/BOM",
    "variant": "Lite"}` (leave out `output` for the whole job; an empty variant goes back to the job's, or the active one). `reports.export_csv {"report": "bill_of_materials", "path": "bom.csv"}` writes a table to
    CSV (also `pick_place` and `component_cross_reference`). Altium-style BOM: `reports.bill_of_materials` takes
-   `group_by` (column names, default Comment, Footprint, MPN) and returns `available` (every column and parameter name
+   `group_by` (column names, default Comment, Footprint, MPN), `sort` (`["Quantity desc", "Comment"]`), `include_not_fitted` (also lists DNP and variant-unfitted parts, with a Fitted column) and returns `available` (every column and parameter name
    you can ask for); the columns Manufacturer, MPN, Supplier and Supplier PN read same-named parameters (Supplier falls
    back to LCSC when an LCSC parameter exists). A part with a `DNP` parameter of yes/true/1 is left off. `reports.export_xlsx
    {"path": "bom.xlsx"}` writes the same table as an Excel file (same params as the BOM); an output job BOM with

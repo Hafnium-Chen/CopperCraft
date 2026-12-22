@@ -5,7 +5,7 @@ use crate::{Error, Session};
 use coppercraft_model::sch;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 /// The four Altium orders of processing (Y is up, so "up" is a larger y).
 #[derive(Clone, Copy, Deserialize, Default, Debug, PartialEq, Eq)]
@@ -92,13 +92,15 @@ pub fn plan(project: &coppercraft_model::Project, o: &Opts) -> Vec<(usize, usize
     todo.sort_by_key(|t| (t.0, t.2));
     // Units of one multi-unit part (U?A, U?B, or units already sharing U3) share a number.
     let mut groups: Vec<(String, String, Vec<u32>, String)> = vec![];
-    let mut kept: HashMap<String, String> = HashMap::new();
+    // Units already sharing a designator (U3 twice): (designator, lib_ref, units seen, new name). A unit joins one only if it is a different unit of the same part.
+    let mut kept: Vec<(String, String, Vec<u32>, String)> = vec![];
     let mut out = vec![];
     for (si, i, _) in todo {
         let sch::Kind::Component(c) = &project.sheets[si].items[i].kind else { continue };
         let numbered = !c.designator.ends_with('?');
-        if numbered && c.part_count > 1 && let Some(n) = kept.get(&c.designator) {
-            out.push((si, i, n.clone()));
+        if numbered && c.part_count > 1 && let Some(k) = kept.iter_mut().find(|k| k.0 == c.designator && k.1 == c.lib_ref && !k.2.contains(&c.part) && k.2.len() < c.part_count as usize) {
+            k.2.push(c.part);
+            out.push((si, i, k.3.clone()));
             continue;
         }
         let prefix = strip(&c.designator);
@@ -116,7 +118,7 @@ pub fn plan(project: &coppercraft_model::Project, o: &Opts) -> Vec<(usize, usize
                     groups.push((prefix, c.lib_ref.clone(), vec![c.part], name.clone()));
                 }
                 if numbered && c.part_count > 1 {
-                    kept.insert(c.designator.clone(), name.clone());
+                    kept.push((c.designator.clone(), c.lib_ref.clone(), vec![c.part], name.clone()));
                 }
                 name
             }
@@ -208,7 +210,7 @@ mod tests {
     }
 
     #[test]
-    fn the_units_of_one_part_share_a_number_and_separate_parts_do_not() {
+    fn numbered_units_of_one_part_share_a_number_when_everything_is_renumbered() {
         use coppercraft_model::{geom::{Placement, pt}, sch};
         let comp = |d: &str, lib: &str, part: u32, count: u32, y: i64| sch::Kind::Component(sch::Component {
             designator: d.into(), part, part_count: count, placement: Placement { at: pt(0, y), ..Default::default() }, symbol: Default::default(),
@@ -216,15 +218,17 @@ mod tests {
         });
         let mut s = Session::default();
         s.run("sch.sheet.add", json!({"name": "A"})).unwrap();
-        // An op-amp's units A and B (still U?), a second op-amp (U?), and two parts that both say U1 and are not units of one part.
-        for (d, lib, part, count, y) in [("U?", "OPA", 1, 2, 0), ("U?", "OPA", 2, 2, 10), ("U?", "OPA", 1, 2, 20), ("U?", "OPA", 2, 2, 30)] {
+        // Op-amp units A and B both say U1; two separate resistors both say R1; two other op-amps (same library part) clash on U2, each with its own A and B.
+        for (d, lib, part, count, y) in [("U1", "OPA", 1, 2, 0), ("U1", "OPA", 2, 2, 10), ("R1", "RES", 1, 1, 20), ("R1", "RES", 1, 1, 30), ("U2", "OPA", 1, 2, 40), ("U2", "OPA", 2, 2, 50), ("U2", "OPA", 1, 2, 60), ("U2", "OPA", 2, 2, 70)] {
             crate::commands::push_sch(&mut s, 0, comp(d, lib, part, count, y)).unwrap();
         }
-        s.run("sch.tools.annotate", json!({"order": "across_then_down"})).unwrap();
+        s.run("sch.tools.annotate", json!({"only": "all", "order": "across_then_down"})).unwrap();
         let n = names(&s);
-        assert_eq!(n[0], n[1], "units A and B of the first op-amp share a number: {n:?}");
-        assert_eq!(n[2], n[3], "so do the second's: {n:?}");
-        assert_ne!(n[0], n[2], "{n:?}");
-        assert!(n.iter().all(|d| d.starts_with('U') && !d.contains('?')), "{n:?}");
+        assert_eq!(n[0], n[1], "units A and B share a number: {n:?}");
+        assert_ne!(n[2], n[3], "two separate resistors get different names: {n:?}");
+        // The four U2 units are two op-amps, not one: pairs share, the pairs differ.
+        let u2 = &n[4..];
+        assert!(u2.iter().collect::<std::collections::HashSet<_>>().len() == 2, "{n:?}");
+        assert!(n.iter().filter(|d| d.starts_with('U')).collect::<std::collections::HashSet<_>>().len() == 3, "three op-amps, three numbers: {n:?}");
     }
 }

@@ -21,7 +21,7 @@ mod preview_tests;
 mod step_tests;
 
 pub use altium::import_altium;
-pub use outputs::{bom_table, bom_xlsx, pnp_table};
+pub use outputs::{bom_table, bom_text, not_fitted, bom_xlsx, pnp_table, xml_escape};
 
 /// A one-sheet Excel workbook of a table (header row in bold, Quantity and Item # as numbers).
 pub fn xlsx_workbook(sheet: &str, header: &[String], rows: &[Vec<String>]) -> Result<Vec<u8>> {
@@ -140,6 +140,20 @@ pub enum Units {
 pub enum BomFormat {
     Csv,
     Xlsx,
+    /// Tab-separated text, one line per BOM row (opens in any spreadsheet).
+    Tsv,
+    Html,
+}
+
+impl BomFormat {
+    pub fn extension(self) -> &'static str {
+        match self {
+            BomFormat::Csv => "csv",
+            BomFormat::Xlsx => "xlsx",
+            BomFormat::Tsv => "tsv",
+            BomFormat::Html => "html",
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -181,6 +195,11 @@ pub struct BomSettings {
     /// Columns. Default Comment, Footprint, MPN.
     #[serde(skip_serializing_if = "is_default_group_by")]
     pub group_by: Vec<String>,
+    /// Row order: column names, each optionally followed by `asc` or `desc`; the first is the most significant.
+    /// Empty keeps the designator order.
+    pub sort: Vec<String>,
+    /// List the parts the variant or a DNP parameter leaves off too, marked in a `Fitted` column.
+    pub include_not_fitted: bool,
     pub format: BomFormat,
     /// File name template; empty means `{project}-BOM.csv`.
     pub file: String,
@@ -192,6 +211,8 @@ impl Default for BomSettings {
             columns: ["Designator", "Value", "Footprint", "Quantity", "MPN", "Manufacturer", "Verified"].iter().map(|s| s.to_string()).collect(),
             group: true,
             group_by: BomSettings::default_group_by(),
+            sort: vec![],
+            include_not_fitted: false,
             format: BomFormat::Csv,
             file: String::new(),
         }
