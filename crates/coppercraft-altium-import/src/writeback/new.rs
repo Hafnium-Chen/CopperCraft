@@ -1015,10 +1015,6 @@ mod tests {
         Kind::Port(Port { at: pt(0, y), name: name.into(), io: PortIo::Input, width: 7_620_000, height: 2_540_000, vertical, style, align, ..Default::default() })
     }
 
-    fn one_sheet(kinds: Vec<Kind>) -> Sheet {
-        Sheet { name: "Main".into(), file: "Main.SchDoc".into(), size: pt(279_400_000, 215_900_000), items: kinds.into_iter().map(|kind| Item { id: Default::default(), origin: None, kind }).collect(), ..Default::default() }
-    }
-
     #[test]
     fn port_style_and_alignment_survive_import_and_write_back() {
         let mut p = Project::new("scratch");

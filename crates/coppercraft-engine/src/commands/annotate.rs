@@ -214,7 +214,7 @@ mod tests {
         use coppercraft_model::{geom::{Placement, pt}, sch};
         let comp = |d: &str, lib: &str, part: u32, count: u32, y: i64| sch::Kind::Component(sch::Component {
             designator: d.into(), part, part_count: count, placement: Placement { at: pt(0, y), ..Default::default() }, symbol: Default::default(),
-            lib_ref: lib.into(), description: String::new(), params: vec![], footprints: vec![], unique_id: String::new(), shown: None,
+            lib_ref: lib.into(), description: String::new(), params: vec![], footprints: vec![], unique_id: String::new(), shown: None, attrs: Default::default(),
         });
         let mut s = Session::default();
         s.run("sch.sheet.add", json!({"name": "A"})).unwrap();
