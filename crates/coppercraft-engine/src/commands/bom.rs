@@ -8,15 +8,19 @@ pub fn all() -> Vec<&'static Command> {
     vec![&EXPORT_XLSX]
 }
 
-cmd!(EXPORT_XLSX, "reports.export_xlsx", "Export Bill of Materials to Excel", "Write the bill of materials of board `board` to an Excel workbook (.xlsx) that Excel, Numbers and LibreOffice open: the same table as reports.bill_of_materials, with the same `variant`, `columns`, `group` and `group_by` params. A relative `path` is taken from the project's folder (or the working folder when unsaved). Returns the path and the row count.", edits: false,
+cmd!(EXPORT_XLSX, "reports.export_xlsx", "Export Bill of Materials to Excel", "Write the bill of materials of board `board` to an Excel workbook (.xlsx) that Excel, Numbers and LibreOffice open, or by the extension of `path` to tab-separated text (.tsv or .txt) or an HTML table (.html): the same table as reports.bill_of_materials, with the same `variant`, `columns`, `group` and `group_by` params. A relative `path` is taken from the project's folder (or the working folder when unsaved). Altium's PDF and XML BOM outputs are not built. Returns the path and the row count.", edits: false,
     example: json!({"path": "bom.xlsx", "board": 0, "columns": ["Designator", "Comment", "Description", "Footprint", "Quantity", "Manufacturer", "MPN", "Supplier", "Supplier PN"]}),
     run: |s, v| {
         #[derive(Deserialize)]
         struct A { path: std::path::PathBuf }
         let a: A = params("reports.export_xlsx", v.clone())?;
-        if a.path.extension().is_none_or(|e| !e.eq_ignore_ascii_case("xlsx")) {
-            return Err(Error::Refused(format!("`path` {} should end in .xlsx (use reports.export_csv for a CSV file)", a.path.display())));
-        }
+        let ext = a.path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+        let format = match ext.as_str() {
+            "xlsx" => coppercraft_outjob::BomFormat::Xlsx,
+            "tsv" | "txt" => coppercraft_outjob::BomFormat::Tsv,
+            "html" | "htm" => coppercraft_outjob::BomFormat::Html,
+            _ => return Err(Error::Refused(format!("`path` {} should end in .xlsx, .tsv or .html (use reports.export_csv for a CSV file)", a.path.display()))),
+        };
         let mut sub = v;
         if let Some(o) = sub.as_object_mut() {
             o.remove("path");
@@ -26,7 +30,11 @@ cmd!(EXPORT_XLSX, "reports.export_xlsx", "Export Bill of Materials to Excel", "W
         let text = |x: &serde_json::Value| x.as_str().unwrap_or_default().to_string();
         let columns: Vec<String> = t["columns"].as_array().into_iter().flatten().map(text).collect();
         let rows: Vec<Vec<String>> = t["rows"].as_array().into_iter().flatten().map(|r| r.as_array().into_iter().flatten().map(text).collect()).collect();
-        let bytes = coppercraft_outjob::xlsx_workbook("Bill of Materials", &columns, &rows).map_err(|e| Error::Refused(format!("could not build the workbook: {e}")))?;
+        let bytes = if format == coppercraft_outjob::BomFormat::Xlsx {
+            coppercraft_outjob::xlsx_workbook("Bill of Materials", &columns, &rows).map_err(|e| Error::Refused(format!("could not build the workbook: {e}")))?
+        } else {
+            coppercraft_outjob::bom_text(columns.clone(), rows.clone(), format)
+        };
         let path = match (&s.path, a.path.is_relative()) {
             (Some(p), true) => (if p.is_dir() { p.clone() } else { p.parent().map(|d| d.to_path_buf()).unwrap_or_default() }).join(&a.path),
             _ => a.path.clone(),
@@ -103,5 +111,39 @@ mod tests {
         let bytes = std::fs::read(dir.join("bom.xlsx")).unwrap();
         assert_eq!(&bytes[..2], b"PK");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+    #[test]
+    fn rows_sort_by_any_column_and_not_fitted_parts_can_be_listed() {
+        let mut s = board(true);
+        let col = |t: &serde_json::Value, name: &str| t["columns"].as_array().unwrap().iter().position(|c| c == name).unwrap();
+        // Two 10k lines (R1, R3 once R2 is DNP) and one 1k: quantity descending puts the larger group first.
+        let t = s.run("reports.bill_of_materials", json!({"columns": ["Designator", "Comment", "Quantity"], "group_by": ["Comment"], "sort": ["Quantity desc"]})).unwrap();
+        let q = col(&t, "Quantity");
+        let qs: Vec<String> = t["rows"].as_array().unwrap().iter().map(|r| r[q].as_str().unwrap().to_string()).collect();
+        assert_eq!(qs, ["2", "1"]);
+        let t = s.run("reports.bill_of_materials", json!({"columns": ["Designator", "Comment", "Quantity"], "group_by": ["Comment"], "sort": ["Comment"]})).unwrap();
+        assert_eq!(t["rows"][0][1], "10k");
+        // Not-fitted parts come back with a Fitted column and are never merged with fitted ones.
+        let t = s.run("reports.bill_of_materials", json!({"columns": ["Designator", "Comment", "Quantity"], "group_by": ["Comment"], "include_not_fitted": true})).unwrap();
+        let f = col(&t, "Fitted");
+        let rows: Vec<(String, String)> = t["rows"].as_array().unwrap().iter().map(|r| (r[0].as_str().unwrap().to_string(), r[f].as_str().unwrap().to_string())).collect();
+        assert!(rows.contains(&("R2".into(), "No".into())), "{rows:?}");
+        assert!(rows.contains(&("R1, R3".into(), "Yes".into())), "{rows:?}");
+    }
+
+    #[test]
+    fn tsv_and_html_files_are_written_and_not_fitted_follows_the_listed_parts() {
+        let mut s = board(true);
+        let dir = std::env::temp_dir().join(format!("coppercraft-bom-text-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        s.run("reports.export_xlsx", json!({"path": dir.join("bom.tsv"), "columns": ["Designator", "Comment"], "group": false})).unwrap();
+        assert!(std::fs::read_to_string(dir.join("bom.tsv")).unwrap().contains("R1\t10k"));
+        s.run("reports.export_xlsx", json!({"path": dir.join("bom.html"), "columns": ["Designator", "Comment"], "group": false})).unwrap();
+        assert!(std::fs::read_to_string(dir.join("bom.html")).unwrap().contains("<td>R1</td><td>10k</td>"));
+        let _ = std::fs::remove_dir_all(&dir);
+        // R2 is DNP: the not_fitted list names it too, and listing it adds no MPN or value warning for it.
+        let t = s.run("reports.bill_of_materials", json!({"include_not_fitted": true})).unwrap();
+        assert_eq!(t["not_fitted"], json!(["R2"]), "{t}");
+        assert!(!t["warnings"].to_string().contains("R2"), "{t}");
     }
 }
