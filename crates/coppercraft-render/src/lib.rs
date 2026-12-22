@@ -724,21 +724,8 @@ pub fn port_outline(p: &sch::Port) -> [Point; 4] {
     })
 }
 
-pub fn sheet_png(sheet: &sch::Sheet, size: u32) -> Result<Vec<u8>, String> {
-    let extent = sheet_extent(sheet);
-    if extent.is_empty() {
-        return Err(format!("sheet `{}` is empty: place parts first (sch.place.part)", sheet.name));
-    }
-    let extent = extent.inflate(5_080_000);
-    let mut pm = png_view(extent, size, SHEET_BG).ok_or("picture too large")?;
-    let (w, h) = (pm.width() as f32, pm.height() as f32);
-    let mut v = View::fit(&mut pm, extent, (MARGIN_PX, MARGIN_PX, w - 2.0 * MARGIN_PX, h - 2.0 * MARGIN_PX), true, false);
-    draw_sheet(&mut v, sheet);
-    encode(&pm)
-}
-
-/// Sheet `i` of `project` with its port cross references, as [`sheet_png`] draws a lone sheet.
-pub fn project_sheet_png(project: &coppercraft_model::Project, i: usize, size: u32) -> Result<Vec<u8>, String> {
+/// Sheet `i` of `project` as a PNG, port cross references included.
+pub fn sheet_png(project: &coppercraft_model::Project, i: usize, size: u32) -> Result<Vec<u8>, String> {
     let sheet = project.sheets.get(i).ok_or_else(|| format!("no sheet {i}"))?;
     let extent = sheet_extent(sheet);
     if extent.is_empty() {

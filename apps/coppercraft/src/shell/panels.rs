@@ -11,6 +11,7 @@ mod library;
 pub(super) use library::{PartDrag, footprint_preview};
 mod objects;
 mod params;
+mod query;
 mod schfilter;
 mod schprops;
 mod partedit;

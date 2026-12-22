@@ -154,11 +154,11 @@ fn some<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Option<Op
     Option::<String>::deserialize(d).map(Some)
 }
 
-cmd!(EDIT_FIND_SIMILAR, "edit.find_similar", "Find Similar Objects", "Find the objects on the same sheet or board that match `item` (or the one selected object) in every property named in `same`, and differ on properties named in `different` (kind, net, layer, width, diameter, hole, size, footprint, value, comment, side, lib_ref, text; on a schematic also description, rotation, style, io, font, text_size). `all_sheets` true looks on every schematic sheet, `sheets` ([0, 2]) on those sheets (Altium's Open Documents). Returns the reference object's `props`, the matching `items` and `expression` (the same test as an SCH or PCB Filter query), and selects the matches unless `select` is false (`add: true` keeps the current selection too, Altium's Clear Existing off). Then apply one edit to the whole set, e.g. pcb.items.set with the returned items.", edits: false,
+cmd!(EDIT_FIND_SIMILAR, "edit.find_similar", "Find Similar Objects", "Find the objects on the same sheet or board that match `item` (or the one selected object) in every property named in `same`, and differ on properties named in `different` (kind, net, layer, width, diameter, hole, size, footprint, value, comment, side, lib_ref, text; on a schematic also description, rotation, style, io, font, text_size). `sheets` ([0, 2]) looks on those schematic sheets too (Altium's Open Documents; every sheet index for all of them). Returns the reference object's `props`, the matching `items` and `expression` (the same test as an SCH or PCB Filter query), and selects the matches unless `select` is false (`add: true` keeps the current selection too, Altium's Clear Existing off). Then apply one edit to the whole set, e.g. pcb.items.set with the returned items.", edits: false,
     example: json!({"same": ["kind", "net", "width"], "select": true}),
     run: |s, v| {
         #[derive(Deserialize)]
-        struct A { item: Option<Sel>, #[serde(default = "kind_only")] same: Vec<String>, #[serde(default)] different: Vec<String>, #[serde(default = "yes")] select: bool, #[serde(default)] all_sheets: bool, sheets: Option<Vec<usize>>, #[serde(default)] add: bool }
+        struct A { item: Option<Sel>, #[serde(default = "kind_only")] same: Vec<String>, #[serde(default)] different: Vec<String>, #[serde(default = "yes")] select: bool, sheets: Option<Vec<usize>>, #[serde(default)] add: bool }
         let a: A = params("edit.find_similar", v)?;
         let item = match (a.item, s.selection.as_slice()) {
             (Some(i), _) => i,
@@ -166,7 +166,7 @@ cmd!(EDIT_FIND_SIMILAR, "edit.find_similar", "Find Similar Objects", "Find the o
             (None, []) => return Err(Error::Refused("select one object first, or give `item`".into())),
             (None, many) => return Err(Error::Refused(format!("{} objects are selected: select one, or give `item`", many.len()))),
         };
-        let all = objects(s, item, a.sheets.or(a.all_sheets.then(|| (0..s.project.sheets.len()).collect())));
+        let all = objects(s, item, a.sheets);
         let Some(props) = all.iter().find(|(sel, _)| *sel == item).map(|(_, p)| p.clone()) else { return Err(Error::Refused(format!("{item:?} is not in the design"))) };
         for k in a.same.iter().chain(&a.different) {
             if !props.contains_key(k.as_str()) {
@@ -524,10 +524,10 @@ mod tests {
         let item = json!({"in": "sheet", "sheet": 0, "id": ids[0]});
         let f = s.run("edit.find_similar", json!({"item": item, "same": ["kind", "font"], "select": false})).unwrap();
         assert_eq!((f["count"].as_u64(), f["props"]["font"].as_str()), (Some(1), Some("Inter")));
-        let f = s.run("edit.find_similar", json!({"item": item, "same": ["kind", "font"], "all_sheets": true, "select": false})).unwrap();
+        let f = s.run("edit.find_similar", json!({"item": item, "same": ["kind", "font"], "sheets": [0, 1], "select": false})).unwrap();
         assert_eq!(f["count"], 2);
         assert_eq!(f["items"][1]["sheet"], 1);
-        let f = s.run("edit.find_similar", json!({"item": item, "same": ["kind", "font"], "different": ["rotation"], "all_sheets": true, "select": false})).unwrap();
+        let f = s.run("edit.find_similar", json!({"item": item, "same": ["kind", "font"], "different": ["rotation"], "sheets": [0, 1], "select": false})).unwrap();
         assert_eq!(f["count"], 1);
         assert_eq!(f["items"][0]["id"], ids[2]);
         let f = s.run("edit.find_similar", json!({"item": item, "same": ["kind", "text"], "different": ["font"], "sheets": [1]})).unwrap();

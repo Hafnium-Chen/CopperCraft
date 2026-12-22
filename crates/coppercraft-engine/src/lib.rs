@@ -264,6 +264,13 @@ impl Session {
         self.registry.iter().copied().find(|c| c.id == id)
     }
 
+    /// Run command `id` as one step of the command that calls it: no undo step or message of its
+    /// own (the caller's undo step and snapshot cover it).
+    pub(crate) fn run_within(&mut self, id: &str, params: Value) -> Result<Value> {
+        let cmd = self.command(id).ok_or_else(|| Error::Unknown(id.into()))?;
+        (cmd.run)(self, params)
+    }
+
     /// Run one command. On error the project is left as it was.
     pub fn run(&mut self, id: &str, params: Value) -> Result<Value> {
         let cmd = self.command(id).ok_or_else(|| Error::Unknown(id.into()))?;

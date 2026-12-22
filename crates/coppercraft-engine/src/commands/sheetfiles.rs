@@ -14,11 +14,6 @@ pub fn all() -> Vec<&'static Command> {
 /// The sheet parameter that records the device sheet file a sheet came from.
 const DEVICE: &str = "DeviceSheet";
 
-fn run(s: &mut Session, id: &str, v: Value) -> Result<Value> {
-    let c = s.command(id).ok_or_else(|| Error::Refused(format!("no command {id}")))?;
-    (c.run)(s, v)
-}
-
 /// The folder of the open project's file, if it was saved.
 fn project_dir(s: &Session) -> Option<PathBuf> {
     s.path.as_deref().and_then(|p| coppercraft_model::file::locate(p).ok()).and_then(|f| f.parent().map(Path::to_path_buf))
@@ -26,11 +21,11 @@ fn project_dir(s: &Session) -> Option<PathBuf> {
 
 /// Add the sheets of `path` to the project and place a sheet symbol for the first on `sheet`.
 fn place_from(s: &mut Session, sheet: usize, at: Value, path: &Path) -> Result<(Value, usize)> {
-    let r = run(s, "project.add_existing_to_project", json!({"path": path}))?;
+    let r = s.run_within("project.add_existing_to_project", json!({"path": path}))?;
     let Some(child) = r["sheets"].get(0).and_then(Value::as_u64).map(|i| i as usize) else {
         return Err(Error::Refused(format!("{} has no schematic sheet; pick a .ccsch file", path.display())));
     };
-    let sym = run(s, "sch.place.sheet_symbol", json!({"sheet": sheet, "at": at, "child_sheet": child}))?;
+    let sym = s.run_within("sch.place.sheet_symbol", json!({"sheet": sheet, "at": at, "child_sheet": child}))?;
     Ok((sym, child))
 }
 
@@ -87,7 +82,7 @@ cmd!(DEVICE_SHEET_FOLDERS, "preferences.device_sheets", "Device Sheet Folders", 
         Ok(json!({"folders": s.device_sheet_folders, "device_sheets": found.iter().map(|(n, p)| json!({"name": n, "path": p})).collect::<Vec<_>>()}))
     });
 
-cmd!(SCH_DEVICE_SHEET, "sch.place.device_sheet_symbol", "Device Sheet Symbol", "Place a sheet symbol for a device sheet: a ready-made sheet (`name`) kept in a shared folder so many designs can reuse it. The sheet is copied into the project and remembers its file, so Update Schematics in Sheet can refresh it later. Folders searched: `folder`, else `Device Sheets` beside the project and the folders set with preferences.device_sheets (Preferences > Data Management > Device Sheets). Without `name` the result lists the device sheets found.", edits: true,
+cmd!(SCH_DEVICE_SHEET, "sch.place.device_sheet_symbol", "Device Sheet Symbol", "Place a sheet symbol for a device sheet: a ready-made sheet (`name`) kept in a shared folder so many designs can reuse it. The sheet is copied into the project and remembers its file, so Update Schematics in Sheet can refresh it later. Folders searched: `folder`, else `Device Sheets` beside the project the folders set with preferences.device_sheets (Preferences > Data Management > Device Sheets) and, for scripts, the folders in the COPPERCRAFT_DEVICE_SHEETS environment variable (separated as in PATH). Without `name` the result lists the device sheets found.", edits: true,
     example: json!({"sheet": 0, "at": ["1600mil", "1400mil"], "name": "USB-C Power", "folder": "/path/to/Device Sheets"}),
     run: |s, v| {
         #[derive(Deserialize)]

@@ -186,7 +186,7 @@ impl CoppercraftTools {
                         _ => None,
                     })
                     .collect();
-                render::project_sheet_png(p, index, size).map(|png| (png, format!("Sheet {index} `{}`, Y up. Components: {}", s.name, comps.join("; "))))
+                render::sheet_png(p, index, size).map(|png| (png, format!("Sheet {index} `{}`, Y up. Components: {}", s.name, comps.join("; "))))
             }
             _ => return text_result(format!("`doc` is \"sheet:N\" or \"board:N\", not `{doc}`"), true),
         };
