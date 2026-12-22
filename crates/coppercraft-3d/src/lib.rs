@@ -119,8 +119,8 @@ fn build_scene(b: &pcb::Board, models: &dyn Models, cache: &mut BodyCache, displ
     let wanted: Vec<ModelRef> = b.components.iter().filter(|c| fresh(c)).filter_map(|c| bodies::model_of(c).map(|(r, _)| r)).collect();
     let build_board = || {
         let look = Look::of(b);
-        let meshes = if display { board::display_meshes } else { board::meshes };
-        meshes(&board::Flat::of(b), t).into_iter()
+        let meshes = if display { board::display_meshes(b, t) } else { board::meshes(&board::Flat::of(b), t) };
+        meshes.into_iter()
             .map(|(m, mesh)| Piece::new(What::Board(m), look.colour(m), Arc::new(mesh))).collect::<Vec<_>>()
     };
 
