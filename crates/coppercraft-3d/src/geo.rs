@@ -259,7 +259,7 @@ impl Builder {
         }
     }
 
-    /// Add finished geometry in the same coordinate frame without copying its vertex buffers.
+    /// Append finished geometry without rebuilding vertices or normals.
     pub(crate) fn merge(&mut self, mut other: Self) {
         let base = self.mesh.positions.len() as u32;
         self.mesh.positions.append(&mut other.mesh.positions);
