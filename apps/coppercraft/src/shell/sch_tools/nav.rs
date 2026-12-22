@@ -25,11 +25,26 @@ fn child_of(p: &Project, sheet: usize, sel: &[Sel]) -> Option<(usize, Id)> {
     let sh = p.sheets.get(sheet)?;
     let symbols: Vec<&sch::Item> = sh.items.iter().filter(|i| matches!(i.kind, sch::Kind::SheetSymbol(_))).collect();
     let picked = symbols.iter().find(|i| sel.contains(&Sel::Sheet { sheet, id: i.id.0 })).or(if symbols.len() == 1 { symbols.first() } else { None })?;
-    let sch::Kind::SheetSymbol(ss) = &picked.kind else { return None };
-    coppercraft_connect::child_sheet(p, ss).filter(|&child| child != sheet).map(|child| (child, picked.id))
+    linked_child(p, sheet, picked)
+}
+
+fn linked_child(project: &Project, sheet: usize, item: &sch::Item) -> Option<(usize, Id)> {
+    let sch::Kind::SheetSymbol(symbol) = &item.kind else { return None };
+    coppercraft_connect::child_sheet(project, symbol).filter(|&child| child != sheet).map(|child| (child, item.id))
 }
 
 impl Shell {
+    pub(in crate::shell) fn open_clicked_sheet_symbol(&mut self, sheet: usize, id: u64) {
+        let project = &self.session.project;
+        let target = project.sheets.get(sheet)
+            .and_then(|source| source.items.iter().find(|item| item.id.0 == id))
+            .and_then(|item| linked_child(project, sheet, item));
+        if let Some((child, symbol)) = target {
+            let _ = self.session.run("edit.select", json!({"items": []}));
+            self.nav_enter(child, symbol);
+        }
+    }
+
     pub(in crate::shell) fn sch_nav_command(&mut self, command: &str) -> bool {
         // Edit > Parameter Manager and Tools > Parameter Manager open the panel.
         if command == "edit.parameter_manager" || command == "sch.tools.parameter_manager" {
@@ -132,6 +147,39 @@ mod tests {
         assert_eq!(parent_of(&s.project, 0, None), None);
         assert_eq!(child_of(&s.project, 0, &[]), Some((1, Id(id))), "the only symbol needs no selection");
         assert_eq!(child_of(&s.project, 1, &[]), None);
+    }
+
+    #[test]
+    fn double_click_opens_the_hit_symbol_child_and_remembers_its_parent() {
+        use crate::shell::tools::Click;
+        use coppercraft_model::geom::{mil, pt};
+        let mut session = Session::default();
+        for name in ["Parent", "First Child", "Second Child"] {
+            session.run("sch.sheet.add", json!({"name": name})).unwrap();
+        }
+        let first = session.run("sch.place.sheet_symbol", json!({
+            "sheet": 0, "at": ["1000mil", "3000mil"], "child_sheet": "First Child",
+        })).unwrap()["id"].as_u64().unwrap();
+        let second = session.run("sch.place.sheet_symbol", json!({
+            "sheet": 0, "at": ["4000mil", "3000mil"], "child_sheet": "Second Child",
+        })).unwrap()["id"].as_u64().unwrap();
+        session.run("sch.place.sheet_symbol", json!({
+            "sheet": 0, "at": ["7000mil", "3000mil"], "name": "Empty", "file": "Empty.SchDoc",
+        })).unwrap();
+        let mut shell = Shell::new(&egui::Context::default(), None);
+        shell.np_use(session, String::new());
+        shell.pn_close_doc(DocKind::Schematic, 2);
+        shell.pn_open_doc(DocKind::Schematic, 0);
+        shell.session.run("edit.select", json!({"items": [Sel::Sheet { sheet: 0, id: first }]})).unwrap();
+        shell.tool_click(pt(mil(7400.0), mil(2700.0)), Click::Double, mil(20.0));
+        assert_eq!(shell.sheet_index(), Some(0));
+        assert_eq!(shell.session.project.sheets.len(), 3);
+        shell.tool_click(pt(mil(4400.0), mil(2700.0)), Click::Double, mil(20.0));
+        assert_eq!(shell.sheet_index(), Some(2));
+        assert!(shell.session.selection.is_empty());
+        assert!(shell.sch_nav_command("sch.design.navigate_hierarchy.up_hierarchy"));
+        assert_eq!(shell.sheet_index(), Some(0));
+        assert_eq!(shell.session.selection, [Sel::Sheet { sheet: 0, id: second }]);
     }
 
     #[test]

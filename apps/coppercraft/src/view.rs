@@ -1572,7 +1572,7 @@ pub fn sheet_entry(p: &egui::Painter, xf: &Xf, symbol: &sch::SheetSymbol, entry:
     let h = entry.font.height(look::ENTRY_TEXT_H);
     let layout = sch::entry_look(symbol, entry, h);
     let ink = if highlighted { solidcraft_theme::Tokens::get().accent } else { rgb(ENTRY_LINE) };
-    p.add(Shape::convex_polygon(layout.outline.iter().map(|q| xf.p(*q)).collect(),
+    p.add(Shape::convex_polygon(layout.outline().iter().map(|q| xf.p(*q)).collect(),
         fill_rgb(ENTRY_FILL), Stroke::new(if highlighted { 2.0 } else { 1.0 + glow_px() }, ink)));
     text_in(p, xf, &entry.font.face, layout.text_at, &entry.name, h, align(layout.anchor), layout.angle, ink);
 }
@@ -1592,7 +1592,7 @@ pub fn pick_sheet_entry(sheet: &sch::Sheet, q: Point, tol: Coord) -> Option<(u64
         for (index, entry) in symbol.entries.iter().enumerate().rev() {
             let size = entry.font.height(look::ENTRY_TEXT_H);
             let layout = sch::entry_look(symbol, entry, size);
-            let body: Rect = layout.outline.into_iter().collect();
+            let body: Rect = layout.outline().iter().copied().collect();
             let label = sch::label_rect(&sch::LabelPlace {
                 text: entry.name.clone(), at: layout.text_at, anchor: layout.anchor, size, angle: layout.angle,
             });

@@ -829,8 +829,8 @@ pub fn draw_sheet(v: &mut View, sheet: &sch::Sheet) {
                 for e in &s.entries {
                     let h = e.font.height(look::ENTRY_TEXT_H);
                     let el = sch::entry_look(s, e, h);
-                    v.fill(&[&el.outline], ENTRY_FILL, 255);
-                    v.polyline(&el.outline, thin, ENTRY_LINE, 255, true);
+                    v.fill(&[el.outline()], ENTRY_FILL, 255);
+                    v.polyline(el.outline(), thin, ENTRY_LINE, 255, true);
                     v.text_in(&e.font.face, &e.name, el.text_at, h, el.angle, el.anchor, thin, ENTRY_LINE);
                 }
             }

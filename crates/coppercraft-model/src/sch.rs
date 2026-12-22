@@ -823,10 +823,17 @@ pub fn component_extent(c: &Component) -> coppercraft_geom::Rect {
 /// Draw a connector on the symbol edge and position its name just inside the symbol,
 /// clear of the connector outline.
 pub struct EntryLook {
-    pub outline: [Point; 4],
+    outline: [Point; 6],
+    corners: usize,
     pub text_at: Point,
     pub angle: f64,
     pub anchor: (f64, f64),
+}
+
+impl EntryLook {
+    pub fn outline(&self) -> &[Point] {
+        &self.outline[..self.corners]
+    }
 }
 
 pub fn entry_look(ss: &SheetSymbol, e: &SheetEntry, text_h: i64) -> EntryLook {
@@ -849,7 +856,14 @@ pub fn entry_look(ss: &SheetSymbol, e: &SheetEntry, text_h: i64) -> EntryLook {
         Side::Top => (90.0, (1.0, 0.5)),
         Side::Bottom => (90.0, (0.0, 0.5)),
     };
-    EntryLook { outline: [along(0, -half), along(len, -half), along(len, half), along(0, half)], text_at, angle, anchor }
+    let tip = len / 3;
+    let (profile, corners) = match e.io {
+        PortIo::Input => ([(0, -half), (len - tip, -half), (len, 0), (len - tip, half), (0, half), (0, 0)], 5),
+        PortIo::Output => ([(0, 0), (tip, -half), (len, -half), (len, half), (tip, half), (0, 0)], 5),
+        PortIo::Bidirectional => ([(0, 0), (tip, -half), (len - tip, -half), (len, 0), (len - tip, half), (tip, half)], 6),
+        PortIo::Unspecified | PortIo::OffSheet => ([(0, -half), (len, -half), (len, half), (0, half), (0, 0), (0, 0)], 4),
+    };
+    EntryLook { outline: profile.map(|(depth, across)| along(depth, across)), corners, text_at, angle, anchor }
 }
 
 /// The designator and the comment (Value) of a placed component, upright and clear of its body
@@ -1234,6 +1248,35 @@ mod tests {
     fn wires(ws: &[(Point, Point)]) -> Sheet {
         let items = ws.iter().enumerate().map(|(i, (a, b))| Item { id: Id(i as u64 + 1), origin: None, kind: Kind::Wire { points: vec![*a, *b] } }).collect();
         Sheet { items, ..Default::default() }
+    }
+
+    #[test]
+    fn directional_entry_profiles_share_the_same_edge_connection() {
+        let symbol = SheetSymbol { at: pt(10_000_000, 20_000_000), size: pt(5_000_000, 5_000_000), ..Default::default() };
+        let offset = 2_500_000;
+        for (side, at, inward) in [
+            (Side::Left, symbol.at - pt(0, offset), pt(1, 0)),
+            (Side::Right, symbol.at + pt(symbol.size.x, -offset), pt(-1, 0)),
+            (Side::Top, symbol.at + pt(offset, 0), pt(0, -1)),
+            (Side::Bottom, symbol.at + pt(offset, -symbol.size.y), pt(0, 1)),
+        ] {
+            for (io, outside_tip, inside_tip, corners) in [
+                (PortIo::Unspecified, false, false, 4),
+                (PortIo::Input, false, true, 5),
+                (PortIo::Output, true, false, 5),
+                (PortIo::Bidirectional, true, true, 6),
+            ] {
+                let entry = SheetEntry { side, offset, io, ..Default::default() };
+                let drawing = entry_look(&symbol, &entry, 1_000_000);
+                let polygon = drawing.outline();
+                let depth = |p: Point| (p - at).dot(inward);
+                assert_eq!(polygon.len(), corners);
+                assert_eq!(polygon.iter().map(|p| depth(*p)).min(), Some(0));
+                assert_eq!(polygon.contains(&at), outside_tip);
+                let back = polygon.iter().map(|p| depth(*p)).max().unwrap();
+                assert_eq!(polygon.iter().filter(|p| depth(**p) == back).count(), if inside_tip { 1 } else { 2 });
+            }
+        }
     }
 
     #[test]

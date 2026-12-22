@@ -406,13 +406,16 @@ impl Shell {
         if self.plan_click(raw, self.tool_point(raw, tol), click) || self.board_tool_click(self.tool_point(raw, tol), click) || self.pair_tool_click(self.tool_point(raw, tol), click, tol) || self.tune_click(self.tool_point(raw, tol), click, tol) || self.area_tool_click(self.tool_point(raw, tol), click) || self.bpaste_click(self.tool_point(raw, tol), click) || self.stitch_click(self.tool_point(raw, tol), click) || self.pad_array_click(self.tool_point(raw, tol), click) || self.dim_click(self.tool_point(raw, tol), click) || self.track_click(raw, self.tool_point(raw, tol), click, tol) || self.lasso_click(raw, click) {
             return;
         }
-        if click == Click::Double && self.tool == Tool::Select && self.opts.carry == 0
-            && self.select_sheet_entry(raw, tol)
-        {
-            self.dispatch("edit.properties");
+        if click == Click::Double && self.tool == Tool::Select && self.opts.carry == 0 && !self.opts.shift {
+            if self.select_sheet_entry(raw, tol) {
+                self.dispatch("edit.properties");
+            } else if let Some(Sel::Sheet { sheet, id }) = self.pick_at(raw, tol) {
+                self.open_clicked_sheet_symbol(sheet, id);
+            }
             return;
         }
-        if click != Click::Left {
+        let selection_click = self.tool == Tool::Select && self.opts.carry == 0;
+        if click != Click::Left && !(selection_click && self.opts.shift && click == Click::Double) {
             if matches!(self.tool, Tool::Wire { .. } | Tool::Route { .. }) {
                 self.finish();
             }
@@ -427,6 +430,13 @@ impl Shell {
             Tool::Edit(_) => {}
             Tool::Shape { .. } | Tool::Pour { .. } | Tool::Text | Tool::Hole | Tool::DiffPair { .. } | Tool::Arrange { .. } | Tool::Area { .. } | Tool::Reference { .. } | Tool::Array { .. } | Tool::StitchArea { .. } | Tool::PadArray | Tool::Dimension { .. } | Tool::Track { .. } | Tool::Lasso { .. } | Tool::Tune(_) | Tool::Plan(_) => {}
             Tool::Select => {
+                if self.opts.shift {
+                    if let Some(hit) = self.pick_at(raw, tol) {
+                        self.st.selected_entry = None;
+                        self.toggle_clicked_selection(hit);
+                    }
+                    return;
+                }
                 if self.select_sheet_entry(raw, tol) {
                     return;
                 }
@@ -602,6 +612,26 @@ impl Shell {
             }
             _ => false,
         }
+    }
+
+    /// Toggle the picked object, respecting PCB unions just as ordinary selection does.
+    fn toggle_clicked_selection(&mut self, picked: Sel) {
+        let mut items = self.session.selection.clone();
+        if items.contains(&picked) {
+            let union = match picked {
+                Sel::Board { board, id } => self.session.project.boards.get(board)
+                    .and_then(|b| b.unions.iter().find(|u| u.members.iter().any(|m| m.0 == id)))
+                    .map(|u| (board, &u.members)),
+                Sel::Sheet { .. } => None,
+            };
+            items.retain(|sel| *sel != picked && !matches!(
+                (union, sel),
+                (Some((board, members)), Sel::Board { board: b, id }) if *b == board && members.iter().any(|m| m.0 == *id)
+            ));
+        } else {
+            items.push(picked);
+        }
+        let _ = self.session.run("edit.select", json!({"items": items}));
     }
 
     /// What is under a raw point in the active document.
@@ -1170,6 +1200,38 @@ fn track_under(b: &pcb::Board, q: Point, tol: Coord) -> Option<(Point, pcb::Laye
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shift_click_toggles_items_on_schematics_and_boards() {
+        use coppercraft_model::geom::mil;
+        let mut session = coppercraft_engine::Session::default();
+        session.run("sch.sheet.add", json!({"name": "Test Sheet"})).unwrap();
+        session.run("pcb.board.add", json!({"name": "Test Board"})).unwrap();
+        let x = [mil(1000.0), mil(2000.0)];
+        let y = mil(1000.0);
+        for x in x {
+            session.run("sch.place.net_label", json!({"sheet": 0, "at": [x, y], "text": "NET"})).unwrap();
+            session.run("pcb.place.via", json!({"board": 0, "at": [x, y], "diameter": "0.6mm", "hole": "0.3mm"})).unwrap();
+        }
+        let mut shell = Shell::new(&egui::Context::default(), None);
+        shell.np_use(session, String::new());
+        for kind in [DocKind::Schematic, DocKind::Pcb] {
+            shell.pn_open_doc(kind, 0);
+            shell.opts.shift = false;
+            shell.tool_click(pt(x[0], y), Click::Left, mil(5.0));
+            let first = shell.session.selection[0];
+            shell.opts.shift = true;
+            shell.tool_click(pt(x[1], y), Click::Left, mil(5.0));
+            assert_eq!(shell.session.selection.len(), 2);
+            let second = shell.session.selection[1];
+            shell.tool_click(pt(x[1], y), Click::Double, mil(5.0));
+            shell.tool_click(pt(0, 0), Click::Left, mil(5.0));
+            assert_eq!(shell.session.selection, [first]);
+            shell.opts.shift = false;
+            shell.tool_click(pt(x[1], y), Click::Left, mil(5.0));
+            assert_eq!(shell.session.selection, [second]);
+        }
+    }
 
     #[test]
     fn place_part_waits_for_an_explicit_component_choice() {
