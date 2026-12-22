@@ -108,9 +108,6 @@ fn lines_with(project: &Project, board: Option<&Board>, variant: Option<&str>, w
             continue;
         }
         let mut params = c.params.clone();
-        if let Some(v) = var {
-            v.apply(&c.designator, &mut params);
-        }
         // A panel copy (`R1_3`) takes the schematic part of the board it came from.
         let sch = project.sch_components().map(|(_, k)| k).find(|k| k.designator == c.designator).or_else(|| {
             let base = coppercraft_model::panel::base_designator(&c.designator)?;
@@ -123,6 +120,10 @@ fn lines_with(project: &Project, board: Option<&Board>, variant: Option<&str>, w
                     params.push(p.clone());
                 }
             }
+        }
+        // Last, so a `=Name` comment finds a parameter only the schematic part has.
+        if let Some(v) = var {
+            v.apply(&c.designator, &mut params);
         }
         if !keep(&mut fitted, is_dnp(&params), keep_unfitted) {
             continue;
