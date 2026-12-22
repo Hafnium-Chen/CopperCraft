@@ -153,6 +153,15 @@ pub fn paint(p: &Painter, r: Rect, name: &str, ink: Color32) {
             line(&[(4., 6.), (8., 6.), (11., 10.)], thin);
             p.circle_filled(at(12., 10.), 1.5 * s, ink);
         }
+        "panel-menu" => {
+            for y in [4., 8., 12.] {
+                line(&[(3., y), (13., y)], thin);
+            }
+        }
+        "panel-close" => {
+            line(&[(4., 4.), (12., 12.)], thin);
+            line(&[(12., 4.), (4., 12.)], thin);
+        }
         _ => {
             p.rect_stroke(Rect::from_center_size(r.center(), r.size() * 0.6), 2.0, thin, egui::StrokeKind::Middle);
         }

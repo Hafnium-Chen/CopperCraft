@@ -52,6 +52,8 @@ File
     Netlist...                                  app.export.netlist
   ---
   Fabrication Outputs
+    Gerber Setup...                             app.fabrication_outputs.gerber_setup
+    NC Drill Setup...                           app.fabrication_outputs.nc_drill_setup
     Gerber Files...                             app.fabrication_outputs.gerber_files
     Gerber X2 Files...                          app.fabrication_outputs.gerber_x2_files
     NC Drill Files...                           app.fabrication_outputs.nc_drill_files
@@ -217,15 +219,12 @@ View
     Storage Manager                             view.panel.storage_manager
     Explorer                                    view.panel.explorer
     Differences                                 view.panel.differences
-    Output Jobs                                 view.panel.output_jobs
     Snippets                                    view.panel.snippets
     To-Do                                       view.panel.todo
     PCB                                         view.panel.pcb
     PCB Filter                                  view.panel.pcb_filter
     View Configuration                          view.panel.view_configuration
     PCB List                                    view.panel.pcb_list
-    Net Class Panel                             view.panel.net_classes
-    Board Insight                               view.panel.board_insight
     PCB Rules And Violations                    view.panel.pcb_rules_and_violations
   Toolbars
     Navigation                                  view.toolbars.navigation
@@ -278,6 +277,8 @@ Project
   Add Existing to Project...                    project.add_existing_to_project
   Remove from Project...                        project.remove_from_project
   Show Differences...                           project.show_differences
+  Component Links...                            project.component_links
+  Output Jobs                                   project.output_jobs
   Variants...                                   project.variants
   Version Control
     Save Revision...                            project.version_control.commit

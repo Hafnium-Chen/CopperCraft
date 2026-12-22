@@ -17,7 +17,7 @@ const STEPS: [(&str, &str, Context, &str); 11] = [
     ("Pour copper", "pcb.place.polygon_pour", Context::Pcb, "Choose the net (usually GND) in Properties, click the corners around the board, then click the first one again or press Enter to close it and fill. It refills by itself when you move parts or copper near it, and Tools > Polygon Pours > Repour All (T, G, A) refills every pour."),
     ("Check the design", "pcb.drc.run", Context::Pcb, "Problems are listed in Messages; click one to jump to it. Fix them until it says no violations."),
     ("Add the JLCPCB output job", "template.outjob.jlcpcb", Context::Pcb, "This adds JLCPCB.ccoutjob to the project: Gerbers, drill, BOM and pick and place in the shapes JLCPCB asks for."),
-    ("Make the fab files", "view.panel.output_jobs", Context::Pcb, "Open the Output Job file (Output Jobs panel, or Settings > Output Job Files in Projects) and click Run All in its tab. The files and a zip to upload land in Project Outputs beside the project."),
+    ("Make the fab files", "project.output_jobs", Context::Pcb, "Open the Output Job file (Project > Output Jobs, or Settings > Output Job Files in Projects) and click Run All in its tab. The files and a zip to upload land in Project Outputs beside the project."),
 ];
 
 /// "Place > Part" for a command in a menu tree.
