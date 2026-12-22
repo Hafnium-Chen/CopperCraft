@@ -1042,6 +1042,7 @@ impl LabelRoom {
                         boxes.push((0, text_rect(&pp.net, at, anchor, pp.font.height(crate::sch_look::POWER_TEXT_H), 0.0)));
                     }
                 }
+                Kind::Port(p) => boxes.push((0, port_box(p))),
                 Kind::Text(x) => boxes.push((0, text_rect(&x.text, x.at, justify_anchor(x.justify), x.size.max(1_270_000), x.angle))),
                 _ => {}
             }
@@ -1295,6 +1296,7 @@ pub fn text_hits(sheet: &Sheet, texts: &[SheetText], t: &SheetText) -> Vec<Strin
             }
             Kind::Wire { points } if points.windows(2).any(|w| seg_meets_rect(w[0], w[1], mine)) => out.push("a wire".into()),
             Kind::PowerPort(p) if i.id != t.item && rects_meet(mine, shrink(power_box(p), 100_000)) => out.push(format!("the symbol of power port {}", p.net)),
+            Kind::Port(p) if i.id != t.item && rects_meet(mine, shrink(port_box(p), 100_000)) => out.push(format!("port {}", p.name)),
             _ => {}
         }
     }
@@ -1316,7 +1318,16 @@ pub fn power_box(pp: &PowerPort) -> coppercraft_geom::Rect {
     r
 }
 
-/// Text that overlaps other text, a part body, a wire or a power port symbol: the text, what it
+/// The box a sheet port covers.
+pub fn port_box(p: &Port) -> coppercraft_geom::Rect {
+    let mut r = coppercraft_geom::Rect::EMPTY;
+    for q in p.shape() {
+        r.add(q);
+    }
+    r
+}
+
+/// Text that overlaps other text, a part body, a wire or a port: the text, what it
 /// hits by name, and the item hit.
 pub fn text_overlaps(sheet: &Sheet) -> Vec<(SheetText, String, Id)> {
     use coppercraft_geom::RectGrid;
@@ -1332,6 +1343,7 @@ pub fn text_overlaps(sheet: &Sheet) -> Vec<(SheetText, String, Id)> {
             Kind::Component(c) => item_boxes.push((i, shrink(component_extent(c), 100_000))),
             Kind::Wire { points } => item_boxes.extend(points.windows(2).map(|w| (i, seg_box(w[0], w[1])))),
             Kind::PowerPort(p) => item_boxes.push((i, shrink(power_box(p), 100_000))),
+            Kind::Port(p) => item_boxes.push((i, shrink(port_box(p), 100_000))),
             _ => {}
         }
     }
@@ -1360,6 +1372,8 @@ pub fn text_overlaps(sheet: &Sheet) -> Vec<(SheetText, String, Id)> {
                 Kind::Component(c) => format!("the body of {}", part_designator(c)),
                 Kind::PowerPort(p) if item.id != t.item => format!("the symbol of power port {}", p.net),
                 Kind::PowerPort(_) => return None,
+                Kind::Port(p) if item.id != t.item => format!("port {}", p.name),
+                Kind::Port(_) => return None,
                 _ => "a wire".into(),
             };
             Some((what, item.id))
@@ -1391,7 +1405,7 @@ enum Drawn {
     Port,
 }
 
-/// Wires through part bodies or pins, power port symbols on wires, pins, parts or each other, and
+/// Wires through part bodies or pins, power and sheet port symbols on wires, pins, parts or each other, and
 /// parts on parts. Wires meeting wires and pins is connection, not collision.
 pub fn symbol_overlaps(sheet: &Sheet) -> Vec<Collision> {
     use coppercraft_geom::{Rect, RectGrid};
@@ -1404,6 +1418,7 @@ pub fn symbol_overlaps(sheet: &Sheet) -> Vec<Collision> {
         match &item.kind {
             Kind::Wire { points } => drawn.extend(points.windows(2).map(|w| (Drawn::Wire, i, seg_box(w[0], w[1]), "a wire".to_string(), w[0]))),
             Kind::PowerPort(p) => drawn.push((Drawn::Port, i, inner(power_box(p)), format!("the symbol of power port {}", p.net), p.at)),
+            Kind::Port(p) => drawn.push((Drawn::Port, i, inner(port_box(p)), format!("port {}", p.name), p.at)),
             Kind::Component(c) => {
                 let mut body = Rect::EMPTY;
                 for s in &c.symbol.shapes {
