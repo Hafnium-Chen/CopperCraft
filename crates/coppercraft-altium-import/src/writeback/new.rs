@@ -942,7 +942,7 @@ mod tests {
     }
 
     fn one_sheet(kinds: Vec<Kind>) -> Sheet {
-        Sheet { name: "Main".into(), file: "Main.SchDoc".into(), size: pt(279_400_000, 215_900_000), items: kinds.into_iter().map(|kind| Item { id: Default::default(), origin: None, kind }).collect(), ..Default::default() }
+        Sheet { name: "Main".into(), file: "Main.SchDoc".into(), size: pt(279_400_000, 215_900_000), items: kinds.into_iter().map(|kind| Item { id: Default::default(), origin: None, kind }.into()).collect(), ..Default::default() }
     }
 
     #[test]

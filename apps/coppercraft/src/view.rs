@@ -2468,13 +2468,13 @@ mod tests {
         let (top, inner, multi) = (pcb::Layer::Copper(0), pcb::Layer::Copper(1), pcb::Layer::MultiLayer);
         let mm = 1_000_000;
         let outline = vec![pt(-4 * mm, -2 * mm), pt(4 * mm, -2 * mm), pt(4 * mm, 2 * mm), pt(-4 * mm, 2 * mm)];
-        let item = |id, net, kind| pcb::Item { id: coppercraft_model::Id(id), origin: None, net, kind };
+        let item = |id, net, kind| pcb::Item { id: coppercraft_model::Id(id), origin: None, net, kind }.into();
         let b = pcb::Board {
             nets: ["Signal", "Via"].map(|name| pcb::Net { name: name.into() }).into(),
             items: vec![
                 item(1, Some(pcb::NetId(0)), pcb::Kind::Track { layer: inner, a: pt(-3 * mm, 0), b: pt(3 * mm, 0), width: mm / 2 }),
                 item(2, None, pcb::Kind::Pour(pcb::Pour {
-                    name: "Top copper".into(), layer: top, fill: vec![coppercraft_model::geom::Polygon::new(outline.clone())],
+                    name: "Top copper".into(), layer: top, fill: vec![coppercraft_model::geom::Polygon::new(outline.clone())].into(),
                     outline, net: None, order: 0, remove_islands: false, settings: Default::default(), poured: 0,
                 })),
                 item(3, Some(pcb::NetId(1)), pcb::Kind::Via(pcb::Via { at: pt(0, mm), diameter: mm, hole: mm / 2, from: top, to: inner })),
@@ -2518,7 +2518,7 @@ mod tests {
             height: 1_000_000, stroke: 100_000, angle: 30.0, mirror: false, font: Default::default(),
         };
         let mut board = pcb::Board {
-            items: vec![pcb::Item { id: coppercraft_model::Id(11), origin: None, net: None, kind: pcb::Kind::Text(text) }],
+            items: vec![pcb::Item { id: coppercraft_model::Id(11), origin: None, net: None, kind: pcb::Kind::Text(text) }.into()],
             ..Default::default()
         };
         let mut cache = BoardPickCache::default();
