@@ -484,10 +484,18 @@ impl Label {
         }
     }
 
-    /// The box the label's text covers.
+    /// Where the text's baseline is drawn: a little off the hot spot, so the wire under a label
+    /// does not run through the bottom of its letters.
+    pub fn baseline(&self) -> Point {
+        let turned = (self.readable().0 - 90.0).abs() < 1.0;
+        self.at + if turned { Point { x: -LABEL_LIFT, y: 0 } } else { Point { x: 0, y: LABEL_LIFT } }
+    }
+
+    /// The box the label's text covers, down to its hot spot.
     pub fn rect(&self) -> coppercraft_geom::Rect {
         let (angle, anchor) = self.readable();
-        text_rect(&self.text, self.at, anchor, self.height(), angle)
+        let on = |at| text_rect(&self.text, at, anchor, self.height(), angle);
+        on(self.at).union(on(self.baseline()))
     }
 }
 
@@ -1135,7 +1143,7 @@ impl LabelRoom {
             return base;
         }
         let r = component_extent(c);
-        let (gap, line) = (600_000, (CAP * EM * LABEL_H as f64) as i64 + 300_000);
+        let (gap, line) = (600_000, (CAP * EM * LABEL_H as f64) as i64 + 2 * SIDE_GAP.y);
         let mid = r.centre();
         let (top, bottom) = (Point { x: mid.x, y: r.max.y + gap }, Point { x: mid.x, y: r.min.y - gap });
         let (right, left) = (Point { x: r.max.x + 1_270_000, y: mid.y }, Point { x: r.min.x - 1_270_000, y: mid.y });
@@ -1231,6 +1239,9 @@ pub fn part_designator(c: &Component) -> String {
         c.designator.clone()
     }
 }
+
+/// How far a net label's baseline stands off the wire it names.
+const LABEL_LIFT: i64 = 254_000;
 
 /// How far a designator and value set beside a part stand above and below its middle.
 const SIDE_GAP: Point = Point { x: 0, y: 300_000 };
