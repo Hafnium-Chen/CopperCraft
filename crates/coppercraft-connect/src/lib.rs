@@ -339,6 +339,11 @@ pub fn netlist_of(design: &channels::Design) -> Netlist {
                         }
                         let n = uf.add();
                         let at = c.placement.apply(pin.hot());
+                        // A hidden pin with no name is not connected to anything.
+                        if pin.hidden && pin.name.is_empty() {
+                            pins.push((n, PinRef { designator: c.designator.clone(), pin: pin.number.clone() }));
+                            continue;
+                        }
                         if pin.hidden {
                             // Hidden power pins join the net named after them, as in Altium.
                             let key = if scope == NetScope::StrictHierarchical {

@@ -172,14 +172,19 @@ fn symbol_pin(n: &Node) -> Pin {
     let angle = norm(ka + 180.0);
     let at = Point::polar(hot, len, ka);
     let name = n.find("name").and_then(|c| c.arg(0)).unwrap_or("");
-    let hidden = pin_hidden(n);
+    // Only a hidden power input joins the net of its name in KiCad; other hidden pins (the extra
+    // drains of a MOSFET) are ordinary pins. An unconnected pin stays hidden and loses its name,
+    // which joins it to nothing.
+    let kind = n.arg(0).unwrap_or("passive");
+    let unconnected = kind == "no_connect" && pin_hidden(n);
+    let hidden = unconnected || kind == "power_in" && pin_hidden(n);
     Pin {
         number: n.find("number").and_then(|c| c.arg(0)).unwrap_or("").into(),
-        name: if name == "~" { String::new() } else { name.into() },
+        name: if unconnected || name == "~" { String::new() } else { name.into() },
         at,
         length: len,
         angle,
-        electrical: pin_type(n.arg(0).unwrap_or("passive")),
+        electrical: pin_type(kind),
         hidden,
         hide_number: false,
         hide_name: false,
@@ -464,6 +469,9 @@ fn pad(c: &Node, ids: &mut Ids, items: &mut Vec<Item>, warnings: &mut Vec<String
         _ => vec![],
     }).unwrap_or_default();
     let through = matches!(kind, "thru_hole" | "np_thru_hole");
+    // Our slots run along the pad's X: a KiCad slot along Y turns the pad (but not a custom pad's
+    // own shapes) a quarter turn.
+    let turned = c.find("drill").is_some_and(|d| d.arg(0) == Some("oval") && num(d, 2) > num(d, 1));
     let hole = c.find("drill").map(|d| {
         let (a, b) = if d.arg(0) == Some("oval") { (num(d, 1), num(d, 2)) } else { (num(d, 0), num(d, 0)) };
         let (dia, long) = (a.min(b), a.max(b));
@@ -492,13 +500,17 @@ fn pad(c: &Node, ids: &mut Ids, items: &mut Vec<Item>, warnings: &mut Vec<String
             size = pt(h.diameter, h.diameter);
         }
     }
+    if turned {
+        size = pt(size.y, size.x);
+    }
+    let angle = norm(at.2 + if turned { 90.0 } else { 0.0 });
     let margin = |n: &str| child_text(c, n).and_then(|s| s.parse::<f64>().ok()).map(mm);
     let expansion = pcb::Expansion { mask: margin("solder_mask_margin"), paste: margin("solder_paste_margin") };
     if c.find("drill").and_then(|d| d.find("offset")).is_some() {
         warnings.push(format!("pad {} has an offset drill; the hole was centred", c.arg(0).unwrap_or("")));
     }
     let origin = fp((at.0, at.1));
-    items.push(ids.item(Kind::Pad(Pad { name: c.arg(0).unwrap_or("").into(), at: origin, angle: norm(at.2), layer, shape, size, bottom: None, expansion, hole, net: None })));
+    items.push(ids.item(Kind::Pad(Pad { name: c.arg(0).unwrap_or("").into(), at: origin, angle, layer, shape, size, bottom: None, expansion, hole, net: None })));
     // A custom pad is its anchor plus copper shapes, which come in the pad's own frame.
     if let Some(prims) = c.find("primitives") {
         let local = |p: (f64, f64)| origin + pt(mm(p.0), mm(-p.1)).rotated(norm(at.2));
