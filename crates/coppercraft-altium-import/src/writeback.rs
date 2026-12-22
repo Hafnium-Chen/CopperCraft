@@ -91,6 +91,7 @@ pub fn render(project: &Project, source: &Path) -> Result<(Vec<(String, Vec<u8>)
     let mut rel: Vec<PathBuf> = vec![];
     let mut changed_params = None;
     let mut changed_variants = None;
+    let mut outside = Vec::new();
     match ext(source).as_str() {
         "prjpcb" => {
             let text = std::fs::read(source).map_err(io(source))?;
@@ -110,7 +111,14 @@ pub fn render(project: &Project, source: &Path) -> Result<(Vec<(String, Vec<u8>)
             for d in prj.documents() {
                 let slashed = d.replace('\\', "/");
                 if slashed.starts_with('/') || slashed.as_bytes().get(1) == Some(&b':') || slashed.split('/').any(|c| c == "..") {
-                    return Err(Error::Read { path: file_name(source), msg: format!("document {d} is outside the project's folder (an absolute path, a drive letter or `..`), so writing it back could overwrite the original (nothing was written); move it into the project's folder in Altium and import the project again") });
+                    if src_dir.join(&slashed).is_file() {
+                        let lower = slashed.to_ascii_lowercase();
+                        if lower.ends_with(".schdoc") || lower.ends_with(".pcbdoc") {
+                            return Err(Error::Read { path: file_name(source), msg: format!("document {d} is outside the project's folder (an absolute path, a drive letter or `..`), so writing it back could overwrite the original (nothing was written); move it into the project's folder in Altium and import the project again") });
+                        }
+                        outside.push(format!("{d} is outside the project's folder, so it was not copied; the original is untouched"));
+                    }
+                    continue;
                 }
                 let r = PathBuf::from(slashed);
                 if src_dir.join(&r).is_file() {
@@ -161,6 +169,7 @@ pub fn render(project: &Project, source: &Path) -> Result<(Vec<(String, Vec<u8>)
     let mut report = Report::default();
     report.warnings.extend(changed_params);
     report.warnings.extend(changed_variants);
+    report.warnings.append(&mut outside);
     report.warnings.extend(documents_left_out(project, source, &rel));
     let mut files = vec![];
     // The sheets as the import read them, for the part parameters it gave each board.

@@ -1444,6 +1444,16 @@ fn exports_that_would_damage_files_are_refused() {
     assert!(e.contains("..\\in\\Board.PcbDoc"), "{e}");
     assert!(!out.exists() && std::fs::read(&src).unwrap() == orig);
 
+    // A library outside the folder is left where it is, and said so.
+    let lib = dir.join("Libs").join("x.PcbLib");
+    std::fs::create_dir_all(lib.parent().unwrap()).unwrap();
+    std::fs::write(&lib, b"library").unwrap();
+    std::fs::write(&prj, "[Document1]\r\nDocumentPath=Board.PcbDoc\r\n[Document2]\r\nDocumentPath=..\\Libs\\x.PcbLib\r\n[Document3]\r\nDocumentPath=..\\gone.OutJob\r\n").unwrap();
+    let r = export(&p, &prj, &dir.join("lib-out")).unwrap();
+    let warned: Vec<_> = r.warnings.iter().filter(|w| w.contains("outside the project's folder")).collect();
+    assert!(warned.len() == 1 && warned[0].starts_with("..\\Libs\\x.PcbLib"), "{warned:?}");
+    assert_eq!(std::fs::read(&lib).unwrap(), b"library");
+
     // A bare file name is in the current folder.
     let cwd = std::env::current_dir().unwrap();
     let e = export(&p, Path::new("Cargo.toml.PcbDoc"), Path::new(".")).expect_err("refused").to_string();
