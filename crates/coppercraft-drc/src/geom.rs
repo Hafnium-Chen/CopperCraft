@@ -96,7 +96,11 @@ pub fn touches(a: &Geo, b: &Geo, tolerance: f64) -> bool {
     }
     let margin = (a.r + b.r + tolerance).ceil() as i64;
     for &(p, q) in &a.segs {
-        let near = Rect::new(p, q).inflate(margin);
+        let bounds = Rect::new(p, q);
+        let near = Rect {
+            min: pt(bounds.min.x.saturating_sub(margin), bounds.min.y.saturating_sub(margin)),
+            max: pt(bounds.max.x.saturating_add(margin), bounds.max.y.saturating_add(margin)),
+        };
         if !near.intersects(&b.core) {
             continue;
         }
@@ -146,6 +150,8 @@ mod tests {
     fn contact_query_matches_distance_for_crossings_clearances_and_filled_rings() {
         let square = |lo, hi| vec![pt(lo, lo), pt(lo, hi), pt(hi, hi), pt(hi, lo)];
         let ring = Geo::polygon(vec![square(0, 100), square(25, 75)]);
+        assert!(touches(&ring, &Geo::capsule(pt(20, 50), pt(20, 50), 0), 1.0));
+        assert!(!touches(&ring, &Geo::capsule(pt(50, 50), pt(50, 50), 0), 1.0));
         let mut shapes = vec![ring, Geo::polygon(vec![square(30, 60)]), Geo::polygon(vec![square(50, 90)])];
         for x in -5..=105 {
             shapes.push(Geo::capsule(pt(x, 50), pt(x, 50), 5));
@@ -158,6 +164,14 @@ mod tests {
             for b in &shapes {
                 assert_eq!(touches(a, b, 1.0), distance(a, b).0 <= 1.0, "{a:?} versus {b:?}");
             }
+        }
+    }
+
+    #[test]
+    fn contact_bounds_do_not_overflow_at_coordinate_limits() {
+        for x in [i64::MIN, i64::MAX] {
+            let point = Geo::capsule(pt(x, 0), pt(x, 0), 0);
+            assert!(touches(&point, &point, 1.0));
         }
     }
 }
