@@ -172,9 +172,20 @@ fn key_name(key: egui::Key) -> &'static str {
     }
 }
 
-/// The symbol editor's chords, as in Altium's schematic library editor: P,P places a pin, P,R a
-/// rectangle, P,L a line and P,T text. They replace the schematic's own while a symbol tab is active.
-pub const SYMBOL_CHORDS: [(&str, &str); 4] = [("P,P", "part.tool.pin"), ("P,R", "part.tool.rect"), ("P,L", "part.tool.line"), ("P,T", "part.tool.text")];
+/// The symbol editor's chords, as in Altium's schematic library editor's Place menu: P,P places a
+/// pin, P,R a rectangle, P,O a rounded one, P,L a line, P,A an arc, P,Y a polygon, P,E an ellipse,
+/// P,B a bezier and P,T text. They replace the schematic's own while a symbol tab is active.
+pub const SYMBOL_CHORDS: [(&str, &str); 9] = [
+    ("P,P", "part.tool.pin"),
+    ("P,R", "part.tool.rect"),
+    ("P,O", "schlib.place.rounded_rectangle"),
+    ("P,L", "part.tool.line"),
+    ("P,A", "part.tool.arc"),
+    ("P,Y", "schlib.place.polygon"),
+    ("P,E", "schlib.place.ellipse"),
+    ("P,B", "schlib.place.bezier"),
+    ("P,T", "part.tool.text"),
+];
 
 /// `map` with [`SYMBOL_CHORDS`] taking over those keys in the schematic.
 fn with_symbol_chords(map: &Keymap) -> Keymap {
@@ -652,15 +663,15 @@ impl Shell {
     /// the plain list of what comes next. Choosing a row, or the next letter, runs it; Esc or a
     /// click elsewhere closes it.
     pub(super) fn chord_hint(&mut self, ctx: &egui::Context, at: egui::Pos2) {
-        let Some((typed, next)) = self.keys.pending.clone() else { return };
+        // Where the menu opened: it stays there while the chord is typed, so the mouse can reach it.
+        let held = egui::Id::unique("chord_hint_at");
+        let Some((typed, next)) = self.keys.pending.clone() else {
+            ctx.data_mut(|d| d.remove::<egui::Pos2>(held));
+            return;
+        };
         let context = self.context();
-        static AT: std::sync::Mutex<Option<egui::Pos2>> = std::sync::Mutex::new(None);
-        let mut held = AT.lock().unwrap();
-        if !typed.contains(',') || held.is_none() {
-            *held = Some(ctx.input(|i| i.pointer.latest_pos()).unwrap_or(at));
-        }
-        let pos = held.unwrap_or(at);
-        drop(held);
+        let mouse = ctx.input(|i| i.pointer.latest_pos()).unwrap_or(at);
+        let pos = ctx.data_mut(|d| *d.get_temp_mut_or(held, mouse));
         let mut chosen: Option<String> = None;
         let layer = {
             let keys = &self.keys;
@@ -724,6 +735,27 @@ mod tests {
 
     fn resolves(k: &mut Keys, stroke: &str, ctx: Context) -> Option<String> {
         k.press_text(stroke, ctx, false)
+    }
+
+    #[test]
+    fn a_chord_menu_stays_where_it_opened() {
+        let ctx = egui::Context::default();
+        let mut shell = Shell::new(&ctx, None);
+        let mut frame = |typed: Option<&str>, mouse: egui::Pos2| {
+            shell.keys.pending = typed.map(|t| (t.to_string(), vec![]));
+            let screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 1200.0)));
+            let mut out = ctx.run_ui(egui::RawInput { screen_rect, events: vec![egui::Event::PointerMoved(mouse)], ..Default::default() }, |ui| {
+                shell.chord_hint(&ui.ctx().clone(), egui::Pos2::ZERO);
+            });
+            out.textures_delta.clear();
+            ctx.memory(|m| m.area_rect(egui::Id::unique("chord_hint"))).map(|r| r.min)
+        };
+        let (a, b) = (egui::pos2(100.0, 100.0), egui::pos2(140.0, 160.0));
+        assert_eq!(frame(Some("P"), a), Some(a));
+        assert_eq!(frame(Some("P"), b), Some(a), "moving the mouse to a row leaves the menu alone");
+        assert_eq!(frame(Some("P,A"), b), Some(a), "its submenu opens in the same place");
+        frame(None, b);
+        assert_eq!(frame(Some("P"), b), Some(b), "the next menu opens at the mouse");
     }
 
     #[test]
