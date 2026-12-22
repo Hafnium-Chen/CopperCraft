@@ -9,6 +9,7 @@ mod files;
 mod impedance;
 mod library;
 mod navigator;
+mod netprops;
 pub(super) use library::{PartDrag, footprint_preview};
 mod objects;
 mod params;

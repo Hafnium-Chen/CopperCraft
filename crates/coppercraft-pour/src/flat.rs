@@ -146,16 +146,21 @@ struct Flat<'a> {
     layers: &'a [Layer],
     tol: Coord,
     out: Vec<Cu>,
+    /// [`Board::stripped`] by object, and the component being flattened.
+    stripped: std::collections::HashMap<(coppercraft_model::Id, Option<&'a str>), &'a [Layer]>,
+    comp: Option<coppercraft_model::Id>,
 }
 
 /// Every copper object of the board, pour fills included.
 pub fn flatten(board: &Board, tol: Coord) -> Vec<Cu> {
     let layers = copper_layers(board);
-    let mut f = Flat { layers: &layers, tol, out: vec![] };
+    let stripped = board.stripped.iter().map(|s| ((s.id, s.pad.as_deref()), &s.layers[..])).collect();
+    let mut f = Flat { layers: &layers, tol, out: vec![], stripped, comp: None };
     for (i, item) in board.items.iter().enumerate() {
         f.item(item, Xf(None), Some(i));
     }
     for (component, comp) in board.components.iter().enumerate() {
+        f.comp = Some(comp.id);
         for (index, item) in comp.footprint.items.iter().enumerate() {
             let start = f.out.len();
             f.item(item, Xf(Some(comp.placement.xf())), None);
@@ -262,15 +267,17 @@ impl Flat<'_> {
             Kind::Via(v) => {
                 let at = xf.p(v.at);
                 if let (Some(a), Some(b)) = (cu_pos(self.layers, v.from), cu_pos(self.layers, v.to)) {
+                    let bare = self.stripped.get(&(item.id, None)).copied().unwrap_or_default();
                     for layer in a.min(b)..=a.max(b) {
-                        self.out.push(Cu { layer, net, geo: Geo::Cap(at, at, v.diameter as f64 / 2.0), role: Role::Via, at, angle: 0.0, item: idx, footprint_item: None });
+                        let size = if bare.contains(&self.layers[layer]) { v.hole } else { v.diameter };
+                        self.out.push(Cu { layer, net, geo: Geo::Cap(at, at, size as f64 / 2.0), role: Role::Via, at, angle: 0.0, item: idx, footprint_item: None });
                     }
                 }
                 for layer in 0..self.n() {
                     self.out.push(Cu { layer, net, geo: Geo::Cap(at, at, v.hole as f64 / 2.0), role: Role::Hole(true), at, angle: 0.0, item: idx, footprint_item: None });
                 }
             }
-            Kind::Pad(p) => self.pad(p, net, xf, idx),
+            Kind::Pad(p) => self.pad(item.id, p, net, xf, idx),
             Kind::Fill { layer, a, b, angle } => {
                 let c = pt((a.x + b.x) / 2, (a.y + b.y) / 2);
                 let ring = rect(Point::ZERO, (b.x - a.x).abs(), (b.y - a.y).abs(), *angle).into_iter().map(|p| xf.p(p + c)).collect();
@@ -322,7 +329,7 @@ impl Flat<'_> {
         }
     }
 
-    fn pad(&mut self, pad: &Pad, item_net: Option<NetId>, xf: Xf, idx: Option<usize>) {
+    fn pad(&mut self, id: coppercraft_model::Id, pad: &Pad, item_net: Option<NetId>, xf: Xf, idx: Option<usize>) {
         let n = self.n();
         let at = xf.p(pad.at);
         let angle = xf.angle(pad.angle);
@@ -334,6 +341,11 @@ impl Flat<'_> {
         for p in positions {
             let (shape, size) = if p + 1 == n && n > 1 { pad.bottom.unwrap_or((pad.shape, pad.size)) } else { (pad.shape, pad.size) };
             let layer = if xf.mirror() { n - 1 - p } else { p };
+            // Without a pad on this layer, only the plated barrel (pushed below) is there.
+            let bare = self.comp.and_then(|c| self.stripped.get(&(c, Some(pad.name.as_str())))).or_else(|| self.stripped.get(&(id, None)));
+            if pad.hole.as_ref().is_some_and(|h| h.plated) && bare.is_some_and(|l| l.contains(&self.layers[layer])) {
+                continue;
+            }
             if let Some(geo) = pad_geo(at, angle, shape, size) {
                 self.out.push(Cu { layer, net, geo, role: Role::Pad, at, angle, item: idx, footprint_item: None });
             }

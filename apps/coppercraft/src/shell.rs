@@ -427,6 +427,7 @@ impl Shell {
     }
 
     fn reset_project_references(&mut self) {
+        self.replace_forget();
         self.sheet_cache = Default::default();
         self.board_cache = Default::default();
         self.board_pick_cache = Default::default();

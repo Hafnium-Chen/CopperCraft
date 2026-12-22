@@ -199,6 +199,12 @@ pub fn flatten(project: &Project, bi: usize) -> Result<Board, String> {
                 c.placement.at = xf.apply(c.placement.at);
                 c.placement.rotation = (c.placement.rotation + xf.rotation).rem_euclid(360.0);
                 for it in &mut c.footprint.items {
+                    // A via with removed pads inside a part: its record follows it to the copy.
+                    if child.stripped.iter().any(|s| s.id == it.id && s.pad.is_none()) {
+                        let new = id();
+                        ids.insert(it.id, new);
+                        it.id = new;
+                    }
                     it.kind = renet(&it.kind, &net);
                     expand(&mut it.kind, own);
                     it.net = it.net.map(net);
@@ -294,8 +300,10 @@ mod tests {
         use crate::pcb::{Layer, Via};
         let mut c = child();
         let via = Via { at: pt(mm(4.0), mm(2.0)), diameter: mm(0.6), hole: mm(0.3), from: Layer::Copper(0), to: Layer::Copper(3) };
+        let inside = Item { id: Id(5), origin: None, net: Some(NetId(0)), kind: Kind::Via(via.clone()) };
+        c.components[0].footprint.items.push(inside);
         c.items.push(Item { id: Id(4), origin: None, net: Some(NetId(0)), kind: Kind::Via(via) }.into());
-        c.stripped = vec![Stripped { id: Id(4), pad: None, layers: vec![Layer::Copper(1)] }, Stripped { id: Id(2), pad: Some("1".into()), layers: vec![Layer::Copper(2)] }];
+        c.stripped = vec![Stripped { id: Id(4), pad: None, layers: vec![Layer::Copper(1)] }, Stripped { id: Id(2), pad: Some("1".into()), layers: vec![Layer::Copper(2)] }, Stripped { id: Id(5), pad: None, layers: vec![Layer::Copper(1)] }];
         let mut p = Project::new("P");
         p.boards.push(c.into());
         let arr = EmbeddedBoard { id: Id(10), child: "child".into(), at: Point::ZERO, rows: 1, cols: 2, spacing: pt(mm(12.0), 0), rotation: 0.0, mirror: false };
@@ -304,7 +312,8 @@ mod tests {
         p.boards.push(Board { id: Id(9), name: "Panel".into(), file: "Panel.ccpcb".into(), arrays: vec![arr], stripped: vec![own.clone()], ..Default::default() }.into());
         p.next_id = 11;
         let f = flatten(&p, 1).unwrap();
-        assert_eq!((f.items.len(), f.components.len(), f.stripped.len()), (2, 2, 5));
+        assert_eq!((f.items.len(), f.components.len(), f.stripped.len()), (2, 2, 7));
+        assert!(f.components.iter().all(|c| f.stripped_layers(c.footprint.items[1].id, None) == [Layer::Copper(1)]));
         assert!(f.items.iter().all(|i| f.stripped_layers(i.id, None) == [Layer::Copper(1)]));
         assert!(f.components.iter().all(|c| f.stripped_layers(c.id, Some("1")) == [Layer::Copper(2)]));
         assert_eq!(f.stripped[0], own);

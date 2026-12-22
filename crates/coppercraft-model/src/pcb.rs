@@ -687,6 +687,13 @@ impl Board {
         self.stripped.iter().find(|s| s.id == id && s.pad.as_deref() == pad).map_or(&[], |s| &s.layers)
     }
 
+    /// How many vias and pads that are still on the board have pad shapes removed. An export
+    /// that draws full pads says so with this.
+    pub fn stripped_count(&self) -> usize {
+        let here: std::collections::HashSet<Id> = self.items.iter().map(|i| i.id).chain(self.components.iter().flat_map(|c| std::iter::once(c.id).chain(c.footprint.items.iter().map(|i| i.id)))).collect();
+        self.stripped.iter().filter(|s| !s.layers.is_empty() && here.contains(&s.id)).count()
+    }
+
     pub fn net_name(&self, id: NetId) -> Option<&str> {
         self.nets.get(id.0 as usize).map(|n| n.name.as_str())
     }
