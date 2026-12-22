@@ -120,7 +120,8 @@ pub fn render(project: &Project, source: &Path) -> Result<(Vec<(String, Vec<u8>)
             return Err(Error::ReimportBoard(b.name.clone()));
         }
         // The layer stack is not written back, so copper is only placed right when the count
-        // matches. (With the same count each copper layer keeps its position in the stack.)
+        // matches. (With the same count each copper item keeps its position, and `Conv::layer` refuses a
+        // position where the file has no signal layer.)
         if ext(r) == "pcbdoc"
             && let Some(b) = project.boards.iter().find(|b| b.file.eq_ignore_ascii_case(&name))
         {
@@ -242,9 +243,9 @@ struct Conv<'a> {
 impl Conv<'_> {
     /// The one byte Altium layer that imports as `l`.
     fn layer(&self, l: Layer) -> Option<f64> {
-        // A Mid-Layer outside the stack is unused: an internal plane's position has no other
-        // signal layer, so nothing new can go there.
-        let other = (1..=74u8).filter(|&id| !matches!(AL::from_id(id), AL::Mid(_)));
+        // Copper only goes on the file's own copper layers: any other id is unused, and an
+        // internal plane's position has no signal layer at all.
+        let other = if matches!(l, Layer::Copper(_)) { 1..=0 } else { 1..=74u8 };
         self.cx.copper.iter().copied().chain(other).find(|&id| self.cx.layer(AL::from_id(id)) == l).map(f64::from)
     }
     /// Board-space layer of a footprint item.
@@ -257,6 +258,16 @@ impl Conv<'_> {
             Some(NetId(k)) => ((k as usize) < self.nets.min(0xFFFF)).then_some(f64::from(k)),
         }
     }
+}
+
+/// Why `k` cannot be put where it is: an Altium internal plane is negative.
+fn on_plane(k: &Kind) -> Option<String> {
+    let l = match k {
+        Kind::Track { layer, .. } | Kind::Arc { layer, .. } | Kind::Fill { layer, .. } => *layer,
+        Kind::Text(t) => t.layer,
+        _ => return None,
+    };
+    matches!(l, Layer::Plane(_)).then(|| format!("layer {l:?} is an internal plane, which Altium reads as negative, so copper drawn there would cut the plane"))
 }
 
 fn at(pl: Option<Placement>, p: Point) -> Point {
@@ -1068,6 +1079,11 @@ fn write_board(board: &Board, sheets: &[Shared<Sheet>], doc: &mut PcbDoc, file: 
             *skipped.entry(stream.to_string()).or_default() += 1;
             continue;
         }
+        // Only a move onto a plane: what the file already draws there stays editable.
+        if let Some(e) = on_plane(&it.kind).filter(|_| on_plane(&was.kind).is_none()) {
+            warn(report, format!("{stream} record {} was not written back: {e}", key.1));
+            continue;
+        }
         let (now, then) = match (fields(&cv, it, pl), fields(&cv, was, wpl)) {
             (Ok(a), Ok(b)) => (a, b),
             (Err(e), _) | (_, Err(e)) => {
@@ -1394,6 +1410,9 @@ fn text_role(t: &coppercraft_model::pcb::Text, owner: Option<Owner>) -> (String,
 fn add_item(doc: &mut PcbDoc, cv: &Conv, it: &Item, owner: Option<Owner>, file: &str) -> Result<(), String> {
     use ap::build;
     let pl = owner.map(|o| o.c.placement.xf());
+    if let Some(e) = on_plane(&it.kind) {
+        return Err(e);
+    }
     let f = fields(cv, it, pl)?;
     let stream = stream_of(&it.kind);
     let free = |p: &ap::Prim| p.sub(0).get(5..9) == Some(&[0xFF; 4][..]);

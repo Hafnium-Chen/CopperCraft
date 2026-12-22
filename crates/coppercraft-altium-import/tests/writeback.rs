@@ -119,7 +119,7 @@ fn a_board_from_an_older_import_is_refused_and_nothing_written() {
 }
 
 /// Write-back keeps the original's layer stack, so with another copper layer count the copper
-/// would land on the wrong Altium layer: refused, and writing new files instead works (R121).
+/// would land on the wrong Altium layer: refused, and writing new files instead works (R123).
 #[test]
 fn a_changed_copper_layer_count_is_refused_over_the_original() {
     use coppercraft_model::pcb::{Layer, StackKind};
@@ -1359,37 +1359,48 @@ fn parts_with_a_special_altium_type_are_named_on_import_and_keep_it_on_write_bac
     assert!(changed == 1 || changed == 2, "only R1's own records change: {changed}");
 }
 
-/// An internal plane's position in the stack has no Altium signal layer: new copper there was
-/// written to a Mid-Layer the stack does not use.
+/// An internal plane's position in the stack has no Altium signal layer, and the plane itself is
+/// negative: new copper on either was written to an unused Mid-Layer, or would cut the plane.
 #[test]
-fn new_copper_on_an_internal_plane_is_not_written_to_an_unused_layer() {
+fn copper_on_an_internal_plane_is_not_written() {
     use coppercraft_altium::pcb::Primitive;
     use coppercraft_model::pcb::{Layer, Pour, Via};
     let dir = scratch("plane");
     let src = dir.join("Board.PcbDoc");
     synthetic(&src);
-    // Top, Mid-Layer 1, Internal Plane 1, Bottom.
+    // Top, Internal Plane 1, Internal Plane 2, Bottom.
     let mut doc = PcbDoc::read(&src).unwrap();
-    doc.board_records_mut()[0] = PropRecord::from_pairs(&[("LAYER1NEXT", "2"), ("LAYER2NEXT", "39"), ("LAYER39NEXT", "32"), ("LAYER32NEXT", "0")]);
+    doc.board_records_mut()[0] = PropRecord::from_pairs(&[("LAYER1NEXT", "39"), ("LAYER39NEXT", "40"), ("LAYER40NEXT", "32"), ("LAYER32NEXT", "0")]);
     doc.to_compound().write(&src).unwrap();
+    let orig = PcbDoc::read(&src).unwrap();
     let mut p = coppercraft_altium_import::import(&src).unwrap().project;
     coppercraft_altium_import::writeback::export(&p, &src, &dir.join("same")).unwrap();
     assert!(std::fs::read(dir.join("same/Board.PcbDoc")).unwrap() == std::fs::read(&src).unwrap());
 
+    let b = &mut p.boards[0];
+    // Two of the file's tracks moved: to a plane's position, and onto a plane itself.
+    for (index, to) in [(0, Layer::Copper(1)), (1, Layer::Plane(0))] {
+        let it = b.items.iter_mut().find(|i| i.origin.as_ref().is_some_and(|o| o.stream == "Tracks6" && o.index == index)).unwrap();
+        let Kind::Track { layer, .. } = &mut it.kind else { panic!("not a track") };
+        *layer = to;
+    }
     let track = |layer| Kind::Track { layer, a: pt(0, 0), b: pt(DX, DX), width: DX };
     let outline = vec![pt(0, 0), pt(DX * 10, 0), pt(DX * 10, DX * 10)];
     let pour = Pour { name: "Fill".into(), layer: Layer::Copper(2), outline, net: None, order: 0, remove_islands: false, settings: Default::default(), fill: Default::default(), poured: 0 };
     let via = Via { at: pt(0, 0), diameter: DX * 2, hole: DX, from: Layer::Copper(0), to: Layer::Copper(2) };
-    for (k, kind) in [track(Layer::Copper(1)), track(Layer::Copper(2)), Kind::Via(via), Kind::Pour(pour)].into_iter().enumerate() {
-        p.boards[0].items.push(Item { id: coppercraft_model::Id(9_999_000 + k as u64), origin: None, net: None, kind }.into());
+    for (k, kind) in [track(Layer::Copper(3)), track(Layer::Copper(2)), track(Layer::Plane(1)), Kind::Via(via), Kind::Pour(pour)].into_iter().enumerate() {
+        b.items.push(Item { id: coppercraft_model::Id(9_999_000 + k as u64), origin: None, net: None, kind }.into());
     }
     let r = coppercraft_altium_import::writeback::export(&p, &src, &dir.join("add")).unwrap();
     let back = PcbDoc::read(&dir.join("add/Board.PcbDoc")).unwrap();
-    // Only the track on the signal layer, Mid-Layer 1, is written.
+    // Only the bottom track is new, and the moved ones are as the file had them.
     assert_eq!((back.tracks().len(), back.vias().len(), back.polygons().len()), (4, 0, 0), "{:?}", r.warnings);
-    assert_eq!(back.tracks()[3].layer().id(), Some(2));
-    for what in ["new track", "new via", "new polygon Fill"] {
-        assert!(r.warnings.iter().any(|w| w.contains(what) && w.contains("Copper(2)")), "{what}: {:?}", r.warnings);
+    assert_eq!(back.tracks()[3].layer().id(), Some(32));
+    for i in 0..3 {
+        assert_eq!(back.tracks()[i].raw(), orig.tracks()[i].raw(), "track {i}");
+    }
+    for (what, layer) in [("Tracks6 record 0", "Copper(1)"), ("Tracks6 record 1", "Plane(0)"), ("new track", "Copper(2)"), ("new track", "Plane(1)"), ("new via", "Copper(2)"), ("new polygon Fill", "Copper(2)")] {
+        assert!(r.warnings.iter().any(|w| w.contains(what) && w.contains(layer)), "{what} {layer}: {:?}", r.warnings);
     }
     std::fs::remove_dir_all(dir).ok();
 }
