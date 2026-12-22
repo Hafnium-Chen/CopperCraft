@@ -108,7 +108,7 @@ cmd!(JUMP_COMPONENT, "pcb.jump.component", "Jump to Component", "Find a componen
     });
 
 /// A footprint pad's layer once its part is on the bottom side.
-fn side(l: pcb::Layer, bottom: bool, last: u8) -> pcb::Layer {
+pub(super) fn side(l: pcb::Layer, bottom: bool, last: u8) -> pcb::Layer {
     match l {
         pcb::Layer::Copper(n) if bottom => pcb::Layer::Copper(last - n.min(last)),
         l => l,
