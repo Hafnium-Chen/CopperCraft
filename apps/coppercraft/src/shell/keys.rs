@@ -742,6 +742,38 @@ mod tests {
         }
     }
 
+    /// Every direct Ctrl chord of both presets arrives the same from a macOS Command key and from a
+    /// physical Control key, so Cmd+S saves and Ctrl+S still works. Cmd+W (close) and Tab are the two
+    /// deliberate exceptions.
+    #[test]
+    fn macos_command_and_control_resolve_every_direct_chord_alike() {
+        use super::super::presets::{Preset, builtin};
+        let mut checked = 0;
+        for preset in [Preset::Altium, Preset::KiCad] {
+            let map = builtin(preset);
+            for b in &map.bindings {
+                let [stroke] = b.keys.as_slice() else { continue };
+                let name = stroke.to_string();
+                let key_name = name.rsplit('+').next().unwrap_or_default();
+                let Some(key) = egui::Key::from_name(key_name).filter(|k| stroke.ctrl && *k != egui::Key::Tab) else { continue };
+                if key == egui::Key::W && name == "Ctrl+W" {
+                    continue;
+                }
+                let (shift, alt) = (stroke.shift, stroke.alt);
+                let cmd = egui::Modifiers { mac_cmd: true, command: true, shift, alt, ..Default::default() };
+                let ctrl = egui::Modifiers { ctrl: true, shift, alt, ..Default::default() };
+                assert_eq!(&stroke_of(key, &cmd), stroke, "Cmd on {name}");
+                assert_eq!(&stroke_of(key, &ctrl), stroke, "Ctrl on {name}");
+                checked += 1;
+            }
+        }
+        assert!(checked > 20, "only {checked} chords checked");
+        // Cmd+W closes the document tab; physical Ctrl+W stays the wiring chord.
+        let cmd = egui::Modifiers { mac_cmd: true, command: true, ..Default::default() };
+        assert_eq!(stroke_of(egui::Key::W, &cmd).to_string(), "Ctrl+F4");
+        assert_eq!(stroke_of(egui::Key::W, &egui::Modifiers::CTRL).to_string(), "Ctrl+W");
+    }
+
     #[test]
     fn save_preserves_text_queued_in_the_same_frame() {
         let ctx = egui::Context::default();

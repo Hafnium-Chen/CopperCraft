@@ -365,6 +365,42 @@ mod tests {
         assert!(seen.iter().any(|s| s.starts_with("Cmd+")), "{seen:?}");
     }
 
+    /// The Command key equivalent a native menu item shows resolves, through the app's own key handler,
+    /// to that item's command: the menu and the keyboard cannot disagree (Cmd+S is Save either way).
+    #[test]
+    fn a_native_key_equivalent_resolves_to_its_own_command() {
+        fn walk(v: &[Value], out: &mut Vec<(String, String)>) {
+            for i in v {
+                if let (Some(s), Some(id)) = (i.get("shortcut").and_then(Value::as_str), i.get("id").and_then(Value::as_str)) {
+                    out.push((id.into(), s.into()));
+                }
+                if let Some(c) = i.get("children").and_then(Value::as_array) {
+                    walk(c, out);
+                }
+            }
+        }
+        let ui = Ui::load();
+        let mut seen = 0;
+        for (menus, ctx) in [(&ui.sch_menus, Context::Schematic), (&ui.pcb_menus, Context::Pcb)] {
+            let d = dump(&bar(menus, &Keys::altium(), ctx));
+            let mut items = vec![];
+            walk(d["menus"].as_array().unwrap(), &mut items);
+            items.extend(d["app"].as_array().into_iter().flatten().filter_map(|i| Some((i["id"].as_str()?.into(), i["shortcut"].as_str()?.into()))));
+            for (id, shortcut) in items {
+                let Some(rest) = shortcut.strip_prefix("Cmd+") else { continue };
+                let mut keys = Keys::altium();
+                // What AppKit sends the app for this key equivalent.
+                let mut stroke: coppercraft_keymap::Stroke = format!("Ctrl+{rest}").parse().unwrap_or_else(|_| panic!("{shortcut}"));
+                if rest == "W" {
+                    stroke = "Ctrl+F4".parse().unwrap();
+                }
+                assert_eq!(keys.press_text(&stroke.to_string(), ctx, false).as_deref(), Some(id.as_str()), "{shortcut} in {ctx:?}");
+                seen += 1;
+            }
+        }
+        assert!(seen >= 10, "only {seen} key equivalents checked");
+    }
+
     #[test]
     fn cmd_w_closes_the_document_and_nothing_else() {
         fn find(v: &[Value], key: &str, out: &mut Vec<String>) {
