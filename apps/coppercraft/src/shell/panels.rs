@@ -136,6 +136,9 @@ pub struct State {
     pub fpm: Option<super::fp_manager::FpManager>,
     /// The last Components search: (query, library size, indices into `library.parts` in display order).
     lib_hits: Option<(String, usize, Vec<usize>)>,
+    /// The Components panel filters, and the MPNs two parts share (with the library size it was made for).
+    lib_filter: coppercraft_parts::Filter,
+    lib_dups: Option<(usize, std::collections::HashSet<String>)>,
     /// The part being placed and the value it is placed with.
     place_value: (String, String),
     /// The designator typed for the part being placed (empty: the prefix and `?`); it counts up.

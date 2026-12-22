@@ -214,6 +214,56 @@ impl Part {
     }
 }
 
+impl Part {
+    /// The kind of part a newcomer filters by, from the designator prefix.
+    pub fn category(&self) -> &'static str {
+        match self.prefix.as_str() {
+            "R" | "RN" | "RV" | "VR" => "Resistor",
+            "C" => "Capacitor",
+            "L" => "Inductor",
+            "FB" => "Ferrite",
+            "D" | "LED" => "Diode",
+            "Q" => "Transistor",
+            "U" | "IC" => "IC",
+            "Y" | "X" => "Crystal",
+            "J" | "P" | "CN" | "H" => "Connector",
+            "SW" | "S" => "Switch",
+            "F" => "Fuse",
+            "TP" => "Test point",
+            "FID" => "Fiducial",
+            _ => "Other",
+        }
+    }
+}
+
+/// What a search is narrowed to (`library.search`, the Components panel filters). Every field
+/// that is set must hold; empty means no limit.
+#[derive(Debug, Clone, Default)]
+pub struct Filter {
+    /// A word of the footprint name, any case: `0603`, `SOIC`.
+    pub package: String,
+    /// One of `Part::category`, any case.
+    pub category: String,
+    pub trust: Option<Trust>,
+    pub has_mpn: Option<bool>,
+    /// Parameter name and the text its value must contain.
+    pub params: Vec<(String, String)>,
+}
+
+impl Filter {
+    pub fn is_empty(&self) -> bool {
+        self.package.is_empty() && self.category.is_empty() && self.trust.is_none() && self.has_mpn.is_none() && self.params.is_empty()
+    }
+    pub fn accepts(&self, p: &Part) -> bool {
+        let has = |hay: &str, w: &str| hay.to_lowercase().contains(&w.to_lowercase());
+        (self.package.is_empty() || has(&p.footprint.name, &self.package))
+            && (self.category.is_empty() || p.category().eq_ignore_ascii_case(&self.category))
+            && self.trust.is_none_or(|t| p.trust() == t)
+            && self.has_mpn.is_none_or(|m| m == !p.mpn.trim().is_empty())
+            && self.params.iter().all(|(k, v)| p.params.iter().any(|q| q.name.eq_ignore_ascii_case(k) && has(&q.value, v)))
+    }
+}
+
 /// A set of parts to place from: the built-ins first, then pinned libraries and the project's
 /// own library; a later part wins a clash of ids, and searches list the later ones first.
 #[derive(Debug, Clone)]
@@ -245,6 +295,37 @@ impl Library {
         let mut hits: Vec<(u32, usize)> = (base..self.parts.len()).rev().chain(0..base).filter_map(|i| self.parts[i].score(query).map(|s| (s, i))).collect();
         hits.sort_by(|a, b| b.0.cmp(&a.0));
         hits.into_iter().map(|h| h.1).collect()
+    }
+    /// `hits` narrowed by `filter`.
+    pub fn hits_filtered(&self, query: &str, filter: &Filter) -> Vec<usize> {
+        let mut h = self.hits(query);
+        if !filter.is_empty() {
+            h.retain(|&i| filter.accepts(&self.parts[i]));
+        }
+        h
+    }
+    /// The MPNs (lower case) that two or more parts with different ids carry, for flagging a
+    /// project part that repeats a starter part.
+    pub fn duplicate_mpns(&self) -> std::collections::HashSet<String> {
+        let mut seen: std::collections::HashMap<String, &str> = Default::default();
+        let mut dup = std::collections::HashSet::new();
+        for p in &self.parts {
+            let m = p.mpn.trim().to_lowercase();
+            if m.is_empty() { continue }
+            match seen.get(&m) {
+                Some(id) if !id.eq_ignore_ascii_case(&p.id) => drop(dup.insert(m)),
+                Some(_) => {}
+                None => drop(seen.insert(m, &p.id)),
+            }
+        }
+        dup
+    }
+    /// The distinct footprint names of the parts, sorted, for a package picker.
+    pub fn packages(&self) -> Vec<String> {
+        let mut v: Vec<String> = self.parts.iter().map(|p| p.footprint.name.clone()).filter(|n| !n.is_empty()).collect();
+        v.sort();
+        v.dedup();
+        v
     }
     pub fn add(&mut self, parts: impl IntoIterator<Item = Part>) {
         self.parts.extend(parts);

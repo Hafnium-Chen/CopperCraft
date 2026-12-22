@@ -32,13 +32,42 @@ fn sch_pin(s: &Session, r: &str) -> Result<(usize, Point)> {
     Err(Error::Refused(format!("no schematic pin {r}")))
 }
 
-cmd!(LIB_SEARCH, "library.search", "Search Parts", "Search the parts library by words in the id, MPN, description or parameters, best match first. Every word must match; a misspelt word (resitor) still finds the part.", edits: false,
-    example: json!({"query": "0603 res"}),
+cmd!(LIB_SEARCH, "library.search", "Search Parts", "Search the parts library by words in the id, MPN, description or parameters, best match first (every word must match; a misspelt word like resitor still finds the part). Narrow it with `package` (a word of the footprint name: 0603, SOIC), `category` (Resistor, Capacitor, Inductor, Diode, Transistor, IC, Crystal, Connector, Switch...), `trust` (verified, reference-checked or unverified), `has_mpn` and `params` ({\"Tolerance\": \"1%\"}). Gives at most `limit` parts (default 25) as `{id, mpn, manufacturer, description, category, package, trust, pins (a count), params, source, duplicate_mpn}`; `pins: true` adds the pin list. `duplicate_mpn` is true when another part with a different id has the same MPN.", edits: false,
+    example: json!({"query": "0603 res", "category": "Resistor", "has_mpn": true, "limit": 10}),
     run: |s, v| {
         #[derive(Deserialize)]
-        struct A { #[serde(default)] query: String }
+        struct A {
+            #[serde(default)] query: String,
+            #[serde(default)] package: String,
+            #[serde(default)] category: String,
+            trust: Option<String>,
+            has_mpn: Option<bool>,
+            #[serde(default)] params: std::collections::BTreeMap<String, String>,
+            limit: Option<usize>,
+            #[serde(default)] pins: bool,
+        }
         let a: A = params("library.search", v)?;
-        Ok(Value::Array(s.library.search(&a.query).map(|p| json!({"id": p.id, "description": p.description, "mpn": p.mpn, "prefix": p.prefix, "footprint": p.footprint.name, "pins": p.symbol.pins.iter().map(|p| json!({"number": p.number, "name": p.name})).collect::<Vec<_>>()})).collect()))
+        let trust = match a.trust.as_deref().map(|t| t.to_lowercase()) {
+            None => None,
+            Some(t) if t == "verified" => Some(coppercraft_parts::Trust::Verified),
+            Some(t) if t == "reference-checked" || t == "reference_checked" => Some(coppercraft_parts::Trust::ReferenceChecked),
+            Some(t) if t == "unverified" => Some(coppercraft_parts::Trust::Unverified),
+            Some(t) => return Err(Error::Refused(format!("trust is `verified`, `reference-checked` or `unverified`, not `{t}`"))),
+        };
+        let filter = coppercraft_parts::Filter { package: a.package, category: a.category, trust, has_mpn: a.has_mpn, params: a.params.into_iter().collect() };
+        let dup = s.library.duplicate_mpns();
+        let limit = a.limit.unwrap_or(25);
+        let hits = s.library.hits_filtered(&a.query, &filter);
+        Ok(Value::Array(hits.into_iter().take(limit).map(|i| {
+            let p = &s.library.parts[i];
+            let mut o = json!({"id": p.id, "mpn": p.mpn, "manufacturer": p.manufacturer, "description": p.description, "prefix": p.prefix, "category": p.category(), "package": p.footprint.name, "footprint": p.footprint.name,
+                "trust": p.trust().label(), "pins": p.pins().count(), "params": p.params.iter().map(|q| json!({"name": q.name, "value": q.value})).collect::<Vec<_>>(),
+                "source": s.part_source(&p.id), "duplicate_mpn": dup.contains(&p.mpn.trim().to_lowercase())});
+            if a.pins {
+                o["pins"] = json!(p.pins().map(|q| json!({"number": q.number, "name": q.name})).collect::<Vec<_>>());
+            }
+            o
+        }).collect()))
     });
 
 cmd!(SCH_PLACE_PART, "sch.place.part", "Part", "Place a part from the library. The designator defaults to the part's prefix and `?` (annotate later). `mpn` (and `manufacturer`) give the orderable part number when the library has none for this value; `params` ([{\"name\", \"value\"}]) sets any other parameter. Both win over the library's own.", edits: true,

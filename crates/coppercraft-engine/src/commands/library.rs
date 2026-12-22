@@ -512,6 +512,28 @@ mod tests {
     }
 
     #[test]
+    fn search_filters_limits_and_flags_duplicates() {
+        let mut s = Session::default();
+        let all = s.run("library.search", json!({})).unwrap();
+        assert_eq!(all.as_array().unwrap().len(), 25, "the default limit");
+        assert!(all[0]["pins"].is_number(), "a count, not a pin dump");
+        let r = s.run("library.search", json!({"category": "Resistor", "limit": 100})).unwrap();
+        let r = r.as_array().unwrap();
+        assert!(!r.is_empty() && r.iter().all(|p| p["category"] == "Resistor"));
+        let small = s.run("library.search", json!({"category": "Resistor", "limit": 2})).unwrap();
+        assert_eq!(small.as_array().unwrap().len(), 2);
+        let pkg = s.run("library.search", json!({"package": "0603", "limit": 200})).unwrap();
+        assert!(pkg.as_array().unwrap().iter().all(|p| p["package"].as_str().unwrap().contains("0603")));
+        let none = s.run("library.search", json!({"trust": "verified"})).unwrap();
+        assert!(none.as_array().unwrap().is_empty(), "nothing built in is verified");
+        assert!(s.run("library.search", json!({"trust": "maybe"})).unwrap_err().to_string().contains("reference-checked"));
+        let with = s.run("library.search", json!({"query": "stm32", "pins": true})).unwrap();
+        assert!(with[0]["pins"].is_array());
+        let no_mpn = s.run("library.search", json!({"has_mpn": false, "limit": 500})).unwrap();
+        assert!(no_mpn.as_array().unwrap().iter().all(|p| p["mpn"] == ""));
+    }
+
+    #[test]
     fn made_parts_place_wire_and_reach_the_board() {
         let d = dir("make");
         let mut s = Session::default();
