@@ -448,7 +448,14 @@ fn drag_track(s: &mut Session, board: usize, id: u64, d: Point) -> Result<serde_
             }
             None => {
                 new_ends[slot] = end + off;
-                if !neighbours.is_empty() || fixed || (!trunks.is_empty() && !trunks.iter().any(|&t| on_segment(end + off, t))) {
+                if !wired {
+                    // Drawing never gains a piece: what met this end comes with it.
+                    for &j in &neighbours {
+                        if let pcb::Kind::Track { a: p, b: q, .. } = &mut b.items[j].kind {
+                            if *p == end { *p = end + off } else { *q = end + off }
+                        }
+                    }
+                } else if !neighbours.is_empty() || fixed || (!trunks.is_empty() && !trunks.iter().any(|&t| on_segment(end + off, t))) {
                     joins.push((end, end + off));
                 }
             }
@@ -569,6 +576,19 @@ fn drag_board(s: &mut Session, items: &[Sel], d: Point) -> Result<serde_json::Va
             }
             off_centre && !fixed.iter().any(|p| p.holds(layer, net, q))
         };
+        // What may be joined to the middle of a track and stays where it is.
+        let b = &s.project.boards[*bi];
+        let gone: Vec<u64> = items.iter().filter_map(|i| if let Sel::Board { board, id } = *i && board == *bi { Some(id) } else { None }).chain(carried.iter().filter(|c| c.0 == *bi).map(|c| c.1.0)).collect();
+        let lands = ports(b, &gone);
+        let mut stays: Vec<(Option<pcb::NetId>, pcb::Layer, Point)> = vec![];
+        for item in b.items.iter().filter(|i| !selected(*bi, i.id)) {
+            let (layer, ends) = match &item.kind {
+                pcb::Kind::Track { layer, a, b, .. } => (*layer, [*a, *b]),
+                pcb::Kind::Arc { layer, arc, .. } => (*layer, [arc.start_point(), arc.end_point()]),
+                _ => continue,
+            };
+            stays.extend(ends.into_iter().filter(|&q| !goes(layer, item.net, q)).map(|q| (item.net, layer, q)));
+        }
         let mut joins = vec![];
         // Tracks that moved or bent: where each was and the path it takes now.
         let mut bent: Vec<_> = taken_along.iter().filter(|t| t.0 == *bi).map(|t| t.1.clone()).collect();
@@ -607,35 +627,29 @@ fn drag_board(s: &mut Session, items: &[Sel], d: Point) -> Result<serde_json::Va
                     }
                 }
                 // An arc held at both ends moves whole; held at one, a new piece keeps it on.
-                pcb::Kind::Arc { layer, arc, width } if layer.is_copper() && !arc.is_circle() => {
+                pcb::Kind::Arc { layer, arc, width } if !arc.is_circle() => {
                     let ends = [arc.start_point(), arc.end_point()];
                     match ends.map(|q| goes(*layer, net, q)) {
                         [true, true] => arc.centre = arc.centre + d,
                         [false, false] => {}
-                        [first, _] => {
+                        // Drawing never gains a piece.
+                        [first, _] if layer.is_copper() => {
                             let q = ends[usize::from(!first)];
                             joins.push((net, *layer, q, q + d, *width));
                         }
+                        _ => {}
                     }
                 }
                 _ => {}
             }
         }
         // What was joined to the middle of one of those, and stayed, gets a piece across to it.
-        let b = &s.project.boards[*bi];
-        let lands = ports(b, &[]);
         for (net, layer, (from, to), chain, width) in &bent {
             let (net, layer, ends) = (*net, *layer, (*from, *to));
             let mid = |q: Point| q != ends.0 && q != ends.1 && on_segment(q, ends);
             let off = |q: Point| !chain.windows(2).any(|w| on_segment(q, (w[0], w[1])));
             let mut tees: Vec<Point> = lands.iter().filter(|p| p.on(layer) && same_net(p.net, net) && mid(p.at) && !p.holds(layer, net, nearest_on(chain, p.at))).map(|p| p.at).collect();
-            for item in b.items.iter().filter(|i| same_net(i.net, net)) {
-                match &item.kind {
-                    pcb::Kind::Track { layer: l, a, b, .. } if *l == layer => tees.extend([*a, *b].into_iter().filter(|&q| mid(q) && off(q))),
-                    pcb::Kind::Arc { layer: l, arc, .. } if *l == layer => tees.extend([arc.start_point(), arc.end_point()].into_iter().filter(|&q| mid(q) && off(q))),
-                    _ => {}
-                }
-            }
+            tees.extend(stays.iter().filter(|&&(n, l, q)| l == layer && same_net(n, net) && mid(q) && off(q)).map(|s| s.2));
             tees.sort_by_key(|p| (p.x, p.y));
             tees.dedup();
             joins.extend(tees.into_iter().map(|q| (net, layer, q, nearest_on(chain, q), *width)));
@@ -1159,6 +1173,51 @@ mod board_tests {
         let r = s.run("pcb.drag", json!({"items": [{"in": "board", "board": 0, "id": t}, {"in": "board", "board": 0, "id": other}], "dx": 0, "dy": "1mm"})).unwrap();
         assert_eq!(r["tracks_added"], 1);
         assert!(s.project.boards[0].items.iter().any(|i| matches!(i.kind, pcb::Kind::Track { a, b, .. } if a == pt(2 * MM, 0) && b == pt(2 * MM, MM))));
+    }
+
+    fn to_overlay(s: &mut Session) {
+        for i in &mut s.project.boards[0].items {
+            i.net = None;
+            if let pcb::Kind::Track { layer, .. } | pcb::Kind::Arc { layer, .. } = &mut i.kind {
+                *layer = pcb::Layer::TopOverlay;
+            }
+        }
+    }
+
+    #[test]
+    fn a_drawing_line_takes_its_neighbours_along_without_new_pieces() {
+        let mut s = board();
+        let t = line(&mut s, 0, (0, 0), (5 * MM, 0), "A");
+        // One line carries straight on from one end, two meet the other.
+        let on = line(&mut s, 0, (5 * MM, 0), (9 * MM, 0), "A");
+        let up = line(&mut s, 0, (0, 0), (0, 3 * MM), "A");
+        let left = line(&mut s, 0, (0, 0), (-3 * MM, 0), "A");
+        to_overlay(&mut s);
+        assert_eq!(drag(&mut s, t, MM)["tracks_added"], 0);
+        assert_eq!(ends(&s, on).0, pt(5 * MM, MM));
+        assert_eq!((ends(&s, up).0, ends(&s, left).0), (pt(0, MM), pt(0, MM)));
+    }
+
+    #[test]
+    fn a_drawing_arc_between_dragged_lines_moves_with_them() {
+        let mut s = board();
+        let a = line(&mut s, 0, (0, 0), (5 * MM, 0), "A");
+        let b = line(&mut s, 0, (7 * MM, 2 * MM), (7 * MM, 6 * MM), "A");
+        arc(&mut s, (5 * MM, 2 * MM), 270.0, 0.0);
+        to_overlay(&mut s);
+        let r = s.run("pcb.drag", json!({"items": [{"in": "board", "board": 0, "id": a}, {"in": "board", "board": 0, "id": b}], "dx": 0, "dy": "1mm"})).unwrap();
+        assert_eq!(r["tracks_added"], 0);
+        assert!(s.project.boards[0].items.iter().any(|i| matches!(&i.kind, pcb::Kind::Arc { arc, .. } if arc.centre == pt(5 * MM, 3 * MM))));
+    }
+
+    #[test]
+    fn what_moved_in_the_same_drag_is_not_joined_again() {
+        // The shorter track lands on the line the longer one has just left.
+        let mut s = board();
+        let long = line(&mut s, 0, (0, 0), (10 * MM, 0), "A");
+        let short = line(&mut s, 0, (2 * MM, -MM), (8 * MM, -MM), "A");
+        let r = s.run("pcb.drag", json!({"items": [{"in": "board", "board": 0, "id": long}, {"in": "board", "board": 0, "id": short}], "dx": 0, "dy": "1mm"})).unwrap();
+        assert_eq!(r["tracks_added"], 0);
     }
 
     #[test]
