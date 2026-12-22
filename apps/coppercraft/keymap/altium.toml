@@ -233,8 +233,10 @@ keys = "Tab"
 command = "edit.properties"
 
 [[bind]]
+# Ctrl+F is Flip Board in the PCB editor, so Find Text takes it in schematics only.
 keys = "Ctrl+F"
 command = "edit.find"
+context = "schematic"
 
 # Added with the shell's menus (Altium defaults).
 
