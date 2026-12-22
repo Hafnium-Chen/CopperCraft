@@ -175,8 +175,25 @@ pub(super) fn footprint_part<'a>(s: &'a Session, name: &str) -> Option<&'a coppe
     s.library.get(name).or_else(|| s.library.parts.iter().rev().find(|p| p.footprint.name.eq_ignore_ascii_case(name)))
 }
 
-/// Swap the footprint, keeping each pad's net by pad number and the designator text.
+/// Swap the footprint, keeping each pad's net by pad number and the designator text. Reloading
+/// the same footprint also keeps where the designator and comment texts were put.
 fn replace_footprint(c: &mut pcb::Component, mut fp: pcb::Footprint) {
+    if fp.name.eq_ignore_ascii_case(&c.footprint.name) {
+        for item in &mut fp.items {
+            let pcb::Kind::Text(t) = &mut item.kind else { continue };
+            let comment = if t.text.eq_ignore_ascii_case(".Comment") { true } else if t.text.eq_ignore_ascii_case(".Designator") { false } else { continue };
+            let is_old = |o: &str| if comment {
+                o.eq_ignore_ascii_case(".Comment") || c.params.iter().any(|p| (p.name.eq_ignore_ascii_case("Comment") || p.name.eq_ignore_ascii_case("Value")) && p.value == o)
+            } else {
+                o.eq_ignore_ascii_case(".Designator") || o == c.designator
+            };
+            if let Some(old) = c.footprint.items.iter().find_map(|i| if let pcb::Kind::Text(o) = &i.kind { is_old(&o.text).then_some(o) } else { None }) {
+                // The board's own string stays; `.Designator` is filled in below.
+                let text = if comment { old.text.clone() } else { t.text.clone() };
+                *t = pcb::Text { text, ..old.clone() };
+            }
+        }
+    }
     let nets: Vec<(String, Option<pcb::NetId>)> = c.footprint.items.iter().filter_map(|i| if let pcb::Kind::Pad(p) = &i.kind { Some((p.name.clone(), p.net.or(i.net))) } else { None }).collect();
     for item in &mut fp.items {
         match &mut item.kind {

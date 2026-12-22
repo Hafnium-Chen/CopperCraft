@@ -309,6 +309,8 @@ mod tests {
             s.run("pcb.component.set", json!({"designator": "R1", "layer": layer, "rotation": 90})).unwrap();
             // Moving the designator is the component's own business, not a library change.
             s.run("pcb.text.move", json!({"designator": "R1", "dx": "1mm"})).unwrap();
+            let text = |s: &Session| s.project.boards[0].components[0].footprint.items.iter().find_map(|i| match &i.kind { coppercraft_model::pcb::Kind::Text(t) if t.text == "R1" => Some(t.clone()), _ => None }).unwrap();
+            let placed_text = text(&s);
             let r = s.run("pcb.tools.update_from_library", json!({})).unwrap();
             assert_eq!(r["count"], 0, "{layer}: {r}");
             let lib = s.library.parts.iter_mut().rev().find(|p| p.id == "RES-0603").unwrap();
@@ -322,6 +324,7 @@ mod tests {
             let r = s.run("pcb.tools.update_from_library", json!({})).unwrap();
             assert_eq!(r["count"], 0, "{layer}: {r}");
             assert_eq!(s.project.boards[0].components[0].placement.mirror, layer == "bottom");
+            assert_eq!(text(&s), placed_text, "{layer}: applying keeps the designator where the user put it");
         }
     }
 
