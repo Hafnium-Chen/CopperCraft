@@ -110,15 +110,14 @@ pub struct State {
     similar: Option<objects::Similar>,
     /// The Bill of Materials window shows pick and place; one line per part instead of grouped.
     bom_pnp: bool,
-    /// The last BOM or pick-and-place report, with the edit count and options it was built for,
-    /// so the window does not rebuild it every frame.
-    bom_cache: Option<(u64, String, Result<serde_json::Value, String>)>,
     /// The Bill of Materials window is open.
     bom_open: bool,
     bom_flat: bool,
     /// The BOM columns shown, in order, and the columns that make two parts one line.
     bom_cols: Vec<String>,
     bom_group_by: Vec<String>,
+    /// The last table, keyed by the edit count, the project and the request that made it.
+    bom_table: Option<((u64, u64, String), Result<serde_json::Value, String>)>,
     /// Dev hook commands to run after the clicks.
     later: Vec<String>,
     /// The panel at the front of the bottom dock last frame, to size the dock when it changes.

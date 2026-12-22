@@ -497,7 +497,7 @@ fn bodies(project: &mut Project, d: &PcbDoc, cx: &Ctx, frames: &[Frame], b: &mut
                 let existing = project.models.iter().find(|m| m.step == step).map(|m| m.id);
                 ids[k] = Some(existing.unwrap_or_else(|| {
                     let mid = id(project);
-                    project.models.push(coppercraft_model::Model { id: mid, name: models[k].name().unwrap_or_default(), step });
+                    project.models.push(coppercraft_model::Model::new(mid, models[k].name().unwrap_or_default(), step));
                     mid
                 }));
             }
