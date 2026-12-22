@@ -16,5 +16,5 @@ SCH List  view.panel.sch_list  dock=bottom  editors=sch
 PCB  view.panel.pcb  dock=left  editors=pcb
 PCB Filter  view.panel.pcb_filter  dock=left  editors=pcb
 PCB List  view.panel.pcb_list  dock=bottom  editors=pcb
-View Configuration  view.panel.view_configuration  dock=right  editors=pcb
+View Configuration  view.panel.view_configuration  dock=right  editors=sch,pcb
 PCB Rules and Violations  view.panel.pcb_rules_and_violations  dock=bottom  editors=pcb

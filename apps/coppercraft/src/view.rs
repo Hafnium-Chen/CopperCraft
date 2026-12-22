@@ -5,6 +5,23 @@ use coppercraft_model::geom::{Coord, Point};
 use coppercraft_model::{pcb, sch};
 use egui::{Align2, Color32, FontId, Pos2, Shape, Stroke, vec2};
 
+/// View Configuration on a schematic: what the sheet shows. Exports and checks do not change.
+pub static SHOW_NO_ERC: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+/// Parameter sets (differential pair and rule directives), blankets and compile masks.
+pub static SHOW_DIRECTIVES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+pub static SHOW_PIN_NUMBERS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+pub static SHOW_PIN_NAMES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+/// Whether View Configuration shows items of this kind. A hidden item is not drawn and cannot be
+/// clicked or box-selected.
+pub fn sch_shown(kind: &sch::Kind) -> bool {
+    use std::sync::atomic::Ordering::Relaxed;
+    match kind {
+        sch::Kind::NoErc { .. } => SHOW_NO_ERC.load(Relaxed),
+        sch::Kind::ParameterSet(_) | sch::Kind::Blanket(_) | sch::Kind::CompileMask { .. } => SHOW_DIRECTIVES.load(Relaxed),
+        _ => true,
+    }
+}
+
 /// View > Show Hidden Pins: also draw the pins a symbol hides (power pins joined by name).
 pub static SHOW_HIDDEN_PINS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
@@ -517,6 +534,9 @@ fn sheet_items(
         {
             continue;
         }
+        if !sch_shown(&item.kind) {
+            continue;
+        }
         match &item.kind {
             sch::Kind::Wire { points, style } => {
                 let w = colors.as_ref().and_then(|c| c[idx]).map_or(w, |c| xf.stroke(254_000, 1.0, c));
@@ -883,9 +903,13 @@ fn component(p: &egui::Painter, xf: &Xf, c: &sch::Component, labels: (sch::Label
     for pin in c.symbol.pins.iter().filter(|pin| (!pin.hidden || hidden_too) && (pin.part == 0 || pin.part == c.part)) {
         let (a, b) = (f(pin.at), f(pin.hot()));
         p.line_segment([xf.p(a), xf.p(b)], xf.stroke(look::LINE_W, 1.0, rgb(PIN)));
-        let n = look::pin_number(a, b);
-        text_in(p, xf, &pins.face, n.at, &pin.number, pins.height(look::PIN_NUMBER_H), align(n.anchor), 0.0, rgb(PIN));
-        pin_name(p, xf, &c.symbol, pin, &c.placement, pins);
+        if SHOW_PIN_NUMBERS.load(std::sync::atomic::Ordering::Relaxed) {
+            let n = look::pin_number(a, b);
+            text_in(p, xf, &pins.face, n.at, &pin.number, pins.height(look::PIN_NUMBER_H), align(n.anchor), 0.0, rgb(PIN));
+        }
+        if SHOW_PIN_NAMES.load(std::sync::atomic::Ordering::Relaxed) {
+            pin_name(p, xf, &c.symbol, pin, &c.placement, pins);
+        }
     }
     let (d, v) = labels;
     text(p, xf, d.at, &d.text, d.size, align(d.anchor), d.angle, rgb(DESIGNATOR));
@@ -1806,7 +1830,7 @@ pub fn pick_sheet_where(sheet: &sch::Sheet, q: Point, tol: Coord, allow: &dyn Fn
         }
         _ => sheet_item_box(i).inflate(tol).contains(q),
     };
-    sheet.items.iter().rev().filter(|i| allow(i) && hit(i)).min_by_key(|i| rank(&i.kind)).map(|i| i.id.0)
+    sheet.items.iter().rev().filter(|i| sch_shown(&i.kind) && allow(i) && hit(i)).min_by_key(|i| rank(&i.kind)).map(|i| i.id.0)
 }
 
 /// Every pin's wire end on a sheet, where a wire may finish.

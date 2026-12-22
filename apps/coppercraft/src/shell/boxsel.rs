@@ -124,7 +124,7 @@ pub fn sheet_hits(s: &sch::Sheet, r: Rect, window: bool) -> Vec<u64> {
         sch::Kind::BusEntry { a, b } | sch::Kind::Shape(sch::Shape::Line { a, b, .. }) => seg_hits(*a, *b, r),
         _ => view::sheet_item_box(i).intersects(&r),
     };
-    s.items.iter().filter(|i| if window { within(view::sheet_item_box(i)) } else { touches(i) }).map(|i| i.id.0).collect()
+    s.items.iter().filter(|i| view::sch_shown(&i.kind)).filter(|i| if window { within(view::sheet_item_box(i)) } else { touches(i) }).map(|i| i.id.0).collect()
 }
 
 /// The box: blue and solid for a window, green and dashed for touching.
@@ -226,6 +226,20 @@ mod tests {
     }
 
     const ALL: u16 = u16::MAX;
+
+    #[test]
+    fn hidden_no_erc_markers_cannot_be_clicked_or_box_selected() {
+        use std::sync::atomic::Ordering::Relaxed;
+        let mut s = sch::Sheet::default();
+        let at = mm(2.0, 2.0);
+        s.items.push(sch::Item { id: coppercraft_model::Id(1), origin: None, kind: sch::Kind::NoErc { at, violation: None } }.into());
+        let r = Rect::new(mm(0.0, 0.0), mm(4.0, 4.0));
+        assert_eq!((view::pick_sheet(&s, at, 1), sheet_hits(&s, r, true)), (Some(1), vec![1]));
+        view::SHOW_NO_ERC.store(false, Relaxed);
+        let hidden = (view::pick_sheet(&s, at, 1), sheet_hits(&s, r, true), sheet_hits(&s, r, false));
+        view::SHOW_NO_ERC.store(true, Relaxed);
+        assert_eq!(hidden, (None, vec![], vec![]));
+    }
 
     #[test]
     fn a_window_takes_what_is_wholly_inside_and_touching_takes_what_it_crosses() {
