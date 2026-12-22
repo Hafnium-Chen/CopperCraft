@@ -238,7 +238,7 @@ pub fn erc(p: &Project) -> Vec<ErcViolation> {
         let here: Vec<(&(String, String), &PinInfo)> = pins.iter().filter(|(_, pi)| pi.sheet == si).collect();
         let grid = RectGrid::from_entries(10_160_000, here.iter().enumerate().map(|(i, (_, pi))| (i, Rect::new(pi.at, pi.at))).collect());
         for item in &sheet.items {
-            let sch::Kind::Wire { points } = &item.kind else { continue };
+            let sch::Kind::Wire { points, .. } = &item.kind else { continue };
             let mut near = vec![];
             for w in points.windows(2) {
                 grid.any_candidate(Rect::new(w[0], w[1]).inflate(1), |i, _| {

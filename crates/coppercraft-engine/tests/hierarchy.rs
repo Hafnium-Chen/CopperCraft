@@ -95,7 +95,7 @@ fn break_wire_cuts_a_net_in_two() {
     s.run("sch.connect", json!({"from": "R1.2", "to": "R2.1"})).unwrap();
     assert!(net_of(&mut s, "R1.2").contains(&"R2.1".to_string()));
     // The wire's points, to break it in the middle of its longest segment.
-    let pts = s.project.sheets[0].items.iter().find_map(|i| if let coppercraft_model::sch::Kind::Wire { points } = &i.kind { Some(points.clone()) } else { None }).unwrap();
+    let pts = s.project.sheets[0].items.iter().find_map(|i| if let coppercraft_model::sch::Kind::Wire { points, .. } = &i.kind { Some(points.clone()) } else { None }).unwrap();
     let (a, b) = pts.windows(2).map(|w| (w[0], w[1])).max_by_key(|(a, b)| (a.x - b.x).abs() + (a.y - b.y).abs()).unwrap();
     let mid = json!([(a.x + b.x) / 2, (a.y + b.y) / 2]);
     let r = s.run("edit.break_wire", json!({"sheet": 0, "at": mid, "gap": "100mil"})).unwrap();

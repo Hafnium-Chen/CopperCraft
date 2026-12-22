@@ -53,6 +53,8 @@ mod areas;
 mod board_edit;
 mod board_props;
 mod boxsel;
+mod sch_filter;
+mod sel_filter;
 mod boardpaste;
 mod stitching;
 mod dimtool;
@@ -777,6 +779,8 @@ impl Shell {
         }
         // The sheet's options only with no tool in hand: they would push the tool's fields out of sight.
         if self.docs[self.active].kind == DocKind::Schematic && self.session.selection.is_empty() && !self.tool_active() && self.st.tool.is_none() {
+            self.sch_doc_props(ui);
+            ui.add_space(8.0);
             self.sheet_props(ui);
             ui.add_space(8.0);
         }

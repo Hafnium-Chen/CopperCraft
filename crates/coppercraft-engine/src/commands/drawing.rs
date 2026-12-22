@@ -153,7 +153,7 @@ fn frame(s: &mut Session, id: &str, v: Value, note: bool) -> Result<Value> {
     let a: FrameArgs = params(id, v)?;
     let (p, q) = corners(if note { "note" } else { "text frame" }, a.a, a.b)?;
     let size = a.size.map_or(mil(if note { 80.0 } else { 100.0 }), |l| l.0);
-    let f = sch::TextFrame { a: p, b: q, text: a.text, size, border: a.border.unwrap_or(true), fill: a.fill, note, author: a.author, font: super::board::font_arg(&Default::default(), a.font.as_deref(), a.bold, a.italic)? };
+    let f = sch::TextFrame { a: p, b: q, text: a.text, size, border: a.border.unwrap_or(true), fill: a.fill, note, author: a.author, font: super::board::font_arg(&Default::default(), a.font.as_deref(), a.bold, a.italic)?, style: Default::default() };
     let lines = coppercraft_gerber::ttf::frame_lines(&f, (q.x - p.x).abs() - 2 * (size / 3));
     let fits = (((q.y - p.y).abs() - size / 3) / (size * 3 / 2)).max(0) as usize;
     let mut out = push_sch(s, a.sheet, sch::Kind::TextFrame(f))?;
@@ -199,7 +199,7 @@ pub(super) fn touching_net(s: &Session, sheet: usize, id: coppercraft_model::Id,
     let sh = s.project.sheets.get(sheet)?;
     let sch::Kind::ParameterSet(p) = &sh.items.iter().find(|i| i.id == id)?.kind else { return None };
     sh.items.iter().find_map(|i| match &i.kind {
-        sch::Kind::Wire { points } if points.windows(2).any(|w| coppercraft_model::geom::distance_to_segment(p.at, w[0], w[1]) < 1.0) => netlist.items.get(&(sheet, i.id)).cloned(),
+        sch::Kind::Wire { points, .. } if points.windows(2).any(|w| coppercraft_model::geom::distance_to_segment(p.at, w[0], w[1]) < 1.0) => netlist.items.get(&(sheet, i.id)).cloned(),
         _ => None,
     })
 }
@@ -223,3 +223,25 @@ cmd!(COMPILE_MASK, "sch.place.directives.compile_mask", "Compile Mask", "Draw a 
         out["parts"] = json!(names);
         Ok(out)
     });
+
+#[cfg(test)]
+mod frame_tests {
+    use crate::Session;
+    use coppercraft_model::sch;
+    use serde_json::json;
+
+    #[test]
+    fn text_frame_style_and_corners_are_properties() {
+        let mut s = Session::default();
+        s.run("sch.sheet.add", json!({"name": "A"})).unwrap();
+        let r = s.run("sch.place.drawing_tools.text_frame", json!({"sheet": 0, "a": ["1000mil", "1000mil"], "b": ["2000mil", "1500mil"], "text": "one two three four five six seven eight nine ten"})).unwrap();
+        let id = r["id"].clone();
+        s.run("sch.set_property", json!({"sheet": 0, "id": id, "props": {"align": "centre", "word_wrap": false, "border_color": "#FF8800", "fill_color": "00CC00", "x2": "3000mil"}})).unwrap();
+        let sch::Kind::TextFrame(f) = &s.project.sheets[0].items[0].kind else { unreachable!() };
+        assert_eq!(f.style.align, sch::FrameAlign::Centre);
+        assert!(f.style.no_wrap && f.style.border_color == Some(0xFF8800) && f.style.fill_color == Some(0x00CC00));
+        assert_eq!(f.b.x, 3000 * 25_400);
+        assert_eq!(coppercraft_gerber::ttf::frame_lines(f, 1_000_000).len(), 1, "without wrapping the text stays on one line");
+        assert!(s.run("sch.set_property", json!({"sheet": 0, "id": id, "name": "fill_color", "value": "pink"})).is_err());
+    }
+}

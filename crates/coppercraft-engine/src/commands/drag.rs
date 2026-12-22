@@ -82,6 +82,20 @@ struct SchDragArgs {
     about: Option<P>,
 }
 
+/// A component whose Properties Locked box is ticked stays where it is until it is unticked.
+pub(super) fn refuse_locked(s: &Session, items: &[Sel]) -> Result<()> {
+    for sel in items {
+        let Sel::Sheet { sheet, id } = *sel else { continue };
+        let Some(item) = s.project.sheets.get(sheet).and_then(|sh| sh.items.iter().find(|i| i.id == Id(id))) else { continue };
+        if let sch::Kind::Component(c) = &item.kind
+            && c.attrs.locked
+        {
+            return Err(Error::Refused(format!("{} is locked (untick Locked in its Properties to move it)", c.designator)));
+        }
+    }
+    Ok(())
+}
+
 cmd!(SCH_DRAG, "sch.drag", "Drag", "Move `items` (or the selection) by dx, dy, dragging the ends of wires attached to moved pins and ports, and of wires teed onto a moved wire, so the wires stay square. With `angle` (degrees counter-clockwise) or `mirror` (\"x\" swaps left and right, \"y\" top and bottom) about `about` it turns or flips them instead, the wires still following, as Space, X and Y do in the middle of an Altium drag.", edits: true,
     example: json!({"dx": "100mil", "dy": 0}),
     run: |s, v| {
@@ -104,6 +118,7 @@ cmd!(SCH_DRAG, "sch.drag", "Drag", "Move `items` (or the selection) by dx, dy, d
             None => p + d,
         };
         let items = targets(s, a.t)?;
+        refuse_locked(s, &items)?;
         // Every connection point of what moves, before it moves.
         let mut ends: Vec<(usize, Point)> = vec![];
         let mut segs: Vec<(usize, Point, Point)> = vec![];
@@ -116,7 +131,7 @@ cmd!(SCH_DRAG, "sch.drag", "Drag", "Move `items` (or the selection) by dx, dy, d
                 sch::Kind::NetLabel(l) => ends.push((sheet, l.at)),
                 sch::Kind::Port(p) => ends.push((sheet, p.at)),
                 sch::Kind::Junction { at } => ends.push((sheet, *at)),
-                sch::Kind::Wire { points } => {
+                sch::Kind::Wire { points, .. } => {
                     if let Some((&first, &last)) = points.first().zip(points.last()) {
                         ends.extend([(sheet, first), (sheet, last)]);
                     }
@@ -140,7 +155,7 @@ cmd!(SCH_DRAG, "sch.drag", "Drag", "Move `items` (or the selection) by dx, dy, d
             let mut sides: Vec<(Point, Point)> = segs.iter().filter(|e| e.0 == si).map(|e| (e.1, e.2)).collect();
             let held = |q: Point, sides: &[(Point, Point)]| here.contains(&q) || sides.iter().any(|(a, b)| coppercraft_model::geom::distance_to_segment(q, *a, *b) < 1.0);
             let wires: Vec<_> = s.project.sheets[si].items.iter().filter_map(|item| match &item.kind {
-                sch::Kind::Wire { points } if points.len() >= 2 && !items.contains(&Sel::Sheet { sheet: si, id: item.id.0 }) => Some((item.id, points)),
+                sch::Kind::Wire { points, .. } if points.len() >= 2 && !items.contains(&Sel::Sheet { sheet: si, id: item.id.0 }) => Some((item.id, points)),
                 _ => None,
             }).collect();
             let mut moving_wires = std::collections::HashSet::new();
@@ -164,7 +179,7 @@ cmd!(SCH_DRAG, "sch.drag", "Drag", "Move `items` (or the selection) by dx, dy, d
                     continue;
                 }
                 // Decide on the shared copy first so only the wires that change are copied.
-                let sch::Kind::Wire { points } = &item.kind else { continue };
+                let sch::Kind::Wire { points, .. } = &item.kind else { continue };
                 let n = points.len();
                 if n < 2 {
                     continue;
@@ -174,7 +189,7 @@ cmd!(SCH_DRAG, "sch.drag", "Drag", "Move `items` (or the selection) by dx, dy, d
                 if !moving && !first && !last {
                     continue;
                 }
-                let sch::Kind::Wire { points } = &mut item.kind else { continue };
+                let sch::Kind::Wire { points, .. } = &mut item.kind else { continue };
                 if moving {
                     points.iter_mut().for_each(|p| *p = f(*p));
                 } else {
@@ -420,6 +435,24 @@ mod tests {
     }
 
     #[test]
+    fn a_locked_part_refuses_to_move_and_the_type_is_set() {
+        let mut s = Session::default();
+        s.run("sch.sheet.add", json!({"name": "A"})).unwrap();
+        let part = s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["1000mil", "1000mil"]})).unwrap();
+        let id = part["id"].clone();
+        s.run("sch.set_property", json!({"sheet": 0, "id": id, "props": {"locked": true, "type": "Net Tie"}})).unwrap();
+        let item = |s: &Session| match &s.project.sheets[0].items[0].kind {
+            sch::Kind::Component(c) => c.attrs,
+            _ => unreachable!(),
+        };
+        assert!(item(&s).locked && item(&s).kind == sch::PartType::NetTie);
+        let moved = s.run("sch.drag", json!({"items": [{"in": "sheet", "sheet": 0, "id": id}], "dx": "100mil", "dy": 0}));
+        assert!(moved.unwrap_err().to_string().contains("locked"));
+        s.run("sch.set_property", json!({"sheet": 0, "id": id, "name": "locked", "value": false})).unwrap();
+        s.run("sch.drag", json!({"items": [{"in": "sheet", "sheet": 0, "id": id}], "dx": "100mil", "dy": 0})).unwrap();
+    }
+
+    #[test]
     fn wires_follow_a_dragged_part() {
         let mut s = Session::default();
         s.run("sch.sheet.add", json!({"name": "A"})).unwrap();
@@ -430,7 +463,7 @@ mod tests {
         let far = p - pt(5_080_000, 5_080_000);
         s.run("sch.place.wire", json!({"sheet": 0, "points": [[p.x, p.y], [far.x, p.y], [far.x, far.y]]})).unwrap();
         s.run("sch.drag", json!({"items": [{"in": "sheet", "sheet": 0, "id": id}], "dx": 0, "dy": "200mil"})).unwrap();
-        let sch::Kind::Wire { points } = &s.project.sheets[0].items[1].kind else { panic!() };
+        let sch::Kind::Wire { points, .. } = &s.project.sheets[0].items[1].kind else { panic!() };
         let p2 = p + pt(0, 5_080_000);
         // The end follows the pin and the wire stays square: the far leg is kept, the corner moves up.
         assert_eq!(points.as_slice(), [p2, pt(far.x, p2.y), far]);
@@ -450,7 +483,7 @@ mod tests {
         let items = [first["id"].clone(), last["id"].clone()].map(|id| json!({"in": "sheet", "sheet": 0, "id": id}));
         s.run("sch.drag", json!({"items": items, "angle": 180, "about": ["1500mil", "1000mil"]})).unwrap();
         let item = s.project.sheets[0].items.iter().find(|i| Some(i.id.0) == wire["id"].as_u64()).unwrap();
-        let sch::Kind::Wire { points } = &item.kind else { panic!("expected the wire") };
+        let sch::Kind::Wire { points, .. } = &item.kind else { panic!("expected the wire") };
         assert_eq!(points.as_slice(), [b, a]);
     }
 
@@ -469,7 +502,7 @@ mod tests {
         let items = [first["id"].clone(), last["id"].clone()].map(|id| json!({"in": "sheet", "sheet": 0, "id": id}));
         s.run("sch.drag", json!({"items": items, "angle": 90, "about": ["1500mil", "1000mil"]})).unwrap();
         let item = s.project.sheets[0].items.iter().find(|i| Some(i.id.0) == tee["id"].as_u64()).unwrap();
-        let sch::Kind::Wire { points } = &item.kind else { panic!("expected the tee") };
+        let sch::Kind::Wire { points, .. } = &item.kind else { panic!("expected the tee") };
         assert_eq!(points[0], pt(mil(1500.0), mil(750.0)));
         assert_eq!(*points.last().unwrap(), pt(mil(1250.0), mil(1800.0)));
         assert!(square(&s));
@@ -478,7 +511,7 @@ mod tests {
     /// Every wire leg is horizontal or vertical.
     fn square(s: &Session) -> bool {
         s.project.sheets[0].items.iter().all(|i| match &i.kind {
-            sch::Kind::Wire { points } => points.windows(2).all(|w| w[0].x == w[1].x || w[0].y == w[1].y),
+            sch::Kind::Wire { points, .. } => points.windows(2).all(|w| w[0].x == w[1].x || w[0].y == w[1].y),
             _ => true,
         })
     }
@@ -492,9 +525,9 @@ mod tests {
             s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["2000mil", "1000mil"], "designator": "R2"})).unwrap();
             s.run("sch.connect", json!({"from": "R1.2", "to": "R2.1"})).unwrap();
             s.run("sch.connect", json!({"from": "R1.1", "to": [pt(0, 0).x + 5_080_000, 40_000_000]})).unwrap();
-            let before = s.project.sheets[0].items.iter().filter_map(|i| if let sch::Kind::Wire { points } = &i.kind { Some(points.clone()) } else { None }).collect::<Vec<_>>();
+            let before = s.project.sheets[0].items.iter().filter_map(|i| if let sch::Kind::Wire { points, .. } = &i.kind { Some(points.clone()) } else { None }).collect::<Vec<_>>();
             s.run(cmd, json!({"items": [{"in": "sheet", "sheet": 0, "id": a["id"]}], "dx": "150mil", "dy": "250mil"})).unwrap();
-            let after = s.project.sheets[0].items.iter().filter_map(|i| if let sch::Kind::Wire { points } = &i.kind { Some(points.clone()) } else { None }).collect::<Vec<_>>();
+            let after = s.project.sheets[0].items.iter().filter_map(|i| if let sch::Kind::Wire { points, .. } = &i.kind { Some(points.clone()) } else { None }).collect::<Vec<_>>();
             if follows {
                 assert!(square(&s), "{cmd}: wires stay square: {after:?}");
                 assert_ne!(before, after, "{cmd}: wires follow the part");
