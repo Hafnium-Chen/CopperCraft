@@ -239,6 +239,40 @@ fn boardless_bom_resolves_a_renamed_value_with_variant_overrides() {
     }
 }
 
+#[test]
+fn a_no_bom_part_is_left_out_of_the_bom_and_stays_in_pick_and_place() {
+    use coppercraft_model::sch::{Kind as Item, PartType};
+    use serde_json::json;
+
+    let mut s = coppercraft_engine::Session::default();
+    s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
+    for (d, y) in [("R1", "1000mil"), ("R2", "2000mil")] {
+        s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["1000mil", y], "designator": d, "value": "10k"})).unwrap();
+    }
+    s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+    s.run("pcb.outline.rect", json!({"a": [0, 0], "b": ["50mm", "50mm"]})).unwrap();
+    s.run("pcb.update_from_schematic", json!({})).unwrap();
+    for c in &mut s.project.boards[0].components { c.params.retain(|p| p.name != "MPN") }
+    let id = s.project.sheets[0].items.iter().find(|i| matches!(&i.kind, Item::Component(c) if c.designator == "R2")).unwrap().id;
+    let settings = BomSettings { format: BomFormat::Csv, columns: vec!["Designator".into(), "Quantity".into()], include_not_fitted: true, ..Default::default() };
+    for kind in PartType::ALL {
+        s.run("sch.set_property", json!({"sheet": 0, "id": id, "name": "type", "value": kind.label()})).unwrap();
+        let listed = matches!(kind, PartType::Standard | PartType::Mechanical | PartType::Jumper);
+        let board = &*s.project.boards[0];
+        for from in [None, Some(board)] {
+            let csv = String::from_utf8(crate::outputs::bom(&s.project, from, None, &settings, &mut vec![]).unwrap()).unwrap();
+            assert!(csv.contains("R1") && csv.contains("R2") == listed, "{kind:?}: {csv}");
+        }
+        let (_, rows) = crate::pnp_table(&s.project, board, None, &Default::default(), &mut vec![]);
+        assert_eq!(rows.len(), 2, "{kind:?}");
+        assert!(crate::not_fitted(&s.project, board, None).is_empty(), "{kind:?}");
+        // Nobody orders it, so the design check does not ask for its part number.
+        let check = s.run("design.check", json!({})).unwrap();
+        let mpn = check["checks"].as_array().unwrap().iter().find(|c| c["name"] == "mpn").unwrap_or_else(|| panic!("{check}")).to_string();
+        assert!(mpn.contains("R1") && mpn.contains("R2") == listed, "{kind:?}: {mpn}");
+    }
+}
+
 const SAMPLE: &str = "[OutputJobFile]\nVersion=1.0\nName=Board Release\n\n\
 [OutputGroup1]\nName=Fabrication Outputs\nDescription=\nTargetOutputMedium=Folder Structure\n\
 OutputType1=Gerber\nOutputName1=Gerber Files\nOutputDocumentPath1=Board.PcbDoc\nOutputEnabled1=1\n\
