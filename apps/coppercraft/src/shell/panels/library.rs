@@ -115,15 +115,30 @@ impl Shell {
         }
         const SHOWN: usize = 300;
         let hits = self.pn.lib_hits.as_ref().map(|h| h.2.as_slice()).unwrap_or_default();
-        let total = hits.len();
-        let found: Vec<coppercraft_parts::Part> = hits.iter().take(SHOWN).map(|&i| lib.parts[i].clone()).collect();
+        let scope = self.pn.lib_scope.clone();
+        let in_scope: Vec<usize> = hits.iter().copied().filter(|&i| scope.is_empty() || self.session.part_source(&lib.parts[i].id) == scope).collect();
+        let total = in_scope.len();
+        let found: Vec<coppercraft_parts::Part> = in_scope.iter().take(SHOWN).map(|&i| lib.parts[i].clone()).collect();
         let more = if total > SHOWN { format!(" Showing the first {SHOWN}; type more to narrow.") } else { String::new() };
+        let mut sources: Vec<String> = vec!["Built-in".into(), "Project".into()];
+        sources.extend(self.session.pinned.values().map(|(l, _)| l.clone()));
+        sources.sort();
+        sources.dedup();
+        ui.horizontal(|ui| {
+            ui.label("Library");
+            egui::ComboBox::from_id_salt("lib_scope").selected_text(if scope.is_empty() { "All libraries" } else { scope.as_str() }).show_ui(ui, |ui| {
+                ui.selectable_value(&mut self.pn.lib_scope, String::new(), "All libraries");
+                for s in &sources {
+                    ui.selectable_value(&mut self.pn.lib_scope, s.clone(), s);
+                }
+            });
+        });
         ui.weak(format!("{total} of {} parts.{more} Double-click or drag onto the sheet to place.", lib.parts.len()));
         if self.pn.lib_pick.as_ref().is_none_or(|id| !found.iter().any(|p| &p.id == id)) {
             self.pn.lib_pick = found.first().map(|p| p.id.clone());
         }
         let (mut place, mut dragging, mut edit_fp) = (None, None, None);
-        let list_h = (ui.available_height() - 330.0).max(140.0);
+        let list_h = (ui.available_height() - 330.0).max(220.0);
         egui::ScrollArea::vertical().id_salt("lib_list").max_height(list_h).auto_shrink([false, true]).show(ui, |ui| {
             for part in &found {
                 let (badge, colour, why) = trust(part);
@@ -138,7 +153,10 @@ impl Shell {
                             edit_fp = Some(part.id.clone());
                         }
                         let src = self.session.part_source(&part.id);
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| ui.label(RichText::new(src).small().weak()));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.label(RichText::new(src).small().weak());
+                            ui.add(egui::Label::new(RichText::new(&part.description).small().weak()).truncate());
+                        });
                         r
                     })
                     .inner

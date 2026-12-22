@@ -115,6 +115,8 @@ pub struct State {
     bottom_last: Option<String>,
     /// The part highlighted in the Components panel.
     lib_pick: Option<String>,
+    /// The library the Components list is scoped to (empty: all of them).
+    lib_scope: String,
     /// The Libraries section of the Components panel: the add form and the last result.
     lib_form: [String; 3],
     lib_out: Option<Result<String, String>>,
