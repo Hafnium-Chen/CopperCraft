@@ -139,8 +139,9 @@ pub(super) fn placed(k: &pcb::Kind, pl: &Placement, last: u8, designator: &str) 
             p.angle = pl.angle(p.angle).rem_euclid(360.0);
             p.layer = side(p.layer);
             // A part's top and bottom shapes are its own sides; a free pad's are the board's.
-            if pl.mirror && let Some(bottom) = p.bottom.replace((p.shape, p.size)) {
-                (p.shape, p.size) = bottom;
+            if pl.mirror && let Some((shape, size)) = &mut p.bottom {
+                std::mem::swap(&mut p.shape, shape);
+                std::mem::swap(&mut p.size, size);
             }
         }
         pcb::Kind::Fill { layer, a, b, angle } => {
@@ -403,6 +404,45 @@ mod tests {
             let b = &s.project.boards[0];
             assert!(b.stripped.len() == 2 && b.stripped.iter().all(|x| x.pad.is_none() && b.items.iter().any(|i| i.id == x.id)), "{:?}", b.stripped);
         }
+    }
+
+    /// An exploded bottom part's pads have one shape, as they did on the part, so a new size
+    /// reaches the bottom copper; a pad that does have two says which one an edit left alone.
+    #[test]
+    fn an_exploded_bottom_pad_resizes_its_bottom_copper() {
+        use coppercraft_model::geom::{mm, pt};
+        use pcb::{Kind, PadShape};
+        let mut s = usb_led();
+        let k = s.project.boards[0].components.iter().position(|c| c.designator == "R1").unwrap();
+        s.project.boards[0].components[k].placement.mirror = true;
+        let free = |s: &Session| -> Vec<u64> { s.project.boards[0].items.iter().filter(|i| matches!(i.kind, Kind::Pad(_))).map(|i| i.id.0).collect() };
+        let old = free(&s);
+        s.run("pcb.tools.convert.explode_component_to_free_primitives", json!({"designators": ["R1"]})).unwrap();
+        let pads: Vec<u64> = free(&s).into_iter().filter(|i| !old.contains(i)).collect();
+        assert_eq!(pads.len(), 2);
+        // The bottom copper flash of a pad: its size on the board's x and y.
+        let flash = |s: &Session| {
+            let b = &s.project.boards[0];
+            let at = b.items.iter().find_map(|i| match &i.kind { Kind::Pad(p) if i.id.0 == pads[0] => Some(p.at), _ => None }).unwrap();
+            let col = coppercraft_gerber::collect(b, &Default::default());
+            let near: Vec<String> = col.copper.last().unwrap().iter().map(|x| format!("{:?}", x.0)).filter(|t| t.contains(&format!("{at:?}"))).collect();
+            assert_eq!(near.len(), 1, "one flash at {at:?}");
+            near[0].clone()
+        };
+        let item = json!([{"in": "board", "board": 0, "id": pads[0]}]);
+        let before = flash(&s);
+        let r = s.run("pcb.items.set", json!({"items": item, "size": ["3.1mm", "2.3mm"]})).unwrap();
+        let after = flash(&s);
+        assert!(after != before && after.contains("3100000") && after.contains("2300000"), "{before} -> {after}");
+        assert!(r.get("warnings").is_none(), "{r}");
+
+        let pad = |s: &mut Session, bottom| s.project.boards[0].items.iter_mut().filter(|i| i.id.0 == pads[0]).for_each(|i| if let Kind::Pad(p) = &mut i.kind { p.bottom = bottom });
+        pad(&mut s, Some((PadShape::Rect, pt(mm(1.5), mm(1.0)))));
+        let r = s.run("pcb.items.set", json!({"items": item, "size": ["2mm", "2mm"]})).unwrap();
+        let w = r["warnings"][0].as_str().unwrap();
+        assert!(w.contains("bottom") && w.contains("1.500 x 1.000 mm"), "{w}");
+        // Nothing to say when the edit leaves size and shape alone.
+        assert!(s.run("pcb.items.set", json!({"items": item, "angle": 10})).unwrap().get("warnings").is_none());
     }
 
     #[test]

@@ -186,6 +186,34 @@ mod tests {
         println!("pcb.component.set rename and move: {} records changed", r["changed"].as_object().unwrap().values().filter_map(|v| v.as_u64()).sum::<u64>());
     }
 
+    /// A bottom part's surface-mount pads have one shape, so they come in with no second one, and
+    /// writing the untouched board back changes nothing.
+    #[test]
+    fn a_bottom_surface_mount_pad_is_imported_with_one_shape() {
+        use coppercraft_model::pcb::Kind;
+        let out = std::env::temp_dir().join(format!("coppercraft-bottom-smd-{}", std::process::id()));
+        std::fs::remove_dir_all(&out).ok();
+        let mut s = Session::default();
+        s.run_script(&serde_json::from_str(include_str!("../../../../examples/led-board/design.json")).unwrap()).unwrap();
+        let k = s.project.boards[0].components.iter().position(|c| c.designator == "R1").unwrap();
+        s.project.boards[0].components[k].placement.mirror = true;
+        let r = s.run("export.altium", json!({"dir": out})).unwrap();
+        let prj = out.join(r["files"].as_array().unwrap().iter().map(|f| f.as_str().unwrap()).find(|f| f.ends_with(".PrjPcb")).unwrap());
+
+        let mut back = Session::default();
+        back.run("project.import_altium", json!({"path": prj})).unwrap();
+        let r1 = back.project.boards[0].components.iter().find(|c| c.designator == "R1").unwrap();
+        assert!(r1.placement.mirror);
+        let bottoms: Vec<_> = r1.footprint.items.iter().filter_map(|i| if let Kind::Pad(p) = &i.kind { Some(p.bottom) } else { None }).collect();
+        assert_eq!(bottoms, [None, None]);
+        let r = back.run("export.altium", json!({"dir": out.join("again")})).unwrap();
+        assert_eq!((&r["changed"], &r["added"], &r["deleted"]), (&json!({}), &json!({}), &json!({})), "{}", r["warnings"]);
+        for f in r["files"].as_array().unwrap().iter().map(|f| f.as_str().unwrap()) {
+            assert!(std::fs::read(out.join(f)).unwrap() == std::fs::read(out.join("again").join(f)).unwrap(), "{f} changed");
+        }
+        std::fs::remove_dir_all(&out).ok();
+    }
+
     /// Our own export writes one [ParameterN] section per project parameter.
     #[test]
     fn project_parameters_survive_an_export_and_reopen() {
