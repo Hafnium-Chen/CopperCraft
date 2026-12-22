@@ -294,7 +294,7 @@ pub fn meshes(flat: &Flat, thickness: f64) -> Vec<(Material, Mesh)> {
         let mut finish = Builder::default();
         let mut silk = Builder::default();
         let face_mask = geo::minus(&flat.board, &flat.openings[s]);
-        mask.flat(&face_mask, z(MASK), up);
+        mask.mask_face(&face_mask, z(MASK), up);
         let bare = geo::and(&flat.copper[s], &flat.openings[s]);
         finish.prism(&bare, if up { t } else { -COPPER }, if up { t + COPPER } else { 0.0 });
         let under = geo::minus(&flat.copper[s], &flat.openings[s]);
