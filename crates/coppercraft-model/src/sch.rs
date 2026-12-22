@@ -506,6 +506,66 @@ pub enum PowerStyle {
     PowerGround,
     SignalGround,
     Earth,
+    GostArrow,
+    GostPowerGround,
+    GostEarth,
+    GostBar,
+}
+
+impl PowerStyle {
+    /// Every style in the order Altium's SchDoc STYLE number counts them.
+    pub const ALL: [PowerStyle; 11] = [
+        PowerStyle::Circle,
+        PowerStyle::Arrow,
+        PowerStyle::Bar,
+        PowerStyle::Wave,
+        PowerStyle::PowerGround,
+        PowerStyle::SignalGround,
+        PowerStyle::Earth,
+        PowerStyle::GostArrow,
+        PowerStyle::GostPowerGround,
+        PowerStyle::GostEarth,
+        PowerStyle::GostBar,
+    ];
+
+    /// The name the Style dropdown shows.
+    pub fn label(self) -> &'static str {
+        match self {
+            PowerStyle::Circle => "Circle",
+            PowerStyle::Arrow => "Arrow",
+            PowerStyle::Bar => "Bar",
+            PowerStyle::Wave => "Wave",
+            PowerStyle::PowerGround => "Power Ground",
+            PowerStyle::SignalGround => "Signal Ground",
+            PowerStyle::Earth => "Earth",
+            PowerStyle::GostArrow => "GOST Arrow",
+            PowerStyle::GostPowerGround => "GOST Power Ground",
+            PowerStyle::GostEarth => "GOST Earth",
+            PowerStyle::GostBar => "GOST Bar",
+        }
+    }
+
+    /// The `style` value commands and files use.
+    pub fn key(self) -> &'static str {
+        match self {
+            PowerStyle::Circle => "circle",
+            PowerStyle::Arrow => "arrow",
+            PowerStyle::Bar => "bar",
+            PowerStyle::Wave => "wave",
+            PowerStyle::PowerGround => "power_ground",
+            PowerStyle::SignalGround => "signal_ground",
+            PowerStyle::Earth => "earth",
+            PowerStyle::GostArrow => "gost_arrow",
+            PowerStyle::GostPowerGround => "gost_power_ground",
+            PowerStyle::GostEarth => "gost_earth",
+            PowerStyle::GostBar => "gost_bar",
+        }
+    }
+
+    /// Whether the symbol hangs below its connection point (a ground) rather than standing above it.
+    pub fn is_ground(self) -> bool {
+        matches!(self, PowerStyle::PowerGround | PowerStyle::SignalGround | PowerStyle::Earth | PowerStyle::GostPowerGround | PowerStyle::GostEarth)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
@@ -1091,6 +1151,16 @@ impl LabelRoom {
             let k = base.1.clone().map(|v| LabelPlace { at: ka, anchor: kn, ..v });
             if clear(&d) && k.as_ref().is_none_or(clear) {
                 return (LabelPlace { at: da + d0, ..d }, k.map(|k| LabelPlace { at: ka + k0, ..k }));
+            }
+        }
+        // A comment that only repeats the library name (a header or connector's "HDR-1x02-2.54")
+        // is dropped when no side has room for it, rather than drawn over wires and pins.
+        if base.1.as_ref().is_some_and(|k| k.text.eq_ignore_ascii_case(&c.lib_ref)) {
+            for (da, dn) in [(top, (0.5, 0.0)), (bottom, (0.5, 1.0)), (right, (0.0, 0.0)), (left, (1.0, 0.0))] {
+                let d = LabelPlace { at: da, anchor: dn, ..base.0.clone() };
+                if clear(&d) {
+                    return (LabelPlace { at: da + d0, ..d }, None);
+                }
             }
         }
         base

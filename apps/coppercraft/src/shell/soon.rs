@@ -167,6 +167,7 @@ pub const BUILT: &[&str] = &[
     "sch.place.directives.net_class",
     "app.print",
     "app.print_preview",
+    "app.page_setup",
     "sch.tools.cross_probe",
     "sch.tools.cross_probe_to_pcb",
     "sch.tools.select_pcb_components",

@@ -140,7 +140,16 @@ fn pads(f: &pcb::Footprint) -> impl Iterator<Item = &pcb::Pad> {
 
 /// The next number after the highest numeric one (pins or pads), as Altium's auto-increment.
 fn next_number<'a>(names: impl Iterator<Item = &'a str>) -> String {
-    (names.filter_map(|n| n.parse::<u64>().ok()).max().unwrap_or(0) + 1).to_string()
+    next_number_by(names, 1)
+}
+
+/// Like [`next_number`] but `step` further on (Altium's Secondary increment); a negative step counts
+/// down from the lowest number instead, and never goes below 0.
+fn next_number_by<'a>(names: impl Iterator<Item = &'a str>, step: i64) -> String {
+    let numbers: Vec<i64> = names.filter_map(|n| n.parse::<i64>().ok()).collect();
+    let from = if step < 0 { numbers.iter().min() } else { numbers.iter().max() };
+    let next = if numbers.is_empty() { step.abs().max(1) } else { from.copied().unwrap_or(0) + step };
+    next.max(0).to_string()
 }
 
 fn make_pad(name: String, at: Point, size: Point, shape: Option<&str>, hole: Option<Coord>, angle: f64) -> Result<pcb::Pad> {
@@ -406,11 +415,11 @@ pub fn save_for_tab_close(s: &mut crate::Session, ids: &std::collections::BTreeS
 
 // ---- symbol
 
-cmd!(PART_PIN_ADD, "part.pin.add", "Place Pin", "Add a pin to an open part's symbol. `at` is the electrical end where wires connect; `side` (left, right, top, bottom) or `angle` says which way the pin points out of the body (0 right, 90 up, 180 left, 270 down). `number` defaults to the next free number; `type` is in, out, bidir, power, passive (default), open_collector, open_emitter or hiz; `length` defaults to 200 mil; `hidden` hides a pin (such as a supply pin joined by name). `unit` (from 1) puts it on that unit of a multi-unit part.", edits: true,
+cmd!(PART_PIN_ADD, "part.pin.add", "Place Pin", "Add a pin to an open part's symbol. `at` is the electrical end where wires connect; `side` (left, right, top, bottom) or `angle` says which way the pin points out of the body (0 right, 90 up, 180 left, 270 down). `number` defaults to the next free number (`increment`, default 1, is the step from the highest pin number; negative counts down from the lowest); `type` is in, out, bidir, power, passive (default), open_collector, open_emitter or hiz; `length` defaults to 200 mil; `hidden` hides a pin (such as a supply pin joined by name). `unit` (from 1) puts it on that unit of a multi-unit part.", edits: true,
     example: json!({"part": "RES-0603-WIDE", "at": ["-300mil", "0mil"], "side": "left", "name": "A", "type": "passive"}),
     run: |s, v| {
         #[derive(Deserialize)]
-        struct A { part: String, at: P, angle: Option<f64>, side: Option<String>, number: Option<String>, #[serde(default)] name: String, #[serde(rename = "type", default)] kind: String, length: Option<Len>, #[serde(default)] hidden: bool, unit: Option<u32> }
+        struct A { part: String, at: P, angle: Option<f64>, side: Option<String>, number: Option<String>, #[serde(default)] name: String, #[serde(rename = "type", default)] kind: String, length: Option<Len>, #[serde(default)] hidden: bool, unit: Option<u32>, increment: Option<i64> }
         let a: A = params("part.pin.add", v)?;
         let electrical = pin_type(&a.kind)?;
         let angle = match (&a.side, a.angle) {
@@ -419,7 +428,7 @@ cmd!(PART_PIN_ADD, "part.pin.add", "Place Pin", "Add a pin to an open part's sym
             (Some(_), Some(_)) => return Err(Error::Refused("give `side` or `angle`, not both".into())),
         };
         let p = edit(s, &a.part)?;
-        let number = a.number.unwrap_or_else(|| next_number(p.pins().map(|p| p.number.as_str())));
+        let number = a.number.unwrap_or_else(|| next_number_by(p.pins().map(|p| p.number.as_str()), a.increment.unwrap_or(1)));
         if p.pins().any(|q| q.number == number) {
             return Err(Error::Refused(format!("`{}` already has pin {number}; give another `number` or change that pin with part.pin.set", p.id)));
         }
