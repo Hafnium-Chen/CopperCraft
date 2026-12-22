@@ -184,30 +184,13 @@ fn dimensions_drawn<I: std::borrow::Borrow<Item>>(items: &[I]) -> Vec<Item> {
         .collect()
 }
 
-/// KiCad's setting for a via or through-hole pad with unused pad shapes removed (empty when
-/// none are). KiCad works the layers out again from the copper when it refills zones; until then
-/// `zone_layer_connections` names the inner layers that keep theirs.
-fn removed_pads(lm: &LayerMap, b: &Board, id: coppercraft_model::Id, pad: Option<&str>) -> Vec<Node> {
-    let removed = b.stripped_layers(id, pad);
-    if removed.is_empty() {
-        return vec![];
-    }
-    let cu: Vec<Layer> = b.stack.layers.iter().filter_map(|s| s.layer).filter(|l| matches!(l, Layer::Copper(_) | Layer::Plane(_))).collect();
-    let mut kept = node("zone_layer_connections");
-    for l in cu.iter().skip(1).take(cu.len().saturating_sub(2)).filter(|l| !removed.contains(l)) {
-        kept = kept.str(&lm.name(*l, false));
-    }
-    vec![node("remove_unused_layers").atom("yes"), node("keep_end_layers").atom("yes"), kept]
-}
-
-/// Footprint graphics and pads, in `frame`; `removed` gives a pad's [`removed_pads`] nodes.
+/// Footprint graphics and pads, in `frame`.
 pub fn footprint_items(
     lm: &LayerMap,
     frame: &Frame,
     nets: Option<&Nets>,
     items: &[Item],
     seed: &str,
-    removed: &dyn Fn(&str) -> Vec<Node>,
 ) -> (Vec<Node>, bool) {
     let mut out = vec![];
     let mut has_hole = false;
@@ -253,7 +236,7 @@ pub fn footprint_items(
             }
             Kind::Pad(p) => {
                 has_hole |= p.hole.is_some();
-                out.push(pad_node(lm, frame, nets, p, it.net, &s).children(removed(&p.name)));
+                out.push(pad_node(lm, frame, nets, p, it.net, &s));
             }
             Kind::Fill { layer, a, b, angle } => {
                 let pts_: Vec<_> = fill_corners(*a, *b, *angle).iter().map(|&p| frame.pt(p)).collect();
@@ -308,7 +291,7 @@ fn field(name: &str, value: &str, layer: &str, hide: bool, seed: &str, mirror: b
 /// A `.kicad_mod` file's content for a unique footprint.
 pub fn footprint_file(lm: &LayerMap, fp: &Footprint, name: &str) -> Node {
     let frame = Frame::library();
-    let (items, has_hole) = footprint_items(lm, &frame, None, &fp.items, &format!("fp/{name}"), &|_| vec![]);
+    let (items, has_hole) = footprint_items(lm, &frame, None, &fp.items, &format!("fp/{name}"));
     node("footprint")
         .str(name)
         .child(node("version").int(20241229))
@@ -332,10 +315,9 @@ fn component_node(
     fp_nick: &str,
     path: Option<&str>,
     seed: &str,
-    b: &Board,
 ) -> Node {
     let frame = Frame::placed(c.placement.xf());
-    let (items, has_hole) = footprint_items(lm, &frame, Some(nets), &c.footprint.items, seed, &|p| removed_pads(lm, b, c.id, Some(p)));
+    let (items, has_hole) = footprint_items(lm, &frame, Some(nets), &c.footprint.items, seed);
     let bottom = c.placement.mirror;
     let side = if c.placement.mirror { "B.Cu" } else { "F.Cu" };
     let (silk, fab) = if c.placement.mirror { ("B.SilkS", "B.Fab") } else { ("F.SilkS", "F.Fab") };
@@ -472,7 +454,7 @@ fn zone_node(lm: &LayerMap, nets: &Nets, pour: &Pour, ps: &coppercraft_pour::Set
 }
 
 /// A pad on the board by itself (a mounting hole) is a one-pad footprint in KiCad.
-fn free_pad(lm: &LayerMap, nets: &Nets, pad: &Pad, net: Option<NetId>, bi: usize, i: usize, removed: Vec<Node>) -> Node {
+fn free_pad(lm: &LayerMap, nets: &Nets, pad: &Pad, net: Option<NetId>, bi: usize, i: usize) -> Node {
     let seed = format!("pcb/{bi}/i/{i}");
     let frame = Frame::placed(Placement { at: pad.at, rotation: 0.0, mirror: false });
     let local = Pad { at: Point::ZERO, ..pad.clone() };
@@ -486,7 +468,7 @@ fn free_pad(lm: &LayerMap, nets: &Nets, pad: &Pad, net: Option<NetId>, bi: usize
         .child(field("Reference", &format!("H{}", i + 1), "F.SilkS", true, &format!("{seed}/ref"), false))
         .child(field("Value", name, "F.Fab", true, &format!("{seed}/val"), false))
         .child(node("attr").atom("exclude_from_pos_files").atom("exclude_from_bom"))
-        .child(pad_node(lm, &frame, Some(nets), &local, net, &seed).children(removed))
+        .child(pad_node(lm, &frame, Some(nets), &local, net, &seed))
         .child(node("embedded_fonts").atom("no"))
 }
 
@@ -612,7 +594,7 @@ pub fn board_file(b: &Board, bi: usize, fpn: &FpNames) -> Node {
     for (ci, c) in b.components.iter().enumerate() {
         let path = fpn.paths.get(&c.unique_id).map(String::as_str);
         let name = (fpn.lib_name)(c);
-        n = n.child(component_node(&lm, &nets, c, &name, fpn.nick, path, &format!("pcb/{bi}/c/{ci}"), b));
+        n = n.child(component_node(&lm, &nets, c, &name, fpn.nick, path, &format!("pcb/{bi}/c/{ci}")));
     }
     n = n.children(edge_nodes(&b.outline, &format!("pcb/{bi}/edge")));
     for (k, cut) in b.cutouts.iter().enumerate() {
@@ -672,12 +654,11 @@ pub fn board_file(b: &Board, bi: usize, fpn: &FpNames) -> Node {
                         .child(node("size").num(mm(v.diameter)))
                         .child(node("drill").num(mm(v.hole)))
                         .child(if through { node("layers").str("F.Cu").str("B.Cu") } else { node("layers").str(&a).str(&z) })
-                        .children(removed_pads(&lm, b, it.id, None))
                         .child(node("net").int(net))
                         .child(node("uuid").str(&uuid(&s))),
                 );
             }
-            Kind::Pad(p) => n = n.child(free_pad(&lm, &nets, p, it.net, bi, i, removed_pads(&lm, b, it.id, None))),
+            Kind::Pad(p) => n = n.child(free_pad(&lm, &nets, p, it.net, bi, i)),
             Kind::Fill { layer, a, b: e, angle } => {
                 let p: Vec<_> = fill_corners(*a, *e, *angle).iter().map(|&q| frame_pt(q)).collect();
                 n = n.child(poly_node("gr_poly", &p, &lm.name(*layer, false), true, 0, &s));
