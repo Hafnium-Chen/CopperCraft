@@ -39,7 +39,7 @@ pub fn parse_colour(s: &str) -> Option<[u8; 3]> {
     if named.is_some() {
         return named;
     }
-    (t.len() == 6 && t.is_ascii()).then(|| u32::from_str_radix(t, 16).ok()).flatten().map(|v| [(v >> 16) as u8, (v >> 8) as u8, v as u8])
+    coppercraft_model::sch_look::parse_hex6(t).map(|v| [(v >> 16) as u8, (v >> 8) as u8, v as u8])
 }
 /// View > Show Pad Numbers: the pad number inside each pad on the board.
 pub static SHOW_PAD_NUMBERS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
@@ -1680,6 +1680,11 @@ pub fn pick_sheet_entry(sheet: &sch::Sheet, q: Point, tol: Coord) -> Option<(u64
 
 /// The topmost sheet item at `q`, within `tol` nm: small things before wires before parts.
 pub fn pick_sheet(sheet: &sch::Sheet, q: Point, tol: Coord) -> Option<u64> {
+    pick_sheet_where(sheet, q, tol, &|_| true)
+}
+
+/// [`pick_sheet`] among the items `allow` lets through (the Selection Filter), without copying the sheet.
+pub fn pick_sheet_where(sheet: &sch::Sheet, q: Point, tol: Coord, allow: &dyn Fn(&sch::Item) -> bool) -> Option<u64> {
     let rank = |k: &sch::Kind| match k {
         sch::Kind::Junction { .. } | sch::Kind::NoErc { .. } | sch::Kind::NetLabel(_) | sch::Kind::PowerPort(_) => 0,
         sch::Kind::Wire { .. } | sch::Kind::Bus { .. } | sch::Kind::BusEntry { .. } | sch::Kind::SignalHarness { .. } => 1,
@@ -1696,7 +1701,7 @@ pub fn pick_sheet(sheet: &sch::Sheet, q: Point, tol: Coord) -> Option<u64> {
         }
         _ => sheet_item_box(i).inflate(tol).contains(q),
     };
-    sheet.items.iter().rev().filter(|i| hit(i)).min_by_key(|i| rank(&i.kind)).map(|i| i.id.0)
+    sheet.items.iter().rev().filter(|i| allow(i) && hit(i)).min_by_key(|i| rank(&i.kind)).map(|i| i.id.0)
 }
 
 /// Every pin's wire end on a sheet, where a wire may finish.

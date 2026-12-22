@@ -1052,7 +1052,7 @@ impl Shell {
                         });
                         ui.end_row();
                         ui.label("Colour");
-                        let ok = self.opts.wire_color.trim().is_empty() || u32::from_str_radix(self.opts.wire_color.trim().trim_start_matches('#'), 16).is_ok();
+                        let ok = self.opts.wire_color.trim().is_empty() || coppercraft_model::sch_look::parse_hex6(&self.opts.wire_color).is_some();
                         let edit = egui::TextEdit::singleline(&mut self.opts.wire_color).hint_text("#000080 (theme)").desired_width(90.0);
                         ui.add(if ok { edit } else { edit.text_color(egui::Color32::LIGHT_RED) });
                     }

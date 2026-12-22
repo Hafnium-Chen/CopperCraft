@@ -169,3 +169,9 @@ mod tests {
         assert!((labels[0].rect.centre().x - look.label.x).abs() <= 1);
     }
 }
+
+/// `#RRGGBB` or `RRGGBB` (exactly six hex digits) as a number; the one hex colour parser.
+pub fn parse_hex6(s: &str) -> Option<u32> {
+    let t = s.trim().trim_start_matches('#');
+    (t.len() == 6 && t.is_ascii()).then(|| u32::from_str_radix(t, 16).ok()).flatten()
+}

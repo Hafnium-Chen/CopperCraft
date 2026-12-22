@@ -51,6 +51,7 @@ mod board_edit;
 mod board_props;
 mod boxsel;
 mod sch_filter;
+mod sel_filter;
 mod boardpaste;
 mod stitching;
 mod dimtool;

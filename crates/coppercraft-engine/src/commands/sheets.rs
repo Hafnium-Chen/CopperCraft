@@ -578,7 +578,7 @@ fn colour(v: &Value) -> Result<Option<u32>> {
     if t.is_empty() {
         return Ok(None);
     }
-    u32::from_str_radix(&t, 16).ok().filter(|_| t.len() == 6).map(Some).ok_or_else(|| Error::Refused(format!("colour `{t}` is not six hex digits like FFCC00")))
+    coppercraft_model::sch_look::parse_hex6(&t).map(Some).ok_or_else(|| Error::Refused(format!("colour `{t}` is not six hex digits like FFCC00")))
 }
 
 fn set_font(font: &mut coppercraft_model::pcb::TextFont, key: &str, v: &Value) -> Result<bool> {

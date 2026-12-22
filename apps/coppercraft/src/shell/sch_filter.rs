@@ -2,6 +2,7 @@
 //! Snap Options with Snap Distance. The filter is read by clicks and box selection; Grids is View >
 //! Grids > Toggle Snap Grid, and Objects and Snap Distance are the electrical grid of Preferences.
 
+use super::sel_filter::{self, on};
 use super::{Shell, prefs, viewcmds};
 use crate::view;
 use coppercraft_model::geom::{Coord, Point};
@@ -10,7 +11,7 @@ use std::sync::atomic::{AtomicU16, Ordering::Relaxed};
 
 /// The Selection Filter buttons, in Altium's order. A bit of [`filter`] per button.
 pub const OBJECTS: [&str; 12] = ["Components", "Wires", "Buses", "Sheet Symbols", "Sheet Entries", "Net Labels", "Parameters", "Ports", "Power Ports", "Texts", "Drawing Objects", "Other"];
-pub const ALL: u16 = (1 << OBJECTS.len()) - 1;
+pub const ALL: u16 = sel_filter::all(OBJECTS.len());
 /// The "Sheet Entries" button.
 const ENTRIES: usize = 4;
 static FILTER: AtomicU16 = AtomicU16::new(ALL);
@@ -43,18 +44,9 @@ pub fn object_of(k: &sch::Kind) -> usize {
     }
 }
 
-fn on(f: u16, i: usize) -> bool {
-    f & (1 << i) != 0
-}
-
 /// The item at `q` that the filter `f` lets through.
 pub fn pick(s: &sch::Sheet, q: Point, tol: Coord, f: u16) -> Option<u64> {
-    if f == ALL {
-        return view::pick_sheet(s, q, tol);
-    }
-    let mut c = s.clone();
-    c.items.retain(|i| on(f, object_of(&i.kind)));
-    view::pick_sheet(&c, q, tol)
+    view::pick_sheet_where(s, q, tol, &|i| f == ALL || on(f, object_of(&i.kind)))
 }
 
 /// Keep the ids of `ids` that the filter `f` lets through.
@@ -72,13 +64,9 @@ impl Shell {
         match arg.split_once('=') {
             Some(("off", list)) => {
                 for name in list.split('+') {
-                    match OBJECTS.iter().position(|o| o.eq_ignore_ascii_case(name)) {
-                        Some(i) => FILTER.fetch_and(!(1 << i), Relaxed),
-                        None => {
-                            self.messages.push(format!("sf: no Selection Filter button {name}"));
-                            0
-                        }
-                    };
+                    if let Err(e) = sel_filter::turn_off(&OBJECTS, &FILTER, name) {
+                        self.messages.push(format!("sf: {e}"));
+                    }
                 }
             }
             _ => self.messages.push(format!("sf: unknown dev hook {arg}")),
@@ -87,20 +75,7 @@ impl Shell {
 
     /// Selection Filter and Snap Options, under the sheet's Document Options.
     pub(super) fn sch_doc_props(&mut self, ui: &mut egui::Ui) {
-        egui::CollapsingHeader::new("Selection Filter").default_open(true).show(ui, |ui| {
-            let f = filter();
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
-                if ui.selectable_label(f == ALL, "All").on_hover_text("Every kind on, or every kind off").clicked() {
-                    FILTER.store(if f == ALL { 0 } else { ALL }, Relaxed);
-                }
-                for (i, name) in OBJECTS.iter().enumerate() {
-                    if ui.selectable_label(on(f, i), *name).on_hover_text(format!("Whether clicks and box selection pick {}", name.to_lowercase())).clicked() {
-                        FILTER.fetch_xor(1 << i, Relaxed);
-                    }
-                }
-            });
-        });
+        egui::CollapsingHeader::new("Selection Filter").default_open(true).show(ui, |ui| sel_filter::buttons(ui, &OBJECTS, &FILTER));
         egui::CollapsingHeader::new("Snap Options").default_open(true).show(ui, |ui| {
             let mut grids = viewcmds::sheet_snap_on();
             if ui.checkbox(&mut grids, "Grids").on_hover_text("Points land on the snap grid").changed() {
@@ -122,8 +97,6 @@ impl Shell {
                     }
                 });
             });
-            ui.add_enabled(false, egui::Checkbox::new(&mut false, "Guides (Soon)"));
-            ui.add_enabled(false, egui::Checkbox::new(&mut false, "Axes (Soon)"));
         });
     }
 }

@@ -3,6 +3,7 @@
 //! `ui/panel_fields.txt` (`[pcb.board]`). The filter, snap and visible-grid settings are app-wide,
 //! like Altium's, and are read by picking, box selection, snapping and the canvas grid.
 
+use super::sel_filter::{self, on};
 use super::{Shell, panel_fields, soon};
 use crate::view;
 use coppercraft_model::geom::{Coord, Point};
@@ -12,7 +13,7 @@ use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU16, AtomicU32, Ordering::R
 
 /// The Selection Filter buttons, in Altium's order. A bit of [`filter`] per button.
 pub const OBJECTS: [&str; 13] = ["Components", "3D Bodies", "Keepouts", "Tracks", "Arcs", "Pads", "Vias", "Regions", "Polygons", "Fills", "Texts", "Rooms", "Other"];
-pub const ALL: u16 = (1 << OBJECTS.len()) - 1;
+pub const ALL: u16 = sel_filter::all(OBJECTS.len());
 static FILTER: AtomicU16 = AtomicU16::new(ALL);
 
 /// The Selection Filter: bit `i` on means objects of `OBJECTS[i]` can be picked.
@@ -37,10 +38,6 @@ pub fn object_of(k: &pcb::Kind) -> usize {
         Text(_) => 10,
         Dimension(_) => 12,
     }
-}
-
-fn on(f: u16, i: usize) -> bool {
-    f & (1 << i) != 0
 }
 
 /// The board item or component at `q` that the filter `f` lets through.
@@ -193,13 +190,9 @@ impl Shell {
             Some(("search", q)) => *SEARCH.lock().unwrap() = q.replace('+', " "),
             Some(("off", list)) => {
                 for name in list.split('+') {
-                    match OBJECTS.iter().position(|o| o.eq_ignore_ascii_case(name)) {
-                        Some(i) => FILTER.fetch_and(!(1 << i), Relaxed),
-                        None => {
-                            self.messages.push(format!("bp: no Selection Filter button {name}"));
-                            0
-                        }
-                    };
+                    if let Err(e) = sel_filter::turn_off(&OBJECTS, &FILTER, name) {
+                        self.messages.push(format!("bp: {e}"));
+                    }
                 }
             }
             None if arg == "axes" => AXES.store(true, Relaxed),
@@ -250,20 +243,7 @@ impl Shell {
         let mut s = snap();
         let board = self.board_index().and_then(|i| self.session.project.boards.get(i).map(|b| (i, b)));
         match label {
-            "Selection Filter Buttons" => {
-                let f = filter();
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
-                    if ui.selectable_label(f == ALL, "All").on_hover_text("Every kind on, or every kind off").clicked() {
-                        FILTER.store(if f == ALL { 0 } else { ALL }, Relaxed);
-                    }
-                    for (i, name) in OBJECTS.iter().enumerate() {
-                        if ui.selectable_label(on(f, i), *name).on_hover_text(format!("Whether clicks and box selection pick {}", name.to_lowercase())).clicked() {
-                            FILTER.fetch_xor(1 << i, Relaxed);
-                        }
-                    }
-                });
-            }
+            "Selection Filter Buttons" => sel_filter::buttons(ui, &OBJECTS, &FILTER),
             "Snap To Grids" => {
                 if ui.checkbox(&mut s.grids, "Snap To Grids").on_hover_text("Points land on the snap grid").changed() {
                     set_snap(s);
