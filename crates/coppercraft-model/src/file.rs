@@ -32,7 +32,7 @@
 //! then removes the documents and models the previous `.ccprj` listed that the project no longer
 //! has. Files it never listed are never touched. A lone `.ccsch` or `.ccpcb` opens as a project of that one document and saves back to it.
 
-use crate::{Id, LibraryPin, Model, Param, Project, Variant, pcb, sch};
+use crate::{Id, LibraryPin, Model, Param, Project, StepHash, Variant, pcb, sch};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -317,11 +317,6 @@ fn sanitise(name: &str, fallback: &str) -> String {
     if s.is_empty() { fallback.into() } else { s }
 }
 
-fn sha256_hex(bytes: &[u8]) -> String {
-    use sha2::Digest;
-    sha2::Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
-}
-
 /// Paths the previous `.ccprj` gave each sheet and board, by Id.
 #[derive(Default)]
 struct Previous {
@@ -446,7 +441,7 @@ fn render(project: &Project, prev: &Previous) -> Result<Rendered, Error> {
         files.insert(path, board_text(board)?.into_bytes());
     }
     for m in &project.models {
-        let path = format!("models/{}.step", sha256_hex(&m.step));
+        let path = format!("models/{}.step", m.sha256());
         head.line("model", &ModelRef { id: m.id, name: m.name.clone(), path: path.clone() })?;
         files.insert(path, m.step.clone());
     }
@@ -580,7 +575,9 @@ fn parse_project(read: Read, dir: &Path, header: &str, header_name: &str) -> Res
             }
             ProjectLine::Model(m) => {
                 let step = read_bytes(read, dir, &m.path)?;
-                p.models.push(Model { id: m.id, name: m.name, step });
+                // The file is named by its content's hash, so a save need not hash it again.
+                let hash = m.path.strip_prefix("models/").and_then(|f| f.strip_suffix(".step")).filter(|h| h.len() == 64 && h.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)));
+                p.models.push(Model { hash: hash.map(|h| StepHash::known(h.into())).unwrap_or_default(), ..Model::new(m.id, m.name, step) });
             }
             ProjectLine::Logo(l) => p.logo = read_bytes(read, dir, &l.path)?.into(),
         }

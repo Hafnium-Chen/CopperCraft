@@ -564,8 +564,8 @@
 - Name
 - Number
 # Auto-Increment During Placement
-- Primary
-- Secondary
++ Primary
++ Secondary
 - Remove Leading Zeroes
 # Port Cross References
 - Sheet Style

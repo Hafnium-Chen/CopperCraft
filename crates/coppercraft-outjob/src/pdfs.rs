@@ -220,6 +220,19 @@ pub fn schematic_with_settings(project: &Project, date: &str, settings: crate::S
         maps.push(aff);
     }
     navigation(project, &order, &maps, &mut doc, settings.include_hover_notes);
+    if settings.changes_pages() {
+        const PT: f32 = 72.0 / 25.4;
+        for p in &mut doc.pages {
+            let size = settings.page_pt((p.width, p.height));
+            let scale = (settings.scale_mode == crate::ScaleMode::Percent).then(|| settings.scale_percent.max(1.0) / 100.0);
+            p.place(size, settings.margin_mm.max(0.0) * PT, scale);
+            match settings.colour_set {
+                crate::ColourSet::Colour => {}
+                crate::ColourSet::Gray => p.recolour(false),
+                crate::ColourSet::Mono => p.recolour(true),
+            }
+        }
+    }
     Ok(doc.to_bytes())
 }
 
