@@ -5,7 +5,7 @@
 
 use coppercraft_model::pcb::Board;
 use coppercraft_model::sch::{Kind, Sheet};
-use coppercraft_model::{Id, Origin, Project, Shared};
+use coppercraft_model::{Id, Origin, Param, Project, Shared};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -106,8 +106,9 @@ pub fn import(path: &Path) -> Result<Imported, Error> {
             spent[3] += m.elapsed();
         }
     }
-    for b in &mut out.project.boards {
-        params_from_schematic(&out.project.sheets, b);
+    let unsure: Vec<String> = out.project.boards.iter_mut().flat_map(|b| params_from_schematic(&out.project.sheets, b)).collect();
+    if !unsure.is_empty() {
+        out.warnings.push(format!("{} could be more than one schematic part, with different parameters, so none were copied (check their part numbers in the BOM): give each schematic part its own designator and import again", unsure.join(", ")));
     }
     if timing {
         let ms = |d: std::time::Duration| d.as_secs_f64() * 1e3;
@@ -117,23 +118,42 @@ pub fn import(path: &Path) -> Result<Imported, Error> {
 }
 
 /// A PcbDoc holds only a part's comment and description: its other parameters are on the
-/// schematic. Each board part gets those it lacks from the schematic part with its designator, as
-/// Update PCB would give them.
-pub(crate) fn params_from_schematic(sheets: &[Shared<Sheet>], board: &mut Board) {
-    let mut by_designator = HashMap::new();
+/// schematic. Each board part gets those it lacks from its schematic part, as Update PCB would
+/// give them: the one its unique id links to (every channel of a repeated sheet links to the same
+/// one), else the one with its designator. Returns the board parts left without because the
+/// schematic parts that could be theirs have different parameters.
+pub(crate) fn params_from_schematic(sheets: &[Shared<Sheet>], board: &mut Board) -> Vec<String> {
+    let mut by_uid: HashMap<&str, Vec<_>> = HashMap::new();
+    let mut by_designator: HashMap<&str, Vec<_>> = HashMap::new();
     for item in sheets.iter().flat_map(|s| &s.items) {
         if let Kind::Component(c) = &item.kind {
-            by_designator.entry(c.designator.as_str()).or_insert(&c.params);
+            if !c.unique_id.is_empty() {
+                by_uid.entry(c.unique_id.as_str()).or_default().push(c);
+            }
+            by_designator.entry(c.designator.as_str()).or_default().push(c);
         }
     }
+    let mut unsure = vec![];
     for c in &mut board.components {
-        for p in by_designator.get(c.designator.as_str()).copied().into_iter().flatten() {
-            // Names starting `_` are the schematic's own (where its texts sit), not the part's.
-            if !p.name.starts_with('_') && coppercraft_model::param(&c.params, &p.name).is_none() {
-                c.params.push(p.clone());
+        let linked = c.unique_id.rsplit('\\').next().and_then(|u| by_uid.get(u));
+        let Some(mut found) = linked.or_else(|| by_designator.get(c.designator.as_str())).cloned() else { continue };
+        if found.iter().any(|p| p.designator == c.designator) {
+            found.retain(|p| p.designator == c.designator);
+        }
+        // Names starting `_` are the schematic's own (where its texts sit), not the part's.
+        let own: Vec<Vec<&Param>> = found.iter().map(|p| p.params.iter().filter(|q| !q.name.starts_with('_')).collect()).collect();
+        let pairs = |v: &[&Param]| v.iter().map(|p| (p.name.clone(), p.value.clone())).collect::<std::collections::BTreeSet<_>>();
+        if own.iter().any(|v| pairs(v) != pairs(&own[0])) {
+            unsure.push(c.designator.clone());
+            continue;
+        }
+        for p in &own[0] {
+            if coppercraft_model::param(&c.params, &p.name).is_none() {
+                c.params.push((*p).clone());
             }
         }
     }
+    unsure
 }
 
 /// A fresh id from the project.
@@ -158,5 +178,37 @@ pub(crate) fn family_of(name: &str) -> &'static str {
         "Inter"
     } else {
         "Liberation Sans"
+    }
+}
+
+#[cfg(test)]
+mod channel_params_tests {
+    use super::*;
+    use coppercraft_model::pcb::{Component as Placed, Footprint};
+    use coppercraft_model::sch::{Component, Item};
+    use coppercraft_model::param;
+
+    fn sheet_part(designator: &str, unique_id: &str, mpn: &str) -> Item {
+        let params = vec![Param { name: "MPN".into(), value: mpn.into() }, Param { name: "_Comment".into(), value: "x".into() }];
+        let kind = Kind::Component(Component { designator: designator.into(), part: 1, part_count: 1, placement: Default::default(), symbol: Default::default(), lib_ref: "Res".into(), description: String::new(), params, footprints: vec![], unique_id: unique_id.into(), shown: None, attrs: Default::default() });
+        Item { id: Id(0), origin: None, kind, style: Default::default() }
+    }
+
+    fn board_part(designator: &str, unique_id: &str) -> Placed {
+        Placed { id: Id(0), origin: None, designator: designator.into(), placement: Default::default(), footprint: Footprint { name: String::new(), description: String::new(), items: vec![], bodies: vec![] }, params: vec![], unique_id: unique_id.into(), locked: false }
+    }
+
+    #[test]
+    fn parts_of_a_repeated_sheet_get_their_parameters_and_ambiguous_ones_are_named() {
+        let sheet = Sheet { items: vec![sheet_part("R1", "AAAAAAAA", "one").into(), sheet_part("R7", "BBBBBBBB", "two").into(), sheet_part("R7", "CCCCCCCC", "three").into()], ..Default::default() };
+        let mut board = Board::default();
+        for (d, u) in [("R1_CH1", "\\SYMONE\\AAAAAAAA"), ("R1_CH2", "\\SYMTWO\\AAAAAAAA"), ("R7", "\\UNKNOWN"), ("R9", "")] {
+            board.components.push(board_part(d, u).into());
+        }
+        let unsure = params_from_schematic(&[sheet.into()], &mut board);
+        let mpn: Vec<_> = board.components.iter().map(|c| param(&c.params, "MPN")).collect();
+        assert_eq!(mpn, [Some("one"), Some("one"), None, None]);
+        assert!(board.components.iter().all(|c| param(&c.params, "_Comment").is_none()));
+        assert_eq!(unsure, ["R7"]);
     }
 }
