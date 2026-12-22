@@ -454,3 +454,201 @@ fn a_board_part_cannot_take_a_channel_parts_name() {
     let e = refusal(&mut s, "pcb.component.set", json!({"designator": "R10", "new_designator": "R20"}));
     assert!(e.contains("R20 is already on the schematic"), "{e}");
 }
+
+/// A track, a via and a pour on `net`, near x mm. Returns their ids.
+fn copper(s: &mut Session, net: &str, x: i64) -> Vec<u64> {
+    let mm = |v: i64| format!("{v}mm");
+    let track = s.run("pcb.place.line", json!({"board": 0, "layer": 0, "points": [[mm(x), "50mm"], [mm(x + 2), "50mm"]], "width": "0.25mm", "net": net})).unwrap()["ids"][0].as_u64().unwrap();
+    let via = s.run("pcb.place.via", json!({"board": 0, "at": [mm(x), "55mm"], "diameter": "0.6mm", "hole": "0.3mm", "net": net})).unwrap()["id"].as_u64().unwrap();
+    let pour = s.run("pcb.pour.add", json!({"board": 0, "net": net, "layer": "top", "points": [[mm(x), "60mm"], [mm(x + 3), "60mm"], [mm(x + 3), "63mm"], [mm(x), "63mm"]], "settings": {"remove_islands": false}})).unwrap()["id"].as_u64().unwrap();
+    vec![track, via, pour]
+}
+
+/// The nets those items are on, each once (a pour names its net twice).
+fn copper_nets(s: &Session, ids: &[u64]) -> Vec<String> {
+    let b = &s.project.boards[0];
+    let mut nets: Vec<String> = b.items.iter().chain(&b.shelved).filter(|i| ids.contains(&i.id.0)).flat_map(|i| {
+        let own = match &i.kind { pcb::Kind::Pour(p) => p.net, _ => i.net };
+        [i.net, own]
+    }).map(|n| n.and_then(|n| b.net_name(n)).unwrap_or("none").to_string()).collect();
+    nets.sort();
+    nets.dedup();
+    nets
+}
+
+/// R1 to R4 in a row on one sheet: R1.2 to R2.1 on net A, R3.2 to R4.1 on net B. Returns the
+/// wires and labels of A, then B.
+fn two_nets() -> (Session, [Vec<u64>; 2]) {
+    let mut s = Session::default();
+    s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
+    let mut row = |a: &str, b: &str, y: i64, net: &str| {
+        res(&mut s, 0, a, 2000, y);
+        res(&mut s, 0, b, 3000, y);
+        let seen: Vec<u64> = s.project.sheets[0].items.iter().map(|i| i.id.0).collect();
+        wire(&mut s, 0, &[(2200, y), (2800, y)]);
+        label(&mut s, 2500, y, net);
+        s.project.sheets[0].items.iter().map(|i| i.id.0).filter(|i| !seen.contains(i)).collect()
+    };
+    let ids = [row("R1", "R2", 2000, "A"), row("R3", "R4", 3000, "B")];
+    (s, ids)
+}
+fn label(s: &mut Session, x: i64, y: i64, net: &str) {
+    s.run("sch.place.net_label", json!({"sheet": 0, "at": [mil(x), mil(y)], "text": net})).unwrap();
+}
+fn delete(s: &mut Session, ids: &[u64]) {
+    let items: Vec<Value> = ids.iter().map(|id| json!({"in": "sheet", "sheet": 0, "id": id})).collect();
+    s.run("edit.delete", json!({"items": items})).unwrap();
+}
+fn warnings(r: &Value) -> Vec<String> {
+    r["warnings"].as_array().unwrap().iter().map(|w| w.as_str().unwrap().to_string()).collect()
+}
+
+#[test]
+fn copper_follows_a_net_the_update_renames() {
+    let mut s = channel();
+    use_channel(&mut s, "R10", 5000);
+    update(&mut s);
+    let ids = copper(&mut s, "MID", 10);
+    use_channel(&mut s, "R11", 3000);
+    let r = update(&mut s);
+    assert_eq!(pad_net(&s, "R1.1", "2"), "MID.1");
+    assert_eq!(copper_nets(&s, &ids), ["MID.1"], "{r}");
+    assert!(r["copper_moved"].as_array().unwrap().contains(&json!({"from": "MID", "to": "MID.1", "items": 3})), "{r}");
+    assert_eq!(warnings(&r), [""; 0]);
+    s.undo();
+    assert_eq!(copper_nets(&s, &ids), ["MID"]);
+}
+
+#[test]
+fn copper_of_two_nets_that_swap_names_swaps_too() {
+    let (mut s, [a, b]) = two_nets();
+    update(&mut s);
+    let (on_a, on_b) = (copper(&mut s, "A", 10), copper(&mut s, "B", 20));
+    s.run("pcb.tools.polygon_pours.shelve_selected", json!({"ids": [on_b[2]]})).unwrap();
+    delete(&mut s, &[a[1], b[1]]);
+    label(&mut s, 2500, 2000, "B");
+    label(&mut s, 2500, 3000, "A");
+    let r = update(&mut s);
+    assert_eq!((pad_net(&s, "R1", "2"), pad_net(&s, "R3", "2")), ("B".into(), "A".into()));
+    assert_eq!((copper_nets(&s, &on_a), copper_nets(&s, &on_b)), (vec!["B".to_string()], vec!["A".to_string()]), "{r}");
+}
+
+#[test]
+fn copper_of_a_net_that_splits_stays_and_is_named() {
+    let (mut s, [a, _]) = two_nets();
+    update(&mut s);
+    let ids = copper(&mut s, "A", 10);
+    delete(&mut s, &a);
+    wire(&mut s, 0, &[(2200, 2000), (2400, 2000)]);
+    label(&mut s, 2300, 2000, "LEFT");
+    wire(&mut s, 0, &[(2600, 2000), (2800, 2000)]);
+    label(&mut s, 2700, 2000, "RIGHT");
+    let r = update(&mut s);
+    assert_eq!(copper_nets(&s, &ids), ["A"], "{r}");
+    let w = warnings(&r);
+    assert!(w.len() == 1 && ["net A ", "LEFT", "RIGHT", "pcb.set_net"].iter().all(|t| w[0].contains(t)), "{w:?}");
+    // Said once: the pads have moved, and the next update has nothing to say.
+    assert_eq!(warnings(&update(&mut s)), [""; 0]);
+}
+
+#[test]
+fn copper_of_a_deleted_channel_is_named_when_another_takes_its_net() {
+    let (mut s, ids) = two_copies();
+    update(&mut s);
+    let (first, second) = (copper(&mut s, "MID.1", 10), copper(&mut s, "MID.2", 20));
+    use_channel(&mut s, "R12", 1000);
+    delete(&mut s, &ids[..1]);
+    let r = update(&mut s);
+    assert_eq!((copper_nets(&s, &first), copper_nets(&s, &second)), (vec!["MID.1".to_string()], vec!["MID.1".to_string()]), "{r}");
+    let w = warnings(&r);
+    assert!(w.len() == 1 && w[0].contains("MID.1") && w[0].contains("removed"), "{w:?}");
+}
+
+/// The board of [`two_copies`] as Altium's importer gives it: parts called R1A and R1B, linked by
+/// the path of unique ids to the part on the sheet.
+fn altium_names() -> Session {
+    let (mut s, _) = two_copies();
+    update(&mut s);
+    for item in s.project.sheets[1].items.iter_mut() {
+        if let coppercraft_model::sch::Kind::Component(c) = &mut item.kind { c.unique_id = format!("PART{}", c.designator) }
+    }
+    for c in s.project.boards[0].components.iter_mut() {
+        c.unique_id = match c.designator.split_once('.') {
+            Some((d, n)) => format!("\\SYMBOL{n}\\PART{d}"),
+            None => String::new(),
+        };
+        c.designator = c.designator.replace(".1", "A").replace(".2", "B");
+    }
+    s
+}
+
+#[test]
+fn an_update_that_would_replace_altium_channel_parts_is_refused() {
+    let mut s = altium_names();
+    let before = s.project.boards[0].clone();
+    let e = refusal(&mut s, "pcb.update_from_schematic", json!({}));
+    assert!(["R1A", "R1B", "R2A", "R2B", "R1.1", "pcb.component_link.set"].iter().all(|t| e.contains(t)), "{e}");
+    assert!(before == s.project.boards[0], "a refused update changed the board");
+    // Names alone are enough when the board has no link.
+    for c in s.project.boards[0].components.iter_mut() { c.unique_id.clear() }
+    assert!(refusal(&mut s, "pcb.update_from_schematic", json!({})).contains("R1A"));
+
+    // The way out it gives: link each part to its channel. One left over is still refused.
+    let mut s = altium_names();
+    place(&mut s, "R1A", 11);
+    let was = at(&s, "R1A");
+    for (c, d) in [("R1A", "R1.1"), ("R1B", "R1.2"), ("R2A", "R2.1")] {
+        s.run("pcb.component_link.set", json!({"component": c, "schematic": d})).unwrap();
+    }
+    let e = refusal(&mut s, "pcb.update_from_schematic", json!({}));
+    assert!(e.contains("R2B") && !e.contains("R1A"), "{e}");
+    s.run("pcb.component_link.set", json!({"component": "R2B", "schematic": "R2.2"})).unwrap();
+    let r = update(&mut s);
+    assert_eq!((&r["added"], &r["removed"]), (&json!([]), &json!([])), "{r}");
+    assert_eq!((on_board(&s), at(&s, "R1.1")), (["R1.1", "R1.2", "R10", "R11", "R2.1", "R2.2"].map(String::from).to_vec(), was));
+}
+
+#[test]
+fn a_replaced_part_with_another_footprint_is_named() {
+    let (mut s, _) = two_nets();
+    update(&mut s);
+    let r1 = s.project.sheets[0].items.iter().find(|i| matches!(&i.kind, coppercraft_model::sch::Kind::Component(c) if c.designator == "R1")).unwrap().id.0;
+    delete(&mut s, &[r1]);
+    s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0805", "at": [mil(2000), mil(2000)], "designator": "R1", "value": "10k"})).unwrap();
+    let fp = |s: &Session, part: &str| s.library.get(part).unwrap().footprint.name.clone();
+    let (old, new) = (fp(&s, "RES-0603"), fp(&s, "RES-0805"));
+    let r = update(&mut s);
+    let w = warnings(&r);
+    assert!(w.len() == 1 && ["R1 ", old.as_str(), new.as_str(), "pcb.component.set"].iter().all(|t| w[0].contains(t)), "{w:?}");
+    s.run("pcb.component.set", json!({"designator": "R1", "footprint": "RES-0805"})).unwrap();
+    assert_eq!(warnings(&update(&mut s)), [""; 0]);
+    // A footprint changed on the board and taken back to the sheet is not a difference.
+    s.run("pcb.component.set", json!({"designator": "R2", "footprint": "RES-0805"})).unwrap();
+    assert_eq!(warnings(&update(&mut s)).len(), 1);
+    s.run("sch.update_from_pcb", json!({})).unwrap();
+    assert_eq!(warnings(&update(&mut s)), [""; 0]);
+}
+
+#[test]
+fn a_placed_part_whose_library_part_loses_its_footprint_stays() {
+    let mut s = channel();
+    use_channel(&mut s, "R10", 5000);
+    update(&mut s);
+    place(&mut s, "R1", 11);
+    let was = at(&s, "R1");
+    let part = s.library.parts.iter_mut().find(|p| p.id == "RES-0603").unwrap();
+    part.footprint = Default::default();
+    assert!(part.symbol_only());
+    // It stays, and still takes its channel's name and nets; parts not on the board stay off it.
+    use_channel(&mut s, "R11", 3000);
+    let r = update(&mut s);
+    assert_eq!((&r["removed"], &r["added"]), (&json!([]), &json!([])), "{r}");
+    assert_eq!((on_board(&s), at(&s, "R1.1")), (["R1.1", "R10", "R2.1"].map(String::from).to_vec(), was));
+    assert_eq!(pad_net(&s, "R1.1", "2"), "MID.1");
+    let w = warnings(&r);
+    assert!(w.len() == 1 && ["R1.1", "R2.1", "R10", "no footprint"].iter().all(|t| w[0].contains(t)) && !w[0].contains("R1.2"), "{w:?}");
+    // Taken off the sheet, it goes from the board as any part does.
+    let r2 = s.project.sheets[1].items.iter().find(|i| matches!(&i.kind, coppercraft_model::sch::Kind::Component(c) if c.designator == "R2")).unwrap().id.0;
+    s.run("edit.delete", json!({"items": [{"in": "sheet", "sheet": 1, "id": r2}]})).unwrap();
+    assert_eq!(update(&mut s)["removed"], json!(["R2.1"]));
+}

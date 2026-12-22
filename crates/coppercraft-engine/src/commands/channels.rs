@@ -85,6 +85,43 @@ pub(super) fn follow(b: &mut pcb::Board, wanted: &[Want]) -> (Vec<(String, Strin
     (renames, gone)
 }
 
+/// The unique ids of the parts as drawn, by item; the compiled design has links in their place.
+pub(super) fn sheet_ids(p: &Project) -> BTreeMap<Id, String> {
+    p.sheets.iter().flat_map(|s| s.items.iter()).filter_map(|i| match &i.kind {
+        sch::Kind::Component(c) if !c.unique_id.is_empty() => Some((i.id, c.unique_id.clone())),
+        _ => None,
+    }).collect()
+}
+
+/// Refuse an update that would remove placed parts which look like channels of a drawn part, and
+/// put new ones beside the board: Altium names them its own way (R1A, R1_CH1), so [`follow`]
+/// (which runs first) finds no match. They are known by the unique id of the part on the sheet,
+/// (`ids`, see [`sheet_ids`]) or by name when no channel of that part is on the board.
+pub(super) fn known(b: &pcb::Board, wanted: &[Want], gone: &[Id], ids: &BTreeMap<Id, String>) -> Result<(), Error> {
+    let have: HashSet<&str> = b.components.iter().filter(|c| !gone.contains(&c.id)).map(|c| c.designator.as_str()).collect();
+    let missing: Vec<&Want> = wanted.iter().filter(|w| w.channel && !have.contains(w.part.designator.as_str())).collect();
+    if missing.is_empty() {
+        return Ok(());
+    }
+    let names: HashSet<&str> = wanted.iter().map(|w| w.part.designator.as_str()).collect();
+    let placed: HashSet<&str> = wanted.iter().filter(|w| w.channel && have.contains(w.part.designator.as_str())).map(|w| w.drawn.as_str()).collect();
+    let is = |c: &pcb::Component, w: &Want| {
+        let by_id = linked_item(&w.link).and_then(|i| ids.get(&i)).is_some_and(|id| c.unique_id.rsplit(['\\', '/']).next() == Some(id.as_str()));
+        let after = c.designator.strip_prefix(w.drawn.as_str()).is_some_and(|r| !r.starts_with(|x: char| x.is_ascii_digit()));
+        let before = c.designator.strip_suffix(w.drawn.as_str()).is_some_and(|r| r.ends_with(|x: char| !x.is_alphanumeric()));
+        by_id || (!placed.contains(w.drawn.as_str()) && (after || before))
+    };
+    let mut found: Vec<(&str, &Want)> = b.components.iter().filter(|c| !gone.contains(&c.id) && !names.contains(c.designator.as_str()) && linked_item(&c.unique_id).is_none())
+        .filter_map(|c| missing.iter().find(|w| is(c, w)).map(|w| (c.designator.as_str(), *w))).collect();
+    found.sort_by_cached_key(|(d, _)| coppercraft_model::designator_key(d));
+    let Some((first, want)) = found.first() else { return Ok(()) };
+    let mut list = found.iter().take(12).map(|(d, _)| *d).collect::<Vec<_>>().join(", ");
+    if found.len() > 12 { list += &format!(" and {} more", found.len() - 12) }
+    let (d, one) = (&want.part.designator, found.len() == 1);
+    Err(Error::Refused(format!("{list} on the board {} of a repeated sheet with names other than the ones CopperCraft gives channels (such as {d}), so the update would remove {} and add new parts beside the board. Tie each one to its channel first, for example pcb.component_link.set {{\"component\": \"{first}\", \"schematic\": \"{d}\"}} if {first} is that channel (pcb.component_links lists the names), or delete {} from the board if you do want new ones",
+        if one { "looks like a part" } else { "look like parts" }, if one { "it" } else { "them" }, if one { "it" } else { "them" })))
+}
+
 /// The names of a board's channel parts, by link.
 pub(super) fn linked(b: &pcb::Board) -> BTreeMap<String, String> {
     b.components.iter().filter(|c| linked_item(&c.unique_id).is_some()).map(|c| (c.unique_id.clone(), c.designator.clone())).collect()

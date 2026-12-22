@@ -287,7 +287,7 @@ fn board_bbox(b: &pcb::Board) -> Rect {
     }).collect()
 }
 
-cmd!(PCB_UPDATE, "pcb.update_from_schematic", "Update PCB Document", "Bring the board in line with the schematic: add missing footprints (packed in rows to the right of the board, one block per sheet), remove ones no longer in the schematic, and set every pad's net. A sheet that several sheet symbols open, or a `Repeat(Name, First, Last)` symbol repeats, gives one set of parts for each use, called R1.1, R1.2 and so on; `renamed` lists parts that changed name when a sheet symbol was added or removed (they keep their place). Parts with no footprint (symbol-only) stay off the board and are listed in `no_footprint`.", edits: true,
+cmd!(PCB_UPDATE, "pcb.update_from_schematic", "Update PCB Document", "Bring the board in line with the schematic: add missing footprints (packed in rows to the right of the board, one block per sheet), remove ones no longer in the schematic, and set every pad's net. When all of a net's pads go to one other net (a renamed net), its tracks, vias and pours go too (`copper_moved`); copper it cannot place is named in `warnings`, and so are placed parts whose footprint is not the schematic's. A sheet that several sheet symbols open, or a `Repeat(Name, First, Last)` symbol repeats, gives one set of parts for each use, called R1.1, R1.2 and so on; `renamed` lists parts that changed name when a sheet symbol was added or removed (they keep their place). Parts with no footprint (symbol-only) are not added and are listed in `no_footprint`; one that is on the board already is kept, with a warning.", edits: true,
     example: json!({"board": 0}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -302,30 +302,29 @@ cmd!(PCB_UPDATE, "pcb.update_from_schematic", "Update PCB Document", "Bring the 
         super::channels::sound(&design)?;
         let netlist = coppercraft_connect::netlist_of(&design);
         let blankets = super::blanket::plan_blankets(&design.project, &netlist);
-        let mut wants = super::channels::wanted(&design);
+        let wants = super::channels::wanted(&design);
         drop(design);
         // A symbol-only part (a net tie, a drawing symbol, an imported part with no footprint)
-        // has nothing to put on the board; it is listed in the answer instead.
-        let mut no_footprint = vec![];
-        wants.retain(|w| {
-            let symbol_only = s.library.get(&w.part.lib_ref).is_some_and(|p| p.symbol_only());
-            if symbol_only { no_footprint.push(w.part.designator.clone()) }
-            !symbol_only
-        });
+        // has nothing to put on the board; it is listed in the answer instead. One that is on the
+        // board already (its library part had a footprint then) stays there.
+        let no_footprint: Vec<String> = wants.iter().filter(|w| s.library.get(&w.part.lib_ref).is_some_and(|p| p.symbol_only())).map(|w| w.part.designator.clone()).collect();
         let sheet_of: Vec<(usize, usize)> = wants.iter().map(|w| w.block).collect();
         let wanted: Vec<sch::Component> = wants.iter().map(|w| w.part.clone()).collect();
         let mut footprints = vec![];
         let mut more_warnings: Vec<String> = vec![];
         for c in &wanted {
             let part = s.library.get(&c.lib_ref).ok_or_else(|| Error::Refused(format!("{}: part `{}` is not in the library", c.designator, c.lib_ref)))?.clone();
-            let (fp, warning) = super::part_3d::footprint_with_model(s, &part);
+            let (fp, warning) = if part.symbol_only() { Default::default() } else { super::part_3d::footprint_with_model(s, &part) };
             more_warnings.extend(warning);
             footprints.push(fp);
         }
         let ids: Vec<coppercraft_model::Id> = wanted.iter().map(|_| s.project.new_id()).collect();
+        let sheet_ids = super::channels::sheet_ids(&s.project);
         let b = board_mut(s, a.board)?;
         let was = super::channels::linked(b);
         let (renames, gone) = super::channels::follow(b, &wants);
+        super::channels::known(b, &wants, &gone, &sheet_ids)?;
+        let pads_were = super::netedit::pad_nets(b);
         let gone_names: Vec<String> = b.components.iter().filter(|c| gone.contains(&c.id)).map(|c| c.designator.clone()).collect();
         let mut removed = vec![];
         b.components.retain(|c| {
@@ -337,6 +336,18 @@ cmd!(PCB_UPDATE, "pcb.update_from_schematic", "Update PCB Document", "Bring the 
             if b.net(&n.name).is_none() { b.nets.push(pcb::Net { name: n.name.clone() }) }
         }
         super::blanket::update_schematic_constraints(b, &netlist, &blankets);
+        // A placed part keeps its footprint, so say when the schematic's part has another one now.
+        for (w, fp) in wanted.iter().zip(&footprints).filter(|(w, _)| !no_footprint.contains(&w.designator)) {
+            let Some(c) = b.components.iter().find(|c| c.designator == w.designator) else { continue };
+            let on = &c.footprint.name;
+            if !on.is_empty() && *on != fp.name && !w.footprints.contains(on) {
+                more_warnings.push(format!("{} has footprint {on} on the board but {} in the schematic, and the update leaves placed footprints alone: use pcb.component.set {{\"designator\": \"{}\", \"footprint\": \"{}\"}} to change the board, or sch.update_from_pcb to keep the board's", w.designator, fp.name, w.designator, w.lib_ref));
+            }
+        }
+        let kept: Vec<&str> = no_footprint.iter().map(String::as_str).filter(|d| b.components.iter().any(|c| c.designator == *d)).collect();
+        if !kept.is_empty() {
+            more_warnings.push(format!("in the library there is no footprint now for {}: what is on the board was kept where it is; give the library part a footprint, or delete it from the board if it does not belong there", kept.join(", ")));
+        }
         // New footprints go to the right of the board (and of parts already parked there), packed
         // in rows no wider than the board, one block per sheet, as Altium's component rooms do.
         let area = board_bbox(b);
@@ -347,7 +358,7 @@ cmd!(PCB_UPDATE, "pcb.update_from_schematic", "Update PCB Document", "Bring the 
         let (mut x, mut y, mut row_h, mut block) = (x0, if area.is_empty() { 0 } else { area.max.y }, 0, None);
         let mut added = vec![];
         for ((((c, mut fp), id), sheet), want) in wanted.iter().zip(footprints).zip(ids).zip(sheet_of).zip(&wants) {
-            if b.components.iter().any(|k| k.designator == c.designator) { continue }
+            if no_footprint.contains(&c.designator) || b.components.iter().any(|k| k.designator == c.designator) { continue }
             for item in &mut fp.items {
                 if let pcb::Kind::Text(t) = &mut item.kind { t.text = t.text.replace(".Designator", &c.designator) }
             }
@@ -394,10 +405,15 @@ cmd!(PCB_UPDATE, "pcb.update_from_schematic", "Update PCB Document", "Bring the 
                 item.net = net;
             }
         }
+        let (copper_moved, left) = super::netedit::follow_pads(b, &pads_were);
+        more_warnings.extend(left);
         more_warnings.extend(super::channels::follow_variants(&mut s.project, a.board, &was, &renames, &gone_names, &wants));
         let mut out = json!({"added": added, "removed": removed, "pads_changed": changed, "params_changed": params_changed, "nets": netlist.nets.len(), "warnings": netlist.warnings, "no_footprint": no_footprint});
         if !renames.is_empty() {
             out["renamed"] = json!(renames.iter().map(|(from, to)| json!({"from": from, "to": to})).collect::<Vec<_>>());
+        }
+        if !copper_moved.is_empty() {
+            out["copper_moved"] = json!(copper_moved);
         }
         if !more_warnings.is_empty() {
             if let Some(w) = out["warnings"].as_array_mut() { w.extend(more_warnings.into_iter().map(Value::from)) }
