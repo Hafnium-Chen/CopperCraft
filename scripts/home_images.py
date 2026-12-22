@@ -61,9 +61,9 @@ def shot(script, view):
 
 
 def card(img):
-    bg = img.getpixel((2, 2))
-    solid = Image.new("RGB", img.size, bg)
     from PIL import ImageChops
+    # The backdrop is a vertical gradient: the left column, stretched across, is the empty scene.
+    solid = img.crop((0, 0, 1, img.height)).resize(img.size)
     box = ImageChops.difference(img, solid).point(lambda v: 255 if v > 12 else 0).convert("L").getbbox() or (0, 0, *img.size)
     # A 2:1 window around the board that fills most of the card, kept inside the render so the
     # background gradient is never padded with a flat colour.
