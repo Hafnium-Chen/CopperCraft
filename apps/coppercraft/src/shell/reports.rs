@@ -324,6 +324,27 @@ impl Shell {
         self.rep.xref &= open;
     }
 
+    /// Drop the rows of the project as it was.
+    pub(super) fn forget_variant_rows(&mut self) {
+        self.rep.rows = None;
+    }
+
+    /// Another project is open: drop the part picked in the old one and what was typed for it.
+    pub(super) fn forget_variant_part(&mut self) {
+        self.rep.cell = None;
+        self.rep.edits.clear();
+    }
+
+    /// The parts Variant Management lists, worked out once per edit: a design with repeated sheets
+    /// is compiled for it.
+    pub(super) fn variant_rows(&mut self) -> Value {
+        let edits = self.session.edits;
+        if self.rep.rows.as_ref().is_none_or(|x| x.0 != edits) {
+            self.rep.rows = Some((edits, self.session.run("reports.component_cross_reference", json!({})).unwrap_or_default()));
+        }
+        self.rep.rows.as_ref().map(|x| x.1.clone()).unwrap_or_default()
+    }
+
     /// Variant Management, as Altium's: parts as rows, variants as columns, each cell Fitted,
     /// Not Fitted or Alternate; the part picked below edits its parameters in that variant.
     fn variants_window(&mut self, ctx: &egui::Context) {
@@ -332,12 +353,7 @@ impl Shell {
         }
         let mut open = true;
         let mut run: Vec<(&str, Value)> = vec![];
-        // Worked out once per edit: a design with repeated sheets is compiled for it.
-        let edits = self.session.edits;
-        if self.rep.rows.as_ref().is_none_or(|x| x.0 != edits) {
-            self.rep.rows = Some((edits, self.session.run("reports.component_cross_reference", json!({})).unwrap_or_default()));
-        }
-        let xref = self.rep.rows.as_ref().map(|x| x.1.clone()).unwrap_or_default();
+        let xref = self.variant_rows();
         let picked = self.rep.cell.as_ref().map(|x| x.1.clone()).map(|d| (self.sheet_netlist().drawn_names.get(&d).unwrap_or(&d).clone(), d));
         let project = &self.session.project;
         let r = &mut self.rep;
