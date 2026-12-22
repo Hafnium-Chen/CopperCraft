@@ -82,6 +82,8 @@ const DRAWS: &[(&str, &str, usize)] = &[
     ("sch.place.directives.differential_pair", "Differential Pair", 1),
     ("sch.place.directives.blanket", "Blanket", 2),
 ];
+/// Paste Array increment Direction: (label, engine key), as Altium offers them.
+const ARRAY_DIRECTION: [(&str, &str); 3] = [("Vertical First", "vertical_first"), ("Horizontal First", "horizontal_first"), ("None", "none")];
 const PASTE_AS: [&str; 5] = ["automatic", "net_labels", "ports", "power_ports", "text"];
 
 const DIRS: [&str; 4] = ["down_right", "up_right", "up_left", "down_left"];
@@ -156,6 +158,8 @@ pub struct State {
     cols: u32,
     col_step: i64,
     increment: i64,
+    /// Index into `ARRAY_DIRECTION`: which way the text increment counts.
+    direction: usize,
     fit: bool,
     /// The paste tool's ghost (sch_tools/paste.rs).
     paste_ghost: Option<paste::Ghost>,
@@ -163,7 +167,7 @@ pub struct State {
 
 impl Default for State {
     fn default() -> Self {
-        Self { tool: None, port: "Port1".into(), port_io: 0, entry: "Entry1".into(), entry_io: 1, child: None, selected_entry: None, symbol_menu: None, hierarchy_parents: Default::default(), text: "Text".into(), dir: 0, harness_type: "SPI".into(), harness_signals: "SCK, MOSI, MISO, CS".into(), harness_side: 0, harness_entry: "SIG1".into(), harness_name: String::new(), frame_text: "Note text".into(), pset_name: String::new(), pset_class: "Power".into(), pair_neg: false, no_erc_rule: 0, blanket_pairs: false, blanket_imp: String::new(), names: String::new(), paste_as: 0, count: 4, step: [0, -100], cols: 1, col_step: 100, increment: 1, fit: true, paste_ghost: None, sheet_sync: None }
+        Self { tool: None, port: "Port1".into(), port_io: 0, entry: "Entry1".into(), entry_io: 1, child: None, selected_entry: None, symbol_menu: None, hierarchy_parents: Default::default(), text: "Text".into(), dir: 0, harness_type: "SPI".into(), harness_signals: "SCK, MOSI, MISO, CS".into(), harness_side: 0, harness_entry: "SIG1".into(), harness_name: String::new(), frame_text: "Note text".into(), pset_name: String::new(), pset_class: "Power".into(), pair_neg: false, no_erc_rule: 0, blanket_pairs: false, blanket_imp: String::new(), names: String::new(), paste_as: 0, count: 4, step: [0, -100], cols: 1, col_step: 100, increment: 1, direction: 0, fit: true, paste_ghost: None, sheet_sync: None }
     }
 }
 
@@ -175,20 +179,42 @@ fn port_width(name: &str) -> Coord {
 
 /// "SIG1" -> "SIG2", "D" -> "D1": the next name after one is placed, as Altium increments them.
 pub(super) fn next_name(s: &str) -> String {
+    next_name_by(s, 1)
+}
+
+/// `next_name` with Altium's Primary increment: `step` further, counting down when negative.
+/// Digits keep their width ("D010" by -2 is "D008"); counting down stops at 0.
+pub(super) fn next_name_by(s: &str, step: i64) -> String {
     let base = s.trim_end_matches(|c: char| c.is_ascii_digit());
     let mut digits = s.as_bytes()[base.len()..].to_vec();
-    let mut carry = true;
+    let mut carry = step.unsigned_abs();
     for digit in digits.iter_mut().rev() {
-        if *digit != b'9' {
-            *digit += 1;
-            carry = false;
+        if carry == 0 {
             break;
         }
-        *digit = b'0';
+        let d = u64::from(*digit - b'0');
+        if step >= 0 {
+            let sum = d + carry;
+            *digit = b'0' + (sum % 10) as u8;
+            carry = sum / 10;
+        } else {
+            let take = carry % 10;
+            carry /= 10;
+            if d >= take {
+                *digit = b'0' + (d - take) as u8;
+            } else {
+                *digit = b'0' + (d + 10 - take) as u8;
+                carry += 1;
+            }
+        }
     }
     let mut name = base.to_owned();
-    if carry {
-        name.push('1');
+    if carry > 0 {
+        if step >= 0 {
+            name.push_str(&carry.to_string());
+        } else {
+            digits.iter_mut().for_each(|d| *d = b'0');
+        }
     }
     name.extend(digits.into_iter().map(char::from));
     name
@@ -461,7 +487,7 @@ impl Shell {
             Tool::Port => {
                 let p = json!({"sheet": sheet, "at": [at.x, at.y], "name": self.st.port, "io": IOS[self.st.port_io], "width": port_width(&self.st.port)});
                 if self.engine("sch.place.port", p).is_some() {
-                    self.st.port = next_name(&self.st.port);
+                    self.st.port = next_name_by(&self.st.port, super::prefs::auto_increment().0);
                 }
             }
             Tool::SheetSymbol => match self.st.child {
@@ -477,7 +503,7 @@ impl Shell {
                 Some((id, _, entry)) => {
                     let p = json!({"sheet": sheet, "id": id, "name": entry.name, "io": entry.io, "side": entry.side, "offset": entry.offset});
                     if self.engine("sch.place.sheet_entry", p).is_some() {
-                        self.st.entry = next_name(&self.st.entry);
+                        self.st.entry = next_name_by(&self.st.entry, super::prefs::auto_increment().0);
                     }
                 }
                 None => self.messages.push("click a sheet symbol edge to add an entry there".into()),
@@ -514,7 +540,7 @@ impl Shell {
                 Some((id, offset)) => {
                     let p = json!({"sheet": sheet, "id": id, "name": self.st.harness_entry, "offset": offset});
                     if self.engine("sch.place.harness_entry", p).is_some() {
-                        self.st.harness_entry = next_name(&self.st.harness_entry);
+                        self.st.harness_entry = next_name_by(&self.st.harness_entry, super::prefs::auto_increment().0);
                     }
                 }
                 None => self.messages.push("click inside a harness connector to add an entry at that height".into()),
@@ -591,7 +617,7 @@ impl Shell {
                         self.messages.push("Paste Array step is outside the coordinate range. Reduce the step in Properties.".to_string());
                         return true;
                     };
-                    let p = json!({"sheet": sheet, "clipboard": clip, "at": [at.x, at.y], "count": self.st.count, "step": [step.x, step.y], "columns": self.st.cols, "column_step": [across.x, across.y], "increment": self.st.increment});
+                    let p = json!({"sheet": sheet, "clipboard": clip, "at": [at.x, at.y], "count": self.st.count, "step": [step.x, step.y], "columns": self.st.cols, "column_step": [across.x, across.y], "increment": self.st.increment, "direction": ARRAY_DIRECTION[self.st.direction.min(2)].1});
                     if self.engine("edit.paste_array", p).is_some() {
                         self.st.tool = None;
                     }
@@ -1135,6 +1161,13 @@ impl Shell {
                     ui.label("Text increment");
                     ui.add(egui::DragValue::new(&mut st.increment));
                     ui.end_row();
+                    ui.label("Direction");
+                    egui::ComboBox::from_id_salt("paste_array_direction").selected_text(ARRAY_DIRECTION[st.direction.min(2)].0).show_ui(ui, |ui| {
+                        for (i, (label, _)) in ARRAY_DIRECTION.iter().enumerate() {
+                            ui.selectable_value(&mut st.direction, i, *label);
+                        }
+                    });
+                    ui.end_row();
                     if paste_array_copies(st.count as usize, st.cols as usize).is_some() {
                         ui.weak("Click where the first copy goes");
                     } else {
@@ -1463,6 +1496,12 @@ mod tests {
     fn names_count_up() {
         assert_eq!(super::next_name("SIG1"), "SIG2");
         assert_eq!(super::next_name("D"), "D1");
+        assert_eq!(super::next_name_by("D0", -1), "D0");
+        assert_eq!(super::next_name_by("D010", -2), "D008");
+        assert_eq!(super::next_name_by("D100", -1), "D099");
+        assert_eq!(super::next_name_by("A3", 4), "A7");
+        assert_eq!(super::next_name_by("A8", 4), "A12");
+        assert_eq!(super::next_name_by("A8", 0), "A8");
         assert_eq!(super::next_name("A9"), "A10");
         assert_eq!(super::next_name("D009"), "D010");
         assert_eq!(super::next_name("N18446744073709551615"), "N18446744073709551616");

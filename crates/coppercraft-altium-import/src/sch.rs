@@ -200,8 +200,7 @@ fn port_io(n: i64) -> PortIo {
 }
 
 fn power_style(n: i64) -> PowerStyle {
-    use PowerStyle::*;
-    [Circle, Arrow, Bar, Wave, PowerGround, SignalGround, Earth].get(n as usize).copied().unwrap_or_default()
+    PowerStyle::ALL.get(n as usize).copied().unwrap_or_default()
 }
 
 /// Sheet sizes by `SHEETSTYLE`, in Altium's 10 mil units.

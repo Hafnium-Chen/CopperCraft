@@ -6,17 +6,18 @@ pub mod bodies;
 pub mod board;
 pub mod clearance;
 pub mod geo;
+pub mod simplify;
 
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use cad_mesh::Mesh;
+pub use cad_mesh::Mesh;
 pub use cad_values::Vec3;
 use coppercraft_model::pcb;
 pub use solidcraft_viewport::{Camera, Rgb, Scene, SceneMesh, StandardView};
 use solidcraft_viewport::vec::Bounds;
 
-pub use bodies::{Body3d, ModelRef, Models, NoModels, Source};
+pub use bodies::{Body3d, ModelRef, Models, NoModels, Source, Xf};
 pub use board::{Look, Material};
 
 /// What a piece of the 3D board is.
@@ -31,17 +32,74 @@ pub enum What {
 pub struct Piece {
     pub what: What,
     pub color: Rgb,
+    /// In board space, or with `xf` in the model's own frame: parts that share a model share
+    /// this mesh, and each is drawn through its own map.
     pub mesh: Arc<Mesh>,
-    /// The box around the mesh, so picking skips the pieces a ray misses.
+    pub xf: Option<Xf>,
+    /// The box around the piece in board space, so picking and culling skip what they miss.
     pub bounds: Bounds,
 }
 
 impl Piece {
-    fn new(what: What, color: Rgb, mesh: Arc<Mesh>) -> Piece {
-        let mut bounds = Bounds::EMPTY;
-        mesh.positions.iter().for_each(|v| bounds.add(*v));
-        Piece { what, color, mesh, bounds }
+    pub fn new(what: What, color: Rgb, mesh: Arc<Mesh>) -> Piece {
+        let bounds = local_bounds(&mesh);
+        Piece { what, color, mesh, xf: None, bounds }
     }
+
+    /// A piece drawn through `xf`, its box taken from the mesh.
+    pub fn at(what: What, color: Rgb, mesh: Arc<Mesh>, xf: Xf) -> Piece {
+        let local = local_bounds(&mesh);
+        Piece::placed(what, color, mesh, xf, &local)
+    }
+
+    fn placed(what: What, color: Rgb, mesh: Arc<Mesh>, xf: Xf, local: &Bounds) -> Piece {
+        let mut bounds = Bounds::EMPTY;
+        if !local.is_empty() {
+            for i in 0..8 {
+                let pick = |bit: usize, lo: f64, hi: f64| if i & bit == 0 { lo } else { hi };
+                bounds.add(xf.p(Vec3::new(pick(1, local.min.x, local.max.x), pick(2, local.min.y, local.max.y), pick(4, local.min.z, local.max.z))));
+            }
+        }
+        Piece { what, color, mesh, xf: Some(xf), bounds }
+    }
+
+    /// The mesh in board space: the shared mesh itself, or a placed copy of it.
+    pub fn world(&self) -> Arc<Mesh> {
+        match &self.xf {
+            None => self.mesh.clone(),
+            Some(xf) => {
+                let mut out = geo::Builder::default();
+                out.append(&self.mesh, |p| xf.p(p), |n| xf.d(n), xf.flips());
+                Arc::new(out.mesh)
+            }
+        }
+    }
+}
+
+fn local_bounds(m: &Mesh) -> Bounds {
+    let mut bounds = Bounds::EMPTY;
+    m.positions.iter().for_each(|v| bounds.add(*v));
+    bounds
+}
+
+/// What the 3D view may hold, so a board with thousands of detailed models cannot exhaust the
+/// machine: past either limit, parts show their generated body instead of their model.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Limits {
+    /// Geometry on the GPU (each distinct mesh once), bytes. The CPU copy is about twice this.
+    pub bytes: usize,
+    /// Triangles drawn, counting every placed copy.
+    pub triangles: usize,
+}
+
+impl Limits {
+    /// The app's 3D view: well within any machine that runs it.
+    pub const VIEW: Limits = Limits { bytes: 640 << 20, triangles: 30_000_000 };
+}
+
+/// The bytes a mesh takes on the GPU: position and normal as f32, three u32 indices.
+pub fn gpu_bytes(m: &Mesh) -> usize {
+    m.positions.len() * 24 + m.triangles.len() * 12
 }
 
 /// Meshes kept from one build to the next: an unchanged board keeps its copper and core, and a
@@ -52,7 +110,36 @@ pub struct BodyCache {
     /// The board as last built (pads and footprint silk come from its components), with its
     /// copper, mask, silk and core pieces.
     board: Option<(pcb::Board, bool, Vec<Piece>)>,
-    parts: HashMap<coppercraft_model::Id, (pcb::Component, f64, BodyInfo, Vec<(Rgb, Arc<Mesh>)>)>,
+    parts: HashMap<coppercraft_model::Id, Part>,
+    /// No limits unless set: exports and checks see every model.
+    pub limits: Option<Limits>,
+}
+
+/// A part as last built: its component, the board thickness it sits on, its body, its pieces
+/// and whether its generated body stands in for its model.
+type Part = (pcb::Component, f64, BodyInfo, Vec<(Rgb, Arc<Mesh>, Option<Xf>)>, Stand);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Stand {
+    /// Its model, or a generated body because it has none.
+    No,
+    /// The model is not read yet, or cannot be read.
+    Missing,
+    /// The model would take the view past its limits.
+    Capped,
+}
+
+impl BodyCache {
+    /// A cache for a view that holds at most `limits`.
+    pub fn limited(limits: Limits) -> BodyCache {
+        BodyCache { limits: Some(limits), ..BodyCache::default() }
+    }
+
+    /// Forgets the parts drawn without their model, so the next build asks for it again: call
+    /// it when models have arrived from the background.
+    pub fn retry(&mut self) {
+        self.parts.retain(|_, p| p.4 == Stand::No);
+    }
 }
 
 /// A board ready to draw in 3D.
@@ -64,6 +151,10 @@ pub struct Board3d {
     pub bounds: Bounds,
     /// Laminate plus copper, mm.
     pub thickness: f64,
+    /// Parts with a model that show their generated body because the model is not read (yet).
+    pub missing: usize,
+    /// Parts with a model that show their generated body because the view's limits were reached.
+    pub capped: usize,
 }
 
 /// A component's body: where it came from and how tall it stands.
@@ -92,7 +183,7 @@ pub fn preview(b: &pcb::Board) -> Board3d {
         infos.push(BodyInfo { designator: body.designator, source: body.source, height: body.height, bottom: body.bottom });
         pieces.extend(body.pieces.into_iter().map(|(col, mesh)| Piece::new(What::Body(i), col, Arc::new(mesh))));
     }
-    assembled(pieces, infos, t)
+    assembled(pieces, infos, t, 0, 0)
 }
 
 /// [`build`], taking the bodies of unchanged parts from `cache` and leaving this build's there.
@@ -119,16 +210,16 @@ fn build_scene(b: &pcb::Board, models: &dyn Models, cache: &mut BodyCache, displ
     let wanted: Vec<ModelRef> = b.components.iter().filter(|c| fresh(c)).filter_map(|c| bodies::model_of(c).map(|(r, _)| r)).collect();
     let build_board = || {
         let look = Look::of(b);
-        let meshes = if display { board::display_meshes } else { board::meshes };
-        meshes(&board::Flat::of(b), t).into_iter()
+        let meshes = if display { board::display_meshes(b, t) } else { board::meshes(&board::Flat::of(b), t) };
+        meshes.into_iter()
             .map(|(m, mesh)| Piece::new(What::Board(m), look.colour(m), Arc::new(mesh))).collect::<Vec<_>>()
     };
 
     let mut build_parts = || {
         models.prefetch(&wanted);
-        part_pieces(b, t, models, cache)
+        part_entries(b, t, models, cache)
     };
-    let (mut pieces, (parts, infos)) = match cached {
+    let (mut pieces, parts) = match cached {
         Some(pieces) => (pieces, build_parts()),
         None if display && b.items.len() >= 4_096 && !wanted.is_empty()
             && std::thread::available_parallelism().is_ok_and(|cores| cores.get() >= 4) =>
@@ -144,33 +235,74 @@ fn build_scene(b: &pcb::Board, models: &dyn Models, cache: &mut BodyCache, displ
         None => (build_board(), build_parts()),
     };
     cache.board = Some((b.clone(), display, pieces.clone()));
-    pieces.extend(parts);
-    assembled(pieces, infos, t)
-}
 
-fn part_pieces(b: &pcb::Board, t: f64, models: &dyn Models, cache: &mut BodyCache) -> (Vec<Piece>, Vec<BodyInfo>) {
-    let mut pieces = vec![];
-    let mut infos = Vec::with_capacity(b.components.len());
-    let mut kept = HashMap::new();
-    for (i, c) in b.components.iter().enumerate() {
-        let entry = match cache.parts.remove(&c.id) {
-            Some(e) if e.0 == **c && e.1 == t => e,
-            _ => {
-                let frame = bodies::Frame::new(c, t + board::COPPER, -board::COPPER);
-                let body = bodies::body(c, &frame, models);
-                let info = BodyInfo { designator: body.designator, source: body.source, height: body.height, bottom: body.bottom };
-                ((**c).clone(), t, info, body.pieces.into_iter().map(|(col, m)| (col, Arc::new(m))).collect())
+    // The limits count the board too, so they are applied once both are built.
+    let (mut bytes, mut tris) = (pieces.iter().map(|p| gpu_bytes(&p.mesh)).sum::<usize>(), pieces.iter().map(|p| p.mesh.triangles.len()).sum::<usize>());
+    let (mut infos, mut kept) = (Vec::with_capacity(parts.len()), HashMap::new());
+    let (mut missing, mut capped) = (0, 0);
+    // Each distinct mesh is counted (and its box found) once, however many parts use it.
+    let mut seen: HashMap<*const Mesh, Bounds> = HashMap::new();
+    let limits = cache.limits;
+    for (i, (c, mut entry)) in b.components.iter().zip(parts).enumerate() {
+        if let Some(lim) = limits
+            && let Some((_, m, Some(_))) = entry.3.first()
+        {
+            let more = if seen.contains_key(&Arc::as_ptr(m)) { 0 } else { gpu_bytes(m) };
+            if bytes + more > lim.bytes || tris + m.triangles.len() > lim.triangles {
+                entry = generated_part(c, t, Stand::Capped);
             }
-        };
+        }
+        missing += usize::from(entry.4 == Stand::Missing);
+        capped += usize::from(entry.4 == Stand::Capped);
         infos.push(entry.2.clone());
-        pieces.extend(entry.3.iter().map(|(col, m)| Piece::new(What::Body(i), *col, m.clone())));
+        for (col, m, xf) in &entry.3 {
+            tris += m.triangles.len();
+            pieces.push(match xf {
+                Some(xf) => {
+                    let local = seen.entry(Arc::as_ptr(m)).or_insert_with(|| {
+                        bytes += gpu_bytes(m);
+                        local_bounds(m)
+                    });
+                    Piece::placed(What::Body(i), *col, m.clone(), *xf, local)
+                }
+                None => {
+                    bytes += gpu_bytes(m);
+                    Piece::new(What::Body(i), *col, m.clone())
+                }
+            });
+        }
         kept.insert(c.id, entry);
     }
     cache.parts = kept;
-    (pieces, infos)
+    assembled(pieces, infos, t, missing, capped)
 }
 
-fn assembled(pieces: Vec<Piece>, infos: Vec<BodyInfo>, t: f64) -> Board3d {
+/// A part drawn from its footprint.
+fn generated_part(c: &pcb::Component, t: f64, stand: Stand) -> Part {
+    let frame = bodies::Frame::new(c, t + board::COPPER, -board::COPPER);
+    let body = bodies::generated(c, &frame);
+    let info = BodyInfo { designator: body.designator, source: body.source, height: body.height, bottom: body.bottom };
+    (c.clone(), t, info, body.pieces.into_iter().map(|(col, m)| (col, Arc::new(m), None)).collect(), stand)
+}
+
+/// Every component's part, in board order: from the cache when unchanged, else built.
+fn part_entries(b: &pcb::Board, t: f64, models: &dyn Models, cache: &mut BodyCache) -> Vec<Part> {
+    b.components.iter().map(|c| match cache.parts.remove(&c.id) {
+        Some(e) if e.0 == **c && e.1 == t => e,
+        _ => {
+            let frame = bodies::Frame::new(c, t + board::COPPER, -board::COPPER);
+            match bodies::placed(c, &frame, models) {
+                Some(pl) => {
+                    let info = BodyInfo { designator: c.designator.clone(), source: Source::Model(pl.model), height: pl.height, bottom: frame.flips() };
+                    ((**c).clone(), t, info, vec![(pl.colour, pl.mesh, Some(pl.xf))], Stand::No)
+                }
+                None => generated_part(c, t, if bodies::model_of(c).is_some() { Stand::Missing } else { Stand::No }),
+            }
+        }
+    }).collect()
+}
+
+fn assembled(pieces: Vec<Piece>, infos: Vec<BodyInfo>, t: f64, missing: usize, capped: usize) -> Board3d {
     let mut bounds = Bounds::EMPTY;
     for p in &pieces {
         if !p.bounds.is_empty() {
@@ -178,13 +310,13 @@ fn assembled(pieces: Vec<Piece>, infos: Vec<BodyInfo>, t: f64) -> Board3d {
             bounds.add(p.bounds.max);
         }
     }
-    Board3d { pieces, bodies: infos, bounds, thickness: t }
+    Board3d { pieces, bodies: infos, bounds, thickness: t, missing, capped }
 }
 
 /// The scene the viewport draws: every piece on a dark backdrop.
 pub fn scene(b: &Board3d) -> Scene {
     Scene {
-        meshes: b.pieces.iter().map(|p| SceneMesh::solid(p.mesh.clone(), p.color)).collect(),
+        meshes: b.pieces.iter().map(|p| SceneMesh::solid(p.world(), p.color)).collect(),
         background: Some((Rgb(58, 64, 76), Rgb(22, 24, 30))),
         radius: radius(b),
         ..Scene::default()
@@ -280,6 +412,15 @@ pub fn pick(b: &Board3d, o: Vec3, d: Vec3) -> Option<usize> {
         if enters(o, d, &p.bounds).is_none_or(|t| best.is_some_and(|(bt, _)| t > bt)) {
             continue;
         }
+        // A placed piece is tested in its model's frame: the ray goes there instead (rigid, so
+        // distances along it are the same).
+        let (o, d) = match &p.xf {
+            Some(xf) => {
+                let back = xf.inverse();
+                (back.p(o), back.d(d))
+            }
+            None => (o, d),
+        };
         for t in &p.mesh.triangles {
             let [a, b1, c] = t.map(|k| p.mesh.positions[k as usize]);
             if let Some(t) = hit(o, d, a, b1, c)

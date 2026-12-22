@@ -635,31 +635,52 @@ fn model_xf(body: Option<&pcb::Body>) -> impl Fn(Vec3) -> Vec3 + Clone {
 
 /// A component's body in board space (mm).
 pub fn body(c: &Component, frame: &Frame, models: &dyn Models) -> Body3d {
-    let h = default_height(c);
-    let colour = if c.footprint.name.to_ascii_uppercase().starts_with("R_") { RESISTOR } else { PLASTIC };
-    if let Some((r, b)) = model_of(c)
-        && let Some(m) = models.mesh(&r)
-    {
-        let xf = model_xf(b);
-        let turn = {
-            let pl = b.and_then(|b| b.placement).unwrap_or_default();
-            let [rx, ry, rz] = pl.rotation.map(f64::to_radians);
-            let a = pl.angle.to_radians();
-            move |v: Vec3| {
-                let (s, c) = rx.sin_cos();
-                let v = Vec3::new(v.x, v.y * c - v.z * s, v.y * s + v.z * c);
-                let (s, c) = ry.sin_cos();
-                let v = Vec3::new(v.x * c + v.z * s, v.y, -v.x * s + v.z * c);
-                let (s, c) = (rz + a).sin_cos();
-                Vec3::new(v.x * c - v.y * s, v.x * s + v.y * c, v.z)
-            }
-        };
-        let mut out = Builder::default();
-        out.append(&m, |p| frame.p(xf(p)), |n| frame.n(turn(n)), frame.flips());
-        let height = m.positions.iter().map(|p| xf(*p).z).fold(0.0_f64, f64::max);
-        let col = model_colour(b).unwrap_or(colour);
-        return Body3d { designator: c.designator.clone(), source: Source::Model(r), height, bottom: frame.bottom, pieces: vec![(col, out.mesh)] };
+    match placed(c, frame, models) {
+        Some(pl) => {
+            let mut out = Builder::default();
+            out.append(&pl.mesh, |p| pl.xf.p(p), |n| pl.xf.d(n), pl.xf.flips());
+            Body3d { designator: c.designator.clone(), source: Source::Model(pl.model), height: pl.height, bottom: frame.bottom, pieces: vec![(pl.colour, out.mesh)] }
+        }
+        None => generated(c, frame),
     }
+}
+
+/// A component's model and where it goes: the mesh as read, in the model's own frame, and the
+/// map from there to board space, so parts that share a model share its mesh too.
+pub struct Placed {
+    pub model: ModelRef,
+    pub mesh: Arc<Mesh>,
+    pub xf: Xf,
+    pub colour: Rgb,
+    /// Height above the board surface, mm.
+    pub height: f64,
+}
+
+/// The component's model placed on the board, if it has one that can be read.
+pub fn placed(c: &Component, frame: &Frame, models: &dyn Models) -> Option<Placed> {
+    let (r, b) = model_of(c)?;
+    let mesh = models.mesh(&r)?;
+    let mxf = model_xf(b);
+    // Measured over a metre so the nanometre rounding of board points does not show.
+    let at = |v: Vec3| frame.p(mxf(v));
+    let o = at(Vec3::new(0.0, 0.0, 0.0));
+    let col = |e: Vec3| {
+        let q = at(Vec3::new(e.x * 1000.0, e.y * 1000.0, e.z * 1000.0));
+        Vec3::new((q.x - o.x) / 1000.0, (q.y - o.y) / 1000.0, (q.z - o.z) / 1000.0)
+    };
+    let xf = Xf { cols: [col(Vec3::X), col(Vec3::Y), col(Vec3::Z)], t: o };
+    let height = mesh.positions.iter().map(|p| mxf(*p).z).fold(0.0_f64, f64::max);
+    let colour = model_colour(b).unwrap_or_else(|| default_colour(c));
+    Some(Placed { model: r, mesh, xf, colour, height })
+}
+
+fn default_colour(c: &Component) -> Rgb {
+    if c.footprint.name.to_ascii_uppercase().starts_with("R_") { RESISTOR } else { PLASTIC }
+}
+
+/// The body made from the footprint, for a part with no model (or one that is not read yet).
+pub fn generated(c: &Component, frame: &Frame) -> Body3d {
+    let h = default_height(c);
     let (local, from) = generate(c, h, frame.through);
     let pieces = local.pieces.into_iter().map(|(col, b)| {
         let mut out = Builder::default();
@@ -667,6 +688,37 @@ pub fn body(c: &Component, frame: &Frame, models: &dyn Models) -> Body3d {
         (col, out.mesh)
     }).collect();
     Body3d { designator: c.designator.clone(), source: Source::Generated { from }, height: h, bottom: frame.bottom, pieces }
+}
+
+/// A rigid map: rotation (and mirror) by its columns, then a move.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Xf {
+    pub cols: [Vec3; 3],
+    pub t: Vec3,
+}
+
+impl Xf {
+    /// A direction mapped (no move).
+    pub fn d(&self, v: Vec3) -> Vec3 {
+        let [a, b, c] = self.cols;
+        Vec3::new(a.x * v.x + b.x * v.y + c.x * v.z, a.y * v.x + b.y * v.y + c.y * v.z, a.z * v.x + b.z * v.y + c.z * v.z)
+    }
+    pub fn p(&self, v: Vec3) -> Vec3 {
+        let d = self.d(v);
+        Vec3::new(d.x + self.t.x, d.y + self.t.y, d.z + self.t.z)
+    }
+    /// Whether it turns the mesh inside out (a mirror), so triangles turn over.
+    pub fn flips(&self) -> bool {
+        let [a, b, c] = self.cols;
+        a.x * (b.y * c.z - b.z * c.y) - a.y * (b.x * c.z - b.z * c.x) + a.z * (b.x * c.y - b.y * c.x) < 0.0
+    }
+    /// The way back: rigid, so the inverse of the turn is its transpose.
+    pub fn inverse(&self) -> Xf {
+        let [a, b, c] = self.cols;
+        let r = Xf { cols: [Vec3::new(a.x, b.x, c.x), Vec3::new(a.y, b.y, c.y), Vec3::new(a.z, b.z, c.z)], t: Vec3::new(0.0, 0.0, 0.0) };
+        let m = r.d(self.t);
+        Xf { t: Vec3::new(-m.x, -m.y, -m.z), ..r }
+    }
 }
 
 fn model_colour(b: Option<&pcb::Body>) -> Option<Rgb> {

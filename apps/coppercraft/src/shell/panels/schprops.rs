@@ -46,6 +46,10 @@ const POWER_STYLES: &[(&str, &str)] = &[
     ("Power Ground", "\"power_ground\""),
     ("Signal Ground", "\"signal_ground\""),
     ("Earth", "\"earth\""),
+    ("GOST Arrow (approximate)", "\"gost_arrow\""),
+    ("GOST Power Ground (approximate)", "\"gost_power_ground\""),
+    ("GOST Earth (approximate)", "\"gost_earth\""),
+    ("GOST Bar (approximate)", "\"gost_bar\""),
 ];
 const PART_TYPES: &[(&str, &str)] = &[
     ("Standard", "\"Standard\""),
