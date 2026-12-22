@@ -249,9 +249,14 @@ impl Session {
                 }
             }
         }
-        let parts: Vec<coppercraft_parts::Part> = ids.iter().filter_map(|i| self.library.get(i).cloned()).collect();
+        let mut parts: Vec<coppercraft_parts::Part> = ids.iter().filter_map(|i| self.library.get(i).cloned()).collect();
         if parts.is_empty() {
             return Ok(None);
+        }
+        // A project part hidden by an added library's part of the same id stays in the file.
+        if let Ok(old) = coppercraft_parts::cclib::load(&path) {
+            let hidden = |o: &coppercraft_parts::Part| self.pinned.contains_key(&o.id) && !ids.iter().any(|i| i.eq_ignore_ascii_case(&o.id)) && self.library.get(&o.id) != Some(o);
+            parts.extend(old.into_iter().filter(hidden));
         }
         let text = coppercraft_parts::cclib::to_text(&parts);
         if std::fs::read_to_string(&path).ok().as_deref() != Some(text.as_str()) {

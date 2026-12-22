@@ -240,10 +240,10 @@ cmd!(LIB_ADD, "library.add", "Add Library", "Add a parts library to the project,
     example: json!({"name": "team-parts", "url": "https://git.example.com/team/parts.git", "path": "parts.cclib"}),
     run: |s, v| {
         #[derive(Deserialize)]
-        struct A { #[serde(default)] name: String, #[serde(default)] url: String, path: String, #[serde(default)] rev: Option<String> }
+        struct A { #[serde(default)] name: String, #[serde(default)] url: String, path: String, #[serde(default)] rev: Option<String>, #[serde(default)] use_library: bool }
         let a: A = params("library.add", v)?;
         if a.url.is_empty() {
-            return add_local(s, &a.name, &a.path);
+            return add_local(s, &a.name, &a.path, a.use_library);
         }
         check_name(&a.name)?;
         check_path(&a.path)?;
@@ -256,6 +256,9 @@ cmd!(LIB_ADD, "library.add", "Add Library", "Add a parts library to the project,
         let dir = ensure_checkout(&s.cache, &a.name, &a.url)?;
         let rev = resolve(&dir, a.rev.as_deref())?;
         let parts = file_at(&dir, &rev, &a.path)?;
+        if !a.use_library {
+            check_clashes(s, &parts, &a.name)?;
+        }
         checkout(&dir, &rev)?;
         s.project.libraries.push(LibraryPin { name: a.name.clone(), url: a.url, rev: rev.clone(), path: a.path });
         s.load_project_parts();
@@ -275,8 +278,25 @@ pub(super) fn is_added_file(s: &Session, file: &Path) -> bool {
         && s.project.libraries.iter().any(|l| l.url.is_empty() && same(&local_file(s, &l.path)) == same(file))
 }
 
+/// Parts are found by id alone, so a library whose part has the id of a different part already in
+/// the project would hide it (or be hidden): name them instead of adding it.
+fn check_clashes(s: &Session, parts: &[coppercraft_parts::Part], what: &str) -> Result<()> {
+    let loaded = &s.library.parts[s.library.base.min(s.library.parts.len())..];
+    let clashes: Vec<String> = parts.iter().filter_map(|p| {
+        let same = |q: &&coppercraft_parts::Part| q.id.eq_ignore_ascii_case(&p.id);
+        if let Some(q) = loaded.iter().rev().find(same) {
+            return (q != p).then(|| format!("`{}` (in {})", q.id, s.part_source(&q.id)));
+        }
+        s.editing.iter().find(same).filter(|q| *q != p).map(|q| format!("`{}` (open, not saved)", q.id))
+    }).collect();
+    if clashes.is_empty() {
+        return Ok(());
+    }
+    Err(refuse(format!("{what} was not added: the project already has a different part with the same id: {}. Give one of each pair another id (part.open with \"as\", or rename it in that library), or send \"use_library\": true to use this library's copy in place of the project's", clashes.join(", "))))
+}
+
 /// List a .cclib file on this computer as one of the project's libraries.
-fn add_local(s: &mut Session, name: &str, path: &str) -> Result<serde_json::Value> {
+fn add_local(s: &mut Session, name: &str, path: &str, use_library: bool) -> Result<serde_json::Value> {
     let given = Path::new(path);
     if given.extension().is_none_or(|e| e != coppercraft_parts::cclib::EXT) {
         return Err(refuse(format!("`path` is a library file ending in .cclib, not `{path}`; for a KiCad or Altium library use library.import.kicad or library.import.altium, for a library in git give `url` too")));
@@ -307,6 +327,9 @@ fn add_local(s: &mut Session, name: &str, path: &str) -> Result<serde_json::Valu
         }
         name.to_string()
     };
+    if !use_library {
+        check_clashes(s, &parts, &file.display().to_string())?;
+    }
     // Kept relative when the file is inside the project folder, so the folder can move.
     let dir = s.path.as_deref().map(|p| coppercraft_model::file::locate(p).unwrap_or_else(|_| p.to_path_buf())).and_then(|f| f.parent().map(Path::to_path_buf));
     let stored = dir.and_then(|d| same(&file).strip_prefix(same(&d)).ok().map(Path::to_path_buf)).unwrap_or_else(|| file.clone());
@@ -499,6 +522,40 @@ mod tests {
         sh(&work, &["commit", "-q", "-m", "first"]);
         sh(&work, &["push", "-q", "origin", "HEAD:main"]);
         (root, work)
+    }
+
+    #[test]
+    fn a_library_with_the_id_of_a_different_project_part_never_replaces_it() {
+        let root = std::env::temp_dir().join(format!("coppercraft-clash-lib-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("proj")).unwrap();
+        let part = |mpn: &str| {
+            let mut p = coppercraft_parts::builtin().into_iter().find(|p| p.id == "RES-0603").unwrap();
+            (p.id, p.mpn) = ("Component_1".into(), mpn.into());
+            p
+        };
+        let team = root.join("team.cclib");
+        coppercraft_parts::cclib::save(&team, &[part("THEIRS")]).unwrap();
+        let file = root.join("proj/p.ccprj");
+        let own = root.join("proj/p.cclib");
+        coppercraft_parts::cclib::save(&own, &[part("MINE")]).unwrap();
+
+        let mut s = Session::default();
+        s.run("project.save", json!({"path": file})).unwrap();
+        s.load_project_parts();
+        assert_eq!(s.library.get("Component_1").unwrap().mpn, "MINE");
+        let e = s.run("library.add", json!({"path": team})).unwrap_err().to_string();
+        assert!(e.contains("Component_1") && e.contains("Project"), "{e}");
+        assert_eq!(s.library.get("Component_1").unwrap().mpn, "MINE");
+        assert!(s.project.libraries.iter().all(|l| !l.path.ends_with("team.cclib")));
+        assert!(s.run("part.new", json!({"id": "component_1", "prefix": "U"})).is_err());
+
+        // Asked for, the library's copy is used; saving keeps the project's own part on disk.
+        s.run("library.add", json!({"path": team, "use_library": true})).unwrap();
+        assert_eq!(s.library.get("Component_1").unwrap().mpn, "THEIRS");
+        s.run("project.save", json!({"path": file})).unwrap();
+        let mpn = |f: &std::path::Path| coppercraft_parts::cclib::load(f).unwrap().iter().map(|p| p.mpn.clone()).collect::<Vec<_>>();
+        assert_eq!((mpn(&own), mpn(&team)), (vec!["MINE".to_string()], vec!["THEIRS".to_string()]));
     }
 
     #[test]
