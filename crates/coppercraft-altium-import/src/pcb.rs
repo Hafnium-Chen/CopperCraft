@@ -718,7 +718,7 @@ mod font_tests {
     fn altium_fonts_map_to_the_nearest_bundled_family() {
         let tt = |f: &str, b, i| TextFont::TrueType { family: f.into(), bold: b, italic: i };
         assert_eq!(super::font_of(None), TextFont::Stroke);
-        assert_eq!(super::font_of(Some(("Arial".into(), true, false))), tt("Liberation Sans", true, false));
+        assert_eq!(super::font_of(Some(("Arial".into(), true, false))), tt("Arial", true, false));
         assert_eq!(super::font_of(Some(("Inter".into(), false, false))), tt("Inter", false, false));
         assert_eq!(super::font_of(Some(("Courier New".into(), false, true))), tt("JetBrains Mono", false, true));
         assert_eq!(super::font_of(Some(("Consolas".into(), false, false))), tt("JetBrains Mono", false, false));
