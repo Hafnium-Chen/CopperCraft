@@ -780,4 +780,9 @@ fn a_bom_without_a_board_gives_an_alternate_part_only_its_own_order_numbers() {
     let bom = |v| String::from_utf8(crate::outputs::bom(&s.project, None, v, &set, &mut vec![]).unwrap()).unwrap();
     assert!(bom(None).contains("R1,10k,OWN-1,C98220"), "{}", bom(None));
     assert!(bom(Some("Lite")).contains("R1,100n,,"), "{}", bom(Some("Lite")));
+    // A Comment the variant changes on the part itself is its value.
+    s.run("project.variant.alternate", json!({"variant": "Lite", "designator": "R1", "part": ""})).unwrap();
+    s.run("project.variant.set_param", json!({"variant": "Lite", "designator": "R1", "name": "Comment", "value": "4k7"})).unwrap();
+    let lite = String::from_utf8(crate::outputs::bom(&s.project, None, Some("Lite"), &set, &mut vec![]).unwrap()).unwrap();
+    assert!(lite.contains("R1,4k7,OWN-1,C98220"), "{lite}");
 }

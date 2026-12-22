@@ -530,7 +530,7 @@ fn check(name: &'static str, blocking: bool, details: Vec<Value>, fix: &str) -> 
     Check { name, ok: details.is_empty(), blocking, count: details.len(), details: details.into_iter().take(50).collect(), fix: if fix.is_empty() { String::new() } else { fix.into() } }
 }
 
-cmd!(DESIGN_CHECK, "design.check", "Check Design for Fabrication", "One verdict on whether a board can be ordered: outline, ERC, DRC, unrouted connections, parts without an MPN, unnumbered designators, board out of step with the schematic, parts off the board, copper in keepouts, and net lengths against MatchedLengths rules, for net classes and differential pairs (`diff_pairs` lists each routed pair's lengths); it warns when a pair's width or gap differs from the DiffPairsRouting rule or it changes layer without a via pair. `ready` is true when every blocking check passes; each failing check says how to fix it. The part number, value and datasheet checks cover the active variant's alternate parts in place of the parts they replace, as its BOM does.", edits: false,
+cmd!(DESIGN_CHECK, "design.check", "Check Design for Fabrication", "One verdict on whether a board can be ordered: outline, ERC, DRC, unrouted connections, parts without an MPN, unnumbered designators, board out of step with the schematic, parts off the board, copper in keepouts, and net lengths against MatchedLengths rules, for net classes and differential pairs (`diff_pairs` lists each routed pair's lengths); it warns when a pair's width or gap differs from the DiffPairsRouting rule or it changes layer without a via pair. `ready` is true when every blocking check passes; each failing check says how to fix it. The part number, value and datasheet checks cover the active variant's alternate parts in place of the parts they replace. As in its BOM, a part number or value the variant gives counts, and a part it does not fit needs none.", edits: false,
     example: json!({"board": 0}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -563,40 +563,48 @@ cmd!(DESIGN_CHECK, "design.check", "Check Design for Fabrication", "One verdict 
 
         // Nobody orders a part whose Type keeps it out of the BOM.
         let no_bom: std::collections::HashSet<&str> = parts.sch_components().filter(|(_, c)| !c.attrs.kind.in_bom()).map(|(_, c)| c.designator.as_str()).collect();
-        let ordered = |c: &pcb::Component| !no_bom.contains(sch_name(&c.designator).as_str());
-        // The active variant's alternates, with the parameters its BOM gives them.
-        let alternates: HashMap<&str, (String, Vec<coppercraft_model::Param>)> = parts.active_variant().map(|v| b.components.iter().filter_map(|c| {
+        let active = parts.active_variant();
+        let ordered = |c: &pcb::Component| {
             let d = sch_name(&c.designator);
-            let id = v.alternate(&d)?;
-            let mut params = c.params.clone();
-            v.apply(&d, &mut params);
-            Some((c.designator.as_str(), (format!("{} ({id}, the alternate in variant {})", c.designator, v.name), params)))
+            !no_bom.contains(d.as_str()) && active.is_none_or(|v| !v.not_fitted.contains(&d))
+        };
+        // The parts the active variant changes, with the parameters its BOM gives them.
+        let changed: HashMap<&str, Vec<coppercraft_model::Param>> = active.map(|v| b.components.iter().filter_map(|c| {
+            let d = sch_name(&c.designator);
+            v.overrides.iter().any(|(x, _)| *x == d).then(|| {
+                let mut params = c.params.clone();
+                v.apply(&d, &mut params);
+                (c.designator.as_str(), params)
+            })
         }).collect()).unwrap_or_default();
-        let named = |c: &pcb::Component| alternates.get(c.designator.as_str()).map_or_else(|| c.designator.clone(), |a| a.0.clone());
-        let has = |c: &pcb::Component, n: &str| param(alternates.get(c.designator.as_str()).map_or(&c.params, |a| &a.1), n).is_some_and(|v| !v.trim().is_empty());
-        // An alternate's fields belong to the variant, so the schematic part is not where to set them.
+        let filled = |params: &[coppercraft_model::Param], n: &str| param(params, n).is_some_and(|v| !v.trim().is_empty());
+        let has = |c: &pcb::Component, n: &str| filled(changed.get(c.designator.as_str()).unwrap_or(&c.params), n);
+        // The variant whose field it is when `c` lacks `n`: it fits an alternate, or empties the part's own.
+        let lacks_in = |c: &pcb::Component, n: &str| active.filter(|v| v.alternate(&sch_name(&c.designator)).is_some() || filled(&c.params, n));
+        let named = |c: &pcb::Component, n: &str| match lacks_in(c, n) {
+            Some(v) => v.alternate(&sch_name(&c.designator)).map_or_else(|| format!("{} (emptied in variant {})", c.designator, v.name), |id| format!("{} ({id}, the alternate in variant {})", c.designator, v.name)),
+            None => c.designator.clone(),
+        };
+        // Those are set in the variant, not on the schematic part.
         let fix = |missing: &[&pcb::Component], name: &str, own: &str| {
-            let alts = missing.iter().filter(|c| alternates.contains_key(c.designator.as_str())).count();
-            let set = parts.active_variant().zip(missing.iter().find(|c| alternates.contains_key(c.designator.as_str()))).map(|(v, c)| format!("project.variant.set_param {} for an alternate part", json!({"variant": v.name, "designator": sch_name(&c.designator), "name": name, "value": "..."})));
-            match set {
-                None => own.to_string(),
-                Some(set) if alts == missing.len() => set,
-                Some(set) => format!("{own}; {set}"),
-            }
+            let theirs: Vec<_> = missing.iter().filter_map(|c| Some((c, lacks_in(c, name)?))).collect();
+            let Some((c, v)) = theirs.first() else { return own.to_string() };
+            let set = format!("project.variant.set_param {} for a part the variant changes", json!({"variant": v.name, "designator": sch_name(&c.designator), "name": name, "value": "..."}));
+            if theirs.len() == missing.len() { set } else { format!("{own}; {set}") }
         };
         let mut no_mpn: Vec<&pcb::Component> = b.components.iter().map(|c| &**c).filter(|c| ordered(c) && !has(c, "MPN")).collect();
         no_mpn.sort_by_key(|c| json!(c.designator).to_string());
-        checks.push(check("mpn", true, no_mpn.iter().map(|c| json!(named(c))).collect(), &fix(&no_mpn, "MPN", "set an orderable part number: sch.set_param {\"name\": \"MPN\", \"value\": ...} on the schematic part, then pcb.update_from_schematic")));
+        checks.push(check("mpn", true, no_mpn.iter().map(|c| json!(named(c, "MPN"))).collect(), &fix(&no_mpn, "MPN", "set an orderable part number: sch.set_param {\"name\": \"MPN\", \"value\": ...} on the schematic part, then pcb.update_from_schematic")));
 
         let mut unann: Vec<Value> = p.sch_components().map(|(_, c)| &c.designator).chain(b.components.iter().map(|c| &c.designator)).filter(|d| d.ends_with('?')).map(|d| json!(d)).collect();
         unann.dedup();
         // JLCPCB matches parts by LCSC number; without one the assembler guesses from value and footprint.
         let jlc = b.fab.as_ref().and_then(|f| f.rules.as_ref()).is_some_and(|r| r.name.to_ascii_lowercase().contains("jlc"));
-        // The BOM takes an alternate's number from `LCSC Part #` as well.
-        let has_lcsc = |c: &pcb::Component| has(c, "LCSC") || alternates.contains_key(c.designator.as_str()) && has(c, "LCSC Part #");
+        // The BOM takes a number the variant gives from `LCSC Part #` as well.
+        let has_lcsc = |c: &pcb::Component| has(c, "LCSC") || active.is_some_and(|v| v.value(&sch_name(&c.designator), "LCSC Part #").is_some());
         let mut no_lcsc: Vec<&pcb::Component> = b.components.iter().map(|c| &**c).filter(|c| jlc && ordered(c) && !has_lcsc(c) && !c.designator.starts_with("FID")).collect();
         no_lcsc.sort_by_key(|c| json!(format!("{}: no LCSC number", c.designator)).to_string());
-        checks.push(check("lcsc", false, no_lcsc.iter().map(|c| json!(format!("{}: no LCSC number", named(c)))).collect(), &fix(&no_lcsc, "LCSC", "set the supplier number from jlcpcb.com/parts: sch.set_param {\"name\": \"LCSC\", \"value\": \"C98220\"} on the schematic part, then pcb.update_from_schematic; starter parts get one when placed if a confirmed number is known")));
+        checks.push(check("lcsc", false, no_lcsc.iter().map(|c| json!(format!("{}: no LCSC number", named(c, "LCSC")))).collect(), &fix(&no_lcsc, "LCSC", "set the supplier number from jlcpcb.com/parts: sch.set_param {\"name\": \"LCSC\", \"value\": \"C98220\"} on the schematic part, then pcb.update_from_schematic; starter parts get one when placed if a confirmed number is known")));
         checks.push(check("value", false, b.components.iter().filter(|c| ordered(c) && !has(c, "Value") && param(&c.params, "Value").or_else(|| parts.sch_components().find(|(_, k)| k.designator == c.designator).and_then(|(_, k)| param(&k.params, "Value"))).unwrap_or("").trim().is_empty() && !c.designator.starts_with("FID")).map(|c| json!(format!("{}: no Value, so its BOM line has no Comment to check against", c.designator))).collect(), "sch.set_param {\"name\": \"Value\", \"value\": \"10k\"} (or the part name) on the schematic part, then pcb.update_from_schematic"));
         checks.push(check("annotated", true, unann, "sch.tools.annotate {}, then pcb.update_from_schematic"));
 
@@ -657,7 +665,7 @@ cmd!(DESIGN_CHECK, "design.check", "Check Design for Fabrication", "One verdict 
         let mut by_part: BTreeMap<(String, String), Vec<String>> = BTreeMap::new();
         let mut gone: Vec<Value> = vec![];
         // The active variant's alternates are checked in place of the parts they replace.
-        let active = parts.active_variant().filter(|v| v.overrides.iter().any(|(_, q)| q.name.eq_ignore_ascii_case("LibReference")));
+        let active = active.filter(|v| v.overrides.iter().any(|(_, q)| q.name.eq_ignore_ascii_case("LibReference")));
         let channels = active.map(|_| coppercraft_connect::channels::expand(p).channels_of()).unwrap_or_default();
         for (_, c) in p.sch_components() {
             if let Some(id) = super::choosefp::chosen_id(c).filter(|id| s.library.get(id).is_none()) {

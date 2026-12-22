@@ -387,3 +387,114 @@ fn a_board_is_not_ready_while_an_alternate_part_has_no_order_number() {
     let fix = mpn["fix"].as_str().unwrap();
     assert!(fix.contains("sch.set_param {") && fix.contains("project.variant.set_param {"), "{fix}");
 }
+
+/// Rows of a report by designator, with the columns after it.
+fn rows(s: &mut Session, id: &str, variant: &str, columns: &[&str]) -> std::collections::BTreeMap<String, Vec<String>> {
+    let columns: Vec<&str> = ["Designator"].iter().chain(columns).copied().collect();
+    let r = s.run(id, json!({"variant": variant, "columns": columns, "group": false})).unwrap();
+    r["rows"].as_array().unwrap().iter().map(|r| (r[0].as_str().unwrap().to_string(), r.as_array().unwrap()[1..].iter().map(|c| c.as_str().unwrap().to_string()).collect())).collect()
+}
+
+#[test]
+fn a_comment_an_altium_variant_changes_reaches_its_bom() {
+    // Designator, own Value, own Comment, what the variant gives, and the value its BOM shows.
+    type Case = (&'static str, &'static str, &'static str, &'static [(&'static str, &'static str)], &'static str);
+    const CASES: [Case; 8] = [
+        ("R1", "10k", "", &[], "10k"),
+        ("R2", "10k", "", &[("Value", "2k2")], "2k2"),
+        ("R3", "10k", "", &[("Comment", "4k7"), ("Value", "2k2")], "2k2"),
+        ("R4", "10k", "", &[("Comment", "=Value")], "10k"),
+        ("R5", "10k", "", &[("Comment", "=MPN"), ("MPN", "NEW-5")], "NEW-5"),
+        ("R6", "", "10k", &[("Comment", "4k7")], "4k7"),
+        ("R7", "10k", "", &[("Comment", "4k7")], "4k7"),
+        // A comment that names the part, not its value.
+        ("R8", "3.3V", "LM1117", &[("Comment", "LM1117-5")], "LM1117-5"),
+    ];
+    let mut s = Session::default();
+    s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
+    for (i, (d, value, comment, _, _)) in CASES.iter().enumerate() {
+        s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": [format!("{}mil", 1000 * (i + 1)), "2000mil"], "designator": d, "value": "10k", "mpn": "OWN"})).unwrap();
+        for (n, v) in [("Value", value), ("Comment", comment)] {
+            s.run("sch.set_param", json!({"designator": d, "name": n, "value": v})).unwrap();
+        }
+    }
+    for i in &mut s.project.sheets[0].items {
+        if let coppercraft_model::sch::Kind::Component(c) = &mut i.kind {
+            c.params.retain(|p| !(p.value.is_empty() && ["Value", "Comment"].contains(&p.name.as_str())));
+        }
+    }
+    s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+    s.run("pcb.outline.rect", json!({"a": [0, 0], "b": ["90mm", "40mm"]})).unwrap();
+    s.run("pcb.update_from_schematic", json!({})).unwrap();
+    let dir = std::env::temp_dir().join(format!("cc-altium-variant-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let r = s.run("export.altium", json!({"dir": dir})).unwrap();
+    let prj = dir.join(r["files"].as_array().unwrap().iter().filter_map(Value::as_str).find(|f| f.ends_with(".PrjPcb")).unwrap());
+    let given: String = CASES.iter().flat_map(|(d, _, _, g, _)| g.iter().map(move |(n, v)| (d, n, v))).enumerate().map(|(i, (d, n, v))| format!("ParamVariation{0}=ParameterName={n}|VariantValue={v}\r\nParamDesignator{0}={d}\r\n", i + 1)).collect();
+    let text = std::fs::read(&prj).unwrap();
+    std::fs::write(&prj, [&text[..], format!("\r\n[ProjectVariant1]\r\nDescription=Lite\r\nVariationCount=0\r\n{given}").as_bytes()].concat()).unwrap();
+    let mut s = Session::default();
+    s.run("project.import_altium", json!({"path": prj})).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+
+    let base = rows(&mut s, "reports.bill_of_materials", "", &["Value", "Comment"]);
+    let bom = rows(&mut s, "reports.bill_of_materials", "Lite", &["Value", "Comment"]);
+    let pnp = rows(&mut s, "reports.pick_place", "Lite", &[]);
+    let xml = coppercraft_outjob::ipc2581::write(&s.project, 0, Some("Lite"), "2026-12-23T00:00:00", &mut vec![]).unwrap();
+    for (d, value, _, _, want) in CASES {
+        assert_eq!(base[d], [value, value], "{d} in the base design");
+        assert_eq!((&bom[d], pnp[d][0].as_str()), (&vec![want.to_string(); 2], want), "{d}");
+        assert!(xml.contains(&format!("\"{want}\"")), "{d}: {want}");
+    }
+    assert!(!xml.contains("=Value") && !xml.contains("=MPN") && !xml.contains("3.3V"));
+}
+
+/// The LED board, which is ready to order, with R1's own order numbers emptied.
+fn nearly_ready() -> Session {
+    let script: Value = serde_json::from_str(include_str!("../../../examples/usb_led_board.json")).unwrap();
+    let mut s = Session::default();
+    s.run_script(&Value::Array(script.as_array().unwrap().iter().take_while(|c| c["command"] != "project.save").cloned().collect())).unwrap();
+    for n in ["MPN", "LCSC", "Value"] {
+        s.run("sch.set_param", json!({"designator": "R1", "name": n, "value": ""})).unwrap();
+    }
+    s.run("pcb.update_from_schematic", json!({})).unwrap();
+    s
+}
+
+/// The verdict, and the details of the mpn, lcsc and value checks.
+fn order_checks(s: &mut Session) -> (bool, [Value; 3]) {
+    let r = s.run("design.check", json!({})).unwrap();
+    let by = |n: &str| r["checks"].as_array().unwrap().iter().find(|c| c["name"] == n).unwrap()["details"].clone();
+    (r["ready"] == true, [by("mpn"), by("lcsc"), by("value")])
+}
+
+#[test]
+fn design_check_asks_for_the_order_numbers_the_active_variants_bom_needs() {
+    let mut s = nearly_ready();
+    let base = order_checks(&mut s);
+    assert!(!base.0 && base.1.iter().all(|d| d.as_array().unwrap().len() == 1 && d[0].as_str().unwrap().starts_with("R1")), "{base:?}");
+    // Not fitted, so not ordered.
+    s.run("project.variant.add", json!({"name": "Lite", "active": true})).unwrap();
+    assert_eq!(order_checks(&mut s), base);
+    s.run("project.variant.fit", json!({"designators": "R1", "fitted": false})).unwrap();
+    assert_eq!(order_checks(&mut s), (true, [json!([]), json!([]), json!([])]));
+    // Fitted, with what the variant gives it.
+    s.run("project.variant.fit", json!({"designators": "R1", "fitted": true})).unwrap();
+    for (n, v) in [("MPN", "GIVEN-1"), ("LCSC", "C1"), ("Comment", "5.1k")] {
+        assert!(order_checks(&mut s).1.iter().any(|d| d[0].is_string()));
+        s.run("project.variant.set_param", json!({"designator": "R1", "name": n, "value": v})).unwrap();
+    }
+    assert_eq!(order_checks(&mut s), (true, [json!([]), json!([]), json!([])]));
+    s.run("project.variant.set_active", json!({"variant": null})).unwrap();
+    assert_eq!(order_checks(&mut s), base, "the base design is as it was");
+
+    // A number the variant empties, as an Altium project can, is set in the variant.
+    s.run("project.variant.fit", json!({"variant": "Lite", "designators": "R1", "fitted": false})).unwrap();
+    s.project.variants[0].overrides = vec![("R2".into(), coppercraft_model::Param { name: "MPN".into(), value: String::new() })];
+    s.run("project.variant.set_active", json!({"variant": "Lite"})).unwrap();
+    let r = s.run("design.check", json!({})).unwrap();
+    let mpn = r["checks"].as_array().unwrap().iter().find(|c| c["name"] == "mpn").unwrap();
+    assert_eq!(mpn["details"], json!(["R2 (emptied in variant Lite)"]));
+    assert!(mpn["fix"].as_str().unwrap().starts_with("project.variant.set_param {"), "{mpn}");
+}
