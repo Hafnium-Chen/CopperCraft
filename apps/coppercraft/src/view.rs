@@ -1196,11 +1196,11 @@ fn bounds(k: &pcb::Kind, t: Option<&Tess>) -> coppercraft_model::geom::Rect {
         pcb::Kind::Pad(p) => at(p.at, (p.size.x as f64).hypot(p.size.y as f64) as Coord / 2 + 1),
         pcb::Kind::Fill { a, b, .. } => Rect::new(*a, *b),
         pcb::Kind::Region { polygon, .. } => of(&polygon.outline),
-        pcb::Kind::Text(text) => {
-            let r = t.map_or(Rect::EMPTY, |t| of(&t.pts));
+        pcb::Kind::Text(text) => t.map_or_else(|| text_box(text), |tess| {
+            let r = of(&tess.pts);
             let r = if r.is_empty() { Rect::new(text.at, text.at) } else { r };
             r.inflate(text.stroke / 2 + 1)
-        }
+        }),
         pcb::Kind::Pour(p) => of(&p.outline).union(t.map_or(Rect::EMPTY, |t| of(&t.pts))),
         pcb::Kind::Dimension(d) => d.bbox(),
     }
