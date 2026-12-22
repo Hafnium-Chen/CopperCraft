@@ -713,7 +713,7 @@ impl Shell {
                 .collect(),
         );
         // The same markers Tools > Design Rule Check leaves on the board.
-        self.drc = self.pn.drc.as_ref().map(|v| (board, v.iter().map(|f| f.at).collect()));
+        self.drc = Some((board, super::super::checks::drc_markers(&v)));
     }
 
     pub(super) fn pn_rules(&mut self, ui: &mut Ui) {
