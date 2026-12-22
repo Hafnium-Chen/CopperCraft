@@ -397,6 +397,9 @@ impl Shell {
             }
             self.engine("sch.set_property", json!({"items": targets, "props": props}));
         }
+        if let [Sel::Sheet { sheet, id }] = targets.as_slice() {
+            self.pn_sch_net(ui, *sheet, *id);
+        }
         if let [Sel::Sheet { sheet, id }] = self.session.selection.as_slice()
             && matches!(items_kind(&self.session.project, *sheet, *id), Some("Component"))
         {
