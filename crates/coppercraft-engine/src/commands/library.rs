@@ -535,7 +535,7 @@ cmd!(LIB_UPDATE_FROM, "library.update_from", "Update From Library", "Bring the p
         }
         let other = coppercraft_parts::cclib::load(&file).map_err(|e| Error::Refused(format!("cannot read {}: {e}", file.display())))?;
         let own = project_lib(s)?;
-        let mut mine: Vec<coppercraft_parts::Part> = s.project_parts.iter().filter_map(|i| s.library.get(i).cloned()).collect();
+        let mine: Vec<coppercraft_parts::Part> = s.project_parts.iter().filter_map(|i| s.library.get(i).cloned()).collect();
         let (mut changed, mut new, mut same) = (vec![], vec![], vec![]);
         let mut copy = vec![];
         for o in other.into_iter().filter(|o| a.only.is_empty() || a.only.iter().any(|n| n.eq_ignore_ascii_case(&o.id))) {
@@ -555,9 +555,7 @@ cmd!(LIB_UPDATE_FROM, "library.update_from", "Update From Library", "Bring the p
         }
         let copied: Vec<String> = copy.iter().map(|p| p.id.clone()).collect();
         if a.apply && !copy.is_empty() {
-            mine.retain(|m| !copied.contains(&m.id));
-            mine.extend(copy.iter().cloned());
-            coppercraft_parts::cclib::save(&own, &mine).map_err(|e| Error::Refused(e.to_string()))?;
+            coppercraft_parts::cclib::merge_into(&own, copy.iter().cloned()).map_err(|e| Error::Refused(e.to_string()))?;
             for p in copy {
                 s.add_project_part(p);
             }
