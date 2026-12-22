@@ -360,9 +360,10 @@ pub fn board(project: &mut Project, d: &PcbDoc, file: &str, warnings: &mut Vec<S
             pd.layer = side(comp, pd.layer);
             // Altium's top and bottom stacks are board sides; the model's are footprint sides.
             if frames[c].pl.mirror
-                && let Some(bottom) = pd.bottom.replace((pd.shape, pd.size))
+                && let Some((shape, size)) = &mut pd.bottom
             {
-                (pd.shape, pd.size) = bottom;
+                std::mem::swap(&mut pd.shape, shape);
+                std::mem::swap(&mut pd.size, size);
             }
         }
         let netid = pd.net;

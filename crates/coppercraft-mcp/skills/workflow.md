@@ -95,6 +95,7 @@ as the open project, then `project.save`. From a shell: `coppercraft-cli convert
    (`items` defaults to the selection; `"net": null` clears the net). Each field goes to the items it fits.
    Geometry too: tracks take `start`/`end`, arcs `centre`/`radius`/`start_angle`/`end_angle`, vias `at` and
    `from`/`to` copper layers, free pads `at`, `angle`, `name`, `shape`, `plated` and `layer` (pads without a hole).
+   A pad with a different bottom shape keeps it when `size` or `shape` changes; `warnings` names it.
    Select schematic objects by query (the SCH Filter): `sch.select.query {"sheet": 0, "query": "IsComponent and Comment = '10k'"}`
    returns `count` and `items` ({sheet, id, kind, name}) and selects them (`select: false` only counts, `add: true`
    keeps the selection, no `sheet` searches every sheet). It knows ObjectKind ('Net Label'), Designator, Comment,

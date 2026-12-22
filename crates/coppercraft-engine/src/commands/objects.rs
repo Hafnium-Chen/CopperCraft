@@ -12,7 +12,7 @@ pub fn all() -> Vec<&'static Command> {
     vec![&PCB_ITEMS_SET, &EDIT_FIND_SIMILAR, &REPORTS_BOM, &REPORTS_PICK_PLACE]
 }
 
-cmd!(PCB_ITEMS_SET, "pcb.items.set", "Set Object Properties", "Change free board objects (`items`, or the selection), as the Properties panel does. Tracks: `start`, `end`, `width`, `layer`. Arcs: `centre`, `radius`, `start_angle`, `end_angle` (degrees counter-clockwise), `width`, `layer`. Vias: `at`, `diameter`, `hole`, `from` and `to` (copper layers). Free pads: `at`, `angle`, `name`, `size` [x, y], `shape` (round, rect, octagon, roundrect), `layer` (pads without a hole), `hole` and `plated` (pads with one). Any of them: `net` (a name, or null for no net). Only the fields you give change; each one must apply to at least one item. Component pads come from the footprint: use pcb.component.set to change it.", edits: true,
+cmd!(PCB_ITEMS_SET, "pcb.items.set", "Set Object Properties", "Change free board objects (`items`, or the selection), as the Properties panel does. Tracks: `start`, `end`, `width`, `layer`. Arcs: `centre`, `radius`, `start_angle`, `end_angle` (degrees counter-clockwise), `width`, `layer`. Vias: `at`, `diameter`, `hole`, `from` and `to` (copper layers). Free pads: `at`, `angle`, `name`, `size` [x, y], `shape` (round, rect, octagon, roundrect), `layer` (pads without a hole), `hole` and `plated` (pads with one); `size` and `shape` set the top of a pad whose bottom is different, and `warnings` says so. Any of them: `net` (a name, or null for no net). Only the fields you give change; each one must apply to at least one item. Component pads come from the footprint: use pcb.component.set to change it.", edits: true,
     example: json!({"items": [{"in": "board", "board": 0, "id": 40}], "width": "0.4mm", "layer": "bottom"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -46,6 +46,7 @@ cmd!(PCB_ITEMS_SET, "pcb.items.set", "Set Object Properties", "Change free board
         }
         let mut hit = |k: &str| given.iter_mut().filter(|g| g.0 == k).for_each(|g| g.2 = true);
         let mut changed = 0;
+        let mut warnings = vec![];
         for sel in items {
             let Sel::Board { board, id } = sel else { return Err(Error::Refused("pcb.items.set works on board items; for schematic items use sch.set_property".into())) };
             let b = board_mut(s, board)?;
@@ -109,6 +110,9 @@ cmd!(PCB_ITEMS_SET, "pcb.items.set", "Set Object Properties", "Change free board
                     if let Some(x) = a.angle { (p.angle, _) = (x.rem_euclid(360.0), hit("angle")); }
                     if let Some(x) = &a.name { (p.name, _) = (x.trim().to_string(), hit("name")); }
                     if let Some(x) = a.shape { (p.shape, _) = (x.pad(), hit("shape")); }
+                    if (a.size.is_some() || a.shape.is_some()) && let Some((shape, z)) = p.bottom.filter(|b| *b != (p.shape, p.size)) {
+                        warnings.push(format!("pad {id} ({}) has its own bottom shape, still {shape:?} {:.3} x {:.3} mm: only its top changed (for the same shape on both sides, delete it and place it again with pcb.place.pad)", p.name, z.x as f64 / 1e6, z.y as f64 / 1e6));
+                    }
                     match &mut p.hole {
                         Some(h) => {
                             if let Some(x) = &a.hole { (h.diameter, _) = (x.0, hit("hole")); }
@@ -146,7 +150,11 @@ cmd!(PCB_ITEMS_SET, "pcb.items.set", "Set Object Properties", "Change free board
         if let Some((k, what, _)) = given.iter().find(|g| !g.2) {
             return Err(Error::Refused(format!("none of the items takes `{k}` (it is for {what}): select those first")));
         }
-        Ok(json!({"changed": changed}))
+        let mut out = json!({"changed": changed});
+        if !warnings.is_empty() {
+            out["warnings"] = json!(warnings);
+        }
+        Ok(out)
     });
 
 /// `"net": null` means no net; a missing `net` means unchanged.
