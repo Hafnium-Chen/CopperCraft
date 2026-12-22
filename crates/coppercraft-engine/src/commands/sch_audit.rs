@@ -202,16 +202,20 @@ cmd!(FOOTPRINT_SET, "sch.tools.footprint_manager.set", "Set Footprint", "Give co
         let set_board_component = s.command("pcb.component.set").expect("registered PCB component command").run;
         let mut on_board = vec![];
         for bi in 0..s.project.boards.len() {
-            for d in &changed {
-                if s.project.boards[bi].components.iter().any(|c| c.designator == *d) {
+            for drawn in &changed {
+                // A sheet used several times gives one board part for each channel.
+                for d in coppercraft_connect::channels::names(&s.project, drawn) {
+                    if !s.project.boards[bi].components.iter().any(|c| c.designator == d) {
+                        continue;
+                    }
                     set_board_component(s, json!({"board": bi, "designator": d, "footprint": part.id}))?;
-                    let trust = s.project.sch_components().find(|(_, c)| c.designator == *d).and_then(|(_, c)| coppercraft_model::param(&c.params, "Verified").map(str::to_string));
+                    let trust = s.project.sch_components().find(|(_, c)| c.designator == *drawn).and_then(|(_, c)| coppercraft_model::param(&c.params, "Verified").map(str::to_string));
                     if let Some(trust) = trust
-                        && let Some(c) = s.project.boards[bi].components.iter_mut().find(|c| c.designator == *d)
+                        && let Some(c) = s.project.boards[bi].components.iter_mut().find(|c| c.designator == d)
                     {
                         set_param(&mut c.params, "Verified", &trust);
                     }
-                    on_board.push(d.clone());
+                    on_board.push(d);
                 }
             }
         }
