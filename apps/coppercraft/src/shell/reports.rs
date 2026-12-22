@@ -24,6 +24,8 @@ pub(super) struct State {
     cell: Option<(usize, String)>,
     edits: std::collections::HashMap<String, String>,
     alt: String,
+    /// The Variant Management rows, with the edit count they were worked out at.
+    rows: Option<(u64, Value)>,
     /// Measure Distance: the first point, and the second once it is clicked.
     measure: Option<(Option<Point>, Option<Point>)>,
     /// Design > Templates: the sheet template picker is open.
@@ -330,7 +332,13 @@ impl Shell {
         }
         let mut open = true;
         let mut run: Vec<(&str, Value)> = vec![];
-        let xref = self.session.run("reports.component_cross_reference", json!({})).unwrap_or_default();
+        // Worked out once per edit: a design with repeated sheets is compiled for it.
+        let edits = self.session.edits;
+        if self.rep.rows.as_ref().is_none_or(|x| x.0 != edits) {
+            self.rep.rows = Some((edits, self.session.run("reports.component_cross_reference", json!({})).unwrap_or_default()));
+        }
+        let xref = self.rep.rows.as_ref().map(|x| x.1.clone()).unwrap_or_default();
+        let picked = self.rep.cell.as_ref().map(|x| x.1.clone()).map(|d| (self.sheet_netlist().drawn_names.get(&d).unwrap_or(&d).clone(), d));
         let project = &self.session.project;
         let r = &mut self.rep;
         r.sel = r.sel.min(project.variants.len().saturating_sub(1));
@@ -441,8 +449,8 @@ impl Shell {
                 return;
             };
             let v = &project.variants[r.sel];
-            let parts = coppercraft_connect::channels::parts(project).project;
-            let Some(c) = parts.sch_components().map(|(_, c)| c).find(|c| c.designator == d) else { return };
+            // The drawn part has the parameters of each channel's part. One picked this frame shows on the next.
+            let Some(c) = project.sch_components().map(|(_, c)| c).find(|c| picked.as_ref().is_some_and(|(drawn, of)| *of == d && c.designator == *drawn)) else { return };
             ui.separator();
             ui.horizontal(|ui| {
                 ui.strong(format!("{d} in {}", v.name));
