@@ -845,7 +845,7 @@ mod tests {
             params: vec![coppercraft_model::Param { name: "Comment".into(), value: "10k".into() }],
             footprints: vec!["R0603".into()],
             unique_id: "ABCDEFGH".into(),
-            shown: None,
+            shown: None, attrs: Default::default(),
         }
     }
 

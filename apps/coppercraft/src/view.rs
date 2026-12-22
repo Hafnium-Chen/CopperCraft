@@ -1985,7 +1985,7 @@ mod tests {
             designator: designator.to_string(), part: 1, part_count: 1,
             placement: coppercraft_model::geom::Placement { at: at - pin.hot(), rotation: 0.0, mirror: false },
             symbol, lib_ref: String::new(), description: String::new(), params: vec![], footprints: vec![],
-            unique_id: String::new(), shown: None,
+            unique_id: String::new(), shown: None, attrs: Default::default(),
         }) }
     }
 
@@ -2207,7 +2207,7 @@ mod tests {
             description: String::new(),
             params: ["Designator=R1", "Comment=10k", "Mfr=Acme", "Tol=1%"].iter().map(|kv| { let (n, v) = kv.split_once('=').unwrap(); coppercraft_model::Param { name: n.into(), value: v.into() } }).collect(),
             footprints: vec![],
-            unique_id: String::new(),
+            unique_id: String::new(), attrs: Default::default(),
             shown,
         };
         let xf = Xf { screen: Pos2::new(200.0, 200.0), centre: Pos2::new(0.0, 0.0), zoom: 1.0 };

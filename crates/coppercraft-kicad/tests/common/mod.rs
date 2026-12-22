@@ -59,7 +59,7 @@ pub fn resistor(designator: &str, value: &str, at: Point, uid: &str) -> sch::Com
         params: vec![Param { name: "Value".into(), value: value.into() }, Param { name: "Tolerance".into(), value: "1%".into() }],
         footprints: vec!["R_0805".into()],
         unique_id: uid.into(),
-        shown: None,
+        shown: None, attrs: Default::default(),
     }
 }
 

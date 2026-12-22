@@ -874,7 +874,7 @@ mod tests {
         s.run("sch.sheet.add", json!({"name": "A"})).unwrap();
         let comp = |d: &str, y: i64| sch::Kind::Component(sch::Component {
             designator: d.into(), part: 1, part_count: 1, placement: coppercraft_model::geom::Placement { at: pt(0, y), ..Default::default() }, symbol: Default::default(),
-            lib_ref: "RES".into(), description: String::new(), params: vec![], footprints: vec![], unique_id: String::new(), shown: None,
+            lib_ref: "RES".into(), description: String::new(), params: vec![], footprints: vec![], unique_id: String::new(), shown: None, attrs: Default::default(),
         });
         for (d, y) in [("R1", 0), ("R?", 10), ("R?", 20), ("C?", 0)] {
             push_sch(&mut s, 0, comp(d, y)).unwrap();

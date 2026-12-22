@@ -575,7 +575,7 @@ mod tests {
                 params: vec![],
                 footprints: vec![part.footprint.name],
                 unique_id: String::new(),
-                shown: None,
+                shown: None, attrs: Default::default(),
             }),
         });
     }

@@ -294,7 +294,7 @@ mod tests {
     }
     fn res(s: &mut sch::Sheet, d: &str, at: (f64, f64)) {
         let part = coppercraft_parts::Library::default().get("RES-0603").unwrap().clone();
-        push(s, Kind::Component(sch::Component { designator: d.into(), part: 1, part_count: 1, placement: Placement { at: pt(mil(at.0), mil(at.1)), rotation: 0.0, mirror: false }, symbol: part.symbol, lib_ref: part.id, description: String::new(), params: vec![], footprints: vec![], unique_id: String::new(), shown: None }));
+        push(s, Kind::Component(sch::Component { designator: d.into(), part: 1, part_count: 1, placement: Placement { at: pt(mil(at.0), mil(at.1)), rotation: 0.0, mirror: false }, symbol: part.symbol, lib_ref: part.id, description: String::new(), params: vec![], footprints: vec![], unique_id: String::new(), shown: None, attrs: Default::default() }));
     }
     fn wire(s: &mut sch::Sheet, pts: &[(f64, f64)]) {
         push(s, Kind::Wire { points: pts.iter().map(|p| pt(mil(p.0), mil(p.1))).collect() });

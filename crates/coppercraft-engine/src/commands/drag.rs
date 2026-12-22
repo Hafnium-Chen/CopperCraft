@@ -82,6 +82,20 @@ struct SchDragArgs {
     about: Option<P>,
 }
 
+/// A component whose Properties Locked box is ticked stays where it is until it is unticked.
+pub(super) fn refuse_locked(s: &Session, items: &[Sel]) -> Result<()> {
+    for sel in items {
+        let Sel::Sheet { sheet, id } = *sel else { continue };
+        let Some(item) = s.project.sheets.get(sheet).and_then(|sh| sh.items.iter().find(|i| i.id == Id(id))) else { continue };
+        if let sch::Kind::Component(c) = &item.kind
+            && c.attrs.locked
+        {
+            return Err(Error::Refused(format!("{} is locked (untick Locked in its Properties to move it)", c.designator)));
+        }
+    }
+    Ok(())
+}
+
 cmd!(SCH_DRAG, "sch.drag", "Drag", "Move `items` (or the selection) by dx, dy, dragging the ends of wires attached to moved pins and ports, and of wires teed onto a moved wire, so the wires stay square. With `angle` (degrees counter-clockwise) or `mirror` (\"x\" swaps left and right, \"y\" top and bottom) about `about` it turns or flips them instead, the wires still following, as Space, X and Y do in the middle of an Altium drag.", edits: true,
     example: json!({"dx": "100mil", "dy": 0}),
     run: |s, v| {
@@ -104,6 +118,7 @@ cmd!(SCH_DRAG, "sch.drag", "Drag", "Move `items` (or the selection) by dx, dy, d
             None => p + d,
         };
         let items = targets(s, a.t)?;
+        refuse_locked(s, &items)?;
         // Every connection point of what moves, before it moves.
         let mut ends: Vec<(usize, Point)> = vec![];
         let mut segs: Vec<(usize, Point, Point)> = vec![];
@@ -412,6 +427,24 @@ mod tests {
         let id = r1.id.0;
         s.run("pcb.drag", json!({"items": [{"in": "board", "board": 0, "id": id}], "dx": 0, "dy": "1mm"})).unwrap();
         assert!(on_pads(&s) >= 2, "both R1 tracks follow the pads");
+    }
+
+    #[test]
+    fn a_locked_part_refuses_to_move_and_the_type_is_set() {
+        let mut s = Session::default();
+        s.run("sch.sheet.add", json!({"name": "A"})).unwrap();
+        let part = s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["1000mil", "1000mil"]})).unwrap();
+        let id = part["id"].clone();
+        s.run("sch.set_property", json!({"sheet": 0, "id": id, "props": {"locked": true, "type": "Net Tie"}})).unwrap();
+        let item = |s: &Session| match &s.project.sheets[0].items[0].kind {
+            sch::Kind::Component(c) => c.attrs,
+            _ => unreachable!(),
+        };
+        assert!(item(&s).locked && item(&s).kind == sch::PartType::NetTie);
+        let moved = s.run("sch.drag", json!({"items": [{"in": "sheet", "sheet": 0, "id": id}], "dx": "100mil", "dy": 0}));
+        assert!(moved.unwrap_err().to_string().contains("locked"));
+        s.run("sch.set_property", json!({"sheet": 0, "id": id, "name": "locked", "value": false})).unwrap();
+        s.run("sch.drag", json!({"items": [{"in": "sheet", "sheet": 0, "id": id}], "dx": "100mil", "dy": 0})).unwrap();
     }
 
     #[test]

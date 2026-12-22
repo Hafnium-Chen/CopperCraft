@@ -45,6 +45,14 @@ const POWER_STYLES: &[(&str, &str)] = &[
     ("Signal Ground", "\"signal_ground\""),
     ("Earth", "\"earth\""),
 ];
+const PART_TYPES: &[(&str, &str)] = &[
+    ("Standard", "\"Standard\""),
+    ("Mechanical", "\"Mechanical\""),
+    ("Graphical", "\"Graphical\""),
+    ("Net Tie", "\"Net Tie\""),
+    ("Standard (No BOM)", "\"Standard (No BOM)\""),
+    ("Jumper", "\"Jumper\""),
+];
 const SIDES: &[(&str, &str)] = &[("Left", "\"left\""), ("Right", "\"right\""), ("Top", "\"top\""), ("Bottom", "\"bottom\"")];
 const JUSTIFY: &[(&str, &str)] = &[
     ("Bottom Left", "\"bottom_left\""),
@@ -97,6 +105,8 @@ fn fields(item: &sch::Item, mm: bool) -> Vec<Field> {
                 f(g, "Part", "", Ed::Info, format!("{} of {}", c.part, c.part_count));
             }
             f(g, "Library Reference", "", Ed::Info, c.lib_ref.clone());
+            f(g, "Type", "type", Ed::Pick(PART_TYPES), lit(json!(c.attrs.kind.label())));
+            f(g, "Locked", "locked", Ed::Check, c.attrs.locked.to_string());
             turn = Some((angle(c.placement.rotation), "rotation"));
         }
         sch::Kind::Wire { points } | sch::Kind::Bus { points } | sch::Kind::SignalHarness { points, .. } => {

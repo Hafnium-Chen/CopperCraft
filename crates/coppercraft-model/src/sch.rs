@@ -397,6 +397,54 @@ pub struct Component {
     /// automatic layout: designator above, comment below. With a list, exactly those draw.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shown: Option<Vec<crate::params::ParamText>>,
+    /// Altium's part Type and the lock on its position.
+    #[serde(default, skip_serializing_if = "PartAttrs::is_default")]
+    pub attrs: PartAttrs,
+}
+
+/// What kind of part a component is, as Altium's component Type: it decides how the BOM and the
+/// board treat it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PartType {
+    #[default]
+    Standard,
+    Mechanical,
+    Graphical,
+    NetTie,
+    StandardNoBom,
+    Jumper,
+}
+
+impl PartType {
+    pub const ALL: [PartType; 6] = [PartType::Standard, PartType::Mechanical, PartType::Graphical, PartType::NetTie, PartType::StandardNoBom, PartType::Jumper];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            PartType::Standard => "Standard",
+            PartType::Mechanical => "Mechanical",
+            PartType::Graphical => "Graphical",
+            PartType::NetTie => "Net Tie",
+            PartType::StandardNoBom => "Standard (No BOM)",
+            PartType::Jumper => "Jumper",
+        }
+    }
+}
+
+/// The Properties-panel attributes of a placed component that do not draw: its Type and whether
+/// its position is locked against moves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct PartAttrs {
+    #[serde(default)]
+    pub kind: PartType,
+    #[serde(default)]
+    pub locked: bool,
+}
+
+impl PartAttrs {
+    pub fn is_default(&self) -> bool {
+        *self == PartAttrs::default()
+    }
 }
 
 /// A symbol drawn in its own frame: pins and graphics before the component's placement.

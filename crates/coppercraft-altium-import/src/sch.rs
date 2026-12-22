@@ -678,6 +678,6 @@ pub(crate) fn component(objs: &[Record], children: &[Vec<usize>], i: usize, font
         footprints: footprints.into_iter().map(|(_, n)| n).collect(),
         unique_id: text(r, "UNIQUEID"),
         // Exactly the texts Altium shows, each where and as Altium draws it.
-        shown: Some(shown),
+        shown: Some(shown), attrs: Default::default(),
     }
 }
