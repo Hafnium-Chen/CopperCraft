@@ -345,7 +345,7 @@ pub(crate) fn follow(before: &coppercraft_model::Project, project: &mut coppercr
                 pcb::Kind::Arc { arc, width, .. } => arc.bbox().inflate(width / 2),
                 pcb::Kind::Via(v) => Rect::new(v.at, v.at).inflate(v.diameter / 2),
                 pcb::Kind::Pad(p) => Rect::new(p.at, p.at).inflate(p.size.x.max(p.size.y) / 2),
-                pcb::Kind::Fill { a, b, .. } => pts(&[*a, *b]),
+                pcb::Kind::Fill { a, b, angle, .. } => pts(&coppercraft_model::outline::fill_ring(*a, *b, *angle)),
                 pcb::Kind::Region { polygon, .. } => polygon.bbox(),
                 pcb::Kind::Pour(_) | pcb::Kind::Text(_) | pcb::Kind::Dimension(_) => Rect::EMPTY,
             }
@@ -618,5 +618,30 @@ mod tests {
             }
         }
         assert!(pads >= 1, "the LED board has a GND pad on top");
+    }
+
+    #[test]
+    fn moving_a_turned_fill_beside_a_pour_repours_it() {
+        use coppercraft_model::pcb;
+        let mut s = Session::default();
+        s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+        s.run("pcb.outline.rect", json!({"a": [0, 0], "b": ["40mm", "50mm"]})).unwrap();
+        s.run("pcb.pour.add", json!({"layer": "top", "points": [["1mm", "1mm"], ["25mm", "1mm"], ["25mm", "20mm"], ["1mm", "20mm"]]})).unwrap();
+        // Square to the board it stays well above the pour; turned, its lower end reaches into it.
+        let fill = s.run("pcb.place.fill", json!({"board": 0, "a": ["5mm", "34.5mm"], "b": ["25mm", "35.5mm"]})).unwrap()["id"].as_u64().unwrap();
+        for i in s.project.boards[0].items.iter_mut() {
+            if let pcb::Kind::Fill { angle, .. } = &mut i.kind {
+                *angle = 45.0;
+            }
+        }
+        s.follow_pours = true;
+        s.run("edit.move", json!({"items": [{"in": "board", "board": 0, "id": fill}], "dx": 0, "dy": "-8mm"})).unwrap();
+        let filled = |s: &Session| s.project.boards[0].items.iter().find_map(|i| match &i.kind {
+            pcb::Kind::Pour(p) => Some(p.fill.clone()),
+            _ => None,
+        }).unwrap();
+        let followed = filled(&s);
+        s.run("pcb.pour.repour", json!({"board": 0})).unwrap();
+        assert!(followed == filled(&s), "the pour kept copper a full repour takes away");
     }
 }
