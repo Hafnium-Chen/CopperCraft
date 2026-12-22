@@ -604,7 +604,10 @@ impl Shell {
                 self.st_open(board);
                 return;
             }
-            "pcb.design.classes" if self.kind() == DocKind::Pcb => self.pn.classes_open = true,
+            "pcb.design.classes" if self.kind() == DocKind::Pcb => {
+                self.pn.classes_open = true;
+                return;
+            }
             // File > New > Output Job from Template, Design > Import Rules from Template.
             c if c.starts_with("template.") => {
                 if let Some((kind, name)) = c["template.".len()..].split_once('.')

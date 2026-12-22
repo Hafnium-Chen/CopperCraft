@@ -1036,7 +1036,7 @@ mod tests {
         shell.active = shell.docs.iter().position(|doc| doc.kind == DocKind::Schematic).unwrap();
         shell.dock_show("view.panel.projects");
         let screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 800.0)));
-        let _ = ctx.run_ui(egui::RawInput { screen_rect, ..Default::default() }, |ui| shell.docks(ui, |shell, ui, _, blocked| shell.canvas(ui, blocked)));
+        ctx.run_ui(egui::RawInput { screen_rect, ..Default::default() }, |ui| shell.docks(ui, |shell, ui, _, blocked| shell.canvas(ui, blocked))).textures_delta.clear();
         let docking = shell.docking.as_mut().unwrap();
         let frame = docking.host.frame().unwrap();
         let projects = InstanceId::new("view.panel.projects").unwrap();
@@ -1059,6 +1059,8 @@ mod tests {
     fn allow_dock_removes_the_drop_targets_of_a_barred_side() {
         let ctx = egui::Context::default();
         let mut shell = Shell::new(&ctx, None);
+        let screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 800.0)));
+        ctx.run_ui(egui::RawInput { screen_rect, ..Default::default() }, |ui| shell.docks(ui, |shell, ui, _, blocked| shell.canvas(ui, blocked))).textures_delta.clear();
         let docking = shell.docking.as_mut().unwrap();
         let models = Models("sch");
         let projects = InstanceId::new("view.panel.projects").unwrap();

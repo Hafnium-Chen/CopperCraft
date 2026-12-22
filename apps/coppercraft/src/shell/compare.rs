@@ -401,6 +401,7 @@ mod tests {
         let mut s = Shell::new(&egui::Context::default(), None);
         s.session.run("sch.sheet.add", json!({"name": "Second"})).unwrap();
         s.session.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["1000mil", "1000mil"], "designator": "R1"})).unwrap();
+        s.rebuild_docs();
         s.active = s.docs.iter().position(|d| d.kind == DocKind::Schematic && d.index == 1).expect("the second sheet is open");
         s.dispatch("project.show_differences");
         let c = s.cmp.chooser.as_ref().expect("Show Differences asks what to compare");
