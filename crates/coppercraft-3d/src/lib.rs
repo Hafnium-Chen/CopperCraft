@@ -17,7 +17,7 @@ use coppercraft_model::pcb;
 pub use solidcraft_viewport::{Camera, Rgb, Scene, SceneMesh, StandardView};
 use solidcraft_viewport::vec::Bounds;
 
-pub use bodies::{Body3d, ModelRef, Models, NoModels, Source, Xf};
+pub use bodies::{Body3d, ModelRef, ModelStatus, Models, NoModels, Source, Xf};
 pub use board::{Look, Material};
 
 /// What a piece of the 3D board is.

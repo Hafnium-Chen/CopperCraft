@@ -672,7 +672,8 @@ pub struct Placed {
 /// The component's model placed on the board, if it has one that can be read.
 pub fn placed(c: &Component, frame: &Frame, models: &dyn Models) -> Option<Placed> {
     let (r, b) = model_of(c)?;
-    Some(place(c, frame, r.clone(), b, models.mesh(&r)?))
+    let mesh = models.mesh(&r)?;
+    Some(place(c, frame, r, b, mesh))
 }
 
 pub(crate) fn place(c: &Component, frame: &Frame, r: ModelRef, b: Option<&pcb::Body>, mesh: Arc<Mesh>) -> Placed {
