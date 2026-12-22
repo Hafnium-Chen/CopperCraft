@@ -52,6 +52,7 @@ fn out_of_date_pours_are_never_exported() {
         ("export.gerbers", json!({"dir": dir.join("stale")})),
         ("export.ipc2581", json!({"path": dir.join("stale/t.xml")})),
         ("outjob.run", json!({"dir": dir.join("stale")})),
+        ("export.kicad", json!({"dir": dir.join("stale")})),
     ] {
         let err = s.run(id, params).expect_err(id).to_string();
         assert!(err.contains("GND plane") && err.contains("pcb.pour.repour"), "{id}: {err}");
@@ -60,5 +61,6 @@ fn out_of_date_pours_are_never_exported() {
 
     s.run("pcb.pour.repour", json!({"board": 0})).unwrap();
     s.run("export.gerbers", json!({"dir": dir.join("stale")})).unwrap();
+    s.run("export.kicad", json!({"dir": dir.join("stale")})).unwrap();
     std::fs::remove_dir_all(&dir).ok();
 }
