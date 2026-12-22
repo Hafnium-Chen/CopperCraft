@@ -876,6 +876,8 @@ mod tests {
             ("export.pdf.assembly", json!({"path": dir.join("asm.pdf")})),
             ("outjob.run", json!({"dir": dir})),
             ("reports.test_point_report", json!({"dir": dir})),
+            ("export.ipc2581", json!({"path": dir})),
+            ("export.step", json!({"path": dir})),
             ("pcb.drc", json!({})),
             ("design.check", json!({})),
         ] {
@@ -925,5 +927,92 @@ mod tests {
         let e = s.run("pcb.panel.auto", json!({"board": pi, "cols": 2})).unwrap_err().to_string();
         assert!(e.contains("delete or move them first"), "{e}");
         assert_eq!(s.project.boards[pi].stack.copper_count(), 4);
+    }
+
+    /// Two boards with different mask and paste rules in one panel: each copy's pads keep their own
+    /// board's openings, a pad's own expansion still wins, and the rails follow the panel's rules.
+    #[test]
+    fn copies_keep_their_boards_mask_and_paste_expansion() {
+        use coppercraft_model::geom::{BoardPlacement, Point, mm, pt};
+        use coppercraft_model::pcb::{Board, Component, Expansion, Footprint, Item, Kind, Layer, Pad, PadShape, Rule, RuleKind};
+        let pad = |id: u64, dia: f64, expansion: Expansion| Item {
+            id: coppercraft_model::Id(id),
+            origin: None,
+            net: None,
+            kind: Kind::Pad(Pad { name: "1".into(), at: pt(mm(10.0), mm(10.0)), angle: 0.0, layer: Layer::Copper(0), shape: PadShape::Round, size: pt(mm(dia), mm(dia)), bottom: None, expansion, hole: None, net: None }),
+        };
+        let rules = |b: &mut Board, mask: &str, paste: &str| {
+            for (kind, v) in [(RuleKind::SolderMaskExpansion, mask), (RuleKind::PasteMaskExpansion, paste)] {
+                b.rules.retain(|r| r.kind() != kind);
+                let mut r = Rule::new(kind, "expansion", 1);
+                r.set("EXPANSION", v);
+                b.rules.push(r);
+            }
+        };
+        let mut s = rect_board();
+        s.run("pcb.board.add", json!({"name": "S"})).unwrap();
+        s.run("pcb.outline.rect", json!({"board": 1, "a": [0, 0], "b": ["30mm", "20mm"]})).unwrap();
+        let r = &mut s.project.boards[0];
+        rules(r, "0.1mm", "-0.1mm");
+        r.items.push(pad(9001, 1.0, Expansion::default()).into());
+        r.items.push(pad(9002, 3.0, Expansion { mask: Some(mm(0.01)), paste: None }).into());
+        let b = &mut s.project.boards[1];
+        rules(b, "0.2mm", "-0.2mm");
+        let footprint = Footprint { name: "P".into(), items: vec![pad(9003, 2.2, Expansion::default())], ..Default::default() };
+        let placement = BoardPlacement { at: Point::ZERO, rotation: 0.0, mirror: false };
+        b.components.push(Component { id: coppercraft_model::Id(9004), origin: None, designator: "U1".into(), placement, footprint, params: vec![], unique_id: "u".into(), locked: false }.into());
+        let pi = s.run("pcb.panel.new", json!({"board": 0, "cols": 2})).unwrap()["board"].as_u64().unwrap() as usize;
+        s.run("pcb.place.embedded_board", json!({"board": pi, "child": "S", "at": ["100mm", 0]})).unwrap();
+        let p = &mut s.project.boards[pi];
+        rules(p, "0.35mm", "-0.3mm");
+        p.items.push(pad(9005, 5.0, Expansion::default()).into());
+        let fiducial = p.items.iter().find_map(|i| match &i.kind {
+            Kind::Pad(p) if p.name == "Fiducial" => Some(p.size.x + 2 * p.expansion.mask.unwrap()),
+            _ => None,
+        });
+        let panel_rules = p.rules.clone();
+
+        let flat = coppercraft_model::panel::flatten(&s.project, pi).unwrap();
+        assert_eq!(flat.rules, panel_rules);
+        let dir = std::env::temp_dir().join(format!("coppercraft-panel-mask-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let g = s.run("export.gerbers", json!({"board": pi, "dir": dir})).unwrap();
+        let circles = |layer: &str| {
+            let f = g["files"].as_array().unwrap().iter().map(|f| f.as_str().unwrap()).find(|f| f.contains(layer)).unwrap_or_else(|| panic!("{g}"));
+            let t = std::fs::read_to_string(dir.join(f)).unwrap();
+            let mut v: Vec<i64> = t.lines().filter(|l| l.starts_with("%ADD")).filter_map(|l| l.split_once("C,")?.1.trim_end_matches("*%").parse::<f64>().ok()).map(mm).collect();
+            v.sort();
+            v
+        };
+        // The 1 mm pad and the 3 mm pad with its own mask are on R, the 2.2 mm one on S's part, the
+        // 5 mm one on the panel itself, whose 0.6 mm mouse bites and 2 mm tooling holes
+        // open by its rule too.
+        let mut want: Vec<i64> = [1.2, 3.02, 2.6, 5.7, 1.3, 2.7].map(mm).into();
+        want.push(fiducial.unwrap());
+        want.sort();
+        assert_eq!(circles("F_Mask"), want);
+        assert_eq!(circles("F_Paste"), [0.8, 1.8, 2.8, 4.4].map(mm));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ipc2581_and_step_cover_every_copy() {
+        let mut s = led();
+        let n = s.project.boards[0].components.len();
+        let d = s.project.boards[0].components[0].designator.clone();
+        let pi = s.run("pcb.panel.new", json!({"board": 0, "cols": 2})).unwrap()["board"].clone();
+        let dir = std::env::temp_dir().join(format!("coppercraft-panel-ipc-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let r = s.run("export.ipc2581", json!({"board": pi, "path": dir})).unwrap();
+        assert_eq!(r["components"], 2 * n, "{r}");
+        let x = std::fs::read_to_string(r["path"].as_str().unwrap()).unwrap();
+        assert_eq!(x.matches("<Component ").count(), 2 * n);
+        let r = s.run("export.step", json!({"board": pi, "path": dir})).unwrap();
+        let step = std::fs::read_to_string(r["path"].as_str().unwrap()).unwrap();
+        for k in 1..=2 {
+            assert!(x.contains(&format!("\"{d}_{k}\"")), "IPC-2581 has no {d}_{k}");
+            assert!(step.contains(&format!("'{d}_{k}'")), "STEP has no {d}_{k}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
