@@ -74,11 +74,19 @@ pub fn export(project: &Project, source: &Path, dir: &Path) -> Result<Report, Er
 pub fn render(project: &Project, source: &Path) -> Result<(Vec<(String, Vec<u8>)>, Report), Error> {
     let src_dir = source.parent().unwrap_or(Path::new(".")).to_path_buf();
     let mut rel: Vec<PathBuf> = vec![];
+    let mut changed_params = None;
     match ext(source).as_str() {
         "prjpcb" => {
             let text = std::fs::read(source).map_err(io(source))?;
             rel.push(PathBuf::from(file_name(source)));
-            for d in crate::prj::Prj::parse(&String::from_utf8_lossy(&text)).documents() {
+            let prj = crate::prj::Prj::parse(&String::from_utf8_lossy(&text));
+            // The project file is copied as it is, so say when its parameters no longer match.
+            let mut was = Project::new("");
+            prj.apply(&mut was);
+            if was.params != project.params {
+                changed_params = Some(format!("{}: changed project parameters (the Net Identifier Scope and ERC settings are among them) are not written back to the .PrjPcb yet: change them in Altium under Project Options", file_name(source)));
+            }
+            for d in prj.documents() {
                 let r = PathBuf::from(d.replace('\\', "/"));
                 if src_dir.join(&r).is_file() {
                     rel.push(r);
@@ -106,6 +114,7 @@ pub fn render(project: &Project, source: &Path) -> Result<(Vec<(String, Vec<u8>)
         }
     }
     let mut report = Report::default();
+    report.warnings.extend(changed_params);
     let mut files = vec![];
     for r in rel {
         let from = src_dir.join(&r);

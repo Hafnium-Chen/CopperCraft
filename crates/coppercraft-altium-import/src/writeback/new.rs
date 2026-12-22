@@ -80,6 +80,10 @@ pub fn render_new(project: &Project) -> Result<(Vec<(String, Vec<u8>)>, Report),
             text.push_str(&format!("[Parameter{}]\r\nName={}\r\nValue={}\r\n", k + 1, p.name, p.value));
         }
     }
+    let scope = coppercraft_connect::net_scope(project);
+    if scope != coppercraft_connect::NetScope::Automatic {
+        report.warnings.push(format!("{prj}: the Net Identifier Scope ({}) is not written as Altium's own setting, so Altium opens the project as Automatic and nets may join or split differently: set it in Altium under Project Options > Options", scope.name()));
+    }
     files.insert(0, (prj, text.into_bytes()));
     report.files = files.iter().map(|(f, _)| f.clone()).collect();
     Ok((files, report))
