@@ -360,6 +360,30 @@ mod tests {
     }
 
     #[test]
+    fn update_pcb_embeds_no_model_for_a_part_already_on_the_board() {
+        let (mut s, dir) = project("unused-model");
+        part(&mut s);
+        s.run("part.save", json!({"part": "BOX-1"})).unwrap();
+        s.run("sch.place.part", json!({"sheet": 0, "part": "BOX-1", "at": ["1000mil", "1000mil"]})).unwrap();
+        s.run("sch.tools.annotate", json!({})).unwrap();
+        s.run("pcb.update_from_schematic", json!({})).unwrap();
+        // The part gains a model after it was placed: the placed footprint keeps its own bodies.
+        std::fs::write(dir.join("late.step"), STEP).unwrap();
+        s.run("part.model.set", json!({"part": "BOX-1", "path": "late.step"})).unwrap();
+        s.run("part.save", json!({"part": "BOX-1"})).unwrap();
+        s.run("pcb.update_from_schematic", json!({})).unwrap();
+        assert!(s.project.models.is_empty(), "nothing on the board uses it");
+        // A part that is added gets it.
+        s.run("sch.place.part", json!({"sheet": 0, "part": "BOX-1", "at": ["2000mil", "1000mil"]})).unwrap();
+        s.run("sch.tools.annotate", json!({})).unwrap();
+        s.run("pcb.update_from_schematic", json!({})).unwrap();
+        assert_eq!(s.project.models.len(), 1);
+        let used = s.project.boards[0].components.iter().filter(|c| c.footprint.bodies.iter().any(|b| b.model == Some(s.project.models[0].id))).count();
+        assert_eq!(used, 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn a_step_model_is_copied_beside_the_library_and_reaches_the_board() {
         let (mut s, dir) = project("part-model");
         part(&mut s);

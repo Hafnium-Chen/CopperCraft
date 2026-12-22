@@ -31,7 +31,7 @@ fn usb_hub_goes_to_altium_and_back() {
     let prj = files.iter().find(|f| f.ends_with(".PrjPcb")).unwrap();
     let mut back = Session::default();
     back.run("project.import_altium", json!({"path": dir.join(prj)})).unwrap();
-    let (a, b) = (&s.project.boards[0], &back.project.boards[0]);
+    let (a, b) = (&s.project.boards[0].clone(), &back.project.boards[0].clone());
 
     // Diff pairs and the class the blanket made.
     let pairs = |b: &coppercraft_model::pcb::Board| b.pairs.iter().map(|p| (p.name.clone(), p.positive.clone(), p.negative.clone())).collect::<BTreeSet<_>>();
@@ -55,10 +55,21 @@ fn usb_hub_goes_to_altium_and_back() {
     let names = |b: &coppercraft_model::pcb::Board| b.rules.iter().map(|r| r.name().to_string()).collect::<BTreeSet<_>>();
     assert!(names(a).is_subset(&names(b)), "{} of {} rules back", names(a).intersection(&names(b)).count(), names(a).len());
 
-    // The 4-layer stack: copper kinds, and every dielectric's thickness and Dk.
-    let copper = |b: &coppercraft_model::pcb::Board| b.stack.layers.iter().filter(|l| matches!(l.kind, StackKind::Signal | StackKind::Plane)).map(|l| l.kind).collect::<Vec<_>>();
-    assert_eq!(copper(b), copper(a));
+    // The 4-layer stack, and every dielectric's thickness and Dk. The planes are positive copper
+    // with pours, which Altium's (negative) internal planes cannot hold: they go as signal layers.
+    let copper = |b: &coppercraft_model::pcb::Board| b.stack.layers.iter().filter(|l| matches!(l.kind, StackKind::Signal | StackKind::Plane)).map(|l| (l.name.clone(), l.layer)).collect::<Vec<_>>();
     assert_eq!(copper(a).len(), 4);
+    assert_eq!(copper(b), copper(a));
+    // Every pour is still on its layer and net.
+    let pours = |b: &coppercraft_model::pcb::Board| {
+        b.items.iter().filter_map(|i| match &i.kind {
+            Kind::Pour(p) => Some(format!("{:?} {}", p.layer, p.net.and_then(|n| b.nets.get(n.0 as usize)).map_or("", |n| n.name.as_str()))),
+            _ => None,
+        }).collect::<BTreeSet<_>>()
+    };
+    assert!(pours(a).iter().any(|p| p == "Copper(2) +3V3"), "{:?}", pours(a));
+    assert_eq!(pours(b), pours(a));
+    assert!(warnings.iter().any(|w| w.contains("internal plane")), "{warnings:?}");
     let diel = |b: &coppercraft_model::pcb::Board| b.stack.layers.iter().filter(|l| l.kind == StackKind::Dielectric).map(|l| (l.thickness, l.dielectric_constant)).collect::<Vec<_>>();
     let (da, db) = (diel(a), diel(b));
     assert_eq!(da.len(), 3);
@@ -76,6 +87,17 @@ fn usb_hub_goes_to_altium_and_back() {
         assert_eq!(count(b, f), count(a, f), "{what}");
     }
     assert!(count(a, |k| matches!(k, Kind::Track { .. })) > 0 && count(a, |k| matches!(k, Kind::Via(_))) > 0);
+
+    // Poured again, it passes the design rules as the original does.
+    let errors = |s: &mut Session| {
+        let r = s.run("pcb.drc", json!({"board": 0})).unwrap();
+        // Silk text comes back in Altium's stroke font, whose glyphs differ from ours, so the
+        // silk clearances may differ: everything electrical and mechanical must not.
+        r["violations"].as_array().unwrap().iter().filter(|v| v["severity"] == "error" && !v["message"].as_str().is_some_and(|m| m.starts_with("SilkToSolderMaskClearance"))).map(|v| v["message"].to_string()).collect::<Vec<_>>()
+    };
+    assert_eq!(errors(&mut s), Vec::<String>::new());
+    back.run("pcb.pour.repour", json!({})).unwrap();
+    assert_eq!(errors(&mut back), Vec::<String>::new());
 
     // The blanket on the schematic, with its parameters.
     let blankets = |p: &coppercraft_model::Project| {

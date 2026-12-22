@@ -1979,11 +1979,16 @@ pub fn designator_at(b: &pcb::Board, q: Point, tol: Coord) -> Option<String> {
     b.components.iter().rev().find_map(|c| {
         c.footprint.items.iter().find_map(|i| match &i.kind {
             pcb::Kind::Text(t) if t.text == c.designator || t.text == ".Designator" => {
-                let (at, a) = (c.placement.apply(t.at), upright(t.angle + c.placement.rotation).to_radians());
-                let (dx, dy) = ((q.x - at.x) as f64, (q.y - at.y) as f64);
-                let (u, v) = (dx * a.cos() + dy * a.sin(), -dx * a.sin() + dy * a.cos());
-                let h = t.height as f64;
-                (u.abs() <= c.designator.chars().count() as f64 * 0.35 * h + tol as f64 && v.abs() <= 0.5 * h + tol as f64).then(|| c.designator.clone())
+                let mut t = coppercraft_gerber::font::placed_text(t, &c.placement.xf());
+                if SHOW_SPECIAL.load(std::sync::atomic::Ordering::Relaxed) {
+                    t.text = special_text(&t.text, c);
+                }
+                // The box its strokes fill, taken in the text's own unturned frame.
+                let local = |p: Point| (p - t.at).rotated(-t.angle);
+                let strokes = coppercraft_gerber::font::board_text(&t);
+                let drawn: coppercraft_model::geom::Rect = strokes.iter().flat_map(|&(a, b)| [local(a), local(b)]).collect();
+                let reach = tol + if t.font.is_stroke() { t.stroke / 2 } else { 0 };
+                (!strokes.is_empty() && drawn.inflate(reach).contains(local(q))).then(|| c.designator.clone())
             }
             _ => None,
         })
@@ -2203,6 +2208,28 @@ pub fn footprint_ghost(p: &egui::Painter, xf: &Xf, fp: &pcb::Footprint, pl: &cop
 mod tests {
     use super::*;
     use coppercraft_model::geom::pt;
+
+    #[test]
+    fn a_designator_is_grabbed_where_it_is_drawn() {
+        use coppercraft_model::geom::BoardPlacement;
+        const H: i64 = 1_000_000;
+        let w = coppercraft_model::stroke_font::width_spaced("R12", H, false);
+        // Degrees and side of the part, then which way its text runs and which way is up.
+        for (rotation, bottom, along, up) in [(0.0, false, (1, 0), (0, 1)), (90.0, false, (0, 1), (-1, 0)), (180.0, false, (-1, 0), (0, -1)), (0.0, true, (1, 0), (0, -1))] {
+            let text = pcb::Text { layer: pcb::Layer::TopOverlay, at: pt(0, 0), text: ".Designator".into(), height: H, stroke: H / 10, angle: 0.0, mirror: false, font: Default::default() };
+            let item = pcb::Item { id: coppercraft_model::Id(2), origin: None, net: None, kind: pcb::Kind::Text(text) };
+            let at = pt(10 * H, 10 * H);
+            let part = pcb::Component { id: coppercraft_model::Id(1), origin: None, designator: "R12".into(), placement: BoardPlacement { at, rotation, mirror: bottom }, footprint: pcb::Footprint { items: vec![item], ..Default::default() }, params: vec![], unique_id: String::new(), locked: false };
+            let b = pcb::Board { components: vec![part.into()], ..Default::default() };
+            // `x` hundredths of the width along the text and `y` of the height above its baseline.
+            let grab = |x: i64, y: i64| designator_at(&b, at + pt(along.0, along.1) * (w * x / 100) + pt(up.0, up.1) * (H * y / 100), H / 20).is_some();
+            let how = (rotation, bottom);
+            assert!(grab(10, 20), "{how:?}: the left part");
+            assert!(grab(90, 80), "{how:?}: the top right");
+            assert!(!grab(-25, 40), "{how:?}: empty board before the text");
+            assert!(!grab(50, -40), "{how:?}: below the text");
+        }
+    }
 
     /// The shapes one frame of `draw` adds, flattened.
     fn scene(draw: impl Fn(&egui::Painter)) -> Vec<Shape> {
