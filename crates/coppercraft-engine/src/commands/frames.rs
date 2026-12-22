@@ -131,7 +131,7 @@ cmd!(PROJECT_LOGO, "project.logo", "Company Logo", "Set the company logo every t
     });
 
 /// A PNG's width and height from its header.
-fn png_size(b: &[u8]) -> Option<(u32, u32)> {
+pub(super) fn png_size(b: &[u8]) -> Option<(u32, u32)> {
     if b.len() < 24 || &b[..8] != b"\x89PNG\r\n\x1a\n" || &b[12..16] != b"IHDR" {
         return None;
     }

@@ -99,3 +99,24 @@ fn excluded_parts_are_fitted_in_every_variant() {
     assert!(s.project.variants.iter().all(|v| v.not_fitted == ["R1"]));
     assert!(s.run("project.variant.exclude", json!({"designators": ["Q9"]})).unwrap_err().to_string().contains("no component Q9"));
 }
+
+#[test]
+fn renaming_parts_on_the_board_takes_their_variant_entries_along() {
+    let mut s = Session::default();
+    s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
+    for (d, x) in [("R1", "2000mil"), ("R2", "3000mil")] {
+        s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": [x, "2000mil"], "designator": d, "value": "10k"})).unwrap();
+    }
+    s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+    s.run("pcb.update_from_schematic", json!({})).unwrap();
+    for (d, x) in [("R1", "40mm"), ("R2", "10mm")] {
+        s.run("pcb.component.place", json!({"board": 0, "designator": d, "at": [x, "10mm"]})).unwrap();
+    }
+    s.run("project.variant.add", json!({"name": "Lite", "active": true})).unwrap();
+    s.run("project.variant.fit", json!({"designators": ["R1"], "fitted": false})).unwrap();
+    s.run("project.variant.set_param", json!({"designator": "R2", "name": "Value", "value": "4k7"})).unwrap();
+    // R2 is on the left, so the two swap names.
+    s.run("pcb.tools.reannotate.re_annotate", json!({})).unwrap();
+    let v = &s.project.variants[0];
+    assert_eq!((v.not_fitted.clone(), v.overrides[0].0.as_str()), (vec!["R2".to_string()], "R1"));
+}

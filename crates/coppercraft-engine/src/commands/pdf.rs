@@ -65,18 +65,19 @@ struct A {
     variant: Option<String>,
 }
 
-cmd!(EXPORT_PDF_SCHEMATIC, "export.pdf.schematic", "Schematic PDF", "Write every schematic sheet to one vector PDF, a page per sheet, each with a title block (project, sheet, page, revision, date). The revision is the project's Revision parameter, else the last commit's short id (with + when there are unsaved-to-git changes). `path` is a .pdf file or a folder, relative to the project's folder; default `Project Outputs/<project>-Schematic.pdf`. Set `include_hover_notes` to embed component parameters and net connections. Page Setup: `paper` (as_sheet, the default, keeps each sheet's size; or a4, a3, a2, a1, a0, letter, legal, tabloid), `orientation` (auto, landscape or portrait), `scale_mode` (fit, the default, or percent with `scale_percent`, default 100), `margin_mm` (blank border on every side, default 0) and `colour_set` (colour, gray or mono, which prints everything but near-white black).", edits: false,
+cmd!(EXPORT_PDF_SCHEMATIC, "export.pdf.schematic", "Schematic PDF", "Write every schematic sheet to one vector PDF, a page per sheet, each with a title block (project, sheet, page, revision, date). The revision is the project's Revision parameter, else the last commit's short id (with + when there are unsaved-to-git changes). `path` is a .pdf file or a folder, relative to the project's folder; default `Project Outputs/<project>-Schematic.pdf`. Options: `include_hover_notes` embeds component parameters and net connections; `include_bookmarks` (default true) writes the sheet, part and net bookmarks; `variant` crosses out the parts that variant leaves off (default the active variant). Every kind of object is its own PDF layer a reader can hide. Page Setup: `paper` (as_sheet, the default, keeps each sheet's size; or a4, a3, a2, a1, a0, letter, legal, tabloid), `orientation` (auto, landscape or portrait), `scale_mode` (fit, the default, or percent with `scale_percent`, default 100), `margin_mm` (blank border on every side, default 0) and `colour_set` (colour, gray or mono, which prints everything but near-white black).", edits: false,
     example: json!({"path": "Project Outputs"}),
     run: |s, v| {
         #[derive(Deserialize)]
         struct SchematicArgs {
             path: Option<PathBuf>,
+            variant: Option<String>,
             #[serde(flatten)]
             settings: coppercraft_outjob::SchematicPdfSettings,
         }
         let a: SchematicArgs = params("export.pdf.schematic", v)?;
         let p = document_project(s);
-        let bytes = coppercraft_outjob::pdfs::schematic_with_settings(&p, &coppercraft_outjob::today(), a.settings).map_err(Error::Refused)?;
+        let bytes = coppercraft_outjob::pdfs::schematic_variant(&p, &coppercraft_outjob::today(), a.settings, a.variant.as_deref()).map_err(Error::Refused)?;
         write(&target(s, a.path, &format!("{}-Schematic.pdf", p.name)), &bytes, vec![])
     });
 

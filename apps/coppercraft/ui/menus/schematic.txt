@@ -156,6 +156,7 @@ View
   Pan                                           view.pan
   Refresh                                       view.refresh
   ---
+  View Configuration...                         view.view_configuration
   Full Screen                                   view.full_screen
   Panels
     Projects                                    view.panel.projects
@@ -169,6 +170,7 @@ View
     Differences                                 view.panel.differences
     Snippets                                    view.panel.snippets
     To-Do                                       view.panel.todo
+    View Configuration                          view.panel.view_configuration
   Toolbars
     Navigation                                  view.toolbars.navigation
     Schematic Standard                          view.toolbars.schematic_standard
@@ -337,6 +339,7 @@ Tools
     Back Annotate Schematics...                 sch.tools.annotation.back_annotate_schematics
     Number Schematic Sheets...                  sch.tools.annotation.number_schematic_sheets
     Import Component Designators                sch.tools.annotation.import_component_designators
+  Tidy Designators                              sch.labels.tidy
   Annotate Schematic Quietly                    sch.tools.annotate_schematic_quietly
   Reset Schematic Designators                   sch.tools.reset_schematic_designators
   Parameter Manager...                          sch.tools.parameter_manager
@@ -404,7 +407,6 @@ Help
   Shortcut Keys                                 help.shortcut_keys
   Keyboard Shortcuts...                         help.keyboard_shortcuts
   Online Documentation                          help.online_documentation
-  Release Notes                                 help.release_notes
   Check for Updates                             help.check_for_updates
   ---
   About...                                      help.about

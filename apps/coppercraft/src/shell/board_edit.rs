@@ -217,7 +217,7 @@ impl Shell {
                     let _ = self.engine("pcb.select.all", json!({"board": b}));
                 }
                 (_, Some(si)) => {
-                    let items: Vec<Sel> = self.session.project.sheets.get(si).map(|s| s.items.iter().map(|i| Sel::Sheet { sheet: si, id: i.id.0 }).collect()).unwrap_or_default();
+                    let items: Vec<Sel> = self.session.project.sheets.get(si).map(|s| s.items.iter().filter(|i| view::sch_shown(&i.kind)).map(|i| Sel::Sheet { sheet: si, id: i.id.0 }).collect()).unwrap_or_default();
                     let _ = self.session.run("edit.select", json!({"items": items}));
                 }
                 _ => {}

@@ -556,7 +556,6 @@ Help
   Shortcut Keys                                 help.shortcut_keys
   Keyboard Shortcuts...                         help.keyboard_shortcuts
   Online Documentation                          help.online_documentation
-  Release Notes                                 help.release_notes
   Check for Updates                             help.check_for_updates
   ---
   About...                                      help.about

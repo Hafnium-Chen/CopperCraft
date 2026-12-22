@@ -357,3 +357,100 @@ fn links_and_rooms_go_by_channel() {
     rooms.sort();
     assert_eq!(rooms, ["Channel.1", "Channel.2", "Main"]);
 }
+
+/// Three uses of Channel on two boards, and an active variant.
+fn three_on_two_boards() -> (Session, [u64; 3]) {
+    let mut s = channel();
+    let ids = [use_channel(&mut s, "R10", 7000), use_channel(&mut s, "R11", 5000), use_channel(&mut s, "R12", 3000)];
+    for (b, name) in ["A", "B"].iter().enumerate() {
+        s.run("pcb.board.add", json!({"name": name})).unwrap();
+        s.run("pcb.update_from_schematic", json!({"board": b})).unwrap();
+    }
+    s.run("project.variant.add", json!({"name": "Lite", "active": true})).unwrap();
+    (s, ids)
+}
+fn update_board(s: &mut Session, board: usize) -> Value {
+    s.run("pcb.update_from_schematic", json!({"board": board})).unwrap()
+}
+fn delete_symbol(s: &mut Session, id: u64) {
+    s.run("edit.delete", json!({"items": [{"in": "sheet", "sheet": 0, "id": id}]})).unwrap();
+}
+/// The active variant: its parts not fitted, and its overrides as "R1.2=4k7".
+fn variant(s: &Session) -> (Vec<String>, Vec<String>) {
+    let v = &s.project.variants[0];
+    (v.not_fitted.clone(), v.overrides.iter().map(|(d, q)| format!("{d}={}", q.value)).collect())
+}
+
+#[test]
+fn a_deleted_channels_variant_entries_go_with_it() {
+    let (mut s, ids) = three_on_two_boards();
+    s.run("project.variant.fit", json!({"designators": ["R1.1"], "fitted": false})).unwrap();
+    s.run("project.variant.set_param", json!({"designator": "R2.1", "name": "Value", "value": "4k7"})).unwrap();
+    delete_symbol(&mut s, ids[0]);
+    // The old R1.2 and R2.2 are called R1.1 and R2.1 now: still fitted, still 10k.
+    for b in [0, 1] {
+        update_board(&mut s, b);
+        assert_eq!(variant(&s), (vec![], vec![]), "board {b}");
+    }
+}
+
+#[test]
+fn a_renumbered_channel_keeps_its_variant_entries_on_two_boards() {
+    let (mut s, ids) = three_on_two_boards();
+    s.run("project.variant.fit", json!({"designators": ["R1.1", "R1.3"], "fitted": false})).unwrap();
+    s.run("project.variant.set_param", json!({"designator": "R2.3", "name": "Value", "value": "4k7"})).unwrap();
+    delete_symbol(&mut s, ids[0]);
+    update_board(&mut s, 0);
+    let want = (vec!["R1.2".to_string()], vec!["R2.2=4k7".to_string()]);
+    assert_eq!(variant(&s), want);
+    // An entry made between the two updates already has the new name, so the second board leaves it.
+    s.run("project.variant.fit", json!({"designators": ["R2.1"], "fitted": false})).unwrap();
+    let r = update_board(&mut s, 1);
+    assert_eq!(variant(&s), (vec!["R1.2".to_string(), "R2.1".to_string()], want.1), "{r}");
+    // Board B is updated first this time, and only one channel is left.
+    delete_symbol(&mut s, ids[1]);
+    for b in [1, 0] {
+        update_board(&mut s, b);
+        assert_eq!(variant(&s), (vec!["R1".to_string()], vec!["R2=4k7".to_string()]), "board {b}");
+    }
+}
+
+#[test]
+fn boards_updated_at_different_times_say_to_check_the_variants() {
+    let (mut s, ids) = three_on_two_boards();
+    s.run("project.variant.fit", json!({"designators": ["R1.3"], "fitted": false})).unwrap();
+    use_channel(&mut s, "R13", 1000);
+    delete_symbol(&mut s, ids[0]);
+    let r = update_board(&mut s, 0);
+    assert!(!r["warnings"].to_string().contains("variant"), "{r}");
+    delete_symbol(&mut s, ids[1]);
+    // B still has the names from before both changes, and A those from between them.
+    let r = update_board(&mut s, 1);
+    assert!(r["warnings"].to_string().contains("check the variants"), "{r}");
+}
+
+#[test]
+fn re_annotate_leaves_channel_parts_alone() {
+    let (mut s, _) = two_copies();
+    update(&mut s);
+    let r = s.run("pcb.tools.reannotate.re_annotate", json!({})).unwrap();
+    // R1 and R2 are the channel parts' names on the sheet, so counting goes on after them.
+    assert_eq!(on_board(&s), ["R1.1", "R1.2", "R2.1", "R2.2", "R3", "R4"], "{r}");
+    assert_eq!(r["renamed"].as_array().unwrap().len(), 2, "{r}");
+    let r = update(&mut s);
+    assert_eq!((&r["added"], &r["removed"]), (&json!([]), &json!([])), "{r}");
+}
+
+#[test]
+fn a_board_part_cannot_take_a_channel_parts_name() {
+    let (mut s, _) = two_copies();
+    update(&mut s);
+    let sheets = s.project.sheets.clone();
+    let e = refusal(&mut s, "pcb.component.set", json!({"designator": "R10", "new_designator": "R1"}));
+    assert!(e.contains("R1.1, R1.2") && e.contains("pick another designator for R10"), "{e}");
+    assert!(sheets == s.project.sheets);
+    // Nor the name of a part that is on the sheet and not yet on the board.
+    res(&mut s, 0, "R20", 9000, 9000);
+    let e = refusal(&mut s, "pcb.component.set", json!({"designator": "R10", "new_designator": "R20"}));
+    assert!(e.contains("R20 is already on the schematic"), "{e}");
+}

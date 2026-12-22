@@ -29,7 +29,7 @@ pub(super) fn paint(p: &Painter, xf: &Xf, project: &Project, sheet: usize) {
                     p.rect_stroke(r, 0.0, Stroke::new(thin(width), rgb(c)), egui::StrokeKind::Middle);
                 }
             }
-            Prim::Text { text, at, height, anchor, bold, rgb: c, fit } => label(p, xf, &text, at, height, anchor, bold, rgb(c), fit),
+            Prim::Text { text, at, height, anchor, bold, rgb: c, fit, .. } => label(p, xf, &text, at, height, anchor, bold, rgb(c), fit),
             Prim::Logo { min, max, fallback, coppercraft_logo } => {
                 let r = Rect::from_two_pos(xf.p(min), xf.p(max));
                 if !logo(p, r, coppercraft_model::frame::logo_png(&project.logo, coppercraft_logo)) {

@@ -6,6 +6,7 @@ use crate::{Command, Error, Result, Sel, Session, params};
 use coppercraft_model::pcb;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::collections::HashSet;
 
 pub fn all() -> Vec<&'static Command> {
     vec![&UPDATE_FOOTPRINT, &UPDATE_ALL, &UPDATE_PREVIEW, &REANNOTATE]
@@ -117,7 +118,7 @@ fn prefix(d: &str) -> &str {
     d.trim_end_matches(|c: char| c.is_ascii_digit() || c == '?')
 }
 
-cmd!(REANNOTATE, "pcb.tools.reannotate.re_annotate", "Re-Annotate", "Number the board's parts again by where they sit, so designators read in order across the board: `order` \"rows\" (the default: top row first, left to right, rows `band` apart, default 2.54 mm) or \"columns\" (left column first, top to bottom). Each prefix counts from 1, top side and bottom side together. The schematic parts are renamed too, so the two stay linked. Returns the `renamed` pairs.", edits: true,
+cmd!(REANNOTATE, "pcb.tools.reannotate.re_annotate", "Re-Annotate", "Number the board's parts again by where they sit, so designators read in order across the board: `order` \"rows\" (the default: top row first, left to right, rows `band` apart, default 2.54 mm) or \"columns\" (left column first, top to bottom). Each prefix counts from 1, top side and bottom side together. Parts of a sheet used more than once (R1.1, R1.2) keep the names the schematic gives them, and their numbers are skipped. The schematic parts are renamed too, so the two stay linked. Returns the `renamed` pairs.", edits: true,
     example: json!({"board": 0, "order": "rows"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -130,7 +131,14 @@ cmd!(REANNOTATE, "pcb.tools.reannotate.re_annotate", "Re-Annotate", "Number the 
             Some(o) => return Err(Error::Refused(format!("`order` is \"rows\" or \"columns\", not \"{o}\""))),
         };
         let b = board(s, a.board)?;
-        let mut parts: Vec<(String, i64, i64)> = b.components.iter().filter(|c| !prefix(&c.designator).is_empty()).map(|c| {
+        // Channel parts (R1.2) take their number from the sheet. Their names, and those of parts
+        // that are not on this board yet, are not free.
+        let channel = coppercraft_connect::channels::expand(&s.project).drawn_names();
+        let on_board: HashSet<&str> = b.components.iter().map(|c| c.designator.as_str()).collect();
+        let used: HashSet<String> = channel.iter().flat_map(|(n, d)| [n, d]).chain(s.project.sch_components().map(|(_, c)| &c.designator).filter(|d| !on_board.contains(d.as_str()))).cloned().collect();
+        let own = |c: &coppercraft_model::pcb::Component| channel.contains_key(&c.designator) || coppercraft_connect::channels::linked_item(&c.unique_id).is_some();
+        let used: HashSet<String> = used.into_iter().chain(b.components.iter().filter(|c| own(c)).map(|c| c.designator.clone())).collect();
+        let mut parts: Vec<(String, i64, i64)> = b.components.iter().filter(|c| !own(c) && !prefix(&c.designator).is_empty()).map(|c| {
             let p = c.placement.at;
             if columns { (c.designator.clone(), p.x.div_euclid(band), -p.y) } else { (c.designator.clone(), -p.y.div_euclid(band), p.x) }
         }).collect();
@@ -139,11 +147,12 @@ cmd!(REANNOTATE, "pcb.tools.reannotate.re_annotate", "Re-Annotate", "Number the 
         let mut count: Vec<(String, usize)> = vec![];
         for (d, _, _) in &parts {
             let pre = prefix(d).to_string();
-            let n = match count.iter_mut().find(|(p, _)| *p == pre) {
-                Some((_, n)) => { *n += 1; *n }
-                None => { count.push((pre.clone(), 1)); 1 }
+            let k = count.iter().position(|(p, _)| *p == pre).unwrap_or_else(|| { count.push((pre.clone(), 0)); count.len() - 1 });
+            let new = loop {
+                count[k].1 += 1;
+                let new = format!("{pre}{}", count[k].1);
+                if !used.contains(&new) { break new }
             };
-            let new = format!("{pre}{n}");
             if new != *d {
                 plan.push((d.clone(), new));
             }

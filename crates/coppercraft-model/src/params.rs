@@ -78,7 +78,25 @@ pub fn reference_name(value: &str) -> Option<&str> {
 /// scope that has it (the sheet, then the project), or `*`. Other text is itself.
 pub fn special(text: &str, scopes: &[&[Param]]) -> String {
     let Some(n) = reference_name(text) else { return text.to_string() };
-    scopes.iter().find_map(|s| param(s, n)).map_or_else(|| "*".into(), str::to_string)
+    // Altium stores `*` for the fields it fills in when it prints, so that is not a value.
+    scopes.iter().find_map(|s| param(s, n)).filter(|v| *v != "*").map(str::to_string).or_else(|| live(n)).unwrap_or_else(|| "*".into())
+}
+
+/// The special strings Altium fills in when it prints: `CurrentDate` and `CurrentTime`, where this
+/// computer is.
+pub fn live(name: &str) -> Option<String> {
+    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_secs() as i64;
+    at(name, secs, &jiff::tz::TimeZone::system())
+}
+
+/// [`live`] at Unix time `secs` in `zone`.
+fn at(name: &str, secs: i64, zone: &jiff::tz::TimeZone) -> Option<String> {
+    let secs = secs + jiff::Timestamp::from_second(secs).map_or(0, |t| i64::from(zone.to_offset(t).seconds()));
+    match name.to_ascii_lowercase().as_str() {
+        "currentdate" => Some(crate::frame::date_of(secs)),
+        "currenttime" => Some(format!("{:02}:{:02}:{:02}", secs.rem_euclid(86400) / 3600, secs.rem_euclid(3600) / 60, secs.rem_euclid(60))),
+        _ => None,
+    }
 }
 
 /// Where a visible parameter draws, or None when the part has no such parameter or it is empty.
@@ -88,8 +106,10 @@ pub fn shown_label(c: &Component, t: &ParamText) -> Option<LabelPlace> {
         return None;
     }
     let text = if t.show_name { format!("{}: {value}", t.name) } else { value };
-    let (angle, anchor) = upright(c.placement.angle(t.angle), justify_anchor(t.justify));
-    Some(LabelPlace { text, at: c.placement.apply(t.at), anchor, size: if t.size > 0 { t.size } else { LABEL_H }, angle })
+    let turned = c.placement.angle(t.angle);
+    let (angle, anchor) = upright(turned, justify_anchor(t.justify));
+    let flipped = (turned.rem_euclid(360.0) - 180.0).abs() < 1.0;
+    Some(LabelPlace { text, at: c.placement.apply(t.at), anchor, size: if t.size > 0 { t.size } else { LABEL_H }, angle, flipped })
 }
 
 /// The visible parameters a part draws besides its designator and comment, by name.
@@ -107,6 +127,15 @@ mod tests {
     use super::*;
     use crate::sch::{Component, Symbol};
     use coppercraft_geom::{Placement, pt};
+
+    #[test]
+    fn print_time_is_the_zones_own() {
+        let zone = jiff::tz::TimeZone::fixed(jiff::tz::offset(10));
+        // 2026-12-24 20:00:00 UTC is Christmas morning ten hours east.
+        let secs = 1_798_156_800 - 4 * 3600;
+        assert_eq!(at("CurrentTime", secs, &zone).as_deref(), Some("06:00:00"));
+        assert_eq!(at("CurrentDate", secs, &zone).as_deref(), Some("2026-12-25"));
+    }
 
     fn part(params: &[(&str, &str)]) -> Component {
         Component {
@@ -148,6 +177,9 @@ mod tests {
         assert_eq!((p[0].1.text.as_str(), p[0].1.at), ("Tolerance: 1%", pt(1_000_000, 1_000_000)));
         c.placement.rotation = 90.0;
         assert_eq!(component_params(&c)[0].1.at, pt(2_000_000, 2_000_000), "turns with the part");
+        c.placement.rotation = 180.0;
+        assert!(component_params(&c)[0].1.flipped, "Altium prints it upside down");
+        c.placement.rotation = 90.0;
         let (d, v) = crate::sch::component_labels(&c);
         assert_eq!(d.text, "R1");
         assert!(v.is_none(), "the comment is hidden: it is not in the list");

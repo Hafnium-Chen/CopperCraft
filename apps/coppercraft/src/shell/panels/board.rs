@@ -366,7 +366,12 @@ impl Shell {
     /// visibility and transparency, net names). The Layers panel is the first tab alone.
     pub(super) fn pn_view_config(&mut self, ui: &mut Ui, objects: bool) {
         if self.kind() != DocKind::Pcb {
-            ui.weak("Open a PCB document");
+            // The Layers panel (`objects` off) is a board thing; View Configuration also serves sheets.
+            if objects {
+                self.vc_sheet(ui);
+            } else {
+                ui.weak("Open a PCB document");
+            }
             return;
         }
         if objects {
@@ -378,6 +383,34 @@ impl Shell {
         }
         let options = objects && self.pn.show.tab == 1;
         egui::ScrollArea::vertical().id_salt(("view_config", objects, options)).show(ui, |ui| if options { self.vc_options(ui) } else { self.vc_layers(ui) });
+    }
+
+    /// View Configuration on a schematic: show or hide what is on the sheet.
+    fn vc_sheet(&mut self, ui: &mut Ui) {
+        use crate::view::{SHOW_DIRECTIVES, SHOW_HIDDEN_FIELDS, SHOW_HIDDEN_PINS, SHOW_NET_COLORS, SHOW_NO_ERC, SHOW_PIN_NAMES, SHOW_PIN_NUMBERS};
+        use std::sync::atomic::Ordering::Relaxed;
+        ui.strong("View Options");
+        let mut grid = crate::shell::prefs::sheet_grid_visible();
+        if ui.checkbox(&mut grid, "Visible Grid").changed()
+            && let Err(e) = crate::shell::prefs::set_sheet_grid_visible(grid)
+        {
+            self.messages.push(e);
+        }
+        for (label, flag, tip) in [
+            ("Pin Numbers", &SHOW_PIN_NUMBERS, "The number beside each pin"),
+            ("Pin Names", &SHOW_PIN_NAMES, "The name inside the part body"),
+            ("Hidden Pins", &SHOW_HIDDEN_PINS, "Pins a part normally does not draw, such as some power pins"),
+            ("Hidden Parameters", &SHOW_HIDDEN_FIELDS, "Every parameter of each part, under it"),
+            ("No ERC Markers", &SHOW_NO_ERC, "The crosses that silence the electrical rules check"),
+            ("Directives", &SHOW_DIRECTIVES, "Parameter sets, blankets and compile masks"),
+            ("Net Colors", &SHOW_NET_COLORS, "Colour each net's wires"),
+        ] {
+            let mut on = flag.load(Relaxed);
+            if ui.checkbox(&mut on, label).on_hover_text(tip).changed() {
+                flag.store(on, Relaxed);
+            }
+        }
+        ui.weak("This changes the screen only, not exports or checks.");
     }
 
     fn vc_layers(&mut self, ui: &mut Ui) {

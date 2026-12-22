@@ -187,6 +187,10 @@ fn fields(item: &sch::Item, mm: bool) -> Vec<Field> {
             f("Corners", "X2", "x2", Ed::Len, len(t.b.x));
             f("Corners", "Y2", "y2", Ed::Len, len(t.b.y));
         }
+        sch::Kind::Image(m) => {
+            f("Image", "Keep Aspect", "keep_aspect", Ed::Check, m.keep_aspect.to_string());
+            f("Image", "Show Border", "border", Ed::Check, m.border.to_string());
+        }
         sch::Kind::ParameterSet(p) => {
             f(g, "Name", "name", Ed::Text, p.name.clone());
             for q in &p.params {
@@ -436,7 +440,7 @@ mod tests {
     use coppercraft_model::geom::{mil, pt};
 
     fn label(id: u64, x: f64, text: &str) -> sch::Item {
-        sch::Item { id: Id(id), origin: None, kind: sch::Kind::NetLabel(sch::Label { at: pt(mil(x), mil(100.0)), text: text.into(), angle: 0.0, size: 0, font: TextFont::Stroke }) }
+        sch::Item { id: Id(id), origin: None, style: Default::default(), kind: sch::Kind::NetLabel(sch::Label { at: pt(mil(x), mil(100.0)), text: text.into(), angle: 0.0, size: 0, font: TextFont::Stroke }) }
     }
 
     #[test]

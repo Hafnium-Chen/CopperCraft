@@ -32,6 +32,7 @@ mod sch_extra;
 mod fp_manager;
 mod reports;
 mod rules_editor;
+mod sch_menu;
 mod sch_tools;
 mod sch_snap;
 mod wire_grips;
@@ -417,7 +418,7 @@ impl Shell {
         self.board_pick_cache = Default::default();
         self.cross.netlist = None;
         self.st.hierarchy_parents.clear();
-        self.st.symbol_menu = None;
+        self.st.menu = None;
         self.st.selected_entry = None;
         self.pn.pe.sel = None;
         self.messages.clear(msgs::Dest::Messages);
@@ -444,7 +445,8 @@ impl Shell {
             return self.gv_open(path.to_path_buf());
         }
         if path.extension().is_some_and(|e| e == coppercraft_parts::cclib::EXT) {
-            // A library opens its first part in the part editor; the others open with Edit Part.
+            // A library is added to the project, so the Projects panel lists all its parts, and the
+            // first one opens in the part editor.
             let parts = match coppercraft_parts::cclib::load(path) {
                 Ok(p) if !p.is_empty() => p,
                 Ok(_) => return self.messages.push(format!("{} holds no parts", path.display())),
@@ -453,8 +455,11 @@ impl Shell {
             if self.docs.is_empty() {
                 self.new_project();
             }
+            // Refused (and said in Messages) when it is already listed or is the project's own.
+            let listed = self.session.run("library.add", json!({"path": path})).is_ok();
+            self.show_panel("view.panel.projects");
             if parts.len() > 1 {
-                self.messages.push(format!("{} holds {} parts; opened {} (the rest open from the Components panel with Edit Part)", path.display(), parts.len(), parts[0].id));
+                self.messages.push(format!("{} holds {} parts, listed under Libraries in Projects{}; opened {}", path.display(), parts.len(), if listed { " (library added to the project)" } else { "" }, parts[0].id));
             }
             return self.pe_open(json!({"path": path, "part": parts[0].id}));
         }
@@ -542,6 +547,18 @@ impl Shell {
         self.docs.get(self.active).map(|d| d.kind).unwrap_or(DocKind::Schematic)
     }
 
+    /// Help > Check for Updates: Sparkle's window in the installed macOS app; it does nothing in a
+    /// development build, so say where updates come from.
+    fn check_for_updates(&mut self) {
+        #[cfg(target_os = "macos")]
+        {
+            coppercraft_macos_update::check();
+            self.messages.push("checking for updates (the installed app shows the result)".into());
+        }
+        #[cfg(not(target_os = "macos"))]
+        self.messages.push("updates are checked from the macOS app only: download the latest release".into());
+    }
+
     /// Every menu item, tool and shortcut ends here. Shell-level commands run now; the rest are
     /// logged until the engine (day 8) owns them.
     pub fn dispatch(&mut self, command: &str) {
@@ -610,6 +627,8 @@ impl Shell {
             "sch.tools.schematic_preferences" => return self.prefs_show_page("schematic"),
             "sch.tools.cross_select_mode" | "pcb.tools.cross_select_mode" => return self.prefs_toggle_cross_select(),
             "help.about" => return crate::splash::request_about(),
+            "help.shortcut_keys" | "help.keyboard_shortcuts" => return self.prefs_show_page("keys"),
+            "help.check_for_updates" => return self.check_for_updates(),
             "app.open" | "app.open_project" => {
                 if let Some(path) = crate::shell::dialog::FileDialog::new().add_filter("CopperCraft project", &["ccprj", "ccsch", "ccpcb"]).add_filter("CopperCraft library", &["cclib"]).add_filter("Command script", &["json"]).pick_file() {
                     self.open(&path);
@@ -695,7 +714,7 @@ impl Shell {
                 let _ = self.session.run("edit.select", serde_json::json!({"items": []}));
             }
             // Outside a tool, Properties shows the selection's properties.
-            "edit.properties" => self.show_panel("view.panel.properties"),
+            "edit.properties" | "sch.tools.properties" => self.show_panel("view.panel.properties"),
             // Outside routing, the corner mode is set for the next track.
             "edit.cycle_corner_mode" if self.kind() == DocKind::Pcb => {
                 self.opts.corner = (self.opts.corner + 1) % boardtools::CORNERS.len() as u8;
@@ -877,9 +896,10 @@ impl Shell {
         }
         let kind = self.kind();
         let (rect, resp) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
-        // Net colours need the netlist (kept until the next edit); work it out only when shown.
+        // Net colours and the boxes on unconnected net labels need the netlist (kept until the next edit).
         let net_colours = [&view::SHOW_NET_COLORS, &view::NET_OVERRIDE].iter().any(|f| f.load(std::sync::atomic::Ordering::Relaxed));
-        if net_colours && self.drag_view.is_none() && self.docs.get(self.active).is_some_and(|d| d.kind == DocKind::Schematic) {
+        let labels = |d: &Doc| self.session.project.sheets.get(d.index).is_some_and(|s| s.items.iter().any(|i| matches!(i.kind, coppercraft_model::sch::Kind::NetLabel(_))));
+        if self.drag_view.is_none() && self.docs.get(self.active).is_some_and(|d| d.kind == DocKind::Schematic && (net_colours || labels(d))) {
             self.sheet_netlist();
         }
         let Some(doc) = self.docs.get_mut(self.active) else { return };
@@ -964,6 +984,7 @@ impl Shell {
                     let committed = self.cross.netlist.as_ref()
                         .filter(|_| net_colours && self.drag_view.is_none()).map(|(_, nets)| nets);
                     self.sheet_cache.update(key, project, doc.index, committed);
+                    view::load_pictures(p.ctx(), &project.images);
                     view::sheet_cached(&p, &xf, &self.sheet_cache, sheet);
                     if let Some((_, ids)) = self.pn.sch_mask.as_ref().filter(|(s, _)| *s == doc.index) {
                         view::sheet_mask(&p, &xf, &self.sheet_cache, sheet, ids);
@@ -1300,6 +1321,7 @@ impl eframe::App for Shell {
         self.component_links(&ctx);
         self.bom_window(&ctx);
         self.class_window(&ctx);
+        self.libs_window(&ctx);
         self.compare_chooser(&ctx);
         self.bpaste_window(&ctx);
         self.page_setup_window(&ctx);

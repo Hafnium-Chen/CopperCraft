@@ -127,6 +127,9 @@ cmd!(LIB_CREATE_PART, "library.create_part", "Make Part", "Make a part that is n
         } else if s.project_parts.contains(&part.id) && !replace {
             return Err(Error::Refused(format!("the project already has a part `{}`; send \"replace\": true to overwrite it, or give another `id`", part.id)));
         }
+        if pinned.is_none() && !s.project_parts.contains(&part.id) && let Some((from, _)) = s.pinned.get(&part.id) {
+            return Err(Error::Refused(format!("library `{from}` already has a part `{}`, which would hide one in the project's library; give this one another `id`", part.id)));
+        }
         if let Some(b) = coppercraft_parts::builtin().iter().find(|b| b.id.eq_ignore_ascii_case(&part.id) || (!part.mpn.is_empty() && b.mpn.eq_ignore_ascii_case(&part.mpn))) {
             return Err(Error::Refused(format!("the library already has `{}` (MPN {}); place that part with sch.place.part, or give this one another `id` and `mpn`", b.id, b.mpn)));
         }

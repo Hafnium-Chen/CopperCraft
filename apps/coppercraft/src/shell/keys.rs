@@ -467,6 +467,11 @@ impl Shell {
             "sch.tools.annotation.reset_schematic_designators" | "sch.tools.annotation.reset_duplicate_schematic_designators" => {
                 self.engine(command, json!({}));
             }
+            "sch.labels.tidy" => {
+                if let Some(sheet) = self.sheet_index() {
+                    self.engine("sch.labels.tidy", json!({"sheet": sheet}));
+                }
+            }
             "sch.tools.reset_schematic_designators" => {
                 self.engine("sch.tools.annotation.reset_schematic_designators", json!({}));
             }
@@ -1014,7 +1019,7 @@ mod tests {
     #[test]
     fn every_chord_resolves_to_a_registered_command() {
         const NOT_BUILT_YET: &[&str] = &[
-            "edit.select.board", "help.altium_help", "help.shortcut_keys", "pcb.route.interactive_multi_routing",
+            "edit.select.board", "help.altium_help", "pcb.route.interactive_multi_routing",
             "window.tile",
         ];
         let engine: std::collections::HashSet<&str> = coppercraft_engine::commands::all().iter().map(|c| c.id).collect();

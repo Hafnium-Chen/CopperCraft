@@ -94,7 +94,21 @@ cmd!(PCB_COMPONENT_SET, "pcb.component.set", "Component Properties", "Set a boar
             Some(l) if l == "bottom" || l == "bottom layer" => Some(true),
             Some(l) => return Err(Error::Refused(format!("layer `{l}` is not a side: use \"top\" or \"bottom\""))),
         };
-        let drawn = a.new_designator.as_deref().filter(|d| d.trim() != a.designator).and_then(|_| coppercraft_connect::channels::expand(&s.project).drawn_names().remove(&a.designator));
+        let (mut drawn, mut taken) = (None, None);
+        if let Some(d) = a.new_designator.as_deref().map(str::trim).filter(|d| *d != a.designator) {
+            let mut names = coppercraft_connect::channels::expand(&s.project).drawn_names();
+            drawn = names.remove(&a.designator);
+            let on_sheet = |d: &str| s.project.sch_components().any(|(_, c)| c.designator == d);
+            // The sheet's part is renamed too, so it must not end up sharing a name there.
+            let channels: Vec<&str> = names.iter().filter(|(n, of)| *n == d || *of == d).map(|(n, _)| n.as_str()).collect();
+            taken = if !channels.is_empty() {
+                Some(format!("{d} is taken by a part on a sheet used more than once ({} on the board): pick another designator for {}", channels.join(", "), a.designator))
+            } else if on_sheet(&a.designator) && on_sheet(d) {
+                Some(format!("{d} is already on the schematic: pick another designator for {}", a.designator))
+            } else {
+                None
+            };
+        }
         let b = board_mut(s, a.board)?;
         if let Some(d) = drawn.filter(|_| b.components.iter().any(|c| c.designator == a.designator)) {
             return Err(Error::Refused(format!("{} is one channel of {d}, so it cannot have a name of its own: rename {d} on the sheet (sch.set_param), then run Update PCB", a.designator)));
@@ -109,6 +123,9 @@ cmd!(PCB_COMPONENT_SET, "pcb.component.set", "Component Properties", "Set a boar
             }
             if b.components.iter().any(|c| c.designator == d) {
                 return Err(Error::Refused(format!("{d} is already on the board: pick another designator for {}", a.designator)));
+            }
+            if let Some(why) = taken {
+                return Err(Error::Refused(why));
             }
         }
         let c = &mut *b.components[ci];
@@ -170,6 +187,14 @@ cmd!(PCB_COMPONENT_SET, "pcb.component.set", "Component Properties", "Set a boar
                     }
                 }
             }
+            // Variants name parts by designator. A name the sheet gives to another part is that part's.
+            if renamed > 0 || !s.project.sch_components().any(|(_, c)| c.designator == d) {
+                for v in &mut s.project.variants {
+                    v.not_fitted.retain(|x| x != d);
+                    v.overrides.retain(|(x, _)| x != d);
+                    v.not_fitted.iter_mut().chain(v.overrides.iter_mut().map(|(x, _)| x)).filter(|x| **x == a.designator).for_each(|x| *x = d.to_string());
+                }
+            }
         }
         Ok(json!({"component": out, "schematic_renamed": renamed}))
     });
@@ -180,22 +205,26 @@ pub(super) fn footprint_part<'a>(s: &'a Session, name: &str) -> Option<&'a coppe
 }
 
 /// Swap the footprint, keeping each pad's net by pad number and the designator text. Reloading
-/// the same footprint also keeps where the designator and comment texts were put.
+/// the same footprint keeps the board's designator and comment texts as they are: however many
+/// there are (silk and an assembly drawing), where they were put, and hidden ones stay hidden.
 fn replace_footprint(c: &mut pcb::Component, mut fp: pcb::Footprint) {
     if fp.name.eq_ignore_ascii_case(&c.footprint.name) {
-        for item in &mut fp.items {
-            let pcb::Kind::Text(t) = &mut item.kind else { continue };
-            let comment = if t.text.eq_ignore_ascii_case(".Comment") { true } else if t.text.eq_ignore_ascii_case(".Designator") { false } else { continue };
-            let is_old = |o: &str| if comment {
-                o.eq_ignore_ascii_case(".Comment") || c.params.iter().any(|p| (p.name.eq_ignore_ascii_case("Comment") || p.name.eq_ignore_ascii_case("Value")) && p.value == o)
-            } else {
-                o.eq_ignore_ascii_case(".Designator") || o == c.designator
-            };
-            if let Some(old) = c.footprint.items.iter().find_map(|i| if let pcb::Kind::Text(o) = &i.kind { is_old(&o.text).then_some(o) } else { None }) {
-                // The board's own string stays; `.Designator` is filled in below.
-                let text = if comment { old.text.clone() } else { t.text.clone() };
-                *t = pcb::Text { text, ..old.clone() };
+        let is_comment = |o: &str| o.eq_ignore_ascii_case(".Comment") || c.params.iter().any(|p| (p.name.eq_ignore_ascii_case("Comment") || p.name.eq_ignore_ascii_case("Value")) && p.value == o);
+        let is_designator = |o: &str| o.eq_ignore_ascii_case(".Designator") || o == c.designator;
+        fp.items.retain(|i| !matches!(&i.kind, pcb::Kind::Text(t) if t.text.eq_ignore_ascii_case(".Designator") || t.text.eq_ignore_ascii_case(".Comment")));
+        for item in &c.footprint.items {
+            let pcb::Kind::Text(old) = &item.kind else { continue };
+            if !(is_designator(&old.text) || is_comment(&old.text)) {
+                continue;
             }
+            let mut item = item.clone();
+            // `.Designator` is filled in below; a comment keeps the board's own string.
+            if let pcb::Kind::Text(t) = &mut item.kind
+                && is_designator(&old.text)
+            {
+                t.text = ".Designator".into();
+            }
+            fp.items.push(item);
         }
     }
     let nets: Vec<(String, Option<pcb::NetId>)> = c.footprint.items.iter().filter_map(|i| if let pcb::Kind::Pad(p) = &i.kind { Some((p.name.clone(), p.net.or(i.net))) } else { None }).collect();
@@ -276,5 +305,52 @@ mod tests {
         assert!(s.project.boards.is_empty());
         s.undo();
         assert_eq!(s.project.boards.len(), 1);
+    }
+}
+
+#[cfg(test)]
+mod reload_tests {
+    use super::replace_footprint;
+    use crate::Session;
+    use coppercraft_model::geom::{mm, pt};
+    use coppercraft_model::pcb::{self, Layer};
+    use serde_json::json;
+
+    /// The board texts of a resistor reading R1, as layer and position, after `edit` has set them
+    /// up and the same footprint has been loaded again.
+    fn reloaded(edit: &[(Layer, i64)]) -> Vec<(Layer, i64, String)> {
+        let mut s = Session::default();
+        s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+        s.run("pcb.place.footprint", json!({"board": 0, "part": "RES-0603", "at": [0, 0], "designator": "R1"})).unwrap();
+        let mut c = (*s.project.boards[0].components[0]).clone();
+        let library = s.library.get("RES-0603").unwrap().footprint.clone();
+        let template = c.footprint.items.iter().find(|i| matches!(&i.kind, pcb::Kind::Text(t) if t.text == "R1")).unwrap().clone();
+        c.footprint.items.retain(|i| !matches!(i.kind, pcb::Kind::Text(_)));
+        for &(layer, x) in edit {
+            let mut item = template.clone();
+            let pcb::Kind::Text(t) = &mut item.kind else { unreachable!() };
+            (t.layer, t.at) = (layer, pt(x, 0));
+            c.footprint.items.push(item);
+        }
+        replace_footprint(&mut c, library);
+        let mut out: Vec<_> = c.footprint.items.iter().filter_map(|i| if let pcb::Kind::Text(t) = &i.kind { Some((t.layer, t.at.x, t.text.clone())) } else { None }).collect();
+        out.sort_by_key(|t| t.1);
+        out
+    }
+
+    #[test]
+    fn reloading_keeps_every_designator_text_where_it_was() {
+        let silk = (Layer::TopOverlay, mm(1.0));
+        let drawing = (Layer::Mechanical(13), mm(2.0));
+        let want: Vec<_> = [silk, drawing].map(|(l, x)| (l, x, "R1".to_string())).into();
+        assert_eq!(reloaded(&[silk, drawing]), want);
+        assert_eq!(reloaded(&[drawing, silk]), want);
+    }
+
+    #[test]
+    fn reloading_leaves_a_hidden_designator_hidden() {
+        assert_eq!(reloaded(&[]), vec![]);
+        let drawing = (Layer::Mechanical(13), mm(2.0));
+        assert_eq!(reloaded(&[drawing]), vec![(drawing.0, drawing.1, "R1".to_string())]);
     }
 }
