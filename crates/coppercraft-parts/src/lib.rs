@@ -538,11 +538,13 @@ mod tests {
         expect("RES-0805", &[("1", -0.9125, 0.0, 1.025, 1.4), ("2", 0.9125, 0.0, 1.025, 1.4)]);
         expect("RES-1206", &[("1", -1.4625, 0.0, 1.125, 1.75), ("2", 1.4625, 0.0, 1.125, 1.75)]);
         expect("LED-1206", &[("1", -1.4, 0.0, 1.25, 1.75), ("2", 1.4, 0.0, 1.25, 1.75)]);
-        expect("SOT23-NPN", &[("1", -0.9375, 0.95, 1.475, 0.6), ("2", -0.9375, -0.95, 1.475, 0.6), ("3", 0.9375, 0.0, 1.475, 0.6)]);
-        expect(
-            "SOT23-5",
-            &[("1", -1.1375, 0.95, 1.325, 0.6), ("2", -1.1375, 0.0, 1.325, 0.6), ("3", -1.1375, -0.95, 1.325, 0.6), ("4", 1.1375, -0.95, 1.325, 0.6), ("5", 1.1375, 0.95, 1.325, 0.6)],
-        );
+        // One land pattern per package: the built-in SOT-23 parts use the IPC-7351 generator's pads.
+        for (id, n) in [("SOT23-NPN", 3), ("SOT23-5", 5), ("SOT23-6", 6)] {
+            let (fp, _) = ipc::generate("sot23", &serde_json::json!({"pins": n})).unwrap();
+            let want: Vec<(String, f64, f64, f64, f64)> = fp.items.iter().filter_map(|i| if let pcb::Kind::Pad(p) = &i.kind { Some((p.name.clone(), p.at.x as f64 / 1e6, p.at.y as f64 / 1e6, p.size.x as f64 / 1e6, p.size.y as f64 / 1e6)) } else { None }).collect();
+            let w: Vec<(&str, f64, f64, f64, f64)> = want.iter().map(|(a, b, c, d, e)| (a.as_str(), *b, *c, *d, *e)).collect();
+            expect(id, &w);
+        }
         let soic = pads("SOIC-8");
         assert_eq!((soic[0].1, soic[0].2, soic[0].3, soic[0].4), (-2.475, 1.905, 1.95, 0.6));
         assert_eq!((soic[7].1, soic[7].2), (2.475, 1.905));

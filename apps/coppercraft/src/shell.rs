@@ -653,14 +653,16 @@ impl Shell {
         }
         match command {
             "view.toggle_units" => self.units_mm = !self.units_mm,
+            // A project can have no document open (a new project with no sheet or board yet).
+            "view.fit_document" | "view.zoom_fit" | "view.fit_board" | "view.zoom_in" | "view.zoom_out" if self.docs.is_empty() => self.messages.push("No document is open; open one from the Projects panel".into()),
             "view.fit_document" => self.docs[self.active].fit = Some(Fit::Document),
             "view.zoom_fit" => self.docs[self.active].fit = Some(Fit::Objects),
             "view.fit_board" => self.docs[self.active].fit = Some(if self.kind() == DocKind::Pcb { Fit::Board } else { Fit::Document }),
             "view.zoom_in" => self.docs[self.active].zoom *= 1.25,
             "view.zoom_out" => self.docs[self.active].zoom /= 1.25,
             "pcb.layer.next_signal" if self.kind() == DocKind::Pcb => self.active_layer = (self.active_layer + 1) % self.layers.len(),
-            "window.next_document" => self.active = (self.active + 1) % self.docs.len(),
-            "window.previous_document" => self.active = (self.active + self.docs.len() - 1) % self.docs.len(),
+            "window.next_document" if !self.docs.is_empty() => self.active = (self.active + 1) % self.docs.len(),
+            "window.previous_document" if !self.docs.is_empty() => self.active = (self.active + self.docs.len() - 1) % self.docs.len(),
             // Cmd+Q, File > Exit and the Dock's Quit close the window as its red button does.
             "app.exit" => self.guard(recovery::After::Window),
             // Shift+C, Clear Filter: lift the SCH Filter or Find Similar mask, the net highlight and the selection.
@@ -745,7 +747,10 @@ impl Shell {
         if self.opts.paused {
             ui.colored_label(ui.visuals().warn_fg_color, "Paused: Enter or a click on the canvas carries on");
         }
-        let doc = &self.docs[self.active];
+        let Some(doc) = self.docs.get(self.active) else {
+            ui.weak("No document is open. Open a sheet or board from the Projects panel.");
+            return;
+        };
         ui.label(if doc.kind == DocKind::Schematic { "Document Options" } else { "Board" });
         egui::Grid::new("props").num_columns(2).show(ui, |ui| {
             ui.label("Units");
