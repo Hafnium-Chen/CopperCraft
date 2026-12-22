@@ -919,6 +919,13 @@ mod tests {
         }
         let key = |k: Key| Event::Key { key: k, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE };
         let frame = |s: &mut Shell, events: Vec<Event>| {
+            // Each key is let go again, or egui takes its next press for auto-repeat.
+            let mut events = events;
+            let up: Vec<Event> = events.iter().filter_map(|e| match e {
+                Event::Key { key, .. } => Some(Event::Key { key: *key, physical_key: None, pressed: false, repeat: false, modifiers: Modifiers::NONE }),
+                _ => None,
+            }).collect();
+            events.extend(up);
             let mut out = ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| {
                 s.handle_keys(ui.ctx());
                 s.edit_windows(ui.ctx());
