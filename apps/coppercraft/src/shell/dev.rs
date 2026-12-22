@@ -220,6 +220,8 @@ impl Shell {
             {
                 self.active = i;
             }
+            // Panels the timing should include (COPPERCRAFT_PANELS), as a shot run opens them.
+            self.pn_dev();
             return;
         }
         if self.dev.frame < 5 {
