@@ -549,6 +549,37 @@ mod tests {
         assert_eq!(state.on[&0].failed, Some(key));
     }
 
+    #[test]
+    fn a_pending_build_draws_the_loading_message_and_the_return_button() {
+        let ctx = egui::Context::default();
+        let mut shell = Shell::new(&ctx, None);
+        shell.v3_reset();
+        shell.active = shell.docs.iter().position(|d| d.kind == DocKind::Pcb).expect("the new project has a board");
+        let board = shell.v3_board().unwrap();
+        let key = shell.v3_key();
+        shell.v3_command("view.3d_layout_mode");
+        let (_tx, result) = mpsc::channel();
+        st().pending = Some(PendingScene { board, key, result, timing_note: "", discard: false });
+        let mut frame = ctx.run_ui(egui::RawInput::default(), |ui| {
+            egui::CentralPanel::default().show(ui, |ui| assert!(shell.v3_canvas(ui, false)));
+        });
+        frame.textures_delta.clear();
+        fn has_text(shape: &egui::Shape, value: &str) -> bool {
+            match shape {
+                egui::Shape::Text(text) => text.galley.job.text == value,
+                egui::Shape::Vec(shapes) => shapes.iter().any(|s| has_text(s, value)),
+                _ => false,
+            }
+        }
+        for label in ["Building 3D view…", "Return to 2D"] {
+            assert!(frame.shapes.iter().any(|s| has_text(&s.shape, label)), "{label}");
+        }
+        shell.v3_command("view.2d_layout_mode");
+        assert!(!shell.v3_on());
+        // This test has no worker to drain, so discard the channel explicitly.
+        st().pending = None;
+    }
+
     /// 3 turns a board document to 3D and 2 back; flip and top view need 3D first.
     #[test]
     fn three_d_toggles_per_board() {

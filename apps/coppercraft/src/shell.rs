@@ -1237,7 +1237,9 @@ impl eframe::App for Shell {
                     }
                     let t = std::time::Instant::now();
                     this.canvas(ui, over_panel);
-                    if let Some(f) = this.dev.fps.as_mut().filter(|_| this.dev.frame > 5) {
+                    if this.dev.frame > 5 && !this.v3_benchmark_waiting()
+                        && let Some(f) = this.dev.fps.as_mut()
+                    {
                         f.canvas.push(t.elapsed().as_secs_f32() * 1000.0);
                     }
                 });
