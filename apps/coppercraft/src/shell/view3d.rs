@@ -15,6 +15,8 @@ use super::{DocKind, Shell};
 use coppercraft_engine::Sel;
 
 mod gpu;
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+mod space_mouse;
 
 // A project replacement can reuse edit counts and board indices. The model generation
 // distinguishes reloads and the edit count distinguishes ordinary edits and undo.
@@ -93,6 +95,8 @@ struct State {
     rs: Option<eframe::egui_wgpu::RenderState>,
     /// COPPERCRAFT_3D_TIMING: frames timed so far.
     timed: usize,
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+    space_mouse: space_mouse::Input,
 }
 
 impl State {
@@ -194,6 +198,12 @@ impl Shell {
     pub(super) fn v3_frame(&mut self, frame: &eframe::Frame) {
         let mut s = st();
         s.poll_scene(self.v3_key());
+        #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+        {
+            let active = self.v3_board().is_some_and(|index| s.on.contains_key(&index))
+                && !crate::splash::headless();
+            s.space_mouse.activate(active);
+        }
         if s.rs.is_none() && std::env::var_os("COPPERCRAFT_3D_CPU").is_none() {
             s.rs = gpu::render_state(frame);
         }
@@ -263,6 +273,12 @@ impl Shell {
         // Every other timed rebuild starts from an empty cache, as every build did before it.
         let cold = rebuild && (s.timed / 30) % 2 == 0;
         let (worker_free, frame) = (s.pending.is_none(), s.timed);
+        #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+        let motion = s.space_mouse.motion(ui.ctx());
+        #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+        let device_moving = motion.is_some();
+        #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+        let device_moving = false;
         let Some(v) = s.on.get_mut(&bi) else { return false };
         let key = self.v3_key();
         let rebuild = rebuild && v.benchmark_rebuild != Some(frame);
@@ -345,6 +361,10 @@ impl Shell {
         for command in std::mem::take(&mut v.queued) {
             camera_cmd(command, cam, &b3);
         }
+        #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+        if let Some((axes, seconds)) = motion {
+            space_mouse::navigate(cam, axes, seconds, h);
+        }
         // Altium's 3D mouse: Shift+right-drag orbits, Ctrl+right-drag zooms, right-drag pans.
         let (shift, ctrl) = ui.input(|i| (i.modifiers.shift, i.modifiers.ctrl || i.modifiers.command));
         let anchor = |cam: &Camera, at: egui::Pos2| -> coppercraft_3d::Vec3 {
@@ -410,7 +430,7 @@ impl Shell {
         let started = std::time::Instant::now();
         let p = ui.painter_at(rect);
         let ppp = ui.ctx().pixels_per_point();
-        let key = format!("{:?} {:?} {scene}", (cam.target, cam.yaw, cam.pitch, cam.distance), rect.size());
+        let key = format!("{:?} {:?} {scene}", (cam.target, cam.yaw, cam.pitch, cam.roll, cam.distance), rect.size());
         let rs = s.rs.clone();
         let Some(v) = s.on.get_mut(&bi) else { return false };
         let Some(cam) = v.cam.as_ref() else { return false };
@@ -436,7 +456,7 @@ impl Shell {
             ("gpu", fresh)
         } else {
             // Without wgpu, the CPU picture: at half resolution while it moves, sharp once it stops.
-            let rough = moving || (!wheel_over_panel && ui.input(|i| i.smooth_scroll_delta != egui::Vec2::ZERO));
+            let rough = moving || device_moving || (!wheel_over_panel && ui.input(|i| i.smooth_scroll_delta != egui::Vec2::ZERO));
             let scale = if rough { 0.5 } else { ppp.min(2.0) };
             let (w, hh) = ((rect.width() * scale).round().max(1.0) as usize, (rect.height() * scale).round().max(1.0) as usize);
             let fresh = v.shown.as_ref().is_none_or(|(k, _)| *k != scene);

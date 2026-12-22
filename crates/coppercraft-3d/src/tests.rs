@@ -222,3 +222,32 @@ fn a_qfn_body_takes_the_package_size_from_its_name() {
         assert!((lo[k] + 3.0).abs() < 0.01 && (hi[k] - 3.0).abs() < 0.01, "QFN body from {:.2} to {:.2} mm", lo[k], hi[k]);
     }
 }
+
+#[test]
+fn a_loading_preview_contains_the_board_shape_without_component_bodies() {
+    let board = usb_board();
+    assert!(!board.components.is_empty());
+    let preview = preview(&board);
+    assert!(preview.bodies.is_empty());
+    assert_eq!(preview.pieces.len(), 1);
+    assert!(tris(&preview, What::Board(Material::Mask)) > 0);
+}
+
+#[test]
+fn the_key_light_keeps_its_screen_direction_on_both_sides_of_the_board() {
+    use solidcraft_viewport::vec::Vec3Ops;
+    let b = preview(&pcb::Board::default());
+    let cam = camera(&b, "top", 1.0).unwrap();
+    let bottom = camera(&b, "bottom", 1.0).unwrap();
+    let view_key = |cam: &Camera| {
+        let (_, [_, key, _]) = gpu_view(&b, cam, 1.0);
+        let key = Vec3::new(f64::from(key[0]), f64::from(key[1]), f64::from(key[2]));
+        let (right, up, back) = cam.basis();
+        [right.dot(key), up.dot(key), back.dot(key)]
+    };
+    let top = view_key(&cam);
+    for (x, y) in top.into_iter().zip(view_key(&bottom)) {
+        assert!((x - y).abs() < 1e-6);
+    }
+    assert!(top[1] > 0.0 && top[2] > 0.0);
+}

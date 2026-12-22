@@ -59,7 +59,7 @@ pub struct BodyCache {
 #[derive(Clone)]
 pub struct Board3d {
     pub pieces: Vec<Piece>,
-    /// One per component, in the board's component order.
+    /// Detailed scenes carry one per component, in the board's component order.
     pub bodies: Vec<BodyInfo>,
     pub bounds: Bounds,
     /// Laminate plus copper, mm.
@@ -80,19 +80,11 @@ pub fn build(b: &pcb::Board, models: &dyn Models) -> Board3d {
     build_cached(b, models, &mut BodyCache::default())
 }
 
-/// A lightweight board and footprint bodies for interactive use while the detailed
-/// scene is being prepared. Its board has the real outline and routed cutouts.
+/// The board outline and routed cutouts, shown while the detailed scene is prepared.
 pub fn preview(b: &pcb::Board) -> Board3d {
     let t = board::thickness(b);
-    let mut pieces = vec![Piece::new(What::Board(Material::Mask), Look::of(b).colour(Material::Mask), Arc::new(board::preview_mesh(b, t)))];
-    let mut infos = Vec::with_capacity(b.components.len());
-    for (i, c) in b.components.iter().enumerate() {
-        let frame = bodies::Frame::new(c, t + board::COPPER, -board::COPPER);
-        let body = bodies::body(c, &frame, &NoModels);
-        infos.push(BodyInfo { designator: body.designator, source: body.source, height: body.height, bottom: body.bottom });
-        pieces.extend(body.pieces.into_iter().map(|(col, mesh)| Piece::new(What::Body(i), col, Arc::new(mesh))));
-    }
-    assembled(pieces, infos, t)
+    let piece = Piece::new(What::Board(Material::Mask), Look::of(b).colour(Material::Mask), Arc::new(board::preview_mesh(b, t)));
+    assembled(vec![piece], vec![], t)
 }
 
 /// [`build`], taking the bodies of unchanged parts from `cache` and leaving this build's there.
@@ -258,15 +250,11 @@ pub fn radius(b: &Board3d) -> f64 {
     (b.bounds.diagonal() * 0.5).max(1.0) * 4.0
 }
 
-/// What a GPU needs to draw the board as the CPU rasterizer does (but lit from below too): the view-projection matrix
-/// (column-major) and the view, key-light and highlight directions.
+/// The GPU view-projection matrix (column-major) and the view, key-light and highlight directions.
 pub fn gpu_view(b: &Board3d, cam: &Camera, aspect: f64) -> ([[f32; 4]; 4], [[f32; 3]; 3]) {
     use solidcraft_viewport::vec::Vec3Ops;
-    let view = cam.back();
-    // The key light comes from above the face being looked at, so a flipped board's bottom is
-    // lit as its top is.
-    let up = if cam.pitch < 0.0 { -0.6 } else { 0.6 };
-    let key = (view * 0.8 + Vec3::new(-0.3, 0.2, up)).normalized().unwrap_or(view);
+    let (right, up, view) = cam.basis();
+    let key = (view * 0.8 - right * 0.3 + up * 0.35).normalized().unwrap_or(view);
     let half = (key + view).normalized().unwrap_or(view);
     let f = |d: Vec3| [d.x as f32, d.y as f32, d.z as f32];
     (cam.view_proj(aspect, radius(b)).to_f32(), [f(view), f(key), f(half)])

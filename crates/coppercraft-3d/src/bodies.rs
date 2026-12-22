@@ -618,10 +618,12 @@ fn altium_colour(s: &str) -> Option<Rgb> {
 /// then the turn on the board, then the offset and height above the layer.
 fn model_xf(body: Option<&pcb::Body>) -> impl Fn(Vec3) -> Vec3 + Clone {
     let pl = body.and_then(|b| b.placement).unwrap_or_default();
-    let standoff = body.map_or(0.0, |b| mm(b.standoff));
+    // An explicit placement offsets the STEP origin. The body standoff describes
+    // its underside and is the placement fallback for bodies without that transform.
+    let height = body.map_or(0, |b| b.placement.map_or(b.standoff, |placement| placement.dz));
     let [rx, ry, rz] = pl.rotation.map(f64::to_radians);
     let a = pl.angle.to_radians();
-    let (ox, oy, dz) = (mm(pl.offset.x), mm(pl.offset.y), mm(pl.dz) + standoff);
+    let (ox, oy, dz) = (mm(pl.offset.x), mm(pl.offset.y), mm(height));
     move |v: Vec3| {
         let (s, c) = rx.sin_cos();
         let v = Vec3::new(v.x, v.y * c - v.z * s, v.y * s + v.z * c);
@@ -680,4 +682,22 @@ fn named_size(name: &str) -> Option<(f64, f64)> {
         let (w, d) = (w.parse::<f64>().ok()?, d.parse::<f64>().ok()?);
         (w > 0.0 && d > 0.0 && w < 100.0 && d < 100.0).then_some((w, d))
     })
+}
+
+#[cfg(test)]
+mod placement_tests {
+    use super::*;
+
+    #[test]
+    fn explicit_step_height_places_the_origin_without_adding_standoff() {
+        let mut body = pcb::Body {
+            model: None, layer: pcb::Layer::TopOverlay, outline: vec![], height: 5_732_412,
+            standoff: 2_000_000, params: vec![], origin: None,
+            placement: Some(pcb::ModelPlacement { rotation: [90.0, 0.0, 90.0], dz: 3_000_000, ..Default::default() }),
+        };
+        let bottom = Vec3::new(0.0, -1.0, 0.0);
+        assert!((model_xf(Some(&body))(bottom).z - 2.0).abs() < 1e-10);
+        body.placement = None;
+        assert!((model_xf(Some(&body))(Vec3::ZERO).z - 2.0).abs() < 1e-10);
+    }
 }
