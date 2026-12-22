@@ -137,9 +137,40 @@ pub fn dump(bar: &MenuBar) -> Value {
     })
 }
 
+/// Which menu bar a document shows: the editor's, or the library editor's on a part's symbol
+/// (Schematic Library) or footprint (PCB Library) tab.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum MenuSet {
+    Schematic,
+    Pcb,
+    SchLib,
+    PcbLib,
+}
+
+impl MenuSet {
+    /// The set for a document of `kind`; `part_tab` is Some(true) on a part's symbol tab and
+    /// Some(false) on its footprint tab, None for sheets and boards.
+    pub fn of(kind: DocKind, part_tab: Option<bool>) -> Self {
+        match (part_tab, kind) {
+            (Some(true), _) => Self::SchLib,
+            (Some(false), _) => Self::PcbLib,
+            (None, DocKind::Schematic) => Self::Schematic,
+            (None, DocKind::Pcb) => Self::Pcb,
+        }
+    }
+
+    /// The keymap context its shortcuts are shown for.
+    pub fn context(self) -> Context {
+        match self {
+            Self::Schematic | Self::SchLib => Context::Schematic,
+            Self::Pcb | Self::PcbLib => Context::Pcb,
+        }
+    }
+}
+
 #[cfg(target_os = "macos")]
 struct InstalledMenu {
-    kind: DocKind,
+    kind: MenuSet,
     _bar: solidcraft_ui_kit::window_chrome::native_menu::NativeMenu,
     entries: solidcraft_ui_kit::window_chrome::native_menu::MenuTable,
     recent: Vec<std::path::PathBuf>,
@@ -195,9 +226,22 @@ impl Shell {
         }
     }
 
-    fn native_bar(&self, kind: DocKind) -> MenuBar {
-        let (menus, ctx) = if kind == DocKind::Schematic { (&self.ui.sch_menus, Context::Schematic) } else { (&self.ui.pcb_menus, Context::Pcb) };
-        let bar = bar(menus, &self.keys, ctx);
+    /// The menu set the active document shows.
+    pub(super) fn menu_set(&self) -> MenuSet {
+        MenuSet::of(self.kind(), self.pe_tab())
+    }
+
+    pub(super) fn menus_of(&self, set: MenuSet) -> &[Node] {
+        match set {
+            MenuSet::Schematic => &self.ui.sch_menus,
+            MenuSet::Pcb => &self.ui.pcb_menus,
+            MenuSet::SchLib => &self.ui.schlib_menus,
+            MenuSet::PcbLib => &self.ui.pcblib_menus,
+        }
+    }
+
+    fn native_bar(&self, set: MenuSet) -> MenuBar {
+        let bar = bar(self.menus_of(set), &self.keys, set.context());
         #[cfg(target_os = "macos")]
         let bar = {
             let mut bar = bar;
@@ -234,7 +278,7 @@ impl Shell {
             && let Some(path) = std::env::var_os("COPPERCRAFT_NATIVE_MENU")
         {
             self.native.dumped = true;
-            let both = json!({"schematic": dump(&self.native_bar(DocKind::Schematic)), "pcb": dump(&self.native_bar(DocKind::Pcb))});
+            let both = json!({"schematic": dump(&self.native_bar(MenuSet::Schematic)), "pcb": dump(&self.native_bar(MenuSet::Pcb)), "schlib": dump(&self.native_bar(MenuSet::SchLib)), "pcblib": dump(&self.native_bar(MenuSet::PcbLib))});
             let _ = std::fs::write(path, serde_json::to_string_pretty(&both).unwrap_or_default());
         }
         #[cfg(target_os = "macos")]
@@ -276,7 +320,7 @@ impl Shell {
                 }
             }
             self.sync_recent_menus();
-            let kind = self.kind();
+            let kind = self.menu_set();
             if self.native.changed || self.native.menu.as_ref().is_none_or(|menu| menu.kind != kind) {
                 // Only one AppKit menu may be installed. The event relay remains
                 // live while the native menu is dropped and replaced.
@@ -413,5 +457,36 @@ mod tests {
         assert_eq!(cmd_w_close(Some((now, true)), now), Some(false), "the menu already ran it");
         assert_eq!(cmd_w_close(Some((now, false)), now + Duration::from_millis(900)), None, "an old Cmd+W does not stop a real close");
         assert_eq!(cmd_w_close(None, now), None, "the red button, Cmd+Q and app.exit are untouched");
+    }
+
+    #[test]
+    fn a_part_tab_picks_its_library_editors_menus() {
+        use MenuSet::*;
+        // Sheets and boards keep their editors' bars; the part's symbol tab (a Schematic-kind
+        // document) and footprint tab (a Pcb-kind one) get the library editors'.
+        assert_eq!(MenuSet::of(DocKind::Schematic, None), Schematic);
+        assert_eq!(MenuSet::of(DocKind::Pcb, None), Pcb);
+        assert_eq!(MenuSet::of(DocKind::Schematic, Some(true)), SchLib);
+        assert_eq!(MenuSet::of(DocKind::Pcb, Some(false)), PcbLib);
+        assert_eq!((SchLib.context(), PcbLib.context()), (Context::Schematic, Context::Pcb));
+    }
+
+    #[test]
+    fn the_shell_shows_the_menu_set_of_the_active_tab() {
+        let mut s = Shell::new(&egui::Context::default(), None);
+        assert_eq!(s.menu_set(), MenuSet::of(s.kind(), None));
+        s.dispatch("app.new.library.pcb_library");
+        assert_eq!(s.menu_set(), MenuSet::PcbLib);
+        let labels = |s: &Shell| s.menus_of(s.menu_set()).iter().map(|n| n.label.clone()).collect::<Vec<_>>();
+        assert_eq!(labels(&s), ["File", "Edit", "View", "Place", "Tools", "Reports", "Window", "Help"]);
+        let tools = s.menus_of(MenuSet::PcbLib).iter().find(|n| n.label == "Tools").unwrap();
+        assert!(tools.children.iter().any(|n| n.command.as_deref() == Some("part.wizard")));
+        s.dispatch("app.new.library.schematic_library");
+        assert_eq!(s.menu_set(), MenuSet::SchLib);
+        assert_eq!(labels(&s), ["File", "Edit", "View", "Place", "Tools", "Reports", "Window", "Help"]);
+        // The native bar built for each set carries that set's own Place menu.
+        let place = |set| dump(&s.native_bar(set))["menus"].as_array().unwrap().iter().find(|m| m["label"] == "Place").cloned().unwrap();
+        assert_ne!(place(MenuSet::PcbLib), place(MenuSet::Pcb));
+        assert_ne!(place(MenuSet::SchLib), place(MenuSet::Schematic));
     }
 }

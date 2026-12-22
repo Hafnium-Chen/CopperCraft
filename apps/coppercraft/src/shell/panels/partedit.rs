@@ -271,6 +271,11 @@ impl Shell {
         Some((self.session.editing.get(d.index - PART_DOC)?.clone(), d.kind == DocKind::Schematic))
     }
 
+    /// Whether a part tab is active: Some(true) on its symbol, Some(false) on its footprint.
+    pub(in crate::shell) fn pe_tab(&self) -> Option<bool> {
+        self.docs.get(self.active).filter(|d| d.index >= PART_DOC).map(|d| d.kind == DocKind::Schematic)
+    }
+
     /// A part's symbol tab is the active document (its chords replace the schematic's).
     pub(in crate::shell) fn pe_symbol_active(&self) -> bool {
         self.docs.get(self.active).is_some_and(|d| d.index >= PART_DOC && d.kind == DocKind::Schematic)

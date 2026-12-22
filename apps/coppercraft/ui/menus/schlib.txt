@@ -1,0 +1,40 @@
+# Altium Designer Schematic Library editor menus: the ones that differ from the Schematic Editor. File, Edit, View, Window and Help are the Schematic Editor's (see Ui::load).
+Place
+  Pin                                           part.tool.pin
+  Line                                          part.tool.line
+  Rectangle                                     part.tool.rect
+  Arc                                           part.tool.arc
+  Text String                                   part.tool.text
+  Rounded Rectangle                             schlib.place.rounded_rectangle
+  Polygon                                       schlib.place.polygon
+  Bezier                                        schlib.place.bezier
+  Ellipse                                       schlib.place.ellipse
+  Elliptical Arc                                schlib.place.elliptical_arc
+  Text Frame                                    schlib.place.text_frame
+  Graphic...                                    schlib.place.graphic
+  IEEE Symbols                                  schlib.place.ieee_symbols
+  Part
+    Add Component Part                          part.unit.add
+    Remove Component Part                       part.unit.remove
+Tools
+  New Component                                 app.new.library.schematic_library
+  Remove Component                              schlib.tools.remove_component
+  Copy Component                                schlib.tools.copy_component
+  Component Properties...                       schlib.tools.component_properties
+  Rename Component...                           schlib.tools.rename_component
+  Next Component                                schlib.tools.next_component
+  Previous Component                            schlib.tools.previous_component
+  First Component                               schlib.tools.first_component
+  Last Component                                schlib.tools.last_component
+  Update Schematics                             schlib.tools.update_schematics
+  Update Schematics From Library                schlib.tools.update_from_library
+  Symbol Wizard...                              schlib.tools.symbol_wizard
+  Mode
+    Normal                                      schlib.tools.mode.normal
+    Add                                         schlib.tools.mode.add
+  Preferences...                                app.preferences
+Reports
+  Component                                     schlib.reports.component
+  Library                                       schlib.reports.library
+  Library List                                  schlib.reports.library_list
+  Component Rule Check...                       schlib.reports.component_rule_check

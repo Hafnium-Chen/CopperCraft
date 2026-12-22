@@ -96,9 +96,22 @@ fn split_fields(text: &str) -> Vec<String> {
     out
 }
 
+/// A library editor's menu bar: the editor's File, Edit and View, its own menus (Place, Tools,
+/// Reports), then Window and Help, in Altium's order.
+fn library_menus(base: &[Node], own: Vec<Node>) -> Vec<Node> {
+    let pick = |names: &[&str]| base.iter().filter(|n| names.contains(&n.label.as_str())).cloned().collect::<Vec<_>>();
+    let mut out = pick(&["File", "Edit", "View"]);
+    out.extend(own);
+    out.extend(pick(&["Window", "Help"]));
+    out
+}
+
 pub struct Ui {
     pub sch_menus: Vec<Node>,
     pub pcb_menus: Vec<Node>,
+    /// The Schematic Library and PCB Library editors' menu bars (symbol and footprint tabs).
+    pub schlib_menus: Vec<Node>,
+    pub pcblib_menus: Vec<Node>,
     pub sch_bar: Vec<Node>,
     pub pcb_bar: Vec<Node>,
     /// The Active Bar of Board Planning Mode (shell/planning.rs).
@@ -109,9 +122,13 @@ pub struct Ui {
 impl Ui {
     pub fn load() -> Self {
         let p = |name: &str, src: &str| parse(src).unwrap_or_else(|e| panic!("ui/{name}: {e}"));
+        let sch_menus = p("menus/schematic.txt", include_str!("../../ui/menus/schematic.txt"));
+        let pcb_menus = p("menus/pcb.txt", include_str!("../../ui/menus/pcb.txt"));
         Self {
-            sch_menus: p("menus/schematic.txt", include_str!("../../ui/menus/schematic.txt")),
-            pcb_menus: p("menus/pcb.txt", include_str!("../../ui/menus/pcb.txt")),
+            schlib_menus: library_menus(&sch_menus, p("menus/schlib.txt", include_str!("../../ui/menus/schlib.txt"))),
+            pcblib_menus: library_menus(&pcb_menus, p("menus/pcblib.txt", include_str!("../../ui/menus/pcblib.txt"))),
+            sch_menus,
+            pcb_menus,
             sch_bar: p("activebar/schematic.txt", include_str!("../../ui/activebar/schematic.txt")),
             pcb_bar: p("activebar/pcb.txt", include_str!("../../ui/activebar/pcb.txt")),
             plan_bar: p("activebar/planning.txt", include_str!("../../ui/activebar/planning.txt")),
@@ -120,7 +137,7 @@ impl Ui {
     }
 
     pub fn all(&self) -> impl Iterator<Item = &Node> {
-        [&self.sch_menus, &self.pcb_menus, &self.sch_bar, &self.pcb_bar, &self.plan_bar, &self.panels].into_iter().flatten()
+        [&self.sch_menus, &self.pcb_menus, &self.schlib_menus, &self.pcblib_menus, &self.sch_bar, &self.pcb_bar, &self.plan_bar, &self.panels].into_iter().flatten()
     }
 
     #[cfg_attr(not(test), allow(dead_code))]

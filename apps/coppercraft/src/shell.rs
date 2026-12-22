@@ -667,7 +667,7 @@ impl Shell {
     }
 
     fn menus(&self) -> &[outline::Node] {
-        if self.kind() == DocKind::Schematic { &self.ui.sch_menus } else { &self.ui.pcb_menus }
+        self.menus_of(self.menu_set())
     }
 
     /// 0 left, 1 right, 2 bottom.
@@ -681,7 +681,7 @@ impl Shell {
 
     fn menu_bar(&mut self, ui: &mut egui::Ui) {
         let mut chosen = None;
-        let (keys, context) = (&self.keys, self.context());
+        let (keys, context) = (&self.keys, self.menu_set().context());
         egui::MenuBar::new().ui(ui, |ui| {
             for menu in self.menus() {
                 let title = accel::job(&menu.label, menu.accel, egui::FontId::proportional(solidcraft_theme::Tokens::get().font_label), Color32::PLACEHOLDER);
