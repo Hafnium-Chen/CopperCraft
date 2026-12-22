@@ -237,12 +237,13 @@ pub(crate) fn font_arg(base: &pcb::TextFont, font: Option<&str>, bold: Option<bo
     Ok(pcb::TextFont::TrueType { family, bold: bold.unwrap_or(b0), italic: italic.unwrap_or(i0) })
 }
 
-/// Put `t` on `layer` of a board whose bottom copper is `last`. Crossing to the other side flips
+/// Put `t`, from a board whose bottom copper is `was_last`, on `layer` of one whose bottom copper
+/// is `last` (the same board unless pasted). Crossing to the other side flips
 /// `mirror` so the text still reads, and with `keep_place` moves the anchor by the text width, as
 /// pcb.place.text does, so it stays where it was as seen from the top.
-pub(super) fn move_text(t: &mut pcb::Text, layer: pcb::Layer, last: pcb::Layer, keep_place: bool) {
-    let bottom = |l| l == last || matches!(l, pcb::Layer::BottomOverlay | pcb::Layer::BottomPaste | pcb::Layer::BottomSolder);
-    if bottom(t.layer) != bottom(layer) {
+pub(super) fn move_text(t: &mut pcb::Text, layer: pcb::Layer, was_last: pcb::Layer, last: pcb::Layer, keep_place: bool) {
+    let bottom = |l, last| l == last || matches!(l, pcb::Layer::BottomOverlay | pcb::Layer::BottomPaste | pcb::Layer::BottomSolder);
+    if bottom(t.layer, was_last) != bottom(layer, last) {
         if keep_place {
             let along = pt(text_width(&t.text, &t.font, t.height), 0).rotated(t.angle);
             t.at = if t.mirror { t.at - along } else { t.at + along };
@@ -313,7 +314,7 @@ cmd!(PCB_SET_TEXT, "pcb.set_text", "Edit String", "Change a free board text item
         }
         // After the other changes, so the width is that of the text as it will be. A given `at`
         // is taken as it is.
-        if let Some(l) = l { move_text(t, l, last, a.at.is_none()) }
+        if let Some(l) = l { move_text(t, l, last, last, a.at.is_none()) }
         if let Some(p) = a.at { t.at = p.pt() }
         Ok(json!({}))
     });

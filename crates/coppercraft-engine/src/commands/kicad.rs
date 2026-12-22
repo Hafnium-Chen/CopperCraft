@@ -8,7 +8,7 @@ pub fn all() -> Vec<&'static Command> {
     vec![&EXPORT_KICAD]
 }
 
-cmd!(EXPORT_KICAD, "export.kicad", "KiCad Project", "Write the project into `dir` as a KiCad 10 project: .kicad_pro, schematics, boards (with pours, nets, 3D models for standard chip footprints), a footprint and symbol library, and a .kicad_dru for design rules. `unmapped_rules` lists design rules KiCad cannot express and `warnings` lists copper and mask data it could not write, naming the parts (nothing is dropped silently). A relative `dir` is taken from the project's folder (or the working folder when unsaved).", edits: false,
+cmd!(EXPORT_KICAD, "export.kicad", "KiCad Project", "Write the project into `dir` as a KiCad 10 project: .kicad_pro, schematics, boards (with pours, nets, 3D models for standard chip footprints), a footprint and symbol library, and a .kicad_dru for design rules. `unmapped_rules` lists design rules KiCad cannot express and `warnings` lists panels, which are written without the boards on them, and what it could not write (copper, mask, variants, compile masks, repeated sheets), naming the parts (nothing is dropped silently). A relative `dir` is taken from the project's folder (or the working folder when unsaved).", edits: false,
     example: json!({"dir": "kicad", "name": "MyBoard"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -19,7 +19,14 @@ cmd!(EXPORT_KICAD, "export.kicad", "KiCad Project", "Write the project into `dir
             _ => a.dir.clone(),
         };
         let name = if a.name.is_empty() { s.project.name.clone() } else { a.name };
-        let f = coppercraft_kicad::write_project(&s.project, &dir, &name).map_err(|e| Error::Refused(format!("could not write the KiCad project: {e}")))?;
+        let mut f = coppercraft_kicad::write_project(&s.project, &dir, &name).map_err(|e| Error::Refused(format!("could not write the KiCad project: {e}")))?;
+        // KiCad has no embedded boards: a panel is written with its outline and rails alone.
+        for b in s.project.boards.iter().filter(|b| !b.arrays.is_empty()) {
+            let mut boards: Vec<String> = b.arrays.iter().map(|a| format!("`{}`", a.child)).collect();
+            boards.sort();
+            boards.dedup();
+            f.warnings.push(format!("panel `{}` is written without the boards on it ({}): order the panel from export.gerbers or outjob.run instead", b.name, boards.join(", ")));
+        }
         let base = |p: &std::path::Path| p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         Ok(json!({
             "dir": dir,

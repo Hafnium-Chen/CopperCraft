@@ -67,6 +67,7 @@ mod pad_array;
 mod selmore;
 mod aligndlg;
 mod netdlg;
+mod fp_choose;
 mod via_pick;
 mod pour_mgr;
 mod pair_offer;
@@ -690,14 +691,22 @@ impl Shell {
                 return;
             }
             "app.export.altium" => {
-                let source = match self.session.altium_source.clone() {
-                    Some(p) => Some(p),
-                    None => crate::shell::dialog::FileDialog::new().set_title("The Altium project this design was imported from").add_filter("Altium design", &["PrjPcb", "PcbDoc", "SchDoc"]).pick_file(),
-                };
-                if let Some(source) = source
-                    && let Some(dir) = crate::shell::dialog::FileDialog::new().set_title("Folder for the Altium files (not the originals' folder)").pick_folder()
-                {
-                    self.engine("export.altium", json!({"dir": dir, "source": source}));
+                // Only a design that came from Altium is written over its originals; one made
+                // here is written from scratch.
+                let mut source = self.session.altium_source.clone();
+                if source.is_none() && self.session.came_from_altium() {
+                    source = crate::shell::dialog::FileDialog::new().set_title("The Altium project this design was imported from").add_filter("Altium design", &["PrjPcb", "PcbDoc", "SchDoc"]).pick_file();
+                    if source.is_none() {
+                        self.messages.push("Nothing was exported: this design came from Altium, so export needs its original project".into());
+                        return;
+                    }
+                }
+                if let Some(dir) = crate::shell::dialog::FileDialog::new().set_title("Folder for the Altium files (not the originals' folder)").pick_folder() {
+                    let mut params = json!({"dir": dir});
+                    if let Some(source) = source {
+                        params["source"] = json!(source);
+                    }
+                    self.engine("export.altium", params);
                 }
                 return;
             }

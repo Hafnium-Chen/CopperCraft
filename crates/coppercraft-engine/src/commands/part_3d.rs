@@ -163,7 +163,7 @@ cmd!(PART_BODY_REMOVE, "part.body.remove", "Remove 3D Body", "Remove a 3D body o
     });
 
 /// The folder the library holds an open part's models in: beside the file `part.save` writes.
-fn library_dir(s: &Session, id: &str) -> Option<PathBuf> {
+pub(super) fn library_dir(s: &Session, id: &str) -> Option<PathBuf> {
     super::part_fp::save_path(s, id).and_then(|f| f.parent().map(Path::to_path_buf))
 }
 

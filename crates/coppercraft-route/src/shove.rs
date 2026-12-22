@@ -204,6 +204,31 @@ impl InteractiveRoute {
         8.0 * (width + self.width + 2 * self.ix.max_gap) as f64
     }
 
+    /// True when other copper of the net, besides `gone`, is joined to the line `old` and would not
+    /// be at the same place on `new`: a branch, via, arc or pad at its middle or at a corner.
+    fn parts_company(&self, lp: usize, width: Coord, net: Option<pcb::NetId>, old: &[Point], new: &[Point], gone: &HashSet<usize>) -> bool {
+        let touches = |line: &[Point], s: &Shape| line.windows(2).any(|w| distance(&Shape::capsule(w[0], w[1], width), s).0 <= 0.0);
+        let off = |line: &[Point], p: Point| line.windows(2).map(|w| p.distance(closest(p, w[0], w[1]))).fold(f64::MAX, f64::min);
+        let bounds = old.iter().fold(Rect::EMPTY, |mut r, &p| {
+            r.add(p);
+            r
+        }).inflate(width / 2);
+        self.ix.near(lp, bounds).any(|i| {
+            let o = &self.ix.obs[i];
+            if o.net != net || o.src.is_some_and(|s| gone.contains(&s)) || !touches(old, &o.shape) {
+                return false;
+            }
+            // Where a track, arc or via meets the line, it must still meet it after the push.
+            let at = o.src.map_or(vec![], |s| match &self.board.items[s].kind {
+                pcb::Kind::Track { a, b, .. } => vec![*a, *b],
+                pcb::Kind::Arc { arc, .. } => vec![arc.start_point(), arc.end_point()],
+                pcb::Kind::Via(v) => vec![v.at],
+                _ => vec![],
+            });
+            !touches(new, &o.shape) || at.into_iter().any(|p| off(old, p) <= width as f64 / 2.0 && off(new, p) > off(old, p) + 2.0)
+        })
+    }
+
     /// Push the line of a track clear of the walls. Returns movable copper it now hits.
     fn shove_line(&self, walls: &mut Vec<Wall>, it: usize, done: &mut Pushed, stuck: &HashSet<usize>) -> Result<Vec<usize>, usize> {
         let pcb::Kind::Track { layer, width, .. } = self.board.items[it].kind else { return Err(it) };
@@ -217,6 +242,10 @@ impl InteractiveRoute {
             let f = Field::new(&self.ix, lp, width, &info, net, &skip, walls);
             repair(&f, &pts, false, self.slack(width)).ok_or(it)?
         };
+        let gone = mine.iter().chain(&done.items).chain(&self.moved.items).copied().collect();
+        if self.parts_company(lp, width, net, &pts, &path, &gone) {
+            return Err(it);
+        }
         let mut seen = mine.clone();
         seen.extend(done.items.iter().copied());
         let hit = self.movables_hit(lp, width, &info, net, &path, &seen, walls);
@@ -328,12 +357,16 @@ impl InteractiveRoute {
                 for (items, pts) in &conns {
                     let pcb::Kind::Track { layer, width, .. } = self.board.items[items[0]].kind else { continue 'step };
                     let (Some(lp), Some(ci)) = (self.ix.world.layer_pos(layer), self.info_of(items[0])) else { continue 'step };
-                    let mut pts = pts.clone();
-                    if let Some(last) = pts.last_mut() {
+                    let mut ended = pts.clone();
+                    if let Some(last) = ended.last_mut() {
                         *last = at;
                     }
                     let f = Field::new(&self.ix, lp, width, &ci, net, &skip, walls);
-                    let Some(path) = repair(&f, &pts, true, self.slack(width)) else { continue 'step };
+                    let Some(path) = repair(&f, &ended, true, self.slack(width)) else { continue 'step };
+                    // The end at the via goes with it (`holds_more` covers that); the rest must stay joined.
+                    if self.parts_company(lp, width, net, pts, &path, &gone) {
+                        continue 'step;
+                    }
                     moves.push((items.clone(), lp, layer, width, ci, path));
                 }
                 walls.push(Wall { layer: None, shape: Shape::capsule(at, at, v.diameter), info, net });

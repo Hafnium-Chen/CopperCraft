@@ -28,6 +28,10 @@ pub(super) struct Clip {
     /// since one board's numbers mean other nets on another board.
     #[serde(default)]
     pub nets: Vec<String>,
+    /// The bottom copper layer's index on the board the objects came from, which says which side
+    /// its `Copper` layers were on: another board may have more or fewer of them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_copper: Option<u8>,
 }
 
 /// Every net number of a board object: the item's own, and a pad's or pour's.
@@ -72,7 +76,7 @@ fn bind_nets(i: &mut pcb::Item, names: &[String], b: &mut pcb::Board) -> bool {
 }
 
 pub(super) fn collect(s: &Session, items: &[Sel]) -> Result<Clip> {
-    let mut clip = Clip { kind: String::new(), at: Point::ZERO, sheet_items: vec![], board_items: vec![], components: vec![], nets: vec![] };
+    let mut clip = Clip { kind: String::new(), at: Point::ZERO, sheet_items: vec![], board_items: vec![], components: vec![], nets: vec![], last_copper: None };
     let mut bounds = Rect::EMPTY;
     for &sel in items {
         let kind = match sel {
@@ -91,6 +95,7 @@ pub(super) fn collect(s: &Session, items: &[Sel]) -> Result<Clip> {
             }
             Sel::Board { board, id } => {
                 let b = s.project.boards.get(board).map(|x| &**x).ok_or_else(|| Error::Refused(format!("no board {board}")))?;
+                clip.last_copper = Some(b.stack.copper_count().max(2) as u8 - 1);
                 if let Some(c) = b.components.iter().find(|c| c.id == Id(id)) {
                     let mut c = (**c).clone();
                     c.footprint.items.iter_mut().for_each(|i| name_nets(i, b, &mut clip.nets));
