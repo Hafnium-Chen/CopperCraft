@@ -152,7 +152,7 @@ pub fn toggle_snap_grids() -> bool {
 
 /// The buttons that choose what Snap To Objects snaps to.
 fn snap_kinds(ui: &mut egui::Ui) {
-    sel_filter::buttons(ui, &SNAP_KINDS, &KINDS);
+    sel_filter::buttons_for(ui, &SNAP_KINDS, &KINDS, "Whether Snap To Objects snaps to");
 }
 
 /// The snap options on their own (Active Bar > Snapping > Snap Options), usable with a tool active.
@@ -291,7 +291,7 @@ impl Shell {
                 }
             }
             "Snap To Objects" => {
-                if ui.checkbox(&mut s.objects, "Snap To Objects").on_hover_text("Jump onto a nearby pad, via or track end").changed() {
+                if ui.checkbox(&mut s.objects, "Snap To Objects").on_hover_text("Jump onto the centres, ends, corners and edges of objects").changed() {
                     set_snap(s);
                 }
             }
