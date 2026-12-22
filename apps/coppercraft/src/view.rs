@@ -308,9 +308,6 @@ fn laid_out(p: &egui::Painter, s: &str, px: f32, color: Color32) -> std::sync::A
         // Reuse the nearest raster size. Scale its geometry to the actual canvas zoom so
         // text grows with the schematic, even while both frames use the same atlas glyphs.
         let bucket = 2f32.powf((px.log2() * 8.0).round() / 8.0);
-        if std::env::var_os("TXTDBG").is_some() {
-            eprintln!("TXT {bucket} {} {:.3}", s.len(), p.ctx().fonts(|f| f.font_atlas_fill_ratio()));
-        }
         let key = (s.to_string(), bucket.to_bits(), p.ctx().pixels_per_point().to_bits(), color);
         let cached = g.entry(key).or_insert_with(|| CachedGalley {
             raster: p.layout_no_wrap(s.to_string(), FontId::proportional(bucket), color),

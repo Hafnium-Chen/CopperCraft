@@ -278,7 +278,9 @@ impl Template {
 
 /// The built-in templates.
 pub fn built_in() -> Vec<Template> {
-    BUILT_IN.iter().map(|t| Template::parse(t, "built-in template").expect("built-in templates parse")).collect()
+    // Parsed once: the sheet frame is drawn every frame and asks for its template each time.
+    static PARSED: std::sync::OnceLock<Vec<Template>> = std::sync::OnceLock::new();
+    PARSED.get_or_init(|| BUILT_IN.iter().map(|t| Template::parse(t, "built-in template").expect("built-in templates parse")).collect()).clone()
 }
 
 /// Every template a project can use: its own first, then the built-in ones it does not replace.
