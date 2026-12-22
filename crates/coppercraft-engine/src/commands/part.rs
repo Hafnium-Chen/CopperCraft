@@ -366,7 +366,7 @@ cmd!(PART_PARAM_REMOVE, "part.param.remove", "Remove Component Parameter", "Remo
         Ok(out)
     });
 
-cmd!(PART_SAVE, "part.save", "Save Component", "Save an open part into a .cclib library: the file it was opened from, `path` if given, or the project's own library (<project>.cclib). The library then holds the saved version, so the next sch.place.part uses it. Edited parts are saved Unverified. Other parts in that library naming the same footprint share it, so they take the saved footprint too and turn Unverified (`shared_updated`; part.footprint.users lists them first, and renaming the footprint with part.set keeps the change to this part). Components already placed keep their copy until pcb.tools.update_footprint_from_library. Refuses when another part in that file has the same MPN (the library would hold one component twice; `allow_duplicate_mpn: true` saves anyway, for variants such as two packages under one MPN), and warns when a part in another library has it.", edits: false,
+cmd!(PART_SAVE, "part.save", "Save Component", "Save an open part into a .cclib library: the file it was opened from, `path` if given, or the project's own library (<project>.cclib). The library then holds the saved version, so the next sch.place.part uses it. Edited parts are saved Unverified. Other parts in that library naming the same footprint share it, so they take the saved footprint too and turn Unverified (`shared_updated`; part.footprint.users lists them first, and renaming the footprint with part.set keeps the change to this part). Components already placed keep their copy until pcb.tools.update_footprint_from_library. Refuses when saving would give that file a second part with the same MPN (the library would hold one component twice; `allow_duplicate_mpn: true` saves anyway, for variants such as two packages under one MPN). Re-saving a part that already shared its MPN there, and a match in another library, only warn (`duplicate_mpn`).", edits: false,
     example: json!({"part": "RES-0603-WIDE"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -388,11 +388,18 @@ cmd!(PART_SAVE, "part.save", "Save Component", "Save an open part into a .cclib 
             return Err(Error::Refused(format!("`path` is a library file ending in .cclib, not {}", path.display())));
         }
         let same_mpn = |q: &Part| !part.mpn.trim().is_empty() && !q.id.eq_ignore_ascii_case(&part.id) && q.mpn.trim().eq_ignore_ascii_case(part.mpn.trim());
-        let in_file: Vec<String> = if path.exists() { coppercraft_parts::cclib::load(&path).unwrap_or_default().iter().filter(|q| same_mpn(q)).map(|q| q.id.clone()).collect() } else { vec![] };
-        if let Some(other) = in_file.first().filter(|_| !a.allow_duplicate_mpn) {
+        let on_disk = if path.exists() { coppercraft_parts::cclib::load(&path).unwrap_or_default() } else { vec![] };
+        let in_file: Vec<String> = on_disk.iter().filter(|q| same_mpn(q)).map(|q| q.id.clone()).collect();
+        // A part already in the file under this MPN adds no duplicate when saved again (a library
+        // from elsewhere may hold variants): warn then, and refuse only a new one.
+        let had_mpn = on_disk.iter().any(|q| q.id.eq_ignore_ascii_case(&part.id) && q.mpn.trim().eq_ignore_ascii_case(part.mpn.trim()));
+        if let Some(other) = in_file.first().filter(|_| !a.allow_duplicate_mpn && !had_mpn) {
             return Err(Error::Refused(format!("`{}` and `{other}` in {} both have MPN {}: they are the same component. Place or edit `{other}` instead, give `{}` its own MPN (part.set), or save both anyway with \"allow_duplicate_mpn\": true", part.id, path.display(), part.mpn, part.id)));
         }
-        let elsewhere: Vec<String> = s.library.parts.iter().filter(|q| same_mpn(q) && !in_file.contains(&q.id)).map(|q| q.id.clone()).collect();
+        let mut elsewhere: Vec<String> = s.library.parts.iter().filter(|q| same_mpn(q) && !in_file.contains(&q.id)).map(|q| q.id.clone()).collect();
+        if had_mpn {
+            elsewhere.extend(in_file.iter().cloned());
+        }
         let pinned = super::libs::pinned_write_destination(s, &path)?;
         // Parts in the file that name the same footprint share it: they take this copy too.
         let shared: Vec<Part> = super::part_fp::sharing(&path, &part.id, &part.footprint.name).into_iter().filter(|q| q.footprint != part.footprint).map(|mut q| {
@@ -1051,6 +1058,9 @@ mod tests {
         // Re-saving the part itself is not a duplicate.
         s.run("part.save", json!({"part": "AMP-A"})).unwrap();
         s.run("part.save", json!({"part": "AMP-B", "allow_duplicate_mpn": true})).unwrap();
+        // Once both are in the file, editing one is not refused again, only warned about.
+        let r = s.run("part.save", json!({"part": "AMP-B"})).unwrap();
+        assert!(r["duplicate_mpn"].as_str().is_some_and(|w| w.contains("AMP-A")), "{r}");
         // A part with no MPN never counts.
         two_pin_part(&mut s, "BLANK-1", "");
         two_pin_part(&mut s, "BLANK-2", "");

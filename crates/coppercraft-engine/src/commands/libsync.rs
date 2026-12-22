@@ -73,9 +73,10 @@ pub(super) fn footprint_changes(old: &pcb::Footprint, new: &pcb::Footprint, mode
     Some(json!({"pads_added": added, "pads_removed": removed, "pads_changed": changed, "bodies_changed": bodies, "model_added": model_to_embed}))
 }
 
-/// Does the library part carry a 3D model the board footprint does not have yet?
+/// Does the library part carry a 3D model the board footprint does not have yet? A `${VAR}` path
+/// (the built-in parts' KiCad models) is never embedded in the board, so it is not missing from it.
 pub(super) fn model_missing(part: &coppercraft_parts::Part, on_board: &pcb::Footprint) -> bool {
-    !part.model3d.is_empty() && !on_board.bodies.iter().any(|b| b.model.is_some())
+    !part.model3d.is_empty() && !part.model3d.starts_with("${") && !on_board.bodies.iter().any(|b| b.model.is_some())
 }
 
 #[derive(Deserialize)]

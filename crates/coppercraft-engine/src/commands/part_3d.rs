@@ -324,8 +324,8 @@ mod tests {
         s.run("part.new", json!({"id": "BOX-1", "prefix": "U"})).unwrap();
         s.run("part.pin.add", json!({"part": "BOX-1", "at": ["-300mil", "0mil"], "side": "left", "name": "A"})).unwrap();
         s.run("part.pin.add", json!({"part": "BOX-1", "at": ["300mil", "0mil"], "side": "right", "name": "B"})).unwrap();
-        s.run("part.pad.add", json!({"part": "BOX-1", "at": ["-1mm", "0mm"], "size": ["0.8mm", "0.8mm"], "name": "A"})).unwrap();
-        s.run("part.pad.add", json!({"part": "BOX-1", "at": ["1mm", "0mm"], "size": ["0.8mm", "0.8mm"], "name": "B"})).unwrap();
+        s.run("part.pad.add", json!({"part": "BOX-1", "at": ["-1mm", "0mm"], "size": ["0.8mm", "0.8mm"], "name": "1"})).unwrap();
+        s.run("part.pad.add", json!({"part": "BOX-1", "at": ["1mm", "0mm"], "size": ["0.8mm", "0.8mm"], "name": "2"})).unwrap();
     }
 
     #[test]
