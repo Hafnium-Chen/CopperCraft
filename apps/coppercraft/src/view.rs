@@ -1067,7 +1067,10 @@ fn primitives(b: &pcb::Board) -> Vec<(pcb::Layer, pcb::Kind, Option<pcb::NetId>)
                     *layer = side(*layer);
                     polygon.outline.iter_mut().chain(polygon.holes.iter_mut().flatten()).for_each(|q| *q = pl.apply(*q));
                 }
-                pcb::Kind::Fill { layer, a, b, .. } => (*layer, *a, *b) = (side(*layer), pl.apply(*a), pl.apply(*b)),
+                pcb::Kind::Fill { layer, a, b, angle } => {
+                    *layer = side(*layer);
+                    shape::place_fill(a, b, angle, &pl);
+                }
                 pcb::Kind::Pour(_) => {}
                 pcb::Kind::Dimension(d) => {
                     d.layer = side(d.layer);
@@ -1230,7 +1233,7 @@ fn bounds(k: &pcb::Kind, t: Option<&Tess>) -> coppercraft_model::geom::Rect {
         pcb::Kind::Arc { width, .. } => of(t.map_or(&[][..], |t| &t.pts)).inflate(width / 2 + 1),
         pcb::Kind::Via(v) => at(v.at, v.diameter / 2 + 1),
         pcb::Kind::Pad(p) => at(p.at, (p.size.x as f64).hypot(p.size.y as f64) as Coord / 2 + 1),
-        pcb::Kind::Fill { a, b, .. } => Rect::new(*a, *b),
+        pcb::Kind::Fill { a, b, angle, .. } => of(&shape::fill_ring(*a, *b, *angle)),
         pcb::Kind::Region { polygon, .. } => of(&polygon.outline),
         pcb::Kind::Text(text) => t.map_or_else(|| text_box(text), |tess| {
             let r = of(&tess.pts);
@@ -1577,8 +1580,15 @@ fn prim(p: &egui::Painter, xf: &Xf, k: &pcb::Kind, tess: Option<&Tess>, c: Color
                 }
             }
         }
-        pcb::Kind::Fill { a, b, .. } => {
-            p.rect_filled(egui::Rect::from_two_pos(xf.p(*a), xf.p(*b)), 0.0, c);
+        pcb::Kind::Fill { a, b, angle, .. } => {
+            let ring = shape::fill_ring(*a, *b, *angle);
+            // Square to the sheet it stays a rectangle, which egui draws crisper.
+            if angle.rem_euclid(90.0) == 0.0 {
+                let r: coppercraft_model::geom::Rect = ring.into_iter().collect();
+                p.rect_filled(egui::Rect::from_two_pos(xf.p(r.min), xf.p(r.max)), 0.0, c);
+            } else {
+                p.add(Shape::convex_polygon(ring.into_iter().map(|q| xf.p(q)).collect(), c, Stroke::NONE));
+            }
         }
         pcb::Kind::Region { polygon, .. } => {
             p.add(tess.map_or_else(|| Tess::polygons([polygon]).mesh(xf, c), |t| t.mesh(xf, c)));
@@ -1944,7 +1954,7 @@ pub fn board_item_box(b: &pcb::Board, id: u64) -> Option<coppercraft_model::geom
         pcb::Kind::Arc { arc, width, .. } => arc.bbox().inflate(width / 2),
         pcb::Kind::Via(v) => coppercraft_model::geom::Rect::new(v.at, v.at).inflate(v.diameter / 2),
         pcb::Kind::Pad(p) => coppercraft_model::geom::Rect::new(p.at, p.at).inflate(p.size.x.max(p.size.y) / 2),
-        pcb::Kind::Fill { a, b, .. } => coppercraft_model::geom::Rect::new(*a, *b),
+        pcb::Kind::Fill { a, b, angle, .. } => shape::fill_ring(*a, *b, *angle).into_iter().collect(),
         pcb::Kind::Text(t) => text_box(t),
         pcb::Kind::Region { polygon, .. } => polygon.bbox(),
         pcb::Kind::Pour(p) => p.outline.iter().copied().collect(),
@@ -2126,6 +2136,28 @@ mod tests {
         let mut shapes = vec![];
         out.shapes.into_iter().for_each(|cs| flat(cs.shape, &mut shapes));
         shapes
+    }
+
+    #[test]
+    fn turned_fills_are_drawn_and_boxed_turned() {
+        let mm = 1_000_000;
+        let kind = pcb::Kind::Fill { layer: pcb::Layer::Copper(0), a: pt(-mm, -mm), b: pt(mm, mm), angle: 0.0 };
+        let footprint = pcb::Footprint { name: "F".into(), items: vec![pcb::Item { id: coppercraft_model::Id(1), origin: None, net: None, kind }], ..Default::default() };
+        let part = pcb::Component { id: coppercraft_model::Id(2), origin: None, designator: "U1".into(), placement: coppercraft_model::geom::BoardPlacement { at: pt(0, 0), rotation: 45.0, mirror: false }, footprint, params: vec![], unique_id: String::new(), locked: false };
+        let b = pcb::Board { components: vec![part.into()], ..Default::default() };
+        let (_, fill, _) = primitives(&b).pop().unwrap();
+        // Turned 45 degrees, the 2 mm square reaches root two millimetres along each axis.
+        let half = 1_414_214;
+        let r = bounds(&fill, None);
+        assert!((r.max.x - half).abs() <= 2 && (r.max.y - half).abs() <= 2, "{r:?}");
+        let xf = Xf { screen: Pos2::new(250.0, 250.0), centre: Pos2::ZERO, zoom: 1.0 };
+        let drawn = scene(|p| prim(p, &xf, &fill, None, Color32::WHITE, 1.0));
+        let [Shape::Path(path)] = &drawn[..] else { panic!("{drawn:?}") };
+        assert_eq!(path.points.len(), 4);
+        assert!(path.points.iter().any(|q| (q.x - xf.p(pt(0, 0)).x).abs() < 0.01), "no corner above the centre: {:?}", path.points);
+        let mut free = pcb::Board::default();
+        free.items = vec![pcb::Item { id: coppercraft_model::Id(3), origin: None, net: None, kind: fill }.into()].into();
+        assert_eq!(board_item_box(&free, 3), Some(r));
     }
 
     #[test]

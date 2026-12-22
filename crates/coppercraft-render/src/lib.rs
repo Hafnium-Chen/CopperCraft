@@ -367,7 +367,11 @@ pub fn placed(c: &pcb::Component, copper: usize) -> Vec<pcb::Kind> {
     for i in &c.footprint.items {
         let mut k = i.kind.clone();
         match &mut k {
-            pcb::Kind::Track { layer, a, b, .. } | pcb::Kind::Fill { layer, a, b, .. } => (*layer, *a, *b) = (side(*layer), pl.apply(*a), pl.apply(*b)),
+            pcb::Kind::Track { layer, a, b, .. } => (*layer, *a, *b) = (side(*layer), pl.apply(*a), pl.apply(*b)),
+            pcb::Kind::Fill { layer, a, b, angle } => {
+                *layer = side(*layer);
+                coppercraft_model::outline::place_fill(a, b, angle, &pl);
+            }
             pcb::Kind::Arc { layer, arc, .. } => {
                 *layer = side(*layer);
                 let s = pl.apply(arc.start_point());
