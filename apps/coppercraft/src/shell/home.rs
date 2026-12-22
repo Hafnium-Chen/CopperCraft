@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 
 const RECENT_MAX: usize = 10;
 /// How many headlines What's new shows for the running version.
-const HEADLINES: usize = 4;
+const HEADLINES: usize = 3;
 const COPPER: Color32 = Color32::from_rgb(0xE8, 0x8D, 0x55);
 const GOLD: Color32 = Color32::from_rgb(0xD6, 0xAF, 0x5F); // "Craft": the brand mark's gold mid-tone
 
@@ -291,7 +291,7 @@ impl Shell {
         let width = (full - 2.0 * 32.0).clamp(560.0, 1640.0);
         let margin = ((full - width) / 2.0).max(24.0);
         let logo = self.home.logo.get_or_insert_with(|| crate::splash::logo_texture(ui.ctx())).id();
-        ui.add_space((ui.available_height() * 0.06).clamp(28.0, 72.0));
+        ui.add_space((ui.available_height() * 0.06).clamp(14.0, 40.0));
         ui.horizontal(|ui| {
             ui.add_space(margin);
             ui.add(egui::Image::new((logo, Vec2::splat(64.0))));
@@ -344,7 +344,7 @@ impl Shell {
                 ui.add_space(gap);
             }
         }
-        ui.add_space(34.0);
+        ui.add_space(24.0);
         ui.horizontal_top(|ui| {
             ui.add_space(margin);
             column(ui, width, |ui| act = act.take().or(self.home_examples(ui, width, gap)));
