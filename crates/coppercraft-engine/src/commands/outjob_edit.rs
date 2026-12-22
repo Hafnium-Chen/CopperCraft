@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 pub fn all() -> Vec<&'static Command> {
-    vec![&OUTJOB_ADD, &OUTJOB_DELETE, &OUTJOB_RENAME, &OUTJOB_MOVE, &OUTJOB_ENABLE, &OUTJOB_SET, &OUTJOB_LINK, &OUTJOB_SOURCE, &CONTAINER_ADD, &CONTAINER_SET, &CONTAINER_DELETE, &OUTJOB_UNDO, &OUTJOB_REDO]
+    vec![&OUTJOB_SETUP, &OUTJOB_ADD, &OUTJOB_DELETE, &OUTJOB_RENAME, &OUTJOB_MOVE, &OUTJOB_ENABLE, &OUTJOB_SET, &OUTJOB_LINK, &OUTJOB_SOURCE, &CONTAINER_ADD, &CONTAINER_SET, &CONTAINER_DELETE, &OUTJOB_UNDO, &OUTJOB_REDO]
 }
 
 /// One edit of a job file: (file, text before, text after, what it was).
@@ -80,6 +80,39 @@ struct One {
     job: PathBuf,
     output: String,
 }
+
+cmd!(OUTJOB_SETUP, "outjob.setup", "Output Setup", "Find the settings of the Gerber or NC Drill output the Gerber Setup and NC Drill Setup dialogs edit. `kind` is gerber or nc_drill. It uses the first Output Job file in the project (or `job`), writes the default job into the project folder when the project has none, and adds an output of that kind when the job has none (so it writes files). Returns the job, the output (\"Container/Output\") and its current settings; change them with outjob.output.set, so the dialog, the Output Job document and agents all edit the same settings.", edits: false,
+    example: json!({"kind": "gerber"}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        struct A { kind: String, job: Option<PathBuf> }
+        let a: A = params("outjob.setup", v)?;
+        let id = a.kind.trim().to_ascii_lowercase();
+        if id != "gerber" && id != "nc_drill" {
+            return Err(Error::Refused(format!("outjob.setup handles gerber and nc_drill, not {}", a.kind)));
+        }
+        let kind = Kind::from_id(&id).ok_or_else(|| Error::Refused(format!("no output kind {id}")))?;
+        let path = match a.job {
+            Some(j) => job_path(s, &j),
+            None => {
+                let p = s.path.as_deref().ok_or_else(|| Error::Refused("save the project first: an Output Job is a file in the project folder".into()))?;
+                let dir = project_dir(p);
+                match OutJob::files_in(&dir).into_iter().next() {
+                    Some(f) => f,
+                    None => OutJob::create_default_in(&dir, &s.project.name).map_err(|e| Error::Refused(format!("could not write the default Output Job in {}: {e}", dir.display())))?,
+                }
+            }
+        };
+        let job = read(&path)?;
+        let has = job.containers.iter().any(|c| c.outputs.iter().any(|o| o.kind.id() == id));
+        if !has {
+            (OUTJOB_ADD.run)(s, json!({"job": path, "kind": id}))?;
+        }
+        let job = read(&path)?;
+        let (ci, oi) = job.containers.iter().enumerate().flat_map(|(ci, c)| c.outputs.iter().enumerate().map(move |(oi, o)| (ci, oi, o))).find(|(_, _, o)| o.kind.id() == kind.id()).map(|(ci, oi, _)| (ci, oi)).ok_or_else(|| Error::Refused(format!("{} has no {id} output", path.display())))?;
+        let settings = serde_json::to_value(&job.containers[ci].outputs[oi].kind).ok().map(|v| v["settings"].clone()).unwrap_or(Value::Null);
+        Ok(json!({"job": path, "output": full_name(&job, ci, oi), "kind": id, "settings": settings}))
+    });
 
 cmd!(OUTJOB_ADD, "outjob.output.add", "Add Output", "Add an output to an Output Job file, as Add New ... Output in Altium's OutJob editor. `kind` is one of gerber, nc_drill, gerber_job, fab_notes, fab_drawing_pdf, ipc2581, pick_and_place, assembly_pdf, schematic_pdf, step, bom, netlist, drc_report, erc_report, design_check; it starts with default settings (change them with outjob.output.set). It goes at the end of `container`, else of the container that already holds outputs of its group (Fabrication, Assembly, Documentation, Report, Validation, Export), else of a new container named after the group. `name` defaults to the kind's usual name, numbered if taken. `job` is the .ccoutjob (relative to the project folder). outjob.undo takes it back out.", edits: false,
     example: json!({"job": "JLCPCB.ccoutjob", "kind": "drc_report"}),
@@ -537,6 +570,20 @@ mod tests {
 
     fn job(dir: &std::path::Path) -> coppercraft_outjob::OutJob {
         coppercraft_outjob::OutJob::parse(&std::fs::read_to_string(dir.join("JLCPCB.ccoutjob")).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn setup_returns_the_output_settings_and_adds_what_is_missing() {
+        let (dir, mut s) = project("setup");
+        let r = s.run("outjob.setup", json!({"kind": "gerber"})).unwrap();
+        let output = r["output"].as_str().unwrap().to_string();
+        assert!(r["settings"].is_object());
+        s.run("outjob.output.set", json!({"job": r["job"], "output": output, "settings": {"mask_expansion_mm": 0.1}})).unwrap();
+        let again = s.run("outjob.setup", json!({"kind": "gerber"})).unwrap();
+        assert_eq!(again["output"], r["output"]);
+        assert_eq!(again["settings"]["mask_expansion_mm"], json!(0.1));
+        assert!(s.run("outjob.setup", json!({"kind": "step"})).is_err());
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

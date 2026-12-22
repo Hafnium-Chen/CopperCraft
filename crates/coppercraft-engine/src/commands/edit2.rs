@@ -191,7 +191,7 @@ pub(super) fn extent(s: &Session, sel: Sel) -> Option<Rect> {
         Sel::Sheet { sheet, id } => {
             let item = s.project.sheets.get(sheet)?.items.iter().find(|i| i.id == Id(id))?;
             Some(match &item.kind {
-                sch::Kind::Wire { points } | sch::Kind::Bus { points } => pts(points),
+                sch::Kind::Wire { points, .. } | sch::Kind::Bus { points, .. } => pts(points),
                 sch::Kind::BusEntry { a, b } => pts(&[*a, *b]),
                 _ => Rect::new(at, at),
             })
@@ -404,7 +404,7 @@ mod tests {
     fn wire_x(s: &Session, sel: Sel) -> i64 {
         let Sel::Sheet { id, .. } = sel else { unreachable!() };
         match &s.project.sheets[0].items.iter().find(|i| i.id == Id(id)).unwrap().kind {
-            sch::Kind::Wire { points } => points[0].x,
+            sch::Kind::Wire { points, .. } => points[0].x,
             _ => panic!(),
         }
     }

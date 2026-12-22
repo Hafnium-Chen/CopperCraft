@@ -88,7 +88,7 @@ pub fn nets_in(project: &Project, netlist: &coppercraft_connect::Netlist, sheet:
             }
         }
         let inside = match &it.kind {
-            sch::Kind::Wire { points } => points.iter().any(|p| bl.contains(*p)),
+            sch::Kind::Wire { points, .. } => points.iter().any(|p| bl.contains(*p)),
             sch::Kind::NetLabel(l) => bl.contains(l.at),
             sch::Kind::PowerPort(p) => bl.contains(p.at),
             sch::Kind::Port(p) => bl.contains(p.at),

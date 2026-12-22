@@ -266,7 +266,7 @@ fn not_shared(s: &Session, sheet: usize, id: u64, child: usize, port: &str, what
 fn touches(project: &Project, sheet: usize, p: Point) -> bool {
     let on = |a: Point, b: Point| distance_to_segment(p, a, b) < 1.0;
     project.sheets[sheet].items.iter().any(|it| match &it.kind {
-        sch::Kind::Wire { points } | sch::Kind::Bus { points } => points.windows(2).any(|w| on(w[0], w[1])) || points.contains(&p),
+        sch::Kind::Wire { points, .. } | sch::Kind::Bus { points, .. } => points.windows(2).any(|w| on(w[0], w[1])) || points.contains(&p),
         sch::Kind::Junction { at } => *at == p,
         sch::Kind::Component(c) => c.symbol.pins.iter().filter(|pin| pin.part == 0 || pin.part == c.part).any(|pin| c.placement.apply(pin.hot()) == p),
         sch::Kind::NetLabel(l) => l.at == p,

@@ -42,7 +42,7 @@ pub fn pin_ends(c: &sch::Component) -> impl Iterator<Item = Point> + '_ {
 pub fn item_points(i: &sch::Item) -> Vec<(Point, Hot)> {
     match &i.kind {
         sch::Kind::Component(c) => pin_ends(c).map(|p| (p, Hot::PinEnd)).collect(),
-        sch::Kind::Wire { points } => points.iter().map(|p| (*p, Hot::WireEnd)).collect(),
+        sch::Kind::Wire { points, .. } => points.iter().map(|p| (*p, Hot::WireEnd)).collect(),
         sch::Kind::Port(p) => coppercraft_connect::port_ends(p).into_iter().map(|p| (p, Hot::Object)).collect(),
         sch::Kind::PowerPort(p) => vec![(p.at, Hot::Object)],
         sch::Kind::NetLabel(l) => vec![(l.at, Hot::Object)],
@@ -66,7 +66,7 @@ pub fn electrical(sheet: &sch::Sheet, raw: Point, range: Coord, grid: Coord, ski
     }
     let mut best: Option<(Point, f64)> = None;
     for i in items() {
-        let sch::Kind::Wire { points } = &i.kind else { continue };
+        let sch::Kind::Wire { points, .. } = &i.kind else { continue };
         for w in points.windows(2) {
             let q = along(w[0], w[1], raw, grid);
             let d = q.distance(raw);
@@ -164,7 +164,7 @@ pub fn on_wire(sheet: &sch::Sheet, a: Point, b: Point) -> bool {
     let len = t(b);
     len > 0
         && sheet.items.iter().any(|i| match &i.kind {
-            sch::Kind::Wire { points } | sch::Kind::Bus { points } => points.windows(2).any(|w| {
+            sch::Kind::Wire { points, .. } | sch::Kind::Bus { points, .. } => points.windows(2).any(|w| {
                 let (lo, hi) = (t(w[0]).min(t(w[1])), t(w[0]).max(t(w[1])));
                 cross(w[0]) == 0 && cross(w[1]) == 0 && lo.max(0) < hi.min(len)
             }),
@@ -207,7 +207,7 @@ pub fn grab_point(sheet: &sch::Sheet, ids: &[Id], press: Point, hot: bool) -> Po
 fn anchor(i: &sch::Item) -> Option<Point> {
     Some(match &i.kind {
         sch::Kind::Component(c) => c.placement.at,
-        sch::Kind::Wire { points } | sch::Kind::Bus { points } | sch::Kind::SignalHarness { points, .. } => *points.first()?,
+        sch::Kind::Wire { points, .. } | sch::Kind::Bus { points, .. } | sch::Kind::SignalHarness { points, .. } => *points.first()?,
         sch::Kind::NetLabel(l) => l.at,
         sch::Kind::PowerPort(p) => p.at,
         sch::Kind::Port(p) => p.at,
@@ -451,7 +451,7 @@ mod tests {
             let sch::Kind::Component(c) = &sh.items.iter().find(|i| i.id == Id(id)).unwrap().kind else { panic!() };
             let ends: Vec<Point> = pin_ends(c).collect();
             for i in &sh.items {
-                if let sch::Kind::Wire { points } = &i.kind {
+                if let sch::Kind::Wire { points, .. } = &i.kind {
                     assert!(orthogonal(points), "after dragging by {d:?}: {points:?}");
                     assert!(ends.contains(&points[0]), "the wire stays on its pin");
                 }
@@ -466,7 +466,7 @@ mod tests {
         s.run("sch.place.wire", json!({"sheet": 0, "points": [[4 * G, 0], [4 * G, -5 * G]]})).unwrap();
         s.run("sch.drag", json!({"items": [{"in": "sheet", "sheet": 0, "id": bar}], "dx": 0, "dy": 2 * G})).unwrap();
         let tee = s.project.sheets[0].items.iter().find_map(|i| match &i.kind {
-            sch::Kind::Wire { points } if i.id != Id(bar) => Some(points.clone()),
+            sch::Kind::Wire { points, .. } if i.id != Id(bar) => Some(points.clone()),
             _ => None,
         });
         let tee = tee.unwrap();

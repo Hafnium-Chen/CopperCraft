@@ -51,6 +51,16 @@ const POWER_STYLES: &[(&str, &str)] = &[
     ("GOST Earth (approximate)", "\"gost_earth\""),
     ("GOST Bar (approximate)", "\"gost_bar\""),
 ];
+const PART_TYPES: &[(&str, &str)] = &[
+    ("Standard", "\"Standard\""),
+    ("Mechanical", "\"Mechanical\""),
+    ("Graphical", "\"Graphical\""),
+    ("Net Tie", "\"Net Tie\""),
+    ("Standard (No BOM)", "\"Standard (No BOM)\""),
+    ("Jumper", "\"Jumper\""),
+];
+const LINE_WIDTHS: &[(&str, &str)] = &[("Smallest", "\"Smallest\""), ("Small", "\"Small\""), ("Medium", "\"Medium\""), ("Large", "\"Large\"")];
+const FRAME_ALIGN: &[(&str, &str)] = &[("Left", "\"left\""), ("Centre", "\"centre\""), ("Right", "\"right\"")];
 const SIDES: &[(&str, &str)] = &[("Left", "\"left\""), ("Right", "\"right\""), ("Top", "\"top\""), ("Bottom", "\"bottom\"")];
 const JUSTIFY: &[(&str, &str)] = &[
     ("Bottom Left", "\"bottom_left\""),
@@ -103,11 +113,18 @@ fn fields(item: &sch::Item, mm: bool) -> Vec<Field> {
                 f(g, "Part", "", Ed::Info, format!("{} of {}", c.part, c.part_count));
             }
             f(g, "Library Reference", "", Ed::Info, c.lib_ref.clone());
+            f(g, "Type", "type", Ed::Pick(PART_TYPES), lit(json!(c.attrs.kind.label())));
+            f(g, "Locked", "locked", Ed::Check, c.attrs.locked.to_string());
             turn = Some((angle(c.placement.rotation), "rotation"));
         }
-        sch::Kind::Wire { points } | sch::Kind::Bus { points } | sch::Kind::SignalHarness { points, .. } => {
+        sch::Kind::Wire { points, .. } | sch::Kind::Bus { points, .. } | sch::Kind::SignalHarness { points, .. } => {
             if let sch::Kind::SignalHarness { name, .. } = &item.kind {
                 f(g, "Name", "name", Ed::Text, name.clone());
+            }
+            if let sch::Kind::Wire { style, .. } | sch::Kind::Bus { style, .. } = &item.kind {
+                let default = if matches!(item.kind, sch::Kind::Bus { .. }) { sch::LineWidth::Large } else { sch::LineWidth::Small };
+                f(g, "Width", "width", Ed::Pick(LINE_WIDTHS), lit(json!(style.width.unwrap_or(default).label())));
+                f(g, "Colour", "colour", Ed::Text, style.color.map_or(String::new(), |c| format!("#{c:06X}")));
             }
             let length: f64 = points.windows(2).map(|w| w[0].distance(w[1])).sum();
             f(g, "Vertices", "", Ed::Info, points.len().to_string());
@@ -158,9 +175,17 @@ fn fields(item: &sch::Item, mm: bool) -> Vec<Field> {
             if t.note {
                 f(g, "Author", "author", Ed::Text, t.author.clone());
             }
+            f(g, "Alignment", "align", Ed::Pick(FRAME_ALIGN), lit(json!(t.style.align)));
+            f(g, "Word Wrap", "word_wrap", Ed::Check, (!t.style.no_wrap).to_string());
             f("Text Frame", "Show Border", "border", Ed::Check, t.border.to_string());
+            f("Text Frame", "Border Colour", "border_color", Ed::Text, t.style.border_color.map_or(String::new(), |c| format!("#{c:06X}")));
             f("Text Frame", "Fill", "fill", Ed::Check, t.fill.to_string());
+            f("Text Frame", "Fill Colour", "fill_color", Ed::Text, t.style.fill_color.map_or(String::new(), |c| format!("#{c:06X}")));
             f("Text Frame", "Note", "note", Ed::Check, t.note.to_string());
+            f("Corners", "X1", "x1", Ed::Len, len(t.a.x));
+            f("Corners", "Y1", "y1", Ed::Len, len(t.a.y));
+            f("Corners", "X2", "x2", Ed::Len, len(t.b.x));
+            f("Corners", "Y2", "y2", Ed::Len, len(t.b.y));
         }
         sch::Kind::ParameterSet(p) => {
             f(g, "Name", "name", Ed::Text, p.name.clone());
@@ -370,7 +395,32 @@ impl Shell {
         {
             let (sheet, id) = (*sheet, *id);
             self.pn_sch_params(ui, sheet, id);
+            self.pn_sch_pins(ui, sheet, id);
         }
+    }
+
+    /// Altium's Pins tab: every pin of the selected part with its number, name and electrical type.
+    fn pn_sch_pins(&mut self, ui: &mut Ui, sheet: usize, id: u64) {
+        let Some(c) = self.session.project.sheets.get(sheet).and_then(|s| s.items.iter().find(|i| i.id.0 == id)).and_then(|i| match &i.kind {
+            sch::Kind::Component(c) => Some(c),
+            _ => None,
+        }) else { return };
+        let pins: Vec<&sch::Pin> = c.symbol.pins.iter().filter(|p| p.part == 0 || p.part == c.part).collect();
+        ui.add_space(4.0);
+        egui::CollapsingHeader::new(egui::RichText::new(format!("Pins ({})", pins.len())).strong()).id_salt(("sch_pins", sheet, id)).default_open(true).show(ui, |ui| {
+            egui::Grid::new(("sch_pins_grid", sheet, id)).num_columns(3).spacing(vec2(10.0, 2.0)).show(ui, |ui| {
+                ui.weak("Pin");
+                ui.weak("Name");
+                ui.weak("Type");
+                ui.end_row();
+                for p in pins {
+                    ui.label(&p.number);
+                    ui.label(&p.name);
+                    ui.label(format!("{:?}", p.electrical));
+                    ui.end_row();
+                }
+            });
+        });
     }
 }
 

@@ -73,6 +73,9 @@ pub struct Opts {
     pub power_net: String,
     pub label: String,
     increment_label: bool,
+    /// Width and colour for the next wires, from the Tab-pause Properties (Small and the theme colour by default).
+    wire_width: String,
+    wire_color: String,
     pub width: String,
     pub via_diameter: String,
     pub via_hole: String,
@@ -122,7 +125,7 @@ pub struct Opts {
 
 impl Default for Opts {
     fn default() -> Self {
-        Self { power_net: "GND".into(), label: "NET1".into(), increment_label: false, width: "0.25mm".into(), via_diameter: "0.6mm".into(), via_hole: "0.3mm".into(), search: String::new(), width_set: false, corner: 0, route_flip: false, arc_radius: None, bottom: false, mirror: (false, false), corner_radius: "0mm".into(), pour_net: None, text: "TEXT".into(), text_height: "1mm".into(), text_rotation: 0.0, hole: "3.2mm".into(), drag_text: None, focus: false, search_focus: false, paused: false, route_mode: 0 , plain_move: false, shift: false, carry: 0, preview_plain: false, drag_refused: None, boxsel: None, ctrl: false }
+        Self { power_net: "GND".into(), label: "NET1".into(), increment_label: false, wire_width: "Small".into(), wire_color: String::new(), width: "0.25mm".into(), via_diameter: "0.6mm".into(), via_hole: "0.3mm".into(), search: String::new(), width_set: false, corner: 0, route_flip: false, arc_radius: None, bottom: false, mirror: (false, false), corner_radius: "0mm".into(), pour_net: None, text: "TEXT".into(), text_height: "1mm".into(), text_rotation: 0.0, hole: "3.2mm".into(), drag_text: None, focus: false, search_focus: false, paused: false, route_mode: 0 , plain_move: false, shift: false, carry: 0, preview_plain: false, drag_refused: None, boxsel: None, ctrl: false }
     }
 }
 
@@ -315,7 +318,7 @@ impl Shell {
             return;
         }
         match self.tool.clone() {
-            Tool::Wire { points } | Tool::Route { points, .. } if !points.is_empty() => self.finish(),
+            Tool::Wire { points, .. } | Tool::Route { points, .. } if !points.is_empty() => self.finish(),
             Tool::Shape { points, rect: false } | Tool::Pour { points } if !points.is_empty() => self.board_finish(),
             Tool::Shape { points, rect: true } if !points.is_empty() => self.tool = Tool::Shape { points: vec![], rect: true },
             Tool::Arrange { corner: Some(_) } => self.tool = Tool::Arrange { corner: None },
@@ -345,10 +348,13 @@ impl Shell {
     /// Commit the wire or track in progress (if it has a length) and start the next one.
     fn finish(&mut self) {
         match std::mem::replace(&mut self.tool, Tool::Select) {
-            Tool::Wire { points } => {
+            Tool::Wire { points, .. } => {
                 let points = tidy(&points);
                 if let (Some(sheet), true) = (self.sheet_index(), points.len() >= 2) {
-                    self.engine("sch.place.wire", json!({"sheet": sheet, "points": xy(&points)}));
+                    let mut p = json!({"sheet": sheet, "points": xy(&points)});
+                    if self.opts.wire_width != "Small" { p["width"] = json!(self.opts.wire_width); }
+                    if !self.opts.wire_color.trim().is_empty() { p["color"] = json!(self.opts.wire_color.trim()); }
+                    self.engine("sch.place.wire", p);
                 }
                 self.tool = Tool::Wire { points: vec![] };
             }
@@ -655,7 +661,7 @@ impl Shell {
         }
         let (sheet, board) = (self.sheet_index(), self.board_index());
         match (sheet, board) {
-            (Some(sheet), _) => self.session.project.sheets.get(sheet).and_then(|s| view::pick_sheet(s, raw, tol)).map(|id| Sel::Sheet { sheet, id }),
+            (Some(sheet), _) => self.session.project.sheets.get(sheet).and_then(|s| super::sch_filter::pick(s, raw, tol, super::sch_filter::filter())).map(|id| Sel::Sheet { sheet, id }),
             (_, Some(board)) => {
                 let b = self.session.project.boards.get(board)?;
                 let mut cache = self.board_pick_cache.borrow_mut();
@@ -862,7 +868,7 @@ impl Shell {
         };
         match &self.tool {
             Tool::Select => {}
-            Tool::Wire { points } => {
+            Tool::Wire { points, .. } => {
                 cross(navy);
                 if let Some(&last) = points.last() {
                     let mut all = points.clone();
@@ -1006,6 +1012,14 @@ impl Shell {
                         ui.end_row();
                         ui.label("Numbering");
                         ui.checkbox(&mut self.opts.increment_label, "Increment numeric suffix");
+                        ui.end_row();
+                        ui.label("Rotation");
+                        let turn = &mut self.ssnap.turn;
+                        egui::ComboBox::from_id_salt("label_rotation").selected_text(format!("{:.0} degrees", turn.rem_euclid(360.0))).show_ui(ui, |ui| {
+                            for a in [0.0, 90.0, 180.0, 270.0] {
+                                ui.selectable_value(turn, a, format!("{a:.0} degrees"));
+                            }
+                        });
                     }
                     Tool::PlacePart { part, rotation } => {
                         ui.label("Part");
@@ -1045,6 +1059,19 @@ impl Shell {
                     }
                     Tool::Lasso { points } => {
                         ui.weak(if points.len() < 3 { "Click around the objects" } else { "Click to add a corner, right-click to close the lasso" });
+                    }
+                    Tool::Wire { .. } => {
+                        ui.label("Width");
+                        egui::ComboBox::from_id_salt("wire_width").selected_text(self.opts.wire_width.clone()).show_ui(ui, |ui| {
+                            for w in coppercraft_model::sch::LineWidth::ALL {
+                                ui.selectable_value(&mut self.opts.wire_width, w.label().to_string(), w.label());
+                            }
+                        });
+                        ui.end_row();
+                        ui.label("Colour");
+                        let ok = self.opts.wire_color.trim().is_empty() || coppercraft_model::sch_look::parse_hex6(&self.opts.wire_color).is_some();
+                        let edit = egui::TextEdit::singleline(&mut self.opts.wire_color).hint_text("#000080 (theme)").desired_width(90.0);
+                        ui.add(if ok { edit } else { edit.text_color(egui::Color32::LIGHT_RED) });
                     }
                     _ => {
                         ui.weak("Click to place, Esc to finish");

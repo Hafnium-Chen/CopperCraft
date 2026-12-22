@@ -39,7 +39,7 @@ pub fn parse_colour(s: &str) -> Option<[u8; 3]> {
     if named.is_some() {
         return named;
     }
-    (t.len() == 6 && t.is_ascii()).then(|| u32::from_str_radix(t, 16).ok()).flatten().map(|v| [(v >> 16) as u8, (v >> 8) as u8, v as u8])
+    coppercraft_model::sch_look::parse_hex6(t).map(|v| [(v >> 16) as u8, (v >> 8) as u8, v as u8])
 }
 /// View > Show Pad Numbers: the pad number inside each pad on the board.
 pub static SHOW_PAD_NUMBERS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
@@ -135,7 +135,7 @@ fn junction_colours(sheet: &sch::Sheet, raw_junctions: &[Point], colors: &[Optio
     });
     let mut segments = vec![];
     for (item, color) in sheet.items.iter().zip(colors) {
-        if let (sch::Kind::Wire { points }, Some(color)) = (&item.kind, *color) {
+        if let (sch::Kind::Wire { points, .. }, Some(color)) = (&item.kind, *color) {
             segments.extend(points.windows(2).map(|pair| (pair[0], pair[1], color)));
         }
     }
@@ -235,7 +235,7 @@ pub struct Grip {
 pub fn sheet_grips(sheet: &sch::Sheet, ids: &[u64]) -> Vec<Grip> {
     let mut out = vec![];
     for i in sheet.items.iter().filter(|i| ids.contains(&i.id.0)) {
-        if let sch::Kind::Wire { points } | sch::Kind::Bus { points } | sch::Kind::SignalHarness { points, .. } = &i.kind {
+        if let sch::Kind::Wire { points, .. } | sch::Kind::Bus { points, .. } | sch::Kind::SignalHarness { points, .. } = &i.kind {
             out.extend(points.iter().enumerate().map(|(index, at)| Grip { id: i.id.0, index, at: *at }));
         }
     }
@@ -496,8 +496,9 @@ fn sheet_items(
             continue;
         }
         match &item.kind {
-            sch::Kind::Wire { points } => {
+            sch::Kind::Wire { points, style } => {
                 let w = colors.as_ref().and_then(|c| c[idx]).map_or(w, |c| xf.stroke(254_000, 1.0, c));
+                let w = if style.is_default() { w } else { xf.stroke(style.width_nm(254_000), 1.0, style.color.map_or(w.color, rgb)) };
                 p.add(Shape::line(points.iter().map(|q| xf.p(*q)).collect(), w));
                 if w.width >= 2.0 {
                     for end in [points.first(), points.last()].into_iter().flatten() {
@@ -509,8 +510,8 @@ fn sheet_items(
                     }
                 }
             }
-            sch::Kind::Bus { points } => {
-                p.add(Shape::line(points.iter().map(|q| xf.p(*q)).collect(), xf.stroke(look::BUS_W, 2.0, rgb(WIRE))));
+            sch::Kind::Bus { points, style } => {
+                p.add(Shape::line(points.iter().map(|q| xf.p(*q)).collect(), xf.stroke(style.width_nm(look::BUS_W), 2.0, style.color.map_or(rgb(WIRE), rgb))));
             }
             sch::Kind::BusEntry { a, b } => {
                 p.line_segment([xf.p(*a), xf.p(*b)], w);
@@ -623,7 +624,7 @@ pub fn sheet_extent(sheet: &sch::Sheet) -> coppercraft_model::geom::Rect {
     let mut r = coppercraft_model::geom::Rect::EMPTY;
     for item in &sheet.items {
         match &item.kind {
-            sch::Kind::Wire { points } | sch::Kind::Bus { points } | sch::Kind::SignalHarness { points, .. } => points.iter().for_each(|q| r.add(*q)),
+            sch::Kind::Wire { points, .. } | sch::Kind::Bus { points, .. } | sch::Kind::SignalHarness { points, .. } => points.iter().for_each(|q| r.add(*q)),
             sch::Kind::HarnessConnector(c) => {
                 r.add(c.at);
                 r.add(c.at + coppercraft_model::geom::pt(c.size.x, -c.size.y));
@@ -682,7 +683,7 @@ fn text_frame(p: &egui::Painter, xf: &Xf, f: &sch::TextFrame) {
     let (lo, hi) = (pt(f.a.x.min(f.b.x), f.a.y.min(f.b.y)), pt(f.a.x.max(f.b.x), f.a.y.max(f.b.y)));
     let fold = (hi.x - lo.x).min(hi.y - lo.y).min(2_540_000) / 2;
     let ring: Vec<Pos2> = if f.note { vec![lo, pt(hi.x - fold, lo.y), pt(hi.x, lo.y + fold), hi, pt(lo.x, hi.y)] } else { vec![lo, pt(hi.x, lo.y), hi, pt(lo.x, hi.y)] }.into_iter().map(|q| xf.p(q)).collect();
-    let (paper, ink) = if f.note { (rgb(0xFFF5A8), rgb(0x8A7A00)) } else { (rgb(DRAWING_FILL), rgb(DRAWING)) };
+    let (paper, ink) = if f.note { (rgb(0xFFF5A8), rgb(0x8A7A00)) } else { (rgb(f.style.fill_color.unwrap_or(DRAWING_FILL)), rgb(f.style.border_color.unwrap_or(DRAWING))) };
     if f.note || f.fill {
         p.add(Shape::convex_polygon(ring.clone(), paper, Stroke::NONE));
     }
@@ -698,7 +699,12 @@ fn text_frame(p: &egui::Painter, xf: &Xf, f: &sch::TextFrame) {
         if y - f.size < lo.y {
             break;
         }
-        text_in(p, xf, &f.font, pt(lo.x + pad, y), &line, f.size, Align2::LEFT_TOP, 0.0, rgb(DESIGNATOR));
+        let (x, al) = match f.style.align {
+            sch::FrameAlign::Left => (lo.x + pad, Align2::LEFT_TOP),
+            sch::FrameAlign::Centre => ((lo.x + hi.x) / 2, Align2::CENTER_TOP),
+            sch::FrameAlign::Right => (hi.x - pad, Align2::RIGHT_TOP),
+        };
+        text_in(p, xf, &f.font, pt(x, y), &line, f.size, al, 0.0, rgb(DESIGNATOR));
         y -= f.size * 3 / 2;
     }
     if f.note && !f.author.is_empty() {
@@ -1642,7 +1648,7 @@ pub fn sheet_item_box(item: &sch::Item) -> coppercraft_model::geom::Rect {
     let at = |q: Point, d: Coord| coppercraft_model::geom::Rect::new(q, q).inflate(d);
     match &item.kind {
         sch::Kind::Component(c) => component_box(c),
-        sch::Kind::Wire { points } | sch::Kind::Bus { points } | sch::Kind::SignalHarness { points, .. } => points.iter().copied().collect(),
+        sch::Kind::Wire { points, .. } | sch::Kind::Bus { points, .. } | sch::Kind::SignalHarness { points, .. } => points.iter().copied().collect(),
         sch::Kind::HarnessConnector(c) => coppercraft_model::geom::Rect::new(c.at, c.at + coppercraft_model::geom::pt(c.size.x, -c.size.y)),
         sch::Kind::NetLabel(l) => l.rect(),
         sch::Kind::PowerPort(p) => {
@@ -1701,7 +1707,7 @@ pub fn text_ring(t: &pcb::Text) -> Vec<Point> {
 pub fn sheet_item_outline(item: &sch::Item, min_r: Coord) -> Option<Vec<Vec<Point>>> {
     let r = 127_000.max(min_r);
     match &item.kind {
-        sch::Kind::Wire { points } | sch::Kind::Bus { points } | sch::Kind::SignalHarness { points, .. } => Some(points.windows(2).map(|w| capsule(w[0], w[1], r)).collect()),
+        sch::Kind::Wire { points, .. } | sch::Kind::Bus { points, .. } | sch::Kind::SignalHarness { points, .. } => Some(points.windows(2).map(|w| capsule(w[0], w[1], r)).collect()),
         sch::Kind::BusEntry { a, b } => Some(vec![capsule(*a, *b, r)]),
         sch::Kind::Shape(sch::Shape::Line { a, b, .. }) => Some(vec![capsule(*a, *b, r)]),
         _ => None,
@@ -1761,13 +1767,18 @@ pub fn pick_sheet_entry(sheet: &sch::Sheet, q: Point, tol: Coord) -> Option<(u64
 
 /// The topmost sheet item at `q`, within `tol` nm: small things before wires before parts.
 pub fn pick_sheet(sheet: &sch::Sheet, q: Point, tol: Coord) -> Option<u64> {
+    pick_sheet_where(sheet, q, tol, &|_| true)
+}
+
+/// [`pick_sheet`] among the items `allow` lets through (the Selection Filter), without copying the sheet.
+pub fn pick_sheet_where(sheet: &sch::Sheet, q: Point, tol: Coord, allow: &dyn Fn(&sch::Item) -> bool) -> Option<u64> {
     let rank = |k: &sch::Kind| match k {
         sch::Kind::Junction { .. } | sch::Kind::NoErc { .. } | sch::Kind::NetLabel(_) | sch::Kind::PowerPort(_) => 0,
         sch::Kind::Wire { .. } | sch::Kind::Bus { .. } | sch::Kind::BusEntry { .. } | sch::Kind::SignalHarness { .. } => 1,
         _ => 2,
     };
     let hit = |i: &sch::Item| match &i.kind {
-        sch::Kind::Wire { points } | sch::Kind::Bus { points } | sch::Kind::SignalHarness { points, .. } => points.windows(2).any(|w| seg_dist(q, w[0], w[1]) <= tol as f64),
+        sch::Kind::Wire { points, .. } | sch::Kind::Bus { points, .. } | sch::Kind::SignalHarness { points, .. } => points.windows(2).any(|w| seg_dist(q, w[0], w[1]) <= tol as f64),
         // Lines are picked on the line; closed shapes and masks on their edge, or inside when filled.
         sch::Kind::Shape(sch::Shape::Line { a, b, .. }) => seg_dist(q, *a, *b) <= tol as f64,
         sch::Kind::Shape(sch::Shape::Polyline { points, .. } | sch::Shape::Bezier { points, .. }) => points.windows(2).any(|w| seg_dist(q, w[0], w[1]) <= tol as f64),
@@ -1777,7 +1788,7 @@ pub fn pick_sheet(sheet: &sch::Sheet, q: Point, tol: Coord) -> Option<u64> {
         }
         _ => sheet_item_box(i).inflate(tol).contains(q),
     };
-    sheet.items.iter().rev().filter(|i| hit(i)).min_by_key(|i| rank(&i.kind)).map(|i| i.id.0)
+    sheet.items.iter().rev().filter(|i| allow(i) && hit(i)).min_by_key(|i| rank(&i.kind)).map(|i| i.id.0)
 }
 
 /// Every pin's wire end on a sheet, where a wire may finish.
@@ -2152,7 +2163,7 @@ mod tests {
     }
 
     fn wire(id: u64, a: Point, b: Point) -> sch::Item {
-        sch::Item { id: coppercraft_model::Id(id), origin: None, kind: sch::Kind::Wire { points: vec![a, b] } }
+        sch::Item { id: coppercraft_model::Id(id), origin: None, kind: sch::Kind::Wire { points: vec![a, b], style: Default::default() } }
     }
 
     fn sheet_of(items: Vec<sch::Item>) -> sch::Sheet {
@@ -2173,7 +2184,7 @@ mod tests {
             designator: designator.to_string(), part: 1, part_count: 1,
             placement: coppercraft_model::geom::Placement { at: at - pin.hot(), rotation: 0.0, mirror: false },
             symbol, lib_ref: String::new(), description: String::new(), params: vec![], footprints: vec![],
-            unique_id: String::new(), shown: None,
+            unique_id: String::new(), shown: None, attrs: Default::default(),
         }) }
     }
 
@@ -2412,7 +2423,7 @@ mod tests {
             description: String::new(),
             params: ["Designator=R1", "Comment=10k", "Mfr=Acme", "Tol=1%"].iter().map(|kv| { let (n, v) = kv.split_once('=').unwrap(); coppercraft_model::Param { name: n.into(), value: v.into() } }).collect(),
             footprints: vec![],
-            unique_id: String::new(),
+            unique_id: String::new(), attrs: Default::default(),
             shown,
         };
         let xf = Xf { screen: Pos2::new(200.0, 200.0), centre: Pos2::new(0.0, 0.0), zoom: 1.0 };
@@ -2594,8 +2605,8 @@ mod tests {
 
     #[test]
     fn the_sheet_cache_rebuilds_on_a_new_key_and_boxes_cover_what_is_drawn() {
-        let wire = |id: u64, x: i64| sch::Item { id: coppercraft_model::Id(id), origin: None, kind: sch::Kind::Wire { points: vec![pt(x, 0), pt(x + 10_000_000, 0)] } };
-        let tee = sch::Item { id: coppercraft_model::Id(3), origin: None, kind: sch::Kind::Wire { points: vec![pt(5_000_000, 0), pt(5_000_000, 5_000_000)] } };
+        let wire = |id: u64, x: i64| sch::Item { id: coppercraft_model::Id(id), origin: None, kind: sch::Kind::Wire { points: vec![pt(x, 0), pt(x + 10_000_000, 0)], style: Default::default() } };
+        let tee = sch::Item { id: coppercraft_model::Id(3), origin: None, kind: sch::Kind::Wire { points: vec![pt(5_000_000, 0), pt(5_000_000, 5_000_000)], style: Default::default() } };
         let mut project = coppercraft_model::Project {
             sheets: vec![sheet_of(vec![wire(1, 0), wire(2, 500_000_000)]).into()],
             ..Default::default()

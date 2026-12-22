@@ -108,8 +108,10 @@ pub struct State {
     names: Option<NamesKey>,
     /// The Find Similar Objects window.
     similar: Option<objects::Similar>,
-    /// The Bill of Materials panel shows pick and place; one line per part instead of grouped.
+    /// The Bill of Materials window shows pick and place; one line per part instead of grouped.
     bom_pnp: bool,
+    /// The Bill of Materials window is open.
+    bom_open: bool,
     bom_flat: bool,
     /// The BOM columns shown, in order, and the columns that make two parts one line.
     bom_cols: Vec<String>,
@@ -161,8 +163,14 @@ pub struct State {
     pub(in crate::shell) sch_mask: Option<(usize, Vec<u64>)>,
     /// Net Classes: the name typed for a new class.
     class_new: String,
-    /// Design > Layer Stack Manager is open (a modal over the board).
-    pub stack_open: bool,
+    /// The Object Class Explorer window is open, and the class kind it shows.
+    pub(in crate::shell) classes_open: bool,
+    class_kind: usize,
+    /// Component Links: the board it shows while open, and the schematic part picked for each unlinked part.
+    pub(in crate::shell) links_board: Option<usize>,
+    pub(in crate::shell) links_pick: std::collections::HashMap<String, String>,
+    /// The boards (by id) whose Layer Stack Manager tab is open.
+    pub(in crate::shell) stacks: Vec<u64>,
 }
 
 type NamesKey = ((Option<std::path::PathBuf>, Vec<(u64, String)>), coppercraft_model::file::DocNames);
@@ -190,8 +198,7 @@ fn about(id: &str) -> &'static str {
         "view.panel.differences" => "Compare two revisions of a document or the schematic against the board, and list what changed.",
         "view.panel.snippets" => "Save a selection as a reusable snippet and place it into any sheet or board.",
         "view.panel.todo" => "Notes and tasks pinned to the project, ticked off as the design moves along.",
-        "view.panel.board_insight" => "A magnified lens and a readout of the objects under the cursor.",
-        "view.panel.polygon_manager" => "Every copper pour on the board: net, layer, pour order, and repour or shelve them in one place.",
+        "view.panel.sch_filter" => "Select schematic objects with a query, such as every part whose Value is 10k.",
         _ => "This panel is on the way.",
     }
 }
@@ -205,16 +212,12 @@ impl Shell {
             "view.panel.pcb_list" => self.pn_pcb_list(ui),
             "view.panel.sch_list" => self.pn_sch_list(ui),
             "view.panel.view_configuration" => self.pn_view_config(ui, true),
-            "view.panel.layers" => self.pn_view_config(ui, false),
-            "view.panel.net_classes" => self.pn_classes(ui),
             "view.panel.pcb_filter" => self.pn_filter(ui),
             "view.panel.sch_filter" => self.pn_sch_filter(ui),
             "view.panel.pcb_rules_and_violations" => self.pn_rules(ui),
-            "view.panel.output_jobs" => self.pn_outjobs(ui),
             "view.panel.explorer" => self.pn_explorer(ui),
             "view.panel.storage_manager" => self.pn_storage(ui),
             "view.panel.differences" => self.compare_panel(ui),
-            "view.panel.bill_of_materials" => self.pn_bom(ui),
             _ => {
                 ui.add_space(12.0);
                 ui.horizontal(|ui| {
@@ -311,6 +314,7 @@ impl Shell {
                 p if p.starts_with("hl:") => self.set_net_hl(Some(p[3..].to_string())),
                 p if p.starts_with("be:") => self.be_dev(&p[3..]),
                 p if p.starts_with("bp:") => self.bp_dev(&p[3..]),
+                p if p.starts_with("sf:") => self.sf_dev(&p[3..]),
                 "drc" => {
                     if let Some(b) = self.pn_board() {
                         self.pn_run_drc(b);
@@ -345,13 +349,9 @@ impl Shell {
         // Dock tab strip, panel header and a margin, then about 20 points per line.
         let lines = |n: usize, extra: usize, max: f32| Some((((n + extra) as f32) * 20.0 + 48.0).clamp(160.0, max));
         match shown.as_deref()? {
-            "view.panel.bill_of_materials" => {
-                let parts = self.pn_board().and_then(|b| self.session.project.boards.get(b)).map_or(0, |b| b.components.len());
-                lines(parts, 10, 460.0)
-            }
             "view.panel.messages" => lines(self.messages.design_len(), 1, 320.0),
             "view.panel.log" => lines(self.messages.len() - self.messages.design_len(), 1, 320.0),
-            "view.panel.storage_manager" | "view.panel.output_jobs" | "view.panel.differences" => Some(320.0),
+            "view.panel.storage_manager" | "view.panel.differences" => Some(320.0),
             _ => None,
         }
     }

@@ -36,6 +36,31 @@ fn vertices(r: &Record) -> Vec<Point> {
     r.vertices().into_iter().map(|(x, y)| pt(mil_e5_to_nm(x), mil_e5_to_nm(y))).collect()
 }
 
+/// A wire or bus's width and colour, recorded only when they differ from Altium's
+/// defaults (`default_width`, and dark blue, 0x800000 as BGR).
+fn line_style(r: &Record, default_width: i64) -> coppercraft_model::sch::LineStyle {
+    use coppercraft_model::sch::{LineStyle, LineWidth};
+    let w = int(r, "LINEWIDTH").clamp(0, 3);
+    let c = int(r, "COLOR");
+    LineStyle {
+        width: (w != default_width).then(|| LineWidth::ALL[w as usize]),
+        color: (c != 0x80_0000 && c != 0).then(|| (((c & 0xff) << 16) | (c & 0xff00) | ((c >> 16) & 0xff)) as u32),
+    }
+}
+
+/// The LINEWIDTH and COLOR (BGR) fields a wire or bus style is written with: the inverse of
+/// [`line_style`], with the same defaults (`default_width` and dark blue).
+pub(crate) fn line_fields(style: &coppercraft_model::sch::LineStyle, default_width: i64) -> (i64, i64) {
+    use coppercraft_model::sch::LineWidth;
+    let w = style.width.map_or(default_width, |w| LineWidth::ALL.iter().position(|x| *x == w).unwrap_or(0) as i64);
+    let c = style.color.map_or(0x80_0000, |c| (((c & 0xff) << 16) | (c & 0xff00) | ((c >> 16) & 0xff)) as i64);
+    (w, c)
+}
+
+/// The default LINEWIDTH of a wire (Small) and of a bus (Large).
+pub(crate) const WIRE_WIDTH: i64 = 1;
+pub(crate) const BUS_WIDTH: i64 = 3;
+
 /// Altium line widths: smallest, small, medium, large.
 fn width(r: &Record) -> i64 {
     mil([1.0, 10.0, 30.0, 50.0][int(r, "LINEWIDTH").clamp(0, 3) as usize])
@@ -212,6 +237,18 @@ fn sheet_size(head: Option<&Record>) -> Point {
     pt(mil(w as f64 * 10.0), mil(ht as f64 * 10.0))
 }
 
+/// A custom sheet's zone counts and margin width (Altium's X and Y Region Count and Margin
+/// Width, the latter in 10 mil units); a standard sheet keeps its template's.
+fn sheet_frame(head: Option<&Record>) -> coppercraft_model::sch::SheetFrame {
+    let Some(h) = head.filter(|h| flag(h, "USECUSTOMSHEET")) else { return Default::default() };
+    coppercraft_model::sch::SheetFrame {
+        x_zones: int(h, "CUSTOMXZONES").clamp(0, 99) as u32,
+        y_zones: int(h, "CUSTOMYZONES").clamp(0, 99) as u32,
+        margin: mil(int(h, "CUSTOMMARGINWIDTH").max(0) as f64 * 10.0),
+        border_color: None,
+    }
+}
+
 /// Altium's special strings: a text that is `=Name` shows the sheet's parameter Name, else the
 /// project's (names in any case), or `*` when there is none, as Altium does.
 fn special(t: &str, sheet: &[Param], project: &[Param], file: &str) -> String {
@@ -253,7 +290,7 @@ pub fn sheet(project: &mut Project, d: &SchDoc, file: &str, warnings: &mut Vec<S
     let size = sheet_size(head);
     let name = file.trim_end_matches(".SchDoc").trim_end_matches(".schdoc").to_string();
     let system_font = fonts.nth(0);
-    let mut sh = Sheet { id: id(project), name, file: file.into(), size, items: vec![], params: vec![], template: template(head), system_font, port_xrefs: false };
+    let mut sh = Sheet { id: id(project), name, file: file.into(), size, items: vec![], params: vec![], template: template(head), system_font, frame: sheet_frame(head), port_xrefs: false };
     let mut skipped = 0;
     let mut templates = vec![];
     for (i, r) in objs.iter().enumerate() {
@@ -268,8 +305,8 @@ pub fn sheet(project: &mut Project, d: &SchDoc, file: &str, warnings: &mut Vec<S
             Some(T::Component) => {
                 Kind::Component(component(objs, &children, i, &fonts, None))
             }
-            Some(T::Wire) => Kind::Wire { points: vertices(r) },
-            Some(T::Bus) => Kind::Bus { points: vertices(r) },
+            Some(T::Wire) => Kind::Wire { points: vertices(r), style: line_style(r, WIRE_WIDTH) },
+            Some(T::Bus) => Kind::Bus { points: vertices(r), style: line_style(r, BUS_WIDTH) },
             Some(T::BusEntry) => Kind::BusEntry { a: at(r), b: corner(r) },
             Some(T::Junction) => Kind::Junction { at: at(r) },
             Some(T::NoErc) => Kind::NoErc { at: at(r), violation: None },
@@ -679,6 +716,6 @@ pub(crate) fn component(objs: &[Record], children: &[Vec<usize>], i: usize, font
         footprints: footprints.into_iter().map(|(_, n)| n).collect(),
         unique_id: text(r, "UNIQUEID"),
         // Exactly the texts Altium shows, each where and as Altium draws it.
-        shown: Some(shown),
+        shown: Some(shown), attrs: Default::default(),
     }
 }
