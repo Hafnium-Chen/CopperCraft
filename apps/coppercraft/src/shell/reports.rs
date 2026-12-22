@@ -7,6 +7,7 @@ use crate::view;
 use coppercraft_model::geom::Point;
 use egui::{Align2, Color32, FontId, Stroke, StrokeKind, vec2};
 use serde_json::{Value, json};
+use std::collections::{BTreeMap, HashMap};
 
 #[derive(Default)]
 pub(super) struct State {
@@ -22,7 +23,7 @@ pub(super) struct State {
     /// Variant Management: the part whose parameters are edited (variant, designator), the
     /// override being typed per parameter, and the alternate part's library id.
     cell: Option<(usize, String)>,
-    edits: std::collections::HashMap<String, String>,
+    edits: HashMap<String, String>,
     alt: String,
     /// The Variant Management rows, with the edit count they were worked out at.
     rows: Option<(u64, Value)>,
@@ -53,6 +54,21 @@ fn table(ui: &mut egui::Ui, id: &str, v: &Value) {
             }
         });
     });
+}
+
+/// The drawn parts with channels that `not_fitted` leaves out: `None` when it is all of them, else
+/// their names ("R1.1, R1.3"). `drawn` gives the drawn part (R1) of each channel's part (R1.2).
+fn left_off(not_fitted: &[String], drawn: &BTreeMap<String, String>) -> HashMap<String, Option<String>> {
+    let mut off: HashMap<&String, Vec<&str>> = HashMap::new();
+    for d in not_fitted {
+        if let Some(of) = drawn.get(d) {
+            off.entry(of).or_default().push(d);
+        }
+    }
+    off.into_iter().map(|(of, names)| {
+        let all = not_fitted.contains(of) || drawn.values().filter(|d| *d == of).count() == names.len();
+        (of.clone(), (!all).then(|| names.join(", ")))
+    }).collect()
 }
 
 impl Shell {
@@ -178,23 +194,35 @@ impl Shell {
     }
 
     /// Not-fitted parts of the active variant: crossed out on the sheet, greyed on the board.
-    pub(super) fn variant_marks(&self, p: &egui::Painter, xf: &view::Xf, kind: DocKind, index: usize) {
-        let project = &self.session.project;
-        if self.rep.hide_variants || project.active_variant().is_none_or(|v| v.not_fitted.is_empty()) {
+    pub(super) fn variant_marks(&mut self, p: &egui::Painter, xf: &view::Xf, kind: DocKind, index: usize) {
+        if self.rep.hide_variants || self.session.project.active_variant().is_none_or(|v| v.not_fitted.is_empty()) {
             return;
         }
+        // The sheet has one R1 for its channels R1.1 and R1.2.
+        let off = if kind == DocKind::Schematic { left_off(&self.session.project.active_variant().expect("checked above").not_fitted.clone(), &self.sheet_netlist().drawn_names) } else { Default::default() };
+        let project = &self.session.project;
         let rect = |r: coppercraft_model::geom::Rect| egui::Rect::from_two_pos(xf.p(r.min), xf.p(r.max));
         match kind {
             DocKind::Schematic => {
                 let red = Stroke::new(2.0, Color32::from_rgb(0xE0, 0x20, 0x20));
                 for item in project.sheets.get(index).map(|s| s.items.as_slice()).unwrap_or_default() {
                     let coppercraft_model::sch::Kind::Component(c) = &item.kind else { continue };
-                    if project.fitted(&c.designator) {
-                        continue;
-                    }
+                    let some = match off.get(&c.designator) {
+                        Some(some) => some,
+                        None if project.fitted(&c.designator) => continue,
+                        None => &None,
+                    };
                     let r = rect(view::component_box(c).inflate(1_270_000));
-                    p.line_segment([r.left_top(), r.right_bottom()], red);
-                    p.line_segment([r.right_top(), r.left_bottom()], red);
+                    match some {
+                        // Only some channels leave it out: name them, below the value, instead of crossing it out.
+                        Some(names) => {
+                            p.text(r.center_bottom() + vec2(0.0, xf.len(2_000_000)), Align2::CENTER_TOP, format!("{names} not fitted"), FontId::proportional(xf.len(1_270_000).clamp(8.0, 14.0)), red.color);
+                        }
+                        None => {
+                            p.line_segment([r.left_top(), r.right_bottom()], red);
+                            p.line_segment([r.right_top(), r.left_bottom()], red);
+                        }
+                    }
                 }
             }
             DocKind::Pcb => {
@@ -500,5 +528,17 @@ impl Shell {
                 self.rep.edits.clear();
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::left_off;
+
+    #[test]
+    fn a_drawn_part_is_crossed_out_when_every_channel_leaves_it_out() {
+        let drawn = [("R1.1", "R1"), ("R1.2", "R1"), ("R2.1", "R2"), ("R2.2", "R2"), ("R3.1", "R3")].map(|(a, b)| (a.to_string(), b.to_string())).into();
+        let off = left_off(&["R1.1", "R1.2", "R2.2", "C7"].map(String::from), &drawn);
+        assert_eq!((off.len(), &off["R1"], &off["R2"]), (2, &None, &Some("R2.2".to_string())));
     }
 }

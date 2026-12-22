@@ -454,3 +454,32 @@ fn a_board_part_cannot_take_a_channel_parts_name() {
     let e = refusal(&mut s, "pcb.component.set", json!({"designator": "R10", "new_designator": "R20"}));
     assert!(e.contains("R20 is already on the schematic"), "{e}");
 }
+
+/// R1's channels and whether the cross reference says they are fitted.
+fn fitted_rows(s: &mut Session) -> Vec<(String, String)> {
+    let r = s.run("reports.component_cross_reference", json!({})).unwrap();
+    r["rows"].as_array().unwrap().iter().map(|r| (r[0].as_str().unwrap().to_string(), r[6].as_str().unwrap().to_string())).filter(|r| r.0.starts_with("R1.")).collect()
+}
+
+#[test]
+fn a_not_fitted_part_stays_so_in_new_channels_before_the_board_is_updated() {
+    let mut s = channel();
+    use_channel(&mut s, "R10", 5000);
+    update(&mut s);
+    s.run("project.variant.add", json!({"name": "Lite", "active": true})).unwrap();
+    s.run("project.variant.fit", json!({"designators": ["R1"], "fitted": false})).unwrap();
+    s.run("project.variant.set_param", json!({"designator": "R2", "name": "Value", "value": "4k7"})).unwrap();
+    use_channel(&mut s, "R11", 3000);
+    let is = |a: &str, b: &str| vec![("R1.1".to_string(), a.to_string()), ("R1.2".to_string(), b.to_string())];
+    assert_eq!(fitted_rows(&mut s), is("no", "no"));
+    let project = &*coppercraft_connect::channels::parts(&s.project).project;
+    let v = &project.variants[0];
+    assert_eq!(v.not_fitted, ["R1", "R1.1", "R1.2"], "R1 is still what the board has");
+    assert_eq!(v.overrides.iter().map(|o| o.0.as_str()).collect::<Vec<_>>(), ["R2", "R2.1", "R2.2"]);
+    // Fitting one of them leaves the other out, now and after the update.
+    s.run("project.variant.fit", json!({"designators": ["R1.2"], "fitted": true})).unwrap();
+    assert_eq!(fitted_rows(&mut s), is("no", "yes"));
+    update(&mut s);
+    assert_eq!(fitted_rows(&mut s), is("no", "yes"));
+    assert_eq!(s.project.variants[0].not_fitted, ["R1.1"]);
+}
