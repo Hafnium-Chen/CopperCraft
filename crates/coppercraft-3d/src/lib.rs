@@ -80,6 +80,21 @@ pub fn build(b: &pcb::Board, models: &dyn Models) -> Board3d {
     build_cached(b, models, &mut BodyCache::default())
 }
 
+/// A lightweight board and footprint bodies for interactive use while the detailed
+/// scene is being prepared. Its board has the real outline and routed cutouts.
+pub fn preview(b: &pcb::Board) -> Board3d {
+    let t = board::thickness(b);
+    let mut pieces = vec![Piece::new(What::Board(Material::Mask), Look::of(b).colour(Material::Mask), Arc::new(board::preview_mesh(b, t)))];
+    let mut infos = Vec::with_capacity(b.components.len());
+    for (i, c) in b.components.iter().enumerate() {
+        let frame = bodies::Frame::new(c, t + board::COPPER, -board::COPPER);
+        let body = bodies::body(c, &frame, &NoModels);
+        infos.push(BodyInfo { designator: body.designator, source: body.source, height: body.height, bottom: body.bottom });
+        pieces.extend(body.pieces.into_iter().map(|(col, mesh)| Piece::new(What::Body(i), col, Arc::new(mesh))));
+    }
+    assembled(pieces, infos, t)
+}
+
 /// [`build`], taking the bodies of unchanged parts from `cache` and leaving this build's there.
 pub fn build_cached(b: &pcb::Board, models: &dyn Models, cache: &mut BodyCache) -> Board3d {
     let t = board::thickness(b);
@@ -109,6 +124,10 @@ pub fn build_cached(b: &pcb::Board, models: &dyn Models, cache: &mut BodyCache) 
         kept.insert(c.id, entry);
     }
     cache.parts = kept;
+    assembled(pieces, infos, t)
+}
+
+fn assembled(pieces: Vec<Piece>, infos: Vec<BodyInfo>, t: f64) -> Board3d {
     let mut bounds = Bounds::EMPTY;
     for p in &pieces {
         if !p.bounds.is_empty() {

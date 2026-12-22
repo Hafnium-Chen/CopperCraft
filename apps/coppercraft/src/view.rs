@@ -1145,19 +1145,35 @@ impl Tess {
             if poly.outline.len() < 3 {
                 continue;
             }
-            let base = t.pts.len() as u32;
-            let mut flat: Vec<f64> = vec![];
-            let mut starts = vec![];
-            for (i, ring) in std::iter::once(&poly.outline).chain(&poly.holes).enumerate() {
-                if i > 0 {
-                    starts.push(flat.len() / 2);
-                }
-                t.pts.extend_from_slice(ring);
-                flat.extend(ring.iter().flat_map(|q| [q.x as f64, q.y as f64]));
+            let rings = std::iter::once(&poly.outline).chain(&poly.holes);
+            if rings.clone().map(Vec::len).sum::<usize>() <= coppercraft_3d::geo::FACE_REGION_VERTICES {
+                t.add_polygon(rings.map(|ring| ring.iter().copied()));
+            } else {
+                use coppercraft_3d::geo;
+                let mut contours = vec![];
+                geo::polygon(&poly.outline, &poly.holes, &mut contours);
+                geo::face_regions(&contours, |part| {
+                    t.add_polygon(part.iter().map(|ring| ring.iter().map(|p| pt(p.x, p.y))));
+                });
             }
-            t.tris.extend(earcutr::earcut(&flat, &starts, 2).unwrap_or_default().into_iter().map(|i| base + i as u32));
         }
         t
+    }
+
+    fn add_polygon(&mut self, rings: impl IntoIterator<Item = impl Iterator<Item = Point>>) {
+        let base = self.pts.len() as u32;
+        let mut flat: Vec<f64> = vec![];
+        let mut starts = vec![];
+        for (i, ring) in rings.into_iter().enumerate() {
+            if i > 0 {
+                starts.push(flat.len() / 2);
+            }
+            for q in ring {
+                flat.extend([q.x as f64, q.y as f64]);
+                self.pts.push(q);
+            }
+        }
+        self.tris.extend(earcutr::earcut(&flat, &starts, 2).unwrap_or_default().into_iter().map(|i| base + i as u32));
     }
 
     fn mesh(&self, xf: &Xf, c: Color32) -> Shape {
