@@ -769,7 +769,7 @@ pub(super) fn write_sheet(project: &Project, sheet: &Sheet, doc: &mut SchDoc, re
         if let (Kind::Port(a), Kind::Port(b)) = (&was.kind, &it.kind)
             && (a.width, a.height, a.vertical, a.style, a.align) != (b.width, b.height, b.vertical, b.style, b.align)
         {
-            report.warnings.push(format!("{file}: port {} was not written back: its size, style or alignment was edited and those are not written to an existing SchDoc port yet (edit them in Altium, or delete the port and place a new one)", a.name));
+            report.warnings.push(format!("{file}: port {} was not written back (size, style or alignment changed on an existing port, which is not written to SchDoc yet; its other edits, such as a rename, were skipped too). Edit them in Altium, or delete the port and place a new one", a.name));
             continue;
         }
         let snapshot = doc.header.records.clone();
