@@ -69,6 +69,7 @@ mod boardshape;
 mod planning;
 mod routeclean;
 mod libupdate;
+pub mod choosefp;
 mod stdlib;
 mod fanout_more;
 mod nettools;
@@ -180,6 +181,7 @@ pub fn all() -> Vec<&'static Command> {
     v.extend(planning::all());
     v.extend(routeclean::all());
     v.extend(libupdate::all());
+    v.extend(choosefp::all());
     v.extend(stdlib::all());
     v.extend(fanout_more::all());
     v.extend(nettools::all());
