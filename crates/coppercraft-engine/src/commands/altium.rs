@@ -18,7 +18,7 @@ cmd!(PROJECT_IMPORT_ALTIUM, "project.import_altium", "Import Altium Project", "R
         let imp = coppercraft_altium_import::import(&a.path).map_err(|e| Error::Refused(e.to_string()))?;
         let p = &imp.project;
         let count = |f: fn(&Kind) -> bool| p.boards.iter().map(|b| b.items.iter().filter(|i| f(&i.kind)).count()).sum::<usize>();
-        let out = json!({
+        let mut out = json!({
             "name": p.name,
             "sheets": p.sheets.len(),
             "boards": p.boards.len(),
@@ -31,8 +31,17 @@ cmd!(PROJECT_IMPORT_ALTIUM, "project.import_altium", "Import Altium Project", "R
             "warnings": imp.warnings,
         });
         s.replace(imp.project, None);
-        s.altium_source = Some(a.path);
+        s.altium_source = Some(a.path.clone());
         s.dirty = true;
+        // The import fills no library, and Update PCB needs each part it places.
+        let missing: std::collections::BTreeSet<&str> = s.project.sch_components().map(|(_, c)| c.lib_ref.as_str()).filter(|r| !r.is_empty() && s.library.get(r).is_none()).collect();
+        if !missing.is_empty()
+            && let Some(warnings) = out["warnings"].as_array_mut()
+        {
+            let named = missing.iter().take(10).copied().collect::<Vec<_>>().join(", ");
+            let more = if missing.len() > 10 { ", ..." } else { "" };
+            warnings.push(json!(format!("{} parts on the sheets are not in the library ({named}{more}), so pcb.update_from_schematic cannot use them: project.save, then library.import.altium {}", missing.len(), json!({"files": a.path}))));
+        }
         Ok(out)
     });
 

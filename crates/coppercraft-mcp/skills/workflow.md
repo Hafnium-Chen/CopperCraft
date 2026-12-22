@@ -18,7 +18,8 @@ folder; `--port <port>` picks another. Without `--attach` the server works headl
 
 Starting from an Altium design: `project.import_altium {"path": "design.PrjPcb"}` (or one .SchDoc/.PcbDoc) loads it
 as the open project, then `project.save`. From a shell: `coppercraft-cli convert design.PrjPcb out/`. Board parts take their
-parameters from the schematic part with the same designator (a PcbDoc holds only the comment and description).
+parameters from the schematic part with the same designator (a PcbDoc holds only the comment and description). The import fills no library: its
+`warnings` names the parts missing, and after `project.save`, `library.import.altium {"files": "design.PrjPcb"}` adds them.
 
 ## Steps
 

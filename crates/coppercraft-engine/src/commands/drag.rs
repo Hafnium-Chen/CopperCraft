@@ -540,6 +540,18 @@ fn drag_board(s: &mut Session, items: &[Sel], d: Point) -> Result<serde_json::Va
         let gone: Vec<u64> = items.iter().filter_map(|i| if let Sel::Board { board, id } = *i && board == bi { Some(id) } else { None }).chain(carried.iter().filter(|c| c.0 == bi).map(|c| c.1.0)).collect();
         Some((bi, ports(s.project.boards.get(bi)?, &gone).into_iter().filter(|p| p.pad.is_some()).collect()))
     }).collect();
+    // Selected tracks move whole: where each was and where it goes.
+    let taken_along: Vec<_> = items
+        .iter()
+        .filter_map(|sel| {
+            let Sel::Board { board, id } = *sel else { return None };
+            let item = s.project.boards.get(board)?.items.iter().find(|i| i.id == Id(id))?;
+            match item.kind {
+                pcb::Kind::Track { layer, a, b, width } if layer.is_copper() => Some((board, (item.net, layer, (a, b), vec![a + d, b + d], width))),
+                _ => None,
+            }
+        })
+        .collect();
     for sel in items {
         transform(s, *sel, &|p| p + d, 0.0)?;
     }
@@ -559,7 +571,7 @@ fn drag_board(s: &mut Session, items: &[Sel], d: Point) -> Result<serde_json::Va
         };
         let mut joins = vec![];
         // Tracks that moved or bent: where each was and the path it takes now.
-        let mut bent = vec![];
+        let mut bent: Vec<_> = taken_along.iter().filter(|t| t.0 == *bi).map(|t| t.1.clone()).collect();
         for item in &mut board_mut(s, *bi)?.items {
             if selected(*bi, item.id) {
                 continue;
@@ -1136,6 +1148,17 @@ mod board_tests {
         let joined = |q: Point| s.project.boards[0].items.iter().any(|i| matches!(i.kind, pcb::Kind::Track { a, b, .. } if a == q && b != q && b.y > 0));
         assert!(joined(pt(2 * MM, 0)));
         assert!(joined(pt(8 * MM, 0)));
+    }
+
+    #[test]
+    fn a_track_dragged_along_keeps_what_joins_its_middle() {
+        let mut s = board();
+        let t = line(&mut s, 0, (0, 0), (10 * MM, 0), "A");
+        let other = line(&mut s, 0, (10 * MM, 0), (10 * MM, 5 * MM), "A");
+        line(&mut s, 0, (2 * MM, -3 * MM), (2 * MM, 0), "A");
+        let r = s.run("pcb.drag", json!({"items": [{"in": "board", "board": 0, "id": t}, {"in": "board", "board": 0, "id": other}], "dx": 0, "dy": "1mm"})).unwrap();
+        assert_eq!(r["tracks_added"], 1);
+        assert!(s.project.boards[0].items.iter().any(|i| matches!(i.kind, pcb::Kind::Track { a, b, .. } if a == pt(2 * MM, 0) && b == pt(2 * MM, MM))));
     }
 
     #[test]
