@@ -223,7 +223,8 @@ fn seg_closest(a: Point, b: Point, c: Point, d: Point) -> (f64, (f64, f64)) {
 
 /// Edge to edge distance (negative when they overlap) and a point near where it is smallest.
 pub fn distance(a: &Geo, b: &Geo) -> (f64, Point) {
-    distance_within(a, b, f64::INFINITY).expect("no limit")
+    // Nothing to measure from (an empty or degenerate shape) is infinitely far away.
+    distance_within(a, b, f64::INFINITY).unwrap_or((f64::INFINITY, Point::ZERO))
 }
 
 /// [`distance`] when it is under `limit`, else `None`: a pair far apart costs only the search
@@ -266,6 +267,20 @@ mod tests {
             }
         }
         Geo::polygon(rings)
+    }
+
+    /// An empty shape (an imported outline can be one) is infinitely far from anything, in
+    /// either order, gridded or not.
+    #[test]
+    fn an_empty_shape_is_infinitely_far() {
+        let shapes = [Geo::capsule(pt(0, 0), pt(10_000, 0), 1_000), plane(), Geo::polygon(vec![]), Geo::polygon(vec![vec![]])];
+        for empty in [Geo::polygon(vec![]), Geo::polygon(vec![vec![]])] {
+            for g in &shapes {
+                assert_eq!(distance(&empty, g).0, f64::INFINITY);
+                assert_eq!(distance(g, &empty).0, f64::INFINITY);
+                assert!(distance_within(&empty, g, 1e9).is_none() && distance_within(g, &empty, 1e9).is_none());
+            }
+        }
     }
 
     #[test]
