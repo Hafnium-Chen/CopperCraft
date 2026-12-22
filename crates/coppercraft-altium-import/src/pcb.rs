@@ -621,9 +621,10 @@ fn add_plane(b: &mut Board, project: &mut Project, file: &str, layer: Layer, nam
 /// Polygon pours keep the minimum width from their rules.
 const PLANE_MIN_WIDTH: Option<Coord> = Some(0);
 
-/// How many internal planes `planes` made on this board (their pours come from the Board6 record).
+/// How many internal planes on this board were filled (their pours come from the Board6 record).
+/// A plane whose fill failed keeps no pour stamp and is left out: its warning says why.
 pub(crate) fn planes_filled(b: &Board) -> usize {
-    b.items.iter().filter(|i| matches!(i.kind, Kind::Pour(_)) && i.origin.as_ref().is_some_and(|o| o.stream == "Board6")).count()
+    b.items.iter().filter(|i| matches!(&i.kind, Kind::Pour(p) if p.poured != 0) && i.origin.as_ref().is_some_and(|o| o.stream == "Board6")).count()
 }
 
 fn fill_planes(b: &mut Board, made: &[Id], file: &str, warnings: &mut Vec<String>) {
@@ -708,6 +709,10 @@ mod tests {
         let (mut b, pid) = fill(PLANE_MIN_WIDTH);
         assert!(neck(&b), "the plane keeps the neck");
         assert_eq!(planes_filled(&b), 1);
+        // A plane that was never filled (its repour failed) is not counted as filled.
+        let mut unfilled = b.clone();
+        if let Some(Kind::Pour(p)) = unfilled.items.iter_mut().find(|i| i.id == pid).map(|i| &mut i.kind) { p.poured = 0; }
+        assert_eq!(planes_filled(&unfilled), 0);
         let rules = coppercraft_pour::Settings::from_board(&b);
         coppercraft_pour::repour(&mut b, pid, &rules).unwrap();
         assert!(neck(&b), "and keeps it after a repour");

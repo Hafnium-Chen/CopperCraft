@@ -413,10 +413,12 @@ fn negative(text: &str) -> bool {
     text.lines().take(60).any(|l| l.contains("TF.FilePolarity,Negative"))
 }
 
-/// The inside of the board: the largest hole in the image of the outline strokes.
+/// The inside of the board: every closed loop of the outline strokes, filled even-odd, so a panel
+/// keeps each of its boards and a cutout inside a board stays open. Empty when no loop closes.
 fn board_area(profile: &Layer) -> Vec<Ring> {
-    let ring = |r: &Ring| area(&vec![vec![r.clone()]]);
-    image(profile).iter().flat_map(|sh| sh.iter().skip(1)).max_by(|a, b| ring(a).total_cmp(&ring(b))).map(|r| vec![ccw(r.clone())]).unwrap_or_default()
+    let strokes = image(profile);
+    let inside = strokes.iter().flat_map(|sh| sh.iter().skip(1)).fold(Vec::new(), |acc, r| flat(&run(OverlayRule::Xor, &acc, &[ccw(r.clone())])));
+    flat(&run(OverlayRule::Difference, &inside, &flat(&strokes)))
 }
 
 /// What a layer leaves as copper: its image, or for a negative layer the board less its image.
@@ -545,6 +547,10 @@ fn fabs(rep: &mut Report, a: &[File], b: &[File], tol: Tolerance) {
             let tools = |h: &[(i64, i64, i64, i64, i64)]| -> Vec<i64> { let mut t: Vec<i64> = h.iter().map(|x| x.2).collect(); t.dedup_by(|a, b| a == b); t.sort(); t.dedup(); t };
             let (tx, ty) = (tools(&ha), tools(&hb));
             rep.add("drill", key.clone(), format!("holes {} / {}, unmatched {d}, tool sizes {} / {}", ha.len(), hb.len(), tx.len(), ty.len()), d == 0 && tx == ty);
+            continue;
+        }
+        if (*na || *nb) && board.is_empty() {
+            rep.add("gerber", key.clone(), "a negative plane is read as the board less what it draws, and neither side has a board outline (profile layer) with a closed loop: export the outline layer with the planes", false);
             continue;
         }
         let xor = if *na || *nb { xor_shown(&shown(x, *na, &board), &shown(y, *nb, &board)) } else { xor_mm2(x, y) };
@@ -836,6 +842,50 @@ mod tests {
         assert!(xor(&[outline(), plane("X5000000Y5000000D03*")]) < 1e-4);
         // Without the clearance the reference has a 2 mm disc of copper more.
         assert!((xor(&[outline(), plane("")]) - std::f64::consts::PI).abs() < 0.01);
+    }
+
+    #[test]
+    fn a_negative_plane_without_a_board_outline_fails_rather_than_comparing_nothing() {
+        let file = |rel: &str, body: &str| File { rel: rel.into(), bytes: format!("%FSLAX46Y46*%%MOMM*%{body}M02*").into_bytes() };
+        // An outline drawn as an open line has no inside either.
+        for outline in [false, true] {
+            let set = |rel: &str, body: &str| {
+                let mut v = vec![file(rel, body)];
+                if outline { v.push(file("board.gm1", "%ADD10C,0.1*%D10*X0Y0D02*X10000000Y0D01*")); }
+                v
+            };
+            let ours = set("plane.gbr", "%TF.FileFunction,Copper,L2,Inr*%%ADD11C,2*%D11*X5000000Y5000000D03*");
+            let theirs = set("board.GP1", "G04 Layer_Physical_Order=2*\nG04 #@! TF.FilePolarity,Negative*\n%ADD11C,2*%D11*X5000000Y5000000D03*");
+            let mut report = Report::default();
+            fabs(&mut report, &ours, &theirs, Tolerance::default());
+            let c = report.checks.iter().find(|c| c.item.starts_with("Copper Inner Some(2)")).expect("the plane pairs with layer 2");
+            assert!(!c.ok && c.detail.contains("board outline"), "{c:?}");
+        }
+    }
+
+    #[test]
+    fn a_negative_plane_on_a_panel_is_read_against_every_board() {
+        let file = |rel: &str, body: &str| File { rel: rel.into(), bytes: format!("%FSLAX46Y46*%%MOMM*%{body}M02*").into_bytes() };
+        // Two boards side by side: a large one (0..10 mm) and a small one (20..24 mm) with a 1 mm square cutout.
+        let square = |x0: i64, y0: i64, s: i64| { let (x1, y1) = (x0 + s, y0 + s); format!("X{x0}Y{y0}D02*X{x1}Y{y0}D01*X{x1}Y{y1}D01*X{x0}Y{y1}D01*X{x0}Y{y0}D01*") };
+        let outline = || file("board.gm1", &format!("%ADD10C,0.1*%D10*{}{}{}", square(0, 0, 10_000_000), square(20_000_000, 0, 4_000_000), square(21_000_000, 1_000_000, 1_000_000)));
+        let region = |x0: i64, y0: i64, s: i64| { let (x1, y1) = (x0 + s, y0 + s); format!("G36*X{x0}Y{y0}D02*X{x1}Y{y0}D01*X{x1}Y{y1}D01*X{x0}Y{y1}D01*X{x0}Y{y0}D01*G37*") };
+        // Our copper fills both boards to the outline's inner edge, leaving the cutout open.
+        let big = region(50_000, 50_000, 9_900_000);
+        let small = format!("{}%LPC*%{}%LPD*%", region(20_050_000, 50_000, 3_900_000), region(20_950_000, 950_000, 1_100_000));
+        let ours = || [outline(), file("plane.gbr", &format!("%TF.FileFunction,Copper,L2,Inr*%{big}{small}"))];
+        let plane = || file("board.GP1", "G04 Layer_Physical_Order=2*\nG04 #@! TF.FilePolarity,Negative*\n");
+        let xor = |ours: &[File]| {
+            let mut report = Report::default();
+            fabs(&mut report, ours, &[outline(), plane()], Tolerance::default());
+            let c = report.checks.iter().find(|c| c.item.starts_with("Copper Inner Some(2)")).expect("the plane pairs with layer 2");
+            c.detail.split_whitespace().nth(1).unwrap().parse::<f64>().unwrap()
+        };
+        // Only the round outer corners of the cutout's 0.1 mm stroke differ (4 x 0.05^2 x (1 - pi/4)).
+        assert!(xor(&ours()) < 0.01, "{}", xor(&ours()));
+        // Copper missing from the small board shows, though the large board is the bigger loop.
+        let without_small = [outline(), file("plane.gbr", &format!("%TF.FileFunction,Copper,L2,Inr*%{big}"))];
+        assert!(xor(&without_small) > 10.0);
     }
 
     #[test]
