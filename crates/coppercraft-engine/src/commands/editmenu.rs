@@ -176,11 +176,13 @@ mod tests {
         s.run("sch.sheet.add", json!({"name": "A"})).unwrap();
         s.run("sch.sheet.add", json!({"name": "B"})).unwrap();
         let id = |v: serde_json::Value| v["id"].as_u64().unwrap();
-        let w = id(s.run("sch.place.wire", json!({"sheet": 0, "points": [[0, 0], ["500mil", 0]]})).unwrap());
+        // The wire reaches R1.1: the netlist names only nets that have pins.
+        let rp = s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["2000mil", "2000mil"], "designator": "R1"})).unwrap();
+        let (r, pin) = (id(rp.clone()), &rp["pins"][0]["at"]);
+        let w = id(s.run("sch.place.wire", json!({"sheet": 0, "points": [[0, 0], [pin["x"], 0], [pin["x"], pin["y"]]]})).unwrap());
         let l1 = id(s.run("sch.place.net_label", json!({"sheet": 0, "at": [0, 0], "text": "SDA"})).unwrap());
         let l2 = id(s.run("sch.place.net_label", json!({"sheet": 1, "at": [0, 0], "text": "SDA"})).unwrap());
         id(s.run("sch.place.net_label", json!({"sheet": 1, "at": ["1000mil", 0], "text": "SCL"})).unwrap());
-        let r = id(s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["2000mil", "2000mil"], "designator": "R1"})).unwrap());
 
         // Change picks the label under the cursor for Properties.
         let c = s.run("edit.change", json!({"sheet": 0, "at": [0, 0]})).unwrap();

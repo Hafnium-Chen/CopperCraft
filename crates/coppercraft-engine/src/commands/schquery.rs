@@ -139,9 +139,11 @@ mod tests {
     fn the_sch_filter_selects_by_value_kind_and_net() {
         let mut s = Session::default();
         s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
-        s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["1000mil", "1000mil"], "designator": "R1", "value": "10k"})).unwrap();
+        let r1 = s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["1000mil", "1000mil"], "designator": "R1", "value": "10k"})).unwrap();
+        let pin = &r1["pins"][0]["at"];
         s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["2000mil", "1000mil"], "designator": "R2", "value": "1k"})).unwrap();
-        s.run("sch.place.wire", json!({"sheet": 0, "points": [[0, 0], ["500mil", 0]]})).unwrap();
+        // The wire reaches R1.1: the netlist names only nets that have pins.
+        s.run("sch.place.wire", json!({"sheet": 0, "points": [[0, 0], [pin["x"], 0], [pin["x"], pin["y"]]]})).unwrap();
         s.run("sch.place.net_label", json!({"sheet": 0, "at": [0, 0], "text": "SDA"})).unwrap();
         let r = s.run("sch.select.query", json!({"sheet": 0, "query": "IsComponent and Comment = '10k'"})).unwrap();
         assert_eq!(r["count"], 1, "{r:#}");
