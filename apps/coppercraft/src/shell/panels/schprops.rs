@@ -53,6 +53,7 @@ const PART_TYPES: &[(&str, &str)] = &[
     ("Standard (No BOM)", "\"Standard (No BOM)\""),
     ("Jumper", "\"Jumper\""),
 ];
+const FRAME_ALIGN: &[(&str, &str)] = &[("Left", "\"left\""), ("Centre", "\"centre\""), ("Right", "\"right\"")];
 const SIDES: &[(&str, &str)] = &[("Left", "\"left\""), ("Right", "\"right\""), ("Top", "\"top\""), ("Bottom", "\"bottom\"")];
 const JUSTIFY: &[(&str, &str)] = &[
     ("Bottom Left", "\"bottom_left\""),
@@ -160,9 +161,17 @@ fn fields(item: &sch::Item, mm: bool) -> Vec<Field> {
             if t.note {
                 f(g, "Author", "author", Ed::Text, t.author.clone());
             }
+            f(g, "Alignment", "align", Ed::Pick(FRAME_ALIGN), lit(json!(t.style.align)));
+            f(g, "Word Wrap", "word_wrap", Ed::Check, (!t.style.no_wrap).to_string());
             f("Text Frame", "Show Border", "border", Ed::Check, t.border.to_string());
+            f("Text Frame", "Border Colour", "border_color", Ed::Text, t.style.border_color.map_or(String::new(), |c| format!("#{c:06X}")));
             f("Text Frame", "Fill", "fill", Ed::Check, t.fill.to_string());
+            f("Text Frame", "Fill Colour", "fill_color", Ed::Text, t.style.fill_color.map_or(String::new(), |c| format!("#{c:06X}")));
             f("Text Frame", "Note", "note", Ed::Check, t.note.to_string());
+            f("Corners", "X1", "x1", Ed::Len, len(t.a.x));
+            f("Corners", "Y1", "y1", Ed::Len, len(t.a.y));
+            f("Corners", "X2", "x2", Ed::Len, len(t.b.x));
+            f("Corners", "Y2", "y2", Ed::Len, len(t.b.y));
         }
         sch::Kind::ParameterSet(p) => {
             f(g, "Name", "name", Ed::Text, p.name.clone());

@@ -988,10 +988,10 @@ fn text_frame(v: &mut View, f: &sch::TextFrame) {
     let fold = (hi.x - lo.x).min(hi.y - lo.y).min(2_540_000) / 2;
     let ring: Vec<Point> = if f.note { vec![lo, pt(hi.x - fold, lo.y), pt(hi.x, lo.y + fold), hi, pt(lo.x, hi.y)] } else { vec![lo, pt(hi.x, lo.y), hi, pt(lo.x, hi.y)] };
     if f.note || f.fill {
-        v.fill(&[&ring], if f.note { NOTE_FILL } else { DRAWING_FILL }, 255);
+        v.fill(&[&ring], if f.note { NOTE_FILL } else { f.style.fill_color.unwrap_or(DRAWING_FILL) }, 255);
     }
     if f.note || f.border {
-        v.polyline(&ring, thin, if f.note { NOTE_LINE } else { DRAWING }, 255, true);
+        v.polyline(&ring, thin, if f.note { NOTE_LINE } else { f.style.border_color.unwrap_or(DRAWING) }, 255, true);
     }
     if f.note {
         v.polyline(&[pt(hi.x - fold, lo.y), pt(hi.x - fold, lo.y + fold), pt(hi.x, lo.y + fold)], thin, NOTE_LINE, 255, false);
@@ -1002,7 +1002,12 @@ fn text_frame(v: &mut View, f: &sch::TextFrame) {
         if y - f.size < lo.y {
             break;
         }
-        v.text_in(&f.font, &line, pt(lo.x + pad, y), f.size, 0.0, (0.0, 1.0), thin, DESIGNATOR);
+        let (x, anchor) = match f.style.align {
+            sch::FrameAlign::Left => (lo.x + pad, (0.0, 1.0)),
+            sch::FrameAlign::Centre => ((lo.x + hi.x) / 2, (0.5, 1.0)),
+            sch::FrameAlign::Right => (hi.x - pad, (1.0, 1.0)),
+        };
+        v.text_in(&f.font, &line, pt(x, y), f.size, 0.0, anchor, thin, DESIGNATOR);
         y -= f.size * 3 / 2;
     }
     if f.note && !f.author.is_empty() {

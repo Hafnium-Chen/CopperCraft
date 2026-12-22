@@ -207,6 +207,40 @@ pub struct TextFrame {
     /// The font: `Stroke` is the schematic's default look, or a bundled TrueType family.
     #[serde(default, skip_serializing_if = "crate::pcb::TextFont::is_stroke")]
     pub font: crate::pcb::TextFont,
+    /// Alignment, wrapping and colours (Altium's text frame Properties).
+    #[serde(default, skip_serializing_if = "FrameStyle::is_default")]
+    pub style: FrameStyle,
+}
+
+/// Where a text frame sets its lines between its left and right edges.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FrameAlign {
+    #[default]
+    Left,
+    Centre,
+    Right,
+}
+
+/// How a text frame looks beyond its text: alignment, whether long lines wrap, and the border and
+/// fill colours as 0xRRGGBB (None: the sheet's drawing colours).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct FrameStyle {
+    #[serde(default)]
+    pub align: FrameAlign,
+    /// Long lines run on instead of wrapping at the right edge.
+    #[serde(default)]
+    pub no_wrap: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub border_color: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fill_color: Option<u32>,
+}
+
+impl FrameStyle {
+    pub fn is_default(&self) -> bool {
+        *self == FrameStyle::default()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -512,6 +512,19 @@ cmd!(SCH_TEXT, "sch.place.text", "Text", "Place a text string. `font` is \"strok
     });
 
 /// Sets `key` (font, bold or italic) of a schematic text's font; false for any other key.
+/// A colour as `#RRGGBB` (or `RRGGBB`), or null/empty for the sheet's own colour.
+fn colour(v: &Value) -> Result<Option<u32>> {
+    let t = match v {
+        Value::Null => return Ok(None),
+        Value::String(t) => t.trim().trim_start_matches('#').to_string(),
+        other => return Err(Error::Refused(format!("colour {other} is not text like #FFCC00"))),
+    };
+    if t.is_empty() {
+        return Ok(None);
+    }
+    u32::from_str_radix(&t, 16).ok().filter(|_| t.len() == 6).map(Some).ok_or_else(|| Error::Refused(format!("colour `{t}` is not six hex digits like FFCC00")))
+}
+
 fn set_font(font: &mut coppercraft_model::pcb::TextFont, key: &str, v: &Value) -> Result<bool> {
     *font = match key {
         "font" => super::board::font_arg(font, Some(&val::<String>("font", v)?), None, None)?,
@@ -526,7 +539,7 @@ fn val<T: serde::de::DeserializeOwned>(name: &str, v: &Value) -> Result<T> {
     serde_json::from_value(v.clone()).map_err(|e| Error::Refused(format!("`{name}`: {e}")))
 }
 
-cmd!(SCH_SET_PROPERTY, "sch.set_property", "Set Property", "Change one property of the item `id` on `sheet`. Net label: text, angle, at, font, bold, italic. Power port: net, style, angle, show_net, at. Port: name, io, width, height, vertical, at. Sheet symbol: name, file, width, height, at. Text: text, size, angle, at, justify, font, bold, italic. Text frame: text, size, border, fill, note, author, font, bold, italic. Harness connector: type, side, width, height, at, rename_entry ([from, to]). Signal harness: name, at. Junction and no-ERC marker: at. Component: designator, footprint, description, type (Standard, Mechanical, Graphical, Net Tie, Standard (No BOM), Jumper), locked, at, rotation, mirror, or any parameter name (Value, MPN, Manufacturer...). Any item: x, y move it so its Location lands there. Several items at once: `ids` instead of `id`, or `items` of form {in: \"sheet\", sheet, id} across sheets; several properties at once: `props` ({name: value}) instead of `name` and `value`. Either way it is one undo step, and nothing changes when any item refuses.", edits: true,
+cmd!(SCH_SET_PROPERTY, "sch.set_property", "Set Property", "Change one property of the item `id` on `sheet`. Net label: text, angle, at, font, bold, italic. Power port: net, style, angle, show_net, at. Port: name, io, width, height, vertical, at. Sheet symbol: name, file, width, height, at. Text: text, size, angle, at, justify, font, bold, italic. Text frame: text, size, border, fill, note, author, align (left, centre, right), word_wrap, border_color and fill_color (#RRGGBB), x1, y1, x2, y2 (its corners), font, bold, italic. Harness connector: type, side, width, height, at, rename_entry ([from, to]). Signal harness: name, at. Junction and no-ERC marker: at. Component: designator, footprint, description, type (Standard, Mechanical, Graphical, Net Tie, Standard (No BOM), Jumper), locked, at, rotation, mirror, or any parameter name (Value, MPN, Manufacturer...). Any item: x, y move it so its Location lands there. Several items at once: `ids` instead of `id`, or `items` of form {in: \"sheet\", sheet, id} across sheets; several properties at once: `props` ({name: value}) instead of `name` and `value`. Either way it is one undo step, and nothing changes when any item refuses.", edits: true,
     example: json!({"sheet": 0, "id": 12, "name": "text", "value": "SDA"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -688,8 +701,29 @@ fn set_one(item: &mut sch::Item, name: &str, val_: &Value) -> Result<()> {
                 "fill" => f.fill = val("fill", val_)?,
                 "note" => f.note = val("note", val_)?,
                 "author" => f.author = val("author", val_)?,
+                "align" | "alignment" => {
+                    let t: String = val("align", val_)?;
+                    f.style.align = match t.to_ascii_lowercase().as_str() {
+                        "left" => sch::FrameAlign::Left,
+                        "centre" | "center" => sch::FrameAlign::Centre,
+                        "right" => sch::FrameAlign::Right,
+                        _ => return Err(Error::Refused(format!("alignment `{t}` is not left, centre or right"))),
+                    }
+                }
+                "word_wrap" | "wrap" => f.style.no_wrap = !val::<bool>("word_wrap", val_)?,
+                "border_color" | "border_colour" => f.style.border_color = colour(val_)?,
+                "fill_color" | "fill_colour" => f.style.fill_color = colour(val_)?,
+                "x1" | "y1" | "x2" | "y2" => {
+                    let l = val::<Len>(&key, val_)?.0;
+                    match key.as_str() {
+                        "x1" => f.a.x = l,
+                        "y1" => f.a.y = l,
+                        "x2" => f.b.x = l,
+                        _ => f.b.y = l,
+                    }
+                }
                 k if set_font(&mut f.font, k, val_)? => {}
-                _ => return Err(unknown("text frame", "text, size, border, fill, note, author, font, bold, italic")),
+                _ => return Err(unknown("text frame", "text, size, border, fill, note, author, align, word_wrap, border_color, fill_color, x1, y1, x2, y2, font, bold, italic")),
             },
             sch::Kind::ParameterSet(p) => match key.as_str() {
                 "name" | "text" => p.name = val("name", val_)?,

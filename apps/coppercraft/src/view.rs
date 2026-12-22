@@ -664,7 +664,7 @@ fn text_frame(p: &egui::Painter, xf: &Xf, f: &sch::TextFrame) {
     let (lo, hi) = (pt(f.a.x.min(f.b.x), f.a.y.min(f.b.y)), pt(f.a.x.max(f.b.x), f.a.y.max(f.b.y)));
     let fold = (hi.x - lo.x).min(hi.y - lo.y).min(2_540_000) / 2;
     let ring: Vec<Pos2> = if f.note { vec![lo, pt(hi.x - fold, lo.y), pt(hi.x, lo.y + fold), hi, pt(lo.x, hi.y)] } else { vec![lo, pt(hi.x, lo.y), hi, pt(lo.x, hi.y)] }.into_iter().map(|q| xf.p(q)).collect();
-    let (paper, ink) = if f.note { (rgb(0xFFF5A8), rgb(0x8A7A00)) } else { (rgb(DRAWING_FILL), rgb(DRAWING)) };
+    let (paper, ink) = if f.note { (rgb(0xFFF5A8), rgb(0x8A7A00)) } else { (rgb(f.style.fill_color.unwrap_or(DRAWING_FILL)), rgb(f.style.border_color.unwrap_or(DRAWING))) };
     if f.note || f.fill {
         p.add(Shape::convex_polygon(ring.clone(), paper, Stroke::NONE));
     }
@@ -680,7 +680,12 @@ fn text_frame(p: &egui::Painter, xf: &Xf, f: &sch::TextFrame) {
         if y - f.size < lo.y {
             break;
         }
-        text_in(p, xf, &f.font, pt(lo.x + pad, y), &line, f.size, Align2::LEFT_TOP, 0.0, rgb(DESIGNATOR));
+        let (x, al) = match f.style.align {
+            sch::FrameAlign::Left => (lo.x + pad, Align2::LEFT_TOP),
+            sch::FrameAlign::Centre => ((lo.x + hi.x) / 2, Align2::CENTER_TOP),
+            sch::FrameAlign::Right => (hi.x - pad, Align2::RIGHT_TOP),
+        };
+        text_in(p, xf, &f.font, pt(x, y), &line, f.size, al, 0.0, rgb(DESIGNATOR));
         y -= f.size * 3 / 2;
     }
     if f.note && !f.author.is_empty() {
