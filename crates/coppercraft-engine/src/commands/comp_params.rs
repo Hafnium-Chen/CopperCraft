@@ -390,6 +390,20 @@ mod tests {
         assert_eq!(coppercraft_model::sch::component_labels_in(&lone.project.sheets[0], c), coppercraft_model::sch::component_labels(c));
     }
 
+    #[test]
+    fn a_connector_comment_that_repeats_its_library_name_is_dropped_when_it_has_no_room() {
+        let mut s = Session::default();
+        let script: Vec<serde_json::Value> = serde_json::from_str(include_str!("../../../../examples/led-board/design.json")).unwrap();
+        let end = script.iter().position(|c| c["command"] == "project.save").unwrap_or(script.len());
+        s.run_script(&serde_json::Value::Array(script[..end].to_vec())).unwrap();
+        let sheet = &s.project.sheets[0];
+        let room = coppercraft_model::sch::LabelRoom::new(sheet);
+        let (_, j1) = s.project.sch_components().find(|(_, c)| c.designator == "J1").unwrap();
+        let (designator, comment) = room.labels(j1);
+        assert!(comment.is_none(), "J1's HDR-1x02-2.54 comment would sit on its wires: {comment:?}");
+        assert!(room.clear(j1, coppercraft_model::sch::label_rect(&designator)));
+    }
+
     fn session() -> Session {
         let mut s = Session::default();
         s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();

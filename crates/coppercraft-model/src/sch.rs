@@ -1041,6 +1041,16 @@ impl LabelRoom {
                 return (LabelPlace { at: da + d0, ..d }, k.map(|k| LabelPlace { at: ka + k0, ..k }));
             }
         }
+        // A comment that only repeats the library name (a header or connector's "HDR-1x02-2.54")
+        // is dropped when no side has room for it, rather than drawn over wires and pins.
+        if base.1.as_ref().is_some_and(|k| k.text.eq_ignore_ascii_case(&c.lib_ref)) {
+            for (da, dn) in [(top, (0.5, 0.0)), (bottom, (0.5, 1.0)), (right, (0.0, 0.0)), (left, (1.0, 0.0))] {
+                let d = LabelPlace { at: da, anchor: dn, ..base.0.clone() };
+                if clear(&d) {
+                    return (LabelPlace { at: da + d0, ..d }, None);
+                }
+            }
+        }
         base
     }
 }

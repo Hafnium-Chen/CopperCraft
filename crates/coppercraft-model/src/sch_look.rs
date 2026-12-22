@@ -164,7 +164,6 @@ mod tests {
 
     #[test]
     fn power_port_styles_have_distinct_geometry_at_the_same_connection_point() {
-        use PowerStyle::*;
         let styles = PowerStyle::ALL;
         let mut drawn = Vec::new();
         for style in styles {
