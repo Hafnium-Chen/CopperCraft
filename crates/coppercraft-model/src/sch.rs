@@ -552,7 +552,7 @@ pub struct Port {
     #[serde(default, skip_serializing_if = "PortStyle::is_auto")]
     pub style: PortStyle,
     /// Where the name sits inside the box.
-    #[serde(default, skip_serializing_if = "PortAlign::is_left")]
+    #[serde(default, skip_serializing_if = "PortAlign::is_center")]
     pub align: PortAlign,
 }
 
@@ -579,15 +579,15 @@ impl PortStyle {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PortAlign {
-    #[default]
     Left,
+    #[default]
     Center,
     Right,
 }
 
 impl PortAlign {
-    pub fn is_left(&self) -> bool {
-        *self == PortAlign::Left
+    pub fn is_center(&self) -> bool {
+        *self == PortAlign::Center
     }
 }
 

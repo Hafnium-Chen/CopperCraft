@@ -766,6 +766,12 @@ pub(super) fn write_sheet(project: &Project, sheet: &Sheet, doc: &mut SchDoc, re
             *stuck.entry("harness objects").or_default() += 1;
             continue;
         }
+        if let (Kind::Port(a), Kind::Port(b)) = (&was.kind, &it.kind)
+            && (a.width, a.height, a.vertical, a.style, a.align) != (b.width, b.height, b.vertical, b.style, b.align)
+        {
+            report.warnings.push(format!("{file}: port {} was not written back: its size, style or alignment was edited and those are not written to an existing SchDoc port yet (edit them in Altium, or delete the port and place a new one)", a.name));
+            continue;
+        }
         let snapshot = doc.header.records.clone();
         if let Err(what) = write_item(doc, &kids, k.1, &was.kind, &it.kind) {
             doc.header.records = snapshot;
