@@ -212,10 +212,14 @@ impl Shell {
     /// One frame of a COPPERCRAFT_FPS run: from frame 5, pan in a circle while zooming in and out
     /// about the fitted view, or click or drag in it (COPPERCRAFT_FPS_MODE).
     fn fps_frame(&mut self, ctx: &egui::Context) {
+        let waiting = self.v3_benchmark_waiting();
         let Some(f) = self.dev.fps.as_mut().filter(|f| f.left > 0) else { return };
         // The run's window sits off screen: keep eframe painting it, as a shot run does.
         ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaintWhileHidden);
         ctx.request_repaint();
+        if waiting {
+            return;
+        }
         self.dev.frame += 1;
         if self.dev.frame == 2 {
             if std::env::var_os("COPPERCRAFT_HOME").is_none() {
