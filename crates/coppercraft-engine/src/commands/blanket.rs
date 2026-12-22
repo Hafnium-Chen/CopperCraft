@@ -60,7 +60,7 @@ cmd!(BLANKET, "sch.place.directives.blanket", "Blanket", "Place a blanket: a das
         for (name, val) in a.params {
             put(&name, val.as_str().map_or_else(|| val.to_string(), str::to_string));
         }
-        let mut out = push_sch(s, a.sheet, sch::Kind::Blanket(sch::Blanket { points, name: a.name, params: ps }))?;
+        let mut out = push_sch(s, a.sheet, sch::Kind::Blanket(sch::Blanket { points, name: a.name, params: ps, tag: None, hidden: vec![] }))?;
         let netlist = coppercraft_connect::netlist(&s.project);
         let id = coppercraft_model::Id(out["id"].as_u64().unwrap_or(0));
         let nets: Vec<String> = nets_in(&s.project, &netlist, a.sheet, id).into_iter().collect();
@@ -116,7 +116,7 @@ pub(super) fn on_edge(blanket: &sch::Blanket, at: Point) -> bool {
 }
 
 /// `(base, true when it is the positive side)` for a net named like a pair side.
-fn pair_side(net: &str) -> Option<(String, bool)> {
+pub(super) fn pair_side(net: &str) -> Option<(String, bool)> {
     let up = net.to_ascii_uppercase();
     for (p, n) in [("_P", "_N"), ("_DP", "_DN"), ("_POS", "_NEG"), ("+", "-")] {
         for (suffix, positive) in [(p, true), (n, false)] {
@@ -145,13 +145,15 @@ pub fn plan_blankets(project: &Project, netlist: &coppercraft_connect::Netlist) 
             let sch::Kind::Blanket(bl) = &item.kind else { continue };
             // A Parameter Set whose tip sits on the blanket's edge adds its parameters (the inline ones win).
             let mut all = bl.params.clone();
-            let mut edge_pairs = false;
+            // Altium's Differential Pair directive carries `DifferentialPair=True`.
+            let asks = |ps: &[Param]| coppercraft_model::param(ps, "DifferentialPair").is_some_and(|v| !matches!(v.trim().to_ascii_lowercase().as_str(), "" | "false" | "no" | "0"));
+            let mut edge_pairs = asks(&bl.params);
             let enabled = |value: &str| matches!(value.trim().to_ascii_lowercase().as_str(), "true" | "yes" | "1");
             for other in &sheet.items {
                 if let sch::Kind::ParameterSet(ps) = &other.kind
                     && on_edge(bl, ps.at)
                 {
-                    edge_pairs |= coppercraft_model::param(&ps.params, "DifferentialPairs").is_some_and(enabled);
+                    edge_pairs |= asks(&ps.params) || coppercraft_model::param(&ps.params, "DifferentialPairs").is_some_and(enabled);
                     all.extend(ps.params.iter().filter(|q| !bl.params.iter().any(|b| b.name.eq_ignore_ascii_case(&q.name))).cloned());
                 }
             }
@@ -159,7 +161,7 @@ pub fn plan_blankets(project: &Project, netlist: &coppercraft_connect::Netlist) 
             let impedance = get("Impedance").map(str::to_string);
             let diff_imp = impedance.as_deref().is_some_and(|i| i.to_ascii_lowercase().contains("diff"));
             out.push(Plan {
-                class: get("ClassName").map(str::to_string).or_else(|| (!bl.name.trim().is_empty()).then(|| bl.name.trim().to_string())),
+                class: get("ClassName").map(str::to_string).or_else(|| (!bl.name.trim().is_empty() && !bl.is_diff_pair()).then(|| bl.name.trim().to_string())),
                 nets: nets_in(project, netlist, si, item.id),
                 pairs_on: edge_pairs || get("DifferentialPairs").map(enabled).unwrap_or(diff_imp),
                 impedance,
@@ -365,9 +367,65 @@ mod tests {
     }
 
     #[test]
+    fn an_imported_diff_pair_blanket_puts_its_nets_in_the_class_and_pairs_them() {
+        use coppercraft_model::sch::{Kind, ParameterSet};
+        let mut s = Session::default();
+        s.run("project.new", json!({"name": "T"})).unwrap();
+        s.run("sch.sheet.add", json!({"name": "Top"})).unwrap();
+        for (i, name) in ["USB_P", "USB_N"].iter().enumerate() {
+            let y = format!("{}mil", 1000 + 500 * i);
+            s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["1300mil", y], "designator": format!("R{}", 2 * i + 1)})).unwrap();
+            s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["2000mil", y], "designator": format!("R{}", 2 * i + 2)})).unwrap();
+            s.run("sch.place.wire", json!({"sheet": 0, "points": [["1500mil", y], ["1800mil", y]]})).unwrap();
+            s.run("sch.place.net_label", json!({"sheet": 0, "at": ["1500mil", y], "text": name})).unwrap();
+        }
+        // Altium's shape: a bare blanket with two directives on its left edge, a DIFFPAIR and a net class.
+        s.run("sch.place.directives.blanket", json!({"sheet": 0, "a": ["1000mil", "800mil"], "b": ["3000mil", "1700mil"]})).unwrap();
+        for (i, params) in [json!({"DifferentialPair": "True"}), json!({"ClassName": "USB"})].into_iter().enumerate() {
+            s.run("sch.place.directives.parameter_set", json!({"sheet": 0, "at": ["1000mil", format!("{}mil", 1000 + 300 * i)], "params": params})).unwrap();
+        }
+        for it in &mut s.project.sheets[0].items {
+            if let Kind::ParameterSet(ParameterSet { name, params, hidden, .. }) = &mut it.kind
+                && coppercraft_model::param(params, "DifferentialPair").is_some()
+            {
+                *name = "DIFFPAIR".into();
+                *hidden = vec!["DifferentialPair".into()];
+            }
+        }
+        let dir = std::env::temp_dir().join(format!("coppercraft-diffpair-blanket-{}", std::process::id()));
+        let written = coppercraft_altium_import::writeback::export_new(&s.project, &dir).unwrap();
+        let prj = written.files.iter().find(|f| f.ends_with(".PrjPcb")).unwrap();
+        let back = coppercraft_altium_import::import(&dir.join(prj)).unwrap().project;
+        let _ = std::fs::remove_dir_all(&dir);
+        let bl = back.sheets[0].items.iter().find_map(|i| if let Kind::Blanket(b) = &i.kind { Some(b) } else { None }).expect("the blanket");
+        assert!(bl.is_diff_pair(), "{bl:?}");
+        assert_eq!(bl.hidden, ["DifferentialPair"], "hidden parameters stay hidden");
+        let mut s = Session::default();
+        s.project = back;
+        s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+        s.run("pcb.update_from_schematic", json!({"board": 0})).unwrap();
+        let b = &s.project.boards[0];
+        assert_eq!(b.classes.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["USB"], "no class named after the directive");
+        assert_eq!(b.classes[0].nets.len(), 2);
+        assert_eq!(b.pairs.len(), 1);
+        assert_eq!((b.pairs[0].name.as_str(), b.pairs[0].positive.as_str(), b.pairs[0].negative.as_str()), ("USB", "USB_P", "USB_N"));
+    }
+
+    #[test]
+    fn altium_true_directives_on_wires_pair_nets_by_their_names() {
+        let mut nl = coppercraft_connect::Netlist::default();
+        for net in ["TXD_P", "TXD_N", "RXD_P", "RXD_N", "SOLO"] {
+            nl.params.insert(net.into(), vec![coppercraft_model::Param { name: "DifferentialPair".into(), value: "True".into() }]);
+        }
+        let mut board = coppercraft_model::pcb::Board::default();
+        assert_eq!(super::super::sch_more::pairs_from_netlist(&mut board, &nl), ["RXD", "TXD"]);
+        assert_eq!((board.pairs[1].positive.as_str(), board.pairs[1].negative.as_str()), ("TXD_P", "TXD_N"));
+    }
+
+    #[test]
     fn a_polygon_blanket_tests_points_against_its_outline() {
         use coppercraft_model::geom::pt;
-        let bl = coppercraft_model::sch::Blanket { points: vec![pt(0, 0), pt(100, 0), pt(100, 100), pt(50, 50), pt(0, 100)], name: String::new(), params: vec![] };
+        let bl = coppercraft_model::sch::Blanket { points: vec![pt(0, 0), pt(100, 0), pt(100, 100), pt(50, 50), pt(0, 100)], name: String::new(), params: vec![], tag: None, hidden: vec![] };
         assert!(bl.contains(pt(10, 10)));
         assert!(bl.contains(pt(100, 50)), "edge counts");
         assert!(!bl.contains(pt(50, 90)), "inside the notch is outside");

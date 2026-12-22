@@ -156,6 +156,7 @@ cmd!(PASTE_ARRAY, "edit.paste_array", "Paste Array", "Paste the clipboard from e
             Some(pt(to.x.checked_sub(clip.at.x)?, to.y.checked_sub(clip.at.y)?))
         }).collect::<Option<Vec<_>>>().ok_or_else(|| Error::Refused("Paste Array goes beyond the coordinate range; reduce the step, rows or columns".into()))?;
         let mut all = vec![];
+        let mut warning = None;
         for (k, delta) in deltas.into_iter().enumerate() {
             let mut c = clip.clone();
             let (row, col) = (k % a.count, k / a.count);
@@ -170,7 +171,8 @@ cmd!(PASTE_ARRAY, "edit.paste_array", "Paste Array", "Paste the clipboard from e
                     _ => {}
                 }
             }
-            let new = insert(s, c, delta, target)?;
+            let (new, w) = insert(s, c, delta, target)?;
+            warning = warning.or(w);
             if let Some(center) = &a.center {
                 let deg = a.angle.unwrap_or(360.0 / a.count as f64) * k as f64;
                 super::paste_special::turn_copy(s, &new, center.pt(), at, deg, a.rotate)?;
@@ -178,7 +180,7 @@ cmd!(PASTE_ARRAY, "edit.paste_array", "Paste Array", "Paste the clipboard from e
             all.extend(new);
         }
         s.selection = all.clone();
-        Ok(json!({"pasted": all.len(), "copies": copies, "items": all}))
+        Ok(super::edit2::pasted(json!({"pasted": all.len(), "copies": copies, "items": all}), warning))
     });
 
 #[cfg(test)]

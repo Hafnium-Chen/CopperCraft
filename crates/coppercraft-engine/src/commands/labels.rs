@@ -228,7 +228,7 @@ mod tests {
         s.run("sch.sheet.add", json!({"name": "A"})).unwrap();
         s.run("sch.place.power_port", json!({"sheet": 0, "at": ["1000mil", "1000mil"], "net": "VBUS", "angle": 90})).unwrap();
         // A wire running through where the name is drawn.
-        s.run("sch.place.wire", json!({"sheet": 0, "points": [["600mil", "1170mil"], ["1400mil", "1170mil"]]})).unwrap();
+        s.run("sch.place.wire", json!({"sheet": 0, "points": [["600mil", "1150mil"], ["1400mil", "1150mil"]]})).unwrap();
         assert!(s.run("sch.erc", json!({})).unwrap().to_string().contains("overlapping_text"));
         let r = s.run("sch.labels.tidy", json!({})).unwrap();
         assert!(r["moved"].to_string().contains("VBUS port") && r["stuck"].as_array().unwrap().is_empty(), "{r}");

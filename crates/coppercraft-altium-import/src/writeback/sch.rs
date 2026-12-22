@@ -500,6 +500,42 @@ pub(super) fn write_item(doc: &mut SchDoc, kids: &[Vec<usize>], i: usize, was: &
             move_pair(r, "CORNER.X", "CORNER.Y", d);
         }
         (Kind::Text(_), Kind::Text(_)) => return Err("text frame edits other than moves"),
+        (Kind::TextFrame(a), Kind::TextFrame(b)) => {
+            if (a.size, a.note, &a.font) != (b.size, b.note, &b.font) {
+                return Err("text frame sizes, fonts and note status");
+            }
+            move_at(r, b.a - a.a);
+            move_pair(r, "CORNER.X", "CORNER.Y", b.b - a.b);
+            if a.color != b.color {
+                match b.color {
+                    Some(c) => r.set("TEXTCOLOR", crate::sch::rgb(c.into()).to_string()),
+                    None => r.remove("TEXTCOLOR"),
+                }
+            }
+            if a.style.align != b.style.align {
+                set_int(r, "ALIGNMENT", crate::sch::align_code(b.style.align));
+            }
+            for (key, was, now) in [("COLOR", a.style.border_color, b.style.border_color), ("AREACOLOR", a.style.fill_color, b.style.fill_color)] {
+                if let Some(c) = now.filter(|_| was != now) {
+                    r.set(key, crate::sch::rgb(c.into()).to_string());
+                }
+            }
+            if a.style.no_wrap != b.style.no_wrap {
+                set_flag(r, "WORDWRAP", !b.style.no_wrap);
+            }
+            set_text(r, "TEXT", &a.text.replace('\n', "~1"), &b.text.replace('\n', "~1"))?;
+            set_text(r, "AUTHOR", &a.author, &b.author)?;
+            set_flag(r, "SHOWBORDER", b.border);
+            set_flag(r, "ISSOLID", b.fill);
+        }
+        (Kind::Image(a), Kind::Image(b)) if a.hash == b.hash => {
+            set_at(r, Point { x: b.a.x.min(b.b.x), y: b.a.y.min(b.b.y) });
+            set_coord(r, "CORNER.X", e5(b.a.x.max(b.b.x)));
+            set_coord(r, "CORNER.Y", e5(b.a.y.max(b.b.y)));
+            set_flag(r, "KEEPASPECT", b.keep_aspect);
+            set_flag(r, "BORDERON", b.border);
+        }
+        (Kind::Image(_), Kind::Image(_)) => return Err("replaced pictures"),
         (Kind::Shape(_), Kind::Shape(_)) => return Err("sheet graphics"),
         _ => return Err("objects that changed kind"),
     }
@@ -604,12 +640,32 @@ fn pattern(t: &Kind, k: &Kind) -> bool {
         (Kind::PowerPort(a), Kind::PowerPort(b)) => a.style == b.style,
         (Kind::Port(a), Kind::Port(b)) => a.vertical == b.vertical,
         (Kind::Text(a), Kind::Text(b)) => (a.size, a.justify) == (b.size, b.justify),
+        (Kind::TextFrame(a), Kind::TextFrame(b)) => (a.size, a.note) == (b.size, b.note),
         _ => std::mem::discriminant(t) == std::mem::discriminant(k),
     }
 }
 
 /// Append new item `it` as a copy of a like object already on the sheet.
-fn add(doc: &mut SchDoc, kids: &[Vec<usize>], refs: &[(usize, &Item)], it: &Kind, ids: &mut BTreeSet<String>, seed: &str) -> Result<(), &'static str> {
+/// Pictures added to a sheet: their `Storage` blocks, and the file name each hash went under.
+#[derive(Default)]
+struct Pictures {
+    blocks: Vec<Vec<u8>>,
+    named: BTreeMap<String, String>,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn add(doc: &mut SchDoc, kids: &[Vec<usize>], refs: &[(usize, &Item)], it: &Kind, ids: &mut BTreeSet<String>, seed: &str, images: &BTreeMap<String, Vec<u8>>, pics: &mut Pictures) -> Result<(), &'static str> {
+    if let Kind::Image(m) = it {
+        let png = images.get(&m.hash).ok_or("pictures missing from the project")?;
+        let name = super::new::picture_name(&m.hash);
+        let mut r = super::new::picture_record(m, &name);
+        fresh(&mut r, ids, seed);
+        doc.header.records.push(r);
+        if pics.named.insert(m.hash.clone(), name.clone()).is_none() {
+            pics.blocks.push(super::new::storage_block(&name, png));
+        }
+        return Ok(());
+    }
     let like = |want: Option<T>| {
         refs.iter().find(|(i, t)| pattern(&t.kind, it) && doc.objects()[*i].is_text() && want.is_none_or(|w| doc.objects()[*i].kind() == Some(w))).map(|(i, _)| *i)
     };
@@ -695,6 +751,31 @@ fn add(doc: &mut SchDoc, kids: &[Vec<usize>], refs: &[(usize, &Item)], it: &Kind
             put_text(&mut r, "TEXT", &t.text)?;
             set_int(&mut r, "ORIENTATION", quarter(t.angle)?);
         }
+        Kind::TextFrame(f) => {
+            set_at(&mut r, f.a);
+            set_coord(&mut r, "CORNER.X", e5(f.b.x));
+            set_coord(&mut r, "CORNER.Y", e5(f.b.y));
+            put_text(&mut r, "TEXT", &f.text.replace('\n', "~1"))?;
+            if f.note {
+                put_text(&mut r, "AUTHOR", &f.author)?;
+            }
+            set_flag(&mut r, "SHOWBORDER", f.border);
+            set_flag(&mut r, "ISSOLID", f.fill);
+            if let Some(c) = f.color {
+                set_int(&mut r, "TEXTCOLOR", i64::from(crate::sch::rgb(c.into())));
+            }
+            if crate::sch::frame_align(r.get_i64("ALIGNMENT").unwrap_or(0)) != f.style.align {
+                set_int(&mut r, "ALIGNMENT", crate::sch::align_code(f.style.align));
+            }
+            for (key, colour) in [("COLOR", f.style.border_color), ("AREACOLOR", f.style.fill_color)] {
+                if let Some(c) = colour {
+                    set_int(&mut r, key, i64::from(crate::sch::rgb(c.into())));
+                }
+            }
+            if f.style.no_wrap {
+                set_flag(&mut r, "WORDWRAP", false);
+            }
+        }
         _ => return Err("new objects of this kind"),
     }
     fresh(&mut r, ids, seed);
@@ -732,11 +813,12 @@ fn delete(doc: &mut SchDoc, kids: &[Vec<usize>], gone: &[usize]) -> usize {
     del.len()
 }
 
-/// Write `sheet` into `doc`, the SchDoc it was imported from.
-pub(super) fn write_sheet(project: &Project, sheet: &Sheet, doc: &mut SchDoc, report: &mut Report) {
+/// Write `sheet` into `doc`, the SchDoc it was imported from. `imported` is the project as that
+/// import made it (its name and parameters).
+/// Returns the new `Storage` stream when pictures were added (the caller patches it in).
+pub(super) fn write_sheet(project: &Project, imported: &Project, sheet: &Sheet, doc: &mut SchDoc, report: &mut Report) -> Option<Vec<u8>> {
     let file = sheet.file.as_str();
-    let mut scratch = Project::new("reference");
-    scratch.params.clone_from(&project.params);
+    let mut scratch = imported.clone();
     let reference = crate::sch::sheet(&mut scratch, doc, file, &mut vec![]);
     let key = |it: &Item| match &it.origin {
         Some(Origin { file: f, stream, index }) if f == file => Some((stream.clone(), *index as usize)),
@@ -757,11 +839,12 @@ pub(super) fn write_sheet(project: &Project, sheet: &Sheet, doc: &mut SchDoc, re
     let mut stuck: BTreeMap<&str, usize> = BTreeMap::new();
     let mut ids = unique_ids(doc);
     let mut added = 0;
+    let mut pics = Pictures::default();
     for (n, it) in sheet.items.iter().enumerate() {
         let Some(k) = key(it) else {
             if it.origin.is_none() {
                 let snapshot = doc.header.records.len();
-                match add(doc, &kids, &refs, &it.kind, &mut ids, &format!("{file}/new/{n}")) {
+                match add(doc, &kids, &refs, &it.kind, &mut ids, &format!("{file}/new/{n}"), &project.images, &mut pics) {
                     Ok(()) => added += doc.header.records.len() - snapshot,
                     Err(what) => {
                         doc.header.records.truncate(snapshot);
@@ -777,7 +860,7 @@ pub(super) fn write_sheet(project: &Project, sheet: &Sheet, doc: &mut SchDoc, re
             continue;
         }
         if k.0 != "FileHeader" {
-            *stuck.entry("harness objects").or_default() += 1;
+            *stuck.entry("harness and blanket objects in /Additional").or_default() += 1;
             continue;
         }
         if let (Kind::Port(a), Kind::Port(b)) = (&was.kind, &it.kind)
@@ -824,7 +907,17 @@ pub(super) fn write_sheet(project: &Project, sheet: &Sheet, doc: &mut SchDoc, re
         report.warnings.push(format!("{file}: {n} edited objects were not written back ({what} are not written to SchDoc yet)"));
     }
     if harness_gone > 0 {
-        report.warnings.push(format!("{file}: {harness_gone} deleted harness objects are still in the SchDoc"));
+        report.warnings.push(format!("{file}: {harness_gone} deleted harness or blanket objects are still in the SchDoc"));
+    }
+    if pics.blocks.is_empty() {
+        return None;
+    }
+    match super::new::storage_stream(doc.compound.stream("/Storage"), &pics.blocks) {
+        Ok(data) => Some(data),
+        Err(e) => {
+            report.warnings.push(format!("{file}: new pictures were not written: {e}"));
+            None
+        }
     }
 }
 

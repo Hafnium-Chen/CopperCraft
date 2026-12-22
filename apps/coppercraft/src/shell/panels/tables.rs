@@ -98,6 +98,7 @@ impl Shell {
                     sch::Kind::Text(t) => (t.text.clone(), Some(t.at), None),
                     sch::Kind::Shape(sh) => (String::new(), Some(sh.bbox().min), None),
                     sch::Kind::TextFrame(f) => (f.text.lines().next().unwrap_or_default().to_string(), Some(f.a), None),
+                    sch::Kind::Image(m) => (String::new(), Some(m.a), None),
                     sch::Kind::ParameterSet(p) => (p.name.clone(), Some(p.at), None),
                     sch::Kind::CompileMask { a, .. } => (String::new(), Some(*a), None),
                     sch::Kind::Blanket(b) => (b.name.clone(), b.points.first().copied(), None),

@@ -229,6 +229,7 @@ fn sch_object(k: &sch::Kind) -> &'static str {
         TextFrame(f) if f.note => "note",
         TextFrame(_) => "text_frame",
         ParameterSet(_) => "parameter_set",
+        Image(_) => "image",
         CompileMask { .. } => "compile_mask",
         Blanket(_) => "blanket",
     }
@@ -253,6 +254,7 @@ fn sch_label(k: &sch::Kind) -> String {
         ParameterSet(p) => format!("parameter set {} at {}", p.name, at(p.at)),
         CompileMask { a, .. } => format!("compile mask at {}", at(*a)),
         Blanket(b) => format!("blanket {}", b.name),
+        Image(m) => format!("image at {}", at(m.a)),
         HarnessConnector(c) => format!("harness connector {}", c.type_name),
         SignalHarness { name, points } => if name.is_empty() { format!("signal harness from {}", points.first().map(|p| at(*p)).unwrap_or_default()) } else { format!("signal harness {name}") },
     }

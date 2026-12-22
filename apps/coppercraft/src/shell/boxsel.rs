@@ -232,7 +232,7 @@ mod tests {
         use std::sync::atomic::Ordering::Relaxed;
         let mut s = sch::Sheet::default();
         let at = mm(2.0, 2.0);
-        s.items.push(sch::Item { id: coppercraft_model::Id(1), origin: None, kind: sch::Kind::NoErc { at, violation: None } }.into());
+        s.items.push(sch::Item { id: coppercraft_model::Id(1), origin: None, style: Default::default(), kind: sch::Kind::NoErc { at, violation: None } }.into());
         let r = Rect::new(mm(0.0, 0.0), mm(4.0, 4.0));
         assert_eq!((view::pick_sheet(&s, at, 1), sheet_hits(&s, r, true)), (Some(1), vec![1]));
         view::SHOW_NO_ERC.store(false, Relaxed);
