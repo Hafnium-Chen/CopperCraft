@@ -2,6 +2,7 @@
 //! composite (Type0, Identity-H) TrueType font. Text is written as glyph ids, with a ToUnicode
 //! map, so any character the face has can be shown, and copied or searched as the text it is.
 
+use coppercraft_gerber::ttf::PdfSubsetSource;
 use std::collections::BTreeSet;
 /// The whole-file OpenType checksum after setting `head.checkSumAdjustment`.
 const SFNT_CHECKSUM: u32 = 0xB1B0AFBA;
@@ -31,32 +32,19 @@ pub struct Embedded {
 }
 
 /// Glyph ids to keep: the characters' own, glyph 0, and the parts of any composite glyph.
-fn closure(glyf: &[u8], loca: &[usize], mut ids: Vec<usize>) -> Vec<usize> {
+fn closure(source: &PdfSubsetSource<'_>, mut ids: Vec<usize>) -> Option<Vec<usize>> {
     let mut i = 0;
     while i < ids.len() {
-        let g = ids[i];
-        i += 1;
-        let (a, b) = (loca[g], loca[g + 1]);
-        if b <= a + 10 || (i16::from_be_bytes([glyf[a], glyf[a + 1]])) >= 0 {
-            continue;
-        }
-        let mut at = a + 10;
-        loop {
-            let flags = u16_at(glyf, at);
-            let part = u16_at(glyf, at + 2);
+        for part in source.glyph_components(ids[i])? {
             if !ids.contains(&part) {
                 ids.push(part);
             }
-            at += 4 + if flags & 1 != 0 { 4 } else { 2 };
-            at += if flags & 0x8 != 0 { 2 } else if flags & 0x40 != 0 { 4 } else if flags & 0x80 != 0 { 8 } else { 0 };
-            if flags & 0x20 == 0 {
-                break;
-            }
         }
+        i += 1;
     }
     ids.sort_unstable();
     ids.dedup();
-    ids
+    Some(ids)
 }
 
 /// The width of `s` in 1/1000 em, a missing character taking the width of the face's glyph 0.
@@ -69,16 +57,13 @@ pub fn advance(font: &[u8], s: &str) -> f32 {
 
 /// Cut `font` down to `chars`. None when the file is not a TrueType font.
 pub fn subset(font: &[u8], chars: &BTreeSet<char>) -> Option<Embedded> {
-    let face = ttf_parser::Face::parse(font, 0).ok()?;
-    let tables = coppercraft_gerber::ttf::pdf_subset_tables(font)?;
-    let head = *tables.get(b"head")?;
-    let (glyf, loca_raw) = (*tables.get(b"glyf")?, *tables.get(b"loca")?);
-    let long = u16_at(head, 50) == 1;
-    let count = face.number_of_glyphs() as usize;
-    let loca: Vec<usize> = (0..=count).map(|i| if long { u32_at(loca_raw, 4 * i) } else { 2 * u16_at(loca_raw, 2 * i) }).collect();
+    let source = PdfSubsetSource::parse(font)?;
+    let (face, tables, loca) = (&source.face, &source.tables, &source.glyph_offsets);
+    let (head, glyf) = (tables[b"head"], tables[b"glyf"]);
+    let count = usize::from(face.number_of_glyphs());
     let mut ids = vec![0usize];
     ids.extend(chars.iter().filter_map(|c| face.glyph_index(*c).map(|g| usize::from(g.0))));
-    let keep = closure(glyf, &loca, ids);
+    let keep = closure(&source, ids)?;
     let (mut new_glyf, mut new_loca) = (vec![], Vec::with_capacity(4 * (count + 1)));
     for g in 0..count {
         new_loca.extend_from_slice(&(new_glyf.len() as u32).to_be_bytes());
@@ -94,7 +79,7 @@ pub fn subset(font: &[u8], chars: &BTreeSet<char>) -> Option<Embedded> {
     new_head[8..12].copy_from_slice(&[0; 4]);
     new_head[50..52].copy_from_slice(&1u16.to_be_bytes());
     let mut out: Vec<([u8; 4], Vec<u8>)> = vec![];
-    for (tag, data) in &tables {
+    for (tag, data) in tables {
         match tag {
             b"head" => out.push((*tag, new_head.clone())),
             b"glyf" => out.push((*tag, new_glyf.clone())),
@@ -199,6 +184,31 @@ mod tests {
         for candidate in [missing, truncated] {
             assert!(ttf_parser::Face::parse(&candidate, 0).is_ok());
             assert!(subset(&candidate, &chars).is_none());
+            assert_eq!(first_embeddable([candidate, bundled.to_vec()]).as_deref(), Some(bundled));
+        }
+    }
+
+    #[test]
+    fn invalid_glyph_locations_and_components_fall_back() {
+        use coppercraft_gerber::ttf::{first_embeddable, font_file};
+        let bundled = font_file("Liberation Serif", false);
+        let source = PdfSubsetSource::parse(bundled).unwrap();
+        let record = |tag: &[u8; 4]| (12..12 + 16 * u16_at(bundled, 4)).step_by(16)
+            .find(|&at| &bundled[at..at + 4] == tag).unwrap();
+
+        let mut short_loca = bundled.to_vec();
+        let field = record(b"loca") + 12;
+        short_loca[field..field + 4].copy_from_slice(&2u32.to_be_bytes());
+
+        let mut invalid_component = bundled.to_vec();
+        let composite = source.face.glyph_index('é').unwrap().0 as usize;
+        assert!(!source.glyph_components(composite).unwrap().is_empty());
+        let part_id = u32_at(bundled, record(b"glyf") + 8) + source.glyph_offsets[composite] + 12;
+        invalid_component[part_id..part_id + 2].copy_from_slice(&u16::MAX.to_be_bytes());
+
+        for candidate in [short_loca, invalid_component] {
+            assert!(ttf_parser::Face::parse(&candidate, 0).is_ok());
+            assert!(subset(&candidate, &['é'].into_iter().collect()).is_none());
             assert_eq!(first_embeddable([candidate, bundled.to_vec()]).as_deref(), Some(bundled));
         }
     }

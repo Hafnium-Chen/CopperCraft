@@ -125,7 +125,7 @@ fn resolve(family: &str, bold: bool, italic: bool, use_system: bool) -> Face {
 pub const PDF_SUBSET_TABLES: [&[u8; 4]; 10] = [b"cmap", b"head", b"hhea", b"hmtx", b"maxp", b"name", b"OS/2", b"post", b"glyf", b"loca"];
 
 /// Read the same validated table directory for choosing a system font and embedding it.
-pub fn pdf_subset_tables(bytes: &[u8]) -> Option<BTreeMap<[u8; 4], &[u8]>> {
+fn pdf_subset_tables(bytes: &[u8]) -> Option<BTreeMap<[u8; 4], &[u8]>> {
     if !matches!(bytes.get(..4), Some([0, 1, 0, 0] | b"true")) {
         return None;
     }
@@ -142,12 +142,79 @@ pub fn pdf_subset_tables(bytes: &[u8]) -> Option<BTreeMap<[u8; 4], &[u8]>> {
     PDF_SUBSET_TABLES.iter().all(|tag| tables.contains_key(*tag)).then_some(tables)
 }
 
+/// A TrueType face with the validated tables and glyph locations used for PDF subsetting.
+pub struct PdfSubsetSource<'a> {
+    pub face: ttf_parser::Face<'a>,
+    pub tables: BTreeMap<[u8; 4], &'a [u8]>,
+    pub glyph_offsets: Vec<usize>,
+}
+
+impl<'a> PdfSubsetSource<'a> {
+    pub fn parse(bytes: &'a [u8]) -> Option<Self> {
+        let tables = pdf_subset_tables(bytes)?;
+        let face = ttf_parser::Face::parse(bytes, 0).ok()?;
+        let count = usize::from(face.number_of_glyphs());
+        let loca = tables[b"loca"];
+        let offsets = match tables[b"head"].get(50..52)? {
+            [0, 0] => loca.get(..2 * (count + 1))?.chunks_exact(2)
+                .map(|b| usize::from(u16::from_be_bytes([b[0], b[1]])) * 2).collect::<Vec<_>>(),
+            [0, 1] => loca.get(..4 * (count + 1))?.chunks_exact(4)
+                .map(|b| u32::from_be_bytes([b[0], b[1], b[2], b[3]]) as usize).collect(),
+            _ => return None,
+        };
+        if offsets.windows(2).any(|pair| pair[0] > pair[1]) || *offsets.last()? > tables[b"glyf"].len() {
+            return None;
+        }
+        Some(Self { face, tables, glyph_offsets: offsets })
+    }
+
+    /// Glyph IDs a composite references. Check every record against its glyph and the font.
+    pub fn glyph_components(&self, id: usize) -> Option<Vec<usize>> {
+        let count = usize::from(self.face.number_of_glyphs());
+        let offsets = self.glyph_offsets.get(id..)?.get(..2)?;
+        let glyph = self.tables[b"glyf"].get(offsets[0]..offsets[1])?;
+        let mut components = Vec::new();
+        if glyph.is_empty() {
+            return Some(components);
+        }
+        let mut record = glyph.get(10..)?;
+        if i16::from_be_bytes([glyph[0], glyph[1]]) >= 0 {
+            return Some(components);
+        }
+        loop {
+            let flags = u16::from_be_bytes(record.get(..2)?.try_into().ok()?);
+            let part = usize::from(u16::from_be_bytes(record.get(2..4)?.try_into().ok()?));
+            if part >= count {
+                return None;
+            }
+            let args = if flags & 0x01 != 0 { 4 } else { 2 };
+            let transform = match flags & 0xc8 {
+                0 => 0,
+                0x08 => 2,
+                0x40 => 4,
+                0x80 => 8,
+                _ => return None,
+            };
+            record = record.get(4 + args + transform..)?;
+            components.push(part);
+            if flags & 0x20 == 0 {
+                if flags & 0x100 != 0 {
+                    let len = usize::from(u16::from_be_bytes(record.get(..2)?.try_into().ok()?));
+                    record.get(2..2 + len)?;
+                }
+                return Some(components);
+            }
+        }
+    }
+}
+
 /// Whether a system font can be subsetted and embedded under its OS/2 embedding flags.
 pub fn embeddable(bytes: &[u8]) -> bool {
-    let Some(tables) = pdf_subset_tables(bytes) else { return false };
-    let Some([a, b]) = tables[b"OS/2"].get(8..10) else { return false };
+    let Some(source) = PdfSubsetSource::parse(bytes) else { return false };
+    let Some([a, b]) = source.tables[b"OS/2"].get(8..10) else { return false };
     let fs_type = u16::from_be_bytes([*a, *b]);
-    fs_type & (0x0002 | 0x0100 | 0x0200) == 0 && ttf_parser::Face::parse(bytes, 0).is_ok()
+    fs_type & (0x0002 | 0x0100 | 0x0200) == 0
+        && (0..usize::from(source.face.number_of_glyphs())).all(|id| source.glyph_components(id).is_some())
 }
 
 /// The first candidate file that [`embeddable`] accepts, so one unusable file does not hide a
