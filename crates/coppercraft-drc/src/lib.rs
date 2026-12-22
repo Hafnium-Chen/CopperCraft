@@ -764,19 +764,28 @@ impl<'a> Ctx<'a> {
         }
     }
 
+    /// Start with copies of one continuous primitive joined, such as a via on several layers.
+    /// A pour can produce several isolated polygons, so its pieces must contact other copper.
+    fn copper_islands(&self) -> Uf {
+        let mut uf = Uf::new(self.objs.len());
+        let mut first = HashMap::new();
+        for (i, o) in self.objs.iter().enumerate() {
+            if self.infos[o.info].kind == ObjectKind::Polygon {
+                continue;
+            }
+            if let Some(&j) = first.get(&o.owner) {
+                uf.union(i, j);
+            } else {
+                first.insert(o.owner, i);
+            }
+        }
+        uf
+    }
+
     /// Clearance, shorts and connectivity, from one sweep over each layer.
     fn pairs(&mut self, board: &Board) {
         let margin = of_kind(self.rules, &RuleKind::Clearance).iter().filter_map(|r| r.length("GAP")).map(|l| l.0).max().unwrap_or(0).max(0);
-        let mut uf = Uf::new(self.objs.len());
-        let mut first: HashMap<usize, usize> = HashMap::new();
-        for (i, o) in self.objs.iter().enumerate() {
-            match first.get(&o.owner) {
-                Some(&j) => uf.union(i, j),
-                None => {
-                    first.insert(o.owner, i);
-                }
-            }
-        }
+        let mut uf = self.copper_islands();
         // One violation per pair of items, at their closest pieces (a pour is many pieces).
         let mut seen: HashMap<(Kind, ItemRef, ItemRef), (usize, f64)> = HashMap::new();
         let mut found = vec![];
@@ -794,20 +803,16 @@ impl<'a> Ctx<'a> {
                         continue;
                     }
                     let (oi, oj) = (&self.objs[i], &self.objs[j]);
-                    if oi.owner == oj.owner {
-                        continue;
-                    }
-                    let same = oi.net.is_some() && oi.net == oj.net;
-                    if !same && oi.net.is_none() && oj.net.is_none() {
-                        continue;
-                    }
-                    let (d, at) = distance(&oi.geo, &oj.geo);
-                    if same {
-                        if d <= TOUCH {
+                    if oi.net.is_some() && oi.net == oj.net {
+                        if uf.find(i) != uf.find(j) && distance(&oi.geo, &oj.geo).0 <= TOUCH {
                             uf.union(i, j);
                         }
                         continue;
                     }
+                    if oi.owner == oj.owner || (oi.net.is_none() && oj.net.is_none()) {
+                        continue;
+                    }
+                    let (d, at) = distance(&oi.geo, &oj.geo);
                     let both = oi.net.is_some() && oj.net.is_some();
                     let (ia, ib) = (&self.infos[oi.info], &self.infos[oj.info]);
                     let (kind, message) = if both && d <= TOUCH {
