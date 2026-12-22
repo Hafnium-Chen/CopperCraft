@@ -374,7 +374,8 @@ impl std::hash::Hasher for Fnv {
 
 /// The hash of everything the fill of the pour at item index `idx` is poured from, and of its
 /// stored fill: the pour itself, its settings over `s`, the board edge and cutouts, and the
-/// copper on its layer (earlier pours' fills included) that reaches near its outline. `cu` is
+/// copper on its layer (earlier pours' fills included) that reaches near its outline, and on a
+/// plane the outlines and nets of the pours that split it. `cu` is
 /// the flattened board. None for a pour not on a copper layer. Never 0.
 fn stamp(board: &Board, idx: usize, s: &Settings, cu: &[Cu]) -> Option<u64> {
     use std::hash::{Hash, Hasher};
@@ -395,6 +396,14 @@ fn stamp(board: &Board, idx: usize, s: &Settings, cu: &[Cu]) -> Option<u64> {
     }
     for l in loops(&board.outline, tol).iter().chain(&cutouts(board, tol)) {
         l.hash(&mut h);
+    }
+    // The other pours on a plane split it, so their outlines and nets decide its holes' joins.
+    if matches!(p.layer, Layer::Plane(_)) {
+        for it in &board.items {
+            if let Kind::Pour(q) = &it.kind && q.layer == p.layer {
+                format!("{:?}|{:?}", q.outline, q.net.or(it.net)).hash(&mut h);
+            }
+        }
     }
     // Copper further out than this cannot reach the outline: a clearance, or a spoke.
     let relief = |c: Connect| match c {
@@ -459,7 +468,15 @@ pub fn pour(board: &Board, id: Id, s: &Settings) -> Result<Vec<Polygon>, Error> 
 
     let cu: Vec<Cu> = flat::flatten(board, tol).into_iter().filter(|c| c.layer == layer && c.item.is_none_or(|i| !skip.contains(&i))).collect();
     if matches!(p.layer, Layer::Plane(_)) {
-        let fill = plane::fill(board, &cu, &layers, net, s, &p.settings, allowed, tolf);
+        // Altium splits a plane with polygons on its layer: a hole belongs to the net of the
+        // smallest pour on the layer around it (this one included).
+        let mut splits: Vec<(f64, Polygon, Option<coppercraft_model::pcb::NetId>)> = board.items.iter().filter_map(|it| match &it.kind {
+            Kind::Pour(q) if q.layer == p.layer => Some((shoelace(&q.outline), Polygon::new(q.outline.clone()), q.net.or(it.net))),
+            _ => None,
+        }).collect();
+        splits.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let net_at = |at: Point| splits.iter().find(|(_, poly, _)| poly.contains(at)).map_or(net, |s| s.2);
+        let fill = plane::fill(board, &cu, &layers, net, &net_at, s, &p.settings, allowed, tolf);
         return Ok(fill.into_iter().filter(|sh| geo::area(sh) > 0.0).map(to_polygon).collect());
     }
     let same = |c: &Cu| net.is_some() && c.net == net;
@@ -621,3 +638,11 @@ fn cutouts(board: &Board, tol: Coord) -> Vec<Vec<Point>> {
 
 #[cfg(test)]
 mod tests;
+
+/// The area a closed outline encloses, either winding.
+fn shoelace(o: &[Point]) -> f64 {
+    (0..o.len()).map(|i| {
+        let (a, b) = (o[i], o[(i + 1) % o.len()]);
+        a.x as f64 * b.y as f64 - b.x as f64 * a.y as f64
+    }).sum::<f64>().abs() / 2.0
+}

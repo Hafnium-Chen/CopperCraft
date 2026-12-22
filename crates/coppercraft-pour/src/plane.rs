@@ -48,7 +48,7 @@ fn first<'a>(rules: &[&'a Rule], scope: Option<&ThermalScope>) -> Option<&'a Rul
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn fill(board: &Board, cu: &[Cu], layers: &[Layer], net: Option<NetId>, s: &Settings, o: &PourSettings, allowed: Shapes, tol: f64) -> Shapes {
+pub(crate) fn fill(board: &Board, cu: &[Cu], layers: &[Layer], net: Option<NetId>, net_at: &dyn Fn(Point) -> Option<NetId>, s: &Settings, o: &PourSettings, allowed: Shapes, tol: f64) -> Shapes {
     let clear_rules = of_kind(&board.rules, &RuleKind::PlaneClearance);
     let connect_rules = of_kind(&board.rules, &RuleKind::PlaneConnect);
     let mut obstacles: Vec<Contour> = vec![];
@@ -78,7 +78,9 @@ pub(crate) fn fill(board: &Board, cu: &[Cu], layers: &[Layer], net: Option<NetId
         });
         let clearance = clearance.unwrap_or(s.clearance) as f64;
         let via = scope.as_ref().is_some_and(|sc| sc.kind() == ObjectKind::Via);
-        let ours = plated && net.is_some() && c.net == net;
+        // The hole joins the plane, or the split of it that it sits in, if they share its net.
+        let here = net_at(c.at);
+        let ours = plated && here.is_some() && c.net == here;
         let how = if ours { join(first(&connect_rules, scope.as_ref()), if via { o.vias } else { o.pads }) } else { Join::Clear };
         match how {
             Join::Direct => {}

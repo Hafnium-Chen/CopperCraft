@@ -264,3 +264,23 @@ fn a_plane_clears_whole_antipads_and_relieves_its_own_holes() {
     assert!(inside(&fill, pt(mm(7.0) + mm(0.55), mm(5.0) + mm(0.55))), "a spoke");
     assert!(inside(&fill, pt(mm(7.0) + mm(1.0), mm(5.0))));
 }
+
+/// Altium splits a plane with polygons on its layer: a hole in a split joins by the split's net,
+/// even when the plane itself has none.
+#[test]
+fn a_hole_in_a_split_of_a_plane_joins_by_the_split_net() {
+    use coppercraft_model::pcb::{LayerStack, StackKind, StackLayer, Via};
+    let sl = |layer, kind| StackLayer { layer: Some(layer), name: format!("{layer:?}"), kind, thickness: 35_000, material: String::new(), dielectric_constant: None };
+    let mut b = plain();
+    b.stack = LayerStack { layers: vec![sl(Layer::Copper(0), StackKind::Signal), sl(Layer::Plane(0), StackKind::Plane), sl(Layer::Copper(2), StackKind::Signal)] };
+    let id = add_pour(&mut b, Layer::Plane(0), None, pt(0, 0), pt(mm(10.0), mm(10.0)));
+    add_pour(&mut b, Layer::Plane(0), Some(NetId(0)), pt(mm(5.0), 0), pt(mm(10.0), mm(10.0)));
+    for (at, net) in [(pt(mm(3.0), mm(5.0)), 0), (pt(mm(7.0), mm(5.0)), 0)] {
+        let id = next_id(&b);
+        let v = Via { at, diameter: mm(0.6), hole: mm(0.3), from: Layer::Copper(0), to: Layer::Copper(2) };
+        b.items.push(Item { id, origin: None, net: Some(NetId(net)), kind: Kind::Via(v) });
+    }
+    let fill = pour(&b, id, &Settings { min_width: 0, ..Settings::default() }).unwrap();
+    assert!(!inside(&fill, pt(mm(3.0) + mm(0.5), mm(5.0))), "outside the split the netless plane clears the via");
+    assert!(inside(&fill, pt(mm(7.0) + mm(0.5), mm(5.0))) && !inside(&fill, pt(mm(7.0) + mm(0.78), mm(5.0))), "inside it the via is relieved");
+}
