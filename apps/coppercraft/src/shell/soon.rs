@@ -356,6 +356,7 @@ pub const BUILT: &[&str] = &[
     "project.show_differences",
     "edit.undo_history",
     "help.getting_started",
+    "help.release_notes",
     "app.close",
     "app.close_project",
     "app.recent_projects.clear_recent_projects",

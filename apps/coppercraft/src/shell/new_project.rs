@@ -9,9 +9,7 @@ use egui::RichText;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
-pub(super) const LED_BOARD: &str = include_str!("../../../../examples/led-board/design.json");
 pub(super) const USB_LED_BOARD: &str = include_str!("../../../../examples/usb_led_board.json");
-pub(super) const RP2040_HIERARCHY: &str = include_str!("../../../../examples/rp2040-hierarchy/design.json");
 
 #[derive(Default)]
 pub struct Dialog {
@@ -287,7 +285,8 @@ mod tests {
 
     #[test]
     fn examples_build() {
-        for text in [LED_BOARD, USB_LED_BOARD] {
+        // The two small ones; the big boards take minutes to build in a debug test run.
+        for text in crate::shell::home::EXAMPLES.iter().filter(|e| e.path.contains("led-board")).map(|e| e.source) {
             let s = session_from(&script(text)).unwrap();
             assert!(!s.project.boards.is_empty() && s.path.is_none());
         }
@@ -297,7 +296,7 @@ mod tests {
     fn rp2040_example_opens_with_hierarchy_and_routing() {
         use coppercraft_model::{pcb, sch};
 
-        let session = session_from(&script(RP2040_HIERARCHY)).unwrap();
+        let session = session_from(&script(crate::shell::home::EXAMPLES.iter().find(|e| e.path.contains("rp2040-hierarchy")).unwrap().source)).unwrap();
         let project = &session.project;
         assert!(session.path.is_none() && !session.dirty && session.can_undo().is_none());
         assert_eq!(project.sheets.len(), 6);

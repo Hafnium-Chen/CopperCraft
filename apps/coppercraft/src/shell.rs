@@ -68,6 +68,7 @@ mod outputs;
 mod cross;
 mod live_route;
 mod home;
+mod release_notes;
 mod new_project;
 pub(crate) mod prefs;
 mod presets;
@@ -585,6 +586,7 @@ impl Shell {
             "app.new.schematic" => return self.add_document(DocKind::Schematic),
             "app.new.pcb" => return self.add_document(DocKind::Pcb),
             "app.home" => return self.home_show(),
+            "help.release_notes" => return self.home_notes(),
             "app.preferences" => return self.prefs_show(),
             "sch.tools.schematic_preferences" => return self.prefs_show_page("schematic"),
             "sch.tools.cross_select_mode" | "pcb.tools.cross_select_mode" => return self.prefs_toggle_cross_select(),
