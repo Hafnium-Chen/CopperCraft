@@ -561,22 +561,12 @@ fn capsule(a: Point, b: Point, w: Coord) -> Polygon {
 /// Internal planes as positive copper: a pour over the board on the plane's net, kept back
 /// from the edge by the plane's pullback, with PlaneClearance and PlaneConnect as its settings,
 /// and filled here. Lines drawn on a plane layer split it, so they become cutouts.
+/// Each plane becomes a pour on its layer with only the pullback and no minimum width: its
+/// clearances and connections come from the board's PlaneClearance and PlaneConnect rules, hole
+/// by hole, when it is filled.
 fn planes(d: &PcbDoc, cx: &Ctx, b: &mut Board, project: &mut Project, warnings: &mut Vec<String>) {
-    use coppercraft_model::rules::board_wide;
     let rec = d.board();
     let key = |k: String| rec.and_then(|r| r.get(&k));
-    let rule_len = |kind: RuleKind, k: &str| board_wide(&b.rules, &kind).and_then(|r| r.length(k)).map(|l| l.0);
-    let connect = board_wide(&b.rules, &RuleKind::PlaneConnect).map(|r| match r.get("PLANECONNECTSTYLE").unwrap_or("Relief").to_ascii_lowercase().as_str() {
-        "direct" => PourConnect::Direct,
-        "noconnect" => PourConnect::None,
-        _ => PourConnect::Relief {
-            spokes: r.get("RELIEFENTRIES").and_then(|v| v.trim().parse().ok()).unwrap_or(4),
-            angle: 45.0,
-            width: r.length("RELIEFCONDUCTORWIDTH").map_or(254_000, |l| l.0),
-            air_gap: r.length("RELIEFAIRGAP").map_or(254_000, |l| l.0),
-        },
-    });
-    let clearance = rule_len(RuleKind::PlaneClearance, "CLEARANCE");
     let mut made = vec![];
     for l in d.copper_layers() {
         let AL::Plane(k) = AL::from_id(l.id) else { continue };
@@ -586,7 +576,7 @@ fn planes(d: &PcbDoc, cx: &Ctx, b: &mut Board, project: &mut Project, warnings: 
         if netid.is_none() {
             warnings.push(format!("{}: plane {} has no net, so it fills as unconnected copper (set the pour's net, then pcb.pour.repour)", cx.file, l.name));
         }
-        let settings = PourSettings { clearance, edge_clearance: Some(len(key(format!("LAYER{}PULLBACKDISTANCE", l.id))).unwrap_or(508_000)), pads: connect, vias: connect, min_width: PLANE_MIN_WIDTH };
+        let settings = PourSettings { edge_clearance: Some(len(key(format!("LAYER{}PULLBACKDISTANCE", l.id))).unwrap_or(508_000)), min_width: PLANE_MIN_WIDTH, ..Default::default() };
         made.push(add_plane(b, project, cx.file, layer, &l.name, netid, settings));
     }
     fill_planes(b, &made, cx.file, warnings);
@@ -670,7 +660,8 @@ mod tests {
         let fill = b.items.iter().find_map(|i| if let Kind::Pour(p) = &i.kind { Some(p.fill.clone()) } else { None }).unwrap();
         let inside = |q: Point| fill.iter().any(|p| p.contains(q));
         assert!(inside(pt(mm(2.0), mm(2.0))), "copper in the open");
-        assert!(!inside(pt(mm(15.0), mm(15.0) + mm(1.0))), "the SIG pad is cleared");
+        assert!(!inside(pt(mm(15.0), mm(15.0) + mm(0.5))), "the SIG hole is cleared");
+        assert!(inside(pt(mm(15.0), mm(15.0) + mm(1.0))), "the antipad is measured from the hole, not the pad");
         assert!(!inside(pt(mm(10.0), mm(10.0))), "the split line cuts the plane");
         assert!(!inside(pt(mm(0.2), mm(2.0))), "pulled back from the edge");
         // The inner (plane) Gerber carries the fill as positive regions.

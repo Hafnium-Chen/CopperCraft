@@ -517,3 +517,19 @@ fn truetype_text_plots_as_filled_regions_with_its_counters_cut_in() {
     let r: coppercraft_geom::Rect = polys.iter().flat_map(|p| p.iter().copied()).collect();
     assert!(r.min.y >= mm(4.99) && r.min.y < mm(5.1) && r.max.y <= mm(7.01) && r.min.x >= mm(5.0), "{r:?}");
 }
+
+#[test]
+fn an_internal_plane_has_no_pad_or_via_flashes() {
+    let sl = |layer, kind| StackLayer { layer: Some(layer), name: format!("{layer:?}"), kind, thickness: 35_000, material: String::new(), dielectric_constant: None };
+    let mut b = board();
+    b.stack = LayerStack { layers: vec![sl(Layer::Copper(0), StackKind::Signal), sl(Layer::Plane(0), StackKind::Plane), sl(Layer::Copper(2), StackKind::Signal)] };
+    b.items = vec![
+        item(Kind::Via(Via { at: pt(mm(25.0), mm(15.0)), diameter: mm(0.8), hole: mm(0.4), from: Layer::Copper(0), to: Layer::Copper(2) })),
+        pad("1", pt(mm(5.0), mm(15.0)), Layer::MultiLayer, PadShape::Round, pt(mm(1.6), mm(1.6)), Some(Hole { diameter: mm(0.9), slot: None, plated: true })),
+    ];
+    b.components.clear();
+    let f = render(&b, &Options::default());
+    let flashes = |n: &str| f.iter().find(|(k, _)| k.contains(n)).map(|(_, t)| parse(t).ev.iter().filter(|e| matches!(e, Ev::Flash { .. })).count());
+    assert_eq!(flashes("In1"), Some(0), "{:?}", f.iter().map(|x| &x.0).collect::<Vec<_>>());
+    assert_eq!(flashes("F_Cu"), Some(2));
+}

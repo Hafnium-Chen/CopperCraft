@@ -6,6 +6,7 @@
 
 mod flat;
 mod geo;
+mod plane;
 
 use coppercraft_geom::{Coord, Point, Polygon, mil, mm};
 use coppercraft_model::Id;
@@ -166,6 +167,8 @@ struct ThermalScope<'a> {
     component: Option<&'a Component>,
     net: Option<&'a str>,
     classes: Vec<String>,
+    /// Altium's built-in `All Pads` class holds every pad.
+    pad_classes: Vec<String>,
     layer: String,
 }
 
@@ -176,6 +179,7 @@ impl ObjectInfo for ThermalScope<'_> {
 
     fn net(&self) -> Option<&str> { self.net }
     fn net_classes(&self) -> &[String] { &self.classes }
+    fn pad_classes(&self) -> &[String] { &self.pad_classes }
     fn component(&self) -> Option<&str> { self.component.map(|component| component.designator.as_str()) }
     fn footprint(&self) -> Option<&str> { self.component.map(|component| component.footprint.name.as_str()) }
     fn layer(&self) -> Option<&str> { Some(&self.layer) }
@@ -203,37 +207,36 @@ impl ObjectInfo for ThermalScope<'_> {
     }
 }
 
+/// The pad or via a piece of flattened copper came from, as rules see it.
+fn thermal_scope<'a>(board: &'a Board, c: &Cu, layers: &[Layer]) -> Option<ThermalScope<'a>> {
+    let component = c.footprint_item.map(|(index, _)| &board.components[index]);
+    let source = match (component, c.footprint_item, c.item) {
+        (Some(owner), Some((_, index)), _) => &owner.footprint.items[index],
+        (_, _, Some(index)) => &board.items[index],
+        _ => return None,
+    };
+    let net = c.net.and_then(|net| board.net_name(net));
+    let classes = net.map_or_else(Vec::new, |name| board.classes.iter()
+        .filter(|class| class.nets.iter().any(|member| member == name))
+        .map(|class| class.name.clone()).collect());
+    let pad_classes = if matches!(source.kind, Kind::Pad(_)) { vec!["All Pads".to_string()] } else { vec![] };
+    let layer = match &source.kind {
+        Kind::Via(_) | Kind::Pad(coppercraft_model::pcb::Pad { layer: Layer::MultiLayer, .. }) => "MultiLayer".into(),
+        Kind::Pad(coppercraft_model::pcb::Pad { layer: Layer::Plane(id), .. }) => format!("Internal Plane {id}"),
+        _ if c.layer == 0 => "Top Layer".into(),
+        _ if c.layer + 1 == layers.len() => "Bottom Layer".into(),
+        _ => format!("Mid-Layer {}", c.layer),
+    };
+    Some(ThermalScope { source, component, net, classes, pad_classes, layer })
+}
+
 fn connection_for(board: &Board, c: &Cu, layers: &[Layer], settings: &Settings, overrides: &PourSettings, rules: &[&Rule]) -> Connect {
     let via = match c.role {
         Role::Pad => false,
         Role::Via => true,
         _ => return Connect::Direct,
     };
-    let selected = if rules.is_empty() {
-        None
-    } else {
-        let component = c.footprint_item.map(|(index, _)| &board.components[index]);
-        let source = match (component, c.footprint_item, c.item) {
-            (Some(owner), Some((_, index)), _) => Some(&owner.footprint.items[index]),
-            (_, _, Some(index)) => Some(&board.items[index]),
-            _ => None,
-        };
-        source.and_then(|source| {
-            let net = c.net.and_then(|net| board.net_name(net));
-            let classes = net.map_or_else(Vec::new, |name| board.classes.iter()
-                .filter(|class| class.nets.iter().any(|member| member == name))
-                .map(|class| class.name.clone()).collect());
-            let layer = match &source.kind {
-                Kind::Via(_) | Kind::Pad(coppercraft_model::pcb::Pad { layer: Layer::MultiLayer, .. }) => "MultiLayer".into(),
-                Kind::Pad(coppercraft_model::pcb::Pad { layer: Layer::Plane(id), .. }) => format!("Internal Plane {id}"),
-                _ if c.layer == 0 => "Top Layer".into(),
-                _ if c.layer + 1 == layers.len() => "Bottom Layer".into(),
-                _ => format!("Mid-Layer {}", c.layer),
-            };
-            let scope = ThermalScope { source, component, net, classes, layer };
-            rules.iter().copied().find(|rule| rule.applies(&scope, None))
-        })
-    };
+    let selected = if rules.is_empty() { None } else { thermal_scope(board, c, layers).and_then(|scope| rules.iter().copied().find(|rule| rule.applies(&scope, None))) };
     polygon_connection(settings, overrides, selected, via)
 }
 
@@ -455,6 +458,10 @@ pub fn pour(board: &Board, id: Id, s: &Settings) -> Result<Vec<Polygon>, Error> 
     }
 
     let cu: Vec<Cu> = flat::flatten(board, tol).into_iter().filter(|c| c.layer == layer && c.item.is_none_or(|i| !skip.contains(&i))).collect();
+    if matches!(p.layer, Layer::Plane(_)) {
+        let fill = plane::fill(board, &cu, &layers, net, s, &p.settings, allowed, tolf);
+        return Ok(fill.into_iter().filter(|sh| geo::area(sh) > 0.0).map(to_polygon).collect());
+    }
     let same = |c: &Cu| net.is_some() && c.net == net;
     let clear = s.clearance as f64;
     let mut obstacles: Vec<Contour> = vec![];
@@ -503,6 +510,20 @@ pub fn pour(board: &Board, id: Id, s: &Settings) -> Result<Vec<Polygon>, Error> 
             bars.extend(geo::bar(from, to, conductor_width as f64 / 2.0 - 2.0));
         }
     }
+    let spokes = spokes(bars, &allowed, &fill);
+    if !spokes.is_empty() {
+        fill = geo::op(&fill, &geo::union(&spokes), OverlayRule::Union);
+    }
+
+    if s.remove_islands && p.remove_islands && net.is_some() {
+        let own = geo::union(&own);
+        fill.retain(|sh| geo::overlaps(sh, &own));
+    }
+    Ok(fill.into_iter().filter(|sh| geo::area(sh) > 0.0).map(to_polygon).collect())
+}
+
+/// The spoke bars, each cut to the allowed area, that reach the fill.
+fn spokes(bars: Vec<Contour>, allowed: &Shapes, fill: &Shapes) -> Vec<Contour> {
     let mut spokes: Vec<Contour> = vec![];
     if !bars.is_empty() {
         let boxes: Vec<geo::Bounds> = bars.iter().map(|b| geo::bounds(b).grow(1000)).collect();
@@ -518,15 +539,7 @@ pub fn pour(board: &Board, id: Id, s: &Settings) -> Result<Vec<Polygon>, Error> 
             }
         }
     }
-    if !spokes.is_empty() {
-        fill = geo::op(&fill, &geo::union(&spokes), OverlayRule::Union);
-    }
-
-    if s.remove_islands && p.remove_islands && net.is_some() {
-        let own = geo::union(&own);
-        fill.retain(|sh| geo::overlaps(sh, &own));
-    }
-    Ok(fill.into_iter().filter(|sh| geo::area(sh) > 0.0).map(to_polygon).collect())
+    spokes
 }
 
 fn to_polygon(sh: Vec<Contour>) -> Polygon {

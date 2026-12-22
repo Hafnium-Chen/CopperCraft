@@ -720,7 +720,9 @@ impl<'a> Ctx<'a> {
             return;
         };
         for p in a.min(b)..=a.max(b) {
-            self.add(p, item.net, Geo::capsule(at, at, v.diameter), owner, key, false);
+            // On an internal plane a via is only its plated barrel: planes have no pads.
+            let d = if matches!(self.layers[p], Layer::Plane(_)) { v.hole } else { v.diameter };
+            self.add(p, item.net, Geo::capsule(at, at, d), owner, key, false);
         }
     }
 
@@ -754,7 +756,13 @@ impl<'a> Ctx<'a> {
         for p in positions {
             let (shape, size) = if p + 1 == n && n > 1 { pad.bottom.unwrap_or((pad.shape, pad.size)) } else { (pad.shape, pad.size) };
             let wp = if xf.mirror() { n - 1 - p } else { p };
-            if let Some(g) = pad_geo(at, angle, shape, size) {
+            if matches!(self.layers[wp], Layer::Plane(_)) {
+                // Planes have no pads: a plated hole is its barrel, connecting to the plane or not.
+                if let Some(h) = pad.hole.as_ref().filter(|h| h.plated) {
+                    let half = pt((h.slot.unwrap_or(0).max(h.diameter) - h.diameter) / 2, 0).rotated(angle);
+                    self.add(wp, net, Geo::capsule(at - half, at + half, h.diameter), owner, key, true);
+                }
+            } else if let Some(g) = pad_geo(at, angle, shape, size) {
                 self.add(wp, net, g, owner, key, true);
             }
         }

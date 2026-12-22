@@ -233,3 +233,34 @@ fn svg_dump() {
     svg += "</svg>";
     std::fs::write(path, svg).unwrap();
 }
+
+/// A plane has no pads: a via of another net clears an antipad of the hole plus the clearance on
+/// each side, with no copper ring left inside it, and a via of the plane's net joins through a
+/// thermal relief whose air gap starts 20 mil from the hole.
+#[test]
+fn a_plane_clears_whole_antipads_and_relieves_its_own_holes() {
+    use coppercraft_model::pcb::{LayerStack, StackKind, StackLayer, Via};
+    let sl = |layer, kind| StackLayer { layer: Some(layer), name: format!("{layer:?}"), kind, thickness: 35_000, material: String::new(), dielectric_constant: None };
+    let mut b = plain();
+    b.stack = LayerStack { layers: vec![sl(Layer::Copper(0), StackKind::Signal), sl(Layer::Plane(0), StackKind::Plane), sl(Layer::Copper(2), StackKind::Signal)] };
+    let id = add_pour(&mut b, Layer::Plane(0), Some(NetId(0)), pt(0, 0), pt(mm(10.0), mm(10.0)));
+    if let Kind::Pour(p) = &mut b.items[0].kind {
+        p.remove_islands = false;
+    }
+    for (at, net) in [(pt(mm(3.0), mm(5.0)), 1), (pt(mm(7.0), mm(5.0)), 0)] {
+        let id = next_id(&b);
+        let v = Via { at, diameter: mm(0.6), hole: mm(0.3), from: Layer::Copper(0), to: Layer::Copper(2) };
+        b.items.push(Item { id, origin: None, net: Some(NetId(net)), kind: Kind::Via(v) });
+    }
+    let s = Settings { min_width: 0, ..Settings::default() };
+    let fill = pour(&b, id, &s).unwrap();
+    // Antipad radius 0.15 + 0.254 = 0.404 mm: no via ring at 0.2 mm, copper again at 0.45 mm.
+    assert!(!inside(&fill, pt(mm(3.0), mm(5.0))) && !inside(&fill, pt(mm(3.2), mm(5.0))), "no pad ring on a plane");
+    assert!(!inside(&fill, pt(mm(3.38), mm(5.0))));
+    assert!(inside(&fill, pt(mm(3.45), mm(5.0))), "the antipad is measured from the hole");
+    // Relief: copper to 0.15 + 0.508 = 0.658 mm, then a 0.254 mm air gap, spokes at 45 degrees.
+    assert!(inside(&fill, pt(mm(7.0) + mm(0.5), mm(5.0))), "the hole's own copper stays");
+    assert!(!inside(&fill, pt(mm(7.0) + mm(0.78), mm(5.0))), "the air gap");
+    assert!(inside(&fill, pt(mm(7.0) + mm(0.55), mm(5.0) + mm(0.55))), "a spoke");
+    assert!(inside(&fill, pt(mm(7.0) + mm(1.0), mm(5.0))));
+}

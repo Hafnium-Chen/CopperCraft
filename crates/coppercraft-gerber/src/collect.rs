@@ -342,7 +342,8 @@ impl Ctx {
             return;
         };
         for p in a.min(b)..=a.max(b) {
-            if self.side(p).is_none() && self.bare.contains(&self.layers[p]) {
+            // An internal plane has no pads: its fill reaches the hole or keeps clear of it.
+            if self.side(p).is_none() && self.bare.contains(&self.layers[p]) || matches!(self.layers[p], Layer::Plane(_)) {
                 continue;
             }
             let attr = self.attr("ViaPad", None);
@@ -373,7 +374,7 @@ impl Ctx {
         for p in positions {
             let (shape, size) = if p + 1 == n && n > 1 { pad.bottom.unwrap_or((pad.shape, pad.size)) } else { (pad.shape, pad.size) };
             let wp = if xf.mirror() { n - 1 - p } else { p };
-            let unused = self.side(wp).is_none() && self.bare.contains(&self.layers[wp]);
+            let unused = self.side(wp).is_none() && self.bare.contains(&self.layers[wp]) || matches!(self.layers[wp], Layer::Plane(_));
             if !bare && !unused {
                 self.out.copper[wp].extend(pad_prims(at, angle, shape, size, 0).into_iter().map(|q| (q, attr.clone())));
             }
