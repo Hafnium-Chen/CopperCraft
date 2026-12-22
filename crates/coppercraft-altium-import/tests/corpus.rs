@@ -210,6 +210,7 @@ fn variant_bom_drops_exactly_the_not_fitted_parts() {
 /// not-fitted parts: six in the corpus's assembly variant.
 #[test]
 fn outjob_variant_bom_leaves_out_its_dnp_parts() {
+    let mut checked = 0;
     for prj in projects() {
         let p = coppercraft_altium_import::import(&prj).expect("import").project;
         let Some(b) = p.boards.first() else { continue };
@@ -226,8 +227,10 @@ fn outjob_variant_bom_leaves_out_its_dnp_parts() {
             let fitted = coppercraft_outjob::bom_table(&p, b, Some(&v.name), &s, &mut w).1.len();
             println!("outjob variant: {all} parts, {fitted} fitted, {} not fitted", v.not_fitted.len());
             assert_eq!((all - fitted, v.not_fitted.len()), (6, 6));
+            checked += 1;
         }
     }
+    assert!(checked > 0 || coppercraft_altium::corpus_dir().is_none(), "no OutJob variant found in the corpus");
 }
 
 /// Designators, shown parameters and net labels of imported sheets keep clear of each other as
