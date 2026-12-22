@@ -78,10 +78,13 @@ cmd!(PCB_COMPONENT_SET, "pcb.component.set", "Component Properties", "Set a boar
             y: Option<Len>,
         }
         let a: A = params("pcb.component.set", v)?;
+        let (mut warning, mut has_model) = (None, false);
         let fp = match &a.footprint {
             Some(f) => {
                 let part = footprint_part(s, f).cloned().ok_or_else(|| Error::Refused(format!("no footprint or part `{f}` in the library (try library.search)")))?;
-                Some(super::part_3d::footprint_with_model(s, &part).0)
+                let (fp, w) = super::part_3d::footprint_with_model(s, &part);
+                (warning, has_model) = (w, !part.model3d.is_empty());
+                Some(fp)
             }
             None => None,
         };
@@ -108,7 +111,13 @@ cmd!(PCB_COMPONENT_SET, "pcb.component.set", "Component Properties", "Set a boar
         if c.locked && a.locked != Some(false) && (a.x.is_some() || a.y.is_some() || a.rotation.is_some() || bottom.is_some()) {
             return Err(Error::Refused(format!("{0} is locked; unlock it first (pcb.unlock or locked: false) before moving it", c.designator)));
         }
-        if let Some(fp) = fp {
+        if let Some(mut fp) = fp {
+            // The same footprint reloaded keeps the model the board has when the library's cannot
+            // be embedded this time.
+            if has_model && fp.name == c.footprint.name && !fp.bodies.iter().any(|b| b.model.is_some()) && let Some(id) = c.footprint.bodies.iter().find_map(|b| b.model) {
+                super::part_3d::link_model(&mut fp, id);
+                warning = warning.map(|w: String| w.replace("the board shows a generated body", "the model already on the board is kept"));
+            }
             // A new footprint has none of the original's records: the component is new.
             c.origin = None;
             replace_footprint(c, fp);
@@ -141,7 +150,10 @@ cmd!(PCB_COMPONENT_SET, "pcb.component.set", "Component Properties", "Set a boar
         if let Some(y) = a.y {
             c.placement.at.y = y.0;
         }
-        let out = json!({"id": c.id.0, "designator": c.designator, "footprint": c.footprint.name});
+        let mut out = json!({"id": c.id.0, "designator": c.designator, "footprint": c.footprint.name});
+        if let Some(w) = warning {
+            out["warnings"] = json!([w]);
+        }
         let mut renamed = 0;
         if let Some(d) = new {
             for sheet in &mut s.project.sheets {

@@ -207,6 +207,21 @@ cmd!(SCH_UPDATE_FROM_PCB, "sch.update_from_pcb", "Update Schematics in Project",
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn updating_symbols_does_not_silently_undo_a_back_annotated_pin_swap() {
+        let mut s = session();
+        s.run("pcb.swap_pins", json!({"pins": ["R1.1", "R1.2"]})).unwrap();
+        s.run("sch.update_from_pcb", json!({})).unwrap();
+        let swapped = sch_part(&s, "R1").unwrap().symbol;
+        let p = s.run("library.update_symbols", json!({"designators": ["R1"]})).unwrap();
+        assert_eq!(p["changes"][0]["pins_swapped"], json!(["1", "2"]), "{p}");
+        let e = s.run("library.update_symbols", json!({"apply": true})).unwrap_err().to_string();
+        assert!(e.contains("R1 has pins 1, 2"), "{e}");
+        assert_eq!(sch_part(&s, "R1").unwrap().symbol, swapped);
+        s.run("library.update_symbols", json!({"apply": true, "allow_pin_changes": true})).unwrap();
+        assert_ne!(sch_part(&s, "R1").unwrap().symbol, swapped);
+    }
+
     use crate::Session;
     use coppercraft_model::{Project, pcb, sch};
     use serde_json::json;

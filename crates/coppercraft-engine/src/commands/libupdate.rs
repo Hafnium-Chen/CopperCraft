@@ -37,16 +37,21 @@ fn update(s: &mut Session, board_i: usize, names: Vec<String>) -> Result<Value> 
             missing.push(json!({"designator": d, "footprint": name}));
         }
     }
-    let mut updated = vec![];
+    let (mut updated, mut warnings) = (vec![], vec![]);
     for (d, name, before) in todo {
-        s.run("pcb.component.set", json!({"board": board_i, "designator": &d, "footprint": name}))?;
+        let r = s.run("pcb.component.set", json!({"board": board_i, "designator": &d, "footprint": name}))?;
+        for w in r["component"]["warnings"].as_array().into_iter().flatten() {
+            if !warnings.contains(w) {
+                warnings.push(w.clone());
+            }
+        }
         let after = board(s, board_i)?.components.iter().find(|c| c.designator == d).map(|c| &c.footprint);
         let pads = |f: &pcb::Footprint| f.items.iter().filter(|i| !matches!(i.kind, pcb::Kind::Text(_))).map(|i| (i.kind.clone(), i.net)).collect::<Vec<_>>();
         if after.is_some_and(|a| pads(a) != pads(&before) || a.bodies != before.bodies) {
             updated.push(d);
         }
     }
-    Ok(json!({"updated": updated, "unchanged": names.len() - updated.len() - missing.len(), "missing": missing}))
+    Ok(json!({"updated": updated, "unchanged": names.len() - updated.len() - missing.len(), "missing": missing, "warnings": warnings}))
 }
 
 cmd!(UPDATE_FOOTPRINT, "pcb.tools.update_footprint_from_library", "Update Footprint From Library", "Reload the footprint of the selected board parts (or `designators`) from the library, by footprint name, after the library part was edited. Pad nets carry over by pad number; placement, designator and parameters stay. Returns the `updated` designators, how many were `unchanged`, and any whose footprint is in no library (`missing`).", edits: true,
@@ -88,7 +93,7 @@ cmd!(UPDATE_PREVIEW, "pcb.tools.update_from_library", "Update From Library (Prev
                 missing.push(json!({"designator": c.designator, "footprint": c.footprint.name}));
                 continue;
             };
-            match super::libsync::footprint_changes(&c.footprint, &p.footprint, super::libsync::model_missing(p, &c.footprint)) {
+            match super::libsync::footprint_changes(&c.footprint, p) {
                 Some(mut e) => {
                     e["designator"] = json!(c.designator);
                     e["footprint"] = json!(c.footprint.name);
@@ -99,10 +104,11 @@ cmd!(UPDATE_PREVIEW, "pcb.tools.update_from_library", "Update From Library (Prev
         }
         let names: Vec<String> = changes.iter().filter_map(|e| e["designator"].as_str().map(String::from)).collect();
         let applied = a.apply && !names.is_empty();
+        let mut warnings = json!([]);
         if applied {
-            update(s, a.board, names)?;
+            warnings = update(s, a.board, names)?["warnings"].take();
         }
-        Ok(json!({"applied": applied, "changes": changes, "count": changes.len(), "up_to_date": same, "missing": missing,
+        Ok(json!({"applied": applied, "warnings": warnings, "changes": changes, "count": changes.len(), "up_to_date": same, "missing": missing,
             "next": if applied { "run pcb.drc: pads that moved or grew can break clearances" } else if changes.is_empty() { "nothing to update" } else { "pcb.tools.update_from_library {\"apply\": true} applies these" }}))
     });
 

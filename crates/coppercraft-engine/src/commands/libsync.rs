@@ -42,7 +42,14 @@ pub(super) fn symbol_changes(old: &sch::Symbol, new: &sch::Symbol) -> Option<Val
 
 /// What differs between a board footprint and the library's: pads added, removed or changed (by
 /// pad name, ignoring nets) and body outlines or heights. None when they match.
-pub(super) fn footprint_changes(old: &pcb::Footprint, new: &pcb::Footprint, model_to_embed: bool) -> Option<Value> {
+pub(super) fn footprint_changes(old: &pcb::Footprint, part: &coppercraft_parts::Part) -> Option<Value> {
+    let model_to_embed = model_missing(part, old);
+    // The library part as the board holds it: a model brings a body when the footprint has none.
+    let mut new = part.footprint.clone();
+    if embeddable(part) && let Some(id) = old.bodies.iter().find_map(|b| b.model) && new.bodies.is_empty() {
+        super::part_3d::link_model(&mut new, id);
+    }
+    let new = &new;
     let pads = |f: &pcb::Footprint| -> Vec<pcb::Pad> {
         f.items.iter().filter_map(|i| if let pcb::Kind::Pad(p) = &i.kind { let mut p = p.clone(); p.net = None; Some(p) } else { None }).collect()
     };
@@ -73,10 +80,41 @@ pub(super) fn footprint_changes(old: &pcb::Footprint, new: &pcb::Footprint, mode
     Some(json!({"pads_added": added, "pads_removed": removed, "pads_changed": changed, "bodies_changed": bodies, "model_added": model_to_embed}))
 }
 
-/// Does the library part carry a 3D model the board footprint does not have yet? A `${VAR}` path
-/// (the built-in parts' KiCad models) is never embedded in the board, so it is not missing from it.
+/// Has the part a model that goes into the board? A `${VAR}` path (the built-in parts' KiCad
+/// models) is never embedded.
+fn embeddable(part: &coppercraft_parts::Part) -> bool {
+    !part.model3d.is_empty() && !part.model3d.starts_with("${")
+}
+
+/// Does the library part carry a 3D model the board footprint does not have yet?
 pub(super) fn model_missing(part: &coppercraft_parts::Part, on_board: &pcb::Footprint) -> bool {
-    !part.model3d.is_empty() && !part.model3d.starts_with("${") && !on_board.bodies.iter().any(|b| b.model.is_some())
+    embeddable(part) && !on_board.bodies.iter().any(|b| b.model.is_some())
+}
+
+/// Pin numbers that sit in each other's places on the sheet and in the library, as after a pin
+/// swap carried back from the board. A place is a pin's side and its order along that side among
+/// the pins both symbols have, so a resized symbol still matches.
+fn swapped_pins(old: &sch::Symbol, new: &sch::Symbol) -> Vec<String> {
+    let places = |s: &sch::Symbol, other: &sch::Symbol| {
+        let mut pins: Vec<&sch::Pin> = s.pins.iter().filter(|p| other.pins.iter().any(|o| o.number == p.number)).collect();
+        pins.sort_by_key(|p| (p.angle.round() as i64, p.at.x, p.at.y, p.number.clone()));
+        let mut out = std::collections::BTreeMap::new();
+        let (mut side, mut k) = (i64::MIN, 0);
+        for p in pins {
+            let a = p.angle.round() as i64;
+            (side, k) = (a, if a == side { k + 1 } else { 0 });
+            out.insert((a, k), p.number.clone());
+        }
+        out
+    };
+    let (po, pn) = (places(old, new), places(new, old));
+    let moved: Vec<(&String, &String)> = po.iter().filter_map(|(k, a)| pn.get(k).filter(|b| *b != a).map(|b| (a, b))).collect();
+    // Only an exchange of numbers, not pins that moved to another side.
+    let mut was: Vec<String> = moved.iter().map(|m| m.0.clone()).collect();
+    let mut is: Vec<String> = moved.iter().map(|m| m.1.clone()).collect();
+    was.sort();
+    is.sort();
+    if was == is { was } else { vec![] }
 }
 
 #[derive(Deserialize)]
@@ -88,7 +126,7 @@ struct U {
     allow_pin_changes: bool,
 }
 
-cmd!(UPDATE_SYMBOLS, "library.update_symbols", "Update Symbols From Libraries", "Bring schematic components up to date with their library parts (Altium Tools > Update From Libraries). Each component keeps its own copy of the symbol, so editing the part does not change the sheets by itself. Without `apply` this only lists what would change per component (`pins_added`, `pins_removed`, `pins_changed`, `graphics_changed`); with `apply: true` the symbol, unit count and description are replaced. Position, designator and parameters stay. Refused when a pin number the sheet may have wired is removed, naming the pins, unless `allow_pin_changes: true`. A moved pin leaves its wire where it was: run sch.check (ERC) afterwards. `designators` limits it; the default is every component whose part is in the library.", edits: true,
+cmd!(UPDATE_SYMBOLS, "library.update_symbols", "Update Symbols From Libraries", "Bring schematic components up to date with their library parts (Altium Tools > Update From Libraries). Each component keeps its own copy of the symbol, so editing the part does not change the sheets by itself. Without `apply` this only lists what would change per component (`pins_added`, `pins_removed`, `pins_changed`, `graphics_changed`); with `apply: true` the symbol, unit count and description are replaced. Position, designator and parameters stay. Refused, naming the pins, when a pin number the sheet may have wired is removed, or when pins are swapped against the library (as after sch.update_from_pcb carries back a board pin swap), unless `allow_pin_changes: true`. A moved pin leaves its wire where it was: run sch.check (ERC) afterwards. `designators` limits it; the default is every component whose part is in the library.", edits: true,
     example: json!({"designators": ["R1"], "apply": false}),
     run: |s, v| {
         let a: U = params("library.update_symbols", v)?;
@@ -114,6 +152,11 @@ cmd!(UPDATE_SYMBOLS, "library.update_symbols", "Update Symbols From Libraries", 
                 if let Some(rm) = e.get("pins_removed").and_then(Value::as_array).filter(|r| !r.is_empty()) {
                     blocked.push(format!("{} loses pin {}", c.designator, rm.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", ")));
                 }
+                let swapped = swapped_pins(&c.symbol, &new);
+                if !swapped.is_empty() {
+                    blocked.push(format!("{} has pins {} in each other's places compared with the library (a pin swap carried back from the board, or the library renumbered them), which updating would undo", c.designator, swapped.join(", ")));
+                    e["pins_swapped"] = json!(swapped);
+                }
                 e["designator"] = json!(c.designator);
                 e["part"] = json!(part.id);
                 e["sheet"] = json!(sh.name);
@@ -130,7 +173,7 @@ cmd!(UPDATE_SYMBOLS, "library.update_symbols", "Update Symbols From Libraries", 
         }
         let applied = a.apply && !todo.is_empty();
         if a.apply && !blocked.is_empty() && !a.allow_pin_changes {
-            return Err(Error::Refused(format!("{}: wires on a removed pin would be left dangling. Preview with apply false, fix the part, or pass allow_pin_changes: true to update anyway", blocked.join("; "))));
+            return Err(Error::Refused(format!("{}: updating would change the wiring. Preview with apply false, then fix the part, leave those out with `designators`, or pass allow_pin_changes: true to update anyway", blocked.join("; "))));
         }
         if applied {
             for (si, ii, sym, n, desc) in todo {
@@ -161,7 +204,7 @@ cmd!(WHERE_USED, "library.where_used", "Where Used", "List where a library part 
             _ => None,
         };
         let fp_name = a.footprint.clone().or_else(|| part.as_ref().map(|p| p.footprint.name.clone())).unwrap_or_default();
-        let lib_fp = part.as_ref().map(|p| &p.footprint).or_else(|| s.library.parts.iter().rev().find(|p| p.footprint.name.eq_ignore_ascii_case(&fp_name)).map(|p| &p.footprint));
+        let lib_part = part.as_ref().or_else(|| s.library.parts.iter().rev().find(|p| p.footprint.name.eq_ignore_ascii_case(&fp_name)));
         let mut sheets = vec![];
         let mut designators = vec![];
         for sh in &s.project.sheets {
@@ -182,7 +225,7 @@ cmd!(WHERE_USED, "library.where_used", "Where Used", "List where a library part 
             for c in &b.components {
                 let linked = designators.iter().any(|(d, u)| *d == c.designator || (!u.is_empty() && *u == c.unique_id));
                 if !(linked && part.is_some() || c.footprint.name.eq_ignore_ascii_case(&fp_name)) { continue }
-                let current = lib_fp.map(|l| footprint_changes(&c.footprint, l, part.as_ref().is_some_and(|p| model_missing(p, &c.footprint))).is_none());
+                let current = lib_part.map(|p| footprint_changes(&c.footprint, p).is_none());
                 boards.push(json!({"designator": c.designator, "board": bi, "footprint": c.footprint.name, "footprint_current": current}));
             }
         }

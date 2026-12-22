@@ -267,17 +267,20 @@ pub fn footprint_with_model(s: &mut Session, part: &Part) -> (pcb::Footprint, Op
             id
         }
     };
-    // An imported body keeps its model's placement without the model: that one takes it.
-    let at = fp.bodies.iter().position(|b| b.placement.is_some()).unwrap_or(0);
-    match fp.bodies.get_mut(at) {
-        Some(b) => b.model = Some(id),
-        None => {
-            let r = pad_box(&fp);
-            let outline = if r.is_empty() { vec![] } else { corners(r) };
-            fp.bodies.push(pcb::Body { model: Some(id), layer: pcb::Layer::Mechanical(13), outline, standoff: 0, height: 0, params: vec![], placement: None, origin: None });
-        }
-    }
+    link_model(&mut fp, id);
     (fp, None)
+}
+
+/// Link model `id` from the body that carries it: the one holding a model placement (an imported
+/// body keeps it without the model), else the first, else one added around the pads.
+pub fn link_model(fp: &mut pcb::Footprint, id: coppercraft_model::Id) {
+    let at = fp.bodies.iter().position(|b| b.placement.is_some()).unwrap_or(0);
+    if fp.bodies.is_empty() {
+        let r = pad_box(fp);
+        let outline = if r.is_empty() { vec![] } else { corners(r) };
+        fp.bodies.push(pcb::Body { model: None, layer: pcb::Layer::Mechanical(13), outline, standoff: 0, height: 0, params: vec![], placement: None, origin: None });
+    }
+    fp.bodies[at].model = Some(id);
 }
 
 /// Give a freshly generated footprint a body, as Altium's footprint wizards do: the outline of
@@ -396,6 +399,34 @@ mod tests {
     }
 
     #[test]
+    fn a_model_without_a_body_is_up_to_date_and_is_kept_when_its_file_goes() {
+        let (mut s, dir) = project("part-model-nobody");
+        part(&mut s);
+        let step = dir.join("box.step");
+        std::fs::write(&step, STEP).unwrap();
+        s.run("part.model.set", json!({"part": "BOX-1", "path": step})).unwrap();
+        s.run("part.save", json!({"part": "BOX-1"})).unwrap();
+        s.run("sch.place.part", json!({"sheet": 0, "part": "BOX-1", "at": ["1000mil", "1000mil"]})).unwrap();
+        s.run("sch.tools.annotate", json!({})).unwrap();
+        s.run("pcb.outline.rect", json!({"a": [0, 0], "b": ["30mm", "30mm"]})).unwrap();
+        s.run("pcb.update_from_schematic", json!({})).unwrap();
+        let w = s.run("library.where_used", json!({"part": "BOX-1"})).unwrap();
+        assert_eq!(w["out_of_date"], 0, "{w}");
+        let r = s.run("pcb.tools.update_from_library", json!({})).unwrap();
+        assert_eq!(r["count"], 0, "{r}");
+        // The file goes missing: reloading says so and keeps the board's model.
+        std::fs::remove_file(&step).unwrap();
+        let d = s.project.boards[0].components[0].designator.clone();
+        let name = s.project.boards[0].components[0].footprint.name.clone();
+        let r = s.run("pcb.component.set", json!({"designator": d, "footprint": name})).unwrap();
+        assert!(r["component"]["warnings"][0].as_str().is_some_and(|w| w.contains("box.step") && w.contains("is kept")), "{r}");
+        assert!(s.project.boards[0].components[0].footprint.bodies.iter().any(|b| b.model.is_some()));
+        let r = s.run("pcb.tools.update_footprint_from_library", json!({"designators": [d]})).unwrap();
+        assert_eq!(r["warnings"].as_array().map(Vec::len), Some(1), "{r}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn a_models_placement_survives_altium_export_and_library_import() {
         let (mut s, dir) = project("part-altium-model");
         part(&mut s);
@@ -425,6 +456,14 @@ mod tests {
         assert!(near(b.standoff, 300_000) && near(b.height, 2_000_000), "{b:?}");
         assert!(near(mp.offset.x, 500_000) && near(mp.offset.y, -250_000) && near(mp.dz, 200_000), "{mp:?}");
         assert!((mp.angle - 90.0).abs() < 0.01 && (mp.rotation[0] - 90.0).abs() < 0.01 && mp.rotation[1].abs() < 0.01 && (mp.rotation[2] - 180.0).abs() < 0.01, "{mp:?}");
+        // Another model under the name the import wants is left alone.
+        let first = dir.join(&part.model3d);
+        std::fs::write(&first, b"ISO-10303-21; mine").unwrap();
+        let r = s.run("library.import.altium", json!({"files": [find("SchDoc"), find("PcbDoc")], "out": lib})).unwrap();
+        assert_eq!(std::fs::read(&first).unwrap(), b"ISO-10303-21; mine", "{r}");
+        let again = coppercraft_parts::cclib::load(&lib).unwrap().remove(0);
+        assert_ne!(again.model3d, part.model3d, "{r}");
+        assert_eq!(std::fs::read(dir.join(&again.model3d)).unwrap(), STEP);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
