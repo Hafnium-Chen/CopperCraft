@@ -1,0 +1,283 @@
+//! What Measure Distance snaps to: the exact centres, ends and corners of what is on the board,
+//! else the nearest point of an edge. Which kinds of object count comes from the snap options
+//! (`board_props::Snap::kinds`), the same ones the placement tools read.
+
+use super::board_props::{SNAP_KINDS, Snap};
+use super::sel_filter::on;
+use coppercraft_model::geom::{Arc, Coord, Point, pt};
+use coppercraft_model::pcb;
+
+/// A snapped point and what it is on, for the label beside the cursor.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Hit {
+    pub at: Point,
+    pub what: String,
+}
+
+type Best = Option<(f64, Point, String)>;
+
+struct Search {
+    raw: Point,
+    reach: f64,
+    /// The nearest centre, end or corner; points beat edges.
+    point: Best,
+    edge: Best,
+    /// The centre of a pad or via the cursor is inside, when nothing is closer.
+    body: Best,
+}
+
+fn offer(slot: &mut Best, d: f64, at: Point, name: &str, part: &str) {
+    if slot.as_ref().is_none_or(|b| d < b.0) {
+        *slot = Some((d, at, format!("{name} {part}")));
+    }
+}
+
+impl Search {
+    fn point(&mut self, at: Point, name: &str, part: &str) {
+        let d = self.raw.distance(at);
+        if d <= self.reach {
+            offer(&mut self.point, d, at, name, part);
+        }
+    }
+
+    fn body(&mut self, at: Point, half: Coord, name: &str) {
+        let d = self.raw.distance(at);
+        if d <= half as f64 {
+            offer(&mut self.body, d, at, name, "centre");
+        }
+    }
+
+    fn segment(&mut self, a: Point, b: Point, name: &str, part: &str) {
+        let (dx, dy) = ((b.x - a.x) as f64, (b.y - a.y) as f64);
+        let l2 = dx * dx + dy * dy;
+        if l2 == 0.0 {
+            return;
+        }
+        let t = (((self.raw.x - a.x) as f64 * dx + (self.raw.y - a.y) as f64 * dy) / l2).clamp(0.0, 1.0);
+        let at = pt(a.x + (dx * t).round() as Coord, a.y + (dy * t).round() as Coord);
+        let d = self.raw.distance(at);
+        if d <= self.reach {
+            offer(&mut self.edge, d, at, name, part);
+        }
+    }
+
+    fn circle(&mut self, c: Point, r: Coord, name: &str, part: &str) {
+        let len = self.raw.distance(c);
+        let d = (len - r as f64).abs();
+        if len > 0.0 && d <= self.reach {
+            let k = r as f64 / len;
+            offer(&mut self.edge, d, c + pt(((self.raw.x - c.x) as f64 * k).round() as Coord, ((self.raw.y - c.y) as f64 * k).round() as Coord), name, part);
+        }
+    }
+
+    /// The segments of a closed or open run of points, and each point as a corner.
+    fn run(&mut self, pts: &[Point], closed: bool, name: &str) {
+        for (i, a) in pts.iter().enumerate() {
+            self.point(*a, name, "corner");
+            if let Some(b) = pts.get(i + 1).or_else(|| pts.first().filter(|_| closed)) {
+                self.segment(*a, *b, name, "edge");
+            }
+        }
+    }
+
+    fn arc(&mut self, arc: &Arc, width: Coord, name: &str) {
+        self.point(arc.centre, name, "centre");
+        self.point(arc.start_point(), name, "end");
+        self.point(arc.end_point(), name, "end");
+        self.point(arc.mid_point(), name, "midpoint");
+        for (radius, part) in [(arc.radius, "centre line"), (arc.radius - width / 2, "edge"), (arc.radius + width / 2, "edge")] {
+            if radius > 0 {
+                for w in (Arc { radius, ..*arc }).flatten(1_000).windows(2) {
+                    self.segment(w[0], w[1], name, part);
+                }
+            }
+        }
+    }
+
+    fn pad(&mut self, pad: &pcb::Pad, name: &str) {
+        let half = pad.size.x.max(pad.size.y) / 2;
+        self.point(pad.at, name, "centre");
+        self.body(pad.at, half, name);
+        if self.raw.distance(pad.at) > half as f64 * 1.5 + self.reach {
+            return;
+        }
+        if pad.shape == pcb::PadShape::Round && pad.size.x == pad.size.y {
+            self.circle(pad.at, half, name, "edge");
+        } else {
+            let ring = coppercraft_render::pad_outline(pad.at, pad.angle, pad.shape, pad.size);
+            if matches!(pad.shape, pcb::PadShape::Rect | pcb::PadShape::Octagon) {
+                self.run(&ring, true, name);
+            } else {
+                // Rounded outlines have no corners to speak of, only edges.
+                for (i, a) in ring.iter().enumerate() {
+                    self.segment(*a, ring[(i + 1) % ring.len()], name, "edge");
+                }
+            }
+        }
+        let Some(hole) = &pad.hole else { return };
+        match hole.slot.filter(|s| *s > hole.diameter) {
+            Some(slot) => {
+                let (s, c) = pad.angle.to_radians().sin_cos();
+                let k = (slot - hole.diameter) as f64 / 2.0;
+                let off = pt((c * k).round() as Coord, (s * k).round() as Coord);
+                self.point(pad.at + off, name, "slot end");
+                self.point(pad.at - off, name, "slot end");
+            }
+            None => self.circle(pad.at, hole.diameter / 2, name, "hole edge"),
+        }
+    }
+
+    fn item(&mut self, kind: &pcb::Kind, pad_name: &dyn Fn(&pcb::Pad) -> String, kinds: u16, seen: &dyn Fn(pcb::Layer) -> bool) {
+        let wants = |name: &str| SNAP_KINDS.iter().position(|k| *k == name).is_some_and(|i| on(kinds, i));
+        match kind {
+            pcb::Kind::Pad(pad) if wants("Pads") && seen(pad.layer) => self.pad(pad, &pad_name(pad)),
+            pcb::Kind::Via(v) if wants("Vias") && seen(pcb::Layer::MultiLayer) => {
+                self.point(v.at, "Via", "centre");
+                self.body(v.at, v.diameter / 2, "Via");
+                self.circle(v.at, v.diameter / 2, "Via", "edge");
+                self.circle(v.at, v.hole / 2, "Via", "hole edge");
+            }
+            pcb::Kind::Track { layer, a, b, width } if wants("Tracks") && seen(*layer) => {
+                self.point(*a, "Track", "end");
+                self.point(*b, "Track", "end");
+                self.point(pt((a.x + b.x) / 2, (a.y + b.y) / 2), "Track", "midpoint");
+                self.segment(*a, *b, "Track", "centre line");
+                let len = a.distance(*b);
+                if len > 0.0 {
+                    let k = *width as f64 / 2.0 / len;
+                    let n = pt((-(b.y - a.y) as f64 * k).round() as Coord, ((b.x - a.x) as f64 * k).round() as Coord);
+                    self.segment(*a + n, *b + n, "Track", "edge");
+                    self.segment(*a - n, *b - n, "Track", "edge");
+                }
+            }
+            pcb::Kind::Arc { layer, arc, width } if wants("Arcs") && seen(*layer) => self.arc(arc, *width, "Arc"),
+            pcb::Kind::Fill { layer, a, b, angle } if wants("Fills") && seen(*layer) => {
+                let c = pt((a.x + b.x) / 2, (a.y + b.y) / 2);
+                let size = pt((b.x - a.x).abs(), (b.y - a.y).abs());
+                self.point(c, "Fill", "centre");
+                self.run(&coppercraft_render::pad_outline(c, *angle, pcb::PadShape::Rect, size), true, "Fill");
+            }
+            pcb::Kind::Region { layer, polygon, .. } if wants("Regions") && seen(*layer) => {
+                self.run(&polygon.outline, true, "Region");
+                polygon.holes.iter().for_each(|h| self.run(h, true, "Region"));
+            }
+            pcb::Kind::Pour(p) if wants("Polygons") && seen(p.layer) => self.run(&p.outline, true, "Polygon"),
+            _ => {}
+        }
+    }
+}
+
+/// What `raw` snaps to on `b`: a centre, end or corner within the snap distance (or the pick
+/// tolerance), else the nearest edge within it, else the pad or via the cursor is inside. Nothing
+/// with Snap To Objects off; layers that are not `seen` are left out.
+pub fn find(b: &pcb::Board, raw: Point, tol: Coord, o: &Snap, seen: &dyn Fn(pcb::Layer) -> bool) -> Option<Hit> {
+    if !o.objects {
+        return None;
+    }
+    let wants = |name: &str| SNAP_KINDS.iter().position(|k| *k == name).is_some_and(|i| on(o.kinds, i));
+    let mut s = Search { raw, reach: tol.max(o.distance) as f64, point: None, edge: None, body: None };
+    let copper = b.stack.copper_count();
+    for c in &b.components {
+        let name = |p: &pcb::Pad| format!("{}.{}", c.designator, p.name);
+        for kind in coppercraft_render::placed(c, copper) {
+            s.item(&kind, &name, o.kinds, seen);
+        }
+        if wants("Components") {
+            s.point(c.placement.at, &c.designator, "origin");
+        }
+    }
+    for i in &b.items {
+        s.item(&i.kind, &|p| format!("Pad {}", p.name), o.kinds, seen);
+    }
+    if wants("Board Outline") {
+        for edge in b.outline.iter().chain(b.cutouts.iter().flatten()) {
+            match edge {
+                pcb::Edge::Line { a, b } => {
+                    s.point(*a, "Board", "corner");
+                    s.point(*b, "Board", "corner");
+                    s.segment(*a, *b, "Board", "edge");
+                }
+                pcb::Edge::Arc { arc } => s.arc(arc, 0, "Board"),
+            }
+        }
+    }
+    s.point.or(s.edge).or(s.body).map(|(_, at, what)| Hit { at, what })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::shell::Shell;
+    use crate::shell::board_props::ALL_KINDS;
+    use serde_json::json;
+
+    const MM: Coord = 1_000_000;
+
+    fn options() -> Snap {
+        Snap { grids: true, axes: false, objects: true, distance: 203_200, axis_range: 508_000, kinds: ALL_KINDS }
+    }
+
+    /// A 20 mm board with a via at (5,5), a track from (8,2) to (12,2) and R1 at (10,10).
+    fn board() -> pcb::Board {
+        let mut s = coppercraft_engine::Session::default();
+        s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+        s.run("pcb.outline.rect", json!({"a": [0, 0], "b": [20 * MM, 20 * MM]})).unwrap();
+        s.run("pcb.place.via", json!({"board": 0, "at": [5 * MM, 5 * MM], "diameter": "1mm", "hole": "0.5mm"})).unwrap();
+        s.run("pcb.place.footprint", json!({"board": 0, "part": "RES-0603", "at": [10 * MM, 10 * MM], "designator": "R1"})).unwrap();
+        let mut b = (*s.project.boards[0]).clone();
+        b.items.push(pcb::Item { id: coppercraft_model::Id(999), origin: None, net: None, kind: pcb::Kind::Track { layer: pcb::Layer::Copper(0), a: pt(8 * MM, 2 * MM), b: pt(12 * MM, 2 * MM), width: MM / 2 } }.into());
+        b
+    }
+
+    fn hit(b: &pcb::Board, x: Coord, y: Coord, o: &Snap) -> Option<(Point, String)> {
+        find(b, pt(x, y), 0, o, &|_| true).map(|h| (h.at, h.what))
+    }
+
+    #[test]
+    fn measure_snaps_to_exact_points_and_edges() {
+        let (b, o) = (board(), options());
+        let is = |x, y, at: Point, what: &str| assert_eq!(hit(&b, x, y, &o), Some((at, what.to_string())));
+        is(5 * MM + 90_000, 5 * MM - 60_000, pt(5 * MM, 5 * MM), "Via centre");
+        is(5 * MM + 550_000, 5 * MM, pt(5 * MM + 500_000, 5 * MM), "Via edge");
+        is(8 * MM + 50_000, 2 * MM + 50_000, pt(8 * MM, 2 * MM), "Track end");
+        is(10 * MM + 40_000, 2 * MM + 10_000, pt(10 * MM, 2 * MM), "Track midpoint");
+        is(9 * MM, 2 * MM + 290_000, pt(9 * MM, 2 * MM + 250_000), "Track edge");
+        is(50_000, -30_000, pt(0, 0), "Board corner");
+        is(7 * MM, 20 * MM + 100_000, pt(7 * MM, 20 * MM), "Board edge");
+        is(10 * MM + 20_000, 10 * MM + 20_000, pt(10 * MM, 10 * MM), "R1 origin");
+        let pad = coppercraft_render::placed(&b.components[0], 2).into_iter().find_map(|k| if let pcb::Kind::Pad(p) = k { Some(p) } else { None }).unwrap();
+        let name = format!("R1.{}", pad.name);
+        is(pad.at.x + 30_000, pad.at.y, pad.at, &format!("{name} centre"));
+        let h = find(&b, pt(pad.at.x, pad.at.y + pad.size.y / 2 + 40_000), 0, &o, &|_| true).unwrap();
+        assert_eq!((h.at.y, h.what), (pad.at.y + pad.size.y / 2, format!("{name} edge")));
+        assert_eq!(hit(&b, 15 * MM, 15 * MM, &o), None, "bare board");
+    }
+
+    #[test]
+    fn snap_options_choose_what_measure_snaps_to() {
+        let b = board();
+        let near = (5 * MM + 50_000, 5 * MM);
+        let without = |name: &str| Snap { kinds: ALL_KINDS & !(1 << SNAP_KINDS.iter().position(|k| *k == name).unwrap()), ..options() };
+        assert_eq!(hit(&b, near.0, near.1, &without("Vias")), None);
+        assert_eq!(hit(&b, near.0, near.1, &Snap { objects: false, ..options() }), None);
+        assert_eq!(hit(&b, 50_000, 0, &without("Board Outline")), None);
+        let hidden = find(&b, pt(8 * MM, 2 * MM), 0, &options(), &|l| l != pcb::Layer::Copper(0));
+        assert_eq!(hidden, None, "a hidden layer is not snapped to");
+        // The placement tools read the same choice.
+        assert!(options().object(&b, pt(near.0, near.1), 0).is_some());
+        assert_eq!(without("Vias").object(&b, pt(near.0, near.1), 0), None);
+    }
+
+    #[test]
+    fn two_clicks_measure_between_the_snapped_points() {
+        let mut shell = Shell::new(&egui::Context::default(), None);
+        shell.active = shell.docs.iter().position(|d| d.kind == crate::shell::DocKind::Pcb).unwrap();
+        for at in [[5 * MM, 5 * MM], [15 * MM, 5 * MM]] {
+            shell.session.run("pcb.place.via", json!({"board": 0, "at": at, "diameter": "1mm", "hole": "0.5mm"})).unwrap();
+        }
+        shell.dispatch("reports.measure_distance");
+        assert!(shell.measure_click(pt(5 * MM + 110_000, 5 * MM + 70_000), 0));
+        assert!(shell.measure_click(pt(15 * MM - 90_000, 5 * MM - 80_000), 0));
+        assert_eq!(shell.measured(), Some((pt(5 * MM, 5 * MM), pt(15 * MM, 5 * MM))));
+    }
+}

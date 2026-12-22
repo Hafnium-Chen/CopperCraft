@@ -247,6 +247,10 @@ View
     Set Global Snap Grid...                     view.grids.set_global_snap_grid
     Set Snap Grid...                            view.grids.set_snap_grid
     Grid Manager...                             view.grids.grid_manager
+  Snapping
+    Snap Options...                             view.snap.options
+    Toggle Snap To Objects                      view.grids.toggle_electrical_grid
+    Toggle Snap To Axes                         view.snap.toggle_axes
   Toggle Units                                  view.toggle_units
   ---
   Connections

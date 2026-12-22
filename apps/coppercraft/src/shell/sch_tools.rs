@@ -1193,7 +1193,7 @@ impl Shell {
             }
             return;
         }
-        if click == Click::Left && self.measure_click(raw) {
+        if click == Click::Left && self.measure_click(raw, tol) {
             return;
         }
         if matches!(click, Click::Left | Click::Right) && self.pe_click(raw, click == Click::Left, tol) {

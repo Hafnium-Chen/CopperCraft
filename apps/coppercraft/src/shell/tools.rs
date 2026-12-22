@@ -16,7 +16,7 @@ const SHEET_GRID: Coord = 2_540_000;
 #[cfg(test)]
 const BOARD_GRID: Coord = 250_000;
 /// How near (in screen pixels) the cursor must be to pick an object or snap to a pad.
-const PICK_PX: f32 = 8.0;
+pub(super) const PICK_PX: f32 = 8.0;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Tool {
