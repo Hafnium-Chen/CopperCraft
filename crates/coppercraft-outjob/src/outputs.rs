@@ -19,15 +19,52 @@ fn csv_line(fields: &[String]) -> String {
 
 use coppercraft_model::designator_key;
 
+/// Text safe inside XML or HTML: `& < > "` escaped and control characters other than newline and tab dropped.
+/// The one escape every XML/HTML writer here uses.
+pub fn xml_escape(s: &str) -> String {
+    let mut o = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '&' => o.push_str("&amp;"),
+            '<' => o.push_str("&lt;"),
+            '>' => o.push_str("&gt;"),
+            '"' => o.push_str("&quot;"),
+            c if c.is_control() && !matches!(c, '\n' | '\t') => {}
+            c => o.push(c),
+        }
+    }
+    o
+}
+
 /// The fitted components of the board with the variant's overrides applied.
 struct Line {
     designator: String,
     params: Vec<Param>,
     footprint: String,
     description: String,
+    /// False for a part the variant or a DNP parameter leaves off, kept only when the BOM lists not-fitted parts.
+    fitted: bool,
+}
+
+/// A DNP (do not populate) parameter set to yes, true or 1 leaves the part out of the build files.
+fn is_dnp(params: &[Param]) -> bool {
+    ["DNP", "Do Not Populate"].iter().any(|n| param(params, n).is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "yes" | "true" | "1" | "dnp")))
+}
+
+/// The one fitted decision: a part left off (by the variant or DNP) is dropped unless the BOM lists not-fitted
+/// parts, in which case it is kept and marked. False means drop the line.
+fn keep(fitted: &mut bool, left_off: bool, keep_unfitted: bool) -> bool {
+    if left_off {
+        *fitted = false;
+    }
+    !left_off || keep_unfitted
 }
 
 fn lines(project: &Project, board: Option<&Board>, variant: Option<&str>, warnings: &mut Vec<String>) -> Vec<Line> {
+    lines_with(project, board, variant, warnings, false)
+}
+
+fn lines_with(project: &Project, board: Option<&Board>, variant: Option<&str>, warnings: &mut Vec<String>, keep_unfitted: bool) -> Vec<Line> {
     let var = variant.and_then(|v| project.variants.iter().find(|x| x.name == v));
     if let (Some(v), None) = (variant, var) {
         warnings.push(format!("variant `{v}` is not in the project: building the base design"));
@@ -41,8 +78,9 @@ fn lines(project: &Project, board: Option<&Board>, variant: Option<&str>, warnin
                 continue;
             }
             let mut params = k.params.clone();
+            let mut fitted = true;
             if let Some(v) = var {
-                if v.not_fitted.contains(&k.designator) {
+                if !keep(&mut fitted, v.not_fitted.contains(&k.designator), keep_unfitted) {
                     continue;
                 }
                 for (d, p) in &v.overrides {
@@ -54,20 +92,21 @@ fn lines(project: &Project, board: Option<&Board>, variant: Option<&str>, warnin
                     }
                 }
             }
-            if ["DNP", "Do Not Populate"].iter().any(|n| param(&params, n).is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "yes" | "true" | "1" | "dnp"))) {
+            if !keep(&mut fitted, is_dnp(&params), keep_unfitted) {
                 continue;
             }
             if param(&params, "Value").is_none() {
                 let value = coppercraft_model::params::comment_with_params(k, &params).unwrap_or_else(|| k.lib_ref.clone());
                 params.push(Param { name: "Value".into(), value });
             }
-            out.push(Line { designator: k.designator.clone(), params, footprint: k.footprints.first().cloned().unwrap_or_default(), description: k.description.clone() });
+            out.push(Line { designator: k.designator.clone(), params, footprint: k.footprints.first().cloned().unwrap_or_default(), description: k.description.clone(), fitted });
         }
         out.sort_by_key(|l| designator_key(&l.designator));
         return out;
     };
     for c in &board.components {
-        if var.is_some_and(|v| v.not_fitted.contains(&c.designator)) {
+        let mut fitted = true;
+        if !keep(&mut fitted, var.is_some_and(|v| v.not_fitted.contains(&c.designator)), keep_unfitted) {
             continue;
         }
         let mut params = c.params.clone();
@@ -94,11 +133,10 @@ fn lines(project: &Project, board: Option<&Board>, variant: Option<&str>, warnin
                 }
             }
         }
-        // A DNP (do not populate) parameter set to yes, true or 1 leaves the part out of the build files.
-        if ["DNP", "Do Not Populate"].iter().any(|n| param(&params, n).is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "yes" | "true" | "1" | "dnp"))) {
+        if !keep(&mut fitted, is_dnp(&params), keep_unfitted) {
             continue;
         }
-        out.push(Line { designator: c.designator.clone(), params, footprint: c.footprint.name.clone(), description });
+        out.push(Line { designator: c.designator.clone(), params, footprint: c.footprint.name.clone(), description, fitted });
     }
     out.sort_by_key(|l| designator_key(&l.designator));
     out
@@ -114,6 +152,7 @@ fn cell(l: &[&Line], column: &str) -> String {
     let first = l[0];
     let p = |name: &str| param(&first.params, name).unwrap_or("").to_string();
     match column.to_ascii_lowercase().as_str() {
+        "fitted" => if first.fitted { "Yes" } else { "No" }.to_string(),
         "designator" => l.iter().map(|x| x.designator.as_str()).collect::<Vec<_>>().join(", "),
         "value" | "comment" => p("Value"),
         "footprint" | "package" => first.footprint.clone(),
@@ -134,11 +173,33 @@ fn cell(l: &[&Line], column: &str) -> String {
 }
 
 pub(crate) fn bom(project: &Project, board: Option<&Board>, variant: Option<&str>, s: &BomSettings, warnings: &mut Vec<String>) -> Result<Vec<u8>> {
-    let (columns, rows) = bom_table_from_lines(lines(project, board, variant, warnings), s, warnings);
+    let (columns, rows) = bom_table_from_lines(lines_with(project, board, variant, warnings, s.include_not_fitted), s, warnings);
     if s.format == BomFormat::Xlsx {
         return crate::xlsx::workbook("Bill of Materials", &columns, &rows, &["Quantity", "Qty", "Item #", "Item"]);
     }
-    Ok(std::iter::once(columns).chain(rows).map(|r| csv_line(&r)).collect::<String>().into_bytes())
+    Ok(bom_text(columns, rows, s.format))
+}
+
+/// The designators the variant or a DNP parameter leaves off the board, in designator order.
+pub fn not_fitted(project: &Project, board: &Board, variant: Option<&str>) -> Vec<String> {
+    lines_with(project, Some(board), variant, &mut vec![], true).into_iter().filter(|l| !l.fitted).map(|l| l.designator).collect()
+}
+
+/// A BOM table as tab-separated text, an HTML table or CSV (the other formats are binary: use `bom_xlsx`).
+pub fn bom_text(columns: Vec<String>, rows: Vec<Vec<String>>, format: BomFormat) -> Vec<u8> {
+    match format {
+        BomFormat::Tsv => std::iter::once(columns).chain(rows).map(|r| r.iter().map(|f| f.replace(['\t', '\n', '\r'], " ")).collect::<Vec<_>>().join("\t") + "\n").collect::<String>().into_bytes(),
+        BomFormat::Html => {
+            let row = |cells: &[String], tag: &str| format!("<tr>{}</tr>\n", cells.iter().map(|c| format!("<{tag}>{}</{tag}>", xml_escape(c))).collect::<String>());
+            let mut out = format!("<!DOCTYPE html>\n<html><head><meta charset=\"utf-8\"><title>Bill of Materials</title></head>\n<body>\n<table border=\"1\" cellspacing=\"0\" cellpadding=\"4\">\n{}", row(&columns, "th"));
+            for r in &rows {
+                out.push_str(&row(r, "td"));
+            }
+            out.push_str("</table>\n</body></html>\n");
+            out.into_bytes()
+        }
+        _ => std::iter::once(columns).chain(rows).map(|r| csv_line(&r)).collect::<String>().into_bytes(),
+    }
 }
 
 /// The BOM as an .xlsx workbook (the table `bom_table` builds).
@@ -149,7 +210,7 @@ pub fn bom_xlsx(project: &Project, board: &Board, variant: Option<&str>, s: &Bom
 /// The bill of materials as a table: the settings' columns, then one row per line (grouped by value
 /// and footprint when `s.group`). Problems such as missing MPNs go to `warnings`.
 pub fn bom_table(project: &Project, board: &Board, variant: Option<&str>, s: &BomSettings, warnings: &mut Vec<String>) -> (Vec<String>, Vec<Vec<String>>) {
-    bom_table_from_lines(lines(project, Some(board), variant, warnings), s, warnings)
+    bom_table_from_lines(lines_with(project, Some(board), variant, warnings, s.include_not_fitted), s, warnings)
 }
 
 fn bom_table_from_lines(all: Vec<Line>, s: &BomSettings, warnings: &mut Vec<String>) -> (Vec<String>, Vec<Vec<String>>) {
@@ -158,7 +219,8 @@ fn bom_table_from_lines(all: Vec<Line>, s: &BomSettings, warnings: &mut Vec<Stri
         let by = if s.group_by.is_empty() { BomSettings::default_group_by() } else { s.group_by.clone() };
         let mut index: BTreeMap<Vec<String>, usize> = BTreeMap::new();
         for l in &all {
-            let key: Vec<String> = by.iter().map(|c| cell(&[l], split_column(c).1)).collect();
+            let mut key: Vec<String> = by.iter().map(|c| cell(&[l], split_column(c).1)).collect();
+            key.push(l.fitted.to_string());
             let i = *index.entry(key).or_insert_with(|| {
                 groups.push(vec![]);
                 groups.len() - 1
@@ -169,22 +231,53 @@ fn bom_table_from_lines(all: Vec<Line>, s: &BomSettings, warnings: &mut Vec<Stri
     } else {
         groups = all.iter().map(|l| vec![l]).collect();
     }
+    // Altium sorts by any column, ascending or descending: `sort` lists `Column [asc|desc]`, first the most significant.
+    let keys: Vec<(String, bool)> = s.sort.iter().map(|k| match k.trim().rsplit_once(' ') {
+        Some((c, d)) if d.eq_ignore_ascii_case("desc") => (split_column(c).1.to_string(), true),
+        Some((c, d)) if d.eq_ignore_ascii_case("asc") => (split_column(c).1.to_string(), false),
+        _ => (split_column(k).1.to_string(), false),
+    }).collect();
+    if !keys.is_empty() {
+        groups.sort_by(|a, b| {
+            for (c, desc) in &keys {
+                let (x, y) = (cell(a, c), cell(b, c));
+                let o = match (x.trim().parse::<f64>(), y.trim().parse::<f64>()) {
+                    (Ok(p), Ok(q)) => p.total_cmp(&q),
+                    _ if c.eq_ignore_ascii_case("designator") => designator_key(&a[0].designator).cmp(&designator_key(&b[0].designator)),
+                    _ => x.to_ascii_lowercase().cmp(&y.to_ascii_lowercase()),
+                };
+                if o.is_ne() {
+                    return if *desc { o.reverse() } else { o };
+                }
+            }
+            std::cmp::Ordering::Equal
+        });
+    }
+    // Not-fitted parts are listed with a Fitted column so they cannot be mistaken for the build.
+    let mut columns = s.columns.clone();
+    if s.include_not_fitted && !columns.iter().any(|c| split_column(c).1.eq_ignore_ascii_case("fitted")) {
+        columns.push("Fitted".into());
+    }
+    let s = &BomSettings { columns, ..s.clone() };
     let mut rows = vec![];
     let (mut no_lcsc, mut no_value) = (vec![], vec![]);
     for g in &groups {
-        if cell(g, "Value").trim().is_empty() {
-            no_value.push(cell(g, "Designator"));
-        }
-        let mpns: std::collections::BTreeSet<&str> = g.iter().map(|l| param(&l.params, "MPN").unwrap_or("")).collect();
-        if g.iter().any(|l| param(&l.params, "MPN").unwrap_or("").is_empty()) {
-            let ds: Vec<&str> = g.iter().filter(|l| param(&l.params, "MPN").unwrap_or("").is_empty()).map(|l| l.designator.as_str()).collect();
-            warnings.push(format!("no MPN: {}", ds.join(", ")));
-        }
-        if mpns.len() > 1 && !mpns.contains("") || mpns.len() > 2 {
-            warnings.push(format!("{} share a value and footprint but have different MPNs", cell(g, "Designator")));
-        }
-        if s.columns.iter().any(|c| split_column(c).1.to_ascii_lowercase().starts_with("lcsc")) && cell(g, "LCSC").is_empty() {
-            no_lcsc.push(cell(g, "Designator"));
+        // A part that is not fitted has nothing to warn about.
+        if g[0].fitted {
+            if cell(g, "Value").trim().is_empty() {
+                no_value.push(cell(g, "Designator"));
+            }
+            let mpns: std::collections::BTreeSet<&str> = g.iter().map(|l| param(&l.params, "MPN").unwrap_or("")).collect();
+            if g.iter().any(|l| param(&l.params, "MPN").unwrap_or("").is_empty()) {
+                let ds: Vec<&str> = g.iter().filter(|l| param(&l.params, "MPN").unwrap_or("").is_empty()).map(|l| l.designator.as_str()).collect();
+                warnings.push(format!("no MPN: {}", ds.join(", ")));
+            }
+            if mpns.len() > 1 && !mpns.contains("") || mpns.len() > 2 {
+                warnings.push(format!("{} share a value and footprint but have different MPNs", cell(g, "Designator")));
+            }
+            if s.columns.iter().any(|c| split_column(c).1.to_ascii_lowercase().starts_with("lcsc")) && cell(g, "LCSC").is_empty() {
+                no_lcsc.push(cell(g, "Designator"));
+            }
         }
         let n = rows.len() + 1;
         rows.push(s.columns.iter().map(|c| match split_column(c).1.to_ascii_lowercase().as_str() {
