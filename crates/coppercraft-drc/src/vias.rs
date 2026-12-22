@@ -16,16 +16,14 @@ impl Ctx<'_> {
         }
         let mut seen: HashSet<(usize, usize)> = HashSet::new();
         let mut found = vec![];
+        let pads = self.near(|p| p.is_pad && !self.infos[p.info].has_hole());
         for v in &self.objs {
             let vi = &self.infos[v.info];
             if vi.kind != ObjectKind::Via {
                 continue;
             }
-            for p in &self.objs {
+            for p in pads.at(v.layer, v.geo.bbox).into_iter().map(|j| &self.objs[j]) {
                 let pi = &self.infos[p.info];
-                if !p.is_pad || pi.has_hole() || p.layer != v.layer || !v.geo.bbox.intersects(&p.geo.bbox) {
-                    continue;
-                }
                 let Some(rule) = applicable(self.rules, &RuleKind::ViasUnderSmd, vi, Some(pi)) else { continue };
                 // unverified key: no corpus sample
                 if rule.get("ALLOWED").is_some_and(|a| a.eq_ignore_ascii_case("true")) {

@@ -20,15 +20,16 @@ impl Ctx<'_> {
         }
         let mut found = vec![];
         let mut seen: HashSet<(usize, usize, bool)> = HashSet::new();
+        let tracks = self.near(|t| self.infos[t.info].kind == ObjectKind::Track);
         for p in &self.objs {
             if !p.is_pad || self.infos[p.info].has_hole() || p.net.is_none() {
                 continue;
             }
             let pc = p.geo.bbox;
             let pad_min = pc.width().min(pc.height()) as f64;
-            for t in &self.objs {
+            for t in tracks.at(p.layer, pc.inflate(1)).into_iter().map(|j| &self.objs[j]) {
                 let ti = &self.infos[t.info];
-                if ti.kind != ObjectKind::Track || t.layer != p.layer || t.net != p.net || !t.geo.bbox.intersects(&pc.inflate(1)) {
+                if t.net != p.net {
                     continue;
                 }
                 if distance(&t.geo, &p.geo).0 > 0.0 {
@@ -61,8 +62,9 @@ impl Ctx<'_> {
                     let da = distance(&Geo::capsule(a, a, 0), &p.geo).0;
                     let db = distance(&Geo::capsule(b, b, 0), &p.geo).0;
                     let far = if da > db { a } else { b };
-                    let turns = self.objs.iter().any(|o| {
-                        o.owner != t.owner && o.layer == t.layer && o.net == t.net && self.infos[o.info].kind == ObjectKind::Track && {
+                    let around = Rect::new(far, far).inflate(MEET);
+                    let turns = tracks.at(t.layer, around).into_iter().map(|j| &self.objs[j]).any(|o| {
+                        o.owner != t.owner && o.net == t.net && {
                             let (c, d) = o.geo.segs[0];
                             let other = if near(c, far) { d } else if near(d, far) { c } else { return false };
                             (far - if far == a { b } else { a }).cross(other - far) != 0

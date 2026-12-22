@@ -24,6 +24,8 @@ pub struct Slab {
 pub fn slabs(b: &pcb::Board, models: &dyn Models) -> Vec<Slab> {
     let t = board::thickness(b);
     let (top, under) = (t + board::COPPER, -board::COPPER);
+    // Read every model first, spread over the cores, as the 3D view does.
+    models.prefetch(&b.components.iter().filter_map(|c| bodies::model_of(c).map(|(r, _)| r)).collect::<Vec<_>>());
     let mut out = vec![];
     for (i, c) in b.components.iter().enumerate() {
         let frame = bodies::Frame::new(c, top, under);
