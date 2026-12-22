@@ -9,7 +9,7 @@ shows how the cost of an edit (undo snapshot included) grows with the design.
 
 The benchmark projects are open hardware fetched outside the repo; see docs/benchmarks.md for the
 list, pinned commits and licences. Output is a markdown table on stdout."""
-import argparse, json, os, platform, re, subprocess, sys, tempfile
+import argparse, json, os, platform, re, signal, subprocess, sys, tempfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -20,11 +20,17 @@ def timed(cmd):
     """Run cmd under /usr/bin/time; return (ok, seconds, peak MB, stdout); ok is None on a timeout."""
     mac = platform.system() == "Darwin"
     full = ["/usr/bin/time", "-l" if mac else "-v", *cmd]
+    # Its own process group, so a timeout kills time and the command it runs, not just time.
+    p = subprocess.Popen(full, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
     try:
-        p = subprocess.run(full, capture_output=True, text=True, timeout=LIMIT)
+        out, err = p.communicate(timeout=LIMIT)
     except subprocess.TimeoutExpired:
+        try:
+            os.killpg(p.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        p.communicate()  # reap it and close the pipes
         return None, float(LIMIT), 0.0, ""
-    err = p.stderr
     if mac:
         secs = float(re.search(r"([\d.]+) real", err).group(1))
         mb = int(re.search(r"(\d+)\s+maximum resident set size", err).group(1)) / 1e6
@@ -32,7 +38,7 @@ def timed(cmd):
         m = re.search(r"Elapsed \(wall clock\) time.*: (?:(\d+):)?(\d+):([\d.]+)", err)
         secs = int(m.group(1) or 0) * 3600 + int(m.group(2)) * 60 + float(m.group(3))
         mb = int(re.search(r"Maximum resident set size \(kbytes\): (\d+)", err).group(1)) / 1e3
-    return p.returncode == 0, secs, mb, p.stdout
+    return p.returncode == 0, secs, mb, out
 
 def row(name, phase, r, base=None):
     ok, secs, mb, _ = r

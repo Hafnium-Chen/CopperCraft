@@ -13,17 +13,30 @@ boards=(
   "limesdr-qpcie|https://github.com/myriadrf/LimeSDR-QPCIe|b956ed9b38742895941aad578ae080a9f8116a9d|hardware/1v2"
   "limesdr-usb|https://github.com/myriadrf/LimeSDR-USB|c6ea7cea27b90e94625b8e49b71ee2a10a5345bb|hardware/plug/1v4"
 )
+# A folder this script made holds this marker; any other folder in the way is left alone.
+marker=.git/coppercraft-bench
 mkdir -p $cache
 for b in $boards; do
   IFS='|' read name url sha dir <<< $b
   (( $# )) && (( ! ${@[(Ie)$name]} )) && continue
   d=$cache/$name
-  if [[ $(git -C $d rev-parse HEAD 2>/dev/null) == $sha ]]; then echo "$name: already at ${sha[1,8]}"; continue; fi
-  rm -rf $d && git init -q $d
-  git -C $d remote add origin $url
-  git -C $d fetch -q --depth 1 --filter=blob:none origin $sha
+  # A checkout from before the marker existed is adopted if it is a clone of this board's repository.
+  [[ -d $d/.git && ! -e $d/$marker && $(git -C $d remote get-url origin 2>/dev/null) == $url ]] && touch $d/$marker
+  if [[ -e $d && ! -e $d/$marker ]]; then
+    echo "$name: $d exists but was not made by this script; move it away or set COPPERCRAFT_BENCH to another folder" >&2
+    exit 1
+  fi
+  if [[ -e $d/$marker && $(git -C $d rev-parse HEAD 2>/dev/null) == $sha ]]; then echo "$name: already at ${sha[1,8]}"; continue; fi
+  # Fetch into a staging folder and swap it in only once it is complete.
+  s=$cache/.staging-$name
+  [[ -e $s ]] && { [[ -e $s/$marker ]] || { echo "$name: $s is not a staging folder of this script; remove it by hand" >&2; exit 1 }; rm -rf $s }
+  git init -q $s && touch $s/$marker
+  git -C $s remote add origin $url
+  git -C $s fetch -q --depth 1 --filter=blob:none origin $sha
   # The project folder without Altium's generated outputs (Gerbers, PDFs, ASCII copies).
-  git -C $d sparse-checkout set --no-cone "/$dir/" "!/$dir/Project Outputs*/" "!/$dir/**/Project Outputs*/"
-  git -C $d -c advice.detachedHead=false checkout -q FETCH_HEAD
+  git -C $s sparse-checkout set --no-cone "/$dir/" "!/$dir/Project Outputs*/" "!/$dir/**/Project Outputs*/"
+  git -C $s -c advice.detachedHead=false checkout -q FETCH_HEAD
+  [[ -e $d ]] && rm -rf $d  # only a folder holding our marker gets here
+  mv $s $d
   echo "$name: $(du -sh $d | cut -f1) at ${sha[1,8]}, project in $d/$dir"
 done
