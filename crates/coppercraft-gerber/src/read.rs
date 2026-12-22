@@ -133,6 +133,7 @@ fn classify(name: &str, function: &str) -> (Kind, Side, Option<u32>) {
     let n = name.to_ascii_lowercase();
     let ext = n.rsplit_once('.').map_or("", |e| e.1);
     let has = |s: &str| n.contains(s);
+    let numbered = |p: &str| ext.strip_prefix(p).is_some_and(|d| !d.is_empty() && d.bytes().all(|c| c.is_ascii_digit()));
     match ext {
         "gtl" => (Kind::Copper, Side::Top, Some(1)),
         "gbl" => (Kind::Copper, Side::Bottom, None),
@@ -144,6 +145,8 @@ fn classify(name: &str, function: &str) -> (Kind, Side, Option<u32>) {
         "gbo" => (Kind::Legend, Side::Bottom, None),
         "gko" | "gm1" => (Kind::Profile, Side::Both, None),
         "drl" | "txt" | "xln" | "exc" => (Kind::Drill, Side::Both, None),
+        // Altium's internal planes (GP1...) and mid layers (G1...).
+        _ if numbered("gp") || numbered("g") => (Kind::Copper, Side::Inner, None),
         _ if has("f_cu") || has("f.cu") => (Kind::Copper, Side::Top, Some(1)),
         _ if has("b_cu") || has("b.cu") => (Kind::Copper, Side::Bottom, None),
         _ if has("in") && has("_cu") => (Kind::Copper, Side::Inner, None),
@@ -185,7 +188,11 @@ fn read_text_inner(name: &str, text: &str, x2: Option<&mut X2>) -> Layer {
     });
     let (objs, function, skipped) = if drill { excellon(text) } else { gerber(text, x2) };
     let function = if function.is_empty() && drill { "Plated".to_string() } else { function };
-    let (kind, side, copper) = classify(name, &function);
+    let (kind, side, mut copper) = classify(name, &function);
+    // Altium names no X2 file function on its copper but writes the layer's place in the stack.
+    if kind == Kind::Copper && copper.is_none() {
+        copper = text.lines().take(40).find_map(|l| l.split("Layer_Physical_Order=").nth(1)).and_then(|n| n.trim_end_matches('*').trim().parse().ok());
+    }
     Layer { name: name.to_string(), function, kind, side, copper, objs, skipped }
 }
 

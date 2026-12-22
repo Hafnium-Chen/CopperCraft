@@ -401,8 +401,28 @@ fn area(s: &Shapes) -> f64 {
 
 /// Square millimetres of the XOR of two layers' images.
 pub fn xor_mm2(a: &Layer, b: &Layer) -> f64 {
-    let x = run(OverlayRule::Xor, &flat(&image(a)), &flat(&image(b)));
-    area(&x) / 1e12
+    xor_shown(&flat(&image(a)), &flat(&image(b)))
+}
+
+fn xor_shown(a: &[Ring], b: &[Ring]) -> f64 {
+    area(&run(OverlayRule::Xor, a, b)) / 1e12
+}
+
+/// Whether a Gerber is drawn in negative (Altium's internal planes): what it draws is cleared.
+fn negative(text: &str) -> bool {
+    text.lines().take(60).any(|l| l.contains("TF.FilePolarity,Negative"))
+}
+
+/// The inside of the board: the largest hole in the image of the outline strokes.
+fn board_area(profile: &Layer) -> Vec<Ring> {
+    let ring = |r: &Ring| area(&vec![vec![r.clone()]]);
+    image(profile).iter().flat_map(|sh| sh.iter().skip(1)).max_by(|a, b| ring(a).total_cmp(&ring(b))).map(|r| vec![ccw(r.clone())]).unwrap_or_default()
+}
+
+/// What a layer leaves as copper: its image, or for a negative layer the board less its image.
+fn shown(l: &Layer, neg: bool, board: &[Ring]) -> Vec<Ring> {
+    let s = flat(&image(l));
+    if neg { flat(&run(OverlayRule::Difference, board, &s)) } else { s }
 }
 
 /// Hits and slots of a drill layer, rounded to a micron, sorted.
@@ -490,7 +510,7 @@ fn object_attributes<'a>(layer: &Layer, x2: &'a X2) -> Vec<(bool, ObjectGeometry
 }
 
 fn fabs(rep: &mut Report, a: &[File], b: &[File], tol: Tolerance) {
-    let load = |v: &[File]| -> Vec<(String, X2, Layer)> {
+    let load = |v: &[File]| -> Vec<(String, X2, Layer, bool)> {
         let mut seen: BTreeMap<String, usize> = BTreeMap::new();
         v.iter().filter(|f| coppercraft_gerber::read::is_fab_file(&base(f))).map(|f| {
             let text = String::from_utf8_lossy(&f.bytes).into_owned();
@@ -501,17 +521,19 @@ fn fabs(rep: &mut Report, a: &[File], b: &[File], tol: Tolerance) {
             if *n > 1 {
                 key = format!("{key} #{n}");
             }
-            (key, x2, l)
+            (key, x2, l, negative(&text))
         }).collect()
     };
     let (la, lb) = (load(a), load(b));
+    // A negative layer is read against the board outline, ours first, else the reference's.
+    let board = la.iter().chain(&lb).find(|t| t.2.kind == Kind::Profile).map(|t| board_area(&t.2)).unwrap_or_default();
     let mut left: Vec<_> = lb.iter().collect();
-    for (key, ta, x) in &la {
+    for (key, ta, x, na) in &la {
         let Some(i) = left.iter().position(|(k, ..)| k == key) else {
             rep.add(if x.kind == Kind::Drill { "drill" } else { "gerber" }, key.clone(), "no such layer in the reference", false);
             continue;
         };
-        let (_, tb, y) = left.remove(i);
+        let (_, tb, y, nb) = left.remove(i);
         if x.skipped != 0 || y.skipped != 0 {
             let kind = if x.kind == Kind::Drill { "drill" } else { "gerber" };
             rep.add(kind, key.clone(), format!("unsupported operations {} / {}", x.skipped, y.skipped), false);
@@ -525,7 +547,7 @@ fn fabs(rep: &mut Report, a: &[File], b: &[File], tol: Tolerance) {
             rep.add("drill", key.clone(), format!("holes {} / {}, unmatched {d}, tool sizes {} / {}", ha.len(), hb.len(), tx.len(), ty.len()), d == 0 && tx == ty);
             continue;
         }
-        let xor = xor_mm2(x, y);
+        let xor = if *na || *nb { xor_shown(&shown(x, *na, &board), &shown(y, *nb, &board)) } else { xor_mm2(x, y) };
         let (pa, pb) = (aperture_attributes(ta), aperture_attributes(tb));
         let ad = unmatched(&pa, &pb);
         let fd = unmatched(&file_attributes(ta), &file_attributes(tb));
@@ -533,7 +555,7 @@ fn fabs(rep: &mut Report, a: &[File], b: &[File], tol: Tolerance) {
         let od = unmatched(&oa, &ob);
         rep.add("gerber", key.clone(), format!("XOR {xor:.6} mm2, apertures with attributes {} / {} (unmatched {ad}), file attributes unmatched {fd}, attributed objects {} / {} (unmatched {od})", pa.len(), pb.len(), oa.len(), ob.len()), xor <= tol.xor_mm2 && ad == 0 && fd == 0 && od == 0);
     }
-    for (key, _, x) in left {
+    for (key, _, x, _) in left {
         rep.add(if x.kind == Kind::Drill { "drill" } else { "gerber" }, key.clone(), "no such layer in ours", false);
     }
 }
@@ -796,6 +818,24 @@ mod tests {
         let mut report = Report::default();
         fabs(&mut report, &[file("Conductor")], &[file("EtchedComponent")], Tolerance::default());
         assert!(!report.passed(), "{:?}", report.checks);
+    }
+
+    #[test]
+    fn a_negative_altium_plane_is_read_as_the_board_less_what_it_draws() {
+        let file = |rel: &str, body: &str| File { rel: rel.into(), bytes: format!("%FSLAX46Y46*%%MOMM*%{body}M02*").into_bytes() };
+        // A 10 mm square outline drawn with a 0.1 mm line: the board inside it runs 0.05 to 9.95 mm.
+        let outline = || file("board.gm1", "%ADD10C,0.1*%D10*X0Y0D02*X10000000Y0D01*X10000000Y10000000D01*X0Y10000000D01*X0Y0D01*");
+        let ours = [outline(), file("plane.gbr", "%TF.FileFunction,Copper,L2,Inr*%%ADD11C,2*%G36*X50000Y50000D02*X9950000Y50000D01*X9950000Y9950000D01*X50000Y9950000D01*X50000Y50000D01*G37*%LPC*%D11*X5000000Y5000000D03*")];
+        let plane = |hole: &str| file("board.GP1", &format!("G04 Layer_Physical_Order=2*\nG04 #@! TF.FilePolarity,Negative*\n%ADD11C,2*%D11*{hole}"));
+        let xor = |reference: &[File]| {
+            let mut report = Report::default();
+            fabs(&mut report, &ours, reference, Tolerance::default());
+            let c = report.checks.iter().find(|c| c.item.starts_with("Copper Inner Some(2)")).expect("the plane pairs with layer 2");
+            c.detail.split_whitespace().nth(1).unwrap().parse::<f64>().unwrap()
+        };
+        assert!(xor(&[outline(), plane("X5000000Y5000000D03*")]) < 1e-4);
+        // Without the clearance the reference has a 2 mm disc of copper more.
+        assert!((xor(&[outline(), plane("")]) - std::f64::consts::PI).abs() < 0.01);
     }
 
     #[test]
