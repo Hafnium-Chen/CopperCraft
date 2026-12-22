@@ -142,7 +142,7 @@ pub(super) fn board_text_box(t: &pcb::Text) -> Rect {
 
 /// The box a footprint text covers on the board, as the Gerber plots it.
 fn text_box(pl: &Placement, t: &pcb::Text, shown: &str) -> Rect {
-    let r: Rect = coppercraft_gerber::font::strokes(shown, t.height, t.mirror).into_iter().flat_map(|(a, b)| [a, b]).map(|p| pl.apply(t.at + p.rotated(t.angle))).collect();
+    let r: Rect = coppercraft_gerber::font::strokes_spaced(shown, t.height, t.mirror, t.font.altium_spacing()).into_iter().flat_map(|(a, b)| [a, b]).map(|p| pl.apply(t.at + p.rotated(t.angle))).collect();
     if r.is_empty() { Rect::new(pl.apply(t.at), pl.apply(t.at)) } else { r }
 }
 

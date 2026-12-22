@@ -533,7 +533,7 @@ pub(super) fn set_font(doc: &mut SchDoc, i: usize, font: &coppercraft_model::pcb
     let flag = |k: &str, j: i64| sheet.get_bool(&format!("{k}{j}")).unwrap_or(false);
     let cur_name = field("FONTNAME", cur);
     let (name, bold, italic) = match font {
-        TextFont::Stroke => ("Times New Roman".to_string(), false, false),
+        TextFont::Stroke | TextFont::StrokeAltium => ("Times New Roman".to_string(), false, false),
         TextFont::TrueType { family, bold, italic } if crate::family_of(&cur_name) == family.as_str() && !cur_name.is_empty() => (cur_name.clone(), *bold, *italic),
         TextFont::TrueType { family, bold, italic } => (altium_family(family).to_string(), *bold, *italic),
     };

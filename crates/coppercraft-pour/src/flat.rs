@@ -289,8 +289,8 @@ impl Flat<'_> {
             Kind::Text(t) if t.layer.is_copper() => {
                 // The box of what is plotted: an outline font can be much wider than the stroke font.
                 let (lo, hi, s) = match &t.font {
-                    TextFont::Stroke => {
-                        let w = coppercraft_model::stroke_font::width(&t.text, t.height);
+                    TextFont::Stroke | TextFont::StrokeAltium => {
+                        let w = coppercraft_model::stroke_font::width_spaced(&t.text, t.height, t.font.altium_spacing());
                         let (x0, x1) = if t.mirror { (-w, 0) } else { (0, w) };
                         // Strokes reach half their width past the glyph box.
                         (pt(x0, 0), pt(x1, t.height), t.stroke as f64 / 2.0)

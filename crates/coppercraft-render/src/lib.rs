@@ -851,7 +851,7 @@ pub fn draw_sheet(v: &mut View, sheet: &sch::Sheet) {
 fn text_box(font: &coppercraft_model::pcb::TextFont, text: &str, at: Point, height: Coord, angle: f64, anchor: (f64, f64)) -> Rect {
     match font {
         coppercraft_model::pcb::TextFont::TrueType { family, bold, italic } => coppercraft_gerber::ttf::placed(text, family, *bold, *italic, height, at, angle, anchor).iter().flat_map(|p| p.outline.iter().copied()).collect(),
-        coppercraft_model::pcb::TextFont::Stroke => text_segments(text, at, height, angle, false, anchor).iter().flat_map(|(a, b)| [*a, *b]).collect(),
+        coppercraft_model::pcb::TextFont::Stroke | coppercraft_model::pcb::TextFont::StrokeAltium => text_segments(text, at, height, angle, false, anchor).iter().flat_map(|(a, b)| [*a, *b]).collect(),
     }
 }
 
