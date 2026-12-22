@@ -155,7 +155,7 @@ fn update(s: &mut Session, targets: &[(usize, String)], part: Option<&Part>) -> 
     let set = s.command("pcb.component.set").expect("registered PCB component command").run;
     for (bi, d, part) in todo {
         let r = set(s, json!({"board": bi, "designator": d, "footprint": part}))?;
-        for w in r["warnings"].as_array().into_iter().flatten() {
+        for w in r["component"]["warnings"].as_array().into_iter().flatten() {
             if !warnings.contains(w) {
                 warnings.push(w.clone());
             }
