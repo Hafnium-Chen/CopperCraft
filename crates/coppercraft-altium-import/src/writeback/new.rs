@@ -9,7 +9,7 @@ use coppercraft_altium::pcb::{OutlineArc, OutlineVertex, PcbDoc, PropRecord, Rul
 use coppercraft_altium::sch::{Record, RecordType as T};
 use coppercraft_model::{Param, Project};
 use coppercraft_model::geom::{Placement, Point};
-use coppercraft_model::pcb::{Board, Edge, StackKind};
+use coppercraft_model::pcb::{Board, Edge, Kind as PcbKind, Layer, StackKind};
 use coppercraft_model::sch::{Component, Justify, Kind, LabelRoom, PinType, PortIo, PowerStyle, Shape, Sheet, Side};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -64,9 +64,13 @@ pub fn render_new(project: &Project) -> Result<(Vec<(String, Vec<u8>)>, Report),
             return Err(Error::Read { path: file.clone(), msg: format!("part {} has a Type or lock set, which Altium export cannot write yet (set Type back to Standard and unlock it with sch.set_property)", c.designator) });
         }
         let bytes = sheet_doc(sheet, &project.images, file, &renamed, &mut links, &mut report).map_err(|e| Error::Read { path: file.clone(), msg: e.to_string() })?;
+        report.warnings.extend(super::sch::off_sheet_warning(file, sheet));
         files.push((file.clone(), bytes));
     }
     for (board, file) in project.boards.iter().zip(&board_files) {
+        if !board.arrays.is_empty() {
+            report.warnings.push(format!("{file}: board {} is a panel, and only its own items are written, not the copies of the boards it embeds: add an Embedded Board Array of that board's .PcbDoc in Altium", board.name));
+        }
         let bytes = board_doc(board, &project.models, file, &links, &mut report).map_err(|msg| Error::Read { path: file.clone(), msg })?;
         files.push((file.clone(), bytes));
     }
@@ -130,6 +134,47 @@ fn copper(b: &Board) -> Result<Vec<CopperLayer>, String> {
     Ok(out)
 }
 
+/// Altium's internal planes are negative layers: they cannot hold the pours and tracks ours do.
+/// So a plane layer is written as a signal layer, with everything on it, and the report says so.
+fn planes_to_signal(b: &mut Board, file: &str, report: &mut Report) {
+    let mut moved = vec![];
+    let mut names = vec![];
+    for (p, l) in b.stack.layers.iter_mut().filter(|l| matches!(l.kind, StackKind::Signal | StackKind::Plane)).enumerate() {
+        if l.kind != StackKind::Plane {
+            continue;
+        }
+        l.kind = StackKind::Signal;
+        names.push(l.name.clone());
+        if let Some(old @ Layer::Plane(_)) = l.layer {
+            let new = Layer::Copper(p as u8);
+            l.layer = Some(new);
+            moved.push((old, new));
+        }
+    }
+    if names.is_empty() {
+        return;
+    }
+    report.warnings.push(format!("{file}: {} written as signal layers with their copper poured: Altium's internal plane layers cannot hold pours. Repour All in Altium after opening", names.join(", ")));
+    let to = |l: &mut Layer| {
+        if let Some(&(_, new)) = moved.iter().find(|m| m.0 == *l) {
+            *l = new;
+        }
+    };
+    for it in &mut b.items {
+        match &mut it.kind {
+            PcbKind::Track { layer, .. } | PcbKind::Arc { layer, .. } | PcbKind::Fill { layer, .. } | PcbKind::Region { layer, .. } => to(layer),
+            PcbKind::Pad(p) => to(&mut p.layer),
+            PcbKind::Text(t) => to(&mut t.layer),
+            PcbKind::Pour(p) => to(&mut p.layer),
+            PcbKind::Via(v) => {
+                to(&mut v.from);
+                to(&mut v.to);
+            }
+            PcbKind::Dimension(_) => {}
+        }
+    }
+}
+
 fn norm(a: f64) -> f64 {
     a.rem_euclid(360.0)
 }
@@ -159,15 +204,16 @@ fn outline(edges: &[Edge]) -> Vec<OutlineVertex> {
 }
 
 fn board_doc(b: &Board, models: &[coppercraft_model::Model], file: &str, links: &BTreeMap<String, String>, report: &mut Report) -> Result<Vec<u8>, String> {
-    let mut record = build::board_record(&copper(b)?, &outline(&b.outline));
+    // Every object is new: the board's own origins (if it was imported) point at another file.
+    let mut nb = b.clone();
+    nb.file = file.into();
+    planes_to_signal(&mut nb, file, report);
+    let mut record = build::board_record(&copper(&nb)?, &outline(&b.outline));
     crate::impedance::write_profiles(&mut record, &b.impedance);
     let mut doc = PcbDoc::blank(record);
     cutouts(b, &mut doc, report);
     classes(b, &mut doc, file);
     rules(b, &mut doc, file, report);
-    // Every object is new: the board's own origins (if it was imported) point at another file.
-    let mut nb = b.clone();
-    nb.file = file.into();
     for it in &mut nb.items {
         it.origin = None;
     }
@@ -682,7 +728,7 @@ impl W {
         self.push(r.done());
         let own = Some((me, c.part.max(1)));
         for p in &c.symbol.pins {
-            let electrical = [PinType::Input, PinType::Io, PinType::Output, PinType::OpenCollector, PinType::Passive, PinType::HiZ, PinType::OpenEmitter, PinType::Power].iter().position(|&t| t == p.electrical).unwrap_or(4);
+            let electrical = [PinType::Input, PinType::Io, PinType::Output, PinType::OpenCollector, PinType::Passive, PinType::HiZ, PinType::OpenEmitter, PinType::Power].iter().position(|&t| t == if p.electrical == PinType::PowerOutput { PinType::Power } else { p.electrical }).unwrap_or(4); // Altium has no Power Output
             let conglom = quarter(f.angle(p.angle)) | if p.hidden { 4 } else { 0 } | if p.hide_name { 0 } else { 8 } | if p.hide_number { 0 } else { 16 };
             let part = if p.part == 0 { c.part.max(1) } else { p.part };
             let r = R::new(T::Pin).owner(Some((me, part))).int("ELECTRICAL", electrical as i64).s("PINCONGLOMERATE", conglom).c("PINLENGTH", p.length).at(f.p(p.at)).text("NAME", &p.name).text("DESIGNATOR", &p.number);
@@ -958,6 +1004,20 @@ mod tests {
         b.extend([0; 24]);
         b.extend([0, 0, 255, 255, 0, 0, 0, 0]);
         b
+    }
+
+    #[test]
+    fn an_imported_internal_plane_is_written_as_a_signal_layer() {
+        use coppercraft_model::pcb::{LayerStack, RegionKind, StackLayer};
+        let layer = |l, kind| StackLayer { layer: Some(l), name: "L".into(), kind, thickness: 35_000, material: String::new(), dielectric_constant: None };
+        let region = coppercraft_model::pcb::Item { id: Default::default(), origin: None, net: None, kind: PcbKind::Region { layer: Layer::Plane(0), polygon: Default::default(), kind: RegionKind::Copper } };
+        let stack = LayerStack { layers: vec![layer(Layer::Copper(0), StackKind::Signal), layer(Layer::Plane(0), StackKind::Plane), layer(Layer::Copper(2), StackKind::Signal)] };
+        let mut b = Board { stack, items: vec![region.into()], ..Default::default() };
+        let mut report = Report::default();
+        planes_to_signal(&mut b, "t", &mut report);
+        assert_eq!((b.stack.layers[1].layer, b.stack.layers[1].kind), (Some(Layer::Copper(1)), StackKind::Signal));
+        assert!(matches!(b.items[0].kind, PcbKind::Region { layer: Layer::Copper(1), .. }));
+        assert_eq!(report.warnings.len(), 1);
     }
 
     #[test]

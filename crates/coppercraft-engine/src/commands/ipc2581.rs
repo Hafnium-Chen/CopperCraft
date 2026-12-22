@@ -2,6 +2,7 @@
 //! XML file that fabricators and assemblers read instead of Gerbers plus a BOM and pick and place.
 
 use super::design::project_dir;
+use super::objects::variant_or_active;
 use super::pdf::document_project;
 use crate::{Command, Error, params};
 use serde::Deserialize;
@@ -20,13 +21,14 @@ struct A {
     variant: Option<String>,
 }
 
-cmd!(EXPORT_IPC2581, "export.ipc2581", "IPC-2581", "Write board `board` as one IPC-2581 revision C file (XML, millimetres): the layer stackup, the copper, mask, paste and legend of every layer, drills and slots, the board profile, every component with its package and pins, the netlist, and the bill of materials with manufacturer part numbers (`variant` decides which parts are fitted). Many fabricators and assemblers take it instead of Gerbers plus a BOM and pick and place. `path` is an .xml file or a folder, relative to the project's folder; default `Project Outputs/<project>-IPC-2581C.xml`.", edits: false,
+cmd!(EXPORT_IPC2581, "export.ipc2581", "IPC-2581", "Write board `board` as one IPC-2581 revision C file (XML, millimetres): the layer stackup, the copper, mask, paste and legend of every layer, drills and slots, the board profile, every component with its package and pins, the netlist, and the bill of materials with manufacturer part numbers (`variant` decides which parts are fitted: default the active variant, \"\" for the base design). Many fabricators and assemblers take it instead of Gerbers plus a BOM and pick and place. `path` is an .xml file or a folder, relative to the project's folder; default `Project Outputs/<project>-IPC-2581C.xml`.", edits: false,
     example: json!({"board": 0, "path": "Project Outputs"}),
     run: |s, v| {
         let a: A = params("export.ipc2581", v)?;
-        let p = document_project(s);
+        let p = coppercraft_model::panel::flatten_project(&document_project(s), a.board).map_err(Error::Refused)?;
+        let variant = variant_or_active(&p, a.variant);
         let mut warnings = vec![];
-        let xml = coppercraft_outjob::ipc2581::write(&p, a.board, a.variant.as_deref(), &coppercraft_outjob::ipc2581::now(), &mut warnings).map_err(Error::Refused)?;
+        let xml = coppercraft_outjob::ipc2581::write(&p, a.board, variant.as_deref(), &coppercraft_outjob::ipc2581::now(), &mut warnings).map_err(Error::Refused)?;
         let base = s.path.as_deref().map(project_dir).unwrap_or_default();
         let path = match a.path {
             Some(p) if p.is_relative() => base.join(p),
@@ -39,7 +41,7 @@ cmd!(EXPORT_IPC2581, "export.ipc2581", "IPC-2581", "Write board `board` as one I
         }
         std::fs::write(&path, &xml).map_err(|e| Error::Refused(format!("could not write {}: {e}", path.display())))?;
         let b = &p.boards[a.board];
-        Ok(json!({"path": path, "bytes": xml.len(), "components": b.components.len(), "nets": xml.matches("<LogicalNet ").count(), "warnings": warnings}))
+        Ok(json!({"path": path, "bytes": xml.len(), "components": b.components.len(), "nets": xml.matches("<LogicalNet ").count(), "variant": variant, "warnings": warnings}))
     });
 
 #[cfg(test)]
@@ -68,6 +70,18 @@ mod tests {
         if let Some(xsd) = std::env::var_os("COPPERCRAFT_IPC2581_XSD") {
             let out = std::process::Command::new("xmllint").arg("--noout").arg("--schema").arg(xsd).arg(&path).output().unwrap();
             assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        }
+        // With no `variant` the active one is built, as the BOM and pick and place do; "" is the base design.
+        s.run("project.variant.add", json!({"name": "No LED"})).unwrap();
+        s.run("project.variant.fit", json!({"variant": "No LED", "designators": "D1", "fitted": false})).unwrap();
+        s.run("project.variant.set_active", json!({"variant": "No LED"})).unwrap();
+        for (more, fitted) in [(json!({}), false), (json!({"variant": ""}), true)] {
+            let r = s.run("export.ipc2581", more.clone()).unwrap();
+            let x = std::fs::read_to_string(&path).unwrap();
+            let d1 = x.split("<RefDes ").find(|t| t.starts_with("name=\"D1\"")).unwrap();
+            assert!(d1.contains(&format!("populate=\"{fitted}\"")) && r["variant"].is_null() == fitted, "{r} {d1:.200}");
+            let r = s.run("export.step", more).unwrap();
+            assert_eq!(std::fs::read_to_string(r["path"].as_str().unwrap()).unwrap().contains("'D1'"), fitted);
         }
         assert!(s.run("export.ipc2581", json!({"board": 3})).unwrap_err().to_string().contains("no board 3"));
         let _ = std::fs::remove_dir_all(&dir);

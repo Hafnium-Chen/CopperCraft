@@ -29,6 +29,8 @@ pub enum Error {
     Empty(String),
     #[error("sheet {0} was imported by an older CopperCraft, and writing it back would lose pictures and dates from the Altium file; import it again first (nothing was written)")]
     Reimport(String),
+    #[error("board {0} was imported by an older CopperCraft, and writing it back could move bottom-side courtyards between Mechanical 15 and 16 in the Altium file; import it again first (nothing was written)")]
+    ReimportBoard(String),
 }
 
 /// An imported project, and what could not be brought across.

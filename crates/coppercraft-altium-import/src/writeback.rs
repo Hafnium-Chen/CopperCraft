@@ -112,9 +112,16 @@ pub fn render(project: &Project, source: &Path) -> Result<(Vec<(String, Vec<u8>)
         {
             return Err(Error::Reimport(s.name.clone()));
         }
+        if ext(r) == "pcbdoc"
+            && let Some(b) = project.boards.iter().find(|b| b.file.eq_ignore_ascii_case(&name))
+            && b.imported < crate::sch::IMPORT_REV
+        {
+            return Err(Error::ReimportBoard(b.name.clone()));
+        }
     }
     let mut report = Report::default();
     report.warnings.extend(changed_params);
+    report.warnings.extend(documents_left_out(project, source, &rel));
     let mut files = vec![];
     for r in rel {
         let from = src_dir.join(&r);
@@ -146,6 +153,32 @@ pub fn render(project: &Project, source: &Path) -> Result<(Vec<(String, Vec<u8>)
         files.push((rel, out));
     }
     Ok((files, report))
+}
+
+/// Only the documents of `source` are written: name the sheets and boards it does not have, and
+/// its documents the design no longer has. A lone document as `source` speaks for its own kind.
+fn documents_left_out(project: &Project, source: &Path, rel: &[PathBuf]) -> Vec<String> {
+    let lone = ext(source);
+    let sheets = project.sheets.iter().map(|s| ("schdoc", "sheet", &s.file, &s.name));
+    let boards = project.boards.iter().map(|b| ("pcbdoc", "board", &b.file, &b.name));
+    let design: Vec<_> = sheets.chain(boards).filter(|d| lone == "prjpcb" || lone == d.0).collect();
+    let mut out: Vec<String> = design.iter()
+        .filter(|(_, _, file, _)| !rel.iter().any(|r| file_name(r).eq_ignore_ascii_case(file)))
+        .map(|(_, kind, file, name)| {
+            let doc = if file.is_empty() { name } else { file };
+            format!("{doc}: {kind} {name} is not in the Altium original, so it was not written: export.altium writes only the documents `source` has (add it in Altium, or export the whole design as new files with no `source`)")
+        })
+        .collect();
+    let listed = if lone == "prjpcb" { " and the .PrjPcb still lists it" } else { "" };
+    for r in rel.iter().filter(|r| matches!(ext(r).as_str(), "schdoc" | "pcbdoc")) {
+        let name = file_name(r);
+        let kind = ext(r);
+        let kept = project.sheets.iter().any(|s| kind == "schdoc" && s.file.eq_ignore_ascii_case(&name)) || project.boards.iter().any(|b| kind == "pcbdoc" && b.file.eq_ignore_ascii_case(&name));
+        if !kept {
+            out.push(format!("{name}: no longer in the design, but it was copied as the original has it{listed}: remove it in Altium"));
+        }
+    }
+    out
 }
 
 /// Every object of `b` that came from `file`, keyed by (stream, record), with the placement of
@@ -259,7 +292,7 @@ fn fields(cv: &Conv, it: &Item, pl: Option<Placement>) -> Result<Vec<f64>, Strin
         Kind::Text(t) => {
             let q = at(pl, t.at);
             let mirror = t.mirror ^ pl.is_some_and(|pl| pl.mirror);
-            vec![u(q.x), u(q.y), pl.map_or(t.angle, |pl| norm(t.angle + pl.rotation)), net, lay(t.layer)?, u(t.height), u(t.stroke), f64::from(u8::from(mirror))]
+            vec![u(q.x), u(q.y), pl.map_or(t.angle, |pl| norm(if pl.mirror { pl.rotation - t.angle } else { pl.rotation + t.angle })), net, lay(t.layer)?, u(t.height), u(t.stroke), f64::from(u8::from(mirror))]
         }
         Kind::Fill { layer, a, b, angle } => {
             let (mut a, mut b, mut ang) = (*a, *b, *angle);
@@ -701,14 +734,15 @@ fn carry(doc: &mut PcbDoc, cv: &Conv, ci: u16, m: Move, seen: &dyn Fn(u32) -> bo
             count(report, s);
         }
     }
-    let dr = m.new.rotation - m.old.rotation;
     for (i, t) in doc.texts_mut().iter_mut().enumerate() {
         if t.component() == Some(ci) && !seen(i as u32) {
             let (x, y) = m.p(f64::from(t.x()), f64::from(t.y()));
             t.set_x(x.round() as i32);
             t.set_y(y.round() as i32);
-            if dr != 0.0 {
-                t.set_rotation(norm(t.rotation() + dr));
+            // Record angles, not frame angles: this is also right for a text that changes side.
+            let turned = m.angle(t.rotation());
+            if turned != norm(t.rotation()) {
+                t.set_rotation(turned);
             }
             if flips {
                 t.set_mirrored(!t.mirrored());

@@ -38,6 +38,11 @@ pub fn route(kind: Kind) -> Dest {
     }
 }
 
+/// Whether a No ERC marker that names no kind silences a violation of `kind`.
+pub(super) fn generic_waives(kind: &str) -> bool {
+    matches!(kind, "unconnected_pin" | "single_pin_net")
+}
+
 #[derive(Clone, Debug)]
 pub struct Msg {
     pub no: u32,
@@ -56,8 +61,9 @@ pub struct Msg {
     pub at: Option<(usize, Point)>,
     /// Sheet index and place to cross probe to on the schematic (ERC rows).
     pub sch: Option<(coppercraft_model::Id, Point)>,
-    /// The ERC kind a No ERC marker at `sch` would waive, when the row is at a pin or an edge.
-    pub waive: Option<String>,
+    /// The ERC kind a No ERC marker at `sch` would waive and what the marker would sit on,
+    /// when the row is at a pin or an edge.
+    pub waive: Option<(String, String)>,
 }
 
 impl Msg {
@@ -451,9 +457,12 @@ impl Shell {
                         ui.ctx().copy_text(format!("{}\t{}\t{}\t{}\t{}\t{}\t{}{d}", m.class(), m.doc, m.source, m.text, clock(m.secs, off), date(m.secs, off), m.no));
                         ui.close();
                     }
-                    if let (Some((sheet, at)), Some(kind)) = (m.sch, &m.waive) {
-                        for (label, violation) in [("Place Specific No ERC for this violation", Some(kind)), ("Place Generic No ERC for this violation", None)] {
-                            if ui.button(label).clicked() {
+                    if let (Some((sheet, at)), Some((kind, place))) = (m.sch, &m.waive) {
+                        let specific = ("Place Specific No ERC for this violation", Some(kind), format!("Marks {place} only, for this kind of violation. Any other pin in the violation is still reported."));
+                        // ERC honours a generic marker for these kinds only.
+                        let generic = generic_waives(kind).then(|| ("Place Generic No ERC for this violation", None, format!("Marks {place} only, as deliberately left unconnected.")));
+                        for (label, violation, hover) in std::iter::once(specific).chain(generic) {
+                            if ui.button(label).on_hover_text(hover).clicked() {
                                 waive = Some((sheet, at, violation.cloned()));
                                 ui.close();
                             }
