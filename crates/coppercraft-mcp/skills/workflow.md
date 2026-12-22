@@ -516,6 +516,11 @@ It also names parts with a special Altium type (such as No BOM), which come in a
 13. **Recover after a crash.** The app autosaves to `.coppercraft/autosave/` (ignored by git). When `project.open`
     returns a `recovery` entry, `project.recover {}` restores the unsaved work, or `project.recover {"discard": true}`
     throws it away.
+- To change which library part a placed component is (other pins, other package), use
+  `sch.component.replace {"designators": ["R1"], "part": "RES-0805"}`. Read its `warnings`, `pins_off_wire`,
+  `pins_new_contacts`, `pins_added` and `pins_removed`, fix the wires, then run `pcb.update_from_schematic`,
+  which swaps the footprint (`swapped_footprints`). Your own parameters stay; order numbers and datasheet are
+  the new part's. `sch.tools.swap_parts` is the narrower one for parts with the same pins.
 
 ## Worked example: a powered LED
 

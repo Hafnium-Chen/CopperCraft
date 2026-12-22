@@ -103,6 +103,7 @@ pub const BUILT: &[&str] = &[
     "sch.tools.annotation.number_schematic_sheets",
     "sch.tools.footprint_manager",
     "sch.tools.component_rule_check",
+    "sch.component.replace",
     "sch.tools.swap_parts",
     "sch.tools.reset_unique_identifiers",
     "sch.design.make_schematic_library",
