@@ -464,3 +464,14 @@ fn kicad_plots_silkscreen_text_where_our_gerbers_do() {
     }
     assert!(wrong.is_empty(), "{} of {} texts moved:\n{}", wrong.len(), want.len(), wrong.join("\n"));
 }
+
+#[test]
+fn kicad_never_prints_a_reference_of_its_own() {
+    // A part whose designator is turned off has no silkscreen text, and our Gerbers print none.
+    let dir = temp_dir("reference");
+    let files = coppercraft_kicad::write_project(&project(), &dir, "demo").unwrap();
+    let board = std::fs::read_to_string(&files.boards[0]).unwrap();
+    let references: Vec<&str> = board.split("(property \"Reference\"").skip(1).map(|s| s.split("(property").next().unwrap()).collect();
+    assert_eq!(references.len(), 2);
+    assert!(references.iter().all(|r| r.contains("(hide yes)")), "{references:?}");
+}
