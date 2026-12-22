@@ -235,6 +235,8 @@ fn regular_port(r: &Record, fonts: &Fonts) -> Port {
         height: c(r, "HEIGHT"),
         vertical: (4..=7).contains(&int(r, "STYLE")),
         font: fonts.nth(r.get_i64("TEXTFONTID").or_else(|| r.get_i64("FONTID")).unwrap_or(0)),
+        style: [PortStyle::None, PortStyle::Left, PortStyle::Right, PortStyle::LeftRight][(int(r, "STYLE").rem_euclid(4)) as usize],
+        align: PortAlign::from_code(int(r, "ALIGNMENT")),
     }
 }
 

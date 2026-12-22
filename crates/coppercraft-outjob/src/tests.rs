@@ -533,3 +533,17 @@ fn schematic_pdf_page_setup_sets_paper_orientation_margins_and_colour() {
     let (colour, mono) = (streams(ColourSet::Colour), streams(ColourSet::Mono));
     assert_ne!(colour, mono);
 }
+
+#[test]
+fn the_bom_writes_tab_separated_text_and_html() {
+    use serde_json::json;
+    let mut s = coppercraft_engine::Session::default();
+    s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
+    s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": [0, 0], "designator": "R1", "value": "10k"})).unwrap();
+    for (format, needle) in [(BomFormat::Tsv, "R1\t10k"), (BomFormat::Html, "<td>R1</td><td>10k</td>")] {
+        let settings = BomSettings { format, columns: vec!["Designator".into(), "Value".into()], ..Default::default() };
+        let bytes = crate::outputs::bom(&s.project, None, None, &settings, &mut vec![]).unwrap();
+        let text = String::from_utf8(bytes).unwrap();
+        assert!(text.contains(needle), "{text}");
+    }
+}

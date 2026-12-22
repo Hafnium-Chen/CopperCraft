@@ -367,19 +367,33 @@ fn text_in(p: &egui::Painter, xf: &Xf, font: &coppercraft_model::pcb::TextFont, 
     };
     // egui's y alignment runs top down; ours is the fraction of the capitals above the baseline.
     let an: (f64, f64) = (frac(anchor.x()), 1.0 - frac(anchor.y()));
-    type Key = (String, String, bool, bool, Coord, Point, u64, u64, u64);
+    type Key = (String, String, bool, bool, Coord, u64, u64, u64);
+    type TextMesh = (Tess, coppercraft_model::geom::Rect);
     thread_local! {
-        static TTF: std::cell::RefCell<std::collections::HashMap<Key, std::rc::Rc<Tess>>> = Default::default();
+        static TTF: std::cell::RefCell<std::collections::HashMap<Key, std::rc::Rc<TextMesh>>> = Default::default();
     }
-    let key: Key = (s.to_string(), family.clone(), *bold, *italic, size, at, angle.to_bits(), an.0.to_bits(), an.1.to_bits());
-    let tess = TTF.with(|c| {
+    // Pin names, net labels and power names recur all over a sheet. Keep just the outline at
+    // its origin, then translate it to each placement after checking its actual glyph bounds.
+    let key: Key = (s.to_string(), family.clone(), *bold, *italic, size, angle.to_bits(), an.0.to_bits(), an.1.to_bits());
+    let cached = TTF.with(|c| {
         let mut c = c.borrow_mut();
         if c.len() > 20_000 {
             c.clear();
         }
-        c.entry(key).or_insert_with(|| std::rc::Rc::new(Tess::polygons(&coppercraft_gerber::ttf::placed(s, family, *bold, *italic, size, at, angle, an)))).clone()
+        c.entry(key).or_insert_with(|| {
+            let tess = Tess::polygons(&coppercraft_gerber::ttf::placed(s, family, *bold, *italic, size, pt(0, 0), angle, an));
+            let bounds = tess.pts.iter().copied().collect();
+            std::rc::Rc::new((tess, bounds))
+        }).clone()
     });
-    p.add(tess.mesh(xf, color));
+    let (tess, bounds) = cached.as_ref();
+    if tess.tris.is_empty() {
+        return;
+    }
+    let screen_bounds = egui::Rect::from_two_pos(xf.p(at + bounds.min), xf.p(at + bounds.max));
+    if p.clip_rect().intersects(screen_bounds) {
+        p.add(tess.mesh_at(xf, color, at));
+    }
 }
 
 // ---- schematic
@@ -510,10 +524,11 @@ fn sheet_items(
             }
             sch::Kind::PowerPort(pp) => power_port(p, xf, pp),
             sch::Kind::Port(port) => {
-                let a = xf.p(port.at);
-                let r = egui::Rect::from_min_size(a - vec2(0.0, xf.len(port.height) / 2.0), vec2(xf.len(port.width), xf.len(port.height)));
-                p.rect(r, 0.0, fill_rgb(PORT_FILL), Stroke::new(1.0 + glow_px(), rgb(PORT_LINE)), egui::StrokeKind::Middle);
-                text_in(p, xf, &port.font.face, port.at + coppercraft_model::geom::pt(look::TEXT_GAP, 0), &port.name, port.font.height(look::PORT_TEXT_H), Align2::LEFT_CENTER, 0.0, rgb(PORT_TEXT));
+                let outline: Vec<Pos2> = port.shape().iter().map(|q| xf.p(*q)).collect();
+                p.add(Shape::convex_polygon(outline, fill_rgb(PORT_FILL), Stroke::new(1.0 + glow_px(), rgb(PORT_LINE))));
+                let (at, angle, anchor) = port.text_place(look::TEXT_GAP);
+                let align = [Align2::LEFT_CENTER, Align2::CENTER_CENTER, Align2::RIGHT_CENTER][if anchor < 0.25 { 0 } else if anchor < 0.75 { 1 } else { 2 }];
+                text_in(p, xf, &port.font.face, at, &port.name, port.font.height(look::PORT_TEXT_H), align, angle, rgb(PORT_TEXT));
             }
             sch::Kind::SheetSymbol(s) => {
                 let r = egui::Rect::from_two_pos(xf.p(s.at), xf.p(s.at + coppercraft_model::geom::pt(s.size.x, -s.size.y)));
@@ -1146,7 +1161,11 @@ impl Tess {
     }
 
     fn mesh(&self, xf: &Xf, c: Color32) -> Shape {
-        let vertices = self.pts.iter().map(|q| egui::epaint::Vertex { pos: xf.p(*q), uv: egui::epaint::WHITE_UV, color: c }).collect();
+        self.mesh_at(xf, c, pt(0, 0))
+    }
+
+    fn mesh_at(&self, xf: &Xf, c: Color32, at: Point) -> Shape {
+        let vertices = self.pts.iter().map(|q| egui::epaint::Vertex { pos: xf.p(at + *q), uv: egui::epaint::WHITE_UV, color: c }).collect();
         Shape::mesh(egui::Mesh { indices: self.tris.clone(), vertices, ..Default::default() })
     }
 }
@@ -1178,7 +1197,11 @@ fn bounds(k: &pcb::Kind, t: Option<&Tess>) -> coppercraft_model::geom::Rect {
         pcb::Kind::Pad(p) => at(p.at, (p.size.x as f64).hypot(p.size.y as f64) as Coord / 2 + 1),
         pcb::Kind::Fill { a, b, .. } => Rect::new(*a, *b),
         pcb::Kind::Region { polygon, .. } => of(&polygon.outline),
-        pcb::Kind::Text(t) => text_box(t),
+        pcb::Kind::Text(text) => t.map_or_else(|| text_box(text), |tess| {
+            let r = of(&tess.pts);
+            let r = if r.is_empty() { Rect::new(text.at, text.at) } else { r };
+            r.inflate(text.stroke / 2 + 1)
+        }),
         pcb::Kind::Pour(p) => of(&p.outline).union(t.map_or(Rect::EMPTY, |t| of(&t.pts))),
         pcb::Kind::Dimension(d) => d.bbox(),
     }
@@ -1201,6 +1224,11 @@ impl BoardCache {
                 pcb::Kind::Arc { arc, .. } => Some(Tess { pts: arc.flatten(2_540), tris: vec![] }),
                 pcb::Kind::Region { polygon, .. } => Some(Tess::polygons([polygon])),
                 pcb::Kind::Pour(p) => Some(Tess::polygons(&p.fill)),
+                pcb::Kind::Text(t) if t.font.is_stroke() => Some(Tess {
+                    pts: coppercraft_gerber::font::board_text(t).into_iter().flat_map(|(a, b)| [a, b]).collect(),
+                    tris: vec![],
+                }),
+                pcb::Kind::Text(t) => Some(Tess::polygons(&coppercraft_gerber::font::board_outline(t))),
                 _ => None,
             })
             .collect();
@@ -1514,7 +1542,7 @@ fn prim(p: &egui::Painter, xf: &Xf, k: &pcb::Kind, tess: Option<&Tess>, c: Color
         }
         // TrueType text fills the outlines the Gerber plots as regions.
         pcb::Kind::Text(t) if !t.font.is_stroke() && xf.len(t.height) >= 2.0 => {
-            p.add(Tess::polygons(&coppercraft_gerber::font::board_outline(t)).mesh(xf, c));
+            p.add(tess.map_or_else(|| Tess::polygons(&coppercraft_gerber::font::board_outline(t)).mesh(xf, c), |t| t.mesh(xf, c)));
         }
         // The stroke font the Gerber plots, so bottom text shows mirrored and every text sits
         // where the fab will print it.
@@ -1523,13 +1551,22 @@ fn prim(p: &egui::Painter, xf: &Xf, k: &pcb::Kind, tess: Option<&Tess>, c: Color
             // corner spikes where the strokes of a curve meet.
             let stroke = Stroke::new(xf.len(t.stroke).max(1.0), c);
             let mut last = None;
-            for (a, b) in coppercraft_gerber::font::board_text(t) {
+            let mut draw = |a, b| {
                 let (a, b) = (xf.p(a), xf.p(b));
                 p.line_segment([a, b], stroke);
                 for q in [a, b].into_iter().filter(|q| last != Some(*q)) {
                     p.circle_filled(q, stroke.width / 2.0, c);
                 }
                 last = Some(b);
+            };
+            if let Some(tess) = tess {
+                for pair in tess.pts.chunks_exact(2) {
+                    draw(pair[0], pair[1]);
+                }
+            } else {
+                for (a, b) in coppercraft_gerber::font::board_text(t) {
+                    draw(a, b);
+                }
             }
         }
         pcb::Kind::Text(_) => {}
@@ -1737,10 +1774,19 @@ pub fn pin_ends(sheet: &sch::Sheet) -> Vec<Point> {
 
 /// Every pad on a board: centre, half its larger side, and net.
 pub fn pads(b: &pcb::Board) -> Vec<(Point, Coord, Option<pcb::NetId>)> {
-    primitives(b).into_iter().filter_map(|(_, k, net)| match k {
-        pcb::Kind::Pad(p) => Some((p.at, p.size.x.max(p.size.y) / 2, net)),
+    let half = |pad: &pcb::Pad| pad.size.x.max(pad.size.y) / 2;
+    let free = b.items.iter().filter_map(|i| match &i.kind {
+        pcb::Kind::Pad(pad) => Some((pad.at, half(pad), i.net)),
         _ => None,
-    }).collect()
+    });
+    let placed = b.components.iter().flat_map(|c| {
+        let xf = c.placement.xf();
+        c.footprint.items.iter().filter_map(move |i| match &i.kind {
+            pcb::Kind::Pad(pad) => Some((xf.apply(pad.at), half(pad), pad.net.or(i.net))),
+            _ => None,
+        })
+    });
+    free.chain(placed).collect()
 }
 
 /// Every place a track may start or end on copper: pads, vias and track ends, each with the
@@ -1858,26 +1904,92 @@ pub fn board_item_box(b: &pcb::Board, id: u64) -> Option<coppercraft_model::geom
     })
 }
 
+/// The outlines that are expensive to build when picking on a dense board. Their geometry
+/// depends on the committed board, and the selection filter is applied at query time.
+#[derive(Default)]
+pub struct BoardPickCache {
+    key: Option<(u64, usize)>,
+    text: std::collections::HashMap<u64, PickOutline>,
+    parts: std::collections::HashMap<u64, PickOutline>,
+}
+
+struct PickOutline {
+    ring: Vec<Point>,
+    bounds: coppercraft_model::geom::Rect,
+}
+
+impl PickOutline {
+    fn new(ring: Vec<Point>) -> Self {
+        let bounds = ring.iter().copied().collect();
+        Self { ring, bounds }
+    }
+
+    fn near(&self, q: Point, tol: Coord) -> bool {
+        self.bounds.inflate(tol).contains(q) && shape::near(&self.ring, q, tol)
+    }
+}
+
+impl BoardPickCache {
+    pub fn update(&mut self, edits: u64, index: usize, b: &pcb::Board) {
+        let key = (edits, index);
+        if self.key == Some(key) {
+            return;
+        }
+        self.key = Some(key);
+        self.text = b.items.iter().filter_map(|i| {
+            if let pcb::Kind::Text(t) = &i.kind {
+                Some((i.id.0, PickOutline::new(text_ring(t))))
+            } else {
+                None
+            }
+        }).collect();
+        self.parts = b.components.iter().filter_map(|c| {
+            let rings = shape::component_rings(c, 0);
+            (!rings.is_empty()).then(|| (c.id.0, PickOutline::new(shape::hull(&rings))))
+        }).collect();
+    }
+}
+
 /// The board item or component at `q`: vias and tracks first, then footprints.
 pub fn pick_board(b: &pcb::Board, q: Point, tol: Coord) -> Option<u64> {
+    pick_board_filtered(b, None, q, tol, true, |_| true)
+}
+
+pub fn pick_board_filtered(
+    b: &pcb::Board, cache: Option<&BoardPickCache>, q: Point, tol: Coord,
+    components: bool, item_enabled: impl Fn(&pcb::Kind) -> bool,
+) -> Option<u64> {
+    let items = || b.items.iter().rev().filter(|i| item_enabled(&i.kind));
     // A click on the via itself picks it even when a newer track ends on top of it.
-    if let Some(via) = b.items.iter().rev().find(|i| {
+    if let Some(via) = items().find(|i| {
         matches!(&i.kind, pcb::Kind::Via(v) if q.distance(v.at) <= (v.diameter / 2) as f64)
     }) {
         return Some(via.id.0);
     }
-    let item = b.items.iter().rev().find(|i| match &i.kind {
+    let item = items().find(|i| match &i.kind {
         pcb::Kind::Track { a, b, width, .. } => seg_dist(q, *a, *b) <= (width / 2 + tol) as f64,
         pcb::Kind::Via(v) => q.distance(v.at) <= (v.diameter / 2 + tol) as f64,
         pcb::Kind::Pour(_) | pcb::Kind::Region { .. } => false,
         pcb::Kind::Arc { arc, width, .. } if !arc.is_circle() => inside(&shape::arc_band(arc, width / 2 + tol), q),
         pcb::Kind::Arc { arc, width, .. } => (q.distance(arc.centre) - arc.radius as f64).abs() <= (width / 2 + tol) as f64,
-        pcb::Kind::Text(t) => shape::near(&text_ring(t), q, tol),
+        pcb::Kind::Text(t) => cache.and_then(|cache| cache.text.get(&i.id.0))
+            .map_or_else(|| shape::near(&text_ring(t), q, tol), |outline| outline.near(q, tol)),
         k => shape::item_rings(k, 0).is_some_and(|rs| rs.iter().any(|r| shape::near(r, q, tol))),
     });
     item.map(|i| i.id.0)
-        .or_else(|| b.components.iter().rev().find(|c| shape::component_near(c, q, tol)).map(|c| c.id.0))
-        .or_else(|| b.items.iter().rev().find(|i| matches!(&i.kind, pcb::Kind::Pour(p) if inside(&p.outline, q))).map(|i| i.id.0))
+        .or_else(|| {
+            if !components {
+                return None;
+            }
+            b.components.iter().rev().find(|c| {
+                match cache {
+                    Some(cache) => cache.parts.get(&c.id.0)
+                        .map_or_else(|| q.distance(c.placement.at) <= tol as f64, |outline| outline.near(q, tol)),
+                    None => shape::component_near(c, q, tol),
+                }
+            }).map(|c| c.id.0)
+        })
+        .or_else(|| items().find(|i| matches!(&i.kind, pcb::Kind::Pour(p) if inside(&p.outline, q))).map(|i| i.id.0))
 }
 
 /// Whether `q` is inside the closed polygon `pts` (even-odd rule).
@@ -1966,6 +2078,26 @@ mod tests {
         let mut shapes = vec![];
         out.shapes.into_iter().for_each(|cs| flat(cs.shape, &mut shapes));
         shapes
+    }
+
+    #[test]
+    fn truetype_text_reuses_outlines_across_visible_and_clipped_placements() {
+        let xf = Xf { screen: Pos2::new(250.0, 250.0), centre: Pos2::ZERO, zoom: 1.0 };
+        let font = pcb::TextFont::TrueType { family: "Liberation Sans".into(), bold: false, italic: false };
+        let meshes = scene(|p| {
+            let p = p.with_clip_rect(egui::Rect::from_center_size(xf.screen, vec2(300.0, 300.0)));
+            for at in [pt(0, 0), pt(1_000_000, 0), pt(40_000_000, 0)] {
+                text_in(&p, &xf, &font, at, "TEST", 1_000_000, Align2::CENTER_CENTER, 20.0, Color32::WHITE);
+            }
+        });
+        let meshes: Vec<_> = meshes.iter().filter_map(|shape| if let Shape::Mesh(mesh) = shape { Some(mesh) } else { None }).collect();
+        assert_eq!(meshes.len(), 2);
+        assert_eq!(meshes[0].indices, meshes[1].indices);
+        let dx = xf.len(1_000_000);
+        for (first, second) in meshes[0].vertices.iter().zip(&meshes[1].vertices) {
+            assert!((second.pos.x - first.pos.x - dx).abs() < 0.01);
+            assert_eq!(first.pos.y, second.pos.y);
+        }
     }
 
     #[test]
@@ -2380,6 +2512,31 @@ mod tests {
         let hole = foreground.iter().position(|s| matches!(s, Shape::Circle(c) if c.fill == rgb(0x404040))).unwrap();
         assert!(mask < hole, "the drill stays visible through later layers");
         assert!(hole < label(&foreground, "Via").unwrap(), "a via label remains legible over its drill hole");
+    }
+
+    #[test]
+    fn cached_picking_obeys_the_filter_and_tracks_edits() {
+        let text = pcb::Text {
+            layer: pcb::Layer::TopOverlay, at: pt(0, 0), text: "TEST".into(),
+            height: 1_000_000, stroke: 100_000, angle: 30.0, mirror: false, font: Default::default(),
+        };
+        let mut board = pcb::Board {
+            items: vec![pcb::Item { id: coppercraft_model::Id(11), origin: None, net: None, kind: pcb::Kind::Text(text) }],
+            ..Default::default()
+        };
+        let mut cache = BoardPickCache::default();
+        cache.update(0, 0, &board);
+        let q = pt(0, 0);
+        let tol = 250_000;
+        assert_eq!(pick_board(&board, q, tol), Some(11));
+        assert_eq!(pick_board_filtered(&board, Some(&cache), q, tol, true, |_| true), Some(11));
+        assert_eq!(pick_board_filtered(&board, Some(&cache), q, tol, true, |_| false), None);
+        if let pcb::Kind::Text(t) = &mut board.items[0].kind {
+            t.at = pt(10_000_000, 0);
+        }
+        cache.update(1, 0, &board);
+        assert_eq!(pick_board_filtered(&board, Some(&cache), q, tol, true, |_| true), None);
+        assert_eq!(pick_board_filtered(&board, Some(&cache), pt(10_000_000, 0), tol, true, |_| true), Some(11));
     }
 
     #[test]

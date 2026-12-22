@@ -463,7 +463,7 @@ fn write_item(doc: &mut SchDoc, kids: &[Vec<usize>], i: usize, was: &Kind, now: 
             }
         }
         (Kind::Port(a), Kind::Port(b)) => {
-            if (a.width, a.height, a.vertical) != (b.width, b.height, b.vertical) {
+            if (a.width, a.height, a.vertical, a.style, a.align) != (b.width, b.height, b.vertical, b.style, b.align) {
                 return Err("port sizes and styles");
             }
             move_at(r, b.at - a.at);
@@ -671,6 +671,8 @@ fn add(doc: &mut SchDoc, kids: &[Vec<usize>], refs: &[(usize, &Item)], it: &Kind
             set_at(&mut r, p.at);
             put_text(&mut r, "NAME", &p.name)?;
             set_int(&mut r, "IOTYPE", index_of(&IO, &p.io));
+            set_int(&mut r, "STYLE", p.style_code());
+            set_int(&mut r, "ALIGNMENT", p.align.code());
             set_coord(&mut r, "WIDTH", e5(p.width));
             set_coord(&mut r, "HEIGHT", e5(p.height));
         }
@@ -762,6 +764,12 @@ pub(super) fn write_sheet(project: &Project, sheet: &Sheet, doc: &mut SchDoc, re
         }
         if k.0 != "FileHeader" {
             *stuck.entry("harness objects").or_default() += 1;
+            continue;
+        }
+        if let (Kind::Port(a), Kind::Port(b)) = (&was.kind, &it.kind)
+            && (a.width, a.height, a.vertical, a.style, a.align) != (b.width, b.height, b.vertical, b.style, b.align)
+        {
+            report.warnings.push(format!("{file}: port {} was not written back (size, style or alignment changed on an existing port, which is not written to SchDoc yet; its other edits, such as a rename, were skipped too). Edit them in Altium, or delete the port and place a new one", a.name));
             continue;
         }
         let snapshot = doc.header.records.clone();

@@ -99,7 +99,9 @@
             ],
             "file": "{project}-BOM-JLCPCB.csv",
             "format": "csv",
-            "group": true
+            "group": true,
+            "include_not_fitted": false,
+            "sort": []
           }
         },
         {

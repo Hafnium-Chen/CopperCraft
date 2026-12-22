@@ -8,6 +8,7 @@ pub(super) use board::layer_looks;
 mod files;
 mod impedance;
 mod library;
+mod navigator;
 pub(super) use library::{PartDrag, footprint_preview};
 mod objects;
 mod params;
@@ -83,6 +84,13 @@ pub struct State {
     pcb_mode: PcbMode,
     /// List panels show only the selection.
     list_selected: bool,
+    /// Schematic Navigator: the documents view (index into `navigator::VIEWS`), Interactive Navigation and the Zooming highlight method.
+    nav_view: usize,
+    nav_interactive: bool,
+    nav_zoom: bool,
+    /// Compiled once per edit: the Navigator's rows for (edit count, view), and Interactive Navigation's net for (edit count, sheet, item).
+    nav_cache: Option<((u64, usize), Result<serde_json::Value, String>)>,
+    net_cache: Option<((u64, usize, u64), Result<serde_json::Value, String>)>,
     filter: String,
     pub show: Show,
     drc: Option<Vec<Found>>,
@@ -90,11 +98,6 @@ pub struct State {
     git: Option<files::Git>,
     /// Text of the table cell being edited, by cell key.
     cells: HashMap<String, String>,
-    /// Parameter Manager: the filter text, the sorted column and its direction (true = ascending),
-    /// and the column being renamed with the name typed so far.
-    param_filter: String,
-    param_sort: Option<(usize, bool)>,
-    param_rename: Option<(String, String)>,
     /// Sheets and boards (by Id) whose tabs the user closed.
     closed: std::collections::HashSet<u64>,
     /// The document being renamed in the Projects tree, and the name typed so far.
@@ -190,7 +193,6 @@ impl Shell {
             "view.panel.pcb" => self.pn_pcb(ui),
             "view.panel.pcb_list" => self.pn_pcb_list(ui),
             "view.panel.sch_list" => self.pn_sch_list(ui),
-            "view.panel.parameter_manager" => self.pn_parameters(ui),
             "view.panel.view_configuration" => self.pn_view_config(ui, true),
             "view.panel.layers" => self.pn_view_config(ui, false),
             "view.panel.net_classes" => self.pn_classes(ui),
@@ -271,6 +273,7 @@ impl Shell {
         for p in list.split(',').map(str::trim).filter(|p| !p.is_empty()) {
             match p {
                 "popup" => self.pn.popup = true,
+                "pm:ok" => self.pm_dev_ok(),
                 "components" => self.pn.pcb_mode = PcbMode::Components,
                 "classes" => self.pn.pcb_mode = PcbMode::NetClasses,
                 p if p.starts_with("query:") => {

@@ -4,6 +4,8 @@
 
 mod accel;
 mod annotation;
+mod back_annotate;
+mod param_manager;
 mod autopanel;
 mod dev;
 mod doc_tabs;
@@ -219,6 +221,7 @@ pub struct Shell {
     drag_view: Option<(coppercraft_model::geom::Point, coppercraft_model::Project)>,
     /// The active board, ready to draw; rebuilt when the design or the view filters change.
     board_cache: view::BoardCache,
+    board_pick_cache: std::cell::RefCell<view::BoardPickCache>,
     sheet_cache: view::SheetCache,
     /// The last board the ratsnest was worked out for, and its connections.
     rats: Option<(pcb::Board, Vec<coppercraft_drc::Rat>)>,
@@ -271,6 +274,8 @@ pub struct Shell {
     np: new_project::Dialog,
     /// Schematic annotation preview.
     annotation: Option<annotation::Annotation>,
+    back_annotate: Option<back_annotate::BackAnnotate>,
+    param_manager: Option<param_manager::ParamManager>,
     /// Tools > Preferences (shell/prefs.rs).
     prefs_ui: prefs::Dialog,
     /// Board editing tools and dialogs (shell/board_edit.rs).
@@ -314,6 +319,7 @@ impl Shell {
             drag: None,
             drag_view: None,
             board_cache: view::BoardCache::default(),
+            board_pick_cache: Default::default(),
             sheet_cache: view::SheetCache::default(),
             rats: None,
             drc: None,
@@ -343,6 +349,8 @@ impl Shell {
             home: home::State::new(home::at_start(open.is_some())),
             np: Default::default(),
             annotation: None,
+            back_annotate: None,
+            param_manager: None,
             prefs_ui: Default::default(),
             be: Default::default(),
             rep: Default::default(),
@@ -383,6 +391,7 @@ impl Shell {
     fn replace_project_session(&mut self, mut session: Session) {
         session.track_document_saves();
         self.session = session;
+        self.v3_reset();
         self.docs.clear();
         self.closed_part_tabs.clear();
         self.cancel_pending_tab_close();
@@ -397,6 +406,8 @@ impl Shell {
 
     fn reset_project_references(&mut self) {
         self.sheet_cache = Default::default();
+        self.board_cache = Default::default();
+        self.board_pick_cache = Default::default();
         self.cross.netlist = None;
         self.st.hierarchy_parents.clear();
         self.st.symbol_menu = None;
@@ -410,6 +421,7 @@ impl Shell {
 
     fn refresh_project_references(&mut self, previous_generation: u64, previous_replacement: u64) {
         if self.session.project_replacement() != previous_replacement {
+            self.v3_reset();
             self.docs.clear();
             self.closed_part_tabs.clear();
             self.cancel_pending_tab_close();
@@ -560,6 +572,8 @@ impl Shell {
             }
             "sch.tools.annotate" => return self.show_annotation(annotation::Scope::Unnumbered),
             "sch.tools.annotation.force_annotate_all_schematics" => return self.show_annotation(annotation::Scope::All),
+            "sch.tools.annotation.back_annotate_schematics" => return self.show_back_annotate(false),
+            "sch.tools.annotation.import_component_designators" => return self.show_back_annotate(true),
             "sch.tools.annotate_schematic_quietly" => {
                 self.engine("sch.tools.annotate", json!({}));
                 return;
@@ -1205,6 +1219,8 @@ impl eframe::App for Shell {
         self.new_project_dialog(&ctx);
         self.prefs_dialog(&ctx);
         self.annotation_dialog(&ctx);
+        self.back_annotate_dialog(&ctx);
+        self.param_manager_dialog(&ctx);
         if self.home_page(ui) {
             self.finish_key_save(&ctx);
             return;
@@ -1224,7 +1240,9 @@ impl eframe::App for Shell {
                     }
                     let t = std::time::Instant::now();
                     this.canvas(ui, over_panel);
-                    if let Some(f) = this.dev.fps.as_mut().filter(|_| this.dev.frame > 5) {
+                    if this.dev.frame > 5 && !this.v3_benchmark_waiting()
+                        && let Some(f) = this.dev.fps.as_mut()
+                    {
                         f.canvas.push(t.elapsed().as_secs_f32() * 1000.0);
                     }
                 });
