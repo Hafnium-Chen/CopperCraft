@@ -206,7 +206,7 @@ fn by_origin<'a>(b: &'a Board, file: &str) -> BTreeMap<(String, u32), (&'a Item,
             out.entry((stream.clone(), *index)).or_insert((it, pl));
         }
     };
-    b.items.iter().for_each(|it| add(it, None));
+    b.items.iter().chain(&b.shelved).for_each(|it| add(it, None));
     for c in &b.components {
         c.footprint.items.iter().for_each(|it| add(it, Some(c.placement.xf())));
     }
@@ -906,6 +906,51 @@ fn write_pour(doc: &mut PcbDoc, cv: &Conv, i: usize, (now, net): (&Pour, Option<
     any
 }
 
+/// Pours shelved or restored since the import: SHELVED follows, and a shelved polygon's poured
+/// copper is taken out of the file. Returns the polygons it wrote.
+fn write_shelf(board: &Board, reference: &Board, doc: &mut PcbDoc, file: &str, report: &mut Report) -> Vec<u32> {
+    let shelf = |b: &Board| -> std::collections::BTreeSet<u32> { b.shelved.iter().filter_map(|it| it.origin.as_ref().filter(|o| o.file == file && o.stream == "Polygons6").map(|o| o.index)).collect() };
+    let (now, was) = (shelf(board), shelf(reference));
+    let mut wrote = vec![];
+    for (i, shelved) in now.difference(&was).map(|&i| (i, true)).chain(was.difference(&now).map(|&i| (i, false))) {
+        let Some((pour, _)) = board.items.iter().chain(&board.shelved).find_map(|it| match (&it.kind, &it.origin) {
+            (Kind::Pour(p), Some(o)) if o.file == file && o.stream == "Polygons6" && o.index == i => Some((p, it)),
+            _ => None,
+        }) else {
+            continue; // Deleted, which is warned about with the other deletions.
+        };
+        // An import from before there was a shelf holds it on the board, empty and never poured.
+        if !shelved && pour.fill.is_empty() && pour.poured == 0 {
+            continue;
+        }
+        let k = i as usize;
+        if k >= doc.polygons().len() {
+            continue;
+        }
+        set_bool(&mut doc.polygons_mut()[k], "SHELVED", shelved);
+        wrote.push(i);
+        let name = &pour.name;
+        if !shelved {
+            report.warnings.push(format!("{file}: polygon {name} was restored, and its fill is not written back: repour it in Altium (Tools > Polygon Pours > Repour All) before making outputs"));
+            continue;
+        }
+        let mine = Some(i as u16);
+        for stream in ["Regions6", "ShapeBasedRegions6"] {
+            let rs = if stream == "Regions6" { doc.regions() } else { doc.shape_regions() };
+            let idx: Vec<usize> = rs.iter().enumerate().filter(|(_, r)| r.polygon() == mine).map(|(n, _)| n).collect();
+            if !idx.is_empty() {
+                *report.deleted.entry(stream.into()).or_default() += idx.len();
+                delete(doc, stream, &idx);
+            }
+        }
+        // A hatched polygon's copper is tracks and arcs, imported as their own objects.
+        if doc.tracks().iter().any(|t| t.polygon() == mine) || doc.arcs().iter().any(|a| a.polygon() == mine) {
+            report.warnings.push(format!("{file}: polygon {name} is shelved, but its hatching tracks are still in the file: shelve it in Altium too (Tools > Polygon Pours)"));
+        }
+    }
+    wrote
+}
+
 /// Patch `doc` so it matches `board`, recording what changed in `report`.
 fn write_board(board: &Board, sheets: &[Shared<Sheet>], doc: &mut PcbDoc, file: &str, report: &mut Report) {
     let mut scratch = Project::new("reference");
@@ -946,6 +991,7 @@ fn write_board(board: &Board, sheets: &[Shared<Sheet>], doc: &mut PcbDoc, file: 
     }
 
     let mut skipped: BTreeMap<String, usize> = BTreeMap::new();
+    let mut written_pours = std::collections::BTreeSet::new();
     for (key, &(it, pl)) in &cur {
         let Some(&(was, wpl)) = old.get(key) else { continue };
         if it.kind == was.kind && it.net == was.net && pl == wpl {
@@ -961,6 +1007,7 @@ fn write_board(board: &Board, sheets: &[Shared<Sheet>], doc: &mut PcbDoc, file: 
         {
             if write_pour(doc, &cv, key.1 as usize, (a, it.net), (b, was.net), file, report) {
                 *report.changed.entry(stream.into()).or_default() += 1;
+                written_pours.insert(key.1);
             }
             continue;
         }
@@ -1051,6 +1098,11 @@ fn write_board(board: &Board, sheets: &[Shared<Sheet>], doc: &mut PcbDoc, file: 
         *report.deleted.entry(stream.into()).or_default() += idx.len();
         delete(doc, stream, &idx);
     }
+    for i in write_shelf(board, &reference, doc, file, report) {
+        if !written_pours.contains(&i) {
+            *report.changed.entry("Polygons6".into()).or_default() += 1;
+        }
+    }
     add_new(board, doc, &cv, report, file);
 }
 
@@ -1103,6 +1155,8 @@ fn delete(doc: &mut PcbDoc, stream: &str, idx: &[usize]) {
         "Pads6" => remove_at(doc.pads_mut(), &set),
         "Fills6" => remove_at(doc.fills_mut(), &set),
         "Texts6" => remove_at(doc.texts_mut(), &set),
+        "Regions6" => remove_at(doc.regions_mut(), &set),
+        "ShapeBasedRegions6" => remove_at(doc.shape_regions_mut(), &set),
         _ => return,
     }
     let obj = object_id(stream);
@@ -1191,7 +1245,7 @@ fn add_new(board: &Board, doc: &mut PcbDoc, cv: &Conv, report: &mut Report, file
     let mut regions = 0;
     for it in board.items.iter().filter(|it| it.origin.is_none()) {
         match &it.kind {
-            Kind::Pour(p) => add_pour(doc, cv, p, it.net, file, report),
+            Kind::Pour(p) => add_pour(doc, cv, p, it.net, false, file, report),
             Kind::Region { .. } => regions += 1,
             _ => {
                 if let Err(e) = add_item(doc, cv, it, None, file) {
@@ -1200,6 +1254,11 @@ fn add_new(board: &Board, doc: &mut PcbDoc, cv: &Conv, report: &mut Report, file
                     *report.added.entry(stream_of(&it.kind).into()).or_default() += 1;
                 }
             }
+        }
+    }
+    for it in board.shelved.iter().filter(|it| it.origin.is_none()) {
+        if let Kind::Pour(p) = &it.kind {
+            add_pour(doc, cv, p, it.net, true, file, report);
         }
     }
     for c in board.components.iter().filter(|c| c.origin.is_none()) {
@@ -1406,7 +1465,7 @@ pub(crate) fn altium_id(native: &str) -> String {
 
 /// Append a new pour as a Polygons6 record. Altium pours it on the next repour, so the report
 /// asks for one.
-fn add_pour(doc: &mut PcbDoc, cv: &Conv, p: &Pour, net: Option<NetId>, file: &str, report: &mut Report) {
+fn add_pour(doc: &mut PcbDoc, cv: &Conv, p: &Pour, net: Option<NetId>, shelved: bool, file: &str, report: &mut Report) {
     let warn = |report: &mut Report, msg: &str| report.warnings.push(format!("{file}: new polygon {} {msg}", p.name));
     let Some(layer) = cv.layer(p.layer).map(|l| AL::from_id(l as u8)).and_then(v7_name) else {
         return warn(report, "is not on a signal layer and was not written");
@@ -1431,7 +1490,7 @@ fn add_pour(doc: &mut PcbDoc, cv: &Conv, p: &Pour, net: Option<NetId>, file: &st
         ("HATCHSTYLE", "Solid".into()),
         ("USEOCTAGONS", "FALSE".into()),
         ("MINPRIMLENGTH", "3mil".into()),
-        ("SHELVED", "FALSE".into()),
+        ("SHELVED", tf(shelved).into()),
         ("REMOVEISLANDSBYAREA", "TRUE".into()),
         ("ISLANDAREATHRESHOLD", "2500000000".into()),
         ("NAME", if p.name.is_ascii() { p.name.clone() } else { format!("Polygon {}", doc.polygons().len()) }),
@@ -1451,7 +1510,9 @@ fn add_pour(doc: &mut PcbDoc, cv: &Conv, p: &Pour, net: Option<NetId>, file: &st
     }
     doc.polygons_mut().push(PropRecord::from_pairs(&kv));
     *report.added.entry("Polygons6".into()).or_default() += 1;
-    warn(report, "has no fill yet: pour it in Altium (Tools > Polygon Pours > Repour All) before making outputs");
+    if !shelved {
+        warn(report, "has no fill yet: pour it in Altium (Tools > Polygon Pours > Repour All) before making outputs");
+    }
 }
 
 /// Every unique id in the document (primitives and components).
