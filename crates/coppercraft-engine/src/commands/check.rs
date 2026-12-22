@@ -530,7 +530,7 @@ fn check(name: &'static str, blocking: bool, details: Vec<Value>, fix: &str) -> 
     Check { name, ok: details.is_empty(), blocking, count: details.len(), details: details.into_iter().take(50).collect(), fix: if fix.is_empty() { String::new() } else { fix.into() } }
 }
 
-cmd!(DESIGN_CHECK, "design.check", "Check Design for Fabrication", "One verdict on whether a board can be ordered: outline, ERC, DRC, unrouted connections, parts without an MPN, unnumbered designators, board out of step with the schematic (parts, pad nets, and a Value or order number changed there since the last Update PCB), parts off the board, copper in keepouts, and net lengths against MatchedLengths rules, for net classes and differential pairs (`diff_pairs` lists each routed pair's lengths); it warns when a pair's width or gap differs from the DiffPairsRouting rule or it changes layer without a via pair. `ready` is true when every blocking check passes; each failing check says how to fix it. The part number, value and datasheet checks cover the active variant's alternate parts in place of the parts they replace. As in its BOM, a part number or value the variant gives counts, a Comment stands in for a missing Value, and a part that is not fitted (by the variant or a `DNP` parameter) needs none.", edits: false,
+cmd!(DESIGN_CHECK, "design.check", "Check Design for Fabrication", "One verdict on whether a board can be ordered: outline, ERC, DRC, unrouted connections, parts without an MPN, unnumbered designators, board out of step with the schematic (parts, pad nets, and a value, order number or DNP changed there since the last Update PCB), parts off the board, copper in keepouts, and net lengths against MatchedLengths rules, for net classes and differential pairs (`diff_pairs` lists each routed pair's lengths); it warns when a pair's width or gap differs from the DiffPairsRouting rule or it changes layer without a via pair. `ready` is true when every blocking check passes; each failing check says how to fix it. The part number, value and datasheet checks cover the active variant's alternate parts in place of the parts they replace. As in its BOM, a part number or value the variant gives counts, a Comment stands in for a missing Value, and a part that is not fitted (by the variant or a `DNP` parameter) needs none.", edits: false,
     example: json!({"board": 0}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -612,7 +612,7 @@ cmd!(DESIGN_CHECK, "design.check", "Check Design for Fabrication", "One verdict 
         checks.push(check("annotated", true, unann, "sch.tools.annotate {}, then pcb.update_from_schematic"));
 
         // Board against schematic: every part present, every pad on the schematic's net, and the
-        // value and order fields the BOM takes from the board not left over from before an edit.
+        // value, order fields and DNP the outputs take from the board not left over from before an edit.
         let wants = super::channels::wanted(&coppercraft_connect::channels::expand(p));
         let netlist = coppercraft_connect::netlist(p);
         let mut mismatch = vec![];
@@ -641,8 +641,16 @@ cmd!(DESIGN_CHECK, "design.check", "Check Design for Fabrication", "One verdict 
             let Some(w) = wants.iter().find(|w| w.part.designator == d) else { continue };
             let mut updated = c.params.clone();
             super::design::follow_params(&w.part.params, &mut updated);
-            for name in ["Value"].iter().chain(&coppercraft_model::ORDER_FIELDS) {
-                if let (Some(old), Some(new)) = (param(&c.params, name), param(&updated, name)) && old != new {
+            // The value is the one the build files show, which may be the Comment.
+            let built = |own| coppercraft_outjob::built_params(&d, own, Some(&w.part), None);
+            let (now, then) = (built(&c.params), built(&updated));
+            let value = [(Some(param(&now, "Value").unwrap_or("")), Some(param(&then, "Value").unwrap_or("")), "Value")];
+            // DNP spelt another way, with the part fitted or left off as before, is no difference.
+            let refit = coppercraft_outjob::is_dnp(&now) != coppercraft_outjob::is_dnp(&then);
+            let dnp = ["DNP", "Do Not Populate"].iter().filter(|_| refit);
+            let fields = coppercraft_model::ORDER_FIELDS.iter().chain(dnp).map(|&n| (param(&c.params, n), param(&updated, n), n));
+            for (old, new, name) in value.into_iter().chain(fields) {
+                if let (Some(old), Some(new)) = (old, new) && old != new {
                     let show = |v: &str| if v.is_empty() { "empty".to_string() } else { format!("`{v}`") };
                     mismatch.push(json!(format!("{}: {name} is {} on the board but {} in the schematic", c.designator, show(old), show(new))));
                 }

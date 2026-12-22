@@ -125,3 +125,46 @@ fn an_imported_altium_project_is_in_step() {
     assert_eq!(out_of_step(&mut s, 0), Vec::<String>::new());
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn a_dnp_changed_on_the_schematic_fails_the_check_until_the_pcb_is_updated() {
+    let mut s = placed();
+    s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["2000mil", "1000mil"], "designator": "R2", "value": "10k"})).unwrap();
+    set(&mut s, "R1", "DNP", "yes");
+    set(&mut s, "R2", "DNP", "no");
+    s.run("pcb.update_from_schematic", json!({})).unwrap();
+    set(&mut s, "R1", "DNP", "no");
+    set(&mut s, "R2", "DNP", "yes");
+    assert_eq!(out_of_step(&mut s, 0), ["R1: DNP is `yes` on the board but `no` in the schematic", "R2: DNP is `no` on the board but `yes` in the schematic"]);
+    s.run("pcb.update_from_schematic", json!({})).unwrap();
+    assert_eq!(out_of_step(&mut s, 0), Vec::<String>::new());
+    // Another spelling of "fitted" changes no output.
+    set(&mut s, "R1", "DNP", "");
+    assert_eq!(out_of_step(&mut s, 0), Vec::<String>::new());
+    // A field only the schematic has reaches the outputs already.
+    set(&mut s, "R1", "Do Not Populate", "yes");
+    assert_eq!(out_of_step(&mut s, 0), Vec::<String>::new());
+}
+
+#[test]
+fn a_comment_that_is_the_value_is_compared_too() {
+    let mut s = placed();
+    for item in s.project.sheets[0].items.iter_mut() {
+        if let coppercraft_model::sch::Kind::Component(c) = &mut item.kind {
+            c.params.retain(|p| p.name != "Value" && p.name != "Comment");
+        }
+    }
+    s.project.boards[0].components[0].params.retain(|p| p.name != "Value" && p.name != "Comment");
+    set(&mut s, "R1", "Comment", "10k");
+    s.run("pcb.update_from_schematic", json!({})).unwrap();
+    assert_eq!(out_of_step(&mut s, 0), Vec::<String>::new());
+    set(&mut s, "R1", "Comment", "22k");
+    assert_eq!(out_of_step(&mut s, 0), ["R1: Value is `10k` on the board but `22k` in the schematic"]);
+    s.run("pcb.update_from_schematic", json!({})).unwrap();
+    assert_eq!(out_of_step(&mut s, 0), Vec::<String>::new());
+    // With a Value, the Comment is not what the outputs show.
+    set(&mut s, "R1", "Value", "22k");
+    s.run("pcb.update_from_schematic", json!({})).unwrap();
+    set(&mut s, "R1", "Comment", "a note");
+    assert_eq!(out_of_step(&mut s, 0), Vec::<String>::new());
+}
