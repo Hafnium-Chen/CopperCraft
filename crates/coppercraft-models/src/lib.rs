@@ -5,6 +5,12 @@
 //! its resolved path), so the 3D view, which rebuilds on every edit, does not read it again.
 //! A model that cannot be read is remembered too and the part keeps its generated body. A build
 //! asks for all its models first, and those not yet read are read in parallel.
+//!
+//! Meshing a STEP file is slow, so meshes are also kept on disk (see [`disk`]) by the hash of the
+//! file's bytes: the next session, or the next DRC run from the CLI, skips the mesher.
+
+pub mod background;
+pub mod disk;
 
 use cad_mesh::Mesh;
 use coppercraft_3d::{ModelRef, Models};
@@ -140,8 +146,8 @@ impl StepModels<'_> {
 
 fn read(s: &Source, display: bool) -> Option<Mesh> {
     match s {
-        Source::Bytes(b) => mesh_step(b, display),
-        Source::File(p) => mesh_step(&std::fs::read(p).ok()?, display),
+        Source::Bytes(b) => disk::mesh(b, display, |b| mesh_step(b, display)),
+        Source::File(p) => disk::mesh(&std::fs::read(p).ok()?, display, |b| mesh_step(b, display)),
     }
 }
 
