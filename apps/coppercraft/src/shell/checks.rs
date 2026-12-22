@@ -308,9 +308,7 @@ impl Shell {
                 self.messages.note(Sev::Info, Kind::Output, "", f.as_str().unwrap_or("").to_string()).source = "Fabrication Outputs".into();
             }
         }
-        for w in v["warnings"].as_array().into_iter().flatten() {
-            self.messages.note(Sev::Warning, Kind::Output, "", w.as_str().unwrap_or("").to_string()).source = "Fabrication Outputs".into();
-        }
+        self.transfer_warnings("Exported", "Fabrication Outputs", &v);
         self.messages.set_doc_from(from, &self.board_doc(board));
     }
 
