@@ -266,6 +266,26 @@ impl Shell {
         }
     }
 
+    /// An editor-owned Tab still goes through the keymap and egui's repeat detection. Give it
+    /// the synthetic command-only modifier so egui does not treat it as widget focus navigation.
+    /// Native key events always accompany `command` with the physical Ctrl or Cmd flag.
+    pub(super) fn pcb_tab_raw_input(&self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        let tab = |event: &egui::Event| matches!(event, egui::Event::Key { key: egui::Key::Tab, modifiers, .. } if !modifiers.any());
+        if !raw.events.iter().any(tab) || self.home.active || self.annotation.is_some()
+            || ctx.egui_wants_keyboard_input() || self.prefs_capturing() || !self.keys.typed.is_empty()
+            || self.pcb_tab_seed().is_none()
+            || !matches!(ChordState::default().press_in(&self.keys.map, Stroke::new("Tab"), Context::Pcb, false),
+                Outcome::Command(command) if command == "edit.properties")
+        {
+            return;
+        }
+        for event in raw.events.iter_mut().filter(|e| tab(e)) {
+            if let egui::Event::Key { modifiers, .. } = event {
+                *modifiers = egui::Modifiers::COMMAND;
+            }
+        }
+    }
+
     pub(super) fn handle_keys(&mut self, ctx: &egui::Context) {
         if ctx.input(|i| i.pointer.any_pressed()) {
             self.keys.pcb_tab_selection = None;
@@ -309,19 +329,13 @@ impl Shell {
             }
             return;
         }
-        if self.keys.pcb_tab_selection.is_some() && self.board_index().is_some()
-            && !self.tool_active() && self.st.tool.is_none()
-            && ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Key {
-                key: egui::Key::Tab, pressed: true, repeat: true, modifiers, ..
-            } if !modifiers.any())))
-        {
-            Self::keep_pcb_tab_focus(ctx);
-        }
         let mut strokes = Vec::new();
         let mut pasted = None;
         ctx.input(|i| {
             for e in &i.events {
                 match e {
+                    egui::Event::Key { key: egui::Key::Tab, pressed: true, repeat: false, modifiers, .. }
+                        if *modifiers == egui::Modifiers::COMMAND => strokes.push(Stroke::new("Tab")),
                     egui::Event::Key { key, pressed: true, repeat: false, modifiers, .. } => {
                         strokes.push(stroke_of(*key, modifiers));
                     }
@@ -358,11 +372,9 @@ impl Shell {
                     self.keys.typed.push(label);
                     let chord = std::mem::take(&mut self.keys.typed).join(",");
                     self.keys.pending = None;
-                    if c == "edit.properties" && chord == "Tab" && self.expand_pcb_tab_selection() {
-                        Self::keep_pcb_tab_focus(ctx);
-                    } else if is_save_shortcut(&c) {
+                    if is_save_shortcut(&c) {
                         self.queue_key_save(ctx, c, Some(chord));
-                    } else {
+                    } else if !(c == "edit.properties" && chord == "Tab" && self.expand_pcb_tab_selection()) {
                         self.key_run(&c, &chord);
                     }
                 }
@@ -535,38 +547,35 @@ impl Shell {
         }
     }
 
-    fn keep_pcb_tab_focus(ctx: &egui::Context) {
-        ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Tab));
-        // egui schedules focus navigation from raw events, before shortcuts run.
-        ctx.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
-    }
-
-    fn expand_pcb_tab_selection(&mut self) -> bool {
-        let Some(board) = self.board_index() else { return false };
+    fn pcb_tab_seed(&self) -> Option<(Sel, usize, Option<Layer>)> {
+        let board = self.board_index()?;
         if self.tool_active() || self.st.tool.is_some() {
-            return false;
+            return None;
         }
-        let expected = self.keys.pcb_tab_selection.take().filter(|state| {
+        if let Some(state) = self.keys.pcb_tab_selection.as_ref().filter(|state| {
             state.edits == self.session.edits && state.generation == self.session.project_generation()
                 && state.previous == self.session.selection
                 && matches!(state.seed, Sel::Board { board: b, .. } if b == board)
-        });
-        let (seed, step, layer) = if let Some(state) = expected {
-            (state.seed, state.next, state.layer)
-        } else {
-            let sel = &self.session.selection;
-            let Some(&first) = sel.first() else { return false };
-            let Some(b) = self.session.project.boards.get(board) else { return false };
-            if !sel.iter().all(|&s| matches!(s, Sel::Board { board: index, id } if index == board
-                && b.items.iter().any(|i| i.id.0 == id && matches!(i.kind, Kind::Track { .. } | Kind::Arc { .. } | Kind::Via(_)))))
-            {
-                return false;
-            }
-            let layer = self.layers.get(self.active_layer).map(|l| l.id)
-                .filter(|l| matches!(l, Layer::Copper(_) | Layer::Plane(_)));
-            (first, 0, layer)
-        };
+        }) {
+            return Some((state.seed, state.next, state.layer));
+        }
+        let sel = &self.session.selection;
+        let first = *sel.first()?;
+        let b = self.session.project.boards.get(board)?;
+        if !sel.iter().all(|&s| matches!(s, Sel::Board { board: index, id } if index == board
+            && b.items.iter().any(|i| i.id.0 == id && matches!(i.kind, Kind::Track { .. } | Kind::Arc { .. } | Kind::Via(_)))))
+        {
+            return None;
+        }
+        let layer = self.layers.get(self.active_layer).map(|l| l.id)
+            .filter(|l| matches!(l, Layer::Copper(_) | Layer::Plane(_)));
+        Some((first, 0, layer))
+    }
 
+    fn expand_pcb_tab_selection(&mut self) -> bool {
+        let next = self.pcb_tab_seed();
+        self.keys.pcb_tab_selection = None;
+        let Some((seed @ Sel::Board { board, .. }, step, layer)) = next else { return false };
         let scope = ["layer", "vias", "all"][step];
         let mut args = json!({"board": board, "item": seed, "scope": scope, "replace": true});
         if let Some(layer) = layer {
@@ -770,6 +779,7 @@ mod tests {
             let ctx = egui::Context::default();
             let mut shell = Shell::new(&ctx, None);
             shell.set_keymap(Keys::altium().base);
+            shell.home.active = false;
             shell.active = shell.docs.iter().position(|d| d.kind == super::super::DocKind::Pcb).unwrap();
             let run = |shell: &mut Shell, id, args| shell.session.run(id, args).unwrap();
             run(&mut shell, "pcb.place.line", json!({"board": 0, "layer": 0, "points": [[0, 0], ["5mm", "2mm"], ["10mm", 0]], "width": "0.25mm"}));
@@ -785,12 +795,13 @@ mod tests {
 
             let mut panel_field = String::new();
             let mut frame = |shell: &mut Shell, keys: &[(egui::Key, bool)]| {
-                let input = egui::RawInput {
+                let mut input = egui::RawInput {
                     events: keys.iter().map(|&(key, pressed)| egui::Event::Key {
                         key, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::NONE,
                     }).collect(),
                     ..Default::default()
                 };
+                shell.pcb_tab_raw_input(&ctx, &mut input);
                 let mut output = ctx.run_ui(input, |ui| {
                     shell.handle_keys(ui.ctx());
                     ui.text_edit_singleline(&mut panel_field);
