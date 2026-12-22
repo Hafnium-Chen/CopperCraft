@@ -155,12 +155,12 @@ impl Shell {
                         let src = self.session.part_source(&part.id);
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             ui.label(RichText::new(src).small().weak());
-                            ui.add(egui::Label::new(RichText::new(&part.description).small().weak()).truncate());
                         });
                         r
                     })
                     .inner
                     .on_hover_text(&part.description);
+                ui.add(egui::Label::new(RichText::new(&part.description).small().weak()).truncate());
                 let r = r.interact(Sense::click_and_drag());
                 if r.clicked() {
                     self.pn.lib_pick = Some(part.id.clone());
