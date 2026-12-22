@@ -154,11 +154,11 @@ fn some<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Option<Op
     Option::<String>::deserialize(d).map(Some)
 }
 
-cmd!(EDIT_FIND_SIMILAR, "edit.find_similar", "Find Similar Objects", "Find the objects on the same sheet or board that match `item` (or the one selected object) in every property named in `same`, and differ on properties named in `different` (kind, net, layer, width, diameter, hole, size, footprint, value, comment, side, lib_ref, text; on a schematic also description, rotation, style, io, font, text_size). `all_sheets` true looks on every schematic sheet. Returns the reference object's `props`, the matching `items`, and selects them unless `select` is false. Then apply one edit to the whole set, e.g. pcb.items.set with the returned items.", edits: false,
+cmd!(EDIT_FIND_SIMILAR, "edit.find_similar", "Find Similar Objects", "Find the objects on the same sheet or board that match `item` (or the one selected object) in every property named in `same`, and differ on properties named in `different` (kind, net, layer, width, diameter, hole, size, footprint, value, comment, side, lib_ref, text; on a schematic also description, rotation, style, io, font, text_size). `all_sheets` true looks on every schematic sheet, `sheets` ([0, 2]) on those sheets (Altium's Open Documents). Returns the reference object's `props`, the matching `items` and `expression` (the same test as an SCH or PCB Filter query), and selects the matches unless `select` is false (`add: true` keeps the current selection too, Altium's Clear Existing off). Then apply one edit to the whole set, e.g. pcb.items.set with the returned items.", edits: false,
     example: json!({"same": ["kind", "net", "width"], "select": true}),
     run: |s, v| {
         #[derive(Deserialize)]
-        struct A { item: Option<Sel>, #[serde(default = "kind_only")] same: Vec<String>, #[serde(default)] different: Vec<String>, #[serde(default = "yes")] select: bool, #[serde(default)] all_sheets: bool }
+        struct A { item: Option<Sel>, #[serde(default = "kind_only")] same: Vec<String>, #[serde(default)] different: Vec<String>, #[serde(default = "yes")] select: bool, #[serde(default)] all_sheets: bool, sheets: Option<Vec<usize>>, #[serde(default)] add: bool }
         let a: A = params("edit.find_similar", v)?;
         let item = match (a.item, s.selection.as_slice()) {
             (Some(i), _) => i,
@@ -166,7 +166,7 @@ cmd!(EDIT_FIND_SIMILAR, "edit.find_similar", "Find Similar Objects", "Find the o
             (None, []) => return Err(Error::Refused("select one object first, or give `item`".into())),
             (None, many) => return Err(Error::Refused(format!("{} objects are selected: select one, or give `item`", many.len()))),
         };
-        let all = objects(s, item, a.all_sheets);
+        let all = objects(s, item, a.sheets.or(a.all_sheets.then(|| (0..s.project.sheets.len()).collect())));
         let Some(props) = all.iter().find(|(sel, _)| *sel == item).map(|(_, p)| p.clone()) else { return Err(Error::Refused(format!("{item:?} is not in the design"))) };
         for k in a.same.iter().chain(&a.different) {
             if !props.contains_key(k.as_str()) {
@@ -179,10 +179,41 @@ cmd!(EDIT_FIND_SIMILAR, "edit.find_similar", "Find Similar Objects", "Find the o
                 a.different.iter().all(|k| p.get(k).is_some_and(|value| Some(value) != props.get(k)))
         }).map(|(sel, _)| sel).collect();
         if a.select {
-            s.selection = items.clone();
+            if !a.add {
+                s.selection.clear();
+            }
+            for i in &items {
+                if !s.selection.contains(i) {
+                    s.selection.push(*i);
+                }
+            }
         }
-        Ok(json!({"props": props, "count": items.len(), "items": items}))
+        let expression = expression(&props, &a.same, &a.different, matches!(item, Sel::Sheet { .. }));
+        Ok(json!({"props": props, "count": items.len(), "items": items, "expression": expression}))
     });
+
+/// Find Similar's Create Expression: the `same` and `different` tests the filter query language
+/// can state, such as `ObjectKind = 'Net Label' and Name = 'SDA'`. Sizes, fonts and angles have no
+/// query property and are left out.
+fn expression(props: &Map<String, Value>, same: &[String], different: &[String], sheet: bool) -> String {
+    let field = |k: &str| match k {
+        "kind" => Some("ObjectKind"),
+        "net" => Some("Net"),
+        "layer" => Some("Layer"),
+        "footprint" => Some("Footprint"),
+        "comment" => Some("Comment"),
+        "value" => Some("Value"),
+        "lib_ref" => Some("LibRef"),
+        "description" => Some("Description"),
+        "text" if sheet => Some("Name"),
+        _ => None,
+    };
+    let tests = same.iter().map(|k| (k, "=")).chain(different.iter().map(|k| (k, "<>")));
+    let parts: Vec<String> = tests
+        .filter_map(|(k, op)| Some(format!("{} {op} '{}'", field(k)?, props.get(k)?.as_str()?)))
+        .collect();
+    if parts.is_empty() { "All".into() } else { parts.join(" and ") }
+}
 
 fn kind_only() -> Vec<String> {
     vec!["kind".into()]
@@ -193,7 +224,7 @@ fn yes() -> bool {
 }
 
 /// Every object in the same document as `item`, with the properties Find Similar compares.
-fn objects(s: &Session, item: Sel, all_sheets: bool) -> Vec<(Sel, Map<String, Value>)> {
+fn objects(s: &Session, item: Sel, sheets: Option<Vec<usize>>) -> Vec<(Sel, Map<String, Value>)> {
     let mut out = vec![];
     match item {
         Sel::Board { board, .. } => {
@@ -266,7 +297,11 @@ fn objects(s: &Session, item: Sel, all_sheets: bool) -> Vec<(Sel, Map<String, Va
             }
         }
         Sel::Sheet { sheet: at, .. } => {
-            let sheets: Vec<usize> = if all_sheets { (0..s.project.sheets.len()).collect() } else { vec![at] };
+            // The reference object's own sheet is always in scope.
+            let mut sheets = sheets.unwrap_or_default();
+            if !sheets.contains(&at) {
+                sheets.insert(0, at);
+            }
             for sheet in sheets {
                 let Some(sh) = s.project.sheets.get(sheet) else { continue };
                 for i in &sh.items {
@@ -495,6 +530,13 @@ mod tests {
         let f = s.run("edit.find_similar", json!({"item": item, "same": ["kind", "font"], "different": ["rotation"], "all_sheets": true, "select": false})).unwrap();
         assert_eq!(f["count"], 1);
         assert_eq!(f["items"][0]["id"], ids[2]);
+        let f = s.run("edit.find_similar", json!({"item": item, "same": ["kind", "text"], "different": ["font"], "sheets": [1]})).unwrap();
+        assert_eq!((f["count"].as_u64(), f["expression"].as_str()), (Some(1), Some("ObjectKind = 'Net Label' and Name = 'X'")), "{f:#}");
+        assert_eq!(f["items"][0]["id"], ids[1]);
+        let q = s.run("sch.select.query", json!({"query": f["expression"], "select": false})).unwrap();
+        assert_eq!(q["count"], 3, "{q:#}");
+        s.run("edit.find_similar", json!({"item": item, "same": ["kind", "font"], "add": true})).unwrap();
+        assert_eq!(s.selection.len(), 2, "Clear Existing off keeps the earlier match");
         let gnd = s.run("sch.place.power_port", json!({"sheet": 0, "at": [0, 0], "net": "GND", "style": "power_ground"})).unwrap()["id"].clone();
         let f = s.run("edit.find_similar", json!({"item": {"in": "sheet", "sheet": 0, "id": gnd}, "same": ["style"], "select": false})).unwrap();
         assert_eq!((f["count"].as_u64(), f["props"]["style"].as_str()), (Some(1), Some("power_ground")));

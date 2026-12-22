@@ -348,6 +348,7 @@ pub const BUILT: &[&str] = &[
     "sch.design.template.remove_current_template",
     "sch.design.template.remove_template",
     "edit.find_similar",
+    "edit.clear_filter",
     "edit.find",
     "edit.replace_text",
     "edit.find_next",

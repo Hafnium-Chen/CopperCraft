@@ -78,6 +78,7 @@ Edit
   ---
   Find Text...                                  edit.find
   Find Similar Objects...                       edit.find_similar
+  Clear Filter                                  edit.clear_filter
   Replace Text...                               edit.replace_text
   Find Next                                     edit.find_next
   Jump

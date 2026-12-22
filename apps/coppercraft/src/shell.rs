@@ -646,6 +646,12 @@ impl Shell {
             "window.previous_document" => self.active = (self.active + self.docs.len() - 1) % self.docs.len(),
             // Cmd+Q, File > Exit and the Dock's Quit close the window as its red button does.
             "app.exit" => self.guard(recovery::After::Window),
+            // Shift+C, Clear Filter: lift the SCH Filter or Find Similar mask, the net highlight and the selection.
+            "edit.clear_filter" => {
+                self.pn.sch_mask = None;
+                self.set_net_hl(None);
+                let _ = self.session.run("edit.select", serde_json::json!({"items": []}));
+            }
             // Outside a tool, Properties shows the selection's properties.
             "edit.properties" => self.show_panel("view.panel.properties"),
             // Outside routing, the corner mode is set for the next track.
