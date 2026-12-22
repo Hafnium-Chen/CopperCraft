@@ -220,6 +220,19 @@ pub fn schematic_with_settings(project: &Project, date: &str, settings: crate::S
         maps.push(aff);
     }
     navigation(project, &order, &maps, &mut doc, settings.include_hover_notes);
+    if settings.changes_pages() {
+        const PT: f32 = 72.0 / 25.4;
+        for p in &mut doc.pages {
+            let size = settings.page_pt((p.width, p.height));
+            let scale = (settings.scale_mode == crate::ScaleMode::Percent).then(|| settings.scale_percent.max(1.0) / 100.0);
+            p.place(size, settings.margin_mm.max(0.0) * PT, scale);
+            match settings.colour_set {
+                crate::ColourSet::Colour => {}
+                crate::ColourSet::Gray => p.recolour(false),
+                crate::ColourSet::Mono => p.recolour(true),
+            }
+        }
+    }
     Ok(doc.to_bytes())
 }
 
@@ -536,7 +549,7 @@ fn framed_sheet(project: &Project, i: usize, prims: &[coppercraft_model::frame::
 // ---- assembly
 
 fn side_parts(b: &Board, bottom: bool) -> impl Iterator<Item = &pcb::Component> {
-    b.components.iter().filter(move |c| c.bottom() == bottom)
+    b.components.iter().map(|c| &**c).filter(move |c| c.bottom() == bottom)
 }
 
 /// The first pad named 1 (or A1), the one a pin-1 mark goes on.
@@ -647,7 +660,7 @@ pub fn assembly(project: &Project, board_index: usize, variant: Option<&str>, da
     // A panel draws every copy of its Embedded Board Arrays.
     let flat = coppercraft_model::panel::flatten_project(project, board_index)?;
     let project = &flat;
-    let b = project.boards.get(board_index).ok_or(format!("no board {board_index} in the project (pcb.board.add first)"))?;
+    let b = project.boards.get(board_index).map(|x| &**x).ok_or(format!("no board {board_index} in the project (pcb.board.add first)"))?;
     if coppercraft_render::board_extent(b).is_empty() {
         return Err("the board is empty: give it an outline (pcb.outline.rect) and place parts first".into());
     }
@@ -786,7 +799,7 @@ pub fn fab_drawing(project: &Project, board_index: usize, date: &str) -> Result<
     // A panel draws every copy of its Embedded Board Arrays.
     let flat = coppercraft_model::panel::flatten_project(project, board_index)?;
     let project = &flat;
-    let b = project.boards.get(board_index).ok_or(format!("no board {board_index} in the project (pcb.board.add first)"))?;
+    let b = project.boards.get(board_index).map(|x| &**x).ok_or(format!("no board {board_index} in the project (pcb.board.add first)"))?;
     let outline = coppercraft_render::outline_points(b);
     if outline.len() < 3 {
         return Err("the board has no outline: draw one first (pcb.outline.rect)".into());
@@ -1026,13 +1039,13 @@ mod tests {
         let r = [pt(0, 0), pt(mm(40.0), 0), pt(mm(40.0), mm(25.0)), pt(0, mm(25.0))];
         let outline = (0..4).map(|i| Edge::Line { a: r[i], b: r[(i + 1) % 4] }).collect();
         let mut p = Project::new("M");
-        p.boards.push(Board { name: "M".into(), outline, ..Default::default() });
+        p.boards.push(Board { name: "M".into(), outline, ..Default::default() }.into());
         let plain = fab_drawing(&p, 0, "2026-12-20").unwrap();
         let l = DRAWING_LAYER;
         let item = |kind| Item { id: coppercraft_model::Id(0), origin: None, net: None, kind };
-        p.boards[0].items.push(item(Kind::Track { layer: l, a: pt(0, mm(-5.0)), b: pt(mm(40.0), mm(-5.0)), width: mm(0.15) }));
+        p.boards[0].items.push(item(Kind::Track { layer: l, a: pt(0, mm(-5.0)), b: pt(mm(40.0), mm(-5.0)), width: mm(0.15) }).into());
         let label = "Mechanical 1 note";
-        p.boards[0].items.push(item(Kind::Text(Text { layer: l, at: pt(mm(15.0), mm(-4.5)), text: label.into(), height: mm(1.5), stroke: mm(0.15), angle: 0.0, mirror: false, font: Default::default() })));
+        p.boards[0].items.push(item(Kind::Text(Text { layer: l, at: pt(mm(15.0), mm(-4.5)), text: label.into(), height: mm(1.5), stroke: mm(0.15), angle: 0.0, mirror: false, font: Default::default() })).into());
         let marked = fab_drawing(&p, 0, "2026-12-20").unwrap();
         assert_fab_annotation(&plain, &marked, label);
         if let Ok(out) = std::env::var("COPPERCRAFT_FAB_PDF") {
@@ -1049,13 +1062,13 @@ mod tests {
         let r = [pt(0, 0), pt(mm(40.0), 0), pt(mm(40.0), mm(25.0)), pt(0, mm(25.0))];
         let outline = (0..4).map(|i| Edge::Line { a: r[i], b: r[(i + 1) % 4] }).collect();
         let mut p = Project::new("D");
-        p.boards.push(Board { name: "D".into(), outline, ..Default::default() });
+        p.boards.push(Board { name: "D".into(), outline, ..Default::default() }.into());
         let plain = fab_drawing(&p, 0, "2026-12-21").unwrap();
         let mut d = Dimension::new(DimKind::Linear, DRAWING_LAYER, vec![pt(0, 0), pt(mm(40.0), 0)]);
         d.offset = mm(-5.0);
         d.prefix = "Placed span ".into();
         let label = d.label();
-        p.boards[0].items.push(Item { id: coppercraft_model::Id(0), origin: None, net: None, kind: Kind::Dimension(d) });
+        p.boards[0].items.push(Item { id: coppercraft_model::Id(0), origin: None, net: None, kind: Kind::Dimension(d) }.into());
         let marked = fab_drawing(&p, 0, "2026-12-21").unwrap();
         assert_fab_annotation(&plain, &marked, &label);
     }
@@ -1068,7 +1081,7 @@ mod tests {
         let r = [pt(0, 0), pt(mm(40.0), 0), pt(mm(40.0), mm(25.0)), pt(0, mm(25.0))];
         let outline = (0..4).map(|i| Edge::Line { a: r[i], b: r[(i + 1) % 4] }).collect();
         let mut p = Project::new("T");
-        p.boards.push(Board { name: "T".into(), outline, ..Default::default() });
+        p.boards.push(Board { name: "T".into(), outline, ..Default::default() }.into());
         let plain = fab_drawing(&p, 0, "2026-12-20").unwrap();
         p.boards[0].tables.push(FabTable { id: coppercraft_model::Id(9), kind: TableKind::LayerStack, layer: DRAWING_LAYER, at: pt(mm(45.0), mm(25.0)), height: mm(1.0) });
         let tabled = fab_drawing(&p, 0, "2026-12-20").unwrap();

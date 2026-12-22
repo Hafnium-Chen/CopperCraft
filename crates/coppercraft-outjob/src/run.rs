@@ -129,7 +129,7 @@ fn generate(out: &Output, project: &Project, board_index: Option<usize>, variant
         Kind::Gerber(s) => gerber_files(board, s, &[".gbr"], true),
         Kind::NcDrill(s) => gerber_files(board, s, &[".drl"], false),
         Kind::GerberJob(s) => gerber_files(board, s, &[".gbrjob"], false),
-        Kind::Bom(s) => vec![(file_name(&s.file, &format!("{{project}}-BOM.{}", s.format.extension()), ctx), outputs::bom(project, board_index.map(|_| board), variant, s, warnings)?)],
+        Kind::Bom(s) => vec![(file_name(&s.file, &format!("{{project}}-BOM.{}", s.format.extension()), ctx), outputs::bom(project, board_index.map(|_| &**board), variant, s, warnings)?)],
         Kind::PickAndPlace(s) => vec![(file_name(&s.file, "{project}-PnP.csv", ctx), outputs::pnp(project, board, variant, s, warnings).into_bytes())],
         Kind::Netlist(s) => vec![(file_name(&s.file, &format!("{{project}}-netlist.{}", s.format.extension()), ctx), outputs::netlist(project, s, warnings).into_bytes())],
         Kind::FabNotes(s) => {
@@ -175,7 +175,7 @@ pub fn run_with(job: &OutJob, project: &Project, board_index: usize, out_root: &
     let boardless = project.boards.is_empty() && board_index == 0;
     let project = if boardless {
         let mut p = project.clone();
-        p.boards.push(coppercraft_model::pcb::Board { name: project.name.clone(), ..Default::default() });
+        p.boards.push(coppercraft_model::pcb::Board { name: project.name.clone(), ..Default::default() }.into());
         blank = p;
         &blank
     } else {

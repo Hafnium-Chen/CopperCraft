@@ -24,7 +24,7 @@ impl Shell {
         };
         let b = &self.session.project.boards[bi];
         let mut count = vec![0usize; b.nets.len()];
-        for i in b.components.iter().flat_map(|c| &c.footprint.items).chain(&b.items) {
+        for i in b.components.iter().flat_map(|c| &c.footprint.items).chain(b.items.iter().map(|i| &**i)) {
             if let pcb::Kind::Pad(p) = &i.kind
                 && let Some(c) = p.net.or(i.net).and_then(|n| count.get_mut(n.0 as usize))
             {

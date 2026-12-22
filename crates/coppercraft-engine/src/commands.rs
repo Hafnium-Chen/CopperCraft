@@ -448,10 +448,10 @@ cmd!(EDIT_ROTATE, "edit.rotate", "Rotate", "Rotate `items` (or the selection) co
     });
 
 pub(crate) fn sheet_mut(s: &mut Session, i: usize) -> Result<&mut sch::Sheet> {
-    s.project.sheets.get_mut(i).ok_or_else(|| Error::Refused(format!("no sheet {i}")))
+    s.project.sheets.get_mut(i).map(|x| &mut **x).ok_or_else(|| Error::Refused(format!("no sheet {i}")))
 }
 pub(crate) fn board_mut(s: &mut Session, i: usize) -> Result<&mut pcb::Board> {
-    s.project.boards.get_mut(i).ok_or_else(|| Error::Refused(format!("no board {i}")))
+    s.project.boards.get_mut(i).map(|x| &mut **x).ok_or_else(|| Error::Refused(format!("no board {i}")))
 }
 
 /// The point a schematic item rotates about, and its Location in Properties.
@@ -479,7 +479,7 @@ pub fn sch_anchor(i: &sch::Item) -> Point {
 /// The point an object rotates about by default.
 fn anchor(s: &Session, sel: Sel) -> Option<Point> {
     match sel {
-        Sel::Sheet { sheet, id } => s.project.sheets.get(sheet)?.items.iter().find(|i| i.id == Id(id)).map(sch_anchor),
+        Sel::Sheet { sheet, id } => s.project.sheets.get(sheet)?.items.iter().find(|i| i.id == Id(id)).map(|i| sch_anchor(i)),
         Sel::Board { board, id } => {
             let b = s.project.boards.get(board)?;
             b.components.iter().find(|c| c.id == Id(id)).map(|c| c.placement.at).or_else(|| b.items.iter().find(|i| i.id == Id(id)).map(|i| match &i.kind {
@@ -573,7 +573,7 @@ pub(crate) fn transform(s: &mut Session, sel: Sel, f: &dyn Fn(Point) -> Point, t
 fn reflect(s: &mut Session, sel: Sel, f: &dyn Fn(Point) -> Point, swap_x: bool) -> Result<()> {
     transform(s, sel, f, 0.0)?;
     if let Sel::Sheet { sheet, id } = sel
-        && let Some(sch::Item { kind: sch::Kind::Component(c), .. }) = sheet_mut(s, sheet)?.items.iter_mut().find(|i| i.id == Id(id))
+        && let Some(sch::Item { kind: sch::Kind::Component(c), .. }) = sheet_mut(s, sheet)?.items.iter_mut().find(|i| i.id == Id(id)).map(|i| &mut **i)
     {
         // A placement mirrors in local coordinates before it rotates. A document-axis
         // reflection reverses that rotation and, for a Y flip, adds a half turn.
@@ -588,7 +588,7 @@ fn reflect(s: &mut Session, sel: Sel, f: &dyn Fn(Point) -> Point, swap_x: bool) 
 
 pub(crate) fn push_sch(s: &mut Session, sheet: usize, kind: sch::Kind) -> Result<Value> {
     let id = s.project.new_id();
-    sheet_mut(s, sheet)?.items.push(sch::Item { id, origin: None, kind });
+    sheet_mut(s, sheet)?.items.push(sch::Item { id, origin: None, kind }.into());
     Ok(json!({"id": id.0}))
 }
 
@@ -601,7 +601,7 @@ cmd!(SCH_SHEET_ADD, "sch.sheet.add", "Add Sheet", "Add an empty sheet. Optional 
         let id = s.project.new_id();
         let mut sheet = sch::Sheet { id, name: a.name.clone(), file: format!("{}.SchDoc", a.name), size: coppercraft_model::frame::paper_size(&coppercraft_model::frame::PAPERS[0], coppercraft_model::frame::Orientation::Landscape), ..Default::default() };
         sheets::apply_sheet_fields(&coppercraft_model::frame::templates(&s.project), &mut sheet, a.f)?;
-        s.project.sheets.push(sheet);
+        s.project.sheets.push(sheet.into());
         Ok(json!({"sheet": s.project.sheets.len() - 1}))
     });
 
@@ -678,18 +678,37 @@ pub(crate) fn set_sch_param(s: &mut Session, sheet: usize, id: u64, name: &str, 
     if name.eq_ignore_ascii_case("designator") {
         return rename_sch_component(s, sheet, id, &value);
     }
-    let item = sheet_mut(s, sheet)?.items.iter().find(|i| i.id == Id(id)).ok_or_else(|| Error::Refused(format!("no item {id} on sheet {sheet}")))?;
+    let item = s.project.sheets.get(sheet).ok_or_else(|| Error::Refused(format!("no sheet {sheet}")))?.items.iter().find(|i| i.id == Id(id)).ok_or_else(|| Error::Refused(format!("no item {id} on sheet {sheet}")))?;
     let sch::Kind::Component(c) = &item.kind else { return Err(Error::Refused("not a component".into())) };
     let (lib, des, multi) = (c.lib_ref.clone(), c.designator.clone(), c.part_count > 1);
     let name = sheets::canonical(name);
-    for it in s.project.sheets.iter_mut().flat_map(|sh| &mut sh.items) {
-        if let sch::Kind::Component(u) = &mut it.kind
-            && (it.id == Id(id) || (multi && u.designator == des && u.lib_ref == lib && u.part_count > 1))
-        {
+    let hit = |it: &sch::Item| it.id == Id(id) || (multi && matches!(&it.kind, sch::Kind::Component(u) if u.designator == des && u.lib_ref == lib && u.part_count > 1));
+    edit_sch_items(s, hit, |it| {
+        if let sch::Kind::Component(u) = &mut it.kind {
             sheets::set_param(&mut u.params, &name, value.clone());
         }
-    }
+    });
     Ok(())
+}
+
+/// Runs `f` on every schematic item `hit` picks. Only the sheets and items it picks are copied:
+/// the rest stay shared with the undo snapshot.
+pub(crate) fn edit_sch_items(s: &mut Session, hit: impl Fn(&sch::Item) -> bool, mut f: impl FnMut(&mut sch::Item)) {
+    for sheet in s.project.sheets.iter_mut().filter(|sh| sh.items.iter().any(|i| hit(i))) {
+        for it in sheet.items.iter_mut().filter(|i| hit(i)) {
+            f(it);
+        }
+    }
+}
+
+/// Runs `f` on every schematic part `hit` picks, copying only the sheets and items it changes.
+pub(crate) fn edit_sch_parts(s: &mut Session, hit: impl Fn(&sch::Component) -> bool, mut f: impl FnMut(&mut sch::Component)) {
+    let part = |i: &sch::Item| matches!(&i.kind, sch::Kind::Component(c) if hit(c));
+    edit_sch_items(s, part, |i| {
+        if let sch::Kind::Component(c) = &mut i.kind {
+            f(c);
+        }
+    });
 }
 
 /// Rename all units of the selected schematic component's package.
@@ -699,13 +718,7 @@ pub(crate) fn rename_sch_component(s: &mut Session, sheet: usize, id: u64, name:
     let old = std::mem::replace(&mut c.designator, name.to_string());
     if c.part_count > 1 {
         let lib = c.lib_ref.clone();
-        for item in s.project.sheets.iter_mut().flat_map(|sheet| &mut sheet.items) {
-            if let sch::Kind::Component(unit) = &mut item.kind
-                && unit.designator == old && unit.lib_ref == lib && unit.part_count > 1
-            {
-                unit.designator = name.to_string();
-            }
-        }
+        edit_sch_parts(s, |u| u.designator == old && u.lib_ref == lib && u.part_count > 1, |u| u.designator = name.to_string());
     }
     Ok(())
 }
@@ -725,7 +738,7 @@ cmd!(PCB_BOARD_ADD, "pcb.board.add", "Add Board", "Add an empty two-layer board,
         let id = s.project.new_id();
         let copper = |i: u8, name: &str| pcb::StackLayer { layer: Some(pcb::Layer::Copper(i)), name: name.into(), kind: pcb::StackKind::Signal, thickness: 35_000, material: "Copper".into(), dielectric_constant: None };
         let core = pcb::StackLayer { layer: None, name: "Core".into(), kind: pcb::StackKind::Dielectric, thickness: 1_510_000, material: "FR-4".into(), dielectric_constant: Some(4.5) };
-        s.project.boards.push(pcb::Board { id, name: a.name.clone(), file: format!("{}.PcbDoc", a.name), stack: pcb::LayerStack { layers: vec![copper(0, "Top Layer"), core, copper(1, "Bottom Layer")] }, rules: coppercraft_model::rules::RuleSet::starter().rules, ..Default::default() });
+        s.project.boards.push(pcb::Board { id, name: a.name.clone(), file: format!("{}.PcbDoc", a.name), stack: pcb::LayerStack { layers: vec![copper(0, "Top Layer"), core, copper(1, "Bottom Layer")] }, rules: coppercraft_model::rules::RuleSet::starter().rules, ..Default::default() }.into());
         Ok(json!({"board": s.project.boards.len() - 1}))
     });
 
@@ -750,7 +763,7 @@ cmd!(PCB_TRACK, "pcb.place.line", "Track", "Place tracks along `points` on a cop
         let b = board_mut(s, a.board)?;
         let net = net_of(b, a.net);
         for (w, id) in a.points.windows(2).zip(&ids) {
-            b.items.push(pcb::Item { id: *id, origin: None, net, kind: pcb::Kind::Track { layer: pcb::Layer::Copper(a.layer), a: w[0].pt(), b: w[1].pt(), width: a.width.0 } });
+            b.items.push(pcb::Item { id: *id, origin: None, net, kind: pcb::Kind::Track { layer: pcb::Layer::Copper(a.layer), a: w[0].pt(), b: w[1].pt(), width: a.width.0 } }.into());
         }
         Ok(json!({"ids": ids.iter().map(|i| i.0).collect::<Vec<_>>()}))
     });
@@ -778,7 +791,7 @@ cmd!(PCB_VIA, "pcb.place.via", "Via", "Place a through via. Without a net it tak
                 }
             },
         };
-        b.items.push(pcb::Item { id, origin: None, net, kind: pcb::Kind::Via(pcb::Via { at, diameter: a.diameter.0, hole: a.hole.0, from: pcb::Layer::Copper(0), to: bottom }) });
+        b.items.push(pcb::Item { id, origin: None, net, kind: pcb::Kind::Via(pcb::Via { at, diameter: a.diameter.0, hole: a.hole.0, from: pcb::Layer::Copper(0), to: bottom }) }.into());
         let set = coppercraft_pour::Settings::from_board(b);
         let stale = coppercraft_pour::stale(b);
         for &p in &stale {
@@ -807,11 +820,11 @@ cmd!(INSPECT_LIST, "inspect.list", "List Objects", "List a sheet's or board's ob
         let a: A = params("inspect.list", v)?;
         let limit = a.limit.unwrap_or(50);
         if let Some(i) = a.sheet {
-            let sh = s.project.sheets.get(i).ok_or_else(|| Error::Refused(format!("no sheet {i}")))?;
+            let sh = s.project.sheets.get(i).map(|x| &**x).ok_or_else(|| Error::Refused(format!("no sheet {i}")))?;
             return Ok(Value::Array(sh.items.iter().take(limit).map(|it| json!({"id": it.id.0, "item": it.kind})).collect()));
         }
         let i = a.board.unwrap_or(0);
-        let b = s.project.boards.get(i).ok_or_else(|| Error::Refused(format!("no board {i}")))?;
+        let b = s.project.boards.get(i).map(|x| &**x).ok_or_else(|| Error::Refused(format!("no board {i}")))?;
         let comps = b.components.iter().map(|c| json!({"id": c.id.0, "designator": c.designator, "at": c.placement.at, "rotation": c.placement.rotation, "bottom": c.placement.mirror}));
         let items = b.items.iter().map(|it| json!({"id": it.id.0, "net": it.net.and_then(|n| b.net_name(n)), "item": it.kind}));
         Ok(Value::Array(comps.chain(items).take(limit).collect()))

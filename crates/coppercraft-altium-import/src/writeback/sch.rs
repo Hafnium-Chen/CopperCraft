@@ -365,7 +365,7 @@ fn component(doc: &mut SchDoc, kids: &[Vec<usize>], i: usize, a: &Component, b: 
 
 const IO: [PortIo; 4] = [PortIo::Unspecified, PortIo::Output, PortIo::Input, PortIo::Bidirectional];
 const SIDES: [Side; 4] = [Side::Left, Side::Right, Side::Top, Side::Bottom];
-const STYLES: [PowerStyle; 7] = [PowerStyle::Circle, PowerStyle::Arrow, PowerStyle::Bar, PowerStyle::Wave, PowerStyle::PowerGround, PowerStyle::SignalGround, PowerStyle::Earth];
+const STYLES: [PowerStyle; 11] = PowerStyle::ALL;
 
 fn index_of<X: PartialEq>(all: &[X], x: &X) -> i64 {
     all.iter().position(|y| y == x).unwrap_or(0) as i64
@@ -728,7 +728,7 @@ pub(super) fn write_sheet(project: &Project, sheet: &Sheet, doc: &mut SchDoc, re
         Some(Origin { file: f, stream, index }) if f == file => Some((stream.clone(), *index as usize)),
         _ => None,
     };
-    let old: BTreeMap<(String, usize), &Item> = reference.items.iter().filter_map(|it| Some((key(it)?, it))).collect();
+    let old: BTreeMap<(String, usize), &Item> = reference.items.iter().filter_map(|it| Some((key(it)?, &**it))).collect();
     let refs: Vec<(usize, &Item)> = old.iter().filter(|(k, _)| k.0 == "FileHeader").map(|(k, it)| (k.1, *it)).collect();
     let objs = doc.objects();
     let count = objs.len();

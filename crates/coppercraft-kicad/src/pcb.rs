@@ -159,9 +159,10 @@ fn text_effects(height: Coord, stroke_w: Coord, mirror: bool) -> Node {
 }
 
 /// Items with each dimension replaced by the lines and text it draws (KiCad gets them as graphics).
-fn dimensions_drawn(items: &[Item]) -> Vec<Item> {
+fn dimensions_drawn<I: std::borrow::Borrow<Item>>(items: &[I]) -> Vec<Item> {
     items
         .iter()
+        .map(|it| it.borrow())
         .flat_map(|it| match &it.kind {
             Kind::Dimension(d) => d.shapes().into_iter().map(|kind| Item { id: it.id, origin: None, net: None, kind }).collect(),
             _ => vec![it.clone()],

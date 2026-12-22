@@ -45,7 +45,7 @@ cmd!(PCB_POUR_LIST, "pcb.pour.list", "Polygon Pours", "List the board's polygon 
         #[derive(Deserialize)]
         struct A { #[serde(default)] board: usize }
         let a: A = params("pcb.pour.list", v)?;
-        let b = s.project.boards.get(a.board).ok_or_else(|| Error::Refused(format!("no board {}", a.board)))?;
+        let b = s.project.boards.get(a.board).map(|x| &**x).ok_or_else(|| Error::Refused(format!("no board {}", a.board)))?;
         Ok(json!({"pours": listing(b)}))
     });
 
@@ -73,7 +73,7 @@ cmd!(PCB_POUR_REORDER, "pcb.pour.reorder", "Set Pour Order", "Set the pour order
         if !missing.is_empty() {
             return Err(Error::Refused(format!("the new order leaves out {}; list every pour once (pcb.pour.list gives them in their current order)", missing.join(", "))));
         }
-        for it in b.items.iter_mut() {
+        for it in b.items.iter_mut().map(|it| &mut **it) {
             if let pcb::Kind::Pour(p) = &mut it.kind
                 && let Some(n) = a.ids.iter().position(|x| *x == it.id.0)
             {

@@ -710,7 +710,7 @@ fn sheet_doc(sheet: &Sheet, file: &str, renamed: &BTreeMap<String, String>, link
                 R::new(T::NetLabel).s("COLOR", LINE).s("FONTID", font).at(l.at).int("ORIENTATION", quarter(l.angle)).text("TEXT", &l.text)
             }
             Kind::PowerPort(p) => {
-                let style = [PowerStyle::Circle, PowerStyle::Arrow, PowerStyle::Bar, PowerStyle::Wave, PowerStyle::PowerGround, PowerStyle::SignalGround, PowerStyle::Earth].iter().position(|&s| s == p.style).unwrap_or(2);
+                let style = PowerStyle::ALL.iter().position(|&s| s == p.style).unwrap_or(2);
                 R::new(T::PowerPort).s("COLOR", LINE).int("STYLE", style as i64).at(p.at).int("ORIENTATION", quarter(p.angle)).s("SHOWNETNAME", if p.show_net { "T" } else { "F" }).text("TEXT", &p.net)
             }
             Kind::Port(p) => R::new(T::Port)
@@ -859,8 +859,8 @@ mod tests {
             Kind::PowerPort(PowerPort { at: pt(0, 0), net: "GND".into(), style: PowerStyle::PowerGround, angle: 270.0, show_net: true, label: Point::ZERO, ..Default::default() }),
             Kind::Junction { at: pt(25_400_000, 0) },
         ];
-        let sheet = Sheet { name: "Main".into(), file: "Main.SchDoc".into(), size: pt(279_400_000, 215_900_000), items: items.into_iter().map(|kind| Item { id: Default::default(), origin: None, kind }).collect(), ..Default::default() };
-        p.sheets.push(sheet.clone());
+        let sheet = Sheet { name: "Main".into(), file: "Main.SchDoc".into(), size: pt(279_400_000, 215_900_000), items: items.into_iter().map(|kind| Item { id: Default::default(), origin: None, kind }.into()).collect(), ..Default::default() };
+        p.sheets.push(sheet.clone().into());
         let mut report = Report::default();
         let bytes = sheet_doc(&sheet, "Main.SchDoc", &BTreeMap::new(), &mut BTreeMap::new(), &mut report).unwrap();
         assert!(report.warnings.is_empty(), "{:?}", report.warnings);
@@ -896,7 +896,7 @@ mod tests {
             Kind::Text(coppercraft_model::sch::Text { at: pt(0, 5_080_000), text: "Note".into(), size: 2_540_000, angle: 0.0, justify: Justify::BottomLeft, font: tt("Liberation Sans", false, true) }),
             Kind::NetLabel(Label { at: pt(0, 0), text: "GND".into(), angle: 0.0, size: 0, font: tt("JetBrains Mono", false, false) }),
         ];
-        let sheet = Sheet { name: "Main".into(), file: "Main.SchDoc".into(), size: pt(279_400_000, 215_900_000), items: items.into_iter().map(|kind| Item { id: Default::default(), origin: None, kind }).collect(), ..Default::default() };
+        let sheet = Sheet { name: "Main".into(), file: "Main.SchDoc".into(), size: pt(279_400_000, 215_900_000), items: items.into_iter().map(|kind| Item { id: Default::default(), origin: None, kind }.into()).collect(), ..Default::default() };
         let mut report = Report::default();
         let bytes = sheet_doc(&sheet, "Main.SchDoc", &BTreeMap::new(), &mut BTreeMap::new(), &mut report).unwrap();
         let doc = coppercraft_altium::sch::SchDoc::from_compound(coppercraft_altium::ole::Compound::from_bytes(&bytes).unwrap()).unwrap();
@@ -942,7 +942,7 @@ mod tests {
     }
 
     fn one_sheet(kinds: Vec<Kind>) -> Sheet {
-        Sheet { name: "Main".into(), file: "Main.SchDoc".into(), size: pt(279_400_000, 215_900_000), items: kinds.into_iter().map(|kind| Item { id: Default::default(), origin: None, kind }).collect(), ..Default::default() }
+        Sheet { name: "Main".into(), file: "Main.SchDoc".into(), size: pt(279_400_000, 215_900_000), items: kinds.into_iter().map(|kind| Item { id: Default::default(), origin: None, kind }.into()).collect(), ..Default::default() }
     }
 
     #[test]

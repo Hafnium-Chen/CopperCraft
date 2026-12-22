@@ -127,11 +127,11 @@ pub fn paste_array_position(at: Point, step: Point, across: Point, row: usize, c
     Some(pt(axis(at.x, step.x, across.x)?, axis(at.y, step.y, across.y)?))
 }
 
-cmd!(PASTE_ARRAY, "edit.paste_array", "Paste Array", "Paste the clipboard from edit.copy `count` times: the first copy's middle lands on `at` and each next one `step` further ([dx, dy], default 100mil down). Names that end in a number (net labels, ports, power ports, text) go up by `increment` per copy (default 1, 0 keeps them), so D0 becomes D1, D2...; parts get `R?` designators (annotate after). `columns` (default 1) repeats that column `column_step` further each time ([dx, dy], default 100mil right), as the columns and rows of Altium's Smart Paste array; names count down each column first. Maximum 500 total copies. Works on sheets and boards. For a circular array give `center`: copy k goes round it by k times `angle` degrees (default 360 / count, counter-clockwise) and turns with it unless `rotate` is false; `step` is then ignored.", edits: true,
+cmd!(PASTE_ARRAY, "edit.paste_array", "Paste Array", "Paste the clipboard from edit.copy `count` times: the first copy's middle lands on `at` and each next one `step` further ([dx, dy], default 100mil down). Names that end in a number (net labels, ports, power ports, text) go up by `increment` per copy (default 1, 0 keeps them), so D0 becomes D1, D2...; parts get `R?` designators (annotate after). `columns` (default 1) repeats that column `column_step` further each time ([dx, dy], default 100mil right), as the columns and rows of Altium's Smart Paste array; names count down each column first (`direction`: vertical_first, the default, horizontal_first to count along each row first, or none to keep every name). Maximum 500 total copies. Works on sheets and boards. For a circular array give `center`: copy k goes round it by k times `angle` degrees (default 360 / count, counter-clockwise) and turns with it unless `rotate` is false; `step` is then ignored.", edits: true,
     example: json!({"clipboard": {"kind": "sheet", "at": [0, 0], "sheet_items": []}, "at": ["2000mil", "3000mil"], "count": 8, "step": [0, "-100mil"], "sheet": 0}),
     run: |s, v| {
         #[derive(Deserialize)]
-        struct A { clipboard: Value, at: P, count: usize, step: Option<P>, #[serde(default = "first")] columns: usize, column_step: Option<P>, #[serde(default = "one")] increment: i64, sheet: Option<usize>, board: Option<usize>, center: Option<P>, angle: Option<f64>, #[serde(default = "yes")] rotate: bool }
+        struct A { clipboard: Value, at: P, count: usize, step: Option<P>, #[serde(default = "first")] columns: usize, column_step: Option<P>, #[serde(default = "one")] increment: i64, direction: Option<String>, sheet: Option<usize>, board: Option<usize>, center: Option<P>, angle: Option<f64>, #[serde(default = "yes")] rotate: bool }
         fn one() -> i64 { 1 }
         fn first() -> usize { 1 }
         fn yes() -> bool { true }
@@ -143,6 +143,10 @@ cmd!(PASTE_ARRAY, "edit.paste_array", "Paste Array", "Paste the clipboard from e
             return Err(Error::Refused("a circular array (`center`) has no `columns`".into()));
         }
         let clip = clip_of(a.clipboard)?;
+        let direction = match a.direction.as_deref().unwrap_or("vertical_first") {
+            d @ ("none" | "horizontal_first" | "vertical_first") => d,
+            d => return Err(Error::Refused(format!("`direction` is none, horizontal_first or vertical_first (got {d})"))),
+        };
         let step = a.step.map_or(pt(0, -mil(100.0)), P::pt);
         let across = a.column_step.map_or(pt(mil(100.0), 0), P::pt);
         let target = if clip.kind == "board" { a.board } else { a.sheet }.unwrap_or(0);
@@ -154,7 +158,9 @@ cmd!(PASTE_ARRAY, "edit.paste_array", "Paste Array", "Paste the clipboard from e
         let mut all = vec![];
         for (k, delta) in deltas.into_iter().enumerate() {
             let mut c = clip.clone();
-            let by = i128::from(a.increment) * k as i128;
+            let (row, col) = (k % a.count, k / a.count);
+            let n = match direction { "none" => 0, "horizontal_first" => row * a.columns + col, _ => k };
+            let by = i128::from(a.increment) * n as i128;
             for i in &mut c.sheet_items {
                 match &mut i.kind {
                     sch::Kind::NetLabel(l) => l.text = bump(&l.text, by),

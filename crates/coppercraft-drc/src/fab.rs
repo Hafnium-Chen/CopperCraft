@@ -209,8 +209,8 @@ mod tests {
     fn copper_in_a_keepout_is_flagged() {
         let mut b = Board::default();
         let polygon = coppercraft_geom::Polygon { outline: square(pt(0, 0), mm(2.0)), holes: vec![] };
-        b.items.push(Item { id: Id(5), origin: None, net: None, kind: pcb::Kind::Region { layer: Layer::KeepOut, polygon, kind: RegionKind::KeepOut } });
-        b.components.push(part("R1", pt(mm(1.0), 0), vec![pad("1", pt(0, 0))]));
+        b.items.push(Item { id: Id(5), origin: None, net: None, kind: pcb::Kind::Region { layer: Layer::KeepOut, polygon, kind: RegionKind::KeepOut } }.into());
+        b.components.push(part("R1", pt(mm(1.0), 0), vec![pad("1", pt(0, 0))]).into());
         assert_eq!(kinds(&b), vec![Kind::KeepOut]);
         b.components[0].placement.at = pt(mm(5.0), 0);
         assert!(kinds(&b).is_empty());
@@ -222,7 +222,7 @@ mod tests {
             let s = square(c, mm(1.0));
             (0..4).map(|i| Item { id: Id(9), origin: None, net: None, kind: pcb::Kind::Track { layer: Layer::COURTYARD, a: s[i], b: s[(i + 1) % 4], width: 50_000 } }).collect()
         };
-        let mut b = Board { components: vec![part("U1", pt(0, 0), yard(pt(0, 0))), part("U2", pt(mm(1.5), 0), yard(pt(0, 0)))], ..Default::default() };
+        let mut b = Board { components: vec![part("U1", pt(0, 0), yard(pt(0, 0))), part("U2", pt(mm(1.5), 0), yard(pt(0, 0)))].into_iter().map(Into::into).collect(), ..Default::default() };
         assert_eq!(kinds(&b), vec![Kind::ComponentClearance]);
         // Touching courtyards are closer than Altium's default 10 mil Component Clearance.
         b.components[1].placement.at = pt(mm(2.0), 0);
@@ -242,7 +242,7 @@ mod tests {
         };
         let o = square(pt(0, 0), mm(10.0));
         let outline = (0..4).map(|i| Edge::Line { a: o[i], b: o[(i + 1) % 4] }).collect();
-        let mut b = Board { outline, components: vec![part("U1", pt(0, 0), yard())], ..Default::default() };
+        let mut b = Board { outline, components: vec![part("U1", pt(0, 0), yard())].into_iter().map(Into::into).collect(), ..Default::default() };
         assert!(kinds(&b).is_empty());
         // Touching the edge from inside is fine, poking 0.5 mm past it is not.
         b.components[0].placement.at = pt(mm(9.0), 0);
@@ -264,7 +264,7 @@ mod tests {
     fn silk_on_a_pad_is_flagged() {
         let silk = |y: Coord| Item { id: Id(2), origin: None, net: None, kind: pcb::Kind::Track { layer: Layer::TopOverlay, a: pt(mm(-2.0), y), b: pt(mm(2.0), y), width: mm(0.15) } };
         let mut b = Board::default();
-        b.components.push(part("R1", pt(0, 0), vec![pad("1", pt(0, 0)), silk(mm(0.6))]));
+        b.components.push(part("R1", pt(0, 0), vec![pad("1", pt(0, 0)), silk(mm(0.6))]).into());
         assert_eq!(kinds(&b), vec![Kind::SilkToSolderMask]);
         // A disabled rule of the kind turns the check off, and so does DRCCHECK=FALSE.
         let mut r = Rule::new(RuleKind::SilkToSolderMaskClearance, "Silk", 1);

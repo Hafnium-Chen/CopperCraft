@@ -46,6 +46,10 @@ const POWER_STYLES: &[(&str, &str)] = &[
     ("Power Ground", "\"power_ground\""),
     ("Signal Ground", "\"signal_ground\""),
     ("Earth", "\"earth\""),
+    ("GOST Arrow (approximate)", "\"gost_arrow\""),
+    ("GOST Power Ground (approximate)", "\"gost_power_ground\""),
+    ("GOST Earth (approximate)", "\"gost_earth\""),
+    ("GOST Bar (approximate)", "\"gost_bar\""),
 ];
 const SIDES: &[(&str, &str)] = &[("Left", "\"left\""), ("Right", "\"right\""), ("Top", "\"top\""), ("Bottom", "\"bottom\"")];
 const JUSTIFY: &[(&str, &str)] = &[
@@ -259,7 +263,7 @@ impl Shell {
     pub(in crate::shell) fn pn_sch_props(&mut self, ui: &mut Ui, selection: &[Sel]) {
         let selected: Vec<(Sel, &sch::Item)> = selection.iter().filter_map(|&target| {
             let Sel::Sheet { sheet, id } = target else { return None };
-            let item = self.session.project.sheets.get(sheet)?.items.iter().find(|i| i.id.0 == id)?;
+            let item = self.session.project.sheets.get(sheet)?.items.iter().find(|i| i.id.0 == id).map(|i| &**i)?;
             Some((target, item))
         }).collect();
         let items: Vec<&sch::Item> = selected.iter().map(|&(_, item)| item).collect();

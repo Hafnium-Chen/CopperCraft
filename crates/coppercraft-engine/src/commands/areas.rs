@@ -14,7 +14,7 @@ pub fn all() -> Vec<&'static Command> {
 }
 
 /// The closed ring through `points`, refused when it has no area or its sides cross.
-fn ring(points: &[P], what: &str) -> Result<Vec<Point>> {
+pub(crate) fn ring(points: &[P], what: &str) -> Result<Vec<Point>> {
     let mut ring: Vec<Point> = points.iter().map(|p| p.pt()).collect();
     ring.dedup();
     if ring.len() > 1 && ring.first() == ring.last() {
@@ -68,7 +68,7 @@ cmd!(PCB_PLACE_REGION, "pcb.place.region", "Solid Region", "Place a filled polyg
         #[derive(Deserialize)]
         struct A { #[serde(default)] board: usize, points: Vec<P>, kind: Option<String>, layer: Option<LayerArg>, net: Option<String> }
         let a: A = params("pcb.place.region", v)?;
-        let b = s.project.boards.get(a.board).ok_or_else(|| Error::Refused(format!("no board {}", a.board)))?;
+        let b = s.project.boards.get(a.board).map(|x| &**x).ok_or_else(|| Error::Refused(format!("no board {}", a.board)))?;
         let kind = match a.kind.as_deref().unwrap_or("copper").to_ascii_lowercase().replace([' ', '-'], "_").as_str() {
             "copper" | "solid" | "region" => pcb::RegionKind::Copper,
             "pour_cutout" | "polygon_cutout" | "cutout" => pcb::RegionKind::Cutout,
@@ -112,7 +112,7 @@ cmd!(PCB_PLACE_KEEPOUT_TRACK, "pcb.place.keepout_track", "Keepout Track", "Draw 
         #[derive(Deserialize)]
         struct A { #[serde(default)] board: usize, points: Vec<P>, width: Option<super::Len>, layer: Option<LayerArg> }
         let a: A = params("pcb.place.keepout_track", v)?;
-        let b = s.project.boards.get(a.board).ok_or_else(|| Error::Refused(format!("no board {}", a.board)))?;
+        let b = s.project.boards.get(a.board).map(|x| &**x).ok_or_else(|| Error::Refused(format!("no board {}", a.board)))?;
         let l = layer(b, a.layer.as_ref().unwrap_or(&LayerArg::S("all".into())))?;
         if !matches!(l, pcb::Layer::Copper(_) | pcb::Layer::KeepOut) {
             return Err(Error::Refused("a keepout goes on a copper layer or \"all\"".into()));

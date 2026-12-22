@@ -19,7 +19,7 @@ struct A {
 }
 
 fn board(s: &Session, i: usize) -> Result<&pcb::Board> {
-    s.project.boards.get(i).ok_or_else(|| Error::Refused(format!("no board {i} (the project has {})", s.project.boards.len())))
+    s.project.boards.get(i).map(|x| &**x).ok_or_else(|| Error::Refused(format!("no board {i} (the project has {})", s.project.boards.len())))
 }
 
 /// Reload the footprint of each named part from the library by its footprint name. Parts whose

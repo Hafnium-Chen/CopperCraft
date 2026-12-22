@@ -65,7 +65,7 @@ struct A {
     variant: Option<String>,
 }
 
-cmd!(EXPORT_PDF_SCHEMATIC, "export.pdf.schematic", "Schematic PDF", "Write every schematic sheet to one vector PDF, a page per sheet, each with a title block (project, sheet, page, revision, date). The revision is the project's Revision parameter, else the last commit's short id (with + when there are unsaved-to-git changes). `path` is a .pdf file or a folder, relative to the project's folder; default `Project Outputs/<project>-Schematic.pdf`. Set `include_hover_notes` to embed component parameters and net connections.", edits: false,
+cmd!(EXPORT_PDF_SCHEMATIC, "export.pdf.schematic", "Schematic PDF", "Write every schematic sheet to one vector PDF, a page per sheet, each with a title block (project, sheet, page, revision, date). The revision is the project's Revision parameter, else the last commit's short id (with + when there are unsaved-to-git changes). `path` is a .pdf file or a folder, relative to the project's folder; default `Project Outputs/<project>-Schematic.pdf`. Set `include_hover_notes` to embed component parameters and net connections. Page Setup: `paper` (as_sheet, the default, keeps each sheet's size; or a4, a3, a2, a1, a0, letter, legal, tabloid), `orientation` (auto, landscape or portrait), `scale_mode` (fit, the default, or percent with `scale_percent`, default 100), `margin_mm` (blank border on every side, default 0) and `colour_set` (colour, gray or mono, which prints everything but near-white black).", edits: false,
     example: json!({"path": "Project Outputs"}),
     run: |s, v| {
         #[derive(Deserialize)]

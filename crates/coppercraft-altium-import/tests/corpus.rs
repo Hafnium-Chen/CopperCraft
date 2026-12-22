@@ -12,7 +12,7 @@ fn projects() -> Vec<std::path::PathBuf> {
 /// Counts of imported pads, tracks and vias, footprints included, and pour fill regions.
 fn counts(b: &Board) -> BTreeMap<&'static str, usize> {
     let mut m = BTreeMap::new();
-    let items = b.items.iter().chain(b.components.iter().flat_map(|c| &c.footprint.items));
+    let items = b.items.iter().map(|i| &**i).chain(b.components.iter().flat_map(|c| &c.footprint.items));
     for i in items {
         let k = match &i.kind {
             Kind::Pad(_) => "pads",
@@ -84,7 +84,7 @@ fn pcb_counts_match_the_raw_records() {
             assert_eq!(g, w, "{k}");
         }
         // Every item carries its origin.
-        let all = b.items.iter().chain(b.components.iter().flat_map(|c| &c.footprint.items));
+        let all = b.items.iter().map(|i| &**i).chain(b.components.iter().flat_map(|c| &c.footprint.items));
         assert!(all.clone().all(|i| i.origin.is_some()) && b.components.iter().all(|c| c.origin.is_some()));
         println!("rules {} classes {} copper layers {} outline edges {}", b.rules.len(), b.classes.len(), b.stack.copper_count(), b.outline.len());
         // 3D bodies: every component body, each embedded model stored once as STEP.

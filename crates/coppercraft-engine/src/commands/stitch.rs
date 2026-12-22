@@ -81,7 +81,7 @@ fn add_vias(s: &mut Session, board: usize, n: pcb::NetId, v: ViaSpec, pts: Vec<c
     let b = board_mut(s, board)?;
     let bottom = pcb::Layer::Copper(b.stack.copper_count().max(2) as u8 - 1);
     for (p, id) in pts.iter().zip(&ids) {
-        b.items.push(pcb::Item { id: *id, origin: None, net: Some(n), kind: pcb::Kind::Via(pcb::Via { at: *p, diameter: v.diameter, hole: v.hole, from: pcb::Layer::Copper(0), to: bottom }) });
+        b.items.push(pcb::Item { id: *id, origin: None, net: Some(n), kind: pcb::Kind::Via(pcb::Via { at: *p, diameter: v.diameter, hole: v.hole, from: pcb::Layer::Copper(0), to: bottom }) }.into());
     }
     let mut kept = ids;
     let dropped = settle(b, &mut kept)?;
@@ -149,7 +149,7 @@ cmd!(PCB_TEARDROPS, "pcb.teardrops", "Teardrops", "Add or remove teardrops: copp
         let ids: Vec<Id> = made.drops.iter().map(|_| s.project.new_id()).collect();
         let b = board_mut(s, a.board)?;
         for (t, id) in made.drops.into_iter().zip(&ids) {
-            b.items.push(pcb::Item { id: *id, origin: None, net: Some(t.net), kind: pcb::Kind::Region { layer: t.layer, polygon: t.polygon, kind: pcb::RegionKind::Teardrop } });
+            b.items.push(pcb::Item { id: *id, origin: None, net: Some(t.net), kind: pcb::Kind::Region { layer: t.layer, polygon: t.polygon, kind: pcb::RegionKind::Teardrop } }.into());
         }
         let mut kept = ids;
         let dropped = settle(b, &mut kept)?;

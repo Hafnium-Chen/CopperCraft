@@ -2,7 +2,7 @@
 //! designators, swapped footprints, swapped pins) are carried back to the schematic, as Altium's
 //! ECO from PCB to schematic does. Also the board-side pin swap itself.
 
-use super::board_mut;
+use super::{board_mut, edit_sch_parts};
 use super::design::pin_ref;
 use crate::{Command, Error, Session, params};
 use coppercraft_model::{pcb, sch};
@@ -53,14 +53,6 @@ fn pad_nets(b: &pcb::Board, c: &pcb::Component) -> BTreeMap<String, Option<Strin
     }).collect()
 }
 
-/// Every unit of the schematic part `designator`, mutably.
-fn units_mut<'a>(s: &'a mut Session, designator: &'a str) -> impl Iterator<Item = &'a mut sch::Component> + 'a {
-    s.project.sheets.iter_mut().flat_map(|sh| sh.items.iter_mut()).filter_map(move |i| match &mut i.kind {
-        sch::Kind::Component(c) if c.designator == designator => Some(c),
-        _ => None,
-    })
-}
-
 /// Designators renamed on the board: a board part the schematic lacks, paired with a schematic
 /// part the board lacks (matched by link, else by footprint and pad nets), as (schematic, board).
 pub(crate) fn board_renames(s: &Session, b: &pcb::Board) -> Vec<(String, String)> {
@@ -92,20 +84,18 @@ cmd!(SCH_UPDATE_FROM_PCB, "sch.update_from_pcb", "Update Schematics in Project",
         #[derive(Deserialize)]
         struct A { #[serde(default)] board: usize }
         let a: A = params("sch.update_from_pcb", v)?;
-        let b = s.project.boards.get(a.board).ok_or_else(|| Error::Refused(format!("no board {}", a.board)))?.clone();
+        let b = s.project.boards.get(a.board).map(|x| &**x).ok_or_else(|| Error::Refused(format!("no board {}", a.board)))?.clone();
         let mut changes: Vec<Value> = vec![];
         let mut warnings: Vec<String> = vec![];
 
         // 1. Designators renamed on the board.
         let renames = board_renames(s, &b);
         let renamed: HashMap<&str, &str> = renames.iter().map(|(o, n)| (o.as_str(), n.as_str())).collect();
-        for item in s.project.sheets.iter_mut().flat_map(|sh| sh.items.iter_mut()) {
-            if let sch::Kind::Component(c) = &mut item.kind
-                && let Some(n) = renamed.get(c.designator.as_str())
-            {
+        edit_sch_parts(s, |c| renamed.contains_key(c.designator.as_str()), |c| {
+            if let Some(n) = renamed.get(c.designator.as_str()) {
                 c.designator = n.to_string();
             }
-        }
+        });
         for (o, n) in &renames {
             changes.push(change("Change Designator", o.clone(), format!("{o} to {n}")));
         }
@@ -113,13 +103,11 @@ cmd!(SCH_UPDATE_FROM_PCB, "sch.update_from_pcb", "Update Schematics in Project",
         // 2. Footprints swapped on the board.
         for c in &b.components {
             let mut was = None;
-            for sc in units_mut(s, &c.designator) {
-                if sc.footprints.first() != Some(&c.footprint.name) {
-                    was = was.or(sc.footprints.first().cloned());
-                    sc.footprints.retain(|f| *f != c.footprint.name);
-                    sc.footprints.insert(0, c.footprint.name.clone());
-                }
-            }
+            edit_sch_parts(s, |sc| sc.designator == c.designator && sc.footprints.first() != Some(&c.footprint.name), |sc| {
+                was = was.take().or(sc.footprints.first().cloned());
+                sc.footprints.retain(|f| *f != c.footprint.name);
+                sc.footprints.insert(0, c.footprint.name.clone());
+            });
             if let Some(w) = was {
                 changes.push(change("Change Footprint", c.designator.clone(), format!("{w} to {}", c.footprint.name)));
             }
@@ -183,7 +171,8 @@ cmd!(SCH_UPDATE_FROM_PCB, "sch.update_from_pcb", "Update Schematics in Project",
                 continue;
             }
             let ident: HashMap<String, (String, sch::PinType)> = symbol.pins.iter().map(|p| (p.number.clone(), (p.name.clone(), p.electrical))).collect();
-            for sc in units_mut(s, &c.designator) {
+            let swaps = |sc: &sch::Component| sc.designator == c.designator && sc.symbol.pins.iter().any(|p| to.get(&p.number).is_some_and(|n| ident.contains_key(n)));
+            edit_sch_parts(s, swaps, |sc| {
                 for p in &mut sc.symbol.pins {
                     if let Some(new) = to.get(&p.number)
                         && let Some((name, ty)) = ident.get(new)
@@ -191,7 +180,7 @@ cmd!(SCH_UPDATE_FROM_PCB, "sch.update_from_pcb", "Update Schematics in Project",
                         (p.number, p.name, p.electrical) = (new.clone(), name.clone(), *ty);
                     }
                 }
-            }
+            });
             let mut done: Vec<&String> = vec![];
             for (spot, new) in &to {
                 if done.contains(&spot) {
