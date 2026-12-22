@@ -533,3 +533,16 @@ fn an_internal_plane_has_no_pad_or_via_flashes() {
     assert_eq!(flashes("In1"), Some(0), "{:?}", f.iter().map(|x| &x.0).collect::<Vec<_>>());
     assert_eq!(flashes("F_Cu"), Some(2));
 }
+
+#[test]
+fn coordinates_are_relative_to_the_user_origin_unless_absolute() {
+    let mut b = board();
+    b.items = vec![pad("MH", pt(mm(3.0), mm(3.0)), Layer::MultiLayer, PadShape::Round, pt(mm(3.2), mm(3.2)), Some(Hole { diameter: mm(3.2), slot: None, plated: false }))];
+    b.components.clear();
+    b.options = Some(BoardOptions { origin: pt(mm(1.0), mm(2.0)), ..Default::default() });
+    let f: HashMap<_, _> = render(&b, &Options::default()).into_iter().collect();
+    assert!(f["demo-NPTH.drl"].contains("X2.0Y1.0"), "{}", f["demo-NPTH.drl"]);
+    assert!(parse(&f["demo-Edge_Cuts.gbr"]).ev.iter().any(|e| matches!(e, Ev::Draw { from, .. } if *from == (-1_000_000, -2_000_000))));
+    let f: HashMap<_, _> = render(&b, &Options { absolute: true, ..Options::default() }).into_iter().collect();
+    assert!(f["demo-NPTH.drl"].contains("X3.0Y3.0"));
+}

@@ -12,7 +12,7 @@ pub mod table;
 #[cfg(test)]
 mod tests;
 
-use coppercraft_geom::{Coord, mm};
+use coppercraft_geom::{Coord, mm, pt};
 use coppercraft_model::pcb::Board;
 use gbr::Gerber;
 /// The flattened board the writers work from, for other exporters (IPC-2581).
@@ -48,11 +48,15 @@ pub struct Options {
     /// courtyards (15), which a fab does not build; list them to plot them. Mechanical 9 (V-score) is written as `V_Score`, the rest as
     /// `Mechanical_<n>`; Mechanical 10 (outline marks) always goes in the profile.
     pub mechanical: Option<Vec<u8>>,
+    /// Write coordinates from the board's absolute zero instead of its user origin
+    /// (`BoardOptions::origin`, Edit > Origin > Set). Altium's Gerbers are relative to the user
+    /// origin, so that is the default.
+    pub absolute: bool,
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Options { stem: String::new(), mask_expansion: mm(0.05), paste_expansion: 0, profile_width: mm(0.1), mechanical: None }
+        Options { stem: String::new(), mask_expansion: mm(0.05), paste_expansion: 0, profile_width: mm(0.1), mechanical: None, absolute: false }
     }
 }
 
@@ -90,7 +94,10 @@ pub fn render(board: &Board, opts: &Options) -> Vec<(String, String)> {
     // Fab upload tools (JLCPCB, PCBWay) choke on spaces and odd characters in file names.
     let stem: String = stem.trim().chars().map(|c| if c.is_ascii_alphanumeric() || "-_.".contains(c) { c } else { '_' }).collect();
     let stem = if stem.is_empty() { "board".to_string() } else { stem };
-    let c = collect::collect(board, opts);
+    let mut c = collect::collect(board, opts);
+    if let Some(o) = board.options.as_ref().map(|o| o.origin).filter(|o| !opts.absolute && (o.x, o.y) != (0, 0)) {
+        c.shift(pt(-o.x, -o.y));
+    }
     let n = c.copper.len();
     let mut files: Vec<(String, String, String, String)> = vec![]; // name, text, function, polarity
     for (i, prims) in c.copper.iter().enumerate() {

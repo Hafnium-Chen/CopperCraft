@@ -258,6 +258,13 @@ pub fn board(project: &mut Project, d: &PcbDoc, file: &str, warnings: &mut Vec<S
     let mut b = Board { id: id(project), name: file.trim_end_matches(".PcbDoc").trim_end_matches(".pcbdoc").into(), file: file.into(), stack: stack(d, &cx), ..Default::default() };
 
     b.outline = d.board().map(outline_edges).unwrap_or_default();
+    // The user origin (Edit > Origin > Set): coordinates shown and fabrication outputs are relative to it.
+    if let Some(r) = d.board()
+        && let (Some(x), Some(y)) = (len(r.get("ORIGINX")), len(r.get("ORIGINY")))
+        && (x, y) != (0, 0)
+    {
+        b.options.get_or_insert_with(Default::default).origin = pt(x, y);
+    }
     if b.outline.is_empty() {
         warnings.push(format!("{file}: the board has no outline"));
     }

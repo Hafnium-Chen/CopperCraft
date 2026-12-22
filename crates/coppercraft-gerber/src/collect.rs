@@ -19,6 +19,32 @@ pub struct Collected {
     pub drills: Vec<Drill>,
 }
 
+impl Collected {
+    /// Move everything by `d` (to write coordinates from the user origin).
+    pub fn shift(&mut self, d: Point) {
+        let mv = |p: &mut Point| *p = pt(p.x + d.x, p.y + d.y);
+        let prim = |p: &mut Prim| match p {
+            Prim::Flash(a, _) => mv(a),
+            Prim::Draw(a, b, _) => {
+                mv(a);
+                mv(b);
+            }
+            Prim::Arc(a, _) => mv(&mut a.centre),
+            Prim::Region(g) => g.outline.iter_mut().chain(g.holes.iter_mut().flatten()).for_each(mv),
+        };
+        self.copper.iter_mut().flatten().for_each(|(p, _)| prim(p));
+        let plain = self.silk.iter_mut().chain(&mut self.mask).chain(&mut self.paste).chain(std::iter::once(&mut self.edge)).chain(self.mech.values_mut());
+        plain.flatten().for_each(prim);
+        for h in &mut self.drills {
+            mv(&mut h.at);
+            if let Some((a, b)) = &mut h.slot {
+                mv(a);
+                mv(b);
+            }
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 enum Target {
     Cu(usize),
