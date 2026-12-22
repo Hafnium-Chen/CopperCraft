@@ -56,7 +56,7 @@ impl Shell {
 
     pub(super) fn annotation_dialog(&mut self, ctx: &egui::Context) {
         let Some(mut dialog) = self.annotation.take() else { return };
-        let result = egui::Modal::new(egui::Id::new("annotate_schematics")).show(ctx, |ui| {
+        let result = crate::shell::dialog::modal(egui::Id::new("annotate_schematics")).show(ctx, |ui| {
             ui.set_width((ctx.content_rect().width() * 0.8).min(530.0));
             ui.heading("Annotate Schematics");
             let previous_scope = dialog.scope;

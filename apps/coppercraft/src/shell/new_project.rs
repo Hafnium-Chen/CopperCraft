@@ -174,7 +174,7 @@ impl Shell {
         let (mut go, mut cancel) = (false, false);
         let t = solidcraft_theme::Tokens::get();
         let d = &mut self.np;
-        let modal = egui::Modal::new(egui::Id::unique("new-project")).show(ctx, |ui| {
+        let modal = crate::shell::dialog::modal(egui::Id::unique("new-project")).show(ctx, |ui| {
             ui.set_width(520.0);
             ui.label(RichText::new("New Project").size(t.font_heading).strong());
             ui.add_space(10.0);

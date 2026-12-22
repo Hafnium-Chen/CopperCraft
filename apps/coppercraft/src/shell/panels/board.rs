@@ -473,7 +473,7 @@ impl Shell {
             return;
         }
         let size = crate::shell::dialog::Size::Large.of(ctx);
-        let modal = egui::Modal::new(egui::Id::unique("layer_stack_manager")).show(ctx, |ui| {
+        let modal = crate::shell::dialog::modal(egui::Id::unique("layer_stack_manager")).show(ctx, |ui| {
             ui.set_min_size(size);
             ui.set_max_width(size.x);
             ui.heading("Layer Stack Manager");

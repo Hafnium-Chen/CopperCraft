@@ -416,7 +416,7 @@ impl Boot {
         let screen = ctx.content_rect();
         let w = (screen.width() * 0.8).clamp(320.0, SPLASH.x);
         let size = vec2(w, w * SPLASH.y / SPLASH.x);
-        let modal = egui::Modal::new(egui::Id::unique("about")).frame(egui::Frame::NONE).backdrop_color(Color32::from_black_alpha(150)).show(ctx, |ui| {
+        let modal = crate::shell::dialog::modal(egui::Id::unique("about")).frame(egui::Frame::NONE).backdrop_color(Color32::from_black_alpha(150)).show(ctx, |ui| {
             let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click());
             let status = "Free and open source, GPL-3.0-or-later. Click to close.";
             paint_card(ui.painter(), rect, art, &Card { status, progress: None }, 1.0);

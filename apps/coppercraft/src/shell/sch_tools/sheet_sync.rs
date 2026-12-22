@@ -172,7 +172,7 @@ impl Shell {
         let mut switch_to = None;
         let mut apply = false;
         let mut close = false;
-        let modal = egui::Modal::new(egui::Id::unique("sheet_sync")).show(ctx, |ui| {
+        let modal = crate::shell::dialog::modal(egui::Id::unique("sheet_sync")).show(ctx, |ui| {
             ui.set_width((ctx.content_rect().width() * 0.85).min(760.0));
             ui.heading("Synchronize Sheet Entries and Ports");
             ui.horizontal(|ui| {
