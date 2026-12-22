@@ -948,11 +948,11 @@ mod cap_tests {
         s.run("pcb.board.add", json!({"name": "B"})).unwrap();
         s.run("pcb.outline.rect", json!({"a": [0, 0], "b": ["20mm", "20mm"]})).unwrap();
         for y in ["2mm", "4mm", "6mm"] {
-            s.run("pcb.place.track", json!({"points": [["2mm", y], ["8mm", y]], "width": "0.01mm"})).unwrap();
+            s.run("pcb.place.line", json!({"board": 0, "layer": 0, "points": [["2mm", y], ["8mm", y]], "width": "0.01mm"})).unwrap();
         }
         let full = s.run("pcb.drc", json!({"limit": 0})).unwrap();
         let count = full["count"].as_u64().unwrap();
-        assert!(count >= 3 && full["capped"] == false && full.get("message").is_none(), "{full}");
+        assert!(count >= 3 && full["capped"] == false && !full["message"].as_str().unwrap().contains("showing"), "{full}");
         s.run("pcb.board.options", json!({"max_violations": 2})).unwrap();
         let cut = s.run("pcb.drc", json!({})).unwrap();
         assert_eq!((cut["count"].as_u64(), &cut["errors"], cut["shown"].as_u64(), &cut["capped"]), (Some(count), &full["errors"], Some(2), &json!(true)));
