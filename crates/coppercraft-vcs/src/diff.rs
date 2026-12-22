@@ -245,7 +245,8 @@ fn sch_label(k: &sch::Kind) -> String {
         PowerPort(p) => format!("power port {}", p.net),
         Port(p) => format!("port {}", p.name),
         SheetSymbol(s) => format!("sheet symbol {}", s.name),
-        NoErc { at: p } => format!("no-ERC marker at {}", at(*p)),
+        NoErc { at: p, violation: None } => format!("no-ERC marker at {}", at(*p)),
+        NoErc { at: p, violation: Some(rule) } => format!("no-ERC marker for {rule} at {}", at(*p)),
         Text(t) => format!("text \"{}\"", t.text),
         Shape(_) => "shape".into(),
         TextFrame(f) => format!("{} \"{}\"", if f.note { "note" } else { "text frame" }, f.text.lines().next().unwrap_or_default()),
@@ -312,7 +313,13 @@ fn sch_changed(a: &sch::Kind, b: &sch::Kind) -> String {
             }
             points(&[x.at], &[y.at], &mut parts);
         }
-        (Junction { at: p }, Junction { at: q }) | (NoErc { at: p }, NoErc { at: q }) => points(&[*p], &[*q], &mut parts),
+        (Junction { at: p }, Junction { at: q }) => points(&[*p], &[*q], &mut parts),
+        (NoErc { at: p, violation: old }, NoErc { at: q, violation: new }) => {
+            points(&[*p], &[*q], &mut parts);
+            if old != new {
+                parts.push(format!("now waives {}", new.as_deref().unwrap_or("unconnected pins and single-pin nets")));
+            }
+        }
         _ => {}
     }
     summary(sch_label(a), parts)
