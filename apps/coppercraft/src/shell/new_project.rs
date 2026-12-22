@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 
 pub(super) const LED_BOARD: &str = include_str!("../../../../examples/led-board/design.json");
 pub(super) const USB_LED_BOARD: &str = include_str!("../../../../examples/usb_led_board.json");
+pub(super) const RP2040_HIERARCHY: &str = include_str!("../../../../examples/rp2040-hierarchy/design.json");
 
 #[derive(Default)]
 pub struct Dialog {
@@ -290,5 +291,29 @@ mod tests {
             let s = session_from(&script(text)).unwrap();
             assert!(!s.project.boards.is_empty() && s.path.is_none());
         }
+    }
+
+    #[test]
+    fn rp2040_example_opens_with_hierarchy_and_routing() {
+        use coppercraft_model::{pcb, sch};
+
+        let session = session_from(&script(RP2040_HIERARCHY)).unwrap();
+        let project = &session.project;
+        assert!(session.path.is_none() && !session.dirty && session.can_undo().is_none());
+        assert_eq!(project.sheets.len(), 6);
+        let overview = &project.sheets[0];
+        assert_eq!(overview.name, "Overview");
+        let mut linked_sheets: Vec<_> = overview.items.iter().filter_map(|item| {
+            let sch::Kind::SheetSymbol(symbol) = &item.kind else { return None };
+            coppercraft_connect::child_sheet(project, symbol)
+        }).collect();
+        linked_sheets.sort_unstable();
+        assert_eq!(linked_sheets, [1, 2, 3, 4, 5]);
+        assert_eq!(coppercraft_connect::netlist(project).nets.len(), 26);
+
+        let [board] = project.boards.as_slice() else { panic!("expected one PCB") };
+        assert_eq!(board.components.len(), 33);
+        assert!(board.items.iter().any(|item| matches!(item.kind, pcb::Kind::Track { .. })));
+        assert_eq!(project.variants[0].name, "No Power LED");
     }
 }

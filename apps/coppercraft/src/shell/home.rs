@@ -11,9 +11,10 @@ const RECENT_MAX: usize = 10;
 const COPPER: Color32 = Color32::from_rgb(0xE8, 0x8D, 0x55);
 const GOLD: Color32 = Color32::from_rgb(0xD6, 0xAF, 0x5F); // "Craft": the brand mark's gold mid-tone
 
-const EXAMPLES: [(&str, &str, &str); 2] = [
+const EXAMPLES: [(&str, &str, &str); 3] = [
     ("LED Board", "A header, a resistor and an LED on a small two-layer board", new_project::LED_BOARD),
     ("USB LED Board", "USB-C, a 3.3 V LDO, an LED and a button, routed", new_project::USB_LED_BOARD),
+    ("RP2040 Hierarchy Demo", "Six schematic sheets and a routed 33-part board", new_project::RP2040_HIERARCHY),
 ];
 
 const SHORTCUTS: [(&[&str], &str); 5] = [
