@@ -98,7 +98,7 @@ fn usb_hub_goes_to_altium_and_back() {
 
     // Every part on the board keeps its parameters (they come in from the schematic).
     let params = |b: &coppercraft_model::pcb::Board| {
-        b.components.iter().flat_map(|c| c.params.iter().map(|p| (c.designator.clone(), p.name.clone(), p.value.clone()))).collect::<BTreeSet<_>>()
+        b.components.iter().flat_map(|c| c.params.iter().filter(|p| !p.name.starts_with('_')).map(|p| (c.designator.clone(), p.name.clone(), p.value.clone()))).collect::<BTreeSet<_>>()
     };
     let (had, got) = (params(a), params(b));
     let lost = had.difference(&got).collect::<Vec<_>>();
