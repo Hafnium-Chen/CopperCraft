@@ -33,6 +33,13 @@ pub(crate) struct SheetFields {
     pub template: Option<String>,
     pub width: Option<Len>,
     pub height: Option<Len>,
+    /// How many zones run across (X Region Count) and down (Y Region Count); 0 for the template's.
+    pub x_zones: Option<u32>,
+    pub y_zones: Option<u32>,
+    /// The zone strip width (Altium's Margin Width); 0 for the template's.
+    pub margin: Option<Len>,
+    /// The border colour as #RRGGBB, or null for the template's.
+    pub border_color: Option<Value>,
     pub title: Option<String>,
     pub rev: Option<String>,
     pub drawn_by: Option<String>,
@@ -73,6 +80,18 @@ pub(crate) fn apply_sheet_fields(templates: &[coppercraft_model::frame::Template
     if let Some(h) = f.height {
         sheet.size.y = h.0;
     }
+    if let Some(n) = f.x_zones {
+        sheet.frame.x_zones = n;
+    }
+    if let Some(n) = f.y_zones {
+        sheet.frame.y_zones = n;
+    }
+    if let Some(m) = f.margin {
+        sheet.frame.margin = m.0.max(0);
+    }
+    if let Some(c) = &f.border_color {
+        sheet.frame.border_color = colour(c)?;
+    }
     for (name, value) in [("Title", f.title), ("Rev", f.rev), ("DrawnBy", f.drawn_by), ("CheckedBy", f.checked_by), ("DocumentNumber", f.number), ("Date", f.date), ("Company", f.company)] {
         if let Some(v) = value {
             set_param(&mut sheet.params, name, v);
@@ -84,7 +103,7 @@ pub(crate) fn apply_sheet_fields(templates: &[coppercraft_model::frame::Template
     Ok(())
 }
 
-cmd!(SCH_SHEET_SET, "sch.sheet.set", "Sheet Options", "Set a sheet's name, paper (`size`: A4 A3 A2 A1 A0 or ANSI A B C D E, also Letter and Tabloid; or `width` and `height`), `orientation` (landscape or portrait), `template` (the border and title block, see sch.sheet.template.list) and title block parameters (`title`, `number`, `rev`, `drawn_by`, `checked_by`, `date`, `company`, or any `params`). A sheet parameter wins over the project parameter of the same name; leave Revision and Date unset to get them from version control and the last save.", edits: true,
+cmd!(SCH_SHEET_SET, "sch.sheet.set", "Sheet Options", "Set a sheet's name, paper (`size`: A4 A3 A2 A1 A0 or ANSI A B C D E, also Letter and Tabloid; or `width` and `height`), `orientation` (landscape or portrait), `x_zones`, `y_zones` and `margin` (the zone count across, down and the zone strip width; 0 keeps the template's) and `border_color` (#RRGGBB), `template` (the border and title block, see sch.sheet.template.list) and title block parameters (`title`, `number`, `rev`, `drawn_by`, `checked_by`, `date`, `company`, or any `params`). A sheet parameter wins over the project parameter of the same name; leave Revision and Date unset to get them from version control and the last save.", edits: true,
     example: json!({"sheet": 0, "size": "A3", "orientation": "landscape", "template": "Standard", "title": "Power", "drawn_by": "TH"}),
     run: |s, v| {
         #[derive(Deserialize)]

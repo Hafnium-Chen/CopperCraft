@@ -23,6 +23,32 @@ pub struct Sheet {
     /// Options > System Font); the default is the schematic's stroke look.
     #[serde(default, skip_serializing_if = "Font::is_default")]
     pub system_font: Font,
+    /// Zone counts, margin width and border colour that replace the template's own.
+    #[serde(default, skip_serializing_if = "SheetFrame::is_default")]
+    pub frame: SheetFrame,
+}
+
+/// Per-sheet overrides of the frame the template draws (Altium's Page Options: X Region
+/// Count, Y Region Count, Margin Width and the border colour). Zero or `None` keeps the
+/// template's value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct SheetFrame {
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub x_zones: u32,
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub y_zones: u32,
+    /// The zone strip between the outer line and the drawing border, nanometres.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub margin: i64,
+    /// 0xRRGGBB.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub border_color: Option<u32>,
+}
+
+fn is_zero_u32(v: &u32) -> bool { *v == 0 }
+
+impl SheetFrame {
+    pub fn is_default(&self) -> bool { *self == Self::default() }
 }
 
 /// A text's font and height as a schematic object records it; the default (size 0, stroke) draws

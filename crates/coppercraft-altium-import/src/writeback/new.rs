@@ -795,9 +795,9 @@ fn sheet_doc(sheet: &Sheet, file: &str, renamed: &BTreeMap<String, String>, link
         .flag("USECUSTOMSHEET", true)
         .c("CUSTOMX", size.x)
         .c("CUSTOMY", size.y)
-        .s("CUSTOMXZONES", 6)
-        .s("CUSTOMYZONES", 4)
-        .s("CUSTOMMARGINWIDTH", 20)
+        .s("CUSTOMXZONES", if sheet.frame.x_zones > 0 { sheet.frame.x_zones } else { 6 })
+        .s("CUSTOMYZONES", if sheet.frame.y_zones > 0 { sheet.frame.y_zones } else { 4 })
+        .s("CUSTOMMARGINWIDTH", if sheet.frame.margin > 0 { (sheet.frame.margin / 254_000).max(1) } else { 20 })
         .s("DISPLAY_UNIT", 4);
     w.recs[1] = sh.done();
     w.recs[0] = R(vec![("HEADER".into(), b"Protel for Windows - Schematic Capture Binary File Version 5.0".to_vec())]).s("WEIGHT", w.recs.len() - 1).done();

@@ -225,6 +225,18 @@ fn sheet_size(head: Option<&Record>) -> Point {
     pt(mil(w as f64 * 10.0), mil(ht as f64 * 10.0))
 }
 
+/// A custom sheet's zone counts and margin width (Altium's X and Y Region Count and Margin
+/// Width, the latter in 10 mil units); a standard sheet keeps its template's.
+fn sheet_frame(head: Option<&Record>) -> coppercraft_model::sch::SheetFrame {
+    let Some(h) = head.filter(|h| flag(h, "USECUSTOMSHEET")) else { return Default::default() };
+    coppercraft_model::sch::SheetFrame {
+        x_zones: int(h, "CUSTOMXZONES").clamp(0, 99) as u32,
+        y_zones: int(h, "CUSTOMYZONES").clamp(0, 99) as u32,
+        margin: mil(int(h, "CUSTOMMARGINWIDTH").max(0) as f64 * 10.0),
+        border_color: None,
+    }
+}
+
 /// Altium's special strings: a text that is `=Name` shows the sheet's parameter Name, else the
 /// project's (names in any case), or `*` when there is none, as Altium does.
 fn special(t: &str, sheet: &[Param], project: &[Param], file: &str) -> String {
@@ -264,7 +276,7 @@ pub fn sheet(project: &mut Project, d: &SchDoc, file: &str, warnings: &mut Vec<S
     let size = sheet_size(head);
     let name = file.trim_end_matches(".SchDoc").trim_end_matches(".schdoc").to_string();
     let system_font = fonts.nth(0);
-    let mut sh = Sheet { id: id(project), name, file: file.into(), size, items: vec![], params: vec![], template: template(head), system_font };
+    let mut sh = Sheet { id: id(project), name, file: file.into(), size, items: vec![], params: vec![], template: template(head), system_font, frame: sheet_frame(head) };
     let mut skipped = 0;
     let mut templates = vec![];
     for (i, r) in objs.iter().enumerate() {

@@ -126,6 +126,7 @@ impl super::Shell {
         let project = &self.session.project;
         let Some(sheet) = project.sheets.get(index) else { return };
         let paper = frame::paper_of(sheet.size);
+        let (frame_opts, mm) = (sheet.frame, self.units_mm);
         let orient = Orientation::of(sheet.size);
         let choices = frame::templates(project);
         let has_default_logo = frame::find(&choices, &sheet.template).or_else(|| frame::find(&choices, frame::DEFAULT)).is_some_and(|t| t.coppercraft_logo);
@@ -149,7 +150,37 @@ impl super::Shell {
                             run.push(("sch.sheet.set", json!({"sheet": index, "size": p.name, "orientation": orient.name()})));
                         }
                     }
+                    // Custom: keep the shape but nudge the width off every standard paper, then edit it below.
+                    if ui.selectable_label(paper.is_none(), "Custom").clicked() && paper.is_some() {
+                        run.push(("sch.sheet.set", json!({"sheet": index, "width": sheet.size.x + 1_000_000})));
+                    }
                 });
+                ui.end_row();
+                if paper.is_none() {
+                    for (label, key, v) in [("Width", "width", sheet.size.x), ("Height", "height", sheet.size.y)] {
+                        ui.label(label);
+                        if let Some(t) = text_field(ui, ("sheet-custom", index, key), &show_len(v, mm), "e.g. 11000mil or 280mm") {
+                            run.push(("sch.sheet.set", json!({"sheet": index, key: t})));
+                        }
+                        ui.end_row();
+                    }
+                }
+                for (label, key, v) in [("X Region Count", "x_zones", frame_opts.x_zones), ("Y Region Count", "y_zones", frame_opts.y_zones)] {
+                    ui.label(label);
+                    if let Some(t) = text_field(ui, ("sheet-zones", index, key), &if v > 0 { v.to_string() } else { String::new() }, "from template") {
+                        run.push(("sch.sheet.set", json!({"sheet": index, key: t.trim().parse::<u32>().unwrap_or(0)})));
+                    }
+                    ui.end_row();
+                }
+                ui.label("Margin Width");
+                if let Some(t) = text_field(ui, ("sheet-margin", index), &if frame_opts.margin > 0 { show_len(frame_opts.margin, mm) } else { String::new() }, "from template") {
+                    run.push(("sch.sheet.set", json!({"sheet": index, "margin": if t.trim().is_empty() { json!(0) } else { json!(t) }})));
+                }
+                ui.end_row();
+                ui.label("Border Colour");
+                if let Some(t) = text_field(ui, ("sheet-border", index), &frame_opts.border_color.map_or(String::new(), |c| format!("#{c:06X}")), "#RRGGBB, or from template") {
+                    run.push(("sch.sheet.set", json!({"sheet": index, "border_color": if t.trim().is_empty() { serde_json::Value::Null } else { json!(t.trim()) }})));
+                }
                 ui.end_row();
                 ui.label("Orientation");
                 egui::ComboBox::from_id_salt(("sheet-orient", index)).selected_text(if orient == Orientation::Landscape { "Landscape" } else { "Portrait" }).show_ui(ui, |ui| {
@@ -222,4 +253,9 @@ fn text_field(ui: &mut egui::Ui, id: impl std::hash::Hash + std::fmt::Debug, val
         }
     }
     None
+}
+
+/// A length as text the commands read back: mil or mm to match the document units.
+fn show_len(v: i64, mm: bool) -> String {
+    if mm { format!("{}mm", (v as f64 / 1e4).round() / 1e2) } else { format!("{}mil", (v as f64 / 2540.0).round() / 10.0) }
 }
