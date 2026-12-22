@@ -96,11 +96,49 @@ pub fn face(family: &str, bold: bool, italic: bool) -> Face {
                 (_, 2) => "LiberationSerif-Italic",
                 _ => "LiberationSerif-BoldItalic",
             };
-            (set[k], ps, true, true)
+            match system(i == 3, k) {
+                Some((data, ps)) => (data, ps, true, true),
+                None => (set[k], ps, true, true),
+            }
         }
         _ => unreachable!(),
     };
     Face { family: FAMILIES[i], ps_name: name, data, synth_bold: bold && !has_bold, synth_italic: italic && !has_italic }
+}
+
+/// The system's own Arial or Times New Roman in a style, when the machine has it: Altium draws
+/// with these, and Liberation's capitals are a little shorter, so text placed from their metrics
+/// only matches Altium's output pixel for pixel in the real face. The file is read once and kept
+/// for the run (never copied into the repo or a release); a face whose licence forbids embedding
+/// (OS/2 fsType restricted) or that does not parse is skipped, as is any set when
+/// `COPPERCRAFT_SYSTEM_FONTS=0`. The PostScript name differs from Liberation's, so glyph caches
+/// and PDF font names keep the two apart.
+fn system(serif: bool, k: usize) -> Option<(&'static [u8], &'static str)> {
+    static FOUND: std::sync::OnceLock<[[Option<(&'static [u8], &'static str)>; 4]; 2]> = std::sync::OnceLock::new();
+    let all = FOUND.get_or_init(|| {
+        let mut out = [[None; 4]; 2];
+        if std::env::var("COPPERCRAFT_SYSTEM_FONTS").is_ok_and(|v| v == "0") {
+            return out;
+        }
+        const PS: [[&str; 4]; 2] = [["ArialMT", "Arial-BoldMT", "Arial-ItalicMT", "Arial-BoldItalicMT"], ["TimesNewRomanPSMT", "TimesNewRomanPS-BoldMT", "TimesNewRomanPS-ItalicMT", "TimesNewRomanPS-BoldItalicMT"]];
+        const FILES: [[[&str; 2]; 4]; 2] = [
+            [["Arial.ttf", "arial.ttf"], ["Arial Bold.ttf", "arialbd.ttf"], ["Arial Italic.ttf", "ariali.ttf"], ["Arial Bold Italic.ttf", "arialbi.ttf"]],
+            [["Times New Roman.ttf", "times.ttf"], ["Times New Roman Bold.ttf", "timesbd.ttf"], ["Times New Roman Italic.ttf", "timesi.ttf"], ["Times New Roman Bold Italic.ttf", "timesbi.ttf"]],
+        ];
+        let dirs = ["/System/Library/Fonts/Supplemental", "/Library/Fonts", "C:\\Windows\\Fonts", "/usr/share/fonts/truetype/msttcorefonts"];
+        for fam in 0..2 {
+            for k in 0..4 {
+                let found = dirs.iter().flat_map(|d| FILES[fam][k].iter().map(move |f| std::path::Path::new(d).join(f))).find_map(|p| std::fs::read(p).ok());
+                let Some(bytes) = found else { continue };
+                let usable = ttf_parser::Face::parse(&bytes, 0).is_ok_and(|f| f.permissions().is_none_or(|p| p != ttf_parser::Permissions::Restricted));
+                if usable {
+                    out[fam][k] = Some((&*Box::leak(bytes.into_boxed_slice()), PS[fam][k]));
+                }
+            }
+        }
+        out
+    });
+    all[usize::from(serif)][k]
 }
 
 /// Whether the family has a bold face of its own. Only JetBrains Mono does not; its bold draws
@@ -313,6 +351,31 @@ pub fn placed(text: &str, family: &str, bold: bool, italic: bool, height: Coord,
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_system_arial_or_times_stands_in_for_liberation_with_the_same_widths() {
+        for (name, liberation) in [("Arial", "LiberationSans"), ("Times New Roman", "LiberationSerif")] {
+            for (bold, italic) in [(false, false), (true, false), (false, true), (true, true)] {
+                let f = face(name, bold, italic);
+                let parsed = ttf_parser::Face::parse(f.data, 0).expect("the chosen face parses");
+                // Whichever face is used, a different PostScript name tells the two apart in caches
+                // and PDFs, and Arial and Liberation Sans (Times and Liberation Serif) advance alike.
+                if !f.ps_name.starts_with(liberation) {
+                    let lib = ttf_parser::Face::parse(face_liberation(name, bold, italic), 0).unwrap();
+                    let adv = |p: &ttf_parser::Face, c: char| p.glyph_index(c).and_then(|g| p.glyph_hor_advance(g)).map(|a| f64::from(a) / f64::from(p.units_per_em()));
+                    for c in "Hxg0.".chars() {
+                        let (a, b) = (adv(&parsed, c).unwrap(), adv(&lib, c).unwrap());
+                        assert!((a - b).abs() < 0.002, "{name} {c}: {a} vs {b}");
+                    }
+                }
+            }
+        }
+    }
+
+    fn face_liberation(name: &str, bold: bool, italic: bool) -> &'static [u8] {
+        let k = usize::from(bold) + 2 * usize::from(italic);
+        if name == "Arial" { SANS[k] } else { SERIF[k] }
+    }
+
     use super::*;
 
     #[test]
