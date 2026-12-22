@@ -27,6 +27,7 @@ fn place(s: &mut Session, board: usize, part: &str, placement: BoardPlacement, d
     let id = s.project.new_id();
     let b = board_mut(s, board)?;
     let mut fp = part.footprint.clone();
+    super::stackup::onto_board(&mut fp, b)?;
     for item in &mut fp.items {
         if let pcb::Kind::Text(t) = &mut item.kind {
             t.text = t.text.replace(".Designator", &designator);

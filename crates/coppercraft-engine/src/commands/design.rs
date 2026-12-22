@@ -385,6 +385,7 @@ cmd!(PCB_UPDATE, "pcb.update_from_schematic", "Update PCB Document", "Bring the 
         for ((((c, fp), id), sheet), want) in wanted.iter().zip(footprints).zip(ids).zip(sheet_of).zip(&wants) {
             let Some(mut fp) = fp else { continue };
             if b.components.iter().any(|k| k.designator == c.designator) { continue }
+            super::stackup::onto_board(&mut fp, b).map_err(|e| Error::Refused(format!("{}: {e}", c.designator)))?;
             for item in &mut fp.items {
                 if let pcb::Kind::Text(t) = &mut item.kind { t.text = t.text.replace(".Designator", &c.designator) }
             }
