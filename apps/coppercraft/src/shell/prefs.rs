@@ -30,6 +30,8 @@ pub struct Prefs {
     /// The electrical grid: schematic tools jump to a pin end, wire or port within `elec_range`.
     pub elec_grid: bool,
     pub elec_range: Coord,
+    /// Object's Electrical Hot Spot: grabbing a schematic object by its body holds its nearest pin end, port end or wire vertex.
+    pub hot_spot: bool,
     pub autosave_secs: u64,
     pub keymap: Preset,
     /// The dark theme (else light).
@@ -62,6 +64,7 @@ impl Default for Prefs {
             sheet_grid_visible: false,
             elec_grid: true,
             elec_range: 40 * 25_400,
+            hot_spot: true,
             autosave_secs: 60,
             keymap: Preset::default(),
             dark: true,
@@ -143,6 +146,11 @@ pub fn new_sheet(name: &str) -> serde_json::Value {
 pub fn elec_range() -> Coord {
     let p = get();
     if p.elec_grid { p.elec_range } else { 0 }
+}
+
+/// Whether a body grab in the schematic holds the nearest electrical point (Object's Electrical Hot Spot).
+pub fn hot_spot() -> bool {
+    get().hot_spot
 }
 
 /// Turn the schematic electrical grid on or off, and remember it.
@@ -243,6 +251,7 @@ fn from_json(v: &serde_json::Value) -> Prefs {
         sheet_grid_visible: flag("sheet_grid_visible", d.sheet_grid_visible),
         elec_grid: flag("electrical_grid", d.elec_grid),
         elec_range: pick("electrical_grid_range_nm", &ELEC_RANGES.map(|g| g.0), d.elec_range),
+        hot_spot: flag("electrical_hot_spot", d.hot_spot),
         autosave_secs: v["autosave_seconds"].as_u64().filter(|s| AUTOSAVE.iter().any(|a| a.0 == *s)).unwrap_or(d.autosave_secs),
         keymap: v["keymap"].as_str().and_then(Preset::from_id).unwrap_or(d.keymap),
         dark: v["theme"].as_str().map_or(d.dark, |t| t != "light"),
@@ -267,6 +276,7 @@ fn to_json(p: &Prefs) -> serde_json::Value {
         "sheet_grid_visible": p.sheet_grid_visible,
         "electrical_grid": p.elec_grid,
         "electrical_grid_range_nm": p.elec_range,
+        "electrical_hot_spot": p.hot_spot,
         "autosave_seconds": p.autosave_secs,
         "keymap": p.keymap.id(),
         "theme": if p.dark { "dark" } else { "light" },
@@ -604,6 +614,19 @@ impl Shell {
                 title(ui, "Schematic - Grids", "Parts, wires and labels snap to this grid. Part pins sit on 100 mil, so finer grids are for drawing and text.");
                 schematic_grid_controls(ui, p);
                 return;
+            }
+            Page::Sch(SchPage::Graphical) => {
+                title(ui, "Schematic - Graphical Editing", "How objects are grabbed and edited on a sheet.");
+                if let Some(kind) = super::panel_fields::kind("prefs.schematic.graphical_editing") {
+                    for (label, _) in kind.sections.iter().flat_map(|s| &s.1).filter(|f| f.1) {
+                        ui.horizontal(|ui| {
+                            ui.add_sized([135.0, ui.spacing().interact_size.y], egui::Label::new(label.as_str()));
+                            if label == "Object's Electrical Hot Spot" {
+                                ui.checkbox(&mut p.hot_spot, "Grabbing a part by its body holds its nearest pin end; Space, X and Y turn it about that pin");
+                            }
+                        });
+                    }
+                }
             }
             Page::Sch(page) => {
                 let name = SCH_PAGES.iter().find(|s| s.0 == page).map_or("", |s| s.2);
@@ -960,6 +983,7 @@ mod tests {
             sheet_grid_visible: true,
             elec_grid: false,
             elec_range: 1_524_000,
+            hot_spot: false,
             autosave_secs: 300,
             keymap: Preset::KiCad,
             dark: false,

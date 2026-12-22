@@ -559,7 +559,7 @@
 - Add Template To Clipboard
 - Display Names Of Special Strings That Have No Value Set
 - Center Of Object
-- Object's Electrical Hot Spot
++ Object's Electrical Hot Spot
 - Auto Zoom
 - Single '\' Negation
 - Double Click Runs Interactive Properties
