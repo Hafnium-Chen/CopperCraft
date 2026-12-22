@@ -118,6 +118,53 @@ fn a_board_from_an_older_import_is_refused_and_nothing_written() {
     assert!(!out.exists(), "nothing was written");
 }
 
+/// Write-back keeps the original's layer stack, so with another copper layer count the copper
+/// would land on the wrong Altium layer: refused, and writing new files instead works (R121).
+#[test]
+fn a_changed_copper_layer_count_is_refused_over_the_original() {
+    use coppercraft_model::pcb::{Layer, StackKind};
+    for (was, now) in [(4usize, 2usize), (2, 4)] {
+        let dir = scratch(&format!("layers-{was}-{now}"));
+        let src = dir.join("Board.PcbDoc");
+        synthetic(&src);
+        let mut doc = PcbDoc::read(&src).unwrap();
+        let chain: &[(u8, u8)] = if was == 2 { &[(1, 32), (32, 0)] } else { &[(1, 2), (2, 3), (3, 32), (32, 0)] };
+        let kv: Vec<(String, String)> = chain.iter().map(|&(id, next)| (format!("LAYER{id}NEXT"), next.to_string())).collect();
+        let kv: Vec<(&str, String)> = kv.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
+        doc.board_records_mut()[0] = PropRecord::from_pairs(&kv);
+        doc.to_compound().write(&src).unwrap();
+        let mut p = coppercraft_altium_import::import(&src).unwrap().project;
+        assert_eq!(p.boards[0].stack.copper_count(), was);
+        // Unchanged, it still writes back byte for byte.
+        coppercraft_altium_import::writeback::export(&p, &src, &dir.join("same")).unwrap();
+        assert!(std::fs::read(dir.join("same/Board.PcbDoc")).unwrap() == std::fs::read(&src).unwrap());
+
+        // The stack as pcb.stackup leaves it, with a track on the new bottom layer.
+        let b = &mut p.boards[0];
+        let cu = |i: usize| b.stack.layers.iter().filter(|l| matches!(l.kind, StackKind::Signal)).nth(i).unwrap().clone();
+        let (top, bottom) = (cu(0), cu(was - 1));
+        let mut layers = vec![top.clone()];
+        layers.extend((1..now - 1).map(|i| coppercraft_model::pcb::StackLayer { layer: Some(Layer::Copper(i as u8)), name: format!("Mid-Layer {i}"), ..top.clone() }));
+        layers.push(coppercraft_model::pcb::StackLayer { layer: Some(Layer::Copper(now as u8 - 1)), ..bottom });
+        b.stack.layers = layers;
+        let t = Item { id: coppercraft_model::Id(9_999_999), origin: None, net: None, kind: Kind::Track { layer: Layer::Copper(now as u8 - 1), a: pt(0, 0), b: pt(DX, DX), width: DX } };
+        b.items.push(t.into());
+        let out = dir.join("changed");
+        let e = coppercraft_altium_import::writeback::export(&p, &src, &out).expect_err("refused").to_string();
+        assert!(e.contains(&format!("board Board has {now} copper layers")) && e.contains(&format!("has {was}")) && e.contains("without `source`"), "{e}");
+        assert!(!out.exists(), "nothing was written");
+
+        // The way out the message gives.
+        coppercraft_altium_import::writeback::export_new(&p, &dir.join("new")).unwrap();
+        let pcb = std::fs::read_dir(dir.join("new")).unwrap().map(|f| f.unwrap().path()).find(|f| f.extension().is_some_and(|x| x == "PcbDoc")).unwrap();
+        let back = coppercraft_altium_import::import(&pcb).unwrap().project;
+        assert_eq!(back.boards[0].stack.copper_count(), now);
+        let bottom = Layer::Copper(now as u8 - 1);
+        assert!(back.boards[0].items.iter().any(|i| matches!(i.kind, Kind::Track { layer, .. } if layer == bottom)), "bottom copper stays on the bottom");
+        std::fs::remove_dir_all(dir).ok();
+    }
+}
+
 #[test]
 fn synthetic_track_move_round_trips() {
     let dir = scratch("synthetic");
@@ -1310,4 +1357,39 @@ fn parts_with_a_special_altium_type_are_named_on_import_and_keep_it_on_write_bac
     assert_eq!((kinds(&before), kinds(&after)), (vec![5, 5], vec![5, 5]));
     let changed = before.objects().iter().zip(after.objects()).filter(|(a, b)| a != b).count();
     assert!(changed == 1 || changed == 2, "only R1's own records change: {changed}");
+}
+
+/// An internal plane's position in the stack has no Altium signal layer: new copper there was
+/// written to a Mid-Layer the stack does not use.
+#[test]
+fn new_copper_on_an_internal_plane_is_not_written_to_an_unused_layer() {
+    use coppercraft_altium::pcb::Primitive;
+    use coppercraft_model::pcb::{Layer, Pour, Via};
+    let dir = scratch("plane");
+    let src = dir.join("Board.PcbDoc");
+    synthetic(&src);
+    // Top, Mid-Layer 1, Internal Plane 1, Bottom.
+    let mut doc = PcbDoc::read(&src).unwrap();
+    doc.board_records_mut()[0] = PropRecord::from_pairs(&[("LAYER1NEXT", "2"), ("LAYER2NEXT", "39"), ("LAYER39NEXT", "32"), ("LAYER32NEXT", "0")]);
+    doc.to_compound().write(&src).unwrap();
+    let mut p = coppercraft_altium_import::import(&src).unwrap().project;
+    coppercraft_altium_import::writeback::export(&p, &src, &dir.join("same")).unwrap();
+    assert!(std::fs::read(dir.join("same/Board.PcbDoc")).unwrap() == std::fs::read(&src).unwrap());
+
+    let track = |layer| Kind::Track { layer, a: pt(0, 0), b: pt(DX, DX), width: DX };
+    let outline = vec![pt(0, 0), pt(DX * 10, 0), pt(DX * 10, DX * 10)];
+    let pour = Pour { name: "Fill".into(), layer: Layer::Copper(2), outline, net: None, order: 0, remove_islands: false, settings: Default::default(), fill: Default::default(), poured: 0 };
+    let via = Via { at: pt(0, 0), diameter: DX * 2, hole: DX, from: Layer::Copper(0), to: Layer::Copper(2) };
+    for (k, kind) in [track(Layer::Copper(1)), track(Layer::Copper(2)), Kind::Via(via), Kind::Pour(pour)].into_iter().enumerate() {
+        p.boards[0].items.push(Item { id: coppercraft_model::Id(9_999_000 + k as u64), origin: None, net: None, kind }.into());
+    }
+    let r = coppercraft_altium_import::writeback::export(&p, &src, &dir.join("add")).unwrap();
+    let back = PcbDoc::read(&dir.join("add/Board.PcbDoc")).unwrap();
+    // Only the track on the signal layer, Mid-Layer 1, is written.
+    assert_eq!((back.tracks().len(), back.vias().len(), back.polygons().len()), (4, 0, 0), "{:?}", r.warnings);
+    assert_eq!(back.tracks()[3].layer().id(), Some(2));
+    for what in ["new track", "new via", "new polygon Fill"] {
+        assert!(r.warnings.iter().any(|w| w.contains(what) && w.contains("Copper(2)")), "{what}: {:?}", r.warnings);
+    }
+    std::fs::remove_dir_all(dir).ok();
 }

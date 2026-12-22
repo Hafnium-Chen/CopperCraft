@@ -518,6 +518,10 @@ impl Shell {
                 if self.docs.is_empty() {
                     self.new_project();
                 }
+                // Opening an Altium design is an import.
+                if path.extension().and_then(|e| e.to_str()).is_some_and(|e| ["prjpcb", "schdoc", "pcbdoc"].contains(&e.to_ascii_lowercase().as_str())) {
+                    self.transfer_failed("Import Altium Project", &e);
+                }
             }
         }
     }
@@ -550,8 +554,13 @@ impl Shell {
         let previous_replacement = self.session.project_replacement();
         let result = self.session.run(id, params);
         self.refresh_project_references(previous_generation, previous_replacement);
+        // These have no dialog or tab of their own that says why they were refused.
+        let transfer = id.starts_with("export.") || id.starts_with("library.import.") || ["rules.import", "rules.export", "reports.export_csv", "reports.export_xlsx", "reports.test_point_report"].contains(&id);
         match result {
             Ok(v) => {
+                if transfer || id == "outjob.run" {
+                    self.transfer_succeeded();
+                }
                 let title = self.session.command(id).map(|c| c.title).unwrap_or(id);
                 let m = self.messages.note(msgs::Sev::Info, msgs::Kind::General, "", short(&v));
                 m.source = title.to_string();
@@ -567,6 +576,12 @@ impl Shell {
                 let title = self.session.command(id).map(|c| c.title).unwrap_or(id);
                 let m = self.messages.note(msgs::Sev::Error, msgs::Kind::General, "", e.to_string());
                 m.source = title.to_string();
+                if transfer {
+                    // Named as the menu item that was picked; a panel's button has only the command.
+                    let menu = !self.messages.source.is_empty() && !id.starts_with("reports.export");
+                    let name = if menu { self.messages.source.clone() } else { title.to_string() };
+                    self.transfer_failed(&name, &e.to_string());
+                }
                 None
             }
         }

@@ -56,9 +56,10 @@ fn with_mpn(mut p: Part, mpn: &str, manufacturer: &str) -> Part {
     p
 }
 
-/// The record for a footprint from one of the parametric generators.
-fn generator(name: &str, params: Value) -> Value {
-    json!({"generator": name, "params": params, "note": "parametric generator in coppercraft-parts; numbers from the manufacturer's drawing, unverified"})
+/// The record for a footprint from one of the parametric generators. `note` says where its
+/// numbers came from.
+fn generator(name: &str, params: Value, note: &str) -> Value {
+    json!({"generator": name, "params": params, "note": note})
 }
 
 fn trimmed(x: f64) -> String {
@@ -270,7 +271,7 @@ fn usb_a_fp() -> (Footprint, Value) {
 /// USB-C 2.0 receptacle (HRO TYPE-C-31-M-12) and a generic USB-A receptacle.
 pub fn usb() -> Vec<Part> {
     let mut c = generate::usb_c_16p();
-    c.footprint_source = Some(generator("usb_c_16p", json!({})));
+    c.footprint_source = Some(generator("usb_c_16p", json!({}), "pads match KiCad's Connector_USB USB_C_Receptacle_HRO_TYPE-C-31-M-12 footprint, not HRO's recommended pattern; unverified"));
     let (m, maker) = (c.mpn.clone(), c.manufacturer.clone());
     let a = make(
         "USB-A-RECEPTACLE-THT",
@@ -286,7 +287,7 @@ pub fn usb() -> Vec<Part> {
 /// A 24 MHz crystal in the 3.2 x 2.5 mm four-pad package (1 and 3 the crystal, 2 and 4 the lid).
 pub fn crystals() -> Vec<Part> {
     let mut p = generate::crystal_3225();
-    p.footprint_source = Some(generator("crystal_3225", json!({})));
+    p.footprint_source = Some(generator("crystal_3225", json!({}), "source not recorded, unverified; pads match KiCad's Crystal_SMD_3225-4Pin_3.2x2.5mm footprint"));
     p.footprint.name = "Crystal_SMD_3225_4Pad".into();
     p.description = "Crystal, 24 MHz, 18 pF load, 3.2 x 2.5 mm, 4 pad SMD: 1 and 3 crystal, 2 and 4 lid".into();
     p.params = vec![Param { name: "Value".into(), value: "24M".into() }, Param { name: "Load".into(), value: "18pF".into() }, Param { name: "Package".into(), value: "3225".into() }];
