@@ -198,8 +198,6 @@ fn about(id: &str) -> &'static str {
         "view.panel.snippets" => "Save a selection as a reusable snippet and place it into any sheet or board.",
         "view.panel.todo" => "Notes and tasks pinned to the project, ticked off as the design moves along.",
         "view.panel.sch_filter" => "Select schematic objects with a query, such as every part whose Value is 10k.",
-        "view.panel.board_insight" => "A magnified lens and a readout of the objects under the cursor.",
-        "view.panel.polygon_manager" => "Every copper pour on the board: net, layer, pour order, and repour or shelve them in one place.",
         _ => "This panel is on the way.",
     }
 }
