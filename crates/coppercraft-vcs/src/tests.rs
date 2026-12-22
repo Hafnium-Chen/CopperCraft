@@ -12,6 +12,31 @@ fn status(r: &Repo) -> Vec<(String, FileStatus)> {
 }
 
 #[test]
+fn discard_stays_in_the_project_folder() {
+    let d = scratch("shared");
+    let mut r = init(&d).unwrap();
+    let files = ["firmware/main.c", "hw/board/a.ccsch", "hw/board/gone.ccpcb", "hw/board2/a.ccsch"];
+    for f in files {
+        std::fs::create_dir_all(d.join(f).parent().unwrap()).unwrap();
+        std::fs::write(d.join(f), "one\n").unwrap();
+    }
+    r.commit_all("first").unwrap();
+    for f in files {
+        std::fs::write(d.join(f), "two\n").unwrap();
+    }
+    std::fs::remove_file(d.join("hw/board/gone.ccpcb")).unwrap();
+    let restored: Vec<String> = r.discard(&d.join("hw/board")).unwrap().into_iter().map(|c| c.path).collect();
+    assert_eq!(restored, ["hw/board/a.ccsch", "hw/board/gone.ccpcb"]);
+    let read = |f: &str| std::fs::read(d.join(f)).unwrap();
+    assert_eq!((read(files[1]), read(files[2])), (b"one\n".to_vec(), b"one\n".to_vec()));
+    assert_eq!((read(files[0]), read(files[3])), (b"two\n".to_vec(), b"two\n".to_vec()));
+    // A project at the root still restores everything.
+    assert_eq!(r.discard(&d).unwrap().len(), 2);
+    assert!(status(&r).is_empty());
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
 fn init_commit_status_log_read_discard_tag() {
     let d = scratch("ops");
     let mut r = init(&d).unwrap();
@@ -38,7 +63,7 @@ fn init_commit_status_log_read_discard_tag() {
         status(&r),
         vec![("a.ccsch".into(), FileStatus::Modified), ("b.ccpcb".into(), FileStatus::Added), ("models/m.step".into(), FileStatus::Deleted)]
     );
-    let restored = r.discard().unwrap();
+    let restored = r.discard(&d).unwrap();
     assert_eq!(restored.len(), 2);
     assert_eq!(std::fs::read_to_string(d.join("a.ccsch")).unwrap(), "one\n");
     assert!(d.join("models/m.step").exists() && d.join("b.ccpcb").exists(), "added files are kept");

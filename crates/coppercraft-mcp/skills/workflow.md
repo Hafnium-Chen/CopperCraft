@@ -510,6 +510,8 @@ It also names parts with a special Altium type (such as No BOM), which come in a
     `project.save_as {"path": "copy/Copy.ccprj"}` copies the whole project folder (notes, datasheets, everything but
     git history and outputs) and starts a fresh repository there; the session then works on the copy.
     `project.save_copy {"path": "snapshot/Snap.ccprj"}` writes the same copy but keeps the session on the original.
+    Give every project its own folder: two in one folder would share sheet and board files, so `project.save`,
+    `save_as` and `save_copy` refuse a new place beside another project and name a folder that works.
     `project.add_existing_to_project {"path": "../other/Power.ccsch"}` copies the sheets and boards of another .ccsch, .ccpcb or .ccprj into this project; ids and names already in use are renumbered or renamed (Power becomes Power 2), and the result lists the new sheet and board indices.
     Undo is per step: `edit.history {}` lists the undo and redo titles, and `edit.undo {"steps": 3}` or
     `edit.redo {"steps": 1}` move several at once (results list the titles undone or redone).

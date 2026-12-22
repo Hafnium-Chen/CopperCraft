@@ -223,7 +223,7 @@ impl Shell {
                     self.messages.push("Revert: save the project first; an unsaved project has no revision to go back to".into());
                 } else if crate::shell::dialog::MessageDialog::new()
                     .set_title("Revert")
-                    .set_description("Throw away every change since the last saved revision? Changed and deleted files are put back. This cannot be undone.")
+                    .set_description("Throw away every change since the last saved revision? Changed and deleted files are put back, in the project's folder; other files in the same git repository are left alone. This cannot be undone.")
                     .set_buttons(crate::shell::dialog::MessageButtons::YesNo)
                     .show()
                     == crate::shell::dialog::MessageDialogResult::Yes
@@ -234,6 +234,12 @@ impl Shell {
             "app.save_copy_as" => {
                 let name = format!("{} copy.ccprj", self.session.project.name);
                 if let Some(path) = crate::shell::dialog::FileDialog::new().set_title("Save a copy of the project (you keep working on this one)").add_filter("CopperCraft project", &["ccprj"]).set_file_name(name).save_file() {
+                    // A folder holds one project: a copy picked beside this one gets a folder of its own.
+                    let here = self.session.path.as_deref().and_then(|p| coppercraft_model::file::locate(p).ok()).and_then(|p| p.parent()?.canonicalize().ok());
+                    let path = match (path.parent(), path.file_stem()) {
+                        (Some(dir), Some(stem)) if here.is_some() && dir.canonicalize().ok() == here => dir.join(stem).join(format!("{}.ccprj", stem.to_string_lossy())),
+                        _ => path,
+                    };
                     self.engine("project.save_copy", json!({"path": path}));
                 }
             }

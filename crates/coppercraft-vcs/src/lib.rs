@@ -377,25 +377,37 @@ impl Repo {
     }
 
     /// Put modified and deleted files back as they were in the last commit. Files added since
-    /// are left alone (and listed), so nothing new is lost. Returns the files restored.
-    pub fn discard(&self) -> Result<Vec<FileChange>> {
+    /// are left alone (and listed), so nothing new is lost. Only files under `folder` (the project's,
+    /// inside the work tree) are touched: the repository may hold much else. Returns the files
+    /// restored.
+    pub fn discard(&self, folder: &Path) -> Result<Vec<FileChange>> {
+        let folder = folder.canonicalize()?;
+        let within = folder.strip_prefix(&self.root).map_err(|_| msg(format!("{} is not inside the repository at {}", folder.display(), self.root.display())))?;
         let head = self.head().ok_or_else(|| msg("there is no revision to go back to yet; commit first"))?;
         let tree = self.tree_of(head)?;
         let files = self.tree_files(tree)?;
         let mut restored = vec![];
         for ch in self.status()? {
-            if ch.status == FileStatus::Added {
+            // `Path::starts_with` compares whole names: `hw/board` does not hold `hw/board2`.
+            if ch.status == FileStatus::Added || !Path::new(&ch.path).starts_with(within) {
                 continue;
             }
             let bytes = self.repo.find_object(files[&ch.path]).map_err(git)?.detach().data;
             let path = self.root.join(&ch.path);
+            // Status does not see links, and writing to one would overwrite whatever it points at.
+            if path.is_symlink() {
+                continue;
+            }
             if let Some(dir) = path.parent() {
                 std::fs::create_dir_all(dir)?;
             }
             std::fs::write(&path, bytes)?;
             restored.push(ch);
         }
-        self.reset_index(tree)?;
+        // In a larger repository the index may hold staged work from elsewhere: leave it.
+        if within.as_os_str().is_empty() {
+            self.reset_index(tree)?;
+        }
         Ok(restored)
     }
 

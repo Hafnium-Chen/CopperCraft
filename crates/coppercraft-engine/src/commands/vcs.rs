@@ -118,11 +118,12 @@ fn sel(p: &Project, c: &coppercraft_vcs::Change) -> Option<Value> {
     }
 }
 
-cmd!(VCS_DISCARD, "vcs.discard", "Discard Changes", "Throw away every change since the last revision: modified and deleted files are put back as they were and the project is reopened. New files are left alone. This cannot be undone.", edits: false,
+cmd!(VCS_DISCARD, "vcs.discard", "Discard Changes", "Throw away every change since the last revision: modified and deleted files are put back as they were and the project is reopened. New files are left alone. Only files in the project's folder; other files in the same git repository are left alone. This cannot be undone.", edits: false,
     example: json!({}),
     run: |s, _| {
         let (r, file) = (repo(s)?, project_file(s)?);
-        let restored = r.discard().map_err(refused)?;
+        let folder = file.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
+        let restored = r.discard(folder).map_err(refused)?;
         let p = coppercraft_model::file::open(&file).map_err(refused)?;
         s.replace(p, Some(file));
         Ok(json!({"restored": restored}))

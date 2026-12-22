@@ -17,6 +17,10 @@ use std::path::Path;
 /// Write `project` as new Altium files into `dir`: `<name>.PrjPcb`, its SchDocs and PcbDocs.
 pub fn export_new(project: &Project, dir: &Path) -> Result<Report, Error> {
     let (files, report) = render_new(project)?;
+    // Written from scratch, a file holds only what CopperCraft models: never over an existing one.
+    if let Some(to) = files.iter().map(|(rel, _)| dir.join(rel)).find(|to| to.symlink_metadata().is_ok()) {
+        return Err(Error::Read { path: to.display().to_string(), msg: "already exists (nothing was written); choose an empty folder, or pass `source` with the original Altium project so its files are used as the base".into() });
+    }
     for (rel, bytes) in files {
         let to = dir.join(&rel);
         if let Some(parent) = to.parent() {
