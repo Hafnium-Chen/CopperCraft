@@ -70,6 +70,24 @@ fn set_recent(nodes: &mut [outline::Node], recent: &[PathBuf]) {
 }
 
 impl Shell {
+    /// Save the schematic and PCB project, asking for a path on its first save.
+    pub(super) fn save_design(&mut self, ask: bool) -> bool {
+        let path = if ask || self.session.path.is_none() {
+            super::dialog::FileDialog::new()
+                .add_filter("CopperCraft project", &["ccprj"])
+                .set_file_name(format!("{}.ccprj", self.session.project.name))
+                .save_file()
+        } else {
+            self.session.path.clone()
+        };
+        let Some(path) = path else { return false };
+        if self.engine("project.save", json!({"path": path})).is_none() {
+            return false;
+        }
+        self.home.remember(&path);
+        true
+    }
+
     /// Menu commands handled here; false for anything else.
     pub(super) fn file_command(&mut self, command: &str) -> bool {
         match command {

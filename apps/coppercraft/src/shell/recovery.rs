@@ -82,9 +82,33 @@ impl Shell {
         matches!(self.rec.closing, Some(After::Window)) || self.rec.may_close
     }
 
+    fn dirty_example_parts(&self) -> impl Iterator<Item = &str> {
+        self.session.editing.iter().zip(self.session.document_changes().parts)
+            .filter_map(|(part, (symbol, footprint))| (symbol || footprint).then_some(part.id.as_str()))
+    }
+
+    /// A Home example replaces the whole session, including working library parts.
+    fn save_before_example(&mut self) -> bool {
+        if self.session.path.is_none() && !self.save_design(false) {
+            return false;
+        }
+        let parts = self.dirty_example_parts().map(str::to_string).collect();
+        if let Err(error) = coppercraft_engine::commands::part::save_for_tab_close(&mut self.session, &parts) {
+            self.messages.push(error.to_string());
+            return false;
+        }
+        // Save after the parts so the project manifest includes any newly written library.
+        if !self.save_design(false) {
+            self.session.dirty = true;
+            return false;
+        }
+        true
+    }
+
     fn finish_guard_if_ready(&mut self, ctx: &egui::Context) {
         let needs_save = match self.rec.closing.clone() {
             Some(After::Tabs(docs)) => self.dt_need_save(&docs),
+            Some(After::Example(_)) => self.session.dirty || self.dirty_example_parts().next().is_some(),
             Some(_) => self.session.dirty,
             None => return,
         };
@@ -155,10 +179,11 @@ impl Shell {
                 self.engine("project.recover", json!({"path": path, "discard": discard}));
             }
             Some(Choice::Save) => {
-                if let Some(After::Tabs(docs)) = self.rec.closing.clone() {
-                    self.dt_save_before_close(&docs);
-                } else {
-                    self.dispatch("app.save");
+                match self.rec.closing.clone() {
+                    Some(After::Tabs(docs)) => self.dt_save_before_close(&docs),
+                    Some(After::Example(_)) if !self.save_before_example() => return,
+                    Some(After::Example(_)) => {}
+                    _ => self.dispatch("app.save"),
                 }
                 self.finish_guard_if_ready(ctx);
             }
@@ -270,6 +295,39 @@ mod tests {
         let _ = ctx.run_logic(&egui::RawInput::default(), |ctx| shell.finish_guard_if_ready(ctx));
         assert_eq!(shell.session.project.name, "LED Board");
         assert!(shell.rec.closing.is_none());
+    }
+
+    #[test]
+    fn opening_an_example_saves_working_library_parts_from_the_schematic() {
+        use serde_json::json;
+
+        let ctx = egui::Context::default();
+        let mut shell = Shell::new(&ctx, None);
+        let dir = std::env::temp_dir().join(format!("cc-example-part-save-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let project = dir.join("Working.ccprj");
+        let library = dir.join("Working.cclib");
+        let mut part = shell.session.library.get("RES-0603").unwrap().clone();
+        part.id = "LOCAL-R".into();
+        coppercraft_parts::cclib::merge_into(&library, [part]).unwrap();
+
+        shell.session.run("part.open", json!({"part": "LOCAL-R", "path": library})).unwrap();
+        shell.session.run("part.pin.set", json!({"part": "LOCAL-R", "pin": "1", "name": "IN"})).unwrap();
+        shell.session.run("project.save", json!({"path": project})).unwrap();
+        assert!(!shell.session.dirty);
+        assert_eq!(shell.dirty_example_parts().collect::<Vec<_>>(), ["LOCAL-R"]);
+
+        shell.guard(super::After::Example(0));
+        if !automated() {
+            let _ = ctx.run_logic(&egui::RawInput::default(), |ctx| shell.finish_guard_if_ready(ctx));
+            assert!(matches!(shell.rec.closing, Some(super::After::Example(0))));
+        }
+        assert!(shell.save_before_example());
+        let _ = ctx.run_logic(&egui::RawInput::default(), |ctx| shell.finish_guard_if_ready(ctx));
+        assert_eq!(shell.session.project.name, "LED Board");
+        let saved = coppercraft_parts::cclib::load(&library).unwrap();
+        assert_eq!(saved.iter().find(|part| part.id == "LOCAL-R").unwrap().symbol.pins[0].name, "IN");
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

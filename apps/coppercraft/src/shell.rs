@@ -579,13 +579,7 @@ impl Shell {
                 return;
             }
             "app.save" | "app.save_project" | "app.save_all" | "app.save_as" | "app.save_project_as" => {
-                let ask = command.ends_with("_as") || self.session.path.is_none();
-                let path = if ask { crate::shell::dialog::FileDialog::new().add_filter("CopperCraft project", &["ccprj"]).set_file_name(format!("{}.ccprj", self.session.project.name)).save_file() } else { self.session.path.clone() };
-                if let Some(path) = path {
-                    if self.engine("project.save", json!({"path": path})).is_some() {
-                        self.home.remember(&path);
-                    }
-                }
+                self.save_design(command.ends_with("_as"));
                 return;
             }
             "pcb.drc.run" if self.kind() == DocKind::Pcb => return self.run_drc(board),
