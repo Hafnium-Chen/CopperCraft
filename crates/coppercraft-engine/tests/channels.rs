@@ -846,3 +846,21 @@ fn constraints_on_every_channel_but_a_new_one_are_named() {
     assert!(w.len() == 1 && ["class Power, rule Supply cover MID.1, MID.2 but not MID.3", "pcb.class.set", "rules.set"].iter().all(|t| w[0].contains(t)) && !w[0].contains("First"), "{w:?}");
     assert_eq!(warnings(&update(&mut s)), [""; 0]);
 }
+
+#[test]
+fn a_swapped_part_drops_the_old_order_numbers_in_every_channel() {
+    let (mut s, _) = two_copies();
+    s.run("sch.set_param", json!({"designator": "R1", "name": "LCSC", "value": "C98220"})).unwrap();
+    update(&mut s);
+    let before = serde_json::to_value(&s.project).unwrap();
+    s.run("sch.tools.swap_parts", json!({"designators": ["R1"], "part": "RES-0805"})).unwrap();
+    let lcsc = |s: &Session, d: &str| {
+        let c = s.project.boards[0].components.iter().find(|c| c.designator == d).unwrap();
+        coppercraft_model::param(&c.params, "LCSC").unwrap_or_default().to_string()
+    };
+    for d in ["R1.1", "R1.2"] {
+        assert_ne!(lcsc(&s, d), "C98220", "{d}");
+    }
+    s.undo();
+    assert_eq!(serde_json::to_value(&s.project).unwrap(), before, "one undo step");
+}
