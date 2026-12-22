@@ -81,6 +81,9 @@ parameters from the schematic part with the same designator (a PcbDoc holds only
    net classes, differential pairs and `InNet('...')` rules made on the board (`constraints_renamed`).
    Read `warnings`. They name nets whose copper was left because the pads split between several nets
    (use `pcb.set_net`), and placed parts that still have another footprint than the schematic's part.
+   They name symbol pins with no pad of that number on the board (`J1 has pins with no pad on the board`):
+   those are not connected, though the schematic shows a wire. This happens when the library part's pins were
+   renumbered after the design was drawn; the warning says whether to update the symbol or the footprint.
    They also name classes, pairs and rules that DRC may not apply where you expect: ones left on the
    old net after a split or a join with a net in use, ones that followed the rename but miss the old
    name (other parts are on it) or MID.2 of a new channel, and rules whose pattern
