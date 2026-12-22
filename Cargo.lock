@@ -1449,6 +1449,7 @@ name = "coppercraft-kicad"
 version = "0.1.0"
 dependencies = [
  "coppercraft-drc",
+ "coppercraft-gerber",
  "coppercraft-model",
  "coppercraft-parts",
  "coppercraft-pour",
