@@ -17,7 +17,8 @@ use coppercraft_model::pcb::Board;
 use gbr::Gerber;
 /// The flattened board the writers work from, for other exporters (IPC-2581).
 pub use collect::{Collected, collect};
-pub use drill::Drill;
+pub use collect::{check_vias, via_span};
+pub use drill::{Drill, span_name};
 pub use gbr::{Ap, Attr, Prim};
 pub use silkclip::silk_warnings;
 use std::path::{Path, PathBuf};
@@ -135,15 +136,14 @@ pub fn render(board: &Board, opts: &Options) -> Vec<(String, String)> {
     }
 
     let mut out: Vec<(String, String)> = files.iter().map(|f| (f.0.clone(), f.1.clone())).collect();
-    let (pth, npth) = drill::files(&c.drills, n);
-    out.push((format!("{stem}-PTH.drl"), pth));
-    out.push((format!("{stem}-NPTH.drl"), npth));
-    let job = job_file(board, &stem, &files, n);
+    let drills = drill::files(&c.drills, n);
+    let job = job_file(board, &stem, &files, &drills, n);
+    out.extend(drills.into_iter().map(|(suffix, _, text)| (format!("{stem}-{suffix}.drl"), text)));
     out.push((format!("{stem}-job.gbrjob"), job));
     out
 }
 
-fn job_file(board: &Board, stem: &str, files: &[(String, String, String, String)], copper: usize) -> String {
+fn job_file(board: &Board, stem: &str, files: &[(String, String, String, String)], drills: &[(String, String, String)], copper: usize) -> String {
     let mut bbox = coppercraft_geom::Rect::EMPTY;
     for e in board.outline.iter() {
         match e {
@@ -196,8 +196,8 @@ fn job_file(board: &Board, stem: &str, files: &[(String, String, String, String)
         .iter()
         .map(|f| serde_json::json!({"Path": f.0, "FileFunction": f.2.split(',').next().unwrap_or(""), "FilePolarity": f.3}))
         .collect();
-    for (suffix, f) in [("PTH", "Plated"), ("NPTH", "NonPlated")] {
-        list.push(serde_json::json!({"Path": format!("{stem}-{suffix}.drl"), "FileFunction": format!("{f},1,{},{suffix},Drill", copper.max(2))}));
+    for (suffix, function, _) in drills {
+        list.push(serde_json::json!({"Path": format!("{stem}-{suffix}.drl"), "FileFunction": format!("{function},Drill")}));
     }
     let v = serde_json::json!({
         "Header": {"GenerationSoftware": {"Vendor": "CopperCraft", "Application": "CopperCraft", "Version": "0.1.0"}},

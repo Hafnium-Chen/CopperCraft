@@ -82,6 +82,9 @@ parameters from the schematic part with the same designator (a PcbDoc holds only
    net classes, differential pairs and `InNet('...')` rules made on the board (`constraints_renamed`).
    Read `warnings`. They name nets whose copper was left because the pads split between several nets
    (use `pcb.set_net`), and placed parts that still have another footprint than the schematic's part.
+   They name symbol pins with no pad of that number on the board (`J1 has pins with no pad on the board`):
+   those are not connected, though the schematic shows a wire. This happens when the library part's pins were
+   renumbered after the design was drawn; the warning says whether to update the symbol or the footprint.
    They also name classes, pairs and rules that DRC may not apply where you expect: ones left on the
    old net after a split or a join with a net in use, ones that followed the rename but miss the old
    name (other parts are on it) or MID.2 of a new channel, and rules whose pattern
@@ -129,7 +132,7 @@ parameters from the schematic part with the same designator (a PcbDoc holds only
    CSV (also `pick_place` and `component_cross_reference`). Altium-style BOM: `reports.bill_of_materials` takes
    `group_by` (column names, default Comment, Footprint, MPN), `sort` (`["Quantity desc", "Comment"]`), `include_not_fitted` (also lists DNP and variant-unfitted parts, with a Fitted column) and returns `available` (every column and parameter name
    you can ask for); the columns Manufacturer, MPN, Supplier and Supplier PN read same-named parameters (Supplier falls
-   back to LCSC when an LCSC parameter exists). A part with a `DNP` parameter of yes/true/1 is left off. `reports.export_xlsx
+   back to LCSC when an LCSC parameter exists). A part with a `DNP` parameter of yes/true/1 is left off. So is one whose Type is Standard (No BOM), Net Tie or Graphical (`sch.set_property {sheet, id, "name": "type", "value": "Standard (No BOM)"}`), but it stays in pick and place. `reports.export_xlsx
    {"path": "bom.xlsx"}` writes the same table as an Excel file (same params as the BOM); an output job BOM with
    `"format": "xlsx"` does too. `reports.component_cross_reference {}` lists every part
    with its sheet, footprint, whether it is on the board and whether it is fitted; `reports.report_project_hierarchy {}`
@@ -338,6 +341,10 @@ parameters from the schematic part with the same designator (a PcbDoc holds only
     built this way (pours, holes, text, design.check, outjob.run).
 11. **Save and output.** `project.save {"path": "led.ccprj"}`, then `export.gerbers {"board": 0, "dir": "gerbers"}` or
     `outjob.run {"board": 0}` (Gerbers, drill, BOM and pick-and-place zipped; `dir` defaults to the saved project's Project Outputs folder).
+    Blind and buried vias are drilled from their own files (`<board>-L1-L2.drl`, IPC-2581 layer `Drill_L1-L2`), never in
+    the PTH file. They cost more and not every fab offers them: use through vias unless the design needs them.
+    A via on a layer the stack does not have refuses the Gerber, drill, IPC-2581 and KiCad exports and names the via:
+    delete or replace it, or give the board the layer again with `pcb.stackup`.
     Every mechanical layer with something on it gets its own Gerber (`Mechanical_1` for dimensions, `V_Score` for
     Mechanical 9), as Altium's "Used On", except the assembly drawing (13), board-edge marks (14) and courtyards (15, and 16 for bottom-side parts),
     which a fab does not build; Mechanical 16 is still written when the board has its own objects on it, such as fab notes; `export.gerbers {"mechanical": [1, 15, 16]}` plots only those (courtyards included), and an
@@ -421,7 +428,8 @@ parameters from the schematic part with the same designator (a PcbDoc holds only
     mask, paste and legend, drills and slots, profile, packages, components, netlist, BOM with MPNs; `variant` marks
     unfitted parts `populate="false"`). Some fabs and assemblers take it in place of Gerbers + BOM + pick and place.
     Optional `path` as for the PDFs; default `Project Outputs/<project>-IPC-2581C.xml`. Output jobs have it as kind
-    `ipc2581`. It refuses a board with no outline or one whose outline is not a closed loop.
+    `ipc2581`. It refuses a board with no outline or one whose outline is not a closed loop. The file has no
+    V-score lines: for a V-scored panel send the `V_Score` Gerber with it (the export and output jobs warn).
     STEP: `export.step {"board": 0}` writes the assembled board as one STEP file (AP214, mm, Z up, bottom face at z = 0): the
     laminate with its holes and slots plus a coloured solid per fitted component, named by designator, for
     checking fit in a mechanical CAD tool. A part with a STEP model (embedded in the project, or a KiCad stock model

@@ -239,6 +239,40 @@ fn boardless_bom_resolves_a_renamed_value_with_variant_overrides() {
     }
 }
 
+#[test]
+fn a_no_bom_part_is_left_out_of_the_bom_and_stays_in_pick_and_place() {
+    use coppercraft_model::sch::{Kind as Item, PartType};
+    use serde_json::json;
+
+    let mut s = coppercraft_engine::Session::default();
+    s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
+    for (d, y) in [("R1", "1000mil"), ("R2", "2000mil")] {
+        s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["1000mil", y], "designator": d, "value": "10k"})).unwrap();
+    }
+    s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+    s.run("pcb.outline.rect", json!({"a": [0, 0], "b": ["50mm", "50mm"]})).unwrap();
+    s.run("pcb.update_from_schematic", json!({})).unwrap();
+    for c in &mut s.project.boards[0].components { c.params.retain(|p| p.name != "MPN") }
+    let id = s.project.sheets[0].items.iter().find(|i| matches!(&i.kind, Item::Component(c) if c.designator == "R2")).unwrap().id;
+    let settings = BomSettings { format: BomFormat::Csv, columns: vec!["Designator".into(), "Quantity".into()], include_not_fitted: true, ..Default::default() };
+    for kind in PartType::ALL {
+        s.run("sch.set_property", json!({"sheet": 0, "id": id, "name": "type", "value": kind.label()})).unwrap();
+        let listed = matches!(kind, PartType::Standard | PartType::Mechanical | PartType::Jumper);
+        let board = &*s.project.boards[0];
+        for from in [None, Some(board)] {
+            let csv = String::from_utf8(crate::outputs::bom(&s.project, from, None, &settings, &mut vec![]).unwrap()).unwrap();
+            assert!(csv.contains("R1") && csv.contains("R2") == listed, "{kind:?}: {csv}");
+        }
+        let (_, rows) = crate::pnp_table(&s.project, board, None, &Default::default(), &mut vec![]);
+        assert_eq!(rows.len(), 2, "{kind:?}");
+        assert!(crate::not_fitted(&s.project, board, None).is_empty(), "{kind:?}");
+        // Nobody orders it, so the design check does not ask for its part number.
+        let check = s.run("design.check", json!({})).unwrap();
+        let mpn = check["checks"].as_array().unwrap().iter().find(|c| c["name"] == "mpn").unwrap_or_else(|| panic!("{check}")).to_string();
+        assert!(mpn.contains("R1") && mpn.contains("R2") == listed, "{kind:?}: {mpn}");
+    }
+}
+
 const SAMPLE: &str = "[OutputJobFile]\nVersion=1.0\nName=Board Release\n\n\
 [OutputGroup1]\nName=Fabrication Outputs\nDescription=\nTargetOutputMedium=Folder Structure\n\
 OutputType1=Gerber\nOutputName1=Gerber Files\nOutputDocumentPath1=Board.PcbDoc\nOutputEnabled1=1\n\
@@ -590,4 +624,88 @@ fn the_bom_writes_tab_separated_text_and_html() {
         let text = String::from_utf8(bytes).unwrap();
         assert!(text.contains(needle), "{text}");
     }
+}
+
+fn ipc(p: &coppercraft_model::Project) -> (String, Vec<String>) {
+    let mut warnings = vec![];
+    let x = crate::ipc2581::write(p, 0, None, "2026-12-23T00:00:00", &mut warnings).unwrap();
+    (x, warnings)
+}
+
+fn add<T: From<coppercraft_model::pcb::Item>>(items: &mut Vec<T>, kind: coppercraft_model::pcb::Kind) {
+    items.push(coppercraft_model::pcb::Item { id: coppercraft_model::Id(u64::MAX - items.len() as u64), origin: None, net: None, kind }.into());
+}
+
+#[test]
+fn ipc2581_has_cutouts_drawn_as_regions() {
+    use coppercraft_geom::{Polygon, mm, pt};
+    use coppercraft_model::pcb::{Kind, Layer, RegionKind};
+    let mut p = led_project();
+    let cutout = || Kind::Region { layer: Layer::MultiLayer, polygon: Polygon::new(vec![pt(mm(1.0), mm(1.0)), pt(mm(2.0), mm(1.0)), pt(mm(2.0), mm(2.0))]), kind: RegionKind::BoardCutout };
+    assert_eq!(ipc(&p).0.matches("<Cutout>").count(), 0);
+    let b = &mut *p.boards[0];
+    add(&mut b.items, cutout());
+    add(&mut b.components[0].footprint.items, cutout());
+    let (x, warnings) = ipc(&p);
+    assert_eq!(x.matches("<Cutout>").count(), 2, "{warnings:?}");
+}
+
+#[test]
+fn a_dnp_part_is_not_fitted_in_ipc2581_step_and_assembly_pdf() {
+    let mut dnp = led_project();
+    let b = &mut *dnp.boards[0];
+    let d1 = b.components.iter_mut().find(|c| c.designator == "D1").unwrap();
+    d1.params.push(coppercraft_model::Param { name: "DNP".into(), value: "yes".into() });
+    let x = ipc(&dnp).0;
+    let r = x.split("<RefDes ").find(|t| t.starts_with("name=\"D1\"")).unwrap();
+    assert!(r.contains("populate=\"false\""), "{r:.200}");
+    let step = crate::step::write(&dnp, 0, None, "x", &mut vec![]).unwrap();
+    assert!(!step.contains("'D1'"));
+    // The assembly drawing draws it as a variant that leaves it off does.
+    let mut lite = led_project();
+    lite.variants.push(serde_json::from_value(serde_json::json!({"name": "Lite", "not_fitted": ["D1"]})).unwrap());
+    let pdf = |p: &coppercraft_model::Project, v| coppercraft_render::pdf::text(&crate::pdfs::assembly(p, 0, v, "2026-12-23", &mut vec![]).unwrap());
+    assert!(pdf(&dnp, None) == pdf(&lite, Some("Lite")));
+}
+
+#[test]
+fn ipc2581_of_a_v_scored_panel_says_to_send_the_score_gerber() {
+    use coppercraft_geom::{mm, pt};
+    use coppercraft_model::pcb::{Kind, Layer};
+    let mut p = led_project();
+    assert!(!ipc(&p).1.iter().any(|w| w.contains("V-score")));
+    let b = &mut *p.boards[0];
+    add(&mut b.items, Kind::Track { layer: Layer::VSCORE, a: pt(0, 0), b: pt(mm(10.0), 0), width: mm(0.1) });
+    let w = ipc(&p).1;
+    assert!(w.iter().any(|w| w.contains("V-score") && w.contains("V_Score.gbr")), "{w:?}");
+}
+
+#[test]
+fn the_schematic_pdf_crosses_out_dnp_parts_and_names_the_channel_of_a_repeated_one() {
+    let mut s = coppercraft_engine::Session::default();
+    for (id, p) in [
+        ("sch.sheet.add", serde_json::json!({"name": "Main"})),
+        ("sch.sheet.add", serde_json::json!({"name": "Channel"})),
+        ("sch.place.part", serde_json::json!({"sheet": 1, "part": "RES-0603", "at": [0, 0], "designator": "R1"})),
+        ("sch.place.sheet_symbol", serde_json::json!({"sheet": 0, "at": ["4000mil", "5000mil"], "name": "Repeat(Ch, 1, 2)", "file": "Channel", "entries": []})),
+        ("pcb.board.add", serde_json::json!({"name": "B"})),
+        ("pcb.update_from_schematic", serde_json::json!({"board": 0})),
+    ] {
+        s.run(id, p).unwrap();
+    }
+    let mut p = s.project;
+    let pdf = |p: &coppercraft_model::Project| coppercraft_render::pdf::text(&crate::pdfs::schematic_variant(p, "2026-12-23", Default::default(), None).unwrap());
+    let crossed = |t: &str| t.contains("1.000 0.000 0.000 RG");
+    assert!(!crossed(&pdf(&p)));
+    let dnp = || coppercraft_model::Param { name: "DNP".into(), value: "yes".into() };
+    // One channel left off: the one drawing stands for both, so it is named, not crossed out.
+    let b = &mut *p.boards[0];
+    b.components.iter_mut().find(|c| c.designator == "R1.2").unwrap().params.push(dnp());
+    let t = pdf(&p);
+    assert!(t.contains("not fitted: R1.2") && !crossed(&t));
+    // Both left off: crossed out.
+    let b = &mut *p.boards[0];
+    b.components.iter_mut().find(|c| c.designator == "R1.1").unwrap().params.push(dnp());
+    let t = pdf(&p);
+    assert!(crossed(&t) && !t.contains("not fitted: "));
 }
