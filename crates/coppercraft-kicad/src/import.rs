@@ -110,7 +110,8 @@ fn pin_type(t: &str) -> PinType {
         "tri_state" => PinType::HiZ,
         "open_collector" => PinType::OpenCollector,
         "open_emitter" => PinType::OpenEmitter,
-        "power_in" | "power_out" => PinType::Power,
+        "power_in" => PinType::Power,
+        "power_out" => PinType::PowerOutput,
         _ => PinType::Passive,
     }
 }

@@ -252,7 +252,7 @@ fn unit_symbol(part: &coppercraft_parts::Part, unit: u32) -> &sch::Symbol {
 }
 
 /// The pin types part.pin.add and part.pin.set take, as the Type lists offer them.
-const PIN_TYPES: [&str; 8] = ["in", "out", "bidir", "power", "passive", "open_collector", "open_emitter", "hiz"];
+const PIN_TYPES: [&str; 9] = ["in", "out", "bidir", "power", "power_out", "passive", "open_collector", "open_emitter", "hiz"];
 
 /// A unit's letter, as in U1A: 1 is A.
 fn unit_letter(unit: u32) -> char {

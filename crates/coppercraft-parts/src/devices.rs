@@ -11,7 +11,8 @@ use coppercraft_model::pcb::Footprint;
 use coppercraft_model::sch::{PinType, Shape, Symbol};
 
 /// An IC symbol from a pin table. One line per pin: `number name type side`, where type is
-/// i (input), o (output), b (bidirectional), p (power), c (passive), z (open collector) and side
+/// i (input), o (output), b (bidirectional), p (power), s (supply output), c (passive),
+/// z (open collector) and side
 /// is L, R, T or B. Pins are placed in the order given along each side.
 fn table(spec: &str) -> Symbol {
     let rows: Vec<(&str, &str, Side, PinType)> = spec
@@ -32,6 +33,7 @@ fn table(spec: &str) -> Symbol {
                 "o" => PinType::Output,
                 "b" => PinType::Io,
                 "p" => PinType::Power,
+                "s" => PinType::PowerOutput,
                 "c" => PinType::Passive,
                 "z" => PinType::OpenCollector,
                 t => panic!("type `{t}`"),
@@ -191,10 +193,10 @@ pub fn all() -> Vec<Part> {
         "",
         "U",
         "3.3 V 1 A LDO regulator, SOT-223 (tab is VOUT)",
-        table("1 GND p B\n3 VIN p L\n2 VOUT o R"),
+        table("1 GND p B\n3 VIN p L\n2 VOUT s R"),
         pk::sot223(),
     ));
-    v.push(device("AP2112K-3.3TRG1", "Diodes Incorporated", "", "U", "3.3 V 600 mA LDO regulator with enable, SOT-23-5", table("1 VIN p L\n3 EN i L\n2 GND p B\n4 NC c B\n5 VOUT o R"), super::generate::sot23(5)));
+    v.push(device("AP2112K-3.3TRG1", "Diodes Incorporated", "", "U", "3.3 V 600 mA LDO regulator with enable, SOT-23-5", table("1 VIN p L\n3 EN i L\n2 GND p B\n4 NC c B\n5 VOUT s R"), super::generate::sot23(5)));
     v.push(device("MCP1700T-3302E/TT", "Microchip", "", "U", "3.3 V 250 mA low-quiescent LDO regulator, SOT-23-3", table("3 VIN p L\n1 GND p B\n2 VOUT o R"), super::generate::sot23(3)));
     v.push(device("AO3400A", "Alpha & Omega Semiconductor", "", "Q", "N-channel MOSFET 30 V 5.7 A, SOT-23: 1 gate, 2 source, 3 drain", nmos_symbol("1", "3", "2"), super::generate::sot23(3)));
     v.push(device("AO3401A", "Alpha & Omega Semiconductor", "", "Q", "P-channel MOSFET -30 V -4 A, SOT-23: 1 gate, 2 source, 3 drain", pmos_symbol("1", "3", "2"), super::generate::sot23(3)));
@@ -272,7 +274,7 @@ fn rp2040() -> Part {
     for n in [1, 10, 22, 33, 42, 49] {
         spec += &format!("{n} IOVDD p T\n");
     }
-    spec += "23 DVDD p T\n50 DVDD p T\n43 ADC_AVDD p T\n44 VREG_IN p T\n45 VREG_VOUT p T\n48 USB_VDD p T\nEP GND p B\n";
+    spec += "23 DVDD p T\n50 DVDD p T\n43 ADC_AVDD p T\n44 VREG_IN p T\n45 VREG_VOUT s T\n48 USB_VDD p T\nEP GND p B\n";
     device("RP2040", "Raspberry Pi", "", "U", "Dual-core Arm Cortex-M0+ microcontroller, QFN-56 7 x 7 mm (exposed pad is GND)", table(&spec), super::generate::qfn(56, 0.4, 7.0, Some((3.2, 3.2))))
 }
 
