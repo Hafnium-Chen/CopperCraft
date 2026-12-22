@@ -310,6 +310,29 @@ fn altium_import_maps_types() {
 }
 
 #[test]
+fn altium_import_reads_the_variant_an_output_group_names() {
+    let bom = |n: u32, extra: &str| format!("[OutputGroup{n}]\nName=G{n}\n{extra}OutputType1=BOM_PartType\nOutputName1=Bill of Materials\n");
+    let outputs = |job: &OutJob| job.containers.iter().flat_map(|c| &c.outputs).map(|o| o.variant.clone().or(job.variant.clone())).collect::<Vec<_>>();
+    let some = |v: &str| Some(v.to_string());
+
+    // Named in the only group: it is the job's.
+    let (job, warnings) = import_altium(&bom(1, "VariantName=Lite\n"));
+    assert_eq!((job.variant.clone(), outputs(&job)), (some("Lite"), vec![some("Lite")]));
+    assert!(warnings.is_empty(), "{warnings:?}");
+
+    // Groups that differ keep their own, and one that names none stays on the base design.
+    let text = bom(1, "VariantName=Lite\n") + &bom(2, "VariantName=Full\n") + &bom(3, "VariantName=[No Variations]\n") + &bom(4, "VariantName=Lite\nOutputVariantName1=Full\n");
+    let (job, warnings) = import_altium(&text);
+    assert_eq!((job.variant.clone(), outputs(&job)), (None, vec![some("Lite"), some("Full"), None, some("Full")]));
+    assert!(warnings.iter().any(|w| w.contains("different variants")), "{warnings:?}");
+
+    // The file's own variant still wins, and an output set to the base design is called out.
+    let (job, warnings) = import_altium(&("[OutputJobFile]\nVariantName=Full\n".to_string() + &bom(1, "VariantName=Lite\nOutputVariantName1=[No Variations]\n")));
+    assert_eq!(job.variant, some("Full"));
+    assert!(warnings.iter().any(|w| w.contains("base design")), "{warnings:?}");
+}
+
+#[test]
 fn fab_templates_parse_and_run() {
     let p = led_project();
     for (name, text, bom, pnp) in [
