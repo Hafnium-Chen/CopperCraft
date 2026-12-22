@@ -370,13 +370,7 @@ impl Session {
             return result.map(said);
         }
         let (before, parts, generation, replacement) = (self.project.clone(), self.editing.clone(), self.project_generation, self.project_replacement);
-        let ran = (cmd.run)(self, params).and_then(|v| {
-            // Variants follow the parts the command renamed, unless it opened another project.
-            if self.project_replacement == replacement {
-                commands::follow_renames(id, &before, &mut self.project)?;
-            }
-            Ok(v)
-        }).and_then(|v| if self.follow_pours && !id.starts_with("pcb.pour.") { commands::follow_pours(&before, &mut self.project).map(|()| v) } else { Ok(v) });
+        let ran = (cmd.run)(self, params).and_then(|v| if self.follow_pours && !id.starts_with("pcb.pour.") { commands::follow_pours(&before, &mut self.project).map(|()| v) } else { Ok(v) });
         match ran {
             Ok(v) => {
                 if self.project != before || self.editing != parts {

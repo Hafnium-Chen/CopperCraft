@@ -161,11 +161,6 @@ cmd!(EXCLUDE, "project.variant.exclude", "Make Excluded From Variants", "Take pa
         if s.project.variants.is_empty() {
             return Err(Error::Refused("the project has no variants, so every part is already fitted in every build (add one with project.variant.add)".into()));
         }
-        // One channel of an entry from before its sheet was repeated (R1.2 of R1): split it first.
-        let of = coppercraft_connect::channels::expand(&s.project).channels_of();
-        if ds.iter().any(|d| of.values().any(|n| n.contains(d))) {
-            (0..s.project.variants.len()).for_each(|i| split_channels(&mut s.project, i));
-        }
         let mut changed = vec![];
         for var in &mut s.project.variants {
             let before = (var.not_fitted.len(), var.overrides.len());
