@@ -124,6 +124,7 @@ cmd!(FIT, "project.variant.fit", "Fit or Not Fit", "Mark parts `designators` (a 
         if !unknown.is_empty() {
             return Err(super::channels::no_component(&s.project, unknown[0], &format!("no component {} in the design (designators are case sensitive; annotate first if parts are still R?)", unknown.iter().map(|d| d.as_str()).collect::<Vec<_>>().join(", "))));
         }
+        split_channels(&mut s.project, i);
         let var = &mut s.project.variants[i];
         for d in ds {
             var.not_fitted.retain(|x| *x != d);
@@ -196,6 +197,16 @@ fn variant_or_active(p: &Project, v: Option<&Value>) -> Result<usize> {
     }
 }
 
+/// Before a channel's part (R1.2) gets an entry of its own, turn entries for the drawn part (R1,
+/// from before its sheet was repeated) into one for each channel, so the others keep theirs.
+fn split_channels(p: &mut Project, i: usize) {
+    let of = coppercraft_connect::channels::expand(p).channels_of();
+    let v = &mut p.variants[i];
+    if v.not_fitted.iter().chain(v.overrides.iter().map(|(d, _)| d)).any(|d| of.contains_key(d)) {
+        coppercraft_connect::channels::spread(v, &of, false);
+    }
+}
+
 /// Refuse a designator the design does not have.
 fn known(p: &Project, d: &str) -> Result<()> {
     if designators(p).iter().any(|x| x == d) {
@@ -226,6 +237,7 @@ cmd!(SET_PARAM, "project.variant.set_param", "Variant Parameter", "Give part `de
         if name.is_empty() || name.eq_ignore_ascii_case("designator") {
             return Err(Error::Refused("`name` is the parameter to change, such as Comment, Value or MPN (a variant cannot change a designator)".into()));
         }
+        split_channels(&mut s.project, i);
         let var = &mut s.project.variants[i];
         set_override(var, &a.designator, name, a.value.trim());
         Ok(variant_json(var))
@@ -240,6 +252,7 @@ cmd!(ALTERNATE, "project.variant.alternate", "Alternate Part", "Fit library part
         let i = variant_or_active(&s.project, a.variant.as_ref())?;
         known(&s.project, &a.designator)?;
         const NAMES: [&str; 5] = ["LibReference", "Value", "MPN", "Manufacturer", "Description"];
+        split_channels(&mut s.project, i);
         let part = a.part.trim();
         if part.is_empty() {
             let var = &mut s.project.variants[i];
@@ -291,7 +304,7 @@ cmd!(CROSS_REFERENCE, "reports.component_cross_reference", "Component Cross Refe
                 let key = (si, designator_key(&c.designator));
                 seen.insert(c.designator.clone(), key.clone());
                 let yes = |b: bool| if b { "yes" } else { "no" }.to_string();
-                rows.insert(key, vec![c.designator.clone(), value, c.footprints.first().cloned().unwrap_or_default(), sheet.name.clone(), c.lib_ref.clone(), yes(on_board(&c.designator)), yes(p.fitted(&c.designator))]);
+                rows.insert(key, vec![c.designator.clone(), value, c.footprints.first().cloned().unwrap_or_default(), sheet.name.clone(), c.lib_ref.clone(), yes(on_board(&c.designator)), yes(design.project.fitted(&c.designator))]);
             }
         }
         let rows: Vec<Vec<String>> = rows.into_values().collect();

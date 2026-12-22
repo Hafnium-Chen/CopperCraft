@@ -455,6 +455,35 @@ fn a_board_part_cannot_take_a_channel_parts_name() {
     assert!(e.contains("R20 is already on the schematic"), "{e}");
 }
 
+/// R1's channels and whether the cross reference says they are fitted.
+fn fitted_rows(s: &mut Session) -> Vec<(String, String)> {
+    let r = s.run("reports.component_cross_reference", json!({})).unwrap();
+    r["rows"].as_array().unwrap().iter().map(|r| (r[0].as_str().unwrap().to_string(), r[6].as_str().unwrap().to_string())).filter(|r| r.0.starts_with("R1.")).collect()
+}
+
+#[test]
+fn a_not_fitted_part_stays_so_in_new_channels_before_the_board_is_updated() {
+    let mut s = channel();
+    use_channel(&mut s, "R10", 5000);
+    update(&mut s);
+    s.run("project.variant.add", json!({"name": "Lite", "active": true})).unwrap();
+    s.run("project.variant.fit", json!({"designators": ["R1"], "fitted": false})).unwrap();
+    s.run("project.variant.set_param", json!({"designator": "R2", "name": "Value", "value": "4k7"})).unwrap();
+    use_channel(&mut s, "R11", 3000);
+    let is = |a: &str, b: &str| vec![("R1.1".to_string(), a.to_string()), ("R1.2".to_string(), b.to_string())];
+    assert_eq!(fitted_rows(&mut s), is("no", "no"));
+    let project = &*coppercraft_connect::channels::parts(&s.project).project;
+    let v = &project.variants[0];
+    assert_eq!(v.not_fitted, ["R1", "R1.1", "R1.2"], "R1 is still what the board has");
+    assert_eq!(v.overrides.iter().map(|o| o.0.as_str()).collect::<Vec<_>>(), ["R2", "R2.1", "R2.2"]);
+    // Fitting one of them leaves the other out, now and after the update.
+    s.run("project.variant.fit", json!({"designators": ["R1.2"], "fitted": true})).unwrap();
+    assert_eq!(fitted_rows(&mut s), is("no", "yes"));
+    update(&mut s);
+    assert_eq!(fitted_rows(&mut s), is("no", "yes"));
+    assert_eq!(s.project.variants[0].not_fitted, ["R1.1"]);
+}
+
 /// A track, a via and a pour on `net`, near x mm. Returns their ids.
 fn copper(s: &mut Session, net: &str, x: i64) -> Vec<u64> {
     let mm = |v: i64| format!("{v}mm");
@@ -845,6 +874,29 @@ fn constraints_on_every_channel_but_a_new_one_are_named() {
     let w = warnings(&r);
     assert!(w.len() == 1 && ["class Power, rule Supply cover MID.1, MID.2 but not MID.3", "pcb.class.set", "rules.set"].iter().all(|t| w[0].contains(t)) && !w[0].contains("First"), "{w:?}");
     assert_eq!(warnings(&update(&mut s)), [""; 0]);
+}
+
+#[test]
+fn a_parameter_override_outlives_a_swap_and_the_update_in_new_channels() {
+    let mut s = channel();
+    use_channel(&mut s, "R10", 5000);
+    s.run("sch.set_param", json!({"designator": "R1", "name": "LCSC", "value": "C98220"})).unwrap();
+    update(&mut s);
+    s.run("project.variant.add", json!({"name": "Lite", "active": true})).unwrap();
+    s.run("project.variant.set_param", json!({"designator": "R1", "name": "MPN", "value": "LITE-1"})).unwrap();
+    use_channel(&mut s, "R11", 3000);
+    // The board still has R1 when the part is swapped.
+    s.run("sch.tools.swap_parts", json!({"designators": ["R1"], "part": "RES-0805"})).unwrap();
+    update(&mut s);
+    let v = &s.project.variants[0];
+    assert_eq!(v.overrides.iter().map(|(d, q)| (d.as_str(), q.value.as_str())).collect::<Vec<_>>(), [("R1.1", "LITE-1"), ("R1.2", "LITE-1")]);
+    // Both channels lose the old part's number, and only the variant has its own.
+    let mut bom = |variant: &str| {
+        let r = s.run("reports.bill_of_materials", json!({"variant": variant, "group": false, "columns": ["Designator", "MPN", "LCSC"]})).unwrap();
+        r["rows"].as_array().unwrap().iter().filter(|r| r[0].as_str().unwrap().starts_with("R1.")).cloned().collect::<Vec<_>>()
+    };
+    assert_eq!(bom("Lite"), [json!(["R1.1", "LITE-1", ""]), json!(["R1.2", "LITE-1", ""])]);
+    assert!(bom("").iter().all(|r| r[1] != "LITE-1" && r[2] == ""));
 }
 
 #[test]
