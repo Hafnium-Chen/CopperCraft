@@ -314,9 +314,6 @@ fn laid_out(p: &egui::Painter, s: &str, px: f32, color: Color32) -> std::sync::A
         // Reuse the nearest raster size. Scale its geometry to the actual canvas zoom so
         // text grows with the schematic, even while both frames use the same atlas glyphs.
         let bucket = 2f32.powf((px.log2() * 8.0).round() / 8.0);
-        if std::env::var_os("TXTDBG").is_some() {
-            eprintln!("TXT {bucket} {} {:.3}", s.len(), p.ctx().fonts(|f| f.font_atlas_fill_ratio()));
-        }
         let key = (s.to_string(), bucket.to_bits(), p.ctx().pixels_per_point().to_bits(), color);
         let cached = g.entry(key).or_insert_with(|| CachedGalley {
             raster: p.layout_no_wrap(s.to_string(), FontId::proportional(bucket), color),
@@ -468,7 +465,7 @@ impl SheetCache {
         self.junction_colours = self.colors.as_deref().map_or_else(Default::default, |colors| {
             junction_colours(sheet, &self.junctions, colors)
         });
-        self.boxes = sheet.items.iter().map(sheet_cull_box).collect();
+        self.boxes = sheet.items.iter().map(|i| sheet_cull_box(i)).collect();
         true
     }
 }
@@ -590,7 +587,7 @@ pub struct SheetGhost {
 
 impl SheetGhost {
     pub fn new(items: Vec<sch::Item>, font: sch::Font) -> Self {
-        let sheet = sch::Sheet { items, system_font: font, ..Default::default() };
+        let sheet = sch::Sheet { items: items.into_iter().map(Into::into).collect(), system_font: font, ..Default::default() };
         let room = sch::LabelRoom::new(&sheet);
         let cache = SheetCache {
             labels: sheet.items.iter().map(|i| if let sch::Kind::Component(c) = &i.kind { Some(room.labels(c)) } else { None }).collect(),
@@ -1862,7 +1859,7 @@ pub fn sch_label_at(sheet: &sch::Sheet, q: Point, tol: Coord) -> Option<String> 
 /// for dragging it alone.
 pub fn designator_at(b: &pcb::Board, q: Point, tol: Coord) -> Option<String> {
     // A press on a footprint itself moves the part, even where its designator overlaps it.
-    if b.components.iter().map(footprint_box).any(|r| r.min.x <= q.x && q.x <= r.max.x && r.min.y <= q.y && q.y <= r.max.y) {
+    if b.components.iter().map(|c| footprint_box(c)).any(|r| r.min.x <= q.x && q.x <= r.max.x && r.min.y <= q.y && q.y <= r.max.y) {
         return None;
     }
     b.components.iter().rev().find_map(|c| {
@@ -2079,7 +2076,7 @@ pub fn component_ghost(p: &egui::Painter, xf: &Xf, c: &sch::Component, pins: &sc
 /// A footprint at `pl`, drawn faintly, for the place tool.
 pub fn footprint_ghost(p: &egui::Painter, xf: &Xf, fp: &pcb::Footprint, pl: &coppercraft_model::geom::Placement, designator: &str) {
     let c = pcb::Component { id: coppercraft_model::Id(0), origin: None, designator: String::new(), placement: coppercraft_model::geom::BoardPlacement { at: pl.at, rotation: pl.rotation, mirror: pl.mirror }, footprint: fp.clone(), params: vec![], unique_id: String::new(), locked: false };
-    let b = pcb::Board { components: vec![c], ..Default::default() };
+    let b = pcb::Board { components: vec![c].into_iter().map(Into::into).collect(), ..Default::default() };
     for (l, mut k, _) in primitives(&b) {
         if let pcb::Kind::Text(t) = &mut k {
             t.text = t.text.replace(".Designator", designator);
@@ -2166,7 +2163,7 @@ mod tests {
     }
 
     fn sheet_of(items: Vec<sch::Item>) -> sch::Sheet {
-        sch::Sheet { items, ..Default::default() }
+        sch::Sheet { items: items.into_iter().map(Into::into).collect::<Vec<_>>(), ..Default::default() }
     }
 
     fn label(id: u64, at: Point, t: &str) -> sch::Item {
@@ -2189,7 +2186,7 @@ mod tests {
 
     /// The netlist of a one-sheet project holding `sheet`.
     fn nets_of(sheet: &sch::Sheet) -> coppercraft_connect::Netlist {
-        coppercraft_connect::netlist(&coppercraft_model::Project { sheets: vec![sheet.clone()], ..Default::default() })
+        coppercraft_connect::netlist(&coppercraft_model::Project { sheets: vec![sheet.clone().into()], ..Default::default() })
     }
 
     #[test]
@@ -2265,7 +2262,7 @@ mod tests {
             net_pin(6, pt(0, 0), "R1"),
             net_pin(7, pt(0, 3000 * mil), "R2"),
         ]);
-        let project = coppercraft_model::Project { sheets: vec![sheet.clone()], ..Default::default() };
+        let project = coppercraft_model::Project { sheets: vec![sheet.clone().into()], ..Default::default() };
         let mut cache = SheetCache::default();
         let xf = Xf { screen: Pos2::new(200.0, 200.0), centre: Pos2::new(0.0, 0.0), zoom: 0.02 };
         let mut draw = |on: bool| {
@@ -2365,7 +2362,7 @@ mod tests {
             unique_id: String::new(),
             locked: false,
         };
-        pcb::Board { components: vec![c], ..Default::default() }
+        pcb::Board { components: vec![c].into_iter().map(Into::into).collect(), ..Default::default() }
     }
 
     #[test]
@@ -2429,7 +2426,7 @@ mod tests {
         let mm = 1_000_000;
         let (a, b, w) = (pt(0, 0), pt(10 * mm, 10 * mm), mm / 4);
         let item = pcb::Item { id: coppercraft_model::Id(7), origin: None, net: None, kind: pcb::Kind::Track { layer: pcb::Layer::Copper(0), a, b, width: w } };
-        let board = pcb::Board { items: vec![item], ..Default::default() };
+        let board = pcb::Board { items: vec![item].into_iter().map(Into::into).collect(), ..Default::default() };
         let rings = board_item_outline(&board, 7, 0).unwrap();
         assert_eq!(rings.len(), 1);
         // Every outline point hugs the segment, so none sits at the box corners.
@@ -2442,7 +2439,7 @@ mod tests {
         assert_eq!(pick_board(&board, pt(5 * mm, 5 * mm), 100_000), Some(7));
         // Boards with an arc: the band follows the arc.
         let arc = coppercraft_model::geom::Arc::from_angles(pt(0, 0), 5 * mm, 0.0, 90.0);
-        let b2 = pcb::Board { items: vec![pcb::Item { id: coppercraft_model::Id(8), origin: None, net: None, kind: pcb::Kind::Arc { layer: pcb::Layer::Copper(0), arc, width: w } }], ..Default::default() };
+        let b2 = pcb::Board { items: vec![pcb::Item { id: coppercraft_model::Id(8), origin: None, net: None, kind: pcb::Kind::Arc { layer: pcb::Layer::Copper(0), arc, width: w } }].into_iter().map(Into::into).collect(), ..Default::default() };
         let band = &board_item_outline(&b2, 8, 0).unwrap()[0];
         assert!(band.iter().all(|q| ((q.distance(pt(0, 0)) - 5.0 * mm as f64).abs()) <= (w / 2) as f64 + 2.0 || q.distance(arc.start_point()) <= (w / 2 + 2) as f64 || q.distance(arc.end_point()) <= (w / 2 + 2) as f64));
         assert_eq!(pick_board(&b2, pt(5 * mm, 5 * mm), 100_000), None, "the box corner of the arc is a miss");
@@ -2456,7 +2453,7 @@ mod tests {
         let fp = pcb::Footprint { name: "0603".into(), items: vec![pad(-mm), pad(mm)], ..Default::default() };
         let placement = coppercraft_model::geom::BoardPlacement { at: pt(10 * mm, 10 * mm), rotation: 23.0, mirror: false };
         let c = pcb::Component { id: coppercraft_model::Id(5), origin: None, designator: "R203".into(), placement, footprint: fp, params: vec![], unique_id: "u".into(), locked: false };
-        let board = pcb::Board { components: vec![c.clone()], ..Default::default() };
+        let board = pcb::Board { components: vec![c.clone()].into_iter().map(Into::into).collect(), ..Default::default() };
         let rings = board_item_outline(&board, 5, 0).unwrap();
         assert_eq!(rings.len(), 2, "one outline per pad");
         // Each pad's first edge runs at the part's 23 degrees.
@@ -2500,13 +2497,13 @@ mod tests {
         let (top, inner, multi) = (pcb::Layer::Copper(0), pcb::Layer::Copper(1), pcb::Layer::MultiLayer);
         let mm = 1_000_000;
         let outline = vec![pt(-4 * mm, -2 * mm), pt(4 * mm, -2 * mm), pt(4 * mm, 2 * mm), pt(-4 * mm, 2 * mm)];
-        let item = |id, net, kind| pcb::Item { id: coppercraft_model::Id(id), origin: None, net, kind };
+        let item = |id, net, kind| pcb::Item { id: coppercraft_model::Id(id), origin: None, net, kind }.into();
         let b = pcb::Board {
             nets: ["Signal", "Via"].map(|name| pcb::Net { name: name.into() }).into(),
             items: vec![
                 item(1, Some(pcb::NetId(0)), pcb::Kind::Track { layer: inner, a: pt(-3 * mm, 0), b: pt(3 * mm, 0), width: mm / 2 }),
                 item(2, None, pcb::Kind::Pour(pcb::Pour {
-                    name: "Top copper".into(), layer: top, fill: vec![coppercraft_model::geom::Polygon::new(outline.clone())],
+                    name: "Top copper".into(), layer: top, fill: vec![coppercraft_model::geom::Polygon::new(outline.clone())].into(),
                     outline, net: None, order: 0, remove_islands: false, settings: Default::default(), poured: 0,
                 })),
                 item(3, Some(pcb::NetId(1)), pcb::Kind::Via(pcb::Via { at: pt(0, mm), diameter: mm, hole: mm / 2, from: top, to: inner })),
@@ -2550,7 +2547,7 @@ mod tests {
             height: 1_000_000, stroke: 100_000, angle: 30.0, mirror: false, font: Default::default(),
         };
         let mut board = pcb::Board {
-            items: vec![pcb::Item { id: coppercraft_model::Id(11), origin: None, net: None, kind: pcb::Kind::Text(text) }],
+            items: vec![pcb::Item { id: coppercraft_model::Id(11), origin: None, net: None, kind: pcb::Kind::Text(text) }.into()],
             ..Default::default()
         };
         let mut cache = BoardPickCache::default();
@@ -2571,14 +2568,14 @@ mod tests {
     #[test]
     fn the_board_cache_culls_to_the_view_and_rebuilds_on_a_new_key() {
         let track = |x: i64| pcb::Item { id: coppercraft_model::Id(x as u64), origin: None, net: None, kind: pcb::Kind::Track { layer: pcb::Layer::Copper(0), a: pt(x, 0), b: pt(x + 1_000_000, 0), width: 200_000 } };
-        let mut b = pcb::Board { items: vec![track(0), track(50_000_000)], ..Default::default() };
+        let mut b = pcb::Board { items: vec![track(0), track(50_000_000)].into_iter().map(Into::into).collect(), ..Default::default() };
         let mut c = BoardCache::default();
         c.update(1, &b);
         let near = coppercraft_model::geom::Rect::new(pt(-1_000_000, -1_000_000), pt(2_000_000, 1_000_000));
         assert_eq!(c.cull(near), vec![0]);
         assert_eq!(c.cull(near.union(coppercraft_model::geom::Rect::new(pt(50_500_000, 0), pt(50_500_000, 0)))), vec![0, 1]);
         // The same key keeps the old drawing; a new key (an edit) picks up the change.
-        b.items.push(track(1_500_000));
+        b.items.push(track(1_500_000).into());
         c.update(1, &b);
         assert_eq!(c.cull(near).len(), 1);
         c.update(2, &b);
@@ -2590,7 +2587,7 @@ mod tests {
         let wire = |id: u64, x: i64| sch::Item { id: coppercraft_model::Id(id), origin: None, kind: sch::Kind::Wire { points: vec![pt(x, 0), pt(x + 10_000_000, 0)] } };
         let tee = sch::Item { id: coppercraft_model::Id(3), origin: None, kind: sch::Kind::Wire { points: vec![pt(5_000_000, 0), pt(5_000_000, 5_000_000)] } };
         let mut project = coppercraft_model::Project {
-            sheets: vec![sheet_of(vec![wire(1, 0), wire(2, 500_000_000)])],
+            sheets: vec![sheet_of(vec![wire(1, 0), wire(2, 500_000_000)]).into()],
             ..Default::default()
         };
         let mut c = SheetCache::default();
@@ -2600,7 +2597,7 @@ mod tests {
         let shown: Vec<bool> = c.boxes.iter().map(|b| b.is_none_or(|b| b.intersects(&near))).collect();
         assert_eq!(shown, vec![true, false], "the far wire is culled");
         // The same key keeps the old work; a new key (an edit) picks up the tee and its dot.
-        project.sheets[0].items.push(tee);
+        project.sheets[0].items.push(tee.into());
         assert!(!c.update(1, &project, 0, None));
         assert!(c.update(2, &project, 0, None));
         assert_eq!(c.junctions, vec![pt(5_000_000, 0)]);
@@ -2613,8 +2610,8 @@ mod tests {
         let vin = b.net("VIN");
         let track = pcb::Kind::Track { layer: pcb::Layer::Copper(0), a: pt(0, 0), b: pt(10_000_000, 0), width: 250_000 };
         let via = pcb::Kind::Via(pcb::Via { at: pt(0, 5_000_000), diameter: 600_000, hole: 300_000, from: pcb::Layer::Copper(0), to: pcb::Layer::Copper(1) });
-        b.items.push(pcb::Item { id: coppercraft_model::Id(1), origin: None, net: vin, kind: track });
-        b.items.push(pcb::Item { id: coppercraft_model::Id(2), origin: None, net: None, kind: via });
+        b.items.push(pcb::Item { id: coppercraft_model::Id(1), origin: None, net: vin, kind: track }.into());
+        b.items.push(pcb::Item { id: coppercraft_model::Id(2), origin: None, net: None, kind: via }.into());
         assert_eq!(copper_at(&b, pt(5_000_000, 100_000), 0), Some(vin));
         assert_eq!(copper_at(&b, pt(0, 5_200_000), 0), Some(None));
         assert_eq!(copper_at(&b, pt(5_000_000, 2_000_000), 0), None);
@@ -2632,7 +2629,7 @@ mod tests {
             let want = g.inflate(75_001);
             assert_eq!(text_box(&t), want, "{angle} {mirror}");
             assert_eq!(bounds(&pcb::Kind::Text(t.clone()), None), want);
-            let b = pcb::Board { items: vec![pcb::Item { id: coppercraft_model::Id(7), origin: None, net: None, kind: pcb::Kind::Text(t) }], ..Default::default() };
+            let b = pcb::Board { items: vec![pcb::Item { id: coppercraft_model::Id(7), origin: None, net: None, kind: pcb::Kind::Text(t) }].into_iter().map(Into::into).collect(), ..Default::default() };
             assert_eq!(board_item_box(&b, 7), Some(want));
         }
         let t = pcb::Text { layer: pcb::Layer::TopOverlay, at: pt(0, 0), text: "R12".into(), height: 600_000, stroke: 0, angle: 0.0, mirror: false, font: Default::default() };

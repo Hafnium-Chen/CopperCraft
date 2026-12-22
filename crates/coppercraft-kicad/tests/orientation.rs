@@ -36,7 +36,7 @@ fn symbol_orientation_matches_the_model() {
         }
     }
     let mut project = Project::new("orient");
-    project.sheets.push(Sheet { id: Id(1), name: "Main".into(), file: "Main.SchDoc".into(), size: pt(mm(297.0), mm(210.0)), items, params: vec![], template: String::new(), ..Default::default() });
+    project.sheets.push(Sheet { id: Id(1), name: "Main".into(), file: "Main.SchDoc".into(), size: pt(mm(297.0), mm(210.0)), items: items.into_iter().map(Into::into).collect::<Vec<_>>(), params: vec![], template: String::new(), ..Default::default() }.into());
     let dir = temp_dir("orient");
     let files = coppercraft_kicad::write_project(&project, &dir, "orient").unwrap();
     let nets = netlist(&cli, &files.root_sheet, &dir.join("n.net"));

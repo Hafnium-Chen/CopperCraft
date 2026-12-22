@@ -14,7 +14,7 @@ pub fn all() -> Vec<&'static Command> {
 }
 
 fn board(s: &Session, i: usize) -> crate::Result<&pcb::Board> {
-    s.project.boards.get(i).ok_or_else(|| Error::Refused(format!("no board {i} (the project has {})", s.project.boards.len())))
+    s.project.boards.get(i).map(|x| &**x).ok_or_else(|| Error::Refused(format!("no board {i} (the project has {})", s.project.boards.len())))
 }
 
 /// The profile called `name` (any case), or a refusal listing the board's profiles.

@@ -137,10 +137,10 @@ mod tests {
         let outline = (0..4).map(|i| Edge::Line { a: c[i], b: c[(i + 1) % 4] }).collect();
         let mut b = Board { outline, nets: vec![Net { name: "A".into() }, Net { name: "B".into() }], ..Default::default() };
         let ring = vec![pt(mm(2.0), mm(2.0)), pt(mm(18.0), mm(2.0)), pt(mm(18.0), mm(18.0)), pt(mm(2.0), mm(18.0))];
-        let pour = Pour { name: "A".into(), layer: Layer::Copper(0), outline: ring, net: Some(NetId(0)), order: 0, remove_islands: false, settings: Default::default(), fill: vec![], poured: 0 };
-        b.items.push(Item { id: Id(1), origin: None, net: Some(NetId(0)), kind: pcb::Kind::Pour(pour) });
+        let pour = Pour { name: "A".into(), layer: Layer::Copper(0), outline: ring, net: Some(NetId(0)), order: 0, remove_islands: false, settings: Default::default(), fill: Default::default(), poured: 0 };
+        b.items.push(Item { id: Id(1), origin: None, net: Some(NetId(0)), kind: pcb::Kind::Pour(pour) }.into());
         let pad = Pad { name: "1".into(), at: pt(mm(10.0), mm(10.0)), angle: 0.0, layer: Layer::Copper(0), shape: PadShape::Round, size: pt(mm(1.0), mm(1.0)), bottom: None, expansion: Default::default(), hole: None, net: Some(NetId(0)) };
-        b.items.push(Item { id: Id(2), origin: None, net: Some(NetId(0)), kind: pcb::Kind::Pad(pad) });
+        b.items.push(Item { id: Id(2), origin: None, net: Some(NetId(0)), kind: pcb::Kind::Pad(pad) }.into());
         b
     }
 
@@ -158,7 +158,7 @@ mod tests {
         let outline = coppercraft_model::outline::oriented_box(pad.at, pad.size.x, pad.size.y, pad.angle);
         let gap = coppercraft_pour::offset_pad_border(&outline, 254_000);
         let pcb::Kind::Pour(pour) = &mut b.items[0].kind else { unreachable!() };
-        pour.fill = vec![Polygon { outline: pour.outline.clone(), holes: vec![gap] }];
+        pour.fill = vec![Polygon { outline: pour.outline.clone(), holes: vec![gap] }].into();
         let violations = connects(&b);
         assert_eq!(violations.len(), 1, "{violations:?}");
         assert!(violations[0].message.contains("0 thermal spoke(s)"), "{violations:?}");
@@ -181,9 +181,9 @@ mod tests {
         b.components.push(pcb::Component {
             id: Id(20), origin: None, designator: "R1".into(),
             placement: Default::default(),
-            footprint: pcb::Footprint { name: "Custom".into(), items: vec![pad], ..Default::default() },
+            footprint: pcb::Footprint { name: "Custom".into(), items: vec![pad.into_inner()], ..Default::default() },
             params: vec![], unique_id: String::new(), locked: false,
-        });
+        }.into());
         let mut direct = Rule::new(RuleKind::PolygonConnect, "Default direct", 10);
         direct.set("CONNECTSTYLE", "Direct");
         b.rules.push(direct);
@@ -216,7 +216,7 @@ mod tests {
         assert!(connects(&b).is_empty(), "{:?}", connects(&b));
         // Tracks of another net just above and below the pad take two of its four spokes.
         for (id, y) in [(3, 10.8), (4, 9.2)] {
-            b.items.push(Item { id: Id(id), origin: None, net: Some(NetId(1)), kind: pcb::Kind::Track { layer: Layer::Copper(0), a: pt(mm(7.0), mm(y)), b: pt(mm(13.0), mm(y)), width: mm(0.25) } });
+            b.items.push(Item { id: Id(id), origin: None, net: Some(NetId(1)), kind: pcb::Kind::Track { layer: Layer::Copper(0), a: pt(mm(7.0), mm(y)), b: pt(mm(13.0), mm(y)), width: mm(0.25) } }.into());
         }
         coppercraft_pour::repour_all(&mut b).unwrap();
         let v = connects(&b);

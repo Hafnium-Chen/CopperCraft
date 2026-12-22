@@ -15,6 +15,9 @@ pub mod pcb;
 pub mod planning;
 pub mod sch;
 pub mod sch_look;
+pub mod shared;
+
+pub use shared::Shared;
 
 pub use coppercraft_geom as geom;
 pub use coppercraft_rules as rules;
@@ -92,9 +95,9 @@ pub struct Project {
     #[serde(default)]
     pub params: Vec<Param>,
     #[serde(default)]
-    pub sheets: Vec<sch::Sheet>,
+    pub sheets: Vec<Shared<sch::Sheet>>,
     #[serde(default)]
-    pub boards: Vec<pcb::Board>,
+    pub boards: Vec<Shared<pcb::Board>>,
     #[serde(default)]
     pub variants: Vec<Variant>,
     #[serde(default)]
@@ -103,13 +106,13 @@ pub struct Project {
     #[serde(default)]
     pub harness_types: Vec<sch::HarnessType>,
     #[serde(default)]
-    pub models: Vec<Model>,
+    pub models: Shared<Vec<Model>>,
     /// The company logo title blocks show (PNG bytes, empty for none), saved as `logo.png`.
     #[serde(skip)]
-    pub logo: Vec<u8>,
+    pub logo: Shared<Vec<u8>>,
     /// Sheet templates from the project folder's `templates/`, read on open, never saved.
     #[serde(skip)]
-    pub templates: Vec<frame::Template>,
+    pub templates: Shared<Vec<frame::Template>>,
     /// Revision and date for title blocks, from version control and the last save.
     #[serde(skip)]
     pub stamp: frame::Stamp,
@@ -142,7 +145,7 @@ impl Project {
     /// Every schematic component across all sheets, with its sheet.
     pub fn sch_components(&self) -> impl Iterator<Item = (&sch::Sheet, &sch::Component)> {
         self.sheets.iter().flat_map(|s| s.items.iter().filter_map(move |i| match &i.kind {
-            sch::Kind::Component(c) => Some((s, c)),
+            sch::Kind::Component(c) => Some((&**s, c)),
             _ => None,
         }))
     }

@@ -14,7 +14,7 @@ pub fn all() -> Vec<&'static Command> {
 }
 
 fn board(s: &Session, i: usize) -> Result<&pcb::Board> {
-    s.project.boards.get(i).ok_or_else(|| Error::Refused(format!("no board {i} (the project has {})", s.project.boards.len())))
+    s.project.boards.get(i).map(|x| &**x).ok_or_else(|| Error::Refused(format!("no board {i} (the project has {})", s.project.boards.len())))
 }
 
 fn mm(n: i64) -> f64 {
@@ -23,7 +23,7 @@ fn mm(n: i64) -> f64 {
 
 /// Every pad of the board (free and in footprints), with its net.
 fn pads(b: &pcb::Board) -> impl Iterator<Item = Option<pcb::NetId>> + '_ {
-    b.components.iter().flat_map(|c| c.footprint.items.iter()).chain(b.items.iter()).filter_map(|i| match &i.kind {
+    b.components.iter().flat_map(|c| c.footprint.items.iter()).chain(b.items.iter().map(|i| &**i)).filter_map(|i| match &i.kind {
         pcb::Kind::Pad(p) => Some(p.net.or(i.net)),
         _ => None,
     })
@@ -54,7 +54,7 @@ cmd!(BOARD_INFO, "reports.board_information", "Board Information", "Facts about 
             }
         }
         let pad_count = pads(b).count();
-        holes += b.components.iter().flat_map(|c| c.footprint.items.iter()).chain(b.items.iter()).filter(|i| matches!(&i.kind, pcb::Kind::Pad(p) if p.hole.is_some())).count();
+        holes += b.components.iter().flat_map(|c| c.footprint.items.iter()).chain(b.items.iter().map(|i| &**i)).filter(|i| matches!(&i.kind, pcb::Kind::Pad(p) if p.hole.is_some())).count();
         let copper = b.stack.layers.iter().filter(|l| matches!(l.kind, pcb::StackKind::Signal | pcb::StackKind::Plane)).count();
         let unrouted = coppercraft_drc::ratsnest(b).len();
         let none = o.min.x > o.max.x;

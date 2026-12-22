@@ -365,7 +365,7 @@ pub struct Pour {
     #[serde(default, skip_serializing_if = "PourSettings::is_empty")]
     pub settings: PourSettings,
     #[serde(default)]
-    pub fill: Vec<Polygon>,
+    pub fill: crate::Shared<Vec<Polygon>>,
     /// A hash of what `fill` was poured from (outline, rules, nearby copper) and of the fill
     /// itself, set by coppercraft-pour when it pours. 0 for a fill made elsewhere (an import). A pour
     /// whose hash no longer matches is out of date, found without pouring it again.
@@ -485,9 +485,9 @@ pub struct Board {
     pub options: Option<BoardOptions>,
     #[serde(default)]
     pub rules: Vec<Rule>,
-    pub components: Vec<Component>,
+    pub components: Vec<crate::Shared<Component>>,
     /// Free primitives: routing, vias, pours, board graphics.
-    pub items: Vec<Item>,
+    pub items: Vec<crate::Shared<Item>>,
     /// Surface finish and colours for the fab; none means [`FabSpec::default`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fab: Option<FabSpec>,
@@ -506,7 +506,7 @@ pub struct Board {
     /// Polygon pours put aside by Tools > Polygon Pours > Shelve: not drawn, plotted or checked
     /// until restored. They keep their outline, net and settings but no fill.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub shelved: Vec<Item>,
+    pub shelved: Vec<crate::Shared<Item>>,
     /// Fab drawing tables (Place > Drill Table, Layer Stack Table): drawn from the board's holes
     /// or stack whenever it is shown or plotted, so they never go stale.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

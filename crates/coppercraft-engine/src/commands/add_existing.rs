@@ -19,6 +19,7 @@ fn each_id(p: &mut Project, f: &mut impl FnMut(&mut Id)) {
         s.items.iter_mut().for_each(|i| f(&mut i.id));
     }
     for b in &mut p.boards {
+        let b = &mut **b;
         f(&mut b.id);
         for c in &mut b.components {
             f(&mut c.id);
@@ -104,7 +105,7 @@ pub fn merge(p: &mut Project, mut inc: Project) -> usize {
     }
     p.sheets.extend(inc.sheets);
     p.boards.extend(inc.boards);
-    p.models.extend(inc.models);
+    p.models.extend(inc.models.into_inner());
     map.len()
 }
 

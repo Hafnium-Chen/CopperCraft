@@ -61,7 +61,7 @@ pub(crate) fn push(s: &mut Session, board: usize, net: Option<String>, kind: pcb
     let id = s.project.new_id();
     let b = board_mut(s, board)?;
     let net = net_id(b, net);
-    b.items.push(pcb::Item { id, origin: None, net, kind });
+    b.items.push(pcb::Item { id, origin: None, net, kind }.into());
     Ok(json!({"id": id.0}))
 }
 
@@ -196,7 +196,7 @@ cmd!(PCB_PLACE_HOLE, "pcb.place.hole", "Mounting Hole", "Place a mounting hole. 
         let out = push(s, a.board, a.net, kind)?;
         // Keep the pad's own net in step with the item's.
         let b = board_mut(s, a.board)?;
-        if let Some(it) = b.items.last_mut() && let pcb::Kind::Pad(p) = &mut it.kind {
+        if let Some(it) = b.items.last_mut().map(|it| &mut **it) && let pcb::Kind::Pad(p) = &mut it.kind {
             p.net = it.net;
         }
         Ok(out)
@@ -254,7 +254,7 @@ cmd!(PCB_PLACE_TEXT, "pcb.place.text", "String", "Place text on the board: on si
         if a.text.trim().is_empty() {
             return Err(Error::Refused("the text is empty".into()));
         }
-        let b = s.project.boards.get(a.board).ok_or_else(|| Error::Refused(format!("no board {}", a.board)))?;
+        let b = s.project.boards.get(a.board).map(|x| &**x).ok_or_else(|| Error::Refused(format!("no board {}", a.board)))?;
         let l = layer(b, a.layer.as_ref().unwrap_or(&LayerArg::S("top_silk".into())))?;
         let last = pcb::Layer::Copper(b.stack.copper_count().max(2) as u8 - 1);
         if !matches!(l, pcb::Layer::TopOverlay | pcb::Layer::BottomOverlay | pcb::Layer::Copper(_)) {
@@ -337,7 +337,7 @@ cmd!(PCB_PLACE_FILL, "pcb.place.fill", "Fill", "Place a solid rectangle from cor
         #[derive(Deserialize)]
         struct A { #[serde(default)] board: usize, layer: Option<LayerArg>, a: P, b: P, net: Option<String> }
         let a: A = params("pcb.place.fill", v)?;
-        let b = s.project.boards.get(a.board).ok_or_else(|| Error::Refused(format!("no board {}", a.board)))?;
+        let b = s.project.boards.get(a.board).map(|x| &**x).ok_or_else(|| Error::Refused(format!("no board {}", a.board)))?;
         let l = layer(b, a.layer.as_ref().unwrap_or(&LayerArg::N(0)))?;
         if a.net.is_some() && !matches!(l, pcb::Layer::Copper(_)) {
             return Err(Error::Refused("only copper carries a net: leave `net` out, or put the fill on a copper layer".into()));
@@ -368,7 +368,7 @@ cmd!(PCB_PLACE_KEEPOUT, "pcb.place.keepout", "Keepout", "Mark an area where no c
         if self_intersection(&ring).is_some() {
             return Err(Error::Refused("the keepout's sides cross: reorder the points".into()));
         }
-        let b = s.project.boards.get(a.board).ok_or_else(|| Error::Refused(format!("no board {}", a.board)))?;
+        let b = s.project.boards.get(a.board).map(|x| &**x).ok_or_else(|| Error::Refused(format!("no board {}", a.board)))?;
         let l = layer(b, a.layer.as_ref().unwrap_or(&LayerArg::S("all".into())))?;
         if !matches!(l, pcb::Layer::Copper(_) | pcb::Layer::KeepOut) {
             return Err(Error::Refused("a keepout goes on a copper layer or \"all\"".into()));

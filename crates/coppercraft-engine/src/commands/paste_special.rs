@@ -46,7 +46,7 @@ cmd!(PASTE_SPECIAL, "edit.paste_special", "Paste Special", "Paste a clipboard fr
             return Err(Error::Refused("`layer` is for board objects; leave it out when pasting on a sheet".into()));
         }
         if let Some(l) = &a.layer {
-            let b = s.project.boards.get(target).ok_or_else(|| Error::Refused(format!("no board {target}")))?;
+            let b = s.project.boards.get(target).map(|x| &**x).ok_or_else(|| Error::Refused(format!("no board {target}")))?;
             let l = layer(b, l)?;
             for i in &mut clip.board_items {
                 let copper = i.net.is_some() || matches!(i.kind, pcb::Kind::Pour(_));

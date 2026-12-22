@@ -307,7 +307,7 @@ cmd!(PCB_UPDATE, "pcb.update_from_schematic", "Update PCB Document", "Bring the 
         // in rows no wider than the board, one block per sheet, as Altium's component rooms do.
         let area = board_bbox(b);
         let reach = |c: &pcb::Component| { let r = footprint_bbox(&c.footprint); c.placement.at.x + [r.min.x, r.max.x, r.min.y, r.max.y].iter().map(|v| v.abs()).max().unwrap_or(0) };
-        let right = b.components.iter().map(reach).chain((!area.is_empty()).then_some(area.max.x)).max();
+        let right = b.components.iter().map(|c| reach(c)).chain((!area.is_empty()).then_some(area.max.x)).max();
         let x0 = right.map_or(0, |r| r + mm(5.0));
         let wrap = if area.is_empty() { mm(40.0) } else { area.width().max(mm(30.0)) };
         let (mut x, mut y, mut row_h, mut block) = (x0, if area.is_empty() { 0 } else { area.max.y }, 0, None);
@@ -327,7 +327,7 @@ cmd!(PCB_UPDATE, "pcb.update_from_schematic", "Update PCB Document", "Bring the 
             x += bb.width() + mm(2.0);
             row_h = row_h.max(bb.height());
             let params = c.params.clone();
-            b.components.push(pcb::Component { id, origin: None, designator: c.designator.clone(), placement: coppercraft_model::geom::BoardPlacement { at, rotation: 0.0, mirror: false }, footprint: fp, params, unique_id: String::new(), locked: false });
+            b.components.push(pcb::Component { id, origin: None, designator: c.designator.clone(), placement: coppercraft_model::geom::BoardPlacement { at, rotation: 0.0, mirror: false }, footprint: fp, params, unique_id: String::new(), locked: false }.into());
             added.push(c.designator.clone());
         }
         // Parameters follow the schematic part (as Altium's ECO does); ones set only on the PCB stay.
@@ -345,14 +345,19 @@ cmd!(PCB_UPDATE, "pcb.update_from_schematic", "Update PCB Document", "Bring the 
         }
         let mut changed = 0;
         for comp in &mut b.components {
-            for item in &mut comp.footprint.items {
-                let pcb::Kind::Pad(pad) = &mut item.kind else { continue };
+            // Work out the new nets first, so a component whose pads keep theirs is not copied.
+            let want: Vec<(usize, Option<pcb::NetId>)> = comp.footprint.items.iter().enumerate().filter_map(|(k, item)| {
+                let pcb::Kind::Pad(pad) = &item.kind else { return None };
                 let net = netlist.net_of(&comp.designator, &pad.name).and_then(|n| b.nets.iter().position(|x| x.name == n)).map(|i| pcb::NetId(i as u32));
-                if pad.net != net || item.net != net {
+                (pad.net != net || item.net != net).then_some((k, net))
+            }).collect();
+            changed += want.len();
+            for (k, net) in want {
+                let item = &mut comp.footprint.items[k];
+                if let pcb::Kind::Pad(pad) = &mut item.kind {
                     pad.net = net;
-                    item.net = net;
-                    changed += 1;
                 }
+                item.net = net;
             }
         }
         let mut out = json!({"added": added, "removed": removed, "pads_changed": changed, "params_changed": params_changed, "nets": netlist.nets.len(), "warnings": netlist.warnings});
@@ -407,7 +412,7 @@ cmd!(EXPORT_GERBERS, "export.gerbers", "Gerber Files", "Write Gerber X2 layers, 
         #[derive(Deserialize)]
         struct A { #[serde(default)] board: usize, dir: std::path::PathBuf, #[serde(default)] stem: String, #[serde(default)] mechanical: Option<Vec<u8>> }
         let a: A = params("export.gerbers", v)?;
-        s.project.boards.get(a.board).ok_or_else(|| Error::Refused(format!("no board {}", a.board)))?;
+        s.project.boards.get(a.board).map(|x| &**x).ok_or_else(|| Error::Refused(format!("no board {}", a.board)))?;
         // A panel's Gerbers cover every copy of its embedded boards.
         let flat = coppercraft_model::panel::flatten(&s.project, a.board).map_err(Error::Refused)?;
         let b = &flat;
@@ -441,7 +446,7 @@ cmd!(PCB_DRC, "pcb.drc", "Design Rule Check", "Check a board for clearance, shor
         #[derive(Deserialize)]
         struct A { #[serde(default)] board: usize }
         let a: A = params("pcb.drc", v)?;
-        s.project.boards.get(a.board).ok_or_else(|| Error::Refused(format!("no board {}", a.board)))?;
+        s.project.boards.get(a.board).map(|x| &**x).ok_or_else(|| Error::Refused(format!("no board {}", a.board)))?;
         // On a panel: every copy, against its neighbours and the rails.
         let flat = super::pour::flat_for_checks(&s.project, a.board).map_err(Error::Refused)?;
         let b = &flat;

@@ -16,7 +16,7 @@ pub fn all() -> Vec<&'static Command> {
 
 /// Every net reference on the board: free items, shelved pours and footprint primitives.
 fn each_net(b: &mut pcb::Board, mut f: impl FnMut(&mut Option<NetId>)) {
-    let items = b.items.iter_mut().chain(b.shelved.iter_mut()).chain(b.components.iter_mut().flat_map(|c| c.footprint.items.iter_mut()));
+    let items = b.items.iter_mut().chain(b.shelved.iter_mut()).map(|i| &mut **i).chain(b.components.iter_mut().flat_map(|c| c.footprint.items.iter_mut()));
     for i in items {
         f(&mut i.net);
         match &mut i.kind {
@@ -70,7 +70,7 @@ cmd!(EDIT_NETS, "pcb.design.netlist.edit_nets", "Edit Nets", "Change the board's
         let b = board_mut(s, a.board)?;
         if a.add.is_empty() && a.rename.is_empty() && a.pads.is_empty() && a.delete.is_empty() {
             let mut count = vec![0usize; b.nets.len()];
-            for i in b.components.iter().flat_map(|c| &c.footprint.items).chain(&b.items) {
+            for i in b.components.iter().flat_map(|c| &c.footprint.items).chain(b.items.iter().map(|i| &**i)) {
                 if let (pcb::Kind::Pad(_), Some(n)) = (&i.kind, net_of(i)) {
                     count[n.0 as usize] += 1;
                 }
@@ -215,7 +215,7 @@ cmd!(FROM_COPPER, "pcb.design.netlist.create_netlist_from_connected_copper", "Cr
         }
         let item = |b: &pcb::Board, r: At| -> pcb::Item {
             match r {
-                At::Item(k) => b.items[k].clone(),
+                At::Item(k) => (*b.items[k]).clone(),
                 At::Pad(ci, ii) => b.components[ci].footprint.items[ii].clone(),
             }
         };
