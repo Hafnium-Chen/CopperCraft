@@ -561,7 +561,10 @@ cmd!(DESIGN_CHECK, "design.check", "Check Design for Fabrication", "One verdict 
         checks.push(check("drc", true, other.iter().map(|x| json!({"message": x.message, "at": x.at})).collect(), "run pcb.drc for locations; move parts or tracks apart, widen or shorten as the message says"));
         checks.push(check("unrouted", true, unrouted.iter().map(|x| json!(x.message)).collect(), "route the listed connections with pcb.route (or pcb.place.line and vias), or cover them with a pour on that net"));
 
-        let mut no_mpn: Vec<Value> = b.components.iter().filter(|c| param(&c.params, "MPN").unwrap_or("").trim().is_empty()).map(|c| json!(c.designator)).collect();
+        // Nobody orders a part whose Type keeps it out of the BOM.
+        let no_bom: std::collections::HashSet<&str> = parts.sch_components().filter(|(_, c)| !c.attrs.kind.in_bom()).map(|(_, c)| c.designator.as_str()).collect();
+        let ordered = |c: &pcb::Component| !no_bom.contains(sch_name(&c.designator).as_str());
+        let mut no_mpn: Vec<Value> = b.components.iter().filter(|c| ordered(c) && param(&c.params, "MPN").unwrap_or("").trim().is_empty()).map(|c| json!(c.designator)).collect();
         no_mpn.sort_by_key(|v| v.to_string());
         checks.push(check("mpn", true, no_mpn, "set an orderable part number: sch.set_param {\"name\": \"MPN\", \"value\": ...} on the schematic part, then pcb.update_from_schematic"));
 
@@ -569,10 +572,10 @@ cmd!(DESIGN_CHECK, "design.check", "Check Design for Fabrication", "One verdict 
         unann.dedup();
         // JLCPCB matches parts by LCSC number; without one the assembler guesses from value and footprint.
         let jlc = b.fab.as_ref().and_then(|f| f.rules.as_ref()).is_some_and(|r| r.name.to_ascii_lowercase().contains("jlc"));
-        let mut no_lcsc: Vec<Value> = if jlc { b.components.iter().filter(|c| param(&c.params, "LCSC").unwrap_or("").trim().is_empty() && !c.designator.starts_with("FID")).map(|c| json!(format!("{}: no LCSC number", c.designator))).collect() } else { vec![] };
+        let mut no_lcsc: Vec<Value> = if jlc { b.components.iter().filter(|c| ordered(c) && param(&c.params, "LCSC").unwrap_or("").trim().is_empty() && !c.designator.starts_with("FID")).map(|c| json!(format!("{}: no LCSC number", c.designator))).collect() } else { vec![] };
         no_lcsc.sort_by_key(|v| v.to_string());
         checks.push(check("lcsc", false, no_lcsc, "set the supplier number from jlcpcb.com/parts: sch.set_param {\"name\": \"LCSC\", \"value\": \"C98220\"} on the schematic part, then pcb.update_from_schematic; starter parts get one when placed if a confirmed number is known"));
-        checks.push(check("value", false, b.components.iter().filter(|c| param(&c.params, "Value").or_else(|| parts.sch_components().find(|(_, k)| k.designator == c.designator).and_then(|(_, k)| param(&k.params, "Value"))).unwrap_or("").trim().is_empty() && !c.designator.starts_with("FID")).map(|c| json!(format!("{}: no Value, so its BOM line has no Comment to check against", c.designator))).collect(), "sch.set_param {\"name\": \"Value\", \"value\": \"10k\"} (or the part name) on the schematic part, then pcb.update_from_schematic"));
+        checks.push(check("value", false, b.components.iter().filter(|c| ordered(c) && param(&c.params, "Value").or_else(|| parts.sch_components().find(|(_, k)| k.designator == c.designator).and_then(|(_, k)| param(&k.params, "Value"))).unwrap_or("").trim().is_empty() && !c.designator.starts_with("FID")).map(|c| json!(format!("{}: no Value, so its BOM line has no Comment to check against", c.designator))).collect(), "sch.set_param {\"name\": \"Value\", \"value\": \"10k\"} (or the part name) on the schematic part, then pcb.update_from_schematic"));
         checks.push(check("annotated", true, unann, "sch.tools.annotate {}, then pcb.update_from_schematic"));
 
         // Board against schematic: every part present, every pad on the schematic's net.
