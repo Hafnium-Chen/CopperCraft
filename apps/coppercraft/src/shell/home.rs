@@ -145,10 +145,10 @@ impl Shell {
                     }
                 }
             }
-            Some(Act::Example(i)) => match new_project::session_from(&new_project::script(EXAMPLES[i].2)) {
-                Ok(s) => self.np_use(s, format!("opened the {} example (File > Save Project As to keep a copy)", EXAMPLES[i].0)),
-                Err(e) => self.home.error = Some(format!("The {} example did not build: {e}", EXAMPLES[i].0)),
-            },
+            Some(Act::Example(i)) => {
+                self.guard(super::recovery::After::Example(i));
+                ui.ctx().request_repaint();
+            }
             Some(Act::Guide) => self.dispatch("help.getting_started"),
             Some(Act::Recent(path)) => {
                 self.open(&path);
@@ -158,6 +158,14 @@ impl Shell {
             }
         }
         true
+    }
+
+    pub(super) fn open_home_example(&mut self, index: usize) {
+        let (name, _, source) = EXAMPLES[index];
+        match new_project::session_from(&new_project::script(source)) {
+            Ok(s) => self.np_use(s, format!("opened the {name} example (File > Save Project As to keep a copy)")),
+            Err(e) => self.home.error = Some(format!("The {name} example did not build: {e}")),
+        }
     }
 
     fn home_body(&mut self, ui: &mut egui::Ui) -> Option<Act> {

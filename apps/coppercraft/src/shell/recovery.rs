@@ -32,6 +32,8 @@ pub(super) enum After {
     Close,
     /// Open this project instead.
     Open(PathBuf),
+    /// Open one of the bundled examples.
+    Example(usize),
     /// Close only the selected document tabs.
     Tabs(Vec<DocKey>),
 }
@@ -135,6 +137,7 @@ impl Shell {
                 After::Window => "quitting",
                 After::Close => "closing it",
                 After::Open(_) => "opening another project",
+                After::Example(_) => "opening the example",
                 After::Tabs(_) => "closing the selected tabs",
             };
             ask(ctx, "Save changes?", &format!("{name} has changes that are not saved. Save them before {doing}?"), &[("Save", Choice::Save), ("Don't Save", Choice::DontSave), ("Cancel", Choice::Cancel)])
@@ -184,6 +187,7 @@ impl Shell {
                 self.messages.push("closed the project".into());
             }
             After::Open(path) => self.open(&path),
+            After::Example(i) => self.open_home_example(i),
             After::Tabs(docs) => self.dt_finish_close(docs),
         }
     }
@@ -247,6 +251,25 @@ mod tests {
         s.dispatch("app.exit");
         assert!(s.quitting(), "app.exit waits for Save / Don't Save / Cancel");
         assert!(!s.rec.may_close, "the window may not close before the answer");
+    }
+
+    #[test]
+    fn opening_a_home_example_waits_for_unsaved_changes() {
+        let ctx = egui::Context::default();
+        let mut shell = Shell::new(&ctx, None);
+        let previous = shell.session.project.name.clone();
+        shell.session.dirty = true;
+        shell.guard(super::After::Example(0));
+        if !automated() {
+            let _ = ctx.run_logic(&egui::RawInput::default(), |ctx| shell.finish_guard_if_ready(ctx));
+            assert_eq!(shell.session.project.name, previous);
+            assert!(matches!(shell.rec.closing, Some(super::After::Example(0))));
+        }
+
+        shell.session.dirty = false;
+        let _ = ctx.run_logic(&egui::RawInput::default(), |ctx| shell.finish_guard_if_ready(ctx));
+        assert_eq!(shell.session.project.name, "LED Board");
+        assert!(shell.rec.closing.is_none());
     }
 
     #[test]
