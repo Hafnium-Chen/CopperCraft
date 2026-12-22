@@ -202,6 +202,9 @@ fn region_polygon(r: &ap::Region) -> Polygon {
     Polygon { outline: ring(&r.outline(false)), holes: r.holes(false).unwrap_or_default().iter().map(|h| ring(h)).filter(|h| h.len() > 2).collect() }
 }
 
+/// The import revision boards are stamped with: from 2 their rules are written back.
+pub(crate) const BOARD_REV: u32 = 2;
+
 fn stack(d: &PcbDoc, cx: &Ctx) -> LayerStack {
     let b = d.board();
     let key = |k: String| b.and_then(|b| b.get(&k));
@@ -255,7 +258,7 @@ fn font_of(tt: Option<(String, bool, bool)>) -> coppercraft_model::pcb::TextFont
 pub fn board(project: &mut Project, d: &PcbDoc, file: &str, warnings: &mut Vec<String>) -> Board {
     let copper: Vec<u8> = d.copper_layers().iter().map(|l| l.id).collect();
     let cx = Ctx { file, copper };
-    let mut b = Board { id: id(project), name: file.trim_end_matches(".PcbDoc").trim_end_matches(".pcbdoc").into(), file: file.into(), stack: stack(d, &cx), imported: crate::sch::IMPORT_REV, ..Default::default() };
+    let mut b = Board { id: id(project), name: file.trim_end_matches(".PcbDoc").trim_end_matches(".pcbdoc").into(), file: file.into(), stack: stack(d, &cx), imported: BOARD_REV, ..Default::default() };
 
     b.outline = d.board().map(outline_edges).unwrap_or_default();
     if b.outline.is_empty() {
@@ -540,15 +543,19 @@ fn bodies(project: &mut Project, d: &PcbDoc, cx: &Ctx, frames: &[Frame], b: &mut
 /// Options6). Rules of a kind it leaves out keep guiding routing but get `DRCCHECK=FALSE`, so
 /// our DRC passes what Altium's passed. Indices are Altium's rule kind enumeration.
 fn batch_drc(d: &PcbDoc, rules: &mut [Rule]) {
-    let Some(data) = d.compound.stream("/Design Rule Checker Options6/Data") else { return };
-    let text: String = data.iter().map(|&b| b as char).collect();
-    let Some(set) = text.split(['|', '\0']).find_map(|kv| kv.strip_prefix("RULESETTOCHECK=")) else { return };
-    let checked: Vec<u16> = set.split(',').filter_map(|n| n.trim().parse().ok()).collect();
+    let Some(checked) = checked_kinds(d) else { return };
     for r in rules.iter_mut() {
         if r.kind().rules6_code().is_some_and(|i| !checked.contains(&i)) {
             r.set("DRCCHECK", "FALSE");
         }
     }
+}
+
+/// The rule kinds Altium's batch DRC checks, when the file says.
+pub(crate) fn checked_kinds(d: &PcbDoc) -> Option<Vec<u16>> {
+    let text: String = d.compound.stream("/Design Rule Checker Options6/Data")?.iter().map(|&b| b as char).collect();
+    let set = text.split(['|', '\0']).find_map(|kv| kv.strip_prefix("RULESETTOCHECK="))?;
+    Some(set.split(',').filter_map(|n| n.trim().parse().ok()).collect())
 }
 
 fn capsule(a: Point, b: Point, w: Coord) -> Polygon {

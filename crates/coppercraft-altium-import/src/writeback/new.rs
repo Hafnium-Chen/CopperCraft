@@ -229,7 +229,7 @@ fn board_doc(b: &Board, models: &[coppercraft_model::Model], file: &str, links: 
             it.origin = None;
         }
     }
-    write_board(&nb, &[], &mut doc, file, report);
+    write_board(&nb, &[], &mut doc, file, false, report);
     bodies(&nb, models, &mut doc, file, report);
     doc.to_bytes().map_err(|e| e.to_string())
 }
@@ -434,9 +434,7 @@ fn rules(b: &Board, doc: &mut PcbDoc, file: &str, report: &mut Report) {
         if r.unique_id().is_empty() {
             r.set_unique_id(&letters(&format!("{file}/rule/{i}/{}", r.name()), 0));
         }
-        let mut raw = code.to_le_bytes().to_vec();
-        raw.extend_from_slice(coppercraft_altium::pcb::Record::raw(&PropRecord::from_pairs(r.props())));
-        doc.rules_mut().push(<RuleRecord as coppercraft_altium::pcb::Record>::from_raw(raw));
+        doc.rules_mut().push(super::setup::rule_record(code, &r));
     }
     if !skipped.is_empty() {
         let kinds: Vec<String> = skipped.into_iter().collect();

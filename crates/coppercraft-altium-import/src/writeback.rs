@@ -10,7 +10,7 @@
 //! and flips (Components6 plus every record the component owns, 3D bodies and regions included),
 //! pours (net, name, order, island removal, a moved or reshaped outline; the fill stays as Altium
 //! poured it, so the report asks for a repour), deleted primitives, and new objects with fresh unique ids: tracks, arcs, vias, pads, fills, texts,
-//! pours, nets, and components with their footprint primitives.
+//! pours, nets, and components with their footprint primitives, and design rules (see `setup`).
 //! In a SchDoc: moved components with everything they own, designators and parameter values,
 //! wires, buses, junctions, net labels, power ports, ports and free texts (see `sch`).
 //! Everything else that was edited is listed in [`Report::warnings`], never dropped silently.
@@ -29,6 +29,7 @@ use std::path::{Path, PathBuf};
 
 mod new;
 mod sch;
+mod setup;
 
 pub use new::{export_new, render_new};
 
@@ -42,6 +43,30 @@ pub struct Report {
     pub added: BTreeMap<String, usize>,
     pub deleted: BTreeMap<String, usize>,
     pub warnings: Vec<String>,
+    /// Edits the files do not hold, one by one, for a caller that must not lose any. Each is in
+    /// `warnings` too. Design rules only so far: the other edits are in `warnings` alone.
+    pub unwritten: Vec<Unwritten>,
+}
+
+/// An edit that was not written.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Unwritten {
+    pub file: String,
+    /// What was edited, by name.
+    pub object: String,
+    pub what: String,
+}
+
+impl Report {
+    /// Record edits to `part` of `file` that were not written, as (object, what), with one warning.
+    fn lost(&mut self, file: &str, part: &str, edits: Vec<(String, String)>) {
+        if edits.is_empty() {
+            return;
+        }
+        let list: Vec<String> = edits.iter().map(|(object, what)| format!("{object}: {what}")).collect();
+        self.warnings.push(format!("{file}: not written back in {part}: {}", list.join("; ")));
+        self.unwritten.extend(edits.into_iter().map(|(object, what)| Unwritten { file: file.into(), object, what }));
+    }
 }
 
 fn ext(p: &Path) -> String {
@@ -121,7 +146,7 @@ pub fn render(project: &Project, source: &Path) -> Result<(Vec<(String, Vec<u8>)
         }
         if ext(r) == "pcbdoc"
             && let Some(b) = project.boards.iter().find(|b| b.file.eq_ignore_ascii_case(&name))
-            && b.imported < crate::sch::IMPORT_REV
+            && b.imported < 1
         {
             return Err(Error::ReimportBoard(b.name.clone()));
         }
@@ -161,7 +186,7 @@ pub fn render(project: &Project, source: &Path) -> Result<(Vec<(String, Vec<u8>)
         let out = match (ext(&from).as_str(), project.boards.iter().find(|b| b.file.eq_ignore_ascii_case(&name))) {
             ("pcbdoc", Some(board)) => {
                 let mut doc = PcbDoc::from_bytes(&bytes).map_err(|e| Error::Read { path: name.clone(), msg: e.to_string() })?;
-                write_board(board, &sheets, &mut doc, &name, &mut report);
+                write_board(board, &sheets, &mut doc, &name, true, &mut report);
                 coppercraft_altium::patch::pcb_doc(&doc, &bytes).map_err(|e| Error::Read { path: name.clone(), msg: e.to_string() })?
             }
             ("schdoc", _) => match project.sheets.iter().find(|s| s.file.eq_ignore_ascii_case(&name)) {
@@ -1038,8 +1063,9 @@ fn voids<'a>(b: &'a Board, file: &str) -> BTreeMap<(&'a str, u32), Vec<(Layer, &
     out
 }
 
-/// Patch `doc` so it matches `board`, recording what changed in `report`.
-fn write_board(board: &Board, sheets: &[Shared<Sheet>], doc: &mut PcbDoc, file: &str, report: &mut Report) {
+/// Patch `doc` so it matches `board`, recording what changed in `report`. `setup` includes the
+/// design rules, which a file written from scratch already has.
+fn write_board(board: &Board, sheets: &[Shared<Sheet>], doc: &mut PcbDoc, file: &str, setup: bool, report: &mut Report) {
     let mut scratch = Project::new("reference");
     let mut reference = crate::pcb::board(&mut scratch, doc, file, &mut vec![]);
     crate::params_from_schematic(sheets, &mut reference);
@@ -1206,6 +1232,9 @@ fn write_board(board: &Board, sheets: &[Shared<Sheet>], doc: &mut PcbDoc, file: 
         }
     }
     add_new(board, doc, &cv, report, file);
+    if setup {
+        setup::write_rules(board, &reference, doc, file, report);
+    }
 }
 
 /// The component that owns record `i` of a primitive stream.
