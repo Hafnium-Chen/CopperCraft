@@ -310,3 +310,77 @@ fn board_extras_reach_the_files() {
     assert!(dru.contains("(constraint clearance (min 0.4mm))"), "{dru}");
     assert!(files.unmapped_rules.iter().any(|r| r.starts_with("Tall")), "{:?}", files.unmapped_rules);
 }
+
+/// A 10 mm square of copper with a 2 mm square hole in the middle.
+fn holed(layer: Layer, kind: pcb::RegionKind) -> pcb::Item {
+    let square = |a: f64, b: f64| vec![pt(mm(a), mm(a)), pt(mm(b), mm(a)), pt(mm(b), mm(b)), pt(mm(a), mm(b))];
+    let polygon = Polygon { outline: square(0.0, 10.0), holes: vec![square(4.0, 6.0)] };
+    pcb::Item { id: Id(200), origin: None, net: None, kind: pcb::Kind::Region { layer, polygon, kind } }
+}
+
+/// Points of every `head` polygon in `text`.
+fn points(text: &str, head: &str) -> Vec<usize> {
+    text.split(&format!("({head}")).skip(1).map(|s| s.split("(stroke").next().unwrap().matches("(xy ").count()).collect()
+}
+
+#[test]
+fn copper_regions_keep_their_holes() {
+    let mut p = project();
+    p.boards[0].items.push(holed(Layer::Copper(0), pcb::RegionKind::Copper).into());
+    p.boards[0].components[0].footprint.items.push(holed(Layer::Copper(0), pcb::RegionKind::Copper));
+    let dir = temp_dir("holes");
+    let files = coppercraft_kicad::write_project(&p, &dir, "demo").unwrap();
+    let board = std::fs::read_to_string(&files.boards[0]).unwrap();
+    // Four outline corners, four hole corners and the two ends of the slit that joins them.
+    assert_eq!(points(&board, "gr_poly"), [10], "board region");
+    assert_eq!(points(&board, "fp_poly"), [10], "footprint region");
+    let lib = files.footprints.iter().map(|f| std::fs::read_to_string(f).unwrap()).find(|t| t.contains("(fp_poly")).expect("a library footprint with the region");
+    assert_eq!(points(&lib, "fp_poly"), [10], "library footprint");
+}
+
+#[test]
+fn pads_keep_their_own_mask_and_paste_margins() {
+    let mut p = project();
+    for i in &mut p.boards[0].components[0].footprint.items {
+        if let pcb::Kind::Pad(pad) = &mut i.kind
+            && pad.name == "1"
+        {
+            pad.expansion = pcb::Expansion { mask: Some(mm(0.2)), paste: Some(mm(-0.05)) };
+        }
+    }
+    let dir = temp_dir("margins");
+    let files = coppercraft_kicad::write_project(&p, &dir, "demo").unwrap();
+    let board = std::fs::read_to_string(&files.boards[0]).unwrap();
+    assert_eq!(board.matches("(solder_mask_margin 0.2)").count(), 1, "one pad of R1");
+    assert_eq!(board.matches("(solder_paste_margin -0.05)").count(), 1, "one pad of R1");
+    assert!(files.warnings.is_empty(), "{:?}", files.warnings);
+}
+
+#[test]
+fn what_cannot_be_written_is_warned_about_by_part() {
+    let mut p = project();
+    for c in [0, 1] {
+        let items = &mut p.boards[0].components[c].footprint.items;
+        for i in items.iter_mut() {
+            if let pcb::Kind::Pad(pad) = &mut i.kind
+                && pad.name == "3"
+            {
+                pad.bottom = Some((PadShape::Rect, pt(mm(2.5), mm(2.5))));
+            }
+        }
+        let item = |kind| pcb::Item { id: Id(201), origin: None, net: None, kind };
+        items.push(item(pcb::Kind::Via(pcb::Via { at: pt(0, 0), diameter: mm(0.8), hole: mm(0.4), from: Layer::Copper(0), to: Layer::Copper(1) })));
+        items.push(item(pcb::Kind::Pour(pcb::Pour { name: "p".into(), layer: Layer::Copper(0), outline: vec![], net: None, order: 1, remove_islands: true, settings: Default::default(), fill: Default::default(), poured: 0 })));
+        items.push(holed(Layer::Copper(0), pcb::RegionKind::Cutout));
+        items.push(holed(Layer::Copper(0), pcb::RegionKind::KeepOut));
+    }
+    let dir = temp_dir("warnings");
+    let files = coppercraft_kicad::write_project(&p, &dir, "demo").unwrap();
+    let all = files.warnings.join("\n");
+    for what in ["bottom side", "via", "pour", "cutout", "keepout"] {
+        let w = files.warnings.iter().find(|w| w.contains(what)).unwrap_or_else(|| panic!("no warning for {what}: {all}"));
+        assert!(w.contains("R1, R2"), "{w}");
+    }
+    let board = std::fs::read_to_string(&files.boards[0]).unwrap();
+    assert!(!board.contains("(fp_poly"), "a keepout is not copper");
+}

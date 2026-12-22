@@ -130,6 +130,12 @@ fn pad_node(lm: &LayerMap, frame: &Frame, nets: Option<&Nets>, pad: &Pad, item_n
         let _ = nets;
         n = n.child(node("net").int(id).str(&name));
     }
+    if let Some(m) = pad.expansion.mask {
+        n = n.child(node("solder_mask_margin").num(mm(m)));
+    }
+    if let Some(m) = pad.expansion.paste {
+        n = n.child(node("solder_paste_margin").num(mm(m)));
+    }
     n.child(node("uuid").str(&uuid(seed)))
 }
 
@@ -229,10 +235,11 @@ pub fn footprint_items(
                 out.push(poly_node("fp_poly", &pts_, &lm.name(*layer, fl), true, 0, &s));
             }
             Kind::Region { layer, polygon, kind } => {
-                if matches!(kind, RegionKind::Cutout | RegionKind::BoardCutout) {
+                // A filled polygon would put copper where these forbid it; `unwritten` warns.
+                if matches!(kind, RegionKind::Cutout | RegionKind::BoardCutout | RegionKind::KeepOut) {
                     continue;
                 }
-                let pts_: Vec<_> = polygon.outline.iter().map(|&p| frame.pt(p)).collect();
+                let pts_: Vec<_> = bridged(polygon).iter().map(|&p| frame.pt(p)).collect();
                 out.push(poly_node("fp_poly", &pts_, &lm.name(*layer, fl), true, 0, &s));
             }
             Kind::Text(t) => {
@@ -322,6 +329,42 @@ fn component_node(
         .children(items)
         .child_opt(crate::models::model_node(&c.footprint.name))
         .child(node("embedded_fonts").atom("no"))
+}
+
+/// What `board_file` cannot write of `b`'s copper and mask: one warning per kind, naming the parts.
+pub fn unwritten(b: &Board) -> Vec<String> {
+    const KINDS: [&str; 5] = [
+        "a pad with a different shape on the bottom side is written with its top shape on both sides; fix the pad in KiCad",
+        "a via inside the footprint is left out; add it on the board in KiCad",
+        "a pour inside the footprint is left out; draw it as a zone in KiCad",
+        "a cutout inside the footprint is left out, so copper may fill it; add a zone keepout in KiCad",
+        "a keepout inside the footprint is left out; add a rule area in KiCad",
+    ];
+    let mut named: [Vec<String>; 5] = Default::default();
+    let mut note = |k: usize, who: &str| {
+        if !named[k].iter().any(|n| n == who) {
+            named[k].push(who.into());
+        }
+    };
+    let two_shapes = |p: &Pad| p.layer == Layer::MultiLayer && p.bottom.is_some_and(|x| x != (p.shape, p.size));
+    for c in &b.components {
+        for it in &c.footprint.items {
+            match &it.kind {
+                Kind::Pad(p) if two_shapes(p) => note(0, &c.designator),
+                Kind::Via(_) => note(1, &c.designator),
+                Kind::Pour(_) => note(2, &c.designator),
+                Kind::Region { kind: RegionKind::Cutout | RegionKind::BoardCutout, .. } => note(3, &c.designator),
+                Kind::Region { kind: RegionKind::KeepOut, .. } => note(4, &c.designator),
+                _ => {}
+            }
+        }
+    }
+    for (i, it) in dimensions_drawn(&b.items).iter().enumerate() {
+        if matches!(&it.kind, Kind::Pad(p) if two_shapes(p)) {
+            note(0, &format!("H{}", i + 1));
+        }
+    }
+    KINDS.iter().zip(named).filter(|(_, n)| !n.is_empty()).map(|(what, n)| format!("{}: {what}", n.join(", "))).collect()
 }
 
 /// One KiCad filled polygon from a fill piece: holes are joined to the outline by a zero-width
@@ -608,7 +651,11 @@ pub fn board_file(b: &Board, bi: usize, fpn: &FpNames) -> Node {
             Kind::Region { layer, polygon, kind } => {
                 let p: Vec<_> = polygon.outline.iter().map(|&q| frame_pt(q)).collect();
                 match kind {
-                    RegionKind::Copper | RegionKind::Teardrop => n = n.child(poly_node("gr_poly", &p, &lm.name(*layer, false), true, 0, &s)),
+                    RegionKind::Copper | RegionKind::Teardrop => {
+                        // Holes are cut out of the fill: filling them in could short nets.
+                        let p: Vec<_> = bridged(polygon).iter().map(|&q| frame_pt(q)).collect();
+                        n = n.child(poly_node("gr_poly", &p, &lm.name(*layer, false), true, 0, &s));
+                    }
                     RegionKind::Cutout => n = n.child(keepout_zone(&lm, *layer, &polygon.outline, true, &s)),
                     RegionKind::KeepOut => n = n.child(keepout_zone(&lm, *layer, &polygon.outline, false, &s)),
                     RegionKind::BoardCutout => {
