@@ -88,6 +88,23 @@ pub fn render(project: &Project, source: &Path) -> Result<(Vec<(String, Vec<u8>)
         "pcbdoc" | "schdoc" => rel.push(PathBuf::from(file_name(source))),
         _ => return Err(Error::NotAltium(file_name(source))),
     }
+    // The project as the import made it, to read each sheet again with: its special strings
+    // (=ProjectName, =Title) then show what they showed at import, however the project has been
+    // renamed or edited since, and an untouched one is not mistaken for an edit.
+    let mut imported = Project::new(&source.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default());
+    if ext(source) == "prjpcb" {
+        let text = std::fs::read(source).map_err(io(source))?;
+        crate::prj::Prj::parse(&String::from_utf8_lossy(&text)).apply(&mut imported);
+    }
+    for r in &rel {
+        let name = file_name(r);
+        if ext(r) == "schdoc"
+            && let Some(s) = project.sheets.iter().find(|s| s.file.eq_ignore_ascii_case(&name))
+            && s.imported < crate::sch::IMPORT_REV
+        {
+            return Err(Error::Reimport(s.name.clone()));
+        }
+    }
     let mut report = Report::default();
     let mut files = vec![];
     for r in rel {
@@ -104,8 +121,12 @@ pub fn render(project: &Project, source: &Path) -> Result<(Vec<(String, Vec<u8>)
                 Some(sheet) => {
                     let err = |e: coppercraft_altium::Error| Error::Read { path: name.clone(), msg: e.to_string() };
                     let mut doc = coppercraft_altium::sch::SchDoc::from_compound(coppercraft_altium::ole::Compound::from_bytes(&bytes).map_err(err)?).map_err(err)?;
-                    sch::write_sheet(project, sheet, &mut doc, &mut report);
-                    coppercraft_altium::patch::sch_doc(&doc, &bytes).map_err(err)?
+                    let storage = sch::write_sheet(project, &imported, sheet, &mut doc, &mut report);
+                    let patched = coppercraft_altium::patch::sch_doc(&doc, &bytes).map_err(err)?;
+                    match storage {
+                        Some(s) => coppercraft_altium::patch::patch_streams(&patched, &[("/Storage", &s)]).map_err(err)?,
+                        None => patched,
+                    }
                 }
                 None => bytes,
             },

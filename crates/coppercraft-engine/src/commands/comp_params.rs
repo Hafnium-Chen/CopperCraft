@@ -77,7 +77,7 @@ fn next_place(room: &sch::LabelRoom, c: &sch::Component, name: &str) -> ParamTex
     let right = own.iter().map(|b| b.max.x).fold(r.max.x, i64::max) + 600_000;
     let left = own.iter().map(|b| b.min.x).fold(r.min.x, i64::min) - 600_000;
     let text = coppercraft_model::param(&c.params, name).filter(|v| !v.is_empty()).unwrap_or(name).to_string();
-    let at = |x, y, anchor| LabelPlace { text: text.clone(), at: Point { x, y }, anchor, size: LABEL_H, angle: 0.0 };
+    let at = |x, y, anchor| LabelPlace { text: text.clone(), at: Point { x, y }, anchor, size: LABEL_H, angle: 0.0, flipped: false };
     let tries = [at(r.min.x, low, (0.0, 1.0)), at(r.min.x, high, (0.0, 0.0)), at(right, r.max.y, (0.0, 1.0)), at(left, r.max.y, (1.0, 1.0))];
     let fits = |l: &LabelPlace| {
         // With a margin: the drawn font runs a little wider than the estimate.

@@ -146,6 +146,9 @@ pub struct Template {
     pub outer_width: Coord,
     /// How far zone dividers reach into the strip from the outer line; 0 for all the way across.
     pub zone_ticks: Coord,
+    /// Altium's look: black serif zone labels and frame, and its zone counts for the paper.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub altium: bool,
     pub objects: Vec<Object>,
 }
 
@@ -168,6 +171,8 @@ struct Header {
     outer_width: Coord,
     #[serde(default, skip_serializing_if = "is_zero")]
     zone_ticks: Coord,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    altium: bool,
 }
 
 /// How a template text is set.
@@ -240,14 +245,14 @@ impl Template {
             return Err(format_err(format!("{path}: the template has no name")));
         }
         objects.sort_by_key(Object::id);
-        Ok(Template { coppercraft_logo: h.coppercraft_logo, block_bounds: h.block_bounds, name: h.name, description: h.description, margin: h.margin, strip: h.strip, zone: h.zone, frame_width: h.frame_width, line_width: h.line_width, outer_width: h.outer_width, zone_ticks: h.zone_ticks, objects })
+        Ok(Template { coppercraft_logo: h.coppercraft_logo, block_bounds: h.block_bounds, name: h.name, description: h.description, margin: h.margin, strip: h.strip, zone: h.zone, frame_width: h.frame_width, line_width: h.line_width, outer_width: h.outer_width, zone_ticks: h.zone_ticks, altium: h.altium, objects })
     }
 
     /// The template as its canonical text.
     pub fn to_text(&self) -> Result<String, Error> {
         let mut doc = Doc::default();
         let t = self.clone();
-        doc.header(&Header { coppercraft_logo: t.coppercraft_logo, block_bounds: t.block_bounds, format: FORMAT.into(), name: t.name, description: t.description, margin: t.margin, strip: t.strip, zone: t.zone, frame_width: t.frame_width, line_width: t.line_width, outer_width: t.outer_width, zone_ticks: t.zone_ticks })?;
+        doc.header(&Header { coppercraft_logo: t.coppercraft_logo, block_bounds: t.block_bounds, format: FORMAT.into(), name: t.name, description: t.description, margin: t.margin, strip: t.strip, zone: t.zone, frame_width: t.frame_width, line_width: t.line_width, outer_width: t.outer_width, zone_ticks: t.zone_ticks, altium: t.altium })?;
         let mut objects = self.objects.clone();
         objects.sort_by_key(Object::id);
         for o in &objects {
@@ -500,7 +505,7 @@ pub enum Prim {
     /// `height` is the cap height; `anchor` is the fraction of the text's width and height that
     /// sits on `at` ((0, 0) bottom left). Text wider than `fit` (when above zero) is drawn
     /// smaller so it fits.
-    Text { text: String, at: Point, height: Coord, anchor: (f64, f64), bold: bool, rgb: u32, fit: Coord },
+    Text { text: String, at: Point, height: Coord, anchor: (f64, f64), bold: bool, rgb: u32, fit: Coord, serif: bool },
     /// The project logo, scaled to fit the box and centred. `fallback` is drawn instead when the
     /// project has none.
     Logo { min: Point, max: Point, fallback: String, coppercraft_logo: bool },
@@ -563,6 +568,7 @@ pub fn item_box(item: &crate::sch::Item) -> Rect {
         Kind::ParameterSet(p) => at(p.at, 2_540_000),
         Kind::CompileMask { .. } => Rect::EMPTY,
         Kind::Blanket(b) => b.bbox(),
+        Kind::Image(m) => Rect::new(m.a, m.b),
     }
 }
 
@@ -589,7 +595,28 @@ pub fn item_name(item: &crate::sch::Item) -> String {
         Kind::ParameterSet(p) => format!("parameter set {}", p.name),
         Kind::CompileMask { .. } => "a compile mask".into(),
         Kind::Blanket(b) => format!("blanket {}", b.name),
+        Kind::Image(_) => "an image".into(),
     }
+}
+
+/// The rectangle a frame's zones divide, and how many there are across and down. Altium divides
+/// its outer line by paper (its long side): A4 4 by 4, A3 8 by 4, A2 12 by 8, A1 16 by 8, A0 24
+/// by 16; other frames divide the border into zones about `zone` long.
+fn zones(sheet: &Sheet, t: &Template, outer: Rect, inner: Rect) -> (Rect, usize, usize) {
+    if !t.altium {
+        let count = |len: Coord, own: u32| if own > 0 { own as usize } else { ((len as f64 / t.zone as f64).round() as usize).max(2) };
+        return (inner, count(inner.width(), sheet.frame.x_zones), count(inner.height(), sheet.frame.y_zones));
+    }
+    let (a, b) = match sheet.size.x.max(sheet.size.y) {
+        ..=300_000_000 => (4, 4),
+        ..=430_000_000 => (8, 4),
+        ..=600_000_000 => (12, 8),
+        ..=850_000_000 => (16, 8),
+        _ => (24, 16),
+    };
+    let (a, b) = if sheet.size.x >= sheet.size.y { (a, b) } else { (b, a) };
+    let own = |own: u32, usual: usize| if own > 0 { own as usize } else { usual };
+    (outer, own(sheet.frame.x_zones, a), own(sheet.frame.y_zones, b))
 }
 
 /// Zone letters down the side: A at the top, skipping I and O.
@@ -607,9 +634,10 @@ pub fn zone_at(project: &Project, index: usize, p: Point) -> Option<String> {
     if t.strip <= 0 || t.zone <= 0 || !inner.contains(p) {
         return None;
     }
-    let count = |len: Coord| ((len as f64 / t.zone as f64).round() as usize).max(2);
+    let (_, outer, _) = areas(sheet, &t)?;
+    let (zoned, nx, ny) = zones(sheet, &t, outer, inner);
     let at = |off: Coord, len: Coord, n: usize| ((off as i128 * n as i128 / len.max(1) as i128) as usize).min(n - 1);
-    let (i, j) = (at(p.x - inner.min.x, inner.width(), count(inner.width())), at(inner.max.y - p.y, inner.height(), count(inner.height())));
+    let (i, j) = (at(p.x - zoned.min.x, zoned.width(), nx), at(zoned.max.y - p.y, zoned.height(), ny));
     Some(format!("{}{}", i + 1, zone_letter(j)))
 }
 
@@ -635,7 +663,7 @@ pub fn logo_png(project_logo: &[u8], coppercraft_logo: bool) -> &[u8] {
 pub fn draw_with(sheet: &Sheet, t: &Template, f: &Fields) -> Vec<Prim> {
     let Some((_, outer, inner)) = areas(sheet, t) else { return vec![] };
     let mut out = vec![];
-    let (ink, rule) = sheet.frame.border_color.map_or((INK, RULE), |c| (c, c));
+    let (ink, rule, tag) = sheet.frame.border_color.map_or(if t.altium { (0, 0, 0) } else { (INK, RULE, LABEL) }, |c| (c, c, c));
     let rect = |min: Point, max: Point, width: Coord| Prim::Rect { min, max, width, rgb: ink, fill: None };
     if t.frame_width > 0 {
         if t.strip > 0 {
@@ -647,13 +675,12 @@ pub fn draw_with(sheet: &Sheet, t: &Template, f: &Fields) -> Vec<Prim> {
     // A zone divider: from the outer line towards the border, the whole strip or a tick.
     let tick = if t.zone_ticks > 0 { t.zone_ticks.min(t.strip) } else { t.strip };
     if t.strip > 0 && t.zone > 0 {
-        let count = |len: Coord, own: u32| if own > 0 { own as usize } else { ((len as f64 / t.zone as f64).round() as usize).max(2) };
-        let (nx, ny) = (count(inner.width(), sheet.frame.x_zones), count(inner.height(), sheet.frame.y_zones));
-        let h = (t.strip * 2 / 5).max(mm(1.0));
-        let label = |text: String, at: Point| Prim::Text { text, at, height: h, anchor: (0.5, 0.5), bold: false, rgb: LABEL, fit: 0 };
+        let (zoned, nx, ny) = zones(sheet, t, outer, inner);
+        let h = if t.altium { (t.strip * 3 / 10).max(mm(1.0)) } else { (t.strip * 2 / 5).max(mm(1.0)) };
+        let label = |text: String, at: Point| Prim::Text { text, at, height: h, anchor: (0.5, 0.5), bold: false, rgb: tag, fit: 0, serif: t.altium };
         let mid = |a: Coord, b: Coord| (a + b) / 2;
         for i in 0..nx {
-            let (x0, x1) = (inner.min.x + inner.width() * i as Coord / nx as Coord, inner.min.x + inner.width() * (i + 1) as Coord / nx as Coord);
+            let (x0, x1) = (zoned.min.x + zoned.width() * i as Coord / nx as Coord, zoned.min.x + zoned.width() * (i + 1) as Coord / nx as Coord);
             if i > 0 {
                 for (a, b) in [(outer.max.y, outer.max.y - tick), (outer.min.y, outer.min.y + tick)] {
                     out.push(Prim::Line { a: pt(x0, a), b: pt(x0, b), width: t.line_width, rgb: rule });
@@ -664,7 +691,7 @@ pub fn draw_with(sheet: &Sheet, t: &Template, f: &Fields) -> Vec<Prim> {
         }
         for j in 0..ny {
             // Letters run from the top down.
-            let (y1, y0) = (inner.max.y - inner.height() * j as Coord / ny as Coord, inner.max.y - inner.height() * (j + 1) as Coord / ny as Coord);
+            let (y1, y0) = (zoned.max.y - zoned.height() * j as Coord / ny as Coord, zoned.max.y - zoned.height() * (j + 1) as Coord / ny as Coord);
             if j > 0 {
                 for (a, b) in [(outer.min.x, outer.min.x + tick), (outer.max.x, outer.max.x - tick)] {
                     out.push(Prim::Line { a: pt(a, y1), b: pt(b, y1), width: t.line_width, rgb: rule });
@@ -700,7 +727,7 @@ pub fn draw_with(sheet: &Sheet, t: &Template, f: &Fields) -> Vec<Prim> {
                     Style::Strong => (true, INK),
                 };
                 let text = if *style == Style::Label { text.to_uppercase() } else { text };
-                out.push(Prim::Text { text, at: *at + o, height: *size, anchor: justify_anchor(*justify), bold, rgb, fit: *fit });
+                out.push(Prim::Text { text, at: *at + o, height: *size, anchor: justify_anchor(*justify), bold, rgb, fit: *fit, serif: false });
             }
             Object::Logo { min, max, .. } => out.push(Prim::Logo { min: *min + o, max: *max + o, fallback: f.get("Company").unwrap_or("").to_string(), coppercraft_logo: t.coppercraft_logo }),
         }
@@ -731,6 +758,23 @@ mod tests {
         assert_eq!(paper_of(pt(crate::geom::mil(11693.0), crate::geom::mil(8268.0))).unwrap().name, "A4");
         assert_eq!(paper_of(pt(mm(210.0), mm(297.0))).unwrap().name, "A4");
         assert_eq!(Orientation::of(pt(mm(210.0), mm(297.0))), Orientation::Portrait);
+    }
+
+    #[test]
+    fn altium_border_is_black_with_altium_zone_counts() {
+        let mut p = Project::new("Lamp");
+        p.sheets.push(Sheet { name: "A".into(), file: "A.ccsch".into(), size: pt(mm(420.0), mm(297.0)), template: "Altium Border".into(), ..Default::default() }.into());
+        let prims = draw(&p, 0);
+        let digits = prims.iter().filter(|q| matches!(q, Prim::Text { text, serif: true, .. } if text.parse::<u32>().is_ok())).count();
+        assert_eq!(digits, 16, "A3 has 8 zones across, on the top and bottom");
+        let letters = prims.iter().filter(|q| matches!(q, Prim::Text { text, serif: true, .. } if text.parse::<u32>().is_err())).count();
+        assert_eq!(letters, 8, "and 4 down, on both sides");
+        // Altium prints an A4 sheet with 4 by 4 zones, dividing the whole outer line evenly.
+        p.sheets[0].size = pt(mm(297.0), mm(210.0));
+        let a4 = draw(&p, 0);
+        let across = a4.iter().filter(|q| matches!(q, Prim::Text { text, serif: true, .. } if text.parse::<u32>().is_ok())).count();
+        assert_eq!(across, 8);
+        assert!(prims.iter().all(|q| match q { Prim::Line { rgb, .. } | Prim::Rect { rgb, .. } | Prim::Text { rgb, .. } => *rgb == 0, _ => true }), "frame ink is black");
     }
 
     #[test]

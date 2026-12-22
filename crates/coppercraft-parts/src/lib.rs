@@ -364,7 +364,7 @@ const LINE: Coord = 254_000; // 10 mil symbol lines
 const SILK: Coord = 150_000;
 
 fn pin(number: &str, name: &str, at: Point, angle: f64, length: Coord) -> Pin {
-    Pin { number: number.into(), name: name.into(), at, length, angle, electrical: PinType::Passive, hidden: false, part: 0 }
+    Pin { number: number.into(), name: name.into(), at, length, angle, electrical: PinType::Passive, hidden: false, hide_number: false, hide_name: false, part: 0, number_size: 0, name_size: 0 }
 }
 
 fn mils(x: f64, y: f64) -> Point {
@@ -430,7 +430,7 @@ fn chip(name: &str, pitch: f64, pad: (f64, f64), _body: (f64, f64), polarised: b
 
 fn two_pin_symbol(shapes: Vec<Shape>, names: [&str; 2], numbers: [&str; 2], half: f64) -> Symbol {
     let len = mil(200.0 - half);
-    Symbol { pins: vec![pin(numbers[0], names[0], mils(-half, 0.0), 180.0, len), pin(numbers[1], names[1], mils(half, 0.0), 0.0, len)], shapes }
+    Symbol { pins: vec![pin(numbers[0], names[0], mils(-half, 0.0), 180.0, len), pin(numbers[1], names[1], mils(half, 0.0), 0.0, len)], shapes, styles: vec![] }
 }
 
 /// The starter parts: chip resistors, capacitors and LEDs, transistors, regulators, ICs in
@@ -833,25 +833,27 @@ mod tests {
         type Labels = Vec<(String, Box_, u32)>;
         let hit = |a: &Box_, b: &Box_| a.0 < b.2 && b.0 < a.2 && a.1 < b.3 && b.1 < a.3;
         let lib = Library::default();
+        // The sizes the labels are drawn at.
+        let (number_h, name_h) = (coppercraft_model::sch_look::PIN_NUMBER_H as f64 / 1e6, coppercraft_model::sch_look::PIN_NAME_H as f64 / 1e6);
         for (p, sym) in lib.parts.iter().flat_map(|p| if p.units.is_empty() { vec![(p, &p.symbol)] } else { p.units.iter().map(|u| (p, u)).collect() }) {
             let (mut numbers, mut names): (Labels, Labels) = (vec![], vec![]);
             for pin in &sym.pins {
                 let (body, hot) = (pin.at, pin.hot());
                 let mm = |c: Coord| c as f64 / 1e6;
-                // Pin numbers: flat text 1.524 mm high centred above the middle of the pin (as coppercraft-mcp draws it).
+                // Pin numbers: flat text centred above the middle of the pin (as coppercraft-mcp draws it).
                 let (mx, my) = (mm((body.x + hot.x) / 2), mm((body.y + hot.y) / 2));
-                let w = pin.number.chars().count() as f64 * 0.6 * 1.524;
-                numbers.push((pin.number.clone(), (mx - w / 2.0, my + 0.254, mx + w / 2.0, my + 0.254 + 1.524), pin.part));
+                let w = pin.number.chars().count() as f64 * 0.6 * number_h;
+                numbers.push((pin.number.clone(), (mx - w / 2.0, my + 0.254, mx + w / 2.0, my + 0.254 + number_h), pin.part));
                 if let Some(l) = coppercraft_model::sch::pin_label(sym, pin, &Default::default()) {
-                    let len = l.text.chars().count() as f64 * 0.6 * 1.27;
+                    let len = l.text.chars().count() as f64 * 0.6 * name_h;
                     let (x, y) = (mm(l.at.x), mm(l.at.y));
                     let up = l.anchor.0 == 0.0;
                     names.push((l.text.clone(), if l.angle == 0.0 {
                         let (x0, x1) = if up { (x, x + len) } else { (x - len, x) };
-                        (x0, y - 0.635, x1, y + 0.635)
+                        (x0, y - name_h / 2.0, x1, y + name_h / 2.0)
                     } else {
                         let (y0, y1) = if up { (y, y + len) } else { (y - len, y) };
-                        (x - 0.635, y0, x + 0.635, y1)
+                        (x - name_h / 2.0, y0, x + name_h / 2.0, y1)
                     }, pin.part));
                 }
             }

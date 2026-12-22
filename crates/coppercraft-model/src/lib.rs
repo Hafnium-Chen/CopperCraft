@@ -147,6 +147,9 @@ pub struct Project {
     /// The company logo title blocks show (PNG bytes, empty for none), saved as `logo.png`.
     #[serde(skip)]
     pub logo: Shared<Vec<u8>>,
+    /// Pictures placed on sheets (PNG bytes by SHA-256 hex), saved as `images/<hash>.png`.
+    #[serde(skip)]
+    pub images: Shared<std::collections::BTreeMap<String, Vec<u8>>>,
     /// Sheet templates from the project folder's `templates/`, read on open, never saved.
     #[serde(skip)]
     pub templates: Shared<Vec<frame::Template>>,
@@ -159,6 +162,13 @@ pub struct Project {
 }
 
 impl Project {
+    /// Keep a PNG in the project's image store and return its hash.
+    pub fn add_image(&mut self, png: Vec<u8>) -> String {
+        let h = file::sha256_hex(&png);
+        self.images.entry(h.clone()).or_insert(png);
+        h
+    }
+
     pub fn new(name: &str) -> Project {
         Project { name: name.into(), next_id: 1, ..Default::default() }
     }
