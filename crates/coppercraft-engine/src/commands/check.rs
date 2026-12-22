@@ -234,7 +234,7 @@ pub fn erc(p: &Project) -> Vec<ErcViolation> {
     // a wire only at the wire's ends, corners or a junction), which looks connected but is not.
     for (si, sheet) in p.sheets.iter().enumerate() {
         for item in &sheet.items {
-            let sch::Kind::Wire { points } = &item.kind else { continue };
+            let sch::Kind::Wire { points, .. } = &item.kind else { continue };
             for ((d, n), pi) in pins.iter().filter(|(_, pi)| pi.sheet == si) {
                 let hit = points.windows(2).any(|w| distance_to_segment(pi.at, w[0], w[1]) < 1.0) && !points.iter().any(|v| v.distance(pi.at) < 1.0);
                 if hit && !waived_pin(pi, "wire_through_pin") {

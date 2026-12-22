@@ -681,7 +681,7 @@ pub fn sheet_extent(sheet: &sch::Sheet) -> Rect {
     let mut r = Rect::EMPTY;
     for item in &sheet.items {
         match &item.kind {
-            sch::Kind::Wire { points } | sch::Kind::Bus { points } | sch::Kind::SignalHarness { points, .. } => points.iter().for_each(|q| r.add(*q)),
+            sch::Kind::Wire { points, .. } | sch::Kind::Bus { points, .. } | sch::Kind::SignalHarness { points, .. } => points.iter().for_each(|q| r.add(*q)),
             sch::Kind::Component(c) => {
                 r.add(c.placement.at);
                 c.symbol.pins.iter().for_each(|p| r.add(c.placement.apply(p.hot())));
@@ -769,8 +769,8 @@ pub fn draw_sheet(v: &mut View, sheet: &sch::Sheet) {
     }
     for item in &sheet.items {
         match &item.kind {
-            sch::Kind::Wire { points } => v.polyline(points, thin, WIRE, 255, false),
-            sch::Kind::Bus { points } => v.polyline(points, v.len(look::BUS_W).max(v.px(2.0)), WIRE, 255, false),
+            sch::Kind::Wire { points, style } => v.polyline(points, if style.width.is_some() { v.len(style.width_nm(THIN)).max(v.px(1.0)) } else { thin }, style.color.unwrap_or(WIRE), 255, false),
+            sch::Kind::Bus { points, style } => v.polyline(points, v.len(style.width_nm(look::BUS_W)).max(v.px(2.0)), style.color.unwrap_or(WIRE), 255, false),
             sch::Kind::SignalHarness { points, name } => {
                 v.polyline(points, v.len(look::HARNESS_W).max(v.px(4.0)), HARNESS, 255, false);
                 if let Some(q) = points.first() {

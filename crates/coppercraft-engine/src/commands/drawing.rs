@@ -199,7 +199,7 @@ pub(super) fn touching_net(s: &Session, sheet: usize, id: coppercraft_model::Id,
     let sh = s.project.sheets.get(sheet)?;
     let sch::Kind::ParameterSet(p) = &sh.items.iter().find(|i| i.id == id)?.kind else { return None };
     sh.items.iter().find_map(|i| match &i.kind {
-        sch::Kind::Wire { points } if points.windows(2).any(|w| coppercraft_model::geom::distance_to_segment(p.at, w[0], w[1]) < 1.0) => netlist.items.get(&(sheet, i.id)).cloned(),
+        sch::Kind::Wire { points, .. } if points.windows(2).any(|w| coppercraft_model::geom::distance_to_segment(p.at, w[0], w[1]) < 1.0) => netlist.items.get(&(sheet, i.id)).cloned(),
         _ => None,
     })
 }

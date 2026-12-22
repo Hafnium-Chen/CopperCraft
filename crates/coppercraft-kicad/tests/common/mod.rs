@@ -68,7 +68,7 @@ pub fn item(id: u64, kind: sch::Kind) -> sch::Item {
 }
 
 pub fn wire(id: u64, a: Point, b: Point) -> sch::Item {
-    item(id, sch::Kind::Wire { points: vec![a, b] })
+    item(id, sch::Kind::Wire { points: vec![a, b], style: Default::default() })
 }
 
 pub fn label(id: u64, at: Point, text: &str) -> sch::Item {

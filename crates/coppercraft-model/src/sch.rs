@@ -46,6 +46,40 @@ impl Font {
     }
 }
 
+/// Altium's four line widths.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LineWidth { Smallest, Small, Medium, Large }
+
+impl LineWidth {
+    pub const ALL: [LineWidth; 4] = [Self::Smallest, Self::Small, Self::Medium, Self::Large];
+    pub fn label(self) -> &'static str {
+        match self { Self::Smallest => "Smallest", Self::Small => "Small", Self::Medium => "Medium", Self::Large => "Large" }
+    }
+    pub fn parse(s: &str) -> Option<Self> { Self::ALL.into_iter().find(|w| w.label().eq_ignore_ascii_case(s.trim())) }
+    /// Drawn width in nanometres: Altium's 1, 10, 30 and 50 mil lines.
+    pub fn nm(self) -> i64 {
+        match self { Self::Smallest => 25_400, Self::Small => 254_000, Self::Medium => 762_000, Self::Large => 1_270_000 }
+    }
+}
+
+/// Width and colour of a wire or bus. `None` means the default: Small and the
+/// theme's wire colour for a wire, Large and the bus colour for a bus.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LineStyle {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<LineWidth>,
+    /// 0xRRGGBB.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<u32>,
+}
+
+impl LineStyle {
+    pub fn is_default(&self) -> bool { *self == Self::default() }
+    /// The drawn width in nanometres, `default` when none is set.
+    pub fn width_nm(&self, default: i64) -> i64 { self.width.map_or(default, LineWidth::nm) }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Item {
     pub id: Id,
@@ -58,8 +92,8 @@ pub struct Item {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Kind {
     Component(Component),
-    Wire { points: Vec<Point> },
-    Bus { points: Vec<Point> },
+    Wire { points: Vec<Point>, #[serde(default, skip_serializing_if = "LineStyle::is_default")] style: LineStyle },
+    Bus { points: Vec<Point>, #[serde(default, skip_serializing_if = "LineStyle::is_default")] style: LineStyle },
     BusEntry { a: Point, b: Point },
     Junction { at: Point },
     NetLabel(Label),
@@ -364,7 +398,7 @@ pub fn masked(sheet: &Sheet) -> std::collections::HashSet<Id> {
                 pts.push(c.placement.at);
                 inside(&pts)
             }
-            Kind::Wire { points } | Kind::Bus { points } | Kind::SignalHarness { points, .. } => inside(points),
+            Kind::Wire { points, .. } | Kind::Bus { points, .. } | Kind::SignalHarness { points, .. } => inside(points),
             Kind::BusEntry { a, b } => inside(&[*a, *b]),
             Kind::Junction { at } | Kind::NoErc { at, .. } => inside(&[*at]),
             Kind::NetLabel(l) => inside(&[l.at]),
@@ -1002,7 +1036,7 @@ impl LabelRoom {
                     let shown = crate::params::component_params(o).into_iter().map(|x| x.1);
                     boxes.extend(std::iter::once(d).chain(v).chain(shown).filter(|l| !l.text.is_empty()).map(|l| (addr(o), label_rect(&l))));
                 }
-                Kind::Wire { points } => boxes.extend(points.windows(2).map(|w| (0, seg_box(w[0], w[1])))),
+                Kind::Wire { points, .. } => boxes.extend(points.windows(2).map(|w| (0, seg_box(w[0], w[1])))),
                 Kind::NetLabel(l) => boxes.push((0, l.rect())),
                 Kind::PowerPort(pp) => {
                     let mut b = coppercraft_geom::Rect::new(pp.at, pp.at);
@@ -1082,7 +1116,7 @@ pub fn junction_points(sheet: &Sheet) -> Vec<Point> {
     let mut pins: std::collections::HashMap<Point, usize> = Default::default();
     for item in &sheet.items {
         match &item.kind {
-            Kind::Wire { points } => {
+            Kind::Wire { points, .. } => {
                 segs.extend(points.windows(2).map(|w| (w[0], w[1])));
                 cands.extend(points.iter().copied());
             }
@@ -1264,7 +1298,7 @@ pub fn text_hits(sheet: &Sheet, texts: &[SheetText], t: &SheetText) -> Vec<Strin
                     out.push(format!("the body of {}", part_designator(c)));
                 }
             }
-            Kind::Wire { points } if points.windows(2).any(|w| seg_meets_rect(w[0], w[1], mine)) => out.push("a wire".into()),
+            Kind::Wire { points, .. } if points.windows(2).any(|w| seg_meets_rect(w[0], w[1], mine)) => out.push("a wire".into()),
             _ => {}
         }
     }
@@ -1284,7 +1318,7 @@ pub fn text_overlaps(sheet: &Sheet) -> Vec<(SheetText, String)> {
     for (i, item) in sheet.items.iter().enumerate() {
         match &item.kind {
             Kind::Component(c) => item_boxes.push((i, shrink(component_extent(c), 100_000))),
-            Kind::Wire { points } => item_boxes.extend(points.windows(2).map(|w| (i, seg_box(w[0], w[1])))),
+            Kind::Wire { points, .. } => item_boxes.extend(points.windows(2).map(|w| (i, seg_box(w[0], w[1])))),
             _ => {}
         }
     }
@@ -1328,7 +1362,7 @@ mod tests {
     use coppercraft_geom::pt;
 
     fn wires(ws: &[(Point, Point)]) -> Sheet {
-        let items = ws.iter().enumerate().map(|(i, (a, b))| Item { id: Id(i as u64 + 1), origin: None, kind: Kind::Wire { points: vec![*a, *b] } }).collect();
+        let items = ws.iter().enumerate().map(|(i, (a, b))| Item { id: Id(i as u64 + 1), origin: None, kind: Kind::Wire { points: vec![*a, *b], style: Default::default() } }).collect();
         Sheet { items, ..Default::default() }
     }
 

@@ -93,8 +93,8 @@ impl Shell {
             .map(|i| {
                 let (name, at, value) = match &i.kind {
                     sch::Kind::Component(c) => (c.designator.clone(), Some(c.placement.at), Some(coppercraft_model::param(&c.params, "Value").unwrap_or_default().to_string())),
-                    sch::Kind::Wire { points } => (String::new(), points.first().copied(), None),
-                    sch::Kind::Bus { points } => (String::new(), points.first().copied(), None),
+                    sch::Kind::Wire { points, .. } => (String::new(), points.first().copied(), None),
+                    sch::Kind::Bus { points, .. } => (String::new(), points.first().copied(), None),
                     sch::Kind::BusEntry { a, .. } => (String::new(), Some(*a), None),
                     sch::Kind::Junction { at } => (String::new(), Some(*at), None),
                     sch::Kind::NetLabel(l) => (l.text.clone(), Some(l.at), None),

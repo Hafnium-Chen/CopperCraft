@@ -45,7 +45,7 @@ impl Obstacles {
                 sch::Kind::NetLabel(l) => o.points.push((l.at, format!("net label {}", l.text))),
                 sch::Kind::PowerPort(p) => o.points.push((p.at, format!("power port {}", p.net))),
                 sch::Kind::Junction { at } => o.points.push((*at, "a junction".into())),
-                sch::Kind::Wire { points } => o.wires.push(points.clone()),
+                sch::Kind::Wire { points, .. } => o.wires.push(points.clone()),
                 _ => {}
             }
         }

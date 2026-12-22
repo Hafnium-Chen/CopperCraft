@@ -233,7 +233,7 @@ cmd!(SCH_CONNECT, "sch.connect", "Connect", "Wire one pin (\"R1.2\") to another 
             return Err(Error::Refused("those ends are the same point".into()));
         }
         let points = super::sch_route::route(&super::sch_route::Obstacles::of(&s.project.sheets[sheet]), p, q, a.vertical_first, (&a.from, &to_name))?;
-        push_sch(s, sheet, sch::Kind::Wire { points })
+        push_sch(s, sheet, sch::Kind::Wire { points, style: Default::default() })
     });
 
 cmd!(DESIGN_NETLIST, "design.netlist", "Netlist", "The schematic's nets and the pins on each.", edits: false,

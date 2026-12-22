@@ -297,7 +297,7 @@ mod tests {
         push(s, Kind::Component(sch::Component { designator: d.into(), part: 1, part_count: 1, placement: Placement { at: pt(mil(at.0), mil(at.1)), rotation: 0.0, mirror: false }, symbol: part.symbol, lib_ref: part.id, description: String::new(), params: vec![], footprints: vec![], unique_id: String::new(), shown: None, attrs: Default::default() }));
     }
     fn wire(s: &mut sch::Sheet, pts: &[(f64, f64)]) {
-        push(s, Kind::Wire { points: pts.iter().map(|p| pt(mil(p.0), mil(p.1))).collect() });
+        push(s, Kind::Wire { points: pts.iter().map(|p| pt(mil(p.0), mil(p.1))).collect(), style: Default::default() });
     }
     fn harness(s: &mut sch::Sheet, pts: &[(f64, f64)], name: &str) {
         push(s, Kind::SignalHarness { points: pts.iter().map(|p| pt(mil(p.0), mil(p.1))).collect(), name: name.into() });

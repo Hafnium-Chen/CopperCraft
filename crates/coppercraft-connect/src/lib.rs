@@ -259,7 +259,7 @@ pub fn netlist(project: &Project) -> Netlist {
                         harness_nodes.push((si, ii, e.name.clone(), n));
                     }
                 }
-                Kind::Wire { points: pts } => {
+                Kind::Wire { points: pts, .. } => {
                     let n = uf.add();
                     item_nodes.push((si, item.id, n));
                     for w in pts.windows(2) {
@@ -270,7 +270,7 @@ pub fn netlist(project: &Project) -> Netlist {
                         ends.push((n, *b));
                     }
                 }
-                Kind::Bus { points: pts } => {
+                Kind::Bus { points: pts, .. } => {
                     let n = uf.add();
                     for w in pts.windows(2) {
                         bsegs.push((n, w[0], w[1]));
@@ -581,7 +581,7 @@ mod tests {
     }
     fn wire(sheet: &mut sch::Sheet, pts: &[(f64, f64)]) {
         let points = pts.iter().map(|p| pt(mil(p.0), mil(p.1))).collect();
-        sheet.items.push(sch::Item { id: Id(sheet.items.len() as u64 + 1), origin: None, kind: Kind::Wire { points } });
+        sheet.items.push(sch::Item { id: Id(sheet.items.len() as u64 + 1), origin: None, kind: Kind::Wire { points, style: Default::default() } });
     }
     fn power(sheet: &mut sch::Sheet, net: &str, at: (f64, f64)) {
         sheet.items.push(sch::Item {
@@ -857,6 +857,7 @@ mod tests {
             port(&mut sheet, port_name, (500.0, 600.0));
             push(&mut sheet, Kind::Bus {
                 points: vec![pt(mil(600.0), mil(600.0)), pt(mil(600.0), mil(2100.0))],
+                style: Default::default(),
             });
             for (designator, name, y) in [(parts[0], "D0", 1000.0), (parts[1], "D1", 2000.0)] {
                 place(&mut sheet, "RES-0603", designator, (1000.0, y), 0.0);
@@ -891,14 +892,14 @@ mod tests {
             label(&mut top, name, (1400.0, y));
         }
         // One bus runs down x = 1500 and across to the sheet entry at (1700, 600).
-        push(&mut top, Kind::Bus { points: vec![pt(mil(1500.0), mil(2000.0)), pt(mil(1500.0), mil(600.0)), pt(mil(1700.0), mil(600.0))] });
+        push(&mut top, Kind::Bus { points: vec![pt(mil(1500.0), mil(2000.0)), pt(mil(1500.0), mil(600.0)), pt(mil(1700.0), mil(600.0))], style: Default::default() });
         for y in [1000.0, 2000.0] {
             push(&mut top, Kind::BusEntry { a: pt(mil(1400.0), mil(y)), b: pt(mil(1500.0), mil(y - 100.0)) });
         }
         symbol(&mut top, "Child", (1700.0, 800.0), &["D[0..1]"]);
         let mut child = named("Child");
         port(&mut child, "D[0..1]", (500.0, 600.0));
-        push(&mut child, Kind::Bus { points: vec![pt(mil(600.0), mil(600.0)), pt(mil(1000.0), mil(600.0))] });
+        push(&mut child, Kind::Bus { points: vec![pt(mil(600.0), mil(600.0)), pt(mil(1000.0), mil(600.0))], style: Default::default() });
         place(&mut child, "RES-0603", "R2", (1000.0, 1000.0), 0.0); // pin 1 (800,1000)
         place(&mut child, "RES-0603", "R4", (1000.0, 2000.0), 0.0); // pin 1 (800,2000)
         for (y, name) in [(1000.0, "D0"), (2000.0, "D1")] {
@@ -951,7 +952,7 @@ mod tests {
         p.sheets[1].items.retain(|i| !matches!(i.kind, Kind::Port(_)));
         assert_eq!(netlist(&p).net_of("R1", "2"), Some("SIG"), "the entry names the net when nothing stronger does");
         p.sheets[0].items.retain(|i| !matches!(i.kind, Kind::SheetSymbol(_)));
-        p.sheets[0].items.push(sch::Item { id: Id(99), origin: None, kind: Kind::Wire { points: vec![pt(mil(1200.0), mil(1000.0)), pt(mil(1200.0), mil(1200.0))] } });
+        p.sheets[0].items.push(sch::Item { id: Id(99), origin: None, kind: Kind::Wire { points: vec![pt(mil(1200.0), mil(1000.0)), pt(mil(1200.0), mil(1200.0))], style: Default::default() } });
         place(&mut p.sheets[0], "RES-0603", "R9", (1000.0, 1400.0), 90.0); // pin ends (1000,1200) and (1000,1600)
         wire(&mut p.sheets[0], &[(1000.0, 1200.0), (1200.0, 1200.0)]);
         assert_eq!(netlist(&p).net_of("R1", "2"), Some("NetR1_2"));

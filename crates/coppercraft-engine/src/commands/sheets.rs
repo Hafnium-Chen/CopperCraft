@@ -397,7 +397,7 @@ cmd!(EDIT_BREAK_WIRE, "edit.break_wire", "Break Wire", "Cut the wire (or bus) un
         // The wire and segment nearest `at`, within 10 mil.
         let mut best: Option<(f64, usize, usize)> = None;
         for (ii, it) in sh.items.iter().enumerate() {
-            let (sch::Kind::Wire { points } | sch::Kind::Bus { points }) = &it.kind else { continue };
+            let (sch::Kind::Wire { points, .. } | sch::Kind::Bus { points, .. }) = &it.kind else { continue };
             for k in 1..points.len() {
                 let d = coppercraft_model::geom::distance_to_segment(at, points[k - 1], points[k]);
                 if d <= mil(10.0) as f64 && best.is_none_or(|b| d < b.0) {
@@ -407,7 +407,7 @@ cmd!(EDIT_BREAK_WIRE, "edit.break_wire", "Break Wire", "Cut the wire (or bus) un
         }
         let Some((_, ii, k)) = best else { return Err(Error::Refused(format!("no wire at ({:.0} mil, {:.0} mil) on sheet {}; give `at` a point on a wire", at.x as f64 / 25400.0, at.y as f64 / 25400.0, a.sheet))) };
         let item = sh.items[ii].clone();
-        let (sch::Kind::Wire { points } | sch::Kind::Bus { points }) = &item.kind else { unreachable!() };
+        let (sch::Kind::Wire { points, .. } | sch::Kind::Bus { points, .. }) = &item.kind else { unreachable!() };
         let (p, q) = (points[k - 1], points[k]);
         let (dx, dy) = ((q.x - p.x) as f64, (q.y - p.y) as f64);
         let len = dx.hypot(dy);
@@ -423,7 +423,7 @@ cmd!(EDIT_BREAK_WIRE, "edit.break_wire", "Break Wire", "Cut the wire (or bus) un
         if !keep(&first) && !keep(&second) {
             return Err(Error::Refused("the gap is longer than the wire; delete the wire instead".into()));
         }
-        let make = |pts: Vec<Point>| match item.kind { sch::Kind::Bus { .. } => sch::Kind::Bus { points: pts }, _ => sch::Kind::Wire { points: pts } };
+        let make = |pts: Vec<Point>| match item.kind { sch::Kind::Bus { style, .. } => sch::Kind::Bus { points: pts, style }, sch::Kind::Wire { style, .. } => sch::Kind::Wire { points: pts, style }, _ => sch::Kind::Wire { points: pts, style: Default::default() } };
         let mut ids = vec![];
         let sh = sheet_mut(s, a.sheet)?;
         let old = sh.items.remove(ii);
@@ -474,12 +474,13 @@ cmd!(SCH_BUS, "sch.place.bus", "Bus", "Place a bus through `points`. Name it wit
     example: json!({"sheet": 0, "points": [["1500mil", "900mil"], ["1500mil", "600mil"]]}),
     run: |s, v| {
         #[derive(Deserialize)]
-        struct A { sheet: usize, points: Vec<P> }
+        struct A { sheet: usize, points: Vec<P>, width: Option<Value>, color: Option<Value> }
         let a: A = params("sch.place.bus", v)?;
+        let style = line_style(&a.width, &a.color)?;
         if a.points.len() < 2 {
             return Err(Error::Refused("a bus needs two points".into()));
         }
-        push_sch(s, a.sheet, sch::Kind::Bus { points: a.points.into_iter().map(P::pt).collect() })
+        push_sch(s, a.sheet, sch::Kind::Bus { points: a.points.into_iter().map(P::pt).collect(), style })
     });
 
 cmd!(SCH_BUS_ENTRY, "sch.place.bus_entry", "Bus Entry", "Place a 45 degree bus entry whose first end is at `at` (put it on the wire) and whose other end is 100 mil away in `dir` (down_right, up_right, down_left, up_left; default down_right) where it meets the bus.", edits: true,
@@ -512,6 +513,32 @@ cmd!(SCH_TEXT, "sch.place.text", "Text", "Place a text string. `font` is \"strok
     });
 
 /// Sets `key` (font, bold or italic) of a schematic text's font; false for any other key.
+/// Set a wire or bus `width` or `colour`. The kind's default width is stored as nothing,
+/// so a wire left at Small keeps the file line it had.
+fn line_prop(style: &mut sch::LineStyle, default: sch::LineWidth, key: &str, v: &Value) -> Result<()> {
+    match key {
+        "width" | "line_width" => style.width = line_width(v)?.filter(|w| *w != default),
+        "colour" | "color" => style.color = colour(v)?,
+        _ => return Err(Error::Refused(format!("a wire or bus has no property `{key}` (it has width: Smallest, Small, Medium, Large or null; and colour: #RRGGBB or null; move or redraw it for the rest)"))),
+    }
+    Ok(())
+}
+
+/// A wire or bus width: Smallest, Small, Medium or Large, or null for the default.
+pub(super) fn line_width(v: &Value) -> Result<Option<sch::LineWidth>> {
+    match v {
+        Value::Null => Ok(None),
+        Value::String(t) if t.trim().is_empty() || t.trim().eq_ignore_ascii_case("default") => Ok(None),
+        Value::String(t) => sch::LineWidth::parse(t).map(Some).ok_or_else(|| Error::Refused(format!("width `{t}` is not Smallest, Small, Medium or Large"))),
+        other => Err(Error::Refused(format!("width {other} is not Smallest, Small, Medium or Large"))),
+    }
+}
+
+/// The optional `width` and `color` of a placed wire or bus.
+pub(super) fn line_style(width: &Option<Value>, color: &Option<Value>) -> Result<sch::LineStyle> {
+    Ok(sch::LineStyle { width: width.as_ref().map_or(Ok(None), line_width)?, color: color.as_ref().map_or(Ok(None), colour)? })
+}
+
 /// A colour as `#RRGGBB` (or `RRGGBB`), or null/empty for the sheet's own colour.
 fn colour(v: &Value) -> Result<Option<u32>> {
     let t = match v {
@@ -760,7 +787,9 @@ fn set_one(item: &mut sch::Item, name: &str, val_: &Value) -> Result<()> {
                 ("filled", sch::Shape::Polygon { filled, .. } | sch::Shape::Rect { filled, .. } | sch::Shape::RoundRect { filled, .. } | sch::Shape::Ellipse { filled, .. }) => *filled = val("filled", val_)?,
                 _ => return Err(unknown("drawing shape", "width, and filled for closed shapes; move or redraw it for the rest")),
             },
-            sch::Kind::Wire { .. } | sch::Kind::Bus { .. } | sch::Kind::BusEntry { .. } | sch::Kind::CompileMask { .. } => return Err(Error::Refused("wires, buses and compile masks have no properties to set; move or redraw them".into())),
+            sch::Kind::Wire { style, .. } => line_prop(style, sch::LineWidth::Small, &key, val_)?,
+            sch::Kind::Bus { style, .. } => line_prop(style, sch::LineWidth::Large, &key, val_)?,
+            sch::Kind::BusEntry { .. } | sch::Kind::CompileMask { .. } => return Err(Error::Refused("wires, buses and compile masks have no properties to set; move or redraw them".into())),
         }
         Ok(())
 }
@@ -875,6 +904,31 @@ mod tests {
         assert!(s.project.sch_components().all(|(_, component)| coppercraft_model::param(&component.params, "Value") == Some("47k")));
         assert!(s.undo().is_some());
         assert!(s.project.sch_components().all(|(_, component)| coppercraft_model::param(&component.params, "Value") != Some("47k")));
+    }
+
+    #[test]
+    fn wires_and_buses_take_a_width_and_colour_that_default_to_nothing() {
+        let mut s = Session::default();
+        s.run("sch.sheet.add", json!({"name": "A"})).unwrap();
+        let line = |s: &Session, i: usize| match &s.project.sheets[0].items[i].kind {
+            sch::Kind::Wire { style, .. } | sch::Kind::Bus { style, .. } => *style,
+            _ => unreachable!(),
+        };
+        let w = s.run("sch.place.wire", json!({"sheet": 0, "points": [[0, 0], ["100mil", 0]], "width": "Medium", "color": "#FF8000"})).unwrap()["id"].clone();
+        assert_eq!(line(&s, 0), sch::LineStyle { width: Some(sch::LineWidth::Medium), color: Some(0xFF8000) });
+        // Back to the default width stores nothing, so the file line is as it was before styling.
+        s.run("sch.set_property", json!({"sheet": 0, "id": w, "props": {"width": "Small", "colour": null}})).unwrap();
+        assert!(line(&s, 0).is_default());
+        let plain = serde_json::to_string(&s.project.sheets[0].items[0].kind).unwrap();
+        assert!(!plain.contains("style"), "{plain}");
+        let b = s.run("sch.place.bus", json!({"sheet": 0, "points": [[0, 500], ["100mil", 500]]})).unwrap()["id"].clone();
+        s.run("sch.set_property", json!({"sheet": 0, "id": b, "name": "width", "value": "Large"})).unwrap();
+        assert!(line(&s, 1).is_default(), "Large is the bus default");
+        s.run("sch.set_property", json!({"sheet": 0, "id": b, "name": "width", "value": "Smallest"})).unwrap();
+        assert_eq!(line(&s, 1).width, Some(sch::LineWidth::Smallest));
+        let e = s.run("sch.set_property", json!({"sheet": 0, "id": w, "name": "width", "value": "Huge"})).unwrap_err().to_string();
+        assert!(e.contains("Smallest, Small, Medium or Large"), "{e}");
+        s.run("sch.set_property", json!({"sheet": 0, "id": w, "name": "colour", "value": "#112233"})).unwrap();
     }
 
     #[test]

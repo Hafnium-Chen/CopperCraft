@@ -429,7 +429,7 @@ fn write_item(doc: &mut SchDoc, kids: &[Vec<usize>], i: usize, was: &Kind, now: 
         return Err("binary records");
     }
     match (was, now) {
-        (Kind::Wire { points: a }, Kind::Wire { points: b }) | (Kind::Bus { points: a }, Kind::Bus { points: b }) => {
+        (Kind::Wire { points: a, .. }, Kind::Wire { points: b, .. }) | (Kind::Bus { points: a, .. }, Kind::Bus { points: b, .. }) => {
             if b.len() < 2 {
                 return Err("wires with fewer than two points");
             }
@@ -637,7 +637,7 @@ fn add(doc: &mut SchDoc, kids: &[Vec<usize>], refs: &[(usize, &Item)], it: &Kind
     let mut r = doc.objects()[ti].clone();
     clear_points(&mut r);
     match it {
-        Kind::Wire { points } | Kind::Bus { points } => {
+        Kind::Wire { points, .. } | Kind::Bus { points, .. } => {
             if points.len() < 2 {
                 return Err("wires with fewer than two points");
             }

@@ -700,8 +700,8 @@ fn sheet_doc(sheet: &Sheet, file: &str, renamed: &BTreeMap<String, String>, link
                 w.shape(&Shape::Text(t.clone()), &SHEET_FRAME, None);
                 continue;
             }
-            Kind::Wire { points } => R::new(T::Wire).s("LINEWIDTH", 1).s("COLOR", BLUE).points(points),
-            Kind::Bus { points } => R::new(T::Bus).s("LINEWIDTH", 2).s("COLOR", BLUE).points(points),
+            Kind::Wire { points, .. } => R::new(T::Wire).s("LINEWIDTH", 1).s("COLOR", BLUE).points(points),
+            Kind::Bus { points, .. } => R::new(T::Bus).s("LINEWIDTH", 2).s("COLOR", BLUE).points(points),
             Kind::BusEntry { a, b } => R::new(T::BusEntry).s("LINEWIDTH", 1).s("COLOR", BLUE).at(*a).corner(*b),
             Kind::Junction { at } => R::new(T::Junction).s("COLOR", BLUE).at(*at),
             Kind::NoErc { at, violation: None } => R::new(T::NoErc).s("COLOR", LINE).at(*at),
@@ -854,7 +854,7 @@ mod tests {
         let mut p = Project::new("scratch");
         let items = vec![
             Kind::Component(part()),
-            Kind::Wire { points: vec![pt(0, 0), pt(25_400_000, 0), pt(25_400_000, 12_700_000)] },
+            Kind::Wire { points: vec![pt(0, 0), pt(25_400_000, 0), pt(25_400_000, 12_700_000)], style: Default::default() },
             Kind::NetLabel(Label { at: pt(5_080_000, 0), text: "VIN".into(), angle: 0.0, size: 0, font: Default::default() }),
             Kind::PowerPort(PowerPort { at: pt(0, 0), net: "GND".into(), style: PowerStyle::PowerGround, angle: 270.0, show_net: true, label: Point::ZERO, ..Default::default() }),
             Kind::Junction { at: pt(25_400_000, 0) },
@@ -880,7 +880,7 @@ mod tests {
         assert!(matches!(c.symbol.shapes[..], [Shape::Rect { filled: false, .. }]));
         let shown: Vec<&str> = c.shown.as_ref().unwrap().iter().map(|t| t.name.as_str()).collect();
         assert_eq!(shown, ["Designator", "Comment"]);
-        assert_eq!(kinds[1], &Kind::Wire { points: vec![pt(0, 0), pt(25_400_000, 0), pt(25_400_000, 12_700_000)] });
+        assert_eq!(kinds[1], &Kind::Wire { points: vec![pt(0, 0), pt(25_400_000, 0), pt(25_400_000, 12_700_000)], style: Default::default() });
         assert!(matches!(kinds[2], Kind::NetLabel(l) if l.text == "VIN" && l.at == pt(5_080_000, 0)));
         assert!(matches!(kinds[3], Kind::PowerPort(pp) if pp.net == "GND" && pp.style == PowerStyle::PowerGround && pp.angle == 270.0));
         assert_eq!(back.size, sheet.size);

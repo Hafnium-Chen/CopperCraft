@@ -120,7 +120,7 @@ pub fn board_hits(b: &pcb::Board, r: Rect, window: bool, f: u16, shown: &dyn Fn(
 pub fn sheet_hits(s: &sch::Sheet, r: Rect, window: bool) -> Vec<u64> {
     let within = |bb: Rect| !bb.is_empty() && r.contains(bb.min) && r.contains(bb.max);
     let touches = |i: &sch::Item| match &i.kind {
-        sch::Kind::Wire { points } | sch::Kind::Bus { points } | sch::Kind::SignalHarness { points, .. } => points.windows(2).any(|w| seg_hits(w[0], w[1], r)),
+        sch::Kind::Wire { points, .. } | sch::Kind::Bus { points, .. } | sch::Kind::SignalHarness { points, .. } => points.windows(2).any(|w| seg_hits(w[0], w[1], r)),
         sch::Kind::BusEntry { a, b } | sch::Kind::Shape(sch::Shape::Line { a, b, .. }) => seg_hits(*a, *b, r),
         _ => view::sheet_item_box(i).intersects(&r),
     };

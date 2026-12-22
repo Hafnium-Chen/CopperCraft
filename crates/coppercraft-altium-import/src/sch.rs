@@ -36,6 +36,18 @@ fn vertices(r: &Record) -> Vec<Point> {
     r.vertices().into_iter().map(|(x, y)| pt(mil_e5_to_nm(x), mil_e5_to_nm(y))).collect()
 }
 
+/// A wire or bus's width and colour, recorded only when they differ from Altium's
+/// defaults (`default_width`, and dark blue, 0x800000 as BGR).
+fn line_style(r: &Record, default_width: i64) -> coppercraft_model::sch::LineStyle {
+    use coppercraft_model::sch::{LineStyle, LineWidth};
+    let w = int(r, "LINEWIDTH").clamp(0, 3);
+    let c = int(r, "COLOR");
+    LineStyle {
+        width: (w != default_width).then(|| LineWidth::ALL[w as usize]),
+        color: (c != 0x80_0000 && c != 0).then(|| (((c & 0xff) << 16) | (c & 0xff00) | ((c >> 16) & 0xff)) as u32),
+    }
+}
+
 /// Altium line widths: smallest, small, medium, large.
 fn width(r: &Record) -> i64 {
     mil([1.0, 10.0, 30.0, 50.0][int(r, "LINEWIDTH").clamp(0, 3) as usize])
@@ -267,8 +279,8 @@ pub fn sheet(project: &mut Project, d: &SchDoc, file: &str, warnings: &mut Vec<S
             Some(T::Component) => {
                 Kind::Component(component(objs, &children, i, &fonts, None))
             }
-            Some(T::Wire) => Kind::Wire { points: vertices(r) },
-            Some(T::Bus) => Kind::Bus { points: vertices(r) },
+            Some(T::Wire) => Kind::Wire { points: vertices(r), style: line_style(r, 1) },
+            Some(T::Bus) => Kind::Bus { points: vertices(r), style: line_style(r, 3) },
             Some(T::BusEntry) => Kind::BusEntry { a: at(r), b: corner(r) },
             Some(T::Junction) => Kind::Junction { at: at(r) },
             Some(T::NoErc) => Kind::NoErc { at: at(r), violation: None },

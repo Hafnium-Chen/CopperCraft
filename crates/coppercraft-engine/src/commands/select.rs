@@ -122,7 +122,7 @@ fn sheet_geo(item: &sch::Item) -> Geo {
     let at = |q: Point, d: Coord| Geo::Boxed(Rect::new(q, q).inflate(d));
     match &item.kind {
         sch::Kind::Component(c) => Geo::Boxed(component_box(c)),
-        sch::Kind::Wire { points } | sch::Kind::Bus { points } | sch::Kind::SignalHarness { points, .. } => Geo::Path(points.clone(), 0),
+        sch::Kind::Wire { points, .. } | sch::Kind::Bus { points, .. } | sch::Kind::SignalHarness { points, .. } => Geo::Path(points.clone(), 0),
         sch::Kind::HarnessConnector(c) => Geo::Boxed(Rect::new(c.at, c.at + pt(c.size.x, -c.size.y))),
         sch::Kind::NetLabel(l) => Geo::Boxed(l.rect()),
         sch::Kind::PowerPort(p) => Geo::Boxed(Rect::new(p.at, Point::polar(p.at, 5_080_000, p.angle)).inflate(2_540_000)),
@@ -250,7 +250,7 @@ fn connection(s: &Session, sheet: usize, seed: u64) -> Result<Vec<Sel>> {
         _ => None,
     };
     let path = |k: &sch::Kind| match k {
-        sch::Kind::Wire { points } | sch::Kind::Bus { points } | sch::Kind::SignalHarness { points, .. } => points.clone(),
+        sch::Kind::Wire { points, .. } | sch::Kind::Bus { points, .. } | sch::Kind::SignalHarness { points, .. } => points.clone(),
         _ => vec![],
     };
     let on = |pts: &[Point], q: Point| pts.windows(2).any(|w| coppercraft_model::geom::distance_to_segment(q, w[0], w[1]) <= 1.0);

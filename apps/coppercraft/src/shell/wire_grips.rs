@@ -28,7 +28,7 @@ impl Shell {
     fn grip_wires<'a>(&self, sheet: &'a sch::Sheet) -> Vec<(u64, &'a [Point])> {
         let ids = self.grip_ids();
         sheet.items.iter().filter(|i| ids.contains(&i.id.0)).filter_map(|i| match &i.kind {
-            sch::Kind::Wire { points } | sch::Kind::Bus { points } | sch::Kind::SignalHarness { points, .. } => Some((i.id.0, points.as_slice())),
+            sch::Kind::Wire { points, .. } | sch::Kind::Bus { points, .. } | sch::Kind::SignalHarness { points, .. } => Some((i.id.0, points.as_slice())),
             _ => None,
         }).collect()
     }
@@ -107,7 +107,7 @@ mod tests {
         s.drag_begin(pt(10 * G, 0), G / 4);
         // 10 mil off a grid point: it lands on the grid point.
         s.drag_end(pt(12 * G + 254_000, 2 * G - 254_000));
-        let pts = s.session.project.sheets[sheet].items.iter().find_map(|i| match &i.kind { sch::Kind::Wire { points } if i.id.0 == id => Some(points.clone()), _ => None }).unwrap();
+        let pts = s.session.project.sheets[sheet].items.iter().find_map(|i| match &i.kind { sch::Kind::Wire { points, .. } if i.id.0 == id => Some(points.clone()), _ => None }).unwrap();
         assert_eq!(pts, vec![pt(0, 0), pt(12 * G, 2 * G), pt(10 * G, 5 * G)]);
         assert_eq!(s.opts.drag_text, None);
     }
@@ -144,7 +144,7 @@ mod tests {
         frame(vec![egui::Event::PointerMoved(to)]);
         frame(vec![button(to, false)]);
         let points = shell.session.project.sheets[sheet].items.iter().find_map(|item| match &item.kind {
-            sch::Kind::Wire { points } if item.id.0 == id => Some(points),
+            sch::Kind::Wire { points, .. } if item.id.0 == id => Some(points),
             _ => None,
         }).unwrap();
         assert_eq!(points.as_slice(), [original[0], target, original[2]]);
@@ -161,7 +161,7 @@ mod tests {
         s.drag_begin(pt(10 * G, 5 * G), G / 4);
         // Across and a little down: the upright segment goes across only, onto the grid.
         s.drag_end(pt(13 * G + 254_000, 4 * G));
-        let pts = s.session.project.sheets[sheet].items.iter().find_map(|i| match &i.kind { sch::Kind::Wire { points } if i.id.0 == id => Some(points.clone()), _ => None }).unwrap();
+        let pts = s.session.project.sheets[sheet].items.iter().find_map(|i| match &i.kind { sch::Kind::Wire { points, .. } if i.id.0 == id => Some(points.clone()), _ => None }).unwrap();
         assert_eq!(pts, vec![pt(0, 0), pt(13 * G, 0), pt(13 * G, 10 * G), pt(20 * G, 10 * G)]);
     }
 }

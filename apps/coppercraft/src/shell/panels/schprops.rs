@@ -53,6 +53,7 @@ const PART_TYPES: &[(&str, &str)] = &[
     ("Standard (No BOM)", "\"Standard (No BOM)\""),
     ("Jumper", "\"Jumper\""),
 ];
+const LINE_WIDTHS: &[(&str, &str)] = &[("Smallest", "\"Smallest\""), ("Small", "\"Small\""), ("Medium", "\"Medium\""), ("Large", "\"Large\"")];
 const FRAME_ALIGN: &[(&str, &str)] = &[("Left", "\"left\""), ("Centre", "\"centre\""), ("Right", "\"right\"")];
 const SIDES: &[(&str, &str)] = &[("Left", "\"left\""), ("Right", "\"right\""), ("Top", "\"top\""), ("Bottom", "\"bottom\"")];
 const JUSTIFY: &[(&str, &str)] = &[
@@ -110,9 +111,14 @@ fn fields(item: &sch::Item, mm: bool) -> Vec<Field> {
             f(g, "Locked", "locked", Ed::Check, c.attrs.locked.to_string());
             turn = Some((angle(c.placement.rotation), "rotation"));
         }
-        sch::Kind::Wire { points } | sch::Kind::Bus { points } | sch::Kind::SignalHarness { points, .. } => {
+        sch::Kind::Wire { points, .. } | sch::Kind::Bus { points, .. } | sch::Kind::SignalHarness { points, .. } => {
             if let sch::Kind::SignalHarness { name, .. } = &item.kind {
                 f(g, "Name", "name", Ed::Text, name.clone());
+            }
+            if let sch::Kind::Wire { style, .. } | sch::Kind::Bus { style, .. } = &item.kind {
+                let default = if matches!(item.kind, sch::Kind::Bus { .. }) { sch::LineWidth::Large } else { sch::LineWidth::Small };
+                f(g, "Width", "width", Ed::Pick(LINE_WIDTHS), lit(json!(style.width.unwrap_or(default).label())));
+                f(g, "Colour", "colour", Ed::Text, style.color.map_or(String::new(), |c| format!("#{c:06X}")));
             }
             let length: f64 = points.windows(2).map(|w| w[0].distance(w[1])).sum();
             f(g, "Vertices", "", Ed::Info, points.len().to_string());
