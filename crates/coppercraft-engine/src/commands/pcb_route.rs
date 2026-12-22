@@ -305,6 +305,7 @@ cmd!(PCB_ROUTE_INTERACTIVE, "pcb.route.interactive", "Interactive Routing", "Rou
 struct FanPad {
     name: String,
     at: Point,
+    layer: pcb::Layer,
     out: Option<f64>,
     size: Point,
     angle: f64,
@@ -330,6 +331,7 @@ cmd!(PCB_FANOUT, "pcb.fanout", "Fan Out", "Fan out the SMD pads of one net (for 
             return Err(Error::Refused(format!("no component {c} on the board (update the PCB first)")));
         }
         let mut list = vec![];
+        let copper = b.stack.copper_count().max(2) as u8;
         for c in &b.components {
             if a.component.as_ref().is_some_and(|d| d != &c.designator) {
                 continue;
@@ -356,7 +358,8 @@ cmd!(PCB_FANOUT, "pcb.fanout", "Fan Out", "Fan out the SMD pads of one net (for 
                     let along = (o - long).to_radians().cos();
                     out = Some(if along >= 0.0 { long } else { long + 180.0 });
                 }
-                list.push(FanPad { name, at, out, size: pad.size, angle });
+                let layer = if c.bottom() && pad.layer == pcb::Layer::Copper(0) { pcb::Layer::Copper(copper - 1) } else { pad.layer };
+                list.push(FanPad { name, at, layer, out, size: pad.size, angle });
             }
         }
         for want in &a.pads {
@@ -374,6 +377,7 @@ cmd!(PCB_FANOUT, "pcb.fanout", "Fan Out", "Fan out the SMD pads of one net (for 
         let mut ids = vec![];
         let mut fanned = vec![];
         let mut skipped = vec![];
+        // Routes start at a pad's position, not its name: two pads can share one (a connector shell).
         for p in &list {
             // Already connected: a track of the net ends on the pad centre.
             if work.items.iter().any(|i| i.net == Some(net) && matches!(i.kind, pcb::Kind::Track { a, b, .. } if a == p.at || b == p.at)) {
@@ -396,7 +400,7 @@ cmd!(PCB_FANOUT, "pcb.fanout", "Fan Out", "Fan out the SMD pads of one net (for 
                 })
             };
             if a.via_in_pad {
-                let mut r = InteractiveRoute::start(&work, Start::Pad(p.name.clone()), None, Options { mode: Mode::Stop, width: a.width.map(|w| w.0), ..Default::default() }).map_err(Error::Refused)?;
+                let mut r = InteractiveRoute::start(&work, Start::Point(p.at), Some(p.layer), Options { mode: Mode::Stop, net: Some(net), width: a.width.map(|w| w.0), ..Default::default() }).map_err(Error::Refused)?;
                 let t = target(&r, &work)?;
                 match r.switch_to(t) {
                     Ok(_) => done = Some(r.commit()),
@@ -410,7 +414,7 @@ cmd!(PCB_FANOUT, "pcb.fanout", "Fan Out", "Fan out the SMD pads of one net (for 
                 let dir = base + k;
                 let u = (dir.to_radians().cos(), dir.to_radians().sin());
                 for extra in [0.0, 0.25, 0.5, 1.0] {
-                    let mut r = InteractiveRoute::start(&work, Start::Pad(p.name.clone()), None, Options { mode: Mode::Stop, width: a.width.map(|w| w.0), ..Default::default() }).map_err(Error::Refused)?;
+                    let mut r = InteractiveRoute::start(&work, Start::Point(p.at), Some(p.layer), Options { mode: Mode::Stop, net: Some(net), width: a.width.map(|w| w.0), ..Default::default() }).map_err(Error::Refused)?;
                     let reach = half_extent(p, dir) + gap as f64 + nm_of_mm(extra) as f64;
                     // Diagonal steps land on whole nanometres at 45 degrees.
                     let step = |x: f64| (x / 1000.0).round() as i64 * 1000;
