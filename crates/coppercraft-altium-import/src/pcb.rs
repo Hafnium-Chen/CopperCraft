@@ -408,7 +408,8 @@ pub fn board(project: &mut Project, d: &PcbDoc, file: &str, warnings: &mut Vec<S
         if let Some(c) = comp {
             let fr = &frames[c];
             tx.at = fr.p(tx.at);
-            tx.angle = norm(tx.angle - fr.pl.rotation);
+            // The inverse of `font::placed_text`: on a mirrored part a text plots at part - text.
+            tx.angle = norm(if fr.pl.mirror { fr.pl.rotation - tx.angle } else { tx.angle - fr.pl.rotation });
             tx.mirror ^= fr.pl.mirror;
             tx.layer = side(comp, tx.layer);
         }
