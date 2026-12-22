@@ -5,6 +5,12 @@
 //! its resolved path), so the 3D view, which rebuilds on every edit, does not read it again.
 //! A model that cannot be read is remembered too and the part keeps its generated body. A build
 //! asks for all its models first, and those not yet read are read in parallel.
+//!
+//! Meshing a STEP file is slow, so meshes are also kept on disk (see [`disk`]) by the hash of the
+//! file's bytes: the next session, or the next DRC run from the CLI, skips the mesher.
+
+pub mod background;
+pub mod disk;
 
 use cad_mesh::Mesh;
 use coppercraft_3d::{ModelRef, Models};
@@ -20,11 +26,17 @@ const KICAD_MODELS: &str = "/Applications/KiCad/KiCad.app/Contents/SharedSupport
 /// The models of one project: its embedded STEP files and any file a footprint names.
 pub struct StepModels<'a> {
     project: &'a Project,
+    display: bool,
 }
 
 impl<'a> StepModels<'a> {
     pub fn new(project: &'a Project) -> Self {
-        StepModels { project }
+        StepModels { project, display: false }
+    }
+
+    /// The model geometry for the interactive view, at SolidCraft display quality.
+    pub fn for_display(project: &'a Project) -> Self {
+        StepModels { project, display: true }
     }
 }
 
@@ -35,9 +47,9 @@ fn cache() -> &'static Cache {
     CACHE.get_or_init(Default::default)
 }
 
-fn hash_of(tag: &str, bytes: &[u8]) -> u64 {
+fn hash_of(tag: &str, bytes: &[u8], display: bool) -> u64 {
     let mut h = DefaultHasher::new();
-    tag.hash(&mut h);
+    (tag, display).hash(&mut h);
     bytes.hash(&mut h);
     h.finish()
 }
@@ -61,13 +73,24 @@ pub fn expand(path: &str) -> Option<PathBuf> {
 
 /// A STEP file's visible bodies as one mesh in millimetres, in the file's own frame.
 pub fn mesh_of_step(bytes: &[u8]) -> Option<Mesh> {
+    mesh_step(bytes, false)
+}
+
+fn mesh_step(bytes: &[u8], display: bool) -> Option<Mesh> {
     let feature = solidcraft_io::step_import_feature(bytes, "model.step").ok()?;
     let mut out = Mesh::default();
     for (i, b) in feature.import.bodies.iter().enumerate() {
         if feature.invisible.get(i).copied().unwrap_or(false) {
             continue;
         }
-        let Ok(m) = solidcraft_io::export_mesh_at(&b.body, solidcraft_io::MeshQuality::Standard) else { continue };
+        let export = || solidcraft_io::export_mesh_at(&b.body, solidcraft_io::MeshQuality::Standard);
+        let mesh = if display {
+            b.body.mesh(&solidcraft_kernel::display_tolerance(b.body.size()))
+                .ok().filter(|mesh| covers_faces(mesh, b.body.face_count())).or_else(|| export().ok())
+        } else {
+            export().ok()
+        };
+        let Some(m) = mesh else { continue };
         let base = out.positions.len() as u32;
         out.positions.extend_from_slice(&m.positions);
         out.normals.extend_from_slice(&m.normals);
@@ -75,6 +98,18 @@ pub fn mesh_of_step(bytes: &[u8]) -> Option<Mesh> {
         out.tri_face.extend(std::iter::repeat_n(0, m.triangles.len()));
     }
     (!out.triangles.is_empty() && out.normals.len() == out.positions.len()).then_some(out)
+}
+
+// The viewport mesher can return a partial mesh. Use the strict mesher
+// whenever the display mesh omitted a face of the original body.
+fn covers_faces(mesh: &Mesh, face_count: usize) -> bool {
+    let mut covered = vec![false; face_count];
+    for &face in &mesh.tri_face {
+        if let Some(seen) = covered.get_mut(face as usize) {
+            *seen = true;
+        }
+    }
+    !mesh.triangles.is_empty() && covered.into_iter().all(|seen| seen)
 }
 
 fn cached(key: u64, read: impl FnOnce() -> Option<Mesh>) -> Option<Arc<Mesh>> {
@@ -99,27 +134,27 @@ impl StepModels<'_> {
         match r {
             ModelRef::Embedded(id) => {
                 let m = self.project.models.iter().find(|m| m.id == *id).filter(|m| !m.step.is_empty())?;
-                Some((hash_of("embedded", &m.step), Source::Bytes(&m.step)))
+                Some((hash_of("embedded", &m.step, self.display), Source::Bytes(&m.step)))
             }
             ModelRef::Path(p) => {
                 let path = expand(p)?;
-                Some((hash_of("path", path.to_string_lossy().as_bytes()), Source::File(path)))
+                Some((hash_of("path", path.to_string_lossy().as_bytes(), self.display), Source::File(path)))
             }
         }
     }
 }
 
-fn read(s: &Source) -> Option<Mesh> {
+fn read(s: &Source, display: bool) -> Option<Mesh> {
     match s {
-        Source::Bytes(b) => mesh_of_step(b),
-        Source::File(p) => mesh_of_step(&std::fs::read(p).ok()?),
+        Source::Bytes(b) => disk::mesh(b, display, |b| mesh_step(b, display)),
+        Source::File(p) => disk::mesh(&std::fs::read(p).ok()?, display, |b| mesh_step(b, display)),
     }
 }
 
 impl Models for StepModels<'_> {
     fn mesh(&self, r: &ModelRef) -> Option<Arc<Mesh>> {
         let (key, src) = self.source(r)?;
-        cached(key, || read(&src))
+        cached(key, || read(&src, self.display))
     }
 
     /// Reads every model not yet cached, spread over the machine's cores.
@@ -145,7 +180,7 @@ impl Models for StepModels<'_> {
             for _ in 0..threads {
                 sc.spawn(|| {
                     while let Some((k, s)) = todo.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
-                        cached(*k, || read(s));
+                        cached(*k, || read(s, self.display));
                     }
                 });
             }
@@ -170,19 +205,29 @@ mod tests {
         assert!(mesh_of_step(b"not a step file").is_none());
     }
 
+    #[test]
+    fn a_viewport_mesh_must_include_each_source_face() {
+        let mut mesh = Mesh { triangles: vec![[0, 1, 2], [0, 2, 3]], tri_face: vec![0, 0], ..Mesh::default() };
+        assert!(!covers_faces(&mesh, 2));
+        mesh.tri_face[1] = 1;
+        assert!(covers_faces(&mesh, 2));
+    }
+
     /// A box written as STEP by CopperCraft's own exporter reads back as a mesh 10 x 4 x 2 mm.
     #[test]
     fn a_step_box_is_read_and_meshed() {
         let step = include_str!("../tests/box.step");
-        let m = mesh_of_step(step.as_bytes()).expect("the box reads");
-        let (mut lo, mut hi) = ([f64::MAX; 3], [f64::MIN; 3]);
-        for p in &m.positions {
-            for (k, v) in [p.x, p.y, p.z].into_iter().enumerate() {
-                lo[k] = lo[k].min(v);
-                hi[k] = hi[k].max(v);
+        for display in [false, true] {
+            let m = mesh_step(step.as_bytes(), display).expect("the box reads");
+            let (mut lo, mut hi) = ([f64::MAX; 3], [f64::MIN; 3]);
+            for p in &m.positions {
+                for (k, v) in [p.x, p.y, p.z].into_iter().enumerate() {
+                    lo[k] = lo[k].min(v);
+                    hi[k] = hi[k].max(v);
+                }
             }
+            let size = [hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]];
+            assert!((size[0] - 10.0).abs() < 1e-6 && (size[1] - 4.0).abs() < 1e-6 && (size[2] - 2.0).abs() < 1e-6, "{size:?}");
         }
-        let size = [hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]];
-        assert!((size[0] - 10.0).abs() < 1e-6 && (size[1] - 4.0).abs() < 1e-6 && (size[2] - 2.0).abs() < 1e-6, "{size:?}");
     }
 }

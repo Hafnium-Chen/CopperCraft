@@ -169,7 +169,7 @@ impl Shell {
                 self.messages.push("Pad Array places a row of pads in a footprint: open one first (right-click a component > Edit Footprint, or File > New > Library > PCB Library)".into());
                 return true;
             }
-            if command.starts_with("part.tool.") || command.starts_with("part.unit.") {
+            if command.starts_with("part.tool.") || command.starts_with("part.unit.") || command.starts_with("schlib.place.") {
                 self.messages.push("The library editor tools work in a symbol or footprint tab: open a part first (File > New > Library, or right-click a component > Edit Footprint)".into());
                 return true;
             }
@@ -191,10 +191,14 @@ impl Shell {
             return false;
         }
         match command {
-            // Altium's PCB chords in a footprint tab: P,P pad, P,L line, P,A arc.
+            // Altium's PCB chords in a footprint tab: P,P pad, P,L line, P,A arc, P,S string, P,F fill, P,R region.
             "pcb.place.pad" => drop(self.pe_command("part.tool.pad")),
             "pcb.place.line" => drop(self.pe_command("part.tool.silk")),
             "pcb.place.arc" | "pcb.place.arc.arc_edge" | "pcb.place.arc.arc_any_angle" | "pcb.place.arc.full_circle" => drop(self.pe_command("part.tool.arc")),
+            "pcb.place.string" => drop(self.pe_command("part.tool.text")),
+            "pcb.place.fill" => drop(self.pe_command("part.tool.fill")),
+            "pcb.place.solid_region" => drop(self.pe_command("part.tool.region")),
+            "pcb.place.keepout.region" => drop(self.pe_command("part.tool.keepout")),
             "pcb.place.pad_array" => {
                 self.pe_command("part.tool.pad");
                 self.pe_command("part.tool.count:4");
@@ -424,6 +428,39 @@ mod tests {
         // In a board, the same chords are the board's own again.
         s.dispatch("part.close");
         assert!(s.pe_active().is_none());
+    }
+
+    #[test]
+    fn a_footprint_tab_places_strings_fills_regions_and_keepouts() {
+        use coppercraft_model::pcb::{Kind, Layer, RegionKind};
+        let mut s = shell();
+        s.dispatch("app.new.library.pcb_library");
+        // P,S places text on the overlay; P,F a fill from two corners.
+        s.dispatch("pcb.place.string");
+        s.pe_click(pt(0, 2_000_000), true, 10_000);
+        s.dispatch("pcb.place.fill");
+        s.pe_click(pt(0, 0), true, 10_000);
+        s.pe_click(pt(1_000_000, 500_000), true, 10_000);
+        // P,R and Place > Keepout > Region take corners until a right click.
+        for (cmd, x) in [("pcb.place.solid_region", 3_000_000), ("pcb.place.keepout.region", 6_000_000)] {
+            s.dispatch(cmd);
+            for q in [pt(x, 0), pt(x + 1_000_000, 0), pt(x, 1_000_000)] {
+                s.pe_click(q, true, 10_000);
+            }
+            s.pe_click(pt(0, 0), false, 10_000);
+        }
+        let (p, _) = s.pe_active().unwrap();
+        let has = |f: &dyn Fn(&Kind) -> bool| p.footprint.items.iter().any(|i| f(&i.kind));
+        assert!(has(&|k| matches!(k, Kind::Text(t) if t.layer == Layer::TopOverlay && t.text == "Text")));
+        assert!(has(&|k| matches!(k, Kind::Fill { layer: Layer::Copper(0), .. })));
+        assert!(has(&|k| matches!(k, Kind::Region { kind: RegionKind::Copper, layer: Layer::Copper(0), .. })));
+        assert!(has(&|k| matches!(k, Kind::Region { kind: RegionKind::KeepOut, layer: Layer::KeepOut, .. })));
+        // The new keepout is selected, so Delete removes it.
+        let n = p.footprint.items.len();
+        s.dispatch("edit.delete");
+        let p = s.pe_active().unwrap().0;
+        assert_eq!(p.footprint.items.len(), n - 1);
+        assert!(!p.footprint.items.iter().any(|i| matches!(i.kind, Kind::Region { kind: RegionKind::KeepOut, .. })));
     }
 
     #[test]

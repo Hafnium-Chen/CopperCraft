@@ -151,7 +151,7 @@ impl Shell {
                 self.wizard_create();
             } else if let Some(k) = c.strip_prefix("k:") {
                 self.press_run(k);
-            } else if self.dock_dev(&c) || self.bpaste_dev(&c) || self.stitch_dev(&c) || self.pad_array_dev(&c) || self.dim_dev(&c) || self.align_dev(&c) || self.panelize_dev(&c) {
+            } else if self.dock_dev(&c) || self.bpaste_dev(&c) || self.page_dev(&c) || self.stitch_dev(&c) || self.pad_array_dev(&c) || self.dim_dev(&c) || self.align_dev(&c) || self.panelize_dev(&c) {
             } else if let Some((how, rest)) = c.split_once(':').filter(|(h, _)| *h == "drag" || *h == "hold") {
                 let Some((a, b)) = rest.split_once('>').and_then(|(a, b)| Some((point(a)?, point(b)?))) else { continue };
                 self.drag_begin(a, tol);
@@ -241,7 +241,8 @@ impl Shell {
             self.pn_dev();
             return;
         }
-        if self.dev.frame < 5 {
+        // A 3D timing run counts its frames once the models are in.
+        if self.dev.frame < 5 || super::view3d::loading() {
             return;
         }
         let now = std::time::Instant::now();
@@ -319,7 +320,14 @@ impl Shell {
                 if canvas == "none" { why } else { "" },
                 stats(&mut f.op)
             );
-            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            // A timing run with COPPERCRAFT_SHOT ends with a picture of what it timed.
+            match self.dev.shot.take() {
+                Some(path) => {
+                    shoot(ctx, path);
+                    ctx.request_repaint();
+                }
+                None => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            }
         }
     }
 
@@ -373,19 +381,25 @@ impl Shell {
                 shot_deadline(), self.dev.frame, self.dev.raw.as_ref().map(|r| r.1), self.dev.clicks.len(), self.dev.clicks.first(), self.dev.held, self.dev.quiet
             );
         }
-        if (late || self.dev.frame >= 10.max(self.dev.quiet + 5))
+        // A shot of the 3D view waits for its models, which arrive in the background.
+        if (late || (self.dev.frame >= 10.max(self.dev.quiet + 5) && !super::view3d::loading()))
             && let Some(path) = self.dev.shot.take()
         {
-            let ctx2 = ctx.clone();
-            let save = move |img: std::sync::Arc<egui::ColorImage>| {
-                let [w, h] = img.size;
-                let bytes: Vec<u8> = img.pixels.iter().flat_map(|c| c.to_array()).collect();
-                image::save_buffer(&path, &bytes, w as u32, h as u32, image::ColorType::Rgba8).expect("write screenshot");
-                ctx2.send_viewport_cmd(egui::ViewportCommand::Close);
-            };
-            ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::ScreenshotCallback::new(save)));
+            shoot(ctx, path);
         }
     }
+}
+
+/// Save the next painted frame to `path`, then close the app.
+fn shoot(ctx: &egui::Context, path: String) {
+    let ctx2 = ctx.clone();
+    let save = move |img: std::sync::Arc<egui::ColorImage>| {
+        let [w, h] = img.size;
+        let bytes: Vec<u8> = img.pixels.iter().flat_map(|c| c.to_array()).collect();
+        image::save_buffer(&path, &bytes, w as u32, h as u32, image::ColorType::Rgba8).expect("write screenshot");
+        ctx2.send_viewport_cmd(egui::ViewportCommand::Close);
+    };
+    ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::ScreenshotCallback::new(save)));
 }
 
 impl Shell {
