@@ -441,7 +441,8 @@ impl Shell {
                 return;
             };
             let v = &project.variants[r.sel];
-            let Some(c) = project.sch_components().map(|(_, c)| c).find(|c| c.designator == d) else { return };
+            let parts = coppercraft_connect::channels::parts(project).project;
+            let Some(c) = parts.sch_components().map(|(_, c)| c).find(|c| c.designator == d) else { return };
             ui.separator();
             ui.horizontal(|ui| {
                 ui.strong(format!("{d} in {}", v.name));

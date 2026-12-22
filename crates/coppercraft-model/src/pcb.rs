@@ -28,8 +28,11 @@ pub enum Layer {
 
 impl Layer {
     /// Footprint courtyards (the area a part needs, body or pads plus 0.25 mm) live on Mechanical 15,
-    /// as in Altium's IPC footprint wizard. A bottom-side part's courtyard is on the bottom.
+    /// as in Altium's IPC footprint wizard. It pairs with Mechanical 16: a part on the bottom
+    /// shows its courtyard there ([`Layer::paired_mechanical`]).
     pub const COURTYARD: Layer = Layer::Mechanical(15);
+    /// The courtyard layer of bottom-side parts.
+    pub const BOTTOM_COURTYARD: Layer = Layer::Mechanical(16);
     /// A line on Mechanical 14 in a footprint marks where the board edge goes (the front of an
     /// edge connector such as USB-C): such a part may overhang the outline.
     pub const BOARD_EDGE: Layer = Layer::Mechanical(14);
@@ -39,6 +42,22 @@ impl Layer {
     /// Marks that go into the board outline (profile) Gerber beside the outline itself, such as
     /// the V-score lines and "V-CUT" text JLCPCB asks for there; Mechanical 10.
     pub const OUTLINE_MARKS: Layer = Layer::Mechanical(10);
+
+    /// Altium's component layer pairs for mechanical layers: the courtyards. Any other layer is
+    /// returned as is. Every place that flips a part to the other side applies this.
+    pub fn paired_mechanical(self) -> Layer {
+        match self {
+            Layer::COURTYARD => Layer::BOTTOM_COURTYARD,
+            Layer::BOTTOM_COURTYARD => Layer::COURTYARD,
+            l => l,
+        }
+    }
+
+    /// Either courtyard layer. A footprint imported from a file that drew a bottom part's
+    /// courtyard unpaired holds it on the other one.
+    pub fn is_courtyard(self) -> bool {
+        matches!(self, Layer::COURTYARD | Layer::BOTTOM_COURTYARD)
+    }
 
     pub fn is_copper(self) -> bool {
         matches!(self, Layer::Copper(_) | Layer::Plane(_) | Layer::MultiLayer)

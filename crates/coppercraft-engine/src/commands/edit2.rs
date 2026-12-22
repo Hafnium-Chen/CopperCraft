@@ -654,7 +654,7 @@ fn pack_rows(boxes: &[(Sel, Rect)], x0: i64, y0: i64, w: i64, h: i64, gap: i64) 
     Ok(moves)
 }
 
-cmd!(PCB_ARRANGE_SHEET, "pcb.arrange.by_sheet", "Arrange By Sheet", "Tools > Component Placement > Arrange Within Room, one room per schematic sheet: group the board's parts by the sheet they are drawn on. Each sheet gets a room named after it (an existing room of that name is reused and its bounding box filled; otherwise a new room is made, sized to fit and laid in a row to the right of the board, `gap` apart, default 2mm). The parts are packed into their room, largest first. Locked parts stay put. Refuses when parts do not fit an existing room. Parts not on any sheet are left alone.", edits: true,
+cmd!(PCB_ARRANGE_SHEET, "pcb.arrange.by_sheet", "Arrange By Sheet", "Tools > Component Placement > Arrange Within Room, one room per schematic sheet: group the board's parts by the sheet they are drawn on. Each sheet gets a room named after it, and a sheet used several times gets one for each channel, such as `Amp.2` (an existing room of that name is reused and its bounding box filled; otherwise a new room is made, sized to fit and laid in a row to the right of the board, `gap` apart, default 2mm). The parts are packed into their room, largest first. Locked parts stay put. Refuses when parts do not fit an existing room. Parts not on any sheet are left alone.", edits: true,
     example: json!({"board": 0, "gap": "2mm"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -667,12 +667,12 @@ cmd!(PCB_ARRANGE_SHEET, "pcb.arrange.by_sheet", "Arrange By Sheet", "Tools > Com
         // Sheet of each designator (the first sheet it is drawn on), in sheet order.
         let mut groups: Vec<(String, Vec<Sel>, Vec<Sel>)> = vec![];
         let mut seen: Vec<String> = vec![];
-        for sheet in &s.project.sheets {
-            let masked = sch::masked(sheet);
+        let design = coppercraft_connect::channels::expand(&s.project); // without masked parts
+        for (sheet, inst) in design.project.sheets.iter().zip(&design.instances) {
             let (mut free, mut locked) = (vec![], vec![]);
             for item in &sheet.items {
                 let sch::Kind::Component(c) = &item.kind else { continue };
-                if masked.contains(&item.id) || seen.contains(&c.designator) { continue }
+                if seen.contains(&c.designator) { continue }
                 seen.push(c.designator.clone());
                 if let Some(bc) = s.project.boards[a.board].components.iter().find(|bc| bc.designator == c.designator) {
                     let sel = Sel::Board { board: a.board, id: bc.id.0 };
@@ -680,9 +680,10 @@ cmd!(PCB_ARRANGE_SHEET, "pcb.arrange.by_sheet", "Arrange By Sheet", "Tools > Com
                 }
             }
             if !free.is_empty() {
-                groups.push((sheet.name.clone(), free, locked));
+                groups.push((format!("{}{}", sheet.name, inst.suffix), free, locked));
             }
         }
+        drop(design);
         if groups.is_empty() {
             return Err(Error::Refused("no board parts belong to a schematic sheet; run pcb.update_from_schematic first".into()));
         }

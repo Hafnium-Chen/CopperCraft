@@ -1,0 +1,180 @@
+//! Multi-channel designs: which board part is which channel's part, and pin references to parts
+//! drawn once but used several times (R1 on the sheet; R1.1, R1.2 on the board).
+
+use crate::{Error, Session};
+use coppercraft_connect::channels::{self, linked_item};
+use coppercraft_model::{Id, Project, pcb, sch};
+use std::collections::BTreeMap;
+
+/// A part the board should have, with the name its channel gives it.
+pub(super) struct Want {
+    pub part: sch::Component,
+    /// Where it belongs on the board: its drawn sheet, then the channel.
+    pub block: (usize, usize),
+    /// The designator on the sheet: R1 for R1.2.
+    pub drawn: String,
+    /// Whether its sheet is there more than once.
+    pub channel: bool,
+    /// See [`channels::Design::link`].
+    pub link: String,
+}
+
+/// Every part of the compiled design once, by sheet, channel and designator.
+pub(super) fn wanted(design: &channels::Design) -> Vec<Want> {
+    let mut out: Vec<Want> = vec![];
+    let mut seen = std::collections::HashSet::new();
+    for (si, (sheet, inst)) in design.project.sheets.iter().zip(&design.instances).enumerate() {
+        for item in &sheet.items {
+            let sch::Kind::Component(c) = &item.kind else { continue };
+            if seen.insert(c.designator.clone()) {
+                let drawn = c.designator.strip_suffix(inst.suffix.as_str()).unwrap_or(&c.designator).to_string();
+                out.push(Want { part: c.clone(), block: (inst.sheet, si), drawn, channel: !inst.suffix.is_empty(), link: design.link(si, item.id) });
+            }
+        }
+    }
+    out.sort_by_cached_key(|w| (w.block, coppercraft_model::designator_key(&w.part.designator)));
+    out
+}
+
+/// A link without the channel numbers, which `Repeat(X, 1, 2)` renamed to plain `X` loses.
+fn symbols_of(link: &str) -> String {
+    let Some((path, item)) = link.rsplit_once('/') else { return link.to_string() };
+    format!("{}/{item}", path.split('/').map(|s| s.rsplit_once(':').filter(|x| x.0 != "channel").map_or(s, |x| x.0)).collect::<Vec<_>>().join("/"))
+}
+
+/// Give the board's parts the names and links of the channels they belong to, before parts are
+/// added and removed. A part is found by its link, then by designator; a part of a sheet that was
+/// used once becomes its first channel's, and the other way round, keeping its place. Returns the
+/// renames, and the parts of channels that are gone (another part may have their name now).
+pub(super) fn follow(b: &mut pcb::Board, wanted: &[Want]) -> (Vec<(String, String)>, Vec<Id>) {
+    if !wanted.iter().any(|w| w.channel) && !b.components.iter().any(|c| linked_item(&c.unique_id).is_some()) {
+        return Default::default();
+    }
+    let mut is: Vec<Option<usize>> = vec![None; b.components.len()]; // the wanted part each one is
+    let mut has = vec![false; wanted.len()];
+    let mut claim = |rule: &dyn Fn(&pcb::Component, &Want) -> bool| {
+        for (w, want) in wanted.iter().enumerate() {
+            if !has[w] && let Some(k) = (0..is.len()).find(|&k| is[k].is_none() && rule(&b.components[k], want)) {
+                (is[k], has[w]) = (Some(w), true);
+            }
+        }
+    };
+    claim(&|c, w| c.unique_id == w.link);
+    claim(&|c, w| c.designator == w.part.designator);
+    claim(&|c, w| linked_item(&c.unique_id).is_some() && symbols_of(&c.unique_id) == symbols_of(&w.link));
+    claim(&|c, w| w.channel && c.designator == w.drawn && linked_item(&c.unique_id).is_none());
+    let (mut renames, mut gone) = (vec![], vec![]);
+    for (k, w) in is.iter().enumerate() {
+        let c = &b.components[k];
+        let linked = linked_item(&c.unique_id).is_some();
+        match w.map(|w| &wanted[w]) {
+            Some(w) => {
+                let link = if w.channel { w.link.clone() } else if linked { String::new() } else { c.unique_id.clone() };
+                if c.designator != w.part.designator {
+                    renames.push((c.designator.clone(), w.part.designator.clone()));
+                    super::edit2::rename(&mut b.components[k], w.part.designator.clone());
+                }
+                if b.components[k].unique_id != link {
+                    b.components[k].unique_id = link;
+                }
+            }
+            None if linked || wanted.iter().any(|w| w.channel && w.part.designator == c.designator) => gone.push(c.id),
+            None => {}
+        }
+    }
+    (renames, gone)
+}
+
+/// Carry renamed board parts into the variants. An entry for a part that is now in several
+/// channels goes to each of them.
+pub(super) fn follow_variants(p: &mut Project, renames: &[(String, String)], wanted: &[Want]) {
+    let to: BTreeMap<&str, Vec<String>> = renames.iter().map(|(from, to)| {
+        let all: Vec<String> = wanted.iter().filter(|w| w.channel && w.drawn == *from).map(|w| w.part.designator.clone()).collect();
+        (from.as_str(), if all.is_empty() { vec![to.clone()] } else { all })
+    }).collect();
+    if to.is_empty() {
+        return;
+    }
+    let of = |d: &str| to.get(d).cloned().unwrap_or_else(|| vec![d.to_string()]);
+    for v in &mut p.variants {
+        v.not_fitted = v.not_fitted.iter().flat_map(|d| of(d)).collect();
+        v.overrides = v.overrides.iter().flat_map(|(d, q)| of(d).into_iter().map(|d| (d, q.clone()))).collect();
+    }
+}
+
+/// The drawn part `designator` means on the sheets: itself, or R1 for the channel name R1.2.
+pub(super) fn drawn(p: &Project, designator: &str) -> String {
+    if p.sch_components().any(|(_, c)| c.designator == designator) {
+        return designator.to_string();
+    }
+    channels::expand(p).drawn_names().remove(designator).unwrap_or_else(|| designator.to_string())
+}
+
+/// Why there is no component `designator` in the schematic, naming its channels or drawn part.
+pub(super) fn no_component(p: &Project, designator: &str, or: &str) -> Error {
+    let names = channels::names(p, designator);
+    let d = drawn(p, designator);
+    Error::Refused(if names.iter().any(|n| n != designator) {
+        format!("{designator} is on a sheet used {} times, so it is {}: name one of those", names.len(), names.join(", "))
+    } else if d != designator {
+        format!("{designator} is one channel of {d}, which is drawn once for all of them: change {d}")
+    } else {
+        or.to_string()
+    })
+}
+
+/// The board part of a pad reference such as "R1.2", or "R1.2.1" for pad 1 of channel part R1.2.
+pub(crate) fn part_index(b: &pcb::Board, designator: &str, pad: &str) -> Result<usize, Error> {
+    let at = |d: &str| b.components.iter().position(|c| c.designator == d);
+    if let Some(i) = at(designator) {
+        return Ok(i);
+    }
+    let whole = format!("{designator}.{pad}");
+    let channels: Vec<&str> = b.components.iter().map(|c| c.designator.as_str()).filter(|d| d.strip_prefix(designator).is_some_and(|r| r.starts_with('.'))).collect();
+    Err(Error::Refused(if at(&whole).is_some() {
+        format!("{whole} is a part (one channel of {designator}), not a pad: write {whole}.1 for its pad 1")
+    } else if let Some(first) = channels.first() {
+        format!("{designator} is on the board once for each channel ({}): write {first}.{pad} for pad {pad} of {first}", channels.join(", "))
+    } else {
+        format!("no component {designator} on the board (update the PCB first)")
+    }))
+}
+
+/// Refuse to go on when a repeated sheet symbol makes no sense.
+pub(super) fn sound(design: &channels::Design) -> Result<(), Error> {
+    match design.issues.first() {
+        Some(i) => Err(Error::Refused(format!("{}: {}", i.message, i.fix))),
+        None => Ok(()),
+    }
+}
+
+/// What a change of `from` to `to` on the board means for the drawn part, or why it means nothing.
+/// `None` when the board only needs Update PCB.
+pub(super) fn drawn_rename(names: &BTreeMap<String, String>, from: &str, to: &str) -> Option<Result<(String, String), String>> {
+    let Some(d) = names.get(from) else { return Some(Ok((from.into(), to.into()))) };
+    if to == d {
+        return None;
+    }
+    Some(match to.strip_suffix(&from[d.len()..]).filter(|t| !t.is_empty()) {
+        Some(t) => Ok((d.clone(), t.to_string())),
+        None => Err(format!("{from} is called {to} on the board, but one channel of {d} cannot have a name of its own: rename {d} on the sheet, then run Update PCB")),
+    })
+}
+
+/// [`drawn_rename`] for a list: one rename for each drawn part, and the reasons for the rest.
+pub(super) fn drawn_renames(s: &Session, pairs: Vec<(String, String)>) -> (Vec<(String, String)>, Vec<String>) {
+    let names = channels::expand(&s.project).drawn_names();
+    let (mut out, mut why): (Vec<(String, String)>, Vec<String>) = (vec![], vec![]);
+    for (from, to) in pairs {
+        match drawn_rename(&names, &from, &to) {
+            None => {}
+            Some(Err(e)) => why.push(e),
+            Some(Ok(pair)) => match out.iter().find(|p| p.0 == pair.0) {
+                Some(p) if p.1 != pair.1 => why.push(format!("the channels of {} have different names on the board ({} and {}), so only {} is taken", p.0, p.1, pair.1, p.1)),
+                Some(_) => {}
+                None => out.push(pair),
+            },
+        }
+    }
+    (out, why)
+}

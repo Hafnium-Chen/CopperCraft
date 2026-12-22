@@ -43,7 +43,7 @@ fn parts(b: &Board) -> Vec<Part> {
             let mut cy = Rect::EMPTY;
             for i in &c.footprint.items {
                 if let pcb::Kind::Track { layer, a, b, .. } = &i.kind
-                    && *layer == Layer::COURTYARD
+                    && layer.is_courtyard()
                 {
                     cy.add(*a);
                     cy.add(*b);

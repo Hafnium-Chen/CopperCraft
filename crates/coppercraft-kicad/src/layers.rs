@@ -142,6 +142,8 @@ impl LayerMap {
                     "Edge.Cuts".into()
                 } else if Layer::Mechanical(n) == Layer::COURTYARD {
                     f("F.CrtYd", "B.CrtYd")
+                } else if Layer::Mechanical(n) == Layer::BOTTOM_COURTYARD {
+                    f("B.CrtYd", "F.CrtYd")
                 } else {
                     format!("User.{}", n.clamp(1, 9))
                 }
