@@ -293,10 +293,14 @@ cmd!(REMOVE_UNUSED, "pcb.tools.remove_unused_pad_shapes", "Remove Unused Pad Sha
         if cands.is_empty() {
             return Err(Error::Refused(if a.all { "the board has no vias or through-hole pads".into() } else { "select vias, through-hole pads or components first (or give `all: true`)".into() }));
         }
-        let mut found = vec![];
+        let mut found: Vec<pcb::Stripped> = vec![];
         for (id, pad, net, at, r, layers) in cands {
             let bare: Vec<pcb::Layer> = layers.into_iter().filter(|l| !joined(b, *l, net, at, r)).collect();
-            found.push(pcb::Stripped { id, pad, layers: bare });
+            // Pads of a part that share a name share one entry: only what is bare on all of them.
+            match found.iter_mut().find(|x| x.id == id && x.pad == pad) {
+                Some(x) => x.layers.retain(|l| bare.contains(l)),
+                None => found.push(pcb::Stripped { id, pad, layers: bare }),
+            }
         }
         let removed: usize = found.iter().map(|x| x.layers.len()).sum();
         let objects = found.iter().filter(|x| !x.layers.is_empty()).count();
@@ -522,6 +526,29 @@ mod tests {
         assert_eq!(back.boards[0].stripped, s.project.boards[0].stripped);
         s.run("pcb.tools.remove_unused_pad_shapes", json!({"all": true, "restore": true})).unwrap();
         assert_eq!(inner_flashes(&s), before);
+    }
+
+    #[test]
+    fn pads_sharing_a_name_keep_a_layer_any_of_them_uses() {
+        let mut s = Session::default();
+        s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+        s.run("pcb.stackup", json!({"board": 0, "layers": 4})).unwrap();
+        for x in ["0mm", "5mm"] {
+            s.run("pcb.place.pad", json!({"board": 0, "at": [x, 0], "size": ["1.5mm", "1.5mm"], "hole": "0.8mm", "name": "1", "net": "VIN"})).unwrap();
+        }
+        // The two pads as one part's, with a track on In1 at the first only.
+        let id = s.project.boards[0].items[0].id;
+        let b: &mut pcb::Board = &mut s.project.boards[0];
+        let items = std::mem::take(&mut b.items);
+        let mut comp = (*usb_led().project.boards[0].components[0]).clone();
+        comp.id = id;
+        comp.placement = Default::default();
+        comp.footprint.items = items.iter().map(|i| (**i).clone()).collect();
+        b.components.push(comp.into());
+        s.run("pcb.place.line", json!({"board": 0, "layer": 1, "points": [[0, 0], [0, "3mm"]], "width": "0.2mm", "net": "VIN"})).unwrap();
+        s.run("pcb.tools.remove_unused_pad_shapes", json!({"all": true})).unwrap();
+        let left = s.project.boards[0].stripped_layers(id, Some("1"));
+        assert_eq!(left, [pcb::Layer::Copper(2)]);
     }
 
     #[test]
