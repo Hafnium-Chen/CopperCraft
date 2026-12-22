@@ -9,7 +9,11 @@ use coppercraft_model::Param;
 /// `package` is the supplier's text (`0603`, `SOT-23-5`, `SOIC-8_3.9x4.9x1.27P`); `category`
 /// its type (`Chip Resistor - Surface Mount`, `Voltage Regulators - ...`).
 pub fn from_package(package: &str, category: &str) -> Option<Part> {
-    let token = package.trim().split(['_', ' ', '(']).next()?.to_ascii_uppercase();
+    let mut token = package.trim().split(['_', ' ', '(']).next()?.to_ascii_uppercase();
+    // A maker's suffix after the pin count (Torex SOT-23-3L, SOT-23-5L) names the same land pattern.
+    if token.starts_with("SOT-23-") && token.ends_with(|c: char| c.is_ascii_alphabetic()) {
+        token.pop();
+    }
     let cat = category.to_ascii_lowercase();
     let pins = |t: &str, prefix: &str| t.strip_prefix(prefix)?.parse::<usize>().ok();
     let pre = if cat.contains("transistor") || cat.contains("mosfet") { "Q" } else { "U" };
@@ -75,6 +79,9 @@ mod tests {
         assert_eq!(from_package("SOT-23", "MOSFETs").unwrap().prefix, "Q");
         assert_eq!(from_package("SOT-223", "LDO").unwrap().symbol.pins.len(), 3);
         assert_eq!(from_package("SOIC-8_3.9x4.9x1.27P", "Op Amps").unwrap().symbol.pins.len(), 8);
+        // Torex's SOT-23-3L and the like are the same land pattern.
+        assert_eq!(from_package("SOT-23-3L", "LDO").unwrap().footprint.name, "SOT-23-3");
+        assert_eq!(from_package("SOT-23-5L", "LDO").unwrap().footprint.name, "SOT-23-5");
         assert!(from_package("0603", "Crystals").is_none());
         assert!(from_package("QFN-48", "MCU").is_none());
     }

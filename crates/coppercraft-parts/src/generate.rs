@@ -260,22 +260,13 @@ pub(crate) fn pin1_marker(it: &mut Items, outer_x: f64, y: f64) {
 }
 
 /// SOT-23-3, -5 or -6 (0.95 mm pitch). Pin 1 top left, counting down the left side then up the right.
+/// The pads come from the IPC-7351 generator (`ipc::generate("sot23")`), so this and the
+/// `part.footprint.generate` route give the same land pattern for the same package; only the
+/// name stays the short `SOT-23-N`.
 pub fn sot23(pins: usize) -> Footprint {
-    let (x, pw, ph, p) = if pins == 3 { (0.9375, 1.475, 0.6, 0.95) } else { (1.1375, 1.325, 0.6, 0.95) };
-    let mut it = Items::default();
-    let pads: Vec<(&str, f64, f64)> = match pins {
-        3 => vec![("1", -x, p), ("2", -x, -p), ("3", x, 0.0)],
-        5 => vec![("1", -x, p), ("2", -x, 0.0), ("3", -x, -p), ("4", x, -p), ("5", x, p)],
-        6 => vec![("1", -x, p), ("2", -x, 0.0), ("3", -x, -p), ("4", x, -p), ("5", x, 0.0), ("6", x, p)],
-        _ => panic!("sot23 pins must be 3, 5 or 6"),
-    };
-    for (n, px, py) in &pads {
-        it.add(smd(n, mms(*px, *py), mms(pw, ph)));
-    }
-    it.line((-0.65, 1.55), (0.65, 1.55));
-    it.line((-0.65, -1.55), (0.65, -1.55));
-    pin1_marker(&mut it, -x - pw / 2.0, p);
-    it.finish(&format!("SOT-23-{pins}"), &format!("SOT-23, {pins} pins, 0.95 mm pitch"), 2.4)
+    let (mut fp, _) = crate::ipc::generate("sot23", &serde_json::json!({ "pins": pins })).unwrap_or_else(|e| panic!("sot23 pins must be 3, 5 or 6: {e}"));
+    fp.name = format!("SOT-23-{pins}");
+    fp
 }
 
 /// Two rows of pads, pin 1 top left, counting down the left and up the right.

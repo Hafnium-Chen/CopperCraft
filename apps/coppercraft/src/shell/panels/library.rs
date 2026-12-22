@@ -18,7 +18,7 @@ fn default_value(part: &coppercraft_parts::Part) -> String {
 
 /// Resistors, capacitors, inductors and ferrites: parts whose value is chosen when placing.
 fn passive(prefix: &str) -> bool {
-    matches!(prefix, "R" | "C" | "L" | "FB")
+    coppercraft_parts::kind_of_prefix(prefix).passive
 }
 
 /// Verified, Reference-checked or Unverified, from the part's trust fields.
@@ -99,6 +99,7 @@ impl Shell {
                 ask_supplier = true;
             }
         });
+        self.pn_filters(ui);
         if ask_supplier && !self.opts.search.trim().is_empty() {
             let q = self.opts.search.clone();
             self.pn.sup_query = q.clone();
@@ -110,15 +111,24 @@ impl Shell {
         };
         // The search runs when the text or the library changes, not every frame (the library can hold tens of thousands of parts).
         let lib = &self.session.library;
-        if self.pn.lib_hits.as_ref().is_none_or(|(q, n, _)| *q != self.opts.search || *n != lib.parts.len()) {
-            self.pn.lib_hits = Some((self.opts.search.clone(), lib.parts.len(), lib.hits(&self.opts.search)));
+        let key = format!("{}\u{1}{:?}", self.opts.search, self.pn.lib_filter);
+        if self.pn.lib_hits.as_ref().is_none_or(|(q, n, _)| *q != key || *n != lib.parts.len()) {
+            self.pn.lib_hits = Some((key, lib.parts.len(), lib.hits_filtered(&self.opts.search, &self.pn.lib_filter)));
+        }
+        if self.pn.lib_dups.as_ref().is_none_or(|(n, _)| *n != lib.parts.len()) {
+            self.pn.lib_dups = Some((lib.parts.len(), lib.duplicate_mpns()));
         }
         const SHOWN: usize = 300;
         let hits = self.pn.lib_hits.as_ref().map(|h| h.2.as_slice()).unwrap_or_default();
         let scope = self.pn.lib_scope.clone();
         let in_scope: Vec<usize> = hits.iter().copied().filter(|&i| scope.is_empty() || self.session.part_source(&lib.parts[i].id) == scope).collect();
         let total = in_scope.len();
-        let found: Vec<coppercraft_parts::Part> = in_scope.iter().take(SHOWN).map(|&i| lib.parts[i].clone()).collect();
+        let mut found: Vec<coppercraft_parts::Part> = in_scope.iter().take(SHOWN).map(|&i| lib.parts[i].clone()).collect();
+        let folder = |s: &coppercraft_engine::Session, p: &coppercraft_parts::Part| format!("{} / {}", s.part_source(&p.id), p.category());
+        if self.pn.lib_tree {
+            let sess = &self.session;
+            found.sort_by_cached_key(|p| folder(sess, p));
+        }
         let more = if total > SHOWN { format!(" Showing the first {SHOWN}; type more to narrow.") } else { String::new() };
         let mut sources: Vec<String> = vec!["Built-in".into(), "Project".into()];
         sources.extend(self.session.pinned.values().map(|(l, _)| l.clone()));
@@ -140,7 +150,22 @@ impl Shell {
         let (mut place, mut dragging, mut edit_fp) = (None, None, None);
         let list_h = (ui.available_height() - 330.0).max(220.0);
         egui::ScrollArea::vertical().id_salt("lib_list").max_height(list_h).auto_shrink([false, true]).show(ui, |ui| {
+            let mut group = String::new();
             for part in &found {
+                if self.pn.lib_tree {
+                    let f = folder(&self.session, part);
+                    if f != group {
+                        let n = found.iter().filter(|q| folder(&self.session, q) == f).count();
+                        let shut = self.pn.lib_closed.contains(&f);
+                        if ui.selectable_label(false, RichText::new(format!("{} {f} ({n})", if shut { "\u{25b6}" } else { "\u{25bc}" })).strong()).clicked() && !self.pn.lib_closed.remove(&f) {
+                            self.pn.lib_closed.insert(f.clone());
+                        }
+                        group = f;
+                    }
+                    if self.pn.lib_closed.contains(&group) {
+                        continue;
+                    }
+                }
                 let (badge, colour, why) = trust(part);
                 let on = self.pn.lib_pick.as_deref() == Some(part.id.as_str()) || placing.as_deref() == Some(part.id.as_str());
                 let r = ui
@@ -151,6 +176,9 @@ impl Shell {
                         resp.on_hover_text(format!("{badge}: {why}"));
                         if ui.add(egui::Label::new(RichText::new(&part.footprint.name).weak()).sense(Sense::click())).on_hover_text("Double-click to edit this footprint").double_clicked() {
                             edit_fp = Some(part.id.clone());
+                        }
+                        if !part.mpn.trim().is_empty() && self.pn.lib_dups.as_ref().is_some_and(|d| d.1.contains(&part.mpn.trim().to_lowercase())) {
+                            ui.label(RichText::new("dup MPN").small().color(Color32::from_rgb(0xe0, 0x90, 0x30))).on_hover_text("Another part with a different id has this MPN");
                         }
                         let src = self.session.part_source(&part.id);
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -198,6 +226,43 @@ impl Shell {
             return;
         };
         self.pn_part_details(ui, &part);
+    }
+
+    /// Category, package, trust and MPN filters under the search box.
+    fn pn_filters(&mut self, ui: &mut Ui) {
+        use coppercraft_parts::Trust;
+        const CATS: [&str; 11] = ["Resistor", "Capacitor", "Inductor", "Ferrite", "Diode", "Transistor", "IC", "Crystal", "Connector", "Switch", "Fuse"];
+        let f = &mut self.pn.lib_filter;
+        ui.horizontal_wrapped(|ui| {
+            let cat = if f.category.is_empty() { "Any kind".to_string() } else { f.category.clone() };
+            egui::ComboBox::from_id_salt("lib-filter-cat").selected_text(cat).show_ui(ui, |ui| {
+                ui.selectable_value(&mut f.category, String::new(), "Any kind");
+                for c in CATS {
+                    ui.selectable_value(&mut f.category, c.to_string(), c);
+                }
+            });
+            ui.add(egui::TextEdit::singleline(&mut f.package).hint_text("Package").desired_width(70.0)).on_hover_text("A word of the footprint name: 0603, SOIC, QFN");
+            let t = match f.trust {
+                None => "Any status",
+                Some(Trust::Verified) => "Verified",
+                Some(Trust::ReferenceChecked) => "Reference-checked",
+                Some(Trust::Unverified) => "Unverified",
+            };
+            egui::ComboBox::from_id_salt("lib-filter-trust").selected_text(t).show_ui(ui, |ui| {
+                ui.selectable_value(&mut f.trust, None, "Any status");
+                ui.selectable_value(&mut f.trust, Some(Trust::Verified), "Verified");
+                ui.selectable_value(&mut f.trust, Some(Trust::ReferenceChecked), "Reference-checked");
+                ui.selectable_value(&mut f.trust, Some(Trust::Unverified), "Unverified");
+            });
+            let mut m = f.has_mpn == Some(true);
+            if ui.checkbox(&mut m, "Has MPN").changed() {
+                f.has_mpn = m.then_some(true);
+            }
+            ui.checkbox(&mut self.pn.lib_tree, "Folders").on_hover_text("Group the list into Source / Kind folders");
+            if !f.is_empty() && ui.small_button("Clear").clicked() {
+                *f = Default::default();
+            }
+        });
     }
 
     /// The Libraries section: pinned git libraries, with Add, Update (shows the change first, then Apply) and Remove.
