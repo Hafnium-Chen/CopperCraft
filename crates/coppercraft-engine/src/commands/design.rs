@@ -308,7 +308,7 @@ cmd!(PCB_UPDATE, "pcb.update_from_schematic", "Update PCB Document", "Bring the 
         // has nothing to put on the board; it is listed in the answer instead.
         let mut no_footprint = vec![];
         wants.retain(|w| {
-            let symbol_only = super::choosefp::chosen(s, &w.part).is_none() && s.library.get(&w.part.lib_ref).is_some_and(|p| p.symbol_only());
+            let symbol_only = super::choosefp::chosen_id(&w.part).is_none() && s.library.get(&w.part.lib_ref).is_some_and(|p| p.symbol_only());
             if symbol_only { no_footprint.push(w.part.designator.clone()) }
             !symbol_only
         });
@@ -317,7 +317,12 @@ cmd!(PCB_UPDATE, "pcb.update_from_schematic", "Update PCB Document", "Bring the 
         let mut footprints = vec![];
         let mut model_warnings: Vec<String> = vec![];
         for c in &wanted {
-            let part = super::choosefp::chosen(s, c).or_else(|| s.library.get(&c.lib_ref)).ok_or_else(|| Error::Refused(format!("{}: part `{}` is not in the library", c.designator, c.lib_ref)))?.clone();
+            // A chosen footprint is never quietly swapped for the part's own.
+            let part = match super::choosefp::chosen_id(c) {
+                Some(id) => s.library.get(id).ok_or_else(|| Error::Refused(format!("{}: its footprint was chosen from library part `{id}`, which is not in the library; add the library that has it (library.add), or choose another footprint (sch.tools.footprint_manager.set)", c.designator)))?,
+                None => s.library.get(&c.lib_ref).ok_or_else(|| Error::Refused(format!("{}: part `{}` is not in the library", c.designator, c.lib_ref)))?,
+            }
+            .clone();
             let (fp, warning) = super::part_3d::footprint_with_model(s, &part);
             model_warnings.extend(warning);
             footprints.push(fp);
