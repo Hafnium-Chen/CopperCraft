@@ -495,7 +495,7 @@ impl Shell {
                             .max_height((body_height - 16.0).max(1.0))
                             .min_scrolled_height(0.0)
                             .auto_shrink([false, false])
-                            .show(ui, |ui| {
+                            .show(ui, |ui| ui.vertical(|ui| {
                                 for (group, pages) in TREE {
                                     egui::CollapsingHeader::new(RichText::new(group).strong()).default_open(true).show(ui, |ui| {
                                         for (page, label) in pages {
@@ -505,7 +505,7 @@ impl Shell {
                                         }
                                     });
                                 }
-                            });
+                            }));
                     });
                     ui.separator();
                     egui::ScrollArea::both()
@@ -513,7 +513,7 @@ impl Shell {
                         .max_height(body_height)
                         .min_scrolled_height(0.0)
                         .auto_shrink([false, false])
-                        .show(ui, |ui| self.prefs_page(ui, &mut p));
+                        .show(ui, |ui| ui.vertical(|ui| self.prefs_page(ui, &mut p)));
                 });
                 ui.separator();
                 ui.horizontal(|ui| {
