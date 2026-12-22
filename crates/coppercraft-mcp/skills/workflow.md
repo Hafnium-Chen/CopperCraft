@@ -17,7 +17,8 @@ window's design. The app listens on 127.0.0.1 (port 27879, or the next free one)
 folder; `--port <port>` picks another. Without `--attach` the server works headless on its own copy.
 
 Starting from an Altium design: `project.import_altium {"path": "design.PrjPcb"}` (or one .SchDoc/.PcbDoc) loads it
-as the open project, then `project.save`. From a shell: `coppercraft-cli convert design.PrjPcb out/`.
+as the open project, then `project.save`. From a shell: `coppercraft-cli convert design.PrjPcb out/`. Board parts take their
+parameters from the schematic part with the same designator (a PcbDoc holds only the comment and description).
 
 ## Steps
 

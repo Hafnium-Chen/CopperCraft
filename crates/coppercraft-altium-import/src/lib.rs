@@ -3,7 +3,10 @@
 //! Every imported object carries an [`Origin`] (file, stream, record index) so a writer can tell
 //! where it came from. The codecs in `coppercraft-altium` read the files; this crate only maps them.
 
-use coppercraft_model::{Id, Origin, Project};
+use coppercraft_model::pcb::Board;
+use coppercraft_model::sch::{Kind, Sheet};
+use coppercraft_model::{Id, Origin, Project, Shared};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 pub mod impedance;
@@ -103,11 +106,33 @@ pub fn import(path: &Path) -> Result<Imported, Error> {
             spent[3] += m.elapsed();
         }
     }
+    for b in &mut out.project.boards {
+        params_from_schematic(&out.project.sheets, b);
+    }
     if timing {
         let ms = |d: std::time::Duration| d.as_secs_f64() * 1e3;
         eprintln!("COPPERCRAFT_TIMING: import SchDoc read {:.0} ms, map {:.0} ms; PcbDoc read {:.0} ms, map {:.0} ms", ms(spent[0]), ms(spent[1]), ms(spent[2]), ms(spent[3]));
     }
     Ok(out)
+}
+
+/// A PcbDoc holds only a part's comment and description: its other parameters are on the
+/// schematic. Each board part gets those it lacks from the schematic part with its designator, as
+/// Update PCB would give them.
+pub(crate) fn params_from_schematic(sheets: &[Shared<Sheet>], board: &mut Board) {
+    let mut by_designator = HashMap::new();
+    for item in sheets.iter().flat_map(|s| &s.items) {
+        if let Kind::Component(c) = &item.kind {
+            by_designator.entry(c.designator.as_str()).or_insert(&c.params);
+        }
+    }
+    for c in &mut board.components {
+        for p in by_designator.get(c.designator.as_str()).copied().into_iter().flatten() {
+            if coppercraft_model::param(&c.params, &p.name).is_none() {
+                c.params.push(p.clone());
+            }
+        }
+    }
 }
 
 /// A fresh id from the project.

@@ -88,6 +88,17 @@ fn usb_hub_goes_to_altium_and_back() {
     }
     assert!(count(a, |k| matches!(k, Kind::Track { .. })) > 0 && count(a, |k| matches!(k, Kind::Via(_))) > 0);
 
+    // Every part on the board keeps its parameters (they come in from the schematic).
+    let params = |b: &coppercraft_model::pcb::Board| {
+        b.components.iter().flat_map(|c| c.params.iter().map(|p| (c.designator.clone(), p.name.clone(), p.value.clone()))).collect::<BTreeSet<_>>()
+    };
+    let (had, got) = (params(a), params(b));
+    let lost = had.difference(&got).collect::<Vec<_>>();
+    assert!(!had.is_empty() && lost.is_empty(), "{} of {} lost: {:?}", lost.len(), had.len(), lost.first());
+    // And writing the untouched import back does not take them for edits.
+    let again = back.run("export.altium", json!({"dir": root.join("again"), "source": dir.join(prj)})).unwrap();
+    assert!(!again["warnings"].to_string().contains("parameters of"), "{}", again["warnings"]);
+
     // Poured again, it passes the design rules as the original does.
     let errors = |s: &mut Session| {
         let r = s.run("pcb.drc", json!({"board": 0})).unwrap();
