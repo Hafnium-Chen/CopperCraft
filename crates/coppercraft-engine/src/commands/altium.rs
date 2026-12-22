@@ -9,7 +9,7 @@ pub fn all() -> Vec<&'static Command> {
     vec![&PROJECT_IMPORT_ALTIUM, &EXPORT_ALTIUM]
 }
 
-cmd!(PROJECT_IMPORT_ALTIUM, "project.import_altium", "Import Altium Project", "Replace the open project with an Altium design: a .PrjPcb (all its schematics and boards, parameters and variants) or a single .SchDoc or .PcbDoc. Components, footprints, pads, copper, polygons (kept as pours with their stored fill), text, nets, classes and rules come across; every object records the Altium file, stream and record it came from. Save it with project.save. `warnings` lists anything that was not imported.", edits: false,
+cmd!(PROJECT_IMPORT_ALTIUM, "project.import_altium", "Import Altium Project", "Replace the open project with an Altium design: a .PrjPcb (all its schematics and boards, parameters and variants) or a single .SchDoc or .PcbDoc. Components, footprints, pads, copper, polygons (kept as pours with their stored fill), text, nets, classes and rules come across; every object records the Altium file, stream and record it came from. Internal planes have no stored fill, so they are filled here from the plane rules, keeping every copper neck as Altium does. Save it with project.save. `warnings` lists anything that was not imported; `info` lists notes that need no action.", edits: false,
     example: json!({"path": "/path/to/design.PrjPcb"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -29,6 +29,7 @@ cmd!(PROJECT_IMPORT_ALTIUM, "project.import_altium", "Import Altium Project", "R
             "pours": count(|k| matches!(k, Kind::Pour(_))),
             "nets": p.boards.iter().map(|b| b.nets.len()).sum::<usize>(),
             "warnings": imp.warnings,
+            "info": imp.info,
         });
         s.replace(imp.project, None);
         s.altium_source = Some(a.path);

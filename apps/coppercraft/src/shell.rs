@@ -441,22 +441,23 @@ impl Shell {
                 let mut s = Session::default();
                 s.run_script(&script).map_err(|e| e.to_string())?;
                 s.reset_history();
-                Ok(s)
+                Ok((s, serde_json::Value::Null))
             })
         } else {
             // An Altium project or document is imported; File > Save Project As keeps it.
             let altium = path.extension().and_then(|e| e.to_str()).is_some_and(|e| ["prjpcb", "schdoc", "pcbdoc"].contains(&e.to_ascii_lowercase().as_str()));
             let mut s = Session::default();
-            s.run(if altium { "project.import_altium" } else { "project.open" }, json!({"path": path})).map(|_| s).map_err(|e| e.to_string())
+            s.run(if altium { "project.import_altium" } else { "project.open" }, json!({"path": path})).map(|v| (s, v)).map_err(|e| e.to_string())
         };
         match result {
-            Ok(s) => {
+            Ok((s, v)) => {
                 self.replace_project_session(s);
                 // The document name, as the tab shows it: the .ccprj file, or the project a script builds.
                 let name = self.session.path.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| self.session.project.name.clone());
                 // A script that leaves parts open in the part editor names them too.
                 let parts: Vec<&str> = self.session.editing.iter().map(|p| p.id.as_str()).collect();
                 self.messages.push(if parts.is_empty() { format!("opened {name}") } else { format!("opened {name} with {} in the part editor", parts.join(", ")) });
+                self.import_notes(&v);
                 self.pn_opened();
                 self.offer_recovery(Some(path));
                 // A folder opens its .ccprj; Recent lists the file.
@@ -491,6 +492,15 @@ impl Shell {
         }
         self.docs = docs;
         self.active = active.unwrap_or(self.active.min(self.docs.len().saturating_sub(1)));
+    }
+
+    /// An import's `warnings` and `info` as Messages entries of their own severity.
+    pub(super) fn import_notes(&mut self, v: &serde_json::Value) {
+        for (key, sev) in [("warnings", msgs::Sev::Warning), ("info", msgs::Sev::Info)] {
+            for t in v[key].as_array().into_iter().flatten().filter_map(serde_json::Value::as_str) {
+                self.messages.note(sev, msgs::Kind::General, "", t.to_string()).source = "Import Altium Project".into();
+            }
+        }
     }
 
     /// Run an engine command and report the outcome in Messages.

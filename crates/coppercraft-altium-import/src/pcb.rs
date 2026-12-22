@@ -560,8 +560,7 @@ fn capsule(a: Point, b: Point, w: Coord) -> Polygon {
 
 /// Internal planes as positive copper: a pour over the board on the plane's net, kept back
 /// from the edge by the plane's pullback, with PlaneClearance and PlaneConnect as its settings,
-/// and filled here. An Altium plane keeps every neck of copper between its anti-pads, so the
-/// pour has no minimum width (that pass was also most of a large board's import time). Lines drawn on a plane layer split it, so they become cutouts.
+/// and filled here. Lines drawn on a plane layer split it, so they become cutouts.
 fn planes(d: &PcbDoc, cx: &Ctx, b: &mut Board, project: &mut Project, warnings: &mut Vec<String>) {
     use coppercraft_model::rules::board_wide;
     let rec = d.board();
@@ -587,7 +586,7 @@ fn planes(d: &PcbDoc, cx: &Ctx, b: &mut Board, project: &mut Project, warnings: 
         if netid.is_none() {
             warnings.push(format!("{}: plane {} has no net, so it fills as unconnected copper (set the pour's net, then pcb.pour.repour)", cx.file, l.name));
         }
-        let settings = PourSettings { clearance, edge_clearance: Some(len(key(format!("LAYER{}PULLBACKDISTANCE", l.id))).unwrap_or(508_000)), pads: connect, vias: connect, min_width: Some(0) };
+        let settings = PourSettings { clearance, edge_clearance: Some(len(key(format!("LAYER{}PULLBACKDISTANCE", l.id))).unwrap_or(508_000)), pads: connect, vias: connect, min_width: PLANE_MIN_WIDTH };
         made.push(add_plane(b, project, cx.file, layer, &l.name, netid, settings));
     }
     fill_planes(b, &made, cx.file, warnings);
@@ -615,6 +614,16 @@ fn add_plane(b: &mut Board, project: &mut Project, file: &str, layer: Layer, nam
     let pid = id(project);
     b.items.push(Item { id: pid, origin: origin(file, "Board6", 0), net: netid, kind: Kind::Pour(pour) });
     pid
+}
+
+/// An Altium plane keeps every neck of copper between its anti-pads, so its pour has no minimum
+/// width, on import and on every repour (the pass was also most of a large board's import time).
+/// Polygon pours keep the minimum width from their rules.
+const PLANE_MIN_WIDTH: Option<Coord> = Some(0);
+
+/// How many internal planes `planes` made on this board (their pours come from the Board6 record).
+pub(crate) fn planes_filled(b: &Board) -> usize {
+    b.items.iter().filter(|i| matches!(i.kind, Kind::Pour(_)) && i.origin.as_ref().is_some_and(|o| o.stream == "Board6")).count()
 }
 
 fn fill_planes(b: &mut Board, made: &[Id], file: &str, warnings: &mut Vec<String>) {
@@ -668,6 +677,40 @@ mod tests {
         let files = coppercraft_gerber::render(&b, &coppercraft_gerber::Options::default());
         let inner = files.iter().find(|(n, _)| n.contains("In1")).map(|(_, t)| t.as_str()).unwrap_or_default();
         assert!(inner.contains("G36") && inner.contains("%LPD*%"), "{:?}", files.iter().map(|f| &f.0).collect::<Vec<_>>());
+    }
+
+    /// A plane keeps a neck of copper narrower than the polygon minimum width between two
+    /// anti-pads, as Altium does, and still has it after a repour.
+    #[test]
+    fn a_plane_keeps_its_necks_through_a_repour() {
+        let mm = |v: f64| (v * 1e6) as Coord;
+        let sl = |layer, kind| StackLayer { layer: Some(layer), name: format!("{layer:?}"), kind, thickness: 35_000, material: String::new(), dielectric_constant: None };
+        let fill = |min_width| {
+            let mut b = Board { stack: LayerStack { layers: vec![sl(Layer::Copper(0), StackKind::Signal), sl(Layer::Plane(0), StackKind::Plane), sl(Layer::Copper(2), StackKind::Signal)] }, ..Default::default() };
+            let c = [pt(0, 0), pt(mm(20.0), 0), pt(mm(20.0), mm(20.0)), pt(0, mm(20.0))];
+            b.outline = (0..4).map(|k| Edge::Line { a: c[k], b: c[(k + 1) % 4] }).collect();
+            b.nets = vec![Net { name: "GND".into() }, Net { name: "SIG".into() }];
+            let mut project = Project::default();
+            // Two SIG pads whose 0.2 mm clearances leave an 0.08 mm neck of plane between them (the
+            // hole is the pad's size, so the anti-pad is the same whether it follows the pad or the hole).
+            for y in [mm(8.0), mm(8.0) + mm(2.08)] {
+                let pad = Pad { name: "1".into(), at: pt(mm(10.0), y), angle: 0.0, layer: Layer::MultiLayer, shape: PadShape::Round, size: pt(mm(1.6), mm(1.6)), bottom: None, expansion: Default::default(), hole: Some(Hole { diameter: mm(1.6), slot: None, plated: true }), net: Some(NetId(1)) };
+                b.items.push(Item { id: id(&mut project), origin: None, net: Some(NetId(1)), kind: Kind::Pad(pad) });
+            }
+            let settings = PourSettings { clearance: Some(mm(0.2)), edge_clearance: Some(mm(0.5)), min_width, ..Default::default() };
+            let pid = add_plane(&mut b, &mut project, "t", Layer::Plane(0), "Plane1", Some(NetId(0)), settings);
+            fill_planes(&mut b, &[pid], "t", &mut vec![]);
+            (b, pid)
+        };
+        let neck = |b: &Board| b.items.iter().find_map(|i| if let Kind::Pour(p) = &i.kind { Some(p.fill.iter().any(|f| f.contains(pt(mm(10.0), mm(9.04))))) } else { None }).unwrap();
+        // A polygon's minimum width (the default) removes the neck; a plane keeps it.
+        assert!(!neck(&fill(None).0), "the test neck is narrower than the polygon minimum width");
+        let (mut b, pid) = fill(PLANE_MIN_WIDTH);
+        assert!(neck(&b), "the plane keeps the neck");
+        assert_eq!(planes_filled(&b), 1);
+        let rules = coppercraft_pour::Settings::from_board(&b);
+        coppercraft_pour::repour(&mut b, pid, &rules).unwrap();
+        assert!(neck(&b), "and keeps it after a repour");
     }
 
     #[test]
