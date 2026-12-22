@@ -315,7 +315,7 @@ It also names parts with a special Altium type (such as No BOM), which come in a
    `pcb.table.list {"board": 0}` gives each table's `id`, `kind`, `at` and current `rows`; `pcb.table.move {"board": 0, "id": 120,
    "at": ["50mm", "30mm"]}` (or `dx`/`dy`, or a non-copper `layer`) moves one and `pcb.table.delete {"board": 0, "id": 120}` removes it.
    Tables on Mechanical 1 are drawn on the fab drawing PDF too.
-10. **Check.** (`pcb.drc.report {"board": 0}` writes the same result as an Altium-style HTML report, `Project Outputs/<project>-DRC.html`: a per-rule summary, then each violation with objects and location.) `pcb.drc {"board": 0}` must return `errors: 0` (each violation has a `severity`). Besides clearance and widths it reports
+10. **Check.** (`pcb.drc.report {"board": 0}` writes the same result as an Altium-style HTML report, `Project Outputs/<project>-DRC.html`: a per-rule summary, then each violation with objects and location.) `pcb.drc {"board": 0}` must return `errors: 0` (each violation has a `severity`). `count` and `errors` are true totals, but only the first 500 violations are listed (shared between the kinds): when `capped` is true the list is not complete, so pass `"limit": 0` for all, or read `kinds` for the count of each. `pcb.board.options {"max_violations": 1000}` changes the limit for a board. Besides clearance and widths it reports
     `component_clearance` (courtyards of two parts on the same side overlap, or the 3D bodies the 3D view shows, STEP
     models where a part has one, touch: also a through-hole part's leads under the board against a bottom part;
     ComponentClearance rule, default gap 0, vertical gap 0),

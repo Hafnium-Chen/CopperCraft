@@ -501,7 +501,7 @@ pub(super) fn check_reports(s: &mut crate::Session, job: &OutJob, board: usize, 
         }
         let file = match id {
             "drc_report" => {
-                let drc = s.run("pcb.drc", json!({"board": board}))?;
+                let drc = s.run("pcb.drc", json!({"board": board, "limit": 0}))?;
                 if drc["errors"].as_u64().unwrap_or(0) > 0 {
                     failed.push(format!("design rules check: {}", drc["message"].as_str().unwrap_or("violations")));
                 }
