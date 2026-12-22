@@ -48,7 +48,7 @@ impl PendingScene {
                 ctx.request_repaint();
             }
             let t = Instant::now();
-            let scene = coppercraft_3d::build_display_cached(&board, &coppercraft_models::StepModels::new(&project), &mut cache);
+            let scene = coppercraft_3d::build_display_cached(&board, &coppercraft_models::StepModels::for_display(&project), &mut cache);
             let elapsed_ms = t.elapsed().as_secs_f64() * 1000.0;
             let _ = tx.send(SceneBuild::Complete { scene, cache, elapsed_ms });
             ctx.request_repaint();

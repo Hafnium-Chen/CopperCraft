@@ -108,7 +108,11 @@ pub fn build_display_cached(b: &pcb::Board, models: &dyn Models, cache: &mut Bod
 
 fn build_scene(b: &pcb::Board, models: &dyn Models, cache: &mut BodyCache, display: bool) -> Board3d {
     let t = board::thickness(b);
-    let cached = cache.board.take().and_then(|(was, was_display, pieces)| {
+    let previous = cache.board.take();
+    if previous.as_ref().is_some_and(|(_, was_display, _)| *was_display != display) {
+        cache.parts.clear();
+    }
+    let cached = previous.and_then(|(was, was_display, pieces)| {
         (was == *b && was_display == display).then_some(pieces)
     });
     let fresh = |c: &pcb::Component| !cache.parts.get(&c.id).is_some_and(|e| e.0 == *c && e.1 == t);
