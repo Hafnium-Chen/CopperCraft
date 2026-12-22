@@ -307,14 +307,15 @@ cmd!(PCB_UPDATE, "pcb.update_from_schematic", "Update PCB Document", "Bring the 
         drop(design);
         // A symbol-only part (a net tie, a drawing symbol, an imported part with no footprint)
         // has nothing to put on the board; it is listed in the answer instead. One that is on the
-        // board already (its library part had a footprint then) stays there.
-        let no_footprint: Vec<String> = wants.iter().filter(|w| s.library.get(&w.part.lib_ref).is_some_and(|p| p.symbol_only())).map(|w| w.part.designator.clone()).collect();
+        // board already (its library part had a footprint then) stays there. A footprint chosen
+        // for the placed part gives it one.
+        let no_footprint: Vec<String> = wants.iter().filter(|w| super::choosefp::chosen(s, &w.part).is_none() && s.library.get(&w.part.lib_ref).is_some_and(|p| p.symbol_only())).map(|w| w.part.designator.clone()).collect();
         let sheet_of: Vec<(usize, usize)> = wants.iter().map(|w| w.block).collect();
         let wanted: Vec<sch::Component> = wants.iter().map(|w| w.part.clone()).collect();
         let mut footprints = vec![];
         let mut more_warnings: Vec<String> = vec![];
         for c in &wanted {
-            let part = s.library.get(&c.lib_ref).ok_or_else(|| Error::Refused(format!("{}: part `{}` is not in the library", c.designator, c.lib_ref)))?.clone();
+            let part = super::choosefp::chosen(s, c).or_else(|| s.library.get(&c.lib_ref)).ok_or_else(|| Error::Refused(format!("{}: part `{}` is not in the library", c.designator, c.lib_ref)))?.clone();
             let (fp, warning) = if part.symbol_only() { Default::default() } else { super::part_3d::footprint_with_model(s, &part) };
             more_warnings.extend(warning);
             footprints.push(fp);

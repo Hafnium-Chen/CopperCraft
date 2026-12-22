@@ -80,12 +80,13 @@ impl Shell {
             }
             v
         };
+        let mut choose = false;
         let cells = &mut self.pn.cells;
         if filter == 0 || filter == 1 {
             ui.add_space(4.0);
             ui.strong("Footprints");
             if c.footprints.is_empty() {
-                ui.weak("No footprint (choose one in the part's library entry)");
+                ui.weak("No footprint");
             }
             for (i, f) in c.footprints.iter().enumerate() {
                 ui.horizontal(|ui| {
@@ -94,6 +95,9 @@ impl Shell {
                         ui.weak("current");
                     }
                 });
+            }
+            if ui.button(if c.footprints.is_empty() { "Add..." } else { "Change..." }).on_hover_text("Choose a footprint from the library (sch.tools.footprint_manager.set)").clicked() {
+                choose = true;
             }
         }
         if filter == 0 || filter == 3 {
@@ -170,6 +174,9 @@ impl Shell {
         }
         for (cmd, v) in out {
             self.engine(cmd, v);
+        }
+        if choose {
+            self.choose_footprint(crate::shell::fp_choose::Target::Component(c.designator.clone()));
         }
     }
 }
