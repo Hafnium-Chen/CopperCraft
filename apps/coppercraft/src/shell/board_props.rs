@@ -369,8 +369,10 @@ mod tests {
     fn the_filter_gates_clicks() {
         let b = board();
         let vias = 1 << 6;
-        assert_eq!(pick(&b, pt(1_000_000, 2_000_000), 10_000, ALL), Some(1));
-        assert_eq!(pick(&b, pt(1_000_000, 2_000_000), 10_000, ALL & !vias), None);
+        let mut cache = view::BoardPickCache::default();
+        cache.update(0, 0, &b);
+        assert_eq!(pick(&b, &cache, pt(1_000_000, 2_000_000), 10_000, ALL), Some(1));
+        assert_eq!(pick(&b, &cache, pt(1_000_000, 2_000_000), 10_000, ALL & !vias), None);
     }
 
     #[test]
