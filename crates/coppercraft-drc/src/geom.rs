@@ -183,8 +183,9 @@ fn closest_gridded(small: &Geo, big: &Geo, cap: f64) -> (f64, (f64, f64)) {
 }
 
 fn rect_gap(a: Rect, b: Rect) -> f64 {
-    let dx = (a.min.x - b.max.x).max(b.min.x - a.max.x).max(0);
-    let dy = (a.min.y - b.max.y).max(b.min.y - a.max.y).max(0);
+    // Saturating: an empty shape's bounds are the extreme coordinates.
+    let dx = a.min.x.saturating_sub(b.max.x).max(b.min.x.saturating_sub(a.max.x)).max(0);
+    let dy = a.min.y.saturating_sub(b.max.y).max(b.min.y.saturating_sub(a.max.y)).max(0);
     (dx as f64).hypot(dy as f64)
 }
 
@@ -230,6 +231,9 @@ pub fn distance(a: &Geo, b: &Geo) -> (f64, Point) {
 /// [`distance`] when it is under `limit`, else `None`: a pair far apart costs only the search
 /// out to `limit`, not the walk to their closest pieces.
 pub fn distance_within(a: &Geo, b: &Geo, limit: f64) -> Option<(f64, Point)> {
+    if a.segs.is_empty() || b.segs.is_empty() {
+        return None;
+    }
     let cap = limit + a.r + b.r;
     let big = |g: &Geo| g.grid.as_ref().map_or(0, |_| g.segs.len());
     let best = if big(a) >= big(b) && big(a) > 0 {
