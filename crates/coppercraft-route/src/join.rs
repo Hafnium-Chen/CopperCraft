@@ -58,14 +58,14 @@ impl Ties {
                 for w in path.windows(2) {
                     let id = ids.next().unwrap_or_default();
                     out.push(id);
-                    board.items.push(pcb::Item { id, origin: None, net: Some(t.net), kind: pcb::Kind::Track { layer: *layer, a: w[0], b: w[1], width: self.width } });
+                    board.items.push(pcb::Item { id, origin: None, net: Some(t.net), kind: pcb::Kind::Track { layer: *layer, a: w[0], b: w[1], width: self.width } }.into());
                 }
             }
             if let Some((from, to)) = self.span {
                 for &at in &t.vias {
                     let id = ids.next().unwrap_or_default();
                     out.push(id);
-                    board.items.push(pcb::Item { id, origin: None, net: Some(t.net), kind: pcb::Kind::Via(pcb::Via { at, diameter: self.via.0, hole: self.via.1, from, to }) });
+                    board.items.push(pcb::Item { id, origin: None, net: Some(t.net), kind: pcb::Kind::Via(pcb::Via { at, diameter: self.via.0, hole: self.via.1, from, to }) }.into());
                 }
             }
         }

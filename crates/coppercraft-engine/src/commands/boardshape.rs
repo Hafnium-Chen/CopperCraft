@@ -135,7 +135,7 @@ cmd!(TO_PRIMITIVES, "pcb.design.board_shape.create_primitives_from_board_shape",
                 pcb::Edge::Arc { arc } => pcb::Kind::Arc { layer: l, arc, width },
             };
             let id = s.project.new_id();
-            board_mut(s, a.board)?.items.push(pcb::Item { id, origin: None, net: None, kind });
+            board_mut(s, a.board)?.items.push(pcb::Item { id, origin: None, net: None, kind }.into());
             ids.push(id.0);
         }
         Ok(json!({"ids": ids}))

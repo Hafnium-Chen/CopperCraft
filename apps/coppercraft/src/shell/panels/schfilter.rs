@@ -75,7 +75,7 @@ impl Shell {
             .filter(|i| i["sheet"].as_u64() == Some(si as u64)).filter_map(|i| i["id"].as_u64()).collect();
         self.pn.sch_mask = (mask && out.is_ok()).then(|| (si, here.clone()));
         if zoom && let Some(sheet) = self.session.project.sheets.get(si) {
-            let r = sheet.items.iter().filter(|i| here.contains(&i.id.0)).map(view::sheet_item_box).reduce(GRect::union);
+            let r = sheet.items.iter().filter(|i| here.contains(&i.id.0)).map(|i| view::sheet_item_box(i)).reduce(GRect::union);
             if let Some(r) = r {
                 self.pn_zoom_to(r);
             }

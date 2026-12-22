@@ -218,10 +218,10 @@ mod tests {
 
     fn board() -> pcb::Board {
         let mut b = pcb::Board::default();
-        b.items.push(track(1, pcb::Layer::Copper(0), mm(2.0, 2.0), mm(4.0, 2.0)));
-        b.items.push(track(2, pcb::Layer::Copper(0), mm(4.0, 5.0), mm(12.0, 5.0)));
-        b.items.push(track(3, pcb::Layer::Copper(1), mm(3.0, 3.0), mm(4.0, 3.0)));
-        b.items.push(item(4, pcb::Kind::Via(pcb::Via { at: mm(3.0, 4.0), diameter: 600_000, hole: 300_000, from: pcb::Layer::Copper(0), to: pcb::Layer::Copper(1) })));
+        b.items.push(track(1, pcb::Layer::Copper(0), mm(2.0, 2.0), mm(4.0, 2.0)).into());
+        b.items.push(track(2, pcb::Layer::Copper(0), mm(4.0, 5.0), mm(12.0, 5.0)).into());
+        b.items.push(track(3, pcb::Layer::Copper(1), mm(3.0, 3.0), mm(4.0, 3.0)).into());
+        b.items.push(item(4, pcb::Kind::Via(pcb::Via { at: mm(3.0, 4.0), diameter: 600_000, hole: 300_000, from: pcb::Layer::Copper(0), to: pcb::Layer::Copper(1) })).into());
         b
     }
 
@@ -258,7 +258,7 @@ mod tests {
     fn a_box_inside_a_pour_leaves_it_alone_unless_it_crosses_the_edge() {
         let mut b = pcb::Board::default();
         let outline = vec![mm(0.0, 0.0), mm(20.0, 0.0), mm(20.0, 20.0), mm(0.0, 20.0)];
-        b.items.push(item(9, pcb::Kind::Pour(pcb::Pour { name: "GND".into(), layer: pcb::Layer::Copper(0), outline, net: None, order: 0, remove_islands: false, settings: Default::default(), fill: vec![], poured: 0 })));
+        b.items.push(item(9, pcb::Kind::Pour(pcb::Pour { name: "GND".into(), layer: pcb::Layer::Copper(0), outline, net: None, order: 0, remove_islands: false, settings: Default::default(), fill: Default::default(), poured: 0 })).into());
         let all = |_: pcb::Layer| true;
         assert!(board_hits(&b, Rect::new(mm(5.0, 5.0), mm(8.0, 8.0)), false, ALL, &all, pcb::Layer::Copper(1)).is_empty());
         assert_eq!(board_hits(&b, Rect::new(mm(15.0, 5.0), mm(25.0, 8.0)), false, ALL, &all, pcb::Layer::Copper(1)), vec![9]);
@@ -310,7 +310,7 @@ mod tests {
     #[test]
     fn dragging_on_the_empty_board_box_selects() {
         let mut s = shell(DocKind::Pcb);
-        s.session.project.boards[0].items.push(track(900_001, pcb::Layer::Copper(0), mm(2.0, 2.0), mm(4.0, 2.0)));
+        s.session.project.boards[0].items.push(track(900_001, pcb::Layer::Copper(0), mm(2.0, 2.0), mm(4.0, 2.0)).into());
         s.drag_begin(mm(1.0, 1.0), 100_000);
         s.drag_end(mm(6.0, 3.0));
         assert_eq!(s.session.selection.len(), 1);

@@ -426,7 +426,7 @@ mod tests {
 
     fn track(b: &mut Board, net: u32, a: Point, e: Point, width: Coord) {
         let id = Id(b.items.len() as u64 + 1);
-        b.items.push(Item { id, origin: None, net: Some(NetId(net)), kind: pcb::Kind::Track { layer: Layer::Copper(0), a, b: e, width } });
+        b.items.push(Item { id, origin: None, net: Some(NetId(net)), kind: pcb::Kind::Track { layer: Layer::Copper(0), a, b: e, width } }.into());
     }
 
     fn kinds(b: &Board) -> Vec<Kind> {

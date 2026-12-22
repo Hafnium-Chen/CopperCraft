@@ -40,7 +40,7 @@ pub(crate) fn board() -> Board {
             item(Kind::Region { layer: Layer::Copper(0), polygon: tri, kind: RegionKind::Copper }),
             item(Kind::Text(Text { layer: Layer::TopOverlay, at: pt(mm(3.0), mm(18.0)), text: "R1 a-b".into(), height: mm(1.0), stroke: mm(0.15), angle: 0.0, mirror: false, font: Default::default() })),
             pad("1", pt(mm(5.0), mm(15.0)), Layer::MultiLayer, PadShape::Round, pt(mm(1.6), mm(1.6)), Some(Hole { diameter: mm(0.9), slot: None, plated: true })),
-        ],
+        ].into_iter().map(Into::into).collect::<Vec<_>>(),
         components: vec![
             comp("R1", Placement { at: pt(mm(10.0), mm(10.0)), rotation: 90.0, mirror: false }, vec![
                 pad("1", pt(-mm(0.8), 0), Layer::Copper(0), PadShape::Rect, sz, None),
@@ -50,7 +50,7 @@ pub(crate) fn board() -> Board {
                 pad("1", pt(mm(1.0), 0), Layer::Copper(0), PadShape::Rect, pt(mm(1.0), mm(1.0)), None),
                 item(Kind::Text(Text { layer: Layer::TopOverlay, at: pt(0, mm(2.0)), text: "B".into(), height: mm(1.0), stroke: mm(0.1), angle: 0.0, mirror: false, font: Default::default() })),
             ]),
-        ],
+        ].into_iter().map(Into::into).collect::<Vec<_>>(),
         ..Default::default()
     }
 }
@@ -280,7 +280,7 @@ fn a_pads_own_expansion_beats_the_board_rule() {
     if let Kind::Pad(p) = &mut wide.kind {
         p.expansion.mask = Some(mm(0.2));
     }
-    b.items.extend([ep, wide]);
+    b.items.extend([ep.into(), wide.into()]);
     let f: HashMap<_, _> = render(&b, &Options::default()).into_iter().collect();
     let pa = parse(&f["e-F_Paste.gbr"]);
     assert!(!pa.ev.iter().any(|e| matches!(e, Ev::Flash { x: 10_000_000, .. })), "the exposed pad has no paste");
@@ -313,13 +313,13 @@ fn edge_cuts_and_drill() {
 fn slots_rotated_pads_and_roundrects() {
     let mut b = Board { name: "s".into(), ..Default::default() };
     let hole = Hole { diameter: mm(1.0), slot: Some(mm(3.0)), plated: false };
-    b.items.push(pad("1", pt(mm(10.0), mm(10.0)), Layer::MultiLayer, PadShape::Round, pt(mm(2.0), mm(2.0)), Some(hole)));
+    b.items.push(pad("1", pt(mm(10.0), mm(10.0)), Layer::MultiLayer, PadShape::Round, pt(mm(2.0), mm(2.0)), Some(hole)).into());
     b.items.push(item(Kind::Pad(Pad { angle: 45.0, ..match &pad("2", pt(mm(20.0), mm(10.0)), Layer::Copper(0), PadShape::Rect, pt(mm(2.0), mm(1.0)), None).kind {
         Kind::Pad(p) => p.clone(),
         _ => unreachable!(),
-    } })));
-    b.items.push(pad("3", pt(mm(30.0), mm(10.0)), Layer::Copper(0), PadShape::RoundRect(50), pt(mm(2.0), mm(1.0)), None));
-    b.items.push(pad("4", pt(mm(40.0), mm(10.0)), Layer::Copper(0), PadShape::Octagon, pt(mm(2.0), mm(2.0)), None));
+    } })).into());
+    b.items.push(pad("3", pt(mm(30.0), mm(10.0)), Layer::Copper(0), PadShape::RoundRect(50), pt(mm(2.0), mm(1.0)), None).into());
+    b.items.push(pad("4", pt(mm(40.0), mm(10.0)), Layer::Copper(0), PadShape::Octagon, pt(mm(2.0), mm(2.0)), None).into());
     let f: HashMap<_, _> = render(&b, &Options::default()).into_iter().collect();
     assert!(f["s-NPTH.drl"].contains("G00X9.0Y10.0\nM15\nG01X11.0Y10.0\nM16\nG05\n"), "routed slot");
     assert!(!f["s-NPTH.drl"].contains("G85"));
@@ -361,8 +361,8 @@ fn upside_down_silk_text_is_turned_upright() {
     let silk = |angle: f64, placement: Option<Placement>| {
         let t = item(Kind::Text(Text { layer: Layer::TopOverlay, at: pt(0, 0), text: "R1".into(), height: mm(1.0), stroke: mm(0.15), angle, mirror: false, font: Default::default() }));
         let b = match placement {
-            None => Board { items: vec![t], ..Default::default() },
-            Some(pl) => Board { components: vec![comp("R1", pl, vec![t])], ..Default::default() },
+            None => Board { items: vec![t].into_iter().map(Into::into).collect::<Vec<_>>(), ..Default::default() },
+            Some(pl) => Board { components: vec![comp("R1", pl, vec![t])].into_iter().map(Into::into).collect::<Vec<_>>(), ..Default::default() },
         };
         let c = collect::collect(&b, &Options::default());
         let side = if placement.is_some_and(|p| p.mirror) { 1 } else { 0 };
@@ -407,7 +407,7 @@ fn copper_carries_x2_net_pad_and_function_attributes() {
 fn non_plated_hole_has_no_copper_and_goes_in_the_npth_file() {
     let mut b = board();
     let hole = |plated| Some(Hole { diameter: mm(3.2), slot: None, plated });
-    b.items = vec![pad("MH", pt(mm(3.0), mm(3.0)), Layer::MultiLayer, PadShape::Round, pt(mm(3.2), mm(3.2)), hole(false))];
+    b.items = vec![pad("MH", pt(mm(3.0), mm(3.0)), Layer::MultiLayer, PadShape::Round, pt(mm(3.2), mm(3.2)), hole(false))].into_iter().map(Into::into).collect::<Vec<_>>();
     b.components.clear();
     let f: HashMap<_, _> = render(&b, &Options::default()).into_iter().collect();
     assert!(parse(&f["demo-F_Cu.gbr"]).ev.is_empty() && parse(&f["demo-B_Cu.gbr"]).ev.is_empty());
@@ -416,7 +416,7 @@ fn non_plated_hole_has_no_copper_and_goes_in_the_npth_file() {
     assert!(f["demo-NPTH.drl"].contains("T1C3.2") && f["demo-NPTH.drl"].contains("X3.0Y3.0"));
     assert!(!f["demo-PTH.drl"].contains("X3.0Y3.0"));
     // A plated one with a pad has copper on both sides, as a washer pad.
-    b.items = vec![pad("MH", pt(mm(3.0), mm(3.0)), Layer::MultiLayer, PadShape::Round, pt(mm(6.0), mm(6.0)), hole(true))];
+    b.items = vec![pad("MH", pt(mm(3.0), mm(3.0)), Layer::MultiLayer, PadShape::Round, pt(mm(6.0), mm(6.0)), hole(true))].into_iter().map(Into::into).collect::<Vec<_>>();
     let f: HashMap<_, _> = render(&b, &Options::default()).into_iter().collect();
     assert_eq!(parse(&f["demo-B_Cu.gbr"]).ev.len(), 1);
     assert!(f["demo-F_Cu.gbr"].contains("AperFunction,WasherPad") && f["demo-PTH.drl"].contains("T1C3.2"));
@@ -428,7 +428,7 @@ fn free_text_reaches_silk_and_copper() {
     b.items = vec![
         item(Kind::Text(Text { layer: Layer::BottomOverlay, at: pt(mm(5.0), mm(5.0)), text: "REV A".into(), height: mm(1.0), stroke: mm(0.15), angle: 0.0, mirror: true, font: Default::default() })),
         item(Kind::Text(Text { layer: Layer::Copper(0), at: pt(mm(5.0), mm(8.0)), text: "CU".into(), height: mm(1.0), stroke: mm(0.15), angle: 0.0, mirror: false, font: Default::default() })),
-    ];
+    ].into_iter().map(Into::into).collect::<Vec<_>>();
     b.components.clear();
     let f: HashMap<_, _> = render(&b, &Options::default()).into_iter().collect();
     assert!(parse(&f["demo-B_Silkscreen.gbr"]).ev.len() > 5);
@@ -440,7 +440,7 @@ fn silk_over_a_pad_is_cleared_and_warned_about() {
     let mut b = board();
     let silk = |y: f64| item(Kind::Track { layer: Layer::TopOverlay, a: pt(mm(-2.0), mm(y)), b: pt(mm(2.0), mm(y)), width: mm(0.15) });
     let p = Placement { at: pt(mm(10.0), mm(10.0)), rotation: 0.0, mirror: false };
-    b.components = vec![comp("R9", p, vec![pad("1", pt(0, 0), Layer::Copper(0), PadShape::Rect, pt(mm(1.0), mm(1.0)), None), silk(0.0)])];
+    b.components = vec![comp("R9", p, vec![pad("1", pt(0, 0), Layer::Copper(0), PadShape::Rect, pt(mm(1.0), mm(1.0)), None), silk(0.0)])].into_iter().map(Into::into).collect::<Vec<_>>();
     let f: HashMap<_, _> = render(&b, &Options::default()).into_iter().collect();
     assert!(f["demo-F_Silkscreen.gbr"].contains("%LPC*%"));
     let w = silk_warnings(&b, &Options::default());
@@ -456,12 +456,12 @@ fn silk_over_a_pad_is_cleared_and_warned_about() {
 fn mechanical_layers_in_use_are_plotted_unless_left_out() {
     let mut b = board();
     let track = |layer, y| item(Kind::Track { layer, a: pt(0, mm(y)), b: pt(mm(5.0), mm(y)), width: mm(0.1) });
-    b.items.push(track(Layer::Mechanical(1), 1.0));
-    b.items.push(item(Kind::Text(Text { layer: Layer::Mechanical(1), at: pt(0, mm(2.0)), text: "25.00 MM".into(), height: mm(1.0), stroke: mm(0.1), angle: 0.0, mirror: false, font: Default::default() })));
-    b.items.push(track(Layer::VSCORE, 3.0));
-    b.items.push(track(Layer::OUTLINE_MARKS, 4.0));
-    b.items.push(track(Layer::COURTYARD, 5.0));
-    b.items.push(track(Layer::Mechanical(13), 6.0));
+    b.items.push(track(Layer::Mechanical(1), 1.0).into());
+    b.items.push(item(Kind::Text(Text { layer: Layer::Mechanical(1), at: pt(0, mm(2.0)), text: "25.00 MM".into(), height: mm(1.0), stroke: mm(0.1), angle: 0.0, mirror: false, font: Default::default() })).into());
+    b.items.push(track(Layer::VSCORE, 3.0).into());
+    b.items.push(track(Layer::OUTLINE_MARKS, 4.0).into());
+    b.items.push(track(Layer::COURTYARD, 5.0).into());
+    b.items.push(track(Layer::Mechanical(13), 6.0).into());
     // Altium's "Used On": every mechanical layer with something on it gets its own file, but for
     // the courtyards and the assembly drawing, which a fab does not build.
     let f: HashMap<_, _> = render(&b, &Options::default()).into_iter().collect();
@@ -484,9 +484,9 @@ fn a_region_hole_erases_nothing_drawn_before_it() {
     let sq = |c: Point, h: Coord| vec![pt(c.x - h, c.y - h), pt(c.x + h, c.y - h), pt(c.x + h, c.y + h), pt(c.x - h, c.y + h)];
     let c = pt(mm(10.0), mm(10.0));
     let mut b = Board { name: "h".into(), ..Default::default() };
-    b.items.push(item(Kind::Region { layer: Layer::Copper(0), polygon: Polygon::new(sq(c, mm(1.0))), kind: RegionKind::Copper }));
+    b.items.push(item(Kind::Region { layer: Layer::Copper(0), polygon: Polygon::new(sq(c, mm(1.0))), kind: RegionKind::Copper }).into());
     let holes = vec![sq(c, mm(2.0)), sq(pt(mm(4.0), mm(4.0)), mm(0.5)), sq(pt(mm(16.0), mm(10.0)), mm(0.5))];
-    b.items.push(item(Kind::Region { layer: Layer::Copper(0), polygon: Polygon { outline: sq(c, mm(8.0)), holes }, kind: RegionKind::Copper }));
+    b.items.push(item(Kind::Region { layer: Layer::Copper(0), polygon: Polygon { outline: sq(c, mm(8.0)), holes }, kind: RegionKind::Copper }).into());
     let f: HashMap<_, _> = render(&b, &Options::default()).into_iter().collect();
     let cu = &f["h-F_Cu.gbr"];
     assert!(!cu.contains("%LPC*%"), "holes are cut-ins, not clear polarity");
@@ -501,7 +501,7 @@ fn truetype_text_plots_as_filled_regions_with_its_counters_cut_in() {
     let mut b = board();
     let font = TextFont::TrueType { family: "Inter".into(), bold: false, italic: false };
     let t = Text { layer: Layer::TopOverlay, at: pt(mm(5.0), mm(5.0)), text: "Bg8".into(), height: mm(2.0), stroke: mm(0.15), angle: 0.0, mirror: false, font };
-    b.items = vec![item(Kind::Text(t.clone()))];
+    b.items = vec![item(Kind::Text(t.clone()))].into_iter().map(Into::into).collect::<Vec<_>>();
     b.components.clear();
     let f: HashMap<_, _> = render(&b, &Options::default()).into_iter().collect();
     let silk = read::read_text("demo-F_Silkscreen.gbr", &f["demo-F_Silkscreen.gbr"]);

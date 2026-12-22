@@ -145,7 +145,7 @@ fn restack_of(s: &mut Session, v: Value, id: &str, front: bool) -> Result<Value>
         return Err(Error::Refused(format!("{id}: select the objects to move first (on the same sheet as the one you click, and not that one)")));
     }
     let sh = &mut s.project.sheets[sheet];
-    let (picked, mut rest): (Vec<sch::Item>, Vec<sch::Item>) = std::mem::take(&mut sh.items).into_iter().partition(|i| ids.contains(&i.id.0));
+    let (picked, mut rest): (Vec<coppercraft_model::Shared<sch::Item>>, Vec<coppercraft_model::Shared<sch::Item>>) = std::mem::take(&mut sh.items).into_iter().partition(|i| ids.contains(&i.id.0));
     let at = rest.iter().position(|i| i.id.0 == of_id).unwrap_or(0) + usize::from(front);
     let moved = picked.len();
     rest.splice(at..at, picked);

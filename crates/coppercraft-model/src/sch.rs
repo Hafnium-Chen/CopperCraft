@@ -12,7 +12,7 @@ pub struct Sheet {
     pub file: String,
     /// Width and height of the drawing area.
     pub size: Point,
-    pub items: Vec<Item>,
+    pub items: Vec<crate::Shared<Item>>,
     #[serde(default)]
     pub params: Vec<Param>,
     /// The sheet template drawing its border and title block ([`crate::frame`]); empty for the
@@ -1527,7 +1527,7 @@ mod tests {
     }
 
     fn wires(ws: &[(Point, Point)]) -> Sheet {
-        let items = ws.iter().enumerate().map(|(i, (a, b))| Item { id: Id(i as u64 + 1), origin: None, kind: Kind::Wire { points: vec![*a, *b], style: Default::default() } }).collect();
+        let items = ws.iter().enumerate().map(|(i, (a, b))| Item { id: Id(i as u64 + 1), origin: None, kind: Kind::Wire { points: vec![*a, *b], style: Default::default() } }).map(Into::into).collect();
         Sheet { items, ..Default::default() }
     }
 
@@ -1567,7 +1567,7 @@ mod tests {
         let row = a.rect().centre().y;
         let mut sheet = wires(&[(pt(-300_000_000, row), pt(300_000_000, row)), (pt(-500_000, row), pt(500_000, row))]);
         for (i, label) in [a, label("AB", 0), label("Away", 140_000_000)].into_iter().enumerate() {
-            sheet.items.push(Item { id: Id(10 + i as u64), origin: None, kind: Kind::NetLabel(label) });
+            sheet.items.push(Item { id: Id(10 + i as u64), origin: None, kind: Kind::NetLabel(label) }.into());
         }
         let texts = sheet_texts(&sheet);
         let mut expected = Vec::new();

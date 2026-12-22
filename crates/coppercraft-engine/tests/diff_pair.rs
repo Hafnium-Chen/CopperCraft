@@ -28,7 +28,7 @@ fn part(s: &mut Session, des: &str, at: Point, size: (f64, f64), pads: &[(&str, 
         })
         .collect();
     let footprint = Footprint { name: des.into(), description: String::new(), items, bodies: vec![] };
-    s.project.boards[0].components.push(Component { id: cid, origin: None, designator: des.into(), placement: BoardPlacement { at, rotation: 0.0, mirror: false }, footprint, params: vec![], unique_id: String::new(), locked: false });
+    s.project.boards[0].components.push(Component { id: cid, origin: None, designator: des.into(), placement: BoardPlacement { at, rotation: 0.0, mirror: false }, footprint, params: vec![], unique_id: String::new(), locked: false }.into());
 }
 
 /// A 30 x 20 mm board: a USB-C-like J1 on the left (CC, D+, D-, GND at 0.5 mm pitch facing right)
@@ -306,7 +306,7 @@ fn usb_c_pair_keeps_clear_of_the_duplicate_pads() {
 fn usb_c_duplicates_go_through_vias_when_the_back_is_blocked() {
     let mut s = usb_c_session();
     let id = s.project.new_id();
-    s.project.boards[0].items.push(Item { id, origin: None, net: None, kind: Kind::Track { layer: Layer::Copper(0), a: p(13.75, 1.0), b: p(13.75, 6.5), width: mm(0.3) } });
+    s.project.boards[0].items.push(Item { id, origin: None, net: None, kind: Kind::Track { layer: Layer::Copper(0), a: p(13.75, 1.0), b: p(13.75, 6.5), width: mm(0.3) } }.into());
     let off = s.run("pcb.route.diff_pair", json!({"from": "J1", "to": "U2", "join_duplicates": false})).unwrap();
     assert_eq!(off["ties"], json!([]), "{off}");
     assert!(!routed(&s, "D+"), "{off}");

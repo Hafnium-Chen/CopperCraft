@@ -867,7 +867,7 @@ impl Shell {
             let (min, max) = match kind {
                 DocKind::Schematic => {
                     let size = project.sheets.get(doc.index).map(|s| s.size).unwrap_or(coppercraft_model::geom::pt(279_400_000, 215_900_000));
-                    let objects = project.sheets.get(doc.index).map(view::sheet_extent).filter(|r| !r.is_empty() && how == Fit::Objects);
+                    let objects = project.sheets.get(doc.index).map(|s| view::sheet_extent(s)).filter(|r| !r.is_empty() && how == Fit::Objects);
                     match objects {
                         Some(r) => {
                             let r = r.inflate(12_700_000);
@@ -878,7 +878,7 @@ impl Shell {
                 }
                 DocKind::Pcb => {
                     let outline = |b: &pcb::Board| -> coppercraft_model::geom::Rect { view::outline_points(b).into_iter().collect() };
-                    let board = project.boards.get(doc.index);
+                    let board = project.boards.get(doc.index).map(|b| &**b);
                     let shape = board.map(outline).filter(|r| how == Fit::Board && !r.is_empty());
                     let r = shape.or_else(|| board.map(view::board_extent)).filter(|r| !r.is_empty()).map(|r| r.inflate(2_540_000));
                     match r {
@@ -1327,7 +1327,7 @@ mod sheet_cache_tests {
     fn same_sheet_cache_key_rebuilds_after_session_replacement() {
         let mut shell = Shell::new(&egui::Context::default(), None);
         let project = coppercraft_model::Project {
-            sheets: vec![coppercraft_model::sch::Sheet::default()],
+            sheets: vec![coppercraft_model::sch::Sheet::default().into()],
             ..Default::default()
         };
         assert!(shell.sheet_cache.update(42, &project, 0, None));

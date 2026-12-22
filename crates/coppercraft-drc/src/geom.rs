@@ -1,7 +1,9 @@
 //! Copper shapes reduced to segments with a radius plus optional filled rings, and the distance
 //! between two of them.
 
-use coppercraft_geom::{Point, Rect, pt, ring_contains};
+use coppercraft_geom::{Point, Rect, distance_to_segment, pt, ring_contains};
+use std::collections::HashMap;
+use std::sync::Arc;
 
 /// A copper shape: segments with a radius, plus optional filled rings.
 #[derive(Clone, Debug)]
@@ -16,6 +18,82 @@ pub struct Geo {
     pub core: Rect,
     /// Bounds including the radius.
     pub bbox: Rect,
+    /// Edge buckets for a shape with many edges (a plane full of clearance holes).
+    pub grid: Option<Arc<Grid>>,
+}
+
+/// Shapes with at least this many edges get a [`Grid`].
+const GRID_MIN: usize = 256;
+
+/// The edges of one big shape in buckets on a square grid, so a distance or inside test looks at
+/// the few buckets near the other shape instead of every edge of a plane.
+#[derive(Debug)]
+pub struct Grid {
+    origin: Point,
+    cell: i64,
+    cols: usize,
+    rows: usize,
+    cells: Vec<Vec<u32>>,
+    /// The ring each edge belongs to.
+    ring: Vec<u32>,
+}
+
+impl Grid {
+    fn new(segs: &[(Point, Point)], ring: Vec<u32>, core: Rect) -> Grid {
+        let (w, h) = (core.width().max(1) as f64, core.height().max(1) as f64);
+        let cell = ((w * h / (segs.len() as f64 / 2.0)).sqrt().ceil() as i64).max(1);
+        let (cols, rows) = ((w as i64 / cell + 1) as usize, (h as i64 / cell + 1) as usize);
+        let mut g = Grid { origin: core.min, cell, cols, rows, cells: vec![vec![]; cols * rows], ring };
+        for (i, &(a, b)) in segs.iter().enumerate() {
+            let ((c0, r0), (c1, r1)) = g.span(Rect::new(a, b));
+            for r in r0..=r1 {
+                for c in c0..=c1 {
+                    g.cells[r * cols + c].push(i as u32);
+                }
+            }
+        }
+        g
+    }
+
+    fn col(&self, x: i64) -> usize {
+        ((x - self.origin.x).div_euclid(self.cell)).clamp(0, self.cols as i64 - 1) as usize
+    }
+
+    fn row(&self, y: i64) -> usize {
+        ((y - self.origin.y).div_euclid(self.cell)).clamp(0, self.rows as i64 - 1) as usize
+    }
+
+    fn span(&self, r: Rect) -> ((usize, usize), (usize, usize)) {
+        ((self.col(r.min.x), self.row(r.min.y)), (self.col(r.max.x), self.row(r.max.y)))
+    }
+
+    /// Even-odd inside test over all rings, the same answer as `ring_contains` per ring: only the
+    /// buckets on the point's row, from the point rightwards, can cross its ray or touch it.
+    fn contains(&self, segs: &[(Point, Point)], p: Point, core: Rect) -> bool {
+        if !core.contains(p) {
+            return false;
+        }
+        let (row, c0) = (self.row(p.y), self.col(p.x));
+        let mut ids: Vec<u32> = (c0..self.cols).flat_map(|c| self.cells[row * self.cols + c].iter().copied()).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        // Per ring: (on its edge, odd number of crossings).
+        let mut rings: HashMap<u32, (bool, bool)> = HashMap::new();
+        for i in ids {
+            let (a, b) = segs[i as usize];
+            let e = rings.entry(self.ring[i as usize]).or_default();
+            if distance_to_segment(p, a, b) == 0.0 {
+                e.0 = true;
+            }
+            if (a.y > p.y) != (b.y > p.y) {
+                let x = a.x as f64 + (p.y - a.y) as f64 * (b.x - a.x) as f64 / (b.y - a.y) as f64;
+                if (p.x as f64) < x {
+                    e.1 = !e.1;
+                }
+            }
+        }
+        rings.values().filter(|(on, odd)| *on || *odd).count() % 2 == 1
+    }
 }
 
 impl Geo {
@@ -23,33 +101,93 @@ impl Geo {
     pub fn capsule(a: Point, b: Point, width: i64) -> Geo {
         let r = width as f64 / 2.0;
         let core = Rect::new(a, b);
-        Geo { segs: vec![(a, b)], r, rings: vec![], ring_bounds: vec![], core, bbox: core.inflate(r.ceil() as i64) }
+        Geo { segs: vec![(a, b)], r, rings: vec![], ring_bounds: vec![], core, bbox: core.inflate(r.ceil() as i64), grid: None }
     }
 
     /// Filled rings, even-odd (outline first, then holes).
     pub fn polygon(rings: Vec<Vec<Point>>) -> Geo {
         let mut segs = vec![];
+        let mut ring_of = vec![];
         let mut core = Rect::EMPTY;
-        for ring in &rings {
+        for (k, ring) in rings.iter().enumerate() {
             for i in 0..ring.len() {
                 segs.push((ring[i], ring[(i + 1) % ring.len()]));
+                ring_of.push(k as u32);
                 core.add(ring[i]);
             }
         }
+        let grid = (segs.len() >= GRID_MIN).then(|| Arc::new(Grid::new(&segs, ring_of, core)));
         let ring_bounds = rings.iter().map(|ring| ring.iter().copied().collect()).collect();
-        Geo { segs, r: 0.0, rings, ring_bounds, core, bbox: core }
+        Geo { segs, r: 0.0, rings, ring_bounds, core, bbox: core, grid }
     }
 
     fn filled_contains(&self, p: Point) -> bool {
-        self.rings.iter().zip(&self.ring_bounds).filter(|(ring, bounds)| {
-            bounds.contains(p) && ring_contains(ring, p)
-        }).count() % 2 == 1
+        match &self.grid {
+            Some(g) => g.contains(&self.segs, p, self.core),
+            None => self.rings.iter().zip(&self.ring_bounds).filter(|(ring, bounds)| bounds.contains(p) && ring_contains(ring, p)).count() % 2 == 1,
+        }
     }
 }
 
+/// The closest pair of points between edges `segs` and `other` (within `other_core`), as the
+/// distance between the centre lines and the midpoint of the pair.
+fn closest(segs: &[(Point, Point)], other_core: Rect, other: impl Iterator<Item = (Point, Point)> + Clone, cap: f64) -> (f64, (f64, f64)) {
+    let mut best = (cap, (0.0, 0.0));
+    for &(p, q) in segs {
+        if rect_gap(Rect::new(p, q), other_core) > best.0 {
+            continue;
+        }
+        for (c, d) in other.clone() {
+            let r = seg_closest(p, q, c, d);
+            if r.0 < best.0 {
+                best = r;
+            }
+        }
+    }
+    best
+}
+
+/// [`closest`] against a shape with a grid. Each edge of the small shape looks at the buckets
+/// within `r` of itself, widening `r` until the best found is within it (nothing further out can
+/// beat it) or the search covers the whole big shape; once something is found, later edges only
+/// look as far as the best so far. Nothing at `cap` or beyond is looked for.
+fn closest_gridded(small: &Geo, big: &Geo, cap: f64) -> (f64, (f64, f64)) {
+    let g = big.grid.as_ref().expect("gridded shape");
+    let mut best = (cap, (0.0, 0.0));
+    for &(p, q) in &small.segs {
+        let around = Rect::new(p, q);
+        if rect_gap(around, big.core) > best.0 {
+            continue;
+        }
+        let mut r = if best.0.is_finite() { best.0.ceil() as i64 } else { g.cell };
+        loop {
+            let reach = around.inflate(r);
+            let ((c0, r0), (c1, r1)) = g.span(reach);
+            for row in r0..=r1 {
+                for c in c0..=c1 {
+                    for &i in &g.cells[row * g.cols + c] {
+                        let (a, b) = big.segs[i as usize];
+                        let found = seg_closest(p, q, a, b);
+                        if found.0 < best.0 {
+                            best = found;
+                        }
+                    }
+                }
+            }
+            let all = reach.min.x <= big.core.min.x && reach.min.y <= big.core.min.y && reach.max.x >= big.core.max.x && reach.max.y >= big.core.max.y;
+            if best.0 <= r as f64 || all {
+                break;
+            }
+            r = r.saturating_mul(4);
+        }
+    }
+    best
+}
+
 fn rect_gap(a: Rect, b: Rect) -> f64 {
-    let dx = (a.min.x - b.max.x).max(b.min.x - a.max.x).max(0);
-    let dy = (a.min.y - b.max.y).max(b.min.y - a.max.y).max(0);
+    // Saturating: an empty shape's bounds are the extreme coordinates.
+    let dx = a.min.x.saturating_sub(b.max.x).max(b.min.x.saturating_sub(a.max.x)).max(0);
+    let dy = a.min.y.saturating_sub(b.max.y).max(b.min.y.saturating_sub(a.max.y)).max(0);
     (dx as f64).hypot(dy as f64)
 }
 
@@ -115,18 +253,25 @@ pub fn touches(a: &Geo, b: &Geo, tolerance: f64) -> bool {
 
 /// Edge to edge distance (negative when they overlap) and a point near where it is smallest.
 pub fn distance(a: &Geo, b: &Geo) -> (f64, Point) {
-    let mut best = (f64::INFINITY, (0.0, 0.0));
-    for &(p, q) in &a.segs {
-        if rect_gap(Rect::new(p, q), b.core) > best.0 {
-            continue;
-        }
-        for &(c, d) in &b.segs {
-            let r = seg_closest(p, q, c, d);
-            if r.0 < best.0 {
-                best = r;
-            }
-        }
+    // Nothing to measure from (an empty or degenerate shape) is infinitely far away.
+    distance_within(a, b, f64::INFINITY).unwrap_or((f64::INFINITY, Point::ZERO))
+}
+
+/// [`distance`] when it is under `limit`, else `None`: a pair far apart costs only the search
+/// out to `limit`, not the walk to their closest pieces.
+pub fn distance_within(a: &Geo, b: &Geo, limit: f64) -> Option<(f64, Point)> {
+    if a.segs.is_empty() || b.segs.is_empty() {
+        return None;
     }
+    let cap = limit + a.r + b.r;
+    let big = |g: &Geo| g.grid.as_ref().map_or(0, |_| g.segs.len());
+    let best = if big(a) >= big(b) && big(a) > 0 {
+        closest_gridded(b, a, cap)
+    } else if big(b) > 0 {
+        closest_gridded(a, b, cap)
+    } else {
+        closest(&a.segs, b.core, b.segs.iter().copied(), cap)
+    };
     let mut d = best.0 - a.r - b.r;
     let mut at = pt(best.1.0.round() as i64, best.1.1.round() as i64);
     // One shape inside the other's fill: the marker goes on the inner shape (the middle of its
@@ -138,12 +283,69 @@ pub fn distance(a: &Geo, b: &Geo) -> (f64, Point) {
         let c = if b_in_a { b.core } else { a.core };
         at = pt((c.min.x + c.max.x) / 2, (c.min.y + c.max.y) / 2);
     }
-    (d, at)
+    (d < limit).then_some((d, at))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A plane with a 12 x 12 array of square clearance holes: enough edges for a grid.
+    fn plane() -> Geo {
+        let mut rings = vec![vec![pt(0, 0), pt(130_000, 0), pt(130_000, 130_000), pt(0, 130_000)]];
+        for i in 0..12 {
+            for j in 0..12 {
+                let (x, y) = (5_000 + i * 10_000, 5_000 + j * 10_000);
+                rings.push(vec![pt(x, y), pt(x + 4_000, y), pt(x + 4_000, y + 4_000), pt(x, y + 4_000)]);
+            }
+        }
+        Geo::polygon(rings)
+    }
+
+    /// An empty shape (an imported outline can be one) is infinitely far from anything, in
+    /// either order, gridded or not.
+    #[test]
+    fn an_empty_shape_is_infinitely_far() {
+        let shapes = [Geo::capsule(pt(0, 0), pt(10_000, 0), 1_000), plane(), Geo::polygon(vec![]), Geo::polygon(vec![vec![]])];
+        for empty in [Geo::polygon(vec![]), Geo::polygon(vec![vec![]])] {
+            for g in &shapes {
+                assert_eq!(distance(&empty, g).0, f64::INFINITY);
+                assert_eq!(distance(g, &empty).0, f64::INFINITY);
+                assert!(distance_within(&empty, g, 1e9).is_none() && distance_within(g, &empty, 1e9).is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn the_grid_gives_the_same_distances_and_inside_tests_as_every_edge() {
+        let fast = plane();
+        assert!(fast.grid.is_some());
+        let slow = Geo { grid: None, ..fast.clone() };
+        for (k, x) in (-20_000..150_000).step_by(3_700).enumerate() {
+            for y in (-20_000..150_000).step_by(4_100) {
+                let p = pt(x, y);
+                assert_eq!(fast.filled_contains(p), slow.filled_contains(p), "inside test at {p:?}");
+                let via = Geo::capsule(p, pt(x + (k as i64 % 3) * 500, y + 700), 600);
+                let (a, b) = (distance(&fast, &via), distance(&slow, &via));
+                assert!((a.0 - b.0).abs() < 1e-6, "distance at {p:?}: {} against {}", a.0, b.0);
+                assert!((distance(&via, &fast).0 - b.0).abs() < 1e-6, "either order");
+                // With a limit: the same answer under it, nothing at or past it.
+                for (g, limit) in [(&fast, 2_000.0), (&slow, 2_000.0), (&fast, 0.5)] {
+                    match distance_within(g, &via, limit) {
+                        Some(w) => assert!(b.0 < limit && (w.0 - b.0).abs() < 1e-6, "within {limit} at {p:?}"),
+                        None => assert!(b.0 >= limit - 1e-6, "missed {} under {limit} at {p:?}", b.0),
+                    }
+                }
+            }
+        }
+        // On a hole's edge: the outline and the hole both hold it, so it is not in the copper.
+        assert_eq!(fast.filled_contains(pt(5_000, 6_000)), slow.filled_contains(pt(5_000, 6_000)));
+    }
 }
 
 
 #[cfg(test)]
-mod tests {
+mod contact_tests {
     use super::*;
 
     #[test]

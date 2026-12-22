@@ -11,7 +11,16 @@ use crate::values::RuleValues;
 #[derive(Debug, Clone)]
 pub struct Rule {
     props: Vec<(String, String)>,
-    compiled: OnceLock<(Query, Query)>,
+    compiled: OnceLock<Compiled>,
+}
+
+/// What rule lookups read on every object pair, parsed once and reset by any edit.
+#[derive(Debug, Clone)]
+struct Compiled {
+    queries: (Query, Query),
+    kind: RuleKind,
+    enabled: bool,
+    priority: i64,
 }
 
 impl PartialEq for Rule {
@@ -99,10 +108,10 @@ impl Rule {
 
     /// Value of `key` (case-insensitive). Prefers the `%UTF8%KEY` variant when present.
     pub fn get(&self, key: &str) -> Option<&str> {
-        let utf = format!("%UTF8%{key}");
+        let utf = |k: &str| k.len() == key.len() + 6 && k.as_bytes()[..6].eq_ignore_ascii_case(b"%UTF8%") && k.as_bytes()[6..].eq_ignore_ascii_case(key.as_bytes());
         self.props
             .iter()
-            .find(|(k, _)| k.eq_ignore_ascii_case(&utf))
+            .find(|(k, _)| utf(k))
             .or_else(|| self.props.iter().find(|(k, _)| k.eq_ignore_ascii_case(key)))
             .map(|(_, v)| v.as_str())
     }
@@ -135,7 +144,7 @@ impl Rule {
     }
 
     pub fn kind(&self) -> RuleKind {
-        RuleKind::parse(self.get("RULEKIND").unwrap_or(""))
+        self.compiled().kind.clone()
     }
 
     pub fn name(&self) -> &str {
@@ -148,7 +157,7 @@ impl Rule {
 
     /// Missing `ENABLED` counts as enabled.
     pub fn enabled(&self) -> bool {
-        self.get("ENABLED").and_then(parse_bool).unwrap_or(true)
+        self.compiled().enabled
     }
 
     pub fn set_enabled(&mut self, v: bool) {
@@ -157,7 +166,7 @@ impl Rule {
 
     /// 1 is the highest priority. Missing or bad values sort last.
     pub fn priority(&self) -> i64 {
-        self.get("PRIORITY").and_then(|s| s.trim().parse().ok()).unwrap_or(i64::MAX)
+        self.compiled().priority
     }
 
     pub fn set_priority(&mut self, v: i64) {
@@ -209,7 +218,21 @@ impl Rule {
 
     /// Compiled scopes (parsed once, reset by any edit).
     pub fn queries(&self) -> &(Query, Query) {
-        self.compiled.get_or_init(|| (Query::parse_lenient(self.scope1()), Query::parse_lenient(self.scope2())))
+        &self.compiled().queries
+    }
+
+    /// [`Rule::kind`] without a copy, for lookups.
+    pub(crate) fn is_kind(&self, kind: &RuleKind) -> bool {
+        &self.compiled().kind == kind
+    }
+
+    fn compiled(&self) -> &Compiled {
+        self.compiled.get_or_init(|| Compiled {
+            queries: (Query::parse_lenient(self.scope1()), Query::parse_lenient(self.scope2())),
+            kind: RuleKind::parse(self.get("RULEKIND").unwrap_or("")),
+            enabled: self.get("ENABLED").and_then(parse_bool).unwrap_or(true),
+            priority: self.get("PRIORITY").and_then(|s| s.trim().parse().ok()).unwrap_or(i64::MAX),
+        })
     }
 
     /// Warnings from parsing the scopes (unsupported functions, syntax errors).

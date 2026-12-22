@@ -290,7 +290,7 @@ mod tests {
     use coppercraft_model::sch::{self, PortIo, SheetEntry, SheetSymbol};
 
     fn push(s: &mut sch::Sheet, kind: Kind) {
-        s.items.push(sch::Item { id: Id(s.items.len() as u64 + 1), origin: None, kind });
+        s.items.push(sch::Item { id: Id(s.items.len() as u64 + 1), origin: None, kind }.into());
     }
     fn res(s: &mut sch::Sheet, d: &str, at: (f64, f64)) {
         let part = coppercraft_parts::Library::default().get("RES-0603").unwrap().clone();
@@ -324,7 +324,7 @@ mod tests {
         wire(&mut s, &[(4000.0, 1600.0), (4200.0, 1600.0)]);
         let mut p = Project::new("t");
         p.harness_types.push(sch::HarnessType { name: "SPI".into(), signals: vec!["SCK".into(), "MOSI".into()] });
-        p.sheets.push(s);
+        p.sheets.push(s.into());
         p
     }
 
@@ -354,7 +354,7 @@ mod tests {
         res(&mut child, "R2", (2400.0, 1300.0));
         wire(&mut child, &[(2000.0, 1300.0), (2200.0, 1300.0)]);
         let mut p = Project::new("t");
-        p.sheets = vec![top, child];
+        p.sheets = vec![top.into(), child.into()];
         let n = netlist(&p);
         assert_eq!(n.net_of("R1", "2"), n.net_of("R2", "1"), "{n:#?}");
         assert!(n.net_of("R2", "1").is_some());
@@ -386,7 +386,7 @@ mod tests {
         res(&mut child, "R2", (2400.0, 1300.0));
         wire(&mut child, &[(2000.0, 1300.0), (2200.0, 1300.0)]);
         let mut p = Project::new("t");
-        p.sheets = vec![top, child];
+        p.sheets = vec![top.into(), child.into()];
         let n = netlist(&p);
         assert!(n.net_of("R2", "1").is_some());
         assert_eq!(n.net_of("R1", "2"), n.net_of("R2", "1"), "{n:#?}");
@@ -407,7 +407,7 @@ mod tests {
         res(&mut b, "R2", (4400.0, 1800.0));
         wire(&mut b, &[(4000.0, 1800.0), (4200.0, 1800.0)]);
         let mut p = Project::new("t");
-        p.sheets = vec![a, b];
+        p.sheets = vec![a.into(), b.into()];
         let n = netlist(&p);
         assert_eq!(n.net_of("R1", "2"), n.net_of("R2", "1"), "{n:#?}");
     }

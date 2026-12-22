@@ -278,12 +278,14 @@ impl Template {
 
 /// The built-in templates.
 pub fn built_in() -> Vec<Template> {
-    BUILT_IN.iter().map(|t| Template::parse(t, "built-in template").expect("built-in templates parse")).collect()
+    // Parsed once: the sheet frame is drawn every frame and asks for its template each time.
+    static PARSED: std::sync::OnceLock<Vec<Template>> = std::sync::OnceLock::new();
+    PARSED.get_or_init(|| BUILT_IN.iter().map(|t| Template::parse(t, "built-in template").expect("built-in templates parse")).collect()).clone()
 }
 
 /// Every template a project can use: its own first, then the built-in ones it does not replace.
 pub fn templates(project: &Project) -> Vec<Template> {
-    let mut out = project.templates.clone();
+    let mut out = project.templates.to_vec();
     for t in built_in() {
         if !out.iter().any(|o| o.name.eq_ignore_ascii_case(&t.name)) {
             out.push(t);
@@ -738,7 +740,7 @@ mod tests {
         p.params.push(crate::Param { name: "Company".into(), value: "Acme".into() });
         p.params.push(crate::Param { name: "Drawn By".into(), value: "TH".into() });
         for n in ["Main", "Power"] {
-            p.sheets.push(Sheet { name: n.into(), file: format!("{n}.ccsch"), size: pt(mm(297.0), mm(210.0)), template: "CopperCraft".into(), ..Default::default() });
+            p.sheets.push(Sheet { name: n.into(), file: format!("{n}.ccsch"), size: pt(mm(297.0), mm(210.0)), template: "CopperCraft".into(), ..Default::default() }.into());
         }
         p.sheets[1].params.push(crate::Param { name: "Rev".into(), value: "B".into() });
         let f = Fields::of(&p, 1);
@@ -800,7 +802,7 @@ mod tests {
         let mut p = Project::new("Lamp");
         p.stamp = Stamp { revision: "abc1234".into(), date: "2026-12-20".into(), ..Default::default() };
         p.params.extend([("Company", "Acme"), ("Rev1", "A"), ("Rev1 Date", "2026-11-01"), ("Rev1 Note", "First issue"), ("Rev1 By", "AD")].map(|(n, v)| crate::Param { name: n.into(), value: v.into() }));
-        p.sheets.push(Sheet { name: "Power".into(), file: "Power.ccsch".into(), size: pt(mm(420.0), mm(297.0)), template: "CopperCraft".into(), ..Default::default() });
+        p.sheets.push(Sheet { name: "Power".into(), file: "Power.ccsch".into(), size: pt(mm(420.0), mm(297.0)), template: "CopperCraft".into(), ..Default::default() }.into());
         p.sheets[0].params.extend([("Title", "Power supply"), ("Number", "DOC-7"), ("Drawn By", "AD"), ("Checked By", "JS")].map(|(n, v)| crate::Param { name: n.into(), value: v.into() }));
         let texts: Vec<String> = draw(&p, 0).into_iter().filter_map(|q| if let Prim::Text { text, .. } = q { Some(text) } else { None }).collect();
         for want in ["Power supply", "DOC-7", "abc1234", "A3  |  1 / 1", "AD", "JS", "2026-12-20", "Power.ccsch", "Lamp", "First issue", "DRAWN BY"] {

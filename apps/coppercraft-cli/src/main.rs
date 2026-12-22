@@ -7,8 +7,9 @@ use std::process::ExitCode;
 
 const HELP: &str = "coppercraft-cli <command>
 
-  run <script.json> [--open <project>] [--save <project>]
-        run a command script (a JSON array of {command, params})
+  run <script.json> [--open <project>] [--save <project>] [--timing]
+        run a command script (a JSON array of {command, params}); --timing prints the time
+        to open, to run each step and to save to stderr
   do <command> [params-json] [--open <project>] [--save <project>]
         run one command
   commands [--json]          list every command (with example params as JSON)
@@ -60,15 +61,27 @@ fn flag(args: &mut Vec<String>, name: &str) -> Option<String> {
 fn session(open: Option<String>) -> Result<Session, String> {
     let mut s = Session::default();
     if let Some(p) = open {
+        let t = std::time::Instant::now();
         let project = coppercraft_model::file::open(std::path::Path::new(&p)).map_err(|e| format!("{p}: {e}"))?;
         s.replace(project, Some(PathBuf::from(p)));
+        timing("open", t);
     }
     Ok(s)
 }
 
+/// With `--timing`, print how long a phase took to stderr, as `timing <ms> <phase>`.
+static TIMING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+fn timing(what: &str, since: std::time::Instant) {
+    if TIMING.load(std::sync::atomic::Ordering::Relaxed) {
+        eprintln!("timing {:.3} {what}", since.elapsed().as_secs_f64() * 1e3);
+    }
+}
+
 fn finish(s: &mut Session, save: Option<String>) -> Result<(), String> {
     if let Some(p) = save {
+        let t = std::time::Instant::now();
         let out = s.run("project.save", json!({"path": p})).map_err(|e| e.to_string())?;
+        timing("save", t);
         eprintln!("saved {}", out["path"].as_str().unwrap_or(&p));
     }
     Ok(())
@@ -78,7 +91,8 @@ fn run(mut args: Vec<String>) -> Result<(), String> {
     let open = flag(&mut args, "--open");
     let save = flag(&mut args, "--save");
     let json_out = args.iter().any(|a| a == "--json");
-    args.retain(|a| a != "--json");
+    TIMING.store(args.iter().any(|a| a == "--timing"), std::sync::atomic::Ordering::Relaxed);
+    args.retain(|a| a != "--json" && a != "--timing");
     let Some(cmd) = args.first().cloned() else {
         print!("{HELP}");
         return Ok(());
@@ -88,7 +102,19 @@ fn run(mut args: Vec<String>) -> Result<(), String> {
             let path = args.get(1).ok_or("run needs a script file")?;
             let script: Value = serde_json::from_str(&std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?).map_err(|e| format!("{path}: {e}"))?;
             let mut s = session(open)?;
-            let out = s.run_script(&script).map_err(|e| e.to_string())?;
+            let out = if TIMING.load(std::sync::atomic::Ordering::Relaxed) {
+                // Step by step, so each one is timed; the same as run_script otherwise.
+                let mut out = vec![];
+                for (i, step) in script.as_array().ok_or("a script is a JSON array of steps")?.iter().enumerate() {
+                    let id = step.get("command").and_then(Value::as_str).ok_or_else(|| format!("step {}: no `command`", i + 1))?;
+                    let t = std::time::Instant::now();
+                    out.push(s.run(id, step.get("params").cloned().unwrap_or(json!({}))).map_err(|e| format!("step {} ({id}): {e}", i + 1))?);
+                    timing(&format!("step {} {id}", i + 1), t);
+                }
+                out
+            } else {
+                s.run_script(&script).map_err(|e| e.to_string())?
+            };
             eprintln!("{} steps ok", out.len());
             if json_out {
                 println!("{}", serde_json::to_string_pretty(&out).unwrap());
@@ -153,9 +179,13 @@ fn run(mut args: Vec<String>) -> Result<(), String> {
         "convert" => {
             let (Some(src), Some(out)) = (args.get(1), args.get(2)) else { return Err("convert needs an Altium file and an output folder: convert design.PrjPcb out/".into()) };
             let mut s = Session::default();
+            let t = std::time::Instant::now();
             let r = s.run("project.import_altium", json!({"path": src})).map_err(|e| e.to_string())?;
+            timing("import", t);
             std::fs::create_dir_all(out).map_err(|e| format!("{out}: {e}"))?;
+            let t = std::time::Instant::now();
             let written = coppercraft_model::file::save(&s.project, std::path::Path::new(out)).map_err(|e| format!("{out}: {e}"))?;
+            timing("save", t);
             for w in r["warnings"].as_array().into_iter().flatten() {
                 eprintln!("warning: {}", w.as_str().unwrap_or_default());
             }

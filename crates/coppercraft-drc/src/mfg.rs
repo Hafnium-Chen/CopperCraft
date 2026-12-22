@@ -449,14 +449,14 @@ mod tests {
     fn silk_text_and_mask_layer_openings_count_for_silk_to_mask() {
         let mut b = Board::default();
         let text = Text { layer: Layer::TopOverlay, at: pt(mm(-1.0), mm(-0.2)), text: "R1".into(), height: mm(1.0), stroke: mm(0.15), angle: 0.0, mirror: false, font: Default::default() };
-        b.components.push(part("R1", pt(0, 0), vec![pad("1", pt(0, 0), mm(1.0), None), item(2, None, pcb::Kind::Text(text))]));
+        b.components.push(part("R1", pt(0, 0), vec![pad("1", pt(0, 0), mm(1.0), None), item(2, None, pcb::Kind::Text(text))]).into());
         assert_eq!(kinds(&b), vec![Kind::SilkToSolderMask]);
         b.components[0].footprint.items.truncate(1);
         assert!(kinds(&b).is_empty());
         // An opening drawn on the solder mask layer is exposed copper too.
         let opening = coppercraft_geom::Polygon { outline: vec![pt(mm(4.0), 0), pt(mm(6.0), 0), pt(mm(6.0), mm(2.0)), pt(mm(4.0), mm(2.0))], holes: vec![] };
-        b.items.push(item(3, None, pcb::Kind::Region { layer: Layer::TopSolder, polygon: opening, kind: RegionKind::Copper }));
-        b.items.push(silk(4, pt(mm(3.0), mm(1.0)), pt(mm(7.0), mm(1.0))));
+        b.items.push(item(3, None, pcb::Kind::Region { layer: Layer::TopSolder, polygon: opening, kind: RegionKind::Copper }).into());
+        b.items.push(silk(4, pt(mm(3.0), mm(1.0)), pt(mm(7.0), mm(1.0))).into());
         assert_eq!(kinds(&b), vec![Kind::SilkToSolderMask]);
     }
 
@@ -465,8 +465,8 @@ mod tests {
         let outline = |x: f64| silk(5, pt(mm(x), mm(-1.0)), pt(mm(x), mm(1.0)));
         let mut b = Board::default();
         // Each part's own strokes may cross; the parts' strokes 0.2 mm apart edge to edge.
-        b.components.push(part("U1", pt(0, 0), vec![outline(0.0), silk(6, pt(mm(-0.5), 0), pt(mm(-0.1), 0))]));
-        b.components.push(part("U2", pt(mm(0.35), 0), vec![outline(0.0)]));
+        b.components.push(part("U1", pt(0, 0), vec![outline(0.0), silk(6, pt(mm(-0.5), 0), pt(mm(-0.1), 0))]).into());
+        b.components.push(part("U2", pt(mm(0.35), 0), vec![outline(0.0)]).into());
         assert!(kinds(&b).is_empty(), "Altium default silk to silk gap is 0, so strokes 0.2 mm apart are fine");
         b.rules.push(rule(RuleKind::SilkToSilkClearance, "SILKTOSILKCLEARANCE", mm(0.254)));
         let v = check(&b);
@@ -480,7 +480,7 @@ mod tests {
     fn thin_mask_webs_are_flagged_but_merged_openings_are_not() {
         // 0.3 mm pads at 0.5 mm pitch with 0.05 mm expansion leave a 0.1 mm web.
         let mut b = Board::default();
-        b.components.push(part("U1", pt(0, 0), vec![pad("1", pt(0, 0), mm(0.3), None), pad("2", pt(mm(0.5), 0), mm(0.3), None)]));
+        b.components.push(part("U1", pt(0, 0), vec![pad("1", pt(0, 0), mm(0.3), None), pad("2", pt(mm(0.5), 0), mm(0.3), None)]).into());
         b.rules.push(rule(RuleKind::MinimumSolderMaskSliver, "MINSOLDERMASKWIDTH", mm(0.254)));
         let v = check(&b);
         assert_eq!(v.iter().map(|v| v.kind).collect::<Vec<_>>(), vec![Kind::MaskSliver]);
@@ -501,16 +501,16 @@ mod tests {
                 .collect(),
         };
         let mut b = Board { stack, ..Default::default() };
-        b.items = vec![via(1, 0.0, Layer::Copper(0), Layer::Copper(1)), via(2, 0.5, Layer::Copper(0), Layer::Copper(3))];
+        b.items = vec![via(1, 0.0, Layer::Copper(0), Layer::Copper(1)), via(2, 0.5, Layer::Copper(0), Layer::Copper(3))].into_iter().map(Into::into).collect();
         b.rules.push(rule(RuleKind::HoleToHoleClearance, "GAP", mm(0.254)));
         b.rules.push(rule(RuleKind::Clearance, "GAP", 0));
         let v = check(&b);
         assert_eq!(v.iter().map(|v| v.kind).collect::<Vec<_>>(), vec![Kind::HoleToHole]);
         assert!(v[0].message.contains("0.200 mm apart"), "{}", v[0].message);
         // A buried via under a top blind via is drilled separately.
-        b.items[1] = via(2, 0.5, Layer::Copper(2), Layer::Copper(3));
+        b.items[1] = via(2, 0.5, Layer::Copper(2), Layer::Copper(3)).into();
         assert!(kinds(&b).is_empty());
-        b.items[1] = via(2, 0.6, Layer::Copper(0), Layer::Copper(3));
+        b.items[1] = via(2, 0.6, Layer::Copper(0), Layer::Copper(3)).into();
         assert!(kinds(&b).is_empty());
     }
 
@@ -518,7 +518,7 @@ mod tests {
     fn hole_to_hole_and_mask_sliver_default_to_ten_mil_without_a_rule() {
         let mut b = Board::default();
         // Two plated holes 1.0 mm apart centre to centre, 0.8 mm drills: 0.2 mm wall, under 10 mil.
-        b.components.push(part("J1", pt(0, 0), vec![pad("1", pt(0, 0), mm(0.6), Some(mm(0.8))), pad("2", pt(mm(1.0), 0), mm(0.6), Some(mm(0.8)))]));
+        b.components.push(part("J1", pt(0, 0), vec![pad("1", pt(0, 0), mm(0.6), Some(mm(0.8))), pad("2", pt(mm(1.0), 0), mm(0.6), Some(mm(0.8)))]).into());
         assert!(kinds(&b).contains(&Kind::HoleToHole), "{:?}", kinds(&b));
         // The default can be overridden: a rule of 0.1 mm lets the 0.2 mm wall pass.
         b.rules.push(rule(RuleKind::HoleToHoleClearance, "GAP", mm(0.1)));
@@ -536,11 +536,11 @@ mod tests {
         if let pcb::Kind::Pad(x) = &mut p.kind {
             x.net = Some(NetId(0));
         }
-        b.components.push(part("R1", pt(0, 0), vec![p.clone()]));
-        b.components.push(part("R2", pt(mm(5.0), 0), vec![p]));
+        b.components.push(part("R1", pt(0, 0), vec![p.clone()]).into());
+        b.components.push(part("R2", pt(mm(5.0), 0), vec![p]).into());
         let t = |id: u64, a: Point, b: Point| item(id, Some(NetId(0)), pcb::Kind::Track { layer: Layer::Copper(0), a, b, width: mm(0.25) });
         // Routed pad to pad through a corner, plus a stub off the corner.
-        b.items = vec![t(1, pt(0, 0), pt(mm(2.5), mm(2.0))), t(2, pt(mm(2.5), mm(2.0)), pt(mm(5.0), 0)), t(3, pt(mm(2.5), mm(2.0)), pt(mm(2.5), mm(4.0)))];
+        b.items = vec![t(1, pt(0, 0), pt(mm(2.5), mm(2.0))), t(2, pt(mm(2.5), mm(2.0)), pt(mm(5.0), 0)), t(3, pt(mm(2.5), mm(2.0)), pt(mm(2.5), mm(4.0)))].into_iter().map(Into::into).collect();
         assert!(kinds(&b).is_empty(), "no NetAntennae rule, no check");
         b.rules.push(rule(RuleKind::NetAntennae, "NETANTENNAETOLERANCE", 0));
         let v = check(&b);
@@ -550,7 +550,7 @@ mod tests {
         b.items.pop();
         assert!(kinds(&b).is_empty());
         // An end whose cap falls short of the pad by less than the tolerance passes.
-        b.items[1] = t(2, pt(mm(2.5), mm(2.0)), pt(mm(4.2), 0));
+        b.items[1] = t(2, pt(mm(2.5), mm(2.0)), pt(mm(4.2), 0)).into();
         assert_eq!(kinds(&b), vec![Kind::Unrouted, Kind::NetAntenna]);
         b.rules[0] = rule(RuleKind::NetAntennae, "NETANTENNAETOLERANCE", mm(0.2));
         assert_eq!(kinds(&b), vec![Kind::Unrouted]);
@@ -561,7 +561,7 @@ mod tests {
         let mut b = Board::default();
         let mut c = part("C1", pt(0, 0), vec![]);
         c.footprint.bodies.push(Body { model: None, layer: Layer::Mechanical(13), outline: vec![], standoff: 0, height: mm(12.0), params: vec![], placement: None, origin: None });
-        b.components.push(c);
+        b.components.push(c.into());
         assert!(kinds(&b).is_empty(), "no Height rule, no check");
         let mut r = Rule::new(RuleKind::Height, "Tall", 1);
         r.set("MAXHEIGHT", coppercraft_rules::format_length(mm(10.0)));

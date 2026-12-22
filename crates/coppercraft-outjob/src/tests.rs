@@ -185,7 +185,7 @@ fn only_boardless_bom_uses_schematic_parts() {
     let mut project = led_project();
     let root = scratch("bom-source");
     let designator = project.sch_components().next().unwrap().1.designator.clone();
-    project.boards.push(coppercraft_model::pcb::Board { name: "Empty".into(), ..Default::default() });
+    project.boards.push(coppercraft_model::pcb::Board { name: "Empty".into(), ..Default::default() }.into());
     let mut job = OutJob::default_fab(&project.name);
     let bom = job.containers.iter_mut().flat_map(|c| &mut c.outputs)
         .find(|o| matches!(o.kind, Kind::Bom(_))).unwrap();

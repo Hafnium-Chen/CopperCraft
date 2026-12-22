@@ -105,7 +105,7 @@ mod tests {
         let items = vec![Item { id: Id(1), origin: None, net: None, kind: pcb::Kind::Pad(pad) }];
         let footprint = Footprint { name: "X".into(), description: String::new(), items, bodies: vec![] };
         let comp = Component { id: Id(2), origin: None, designator: "R1".into(), placement: coppercraft_model::geom::BoardPlacement { at: pt(mm(5.0), mm(5.0)), rotation: 0.0, mirror: false }, footprint, params: vec![], unique_id: String::new(), locked: false };
-        Board { outline, rules, components: vec![comp], ..Default::default() }
+        Board { outline, rules, components: vec![comp.into()], ..Default::default() }
     }
 
     fn room(style: &str) -> Rule {

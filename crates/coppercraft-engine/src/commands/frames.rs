@@ -78,7 +78,7 @@ cmd!(SCH_SHEET_TEMPLATE_APPLY, "sch.sheet.template.apply", "Apply Sheet Template
         for p in f.params {
             super::sheets::set_param(&mut s.project.params, &p.name, p.value);
         }
-        Ok(json!({"sheets": s.project.sheets.iter().map(sheet_json).collect::<Vec<_>>()}))
+        Ok(json!({"sheets": s.project.sheets.iter().map(|x| sheet_json(x)).collect::<Vec<_>>()}))
     });
 
 cmd!(SCH_SHEET_TEMPLATE_LIST, "sch.sheet.template.list", "Sheet Templates", "The sheet templates this project can use (its own `templates/*.ccsheet` first, then the built-in ones) and the paper sizes sheets can be.", edits: false,
@@ -96,7 +96,7 @@ cmd!(SCH_SHEET_FRAME, "sch.sheet.frame", "Sheet Frame", "What sheet `sheet`'s bo
         #[derive(Deserialize)]
         struct A { #[serde(default)] sheet: usize }
         let a: A = params("sch.sheet.frame", v)?;
-        let sh = s.project.sheets.get(a.sheet).ok_or_else(|| Error::Refused(format!("no sheet {} (the project has {})", a.sheet, s.project.sheets.len())))?;
+        let sh = s.project.sheets.get(a.sheet).map(|x| &**x).ok_or_else(|| Error::Refused(format!("no sheet {} (the project has {})", a.sheet, s.project.sheets.len())))?;
         let f = Fields::of(&s.project, a.sheet);
         let names = ["Title", "DocumentNumber", "Revision", "DrawnBy", "CheckedBy", "Company", "Date", "SheetNumber", "SheetTotal", "DocumentName", "ProjectName"];
         let fields: serde_json::Map<String, Value> = names.iter().map(|n| (n.to_string(), json!(f.get(n).unwrap_or("")))).collect();
@@ -126,7 +126,7 @@ cmd!(PROJECT_LOGO, "project.logo", "Company Logo", "Set the company logo every t
         let Some((w, h)) = png_size(&bytes) else {
             return Err(Error::Refused(format!("{} is not a PNG image; save the logo as PNG first", path.display())));
         };
-        s.project.logo = bytes;
+        s.project.logo = bytes.into();
         Ok(json!({"logo": true, "pixels": [w, h]}))
     });
 

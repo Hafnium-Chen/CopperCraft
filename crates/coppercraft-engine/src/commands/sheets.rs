@@ -228,7 +228,7 @@ cmd!(SCH_SHEET_FROM_SYMBOL, "sch.design.create_sheet_from_symbol", "Create Sheet
         let id = s.project.new_id();
         let file = if ss.file.is_empty() { format!("{}.SchDoc", ss.name) } else { ss.file.clone() };
         let size = s.project.sheets[a.sheet].size;
-        s.project.sheets.push(sch::Sheet { id, name: ss.name.clone(), file, size, ..Default::default() });
+        s.project.sheets.push(sch::Sheet { id, name: ss.name.clone(), file, size, ..Default::default() }.into());
         let child = s.project.sheets.len() - 1;
         let (mut l, mut r) = (0, 0);
         for e in &ss.entries {
@@ -460,7 +460,7 @@ cmd!(EDIT_BREAK_WIRE, "edit.break_wire", "Break Wire", "Cut the wire (or bus) un
         for part in [first, second] {
             if keep(&part) {
                 let id = if ids.is_empty() { old.id } else { s.project.new_id() };
-                s.project.sheets[a.sheet].items.insert(at_i, sch::Item { id, origin: None, kind: make(part) });
+                s.project.sheets[a.sheet].items.insert(at_i, sch::Item { id, origin: None, kind: make(part) }.into());
                 at_i += 1;
                 ids.push(id.0);
             }
@@ -479,7 +479,7 @@ fn restack(s: &mut Session, v: Value, id: &str, front: bool) -> Result<Value> {
         if ids.is_empty() {
             continue;
         }
-        let (mut picked, rest): (Vec<sch::Item>, Vec<sch::Item>) = std::mem::take(&mut sh.items).into_iter().partition(|i| ids.contains(&i.id.0));
+        let (mut picked, rest): (Vec<coppercraft_model::Shared<sch::Item>>, Vec<coppercraft_model::Shared<sch::Item>>) = std::mem::take(&mut sh.items).into_iter().partition(|i| ids.contains(&i.id.0));
         moved += picked.len();
         sh.items = if front { rest.into_iter().chain(picked.drain(..)).collect() } else { picked.into_iter().chain(rest).collect() };
     }

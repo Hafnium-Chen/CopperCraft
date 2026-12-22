@@ -110,7 +110,7 @@ mod tests {
     fn the_filter_decides_what_a_click_or_box_can_pick() {
         let wire = sch::Item { id: coppercraft_model::Id(1), origin: None, kind: sch::Kind::Wire { points: vec![pt(0, 0), pt(10_000_000, 0)], style: Default::default() } };
         let junction = sch::Item { id: coppercraft_model::Id(2), origin: None, kind: sch::Kind::Junction { at: pt(5_000_000, 0) } };
-        let sheet = sch::Sheet { items: vec![wire, junction], ..Default::default() };
+        let sheet = sch::Sheet { items: vec![wire.into(), junction.into()], ..Default::default() };
         let q = pt(5_000_000, 0);
         // Everything on: the junction wins on top of the wire.
         assert_eq!(pick(&sheet, q, 100_000, ALL), Some(2));
