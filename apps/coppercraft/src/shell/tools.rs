@@ -500,7 +500,7 @@ impl Shell {
             Tool::Label { text } => {
                 let p = json!({"sheet": sheet, "at": [at.x, at.y], "text": text, "angle": self.sch_label_angle()});
                 if self.engine("sch.place.net_label", p).is_some() && self.opts.increment_label && text.ends_with(|c: char| c.is_ascii_digit()) {
-                    let next = super::sch_tools::next_name(&text);
+                    let next = super::sch_tools::next_name_by(&text, super::prefs::auto_increment().0);
                     (self.tool, self.opts.label) = (Tool::Label { text: next.clone() }, next);
                 }
             }

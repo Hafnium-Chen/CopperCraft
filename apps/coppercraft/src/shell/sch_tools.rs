@@ -169,20 +169,42 @@ fn port_width(name: &str) -> Coord {
 
 /// "SIG1" -> "SIG2", "D" -> "D1": the next name after one is placed, as Altium increments them.
 pub(super) fn next_name(s: &str) -> String {
+    next_name_by(s, 1)
+}
+
+/// `next_name` with Altium's Primary increment: `step` further, counting down when negative.
+/// Digits keep their width ("D010" by -2 is "D008"); counting down stops at 0.
+pub(super) fn next_name_by(s: &str, step: i64) -> String {
     let base = s.trim_end_matches(|c: char| c.is_ascii_digit());
     let mut digits = s.as_bytes()[base.len()..].to_vec();
-    let mut carry = true;
+    let mut carry = step.unsigned_abs();
     for digit in digits.iter_mut().rev() {
-        if *digit != b'9' {
-            *digit += 1;
-            carry = false;
+        if carry == 0 {
             break;
         }
-        *digit = b'0';
+        let d = u64::from(*digit - b'0');
+        if step >= 0 {
+            let sum = d + carry;
+            *digit = b'0' + (sum % 10) as u8;
+            carry = sum / 10;
+        } else {
+            let take = carry % 10;
+            carry /= 10;
+            if d >= take {
+                *digit = b'0' + (d - take) as u8;
+            } else {
+                *digit = b'0' + (d + 10 - take) as u8;
+                carry += 1;
+            }
+        }
     }
     let mut name = base.to_owned();
-    if carry {
-        name.push('1');
+    if carry > 0 {
+        if step >= 0 {
+            name.push_str(&carry.to_string());
+        } else {
+            digits.iter_mut().for_each(|d| *d = b'0');
+        }
     }
     name.extend(digits.into_iter().map(char::from));
     name
@@ -442,7 +464,7 @@ impl Shell {
             Tool::Port => {
                 let p = json!({"sheet": sheet, "at": [at.x, at.y], "name": self.st.port, "io": IOS[self.st.port_io], "width": port_width(&self.st.port)});
                 if self.engine("sch.place.port", p).is_some() {
-                    self.st.port = next_name(&self.st.port);
+                    self.st.port = next_name_by(&self.st.port, super::prefs::auto_increment().0);
                 }
             }
             Tool::SheetSymbol => match self.st.child {
@@ -458,7 +480,7 @@ impl Shell {
                 Some((id, _, entry)) => {
                     let p = json!({"sheet": sheet, "id": id, "name": entry.name, "io": entry.io, "side": entry.side, "offset": entry.offset});
                     if self.engine("sch.place.sheet_entry", p).is_some() {
-                        self.st.entry = next_name(&self.st.entry);
+                        self.st.entry = next_name_by(&self.st.entry, super::prefs::auto_increment().0);
                     }
                 }
                 None => self.messages.push("click a sheet symbol edge to add an entry there".into()),
@@ -495,7 +517,7 @@ impl Shell {
                 Some((id, offset)) => {
                     let p = json!({"sheet": sheet, "id": id, "name": self.st.harness_entry, "offset": offset});
                     if self.engine("sch.place.harness_entry", p).is_some() {
-                        self.st.harness_entry = next_name(&self.st.harness_entry);
+                        self.st.harness_entry = next_name_by(&self.st.harness_entry, super::prefs::auto_increment().0);
                     }
                 }
                 None => self.messages.push("click inside a harness connector to add an entry at that height".into()),
@@ -1353,6 +1375,12 @@ mod tests {
     fn names_count_up() {
         assert_eq!(super::next_name("SIG1"), "SIG2");
         assert_eq!(super::next_name("D"), "D1");
+        assert_eq!(super::next_name_by("D0", -1), "D0");
+        assert_eq!(super::next_name_by("D010", -2), "D008");
+        assert_eq!(super::next_name_by("D100", -1), "D099");
+        assert_eq!(super::next_name_by("A3", 4), "A7");
+        assert_eq!(super::next_name_by("A8", 4), "A12");
+        assert_eq!(super::next_name_by("A8", 0), "A8");
         assert_eq!(super::next_name("A9"), "A10");
         assert_eq!(super::next_name("D009"), "D010");
         assert_eq!(super::next_name("N18446744073709551615"), "N18446744073709551616");

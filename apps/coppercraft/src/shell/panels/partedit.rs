@@ -459,7 +459,7 @@ impl Shell {
                 let unit = self.pn.pe.unit.min(part.unit_count());
                 let left: Vec<Point> = unit_symbol(&part, unit).pins.iter().filter(|p| p.angle == 180.0).map(|p| p.hot()).collect();
                 let at = left.iter().min_by_key(|p| p.y).map_or(pt(-400 * MIL, 0), |p| pt(p.x, p.y - 100 * MIL));
-                let params = self.pe_unit(&part, json!({"at": [mils(at.x), mils(at.y)], "side": "left", "type": "passive"}));
+                let params = self.pe_unit(&part, json!({"at": [mils(at.x), mils(at.y)], "side": "left", "type": "passive", "increment": super::super::prefs::auto_increment().1}));
                 if let Some(v) = self.pe_run("part.pin.add", params) {
                     self.pn.pe.sel = PeSel::added_pin(&part.id, &v);
                 }
@@ -522,7 +522,7 @@ impl Shell {
         match st.tool {
             PeTool::Select => st.sel = pick(&part, symbol, raw, tol, st.unit),
             PeTool::Pin => {
-                let p = json!({"at": [mils(at.x), mils(at.y)], "angle": st.pin_angle, "type": st.pin_type});
+                let p = json!({"at": [mils(at.x), mils(at.y)], "angle": st.pin_angle, "type": st.pin_type, "increment": super::super::prefs::auto_increment().1});
                 let p = self.pe_unit(&part, p);
                 if let Some(v) = self.pe_run("part.pin.add", p) {
                     self.pn.pe.sel = PeSel::added_pin(&part.id, &v);

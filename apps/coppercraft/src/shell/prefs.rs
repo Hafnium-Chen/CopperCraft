@@ -51,6 +51,9 @@ pub struct Prefs {
     /// Interactive Routing started on a differential pair asks once per session (Route as pair or
     /// Single track) and keeps the answer; off asks every time.
     pub pair_remember: bool,
+    /// Auto-Increment During Placement: Primary steps net labels, ports and sheet entries, Secondary steps pin numbers in the part editor. Negative counts down.
+    pub auto_primary: i64,
+    pub auto_secondary: i64,
 }
 
 impl Default for Prefs {
@@ -74,6 +77,8 @@ impl Default for Prefs {
             cross_net: true,
             key_feedback: true,
             pair_remember: true,
+            auto_primary: 1,
+            auto_secondary: 1,
         }
     }
 }
@@ -137,6 +142,12 @@ pub fn sheet_grid() -> Coord {
 pub fn new_sheet(name: &str) -> serde_json::Value {
     let p = get();
     json!({"name": name, "size": p.sheet_size, "orientation": if p.sheet_portrait { "portrait" } else { "landscape" }, "template": p.sheet_template})
+}
+
+/// Auto-Increment During Placement: (Primary, Secondary) steps.
+pub fn auto_increment() -> (i64, i64) {
+    let p = get();
+    (p.auto_primary, p.auto_secondary)
 }
 
 /// How far the schematic electrical grid reaches, or 0 when it is off.
@@ -255,6 +266,8 @@ fn from_json(v: &serde_json::Value) -> Prefs {
         cross_net: flag("cross_highlight_nets", d.cross_net),
         key_feedback: flag("shortcut_feedback", d.key_feedback),
         pair_remember: flag("remember_pair_route_choice", d.pair_remember),
+        auto_primary: v["auto_increment_primary"].as_i64().unwrap_or(d.auto_primary),
+        auto_secondary: v["auto_increment_secondary"].as_i64().unwrap_or(d.auto_secondary),
     }
 }
 
@@ -279,6 +292,8 @@ fn to_json(p: &Prefs) -> serde_json::Value {
         "cross_highlight_nets": p.cross_net,
         "shortcut_feedback": p.key_feedback,
         "remember_pair_route_choice": p.pair_remember,
+        "auto_increment_primary": p.auto_primary,
+        "auto_increment_secondary": p.auto_secondary,
     })
 }
 
@@ -910,6 +925,14 @@ fn schematic_grid_controls(ui: &mut egui::Ui, p: &mut Prefs) {
                         ui.checkbox(&mut p.elec_grid, "Jump to pin ends and wires nearby (Shift+E)");
                     }
                     "Electrical Grid Range" => choose(ui, "prefs-elec-range", &mut p.elec_range, &ELEC_RANGES),
+                    "Primary" => {
+                        ui.add(egui::DragValue::new(&mut p.auto_primary).range(-1000..=1000));
+                        ui.weak("net labels, ports, sheet entries; negative counts down");
+                    }
+                    "Secondary" => {
+                        ui.add(egui::DragValue::new(&mut p.auto_secondary).range(-1000..=1000));
+                        ui.weak("pin numbers in the part editor");
+                    }
                     _ => {}
                 }
             });
@@ -972,6 +995,8 @@ mod tests {
             cross_net: false,
             key_feedback: false,
             pair_remember: false,
+            auto_primary: -2,
+            auto_secondary: 5,
         };
         save_to(&f, &p).unwrap();
         let back = load_from(&f);
