@@ -637,7 +637,8 @@ fn courtyard_layer(l: Layer) -> bool {
 
 fn kind_bbox(k: &pcb::Kind) -> Rect {
     match k {
-        pcb::Kind::Track { a, b, .. } | pcb::Kind::Fill { a, b, .. } => [*a, *b].into_iter().collect(),
+        pcb::Kind::Track { a, b, .. } => [*a, *b].into_iter().collect(),
+        pcb::Kind::Fill { a, b, angle, .. } => coppercraft_model::outline::fill_ring(*a, *b, *angle).into_iter().collect(),
         pcb::Kind::Arc { arc, .. } => arc.bbox(),
         pcb::Kind::Pad(p) => coppercraft_render::pad_outline(p.at, p.angle, p.shape, p.size).into_iter().collect(),
         pcb::Kind::Region { polygon, .. } => polygon.outline.iter().copied().collect(),
