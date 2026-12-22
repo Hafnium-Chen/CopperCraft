@@ -43,7 +43,7 @@ pub fn hc49_smd() -> Part {
     part("XTAL-HC49-SMD", "Y", "Crystal, HC-49/SMD, 2 pads", "16M", crystal2_symbol(), it.finish("Crystal_SMD_HC49-SD", "", 3.4))
 }
 
-/// JST SH 1.0 mm connector, side entry, surface mount (SM02B-SRSS-TB to SM06B-SRSS-TB), with the two mounting tabs as pin MP.
+/// JST SH 1.0 mm connector, side entry, surface mount (SM02B-SRSS-TB to SM06B-SRSS-TB), with the two mounting tabs as pin M1 (named MP).
 pub fn jst_sh(pins: usize) -> Option<Part> {
     if !(2..=6).contains(&pins) {
         return None;
@@ -54,16 +54,16 @@ pub fn jst_sh(pins: usize) -> Option<Part> {
         it.add(smd(&(i + 1).to_string(), mms(i as f64 - half, 2.0), mms(0.6, 1.55)));
     }
     for s in [-1.0, 1.0] {
-        it.add(smd("MP", mms(s * (half + 1.3), -1.875), mms(1.2, 1.8)));
+        it.add(smd("M1", mms(s * (half + 1.3), -1.875), mms(1.2, 1.8)));
     }
     it.line((-(half + 2.1), -3.2), (half + 2.1, -3.2));
     let names: Vec<String> = (1..=pins).map(|i| i.to_string()).collect();
     let mut list: Vec<(&str, &str, Side)> = names.iter().map(|s| (s.as_str(), s.as_str(), Side::Left)).collect();
-    list.push(("MP", "MP", Side::Bottom));
+    list.push(("MP", "M1", Side::Bottom));
     let mut p = part(
         &format!("JST-SH-{pins}"),
         "J",
-        &format!("JST SH, {pins} pins, 1.0 mm pitch, SMD side entry, SM{pins:02}B-SRSS-TB (MP are the mounting tabs)"),
+        &format!("JST SH, {pins} pins, 1.0 mm pitch, SMD side entry, SM{pins:02}B-SRSS-TB (M1 are the mounting tabs)"),
         "",
         ic_symbol(&list),
         it.finish(&format!("JST_SH_SM{pins:02}B-SRSS-TB_1x{pins:02}-1MP_P1.00mm_Horizontal"), "", 4.2),

@@ -44,6 +44,8 @@ struct Line {
     description: String,
     /// False for a part the variant or a DNP parameter leaves off, kept only when the BOM lists not-fitted parts.
     fitted: bool,
+    /// False for a part whose Type keeps it out of the BOM, such as Standard (No BOM).
+    in_bom: bool,
 }
 
 /// A DNP (do not populate) parameter set to yes, true or 1 leaves the part out of the build files.
@@ -65,6 +67,8 @@ fn lines(project: &Project, board: Option<&Board>, variant: Option<&str>, warnin
 }
 
 fn lines_with(project: &Project, board: Option<&Board>, variant: Option<&str>, warnings: &mut Vec<String>, keep_unfitted: bool) -> Vec<Line> {
+    // Every channel of a repeated sheet has its own parts.
+    let project = &*coppercraft_connect::channels::parts(project).project;
     let var = variant.and_then(|v| project.variants.iter().find(|x| x.name == v));
     if let (Some(v), None) = (variant, var) {
         warnings.push(format!("variant `{v}` is not in the project: building the base design"));
@@ -99,7 +103,7 @@ fn lines_with(project: &Project, board: Option<&Board>, variant: Option<&str>, w
                 let value = coppercraft_model::params::comment_with_params(k, &params).unwrap_or_else(|| k.lib_ref.clone());
                 params.push(Param { name: "Value".into(), value });
             }
-            out.push(Line { designator: k.designator.clone(), params, footprint: k.footprints.first().cloned().unwrap_or_default(), description: k.description.clone(), fitted });
+            out.push(Line { designator: k.designator.clone(), params, footprint: k.footprints.first().cloned().unwrap_or_default(), description: k.description.clone(), fitted, in_bom: k.attrs.kind.in_bom() });
         }
         out.sort_by_key(|l| designator_key(&l.designator));
         return out;
@@ -136,7 +140,7 @@ fn lines_with(project: &Project, board: Option<&Board>, variant: Option<&str>, w
         if !keep(&mut fitted, is_dnp(&params), keep_unfitted) {
             continue;
         }
-        out.push(Line { designator: c.designator.clone(), params, footprint: c.footprint.name.clone(), description, fitted });
+        out.push(Line { designator: c.designator.clone(), params, footprint: c.footprint.name.clone(), description, fitted, in_bom: sch.is_none_or(|k| k.attrs.kind.in_bom()) });
     }
     out.sort_by_key(|l| designator_key(&l.designator));
     out
@@ -180,6 +184,11 @@ pub(crate) fn bom(project: &Project, board: Option<&Board>, variant: Option<&str
     Ok(bom_text(columns, rows, s.format))
 }
 
+/// [`not_fitted`] by the schematic alone, for parts that are not on a board.
+pub(crate) fn not_fitted_on_sheets(project: &Project, variant: Option<&str>) -> Vec<String> {
+    lines_with(project, None, variant, &mut vec![], true).into_iter().filter(|l| !l.fitted).map(|l| l.designator).collect()
+}
+
 /// The designators the variant or a DNP parameter leaves off the board, in designator order.
 pub fn not_fitted(project: &Project, board: &Board, variant: Option<&str>) -> Vec<String> {
     lines_with(project, Some(board), variant, &mut vec![], true).into_iter().filter(|l| !l.fitted).map(|l| l.designator).collect()
@@ -213,7 +222,8 @@ pub fn bom_table(project: &Project, board: &Board, variant: Option<&str>, s: &Bo
     bom_table_from_lines(lines_with(project, Some(board), variant, warnings, s.include_not_fitted), s, warnings)
 }
 
-fn bom_table_from_lines(all: Vec<Line>, s: &BomSettings, warnings: &mut Vec<String>) -> (Vec<String>, Vec<Vec<String>>) {
+fn bom_table_from_lines(mut all: Vec<Line>, s: &BomSettings, warnings: &mut Vec<String>) -> (Vec<String>, Vec<Vec<String>>) {
+    all.retain(|l| l.in_bom);
     let mut groups: Vec<Vec<&Line>> = vec![];
     if s.group {
         let by = if s.group_by.is_empty() { BomSettings::default_group_by() } else { s.group_by.clone() };
@@ -362,7 +372,7 @@ pub fn pnp_table(project: &Project, board: &Board, variant: Option<&str>, s: &Pn
 fn netlist_parts(project: &Project) -> Vec<(String, String, String)> {
     let mut seen = std::collections::BTreeSet::new();
     let mut parts: Vec<(String, String, String)> = vec![];
-    for (_, k) in project.sch_components() {
+    for (_, k) in coppercraft_connect::channels::parts(project).project.sch_components() {
         if !seen.insert(k.designator.clone()) {
             continue;
         }

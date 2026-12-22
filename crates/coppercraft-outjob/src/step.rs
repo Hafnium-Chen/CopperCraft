@@ -384,9 +384,8 @@ pub fn write_with(project: &Project, bi: usize, variant: Option<&str>, when: &st
     if let (Some(v), None) = (variant, var) {
         warnings.push(format!("variant `{v}` is not in the project: building the base design"));
     }
-    if let Some(v) = var {
-        board.components.retain(|c| !v.not_fitted.contains(&c.designator));
-    }
+    let left_off = crate::not_fitted(project, &board, variant);
+    board.components.retain(|c| !left_off.contains(&c.designator));
     if board.outline.is_empty() {
         return Err("the board has no outline, so there is no board body to export (draw a board shape first)".into());
     }

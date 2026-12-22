@@ -205,7 +205,9 @@ mod tests {
             let v = part.footprint_source.as_ref().expect("land pattern recorded");
             assert_eq!(v["footprint_matches_within_0.05mm"], d.within(0.05), "{}", land.part_id);
             assert_eq!(part.checked_against.contains("recommended land pattern"), d.within(0.05), "{}", land.part_id);
-            assert_eq!(part.trust(), crate::Trust::ReferenceChecked);
+            // A SOT-23 footprint claims nothing unless it matches the land pattern.
+            let sot23 = part.footprint.name.starts_with("SOT-23-");
+            assert_eq!(part.trust() == crate::Trust::Unverified, sot23 && !d.within(0.05), "{}", land.part_id);
             assert!(part.datasheet.starts_with("https://"));
             // The pads kept for the review overlay give the same worst delta.
             let rows = rows(&part.footprint, &recorded_pads(part));

@@ -210,6 +210,7 @@ fn variant_bom_drops_exactly_the_not_fitted_parts() {
 /// not-fitted parts: six in the corpus's assembly variant.
 #[test]
 fn outjob_variant_bom_leaves_out_its_dnp_parts() {
+    let mut checked = 0;
     for prj in projects() {
         let p = coppercraft_altium_import::import(&prj).expect("import").project;
         let Some(b) = p.boards.first() else { continue };
@@ -218,16 +219,24 @@ fn outjob_variant_bom_leaves_out_its_dnp_parts() {
         for f in jobs {
             let text = String::from_utf8_lossy(&std::fs::read(&f).unwrap()).to_string();
             let (job, _) = coppercraft_outjob::import_altium(&text);
-            let Some(name) = job.variant.as_deref() else { continue };
-            let v = p.variants.iter().find(|v| v.name.eq_ignore_ascii_case(name)).expect("the OutJob's variant is one of the project's");
-            let s = coppercraft_outjob::BomSettings { columns: vec!["Designator".into()], group: false, ..Default::default() };
-            let mut w = vec![];
-            let all = coppercraft_outjob::bom_table(&p, b, None, &s, &mut w).1.len();
-            let fitted = coppercraft_outjob::bom_table(&p, b, Some(&v.name), &s, &mut w).1.len();
-            println!("outjob variant: {all} parts, {fitted} fitted, {} not fitted", v.not_fitted.len());
-            assert_eq!((all - fitted, v.not_fitted.len()), (6, 6));
+            // Every variant an output builds: its own, or the job's.
+            let names: std::collections::BTreeSet<&String> = job.containers.iter().flat_map(|c| &c.outputs).filter_map(|o| o.variant.as_ref().or(job.variant.as_ref())).chain(&job.variant).collect();
+            for name in names {
+                let v = p.variants.iter().find(|v| v.name.eq_ignore_ascii_case(name)).expect("the OutJob's variant is one of the project's");
+                let s = coppercraft_outjob::BomSettings { columns: vec!["Designator".into()], group: false, ..Default::default() };
+                let mut w = vec![];
+                let all = coppercraft_outjob::bom_table(&p, b, None, &s, &mut w).1.len();
+                let fitted = coppercraft_outjob::bom_table(&p, b, Some(&v.name), &s, &mut w).1.len();
+                println!("outjob variant: {all} parts, {fitted} fitted, {} not fitted", v.not_fitted.len());
+                assert_eq!(all - fitted, v.not_fitted.len());
+                if job.variant.as_ref() == Some(name) {
+                    assert_eq!(v.not_fitted.len(), 6);
+                }
+                checked += 1;
+            }
         }
     }
+    assert!(checked > 0 || coppercraft_altium::corpus_dir().is_none(), "no OutJob variant found in the corpus");
 }
 
 /// Designators, shown parameters and net labels of imported sheets keep clear of each other as

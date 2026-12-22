@@ -1,0 +1,111 @@
+//! export.altium says what it did not write back, and nothing for an untouched project.
+
+use coppercraft_engine::Session;
+use coppercraft_model::sch::Kind;
+use serde_json::{Value, json};
+use std::path::{Path, PathBuf};
+
+fn export(s: &mut Session, dir: &Path, source: Option<&Path>) -> Vec<String> {
+    let mut a = json!({"dir": dir});
+    if let Some(p) = source {
+        a["source"] = json!(p);
+    }
+    let r: Value = s.run("export.altium", a).unwrap();
+    r["warnings"].as_array().unwrap().iter().map(|w| w.as_str().unwrap().to_string()).collect()
+}
+
+/// An Altium project on disk with sheets Main and Spare (a port and a part on Main) and a board.
+fn original(dir: &Path) -> PathBuf {
+    let mut s = Session::default();
+    for (id, params) in [
+        ("project.new", json!({"name": "W"})),
+        ("sch.sheet.add", json!({"name": "Main"})),
+        ("sch.sheet.add", json!({"name": "Spare"})),
+        ("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["1000mil", "1000mil"], "designator": "R1"})),
+        ("sch.place.port", json!({"sheet": 0, "at": ["2000mil", "2000mil"], "name": "SIG"})),
+        ("pcb.board.add", json!({"name": "Main"})),
+    ] {
+        s.run(id, params).unwrap();
+    }
+    export(&mut s, dir, None);
+    dir.join("W.PrjPcb")
+}
+
+#[test]
+fn what_is_not_written_back_is_warned_about() {
+    let root = std::env::temp_dir().join(format!("cc-writeback-warnings-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let prj = original(&root.join("in"));
+    let mut s = Session::default();
+    s.run("project.import_altium", json!({"path": prj})).unwrap();
+    assert!(s.came_from_altium());
+    // Unedited: no warnings.
+    assert_eq!(export(&mut s, &root.join("same"), Some(&prj)), Vec::<String>::new());
+
+    // A sheet and a board added, another sheet removed.
+    s.run("sch.sheet.add", json!({"name": "Extra"})).unwrap();
+    s.run("pcb.board.add", json!({"name": "Daughter"})).unwrap();
+    let spare = s.project.sheets.iter().position(|x| x.name == "Spare").unwrap();
+    s.project.sheets.remove(spare);
+    let w = export(&mut s, &root.join("docs"), Some(&prj));
+    assert_eq!(w.len(), 3, "{w:?}");
+    for name in ["Extra.SchDoc", "Daughter.PcbDoc", "Spare.SchDoc"] {
+        assert!(w.iter().any(|w| w.contains(name)), "{name}: {w:?}");
+    }
+    // A lone sheet as the source says nothing about boards.
+    let w = export(&mut s, &root.join("lone"), Some(&prj.with_file_name("Main.SchDoc")));
+    assert!(w.iter().any(|w| w.contains("Extra.SchDoc")) && !w.iter().any(|w| w.contains("PcbDoc")), "{w:?}");
+
+    // Sheet settings, a port's font, an off-sheet connector and a new copy of a part.
+    let main = &mut s.project.sheets[0];
+    main.size = main.size + main.size;
+    main.params.push(coppercraft_model::Param { name: "Rev".into(), value: "B".into() });
+    let mut part = None;
+    for it in &mut main.items {
+        match &mut it.kind {
+            Kind::Port(p) => p.font.size = 5_080_000,
+            Kind::Component(_) => part = Some(it.clone()),
+            _ => {}
+        }
+    }
+    let mut part = part.unwrap();
+    part.origin = None;
+    part.id = s.project.new_id();
+    let Kind::Component(c) = &mut part.kind else { unreachable!() };
+    (c.designator, c.unique_id) = ("R2".into(), "ABCDEFGH".into());
+    c.placement.at.x += 5_080_000;
+    s.project.sheets[0].items.push(part);
+    s.run("sch.place.off_sheet_connector", json!({"sheet": 0, "at": ["3000mil", "3000mil"], "name": "FAR"})).unwrap();
+    let w = export(&mut s, &root.join("sheet"), Some(&prj)).join("\n");
+    for what in ["sheet parameters", "paper size", "fonts of power ports, ports", "off-sheet connector", "FAR"] {
+        assert!(w.contains(what), "{what}: {w}");
+    }
+    // The new part keeps its unique id, which is what the board links it by.
+    let back = coppercraft_altium_import::import(&root.join("sheet/Main.SchDoc")).unwrap().project;
+    let ids: Vec<String> = back.sheets[0].items.iter().filter_map(|i| match &i.kind {
+        Kind::Component(c) if c.designator == "R2" => Some(c.unique_id.clone()),
+        _ => None,
+    }).collect();
+    assert_eq!(ids, ["ABCDEFGH"]);
+
+    // From scratch: off-sheet connectors and panels are warned about too.
+    let child = s.project.boards[0].name.clone();
+    s.run("pcb.board.add", json!({"name": "Panel"})).unwrap();
+    let id = s.project.new_id();
+    let at = Default::default();
+    s.project.boards.last_mut().unwrap().arrays.push(coppercraft_model::pcb::EmbeddedBoard { id, child, at, rows: 2, cols: 2, spacing: at, rotation: 0.0, mirror: false });
+    s.altium_source = None;
+    let w = export(&mut s, &root.join("new"), None).join("\n");
+    assert!(w.contains("`source`"), "{w}");
+    assert!(w.contains("FAR") && w.contains("panel") && w.contains("Panel"), "{w}");
+
+    // An import from before revisions were recorded is still known to be one.
+    s.project.sheets.iter_mut().for_each(|x| x.imported = 0);
+    s.project.boards.iter_mut().for_each(|x| x.imported = 0);
+    assert!(s.came_from_altium());
+    let mut new = Session::default();
+    new.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
+    new.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": [0, 0]})).unwrap();
+    assert!(!new.came_from_altium());
+    std::fs::remove_dir_all(&root).ok();
+}

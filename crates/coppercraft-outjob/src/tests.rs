@@ -63,7 +63,7 @@ fn default_fab_runs_on_led_board() {
         let o = rep.outputs.iter().find(|o| o.output == n).unwrap();
         assert!(o.files[0].ends_with(file), "{:?}", o.files);
         let b = pdf(n);
-        assert!(b.starts_with(b"%PDF-1.4") && b.ends_with(b"%%EOF\n"), "{n}");
+        assert!(b.starts_with(b"%PDF-1.5") && b.ends_with(b"%%EOF\n"), "{n}");
         assert_eq!(pages(&b), count, "{n}");
     }
     let fab = coppercraft_render::pdf::text(&pdf("Fab Drawing"));
@@ -72,11 +72,10 @@ fn default_fab_runs_on_led_board() {
     }
     let asm = coppercraft_render::pdf::text(&pdf("Assembly Drawing"));
     assert!(asm.contains("(Bill of materials)") && asm.contains("(R1)") && asm.contains("(2 of 2)"), "assembly text");
-    // The schematic is printed on the sheet's own paper with its template's title block.
+    // The schematic is printed on the smallest ISO paper that holds the sheet, with its template's title block.
     let sch = coppercraft_render::pdf::text(&pdf("Schematic"));
-    let size = p.sheets[0].size;
-    let media = format!("/MediaBox [0 0 {:.2} {:.2}]", to_mm_f(size.x), to_mm_f(size.y));
-    assert!(sch.contains(&media) && sch.to_ascii_uppercase().contains("(TITLE)") && sch.contains("(1 of 1)"), "schematic frame {media}");
+    let media = "/MediaBox [0 0 841.89 595.28]";
+    assert!(sch.contains(media) && sch.to_ascii_uppercase().contains("(TITLE)") && sch.contains("(1 of 1)"), "schematic frame {media}");
     let mut readme = String::new();
     z.by_name("readme.txt").unwrap().read_to_string(&mut readme).unwrap();
     assert!(readme.contains("DRILL TABLE") && readme.contains("HASL") && readme.contains("F_Cu"), "{readme}");
@@ -111,6 +110,23 @@ fn default_fab_runs_on_led_board() {
     check("R1", 13.0, 10.0, 0.0);
     check("D1", 19.0, 10.0, 180.0);
     let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_sheet_of_a_paper_size_prints_on_it_at_one_to_one() {
+    let fit = |w: f32, h: f32| crate::pdfs::paper_fit(w * 72.0 / 25.4, h * 72.0 / 25.4);
+    for (w, h, paper) in [
+        (297.0, 210.0, (841.89, 595.28)),
+        (210.0, 297.0, (595.28, 841.89)),
+        (420.0, 297.0, (1190.55, 841.89)),
+        (279.4, 215.9, (792.0, 612.0)),
+    ] {
+        assert_eq!(fit(w, h), (paper, 1.0), "{w} x {h}");
+    }
+    // Altium's A4 sheet style (11500 x 7600 mil) is smaller than the paper: scaled into the margin.
+    let (paper, scale) = fit(292.1, 193.04);
+    assert_eq!(paper, (841.89, 595.28));
+    assert!((scale - 1.0006).abs() < 1e-3, "{scale}");
 }
 
 #[test]
@@ -223,6 +239,40 @@ fn boardless_bom_resolves_a_renamed_value_with_variant_overrides() {
     }
 }
 
+#[test]
+fn a_no_bom_part_is_left_out_of_the_bom_and_stays_in_pick_and_place() {
+    use coppercraft_model::sch::{Kind as Item, PartType};
+    use serde_json::json;
+
+    let mut s = coppercraft_engine::Session::default();
+    s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
+    for (d, y) in [("R1", "1000mil"), ("R2", "2000mil")] {
+        s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["1000mil", y], "designator": d, "value": "10k"})).unwrap();
+    }
+    s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+    s.run("pcb.outline.rect", json!({"a": [0, 0], "b": ["50mm", "50mm"]})).unwrap();
+    s.run("pcb.update_from_schematic", json!({})).unwrap();
+    for c in &mut s.project.boards[0].components { c.params.retain(|p| p.name != "MPN") }
+    let id = s.project.sheets[0].items.iter().find(|i| matches!(&i.kind, Item::Component(c) if c.designator == "R2")).unwrap().id;
+    let settings = BomSettings { format: BomFormat::Csv, columns: vec!["Designator".into(), "Quantity".into()], include_not_fitted: true, ..Default::default() };
+    for kind in PartType::ALL {
+        s.run("sch.set_property", json!({"sheet": 0, "id": id, "name": "type", "value": kind.label()})).unwrap();
+        let listed = matches!(kind, PartType::Standard | PartType::Mechanical | PartType::Jumper);
+        let board = &*s.project.boards[0];
+        for from in [None, Some(board)] {
+            let csv = String::from_utf8(crate::outputs::bom(&s.project, from, None, &settings, &mut vec![]).unwrap()).unwrap();
+            assert!(csv.contains("R1") && csv.contains("R2") == listed, "{kind:?}: {csv}");
+        }
+        let (_, rows) = crate::pnp_table(&s.project, board, None, &Default::default(), &mut vec![]);
+        assert_eq!(rows.len(), 2, "{kind:?}");
+        assert!(crate::not_fitted(&s.project, board, None).is_empty(), "{kind:?}");
+        // Nobody orders it, so the design check does not ask for its part number.
+        let check = s.run("design.check", json!({})).unwrap();
+        let mpn = check["checks"].as_array().unwrap().iter().find(|c| c["name"] == "mpn").unwrap_or_else(|| panic!("{check}")).to_string();
+        assert!(mpn.contains("R1") && mpn.contains("R2") == listed, "{kind:?}: {mpn}");
+    }
+}
+
 const SAMPLE: &str = "[OutputJobFile]\nVersion=1.0\nName=Board Release\n\n\
 [OutputGroup1]\nName=Fabrication Outputs\nDescription=\nTargetOutputMedium=Folder Structure\n\
 OutputType1=Gerber\nOutputName1=Gerber Files\nOutputDocumentPath1=Board.PcbDoc\nOutputEnabled1=1\n\
@@ -257,6 +307,36 @@ fn altium_import_maps_types() {
     assert!(warnings.iter().any(|w| w.contains("Test Point Report")));
     // The imported job survives a save and load.
     assert_eq!(OutJob::parse(&job.to_text()).unwrap(), job);
+}
+
+#[test]
+fn altium_import_reads_the_variant_an_output_group_names() {
+    let bom = |n: u32, extra: &str| format!("[OutputGroup{n}]\nName=G{n}\n{extra}OutputType1=BOM_PartType\nOutputName1=Bill of Materials\n");
+    let outputs = |job: &OutJob| job.containers.iter().flat_map(|c| &c.outputs).map(|o| o.variant.clone().or(job.variant.clone())).collect::<Vec<_>>();
+    let some = |v: &str| Some(v.to_string());
+
+    // Named in the only group: it is the job's.
+    let (job, warnings) = import_altium(&bom(1, "VariantName=Lite\n"));
+    assert_eq!((job.variant.clone(), outputs(&job)), (some("Lite"), vec![some("Lite")]));
+    assert!(warnings.is_empty(), "{warnings:?}");
+
+    // Groups that differ keep their own, and one that names none stays on the base design.
+    let text = bom(1, "VariantName=Lite\n") + &bom(2, "VariantName=Full\n") + &bom(3, "VariantName=[No Variations]\n") + &bom(4, "VariantName=Lite\nOutputVariantName1=Full\n");
+    let (job, warnings) = import_altium(&text);
+    assert_eq!((job.variant.clone(), outputs(&job)), (None, vec![some("Lite"), some("Full"), None, some("Full")]));
+    assert!(warnings.iter().any(|w| w.contains("different variants")), "{warnings:?}");
+    assert!(warnings.iter().any(|w| w.starts_with("G4 / Bill of Materials:") && w.contains("check it")), "{warnings:?}");
+
+    // An output set to the base design in a group that names a variant is reported.
+    let text = bom(1, "VariantName=Lite\nOutputVariantName1=[No Variations]\n") + &bom(2, "VariantName=Full\n");
+    let (job, warnings) = import_altium(&text);
+    assert_eq!(outputs(&job), vec![None, some("Full")]);
+    assert!(warnings.iter().any(|w| w.starts_with("G1 / Bill of Materials:") && w.contains("check it")), "{warnings:?}");
+
+    // The file's own variant still wins, and an output set to the base design is called out.
+    let (job, warnings) = import_altium(&("[OutputJobFile]\nVariantName=Full\n".to_string() + &bom(1, "VariantName=Lite\nOutputVariantName1=[No Variations]\n")));
+    assert_eq!(job.variant, some("Full"));
+    assert!(warnings.iter().any(|w| w.contains("set to the base design")), "{warnings:?}");
 }
 
 #[test]
@@ -295,10 +375,6 @@ fn board_only_project_skips_the_schematic_pdf() {
     assert!(sch.files.is_empty() && sch.warnings.iter().any(|w| w.contains("sch.sheet.add")), "{:?}", sch.warnings);
     assert!(!sch.path.exists(), "{}", sch.path.display());
     std::fs::remove_dir_all(&root).ok();
-}
-
-fn to_mm_f(c: coppercraft_geom::Coord) -> f32 {
-    coppercraft_geom::to_mm(c) as f32 * coppercraft_render::pdf::PT_PER_MM
 }
 
 #[test]
@@ -460,7 +536,12 @@ fn a_project_without_a_board_makes_its_schematic_outputs() {
 
 #[test]
 fn schematic_pdf_carries_component_and_net_hover_notes() {
-    let project = led_project();
+    let mut project = led_project();
+    for item in &mut project.sheets[0].items {
+        if let coppercraft_model::sch::Kind::Component(c) = &mut item.kind {
+            c.params.push(coppercraft_model::Param { name: "_DesignatorOffset".into(), value: "0,635000".into() });
+        }
+    }
     let default_pdf = coppercraft_render::pdf::text(&crate::pdfs::schematic(&project, "2026-12-21").unwrap());
     assert!(!default_pdf.contains("/Subtype /Square"));
     assert!(default_pdf.contains(r"/Title (Components \(") && default_pdf.contains(r"/Title (Nets \("));
@@ -469,6 +550,7 @@ fn schematic_pdf_carries_component_and_net_hover_notes() {
     let pdf = coppercraft_render::pdf::text(&crate::pdfs::schematic_with_settings(&project, "2026-12-21", settings).unwrap());
     assert!(pdf.contains("/Subtype /Square"), "no hover notes");
     assert!(pdf.contains("Footprint: ") || pdf.contains("Library reference: "), "component notes lack the library data");
+    assert!(!pdf.contains("_DesignatorOffset"), "CopperCraft's own parameters are not for the reader");
     assert!(pdf.contains("/T (Net "), "no net notes");
     // Notes must not draw: no border, no colour, no appearance stream.
     assert!(pdf.contains("/C [] /BS << /W 0 >>") && !pdf.contains("/AP"), "a note would change the rendered page");
@@ -514,6 +596,38 @@ fn schematic_pdf_uses_the_face_recorded_on_text() {
 }
 
 #[test]
+fn the_schematic_pdf_follows_its_job_options_and_variant() {
+    use crate::ColourSet;
+    let mut p = led_project();
+    let d = p.sch_components().next().unwrap().1.designator.clone();
+    p.variants.push(serde_json::from_value(serde_json::json!({"name": "Lite", "not_fitted": [d]})).unwrap());
+    let text = |settings, variant| coppercraft_render::pdf::text(&crate::pdfs::schematic_variant(&p, "2026-12-21", settings, variant).unwrap());
+    let base = text(SchematicPdfSettings::default(), None);
+    assert!(base.contains("/Type /OCG /Name (Components)") && base.contains("/Type /OCG /Name (Wires)"), "layers");
+    assert!(!base.contains("/Name (Not fitted)"));
+    assert!(text(SchematicPdfSettings::default(), Some("Lite")).contains("/Type /OCG /Name (Not fitted)"), "the variant crosses out {d}");
+    assert!(crate::pdfs::schematic_variant(&p, "2026-12-21", Default::default(), Some("Nope")).is_err());
+    // An empty name is the base design even when a variant is active.
+    let mut active = p.clone();
+    active.variants[0].active = true;
+    let on = |v| coppercraft_render::pdf::text(&crate::pdfs::schematic_variant(&active, "2026-12-21", Default::default(), v).unwrap());
+    assert!(!on(Some("")).contains("/Name (Not fitted)"));
+    assert!(on(None).contains("/Name (Not fitted)"));
+    assert!(base.contains("/Outlines"));
+    assert!(!text(SchematicPdfSettings { include_bookmarks: false, ..Default::default() }, None).contains("/Outlines"));
+    // Mono and grey pages hold no coloured fills or strokes.
+    for colour_set in [ColourSet::Gray, ColourSet::Mono] {
+        let t = text(SchematicPdfSettings { colour_set, ..Default::default() }, None);
+        for line in t.lines().filter(|l| l.ends_with(" rg") || l.contains(" RG ") || l.contains(" rg ")) {
+            let nums: Vec<f32> = line.split_whitespace().filter_map(|w| w.parse().ok()).take(3).collect();
+            if let [r, g, b] = nums[..] {
+                assert!(r == g && g == b, "{colour_set:?} wrote a colour: {line}");
+            }
+        }
+    }
+}
+
+#[test]
 fn schematic_pdf_page_setup_sets_paper_orientation_margins_and_colour() {
     use crate::{ColourSet, Orientation, Paper, ScaleMode};
     let project = led_project();
@@ -546,4 +660,102 @@ fn the_bom_writes_tab_separated_text_and_html() {
         let text = String::from_utf8(bytes).unwrap();
         assert!(text.contains(needle), "{text}");
     }
+}
+
+fn ipc(p: &coppercraft_model::Project) -> (String, Vec<String>) {
+    let mut warnings = vec![];
+    let x = crate::ipc2581::write(p, 0, None, "2026-12-23T00:00:00", &mut warnings).unwrap();
+    (x, warnings)
+}
+
+fn add<T: From<coppercraft_model::pcb::Item>>(items: &mut Vec<T>, kind: coppercraft_model::pcb::Kind) {
+    items.push(coppercraft_model::pcb::Item { id: coppercraft_model::Id(u64::MAX - items.len() as u64), origin: None, net: None, kind }.into());
+}
+
+#[test]
+fn ipc2581_has_cutouts_drawn_as_regions() {
+    use coppercraft_geom::{Polygon, mm, pt};
+    use coppercraft_model::pcb::{Kind, Layer, RegionKind};
+    let mut p = led_project();
+    let cutout = || Kind::Region { layer: Layer::MultiLayer, polygon: Polygon::new(vec![pt(mm(1.0), mm(1.0)), pt(mm(2.0), mm(1.0)), pt(mm(2.0), mm(2.0))]), kind: RegionKind::BoardCutout };
+    assert_eq!(ipc(&p).0.matches("<Cutout>").count(), 0);
+    let b = &mut *p.boards[0];
+    add(&mut b.items, cutout());
+    add(&mut b.components[0].footprint.items, cutout());
+    let (x, warnings) = ipc(&p);
+    assert_eq!(x.matches("<Cutout>").count(), 2, "{warnings:?}");
+}
+
+#[test]
+fn a_dnp_part_is_not_fitted_in_ipc2581_step_and_assembly_pdf() {
+    let mut dnp = led_project();
+    let b = &mut *dnp.boards[0];
+    let d1 = b.components.iter_mut().find(|c| c.designator == "D1").unwrap();
+    d1.params.push(coppercraft_model::Param { name: "DNP".into(), value: "yes".into() });
+    let x = ipc(&dnp).0;
+    let r = x.split("<RefDes ").find(|t| t.starts_with("name=\"D1\"")).unwrap();
+    assert!(r.contains("populate=\"false\""), "{r:.200}");
+    let step = crate::step::write(&dnp, 0, None, "x", &mut vec![]).unwrap();
+    assert!(!step.contains("'D1'"));
+    // The assembly drawing draws it as a variant that leaves it off does.
+    let mut lite = led_project();
+    lite.variants.push(serde_json::from_value(serde_json::json!({"name": "Lite", "not_fitted": ["D1"]})).unwrap());
+    let pdf = |p: &coppercraft_model::Project, v| coppercraft_render::pdf::text(&crate::pdfs::assembly(p, 0, v, "2026-12-23", &mut vec![]).unwrap());
+    assert!(pdf(&dnp, None) == pdf(&lite, Some("Lite")));
+}
+
+#[test]
+fn a_no_bom_part_stays_on_the_ipc2581_board_but_not_in_its_bom() {
+    use coppercraft_model::sch::{Kind, PartType};
+    let mut p = led_project();
+    let d1 = p.sheets.iter_mut().flat_map(|s| &mut s.items).find_map(|i| match &mut i.kind { Kind::Component(c) if c.designator == "D1" => Some(c), _ => None }).unwrap();
+    d1.attrs.kind = PartType::StandardNoBom;
+    let (with, without) = (ipc(&led_project()).0, ipc(&p).0);
+    let count = |x: &str, s: &str| x.matches(s).count();
+    assert_eq!((count(&with, "<RefDes name=\"D1\""), count(&without, "<RefDes name=\"D1\"")), (1, 0));
+    assert_eq!(count(&with, "<RefDes "), count(&without, "<RefDes ") + 1);
+    assert_eq!(count(&with, "<Component "), count(&without, "<Component "));
+    assert!(without.contains("refDes=\"D1\""));
+}
+
+#[test]
+fn ipc2581_of_a_v_scored_panel_says_to_send_the_score_gerber() {
+    use coppercraft_geom::{mm, pt};
+    use coppercraft_model::pcb::{Kind, Layer};
+    let mut p = led_project();
+    assert!(!ipc(&p).1.iter().any(|w| w.contains("V-score")));
+    let b = &mut *p.boards[0];
+    add(&mut b.items, Kind::Track { layer: Layer::VSCORE, a: pt(0, 0), b: pt(mm(10.0), 0), width: mm(0.1) });
+    let w = ipc(&p).1;
+    assert!(w.iter().any(|w| w.contains("V-score") && w.contains("V_Score.gbr")), "{w:?}");
+}
+
+#[test]
+fn the_schematic_pdf_crosses_out_dnp_parts_and_names_the_channel_of_a_repeated_one() {
+    let mut s = coppercraft_engine::Session::default();
+    for (id, p) in [
+        ("sch.sheet.add", serde_json::json!({"name": "Main"})),
+        ("sch.sheet.add", serde_json::json!({"name": "Channel"})),
+        ("sch.place.part", serde_json::json!({"sheet": 1, "part": "RES-0603", "at": [0, 0], "designator": "R1"})),
+        ("sch.place.sheet_symbol", serde_json::json!({"sheet": 0, "at": ["4000mil", "5000mil"], "name": "Repeat(Ch, 1, 2)", "file": "Channel", "entries": []})),
+        ("pcb.board.add", serde_json::json!({"name": "B"})),
+        ("pcb.update_from_schematic", serde_json::json!({"board": 0})),
+    ] {
+        s.run(id, p).unwrap();
+    }
+    let mut p = s.project;
+    let pdf = |p: &coppercraft_model::Project| coppercraft_render::pdf::text(&crate::pdfs::schematic_variant(p, "2026-12-23", Default::default(), None).unwrap());
+    let crossed = |t: &str| t.contains("1.000 0.000 0.000 RG");
+    assert!(!crossed(&pdf(&p)));
+    let dnp = || coppercraft_model::Param { name: "DNP".into(), value: "yes".into() };
+    // One channel left off: the one drawing stands for both, so it is named, not crossed out.
+    let b = &mut *p.boards[0];
+    b.components.iter_mut().find(|c| c.designator == "R1.2").unwrap().params.push(dnp());
+    let t = pdf(&p);
+    assert!(t.contains("not fitted: R1.2") && !crossed(&t));
+    // Both left off: crossed out.
+    let b = &mut *p.boards[0];
+    b.components.iter_mut().find(|c| c.designator == "R1.1").unwrap().params.push(dnp());
+    let t = pdf(&p);
+    assert!(crossed(&t) && !t.contains("not fitted: "));
 }

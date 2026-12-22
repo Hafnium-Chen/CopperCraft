@@ -43,7 +43,7 @@ fn parts(b: &Board) -> Vec<Part> {
             let mut cy = Rect::EMPTY;
             for i in &c.footprint.items {
                 if let pcb::Kind::Track { layer, a, b, .. } = &i.kind
-                    && *layer == Layer::COURTYARD
+                    && layer.is_courtyard()
                 {
                     cy.add(*a);
                     cy.add(*b);
@@ -80,7 +80,7 @@ fn designator_item(c: &pcb::Component) -> Option<usize> {
 
 /// The box a footprint text covers on the board, strokes included.
 fn text_box(pl: &Placement, t: &Text, shown: &str) -> Rect {
-    let r: Rect = coppercraft_gerber::font::strokes(shown, t.height, t.mirror).into_iter().flat_map(|(a, b)| [a, b]).map(|p| pl.apply(t.at + p.rotated(t.angle))).collect();
+    let r: Rect = coppercraft_gerber::font::strokes_spaced(shown, t.height, t.mirror, t.font.altium_spacing()).into_iter().flat_map(|(a, b)| [a, b]).map(|p| pl.apply(t.at + p.rotated(t.angle))).collect();
     if r.is_empty() { Rect::new(pl.apply(t.at), pl.apply(t.at)) } else { r.inflate(t.stroke / 2) }
 }
 

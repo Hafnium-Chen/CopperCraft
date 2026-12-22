@@ -14,7 +14,7 @@ pub fn all() -> Vec<&'static Command> {
     vec![
         &PART_NEW, &PART_OPEN, &PART_CLOSE, &PART_GET, &PART_SET, &PART_SAVE, &PART_PIN_ADD, &PART_PIN_SET, &PART_PIN_REMOVE, &PART_SHAPE_ADD, &PART_SHAPE_REMOVE,
         &PART_PAD_ADD, &PART_PAD_ARRAY, &PART_PAD_SET, &PART_PAD_REMOVE, &PART_GRAPHIC_ADD, &PART_ITEM_REMOVE, &PART_COURTYARD_FIT, &PART_FOOTPRINT_GENERATE, &PART_SYMBOL_FROM_PINS, &PART_COMPARE_LAND_PATTERN,
-        &PART_UNIT_ADD, &PART_UNIT_REMOVE,
+        &PART_UNIT_ADD, &PART_UNIT_REMOVE, &PART_PARAM_SET, &PART_PARAM_REMOVE,
     ]
 }
 
@@ -27,7 +27,7 @@ pub fn open_part<'a>(s: &'a mut Session, id: &str) -> Result<&'a mut Part> {
 }
 
 /// The open part, marked Unverified: an edited symbol or footprint has not been checked.
-fn edit<'a>(s: &'a mut Session, id: &str) -> Result<&'a mut Part> {
+pub(super) fn edit<'a>(s: &'a mut Session, id: &str) -> Result<&'a mut Part> {
     let p = open_part(s, id)?;
     p.verified = None;
     p.checked_against.clear();
@@ -76,12 +76,13 @@ fn pin_type(t: &str) -> Result<sch::PinType> {
         "in" | "input" => Input,
         "out" | "output" => Output,
         "bidir" | "io" | "inout" => Io,
-        "power" | "power_in" | "power_out" | "pwr" => Power,
+        "power" | "power_in" | "pwr" => Power,
+        "power_out" | "power_output" => PowerOutput,
         "passive" | "nc" | "" => Passive,
         "open_collector" | "oc" => OpenCollector,
         "open_emitter" | "oe" => OpenEmitter,
         "hiz" | "hi_z" | "tristate" => HiZ,
-        t => return Err(Error::Refused(format!("`{t}` is not a pin type (use in, out, bidir, power, passive, open_collector, open_emitter or hiz)"))),
+        t => return Err(Error::Refused(format!("`{t}` is not a pin type (use in, out, bidir, power, power_out, passive, open_collector, open_emitter or hiz)"))),
     })
 }
 
@@ -96,7 +97,7 @@ fn pad_shape(s: &str) -> Result<pcb::PadShape> {
 }
 
 /// A footprint graphics layer by name: silk (top overlay), courtyard (Mechanical 15) and the rest.
-fn fp_layer(l: &str) -> Result<pcb::Layer> {
+pub(super) fn fp_layer(l: &str) -> Result<pcb::Layer> {
     Ok(match l.to_ascii_lowercase().replace([' ', '_', '-', '.'], "").as_str() {
         "silk" | "topsilk" | "topoverlay" | "overlay" => pcb::Layer::TopOverlay,
         "courtyard" | "mechanical15" | "mech15" => pcb::Layer::COURTYARD,
@@ -276,7 +277,7 @@ impl Radius {
     }
 }
 
-fn summary(p: &Part) -> Value {
+pub(super) fn summary(p: &Part) -> Value {
     json!({"part": p.id, "pins": p.pins().count(), "units": p.unit_count(), "shapes": p.symbol.shapes.len(), "pads": pads(&p.footprint).count(), "footprint": p.footprint.name, "verified": p.trust().label()})
 }
 
@@ -306,12 +307,16 @@ cmd!(PART_NEW, "part.new", "New Component", "Start a new, empty part in the symb
         Ok(out)
     });
 
-cmd!(PART_OPEN, "part.open", "Edit Component", "Open a part in the symbol and footprint editor: a library part by id (`part`), or a part inside a .cclib file (`path`, with `part` naming it unless the file holds one). A built-in part opens as an editable copy named `as` (default <id>-EDIT), since built-ins cannot change; a project part is edited in place. Nothing changes until part.save.", edits: true,
+cmd!(PART_OPEN, "part.open", "Edit Component", "Open a part in the symbol and footprint editor: a library part by id (`part`), or a part inside a .cclib file (`path`, with `part` naming it unless the file holds one). A built-in part opens as an editable copy named `as` (default <id>-EDIT), since built-ins cannot change; when <id>-EDIT was saved before, that copy opens in place (`existing_copy_of`), so its edits are kept. A project part is edited in place. Nothing changes until part.save.", edits: true,
     example: json!({"part": "RES-0603", "as": "RES-0603-WIDE"}),
     run: |s, v| {
         #[derive(Deserialize)]
         struct A { part: Option<String>, path: Option<std::path::PathBuf>, #[serde(rename = "as")] new_id: Option<String> }
         let a: A = params("part.open", v)?;
+        let builtin = |s: &Session, id: &String| !s.project_parts.contains(id) && !s.pinned.contains_key(id);
+        // A built-in already edited: its saved copy, not a fresh one whose save would replace it.
+        let edited = a.part.as_deref().filter(|_| a.path.is_none() && a.new_id.is_none()).and_then(|id| s.library.get(id)).filter(|p| builtin(s, &p.id))
+            .and_then(|p| Some((p.id.clone(), s.library.get(&format!("{}-EDIT", p.id))?.id.clone())));
         let mut part = match (&a.part, &a.path) {
             (id, Some(path)) => {
                 let mut all = coppercraft_parts::cclib::load(path).map_err(|e| Error::Refused(format!("cannot read {}: {e}", path.display())))?;
@@ -321,20 +326,23 @@ cmd!(PART_OPEN, "part.open", "Edit Component", "Open a part in the symbol and fo
                     None => return Err(Error::Refused(format!("{} holds {} parts; say which with `part` ({})", path.display(), all.len(), all.iter().take(8).map(|p| p.id.as_str()).collect::<Vec<_>>().join(", ")))),
                 };
                 let p = all.swap_remove(at);
-                s.part_files.insert(p.id.clone(), path.clone());
+                s.record_part_file(&p.id, path);
                 p
             }
-            (Some(id), None) => s.library.get(id).cloned().ok_or_else(|| Error::Refused(format!("no part `{id}` in the library (try library.search)")))?,
+            (Some(id), None) => s.library.get(edited.as_ref().map_or(id, |e| &e.1)).cloned().ok_or_else(|| Error::Refused(format!("no part `{id}` in the library (try library.search)")))?,
             (None, None) => return Err(Error::Refused("give `part` (a library id) or `path` (a .cclib file)".into())),
         };
         let pinned = (a.path.is_none() && !s.project_parts.contains(&part.id)).then(|| s.pinned.get(&part.id).cloned()).flatten();
         if let Some((_, file)) = &pinned {
-            s.part_files.insert(part.id.clone(), file.clone());
+            s.record_part_file(&part.id, file);
         }
-        let builtin = a.path.is_none() && !s.project_parts.contains(&part.id) && pinned.is_none();
+        let builtin = a.path.is_none() && edited.is_none() && builtin(s, &part.id);
         if let Some(id) = a.new_id.clone().or_else(|| builtin.then(|| format!("{}-EDIT", part.id))) {
             if s.library.get(&id).is_some() && a.new_id.is_some() {
                 return Err(Error::Refused(format!("the library already has `{id}`; pick another `as`")));
+            }
+            if builtin {
+                s.copied_from.insert(id.clone(), part.id.clone());
             }
             part.id = id;
         }
@@ -342,10 +350,14 @@ cmd!(PART_OPEN, "part.open", "Edit Component", "Open a part in the symbol and fo
             return Ok(json!({"part": open.id, "already_open": true}));
         }
         if let Some(path) = &a.path {
-            s.part_files.insert(part.id.clone(), path.clone());
+            s.record_part_file(&part.id, path);
         }
         let mut out = summary(&part);
         out["copy"] = json!(builtin);
+        if let Some((from, id)) = edited {
+            out["note"] = json!(format!("{from} is a built-in part and the library already has your edited copy {id}, so that copy is open; give `as` to start another"));
+            out["existing_copy_of"] = json!(from);
+        }
         s.record_saved_part(&part);
         s.editing.push(part);
         Ok(out)
@@ -396,16 +408,93 @@ cmd!(PART_SET, "part.set", "Component Properties", "Change an open part's fields
             }
         }
         if let Some(id) = a.id {
-            p.id = id;
+            let old = std::mem::replace(&mut p.id, id.clone());
+            let out = summary(p);
+            if let Some(from) = s.copied_from.get(&old).cloned() {
+                s.copied_from.insert(id, from);
+            }
+            return Ok(out);
         }
         Ok(summary(p))
     });
 
-cmd!(PART_SAVE, "part.save", "Save Component", "Save an open part into a .cclib library: the file it was opened from, `path` if given, or the project's own library (<project>.cclib). The library then holds the saved version, so the next sch.place.part uses it. Edited parts are saved Unverified. Other parts in that library naming the same footprint share it, so they take the saved footprint too and turn Unverified (`shared_updated`; part.footprint.users lists them first, and renaming the footprint with part.set keeps the change to this part). Components already placed keep their copy until pcb.tools.update_footprint_from_library.", edits: false,
+/// Parameter names that are fields of the part itself: setting one sets the field, so the part
+/// has one MPN, not a field and a parameter that disagree.
+fn field_of<'a>(p: &'a mut Part, name: &str) -> Option<&'a mut String> {
+    match name.to_ascii_lowercase().replace([' ', '_'], "").as_str() {
+        "mpn" | "manufacturerpartnumber" => Some(&mut p.mpn),
+        "manufacturer" => Some(&mut p.manufacturer),
+        _ => None,
+    }
+}
+
+fn params_json(p: &Part) -> Value {
+    json!(p.params.iter().map(|q| json!({"name": q.name, "value": q.value})).collect::<Vec<_>>())
+}
+
+cmd!(PART_PARAM_SET, "part.param.set", "Component Parameter", "Set a parameter on an open part, as Altium's component Parameters list: `name` and `value` (\"Tolerance\": \"1%\", \"Voltage\": \"50V\", \"Package\": \"0603\"), or `params` as an object of several. Placed copies of the part carry its parameters. A name that is a field of the part (MPN, Manufacturer) sets that field, so the part keeps one MPN; changing one of those turns the part Unverified. An existing name (any case) changes in place; an empty `value` is allowed and keeps the name. part.get lists them, part.param.remove removes one.", edits: true,
+    example: json!({"part": "RES-0603-WIDE", "name": "Tolerance", "value": "1%"}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        struct A { part: String, name: Option<String>, value: Option<String>, params: Option<std::collections::BTreeMap<String, String>> }
+        let a: A = params("part.param.set", v)?;
+        let mut pairs: Vec<(String, String)> = a.params.unwrap_or_default().into_iter().collect();
+        match (a.name, a.value) {
+            (Some(n), Some(v)) => pairs.push((n, v)),
+            (None, None) => {}
+            _ => return Err(Error::Refused("give both `name` and `value`, or `params` as an object of name: value".into())),
+        }
+        if pairs.is_empty() {
+            return Err(Error::Refused("nothing to set: give `name` and `value`, or `params` as an object of name: value".into()));
+        }
+        if let Some((n, _)) = pairs.iter().find(|(n, _)| n.trim().is_empty()) {
+            return Err(Error::Refused(format!("a parameter needs a name (got \"{n}\")")));
+        }
+        let p = open_part(s, &a.part)?;
+        let mut changed_field = false;
+        for (name, value) in pairs {
+            let name = name.trim().to_string();
+            if let Some(f) = field_of(p, &name) {
+                *f = value;
+                changed_field = true;
+            } else {
+                match p.params.iter_mut().find(|q| q.name.eq_ignore_ascii_case(&name)) {
+                    Some(q) => q.value = value,
+                    None => p.params.push(Param { name, value }),
+                }
+            }
+        }
+        if changed_field {
+            p.verified = None;
+            p.checked_against.clear();
+        }
+        let mut out = summary(p);
+        out["params"] = params_json(p);
+        Ok(out)
+    });
+
+cmd!(PART_PARAM_REMOVE, "part.param.remove", "Remove Component Parameter", "Remove a parameter (`name`, any case) from an open part. Refuses and lists the names the part has when there is no such parameter.", edits: true,
+    example: json!({"part": "RES-0603-WIDE", "name": "Tolerance"}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        struct A { part: String, name: String }
+        let a: A = params("part.param.remove", v)?;
+        let p = open_part(s, &a.part)?;
+        let Some(i) = p.params.iter().position(|q| q.name.eq_ignore_ascii_case(a.name.trim())) else {
+            let names: Vec<&str> = p.params.iter().map(|q| q.name.as_str()).collect();
+            return Err(Error::Refused(format!("`{}` has no parameter `{}`; it has: {}", p.id, a.name, if names.is_empty() { "none (add one with part.param.set)".to_string() } else { names.join(", ") })));
+        };
+        p.params.remove(i);
+        let mut out = summary(p);
+        out["params"] = params_json(p);
+        Ok(out)
+    });
+
+cmd!(PART_SAVE, "part.save", "Save Component", "Save an open part into a .cclib library: the file it was opened from, `path` if given, or the project's own library (<project>.cclib). The library then holds the saved version, so the next sch.place.part uses it. Edited parts are saved Unverified. Other parts in that library naming the same footprint share it, so they take the saved footprint too and turn Unverified (`shared_updated`; part.footprint.users lists them first, and renaming the footprint with part.set keeps the change to this part). Components already placed keep their copy until pcb.tools.update_footprint_from_library. Refuses when saving would give that file a second part with the same MPN (the library would hold one component twice; `allow_duplicate_mpn: true` saves anyway, for variants such as two packages under one MPN). Re-saving a part that already shared its MPN there, and a match in another library, only warn (`duplicate_mpn`).", edits: false,
     example: json!({"part": "RES-0603-WIDE"}),
     run: |s, v| {
         #[derive(Deserialize)]
-        struct A { part: String, path: Option<std::path::PathBuf> }
+        struct A { part: String, path: Option<std::path::PathBuf>, #[serde(default)] allow_duplicate_mpn: bool }
         let a: A = params("part.save", v)?;
         let part = open_part(s, &a.part)?.clone();
         if part.pins().next().is_none() {
@@ -422,6 +511,19 @@ cmd!(PART_SAVE, "part.save", "Save Component", "Save an open part into a .cclib 
         if path.extension().is_none_or(|e| e != coppercraft_parts::cclib::EXT) {
             return Err(Error::Refused(format!("`path` is a library file ending in .cclib, not {}", path.display())));
         }
+        let same_mpn = |q: &Part| !part.mpn.trim().is_empty() && !q.id.eq_ignore_ascii_case(&part.id) && q.mpn.trim().eq_ignore_ascii_case(part.mpn.trim());
+        let on_disk = if path.exists() { coppercraft_parts::cclib::load(&path).unwrap_or_default() } else { vec![] };
+        let in_file: Vec<String> = on_disk.iter().filter(|q| same_mpn(q)).map(|q| q.id.clone()).collect();
+        // A part already in the file under this MPN adds no duplicate when saved again (a library
+        // from elsewhere may hold variants): warn then, and refuse only a new one.
+        let had_mpn = on_disk.iter().any(|q| q.id.eq_ignore_ascii_case(&part.id) && q.mpn.trim().eq_ignore_ascii_case(part.mpn.trim()));
+        if let Some(other) = in_file.first().filter(|_| !a.allow_duplicate_mpn && !had_mpn) {
+            return Err(Error::Refused(format!("`{}` and `{other}` in {} both have MPN {}: they are the same component. Place or edit `{other}` instead, give `{}` its own MPN (part.set), or save both anyway with \"allow_duplicate_mpn\": true", part.id, path.display(), part.mpn, part.id)));
+        }
+        let mut elsewhere: Vec<String> = s.library.parts.iter().filter(|q| same_mpn(q) && !in_file.contains(&q.id)).map(|q| q.id.clone()).collect();
+        if had_mpn {
+            elsewhere.extend(in_file.iter().cloned());
+        }
         let pinned = super::libs::pinned_write_destination(s, &path)?;
         // Parts in the file that name the same footprint share it: they take this copy too.
         let shared: Vec<Part> = super::part_fp::sharing(&path, &part.id, &part.footprint.name).into_iter().filter(|q| q.footprint != part.footprint).map(|mut q| {
@@ -431,8 +533,8 @@ cmd!(PART_SAVE, "part.save", "Save Component", "Save an open part into a .cclib 
             q
         }).collect();
         coppercraft_parts::cclib::merge_into(&path, std::iter::once(part.clone()).chain(shared.iter().cloned())).map_err(|e| Error::Refused(format!("cannot write {}: {e}", path.display())))?;
-        if pinned.is_some() {
-            // Edited in place in a pinned library's checkout: reload it, and commit there to review the change.
+        if pinned.is_some() || super::libs::is_added_file(s, &path) {
+            // Edited in place in an added library or a pinned library's checkout: reload it, and commit there to review the change.
             s.load_project_parts();
         } else {
             s.add_project_part(part.clone());
@@ -441,7 +543,7 @@ cmd!(PART_SAVE, "part.save", "Save Component", "Save an open part into a .cclib 
                 s.add_project_part(q);
             }
         }
-        s.part_files.insert(part.id.clone(), path.clone());
+        s.record_part_file(&part.id, &path);
         let mut out = summary(&part);
         out["path"] = json!(path);
         if let Some(lib) = pinned {
@@ -450,6 +552,9 @@ cmd!(PART_SAVE, "part.save", "Save Component", "Save an open part into a .cclib 
         }
         if !shared.is_empty() {
             out["shared_updated"] = json!(shared.iter().map(|q| &q.id).collect::<Vec<_>>());
+        }
+        if !elsewhere.is_empty() {
+            out["duplicate_mpn"] = json!(format!("MPN {} is also the MPN of {} in the library; search for it (library.search) before placing, so one component is not two parts", part.mpn, elsewhere.join(", ")));
         }
         if let Some(w) = mismatch {
             out["warning"] = json!(w);
@@ -538,7 +643,7 @@ cmd!(PART_PIN_ADD, "part.pin.add", "Place Pin", "Add a pin to an open part's sym
         // The pin is stored by its body end, `length` back from the electrical end.
         let at = Point::polar(hot, length, angle + 180.0);
         let name = if a.name.is_empty() { number.clone() } else { a.name };
-        let pin = sch::Pin { number: number.clone(), name, at, length, angle: angle.rem_euclid(360.0), electrical, hidden: a.hidden, part: 0 };
+        let pin = sch::Pin { number: number.clone(), name, at, length, angle: angle.rem_euclid(360.0), electrical, hidden: a.hidden, hide_number: false, hide_name: false, part: 0, number_size: 0, name_size: 0 };
         let index = on_unit(p, a.unit, |u| {
             let index = u.pins.len();
             u.pins.push(pin);
@@ -712,7 +817,7 @@ cmd!(PART_SHAPE_REMOVE, "part.shape.remove", "Delete Symbol Graphic", "Remove a 
             if a.index >= u.shapes.len() {
                 return Err(Error::Refused(format!("`{id}` has {} symbol shapes (0 to {})", u.shapes.len(), u.shapes.len().saturating_sub(1))));
             }
-            u.shapes.remove(a.index);
+            u.remove_shape(a.index);
             Ok(u.shapes.len())
         })?;
         Ok(json!({"shapes": left}))
@@ -1001,6 +1106,8 @@ cmd!(PART_FOOTPRINT_GENERATE, "part.footprint.generate", "Footprint Wizard", "Re
         let a: A = params("part.footprint.generate", v)?;
         let density = coppercraft_parts::ipc::Density::parse(&a.density).map_err(Error::Refused)?;
         let (fp, record) = coppercraft_parts::ipc::generate_at(&a.kind, &a.dims, density).map_err(Error::Refused)?;
+        let mut fp = fp;
+        super::part_3d::add_estimated_body(&mut fp);
         let p = edit(s, &a.part)?;
         let count = pads(&fp).count();
         p.footprint = fp;
@@ -1177,6 +1284,74 @@ mod tests {
         assert_eq!(saved["verified"], "no");
         let placed = s.run("sch.place.part", json!({"sheet": 0, "part": "HDR4", "at": ["1000mil", "1000mil"]})).unwrap();
         assert!(placed["pins"].as_array().unwrap().len() == 4, "{placed}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn saved_project(name: &str) -> (Session, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!("coppercraft-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut s = Session::default();
+        s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
+        s.run("project.save", json!({"path": dir.join("t.ccprj")})).unwrap();
+        (s, dir)
+    }
+
+    fn two_pin_part(s: &mut Session, id: &str, mpn: &str) {
+        s.run("part.new", json!({"id": id, "prefix": "U", "mpn": mpn})).unwrap();
+        s.run("part.pin.add", json!({"part": id, "at": ["-300mil", "0mil"], "side": "left", "name": "A"})).unwrap();
+        s.run("part.pin.add", json!({"part": id, "at": ["300mil", "0mil"], "side": "right", "name": "B"})).unwrap();
+    }
+
+    #[test]
+    fn parameters_are_set_removed_saved_and_reach_placed_parts() {
+        let (mut s, dir) = saved_project("part-params");
+        two_pin_part(&mut s, "FILT-1", "");
+        let r = s.run("part.param.set", json!({"part": "FILT-1", "name": "Tolerance", "value": "1%"})).unwrap();
+        assert_eq!(r["params"], json!([{"name": "Tolerance", "value": "1%"}]));
+        // A second spelling changes the same parameter in place; several can be given at once.
+        s.run("part.param.set", json!({"part": "FILT-1", "params": {"tolerance": "5%", "Voltage": "50V"}})).unwrap();
+        let p = open_part(&mut s, "FILT-1").unwrap();
+        assert_eq!(p.param("Tolerance"), Some("5%"));
+        assert_eq!(p.params.len(), 2);
+        // MPN is a field of the part, not a second copy in the list.
+        s.run("part.param.set", json!({"part": "FILT-1", "name": "MPN", "value": "ABC-123"})).unwrap();
+        let p = open_part(&mut s, "FILT-1").unwrap();
+        assert_eq!(p.mpn, "ABC-123");
+        assert!(p.param("MPN").is_none());
+        s.run("part.param.remove", json!({"part": "FILT-1", "name": "VOLTAGE"})).unwrap();
+        let e = s.run("part.param.remove", json!({"part": "FILT-1", "name": "Voltage"})).unwrap_err().to_string();
+        assert!(e.contains("no parameter") && e.contains("Tolerance"), "{e}");
+        assert!(s.run("part.param.set", json!({"part": "FILT-1", "name": "X"})).unwrap_err().to_string().contains("both `name` and `value`"));
+        assert!(s.run("part.param.set", json!({"part": "FILT-1"})).unwrap_err().to_string().contains("nothing to set"));
+        s.run("part.save", json!({"part": "FILT-1"})).unwrap();
+        let saved = coppercraft_parts::cclib::load(&dir.join("t.cclib")).unwrap();
+        assert_eq!(saved.iter().find(|p| p.id == "FILT-1").unwrap().param("Tolerance"), Some("5%"));
+        s.run("sch.place.part", json!({"sheet": 0, "part": "FILT-1", "at": ["1000mil", "1000mil"]})).unwrap();
+        let comp = s.project.sch_components().next().unwrap().1.clone();
+        assert_eq!(coppercraft_model::param(&comp.params, "Tolerance"), Some("5%"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn saving_a_second_part_with_the_same_mpn_is_refused_with_both_names() {
+        let (mut s, dir) = saved_project("part-dup-mpn");
+        two_pin_part(&mut s, "AMP-A", "OPA-1");
+        s.run("part.save", json!({"part": "AMP-A"})).unwrap();
+        two_pin_part(&mut s, "AMP-B", "opa-1");
+        let e = s.run("part.save", json!({"part": "AMP-B"})).unwrap_err().to_string();
+        assert!(e.contains("AMP-A") && e.contains("AMP-B") && e.contains("allow_duplicate_mpn"), "{e}");
+        // Re-saving the part itself is not a duplicate.
+        s.run("part.save", json!({"part": "AMP-A"})).unwrap();
+        s.run("part.save", json!({"part": "AMP-B", "allow_duplicate_mpn": true})).unwrap();
+        // Once both are in the file, editing one is not refused again, only warned about.
+        let r = s.run("part.save", json!({"part": "AMP-B"})).unwrap();
+        assert!(r["duplicate_mpn"].as_str().is_some_and(|w| w.contains("AMP-A")), "{r}");
+        // A part with no MPN never counts.
+        two_pin_part(&mut s, "BLANK-1", "");
+        two_pin_part(&mut s, "BLANK-2", "");
+        s.run("part.save", json!({"part": "BLANK-1"})).unwrap();
+        s.run("part.save", json!({"part": "BLANK-2"})).unwrap();
         let _ = std::fs::remove_dir_all(&dir);
     }
 

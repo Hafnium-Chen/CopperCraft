@@ -17,7 +17,8 @@ use coppercraft_model::pcb::Board;
 use gbr::Gerber;
 /// The flattened board the writers work from, for other exporters (IPC-2581).
 pub use collect::{Collected, collect};
-pub use drill::Drill;
+pub use collect::{blind_warning, check_vias, via_span};
+pub use drill::{Drill, span_name};
 pub use gbr::{Ap, Attr, Prim};
 pub use silkclip::silk_warnings;
 use std::path::{Path, PathBuf};
@@ -30,8 +31,9 @@ pub enum Error {
 
 /// Mechanical layers left out of the default plot, as Altium's fab outputs leave them off: the
 /// assembly drawing (13, where KiCad's F.Fab imports to), the board-edge marks in edge-connector
-/// footprints (14) and the courtyards (15).
-pub const NOT_FAB: [u8; 3] = [13, 14, 15];
+/// footprints (14) and the courtyards (15, and 16 for bottom-side parts). Mechanical 16 is also a
+/// layer people draw on, so it is left out only when everything on it comes from footprints.
+pub const NOT_FAB: [u8; 4] = [13, 14, 15, 16];
 
 #[derive(Debug, Clone)]
 pub struct Options {
@@ -45,7 +47,8 @@ pub struct Options {
     pub profile_width: Coord,
     /// Mechanical layers to plot, by number. None plots every mechanical layer that has objects on
     /// it (Altium's "Used On") except the assembly drawing (13), board-edge marks (14) and
-    /// courtyards (15), which a fab does not build; list them to plot them. Mechanical 9 (V-score) is written as `V_Score`, the rest as
+    /// courtyards (15, 16), which a fab does not build; list them to plot them. 16 is plotted when
+    /// the board has its own objects there, not only bottom-side parts' courtyards. Mechanical 9 (V-score) is written as `V_Score`, the rest as
     /// `Mechanical_<n>`; Mechanical 10 (outline marks) always goes in the profile.
     pub mechanical: Option<Vec<u8>>,
 }
@@ -123,7 +126,7 @@ pub fn render(board: &Board, opts: &Options) -> Vec<(String, String)> {
     for (n, prims) in &c.mech {
         let wanted = match &opts.mechanical {
             Some(l) => l.contains(n),
-            None => !NOT_FAB.contains(n),
+            None => !NOT_FAB.contains(n) || (*n == 16 && c.free_mech.contains(n)),
         };
         if prims.is_empty() || !wanted {
             continue;
@@ -133,15 +136,14 @@ pub fn render(board: &Board, opts: &Options) -> Vec<(String, String)> {
     }
 
     let mut out: Vec<(String, String)> = files.iter().map(|f| (f.0.clone(), f.1.clone())).collect();
-    let (pth, npth) = drill::files(&c.drills, n);
-    out.push((format!("{stem}-PTH.drl"), pth));
-    out.push((format!("{stem}-NPTH.drl"), npth));
-    let job = job_file(board, &stem, &files, n);
+    let drills = drill::files(&c.drills, n);
+    let job = job_file(board, &stem, &files, &drills, n);
+    out.extend(drills.into_iter().map(|(suffix, _, text)| (format!("{stem}-{suffix}.drl"), text)));
     out.push((format!("{stem}-job.gbrjob"), job));
     out
 }
 
-fn job_file(board: &Board, stem: &str, files: &[(String, String, String, String)], copper: usize) -> String {
+fn job_file(board: &Board, stem: &str, files: &[(String, String, String, String)], drills: &[(String, String, String)], copper: usize) -> String {
     let mut bbox = coppercraft_geom::Rect::EMPTY;
     for e in board.outline.iter() {
         match e {
@@ -194,8 +196,8 @@ fn job_file(board: &Board, stem: &str, files: &[(String, String, String, String)
         .iter()
         .map(|f| serde_json::json!({"Path": f.0, "FileFunction": f.2.split(',').next().unwrap_or(""), "FilePolarity": f.3}))
         .collect();
-    for (suffix, f) in [("PTH", "Plated"), ("NPTH", "NonPlated")] {
-        list.push(serde_json::json!({"Path": format!("{stem}-{suffix}.drl"), "FileFunction": format!("{f},1,{},{suffix},Drill", copper.max(2))}));
+    for (suffix, function, _) in drills {
+        list.push(serde_json::json!({"Path": format!("{stem}-{suffix}.drl"), "FileFunction": format!("{function},Drill")}));
     }
     let v = serde_json::json!({
         "Header": {"GenerationSoftware": {"Vendor": "CopperCraft", "Application": "CopperCraft", "Version": "0.1.0"}},

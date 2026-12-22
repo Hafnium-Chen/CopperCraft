@@ -25,11 +25,12 @@ pub fn save_path(s: &Session, id: &str) -> Option<PathBuf> {
 }
 
 /// The other parts in `path` that name the footprint `name` (any case), so share it with `id`.
+/// Not the project's record of a built-in it uses: a built-in never changes.
 pub fn sharing(path: &std::path::Path, id: &str, name: &str) -> Vec<Part> {
     if name.is_empty() || !path.exists() {
         return vec![];
     }
-    coppercraft_parts::cclib::load(path).unwrap_or_default().into_iter().filter(|p| !p.id.eq_ignore_ascii_case(id) && p.footprint.name.eq_ignore_ascii_case(name)).collect()
+    coppercraft_parts::cclib::load(path).unwrap_or_default().into_iter().filter(|p| !p.id.eq_ignore_ascii_case(id) && p.footprint.name.eq_ignore_ascii_case(name) && !coppercraft_parts::starter().contains(p)).collect()
 }
 
 /// Board components with the footprint `name`: (board, designator), by board then designator.

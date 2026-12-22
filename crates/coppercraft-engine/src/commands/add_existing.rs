@@ -109,12 +109,15 @@ pub fn merge(p: &mut Project, mut inc: Project) -> usize {
     map.len()
 }
 
-cmd!(PROJECT_ADD_EXISTING, "project.add_existing_to_project", "Add Existing to Project", "Add the sheets and boards of another CopperCraft file (`path`: a .ccsch, .ccpcb or .ccprj) to this project. They are copied in and saved with this project; the file itself is left alone. Ids and names this project already uses are renumbered or renamed (Power becomes Power 2).", edits: true,
+cmd!(PROJECT_ADD_EXISTING, "project.add_existing_to_project", "Add Existing to Project", "Add the sheets and boards of another CopperCraft file (`path`: a .ccsch, .ccpcb, .ccprj or .cclib) to this project. They are copied in and saved with this project; the file itself is left alone. A .cclib is a parts library: it is listed in the project (as library.add does) and read where it is, not copied. Ids and names this project already uses are renumbered or renamed (Power becomes Power 2).", edits: true,
     example: json!({"path": "/path/to/other/Power.ccsch"}),
     run: |s, v| {
         #[derive(Deserialize)]
         struct A { path: PathBuf }
         let a: A = params("project.add_existing_to_project", v)?;
+        if a.path.extension().is_some_and(|e| e == coppercraft_parts::cclib::EXT) {
+            return s.run_within("library.add", json!({"path": a.path}));
+        }
         let path = match s.path.as_deref().and_then(|p| coppercraft_model::file::locate(p).ok()).and_then(|f| f.parent().map(|d| d.join(&a.path))) {
             Some(p) if a.path.is_relative() => p,
             _ => a.path.clone(),

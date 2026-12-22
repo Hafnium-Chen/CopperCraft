@@ -130,6 +130,10 @@ impl Part {
         }
         s
     }
+    /// A part that is only a symbol: it names no footprint and has no pads, so it never goes on the board.
+    pub fn symbol_only(&self) -> bool {
+        self.footprint.name.is_empty() && self.footprint.items.is_empty()
+    }
     pub fn trust(&self) -> Trust {
         if self.verified.is_some() {
             Trust::Verified
@@ -150,7 +154,8 @@ impl Part {
     /// so a missing one must stay flagged).
     pub fn default_value(&self) -> String {
         if let Some(v) = self.param("Value").filter(|v| !v.trim().is_empty()) { return v.to_string() }
-        if matches!(self.prefix.as_str(), "R" | "C" | "L") { return String::new() }
+        // A ferrite is passive too, but its MPN stands in for a value.
+        if kind_of_prefix(&self.prefix).passive && self.prefix != "FB" { return String::new() }
         if !self.mpn.trim().is_empty() { self.mpn.clone() } else { self.id.clone() }
     }
     /// Every pin of every unit (the one symbol's pins for an ordinary part).
@@ -171,17 +176,7 @@ impl Part {
     /// "100nf" does not find 10nF.
     pub fn score(&self, query: &str) -> Option<u32> {
         // What a newcomer types for the kind of part: "button" finds the tactile switch.
-        let kind = match self.prefix.as_str() {
-            "SW" => "switch button push",
-            "J" | "P" | "CN" => "connector socket plug",
-            "R" => "resistor",
-            "C" => "capacitor cap",
-            "L" => "inductor",
-            "D" => "diode",
-            "Y" | "X" => "crystal oscillator",
-            "U" => "ic chip",
-            _ => "",
-        };
+        let kind = kind_of_prefix(&self.prefix).words;
         let hay = format!("{} {} {} {} {} {} {kind}", self.id, self.mpn, self.manufacturer, self.description, self.footprint.name, self.params.iter().map(|p| p.value.as_str()).collect::<Vec<_>>().join(" ")).to_lowercase();
         let words: Vec<&str> = hay.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
         let (id, mpn) = (self.id.to_lowercase(), self.mpn.to_lowercase());
@@ -214,6 +209,77 @@ impl Part {
     }
 }
 
+/// What a designator prefix says a part is: the one map behind the library's kind filter, the
+/// words a newcomer types to find it ("button" finds a switch) and which kinds take a value when
+/// placed. Use [`kind_of_prefix`]; do not match on prefixes elsewhere.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PrefixKind {
+    /// The name `library.search` filters by (`category`).
+    pub name: &'static str,
+    /// Extra search words for the kind, lower case.
+    pub words: &'static str,
+    /// Resistors, capacitors, inductors and ferrites: the value is chosen when placing.
+    pub passive: bool,
+}
+
+/// The kind a designator prefix (`R`, `C`, `SW`...) stands for; `Other` for anything unlisted.
+pub fn kind_of_prefix(prefix: &str) -> PrefixKind {
+    let k = |name, words, passive| PrefixKind { name, words, passive };
+    match prefix {
+        "R" => k("Resistor", "resistor", true),
+        // Networks and variable resistors take no typed value when placed.
+        "RN" | "RV" | "VR" => k("Resistor", "", false),
+        "C" => k("Capacitor", "capacitor cap", true),
+        "L" => k("Inductor", "inductor", true),
+        "FB" => k("Ferrite", "", true),
+        "D" | "LED" => k("Diode", "diode", false),
+        "Q" => k("Transistor", "", false),
+        "U" | "IC" => k("IC", "ic chip", false),
+        "Y" | "X" => k("Crystal", "crystal oscillator", false),
+        "J" | "P" | "CN" | "H" => k("Connector", "connector socket plug", false),
+        "SW" | "S" => k("Switch", "switch button push", false),
+        "F" => k("Fuse", "", false),
+        "TP" => k("Test point", "", false),
+        "FID" => k("Fiducial", "", false),
+        _ => k("Other", "", false),
+    }
+}
+
+impl Part {
+    /// The kind of part a newcomer filters by, from the designator prefix.
+    pub fn category(&self) -> &'static str {
+        kind_of_prefix(&self.prefix).name
+    }
+}
+
+/// What a search is narrowed to (`library.search`, the Components panel filters). Every field
+/// that is set must hold; empty means no limit.
+#[derive(Debug, Clone, Default)]
+pub struct Filter {
+    /// A word of the footprint name, any case: `0603`, `SOIC`.
+    pub package: String,
+    /// One of `Part::category`, any case.
+    pub category: String,
+    pub trust: Option<Trust>,
+    pub has_mpn: Option<bool>,
+    /// Parameter name and the text its value must contain.
+    pub params: Vec<(String, String)>,
+}
+
+impl Filter {
+    pub fn is_empty(&self) -> bool {
+        self.package.is_empty() && self.category.is_empty() && self.trust.is_none() && self.has_mpn.is_none() && self.params.is_empty()
+    }
+    pub fn accepts(&self, p: &Part) -> bool {
+        let has = |hay: &str, w: &str| hay.to_lowercase().contains(&w.to_lowercase());
+        (self.package.is_empty() || has(&p.footprint.name, &self.package))
+            && (self.category.is_empty() || p.category().eq_ignore_ascii_case(&self.category))
+            && self.trust.is_none_or(|t| p.trust() == t)
+            && self.has_mpn.is_none_or(|m| m == !p.mpn.trim().is_empty())
+            && self.params.iter().all(|(k, v)| p.params.iter().any(|q| q.name.eq_ignore_ascii_case(k) && has(&q.value, v)))
+    }
+}
+
 /// A set of parts to place from: the built-ins first, then pinned libraries and the project's
 /// own library; a later part wins a clash of ids, and searches list the later ones first.
 #[derive(Debug, Clone)]
@@ -225,7 +291,7 @@ pub struct Library {
 
 impl Default for Library {
     fn default() -> Library {
-        let parts = builtin();
+        let parts = starter().to_vec();
         Library { base: parts.len(), parts }
     }
 }
@@ -246,6 +312,37 @@ impl Library {
         hits.sort_by(|a, b| b.0.cmp(&a.0));
         hits.into_iter().map(|h| h.1).collect()
     }
+    /// `hits` narrowed by `filter`.
+    pub fn hits_filtered(&self, query: &str, filter: &Filter) -> Vec<usize> {
+        let mut h = self.hits(query);
+        if !filter.is_empty() {
+            h.retain(|&i| filter.accepts(&self.parts[i]));
+        }
+        h
+    }
+    /// The MPNs (lower case) that two or more parts with different ids carry, for flagging a
+    /// project part that repeats a starter part.
+    pub fn duplicate_mpns(&self) -> std::collections::HashSet<String> {
+        let mut seen: std::collections::HashMap<String, &str> = Default::default();
+        let mut dup = std::collections::HashSet::new();
+        for p in &self.parts {
+            let m = p.mpn.trim().to_lowercase();
+            if m.is_empty() { continue }
+            match seen.get(&m) {
+                Some(id) if !id.eq_ignore_ascii_case(&p.id) => drop(dup.insert(m)),
+                Some(_) => {}
+                None => drop(seen.insert(m, &p.id)),
+            }
+        }
+        dup
+    }
+    /// The distinct footprint names of the parts, sorted, for a package picker.
+    pub fn packages(&self) -> Vec<String> {
+        let mut v: Vec<String> = self.parts.iter().map(|p| p.footprint.name.clone()).filter(|n| !n.is_empty()).collect();
+        v.sort();
+        v.dedup();
+        v
+    }
     pub fn add(&mut self, parts: impl IntoIterator<Item = Part>) {
         self.parts.extend(parts);
     }
@@ -257,6 +354,7 @@ pub fn pin_type_name(p: PinType) -> &'static str {
         PinType::Output => "out",
         PinType::Io => "bidir",
         PinType::Power => "power",
+        PinType::PowerOutput => "power_out",
         _ => "passive",
     }
 }
@@ -267,7 +365,7 @@ const LINE: Coord = 254_000; // 10 mil symbol lines
 const SILK: Coord = 150_000;
 
 fn pin(number: &str, name: &str, at: Point, angle: f64, length: Coord) -> Pin {
-    Pin { number: number.into(), name: name.into(), at, length, angle, electrical: PinType::Passive, hidden: false, part: 0 }
+    Pin { number: number.into(), name: name.into(), at, length, angle, electrical: PinType::Passive, hidden: false, hide_number: false, hide_name: false, part: 0, number_size: 0, name_size: 0 }
 }
 
 fn mils(x: f64, y: f64) -> Point {
@@ -333,7 +431,7 @@ fn chip(name: &str, pitch: f64, pad: (f64, f64), _body: (f64, f64), polarised: b
 
 fn two_pin_symbol(shapes: Vec<Shape>, names: [&str; 2], numbers: [&str; 2], half: f64) -> Symbol {
     let len = mil(200.0 - half);
-    Symbol { pins: vec![pin(numbers[0], names[0], mils(-half, 0.0), 180.0, len), pin(numbers[1], names[1], mils(half, 0.0), 0.0, len)], shapes }
+    Symbol { pins: vec![pin(numbers[0], names[0], mils(-half, 0.0), 180.0, len), pin(numbers[1], names[1], mils(half, 0.0), 0.0, len)], shapes, styles: vec![] }
 }
 
 /// The starter parts: chip resistors, capacitors and LEDs, transistors, regulators, ICs in
@@ -346,9 +444,51 @@ pub fn builtin() -> Vec<Part> {
     }).collect()
 }
 
+/// What a new project can place with no setup: the hand-picked [`builtin`] parts plus the
+/// generated standard library ([`stdlib::families`]: every chip resistor and capacitor value,
+/// LEDs, headers, USB, crystals). Generated parts are all unverified and carry their
+/// `footprint_source`; the ones that fail [`stdlib::check`] or repeat a built-in id are left out.
+/// Built once per process and shared: reading it again costs nothing.
+pub fn starter() -> &'static [Part] {
+    static CACHE: std::sync::OnceLock<Vec<Part>> = std::sync::OnceLock::new();
+    CACHE.get_or_init(|| {
+        let mut parts = builtin();
+        let mut seen: std::collections::HashSet<String> = parts.iter().map(|p| p.id.to_ascii_lowercase()).collect();
+        for fam in stdlib::families() {
+            for mut p in fam.parts {
+                if seen.contains(&p.id.to_ascii_lowercase()) || !stdlib::check(&p).is_empty() {
+                    continue;
+                }
+                seen.insert(p.id.to_ascii_lowercase());
+                p.verified = None;
+                p.checked_against.clear();
+                tidy::finish_footprint(&mut p.footprint);
+                parts.push(p);
+            }
+        }
+        parts
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_new_project_can_place_an_0603_resistor_from_the_starter_library() {
+        let lib = Library::default();
+        // Generated parts with a known orderable number are named by it (this one is Yageo's 10k 0603).
+        let p = lib.get("RC0603FR-0710KL").expect("generated 0603 10k");
+        assert_eq!((p.param("Value"), p.param("Package")), (Some("10k"), Some("0603")));
+        assert!(p.trust() == Trust::Unverified && p.footprint_source.is_some());
+        assert!(lib.parts.len() > 300 && lib.base == lib.parts.len());
+        let mut ids: Vec<String> = lib.parts.iter().map(|p| p.id.to_ascii_lowercase()).collect();
+        ids.sort();
+        ids.dedup();
+        assert_eq!(ids.len(), lib.parts.len(), "ids are unique");
+        let built_in: std::collections::HashSet<String> = builtin().into_iter().map(|p| p.id).collect();
+        assert!(lib.parts.iter().filter(|p| !built_in.contains(&p.id)).all(|p| p.trust() == Trust::Unverified));
+    }
 
     #[test]
     fn search_finds_kind_words() {
@@ -417,7 +557,9 @@ mod tests {
                 }
             }
         }
-        assert_eq!(lib.search("0603 led").count(), 1);
+        // The hand-picked set has one 0603 LED; the starter library adds one per colour.
+        let hand = builtin();
+        assert_eq!(Library { base: hand.len(), parts: hand }.search("0603 led").count(), 1);
         for id in ["RES-0402", "CAP-0805", "LED-1206", "SOT23-NPN", "SOT23-NMOS", "LDO-SOT23-5", "SOIC-8", "TSSOP-20", "HDR-2x05-2.54", "JST-PH-4", "SW-TACT-6MM", "XTAL-3225", "USB-C-16P"] {
             assert!(lib.get(id).is_some(), "{id}");
         }
@@ -453,11 +595,19 @@ mod tests {
         expect("RES-0805", &[("1", -0.9125, 0.0, 1.025, 1.4), ("2", 0.9125, 0.0, 1.025, 1.4)]);
         expect("RES-1206", &[("1", -1.4625, 0.0, 1.125, 1.75), ("2", 1.4625, 0.0, 1.125, 1.75)]);
         expect("LED-1206", &[("1", -1.4, 0.0, 1.25, 1.75), ("2", 1.4, 0.0, 1.25, 1.75)]);
-        expect("SOT23-NPN", &[("1", -0.9375, 0.95, 1.475, 0.6), ("2", -0.9375, -0.95, 1.475, 0.6), ("3", 0.9375, 0.0, 1.475, 0.6)]);
-        expect(
-            "SOT23-5",
-            &[("1", -1.1375, 0.95, 1.325, 0.6), ("2", -1.1375, 0.0, 1.325, 0.6), ("3", -1.1375, -0.95, 1.325, 0.6), ("4", 1.1375, -0.95, 1.325, 0.6), ("5", 1.1375, 0.95, 1.325, 0.6)],
-        );
+        // SOT-23-5 (SOT23-5, LDO-SOT23-5): TI DBV0005A, E 2.60 to 3.00, L 0.30 to 0.60, b 0.30 to 0.50,
+        // e 0.95, at IPC-7351B density level B. Same numbers as `sot23_5_ti_dbv0005a` in ipc.rs.
+        let five = [("1", -1.155, 0.95, 1.41, 0.59), ("2", -1.155, 0.0, 1.41, 0.59), ("3", -1.155, -0.95, 1.41, 0.59), ("4", 1.155, -0.95, 1.41, 0.59), ("5", 1.155, 0.95, 1.41, 0.59)];
+        expect("SOT23-5", &five);
+        expect("LDO-SOT23-5", &five);
+        // SOT-23-3: span 2.10 to 2.64, b 0.30 to 0.50 and e 0.95 as TI DBZ0003A (4214838/F, in
+        // https://www.ti.com/lit/ds/symlink/tlv431.pdf). Lead length 0.40 to 0.60 is the generator's TO-236
+        // value and is NOT confirmed: TI's drawing excepts TO-236's minimum foot length and gives 0.20.
+        // SOT-23-6: TI DBV0006A (4214840/G, in https://www.ti.com/lit/ds/symlink/tlv9061.pdf); its b starts
+        // at 0.25, which is 0.01 mm narrower than the 0.30 used here. Both numbers are IPC-7351B level B
+        // worked from those ranges; the parts stay unverified.
+        expect("SOT23-NPN", &[("1", -0.9275, 0.95, 1.495, 0.59), ("2", -0.9275, -0.95, 1.495, 0.59), ("3", 0.9275, 0.0, 1.495, 0.59)]);
+        expect("SOT23-6", &[("1", -1.155, 0.95, 1.41, 0.59), ("2", -1.155, 0.0, 1.41, 0.59), ("3", -1.155, -0.95, 1.41, 0.59), ("4", 1.155, -0.95, 1.41, 0.59), ("5", 1.155, 0.0, 1.41, 0.59), ("6", 1.155, 0.95, 1.41, 0.59)]);
         let soic = pads("SOIC-8");
         assert_eq!((soic[0].1, soic[0].2, soic[0].3, soic[0].4), (-2.475, 1.905, 1.95, 0.6));
         assert_eq!((soic[7].1, soic[7].2), (2.475, 1.905));
@@ -482,7 +632,12 @@ mod tests {
         assert_eq!(part.mpn, "TYPE-C-31-M-12");
         let got = pads("USB-C-16P");
         let contacts: Vec<_> = got.iter().take(12).collect();
-        let want = [("GND", -3.25, 0.6), ("VBUS", -2.45, 0.6), ("SBU2", -1.75, 0.3), ("CC1", -1.25, 0.3), ("D-", -0.75, 0.3), ("D+", -0.25, 0.3), ("D-", 0.25, 0.3), ("D+", 0.75, 0.3), ("SBU1", 1.25, 0.3), ("CC2", 1.75, 0.3), ("VBUS", 2.45, 0.6), ("GND", 3.25, 0.6)];
+        let want = [("A1B12", -3.25, 0.6), ("A4B9", -2.45, 0.6), ("B8", -1.75, 0.3), ("A5", -1.25, 0.3), ("B7", -0.75, 0.3), ("A6", -0.25, 0.3), ("A7", 0.25, 0.3), ("B6", 0.75, 0.3), ("A8", 1.25, 0.3), ("B5", 1.75, 0.3), ("B4A9", 2.45, 0.6), ("B1A12", 3.25, 0.6)];
+        let signals = [("A1B12", "GND"), ("A4B9", "VBUS"), ("B8", "SBU2"), ("A5", "CC1"), ("B7", "D-"), ("A6", "D+"), ("A7", "D-"), ("B6", "D+"), ("A8", "SBU1"), ("B5", "CC2"), ("B4A9", "VBUS"), ("B1A12", "GND"), ("S1", "SHIELD")];
+        assert_eq!(part.symbol.pins.len(), signals.len());
+        for (number, name) in signals {
+            assert!(part.symbol.pins.iter().any(|p| p.number == number && p.name == name), "{number} is {name}");
+        }
         for (g, w) in contacts.iter().zip(want) {
             assert!(g.0 == w.0 && (g.1 - w.1).abs() < 1e-9 && (g.2 - 4.045).abs() < 1e-9 && (g.3 - w.2).abs() < 1e-9 && (g.4 - 1.45).abs() < 1e-9, "{g:?}");
         }
@@ -491,7 +646,7 @@ mod tests {
         let holes: Vec<&Pad> = part.footprint.items.iter().filter_map(|i| if let pcb::Kind::Pad(p) = &i.kind { Some(p) } else { None }).skip(12).collect();
         assert_eq!(holes.len(), 6);
         // Four plated shield slots (0.6 x 1.7 and 0.6 x 1.2), two 0.65 mm NPTH pegs.
-        let slots: Vec<_> = holes.iter().filter(|p| p.name == "SHIELD").map(|p| (p.at.x / 10_000, p.at.y / 10_000, p.hole.as_ref().unwrap().diameter, p.hole.as_ref().unwrap().slot.unwrap())).collect();
+        let slots: Vec<_> = holes.iter().filter(|p| p.name == "S1").map(|p| (p.at.x / 10_000, p.at.y / 10_000, p.hole.as_ref().unwrap().diameter, p.hole.as_ref().unwrap().slot.unwrap())).collect();
         assert_eq!(slots, vec![(-432, 313, mm(0.6), mm(1.7)), (-432, -105, mm(0.6), mm(1.2)), (432, 313, mm(0.6), mm(1.7)), (432, -105, mm(0.6), mm(1.2))]);
         assert!(holes.iter().filter(|p| p.name.is_empty()).all(|p| p.hole.as_ref().is_some_and(|h| !h.plated && h.diameter == mm(0.65) && p.at.y == mm(2.6))));
     }
@@ -626,7 +781,9 @@ mod tests {
         assert_eq!((pin("CH340C", "2"), pin("CH340C", "3"), pin("CH340C", "16")), ("TXD".into(), "RXD".into(), "VCC".into()));
         assert_eq!((pin("W25Q16JVSNIQ", "1"), pin("W25Q16JVSNIQ", "8")), ("~CS".into(), "VCC".into()));
         assert_eq!((pin("USBLC6-2SC6", "2"), pin("USBLC6-2SC6", "5")), ("GND".into(), "VBUS".into()));
-        assert!(lib.parts.iter().all(|p| p.param("LCSC").is_none()), "LCSC numbers come only from a real lookup");
+        // LCSC numbers come only from a real lookup: none on the hand-picked parts, and the generated ones only from the looked-up table.
+        assert!(builtin().iter().all(|p| p.param("LCSC").is_none()));
+        assert!(lib.parts.iter().all(|p| p.param("LCSC").is_none_or(|c| lcsc::lcsc_for(&p.mpn) == Some(c))));
         // Typed pins: supplies are power, the clock input an input.
         let rp = lib.get("RP2040").unwrap();
         assert_eq!(rp.symbol.pins.iter().find(|p| p.number == "1").unwrap().electrical, coppercraft_model::sch::PinType::Power);
@@ -662,6 +819,54 @@ mod tests {
         assert_eq!(serde_json::from_value::<Part>(v).unwrap().trust(), Trust::Unverified);
     }
 
+    /// The SOT-23 pads have not been compared with KiCad or a named datasheet, so these claim no check.
+    #[test]
+    fn sot23_built_ins_are_unverified() {
+        let lib = Library::default();
+        for id in ["SOT23-NPN", "SOT23-NMOS", "SOT23-5", "SOT23-6", "LDO-SOT23-3", "LDO-SOT23-5", "AP2112K-3.3TRG1", "MCP1700T-3302E/TT", "AO3400A", "AO3401A", "BSS138", "MMBT3904", "MMBT3906", "USBLC6-2SC6"] {
+            let p = lib.get(id).unwrap();
+            assert_eq!((p.trust(), p.checked_against.as_str()), (Trust::Unverified, ""), "{id}");
+            assert!(p.footprint_source.is_some(), "{id} does not say how its footprint was made");
+        }
+        let note = lib.get("BSS138").unwrap().footprint_source.as_ref().unwrap()["note"].to_string();
+        assert!(note.contains("unconfirmed"), "{note}");
+    }
+
+    /// A pin number is the contact's or pad's designator (`4`, `A6`, `A1B12`, `S1`), never a
+    /// signal name: a name there draws outside the symbol and hides the pin's name.
+    #[test]
+    fn pin_numbers_are_designators_not_signal_names() {
+        // Letters then digits, once or more; "EP" is the exposed pad.
+        let designator = |n: &str| {
+            let mut rest = n;
+            while !rest.is_empty() {
+                let letters = rest.len() - rest.trim_start_matches(|c: char| c.is_ascii_uppercase()).len();
+                let after = rest[letters..].trim_start_matches(|c: char| c.is_ascii_digit());
+                if letters > 2 || after.len() == rest.len() - letters {
+                    return false;
+                }
+                rest = after;
+            }
+            !n.is_empty()
+        };
+        let mut bad = vec![];
+        for p in &Library::default().parts {
+            for pin in p.pins() {
+                if !designator(&pin.number) && pin.number != "EP" {
+                    bad.push(format!("{}: pin {} ({})", p.id, pin.number, pin.name));
+                }
+            }
+            for i in &p.footprint.items {
+                if let pcb::Kind::Pad(a) = &i.kind
+                    && !a.name.is_empty() && !designator(&a.name) && a.name != "EP"
+                {
+                    bad.push(format!("{}: pad {}", p.id, a.name));
+                }
+            }
+        }
+        assert!(bad.is_empty(), "{} names used as numbers:\n{}", bad.len(), bad.join("\n"));
+    }
+
     /// Pin numbers and pin names are drawn as text next to the pins; no two of either may overlap on a symbol.
     #[test]
     fn symbol_labels_do_not_overlap() {
@@ -669,25 +874,27 @@ mod tests {
         type Labels = Vec<(String, Box_, u32)>;
         let hit = |a: &Box_, b: &Box_| a.0 < b.2 && b.0 < a.2 && a.1 < b.3 && b.1 < a.3;
         let lib = Library::default();
+        // The sizes the labels are drawn at.
+        let (number_h, name_h) = (coppercraft_model::sch_look::PIN_NUMBER_H as f64 / 1e6, coppercraft_model::sch_look::PIN_NAME_H as f64 / 1e6);
         for (p, sym) in lib.parts.iter().flat_map(|p| if p.units.is_empty() { vec![(p, &p.symbol)] } else { p.units.iter().map(|u| (p, u)).collect() }) {
             let (mut numbers, mut names): (Labels, Labels) = (vec![], vec![]);
             for pin in &sym.pins {
                 let (body, hot) = (pin.at, pin.hot());
                 let mm = |c: Coord| c as f64 / 1e6;
-                // Pin numbers: flat text 1.524 mm high centred above the middle of the pin (as coppercraft-mcp draws it).
+                // Pin numbers: flat text centred above the middle of the pin (as coppercraft-mcp draws it).
                 let (mx, my) = (mm((body.x + hot.x) / 2), mm((body.y + hot.y) / 2));
-                let w = pin.number.chars().count() as f64 * 0.6 * 1.524;
-                numbers.push((pin.number.clone(), (mx - w / 2.0, my + 0.254, mx + w / 2.0, my + 0.254 + 1.524), pin.part));
+                let w = pin.number.chars().count() as f64 * 0.6 * number_h;
+                numbers.push((pin.number.clone(), (mx - w / 2.0, my + 0.254, mx + w / 2.0, my + 0.254 + number_h), pin.part));
                 if let Some(l) = coppercraft_model::sch::pin_label(sym, pin, &Default::default()) {
-                    let len = l.text.chars().count() as f64 * 0.6 * 1.27;
+                    let len = l.text.chars().count() as f64 * 0.6 * name_h;
                     let (x, y) = (mm(l.at.x), mm(l.at.y));
                     let up = l.anchor.0 == 0.0;
                     names.push((l.text.clone(), if l.angle == 0.0 {
                         let (x0, x1) = if up { (x, x + len) } else { (x - len, x) };
-                        (x0, y - 0.635, x1, y + 0.635)
+                        (x0, y - name_h / 2.0, x1, y + name_h / 2.0)
                     } else {
                         let (y0, y1) = if up { (y, y + len) } else { (y - len, y) };
-                        (x - 0.635, y0, x + 0.635, y1)
+                        (x - name_h / 2.0, y0, x + name_h / 2.0, y1)
                     }, pin.part));
                 }
             }
@@ -715,10 +922,11 @@ mod tests {
         let mut failures = vec![];
         for p in &Library::default().parts {
             let mut b = pcb::Board::default();
-            let (lo, hi) = (pt(mm(0.0), mm(0.0)), pt(mm(100.0), mm(100.0)));
+            // Big enough for the longest header (40 x 2.54 mm running down from pin 1) placed in the middle.
+            let (lo, hi) = (pt(mm(0.0), mm(0.0)), pt(mm(300.0), mm(300.0)));
             let c = [lo, pt(hi.x, lo.y), hi, pt(lo.x, hi.y)];
             b.outline = (0..4).map(|i| pcb::Edge::Line { a: c[i], b: c[(i + 1) % 4] }).collect();
-            b.components.push(pcb::Component { id: coppercraft_model::Id(1), origin: None, designator: "U1".into(), placement: BoardPlacement { at: pt(mm(50.0), mm(50.0)), rotation: 0.0, mirror: false }, footprint: p.footprint.clone(), params: vec![], unique_id: String::new(), locked: false }.into());
+            b.components.push(pcb::Component { id: coppercraft_model::Id(1), origin: None, designator: "U1".into(), placement: BoardPlacement { at: pt(mm(150.0), mm(150.0)), rotation: 0.0, mirror: false }, footprint: p.footprint.clone(), params: vec![], unique_id: String::new(), locked: false }.into());
             for v in coppercraft_drc::check(&b).into_iter().filter(|v| v.kind != coppercraft_drc::Kind::MaskSliver) {
                 failures.push(format!("{}: {}", p.id, v.message));
             }

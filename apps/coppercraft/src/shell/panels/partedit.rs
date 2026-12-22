@@ -252,7 +252,7 @@ fn unit_symbol(part: &coppercraft_parts::Part, unit: u32) -> &sch::Symbol {
 }
 
 /// The pin types part.pin.add and part.pin.set take, as the Type lists offer them.
-const PIN_TYPES: [&str; 8] = ["in", "out", "bidir", "power", "passive", "open_collector", "open_emitter", "hiz"];
+const PIN_TYPES: [&str; 9] = ["in", "out", "bidir", "power", "power_out", "passive", "open_collector", "open_emitter", "hiz"];
 
 /// A unit's letter, as in U1A: 1 is A.
 fn unit_letter(unit: u32) -> char {
@@ -297,7 +297,7 @@ fn pick(part: &coppercraft_parts::Part, symbol: bool, q: Point, tol: Coord, unit
         pcb::Kind::Track { a, b, width, .. } => seg_dist(q, *a, *b) <= tol + *width as f64 / 2.0,
         pcb::Kind::Arc { arc, .. } => (((q.x - arc.centre.x) as f64).hypot((q.y - arc.centre.y) as f64) - arc.radius as f64).abs() <= tol,
         pcb::Kind::Text(t) => seg_dist(q, t.at, t.at) <= tol * 3.0,
-        pcb::Kind::Fill { a, b, .. } => (a.x.min(b.x)..=a.x.max(b.x)).contains(&q.x) && (a.y.min(b.y)..=a.y.max(b.y)).contains(&q.y),
+        pcb::Kind::Fill { a, b, angle, .. } => view::inside(&coppercraft_model::outline::fill_ring(*a, *b, *angle), q),
         pcb::Kind::Region { polygon, .. } => polygon.contains(q),
         _ => false,
     }).map(|i| PeSel::Item(i.id.0))
@@ -347,6 +347,9 @@ impl Shell {
                 // Messages names the part and its tabs, not the command's raw result.
                 let m = self.messages.note(super::super::msgs::Sev::Info, super::super::msgs::Kind::General, "", format!("opened {id} (its Symbol and Footprint tabs)"));
                 m.source = "Edit Component".into();
+                if let Some(note) = v["note"].as_str() {
+                    self.messages.push(note.to_string());
+                }
                 self.pe_show(id, DocKind::Schematic);
             }
             Err(e) => {
@@ -822,7 +825,7 @@ impl Shell {
                     }
                     pcb::Kind::Track { a, b, .. } => drop(p.line_segment([xf.p(*a), xf.p(*b)], hl)),
                     pcb::Kind::Arc { arc, .. } => drop(p.circle_stroke(xf.p(arc.centre), xf.len(arc.radius), hl)),
-                    pcb::Kind::Fill { a, b, .. } => drop(p.rect_stroke(egui::Rect::from_two_pos(xf.p(*a), xf.p(*b)), 0.0, hl, egui::StrokeKind::Outside)),
+                    pcb::Kind::Fill { a, b, angle, .. } => drop(p.add(egui::Shape::closed_line(coppercraft_model::outline::fill_ring(*a, *b, *angle).into_iter().map(|q| xf.p(q)).collect(), hl))),
                     pcb::Kind::Region { polygon, .. } => drop(p.add(egui::Shape::closed_line(polygon.outline.iter().map(|q| xf.p(*q)).collect(), hl))),
                     pcb::Kind::Text(t) => drop(p.circle_stroke(xf.p(t.at), 4.0, hl)),
                     _ => {}
@@ -1417,13 +1420,26 @@ impl Shell {
         let value = coppercraft_model::param(&part.params, "Value").unwrap_or_default().to_string();
         let mut set = None;
         egui::Grid::new("pe_part").num_columns(2).show(ui, |ui| {
-            for (label, key, now) in [("ID", "id", part.id.clone()), ("Designator", "prefix", part.prefix.clone()), ("Value", "value", value), ("Description", "description", part.description.clone()), ("MPN", "mpn", part.mpn.clone()), ("Manufacturer", "manufacturer", part.manufacturer.clone()), ("Datasheet", "datasheet", part.datasheet.clone()), ("Footprint", "footprint", part.footprint.name.clone())] {
+            for (label, key, now) in [("ID", "id", part.id.clone()), ("Designator", "prefix", part.prefix.clone()), ("Value", "value", value), ("Description", "description", part.description.clone()), ("MPN", "mpn", part.mpn.clone()), ("Manufacturer", "manufacturer", part.manufacturer.clone()), ("Datasheet", "datasheet", part.datasheet.clone())] {
                 ui.label(label);
                 if let Some(v) = self.pe_field(ui, &format!("part.{key}"), &now) {
                     set = Some(json!({key: v}));
                 }
                 ui.end_row();
             }
+            ui.label("Footprint");
+            ui.horizontal(|ui| {
+                if ui.button("Choose...").on_hover_text("Use an existing footprint from the library or a .kicad_mod file (part.footprint.use)").clicked() {
+                    self.choose_footprint(crate::shell::fp_choose::Target::Part(part.id.clone()));
+                }
+                ui.label(&part.footprint.name);
+            });
+            ui.end_row();
+            ui.label("Rename footprint").on_hover_text("Changes this footprint's name only, not its pads");
+            if let Some(v) = self.pe_field(ui, "part.footprint", &part.footprint.name) {
+                set = Some(json!({"footprint": v}));
+            }
+            ui.end_row();
             ui.label("Contents");
             let pins = part.pins().count();
             ui.label(format!("{} pins in {} part{}, {} pads", pins, part.unit_count(), if part.unit_count() == 1 { "" } else { "s" }, part.footprint.items.iter().filter(|i| matches!(i.kind, pcb::Kind::Pad(_))).count()));
@@ -1455,7 +1471,7 @@ impl Shell {
                 ui.end_row();
                 ui.label("Type");
                 egui::ComboBox::from_id_salt("pe_new_pin_type").selected_text(st.pin_type.clone()).show_ui(ui, |ui| {
-                    for t in ["in", "out", "bidir", "power", "passive"] {
+                    for t in PIN_TYPES {
                         ui.selectable_value(&mut st.pin_type, t.to_string(), t);
                     }
                 });

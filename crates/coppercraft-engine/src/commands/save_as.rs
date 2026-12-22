@@ -37,6 +37,24 @@ fn copy_tree(from: &Path, to: &Path, avoid: &Path, top: bool, copied: &mut Vec<P
     Ok(())
 }
 
+/// Refuse, before anything is written, a save to `to` that would lose library parts: the library
+/// there (or one copied there from the old folder) must take the design's parts, and the old
+/// project's own library must be readable, or its parts would be left behind.
+fn check_libs(s: &mut crate::Session, to: &Path, old_dir: Option<&Path>, old_lib: Option<&Path>) -> crate::Result<()> {
+    let name = s.project.name.clone();
+    super::name_from_path(s, to);
+    let dest = coppercraft_model::file::destination(&s.project, to).map_err(|e| Error::Refused(e.to_string()));
+    s.project.name = name;
+    let new_lib = dest?.with_extension(coppercraft_parts::cclib::EXT);
+    if let Some(old) = old_lib.filter(|f| *f != new_lib && f.is_file()) {
+        coppercraft_parts::cclib::load(old).map_err(|e| Error::Refused(format!("nothing was saved: cannot read {}: {e}, so its parts would be left behind. Mend the file or move it elsewhere, then save again", old.display())))?;
+    }
+    let file = new_lib.file_name().unwrap_or_default();
+    let copied = old_dir.filter(|_| !new_lib.is_file() && old_lib.and_then(Path::file_name) != Some(file)).map(|d| d.join(file)).filter(|f| f.is_file());
+    s.project_lib_parts(copied.as_deref().unwrap_or(&new_lib))?;
+    Ok(())
+}
+
 cmd!(PROJECT_SAVE_AS, "project.save_as", "Save Project As", "Save the project under a new name or in a new folder (`path`: a .ccprj, or a folder for <name>.ccprj) and carry on working there. Everything else in the old project folder (libraries, notes, output job settings) is copied along, except its git history, autosaves and Project Outputs; files already at the new place are kept. A new folder outside any git repository becomes one.", edits: false,
     example: json!({"path": "/path/to/copy/design.ccprj"}),
     run: |s, v| {
@@ -46,6 +64,7 @@ cmd!(PROJECT_SAVE_AS, "project.save_as", "Save Project As", "Save the project un
         let old_dir = s.path.as_deref().and_then(|p| coppercraft_model::file::locate(p).ok()).and_then(|f| f.parent().map(Path::to_path_buf)).and_then(|d| d.canonicalize().ok());
         let old = s.path.clone();
         let old_lib = s.project_lib_path();
+        check_libs(s, &a.path, old_dir.as_deref(), old_lib.as_deref())?;
         s.project.libraries.retain(|l| !(l.name == "project" && l.url.is_empty()));
         if let Some(dir) = a.path.parent().filter(|d| !d.as_os_str().is_empty() && a.path.extension().is_some()) {
             std::fs::create_dir_all(dir).map_err(|e| Error::Refused(format!("could not make the folder {}: {e}", dir.display())))?;

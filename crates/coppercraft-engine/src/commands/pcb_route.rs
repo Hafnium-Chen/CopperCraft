@@ -305,6 +305,7 @@ cmd!(PCB_ROUTE_INTERACTIVE, "pcb.route.interactive", "Interactive Routing", "Rou
 struct FanPad {
     name: String,
     at: Point,
+    layer: pcb::Layer,
     out: Option<f64>,
     size: Point,
     angle: f64,
@@ -316,7 +317,7 @@ fn half_extent(p: &FanPad, deg: f64) -> f64 {
     (a.cos().abs() * p.size.x as f64 + a.sin().abs() * p.size.y as f64) / 2.0
 }
 
-cmd!(PCB_FANOUT, "pcb.fanout", "Fan Out", "Fan out the SMD pads of one net (for example GND) with a short track and a via each, so the net can drop to a plane or the other side. Limit it to a `component` (\"U1\") or a list of `pads`; `layer` is where the via leads (default: the other side). Each stub goes straight out from the part (away from the middle of its pads, never in under it), at 45 degree steps, and keeps the clearance rules; pads with no room are listed in `skipped` with why the outward stub did not fit. With `via_in_pad` the via goes in the middle of each pad instead, with no stub (a QFN's exposed pad, fine-pitch parts).", edits: true,
+cmd!(PCB_FANOUT, "pcb.fanout", "Fan Out", "Fan out the SMD pads of one net (for example GND) with a short track and a via each, so the net can drop to a plane or the other side. Limit it to a `component` (\"U1\") or a list of `pads`; `layer` is where the via leads (default: the other side). Each stub goes straight out from the part (away from the middle of its pads, never in under it), at 45 degree steps, and keeps the clearance rules; pads with no room are listed in `skipped` with why the outward stub did not fit. With `via_in_pad` the via goes in the middle of each pad instead, with no stub (a QFN's exposed pad, fine-pitch parts). Pours the new vias cross are repoured.", edits: true,
     example: json!({"board": 0, "net": "GND", "component": "U1", "layer": "bottom"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -330,6 +331,7 @@ cmd!(PCB_FANOUT, "pcb.fanout", "Fan Out", "Fan out the SMD pads of one net (for 
             return Err(Error::Refused(format!("no component {c} on the board (update the PCB first)")));
         }
         let mut list = vec![];
+        let copper = b.stack.copper_count().max(2) as u8;
         for c in &b.components {
             if a.component.as_ref().is_some_and(|d| d != &c.designator) {
                 continue;
@@ -356,7 +358,8 @@ cmd!(PCB_FANOUT, "pcb.fanout", "Fan Out", "Fan out the SMD pads of one net (for 
                     let along = (o - long).to_radians().cos();
                     out = Some(if along >= 0.0 { long } else { long + 180.0 });
                 }
-                list.push(FanPad { name, at, out, size: pad.size, angle });
+                let layer = super::board_edit::side(pad.layer, c.bottom(), copper - 1);
+                list.push(FanPad { name, at, layer, out, size: pad.size, angle });
             }
         }
         for want in &a.pads {
@@ -374,6 +377,7 @@ cmd!(PCB_FANOUT, "pcb.fanout", "Fan Out", "Fan out the SMD pads of one net (for 
         let mut ids = vec![];
         let mut fanned = vec![];
         let mut skipped = vec![];
+        // Routes start at a pad's position, not its name: two pads can share one (a connector shell).
         for p in &list {
             // Already connected: a track of the net ends on the pad centre.
             if work.items.iter().any(|i| i.net == Some(net) && matches!(i.kind, pcb::Kind::Track { a, b, .. } if a == p.at || b == p.at)) {
@@ -396,7 +400,7 @@ cmd!(PCB_FANOUT, "pcb.fanout", "Fan Out", "Fan out the SMD pads of one net (for 
                 })
             };
             if a.via_in_pad {
-                let mut r = InteractiveRoute::start(&work, Start::Pad(p.name.clone()), None, Options { mode: Mode::Stop, width: a.width.map(|w| w.0), ..Default::default() }).map_err(Error::Refused)?;
+                let mut r = InteractiveRoute::start(&work, Start::Point(p.at), Some(p.layer), Options { mode: Mode::Stop, net: Some(net), width: a.width.map(|w| w.0), ..Default::default() }).map_err(Error::Refused)?;
                 let t = target(&r, &work)?;
                 match r.switch_to(t) {
                     Ok(_) => done = Some(r.commit()),
@@ -410,7 +414,7 @@ cmd!(PCB_FANOUT, "pcb.fanout", "Fan Out", "Fan out the SMD pads of one net (for 
                 let dir = base + k;
                 let u = (dir.to_radians().cos(), dir.to_radians().sin());
                 for extra in [0.0, 0.25, 0.5, 1.0] {
-                    let mut r = InteractiveRoute::start(&work, Start::Pad(p.name.clone()), None, Options { mode: Mode::Stop, width: a.width.map(|w| w.0), ..Default::default() }).map_err(Error::Refused)?;
+                    let mut r = InteractiveRoute::start(&work, Start::Point(p.at), Some(p.layer), Options { mode: Mode::Stop, net: Some(net), width: a.width.map(|w| w.0), ..Default::default() }).map_err(Error::Refused)?;
                     let reach = half_extent(p, dir) + gap as f64 + nm_of_mm(extra) as f64;
                     // Diagonal steps land on whole nanometres at 45 degrees.
                     let step = |x: f64| (x / 1000.0).round() as i64 * 1000;
@@ -453,8 +457,21 @@ cmd!(PCB_FANOUT, "pcb.fanout", "Fan Out", "Fan out the SMD pads of one net (for 
         if fanned.is_empty() {
             return Err(Error::Refused(format!("no pad on {} could be fanned out: {}. Move the part, or route these pads by hand", a.net, skipped.iter().map(|x| format!("{} ({})", x["pad"].as_str().unwrap_or(""), x["why"].as_str().unwrap_or(""))).collect::<Vec<_>>().join(", "))));
         }
+        // The new vias go through the pours around them.
+        let mut area = coppercraft_model::geom::Rect::EMPTY;
+        for i in work.items.iter().filter(|i| ids.contains(&i.id.0)) {
+            match i.kind {
+                pcb::Kind::Track { a, b, .. } => {
+                    area.add(a);
+                    area.add(b);
+                }
+                pcb::Kind::Via(ref v) => area.add(v.at),
+                _ => {}
+            }
+        }
+        let repoured = repour_crossed(&mut work, area)?;
         *board_mut(s, a.board)? = work;
-        Ok(json!({"ids": ids, "fanned": fanned, "skipped": skipped}))
+        Ok(json!({"ids": ids, "fanned": fanned, "skipped": skipped, "repoured": repoured}))
     });
 
 
@@ -630,7 +647,7 @@ cmd!(PCB_ROUTE_DIFF_PAIRS_ALL, "pcb.route.diff_pairs_all", "Route Differential P
         }
     });
 
-cmd!(PCB_TUNE_LENGTH, "pcb.route.tune_length", "Interactive Length Tuning", "Lengthen a routed net with meanders (bumps to one side of its straight tracks) until it reaches a length, keeping the clearance rules. Give a `pair` (\"D\") to bring its shorter net up to the longer one (both up to the longest of a MatchedLengths group over several pairs when there is one), or a `net` with a `target` length or a net to `match_to` (a net of a pair matches its partner by default). `amplitude` is how far a bump stands out, `spacing` the space between its legs. Without a target, a net under a MatchedLengths rule is brought up to the longest net of that rule. Give an `item` (a track id) to put the bumps on that track only, from the point `from` towards `to` on it (both default to its ends) and to one `side` (\"left\" or \"right\" of its direction), as the app's tuning tool does; then the result may stop short of the target when the bumps do not fit. An `item` with a `pair` tunes both nets of the pair together on that track and the partner's track beside it, keeping the gap (Interactive Diff Pair Length Tuning); an `item` with `match_to` its partner evens the pair (skew tuning). `style` is \"accordion\" (square bumps), \"trombone\" (one wide U, as high as needed) or \"sawtooth\" (triangles).", edits: true,
+cmd!(PCB_TUNE_LENGTH, "pcb.route.tune_length", "Interactive Length Tuning", "Lengthen a routed net with meanders (bumps to one side of its straight tracks) until it reaches a length, keeping the clearance rules. Bumps stay away from anything that joins a track part-way along (a branch, pad or via) and from the net's other copper; when that leaves too little room the error names the joint. Give a `pair` (\"D\") to bring its shorter net up to the longer one (both up to the longest of a MatchedLengths group over several pairs when there is one), or a `net` with a `target` length or a net to `match_to` (a net of a pair matches its partner by default). `amplitude` is how far a bump stands out, `spacing` the space between its legs. Without a target, a net under a MatchedLengths rule is brought up to the longest net of that rule. Give an `item` (a track id) to put the bumps on that track only, from the point `from` towards `to` on it (both default to its ends) and to one `side` (\"left\" or \"right\" of its direction), as the app's tuning tool does; then the result may stop short of the target when the bumps do not fit. An `item` with a `pair` tunes both nets of the pair together on that track and the partner's track beside it, keeping the gap (Interactive Diff Pair Length Tuning); an `item` with `match_to` its partner evens the pair (skew tuning). `style` is \"accordion\" (square bumps), \"trombone\" (one wide U, as high as needed) or \"sawtooth\" (triangles).", edits: true,
     example: json!({"board": 0, "pair": "D", "amplitude": "0.5mm", "spacing": "0.3mm", "style": "accordion"}),
     run: |s, v| {
         #[derive(Deserialize)]

@@ -437,7 +437,7 @@ pub fn frame_lines(f: &coppercraft_model::sch::TextFrame, width: Coord) -> Vec<S
     }
     match &f.font {
         coppercraft_model::pcb::TextFont::TrueType { family, bold, italic } => coppercraft_model::sch::wrap_by(&f.text, width, |s| advance_styled(s, family, *bold, *italic, f.size)),
-        coppercraft_model::pcb::TextFont::Stroke => coppercraft_model::sch::wrap_text(&f.text, f.size, width),
+        coppercraft_model::pcb::TextFont::Stroke | coppercraft_model::pcb::TextFont::StrokeAltium => coppercraft_model::sch::wrap_text(&f.text, f.size, width),
     }
 }
 
@@ -573,6 +573,7 @@ mod tests {
             fill: false,
             note: false,
             author: String::new(),
+            color: None,
         };
         let width = 6_000_000;
         for family in FAMILIES {

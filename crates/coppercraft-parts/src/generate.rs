@@ -113,7 +113,7 @@ pub fn ic_symbol(pins: &[(&str, &str, Side)]) -> Symbol {
     put(&r, &|i, _| (mils(w as f64, (y0 - 100 * i) as f64), 0.0));
     put(&t, &|i, n| (mils((tp * i - offset(n as usize, tp)) as f64, top as f64), 90.0));
     put(&b, &|i, n| (mils((bp * i - offset(n as usize, bp)) as f64, bottom as f64), 270.0));
-    let mut s = Symbol { pins: out, shapes: vec![Shape::Rect { a: mils(-w as f64, top as f64), b: mils(w as f64, bottom as f64), width: LINE, filled: false }] };
+    let mut s = Symbol { pins: out, shapes: vec![Shape::Rect { a: mils(-w as f64, top as f64), b: mils(w as f64, bottom as f64), width: LINE, filled: false }], styles: vec![] };
     label(&mut s, top as f64 + if t.is_empty() { 20.0 } else { 250.0 });
     s
 }
@@ -154,8 +154,7 @@ pub(crate) fn transistor_symbol(control: (&str, &str), upper: (&str, &str), lowe
             pin(upper.1, upper.0, mils(100.0, 100.0), 90.0, mil(100.0)),
             pin(lower.1, lower.0, mils(100.0, -100.0), 270.0, mil(100.0)),
         ],
-        shapes,
-    };
+        shapes, styles: vec![] };
     s.shapes.push(Shape::Text(Text { at: mils(160.0, 0.0), text: ".Designator".into(), size: mil(60.0), angle: 0.0, justify: Justify::BottomLeft, font: Default::default() }));
     s
 }
@@ -200,8 +199,9 @@ pub(crate) fn crystal_symbol() -> Symbol {
         pins: vec![
             pin("1", "1", mils(-100.0, 0.0), 180.0, mil(100.0)),
             pin("3", "3", mils(100.0, 0.0), 0.0, mil(100.0)),
-            pin("2", "GND", mils(-100.0, -100.0), 270.0, mil(100.0)),
-            pin("4", "GND", mils(100.0, -100.0), 270.0, mil(100.0)),
+            // Both are the grounded case: a "GND" name would not fit inside the small body.
+            pin("2", "2", mils(-100.0, -100.0), 270.0, mil(100.0)),
+            pin("4", "4", mils(100.0, -100.0), 270.0, mil(100.0)),
         ],
         shapes: vec![
             Shape::Rect { a: mils(-100.0, 100.0), b: mils(100.0, -100.0), width: LINE, filled: false },
@@ -210,8 +210,7 @@ pub(crate) fn crystal_symbol() -> Symbol {
             Shape::Line { a: mils(-50.0, 40.0), b: mils(-50.0, -40.0), width: LINE * 2 },
             Shape::Line { a: mils(50.0, 40.0), b: mils(50.0, -40.0), width: LINE * 2 },
             Shape::Rect { a: mils(-20.0, 30.0), b: mils(20.0, -30.0), width: LINE, filled: false },
-        ],
-    };
+        ], styles: vec![] };
     label(&mut s, 120.0);
     s
 }
@@ -260,22 +259,13 @@ pub(crate) fn pin1_marker(it: &mut Items, outer_x: f64, y: f64) {
 }
 
 /// SOT-23-3, -5 or -6 (0.95 mm pitch). Pin 1 top left, counting down the left side then up the right.
+/// The pads come from the IPC-7351 generator (`ipc::generate("sot23")`), so this and the
+/// `part.footprint.generate` route give the same land pattern for the same package; only the
+/// name stays the short `SOT-23-N`.
 pub fn sot23(pins: usize) -> Footprint {
-    let (x, pw, ph, p) = if pins == 3 { (0.9375, 1.475, 0.6, 0.95) } else { (1.1375, 1.325, 0.6, 0.95) };
-    let mut it = Items::default();
-    let pads: Vec<(&str, f64, f64)> = match pins {
-        3 => vec![("1", -x, p), ("2", -x, -p), ("3", x, 0.0)],
-        5 => vec![("1", -x, p), ("2", -x, 0.0), ("3", -x, -p), ("4", x, -p), ("5", x, p)],
-        6 => vec![("1", -x, p), ("2", -x, 0.0), ("3", -x, -p), ("4", x, -p), ("5", x, 0.0), ("6", x, p)],
-        _ => panic!("sot23 pins must be 3, 5 or 6"),
-    };
-    for (n, px, py) in &pads {
-        it.add(smd(n, mms(*px, *py), mms(pw, ph)));
-    }
-    it.line((-0.65, 1.55), (0.65, 1.55));
-    it.line((-0.65, -1.55), (0.65, -1.55));
-    pin1_marker(&mut it, -x - pw / 2.0, p);
-    it.finish(&format!("SOT-23-{pins}"), &format!("SOT-23, {pins} pins, 0.95 mm pitch"), 2.4)
+    let (mut fp, _) = crate::ipc::generate("sot23", &serde_json::json!({ "pins": pins })).unwrap_or_else(|e| panic!("sot23 pins must be 3, 5 or 6: {e}"));
+    fp.name = format!("SOT-23-{pins}");
+    fp
 }
 
 /// Two rows of pads, pin 1 top left, counting down the left and up the right.
@@ -344,7 +334,7 @@ pub fn pin_header(rows: usize, cols: usize) -> Part {
     let symbol = if rows == 1 {
         let pins = (0..cols).map(|i| pin(&(i + 1).to_string(), &(i + 1).to_string(), mils(0.0, -100.0 * i as f64), 180.0, mil(100.0))).collect();
         let body = Shape::Rect { a: mils(0.0, 50.0), b: mils(100.0, -100.0 * (cols as f64 - 1.0) - 50.0), width: LINE, filled: false };
-        Symbol { pins, shapes: vec![body] }
+        Symbol { pins, shapes: vec![body], styles: vec![] }
     } else {
         let names: Vec<String> = (1..=cols * 2).map(|i| i.to_string()).collect();
         let list: Vec<_> = names.iter().enumerate().map(|(i, s)| (s.as_str(), s.as_str(), if i % 2 == 0 { Side::Left } else { Side::Right })).collect();
@@ -409,23 +399,26 @@ pub fn crystal_3225() -> Part {
 }
 
 /// USB Type-C receptacle, HRO TYPE-C-31-M-12 (16 pin, USB 2.0): 12 contact pads where the A/B
-/// duplicates share a pad and a name, 4 plated shield slots (all named SHIELD) and 2 NPTH pegs.
+/// VBUS and GND pairs share a pad, 2 locating holes and 4 shield slots. Pad and pin numbers are
+/// the contact labels on HRO's drawing (rev A, 2020-12-08, LCSC C165948), its "Recommend P.C.B
+/// layout" and pin table; a shared pad is `A1B12` for A1/B12. The drawing gives the shell legs no
+/// number: `S1` is ours.
 pub fn usb_c_16p() -> Part {
     let mut it = Items::default();
-    // (name, x, width): the wide outer pads are GND and VBUS, the rest are 0.5 mm pitch signals.
+    // (number, x, width): the wide outer pads are GND and VBUS, the rest are 0.5 mm pitch signals.
     let contacts = [
-        ("GND", -3.25, 0.6),
-        ("VBUS", -2.45, 0.6),
-        ("SBU2", -1.75, 0.3),
-        ("CC1", -1.25, 0.3),
-        ("D-", -0.75, 0.3),
-        ("D+", -0.25, 0.3),
-        ("D-", 0.25, 0.3),
-        ("D+", 0.75, 0.3),
-        ("SBU1", 1.25, 0.3),
-        ("CC2", 1.75, 0.3),
-        ("VBUS", 2.45, 0.6),
-        ("GND", 3.25, 0.6),
+        ("A1B12", -3.25, 0.6),
+        ("A4B9", -2.45, 0.6),
+        ("B8", -1.75, 0.3),
+        ("A5", -1.25, 0.3),
+        ("B7", -0.75, 0.3),
+        ("A6", -0.25, 0.3),
+        ("A7", 0.25, 0.3),
+        ("B6", 0.75, 0.3),
+        ("A8", 1.25, 0.3),
+        ("B5", 1.75, 0.3),
+        ("B4A9", 2.45, 0.6),
+        ("B1A12", 3.25, 0.6),
     ];
     for (n, x, w) in contacts {
         it.add(smd(n, mms(x, 4.045), mms(w, 1.45)));
@@ -436,8 +429,8 @@ pub fn usb_c_16p() -> Part {
     };
     // Vertical slots: the pad is rotated 90 degrees so its length (and the slot) runs along Y.
     for x in [-4.32, 4.32] {
-        pad("SHIELD", mms(x, 3.13), mms(2.1, 1.0), 90.0, PadShape::RoundRect(100), hole(0.6, Some(1.7), true));
-        pad("SHIELD", mms(x, -1.05), mms(1.6, 1.0), 90.0, PadShape::RoundRect(100), hole(0.6, Some(1.2), true));
+        pad("S1", mms(x, 3.13), mms(2.1, 1.0), 90.0, PadShape::RoundRect(100), hole(0.6, Some(1.7), true));
+        pad("S1", mms(x, -1.05), mms(1.6, 1.0), 90.0, PadShape::RoundRect(100), hole(0.6, Some(1.2), true));
     }
     for x in [-2.89, 2.89] {
         pad("", mms(x, 2.6), mms(0.65, 0.65), 0.0, PadShape::Round, hole(0.65, None, false));
@@ -447,15 +440,19 @@ pub fn usb_c_16p() -> Part {
     // part may overhang the outline (Mechanical 14 marks it for DRC).
     it.add(pcb::Kind::Track { layer: Layer::BOARD_EDGE, a: mms(-4.47, -3.65), b: mms(4.47, -3.65), width: mm(0.1) });
     let pins = [
-        ("VBUS", "VBUS", Side::Left),
-        ("CC1", "CC1", Side::Left),
-        ("CC2", "CC2", Side::Left),
-        ("SBU1", "SBU1", Side::Left),
-        ("SBU2", "SBU2", Side::Left),
-        ("D+", "D+", Side::Right),
-        ("D-", "D-", Side::Right),
-        ("GND", "GND", Side::Bottom),
-        ("SHIELD", "SHIELD", Side::Bottom),
+        ("VBUS", "A4B9", Side::Left),
+        ("VBUS", "B4A9", Side::Left),
+        ("CC1", "A5", Side::Left),
+        ("CC2", "B5", Side::Left),
+        ("SBU1", "A8", Side::Left),
+        ("SBU2", "B8", Side::Left),
+        ("D+", "A6", Side::Right),
+        ("D+", "B6", Side::Right),
+        ("D-", "A7", Side::Right),
+        ("D-", "B7", Side::Right),
+        ("GND", "A1B12", Side::Bottom),
+        ("GND", "B1A12", Side::Bottom),
+        ("SHIELD", "S1", Side::Bottom),
     ];
     let mut p = part(
         "USB-C-16P",
@@ -466,6 +463,8 @@ pub fn usb_c_16p() -> Part {
         it.finish("USB_C_Receptacle_HRO_TYPE-C-31-M-12", "", 6.2),
     );
     p.mpn = "TYPE-C-31-M-12".into();
+    p.datasheet = "https://www.lcsc.com/datasheet/C165948.pdf".into();
+    p.datasheet_rev = "HRO drawing rev A, 2020-12-08 (contact numbers; the shell legs S1 are unnumbered there)".into();
     p.manufacturer = "HRO (Korean Hroparts)".into();
     p
 }

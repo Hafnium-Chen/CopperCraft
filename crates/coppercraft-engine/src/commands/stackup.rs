@@ -258,8 +258,72 @@ fn layers_of(k: &mut pcb::Kind) -> Vec<&mut pcb::Layer> {
     }
 }
 
+/// Move a library footprint's copper to the layers of the board it goes onto. A library counts
+/// its own copper from the top (at least two layers), so its highest one is its bottom: that goes
+/// to the board's bottom. An inner layer stays where it is, and is refused when the board has no
+/// such inner layer. Every way a library footprint reaches a board goes through here, and so does
+/// the comparison that says a placed one differs from the library.
+pub(super) fn onto_board(fp: &mut pcb::Footprint, b: &pcb::Board) -> Result<()> {
+    let m = b.stack.copper_count().max(2) as u8;
+    let mut used = vec![];
+    for it in &fp.items {
+        used.extend(layers_of(&mut it.kind.clone()).into_iter().filter_map(|l| if let pcb::Layer::Copper(i) = *l { Some(i) } else { None }));
+    }
+    let bottom = used.iter().copied().max().unwrap_or(1).max(1);
+    if let Some(i) = used.iter().find(|&&i| i != 0 && i != bottom && i + 1 >= m) {
+        return Err(Error::Refused(format!("footprint {} has copper on its inner layer {i}, which this {m}-layer board does not have: give the board more layers with pcb.stackup, or choose another footprint", fp.name)));
+    }
+    if bottom + 1 != m {
+        for it in &mut fp.items {
+            for l in layers_of(&mut it.kind) {
+                if *l == pcb::Layer::Copper(bottom) {
+                    *l = pcb::Layer::Copper(m - 1);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Renumber the copper of `b`, free and in its footprints, for a stack of `m` copper layers: the old bottom's moves to the
+/// new bottom; copper on an inner layer the new stack drops is refused.
+pub(super) fn renumber(b: &mut pcb::Board, m: usize) -> Result<()> {
+    let n = b.stack.copper_count().max(2);
+    let map = |l: pcb::Layer| -> std::result::Result<pcb::Layer, usize> {
+        match l {
+            pcb::Layer::Copper(i) if i as usize + 1 == n => Ok(pcb::Layer::Copper(m as u8 - 1)),
+            // Already outside the stack: leave it, so adding the layer back mends it.
+            pcb::Layer::Copper(i) if i as usize >= n => Ok(l),
+            pcb::Layer::Copper(i) if i > 0 && i as usize + 1 >= m => Err(i as usize),
+            _ => Ok(l),
+        }
+    };
+    let mut gone: Vec<usize> = vec![];
+    let mut apply = |it: &mut pcb::Item| {
+        for l in layers_of(&mut it.kind) {
+            match map(*l) {
+                Ok(x) => *l = x,
+                Err(i) => gone.push(i),
+            }
+        }
+    };
+    b.items.iter_mut().chain(&mut b.shelved).for_each(|it| apply(it));
+    for c in &mut b.components {
+        // Parts are shared: copy one only when a layer of its footprint changes.
+        let moves = c.footprint.items.iter().any(|it| layers_of(&mut it.kind.clone()).into_iter().any(|l| map(*l) != Ok(*l)));
+        if moves {
+            c.footprint.items.iter_mut().for_each(&mut apply);
+        }
+    }
+    if let Some(i) = gone.iter().min() {
+        let name = b.stack.layers.iter().find(|s| s.layer == Some(pcb::Layer::Copper(*i as u8))).map(|s| s.name.clone()).unwrap_or_else(|| format!("copper layer {i}"));
+        return Err(Error::Refused(format!("{} items (tracks, vias, pours) use {name}, which a {m}-layer stack drops: delete or move them first (restore shelved pours to reach them)", gone.len())));
+    }
+    Ok(())
+}
+
 /// Rebuild the copper layers (top to bottom) with FR-4 between them, keeping the finished
-/// thickness and the outer copper weight. Free copper on the old bottom moves to the new bottom;
+/// thickness and the outer copper weight. Copper on the old bottom moves to the new bottom;
 /// copper on an inner layer the new stack drops is refused.
 fn set_layers(b: &mut pcb::Board, arg: LayersArg) -> Result<()> {
     let list: Vec<(String, StackKind)> = match arg {
@@ -289,27 +353,7 @@ fn set_layers(b: &mut pcb::Board, arg: LayersArg) -> Result<()> {
             return Err(Error::Refused(format!("`{n}` is an outer layer and parts sit on it: only inner layers can be planes")));
         }
     }
-    let n = b.stack.copper_count().max(2);
-    let map = |l: pcb::Layer| -> std::result::Result<pcb::Layer, usize> {
-        match l {
-            pcb::Layer::Copper(i) if i as usize + 1 == n => Ok(pcb::Layer::Copper(m as u8 - 1)),
-            pcb::Layer::Copper(i) if i > 0 && i as usize + 1 >= m => Err(i as usize),
-            _ => Ok(l),
-        }
-    };
-    let mut gone: Vec<usize> = vec![];
-    for it in b.items.iter_mut() {
-        for l in layers_of(&mut it.kind) {
-            match map(*l) {
-                Ok(x) => *l = x,
-                Err(i) => gone.push(i),
-            }
-        }
-    }
-    if let Some(i) = gone.iter().min() {
-        let name = b.stack.layers.iter().find(|s| s.layer == Some(pcb::Layer::Copper(*i as u8))).map(|s| s.name.clone()).unwrap_or_else(|| format!("copper layer {i}"));
-        return Err(Error::Refused(format!("{} items (tracks, vias, pours) use {name}, which a {m}-layer stack drops: delete or move them first", gone.len())));
-    }
+    renumber(b, m)?;
     let total = b.thickness();
     let old_cu: Vec<&pcb::StackLayer> = b.stack.layers.iter().filter(|l| matches!(l.kind, StackKind::Signal | StackKind::Plane)).collect();
     let outer = old_cu.first().map(|l| l.thickness).unwrap_or(35_000);
@@ -459,6 +503,34 @@ mod tests {
         assert_eq!(s.project.boards[0].stack.copper_count(), 4);
         s.run("pcb.stackup", json!({"board": 0, "layers": 6})).unwrap();
         assert!(s.project.boards[0].items.iter().any(|i| matches!(i.kind, coppercraft_model::pcb::Kind::Track { layer: coppercraft_model::pcb::Layer::Copper(5), .. })));
+    }
+
+    /// A board with a GND pour on `layer`, shelved.
+    fn shelved_pour(layers: usize, layer: u8) -> Session {
+        let mut s = Session::default();
+        s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+        s.run("pcb.outline.rect", json!({"board": 0, "a": [0, 0], "b": ["20mm", "20mm"]})).unwrap();
+        s.run("pcb.stackup", json!({"board": 0, "layers": layers})).unwrap();
+        s.run("pcb.pour.add", json!({"net": "GND", "layer": layer, "points": [[0, 0], ["10mm", 0], ["10mm", "10mm"]], "settings": {"remove_islands": false}})).unwrap();
+        s.run("pcb.tools.polygon_pours.shelve_all_polygons", json!({})).unwrap();
+        s
+    }
+
+    #[test]
+    fn a_shelved_bottom_pour_stays_on_the_bottom() {
+        let mut s = shelved_pour(2, 1);
+        s.run("pcb.stackup", json!({"board": 0, "layers": 4})).unwrap();
+        s.run("pcb.tools.polygon_pours.restore_all_polygons", json!({})).unwrap();
+        let layers: Vec<_> = s.project.boards[0].items.iter().filter_map(|i| if let coppercraft_model::pcb::Kind::Pour(p) = &i.kind { Some(p.layer) } else { None }).collect();
+        assert_eq!(layers, [coppercraft_model::pcb::Layer::Copper(3)]);
+    }
+
+    #[test]
+    fn a_layer_used_by_a_shelved_pour_is_not_dropped() {
+        let mut s = shelved_pour(4, 2);
+        let e = s.run("pcb.stackup", json!({"board": 0, "layers": 2})).unwrap_err().to_string();
+        assert!(e.contains("pours") && e.contains("restore"), "{e}");
+        assert_eq!(s.project.boards[0].stack.copper_count(), 4);
     }
 
     fn dielectrics(s: &Session) -> Vec<(i64, f64)> {

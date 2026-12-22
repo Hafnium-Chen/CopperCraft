@@ -124,7 +124,7 @@ cmd!(FAN_PAD, "pcb.route.fanout.fan_out_pad", "Fan Out Pad", "Fan out one SMD pa
         let Some(pad) = a.pad.clone() else { return Err(Error::Refused("give the `pad` to fan out, such as \"U1.3\"".into())) };
         let (d, num) = pad.rsplit_once('.').ok_or_else(|| Error::Refused(format!("`{pad}` is not a pad: write it as designator.pad, such as U1.3")))?;
         let b = s.project.boards.get(a.board).map(|x| &**x).ok_or_else(|| Error::Refused(format!("no board {}", a.board)))?;
-        let c = b.components.iter().find(|c| c.designator == d).ok_or_else(|| Error::Refused(format!("no component {d} on the board (update the PCB first)")))?;
+        let c = &b.components[super::channels::part_index(b, d, num)?];
         let net = c.footprint.items.iter().find_map(|i| match &i.kind {
             pcb::Kind::Pad(p) if p.name == num => Some(p.net.or(i.net)),
             _ => None,
@@ -155,7 +155,7 @@ cmd!(FAN_CONNECTION, "pcb.route.fanout.fan_out_connection", "Fan Out Connection"
         let rat = match (&a.pad, &a.at) {
             (Some(pad), _) => {
                 let (d, num) = pad.rsplit_once('.').ok_or_else(|| Error::Refused(format!("`{pad}` is not a pad: write it as designator.pad, such as U1.3")))?;
-                let c = b.components.iter().find(|c| c.designator == d).ok_or_else(|| Error::Refused(format!("no component {d} on the board (update the PCB first)")))?;
+                let c = &b.components[super::channels::part_index(b, d, num)?];
                 let at = c.footprint.items.iter().find_map(|i| match &i.kind {
                     pcb::Kind::Pad(p) if p.name == num => Some(c.placement.apply(p.at)),
                     _ => None,
@@ -204,6 +204,34 @@ mod tests {
         assert!(s.run("pcb.route.fanout.fan_out_component", json!({})).is_err());
         assert!(s.run("pcb.route.fanout.fan_out_pad", json!({"pad": "R1"})).unwrap_err().to_string().contains("designator.pad"));
         assert!(s.run("pcb.route.fanout.fan_out_selected_components", json!({})).unwrap_err().to_string().contains("select the parts"));
+    }
+
+    #[test]
+    fn fan_out_gives_each_of_two_pads_with_one_name_its_own_via() {
+        use coppercraft_model::pcb;
+        for via_in_pad in [false, true] {
+            let mut s = Session::default();
+            s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+            s.run("pcb.outline.rect", json!({"a": [0, 0], "b": ["40mm", "40mm"]})).unwrap();
+            s.run("pcb.place.footprint", json!({"part": "RES-0603", "at": ["20mm", "20mm"], "designator": "J1"})).unwrap();
+            let b = &mut s.project.boards[0];
+            let net = pcb::NetId(b.nets.len() as u32);
+            b.nets.push(pcb::Net { name: "GND".into() });
+            // A connector shell: both pads are called SH.
+            for i in &mut b.components[0].footprint.items {
+                if let pcb::Kind::Pad(p) = &mut i.kind {
+                    (p.name, p.net, i.net) = ("SH".into(), Some(net), Some(net));
+                }
+            }
+            let c = &b.components[0];
+            let pads: Vec<_> = c.footprint.items.iter().filter_map(|i| if let pcb::Kind::Pad(p) = &i.kind { Some(c.placement.apply(p.at)) } else { None }).collect();
+            s.run("pcb.fanout", json!({"net": "GND", "via_in_pad": via_in_pad})).unwrap();
+            let vias: Vec<_> = s.project.boards[0].items.iter().filter_map(|i| if let pcb::Kind::Via(v) = &i.kind { Some(v.at) } else { None }).collect();
+            assert_eq!(vias.len(), 2, "via_in_pad {via_in_pad}: {vias:?}");
+            for (pad, other) in [(pads[0], pads[1]), (pads[1], pads[0])] {
+                assert!(vias.iter().any(|v| v.distance(pad) < v.distance(other) && (!via_in_pad || *v == pad)), "via_in_pad {via_in_pad}: no via for {pad:?}: {vias:?}");
+            }
+        }
     }
 
     /// Fan Out Pad, Connection and Component on the USB LED board, placed but not routed, with the

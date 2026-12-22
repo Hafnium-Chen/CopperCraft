@@ -20,9 +20,10 @@
 use crate::pcb::Ctx;
 use crate::{Error, file_name};
 use coppercraft_altium::pcb::{self as ap, Layer as AL, PcbDoc, Primitive, PropRecord};
-use coppercraft_model::geom::{Arc, BoardPlacement, Placement, Point, pt};
-use coppercraft_model::pcb::{Board, Item, Kind, Layer, NetId, PadShape, Pour};
-use coppercraft_model::{Origin, Project};
+use coppercraft_model::geom::{Arc, BoardPlacement, Placement, Point, Polygon, pt};
+use coppercraft_model::pcb::{Board, Item, Kind, Layer, NetId, PadShape, Pour, RegionKind};
+use coppercraft_model::sch::Sheet;
+use coppercraft_model::{Origin, Project, Shared};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -74,11 +75,19 @@ pub fn export(project: &Project, source: &Path, dir: &Path) -> Result<Report, Er
 pub fn render(project: &Project, source: &Path) -> Result<(Vec<(String, Vec<u8>)>, Report), Error> {
     let src_dir = source.parent().unwrap_or(Path::new(".")).to_path_buf();
     let mut rel: Vec<PathBuf> = vec![];
+    let mut changed_params = None;
     match ext(source).as_str() {
         "prjpcb" => {
             let text = std::fs::read(source).map_err(io(source))?;
             rel.push(PathBuf::from(file_name(source)));
-            for d in crate::prj::Prj::parse(&String::from_utf8_lossy(&text)).documents() {
+            let prj = crate::prj::Prj::parse(&String::from_utf8_lossy(&text));
+            // The project file is copied as it is, so say when its parameters no longer match.
+            let mut was = Project::new("");
+            prj.apply(&mut was);
+            if was.params != project.params {
+                changed_params = Some(format!("{}: changed project parameters (the Net Identifier Scope and ERC settings are among them) are not written back to the .PrjPcb yet: change them in Altium under Project Options", file_name(source)));
+            }
+            for d in prj.documents() {
                 let r = PathBuf::from(d.replace('\\', "/"));
                 if src_dir.join(&r).is_file() {
                     rel.push(r);
@@ -88,8 +97,56 @@ pub fn render(project: &Project, source: &Path) -> Result<(Vec<(String, Vec<u8>)
         "pcbdoc" | "schdoc" => rel.push(PathBuf::from(file_name(source))),
         _ => return Err(Error::NotAltium(file_name(source))),
     }
+    // The project as the import made it, to read each sheet again with: its special strings
+    // (=ProjectName, =Title) then show what they showed at import, however the project has been
+    // renamed or edited since, and an untouched one is not mistaken for an edit.
+    let mut imported = Project::new(&source.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default());
+    if ext(source) == "prjpcb" {
+        let text = std::fs::read(source).map_err(io(source))?;
+        crate::prj::Prj::parse(&String::from_utf8_lossy(&text)).apply(&mut imported);
+    }
+    for r in &rel {
+        let name = file_name(r);
+        if ext(r) == "schdoc"
+            && let Some(s) = project.sheets.iter().find(|s| s.file.eq_ignore_ascii_case(&name))
+            && s.imported < crate::sch::IMPORT_REV
+        {
+            return Err(Error::Reimport(s.name.clone()));
+        }
+        if ext(r) == "pcbdoc"
+            && let Some(b) = project.boards.iter().find(|b| b.file.eq_ignore_ascii_case(&name))
+            && b.imported < crate::sch::IMPORT_REV
+        {
+            return Err(Error::ReimportBoard(b.name.clone()));
+        }
+        // The layer stack is not written back, so copper is only placed right when the count
+        // matches. (With the same count each copper item keeps its position, and `Conv::layer` refuses a
+        // position where the file has no signal layer.)
+        if ext(r) == "pcbdoc"
+            && let Some(b) = project.boards.iter().find(|b| b.file.eq_ignore_ascii_case(&name))
+        {
+            let from = src_dir.join(r);
+            let doc = PcbDoc::from_bytes(&std::fs::read(&from).map_err(io(&from))?).map_err(|e| Error::Read { path: name.clone(), msg: e.to_string() })?;
+            let (now, was) = (b.stack.copper_count(), doc.copper_layers().len());
+            if now != was {
+                return Err(Error::LayerCount { board: b.name.clone(), now, file: name, was });
+            }
+        }
+    }
     let mut report = Report::default();
+    report.warnings.extend(changed_params);
+    report.warnings.extend(documents_left_out(project, source, &rel));
     let mut files = vec![];
+    // The sheets as the import read them, for the part parameters it gave each board.
+    let mut sheets = vec![];
+    if rel.iter().any(|r| ext(r) == "pcbdoc") {
+        let mut scratch = imported.clone();
+        for r in rel.iter().filter(|r| ext(r) == "schdoc") {
+            let from = src_dir.join(r);
+            let doc = coppercraft_altium::sch::SchDoc::read(&from).map_err(|e| Error::Read { path: file_name(&from), msg: e.to_string() })?;
+            sheets.push(crate::sheet(&mut scratch, &doc, &file_name(&from), &mut vec![]).into());
+        }
+    }
     for r in rel {
         let from = src_dir.join(&r);
         let bytes = std::fs::read(&from).map_err(io(&from))?;
@@ -97,15 +154,19 @@ pub fn render(project: &Project, source: &Path) -> Result<(Vec<(String, Vec<u8>)
         let out = match (ext(&from).as_str(), project.boards.iter().find(|b| b.file.eq_ignore_ascii_case(&name))) {
             ("pcbdoc", Some(board)) => {
                 let mut doc = PcbDoc::from_bytes(&bytes).map_err(|e| Error::Read { path: name.clone(), msg: e.to_string() })?;
-                write_board(board, &mut doc, &name, &mut report);
+                write_board(board, &sheets, &mut doc, &name, &mut report);
                 coppercraft_altium::patch::pcb_doc(&doc, &bytes).map_err(|e| Error::Read { path: name.clone(), msg: e.to_string() })?
             }
             ("schdoc", _) => match project.sheets.iter().find(|s| s.file.eq_ignore_ascii_case(&name)) {
                 Some(sheet) => {
                     let err = |e: coppercraft_altium::Error| Error::Read { path: name.clone(), msg: e.to_string() };
                     let mut doc = coppercraft_altium::sch::SchDoc::from_compound(coppercraft_altium::ole::Compound::from_bytes(&bytes).map_err(err)?).map_err(err)?;
-                    sch::write_sheet(project, sheet, &mut doc, &mut report);
-                    coppercraft_altium::patch::sch_doc(&doc, &bytes).map_err(err)?
+                    let storage = sch::write_sheet(project, &imported, sheet, &mut doc, &mut report);
+                    let patched = coppercraft_altium::patch::sch_doc(&doc, &bytes).map_err(err)?;
+                    match storage {
+                        Some(s) => coppercraft_altium::patch::patch_streams(&patched, &[("/Storage", &s)]).map_err(err)?,
+                        None => patched,
+                    }
                 }
                 None => bytes,
             },
@@ -116,6 +177,32 @@ pub fn render(project: &Project, source: &Path) -> Result<(Vec<(String, Vec<u8>)
         files.push((rel, out));
     }
     Ok((files, report))
+}
+
+/// Only the documents of `source` are written: name the sheets and boards it does not have, and
+/// its documents the design no longer has. A lone document as `source` speaks for its own kind.
+fn documents_left_out(project: &Project, source: &Path, rel: &[PathBuf]) -> Vec<String> {
+    let lone = ext(source);
+    let sheets = project.sheets.iter().map(|s| ("schdoc", "sheet", &s.file, &s.name));
+    let boards = project.boards.iter().map(|b| ("pcbdoc", "board", &b.file, &b.name));
+    let design: Vec<_> = sheets.chain(boards).filter(|d| lone == "prjpcb" || lone == d.0).collect();
+    let mut out: Vec<String> = design.iter()
+        .filter(|(_, _, file, _)| !rel.iter().any(|r| file_name(r).eq_ignore_ascii_case(file)))
+        .map(|(_, kind, file, name)| {
+            let doc = if file.is_empty() { name } else { file };
+            format!("{doc}: {kind} {name} is not in the Altium original, so it was not written: export.altium writes only the documents `source` has (add it in Altium, or export the whole design as new files with no `source`)")
+        })
+        .collect();
+    let listed = if lone == "prjpcb" { " and the .PrjPcb still lists it" } else { "" };
+    for r in rel.iter().filter(|r| matches!(ext(r).as_str(), "schdoc" | "pcbdoc")) {
+        let name = file_name(r);
+        let kind = ext(r);
+        let kept = project.sheets.iter().any(|s| kind == "schdoc" && s.file.eq_ignore_ascii_case(&name)) || project.boards.iter().any(|b| kind == "pcbdoc" && b.file.eq_ignore_ascii_case(&name));
+        if !kept {
+            out.push(format!("{name}: no longer in the design, but it was copied as the original has it{listed}: remove it in Altium"));
+        }
+    }
+    out
 }
 
 /// Every object of `b` that came from `file`, keyed by (stream, record), with the placement of
@@ -132,7 +219,7 @@ fn by_origin<'a>(b: &'a Board, file: &str) -> BTreeMap<(String, u32), (&'a Item,
             out.entry((stream.clone(), *index)).or_insert((it, pl));
         }
     };
-    b.items.iter().for_each(|it| add(it, None));
+    b.items.iter().chain(&b.shelved).for_each(|it| add(it, None));
     for c in &b.components {
         c.footprint.items.iter().for_each(|it| add(it, Some(c.placement.xf())));
     }
@@ -156,7 +243,10 @@ struct Conv<'a> {
 impl Conv<'_> {
     /// The one byte Altium layer that imports as `l`.
     fn layer(&self, l: Layer) -> Option<f64> {
-        self.cx.copper.iter().copied().chain(1..=74u8).find(|&id| self.cx.layer(AL::from_id(id)) == l).map(f64::from)
+        // Copper only goes on the file's own copper layers: any other id is unused, and an
+        // internal plane's position has no signal layer at all.
+        let other = if matches!(l, Layer::Copper(_)) { 1..=0 } else { 1..=74u8 };
+        self.cx.copper.iter().copied().chain(other).find(|&id| self.cx.layer(AL::from_id(id)) == l).map(f64::from)
     }
     /// Board-space layer of a footprint item.
     fn side(&self, pl: Option<Placement>, l: Layer) -> Option<f64> {
@@ -168,6 +258,16 @@ impl Conv<'_> {
             Some(NetId(k)) => ((k as usize) < self.nets.min(0xFFFF)).then_some(f64::from(k)),
         }
     }
+}
+
+/// Why `k` cannot be put where it is: an Altium internal plane is negative.
+fn on_plane(k: &Kind) -> Option<String> {
+    let l = match k {
+        Kind::Track { layer, .. } | Kind::Arc { layer, .. } | Kind::Fill { layer, .. } => *layer,
+        Kind::Text(t) => t.layer,
+        _ => return None,
+    };
+    matches!(l, Layer::Plane(_)).then(|| format!("layer {l:?} is an internal plane, which Altium reads as negative, so copper drawn there would cut the plane"))
 }
 
 fn at(pl: Option<Placement>, p: Point) -> Point {
@@ -229,7 +329,7 @@ fn fields(cv: &Conv, it: &Item, pl: Option<Placement>) -> Result<Vec<f64>, Strin
         Kind::Text(t) => {
             let q = at(pl, t.at);
             let mirror = t.mirror ^ pl.is_some_and(|pl| pl.mirror);
-            vec![u(q.x), u(q.y), pl.map_or(t.angle, |pl| norm(t.angle + pl.rotation)), net, lay(t.layer)?, u(t.height), u(t.stroke), f64::from(u8::from(mirror))]
+            vec![u(q.x), u(q.y), pl.map_or(t.angle, |pl| norm(if pl.mirror { pl.rotation - t.angle } else { pl.rotation + t.angle })), net, lay(t.layer)?, u(t.height), u(t.stroke), f64::from(u8::from(mirror))]
         }
         Kind::Fill { layer, a, b, angle } => {
             let (mut a, mut b, mut ang) = (*a, *b, *angle);
@@ -429,7 +529,7 @@ fn fmt_mil(units: i32) -> String {
 /// The Altium font of a text: (name, bold, italic) for TrueType, none for stroke.
 fn true_type(t: &coppercraft_model::pcb::Text) -> Option<(&str, bool, bool)> {
     match &t.font {
-        coppercraft_model::pcb::TextFont::Stroke => None,
+        coppercraft_model::pcb::TextFont::Stroke | coppercraft_model::pcb::TextFont::StrokeAltium => None,
         coppercraft_model::pcb::TextFont::TrueType { family, bold, italic } => Some((family.as_str(), *bold, *italic)),
     }
 }
@@ -585,8 +685,14 @@ pub(super) fn footprint_layer(doc: &PcbDoc, file: &str, pl: Placement, l: Layer)
     let cv = Conv { cx: Ctx { file, copper: doc.copper_layers().iter().map(|l| l.id).collect() }, nets: 0 };
     let id = cv.side(Some(pl), l)? as u8;
     let al = AL::from_id(id);
-    let name = v7_name(al).or_else(|| {
-        Some(match al {
+    let name = object_layer_name(al)?;
+    Some((id, name))
+}
+
+/// The `V7_LAYER` name of any layer a footprint object can be on.
+fn object_layer_name(l: AL) -> Option<String> {
+    v7_name(l).or_else(|| {
+        Some(match l {
             AL::Mechanical(k) => format!("MECHANICAL{k}"),
             AL::Plane(k) => format!("PLANE{k}"),
             AL::KeepOut => "KEEPOUT".into(),
@@ -595,11 +701,10 @@ pub(super) fn footprint_layer(doc: &PcbDoc, file: &str, pl: Placement, l: Layer)
             AL::DrillDrawing => "DRILLDRAWING".into(),
             _ => return None,
         })
-    })?;
-    Some((id, name))
+    })
 }
 
-/// The `V7_LAYER` name of a layer that can change side.
+/// The `V7_LAYER` name of a signal, overlay, paste or solder layer.
 fn v7_name(l: AL) -> Option<String> {
     Some(match l {
         AL::Top => "TOP".into(),
@@ -626,7 +731,7 @@ fn carry(doc: &mut PcbDoc, cv: &Conv, ci: u16, m: Move, seen: &dyn Fn(u32) -> bo
     let side = |props: &mut PropRecord, now: AL| -> Option<u8> {
         let to = flipped(cv, props.get("V7_LAYER").and_then(|n| AL::from_v7_name(&n)).unwrap_or(now))?;
         if props.get("V7_LAYER").is_some() {
-            props.set("V7_LAYER", &v7_name(to)?);
+            props.set("V7_LAYER", &object_layer_name(to)?);
         }
         to.id()
     };
@@ -666,14 +771,15 @@ fn carry(doc: &mut PcbDoc, cv: &Conv, ci: u16, m: Move, seen: &dyn Fn(u32) -> bo
             count(report, s);
         }
     }
-    let dr = m.new.rotation - m.old.rotation;
     for (i, t) in doc.texts_mut().iter_mut().enumerate() {
         if t.component() == Some(ci) && !seen(i as u32) {
             let (x, y) = m.p(f64::from(t.x()), f64::from(t.y()));
             t.set_x(x.round() as i32);
             t.set_y(y.round() as i32);
-            if dr != 0.0 {
-                t.set_rotation(norm(t.rotation() + dr));
+            // Record angles, not frame angles: this is also right for a text that changes side.
+            let turned = m.angle(t.rotation());
+            if turned != norm(t.rotation()) {
+                t.set_rotation(turned);
             }
             if flips {
                 t.set_mirrored(!t.mirrored());
@@ -826,10 +932,110 @@ fn write_pour(doc: &mut PcbDoc, cv: &Conv, i: usize, (now, net): (&Pour, Option<
     any
 }
 
+/// Pours shelved or restored since the import: SHELVED follows, and a shelved polygon's poured
+/// copper is taken out of the file. Returns the polygons it wrote.
+fn write_shelf(board: &Board, reference: &Board, doc: &mut PcbDoc, file: &str, report: &mut Report) -> Vec<u32> {
+    let shelf = |b: &Board| -> std::collections::BTreeSet<u32> { b.shelved.iter().filter_map(|it| it.origin.as_ref().filter(|o| o.file == file && o.stream == "Polygons6").map(|o| o.index)).collect() };
+    let (now, was) = (shelf(board), shelf(reference));
+    let mut wrote = vec![];
+    for (i, shelved) in now.difference(&was).map(|&i| (i, true)).chain(was.difference(&now).map(|&i| (i, false))) {
+        let Some((pour, _)) = board.items.iter().chain(&board.shelved).find_map(|it| match (&it.kind, &it.origin) {
+            (Kind::Pour(p), Some(o)) if o.file == file && o.stream == "Polygons6" && o.index == i => Some((p, it)),
+            _ => None,
+        }) else {
+            continue; // Deleted, which is warned about with the other deletions.
+        };
+        // An import from before there was a shelf holds it on the board, empty and never poured.
+        if !shelved && pour.fill.is_empty() && pour.poured == 0 {
+            continue;
+        }
+        let k = i as usize;
+        if k >= doc.polygons().len() {
+            continue;
+        }
+        set_bool(&mut doc.polygons_mut()[k], "SHELVED", shelved);
+        wrote.push(i);
+        let name = &pour.name;
+        if !shelved {
+            report.warnings.push(format!("{file}: polygon {name} was restored, and its fill is not written back: repour it in Altium (Tools > Polygon Pours > Repour All) before making outputs"));
+            continue;
+        }
+        let mine = Some(i as u16);
+        for stream in ["Regions6", "ShapeBasedRegions6"] {
+            let rs = if stream == "Regions6" { doc.regions() } else { doc.shape_regions() };
+            let idx: Vec<usize> = rs.iter().enumerate().filter(|(_, r)| r.polygon() == mine).map(|(n, _)| n).collect();
+            if !idx.is_empty() {
+                *report.deleted.entry(stream.into()).or_default() += idx.len();
+                delete(doc, stream, &idx);
+            }
+        }
+        // A hatched polygon's copper is tracks and arcs, imported as their own objects.
+        if doc.tracks().iter().any(|t| t.polygon() == mine) || doc.arcs().iter().any(|a| a.polygon() == mine) {
+            report.warnings.push(format!("{file}: polygon {name} is shelved, but its hatching tracks are still in the file: shelve it in Altium too (Tools > Polygon Pours)"));
+        }
+    }
+    wrote
+}
+
+/// The pours whose copper in the file, which is what Altium poured, no longer suits the board:
+/// their fill is not the imported one, or something they are poured around or from changed.
+/// Judged against `reference`, the board as the file has it, so an untouched board has none.
+fn pours_to_repour(board: &Board, reference: &Board, doc: &PcbDoc, file: &str) -> Vec<String> {
+    fn of<'a>(it: &'a Item, file: &str) -> Option<(u32, &'a Pour)> {
+        match (&it.kind, &it.origin) {
+            (Kind::Pour(p), Some(o)) if o.file == file && o.stream == "Polygons6" => Some((o.index, p)),
+            _ => None,
+        }
+    }
+    let was: BTreeMap<u32, &Pour> = reference.items.iter().filter_map(|it| of(it, file)).collect();
+    if was.is_empty() {
+        return vec![];
+    }
+    // Stamp the reference's pours, then ask which of those stamps the board's pours still match.
+    let mut stamped = reference.clone();
+    let ids: Vec<_> = stamped.items.iter().filter(|it| of(it, file).is_some()).map(|it| it.id).collect();
+    coppercraft_pour::restamp(&mut stamped, &ids);
+    let stamps: BTreeMap<u32, u64> = stamped.items.iter().filter_map(|it| of(it, file)).map(|(i, p)| (i, p.poured)).collect();
+    let mut now = board.clone();
+    for it in &mut now.items {
+        let Some(&stamp) = of(it, file).and_then(|(i, _)| stamps.get(&i)) else { continue };
+        if let Kind::Pour(p) = &mut it.kind {
+            p.poured = stamp;
+        }
+    }
+    let stale = coppercraft_pour::stale(&now);
+    // A polygon with no copper in the file, poured solid or hatched, has nothing to be wrong.
+    let has_copper = |i: u32, p: &Pour| !p.fill.is_empty()
+        || doc.tracks().iter().any(|t| t.polygon() == Some(i as u16))
+        || doc.arcs().iter().any(|a| a.polygon() == Some(i as u16));
+    now.items.iter().filter_map(|it| {
+        let (i, p) = of(it, file)?;
+        let was = *was.get(&i)?;
+        (p.fill != was.fill || stale.contains(&it.id) && has_copper(i, was)).then(|| if p.name.is_empty() { i.to_string() } else { p.name.clone() })
+    }).collect()
+}
+
+/// The voids the import made in internal planes from tracks, arcs and fills, by the record each
+/// came from. [`by_origin`] leaves them out, so an edit to one is found here. (Voids from regions
+/// are compared with the other regions.)
+fn voids<'a>(b: &'a Board, file: &str) -> BTreeMap<(&'a str, u32), Vec<(Layer, &'a Polygon)>> {
+    let mut out: BTreeMap<_, Vec<_>> = BTreeMap::new();
+    for it in &b.items {
+        if let (Some(Origin { file: f, stream, index }), Kind::Region { layer, polygon, kind: RegionKind::Cutout }) = (&it.origin, &it.kind)
+            && f == file
+            && matches!(stream.as_str(), "Tracks6" | "Arcs6" | "Fills6")
+        {
+            out.entry((stream.as_str(), *index)).or_default().push((*layer, polygon));
+        }
+    }
+    out
+}
+
 /// Patch `doc` so it matches `board`, recording what changed in `report`.
-fn write_board(board: &Board, doc: &mut PcbDoc, file: &str, report: &mut Report) {
+fn write_board(board: &Board, sheets: &[Shared<Sheet>], doc: &mut PcbDoc, file: &str, report: &mut Report) {
     let mut scratch = Project::new("reference");
-    let reference = crate::pcb::board(&mut scratch, doc, file, &mut vec![]);
+    let mut reference = crate::pcb::board(&mut scratch, doc, file, &mut vec![]);
+    crate::params_from_schematic(sheets, &mut reference);
     add_nets(board, doc, report);
     sync_pairs(board, doc, file, report);
     let cv = Conv { cx: Ctx { file, copper: doc.copper_layers().iter().map(|l| l.id).collect() }, nets: doc.nets().len() };
@@ -865,6 +1071,7 @@ fn write_board(board: &Board, doc: &mut PcbDoc, file: &str, report: &mut Report)
     }
 
     let mut skipped: BTreeMap<String, usize> = BTreeMap::new();
+    let mut written_pours = std::collections::BTreeSet::new();
     for (key, &(it, pl)) in &cur {
         let Some(&(was, wpl)) = old.get(key) else { continue };
         if it.kind == was.kind && it.net == was.net && pl == wpl {
@@ -880,11 +1087,17 @@ fn write_board(board: &Board, doc: &mut PcbDoc, file: &str, report: &mut Report)
         {
             if write_pour(doc, &cv, key.1 as usize, (a, it.net), (b, was.net), file, report) {
                 *report.changed.entry(stream.into()).or_default() += 1;
+                written_pours.insert(key.1);
             }
             continue;
         }
         if !STREAMS.contains(&stream) || other_fields_differ(&it.kind, &was.kind) {
             *skipped.entry(stream.to_string()).or_default() += 1;
+            continue;
+        }
+        // Only a move onto a plane: what the file already draws there stays editable.
+        if let Some(e) = on_plane(&it.kind).filter(|_| on_plane(&was.kind).is_none()) {
+            warn(report, format!("{stream} record {} was not written back: {e}", key.1));
             continue;
         }
         let (now, then) = match (fields(&cv, it, pl), fields(&cv, was, wpl)) {
@@ -970,6 +1183,21 @@ fn write_board(board: &Board, doc: &mut PcbDoc, file: &str, report: &mut Report)
         *report.deleted.entry(stream.into()).or_default() += idx.len();
         delete(doc, stream, &idx);
     }
+    for i in write_shelf(board, &reference, doc, file, report) {
+        if !written_pours.contains(&i) {
+            *report.changed.entry("Polygons6".into()).or_default() += 1;
+        }
+    }
+    let pours = pours_to_repour(board, &reference, doc, file);
+    if !pours.is_empty() {
+        warn(report, format!("the copper of polygon {} in the file is still what Altium poured, and it no longer suits the board: repour in Altium (Tools > Polygon Pours > Repour All) before making outputs", pours.join(", ")));
+    }
+    let now = voids(board, file);
+    for ((stream, i), was) in voids(&reference, file) {
+        if now.get(&(stream, i)) != Some(&was) {
+            warn(report, format!("{stream} record {i} is a void in an internal plane, and moving or deleting it is not written back: the file keeps it as it was (change it in Altium)"));
+        }
+    }
     add_new(board, doc, &cv, report, file);
 }
 
@@ -1022,6 +1250,8 @@ fn delete(doc: &mut PcbDoc, stream: &str, idx: &[usize]) {
         "Pads6" => remove_at(doc.pads_mut(), &set),
         "Fills6" => remove_at(doc.fills_mut(), &set),
         "Texts6" => remove_at(doc.texts_mut(), &set),
+        "Regions6" => remove_at(doc.regions_mut(), &set),
+        "ShapeBasedRegions6" => remove_at(doc.shape_regions_mut(), &set),
         _ => return,
     }
     let obj = object_id(stream);
@@ -1110,7 +1340,7 @@ fn add_new(board: &Board, doc: &mut PcbDoc, cv: &Conv, report: &mut Report, file
     let mut regions = 0;
     for it in board.items.iter().filter(|it| it.origin.is_none()) {
         match &it.kind {
-            Kind::Pour(p) => add_pour(doc, cv, p, it.net, file, report),
+            Kind::Pour(p) => add_pour(doc, cv, p, it.net, false, file, report),
             Kind::Region { .. } => regions += 1,
             _ => {
                 if let Err(e) = add_item(doc, cv, it, None, file) {
@@ -1119,6 +1349,11 @@ fn add_new(board: &Board, doc: &mut PcbDoc, cv: &Conv, report: &mut Report, file
                     *report.added.entry(stream_of(&it.kind).into()).or_default() += 1;
                 }
             }
+        }
+    }
+    for it in board.shelved.iter().filter(|it| it.origin.is_none()) {
+        if let Kind::Pour(p) = &it.kind {
+            add_pour(doc, cv, p, it.net, true, file, report);
         }
     }
     for c in board.components.iter().filter(|c| c.origin.is_none()) {
@@ -1197,6 +1432,9 @@ fn text_role(t: &coppercraft_model::pcb::Text, owner: Option<Owner>) -> (String,
 fn add_item(doc: &mut PcbDoc, cv: &Conv, it: &Item, owner: Option<Owner>, file: &str) -> Result<(), String> {
     use ap::build;
     let pl = owner.map(|o| o.c.placement.xf());
+    if let Some(e) = on_plane(&it.kind) {
+        return Err(e);
+    }
     let f = fields(cv, it, pl)?;
     let stream = stream_of(&it.kind);
     let free = |p: &ap::Prim| p.sub(0).get(5..9) == Some(&[0xFF; 4][..]);
@@ -1325,10 +1563,10 @@ pub(crate) fn altium_id(native: &str) -> String {
 
 /// Append a new pour as a Polygons6 record. Altium pours it on the next repour, so the report
 /// asks for one.
-fn add_pour(doc: &mut PcbDoc, cv: &Conv, p: &Pour, net: Option<NetId>, file: &str, report: &mut Report) {
+fn add_pour(doc: &mut PcbDoc, cv: &Conv, p: &Pour, net: Option<NetId>, shelved: bool, file: &str, report: &mut Report) {
     let warn = |report: &mut Report, msg: &str| report.warnings.push(format!("{file}: new polygon {} {msg}", p.name));
     let Some(layer) = cv.layer(p.layer).map(|l| AL::from_id(l as u8)).and_then(v7_name) else {
-        return warn(report, "is not on a signal layer and was not written");
+        return warn(report, &format!("was not written: layer {:?} has no Altium signal layer in this file", p.layer));
     };
     let Some(net) = cv.net(net) else { return warn(report, "is on a net the file does not have and was not written") };
     if p.outline.len() < 3 {
@@ -1350,7 +1588,7 @@ fn add_pour(doc: &mut PcbDoc, cv: &Conv, p: &Pour, net: Option<NetId>, file: &st
         ("HATCHSTYLE", "Solid".into()),
         ("USEOCTAGONS", "FALSE".into()),
         ("MINPRIMLENGTH", "3mil".into()),
-        ("SHELVED", "FALSE".into()),
+        ("SHELVED", tf(shelved).into()),
         ("REMOVEISLANDSBYAREA", "TRUE".into()),
         ("ISLANDAREATHRESHOLD", "2500000000".into()),
         ("NAME", if p.name.is_ascii() { p.name.clone() } else { format!("Polygon {}", doc.polygons().len()) }),
@@ -1370,7 +1608,9 @@ fn add_pour(doc: &mut PcbDoc, cv: &Conv, p: &Pour, net: Option<NetId>, file: &st
     }
     doc.polygons_mut().push(PropRecord::from_pairs(&kv));
     *report.added.entry("Polygons6".into()).or_default() += 1;
-    warn(report, "has no fill yet: pour it in Altium (Tools > Polygon Pours > Repour All) before making outputs");
+    if !shelved {
+        warn(report, "has no fill yet: pour it in Altium (Tools > Polygon Pours > Repour All) before making outputs");
+    }
 }
 
 /// Every unique id in the document (primitives and components).
@@ -1420,5 +1660,20 @@ mod tests {
         assert_eq!(fmt_mil(43_700_000), "4370mil");
         assert_eq!(fmt_mil(43_705_000), "4370.5mil");
         assert_eq!(fmt_mil(-5), "-0.0005mil");
+    }
+}
+
+#[cfg(test)]
+mod side_tests {
+    use super::*;
+
+    #[test]
+    fn a_flipped_part_takes_its_paired_mechanical_layers_across() {
+        let cv = Conv { cx: Ctx { file: "a.PcbDoc", copper: vec![1, 32] }, nets: 0 };
+        for (from, to) in [(15, 16), (16, 15)] {
+            let now = flipped(&cv, AL::Mechanical(from));
+            assert_eq!(now, Some(AL::Mechanical(to)));
+            assert_eq!(now.and_then(object_layer_name), Some(format!("MECHANICAL{to}")));
+        }
     }
 }

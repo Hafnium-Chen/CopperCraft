@@ -56,9 +56,10 @@ fn with_mpn(mut p: Part, mpn: &str, manufacturer: &str) -> Part {
     p
 }
 
-/// The record for a footprint from one of the parametric generators.
-fn generator(name: &str, params: Value) -> Value {
-    json!({"generator": name, "params": params, "note": "parametric generator in coppercraft-parts; numbers from the manufacturer's drawing, unverified"})
+/// The record for a footprint from one of the parametric generators. `note` says where its
+/// numbers came from.
+fn generator(name: &str, params: Value, note: &str) -> Value {
+    json!({"generator": name, "params": params, "note": note})
 }
 
 fn trimmed(x: f64) -> String {
@@ -260,7 +261,7 @@ fn usb_a_fp() -> (Footprint, Value) {
         it.add(tht(n, mms(x, 0.0), mm(1.5), mm(0.92), n == "1"));
     }
     for x in [-6.57, 6.57] {
-        it.add(pcb::Kind::Pad(Pad { name: "SHIELD".into(), at: mms(x, -2.71), angle: 0.0, layer: Layer::MultiLayer, shape: PadShape::Round, size: mms(3.0, 3.0), bottom: None, expansion: Default::default(), hole: Some(Hole { diameter: mm(2.3), slot: None, plated: true }), net: None }));
+        it.add(pcb::Kind::Pad(Pad { name: "S1".into(), at: mms(x, -2.71), angle: 0.0, layer: Layer::MultiLayer, shape: PadShape::Round, size: mms(3.0, 3.0), bottom: None, expansion: Default::default(), hole: Some(Hole { diameter: mm(2.3), slot: None, plated: true }), net: None }));
     }
     it.rect(-6.6, 1.5, 6.6, -12.5);
     let fp = it.finish("USB_A_Receptacle_THT_RightAngle", "USB-A receptacle, right angle, through hole; opening at the low Y edge", 2.4);
@@ -270,14 +271,14 @@ fn usb_a_fp() -> (Footprint, Value) {
 /// USB-C 2.0 receptacle (HRO TYPE-C-31-M-12) and a generic USB-A receptacle.
 pub fn usb() -> Vec<Part> {
     let mut c = generate::usb_c_16p();
-    c.footprint_source = Some(generator("usb_c_16p", json!({})));
+    c.footprint_source = Some(generator("usb_c_16p", json!({}), "pads match KiCad's Connector_USB USB_C_Receptacle_HRO_TYPE-C-31-M-12 footprint, not HRO's recommended pattern; unverified"));
     let (m, maker) = (c.mpn.clone(), c.manufacturer.clone());
     let a = make(
         "USB-A-RECEPTACLE-THT",
         "J",
-        "USB-A receptacle, USB 2.0, right angle, through hole: 1 VBUS, 2 D-, 3 D+, 4 GND, shell SHIELD",
+        "USB-A receptacle, USB 2.0, right angle, through hole: 1 VBUS, 2 D-, 3 D+, 4 GND, shell S1",
         &[("Package", "USB-A")],
-        ic_symbol(&[("VBUS", "1", Side::Left), ("D-", "2", Side::Right), ("D+", "3", Side::Right), ("GND", "4", Side::Bottom), ("SHIELD", "SHIELD", Side::Bottom)]),
+        ic_symbol(&[("VBUS", "1", Side::Left), ("D-", "2", Side::Right), ("D+", "3", Side::Right), ("GND", "4", Side::Bottom), ("SHIELD", "S1", Side::Bottom)]),
         usb_a_fp(),
     );
     vec![with_mpn(c, &m, &maker), a]
@@ -286,7 +287,7 @@ pub fn usb() -> Vec<Part> {
 /// A 24 MHz crystal in the 3.2 x 2.5 mm four-pad package (1 and 3 the crystal, 2 and 4 the lid).
 pub fn crystals() -> Vec<Part> {
     let mut p = generate::crystal_3225();
-    p.footprint_source = Some(generator("crystal_3225", json!({})));
+    p.footprint_source = Some(generator("crystal_3225", json!({}), "source not recorded, unverified; pads match KiCad's Crystal_SMD_3225-4Pin_3.2x2.5mm footprint"));
     p.footprint.name = "Crystal_SMD_3225_4Pad".into();
     p.description = "Crystal, 24 MHz, 18 pF load, 3.2 x 2.5 mm, 4 pad SMD: 1 and 3 crystal, 2 and 4 lid".into();
     p.params = vec![Param { name: "Value".into(), value: "24M".into() }, Param { name: "Load".into(), value: "18pF".into() }, Param { name: "Package".into(), value: "3225".into() }];

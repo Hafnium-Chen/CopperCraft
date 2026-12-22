@@ -14,7 +14,7 @@ use super::{Report, fmt_float, letters};
 use coppercraft_altium::sch::{Record, RecordType as T, SchDoc};
 use coppercraft_model::geom::Point;
 use coppercraft_model::sch::{Component, Item, Kind, PortIo, PowerStyle, SheetSymbol, Side, Sheet};
-use coppercraft_model::{Origin, Project};
+use coppercraft_model::{Origin, Param, Project};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Nanometres to Altium's 1/100000 mil, rounded.
@@ -332,13 +332,38 @@ fn place_part(doc: &mut SchDoc, kids: &[Vec<usize>], i: usize, o: &Frame5, n: &F
     Ok(())
 }
 
-/// `b` is `a` with only its placement, designator, parameter values and unique id changed.
+/// Whether `p` is an Altium parameter, not one of CopperCraft's own (label places, a chosen
+/// footprint), which Altium has no record for and which never stop a part being written. Only
+/// the names CopperCraft writes: an Altium sheet may have its own that start with `_`.
+fn altium_param(p: &&Param) -> bool {
+    use coppercraft_model::sch::{COMMENT_OFFSET, DESIGNATOR_OFFSET};
+    ![DESIGNATOR_OFFSET, COMMENT_OFFSET, "_Footprint", "_FootprintName"].contains(&p.name.as_str())
+}
+
+/// What of `b`'s own parameters the SchDoc cannot take, so the export has to say so.
+fn unwritten(a: Option<&Component>, b: &Component) -> Vec<&'static str> {
+    let differs = |name: &str| coppercraft_model::param(&b.params, name) != a.and_then(|a| coppercraft_model::param(&a.params, name));
+    let mut out = vec![];
+    if differs(coppercraft_model::sch::DESIGNATOR_OFFSET) || differs(coppercraft_model::sch::COMMENT_OFFSET) {
+        out.push("where its designator or comment text was moved to");
+    }
+    if differs("_Footprint") || differs("_FootprintName") {
+        out.push("the footprint chosen for it");
+    }
+    out
+}
+
+/// `b` is `a` with only its placement, designator, parameter values, unique id and CopperCraft's
+/// own parameters (with the footprint list a footprint choice rewrites) changed.
 fn same_part(a: &Component, b: &Component) -> bool {
     let mut same = a.clone();
     same.placement = b.placement;
     same.designator.clone_from(&b.designator);
     same.unique_id.clone_from(&b.unique_id);
-    a.params.len() == b.params.len() && a.params.iter().zip(&b.params).all(|(p, q)| p.name == q.name) && {
+    if unwritten(Some(a), b).contains(&"the footprint chosen for it") {
+        same.footprints.clone_from(&b.footprints);
+    }
+    a.params.iter().filter(altium_param).map(|p| &p.name).eq(b.params.iter().filter(altium_param).map(|p| &p.name)) && {
         same.params.clone_from(&b.params);
         &same == b
     }
@@ -350,7 +375,7 @@ fn part_texts(doc: &mut SchDoc, i: usize, a: &Component, b: &Component) -> Resul
         let Some(k) = doc.designator_record(i) else { return Err("designators of parts without a designator record") };
         put_text(&mut doc.objects_mut()[k], "TEXT", &b.designator)?;
     }
-    for (p, q) in a.params.iter().zip(&b.params).filter(|(p, q)| p.value != q.value) {
+    for (p, q) in a.params.iter().filter(altium_param).zip(b.params.iter().filter(altium_param)).filter(|(p, q)| p.value != q.value) {
         let k = doc
             .children(i)
             .find(|&k| doc.objects()[k].kind() == Some(T::Parameter) && doc.objects()[k].get_str("NAME").is_some_and(|n| n.eq_ignore_ascii_case(&p.name)))
@@ -427,6 +452,29 @@ fn sheet_symbol(doc: &mut SchDoc, kids: &[Vec<usize>], i: usize, a: &SheetSymbol
     Ok(())
 }
 
+/// Whether an edit changed a font that [`write_item`] does not write.
+fn font_changed(was: &Kind, now: &Kind) -> bool {
+    match (was, now) {
+        (Kind::PowerPort(a), Kind::PowerPort(b)) => a.font != b.font,
+        (Kind::Port(a), Kind::Port(b)) => a.font != b.font,
+        (Kind::SheetSymbol(a), Kind::SheetSymbol(b)) => a.name_font != b.name_font || a.file_font != b.file_font || a.entries.iter().zip(&b.entries).any(|(p, q)| p.font != q.font),
+        _ => false,
+    }
+}
+
+/// Altium's off sheet connectors are not written: they go out as Unspecified ports, and Unspecified
+/// sheet entries. Names them.
+pub(super) fn off_sheet_warning(file: &str, sheet: &Sheet) -> Option<String> {
+    let mut names: Vec<&str> = sheet.items.iter().flat_map(|i| match &i.kind {
+        Kind::Port(p) if p.io == PortIo::OffSheet => vec![p.name.as_str()],
+        Kind::SheetSymbol(s) => s.entries.iter().filter(|e| e.io == PortIo::OffSheet).map(|e| e.name.as_str()).collect(),
+        _ => vec![],
+    }).collect();
+    names.sort_unstable();
+    names.dedup();
+    (!names.is_empty()).then(|| format!("{file}: off-sheet connector {} is written as an Unspecified port, so Altium may not join it across sheets: replace it in Altium with an Off Sheet Connector", names.join(", ")))
+}
+
 /// Write one item's changes into record `i`; the error names what could not be written.
 pub(super) fn write_item(doc: &mut SchDoc, kids: &[Vec<usize>], i: usize, was: &Kind, now: &Kind) -> Result<(), &'static str> {
     match (was, now) {
@@ -500,6 +548,42 @@ pub(super) fn write_item(doc: &mut SchDoc, kids: &[Vec<usize>], i: usize, was: &
             move_pair(r, "CORNER.X", "CORNER.Y", d);
         }
         (Kind::Text(_), Kind::Text(_)) => return Err("text frame edits other than moves"),
+        (Kind::TextFrame(a), Kind::TextFrame(b)) => {
+            if (a.size, a.note, &a.font) != (b.size, b.note, &b.font) {
+                return Err("text frame sizes, fonts and note status");
+            }
+            move_at(r, b.a - a.a);
+            move_pair(r, "CORNER.X", "CORNER.Y", b.b - a.b);
+            if a.color != b.color {
+                match b.color {
+                    Some(c) => r.set("TEXTCOLOR", crate::sch::rgb(c.into()).to_string()),
+                    None => r.remove("TEXTCOLOR"),
+                }
+            }
+            if a.style.align != b.style.align {
+                set_int(r, "ALIGNMENT", crate::sch::align_code(b.style.align));
+            }
+            for (key, was, now) in [("COLOR", a.style.border_color, b.style.border_color), ("AREACOLOR", a.style.fill_color, b.style.fill_color)] {
+                if let Some(c) = now.filter(|_| was != now) {
+                    r.set(key, crate::sch::rgb(c.into()).to_string());
+                }
+            }
+            if a.style.no_wrap != b.style.no_wrap {
+                set_flag(r, "WORDWRAP", !b.style.no_wrap);
+            }
+            set_text(r, "TEXT", &a.text.replace('\n', "~1"), &b.text.replace('\n', "~1"))?;
+            set_text(r, "AUTHOR", &a.author, &b.author)?;
+            set_flag(r, "SHOWBORDER", b.border);
+            set_flag(r, "ISSOLID", b.fill);
+        }
+        (Kind::Image(a), Kind::Image(b)) if a.hash == b.hash => {
+            set_at(r, Point { x: b.a.x.min(b.b.x), y: b.a.y.min(b.b.y) });
+            set_coord(r, "CORNER.X", e5(b.a.x.max(b.b.x)));
+            set_coord(r, "CORNER.Y", e5(b.a.y.max(b.b.y)));
+            set_flag(r, "KEEPASPECT", b.keep_aspect);
+            set_flag(r, "BORDERON", b.border);
+        }
+        (Kind::Image(_), Kind::Image(_)) => return Err("replaced pictures"),
         (Kind::Shape(_), Kind::Shape(_)) => return Err("sheet graphics"),
         _ => return Err("objects that changed kind"),
     }
@@ -533,7 +617,7 @@ pub(super) fn set_font(doc: &mut SchDoc, i: usize, font: &coppercraft_model::pcb
     let flag = |k: &str, j: i64| sheet.get_bool(&format!("{k}{j}")).unwrap_or(false);
     let cur_name = field("FONTNAME", cur);
     let (name, bold, italic) = match font {
-        TextFont::Stroke => ("Times New Roman".to_string(), false, false),
+        TextFont::Stroke | TextFont::StrokeAltium => ("Times New Roman".to_string(), false, false),
         TextFont::TrueType { family, bold, italic } if crate::family_of(&cur_name) == family.as_str() && !cur_name.is_empty() => (cur_name.clone(), *bold, *italic),
         TextFont::TrueType { family, bold, italic } => (altium_family(family).to_string(), *bold, *italic),
     };
@@ -604,12 +688,32 @@ fn pattern(t: &Kind, k: &Kind) -> bool {
         (Kind::PowerPort(a), Kind::PowerPort(b)) => a.style == b.style,
         (Kind::Port(a), Kind::Port(b)) => a.vertical == b.vertical,
         (Kind::Text(a), Kind::Text(b)) => (a.size, a.justify) == (b.size, b.justify),
+        (Kind::TextFrame(a), Kind::TextFrame(b)) => (a.size, a.note) == (b.size, b.note),
         _ => std::mem::discriminant(t) == std::mem::discriminant(k),
     }
 }
 
 /// Append new item `it` as a copy of a like object already on the sheet.
-fn add(doc: &mut SchDoc, kids: &[Vec<usize>], refs: &[(usize, &Item)], it: &Kind, ids: &mut BTreeSet<String>, seed: &str) -> Result<(), &'static str> {
+/// Pictures added to a sheet: their `Storage` blocks, and the file name each hash went under.
+#[derive(Default)]
+struct Pictures {
+    blocks: Vec<Vec<u8>>,
+    named: BTreeMap<String, String>,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn add(doc: &mut SchDoc, kids: &[Vec<usize>], refs: &[(usize, &Item)], it: &Kind, ids: &mut BTreeSet<String>, seed: &str, images: &BTreeMap<String, Vec<u8>>, pics: &mut Pictures) -> Result<(), &'static str> {
+    if let Kind::Image(m) = it {
+        let png = images.get(&m.hash).ok_or("pictures missing from the project")?;
+        let name = super::new::picture_name(&m.hash);
+        let mut r = super::new::picture_record(m, &name);
+        fresh(&mut r, ids, seed);
+        doc.header.records.push(r);
+        if pics.named.insert(m.hash.clone(), name.clone()).is_none() {
+            pics.blocks.push(super::new::storage_block(&name, png));
+        }
+        return Ok(());
+    }
     let like = |want: Option<T>| {
         refs.iter().find(|(i, t)| pattern(&t.kind, it) && doc.objects()[*i].is_text() && want.is_none_or(|w| doc.objects()[*i].kind() == Some(w))).map(|(i, _)| *i)
     };
@@ -641,6 +745,14 @@ fn add(doc: &mut SchDoc, kids: &[Vec<usize>], refs: &[(usize, &Item)], it: &Kind
                 set_flag(&mut r, "ISMIRRORED", n.mirror);
             }
             fresh(&mut r, ids, &format!("{seed}/{k}"));
+            // The board links its part by this id, as a design written from scratch does. Parts of
+            // a multi-part component share it.
+            if k == 0 && !c.unique_id.is_empty() {
+                let id = super::altium_id(&c.unique_id);
+                if ids.insert(id.clone()) || c.part_count > 1 {
+                    r.set("UNIQUEID", id);
+                }
+            }
             doc.header.records.push(r);
         }
         return part_texts(doc, base, tc, c);
@@ -695,6 +807,31 @@ fn add(doc: &mut SchDoc, kids: &[Vec<usize>], refs: &[(usize, &Item)], it: &Kind
             put_text(&mut r, "TEXT", &t.text)?;
             set_int(&mut r, "ORIENTATION", quarter(t.angle)?);
         }
+        Kind::TextFrame(f) => {
+            set_at(&mut r, f.a);
+            set_coord(&mut r, "CORNER.X", e5(f.b.x));
+            set_coord(&mut r, "CORNER.Y", e5(f.b.y));
+            put_text(&mut r, "TEXT", &f.text.replace('\n', "~1"))?;
+            if f.note {
+                put_text(&mut r, "AUTHOR", &f.author)?;
+            }
+            set_flag(&mut r, "SHOWBORDER", f.border);
+            set_flag(&mut r, "ISSOLID", f.fill);
+            if let Some(c) = f.color {
+                set_int(&mut r, "TEXTCOLOR", i64::from(crate::sch::rgb(c.into())));
+            }
+            if crate::sch::frame_align(r.get_i64("ALIGNMENT").unwrap_or(0)) != f.style.align {
+                set_int(&mut r, "ALIGNMENT", crate::sch::align_code(f.style.align));
+            }
+            for (key, colour) in [("COLOR", f.style.border_color), ("AREACOLOR", f.style.fill_color)] {
+                if let Some(c) = colour {
+                    set_int(&mut r, key, i64::from(crate::sch::rgb(c.into())));
+                }
+            }
+            if f.style.no_wrap {
+                set_flag(&mut r, "WORDWRAP", false);
+            }
+        }
         _ => return Err("new objects of this kind"),
     }
     fresh(&mut r, ids, seed);
@@ -732,12 +869,30 @@ fn delete(doc: &mut SchDoc, kids: &[Vec<usize>], gone: &[usize]) -> usize {
     del.len()
 }
 
-/// Write `sheet` into `doc`, the SchDoc it was imported from.
-pub(super) fn write_sheet(project: &Project, sheet: &Sheet, doc: &mut SchDoc, report: &mut Report) {
+/// The warning for a part written without some of CopperCraft's changes to it.
+fn left_out(file: &str, c: &Component, what: &[&str]) -> Option<String> {
+    (!what.is_empty()).then(|| format!("{file}: part {} was written back, but not {} (Altium's copy keeps its own: change it there)", c.designator, what.join(" or ")))
+}
+
+/// Write `sheet` into `doc`, the SchDoc it was imported from. `imported` is the project as that
+/// import made it (its name and parameters).
+/// Returns the new `Storage` stream when pictures were added (the caller patches it in).
+pub(super) fn write_sheet(project: &Project, imported: &Project, sheet: &Sheet, doc: &mut SchDoc, report: &mut Report) -> Option<Vec<u8>> {
     let file = sheet.file.as_str();
-    let mut scratch = Project::new("reference");
-    scratch.params.clone_from(&project.params);
+    let mut scratch = imported.clone();
     let reference = crate::sch::sheet(&mut scratch, doc, file, &mut vec![]);
+    let settings: Vec<&str> = [
+        ("sheet parameters", reference.params != sheet.params),
+        ("paper size", reference.size != sheet.size),
+        ("template", reference.template != sheet.template),
+        ("sheet frame", reference.frame != sheet.frame),
+        ("system font", reference.system_font != sheet.system_font),
+    ].into_iter().filter(|s| s.1).map(|s| s.0).collect();
+    if !settings.is_empty() {
+        report.warnings.push(format!("{file}: changes to the {} are not written back to the SchDoc yet: make them in Altium under Document Options", settings.join(", ")));
+    }
+    report.warnings.extend(off_sheet_warning(file, sheet));
+    let mut fonts = 0;
     let key = |it: &Item| match &it.origin {
         Some(Origin { file: f, stream, index }) if f == file => Some((stream.clone(), *index as usize)),
         _ => None,
@@ -757,15 +912,24 @@ pub(super) fn write_sheet(project: &Project, sheet: &Sheet, doc: &mut SchDoc, re
     let mut stuck: BTreeMap<&str, usize> = BTreeMap::new();
     let mut ids = unique_ids(doc);
     let mut added = 0;
+    let mut pics = Pictures::default();
     for (n, it) in sheet.items.iter().enumerate() {
         let Some(k) = key(it) else {
             if it.origin.is_none() {
                 let snapshot = doc.header.records.len();
-                match add(doc, &kids, &refs, &it.kind, &mut ids, &format!("{file}/new/{n}")) {
-                    Ok(()) => added += doc.header.records.len() - snapshot,
+                match add(doc, &kids, &refs, &it.kind, &mut ids, &format!("{file}/new/{n}"), &project.images, &mut pics) {
+                    Ok(()) => {
+                        added += doc.header.records.len() - snapshot;
+                        if let Kind::Component(c) = &it.kind {
+                            report.warnings.extend(left_out(file, c, &unwritten(None, c)));
+                        }
+                    }
                     Err(what) => {
                         doc.header.records.truncate(snapshot);
-                        *stuck.entry(what).or_default() += 1;
+                        match &it.kind {
+                            Kind::Component(c) => report.warnings.push(format!("{file}: new part {} was not written back ({what} are not written to SchDoc yet), though wires drawn to it were: add it in Altium", c.designator)),
+                            _ => *stuck.entry(what).or_default() += 1,
+                        }
                     }
                 }
             }
@@ -773,11 +937,18 @@ pub(super) fn write_sheet(project: &Project, sheet: &Sheet, doc: &mut SchDoc, re
         };
         let Some(was) = old.get(&k) else { continue };
         seen.insert(k.clone());
+        // An object's own colour, fill and dash are not written to an existing record yet.
+        if was.style != it.style {
+            *stuck.entry("colour, fill and line style changes on existing objects").or_default() += 1;
+        }
         if was.kind == it.kind {
             continue;
         }
+        if font_changed(&was.kind, &it.kind) {
+            fonts += 1;
+        }
         if k.0 != "FileHeader" {
-            *stuck.entry("harness objects").or_default() += 1;
+            *stuck.entry("harness and blanket objects in /Additional").or_default() += 1;
             continue;
         }
         if let (Kind::Port(a), Kind::Port(b)) = (&was.kind, &it.kind)
@@ -787,9 +958,20 @@ pub(super) fn write_sheet(project: &Project, sheet: &Sheet, doc: &mut SchDoc, re
             continue;
         }
         let snapshot = doc.header.records.clone();
-        if let Err(what) = write_item(doc, &kids, k.1, &was.kind, &it.kind) {
-            doc.header.records = snapshot;
-            *stuck.entry(what).or_default() += 1;
+        let written = write_item(doc, &kids, k.1, &was.kind, &it.kind);
+        match (written, &was.kind, &it.kind) {
+            (Ok(()), Kind::Component(a), Kind::Component(b)) => report.warnings.extend(left_out(file, b, &unwritten(Some(a), b))),
+            (Ok(()), ..) => {}
+            (Err(what), was, now) => {
+                doc.header.records = snapshot;
+                match (was, now) {
+                    (Kind::Component(a), Kind::Component(b)) => {
+                        let moved = if a.placement == b.placement { "" } else { ". It was moved, and its wires are written where it now is, so they may no longer meet it: check it in Altium" };
+                        report.warnings.push(format!("{file}: part {} was not written back ({what} are not written to SchDoc yet){moved}", b.designator));
+                    }
+                    _ => *stuck.entry(what).or_default() += 1,
+                }
+            }
         }
     }
     let gone: Vec<usize> = old.keys().filter(|k| !seen.contains(*k)).filter(|k| k.0 == "FileHeader").map(|k| k.1).collect();
@@ -820,11 +1002,24 @@ pub(super) fn write_sheet(project: &Project, sheet: &Sheet, doc: &mut SchDoc, re
             *map.entry("FileHeader".into()).or_default() += n;
         }
     }
+    if fonts > 0 {
+        report.warnings.push(format!("{file}: changed fonts of power ports, ports, sheet symbols and sheet entries are not written back to the SchDoc yet ({fonts} objects; their other edits were not affected)"));
+    }
     for (what, n) in stuck {
         report.warnings.push(format!("{file}: {n} edited objects were not written back ({what} are not written to SchDoc yet)"));
     }
     if harness_gone > 0 {
-        report.warnings.push(format!("{file}: {harness_gone} deleted harness objects are still in the SchDoc"));
+        report.warnings.push(format!("{file}: {harness_gone} deleted harness or blanket objects are still in the SchDoc"));
+    }
+    if pics.blocks.is_empty() {
+        return None;
+    }
+    match super::new::storage_stream(doc.compound.stream("/Storage"), &pics.blocks) {
+        Ok(data) => Some(data),
+        Err(e) => {
+            report.warnings.push(format!("{file}: new pictures were not written: {e}"));
+            None
+        }
     }
 }
 

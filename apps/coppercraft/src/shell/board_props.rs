@@ -16,6 +16,11 @@ pub const OBJECTS: [&str; 13] = ["Components", "3D Bodies", "Keepouts", "Tracks"
 pub const ALL: u16 = sel_filter::all(OBJECTS.len());
 static FILTER: AtomicU16 = AtomicU16::new(ALL);
 
+/// What Snap To Objects snaps to, as buttons in the snap options. A bit of [`Snap::kinds`] each.
+pub const SNAP_KINDS: [&str; 9] = ["Pads", "Vias", "Tracks", "Arcs", "Regions", "Polygons", "Fills", "Board Outline", "Components"];
+pub const ALL_KINDS: u16 = sel_filter::all(SNAP_KINDS.len());
+static KINDS: AtomicU16 = AtomicU16::new(ALL_KINDS);
+
 /// The Selection Filter: bit `i` on means objects of `OBJECTS[i]` can be picked.
 pub fn filter() -> u16 {
     FILTER.load(Relaxed)
@@ -55,6 +60,8 @@ pub struct Snap {
     pub distance: Coord,
     /// How far from a pad, via or track end in x or y the cursor lines up with it (Snap To Axes).
     pub axis_range: Coord,
+    /// Which of [`SNAP_KINDS`] Snap To Objects snaps to.
+    pub kinds: u16,
 }
 
 static GRIDS: AtomicBool = AtomicBool::new(true);
@@ -65,7 +72,7 @@ static DISTANCE: AtomicI64 = AtomicI64::new(203_200);
 static AXIS_RANGE: AtomicI64 = AtomicI64::new(508_000);
 
 pub fn snap() -> Snap {
-    Snap { grids: GRIDS.load(Relaxed), axes: AXES.load(Relaxed), objects: OBJECTS_ON.load(Relaxed), distance: DISTANCE.load(Relaxed), axis_range: AXIS_RANGE.load(Relaxed) }
+    Snap { grids: GRIDS.load(Relaxed), axes: AXES.load(Relaxed), objects: OBJECTS_ON.load(Relaxed), distance: DISTANCE.load(Relaxed), axis_range: AXIS_RANGE.load(Relaxed), kinds: KINDS.load(Relaxed) }
 }
 
 fn set_snap(s: Snap) {
@@ -88,7 +95,17 @@ impl Snap {
         if !self.objects {
             return None;
         }
-        view::anchors(b).into_iter().filter(|(c, half, _)| raw.distance(*c) <= (*half).max(tol).max(self.distance) as f64).min_by_key(|(c, _, _)| raw.distance(*c) as i64).map(|(c, _, n)| (c, n))
+        // Pads, vias and track ends, less the kinds turned off.
+        let kind = |i: usize| on(self.kinds, i);
+        let mut all = if kind(0) { view::pads(b) } else { vec![] };
+        for i in &b.items {
+            match &i.kind {
+                pcb::Kind::Via(v) if kind(1) => all.push((v.at, v.diameter / 2, i.net)),
+                pcb::Kind::Track { a, b, width, .. } if kind(2) => all.extend([(*a, width / 2, i.net), (*b, width / 2, i.net)]),
+                _ => {}
+            }
+        }
+        all.into_iter().filter(|(c, half, _)| raw.distance(*c) <= (*half).max(tol).max(self.distance) as f64).min_by_key(|(c, _, _)| raw.distance(*c) as i64).map(|(c, _, n)| (c, n))
     }
 
     /// Where a point on no object goes: the grid point (Snap To Grids), then lined up in x and y
@@ -131,6 +148,33 @@ pub fn toggle_visible() -> bool {
 /// View > Grids > Toggle Snap Grid: Snap To Grids on or off. Returns whether it is on.
 pub fn toggle_snap_grids() -> bool {
     !GRIDS.fetch_xor(true, Relaxed)
+}
+
+/// The buttons that choose what Snap To Objects snaps to.
+fn snap_kinds(ui: &mut egui::Ui) {
+    sel_filter::buttons_for(ui, &SNAP_KINDS, &KINDS, "Whether Snap To Objects snaps to");
+}
+
+/// The snap options on their own (Active Bar > Snapping > Snap Options), usable with a tool active.
+pub fn snap_options(ui: &mut egui::Ui) {
+    let mut s = snap();
+    let mut changed = ui.checkbox(&mut s.grids, "Snap To Grids").changed();
+    changed |= ui.checkbox(&mut s.axes, "Snap To Axes").on_hover_text("Line up with a nearby pad, via or track end in x or y").changed();
+    changed |= ui.checkbox(&mut s.objects, "Snap To Objects").on_hover_text("Jump onto the centres, ends, corners and edges of objects").changed();
+    if changed {
+        set_snap(s);
+    }
+    ui.add_enabled_ui(s.objects, snap_kinds);
+}
+
+/// Snap To Objects on or off (Shift+E). Returns whether it is on.
+pub fn toggle_snap_objects() -> bool {
+    !OBJECTS_ON.fetch_xor(true, Relaxed)
+}
+
+/// Snap To Axes on or off. Returns whether it is on.
+pub fn toggle_snap_axes() -> bool {
+    !AXES.fetch_xor(true, Relaxed)
 }
 
 /// The Properties Search box text.
@@ -247,10 +291,11 @@ impl Shell {
                 }
             }
             "Snap To Objects" => {
-                if ui.checkbox(&mut s.objects, "Snap To Objects").on_hover_text("Jump onto a nearby pad, via or track end").changed() {
+                if ui.checkbox(&mut s.objects, "Snap To Objects").on_hover_text("Jump onto the centres, ends, corners and edges of objects").changed() {
                     set_snap(s);
                 }
             }
+            "Objects To Snap To" => snap_kinds(ui),
             "Snap Distance" => {
                 if len_row(ui, "Snap Distance", &mut s.distance, mm) {
                     set_snap(s);
@@ -358,7 +403,7 @@ mod tests {
     #[test]
     fn snap_options_change_where_points_land() {
         let b = board();
-        let s = Snap { grids: true, axes: false, objects: true, distance: 203_200, axis_range: 508_000 };
+        let s = Snap { grids: true, axes: false, objects: true, distance: 203_200, axis_range: 508_000, kinds: ALL_KINDS };
         let raw = pt(1_400_000, 2_100_000);
         assert_eq!(s.object(&b, raw, 10_000).map(|o| o.0), None, "0.41 mm away is past 8 mil and the via's half size");
         assert_eq!(Snap { distance: 500_000, ..s }.object(&b, raw, 10_000).map(|o| o.0), Some(pt(1_000_000, 2_000_000)));

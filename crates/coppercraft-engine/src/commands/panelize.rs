@@ -245,7 +245,7 @@ cmd!(PCB_PANEL_NEW, "pcb.panel.new", "New Panel", "Make a panel of board `board`
         auto_panel(s, pi, a.board, &a)
     });
 
-cmd!(PCB_PANEL_AUTO, "pcb.panel.auto", "Auto Panel", "Lay out panel `board` from a fab preset: a `rows` x `cols` Embedded Board Array of its board (`child`, by file or name; default the board it already embeds), the outline, rails (`rails`: {width, sides: \"top_bottom\" | \"left_right\" | \"all\" | \"none\"}), fiducials and tooling holes on the rails, and the breakaway features: `separation` \"vscore\" (straight score lines on Mechanical 9, no gap; rectangular boards only; with `vcut_marks` (the JLCPCB default) the lines are also drawn on the outline layer with a \"V-CUT\" label in the rails, as the fab asks), \"mousebite\" (routed gaps with tabs perforated by rows of small non-plated holes; the default) or \"tab\" (plain tabs). Every number not given comes from `preset` (\"JLCPCB\", the default, or \"PCBWay\": templates/panels lists each with its source page). Running it again replaces the arrays, outline and everything it made before; objects added by hand stay. Outputs, pcb.drc and design.check on the panel see every copy; designators get the copy number (R1_1, R1_2...).", edits: true,
+cmd!(PCB_PANEL_AUTO, "pcb.panel.auto", "Auto Panel", "Lay out panel `board` from a fab preset: a `rows` x `cols` Embedded Board Array of its board (`child`, by file or name; default the board it already embeds), the outline, rails (`rails`: {width, sides: \"top_bottom\" | \"left_right\" | \"all\" | \"none\"}), fiducials and tooling holes on the rails, and the breakaway features: `separation` \"vscore\" (straight score lines on Mechanical 9, no gap; rectangular boards only; with `vcut_marks` (the JLCPCB default) the lines are also drawn on the outline layer with a \"V-CUT\" label in the rails, as the fab asks), \"mousebite\" (routed gaps with tabs perforated by rows of small non-plated holes; the default) or \"tab\" (plain tabs). Every number not given comes from `preset` (\"JLCPCB\", the default, or \"PCBWay\": templates/panels lists each with its source page). Running it again replaces the arrays, outline and everything it made before; objects added by hand stay, and the panel takes the board's layer stack as it is now. Outputs, pcb.drc and design.check on the panel see every copy; designators get the copy number (R1_1, R1_2...).", edits: true,
     example: json!({"board": 1, "rows": 2, "cols": 3, "separation": "vscore", "rails": {"sides": "all"}, "preset": "JLCPCB"}),
     run: |s, v| {
         let a: A = params("pcb.panel.auto", v)?;
@@ -554,13 +554,18 @@ fn auto_panel(s: &mut Session, pi: usize, ci: usize, a: &A) -> crate::Result<Val
         let items: Vec<Item> = m.items.drain(..).map(|k| Item { id: s.project.new_id(), origin: Some(origin.clone()), net: None, kind: k }).collect();
         let pb = &mut s.project.boards[pi];
         pb.items.retain(|i| !is_auto(i));
+        // The board's stack as it is now; copper added by hand on the panel's bottom stays there.
+        if pb.stack.copper_count() != child.stack.copper_count() {
+            super::stackup::renumber(pb, child.stack.copper_count().max(2))?;
+        }
+        pb.stack = child.stack.clone();
         pb.items.extend(items.into_iter().map(Into::into));
         (pb.outline, pb.cutouts, pb.arrays) = (outline, cutouts, vec![array]);
         Ok(json!({"board": pi, "name": pb.name, "child": child.name, "copies": a.rows * a.cols, "size_mm": [wmm, hmm], "separation": format!("{sep:?}").to_ascii_lowercase(), "gap": gap, "rail_width": if any_rail { rw } else { 0 },
             "vscores": m.vscores, "vcut_labels": m.vcut_labels, "tabs": m.tabs, "mouse_bites": m.bites, "fiducials": m.fiducials, "tooling_holes": m.tooling, "preset": r.name, "warnings": warnings}))
 }
 
-cmd!(PCB_PLACE_EMBEDDED, "pcb.place.embedded_board", "Embedded Board Array", "Place an Embedded Board Array on panel `board`: `rows` x `cols` copies of the board `child` (by file or name), the first copy's origin at `at`, `spacing` origin to origin (default: the child's size, copies touching), turned `rotation` degrees. With `id` it edits that array instead, changing only the fields given. The copies follow the child as it changes. pcb.panel.auto lays out a whole panel (rails, fiducials, breakaway) in one step.", edits: true,
+cmd!(PCB_PLACE_EMBEDDED, "pcb.place.embedded_board", "Embedded Board Array", "Place an Embedded Board Array on panel `board`: `rows` x `cols` copies of the board `child` (by file or name), the first copy's origin at `at`, `spacing` origin to origin (default: the child's size, copies touching), turned `rotation` degrees. With `id` it edits that array instead, changing only the fields given. The copies follow the child as it changes; the child must have as many copper layers as the panel. pcb.panel.auto lays out a whole panel (rails, fiducials, breakaway) in one step.", edits: true,
     example: json!({"board": 1, "child": "Main", "at": ["5mm", "5mm"], "rows": 2, "cols": 2}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -586,6 +591,7 @@ cmd!(PCB_PLACE_EMBEDDED, "pcb.place.embedded_board", "Embedded Board Array", "Pl
         if !child.arrays.is_empty() {
             return Err(Error::Refused(format!("`{}` is itself a panel: embed the single board", child.name)));
         }
+        panel::check_layers(&s.project.boards[a.board], child).map_err(Error::Refused)?;
         let bb = panel::outline_box(child);
         if let Some(p) = a.at { arr.at = p.pt(); }
         if let Some(n) = a.rows { arr.rows = n.clamp(1, 50); }
@@ -840,5 +846,241 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let r = s.run("pcb.panel.new", json!({"board": 0, "rows": 2, "cols": 2, "separation": "vscore", "vcut_marks": false, "name": "Plain"})).unwrap();
         assert_eq!(r["vcut_labels"], 0, "{r}");
+    }
+
+    /// A 2-layer panel whose board has since grown to 4 layers: tracks T, IN1 and B on its top,
+    /// first inner and bottom layers, and one laid by hand on the panel's own bottom.
+    fn outgrown() -> (Session, usize) {
+        let mut s = rect_board();
+        let line = |b: usize, layer: usize, y: &str, net: &str| json!({"board": b, "layer": layer, "points": [["5mm", y], ["10mm", y]], "width": "0.2mm", "net": net});
+        s.run("pcb.place.line", line(0, 1, "5mm", "B")).unwrap();
+        let pi = s.run("pcb.panel.new", json!({"board": 0, "cols": 2})).unwrap()["board"].as_u64().unwrap() as usize;
+        s.run("pcb.place.line", line(pi, 1, "2mm", "HAND")).unwrap();
+        s.run("pcb.stackup", json!({"board": 0, "layers": 4})).unwrap();
+        s.run("pcb.place.line", line(0, 1, "8mm", "IN1")).unwrap();
+        (s, pi)
+    }
+
+    /// Copper layers are numbered from the top, so a 4-layer board in a 2-layer panel would plot
+    /// its first inner layer as the panel's bottom and lose the real bottom.
+    #[test]
+    fn a_panel_with_another_layer_count_is_refused_by_every_output() {
+        let (mut s, pi) = outgrown();
+        let dir = std::env::temp_dir().join(format!("coppercraft-panel-layers-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        for (id, more) in [
+            ("export.gerbers", json!({"dir": dir})),
+            ("export.nc_drill", json!({"dir": dir})),
+            ("export.pick_and_place", json!({"dir": dir})),
+            ("export.pdf.fab_drawing", json!({"path": dir.join("fab.pdf")})),
+            ("export.pdf.assembly", json!({"path": dir.join("asm.pdf")})),
+            ("outjob.run", json!({"dir": dir})),
+            ("reports.test_point_report", json!({"dir": dir})),
+            ("export.ipc2581", json!({"path": dir})),
+            ("export.step", json!({"path": dir})),
+            ("reports.bill_of_materials", json!({})),
+            ("reports.pick_place", json!({})),
+            ("pcb.drc", json!({})),
+            ("design.check", json!({})),
+        ] {
+            let mut v = more;
+            v["board"] = json!(pi);
+            let e = s.run(id, v).map_or_else(|e| e.to_string(), |r| panic!("{id} ran: {r}"));
+            for want in ["`R` has 4 copper layers", "`R Panel` has 2", "pcb.panel.auto", "pcb.stackup"] {
+                assert!(e.contains(want), "{id}: no `{want}` in: {e}");
+            }
+        }
+        assert!(!dir.exists() || std::fs::read_dir(&dir).unwrap().next().is_none(), "a refused output wrote files");
+    }
+
+    #[test]
+    fn placing_a_board_with_another_layer_count_is_refused() {
+        let (mut s, pi) = outgrown();
+        let before = s.project.boards[pi].arrays.clone();
+        let e = s.run("pcb.place.embedded_board", json!({"board": pi, "child": "R"})).unwrap_err().to_string();
+        assert!(e.contains("`R` has 4 copper layers") && e.contains("`R Panel` has 2"), "{e}");
+        assert_eq!(s.project.boards[pi].arrays, before);
+        // Giving the panel the layers by hand is the other way out.
+        s.run("pcb.stackup", json!({"board": pi, "layers": 4})).unwrap();
+        s.run("pcb.place.embedded_board", json!({"board": pi, "child": "R"})).unwrap();
+    }
+
+    #[test]
+    fn auto_panel_takes_the_boards_stack_again() {
+        use coppercraft_model::pcb::{Kind, Layer};
+        let (mut s, pi) = outgrown();
+        s.run("pcb.panel.auto", json!({"board": pi, "cols": 2})).unwrap();
+        assert_eq!(s.project.boards[pi].stack, s.project.boards[0].stack);
+        let flat = coppercraft_model::panel::flatten(&s.project, pi).unwrap();
+        let on = |net: &str| flat.items.iter().find_map(|i| match i.kind {
+            Kind::Track { layer, .. } if i.net.and_then(|n| flat.net_name(n)) == Some(net) => Some(layer),
+            _ => None,
+        });
+        // The track laid by hand on the panel's bottom is still on its bottom.
+        assert_eq!([on("A_2"), on("IN1_2"), on("B_2"), on("HAND")], [0, 1, 3, 3].map(|n| Some(Layer::Copper(n))));
+        let col = coppercraft_gerber::collect(&flat, &coppercraft_gerber::Options::default());
+        assert_eq!(col.copper.len(), 4);
+        s.run("pcb.drc", json!({"board": pi})).unwrap();
+        // Back to 2 layers with hand-laid copper on an inner layer: refused, not moved elsewhere.
+        s.run("pcb.place.line", json!({"board": pi, "layer": 2, "points": [["5mm", "3mm"], ["10mm", "3mm"]], "width": "0.2mm"})).unwrap();
+        let inner: Vec<_> = s.project.boards[0].items.iter().filter(|i| matches!(i.kind, Kind::Track { layer: Layer::Copper(1), .. })).map(|i| i.id).collect();
+        s.project.boards[0].items.retain(|i| !inner.contains(&i.id));
+        s.run("pcb.stackup", json!({"board": 0, "layers": 2})).unwrap();
+        let e = s.run("pcb.panel.auto", json!({"board": pi, "cols": 2})).unwrap_err().to_string();
+        assert!(e.contains("delete or move them first"), "{e}");
+        assert_eq!(s.project.boards[pi].stack.copper_count(), 4);
+    }
+
+    /// Two boards with different mask and paste rules in one panel: each copy's pads keep their own
+    /// board's openings, a pad's own expansion still wins, and the rails follow the panel's rules.
+    #[test]
+    fn copies_keep_their_boards_mask_and_paste_expansion() {
+        use coppercraft_model::geom::{BoardPlacement, Point, mm, pt};
+        use coppercraft_model::pcb::{Board, Component, Expansion, Footprint, Item, Kind, Layer, Pad, PadShape, Rule, RuleKind};
+        let pad = |id: u64, dia: f64, expansion: Expansion| Item {
+            id: coppercraft_model::Id(id),
+            origin: None,
+            net: None,
+            kind: Kind::Pad(Pad { name: "1".into(), at: pt(mm(10.0), mm(10.0)), angle: 0.0, layer: Layer::Copper(0), shape: PadShape::Round, size: pt(mm(dia), mm(dia)), bottom: None, expansion, hole: None, net: None }),
+        };
+        let rules = |b: &mut Board, mask: &str, paste: &str| {
+            for (kind, v) in [(RuleKind::SolderMaskExpansion, mask), (RuleKind::PasteMaskExpansion, paste)] {
+                b.rules.retain(|r| r.kind() != kind);
+                let mut r = Rule::new(kind, "expansion", 1);
+                r.set("EXPANSION", v);
+                b.rules.push(r);
+            }
+        };
+        let mut s = rect_board();
+        s.run("pcb.board.add", json!({"name": "S"})).unwrap();
+        s.run("pcb.outline.rect", json!({"board": 1, "a": [0, 0], "b": ["30mm", "20mm"]})).unwrap();
+        let r = &mut s.project.boards[0];
+        rules(r, "0.1mm", "-0.1mm");
+        r.items.push(pad(9001, 1.0, Expansion::default()).into());
+        r.items.push(pad(9002, 3.0, Expansion { mask: Some(mm(0.01)), paste: None }).into());
+        let b = &mut s.project.boards[1];
+        rules(b, "0.2mm", "-0.2mm");
+        let footprint = Footprint { name: "P".into(), items: vec![pad(9003, 2.2, Expansion::default())], ..Default::default() };
+        let placement = BoardPlacement { at: Point::ZERO, rotation: 0.0, mirror: false };
+        b.components.push(Component { id: coppercraft_model::Id(9004), origin: None, designator: "U1".into(), placement, footprint, params: vec![], unique_id: "u".into(), locked: false }.into());
+        let pi = s.run("pcb.panel.new", json!({"board": 0, "cols": 2})).unwrap()["board"].as_u64().unwrap() as usize;
+        s.run("pcb.place.embedded_board", json!({"board": pi, "child": "S", "at": ["100mm", 0]})).unwrap();
+        let p = &mut s.project.boards[pi];
+        rules(p, "0.35mm", "-0.3mm");
+        p.items.push(pad(9005, 5.0, Expansion::default()).into());
+        let fiducial = p.items.iter().find_map(|i| match &i.kind {
+            Kind::Pad(p) if p.name == "Fiducial" => Some(p.size.x + 2 * p.expansion.mask.unwrap()),
+            _ => None,
+        });
+        let panel_rules = p.rules.clone();
+
+        let flat = coppercraft_model::panel::flatten(&s.project, pi).unwrap();
+        assert_eq!(flat.rules, panel_rules);
+        let dir = std::env::temp_dir().join(format!("coppercraft-panel-mask-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let g = s.run("export.gerbers", json!({"board": pi, "dir": dir})).unwrap();
+        let circles = |layer: &str| {
+            let f = g["files"].as_array().unwrap().iter().map(|f| f.as_str().unwrap()).find(|f| f.contains(layer)).unwrap_or_else(|| panic!("{g}"));
+            let t = std::fs::read_to_string(dir.join(f)).unwrap();
+            let mut v: Vec<i64> = t.lines().filter(|l| l.starts_with("%ADD")).filter_map(|l| l.split_once("C,")?.1.trim_end_matches("*%").parse::<f64>().ok()).map(mm).collect();
+            v.sort();
+            v
+        };
+        // The 1 mm pad and the 3 mm pad with its own mask are on R, the 2.2 mm one on S's part, the
+        // 5 mm one on the panel itself, whose 0.6 mm mouse bites and 2 mm tooling holes
+        // open by its rule too.
+        let mut want: Vec<i64> = [1.2, 3.02, 2.6, 5.7, 1.3, 2.7].map(mm).into();
+        want.push(fiducial.unwrap());
+        want.sort();
+        assert_eq!(circles("F_Mask"), want);
+        assert_eq!(circles("F_Paste"), [0.8, 1.8, 2.8, 4.4].map(mm));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A 2 x 3 panel of the LED board, and the folder to write to.
+    fn six(name: &str) -> (Session, usize, std::path::PathBuf) {
+        let mut s = led();
+        let pi = s.run("pcb.panel.new", json!({"board": 0, "rows": 2, "cols": 3})).unwrap()["board"].as_u64().unwrap() as usize;
+        let dir = std::env::temp_dir().join(format!("coppercraft-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        (s, pi, dir)
+    }
+
+    #[test]
+    fn ipc2581_and_step_cover_every_copy() {
+        let (mut s, pi, dir) = six("panel-ipc");
+        let read = |r: serde_json::Value| std::fs::read_to_string(r["path"].as_str().unwrap()).unwrap();
+        let one = read(s.run("export.ipc2581", json!({"board": 0, "path": dir.join("one.xml")})).unwrap());
+        let x = read(s.run("export.ipc2581", json!({"board": pi, "path": dir.join("panel.xml")})).unwrap());
+        let step = read(s.run("export.step", json!({"board": pi, "path": dir.join("panel.step")})).unwrap());
+        let b = &s.project.boards[0];
+        // Drills: six boards' and the panel's own tooling holes and mouse bites.
+        let drills = |b: &coppercraft_model::pcb::Board| coppercraft_gerber::collect(b, &Default::default()).drills.len();
+        let own = drills(&s.project.boards[pi]);
+        assert!(own > 0);
+        assert_eq!((one.matches("<Hole ").count(), x.matches("<Hole ").count()), (drills(b), 6 * drills(b) + own));
+        assert_eq!(x.matches("<Component ").count(), 6 * b.components.len());
+        for k in 1..=6 {
+            // Copper: every copy has as much on each net as the board.
+            for n in &b.nets {
+                let sets = one.matches(&format!("<Set net=\"{}\"", n.name)).count();
+                assert_eq!(x.matches(&format!("<Set net=\"{}_{k}\"", n.name)).count(), sets, "{}_{k}", n.name);
+                assert!(sets > 0, "{} has no copper", n.name);
+            }
+            for c in &b.components {
+                assert!(x.contains(&format!("\"{}_{k}\"", c.designator)), "IPC-2581 has no {}_{k}", c.designator);
+                assert!(step.contains(&format!("'{}_{k}'", c.designator)), "STEP has no {}_{k}", c.designator);
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The part reports count every copy, as the output job's BOM and pick and place do.
+    #[test]
+    fn reports_on_a_panel_list_every_copy() {
+        let (mut s, pi, _) = six("panel-reports");
+        let n = s.project.boards[0].components.len();
+        let r = s.run("reports.pick_place", json!({"board": pi})).unwrap();
+        assert_eq!(r["rows"].as_array().unwrap().len(), 6 * n, "{r}");
+        let quantity = |s: &mut Session, b: usize| -> u64 {
+            let r = s.run("reports.bill_of_materials", json!({"board": b, "columns": ["Designator", "Quantity"]})).unwrap();
+            r["rows"].as_array().unwrap().iter().map(|r| r[1].as_u64().or_else(|| r[1].as_str()?.parse().ok()).unwrap()).sum()
+        };
+        assert_eq!((quantity(&mut s, 0), quantity(&mut s, pi)), (n as u64, 6 * n as u64));
+        for id in ["reports.pick_place", "reports.bill_of_materials"] {
+            assert!(s.run(id, json!({"board": 7})).unwrap_err().to_string().contains("there is no board 7"));
+        }
+    }
+
+    #[test]
+    fn a_kicad_export_says_a_panels_boards_are_left_out() {
+        let (mut s, pi, dir) = six("panel-kicad");
+        let w = s.run("export.kicad", json!({"dir": dir})).unwrap()["warnings"].clone();
+        let name = &s.project.boards[pi].name;
+        let named: Vec<&str> = w.as_array().unwrap().iter().filter_map(|w| w.as_str()).filter(|w| w.contains(&format!("`{name}`"))).collect();
+        assert!(named.len() == 1 && named[0].contains("export.gerbers"), "{w}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The panel took the board's rules when it was made; the board's mask rule has changed since.
+    #[test]
+    fn a_boards_new_mask_rule_reaches_its_panel() {
+        use coppercraft_model::pcb::{Kind, RuleKind};
+        let mut s = rect_board();
+        s.run("pcb.place.pad", json!({"board": 0, "at": ["10mm", "10mm"], "size": ["1.5mm", "1.5mm"], "layer": "top", "shape": "round"})).unwrap();
+        let pi = s.run("pcb.panel.new", json!({"board": 0, "cols": 2})).unwrap()["board"].as_u64().unwrap() as usize;
+        let b = &mut s.project.boards[0];
+        b.rules.retain(|r| r.kind() != RuleKind::SolderMaskExpansion);
+        let mut r = coppercraft_model::pcb::Rule::new(RuleKind::SolderMaskExpansion, "mask", 1);
+        r.set("EXPANSION", "0.17mm");
+        b.rules.push(r);
+        s.run("pcb.panel.auto", json!({"board": pi, "cols": 2})).unwrap();
+        let dir = std::env::temp_dir().join(format!("coppercraft-panel-newmask-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let g = s.run("export.gerbers", json!({"board": pi, "dir": dir})).unwrap();
+        let f = g["files"].as_array().unwrap().iter().map(|f| f.as_str().unwrap()).find(|f| f.contains("F_Mask")).unwrap();
+        let t = std::fs::read_to_string(dir.join(f)).unwrap();
+        assert!(t.contains("C,1.840000") && !s.project.boards[pi].items.iter().any(|i| matches!(&i.kind, Kind::Pad(p) if p.size.x == 1_500_000)), "{t}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

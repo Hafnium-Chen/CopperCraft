@@ -75,6 +75,27 @@ fn errors_are_results_that_say_what_to_do() {
     assert_eq!(r["isError"], true);
 }
 
+/// A panel that cannot be drawn with its boards says why, instead of a picture without them.
+#[test]
+fn a_screenshot_of_a_panel_with_the_wrong_layers_says_so() {
+    let mut s = server(None, false).unwrap();
+    let steps = json!([
+        {"command": "pcb.board.add", "params": {"name": "R"}},
+        {"command": "pcb.outline.rect", "params": {"board": 0, "a": [0, 0], "b": ["30mm", "20mm"]}},
+        {"command": "pcb.panel.new", "params": {"board": 0, "cols": 2}},
+        {"command": "pcb.stackup", "params": {"board": 0, "layers": 4}},
+    ]);
+    let r = rpc(&mut s, 1, "tools/call", json!({"name": "run_script", "arguments": {"steps": steps}}));
+    assert_ne!(r["isError"], true, "{r}");
+    for (n, extra) in [json!({}), json!({"view3d": "iso", "size": 300})].into_iter().enumerate() {
+        let mut a = extra;
+        a["doc"] = json!("board:1");
+        let r = rpc(&mut s, 2 + n as i64, "tools/call", json!({"name": "screenshot", "arguments": a}));
+        assert_eq!(r["isError"], true, "a picture came back");
+        assert!(text(&r).as_str().unwrap().contains("4 copper layers"), "{r}");
+    }
+}
+
 #[test]
 fn every_command_example_passes_its_own_schema() {
     let mut t = CoppercraftTools::new(Session::default());
@@ -104,4 +125,17 @@ fn project_flag_saves_where_it_points() {
     let mut again = server(Some(&path), true).unwrap();
     assert_eq!(again.tools().session.project.sheets.len(), 1);
     std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn a_sheet_picture_keeps_lower_case() {
+    let picture = |value: &str| {
+        let mut s = server(None, false).unwrap();
+        call(&mut s, 1, "call_command", json!({"id": "sch.sheet.add", "params": {"name": "Main"}}));
+        call(&mut s, 2, "call_command", json!({"id": "sch.place.text", "params": {"sheet": 0, "at": ["1000mil", "1000mil"], "text": value}}));
+        render::sheet_png(&s.tools().session.project, 0, 600).unwrap()
+    };
+    for (lower, upper) in [("1m", "1M"), ("R\n4k7", "R\n4K7")] {
+        assert!(picture(lower) != picture(upper), "{lower:?} draws as {upper:?}");
+    }
 }

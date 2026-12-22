@@ -366,6 +366,8 @@ impl Shell {
                 _ => {}
             }
         }
+        // A new part's library is beside the project file, so an unsaved project is saved first.
+        save_project |= self.session.path.is_none() && parts.iter().any(|p| !self.session.part_files.contains_key(p));
         if save_project {
             self.dispatch("app.save_project");
             self.update_document_changes();
@@ -500,5 +502,22 @@ mod tests {
         shell.dispatch("app.close_all_documents");
         assert!(shell.home.active);
         assert!(shell.pn_none_open());
+    }
+
+    #[test]
+    fn a_project_with_no_documents_does_not_panic_the_panels_or_view_commands() {
+        let ctx = egui::Context::default();
+        let mut shell = Shell::new(&ctx, None);
+        shell.home.active = false;
+        shell.session.project.sheets.clear();
+        shell.session.project.boards.clear();
+        shell.rebuild_docs();
+        assert!(shell.docs.is_empty());
+        for c in ["view.zoom_in", "view.zoom_out", "view.zoom_fit", "view.fit_board", "view.fit_document", "window.next_document", "window.previous_document"] {
+            shell.dispatch(c);
+        }
+        let screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 800.0)));
+        let mut out = ctx.run_ui(egui::RawInput { screen_rect, ..Default::default() }, |ui| shell.properties(ui));
+        out.textures_delta.clear();
     }
 }

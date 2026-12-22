@@ -22,6 +22,9 @@ pub struct Page {
     pub width: f32,
     pub height: f32,
     content: String,
+    /// The layer (optional content group) being written, and every layer used.
+    layer: Option<&'static str>,
+    layers: BTreeSet<&'static str>,
     /// Opacities used, each a graphics state in the page's resources.
     alphas: BTreeSet<u8>,
     /// Pictures, each an image XObject `/Im<n>` with its opacity as a soft mask.
@@ -133,19 +136,7 @@ struct Image {
     alpha: Vec<u8>,
 }
 
-fn hex(bytes: &[u8]) -> String {
-    let mut o = String::with_capacity(bytes.len() * 2 + bytes.len() / 40 + 2);
-    for (i, b) in bytes.iter().enumerate() {
-        let _ = write!(o, "{b:02X}");
-        if i % 40 == 39 {
-            o.push('\n');
-        }
-    }
-    o.push('>');
-    o
-}
-
-fn rgb(c: u32) -> (f32, f32, f32) {
+fn unpack(c: u32) -> (f32, f32, f32) {
     (((c >> 16) & 0xFF) as f32 / 255.0, ((c >> 8) & 0xFF) as f32 / 255.0, (c & 0xFF) as f32 / 255.0)
 }
 
@@ -158,6 +149,11 @@ pub fn text_width(s: &str, size: f32, bold: bool) -> f32 {
 pub fn text_width_in(s: &str, size: f32, style: &Style) -> f32 {
     let f = style.face();
     crate::pdffont::advance(f.data, s) / 1000.0 * size
+}
+
+/// A PDF name for a layer: letters and digits only.
+fn layer_key(name: &str) -> String {
+    format!("L_{}", name.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect::<String>())
 }
 
 /// Encode ASCII as a literal PDF text string and other text as UTF-16BE with a byte-order mark.
@@ -205,6 +201,27 @@ impl Page {
         Page { width: size.0, height: size.1, ..Page::default() }
     }
 
+    /// Everything drawn from here on belongs to the layer `name` (a reader can hide it); `None`
+    /// is the page itself. Staying on the open layer writes nothing.
+    pub fn layer(&mut self, name: Option<&'static str>) {
+        if self.layer == name {
+            return;
+        }
+        if self.layer.take().is_some() {
+            self.content.push_str("EMC\n");
+        }
+        if let Some(n) = name {
+            self.layers.insert(n);
+            let _ = writeln!(self.content, "/OC /{} BDC", layer_key(n));
+            self.layer = Some(n);
+        }
+    }
+
+    /// The content stream, with any layer still open closed.
+    fn finished(&self) -> String {
+        if self.layer.is_some() { format!("{}EMC\n", self.content) } else { self.content.clone() }
+    }
+
     /// Put the drawing on a page of `size`, centred inside `margin` points on every side: scaled
     /// by `scale` (1.0 is its own size), or as large as fits when `None`. Links and notes move with it.
     pub fn place(&mut self, size: (f32, f32), margin: f32, scale: Option<f32>) {
@@ -238,6 +255,10 @@ impl Page {
             t.join(" ")
         }).collect();
         self.content = lines.join("\n");
+        for px in self.images.iter_mut().flat_map(|im| im.rgb.chunks_exact_mut(3)) {
+            let [r, g, b] = [px[0], px[1], px[2]].map(|v| f32::from(v) / 255.0);
+            px.fill((tone(r, g, b, mono) * 255.0).round() as u8);
+        }
     }
 
     fn alpha(&mut self, a: u8) {
@@ -265,7 +286,7 @@ impl Page {
         if paths.iter().all(|p| p.is_empty()) {
             return;
         }
-        let (r, g, b) = rgb(colour);
+        let (r, g, b) = unpack(colour);
         let _ = write!(self.content, "q {r:.3} {g:.3} {b:.3} RG {width:.3} w 1 J 1 j ");
         self.alpha(alpha);
         for p in paths.iter().filter(|p| !p.is_empty()) {
@@ -279,7 +300,7 @@ impl Page {
         if rings.iter().all(|p| p.len() < 3) {
             return;
         }
-        let (r, g, b) = rgb(colour);
+        let (r, g, b) = unpack(colour);
         let _ = write!(self.content, "q {r:.3} {g:.3} {b:.3} rg ");
         self.alpha(alpha);
         for p in rings.iter().filter(|p| p.len() >= 3) {
@@ -319,7 +340,7 @@ impl Page {
     }
 
     pub fn disc(&mut self, c: Xy, r: f32, colour: u32, alpha: u8) {
-        let (cr, cg, cb) = rgb(colour);
+        let (cr, cg, cb) = unpack(colour);
         let _ = write!(self.content, "q {cr:.3} {cg:.3} {cb:.3} rg ");
         self.alpha(alpha);
         self.circle_path(c, r);
@@ -327,7 +348,7 @@ impl Page {
     }
 
     pub fn ring(&mut self, c: Xy, r: f32, width: f32, colour: u32) {
-        let (cr, cg, cb) = rgb(colour);
+        let (cr, cg, cb) = unpack(colour);
         let _ = write!(self.content, "q {cr:.3} {cg:.3} {cb:.3} RG {width:.3} w ");
         self.circle_path(c, r);
         self.content.push_str("S Q\n");
@@ -339,7 +360,7 @@ impl Page {
             self.fill(&[&pts], c, 255);
         }
         if let Some((width, c)) = stroke {
-            let (r, g, b) = rgb(c);
+            let (r, g, b) = unpack(c);
             let _ = writeln!(self.content, "q {r:.3} {g:.3} {b:.3} RG {width:.3} w 0 J 0 j {x:.2} {y:.2} {w:.2} {h:.2} re S Q");
         }
     }
@@ -398,7 +419,7 @@ impl Page {
             hex
         });
         let k = if f.synth_italic { 12.0f32.to_radians().tan() } else { 0.0 };
-        let (r, g, b) = rgb(colour);
+        let (r, g, b) = unpack(colour);
         let (x, y) = at;
         let tm = format!("{cs:.4} {sn:.4} {:.4} {:.4} {x:.2} {y:.2} Tm", k * cs - sn, k * sn + cs);
         if f.synth_bold {
@@ -408,8 +429,6 @@ impl Page {
         }
     }
 
-    /// A PNG fitted into the box at `at` (bottom left) of size `size`, centred and keeping its
-    /// shape; false when it does not decode. Pictures over 1000 pixels are sampled down.
     /// A hover note over the rectangle with these corners (any order).
     pub fn note(&mut self, a: Xy, b: Xy, title: &str, text: &str) {
         let (left, bottom, right, top) = (a.0.min(b.0), a.1.min(b.1), a.0.max(b.0), a.1.max(b.1));
@@ -442,21 +461,25 @@ impl Page {
         self.links.push(Link { rect: (a.0.min(b.0), a.1.min(b.1), a.0.max(b.0), a.1.max(b.1)), to });
     }
 
+    /// A PNG fitted into the box at `at` (bottom left) of size `size`, centred and keeping its
+    /// shape, at full resolution; false when it does not decode.
     pub fn png(&mut self, png: &[u8], at: Xy, size: Xy) -> bool {
+        self.png_box(png, at, size, true)
+    }
+
+    /// A PNG in the box at `at` (bottom-left) of `size`: fitted and centred when `keep_aspect`,
+    /// else stretched to fill it.
+    pub fn png_box(&mut self, png: &[u8], at: Xy, size: Xy, keep_aspect: bool) -> bool {
         let Ok(pm) = tiny_skia::Pixmap::decode_png(png) else { return false };
-        let (pw, ph) = (pm.width(), pm.height());
-        let step = pw.max(ph).div_ceil(1000).max(1);
-        let (w, h) = (pw.div_ceil(step), ph.div_ceil(step));
+        let (w, h) = (pm.width(), pm.height());
         let (mut rgb, mut alpha) = (Vec::with_capacity((w * h * 3) as usize), Vec::with_capacity((w * h) as usize));
-        for y in 0..h {
-            for x in 0..w {
-                let c = pm.pixel(x * step, y * step).expect("inside the picture").demultiply();
-                rgb.extend([c.red(), c.green(), c.blue()]);
-                alpha.push(c.alpha());
-            }
+        for px in pm.pixels() {
+            let c = px.demultiply();
+            rgb.extend([c.red(), c.green(), c.blue()]);
+            alpha.push(c.alpha());
         }
-        let k = (size.0 / pw as f32).min(size.1 / ph as f32);
-        let (dw, dh) = (pw as f32 * k, ph as f32 * k);
+        let k = (size.0 / w as f32).min(size.1 / h as f32);
+        let (dw, dh) = if keep_aspect { (w as f32 * k, h as f32 * k) } else { size };
         let (x, y) = (at.0 + (size.0 - dw) / 2.0, at.1 + (size.1 - dh) / 2.0);
         let _ = writeln!(self.content, "q {dw:.3} 0 0 {dh:.3} {x:.2} {y:.2} cm /Im{} Do Q", self.images.len());
         self.images.push(Image { w, h, rgb, alpha });
@@ -635,7 +658,7 @@ impl Doc {
         Doc { title: title.into(), pages: vec![], outline: vec![] }
     }
 
-    /// The file's bytes: PDF 1.4, page streams compressed, with a cross-reference table.
+    /// The file's bytes: PDF 1.5, page streams compressed, with a cross-reference table.
     pub fn to_bytes(&self) -> Vec<u8> {
         // Objects: 1 catalog, 2 page tree, 3 the fonts' resource dictionary, 4 the procedure sets,
         // 5 info, then a page and its content each, then each picture and its soft mask, the
@@ -649,10 +672,20 @@ impl Doc {
         let n_images: usize = self.pages.iter().map(|p| p.images.len() * 2).sum();
         let n_links: usize = self.pages.iter().map(|p| p.links.len() + p.notes.len()).sum();
         let outline_root = 6 + 2 * n + n_images + n_links;
-        if self.outline.is_empty() {
-            objs.push("<< /Type /Catalog /Pages 2 0 R >>".into());
+        // Layers (optional content groups) follow the bookmarks; each is a toggle in the reader.
+        let layer_names: BTreeSet<&'static str> = self.pages.iter().flat_map(|p| p.layers.iter().copied()).collect();
+        let ocg_base = outline_root + if self.outline.is_empty() { 0 } else { outline_size(&self.outline) + 1 };
+        let ocg_ref = |name: &str| ocg_base + layer_names.iter().position(|l| *l == name).expect("a used layer");
+        let oc = if layer_names.is_empty() {
+            String::new()
         } else {
-            objs.push(format!("<< /Type /Catalog /Pages 2 0 R /Outlines {outline_root} 0 R /PageMode /UseOutlines >>"));
+            let all: String = (0..layer_names.len()).map(|i| format!("{} 0 R ", ocg_base + i)).collect();
+            format!(" /OCProperties << /OCGs [{all}] /D << /Order [{all}] /ON [{all}] >> >>")
+        };
+        if self.outline.is_empty() {
+            objs.push(format!("<< /Type /Catalog /Pages 2 0 R{oc} >>"));
+        } else {
+            objs.push(format!("<< /Type /Catalog /Pages 2 0 R /Outlines {outline_root} 0 R /PageMode /UseOutlines{oc} >>"));
         }
         objs.push(format!("<< /Type /Pages /Kids [{}] /Count {n} >>", kids.join(" ")));
         // The font dictionary is filled in once the font objects after the rest are numbered.
@@ -667,8 +700,11 @@ impl Doc {
             let mut xobjects = String::new();
             for (k, im) in p.images.iter().enumerate() {
                 let _ = write!(xobjects, "/Im{k} {next_image} 0 R ");
-                images.push(format!("<< /Type /XObject /Subtype /Image /Width {} /Height {} /ColorSpace /DeviceRGB /BitsPerComponent 8 /SMask {} 0 R /Filter /ASCIIHexDecode /Length {} >>\nstream\n{}\nendstream", im.w, im.h, next_image + 1, im.rgb.len() * 2 + im.rgb.len() / 40 + 2, hex(&im.rgb)));
-                images.push(format!("<< /Type /XObject /Subtype /Image /Width {} /Height {} /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /ASCIIHexDecode /Length {} >>\nstream\n{}\nendstream", im.w, im.h, im.alpha.len() * 2 + im.alpha.len() / 40 + 2, hex(&im.alpha)));
+                let (rgb, alpha) = (deflate(&im.rgb), deflate(&im.alpha));
+                bin.insert(next_image - 1, rgb.clone());
+                bin.insert(next_image, alpha.clone());
+                images.push(format!("<< /Type /XObject /Subtype /Image /Width {} /Height {} /ColorSpace /DeviceRGB /BitsPerComponent 8 /SMask {} 0 R /Filter /FlateDecode /Length {} >>", im.w, im.h, next_image + 1, rgb.len()));
+                images.push(format!("<< /Type /XObject /Subtype /Image /Width {} /Height {} /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /FlateDecode /Length {} >>", im.w, im.h, alpha.len()));
                 next_image += 2;
             }
             let gs: String = p.alphas.iter().map(|a| format!("/A{a} << /CA {0:.3} /ca {0:.3} >> ", f32::from(*a) / 255.0)).collect();
@@ -687,14 +723,16 @@ impl Doc {
                 let _ = write!(refs, "{next_annot} 0 R ");
                 next_annot += 1;
             }
+            let props: String = p.layers.iter().map(|l| format!("/{} {} 0 R ", layer_key(l), ocg_ref(l))).collect();
+            let props = if props.is_empty() { String::new() } else { format!(" /Properties << {props}>>") };
             let annots_key = if refs.is_empty() { String::new() } else { format!(" /Annots [{refs}]") };
             objs.push(format!(
-                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {:.2} {:.2}] /Resources << /Font 3 0 R /ProcSet 4 0 R /ExtGState << {gs}>> /XObject << {xobjects}>> >> /Contents {} 0 R{annots_key} >>",
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {:.2} {:.2}] /Resources << /Font 3 0 R /ProcSet 4 0 R /ExtGState << {gs}>> /XObject << {xobjects}>>{props} >> /Contents {} 0 R{annots_key} >>",
                 p.width,
                 p.height,
                 7 + 2 * i
             ));
-            let packed = deflate(format!("{}\n", p.content).as_bytes());
+            let packed = deflate(format!("{}\n", p.finished()).as_bytes());
             bin.insert(objs.len(), packed.clone());
             objs.push(format!("<< /Length {} /Filter /FlateDecode >>", packed.len()));
         }
@@ -706,6 +744,9 @@ impl Doc {
             let last = root + 1 + (outline_size(&self.outline) - 1 - outline_size(&self.outline[self.outline.len() - 1].children));
             objs.push(format!("<< /Type /Outlines /First {} 0 R /Last {last} 0 R /Count {} >>", root + 1, outline_visible(&self.outline)));
             outline_items(&self.outline, root, root + 1, &page_obj, &mut objs);
+        }
+        for l in &layer_names {
+            objs.push(format!("<< /Type /OCG /Name {} >>", pdf_string(l)));
         }
         // The fonts: each face's subset holds every character any page set in it.
         let mut used: BTreeMap<&'static str, (Face, BTreeSet<char>)> = BTreeMap::new();
@@ -759,7 +800,7 @@ impl Doc {
         }
         fonts.push_str(">>");
         objs[2] = fonts;
-        let mut out = b"%PDF-1.4\n%\xE2\xE3\xCF\xD3\n".to_vec();
+        let mut out = b"%PDF-1.5\n%\xE2\xE3\xCF\xD3\n".to_vec();
         let mut offsets = vec![];
         for (i, o) in objs.iter().enumerate() {
             offsets.push(out.len());
@@ -798,6 +839,20 @@ mod tests {
     }
 
     #[test]
+    fn layers_are_optional_content_groups_a_reader_can_hide() {
+        let mut d = Doc::new("Layers");
+        let mut p = Page::new(A4_PORTRAIT);
+        p.layer(Some("Wires"));
+        p.stroke(&[&[(0.0, 0.0), (10.0, 0.0)]], false, 1.0, 0, 255);
+        p.layer(Some("Net Labels"));
+        p.layer(None);
+        d.pages.push(p);
+        let s = String::from_utf8_lossy(&d.to_bytes()).to_string();
+        assert!(s.contains("/OCProperties") && s.contains("/Type /OCG /Name (Wires)") && s.contains("/Type /OCG /Name (Net Labels)"), "{s}");
+        assert!(s.contains("/Properties << /L_Net_Labels") && s.contains("/L_Wires"), "{s}");
+    }
+
+    #[test]
     fn bookmarks_and_links_are_outline_and_annotation_objects() {
         let mut d = Doc::new("Nav");
         let mut p0 = Page::new(A4_PORTRAIT);
@@ -831,9 +886,11 @@ mod tests {
         assert!(p.content.contains("q 30.000 0 0 20.000 10.00 15.00 cm /Im0 Do Q"), "{}", p.content);
         let mut d = Doc::new("Logo");
         d.pages.push(p);
-        let s = String::from_utf8_lossy(&d.to_bytes()).to_string();
+        let bytes = d.to_bytes();
+        let s = String::from_utf8_lossy(&bytes).to_string();
         assert!(s.contains("/XObject << /Im0 8 0 R >>") && s.contains("/Width 3 /Height 2") && s.contains("/SMask 9 0 R"), "{s}");
-        assert!(s.contains("FF0000FF0000FF0000"));
+        let red = deflate(&[255, 0, 0].repeat(6));
+        assert!(bytes.windows(red.len()).any(|w| w == red), "the pixels, deflated");
     }
 
     #[test]
@@ -846,7 +903,7 @@ mod tests {
         d.pages.push(p);
         let b = d.to_bytes();
         let s = String::from_utf8_lossy(&b);
-        assert!(s.starts_with("%PDF-1.4") && s.ends_with("%%EOF\n"));
+        assert!(s.starts_with("%PDF-1.5") && s.ends_with("%%EOF\n"));
         let s = text(&b);
         assert!(s.contains("/A128 << /CA 0.502") && (s.contains("/LiberationSans-Bold ") || s.contains("/Arial-BoldMT ")) && s.contains("/Subtype /Type0"), "{s}");
         // The xref offsets point at their objects.

@@ -218,6 +218,7 @@ fn anchor(i: &sch::Item) -> Option<Point> {
         sch::Kind::Text(t) => t.at,
         sch::Kind::Shape(sh) => sh.bbox().min,
         sch::Kind::TextFrame(f) => f.a,
+        sch::Kind::Image(m) => m.a,
         sch::Kind::ParameterSet(p) => p.at,
         sch::Kind::CompileMask { a, .. } => *a,
         sch::Kind::Blanket(b) => b.points.first().copied().unwrap_or_default(),
@@ -288,8 +289,8 @@ mod tests {
 
     /// A symbol whose origin is 30 mil off its pins (as imported symbols often are).
     fn odd_symbol() -> sch::Symbol {
-        let pin = |n: &str, x: Coord| sch::Pin { number: n.into(), name: n.into(), at: pt(x, 30 * MIL), length: 0, angle: 0.0, electrical: sch::PinType::Passive, hidden: false, part: 0 };
-        sch::Symbol { pins: vec![pin("1", -130 * MIL), pin("2", 270 * MIL)], shapes: vec![] }
+        let pin = |n: &str, x: Coord| sch::Pin { number: n.into(), name: n.into(), at: pt(x, 30 * MIL), length: 0, angle: 0.0, electrical: sch::PinType::Passive, hidden: false, hide_number: false, hide_name: false, part: 0, number_size: 0, name_size: 0 };
+        sch::Symbol { pins: vec![pin("1", -130 * MIL), pin("2", 270 * MIL)], shapes: vec![], styles: vec![] }
     }
 
     #[test]

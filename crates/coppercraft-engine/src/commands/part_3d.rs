@@ -1,0 +1,508 @@
+//! 3D for library parts: the extruded bodies of a footprint (Altium's component body objects)
+//! and a STEP model kept beside the library, as the PCB library editor's 3D Body tool does.
+//!
+//! A part's model is a file next to its .cclib (`models/<name>.step`), so it is versioned with
+//! the library in git and a part opens anywhere the library does. Update PCB embeds the STEP
+//! file into the board project, so a board does not need the library folder to show it in 3D.
+
+use super::part::{edit, fp_layer, open_part, summary};
+use super::{Len, P};
+use crate::{Command, Error, Result, Session, params};
+use coppercraft_model::geom::{Point, Rect, mm, pt};
+use coppercraft_model::{Model, Param, pcb};
+use coppercraft_parts::Part;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::path::{Path, PathBuf};
+
+pub fn all() -> Vec<&'static Command> {
+    vec![&PART_BODY_ADD, &PART_BODY_SET, &PART_BODY_REMOVE, &PART_MODEL_SET]
+}
+
+fn corners(r: Rect) -> Vec<Point> {
+    vec![r.min, pt(r.max.x, r.min.y), r.max, pt(r.min.x, r.max.y)]
+}
+
+fn pad_box(fp: &pcb::Footprint) -> Rect {
+    fp.items.iter().filter_map(|i| if let pcb::Kind::Pad(p) = &i.kind { Some(coppercraft_parts::tidy::pad_rect(p)) } else { None }).fold(Rect::EMPTY, Rect::union)
+}
+
+/// The bounding box of the tracks on `layers`.
+fn track_box(fp: &pcb::Footprint, layers: &[pcb::Layer]) -> Rect {
+    let mut r = Rect::EMPTY;
+    for i in &fp.items {
+        if let pcb::Kind::Track { layer, a, b, .. } = &i.kind
+            && layers.contains(layer)
+        {
+            r.add(*a);
+            r.add(*b);
+        }
+    }
+    r
+}
+
+/// The outline a body takes when none is given: where `from` says. `auto` is the assembly
+/// drawing (Mechanical 13) if the footprint has one, else the silk outline, else the pads.
+fn outline_from(p: &Part, from: &str) -> Result<Vec<Point>> {
+    let fp = &p.footprint;
+    let assembly = || track_box(fp, &[pcb::Layer::Mechanical(13)]);
+    let silk = || track_box(fp, &[pcb::Layer::TopOverlay]);
+    let r = match from.to_ascii_lowercase().as_str() {
+        "auto" | "" => [assembly(), silk(), pad_box(fp)].into_iter().find(|r| !r.is_empty()).unwrap_or(Rect::EMPTY),
+        "assembly" => assembly(),
+        "silk" => silk(),
+        "pads" => pad_box(fp),
+        "courtyard" => track_box(fp, &[pcb::Layer::COURTYARD]),
+        f => return Err(Error::Refused(format!("`from` is auto, assembly, silk, pads or courtyard, not \"{f}\""))),
+    };
+    if r.is_empty() {
+        return Err(Error::Refused(format!("`{}` has nothing on `{from}` to take the outline from; draw it first (part.graphic.add, part.pad.add), or give `rect` or `outline`", p.id)));
+    }
+    Ok(corners(r))
+}
+
+#[derive(Deserialize, Default)]
+struct Shape {
+    rect: Option<[P; 2]>,
+    outline: Option<Vec<P>>,
+    from: Option<String>,
+}
+
+impl Shape {
+    fn given(&self) -> bool {
+        self.rect.is_some() || self.outline.is_some() || self.from.is_some()
+    }
+    fn resolve(&self, p: &Part) -> Result<Vec<Point>> {
+        match (&self.rect, &self.outline, &self.from) {
+            (Some([a, b]), None, None) => Ok(corners([a.pt(), b.pt()].into_iter().collect())),
+            (None, Some(o), None) if o.len() >= 3 => Ok(o.iter().map(|q| q.pt()).collect()),
+            (None, Some(_), None) => Err(Error::Refused("`outline` needs at least 3 points".into())),
+            (None, None, from) => outline_from(p, from.as_deref().unwrap_or("auto")),
+            _ => Err(Error::Refused("give one of `rect` ([a, b]), `outline` (points) or `from`".into())),
+        }
+    }
+}
+
+fn bodies_json(p: &Part) -> Value {
+    json!(p.footprint.bodies.iter().enumerate().map(|(i, b)| json!({
+        "body": i + 1, "layer": format!("{:?}", b.layer), "height": b.height, "standoff": b.standoff,
+        "points": b.outline.len(), "model": b.model.is_some(), "placement": b.placement,
+    })).collect::<Vec<_>>())
+}
+
+fn body_index(p: &Part, n: Option<usize>) -> Result<usize> {
+    let count = p.footprint.bodies.len();
+    let n = n.unwrap_or(1);
+    if n == 0 || n > count {
+        return Err(Error::Refused(if count == 0 { format!("`{}` has no 3D body; add one with part.body.add", p.id) } else { format!("`{}` has {count} 3D bod{} (numbered from 1), not {n}", p.id, if count == 1 { "y" } else { "ies" }) }));
+    }
+    Ok(n - 1)
+}
+
+cmd!(PART_BODY_ADD, "part.body.add", "Place 3D Body", "Add an extruded 3D body to an open part's footprint, as Altium's Place > 3D Body in the PCB library editor: the package's outline, `height` above the board (from the datasheet's package drawing) and `standoff` (the gap under the body, default 0). The outline is `rect` ([a, b] corners), `outline` (3 or more points), or taken from the footprint with `from`: assembly (Mechanical 13), silk, pads or courtyard; with none of these it is the assembly drawing if there is one, else the silk outline, else the pads. `layer` (default assembly, Mechanical 13) is a mechanical layer. The 3D view, STEP export and the DRC height checks use the body. The part turns Unverified. Returns the `bodies`, numbered from 1.", edits: true,
+    example: json!({"part": "RES-0603-WIDE", "rect": [["-0.8mm", "-0.4mm"], ["0.8mm", "0.4mm"]], "height": "0.45mm"}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        struct A { part: String, height: Len, standoff: Option<Len>, layer: Option<String>, #[serde(flatten)] shape: Shape }
+        let a: A = params("part.body.add", v)?;
+        if a.height.0 <= 0 {
+            return Err(Error::Refused("`height` is the body's height above the board, more than 0 (take it from the datasheet's package drawing)".into()));
+        }
+        let layer = a.layer.as_deref().map(fp_layer).transpose()?.unwrap_or(pcb::Layer::Mechanical(13));
+        let p = edit(s, &a.part)?;
+        let outline = a.shape.resolve(p)?;
+        p.footprint.bodies.push(pcb::Body { model: None, layer, outline, standoff: a.standoff.map_or(0, |l| l.0), height: a.height.0, params: vec![], placement: None, origin: None });
+        let mut out = summary(p);
+        out["bodies"] = bodies_json(p);
+        Ok(out)
+    });
+
+cmd!(PART_BODY_SET, "part.body.set", "3D Body Properties", "Change a 3D body of an open part (`body`, numbered from 1, default 1): `height`, `standoff`, `layer`, the outline (`rect`, `outline` or `from`, as part.body.add), and where its STEP model sits: `offset` ([x, y] of the model origin), `angle` (degrees about Z), `rotation` ([x, y, z] degrees about the model's own axes) and `dz` (height of the model origin above the body's layer). Only the fields you give change. The part turns Unverified.", edits: true,
+    example: json!({"part": "RES-0603-WIDE", "body": 1, "height": "0.5mm", "dz": "0mm"}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        struct A { part: String, body: Option<usize>, height: Option<Len>, standoff: Option<Len>, layer: Option<String>, offset: Option<P>, angle: Option<f64>, rotation: Option<[f64; 3]>, dz: Option<Len>, #[serde(flatten)] shape: Shape }
+        let a: A = params("part.body.set", v)?;
+        if a.height.is_some_and(|h| h.0 <= 0) {
+            return Err(Error::Refused("`height` is more than 0".into()));
+        }
+        let layer = a.layer.as_deref().map(fp_layer).transpose()?;
+        let p = edit(s, &a.part)?;
+        let i = body_index(p, a.body)?;
+        let outline = a.shape.given().then(|| a.shape.resolve(p)).transpose()?;
+        let b = &mut p.footprint.bodies[i];
+        if let Some(h) = a.height { b.height = h.0 }
+        if let Some(h) = a.standoff { b.standoff = h.0 }
+        if let Some(l) = layer { b.layer = l }
+        if let Some(o) = outline { b.outline = o }
+        if a.offset.is_some() || a.angle.is_some() || a.rotation.is_some() || a.dz.is_some() {
+            let mut m = b.placement.unwrap_or_default();
+            if let Some(o) = a.offset { m.offset = o.pt() }
+            if let Some(x) = a.angle { m.angle = x }
+            if let Some(x) = a.rotation { m.rotation = x }
+            if let Some(x) = a.dz { m.dz = x.0 }
+            b.placement = Some(m);
+        }
+        let mut out = summary(p);
+        out["bodies"] = bodies_json(p);
+        Ok(out)
+    });
+
+cmd!(PART_BODY_REMOVE, "part.body.remove", "Remove 3D Body", "Remove a 3D body of an open part (`body`, numbered from 1, default 1). The part turns Unverified.", edits: true,
+    example: json!({"part": "RES-0603-WIDE", "body": 1}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        struct A { part: String, body: Option<usize> }
+        let a: A = params("part.body.remove", v)?;
+        let p = edit(s, &a.part)?;
+        let i = body_index(p, a.body)?;
+        p.footprint.bodies.remove(i);
+        let mut out = summary(p);
+        out["bodies"] = bodies_json(p);
+        Ok(out)
+    });
+
+/// The folder the library holds an open part's models in: beside the file `part.save` writes.
+pub(super) fn library_dir(s: &Session, id: &str) -> Option<PathBuf> {
+    super::part_fp::save_path(s, id).and_then(|f| f.parent().map(Path::to_path_buf))
+}
+
+/// Where a part's model file is: `${VAR}` paths expand, relative ones sit beside the library.
+fn resolve(dir: Option<&Path>, model: &str) -> Option<PathBuf> {
+    if model.starts_with("${") {
+        return coppercraft_models::expand(model);
+    }
+    let p = Path::new(model);
+    if p.is_absolute() { Some(p.to_path_buf()) } else { dir.map(|d| d.join(p)) }
+}
+
+fn check_step(path: &Path) -> Result<Vec<u8>> {
+    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+    if ext != "step" && ext != "stp" {
+        return Err(Error::Refused(format!("{} is not a STEP file (.step or .stp); export the model from your CAD tool as STEP AP214 or AP203", path.display())));
+    }
+    let bytes = std::fs::read(path).map_err(|e| Error::Refused(format!("cannot read {}: {e}", path.display())))?;
+    if !bytes.iter().take(64).copied().collect::<Vec<u8>>().windows(12).any(|w| w == b"ISO-10303-21") {
+        return Err(Error::Refused(format!("{} does not start like a STEP file (ISO-10303-21); export it again as STEP", path.display())));
+    }
+    Ok(bytes)
+}
+
+cmd!(PART_MODEL_SET, "part.model.set", "3D Model", "Attach a STEP model to an open part, or remove it (`path` empty). `path` is a .step or .stp file, absolute or relative to the library folder. A file outside the library folder is copied into `<library folder>/models/` (unless `copy` is false), so the model travels with the .cclib in git; the part keeps the path relative to the library. Save the project first so the library folder is known. A `${VAR}` path (a KiCad model folder) is kept as given. Update PCB embeds the model in the board, shown in the 3D view and STEP export; place it with part.body.set (`offset`, `rotation`, `dz`) once the part has a body (part.body.add). The part turns Unverified.", edits: true,
+    example: json!({"part": "RES-0603-WIDE", "path": "models/R_0603.step"}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        struct A { part: String, path: String, #[serde(default = "yes")] copy: bool }
+        fn yes() -> bool { true }
+        let a: A = params("part.model.set", v)?;
+        open_part(s, &a.part)?;
+        let path = a.path.trim();
+        if path.is_empty() {
+            let p = edit(s, &a.part)?;
+            p.model3d.clear();
+            let mut out = summary(p);
+            out["model"] = json!("");
+            return Ok(out);
+        }
+        let dir = library_dir(s, &a.part);
+        let Some(file) = resolve(dir.as_deref(), path) else {
+            return Err(Error::Refused(if path.starts_with("${") { format!("{path} names a folder variable that is not set; set it, or give a path to the file") } else { "save the project first (project.save), so the library folder is known, or give an absolute `path`".into() }));
+        };
+        let bytes = check_step(&file)?;
+        let mut stored = path.to_string();
+        if !path.starts_with("${") {
+            if let Some(dir) = dir.as_deref() {
+                let inside = file.canonicalize().ok().zip(dir.canonicalize().ok()).and_then(|(f, d)| f.strip_prefix(d).ok().map(Path::to_path_buf));
+                match inside {
+                    Some(rel) => stored = rel.to_string_lossy().replace('\\', "/"),
+                    None if a.copy => {
+                        let name = file.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+                        let dest = dir.join("models").join(&name);
+                        if dest.exists() && std::fs::read(&dest).ok().as_deref() != Some(bytes.as_slice()) {
+                            return Err(Error::Refused(format!("{} already holds a different model named {name}; rename the file you are attaching, or attach the one there (`path`: \"models/{name}\")", dir.join("models").display())));
+                        }
+                        std::fs::create_dir_all(dest.parent().unwrap_or(dir)).map_err(|e| Error::Refused(format!("cannot create {}: {e}", dest.display())))?;
+                        std::fs::write(&dest, &bytes).map_err(|e| Error::Refused(format!("cannot write {}: {e}", dest.display())))?;
+                        stored = format!("models/{name}");
+                    }
+                    None => stored = file.to_string_lossy().to_string(),
+                }
+            } else {
+                stored = file.to_string_lossy().to_string();
+            }
+        }
+        let p = edit(s, &a.part)?;
+        p.model3d = stored.clone();
+        let mut out = summary(p);
+        out["model"] = json!(stored);
+        out["bytes"] = json!(bytes.len());
+        if p.footprint.bodies.is_empty() {
+            out["note"] = json!("the part has no 3D body yet: Update PCB adds one around the pads; part.body.add draws it from the package drawing");
+        }
+        Ok(out)
+    });
+
+/// A part's footprint for a board: the library copy, with the part's STEP model embedded in the
+/// project and linked from its first body (one is added around the pads when there is none).
+/// Returns a warning when the model cannot be read; the board then shows a generated body.
+pub fn footprint_with_model(s: &mut Session, part: &Part) -> (pcb::Footprint, Option<String>) {
+    let mut fp = part.footprint.clone();
+    if part.model3d.is_empty() || part.model3d.starts_with("${") || fp.bodies.iter().any(|b| b.model.is_some()) {
+        return (fp, None);
+    }
+    let dir = library_dir(s, &part.id);
+    let Some(path) = resolve(dir.as_deref(), &part.model3d) else {
+        return (fp, Some(format!("{}: 3D model {} is relative to the library folder, which is not known here; the board shows a generated body", part.id, part.model3d)));
+    };
+    let bytes = match check_step(&path) {
+        Ok(b) => b,
+        Err(e) => return (fp, Some(format!("{}: 3D model not used ({e}); the board shows a generated body", part.id))),
+    };
+    let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    let id = match s.project.models.iter().find(|m| m.name == name && m.step == bytes) {
+        Some(m) => m.id,
+        None => {
+            let id = s.project.new_id();
+            s.project.models.push(Model::new(id, name, bytes));
+            id
+        }
+    };
+    link_model(&mut fp, id);
+    (fp, None)
+}
+
+/// Link model `id` from the body that carries it: the one holding a model placement (an imported
+/// body keeps it without the model), else the first, else one added around the pads.
+pub fn link_model(fp: &mut pcb::Footprint, id: coppercraft_model::Id) {
+    let at = fp.bodies.iter().position(|b| b.placement.is_some()).unwrap_or(0);
+    if fp.bodies.is_empty() {
+        let r = pad_box(fp);
+        let outline = if r.is_empty() { vec![] } else { corners(r) };
+        fp.bodies.push(pcb::Body { model: None, layer: pcb::Layer::Mechanical(13), outline, standoff: 0, height: 0, params: vec![], placement: None, origin: None });
+    }
+    fp.bodies[at].model = Some(id);
+}
+
+/// Give a freshly generated footprint a body, as Altium's footprint wizards do: the outline of
+/// its assembly or silk drawing (else its pads) at a height the package name suggests. The height
+/// is an estimate and the body says so; part.body.set puts in the datasheet's number.
+pub fn add_estimated_body(fp: &mut pcb::Footprint) {
+    if !fp.bodies.is_empty() {
+        return;
+    }
+    let r = [track_box(fp, &[pcb::Layer::Mechanical(13)]), track_box(fp, &[pcb::Layer::TopOverlay]), pad_box(fp)].into_iter().find(|r| !r.is_empty());
+    let Some(r) = r else { return };
+    let c = pcb::Component {
+        id: coppercraft_model::Id(0), origin: None, designator: "X".into(),
+        placement: coppercraft_model::geom::BoardPlacement { at: pt(0, 0), rotation: 0.0, mirror: false },
+        footprint: fp.clone(), params: vec![], unique_id: String::new(), locked: false,
+    };
+    let height = coppercraft_3d::bodies::default_height(&c);
+    fp.bodies.push(pcb::Body {
+        model: None, layer: pcb::Layer::Mechanical(13), outline: corners(r), standoff: 0, height: mm(height),
+        params: vec![Param { name: "Source".into(), value: "estimated from the package name; set the datasheet height with part.body.set".into() }],
+        placement: None, origin: None,
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::Session;
+    use serde_json::json;
+
+    const STEP: &[u8] = b"ISO-10303-21;\nHEADER;\nENDSEC;\nDATA;\nENDSEC;\nEND-ISO-10303-21;\n";
+
+    fn project(name: &str) -> (Session, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!("coppercraft-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut s = Session::default();
+        s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
+        s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+        s.run("project.save", json!({"path": dir.join("t.ccprj")})).unwrap();
+        (s, dir)
+    }
+
+    fn part(s: &mut Session) {
+        s.run("part.new", json!({"id": "BOX-1", "prefix": "U"})).unwrap();
+        s.run("part.pin.add", json!({"part": "BOX-1", "at": ["-300mil", "0mil"], "side": "left", "name": "A"})).unwrap();
+        s.run("part.pin.add", json!({"part": "BOX-1", "at": ["300mil", "0mil"], "side": "right", "name": "B"})).unwrap();
+        s.run("part.pad.add", json!({"part": "BOX-1", "at": ["-1mm", "0mm"], "size": ["0.8mm", "0.8mm"], "name": "1"})).unwrap();
+        s.run("part.pad.add", json!({"part": "BOX-1", "at": ["1mm", "0mm"], "size": ["0.8mm", "0.8mm"], "name": "2"})).unwrap();
+    }
+
+    #[test]
+    fn bodies_are_added_changed_and_removed() {
+        let (mut s, dir) = project("part-body");
+        part(&mut s);
+        let e = s.run("part.body.add", json!({"part": "BOX-1", "height": "0mm"})).unwrap_err().to_string();
+        assert!(e.contains("more than 0"), "{e}");
+        // With no outline given it follows the pads, as the part has no assembly drawing.
+        let r = s.run("part.body.add", json!({"part": "BOX-1", "height": "1.2mm", "standoff": "0.1mm"})).unwrap();
+        assert_eq!(r["bodies"][0]["body"], 1);
+        assert_eq!(r["bodies"][0]["points"], 4);
+        let b = &super::open_part(&mut s, "BOX-1").unwrap().footprint.bodies[0];
+        assert_eq!((b.height, b.standoff), (1_200_000, 100_000));
+        assert_eq!(b.outline[0].x, -1_400_000);
+        s.run("part.body.add", json!({"part": "BOX-1", "rect": [["-1mm", "-1mm"], ["1mm", "1mm"]], "height": "2mm", "layer": "mechanical1"})).unwrap();
+        let r = s.run("part.body.set", json!({"part": "BOX-1", "body": 2, "height": "3mm", "dz": "0.2mm", "rotation": [0, 0, 90]})).unwrap();
+        assert_eq!(r["bodies"][1]["height"], 3_000_000);
+        assert!(r["bodies"][1]["placement"]["dz"] == 200_000, "{r}");
+        let e = s.run("part.body.set", json!({"part": "BOX-1", "body": 3, "height": "1mm"})).unwrap_err().to_string();
+        assert!(e.contains("2 3D bodies"), "{e}");
+        assert!(s.run("part.body.add", json!({"part": "BOX-1", "height": "1mm", "from": "assembly"})).unwrap_err().to_string().contains("nothing on `assembly`"));
+        assert!(s.run("part.body.add", json!({"part": "BOX-1", "height": "1mm", "from": "pads", "rect": [[0, 0], [1, 1]]})).unwrap_err().to_string().contains("give one of"));
+        s.run("part.body.remove", json!({"part": "BOX-1", "body": 1})).unwrap();
+        assert_eq!(super::open_part(&mut s, "BOX-1").unwrap().footprint.bodies.len(), 1);
+        s.run("part.body.remove", json!({"part": "BOX-1"})).unwrap();
+        assert!(s.run("part.body.remove", json!({"part": "BOX-1"})).unwrap_err().to_string().contains("no 3D body"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn update_pcb_embeds_no_model_for_a_part_already_on_the_board() {
+        let (mut s, dir) = project("unused-model");
+        part(&mut s);
+        s.run("part.save", json!({"part": "BOX-1"})).unwrap();
+        s.run("sch.place.part", json!({"sheet": 0, "part": "BOX-1", "at": ["1000mil", "1000mil"]})).unwrap();
+        s.run("sch.tools.annotate", json!({})).unwrap();
+        s.run("pcb.update_from_schematic", json!({})).unwrap();
+        // The part gains a model after it was placed: the placed footprint keeps its own bodies.
+        std::fs::write(dir.join("late.step"), STEP).unwrap();
+        s.run("part.model.set", json!({"part": "BOX-1", "path": "late.step"})).unwrap();
+        s.run("part.save", json!({"part": "BOX-1"})).unwrap();
+        s.run("pcb.update_from_schematic", json!({})).unwrap();
+        assert!(s.project.models.is_empty(), "nothing on the board uses it");
+        // A part that is added gets it.
+        s.run("sch.place.part", json!({"sheet": 0, "part": "BOX-1", "at": ["2000mil", "1000mil"]})).unwrap();
+        s.run("sch.tools.annotate", json!({})).unwrap();
+        s.run("pcb.update_from_schematic", json!({})).unwrap();
+        assert_eq!(s.project.models.len(), 1);
+        let used = s.project.boards[0].components.iter().filter(|c| c.footprint.bodies.iter().any(|b| b.model == Some(s.project.models[0].id))).count();
+        assert_eq!(used, 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_step_model_is_copied_beside_the_library_and_reaches_the_board() {
+        let (mut s, dir) = project("part-model");
+        part(&mut s);
+        let outside = std::env::temp_dir().join(format!("coppercraft-part-model-src-{}", std::process::id()));
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("box.step"), STEP).unwrap();
+        std::fs::write(outside.join("notes.txt"), b"hello").unwrap();
+        let e = s.run("part.model.set", json!({"part": "BOX-1", "path": outside.join("notes.txt")})).unwrap_err().to_string();
+        assert!(e.contains("not a STEP file"), "{e}");
+        std::fs::write(outside.join("fake.step"), b"hello").unwrap();
+        assert!(s.run("part.model.set", json!({"part": "BOX-1", "path": outside.join("fake.step")})).unwrap_err().to_string().contains("ISO-10303-21"));
+        assert!(s.run("part.model.set", json!({"part": "BOX-1", "path": "models/nope.step"})).unwrap_err().to_string().contains("cannot read"));
+        let r = s.run("part.model.set", json!({"part": "BOX-1", "path": outside.join("box.step")})).unwrap();
+        assert_eq!(r["model"], "models/box.step");
+        assert_eq!(std::fs::read(dir.join("models/box.step")).unwrap(), STEP);
+        // Another file with the same name is not silently overwritten.
+        std::fs::write(outside.join("box.step"), b"ISO-10303-21; other").unwrap();
+        assert!(s.run("part.model.set", json!({"part": "BOX-1", "path": outside.join("box.step")})).unwrap_err().to_string().contains("different model"));
+        // The same part from a relative path works and keeps the relative path.
+        let r = s.run("part.model.set", json!({"part": "BOX-1", "path": "models/box.step"})).unwrap();
+        assert_eq!(r["model"], "models/box.step");
+        s.run("part.save", json!({"part": "BOX-1"})).unwrap();
+        assert_eq!(coppercraft_parts::cclib::load(&dir.join("t.cclib")).unwrap()[0].model3d, "models/box.step");
+        // Update PCB puts the model in the board, linked from a body.
+        s.run("sch.place.part", json!({"sheet": 0, "part": "BOX-1", "at": ["1000mil", "1000mil"]})).unwrap();
+        s.run("sch.tools.annotate", json!({})).unwrap();
+        s.run("pcb.update_from_schematic", json!({})).unwrap();
+        assert_eq!(s.project.models.len(), 1);
+        assert_eq!(s.project.models[0].step, STEP);
+        let body = &s.project.boards[0].components[0].footprint.bodies[0];
+        assert_eq!(body.model, Some(s.project.models[0].id));
+        // Clearing the model.
+        let r = s.run("part.model.set", json!({"part": "BOX-1", "path": ""})).unwrap();
+        assert_eq!(r["model"], "");
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&outside);
+    }
+
+    #[test]
+    fn a_model_without_a_body_is_up_to_date_and_is_kept_when_its_file_goes() {
+        let (mut s, dir) = project("part-model-nobody");
+        part(&mut s);
+        let step = dir.join("box.step");
+        std::fs::write(&step, STEP).unwrap();
+        s.run("part.model.set", json!({"part": "BOX-1", "path": step})).unwrap();
+        s.run("part.save", json!({"part": "BOX-1"})).unwrap();
+        s.run("sch.place.part", json!({"sheet": 0, "part": "BOX-1", "at": ["1000mil", "1000mil"]})).unwrap();
+        s.run("sch.tools.annotate", json!({})).unwrap();
+        s.run("pcb.outline.rect", json!({"a": [0, 0], "b": ["30mm", "30mm"]})).unwrap();
+        s.run("pcb.update_from_schematic", json!({})).unwrap();
+        let w = s.run("library.where_used", json!({"part": "BOX-1"})).unwrap();
+        assert_eq!(w["out_of_date"], 0, "{w}");
+        let r = s.run("pcb.tools.update_from_library", json!({})).unwrap();
+        assert_eq!(r["count"], 0, "{r}");
+        // The file goes missing: reloading says so and keeps the board's model.
+        std::fs::remove_file(&step).unwrap();
+        let d = s.project.boards[0].components[0].designator.clone();
+        let name = s.project.boards[0].components[0].footprint.name.clone();
+        let r = s.run("pcb.component.set", json!({"designator": d, "footprint": name})).unwrap();
+        assert!(r["component"]["warnings"][0].as_str().is_some_and(|w| w.contains("box.step") && w.contains("is kept")), "{r}");
+        assert!(s.project.boards[0].components[0].footprint.bodies.iter().any(|b| b.model.is_some()));
+        let r = s.run("pcb.tools.update_footprint_from_library", json!({"designators": [d]})).unwrap();
+        assert_eq!(r["warnings"].as_array().map(Vec::len), Some(1), "{r}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_models_placement_survives_altium_export_and_library_import() {
+        let (mut s, dir) = project("part-altium-model");
+        part(&mut s);
+        let step = dir.join("box.step");
+        std::fs::write(&step, STEP).unwrap();
+        s.run("part.body.add", json!({"part": "BOX-1", "height": "2mm", "standoff": "0.3mm"})).unwrap();
+        s.run("part.body.set", json!({"part": "BOX-1", "body": 1, "offset": ["0.5mm", "-0.25mm"], "angle": 90, "rotation": [90, 0, 180], "dz": "0.2mm"})).unwrap();
+        s.run("part.model.set", json!({"part": "BOX-1", "path": step})).unwrap();
+        s.run("part.save", json!({"part": "BOX-1"})).unwrap();
+        s.run("sch.place.part", json!({"sheet": 0, "part": "BOX-1", "at": ["1000mil", "1000mil"]})).unwrap();
+        s.run("sch.tools.annotate", json!({})).unwrap();
+        s.run("pcb.outline.rect", json!({"a": [0, 0], "b": ["30mm", "30mm"]})).unwrap();
+        s.run("pcb.update_from_schematic", json!({})).unwrap();
+        let out = dir.join("altium");
+        s.run("export.altium", json!({"dir": out})).unwrap();
+        let find = |ext: &str| std::fs::read_dir(&out).unwrap().flatten().map(|e| e.path()).find(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case(ext))).unwrap_or_else(|| panic!("no .{ext} written"));
+        let lib = dir.join("imported.cclib");
+        let r = s.run("library.import.altium", json!({"files": [find("SchDoc"), find("PcbDoc")], "out": lib})).unwrap();
+        assert_eq!(r["imported"], 1, "{r}");
+        assert_eq!(r["models"], 1, "{r}");
+        let part = coppercraft_parts::cclib::load(&lib).unwrap().remove(0);
+        assert!(part.model3d.starts_with("models/") && dir.join(&part.model3d).is_file(), "{}", part.model3d);
+        assert_eq!(std::fs::read(dir.join(&part.model3d)).unwrap(), STEP);
+        let b = &part.footprint.bodies[0];
+        let near = |a: i64, b: i64| (a - b).abs() < 20_000;
+        let mp = b.placement.expect("the model keeps its placement");
+        assert!(near(b.standoff, 300_000) && near(b.height, 2_000_000), "{b:?}");
+        assert!(near(mp.offset.x, 500_000) && near(mp.offset.y, -250_000) && near(mp.dz, 200_000), "{mp:?}");
+        assert!((mp.angle - 90.0).abs() < 0.01 && (mp.rotation[0] - 90.0).abs() < 0.01 && mp.rotation[1].abs() < 0.01 && (mp.rotation[2] - 180.0).abs() < 0.01, "{mp:?}");
+        // Another model under the name the import wants is left alone.
+        let first = dir.join(&part.model3d);
+        std::fs::write(&first, b"ISO-10303-21; mine").unwrap();
+        let r = s.run("library.import.altium", json!({"files": [find("SchDoc"), find("PcbDoc")], "out": lib})).unwrap();
+        assert_eq!(std::fs::read(&first).unwrap(), b"ISO-10303-21; mine", "{r}");
+        let again = coppercraft_parts::cclib::load(&lib).unwrap().remove(0);
+        assert_ne!(again.model3d, part.model3d, "{r}");
+        assert_eq!(std::fs::read(dir.join(&again.model3d)).unwrap(), STEP);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_generated_footprint_comes_with_an_estimated_body() {
+        let (mut s, dir) = project("part-gen-body");
+        s.run("part.new", json!({"id": "IC-8", "prefix": "U"})).unwrap();
+        s.run("part.footprint.generate", json!({"part": "IC-8", "kind": "soic", "dims": {"pins": 8}})).unwrap();
+        let p = super::open_part(&mut s, "IC-8").unwrap();
+        assert_eq!(p.footprint.bodies.len(), 1);
+        let b = &p.footprint.bodies[0];
+        assert!(b.height > 1_000_000 && b.outline.len() == 4 && b.params[0].value.contains("estimated"), "{b:?}");
+        // The datasheet's height replaces the estimate.
+        s.run("part.body.set", json!({"part": "IC-8", "height": "1.55mm"})).unwrap();
+        assert_eq!(super::open_part(&mut s, "IC-8").unwrap().footprint.bodies[0].height, 1_550_000);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
