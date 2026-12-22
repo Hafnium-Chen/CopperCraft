@@ -131,7 +131,7 @@ It also names parts with a special Altium type (such as No BOM), which come in a
    `project.variant.set_param {"variant": "Lite", "designator": "R1", "name": "Value", "value": "4k7"}` (an empty value
    removes the change), or `project.variant.alternate {"designator": "U2", "part": "<library id>"}` fits another library
    part with the same footprint: its value, description and order fields (MPN, Manufacturer, LCSC, Supplier and their part numbers) go to
-   that variant's BOM. An alternate with no value shows the Comment the variant gives it, or its library id. A Comment the variant changes without a Value is shown as the value, as Altium variants do. `design.check` looks at the active variant's alternates in place of the parts they replace, so one with no MPN means not ready; parts the variant does not fit need none. A description or order field it lacks is empty there, never the original part's, and
+   that variant's BOM. An alternate with no value shows the Comment the variant gives it, or its library id. A Comment the variant changes without a Value is shown as the value, as Altium variants do. `design.check` looks at the active variant's alternates in place of the parts they replace, so one with no MPN means not ready; parts the variant does not fit need none, nor do parts with a `DNP` parameter. A description or order field it lacks is empty there, never the original part's, and
    `Verified` is its own status (`no` when it was checked with another footprint than the board has); `warning` says when it has no
    order number, so give it one with `project.variant.set_param`. `"part": ""` goes back to the part itself. An output job builds one variant for all its outputs or
    one per output, for example a BOM per variant: `outjob.set_variant {"job": "JLCPCB.ccoutjob", "output": "Assembly/BOM",
@@ -139,7 +139,7 @@ It also names parts with a special Altium type (such as No BOM), which come in a
    CSV (also `pick_place` and `component_cross_reference`). Altium-style BOM: `reports.bill_of_materials` takes
    `group_by` (column names, default Comment, Footprint, MPN), `sort` (`["Quantity desc", "Comment"]`), `include_not_fitted` (also lists DNP and variant-unfitted parts, with a Fitted column) and returns `available` (every column and parameter name
    you can ask for); the columns Manufacturer, MPN, Supplier and Supplier PN read same-named parameters (Supplier falls
-   back to LCSC when an LCSC parameter exists). A part with a `DNP` parameter of yes/true/1 is left off. So is one whose Type is Standard (No BOM), Net Tie or Graphical (`sch.set_property {sheet, id, "name": "type", "value": "Standard (No BOM)"}`), but it stays in pick and place. `reports.export_xlsx
+   back to LCSC when an LCSC parameter exists). A part with no Value shows its Comment there, in pick and place and in IPC-2581. A part with a `DNP` parameter of yes/true/1 is left off. So is one whose Type is Standard (No BOM), Net Tie or Graphical (`sch.set_property {sheet, id, "name": "type", "value": "Standard (No BOM)"}`), but it stays in pick and place. `reports.export_xlsx
    {"path": "bom.xlsx"}` writes the same table as an Excel file (same params as the BOM); an output job BOM with
    `"format": "xlsx"` does too. `reports.component_cross_reference {}` lists every part
    with its sheet, footprint, whether it is on the board and whether it is fitted; `reports.report_project_hierarchy {}`

@@ -381,18 +381,9 @@ pub fn write(project: &Project, bi: usize, variant: Option<&str>, when: &str, wa
     let mut index: BTreeMap<(String, String, String), usize> = BTreeMap::new();
     let mut part_of: BTreeMap<String, String> = BTreeMap::new();
     let parts = coppercraft_connect::channels::parts(project).project;
+    let sch = crate::schematic_parts(&parts);
     for comp in &board.components {
-        let mut params = comp.params.clone();
-        if let Some((_, k)) = parts.sch_components().find(|(_, k)| k.designator == comp.designator) {
-            for p in &k.params {
-                if param(&params, &p.name).is_none() {
-                    params.push(p.clone());
-                }
-            }
-        }
-        if let Some(v) = var {
-            v.apply(&comp.designator, &mut params);
-        }
+        let params = crate::built_params(&comp.designator, &comp.params, crate::schematic_part(&sch, &comp.designator), var);
         let get = |n: &str| param(&params, n).unwrap_or("").trim().to_string();
         let (value, mpn) = (get("Value"), get("MPN"));
         let key = (value.clone(), mpn.clone(), comp.footprint.name.clone());

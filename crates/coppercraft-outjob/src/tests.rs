@@ -786,3 +786,35 @@ fn a_bom_without_a_board_gives_an_alternate_part_only_its_own_order_numbers() {
     let lite = String::from_utf8(crate::outputs::bom(&s.project, None, Some("Lite"), &set, &mut vec![]).unwrap()).unwrap();
     assert!(lite.contains("R1,4k7,OWN-1,C98220"), "{lite}");
 }
+
+/// With and without a board: no Value shows the Comment, `=Name` followed. With no Comment
+/// either, or one that leads nowhere, the board's BOM is blank (and warns) and the other names the library part.
+#[test]
+fn a_part_with_only_a_comment_shows_it_with_and_without_a_board() {
+    use serde_json::json;
+    let mut s = coppercraft_engine::Session::default();
+    s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
+    for (i, d) in ["R1", "R2", "R3", "R4"].iter().enumerate() {
+        s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": [format!("{i}000mil"), 0], "designator": d, "value": "1k"})).unwrap();
+        s.run("sch.set_param", json!({"designator": d, "name": "MPN", "value": "OWN"})).unwrap();
+    }
+    for i in &mut s.project.sheets[0].items {
+        if let coppercraft_model::sch::Kind::Component(c) = &mut i.kind {
+            c.params.retain(|p| !["Value", "Comment"].contains(&p.name.as_str()));
+            let comment = match c.designator.as_str() { "R1" => "10k", "R2" => "=MPN", "R3" => "=Value", _ => continue };
+            c.params.push(coppercraft_model::Param { name: "Comment".into(), value: comment.into() });
+        }
+    }
+    s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+    s.run("pcb.update_from_schematic", json!({})).unwrap();
+    let set = BomSettings { columns: ["Designator", "Value"].map(String::from).to_vec(), group: false, ..BomSettings::default() };
+    let bom = |board| {
+        let mut warnings = vec![];
+        (String::from_utf8(crate::outputs::bom(&s.project, board, None, &set, &mut warnings).unwrap()).unwrap(), warnings)
+    };
+    let lib = s.project.sch_components().next().unwrap().1.lib_ref.clone();
+    assert_eq!(bom(None).0, format!("Designator,Value\nR1,10k\nR2,OWN\nR3,{lib}\nR4,{lib}\n"));
+    let (text, warnings) = bom(Some(&*s.project.boards[0]));
+    assert_eq!(text, "Designator,Value\nR1,10k\nR2,OWN\nR3,\nR4,\n");
+    assert!(warnings.iter().any(|w| w.starts_with("no Comment for R3; R4:")), "{warnings:?}");
+}
