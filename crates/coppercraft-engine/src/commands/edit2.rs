@@ -575,6 +575,75 @@ mod tests {
     }
 
     #[test]
+    fn mirror_reflects_board_angles_and_twice_gives_the_original() {
+        use coppercraft_model::geom::{Point, pt};
+        for axis in ["x", "y"] {
+            let mut s = Session::default();
+            s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+            s.run("pcb.place.arc", json!({"board": 0, "layer": "top", "centre": ["10mm", "10mm"], "radius": "2mm", "start": 20, "end": 110, "width": "0.2mm"})).unwrap();
+            let ends = |s: &Session| {
+                let pcb::Kind::Arc { arc, .. } = &s.project.boards[0].items[0].kind else { panic!() };
+                [arc.start, arc.start + arc.sweep].map(|a| arc.centre + pt(arc.radius, 0).rotated(a))
+            };
+            for (i, end) in ends(&s).into_iter().enumerate() {
+                let from = [format!("{}mm", 4 * i), "1mm".into()];
+                s.run("pcb.place.line", json!({"board": 0, "layer": 0, "points": [from, [end.x, end.y]], "width": "0.2mm"})).unwrap();
+            }
+            s.run("pcb.place.fill", json!({"board": 0, "a": ["1mm", "3mm"], "b": ["5mm", "4mm"]})).unwrap();
+            s.run("pcb.place.pad", json!({"board": 0, "at": ["3mm", "6mm"], "size": ["2mm", "1mm"], "shape": "rect", "name": "1"})).unwrap();
+            s.run("pcb.place.dimension", json!({"board": 0, "a": [0, 0], "b": ["25mm", "3mm"], "direction": "horizontal"})).unwrap();
+            for i in &mut s.project.boards[0].items {
+                match &mut i.kind {
+                    pcb::Kind::Fill { angle, .. } => *angle = 30.0,
+                    pcb::Kind::Pad(p) => p.angle = 30.0,
+                    pcb::Kind::Dimension(d) => d.angle = 30.0,
+                    _ => {}
+                }
+            }
+            let before = s.project.boards[0].clone();
+            let value = |s: &Session| s.project.boards[0].items.iter().find_map(|i| match &i.kind { pcb::Kind::Dimension(d) => Some(d.values()[0].round()), _ => None }).unwrap();
+            let measured = value(&s);
+            let items: Vec<Sel> = before.items.iter().map(|i| Sel::Board { board: 0, id: i.id.0 }).collect();
+            s.run("edit.mirror", json!({"items": items, "axis": axis, "about": [0, 0]})).unwrap();
+
+            let flip = |p: Point| if axis == "x" { pt(-p.x, p.y) } else { pt(p.x, -p.y) };
+            let now = ends(&s);
+            let track_ends: Vec<Point> = s.project.boards[0].items.iter().filter_map(|i| match &i.kind { pcb::Kind::Track { b, .. } => Some(*b), _ => None }).collect();
+            assert_eq!(track_ends.len(), 2);
+            for t in track_ends {
+                assert!(now.iter().any(|e| (e.x - t.x).abs() <= 2 && (e.y - t.y).abs() <= 2), "{axis}: the arc left the track at {t:?}: {now:?}");
+            }
+            for i in &s.project.boards[0].items {
+                match &i.kind {
+                    pcb::Kind::Fill { angle, .. } => assert_eq!(*angle, 330.0, "{axis}: fill"),
+                    pcb::Kind::Pad(p) => assert_eq!(p.angle, 330.0, "{axis}: pad"),
+                    _ => {}
+                }
+            }
+            assert_eq!(value(&s), measured, "{axis}: a mirrored dimension measures the same");
+
+            s.run("edit.mirror", json!({"items": items, "axis": axis, "about": [0, 0]})).unwrap();
+            for (a, b) in before.items.iter().zip(&s.project.boards[0].items) {
+                assert_eq!(a.kind, b.kind, "{axis}: twice gives it back");
+            }
+        }
+    }
+
+    #[test]
+    fn mirror_reflects_sheet_arcs() {
+        use coppercraft_model::sch::Shape;
+        let mut s = Session::default();
+        s.run("sch.sheet.add", json!({"name": "S"})).unwrap();
+        s.run("sch.place.drawing_tools.arc", json!({"sheet": 0, "centre": ["1000mil", "1000mil"], "radius": "100mil", "start": 20, "end": 110})).unwrap();
+        let start = |s: &Session| s.project.sheets[0].items.iter().find_map(|i| match &i.kind { sch::Kind::Shape(Shape::Arc { arc, .. }) => Some(arc.start), _ => None }).unwrap();
+        let id = s.project.sheets[0].items.last().unwrap().id.0;
+        for (axis, want) in [("x", 70.0), ("y", 200.0)] {
+            s.run("edit.mirror", json!({"items": [{"in": "sheet", "sheet": 0, "id": id}], "axis": axis})).unwrap();
+            assert_eq!(start(&s), want, "{axis}");
+        }
+    }
+
+    #[test]
     fn select_connected_follows_the_net() {
         let mut s = Session::default();
         s.run("pcb.board.add", json!({"name": "B"})).unwrap();
