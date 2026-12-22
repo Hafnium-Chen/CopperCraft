@@ -962,7 +962,7 @@ mod tests {
         rules(b, "0.2mm", "-0.2mm");
         let footprint = Footprint { name: "P".into(), items: vec![pad(9003, 2.2, Expansion::default())], ..Default::default() };
         let placement = BoardPlacement { at: Point::ZERO, rotation: 0.0, mirror: false };
-        b.components.push(Component { id: coppercraft_model::Id(9004), origin: None, designator: "U1".into(), placement, footprint, params: vec![], unique_id: "u".into(), locked: false }.into());
+        b.components.push(Component { part: Default::default(), id: coppercraft_model::Id(9004), origin: None, designator: "U1".into(), placement, footprint, params: vec![], unique_id: "u".into(), locked: false }.into());
         let pi = s.run("pcb.panel.new", json!({"board": 0, "cols": 2})).unwrap()["board"].as_u64().unwrap() as usize;
         s.run("pcb.place.embedded_board", json!({"board": pi, "child": "S", "at": ["100mm", 0]})).unwrap();
         let p = &mut s.project.boards[pi];

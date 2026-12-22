@@ -292,7 +292,7 @@ pub fn add_estimated_body(fp: &mut pcb::Footprint) {
     }
     let r = [track_box(fp, &[pcb::Layer::Mechanical(13)]), track_box(fp, &[pcb::Layer::TopOverlay]), pad_box(fp)].into_iter().find(|r| !r.is_empty());
     let Some(r) = r else { return };
-    let c = pcb::Component {
+    let c = pcb::Component { part: Default::default(),
         id: coppercraft_model::Id(0), origin: None, designator: "X".into(),
         placement: coppercraft_model::geom::BoardPlacement { at: pt(0, 0), rotation: 0.0, mirror: false },
         footprint: fp.clone(), params: vec![], unique_id: String::new(), locked: false,
