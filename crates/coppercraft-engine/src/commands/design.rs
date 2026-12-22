@@ -314,13 +314,10 @@ cmd!(PCB_UPDATE, "pcb.update_from_schematic", "Update PCB Document", "Bring the 
         });
         let sheet_of: Vec<(usize, usize)> = wants.iter().map(|w| w.block).collect();
         let wanted: Vec<sch::Component> = wants.iter().map(|w| w.part.clone()).collect();
-        let mut footprints = vec![];
+        let mut parts = vec![];
         let mut more_warnings: Vec<String> = vec![];
         for c in &wanted {
-            let part = s.library.get(&c.lib_ref).ok_or_else(|| Error::Refused(format!("{}: part `{}` is not in the library", c.designator, c.lib_ref)))?.clone();
-            let (fp, warning) = super::part_3d::footprint_with_model(s, &part);
-            more_warnings.extend(warning);
-            footprints.push(fp);
+            parts.push(s.library.get(&c.lib_ref).ok_or_else(|| Error::Refused(format!("{}: part `{}` is not in the library", c.designator, c.lib_ref)))?.clone());
         }
         let ids: Vec<coppercraft_model::Id> = wanted.iter().map(|_| s.project.new_id()).collect();
         let b = board_mut(s, a.board)?;
@@ -333,6 +330,14 @@ cmd!(PCB_UPDATE, "pcb.update_from_schematic", "Update PCB Document", "Bring the 
             if !keep { removed.push(c.designator.clone()) }
             keep
         });
+        // Only a part not yet on the board needs a footprint, and so its STEP model read and embedded.
+        let missing: Vec<bool> = wanted.iter().map(|w| !b.components.iter().any(|k| k.designator == w.designator)).collect();
+        let footprints: Vec<Option<pcb::Footprint>> = parts.iter().zip(missing).map(|(part, missing)| missing.then(|| {
+            let (fp, warning) = super::part_3d::footprint_with_model(s, part);
+            more_warnings.extend(warning);
+            fp
+        })).collect();
+        let b = board_mut(s, a.board)?;
         for n in &netlist.nets {
             if b.net(&n.name).is_none() { b.nets.push(pcb::Net { name: n.name.clone() }) }
         }
@@ -346,7 +351,8 @@ cmd!(PCB_UPDATE, "pcb.update_from_schematic", "Update PCB Document", "Bring the 
         let wrap = if area.is_empty() { mm(40.0) } else { area.width().max(mm(30.0)) };
         let (mut x, mut y, mut row_h, mut block) = (x0, if area.is_empty() { 0 } else { area.max.y }, 0, None);
         let mut added = vec![];
-        for ((((c, mut fp), id), sheet), want) in wanted.iter().zip(footprints).zip(ids).zip(sheet_of).zip(&wants) {
+        for ((((c, fp), id), sheet), want) in wanted.iter().zip(footprints).zip(ids).zip(sheet_of).zip(&wants) {
+            let Some(mut fp) = fp else { continue };
             if b.components.iter().any(|k| k.designator == c.designator) { continue }
             for item in &mut fp.items {
                 if let pcb::Kind::Text(t) = &mut item.kind { t.text = t.text.replace(".Designator", &c.designator) }
