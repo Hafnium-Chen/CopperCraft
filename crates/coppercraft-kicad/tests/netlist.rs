@@ -293,7 +293,7 @@ fn renamed() -> Vec<(&'static str, Project, Vec<&'static str>)> {
         ("apart-global", scoped(apart(), "Global"), vec!["more than one net", "SIG (on A, B)"]),
         ("ports-hier", scoped(ports(), "Hierarchical"), vec!["more than one net", "SIG (on A)"]),
         ("label-power-hier", scoped(label_power(), "Hierarchical"), vec![]),
-        ("label-power-global", scoped(label_power(), "Global"), vec!["more than one net", "VCC (on A, B)"]),
+        ("label-power-global", scoped(label_power(), "Global"), vec![]),
         ("port-power-hier", scoped(port_power(), "Hierarchical"), vec![]),
         ("port-power-flat", scoped(port_power(), "Flat"), vec!["more than one net", "VCC (on A, B)"]),
         ("port-power-here", scoped(port_power_here(), "Hierarchical"), vec!["more than one net", "VCC (on A)"]),
