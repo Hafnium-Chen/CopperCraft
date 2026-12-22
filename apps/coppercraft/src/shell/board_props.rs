@@ -44,16 +44,8 @@ fn on(f: u16, i: usize) -> bool {
 }
 
 /// The board item or component at `q` that the filter `f` lets through.
-pub fn pick(b: &pcb::Board, q: Point, tol: Coord, f: u16) -> Option<u64> {
-    if f == ALL {
-        return view::pick_board(b, q, tol);
-    }
-    let mut c = b.clone();
-    c.items.retain(|i| on(f, object_of(&i.kind)));
-    if !on(f, 0) {
-        c.components.clear();
-    }
-    view::pick_board(&c, q, tol)
+pub fn pick(b: &pcb::Board, cache: &view::BoardPickCache, q: Point, tol: Coord, f: u16) -> Option<u64> {
+    view::pick_board_filtered(b, Some(cache), q, tol, on(f, 0), |k| on(f, object_of(k)))
 }
 
 /// Snap Options and Snapping Distance.

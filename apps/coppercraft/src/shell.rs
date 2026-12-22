@@ -218,6 +218,7 @@ pub struct Shell {
     drag_view: Option<(coppercraft_model::geom::Point, coppercraft_model::Project)>,
     /// The active board, ready to draw; rebuilt when the design or the view filters change.
     board_cache: view::BoardCache,
+    board_pick_cache: std::cell::RefCell<view::BoardPickCache>,
     sheet_cache: view::SheetCache,
     /// The last board the ratsnest was worked out for, and its connections.
     rats: Option<(pcb::Board, Vec<coppercraft_drc::Rat>)>,
@@ -312,6 +313,7 @@ impl Shell {
             drag: None,
             drag_view: None,
             board_cache: view::BoardCache::default(),
+            board_pick_cache: Default::default(),
             sheet_cache: view::SheetCache::default(),
             rats: None,
             drc: None,
@@ -394,6 +396,8 @@ impl Shell {
 
     fn reset_project_references(&mut self) {
         self.sheet_cache = Default::default();
+        self.board_cache = Default::default();
+        self.board_pick_cache = Default::default();
         self.cross.netlist = None;
         self.st.hierarchy_parents.clear();
         self.st.symbol_menu = None;
