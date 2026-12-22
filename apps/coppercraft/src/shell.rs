@@ -4,6 +4,7 @@
 
 mod accel;
 mod annotation;
+mod back_annotate;
 mod param_manager;
 mod autopanel;
 mod dev;
@@ -270,6 +271,7 @@ pub struct Shell {
     np: new_project::Dialog,
     /// Schematic annotation preview.
     annotation: Option<annotation::Annotation>,
+    back_annotate: Option<back_annotate::BackAnnotate>,
     param_manager: Option<param_manager::ParamManager>,
     /// Tools > Preferences (shell/prefs.rs).
     prefs_ui: prefs::Dialog,
@@ -342,6 +344,7 @@ impl Shell {
             home: home::State::new(home::at_start(open.is_some())),
             np: Default::default(),
             annotation: None,
+            back_annotate: None,
             param_manager: None,
             prefs_ui: Default::default(),
             be: Default::default(),
@@ -560,6 +563,8 @@ impl Shell {
             }
             "sch.tools.annotate" => return self.show_annotation(annotation::Scope::Unnumbered),
             "sch.tools.annotation.force_annotate_all_schematics" => return self.show_annotation(annotation::Scope::All),
+            "sch.tools.annotation.back_annotate_schematics" => return self.show_back_annotate(false),
+            "sch.tools.annotation.import_component_designators" => return self.show_back_annotate(true),
             "sch.tools.annotate_schematic_quietly" => {
                 self.engine("sch.tools.annotate", json!({}));
                 return;
@@ -1205,6 +1210,7 @@ impl eframe::App for Shell {
         self.new_project_dialog(&ctx);
         self.prefs_dialog(&ctx);
         self.annotation_dialog(&ctx);
+        self.back_annotate_dialog(&ctx);
         self.param_manager_dialog(&ctx);
         if self.home_page(ui) {
             self.finish_key_save(&ctx);

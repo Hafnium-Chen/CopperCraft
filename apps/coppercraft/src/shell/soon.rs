@@ -271,6 +271,8 @@ pub const BUILT: &[&str] = &[
     "edit.select.connected_copper",
     "edit.deselect.all",
     "sch.tools.annotation.reset_schematic_designators",
+    "sch.tools.annotation.back_annotate_schematics",
+    "sch.tools.annotation.import_component_designators",
     "sch.place.parameter",
     "edit.parameter_manager",
     "sch.tools.parameter_manager",

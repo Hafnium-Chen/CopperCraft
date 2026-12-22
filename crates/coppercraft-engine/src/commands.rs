@@ -80,6 +80,7 @@ pub mod via_net;
 mod dim_object;
 mod paste_special;
 mod backanno;
+mod back_annotate;
 mod board;
 mod check;
 pub use check::NO_ERC_RULES;
@@ -186,6 +187,7 @@ pub fn all() -> Vec<&'static Command> {
     v.extend(impedance::all());
     v.extend(paste_special::all());
     v.extend(backanno::all());
+    v.extend(back_annotate::all());
     v.extend(design::all());
     v.extend(docs::all());
     v.extend(board::all());
