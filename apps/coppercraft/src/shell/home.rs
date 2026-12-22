@@ -11,6 +11,8 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 const RECENT_MAX: usize = 10;
+/// How many headlines What's new shows for the running version.
+const HEADLINES: usize = 4;
 const COPPER: Color32 = Color32::from_rgb(0xE8, 0x8D, 0x55);
 const GOLD: Color32 = Color32::from_rgb(0xD6, 0xAF, 0x5F); // "Craft": the brand mark's gold mid-tone
 
@@ -370,7 +372,8 @@ impl Shell {
                 }
                 ui.label(RichText::new(format!("{}  ·  {}", rel.title, rel.date)).size(12.0).color(GOLD));
                 ui.add_space(8.0);
-                for item in &rel.items {
+                // Home shows the first few headlines; the full list is one click away.
+                for item in rel.items.iter().take(if all { usize::MAX } else { HEADLINES }) {
                     news_item(ui, w - 38.0, &item.title, &item.about);
                 }
             }

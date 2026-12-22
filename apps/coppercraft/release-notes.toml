@@ -30,7 +30,3 @@ about = "Smart PDF keeps text searchable in its own font and can add hover notes
 [[release.item]]
 title = "Team part libraries"
 about = "Save a part you made into a team library, commit it and publish it, with the pin editor showing every pin of every unit in one table."
-
-[[release.item]]
-title = "Home page and examples"
-about = "Start from a bundled example board, pick up a recent project, and open the new guides from one place."
