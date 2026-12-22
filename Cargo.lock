@@ -1519,6 +1519,7 @@ dependencies = [
  "coppercraft-gerber",
  "coppercraft-model",
  "coppercraft-models",
+ "coppercraft-pour",
  "coppercraft-render",
  "i_overlay",
  "serde",

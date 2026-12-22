@@ -420,13 +420,15 @@ fn drag_track(s: &mut Session, board: usize, id: u64, d: Point) -> Result<serde_
     let (start, lands) = (a + off, ports(b, &[]));
     let mut new_ends = [a, e];
     let mut joins = vec![];
+    // Only copper is wired: a drawing line meeting an arc or another line's middle joins nothing.
+    let wired = layer.is_copper();
     for (slot, end) in [a, e].into_iter().enumerate() {
         let neighbours: Vec<usize> = (0..b.items.len()).filter(|&j| j != i && matches!(b.items[j].kind, pcb::Kind::Track { layer: l, a: p, b: q, .. } if l == layer && (p == end || q == end))).collect();
         // In a pad or via, or on an arc: none of those stretches, so a new piece joins them.
-        let fixed = lands.iter().any(|p| p.holds(layer, net, end)) || b.items.iter().any(|i| matches!(&i.kind, pcb::Kind::Arc { layer: l, arc, .. } if *l == layer && same_net(i.net, net) && on_arc(arc, end)));
+        let fixed = lands.iter().any(|p| p.holds(layer, net, end)) || wired && b.items.iter().any(|i| matches!(&i.kind, pcb::Kind::Arc { layer: l, arc, .. } if *l == layer && same_net(i.net, net) && on_arc(arc, end)));
         // On the middle of another track of the net: it may slide along that one, not off it.
         let trunks: Vec<(Point, Point)> = b.items.iter().enumerate().filter_map(|(j, item)| match item.kind {
-            pcb::Kind::Track { layer: l, a: p, b: q, .. } if j != i && l == layer && same_net(item.net, net) && p != end && q != end && on_segment(end, (p, q)) => Some((p, q)),
+            pcb::Kind::Track { layer: l, a: p, b: q, .. } if wired && j != i && l == layer && same_net(item.net, net) && p != end && q != end && on_segment(end, (p, q)) => Some((p, q)),
             _ => None,
         }).collect();
         let slide = match neighbours.as_slice() {
@@ -453,7 +455,7 @@ fn drag_track(s: &mut Session, board: usize, id: u64, d: Point) -> Result<serde_
         }
     }
     // Whatever is joined to the middle of the track gets a piece across to where it went.
-    let mid = |q: Point| q != a && q != e && on_segment(q, (a, e));
+    let mid = |q: Point| wired && q != a && q != e && on_segment(q, (a, e));
     let mut tees: Vec<Point> = lands.iter().filter(|p| p.on(layer) && same_net(p.net, net) && mid(p.at)).map(|p| p.at).collect();
     for (_, item) in b.items.iter().enumerate().filter(|(j, item)| *j != i && same_net(item.net, net)) {
         match &item.kind {
@@ -585,7 +587,7 @@ fn drag_board(s: &mut Session, items: &[Sel], d: Point) -> Result<serde_json::Va
                     }
                 }
                 // An arc held at both ends moves whole; held at one, a new piece keeps it on.
-                pcb::Kind::Arc { layer, arc, width } if !arc.is_circle() => {
+                pcb::Kind::Arc { layer, arc, width } if layer.is_copper() && !arc.is_circle() => {
                     let ends = [arc.start_point(), arc.end_point()];
                     match ends.map(|q| goes(*layer, net, q)) {
                         [true, true] => arc.centre = arc.centre + d,
@@ -1093,6 +1095,27 @@ mod board_tests {
         drag(&mut s, via, MM);
         assert!(joined(&s, pt(0, 0), pt(5 * MM, MM)));
         assert!(joined(&s, pt(5 * MM, MM), pt(10 * MM, 0)));
+    }
+
+    #[test]
+    fn a_dragged_drawing_line_gets_no_joining_pieces() {
+        // Silk is drawing, not wiring: an arc, a line's middle or a branch on it is no connection.
+        let mut s = board();
+        // No command draws on silk (imports do): place on copper, then move it all to the overlay.
+        let t = line(&mut s, 0, (0, 0), (5 * MM, 0), "A");
+        line(&mut s, 0, (0, -5 * MM), (0, 5 * MM), "A");
+        let other = line(&mut s, 0, (2 * MM, 0), (2 * MM, 3 * MM), "A");
+        arc(&mut s, (5 * MM, 2 * MM), 270.0, 0.0);
+        for i in &mut s.project.boards[0].items {
+            i.net = None;
+            if let pcb::Kind::Track { layer, .. } | pcb::Kind::Arc { layer, .. } = &mut i.kind {
+                *layer = pcb::Layer::TopOverlay;
+            }
+        }
+        assert_eq!(drag(&mut s, t, -MM)["tracks_added"], 0);
+        // Nor when it goes as part of a selection.
+        let r = s.run("pcb.drag", json!({"items": [{"in": "board", "board": 0, "id": t}, {"in": "board", "board": 0, "id": other}], "dx": 0, "dy": "1mm"})).unwrap();
+        assert_eq!(r["tracks_added"], 0);
     }
 
     #[test]
