@@ -1015,7 +1015,6 @@ fn pours_to_repour(board: &Board, reference: &Board, doc: &PcbDoc, file: &str) -
     }).collect()
 }
 
-/// Patch `doc` so it matches `board`, recording what changed in `report`.
 /// The voids the import made in internal planes from tracks, arcs and fills, by the record each
 /// came from. [`by_origin`] leaves them out, so an edit to one is found here. (Voids from regions
 /// are compared with the other regions.)
@@ -1032,6 +1031,7 @@ fn voids<'a>(b: &'a Board, file: &str) -> BTreeMap<(&'a str, u32), Vec<(Layer, &
     out
 }
 
+/// Patch `doc` so it matches `board`, recording what changed in `report`.
 fn write_board(board: &Board, sheets: &[Shared<Sheet>], doc: &mut PcbDoc, file: &str, report: &mut Report) {
     let mut scratch = Project::new("reference");
     let mut reference = crate::pcb::board(&mut scratch, doc, file, &mut vec![]);

@@ -127,7 +127,7 @@ fn text_on_a_plane_and_a_split_plane_are_warned_about() {
     assert!(!w.iter().any(|w| w.contains("split") || w.contains("negative")), "{w:?}");
 }
 
-/// Whether a region on another net is a void or a split area is not known: it is not guessed.
+/// A region on another net may be a piece of a split plane: a void all the same, and said so.
 #[test]
 fn a_region_on_another_net_is_warned_about_as_a_split_plane() {
     let (_, src) = synthetic("other-net", |doc| {
@@ -140,9 +140,9 @@ fn a_region_on_another_net_is_warned_about_as_a_split_plane() {
     });
     let imp = coppercraft_altium_import::import(&src).unwrap();
     let w = &imp.warnings;
-    assert!(w.iter().any(|w| w.contains("may be a split plane") && w.contains("Internal Plane 1") && w.contains("VCC") && w.contains("do not make fab files")), "{w:?}");
+    assert!(w.iter().any(|w| w.contains("may be a split plane") && w.contains("Internal Plane 1") && w.contains("VCC") && w.contains("unconnected") && w.contains("do not make fab files")), "{w:?}");
     let items = &imp.project.boards[0].items;
-    // The plane's own net: a void like the others. The other net's region stays as it was.
-    assert_eq!(cutouts(items), 3);
-    assert_eq!(items.iter().filter(|i| matches!(i.kind, Kind::Region { kind: RegionKind::Copper, .. }) && i.net.is_some()).count(), 1);
+    // Both are voids like the others, so neither can short anything.
+    assert_eq!(cutouts(items), 4);
+    assert!(!plane_copper(&imp.project.boards[0], pt(nm(700), nm(2350))));
 }
