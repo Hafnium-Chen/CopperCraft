@@ -2,6 +2,7 @@
 //! not tied to one board: component cross reference, project hierarchy and Measure Distance.
 
 use super::P;
+use super::sch_audit::{ORDER_FIELDS, order_value};
 use crate::{Command, Error, Result, params};
 use coppercraft_model::{Project, Variant, sch};
 use serde::Deserialize;
@@ -225,7 +226,7 @@ fn set_override(var: &mut Variant, d: &str, name: &str, value: &str) {
     var.overrides.sort_by_key(|(x, _)| designator_key(x));
 }
 
-cmd!(SET_PARAM, "project.variant.set_param", "Variant Parameter", "Give part `designator` a different parameter value in `variant` (default the active one), as Altium's Variant Management does: `name` such as Comment, Value or MPN, and `value`. An empty `value` removes the override, so the part's own value comes back. The part is fitted in that variant; the BOM of the variant shows the new value.", edits: true,
+cmd!(SET_PARAM, "project.variant.set_param", "Variant Parameter", "Give part `designator` a different parameter value in `variant` (default the active one), as Altium's Variant Management does: `name` such as Comment, Value or MPN, and `value`. An empty `value` removes the override, so the part's own value comes back (an order field such as MPN or LCSC of a part with an alternate is empty instead: the part's own number is not the alternate's). The part is fitted in that variant; the BOM of the variant shows the new value.", edits: true,
     example: json!({"variant": "Lite", "designator": "R1", "name": "Value", "value": "4k7"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -243,7 +244,7 @@ cmd!(SET_PARAM, "project.variant.set_param", "Variant Parameter", "Give part `de
         Ok(variant_json(var))
     });
 
-cmd!(ALTERNATE, "project.variant.alternate", "Alternate Part", "Fit library part `part` in place of `designator` in `variant` (default the active one): the variant's BOM takes that part's library reference, value, MPN and description. The footprint stays the same, so pick a part with the same footprint (a different value, tolerance or maker). `part: \"\"` goes back to the part itself.", edits: true,
+cmd!(ALTERNATE, "project.variant.alternate", "Alternate Part", "Fit library part `part` in place of `designator` in `variant` (default the active one): the variant's BOM takes that part's library reference, value, description and order fields (MPN, Manufacturer, LCSC, Supplier and their part numbers). An order field the alternate lacks is empty in the variant, never the original's, and `warning` says when there is no number to order by. The footprint stays the same, so pick a part with the same footprint (a different value, tolerance or maker). `part: \"\"` goes back to the part itself, with all its own fields.", edits: true,
     example: json!({"variant": "Lite", "designator": "R1", "part": "RES-0603"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -251,31 +252,36 @@ cmd!(ALTERNATE, "project.variant.alternate", "Alternate Part", "Fit library part
         let a: A = params("project.variant.alternate", v)?;
         let i = variant_or_active(&s.project, a.variant.as_ref())?;
         known(&s.project, &a.designator)?;
-        const NAMES: [&str; 5] = ["LibReference", "Value", "MPN", "Manufacturer", "Description"];
+        const NAMES: [&str; 3] = ["LibReference", "Value", "Description"];
         split_channels(&mut s.project, i);
         let part = a.part.trim();
         if part.is_empty() {
             let var = &mut s.project.variants[i];
-            for n in NAMES {
+            for n in NAMES.into_iter().chain(ORDER_FIELDS) {
                 set_override(var, &a.designator, n, "");
             }
             return Ok(variant_json(var));
         }
         let lib = s.library.get(part).cloned().ok_or_else(|| Error::Refused(format!("no part `{part}` in the library (try library.search)")))?;
         let own = coppercraft_connect::channels::parts(&s.project).project.sch_components().map(|(_, c)| c).find(|c| c.designator == a.designator).map(|c| c.footprints.first().cloned().unwrap_or_default());
-        let mut warning = None;
+        let mut warnings = vec![];
         if let Some(fp) = own.filter(|fp| !fp.is_empty() && *fp != lib.footprint.name) {
-            warning = Some(format!("{part} has footprint {} but {} has {fp}: the board keeps {fp}, so check the alternate fits", lib.footprint.name, a.designator));
+            warnings.push(format!("{part} has footprint {} but {} has {fp}: the board keeps {fp}, so check the alternate fits", lib.footprint.name, a.designator));
         }
         let value = coppercraft_model::param(&lib.params, "Value").unwrap_or_default().to_string();
-        let maker = coppercraft_model::param(&lib.params, "Manufacturer").unwrap_or_default().to_string();
         let var = &mut s.project.variants[i];
-        for (n, val) in NAMES.iter().zip([lib.id.clone(), value, lib.mpn.clone(), maker, lib.description.clone()]) {
+        for (n, val) in NAMES.iter().zip([lib.id.clone(), value, lib.description.clone()]) {
             set_override(var, &a.designator, n, &val);
         }
+        for n in ORDER_FIELDS {
+            set_override(var, &a.designator, n, order_value(&lib, n));
+        }
+        if var.unorderable(&a.designator).is_some() {
+            warnings.push(format!("{part} has no order number, so {} has none in variant {}'s BOM: give it one with project.variant.set_param {{\"variant\": \"{}\", \"designator\": \"{}\", \"name\": \"MPN\", \"value\": ...}}", a.designator, var.name, var.name, a.designator));
+        }
         let mut r = variant_json(var);
-        if let Some(w) = warning {
-            r["warning"] = json!(w);
+        if !warnings.is_empty() {
+            r["warning"] = json!(warnings.join("; "));
         }
         Ok(r)
     });

@@ -120,3 +120,90 @@ fn renaming_parts_on_the_board_takes_their_variant_entries_along() {
     let v = &s.project.variants[0];
     assert_eq!((v.not_fitted.clone(), v.overrides[0].0.as_str()), (vec!["R2".to_string()], "R1"));
 }
+
+/// R1, an RES-0603 with its order numbers, on a sheet and a board, and the active variant Lite.
+fn ordered() -> Session {
+    let mut s = Session::default();
+    s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
+    s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["2000mil", "2000mil"], "designator": "R1", "value": "10k"})).unwrap();
+    for (n, v) in [("MPN", "RC0603FR-0710KL"), ("Manufacturer", "Yageo"), ("LCSC", "C98220"), ("Supplier", "LCSC"), ("Supplier PN", "C98220")] {
+        s.run("sch.set_param", json!({"designator": "R1", "name": n, "value": v})).unwrap();
+    }
+    s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+    s.run("pcb.outline.rect", json!({"a": [0, 0], "b": ["20mm", "20mm"]})).unwrap();
+    s.run("pcb.update_from_schematic", json!({})).unwrap();
+    s.run("project.variant.add", json!({"name": "Lite", "active": true})).unwrap();
+    s
+}
+
+/// R1's line of the active variant's BOM: value, then every order field.
+fn r1(s: &mut Session) -> Vec<String> {
+    let columns = ["Designator", "Value", "MPN", "Manufacturer", "LCSC", "Supplier", "Supplier PN"];
+    let r = s.run("reports.bill_of_materials", json!({"columns": columns})).unwrap();
+    r["rows"][0].as_array().unwrap()[1..].iter().map(|c| c.as_str().unwrap().to_string()).collect()
+}
+
+fn ipc(s: &Session) -> String {
+    coppercraft_outjob::ipc2581::write(&s.project, 0, Some("Lite"), "2026-12-23T00:00:00", &mut vec![]).unwrap()
+}
+
+const OWN: [&str; 6] = ["10k", "RC0603FR-0710KL", "Yageo", "C98220", "LCSC", "C98220"];
+
+#[test]
+fn an_alternate_part_never_keeps_the_originals_order_numbers() {
+    let mut s = ordered();
+    assert_eq!(r1(&mut s), OWN);
+    assert!(ipc(&s).contains("RC0603FR-0710KL"));
+    let r = s.run("project.variant.alternate", json!({"designator": "R1", "part": "CAP-0603"})).unwrap();
+    assert!(r["warning"].as_str().is_some_and(|w| w.contains("no order number") && w.contains("project.variant.set_param")), "{r}");
+    let empty = ["100n", "", "", "", "", ""];
+    assert_eq!(r1(&mut s), empty);
+    let x = ipc(&s);
+    assert!(!x.contains("RC0603FR") && !x.contains("Yageo") && x.contains("100n"), "{x}");
+    let pnp = s.run("reports.pick_place", json!({})).unwrap()["rows"].to_string();
+    assert!(!pnp.contains("10k") && !pnp.contains("RC0603FR"), "{pnp}");
+    // The base design keeps its own.
+    let base = s.run("reports.bill_of_materials", json!({"variant": "", "columns": ["MPN", "LCSC"]})).unwrap();
+    assert_eq!(base["rows"], json!([["RC0603FR-0710KL", "C98220"]]));
+
+    // It is the same after a save.
+    let dir = std::env::temp_dir().join(format!("cc-alternate-{}", std::process::id()));
+    let path = dir.join("a.ccprj");
+    std::fs::create_dir_all(&dir).unwrap();
+    s.run("project.save", json!({"path": path})).unwrap();
+    let mut back = Session::default();
+    back.run("project.open", json!({"path": path})).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(r1(&mut back), empty);
+
+    // A number typed for the alternate is used, and emptying it does not bring the original's back.
+    s.run("project.variant.set_param", json!({"designator": "R1", "name": "MPN", "value": "CL10B104"})).unwrap();
+    assert_eq!(r1(&mut s)[1], "CL10B104");
+    s.run("project.variant.set_param", json!({"designator": "R1", "name": "MPN", "value": ""})).unwrap();
+    assert_eq!(r1(&mut s), empty);
+
+    s.run("project.variant.alternate", json!({"designator": "R1", "part": ""})).unwrap();
+    assert_eq!(r1(&mut s), OWN);
+    assert!(s.project.variants[0].overrides.is_empty());
+}
+
+#[test]
+fn an_alternate_part_brings_its_own_order_numbers() {
+    let mut s = ordered();
+    let mut cap = s.library.get("CAP-0603").unwrap().clone();
+    (cap.id, cap.mpn, cap.manufacturer) = ("CAP-TEST".into(), "ALT-MPN".into(), "Alt Maker".into());
+    cap.params.retain(|p| !coppercraft_model::ORDER_FIELDS.contains(&p.name.as_str()));
+    cap.params.push(coppercraft_model::Param { name: "LCSC".into(), value: "C1".into() });
+    s.library.add([cap]);
+    let r = s.run("project.variant.alternate", json!({"designator": "R1", "part": "CAP-TEST"})).unwrap();
+    assert!(!r["warning"].to_string().contains("order number"), "{r}");
+    // Supplier and its number are read from LCSC when the part names no other.
+    assert_eq!(r1(&mut s), ["100n", "ALT-MPN", "Alt Maker", "C1", "LCSC", "C1"]);
+    let x = ipc(&s);
+    assert!(x.contains("ALT-MPN") && x.contains("Alt Maker") && !x.contains("RC0603FR"), "{x}");
+    // Another alternate leaves nothing of the first.
+    s.run("project.variant.alternate", json!({"designator": "R1", "part": "CAP-0603"})).unwrap();
+    assert_eq!(r1(&mut s), ["100n", "", "", "", "", ""]);
+    s.run("project.variant.alternate", json!({"designator": "R1", "part": ""})).unwrap();
+    assert_eq!(r1(&mut s), OWN);
+}

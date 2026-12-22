@@ -78,6 +78,9 @@ pub fn render_new(project: &Project) -> Result<(Vec<(String, Vec<u8>)>, Report),
     for (k, f) in sheet_files.iter().chain(&board_files).enumerate() {
         text.push_str(&format!("\r\n[Document{}]\r\nDocumentPath={f}\r\nAnnotationEnabled=1\r\n", k + 1));
     }
+    if !project.variants.is_empty() {
+        report.warnings.push(format!("{prj}: the variants ({}) are not written: set them up in Altium under Project > Variants", project.variants.iter().map(|v| v.name.as_str()).collect::<Vec<_>>().join(", ")));
+    }
     if !project.params.is_empty() {
         text.push_str("\r\n");
         for (k, p) in project.params.iter().enumerate() {
