@@ -6,6 +6,7 @@ license.workspace = true
 description = "Altium projects (PrjPcb, SchDoc, PcbDoc) into Coppercraft's native model, with each object's origin"
 
 [dependencies]
+coppercraft-connect = { path = "../coppercraft-connect" }
 coppercraft-altium = { path = "../coppercraft-altium" }
 coppercraft-model = { path = "../coppercraft-model" }
 coppercraft-parts = { path = "../coppercraft-parts" }
@@ -14,7 +15,6 @@ serde_json.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
-coppercraft-connect = { path = "../coppercraft-connect" }
 coppercraft-drc = { path = "../coppercraft-drc" }
 coppercraft-gerber = { path = "../coppercraft-gerber" }
 coppercraft-outjob = { path = "../coppercraft-outjob" }
