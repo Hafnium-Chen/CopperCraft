@@ -144,6 +144,7 @@ pub const BUILT: &[&str] = &[
     "sch.design.navigate_hierarchy.up_hierarchy",
     "sch.design.navigate_hierarchy.down_hierarchy",
     "edit.break_wire",
+    "sch.labels.tidy",
     "edit.select.inside_area",
     "edit.select.outside_area",
     "edit.select.touching_rectangle",

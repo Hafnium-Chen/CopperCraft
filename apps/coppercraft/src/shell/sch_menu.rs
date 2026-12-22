@@ -31,12 +31,15 @@ impl Shell {
             return vec![
                 place(), Line,
                 Item("Paste", "edit.paste", true), Item("Select All", "edit.select.all", true), Line,
+                Item("Fit Document", "view.fit_document", true), Item("Fit All Objects", "view.zoom_fit", true),
+                Item("Zoom In", "view.zoom_in", true), Item("Zoom Out", "view.zoom_out", true), Line,
                 Item("Properties", "edit.properties", true),
             ];
         };
-        let symbol = self.session.project.sheets.get(sheet)
+        let kind = self.session.project.sheets.get(sheet)
             .and_then(|s| s.items.iter().find(|item| item.id.0 == id))
-            .and_then(|item| match &item.kind { sch::Kind::SheetSymbol(symbol) => Some(symbol), _ => None });
+            .map(|item| &item.kind);
+        let symbol = match kind { Some(sch::Kind::SheetSymbol(symbol)) => Some(symbol), _ => None };
         let mut rows = vec![];
         if let Some(symbol) = symbol {
             let linked = coppercraft_connect::child_sheet(&self.session.project, symbol).is_some();
@@ -46,6 +49,9 @@ impl Shell {
                 Item("Synchronize Sheet Entries and Ports", "synchronize", linked),
                 Line,
             ]);
+        }
+        if matches!(kind, Some(sch::Kind::Wire { .. } | sch::Kind::Bus { .. })) {
+            rows.extend([Item("Break Wire", "edit.break_wire", true), Line]);
         }
         let align = [
             ("Align Left", "edit.align.align_left"), ("Align Right", "edit.align.align_right"),
@@ -179,6 +185,13 @@ mod tests {
         shell.sch_menu_open(sheet, Some(on), tol);
         assert_eq!(shell.session.selection.len(), 1);
         assert!(shell.st.menu.is_some_and(|(_, target)| target.is_some()));
+        shell.session.run("sch.place.port", json!({"sheet": sheet, "at": ["1000mil", "3000mil"], "name": "OUT", "io": "output"})).unwrap();
+        shell.dispatch("edit.select.all");
+        assert_eq!(shell.session.selection.len(), 2);
+        let both = shell.session.selection.clone();
+        shell.sch_menu_open(sheet, Some(on), tol);
+        assert_eq!(shell.session.selection, both, "a right click inside the selection keeps it");
+
         shell.sch_menu_open(sheet, Some(pt(5000 * MIL, 5000 * MIL)), tol);
         assert!(shell.st.menu.is_some_and(|(_, target)| target.is_none()));
 

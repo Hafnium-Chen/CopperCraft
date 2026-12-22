@@ -467,6 +467,11 @@ impl Shell {
             "sch.tools.annotation.reset_schematic_designators" | "sch.tools.annotation.reset_duplicate_schematic_designators" => {
                 self.engine(command, json!({}));
             }
+            "sch.labels.tidy" => {
+                if let Some(sheet) = self.sheet_index() {
+                    self.engine("sch.labels.tidy", json!({"sheet": sheet}));
+                }
+            }
             "sch.tools.reset_schematic_designators" => {
                 self.engine("sch.tools.annotation.reset_schematic_designators", json!({}));
             }
