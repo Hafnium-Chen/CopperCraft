@@ -21,11 +21,23 @@ pub struct State {
     on: Option<Compare>,
     /// Revisions to pick from in the panel: id and one-line label.
     revisions: Option<Result<Vec<(String, String)>, String>>,
+    /// The Show Differences chooser, while it is open.
+    chooser: Option<Chooser>,
+}
+
+/// What the chooser has picked: a revision (index into the list) or another document.
+struct Chooser {
+    revisions: Result<Vec<(String, String)>, String>,
+    /// 0: the current document against a revision, 1: against another document.
+    mode: usize,
+    rev: usize,
+    /// Index of the other document (a sheet or board of the same kind).
+    other: usize,
 }
 
 struct Compare {
     label: String,
-    path: PathBuf,
+    path: Option<PathBuf>,
     from: Project,
     changes: Vec<Change>,
     /// `Session::edits` when `changes` was worked out; edits since then redo the diff.
@@ -87,6 +99,103 @@ impl Shell {
         }
     }
 
+    /// Project > Show Differences: open the chooser for what to compare the active document with.
+    pub(super) fn compare_choose(&mut self) {
+        let kind = self.kind();
+        let count = if kind == DocKind::Pcb { self.session.project.boards.len() } else { self.session.project.sheets.len() };
+        let current = self.docs.get(self.active).map_or(0, |d| d.index);
+        let revisions = self.compare_revisions();
+        let mode = usize::from(revisions.as_ref().map_or(true, Vec::is_empty) && count > 1);
+        let other = (0..count).find(|i| *i != current).unwrap_or(0);
+        self.cmp.chooser = Some(Chooser { revisions, mode, rev: 0, other });
+    }
+
+    /// Compare the active document with another of the same kind: its objects are matched by id,
+    /// so a document that is a copy of the other compares cleanly.
+    fn compare_documents(&mut self, other: usize) {
+        let kind = self.kind();
+        let Some(current) = self.docs.get(self.active).map(|d| d.index) else { return };
+        let mut from = self.session.project.clone();
+        let label = match kind {
+            DocKind::Pcb => {
+                let (Some(a), Some(b)) = (self.session.project.boards.get(other), from.boards.get_mut(current)) else { return };
+                let (id, name) = (b.id, a.name.clone());
+                *b = a.clone();
+                b.id = id;
+                format!("the board {name}")
+            }
+            DocKind::Schematic => {
+                let (Some(a), Some(b)) = (self.session.project.sheets.get(other), from.sheets.get_mut(current)) else { return };
+                let (id, name) = (b.id, a.name.clone());
+                *b = a.clone();
+                b.id = id;
+                format!("the sheet {name}")
+            }
+        };
+        let changes = coppercraft_vcs::diff(&from, &self.session.project);
+        self.messages.push(format!("Comparing with {label}: {} changes", changes.len()));
+        self.cmp.on = Some(Compare { label, path: self.session.path.clone(), from, changes, edits: self.session.edits });
+        self.show_panel("view.panel.differences");
+    }
+
+    /// The chooser window, while it is open.
+    pub(super) fn compare_chooser(&mut self, ctx: &egui::Context) {
+        let Some(mut c) = self.cmp.chooser.take() else { return };
+        let kind = self.kind();
+        let current = self.docs.get(self.active).map_or(0, |d| d.index);
+        let names: Vec<(usize, String)> = if kind == DocKind::Pcb {
+            self.session.project.boards.iter().enumerate().map(|(i, b)| (i, b.name.clone())).collect()
+        } else {
+            self.session.project.sheets.iter().enumerate().map(|(i, s)| (i, s.name.clone())).collect()
+        };
+        let others: Vec<&(usize, String)> = names.iter().filter(|(i, _)| *i != current).collect();
+        let this = names.iter().find(|(i, _)| *i == current).map_or("", |(_, n)| n.as_str());
+        let (mut open, mut go) = (true, false);
+        super::dialog::window(ctx, "Show Differences", super::dialog::Size::Small).id(egui::Id::unique("show_differences")).open(&mut open).fade_in(false).show(ctx, |ui| {
+            ui.label(format!("Compare {this} with:"));
+            let revs = c.revisions.as_ref().ok().filter(|r| !r.is_empty());
+            ui.add_enabled_ui(revs.is_some(), |ui| {
+                ui.radio_value(&mut c.mode, 0, "A saved revision");
+                if let Some(revs) = revs {
+                    c.rev = c.rev.min(revs.len() - 1);
+                    egui::ComboBox::from_id_salt("diff_rev").width(ui.available_width() - 8.0).selected_text(&revs[c.rev].1).show_ui(ui, |ui| {
+                        for (i, (_, label)) in revs.iter().enumerate() {
+                            ui.selectable_value(&mut c.rev, i, label);
+                        }
+                    });
+                }
+            });
+            if revs.is_none() {
+                ui.weak(c.revisions.as_ref().err().map_or("There are no revisions yet: commit one in Storage Manager", String::as_str));
+            }
+            ui.add_enabled_ui(!others.is_empty(), |ui| {
+                ui.radio_value(&mut c.mode, 1, "Another document");
+                if let Some((_, n)) = others.iter().find(|(i, _)| *i == c.other).or(others.first()) {
+                    egui::ComboBox::from_id_salt("diff_doc").width(ui.available_width() - 8.0).selected_text(n).show_ui(ui, |ui| {
+                        for (i, n) in &others {
+                            ui.selectable_value(&mut c.other, *i, n);
+                        }
+                    });
+                }
+            });
+            let can = if c.mode == 0 { revs.is_some() } else { !others.is_empty() };
+            ui.add_space(4.0);
+            go = ui.add_enabled(can, egui::Button::new("Compare")).clicked();
+        });
+        if go {
+            if c.mode == 0 {
+                let id = c.revisions.as_ref().ok().and_then(|r| r.get(c.rev)).map(|r| r.0.clone());
+                if let Some(id) = id {
+                    self.compare_start(&id);
+                }
+            } else if others.iter().any(|(i, _)| *i == c.other) {
+                self.compare_documents(c.other);
+            }
+        } else if open {
+            self.cmp.chooser = Some(c);
+        }
+    }
+
     fn compare_load(&self, rev: &str) -> Result<Compare, String> {
         let path = self.session.path.clone().ok_or("the project has not been saved yet; save it and commit a revision in Storage Manager first")?;
         let file = coppercraft_model::file::locate(&path).map_err(|e| e.to_string())?;
@@ -101,13 +210,13 @@ impl Shell {
             _ => log.iter().find(|c| c.id.starts_with(rev)).map(|c| format!("{} {}", c.short, c.message)).unwrap_or_else(|| rev.to_string()),
         };
         let changes = coppercraft_vcs::diff(&from, &self.session.project);
-        Ok(Compare { label, path, from, changes, edits: self.session.edits })
+        Ok(Compare { label, path: Some(path), from, changes, edits: self.session.edits })
     }
 
     /// Keep the change list in step with edits made while comparing; leave Compare when another project is opened.
     fn compare_refresh(&mut self) {
         let Some(c) = &mut self.cmp.on else { return };
-        if self.session.path.as_ref() != Some(&c.path) {
+        if self.session.path != c.path {
             self.cmp.on = None;
         } else if c.edits != self.session.edits {
             c.changes = coppercraft_vcs::diff(&c.from, &self.session.project);
@@ -279,5 +388,27 @@ impl Shell {
         doc.centre = pos2(mil(centre.x), mil(centre.y));
         doc.zoom = (500.0 / mil(r.width().max(r.height())).max(100.0)).clamp(0.005, 50.0);
         doc.fit = None;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn show_differences_opens_a_chooser_and_compares_two_sheets() {
+        let mut s = Shell::new(&egui::Context::default(), None);
+        s.session.run("sch.sheet.add", json!({"name": "Second"})).unwrap();
+        s.session.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["1000mil", "1000mil"], "designator": "R1"})).unwrap();
+        s.active = s.docs.iter().position(|d| d.kind == DocKind::Schematic && d.index == 1).expect("the second sheet is open");
+        s.dispatch("project.show_differences");
+        let c = s.cmp.chooser.as_ref().expect("Show Differences asks what to compare");
+        assert_eq!(c.mode, 1, "an unsaved project has no revisions, so the other-document choice is on");
+        let before = s.session.project.clone();
+        s.compare_documents(0);
+        let on = s.cmp.on.as_ref().expect("comparing");
+        assert!(on.changes.iter().any(|c| c.change == ChangeKind::Removed), "the first sheet's part is missing from this one: {:?}", on.changes.len());
+        assert_eq!(s.session.project, before, "comparing changes nothing");
     }
 }

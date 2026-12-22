@@ -566,7 +566,7 @@ impl Shell {
                 return self.open_eco(board);
             }
             "pcb.design.update_schematics_in_project" => return self.open_eco_back(board),
-            "project.show_differences" => return self.compare_start("HEAD"),
+            "project.show_differences" => return self.compare_choose(),
             "project.output_jobs" => return self.show_output_jobs(),
             "app.new.project" => return self.np_show(),
             "app.new.schematic" => return self.add_document(DocKind::Schematic),
@@ -1236,6 +1236,7 @@ impl eframe::App for Shell {
         self.bom_window(&ctx);
         self.param_window(&ctx);
         self.class_window(&ctx);
+        self.compare_chooser(&ctx);
         self.bpaste_window(&ctx);
         self.stitch_window(&ctx);
         self.pad_array_window(&ctx);
