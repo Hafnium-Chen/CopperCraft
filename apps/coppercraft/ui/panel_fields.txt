@@ -46,18 +46,18 @@
 # General
 + Designator
 + Comment
-- Part N of M
++ Part N of M
 + Description
 - Design Item ID
 - Source
 - Library Link
-- Type
++ Type
 # Location
 + Location X
 + Location Y
 + Rotation
 + Mirrored
-- Locked
++ Locked
 # Graphical
 - Show All Pins On Sheet
 - Local Colours
@@ -65,12 +65,12 @@
 - Line Colour
 - Pin Colour
 # Parameters
-- Parameter Table
-- Add Parameter
++ Parameter Table
++ Add Parameter
 # Pins
-- Pin Table
++ Pin Table
 # Models
-- Footprint Model
++ Footprint Model
 - Simulation Model
 - Signal Integrity Model
 # Links
@@ -100,10 +100,10 @@
 # General
 + Name
 + I/O Type
-- Style
++ Style
 + Width
 + Height
-- Alignment
++ Alignment
 - Border Colour
 - Fill Colour
 - Text Colour

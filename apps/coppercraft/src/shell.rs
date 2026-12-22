@@ -542,6 +542,18 @@ impl Shell {
         self.docs.get(self.active).map(|d| d.kind).unwrap_or(DocKind::Schematic)
     }
 
+    /// Help > Check for Updates: Sparkle's window in the installed macOS app; it does nothing in a
+    /// development build, so say where updates come from.
+    fn check_for_updates(&mut self) {
+        #[cfg(target_os = "macos")]
+        {
+            coppercraft_macos_update::check();
+            self.messages.push("checking for updates (the installed app shows the result)".into());
+        }
+        #[cfg(not(target_os = "macos"))]
+        self.messages.push("updates are checked from the macOS app only: download the latest release".into());
+    }
+
     /// Every menu item, tool and shortcut ends here. Shell-level commands run now; the rest are
     /// logged until the engine (day 8) owns them.
     pub fn dispatch(&mut self, command: &str) {
@@ -610,6 +622,8 @@ impl Shell {
             "sch.tools.schematic_preferences" => return self.prefs_show_page("schematic"),
             "sch.tools.cross_select_mode" | "pcb.tools.cross_select_mode" => return self.prefs_toggle_cross_select(),
             "help.about" => return crate::splash::request_about(),
+            "help.shortcut_keys" | "help.keyboard_shortcuts" => return self.prefs_show_page("keys"),
+            "help.check_for_updates" => return self.check_for_updates(),
             "app.open" | "app.open_project" => {
                 if let Some(path) = crate::shell::dialog::FileDialog::new().add_filter("CopperCraft project", &["ccprj", "ccsch", "ccpcb"]).add_filter("CopperCraft library", &["cclib"]).add_filter("Command script", &["json"]).pick_file() {
                     self.open(&path);
@@ -695,7 +709,7 @@ impl Shell {
                 let _ = self.session.run("edit.select", serde_json::json!({"items": []}));
             }
             // Outside a tool, Properties shows the selection's properties.
-            "edit.properties" => self.show_panel("view.panel.properties"),
+            "edit.properties" | "sch.tools.properties" => self.show_panel("view.panel.properties"),
             // Outside routing, the corner mode is set for the next track.
             "edit.cycle_corner_mode" if self.kind() == DocKind::Pcb => {
                 self.opts.corner = (self.opts.corner + 1) % boardtools::CORNERS.len() as u8;
