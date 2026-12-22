@@ -181,6 +181,13 @@ pub struct BomSettings {
     /// Columns. Default Comment, Footprint, MPN.
     #[serde(skip_serializing_if = "is_default_group_by")]
     pub group_by: Vec<String>,
+    /// Row order: column names, each optionally followed by `asc` or `desc`; the first is the most significant.
+    /// Empty keeps the designator order.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub sort: Vec<String>,
+    /// List the parts the variant or a DNP parameter leaves off too, marked in a `Fitted` column.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub include_not_fitted: bool,
     pub format: BomFormat,
     /// File name template; empty means `{project}-BOM.csv`.
     pub file: String,
@@ -192,6 +199,8 @@ impl Default for BomSettings {
             columns: ["Designator", "Value", "Footprint", "Quantity", "MPN", "Manufacturer", "Verified"].iter().map(|s| s.to_string()).collect(),
             group: true,
             group_by: BomSettings::default_group_by(),
+            sort: vec![],
+            include_not_fitted: false,
             format: BomFormat::Csv,
             file: String::new(),
         }

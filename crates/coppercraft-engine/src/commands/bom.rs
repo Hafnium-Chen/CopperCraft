@@ -104,4 +104,22 @@ mod tests {
         assert_eq!(&bytes[..2], b"PK");
         let _ = std::fs::remove_dir_all(&dir);
     }
+    #[test]
+    fn rows_sort_by_any_column_and_not_fitted_parts_can_be_listed() {
+        let mut s = board(true);
+        let col = |t: &serde_json::Value, name: &str| t["columns"].as_array().unwrap().iter().position(|c| c == name).unwrap();
+        // Two 10k lines (R1, R3 once R2 is DNP) and one 1k: quantity descending puts the larger group first.
+        let t = s.run("reports.bill_of_materials", json!({"columns": ["Designator", "Comment", "Quantity"], "group_by": ["Comment"], "sort": ["Quantity desc"]})).unwrap();
+        let q = col(&t, "Quantity");
+        let qs: Vec<String> = t["rows"].as_array().unwrap().iter().map(|r| r[q].as_str().unwrap().to_string()).collect();
+        assert_eq!(qs, ["2", "1"]);
+        let t = s.run("reports.bill_of_materials", json!({"columns": ["Designator", "Comment", "Quantity"], "group_by": ["Comment"], "sort": ["Comment"]})).unwrap();
+        assert_eq!(t["rows"][0][1], "10k");
+        // Not-fitted parts come back with a Fitted column and are never merged with fitted ones.
+        let t = s.run("reports.bill_of_materials", json!({"columns": ["Designator", "Comment", "Quantity"], "group_by": ["Comment"], "include_not_fitted": true})).unwrap();
+        let f = col(&t, "Fitted");
+        let rows: Vec<(String, String)> = t["rows"].as_array().unwrap().iter().map(|r| (r[0].as_str().unwrap().to_string(), r[f].as_str().unwrap().to_string())).collect();
+        assert!(rows.contains(&("R2".into(), "No".into())), "{rows:?}");
+        assert!(rows.contains(&("R1, R3".into(), "Yes".into())), "{rows:?}");
+    }
 }

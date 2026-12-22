@@ -344,16 +344,16 @@ fn layer_text(l: pcb::Layer, last: u8) -> String {
     }
 }
 
-cmd!(REPORTS_BOM, "reports.bill_of_materials", "Bill of Materials", "The bill of materials of board `board` as a table: `columns` and `rows` (grouped by `group_by`, default Comment, Footprint and MPN, unless `group` is false), for `variant` (default the active variant; \"\" for the base design) with its `not_fitted` parts listed apart, with `warnings` such as parts that have no MPN, and `available` (every column name you can ask for: the standard ones, then each parameter name the parts carry). `columns` picks and orders the columns; Altium's set is Designator, Comment, Description, Footprint, Quantity, Manufacturer, MPN, Supplier, Supplier PN. A part whose DNP parameter is yes, or that the variant does not fit, is left out. outjob.run and reports.export_xlsx write the same table to a file.", edits: false,
+cmd!(REPORTS_BOM, "reports.bill_of_materials", "Bill of Materials", "The bill of materials of board `board` as a table: `columns` and `rows` (grouped by `group_by`, default Comment, Footprint and MPN, unless `group` is false), for `variant` (default the active variant; \"\" for the base design) with its `not_fitted` parts listed apart, with `warnings` such as parts that have no MPN, and `available` (every column name you can ask for: the standard ones, then each parameter name the parts carry). `columns` picks and orders the columns; `sort` orders the rows (column names, each optionally followed by asc or desc, such as Quantity desc; default by designator); `include_not_fitted` also lists the parts left off, marked in a Fitted column; Altium's set is Designator, Comment, Description, Footprint, Quantity, Manufacturer, MPN, Supplier, Supplier PN. A part whose DNP parameter is yes, or that the variant does not fit, is left out. outjob.run and reports.export_xlsx write the same table to a file.", edits: false,
     example: json!({"board": 0, "group": true, "group_by": ["Comment", "Footprint", "MPN"], "columns": ["Designator", "Comment", "Description", "Footprint", "Quantity", "Manufacturer", "MPN", "Supplier", "Supplier PN"]}),
     run: |s, v| {
         #[derive(Deserialize)]
-        struct A { #[serde(default)] board: usize, variant: Option<String>, #[serde(default = "yes")] group: bool, columns: Option<Vec<String>>, group_by: Option<Vec<String>> }
+        struct A { #[serde(default)] board: usize, variant: Option<String>, #[serde(default = "yes")] group: bool, columns: Option<Vec<String>>, group_by: Option<Vec<String>>, #[serde(default)] sort: Vec<String>, #[serde(default)] include_not_fitted: bool }
         let a: A = params("reports.bill_of_materials", v)?;
         // No `variant` builds the active one; "" builds the base design.
         let variant = a.variant.clone().or_else(|| s.project.active_variant().map(|v| v.name.clone())).filter(|v| !v.is_empty());
         let b = s.project.boards.get(a.board).ok_or_else(|| Error::Refused(format!("there is no board {} (add one with pcb.board.add)", a.board)))?;
-        let mut set = coppercraft_outjob::BomSettings { group: a.group, ..Default::default() };
+        let mut set = coppercraft_outjob::BomSettings { group: a.group, sort: a.sort, include_not_fitted: a.include_not_fitted, ..Default::default() };
         if let Some(c) = a.columns {
             set.columns = c;
         }
