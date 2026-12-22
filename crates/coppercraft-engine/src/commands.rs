@@ -583,6 +583,12 @@ fn reflect(s: &mut Session, sel: Sel, f: &dyn Fn(Point) -> Point, swap_x: bool) 
     let flip = |a: f64| (half_turn - a).rem_euclid(360.0);
     // An arc runs counter-clockwise either way round, so its old end is its new start.
     let flip_arc = |arc: &mut coppercraft_model::geom::Arc| arc.start = flip(arc.start + arc.sweep);
+    // A footprint cannot be mirrored: moving only its origin would take its pads off their tracks.
+    if let Sel::Board { board, id } = sel
+        && let Some(c) = board_mut(s, board)?.components.iter().find(|c| c.id == Id(id))
+    {
+        return Err(Error::Refused(format!("{} is a placed part and cannot be mirrored: flip it to the other side (pcb.flip, or L) or rotate it, or leave it out of the selection", c.designator)));
+    }
     if let Sel::Board { board, id } = sel
         && let Some(pcb::Kind::Dimension(d)) = board_mut(s, board)?.items.iter_mut().find(|i| i.id == Id(id)).map(|i| &mut i.kind)
     {

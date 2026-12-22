@@ -336,7 +336,7 @@ cmd!(EDIT_SPACING, "edit.spacing", "Set Spacing", "Change the gaps between `item
         Ok(json!({"moved": n, "step": step * sign}))
     });
 
-cmd!(EDIT_MIRROR, "edit.mirror", "Mirror", "Flip `items` (or the selection) about `about`, or about the middle of the selection. `axis` \"x\" swaps left and right, \"y\" swaps top and bottom. Schematic parts also flip their symbol; board footprints only move (use the bottom side for a real flip).", edits: true,
+cmd!(EDIT_MIRROR, "edit.mirror", "Mirror", "Flip `items` (or the selection) about `about`, or about the middle of the selection. `axis` \"x\" swaps left and right, \"y\" swaps top and bottom. Schematic parts also flip their symbol. A placed board part cannot be mirrored (the command changes nothing): flip it to the other side with pcb.flip or rotate it.", edits: true,
     example: json!({"axis": "x"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -601,6 +601,11 @@ mod tests {
                 }
             }
             let before = s.project.boards[0].clone();
+            let corners = |s: &Session| -> Vec<Point> {
+                let p = s.project.boards[0].items.iter().find_map(|i| match &i.kind { pcb::Kind::Pad(p) => Some(p), _ => None }).unwrap();
+                [(1, 1), (-1, 1), (-1, -1), (1, -1)].into_iter().map(|(x, y)| p.at + pt(x * p.size.x / 2, y * p.size.y / 2).rotated(p.angle)).collect()
+            };
+            let outline = corners(&s);
             let value = |s: &Session| s.project.boards[0].items.iter().find_map(|i| match &i.kind { pcb::Kind::Dimension(d) => Some(d.values()[0].round()), _ => None }).unwrap();
             let measured = value(&s);
             let items: Vec<Sel> = before.items.iter().map(|i| Sel::Board { board: 0, id: i.id.0 }).collect();
@@ -610,6 +615,9 @@ mod tests {
             let now = ends(&s);
             let track_ends: Vec<Point> = s.project.boards[0].items.iter().filter_map(|i| match &i.kind { pcb::Kind::Track { b, .. } => Some(*b), _ => None }).collect();
             assert_eq!(track_ends.len(), 2);
+            for c in corners(&s) {
+                assert!(outline.iter().map(|&o| flip(o)).any(|o| (o.x - c.x).abs() <= 2 && (o.y - c.y).abs() <= 2), "{axis}: the pad does not cover its mirror image: {c:?}");
+            }
             for t in track_ends {
                 assert!(now.iter().any(|e| (e.x - t.x).abs() <= 2 && (e.y - t.y).abs() <= 2), "{axis}: the arc left the track at {t:?}: {now:?}");
             }
@@ -626,6 +634,20 @@ mod tests {
             for (a, b) in before.items.iter().zip(&s.project.boards[0].items) {
                 assert_eq!(a.kind, b.kind, "{axis}: twice gives it back");
             }
+        }
+    }
+
+    #[test]
+    fn mirror_refuses_a_placed_part_and_changes_nothing() {
+        for axis in ["x", "y"] {
+            let mut s = board_with(&[("R1", 10, 5)]);
+            s.run("pcb.place.line", json!({"board": 0, "layer": 0, "points": [["1mm", "1mm"], ["5mm", "2mm"]], "width": "0.2mm"})).unwrap();
+            let before = s.project.boards[0].clone();
+            let items = [Sel::Board { board: 0, id: before.items[0].id.0 }, Sel::Board { board: 0, id: before.components[0].id.0 }];
+            let e = s.run("edit.mirror", json!({"items": items, "axis": axis})).unwrap_err().to_string();
+            assert!(e.contains("R1 is a placed part and cannot be mirrored"), "{e}");
+            assert_eq!(s.project.boards[0].items[0].kind, before.items[0].kind, "{axis}: the track stayed");
+            assert_eq!(s.project.boards[0].components[0].placement, before.components[0].placement);
         }
     }
 
