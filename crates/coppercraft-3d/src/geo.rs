@@ -279,9 +279,19 @@ impl Builder {
 
     /// A solid prism: the shapes from `z0` up to `z1`, closed top and bottom.
     pub fn prism(&mut self, shapes: &Shapes, z0: f64, z1: f64) {
+        self.extrude(shapes, z0, z1, |mesh, shapes, z| mesh.flat(shapes, z, true));
+    }
+
+    /// For display only: subdivision can put vertices along a face edge that
+    /// do not have matching vertices along the corresponding side wall.
+    pub(crate) fn display_prism(&mut self, shapes: &Shapes, z0: f64, z1: f64) {
+        self.extrude(shapes, z0, z1, |mesh, shapes, z| mesh.subdivided_face(shapes, z, true));
+    }
+
+    fn extrude(&mut self, shapes: &Shapes, z0: f64, z1: f64, top: impl FnOnce(&mut Self, &Shapes, f64)) {
         let first_vertex = self.mesh.positions.len();
         let first_triangle = self.mesh.triangles.len();
-        self.subdivided_face(shapes, z1, true);
+        top(self, shapes, z1);
         let vertex_end = self.mesh.positions.len();
         let triangle_end = self.mesh.triangles.len();
 

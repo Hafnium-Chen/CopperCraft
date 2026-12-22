@@ -48,7 +48,7 @@ impl PendingScene {
                 ctx.request_repaint();
             }
             let t = Instant::now();
-            let scene = coppercraft_3d::build_cached(&board, &coppercraft_models::StepModels::new(&project), &mut cache);
+            let scene = coppercraft_3d::build_display_cached(&board, &coppercraft_models::StepModels::new(&project), &mut cache);
             let elapsed_ms = t.elapsed().as_secs_f64() * 1000.0;
             let _ = tx.send(SceneBuild::Complete { scene, cache, elapsed_ms });
             ctx.request_repaint();
@@ -462,6 +462,8 @@ impl Shell {
             ("cpu", fresh)
         };
         if let Some(started) = preview_started {
+            // Detect a disconnected worker even when the preview is idle.
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
             if new_scene && timing_enabled {
                 eprintln!("3d-timing preview {:.2} ms", started.elapsed().as_secs_f64() * 1000.0);
             }

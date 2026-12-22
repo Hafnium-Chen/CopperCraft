@@ -118,7 +118,7 @@ fn outline_shape(b: &pcb::Board) -> Shapes {
 /// Laminate silhouette for the view shown while the detailed surface is being built.
 pub(crate) fn preview_mesh(b: &pcb::Board, thickness: f64) -> Mesh {
     let mut mesh = Builder::default();
-    mesh.prism(&outline_shape(b), 0.0, thickness);
+    mesh.display_prism(&outline_shape(b), 0.0, thickness);
     mesh.mesh
 }
 
@@ -271,11 +271,19 @@ impl Flat {
 /// The bare board's meshes by material, in mm, the bottom face at z = 0 and the top at
 /// `thickness`.
 pub fn meshes(flat: &Flat, thickness: f64) -> Vec<(Material, Mesh)> {
+    meshes_with(flat, thickness, Builder::prism)
+}
+
+pub(crate) fn display_meshes(flat: &Flat, thickness: f64) -> Vec<(Material, Mesh)> {
+    meshes_with(flat, thickness, Builder::display_prism)
+}
+
+fn meshes_with(flat: &Flat, thickness: f64, prism: fn(&mut Builder, &Shapes, f64, f64)) -> Vec<(Material, Mesh)> {
     let t = thickness;
     let mut core = Builder::default();
     // The laminate's faces are hidden under the mask everywhere but in mask openings off
     // copper; its edge and unplated hole walls show.
-    core.prism(&flat.board, 0.0, t);
+    prism(&mut core, &flat.board, 0.0, t);
     let mut plating = Builder::default();
     for (c, plated) in &flat.holes {
         if *plated {
@@ -306,7 +314,7 @@ pub fn meshes(flat: &Flat, thickness: f64) -> Vec<(Material, Mesh)> {
         let face_mask = geo::minus(&flat.board, &flat.openings[s]);
         mask.subdivided_face(&face_mask, z(MASK), up);
         let bare = geo::and(&flat.copper[s], &flat.openings[s]);
-        finish.prism(&bare, if up { t } else { -COPPER }, if up { t + COPPER } else { 0.0 });
+        prism(&mut finish, &bare, if up { t } else { -COPPER }, if up { t + COPPER } else { 0.0 });
         let under = geo::minus(&flat.copper[s], &flat.openings[s]);
         covered.subdivided_face(&under, z(COVERED), up);
         silk.flat(&flat.silk[s], z(SILK), up);

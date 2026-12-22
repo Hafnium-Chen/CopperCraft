@@ -51,7 +51,7 @@ impl Piece {
 pub struct BodyCache {
     /// The board as last built (pads and footprint silk come from its components), with its
     /// copper, mask, silk and core pieces.
-    board: Option<(pcb::Board, Vec<Piece>)>,
+    board: Option<(pcb::Board, bool, Vec<Piece>)>,
     parts: HashMap<coppercraft_model::Id, (pcb::Component, f64, BodyInfo, Vec<(Rgb, Arc<Mesh>)>)>,
 }
 
@@ -97,13 +97,26 @@ pub fn preview(b: &pcb::Board) -> Board3d {
 
 /// [`build`], taking the bodies of unchanged parts from `cache` and leaving this build's there.
 pub fn build_cached(b: &pcb::Board, models: &dyn Models, cache: &mut BodyCache) -> Board3d {
+    build_scene(b, models, cache, false)
+}
+
+/// Detailed geometry for the interactive viewer. Planar board faces can be
+/// triangulated independently of their outer walls since no solid is exported.
+pub fn build_display_cached(b: &pcb::Board, models: &dyn Models, cache: &mut BodyCache) -> Board3d {
+    build_scene(b, models, cache, true)
+}
+
+fn build_scene(b: &pcb::Board, models: &dyn Models, cache: &mut BodyCache, display: bool) -> Board3d {
     let t = board::thickness(b);
     let look = Look::of(b);
     let mut pieces: Vec<Piece> = match cache.board.take() {
-        Some((was, pieces)) if was == *b => pieces,
-        _ => board::meshes(&board::Flat::of(b), t).into_iter().map(|(m, mesh)| Piece::new(What::Board(m), look.colour(m), Arc::new(mesh))).collect(),
+        Some((was, was_display, pieces)) if was == *b && was_display == display => pieces,
+        _ => {
+            let meshes = if display { board::display_meshes } else { board::meshes };
+            meshes(&board::Flat::of(b), t).into_iter().map(|(m, mesh)| Piece::new(What::Board(m), look.colour(m), Arc::new(mesh))).collect()
+        }
     };
-    cache.board = Some((b.clone(), pieces.clone()));
+    cache.board = Some((b.clone(), display, pieces.clone()));
     let fresh = |c: &pcb::Component| !cache.parts.get(&c.id).is_some_and(|e| e.0 == *c && e.1 == t);
     let wanted: Vec<ModelRef> = b.components.iter().filter(|c| fresh(c)).filter_map(|c| bodies::model_of(c).map(|(r, _)| r)).collect();
     models.prefetch(&wanted);
