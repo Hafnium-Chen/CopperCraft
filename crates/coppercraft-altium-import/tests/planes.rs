@@ -137,12 +137,23 @@ fn a_region_on_another_net_is_warned_about_as_a_split_plane() {
             r.set_net(Some(net));
             doc.regions_mut().push(r);
         }
+        // A third net's via under the VCC region: copper there would short the two.
+        doc.nets_mut().push(PropRecord::from_pairs(&[("NAME", "SIG")]));
+        let mut v = build::via();
+        v.set_x(700 * 10_000);
+        v.set_y(2350 * 10_000);
+        v.set_diameter(500_000);
+        v.set_hole(250_000);
+        v.set_layers(1, 32);
+        v.set_net(Some(2));
+        doc.vias_mut().push(v);
     });
     let imp = coppercraft_altium_import::import(&src).unwrap();
     let w = &imp.warnings;
-    assert!(w.iter().any(|w| w.contains("may be a split plane") && w.contains("Internal Plane 1") && w.contains("VCC") && w.contains("unconnected") && w.contains("do not make fab files")), "{w:?}");
+    assert!(w.iter().any(|w| w.contains("may be a split plane") && w.contains("Internal Plane 1") && w.contains("VCC") && w.contains("imported as void") && w.contains("unconnected") && w.contains("do not make fab files")), "{w:?}");
     let items = &imp.project.boards[0].items;
     // Both are voids like the others, so neither can short anything.
     assert_eq!(cutouts(items), 4);
-    assert!(!plane_copper(&imp.project.boards[0], pt(nm(700), nm(2350))));
+    // Inside the region, clear of the via's own pad.
+    assert!(!plane_copper(&imp.project.boards[0], pt(nm(580), nm(2350))), "the region would short SIG to VCC");
 }

@@ -623,7 +623,7 @@ fn warn_plane(d: &PcbDoc, b: &Board, file: &str, k: u8, layer: Layer, name: &str
     let others: std::collections::BTreeSet<&str> = d.regions().iter().filter(|r| r.polygon().is_none() && r.v7_layer().unwrap_or(r.layer()) == AL::Plane(k)).filter_map(|r| r.net().map(|n| NetId(n.into())).filter(|&n| Some(n) != netid).map(net)).collect();
     if !others.is_empty() {
         let others = others.into_iter().collect::<Vec<_>>().join(", ");
-        warnings.push(format!("{file}: plane {name} ({on}) has region(s) on net {others}: this may be a split plane, which is not imported properly. They are voids here, so anything meant to connect to {others} there is left unconnected; do not make fab files from this board before checking that layer"));
+        warnings.push(format!("{file}: plane {name} ({on}) has region(s) on net {others}: this may be a split plane, which is not imported properly. They were imported as voids, as Altium reads a plane as negative, so anything meant to connect to {others} there is unconnected; do not make fab files from this board before checking that layer"));
     }
     let split = d.polygons().iter().filter(|p| p.get("LAYER").and_then(|l| AL::from_v7_name(&l)) == Some(AL::Plane(k))).count();
     if split > 0 {
