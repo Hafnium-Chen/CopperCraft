@@ -76,6 +76,9 @@ pub fn at_start(open: bool) -> bool {
 }
 
 fn recent_file() -> Option<PathBuf> {
+    if cfg!(test) {
+        return None;
+    }
     eframe::storage_dir("Coppercraft").map(|d| d.join("recent.txt"))
 }
 

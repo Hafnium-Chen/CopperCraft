@@ -181,8 +181,11 @@ impl Shell {
             Some(Choice::Save) => {
                 match self.rec.closing.clone() {
                     Some(After::Tabs(docs)) => self.dt_save_before_close(&docs),
-                    Some(After::Example(_)) if !self.save_before_example() => return,
-                    Some(After::Example(_)) => {}
+                    Some(After::Example(_)) => {
+                        if !self.save_before_example() {
+                            return;
+                        }
+                    }
                     _ => self.dispatch("app.save"),
                 }
                 self.finish_guard_if_ready(ctx);
@@ -307,6 +310,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let project = dir.join("Working.ccprj");
         let library = dir.join("Working.cclib");
+        shell.session.path = Some(project.clone());
         let mut part = shell.session.library.get("RES-0603").unwrap().clone();
         part.id = "LOCAL-R".into();
         coppercraft_parts::cclib::merge_into(&library, [part]).unwrap();
