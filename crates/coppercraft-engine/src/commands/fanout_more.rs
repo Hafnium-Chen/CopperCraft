@@ -70,7 +70,7 @@ fn fan(s: &mut Session, a: &A, jobs: Vec<(Option<String>, String, Vec<String>)>)
 }
 
 fn parts(s: &mut Session, a: A, designators: Vec<String>) -> Result<Value> {
-    let b = s.project.boards.get(a.board).ok_or_else(|| Error::Refused(format!("no board {}", a.board)))?;
+    let b = s.project.boards.get(a.board).map(|x| &**x).ok_or_else(|| Error::Refused(format!("no board {}", a.board)))?;
     let mut jobs = vec![];
     for d in &designators {
         for n in part_nets(b, d)? {
@@ -94,7 +94,7 @@ cmd!(FAN_SELECTED, "pcb.route.fanout.fan_out_selected_components", "Fan Out Sele
     example: json!({"board": 0, "designators": ["U1", "U2"]}),
     run: |s, v| {
         let a: A = params("pcb.route.fanout.fan_out_selected_components", v)?;
-        let b = s.project.boards.get(a.board).ok_or_else(|| Error::Refused(format!("no board {}", a.board)))?;
+        let b = s.project.boards.get(a.board).map(|x| &**x).ok_or_else(|| Error::Refused(format!("no board {}", a.board)))?;
         let d = a.designators.clone().unwrap_or_else(|| s.selection.iter().filter_map(|x| match x {
             Sel::Board { board, id } if *board == a.board => b.components.iter().find(|c| c.id.0 == *id).map(|c| c.designator.clone()),
             _ => None,
@@ -123,7 +123,7 @@ cmd!(FAN_PAD, "pcb.route.fanout.fan_out_pad", "Fan Out Pad", "Fan out one SMD pa
         let a: A = params("pcb.route.fanout.fan_out_pad", v)?;
         let Some(pad) = a.pad.clone() else { return Err(Error::Refused("give the `pad` to fan out, such as \"U1.3\"".into())) };
         let (d, num) = pad.rsplit_once('.').ok_or_else(|| Error::Refused(format!("`{pad}` is not a pad: write it as designator.pad, such as U1.3")))?;
-        let b = s.project.boards.get(a.board).ok_or_else(|| Error::Refused(format!("no board {}", a.board)))?;
+        let b = s.project.boards.get(a.board).map(|x| &**x).ok_or_else(|| Error::Refused(format!("no board {}", a.board)))?;
         let c = b.components.iter().find(|c| c.designator == d).ok_or_else(|| Error::Refused(format!("no component {d} on the board (update the PCB first)")))?;
         let net = c.footprint.items.iter().find_map(|i| match &i.kind {
             pcb::Kind::Pad(p) if p.name == num => Some(p.net.or(i.net)),
@@ -150,7 +150,7 @@ cmd!(FAN_CONNECTION, "pcb.route.fanout.fan_out_connection", "Fan Out Connection"
     example: json!({"board": 0, "pad": "U1.3"}),
     run: |s, v| {
         let a: A = params("pcb.route.fanout.fan_out_connection", v)?;
-        let b = s.project.boards.get(a.board).ok_or_else(|| Error::Refused(format!("no board {}", a.board)))?;
+        let b = s.project.boards.get(a.board).map(|x| &**x).ok_or_else(|| Error::Refused(format!("no board {}", a.board)))?;
         let rats = coppercraft_drc::ratsnest(b);
         let rat = match (&a.pad, &a.at) {
             (Some(pad), _) => {

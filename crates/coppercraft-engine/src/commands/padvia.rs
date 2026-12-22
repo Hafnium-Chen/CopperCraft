@@ -118,7 +118,7 @@ cmd!(OUTLINE, "pcb.tools.outline_selected_objects", "Outline Selected Objects", 
     run: |s, v| {
         let a: A = params("pcb.tools.outline_selected_objects", v)?;
         let ids = picked(s, a.board, &a.items);
-        let b = s.project.boards.get(a.board).ok_or_else(|| Error::Refused(format!("no board {}", a.board)))?;
+        let b = s.project.boards.get(a.board).map(|x| &**x).ok_or_else(|| Error::Refused(format!("no board {}", a.board)))?;
         let l = match &a.layer {
             Some(x) => layer_of(b, x)?,
             None => pcb::Layer::Mechanical(1),
@@ -153,7 +153,7 @@ cmd!(OUTLINE, "pcb.tools.outline_selected_objects", "Outline Selected Objects", 
         let new: Vec<Id> = segs.iter().map(|_| s.project.new_id()).collect();
         let b = board_mut(s, a.board)?;
         for ((p, q), id) in segs.into_iter().zip(&new) {
-            b.items.push(pcb::Item { id: *id, origin: None, net: None, kind: pcb::Kind::Track { layer: l, a: p, b: q, width } });
+            b.items.push(pcb::Item { id: *id, origin: None, net: None, kind: pcb::Kind::Track { layer: l, a: p, b: q, width } }.into());
         }
         Ok(json!({"layer": layer_label(b, l), "ids": new.iter().map(|i| i.0).collect::<Vec<_>>()}))
     });
@@ -195,7 +195,7 @@ cmd!(REMOVE_UNUSED, "pcb.tools.remove_unused_pad_shapes", "Remove Unused Pad Sha
     run: |s, v| {
         let a: A = params("pcb.tools.remove_unused_pad_shapes", v)?;
         let ids = picked(s, a.board, &a.items);
-        let b = s.project.boards.get(a.board).ok_or_else(|| Error::Refused(format!("no board {}", a.board)))?;
+        let b = s.project.boards.get(a.board).map(|x| &**x).ok_or_else(|| Error::Refused(format!("no board {}", a.board)))?;
         let want = |id: Id| a.all || ids.contains(&id.0);
         if a.restore {
             let b = board_mut(s, a.board)?;
@@ -252,7 +252,7 @@ cmd!(REMOVE_UNUSED, "pcb.tools.remove_unused_pad_shapes", "Remove Unused Pad Sha
 /// The selected vias, or every via on the board with `all`.
 fn vias(s: &Session, a: &A) -> Result<Vec<Id>> {
     let ids = picked(s, a.board, &a.items);
-    let b = s.project.boards.get(a.board).ok_or_else(|| Error::Refused(format!("no board {}", a.board)))?;
+    let b = s.project.boards.get(a.board).map(|x| &**x).ok_or_else(|| Error::Refused(format!("no board {}", a.board)))?;
     let out: Vec<Id> = b.items.iter().filter(|i| matches!(i.kind, pcb::Kind::Via(_)) && (a.all || ids.contains(&i.id.0))).map(|i| i.id).collect();
     if out.is_empty() {
         return Err(Error::Refused("select one or more vias first (or give their ids in `items`, or `all: true`)".into()));
@@ -276,11 +276,11 @@ cmd!(VIA_STYLE, "pcb.tools.convert_via_style", "Convert Via Style", "Change the 
         if a.from.is_none() && a.to.is_none() && a.diameter.is_none() && a.hole.is_none() {
             return Err(Error::Refused("give what to change: `from`, `to`, `diameter` or `hole`".into()));
         }
-        let b = s.project.boards.get(a.board).ok_or_else(|| Error::Refused(format!("no board {}", a.board)))?;
+        let b = s.project.boards.get(a.board).map(|x| &**x).ok_or_else(|| Error::Refused(format!("no board {}", a.board)))?;
         let from = a.from.as_ref().map(|x| copper(b, x)).transpose()?;
         let to = a.to.as_ref().map(|x| copper(b, x)).transpose()?;
         let b = board_mut(s, a.board)?;
-        for i in b.items.iter_mut().filter(|i| ids.contains(&i.id)) {
+        for i in b.items.iter_mut().filter(|i| ids.contains(&i.id)).map(|i| &mut **i) {
             let pcb::Kind::Via(v) = &mut i.kind else { continue };
             v.from = from.unwrap_or(v.from);
             v.to = to.unwrap_or(v.to);
@@ -301,7 +301,7 @@ cmd!(STANDARD_VIA, "pcb.tools.legacy_tools.convert_to_standard_via", "Convert to
     run: |s, v| {
         let a: A = params("pcb.tools.legacy_tools.convert_to_standard_via", v)?;
         let ids = vias(s, &a)?;
-        let b = s.project.boards.get(a.board).ok_or_else(|| Error::Refused(format!("no board {}", a.board)))?;
+        let b = s.project.boards.get(a.board).map(|x| &**x).ok_or_else(|| Error::Refused(format!("no board {}", a.board)))?;
         let bottom = pcb::Layer::Copper((b.stack.copper_count().max(2) - 1) as u8);
         let sizes: Vec<(Id, Coord, Coord)> = b.items.iter().filter(|i| ids.contains(&i.id)).map(|i| {
             let spec = coppercraft_route::preferred_via(b, i.net.unwrap_or(pcb::NetId(u32::MAX)));

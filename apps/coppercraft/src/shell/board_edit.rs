@@ -193,7 +193,7 @@ fn angle(c: Point, p: Point) -> f64 {
 
 impl Shell {
     fn be_board(&self) -> Option<&pcb::Board> {
-        self.board_index().and_then(|i| self.session.project.boards.get(i))
+        self.board_index().and_then(|i| self.session.project.boards.get(i).map(|x| &**x))
     }
 
     /// The active board's user origin.
@@ -667,7 +667,7 @@ impl Shell {
         if let Some(b) = self.board_index() {
             match self.session.run("pcb.jump.component", json!({"board": b, "designator": want})) {
                 Ok(v) => {
-                    let r = self.session.project.boards.get(b).and_then(|x| x.components.iter().find(|c| Some(c.id.0) == v["id"].as_u64())).map(view::footprint_box);
+                    let r = self.session.project.boards.get(b).and_then(|x| x.components.iter().find(|c| Some(c.id.0) == v["id"].as_u64())).map(|c| view::footprint_box(c));
                     if let Some(r) = r {
                         self.pn_zoom_to(r.inflate(2_000_000));
                     }

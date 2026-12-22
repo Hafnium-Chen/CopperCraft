@@ -18,7 +18,7 @@ pub fn all() -> Vec<&'static Command> {
 }
 
 fn board_ref(s: &Session, i: usize) -> Result<&pcb::Board> {
-    s.project.boards.get(i).ok_or_else(|| Error::Refused(format!("no board {i} (the project has {})", s.project.boards.len())))
+    s.project.boards.get(i).map(|x| &**x).ok_or_else(|| Error::Refused(format!("no board {i} (the project has {})", s.project.boards.len())))
 }
 
 // ---- arcs
@@ -42,7 +42,7 @@ fn put_arc(s: &mut Session, board: usize, layer_arg: Option<LayerArg>, arc: Arc,
         return Err(Error::Refused("an arc goes on one layer: top, bottom, a copper number, top_silk, mechanical1 and so on".into()));
     }
     let net = if l.is_copper() { net_id(b, net) } else { None };
-    b.items.push(pcb::Item { id, origin: None, net, kind: pcb::Kind::Arc { layer: l, arc, width } });
+    b.items.push(pcb::Item { id, origin: None, net, kind: pcb::Kind::Arc { layer: l, arc, width } }.into());
     let (p, q) = (arc.start_point(), arc.end_point());
     Ok(json!({"id": id.0, "from": [p.x, p.y], "to": [q.x, q.y], "centre": [arc.centre.x, arc.centre.y], "radius": arc.radius}))
 }
@@ -187,7 +187,7 @@ cmd!(PLACE_SLOT, "pcb.place.slot", "Slot", "Place a routed slot: an elongated ho
         });
         let out = super::board::push(s, a.board, a.net, kind)?;
         let b = board_mut(s, a.board)?;
-        if let Some(it) = b.items.last_mut() && let pcb::Kind::Pad(p) = &mut it.kind {
+        if let Some(it) = b.items.last_mut().map(|it| &mut **it) && let pcb::Kind::Pad(p) = &mut it.kind {
             p.net = it.net;
         }
         Ok(out)
@@ -250,14 +250,14 @@ cmd!(TEXT_FRAME, "pcb.place.text_frame", "Text Frame", "Place `text` inside the 
             let y = r.max.y - margin - height - k as Coord * pitch;
             let at = if mirror { pt(r.min.x + margin + text_width(line, height), y) } else { pt(r.min.x + margin, y) };
             let id = s.project.new_id();
-            board_mut(s, a.board)?.items.push(pcb::Item { id, origin: None, net: None, kind: pcb::Kind::Text(pcb::Text { layer: l, at, text: line.clone(), height, stroke, angle: 0.0, mirror, font: Default::default() }) });
+            board_mut(s, a.board)?.items.push(pcb::Item { id, origin: None, net: None, kind: pcb::Kind::Text(pcb::Text { layer: l, at, text: line.clone(), height, stroke, angle: 0.0, mirror, font: Default::default() }) }.into());
             ids.push(id.0);
         }
         if a.frame.unwrap_or(true) && !l.is_copper() {
             let c = [r.min, pt(r.max.x, r.min.y), r.max, pt(r.min.x, r.max.y)];
             for k in 0..4 {
                 let id = s.project.new_id();
-                board_mut(s, a.board)?.items.push(pcb::Item { id, origin: None, net: None, kind: pcb::Kind::Track { layer: l, a: c[k], b: c[(k + 1) % 4], width: stroke } });
+                board_mut(s, a.board)?.items.push(pcb::Item { id, origin: None, net: None, kind: pcb::Kind::Track { layer: l, a: c[k], b: c[(k + 1) % 4], width: stroke } }.into());
                 ids.push(id.0);
             }
         }
@@ -395,14 +395,14 @@ fn convert(s: &mut Session, name: &str, v: Value, make: impl FnOnce(&mut pcb::Bo
 cmd!(CONVERT_REGION, "pcb.tools.convert.create_region_from_selected_primitives", "Create Region From Selected Primitives", "Make a solid region from the selected tracks and arcs that form a closed loop (or from one selected fill or region), on the same layer and net. The originals stay.", edits: true,
     example: json!({"board": 0}),
     run: |s, v| convert(s, "pcb.tools.convert.create_region_from_selected_primitives", v, |b, id, ring, l, net| {
-        b.items.push(pcb::Item { id, origin: None, net: if l.is_copper() { net } else { None }, kind: pcb::Kind::Region { layer: l, polygon: Polygon::new(ring), kind: pcb::RegionKind::Copper } });
+        b.items.push(pcb::Item { id, origin: None, net: if l.is_copper() { net } else { None }, kind: pcb::Kind::Region { layer: l, polygon: Polygon::new(ring), kind: pcb::RegionKind::Copper } }.into());
         Ok(json!({"id": id.0}))
     }));
 
 cmd!(CONVERT_CUTOUT, "pcb.tools.convert.create_board_cutout_from_selected_primitives", "Create Board Cutout From Selected Primitives", "Make a board cutout (a hole cut through the board) from the selected tracks and arcs that form a closed loop, or from one selected fill or region. The originals stay; delete them if they should not print.", edits: true,
     example: json!({"board": 0}),
     run: |s, v| convert(s, "pcb.tools.convert.create_board_cutout_from_selected_primitives", v, |b, id, ring, _, _| {
-        b.items.push(pcb::Item { id, origin: None, net: None, kind: pcb::Kind::Region { layer: pcb::Layer::MultiLayer, polygon: Polygon::new(ring), kind: pcb::RegionKind::BoardCutout } });
+        b.items.push(pcb::Item { id, origin: None, net: None, kind: pcb::Kind::Region { layer: pcb::Layer::MultiLayer, polygon: Polygon::new(ring), kind: pcb::RegionKind::BoardCutout } }.into());
         Ok(json!({"id": id.0}))
     }));
 
@@ -414,8 +414,8 @@ cmd!(CONVERT_POLYGON, "pcb.tools.convert.create_polygon_from_selected_primitives
         }
         let order = b.items.iter().filter_map(|i| match &i.kind { pcb::Kind::Pour(p) => Some(p.order + 1), _ => None }).max().unwrap_or(0);
         let count = b.items.iter().filter(|i| matches!(i.kind, pcb::Kind::Pour(_))).count() + b.shelved.len();
-        let pour = pcb::Pour { name: format!("Polygon {}", count + 1), layer: l, outline: ring, net, order, remove_islands: true, settings: Default::default(), fill: vec![], poured: 0 };
-        b.items.push(pcb::Item { id, origin: None, net, kind: pcb::Kind::Pour(pour) });
+        let pour = pcb::Pour { name: format!("Polygon {}", count + 1), layer: l, outline: ring, net, order, remove_islands: true, settings: Default::default(), fill: Default::default(), poured: 0 };
+        b.items.push(pcb::Item { id, origin: None, net, kind: pcb::Kind::Pour(pour) }.into());
         let set = coppercraft_pour::Settings::from_board(b);
         coppercraft_pour::repour(b, id, &set).map_err(|e| Error::Refused(e.to_string()))?;
         Ok(json!({"id": id.0}))
@@ -456,8 +456,10 @@ fn shelve(b: &mut pcb::Board, ids: &[u64]) -> Vec<u64> {
     let mut done = vec![];
     let mut keep = vec![];
     for mut it in std::mem::take(&mut b.items) {
-        if let pcb::Kind::Pour(p) = &mut it.kind && ids.contains(&it.id.0) {
-            p.fill.clear();
+        if matches!(it.kind, pcb::Kind::Pour(_)) && ids.contains(&it.id.0) {
+            if let pcb::Kind::Pour(p) = &mut it.kind {
+                p.fill.clear();
+            }
             done.push(it.id.0);
             b.shelved.push(it);
         } else {
@@ -500,7 +502,7 @@ cmd!(SHELVE_ALL, "pcb.tools.polygon_pours.shelve_all_polygons", "Shelve All Poly
 
 /// Bring shelved pours `only` (all when None) back and refill them in pour order.
 fn restore(b: &mut pcb::Board, only: Option<&[u64]>) -> Result<Vec<u64>> {
-    let (back, stay): (Vec<pcb::Item>, Vec<pcb::Item>) = std::mem::take(&mut b.shelved).into_iter().partition(|it| only.is_none_or(|o| o.contains(&it.id.0)));
+    let (back, stay): (Vec<_>, Vec<_>) = std::mem::take(&mut b.shelved).into_iter().partition(|it| only.is_none_or(|o| o.contains(&it.id.0)));
     b.shelved = stay;
     let ids: Vec<Id> = back.iter().map(|i| i.id).collect();
     b.items.extend(back);
@@ -650,7 +652,7 @@ mod tests {
             let id = s.project.new_id();
             let g = |a: (i64, i64)| coppercraft_model::geom::pt((a.0 + 5) * 1_000_000, (a.1 + 5) * 1_000_000);
             let net = if layer.is_copper() { Some(pcb::NetId(0)) } else { None };
-            s.project.boards[0].items.push(pcb::Item { id, origin: None, net, kind: pcb::Kind::Track { layer, a: g(p), b: g(q), width: 200_000 } });
+            s.project.boards[0].items.push(pcb::Item { id, origin: None, net, kind: pcb::Kind::Track { layer, a: g(p), b: g(q), width: 200_000 } }.into());
             ids.push(id.0);
         }
         ids

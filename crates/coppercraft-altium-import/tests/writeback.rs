@@ -62,8 +62,8 @@ fn infos(doc: &PcbDoc) -> Vec<(String, i64, String)> {
     out
 }
 
-fn free_track(items: &mut [Item]) -> (&mut Item, u32) {
-    let it = items.iter_mut().find(|i| matches!(i.kind, Kind::Track { .. }) && i.origin.as_ref().is_some_and(|o| o.stream == "Tracks6")).expect("a free track");
+fn free_track(items: &mut [coppercraft_model::Shared<Item>]) -> (&mut Item, u32) {
+    let it = &mut **items.iter_mut().find(|i| matches!(i.kind, Kind::Track { .. }) && i.origin.as_ref().is_some_and(|o| o.stream == "Tracks6")).expect("a free track");
     let k = it.origin.as_ref().unwrap().index;
     (it, k)
 }
@@ -128,7 +128,7 @@ fn synthetic_track_move_round_trips() {
     let t = b.items.iter_mut().find(|i| i.origin.as_ref().is_some_and(|o| o.index == 1)).unwrap();
     t.net = Some(coppercraft_model::pcb::NetId(0));
     let new = Item { id: coppercraft_model::Id(9_999_999), origin: None, net: Some(coppercraft_model::pcb::NetId(1)), kind: Kind::Track { layer: coppercraft_model::pcb::Layer::Copper(0), a: pt(0, 0), b: pt(DX, DX), width: DX } };
-    b.items.push(new);
+    b.items.push(new.into());
     let r = coppercraft_altium_import::writeback::export(&imp.project, &src, &dir.join("add")).unwrap();
     assert_eq!(r.added.get("Tracks6"), Some(&1), "{:?}", r.warnings);
     let back = PcbDoc::read(&dir.join("add/Board.PcbDoc")).unwrap();
@@ -362,7 +362,7 @@ fn corpus_component_flip_round_trips() {
     let Some(prj) = coppercraft_altium::corpus_files(&["PrjPcb"]).into_iter().next() else { return };
     let mut imp = coppercraft_altium_import::import(&prj).unwrap();
     let has_pads = |c: &coppercraft_model::pcb::Component| !c.placement.mirror && c.footprint.items.iter().any(|i| matches!(i.kind, Kind::Pad(_)));
-    let bi = imp.project.boards.iter().position(|b| b.components.iter().any(has_pads)).expect("a board with a top-side component");
+    let bi = imp.project.boards.iter().position(|b| b.components.iter().any(|c| has_pads(c))).expect("a board with a top-side component");
     let file = imp.project.boards[bi].file.clone();
     let orig = PcbDoc::read(&prj.parent().unwrap().join(&file)).unwrap();
     let b = &mut imp.project.boards[bi];
@@ -503,7 +503,7 @@ fn corpus_new_track_gets_a_unique_id() {
         _ => None,
     });
     let new = Item { id: coppercraft_model::Id(u64::MAX / 2), origin: None, net: None, kind: Kind::Track { layer: layer.unwrap(), a: pt(0, 0), b: pt(DX, DX), width: DX } };
-    imp.project.boards[bi].items.push(new);
+    imp.project.boards[bi].items.push(new.into());
     let (files, r) = coppercraft_altium_import::writeback::render(&imp.project, &prj).unwrap();
     assert_eq!(r.added.get("Tracks6"), Some(&1), "{} warnings", r.warnings.len());
     let doc = PcbDoc::from_bytes(&files.iter().find(|(f, _)| f.rsplit('/').next() == Some(file.as_str())).unwrap().1).unwrap();
@@ -609,7 +609,7 @@ fn corpus_designator_rename_and_text_string_round_trip() {
     let old = b.components[ci].designator.clone();
     let want_texts = des_texts(ci, &old);
     let new = format!("{old}WB");
-    let c = &mut b.components[ci];
+    let c = &mut *b.components[ci];
     for i in &mut c.footprint.items {
         if let Kind::Text(t) = &mut i.kind
             && t.text == c.designator

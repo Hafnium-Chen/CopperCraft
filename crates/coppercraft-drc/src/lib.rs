@@ -30,7 +30,7 @@ use coppercraft_model::Id;
 use coppercraft_model::pcb::{self, *};
 use coppercraft_model::rules::values::{NetScope, RuleValues};
 use coppercraft_model::rules::{self as coppercraft_rules, ObjectInfo, ObjectKind, applicable, of_kind};
-use geom::{Geo, distance};
+use geom::{Geo, distance, distance_within};
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 
@@ -372,6 +372,25 @@ struct Obj {
     is_pad: bool,
 }
 
+/// Objects in buckets per layer, to find the ones near a box without trying every object.
+struct Near(HashMap<usize, coppercraft_geom::RectGrid>);
+
+impl Near {
+    /// Indices of the objects on `layer` whose boxes touch `r`, in object order.
+    fn at(&self, layer: usize, r: Rect) -> Vec<usize> {
+        let mut out = vec![];
+        if let Some(grid) = self.0.get(&layer) {
+            grid.any_candidate(r, |i, _| {
+                out.push(i);
+                false
+            });
+        }
+        out.sort_unstable();
+        out.dedup();
+        out
+    }
+}
+
 struct Ctx<'a> {
     board: &'a Board,
     rules: &'a [Rule],
@@ -508,6 +527,15 @@ fn pad_geo(at: Point, angle: f64, shape: PadShape, size: Point) -> Option<Geo> {
 }
 
 impl<'a> Ctx<'a> {
+    /// The objects `keep` picks, bucketed for [`Near::at`].
+    fn near(&self, keep: impl Fn(&Obj) -> bool) -> Near {
+        let mut grids: HashMap<usize, coppercraft_geom::RectGrid> = HashMap::new();
+        for (i, o) in self.objs.iter().enumerate().filter(|(_, o)| keep(o)) {
+            grids.entry(o.layer).or_insert_with(|| coppercraft_geom::RectGrid::new(1_000_000)).insert(i, o.geo.bbox);
+        }
+        Near(grids)
+    }
+
     /// Every copper primitive of the board, checking sizes against `rules` on the way.
     fn flatten(board: &'a Board, rules: &'a [Rule]) -> Ctx<'a> {
         let mut cx = Ctx { board, rules, profile_widths: HashMap::new(), infos: vec![], layers: copper_layers(board), objs: vec![], out: vec![], owners: 0 };
@@ -785,6 +813,11 @@ impl<'a> Ctx<'a> {
     /// Clearance, shorts and connectivity, from one sweep over each layer.
     fn pairs(&mut self, board: &Board) {
         let margin = of_kind(self.rules, &RuleKind::Clearance).iter().filter_map(|r| r.length("GAP")).map(|l| l.0).max().unwrap_or(0).max(0);
+        // Different nets (or one without a net): rules scoped to same-net pairs do not apply.
+        let clearances: Vec<&Rule> = of_kind(self.rules, &RuleKind::Clearance)
+            .into_iter()
+            .filter(|r| !matches!(r.get("NETSCOPE").map(<NetScope as coppercraft_rules::values::Field>::parse), Some(Some(NetScope::SameNet))))
+            .collect();
         let mut uf = self.copper_islands();
         // One violation per pair of items, at their closest pieces (a pour is many pieces).
         let mut seen: HashMap<(Kind, ItemRef, ItemRef), (usize, f64)> = HashMap::new();
@@ -803,16 +836,19 @@ impl<'a> Ctx<'a> {
                         continue;
                     }
                     let (oi, oj) = (&self.objs[i], &self.objs[j]);
-                    if oi.net.is_some() && oi.net == oj.net {
-                        if uf.find(i) != uf.find(j) && distance(&oi.geo, &oj.geo).0 <= TOUCH {
+                    let same = oi.net.is_some() && oi.net == oj.net;
+                    // Pieces of one pour join only where they touch; other pieces of one item never clash.
+                    if !same && (oi.owner == oj.owner || (oi.net.is_none() && oj.net.is_none())) || same && uf.find(i) == uf.find(j) {
+                        continue;
+                    }
+                    // Nothing at `margin` or beyond can short or break a clearance.
+                    let Some((d, at)) = distance_within(&oi.geo, &oj.geo, (margin as f64).max(TOUCH) + 1.0) else { continue };
+                    if same {
+                        if d <= TOUCH {
                             uf.union(i, j);
                         }
                         continue;
                     }
-                    if oi.owner == oj.owner || (oi.net.is_none() && oj.net.is_none()) {
-                        continue;
-                    }
-                    let (d, at) = distance(&oi.geo, &oj.geo);
                     let both = oi.net.is_some() && oj.net.is_some();
                     let (ia, ib) = (&self.infos[oi.info], &self.infos[oj.info]);
                     let (kind, message) = if both && d <= TOUCH {
@@ -822,12 +858,11 @@ impl<'a> Ctx<'a> {
                         }
                         (Kind::Short, format!("{}: {{a}} and {{b}} on different nets touch", label(r, "")))
                     } else {
-                        // Different nets (or one without a net): rules scoped to same-net pairs do not apply.
-                        let rule = of_kind(self.rules, &RuleKind::Clearance).into_iter().find(|r| {
-                            let scope = r.get("NETSCOPE").map(<NetScope as coppercraft_rules::values::Field>::parse);
-                            !matches!(scope, Some(Some(NetScope::SameNet))) && r.applies(ia, Some(ib))
-                        });
-                        let Some(r) = rule else { continue };
+                        // No clearance rule asks for more than `margin`.
+                        if d + SLACK >= margin as f64 {
+                            continue;
+                        }
+                        let Some(&r) = clearances.iter().find(|r| r.applies(ia, Some(ib))) else { continue };
                         let Some(gap) = r.length("GAP") else { continue };
                         if d + SLACK >= gap.0 as f64 {
                             continue;

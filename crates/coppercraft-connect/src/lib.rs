@@ -153,6 +153,28 @@ pub(crate) fn on(p: Point, a: Point, b: Point) -> bool {
     distance_to_segment(p, a, b) < 1.0
 }
 
+/// The wire (or bus) segments of one sheet in a grid, so a point is tested against the segments
+/// near it instead of every segment on the sheet.
+struct Segs<'a> {
+    segs: &'a [(usize, Point, Point)],
+    grid: coppercraft_model::geom::RectGrid,
+}
+
+impl<'a> Segs<'a> {
+    fn new(segs: &'a [(usize, Point, Point)]) -> Self {
+        // A point less than 1 nm from a segment lies in its box grown by 1 nm.
+        let boxes = segs.iter().enumerate().map(|(i, &(_, a, b))| (i, coppercraft_model::geom::Rect::new(a, b).inflate(1))).collect();
+        Segs { segs, grid: coppercraft_model::geom::RectGrid::from_entries(10_160_000, boxes) }
+    }
+
+    /// The segments whose box holds `p`, in the order they were drawn, as (node, a, b).
+    fn near(&self, p: Point) -> Vec<(usize, Point, Point)> {
+        let mut hits: Vec<usize> = self.grid.candidates_at(p).collect();
+        hits.sort_unstable();
+        hits.into_iter().map(|i| self.segs[i]).collect()
+    }
+}
+
 /// Where a sheet entry meets the edge of its symbol (symbol `at` is the top left, Y up).
 pub fn entry_point(ss: &SheetSymbol, e: &SheetEntry) -> Point {
     let (x, y) = (ss.at.x, ss.at.y);
@@ -370,22 +392,24 @@ pub fn netlist(project: &Project) -> Netlist {
             }
         }
         // Wire ends landing on wires, and junctions on crossings.
+        let wires = Segs::new(&segs);
+        let buses = Segs::new(&bsegs);
         for &(n, e) in &ends {
-            for &(m, a, b) in &segs {
+            for (m, a, b) in wires.near(e) {
                 if n != m && on(e, a, b) {
                     uf.join(n, m);
                 }
             }
         }
         for &j in &junctions {
-            let hit: Vec<usize> = segs.iter().filter(|(_, a, b)| on(j, *a, *b)).map(|s| s.0).collect();
+            let hit: Vec<usize> = wires.near(j).into_iter().filter(|(_, a, b)| on(j, *a, *b)).map(|s| s.0).collect();
             for w in hit.windows(2) {
                 uf.join(w[0], w[1]);
             }
         }
         // Buses join the same way, apart from wires.
         for &(n, e) in &bends {
-            for &(m, a, b) in &bsegs {
+            for (m, a, b) in buses.near(e) {
                 if n != m && on(e, a, b) {
                     uf.join(n, m);
                 }
@@ -393,9 +417,10 @@ pub fn netlist(project: &Project) -> Netlist {
         }
         // Pins, labels and ports onto wires, and onto each other. A pin needs a wire end or corner
         // (or a junction) where it sits; labels and ports name any wire they touch.
+        let junction_at: HashSet<Point> = junctions.iter().copied().collect();
         for &(n, p) in &points {
-            let pin = pin_nodes.contains(&n) && !junctions.contains(&p);
-            for &(m, a, b) in &segs {
+            let pin = pin_nodes.contains(&n) && !junction_at.contains(&p);
+            for (m, a, b) in wires.near(p) {
                 if if pin { a.distance(p) < 1.0 || b.distance(p) < 1.0 } else { on(p, a, b) } {
                     uf.join(n, m);
                 }
@@ -410,7 +435,7 @@ pub fn netlist(project: &Project) -> Netlist {
                 }
             }
         }
-        let on_bus = |pts: &[Point]| pts.iter().any(|p| bsegs.iter().any(|(_, a, b)| on(*p, *a, *b)));
+        let on_bus = |pts: &[Point]| pts.iter().any(|p| buses.near(*p).iter().any(|(_, a, b)| on(*p, *a, *b)));
         for (n, name, pts) in sheet_ports {
             ports.push((si, name, n, on_bus(&pts)));
         }
@@ -578,18 +603,18 @@ mod tests {
                 unique_id: String::new(),
                 shown: None,
             }),
-        });
+        }.into());
     }
     fn wire(sheet: &mut sch::Sheet, pts: &[(f64, f64)]) {
         let points = pts.iter().map(|p| pt(mil(p.0), mil(p.1))).collect();
-        sheet.items.push(sch::Item { id: Id(sheet.items.len() as u64 + 1), origin: None, kind: Kind::Wire { points } });
+        sheet.items.push(sch::Item { id: Id(sheet.items.len() as u64 + 1), origin: None, kind: Kind::Wire { points } }.into());
     }
     fn power(sheet: &mut sch::Sheet, net: &str, at: (f64, f64)) {
         sheet.items.push(sch::Item {
             id: Id(sheet.items.len() as u64 + 1),
             origin: None,
             kind: Kind::PowerPort(PowerPort { at: pt(mil(at.0), mil(at.1)), net: net.into(), style: PowerStyle::Bar, angle: 90.0, show_net: true, label: Default::default(), ..Default::default() }),
-        });
+        }.into());
     }
 
     /// J1 (header) feeds R1 and D1 in series: VCC -> R1 -> D1 -> GND.
@@ -606,7 +631,7 @@ mod tests {
         wire(&mut s, &[(1700.0, 1200.0), (1900.0, 1200.0)]);
         power(&mut s, "GND", (2300.0, 1200.0));
         power(&mut s, "GND", (900.0, 900.0));
-        p.sheets.push(s);
+        p.sheets.push(s.into());
         let n = netlist(&p);
         assert_eq!(n.net_of("J1", "1"), Some("VCC"));
         assert_eq!(n.net_of("R1", "1"), Some("VCC"));
@@ -626,13 +651,38 @@ mod tests {
         place(&mut s, "RES-0603", "R2", (0.0, 600.0), 0.0); // ends (-200,600) (200,600)
         wire(&mut s, &[(0.0, 200.0), (0.0, 800.0)]);
         wire(&mut s, &[(-200.0, 600.0), (-200.0, 500.0), (200.0, 500.0), (200.0, 600.0)]); // crosses x=0 at 500
-        p.sheets.push(s.clone());
+        p.sheets.push(s.clone().into());
         assert_ne!(netlist(&p).net_of("R1", "2"), netlist(&p).net_of("R2", "1"));
-        s.items.push(sch::Item { id: Id(99), origin: None, kind: Kind::Junction { at: pt(0, mil(500.0)) } });
-        p.sheets[0] = s;
+        s.items.push(sch::Item { id: Id(99), origin: None, kind: Kind::Junction { at: pt(0, mil(500.0)) } }.into());
+        p.sheets[0] = s.into();
         let n = netlist(&p);
         assert_eq!(n.net_of("R1", "2"), n.net_of("R2", "1"));
         assert!(n.net_of("R1", "2").is_some());
+    }
+
+    /// Connections are found through a grid of wire segments: a wire much longer than a grid cell,
+    /// a T into its middle, a label on its middle and wires at negative coordinates all still join.
+    #[test]
+    fn long_wires_join_along_their_whole_length() {
+        let mut p = Project::new("t");
+        let mut s = sch::Sheet::default();
+        place(&mut s, "RES-0603", "R1", (0.0, 0.0), 0.0); // ends (-200,0) (200,0)
+        place(&mut s, "RES-0603", "R2", (40000.0, 30000.0), 0.0); // ends (39800,30000) (40200,30000)
+        place(&mut s, "RES-0603", "R3", (10000.0, 35200.0), 90.0); // ends (10000,35000) (10000,35400)
+        place(&mut s, "RES-0603", "R4", (-5000.0, -5000.0), 0.0); // ends (-5200,-5000) (-4800,-5000)
+        wire(&mut s, &[(200.0, 0.0), (200.0, 30000.0), (39800.0, 30000.0)]); // about a metre long
+        wire(&mut s, &[(10000.0, 30000.0), (10000.0, 35000.0)]); // a T into the middle of it
+        s.items.push(sch::Item { id: Id(60), origin: None, kind: Kind::NetLabel(sch::Label { at: pt(mil(25000.0), mil(30000.0)), text: "MID".into(), angle: 0.0, size: 0, font: Default::default() }) }.into());
+        wire(&mut s, &[(-5200.0, -5000.0), (-5200.0, -40000.0), (-30000.0, -40000.0)]);
+        power(&mut s, "GND", (-30000.0, -40000.0));
+        p.sheets.push(s.into());
+        let n = netlist(&p);
+        for pin in [("R1", "2"), ("R2", "1"), ("R3", "1")] {
+            assert_eq!(n.net_of(pin.0, pin.1), Some("MID"), "{pin:?} {:#?}", n.nets);
+        }
+        assert_eq!(n.net_of("R4", "1"), Some("GND"));
+        assert_eq!(n.net_of("R1", "1"), None);
+        assert!(n.warnings.is_empty(), "{:?}", n.warnings);
     }
 
     /// A net label named like a power port on the same sheet joins the power net.
@@ -642,9 +692,9 @@ mod tests {
         let mut s = sch::Sheet::default();
         place(&mut s, "RES-0603", "R1", (1500.0, 1200.0), 0.0); // ends (1300,1200) (1700,1200)
         power(&mut s, "GND", (1300.0, 1200.0));
-        s.items.push(sch::Item { id: Id(50), origin: None, kind: Kind::NetLabel(sch::Label { at: pt(mil(1700.0), mil(1200.0)), text: "GND".into(), angle: 0.0, size: 0, font: Default::default() }) });
+        s.items.push(sch::Item { id: Id(50), origin: None, kind: Kind::NetLabel(sch::Label { at: pt(mil(1700.0), mil(1200.0)), text: "GND".into(), angle: 0.0, size: 0, font: Default::default() }) }.into());
         wire(&mut s, &[(1700.0, 1200.0), (1800.0, 1200.0)]);
-        p.sheets.push(s);
+        p.sheets.push(s.into());
         let n = netlist(&p);
         assert_eq!(n.net_of("R1", "1"), Some("GND"));
         assert_eq!(n.net_of("R1", "2"), Some("GND"), "{:#?}", n.nets);
@@ -659,13 +709,13 @@ mod tests {
         place(&mut s, "RES-0603", "R2", (1000.0, 2000.0), 0.0); // ends (800,2000) (1200,2000)
         wire(&mut s, &[(700.0, 1000.0), (700.0, 2000.0), (800.0, 2000.0)]); // ends on R2.1 only
         wire(&mut s, &[(600.0, 1000.0), (900.0, 1000.0)]); // runs across R1.1's end
-        p.sheets.push(s.clone());
+        p.sheets.push(s.clone().into());
         let n = netlist(&p);
         assert_eq!(n.net_of("R1", "1"), None, "{:#?}", n.nets);
         assert!(!sch::junction_points(&p.sheets[0]).contains(&pt(mil(800.0), mil(1000.0))), "no dot on a pin the wire only passes");
-        s.items.push(sch::Item { id: Id(99), origin: None, kind: Kind::Junction { at: pt(mil(800.0), mil(1000.0)) } });
+        s.items.push(sch::Item { id: Id(99), origin: None, kind: Kind::Junction { at: pt(mil(800.0), mil(1000.0)) } }.into());
         wire(&mut s, &[(600.0, 1000.0), (600.0, 1500.0), (700.0, 1500.0)]);
-        p.sheets[0] = s;
+        p.sheets[0] = s.into();
         let n = netlist(&p);
         assert_eq!(n.net_of("R1", "1"), n.net_of("R2", "1"));
         assert!(n.net_of("R1", "1").is_some());
@@ -675,7 +725,7 @@ mod tests {
     }
 
     fn push(sheet: &mut sch::Sheet, kind: Kind) {
-        sheet.items.push(sch::Item { id: Id(sheet.items.len() as u64 + 1), origin: None, kind });
+        sheet.items.push(sch::Item { id: Id(sheet.items.len() as u64 + 1), origin: None, kind }.into());
     }
     fn label(sheet: &mut sch::Sheet, text: &str, at: (f64, f64)) {
         push(sheet, Kind::NetLabel(sch::Label { at: pt(mil(at.0), mil(at.1)), text: text.into(), angle: 0.0, size: 0, font: Default::default() }));
@@ -703,7 +753,7 @@ mod tests {
         wire(&mut child, &[(500.0, 1000.0), (800.0, 1000.0)]);
         place(&mut child, "RES-0603", "R2", (1000.0, 1000.0), 0.0);
         let mut p = Project::new("t");
-        p.sheets = vec![top, child];
+        p.sheets = vec![top.into(), child.into()];
         p
     }
 
@@ -729,8 +779,8 @@ mod tests {
         place(&mut b, "RES-0603", "R6", (1000.0, 1000.0), 0.0);
         wire(&mut b, &[(800.0, 1000.0), (600.0, 1000.0)]);
         port(&mut b, "FAR", (600.0, 1000.0));
-        p.sheets.push(a);
-        p.sheets.push(b);
+        p.sheets.push(a.into());
+        p.sheets.push(b.into());
         let n = netlist(&p);
         assert_ne!(n.net_of("R5", "1"), n.net_of("R6", "1"), "plain ports in a hierarchy stay apart");
         for sh in p.sheets.iter_mut().skip(2) {
@@ -776,7 +826,7 @@ mod tests {
             wire(&mut b, &[(800.0, 3000.0), (600.0, 3000.0)]);
             power(&mut b, "VCC", (600.0, 3000.0));
             let mut p = Project::new("t");
-            p.sheets = vec![a, b];
+            p.sheets = vec![a.into(), b.into()];
             p.params.push(coppercraft_model::Param { name: SCOPE_PARAM.into(), value: scope.into() });
             let n = netlist(&p);
             // (label net spans both sheets, port net does, power net does)
@@ -806,7 +856,7 @@ mod tests {
             place(&mut sheet, "RES-0603", visible, (1000.0, 2000.0), 0.0);
             wire(&mut sheet, &[(800.0, 2000.0), (600.0, 2000.0)]);
             power(&mut sheet, "VCC", (600.0, 2000.0));
-            project.sheets.push(sheet);
+            project.sheets.push(sheet.into());
         }
 
         let nets = netlist(&project);
@@ -828,7 +878,7 @@ mod tests {
         wire(&mut b, &[(800.0, 1000.0), (600.0, 1000.0)]);
         label(&mut b, "X", (600.0, 1000.0));
         let mut p = Project::new("t");
-        p.sheets = vec![a, b];
+        p.sheets = vec![a.into(), b.into()];
         // With no sheet symbols, Automatic uses Global, so X is one net.
         let n = netlist(&p);
         assert_eq!(n.get("X").unwrap().pins.len(), 2);
@@ -865,7 +915,7 @@ mod tests {
                 label(&mut sheet, name, (700.0, y));
                 push(&mut sheet, Kind::BusEntry { a: pt(mil(700.0), mil(y)), b: pt(mil(600.0), mil(y - 100.0)) });
             }
-            project.sheets.push(sheet);
+            project.sheets.push(sheet.into());
         }
 
         project.params = vec![coppercraft_model::Param { name: SCOPE_PARAM.into(), value: "Flat".into() }];
@@ -907,7 +957,7 @@ mod tests {
             label(&mut child, name, (600.0, y));
         }
         let mut p = Project::new("t");
-        p.sheets = vec![top, child];
+        p.sheets = vec![top.into(), child.into()];
         let n = netlist(&p);
         assert_eq!(n.net_of("R1", "2"), Some("D0"), "{:#?}", n);
         assert_eq!(n.net_of("R2", "1"), Some("D0"));
@@ -932,7 +982,7 @@ mod tests {
         power(&mut s, "VCC", (1300.0, 1000.0));
         port(&mut s, "IN", (1250.0, 1000.0));
         let mut p = Project::new("t");
-        p.sheets = vec![s];
+        p.sheets = vec![s.into()];
         let n = netlist(&p);
         assert_eq!(n.net_of("R1", "2"), Some("VCC"), "power beats port");
         assert_eq!(n.warnings.len(), 1);
@@ -952,7 +1002,7 @@ mod tests {
         p.sheets[1].items.retain(|i| !matches!(i.kind, Kind::Port(_)));
         assert_eq!(netlist(&p).net_of("R1", "2"), Some("SIG"), "the entry names the net when nothing stronger does");
         p.sheets[0].items.retain(|i| !matches!(i.kind, Kind::SheetSymbol(_)));
-        p.sheets[0].items.push(sch::Item { id: Id(99), origin: None, kind: Kind::Wire { points: vec![pt(mil(1200.0), mil(1000.0)), pt(mil(1200.0), mil(1200.0))] } });
+        p.sheets[0].items.push(sch::Item { id: Id(99), origin: None, kind: Kind::Wire { points: vec![pt(mil(1200.0), mil(1000.0)), pt(mil(1200.0), mil(1200.0))] } }.into());
         place(&mut p.sheets[0], "RES-0603", "R9", (1000.0, 1400.0), 90.0); // pin ends (1000,1200) and (1000,1600)
         wire(&mut p.sheets[0], &[(1000.0, 1200.0), (1200.0, 1200.0)]);
         assert_eq!(netlist(&p).net_of("R1", "2"), Some("NetR1_2"));

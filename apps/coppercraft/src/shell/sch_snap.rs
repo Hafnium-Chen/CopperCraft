@@ -34,7 +34,7 @@ pub struct State {
 
 impl Shell {
     fn snap_sheet(&self) -> Option<&coppercraft_model::sch::Sheet> {
-        self.sheet_index().and_then(|i| self.session.project.sheets.get(i))
+        self.sheet_index().and_then(|i| self.session.project.sheets.get(i).map(|x| &**x))
     }
 
     /// Whether the active tool places something electrical, so the electrical grid applies.

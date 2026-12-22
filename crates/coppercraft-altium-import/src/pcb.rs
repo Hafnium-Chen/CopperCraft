@@ -311,14 +311,14 @@ pub fn board(project: &mut Project, d: &PcbDoc, file: &str, warnings: &mut Vec<S
             params,
             unique_id: c.get("SOURCEUNIQUEID").or_else(|| c.get("UNIQUEID")).unwrap_or_default(),
             locked: c.get_bool("LOCKED").unwrap_or(false),
-        });
+        }.into());
     }
     let n = comps.len();
     let put = |b: &mut Board, project: &mut Project, comp: Option<usize>, stream: &str, i: usize, netid: Option<NetId>, kind: Kind| {
         let item = Item { id: id(project), origin: origin(cx.file, stream, i), net: netid, kind };
         match comp {
             Some(c) => b.components[c].footprint.items.push(item),
-            None => b.items.push(item),
+            None => b.items.push(item.into()),
         }
     };
     // Into the owning footprint's frame, with its layers seen from the top.
@@ -466,7 +466,7 @@ pub fn board(project: &mut Project, d: &PcbDoc, file: &str, warnings: &mut Vec<S
             order: pr.get_i64("POURINDEX").and_then(|v| u32::try_from(v).ok()).unwrap_or(i as u32),
             remove_islands: pr.get_bool("REMOVEDEAD").unwrap_or(true),
             settings: Default::default(),
-            fill: if pr.get_bool("SHELVED") == Some(true) { vec![] } else { fill },
+            fill: if pr.get_bool("SHELVED") == Some(true) { Default::default() } else { fill.into() },
             poured: 0,
         };
         put(&mut b, project, None, "Polygons6", i, netid, Kind::Pour(pour));
@@ -608,11 +608,11 @@ fn add_plane(b: &mut Board, project: &mut Project, file: &str, layer: Layer, nam
         _ => true,
     });
     for (o, polygon) in cuts {
-        b.items.push(Item { id: id(project), origin: o, net: None, kind: Kind::Region { layer, polygon, kind: RegionKind::Cutout } });
+        b.items.push(Item { id: id(project), origin: o, net: None, kind: Kind::Region { layer, polygon, kind: RegionKind::Cutout } }.into());
     }
-    let pour = Pour { name: format!("{name} plane"), layer, outline: edge_points(&b.outline), net: netid, order: 0, remove_islands: false, settings, fill: vec![], poured: 0 };
+    let pour = Pour { name: format!("{name} plane"), layer, outline: edge_points(&b.outline), net: netid, order: 0, remove_islands: false, settings, fill: Default::default(), poured: 0 };
     let pid = id(project);
-    b.items.push(Item { id: pid, origin: origin(file, "Board6", 0), net: netid, kind: Kind::Pour(pour) });
+    b.items.push(Item { id: pid, origin: origin(file, "Board6", 0), net: netid, kind: Kind::Pour(pour) }.into());
     pid
 }
 
@@ -647,10 +647,10 @@ mod tests {
         let mut project = Project::default();
         for (at, n) in [(pt(mm(5.0), mm(5.0)), 0), (pt(mm(15.0), mm(15.0)), 1)] {
             let pad = Pad { name: "1".into(), at, angle: 0.0, layer: Layer::MultiLayer, shape: PadShape::Round, size: pt(mm(1.6), mm(1.6)), bottom: None, expansion: Default::default(), hole: Some(Hole { diameter: mm(0.8), slot: None, plated: true }), net: Some(NetId(n)) };
-            b.items.push(Item { id: id(&mut project), origin: None, net: Some(NetId(n)), kind: Kind::Pad(pad) });
+            b.items.push(Item { id: id(&mut project), origin: None, net: Some(NetId(n)), kind: Kind::Pad(pad) }.into());
         }
         // A split line across the plane at y = 10mm.
-        b.items.push(Item { id: id(&mut project), origin: None, net: None, kind: Kind::Track { layer: Layer::Plane(0), a: pt(0, mm(10.0)), b: pt(mm(20.0), mm(10.0)), width: mm(0.5) } });
+        b.items.push(Item { id: id(&mut project), origin: None, net: None, kind: Kind::Track { layer: Layer::Plane(0), a: pt(0, mm(10.0)), b: pt(mm(20.0), mm(10.0)), width: mm(0.5) } }.into());
         let settings = PourSettings { edge_clearance: Some(mm(0.5)), ..Default::default() };
         let pid = add_plane(&mut b, &mut project, "t", Layer::Plane(0), "Plane1", Some(NetId(0)), settings);
         let mut w = vec![];

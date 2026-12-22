@@ -177,8 +177,8 @@ mod tests {
     fn a_pour_never_poured_or_out_of_date_is_unpoured() {
         let mut b = board(Rule::new(RuleKind::ModifiedPolygon, "UnpouredPolygon", 1));
         let outline = vec![pt(mm(2.0), mm(2.0)), pt(mm(18.0), mm(2.0)), pt(mm(18.0), mm(18.0)), pt(mm(2.0), mm(18.0))];
-        let pour = Pour { name: "GND".into(), layer: Layer::Copper(0), outline, net: Some(NetId(0)), order: 0, remove_islands: false, settings: Default::default(), fill: vec![], poured: 0 };
-        b.items.push(Item { id: Id(1), origin: None, net: Some(NetId(0)), kind: pcb::Kind::Pour(pour) });
+        let pour = Pour { name: "GND".into(), layer: Layer::Copper(0), outline, net: Some(NetId(0)), order: 0, remove_islands: false, settings: Default::default(), fill: Default::default(), poured: 0 };
+        b.items.push(Item { id: Id(1), origin: None, net: Some(NetId(0)), kind: pcb::Kind::Pour(pour) }.into());
         let v = check(&b);
         assert_eq!(v.iter().map(|v| v.kind).collect::<Vec<_>>(), vec![Kind::UnpouredPolygon]);
         assert!(v[0].message.contains("has not been poured"), "{}", v[0].message);
@@ -196,14 +196,14 @@ mod tests {
         let mut b = board(Rule::new(RuleKind::ModifiedPolygon, "UnpouredPolygon", 1));
         b.nets.push(Net { name: "B".into() });
         let outline = vec![pt(mm(2.0), mm(2.0)), pt(mm(18.0), mm(2.0)), pt(mm(18.0), mm(18.0)), pt(mm(2.0), mm(18.0))];
-        let pour = Pour { name: "GND".into(), layer: Layer::Copper(0), outline, net: Some(NetId(0)), order: 0, remove_islands: false, settings: Default::default(), fill: vec![], poured: 0 };
-        b.items.push(Item { id: Id(1), origin: None, net: Some(NetId(0)), kind: pcb::Kind::Pour(pour) });
+        let pour = Pour { name: "GND".into(), layer: Layer::Copper(0), outline, net: Some(NetId(0)), order: 0, remove_islands: false, settings: Default::default(), fill: Default::default(), poured: 0 };
+        b.items.push(Item { id: Id(1), origin: None, net: Some(NetId(0)), kind: pcb::Kind::Pour(pour) }.into());
         coppercraft_pour::repour_all(&mut b).unwrap();
         // A track of another net across the shelved pour's old fill is neither a short nor too close.
         b.shelved.push(b.items.remove(0));
         let mut t = track(2, Layer::Copper(0), pt(mm(5.0), mm(10.0)), pt(mm(15.0), mm(10.0)));
         t.net = Some(NetId(1));
-        b.items.push(t);
+        b.items.push(t.into());
         let v = check(&b);
         assert_eq!(v.iter().map(|v| v.kind).collect::<Vec<_>>(), vec![Kind::UnpouredPolygon], "{v:?}");
         assert!(v[0].message.contains("shelved"), "{}", v[0].message);
@@ -215,19 +215,19 @@ mod tests {
     fn a_pad_on_a_net_with_nothing_reaching_it_is_unconnected() {
         let mut b = board(Rule::new(RuleKind::UnConnectedPin, "UnConnectedPin", 1));
         let pad = Pad { name: "1".into(), at: pt(mm(5.0), mm(5.0)), angle: 0.0, layer: Layer::Copper(0), shape: PadShape::Round, size: pt(mm(1.0), mm(1.0)), bottom: None, expansion: Default::default(), hole: None, net: Some(NetId(0)) };
-        b.items.push(Item { id: Id(1), origin: None, net: Some(NetId(0)), kind: pcb::Kind::Pad(pad) });
+        b.items.push(Item { id: Id(1), origin: None, net: Some(NetId(0)), kind: pcb::Kind::Pad(pad) }.into());
         assert_eq!(kinds(&b), vec![Kind::UnconnectedPin]);
-        b.items.push(track(2, Layer::Copper(0), pt(mm(5.0), mm(5.0)), pt(mm(9.0), mm(5.0))));
+        b.items.push(track(2, Layer::Copper(0), pt(mm(5.0), mm(5.0)), pt(mm(9.0), mm(5.0))).into());
         assert!(kinds(&b).is_empty());
     }
 
     #[test]
     fn tracks_meeting_at_an_acute_angle_are_advice_not_drc() {
         let mut b = board(Rule::new(RuleKind::Clearance, "Clearance", 1));
-        b.items.push(track(1, Layer::Copper(0), pt(mm(5.0), mm(5.0)), pt(mm(10.0), mm(5.0))));
-        b.items.push(track(2, Layer::Copper(0), pt(mm(10.0), mm(5.0)), pt(mm(10.0), mm(10.0))));
+        b.items.push(track(1, Layer::Copper(0), pt(mm(5.0), mm(5.0)), pt(mm(10.0), mm(5.0))).into());
+        b.items.push(track(2, Layer::Copper(0), pt(mm(10.0), mm(5.0)), pt(mm(10.0), mm(10.0))).into());
         assert!(acute_angles(&b).is_empty());
-        b.items.push(track(3, Layer::Copper(0), pt(mm(10.0), mm(5.0)), pt(mm(6.0), mm(3.0))));
+        b.items.push(track(3, Layer::Copper(0), pt(mm(10.0), mm(5.0)), pt(mm(6.0), mm(3.0))).into());
         let v = acute_angles(&b);
         assert_eq!(v.len(), 1, "{v:?}");
         assert_eq!(v[0].kind.severity(), "warning");
@@ -240,9 +240,9 @@ mod tests {
         let mut r = Rule::new(RuleKind::RoutingLayers, "RoutingLayers", 1);
         r.set_values(&RuleValues::RoutingLayers(coppercraft_rules::values::RoutingLayers { layers: vec![("TOP LAYER".into(), true), ("BOTTOM LAYER".into(), false)] }));
         let mut b = board(r);
-        b.items.push(track(1, Layer::Copper(0), pt(mm(5.0), mm(5.0)), pt(mm(9.0), mm(5.0))));
+        b.items.push(track(1, Layer::Copper(0), pt(mm(5.0), mm(5.0)), pt(mm(9.0), mm(5.0))).into());
         assert!(kinds(&b).is_empty());
-        b.items.push(track(2, Layer::Copper(1), pt(mm(9.0), mm(5.0)), pt(mm(9.0), mm(9.0))));
+        b.items.push(track(2, Layer::Copper(1), pt(mm(9.0), mm(5.0)), pt(mm(9.0), mm(9.0))).into());
         assert_eq!(kinds(&b), vec![Kind::RoutingLayer]);
     }
 }

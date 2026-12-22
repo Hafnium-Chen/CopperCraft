@@ -159,25 +159,30 @@ cmd!(SCH_DRAG, "sch.drag", "Drag", "Move `items` (or the selection) by dx, dy, d
                 }
             }
             for item in &mut sheet_mut(s, si)?.items {
-                if items.contains(&Sel::Sheet { sheet: si, id: item.id.0 }) {
+                let id = item.id;
+                if items.contains(&Sel::Sheet { sheet: si, id: id.0 }) {
                     continue;
                 }
-                let sch::Kind::Wire { points } = &mut item.kind else { continue };
+                // Decide on the shared copy first so only the wires that change are copied.
+                let sch::Kind::Wire { points } = &item.kind else { continue };
                 let n = points.len();
                 if n < 2 {
                     continue;
                 }
                 let (first, last) = (held(points[0], &sides), held(points[n - 1], &sides));
-                if moving_wires.contains(&item.id) {
+                let moving = moving_wires.contains(&id);
+                if !moving && !first && !last {
+                    continue;
+                }
+                let sch::Kind::Wire { points } = &mut item.kind else { continue };
+                if moving {
                     points.iter_mut().for_each(|p| *p = f(*p));
-                } else if first || last {
+                } else {
                     let end = if first { points[0] } else { points[n - 1] };
                     stretch(points, first, f(end) - end);
                     if points.len() < 2 {
-                        return Err(Error::Refused(format!("drag would leave wire {} with no length", item.id.0)));
+                        return Err(Error::Refused(format!("drag would leave wire {} with no length", id.0)));
                     }
-                } else {
-                    continue;
                 }
                 stretched += 1;
             }
@@ -264,7 +269,7 @@ fn drag_track(s: &mut Session, board: usize, id: u64, d: Point) -> Result<serde_
     let added = joins.len();
     for (p, q) in joins {
         let id = s.project.new_id();
-        board_mut(s, board)?.items.push(pcb::Item { id, origin: None, net, kind: pcb::Kind::Track { layer, a: p, b: q, width } });
+        board_mut(s, board)?.items.push(pcb::Item { id, origin: None, net, kind: pcb::Kind::Track { layer, a: p, b: q, width } }.into());
     }
     Ok(json!({"moved": 1, "tracks_added": added}))
 }

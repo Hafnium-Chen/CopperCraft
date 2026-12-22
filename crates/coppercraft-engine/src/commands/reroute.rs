@@ -30,7 +30,7 @@ fn is_routing(k: &pcb::Kind) -> bool {
 
 fn re_route(s: &mut Session, v: Value, cmd: &str) -> Result<Value> {
     let a: A = params(cmd, v)?;
-    let b = s.project.boards.get(a.board).ok_or_else(|| Error::Refused(format!("no board {}", a.board)))?;
+    let b = s.project.boards.get(a.board).map(|x| &**x).ok_or_else(|| Error::Refused(format!("no board {}", a.board)))?;
     let item = match a.item {
         Some(i) => i,
         None => s.selection.iter().find_map(|x| match x {

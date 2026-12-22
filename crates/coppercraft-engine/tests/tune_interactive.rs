@@ -120,7 +120,7 @@ fn four_pairs_tune_up_to_the_longest_net_in_the_group() {
             let length = mm(14.0 + f64::from(pair) + i as f64 * 0.25);
             board.items.push(pcb::Item { id, origin: None, net: Some(net), kind: pcb::Kind::Track {
                 layer: pcb::Layer::Copper(0), a: pt(mm(5.0), y), b: pt(mm(5.0) + length, y), width: mm(0.2),
-            }});
+            }}.into());
         }
     }
     let nets: Vec<String> = s.project.boards[0].nets.iter().map(|net| format!("InNet('{}')", net.name)).collect();

@@ -154,7 +154,7 @@ cmd!(PCB_ROUTE, "pcb.route", "Route", "Route a track between two pads (\"R1.2\")
         #[derive(Deserialize)]
         struct A { #[serde(default)] board: usize, from: String, to: String, width: Option<Len>, layer: Option<LayerArg>, #[serde(default)] through: Vec<Stop>, mode: Option<Mode>, corner: Option<Corner> }
         let a: A = params("pcb.route", v)?;
-        let b = s.project.boards.get(a.board).ok_or_else(|| Error::Refused(format!("no board {}", a.board)))?;
+        let b = s.project.boards.get(a.board).map(|x| &**x).ok_or_else(|| Error::Refused(format!("no board {}", a.board)))?;
         let (_, pl, pn) = board_pad(b, &a.from)?;
         let (q, ql, qn) = board_pad(b, &a.to)?;
         if pn != qn {
@@ -251,7 +251,7 @@ cmd!(PCB_ROUTE_INTERACTIVE, "pcb.route.interactive", "Interactive Routing", "Rou
         #[derive(Deserialize)]
         struct A { #[serde(default)] board: usize, from: Stop, layer: Option<LayerArg>, to_points: Vec<Stop>, mode: Option<Mode>, corner: Option<Corner>, width: Option<Len>, arc_radius: Option<Len>, #[serde(default)] partial: bool }
         let a: A = params("pcb.route.interactive", v)?;
-        let b = s.project.boards.get(a.board).ok_or_else(|| Error::Refused(format!("no board {}", a.board)))?;
+        let b = s.project.boards.get(a.board).map(|x| &**x).ok_or_else(|| Error::Refused(format!("no board {}", a.board)))?;
         let l = a.layer.as_ref().map(|l| layer(b, l)).transpose()?;
         let (start, from) = match &a.from {
             Stop::At(p) => (Start::Point(p.pt()), mm(p.pt())),
@@ -322,7 +322,7 @@ cmd!(PCB_FANOUT, "pcb.fanout", "Fan Out", "Fan out the SMD pads of one net (for 
         #[derive(Deserialize)]
         struct A { #[serde(default)] board: usize, net: String, component: Option<String>, #[serde(default)] pads: Vec<String>, layer: Option<LayerArg>, gap: Option<Len>, width: Option<Len>, #[serde(default)] via_in_pad: bool }
         let a: A = params("pcb.fanout", v)?;
-        let b = s.project.boards.get(a.board).ok_or_else(|| Error::Refused(format!("no board {}", a.board)))?;
+        let b = s.project.boards.get(a.board).map(|x| &**x).ok_or_else(|| Error::Refused(format!("no board {}", a.board)))?;
         let net = b.net(&a.net).ok_or_else(|| Error::Refused(format!("no net {} on the board (pcb.update_from_schematic, or check the name)", a.net)))?;
         if let Some(c) = &a.component
             && !b.components.iter().any(|x| &x.designator == c)
@@ -513,7 +513,7 @@ cmd!(PCB_ROUTE_DIFF_PAIR, "pcb.route.diff_pair", "Interactive Differential Pair 
         #[derive(Deserialize)]
         struct A { #[serde(default)] board: usize, from: PairAt, to: PairAt, pair: Option<String>, nets: Option<[String; 2]>, width: Option<Len>, gap: Option<Len>, layer: Option<LayerArg>, #[serde(default)] through: Vec<P>, join_duplicates: Option<bool> }
         let a: A = params("pcb.route.diff_pair", v)?;
-        let b = s.project.boards.get(a.board).ok_or_else(|| Error::Refused(format!("no board {}", a.board)))?;
+        let b = s.project.boards.get(a.board).map(|x| &**x).ok_or_else(|| Error::Refused(format!("no board {}", a.board)))?;
         let pair = pick_pair(b, a.pair.as_deref(), a.nets.as_ref(), &a.from, &a.to)?;
         let end = |at: &PairAt| -> Result<coppercraft_route::PairEnd> {
             match at {
@@ -640,7 +640,7 @@ cmd!(PCB_TUNE_LENGTH, "pcb.route.tune_length", "Interactive Length Tuning", "Len
             None => coppercraft_route::Style::Accordion,
             Some(st) => coppercraft_route::Style::parse(st).ok_or_else(|| Error::Refused(format!("style {st} is not \"accordion\", \"trombone\" or \"sawtooth\"")))?,
         };
-        let b = s.project.boards.get(a.board).ok_or_else(|| Error::Refused(format!("no board {}", a.board)))?;
+        let b = s.project.boards.get(a.board).map(|x| &**x).ok_or_else(|| Error::Refused(format!("no board {}", a.board)))?;
         let id = |x: &str| b.net(x).ok_or_else(|| Error::Refused(format!("no net {x} on the board (net names are case sensitive; update the PCB from the schematic)")));
         let len = |n: pcb::NetId| coppercraft_route::net_length(b, n);
         let side = match a.side.as_deref() {

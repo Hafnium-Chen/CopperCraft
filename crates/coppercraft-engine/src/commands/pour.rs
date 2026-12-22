@@ -161,8 +161,8 @@ cmd!(PCB_POUR_ADD, "pcb.pour.add", "Polygon Pour", "Add a copper pour (a filled 
         let order = a.order.unwrap_or_else(|| b.items.iter().filter_map(|i| match &i.kind { pcb::Kind::Pour(p) => Some(p.order + 1), _ => None }).max().unwrap_or(0));
         let count = b.items.iter().filter(|i| matches!(i.kind, pcb::Kind::Pour(_))).count();
         let name = a.name.unwrap_or_else(|| format!("Polygon {}", count + 1));
-        let pour = pcb::Pour { name, layer, outline: outline(a.points)?, net, order, remove_islands: a.settings.remove_islands.unwrap_or(true), settings, fill: vec![], poured: 0 };
-        b.items.push(pcb::Item { id, origin: None, net, kind: pcb::Kind::Pour(pour) });
+        let pour = pcb::Pour { name, layer, outline: outline(a.points)?, net, order, remove_islands: a.settings.remove_islands.unwrap_or(true), settings, fill: Default::default(), poured: 0 };
+        b.items.push(pcb::Item { id, origin: None, net, kind: pcb::Kind::Pour(pour) }.into());
         fill(b, id)
     });
 
@@ -310,12 +310,15 @@ pub(crate) fn follow(before: &coppercraft_model::Project, project: &mut coppercr
     use std::collections::HashMap;
     for (bi, b) in project.boards.iter_mut().enumerate() {
         let Some(old) = before.boards.get(bi) else { continue };
+        if coppercraft_model::Shared::same(b, old) {
+            continue;
+        }
         if !b.items.iter().any(|i| matches!(&i.kind, pcb::Kind::Pour(p) if !p.fill.is_empty())) {
             continue;
         }
         let mut area = Rect::EMPTY;
         fn comps(b: &pcb::Board) -> HashMap<Id, &pcb::Component> {
-            b.components.iter().map(|c| (c.id, c)).collect()
+            b.components.iter().map(|c| (c.id, &**c)).collect()
         }
         let (was, now) = (comps(old), comps(b));
         for (id, c) in &now {
@@ -332,7 +335,7 @@ pub(crate) fn follow(before: &coppercraft_model::Project, project: &mut coppercr
             }
         }
         fn copper(b: &pcb::Board) -> HashMap<Id, &pcb::Item> {
-            b.items.iter().filter(|i| !matches!(i.kind, pcb::Kind::Pour(_) | pcb::Kind::Text(_))).map(|i| (i.id, i)).collect()
+            b.items.iter().filter(|i| !matches!(i.kind, pcb::Kind::Pour(_) | pcb::Kind::Text(_))).map(|i| (i.id, &**i)).collect()
         }
         let (was, now) = (copper(old), copper(b));
         let ext = |i: &pcb::Item| -> Rect {

@@ -791,7 +791,7 @@ impl Shell {
             }
         } else {
             let c = pcb::Component { id: coppercraft_model::Id(0), origin: None, designator: format!("{}?", part.prefix), placement: Default::default(), footprint: part.footprint.clone(), params: vec![], unique_id: String::new(), locked: false };
-            let b = pcb::Board { components: vec![c], ..Default::default() };
+            let b = pcb::Board { components: vec![c].into_iter().map(Into::into).collect(), ..Default::default() };
             // Drawn in this order: mask and paste, copper, then silk and courtyard on top.
             let layers = [pcb::Layer::TopSolder, pcb::Layer::TopPaste, pcb::Layer::Mechanical(13), pcb::Layer::KeepOut, pcb::Layer::Copper(0), pcb::Layer::MultiLayer, pcb::Layer::TopOverlay, pcb::Layer::COURTYARD];
             let looks: Vec<view::LayerLook> = layers.iter().map(|l| view::LayerLook { layer: *l, color: view::layer_color(*l, 2), visible: !matches!(l, pcb::Layer::TopSolder | pcb::Layer::TopPaste) }).collect();
@@ -1075,7 +1075,7 @@ impl Shell {
                     let zoom = (rect.width() / (mil(ext.width()) * 1.2)).min(rect.height() / (mil(ext.height()) * 1.2));
                     let xf = view::Xf { screen: rect.center(), centre: pos2(mil(ext.centre().x), mil(ext.centre().y)), zoom };
                     let c = pcb::Component { id: coppercraft_model::Id(0), origin: None, designator: "U?".into(), placement: Default::default(), footprint: fp.clone(), params: vec![], unique_id: String::new(), locked: false };
-                    let b = pcb::Board { components: vec![c], ..Default::default() };
+                    let b = pcb::Board { components: vec![c].into_iter().map(Into::into).collect(), ..Default::default() };
                     let layers = [pcb::Layer::Copper(0), pcb::Layer::MultiLayer, pcb::Layer::TopPaste, pcb::Layer::TopOverlay, pcb::Layer::COURTYARD];
                     let looks: Vec<view::LayerLook> = layers.iter().map(|l| view::LayerLook { layer: *l, color: view::layer_color(*l, 2), visible: true }).collect();
                     view::board(&p, &xf, &b, &looks, pcb::Layer::Copper(0), None);
