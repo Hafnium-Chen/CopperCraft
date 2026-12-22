@@ -16,6 +16,24 @@ pub struct Hit {
 
 type Best = Option<(f64, Point, String)>;
 
+/// A circle holding everything of `kind` that can be snapped to, or `None` if nothing of it can.
+/// Cheap, so that what is out of reach is left out before any detailed work.
+fn extent(kind: &pcb::Kind) -> Option<(Point, f64)> {
+    let mid = |a: Point, b: Point| pt((a.x + b.x) / 2, (a.y + b.y) / 2);
+    let points = |pts: &[Point]| pts.first().map(|c| (*c, pts.iter().map(|p| c.distance(*p)).fold(0.0, f64::max)));
+    Some(match kind {
+        // The sum of the sides is at least the diagonal, whatever the angle.
+        pcb::Kind::Pad(p) => (p.at, (p.size.x + p.size.y + p.hole.as_ref().map_or(0, |h| h.diameter + h.slot.unwrap_or(0))) as f64),
+        pcb::Kind::Via(v) => (v.at, v.diameter.max(v.hole) as f64),
+        pcb::Kind::Track { a, b, width, .. } => (mid(*a, *b), a.distance(*b) / 2.0 + *width as f64),
+        pcb::Kind::Arc { arc, width, .. } => (arc.centre, (arc.radius + *width) as f64),
+        pcb::Kind::Fill { a, b, .. } => (mid(*a, *b), ((b.x - a.x).abs() + (b.y - a.y).abs()) as f64),
+        pcb::Kind::Region { polygon, .. } => points(&polygon.outline)?,
+        pcb::Kind::Pour(p) => points(&p.outline)?,
+        _ => return None,
+    })
+}
+
 struct Search {
     raw: Point,
     reach: f64,
@@ -128,6 +146,9 @@ impl Search {
     }
 
     fn item(&mut self, kind: &pcb::Kind, pad_name: &dyn Fn(&pcb::Pad) -> String, kinds: u16, seen: &dyn Fn(pcb::Layer) -> bool) {
+        if extent(kind).is_none_or(|(c, r)| self.raw.distance(c) > r + self.reach) {
+            return;
+        }
         let wants = |name: &str| SNAP_KINDS.iter().position(|k| *k == name).is_some_and(|i| on(kinds, i));
         match kind {
             pcb::Kind::Pad(pad) if wants("Pads") && seen(pad.layer) => self.pad(pad, &pad_name(pad)),
@@ -178,6 +199,11 @@ pub fn find(b: &pcb::Board, raw: Point, tol: Coord, o: &Snap, seen: &dyn Fn(pcb:
     let mut s = Search { raw, reach: tol.max(o.distance) as f64, point: None, edge: None, body: None };
     let copper = b.stack.copper_count();
     for c in &b.components {
+        // A placement only moves, turns and mirrors, so distances from the footprint's origin hold.
+        let radius = c.footprint.items.iter().filter_map(|i| extent(&i.kind)).map(|(at, r)| pt(0, 0).distance(at) + r).fold(0.0, f64::max);
+        if raw.distance(c.placement.at) > radius + s.reach {
+            continue;
+        }
         let name = |p: &pcb::Pad| format!("{}.{}", c.designator, p.name);
         for kind in coppercraft_render::placed(c, copper) {
             s.item(&kind, &name, o.kinds, seen);
