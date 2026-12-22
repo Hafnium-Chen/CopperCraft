@@ -3,6 +3,8 @@
 
 use super::{DocKind, Shell};
 use serde_json::json;
+use coppercraft_engine::Sel;
+use coppercraft_model::pcb::{Kind, Layer};
 use coppercraft_keymap::{ChordState, Context, Keymap, Outcome, Stroke};
 
 #[cfg(test)]
@@ -27,10 +29,19 @@ pub struct Keys {
     pub to_system: Option<String>,
     /// Save after focused editor widgets have committed this frame.
     pending_save: Option<PendingSave>,
+    pcb_tab_selection: Option<PcbTabSelection>,
     /// Menu paths and their labels, from `accel::labels`.
     pub labels: Vec<(Context, String, String)>,
     /// Shortcut feedback: what the last shortcut or chord ran (see `key_toast`).
     pub toast: Option<super::key_toast::KeyToast>,
+}
+
+struct PcbTabSelection {
+    seed: Sel,
+    previous: Vec<Sel>,
+    next: usize,
+    edits: u64,
+    generation: u64,
 }
 
 struct PendingSave {
@@ -46,7 +57,7 @@ impl Keys {
     }
 
     pub fn new(base: Keymap) -> Self {
-        Self { map: base.clone(), symbol: with_symbol_chords(&base), in_symbol: false, base, chord: ChordState::default(), pending: None, typed: Vec::new(), clip: None, to_system: None, pending_save: None, labels: Vec::new(), toast: None }
+        Self { map: base.clone(), symbol: with_symbol_chords(&base), in_symbol: false, base, chord: ChordState::default(), pending: None, typed: Vec::new(), clip: None, to_system: None, pending_save: None, pcb_tab_selection: None, labels: Vec::new(), toast: None }
     }
 
     /// Feed one stroke given as text (dev hook and tests); returns a resolved command.
@@ -199,6 +210,7 @@ impl Shell {
         self.keys.chord = ChordState::default();
         self.keys.pending = None;
         self.keys.typed.clear();
+        self.keys.pcb_tab_selection = None;
         bind_menus(&mut self.ui, &mut self.keys);
         self.invalidate_native_menu();
     }
@@ -254,6 +266,9 @@ impl Shell {
     }
 
     pub(super) fn handle_keys(&mut self, ctx: &egui::Context) {
+        if ctx.input(|i| i.pointer.any_pressed()) {
+            self.keys.pcb_tab_selection = None;
+        }
         // The via net list has the keyboard while it is open.
         if self.via_pick_keys(ctx) || self.pair_offer_keys(ctx) {
             return;
@@ -334,7 +349,11 @@ impl Shell {
                     self.keys.typed.push(label);
                     let chord = std::mem::take(&mut self.keys.typed).join(",");
                     self.keys.pending = None;
-                    if is_save_shortcut(&c) {
+                    if c == "edit.properties" && chord == "Tab" && self.expand_pcb_tab_selection() {
+                        ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Tab));
+                        // egui already scheduled focus navigation from the raw Tab event.
+                        ctx.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
+                    } else if is_save_shortcut(&c) {
                         self.queue_key_save(ctx, c, Some(chord));
                     } else {
                         self.key_run(&c, &chord);
@@ -482,6 +501,9 @@ impl Shell {
 
     /// A command from the keymap (or a dev hook's key): the keys that act on the tool in hand.
     pub(super) fn key_command(&mut self, c: &str) {
+        if c != "edit.properties" {
+            self.keys.pcb_tab_selection = None;
+        }
         match c {
             "place.backspace" => self.place_backspace(),
             "place.enter" => self.place_enter(),
@@ -491,41 +513,56 @@ impl Shell {
         }
     }
 
-    /// Tab, as in Altium: a placing or routing tool pauses and Properties takes the keyboard for
-    /// what is being placed (what is typed there stays for the next ones). No tool: nothing.
-    /// With no tool, a selected track, arc or via grows to its run up to the pads
-    /// (edit.select.physical_connection), and a second Tab to the whole net (pcb.select_connected);
-    /// anything else selected opens Properties.
+    /// With a drawing tool in hand, Tab pauses it and shows its placement properties.
     fn tab_pause(&mut self) {
-        use coppercraft_engine::Sel;
-        use coppercraft_model::pcb::Kind;
-        use std::collections::HashSet;
         if self.tool_active() || self.st.tool.is_some() {
+            self.keys.pcb_tab_selection = None;
             self.opts.paused = true;
             self.opts.focus = matches!(self.tool, super::tools::Tool::PlacePart { .. })
                 || self.st.tool.as_ref().is_some_and(super::sch_tools::Tool::has_directive_name_field);
             self.dispatch("edit.properties");
-            return;
-        }
-        if self.selected_sheet_entry().is_some() {
+        } else if !self.expand_pcb_tab_selection()
+            && (self.selected_sheet_entry().is_some() || !self.session.selection.is_empty())
+        {
             self.dispatch("edit.properties");
-            return;
         }
-        let sel = self.session.selection.clone();
-        let route = |s: &Sel| match *s {
-            Sel::Board { board, id } => self.session.project.boards.get(board).and_then(|b| b.items.iter().find(|i| i.id.0 == id)).is_some_and(|i| matches!(i.kind, Kind::Track { .. } | Kind::Arc { .. } | Kind::Via(_))),
-            _ => false,
-        };
-        match sel.first() {
-            None => {}
-            Some(&first @ Sel::Board { board, .. }) if sel.iter().all(route) => {
-                let _ = self.session.run("edit.select.physical_connection", json!({"board": board, "item": first, "replace": true}));
-                if self.session.selection.iter().collect::<HashSet<_>>() == sel.iter().collect::<HashSet<_>>() {
-                    self.engine("pcb.select_connected", json!({"item": first}));
-                }
+    }
+
+    fn expand_pcb_tab_selection(&mut self) -> bool {
+        let Some(board) = self.board_index() else { return false };
+        if self.tool_active() || self.st.tool.is_some() {
+            return false;
+        }
+        let expected = self.keys.pcb_tab_selection.take().filter(|state| {
+            state.edits == self.session.edits && state.generation == self.session.project_generation()
+                && state.previous == self.session.selection
+                && matches!(state.seed, Sel::Board { board: b, .. } if b == board)
+        });
+        let (seed, step) = if let Some(state) = expected {
+            (state.seed, state.next)
+        } else {
+            let sel = &self.session.selection;
+            let Some(&first) = sel.first() else { return false };
+            let Some(b) = self.session.project.boards.get(board) else { return false };
+            if !sel.iter().all(|&s| matches!(s, Sel::Board { board: index, id } if index == board
+                && b.items.iter().any(|i| i.id.0 == id && matches!(i.kind, Kind::Track { .. } | Kind::Arc { .. } | Kind::Via(_)))))
+            {
+                return false;
             }
-            Some(_) => self.dispatch("edit.properties"),
+            (first, 0)
+        };
+
+        let mut args = json!({"board": board, "item": seed, "scope": ["layer", "vias", "all"][step], "replace": true});
+        if let Some(layer) = self.layers.get(self.active_layer).map(|l| l.id).filter(|l| matches!(l, Layer::Copper(_) | Layer::Plane(_))) {
+            args["layer"] = super::areas::layer_arg(layer);
         }
+        if self.engine("edit.select.physical_connection", args).is_some() {
+            self.keys.pcb_tab_selection = Some(PcbTabSelection {
+                seed, previous: self.session.selection.clone(), next: (step + 1).min(2),
+                edits: self.session.edits, generation: self.session.project_generation(),
+            });
+        }
+        true
     }
 
     /// Enter: finish the wire, route, pour, board shape or lasso being drawn, as a right click does.
@@ -709,6 +746,52 @@ mod tests {
         let save = shell.keys.pending_save.unwrap();
         assert_eq!(save.command, "app.save");
         assert!(!save.release_focus);
+    }
+
+    #[test]
+    fn pcb_tab_expands_in_three_stages_and_delete_keeps_canvas_focus() {
+        for delete_key in [egui::Key::Delete, egui::Key::Backspace] {
+            let ctx = egui::Context::default();
+            let mut shell = Shell::new(&ctx, None);
+            shell.set_keymap(Keys::altium().base);
+            shell.active = shell.docs.iter().position(|d| d.kind == super::super::DocKind::Pcb).unwrap();
+            let run = |shell: &mut Shell, id, args| shell.session.run(id, args).unwrap();
+            run(&mut shell, "pcb.place.line", json!({"board": 0, "layer": "top", "points": [[0, 0], ["5mm", "2mm"], ["10mm", 0]], "width": "0.25mm"}));
+            run(&mut shell, "pcb.place.via", json!({"board": 0, "at": ["10mm", 0], "diameter": "0.6mm", "hole": "0.3mm"}));
+            run(&mut shell, "pcb.place.line", json!({"board": 0, "layer": "bottom", "points": [["10mm", 0], ["15mm", 0]], "width": "0.25mm"}));
+            run(&mut shell, "pcb.place.line", json!({"board": 0, "layer": "top", "points": [[0, "5mm"], ["5mm", "5mm"]], "width": "0.25mm"}));
+            let ids: Vec<_> = shell.session.project.boards[0].items.iter().map(|i| i.id).collect();
+            assert_eq!(ids.len(), 5);
+            let sel = |ids: &[coppercraft_model::Id]| -> Vec<_> {
+                ids.iter().map(|id| Sel::Board { board: 0, id: id.0 }).collect()
+            };
+            shell.session.selection = sel(&ids[..1]);
+
+            let mut panel_field = String::new();
+            let mut frame = |shell: &mut Shell, key: Option<egui::Key>| {
+                let input = egui::RawInput {
+                    events: key.into_iter().flat_map(|key| [true, false].map(|pressed| egui::Event::Key {
+                        key, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::NONE,
+                    })).collect(),
+                    ..Default::default()
+                };
+                let _ = ctx.run_ui(input, |ui| {
+                    shell.handle_keys(ui.ctx());
+                    ui.text_edit_singleline(&mut panel_field);
+                });
+            };
+            frame(&mut shell, None);
+            for count in [2, 3, 4, 4] {
+                frame(&mut shell, Some(egui::Key::Tab));
+                let expected = sel(&ids[..count]);
+                assert_eq!(shell.session.selection.len(), count);
+                assert!(expected.iter().all(|s| shell.session.selection.contains(s)));
+                assert!(!ctx.egui_wants_keyboard_input(), "Tab must leave focus on the canvas");
+            }
+            frame(&mut shell, Some(delete_key));
+            assert_eq!(shell.session.project.boards[0].items.iter().map(|i| i.id).collect::<Vec<_>>(), [ids[4]]);
+            assert!(shell.session.selection.is_empty());
+        }
     }
 
     #[test]
