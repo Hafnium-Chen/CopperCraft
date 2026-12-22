@@ -206,3 +206,26 @@ fn violations_name_objects_in_words_not_ids() {
     assert!(m.contains("Track (0mm,0mm)-(5mm,0mm) on Top Layer, net VIN"), "{m}");
     assert!(!m.contains("item "), "{m}");
 }
+
+#[test]
+fn a_via_without_a_pad_on_a_layer_is_only_its_barrel_there() {
+    // A track of another net on the bottom layer, `gap` from the centre of a 0.6 / 0.3 via.
+    let run_at = |gap: f64, stripped: bool| {
+        let mut b = board();
+        let via = Via { at: pt(0, 0), diameter: mm(0.6), hole: mm(0.3), from: Layer::Copper(0), to: Layer::Copper(1) };
+        let mut t = track(2, n(1), (-3.0, gap), (3.0, gap), 0.2);
+        if let pcb::Kind::Track { layer, .. } = &mut t.kind {
+            *layer = Layer::Copper(1);
+        }
+        b.items = vec![Item { id: Id(1), origin: None, net: n(0), kind: pcb::Kind::Via(via) }, t].into_iter().map(Into::into).collect();
+        if stripped {
+            b.stripped = vec![Stripped { id: Id(1), pad: None, layers: vec![Layer::Copper(1)] }];
+        }
+        kinds(&run(&b))
+    };
+    // 0.21 mm from the barrel, but overlapping the full pad.
+    assert_eq!(run_at(0.46, true), vec![]);
+    assert_eq!(run_at(0.36, false), vec![Kind::Short]);
+    // 0.05 mm from the barrel.
+    assert_eq!(run_at(0.3, true), vec![Kind::Clearance]);
+}

@@ -30,6 +30,16 @@ impl Via {
         Layer::from_id(self.to_layer_id())
     }
 
+    /// Mid layers (ids 2..=31) this via has no pad on: Altium's "remove unused pad shapes".
+    /// After the diameter table come a 7 byte header and one flag per mid layer; a record
+    /// without that header has no flags.
+    pub fn unused_layer_ids(&self) -> Vec<u8> {
+        match self.main().get(203..240) {
+            Some(t) if t[..4] == [0x0f, 0, 3, 1] => (2..=31).filter(|id| t[7 + *id as usize - 2] == 1).collect(),
+            _ => vec![],
+        }
+    }
+
     pub fn set_layers(&mut self, from: u8, to: u8) {
         self.patch(29, &[from, to]);
     }
