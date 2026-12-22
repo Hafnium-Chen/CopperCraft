@@ -195,7 +195,8 @@ impl Shell {
                 eprintln!("3d-timing build{} {:.2} ms", if cold { " (all parts)" } else if rebuild { " (cached parts)" } else { "" }, t.elapsed().as_secs_f64() * 1000.0);
             }
         }
-        if timing && pending == 0 && !v.ready {
+        // Read again: the build has just queued the models it wants.
+        if timing && models().pending() == 0 && !v.ready {
             v.ready = true;
             eprintln!("3d-timing models ready {:.2} ms", opened.elapsed().as_secs_f64() * 1000.0);
         }
