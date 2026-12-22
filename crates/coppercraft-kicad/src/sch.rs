@@ -3,9 +3,10 @@
 use crate::sexpr::{Node, node};
 use crate::symbols::{Entry, SymLib, justify_str, power_points_down, shape_nodes, text_node};
 use crate::util::*;
-use coppercraft_connect::{NetScope, entry_point, hierarchical, net_scope, port_ends};
+use coppercraft_connect::channels::{repeat_port, repeat_range};
+use coppercraft_connect::{NetScope, child_sheet, entry_point, hierarchical, net_scope, port_ends};
 use coppercraft_model::geom::{Coord, Point, distance_to_segment, mm as to_nm};
-use coppercraft_model::sch::{Component, Kind, PortIo, Sheet, SheetSymbol, Side, junction_points};
+use coppercraft_model::sch::{Component, Kind, PortIo, Sheet, SheetSymbol, Side, junction_points, masked};
 use coppercraft_model::{Project, param};
 use std::collections::{HashMap, HashSet};
 
@@ -224,6 +225,54 @@ fn touches(sheet: &Sheet, me: usize, q: Point) -> bool {
         Kind::SheetSymbol(ss) => ss.entries.iter().any(|e| entry_point(ss, e) == q),
         _ => false,
     })
+}
+
+/// What the schematic export cannot say: one warning per kind, naming the parts or sheets.
+pub fn unwritten(project: &Project) -> Vec<String> {
+    const KINDS: [&str; 5] = [
+        "not fitted in the active variant, but written as fitted; set Do Not Populate in KiCad",
+        "under a compile mask, but written as ordinary parts; delete them in KiCad",
+        "has pins that belong to every unit, which may be left unconnected in KiCad",
+        "is used more than once, and KiCad repeats its designators; annotate the copies in KiCad",
+        "is a Repeat sheet symbol, written as one sheet; draw each channel in KiCad",
+    ];
+    let mut named: [Vec<String>; 5] = Default::default();
+    let mut note = |k: usize, who: &str| {
+        if !named[k].iter().any(|n| n == who) {
+            named[k].push(who.into());
+        }
+    };
+    let mut used: HashSet<usize> = HashSet::new();
+    for (si, sheet) in project.sheets.iter().enumerate() {
+        let masked = masked(sheet);
+        for item in &sheet.items {
+            match &item.kind {
+                Kind::Component(c) => {
+                    if !project.fitted(&c.designator) {
+                        note(0, &c.designator);
+                    }
+                    if masked.contains(&item.id) {
+                        note(1, &c.designator);
+                    }
+                    if c.part_count > 1 && c.symbol.pins.iter().any(|p| p.part == 0) {
+                        note(2, &c.designator);
+                    }
+                }
+                Kind::SheetSymbol(ss) => {
+                    if repeat_range(&ss.name).is_some() || ss.entries.iter().any(|e| repeat_port(&e.name).is_some()) {
+                        note(4, &ss.name);
+                    }
+                    if let Some(child) = child_sheet(project, ss).filter(|&c| c != si)
+                        && !used.insert(child)
+                    {
+                        note(3, &project.sheets[child].name);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    KINDS.iter().zip(named).filter(|(_, n)| !n.is_empty()).map(|(what, n)| format!("{}: {what}", n.join(", "))).collect()
 }
 
 /// Where KiCad needs junctions: our T joints, which need no item, and power symbols on the middle

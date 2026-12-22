@@ -177,3 +177,33 @@ fn kicad_reads_the_examples_netlists() {
     }
     assert!(wrong.is_empty(), "{wrong}");
 }
+
+#[test]
+fn what_kicad_cannot_say_is_warned_about() {
+    let mut p = flat();
+    p.variants.push(coppercraft_model::Variant { name: "Lite".into(), active: true, not_fitted: vec!["R1".into()], ..Default::default() });
+    let mut a = Draw::new(1, "A");
+    std::mem::swap(&mut a.0, &mut p.sheets[0]);
+    // R2 is under a compile mask; U1 has a supply pin that belongs to both of its units.
+    a.add(item(90, Kind::CompileMask { a: pt(mm(90.0), mm(75.0)), b: pt(mm(110.0), mm(85.0)) }));
+    let mut unit = resistor("U1", "dual", pt(mm(200.0), mm(100.0)), "uid-U1");
+    unit.part_count = 2;
+    unit.symbol.pins[1].part = 0;
+    unit.symbol.pins[0].part = 1;
+    a.add(item(91, Kind::Component(unit)));
+    // Two symbols of one sheet, and a repeated one.
+    a.child("B", pt(mm(150.0), mm(60.0))).child("B", pt(mm(200.0), mm(60.0))).child("Repeat(C, 1, 4)", pt(mm(250.0), mm(60.0)));
+    p.sheets[0] = a.0.into();
+    let dir = temp_dir("unsaid");
+    let files = coppercraft_kicad::write_project(&p, &dir, "demo").unwrap();
+    std::fs::remove_dir_all(&dir).ok();
+    let all = files.warnings.join("\n");
+    for (what, who) in [("not fitted", "R1"), ("compile mask", "R2"), ("every unit", "U1"), ("more than once", "B"), ("Repeat", "Repeat(C, 1, 4)")] {
+        let w = files.warnings.iter().find(|w| w.contains(what)).unwrap_or_else(|| panic!("no warning for {what}: {all}"));
+        assert!(w.contains(who), "{w}");
+    }
+    let dir = temp_dir("plain");
+    let files = coppercraft_kicad::write_project(&flat(), &dir, "demo").unwrap();
+    std::fs::remove_dir_all(&dir).ok();
+    assert!(files.warnings.is_empty(), "{:?}", files.warnings);
+}
