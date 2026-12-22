@@ -135,8 +135,8 @@
 
 [sch.sheet_entry]
 # General
-- Name
-- I/O Type
++ Name
++ I/O Type
 - Style
 - Harness Type
 - Side

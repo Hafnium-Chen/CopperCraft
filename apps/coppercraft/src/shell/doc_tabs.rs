@@ -282,6 +282,9 @@ impl Shell {
         });
         match act {
             Some(Act::Show(i)) => {
+                if self.active != i {
+                    self.st.selected_entry = None;
+                }
                 self.active = i;
                 self.home.active = false;
                 self.tool = tools::Tool::Select;

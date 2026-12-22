@@ -395,6 +395,7 @@ impl Shell {
         self.cross.netlist = None;
         self.st.hierarchy_parents.clear();
         self.st.symbol_menu = None;
+        self.st.selected_entry = None;
         self.pn.pe.sel = None;
         self.messages.clear(msgs::Dest::Messages);
         self.msg_view.sel = None;
@@ -740,6 +741,9 @@ impl Shell {
             }
         });
         ui.add_space(8.0);
+        if !self.tool_active() && self.st.tool.is_none() && self.pn_sheet_entry_props(ui) {
+            return;
+        }
         // The sheet's options only with no tool in hand: they would push the tool's fields out of sight.
         if self.docs[self.active].kind == DocKind::Schematic && self.session.selection.is_empty() && !self.tool_active() && self.st.tool.is_none() {
             self.sheet_props(ui);

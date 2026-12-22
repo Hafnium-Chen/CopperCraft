@@ -816,8 +816,8 @@ pub fn component_extent(c: &Component) -> coppercraft_geom::Rect {
     if r.is_empty() { coppercraft_geom::Rect::new(c.placement.at, c.placement.at) } else { r }
 }
 
-/// How a sheet entry is drawn: its box inside the symbol's edge, and its name (at, angle,
-/// anchor as fractions of the text box) inside the box. The box fits a name of `text_h` high text.
+/// Draw a connector on the symbol edge and position its name just inside the symbol,
+/// clear of the connector outline.
 pub struct EntryLook {
     pub outline: [Point; 4],
     pub text_at: Point,
@@ -834,11 +834,11 @@ pub fn entry_look(ss: &SheetSymbol, e: &SheetEntry, text_h: i64) -> EntryLook {
         Side::Top => (Point { x: x + e.offset, y }, (0, -1)),
         Side::Bottom => (Point { x: x + e.offset, y: y - ss.size.y }, (0, 1)),
     };
-    let len = (e.name.chars().count() as f64 * 0.62 * text_h as f64) as i64 + 1_524_000;
-    let half = 381_000;
+    let len = (text_h * 4 / 5).max(1_270_000);
+    let half = (text_h / 4).max(381_000);
     let along = |l: i64, s: i64| Point { x: edge.x + inward.0 * l - inward.1 * s, y: edge.y + inward.1 * l + inward.0 * s };
     let pad = 762_000;
-    let text_at = along(pad, 0);
+    let text_at = along(len + pad, 0);
     let (angle, anchor) = match e.side {
         Side::Left => (0.0, (0.0, 0.5)),
         Side::Right => (0.0, (1.0, 0.5)),

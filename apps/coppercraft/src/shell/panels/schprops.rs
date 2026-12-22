@@ -215,6 +215,37 @@ fn shared(items: &[&sch::Item], mm: bool) -> Vec<Field> {
 }
 
 impl Shell {
+    pub(in crate::shell) fn pn_sheet_entry_props(&mut self, ui: &mut Ui) -> bool {
+        let Some((sheet, symbol, index, _, entry)) = self.selected_sheet_entry() else { return false };
+        let (name, old_io) = (entry.name.clone(), entry.io);
+        let choices = [
+            ("Unspecified", sch::PortIo::Unspecified), ("Input", sch::PortIo::Input),
+            ("Output", sch::PortIo::Output), ("Bidirectional", sch::PortIo::Bidirectional),
+            ("Off Sheet", sch::PortIo::OffSheet),
+        ];
+        let mut io = old_io;
+        let mut new_name = None;
+        ui.strong("Sheet Entry");
+        let key = ("sheet_entry", sheet, symbol, index);
+        egui::Grid::new(key).num_columns(2).show(ui, |ui| {
+            ui.label("Name");
+            new_name = cell(ui, &mut self.pn.cells, format!("{key:?}:name"), &name, 170.0);
+            ui.end_row();
+            ui.label("I/O Type");
+            let label = choices.iter().find(|(_, value)| *value == io).map_or("", |(label, _)| *label);
+            egui::ComboBox::from_id_salt(key).selected_text(label).show_ui(ui, |ui| {
+                for (label, value) in choices {
+                    ui.selectable_value(&mut io, value, label);
+                }
+            });
+            ui.end_row();
+        });
+        if new_name.is_some() || io != old_io {
+            self.update_selected_sheet_entry(new_name, (io != old_io).then_some(io));
+        }
+        true
+    }
+
     /// The Properties panel for schematic items. Mixed kinds show their selection counts.
     pub(in crate::shell) fn pn_sch_props(&mut self, ui: &mut Ui, selection: &[Sel]) {
         let selected: Vec<(Sel, &sch::Item)> = selection.iter().filter_map(|&target| {

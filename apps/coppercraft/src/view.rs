@@ -502,10 +502,7 @@ fn sheet_items(
                 text_in(p, xf, &s.name_font.face, s.at + coppercraft_model::geom::pt(0, look::TEXT_GAP), &s.name, s.name_font.height(look::SHEET_NAME_H), Align2::LEFT_BOTTOM, 0.0, rgb(SHEET_TEXT));
                 text_in(p, xf, &s.file_font.face, s.at - coppercraft_model::geom::pt(0, s.size.y + look::TEXT_GAP), &s.file, s.file_font.height(look::SHEET_FILE_H), Align2::LEFT_TOP, 0.0, rgb(SHEET_TEXT));
                 for e in &s.entries {
-                    let h = e.font.height(look::ENTRY_TEXT_H);
-                    let el = sch::entry_look(s, e, h);
-                    p.add(Shape::convex_polygon(el.outline.iter().map(|q| xf.p(*q)).collect(), fill_rgb(ENTRY_FILL), Stroke::new(1.0 + glow_px(), rgb(ENTRY_LINE))));
-                    text_in(p, xf, &e.font.face, el.text_at, &e.name, h, align(el.anchor), el.angle, rgb(ENTRY_LINE));
+                    sheet_entry(p, xf, s, e, false);
                 }
             }
             sch::Kind::SignalHarness { points, name } => {
@@ -1563,6 +1560,47 @@ pub fn sheet_item_outline(item: &sch::Item, min_r: Coord) -> Option<Vec<Vec<Poin
         sch::Kind::Shape(sch::Shape::Line { a, b, .. }) => Some(vec![capsule(*a, *b, r)]),
         _ => None,
     }
+}
+
+/// Shared canvas rendering for a placed entry and its placement ghost.
+pub fn sheet_entry(p: &egui::Painter, xf: &Xf, symbol: &sch::SheetSymbol, entry: &sch::SheetEntry, highlighted: bool) {
+    let h = entry.font.height(look::ENTRY_TEXT_H);
+    let layout = sch::entry_look(symbol, entry, h);
+    let ink = if highlighted { solidcraft_theme::Tokens::get().accent } else { rgb(ENTRY_LINE) };
+    p.add(Shape::convex_polygon(layout.outline.iter().map(|q| xf.p(*q)).collect(),
+        fill_rgb(ENTRY_FILL), Stroke::new(if highlighted { 2.0 } else { 1.0 + glow_px() }, ink)));
+    text_in(p, xf, &entry.font.face, layout.text_at, &entry.name, h, align(layout.anchor), layout.angle, ink);
+}
+
+pub fn sheet_entry_ref(sheet: &sch::Sheet, id: u64, index: usize) -> Option<(&sch::SheetSymbol, &sch::SheetEntry)> {
+    let item = sheet.items.iter().find(|item| item.id.0 == id)?;
+    let sch::Kind::SheetSymbol(symbol) = &item.kind else { return None };
+    Some((symbol, symbol.entries.get(index)?))
+}
+
+pub fn pick_sheet_entry(sheet: &sch::Sheet, q: Point, tol: Coord) -> Option<(u64, usize)> {
+    use coppercraft_model::geom::{Rect, distance_to_segment};
+    let tol = tol.min(coppercraft_model::geom::mil(25.0));
+    let mut best = None;
+    for item in sheet.items.iter().rev() {
+        let sch::Kind::SheetSymbol(symbol) = &item.kind else { continue };
+        for (index, entry) in symbol.entries.iter().enumerate().rev() {
+            let size = entry.font.height(look::ENTRY_TEXT_H);
+            let layout = sch::entry_look(symbol, entry, size);
+            let body: Rect = layout.outline.into_iter().collect();
+            let label = sch::label_rect(&sch::LabelPlace {
+                text: entry.name.clone(), at: layout.text_at, anchor: layout.anchor, size, angle: layout.angle,
+            });
+            if !body.inflate(tol).contains(q) && !label.inflate(tol).contains(q) {
+                continue;
+            }
+            let distance = distance_to_segment(q, body.centre(), label.centre());
+            if best.is_none_or(|(last, _, _)| distance < last) {
+                best = Some((distance, item.id.0, index));
+            }
+        }
+    }
+    best.map(|(_, id, index)| (id, index))
 }
 
 /// The topmost sheet item at `q`, within `tol` nm: small things before wires before parts.

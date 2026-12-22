@@ -606,7 +606,7 @@ A part with several units (library id `OPAMP-DUAL-SOIC8`, a dual op-amp) is plac
 ## Hierarchy
 
 - `sch.place.sheet_symbol` (with `child_sheet`, or `name`, `file` and `entries`), `sch.place.sheet_entry`, `sch.place.port`, `sch.place.bus` and `sch.place.bus_entry` (name a bus `D[0..7]`); connectivity follows entries to same-named ports and bus members across sheets.
-- `sch.design.create_sheet_from_symbol {sheet, id}` makes the sheet a symbol stands for, with a port per entry. `sch.design.create_symbol_from_sheet {sheet, at, child_sheet}` goes the other way.
+- `sch.design.create_sheet_from_symbol {sheet, id}` makes the sheet a symbol stands for, with a port per entry. `sch.sheet_entry.set {sheet, id, entry, name?, io?}` edits one entry by its zero-based index without moving its wire anchor. `sch.design.create_symbol_from_sheet {sheet, at, child_sheet}` goes the other way.
 - `edit.break_wire {sheet, at, gap}` cuts a wire in two (a gap separates the nets); `edit.move.bring_to_front` / `edit.move.send_to_back` change which schematic objects draw on top.
 - ERC: `sheet_entry_no_port` (an entry with no port of that name below it) and `bus_width_mismatch` (entry `D[0..7]` against port `D[0..3]`, an error).
 

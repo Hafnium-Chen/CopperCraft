@@ -434,6 +434,7 @@ impl Shell {
                 self.messages.push(format!("{name}: {}", if on { "on" } else { "off" }));
             }
             "edit.deselect.all" => {
+                self.st.selected_entry = None;
                 let _ = self.session.run("edit.select", json!({"items": []}));
             }
             "pcb.tools.reset_error_markers" => {
@@ -503,6 +504,10 @@ impl Shell {
             self.opts.paused = true;
             self.opts.focus = matches!(self.tool, super::tools::Tool::PlacePart { .. })
                 || self.st.tool.as_ref().is_some_and(super::sch_tools::Tool::has_directive_name_field);
+            self.dispatch("edit.properties");
+            return;
+        }
+        if self.selected_sheet_entry().is_some() {
             self.dispatch("edit.properties");
             return;
         }

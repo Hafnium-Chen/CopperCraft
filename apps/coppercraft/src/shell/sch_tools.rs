@@ -100,6 +100,14 @@ const AREAS: &[(&str, &str, &str)] = &[
     ("edit.deselect.toggle_selection", "Toggle Selection", "click"),
 ];
 
+#[derive(Clone, Copy)]
+pub(super) struct SelectedEntry {
+    sheet: usize,
+    symbol: u64,
+    index: usize,
+    edits: u64,
+}
+
 pub struct State {
     pub tool: Option<Tool>,
     port: String,
@@ -108,6 +116,7 @@ pub struct State {
     entry_io: usize,
     /// The sheet a new sheet symbol stands for.
     child: Option<usize>,
+    pub(super) selected_entry: Option<SelectedEntry>,
     pub(super) symbol_menu: Option<(coppercraft_model::Id, coppercraft_model::Id)>,
     /// For each visited child sheet, the symbol used to enter it.
     pub(super) hierarchy_parents: std::collections::HashMap<coppercraft_model::Id, coppercraft_model::Id>,
@@ -141,7 +150,7 @@ pub struct State {
 
 impl Default for State {
     fn default() -> Self {
-        Self { tool: None, port: "Port1".into(), port_io: 0, entry: "Entry1".into(), entry_io: 1, child: None, symbol_menu: None, hierarchy_parents: Default::default(), text: "Text".into(), dir: 0, harness_type: "SPI".into(), harness_signals: "SCK, MOSI, MISO, CS".into(), harness_side: 0, harness_entry: "SIG1".into(), harness_name: String::new(), frame_text: "Note text".into(), pset_name: String::new(), pset_class: "Power".into(), pair_neg: false, blanket_pairs: false, blanket_imp: String::new(), names: String::new(), paste_as: 0, count: 4, step: [0, -100], cols: 1, col_step: 100, increment: 1, fit: true }
+        Self { tool: None, port: "Port1".into(), port_io: 0, entry: "Entry1".into(), entry_io: 1, child: None, selected_entry: None, symbol_menu: None, hierarchy_parents: Default::default(), text: "Text".into(), dir: 0, harness_type: "SPI".into(), harness_signals: "SCK, MOSI, MISO, CS".into(), harness_side: 0, harness_entry: "SIG1".into(), harness_name: String::new(), frame_text: "Note text".into(), pset_name: String::new(), pset_class: "Power".into(), pair_neg: false, blanket_pairs: false, blanket_imp: String::new(), names: String::new(), paste_as: 0, count: 4, step: [0, -100], cols: 1, col_step: 100, increment: 1, fit: true }
     }
 }
 
@@ -436,14 +445,14 @@ impl Shell {
                     self.engine("sch.place.sheet_symbol", json!({"sheet": sheet, "at": [at.x, at.y], "name": name, "file": format!("{name}.SchDoc")}));
                 }
             },
-            Tool::SheetEntry => match self.sch_symbol_at(sheet, raw) {
-                Some((id, side, offset)) => {
-                    let p = json!({"sheet": sheet, "id": id, "name": self.st.entry, "io": IOS[self.st.entry_io], "side": side, "offset": offset});
+            Tool::SheetEntry => match self.sch_entry_placement(sheet, raw) {
+                Some((id, _, entry)) => {
+                    let p = json!({"sheet": sheet, "id": id, "name": entry.name, "io": entry.io, "side": entry.side, "offset": entry.offset});
                     if self.engine("sch.place.sheet_entry", p).is_some() {
                         self.st.entry = next_name(&self.st.entry);
                     }
                 }
-                None => self.messages.push("click on the left or right edge of a sheet symbol to add an entry there".into()),
+                None => self.messages.push("click a sheet symbol edge to add an entry there".into()),
             },
             Tool::Bus { mut points } => {
                 self.sch_wire_click(&mut points, at);
@@ -545,20 +554,54 @@ impl Shell {
         true
     }
 
-    /// The sheet symbol under `raw`, which side the click is nearer, and the entry offset from the
-    /// symbol's top (snapped to the grid).
-    fn sch_symbol_at(&self, sheet: usize, raw: Point) -> Option<(u64, &'static str, Coord)> {
+    /// Share the snapped placement between the preview and the click.
+    fn sch_entry_placement(&self, sheet: usize, raw: Point) -> Option<(u64, &sch::SheetSymbol, sch::SheetEntry)> {
         let s = self.session.project.sheets.get(sheet)?;
-        s.items.iter().find_map(|i| {
+        s.items.iter().rev().find_map(|i| {
             let sch::Kind::SheetSymbol(sym) = &i.kind else { return None };
-            let (l, r, top, bottom) = (sym.at.x, sym.at.x + sym.size.x, sym.at.y, sym.at.y - sym.size.y);
+            let x = raw.x - sym.at.x;
+            let y = sym.at.y - raw.y;
+            let (w, h) = (sym.size.x, sym.size.y);
             let slack = 50 * MIL;
-            if raw.x < l - slack || raw.x > r + slack || raw.y > top || raw.y < bottom {
+            if !(-slack..=w + slack).contains(&x) || !(-slack..=h + slack).contains(&y) {
                 return None;
             }
-            let side = if raw.x - l <= r - raw.x { "left" } else { "right" };
-            Some((i.id.0, side, entry_offset(top - raw.y, sym.size.y, super::viewcmds::sheet_step())))
+            let edges = [
+                (x.abs(), sch::Side::Left, y, h), ((w - x).abs(), sch::Side::Right, y, h),
+                (y.abs(), sch::Side::Top, x, w), ((h - y).abs(), sch::Side::Bottom, x, w),
+            ];
+            let (_, side, along, length) = edges.into_iter().min_by_key(|edge| edge.0)?;
+            let offset = entry_offset(along, length, super::viewcmds::sheet_step());
+            let io = [sch::PortIo::Unspecified, sch::PortIo::Input, sch::PortIo::Output, sch::PortIo::Bidirectional][self.st.entry_io];
+            let entry = sch::SheetEntry { name: self.st.entry.clone(), side, offset, io, ..Default::default() };
+            Some((i.id.0, sym, entry))
         })
+    }
+
+    pub(super) fn select_sheet_entry(&mut self, raw: Point, tol: Coord) -> bool {
+        self.st.selected_entry = None;
+        let Some(sheet) = self.sheet_index() else { return false };
+        let Some((symbol, index)) = view::pick_sheet_entry(&self.session.project.sheets[sheet], raw, tol) else { return false };
+        let _ = self.session.run("edit.select", json!({"items": []}));
+        self.st.selected_entry = Some(SelectedEntry { sheet, symbol, index, edits: self.session.edits });
+        true
+    }
+
+    pub(super) fn selected_sheet_entry(&self) -> Option<(usize, u64, usize, &sch::SheetSymbol, &sch::SheetEntry)> {
+        let selected = self.st.selected_entry?;
+        if self.sheet_index() != Some(selected.sheet) || self.session.edits != selected.edits || !self.session.selection.is_empty() {
+            return None;
+        }
+        let (symbol, entry) = view::sheet_entry_ref(self.session.project.sheets.get(selected.sheet)?, selected.symbol, selected.index)?;
+        Some((selected.sheet, selected.symbol, selected.index, symbol, entry))
+    }
+
+    pub(super) fn update_selected_sheet_entry(&mut self, name: Option<String>, io: Option<sch::PortIo>) {
+        let Some((sheet, id, index, _, _)) = self.selected_sheet_entry() else { return };
+        let params = json!({"sheet": sheet, "id": id, "entry": index, "name": name, "io": io});
+        if self.engine("sch.sheet_entry.set", params).is_some() {
+            self.st.selected_entry = Some(SelectedEntry { sheet, symbol: id, index, edits: self.session.edits });
+        }
     }
 
     /// Act on the symbol under the right-click, independently of the canvas selection.
@@ -631,13 +674,16 @@ impl Shell {
             }
         }
         if let (Some(raw), Some(tool)) = (raw, &self.st.tool) {
-            self.sch_tool_draw(p, &xf, tool, self.sch_point(raw));
-            self.snap_marker(p, &xf, raw);
+            self.sch_tool_draw(p, &xf, tool, raw);
+            if *tool != Tool::SheetEntry {
+                self.snap_marker(p, &xf, raw);
+            }
         }
         true
     }
 
-    fn sch_tool_draw(&self, p: &egui::Painter, xf: &view::Xf, tool: &Tool, at: Point) {
+    fn sch_tool_draw(&self, p: &egui::Painter, xf: &view::Xf, tool: &Tool, raw: Point) {
+        let at = self.sch_point(raw);
         let navy = Color32::from_rgb(0x00, 0x00, 0x80);
         let c = xf.p(at);
         let thin = Stroke::new(1.0, navy);
@@ -661,8 +707,9 @@ impl Shell {
                 p.text(r.min - vec2(0.0, 2.0), Align2::LEFT_BOTTOM, child, font, navy);
             }
             Tool::SheetEntry => {
-                cross();
-                p.text(c + vec2(8.0, -8.0), Align2::LEFT_BOTTOM, &self.st.entry, font, navy);
+                if let Some((_, symbol, entry)) = self.sheet_index().and_then(|sheet| self.sch_entry_placement(sheet, raw)) {
+                    view::sheet_entry(p, xf, symbol, &entry, true);
+                }
             }
             Tool::Bus { points } => {
                 let mut all = points.clone();
@@ -1137,6 +1184,41 @@ mod tests {
             let sch::Kind::SheetSymbol(symbol) = &item.kind else { panic!("missing sheet symbol") };
             assert_eq!(coppercraft_connect::child_sheet(&shell.session.project, symbol), None);
         }
+    }
+
+    #[test]
+    fn place_select_and_rename_sheet_entry_without_moving_its_wire() {
+        use super::*;
+        use coppercraft_model::geom::pt;
+
+        let mut shell = Shell::new(&egui::Context::default(), None);
+        shell.active = shell.docs.iter().position(|doc| doc.kind == DocKind::Schematic).unwrap();
+        let symbol = shell.session.run("sch.place.sheet_symbol", json!({
+            "sheet": 0, "at": ["1000mil", "2000mil"], "name": "Child", "file": "Child.SchDoc",
+        })).unwrap()["id"].as_u64().unwrap();
+        shell.dispatch("sch.place.sheet_entry");
+        let top = pt(1535 * MIL, 1990 * MIL);
+        let (id, sheet_symbol, preview) = shell.sch_entry_placement(0, top).unwrap();
+        assert_eq!((id, preview.side), (symbol, sch::Side::Top));
+        let anchor = coppercraft_connect::entry_point(sheet_symbol, &preview);
+        assert_eq!(preview.offset % super::super::viewcmds::sheet_step(), 0);
+        assert!(shell.sch_tool_click(top, Click::Left));
+        assert!(shell.sch_tool_click(top, Click::Right));
+        shell.session.run("sch.place.wire", json!({"sheet": 0, "points": [[anchor.x, anchor.y], [anchor.x, anchor.y + 500 * MIL]]})).unwrap();
+        let (_, entry) = view::sheet_entry_ref(&shell.session.project.sheets[0], symbol, 0).unwrap();
+        assert_eq!(entry, &preview);
+
+        shell.tool_click(anchor, Click::Left, 25 * MIL);
+        assert_eq!(shell.selected_sheet_entry().unwrap().4.name, preview.name);
+        assert!(shell.session.selection.is_empty());
+        shell.update_selected_sheet_entry(Some("ENABLE".into()), Some(sch::PortIo::Output));
+        let (_, _, _, sheet_symbol, entry) = shell.selected_sheet_entry().unwrap();
+        assert_eq!((entry.name.as_str(), entry.io), ("ENABLE", sch::PortIo::Output));
+        assert_eq!(coppercraft_connect::entry_point(sheet_symbol, entry), anchor);
+        let wire = &shell.session.project.sheets[0].items[1];
+        assert!(matches!(&wire.kind, sch::Kind::Wire { points } if points.contains(&anchor)));
+        shell.cancel();
+        assert!(shell.selected_sheet_entry().is_none());
     }
 
     #[test]

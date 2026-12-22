@@ -305,6 +305,7 @@ impl Shell {
     /// track or wire chain, a shape's corners, a half-drawn arc or dimension) and keeps the tool;
     /// the next leaves the tool. With the select tool Esc clears the selection.
     pub(super) fn cancel(&mut self) {
+        self.st.selected_entry = None;
         use super::board_edit::Edit;
         self.opts.resume();
         if self.opts.carry != 0 {
@@ -405,6 +406,12 @@ impl Shell {
         if self.plan_click(raw, self.tool_point(raw, tol), click) || self.board_tool_click(self.tool_point(raw, tol), click) || self.pair_tool_click(self.tool_point(raw, tol), click, tol) || self.tune_click(self.tool_point(raw, tol), click, tol) || self.area_tool_click(self.tool_point(raw, tol), click) || self.bpaste_click(self.tool_point(raw, tol), click) || self.stitch_click(self.tool_point(raw, tol), click) || self.pad_array_click(self.tool_point(raw, tol), click) || self.dim_click(self.tool_point(raw, tol), click) || self.track_click(raw, self.tool_point(raw, tol), click, tol) || self.lasso_click(raw, click) {
             return;
         }
+        if click == Click::Double && self.tool == Tool::Select && self.opts.carry == 0
+            && self.select_sheet_entry(raw, tol)
+        {
+            self.dispatch("edit.properties");
+            return;
+        }
         if click != Click::Left {
             if matches!(self.tool, Tool::Wire { .. } | Tool::Route { .. }) {
                 self.finish();
@@ -420,6 +427,9 @@ impl Shell {
             Tool::Edit(_) => {}
             Tool::Shape { .. } | Tool::Pour { .. } | Tool::Text | Tool::Hole | Tool::DiffPair { .. } | Tool::Arrange { .. } | Tool::Area { .. } | Tool::Reference { .. } | Tool::Array { .. } | Tool::StitchArea { .. } | Tool::PadArray | Tool::Dimension { .. } | Tool::Track { .. } | Tool::Lasso { .. } | Tool::Tune(_) | Tool::Plan(_) => {}
             Tool::Select => {
+                if self.select_sheet_entry(raw, tol) {
+                    return;
+                }
                 let hit = self.pick_at(raw, tol);
                 if hit.is_none() {
                     self.set_net_hl(None);
@@ -606,6 +616,9 @@ impl Shell {
 
     /// Press on an object to drag it (and the rest of the selection, if it was selected).
     pub(super) fn drag_begin(&mut self, start: Point, tol: Coord) {
+        if self.select_sheet_entry(start, tol) {
+            return;
+        }
         self.opts.drag_refused = None;
         // A component's designator drags on its own, as in Altium.
         self.opts.drag_text = self.board_index().and_then(|b| self.session.project.boards.get(b)).and_then(|b| view::designator_at(b, start, tol));
@@ -730,8 +743,19 @@ impl Shell {
                 Sel::Sheet { sheet: k, id } if k == s => Some(id),
                 _ => None,
             }).collect();
-            if let Some(h) = hover.and_then(|q| view::pick_sheet(sh, q, tol)).filter(|h| !ids.contains(h)) {
+            let entry_hover = hover.and_then(|q| view::pick_sheet_entry(sh, q, tol));
+            if entry_hover.is_none()
+                && let Some(h) = hover.and_then(|q| view::pick_sheet(sh, q, tol)).filter(|h| !ids.contains(h))
+            {
                 view::sheet_glow(p, xf, &self.sheet_cache, sh, &[h], Color32::from_rgba_unmultiplied(0x00, 0xB4, 0xFF, 60), 2.0);
+            }
+            if let Some((symbol, entry)) = entry_hover.and_then(|(id, index)| view::sheet_entry_ref(sh, id, index)) {
+                view::sheet_entry(p, xf, symbol, entry, true);
+            }
+            if self.tool == Tool::Select
+                && let Some((_, _, _, symbol, entry)) = self.selected_sheet_entry()
+            {
+                view::sheet_entry(p, xf, symbol, entry, true);
             }
             view::sheet_glow(p, xf, &self.sheet_cache, sh, &ids, Color32::from_rgba_unmultiplied(0x00, 0xB4, 0xFF, 130), 2.5);
             let hot = hover.and_then(|q| view::grip_at(sh, &ids, q, tol));

@@ -9,7 +9,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 pub fn all() -> Vec<&'static Command> {
-    vec![&SCH_SHEET_SET, &SCH_PORT, &SCH_SHEET_SYMBOL, &SCH_SHEET_FROM_SYMBOL, &SCH_SYMBOL_FROM_SHEET, &SCH_SHEET_ENTRY, &SCH_SYNC_ENTRIES, &EDIT_BREAK_WIRE, &EDIT_TO_FRONT, &EDIT_TO_BACK, &SCH_BUS, &SCH_BUS_ENTRY, &SCH_TEXT, &SCH_SET_PROPERTY, &SCH_NET_SCOPE]
+    vec![&SCH_SHEET_SET, &SCH_PORT, &SCH_SHEET_SYMBOL, &SCH_SHEET_FROM_SYMBOL, &SCH_SYMBOL_FROM_SHEET, &SCH_SHEET_ENTRY, &SCH_SHEET_ENTRY_SET, &SCH_SYNC_ENTRIES, &EDIT_BREAK_WIRE, &EDIT_TO_FRONT, &EDIT_TO_BACK, &SCH_BUS, &SCH_BUS_ENTRY, &SCH_TEXT, &SCH_SET_PROPERTY, &SCH_NET_SCOPE]
 }
 
 // ---- sheet size and title block
@@ -251,6 +251,36 @@ cmd!(SCH_SHEET_ENTRY, "sch.place.sheet_entry", "Sheet Entry", "Add an entry to t
         }
         ss.entries.push(a.e.entry());
         Ok(json!({}))
+    });
+
+cmd!(SCH_SHEET_ENTRY_SET, "sch.sheet_entry.set", "Edit Sheet Entry", "Change the name or direction of an existing sheet entry. Give the parent sheet index, the sheet symbol id, and the entry's zero-based index. Attached wires stay at the entry's edge point. Child ports can be updated separately.", edits: true,
+    example: json!({"sheet": 0, "id": 12, "entry": 0, "name": "ENABLE", "io": "input"}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        struct A { sheet: usize, id: u64, entry: usize, name: Option<String>, io: Option<sch::PortIo> }
+        let a: A = params("sch.sheet_entry.set", v)?;
+        let item = sheet_mut(s, a.sheet)?.items.iter_mut().find(|i| i.id == Id(a.id))
+            .ok_or_else(|| Error::Refused(format!("no item {} on this sheet", a.id)))?;
+        let sch::Kind::SheetSymbol(symbol) = &mut item.kind else {
+            return Err(Error::Refused(format!("item {} is not a sheet symbol", a.id)));
+        };
+        if a.entry >= symbol.entries.len() {
+            return Err(Error::Refused(format!("{} has no entry at index {}", symbol.name, a.entry)));
+        }
+        let new_name = a.name.as_deref().map(str::trim);
+        if let Some(name) = new_name
+            && (name.is_empty() || symbol.entries.iter().enumerate().any(|(i, e)| i != a.entry && e.name.eq_ignore_ascii_case(name)))
+        {
+            return Err(Error::Refused(format!("give the entry a non-empty name that is unique on {}", symbol.name)));
+        }
+        let entry = &mut symbol.entries[a.entry];
+        if let Some(name) = new_name {
+            entry.name = name.to_string();
+        }
+        if let Some(io) = a.io {
+            entry.io = io;
+        }
+        Ok(json!({"name": entry.name, "io": entry.io}))
     });
 
 cmd!(SCH_SYNC_ENTRIES, "sch.design.synchronize_sheet_entries_and_ports", "Synchronize Sheet Entries and Ports", "Make sheet symbols and their sheets agree: a port on a child sheet with no entry of that name on its symbol gets a new entry, and an entry with no port of that name on the child sheet gets a new port. `direction` is both (default), entries (only add entries) or ports (only add ports). Limit it to one symbol with `sheet` and `id`. With `report_only` nothing changes and the result lists what does not match.", edits: true,
