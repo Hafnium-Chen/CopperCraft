@@ -1215,11 +1215,17 @@ impl BoardCache {
             })
             .collect();
         self.tree = rstar::RTree::bulk_load(entries);
-        // Per layer, pours under everything else, otherwise in board order.
+        // Per layer, pours first and pads and vias last. Pad copper can then also cover
+        // the labels on the ends of incoming tracks.
         self.layers.clear();
-        for pours in [true, false] {
+        for group in 0..3 {
             for (i, (l, k, _)) in self.prims.iter().enumerate() {
-                if matches!(k, pcb::Kind::Pour(_)) != pours {
+                let part = match k {
+                    pcb::Kind::Pour(_) => 0,
+                    pcb::Kind::Pad(_) | pcb::Kind::Via(_) => 2,
+                    _ => 1,
+                };
+                if part != group {
                     continue;
                 }
                 match self.layers.iter_mut().find(|x| x.0 == *l) {
@@ -1300,18 +1306,22 @@ pub fn board_cached(p: &egui::Painter, xf: &Xf, cache: &mut BoardCache, b: &pcb:
         // Bottom overlay, paste and mask read dimmed through the board while working from the
         // top, as in Altium, so the far side's silk does not mix with top copper into a red ghost.
         let c = if bottom(l) && !from_below { color(l).gamma_multiply(0.35) } else { color(l) };
-        let indices = cache.layers.iter().find(|x| x.0 == l).map_or(&[][..], |x| x.1.as_slice());
-        let shown = || indices.iter().copied().filter(|&i| cache.shown[i]);
-        for i in shown() {
-            let (_, k, net) = &cache.prims[i];
-            let a = opacity(k);
-            if a > 0.0 {
-                prim(p, xf, k, cache.tess[i].as_ref(), c, fade(hl, *net) * a);
+        let Some((_, indices)) = cache.layers.iter().find(|x| x.0 == l) else { continue };
+        let pads_start = indices.partition_point(|&i| !matches!(cache.prims[i].1, pcb::Kind::Pad(_) | pcb::Kind::Via(_)));
+        let (traces, pads) = indices.split_at(pads_start);
+        for group in [traces, pads] {
+            let shown = || group.iter().copied().filter(|&i| cache.shown[i]);
+            for i in shown() {
+                let (_, k, net) = &cache.prims[i];
+                let a = opacity(k);
+                if a > 0.0 {
+                    prim(p, xf, k, cache.tess[i].as_ref(), c, fade(hl, *net) * a);
+                }
             }
+            // Later layers and pads cover text just as they cover traces.
+            let labels = shown().map(|i| &cache.prims[i]).filter(|(_, kind, _)| !show_holes || drill(kind).is_none());
+            net_labels(p, xf, b, labels, &label_alpha, hl);
         }
-        // Later layers cover this layer's text just as they cover its copper.
-        let labels = shown().map(|i| &cache.prims[i]).filter(|(_, kind, _)| !show_holes || drill(kind).is_none());
-        net_labels(p, xf, b, labels, &label_alpha, hl);
     }
     // 3D bodies as Altium draws them in 2D: each body's outline on its mechanical layer.
     if SHOW_BODIES.load(std::sync::atomic::Ordering::Relaxed) {
@@ -2340,6 +2350,10 @@ mod tests {
                 })),
                 item(3, Some(pcb::NetId(1)), pcb::Kind::Via(pcb::Via { at: pt(0, mm), diameter: mm, hole: mm / 2, from: top, to: inner })),
                 item(4, None, pcb::Kind::Fill { layer: pcb::Layer::TopSolder, a: pt(-mm, mm / 2), b: pt(mm, 3 * mm / 2) }),
+                item(5, None, pcb::Kind::Pad(pcb::Pad {
+                    name: "1".into(), at: pt(0, 0), angle: 0.0, layer: inner, shape: pcb::PadShape::Rect,
+                    size: pt(2 * mm, mm), bottom: None, expansion: Default::default(), hole: None, net: None,
+                })),
             ],
             ..Default::default()
         };
@@ -2359,6 +2373,8 @@ mod tests {
         assert!(label(&foreground, "Signal").unwrap() < pour(&foreground), "opaque foreground copper covers inner-layer labels");
         let inner_active = shapes(inner, true);
         assert!(pour(&inner_active) < label(&inner_active, "Signal").unwrap(), "the active copper layer and its labels come forward");
+        let pad = inner_active.iter().position(|s| matches!(s, Shape::Rect(r) if r.fill == rgb(0x0000FF))).unwrap();
+        assert!(label(&inner_active, "Signal").unwrap() < pad, "same-layer pads cover labels on incoming tracks");
         assert_eq!(label(&shapes(top, false), "Signal"), None);
         let mask = foreground.iter().position(|s| matches!(s, Shape::Rect(r) if r.fill == rgb(0x00FF00))).unwrap();
         let hole = foreground.iter().position(|s| matches!(s, Shape::Circle(c) if c.fill == rgb(0x404040))).unwrap();
