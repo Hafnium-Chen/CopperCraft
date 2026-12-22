@@ -71,9 +71,11 @@ as the open project, then `project.save`. From a shell: `coppercraft-cli convert
    A part with no schematic symbol (a mounting hole, a test point) goes straight on the board with
    `pcb.place.footprint {"board": 0, "part": "RES-0603", "at": ["10mm", "5mm"]}`; note that
    `pcb.update_from_schematic` removes footprints the schematic does not have.
-   When a net is renamed its tracks, vias and pours follow the pads (`copper_moved`). Read `warnings`:
-   they name nets whose copper was left because the pads split between several nets (use
-   `pcb.set_net`), and placed parts that still have another footprint than the schematic's part.
+   When a net is renamed its tracks, vias and pours follow the pads (`copper_moved`), and
+   so do the net classes, differential pairs and `InNet('...')` rules made on the board
+   (`constraints_renamed`). Read `warnings`: they name nets whose copper was left because the pads
+   split between several nets (use `pcb.set_net`), classes, pairs and rules that still name the old
+   net after a split or a join with a net in use (`pcb.class.set`, `pcb.diff_pair.set`, `rules.set`), and placed parts that still have another footprint than the schematic's part.
    Change a placed part with `pcb.component.set {"designator": "R1", "new_designator": "R10", "comment": "1k",
    "footprint": "RES-0805", "layer": "bottom", "rotation": 90, "x": "13mm", "y": "10mm", "locked": true}`;
    only the fields you give change. A new designator is also given to the schematic part, and a new

@@ -444,6 +444,43 @@ fn lex(src: &str) -> Result<Vec<(usize, Tok)>, ParseError> {
     Ok(out)
 }
 
+/// Where a query names a net (`InNet('GND')`, `Net = 'GND'`): the characters of the name with its
+/// quotes, and the name. Empty for a query that does not read.
+fn net_refs(src: &str) -> Vec<(std::ops::Range<usize>, String)> {
+    let toks = lex(src).unwrap_or_default();
+    let is_net = |t: &Tok| matches!(t, Tok::Ident(f) if Func::lookup(f) == Some(Func::InNet));
+    toks.windows(4).filter_map(|w| match w {
+        [(_, f), (_, Tok::LParen), (at, Tok::Str(n) | Tok::Ident(n)), (end, Tok::RParen)] if is_net(f) => Some((*at, *end, n)),
+        _ => None,
+    }).chain(toks.iter().enumerate().skip(2).filter_map(|(i, (at, t))| match (&toks[i - 2].1, &toks[i - 1].1, t) {
+        (p, Tok::Op(CmpOp::Eq | CmpOp::Ne), Tok::Str(n) | Tok::Ident(n)) if is_net(p) => Some((*at, toks.get(i + 1).map_or(usize::MAX, |t| t.0), n)),
+        _ => None,
+    })).map(|(at, end, n)| {
+        let text: Vec<char> = src.chars().take(end).skip(at).collect();
+        let len = text.iter().rposition(|c| !c.is_whitespace()).map_or(0, |k| k + 1);
+        (at..at + len, n.clone())
+    }).collect()
+}
+
+/// Whether a query names this net, compared as the query itself would.
+pub fn names_net(src: &str, net: &str) -> bool {
+    net_refs(src).iter().any(|(_, n)| eq_ci(n, net))
+}
+
+/// The query with the nets it names renamed, all at once, so two may swap; `to` gives a net's new
+/// name. None when nothing changes. Wildcards (`Net Like 'V*'`) and the rest of the text stay.
+pub fn rename_nets(src: &str, to: impl Fn(&str) -> Option<String>) -> Option<String> {
+    let mut refs: Vec<_> = net_refs(src).into_iter().filter_map(|(at, n)| Some((at, to(n.trim())?))).collect();
+    refs.sort_by_key(|(at, _)| at.start);
+    let mut text: Vec<char> = src.chars().collect();
+    for (at, new) in refs.iter().rev() {
+        let q = if text[at.start] == '"' { '"' } else { '\'' };
+        let quoted = format!("{q}{}{q}", new.replace(q, &format!("{q}{q}")));
+        text.splice(at.clone(), quoted.chars());
+    }
+    (!refs.is_empty()).then(|| text.into_iter().collect())
+}
+
 struct Parser {
     toks: Vec<(usize, Tok)>,
     i: usize,
@@ -763,5 +800,30 @@ mod tests {
         assert!(like("U12", "U?2"));
         assert!(!like("VCC", "GND*"));
         assert!(like("abc", "*"));
+    }
+
+    #[test]
+    fn nets_in_a_query_are_renamed_all_at_once() {
+        let to = |n: &str| match n.to_ascii_uppercase().as_str() {
+            "A" => Some("B".to_string()),
+            "B" => Some("A".to_string()),
+            "Q" => Some("Q'1".to_string()),
+            _ => None,
+        };
+        for (q, want) in [
+            ("InNet('A') or InNet('B')", Some("InNet('B') or InNet('A')")),
+            ("innet( \"a\" ) and Net = 'B' ", Some("innet( \"B\" ) and Net = 'A' ")),
+            ("not InNet(A)", Some("not InNet('B')")),
+            ("InNet('Q')", Some("InNet('Q''1')")),
+            ("Net <> A", Some("Net <> 'B'")),
+            ("InNetClass('A') and InComponent('B') and Net Like 'A'", None),
+            ("InNet('A'", None),
+            ("All", None),
+            ("", None),
+        ] {
+            assert_eq!(rename_nets(q, to).as_deref(), want, "{q}");
+            assert!(want.is_none_or(|w| Query::parse(w).is_ok()), "{q}");
+        }
+        assert!(names_net("IsVia and Net = 'gnd'", "GND") && !names_net("InNetClass('GND')", "GND"));
     }
 }

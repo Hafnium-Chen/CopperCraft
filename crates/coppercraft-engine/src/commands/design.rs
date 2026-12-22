@@ -287,7 +287,7 @@ fn board_bbox(b: &pcb::Board) -> Rect {
     }).collect()
 }
 
-cmd!(PCB_UPDATE, "pcb.update_from_schematic", "Update PCB Document", "Bring the board in line with the schematic: add missing footprints (packed in rows to the right of the board, one block per sheet), remove ones no longer in the schematic, and set every pad's net. When all of a net's pads go to one other net (a renamed net), its tracks, vias and pours go too (`copper_moved`); copper it cannot place is named in `warnings`, and so are placed parts whose footprint is not the schematic's. A sheet that several sheet symbols open, or a `Repeat(Name, First, Last)` symbol repeats, gives one set of parts for each use, called R1.1, R1.2 and so on; `renamed` lists parts that changed name when a sheet symbol was added or removed (they keep their place). Parts with no footprint (symbol-only) are not added and are listed in `no_footprint`; one that is on the board already is kept, with a warning.", edits: true,
+cmd!(PCB_UPDATE, "pcb.update_from_schematic", "Update PCB Document", "Bring the board in line with the schematic: add missing footprints (packed in rows to the right of the board, one block per sheet), remove ones no longer in the schematic, and set every pad's net. When all of a net's pads go to one other net (a renamed net), its tracks, vias and pours go too (`copper_moved`), and so do the board's own net classes, differential pairs and InNet rule scopes that name it (`constraints_renamed`); what it cannot place, when pads split between nets or join a net in use, is named in `warnings`, and so are placed parts whose footprint is not the schematic's. A sheet that several sheet symbols open, or a `Repeat(Name, First, Last)` symbol repeats, gives one set of parts for each use, called R1.1, R1.2 and so on; `renamed` lists parts that changed name when a sheet symbol was added or removed (they keep their place). Parts with no footprint (symbol-only) are not added and are listed in `no_footprint`; one that is on the board already is kept, with a warning.", edits: true,
     example: json!({"board": 0}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -335,7 +335,9 @@ cmd!(PCB_UPDATE, "pcb.update_from_schematic", "Update PCB Document", "Bring the 
         for n in &netlist.nets {
             if b.net(&n.name).is_none() { b.nets.push(pcb::Net { name: n.name.clone() }) }
         }
-        super::blanket::update_schematic_constraints(b, &netlist, &blankets);
+        // The schematic's own classes and pairs come back below, with its names; what is left
+        // until then is the board's, and follows the pads.
+        super::blanket::drop_schematic_constraints(b);
         // A placed part keeps its footprint, so say when the schematic's part has another one now.
         for (w, fp) in wanted.iter().zip(&footprints).filter(|(w, _)| !no_footprint.contains(&w.designator)) {
             let Some(c) = b.components.iter().find(|c| c.designator == w.designator) else { continue };
@@ -405,7 +407,8 @@ cmd!(PCB_UPDATE, "pcb.update_from_schematic", "Update PCB Document", "Bring the 
                 item.net = net;
             }
         }
-        let (copper_moved, left) = super::netedit::follow_pads(b, &pads_were);
+        let super::netedit::Followed { copper_moved, constraints_renamed, warnings: left } = super::netedit::follow_pads(b, &pads_were);
+        super::blanket::update_schematic_constraints(b, &netlist, &blankets);
         more_warnings.extend(left);
         more_warnings.extend(super::channels::follow_variants(&mut s.project, a.board, &was, &renames, &gone_names, &wants));
         let mut out = json!({"added": added, "removed": removed, "pads_changed": changed, "params_changed": params_changed, "nets": netlist.nets.len(), "warnings": netlist.warnings, "no_footprint": no_footprint});
@@ -414,6 +417,9 @@ cmd!(PCB_UPDATE, "pcb.update_from_schematic", "Update PCB Document", "Bring the 
         }
         if !copper_moved.is_empty() {
             out["copper_moved"] = json!(copper_moved);
+        }
+        if !constraints_renamed.is_empty() {
+            out["constraints_renamed"] = json!(constraints_renamed);
         }
         if !more_warnings.is_empty() {
             if let Some(w) = out["warnings"].as_array_mut() { w.extend(more_warnings.into_iter().map(Value::from)) }

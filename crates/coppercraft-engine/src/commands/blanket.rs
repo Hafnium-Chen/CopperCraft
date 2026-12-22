@@ -170,12 +170,9 @@ pub fn plan_blankets(project: &Project, netlist: &coppercraft_connect::Netlist) 
     out
 }
 
-/// Refresh schematic-owned pair definitions and class memberships on every ECO.
-pub(super) fn update_schematic_constraints(
-    board: &mut pcb::Board,
-    netlist: &coppercraft_connect::Netlist,
-    plans: &[Plan],
-) {
+/// Take off the pairs and class memberships the last ECO brought from the schematic, so only the
+/// board's own are left.
+pub(super) fn drop_schematic_constraints(board: &mut pcb::Board) {
     let previous = std::mem::take(&mut board.schematic_constraints);
     board.pairs.retain(|pair| !previous.pairs.contains(pair));
     for member in previous.members {
@@ -183,7 +180,15 @@ pub(super) fn update_schematic_constraints(
             class.nets.retain(|net| !member.nets.contains(net));
         }
     }
+}
 
+/// Refresh schematic-owned pair definitions and class memberships on every ECO.
+pub(super) fn update_schematic_constraints(
+    board: &mut pcb::Board,
+    netlist: &coppercraft_connect::Netlist,
+    plans: &[Plan],
+) {
+    drop_schematic_constraints(board);
     let board_pairs = board.pairs.len();
     let board_member_count: Vec<_> = board.classes.iter().map(|class| class.nets.len()).collect();
     for (net, params) in &netlist.params {

@@ -7,6 +7,7 @@ use crate::{Command, Error, Result, params};
 use coppercraft_model::geom::Coord;
 use coppercraft_model::Id;
 use coppercraft_model::pcb::{self, NetId};
+use coppercraft_model::rules::query::{names_net, rename_nets};
 use serde::Deserialize;
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -56,11 +57,45 @@ pub(super) fn pad_nets(b: &pcb::Board) -> PadNets {
     out
 }
 
+/// The net classes, differential pairs and rules that name a net, as "class Power".
+fn constraints_on(b: &pcb::Board, net: &str) -> Vec<String> {
+    let classes = b.classes.iter().filter(|c| c.nets.iter().any(|n| n == net)).map(|c| format!("class {}", c.name));
+    let pairs = b.pairs.iter().filter(|p| p.positive == net || p.negative == net).map(|p| format!("differential pair {}", p.name));
+    let rules = b.rules.iter().filter(|r| names_net(r.scope1(), net) || names_net(r.scope2(), net)).map(|r| format!("rule {}", r.name()));
+    classes.chain(pairs).chain(rules).collect()
+}
+
+/// Give nets their new names (old to new) in classes, differential pairs and rule scopes. All
+/// change at once, so two may swap.
+fn rename_constraints(b: &mut pcb::Board, to: &BTreeMap<String, String>) {
+    for c in b.classes.iter_mut().chain(b.schematic_constraints.members.iter_mut()).filter(|c| c.nets.iter().any(|n| to.contains_key(n))) {
+        let mut seen = BTreeSet::new();
+        c.nets = c.nets.iter().map(|n| to.get(n).unwrap_or(n).clone()).filter(|n| seen.insert(n.clone())).collect();
+    }
+    for n in b.pairs.iter_mut().chain(b.schematic_constraints.pairs.iter_mut()).flat_map(|p| [&mut p.positive, &mut p.negative]) {
+        if let Some(new) = to.get(n) { *n = new.clone() }
+    }
+    // Queries ignore case; an exact match comes first.
+    let new = |n: &str| to.get(n).or_else(|| to.iter().find(|(o, _)| o.eq_ignore_ascii_case(n)).map(|(_, m)| m)).cloned();
+    for r in &mut b.rules {
+        if let Some(q) = rename_nets(r.scope1(), new) { r.set_scope1(&q) }
+        if let Some(q) = rename_nets(r.scope2(), new) { r.set_scope2(&q) }
+    }
+}
+
+/// What [`follow_pads`] did, as JSON for the answer, and what it left for the user.
+pub(super) struct Followed {
+    pub copper_moved: Vec<serde_json::Value>,
+    pub constraints_renamed: Vec<serde_json::Value>,
+    pub warnings: Vec<String>,
+}
+
 /// After an update gave the pads new nets: move the copper of each net whose pads (`was`, before)
-/// all went to one other net along with them. All nets move at once, so two may swap. Returns
-/// the moves as JSON, and warnings for copper left behind: its pads split between several nets,
-/// or went with their parts while other parts took over the net.
-pub(super) fn follow_pads(b: &mut pcb::Board, was: &PadNets) -> (Vec<serde_json::Value>, Vec<String>) {
+/// all went to one other net along with them, and rename the net in the board's classes, pairs
+/// and rules when nothing else is on the other net. All nets move at once, so two may swap.
+/// Warns of copper and constraints left behind: the pads split between several nets, joined a
+/// net in use, or went with their parts while other parts took over the net.
+pub(super) fn follow_pads(b: &mut pcb::Board, was: &PadNets) -> Followed {
     let copper_net = |i: &pcb::Item| match &i.kind {
         pcb::Kind::Pour(p) => p.net.or(i.net),
         _ => net_of(i),
@@ -72,18 +107,33 @@ pub(super) fn follow_pads(b: &mut pcb::Board, was: &PadNets) -> (Vec<serde_json:
     let parts: HashMap<Id, &pcb::Component> = b.components.iter().map(|c| (c.id, &**c)).collect();
     let now: BTreeMap<NetId, BTreeSet<Option<NetId>>> = was.iter().map(|(n, pads)| (*n, pads.iter().filter_map(|(c, k)| parts.get(c).map(|c| net_of(&c.footprint.items[*k]))).collect())).collect();
     let name = |n: NetId| b.net_name(n).unwrap_or("?").to_string();
-    let (mut to, mut moved, mut warnings) = (BTreeMap::new(), vec![], vec![]);
-    for (&n, dests) in &now {
+    // The one net all of a net's pads went to.
+    let went = |n: NetId| match now.get(&n)?.iter().collect::<Vec<_>>()[..] {
+        [Some(m)] if *m != n => Some(*m),
+        _ => None,
+    };
+    let (mut to, mut names) = (BTreeMap::new(), BTreeMap::new());
+    let (mut moved, mut renamed, mut warnings) = (vec![], vec![], vec![]);
+    for (&n, dests) in now.iter().filter(|(n, d)| !d.iter().eq([&Some(**n)])) {
         let items = copper.get(&n).copied().unwrap_or(0);
-        let others: Vec<NetId> = dests.iter().flatten().copied().filter(|m| *m != n).collect();
-        if let (1, [m]) = (dests.len(), &others[..]) {
-            to.insert(n, *m);
-            if items > 0 { moved.push(json!({"from": name(n), "to": name(*m), "items": items})) }
-        } else if items > 0 && !others.is_empty() {
+        let on = constraints_on(b, &name(n));
+        let still = |net: &str| if on.is_empty() { String::new() } else { format!("; {} still name{} {net}: change them if they are meant for the new nets", on.join(", "), if on.len() == 1 { "s" } else { "" }) };
+        if let Some(m) = went(n) {
+            to.insert(n, m);
+            if items > 0 { moved.push(json!({"from": name(n), "to": name(m), "items": items})) }
+            let alone = !now.get(&m).is_some_and(|d| d.contains(&Some(m))) && now.keys().filter(|k| went(**k) == Some(m)).count() == 1;
+            if alone {
+                names.insert(name(n), name(m));
+                if !on.is_empty() { renamed.push(json!({"from": name(n), "to": name(m), "in": on})) }
+            } else if !on.is_empty() {
+                warnings.push(format!("the pads of net {} joined those of other nets on {}{}", name(n), name(m), still(&name(n))));
+            }
+        } else if dests.iter().flatten().any(|m| *m != n) && (items > 0 || !on.is_empty() && !dests.contains(&Some(n))) {
             let all: Vec<String> = dests.iter().map(|d| d.map_or("no net".into(), name)).collect();
-            warnings.push(format!("the pads of net {} are now on several nets ({}), so its tracks, vias and pours were left on {}: check them, and put each on its net with pcb.set_net", name(n), all.join(", "), name(n)));
+            let copper = if items > 0 { format!(", so its tracks, vias and pours were left on {}: check them, and put each on its net with pcb.set_net", name(n)) } else { String::new() };
+            warnings.push(format!("the pads of net {} are now on several nets ({}){copper}{}", name(n), all.join(", "), still(&name(n))));
         } else if items > 0 && dests.is_empty() && now.values().any(|d| d.contains(&Some(n))) {
-            warnings.push(format!("the parts that were on net {} were removed and other parts are on a net of that name now, but the tracks, vias and pours of the removed ones are still there: delete them", name(n)));
+            warnings.push(format!("the parts that were on net {} were removed and other parts are on a net of that name now, but the tracks, vias and pours of the removed ones are still there: delete them{}", name(n), still("it")));
         }
     }
     let inside = b.components.iter_mut().filter(|c| c.footprint.items.iter().any(|i| !matches!(i.kind, pcb::Kind::Pad(_)) && i.net.is_some_and(|n| to.contains_key(&n))));
@@ -95,7 +145,8 @@ pub(super) fn follow_pads(b: &mut pcb::Board, was: &PadNets) -> (Vec<serde_json:
         set_net(i, Some(*m));
         if let pcb::Kind::Pour(p) = &mut i.kind { p.net = Some(*m) }
     }
-    (moved, warnings)
+    rename_constraints(b, &names);
+    Followed { copper_moved: moved, constraints_renamed: renamed, warnings }
 }
 
 /// A part's pad, written "U1.3".
@@ -148,23 +199,7 @@ cmd!(EDIT_NETS, "pcb.design.netlist.edit_nets", "Edit Nets", "Change the board's
                 return Err(Error::Refused(format!("the board already has a net {new}: to merge {old} into it, move the pads with `pads` and delete {old}")));
             }
             b.nets[id.0 as usize].name = new.clone();
-            let classes = b.classes.iter_mut().chain(b.schematic_constraints.members.iter_mut());
-            let pairs = b.pairs.iter_mut().chain(b.schematic_constraints.pairs.iter_mut());
-            for n in classes.flat_map(|c| c.nets.iter_mut()).chain(pairs.flat_map(|p| [&mut p.positive, &mut p.negative])) {
-                if *n == *old {
-                    *n = new.clone();
-                }
-            }
-            for r in &mut b.rules {
-                let fix = |q: &str| q.replace(&format!("InNet('{old}')"), &format!("InNet('{new}')")).replace(&format!("InNet(\"{old}\")"), &format!("InNet(\"{new}\")"));
-                let (s1, s2) = (fix(r.scope1()), fix(r.scope2()));
-                if s1 != r.scope1() {
-                    r.set_scope1(&s1);
-                }
-                if s2 != r.scope2() {
-                    r.set_scope2(&s2);
-                }
-            }
+            rename_constraints(b, &BTreeMap::from([(old.clone(), new.clone())]));
         }
         for (pin, net) in &a.pads {
             let id = match net {
