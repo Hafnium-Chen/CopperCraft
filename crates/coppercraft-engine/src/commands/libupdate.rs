@@ -77,7 +77,7 @@ cmd!(UPDATE_ALL, "pcb.tools.update_from_pcb_libraries", "Update From PCB Librari
         update(s, a.board, names)
     });
 
-cmd!(UPDATE_PREVIEW, "pcb.tools.update_from_library", "Update From Library (Preview)", "Show what reloading board parts from the library would change, then apply it. Without `apply` it only lists, per part, the pads added, removed or changed, the body or 3D model change, and counts the unchanged; with `apply: true` the listed parts are reloaded as pcb.tools.update_footprint_from_library does (pad nets carry over by pad number). `designators` limits it; the default is every part on the board. Parts whose footprint is in no library are listed in `missing`.", edits: true,
+cmd!(UPDATE_PREVIEW, "pcb.tools.update_from_library", "Update From Library (Preview)", "Show what reloading board parts from the library would change, then apply it. Without `apply` it only lists, per part, the pads added, removed or changed, a silkscreen or other graphics change, the body or 3D model change, and counts the unchanged; with `apply: true` the listed parts are reloaded as pcb.tools.update_footprint_from_library does (pad nets carry over by pad number). `designators` limits it; the default is every part on the board. Parts whose footprint is in no library are listed in `missing`.", edits: true,
     example: json!({"board": 0, "apply": false}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -93,7 +93,7 @@ cmd!(UPDATE_PREVIEW, "pcb.tools.update_from_library", "Update From Library (Prev
                 missing.push(json!({"designator": c.designator, "footprint": c.footprint.name}));
                 continue;
             };
-            match super::libsync::footprint_changes(&c.footprint, p) {
+            match super::libsync::footprint_changes(c, p) {
                 Some(mut e) => {
                     e["designator"] = json!(c.designator);
                     e["footprint"] = json!(c.footprint.name);

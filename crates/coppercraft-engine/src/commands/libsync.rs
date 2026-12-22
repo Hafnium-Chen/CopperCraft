@@ -40,9 +40,31 @@ pub(super) fn symbol_changes(old: &sch::Symbol, new: &sch::Symbol) -> Option<Val
     Some(json!({"pins_added": added, "pins_removed": removed, "pins_changed": changed, "graphics_changed": graphics}))
 }
 
-/// What differs between a board footprint and the library's: pads added, removed or changed (by
-/// pad name, ignoring nets) and body outlines or heights. None when they match.
-pub(super) fn footprint_changes(old: &pcb::Footprint, part: &coppercraft_parts::Part) -> Option<Value> {
+/// The silk, courtyard, copper shapes and text of a footprint, without nets. The designator and
+/// comment texts are left out: they are the component's, and move and rename with it.
+fn graphics(f: &pcb::Footprint, c: &pcb::Component) -> Vec<pcb::Kind> {
+    let own = |t: &str| {
+        t.eq_ignore_ascii_case(".Designator") || t.eq_ignore_ascii_case(".Comment") || t == c.designator
+            || c.params.iter().any(|p| (p.name.eq_ignore_ascii_case("Comment") || p.name.eq_ignore_ascii_case("Value")) && p.value == t)
+    };
+    f.items.iter().filter_map(|i| match &i.kind {
+        pcb::Kind::Pad(_) => None,
+        pcb::Kind::Text(t) if own(&t.text) => None,
+        pcb::Kind::Pour(p) => Some(pcb::Kind::Pour(pcb::Pour { net: None, ..p.clone() })),
+        k => Some(k.clone()),
+    }).collect()
+}
+
+/// Do the two hold the same shapes, in any order?
+fn same_shapes(a: &[pcb::Kind], mut b: Vec<pcb::Kind>) -> bool {
+    a.len() == b.len() && a.iter().all(|x| b.iter().position(|y| y == x).map(|i| b.swap_remove(i)).is_some())
+}
+
+/// What differs between a placed footprint and the library's: pads added, removed or changed (by
+/// pad name, ignoring nets), silk and other graphics, and body outlines or heights. None when
+/// they match. Footprints are held top side up, so the side a part is on does not matter.
+pub(super) fn footprint_changes(c: &pcb::Component, part: &coppercraft_parts::Part) -> Option<Value> {
+    let old = &c.footprint;
     let model_to_embed = model_missing(part, old);
     // The library part as the board holds it: a model brings a body when the footprint has none.
     let mut new = part.footprint.clone();
@@ -74,10 +96,11 @@ pub(super) fn footprint_changes(old: &pcb::Footprint, part: &coppercraft_parts::
     }
     let strip = |f: &pcb::Footprint| f.bodies.iter().cloned().map(|mut b| { b.model = None; b }).collect::<Vec<_>>();
     let bodies = strip(old) != strip(new);
-    if added.is_empty() && removed.is_empty() && changed.is_empty() && !bodies && !model_to_embed {
+    let drawn = !same_shapes(&graphics(old, c), graphics(new, c));
+    if added.is_empty() && removed.is_empty() && changed.is_empty() && !drawn && !bodies && !model_to_embed {
         return None;
     }
-    Some(json!({"pads_added": added, "pads_removed": removed, "pads_changed": changed, "bodies_changed": bodies, "model_added": model_to_embed}))
+    Some(json!({"pads_added": added, "pads_removed": removed, "pads_changed": changed, "graphics_changed": drawn, "bodies_changed": bodies, "model_added": model_to_embed}))
 }
 
 /// Has the part a model that goes into the board? A `${VAR}` path (the built-in parts' KiCad
@@ -225,7 +248,7 @@ cmd!(WHERE_USED, "library.where_used", "Where Used", "List where a library part 
             for c in &b.components {
                 let linked = designators.iter().any(|(d, u)| *d == c.designator || (!u.is_empty() && *u == c.unique_id));
                 if !(linked && part.is_some() || c.footprint.name.eq_ignore_ascii_case(&fp_name)) { continue }
-                let current = lib_part.map(|p| footprint_changes(&c.footprint, p).is_none());
+                let current = lib_part.map(|p| footprint_changes(c, p).is_none());
                 boards.push(json!({"designator": c.designator, "board": bi, "footprint": c.footprint.name, "footprint_current": current}));
             }
         }
@@ -277,6 +300,29 @@ mod tests {
         let b = s.run("pcb.tools.update_from_library", json!({"apply": true})).unwrap();
         assert_eq!(b["applied"], true);
         assert_eq!(s.run("pcb.tools.update_from_library", json!({})).unwrap()["count"], 0);
+    }
+
+    #[test]
+    fn a_silkscreen_only_change_is_found_and_applied_on_either_side() {
+        for layer in ["top", "bottom"] {
+            let mut s = placed();
+            s.run("pcb.component.set", json!({"designator": "R1", "layer": layer, "rotation": 90})).unwrap();
+            // Moving the designator is the component's own business, not a library change.
+            s.run("pcb.text.move", json!({"designator": "R1", "dx": "1mm"})).unwrap();
+            let r = s.run("pcb.tools.update_from_library", json!({})).unwrap();
+            assert_eq!(r["count"], 0, "{layer}: {r}");
+            let lib = s.library.parts.iter_mut().rev().find(|p| p.id == "RES-0603").unwrap();
+            let kind = coppercraft_model::pcb::Kind::Track { layer: coppercraft_model::pcb::Layer::TopOverlay, a: coppercraft_model::geom::pt(0, 0), b: coppercraft_model::geom::pt(1_000_000, 0), width: 150_000 };
+            lib.footprint.items.push(coppercraft_model::pcb::Item { id: coppercraft_model::Id(9999), origin: None, net: None, kind });
+            let r = s.run("pcb.tools.update_from_library", json!({})).unwrap();
+            assert_eq!((&r["count"], &r["changes"][0]["graphics_changed"], &r["changes"][0]["pads_changed"]), (&json!(1), &json!(true), &json!([])), "{layer}: {r}");
+            let w = s.run("library.where_used", json!({"part": "RES-0603"})).unwrap();
+            assert_eq!(w["board"][0]["footprint_current"], false, "{w}");
+            assert_eq!(s.run("pcb.tools.update_from_library", json!({"apply": true})).unwrap()["applied"], true);
+            let r = s.run("pcb.tools.update_from_library", json!({})).unwrap();
+            assert_eq!(r["count"], 0, "{layer}: {r}");
+            assert_eq!(s.project.boards[0].components[0].placement.mirror, layer == "bottom");
+        }
     }
 
     #[test]
