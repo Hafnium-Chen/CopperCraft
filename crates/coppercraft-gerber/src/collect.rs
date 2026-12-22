@@ -244,8 +244,11 @@ impl Ctx {
             Layer::TopPaste => vec![Target::Paste(flip(0))],
             Layer::BottomPaste => vec![Target::Paste(flip(1))],
             l if l == Layer::OUTLINE_MARKS => vec![Target::Edge],
-            Layer::Mechanical(n) => vec![Target::Mech(n)],
-            _ => vec![],
+            // A bottom-side part's courtyard is on the paired layer.
+            l => match if mirror { l.paired_mechanical() } else { l } {
+                Layer::Mechanical(n) => vec![Target::Mech(n)],
+                _ => vec![],
+            },
         }
     }
 

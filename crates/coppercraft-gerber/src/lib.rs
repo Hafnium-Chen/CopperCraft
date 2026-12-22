@@ -30,8 +30,8 @@ pub enum Error {
 
 /// Mechanical layers left out of the default plot, as Altium's fab outputs leave them off: the
 /// assembly drawing (13, where KiCad's F.Fab imports to), the board-edge marks in edge-connector
-/// footprints (14) and the courtyards (15).
-pub const NOT_FAB: [u8; 3] = [13, 14, 15];
+/// footprints (14) and the courtyards (15, and 16 for bottom-side parts).
+pub const NOT_FAB: [u8; 4] = [13, 14, 15, 16];
 
 #[derive(Debug, Clone)]
 pub struct Options {
@@ -45,7 +45,7 @@ pub struct Options {
     pub profile_width: Coord,
     /// Mechanical layers to plot, by number. None plots every mechanical layer that has objects on
     /// it (Altium's "Used On") except the assembly drawing (13), board-edge marks (14) and
-    /// courtyards (15), which a fab does not build; list them to plot them. Mechanical 9 (V-score) is written as `V_Score`, the rest as
+    /// courtyards (15, 16), which a fab does not build; list them to plot them. Mechanical 9 (V-score) is written as `V_Score`, the rest as
     /// `Mechanical_<n>`; Mechanical 10 (outline marks) always goes in the profile.
     pub mechanical: Option<Vec<u8>>,
 }

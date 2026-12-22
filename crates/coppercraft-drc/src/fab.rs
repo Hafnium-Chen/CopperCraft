@@ -153,13 +153,13 @@ pub(crate) fn at_edge(c: &Component) -> bool {
 }
 
 /// A component's courtyard in world coordinates, shrunk by 1 um so touching courtyards do not
-/// count as overlapping: the bounding box of its Mechanical 15 lines, or of its pads plus 0.25 mm
+/// count as overlapping: the bounding box of its courtyard lines, or of its pads plus 0.25 mm
 /// when it has none.
 fn courtyard(c: &Component) -> Option<Vec<Point>> {
     let mut r = Rect::EMPTY;
     for i in &c.footprint.items {
         if let pcb::Kind::Track { layer, a, b, .. } = &i.kind
-            && *layer == Layer::COURTYARD
+            && layer.is_courtyard()
         {
             r.add(*a);
             r.add(*b);

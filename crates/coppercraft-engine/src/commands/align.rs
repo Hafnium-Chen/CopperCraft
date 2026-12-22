@@ -97,7 +97,7 @@ fn part_box(c: &pcb::Component) -> Rect {
     let mut r = Rect::EMPTY;
     for i in &c.footprint.items {
         if let pcb::Kind::Track { layer, a, b, .. } = &i.kind
-            && *layer == Layer::COURTYARD
+            && layer.is_courtyard()
         {
             r.add(*a);
             r.add(*b);

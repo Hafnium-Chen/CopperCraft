@@ -7,6 +7,7 @@
 use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard};
 
+use super::board_edit::Edit;
 use super::tools::{Click, Tool};
 use super::{DocKind, Shell};
 use crate::view;
@@ -127,6 +128,29 @@ pub(super) fn draw(p: &egui::Painter, xf: &view::Xf, bi: usize, b: &pcb::Board) 
 }
 
 impl Shell {
+    /// Planning mode shows no parts or copper, so none of them may be selected, carried or have
+    /// a tool in hand: only the region and board shape tools work. Every input path passes here.
+    pub(super) fn plan_guard(&mut self) {
+        if !self.plan_on() {
+            return;
+        }
+        if !self.session.selection.is_empty() {
+            let _ = self.session.run("edit.select", json!({"items": []}));
+        }
+        (self.drag, self.drag_view, self.opts.boxsel, self.opts.drag_text) = (None, None, None, None);
+        (self.opts.carry, self.opts.plain_move, self.st.selected_entry) = (0, false, None);
+        if !matches!(self.tool, Tool::Select | Tool::Plan(_) | Tool::Shape { .. } | Tool::Edit(Edit::Shape { .. })) {
+            (self.tool, self.live) = (Tool::Select, None);
+        }
+    }
+
+    /// Whether planning mode turns `command` down: those that pick, change or place board objects.
+    pub(super) fn plan_refuses(&self, command: &str) -> bool {
+        const OBJECTS: [&str; 8] = ["edit.", "pcb.place.", "pcb.route.", "pcb.move.", "pcb.select.", "pcb.align.", "pcb.tools.", "pcb.designators."];
+        const FINE: [&str; 7] = ["edit.undo", "edit.redo", "edit.undo_history", "edit.properties", "edit.jump.jump_to_origin", "edit.jump.jump_to_location", "pcb.tools.cross_select_mode"];
+        self.plan_on() && OBJECTS.iter().any(|p| command.starts_with(p)) && !FINE.contains(&command)
+    }
+
     fn plan_board(&self) -> Option<usize> {
         self.docs.get(self.active).filter(|d| d.kind == DocKind::Pcb).map(|d| d.index).filter(|_| self.board_index().is_some())
     }
@@ -148,6 +172,7 @@ impl Shell {
                         // Planning is a 2D view: leave 3D if it was on.
                         self.v3_command("view.2d_layout_mode");
                         self.tool = Tool::Select;
+                        self.plan_guard();
                     }
                     None => self.messages.push("Board Planning Mode: open a PCB document first".into()),
                 }
@@ -174,6 +199,7 @@ impl Shell {
             self.v3_command("view.2d_layout_mode");
         }
         self.tool = Tool::Plan(tool);
+        self.plan_guard();
         true
     }
 
@@ -209,7 +235,11 @@ impl Shell {
                 });
                 true
             }
-            Tool::Select if is_on(bi) && click == Click::Left => {
+            // Any other click is swallowed: there is nothing else here to pick or open.
+            Tool::Select if is_on(bi) => {
+                if click != Click::Left {
+                    return true;
+                }
                 let hit = self.session.project.boards.get(bi).map(|b| planning::regions(b)).and_then(|r| planning::region_at(&r, raw).map(|_| raw));
                 st().on.insert(bi, hit);
                 let _ = self.session.run("edit.select", json!({"items": []}));
@@ -336,5 +366,70 @@ mod tests {
         assert!(shell.plan_on());
         shell.dispatch("view.2d_layout_mode");
         assert!(!shell.plan_on());
+    }
+
+    /// Planning mode shows no parts or copper, so nothing of them can be picked, dragged, boxed,
+    /// keyed or placed; leaving it gives them back.
+    #[test]
+    fn planning_mode_leaves_components_and_copper_alone() {
+        use coppercraft_model::geom::{mm, pt};
+        let mut shell = Shell::new(&egui::Context::default(), None);
+        shell.active = shell.docs.iter().position(|d| d.kind == DocKind::Pcb).expect("the new project has a board");
+        let bi = shell.board_index().unwrap();
+        shell.session.run("pcb.outline.rect", json!({"board": bi, "a": [0, 0], "b": ["60mm", "30mm"]})).unwrap();
+        shell.session.run("pcb.place.footprint", json!({"board": bi, "part": "RES-0603", "at": ["10mm", "10mm"], "designator": "R7"})).unwrap();
+        let at = pt(mm(10.0), mm(10.0));
+        let tol = 100_000;
+        let part = shell.pick_at(at, 2_000_000).expect("the part is there in 2D");
+        let select = |shell: &mut Shell| shell.session.run("edit.select", json!({"items": [part]})).map(drop).unwrap();
+        let untouched = |shell: &Shell, what: &str| {
+            let b = &shell.session.project.boards[bi];
+            assert_eq!(b.components.len(), 1, "{what}");
+            let pl = b.components[0].placement;
+            assert_eq!((pl.at, pl.rotation, pl.mirror), (at, 0.0, false), "{what}");
+            assert!(shell.session.selection.is_empty(), "{what}: {:?}", shell.session.selection);
+        };
+
+        // A selection made before entering is dropped.
+        select(&mut shell);
+        shell.dispatch("view.board_planning_mode");
+        untouched(&shell, "entering");
+        assert_eq!(shell.pick_at(at, 2_000_000), None, "no hover or pick");
+
+        for click in [Click::Left, Click::Double, Click::Right, Click::Ctrl] {
+            shell.tool_click(at, click, tol);
+            untouched(&shell, &format!("{click:?}"));
+        }
+        // Press and drag on the part, and a box round it.
+        shell.drag_begin(at, 2_000_000);
+        shell.drag_end(pt(mm(20.0), mm(15.0)));
+        untouched(&shell, "drag");
+        shell.drag_begin(pt(mm(1.0), mm(1.0)), tol);
+        shell.drag_end(pt(mm(30.0), mm(20.0)));
+        untouched(&shell, "box");
+        // Edit commands from keys and menus, even with a selection put there by a panel.
+        for command in ["edit.select.all", "edit.delete", "edit.rotate", "edit.mirror_x", "edit.move.move", "edit.move.component", "edit.move.flip_selection", "edit.cut", "pcb.place.via", "pcb.route.interactive"] {
+            select(&mut shell);
+            shell.dispatch(command);
+            assert_eq!(shell.tool, Tool::Select, "{command}");
+            assert_eq!(shell.opts.carry, 0, "{command}");
+            untouched(&shell, command);
+        }
+        // Board shape editing still works.
+        shell.dispatch("pcb.design.board_shape.define_split_line");
+        assert!(matches!(shell.tool, Tool::Plan(_)));
+        shell.dispatch("app.cancel");
+        shell.dispatch("pcb.design.board_shape.edit_board_shape");
+        assert_ne!(shell.tool, Tool::Select);
+        shell.plan_guard();
+        assert_ne!(shell.tool, Tool::Select, "the shape tool stays");
+
+        shell.dispatch("view.2d_layout_mode");
+        shell.tool = Tool::Select;
+        assert_eq!(shell.pick_at(at, 2_000_000), Some(part));
+        shell.tool_click(at, Click::Left, 2_000_000);
+        assert_eq!(shell.session.selection, vec![part]);
+        shell.dispatch("edit.delete");
+        assert!(shell.session.project.boards[bi].components.is_empty());
     }
 }
