@@ -529,9 +529,8 @@ impl Shell {
                     (_, "click") => {
                         let done = self.engine(cmd, json!({"sheet": sheet, "at": [raw.x, raw.y]})).is_some();
                         if cmd == "edit.change" && done {
-                            // As Altium: the picked object opens in Properties. The tool ends, or
-                            // Properties would keep showing the tool's options instead.
-                            self.st.tool = None;
+                            // As Altium: the picked object opens in Properties and the tool keeps
+                            // running for the next pick (sch_tool_props steps aside for it).
                             self.show_panel("view.panel.properties");
                         } else if cmd.ends_with("_of") && done {
                             self.st.tool = None;
@@ -901,8 +900,20 @@ impl Shell {
     }
 
     /// The active tool's options in the Properties panel. Returns false when none is active.
+    /// Change is running and has picked an object, which Properties shows.
+    pub(super) fn change_picked(&self) -> bool {
+        matches!(self.st.tool, Some(Tool::Area { kind, .. }) if AREAS[kind].0 == "edit.change") && !self.session.selection.is_empty()
+    }
+
     pub(super) fn sch_tool_props(&mut self, ui: &mut Ui) -> bool {
         let Some(tool) = self.st.tool.clone() else { return false };
+        // Change with an object picked: Properties edits that object while the tool runs on.
+        if self.change_picked() {
+            ui.strong(tool.name());
+            ui.weak("Click another object to change it; Esc ends");
+            ui.add_space(6.0);
+            return false;
+        }
         ui.strong(tool.name());
         let sheets: Vec<(usize, String)> = self.session.project.sheets.iter().enumerate().map(|(i, s)| (i, s.name.clone())).collect();
         let me = self.sheet_index();
@@ -1381,6 +1392,24 @@ mod tests {
         assert!(matches!(&shell.st.tool, Some(Tool::Draw { points, .. }) if points.is_empty()), "the resume click does not place a corner");
         shell.any_click(a, Click::Left, MIL);
         assert!(matches!(&shell.st.tool, Some(Tool::Draw { points, .. }) if points.len() == 1));
+    }
+
+    #[test]
+    fn change_keeps_running_and_properties_shows_the_pick() {
+        use super::*;
+        let mut shell = Shell::new(&egui::Context::default(), None);
+        shell.active = shell.docs.iter().position(|doc| doc.kind == DocKind::Schematic).unwrap();
+        shell.session.run("sch.place.net_label", json!({"sheet": 0, "at": ["1000mil", "1000mil"], "text": "SDA"})).unwrap();
+        shell.session.selection.clear();
+        shell.dispatch("edit.change");
+        assert!(!shell.change_picked());
+        assert!(shell.sch_tool_click(coppercraft_model::geom::pt(1000 * MIL, 1000 * MIL), Click::Left));
+        assert!(matches!(shell.st.tool, Some(Tool::Area { .. })), "Change keeps running after a pick");
+        assert!(shell.change_picked(), "the picked label is what Properties shows");
+        let ctx = egui::Context::default();
+        let mut shown = true;
+        let _ = ctx.run_ui(egui::RawInput::default(), |ui| shown = shell.sch_tool_props(ui));
+        assert!(!shown, "the tool's options step aside for the object");
     }
 
     #[test]
