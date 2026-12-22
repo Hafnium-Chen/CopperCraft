@@ -440,9 +440,10 @@ as the open project, then `project.save`. From a shell: `coppercraft-cli convert
     not given comes from `preset` ("JLCPCB" or "PCBWay": templates/panels/*.ccpanel, each with its source page and a
     `note` where the fab's pages disagree); `warnings` lists what breaks a fab limit (JLCPCB: V-score panels 70 to 475
     mm, routed panels up to 250 mm a side). The result has `board` (the panel's index), `size_mm`, `tabs`,
-    `mouse_bites`, `vscores`. Then run every output on the panel's board: Gerbers (plus a `V_Score` Gerber), drill, PnP
+    `mouse_bites`, `vscores`. Then run every output on the panel's board: Gerbers (plus a `V_Score` Gerber), drill, IPC-2581, STEP, PnP
     with designators `R1_1`, `R1_2`..., BOM quantities times the copies, the fab drawing with the array and dashed
-    V-scores. `pcb.drc` and `design.check` on the panel check every copy against its neighbours and the rails, and
+    V-scores. Each copy's pads keep the solder and paste mask expansion of their own board's rules; the panel's rules
+    cover its rails (and the pads of a board that has no such rule). `pcb.drc` and `design.check` on the panel check every copy against its neighbours and the rails, and
     design.check's `panel` gives the copies and size. By hand: `pcb.place.embedded_board {board, child, at, rows, cols,
     spacing?, rotation?}` adds an array to a panel; with `id` (from its result) it edits that array, changing only the
     fields given. Bottom-side (mirrored) copies are not built.
