@@ -3,7 +3,7 @@
 
 use crate::{Command, Error, Result, Session, params};
 use coppercraft_model::geom::Point;
-use coppercraft_model::{Param, sch};
+use coppercraft_model::{Param, part_text, sch};
 use coppercraft_parts::Part;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -19,6 +19,15 @@ const REPLACED: &str = "_Replaced";
 
 /// Parameters every placed part gets from its library part, so none of them is the user's own.
 const STANDARD: [&str; 4] = ["Value", "Verified", "Comment", "Description"];
+
+/// Hidden parameters saying how the part is drawn on its sheet: they stay with the part.
+const DRAWN: [&str; 4] = [part_text::DESIGNATOR_TEXT, part_text::COMMENT_TEXT, sch::DESIGNATOR_OFFSET, sch::COMMENT_OFFSET];
+
+/// The hidden parameters of `c` that a replaced part loses and the warnings should name. The chosen
+/// footprint and the replaced marker are Replace's own business.
+fn lost_hidden(c: &sch::Component) -> impl Iterator<Item = &str> {
+    c.params.iter().map(|p| p.name.as_str()).filter(|n| n.starts_with('_') && !DRAWN.contains(n) && ![REPLACED, "_Footprint", "_FootprintName"].contains(n))
+}
 
 /// Does this parameter say what to order or where its data is? Such a one never outlives its part.
 fn order_like(name: &str) -> bool {
@@ -46,6 +55,10 @@ fn new_params(c: &sch::Component, old: Option<&Part>, part: &Part, value: Option
             kept.push(p.clone());
             out.push(p.clone());
         }
+    }
+    for p in c.params.iter().filter(|p| DRAWN.contains(&p.name.as_str())) {
+        out.retain(|o| o.name != p.name);
+        out.push(p.clone());
     }
     (out, kept)
 }
@@ -158,6 +171,7 @@ fn replace(s: &mut Session, t: &Target, part: &Part, value: Option<String>) -> R
     }
     let own: Vec<u64> = t.units.iter().map(|u| u.1).collect();
     let (mut off, mut gained, mut kept) = (vec![], vec![], vec![]);
+    let mut dropped = BTreeSet::new();
     let (mut before, mut after) = (BTreeSet::new(), BTreeSet::new());
     let (mut footprint, mut value_change, mut old_part) = (Value::Null, Value::Null, String::new());
     for &(si, id, unit) in &t.units {
@@ -176,9 +190,16 @@ fn replace(s: &mut Session, t: &Target, part: &Part, value: Option<String>) -> R
         let fp_changed = was_fp != part.footprint.name || old.is_none_or(|o| o.footprint != part.footprint);
         let earlier = coppercraft_model::param(&c.params, REPLACED);
         let mut names: Vec<&str> = earlier.into_iter().flat_map(|v| v.split('|')).collect();
+        // Coming back to an earlier footprint: drop its old marker, or Update PCB would reset the part's
+        // board-edited pads every time. Done before the push, so a footprint with the same name and other
+        // pads is still marked for a swap.
+        if was_fp != part.footprint.name {
+            names.retain(|n| *n != part.footprint.name);
+        }
         if fp_changed && !was_fp.is_empty() && !names.contains(&was_fp.as_str()) {
             names.push(&was_fp);
         }
+        dropped.extend(lost_hidden(c).map(str::to_string));
         if !names.is_empty() {
             next.params.push(Param { name: REPLACED.into(), value: names.join("|") });
         }
@@ -240,6 +261,9 @@ fn replace(s: &mut Session, t: &Target, part: &Part, value: Option<String>) -> R
         warnings.push(format!("{d}: value is now {} (was {}); change it with sch.component.set_param or in Properties if it should stay", value_change["new"], value_change["old"]));
     }
     warnings.extend(variants.iter().cloned());
+    if !dropped.is_empty() {
+        warnings.push(format!("{d}: hidden parameter(s) of the old part not carried over: {}", dropped.into_iter().collect::<Vec<_>>().join(", ")));
+    }
     let boards = coppercraft_connect::channels::names(&s.project, &d);
     if s.project.boards.iter().any(|b| b.components.iter().any(|c| boards.contains(&c.designator))) {
         warnings.push(format!("{d} is on the board: run Design > Update PCB (pcb.update_from_schematic) to swap its footprint"));
@@ -338,6 +362,85 @@ mod tests {
         s.run("edit.undo", json!({})).unwrap();
         s.run("edit.undo", json!({})).unwrap();
         assert!(s.project.sheets == before.0 && s.project.boards == before.1, "one undo each restores everything");
+    }
+
+    #[test]
+    fn placed_text_is_carried_over_and_other_hidden_parameters_are_named() {
+        let mut s = Session::default();
+        s.run("sch.sheet.add", json!({"name": "Top"})).unwrap();
+        s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["1000mil", "1000mil"], "designator": "R1"})).unwrap();
+        for (which, x) in [("designator", "1200mil"), ("comment", "1400mil")] {
+            s.run("sch.label.set", json!({"designator": "R1", "which": which, "at": [x, "1100mil"], "rotation": 90, "size": "80mil", "font": "Liberation Sans"})).unwrap();
+        }
+        if let sch::Kind::Component(c) = &mut s.project.sheets[0].items[0].kind {
+            for name in [sch::DESIGNATOR_OFFSET, sch::COMMENT_OFFSET, "_Imported"] {
+                c.params.push(coppercraft_model::Param { name: name.into(), value: "0,635000".into() });
+            }
+        }
+        let drawn = |s: &Session| {
+            let sheet = &s.project.sheets[0];
+            let c = part(s, "R1").1;
+            let texts: Vec<_> = super::DRAWN.iter().map(|n| param(&c.params, n).map(str::to_string)).collect();
+            (texts, sch::LabelRoom::new(sheet).labels(c))
+        };
+        let before = drawn(&s);
+        assert!(before.0.iter().all(Option::is_some));
+        let r = s.run("sch.component.replace", json!({"designator": "R1", "part": "RES-0805"})).unwrap();
+        let after = drawn(&s);
+        assert_eq!(after.0, before.0);
+        assert_eq!((after.1.0, after.1.1.map(|l| (l.at, l.angle, l.size))), (before.1.0, before.1.1.map(|l| (l.at, l.angle, l.size))));
+        assert_eq!(param(&part(&s, "R1").1.params, "_Imported"), None);
+        assert!(r["warnings"].to_string().contains("not carried over: _Imported"), "{r}");
+    }
+
+    #[test]
+    fn replacing_back_leaves_later_pad_edits_alone() {
+        let mut s = Session::default();
+        s.run("sch.sheet.add", json!({"name": "Top"})).unwrap();
+        s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["1000mil", "1000mil"], "designator": "R1"})).unwrap();
+        s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+        s.run("pcb.update_from_schematic", json!({})).unwrap();
+        for p in ["RES-0805", "RES-0603"] {
+            s.run("sch.component.replace", json!({"designator": "R1", "part": p})).unwrap();
+            s.run("pcb.update_from_schematic", json!({})).unwrap();
+        }
+        assert_eq!(s.project.boards[0].components[0].footprint.name, s.library.get("RES-0603").unwrap().footprint.name);
+        let pad = s.project.boards[0].components[0].footprint.items.iter_mut().find_map(|i| match &mut i.kind { coppercraft_model::pcb::Kind::Pad(p) => Some(p), _ => None }).unwrap();
+        pad.size.x += 100_000;
+        let edited = s.project.boards[0].components[0].footprint.clone();
+        let u = s.run("pcb.update_from_schematic", json!({})).unwrap();
+        assert!(u.get("swapped_footprints").is_none(), "{u}");
+        assert!(s.project.boards[0].components[0].footprint == edited);
+    }
+
+    #[test]
+    fn same_footprint_name_with_other_pads_is_still_swapped() {
+        let mut s = Session::default();
+        s.run("sch.sheet.add", json!({"name": "Top"})).unwrap();
+        let mut other = s.library.get("RES-0603").unwrap().clone();
+        other.id = "RES-0603-WIDE".into();
+        for i in &mut other.footprint.items {
+            if let coppercraft_model::pcb::Kind::Pad(p) = &mut i.kind {
+                p.size.x += 200_000;
+            }
+        }
+        let pad_sizes = |f: &coppercraft_model::pcb::Footprint| -> Vec<_> {
+            f.items.iter().filter_map(|i| match &i.kind { coppercraft_model::pcb::Kind::Pad(p) => Some(p.size), _ => None }).collect()
+        };
+        let wide = pad_sizes(&other.footprint);
+        let mut same = other.clone();
+        same.id = "RES-0603-WIDE-2".into();
+        s.library.add([other, same]);
+        s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["1000mil", "1000mil"], "designator": "R1"})).unwrap();
+        s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+        s.run("pcb.update_from_schematic", json!({})).unwrap();
+        // A second replace with identical pads, before the board is updated, keeps the mark.
+        for p in ["RES-0603-WIDE", "RES-0603-WIDE-2"] {
+            s.run("sch.component.replace", json!({"designator": "R1", "part": p})).unwrap();
+        }
+        let u = s.run("pcb.update_from_schematic", json!({})).unwrap();
+        assert_eq!(u["swapped_footprints"], json!(["R1"]), "{u}");
+        assert_eq!(pad_sizes(&s.project.boards[0].components[0].footprint), wide);
     }
 
     #[test]
