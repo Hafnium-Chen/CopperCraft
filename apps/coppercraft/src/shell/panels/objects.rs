@@ -488,15 +488,22 @@ impl Shell {
         let variant = self.session.project.active_variant().map_or("[No Variations]: every part fitted".to_string(), |v| format!("Variant {}", v.name));
         ui.weak(format!("{}, {variant}", self.session.project.boards[board].name));
         ui.separator();
-        let r = if self.pn.bom_pnp {
-            self.session.run("reports.pick_place", json!({"board": board, "units": if self.units_mm { "mm" } else { "mil" }}))
+        let (id, params) = if self.pn.bom_pnp {
+            ("reports.pick_place", json!({"board": board, "units": if self.units_mm { "mm" } else { "mil" }}))
         } else {
-            self.session.run("reports.bill_of_materials", json!({"board": board, "group": !self.pn.bom_flat, "columns": self.pn.bom_cols, "group_by": self.pn.bom_group_by}))
+            ("reports.bill_of_materials", json!({"board": board, "group": !self.pn.bom_flat, "columns": self.pn.bom_cols, "group_by": self.pn.bom_group_by}))
         };
+        let key = format!("{id}{params}");
+        let fresh = matches!(&self.pn.bom_cache, Some((edits, k, _)) if *edits == self.session.edits && *k == key);
+        if !fresh {
+            let r = self.session.run(id, params).map_err(|e| e.to_string());
+            self.pn.bom_cache = Some((self.session.edits, key, r));
+        }
+        let r = self.pn.bom_cache.as_ref().map(|c| c.2.clone()).unwrap_or(Err(String::new()));
         let v = match r {
             Ok(v) => v,
             Err(e) => {
-                ui.weak(e.to_string());
+                ui.weak(e);
                 return;
             }
         };

@@ -105,6 +105,9 @@ pub struct State {
     similar: Option<objects::Similar>,
     /// The Bill of Materials window shows pick and place; one line per part instead of grouped.
     bom_pnp: bool,
+    /// The last BOM or pick-and-place report, with the edit count and options it was built for,
+    /// so the window does not rebuild it every frame.
+    bom_cache: Option<(u64, String, Result<serde_json::Value, String>)>,
     /// The Bill of Materials window is open.
     bom_open: bool,
     bom_flat: bool,
