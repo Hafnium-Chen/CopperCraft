@@ -92,6 +92,7 @@ mod templates;
 mod outjob_edit;
 mod designators;
 mod annotate;
+mod navigator;
 mod reset_designators;
 mod place_more;
 mod docs;
@@ -194,6 +195,7 @@ pub fn all() -> Vec<&'static Command> {
     v.extend(outjob_edit::all());
     v.extend(designators::all());
     v.extend(reset_designators::all());
+    v.extend(navigator::all());
     v.extend(place_more::all());
     v.extend(drag::all());
     v.extend(drawing::all());
