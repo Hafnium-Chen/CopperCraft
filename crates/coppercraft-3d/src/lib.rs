@@ -17,7 +17,7 @@ use coppercraft_model::pcb;
 pub use solidcraft_viewport::{Camera, Rgb, Scene, SceneMesh, StandardView};
 use solidcraft_viewport::vec::Bounds;
 
-pub use bodies::{Body3d, ModelRef, Models, NoModels, Source, Xf};
+pub use bodies::{Body3d, ModelRef, ModelStatus, Models, NoModels, Source, Xf};
 pub use board::{Look, Material};
 
 /// What a piece of the 3D board is.
@@ -123,7 +123,9 @@ type Part = (pcb::Component, f64, BodyInfo, Vec<(Rgb, Arc<Mesh>, Option<Xf>)>, S
 enum Stand {
     /// Its model, or a generated body because it has none.
     No,
-    /// The model is not read yet, or cannot be read.
+    /// No pieces are drawn while the model is loading.
+    Loading,
+    /// Its model cannot be read.
     Missing,
     /// The model would take the view past its limits.
     Capped,
@@ -146,12 +148,14 @@ impl BodyCache {
 #[derive(Clone)]
 pub struct Board3d {
     pub pieces: Vec<Piece>,
-    /// One per component, in the board's component order.
+    /// Detailed scenes carry one per component, in the board's component order.
     pub bodies: Vec<BodyInfo>,
     pub bounds: Bounds,
     /// Laminate plus copper, mm.
     pub thickness: f64,
-    /// Parts with a model that show their generated body because the model is not read (yet).
+    /// Parts with no visible body yet because their model is loading.
+    pub loading: usize,
+    /// Parts with a model that show their generated body because the model could not be read.
     pub missing: usize,
     /// Parts with a model that show their generated body because the view's limits were reached.
     pub capped: usize,
@@ -171,19 +175,11 @@ pub fn build(b: &pcb::Board, models: &dyn Models) -> Board3d {
     build_cached(b, models, &mut BodyCache::default())
 }
 
-/// A lightweight board and footprint bodies for interactive use while the detailed
-/// scene is being prepared. Its board has the real outline and routed cutouts.
+/// The board outline and routed cutouts, shown while the detailed scene is prepared.
 pub fn preview(b: &pcb::Board) -> Board3d {
     let t = board::thickness(b);
-    let mut pieces = vec![Piece::new(What::Board(Material::Mask), Look::of(b).colour(Material::Mask), Arc::new(board::preview_mesh(b, t)))];
-    let mut infos = Vec::with_capacity(b.components.len());
-    for (i, c) in b.components.iter().enumerate() {
-        let frame = bodies::Frame::new(c, t + board::COPPER, -board::COPPER);
-        let body = bodies::body(c, &frame, &NoModels);
-        infos.push(BodyInfo { designator: body.designator, source: body.source, height: body.height, bottom: body.bottom });
-        pieces.extend(body.pieces.into_iter().map(|(col, mesh)| Piece::new(What::Body(i), col, Arc::new(mesh))));
-    }
-    assembled(pieces, infos, t, 0, 0)
+    let piece = Piece::new(What::Board(Material::Mask), Look::of(b).colour(Material::Mask), Arc::new(board::preview_mesh(b, t)));
+    assembled(vec![piece], vec![], t, 0, 0, 0)
 }
 
 /// [`build`], taking the bodies of unchanged parts from `cache` and leaving this build's there.
@@ -239,7 +235,7 @@ fn build_scene(b: &pcb::Board, models: &dyn Models, cache: &mut BodyCache, displ
     // The limits count the board too, so they are applied once both are built.
     let (mut bytes, mut tris) = (pieces.iter().map(|p| gpu_bytes(&p.mesh)).sum::<usize>(), pieces.iter().map(|p| p.mesh.triangles.len()).sum::<usize>());
     let (mut infos, mut kept) = (Vec::with_capacity(parts.len()), HashMap::new());
-    let (mut missing, mut capped) = (0, 0);
+    let (mut loading, mut missing, mut capped) = (0, 0, 0);
     // Each distinct mesh is counted (and its box found) once, however many parts use it.
     let mut seen: HashMap<*const Mesh, Bounds> = HashMap::new();
     let limits = cache.limits;
@@ -252,6 +248,7 @@ fn build_scene(b: &pcb::Board, models: &dyn Models, cache: &mut BodyCache, displ
                 entry = generated_part(c, t, Stand::Capped);
             }
         }
+        loading += usize::from(entry.4 == Stand::Loading);
         missing += usize::from(entry.4 == Stand::Missing);
         capped += usize::from(entry.4 == Stand::Capped);
         infos.push(entry.2.clone());
@@ -274,7 +271,7 @@ fn build_scene(b: &pcb::Board, models: &dyn Models, cache: &mut BodyCache, displ
         kept.insert(c.id, entry);
     }
     cache.parts = kept;
-    assembled(pieces, infos, t, missing, capped)
+    assembled(pieces, infos, t, loading, missing, capped)
 }
 
 /// A part drawn from its footprint.
@@ -291,18 +288,24 @@ fn part_entries(b: &pcb::Board, t: f64, models: &dyn Models, cache: &mut BodyCac
         Some(e) if e.0 == **c && e.1 == t => e,
         _ => {
             let frame = bodies::Frame::new(c, t + board::COPPER, -board::COPPER);
-            match bodies::placed(c, &frame, models) {
-                Some(pl) => {
+            let Some((model, body)) = bodies::model_of(c) else { return generated_part(c, t, Stand::No) };
+            match models.status(&model) {
+                ModelStatus::Ready(mesh) => {
+                    let pl = bodies::place(c, &frame, model, body, mesh);
                     let info = BodyInfo { designator: c.designator.clone(), source: Source::Model(pl.model), height: pl.height, bottom: frame.flips() };
                     ((**c).clone(), t, info, vec![(pl.colour, pl.mesh, Some(pl.xf))], Stand::No)
                 }
-                None => generated_part(c, t, if bodies::model_of(c).is_some() { Stand::Missing } else { Stand::No }),
+                ModelStatus::Pending => {
+                    let info = BodyInfo { designator: c.designator.clone(), source: Source::Loading, height: 0.0, bottom: frame.flips() };
+                    ((**c).clone(), t, info, vec![], Stand::Loading)
+                }
+                ModelStatus::Unavailable => generated_part(c, t, Stand::Missing),
             }
         }
     }).collect()
 }
 
-fn assembled(pieces: Vec<Piece>, infos: Vec<BodyInfo>, t: f64, missing: usize, capped: usize) -> Board3d {
+fn assembled(pieces: Vec<Piece>, infos: Vec<BodyInfo>, t: f64, loading: usize, missing: usize, capped: usize) -> Board3d {
     let mut bounds = Bounds::EMPTY;
     for p in &pieces {
         if !p.bounds.is_empty() {
@@ -310,7 +313,7 @@ fn assembled(pieces: Vec<Piece>, infos: Vec<BodyInfo>, t: f64, missing: usize, c
             bounds.add(p.bounds.max);
         }
     }
-    Board3d { pieces, bodies: infos, bounds, thickness: t, missing, capped }
+    Board3d { pieces, bodies: infos, bounds, thickness: t, loading, missing, capped }
 }
 
 /// The scene the viewport draws: every piece on a dark backdrop.
@@ -390,15 +393,11 @@ pub fn radius(b: &Board3d) -> f64 {
     (b.bounds.diagonal() * 0.5).max(1.0) * 4.0
 }
 
-/// What a GPU needs to draw the board as the CPU rasterizer does (but lit from below too): the view-projection matrix
-/// (column-major) and the view, key-light and highlight directions.
+/// The GPU view-projection matrix (column-major) and the view, key-light and highlight directions.
 pub fn gpu_view(b: &Board3d, cam: &Camera, aspect: f64) -> ([[f32; 4]; 4], [[f32; 3]; 3]) {
     use solidcraft_viewport::vec::Vec3Ops;
-    let view = cam.back();
-    // The key light comes from above the face being looked at, so a flipped board's bottom is
-    // lit as its top is.
-    let up = if cam.pitch < 0.0 { -0.6 } else { 0.6 };
-    let key = (view * 0.8 + Vec3::new(-0.3, 0.2, up)).normalized().unwrap_or(view);
+    let (right, up, view) = cam.basis();
+    let key = (view * 0.8 - right * 0.3 + up * 0.35).normalized().unwrap_or(view);
     let half = (key + view).normalized().unwrap_or(view);
     let f = |d: Vec3| [d.x as f32, d.y as f32, d.z as f32];
     (cam.view_proj(aspect, radius(b)).to_f32(), [f(view), f(key), f(half)])
