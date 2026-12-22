@@ -405,9 +405,7 @@ cmd!(OUTJOB_REDO, "outjob.redo", "Redo Output Job Edit", "Make again the last Ou
         step(s, &a.job, false)
     });
 
-fn esc(s: &str) -> String {
-    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
-}
+use coppercraft_outjob::xml_escape as esc;
 
 /// An HTML report page: a title, the project, board and date, a verdict and one table.
 /// `meta` is the project, board and date.

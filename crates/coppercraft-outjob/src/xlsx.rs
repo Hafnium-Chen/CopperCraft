@@ -5,18 +5,7 @@
 use crate::Result;
 use std::io::Write;
 
-fn esc(s: &str) -> String {
-    s.chars()
-        .filter(|c| !c.is_control() || matches!(c, '\n' | '\t'))
-        .map(|c| match c {
-            '&' => "&amp;".to_string(),
-            '<' => "&lt;".to_string(),
-            '>' => "&gt;".to_string(),
-            '"' => "&quot;".to_string(),
-            c => c.to_string(),
-        })
-        .collect()
-}
+use crate::outputs::xml_escape as esc;
 
 /// Column letters for a zero-based index: A, B, ... Z, AA.
 pub(crate) fn column_name(mut i: usize) -> String {
