@@ -26,6 +26,32 @@ pub struct Sheet {
     /// Show the ports' cross references (Reports > Port Cross Reference), worked out when drawn.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub port_xrefs: bool,
+    /// Zone counts, margin width and border colour that replace the template's own.
+    #[serde(default, skip_serializing_if = "SheetFrame::is_default")]
+    pub frame: SheetFrame,
+}
+
+/// Per-sheet overrides of the frame the template draws (Altium's Page Options: X Region
+/// Count, Y Region Count, Margin Width and the border colour). Zero or `None` keeps the
+/// template's value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct SheetFrame {
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub x_zones: u32,
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub y_zones: u32,
+    /// The zone strip between the outer line and the drawing border, nanometres.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub margin: i64,
+    /// 0xRRGGBB.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub border_color: Option<u32>,
+}
+
+fn is_zero_u32(v: &u32) -> bool { *v == 0 }
+
+impl SheetFrame {
+    pub fn is_default(&self) -> bool { *self == Self::default() }
 }
 
 /// A text's font and height as a schematic object records it; the default (size 0, stroke) draws
@@ -49,6 +75,40 @@ impl Font {
     }
 }
 
+/// Altium's four line widths.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LineWidth { Smallest, Small, Medium, Large }
+
+impl LineWidth {
+    pub const ALL: [LineWidth; 4] = [Self::Smallest, Self::Small, Self::Medium, Self::Large];
+    pub fn label(self) -> &'static str {
+        match self { Self::Smallest => "Smallest", Self::Small => "Small", Self::Medium => "Medium", Self::Large => "Large" }
+    }
+    pub fn parse(s: &str) -> Option<Self> { Self::ALL.into_iter().find(|w| w.label().eq_ignore_ascii_case(s.trim())) }
+    /// Drawn width in nanometres: Altium's 1, 10, 30 and 50 mil lines.
+    pub fn nm(self) -> i64 {
+        match self { Self::Smallest => 25_400, Self::Small => 254_000, Self::Medium => 762_000, Self::Large => 1_270_000 }
+    }
+}
+
+/// Width and colour of a wire or bus. `None` means the default: Small and the
+/// theme's wire colour for a wire, Large and the bus colour for a bus.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LineStyle {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<LineWidth>,
+    /// 0xRRGGBB.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<u32>,
+}
+
+impl LineStyle {
+    pub fn is_default(&self) -> bool { *self == Self::default() }
+    /// The drawn width in nanometres, `default` when none is set.
+    pub fn width_nm(&self, default: i64) -> i64 { self.width.map_or(default, LineWidth::nm) }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Item {
     pub id: Id,
@@ -61,8 +121,8 @@ pub struct Item {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Kind {
     Component(Component),
-    Wire { points: Vec<Point> },
-    Bus { points: Vec<Point> },
+    Wire { points: Vec<Point>, #[serde(default, skip_serializing_if = "LineStyle::is_default")] style: LineStyle },
+    Bus { points: Vec<Point>, #[serde(default, skip_serializing_if = "LineStyle::is_default")] style: LineStyle },
     BusEntry { a: Point, b: Point },
     Junction { at: Point },
     NetLabel(Label),
@@ -210,6 +270,40 @@ pub struct TextFrame {
     /// The font: `Stroke` is the schematic's default look, or a bundled TrueType family.
     #[serde(default, skip_serializing_if = "crate::pcb::TextFont::is_stroke")]
     pub font: crate::pcb::TextFont,
+    /// Alignment, wrapping and colours (Altium's text frame Properties).
+    #[serde(default, skip_serializing_if = "FrameStyle::is_default")]
+    pub style: FrameStyle,
+}
+
+/// Where a text frame sets its lines between its left and right edges.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FrameAlign {
+    #[default]
+    Left,
+    Centre,
+    Right,
+}
+
+/// How a text frame looks beyond its text: alignment, whether long lines wrap, and the border and
+/// fill colours as 0xRRGGBB (None: the sheet's drawing colours).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct FrameStyle {
+    #[serde(default)]
+    pub align: FrameAlign,
+    /// Long lines run on instead of wrapping at the right edge.
+    #[serde(default)]
+    pub no_wrap: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub border_color: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fill_color: Option<u32>,
+}
+
+impl FrameStyle {
+    pub fn is_default(&self) -> bool {
+        *self == FrameStyle::default()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -333,7 +427,7 @@ pub fn masked(sheet: &Sheet) -> std::collections::HashSet<Id> {
                 pts.push(c.placement.at);
                 inside(&pts)
             }
-            Kind::Wire { points } | Kind::Bus { points } | Kind::SignalHarness { points, .. } => inside(points),
+            Kind::Wire { points, .. } | Kind::Bus { points, .. } | Kind::SignalHarness { points, .. } => inside(points),
             Kind::BusEntry { a, b } => inside(&[*a, *b]),
             Kind::Junction { at } | Kind::NoErc { at, .. } => inside(&[*at]),
             Kind::NetLabel(l) => inside(&[l.at]),
@@ -400,6 +494,54 @@ pub struct Component {
     /// automatic layout: designator above, comment below. With a list, exactly those draw.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shown: Option<Vec<crate::params::ParamText>>,
+    /// Altium's part Type and the lock on its position.
+    #[serde(default, skip_serializing_if = "PartAttrs::is_default")]
+    pub attrs: PartAttrs,
+}
+
+/// What kind of part a component is, as Altium's component Type: it decides how the BOM and the
+/// board treat it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PartType {
+    #[default]
+    Standard,
+    Mechanical,
+    Graphical,
+    NetTie,
+    StandardNoBom,
+    Jumper,
+}
+
+impl PartType {
+    pub const ALL: [PartType; 6] = [PartType::Standard, PartType::Mechanical, PartType::Graphical, PartType::NetTie, PartType::StandardNoBom, PartType::Jumper];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            PartType::Standard => "Standard",
+            PartType::Mechanical => "Mechanical",
+            PartType::Graphical => "Graphical",
+            PartType::NetTie => "Net Tie",
+            PartType::StandardNoBom => "Standard (No BOM)",
+            PartType::Jumper => "Jumper",
+        }
+    }
+}
+
+/// The Properties-panel attributes of a placed component that do not draw: its Type and whether
+/// its position is locked against moves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct PartAttrs {
+    #[serde(default)]
+    pub kind: PartType,
+    #[serde(default)]
+    pub locked: bool,
+}
+
+impl PartAttrs {
+    pub fn is_default(&self) -> bool {
+        *self == PartAttrs::default()
+    }
 }
 
 /// A symbol drawn in its own frame: pins and graphics before the component's placement.
@@ -1093,7 +1235,7 @@ impl LabelRoom {
                     let shown = crate::params::component_params(o).into_iter().map(|x| x.1);
                     boxes.extend(std::iter::once(d).chain(v).chain(shown).filter(|l| !l.text.is_empty()).map(|l| (addr(o), label_rect(&l))));
                 }
-                Kind::Wire { points } => boxes.extend(points.windows(2).map(|w| (0, seg_box(w[0], w[1])))),
+                Kind::Wire { points, .. } => boxes.extend(points.windows(2).map(|w| (0, seg_box(w[0], w[1])))),
                 Kind::NetLabel(l) => boxes.push((0, l.rect())),
                 Kind::PowerPort(pp) => {
                     let mut b = coppercraft_geom::Rect::new(pp.at, pp.at);
@@ -1183,7 +1325,7 @@ pub fn junction_points(sheet: &Sheet) -> Vec<Point> {
     let mut pins: std::collections::HashMap<Point, usize> = Default::default();
     for item in &sheet.items {
         match &item.kind {
-            Kind::Wire { points } => {
+            Kind::Wire { points, .. } => {
                 segs.extend(points.windows(2).map(|w| (w[0], w[1])));
                 cands.extend(points.iter().copied());
             }
@@ -1365,7 +1507,7 @@ pub fn text_hits(sheet: &Sheet, texts: &[SheetText], t: &SheetText) -> Vec<Strin
                     out.push(format!("the body of {}", part_designator(c)));
                 }
             }
-            Kind::Wire { points } if points.windows(2).any(|w| seg_meets_rect(w[0], w[1], mine)) => out.push("a wire".into()),
+            Kind::Wire { points, .. } if points.windows(2).any(|w| seg_meets_rect(w[0], w[1], mine)) => out.push("a wire".into()),
             _ => {}
         }
     }
@@ -1385,7 +1527,7 @@ pub fn text_overlaps(sheet: &Sheet) -> Vec<(SheetText, String)> {
     for (i, item) in sheet.items.iter().enumerate() {
         match &item.kind {
             Kind::Component(c) => item_boxes.push((i, shrink(component_extent(c), 100_000))),
-            Kind::Wire { points } => item_boxes.extend(points.windows(2).map(|w| (i, seg_box(w[0], w[1])))),
+            Kind::Wire { points, .. } => item_boxes.extend(points.windows(2).map(|w| (i, seg_box(w[0], w[1])))),
             _ => {}
         }
     }
@@ -1455,7 +1597,7 @@ mod tests {
     }
 
     fn wires(ws: &[(Point, Point)]) -> Sheet {
-        let items = ws.iter().enumerate().map(|(i, (a, b))| Item { id: Id(i as u64 + 1), origin: None, kind: Kind::Wire { points: vec![*a, *b] } }).map(Into::into).collect();
+        let items = ws.iter().enumerate().map(|(i, (a, b))| Item { id: Id(i as u64 + 1), origin: None, kind: Kind::Wire { points: vec![*a, *b], style: Default::default() } }).map(Into::into).collect();
         Sheet { items, ..Default::default() }
     }
 

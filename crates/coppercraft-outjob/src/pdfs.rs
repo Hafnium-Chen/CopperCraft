@@ -309,7 +309,7 @@ fn marks(
                 }
                 m.parts.push((coppercraft_model::sch::part_designator(c), c.description.clone(), coppercraft_model::sch::component_extent(c)));
             }
-            Kind::Wire { points } if include_hover_notes => {
+            Kind::Wire { points, .. } if include_hover_notes => {
                 if let Some(name) = net {
                     m.net_notes.extend(points.windows(2).map(|points| (name.clone(), net_note_rect(points[0], points[1]))));
                 }
@@ -1009,7 +1009,7 @@ mod tests {
         let notes = marks(project, 0, &netlist, true, &pin_nets).net_notes;
         let items = &project.sheets[0].items;
         assert!(items.iter().any(|item| {
-            let Kind::Wire { points } = &item.kind else { return false };
+            let Kind::Wire { points, .. } = &item.kind else { return false };
             let Some(name) = netlist.items.get(&(0, item.id)) else { return false };
             points.windows(2).any(|p| notes.contains(&(name.clone(), net_note_rect(p[0], p[1]))))
         }));

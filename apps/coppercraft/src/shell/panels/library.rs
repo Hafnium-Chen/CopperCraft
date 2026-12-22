@@ -352,7 +352,7 @@ impl Shell {
         let unit = coppercraft_engine::commands::next_unit(&self.session.project, part, &designator).ok()?;
         let value = Some(self.pn.place_value.1.trim()).filter(|v| typed && !v.is_empty()).map(str::to_string);
         let params = coppercraft_engine::commands::schematic_part_params(part, value, vec![], None, None);
-        Some(sch::Component { designator, part: unit, part_count: part.unit_count(), placement, symbol: part.unit(unit), lib_ref: part.id.clone(), description: part.description.clone(), params, footprints: vec![part.footprint.name.clone()], unique_id: String::new(), shown: None })
+        Some(sch::Component { designator, part: unit, part_count: part.unit_count(), placement, symbol: part.unit(unit), lib_ref: part.id.clone(), description: part.description.clone(), params, footprints: vec![part.footprint.name.clone()], unique_id: String::new(), shown: None, attrs: Default::default() })
     }
 
     fn preview_designator(&self, part: &coppercraft_parts::Part) -> String {

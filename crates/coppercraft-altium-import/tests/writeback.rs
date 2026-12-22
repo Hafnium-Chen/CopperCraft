@@ -865,7 +865,7 @@ fn corpus_sheet_edits_round_trip() {
         p.placement.at = p.placement.at + d;
         p.designator.push('X');
     }
-    if let S::Wire { points } = &mut sh.items[w].kind {
+    if let S::Wire { points, .. } = &mut sh.items[w].kind {
         points.iter_mut().for_each(|q| *q = *q + d);
     }
     if let S::NetLabel(n) = &mut sh.items[l].kind {
@@ -1070,7 +1070,7 @@ mod sheets {
                     p.placement.at = p.placement.at + d;
                     p.designator.push_str("NEW");
                 }
-                S::Wire { points } => points.iter_mut().for_each(|q| *q = *q + d),
+                S::Wire { points, .. } => points.iter_mut().for_each(|q| *q = *q + d),
                 S::NetLabel(l) => {
                     l.at = l.at + d;
                     l.text = format!("NEWNET{k}");

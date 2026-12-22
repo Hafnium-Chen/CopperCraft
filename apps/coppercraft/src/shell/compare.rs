@@ -169,7 +169,7 @@ impl Shell {
         } else if let Some(old) = c.from.sheets.iter().find(|s| s.id.0 == doc) {
             for i in old.items.iter().filter(|i| ids.contains(&i.id.0)) {
                 match &i.kind {
-                    sch::Kind::Wire { points } | sch::Kind::Bus { points } => {
+                    sch::Kind::Wire { points, .. } | sch::Kind::Bus { points, .. } => {
                         let pts: Vec<_> = points.iter().map(|q| xf.p(*q)).collect();
                         p.add(Shape::line(pts, Stroke::new(2.0, ghost)));
                     }

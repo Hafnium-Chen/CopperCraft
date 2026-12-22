@@ -32,8 +32,8 @@ cmd!(SCH_WIRE_VERTEX, "sch.wire.vertex", "Edit Wire Vertex", "Edit one vertex of
         let (before, at_and_after) = items.split_at_mut(index);
         let (item, after) = at_and_after.split_first_mut().expect("found wire index");
         let (kind, points) = match &mut item.kind {
-            sch::Kind::Wire { points } => (LineKind::Wire, points),
-            sch::Kind::Bus { points } => (LineKind::Bus, points),
+            sch::Kind::Wire { points, .. } => (LineKind::Wire, points),
+            sch::Kind::Bus { points, .. } => (LineKind::Bus, points),
             sch::Kind::SignalHarness { points, .. } => (LineKind::Harness, points),
             _ => return Err(Error::Refused(format!("#{} is not a wire, bus or harness; move it with edit.move", a.id))),
         };
@@ -108,8 +108,8 @@ fn changes_connections<'a>(
     let changed = |at| touches(at, old) != touches(at, moved);
     let changes_end = |points: &[Point]| points.first().into_iter().chain(points.last()).any(|&at| changed(at));
     items.into_iter().any(|item| match &item.kind {
-        sch::Kind::Wire { points } if kind == LineKind::Wire => changes_end(points),
-        sch::Kind::Bus { points } if kind == LineKind::Bus => changes_end(points),
+        sch::Kind::Wire { points, .. } if kind == LineKind::Wire => changes_end(points),
+        sch::Kind::Bus { points, .. } if kind == LineKind::Bus => changes_end(points),
         sch::Kind::SignalHarness { points, .. } if kind == LineKind::Harness => changes_end(points),
         sch::Kind::Component(component) if kind == LineKind::Wire => component.symbol.pins.iter()
             .filter(|pin| pin.part == 0 || pin.part == component.part)
@@ -164,7 +164,7 @@ mod tests {
         let mut s = Session::new(coppercraft_model::Project::default());
         s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
         let id = s.run("sch.place.wire", json!({"sheet": 0, "points": [["1000mil", "1000mil"], ["2000mil", "1000mil"]]})).unwrap()["id"].as_u64().unwrap();
-        let pts = |s: &Session| s.project.sheets[0].items.iter().find_map(|i| match &i.kind { coppercraft_model::sch::Kind::Wire { points } if i.id.0 == id => Some(points.clone()), _ => None }).unwrap();
+        let pts = |s: &Session| s.project.sheets[0].items.iter().find_map(|i| match &i.kind { coppercraft_model::sch::Kind::Wire { points, .. } if i.id.0 == id => Some(points.clone()), _ => None }).unwrap();
         s.run("sch.wire.vertex", json!({"sheet": 0, "id": id, "at": ["1990mil", "1010mil"], "by": ["0mil", "500mil"]})).unwrap();
         assert_eq!(pts(&s), vec![pt(mil(1000.0), mil(1000.0)), pt(mil(2000.0), mil(1500.0))]);
         s.run("sch.wire.vertex", json!({"sheet": 0, "id": id, "index": 0, "split": true, "to": ["2000mil", "1000mil"]})).unwrap();
@@ -232,7 +232,7 @@ mod tests {
         s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
         let m = |x: f64, y: f64| pt(mil(x), mil(y));
         let id = s.run("sch.place.wire", json!({"sheet": 0, "points": [["0mil", "0mil"], ["1000mil", "0mil"], ["1000mil", "1000mil"], ["2000mil", "1000mil"]]})).unwrap()["id"].as_u64().unwrap();
-        let pts = |s: &Session| s.project.sheets[0].items.iter().find_map(|i| match &i.kind { coppercraft_model::sch::Kind::Wire { points } if i.id.0 == id => Some(points.clone()), _ => None }).unwrap();
+        let pts = |s: &Session| s.project.sheets[0].items.iter().find_map(|i| match &i.kind { coppercraft_model::sch::Kind::Wire { points, .. } if i.id.0 == id => Some(points.clone()), _ => None }).unwrap();
         // The middle (upright) segment goes sideways only; its neighbours stretch.
         s.run("sch.wire.vertex", json!({"sheet": 0, "id": id, "segment": true, "at": ["1010mil", "500mil"], "by": ["300mil", "200mil"]})).unwrap();
         assert_eq!(pts(&s), vec![m(0.0, 0.0), m(1300.0, 0.0), m(1300.0, 1000.0), m(2000.0, 1000.0)]);

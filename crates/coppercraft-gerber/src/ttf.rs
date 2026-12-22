@@ -432,6 +432,9 @@ pub fn advance_styled(text: &str, family: &str, bold: bool, italic: bool, height
 /// The lines schematic text frame `f` shows in `width`: wrapped by the widths of its TrueType
 /// font, or by an average letter for the schematic default.
 pub fn frame_lines(f: &coppercraft_model::sch::TextFrame, width: Coord) -> Vec<String> {
+    if f.style.no_wrap {
+        return f.text.lines().map(str::to_string).collect();
+    }
     match &f.font {
         coppercraft_model::pcb::TextFont::TrueType { family, bold, italic } => coppercraft_model::sch::wrap_by(&f.text, width, |s| advance_styled(s, family, *bold, *italic, f.size)),
         coppercraft_model::pcb::TextFont::Stroke => coppercraft_model::sch::wrap_text(&f.text, f.size, width),
@@ -565,6 +568,7 @@ mod tests {
             font: coppercraft_model::pcb::TextFont::TrueType { family: family.into(), bold: false, italic: false },
             a: Point::ZERO,
             b: Point::ZERO,
+            style: Default::default(),
             border: true,
             fill: false,
             note: false,
