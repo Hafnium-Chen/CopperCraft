@@ -813,6 +813,19 @@ mod tests {
         assert_eq!(serde_json::from_value::<Part>(v).unwrap().trust(), Trust::Unverified);
     }
 
+    /// The SOT-23 pads have not been compared with KiCad or a named datasheet, so these claim no check.
+    #[test]
+    fn sot23_built_ins_are_unverified() {
+        let lib = Library::default();
+        for id in ["SOT23-NPN", "SOT23-NMOS", "SOT23-5", "SOT23-6", "LDO-SOT23-3", "LDO-SOT23-5", "AP2112K-3.3TRG1", "MCP1700T-3302E/TT", "AO3400A", "AO3401A", "BSS138", "MMBT3904", "MMBT3906", "USBLC6-2SC6"] {
+            let p = lib.get(id).unwrap();
+            assert_eq!((p.trust(), p.checked_against.as_str()), (Trust::Unverified, ""), "{id}");
+            assert!(p.footprint_source.is_some(), "{id} does not say how its footprint was made");
+        }
+        let note = lib.get("BSS138").unwrap().footprint_source.as_ref().unwrap()["note"].to_string();
+        assert!(note.contains("unconfirmed"), "{note}");
+    }
+
     /// Pin numbers and pin names are drawn as text next to the pins; no two of either may overlap on a symbol.
     #[test]
     fn symbol_labels_do_not_overlap() {
