@@ -81,7 +81,9 @@ fn ordinary_part_text_is_not_refused() {
 #[test]
 fn a_text_that_may_be_a_price_or_a_place_is_pointed_out() {
     let mut w = World::new("doubt");
-    for (id, text, why) in [("W1", "AUD 1 / AUD 2", "price"), ("W2", "Fixed/var/adj", "folder"), ("W3", "1A@Vin.max", "email"), ("W4", "EUR 3 net", "price")] {
+    for (id, text, why) in [("W1", "AUD 1 / AUD 2", "price"), ("W2", "Fixed/var/adj", "folder"), ("W3", "1A@Vin.max", "email"), ("W4", "EUR 3 net", "price"),
+        ("W6", "CAD 1.20 Mouser", "price"), ("W7", "SEK 2.50 excluding", "price"), ("W8", "INR 45.50 landed", "price"), ("W9", "PLN 1,20 netto", "price"), ("X1", "price 0.45 from Mouser", "price"), ("X2", "cost 0.45", "price"),
+        ("X3", "GBP5 each", "price"), ("X4", "NZD12 ea", "price"), ("X5", "AUD5", "price"), ("X6", "uSD1.20 each", "price"), ("X7", "//5nas/clients/x", "folder"), ("X8", "Fixed/srv/acme/x", "folder")] {
         w.put(id, |p| p.description = text.into());
         let c = w.check(&[id]);
         let d = &c["doubtful"][0];
@@ -90,6 +92,10 @@ fn a_text_that_may_be_a_price_or_a_place_is_pointed_out() {
     }
     w.put("W5", |p| p.description = "uSD 8 contacts, 10k //5k, Try 3.3 V".into());
     assert_eq!(w.check(&["W5"])["doubtful"], json!([]));
+    for text in ["Socket for uSD, 1.1 mm pitch", "Low cost 2.4 GHz radio", "Low cost 8-bit MCU", "Low price 1.8V op amp", "GBP206 bridge", "INR 18650 cell", "INR18650-25R", "AUD0603", "3D CAD 2020 model", "addr/data/ctrl", "(R1//R2)"] {
+        w.put("W5", |p| p.description = text.into());
+        assert_eq!(w.check(&["W5"])["doubtful"], json!([]), "{text}");
+    }
 }
 
 #[test]
@@ -323,7 +329,7 @@ fn an_address_nobody_here_approved_is_not_contacted() {
     let came = || count.load(std::sync::atomic::Ordering::SeqCst);
     for url in [format!("http://sam:hunter2@127.0.0.1:{port}/team.git"), format!("ssh://git@127.0.0.1:{port}/team.git"), format!("git://127.0.0.1:{port}/team.git")] {
         w.s.project.libraries[0].url = url.clone();
-        let shown = url.replace("sam:hunter2@", "").replace("git@", "");
+        let shown = if url.contains("hunter2") { format!("{} (with a sign-in or a query that is not shown)", url.replace("sam:hunter2@", "")) } else { url.clone() };
         let ask = |more: Value| { let mut p = json!({"parts": ["OURS"], "library": "team"}); p.as_object_mut().unwrap().extend(more.as_object().unwrap().clone()); p };
         let near = [json!({}), json!({"approve_address": "http://127.0.0.1/team.git"}), json!({"approve_address": shown.replace("team.git", "other.git")}), json!({"approve_address": shown.replace("127.0.0.1", "localhost")})];
         for more in near {
@@ -343,6 +349,23 @@ fn an_address_nobody_here_approved_is_not_contacted() {
     // It is remembered here, and not in the project.
     assert_eq!(w.check(&["OURS"])["problems"][0]["kind"], "unreachable");
     assert!(came() > before && !serde_json::to_string(&w.s.project).unwrap().contains("approve"));
+}
+
+/// A yes is for the whole address: a sign-in and a query can lead elsewhere on the same server.
+#[test]
+fn another_sign_in_or_query_is_another_address() {
+    let mut w = World::new("query");
+    w.put("OURS", |_| {});
+    let hidden = "http://127.0.0.1:1/git (with a sign-in or a query that is not shown)";
+    let ask = |approve: &str| json!({"parts": ["OURS"], "library": "team", "approve_address": approve});
+    w.s.project.libraries[0].url = "http://127.0.0.1:1/git?repo=a".into();
+    assert!(w.run("library.contribute.check", ask("http://127.0.0.1:1/git")).is_err());
+    w.run("library.contribute.check", ask(hidden)).unwrap();
+    w.check(&["OURS"]);
+    for other in ["http://127.0.0.1:1/git?repo=b", "http://bob@127.0.0.1:1/git", "http://bob@127.0.0.1:1/git?repo=a", "http://127.0.0.1:1/git", "http://127.0.0.1:1/git#a"] {
+        w.s.project.libraries[0].url = other.into();
+        assert!(w.run("library.contribute.check", ask("")).is_err(), "{other}");
+    }
 }
 
 /// Where what is shown and where git goes could be told apart, or not read by a person.
@@ -405,7 +428,9 @@ fn no_error_shows_the_sign_in_of_an_address() {
     sh(&w.checkout(), &["remote", "set-url", "origin", url]);
     w.s.project.libraries[0].url = url.into();
     said.push(w.send(&["SHOWN"]).unwrap_err());
-    w.run("library.contribute.check", json!({"parts": ["SHOWN"], "library": "team", "approve_address": "http://127.0.0.1:1/team.git"})).unwrap();
+    w.run("library.contribute.check", json!({"parts": ["SHOWN"], "library": "team", "approve_address": "http://127.0.0.1:1/team.git (with a sign-in or a query that is not shown)"})).unwrap();
+    let list = std::fs::read_to_string(w.s.cache.with_file_name("approved-libraries.txt")).unwrap();
+    assert!(!["hunter2", "sam", "TOK9"].iter().any(|x| list.contains(x)), "{list}");
     said.push(w.run("library.update", json!({"name": "team"})).unwrap_err());
     said.push(w.run("library.commit", json!({"name": "team", "message": "x"})).unwrap_err());
     said.push(w.send(&["SHOWN"]).unwrap_err());
@@ -473,4 +498,29 @@ fn a_send_whose_answer_was_lost_is_found_in_the_history() {
     let r = w.send(&["ARRIVED"]).unwrap();
     assert_eq!(sh(&w.bare, &["log", "--format=%s", "main"]), "after\nAdd ARRIVED\nothers");
     assert_eq!(r["rev"], sh(&w.bare, &["rev-parse", "main^"]));
+}
+
+/// The settings send pushes elsewhere than fetches: whether the parts arrived is looked up there.
+#[cfg(unix)]
+#[test]
+fn a_lost_answer_is_looked_up_where_the_push_went() {
+    if !with_git_config("a_lost_answer_is_looked_up_where_the_push_went", "[user]\n\tname = t\n\temail = t@example.com\n") { return }
+    for (n, rewritten) in [false, true].into_iter().enumerate() {
+        let mut w = World::new(&format!("pushto{n}"));
+        w.put("ARRIVED", |_| {});
+        let there = w.root.join("there.git");
+        sh(&w.root, &["clone", "-q", "--bare", &w.bare.display().to_string(), &there.display().to_string()]);
+        hook(&there.join("hooks/reference-transaction"), "[ \"$1\" = committed ] && kill -9 $PPID\nexit 0");
+        let mut config = format!("[user]\n\tname = t\n\temail = t@example.com\n[url \"{}\"]\n\tpushInsteadOf = {}\n", there.display(), w.bare.display());
+        // Fetching from there leads to yet another place, so nobody can look.
+        if rewritten { config += &format!("[url \"/nowhere\"]\n\tinsteadOf = {}\n", there.display()) }
+        std::fs::write(std::env::var("GIT_CONFIG_GLOBAL").unwrap(), config).unwrap();
+        let shown = w.run("library.contribute.check", json!({"parts": ["ARRIVED"], "library": "team"})).unwrap_err();
+        let at = shown.split('"').nth(1).unwrap().to_string();
+        let mut ask = json!({"parts": ["ARRIVED"], "library": "team", "approve_address": at});
+        ask["digest"] = w.run("library.contribute.check", ask.clone()).unwrap()["digest"].clone();
+        let sent = w.run("library.contribute", ask);
+        assert_eq!(sh(&there, &["log", "-1", "--format=%s", "main"]), "Add ARRIVED");
+        if rewritten { assert!(sent.as_ref().is_err_and(|e| e.contains("cannot be told")), "{sent:?}") } else { sent.unwrap(); }
+    }
 }

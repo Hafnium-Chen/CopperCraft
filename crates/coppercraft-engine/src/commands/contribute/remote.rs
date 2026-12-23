@@ -80,15 +80,15 @@ impl Remote {
             std::fs::write(dir.join("objects/info/alternates"), line + "\n").map_err(|e| failed(e.to_string()))?;
         }
         let mut out = Remote { dir, at, limit, head: String::new(), base: String::new(), branch: branch.clone(), who: PathBuf::new(), _temp: temp };
-        out.base = out.fetch(from).map_err(away)?;
+        out.base = out.fetch(&out.at.url, from).map_err(away)?;
         if from == branch { out.head = out.base.clone() }
         out.who = if clone.join(".git").exists() { clone.to_path_buf() } else { out.dir.clone() };
         Ok(out)
     }
 
-    /// Fetch one branch and nothing beside it: the commit it is at.
-    fn fetch(&self, branch: &str) -> Out<String> {
-        self.ask(&["fetch", "-q", "--no-tags", "--no-recurse-submodules", "--", &self.at.url, &format!("+refs/heads/{branch}:{FETCHED}")])?;
+    /// Fetch one branch from `url` and nothing beside it: the commit it is at.
+    fn fetch(&self, url: &str, branch: &str) -> Out<String> {
+        self.ask(&["fetch", "-q", "--no-tags", "--no-recurse-submodules", "--", url, &format!("+refs/heads/{branch}:{FETCHED}")])?;
         git(Some(&self.dir), &["rev-parse", "--verify", &format!("{FETCHED}^{{commit}}")])
     }
 
@@ -135,20 +135,22 @@ impl Remote {
 
     /// Send that one commit to the one branch, at the literal address: a named remote can have
     /// another in the user's settings. Whether it arrived is looked up when git says it did not: an
-    /// answer can be lost, and others can have added to it since.
+    /// answer can be lost, and others can have added to it since. That is where the push went, which
+    /// the user's settings can make another place than where fetches go.
     pub fn push(&self, rev: &str) -> Result<(), Pushed> {
         let to = format!("{rev}:refs/heads/{}", self.branch);
         let Err(e) = self.ask(&["-c", "push.pushOption=", "push", "-q", "--no-follow-tags", "--recurse-submodules=no", "--", &self.at.url, &to]) else { return Ok(()) };
         let stopped = too_long(&e);
         if !stopped && self.at.fetch == self.at.push && into_working_folder(&self.dir, &self.at.fetch, rev, &self.branch) { return Ok(()) }
-        match self.fetch(&self.branch) {
+        let Some(there) = &self.at.look else { return Err(Pushed::Unknown(e)) };
+        match self.fetch(there, &self.branch) {
             Ok(now) if git(Some(&self.dir), &["merge-base", "--is-ancestor", rev, &now]).is_ok() => Ok(()),
             // The server can still be at work on what it was given.
             _ if stopped => Err(Pushed::Unknown(e)),
             Ok(now) if now != self.head => Err(Pushed::Moved),
             Ok(_) => Err(Pushed::Refused(e)),
             // A branch that is still not there did not take it.
-            Err(f) if !too_long(&f) && self.ask(&["ls-remote", "--", &self.at.url, "HEAD"]).is_ok() => Err(Pushed::Refused(e)),
+            Err(f) if !too_long(&f) && self.ask(&["ls-remote", "--", there, "HEAD"]).is_ok() => Err(Pushed::Refused(e)),
             Err(_) => Err(Pushed::Unknown(e)),
         }
     }
@@ -179,7 +181,7 @@ mod tests {
         std::fs::write(bare.join("hooks").join(hook), format!("#!/bin/sh\n{script}\n")).unwrap();
         std::fs::set_permissions(bare.join("hooks").join(hook), std::fs::Permissions::from_mode(0o755)).unwrap();
         let url = bare.to_string_lossy().into_owned();
-        let at = Address { fetch: url.clone(), push: url.clone(), shown: url.clone(), url };
+        let at = Address::new(url.clone(), url.clone(), url.clone(), Some(url));
         let Ok(r) = Remote::open(at, None, Path::new("/nowhere"), Duration::from_secs(3)) else { panic!("cannot open") };
         r
     }

@@ -87,6 +87,8 @@ struct Plan {
     signed: bool,
     /// Where it is pushed to, as it may be shown.
     url: String,
+    /// What a yes to its address is remembered by.
+    key: String,
     /// The branch's newest commit; empty for a branch that is new.
     head: String,
     /// Path in the repository and the whole new content.
@@ -105,7 +107,7 @@ impl Plan {
     /// Stands for everything a send does. Two that differ in any of it have different ones.
     fn digest(&self, library: &str, name_ok: bool) -> String {
         let files: Vec<_> = self.write.iter().map(|(path, bytes)| (path, sha256_hex(bytes))).collect();
-        let all = json!([1, library, self.url, self.branch, self.head, self.message(), self.author, self.signed, name_ok, self.named, self.sent, files]);
+        let all = json!([1, library, self.url, self.key, self.branch, self.head, self.message(), self.author, self.signed, name_ok, self.named, self.sent, files]);
         sha256_hex(all.to_string().as_bytes())
     }
 
@@ -485,11 +487,11 @@ fn agreed(s: &Session, pin: &LibraryPin, approve: Option<&str>) -> Result<Addres
 /// The library as it is now and what a send would do to it. Without the library, a plan that says
 /// it cannot be reached.
 fn survey(s: &Session, a: &Ask, pin: &LibraryPin, at: Address) -> Result<(Plan, Option<Theirs>)> {
-    let url = at.shown.clone();
+    let (url, key) = (at.shown.clone(), at.key.clone());
     match Remote::open(at, branch_of(a.branch.as_deref())?, &s.cache.join(&pin.name), remote::LIMIT) {
         Ok(remote) => {
             let theirs = Theirs::read(remote, pin)?;
-            Ok((plan(s, a, pin, &url, Some(&theirs))?, Some(theirs)))
+            Ok((Plan { key, ..plan(s, a, pin, &url, Some(&theirs))? }, Some(theirs)))
         }
         Err(Trouble::Unreachable(why)) => {
             let mut p = plan(s, a, pin, &url, None)?;
@@ -507,7 +509,7 @@ fn library_of(s: &Session, a: &Ask) -> Result<LibraryPin> {
     Ok(pin)
 }
 
-cmd!(CHECK, "library.contribute.check", "Check Parts to Contribute", "Look at library parts before sharing them with library.contribute. It reads the library from its repository with git and changes nothing in the project or the library. The repository's address comes from the project, so an address that was not added or agreed to on this computer is refused before anything is contacted: show it to the user, and when they say yes give exactly that address as `approve_address`. It is then remembered on this computer. Each answer of the repository may take 30 seconds. `parts` are library part ids and `library` the name of a git library the project lists. `ready` says whether they can be sent; `problems` lists what stops them (no footprint, a pin with no pad, unsaved changes, a 3D model that cannot be read or cleaned, a text with a private link, a file location, a price or this project's name, a different part or footprint of the same name in the library, a library that cannot be reached), each with the fix. `parts` has a row for each: pins, pads, datasheet link as it is sent (it is not opened), `verified` (whether it was checked here: it is always sent as not verified), whether the library has it, and in `sent` every text that would leave this computer, exactly as it goes out. `left_out` names what stays here, `files` what the commit would write, `commit` its message, author and branch, `url` where it goes, `project_name_in` where this project's name is sent because `project_name_ok` was given, `doubtful` the texts that may hold a price, an email address or a folder and need a look. `digest` stands for all of that: show the user the result, and give the digest to library.contribute when they agree. `lines: true` adds the exact lines that go into the library file.", edits: false, effect: Files,
+cmd!(CHECK, "library.contribute.check", "Check Parts to Contribute", "Look at library parts before sharing them with library.contribute. It reads the library from its repository with git and changes nothing in the project or the library. The repository's address comes from the project, so an address that was not added or agreed to on this computer is refused before anything is contacted: show it to the user, and when they say yes give exactly that address as `approve_address`. It is then remembered on this computer. Only the Agents panel of the open window asks the person itself: from a script, coppercraft-cli or an MCP client nothing else does, so ask before giving `approve_address`. Each answer of the repository may take 30 seconds. `parts` are library part ids and `library` the name of a git library the project lists. `ready` says whether they can be sent; `problems` lists what stops them (no footprint, a pin with no pad, unsaved changes, a 3D model that cannot be read or cleaned, a text with a private link, a file location, a price or this project's name, a different part or footprint of the same name in the library, a library that cannot be reached), each with the fix. `parts` has a row for each: pins, pads, datasheet link as it is sent (it is not opened), `verified` (whether it was checked here: it is always sent as not verified), whether the library has it, and in `sent` every text that would leave this computer, exactly as it goes out. `left_out` names what stays here, `files` what the commit would write, `commit` its message, author and branch, `url` where it goes, `project_name_in` where this project's name is sent because `project_name_ok` was given, `doubtful` the texts that may hold a price, an email address or a folder and need a look. `digest` stands for all of that: show the user the result, and give the digest to library.contribute when they agree. `lines: true` adds the exact lines that go into the library file.", edits: false, effect: Files,
     example: json!({"parts": ["TLV9061IDBVR"], "library": "team-parts", "approve_address": "https://git.example.com/team/parts.git"}),
     run: |s, v| {
         let a: Ask = params("library.contribute.check", v)?;

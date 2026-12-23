@@ -251,7 +251,7 @@ impl Shell {
         }
     }
 
-    fn agents_request(&mut self, request: ControlRequest, working: bool) {
+    fn agents_request(&mut self, mut request: ControlRequest, working: bool) {
         request.started.store(true, std::sync::atomic::Ordering::Relaxed);
         let Some(turn) = self.agents.turn.as_ref().filter(|_| working) else {
             return refuse(&request, STOPPED);
@@ -262,6 +262,11 @@ impl Shell {
             Verdict::Ask if reach == Reach::Design && turn.allow => Verdict::Run,
             v => v,
         };
+        // Only the question about a new address can lead to a yes to it: whatever else runs, or is
+        // asked about, goes without.
+        if !asks(&request, CHECK).is_some_and(|p| address(&self.session, p).is_some_and(|(at, known)| !known && p["approve_address"] == at.as_str())) {
+            unapprove(&mut request.params);
+        }
         let scripted = request.method == "command.script" && control::steps(&request).any(|(id, _)| control::contributes(id));
         match verdict {
             Verdict::Run => self.agents_run(request),
@@ -427,8 +432,24 @@ const CHECK: &str = "library.contribute.check";
 /// Whether a check with these parameters may go to the library's address once the person says yes:
 /// they agreed to it before, or the agent names it, so that the question is about just that one.
 fn approves(s: &coppercraft_engine::Session, p: &Value) -> bool {
-    let address = p["library"].as_str().map(|l| coppercraft_engine::commands::contribute::address(s, l));
-    matches!(address, Some(Ok((at, known))) if known || p["approve_address"] == at.as_str())
+    address(s, p).is_some_and(|(at, known)| known || p["approve_address"] == at.as_str())
+}
+
+/// The address of the library a check names, and whether the person agreed to it before.
+fn address(s: &coppercraft_engine::Session, p: &Value) -> Option<(String, bool)> {
+    coppercraft_engine::commands::contribute::address(s, p["library"].as_str()?).ok()
+}
+
+/// Take `approve_address` out of a request, wherever it is.
+fn unapprove(v: &mut Value) {
+    match v {
+        Value::Object(o) => {
+            o.remove("approve_address");
+            o.values_mut().for_each(unapprove);
+        }
+        Value::Array(a) => a.iter_mut().for_each(unapprove),
+        _ => {}
+    }
 }
 
 const UNCHECKED: &str = "nothing was sent: run library.contribute.check in this conversation first, show the user what it returns, and pass its `digest`, so that the user can be asked about exactly that";

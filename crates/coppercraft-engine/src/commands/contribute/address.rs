@@ -6,6 +6,7 @@ use super::super::libs::{git, refuse, shown};
 use super::words::unseen;
 use crate::{Result, Session};
 use coppercraft_model::LibraryPin;
+use coppercraft_model::file::sha256_hex;
 use std::path::{Path, PathBuf};
 
 pub struct Address {
@@ -14,9 +15,16 @@ pub struct Address {
     /// Where git goes for it after its own rewriting (`url.<base>.insteadOf`).
     pub fetch: String,
     pub push: String,
+    /// What a fetch is given to look where `push` went; none when git would go elsewhere for it.
+    pub look: Option<String>,
     /// The same, as it may be shown: what a person agrees to.
     pub shown: String,
+    /// What a yes is remembered by: the whole address, without the parts that may be secret.
+    pub key: String,
 }
+
+/// Said of an address with more to it than is shown.
+const HIDDEN: &str = " (with a sign-in or a query that is not shown)";
 
 impl Address {
     /// Work out where the library `pin` is, without going there.
@@ -32,6 +40,10 @@ impl Address {
         git(dir, &["config", &format!("remote.{name}.url"), &pin.url]).map_err(failed)?;
         let mut fetch = git(dir, &["remote", "get-url", &name]).map_err(failed)?;
         let mut push = git(dir, &["remote", "get-url", "--push", &name]).map_err(failed)?;
+        let there = if push == fetch { None } else {
+            git(dir, &["config", &format!("remote.{name}.url"), &push]).map_err(failed)?;
+            Some(git(dir, &["remote", "get-url", &name]).map_err(failed)?)
+        };
         let mut url = pin.url.clone();
         if fetch == url && is_path(&url) {
             // A path is from where the program runs, not from a temporary folder.
@@ -41,8 +53,19 @@ impl Address {
             url = whole;
         }
         if !plain(&fetch) || !plain(&push) { return Err(odd()) }
-        let to = if fetch == push { shown(&fetch) } else { format!("{}, sending to {}", shown(&fetch), shown(&push)) };
-        Ok(Address { url, fetch, push, shown: to })
+        let look = there.map_or(Some(url.clone()), |t| (t == push).then_some(t));
+        Ok(Address::new(url, fetch, push, look))
+    }
+
+    pub fn new(url: String, fetch: String, push: String, look: Option<String>) -> Address {
+        let one = |url: &str| {
+            // The user name of ssh is no secret, and there is no password in it.
+            let open = url.strip_prefix("ssh://").is_some_and(|r| !r[..r.find('@').unwrap_or(0)].contains([':', '/', '%']) && !r.contains(['?', '#', ';']));
+            if open || shown(url) == url { url.to_string() } else { shown(url) + HIDDEN }
+        };
+        let shown = if fetch == push { one(&fetch) } else { format!("{}, sending to {}", one(&fetch), one(&push)) };
+        let key = if shown.contains(HIDDEN) { format!("{shown}\t{}", sha256_hex(format!("{fetch}\n{push}").as_bytes())) } else { shown.clone() };
+        Address { url, fetch, push, look, shown, key }
     }
 
     /// Every form of it that git may name.
@@ -52,7 +75,7 @@ impl Address {
 
     /// Whether the person at this computer agreed to it before.
     pub fn known(&self, s: &Session) -> bool {
-        std::fs::read_to_string(list(s)).is_ok_and(|t| t.lines().any(|l| l == self.shown))
+        std::fs::read_to_string(list(s)).is_ok_and(|t| t.lines().any(|l| l == self.key))
     }
 
     pub fn approve(&self, s: &Session) -> Result<()> {
@@ -61,7 +84,7 @@ impl Address {
         let add = || -> std::io::Result<()> {
             if let Some(dir) = file.parent() { std::fs::create_dir_all(dir)? }
             let mut f = std::fs::OpenOptions::new().create(true).append(true).open(&file)?;
-            std::io::Write::write_all(&mut f, format!("{}\n", self.shown).as_bytes())
+            std::io::Write::write_all(&mut f, format!("{}\n", self.key).as_bytes())
         };
         add().map_err(|e| refuse(format!("cannot note in {} that the address may be used ({e}); make that file writable and try again", file.display())))
     }
@@ -110,6 +133,16 @@ mod tests {
     #[test]
     fn ordinary_addresses_can_be_used() {
         for yes in ["https://h.example/a.git", "https://sam:pw@h.example:8443/@scope/a", "git@h.example:team/a.git", "ssh://git@h.example/a", "http://[::1]:80/a", "[::1]:a", "file:///srv/a", "/srv/a b.git"] { assert!(plain(yes), "{yes}") }
-        for no in ["file://nas/a", "fd::3", "https://h%2ex/a", "https://a b/c", "", " "] { assert!(!plain(no) || no == "{no}") }
+        for no in ["file://nas/a", "fd::3", "https://h%2ex/a", "https://a b/c", "", " "] { assert!(!plain(no), "{no}") }
+    }
+
+    #[test]
+    fn what_is_shown_has_no_secret_and_says_so() {
+        let at = |u: &str| Address::new(u.into(), u.into(), u.into(), None);
+        for whole in ["ssh://git@h.example/a.git", "git@h.example:a.git", "https://h.example/a.git", "/srv/a.git"] { assert_eq!((at(whole).shown, at(whole).key), (whole.to_string(), whole.to_string())) }
+        for more in ["https://sam:S3CRET@h.example/a", "ssh://sam:S3CRET@h.example/a", "ssh://sam%3AS3CRET@h.example/a", "https://S3CRET@h.example/ssh://a", "https://h.example/a?key=S3CRET"] {
+            let a = at(more);
+            assert!(a.shown.ends_with(HIDDEN) && !a.key.contains("S3CRET") && a.key != at(&more.replace("S3", "S4")).key, "{}", a.key);
+        }
     }
 }

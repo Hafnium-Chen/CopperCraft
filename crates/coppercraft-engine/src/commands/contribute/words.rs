@@ -153,14 +153,16 @@ fn place(text: &str) -> Sure {
         let whole = lower[i + 1..].len() > name.len() && !name.contains(' ');
         let small = exact.get(i + 1..i + 1 + name.len()).is_some_and(|n| n.chars().any(char::is_lowercase));
         let sure = SURE_ROOTS.contains(&name) || apart(i) && (ROOTS.contains(&name) || small && MORE_ROOTS.contains(&name));
-        if whole && !sure && ROOTS.contains(&name) { Maybe } else { yes(whole && sure) }
+        // `Fixed/srv/acme/x` goes on below it; `addr/data/ctrl` is three signals.
+        let deep = small && MORE_ROOTS.contains(&name) && lower[i + 1..].split(' ').next().unwrap_or("").split('/').filter(|s| !s.is_empty()).count() > 2;
+        if whole && !sure && (ROOTS.contains(&name) || deep) { Maybe } else { yes(whole && sure) }
     }).max().unwrap_or(No);
     // `//nas/clients`; `10k //5k` is two resistors, and `//nas` can be either.
     let share = lower.match_indices("//").filter(|&(i, _)| apart(i) && !matches!(before(i), Some('/' | ':'))).map(|(i, _)| {
         let name = lower[i + 2..].split(|c| !word(c)).next().unwrap_or("");
         let further = lower[i + 2 + name.len()..].strip_prefix('/').is_some_and(|r| r.starts_with(char::is_alphanumeric));
         let letter = name.starts_with(char::is_alphabetic);
-        if further && (letter || name.contains('.')) { Yes } else if letter { Maybe } else { No }
+        if further && (letter || name.contains('.')) { Yes } else if letter || further && name.contains(char::is_alphabetic) { Maybe } else { No }
     }).max().unwrap_or(No);
     let drive = lower.match_indices(":/").any(|(i, _)| {
         let mut back = lower[..i].chars().rev();
@@ -184,8 +186,17 @@ fn place(text: &str) -> Sure {
 const CODES: &[&str] = &["usd", "eur", "aud", "cny", "rmb", "jpy", "gbp", "chf", "nzd", "hkd", "twd", "ntd", "krw"];
 const DECIMAL_CODES: &[&str] = &["cad", "inr", "sgd", "sek", "nok", "dkk", "pln", "czk", "huf", "brl", "mxn", "zar", "thb", "try", "ils"];
 
+/// Written in place of uSD, the memory card.
+const CARD: &str = "microSD";
+
 /// Words that come after a price, where another, as in `Try 3.3 V`, makes it something else.
 const AFTER_PRICE: &[&str] = &["each", "ea", "per", "at", "pcs", "for", "net", "plus", "incl", "excl", "vat", "gst"];
+
+/// Units: a number before one is not a price.
+const UNITS: &[&str] = &[
+    "v", "mv", "uv", "kv", "vdc", "vac", "a", "ma", "ua", "na", "w", "mw", "kw", "hz", "khz", "mhz", "ghz", "mm", "cm", "m", "um", "nm", "mil", "mils", "inch", "ohm", "ohms", "k", "kohm", "mohm", "r", "f", "pf", "nf", "uf", "h", "nh", "uh", "mh", "s", "ms",
+    "us", "ns", "bit", "bits", "kb", "mb", "gb", "db", "dbm", "deg", "c", "x", "ω", "kω", "mω", "μω", "μm", "μa", "μf", "μh", "μs", "μv", "μw",
+];
 
 /// A currency sign, code or word, or the word price, beside a number.
 fn money(text: &str) -> Sure {
@@ -195,11 +206,15 @@ fn money(text: &str) -> Sure {
         return Yes;
     }
     // Written so, it is the memory card.
-    let t = tokens(&text.replace("uSD", "microSD"));
+    let t = tokens(&text.replace("uSD", CARD));
     let text_at = |i: usize| t.get(i).map_or("", |t| t.text.as_str());
     let digits = |i: usize| text_at(i).trim_start_matches(['.', ',']).starts_with(|c: char| c.is_ascii_digit());
     let decimal = |i: usize| digits(i) && text_at(i).contains(['.', ',']);
     let alone = |after: usize| !text_at(after).starts_with(char::is_alphabetic) || AFTER_PRICE.contains(&text_at(after));
+    // Followed by a word that only comes after a price, and by one that says it is none.
+    let priced = |n: usize| digits(n) && AFTER_PRICE.contains(&text_at(n + 1));
+    let unit = |n: usize| UNITS.contains(&text_at(n + 1));
+    let maybe = |it: bool| if it { Maybe } else { No };
     (0..t.len()).map(|i| {
         let w = text_at(i);
         // Both neighbours: the token, and whether it touches this one.
@@ -209,18 +224,33 @@ fn money(text: &str) -> Sure {
             // `USD5` and `GBP5.00`, but `GBP 5` can be a pin and GBP206 is a bridge rectifier.
             return near.into_iter().map(|(n, touches)| {
                 let close = touches && ["usd", "eur"].contains(&w);
-                if decimal(n) && ends(n) || digits(n) && close { Yes } else if decimal(n) || digits(n) && !touches { Maybe } else { No }
+                if decimal(n) && ends(n) || digits(n) && close { Yes } else if decimal(n) || digits(n) && !touches { Maybe } else {
+                    // `AUD5`, `GBP5 each`; GBP206 is a bridge rectifier.
+                    maybe(n > i && (priced(n) || digits(n) && text_at(n).len() < 3 && text_at(n + 1).is_empty()))
+                }
             }).max().unwrap_or(No);
         }
-        yes(if DECIMAL_CODES.contains(&w) {
-            near.into_iter().any(|(n, _)| decimal(n) && ends(n))
-        } else if ["dollar", "dollars", "euro", "euros", "cent", "cents", "pence", "yen", "yuan", "rupees"].contains(&w) {
+        if DECIMAL_CODES.contains(&w) {
+            return near.into_iter().map(|(n, _)| {
+                // `Try 3.3 V` is about the volts, `3.3 V CAD` too.
+                if decimal(n) && ends(n) { Yes } else { maybe(n > i && (decimal(n) && !unit(n) || priced(n))) }
+            }).max().unwrap_or(No);
+        }
+        if w == CARD.to_lowercase() {
+            // `uSD1.20 each`, but `uSD, 1.1 mm`.
+            return maybe(decimal(i + 1) && !unit(i + 1) || priced(i + 1));
+        }
+        yes(if ["dollar", "dollars", "euro", "euros", "cent", "cents", "pence", "yen", "yuan", "rupees"].contains(&w) {
             i > 0 && digits(i - 1)
         } else if ["price", "prices", "cost", "costs", "msrp"].contains(&w) {
             let sign = [":", "="].contains(&text_at(i + 1));
             let at = i + 1 + usize::from(sign);
             // `low price 1.8V op amp` is about the volts.
-            digits(at) && (sign || alone(at + 1) && w != "cost" && w != "costs")
+            let cost = w.starts_with("cost");
+            if !(digits(at) && (sign || alone(at + 1) && !cost)) {
+                return maybe(decimal(at) && !unit(at) || priced(at));
+            }
+            true
         } else {
             false
         })

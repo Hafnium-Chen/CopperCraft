@@ -210,6 +210,32 @@ fn a_check_of_a_new_address_names_it_in_the_question() {
     assert_eq!(s.agents.checked.len(), 1);
 }
 
+/// The question goes by the names of the parameters, so what has none does not run at all, and
+/// what runs before the question cannot approve an address.
+#[test]
+fn a_new_address_cannot_be_approved_around_the_question() {
+    let mut bench = super::super::contribute::tests::Bench::new("agentlist", true);
+    let at = bench.move_library();
+    let known = |s: &Shell| coppercraft_engine::commands::contribute::address(&s.session, "team").unwrap().1;
+    for setting in [Setting::Ask, Setting::Allow] {
+        let (mut s, ctx) = shell(setting);
+        s.session = bench.s.session.clone();
+        let mut ask = |s: &mut Shell, params: Value| send(s, &ctx, &format!("tool call_command {}", json!({"id": "library.contribute.check", "params": params})));
+        ask(&mut s, json!([["AMP"], "team", null, null, false, false, at]));
+        until(&mut s, &ctx, "answer", |s| tools(s).last().is_some_and(|t| t.state != ToolState::Running) || !s.agents.held.is_empty());
+        assert!(!known(&s), "approved with no question");
+        finish(&mut s, &ctx);
+        assert!(tools(&s).last().unwrap().output.contains("by name"), "{}", tools(&s).last().unwrap().output);
+    }
+    // Agreed to already: an address given beside it is not what the question names, so it is left out.
+    let (mut s, ctx) = shell(Setting::Ask);
+    s.session = bench.s.session.clone();
+    s.session.run("library.contribute.check", json!({"parts": ["AMP"], "library": "team", "approve_address": at})).unwrap();
+    send(&mut s, &ctx, &format!("tool call_command {}", json!({"id": "library.contribute.check", "params": {"parts": ["AMP"], "library": "team", "approve_address": "https://other.example/a.git"}})));
+    until(&mut s, &ctx, "question", |s| !s.agents.held.is_empty());
+    assert!(s.agents.held[0].request.params["params"]["approve_address"].is_null());
+}
+
 #[test]
 fn stopping_refuses_what_waits() {
     let (mut s, ctx) = shell(Setting::Ask);
