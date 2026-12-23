@@ -231,6 +231,63 @@ fn a_hand_edited_project_cannot_make_save_delete_other_files() {
     assert!(open(&dir.join("y.ccprj")).is_err());
 }
 
+/// Two branches that each draw on a sheet of their own hand out the same item ids.
+#[test]
+fn items_of_two_sheets_with_one_id_get_their_own_on_opening() {
+    let dir = scratch("shared-item-ids");
+    let mut p = sample();
+    let mut twin = (*p.sheets[0]).clone();
+    (twin.name, twin.id) = ("Twin".into(), Id(2000));
+    p.sheets.push(twin.into());
+    let header = save(&p, &dir).unwrap();
+    let back = open(&header).unwrap();
+    assert_eq!(back.sheets[0], p.sheets[0], "the first sheet keeps its ids");
+    let ids: Vec<_> = back.sheets.iter().flat_map(|s| s.items.iter().map(|i| i.id)).collect();
+    assert_eq!(ids.iter().collect::<HashSet<_>>().len(), ids.len());
+    let kinds = |p: &Project| p.sheets.last().unwrap().items.iter().map(|i| i.kind.clone()).collect::<Vec<_>>();
+    assert_eq!(kinds(&back), kinds(&p));
+    save(&back, &header).unwrap();
+    assert_eq!(open(&header).unwrap(), back);
+}
+
+/// What merging two branches that each added a sheet leaves: the project gives the second a new
+/// id, which its own file does not have yet.
+#[test]
+fn a_document_the_merge_gave_a_new_id_opens_and_saves_with_it() {
+    let dir = scratch("merged-ids");
+    let mut p = sample();
+    let mut twin = (*p.sheets[0]).clone();
+    twin.name = "Twin".into();
+    twin.items.iter_mut().zip(2100..).for_each(|(i, id)| i.id = Id(id));
+    p.sheets.push(twin.into());
+    let own = p.sheets[0].id;
+    p.sheets.last_mut().unwrap().id = Id(2000);
+    let header = save(&p, &dir).unwrap();
+    let twin = dir.join("Twin.ccsch");
+    let text = std::fs::read_to_string(&twin).unwrap();
+    std::fs::write(&twin, text.replacen("\"id\":2000", &format!("\"id\":{}", own.0), 1)).unwrap();
+    let back = open(&header).unwrap();
+    assert_eq!((back.sheets[0].id, back.sheets.last().unwrap().id), (own, Id(2000)));
+    assert!(back.next_id > 2000);
+    save(&back, &header).unwrap();
+    assert_eq!(std::fs::read_to_string(&twin).unwrap(), text);
+
+    // Merged by hand, both may be listed with one id: neither is saved over the other.
+    let listed = std::fs::read_to_string(&header).unwrap();
+    std::fs::write(&header, listed.replacen("\"id\":2000", &format!("\"id\":{}", own.0), 1)).unwrap();
+    std::fs::write(&twin, text.replacen("\"id\":2000", &format!("\"id\":{}", own.0), 1)).unwrap();
+    let back = open(&header).unwrap();
+    assert_ne!(back.sheets.last().unwrap().id, own);
+    save(&back, &header).unwrap();
+    let again = open(&header).unwrap();
+    assert_eq!(again, back);
+    assert_eq!(again.sheets.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), p.sheets.iter().map(|s| s.name.as_str()).collect::<Vec<_>>());
+
+    // Any other id is another file.
+    std::fs::write(&twin, text.replacen("\"id\":2000", "\"id\":77", 1)).unwrap();
+    assert!(open(&header).unwrap_err().to_string().contains("sheet id 77 but the project lists"));
+}
+
 #[test]
 fn lone_documents_open_and_save_back() {
     let dir = scratch("lone");
@@ -441,6 +498,81 @@ fn an_old_room_line_is_read_as_a_room_rule() {
     let text = board_text(&board).unwrap();
     assert!(!text.contains("\"room\"") && text.contains("RoomDefinition"), "{text}");
     assert_eq!(crate::rooms::rooms(&parse_board(&text, "new.ccpcb").unwrap()), crate::rooms::rooms(&board));
+}
+
+/// Component classes are one line each after the net classes, written only when the board has
+/// some, so a board without them saves exactly as it did before they existed (and such a file
+/// still opens); saving twice gives the same bytes, and changing one class changes one line.
+#[test]
+fn component_classes_are_one_stable_line_each() {
+    let mut board = pcb::Board { classes: vec![pcb::NetClass { name: "Power".into(), nets: vec!["VIN".into()] }], ..Default::default() };
+    let old = board_text(&board).unwrap();
+    assert!(!old.contains("component_class"), "{old}");
+    assert!(parse_board(&old, "old.ccpcb").unwrap().component_classes.is_empty());
+    board.component_classes = vec![
+        pcb::ComponentClass { name: "Supply".into(), components: vec!["C1".into(), "U1".into()] },
+        pcb::ComponentClass { name: "Empty".into(), components: vec![] },
+    ];
+    let text = board_text(&board).unwrap();
+    let lines: Vec<&str> = text.lines().collect();
+    let at = lines.iter().position(|l| l.starts_with("{\"class\"")).unwrap();
+    assert_eq!(lines[at + 1..at + 3], [r#"{"component_class":{"name":"Supply","components":["C1","U1"]}}"#, r#"{"component_class":{"name":"Empty","components":[]}}"#]);
+    let back = parse_board(&text, "board.ccpcb").unwrap();
+    assert_eq!(back.component_classes, board.component_classes);
+    assert_eq!(board_text(&back).unwrap(), text);
+    board.component_classes[0].components.push("U2".into());
+    let edited = board_text(&board).unwrap();
+    assert_eq!(edited.lines().zip(text.lines()).filter(|(a, b)| a != b).count(), 1);
+    assert_eq!(edited.replace(r#","U2"]"#, "]"), text);
+}
+
+/// A board part with nothing but its id and designator.
+fn part(id: u64, d: &str) -> crate::Shared<pcb::Component> { pcb::Component { part: Default::default(), id: Id(id), origin: None, designator: d.into(), placement: Default::default(), footprint: pcb::Footprint { name: "X".into(), description: String::new(), items: vec![], bodies: vec![] }, params: vec![], unique_id: String::new(), locked: false }.into() }
+
+/// Classes stay on their parts when designators change (two may swap) and leave a part that is
+/// deleted, unless another part took its designator in the same edit.
+#[test]
+fn component_classes_follow_renamed_and_deleted_parts() {
+    let before = pcb::Board {
+        components: vec![part(1, "R1"), part(2, "R2"), part(3, "C1"), part(4, "C2")],
+        component_classes: vec![pcb::ComponentClass { name: "A".into(), components: vec!["C1".into(), "C2".into(), "R1".into(), "X9".into()] }, pcb::ComponentClass { name: "B".into(), components: vec!["r2".into()] }],
+        ..Default::default()
+    };
+    // R1 and R2 swap, C1 is deleted, C2 is replaced by a new part of the same designator.
+    let mut after = before.clone();
+    after.components = vec![part(1, "R2"), part(2, "R1"), part(9, "C2")];
+    after.follow_components(&before);
+    assert_eq!(after.component_classes[0].components, ["C2", "R2", "X9"]);
+    assert_eq!(after.component_classes[1].components, ["R1"]);
+    assert_eq!(after.component_classes_of("r1"), ["B"]);
+}
+
+/// A class in the order Altium wrote it stays as it is when a part outside it is renamed, and
+/// keeps its order when one of its own is.
+#[test]
+fn component_classes_keep_their_order_and_follow_the_part_not_its_copy() {
+    let class = |name: &str, parts: &[&str]| pcb::ComponentClass { name: name.into(), components: parts.iter().map(|p| p.to_string()).collect() };
+    let before = pcb::Board {
+        components: vec![part(1, "C1"), part(2, "C2"), part(3, "C10"), part(4, "R1"), part(5, "R1")],
+        component_classes: vec![class("Caps", &["C1", "C2", "C10", "C10"]), class("Mixed", &["R1", "C10", "C1"])],
+        ..Default::default()
+    };
+    // The pasted copy of R1 gets its own designator: the member stays with the R1 that is left.
+    let mut after = before.clone();
+    after.components = vec![part(1, "C1"), part(2, "C2"), part(3, "C10"), part(4, "R1"), part(5, "R7")];
+    after.follow_components(&before);
+    assert_eq!(after.component_classes, before.component_classes);
+    // C10 becomes C3: both classes follow in place, and Caps, untidy as it was, loses only the
+    // repeat the rename would write twice.
+    let was = after.clone();
+    after.components = vec![part(1, "C1"), part(2, "C2"), part(3, "C3"), part(4, "R1"), part(5, "R7")];
+    after.follow_components(&was);
+    assert_eq!(after.component_classes, [class("Caps", &["C1", "C2", "C3"]), class("Mixed", &["R1", "C3", "C1"])]);
+    // The copy is deleted while both are still R1: nothing leaves the class.
+    let mut cut = before.clone();
+    cut.components.pop();
+    cut.follow_components(&before);
+    assert_eq!(cut.component_classes, before.component_classes);
 }
 
 /// A model's file is named by the SHA-256 of its bytes. The hash is worked out once and kept
