@@ -177,9 +177,9 @@ impl Shell {
         }).collect()
     }
 
-    /// The selected pads with their item ids: of pads that share a name, the one that was clicked.
+    /// The selected pads with their item ids.
     fn pe_selected_pads(&self, part: &Part) -> Vec<(u64, pcb::Pad)> {
-        self.pn.pe.sel.iter().filter_map(|s| if let PeSel::Pad(n) = s { n.find(part).map(|(id, q)| (id, q.clone())) } else { None }).collect()
+        self.pn.pe.sel.iter().filter_map(|s| if let PeSel::Pad(id) = s { pad_item(part, *id).map(|q| (*id, q.clone())) } else { None }).collect()
     }
 
     /// Give every selected pin the new values, in one undo step.
@@ -318,7 +318,15 @@ mod tests {
         s.pe_set_pads(&p, &set("y", json!("2")));
         assert_eq!(pads(&s).iter().map(|q| q.at).collect::<Vec<_>>(), [pt(0, 0), pt(3 * mm, 0), pt(6 * mm, 2 * mm)]);
         s.pe_set_pads(&part(&s), &set("paste", json!("-0.1")));
-        assert!(pads(&s).iter().all(|q| q.expansion.paste == Some(-100_000)), "the rest goes to every pad of the name");
+        assert_eq!(pads(&s).iter().map(|q| q.expansion.paste).collect::<Vec<_>>(), [None, None, Some(-100_000)]);
+        // Two of the three: a width goes to those two, and no height changes.
+        s.pe_run("part.pad.set", json!({"pad": "9", "id": 2, "size": ["1mm", "2mm"]})).unwrap();
+        s.opts.shift = true;
+        s.pe_click(pt(3 * mm, 0), true, 1_000);
+        s.opts.shift = false;
+        assert_eq!(s.pn.pe.sel, [PeSel::Pad(3), PeSel::Pad(2)]);
+        s.pe_set_pads(&part(&s), &set("w", json!("0.7")));
+        assert_eq!(pads(&s).iter().map(|q| q.size).collect::<Vec<_>>(), [pt(mm, mm), pt(700_000, 2 * mm), pt(700_000, mm)]);
     }
 
     #[test]

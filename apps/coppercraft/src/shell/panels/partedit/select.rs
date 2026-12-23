@@ -16,15 +16,7 @@ pub(super) fn hits(part: &Part, symbol: bool, unit: u32, r: Rect, window: bool) 
         let items = &part.footprint.items;
         let b = pcb::Board { items: items.iter().cloned().map(Shared::from).collect(), ..Default::default() };
         let shown = |l: pcb::Layer| FP_LAYERS.contains(&(l, true));
-        let mut out = vec![];
-        for id in boxsel::board_hits(&b, r, window, u16::MAX, &shown, pcb::Layer::Copper(1)) {
-            let sel = items.iter().find_map(|i| if let pcb::Kind::Pad(p) = &i.kind { (i.id.0 == id).then(|| PeSel::pad(&p.name, Some(id))) } else { None }).unwrap_or(PeSel::Item(id));
-            // Pads of one name are selected as one, as a click does.
-            if !out.contains(&sel) {
-                out.push(sel);
-            }
-        }
-        return out;
+        return boxsel::board_hits(&b, r, window, u16::MAX, &shown, pcb::Layer::Copper(1)).into_iter().map(|id| PeSel::on_footprint(part, id)).collect();
     }
     // The symbol as a sheet of its own: a pin is a line from its body end to its electrical end.
     let sym = unit_symbol(part, unit);
@@ -147,7 +139,7 @@ impl Shell {
     /// `part` selected.
     pub(super) fn pe_picked(&self, part: &Part) -> Option<Value> {
         let mut unit = self.pn.pe.unit.min(part.unit_count());
-        let (mut pins, mut shapes, mut pads, mut ids) = (vec![], vec![], vec![], vec![]);
+        let (mut pins, mut shapes, mut ids) = (vec![], vec![], vec![]);
         for s in &self.pn.pe.sel {
             match s {
                 PeSel::Pin { part: owner, unit: u, index, number } if *owner == part.id => {
@@ -156,12 +148,11 @@ impl Shell {
                 }
                 PeSel::Pin { .. } => {}
                 PeSel::Shape(i) => shapes.push(*i),
-                PeSel::Pad(n) => pads.push(&n.name),
-                PeSel::Item(id) => ids.push(*id),
+                PeSel::Pad(id) | PeSel::Item(id) => ids.push(*id),
             }
         }
-        let any = !(pins.is_empty() && shapes.is_empty() && pads.is_empty() && ids.is_empty());
-        any.then(|| json!({"unit": unit, "pins": pins, "shapes": shapes, "pads": pads, "ids": ids}))
+        let any = !(pins.is_empty() && shapes.is_empty() && ids.is_empty());
+        any.then(|| json!({"unit": unit, "pins": pins, "shapes": shapes, "ids": ids}))
     }
 
     /// Delete everything selected, in one undo step.
@@ -280,7 +271,7 @@ mod tests {
         s.pe_run("part.graphic.add", json!({"shape": "line", "a": [-mm, 2 * mm], "b": [4 * mm, 2 * mm], "layer": "silk"})).unwrap();
         s.dispatch("part.tool.select");
         drag(&mut s, pt(-2 * mm, 3 * mm), pt(mm, -mm));
-        assert_eq!(s.pn.pe.sel, [PeSel::pad("1", None)], "the silk line runs out of the box");
+        assert_eq!(s.pn.pe.sel, [PeSel::Pad(1)], "the silk line runs out of the box");
         drag(&mut s, pt(mm, 3 * mm), pt(-2 * mm, -mm));
         assert_eq!(s.pn.pe.sel.len(), 2, "touching takes the line too");
         s.dispatch("edit.delete");

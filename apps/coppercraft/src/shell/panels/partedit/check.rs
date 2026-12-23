@@ -142,4 +142,22 @@ mod tests {
         assert!(now(&s).verified.is_none(), "a changed part has not been checked");
         std::fs::remove_dir_all(&dir).unwrap();
     }
+
+    #[test]
+    fn the_pin_table_follows_a_pad_renamed_out_of_its_group() {
+        let mut s = Shell::new(&egui::Context::default(), None);
+        s.pe_open(json!({"part": "HDR-1x02-2.54", "as": "HDR"}));
+        s.pe_run("part.pad.remove", json!({"pad": "2"})).unwrap();
+        let id = s.pe_run("part.pad.add", json!({"name": "2", "at": ["9mm", 0], "size": ["2mm", "1mm"]})).unwrap()["id"].clone();
+        for i in &mut s.session.editing[0].footprint.items {
+            if let coppercraft_model::pcb::Kind::Pad(q) = &mut i.kind {
+                q.name = "1".into();
+            }
+        }
+        let pads = |s: &Shell| lines(&s.pe_active().unwrap().0).into_iter().map(|l| l[3].clone()).collect::<Vec<_>>();
+        let before = pads(&s);
+        assert_eq!(before[1], "No pad");
+        s.pe_run("part.pad.set", json!({"pad": "1", "id": id, "name": "2"})).unwrap();
+        assert_eq!(pads(&s), [before[0].clone(), "2 x 1 mm at 9, 0".into()]);
+    }
 }
