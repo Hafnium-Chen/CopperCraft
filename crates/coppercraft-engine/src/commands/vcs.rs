@@ -51,14 +51,14 @@ cmd!(VCS_INIT, "vcs.init", "Start Version Control", "Make the project's folder (
         Ok(json!({"root": r.root()}))
     });
 
-cmd!(VCS_STATUS, "vcs.status", "Changes", "List the files that differ from the last revision (added, modified, deleted). `unsaved` is true when there are edits not yet saved to disk.", edits: false,
+cmd!(VCS_STATUS, "vcs.status", "Changes", "List the files in the project's folder that differ from the last revision (added, modified, deleted): what vcs.commit would record. Other files in the same git repository are left out. `unsaved` is true when there are edits not yet saved to disk.", edits: false,
     example: json!({}),
     run: |s, _| {
         let r = repo(s)?;
         Ok(json!({"root": r.root(), "branch": r.branch(), "files": r.status().map_err(refused)?, "unsaved": s.dirty}))
     });
 
-cmd!(VCS_COMMIT, "vcs.commit", "Save Revision", "Save the project, then record every file in its folder as a new revision with `message` saying what changed. The author is git's user.name and user.email, or \"CopperCraft user\".", edits: false,
+cmd!(VCS_COMMIT, "vcs.commit", "Save Revision", "Save the project, then record every file in its folder as a new revision with `message` saying what changed. The rest of a larger git repository, submodules and other repositories inside the folder are left as they are. The author is git's user.name and user.email, or \"CopperCraft user\".", edits: false,
     example: json!({"message": "Move R1 next to the LED"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -122,8 +122,7 @@ cmd!(VCS_DISCARD, "vcs.discard", "Discard Changes", "Throw away every change sin
     example: json!({}),
     run: |s, _| {
         let (r, file) = (repo(s)?, project_file(s)?);
-        let folder = file.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
-        let restored = r.discard(folder).map_err(refused)?;
+        let restored = r.discard().map_err(refused)?;
         let p = coppercraft_model::file::open(&file).map_err(refused)?;
         s.replace(p, Some(file));
         Ok(json!({"restored": restored}))

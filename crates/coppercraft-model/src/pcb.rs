@@ -188,7 +188,13 @@ pub struct BoardOptions {
     /// The font new text and designators take (Preferences > PCB Editor > Defaults in Altium).
     #[serde(default, skip_serializing_if = "TextFont::is_default")]
     pub text_font: TextFont,
+    /// Altium's "Stop when N violations found": how many the check lists (0: all). None is
+    /// [`DEFAULT_MAX_VIOLATIONS`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_violations: Option<usize>,
 }
+
+pub const DEFAULT_MAX_VIOLATIONS: usize = 500;
 
 /// A straight split line from board edge to board edge.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
