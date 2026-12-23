@@ -345,7 +345,7 @@ It also names parts with a special Altium type (such as No BOM), which come in a
     `"flip iso"` for the underside): check that parts are on the side you meant and nothing tall sits where it should not.
     In the app, 3 (View > 3D Layout Mode) shows the same, 2 goes back, 0 looks straight down and V,B flips the board.
     Fix and re-run until clean. Before ordering run `design.check {"board": 0}`:
-    `ready: true` means outline, ERC, DRC, routing, MPNs, annotation, schematic sync, placement and keepouts all pass;
+    `ready: true` means outline, ERC, DRC, routing, MPNs, annotation, one designator per part, schematic sync, placement and keepouts all pass;
     each failing check carries a `fix`. Schematic sync covers the value (or the Comment standing in for it), order numbers and DNP: after `sch.set_param` on a
     part that is on the board, run `pcb.update_from_schematic` again. `examples/usb_led_board.json` is a complete USB-C, LDO, LED and button board
     built this way (pours, holes, text, design.check, outjob.run).
