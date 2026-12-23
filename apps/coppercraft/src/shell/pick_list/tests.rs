@@ -169,6 +169,76 @@ fn a_region_is_offered_last_and_a_box_can_start_inside_it() {
     assert_eq!(moved.flatten().unwrap()[0][0], VIA + pt(-4_000_000, -6_000_000));
 }
 
+/// The bench with a pour under U1, and the middle of U1's first pad.
+fn pad_over_a_pour() -> (Bench, Sel, Sel, Point) {
+    let mut b = Bench::new();
+    let outline = [(-1, -1), (1, -1), (1, 1), (-1, 1)].map(|(x, y)| U1 + pt(x * 8_000_000, y * 8_000_000)).to_vec();
+    let kind = Kind::Pour(pcb::Pour { name: "GND".into(), layer: Layer::Copper(0), outline, net: None, order: 0, remove_islands: false, settings: Default::default(), fill: Default::default(), poured: 0 });
+    let c = b.r.s.session.project.boards[b.board].components.iter().find(|c| c.designator == "U1").unwrap();
+    let (id, item) = (c.id.0, c.footprint.items.iter().find(|i| matches!(i.kind, Kind::Pad(_))).unwrap().id.0);
+    let Some((_, Kind::Pad(p))) = view::part_item(&b.r.s.session.project.boards[b.board], id, item) else { panic!("U1 has a pad") };
+    b.r.s.session.project.boards[b.board].items.push(pcb::Item { id: coppercraft_model::Id(9001), origin: None, net: None, kind }.into());
+    b.r.s.session.edits += 1;
+    b.settle();
+    let (board, pour) = (b.board, Sel::Board { board: b.board, id: 9001 });
+    (b, Sel::Part { board, id, item }, pour, p.at)
+}
+
+#[test]
+fn an_ordinary_click_on_a_pad_or_a_part_opens_nothing() {
+    let (mut b, pad, pour, at) = pad_over_a_pour();
+    b.click(at);
+    assert_eq!((b.selected(), b.list()), (&[pad][..], None), "its own part and the pour behind are no choice");
+    // The next click there takes the next one, and offers them all.
+    b.click(at);
+    assert_eq!((b.selected(), b.list()), (&[b.part][..], Some(vec![pad, b.part, pour])));
+    b.click(at);
+    assert_eq!((b.selected(), b.list()), (&[pour][..], Some(vec![pad, b.part, pour])));
+    // Shift+click is a first click too.
+    b.r.press(Key::Escape);
+    b.click(pt(26_000_000, 10_000_000));
+    b.r.frame(vec![Event::ModifiersChanged(Modifiers::SHIFT)]);
+    b.click(at);
+    assert_eq!((b.selected().len(), b.list()), (2, None));
+    b.r.frame(vec![Event::ModifiersChanged(Modifiers::NONE)]);
+    // The body of the part, over the pour alone.
+    b.click(U1 + pt(0, -1_500_000));
+    assert_eq!((b.selected(), b.list()), (&[b.part][..], None));
+}
+
+#[test]
+fn a_pad_with_a_text_or_a_track_on_it_opens_at_once_with_everything() {
+    let (mut b, pad, pour, at) = pad_over_a_pour();
+    b.r.s.session.run("pcb.text.move", json!({"board": b.board, "designator": "U1", "at": [at.x - 500_000, at.y - 500_000]})).unwrap();
+    b.settle();
+    b.click(at);
+    assert_eq!((b.selected(), b.list()), (&[pad][..], Some(vec![pad, b.text, b.part, pour])));
+
+    let (mut b, pad, pour, at) = pad_over_a_pour();
+    let made = b.r.s.session.run("pcb.place.line", json!({"board": b.board, "layer": 1, "points": [[at.x, at.y - 3_000_000], [at.x, at.y + 3_000_000]], "width": "0.25mm"})).unwrap();
+    let track = Sel::Board { board: b.board, id: made["ids"][0].as_u64().unwrap() };
+    b.r.s.session.run("edit.select", json!({"items": []})).unwrap();
+    b.settle();
+    b.click(at);
+    assert_eq!((b.selected(), b.list()), (&[pad][..], Some(vec![pad, b.part, track, pour])));
+}
+
+#[test]
+fn two_regions_one_over_the_other_open_at_once() {
+    let mut b = Bench::new();
+    let at = pt(30_000_000, 16_000_000);
+    for (id, half) in [(9001, 3_000_000), (9002, 2_000_000)] {
+        let outline = [(-1, -1), (1, -1), (1, 1), (-1, 1)].map(|(x, y)| at + pt(x * half, y * half)).to_vec();
+        let kind = Kind::Region { layer: Layer::Copper(0), kind: pcb::RegionKind::Copper, polygon: coppercraft_model::geom::Polygon { outline, holes: vec![] } };
+        b.r.s.session.project.boards[b.board].items.push(pcb::Item { id: coppercraft_model::Id(id), origin: None, net: None, kind }.into());
+    }
+    b.r.s.session.edits += 1;
+    b.settle();
+    b.click(at);
+    let region = |id| Sel::Board { board: b.board, id };
+    assert_eq!((b.selected(), b.list()), (&[region(9002)][..], Some(vec![region(9002), region(9001)])));
+}
+
 #[test]
 fn the_row_under_the_pointer_lights_up_on_the_board() {
     let mut b = Bench::new();

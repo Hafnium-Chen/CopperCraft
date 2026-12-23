@@ -461,7 +461,7 @@ impl Shell {
                         self.st.selected_entry = None;
                         let before = self.session.selection.clone();
                         self.toggle_clicked_selection(hit);
-                        if !before.contains(&hit) {
+                        if !before.contains(&hit) && self.pick_in_doubt(&all) {
                             self.pick_list_open(raw, all, 0, before);
                         }
                     }
@@ -470,6 +470,7 @@ impl Shell {
                 if self.select_part_text(raw, tol) || self.select_sheet_entry(raw, tol) {
                     return;
                 }
+                let again = self.held_pick(raw, tol).is_some();
                 let (all, next) = self.next_picks(raw, tol);
                 let hit = all.get(next).copied();
                 self.opts.last_pick = hit.map(|h| (raw, h));
@@ -479,7 +480,9 @@ impl Shell {
                 let _ = self.session.run("edit.select", json!({"items": hit.into_iter().collect::<Vec<_>>()}));
                 // A click again in the same spot leaves the list where it was.
                 let at = list.filter(|l| l.is_at(raw, tol)).map_or(raw, |l| l.at);
-                self.pick_list_open(at, all, next, vec![]);
+                if again || self.pick_in_doubt(&all) {
+                    self.pick_list_open(at, all, next, vec![]);
+                }
             }
             Tool::Wire { mut points } => {
                 // A second click on the last point ends the wire there, as in Altium.

@@ -1,8 +1,9 @@
 //! The list beside the pointer when a click on the board could mean several objects: a picture, a
 //! name and the layer of each. The click has already selected the best one, so the list never has to
-//! be answered. A row under the pointer (or the arrow keys) lights up on the board; a click or Enter
-//! selects it; a click again in the same spot or Tab takes the next one; Esc or anything else done
-//! in the window closes it.
+//! be answered, and an ordinary click on a pad or a part does not open it ([`Shell::pick_in_doubt`]);
+//! a second click in the same spot always does. A row under the pointer (or the arrow keys) lights
+//! up on the board; a click or Enter selects it; a click again in the same spot or Tab takes the
+//! next one; Esc or anything else done in the window closes it.
 
 use super::{Shell, tools::Tool};
 use crate::view;
@@ -90,6 +91,23 @@ impl Shell {
         if let (Some(rows), Some(over)) = (rows, self.pick_list_over()) {
             self.opts.pick_list = Some(PickList { at, rows, chosen, row: chosen, by_pointer: false, reveal: true, kept, over });
         }
+    }
+
+    /// Whether a first click on `all` leaves a real choice. The part that owns another of them is
+    /// none, nor are pours and regions behind something else; those alone, one over the other, are.
+    pub(super) fn pick_in_doubt(&self, all: &[Sel]) -> bool {
+        let area = |s: &Sel| {
+            let Some(b) = self.board_index().and_then(|i| self.session.project.boards.get(i)) else { return false };
+            let is = |k: &Kind| matches!(k, Kind::Pour(_) | Kind::Region { .. });
+            match *s {
+                Sel::Board { id, .. } => b.items.iter().any(|i| i.id.0 == id && is(&i.kind)),
+                Sel::Part { id, item, .. } => view::part_item(b, id, item).is_some_and(|(_, k)| is(&k)),
+                Sel::Sheet { .. } => false,
+            }
+        };
+        let owner = |s: &Sel| matches!(*s, Sel::Board { id, .. } if all.iter().any(|o| matches!(*o, Sel::Part { id: part, .. } if part == id)));
+        let (areas, things): (Vec<&Sel>, Vec<&Sel>) = all.iter().partition(|s| area(s));
+        if things.is_empty() { areas.len() > 1 } else { things.into_iter().filter(|s| !owner(s)).count() > 1 }
     }
 
     fn pick_list_over(&self) -> Option<Over> {
