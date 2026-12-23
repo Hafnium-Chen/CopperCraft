@@ -209,28 +209,25 @@ fn replace_footprint(c: &mut pcb::Component, mut fp: pcb::Footprint) {
                 continue;
             }
             let mut item = item.clone();
-            // `.Designator` is filled in below; a comment keeps the board's own string.
+            // Named here, so it stays where it is; a comment keeps the board's own string.
             if let pcb::Kind::Text(t) = &mut item.kind
                 && is_designator(&old.text)
             {
-                t.text = ".Designator".into();
+                t.text = c.designator.clone();
             }
             fp.items.push(item);
         }
     }
     let nets: Vec<(String, Option<pcb::NetId>)> = c.footprint.items.iter().filter_map(|i| if let pcb::Kind::Pad(p) = &i.kind { Some((p.name.clone(), p.net.or(i.net))) } else { None }).collect();
     for item in &mut fp.items {
-        match &mut item.kind {
-            pcb::Kind::Pad(p) => {
-                if let Some((_, n)) = nets.iter().find(|(name, _)| *name == p.name) {
-                    p.net = *n;
-                    item.net = *n;
-                }
-            }
-            pcb::Kind::Text(t) => t.text = t.text.replace(".Designator", &c.designator),
-            _ => {}
+        if let pcb::Kind::Pad(p) = &mut item.kind
+            && let Some((_, n)) = nets.iter().find(|(name, _)| *name == p.name)
+        {
+            p.net = *n;
+            item.net = *n;
         }
     }
+    coppercraft_parts::label::name_texts(&mut fp, &c.designator, &c.placement.xf());
     c.footprint = fp;
 }
 

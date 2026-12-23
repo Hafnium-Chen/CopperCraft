@@ -20,6 +20,7 @@ pub mod mpn;
 pub mod lcsc;
 pub mod supplier;
 pub mod tidy;
+pub mod label;
 pub mod packages;
 pub mod devices;
 pub mod extra;
@@ -393,9 +394,10 @@ fn silk(a: Point, b: Point) -> pcb::Kind {
     pcb::Kind::Track { layer: Layer::TopOverlay, a, b, width: SILK }
 }
 
-/// The designator text on silk. `.Designator` is replaced with the real one when placed.
-fn designator(at: Point) -> pcb::Kind {
-    pcb::Kind::Text(pcb::Text { layer: Layer::TopOverlay, at, text: ".Designator".into(), height: mm(1.0), stroke: SILK, angle: 0.0, mirror: false, font: Default::default() })
+/// The designator text on silk. `.Designator` is replaced with the real one when placed, and
+/// [`label::centre_designator`] puts it above the courtyard.
+fn designator() -> pcb::Kind {
+    pcb::Kind::Text(pcb::Text { layer: Layer::TopOverlay, at: Point::ZERO, text: ".Designator".into(), height: mm(1.0), stroke: SILK, angle: 0.0, mirror: false, font: Default::default() })
 }
 
 fn smd(name: &str, at: Point, size: Point) -> pcb::Kind {
@@ -432,10 +434,11 @@ fn chip(name: &str, pitch: f64, pad: (f64, f64), _body: (f64, f64), polarised: b
         // A bar beside pad 1 (the cathode) joining the two lines, outside the pad's mask clearance.
         items.push(item(5, silk(mms(x0, by), mms(x0, -by))));
     }
-    items.push(item(6, designator(mms(0.0, by + 0.75))));
+    items.push(item(6, designator()));
     let mut f = Footprint { name: name.into(), description: String::new(), items, bodies: vec![] };
     tidy::courtyard_from_pads(&mut f);
     tidy::finish_footprint(&mut f);
+    label::centre_designator(&mut f);
     f
 }
 

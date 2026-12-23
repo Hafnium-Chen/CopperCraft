@@ -2474,13 +2474,13 @@ pub fn component_ghost(p: &egui::Painter, xf: &Xf, c: &sch::Component, pins: &sc
 
 /// A footprint at `pl`, drawn faintly, for the place tool.
 pub fn footprint_ghost(p: &egui::Painter, xf: &Xf, fp: &pcb::Footprint, pl: &coppercraft_model::geom::Placement, designator: &str) {
-    let c = pcb::Component { part: Default::default(), id: coppercraft_model::Id(0), origin: None, designator: String::new(), placement: coppercraft_model::geom::BoardPlacement { at: pl.at, rotation: pl.rotation, mirror: pl.mirror }, footprint: fp.clone(), params: vec![], unique_id: String::new(), locked: false };
+    let placement = coppercraft_model::geom::BoardPlacement { at: pl.at, rotation: pl.rotation, mirror: pl.mirror };
+    let mut fp = fp.clone();
+    coppercraft_parts::label::name_texts(&mut fp, designator, &placement.xf());
+    let c = pcb::Component { part: Default::default(), id: coppercraft_model::Id(0), origin: None, designator: String::new(), placement, footprint: fp, params: vec![], unique_id: String::new(), locked: false };
     let b = pcb::Board { components: vec![c].into_iter().map(Into::into).collect(), ..Default::default() };
     let mut sink = Sink::new(p);
-    for (l, mut k, _) in primitives(&b, show_special()) {
-        if let pcb::Kind::Text(t) = &mut k {
-            t.text = t.text.replace(".Designator", designator);
-        }
+    for (l, k, _) in primitives(&b, show_special()) {
         prim(&mut sink, xf, &k, None, layer_color(l, 2), 0.6);
     }
     sink.flush(p);

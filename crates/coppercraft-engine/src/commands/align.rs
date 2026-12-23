@@ -3,8 +3,9 @@
 
 use super::{Len, Targets, anchor, board_mut, targets, transform};
 use crate::{Command, Error, Sel, Session, params};
-use coppercraft_model::geom::{Coord, Placement, Point, Rect, pt};
+use coppercraft_model::geom::{Coord, Point, Rect, pt};
 use coppercraft_model::pcb::{self, Layer};
+use coppercraft_parts::label::{part_box, put_text, world_rect};
 use serde::Deserialize;
 use serde_json::json;
 
@@ -92,31 +93,6 @@ fn position(name: &str) -> Option<(i8, i8)> {
     })
 }
 
-fn world_rect(pl: &Placement, r: Rect) -> Rect {
-    [r.min, pt(r.max.x, r.min.y), r.max, pt(r.min.x, r.max.y)].into_iter().map(|p| pl.apply(p)).collect()
-}
-
-/// The part's box on the board: its courtyard, else its pads.
-fn part_box(c: &pcb::Component) -> Rect {
-    let mut r = Rect::EMPTY;
-    for i in &c.footprint.items {
-        if let pcb::Kind::Track { layer, a, b, .. } = &i.kind
-            && layer.is_courtyard()
-        {
-            r.add(*a);
-            r.add(*b);
-        }
-    }
-    if r.is_empty() {
-        for i in &c.footprint.items {
-            if let pcb::Kind::Pad(p) = &i.kind {
-                r = r.union(coppercraft_parts::tidy::pad_rect(p));
-            }
-        }
-    }
-    if r.is_empty() { Rect::new(Point::ZERO, Point::ZERO) } else { world_rect(&c.placement.xf(), r) }
-}
-
 /// A part's box for Align and Distribute, as Altium uses: every primitive of its footprint
 /// (pads, silk, courtyard, body outlines) but not its designator or comment text, on the board.
 pub(super) fn body_box(c: &pcb::Component) -> Rect {
@@ -144,18 +120,12 @@ pub(super) fn board_text_box(t: &pcb::Text) -> Rect {
     if r.is_empty() { Rect::new(t.at, t.at) } else { r.inflate(t.stroke / 2) }
 }
 
-/// The box a footprint text covers on the board, as the Gerber plots it.
-fn text_box(pl: &Placement, t: &pcb::Text, shown: &str) -> Rect {
-    let r: Rect = coppercraft_gerber::font::strokes_spaced(shown, t.height, t.mirror, t.font.altium_spacing()).into_iter().flat_map(|(a, b)| [a, b]).map(|p| pl.apply(t.at + p.rotated(t.angle))).collect();
-    if r.is_empty() { Rect::new(pl.apply(t.at), pl.apply(t.at)) } else { r }
-}
-
 /// Put one of a part's texts at `cell` around its box, reading left to right on the board.
 /// Returns false when the part has no such text.
 fn place_text(c: &mut pcb::Component, comment: bool, cell: (i8, i8), gap: Coord) -> bool {
     let value = coppercraft_model::param(&c.params, "Value").or_else(|| coppercraft_model::param(&c.params, "Comment")).unwrap_or("").to_string();
     let shown = if comment { value.clone() } else { c.designator.clone() };
-    let (pl, bx, designator) = (c.placement.xf(), part_box(c), c.designator.clone());
+    let (pl, bx, designator) = (c.placement.xf(), part_box(&c.footprint, &c.placement.xf()), c.designator.clone());
     let Some(item) = c.footprint.items.iter_mut().find(|i| match &i.kind {
         pcb::Kind::Text(t) if matches!(t.layer, Layer::TopOverlay | Layer::BottomOverlay) => {
             if comment { (!value.is_empty() && t.text == value) || t.text == ".Comment" } else { t.text == designator || t.text == ".Designator" }
@@ -165,25 +135,7 @@ fn place_text(c: &mut pcb::Component, comment: bool, cell: (i8, i8), gap: Coord)
         return false;
     };
     let pcb::Kind::Text(t) = &mut item.kind else { return false };
-    // Upright on the board (the world angle 0 taken back into the footprint frame, as pcb.text.move does).
-    let d = -pl.rotation;
-    t.angle = (if pl.mirror { -d } else { d }).rem_euclid(360.0);
-    let tb = text_box(&pl, t, &shown);
-    let (w, h) = (tb.max.x - tb.min.x, tb.max.y - tb.min.y);
-    let x = match cell.0 {
-        -1 if cell.1 == 0 => bx.min.x - gap - w,
-        -1 => bx.min.x,
-        1 if cell.1 == 0 => bx.max.x + gap,
-        1 => bx.max.x - w,
-        _ => (bx.min.x + bx.max.x - w) / 2,
-    };
-    let y = match cell.1 {
-        1 => bx.max.y + gap,
-        -1 => bx.min.y - gap - h,
-        _ => (bx.min.y + bx.max.y - h) / 2,
-    };
-    let shift = pt(x, y) - tb.min;
-    t.at = pl.unapply(pl.apply(t.at) + shift);
+    put_text(t, &shown, &pl, bx, cell, gap);
     true
 }
 
@@ -283,9 +235,9 @@ mod tests {
         assert_eq!(r["moved"].as_array().unwrap().len(), 2, "{r:#}");
         let b = &s.project.boards[0];
         for c in &b.components {
-            let bx = super::part_box(c);
+            let bx = super::part_box(&c.footprint, &c.placement.xf());
             let t = c.footprint.items.iter().find_map(|i| if let coppercraft_model::pcb::Kind::Text(t) = &i.kind { (t.text == c.designator || t.text == ".Designator").then(|| t.clone()) } else { None }).unwrap();
-            let tb = super::text_box(&c.placement.xf(), &t, &c.designator);
+            let tb = coppercraft_parts::label::text_box(&c.placement.xf(), &t, &c.designator);
             // Above the courtyard by the gap, centred over it, and wider than tall (upright).
             assert!((tb.min.y - (bx.max.y + 150_000)).abs() <= 2, "{} at {:?} over {:?}", c.designator, tb, bx);
             assert!(((tb.min.x + tb.max.x) / 2 - (bx.min.x + bx.max.x) / 2).abs() <= 2, "{}", c.designator);
@@ -296,6 +248,57 @@ mod tests {
         let e = s.run("edit.align.position_component_text", json!({"board": 0, "designators": ["R9"], "designator": "top"})).unwrap_err().to_string();
         assert!(e.contains("R9"), "{e}");
     }
+
+    /// Where a part's designator sits: how far off the middle of its courtyard, and how far above it.
+    fn designator_offset(c: &coppercraft_model::pcb::Component) -> (i64, i64) {
+        let bx = super::part_box(&c.footprint, &c.placement.xf());
+        let t = c.footprint.items.iter().find_map(|i| if let coppercraft_model::pcb::Kind::Text(t) = &i.kind { (t.text == c.designator).then_some(t) } else { None }).unwrap();
+        let tb = coppercraft_parts::label::text_box(&c.placement.xf(), t, &c.designator).inflate(t.stroke / 2);
+        assert!(tb.width() > tb.height(), "{} not upright", c.designator);
+        ((tb.min.x + tb.max.x - bx.min.x - bx.max.x) / 2, tb.min.y - bx.max.y)
+    }
+
+    #[test]
+    fn a_placed_part_has_its_designator_centred_above_it() {
+        let mut s = crate::session();
+        s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
+        for (k, (part, name)) in [("RES-0603", "R1234"), ("OPAMP-DUAL-SOIC8", "U1"), ("HDR-1x04-2.54", "J12")].into_iter().enumerate() {
+            s.run("sch.place.part", json!({"sheet": 0, "part": part, "at": [format!("{}mil", 1000 + 2000 * k), "2100mil"], "designator": name})).unwrap();
+        }
+        s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+        s.run("pcb.outline.rect", json!({"a": [0, 0], "b": ["50mm", "50mm"]})).unwrap();
+        s.run("pcb.update_from_schematic", json!({})).unwrap();
+        for (k, (rotation, bottom)) in [(90, false), (180, false), (0, true), (90, true)].into_iter().enumerate() {
+            s.run("pcb.place.footprint", json!({"part": "OPAMP-DUAL-SOIC8", "at": [format!("{}mm", 8 + 11 * k), "20mm"], "rotation": rotation, "bottom": bottom, "designator": format!("U10{k}")})).unwrap();
+        }
+        let b = &s.project.boards[0];
+        assert_eq!(b.components.len(), 7);
+        for c in &b.components {
+            let (off, gap) = designator_offset(c);
+            assert!(off.abs() <= 2 && (gap - 250_000).abs() <= 2, "{}: {off} nm off centre, {gap} nm above", c.designator);
+        }
+    }
+
+    #[test]
+    fn a_library_part_with_its_own_designator_spot_keeps_it() {
+        use coppercraft_model::pcb::Kind;
+        let mut s = crate::session();
+        let mut p = s.library.get("RES-0603").unwrap().clone();
+        p.id = "MINE".into();
+        let own = coppercraft_model::geom::pt(mm(1.5), mm(-2.0));
+        for i in &mut p.footprint.items {
+            if let Kind::Text(t) = &mut i.kind {
+                t.at = own;
+            }
+        }
+        s.library.parts.push(p);
+        s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+        s.run("pcb.place.footprint", json!({"part": "MINE", "at": ["5mm", "5mm"], "rotation": 90, "designator": "R1"})).unwrap();
+        let c = &s.project.boards[0].components[0];
+        let t = c.footprint.items.iter().find_map(|i| if let Kind::Text(t) = &i.kind { Some(t) } else { None }).unwrap();
+        assert_eq!((t.at, t.angle, t.text.as_str()), (own, 0.0, "R1"));
+    }
+
     #[test]
     fn parts_align_by_their_footprint_box_not_their_origin() {
         // R1 lies flat and R2 stands on end, so their origins and boxes disagree.

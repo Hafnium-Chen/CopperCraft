@@ -372,7 +372,7 @@ pub fn generate_at(kind: &str, dims: &Value, density: Density) -> Result<(Footpr
 }
 
 /// Replace the courtyard with the IPC one: the larger of the body and the lands, plus `excess`,
-/// rounded outward to [`COURTYARD_GRID`].
+/// rounded outward to [`COURTYARD_GRID`], and centre the designator above it.
 fn courtyard(fp: &mut Footprint, body: (f64, f64, f64, f64), excess: f64) {
     use coppercraft_model::geom::pt;
     fp.items.retain(|i| !matches!(&i.kind, pcb::Kind::Track { layer, .. } if *layer == Layer::COURTYARD));
@@ -401,6 +401,7 @@ fn courtyard(fp: &mut Footprint, body: (f64, f64, f64, f64), excess: f64) {
     for k in 0..4 {
         fp.items.push(pcb::Item { id: coppercraft_model::Id(first + k as u64), origin: None, net: None, kind: pcb::Kind::Track { layer: Layer::COURTYARD, a: c[k], b: c[(k + 1) % 4], width: crate::tidy::COURTYARD_LINE } });
     }
+    crate::label::centre_designator(fp);
 }
 
 /// Typical thick-film chip resistor sizes `(L, W, terminal)` as (nominal, tolerance), from
@@ -450,7 +451,7 @@ fn chip(d: &mut Dims) -> Result<Footprint, String> {
         (Some(s), Some(x)) => format!("Chip_{s}_{}", x.3),
         _ => format!("Chip_{}x{}mm", l.nom(), w.nom()),
     };
-    Ok(it.finish(&name, &format!("Chip, {} x {} mm body, {}", l.nom(), w.nom(), d.density.standard()), by + 0.9))
+    Ok(it.finish(&name, &format!("Chip, {} x {} mm body, {}", l.nom(), w.nom(), d.density.standard())))
 }
 
 /// Pad width for a lead pitch, trimmed so neighbours keep [`PAD_GAP`].
@@ -511,7 +512,7 @@ fn dual_gull(d: &mut Dims) -> Result<Footprint, String> {
     it.line((-body_w.nom() / 2.0, -ty), (body_w.nom() / 2.0, -ty));
     pin1_marker(&mut it, d.body.map_or_else(Default::default, |b| b.0));
     let up = kind.to_uppercase();
-    Ok(it.finish(&format!("{up}-{pins}_{}x{}mm_P{pitch}mm", body_w.nom(), body_l.nom()), &format!("{up}, {pins} pins, {pitch} mm pitch, {}", d.density.standard()), ty + 0.9))
+    Ok(it.finish(&format!("{up}-{pins}_{}x{}mm_P{pitch}mm", body_w.nom(), body_l.nom()), &format!("{up}, {pins} pins, {pitch} mm pitch, {}", d.density.standard())))
 }
 
 fn sot23(d: &mut Dims) -> Result<Footprint, String> {
@@ -547,7 +548,7 @@ fn sot23(d: &mut Dims) -> Result<Footprint, String> {
     it.line((-bx, ty), (bx, ty));
     it.line((-bx, -ty), (bx, -ty));
     pin1_marker(&mut it, d.body.map_or_else(Default::default, |b| b.0));
-    Ok(it.finish(&format!("SOT-23-{pins}_P{pitch}mm"), &format!("SOT-23, {pins} pins, {}", d.density.standard()), ty + 0.9))
+    Ok(it.finish(&format!("SOT-23-{pins}_P{pitch}mm"), &format!("SOT-23, {pins} pins, {}", d.density.standard())))
 }
 
 fn sot223(d: &mut Dims) -> Result<Footprint, String> {
@@ -575,7 +576,7 @@ fn sot223(d: &mut Dims) -> Result<Footprint, String> {
     it.line((-bx, ty), (bx, ty));
     it.line((-bx, -ty), (bx, -ty));
     pin1_marker(&mut it, d.body.map_or_else(Default::default, |b| b.0));
-    Ok(it.finish("SOT-223-3_TabPin4", &format!("SOT-223, 3 leads and tab (pad 4), {}", d.density.standard()), ty + 0.9))
+    Ok(it.finish("SOT-223-3_TabPin4", &format!("SOT-223, 3 leads and tab (pad 4), {}", d.density.standard())))
 }
 
 /// Pads on four sides, pin 1 at the top of the left side, counter-clockwise.
@@ -741,7 +742,7 @@ fn no_lead(d: &mut Dims) -> Result<Footprint, String> {
     let up = d.kind.to_uppercase();
     let ep_name = ep.map(|e| format!("-1EP_EP{}x{}mm", e.0, e.1)).unwrap_or_default();
     let name = format!("{up}-{pins}{ep_name}_{}x{}mm_P{pitch}mm", body_w.nom(), body_l.nom());
-    Ok(it.finish(&name, &format!("{up}, {pins} pins, {pitch} mm pitch, {}", d.density.standard()), body_l.max / 2.0 + 1.0))
+    Ok(it.finish(&name, &format!("{up}, {pins} pins, {pitch} mm pitch, {}", d.density.standard())))
 }
 
 fn qfp(d: &mut Dims) -> Result<Footprint, String> {
@@ -764,7 +765,7 @@ fn qfp(d: &mut Dims) -> Result<Footprint, String> {
     let h = body.max / 2.0 + 0.1;
     corners(&mut it, h, h);
     pin1_marker(&mut it, d.body.map_or_else(Default::default, |b| b.0));
-    Ok(it.finish(&format!("QFP-{pins}_{0}x{0}mm_P{pitch}mm", body.nom()), &format!("QFP, {pins} pins, {pitch} mm pitch, {}", d.density.standard()), c + len / 2.0 + 0.9))
+    Ok(it.finish(&format!("QFP-{pins}_{0}x{0}mm_P{pitch}mm", body.nom()), &format!("QFP, {pins} pins, {pitch} mm pitch, {}", d.density.standard())))
 }
 
 fn header(d: &mut Dims) -> Result<Footprint, String> {
@@ -799,7 +800,7 @@ fn header(d: &mut Dims) -> Result<Footprint, String> {
     let (x0, x1, top, bottom) = (-e, (rows as f64 - 1.0) * pitch + e, e, -((cols - 1) as f64) * pitch - e);
     it.rect(x0, top, x1, bottom);
     d.body = Some(((x0, bottom, x1, top), d.density.pick(0.5, 0.25, 0.1)));
-    Ok(it.finish(&format!("PinHeader_{rows}x{cols:02}_P{pitch}mm"), &format!("Pin header, {rows} x {cols}, {pitch} mm pitch"), top + 0.9))
+    Ok(it.finish(&format!("PinHeader_{rows}x{cols:02}_P{pitch}mm"), &format!("Pin header, {rows} x {cols}, {pitch} mm pitch")))
 }
 
 /// BGA row letters, skipping I, O, Q, S, X and Z as JEDEC does.
@@ -833,7 +834,7 @@ fn bga(d: &mut Dims) -> Result<Footprint, String> {
     it.rect(-h, h, h, -h);
     d.body = Some(((-body.max / 2.0, -body.max / 2.0, body.max / 2.0, body.max / 2.0), d.density.pick(2.0, 1.0, 0.5)));
     pin1_marker(&mut it, (-body.max / 2.0, -body.max / 2.0, body.max / 2.0, body.max / 2.0));
-    Ok(it.finish(&format!("BGA-{}_{rows}x{cols}_{1}x{1}mm_P{pitch}mm", rows * cols, body.nom()), &format!("BGA, {rows} x {cols} balls, {pitch} mm pitch, {}", d.density.standard()), h + 0.9))
+    Ok(it.finish(&format!("BGA-{}_{rows}x{cols}_{1}x{1}mm_P{pitch}mm", rows * cols, body.nom()), &format!("BGA, {rows} x {cols} balls, {pitch} mm pitch, {}", d.density.standard())))
 }
 
 fn pad_of(k: pcb::Kind) -> Pad {
@@ -844,7 +845,7 @@ fn pad_of(k: pcb::Kind) -> Pad {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// One dims example per kind, as the wizard and the command help show them.
@@ -1091,8 +1092,8 @@ mod against_datasheets {
             let y = 1.905;
             check(&format!("SOIC-8 {}", dn.letter()), &fp, &[("1", -c, y, len, w), ("4", -c, -y, len, w), ("5", c, -y, len, w), ("8", c, y, len, w)]);
             let r = courtyard(&fp);
-            // At density C the pin 1 arrow reaches past the IPC courtyard, which grows to hold it.
-            let top = if dn == Density::Least { cy + 0.15 } else { cy };
+            // At densities B and C the pin 1 dot reaches past the IPC courtyard, which grows to hold it.
+            let top = cy + match dn { Density::Most => 0.0, Density::Nominal => 0.15, Density::Least => 0.25 };
             assert!((r.0 + cx).abs() < 1e-4 && (r.2 - cx).abs() < 1e-4 && (r.1 + cy).abs() < 1e-4 && (r.3 - top).abs() < 1e-4, "{}: courtyard {r:?}, want {cx} x {cy}", dn.letter());
             assert_eq!(rec["density"], dn.letter());
         }
