@@ -591,6 +591,10 @@ fn stamp(board: &Board, idx: usize, fill: &[Polygon], s: &Settings, cu: &[Cu]) -
                 q.net.or(it.net).hash(&mut h);
             }
         }
+        // Marks a fill that leaves its smaller splits free; one saved before it did is out of date.
+        for split in plane::taken(&plane::splits(board, p.layer), idx, p.net.or(item.net)) {
+            split.2.hash(&mut h);
+        }
     }
     let rules = of_kind(&board.rules, &RuleKind::PolygonConnect);
     let near = Near::new(&p.outline, &s, &rules);
@@ -643,15 +647,9 @@ fn fill_of(board: &Board, idx: usize, layer: usize, s: &Settings, cu: &[Cu]) -> 
     }
 
     if matches!(p.layer, Layer::Plane(_)) {
-        // Altium splits a plane with polygons on its layer: a hole belongs to the net of the
-        // smallest pour on the layer around it (this one included).
-        let mut splits: Vec<plane::Split> = board.items.iter().filter_map(|it| match &it.kind {
-            Kind::Pour(q) if q.layer == p.layer => Some((coppercraft_geom::ring_area(&q.outline).abs(), Polygon::new(q.outline.clone()), q.net.or(it.net))),
-            _ => None,
-        }).collect();
-        splits.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let splits = plane::splits(board, p.layer);
         let here: Vec<&Cu> = cu.iter().filter(|c| c.layer == layer && c.item.is_none_or(|i| !later(i))).collect();
-        let fill = plane::fill(board, &here, &plane::On { layers: layers.count(), net, splits: &splits }, s, &p.settings, &allowed, tolf);
+        let fill = plane::fill(board, &here, &plane::On { layers: layers.count(), net, splits: &splits, idx }, s, &p.settings, &allowed, tolf);
         return fill.into_iter().filter(|sh| geo::area(sh) > 0.0).map(to_polygon).collect();
     }
     let rules = of_kind(&board.rules, &RuleKind::PolygonConnect);

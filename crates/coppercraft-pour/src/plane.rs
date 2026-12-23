@@ -48,8 +48,24 @@ fn first<'a>(rules: &[&'a Rule], scope: Option<&ThermalScope>) -> Option<&'a Rul
     scope.and_then(|sc| rules.iter().copied().find(|r| r.applies(sc, None)))
 }
 
-/// A pour on the plane's layer: its outline's area, the outline and its net.
-pub(crate) type Split = (f64, Polygon, Option<NetId>);
+/// A pour on the plane's layer: its outline's area, the outline, its net and its item index.
+pub(crate) type Split = (f64, Polygon, Option<NetId>, usize);
+
+/// The pours on plane layer `layer`, smallest first: Altium splits a plane with polygons on its
+/// layer, and a hole belongs to the net of the smallest one around it.
+pub(crate) fn splits(board: &Board, layer: Layer) -> Vec<Split> {
+    let mut splits: Vec<Split> = board.items.iter().enumerate().filter_map(|(i, it)| match &it.kind {
+        Kind::Pour(q) if q.layer == layer => Some((coppercraft_geom::ring_area(&q.outline).abs(), Polygon::new(q.outline.clone()), q.net.or(it.net), i)),
+        _ => None,
+    }).collect();
+    splits.sort_by(|a, b| a.0.total_cmp(&b.0));
+    splits
+}
+
+/// The smaller splits that take their area from the pour `idx` of net `net`, whichever fills first.
+pub(crate) fn taken(splits: &[Split], idx: usize, net: Option<NetId>) -> impl Iterator<Item = &Split> {
+    splits.iter().take_while(move |s| s.3 != idx).filter(move |s| net.is_some() && s.2.is_some() && s.2 != net)
+}
 
 /// The plane being filled: how many copper layers the board has, the plane's net and the pours
 /// that split its layer, smallest first.
@@ -57,12 +73,14 @@ pub(crate) struct On<'a> {
     pub layers: usize,
     pub net: Option<NetId>,
     pub splits: &'a [Split],
+    /// The item index of the pour being filled.
+    pub idx: usize,
 }
 
 impl On<'_> {
     /// The net a hole at `at` joins: that of the smallest split around it, else the plane's.
     fn net_at(&self, at: Point) -> Option<NetId> {
-        self.splits.iter().find(|(_, poly, _)| poly.contains(at)).map_or(self.net, |s| s.2)
+        self.splits.iter().find(|s| s.1.contains(at)).map_or(self.net, |s| s.2)
     }
 }
 
@@ -71,6 +89,9 @@ pub(crate) fn fill(board: &Board, cu: &[&Cu], on: &On, s: &Settings, o: &PourSet
     let clear_rules = of_kind(&board.rules, &RuleKind::PlaneClearance);
     let connect_rules = of_kind(&board.rules, &RuleKind::PlaneConnect);
     let mut obstacles: Vec<Contour> = vec![];
+    for split in taken(on.splits, on.idx, net) {
+        Geo::Poly(vec![split.1.outline.clone()]).grown(s.clearance as f64, tol, &mut obstacles);
+    }
     // Each relief's air gap less its own spokes; Altium clears them all, so one relief's gap cuts
     // through a neighbour's spokes and copper.
     let (mut gaps, mut holed): (Vec<Contour>, Vec<Shape>) = (vec![], vec![]);
@@ -99,8 +120,9 @@ pub(crate) fn fill(board: &Board, cu: &[&Cu], on: &On, s: &Settings, o: &PourSet
         let clearance = clearance.unwrap_or(s.clearance) as f64;
         let via = scope.as_ref().is_some_and(|sc| sc.kind() == ObjectKind::Via);
         // The hole joins the plane, or the split of it that it sits in, if they share its net.
+        // A plane with a net never reaches into a split of another one.
         let here = on.net_at(c.at);
-        let ours = plated && here.is_some() && c.net == here;
+        let ours = plated && here.is_some() && c.net == here && (net.is_none() || here == net);
         let how = if ours { join(first(&connect_rules, scope.as_ref()), if via { o.vias } else { o.pads }) } else { Join::Clear };
         match how {
             Join::Direct => {}
