@@ -2321,11 +2321,6 @@ pub fn board_item_box(b: &pcb::Board, id: u64) -> Option<coppercraft_model::geom
     })
 }
 
-/// Whether a footprint text is its part's designator: typed as `.Designator` or as the name itself.
-pub fn is_designator(c: &pcb::Component, item: u64) -> bool {
-    c.footprint.items.iter().any(|i| i.id.0 == item && matches!(&i.kind, pcb::Kind::Text(t) if t.text == c.designator || t.text == ".Designator"))
-}
-
 /// Whether `q` is inside the closed polygon `pts` (even-odd rule).
 pub fn inside(pts: &[Point], q: Point) -> bool {
     let mut odd = false;

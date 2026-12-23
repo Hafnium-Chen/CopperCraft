@@ -93,6 +93,8 @@ pub mod drc_report;
 mod templates;
 mod outjob_edit;
 mod designators;
+mod texts;
+pub(crate) use texts::{owned, part_item, part_kind};
 mod annotate;
 mod parameter_table;
 mod reset_designators;
@@ -206,6 +208,7 @@ pub fn all() -> Vec<&'static Command> {
     v.extend(templates::all());
     v.extend(outjob_edit::all());
     v.extend(designators::all());
+    v.extend(texts::all());
     v.extend(reset_designators::all());
     v.extend(navigator::all());
     v.extend(parameter_table::all());
@@ -427,32 +430,6 @@ fn targets(s: &Session, t: Targets) -> Result<Vec<Sel>> {
     // What is inside a part that is itself in the list goes with the part.
     let whole = |x: &Sel| matches!(*x, Sel::Part { board, id, .. } if items.contains(&Sel::Board { board, id }));
     Ok(items.iter().copied().filter(|x| !whole(x)).collect())
-}
-
-/// The placed part and the footprint primitive that `Sel::Part { board, id, item }` names.
-pub(crate) fn part_item(s: &Session, board: usize, id: u64, item: u64) -> Result<(&pcb::Component, &pcb::Item)> {
-    let b = s.project.boards.get(board).ok_or_else(|| Error::Refused(format!("no board {board}")))?;
-    let c = b.components.iter().find(|c| c.id == Id(id)).ok_or_else(|| Error::Refused(format!("no component {id} on board {board} (inspect.list lists them)")))?;
-    let i = c.footprint.items.iter().find(|i| i.id == Id(item)).ok_or_else(|| Error::Refused(format!("{} has no item {item} in its footprint", c.designator)))?;
-    Ok((c, i))
-}
-
-/// The same primitive as it lies on the board.
-pub(crate) fn part_kind(s: &Session, board: usize, id: u64, item: u64) -> Result<pcb::Kind> {
-    let (c, i) = part_item(s, board, id, item)?;
-    let last = (s.project.boards[board].stack.copper_count().max(2) - 1) as u8;
-    Ok(convert::placed(&i.kind, &c.placement.xf(), last, &c.designator))
-}
-
-/// Why something inside a part cannot be changed on its own.
-pub(crate) fn owned(c: &pcb::Component, k: &pcb::Kind) -> Error {
-    let d = &c.designator;
-    let what = match k {
-        pcb::Kind::Pad(p) => format!("pad {} of {d}", p.name),
-        pcb::Kind::Text(t) => format!("the text {} of {d}", t.text.replace(".Designator", d)),
-        _ => format!("this part of {d}"),
-    };
-    Error::Refused(format!("{what} belongs to its footprint: select {d} itself, or change the footprint in its library and update the PCB"))
 }
 
 cmd!(EDIT_DELETE, "edit.delete", "Delete", "Delete `items`, or the selection.", edits: true,

@@ -3,6 +3,7 @@
 //! project; anything that changes the design runs an engine command.
 
 mod board;
+mod board_text;
 mod dimprops;
 pub(super) use board::layer_looks;
 mod files;

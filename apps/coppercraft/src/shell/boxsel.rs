@@ -116,6 +116,23 @@ pub fn board_hits(b: &pcb::Board, r: Rect, window: bool, f: u16, shown: &dyn Fn(
     items.chain(parts.filter(|c| take(c.id.0, None)).map(|c| c.id.0)).collect()
 }
 
+/// The designators, comments and other texts of parts a box `r` selects, as (part, text): not those
+/// of the parts in `whole`, which come with their part.
+pub fn text_hits(b: &pcb::Board, r: Rect, window: bool, f: u16, shown: &dyn Fn(pcb::Layer) -> bool, whole: &[u64]) -> Vec<(u64, u64)> {
+    let mut out = vec![];
+    for c in b.components.iter().filter(|c| !whole.contains(&c.id.0)) {
+        for i in c.footprint.items.iter().filter(|i| matches!(i.kind, pcb::Kind::Text(_)) && super::board_props::lets(f, Some(&i.kind))) {
+            let Some((_, k @ pcb::Kind::Text(_))) = view::part_item(b, c.id.0, i.id.0) else { continue };
+            let rings = view::kind_outline(&k, 0).filter(|_| layers(&k).into_iter().all(shown)).unwrap_or_default();
+            let all: Rect = rings.iter().flatten().copied().collect();
+            if !all.is_empty() && if window { r.contains(all.min) && r.contains(all.max) } else { rings.iter().any(|g| ring_hits(g, r, true)) } {
+                out.push((c.id.0, i.id.0));
+            }
+        }
+    }
+    out
+}
+
 /// The sheet items a box `r` selects: parts, wires, labels, ports, junctions, text and the rest.
 pub fn sheet_hits(s: &sch::Sheet, r: Rect, window: bool) -> Vec<u64> {
     let within = |bb: Rect| !bb.is_empty() && r.contains(bb.min) && r.contains(bb.max);
@@ -159,7 +176,11 @@ impl Shell {
             let shown = |l: pcb::Layer| self.layers.iter().find(|x| x.id == l).is_none_or(|x| x.visible);
             let n = self.layers.iter().filter_map(|l| if let pcb::Layer::Copper(n) = l.id { Some(n) } else { None }).max().unwrap_or(1);
             let f = super::board_props::filter();
-            self.session.project.boards.get(board).map(|bd| board_hits(bd, r, window, f, &shown, pcb::Layer::Copper(n)).into_iter().map(|id| Sel::Board { board, id }).collect()).unwrap_or_default()
+            self.session.project.boards.get(board).map(|bd| {
+                let ids = board_hits(bd, r, window, f, &shown, pcb::Layer::Copper(n));
+                let texts = text_hits(bd, r, window, f, &shown, &ids).into_iter().map(|(id, item)| Sel::Part { board, id, item });
+                ids.iter().map(|&id| Sel::Board { board, id }).chain(texts).collect()
+            }).unwrap_or_default()
         } else {
             vec![]
         };
