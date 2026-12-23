@@ -154,7 +154,7 @@ impl RulesEditor {
         let picture = clearance && ui.available_width() >= labels + CONTROL + PICTURE.x + 24.0;
         ui.vertical(|ui| {
             for f in form {
-                self.constraint(ui, i, f, labels, mm);
+                self.constraint(ui, i, &f, labels, mm);
             }
             if clearance {
                 ui.horizontal(|ui| {
@@ -180,8 +180,8 @@ impl RulesEditor {
         self.raw_values(ui, i);
     }
 
-    fn constraint(&mut self, ui: &mut Ui, i: usize, f: F, labels: f32, mm: bool) {
-        ui.horizontal(|ui| match f {
+    fn constraint(&mut self, ui: &mut Ui, i: usize, f: &F, labels: f32, mm: bool) {
+        ui.horizontal(|ui| match *f {
             F::Len(key, name) => {
                 label(ui, labels, name);
                 self.length(ui, i, key, mm);
