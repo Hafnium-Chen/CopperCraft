@@ -960,8 +960,8 @@ mod tests {
         // Generic edits on other items, and a clear refusal for an unknown property.
         let label = s.run("sch.place.net_label", json!({"sheet": 0, "at": ["1400mil", "1200mil"], "text": "A"})).unwrap()["id"].as_u64().unwrap();
         s.run("sch.set_property", json!({"sheet": 0, "id": label, "name": "text", "value": "B"})).unwrap();
-        let e = s.run("sch.set_property", json!({"sheet": 0, "id": label, "name": "colour", "value": 1})).unwrap_err().to_string();
-        assert!(e.contains("colour") && e.contains("text, angle, at"), "{e}");
+        let e = s.run("sch.set_property", json!({"sheet": 0, "id": label, "name": "flavour", "value": 1})).unwrap_err().to_string();
+        assert!(e.contains("flavour") && e.contains("text, angle, at"), "{e}");
         let text = s.run("sch.place.text", json!({"sheet": 0, "at": [0, 0], "text": "hi"})).unwrap()["id"].as_u64().unwrap();
         s.run("sch.set_property", json!({"sheet": 0, "id": text, "name": "text", "value": "bye"})).unwrap();
         // Fonts: placed with one, changed through set_property, styled only when TrueType.

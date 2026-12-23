@@ -162,7 +162,7 @@ impl Shell {
         for (i, rect) in shown.zip(rects) {
             let (title, body) = rect.split_top_bottom_at_y(rect.top() + TITLE);
             let on = i == self.active;
-            let head = ui.interact(title, ui.id().with(("tile-title", i)), Sense::click());
+            let head = ui.interact(title, ui.scope_id().with(("tile-title", i)), Sense::click());
             ui.painter().rect_filled(title, 0.0, if on { t.accent_soft } else { t.panel_header });
             ui.painter().with_clip_rect(title).text(title.left_center() + vec2(8.0, 0.0), egui::Align2::LEFT_CENTER, &self.docs[i].name, egui::FontId::proportional(12.5), if on { t.text } else { t.text_dim });
             if on {
@@ -171,7 +171,7 @@ impl Shell {
                     self.canvas(ui, over_panel);
                 });
             } else {
-                let resp = ui.interact(body, ui.id().with(("tile", i)), Sense::click_and_drag());
+                let resp = ui.interact(body, ui.scope_id().with(("tile", i)), Sense::click_and_drag());
                 self.tile_picture(ui, body, i);
                 if !over_panel && (head.clicked() || resp.is_pointer_button_down_on()) {
                     show = Some(i);
