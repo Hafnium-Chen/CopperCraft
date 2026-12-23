@@ -838,13 +838,32 @@ impl<'a> Ctx<'a> {
             Layer::MultiLayer => (0..n).collect(),
             l => self.cu_pos(l).into_iter().collect(),
         };
-        for p in positions {
+        // A drill goes through every layer, whether or not the pad has copper there.
+        let slot_len = pad.hole.as_ref().map_or(0, |h| h.slot.map_or(h.diameter, |s| s.max(h.diameter)));
+        for p in 0..n {
+            let has_pad = positions.contains(&p);
+            if !has_pad && pad.hole.is_none() {
+                continue;
+            }
             let (shape, size) = if p + 1 == n && n > 1 { pad.bottom.unwrap_or((pad.shape, pad.size)) } else { (pad.shape, pad.size) };
             let wp = if xf.mirror() { n - 1 - p } else { p };
             let owned = comp.and_then(|c| self.stripped.get(&(c, Some(pad.name.as_str())))).or_else(|| self.stripped.get(&(item.id, None)));
             let barrel = pad.hole.as_ref().filter(|h| h.plated && owned.is_some_and(|l| l.contains(&self.layers[wp])));
-            if let Some(g) = barrel.map(|h| hole_geo(at, angle, h)).or_else(|| pad_geo(at, angle, shape, size)) {
+            if let Some(h) = barrel {
+                self.add(wp, net, hole_geo(at, angle, h), owner, key, true);
+                continue;
+            }
+            // As the Gerber has it: a non-plated pad no bigger than its hole has no copper.
+            let bare = pad.hole.as_ref().is_some_and(|h| !h.plated && size.x <= slot_len && size.y <= h.diameter);
+            if has_pad && !bare && let Some(g) = pad_geo(at, angle, shape, size) {
                 self.add(wp, net, g, owner, key, true);
+            }
+            // Where the pad does not cover the drill, the hole itself is in the way: a plated
+            // one is copper of the pad's net, any other keeps all copper out.
+            if let Some(h) = &pad.hole
+                && (bare || !has_pad || size.x < slot_len || size.y < h.diameter)
+            {
+                self.add(wp, net.filter(|_| h.plated), hole_geo(at, angle, h), owner, key, true);
             }
         }
         if let Some(h) = &pad.hole {
