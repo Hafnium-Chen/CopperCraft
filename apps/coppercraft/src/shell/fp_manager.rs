@@ -158,7 +158,7 @@ impl Shell {
         if m.pick.as_ref().is_none_or(|p| !cands.as_ref().is_ok_and(|c| c.iter().any(|c| &c.part == p))) {
             m.pick = cands.as_ref().ok().and_then(|c| c.first()).map(|c| c.part.clone());
         }
-        super::dialog::window(ctx, "Footprint Manager", super::dialog::Size::Large).id(egui::Id::unique("footprint_manager")).open(&mut open).fade_in(false).show(ctx, |ui| {
+        super::dialog::window(ctx, "Footprint Manager", super::dialog::Size::Large).id(egui::Id::unique("footprint_manager")).open(&mut open).show(ctx, |ui| {
             let w = ui.available_width();
             ui.horizontal_top(|ui| {
                 // Component List.

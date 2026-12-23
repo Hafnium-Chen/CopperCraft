@@ -177,7 +177,7 @@ impl Shell {
         }
         let libs: Vec<(String, String)> = self.session.project.libraries.iter().filter(|l| l.name != "project").map(|l| (l.name.clone(), if l.url.is_empty() { l.path.clone() } else { format!("{} in {}", l.path, l.url) })).collect();
         let (mut open, mut add, mut remove) = (true, false, None);
-        crate::shell::dialog::window(ctx, "Add/Remove Library", crate::shell::dialog::Size::Medium).id(egui::Id::unique("libs_window")).open(&mut open).fade_in(false).show(ctx, |ui| {
+        crate::shell::dialog::window(ctx, "Add/Remove Library", crate::shell::dialog::Size::Medium).id(egui::Id::unique("libs_window")).open(&mut open).show(ctx, |ui| {
             ui.label("Libraries added to this project. Their parts show in the Projects and Components panels.");
             if libs.is_empty() {
                 ui.weak("None yet. The project's own library is always there.");

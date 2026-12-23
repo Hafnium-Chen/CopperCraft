@@ -151,7 +151,7 @@ impl Shell {
         let others: Vec<&(usize, String)> = names.iter().filter(|(i, _)| *i != current).collect();
         let this = names.iter().find(|(i, _)| *i == current).map_or("", |(_, n)| n.as_str());
         let (mut open, mut go) = (true, false);
-        super::dialog::window(ctx, "Show Differences", super::dialog::Size::Small).id(egui::Id::unique("show_differences")).open(&mut open).fade_in(false).show(ctx, |ui| {
+        super::dialog::window(ctx, "Show Differences", super::dialog::Size::Small).id(egui::Id::unique("show_differences")).open(&mut open).show(ctx, |ui| {
             ui.label(format!("Compare {this} with:"));
             let revs = c.revisions.as_ref().ok().filter(|r| !r.is_empty());
             ui.add_enabled_ui(revs.is_some(), |ui| {
