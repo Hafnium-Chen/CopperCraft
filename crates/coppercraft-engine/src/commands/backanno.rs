@@ -103,6 +103,7 @@ cmd!(PCB_COMPONENT_LINK_SET, "pcb.component_link.set", "Link Component", "Tie bo
         let Some(want) = a.schematic.as_deref() else {
             let c = board_mut(s, a.board)?.components.iter_mut().find(|c| c.designator == a.component).ok_or_else(|| Error::Refused(format!("no component {} on the board (update the PCB first)", a.component)))?;
             c.unique_id.clear();
+            c.part.clear();
             return Ok(json!({"component": a.component, "schematic": null}));
         };
         if !board_mut(s, a.board)?.components.iter().any(|c| c.designator == a.component) {
@@ -111,16 +112,17 @@ cmd!(PCB_COMPONENT_LINK_SET, "pcb.component_link.set", "Link Component", "Tie bo
         let Some(existing) = sch_parts(s).into_iter().find(|p| p.0 == want) else {
             return Err(super::channels::no_component(&s.project, want, &format!("no schematic component {want}: use a designator from pcb.component_links")));
         };
+        let key = coppercraft_connect::channels::part_keys(&coppercraft_connect::channels::parts(&s.project)).remove(want).unwrap_or_default();
         if existing.3 {
             // The link names the channel, so only one board part can have it.
             for c in &mut board_mut(s, a.board)?.components {
-                if c.designator == a.component { c.unique_id = existing.1.clone() } else if c.unique_id == existing.1 { c.unique_id.clear() }
+                if c.designator == a.component { (c.unique_id, c.part) = (existing.1.clone(), key.clone()) } else if c.unique_id == existing.1 { c.unique_id.clear(); c.part.clear() }
             }
             return Ok(json!({"component": a.component, "schematic": want, "unique_id": existing.1}));
         }
         let uid = if existing.1.is_empty() { super::sch_audit::unique_letters(s.project.new_id().0) } else { existing.1 };
         edit_sch_parts(s, |c| c.designator == want && c.unique_id != uid, |c| c.unique_id = uid.clone());
-        if let Some(c) = board_mut(s, a.board)?.components.iter_mut().find(|c| c.designator == a.component) { c.unique_id = uid.clone() }
+        if let Some(c) = board_mut(s, a.board)?.components.iter_mut().find(|c| c.designator == a.component) { (c.unique_id, c.part) = (uid.clone(), key) }
         Ok(json!({"component": a.component, "schematic": want, "unique_id": uid}))
     });
 
@@ -297,6 +299,11 @@ cmd!(SCH_UPDATE_FROM_PCB, "sch.update_from_pcb", "Update Schematics in Project",
                 let name = |n: &str| ident.get(n).map_or(String::new(), |i| i.0.clone());
                 changes.push(change("Swap Pins", format!("{drawn}.{spot} and {drawn}.{new}"), format!("{} and {}", name(spot), name(new))));
             }
+        }
+        // A board saved before its parts had keys gets them, now that the names agree.
+        if b.components.iter().any(|c| c.part.is_empty()) {
+            let project = s.project.clone();
+            coppercraft_connect::channels::key_board(&coppercraft_connect::channels::parts(&project), board_mut(s, a.board)?);
         }
         Ok(json!({"changes": changes, "warnings": warnings}))
     });

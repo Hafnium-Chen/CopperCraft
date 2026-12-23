@@ -438,7 +438,7 @@ mod tests {
 
     fn part(designator: &str, at: Point, items: Vec<Item>) -> Component {
         let footprint = Footprint { name: "X".into(), description: String::new(), items, bodies: vec![] };
-        Component { id: Id(0), origin: None, designator: designator.into(), placement: coppercraft_model::geom::BoardPlacement { at, rotation: 0.0, mirror: false }, footprint, params: vec![], unique_id: String::new(), locked: false }
+        Component { part: Default::default(), id: Id(0), origin: None, designator: designator.into(), placement: coppercraft_model::geom::BoardPlacement { at, rotation: 0.0, mirror: false }, footprint, params: vec![], unique_id: String::new(), locked: false }
     }
 
     fn kinds(b: &Board) -> Vec<Kind> {

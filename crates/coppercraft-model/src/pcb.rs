@@ -169,7 +169,13 @@ pub struct BoardOptions {
     /// The font new text and designators take (Preferences > PCB Editor > Defaults in Altium).
     #[serde(default, skip_serializing_if = "TextFont::is_default")]
     pub text_font: TextFont,
+    /// Altium's "Stop when N violations found": how many the check lists (0: all). None is
+    /// [`DEFAULT_MAX_VIOLATIONS`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_violations: Option<usize>,
 }
+
+pub const DEFAULT_MAX_VIOLATIONS: usize = 500;
 
 /// A straight split line from board edge to board edge.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -495,6 +501,11 @@ pub struct Component {
     pub params: Vec<Param>,
     pub unique_id: String,
     pub locked: bool,
+    /// Which schematic part this is: the sheet symbols that lead to its sheet and its item id
+    /// (`12/40:3/17`, or `17` on a top sheet). Update PCB and import set it; it is empty on a
+    /// part that is only on the board. Unlike the designator it never changes under a renumber.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub part: String,
 }
 
 impl Component {

@@ -562,7 +562,7 @@ fn check(name: &'static str, blocking: bool, details: Vec<Value>, fix: &str) -> 
     Check { name, ok: details.is_empty(), blocking, count: details.len(), details: details.into_iter().take(50).collect(), fix: if fix.is_empty() { String::new() } else { fix.into() } }
 }
 
-cmd!(DESIGN_CHECK, "design.check", "Check Design for Fabrication", "One verdict on whether a board can be ordered: outline, ERC, DRC, unrouted connections, parts without an MPN, unnumbered designators, board out of step with the schematic (parts, pad nets, and a value, order number or DNP changed there since the last Update PCB), parts off the board, copper in keepouts, and net lengths against MatchedLengths rules, for net classes and differential pairs (`diff_pairs` lists each routed pair's lengths); it warns when a pair's width or gap differs from the DiffPairsRouting rule or it changes layer without a via pair. `ready` is true when every blocking check passes; each failing check says how to fix it. The part number, value and datasheet checks cover the active variant's alternate parts in place of the parts they replace. As in its BOM, a part number or value the variant gives counts, a Comment stands in for a missing Value, and a part that is not fitted (by the variant or a `DNP` parameter) needs none.", edits: false,
+cmd!(DESIGN_CHECK, "design.check", "Check Design for Fabrication", "One verdict on whether a board can be ordered: outline, ERC, DRC, unrouted connections, parts without an MPN, unnumbered designators, two parts sharing one designator, board out of step with the schematic (parts, pad nets, and a value, order number or DNP changed there since the last Update PCB), parts off the board, copper in keepouts, and net lengths against MatchedLengths rules, for net classes and differential pairs (`diff_pairs` lists each routed pair's lengths); it warns when a pair's width or gap differs from the DiffPairsRouting rule or it changes layer without a via pair. `ready` is true when every blocking check passes; each failing check says how to fix it. The part number, value and datasheet checks cover the active variant's alternate parts in place of the parts they replace. As in its BOM, a part number or value the variant gives counts, a Comment stands in for a missing Value, and a part that is not fitted (by the variant or a `DNP` parameter) needs none.", edits: false,
     example: json!({"board": 0}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -642,6 +642,16 @@ cmd!(DESIGN_CHECK, "design.check", "Check Design for Fabrication", "One verdict 
         checks.push(check("lcsc", false, no_lcsc.iter().map(|c| json!(format!("{}: no LCSC number", named(c, "LCSC")))).collect(), &fix(&no_lcsc, "LCSC", "set the supplier number from jlcpcb.com/parts: sch.set_param {\"name\": \"LCSC\", \"value\": \"C98220\"} on the schematic part, then pcb.update_from_schematic; starter parts get one when placed if a confirmed number is known")));
         checks.push(check("value", false, b.components.iter().filter(|c| ordered(c) && !filled(&built(c), "Value") && !c.designator.starts_with("FID")).map(|c| json!(format!("{}: no Value or Comment, so its BOM line has nothing to check against", c.designator))).collect(), "sch.set_param {\"name\": \"Value\", \"value\": \"10k\"} (or the part name) on the schematic part, then pcb.update_from_schematic"));
         checks.push(check("annotated", true, unann, "sch.tools.annotate {}, then pcb.update_from_schematic"));
+        // Outputs and assemblers tell parts apart by designator. `?` ones are the check above.
+        let mut by_name: BTreeMap<&str, Vec<&pcb::Component>> = BTreeMap::new();
+        for c in b.components.iter().map(|c| &**c).filter(|c| !c.designator.is_empty() && !c.designator.ends_with('?')) {
+            by_name.entry(&c.designator).or_default().push(c);
+        }
+        let shared = by_name.iter().filter(|(_, parts)| parts.len() > 1).map(|(d, parts)| {
+            let each: Vec<String> = parts.iter().map(|c| format!("id {} at ({:.3}, {:.3}) mm on the {}", c.id.0, to_mm(c.placement.at.x), to_mm(c.placement.at.y), if c.bottom() { "bottom" } else { "top" })).collect();
+            json!(format!("{d} is used by {} parts: {}", parts.len(), each.join("; ")))
+        });
+        checks.push(check("unique_designators", true, shared.collect(), "delete the extra copy: edit.delete {\"items\": [{\"id\": <id>, \"in\": \"board\", \"board\": <board>}]}; if a second part is wanted, add it to the schematic with its own designator and run pcb.update_from_schematic"));
 
         // Board against schematic: every part present, every pad on the schematic's net, and the
         // value, order fields and DNP the outputs take from the board not left over from before an edit.
@@ -1116,6 +1126,21 @@ mod tests {
     }
 
     #[test]
+    fn design_check_names_both_parts_that_share_a_designator() {
+        let mut s = Session::default();
+        s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+        s.run("pcb.outline.rect", json!({"a": [0, 0], "b": ["40mm", "20mm"]})).unwrap();
+        let id = s.run("pcb.place.footprint", json!({"part": "RES-0603", "at": ["8mm", "10mm"], "designator": "R1"})).unwrap()["id"].clone();
+        let unique = |s: &mut Session| s.run("design.check", json!({})).unwrap()["checks"].as_array().unwrap().iter().find(|c| c["name"] == "unique_designators").unwrap().clone();
+        assert_eq!(unique(&mut s)["ok"], true);
+        let copy = s.run("edit.copy", json!({"items": [{"id": id, "in": "board", "board": 0}]})).unwrap();
+        s.run("edit.paste_special", json!({"at": ["28mm", "10mm"], "board": 0, "clipboard": copy["clipboard"], "keep_designators": true})).unwrap();
+        let c = unique(&mut s);
+        let said = c["details"][0].as_str().unwrap();
+        assert!(c["blocking"] == true && c["count"] == 1 && said.starts_with("R1 is used by 2 parts") && said.contains("(8.000, 10.000) mm") && said.contains("(28.000, 10.000) mm"), "{c}");
+    }
+
+    #[test]
     fn design_check_reports_each_status_of_one_part_on_its_own_line() {
         let mut s = Session::default();
         s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
@@ -1268,7 +1293,7 @@ mod tests {
                 p.at = pt(0, 0);
             }
             fp.items = (0..4).map(|i| Item { id: coppercraft_model::Id(i as u64 + 1), origin: None, net: None, kind: Kind::Track { layer, a: q[i], b: q[(i + 1) % 4], width: 50_000 } }).chain([pad]).collect();
-            let comp = Component { id: coppercraft_model::Id(9), origin: None, designator: "J1".into(), placement: BoardPlacement { at: pt(mm(5.0), mm(15.0)), rotation: 0.0, mirror: false }, footprint: fp, params: vec![], unique_id: String::new(), locked: false };
+            let comp = Component { part: Default::default(), id: coppercraft_model::Id(9), origin: None, designator: "J1".into(), placement: BoardPlacement { at: pt(mm(5.0), mm(15.0)), rotation: 0.0, mirror: false }, footprint: fp, params: vec![], unique_id: String::new(), locked: false };
             let mut b = Board { outline: outline.clone(), components: vec![comp.into()], ..Default::default() };
             assert_eq!(super::edge_connectors(&b), Vec::<serde_json::Value>::new(), "{layer:?}");
             // Moved in, it is still reported.
@@ -1288,7 +1313,7 @@ mod tests {
         let outline: Vec<Edge> = (0..4).map(|i| Edge::Line { a: c[i], b: c[(i + 1) % 4] }).collect();
         let mut bad = vec![];
         for part in coppercraft_parts::builtin() {
-            let comp = Component { id: coppercraft_model::Id(1), origin: None, designator: "U1".into(), placement: BoardPlacement { at: pt(mm(30.0), mm(30.0)), rotation: 0.0, mirror: false }, footprint: part.footprint.clone(), params: vec![], unique_id: String::new(), locked: false };
+            let comp = Component { part: Default::default(), id: coppercraft_model::Id(1), origin: None, designator: "U1".into(), placement: BoardPlacement { at: pt(mm(30.0), mm(30.0)), rotation: 0.0, mirror: false }, footprint: part.footprint.clone(), params: vec![], unique_id: String::new(), locked: false };
             let b = Board { outline: outline.clone(), components: vec![comp.into()], rules: coppercraft_model::rules::RuleSet::starter().rules, ..Default::default() };
             for v in coppercraft_drc::check_rules(&b, &b.rules) {
                 bad.push(format!("{}: {:?} {}", part.id, v.kind, v.message));

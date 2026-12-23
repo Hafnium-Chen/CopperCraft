@@ -36,6 +36,9 @@ fn usb_hub_goes_to_altium_and_back() {
     let said = imported["warnings"].as_array().unwrap().iter().filter_map(Value::as_str).find(|w| w.contains("library.import.altium")).expect("no library warning").to_string();
     assert!(said.contains("USB2514B"), "{said}");
     assert!(back.library.get("USB2514B").is_none());
+    // Every board part says which schematic part it is.
+    let keys = coppercraft_connect::channels::part_keys(&coppercraft_connect::channels::parts(&back.project));
+    assert!(back.project.boards[0].components.iter().all(|c| keys.get(&c.designator) == Some(&c.part)));
     back.run("project.save", json!({"path": root.join("back/back.ccprj")})).unwrap();
     back.run("library.import.altium", json!({"files": dir.join(prj)})).unwrap();
     assert!(back.library.get("USB2514B").is_some());
