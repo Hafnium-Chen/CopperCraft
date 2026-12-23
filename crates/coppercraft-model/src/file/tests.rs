@@ -13,7 +13,7 @@ pub fn scratch(tag: &str) -> PathBuf {
 }
 
 fn component(id: u64, designator: &str, x: i64) -> pcb::Component {
-    pcb::Component {
+    pcb::Component { part: Default::default(),
         id: Id(id),
         origin: None,
         designator: designator.into(),
