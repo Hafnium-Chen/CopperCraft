@@ -25,7 +25,6 @@ coppercraft-vcs = { path = "../coppercraft-vcs" }
 coppercraft-altium-import = { path = "../coppercraft-altium-import" }
 serde.workspace = true
 serde_json.workspace = true
-thiserror.workspace = true
 tempfile = "3"
 jiff = "1"
 i_overlay = "9.3"
