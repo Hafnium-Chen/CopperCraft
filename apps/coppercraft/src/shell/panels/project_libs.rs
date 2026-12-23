@@ -133,6 +133,12 @@ impl Shell {
             let library = if mine.contains(p.id.as_str()) { "" } else if let Some((l, _)) = s.pinned.get(&p.id) { l } else { continue };
             parts.entry(library).or_default().insert(&p.id, row(p, false));
         }
+        // A library's record of a built-in part is not loaded a second time.
+        for (id, (library, _)) in s.pinned.iter().filter(|(id, _)| !mine.contains(id.as_str())) {
+            if let Some(p) = s.library.get(id) {
+                parts.entry(library).or_default().entry(&p.id).or_insert_with(|| row(p, false));
+            }
+        }
         for p in s.editing.iter().filter(|p| !footprint::is_footprint(&p.id) && s.library.get(&p.id).is_none()) {
             parts.entry("").or_default().insert(&p.id, row(p, true));
         }

@@ -607,8 +607,7 @@ mod tests {
             let mut p = base.clone();
             p.footprint.name = n.to_string();
             p.model3d.clear();
-            p.footprint.bodies.truncate(1);
-            p.footprint.bodies[0].file = u8::from(*n == "A:B").to_string();
+            p.footprint.bodies = vec![coppercraft_model::pcb::Body { file: u8::from(*n == "A:B").to_string(), ..coppercraft_model::pcb::Body::for_model(vec![], None) }];
             p
         }).collect();
         let models = ["one", "two"].map(|b| (b.to_string(), b.as_bytes().to_vec()));
