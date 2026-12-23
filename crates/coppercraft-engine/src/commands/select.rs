@@ -219,7 +219,7 @@ fn document(s: &Session, a: &A) -> Result<Doc> {
         (None, Some(i)) => Err(Error::Refused(format!("no board {i}"))),
         (None, None) => match a.item.or_else(|| s.selection.first().copied()) {
             Some(Sel::Sheet { sheet, .. }) => Ok(Doc::Sheet(sheet)),
-            Some(Sel::Board { board, .. }) => Ok(Doc::Board(board)),
+            Some(Sel::Board { board, .. } | Sel::Part { board, .. }) => Ok(Doc::Board(board)),
             None if !s.project.sheets.is_empty() => Ok(Doc::Sheet(0)),
             None if !s.project.boards.is_empty() => Ok(Doc::Board(0)),
             None => Err(Error::Refused("there is no sheet or board".into())),

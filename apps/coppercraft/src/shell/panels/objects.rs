@@ -72,13 +72,20 @@ fn sch_prop(key: &str) -> Option<&'static str> {
     })
 }
 
+/// Pad shapes: the shape, its name in commands and its name on screen.
+const SHAPES: [(pcb::PadShape, &str, &str); 4] = [(pcb::PadShape::Round, "round", "Round"), (pcb::PadShape::Rect, "rect", "Rectangular"), (pcb::PadShape::Octagon, "octagon", "Octagonal"), (pcb::PadShape::RoundRect(25), "roundrect", "Rounded Rectangle")];
+
+/// A pad shape's name on screen.
+pub(in crate::shell) fn shape_name(now: pcb::PadShape) -> &'static str {
+    SHAPES.iter().find(|(s, ..)| std::mem::discriminant(s) == std::mem::discriminant(&now)).map_or("", |s| s.2)
+}
+
 
 /// A pad shape drop-down. Gives the picked shape's command name, or "" for `none`, the entry
 /// that means the pad has no shape of its own here.
 pub(super) fn shape_combo(ui: &mut Ui, salt: &str, now: Option<pcb::PadShape>, none: Option<&str>) -> Option<&'static str> {
-    let names = [(pcb::PadShape::Round, "round", "Round"), (pcb::PadShape::Rect, "rect", "Rectangular"), (pcb::PadShape::Octagon, "octagon", "Octagonal"), (pcb::PadShape::RoundRect(25), "roundrect", "Rounded Rectangle")];
     let is = |s: pcb::PadShape| now.is_some_and(|n| std::mem::discriminant(&s) == std::mem::discriminant(&n));
-    let shown = names.iter().find(|n| is(n.0)).map_or(none.unwrap_or_default(), |n| n.2);
+    let shown = SHAPES.iter().find(|n| is(n.0)).map_or(none.unwrap_or_default(), |n| n.2);
     let mut picked = None;
     egui::ComboBox::from_id_salt(salt).selected_text(shown).show_ui(ui, |ui| {
         if let Some(label) = none
@@ -87,7 +94,7 @@ pub(super) fn shape_combo(ui: &mut Ui, salt: &str, now: Option<pcb::PadShape>, n
         {
             picked = Some("");
         }
-        for (s, key, label) in names {
+        for (s, key, label) in SHAPES {
             if ui.selectable_label(is(s), label).clicked() && !is(s) {
                 picked = Some(key);
             }

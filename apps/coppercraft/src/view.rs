@@ -1287,7 +1287,7 @@ fn placed_kind(c: &pcb::Component, k: &pcb::Kind, copper: usize, special: bool) 
     k
 }
 
-fn layer_of(k: &pcb::Kind) -> pcb::Layer {
+pub fn layer_of(k: &pcb::Kind) -> pcb::Layer {
     match k {
         pcb::Kind::Track { layer, .. } | pcb::Kind::Arc { layer, .. } | pcb::Kind::Fill { layer, .. } | pcb::Kind::Region { layer, .. } => *layer,
         pcb::Kind::Via(_) => pcb::Layer::MultiLayer,
@@ -2120,11 +2120,26 @@ pub fn board_item_outline(b: &pcb::Board, id: u64, min_r: Coord) -> Option<Vec<V
         let rings = shape::component_rings(c, min_r);
         return (!rings.is_empty()).then_some(rings);
     }
-    let i = b.items.iter().find(|i| i.id.0 == id)?;
-    match &i.kind {
+    kind_outline(&b.items.iter().find(|i| i.id.0 == id)?.kind, min_r)
+}
+
+/// [`board_item_outline`] for one primitive, as placed on the board.
+pub fn kind_outline(k: &pcb::Kind, min_r: Coord) -> Option<Vec<Vec<Point>>> {
+    match k {
         pcb::Kind::Text(t) => Some(vec![text_ring(t)]),
         k => shape::item_rings(k, min_r),
     }
+}
+
+/// Part `id` and one primitive of its footprint, as it lies on the board with its words filled in.
+pub fn part_item(b: &pcb::Board, id: u64, item: u64) -> Option<(&pcb::Component, pcb::Kind)> {
+    let c = b.components.iter().find(|c| c.id.0 == id)?;
+    let i = c.footprint.items.iter().find(|i| i.id.0 == item)?;
+    let mut k = placed_kind(c, &i.kind, b.stack.copper_count(), true);
+    if let pcb::Kind::Pad(p) = &mut k {
+        p.net = p.net.or(i.net);
+    }
+    Some((c, k))
 }
 
 /// A text's box turned with it, not the axis-aligned box of the turned glyphs.

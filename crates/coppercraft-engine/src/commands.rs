@@ -431,7 +431,35 @@ fn targets(s: &Session, t: Targets) -> Result<Vec<Sel>> {
     if items.is_empty() {
         return Err(Error::Refused("nothing selected".into()));
     }
-    Ok(items)
+    // What is inside a part that is itself in the list goes with the part.
+    let whole = |x: &Sel| matches!(*x, Sel::Part { board, id, .. } if items.contains(&Sel::Board { board, id }));
+    Ok(items.iter().copied().filter(|x| !whole(x)).collect())
+}
+
+/// The placed part and the footprint primitive that `Sel::Part { board, id, item }` names.
+pub(crate) fn part_item(s: &Session, board: usize, id: u64, item: u64) -> Result<(&pcb::Component, &pcb::Item)> {
+    let b = s.project.boards.get(board).ok_or_else(|| Error::Refused(format!("no board {board}")))?;
+    let c = b.components.iter().find(|c| c.id == Id(id)).ok_or_else(|| Error::Refused(format!("no component {id} on board {board} (inspect.list lists them)")))?;
+    let i = c.footprint.items.iter().find(|i| i.id == Id(item)).ok_or_else(|| Error::Refused(format!("{} has no item {item} in its footprint", c.designator)))?;
+    Ok((c, i))
+}
+
+/// The same primitive as it lies on the board.
+pub(crate) fn part_kind(s: &Session, board: usize, id: u64, item: u64) -> Result<pcb::Kind> {
+    let (c, i) = part_item(s, board, id, item)?;
+    let last = (s.project.boards[board].stack.copper_count().max(2) - 1) as u8;
+    Ok(convert::placed(&i.kind, &c.placement.xf(), last, &c.designator))
+}
+
+/// Why something inside a part cannot be changed on its own.
+pub(crate) fn owned(c: &pcb::Component, k: &pcb::Kind) -> Error {
+    let d = &c.designator;
+    let what = match k {
+        pcb::Kind::Pad(p) => format!("pad {} of {d}", p.name),
+        pcb::Kind::Text(t) => format!("the text {} of {d}", t.text.replace(".Designator", d)),
+        _ => format!("this part of {d}"),
+    };
+    Error::Refused(format!("{what} belongs to its footprint: select {d} itself, or change the footprint in its library and update the PCB"))
 }
 
 cmd!(EDIT_DELETE, "edit.delete", "Delete", "Delete `items`, or the selection.", edits: true,
@@ -453,6 +481,10 @@ cmd!(EDIT_DELETE, "edit.delete", "Delete", "Delete `items`, or the selection.", 
                     b.items.retain(|i| i.id != Id(id));
                     b.components.retain(|c| c.id != Id(id));
                     n += before - b.items.len() - b.components.len();
+                }
+                Sel::Part { board, id, item } => {
+                    let (c, i) = part_item(s, board, id, item)?;
+                    return Err(owned(c, &i.kind));
                 }
             }
         }
@@ -551,18 +583,23 @@ fn anchor(s: &Session, sel: Sel) -> Option<Point> {
         Sel::Sheet { sheet, id } => s.project.sheets.get(sheet)?.items.iter().find(|i| i.id == Id(id)).map(|i| sch_anchor(i)),
         Sel::Board { board, id } => {
             let b = s.project.boards.get(board)?;
-            b.components.iter().find(|c| c.id == Id(id)).map(|c| c.placement.at).or_else(|| b.items.iter().find(|i| i.id == Id(id)).map(|i| match &i.kind {
-                pcb::Kind::Track { a, .. } => *a,
-                pcb::Kind::Arc { arc, .. } => arc.centre,
-                pcb::Kind::Via(v) => v.at,
-                pcb::Kind::Pad(p) => p.at,
-                pcb::Kind::Fill { a, .. } => *a,
-                pcb::Kind::Text(t) => t.at,
-                pcb::Kind::Region { polygon, .. } => polygon.bbox().centre(),
-                pcb::Kind::Pour(p) => p.outline.first().copied().unwrap_or_default(),
-                pcb::Kind::Dimension(d) => d.anchor(),
-            }))
+            b.components.iter().find(|c| c.id == Id(id)).map(|c| c.placement.at).or_else(|| b.items.iter().find(|i| i.id == Id(id)).map(|i| pcb_anchor(&i.kind)))
         }
+        Sel::Part { board, id, item } => part_kind(s, board, id, item).ok().map(|k| pcb_anchor(&k)),
+    }
+}
+
+fn pcb_anchor(k: &pcb::Kind) -> Point {
+    match k {
+        pcb::Kind::Track { a, .. } => *a,
+        pcb::Kind::Arc { arc, .. } => arc.centre,
+        pcb::Kind::Via(v) => v.at,
+        pcb::Kind::Pad(p) => p.at,
+        pcb::Kind::Fill { a, .. } => *a,
+        pcb::Kind::Text(t) => t.at,
+        pcb::Kind::Region { polygon, .. } => polygon.bbox().centre(),
+        pcb::Kind::Pour(p) => p.outline.first().copied().unwrap_or_default(),
+        pcb::Kind::Dimension(d) => d.anchor(),
     }
 }
 
@@ -635,6 +672,19 @@ pub(crate) fn transform(s: &mut Session, sel: Sel, f: &dyn Fn(Point) -> Point, t
                 pcb::Kind::Dimension(d) => d.map(f, turn),
             }
         }
+        Sel::Part { board, id, item } => {
+            // A part's texts move on their own; the rest of its footprint does not.
+            let (c, i) = part_item(s, board, id, item)?;
+            if !matches!(i.kind, pcb::Kind::Text(_)) {
+                return Err(owned(c, &i.kind));
+            }
+            let pl = c.placement;
+            let texts = board_mut(s, board)?.components.iter_mut().filter(|c| c.id == Id(id)).flat_map(|c| &mut c.footprint.items);
+            for t in texts.filter(|i| i.id == Id(item)).filter_map(|i| if let pcb::Kind::Text(t) = &mut i.kind { Some(t) } else { None }) {
+                t.at = pl.unapply(f(pl.apply(t.at)));
+                t.angle = (t.angle + if pl.mirror { -turn } else { turn }).rem_euclid(360.0);
+            }
+        }
     }
     Ok(())
 }
@@ -680,6 +730,7 @@ fn reflect(s: &mut Session, sel: Sel, f: &dyn Fn(Point) -> Point, swap_x: bool) 
             Some(pcb::Kind::Pad(p)) => p.angle = (360.0 - p.angle).rem_euclid(360.0),
             _ => {}
         },
+        Sel::Part { .. } => {}
     }
     Ok(())
 }

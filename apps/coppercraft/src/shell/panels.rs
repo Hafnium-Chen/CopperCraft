@@ -19,6 +19,7 @@ pub(in crate::shell) mod part_text;
 mod query;
 mod schfilter;
 mod schprops;
+pub(super) use objects::shape_name;
 pub(super) use schprops::justify_pick;
 mod stack;
 mod stack_draw;

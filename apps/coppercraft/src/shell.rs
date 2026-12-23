@@ -70,6 +70,7 @@ mod font_pick;
 mod areas;
 mod board_edit;
 mod board_props;
+mod part_item;
 mod boxsel;
 mod sch_filter;
 mod sel_filter;

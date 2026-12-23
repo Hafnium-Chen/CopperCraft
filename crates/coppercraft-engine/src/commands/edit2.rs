@@ -71,7 +71,7 @@ pub(super) fn collect(s: &Session, items: &[Sel]) -> Result<Clip> {
     for &sel in items {
         let kind = match sel {
             Sel::Sheet { .. } => "sheet",
-            Sel::Board { .. } => "board",
+            Sel::Board { .. } | Sel::Part { .. } => "board",
         };
         if clip.kind.is_empty() {
             clip.kind = kind.into();
@@ -95,6 +95,10 @@ pub(super) fn collect(s: &Session, items: &[Sel]) -> Result<Clip> {
                     name_nets(&mut i, b, &mut clip.nets);
                     clip.board_items.push(i);
                 }
+            }
+            Sel::Part { board, id, item } => {
+                let (c, i) = super::part_item(s, board, id, item)?;
+                return Err(super::owned(c, &i.kind));
             }
         }
         if let Some(r) = extent(s, sel) {
@@ -237,7 +241,7 @@ pub(super) fn pasted(mut reply: Value, warning: Option<&str>) -> Value {
 fn index_of(sels: &[Sel]) -> usize {
     match sels.first() {
         Some(Sel::Sheet { sheet, .. }) => *sheet,
-        Some(Sel::Board { board, .. }) => *board,
+        Some(Sel::Board { board, .. } | Sel::Part { board, .. }) => *board,
         None => 0,
     }
 }
@@ -302,6 +306,7 @@ pub(super) fn extent(s: &Session, sel: Sel) -> Option<Rect> {
             let Some(item) = b.items.iter().find(|i| i.id == Id(id)) else { return Some(Rect::new(at, at)) };
             Some(kind_box(&item.kind))
         }
+        Sel::Part { board, id, item } => super::part_kind(s, board, id, item).ok().map(|k| kind_box(&k)),
     }
 }
 

@@ -214,6 +214,8 @@ A project imported by an older version keeps the pin's own name: import it again
    Text is the single-line stroke font unless you give `"font": "Inter"`, `"JetBrains Mono"` or `"Liberation Sans"` (filled TrueType; Liberation Sans has Arial's widths,
    with `"bold"` / `"italic"`; its height is the whole letter cell, so capitals come out about 60% of it).
    `pcb.board.options {"text_font": "Inter"}` makes a font the board's default for new text.
+   One pad, line or text inside a placed part is `{"in": "part", "board": 0, "id": <the part's id>, "item": <its id in the footprint>}`
+   in a selection. A pad or line there belongs to the footprint: change it in the library, then update the PCB.
    After placing, `pcb.designators.tidy {"board": 0}` moves every designator to the nearest clear spot outside its courtyard
    (above, right, below, left, then the corners and along each side, up to 3 mm out, reading upwards where only that fits),
    off other parts' courtyards and pads, routing, other designators and the edge; `no_room` lists any it could not place

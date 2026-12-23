@@ -90,7 +90,7 @@ impl Shell {
                         coppercraft_model::sch::Kind::Component(c) => Some(c.designator.clone()),
                         _ => None,
                     }),
-                    coppercraft_engine::Sel::Board { board, id } => p.boards.get(board)?.components.iter().find(|c| c.id.0 == id).map(|c| c.designator.clone()),
+                    coppercraft_engine::Sel::Board { board, id } | coppercraft_engine::Sel::Part { board, id, .. } => p.boards.get(board)?.components.iter().find(|c| c.id.0 == id).map(|c| c.designator.clone()),
                 }).collect();
                 ds.dedup();
                 if ds.is_empty() {
