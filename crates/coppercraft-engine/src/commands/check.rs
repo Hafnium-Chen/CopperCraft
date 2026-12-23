@@ -284,20 +284,20 @@ fn erc_marked(p: &Project, honour_markers: bool) -> Vec<ErcViolation> {
             near.dedup();
             near.retain(|&i| points.windows(2).any(|w| distance_to_segment(here[i].1.at, w[0], w[1]) < 1.0));
             let ends = |i: usize| points.iter().any(|v| v.distance(here[i].1.at) <= WIRE_REACH);
-            // A bigger part's pins the wire runs past join its net too. Pins it ends on, and pins that
-            // share a name (a row of GND), are meant.
+            // A bigger part's pins the wire runs past join its net too. Pins it ends on, pins a marker
+            // waives, and pins that share a name (a row of GND), are meant.
             for part in near.chunk_by(|&x, &y| here[x].0.0 == here[y].0.0) {
                 let d = &here[part[0]].0.0;
-                let over: Vec<_> = part.iter().filter(|&&i| !ends(i)).map(|&i| here[i]).collect();
+                let over: Vec<_> = part.iter().filter(|&&i| !ends(i) && !waived_pin(here[i].1, "wire_over_pin")).map(|&i| here[i]).collect();
                 let one_name = part.len() > 1 && !here[part[0]].1.name.is_empty() && part.iter().all(|&i| here[i].1.name == here[part[0]].1.name);
-                if over.is_empty() || one_name || pins.keys().filter(|k| k.0 == *d).count() < 3 || over.iter().any(|(_, pi)| waived_pin(pi, "wire_over_pin")) {
+                if over.is_empty() || one_name || pins.keys().filter(|k| k.0 == *d).count() < 3 {
                     continue;
                 }
                 let names: Vec<String> = over.iter().map(|((_, n), _)| format!("{d}.{n}")).collect();
                 let (names, first) = (names.join(", "), over[0]);
                 let net = netlist.net_of(d, &first.0.1).unwrap_or("its net");
                 let items = std::iter::once(SchRef { sheet: si, id: item.id.0, pin: None }).chain(over.iter().map(|((_, n), pi)| pref(d, n, pi))).collect();
-                out.push(ErcViolation { kind: "wire_over_pin", severity: "warning", message: format!("a wire runs over {names} without ending there, which joins {} to net {net}", if over.len() == 1 { "it" } else { "them" }), fix: format!("move the wire clear of {names} (sch.connect detours on its own), or give it a corner on each pin that belongs on {net} (sch.wire.vertex with split: true)"), at: Some(first.1.at), items });
+                out.push(ErcViolation { kind: "wire_over_pin", severity: "warning", message: format!("a wire runs over {names} without ending there, which joins {} to net {net}", if over.len() == 1 { "it" } else { "them" }), fix: format!("move the wire clear of {names} (sch.connect detours on its own), or give it a corner on each pin that belongs on {net} (sch.wire.vertex with split: true, `index` the segment that crosses the pin, counted from 0, and `to` the pin's end)"), at: Some(first.1.at), items });
             }
             for (i, &x) in near.iter().enumerate() {
                 let ((d, a), pa) = here[x];

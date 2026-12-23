@@ -1391,4 +1391,27 @@ mod tests {
         let (gaps, below) = gaps_and_height(&mut shell, &ctx, 1000.0, "right.below");
         assert!(filled(&gaps) && below < 60.0, "gaps {gaps:?}, below {below}");
     }
+
+    /// The host's own header and footer bands stay off: with them Sheet Properties starts with a
+    /// blank band, and the last row of a text's Properties (Autoposition) is cut off.
+    #[test]
+    fn a_docked_panels_body_starts_under_its_tabs() {
+        let ctx = egui::Context::default();
+        let mut shell = Shell::new(&ctx, None);
+        shell.active = shell.docs.iter().position(|d| d.kind == DocKind::Schematic).unwrap();
+        let mut drawn = vec![];
+        for _ in 0..3 {
+            let screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 1000.0)));
+            let mut out = ctx.run_ui(egui::RawInput { screen_rect, ..Default::default() }, |ui| shell.docks(ui, |_, _, _, _| {}));
+            out.textures_delta.clear();
+            drawn = out.shapes;
+        }
+        let words = super::super::popout::fake::text(&drawn);
+        let first = words.iter().find(|w| w.0 == "Nothing selected").expect("Sheet Properties is on screen").1;
+        let frame = shell.docking.as_ref().unwrap().host.frame().unwrap();
+        let card = frame.layout.sections.iter().find(|s| egui_rect(s.outer).contains(first.center())).unwrap();
+        let gap = first.top() - egui_rect(card.header).bottom();
+        // The sheet's name stands above this line, with 16 points over it.
+        assert!((20.0..50.0).contains(&gap), "gap {gap}");
+    }
 }

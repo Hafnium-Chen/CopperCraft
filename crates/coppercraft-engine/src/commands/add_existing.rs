@@ -138,7 +138,27 @@ pub fn merge(p: &mut Project, mut inc: Project) -> usize {
     renumbered
 }
 
-cmd!(PROJECT_ADD_EXISTING, "project.add_existing_to_project", "Add Existing to Project", "Add the sheets and boards of another CopperCraft file (`path`: a .ccsch, .ccpcb, .ccprj or .cclib) to this project. They are copied in and saved with this project; the file itself is left alone. A .cclib is a parts library: it is listed in the project (as library.add does) and read where it is, not copied. Ids and names this project already uses are renumbered or renamed (Power becomes Power 2).", edits: true,
+/// What `inc` has that `merge` does not bring into `p`, one line each: what it is, by name, and
+/// how to have it here too. What `p` already has the same is not listed.
+fn left_out(p: &Project, inc: &Project) -> Vec<String> {
+    let line = |what: &str, names: Vec<&str>, fix: &str| (!names.is_empty()).then(|| format!("{what} left out: {}; {fix}", names.join(", ")));
+    let params = inc.params.iter().filter(|x| !x.value.is_empty() && coppercraft_model::param(&p.params, &x.name) != Some(&x.value));
+    // "project" is each project's own library, written beside it when it is saved.
+    let libraries = inc.libraries.iter().filter(|l| l.name != "project" && !p.libraries.contains(l));
+    let templates = inc.templates.iter().filter(|t| !p.templates.contains(t));
+    [
+        line("variants", inc.variants.iter().map(|v| v.name.as_str()).collect(), "make them here with project.variant.add and mark their parts with project.variant.fit"),
+        line("project parameters", params.map(|x| x.name.as_str()).collect(), "this project keeps its own; set them with sch.sheet.template.apply `params`"),
+        line("company logo", if inc.logo.is_empty() || inc.logo == p.logo { vec![] } else { vec!["logo.png"] }, "set it here with project.logo"),
+        line("libraries", libraries.map(|l| l.name.as_str()).collect(), "the parts already placed came along; list them here with library.add"),
+        line("sheet templates", templates.map(|t| t.name.as_str()).collect(), "copy their .ccsheet files into this project's templates folder"),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
+}
+
+cmd!(PROJECT_ADD_EXISTING, "project.add_existing_to_project", "Add Existing to Project", "Add the sheets and boards of another CopperCraft file (`path`: a .ccsch, .ccpcb, .ccprj or .cclib) to this project. They are copied in and saved with this project; the file itself is left alone. A .cclib is a parts library: it is listed in the project (as library.add does) and read where it is, not copied. Ids and names this project already uses are renumbered or renamed (Power becomes Power 2). Another project's variants, parameters, company logo, libraries and sheet templates do not come along: `warnings` in the result names what was left out and how to have it here.", edits: true,
     example: json!({"path": "/path/to/other/Power.ccsch"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -162,11 +182,12 @@ cmd!(PROJECT_ADD_EXISTING, "project.add_existing_to_project", "Add Existing to P
             return Err(Error::Refused(format!("{} has no sheets or boards to add", file.display())));
         }
         let (s0, b0) = (s.project.sheets.len(), s.project.boards.len());
+        let warnings = left_out(&s.project, &inc);
         let renumbered = merge(&mut s.project, inc);
         let sheets: Vec<usize> = (s0..s.project.sheets.len()).collect();
         let boards: Vec<usize> = (b0..s.project.boards.len()).collect();
         let names: Vec<&str> = s.project.sheets[s0..].iter().map(|d| d.name.as_str()).chain(s.project.boards[b0..].iter().map(|d| d.name.as_str())).collect();
-        Ok(json!({"sheets": sheets, "boards": boards, "names": names, "renumbered": renumbered}))
+        Ok(json!({"sheets": sheets, "boards": boards, "names": names, "renumbered": renumbered, "warnings": warnings}))
     });
 
 #[cfg(test)]

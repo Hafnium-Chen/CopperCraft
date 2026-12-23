@@ -380,8 +380,6 @@
   {"command": "sch.place.text", "params": {"sheet": 0, "at": ["9700mil", "3400mil"], "text": "Each name matches a hub pin. R12 sets the USB bias current."}},
   {"command": "sch.place.text", "params": {"sheet": 0, "at": ["600mil", "500mil"], "text": "J1 5.1k to GND: upstream (device). J2-J5 56k to VBUS: downstream (host)."}},
   {"command": "sch.labels.tidy", "params": {"sheet": 0}},
-  {"command": "sch.label.move", "params": {"designator": "U1", "dx": "600mil", "dy": "-1850mil"}},
-  {"command": "sch.label.move", "params": {"designator": "U1", "which": "comment", "dx": "600mil", "dy": "-1850mil"}},
   {"command": "sch.set_param", "params": {"designator": "C1", "name": "MPN", "value": "CL10C180JB8NNNC"}},
   {"command": "sch.set_param", "params": {"designator": "C1", "name": "LCSC", "value": "C1647"}},
   {"command": "sch.set_param", "params": {"designator": "C2", "name": "MPN", "value": "CL10C180JB8NNNC"}},

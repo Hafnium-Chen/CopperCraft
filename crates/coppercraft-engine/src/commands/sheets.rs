@@ -621,6 +621,9 @@ cmd!(SCH_SET_PROPERTY, "sch.set_property", "Set Property", "Change one property 
                     let now = super::sch_anchor(item);
                     let d = if axis == "x" { pt(to - now.x, 0) } else { pt(0, to - now.y) };
                     super::transform(s, target, &|p| p + d, 0.0)?;
+                } else if let ("width" | "height", sch::Kind::SheetSymbol(_) | sch::Kind::HarnessConnector(_)) = (axis.as_str(), &item.kind) {
+                    let len = Some(val::<Len>(&axis, value)?.0);
+                    super::resize::to_size(s, (sheet, id), Default::default(), if axis == "width" { (len, None) } else { (None, len) })?;
                 } else if axis == "designator" && matches!(&item.kind, sch::Kind::Component(_)) {
                     let name = value.as_str().map_or_else(|| value.to_string(), str::to_string);
                     super::rename_sch_component(s, sheet, id, &name)?;
@@ -677,16 +680,12 @@ fn set_one(item: &mut sch::Item, name: &str, val_: &Value) -> Result<()> {
             sch::Kind::SheetSymbol(x) => match key.as_str() {
                 "name" => x.name = val("name", val_)?,
                 "file" => x.file = val("file", val_)?,
-                "width" => x.size.x = val::<Len>("width", val_)?.0,
-                "height" => x.size.y = val::<Len>("height", val_)?.0,
                 "at" => x.at = at_of(val_)?,
                 _ => return Err(unknown("sheet symbol", "name, file, width, height, at")),
             },
             sch::Kind::HarnessConnector(c) => match key.as_str() {
                 "type" | "name" | "type_name" | "text" => c.type_name = val("type", val_)?,
                 "side" => c.side = val("side", val_)?,
-                "width" => c.size.x = val::<Len>("width", val_)?.0,
-                "height" => c.size.y = val::<Len>("height", val_)?.0,
                 "at" => c.at = at_of(val_)?,
                 "rename_entry" => {
                     let (from, to): (String, String) = val("rename_entry", val_)?;
