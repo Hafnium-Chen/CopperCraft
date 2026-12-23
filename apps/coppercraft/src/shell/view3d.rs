@@ -508,7 +508,7 @@ impl Shell {
         if timing {
             let ms = started.elapsed().as_secs_f64() * 1000.0;
             let n = b3.pieces.iter().map(|p| p.mesh.triangles.len()).sum::<usize>();
-            let gpu = s.on.get(&view).and_then(|v| Some(v.picture.gpu_bytes() >> 20)).unwrap_or(0);
+            let gpu = s.on.get(&view).map_or(0, |v| v.picture.gpu_bytes() >> 20);
             if let Some(v) = s.on.get_mut(&view).filter(|v| !v.framed) {
                 v.framed = true;
                 eprintln!("3d-timing first frame {:.2} ms after the view opened", v.opened.map_or(0.0, |o| o.elapsed().as_secs_f64() * 1000.0));
