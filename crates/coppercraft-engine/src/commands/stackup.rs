@@ -335,7 +335,7 @@ pub(super) fn renumber(b: &mut pcb::Board, m: usize) -> Result<()> {
     }
     if let Some(i) = gone.iter().min() {
         let name = b.stack.layers.iter().find(|s| s.layer == Some(pcb::Layer::Copper(*i as u8))).map(|s| s.name.clone()).unwrap_or_else(|| format!("copper layer {i}"));
-        return Err(Error::Refused(format!("{} items (tracks, vias, pours) use {name}, which a {m}-layer stack drops: delete or move them first (restore shelved pours to reach them)", gone.len())));
+        return Err(Error::Refused(format!("{} items (tracks, vias, pours) use {name}, which a {m}-layer stack drops: delete or move them first (unshelve shelved pours to reach them)", gone.len())));
     }
     // Removed pad shapes are on inner layers. One whose layer is dropped, or becomes the new
     // bottom, is forgotten: the pad there is a full one.

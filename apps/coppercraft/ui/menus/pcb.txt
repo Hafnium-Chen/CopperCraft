@@ -441,8 +441,8 @@ Tools
     Repour All                                  pcb.tools.repour_all
     Repour Modified                             pcb.tools.polygon_pours.repour_modified
     Shelve Selected                             pcb.tools.polygon_pours.shelve_selected
-    Restore Selected                            pcb.tools.polygon_pours.restore_selected
-    Restore All Polygons                        pcb.tools.polygon_pours.restore_all_polygons
+    Unshelve Selected                           pcb.tools.polygon_pours.restore_selected
+    Unshelve All Polygons                       pcb.tools.polygon_pours.restore_all_polygons
     Shelve All Polygons                         pcb.tools.polygon_pours.shelve_all_polygons
   Outline Selected Objects                      pcb.tools.outline_selected_objects
   Conversion                                    pcb.tools.conversion
