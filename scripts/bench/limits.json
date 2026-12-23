@@ -1,0 +1,150 @@
+{
+ "slower": 0.2,
+ "steps": {
+  "Start the app": {
+   "floor": 150
+  },
+  "Open a large project": {
+   "floor": 300
+  },
+  "Board: pan and zoom, median frame": {
+   "floor": 4
+  },
+  "Board: pan and zoom, 95% of frames under": {
+   "floor": 4,
+   "budget": 16.7,
+   "known": 33
+  },
+  "Board: click, median frame": {
+   "floor": 5
+  },
+  "Board: click, 95% of frames under": {
+   "floor": 6,
+   "budget": 16.7,
+   "known": 63
+  },
+  "Board: click, longest": {
+   "floor": 10,
+   "budget": 100
+  },
+  "Board: drag, median frame": {
+   "floor": 25
+  },
+  "Board: drag, 95% of frames under": {
+   "floor": 25,
+   "budget": 16.7,
+   "known": 330
+  },
+  "Sheet: pan and zoom, median frame": {
+   "floor": 3
+  },
+  "Sheet: pan and zoom, 95% of frames under": {
+   "floor": 3,
+   "budget": 16.7
+  },
+  "Sheet: click, median frame": {
+   "floor": 3
+  },
+  "Sheet: click, 95% of frames under": {
+   "floor": 3,
+   "budget": 16.7,
+   "known": 24
+  },
+  "Sheet: click, longest": {
+   "floor": 10,
+   "budget": 100
+  },
+  "Sheet: drag a part, median frame": {
+   "floor": 3
+  },
+  "Sheet: drag a part, 95% of frames under": {
+   "floor": 3,
+   "budget": 16.7
+  },
+  "3D: turn, median frame": {
+   "floor": 3
+  },
+  "3D: turn, 95% of frames under": {
+   "floor": 3,
+   "budget": 16.7
+  },
+  "Switch sheet to sheet, longest": {
+   "floor": 10,
+   "budget": 100
+  },
+  "First switch to the board": {
+   "floor": 300
+  },
+  "Switch sheet to board": {
+   "floor": 10,
+   "budget": 100
+  },
+  "Switch board to sheet": {
+   "floor": 10,
+   "budget": 100
+  },
+  "3D: first view": {
+   "floor": 200
+  },
+  "3D: every model read, first time": {
+   "floor": 1000
+  },
+  "Schematic: place wire": {
+   "floor": 3,
+   "budget": 100
+  },
+  "Schematic: drag part, wires follow": {
+   "floor": 3,
+   "budget": 100
+  },
+  "Schematic: undo": {
+   "floor": 3,
+   "budget": 100
+  },
+  "Schematic: compile": {
+   "floor": 5,
+   "budget": 100
+  },
+  "Schematic: ERC": {
+   "floor": 15,
+   "budget": 100,
+   "known": 173
+  },
+  "Schematic: save": {
+   "floor": 40
+  },
+  "Board: repour": {
+   "floor": 500
+  },
+  "Board: DRC": {
+   "floor": 300
+  },
+  "Import from Altium": {
+   "floor": 500
+  },
+  "Peak memory, large board open": {
+   "floor": 100,
+   "unit": "MB"
+  },
+  "Peak memory, Altium import": {
+   "floor": 100,
+   "unit": "MB"
+  },
+  "Download, Mac": {
+   "floor": 5,
+   "unit": "MB"
+  },
+  "Download, Linux": {
+   "floor": 5,
+   "unit": "MB"
+  },
+  "Download, Windows": {
+   "floor": 5,
+   "unit": "MB"
+  },
+  "Installed, Mac": {
+   "floor": 5,
+   "unit": "MB"
+  }
+ }
+}
