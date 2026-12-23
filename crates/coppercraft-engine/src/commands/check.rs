@@ -1,7 +1,7 @@
 //! Checks: schematic ERC and the whole-design fab-readiness verdict.
 
 use super::{P, push_sch};
-use crate::{Command, Error, params};
+use crate::{Command, Error, Session, params};
 use coppercraft_connect::erc_options::{ErcOptions, KINDS, Level, SLOTS, slot};
 use coppercraft_model::geom::{Point, Rect, RectGrid, distance_to_segment, ring_contains, to_mm};
 use coppercraft_model::sch::PinType;
@@ -348,6 +348,38 @@ pub fn describe(p: &Project, r: &SchRef) -> String {
     }
 }
 
+/// Placed components with nothing to put on a board, each said once. Drawings with no pins are not parts.
+fn no_footprints(s: &Session) -> Vec<ErcViolation> {
+    const KIND: &str = "no_footprint";
+    let severity = match ErcOptions::from_params(&s.project.params).levels.get(KIND) {
+        None => "warning",
+        Some(l) => match l.report_code() {
+            Some(code) => code,
+            None => return vec![],
+        },
+    };
+    let mut said = HashSet::new();
+    let sheets = coppercraft_connect::compiled(&s.project);
+    sheets.sheets.iter().enumerate().flat_map(|(si, sheet)| sheet.items.iter().map(move |i| (si, i))).filter_map(|(si, item)| {
+        let sch::Kind::Component(c) = &item.kind else { return None };
+        if c.symbol.pins.is_empty() || !super::choosefp::no_footprint(s, c) {
+            return None;
+        }
+        // The units of one part share a footprint; unnumbered parts cannot be told apart by name.
+        if !c.designator.ends_with('?') && !said.insert(c.designator.clone()) {
+            return None;
+        }
+        Some(ErcViolation { kind: KIND, severity, message: format!("{} has no footprint, so Update PCB leaves it off the board", c.designator), fix: format!("{}; or, if it is not meant for the board, sch.erc.set_level {{\"kind\": \"{KIND}\", \"level\": \"No Report\"}}", super::choosefp::choose_footprint(s, c)), at: Some(c.placement.at), items: vec![SchRef { sheet: si, id: item.id.0, pin: None }] })
+    }).collect()
+}
+
+/// The electrical rules, and what they need the library for.
+fn erc_with_library(s: &Session) -> Vec<ErcViolation> {
+    let mut v = erc(&s.project);
+    v.extend(no_footprints(s));
+    v
+}
+
 fn erc_json(p: &Project, v: &[ErcViolation]) -> Value {
     let errors = v.iter().filter(|x| x.blocking()).count();
     let list: Vec<Value> = v.iter().map(|x| {
@@ -358,9 +390,9 @@ fn erc_json(p: &Project, v: &[ErcViolation]) -> Value {
     json!({"count": v.len(), "errors": errors, "warnings": v.len() - errors, "violations": list})
 }
 
-cmd!(SCH_ERC, "sch.erc", "Electrical Rules Check", "Check the schematic: unnumbered or repeated designators, pins connected to nothing, nets with a single pin, inputs and power pins nobody drives, outputs fighting. Each violation names the items and how to fix it.", edits: false,
+cmd!(SCH_ERC, "sch.erc", "Electrical Rules Check", "Check the schematic: unnumbered or repeated designators, pins connected to nothing, nets with a single pin, inputs and power pins nobody drives, outputs fighting, parts with no footprint. Each violation names the items and how to fix it.", edits: false,
     example: json!({}),
-    run: |s, _| Ok(erc_json(&s.project, &erc(&s.project))));
+    run: |s, _| Ok(erc_json(&s.project, &erc_with_library(s))));
 
 cmd!(SCH_ERC_OPTIONS, "sch.erc.options", "ERC Options", "Show the ERC options: the pin connection matrix (pairs of pin types that are reported, as `W` warning, `E` error, `F` fatal, `N` no report) and the level set for each kind of violation. `kinds` lists every kind with its name, its default level (`From matrix` for the pin conflicts) and the level in force.", edits: false,
     example: json!({}),
@@ -581,7 +613,7 @@ cmd!(DESIGN_CHECK, "design.check", "Check Design for Fabrication", "One verdict 
 
         // The parts the board should have, one for each channel of a repeated sheet.
         let parts = coppercraft_connect::channels::parts(p).project;
-        let e = erc(p);
+        let e = erc_with_library(s);
         let (errs, warns): (Vec<_>, Vec<_>) = e.into_iter().partition(ErcViolation::blocking);
         checks.push(check("erc", true, errs.iter().map(|x| json!({"message": x.message, "fix": x.fix, "severity": x.severity})).collect(), "run sch.erc for item ids; fix each violation in the schematic"));
 
@@ -661,7 +693,12 @@ cmd!(DESIGN_CHECK, "design.check", "Check Design for Fabrication", "One verdict 
         let sch_des: std::collections::BTreeSet<&str> = parts.sch_components().map(|(_, c)| c.designator.as_str()).collect();
         for d in &sch_des {
             if !d.ends_with('?') && !b.components.iter().any(|c| sch_name(&c.designator) == *d) {
-                mismatch.push(json!(format!("{d} is in the schematic but not on the board")));
+                // Updating the board would not add this one: it has to be given a footprint first.
+                let bare = p.sch_components().map(|(_, c)| c).find(|c| c.designator == *d).filter(|c| super::choosefp::no_footprint(s, c));
+                mismatch.push(json!(match bare {
+                    Some(c) => format!("{d} has no footprint, so it is not on the board: {}, then pcb.update_from_schematic", super::choosefp::choose_footprint(s, c)),
+                    None => format!("{d} is in the schematic but not on the board"),
+                }));
             }
         }
         for c in &b.components {

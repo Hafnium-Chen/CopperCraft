@@ -182,7 +182,7 @@ fn replace(s: &mut Session, t: &Target, part: &Part, value: Option<String>) -> R
         next.symbol = part.unit(unit.max(1));
         next.lib_ref = part.id.clone();
         next.description = part.description.clone();
-        next.footprints = vec![part.footprint.name.clone()];
+        next.footprints = Some(part.footprint.name.clone()).filter(|f| !f.is_empty()).into_iter().collect();
         next.part_count = units;
         let (params, own_params) = new_params(c, old, part, value.clone());
         next.params = params;

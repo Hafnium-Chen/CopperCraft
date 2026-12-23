@@ -119,6 +119,7 @@ pub const KINDS: &[(&str, &str, Option<Level>)] = &[
     ("unannotated", "Part not numbered", Some(Level::Error)),
     ("duplicate_designator", "Two parts with the same designator", Some(Level::Error)),
     ("missing_unit", "Unit of a multi-part component not placed", Some(Level::Warning)),
+    ("no_footprint", "Part with no footprint", Some(Level::Warning)),
     ("unconnected_pin", "Pin not connected to anything", Some(Level::Error)),
     ("single_pin_net", "Net with only one pin", Some(Level::Error)),
     ("undriven_input", "Inputs with nothing driving them", Some(Level::Error)),

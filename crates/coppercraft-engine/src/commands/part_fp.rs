@@ -33,9 +33,9 @@ pub fn sharing(path: &std::path::Path, id: &str, name: &str) -> Vec<Part> {
     coppercraft_parts::cclib::load(path).unwrap_or_default().into_iter().filter(|p| !p.id.eq_ignore_ascii_case(id) && p.footprint.name.eq_ignore_ascii_case(name) && !coppercraft_parts::starter().contains(p)).collect()
 }
 
-/// Board components with the footprint `name`: (board, designator), by board then designator.
+/// Board components with the footprint `name` (none for a blank one): (board, designator), by board then designator.
 pub fn placed(s: &Session, name: &str) -> Vec<(usize, String)> {
-    let mut v: Vec<(usize, String)> = s.project.boards.iter().enumerate().flat_map(|(b, board)| board.components.iter().filter(|c| c.footprint.name.eq_ignore_ascii_case(name)).map(move |c| (b, c.designator.clone()))).collect();
+    let mut v: Vec<(usize, String)> = s.project.boards.iter().enumerate().flat_map(|(b, board)| board.components.iter().filter(|c| !name.is_empty() && c.footprint.name.eq_ignore_ascii_case(name)).map(move |c| (b, c.designator.clone()))).collect();
     v.sort();
     v
 }
@@ -111,7 +111,6 @@ mod tests {
     /// A three-pin part drawn by commands, its footprint as SOT-23-like pads with silk and an arc.
     fn draw(s: &mut Session, id: &str, footprint: &str) {
         s.run("part.new", json!({"id": id, "prefix": "Q"})).unwrap();
-        s.run("part.set", json!({"part": id, "footprint": footprint})).unwrap();
         for (n, y) in [("1", 100), ("2", -100), ("3", 0)] {
             s.run("part.pin.add", json!({"part": id, "at": [if n == "3" { "300mil" } else { "-300mil" }, format!("{y}mil")], "side": if n == "3" { "right" } else { "left" }, "number": n})).unwrap();
         }
@@ -120,6 +119,7 @@ mod tests {
         s.run("part.pad.add", json!({"part": id, "at": ["2mm", "4.05mm"], "size": ["0.6mm", "0.7mm"]})).unwrap();
         s.run("part.graphic.add", json!({"part": id, "shape": "line", "a": ["0.5mm", "2.6mm"], "b": ["3.5mm", "2.6mm"]})).unwrap();
         s.run("part.graphic.add", json!({"part": id, "shape": "arc", "centre": ["2mm", "3mm"], "radius": "0.3mm", "start": 0, "end": 180, "layer": "mechanical13"})).unwrap();
+        s.run("part.set", json!({"part": id, "footprint": footprint})).unwrap();
     }
 
     #[test]
