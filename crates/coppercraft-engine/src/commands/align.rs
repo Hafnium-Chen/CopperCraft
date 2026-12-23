@@ -37,6 +37,10 @@ fn to_grid(s: &mut Session, items: &[Sel], g: Coord) -> crate::Result<(usize, Ve
             locked.push(c.designator.clone());
             continue;
         }
+        if let Some(name) = super::drag::locked_part(s, sel) {
+            locked.push(name);
+            continue;
+        }
         let Some(at) = anchor(s, sel) else { continue };
         let d = snap(at, g) - at;
         if d != Point::ZERO {

@@ -242,7 +242,7 @@ fn index_of(sels: &[Sel]) -> usize {
     }
 }
 
-cmd!(EDIT_COPY, "edit.copy", "Copy", "Copy `items` (or the selection) and return the clipboard JSON. Nothing in the design changes.", edits: false,
+cmd!(EDIT_COPY, "edit.copy", "Copy", "Copy `items` (or the selection) and return the clipboard JSON. Nothing in the design changes.", edits: false, effect: Reads,
     example: json!({"items": [{"in": "sheet", "sheet": 0, "id": 12}]}),
     run: |s, v| {
         let items = targets(s, params("edit.copy", v)?)?;
@@ -342,6 +342,7 @@ cmd!(EDIT_ALIGN, "edit.align", "Align", "Line up `items` (or the selection). `mo
         struct A { #[serde(flatten)] t: Targets, mode: Mode }
         let a: A = params("edit.align", v)?;
         let items = targets(s, a.t)?;
+        super::drag::refuse_locked(s, &items)?;
         let boxes: Vec<(Sel, Rect)> = items.iter().filter_map(|&sel| extent(s, sel).map(|r| (sel, r))).collect();
         if boxes.len() < 2 {
             return Err(Error::Refused("align needs two or more objects; select more first".into()));
@@ -420,6 +421,7 @@ cmd!(EDIT_SPACING, "edit.spacing", "Set Spacing", "Change the gaps between `item
             return Err(Error::Refused("step must be more than 0 (for example \"0.5mm\" or \"10mil\")".into()));
         }
         let items = targets(s, a.t)?;
+        super::drag::refuse_locked(s, &items)?;
         let mut boxes: Vec<(Sel, Rect)> = items.iter().filter_map(|&sel| extent(s, sel).map(|r| (sel, r))).collect();
         if boxes.len() < 2 {
             return Err(Error::Refused("spacing needs two or more objects; select more first".into()));
@@ -446,6 +448,7 @@ cmd!(EDIT_MIRROR, "edit.mirror", "Mirror", "Flip `items` (or the selection) abou
             other => return Err(Error::Refused(format!("axis `{other}` is not x or y (x swaps left and right)"))),
         };
         let items = targets(s, a.t)?;
+        super::drag::refuse_locked(s, &items)?;
         let c = match a.about {
             Some(p) => p.pt(),
             None => items.iter().filter_map(|&i| extent(s, i)).fold(Rect::EMPTY, Rect::union).centre(),
@@ -457,7 +460,7 @@ cmd!(EDIT_MIRROR, "edit.mirror", "Mirror", "Flip `items` (or the selection) abou
         Ok(json!({"mirrored": items.len()}))
     });
 
-cmd!(PCB_SELECT_CONNECTED, "pcb.select_connected", "Select Connected Copper", "Select every track, arc, via, pad and pour on the same net as `item` (or the one selected object). The object must have a net.", edits: false,
+cmd!(PCB_SELECT_CONNECTED, "pcb.select_connected", "Select Connected Copper", "Select every track, arc, via, pad and pour on the same net as `item` (or the one selected object). The object must have a net.", edits: false, effect: Selects,
     example: json!({"item": {"in": "board", "board": 0, "id": 40}}),
     run: |s, v| {
         #[derive(Deserialize)]

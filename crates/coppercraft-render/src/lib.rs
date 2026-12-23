@@ -772,13 +772,11 @@ pub mod sch_palette {
 }
 use sch_palette::*;
 use coppercraft_model::sch_look as look;
-const NOTE_FILL: u32 = 0xFFF5A8;
-const NOTE_LINE: u32 = 0x8A7A00;
 const BLANKET_LINE: u32 = 0x1F5FA8;
 const MASK: u32 = 0xB0B0B0;
 const MASK_LINE: u32 = 0x808080;
 /// The paper colour of a sheet picture.
-pub const SHEET_BG: u32 = 0xFFFCF8;
+pub const SHEET_BG: u32 = coppercraft_model::frame::PAPER;
 /// Sheet names, and the smaller name text of harnesses and directives.
 const LABEL_H: Coord = look::SHEET_NAME_H;
 const NAME_H: Coord = look::SHEET_FILE_H;
@@ -831,7 +829,10 @@ pub fn sheet_extent(sheet: &sch::Sheet) -> Rect {
                 r.add(*b);
             }
             sch::Kind::Shape(s) => r = r.union(s.bbox()),
-            sch::Kind::TextFrame(f) => r = r.union(Rect::new(f.a, f.b)),
+            sch::Kind::TextFrame(f) => {
+                let (lo, hi) = f.shown_box();
+                r = r.union(Rect::new(lo, hi));
+            }
             sch::Kind::Image(m) => r = r.union(Rect::new(m.a, m.b)),
             sch::Kind::ParameterSet(p) => r.add(p.at),
             sch::Kind::CompileMask { a, b } => r = r.union(Rect::new(*a, *b)),
@@ -855,7 +856,7 @@ pub fn sheet_png(project: &coppercraft_model::Project, i: usize, size: u32) -> R
         return Err(format!("sheet `{}` is empty: place parts first (sch.place.part)", sheet.name));
     }
     let extent = extent.inflate(5_080_000);
-    let mut pm = png_view(extent, size, SHEET_BG).ok_or("picture too large")?;
+    let mut pm = png_view(extent, size, coppercraft_model::frame::paper_color(sheet)).ok_or("picture too large")?;
     let (w, h) = (pm.width() as f32, pm.height() as f32);
     let mut v = View::fit(&mut pm, extent, (MARGIN_PX, MARGIN_PX, w - 2.0 * MARGIN_PX, h - 2.0 * MARGIN_PX), true, false).with_images(images);
     draw_sheet(&mut v, sheet);
@@ -968,7 +969,7 @@ pub fn draw_sheet(v: &mut View, sheet: &sch::Sheet) {
                 let (at, angle, anchor) = p.text_place(look::TEXT_GAP);
                 // The item's colour is the outline's.
                 v.tint.color = None;
-                v.text_in(&p.font.face, &p.name, at, p.font.height(look::PORT_TEXT_H), angle, (anchor, 0.5), thin, PORT_TEXT);
+                v.text_in(&p.font.face, &p.name, at, p.font.height(look::PORT_TEXT_H), angle, (anchor, 0.5), thin, p.text_color.unwrap_or(PORT_TEXT));
             }
             sch::Kind::SheetSymbol(s) => {
                 let r = [s.at, s.at + pt(s.size.x, 0), s.at + pt(s.size.x, -s.size.y), s.at - pt(0, s.size.y)];
@@ -1233,24 +1234,27 @@ fn image(v: &mut View, m: &sch::Image, thin: f32) {
 
 fn text_frame(v: &mut View, f: &sch::TextFrame) {
     let thin = v.len(THIN).max(v.px(1.0));
-    let (lo, hi) = (pt(f.a.x.min(f.b.x), f.a.y.min(f.b.y)), pt(f.a.x.max(f.b.x), f.a.y.max(f.b.y)));
-    let fold = (hi.x - lo.x).min(hi.y - lo.y).min(2_540_000) / 2;
-    let ring: Vec<Point> = if f.note { vec![lo, pt(hi.x - fold, lo.y), pt(hi.x, lo.y + fold), hi, pt(lo.x, hi.y)] } else { vec![lo, pt(hi.x, lo.y), hi, pt(lo.x, hi.y)] };
+    let (lo, hi) = f.corners();
+    let (ring, fold) = f.outline();
+    let (paper, ink) = f.box_colours((DRAWING_FILL, DRAWING));
     if f.note || f.fill {
-        v.fill(&[&ring], if f.note { NOTE_FILL } else { f.style.fill_color.unwrap_or(DRAWING_FILL) }, 255);
+        v.fill(&[&ring], paper, 255);
     }
     if f.note || f.border {
         let border = f.style.border_width.map_or(thin, |w| v.len(w.nm()).max(v.px(1.0)));
-        v.polyline(&ring, border, if f.note { NOTE_LINE } else { f.style.border_color.unwrap_or(DRAWING) }, 255, true);
+        v.polyline(&ring, border, ink, 255, true);
     }
-    if f.note {
-        v.polyline(&[pt(hi.x - fold, lo.y), pt(hi.x - fold, lo.y + fold), pt(hi.x, lo.y + fold)], thin, NOTE_LINE, 255, false);
+    if let Some(fold) = fold {
+        v.polyline(&fold, thin, ink, 255, false);
     }
     // The item's colour is the box's; the text has its own.
     v.tint.color = None;
     let lines = coppercraft_shapes::ttf::frame_lines(f, hi.x - lo.x - 2 * f.margin().0);
     for (line, (at, ax)) in lines.iter().zip(f.line_places(lines.len())) {
         v.text_in(&f.font, line, at, f.size, 0.0, (ax, 1.0), thin, f.color.unwrap_or(DESIGNATOR));
+        if f.style.underline {
+            v.polyline(&coppercraft_shapes::ttf::underline(f, line, at, ax), thin, f.color.unwrap_or(DESIGNATOR), 255, false);
+        }
     }
     // Altium keeps the author of a note off the printed page, so only the note text is drawn.
 }
@@ -1260,10 +1264,14 @@ fn text_frame(v: &mut View, f: &sch::TextFrame) {
 fn blanket(v: &mut View, bl: &sch::Blanket, thin: f32, font: &sch::Font) {
     let tint = v.tint;
     let colour = tint.color.unwrap_or(BLANKET_LINE);
-    v.polyline(&bl.points, thin, colour, 255, true);
+    let edge = v.len(look::BLANKET_W).max(v.px(1.0));
+    let dash = v.len(look::BLANKET_DASH).max(2.0 * edge);
+    let ring: Vec<Xy> = bl.points.iter().map(|q| v.xy(*q)).collect();
+    let dashes = dash_path(&ring, true, &[dash, dash]);
+    v.canvas.stroke(&dashes.iter().map(|d| &d[..]).collect::<Vec<_>>(), false, edge, colour, 255);
     let Some(l) = look::blanket(bl) else { return };
     v.tint = sch::Style { dash: sch::Dash::Solid, ..tint };
-    v.polyline(&l.triangle, thin, colour, 120, true);
+    v.polyline(&l.triangle, edge, colour, 204, true);
     if bl.name.is_empty() && bl.tag.is_none() {
         return;
     }
@@ -1335,7 +1343,7 @@ mod text_gap_tests {
     #[test]
     fn net_label_text_clears_its_wire_in_every_rotation() {
         for angle in [0.0, 90.0, 180.0, 270.0] {
-            let mut l = sch::Label { at: pt(100 * MIL, 100 * MIL), text: "USB_D-".into(), angle, size: 0, font: TextFont::Stroke };
+            let mut l = sch::Label { at: pt(100 * MIL, 100 * MIL), text: "USB_D-".into(), angle, size: 0, justify: Default::default(), font: TextFont::Stroke };
             let (drawn, anchor) = l.readable();
             // How far `p` is off the wire, on the side the text is read from above.
             let above = |l: &sch::Label, p: Point| if drawn == 0.0 { p.y - l.at.y } else { l.at.x - p.x };
@@ -1427,6 +1435,42 @@ mod line_tests {
             // Written at 180 the block runs upwards from the point; A is still on top.
             assert_eq!(draw(180.0), [row("A", 700), row("B", 600), row("C", 500)], "{font:?}");
         }
+    }
+}
+
+#[cfg(test)]
+mod blanket_tests {
+    use super::*;
+
+    /// Each stroke call: its number of paths, width, colour and opacity.
+    #[derive(Default)]
+    struct Strokes(Vec<(usize, f32, u32, u8)>);
+    impl Canvas for Strokes {
+        fn stroke(&mut self, p: &[&[Xy]], _: bool, w: f32, rgb: u32, alpha: u8) {
+            self.0.push((p.len(), w, rgb, alpha));
+        }
+        fn fill(&mut self, _: &[&[Xy]], _: u32, _: u8) {}
+        fn disc(&mut self, _: Xy, _: f32, _: u32, _: u8) {}
+        fn ring(&mut self, _: Xy, _: f32, _: f32, _: u32) {}
+        fn hairline(&self) -> f32 {
+            0.1
+        }
+    }
+
+    #[test]
+    fn a_blanket_edge_is_altiums_fine_dashed_line_not_the_width_of_a_wire() {
+        const MIL: i64 = 25_400;
+        let points = vec![pt(0, 0), pt(1400 * MIL, 0), pt(1400 * MIL, 1400 * MIL), pt(0, 1400 * MIL)];
+        let bl = sch::Blanket { points, name: String::new(), params: vec![], tag: None, hidden: vec![] };
+        let mut out = Strokes::default();
+        // One canvas unit to the mil.
+        let mut v = View::fit(&mut out, Rect::new(pt(0, 0), pt(1400 * MIL, 1400 * MIL)), (0.0, 0.0, 1400.0, 1400.0), false, false);
+        v.tint.color = Some(0xFF_0000);
+        blanket(&mut v, &bl, 10.0, &sch::Font::default());
+        let (dashes, width, rgb, alpha) = out.0[0];
+        assert!((195..=205).contains(&dashes), "14 mil on, 14 off along 5600: {dashes}");
+        assert!((width - 1.0).abs() < 1e-3 && (rgb, alpha) == (0xFF_0000, 255), "{width} {rgb:x}");
+        assert!((out.0[1].1 - 1.0).abs() < 1e-3, "the triangle is as fine");
     }
 }
 

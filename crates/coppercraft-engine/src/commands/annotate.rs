@@ -37,6 +37,8 @@ pub enum Only {
     Unannotated,
     /// Every part that is not locked, numbered again.
     All,
+    /// Every part that is not locked put back to its prefix and `?`, without numbering (Altium: Reset All).
+    Reset,
 }
 
 #[derive(Deserialize)]
@@ -74,6 +76,21 @@ pub fn prefix(d: &str) -> String {
 /// (sheet, item index, new designator) for each part the options would change.
 pub fn plan(project: &coppercraft_model::Project, o: &Opts) -> Vec<(usize, usize, String)> {
     let in_scope = |si: usize| o.sheets.is_empty() || o.sheets.contains(&si);
+    if o.only == Only::Reset {
+        let mut out = vec![];
+        for (si, sheet) in project.sheets.iter().enumerate().filter(|(si, _)| in_scope(*si)) {
+            for (i, item) in sheet.items.iter().enumerate() {
+                if let sch::Kind::Component(c) = &item.kind
+                    && !locked(c)
+                    && !c.designator.contains('?')
+                    && !prefix(&c.designator).is_empty()
+                {
+                    out.push((si, i, format!("{}?", prefix(&c.designator))));
+                }
+            }
+        }
+        return out;
+    }
     let strip = prefix;
     let wanted = |c: &sch::Component| !locked(c) && (o.only == Only::All || c.designator.ends_with('?'));
     // Names that stay are taken; the rest are numbered in reading order, sheet by sheet.
@@ -182,6 +199,20 @@ mod tests {
             s.run("sch.tools.annotate", json!({"order": order})).unwrap();
             assert_eq!(names(&s), want, "{order}");
         }
+    }
+
+    #[test]
+    fn reset_takes_unlocked_designators_back_to_a_question_mark() {
+        let mut s = grid();
+        s.run("sch.tools.annotate", json!({})).unwrap();
+        s.run("sch.set_param", json!({"designator": "R1", "name": "DesignatorLocked", "value": "true"})).unwrap();
+        let r = s.run("sch.tools.annotate", json!({"only": "reset", "preview": true})).unwrap();
+        assert_eq!(r["annotated"], 3);
+        assert_eq!(names(&s), ["R1", "R2", "R3", "R4"], "a preview changes nothing");
+        s.run("sch.tools.annotate", json!({"only": "reset"})).unwrap();
+        assert_eq!(names(&s), ["R1", "R?", "R?", "R?"]);
+        s.undo();
+        assert_eq!(names(&s), ["R1", "R2", "R3", "R4"]);
     }
 
     #[test]

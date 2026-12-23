@@ -72,7 +72,7 @@ pub(crate) fn report(stack: &pcb::LayerStack, p: &ImpedanceProfile) -> Value {
     json!({"name": p.name, "differential": p.differential, "target": p.target, "gap": p.gap, "gap_ratio": p.gap_ratio, "solder_mask": p.solder_mask, "layers": layers})
 }
 
-cmd!(PCB_IMPEDANCE, "pcb.impedance", "Impedance Profiles", "List the board's impedance profiles, each solved on every signal layer: the track `width` (and `gap` for a differential pair) that hits the target, the impedance `z` that width really gives, the structure (microstrip on an outer layer, stripline between two planes), the reference layers and the dielectric height and Dk used. Widths follow the stack: change a dielectric and the numbers change. `profile` picks one. Lengths are in nm.", edits: false,
+cmd!(PCB_IMPEDANCE, "pcb.impedance", "Impedance Profiles", "List the board's impedance profiles, each solved on every signal layer: the track `width` (and `gap` for a differential pair) that hits the target, the impedance `z` that width really gives, the structure (microstrip on an outer layer, stripline between two planes), the reference layers and the dielectric height and Dk used. Widths follow the stack: change a dielectric and the numbers change. `profile` picks one. Lengths are in nm.", edits: false, effect: Reads,
     example: json!({"board": 0}),
     run: |s, v| {
         #[derive(Deserialize)]

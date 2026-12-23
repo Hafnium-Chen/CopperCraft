@@ -73,6 +73,25 @@ fn unfix(c: &mut sch::Component, t: &Text, style: &mut PartText) {
     c.params.retain(|p| !p.name.eq_ignore_ascii_case(offset));
 }
 
+/// Refuse to move the Designator or Comment text of `c` when it is locked.
+pub(super) fn refuse_text_locked(c: &sch::Component, name: &str) -> Result<()> {
+    let comment = name.eq_ignore_ascii_case("comment");
+    if !comment && !name.eq_ignore_ascii_case("designator") {
+        return Ok(());
+    }
+    let style = part_text::get(c, if comment { COMMENT_TEXT } else { DESIGNATOR_TEXT });
+    refuse_locked(&style, &c.designator, comment)
+}
+
+/// A locked text refuses to move or turn.
+fn refuse_locked(style: &PartText, designator: &str, comment: bool) -> Result<()> {
+    if !style.locked {
+        return Ok(());
+    }
+    let (what, which) = if comment { ("comment", ", \"which\": \"comment\"") } else { ("designator", "") };
+    Err(Error::Refused(format!("the {what} text of {designator} is locked; unlock it first with sch.label.set {{\"designator\": \"{designator}\"{which}, \"locked\": false}} (or its lock in Properties)")))
+}
+
 /// The sheet angle the text reads at.
 fn sheet_angle(c: &sch::Component, t: &Text) -> f64 {
     let style = part_text::get(c, t.names().0);
@@ -89,6 +108,7 @@ cmd!(SCH_LABEL_MOVE, "sch.label.move", "Move Designator", "Move a part's designa
         let by = coppercraft_model::geom::pt(a.dx.map_or(0, |l| l.0), a.dy.map_or(0, |l| l.0));
         let c = component(s, &t);
         let mut style = part_text::get(c, t.names().0);
+        refuse_locked(&style, &a.designator, t.comment)?;
         if a.reset {
             unfix(c, &t, &mut style);
         } else if by != coppercraft_model::geom::pt(0, 0) {
@@ -99,11 +119,11 @@ cmd!(SCH_LABEL_MOVE, "sch.label.move", "Move Designator", "Move a part's designa
         Ok(json!({"designator": a.designator, "autoposition": style.at.is_none()}))
     });
 
-cmd!(SCH_LABEL_SET, "sch.label.set", "Part Text Properties", "Set how a part's designator (or its comment/value text, with `which`: \"comment\") looks on the sheet: `at` [x, y] on the sheet, `rotation` 0, 90, 180 or 270, `font` (\"stroke\" or a TrueType family, with `bold` and `italic`), `size` (text height) and `autoposition`. Setting a place or rotation turns Autoposition off; `autoposition: true` puts the text back by the part. The text still follows the part when it moves, rotates or mirrors.", edits: true,
+cmd!(SCH_LABEL_SET, "sch.label.set", "Part Text Properties", "Set how a part's designator (or its comment/value text, with `which`: \"comment\") looks on the sheet: `at` [x, y] on the sheet, `rotation` 0, 90, 180 or 270, `font` (\"stroke\" or a TrueType family, with `bold` and `italic`), `size` (text height) and `autoposition`. Setting a place or rotation turns Autoposition off; `autoposition: true` puts the text back by the part. `locked: true` keeps the text where it is: moving, turning and tidying it are refused until `locked: false`. The text still follows the part when it moves, rotates or mirrors.", edits: true,
     example: json!({"designator": "U1", "rotation": 90, "size": "80mil", "font": "stroke"}),
     run: |s, v| {
         #[derive(Deserialize)]
-        struct A { designator: String, unit: Option<u32>, which: Option<String>, at: Option<P>, rotation: Option<f64>, font: Option<String>, bold: Option<bool>, italic: Option<bool>, size: Option<Len>, autoposition: Option<bool> }
+        struct A { designator: String, unit: Option<u32>, which: Option<String>, at: Option<P>, rotation: Option<f64>, font: Option<String>, bold: Option<bool>, italic: Option<bool>, size: Option<Len>, autoposition: Option<bool>, locked: Option<bool> }
         let a: A = params("sch.label.set", v)?;
         if a.autoposition == Some(true) && (a.at.is_some() || a.rotation.is_some()) {
             return Err(Error::Refused("Autoposition chooses the place and rotation: leave out `autoposition`, or `at` and `rotation`".into()));
@@ -118,6 +138,12 @@ cmd!(SCH_LABEL_SET, "sch.label.set", "Part Text Properties", "Set how a part's d
         let c = component(s, &t);
         let mut style = part_text::get(c, t.names().0);
         style.font = super::board::font_arg(&style.font, a.font.as_deref(), a.bold, a.italic)?;
+        if let Some(locked) = a.locked {
+            style.locked = locked;
+        }
+        if a.at.is_some() || a.rotation.is_some() || a.autoposition.is_some() {
+            refuse_locked(&style, &a.designator, t.comment)?;
+        }
         if let Some(l) = a.size {
             style.size = l.0;
         }
@@ -130,7 +156,6 @@ cmd!(SCH_LABEL_SET, "sch.label.set", "Part Text Properties", "Set how a part's d
         part_text::set(c, t.names().0, &style);
         Ok(json!({"designator": a.designator, "autoposition": style.at.is_none()}))
     });
-
 
 cmd!(SCH_LABELS_TIDY, "sch.labels.tidy", "Tidy Designators", "Move each part's designator and value text to the nearest spot that is clear of other text, part bodies and wires (the default spot first, then above, below and to the sides, nearest first), turning Autoposition back on for text placed by hand. `sheet` limits it to one sheet and `designators` to some parts. Text that finds no clear spot is listed in `stuck` and left where it is; move the power port or wire in its way.", edits: true,
     example: json!({"sheet": 0}),
@@ -165,11 +190,13 @@ pub(crate) fn tidy_sheet(sheet: &mut sch::Sheet, only: Option<&[coppercraft_mode
     if reset {
         for &i in &order {
             if let sch::Kind::Component(c) = &mut sheet.items[i].kind {
-                c.params.retain(|p| !p.name.eq_ignore_ascii_case(DESIGNATOR_OFFSET) && !p.name.eq_ignore_ascii_case(COMMENT_OFFSET));
-                // Tidying turns Autoposition back on; the font and size chosen stay.
-                for name in [DESIGNATOR_TEXT, COMMENT_TEXT] {
+                // Tidying turns Autoposition back on; the font and size chosen stay. A locked text stays.
+                for (name, offset) in [(DESIGNATOR_TEXT, DESIGNATOR_OFFSET), (COMMENT_TEXT, COMMENT_OFFSET)] {
                     let t = part_text::get(c, name);
-                    part_text::set(c, name, &PartText { size: t.size, font: t.font, auto: t.auto, ..Default::default() });
+                    if !t.locked {
+                        c.params.retain(|p| !p.name.eq_ignore_ascii_case(offset));
+                        part_text::set(c, name, &PartText { size: t.size, font: t.font, auto: t.auto, ..Default::default() });
+                    }
                 }
             }
         }
@@ -179,7 +206,7 @@ pub(crate) fn tidy_sheet(sheet: &mut sch::Sheet, only: Option<&[coppercraft_mode
             let step = 635_000;
             let now = match &sheet.items[i].kind {
                 // Autoposition is off: the text is where a person put it.
-                sch::Kind::Component(c) if part_text::get(c, if label == 1 { DESIGNATOR_TEXT } else { COMMENT_TEXT }).at.is_some() => continue,
+                sch::Kind::Component(c) if { let t = part_text::get(c, if label == 1 { DESIGNATOR_TEXT } else { COMMENT_TEXT }); t.at.is_some() || t.locked } => continue,
                 sch::Kind::Component(c) => sch::label_offset(c, name),
                 _ => continue,
             };
@@ -319,6 +346,35 @@ mod tests {
         s.run("sch.labels.tidy", json!({})).unwrap();
         assert!(!kinds(&mut s).contains("overlapping_text"));
         assert!(s.run("sch.labels.tidy", json!({"designators": ["R9"]})).is_err());
+    }
+
+    #[test]
+    fn a_locked_part_text_stays_put() {
+        let mut s = crate::session();
+        s.run("sch.sheet.add", json!({"name": "A"})).unwrap();
+        s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["1000mil", "1000mil"], "designator": "R1", "value": "5.1k"})).unwrap();
+        s.run("sch.label.move", json!({"designator": "R1", "which": "comment", "dx": "300mil"})).unwrap();
+        s.run("sch.label.set", json!({"designator": "R1", "which": "comment", "locked": true})).unwrap();
+        let text = |s: &Session| s.project.sch_components().map(|(_, c)| coppercraft_model::part_text::get(c, coppercraft_model::part_text::COMMENT_TEXT)).next().unwrap();
+        let before = text(&s);
+        assert!(before.locked && before.at.is_some());
+        for (cmd, p) in [
+            ("sch.label.move", json!({"designator": "R1", "which": "comment", "dx": "100mil"})),
+            ("sch.label.move", json!({"designator": "R1", "which": "comment", "reset": true})),
+            ("sch.label.set", json!({"designator": "R1", "which": "comment", "rotation": 90})),
+            ("sch.label.set", json!({"designator": "R1", "which": "comment", "autoposition": true})),
+            ("sch.component.set_param", json!({"designator": "R1", "name": "Comment", "by": ["100mil", 0]})),
+        ] {
+            let e = s.run(cmd, p).unwrap_err().to_string();
+            assert!(e.contains("comment text of R1 is locked") && e.contains("\"locked\": false"), "{cmd}: {e}");
+        }
+        s.run("sch.labels.tidy", json!({"sheet": 0})).unwrap();
+        assert_eq!(text(&s), before, "tidy leaves a locked text");
+        // The designator is not locked, and the size of a locked text may still change.
+        s.run("sch.label.move", json!({"designator": "R1", "dx": "100mil"})).unwrap();
+        s.run("sch.label.set", json!({"designator": "R1", "which": "comment", "size": "80mil"})).unwrap();
+        s.run("sch.label.set", json!({"designator": "R1", "which": "comment", "locked": false})).unwrap();
+        s.run("sch.label.move", json!({"designator": "R1", "which": "comment", "dx": "100mil"})).unwrap();
     }
 
     #[test]

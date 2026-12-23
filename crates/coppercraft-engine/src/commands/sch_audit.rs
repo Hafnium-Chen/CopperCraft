@@ -40,7 +40,7 @@ fn matches(pattern: &str, text: &str) -> bool {
     glob(&p.chars().collect::<Vec<_>>(), &t.chars().collect::<Vec<_>>())
 }
 
-cmd!(FIND_COMPONENT, "sch.tools.find_component", "Find Component", "Find components whose designator, library part, value, MPN or description matches `query` (case does not matter; `*` is a wildcard, otherwise any part of the text matches). The matches become the selection (unless `select` is false). Returns each one's sheet and position, and `focus`, the first match's sheet and point, for a view to jump to.", edits: false,
+cmd!(FIND_COMPONENT, "sch.tools.find_component", "Find Component", "Find components whose designator, library part, value, MPN or description matches `query` (case does not matter; `*` is a wildcard, otherwise any part of the text matches). The matches become the selection (unless `select` is false). Returns each one's sheet and position, and `focus`, the first match's sheet and point, for a view to jump to.", edits: false, effect: Selects,
     example: json!({"query": "R1*"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -102,7 +102,7 @@ fn footprint_now<'a>(s: &'a Session, c: &'a sch::Component) -> &'a str {
     }
 }
 
-cmd!(FOOTPRINT_MANAGER, "sch.tools.footprint_manager", "Footprint Manager", "The table of every schematic component and its footprint: designator, library part, value, footprint, sheet, whether the part is on a board yet and whether the footprint is a known one (`in_library`). Change one with sch.tools.footprint_manager.set. Returns `rows` and the count with no footprint.", edits: false,
+cmd!(FOOTPRINT_MANAGER, "sch.tools.footprint_manager", "Footprint Manager", "The table of every schematic component and its footprint: designator, library part, value, footprint, sheet, whether the part is on a board yet and whether the footprint is a known one (`in_library`). Change one with sch.tools.footprint_manager.set. Returns `rows` and the count with no footprint.", edits: false, effect: Reads,
     example: json!({}),
     run: |s, _| {
         let known: Vec<String> = s.library.parts.iter().chain(s.footprints.iter().map(|f| &f.part)).map(|p| p.footprint.name.to_lowercase()).collect();
@@ -149,7 +149,7 @@ fn footprint_pads(fp: &pcb::Footprint) -> BTreeSet<&str> {
     }).collect()
 }
 
-cmd!(FOOTPRINT_CANDIDATES, "sch.tools.footprint_manager.candidates", "Footprints That Fit", "The library footprints that could go on the components named in `designators`: its named pads are exactly their pin numbers (every unit of a multi-unit part; unnamed mounting pads do not count), so a resistor is offered two-pad footprints, never an IC. The current footprint comes first. `query` narrows them with library.search words, best match first. Returns `footprints` [{footprint, part (a library part that uses it), pads, current}]; give its `part` to sch.tools.footprint_manager.set, as two footprints with different pads can have one name.", edits: false,
+cmd!(FOOTPRINT_CANDIDATES, "sch.tools.footprint_manager.candidates", "Footprints That Fit", "The library footprints that could go on the components named in `designators`: its named pads are exactly their pin numbers (every unit of a multi-unit part; unnamed mounting pads do not count), so a resistor is offered two-pad footprints, never an IC. The current footprint comes first. `query` narrows them with library.search words, best match first. Returns `footprints` [{footprint, part (a library part that uses it), pads, current}]; give its `part` to sch.tools.footprint_manager.set, as two footprints with different pads can have one name.", edits: false, effect: Reads,
     example: json!({"designators": ["R1"], "query": "0805"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -238,7 +238,7 @@ cmd!(FOOTPRINT_SET, "sch.tools.footprint_manager.set", "Set Footprint", "Give co
         Ok(json!({"footprint": name, "from": part.id, "changed": changed, "on_board": on_board}))
     });
 
-cmd!(RULE_CHECK, "sch.tools.component_rule_check", "Component Rule Check", "Check every schematic component for what a build needs: no footprint, no footprint in any library, no MPN (a part number to order), and a library part nobody checked against its datasheet, or a footprint other than the one it was checked with (`unverified`). Each finding names the component and the fix. Nothing changes; `ok` is true when there are no findings.", edits: false,
+cmd!(RULE_CHECK, "sch.tools.component_rule_check", "Component Rule Check", "Check every schematic component for what a build needs: no footprint, no footprint in any library, no MPN (a part number to order), and a library part nobody checked against its datasheet, or a footprint other than the one it was checked with (`unverified`). Each finding names the component and the fix. Nothing changes; `ok` is true when there are no findings.", edits: false, effect: Reads,
     example: json!({}),
     run: |s, _| {
         let known: Vec<String> = s.library.parts.iter().chain(s.footprints.iter().map(|f| &f.part)).map(|p| p.footprint.name.to_lowercase()).collect();

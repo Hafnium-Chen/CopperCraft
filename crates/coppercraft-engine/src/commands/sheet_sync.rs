@@ -356,7 +356,7 @@ fn apply(s: &mut Session, sheet: usize, id: u64, child: usize, a: &Action) -> Re
             }
             not_shared(s, sheet, id, child, entry, "add")?;
             let at = free_port_spot(s, child)?;
-            push_sch(s, child, sch::Kind::Port(sch::Port { at, name: entry.into(), io, width: mil(600.0), height: mil(100.0), vertical: false, ..Default::default() }))?;
+            push_sch(s, child, sch::Kind::Port(sch::Port { at, name: entry.into(), io, width: sch::Port::fit_width(entry).max(mil(600.0)), height: mil(100.0), vertical: false, ..Default::default() }))?;
         }
         Action::EntryIoFromPort { entry, port } => {
             let io = port_io(s, child, port)?;
@@ -432,7 +432,7 @@ fn apply(s: &mut Session, sheet: usize, id: u64, child: usize, a: &Action) -> Re
     Ok(())
 }
 
-cmd!(SCH_SHEET_SYNC_PREVIEW, "sch.design.sheet_sync.preview", "Preview Sheet Entry and Port Sync", "Compare the entries of the sheet symbol `id` on `sheet` with the ports of its child sheet, without changing anything. An entry joins every port of exactly its name. Each row has `entry`/`entry_io`, `port`/`port_io`, `ports` (how many ports carry the name), `shared` (what else the port connects: other symbols for the same sheet, and ports on other sheets when it is global; renaming or removing it is refused) and a `status`: matched, io_mismatch, entry_only, port_only, or ambiguous (names that differ only in case, ports of one name with different directions, or two entries of one name; `note` says which). sch.design.sheet_sync.apply makes the updates.", edits: false,
+cmd!(SCH_SHEET_SYNC_PREVIEW, "sch.design.sheet_sync.preview", "Preview Sheet Entry and Port Sync", "Compare the entries of the sheet symbol `id` on `sheet` with the ports of its child sheet, without changing anything. An entry joins every port of exactly its name. Each row has `entry`/`entry_io`, `port`/`port_io`, `ports` (how many ports carry the name), `shared` (what else the port connects: other symbols for the same sheet, and ports on other sheets when it is global; renaming or removing it is refused) and a `status`: matched, io_mismatch, entry_only, port_only, or ambiguous (names that differ only in case, ports of one name with different directions, or two entries of one name; `note` says which). sch.design.sheet_sync.apply makes the updates.", edits: false, effect: Reads,
     example: json!({"sheet": 0, "id": 12}),
     run: |s, v| {
         #[derive(Deserialize)]

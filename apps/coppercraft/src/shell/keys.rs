@@ -486,9 +486,15 @@ impl Shell {
                 let on = !crate::view::SHOW_HIDDEN_PINS.fetch_xor(true, Relaxed);
                 self.messages.push(format!("Show Hidden Pins: {}", if on { "on" } else { "off" }));
             }
-            "view.show_hidden_fields" | "view.show_net_colors" => {
+            "view.show_hidden_fields" | "view.show_net_colors" | "view.show_parameters" | "view.compile_mask" | "view.show_differential_pair_identifiers" => {
                 use std::sync::atomic::Ordering::Relaxed;
-                let (flag, name) = if command == "view.show_net_colors" { (&crate::view::SHOW_NET_COLORS, "Show Net Colors") } else { (&crate::view::SHOW_HIDDEN_FIELDS, "Show Hidden Fields") };
+                let (flag, name) = match command {
+                    "view.show_net_colors" => (&crate::view::SHOW_NET_COLORS, "Show Net Colors"),
+                    "view.show_parameters" => (&crate::view::SHOW_PARAMETERS, "Show Parameters"),
+                    "view.compile_mask" => (&crate::view::SHOW_COMPILE_MASKS, "Compile Mask"),
+                    "view.show_differential_pair_identifiers" => (&crate::view::SHOW_DIFF_PAIRS, "Show Differential Pair Identifiers"),
+                    _ => (&crate::view::SHOW_HIDDEN_FIELDS, "Show Hidden Fields"),
+                };
                 let on = !flag.fetch_xor(true, Relaxed);
                 self.messages.push(format!("{name}: {}", if on { "on" } else { "off" }));
             }
@@ -1024,8 +1030,7 @@ mod tests {
     #[test]
     fn every_chord_resolves_to_a_registered_command() {
         const NOT_BUILT_YET: &[&str] = &[
-            "edit.select.board", "help.altium_help", "pcb.route.interactive_multi_routing",
-            "window.tile",
+            "edit.select.board", "pcb.route.interactive_multi_routing",
         ];
         let engine: std::collections::HashSet<&str> = coppercraft_engine::commands::all().iter().map(|c| c.id).collect();
         let map = Keymap::from_toml(ALTIUM).unwrap();

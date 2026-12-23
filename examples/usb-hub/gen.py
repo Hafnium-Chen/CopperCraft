@@ -45,7 +45,7 @@ def note(x, y, text):
 # ---------------------------------------------------------------- project and the hub part
 cmd("project.new", name="USB Hub")
 cmd("sch.sheet.add", name="Hub", size="A3", title="4-port USB 2.0 hub test board", rev="A")
-cmd("project.save", path="usb-hub/usb-hub.ccprj")
+cmd("project.save", path="usb-hub/usb-hub.ccprj", overwrite=True)
 cmd("part.new", id="USB2514B", prefix="U", description="4-port USB 2.0 hub controller, QFN-36 6x6 mm, 0.5 mm pitch")
 cmd("part.symbol.from_pins", part="USB2514B", table=TABLE)
 cmd("part.footprint.generate", part="USB2514B", kind="qfn", dims=DIMS)

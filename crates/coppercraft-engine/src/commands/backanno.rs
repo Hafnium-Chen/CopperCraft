@@ -63,7 +63,7 @@ fn sch_parts(s: &Session) -> Vec<(String, String, String, bool)> {
     }).collect()
 }
 
-cmd!(PCB_COMPONENT_LINKS, "pcb.component_links", "Component Links", "List how each board part is tied to a schematic part, as the Component Links dialog does. A board part is linked to the schematic part with the same unique id, else with the same designator. `links` has one row per part: `designator`, `schematic` (the linked schematic designator or null), `link` (\"unique_id\", \"designator\" or null), `footprint`, `schematic_footprint` and `status` (\"linked\", \"board only\" or \"schematic only\"). Fix a row with pcb.component_link.set.", edits: false,
+cmd!(PCB_COMPONENT_LINKS, "pcb.component_links", "Component Links", "List how each board part is tied to a schematic part, as the Component Links dialog does. A board part is linked to the schematic part with the same unique id, else with the same designator. `links` has one row per part: `designator`, `schematic` (the linked schematic designator or null), `link` (\"unique_id\", \"designator\" or null), `footprint`, `schematic_footprint` and `status` (\"linked\", \"board only\" or \"schematic only\"). Fix a row with pcb.component_link.set.", edits: false, effect: Reads,
     example: json!({"board": 0}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -128,7 +128,8 @@ cmd!(PCB_COMPONENT_LINK_SET, "pcb.component_link.set", "Link Component", "Tie bo
 
 /// Designators renamed on the board: a board part the schematic lacks, paired with a schematic
 /// part the board lacks (matched by link, else by footprint and pad nets), as (schematic, board).
-/// Parts of a repeated sheet go by their channel's name on both sides.
+/// Parts of a repeated sheet go by their channel's name on both sides. A sheet that is used once
+/// again has plain names, so a board part left from one of its channels (R1.2) is no new name for R1.
 pub(crate) fn board_renames(s: &Session, b: &pcb::Board) -> Vec<(String, String)> {
     let mut sch_parts: Vec<sch::Component> = vec![];
     let design = coppercraft_connect::channels::parts(&s.project);
@@ -138,6 +139,7 @@ pub(crate) fn board_renames(s: &Session, b: &pcb::Board) -> Vec<(String, String)
         }
     }
     let netlist = coppercraft_connect::netlist(&s.project);
+    let channels = design.drawn_names();
     let on_board = |d: &str| b.components.iter().any(|c| c.designator == d);
     let mut free: Vec<&sch::Component> = sch_parts.iter().filter(|c| !on_board(&c.designator)).collect();
     let mut renames: Vec<(String, String)> = vec![];
@@ -147,7 +149,12 @@ pub(crate) fn board_renames(s: &Session, b: &pcb::Board) -> Vec<(String, String)
         let linked = free.iter().position(|p| !c.unique_id.is_empty() && p.unique_id == c.unique_id);
         let found = linked.or_else(|| free.iter().position(|p| p.footprints.first() == Some(&c.footprint.name) && nets.values().any(Option::is_some) && same_nets(p)));
         if let Some(k) = found {
-            renames.push((free.remove(k).designator.clone(), c.designator.clone()));
+            let from = free.remove(k).designator.clone();
+            let left_over = coppercraft_connect::channels::linked_item(&c.unique_id).is_some() && !channels.contains_key(&from);
+            let to = if left_over { super::channels::without_channel(&c.designator) } else { &c.designator };
+            if to != from {
+                renames.push((from, to.to_string()));
+            }
         }
     }
     renames

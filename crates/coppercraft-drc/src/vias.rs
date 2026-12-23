@@ -100,7 +100,7 @@ mod tests {
         let mut rule = Rule::new(RuleKind::ViasUnderSmd, "ViasUnderSMD", 1);
         rule.set("ALLOWED", "FALSE");
         let mut b = board(vec![rule]);
-        let pad = Pad { name: "1".into(), at: pt(mm(10.0), mm(10.0)), angle: 0.0, layer: Layer::Copper(0), shape: PadShape::Rect, size: pt(mm(1.5), mm(1.5)), bottom: None, expansion: Default::default(), hole: None, net: Some(NetId(0)) };
+        let pad = Pad { name: "1".into(), at: pt(mm(10.0), mm(10.0)), angle: 0.0, layer: Layer::Copper(0), shape: PadShape::Rect, size: pt(mm(1.5), mm(1.5)), bottom: None, mid: None, expansion: Default::default(), hole: None, net: Some(NetId(0)) };
         b.items.push(Item { id: Id(1), origin: None, net: Some(NetId(0)), kind: pcb::Kind::Pad(pad) }.into());
         b.items.push(via(2, 5.0, 5.0).into());
         assert!(found(&b, Kind::ViaUnderSmd).is_empty());

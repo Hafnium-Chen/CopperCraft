@@ -32,7 +32,7 @@ fn component(id: u64, designator: &str, x: i64) -> pcb::Component {
                     layer: pcb::Layer::Copper(0),
                     shape: pcb::PadShape::RoundRect(25),
                     size: pt(mil(30.0), mil(35.0)),
-                    bottom: None, expansion: Default::default(),
+                    bottom: None, mid: None, expansion: Default::default(),
                     hole: None,
                     net: Some(pcb::NetId(0)),
                 }),
@@ -66,11 +66,13 @@ fn sample() -> Project {
             params: vec![],
             template: if name == "Power" { "Compact".into() } else { String::new() },
             system_font: if name == "Power" { sch::Font { size: mil(100.0), face: pcb::TextFont::TrueType { family: "Liberation Serif".into(), bold: false, italic: false } } } else { Default::default() },
-            frame: if name == "Power" { sch::SheetFrame { x_zones: 6, y_zones: 4, margin: mil(200.0), border_color: Some(0x112233) } } else { Default::default() },
+            frame: if name == "Power" { sch::SheetFrame { x_zones: 6, y_zones: 4, margin: mil(200.0), border_color: Some(0x112233), sheet_color: Some(0xF0F8FF), hide_border: false, hide_zones: true } } else { Default::default() },
             // Round-trips the header flag that shows port cross references.
             port_xrefs: name == "Power",
             imported: u32::from(name == "Power"),
             guides: if name == "Power" { vec![sch::Guide { vertical: false, at: mil(-50.0) }, sch::Guide { vertical: true, at: mil(300.0) }] } else { vec![] },
+            // What a device sheet's file had, by the id here.
+            device_items: if name == "Power" { [(crate::Id(3), sch::DeviceItem { id: crate::Id(9), params: vec![crate::Param { name: "Value".into(), value: "10k".into() }], footprints: vec!["R_0603".into()], description: "Resistor".into(), attrs: sch::PartAttrs { locked: true, ..Default::default() }, pins: vec!["1".into(), "2".into()] }), (crate::Id(4), sch::DeviceItem { id: crate::Id(4), ..Default::default() })].into() } else { Default::default() },
         }.into());
     }
     let bid = p.new_id();
@@ -355,7 +357,7 @@ fn text_fonts_round_trip_and_stroke_text_writes_no_font() {
 fn schematic_text_fonts_round_trip_and_the_default_writes_none() {
     let mut p = sample();
     let tt = pcb::TextFont::TrueType { family: "Liberation Sans".into(), bold: true, italic: false };
-    let label = |font| sch::Kind::NetLabel(sch::Label { at: pt(0, 0), text: "SDA".into(), angle: 0.0, size: 0, font });
+    let label = |font| sch::Kind::NetLabel(sch::Label { at: pt(0, 0), text: "SDA".into(), angle: 0.0, size: 0, justify: Default::default(), font });
     let text = |font| sch::Kind::Text(sch::Text { at: pt(0, 0), text: "Note".into(), size: 1_270_000, angle: 0.0, justify: sch::Justify::BottomLeft, font });
     for kind in [label(pcb::TextFont::Stroke), label(tt.clone()), text(pcb::TextFont::Stroke), text(tt.clone())] {
         let id = p.new_id();
@@ -595,4 +597,91 @@ fn model_files_are_named_by_a_hash_worked_out_once() {
     let before = tree(&dir);
     save(&back, &header).unwrap();
     assert_eq!(tree(&dir), before);
+}
+
+/// Deleting "Main" and adding "main" writes and removes the same file where names ignore case
+/// (macOS, Windows): the new sheet must survive.
+#[test]
+fn a_sheet_replaced_by_one_differing_only_in_case_is_not_deleted() {
+    let dir = scratch("case");
+    let mut p = Project::new("Demo");
+    let mut main = (*sample().sheets[0]).clone();
+    (main.id, main.name) = (p.new_id(), "Main".into());
+    p.sheets.push(main.clone().into());
+    let file = save(&p, &dir.join("demo.ccprj")).unwrap();
+    (main.id, main.name) = (p.new_id(), "main".into());
+    p.sheets = vec![main.into()];
+    save(&p, &file).unwrap();
+    assert_eq!(open(&file).unwrap().sheets[0].name, "main");
+    let names: Vec<String> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.ends_with(".ccsch")).collect();
+    assert_eq!(names, ["main.ccsch"]);
+}
+
+/// macOS also takes a Korean syllable written as one character or as its letters as one file name.
+#[test]
+fn a_sheet_replaced_by_one_spelled_in_other_unicode_characters_is_not_deleted() {
+    let dir = scratch("unicode");
+    let mut p = Project::new("Demo");
+    let mut sheet = (*sample().sheets[0]).clone();
+    (sheet.id, sheet.name) = (p.new_id(), "\u{ac00}".into());
+    p.sheets.push(sheet.clone().into());
+    let file = save(&p, &dir.join("demo.ccprj")).unwrap();
+    (sheet.id, sheet.name) = (p.new_id(), "\u{1100}\u{1161}".into());
+    p.sheets = vec![sheet.into()];
+    save(&p, &file).unwrap();
+    assert_eq!(open(&file).unwrap().sheets[0].name, "\u{1100}\u{1161}");
+}
+
+/// A lone sheet or board has nowhere to keep what belongs to the project, so saving it as one
+/// is refused and writes nothing.
+#[test]
+fn a_lone_document_that_would_lose_project_data_is_refused() {
+    let dir = scratch("lone-loss");
+    let mut sheet = Project::new("s");
+    sheet.sheets.push(sample().sheets[0].clone());
+    let file = dir.join("s.ccsch");
+    save(&sheet, &file).unwrap();
+    let before = std::fs::read(&file).unwrap();
+    let full = sample();
+    let mut all: Vec<(&str, Project)> = vec![];
+    let mut add = |what: &'static str, change: &dyn Fn(&mut Project)| {
+        let mut p = sheet.clone();
+        change(&mut p);
+        all.push((what, p));
+    };
+    add("parameters", &|p| p.params = full.params.clone());
+    add("variants", &|p| p.variants.push(Default::default()));
+    add("harness types", &|p| p.harness_types = full.harness_types.clone());
+    add("libraries", &|p| p.libraries.push(crate::LibraryPin { name: "vendor".into(), url: "git:x".into(), rev: String::new(), path: String::new() }));
+    add("a logo", &|p| p.logo = full.logo.clone());
+    add("images", &|p| drop(p.add_image(vec![1, 2, 3])));
+    for (what, p) in &all {
+        let e = save(p, &file).unwrap_err().to_string();
+        assert!(e.contains(what) && e.contains(".ccprj"), "{what}: {e}");
+        assert_eq!(std::fs::read(&file).unwrap(), before, "{what}");
+    }
+    // The project library the save itself writes beside the file is not a loss.
+    let mut own = sheet.clone();
+    own.libraries.push(crate::LibraryPin { name: "project".into(), url: String::new(), rev: String::new(), path: "s.cclib".into() });
+    save(&own, &file).unwrap();
+}
+
+/// Two unrelated projects share ids, so a plain save over another project's file would write
+/// this project's sheet under the other one's file name; replacing takes none of its names.
+#[test]
+fn replacing_another_project_takes_none_of_its_file_names() {
+    let dir = scratch("replacing");
+    let project = |sheet: &str| {
+        let mut p = Project::new("Demo");
+        let mut s = (*sample().sheets[0]).clone();
+        (s.id, s.name) = (p.new_id(), sheet.into());
+        p.sheets.push(s.into());
+        p
+    };
+    let file = save(&project("Theirs"), &dir.join("demo.ccprj")).unwrap();
+    save_replacing(&project("Mine"), &file).unwrap();
+    let mut names: Vec<String> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+    names.sort();
+    assert_eq!(names, ["Mine.ccsch", "demo.ccprj"]);
+    assert_eq!(open(&file).unwrap().sheets[0].name, "Mine");
 }

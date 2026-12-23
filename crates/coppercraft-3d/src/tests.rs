@@ -378,3 +378,37 @@ fn a_scoped_mask_rule_opens_the_mask_over_its_pads() {
     b.rules.last_mut().unwrap().set_scope1("InComponent('R1')");
     assert!((width(&b) - before - 100_000).abs() <= 2, "{} then {}", before, width(&b));
 }
+
+/// The area in mm2 of the flat faces at the top of the pieces of `what`.
+fn top_area(b: &Board3d, what: What) -> f64 {
+    let meshes: Vec<_> = b.pieces.iter().filter(|p| p.what == what).map(|p| p.world()).collect();
+    let top = meshes.iter().flat_map(|m| m.positions.iter().map(|v| v.z)).fold(f64::MIN, f64::max);
+    let mut area = 0.0;
+    for m in &meshes {
+        for t in &m.triangles {
+            let [a, b, c] = t.map(|i| m.positions[i as usize]);
+            if [a, b, c].iter().all(|v| (v.z - top).abs() < 1e-9) {
+                area += ((b.x - a.x) * (c.y - a.y) - (c.x - a.x) * (b.y - a.y)).abs() / 2.0;
+            }
+        }
+    }
+    area
+}
+
+/// A cutout held by a footprint is a hole through the 3D board, in the quick view and the full one.
+#[test]
+fn a_footprint_cutout_is_cut_from_the_3d_board() {
+    use coppercraft_model::geom::{Polygon, mm, pt};
+    let plain = usb_board();
+    let mut cut = plain.clone();
+    let r1 = cut.components.iter_mut().find(|c| c.designator == "R1").unwrap();
+    // 0.4 mm square between the resistor's pads.
+    let ring = vec![pt(mm(-0.2), mm(-0.2)), pt(mm(0.2), mm(-0.2)), pt(mm(0.2), mm(0.2)), pt(mm(-0.2), mm(0.2))];
+    r1.footprint.items.push(pcb::Item { id: coppercraft_model::Id(9_999), origin: None, net: None, kind: pcb::Kind::Region { layer: pcb::Layer::MultiLayer, polygon: Polygon::new(ring), kind: pcb::RegionKind::BoardCutout } });
+    let quick = What::Board(Material::Mask);
+    let lost = top_area(&preview(&plain), quick) - top_area(&preview(&cut), quick);
+    assert!((lost - 0.16).abs() < 1e-6, "quick view: {lost} mm2 cut, 0.16 expected");
+    let core = What::Board(Material::Core);
+    let lost = top_area(&build(&plain, &NoModels), core) - top_area(&build(&cut, &NoModels), core);
+    assert!((lost - 0.16).abs() < 1e-6, "full view: {lost} mm2 cut, 0.16 expected");
+}

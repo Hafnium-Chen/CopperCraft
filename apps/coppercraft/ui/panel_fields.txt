@@ -14,9 +14,9 @@
 + Snap to Electrical Object Hotspots
 + Document Font
 + Sheet Border
-- Sheet Color
-- Show Reference Zones
-- Show Border
++ Sheet Color
++ Show Reference Zones
++ Show Border
 - Show Template Graphics
 # Page Options
 + Size
@@ -36,8 +36,8 @@
 + Guides
 + Axes
 # Parameters
-- Parameters Table
-- Add Parameter
++ Parameters Table
++ Add Parameter
 # Units and Grids
 - Grid Colour
 - Electrical Grid
@@ -48,7 +48,7 @@
 + Comment
 + Part N of M
 + Description
-- Design Item ID
++ Design Item ID
 - Source
 - Library Link
 + Type
@@ -89,7 +89,7 @@
 # General
 + Net Name
 + Font
-- Color
++ Color
 - Justification
 # Location
 + Location X
@@ -104,9 +104,9 @@
 + Width
 + Height
 + Alignment
-- Border Colour
-- Fill Colour
-- Text Colour
++ Border Colour
++ Fill Colour
++ Text Colour
 - Unique ID
 # Location
 + Location X
@@ -117,8 +117,8 @@
 # General
 + Net
 + Style
-- Font
-- Color
++ Font
++ Color
 # Location
 + Location X
 + Location Y
@@ -163,9 +163,9 @@
 # Text Frame
 + Word Wrap
 + Show Border
-- Clip To Area
++ Clip To Area
 + Fill Colour
-- Border Width
++ Border Width
 
 [pcb.board]
 # Search

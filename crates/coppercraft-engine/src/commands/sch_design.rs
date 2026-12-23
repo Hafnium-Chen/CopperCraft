@@ -66,7 +66,7 @@ fn kicad(parts: &[(String, String, String, String, usize)], nets: &[&coppercraft
     t
 }
 
-cmd!(GENERATE_NETLIST, "sch.design.generate_netlist", "Generate Netlist", "Make the schematic's netlist as text. `format` is json (our own: every net and its pins, the default), protel (Protel 2, which many tools read) or kicad (a KiCad .net file). `sheet` limits it to the parts on one sheet (an index). Give `path` to write it to a file (relative to the project's folder); the text comes back either way as `text`.", edits: false,
+cmd!(GENERATE_NETLIST, "sch.design.generate_netlist", "Generate Netlist", "Make the schematic's netlist as text. `format` is json (our own: every net and its pins, the default), protel (Protel 2, which many tools read) or kicad (a KiCad .net file). `sheet` limits it to the parts on one sheet (an index). Give `path` to write it to a file (relative to the project's folder); the text comes back either way as `text`.", edits: false, effect: Files,
     example: json!({"format": "protel"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -129,7 +129,7 @@ fn sheet_parts(s: &Session) -> Vec<coppercraft_parts::Part> {
     out
 }
 
-cmd!(MAKE_LIBRARY, "sch.design.make_schematic_library", "Make Schematic Library", "Put every part used on the sheets into the project's own library (`<project>.cclib`, beside the project file), so the project carries them. A part the library already has stays as it is; one drawn differently on the sheet, or not in any library, is added as a new, unverified part (its footprint is the board's, when it is on a board). Needs a saved project. Returns the `added` ids and the `path`.", edits: false,
+cmd!(MAKE_LIBRARY, "sch.design.make_schematic_library", "Make Schematic Library", "Put every part used on the sheets into the project's own library (`<project>.cclib`, beside the project file), so the project carries them. A part the library already has stays as it is; one drawn differently on the sheet, or not in any library, is added as a new, unverified part (its footprint is the board's, when it is on a board). Needs a saved project. Returns the `added` ids and the `path`.", edits: false, effect: Files,
     example: json!({}),
     run: |s, _| {
         let Some(path) = s.project_lib_path() else {

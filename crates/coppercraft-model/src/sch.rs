@@ -37,6 +37,30 @@ pub struct Sheet {
     /// Guide lines the cursor can snap to (Altium's Snap Guides), kept sorted.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub guides: Vec<Guide>,
+    /// On a device sheet, what its file had for each object that came from the file, by the
+    /// object's id here: Update Schematics in Sheet finds the object again by it, and tells a
+    /// value set here from one the file changed.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub device_items: std::collections::BTreeMap<Id, DeviceItem>,
+}
+
+/// One object of a device sheet as its file had it when the sheet was last read.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct DeviceItem {
+    /// The object's id in the file.
+    pub id: Id,
+    /// The rest is a component's, as in the file: its parameters, footprints, description, type
+    /// and pin numbers in order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub params: Vec<Param>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub footprints: Vec<String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
+    #[serde(default, skip_serializing_if = "PartAttrs::is_default")]
+    pub attrs: PartAttrs,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pins: Vec<String>,
 }
 
 /// A guide line across a sheet: a vertical line at x or a horizontal line at y.
@@ -62,6 +86,15 @@ pub struct SheetFrame {
     /// 0xRRGGBB.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub border_color: Option<u32>,
+    /// The paper's colour, 0xRRGGBB (Altium's Sheet Color); `None` is the usual cream.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sheet_color: Option<u32>,
+    /// Leave out the border lines (Altium's Show Border, off).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hide_border: bool,
+    /// Leave out the zone ticks, numbers and letters (Altium's Show Reference Zones, off).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hide_zones: bool,
 }
 
 fn is_zero_u32(v: &u32) -> bool { *v == 0 }
@@ -417,7 +450,16 @@ pub struct FrameStyle {
     /// instead of running past it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub clip: bool,
+    /// The text is underlined.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub underline: bool,
+    /// A note folded away to a small marker at its upper left corner (Altium's Collapsed).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub collapsed: bool,
 }
+
+/// The side of the marker a collapsed note is drawn as (200 mil).
+const COLLAPSED_NOTE: i64 = 5_080_000;
 
 impl FrameStyle {
     pub fn is_default(&self) -> bool {
@@ -430,6 +472,39 @@ impl TextFrame {
     pub fn corners(&self) -> (Point, Point) {
         let (a, b) = (self.a, self.b);
         (Point { x: a.x.min(b.x), y: a.y.min(b.y) }, Point { x: a.x.max(b.x), y: a.y.max(b.y) })
+    }
+
+    /// Whether this is a note folded away to its marker, so its text is not drawn.
+    pub fn is_collapsed(&self) -> bool {
+        self.note && self.style.collapsed
+    }
+
+    /// The box it covers on the sheet, lower left and upper right: its own, or the marker of a
+    /// collapsed note.
+    pub fn shown_box(&self) -> (Point, Point) {
+        let (lo, hi) = self.corners();
+        if !self.is_collapsed() {
+            return (lo, hi);
+        }
+        (Point { x: lo.x, y: lo.y.max(hi.y - COLLAPSED_NOTE) }, Point { x: hi.x.min(lo.x + COLLAPSED_NOTE), y: hi.y })
+    }
+
+    /// The outline to fill and draw, and the turned-down corner of a note.
+    pub fn outline(&self) -> (Vec<Point>, Option<[Point; 3]>) {
+        let (lo, hi) = self.shown_box();
+        let p = |x, y| Point { x, y };
+        if !self.note {
+            return (vec![lo, p(hi.x, lo.y), hi, p(lo.x, hi.y)], None);
+        }
+        let fold = (hi.x - lo.x).min(hi.y - lo.y).min(2_540_000) / 2;
+        (vec![lo, p(hi.x - fold, lo.y), p(hi.x, lo.y + fold), hi, p(lo.x, hi.y)], Some([p(hi.x - fold, lo.y), p(hi.x - fold, lo.y + fold), p(hi.x, lo.y + fold)]))
+    }
+
+    /// The fill and border colours: the chosen ones, else a note's yellow paper or `plain`, the
+    /// sheet's drawing colours.
+    pub fn box_colours(&self, plain: (u32, u32)) -> (u32, u32) {
+        let usual = if self.note { (0xFF_F5A8, 0x8A_7A00) } else { plain };
+        (self.style.fill_color.unwrap_or(usual.0), self.style.border_color.unwrap_or(usual.1))
     }
 
     /// The margin beside and above the text: a third of its size, less when the box is so low
@@ -666,18 +741,33 @@ pub enum PartType {
     Standard,
     Mechanical,
     Graphical,
+    /// A net tie that is also a line in the BOM (Altium: Net Tie (in BOM)).
+    NetTieInBom,
     NetTie,
     StandardNoBom,
     Jumper,
 }
 
 impl PartType {
-    pub const ALL: [PartType; 6] = [PartType::Standard, PartType::Mechanical, PartType::Graphical, PartType::NetTie, PartType::StandardNoBom, PartType::Jumper];
+    pub const ALL: [PartType; 7] = [PartType::Standard, PartType::Mechanical, PartType::Graphical, PartType::NetTieInBom, PartType::NetTie, PartType::StandardNoBom, PartType::Jumper];
 
     /// Is a part of this type listed in the BOM? Altium leaves out Graphical, Net Tie and
-    /// Standard (No BOM) parts.
+    /// Standard (No BOM) parts, and lists Mechanical ones (a heatsink is bought, though it has
+    /// no pads).
     pub fn in_bom(self) -> bool {
         !matches!(self, PartType::Graphical | PartType::NetTie | PartType::StandardNoBom)
+    }
+
+    /// Does the part join the nets on its pads on purpose? The board check then lets the copper
+    /// inside its footprint touch across those nets.
+    pub fn is_net_tie(self) -> bool {
+        matches!(self, PartType::NetTie | PartType::NetTieInBom)
+    }
+
+    /// The type whose name is `text`, as the Properties panel spells it (case and spacing free).
+    pub fn named(text: &str) -> Option<PartType> {
+        let plain = |t: &str| t.chars().filter(char::is_ascii_alphanumeric).collect::<String>().to_ascii_lowercase();
+        PartType::ALL.into_iter().find(|t| plain(t.label()) == plain(text))
     }
 
     pub fn label(self) -> &'static str {
@@ -685,6 +775,7 @@ impl PartType {
             PartType::Standard => "Standard",
             PartType::Mechanical => "Mechanical",
             PartType::Graphical => "Graphical",
+            PartType::NetTieInBom => "Net Tie (in BOM)",
             PartType::NetTie => "Net Tie",
             PartType::StandardNoBom => "Standard (No BOM)",
             PartType::Jumper => "Jumper",
@@ -770,9 +861,22 @@ pub struct Pin {
     pub number_size: i64,
     #[serde(default, skip_serializing_if = "is_zero")]
     pub name_size: i64,
+    /// Altium's "Connect To" net of a hidden pin (its HiddenNetName parameter). None is no such
+    /// setting, and the pin's own name is used. Altium keeps the text on a shown pin too, where it
+    /// does nothing, so it is kept for export whatever `hidden` says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hidden_net: Option<String>,
 }
 
 impl Pin {
+    /// The net a hidden pin joins by name: its Connect To net, else its own name. None for a
+    /// shown pin and for a hidden pin with neither, which connects to nothing.
+    pub fn power_net(&self) -> Option<&str> {
+        if !self.hidden {
+            return None;
+        }
+        Some(self.hidden_net.as_deref().unwrap_or(&self.name)).filter(|n| !n.is_empty())
+    }
     /// The connection point, in the symbol frame.
     pub fn hot(&self) -> Point {
         Point::polar(self.at, self.length, self.angle)
@@ -806,6 +910,13 @@ pub struct Label {
     /// The font: `Stroke` is the schematic's default look, or a bundled TrueType family.
     #[serde(default, skip_serializing_if = "crate::pcb::TextFont::is_default")]
     pub font: crate::pcb::TextFont,
+    /// Which point of the text sits on `at` (Altium's Justification).
+    #[serde(default, skip_serializing_if = "is_bottom_left")]
+    pub justify: Justify,
+}
+
+pub(crate) fn is_bottom_left(j: &Justify) -> bool {
+    *j == Justify::BottomLeft
 }
 
 /// Default height of net label text.
@@ -823,12 +934,13 @@ impl Label {
     /// from it, so a label on a left-facing pin stays clear of the part.
     pub fn readable(&self) -> (f64, (f64, f64)) {
         let a = self.angle.rem_euclid(360.0);
+        let (x, y) = justify_anchor(self.justify);
         if (a - 180.0).abs() < 1.0 {
-            (0.0, (1.0, 0.0))
+            (0.0, (1.0 - x, y))
         } else if (a - 270.0).abs() < 1.0 {
-            (90.0, (1.0, 0.0))
+            (90.0, (1.0 - x, y))
         } else {
-            (a, (0.0, 0.0))
+            (a, (x, y))
         }
     }
 
@@ -836,14 +948,21 @@ impl Label {
     /// stands it on the connection point, as Altium does (imported labels are these). The
     /// default stroke font lifts it just over half a wire's width, so that underscores, which
     /// reach the bottom of the box, stay clear of the wire. The canvas and the PDF both place
-    /// labels from here and from [`Self::baseline`].
+    /// labels from here and from [`Self::baseline`]. Text justified by its middle or top is
+    /// centred on, or hangs from, the point itself.
     pub fn box_bottom(&self) -> Point {
+        if self.readable().1.1 > 0.0 {
+            return self.at;
+        }
         let gap = if self.font.is_stroke() { 190_500 } else { 0 };
         self.at + Point { x: 0, y: gap }.rotated(self.readable().0)
     }
 
     /// Where the text's baseline sits, a descent above [`Self::box_bottom`].
     pub fn baseline(&self) -> Point {
+        if self.readable().1.1 > 0.0 {
+            return self.at;
+        }
         let descent = (self.height() as f64 * EM * DESCENT).round() as i64;
         self.box_bottom() + Point { x: 0, y: descent }.rotated(self.readable().0)
     }
@@ -983,6 +1102,10 @@ pub struct Port {
     /// Where the name sits inside the box.
     #[serde(default, skip_serializing_if = "PortAlign::is_center")]
     pub align: PortAlign,
+    /// The name's colour, 0xRRGGBB; `None` is the usual one. The border and fill colours are the
+    /// item's [`Style`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text_color: Option<u32>,
 }
 
 /// The ends of a port or off sheet connector that are drawn as arrow points (Altium's port Style).
@@ -1040,6 +1163,12 @@ impl PortAlign {
 }
 
 impl Port {
+    /// A port just long enough for its name (about 70 mil a character at the 100 mil text size, plus
+    /// the ends), at least 400 mil, rounded up to 100 mil so its far end lands on the grid.
+    pub fn fit_width(name: &str) -> i64 {
+        ((name.chars().count() as i64 * 70 + 299) / 100 * 100).max(400) * 25_400
+    }
+
     /// Altium's port STYLE value: 0 none, 1 point left, 2 point right, 3 both, plus 4 for a vertical port.
     pub fn style_code(&self) -> i64 {
         let (l, r) = self.points();
@@ -1295,7 +1424,7 @@ mod pin_label_tests {
 
     #[test]
     fn a_name_equal_to_a_hidden_number_is_still_printed() {
-        let pin = Pin { number: "2".into(), name: "2".into(), at: Point::ZERO, length: 2_540_000, angle: 180.0, electrical: PinType::Passive, hidden: false, hide_number: true, hide_name: false, part: 0, number_size: 0, name_size: 0 };
+        let pin = Pin { number: "2".into(), name: "2".into(), at: Point::ZERO, length: 2_540_000, angle: 180.0, electrical: PinType::Passive, hidden: false, hide_number: true, hide_name: false, part: 0, number_size: 0, name_size: 0, hidden_net: None };
         let s = Symbol { pins: vec![pin.clone()], shapes: vec![Shape::Rect { a: Point::ZERO, b: Point { x: 7_620_000, y: 7_620_000 }, width: 0, filled: false }], ..Default::default() };
         let pl = crate::geom::Placement::default();
         assert_eq!(pin_label(&s, &pin, &pl).map(|l| l.text), Some("2".into()));
@@ -1313,7 +1442,7 @@ mod pin_label_tests {
     fn a_triangle_body_gets_pin_names_but_small_arrows_do_not() {
         let mil = |x: i64, y: i64| Point { x: x * 25_400, y: y * 25_400 };
         let line = |a, b| Shape::Line { a, b, width: 254_000 };
-        let pin = Pin { number: "3".into(), name: "IN+".into(), at: mil(-200, 100), length: 200 * 25_400, angle: 180.0, electrical: PinType::Input, hidden: false, hide_number: false, hide_name: false, part: 0, number_size: 0, name_size: 0 };
+        let pin = Pin { number: "3".into(), name: "IN+".into(), at: mil(-200, 100), length: 200 * 25_400, angle: 180.0, electrical: PinType::Input, hidden: false, hide_number: false, hide_name: false, part: 0, number_size: 0, name_size: 0, hidden_net: None };
         let mut s = Symbol { pins: vec![pin.clone()], ..Default::default() };
         s.shapes = vec![line(mil(-200, 300), mil(-200, -300)), line(mil(-200, -300), mil(300, 0)), line(mil(300, 0), mil(-200, 300))];
         let l = pin_label(&s, &pin, &crate::geom::Placement::default()).expect("op-amp triangle of lines is a body");
@@ -2110,7 +2239,7 @@ mod tests {
     #[test]
     fn a_side_labelled_parts_designator_and_value_keep_a_gap() {
         let mil = |x: i64, y: i64| pt(x * 25_400, y * 25_400);
-        let pin = |n: &str, at, angle| Pin { number: n.into(), name: n.into(), at, length: 100 * 25_400, angle, electrical: PinType::Passive, hidden: false, hide_number: false, hide_name: false, part: 0, number_size: 0, name_size: 0 };
+        let pin = |n: &str, at, angle| Pin { number: n.into(), name: n.into(), at, length: 100 * 25_400, angle, electrical: PinType::Passive, hidden: false, hide_number: false, hide_name: false, part: 0, number_size: 0, name_size: 0, hidden_net: None };
         let symbol = Symbol { pins: vec![pin("1", mil(-100, 0), 180.0), pin("2", mil(100, 0), 0.0)], shapes: vec![Shape::Rect { a: mil(-100, 40), b: mil(100, -40), width: 254_000, filled: false }], ..Default::default() };
         let mut c = Component { designator: "C10".into(), part: 1, part_count: 1, placement: Default::default(), symbol, lib_ref: "CAP".into(), description: String::new(), params: vec![Param { name: "Comment".into(), value: "100n".into() }], footprints: vec![], unique_id: String::new(), shown: None, attrs: Default::default() };
         c.placement.rotation = 90.0;
@@ -2124,7 +2253,7 @@ mod tests {
 
     #[test]
     fn indexed_text_overlaps_match_the_single_query_scan() {
-        let label = |text: &str, x| Label { at: pt(x, 0), text: text.into(), angle: 0.0, size: NET_LABEL_H, font: Default::default() };
+        let label = |text: &str, x| Label { at: pt(x, 0), text: text.into(), angle: 0.0, size: NET_LABEL_H, justify: Default::default(), font: Default::default() };
         let a = label("A", -150_000);
         let row = a.rect().centre().y;
         let mut sheet = wires(&[(pt(-300_000_000, row), pt(300_000_000, row)), (pt(-500_000, row), pt(500_000, row))]);
@@ -2179,5 +2308,18 @@ mod tests {
                 assert_eq!(b.any_candidate(q, |id, bounds| id != skip && rects_meet(q, bounds)), full, "{q:?} skipping {skip}");
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod port_width_tests {
+    use super::Port;
+
+    #[test]
+    fn a_port_is_as_long_as_its_name_needs() {
+        const MIL: i64 = 25_400;
+        assert_eq!(Port::fit_width("A"), 400 * MIL);
+        assert_eq!(Port::fit_width("Port1"), 600 * MIL);
+        assert_eq!(Port::fit_width("SPI_CLOCK_OUT"), 1200 * MIL);
     }
 }

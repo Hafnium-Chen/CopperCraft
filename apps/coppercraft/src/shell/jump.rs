@@ -22,7 +22,7 @@ struct Jumps {
 
 static JUMPS: Mutex<Jumps> = Mutex::new(Jumps { back: vec![], forward: vec![], ask: None, text: String::new() });
 
-const REPORTS: &[&str] = &["board_information", "net_status_list", "routing_status", "measure_selected_objects", "report_single_pin_nets", "report_duplicate_net_names", "report_project_statistics"];
+const REPORTS: &[&str] = &["board_information", "net_status_list", "routing_status", "measure_selected_objects", "report_single_pin_nets", "report_duplicate_net_names", "net_connectivity", "report_project_statistics"];
 
 /// A result as readable lines: scalars `key: value`, arrays of objects one line per entry.
 fn lines(v: &Value, indent: usize, out: &mut Vec<String>) {
@@ -30,6 +30,7 @@ fn lines(v: &Value, indent: usize, out: &mut Vec<String>) {
     let scalar = |v: &Value| match v {
         Value::String(s) => s.clone(),
         Value::Null => "-".into(),
+        Value::Array(a) => a.iter().map(|x| x.as_str().map_or_else(|| x.to_string(), str::to_owned)).collect::<Vec<_>>().join(" "),
         o => o.to_string(),
     };
     match v {
@@ -72,6 +73,7 @@ impl Shell {
                 }
                 Err(e) => self.messages.push(format!("{r}: {e}")),
             }
+            self.show_panel("view.panel.log");
             return true;
         }
         let Some(kind) = command.strip_prefix("edit.jump.") else { return false };

@@ -664,13 +664,21 @@ pub fn logo_png(project_logo: &[u8], coppercraft_logo: bool) -> &[u8] {
     }
 }
 
+/// The usual colour of a sheet's paper on screen and in pictures.
+pub const PAPER: u32 = 0xFFFCF8;
+
+/// The colour of a sheet's paper: its own Sheet Color, else [`PAPER`].
+pub fn paper_color(sheet: &Sheet) -> u32 {
+    sheet.frame.sheet_color.unwrap_or(PAPER)
+}
+
 /// A sheet's frame from template `t` with fields `f`.
 pub fn draw_with(sheet: &Sheet, t: &Template, f: &Fields) -> Vec<Prim> {
     let Some((_, outer, inner)) = areas(sheet, t) else { return vec![] };
     let mut out = vec![];
     let (ink, rule, tag) = sheet.frame.border_color.map_or(if t.altium { (0, 0, 0) } else { (INK, RULE, LABEL) }, |c| (c, c, c));
     let rect = |min: Point, max: Point, width: Coord| Prim::Rect { min, max, width, rgb: ink, fill: None };
-    if t.frame_width > 0 {
+    if t.frame_width > 0 && !sheet.frame.hide_border {
         if t.strip > 0 {
             let w = if t.outer_width > 0 { t.outer_width } else { t.frame_width };
             out.push(Prim::Rect { min: outer.min, max: outer.max, width: w, rgb: if t.outer_width > 0 { rule } else { ink }, fill: None });
@@ -679,7 +687,7 @@ pub fn draw_with(sheet: &Sheet, t: &Template, f: &Fields) -> Vec<Prim> {
     }
     // A zone divider: from the outer line towards the border, the whole strip or a tick.
     let tick = if t.zone_ticks > 0 { t.zone_ticks.min(t.strip) } else { t.strip };
-    if t.strip > 0 && t.zone > 0 {
+    if t.strip > 0 && t.zone > 0 && !sheet.frame.hide_zones {
         let (zoned, nx, ny) = zones(sheet, t, outer, inner);
         let h = if t.altium { (t.strip * 3 / 10).max(mm(1.0)) } else { (t.strip * 2 / 5).max(mm(1.0)) };
         let label = |text: String, at: Point| Prim::Text { text, at, height: h, anchor: (0.5, 0.5), bold: false, rgb: tag, fit: 0, serif: t.altium };
@@ -909,7 +917,7 @@ mod sheet_frame_tests {
         let mut sheet = Sheet { size: pt(280_000_000, 200_000_000), ..Default::default() };
         let numbers = |sheet: &Sheet| draw_with(sheet, &t, &Fields::default()).iter().filter(|p| matches!(p, Prim::Text { text, .. } if text.parse::<u32>().is_ok() && text.len() < 3)).count();
         let own = numbers(&sheet);
-        sheet.frame = crate::sch::SheetFrame { x_zones: 6, y_zones: 4, margin: 8_000_000, border_color: Some(0x112233) };
+        sheet.frame = crate::sch::SheetFrame { x_zones: 6, y_zones: 4, margin: 8_000_000, border_color: Some(0x112233), ..Default::default() };
         // Six zones across, labelled top and bottom.
         assert_eq!(numbers(&sheet), 12, "was {own} from the template");
         let (_, outer, inner) = areas(&sheet, &t).unwrap();

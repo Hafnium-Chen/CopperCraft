@@ -2,7 +2,7 @@
 //! same kind at once. A field the selected objects disagree on shows `*`; setting it sets every
 //! one. Each edit is one sch.set_property call over all of them, so it is one undo step.
 
-use super::{cell, len_text, with_unit};
+use super::{cell, cell_lines, len_text, with_unit};
 use crate::shell::Shell;
 use coppercraft_engine::Sel;
 use coppercraft_model::pcb::TextFont;
@@ -14,6 +14,8 @@ use serde_json::{Value, json};
 #[derive(Clone, Copy, PartialEq)]
 enum Ed {
     Text,
+    /// Text of several lines: Enter starts a new line, clicking away commits.
+    Lines,
     Len,
     Check,
     /// A fixed list: (label, value as a JSON literal).
@@ -55,6 +57,7 @@ const PART_TYPES: &[(&str, &str)] = &[
     ("Standard", "\"Standard\""),
     ("Mechanical", "\"Mechanical\""),
     ("Graphical", "\"Graphical\""),
+    ("Net Tie (in BOM)", "\"Net Tie (in BOM)\""),
     ("Net Tie", "\"Net Tie\""),
     ("Standard (No BOM)", "\"Standard (No BOM)\""),
     ("Jumper", "\"Jumper\""),
@@ -74,10 +77,24 @@ const JUSTIFY: &[(&str, &str)] = &[
     ("Top Right", "\"top_right\""),
 ];
 
+/// A Justification list for a tool's options.
+pub(in crate::shell) fn justify_pick(ui: &mut Ui, id: &str, now: &mut sch::Justify) {
+    let at = |j: sch::Justify| JUSTIFY.iter().find(|o| o.1 == lit(json!(j))).map_or("", |o| o.0);
+    egui::ComboBox::from_id_salt(id).selected_text(at(*now)).show_ui(ui, |ui| {
+        for (label, v) in JUSTIFY {
+            if let Ok(j) = serde_json::from_str(v) {
+                ui.selectable_value(now, j, *label);
+            }
+        }
+    });
+}
+
 /// The font of a text-like item, for the font picker.
 fn font_of(k: &sch::Kind) -> Option<&TextFont> {
     match k {
         sch::Kind::NetLabel(l) => Some(&l.font),
+        sch::Kind::PowerPort(p) => Some(&p.font.face),
+        sch::Kind::Port(p) => Some(&p.font.face),
         sch::Kind::Text(t) => Some(&t.font),
         sch::Kind::TextFrame(f) => Some(&f.font),
         _ => None,
@@ -92,6 +109,11 @@ fn angle(a: f64) -> String {
 /// A JSON literal for a serde enum value (`"input"`).
 fn lit(v: Value) -> String {
     v.to_string()
+}
+
+/// A colour as the panel shows it: #RRGGBB, or empty for the usual one.
+fn hex(c: Option<u32>) -> String {
+    c.map_or(String::new(), |c| format!("#{c:06X}"))
 }
 
 /// The rows for one item, in Altium's order.
@@ -125,7 +147,7 @@ fn fields(item: &sch::Item, mm: bool) -> Vec<Field> {
             if let sch::Kind::Wire { style, .. } | sch::Kind::Bus { style, .. } = &item.kind {
                 let default = if matches!(item.kind, sch::Kind::Bus { .. }) { sch::LineWidth::Large } else { sch::LineWidth::Small };
                 f(g, "Width", "width", Ed::Pick(LINE_WIDTHS), lit(json!(style.width.unwrap_or(default).label())));
-                f(g, "Colour", "colour", Ed::Text, style.color.map_or(String::new(), |c| format!("#{c:06X}")));
+                f(g, "Colour", "colour", Ed::Text, hex(style.color));
             }
             let length: f64 = points.windows(2).map(|w| w[0].distance(w[1])).sum();
             f(g, "Vertices", "", Ed::Info, points.len().to_string());
@@ -133,12 +155,16 @@ fn fields(item: &sch::Item, mm: bool) -> Vec<Field> {
         }
         sch::Kind::NetLabel(l) => {
             f(g, "Net Name", "text", Ed::Text, l.text.clone());
+            f(g, "Colour", "colour", Ed::Text, hex(item.style.color));
+            f(g, "Justification", "justify", Ed::Pick(JUSTIFY), lit(json!(l.justify)));
             turn = Some((angle(l.angle), "angle"));
         }
         sch::Kind::PowerPort(p) => {
             f(g, "Net", "net", Ed::Text, p.net.clone());
             f(g, "Style", "style", Ed::Pick(POWER_STYLES), lit(json!(p.style)));
             f(g, "Show Net Name", "show_net", Ed::Check, p.show_net.to_string());
+            f(g, "Font Size", "font_size", Ed::Len, len(p.font.height(coppercraft_model::sch_look::POWER_TEXT_H)));
+            f(g, "Colour", "colour", Ed::Text, hex(item.style.color));
             turn = Some((angle(p.angle), "angle"));
         }
         sch::Kind::Port(p) => {
@@ -149,6 +175,10 @@ fn fields(item: &sch::Item, mm: bool) -> Vec<Field> {
             f(g, "Vertical", "vertical", Ed::Check, p.vertical.to_string());
             f(g, "Style", "style", Ed::Pick(PORT_STYLE), lit(json!(p.style)));
             f(g, "Alignment", "align", Ed::Pick(PORT_ALIGN), lit(json!(p.align)));
+            f(g, "Font Size", "font_size", Ed::Len, len(p.font.height(coppercraft_model::sch_look::PORT_TEXT_H)));
+            f(g, "Border Colour", "border_colour", Ed::Text, hex(item.style.color));
+            f(g, "Fill Colour", "fill_colour", Ed::Text, hex(item.style.fill));
+            f(g, "Text Colour", "text_colour", Ed::Text, hex(p.text_color));
         }
         sch::Kind::SheetSymbol(x) => {
             f(g, "Designator", "name", Ed::Text, x.name.clone());
@@ -171,12 +201,13 @@ fn fields(item: &sch::Item, mm: bool) -> Vec<Field> {
             turn = Some((angle(t.angle), "angle"));
         }
         sch::Kind::TextFrame(t) => {
-            f(g, "Text", "text", Ed::Text, t.text.clone());
+            f(g, "Text", "text", Ed::Lines, t.text.clone());
             f(g, "Size", "size", Ed::Len, len(t.size));
             if t.note {
                 f(g, "Author", "author", Ed::Text, t.author.clone());
             }
             f(g, "Alignment", "align", Ed::Pick(FRAME_ALIGN), lit(json!(t.style.align)));
+            f(g, "Underline", "underline", Ed::Check, t.style.underline.to_string());
             f(g, "Word Wrap", "word_wrap", Ed::Check, (!t.style.no_wrap).to_string());
             f("Text Frame", "Show Border", "border", Ed::Check, t.border.to_string());
             f("Text Frame", "Border Width", "border_width", Ed::Pick(LINE_WIDTHS), lit(json!(t.style.border_width.unwrap_or(sch::LineWidth::Small).label())));
@@ -185,6 +216,9 @@ fn fields(item: &sch::Item, mm: bool) -> Vec<Field> {
             f("Text Frame", "Fill", "fill", Ed::Check, t.fill.to_string());
             f("Text Frame", "Fill Colour", "fill_color", Ed::Text, t.style.fill_color.map_or(String::new(), |c| format!("#{c:06X}")));
             f("Text Frame", "Note", "note", Ed::Check, t.note.to_string());
+            if t.note {
+                f("Text Frame", "Collapsed", "collapsed", Ed::Check, t.style.collapsed.to_string());
+            }
             f("Corners", "X1", "x1", Ed::Len, len(t.a.x));
             f("Corners", "Y1", "y1", Ed::Len, len(t.a.y));
             f("Corners", "X2", "x2", Ed::Len, len(t.b.x));
@@ -352,11 +386,10 @@ impl Shell {
                         Ed::Info => {
                             ui.label(&r.now);
                         }
-                        Ed::Text | Ed::Len => {
-                            if let Some(t) = cell(ui, cells, format!("{key}:{}", r.prop), &r.now, 170.0) {
-                                if t != MIXED {
-                                    set.push((r.prop.clone(), json!(if r.ed == Ed::Len { with_unit(&t, mm) } else { t })));
-                                }
+                        Ed::Text | Ed::Lines | Ed::Len => {
+                            let edit = if r.ed == Ed::Lines { cell_lines } else { cell };
+                            if let Some(t) = edit(ui, cells, format!("{key}:{}", r.prop), &r.now, 170.0).filter(|t| t != MIXED) {
+                                set.push((r.prop.clone(), json!(if r.ed == Ed::Len { with_unit(&t, mm) } else { t })));
                             }
                         }
                         Ed::Check => {
@@ -419,28 +452,36 @@ impl Shell {
             _ => None,
         }) else { return };
         let pins: Vec<&sch::Pin> = c.symbol.pins.iter().filter(|p| p.part == 0 || p.part == c.part).collect();
+        let mut hide = None;
         ui.add_space(4.0);
         egui::CollapsingHeader::new(egui::RichText::new(format!("Pins ({})", pins.len())).strong()).id_salt(("sch_pins", sheet, id)).default_open(true).show(ui, |ui| {
-            egui::Grid::new(("sch_pins_grid", sheet, id)).num_columns(3).spacing(vec2(10.0, 2.0)).show(ui, |ui| {
+            egui::Grid::new(("sch_pins_grid", sheet, id)).num_columns(4).spacing(vec2(10.0, 2.0)).show(ui, |ui| {
                 ui.weak("Pin");
                 ui.weak("Name");
                 ui.weak("Type");
+                ui.weak("Hidden");
                 ui.end_row();
                 for p in pins {
                     ui.label(&p.number);
                     ui.label(&p.name);
                     ui.label(format!("{:?}", p.electrical));
+                    let mut hidden = p.hidden;
+                    if ui.checkbox(&mut hidden, "").on_hover_text("Do not draw this pin. It still connects, and still counts in checks").changed() {
+                        hide = Some(json!({"sheet": sheet, "id": id, "pin": p.number, "hidden": hidden}));
+                    }
                     ui.end_row();
                 }
             });
         });
+        if let Some(v) = hide {
+            self.engine("sch.component.set_pin", v);
+        }
     }
 }
 
 fn items_kind(p: &coppercraft_model::Project, sheet: usize, id: u64) -> Option<&'static str> {
     p.sheets.get(sheet)?.items.iter().find(|i| i.id.0 == id).map(|i| i.kind.title())
 }
-
 
 #[cfg(test)]
 mod tests {
@@ -449,7 +490,7 @@ mod tests {
     use coppercraft_model::geom::{mil, pt};
 
     fn label(id: u64, x: f64, text: &str) -> sch::Item {
-        sch::Item { id: Id(id), origin: None, style: Default::default(), kind: sch::Kind::NetLabel(sch::Label { at: pt(mil(x), mil(100.0)), text: text.into(), angle: 0.0, size: 0, font: TextFont::Stroke }) }
+        sch::Item { id: Id(id), origin: None, style: Default::default(), kind: sch::Kind::NetLabel(sch::Label { at: pt(mil(x), mil(100.0)), text: text.into(), angle: 0.0, size: 0, justify: Default::default(), font: TextFont::Stroke }) }
     }
 
     #[test]
@@ -461,5 +502,23 @@ mod tests {
         assert_eq!(get("X"), MIXED);
         assert_eq!(get("Y"), "100mil");
         assert_eq!(get("Rotation"), "0");
+    }
+
+    #[test]
+    fn a_part_placed_at_2700mil_says_2700mil_and_new_rows_show_their_values() {
+        let mut s = coppercraft_engine::session();
+        s.run("sch.sheet.add", json!({"name": "S"})).unwrap();
+        s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["2700mil", "1300mil"], "designator": "R1"})).unwrap();
+        let port = s.run("sch.place.port", json!({"sheet": 0, "at": ["1000mil", "1000mil"], "name": "A"})).unwrap()["id"].clone();
+        s.run("sch.set_property", json!({"sheet": 0, "id": port, "name": "text_color", "value": "#112233"})).unwrap();
+        let get = |i: &sch::Item, l: &str| shared(&[i], false).iter().find(|r| r.label == l).unwrap_or_else(|| panic!("no {l} row")).now.clone();
+        let items = &s.project.sheets[0].items;
+        assert_eq!((get(&items[0], "X"), get(&items[0], "Y")), ("2700mil".into(), "1300mil".into()));
+        assert_eq!(get(&items[1], "Text Colour"), "#112233");
+        let mut l = label(1, 0.0, "SDA");
+        if let sch::Kind::NetLabel(l) = &mut l.kind {
+            l.justify = sch::Justify::TopRight;
+        }
+        assert_eq!(get(&l, "Justification"), "\"top_right\"");
     }
 }

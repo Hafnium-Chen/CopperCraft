@@ -13,7 +13,7 @@ pub struct Dru {
 
 /// Rule kinds carried elsewhere in the export (net classes, project minimums, zones, board setup).
 fn carried_elsewhere(k: &RuleKind) -> bool {
-    matches!(k, RuleKind::PolygonConnect | RuleKind::SolderMaskExpansion)
+    matches!(k, RuleKind::PolygonConnect | RuleKind::SolderMaskExpansion | RuleKind::PasteMaskExpansion)
 }
 
 fn layer_name(altium: &str, b: &Board) -> Option<String> {
@@ -86,7 +86,12 @@ fn quote(s: &str) -> String {
 pub fn build(b: &Board) -> Dru {
     let mut text = String::from("(version 1)\n");
     let mut unmapped = vec![];
-    for r in b.rules.iter().filter(|r| r.enabled()) {
+    // KiCad checks the last rule in the file first and stops at the first that matches, so the
+    // rule that wins here (priority 1, and the first of a tie) goes last.
+    let mut rules: Vec<&Rule> = b.rules.iter().filter(|r| r.enabled()).collect();
+    rules.sort_by_key(|r| r.priority());
+    let mut written: Vec<RuleKind> = vec![];
+    for r in rules.into_iter().rev() {
         let kind = r.kind();
         if carried_elsewhere(&kind) {
             continue;
@@ -104,8 +109,9 @@ pub fn build(b: &Board) -> Dru {
             }
         };
         let cond: Vec<String> = [a, bb].into_iter().flatten().collect();
-        // A board-wide clearance, width or via size is the project default already (net class).
-        if cond.is_empty() && matches!(kind, RuleKind::Clearance | RuleKind::Width | RuleKind::RoutingVias) {
+        // A board-wide clearance, width or via size is the project default already (net class),
+        // unless it outranks a narrower rule, which KiCad would otherwise let win.
+        if cond.is_empty() && !written.contains(&kind) && matches!(kind, RuleKind::Clearance | RuleKind::Width | RuleKind::RoutingVias) {
             continue;
         }
         text.push_str(&format!("(rule \"{}\"\n", quote(&name)));
@@ -116,6 +122,7 @@ pub fn build(b: &Board) -> Dru {
             text.push_str(&format!("\t{c}\n"));
         }
         text.push_str(")\n");
+        written.push(kind);
     }
     Dru { text, unmapped }
 }

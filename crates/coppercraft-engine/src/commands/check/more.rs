@@ -3,6 +3,8 @@
 //! marker at that point waives it.
 
 use super::{ErcViolation, PinInfo, SchRef};
+use coppercraft_connect::Meeting;
+use coppercraft_connect::directives::WIRE_REACH;
 use coppercraft_connect::erc_options::{ErcOptions, KINDS, Level};
 use coppercraft_model::geom::{Point, Rect, RectGrid, distance_to_segment, to_mm};
 use coppercraft_model::{Project, sch};
@@ -132,13 +134,14 @@ pub(super) struct Segs {
 impl Segs {
     fn new(lines: &[(u64, &[Point])]) -> Segs {
         let segs: Vec<(u64, Point, Point)> = lines.iter().flat_map(|(id, points)| points.windows(2).map(|w| (*id, w[0], w[1]))).collect();
-        let grid = RectGrid::from_entries(10_160_000, segs.iter().enumerate().map(|(i, s)| (i, Rect::new(s.1, s.2).inflate(1))).collect());
+        let grid = RectGrid::from_entries(10_160_000, segs.iter().enumerate().map(|(i, s)| (i, Rect::new(s.1, s.2).inflate(WIRE_REACH as i64))).collect());
         Segs { segs, grid }
     }
 
-    /// The lines with a segment through `at`, by item id: once for each such segment.
+    /// The lines with a segment through `at` or a rounding error off it, by item id: once for each
+    /// such segment.
     pub(super) fn through(&self, at: Point) -> impl Iterator<Item = u64> + '_ {
-        self.grid.candidates_at(at).map(|i| self.segs[i]).filter(move |s| distance_to_segment(at, s.1, s.2) < 1.0).map(|s| s.0)
+        self.grid.candidates_at(at).map(|i| self.segs[i]).filter(move |s| distance_to_segment(at, s.1, s.2) <= WIRE_REACH).map(|s| s.0)
     }
 
     pub(super) fn hit(&self, at: Point) -> bool {
@@ -154,7 +157,7 @@ pub(super) struct View<'a> {
     pub buses: Segs,
     pub harnesses: Segs,
     /// Pin ends, port ends, sheet entries and harness entries: where a wire or power port connects.
-    pub anchors: HashSet<Point>,
+    pub anchors: Meeting<()>,
     /// Both ends of every bus entry.
     pub bus_entries: HashSet<Point>,
     /// The wires that carry a net label, power port or port.
@@ -164,7 +167,7 @@ pub(super) struct View<'a> {
 impl<'a> View<'a> {
     fn new(si: usize, sheet: &'a sch::Sheet) -> View<'a> {
         let (mut wires, mut buses, mut harnesses) = (vec![], vec![], vec![]);
-        let (mut anchors, mut bus_entries, mut names) = (HashSet::new(), HashSet::new(), vec![]);
+        let (mut anchors, mut bus_entries, mut names) = (HashSet::<Point>::new(), HashSet::new(), vec![]);
         for item in &sheet.items {
             match &item.kind {
                 sch::Kind::Wire { points, .. } => wires.push((item.id.0, points.as_slice())),
@@ -185,7 +188,7 @@ impl<'a> View<'a> {
         }
         let wires = Segs::new(&wires);
         let named_wires = names.iter().flat_map(|at| wires.through(*at)).collect();
-        View { si, sheet, wires, buses: Segs::new(&buses), harnesses: Segs::new(&harnesses), anchors, bus_entries, named_wires }
+        View { si, sheet, wires, buses: Segs::new(&buses), harnesses: Segs::new(&harnesses), anchors: anchors.into_iter().map(|p| ((), p)).collect(), bus_entries, named_wires }
     }
 
     pub(super) fn spot(&self, item: &sch::Item, at: Point) -> Spot {

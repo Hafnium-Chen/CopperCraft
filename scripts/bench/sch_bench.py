@@ -50,7 +50,7 @@ def script(index, objs, save_to):
     if wire:
         steps.append(("select connection", "edit.select.connection", {"item": sel(wire["id"]), "sheet": index}))
     steps.append(("compile after edits", "design.netlist", {}))
-    steps.append(("save", "project.save", {"path": str(save_to)}))
+    steps.append(("save", "project.save", {"path": str(save_to), "overwrite": True}))
     return [(name, {"command": c, "params": p}) for name, c, p in steps]
 
 
