@@ -46,19 +46,19 @@ impl Ctx<'_> {
     /// Copper of any kind inside a keepout region of its layer (or of the all-layer KeepOut layer).
     fn keepouts(&mut self, board: &Board) {
         let mut zones: Vec<(Vec<usize>, Geo, ItemRef, Option<String>)> = vec![];
-        let mut add = |cx: &Self, item: &Item, xf: Xf, comp: Option<&Component>| {
+        let mut add = |cx: &Self, item: &Item, xf: Place, comp: Option<&Component>| {
             let pcb::Kind::Region { layer, polygon, kind: RegionKind::KeepOut } = &item.kind else { return };
-            let layers = if *layer == Layer::KeepOut { (0..cx.n()).collect() } else { cx.targets(*layer, xf.mirror()) };
+            let layers = if *layer == Layer::KeepOut { (0..cx.copper.count()).collect() } else { cx.copper.targets(*layer, xf.mirror()) };
             let ring: Vec<Point> = polygon.outline.iter().map(|p| xf.p(*p)).collect();
             let key = comp.map_or(ItemRef::Item(item.id), |c| ItemRef::Part { designator: c.designator.clone(), id: item.id });
             zones.push((layers, Geo::polygon(vec![ring]), key, comp.map(|c| c.designator.clone())));
         };
         for item in &board.items {
-            add(self, item, Xf(None), None);
+            add(self, item, Place::FREE, None);
         }
         for comp in &board.components {
             for item in &comp.footprint.items {
-                add(self, item, Xf(Some(comp.placement.xf())), Some(comp));
+                add(self, item, Place::of(comp), Some(comp));
             }
         }
         let mut seen: HashSet<(ItemRef, ItemRef)> = HashSet::new();
@@ -82,7 +82,7 @@ impl Ctx<'_> {
     pub(crate) fn layer_label(&self, p: usize) -> String {
         if p == 0 {
             "Top Layer".into()
-        } else if p + 1 == self.n() {
+        } else if p + 1 == self.copper.count() {
             "Bottom Layer".into()
         } else {
             format!("Mid-Layer {p}")

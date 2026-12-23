@@ -1,24 +1,8 @@
 //! Excellon drill files.
 
-use coppercraft_geom::{Coord, Point};
+use coppercraft_geom::Coord;
+use coppercraft_shapes::{Drill, span_name};
 use std::fmt::Write;
-
-#[derive(Debug, Clone)]
-pub struct Drill {
-    pub at: Point,
-    pub dia: Coord,
-    /// End points of a routed slot; the hole is round when absent.
-    pub slot: Option<(Point, Point)>,
-    pub plated: bool,
-    /// The first and last copper position (0 is the top) of a blind or buried via; `None` goes
-    /// right through the board.
-    pub span: Option<(u8, u8)>,
-}
-
-/// "L1-L2", as the drill file of a blind or buried span is named.
-pub fn span_name((a, b): (u8, u8)) -> String {
-    format!("L{}-L{}", a + 1, b + 1)
-}
 
 /// Millimetres with up to six decimals, at least one.
 fn mm(nm: Coord) -> String {

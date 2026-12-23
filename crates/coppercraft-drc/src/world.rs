@@ -87,16 +87,13 @@ impl World {
     pub fn new(board: &Board) -> World {
         let cx = Ctx::flatten(board, &[]);
         let objs = cx.objs.into_iter().map(|o| Copper { layer: o.layer, net: o.net, key: o.key, is_pad: o.is_pad, info: o.info, shape: o.geo }).collect();
-        let keepouts = keepouts(board, &cx.layers);
-        World { layers: cx.layers, objs, infos: cx.infos, rules: effective_rules(board), edges: edge_segs(board), keepouts, stack: board.stack.clone(), impedance: board.impedance.clone() }
+        let keepouts = keepouts(board, &cx.copper.0);
+        World { layers: cx.copper.0, objs, infos: cx.infos, rules: effective_rules(board), edges: edge_segs(board), keepouts, stack: board.stack.clone(), impedance: board.impedance.clone() }
     }
 
     /// Position of a copper layer in the stack (top is 0).
     pub fn layer_pos(&self, l: Layer) -> Option<usize> {
-        self.layers.iter().position(|x| *x == l).or(match l {
-            Layer::Copper(i) if (i as usize) < self.layers.len() => Some(i as usize),
-            _ => None,
-        })
+        shapes::layer_pos(&self.layers, l)
     }
 
     /// What the rules see of a new free track (`layer` is a position) or, with `layer` None, a

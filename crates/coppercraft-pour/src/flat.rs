@@ -1,9 +1,11 @@
-//! A board flattened into world copper shapes per copper layer, the same way coppercraft-gerber and
-//! coppercraft-drc place footprints (mirrored components land on the opposite copper layers).
+//! A board flattened into world copper shapes per copper layer, from coppercraft-shapes: every
+//! shape here covers the true one, so poured copper keeps at least its clearance.
 
 use crate::geo::{self, Contour};
-use coppercraft_geom::{Arc, Coord, Placement, Point, Polygon, pt};
+use coppercraft_geom::{Coord, Point, Polygon, pt};
+use coppercraft_model::Id;
 use coppercraft_model::pcb::*;
+use coppercraft_shapes::{Copper, Corners, PadOutline, Place, Removed, Shape, hole_ends, pad_outline, rings};
 
 #[derive(Clone)]
 pub enum Geo {
@@ -108,62 +110,23 @@ impl Cu {
     }
 }
 
-#[derive(Clone, Copy)]
-struct Xf(Option<Placement>);
-
-impl Xf {
-    fn p(&self, p: Point) -> Point {
-        self.0.map_or(p, |pl| pl.apply(p))
-    }
-    fn mirror(&self) -> bool {
-        self.0.is_some_and(|p| p.mirror)
-    }
-    fn angle(&self, a: f64) -> f64 {
-        self.0.map_or(a, |p| p.angle(a))
-    }
-    fn arc(&self, a: &Arc) -> Arc {
-        match self.0 {
-            None => *a,
-            Some(pl) => Arc { centre: pl.apply(a.centre), radius: a.radius, start: pl.angle(a.start), sweep: if pl.mirror { -a.sweep } else { a.sweep } },
-        }
-    }
-}
-
-/// The board's copper layers, top to bottom.
-pub fn copper_layers(board: &Board) -> Vec<Layer> {
-    let layers: Vec<Layer> = board.stack.layers.iter().filter(|l| matches!(l.kind, StackKind::Signal | StackKind::Plane)).filter_map(|l| l.layer).collect();
-    if layers.is_empty() { vec![Layer::Copper(0), Layer::Copper(1)] } else { layers }
-}
-
-pub fn cu_pos(layers: &[Layer], l: Layer) -> Option<usize> {
-    layers.iter().position(|x| *x == l).or(match l {
-        Layer::Copper(i) if (i as usize) < layers.len() => Some(i as usize),
-        _ => None,
-    })
-}
-
 struct Flat<'a> {
-    layers: &'a [Layer],
+    copper: Copper,
     tol: Coord,
     out: Vec<Cu>,
-    /// [`Board::stripped`] by object, and the component being flattened.
-    stripped: std::collections::HashMap<(coppercraft_model::Id, Option<&'a str>), &'a [Layer]>,
-    comp: Option<coppercraft_model::Id>,
+    removed: Removed<'a>,
 }
 
 /// Every copper object of the board, pour fills included.
 pub fn flatten(board: &Board, tol: Coord) -> Vec<Cu> {
-    let layers = copper_layers(board);
-    let stripped = board.stripped.iter().map(|s| ((s.id, s.pad.as_deref()), &s.layers[..])).collect();
-    let mut f = Flat { layers: &layers, tol, out: vec![], stripped, comp: None };
+    let mut f = Flat { copper: Copper::of(board), tol, out: vec![], removed: Removed::of(board) };
     for (i, item) in board.items.iter().enumerate() {
-        f.item(item, Xf(None), Some(i));
+        f.item(item, Place::FREE, None, Some(i));
     }
     for (component, comp) in board.components.iter().enumerate() {
-        f.comp = Some(comp.id);
         for (index, item) in comp.footprint.items.iter().enumerate() {
             let start = f.out.len();
-            f.item(item, Xf(Some(comp.placement.xf())), None);
+            f.item(item, Place::of(comp), Some(comp.id), None);
             for copper in &mut f.out[start..] {
                 copper.footprint_item = Some((component, index));
             }
@@ -181,127 +144,59 @@ pub fn fill(item: &Item, idx: Option<usize>, layer: usize, fill: &[Polygon]) -> 
     }).collect()
 }
 
-fn rect(c: Point, w: Coord, h: Coord, angle: f64) -> Vec<Point> {
-    let (hw, hh) = (w / 2, h / 2);
-    [pt(-hw, -hh), pt(hw, -hh), pt(hw, hh), pt(-hw, hh)].iter().map(|p| p.rotated(angle) + c).collect()
-}
-
-/// Corner arcs drawn from outside: tangent vertices, so the polygon covers the true pad.
-fn rounded_rect(c: Point, w: Coord, h: Coord, r: Coord, angle: f64) -> Vec<Point> {
-    let (hw, hh) = ((w / 2 - r) as f64, (h / 2 - r) as f64);
-    let n = 8;
-    let step = 90.0 / n as f64;
-    let big = r as f64 / (step.to_radians() / 2.0).cos();
-    let mut pts = vec![];
-    for (k, (sx, sy)) in [(1.0, 1.0), (-1.0, 1.0), (-1.0, -1.0), (1.0, -1.0)].into_iter().enumerate() {
-        let (cx, cy) = (sx * hw, sy * hh);
-        let a0 = k as f64 * 90.0;
-        pts.push(pt((cx + r as f64 * a0.to_radians().cos()).round() as Coord, (cy + r as f64 * a0.to_radians().sin()).round() as Coord));
-        for i in 0..n {
-            let a = (a0 + step * (i as f64 + 0.5)).to_radians();
-            pts.push(pt((cx + big * a.cos()).round() as Coord, (cy + big * a.sin()).round() as Coord));
-        }
-        let a1 = (a0 + 90.0).to_radians();
-        pts.push(pt((cx + r as f64 * a1.cos()).round() as Coord, (cy + r as f64 * a1.sin()).round() as Coord));
-    }
-    pts.iter().map(|p| p.rotated(angle) + c).collect()
-}
-
-fn oval(at: Point, w: Coord, h: Coord, angle: f64) -> Geo {
-    let (long, short) = (w.max(h), w.min(h));
-    let half = (long - short) / 2;
-    let dir = if w >= h { pt(half, 0) } else { pt(0, half) }.rotated(angle);
-    Geo::Cap(at - dir, at + dir, short as f64 / 2.0)
-}
-
-pub fn pad_geo(at: Point, angle: f64, shape: PadShape, size: Point) -> Option<Geo> {
-    let (w, h) = (size.x, size.y);
-    if w <= 0 || h <= 0 {
-        return None;
-    }
-    let (hw, hh) = (w / 2, h / 2);
-    Some(match shape {
-        PadShape::Round => oval(at, w, h, angle),
-        PadShape::Rect => Geo::Poly(vec![rect(at, w, h, angle)]),
-        PadShape::Octagon => {
-            let k = w.min(h) / 4;
-            let v = [pt(hw - k, -hh), pt(hw, -hh + k), pt(hw, hh - k), pt(hw - k, hh), pt(-hw + k, hh), pt(-hw, hh - k), pt(-hw, -hh + k), pt(-hw + k, -hh)];
-            Geo::Poly(vec![v.iter().map(|p| p.rotated(angle) + at).collect()])
-        }
-        PadShape::RoundRect(pct) => {
-            let r = (w.min(h) as f64 / 2.0 * f64::from(pct) / 100.0).round() as Coord;
-            if r <= 0 {
-                return pad_geo(at, angle, PadShape::Rect, size);
-            }
-            if 2 * r >= w.min(h) {
-                return Some(oval(at, w, h, angle));
-            }
-            Geo::Poly(vec![rounded_rect(at, w, h, r, angle)])
-        }
+fn pad_geo(at: Point, angle: f64, shape: PadShape, size: Point) -> Option<Geo> {
+    Some(match pad_outline(at, angle, shape, size, Corners::Outside(8))? {
+        PadOutline::Line(a, b, width) => Geo::Cap(a, b, width as f64 / 2.0),
+        PadOutline::Ring(ring) => Geo::Poly(vec![ring]),
     })
 }
 
 impl Flat<'_> {
-    fn n(&self) -> usize {
-        self.layers.len()
-    }
-
-    fn targets(&self, l: Layer, mirror: bool) -> Vec<usize> {
-        match l {
-            Layer::Copper(_) | Layer::Plane(_) => cu_pos(self.layers, l).map(|p| if mirror { self.n() - 1 - p } else { p }).into_iter().collect(),
-            Layer::MultiLayer | Layer::KeepOut => (0..self.n()).collect(),
-            _ => vec![],
-        }
-    }
-
-    fn put(&mut self, l: Layer, xf: Xf, net: Option<NetId>, geo: Geo, role: Role, item: Option<usize>) {
-        let role = if l == Layer::KeepOut { Role::KeepOut } else { role };
-        for layer in self.targets(l, xf.mirror()) {
+    fn put(&mut self, l: Layer, xf: Place, net: Option<NetId>, geo: Geo, role: Role, item: Option<usize>) {
+        // The KeepOut layer keeps pours off every copper layer.
+        let (l, role) = if l == Layer::KeepOut { (Layer::MultiLayer, Role::KeepOut) } else { (l, role) };
+        for layer in self.copper.targets(l, xf.mirror()) {
             self.out.push(Cu { layer, net, geo: geo.clone(), role, at: Point::ZERO, angle: 0.0, item, footprint_item: None });
         }
     }
 
-    fn item(&mut self, item: &Item, xf: Xf, idx: Option<usize>) {
+    fn item(&mut self, item: &Item, xf: Place, comp: Option<Id>, idx: Option<usize>) {
         let net = item.net;
         match &item.kind {
-            Kind::Track { layer, a, b, width } => self.put(*layer, xf, net, Geo::Cap(xf.p(*a), xf.p(*b), *width as f64 / 2.0), Role::Copper, idx),
-            Kind::Arc { layer, arc, width } => {
-                // Chords sit inside the true centre line by at most `tol`; widen to cover it.
-                let pts = xf.arc(arc).flatten(self.tol);
-                let r = *width as f64 / 2.0 + self.tol as f64;
-                for w in pts.windows(2) {
-                    self.put(*layer, xf, net, Geo::Cap(w[0], w[1], r), Role::Copper, idx);
+            Kind::Track { .. } | Kind::Arc { .. } | Kind::Fill { .. } | Kind::Region { .. } => {
+                let role = match &item.kind {
+                    Kind::Region { kind: RegionKind::Cutout, .. } => Role::Cutout,
+                    Kind::Region { kind: RegionKind::KeepOut, .. } => Role::KeepOut,
+                    Kind::Region { kind: RegionKind::BoardCutout, .. } => return,
+                    _ => Role::Copper,
+                };
+                let Some((layer, shape)) = Shape::of(&item.kind, xf) else { return };
+                match shape {
+                    Shape::Line(a, b, width) => self.put(layer, xf, net, Geo::Cap(a, b, width as f64 / 2.0), role, idx),
+                    Shape::Arc(arc, width) => {
+                        // Chords sit inside the true centre line by at most `tol`; widen to cover it.
+                        let r = width as f64 / 2.0 + self.tol as f64;
+                        for w in arc.flatten(self.tol).windows(2) {
+                            self.put(layer, xf, net, Geo::Cap(w[0], w[1], r), role, idx);
+                        }
+                    }
+                    Shape::Area(g) => self.put(layer, xf, net, Geo::Poly(rings(g)), role, idx),
                 }
             }
             Kind::Via(v) => {
                 let at = xf.p(v.at);
-                if let (Some(a), Some(b)) = (cu_pos(self.layers, v.from), cu_pos(self.layers, v.to)) {
-                    let bare = self.stripped.get(&(item.id, None)).copied().unwrap_or_default();
-                    for layer in a.min(b)..=a.max(b) {
-                        let size = if bare.contains(&self.layers[layer]) { v.hole } else { v.diameter };
+                if let Some((a, b)) = self.copper.via(v) {
+                    let bare = self.removed.item(item.id);
+                    for layer in a..=b {
+                        let size = if bare.contains(&self.copper.0[layer]) { v.hole } else { v.diameter };
                         self.out.push(Cu { layer, net, geo: Geo::Cap(at, at, size as f64 / 2.0), role: Role::Via, at, angle: 0.0, item: idx, footprint_item: None });
                     }
                 }
-                for layer in 0..self.n() {
+                for layer in 0..self.copper.count() {
                     self.out.push(Cu { layer, net, geo: Geo::Cap(at, at, v.hole as f64 / 2.0), role: Role::Hole(true), at, angle: 0.0, item: idx, footprint_item: None });
                 }
             }
-            Kind::Pad(p) => self.pad(item.id, p, net, xf, idx),
-            Kind::Fill { layer, a, b, angle } => {
-                let c = pt((a.x + b.x) / 2, (a.y + b.y) / 2);
-                let ring = rect(Point::ZERO, (b.x - a.x).abs(), (b.y - a.y).abs(), *angle).into_iter().map(|p| xf.p(p + c)).collect();
-                self.put(*layer, xf, net, Geo::Poly(vec![ring]), Role::Copper, idx);
-            }
-            Kind::Region { layer, polygon, kind } => {
-                let rings: Vec<Vec<Point>> = std::iter::once(&polygon.outline).chain(&polygon.holes).map(|r| r.iter().map(|p| xf.p(*p)).collect()).collect();
-                let role = match kind {
-                    RegionKind::Copper | RegionKind::Teardrop => Role::Copper,
-                    RegionKind::Cutout => Role::Cutout,
-                    RegionKind::KeepOut => Role::KeepOut,
-                    RegionKind::BoardCutout => return,
-                };
-                self.put(*layer, xf, net, Geo::Poly(rings), role, idx);
-            }
+            Kind::Pad(p) => self.pad(item.id, p, net, xf, comp, idx),
             Kind::Text(t) if t.layer.is_copper() => {
                 // The box of what is plotted: an outline font can be much wider than the stroke font.
                 let (lo, hi, s) = match &t.font {
@@ -312,7 +207,7 @@ impl Flat<'_> {
                         (pt(x0, 0), pt(x1, t.height), t.stroke as f64 / 2.0)
                     }
                     TextFont::TrueType { family, bold, italic } => {
-                        let drawn = coppercraft_gerber::ttf::outlines(&t.text, family, *bold, *italic, t.height, t.mirror);
+                        let drawn = coppercraft_shapes::ttf::outlines(&t.text, family, *bold, *italic, t.height, t.mirror);
                         let points = || drawn.iter().flat_map(|p| p.outline.iter().copied());
                         let Some(first) = points().next() else { return };
                         let lo = points().fold(first, |m, p| pt(m.x.min(p.x), m.y.min(p.y)));
@@ -330,52 +225,37 @@ impl Flat<'_> {
             }
             Kind::Pour(p) => {
                 for g in &p.fill {
-                    let rings: Vec<Vec<Point>> = std::iter::once(&g.outline).chain(&g.holes).map(|r| r.iter().map(|q| xf.p(*q)).collect()).collect();
-                    self.put(p.layer, xf, p.net.or(net), Geo::Poly(rings), Role::Copper, idx);
+                    self.put(p.layer, xf, p.net.or(net), Geo::Poly(rings(xf.polygon(g))), Role::Copper, idx);
                 }
             }
             // The lines, arcs and text a copper dimension plots.
             Kind::Dimension(d) if d.layer.is_copper() => {
                 for kind in d.shapes() {
-                    self.item(&Item { id: item.id, origin: None, net, kind }, xf, idx);
+                    self.item(&Item { id: item.id, origin: None, net, kind }, xf, comp, idx);
                 }
             }
             _ => {}
         }
     }
 
-    fn pad(&mut self, id: coppercraft_model::Id, pad: &Pad, item_net: Option<NetId>, xf: Xf, idx: Option<usize>) {
-        let n = self.n();
+    fn pad(&mut self, id: Id, pad: &Pad, item_net: Option<NetId>, xf: Place, comp: Option<Id>, idx: Option<usize>) {
         let at = xf.p(pad.at);
         let angle = xf.angle(pad.angle);
         let net = pad.net.or(item_net);
-        let positions: Vec<usize> = match pad.layer {
-            Layer::MultiLayer => (0..n).collect(),
-            l => cu_pos(self.layers, l).into_iter().collect(),
-        };
-        for p in positions {
-            let (shape, size) = if p + 1 == n && n > 1 { pad.bottom.unwrap_or((pad.shape, pad.size)) } else { (pad.shape, pad.size) };
-            let layer = if xf.mirror() { n - 1 - p } else { p };
-            // Without a pad on this layer, only the plated barrel (pushed below) is there.
-            let bare = self.comp.and_then(|c| self.stripped.get(&(c, Some(pad.name.as_str())))).or_else(|| self.stripped.get(&(id, None)));
-            if pad.hole.as_ref().is_some_and(|h| h.plated) && bare.is_some_and(|l| l.contains(&self.layers[layer])) {
+        // Without a pad on a layer, only the plated barrel (pushed below) is there.
+        let bare = if pad.hole.as_ref().is_some_and(|h| h.plated) { self.removed.pad(id, comp, &pad.name) } else { &[] };
+        for on in self.copper.pad(pad, xf).filter(|on| on.here) {
+            if bare.contains(&self.copper.0[on.at]) {
                 continue;
             }
-            if let Some(geo) = pad_geo(at, angle, shape, size) {
-                self.out.push(Cu { layer, net, geo, role: Role::Pad, at, angle, item: idx, footprint_item: None });
+            if let Some(geo) = pad_geo(at, angle, on.shape, on.size) {
+                self.out.push(Cu { layer: on.at, net, geo, role: Role::Pad, at, angle, item: idx, footprint_item: None });
             }
         }
         if let Some(h) = &pad.hole {
-            let r = h.diameter as f64 / 2.0;
-            let (a, b) = match h.slot.filter(|s| *s > h.diameter) {
-                Some(len) => {
-                    let half = pt((len - h.diameter) / 2, 0).rotated(angle);
-                    (at - half, at + half)
-                }
-                None => (at, at),
-            };
-            for layer in 0..n {
-                self.out.push(Cu { layer, net, geo: Geo::Cap(a, b, r), role: Role::Hole(h.plated), at, angle, item: idx, footprint_item: None });
+            let (a, b) = hole_ends(at, angle, h);
+            for layer in 0..self.copper.count() {
+                self.out.push(Cu { layer, net, geo: Geo::Cap(a, b, h.diameter as f64 / 2.0), role: Role::Hole(h.plated), at, angle, item: idx, footprint_item: None });
             }
         }
     }

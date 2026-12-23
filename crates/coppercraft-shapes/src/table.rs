@@ -2,7 +2,7 @@
 //! it is drawn or plotted, laid out as ruled lines and stroke text on the table's layer. The drill
 //! rows come from the same holes the drill files list, so the counts always agree.
 
-use crate::drill::Drill;
+use crate::{Drill, drills};
 use coppercraft_geom::{Coord, Point, pt};
 use coppercraft_model::pcb::{Board, FabTable, Kind, StackKind, TableKind, Text};
 
@@ -57,12 +57,12 @@ fn slot_len(d: &Drill) -> Coord {
 /// The rows of `t` as text: the header first, then one row per hole size or stack layer, then the
 /// total. Agents read these; the plotted table shows the same.
 pub fn rows(board: &Board, t: &FabTable) -> Vec<Vec<String>> {
-    let drills = if t.kind == TableKind::Drill { crate::collect::collect(board, &crate::Options::default()).drills } else { vec![] };
+    let drills = if t.kind == TableKind::Drill { drills(board) } else { vec![] };
     rows_from(board, t.kind, &drills).1
 }
 
 /// The ruled lines and text of `t`, as plain tracks and texts on its layer.
-pub(crate) fn kinds(board: &Board, t: &FabTable, drills: &[Drill]) -> Vec<Kind> {
+fn kinds(board: &Board, t: &FabTable, drills: &[Drill]) -> Vec<Kind> {
     let (title, rows) = rows_from(board, t.kind, drills);
     let h = t.height.max(100_000);
     let (pad, row_h, stroke) = (h / 2, 2 * h, (h / 8).max(25_000));
@@ -103,6 +103,6 @@ pub fn board_kinds(board: &Board) -> Vec<Kind> {
     if board.tables.is_empty() {
         return vec![];
     }
-    let drills = if board.tables.iter().any(|t| t.kind == TableKind::Drill) { crate::collect::collect(board, &crate::Options::default()).drills } else { vec![] };
+    let drills = if board.tables.iter().any(|t| t.kind == TableKind::Drill) { drills(board) } else { vec![] };
     board.tables.iter().flat_map(|t| kinds(board, t, &drills)).collect()
 }

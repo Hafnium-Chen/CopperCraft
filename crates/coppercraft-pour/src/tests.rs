@@ -1,6 +1,6 @@
 use super::*;
 use coppercraft_geom::{pt, segment_distance};
-use coppercraft_model::pcb::{Item, NetId, Pour, Text, TextFont};
+use coppercraft_model::pcb::{Item, NetId, Pour, RegionKind, Text, TextFont};
 use crate::flat::Geo;
 
 fn led() -> Board {
@@ -79,7 +79,7 @@ fn gnd_pour_on_led_board() {
     let mut b = led();
     let gnd = b.net("GND").unwrap();
     let vin = b.net("VIN").unwrap();
-    let layers = flat::copper_layers(&b);
+    let layers = Copper::of(&b).0;
     let bottom = *layers.last().unwrap();
     let id = add_pour(&mut b, bottom, Some(gnd), pt(mm(-1.0), mm(-1.0)), pt(mm(26.0), mm(16.0)));
     // A VIN ring on the bottom fences in a patch of fill with no GND copper: an island.
@@ -207,7 +207,7 @@ fn svg_dump() {
     let Ok(path) = std::env::var("COPPERCRAFT_POUR_SVG") else { return };
     let mut b = led();
     let gnd = b.net("GND");
-    let bottom = *flat::copper_layers(&b).last().unwrap();
+    let bottom = *Copper::of(&b).0.last().unwrap();
     let id = add_pour(&mut b, bottom, gnd, pt(mm(-1.0), mm(-1.0)), pt(mm(26.0), mm(16.0)));
     repour_all(&mut b).unwrap();
     let cu = flat::flatten(&b, 5000);
@@ -246,7 +246,7 @@ fn the_box_round_outline_text_on_copper_covers_what_is_drawn() {
         b.items.push(Item { id, origin: None, net: None, kind: Kind::Text(Text { layer: Layer::Copper(0), at: pt(0, 0), text: text.into(), height, stroke: 0, angle: 0.0, mirror: false, font }) }.into());
         let cu = crate::flat::flatten(&b, 100);
         let (lo, hi) = cu.iter().map(|c| c.geo.bounds()).reduce(|a, c| (pt(a.0.x.min(c.0.x), a.0.y.min(c.0.y)), pt(a.1.x.max(c.1.x), a.1.y.max(c.1.y)))).unwrap();
-        let drawn = coppercraft_gerber::ttf::outlines(text, "JetBrains Mono", false, false, height, false);
+        let drawn = coppercraft_shapes::ttf::outlines(text, "JetBrains Mono", false, false, height, false);
         assert!(!drawn.is_empty());
         for p in drawn.iter().flat_map(|g| &g.outline) {
             assert!(p.x >= lo.x && p.x <= hi.x && p.y >= lo.y && p.y <= hi.y, "{text}: {p:?} is outside {lo:?} {hi:?}");

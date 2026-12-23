@@ -1,0 +1,229 @@
+//! Design rules: import, edit, export over the original, import again. The boards are made up here.
+
+use coppercraft_altium::ole::{Compound, Stream};
+use coppercraft_altium::pcb::{PcbDoc, PropRecord, Record, RuleRecord};
+use coppercraft_altium_import::writeback::{Report, export, export_new};
+use coppercraft_altium_import::{Imported, import};
+use coppercraft_model::pcb::Net;
+use coppercraft_model::rules::{Rule, RuleKind, query::rename_nets};
+use std::path::PathBuf;
+
+const FILE: &str = "Board.PcbDoc";
+
+struct Dir(PathBuf);
+
+impl Dir {
+    /// A folder holding a board with a clearance and a width rule, whose batch check covers only those kinds.
+    fn new(name: &str) -> Dir {
+        let d = std::env::temp_dir().join(format!("coppercraft-rules-back-{}-{name}", std::process::id()));
+        std::fs::remove_dir_all(&d).ok();
+        std::fs::create_dir_all(d.join("in")).unwrap();
+        let mut c = Compound::default();
+        c.storages.push("/Design Rule Checker Options6".into());
+        let batch = b"|RULESETTOCHECK=0,2\0";
+        let data = [&(batch.len() as u32).to_le_bytes(), &batch[..]].concat();
+        c.streams.push(Stream { path: "/Design Rule Checker Options6/Data".into(), data });
+        let mut doc = PcbDoc::from_compound(c);
+        doc.board_records_mut().push(PropRecord::from_pairs(&[("LAYER1NAME", "Top Layer"), ("LAYER1NEXT", "32"), ("LAYER32NAME", "Bottom Layer"), ("LAYER32NEXT", "0")]));
+        let common = [("SCOPE1EXPRESSION", "All"), ("SCOPE2EXPRESSION", "All"), ("ENABLED", "TRUE"), ("PRIORITY", "1")];
+        // A key we have no meaning for stays as it is.
+        let clearance: &[(&str, &str)] = &[("RULEKIND", "Clearance"), ("NAME", "Clearance"), ("UNIQUEID", "AAAAAAAA"), ("GAP", "6mil"), ("SOMETHINGNEW", "7")];
+        let width: &[(&str, &str)] = &[("RULEKIND", "Width"), ("NAME", "Width"), ("UNIQUEID", "BBBBBBBB"), ("MINLIMIT", "5mil"), ("MAXLIMIT", "50mil"), ("PREFEREDWIDTH", "8mil")];
+        for (code, kv) in [(0u16, clearance), (2, width)] {
+            let mut raw = RuleRecord::from_pairs(&[kv, &common].concat()).raw().to_vec();
+            raw[..2].copy_from_slice(&code.to_le_bytes());
+            doc.rules_mut().push(RuleRecord::from_raw(raw));
+        }
+        doc.to_compound().write(&d.join("in").join(FILE)).unwrap();
+        Dir(d)
+    }
+    fn source(&self) -> PathBuf {
+        self.0.join("in").join(FILE)
+    }
+    fn export(&self, imp: &Imported, name: &str) -> (Report, PathBuf) {
+        let to = self.0.join(name);
+        (export(&imp.project, &self.source(), &to).unwrap(), to.join(FILE))
+    }
+}
+
+impl Drop for Dir {
+    fn drop(&mut self) {
+        std::fs::remove_dir_all(&self.0).ok();
+    }
+}
+
+fn rules(imp: &mut Imported) -> &mut Vec<Rule> {
+    &mut imp.project.boards[0].rules
+}
+
+fn rule<'a>(imp: &'a mut Imported, name: &str) -> &'a mut Rule {
+    rules(imp).iter_mut().find(|r| r.name() == name).unwrap_or_else(|| panic!("no rule {name}"))
+}
+
+#[test]
+fn untouched_rules_are_written_byte_for_byte() {
+    let d = Dir::new("same");
+    let original = std::fs::read(d.source()).unwrap();
+    let mut imp = import(&d.source()).unwrap();
+    assert!(rules(&mut imp).len() > 2, "with the disabled rules of the kinds the file has none of");
+    for rev in [imp.project.boards[0].imported, 1] {
+        // Older imports did not record what the batch check covers, which is no edit.
+        imp.project.boards[0].imported = rev;
+        let (r, file) = d.export(&imp, "out");
+        assert!(r.changed.is_empty() && r.added.is_empty() && r.deleted.is_empty() && r.warnings.is_empty() && r.unwritten.is_empty(), "{r:?}");
+        assert!(std::fs::read(file).unwrap() == original);
+        rules(&mut imp).iter_mut().for_each(|r| r.remove("DRCCHECK"));
+    }
+}
+
+#[test]
+fn an_edited_rule_changes_its_record_and_comes_back() {
+    let d = Dir::new("edit");
+    let mut imp = import(&d.source()).unwrap();
+    rule(&mut imp, "Clearance").set("GAP", "9mil");
+    rule(&mut imp, "Width").set_name("Breite \u{3a9}");
+    let (r, file) = d.export(&imp, "out");
+    assert!(r.warnings.is_empty(), "{:?}", r.warnings);
+    assert_eq!(r.changed.iter().map(|(k, n)| (k.as_str(), *n)).collect::<Vec<_>>(), [("Rules6", 2)]);
+    let doc = PcbDoc::read(&file).unwrap();
+    let (a, b) = (&doc.rules()[0], &doc.rules()[1]);
+    assert_eq!((a.get("GAP").as_deref(), a.get("SOMETHINGNEW").as_deref()), (Some("9mil"), Some("7")));
+    assert_eq!((&a.raw()[..2], &b.raw()[..2]), (&[0u8, 0][..], &[2u8, 0][..]));
+    let mut back = import(&file).unwrap();
+    assert_eq!(rule(&mut back, "Breite \u{3a9}").unique_id(), "BBBBBBBB");
+    assert_eq!(rule(&mut back, "Clearance").get("GAP"), Some("9mil"));
+    assert_eq!(rules(&mut back).len(), rules(&mut imp).len());
+}
+
+#[test]
+fn rules_are_added_and_deleted() {
+    let d = Dir::new("add");
+    let mut imp = import(&d.source()).unwrap();
+    rules(&mut imp).retain(|r| r.name() != "Width");
+    let mut r = Rule::new(RuleKind::Clearance, "HV", 2);
+    r.set("GAP", "40mil");
+    rules(&mut imp).push(r);
+    let (r, file) = d.export(&imp, "out");
+    assert_eq!((r.changed.get("Rules6"), r.added.get("Rules6"), r.deleted.get("Rules6")), (None, Some(&1), Some(&1)));
+    assert!(r.warnings.is_empty(), "{:?}", r.warnings);
+    let doc = PcbDoc::read(&file).unwrap();
+    assert_eq!(doc.rules().iter().filter_map(|r| r.get("NAME")).collect::<Vec<_>>(), ["Clearance", "HV"]);
+    assert_eq!(doc.rules()[0], PcbDoc::read(&d.source()).unwrap().rules()[0]);
+    assert!(doc.rules()[1].get("UNIQUEID").is_some_and(|u| u.len() == 8));
+    assert_eq!(rule(&mut import(&file).unwrap(), "HV").get("GAP"), Some("40mil"));
+}
+
+#[test]
+fn an_edited_rule_the_import_had_added_is_written() {
+    let d = Dir::new("filler");
+    let mut imp = import(&d.source()).unwrap();
+    let name = rules(&mut imp).iter().find(|r| r.name().ends_with("_NotInAltium") && r.kind().rules6_code().is_some()).unwrap().name().to_string();
+    // Still disabled: the edit is kept all the same.
+    rule(&mut imp, &name).set_comment("Ask the fab");
+    let (r, file) = d.export(&imp, "out");
+    assert_eq!((r.added.get("Rules6"), r.unwritten.len()), (Some(&1), 0), "{:?}", r.warnings);
+    assert_eq!(rule(&mut import(&file).unwrap(), &name).comment(), "Ask the fab");
+}
+
+#[test]
+fn a_rule_edit_the_file_cannot_hold_is_named() {
+    let d = Dir::new("named");
+    let original = std::fs::read(d.source()).unwrap();
+    let mut imp = import(&d.source()).unwrap();
+    rule(&mut imp, "Clearance").set("DRCCHECK", "FALSE");
+    rule(&mut imp, "Width").set("IMPEDANCEPROFILE", "50R");
+    let (r, file) = d.export(&imp, "out");
+    assert_eq!(r.unwritten.iter().map(|u| (u.file.as_str(), u.object.as_str())).collect::<Vec<_>>(), [(FILE, "Clearance"), (FILE, "Width")]);
+    assert!(r.warnings.len() == 1 && r.warnings[0].contains("Clearance") && r.warnings[0].contains("50R"), "{:?}", r.warnings);
+    assert!(std::fs::read(file).unwrap() == original);
+}
+
+#[test]
+fn a_component_boundary_check_is_reported_and_not_written() {
+    let d = Dir::new("boundary");
+    let mut imp = import(&d.source()).unwrap();
+    let mut r = Rule::new(RuleKind::ComponentClearance, "Parts", 1);
+    r.set("CC_BOUNDARYCHECK", "TRUE");
+    rules(&mut imp).push(r);
+    let (r, file) = d.export(&imp, "out");
+    assert_eq!(r.added.get("Rules6"), Some(&1));
+    assert!(r.unwritten.iter().any(|u| u.object == "Parts" && u.what.contains("component boundary")), "{:?}", r.unwritten);
+    assert!(PcbDoc::read(&file).unwrap().rules().iter().all(|r| r.get("CC_BOUNDARYCHECK").is_none()));
+    // The same for a file written from nothing.
+    let to = d.0.join("new");
+    std::fs::create_dir_all(&to).unwrap();
+    let r = export_new(&imp.project, &to).unwrap();
+    assert!(r.unwritten.iter().any(|u| u.object == "Parts" && u.what.contains("component boundary")), "{:?}", r.unwritten);
+    let pcb = std::fs::read_dir(&to).unwrap().map(|e| e.unwrap().path()).find(|p| p.extension().is_some_and(|e| e == "PcbDoc")).unwrap();
+    let doc = PcbDoc::read(&pcb).unwrap();
+    assert!(doc.rules().iter().any(|r| r.get("NAME").as_deref() == Some("Parts")));
+    assert!(doc.rules().iter().all(|r| r.get("CC_BOUNDARYCHECK").is_none()));
+}
+
+/// The warnings about nets that are not on the board.
+fn astray(r: &Report) -> Vec<&String> {
+    r.warnings.iter().filter(|w| w.contains("not on the board")).collect()
+}
+
+#[test]
+fn a_rule_for_a_net_the_board_does_not_have_is_warned_of() {
+    let d = Dir::new("missing-net");
+    let mut imp = import(&d.source()).unwrap();
+    imp.project.boards[0].nets.push(Net { name: "VCC".into() });
+    rule(&mut imp, "Width").set_scope1("InNet('vcc') or InNet('Gone')");
+    let mut r = Rule::new(RuleKind::Clearance, "HV", 2);
+    r.set_scope2("InNet('Mains')");
+    rules(&mut imp).push(r);
+    let (r, file) = d.export(&imp, "out");
+    let w = astray(&r);
+    assert!(w.len() == 2 && w[0].contains("Width") && w[0].contains("Gone") && w[1].contains("HV") && w[1].contains("Mains"), "{:?}", r.warnings);
+    // The scope is written as the user left it.
+    let mut back = import(&file).unwrap();
+    assert_eq!(rule(&mut back, "Width").scope1(), "InNet('vcc') or InNet('Gone')");
+    // Once in the original, an unedited scope is not news.
+    let again = export(&back.project, &file, &d.0.join("again")).unwrap();
+    assert!(again.warnings.is_empty(), "{:?}", again.warnings);
+}
+
+#[test]
+fn a_rule_that_followed_a_renamed_net_is_not_warned_of() {
+    let d = Dir::new("renamed-net");
+    let mut doc = PcbDoc::read(&d.source()).unwrap();
+    doc.nets_mut().push(PropRecord::from_pairs(&[("NAME", "VCC")]));
+    doc.rules_mut()[1].set("SCOPE1EXPRESSION", "InNet('VCC')");
+    doc.to_compound().write(&d.source()).unwrap();
+    let mut imp = import(&d.source()).unwrap();
+    // Update PCB gives the pads the new net and renames it in the rules; the file keeps the old one.
+    imp.project.boards[0].nets.push(Net { name: "3V3".into() });
+    let scope = rename_nets(rule(&mut imp, "Width").scope1(), |n| (n == "VCC").then(|| "3V3".into())).unwrap();
+    rule(&mut imp, "Width").set_scope1(&scope);
+    let (r, file) = d.export(&imp, "out");
+    assert!(astray(&r).is_empty(), "{:?}", r.warnings);
+    assert_eq!(rule(&mut import(&file).unwrap(), "Width").scope1(), "InNet('3V3')");
+}
+
+#[test]
+fn a_rule_left_under_the_old_name_of_a_renamed_net_follows_it() {
+    let d = Dir::new("left-behind");
+    let mut doc = PcbDoc::read(&d.source()).unwrap();
+    ["VCC", "GND"].iter().for_each(|n| doc.nets_mut().push(PropRecord::from_pairs(&[("NAME", *n)])));
+    doc.rules_mut()[0].set("SCOPE1EXPRESSION", "InNet('VCC')");
+    doc.rules_mut()[1].set("SCOPE1EXPRESSION", "InNet('VCC')");
+    doc.to_compound().write(&d.source()).unwrap();
+    let mut imp = import(&d.source()).unwrap();
+    imp.project.boards[0].nets.iter_mut().find(|n| n.name == "VCC").unwrap().name = "3V3".into();
+    // Another edit of the rule does not bring the old name back; a scope edited by hand is kept.
+    rule(&mut imp, "Clearance").set("GAP", "9mil");
+    rule(&mut imp, "Width").set_scope1("InNet('GND')");
+    let (r, file) = d.export(&imp, "out");
+    assert!(astray(&r).is_empty(), "{:?}", r.warnings);
+    let mut back = import(&file).unwrap();
+    assert_eq!(rule(&mut back, "Clearance").scope1(), "InNet('3V3')");
+    assert_eq!(rule(&mut back, "Clearance").get("GAP"), Some("9mil"));
+    assert_eq!(rule(&mut back, "Width").scope1(), "InNet('GND')");
+    // Edited by hand to name the net that is gone: written as it is, and told.
+    rule(&mut imp, "Width").set_scope1("InNet('VCC') and IsVia");
+    let (r, file) = d.export(&imp, "typed");
+    assert!(astray(&r).len() == 1 && astray(&r)[0].contains("Width") && astray(&r)[0].contains("VCC"), "{:?}", r.warnings);
+    assert_eq!(rule(&mut import(&file).unwrap(), "Width").scope1(), "InNet('VCC') and IsVia");
+}

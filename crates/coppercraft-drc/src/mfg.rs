@@ -56,11 +56,11 @@ fn ordered(a: &ItemRef, b: &ItemRef) -> (ItemRef, ItemRef) {
 /// The box a text's strokes (or TrueType outlines) fill, grown by half the stroke, in the world.
 /// Altium checks text by its rectangle too, and the box does not change when upside down text is
 /// turned to read.
-fn text_box(t: &Text, xf: Xf) -> Option<Vec<Point>> {
+fn text_box(t: &Text, xf: Place) -> Option<Vec<Point>> {
     let r: Rect = match &t.font {
-        coppercraft_model::pcb::TextFont::Stroke | coppercraft_model::pcb::TextFont::StrokeAltium => coppercraft_gerber::font::strokes_spaced(&t.text, t.height, t.mirror, t.font.altium_spacing()).iter().flat_map(|(a, b)| [*a, *b]).collect(),
+        coppercraft_model::pcb::TextFont::Stroke | coppercraft_model::pcb::TextFont::StrokeAltium => font::strokes_spaced(&t.text, t.height, t.mirror, t.font.altium_spacing()).iter().flat_map(|(a, b)| [*a, *b]).collect(),
         coppercraft_model::pcb::TextFont::TrueType { family, bold, italic } => {
-            coppercraft_gerber::ttf::outlines(&t.text, family, *bold, *italic, t.height, t.mirror).iter().flat_map(|p| p.outline.iter().copied()).collect()
+            shapes::ttf::outlines(&t.text, family, *bold, *italic, t.height, t.mirror).iter().flat_map(|p| p.outline.iter().copied()).collect()
         }
     };
     if r.is_empty() {
@@ -89,8 +89,7 @@ impl Ctx<'_> {
         let expansion = coppercraft_model::rules::board_wide(&board.rules, &RuleKind::SolderMaskExpansion).and_then(|r| r.length("EXPANSION")).map_or(MASK_EXPANSION, |l| l.0);
         let mut out = Outer::default();
         let mut groups = 1;
-        let n = self.n();
-        let mut visit = |cx: &Self, item: &Item, xf: Xf, comp: Option<&Component>, outline: usize| {
+        let mut visit = |cx: &Self, item: &Item, xf: Place, comp: Option<&Component>, outline: usize| {
             let key = match (&item.kind, comp) {
                 (pcb::Kind::Pad(p), Some(c)) => ItemRef::Pad { designator: c.designator.clone(), pad: p.name.clone() },
                 (_, Some(c)) => ItemRef::Part { designator: c.designator.clone(), id: item.id },
@@ -104,7 +103,7 @@ impl Ctx<'_> {
                 pcb::Kind::Pad(p) => {
                     let sides: Vec<usize> = match p.layer {
                         Layer::MultiLayer => vec![0, 1],
-                        l => cx.cu_pos(l).map(|q| if xf.mirror() { n - 1 - q } else { q }).filter(|q| *q == 0 || *q + 1 == n).map(|q| usize::from(q != 0)).into_iter().collect(),
+                        l => cx.copper.targets(l, xf.mirror()).into_iter().filter_map(|q| cx.copper.side(q)).collect(),
                     };
                     let e = p.expansion.mask.unwrap_or(expansion);
                     let size = p.size + pt(2 * e, 2 * e);
@@ -115,24 +114,15 @@ impl Ctx<'_> {
                     }
                     return;
                 }
-                pcb::Kind::Track { layer, a, b, width } => (*layer, vec![Geo::capsule(xf.p(*a), xf.p(*b), *width)], outline),
-                pcb::Kind::Arc { layer, arc, width } => (*layer, xf.arc(arc).flatten(2000).windows(2).map(|w| Geo::capsule(w[0], w[1], *width)).collect(), outline),
-                pcb::Kind::Fill { layer, a, b, angle } => {
-                    let c = pt((a.x + b.x) / 2, (a.y + b.y) / 2);
-                    let (hw, hh) = ((b.x - a.x).abs() / 2, (b.y - a.y).abs() / 2);
-                    let ring = [pt(-hw, -hh), pt(hw, -hh), pt(hw, hh), pt(-hw, hh)].iter().map(|p| xf.p(p.rotated(*angle) + c)).collect();
-                    (*layer, vec![Geo::polygon(vec![ring])], outline)
-                }
-                pcb::Kind::Region { layer, polygon, .. } => {
-                    let rings = std::iter::once(&polygon.outline).chain(polygon.holes.iter()).map(|r| r.iter().map(|p| xf.p(*p)).collect()).collect();
-                    (*layer, vec![Geo::polygon(rings)], outline)
-                }
                 pcb::Kind::Text(t) => {
                     let Some(ring) = text_box(t, xf) else { return };
                     // A footprint's own text is part of it; free text stands alone.
                     (t.layer, vec![Geo::polygon(vec![ring])], if comp.is_some() { outline } else { own })
                 }
-                _ => return,
+                kind => {
+                    let Some((layer, shape)) = shapes::Shape::of(kind, xf) else { return };
+                    (layer, geos(shape, 2000), outline)
+                }
             };
             let (list, s) = match layer {
                 Layer::TopOverlay => (&mut out.silk, side(true)),
@@ -148,12 +138,12 @@ impl Ctx<'_> {
         };
         // Free strokes are group 0, so a box drawn from four lines is one object.
         for item in &board.items {
-            visit(self, item, Xf(None), None, 0);
+            visit(self, item, Place::FREE, None, 0);
         }
         // A footprint's strokes are one object, numbered down from the top so they never meet the per-item ones.
         for (k, comp) in board.components.iter().enumerate() {
             for item in &comp.footprint.items {
-                visit(self, item, Xf(Some(comp.placement.xf())), Some(comp), usize::MAX - k);
+                visit(self, item, Place::of(comp), Some(comp), usize::MAX - k);
             }
         }
         out
@@ -262,10 +252,10 @@ impl Ctx<'_> {
     /// Drilled holes (pad holes, slots and vias) closer than HoleToHoleClearance's gap, edge
     /// to edge. Vias whose layer spans do not overlap are drilled separately and are skipped.
     fn hole_to_hole(&mut self, board: &Board) {
-        let n = self.n();
+        let n = self.copper.count();
         let mut holes: Vec<Shape> = vec![];
         let mut spans: Vec<(usize, usize)> = vec![];
-        let mut visit = |cx: &Self, item: &Item, xf: Xf, comp: Option<&Component>| {
+        let mut visit = |cx: &Self, item: &Item, xf: Place, comp: Option<&Component>| {
             let key = match (&item.kind, comp) {
                 (pcb::Kind::Pad(p), Some(c)) => ItemRef::Pad { designator: c.designator.clone(), pad: p.name.clone() },
                 (_, Some(c)) => ItemRef::Part { designator: c.designator.clone(), id: item.id },
@@ -273,14 +263,12 @@ impl Ctx<'_> {
             };
             let (geo, span) = match &item.kind {
                 pcb::Kind::Via(v) => {
-                    let (Some(a), Some(b)) = (cx.cu_pos(v.from), cx.cu_pos(v.to)) else { return };
-                    (Geo::capsule(xf.p(v.at), xf.p(v.at), v.hole), (a.min(b), a.max(b)))
+                    let Some(span) = cx.copper.via(v) else { return };
+                    (Geo::capsule(xf.p(v.at), xf.p(v.at), v.hole), span)
                 }
                 pcb::Kind::Pad(p) => {
                     let Some(h) = &p.hole else { return };
-                    let at = xf.p(p.at);
-                    let half = h.slot.filter(|s| *s > h.diameter).map_or(Point::ZERO, |len| pt((len - h.diameter) / 2, 0).rotated(xf.angle(p.angle)));
-                    (Geo::capsule(at - half, at + half, h.diameter), (0, n.saturating_sub(1)))
+                    (hole_geo(xf.p(p.at), xf.angle(p.angle), h), (0, n - 1))
                 }
                 _ => return,
             };
@@ -289,11 +277,11 @@ impl Ctx<'_> {
             spans.push(span);
         };
         for item in &board.items {
-            visit(self, item, Xf(None), None);
+            visit(self, item, Place::FREE, None);
         }
         for comp in &board.components {
             for item in &comp.footprint.items {
-                visit(self, item, Xf(Some(comp.placement.xf())), Some(comp));
+                visit(self, item, Place::of(comp), Some(comp));
             }
         }
         let margin = widest(self.rules, &RuleKind::HoleToHoleClearance, "GAP");
@@ -497,7 +485,7 @@ mod tests {
         let via = |id: u64, x: f64, from: Layer, to: Layer| item(id, None, pcb::Kind::Via(Via { at: pt(mm(x), 0), diameter: mm(0.6), hole: mm(0.3), from, to }));
         let stack = LayerStack {
             layers: (0..4)
-                .map(|i| StackLayer { name: format!("L{i}"), kind: StackKind::Signal, layer: Some(Layer::Copper(i)), thickness: 0, material: String::new(), dielectric_constant: None })
+                .map(|i| StackLayer { name: format!("L{i}"), kind: StackKind::Signal, layer: Some(Layer::Copper(i)), thickness: 0, material: String::new(), dielectric_constant: None, ply: None })
                 .collect(),
         };
         let mut b = Board { stack, ..Default::default() };

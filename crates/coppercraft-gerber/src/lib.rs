@@ -3,12 +3,9 @@
 
 mod collect;
 mod drill;
-pub mod font;
 mod gbr;
 pub mod read;
 mod silkclip;
-pub mod ttf;
-pub mod table;
 #[cfg(test)]
 mod tests;
 
@@ -18,7 +15,8 @@ use gbr::Gerber;
 /// The flattened board the writers work from, for other exporters (IPC-2581).
 pub use collect::{Collected, collect};
 pub use collect::{blind_warning, check_vias, via_span};
-pub use drill::{Drill, span_name};
+/// Board text, fab drawing tables and drills live in coppercraft-shapes, shared with the views and checks.
+pub use coppercraft_shapes::{Drill, font, span_name, table, ttf};
 pub use gbr::{Ap, Attr, Prim};
 pub use silkclip::silk_warnings;
 use std::path::{Path, PathBuf};

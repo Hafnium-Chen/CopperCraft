@@ -9,6 +9,7 @@ mod pdffont;
 
 use coppercraft_model::geom::{Coord, Point, Polygon, Rect, pt};
 use coppercraft_model::{pcb, sch};
+use coppercraft_shapes::{Corners, pad_ring};
 use tiny_skia::{Color, FillRule, LineCap, LineJoin, Paint, PathBuilder, Pixmap, Stroke, Transform};
 
 /// Longest side of a picture, in pixels, when the caller names none.
@@ -86,9 +87,9 @@ impl Canvas for Pixmap {
     fn font_text(&mut self, s: &str, at: Xy, size: f32, angle: f32, anchor: (f32, f32), rgb: u32) -> bool {
         const FACE: &str = "Liberation Sans";
         // Outlines in thousandths of a pixel, Y up, around `at`.
-        let m = coppercraft_gerber::ttf::em_metrics(&coppercraft_gerber::ttf::face(FACE, false, false));
+        let m = coppercraft_shapes::ttf::em_metrics(&coppercraft_shapes::ttf::face(FACE, false, false));
         let cell = (f64::from(size) * (m.ascender - m.descender) * 1000.0).round() as Coord;
-        for poly in coppercraft_gerber::ttf::placed(s, FACE, false, false, cell, pt(0, 0), f64::from(angle), (f64::from(anchor.0), f64::from(anchor.1))) {
+        for poly in coppercraft_shapes::ttf::placed(s, FACE, false, false, cell, pt(0, 0), f64::from(angle), (f64::from(anchor.0), f64::from(anchor.1))) {
             let rings: Vec<Vec<Xy>> = std::iter::once(&poly.outline).chain(&poly.holes).map(|r| r.iter().map(|p| (at.0 + p.x as f32 / 1000.0, at.1 - p.y as f32 / 1000.0)).collect()).collect();
             Canvas::fill(self, &rings.iter().map(Vec::as_slice).collect::<Vec<_>>(), rgb, 255);
         }
@@ -310,8 +311,8 @@ impl View<'_> {
         if self.sx > 0.0 && self.sy > 0.0 {
             let turned = upside_down(angle) && !self.as_is;
             let style = pdf::Style::new(family, *bold, *italic);
-            let face = coppercraft_gerber::ttf::face(family, *bold, *italic);
-            let metrics = coppercraft_gerber::ttf::em_metrics(&face);
+            let face = coppercraft_shapes::ttf::face(family, *bold, *italic);
+            let metrics = coppercraft_shapes::ttf::em_metrics(&face);
             let at = if self.box_bottom && anchor.1 == 0.0 { at + pt(0, (height as f64 * -metrics.descender / (metrics.ascender - metrics.descender)).round() as Coord).rotated(angle) } else { at };
             let size = self.len(height) / (metrics.ascender - metrics.descender) as f32;
             let (upright, anchor) = if turned {
@@ -332,7 +333,7 @@ impl View<'_> {
                 return;
             }
         }
-        for poly in coppercraft_gerber::ttf::placed(text, family, *bold, *italic, height, at, angle, anchor) {
+        for poly in coppercraft_shapes::ttf::placed(text, family, *bold, *italic, height, at, angle, anchor) {
             let mut rings: Vec<&[Point]> = vec![&poly.outline];
             rings.extend(poly.holes.iter().map(Vec::as_slice));
             self.fill(&rings, rgb, 255);
@@ -371,7 +372,7 @@ pub fn upside_down(angle: f64) -> bool {
 /// The stroke-font segments of `text` in document space: anchored, turned 180 degrees about its
 /// own centre when it would read upside down, then rotated by `angle` about `at`.
 pub fn text_segments(text: &str, at: Point, height: Coord, angle: f64, mirror: bool, anchor: (f64, f64)) -> Vec<(Point, Point)> {
-    let strokes = coppercraft_gerber::font::strokes(text, height, mirror);
+    let strokes = coppercraft_shapes::font::strokes(text, height, mirror);
     let r: Rect = strokes.iter().flat_map(|(a, b)| [*a, *b]).collect();
     if r.is_empty() {
         return vec![];
@@ -482,7 +483,7 @@ pub fn placed(c: &pcb::Component, copper: usize) -> Vec<pcb::Kind> {
                 pad.angle = pl.angle(pad.angle);
             }
             pcb::Kind::Via(v) => v.at = pl.apply(v.at),
-            pcb::Kind::Text(t) => *t = pcb::Text { layer: side(t.layer), ..coppercraft_gerber::font::placed_text(t, &pl) },
+            pcb::Kind::Text(t) => *t = pcb::Text { layer: side(t.layer), ..coppercraft_shapes::font::placed_text(t, &pl) },
             pcb::Kind::Region { layer, polygon, .. } => {
                 *layer = side(*layer);
                 polygon.outline.iter_mut().chain(polygon.holes.iter_mut().flatten()).for_each(|q| *q = pl.apply(*q));
@@ -503,7 +504,7 @@ pub fn primitives(b: &pcb::Board) -> Vec<pcb::Kind> {
     let copper = b.stack.copper_count();
     // Dimensions as the lines and text they draw.
     let mut out: Vec<pcb::Kind> = b.items.iter().flat_map(|i| if let pcb::Kind::Dimension(d) = &i.kind { d.shapes() } else { vec![i.kind.clone()] }).collect();
-    out.extend(coppercraft_gerber::table::board_kinds(b));
+    out.extend(coppercraft_shapes::table::board_kinds(b));
     for c in &b.components {
         out.extend(placed(c, copper));
     }
@@ -526,47 +527,14 @@ pub fn outline_points(b: &pcb::Board) -> Vec<Point> {
     chain_points(&b.outline)
 }
 
-/// The board's cutouts as point rings.
+/// The board's cutouts as point rings, those in footprints included.
 pub fn cutout_points(b: &pcb::Board) -> Vec<Vec<Point>> {
-    let regions = b.items.iter().filter_map(|i| match &i.kind {
-        pcb::Kind::Region { polygon, kind: pcb::RegionKind::BoardCutout, .. } => Some(polygon.outline.clone()),
-        _ => None,
-    });
-    b.cutouts.iter().map(|c| chain_points(c)).chain(regions).filter(|r| r.len() > 2).collect()
+    b.cutouts.iter().map(|c| chain_points(c)).chain(coppercraft_shapes::cutouts(b)).filter(|r| r.len() > 2).collect()
 }
 
 /// A pad's outline in board space.
 pub fn pad_outline(at: Point, angle: f64, shape: pcb::PadShape, size: Point) -> Vec<Point> {
-    let (w, h) = (size.x as f64, size.y as f64);
-    let m = w.min(h);
-    let local: Vec<(f64, f64)> = match shape {
-        pcb::PadShape::Octagon => {
-            let c = m * 0.25;
-            let (x, y) = (w / 2.0, h / 2.0);
-            vec![(x - c, y), (x, y - c), (x, -y + c), (x - c, -y), (-x + c, -y), (-x, -y + c), (-x, y - c), (-x + c, y)]
-        }
-        pcb::PadShape::Rect => rounded(w, h, 0.0),
-        pcb::PadShape::Round => rounded(w, h, m / 2.0),
-        pcb::PadShape::RoundRect(pct) => rounded(w, h, f64::from(pct.min(100)) / 100.0 * m / 2.0),
-    };
-    let (s, c) = angle.to_radians().sin_cos();
-    local.into_iter().map(|(x, y)| at + pt((x * c - y * s).round() as Coord, (x * s + y * c).round() as Coord)).collect()
-}
-
-/// A `w` by `h` rectangle about the origin with corners of radius `r`.
-fn rounded(w: f64, h: f64, r: f64) -> Vec<(f64, f64)> {
-    let (x, y) = (w / 2.0 - r, h / 2.0 - r);
-    if r <= 0.0 {
-        return vec![(x, y), (-x, y), (-x, -y), (x, -y)];
-    }
-    let mut out = vec![];
-    for (cx, cy, start) in [(x, y, 0.0), (-x, y, 90.0), (-x, -y, 180.0), (x, -y, 270.0)] {
-        for i in 0..=8 {
-            let t = (start + 90.0 * f64::from(i) / 8.0_f64).to_radians();
-            out.push((cx + r * t.cos(), cy + r * t.sin()));
-        }
-    }
-    out
+    pad_ring(at, angle, shape, size, Corners::Inside(8))
 }
 
 /// The area a board drawing covers: its outline, else what is on it.
@@ -736,7 +704,7 @@ pub fn draw_board_prim(v: &mut View, k: &pcb::Kind, col: u32, alpha: u8) {
             }
         }
         pcb::Kind::Text(t) if !t.font.is_stroke() => {
-            for poly in coppercraft_gerber::font::board_outline(t) {
+            for poly in coppercraft_shapes::font::board_outline(t) {
                 let mut rings: Vec<&[Point]> = vec![&poly.outline];
                 rings.extend(poly.holes.iter().map(Vec::as_slice));
                 v.fill(&rings, col, alpha);
@@ -744,7 +712,7 @@ pub fn draw_board_prim(v: &mut View, k: &pcb::Kind, col: u32, alpha: u8) {
         }
         pcb::Kind::Text(t) => {
             let w = v.len(t.stroke);
-            v.segments(&coppercraft_gerber::font::board_text(t), w, col);
+            v.segments(&coppercraft_shapes::font::board_text(t), w, col);
         }
         pcb::Kind::Dimension(d) => d.shapes().iter().for_each(|s| draw_board_prim(v, s, col, alpha)),
     }
@@ -1093,7 +1061,7 @@ fn dash_path(p: &[Xy], close: bool, pattern: &[f32]) -> Vec<Vec<Xy>> {
 /// The box `text` covers when drawn in `font`.
 fn text_box(font: &coppercraft_model::pcb::TextFont, text: &str, at: Point, height: Coord, angle: f64, anchor: (f64, f64)) -> Rect {
     match font {
-        coppercraft_model::pcb::TextFont::TrueType { family, bold, italic } => coppercraft_gerber::ttf::placed(text, family, *bold, *italic, height, at, angle, anchor).iter().flat_map(|p| p.outline.iter().copied()).collect(),
+        coppercraft_model::pcb::TextFont::TrueType { family, bold, italic } => coppercraft_shapes::ttf::placed(text, family, *bold, *italic, height, at, angle, anchor).iter().flat_map(|p| p.outline.iter().copied()).collect(),
         coppercraft_model::pcb::TextFont::Stroke | coppercraft_model::pcb::TextFont::StrokeAltium => text_segments(text, at, height, angle, false, anchor).iter().flat_map(|(a, b)| [*a, *b]).collect(),
     }
 }
@@ -1279,7 +1247,7 @@ fn text_frame(v: &mut View, f: &sch::TextFrame) {
     }
     // The item's colour is the box's; the text has its own.
     v.tint.color = None;
-    let lines = coppercraft_gerber::ttf::frame_lines(f, hi.x - lo.x - 2 * f.margin().0);
+    let lines = coppercraft_shapes::ttf::frame_lines(f, hi.x - lo.x - 2 * f.margin().0);
     for (line, (at, ax)) in lines.iter().zip(f.line_places(lines.len())) {
         v.text_in(&f.font, line, at, f.size, 0.0, (ax, 1.0), thin, f.color.unwrap_or(DESIGNATOR));
     }
@@ -1375,7 +1343,7 @@ mod text_gap_tests {
             // A TrueType face stands its box on the point, where Altium has it.
             l.font = TextFont::TrueType { family: "Liberation Sans".into(), bold: false, italic: false };
             assert_eq!(l.box_bottom(), l.at, "{angle}");
-            let glyphs = coppercraft_gerber::ttf::placed(&l.text, "Liberation Sans", false, false, l.height(), l.baseline(), drawn, anchor);
+            let glyphs = coppercraft_shapes::ttf::placed(&l.text, "Liberation Sans", false, false, l.height(), l.baseline(), drawn, anchor);
             let lowest = glyphs.iter().flat_map(|g| &g.outline).map(|&p| above(&l, p)).min().expect("glyphs");
             assert!((0..30 * MIL).contains(&lowest), "{angle}: {lowest}");
         }
