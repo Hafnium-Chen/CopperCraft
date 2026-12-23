@@ -388,6 +388,8 @@ It also names parts with a special Altium type (such as No BOM), which come in a
     layers TopLayer/BottomLayer, positions with their unit; any other `columns` list gives plain CSV). For a fab's own column names and file names, add its output
     job after saving: `project.add_template {"kind": "outjob", "name": "JLCPCB"}` (or `"PCBWay"`) writes `JLCPCB.ccoutjob`
     into the project folder; run it with `outjob.run {"board": 0, "dir": "Project Outputs", "job": "JLCPCB.ccoutjob"}`.
+    For any other fab, `template.outjob.custom {"name": "My fab"}` writes a job with generic BOM and pick and place
+    columns (`My fab.ccoutjob`, numbered if taken); change its outputs with the `outjob.output` commands.
     Turn one of its outputs off (or back on) with `outjob.output.enable {"job": "JLCPCB.ccoutjob", "output": "Assembly/Assembly Drawing", "enabled": false}`;
     a disabled output is skipped by outjob.run.
     The templates start with a Validation container (design rules, electrical rules, design check) and set

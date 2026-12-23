@@ -8,9 +8,10 @@ use coppercraft_model::geom::to_mm;
 use coppercraft_model::pcb::{self, Board, FabRules, Layer, Rule};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::io::Write;
 
 pub fn all() -> Vec<&'static Command> {
-    vec![&PROJECT_ADD_TEMPLATE]
+    vec![&PROJECT_ADD_TEMPLATE, &TEMPLATE_OUTJOB_CUSTOM]
 }
 
 /// A built-in template: `kind` is `outjob` or `rules`.
@@ -96,10 +97,7 @@ cmd!(PROJECT_ADD_TEMPLATE, "project.add_template", "Add Template", "Add a built-
         let a: A = params("project.add_template", v)?;
         let t = find(&a.kind, &a.name)?;
         if t.kind == "outjob" {
-            let Some(p) = s.path.as_deref() else {
-                return Err(Error::Refused(format!("save the project first (project.save), then add the {} output job: it is a file in the project folder", t.name)));
-            };
-            let dir = if p.is_dir() { p.to_path_buf() } else { p.parent().map(|d| d.to_path_buf()).unwrap_or_default() };
+            let dir = project_folder(s, t.name)?;
             let path = dir.join(format!("{}.ccoutjob", t.name));
             if std::fs::read_to_string(&path).is_ok_and(|old| old != t.text) {
                 return Err(Error::Refused(format!("{} already exists and differs from the template: rename or delete it first", path.display())));
@@ -130,6 +128,43 @@ cmd!(PROJECT_ADD_TEMPLATE, "project.add_template", "Add Template", "Add a built-
         Ok(json!({"kind": "rules", "name": t.name, "source": info.source, "checked": info.checked, "added": added, "replaced": replaced, "rules": limits, "repoured": repoured,
             "silk_min_width": format!("{}mm", to_mm(info.silk_min_width)), "silk_min_text_height": format!("{}mm", to_mm(info.silk_min_text_height))}))
     });
+
+cmd!(TEMPLATE_OUTJOB_CUSTOM, "template.outjob.custom", "Custom Output Job", "Add an output job that is not tied to a fab, for a manufacturer other than JLCPCB and PCBWay: zipped Gerbers and drill files, a generic BOM and pick and place, and the drawings. `name` is what you want to call it (default Custom); it becomes <name>.ccoutjob in the project folder, numbered if that file exists, so no job is ever overwritten. Change, remove or add outputs with the outjob.output commands, then make the files with outjob.run `job`. Save the project first.", edits: false,
+    example: json!({"name": "My fab"}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        struct A { name: Option<String> }
+        let a: A = params("template.outjob.custom", v)?;
+        let name = a.name.as_deref().map(str::trim).filter(|n| !n.is_empty()).unwrap_or("Custom");
+        let name = name.strip_suffix(".ccoutjob").unwrap_or(name);
+        let dir = project_folder(s, name)?;
+        let stem: String = name.chars().map(|c| if c.is_alphanumeric() || " -_()".contains(c) { c } else { '_' }).collect();
+        let job = coppercraft_outjob::OutJob::default_fab(name);
+        let mut n = 1;
+        let (file, path) = loop {
+            let file = if n == 1 { format!("{stem}.ccoutjob") } else { format!("{stem}-{n}.ccoutjob") };
+            let path = dir.join(&file);
+            let failed = |e: std::io::Error| Error::Refused(format!("could not write {}: {e}", path.display()));
+            match std::fs::File::create_new(&path) {
+                Ok(mut f) => {
+                    f.write_all(job.to_text().as_bytes()).map_err(failed)?;
+                    break (file, path);
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => n += 1,
+                Err(e) => return Err(failed(e)),
+            }
+        };
+        let outputs: Vec<Value> = job.containers.iter().flat_map(|c| c.outputs.iter().map(move |o| json!(format!("{}/{}", c.name, o.name)))).collect();
+        Ok(json!({"kind": "outjob", "name": name, "path": path, "job": file, "outputs": outputs}))
+    });
+
+/// The saved project's folder, where its output jobs live.
+fn project_folder(s: &crate::Session, job: &str) -> crate::Result<std::path::PathBuf> {
+    let Some(p) = s.path.as_deref() else {
+        return Err(Error::Refused(format!("save the project first (project.save), then add the {job} output job: it is a file in the project folder")));
+    };
+    Ok(if p.is_dir() { p.to_path_buf() } else { p.parent().map(|d| d.to_path_buf()).unwrap_or_default() })
+}
 
 /// Against the rules in force, when the board's rules came from a template: the verdict and what
 /// fails. Copper by the board's own rules, silkscreen by the template's line width and text height.
@@ -168,6 +203,32 @@ mod tests {
     use super::TEMPLATES;
     use crate::Session;
     use serde_json::json;
+
+    #[test]
+    fn a_custom_output_job_runs_and_never_overwrites_another() {
+        let dir = std::env::temp_dir().join(format!("cc-custom-outjob-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut s = Session::default();
+        assert!(s.run("template.outjob.custom", json!({})).unwrap_err().to_string().contains("save the project first"));
+        s.run("pcb.board.add", json!({"name": "b"})).unwrap();
+        s.run("pcb.outline.rect", json!({"a": [0, 0], "b": ["20mm", "20mm"]})).unwrap();
+        s.run("pcb.place.footprint", json!({"part": "RES-0603", "at": ["10mm", "10mm"], "designator": "R1"})).unwrap();
+        s.run("project.save", json!({"path": dir.join("p.ccprj")})).unwrap();
+        let first = s.run("template.outjob.custom", json!({"name": "Acme / Boards"})).unwrap();
+        assert_eq!(first["job"], "Acme _ Boards.ccoutjob");
+        std::fs::write(dir.join("Acme _ Boards.ccoutjob"), std::fs::read_to_string(dir.join("Acme _ Boards.ccoutjob")).unwrap() + "\n").unwrap();
+        let kept = std::fs::read(dir.join("Acme _ Boards.ccoutjob")).unwrap();
+        assert_eq!(s.run("template.outjob.custom", json!({"name": "Acme / Boards"})).unwrap()["job"], "Acme _ Boards-2.ccoutjob");
+        assert_eq!(std::fs::read(dir.join("Acme _ Boards.ccoutjob")).unwrap(), kept);
+        assert_eq!(s.run("template.outjob.custom", json!({})).unwrap()["job"], "Custom.ccoutjob");
+        let ran = s.run("outjob.run", json!({"job": "Acme _ Boards.ccoutjob", "dir": "out"})).unwrap().to_string();
+        for file in [".zip", "-BOM.csv", "-PnP.csv", "-Assembly.pdf"] {
+            assert!(ran.contains(file), "{file} not in {ran}");
+        }
+        let lower = ran.to_ascii_lowercase();
+        assert!(!lower.contains("jlc") && !lower.contains("pcbway"), "{ran}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn every_template_parses() {
