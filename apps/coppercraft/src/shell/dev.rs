@@ -58,6 +58,8 @@ pub struct Dev {
     /// Set by docking while a scripted drag holds the frame count.
     pub held: bool,
     warned: bool,
+    /// The screenshot is asked for and not yet saved: a hidden window needs asking for that frame too.
+    shooting: bool,
     /// A step the run could not read, and what to write instead; a shot run exits on it.
     pub refused: Option<String>,
 }
@@ -202,7 +204,7 @@ impl Dev {
             mode: std::env::var("COPPERCRAFT_FPS_MODE").unwrap_or_else(|_| "pan".into()),
             op: vec![],
         });
-        Self { shot: std::env::var("COPPERCRAFT_SHOT").ok(), keys, clicks, cursor: None, shift: false, ctrl: false, frame: 0, fps, raw: None, quiet: 0, clicked: None, start: None, last_ui: None, held: false, warned: false, refused: None }
+        Self { shot: std::env::var("COPPERCRAFT_SHOT").ok(), keys, clicks, cursor: None, shift: false, ctrl: false, frame: 0, fps, raw: None, quiet: 0, clicked: None, start: None, last_ui: None, held: false, warned: false, shooting: false, refused: None }
     }
 }
 
@@ -482,6 +484,7 @@ impl Shell {
             // A timing run with COPPERCRAFT_SHOT ends with a picture of what it timed.
             match self.dev.shot.take() {
                 Some(path) => {
+                    self.dev.shooting = true;
                     shoot(ctx, path);
                     ctx.request_repaint();
                 }
@@ -494,7 +497,7 @@ impl Shell {
         if self.dev.fps.is_some() {
             return self.fps_frame(ctx);
         }
-        if self.dev.shot.is_none() {
+        if self.dev.shot.is_none() && !self.dev.shooting {
             return;
         }
         self.dev.frame += 1;
@@ -548,6 +551,7 @@ impl Shell {
         if (late || (self.dev.frame >= 10.max(self.dev.quiet + 5) && !super::view3d::loading() && !self.dev_opening()))
             && let Some(path) = self.dev.shot.take()
         {
+            self.dev.shooting = true;
             shoot(ctx, path);
         }
     }
@@ -573,7 +577,7 @@ impl Shell {
             ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaintWhileHidden);
             ctx.request_repaint();
         }
-        if self.dev.shot.is_none() {
+        if self.dev.shot.is_none() && !self.dev.shooting {
             return;
         }
         ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaintWhileHidden);
