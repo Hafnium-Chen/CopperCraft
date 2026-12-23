@@ -6,6 +6,7 @@ mod pick;
 
 pub use pick::{BoardPickCache, Look, Under, under};
 
+use coppercraft_engine::commands::{self, Handle};
 use coppercraft_model::geom::{Coord, Point};
 use coppercraft_model::{Id, pcb, sch};
 use egui::{Align2, Color32, FontId, Pos2, Shape, Stroke, vec2};
@@ -261,7 +262,8 @@ fn glow_px() -> f32 {
     GLOW.get().map_or(0.0, |g| g.1)
 }
 
-/// A grip on a selected wire, bus or signal harness: vertex `index` of item `id`, at `at`.
+/// A grip on a selected item `id`, at `at`: vertex `index` of a wire, bus or signal harness, or
+/// edge or corner `index` (in [`Handle::ALL`]) of a box such as a sheet symbol.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Grip {
     pub id: u64,
@@ -269,12 +271,17 @@ pub struct Grip {
     pub at: Point,
 }
 
-/// The grips of the items `ids` on `sheet`: one at each vertex of a wire, bus or signal harness.
+/// The grips of the items `ids` on `sheet`: one at each vertex of a wire, bus or signal harness,
+/// and on the corners and edges of a box, but not on top of an entry.
 pub fn sheet_grips(sheet: &sch::Sheet, ids: &[u64]) -> Vec<Grip> {
     let mut out = vec![];
     for i in sheet.items.iter().filter(|i| ids.contains(&i.id.0)) {
         if let sch::Kind::Wire { points, .. } | sch::Kind::Bus { points, .. } | sch::Kind::SignalHarness { points, .. } = &i.kind {
             out.extend(points.iter().enumerate().map(|(index, at)| Grip { id: i.id.0, index, at: *at }));
+        } else if let Some(r) = commands::frame(&i.kind) {
+            let on = commands::edge_points(&i.kind);
+            let spots = Handle::ALL.iter().enumerate().map(|(index, h)| Grip { id: i.id.0, index, at: h.0.at(r) });
+            out.extend(spots.filter(|g| on.iter().all(|p| p.0 != g.at)));
         }
     }
     out

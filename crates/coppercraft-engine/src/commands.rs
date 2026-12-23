@@ -101,6 +101,9 @@ mod reset_designators;
 mod place_more;
 mod docs;
 mod drag;
+mod follow;
+mod resize;
+pub use resize::{Handle, edge_points, frame};
 mod drag_push;
 mod drag_via;
 mod guides;
@@ -219,6 +222,7 @@ pub fn all() -> Vec<&'static Command> {
     v.extend(parameter_table::all());
     v.extend(place_more::all());
     v.extend(drag::all());
+    v.extend(resize::all());
     v.extend(drawing::all());
     v.extend(sch_more::all());
     v.extend(blanket::all());

@@ -770,6 +770,9 @@ impl Shell {
         if let Some((id, index)) = self.held_grip() {
             return ("sch.wire.vertex", json!({"sheet": self.sheet_index().unwrap_or(0), "id": id, "index": index, "by": [d.x, d.y]}));
         }
+        if let Some((id, handle)) = self.held_handle() {
+            return ("sch.resize", json!({"sheet": self.sheet_index().unwrap_or(0), "id": id, "handle": handle.1, "by": [d.x, d.y]}));
+        }
         if let Some((id, index)) = self.held_segment() {
             return ("sch.wire.vertex", json!({"sheet": self.sheet_index().unwrap_or(0), "id": id, "index": index, "segment": true, "by": [d.x, d.y]}));
         }

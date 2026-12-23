@@ -6,20 +6,20 @@ use coppercraft_model::geom::{Point, Rect, pt};
 use coppercraft_model::sch::{self, Kind, Side};
 use serde_json::{Value, json};
 
-const MIL: i64 = 25_400;
+pub const MIL: i64 = 25_400;
 
-fn mil(x: i64, y: i64) -> Point {
+pub fn mil(x: i64, y: i64) -> Point {
     pt(x * MIL, y * MIL)
 }
 
-fn session() -> Session {
+pub fn session() -> Session {
     let mut s = coppercraft_engine::session();
     s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
     s
 }
 
 /// Run a command on sheet 0; points may be given as they serialize.
-fn run(s: &mut Session, id: &str, mut p: Value) -> Value {
+pub fn run(s: &mut Session, id: &str, mut p: Value) -> Value {
     fn pairs(v: &mut Value) {
         match v {
             Value::Object(m) if m.len() == 2 && m.contains_key("x") => *v = json!([m["x"], m["y"]]),
@@ -33,31 +33,31 @@ fn run(s: &mut Session, id: &str, mut p: Value) -> Value {
     s.run(id, p).unwrap()
 }
 
-fn place(s: &mut Session, id: &str, p: Value) -> u64 {
+pub fn place(s: &mut Session, id: &str, p: Value) -> u64 {
     run(s, id, p)["id"].as_u64().unwrap()
 }
 
-fn symbol(s: &mut Session, at: Point, size: Point, entries: Value) -> u64 {
+pub fn symbol(s: &mut Session, at: Point, size: Point, entries: Value) -> u64 {
     place(s, "sch.place.sheet_symbol", json!({"name": "Power", "file": "Power.SchDoc", "at": at, "size": size, "entries": entries}))
 }
 
-fn four_sides() -> Value {
+pub fn four_sides() -> Value {
     json!([
         {"name": "L", "side": "left", "offset": "200mil", "io": "input"}, {"name": "R", "side": "right", "offset": "300mil", "io": "output"},
         {"name": "T", "side": "top", "offset": "500mil"}, {"name": "B", "side": "bottom", "offset": "1600mil"},
     ])
 }
 
-fn kind(s: &Session, id: u64) -> Kind {
+pub fn kind(s: &Session, id: u64) -> Kind {
     s.project.sheets[0].items.iter().find(|i| i.id.0 == id).unwrap().kind.clone()
 }
 
-fn the_symbol(s: &Session, id: u64) -> sch::SheetSymbol {
+pub fn the_symbol(s: &Session, id: u64) -> sch::SheetSymbol {
     let Kind::SheetSymbol(x) = kind(s, id) else { panic!("not a sheet symbol") };
     x
 }
 
-fn area(k: &Kind) -> Rect {
+pub fn area(k: &Kind) -> Rect {
     let of = |at: Point, size: Point| Rect::new(at, at + pt(size.x, -size.y));
     match k {
         Kind::SheetSymbol(x) => of(x.at, x.size),
@@ -68,7 +68,7 @@ fn area(k: &Kind) -> Rect {
     }
 }
 
-fn sel(ids: &[u64]) -> Value {
+pub fn sel(ids: &[u64]) -> Value {
     json!(ids.iter().map(|id| json!({"in": "sheet", "sheet": 0, "id": id})).collect::<Vec<_>>())
 }
 
@@ -78,11 +78,11 @@ fn middle(s: &Session, id: u64) -> Point {
     r.min + r.max
 }
 
-fn sides(s: &Session, id: u64) -> Vec<(String, Side, i64)> {
+pub fn sides(s: &Session, id: u64) -> Vec<(String, Side, i64)> {
     the_symbol(s, id).entries.iter().map(|e| (e.name.clone(), e.side, e.offset / MIL)).collect()
 }
 
-fn nets(s: &Session) -> Vec<Vec<String>> {
+pub fn nets(s: &Session) -> Vec<Vec<String>> {
     let mut out: Vec<Vec<String>> = coppercraft_connect::netlist(&s.project).nets.into_iter().map(|n| {
         let mut pins: Vec<String> = n.pins.iter().map(|p| format!("{}.{}", p.designator, p.pin)).collect();
         pins.sort();
@@ -93,7 +93,7 @@ fn nets(s: &Session) -> Vec<Vec<String>> {
 }
 
 /// A symbol wired to a part, a port, and two harness connectors joined by a harness and wired to parts.
-fn wired() -> (Session, Vec<u64>) {
+pub fn wired() -> (Session, Vec<u64>) {
     let mut s = session();
     symbol(&mut s, mil(2000, 5000), mil(2000, 1000), four_sides());
     let label = |s: &mut Session, at: Point, name: &str| place(s, "sch.place.net_label", json!({"at": at, "text": name}));

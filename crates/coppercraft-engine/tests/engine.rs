@@ -47,6 +47,7 @@ mod project_files;
 mod project_lib;
 mod props_leftovers;
 mod recover;
+mod resize;
 mod route;
 mod route_replay;
 mod rp2040_min;

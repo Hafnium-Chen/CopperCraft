@@ -21,7 +21,7 @@ pub(super) const SHEET_GRID: Coord = 635_000;
 type Extent = (Rect, Vec<Point>, Vec<Point>);
 
 /// The box of a sheet symbol or harness connector, `at` being its top left corner.
-fn area(at: Point, size: Point) -> Rect {
+pub(super) fn area(at: Point, size: Point) -> Rect {
     Rect::new(at, at + pt(size.x, -size.y))
 }
 
