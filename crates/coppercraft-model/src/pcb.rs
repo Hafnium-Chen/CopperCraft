@@ -266,6 +266,18 @@ pub struct Pad {
     pub net: Option<NetId>,
 }
 
+impl Pad {
+    /// Swap the top and bottom sides, as when the board's sides become a bottom part's own. The
+    /// inner layers keep their copper.
+    pub fn swap_sides(&mut self) {
+        let Some(bottom) = &mut self.bottom else { return };
+        let mid = self.mid.unwrap_or((self.shape, self.size));
+        std::mem::swap(&mut self.shape, &mut bottom.0);
+        std::mem::swap(&mut self.size, &mut bottom.1);
+        self.mid = (mid != (self.shape, self.size)).then_some(mid);
+    }
+}
+
 /// A pad's own mask and paste expansions (negative paste shrinks the stencil opening).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct Expansion {

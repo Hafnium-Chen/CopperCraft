@@ -53,10 +53,6 @@ impl Pad {
         self.main().get(62).copied().unwrap_or(0)
     }
 
-    pub fn set_stack_mode(&mut self, v: u8) {
-        self.patch(62, &[v]);
-    }
-
     pub fn plated(&self) -> bool {
         self.main().get(60).copied().unwrap_or(0) != 0
     }

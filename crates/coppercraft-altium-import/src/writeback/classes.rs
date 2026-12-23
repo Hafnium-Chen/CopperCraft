@@ -81,11 +81,11 @@ fn sync_kind(doc: &mut PcbDoc, kind: u8, want: &[Class], had: &[Class], file: &s
 }
 
 /// Write the board's net and component classes into `doc`. `reference` is the file as the
-/// import reads it now. A board imported before component classes were read ([`BOARD_REV`] 4)
+/// import reads it now. A board imported before component classes were read ([`CLASS_REV`])
 /// may hold none of the file's: while it has made none itself the file keeps its own
 /// ([`super::render`] refuses when it has, see [`unread`]).
 ///
-/// [`BOARD_REV`]: crate::pcb::BOARD_REV
+/// [`CLASS_REV`]: crate::pcb::CLASS_REV
 pub(super) fn sync(board: &Board, reference: &Board, doc: &mut PcbDoc, file: &str, report: &mut Report) {
     fn nets(b: &Board) -> Vec<Class<'_>> {
         b.classes.iter().map(|c| (c.name.as_str(), c.nets.as_slice())).collect()
@@ -103,6 +103,6 @@ pub(super) fn sync(board: &Board, reference: &Board, doc: &mut PcbDoc, file: &st
 /// before component classes were, and has none of that name. (A class made here and already
 /// written out is in both, so the file can be written again.)
 pub(crate) fn unread(board: &Board, doc: &PcbDoc) -> bool {
-    let older = board.imported != 0 && board.imported < crate::pcb::BOARD_REV;
+    let older = board.imported != 0 && board.imported < crate::pcb::CLASS_REV;
     older && doc.classes().iter().filter(|r| own(r, COMPONENT)).any(|r| !board.component_classes.iter().any(|c| r.get("NAME").as_deref() == Some(c.name.as_str())))
 }
