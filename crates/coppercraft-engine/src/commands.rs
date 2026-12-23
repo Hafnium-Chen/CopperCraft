@@ -57,7 +57,7 @@ mod dimension_more;
 mod fab_table;
 mod impedance;
 mod areas;
-mod align;
+pub(crate) mod align;
 mod trackedit;
 mod selmore;
 mod boardshape;

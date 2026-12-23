@@ -98,6 +98,7 @@ A project imported by an older version keeps the pin's own name: import it again
    To check a query before a rule uses it, `pcb.select.query {"board": 0, "query": "InNetClass('Power') and IsVia"}`
    selects what it matches (the PCB Filter panel) and lists matching component pads as `pads`.
 7. **Update PCB.** `pcb.update_from_schematic {}` brings every component and net onto the board.
+   New parts wait beside the board with their origins on a 0.5 mm grid (`"grid": "0.25mm"` for another).
    It refuses while a part is still `R?` or two parts have one designator, naming them: run
    `sch.tools.annotation.reset_duplicate_schematic_designators {}`, then `sch.tools.annotate {}`.
 8. **Place.** `pcb.component.place {"board": 0, "designator": "R1", "at": ["13mm", "10mm"], "rotation": 90}`

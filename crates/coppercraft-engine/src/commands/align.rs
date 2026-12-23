@@ -2,6 +2,7 @@
 //! Align and Distribute themselves are `edit.align` (edit2.rs).
 
 use super::{Len, Targets, anchor, board_mut, targets, transform};
+use crate::sch_snap::land;
 use crate::{Command, Error, Sel, Session, params};
 use coppercraft_model::geom::{Coord, Placement, Point, Rect, pt};
 use coppercraft_model::pcb::{self, Layer};
@@ -12,13 +13,8 @@ pub fn all() -> Vec<&'static Command> {
     vec![&EDIT_ALIGN_TO_GRID, &EDIT_ORIGINS_TO_GRID, &EDIT_POSITION_TEXT]
 }
 
-fn snap(p: Point, g: Coord) -> Point {
-    let r = |v: Coord| (v as f64 / g as f64).round() as Coord * g;
-    pt(r(p.x), r(p.y))
-}
-
-fn grid(g: Option<Len>) -> crate::Result<Coord> {
-    let g = g.map_or(coppercraft_model::geom::mm(0.25), |g| g.0);
+pub(super) fn grid(g: Option<Len>, default: Coord) -> crate::Result<Coord> {
+    let g = g.map_or(default, |g| g.0);
     if g <= 0 {
         return Err(Error::Refused("grid must be more than 0 (for example \"0.25mm\" or \"5mil\")".into()));
     }
@@ -42,7 +38,7 @@ fn to_grid(s: &mut Session, items: &[Sel], g: Coord) -> crate::Result<(usize, Ve
             continue;
         }
         let Some(at) = anchor(s, sel) else { continue };
-        let d = snap(at, g) - at;
+        let d = land(at, Point::ZERO, g);
         if d != Point::ZERO {
             transform(s, sel, &|p| p + d, 0.0)?;
             moved += 1;
@@ -57,7 +53,7 @@ cmd!(EDIT_ALIGN_TO_GRID, "edit.align.align_to_grid", "Align To Grid", "Move `ite
         #[derive(Deserialize)]
         struct A { #[serde(flatten)] t: Targets, grid: Option<Len> }
         let a: A = params("edit.align.align_to_grid", v)?;
-        let g = grid(a.grid)?;
+        let g = grid(a.grid, coppercraft_model::geom::mm(0.25))?;
         let items = targets(s, a.t)?;
         let (moved, locked) = to_grid(s, &items, g)?;
         Ok(json!({"moved": moved, "locked": locked}))
@@ -70,7 +66,7 @@ cmd!(EDIT_ORIGINS_TO_GRID, "edit.align.move_all_components_origin_to_grid", "Mov
         #[serde(deny_unknown_fields)]
         struct A { #[serde(default)] board: usize, grid: Option<Len> }
         let a: A = params("edit.align.move_all_components_origin_to_grid", v)?;
-        let g = grid(a.grid)?;
+        let g = grid(a.grid, coppercraft_model::geom::mm(0.25))?;
         let items: Vec<Sel> = board_mut(s, a.board)?.components.iter().map(|c| Sel::Board { board: a.board, id: c.id.0 }).collect();
         let (moved, locked) = to_grid(s, &items, g)?;
         Ok(json!({"moved": moved, "locked": locked}))
@@ -119,7 +115,7 @@ fn part_box(c: &pcb::Component) -> Rect {
 
 /// A part's box for Align and Distribute, as Altium uses: every primitive of its footprint
 /// (pads, silk, courtyard, body outlines) but not its designator or comment text, on the board.
-pub(super) fn body_box(c: &pcb::Component) -> Rect {
+pub(crate) fn body_box(c: &pcb::Component) -> Rect {
     let pl = &c.placement.xf();
     let mut r = Rect::EMPTY;
     for i in &c.footprint.items {
