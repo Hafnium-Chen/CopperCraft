@@ -144,6 +144,9 @@ impl Shell {
                     let name = if menu { self.messages.source.clone() } else { title.to_string() };
                     self.transfer_failed(&name, &e.to_string());
                 }
+                if e.to_string().contains(coppercraft_engine::commands::needs::WAIT) {
+                    self.need_for_files(title);
+                }
                 None
             }
         }

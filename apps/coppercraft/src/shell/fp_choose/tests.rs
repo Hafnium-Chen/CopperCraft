@@ -76,7 +76,7 @@ impl Bench {
     }
 
     fn open(&mut self, target: Target) -> Vec<String> {
-        self.s.choose_footprint(target, Then::Link);
+        self.s.choose_footprint(target);
         self.settle();
         self.settle()
     }
@@ -187,22 +187,6 @@ fn one_that_would_replace_another_of_its_name_cannot_be_linked() {
 }
 
 #[test]
-fn a_caller_can_take_the_choice_and_link_it_itself() {
-    let mut b = Bench::new("give");
-    let got = std::rc::Rc::new(std::cell::RefCell::new(None));
-    let seen = got.clone();
-    b.s.choose_footprint(new(), Then::Give(Box::new(move |_, choice| *seen.borrow_mut() = Some(choice))));
-    b.settle();
-    b.pick("DUAL-8-WIDE@Project");
-    b.ok();
-    let choice = got.borrow().clone().expect("given");
-    assert_eq!(choice.name, "DUAL-8-WIDE");
-    assert!(b.s.align.footprint.is_none() && b.lib().parts.iter().any(|p| p.id == "NEW" && p.symbol_only()), "nothing is linked yet");
-    assert!(b.s.link_footprint(&new(), &choice));
-    assert!(b.lib().parts.iter().any(|p| p.id == "NEW" && p.footprint.name == "DUAL-8-WIDE"));
-}
-
-#[test]
 fn how_two_footprints_differ() {
     let a = land("X", 8, 2.0);
     let differs = |b: &pcb::Footprint| land::differs(&a, b);
@@ -236,7 +220,7 @@ fn fifteen_thousand_footprints_do_not_hold_up_the_window() {
     b.s.session.footprints.extend((5_000..15_000).map(|i| Alone::new("team", Some(b.dir.join("team.cclib")), land(&name(i), 2 + i % 63, 1.0))));
 
     let began = Instant::now();
-    b.s.choose_footprint(new(), Then::Link);
+    b.s.choose_footprint(new());
     b.frame(vec![]);
     let first = began.elapsed();
     b.settle();

@@ -104,7 +104,7 @@ impl Change {
             t.font = font_arg(&t.font, self.font.as_deref(), self.bold, self.italic)?;
         }
         if let Some(l) = self.layer {
-            let l = if pl.mirror { convert::other_side(l, last) } else { l };
+            let l = if pl.mirror { l.other_side(last as usize + 1) } else { l };
             move_text(t, l, pcb::Layer::Copper(last), pcb::Layer::Copper(last), true);
         }
         if self.x.is_some() || self.y.is_some() {

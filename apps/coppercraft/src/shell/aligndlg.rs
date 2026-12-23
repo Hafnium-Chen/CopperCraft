@@ -31,6 +31,8 @@ pub struct AlignDlg {
     ok: bool,
     /// Choose Footprint (fp_choose.rs).
     pub(super) footprint: Option<super::fp_choose::Chooser>,
+    /// The parts that need a footprint (need_footprint.rs).
+    pub(super) need: Option<super::need_footprint::NeedFootprint>,
     /// Design > Netlist > Netlist Manager (netdlg.rs).
     pub(super) nets: super::netdlg::NetDlg,
     /// Place > Via on two or more nets: the via waiting for its net (via_pick.rs).
@@ -41,7 +43,7 @@ pub struct AlignDlg {
 
 impl Default for AlignDlg {
     fn default() -> Self {
-        Self { win: None, h: Axis::Keep, v: Axis::Keep, designator: Some((0, 1)), comment: None, ok: false, footprint: None, nets: Default::default(), via: None, pours: Default::default() }
+        Self { win: None, h: Axis::Keep, v: Axis::Keep, designator: Some((0, 1)), comment: None, ok: false, footprint: None, need: None, nets: Default::default(), via: None, pours: Default::default() }
     }
 }
 
@@ -81,6 +83,7 @@ impl Shell {
 
     pub(super) fn align_window(&mut self, ctx: &egui::Context) {
         self.nets_window(ctx);
+        self.need_window(ctx);
         self.footprint_window(ctx);
         let Some(win) = self.align.win else { return };
         let board = self.board_index();
@@ -185,7 +188,7 @@ impl Shell {
     /// Screenshot hooks: `align:h=left|centre|right|spread`, `align:v=...`, `align:ok`,
     /// `pct:designator=top-left|...|none`, `pct:comment=...`.
     pub(super) fn align_dev(&mut self, c: &str) -> bool {
-        if self.footprint_dev(c) || self.nets_dev(c) {
+        if self.footprint_dev(c) || self.need_dev(c) || self.nets_dev(c) {
             return true;
         }
         let axis = |v: &str| match v {

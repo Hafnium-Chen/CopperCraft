@@ -383,11 +383,13 @@ fn component_node(ctx: &mut Ctx, pg: &Page, seed: &str, c: &Component, refs: &[(
     if let Some(m) = mir {
         n = n.child(node("mirror").atom(m));
     }
+    // A part whose Type keeps it off the board, unless it was put there.
+    let on_board = c.attrs.kind.on_board() || ctx.project.boards.iter().flat_map(|b| &b.components).any(|k| refs.iter().any(|r| r.1 == k.designator));
     n = n
         .child(node("unit").int(unit as i64))
         .child(node("exclude_from_sim").atom(yes_no(fit == Fit::Masked)))
-        .child(node("in_bom").atom(yes_no(fit != Fit::Masked)))
-        .child(node("on_board").atom(yes_no(fit != Fit::Masked)))
+        .child(node("in_bom").atom(yes_no(fit != Fit::Masked && c.attrs.kind.in_bom())))
+        .child(node("on_board").atom(yes_no(fit != Fit::Masked && on_board)))
         .child(node("dnp").atom(yes_no(fit == Fit::NotFitted)))
         .child(node("uuid").str(&uuid(seed)))
         .child(prop("Reference", refs.first().map_or(&c.designator, |r| r.1), x, y - 2.54, false))

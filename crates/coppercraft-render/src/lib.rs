@@ -458,22 +458,6 @@ fn shown_by_default(l: pcb::Layer) -> bool {
     !matches!(l, pcb::Layer::TopSolder | pcb::Layer::BottomSolder | pcb::Layer::TopPaste | pcb::Layer::BottomPaste)
 }
 
-/// The same layer on the other side of the board.
-pub fn swap_side(l: pcb::Layer, copper: usize) -> pcb::Layer {
-    use pcb::Layer::*;
-    let last = copper.max(2) as u8 - 1;
-    match l {
-        Copper(n) => Copper(last - n.min(last)),
-        TopOverlay => BottomOverlay,
-        BottomOverlay => TopOverlay,
-        TopPaste => BottomPaste,
-        BottomPaste => TopPaste,
-        TopSolder => BottomSolder,
-        BottomSolder => TopSolder,
-        l => l.paired_mechanical(),
-    }
-}
-
 pub fn layer_of(k: &pcb::Kind) -> pcb::Layer {
     match k {
         pcb::Kind::Track { layer, .. } | pcb::Kind::Arc { layer, .. } | pcb::Kind::Fill { layer, .. } | pcb::Kind::Region { layer, .. } => *layer,
@@ -488,7 +472,7 @@ pub fn layer_of(k: &pcb::Kind) -> pcb::Layer {
 /// A footprint's primitives placed in board space (bottom-side parts on the swapped layers).
 pub fn placed(c: &pcb::Component, copper: usize) -> Vec<pcb::Kind> {
     let pl = c.placement.xf();
-    let side = |l: pcb::Layer| if pl.mirror { swap_side(l, copper) } else { l };
+    let side = |l: pcb::Layer| if pl.mirror { l.other_side(copper) } else { l };
     let mut out = vec![];
     for i in &c.footprint.items {
         let mut k = i.kind.clone();

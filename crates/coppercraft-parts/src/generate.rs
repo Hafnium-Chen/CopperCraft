@@ -479,7 +479,14 @@ pub fn usb_c_16p() -> Part {
         "front_pad_w": 0.9, "front_pad_l": 1.7, "front_drill_w": 0.6, "front_drill_l": 1.4, "front_slot_y": 4.18,
         "edge_y": 6.29, "body_w": 8.94, "body_l": 7.35, "body_front_y": 6.78, "name": "USB_C_Receptacle_HRO_TYPE-C-31-M-12"
     });
-    let (footprint, _) = crate::ipc::generate("usbc", &dims).expect("the HRO TYPE-C-31-M-12 land builds");
+    let (footprint, mut source) = crate::ipc::generate("usbc", &dims).expect("the HRO TYPE-C-31-M-12 land builds");
+    source["note"] = "HRO TYPE-C-31-M-12 drawing rev A, 2020.12.08 (LCSC C165948). \
+        From its Recommend P.C.B Layout (component side, +/-0.05 mm): contact pads 0.30 and 0.60 wide at 0.50 pitch, VBUS 4.80 and GND 6.40 apart, 1.14 long \
+        (1.64 to 0.50 behind the peg centres); pegs 0.60, 5.78 apart; shell slots 8.65 apart, rear 2.00 x 0.90 pad over 1.70 x 0.60, front 1.70 x 0.90 over 1.40 x 0.60, \
+        front ones 4.18 from the contacts' front edge; PCB edge 5.79 in front of the peg centres. \
+        From its outline views: shell 8.94 x 7.35, its front 6.28 from the pegs, so 0.49 overhangs the board edge. \
+        The rear slots have no dimension of their own in the layout: they are where it draws them, on the line of the contacts' front edge, and the side view's leg spacing agrees. \
+        The origin (middle of the shell) and the pad name S1 are ours; unverified".into();
     let pins = [
         ("VBUS", "A4B9", Side::Left),
         ("VBUS", "B4A9", Side::Left),
@@ -507,6 +514,7 @@ pub fn usb_c_16p() -> Part {
     p.datasheet = "https://www.lcsc.com/datasheet/C165948.pdf".into();
     p.datasheet_rev = "HRO drawing rev A, 2020-12-08, Recommend PCB Layout (contact numbers; the shell legs S1 are unnumbered there)".into();
     p.manufacturer = "HRO (Korean Hroparts)".into();
+    p.footprint_source = Some(source);
     p
 }
 

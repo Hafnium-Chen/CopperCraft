@@ -5,7 +5,7 @@
 
 use super::cell;
 use crate::shell::Shell;
-use crate::shell::fp_choose::{Target, Then};
+use crate::shell::fp_choose::Target;
 use coppercraft_model::part_text::{self, COMMENT_TEXT, DESIGNATOR_TEXT};
 use egui::{Color32, Sense, Stroke, Ui, vec2};
 use serde_json::{Value, json};
@@ -189,7 +189,7 @@ impl Shell {
             self.engine(cmd, v);
         }
         if choose {
-            self.choose_footprint(Target::Component(c.designator.clone()), Then::Link);
+            self.choose_footprint(Target::Component(c.designator.clone()));
         }
     }
 }

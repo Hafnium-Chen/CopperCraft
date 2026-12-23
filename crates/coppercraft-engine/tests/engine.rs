@@ -35,6 +35,7 @@ mod footprints;
 mod hierarchy;
 mod hole_keepout;
 mod missing_buttons;
+mod models_3d;
 mod no_footprint;
 mod npth_connect;
 mod part_create_warnings;

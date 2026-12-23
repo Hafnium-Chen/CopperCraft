@@ -10,7 +10,6 @@ pub struct Baseline {
     // Shared copies: taking a baseline copies nothing, and an unchanged document compares by pointer.
     sheets: HashMap<Id, Shared<sch::Sheet>>,
     boards: HashMap<Id, Shared<pcb::Board>>,
-    parts: HashMap<String, Part>,
     revision: u64,
 }
 
@@ -37,11 +36,7 @@ impl Session {
     pub fn track_document_saves(&mut self) {
         self.document_baseline.get_or_insert_with(Baseline::default);
         self.record_saved_documents();
-        for part in &self.editing {
-            if let Some(base) = &mut self.document_baseline {
-                base.parts.insert(part.id.clone(), part.clone());
-            }
-        }
+        self.saved_parts.extend(self.editing.iter().map(|part| (part.id.clone(), part.clone())));
     }
 
     /// Whether `track_document_saves` was called, as the editor does.
@@ -62,33 +57,49 @@ impl Session {
     }
 
     pub fn record_saved_part(&mut self, part: &Part) {
+        self.saved_parts.insert(part.id.clone(), part.clone());
         if let Some(base) = &mut self.document_baseline {
-            base.parts.insert(part.id.clone(), part.clone());
             base.revision = base.revision.wrapping_add(1);
         }
     }
 
     /// Change the saved copy an open part is compared with, as when another save changed its footprint.
     pub fn update_saved_part(&mut self, id: &str, change: impl FnOnce(&mut Part)) {
-        if let Some(base) = &mut self.document_baseline
-            && let Some(mut part) = base.parts.remove(id)
-        {
+        if let Some(mut part) = self.saved_parts.remove(id) {
             change(&mut part);
-            base.parts.insert(part.id.clone(), part);
-            base.revision = base.revision.wrapping_add(1);
+            self.record_saved_part(&part);
         }
     }
 
     /// The copy an open part is compared with: what it was when opened or last saved.
     pub fn saved_part(&self, id: &str) -> Option<&Part> {
-        self.document_baseline.as_ref()?.parts.get(id)
+        self.document_baseline.as_ref()?;
+        self.saved_parts.get(id)
     }
 
     /// The open parts with edits that no library file has yet. A session that does not track
     /// saves (`track_document_saves`) cannot tell, so every open part counts.
     pub fn edited_parts(&self) -> Vec<&Part> {
-        let Some(base) = &self.document_baseline else { return self.editing.iter().collect() };
-        self.editing.iter().filter(|part| base.parts.get(&part.id) != Some(part)).collect()
+        if self.document_baseline.is_none() { return self.editing.iter().collect() }
+        self.unsaved_parts()
+    }
+
+    /// The open parts that differ from what was opened or last saved, in any session.
+    pub fn unsaved_parts(&self) -> Vec<&Part> {
+        self.editing.iter().filter(|part| self.saved_parts.get(&part.id) != Some(part)).collect()
+    }
+
+    /// (symbol, footprint) flags of the edits in each open part, in any session.
+    pub fn part_changes(&self) -> Vec<(bool, bool)> {
+        self.editing.iter().map(|part| match self.saved_parts.get(&part.id) {
+            Some(saved) if saved == part => (false, false),
+            Some(saved) => {
+                let symbol = saved.symbol != part.symbol || saved.units != part.units;
+                let footprint = saved.footprint != part.footprint;
+                if symbol || footprint { (symbol, footprint) } else { (true, true) }
+            }
+            None => (true, true),
+        }).collect()
     }
 
     /// Did `was`, the open parts of before, get an edit no library file has? Opening a part
@@ -106,15 +117,6 @@ impl Session {
         let Some(base) = &self.document_baseline else { return DocumentChanges::default() };
         let sheets = self.project.sheets.iter().map(|sheet| base.sheets.get(&sheet.id) != Some(sheet)).collect();
         let boards = self.project.boards.iter().map(|board| base.boards.get(&board.id) != Some(board)).collect();
-        let parts = self.editing.iter().map(|part| match base.parts.get(&part.id) {
-            Some(saved) if saved == part => (false, false),
-            Some(saved) => {
-                let symbol = saved.symbol != part.symbol || saved.units != part.units;
-                let footprint = saved.footprint != part.footprint;
-                if symbol || footprint { (symbol, footprint) } else { (true, true) }
-            }
-            None => (true, true),
-        }).collect();
-        DocumentChanges { sheets, boards, parts }
+        DocumentChanges { sheets, boards, parts: self.part_changes() }
     }
 }

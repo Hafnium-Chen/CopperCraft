@@ -102,7 +102,7 @@ fn footprint_now<'a>(s: &'a Session, c: &'a sch::Component) -> &'a str {
     }
 }
 
-cmd!(FOOTPRINT_MANAGER, "sch.tools.footprint_manager", "Footprint Manager", "The table of every schematic component and its footprint: designator, library part, value, footprint, sheet, whether the part is on a board yet and whether the footprint is a known one (`in_library`). Change one with sch.tools.footprint_manager.set. Returns `rows` and the count with no footprint.", edits: false, effect: Reads,
+cmd!(FOOTPRINT_MANAGER, "sch.tools.footprint_manager", "Footprint Manager", "The table of every schematic component and its footprint: designator, library part, value, footprint, sheet, whether the part is on a board yet and whether the footprint is a known one (`in_library`). Change one with sch.tools.footprint_manager.set. Returns `rows` and the count with no footprint (`missing`), leaving out parts marked as not on the board.", edits: false, effect: Reads,
     example: json!({}),
     run: |s, _| {
         let known: Vec<String> = s.library.parts.iter().chain(s.footprints.iter().map(|f| &f.part)).map(|p| p.footprint.name.to_lowercase()).collect();
@@ -113,7 +113,7 @@ cmd!(FOOTPRINT_MANAGER, "sch.tools.footprint_manager", "Footprint Manager", "The
             "in_library": !footprint_now(s, c).is_empty() && known.contains(&footprint_now(s, c).to_lowercase()), "on_board": on_board(&c.designator),
         })).collect();
         rows.sort_by(|a, b| a["designator"].as_str().cmp(&b["designator"].as_str()));
-        let missing = rows.iter().filter(|r| r["footprint"] == "").count();
+        let missing = comps(s).iter().filter(|(_, _, c)| c.attrs.kind.on_board() && footprint_now(s, c).is_empty()).count();
         Ok(json!({"count": rows.len(), "missing": missing, "rows": rows}))
     });
 
@@ -142,7 +142,7 @@ pub(super) fn selected_footprint_parts<'a>(s: &'a Session, designators: &[String
     }).collect()
 }
 
-fn footprint_pads(fp: &pcb::Footprint) -> BTreeSet<&str> {
+pub(super) fn footprint_pads(fp: &pcb::Footprint) -> BTreeSet<&str> {
     fp.items.iter().filter_map(|item| match &item.kind {
         pcb::Kind::Pad(pad) if !pad.name.is_empty() => Some(pad.name.as_str()),
         _ => None,
@@ -255,7 +255,9 @@ cmd!(RULE_CHECK, "sch.tools.component_rule_check", "Component Rule Check", "Chec
             let mut add = |rule: &str, msg: String, fix: &str| findings.push(json!({"rule": rule, "sheet": si, "id": id, "designator": c.designator, "message": msg, "fix": fix}));
             let fp = footprint_now(s, c);
             let part = s.library.get(&c.lib_ref);
-            if fp.is_empty() {
+            if !c.attrs.kind.on_board() {
+                // It needs no footprint.
+            } else if fp.is_empty() {
                 add("missing_footprint", format!("{} has no footprint", c.designator), &super::choosefp::choose_footprint(s, c));
             } else if !known.contains(&fp.to_lowercase()) {
                 add("unknown_footprint", format!("{} uses footprint {fp}, which no library has", c.designator), "sch.tools.footprint_manager.set to a library footprint, or add the footprint to the project library");

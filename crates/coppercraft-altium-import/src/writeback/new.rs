@@ -262,6 +262,7 @@ fn bodies(b: &Board, models: &[coppercraft_model::Model], doc: &mut PcbDoc, file
     let mil = |v: i64| build::mil(nm_to_units(v));
     let mut guids: BTreeMap<coppercraft_model::Id, String> = BTreeMap::new();
     let mut skipped = 0;
+    let (mut unread, mut sized) = (BTreeSet::new(), BTreeSet::new());
     for c in &b.components {
         let Some(ci) = doc.components().iter().position(|r| r.get("SOURCEDESIGNATOR").as_deref() == Some(c.designator.as_str())) else {
             skipped += c.footprint.bodies.len();
@@ -274,25 +275,22 @@ fn bodies(b: &Board, models: &[coppercraft_model::Model], doc: &mut PcbDoc, file
                 continue;
             };
             let model = body.model.and_then(|id| models.iter().find(|m| m.id == id && !m.step.is_empty()));
+            if model.is_none() && body.has_model() {
+                unread.insert(c.footprint.name.as_str());
+            }
+            if model.is_some() && body.placement.is_some_and(|p| p.scaled()) {
+                sized.insert(c.footprint.name.as_str());
+            }
+            // Only there to carry a model, which is not in the project.
+            if model.is_none() && body.outline.len() < 3 && body.height == 0 {
+                continue;
+            }
             let guid = model.map(|m| {
                 guids
                     .entry(m.id)
                     .or_insert_with(|| {
-                        let guid = model_guid(&m.step, m.id.0);
-                        let props = PropRecord::from_pairs(&[
-                            ("EMBED", "TRUE"),
-                            ("MODELSOURCE", "Undefined"),
-                            ("ID", guid.as_str()),
-                            ("ROTX", "0.000"),
-                            ("ROTY", "0.000"),
-                            ("ROTZ", "0.000"),
-                            ("DZ", "0"),
-                            ("CHECKSUM", "0"),
-                            ("NAME", m.name.as_str()),
-                        ]);
-                        build::add_model(doc, props, &m.step);
                         *report.added.entry("Models".into()).or_default() += 1;
-                        guid
+                        embed_model(doc, m)
                     })
                     .clone()
             });
@@ -305,7 +303,7 @@ fn bodies(b: &Board, models: &[coppercraft_model::Model], doc: &mut PcbDoc, file
                 [(-1, -1), (1, -1), (1, 1), (-1, 1)].iter().map(|&(x, y)| Point { x: at.x + x * 500_000, y: at.y + y * 500_000 }).collect()
             };
             let verts: Vec<OutlineVertex> = outline.iter().map(|&p| pl.apply(p)).map(|p| OutlineVertex { x: u(p.x), y: u(p.y), arc: None }).collect();
-            let mp = body.placement.unwrap_or_default();
+            let mp = if model.is_some() { body.model_place() } else { body.placement.unwrap_or_default() };
             let at = pl.apply(mp.offset);
             let angle = norm(if pl.mirror { pl.rotation + 180.0 - mp.angle } else { pl.rotation + mp.angle });
             let kind = param("MODEL.MODELTYPE").unwrap_or_else(|| (if guid.is_some() { "1" } else { "0" }).into());
@@ -368,6 +366,31 @@ fn bodies(b: &Board, models: &[coppercraft_model::Model], doc: &mut PcbDoc, file
     if skipped > 0 {
         report.warnings.push(format!("{file}: {skipped} 3D bodies have no Altium layer or component and are not written"));
     }
+    let names = |s: &BTreeSet<&str>| s.iter().copied().collect::<Vec<_>>().join(", ");
+    if !unread.is_empty() {
+        report.warnings.push(format!("{file}: 3D models of footprint(s) {} are not in the project file and are not written: set the folder their paths name, or attach the STEP files to the parts (part.model.set) and run Update PCB", names(&unread)));
+    }
+    if !sized.is_empty() {
+        report.warnings.push(format!("{file}: 3D models of footprint(s) {} are scaled, which Altium cannot do, and are written at their own size: scale the STEP files themselves", names(&sized)));
+    }
+}
+
+/// Store `m`'s STEP data in the board's Models, and return its GUID.
+fn embed_model(doc: &mut PcbDoc, m: &coppercraft_model::Model) -> String {
+    let guid = model_guid(&m.step, m.id.0);
+    let props = PropRecord::from_pairs(&[
+        ("EMBED", "TRUE"),
+        ("MODELSOURCE", "Undefined"),
+        ("ID", guid.as_str()),
+        ("ROTX", "0.000"),
+        ("ROTY", "0.000"),
+        ("ROTZ", "0.000"),
+        ("DZ", "0"),
+        ("CHECKSUM", "0"),
+        ("NAME", m.name.as_str()),
+    ]);
+    build::add_model(doc, props, &m.step);
+    guid
 }
 
 /// An Altium style GUID for a model, from its STEP data and id.

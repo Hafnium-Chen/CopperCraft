@@ -234,20 +234,13 @@ cmd!(PART_FOOTPRINT_USE, "part.footprint.use", "Choose Footprint", "Link a part 
         let (footprint, model3d, from) = if a.from.is_empty() {
             Default::default()
         } else if a.from.ends_with(".kicad_mod") {
-            let text = std::fs::read_to_string(&a.from).map_err(|e| Error::Refused(format!("cannot read {}: {e}", a.from)))?;
-            let p = coppercraft_kicad::import::parse_footprint(&text).map_err(Error::Refused)?;
+            let p = coppercraft_kicad::import::read_footprint(std::path::Path::new(&a.from)).map_err(Error::Refused)?;
             warnings = p.warnings;
             (p.footprint, p.model3d, a.from.clone())
         } else {
-            let p = source(s, &a.from, a.library.as_deref())?;
-            // A model path relative to the other part's library would not be found from ours.
-            let mut model = p.model3d.clone();
-            if !model.is_empty() && !model.starts_with("${") && std::path::Path::new(&model).is_relative()
-                && let Some(dir) = super::part_3d::library_dir(s, &p.id)
-            {
-                model = dir.join(&model).to_string_lossy().into_owned();
-            }
-            (p.footprint, model, p.id)
+            let mut p = source(s, &a.from, a.library.as_deref())?;
+            super::part_3d::whole_model_paths(s, &mut p);
+            (p.footprint, p.model3d, p.id)
         };
         super::footprint::check_link(s, &id, &footprint)?;
         let part = super::part::edit(s, &a.part)?;

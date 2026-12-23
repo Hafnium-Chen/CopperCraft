@@ -44,8 +44,9 @@ impl W {
     }
 }
 
-/// The STEP file of each footprint that has a 3D model: footprint name to (model name, bytes).
-pub type Models = BTreeMap<String, (String, Vec<u8>)>;
+/// The STEP files of the footprints' 3D models: footprint name and the model's path in the part to
+/// (model name, bytes).
+pub type Models = BTreeMap<(String, String), (String, Vec<u8>)>;
 
 /// Write `parts` as `<name>.SchLib` and `<name>.PcbLib` into `dir`. Both files are rendered and
 /// checked first, then staged beside their destinations and renamed into place together, so a
@@ -342,36 +343,52 @@ fn cut<P: Primitive + coppercraft_altium::pcb::record::Record + Clone>(list: &[P
     }
 }
 
-/// Put the STEP model `name` on footprint `f`: on the body that says where a model sits, else the
-/// first body, else a new body with no outline. The same file used twice is stored once.
-fn link_model(f: &mut coppercraft_model::pcb::Footprint, name: &str, step: &[u8], steps: &mut Vec<coppercraft_model::Model>) {
-    let id = match steps.iter().find(|m| m.name == name && m.step == step) {
+/// The id of the STEP model `name` in `steps`. The same file used twice is stored once.
+fn step_id(name: &str, step: &[u8], steps: &mut Vec<coppercraft_model::Model>) -> Id {
+    match steps.iter().find(|m| m.name == name && m.step == step) {
         Some(m) => m.id,
         None => {
             let id = Id(steps.len() as u64 + 1);
             steps.push(coppercraft_model::Model::new(id, name.into(), step.to_vec()));
             id
         }
-    };
-    if f.bodies.is_empty() {
-        f.bodies.push(coppercraft_model::pcb::Body { model: None, layer: coppercraft_model::pcb::Layer::Mechanical(13), outline: vec![], standoff: 0, height: 0, params: vec![], placement: None, origin: None });
     }
-    let at = f.bodies.iter().position(|b| b.placement.is_some()).unwrap_or(0);
-    f.bodies[at].model = Some(id);
+}
+
+/// Point `f`'s bodies at their models in `steps`: the part's `own`, and the further ones they name.
+fn link_models(f: &mut coppercraft_model::pcb::Footprint, own: &str, models: &Models, steps: &mut Vec<coppercraft_model::Model>) {
+    let name = f.name.clone();
+    let mut id = |path: &str| models.get(&(name.clone(), path.to_string())).map(|(file, step)| step_id(file, step, steps));
+    let own = id(own);
+    for body in &mut f.bodies {
+        body.model = id(&body.file);
+    }
+    if own.is_some() {
+        let at = f.carrier(|_| vec![]);
+        f.bodies[at].model = own;
+    }
+    f.bodies.iter_mut().for_each(|body| body.file.clear());
+}
+
+/// `f` without the names of its model files, which may differ between copies of one footprint.
+fn drawn(f: &coppercraft_model::pcb::Footprint) -> coppercraft_model::pcb::Footprint {
+    let mut f = f.clone();
+    f.bodies.iter_mut().for_each(|b| b.file.clear());
+    f
 }
 
 fn pcblib(parts: &[Part], models: &Models, file: &str, report: &mut Report) -> Result<Vec<u8>, String> {
     // One footprint per name, the first part's copy.
     let mut fps: Vec<coppercraft_model::pcb::Footprint> = vec![];
-    let mut owners: Vec<&str> = vec![];
+    let mut owners: Vec<&Part> = vec![];
     for p in parts.iter().filter(|p| !p.symbol_only()) {
         match fps.iter().position(|f| f.name == p.footprint.name) {
             None => {
                 fps.push(p.footprint.clone());
-                owners.push(&p.id);
+                owners.push(p);
             }
-            Some(i) if fps[i] != p.footprint => {
-                return Err(format!("{} and {} both use a footprint called `{}` but draw it differently; rename one footprint (or export them separately) so no symbol points at the wrong pads", owners[i], p.id, p.footprint.name));
+            Some(i) if fps[i] != p.footprint && drawn(&fps[i]) != drawn(&p.footprint) => {
+                return Err(format!("{} and {} both use a footprint called `{}` but draw it differently; rename one footprint (or export them separately) so no symbol points at the wrong pads", owners[i].id, p.id, p.footprint.name));
             }
             Some(_) => {}
         }
@@ -381,10 +398,7 @@ fn pcblib(parts: &[Part], models: &Models, file: &str, report: &mut Report) -> R
     let mut steps: Vec<coppercraft_model::Model> = vec![];
     for (i, f) in fps.iter().enumerate() {
         let mut f = f.clone();
-        f.bodies.iter_mut().for_each(|body| body.model = None);
-        if let Some((name, step)) = models.get(&f.name) {
-            link_model(&mut f, name, step, &mut steps);
-        }
+        link_models(&mut f, &owners[i].model3d, models, &mut steps);
         b.components.push(coppercraft_model::pcb::Component {
             id: Id(i as u64 + 1),
             origin: None,
@@ -398,7 +412,7 @@ fn pcblib(parts: &[Part], models: &Models, file: &str, report: &mut Report) -> R
         }.into());
     }
     // A part's model is named by its footprint: one with a model and no footprint, or whose file was not given, goes without.
-    let dropped: BTreeSet<&str> = parts.iter().filter(|p| !p.model3d.is_empty() && !models.contains_key(&p.footprint.name)).map(|p| p.model3d.as_str()).collect();
+    let dropped: BTreeSet<&str> = parts.iter().flat_map(|p| p.models().map(move |m| (&p.footprint.name, m))).filter(|(f, m)| !models.contains_key(&(f.to_string(), m.to_string()))).map(|(_, m)| m).collect();
     if !dropped.is_empty() {
         report.warnings.push(format!("{file}: {} 3D models were left out because their STEP files were not read (body outlines and heights are kept)", dropped.len()));
     }

@@ -29,21 +29,10 @@ pub(super) enum Target {
     Component(String),
 }
 
-type Given = Box<dyn FnOnce(&mut Shell, Choice)>;
-
-/// What to do with the choice.
-pub(super) enum Then {
-    /// Link the part, or the component, to it.
-    Link,
-    /// Give it to the caller, which may use [`Shell::link_footprint`] now or later.
-    #[allow(dead_code, reason = "the missing-footprint window uses this next")]
-    Give(Given),
-}
-
 #[derive(Clone, Debug)]
-pub(super) struct Choice {
+struct Choice {
     /// The footprint's name; blank for "No Footprint".
-    pub name: String,
+    name: String,
     /// `from`, and `library` where the name alone could mean another one.
     params: Value,
 }
@@ -69,7 +58,6 @@ struct Detail {
 
 pub struct Chooser {
     target: Target,
-    then: Then,
     pins: HashSet<String>,
     search: String,
     /// None until the first list is there: then what fits, if anything does.
@@ -136,11 +124,11 @@ impl Target {
 }
 
 impl Chooser {
-    fn new(s: &Session, target: Target, then: Then, ctx: &egui::Context) -> Chooser {
+    fn new(s: &Session, target: Target, ctx: &egui::Context) -> Chooser {
         let (part, pins) = target.part(s);
         let name = s.editing.iter().find(|p| p.id == part).map(|p| p.footprint.name.as_str());
         let rows = list::rows(s, &part, name, |f| !pins.is_empty() && fits(&pins, f));
-        Chooser { target, then, pins, search: String::new(), only: None, list: None, found: Found::default(), job: Some(list::Work::first(ctx, rows)), sel: None, detail: None, reveal: true, focus: true, compare: false, ok: false }
+        Chooser { target, pins, search: String::new(), only: None, list: None, found: Found::default(), job: Some(list::Work::first(ctx, rows)), sel: None, detail: None, reveal: true, focus: true, compare: false, ok: false }
     }
 
     /// The filter in force.
@@ -216,7 +204,7 @@ impl Chooser {
 
     /// The main button's words, and whether it can be pressed.
     fn action(&self) -> (String, bool) {
-        let verb = if matches!(self.then, Then::Link) && matches!(self.target, Target::Part(_)) { "Link" } else { "Use" };
+        let verb = if matches!(self.target, Target::Part(_)) { "Link" } else { "Use" };
         // While a search runs, the selection is about to change.
         let settled = self.job.is_none() && self.found.answers(&self.search, self.only());
         let Some(d) = self.detail.as_ref().filter(|_| settled) else { return (format!("{verb} Footprint"), false) };
@@ -240,16 +228,16 @@ impl Chooser {
 }
 
 impl Shell {
-    /// Open the Choose Footprint window for `target`; `then` says what becomes of the choice.
+    /// Open the Choose Footprint window for `target`, which is linked to the choice.
     /// Nothing happens when the user cancels.
-    pub(super) fn choose_footprint(&mut self, target: Target, then: Then) {
-        self.align.footprint = Some(Chooser::new(&self.session, target, then, self.jobs.ctx()));
+    pub(super) fn choose_footprint(&mut self, target: Target) {
+        self.align.footprint = Some(Chooser::new(&self.session, target, self.jobs.ctx()));
     }
 
     /// Give `target` the footprint chosen. A part open in the editor is changed there, and saved
     /// with it; another one is changed in its library at once. False, with the reason in
     /// Messages, when it was refused.
-    pub(super) fn link_footprint(&mut self, target: &Target, choice: &Choice) -> bool {
+    fn link_footprint(&mut self, target: &Target, choice: &Choice) -> bool {
         let mut params = choice.params.clone();
         let done = match target {
             Target::Part(id) => {
@@ -289,11 +277,10 @@ impl Shell {
         } else {
             None
         };
-        match (choice, c.then) {
-            (Some(choice), Then::Give(give)) => give(self, choice),
-            (Some(choice), Then::Link) if self.link_footprint(&c.target, &choice) => {}
+        match choice {
+            Some(choice) if self.link_footprint(&c.target, &choice) => {}
             _ if asked.draw || asked.sizes => self.make_footprint(&c.target, asked.sizes),
-            (_, then) if !asked.close => self.align.footprint = Some(Chooser { then, ..c }),
+            _ if !asked.close => self.align.footprint = Some(c),
             _ => {}
         }
     }
@@ -301,6 +288,8 @@ impl Shell {
     /// New Footprint, or From Datasheet Sizes: in the part's own tab when it is open, since that
     /// is where its footprint is made, else a footprint on its own.
     fn make_footprint(&mut self, target: &Target, sizes: bool) {
+        // The list of parts with no footprint would cover the editor.
+        self.align.need = None;
         match target {
             Target::Part(id) if sizes && self.session.editing.iter().any(|p| p.id == *id) => self.lib_show(id, DocKind::Pcb),
             _ => {
@@ -325,7 +314,7 @@ impl Shell {
             _ => None,
         };
         if let Some(target) = target {
-            self.choose_footprint(target, Then::Link);
+            self.choose_footprint(target);
         }
         let ctx = self.jobs.ctx().clone();
         let Some(d) = self.align.footprint.as_mut() else { return false };

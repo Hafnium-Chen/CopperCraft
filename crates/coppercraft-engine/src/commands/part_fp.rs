@@ -57,16 +57,25 @@ pub(super) fn shift_item(kind: &mut pcb::Kind, f: &dyn Fn(Point) -> Point) {
     }
 }
 
-/// Move every point of a footprint by `-o`, so `o` becomes its origin.
-fn shift(fp: &mut pcb::Footprint, o: Point) {
+/// Move every point of a part's footprint by `-o`, so `o` becomes its origin. Its 3D models go
+/// with it: one with no placement of its own sat on the old origin, and now says where that is.
+fn shift(p: &mut Part, o: Point) {
     let f = |p: Point| pt(p.x - o.x, p.y - o.y);
+    let carrier = (!p.model3d.is_empty()).then(|| super::part_3d::carrier(&mut p.footprint));
+    let fp = &mut p.footprint;
     fp.items.iter_mut().for_each(|i| shift_item(&mut i.kind, &f));
-    for b in &mut fp.bodies {
+    for (i, b) in fp.bodies.iter_mut().enumerate() {
         b.outline.iter_mut().for_each(|p| *p = f(*p));
+        if b.placement.is_none() && (b.has_model() || carrier == Some(i)) {
+            b.placement = Some(b.model_place());
+        }
+        if let Some(m) = &mut b.placement {
+            m.offset = f(m.offset);
+        }
     }
 }
 
-cmd!(PART_FOOTPRINT_ORIGIN, "part.footprint.origin", "Set Reference", "Move an open part's footprint origin, the point a board places and turns it by, as Edit > Set Reference in the PCB library editor does: to `at` (a point in the footprint as it is now), or `to` \"centre\" (the middle of the pads) or \"pin1\" (pad 1's centre). Everything in the footprint moves so that point becomes 0, 0. The part turns Unverified.", edits: true,
+cmd!(PART_FOOTPRINT_ORIGIN, "part.footprint.origin", "Set Reference", "Move an open part's footprint origin, the point a board places and turns it by, as Edit > Set Reference in the PCB library editor does: to `at` (a point in the footprint as it is now), or `to` \"centre\" (the middle of the pads) or \"pin1\" (pad 1's centre). Everything in the footprint, its 3D bodies and models too, moves so that point becomes 0, 0. The part turns Unverified.", edits: true,
     example: json!({"part": "RES-0603-WIDE", "to": "centre"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -83,7 +92,7 @@ cmd!(PART_FOOTPRINT_ORIGIN, "part.footprint.origin", "Set Reference", "Move an o
             _ => return Err(Error::Refused("give `at` (the point that becomes the origin) or `to` (\"centre\" or \"pin1\"), not both".into())),
         };
         if o != Point::default() {
-            shift(&mut p.footprint, o);
+            shift(p, o);
             p.verified = None;
             p.checked_against.clear();
         }
@@ -152,6 +161,42 @@ mod tests {
         s.undo();
         assert_eq!(pads(&s, "MY-FET")[0], ("1".into(), 0, 0));
         assert_eq!(s.editing[0].trust().label(), "no");
+    }
+
+    /// The model origin and height of each body, against pad 1: what must not change.
+    fn models_from_pad(s: &Session, id: &str) -> Vec<(i64, i64, i64)> {
+        let (_, x, y) = pads(s, id)[0].clone();
+        let p = s.editing.iter().find(|p| p.id == id).unwrap();
+        p.footprint.bodies.iter().map(|b| {
+            let m = b.placement.unwrap_or_default();
+            (m.offset.x - x, m.offset.y - y, b.placement.map_or(b.standoff, |m| m.dz))
+        }).collect()
+    }
+
+    #[test]
+    fn set_reference_moves_the_3d_models_with_the_pads() {
+        let mut s = crate::session();
+        draw(&mut s, "MY-FET", "MY_SOT23");
+        s.run("part.body.add", json!({"part": "MY-FET", "height": "1mm", "standoff": "0.1mm"})).unwrap();
+        s.run("part.body.add", json!({"part": "MY-FET", "height": "2mm"})).unwrap();
+        s.run("part.body.set", json!({"part": "MY-FET", "body": 2, "offset": ["2mm", "3mm"], "angle": 90, "dz": "0.2mm"})).unwrap();
+        let before = models_from_pad(&s, "MY-FET");
+        s.run("part.footprint.origin", json!({"part": "MY-FET", "to": "pin1"})).unwrap();
+        assert_eq!(models_from_pad(&s, "MY-FET")[1], before[1]);
+        let m = s.editing[0].footprint.bodies[1].placement.unwrap();
+        assert_eq!((m.offset, m.angle, m.dz), (coppercraft_model::geom::pt(1_000_000, 1_050_000), 90.0, 200_000));
+        // A plain extrusion has no model to place.
+        assert_eq!(s.editing[0].footprint.bodies[0].placement, None);
+        // A model nobody placed sat on the old origin and stays there, above its body's standoff.
+        for bodies in [2, 0] {
+            s.editing[0].model3d = "models/fet.step".into();
+            s.editing[0].footprint.bodies.truncate(bodies);
+            s.editing[0].footprint.bodies.iter_mut().for_each(|b| b.placement = None);
+            let (_, x, y) = pads(&s, "MY-FET")[0].clone();
+            s.run("part.footprint.origin", json!({"part": "MY-FET", "to": if bodies == 2 { "centre" } else { "pin1" }})).unwrap();
+            let dz = if bodies == 2 { 100_000 } else { 0 };
+            assert_eq!(models_from_pad(&s, "MY-FET")[0], (-x, -y, dz), "{bodies} bodies");
+        }
     }
 
     #[test]

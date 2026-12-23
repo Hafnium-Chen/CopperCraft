@@ -5,7 +5,7 @@
 
 use super::project_find::holds;
 use super::project_tree::{Fold, Glyph, NOTE, Row, heading};
-use crate::shell::fp_choose::{Target, Then};
+use crate::shell::fp_choose::Target;
 use crate::shell::footprint_tools::{Ask, What, parts_text};
 use crate::shell::{DocKind, Shell};
 use coppercraft_engine::commands::{footprint, part_fp};
@@ -135,6 +135,12 @@ impl Shell {
             let library = if mine.contains(p.id.as_str()) { "" } else if let Some((l, _)) = s.pinned.get(&p.id) { l } else { continue };
             parts.entry(library).or_default().insert(&p.id, row(p, false));
         }
+        // A library's record of a built-in part is not loaded a second time.
+        for (id, (library, _)) in s.pinned.iter().filter(|(id, _)| !mine.contains(id.as_str())) {
+            if let Some(p) = s.library.get(id) {
+                parts.entry(library).or_default().entry(&p.id).or_insert_with(|| row(p, false));
+            }
+        }
         for p in s.editing.iter().filter(|p| !footprint::is_footprint(&p.id) && s.library.get(&p.id).is_none()) {
             parts.entry("").or_default().insert(&p.id, row(p, true));
         }
@@ -256,8 +262,9 @@ impl Section<'_> {
     }
 
     /// A row that can be selected; a click selects it alone.
-    fn pick(&mut self, ui: &mut Ui, key: &str, active: bool, row: Row) -> egui::Response {
-        let r = Row { selected: active || self.tree.selected.iter().any(|k| k == key), ..row }.show(ui);
+    fn pick(&mut self, ui: &mut Ui, key: &str, active: bool, mut row: Row) -> egui::Response {
+        row.selected = active || self.tree.selected.iter().any(|k| k == key);
+        let r = row.show(ui);
         if self.tree.reveal && self.tree.selected.first().is_some_and(|k| k == key) {
             r.scroll_to_me(Some(Align::Center));
             self.tree.reveal = false;
@@ -372,12 +379,12 @@ impl Shell {
             LibDo::Open(id, DocKind::Pcb) => self.lib_edit_footprint(&id),
             LibDo::Open(id, kind) => self.lib_open_part(&id, kind),
             LibDo::Place(id) => self.pn_place(id),
-            LibDo::ChooseFootprint(id) => self.choose_footprint(Target::Part(id), Then::Link),
+            LibDo::ChooseFootprint(id) => self.choose_footprint(Target::Part(id)),
             LibDo::Remove(name) => {
                 self.engine("library.remove", json!({"name": name}));
             }
             LibDo::Command(id) => self.dispatch(id),
-            LibDo::NewFootprint(library) => self.fp_new(library),
+            LibDo::NewFootprint(library) => self.fp_new(library.as_deref()),
             LibDo::OpenFootprint(which) => self.fp_open(which, None),
             LibDo::Ask(ask) => self.pn.fp_ask = Some(ask),
             LibDo::ShowParts(library, parts) => self.pn_show_parts(&library, &parts),
@@ -447,6 +454,20 @@ impl Shell {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_library_of_built_in_parts_lists_them() {
+        let dir = std::env::temp_dir().join(format!("cc-std-copy-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut s = Shell::new(&egui::Context::default(), None);
+        let part = s.session.library.get("RES-0603").unwrap().clone();
+        coppercraft_parts::cclib::merge_into(&dir.join("std-copy.cclib"), [part]).unwrap();
+        s.session.run("library.add", serde_json::json!({"path": dir.join("std-copy.cclib")})).unwrap();
+        let libs = s.pn_libs();
+        let lib = libs.iter().find(|l| l.title == "std-copy").expect("the library is in the tree");
+        assert_eq!(lib.parts.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), ["RES-0603"]);
+        std::fs::remove_dir_all(dir).ok();
+    }
 
     #[test]
     fn a_library_lists_parts_and_footprints_apart_with_who_links_to_what() {
