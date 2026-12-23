@@ -3,7 +3,7 @@
 
 use crate::{Error, Session};
 use coppercraft_connect::channels::{self, linked_item};
-use coppercraft_model::{Id, Param, Project, pcb, sch};
+use coppercraft_model::{Id, Project, pcb, sch};
 use std::collections::{BTreeMap, HashSet};
 
 /// A part the board should have, with the name its channel gives it.

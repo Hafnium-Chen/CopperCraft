@@ -527,14 +527,23 @@ cmd!(LIB_UPDATE_FROM, "library.update_from", "Update From Library", "Bring the p
         let mut file = std::path::PathBuf::from(&a.library);
         if !file.is_file()
             && let Some(pin) = s.project.libraries.iter().find(|l| l.name.eq_ignore_ascii_case(&a.library))
-            && let Some(dir) = s.path.as_ref().map(|p| coppercraft_model::file::locate(p).unwrap_or_else(|_| p.clone())).and_then(|f| f.parent().map(std::path::Path::to_path_buf))
         {
-            file = if pin.url.is_empty() { dir.join(&pin.path) } else { dir.join("libraries").join(&pin.name).join(&pin.path) };
+            // A git library is in its checkout; a local one is beside the project file.
+            if !pin.url.is_empty() {
+                file = s.cache.join(&pin.name).join(&pin.path);
+            } else if let Some(dir) = s.path.as_ref().map(|p| coppercraft_model::file::locate(p).unwrap_or_else(|_| p.clone())).and_then(|f| f.parent().map(std::path::Path::to_path_buf)) {
+                file = dir.join(&pin.path);
+            }
         }
-        if !file.is_file() {
-            return Err(Error::Refused(format!("no library file at {} (give the path of a .cclib, or the name of a library listed in the project)", a.library)));
+        // A git library can pin a folder: every .cclib under it.
+        let files = if file.is_dir() { crate::cclib_files(&file) } else if file.is_file() { vec![file.clone()] } else { vec![] };
+        if files.is_empty() {
+            return Err(Error::Refused(format!("no library file at {} (give the path of a .cclib, or the name of a library listed in the project; library.update fetches a git library that has no checkout)", file.display())));
         }
-        let other = coppercraft_parts::cclib::load(&file).map_err(|e| Error::Refused(format!("cannot read {}: {e}", file.display())))?;
+        let mut other = vec![];
+        for f in &files {
+            other.extend(coppercraft_parts::cclib::load(f).map_err(|e| Error::Refused(format!("cannot read {}: {e}", f.display())))?);
+        }
         let own = project_lib(s)?;
         let mine: Vec<coppercraft_parts::Part> = s.project_parts.iter().filter_map(|i| s.library.get(i).cloned()).collect();
         let (mut changed, mut new, mut same) = (vec![], vec![], vec![]);

@@ -756,6 +756,26 @@ pub(super) fn project_dir(p: &std::path::Path) -> std::path::PathBuf {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn placing_a_locked_part_is_refused() {
+        let mut s = crate::Session::default();
+        s.run("pcb.board.add", serde_json::json!({"name": "B"})).unwrap();
+        s.run("sch.sheet.add", serde_json::json!({"name": "Main"})).unwrap();
+        s.run("sch.place.part", serde_json::json!({"sheet": 0, "part": "RES-0603", "at": ["1000mil", "1000mil"], "designator": "R1"})).unwrap();
+        s.run("pcb.update_from_schematic", serde_json::json!({})).unwrap();
+        let at = serde_json::json!({"board": 0, "designator": "R1", "at": ["5mm", "5mm"]});
+        s.run("pcb.component.place", at.clone()).unwrap();
+        s.run("pcb.component.set", serde_json::json!({"board": 0, "designator": "R1", "locked": true})).unwrap();
+        // Where it already is is no move, so a script can run again.
+        s.run("pcb.component.place", at).unwrap();
+        for p in [serde_json::json!({"at": ["6mm", "5mm"]}), serde_json::json!({"at": ["5mm", "5mm"], "rotation": 90}), serde_json::json!({"at": ["5mm", "5mm"], "bottom": true})] {
+            let mut q = serde_json::json!({"board": 0, "designator": "R1"});
+            q.as_object_mut().unwrap().extend(p.as_object().unwrap().clone());
+            let e = s.run("pcb.component.place", q).unwrap_err().to_string();
+            assert!(e.contains("R1 is locked") && e.contains("pcb.unlock"), "{e}");
+        }
+    }
+
     use crate::Session;
     use coppercraft_model::pcb;
 
