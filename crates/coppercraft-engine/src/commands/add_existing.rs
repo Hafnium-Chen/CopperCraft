@@ -2,6 +2,8 @@
 //! project. Ids the project already uses are renumbered, and so are names already taken.
 
 use crate::{Command, Error, params};
+use coppercraft_connect::{channels::LINK, variants};
+use coppercraft_model::variant::map_key;
 use coppercraft_model::{Id, Project};
 use serde::Deserialize;
 use serde_json::json;
@@ -12,7 +14,7 @@ pub fn all() -> Vec<&'static Command> {
     vec![&PROJECT_ADD_EXISTING]
 }
 
-/// Every object id of a project: documents, their objects, footprint primitives and models.
+/// Every object id of a project: documents, their objects, footprint primitives, unions and models.
 fn each_id(p: &mut Project, f: &mut impl FnMut(&mut Id)) {
     for s in &mut p.sheets {
         f(&mut s.id);
@@ -28,6 +30,7 @@ fn each_id(p: &mut Project, f: &mut impl FnMut(&mut Id)) {
         b.items.iter_mut().chain(b.shelved.iter_mut()).for_each(|i| f(&mut i.id));
         b.arrays.iter_mut().for_each(|a| f(&mut a.id));
         b.tables.iter_mut().for_each(|t| f(&mut t.id));
+        b.unions.iter_mut().for_each(|u| f(&mut u.id));
     }
     p.models.iter_mut().for_each(|m| f(&mut m.id));
 }
@@ -42,33 +45,57 @@ fn rename(name: &str, file: &str, ext: &str, taken: &HashSet<String>) -> Option<
     (2..).map(|k| format!("{name} {k}")).map(|n| (format!("{n}.{ext}"), n)).find(|(f, n)| free(n, f)).map(|(f, n)| (n, f))
 }
 
-/// Merge `inc` into `p`: ids `p` already uses get fresh ones (references to them follow), and
-/// sheets and boards whose name or file is taken are renamed. Returns how many ids changed.
+/// Merge `inc` into `p`: ids `p` has already given out get fresh ones (references to them follow),
+/// and sheets and boards whose name or file is taken are renamed. Returns how many ids changed.
 pub fn merge(p: &mut Project, mut inc: Project) -> usize {
-    let mut used = HashSet::new();
-    each_id(p, &mut |i| {
-        used.insert(i.0);
+    if inc.sheets.is_empty() {
+        // The keys are of parts on sheets that did not come along: go by designator instead.
+        for c in inc.boards.iter_mut().flat_map(|b| b.components.iter_mut()) {
+            c.part.clear();
+            if c.unique_id.starts_with(LINK) {
+                c.unique_id.clear();
+            }
+        }
+    } else {
+        // Parts still known only by name get their keys while each name means one part.
+        variants::load(&mut inc);
+    }
+    // A variant or board of `p` can still name a deleted object, so its id is not free either.
+    let mut free = p.next_id.max(1);
+    each_id(p, &mut |i| free = free.max(i.0 + 1));
+    let mut own = HashSet::new();
+    each_id(&mut inc, &mut |i| {
+        own.insert(i.0);
     });
-    let mut top = 0;
-    each_id(&mut inc, &mut |i| top = top.max(i.0));
-    p.next_id = p.next_id.max(top + 1).max(used.iter().max().map_or(1, |m| m + 1));
+    p.next_id = own.iter().max().map_or(free, |top| free.max(top + 1));
     let mut map: HashMap<u64, Id> = HashMap::new();
     each_id(&mut inc, &mut |i| {
-        if used.contains(&i.0) {
+        if i.0 < free {
             *i = *map.entry(i.0).or_insert_with(|| p.new_id());
         }
     });
+    let renumbered = map.len();
+    // References follow. One to an object `inc` no longer has gets an id nothing else will have.
+    let mut follow = |id: u64| if own.contains(&id) && id >= free { Id(id) } else { *map.entry(id).or_insert_with(|| p.new_id()) };
     // A device sheet knows by id which of its file's objects each of its own is.
     for s in &mut inc.sheets {
-        s.device_items = std::mem::take(&mut s.device_items).into_iter().map(|(id, d)| (map.get(&id.0).copied().unwrap_or(id), d)).collect();
+        s.device_items = std::mem::take(&mut s.device_items).into_iter().map(|(id, d)| (follow(id.0), d)).collect();
     }
-    // Bodies point at models by id: follow the renumbering, and drop links to models that did
-    // not come along (a lone board file carries none).
+    // Bodies point at models by id: drop links to models that did not come along (a lone board
+    // file carries none).
     let models: HashSet<Id> = inc.models.iter().map(|m| m.id).collect();
-    for c in inc.boards.iter_mut().flat_map(|b| b.components.iter_mut()) {
-        for body in &mut c.footprint.bodies {
-            body.model = body.model.map(|m| map.get(&m.0).copied().unwrap_or(m)).filter(|m| models.contains(m));
+    for b in &mut inc.boards {
+        for c in &mut b.components {
+            c.part = map_key(&c.part, &mut follow);
+            if let Some(link) = c.unique_id.strip_prefix(LINK) {
+                c.unique_id = format!("{LINK}{}", map_key(link, &mut follow));
+            }
+            for body in &mut c.footprint.bodies {
+                body.model = body.model.map(|m| follow(m.0)).filter(|m| models.contains(m));
+            }
         }
+        b.stripped.iter_mut().for_each(|x| x.id = follow(x.id.0));
+        b.unions.iter_mut().flat_map(|u| &mut u.members).for_each(|m| *m = follow(m.0));
     }
     // Sheet symbols name their child by file, panels their boards by file or name.
     let mut taken: HashSet<String> = p.sheets.iter().flat_map(|s| [s.name.to_lowercase(), s.file.to_lowercase()]).collect();
@@ -109,7 +136,8 @@ pub fn merge(p: &mut Project, mut inc: Project) -> usize {
     p.sheets.extend(inc.sheets);
     p.boards.extend(inc.boards);
     p.models.extend(inc.models.into_inner());
-    map.len()
+    p.images.extend(inc.images.into_inner());
+    renumbered
 }
 
 cmd!(PROJECT_ADD_EXISTING, "project.add_existing_to_project", "Add Existing to Project", "Add the sheets and boards of another CopperCraft file (`path`: a .ccsch, .ccpcb, .ccprj or .cclib) to this project. They are copied in and saved with this project; the file itself is left alone. A .cclib is a parts library: it is listed in the project (as library.add does) and read where it is, not copied. Ids and names this project already uses are renumbered or renamed (Power becomes Power 2).", edits: true,
