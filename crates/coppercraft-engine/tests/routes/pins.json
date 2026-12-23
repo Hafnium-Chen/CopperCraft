@@ -1,5 +1,5 @@
 {
- "about": "tracks threading a field of pins, pushed along between the pins",
+ "about": "a track down the middle of each channel between pins: the route shares one, so the track must move over all the way",
  "start": [
   "9mm",
   "10mm"
@@ -11,17 +11,18 @@
   ],
   {
    "to": [
-    "24mm",
-    "15.27mm"
+    "18mm",
+    "15.07mm"
    ],
-   "steps": 20
+   "steps": 14
   },
+  "click",
   {
    "to": [
-    "35mm",
-    "15.27mm"
+    "38mm",
+    "15.07mm"
    ],
-   "steps": 12
+   "steps": 20
   }
  ],
  "board": [
@@ -60,15 +61,12 @@
   {"command": "pcb.place.pad", "params": {"at": ["32.78mm", "16.54mm"], "name": "P7_1", "net": "P7_1", "shape": "round", "size": ["1.5mm", "1.5mm"], "hole": "0.8mm", "board": 0}},
   {"command": "pcb.place.pad", "params": {"at": ["32.78mm", "19.08mm"], "name": "P7_2", "net": "P7_2", "shape": "round", "size": ["1.5mm", "1.5mm"], "hole": "0.8mm", "board": 0}},
   {"command": "pcb.place.pad", "params": {"at": ["32.78mm", "21.62mm"], "name": "P7_3", "net": "P7_3", "shape": "round", "size": ["1.5mm", "1.5mm"], "hole": "0.8mm", "board": 0}},
-  {"command": "pcb.place.pad", "params": {"at": ["6mm", "15.07mm"], "name": "A0", "net": "N0", "shape": "round", "size": ["0.3mm", "0.3mm"], "layer": "top", "board": 0}},
-  {"command": "pcb.place.pad", "params": {"at": ["44mm", "15.07mm"], "name": "B0", "net": "N0", "shape": "round", "size": ["0.3mm", "0.3mm"], "layer": "top", "board": 0}},
-  {"command": "pcb.place.line", "params": {"layer": 0, "net": "N0", "points": [["6mm", "15.07mm"], ["44mm", "15.07mm"]], "width": "0.2mm", "board": 0}},
-  {"command": "pcb.place.pad", "params": {"at": ["6mm", "15.47mm"], "name": "A1", "net": "N1", "shape": "round", "size": ["0.3mm", "0.3mm"], "layer": "top", "board": 0}},
-  {"command": "pcb.place.pad", "params": {"at": ["44mm", "15.47mm"], "name": "B1", "net": "N1", "shape": "round", "size": ["0.3mm", "0.3mm"], "layer": "top", "board": 0}},
-  {"command": "pcb.place.line", "params": {"layer": 0, "net": "N1", "points": [["6mm", "15.47mm"], ["44mm", "15.47mm"]], "width": "0.2mm", "board": 0}},
-  {"command": "pcb.place.pad", "params": {"at": ["6mm", "17.81mm"], "name": "A2", "net": "N2", "shape": "round", "size": ["0.3mm", "0.3mm"], "layer": "top", "board": 0}},
-  {"command": "pcb.place.pad", "params": {"at": ["44mm", "17.81mm"], "name": "B2", "net": "N2", "shape": "round", "size": ["0.3mm", "0.3mm"], "layer": "top", "board": 0}},
-  {"command": "pcb.place.line", "params": {"layer": 0, "net": "N2", "points": [["6mm", "17.81mm"], ["44mm", "17.81mm"]], "width": "0.2mm", "board": 0}},
+  {"command": "pcb.place.pad", "params": {"at": ["6mm", "15.27mm"], "name": "A0", "net": "N0", "shape": "round", "size": ["0.3mm", "0.3mm"], "layer": "top", "board": 0}},
+  {"command": "pcb.place.pad", "params": {"at": ["44mm", "15.27mm"], "name": "B0", "net": "N0", "shape": "round", "size": ["0.3mm", "0.3mm"], "layer": "top", "board": 0}},
+  {"command": "pcb.place.line", "params": {"layer": 0, "net": "N0", "points": [["6mm", "15.27mm"], ["44mm", "15.27mm"]], "width": "0.2mm", "board": 0}},
+  {"command": "pcb.place.pad", "params": {"at": ["6mm", "17.81mm"], "name": "A1", "net": "N1", "shape": "round", "size": ["0.3mm", "0.3mm"], "layer": "top", "board": 0}},
+  {"command": "pcb.place.pad", "params": {"at": ["44mm", "17.81mm"], "name": "B1", "net": "N1", "shape": "round", "size": ["0.3mm", "0.3mm"], "layer": "top", "board": 0}},
+  {"command": "pcb.place.line", "params": {"layer": 0, "net": "N1", "points": [["6mm", "17.81mm"], ["44mm", "17.81mm"]], "width": "0.2mm", "board": 0}},
   {"command": "pcb.place.pad", "params": {"at": ["9mm", "10mm"], "name": "S1", "net": "SIG", "shape": "round", "size": ["1mm", "1mm"], "layer": "top", "board": 0}}
  ]
 }

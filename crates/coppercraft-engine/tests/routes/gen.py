@@ -118,11 +118,11 @@ s.write("via_field", (5, 13.4), [to(35, 13.4, 40)])
 s = Scene("three concentric tracks with arc corners, pushed outwards from the inside of the bend", "mm", (40, 40))
 for i in range(3):
     r = 3 + i * P
-    s.line(f"N{i}", [(6, 20 + r), (20, 20 + r)], W)
+    s.line(f"N{i}", [(6 - i * 1.2, 20 + r), (20, 20 + r)], W)
     s.arc(f"N{i}", (20, 20), r, 0, 90, W)
-    s.line(f"N{i}", [(20 + r, 20), (20 + r, 6)], W)
-    s.pad(f"A{i}", f"N{i}", (6 - i * 1.2, 20 + r), 0.35)
-    s.pad(f"B{i}", f"N{i}", (20 + r, 6 - i * 1.2), 0.35)
+    s.line(f"N{i}", [(20 + r, 20), (20 + r, 6 - i * 1.2)], W)
+    s.pad(f"A{i}", f"N{i}", (6 - i * 1.2, 20 + r), 0.2)
+    s.pad(f"B{i}", f"N{i}", (20 + r, 6 - i * 1.2), 0.2)
 s.pad("S1", "SIG", (8, 8), 1)
 s.write("arcs", (8, 8), [(18, 18), to(23, 23, 30), to(18, 18, 15)], 0)
 
@@ -141,18 +141,18 @@ for name, n, about in (("channel_fits", 10, "ten tracks spread across a channel 
     s.pad("S1", "SIG", (10, 9), 1)
     s.write(name, (10, 9), [(12, 11), to(12, 13.1, 8), "click", to(47, 13.1, 24)])
 
-# A 10 x 10 ball grid: tracks escape between the balls, one per gap; the route wants out too.
-s = Scene("a 10 x 10 ball grid with a track in most gaps, off centre; route a ball out through a shared gap", "mm", (40, 40))
+# A 10 x 10 ball grid at 1 mm: the 0.6 mm between balls takes two 0.1 mm tracks, if they are not in the middle.
+s = Scene("a 10 x 10 ball grid with a track in the middle of most gaps; route a ball out through a gap that must be shared", "mm", (40, 40))
+s.cmd("rules.set", name="Clearance", kind="Clearance", scope1="All", scope2="All", values={"GAP": "0.1mm"})
+s.cmd("rules.set", name="Width", kind="Width", scope1="All", values={"MINLIMIT": "0.1mm", "PREFEREDWIDTH": "0.1mm", "MAXLIMIT": "1mm"})
 for i in range(10):
     for j in range(10):
         s.pad(f"{'ABCDEFGHIJ'[j]}{i + 1}", f"B{i}_{j}", (14 + i * 1.0, 14 + j * 1.0), 0.4)
 for k in range(8):
-    y = 15.5 + k
-    s.line(f"B9_{k + 1}", [(23, y - 0.5), (23.5, y), (33, y)], 0.1)
-for k in (2, 4, 6):
-    y = 14.42 + k
-    s.line(f"B5_{k}", [(19, 14 + k), (19.42, y), (32, y)], 0.1)
-s.write("bga", (18, 17), [to(18.5, 17.5, 3), "click", to(32, 17.5, 30)])
+    y = 14.5 + k
+    s.pad(f"E{k}", f"B5_{k}", (33, y), 0.4)
+    s.line(f"B5_{k}", [(19, 14 + k), (19.5, y), (33, y)], 0.1)
+s.write("bga", (18, 17), [to(18.3, 17.3, 3), "click", to(31, 17.4, 30)])
 
 # Classes: a wide high-voltage track wants more room than its neighbours.
 s = Scene("a wide high-voltage track with its own clearance among thin tracks, all pushed", "mm", (40, 30))
@@ -198,13 +198,13 @@ s.pad("S1", "SIG", (32, 12), 1)
 s.write("diagonal", (32, 12), [(24, 20), to(17, 27, 28), to(24, 20, 14)], 0)
 
 # Through a pin field: tracks thread between pads, so a push must go round pads on the way.
-s = Scene("tracks threading a field of pins, pushed along between the pins", "mm", (50, 40))
+s = Scene("a track down the middle of each channel between pins: the route shares one, so the track must move over all the way", "mm", (50, 40))
 for i in range(8):
     for j in range(4):
         s.pad(f"P{i}_{j}", f"P{i}_{j}", (15 + i * 2.54, 14 + j * 2.54), 1.5, 0.8)
-for i, y in enumerate((15.07, 15.47, 17.81)):
+for i, y in enumerate((15.27, 17.81)):
     s.pad(f"A{i}", f"N{i}", (6, y), 0.3)
     s.pad(f"B{i}", f"N{i}", (44, y), 0.3)
     s.line(f"N{i}", [(6, y), (44, y)], W)
 s.pad("S1", "SIG", (9, 10), 1)
-s.write("pins", (9, 10), [(12, 13), to(24, 15.27, 20), to(35, 15.27, 12)])
+s.write("pins", (9, 10), [(12, 13), to(18, 15.07, 14), "click", to(38, 15.07, 20)])

@@ -11,11 +11,11 @@
 //! scene's furthest point. Times are printed, never compared: they mean something only side by
 //! side on one computer.
 
-use coppercraft_drc::{Kind, check, rats::ratsnest};
+use coppercraft_drc::{Kind, check, ratsnest};
 use coppercraft_engine::Session;
-use coppercraft_model::geom::Point;
-use coppercraft_model::pcb::{self, Board, Layer};
-use coppercraft_model::{Id, NetId};
+use coppercraft_model::geom::{Point, pt};
+use coppercraft_model::pcb::{self, Board, Layer, NetId};
+use coppercraft_model::Id;
 use coppercraft_route::{InteractiveRoute, Mode, Moved, Options, Proposal, Start};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -81,7 +81,7 @@ fn point(v: &Value) -> Point {
             (n.parse::<f64>().unwrap() * nm).round() as i64
         }
     };
-    Point::new(c(&v[0]), c(&v[1]))
+    pt(c(&v[0]), c(&v[1]))
 }
 
 fn steps(path: &[Value], start: Point) -> Vec<Step> {
@@ -93,7 +93,7 @@ fn steps(path: &[Value], start: Point) -> Vec<Step> {
             Value::String(s) => out.push(Step::Via(if s == "via:bottom" { Layer::Copper(1) } else { Layer::Copper(0) })),
             Value::Object(o) => {
                 let (to, n) = (point(&o["to"]), o["steps"].as_i64().unwrap());
-                out.extend((1..=n).map(|i| Step::To(Point::new(last.x + (to.x - last.x) * i / n, last.y + (to.y - last.y) * i / n))));
+                out.extend((1..=n).map(|i| Step::To(pt(last.x + (to.x - last.x) * i / n, last.y + (to.y - last.y) * i / n))));
                 last = to;
             }
             v => {
@@ -105,11 +105,12 @@ fn steps(path: &[Value], start: Point) -> Vec<Step> {
     out
 }
 
-/// Rule breaks by kind. What a half-finished route always has is left out.
+/// Rule breaks by kind. What a half-finished route always has is left out, and what one track of a
+/// pair or a length group cannot satisfy alone.
 fn breaks(b: &Board) -> BTreeMap<String, usize> {
     let mut m = BTreeMap::new();
     for v in check(b) {
-        if !matches!(v.kind, Kind::Unrouted | Kind::NetAntenna | Kind::UnconnectedPin | Kind::AcuteAngle) {
+        if !matches!(v.kind, Kind::Unrouted | Kind::NetAntenna | Kind::UnconnectedPin | Kind::AcuteAngle | Kind::DiffPair | Kind::MatchedLength | Kind::NetLength) {
             *m.entry(format!("{:?}", v.kind)).or_default() += 1;
         }
     }
@@ -179,10 +180,20 @@ fn drive(b: &Board, at: Point, layer: Layer, mode: Mode, steps: &[Step], x: &mut
     r
 }
 
-fn replay(name: &str, sc: &Scene, mode: Mode) -> (Score, Extra) {
+fn load(name: &str) -> Scene {
+    serde_json::from_slice(&std::fs::read(dir().join(format!("{name}.json"))).unwrap()).unwrap()
+}
+
+fn build(name: &str, sc: &Scene) -> Board {
     let mut s = Session::default();
     s.run_script(&Value::Array(sc.board.clone())).unwrap_or_else(|e| panic!("{name}: {e}"));
     let b: Board = (*s.project.boards[0]).clone();
+    assert_eq!(breaks(&b), BTreeMap::new(), "the scene {name} breaks rules before anything is routed");
+    b
+}
+
+fn replay(name: &str, sc: &Scene, mode: Mode) -> (Score, Extra) {
+    let b = build(name, sc);
     let at = point(&sc.start);
     let top = Layer::Copper(0);
     let before = Before::new(&b, begin(&b, at, top, mode).net());
@@ -217,9 +228,8 @@ fn replay(name: &str, sc: &Scene, mode: Mode) -> (Score, Extra) {
     x.stretch = c.moved.iter().map(|m| if let Moved::Line { ids, path, .. } = m { path.windows(2).map(|w| dist(w[0], w[1])).sum::<f64>() - ids.iter().map(len_of).sum::<f64>() } else { 0.0 }).sum();
     if let Some(d) = std::env::var_os("COPPERCRAFT_ROUTE_SHOTS") {
         std::fs::create_dir_all(&d).unwrap();
-        s.project.boards[0] = with(&b, &c).into();
-        let to = Path::new(&d).join(format!("{name}-{mode:?}.png").to_lowercase());
-        s.run("screenshot", json!({"board": 0, "path": to})).unwrap();
+        let png = coppercraft_render::board_png(&with(&b, &c), None, 1400).unwrap();
+        std::fs::write(Path::new(&d).join(format!("{name}-{mode:?}.png").to_lowercase()), png).unwrap();
     }
     (score, x)
 }
@@ -248,6 +258,22 @@ fn baseline(section: &str, now: &BTreeMap<String, Value>, worse: impl Fn(&Value,
         .collect()
 }
 
+/// Ignore mode draws straight through everything, so the checks must object: to the route on top of
+/// other tracks, and to a pushed track that lost its pads.
+#[test]
+fn the_checks_see_a_bad_route() {
+    let sc = load("push3");
+    let (s, x) = replay("push3", &sc, Mode::Ignore);
+    assert!(s.bad_drc > 20 && !s.clean, "{s:?} {:?}", x.kinds);
+    let b = build("push3", &sc);
+    let id = b.items.iter().find(|i| matches!(i.kind, pcb::Kind::Track { a, .. } if a.x == 4_572_000)).unwrap().id;
+    let mut p = begin(&b, point(&sc.start), Layer::Copper(0), Mode::Stop).proposal();
+    let before = Before::new(&b, p.net);
+    assert!(before.compare(&p).1);
+    p.moved.push(Moved::Line { ids: vec![id], layer: Layer::Copper(0), width: 200_000, path: vec![pt(1_000_000, 25_000_000), pt(2_000_000, 25_000_000)] });
+    assert!(!before.compare(&p).1);
+}
+
 #[test]
 fn scenes_route_no_worse_than_the_baseline() {
     let only = std::env::var("COPPERCRAFT_ROUTE_ONLY").unwrap_or_default();
@@ -260,7 +286,7 @@ fn scenes_route_no_worse_than_the_baseline() {
         if !name.contains(&only) {
             continue;
         }
-        let sc: Scene = serde_json::from_slice(&std::fs::read(&f).unwrap()).unwrap();
+        let sc = load(&name);
         for (label, mode) in MODES {
             let (s, mut x) = replay(&name, &sc, mode);
             let key = format!("{name} {label}");
@@ -339,13 +365,16 @@ fn examples_route_again_no_worse_than_the_baseline() {
                         start.push(x.start_ms);
                         let (new, nets) = before.compare(&route.commit());
                         t.cases += 1;
+                        for (k, n) in &new {
+                            *x.kinds.entry(k.clone()).or_default() += n;
+                        }
                         t.done += reached as usize;
                         t.clean += (reached && new.is_empty() && nets) as usize;
                     }
                 }
             }
             let key = format!("{name} {label}");
-            println!("{key:<28} {:>6} {:>6} {:>6} {:>6.1} {:>6.1} {:>6.1} {:>6.1}", t.cases, t.done, t.clean, percentile(&mut start, 0.5), percentile(&mut x.times, 0.5), percentile(&mut x.times, 0.95), percentile(&mut x.times, 1.0));
+            println!("{key:<28} {:>6} {:>6} {:>6} {:>6.1} {:>6.1} {:>6.1} {:>6.1} {:?}", t.cases, t.done, t.clean, percentile(&mut start, 0.5), percentile(&mut x.times, 0.5), percentile(&mut x.times, 0.95), percentile(&mut x.times, 1.0), x.kinds);
             now.insert(key, serde_json::to_value(&t).unwrap());
         }
     }
