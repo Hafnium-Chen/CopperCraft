@@ -1637,4 +1637,34 @@ fn edited_nets_round_trip_by_name() {
     let e = coppercraft_altium_import::writeback::export(&q, &src, &dir.join("refused")).unwrap_err().to_string();
     assert!(e.contains("Connections6") && !dir.join("refused").exists(), "{e}");
     std::fs::remove_dir_all(dir).ok();
+} 
+/// A new via's record is copied from one already there, which must not bring its removed pads.
+#[test]
+fn a_new_via_does_not_take_another_vias_removed_pads() {
+    use coppercraft_altium::pcb::{Primitive, build};
+    let dir = scratch("new-via-flags");
+    let src = dir.join("Board.PcbDoc");
+    let mut doc = PcbDoc::from_compound(Compound::default());
+    doc.board_records_mut().push(PropRecord::from_pairs(&[("LAYER1NEXT", "2"), ("LAYER2NEXT", "3"), ("LAYER3NEXT", "32"), ("LAYER32NEXT", "0")]));
+    let mut v = build::via();
+    v.set_x(10_000_000);
+    v.set_diameter(500_000);
+    v.set_hole(250_000);
+    v.set_layers(1, 32);
+    v.patch(203, &[0x0f, 0, 3, 1]);
+    v.patch(210, &[1]);
+    doc.vias_mut().push(v);
+    doc.to_compound().write(&src).unwrap();
+    let mut p = coppercraft_altium_import::import(&src).unwrap().project;
+    assert_eq!(p.boards[0].stripped.len(), 1);
+    let mut new = (*p.boards[0].items[0]).clone();
+    new.id = p.new_id();
+    new.origin = None;
+    let Kind::Via(via) = &mut new.kind else { panic!() };
+    via.at = via.at + pt(2_540_000, 0);
+    p.boards[0].items.push(new.into());
+    coppercraft_altium_import::writeback::export(&p, &src, &dir.join("out")).unwrap();
+    let back = coppercraft_altium_import::import(&dir.join("out/Board.PcbDoc")).unwrap().project;
+    let b = &back.boards[0];
+    assert_eq!((b.items.iter().filter(|i| matches!(i.kind, Kind::Via(_))).count(), b.stripped.len()), (2, 1));
 }

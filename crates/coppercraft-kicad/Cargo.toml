@@ -10,7 +10,6 @@ coppercraft-connect = { path = "../coppercraft-connect" }
 coppercraft-model = { path = "../coppercraft-model" }
 coppercraft-parts = { path = "../coppercraft-parts" }
 coppercraft-pour = { path = "../coppercraft-pour" }
-serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 

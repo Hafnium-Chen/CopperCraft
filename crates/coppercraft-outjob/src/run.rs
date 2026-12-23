@@ -90,6 +90,17 @@ impl Ctx<'_> {
     }
 }
 
+/// What tells one board's (or panel's) output folders from another's: its name, when the project has
+/// more than one, and its number too if another board has that name.
+fn board_suffix(project: &Project, index: usize) -> Option<String> {
+    if project.boards.len() < 2 {
+        return None;
+    }
+    let name = clean(&project.boards[index].name);
+    let shared = project.boards.iter().filter(|b| clean(&b.name).eq_ignore_ascii_case(&name)).count() > 1;
+    Some(if shared || name.is_empty() { format!("{name}{}", index + 1) } else { name })
+}
+
 /// A relative path that stays under its root: `..`, roots and prefixes are dropped.
 fn safe_rel(s: &str) -> PathBuf {
     Path::new(s).components().filter_map(|c| if let Component::Normal(p) = c { Some(p) } else { None }).collect()
@@ -215,7 +226,18 @@ pub fn run_with(job: &OutJob, project: &Project, board_index: usize, out_root: &
         if chosen.is_empty() {
             continue;
         }
-        let folder = out_root.join(safe_rel(&ctx.expand(&c.folder)));
+        let mut rel = safe_rel(&ctx.expand(&c.folder));
+        if !c.folder.contains("{board}") && let Some(board) = board_suffix(whole, board_index) {
+            match rel.file_name() {
+                Some(last) => {
+                    let mut name = last.to_os_string();
+                    name.push(format!("-{board}"));
+                    rel.set_file_name(name);
+                }
+                None => rel.push(board),
+            }
+        }
+        let folder = out_root.join(rel);
         let mut generated: Vec<Generated> = vec![];
         for o in chosen {
             let mut warnings = vec![];
