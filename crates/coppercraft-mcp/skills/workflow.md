@@ -517,7 +517,8 @@ A project imported by an older version keeps the pin's own name: import it again
     `files`: `export.nc_drill {"board": 0}` (Excellon drill files), `export.pick_and_place {"board": 0, "units": "mm"}`
     (columns: Designator, Comment, Layer, Footprint, Center-X/Y, Rotation, Description) and `export.netlist {}`
     (works without a board). `reports.test_point_report {"board": 0}` writes `<project>-TestPoints.csv`: every pad of a
-    test point part (TP1, TP2, ... or a TestPoint footprint) with net, X/Y in mm, side (Top, Bottom, Both for
+    test point part (TP1, TP2, ... or a TestPoint footprint) with net, X/Y in mm (from the board's user origin, as the
+    Gerbers are; pass `"absolute": true` if the Gerbers were written that way), side (Top, Bottom, Both for
     through-hole), pad size and hole, and returns `nets_without_test_point` (nets with two or more pads and no probe):
     place `TP-1.5` parts on those nets when the assembler tests boards.
     Panels (many boards on one sheet for the fab and the assembler): the panel is its own board document
