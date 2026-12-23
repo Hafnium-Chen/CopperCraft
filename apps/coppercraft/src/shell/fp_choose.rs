@@ -29,13 +29,15 @@ pub(super) enum Target {
     Component(String),
 }
 
+type Given = Box<dyn FnOnce(&mut Shell, Choice)>;
+
 /// What to do with the choice.
 pub(super) enum Then {
     /// Link the part, or the component, to it.
     Link,
     /// Give it to the caller, which may use [`Shell::link_footprint`] now or later.
     #[allow(dead_code, reason = "the missing-footprint window uses this next")]
-    Give(Box<dyn FnOnce(&mut Shell, Choice)>),
+    Give(Given),
 }
 
 #[derive(Clone, Debug)]

@@ -157,20 +157,19 @@ fn choosing_links_the_part_and_copies_nothing() {
 #[test]
 fn a_built_in_footprint_is_copied_into_the_project_library() {
     let mut b = Bench::new("builtin");
-    b.open(new());
-    let row = b.rows().into_iter().find(|r| r.ends_with("@Built-in")).unwrap();
-    let texts = b.pick(&row);
-    says(&texts, "A copy goes into the part's library");
-    let name = row.split('@').next().unwrap().to_string();
-    b.ok();
-    assert_eq!(b.lib().parts.iter().find(|p| p.id == "NEW").unwrap().footprint.name, name);
-    // And for a placed component, when the project is saved.
     b.open(Target::Component("U1".into()));
-    b.pick(&row);
+    let mut builtin = b.rows().into_iter().filter(|r| r.ends_with("@Built-in"));
+    let (first, second) = (builtin.next().unwrap(), builtin.next().unwrap());
+    let name = |row: &str| row.split('@').next().unwrap().to_string();
+    b.pick(&first);
     b.ok();
     b.s.session.run("project.save", json!({})).unwrap();
-    assert!(b.s.session.project.sch_components().any(|(_, c)| c.designator == "U1" && c.footprints[0] == name));
-    assert!(b.lib().all_footprints().any(|f| f.name == name));
+    assert!(b.s.session.project.sch_components().any(|(_, c)| c.designator == "U1" && c.footprints[0] == name(&first)));
+    assert!(b.lib().all_footprints().any(|f| f.name == name(&first)), "a placed component's, with the project");
+    b.open(new());
+    says(&b.pick(&second), "A copy goes into the part's library");
+    b.ok();
+    assert_eq!(b.lib().parts.iter().find(|p| p.id == "NEW").unwrap().footprint.name, name(&second));
 }
 
 #[test]
@@ -261,4 +260,16 @@ fn fifteen_thousand_footprints_do_not_hold_up_the_window() {
     println!("15,000 footprints: first frame {first:.1?}, listed {open:.1?}; typing: longest frame {longest:.1?}, slowest answer {answers:.1?}");
     let limit = Duration::from_millis(if cfg!(debug_assertions) { 3_000 } else { 200 });
     assert!(open < limit && longest < limit, "open {open:?}, frame {longest:?}");
+}
+
+#[test]
+fn none_of_these_opens_a_new_footprint_and_no_part_changes() {
+    let mut b = Bench::new("make");
+    for sizes in [false, true] {
+        b.s.pn.pe.wizard = None;
+        b.s.make_footprint(&new(), sizes);
+        assert!(b.s.session.editing.iter().any(|p| coppercraft_engine::commands::footprint::is_footprint(&p.id)), "a footprint of its own is open");
+        assert_eq!(b.s.pn.pe.wizard.is_some(), sizes);
+    }
+    assert!(b.lib().parts.iter().find(|p| p.id == "NEW").unwrap().symbol_only());
 }
