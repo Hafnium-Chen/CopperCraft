@@ -301,6 +301,149 @@ mod merging {
         assert!(m.text.contains("{\"id\":10,\"designator\":\"D1\"") && m.text.contains("{\"id\":11,\"designator\":\"D2\""), "{}", m.text);
     }
 
+    /// Issue 679.3: a part's removed-pad lines share its id, one line per pad.
+    #[test]
+    fn removed_pad_lines_are_kept_pad_by_pad() {
+        let base = "{\"format\":\"x 1\"}\n{\"stripped\":{\"id\":7,\"pad\":\"1\",\"layers\":[1]}}\n{\"stripped\":{\"id\":7,\"pad\":\"2\",\"layers\":[1]}}\n";
+        let ours = base.to_string() + "{\"stripped\":{\"id\":7,\"pad\":\"3\",\"layers\":[1]}}\n";
+        let theirs = edit(base, "\"pad\":\"1\",\"layers\":[1]", "\"pad\":\"1\",\"layers\":[1,2]") + "{\"stripped\":{\"id\":9,\"layers\":[2]}}\n";
+        let m = merge(base, &ours, &theirs);
+        assert!(m.conflicts.is_empty(), "{:?}", m.conflicts);
+        let lines: Vec<&str> = m.text.lines().skip(1).collect();
+        assert_eq!(lines.len(), 4, "{}", m.text);
+        for want in ["\"pad\":\"1\",\"layers\":[1,2]", "\"pad\":\"2\"", "\"pad\":\"3\"", "\"id\":9"] {
+            assert_eq!(lines.iter().filter(|l| l.contains(want)).count(), 1, "{want} in {}", m.text);
+        }
+    }
+
+    /// Issue 679.2: each side adds a document under the project's next id. Both stay listed,
+    /// whichever side settles conflicts, and so do pictures, which have no id at all.
+    #[test]
+    fn documents_both_sides_added_stay_listed() {
+        let base = "{\"format\":\"ccprj 1\",\"name\":\"P\",\"next_id\":10}\n{\"sheet\":{\"id\":1,\"path\":\"Main.ccsch\"}}\n";
+        let ours = edit(base, "\"next_id\":10", "\"next_id\":14") + "{\"sheet\":{\"id\":10,\"path\":\"Power.ccsch\"}}\n{\"image\":{\"path\":\"images/a.png\"}}\n";
+        let theirs = edit(base, "\"next_id\":10", "\"next_id\":12") + "{\"sheet\":{\"id\":10,\"path\":\"Sensor.ccsch\"}}\n{\"image\":{\"path\":\"images/b.png\"}}\n";
+        for prefer in [None, Some("ours"), Some("theirs")] {
+            let m = crate::merge::merge_prefer(base, &ours, &theirs, prefer);
+            assert!(m.conflicts.is_empty(), "{prefer:?}: {:?}", m.conflicts);
+            for want in ["Main.ccsch", "Power.ccsch", "Sensor.ccsch", "images/a.png", "images/b.png", "\"next_id\":14"] {
+                assert_eq!(m.text.matches(want).count(), 1, "{prefer:?}: {want} in {}", m.text);
+            }
+        }
+    }
+
+    /// A folder of this test's own: tests run side by side.
+    fn fresh() -> std::path::PathBuf {
+        static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        super::scratch(&format!("merge-{}", N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)))
+    }
+
+    /// A board of `nets`, with one track per (id, net) in `tracks`.
+    fn board(nets: &[&str], tracks: &[(u64, &str)]) -> String {
+        use coppercraft_model::{Id, geom::pt, pcb};
+        let mut b = pcb::Board { id: Id(1), name: "B".into(), nets: nets.iter().map(|n| pcb::Net { name: n.to_string() }).collect(), ..Default::default() };
+        for (id, net) in tracks {
+            let kind = pcb::Kind::Track { layer: pcb::Layer::Copper(0), a: pt(0, *id as i64), b: pt(1_000_000, *id as i64), width: 200_000 };
+            b.items.push(pcb::Item { id: Id(*id), origin: None, net: b.net(net), kind }.into());
+        }
+        let dir = fresh();
+        let p = coppercraft_model::Project { name: "P".into(), boards: vec![b.into()], ..Default::default() };
+        let file = coppercraft_model::file::save(&p, &dir.join("B.ccpcb")).unwrap();
+        let text = std::fs::read_to_string(file).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        text
+    }
+
+    /// Each track's net by name, and the nets, of a board text.
+    fn nets_of(text: &str) -> (Vec<String>, Vec<(u64, String)>) {
+        let dir = fresh();
+        std::fs::write(dir.join("B.ccpcb"), text).unwrap();
+        let p = coppercraft_model::file::open(&dir.join("B.ccpcb")).unwrap_or_else(|e| panic!("{e}\n{text}"));
+        let _ = std::fs::remove_dir_all(&dir);
+        let b = &p.boards[0];
+        let name = |n: Option<coppercraft_model::pcb::NetId>| n.and_then(|n| b.net_name(n)).unwrap_or("?").to_string();
+        let mut tracks: Vec<(u64, String)> = b.items.iter().map(|i| (i.id.0, name(i.net))).collect();
+        tracks.sort();
+        (b.nets.iter().map(|n| n.name.clone()).collect(), tracks)
+    }
+
+    fn owned(v: &[(u64, &str)]) -> Vec<(u64, String)> {
+        v.iter().map(|(i, n)| (*i, n.to_string())).collect()
+    }
+
+    /// Issue 679.1: both sides add a net (the same place in the file) and copper on it.
+    #[test]
+    fn nets_both_sides_added_keep_their_own_copper() {
+        let base = board(&["GND", "VCC"], &[(2, "GND"), (3, "VCC")]);
+        let ours = board(&["GND", "VCC", "A"], &[(2, "GND"), (3, "VCC"), (4, "A")]);
+        let theirs = board(&["GND", "VCC", "B"], &[(2, "GND"), (3, "VCC"), (5, "B")]);
+        for prefer in [None, Some("ours"), Some("theirs")] {
+            let m = crate::merge::merge_prefer(&base, &ours, &theirs, prefer);
+            assert!(m.conflicts.is_empty(), "{prefer:?}: {:?}", m.conflicts);
+            let (nets, tracks) = nets_of(&m.text);
+            assert_eq!(nets, ["GND", "VCC", "A", "B"], "{prefer:?}");
+            assert_eq!(tracks, owned(&[(2, "GND"), (3, "VCC"), (4, "A"), (5, "B")]), "{prefer:?}");
+        }
+    }
+
+    /// One side deletes a net, the other adds copper on a later one and a net of its own.
+    #[test]
+    fn a_deleted_net_does_not_shift_the_other_sides_copper() {
+        let base = board(&["OLD", "GND", "VCC"], &[(2, "GND"), (3, "VCC")]);
+        let ours = board(&["GND", "VCC"], &[(2, "GND"), (3, "VCC")]);
+        let theirs = board(&["OLD", "GND", "VCC", "B"], &[(2, "GND"), (3, "VCC"), (5, "VCC"), (6, "B")]);
+        for (a, b) in [(&ours, &theirs), (&theirs, &ours)] {
+            let m = merge(&base, a, b);
+            assert!(m.conflicts.is_empty(), "{:?}", m.conflicts);
+            let (nets, tracks) = nets_of(&m.text);
+            assert_eq!(nets, ["GND", "VCC", "B"]);
+            assert_eq!(tracks, owned(&[(2, "GND"), (3, "VCC"), (5, "VCC"), (6, "B")]));
+        }
+    }
+
+    /// A net one side deleted while the other put new copper on it stays, with that copper on it.
+    #[test]
+    fn a_deleted_net_the_other_side_still_uses_is_kept() {
+        let base = board(&["OLD", "GND"], &[(2, "GND")]);
+        let ours = board(&["GND"], &[(2, "GND")]);
+        let theirs = board(&["OLD", "GND"], &[(2, "GND"), (5, "OLD")]);
+        let m = merge(&base, &ours, &theirs);
+        assert!(m.conflicts.is_empty(), "{:?}", m.conflicts);
+        let (nets, tracks) = nets_of(&m.text);
+        assert_eq!(tracks, owned(&[(2, "GND"), (5, "OLD")]));
+        assert!(nets.contains(&"OLD".to_string()) && nets.contains(&"GND".to_string()), "{nets:?}");
+    }
+
+    /// A rename keeps the net's place, so copper the other side added follows the new name.
+    #[test]
+    fn a_renamed_net_takes_the_other_sides_new_copper_with_it() {
+        let base = board(&["GND", "VCC"], &[(2, "GND"), (3, "VCC")]);
+        let ours = board(&["GND", "+3V3"], &[(2, "GND"), (3, "+3V3")]);
+        let theirs = board(&["GND", "VCC", "B"], &[(2, "GND"), (3, "VCC"), (5, "VCC"), (6, "B")]);
+        let m = merge(&base, &ours, &theirs);
+        assert!(m.conflicts.is_empty(), "{:?}", m.conflicts);
+        let (nets, tracks) = nets_of(&m.text);
+        assert_eq!(nets, ["GND", "+3V3", "B"]);
+        assert_eq!(tracks, owned(&[(2, "GND"), (3, "+3V3"), (5, "+3V3"), (6, "B")]));
+    }
+
+    /// The same track moved to different nets is still a conflict, and the conflicted file keeps
+    /// every net either side has, so whichever line is chosen names a real net.
+    #[test]
+    fn copper_put_on_two_different_nets_conflicts() {
+        let base = board(&["GND", "VCC"], &[(2, "GND")]);
+        let ours = board(&["GND", "VCC", "A"], &[(2, "A")]);
+        let theirs = board(&["GND", "VCC", "B"], &[(2, "B")]);
+        let m = merge(&base, &ours, &theirs);
+        assert_eq!(m.conflicts.len(), 1, "{:?}", m.conflicts);
+        assert!(m.conflicts[0].starts_with("item 2 was changed differently"), "{:?}", m.conflicts);
+        for (side, net) in [("ours", "A"), ("theirs", "B")] {
+            let (nets, tracks) = nets_of(&crate::merge::merge_prefer(&base, &ours, &theirs, Some(side)).text);
+            assert_eq!(nets, ["GND", "VCC", "A", "B"]);
+            assert_eq!(tracks, owned(&[(2, net)]));
+        }
+    }
+
     #[test]
     fn deleting_what_the_other_side_changed_conflicts() {
         let ours = BASE.replace("{\"component\":{\"id\":2,\"designator\":\"C1\",\"x\":0}}\n", "");
