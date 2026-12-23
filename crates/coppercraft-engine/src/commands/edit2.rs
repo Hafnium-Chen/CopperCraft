@@ -345,7 +345,7 @@ enum Mode {
     DistributeV,
 }
 
-cmd!(EDIT_ALIGN, "edit.align", "Align", "Line up `items` (or the selection). `mode` is left, right, top, bottom, hcenter (same vertical centre line), vcenter (same horizontal centre line), distribute_h or distribute_v (equal gaps between the objects' edges, the two end objects stay put; needs 3 or more). Board objects use their real extent: a part its footprint box without the designator and comment, as Altium does; schematic parts and text use their anchor point.", edits: true,
+cmd!(EDIT_ALIGN, "edit.align", "Align", "Line up `items` (or the selection). `mode` is left, right, top, bottom, hcenter (same vertical centre line), vcenter (same horizontal centre line), distribute_h or distribute_v (equal gaps between the objects' edges, the two end objects stay put; needs 3 or more). Board objects use their real extent: a part its footprint box without the designator and comment; schematic parts and text use their anchor point.", edits: true,
     example: json!({"mode": "left"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -401,7 +401,7 @@ cmd!(EDIT_ALIGN, "edit.align", "Align", "Line up `items` (or the selection). `mo
         Ok(json!({"moved": n}))
     });
 
-cmd!(EDIT_SPACING, "edit.spacing", "Set Spacing", "Change the gaps between `items` (or the selection) along one axis, as Altium's Increase and Decrease Horizontal and Vertical Spacing. `axis` is \"h\" (left to right) or \"v\" (bottom to top); `mode` is `increase` or `decrease` (every gap grows or shrinks by `step`, default 0.25 mm; the first object stays put and the rest move) or `equal` (same as distribute). A locked part makes it refuse. Needs two or more objects.", edits: true,
+cmd!(EDIT_SPACING, "edit.spacing", "Set Spacing", "Change the gaps between `items` (or the selection) along one axis, as Increase and Decrease Horizontal and Vertical Spacing do. `axis` is \"h\" (left to right) or \"v\" (bottom to top); `mode` is `increase` or `decrease` (every gap grows or shrinks by `step`, default 0.25 mm; the first object stays put and the rest move) or `equal` (same as distribute). A locked part makes it refuse. Needs two or more objects.", edits: true,
     example: json!({"axis": "h", "mode": "increase", "step": "0.5mm"}),
     run: |s, v| {
         #[derive(Deserialize)]

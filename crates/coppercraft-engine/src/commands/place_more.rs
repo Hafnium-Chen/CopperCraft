@@ -55,7 +55,7 @@ fn dist(a: Point, b: Point) -> f64 {
     ((a.x - b.x) as f64).hypot((a.y - b.y) as f64)
 }
 
-cmd!(ARC_EDGE, "pcb.place.arc.arc_edge", "Arc (Edge)", "Place a quarter circle (90 degrees) of track from `start` to `end`, as Altium's Arc (Edge): the two points are the arc's ends and the centre follows from them. `flip: true` bulges the arc to the other side (Altium's Spacebar).", edits: true,
+cmd!(ARC_EDGE, "pcb.place.arc.arc_edge", "Arc (Edge)", "Place a quarter circle (90 degrees) of track from `start` to `end`, as the Arc (Edge) tool does: the two points are the arc's ends and the centre follows from them. `flip: true` bulges the arc to the other side (the Spacebar while placing).", edits: true,
     example: json!({"board": 0, "layer": "top_silk", "start": ["10mm", "10mm"], "end": ["14mm", "14mm"], "width": "0.2mm"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -76,7 +76,7 @@ cmd!(ARC_EDGE, "pcb.place.arc.arc_edge", "Arc (Edge)", "Place a quarter circle (
         put_arc(s, a.board, a.layer, arc, a.width, a.net)
     });
 
-cmd!(ARC_ANY_ANGLE, "pcb.place.arc.arc_any_angle", "Arc (Any Angle)", "Place an arc of track around `centre`: `start` is a point on it (it sets the radius and where the arc begins) and `end` a point in the direction it stops. It runs counter-clockwise, or clockwise with `flip: true` (Altium's Spacebar).", edits: true,
+cmd!(ARC_ANY_ANGLE, "pcb.place.arc.arc_any_angle", "Arc (Any Angle)", "Place an arc of track around `centre`: `start` is a point on it (it sets the radius and where the arc begins) and `end` a point in the direction it stops. It runs counter-clockwise, or clockwise with `flip: true` (the Spacebar while placing).", edits: true,
     example: json!({"board": 0, "layer": "top_silk", "centre": ["10mm", "10mm"], "start": ["13mm", "10mm"], "end": ["10mm", "15mm"], "width": "0.2mm"}),
     run: |s, v| {
         #[derive(Deserialize)]

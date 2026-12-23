@@ -129,7 +129,7 @@ fn own_column(name: &str, what: &str) -> Result<()> {
     Ok(())
 }
 
-cmd!(SCH_COMPONENT_SET_PARAM, "sch.component.set_param", "Set Component Parameter", "Add or change a parameter of a schematic part, as in Altium's Properties panel. Name the part by `sheet` and `id` or by `designator`. `value` sets the value (a new name adds the parameter; `Designator` renames the part; a `Comment` of `=Value` shows the Value parameter). `new_name` renames the parameter. `visible` shows or hides it on the sheet; `show_name` draws `Name: value`; `at` (sheet point) or `by` (a move, e.g. [\"100mil\", 0]), `size`, `angle` and `justify` (bottom_left ... top_right) place its text. Parameters go to the BOM and to the footprint on Update PCB. Automatic text placement keeps clear of other objects, and (a CopperCraft choice, not Altium's) a connector's comment that only repeats its library name is left off the sheet when there is no room for it.", edits: true,
+cmd!(SCH_COMPONENT_SET_PARAM, "sch.component.set_param", "Set Component Parameter", "Add or change a parameter of a schematic part, as the Properties panel does. Name the part by `sheet` and `id` or by `designator`. `value` sets the value (a new name adds the parameter; `Designator` renames the part; a `Comment` of `=Value` shows the Value parameter). `new_name` renames the parameter. `visible` shows or hides it on the sheet; `show_name` draws `Name: value`; `at` (sheet point) or `by` (a move, e.g. [\"100mil\", 0]), `size`, `angle` and `justify` (bottom_left ... top_right) place its text. Parameters go to the BOM and to the footprint on Update PCB. Automatic text placement keeps clear of other objects, and (a CopperCraft choice, not Altium's) a connector's comment that only repeats its library name is left off the sheet when there is no room for it.", edits: true,
     example: json!({"designator": "R1", "name": "Tolerance", "value": "1%", "visible": true}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -251,7 +251,7 @@ cmd!(SCH_COMPONENT_REMOVE_PARAM, "sch.component.remove_param", "Remove Component
         Ok(json!({"removed": a.name}))
     });
 
-cmd!(SCH_PLACE_PARAMETER, "sch.place.parameter", "Parameter", "Place a free parameter on a sheet (Altium's Place > Parameter): the sheet gets the parameter `name` = `value`, and a text at `at` shows its value. The text reads `=name`, so changing the sheet parameter (sch.sheet.set params) changes what it shows.", edits: true,
+cmd!(SCH_PLACE_PARAMETER, "sch.place.parameter", "Parameter", "Place a free parameter on a sheet (Place > Parameter): the sheet gets the parameter `name` = `value`, and a text at `at` shows its value. The text reads `=name`, so changing the sheet parameter (sch.sheet.set params) changes what it shows.", edits: true,
     example: json!({"sheet": 0, "at": ["1000mil", "500mil"], "name": "Approved", "value": "TH"}),
     run: |s, v| {
         #[derive(Deserialize)]

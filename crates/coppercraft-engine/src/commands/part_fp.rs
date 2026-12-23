@@ -63,7 +63,7 @@ fn shift(fp: &mut pcb::Footprint, o: Point) {
     }
 }
 
-cmd!(PART_FOOTPRINT_ORIGIN, "part.footprint.origin", "Set Reference", "Move an open part's footprint origin, the point a board places and turns it by, as Altium's Edit > Set Reference in the PCB library editor: to `at` (a point in the footprint as it is now), or `to` \"centre\" (the middle of the pads) or \"pin1\" (pad 1's centre). Everything in the footprint moves so that point becomes 0, 0. The part turns Unverified.", edits: true,
+cmd!(PART_FOOTPRINT_ORIGIN, "part.footprint.origin", "Set Reference", "Move an open part's footprint origin, the point a board places and turns it by, as Edit > Set Reference in the PCB library editor does: to `at` (a point in the footprint as it is now), or `to` \"centre\" (the middle of the pads) or \"pin1\" (pad 1's centre). Everything in the footprint moves so that point becomes 0, 0. The part turns Unverified.", edits: true,
     example: json!({"part": "RES-0603-WIDE", "to": "centre"}),
     run: |s, v| {
         #[derive(Deserialize)]

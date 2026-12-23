@@ -307,7 +307,7 @@ cmd!(FOOTPRINT_LIST, "footprint.list", "Footprints", "List the footprints of the
         Ok(json!({"count": found.len(), "footprints": list}))
     });
 
-cmd!(FOOTPRINT_NEW, "footprint.new", "New Footprint", "Start a new, empty footprint that belongs to no part, as a new component in an Altium PCB library. It opens in the footprint editor under the id `footprint:NAME`: draw it with the part.pad, part.graphic and part.body commands, or part.footprint.generate, giving that id as `part`, then footprint.save. It goes into the project's own library, or `library` (the name of a library the project lists). Parts link to it afterwards with part.footprint.use.", edits: true,
+cmd!(FOOTPRINT_NEW, "footprint.new", "New Footprint", "Start a new, empty footprint that belongs to no part. It opens in the footprint editor under the id `footprint:NAME`: draw it with the part.pad, part.graphic and part.body commands, or part.footprint.generate, giving that id as `part`, then footprint.save. It goes into the project's own library, or `library` (the name of a library the project lists). Parts link to it afterwards with part.footprint.use.", edits: true,
     example: json!({"name": "SOT23-WIDE", "description": "SOT-23 with longer pads"}),
     run: |s, v| {
         #[derive(Deserialize)]
