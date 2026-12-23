@@ -400,6 +400,7 @@ impl Shell {
     /// Drop the rows of the project as it was.
     pub(super) fn forget_variant_rows(&mut self) {
         self.rep.rows = None;
+        self.rep.marks = Default::default();
     }
 
     /// Another project is open: drop the part picked in the old one and what was typed for it.
@@ -612,6 +613,14 @@ impl Shell {
 #[cfg(test)]
 mod tests {
     use super::{LeftOff, channel_marks};
+
+    #[test]
+    fn another_project_does_not_keep_the_marks_of_the_last() {
+        let mut shell = crate::shell::Shell::new(&egui::Context::default(), None);
+        shell.rep.marks = (shell.session.edits, [(None, Default::default())].into());
+        shell.replace_project_session(coppercraft_engine::Session::default());
+        assert!(shell.rep.marks.1.is_empty());
+    }
 
     #[test]
     fn a_drawn_part_is_crossed_out_when_every_channel_leaves_it_out() {

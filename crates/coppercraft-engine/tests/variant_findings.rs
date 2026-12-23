@@ -171,6 +171,17 @@ fn r150_an_entry_for_a_board_only_part_stays_with_it() {
     assert_eq!(off_at(&mut s, 0), [10, 90]);
 }
 
+/// An edit that leaves the sheets alone still says when it takes a board-only part's entry away.
+#[test]
+fn removing_a_board_only_part_warns_of_its_entry() {
+    let mut s = flat();
+    run(&mut s, "pcb.place.footprint", json!({"board": 0, "part": "RES-0603", "at": ["90mm", "10mm"], "designator": "R9"}));
+    leave_off(&mut s, "R9");
+    let r = run(&mut s, "pcb.update_from_schematic", json!({}));
+    assert!(s.project.boards[0].components.iter().all(|c| c.designator != "R9"), "{r}");
+    assert!(r["warnings"].as_array().is_some_and(|w| w.iter().any(|w| w.as_str().is_some_and(|w| w.contains("has an entry for R9")))), "{r}");
+}
+
 /// R154: a channel added after one is deleted is not the deleted one.
 #[test]
 fn r154_a_new_channel_does_not_inherit_a_deleted_ones_entry() {

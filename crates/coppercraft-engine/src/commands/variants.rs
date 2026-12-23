@@ -596,12 +596,30 @@ cmd!(OUTJOB_VARIANT, "outjob.set_variant", "Output Variant", "Choose the variant
         Ok(json!({"job": path, "output": set, "variant": variant}))
     });
 
+/// Whether the sheets draw the same parts, units and channels in both.
+fn same_parts(a: &Project, b: &Project) -> bool {
+    fn drawn(s: &sch::Sheet) -> impl Iterator<Item = (coppercraft_model::Id, Option<(&str, u32)>, Option<&sch::SheetSymbol>)> {
+        s.items.iter().filter_map(|i| match &i.kind {
+            sch::Kind::Component(c) => Some((i.id, Some((c.designator.as_str(), c.part)), None)),
+            sch::Kind::SheetSymbol(x) => Some((i.id, None, Some(x))),
+            _ => None,
+        })
+    }
+    a.sheets.len() == b.sheets.len()
+        && a.sheets.iter().zip(&b.sheets).all(|(x, y)| coppercraft_model::Shared::same(x, y) || (x.id == y.id && x.name == y.name && x.file == y.file && drawn(x).eq(drawn(y))))
+}
+
 /// After an edit: move entries and board keys off a deleted unit of a part onto one that is
 /// left, and say which entries the edit left without a part.
 pub(crate) fn after_edit(before: &Project, after: &mut Project, result: &mut Value) {
     let empty = |p: &Project| p.variants.iter().all(|v| v.not_fitted.is_empty() && v.overrides.is_empty());
     let keyed = |p: &Project| p.boards.iter().any(|b| b.components.iter().any(|c| !c.part.is_empty()));
     if (before.sheets == after.sheets && before.boards == after.boards) || (empty(after) && !keyed(after)) {
+        return;
+    }
+    // Entries and keys name drawn parts by their ids and sheet symbols: moving a part changes none.
+    let boards_only = |p: &Project| p.variants.iter().flat_map(|v| v.not_fitted.iter().chain(v.overrides.iter().map(|(r, _)| r))).any(|r| matches!(r, PartRef::BoardPart { .. }));
+    if same_parts(before, after) && (before.boards == after.boards || !boards_only(after)) {
         return;
     }
     let was = Index::new(&channels::parts(before));
