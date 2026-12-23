@@ -50,6 +50,7 @@ mod soon;
 #[cfg(test)]
 mod dead_buttons;
 pub(crate) mod dialog;
+mod popout;
 mod net_pick;
 mod panel_fields;
 mod boardtools;
