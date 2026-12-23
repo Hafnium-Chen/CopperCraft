@@ -187,6 +187,33 @@ fn switch_layer_places_a_via_and_continues_on_bottom() {
 }
 
 #[test]
+fn each_layer_keeps_the_width_its_rule_gives() {
+    use coppercraft_model::rules::{LayerWidths, Length, Rule, RuleKind, RuleValues, Width};
+    let mut b = board();
+    if let Kind::Pad(pd) = &mut b.items[1].kind {
+        pd.layer = Layer::MultiLayer;
+        pd.hole = Some(pcb::Hole { diameter: mm(0.5), slot: None, plated: true });
+    }
+    for r in b.rules.iter_mut().filter(|r| r.kind == RuleKind::Width) {
+        r.set_scope1("OnLayer('Top Layer')");
+    }
+    let mut bottom = Rule::new(RuleKind::Width, "Bottom width", 2);
+    bottom.set_scope1("OnLayer('Bottom Layer')");
+    let w = Some(Length(mm(0.5)));
+    let limits = LayerWidths { min: w, preferred: w, max: w };
+    bottom.set_values(&RuleValues::Width(Width { limits: coppercraft_model::rules::WidthLimits { min: w, preferred: w, max: w, ..Default::default() }, layers: vec![("BOTTOMLAYER".into(), limits)] }));
+    b.rules.push(bottom);
+    let mut r = route(&b, Mode::Walkaround);
+    r.move_to(p(12.0, 10.0));
+    r.switch_layer().expect("via");
+    r.move_to(p(25.0, 10.0));
+    let (_, c) = commit(&b, r);
+    for t in &c.tracks {
+        assert_eq!(t.width, if t.layer == Layer::Copper(0) { mm(0.25) } else { mm(0.5) }, "{t:?}");
+    }
+}
+
+#[test]
 fn commit_removes_needless_corners() {
     let b = board();
     let mut r = route(&b, Mode::Walkaround);
