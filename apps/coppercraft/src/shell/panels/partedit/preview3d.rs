@@ -58,8 +58,8 @@ impl Shell {
             return false;
         }
         self.fp_wizard(ui.ctx());
-        if let Some((part, symbol)) = self.pe_active() {
-            self.lib_overlay(ui, rect, &part, symbol);
+        if let Some((_, symbol)) = self.pe_active() {
+            self.lib_overlay(ui, rect, symbol);
         }
         true
     }

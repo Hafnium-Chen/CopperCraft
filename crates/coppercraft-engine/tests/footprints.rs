@@ -240,3 +240,103 @@ fn a_library_copy_that_changed_since_is_not_saved_over() {
     run(&mut b.s, "footprint.save", json!({"footprint": "LAND", "replace": true}));
     assert_eq!(pads(&b.lib().parts[0].footprint), 2);
 }
+
+/// Every pad, drawing and body of each library part and board component, without footprint names.
+fn copper(s: &Session, parts: &[&str]) -> Vec<(String, pcb::Footprint)> {
+    let bare = |f: &pcb::Footprint| pcb::Footprint { name: String::new(), ..f.clone() };
+    let mut out: Vec<(String, pcb::Footprint)> = parts.iter().map(|id| (id.to_string(), bare(&s.library.get(id).unwrap().footprint))).collect();
+    out.extend(s.project.boards.iter().flat_map(|b| &b.components).map(|c| (c.designator.clone(), bare(&c.footprint))));
+    out
+}
+
+#[test]
+fn renaming_saving_closing_and_reopening_change_no_pad() {
+    let mut b = Bench::new("same-pads");
+    b.footprint("LAND");
+    b.part("A", "LAND");
+    b.part("B", "LAND");
+    b.part("C", "RES-0603");
+    let parts = ["A", "B", "C"];
+    for (part, d, x) in [("A", "U1", "2000mil"), ("B", "U2", "4000mil"), ("C", "U3", "6000mil")] { b.place(part, d, x) }
+    run(&mut b.s, "sch.connect", json!({"from": "U1.2", "to": "U2.1"}));
+    run(&mut b.s, "pcb.update_from_schematic", json!({}));
+    let before = copper(&b.s, &parts);
+    assert_eq!(before.len(), 6);
+    let nets = |s: &Session| s.project.boards[0].components.iter().flat_map(|c| &c.footprint.items).filter_map(|i| if let pcb::Kind::Pad(p) = &i.kind { Some(p.net.is_some()) } else { None }).collect::<Vec<_>>();
+    assert!(nets(&b.s).contains(&true));
+    // Open, saved unchanged, renamed while open, saved again and closed; a part that links to it too.
+    run(&mut b.s, "footprint.open", json!({"footprint": "LAND"}));
+    run(&mut b.s, "part.open", json!({"part": "A"}));
+    run(&mut b.s, "footprint.save", json!({"footprint": "LAND"}));
+    run(&mut b.s, "footprint.rename", json!({"footprint": "LAND", "to": "PAD2"}));
+    run(&mut b.s, "footprint.save", json!({"footprint": "PAD2"}));
+    run(&mut b.s, "part.save", json!({"part": "A"}));
+    for id in ["A", "footprint:PAD2"] { run(&mut b.s, "part.close", json!({"part": id})); }
+    assert_eq!(copper(&b.s, &parts), before);
+    let mut s = b.reopened();
+    assert_eq!(copper(&s, &parts), before);
+    assert_eq!(nets(&s), nets(&b.s));
+    // Renamed and saved in the opened project, then opened once more.
+    run(&mut s, "footprint.rename", json!({"footprint": "PAD2", "to": "PAD3"}));
+    run(&mut s, "project.save", json!({}));
+    let mut again = coppercraft_engine::session();
+    run(&mut again, "project.open", json!({"path": b.dir.join("t.ccprj")}));
+    assert_eq!(copper(&again, &parts), before);
+    assert!(again.project.boards[0].components.iter().filter(|c| c.designator != "U3").all(|c| c.footprint.name == "PAD3"));
+    let listed = run(&mut again, "footprint.list", json!({"query": "PAD3"}));
+    assert_eq!(listed["footprints"][0]["parts"], json!(["A", "B"]), "{listed}");
+}
+
+#[test]
+fn linking_to_a_built_in_footprint_copies_it_into_the_project_library() {
+    let mut b = Bench::new("builtin-link");
+    let built_in = b.s.library.get("RES-0603").unwrap().footprint.clone();
+    b.part("A", &built_in.name);
+    let listed = run(&mut b.s, "footprint.list", json!({"query": built_in.name, "library": "Project"}));
+    assert_eq!(listed["footprints"][0]["parts"], json!(["A"]), "{listed}");
+    assert!(b.lib().all_footprints().any(|f| *f == built_in));
+    // The copy is the project's to edit: the built-in and its parts stay as they are.
+    let open = run(&mut b.s, "footprint.open", json!({"footprint": built_in.name}));
+    assert_eq!((&open["library"], &open["parts"]), (&json!("Project"), &json!(["A"])), "{open}");
+    let id = open["part"].as_str().unwrap().to_string();
+    run(&mut b.s, "part.pad.add", json!({"part": id, "at": [0, "2mm"], "size": ["1mm", "1mm"]}));
+    run(&mut b.s, "footprint.save", json!({"footprint": built_in.name}));
+    assert_eq!(pads(&b.s.library.get("A").unwrap().footprint), pads(&built_in) + 1);
+    assert_eq!(b.s.library.get("RES-0603").unwrap().footprint, built_in);
+    // A component given a built-in footprint takes it along too.
+    b.place("RES-0603", "R1", "2000mil");
+    run(&mut b.s, "sch.tools.footprint_manager.set", json!({"designators": ["R1"], "footprint": "RES-0805"}));
+    let other = b.s.library.get("RES-0805").unwrap().footprint.clone();
+    b.reopened();
+    assert!(b.lib().all_footprints().any(|f| *f == other));
+}
+
+#[test]
+fn a_new_footprint_is_renamed_before_it_is_saved() {
+    let mut b = Bench::new("rename-new");
+    run(&mut b.s, "footprint.new", json!({"name": "DRAFT"}));
+    run(&mut b.s, "part.pad.add", json!({"part": "footprint:DRAFT", "at": [0, 0], "size": ["1mm", "1mm"]}));
+    has(&refused(&mut b.s, "footprint.rename", json!({"footprint": "DRAFT", "to": "RES/1"})), &["without slashes"]);
+    let out = run(&mut b.s, "footprint.rename", json!({"footprint": "DRAFT", "to": "LAND"}));
+    assert_eq!((&out["footprint"], &out["parts"]), (&json!("LAND"), &json!([])), "{out}");
+    assert!(!b.dir.join("t.cclib").exists() || b.lib().footprints.is_empty(), "nothing is written before Save");
+    has(&refused(&mut b.s, "footprint.delete", json!({"footprint": "LAND"})), &["not saved", "part.close"]);
+    run(&mut b.s, "footprint.save", json!({"footprint": "LAND"}));
+    assert_eq!(b.lib().footprints[0].name, "LAND");
+}
+
+#[test]
+fn a_copy_for_one_part_can_take_the_edits_of_the_open_footprint() {
+    let mut b = Bench::new("copy-edits");
+    b.footprint("LAND");
+    b.part("A", "LAND");
+    b.part("B", "LAND");
+    run(&mut b.s, "part.open", json!({"part": "A"}));
+    has(&refused(&mut b.s, "part.footprint.copy", json!({"part": "A", "edits": true})), &["LAND", "not open"]);
+    run(&mut b.s, "footprint.open", json!({"footprint": "LAND"}));
+    run(&mut b.s, "part.pad.add", json!({"part": "footprint:LAND", "at": [0, "2mm"], "size": ["1mm", "1mm"]}));
+    let copy = run(&mut b.s, "part.footprint.copy", json!({"part": "A", "edits": true}));
+    assert_eq!((&copy["footprint"], &copy["pads"]), (&json!("LAND-A"), &json!(3)), "{copy}");
+    run(&mut b.s, "part.save", json!({"part": "A"}));
+    assert_eq!((pads(&b.s.library.get("A").unwrap().footprint), pads(&b.s.library.get("B").unwrap().footprint)), (3, 2));
+}

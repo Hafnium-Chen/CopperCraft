@@ -119,11 +119,16 @@ pub struct State {
     /// The document being renamed in the Projects tree, and the name typed so far.
     renaming: Option<(DocKind, usize, String)>,
     /// The Projects panel: the search text and what it found, each sheet's place in the hierarchy
-    /// (per edit count), and which of Variants, Other libraries and Output files are unfolded.
+    /// (per edit count), its libraries, and which of Variants and Output files are unfolded.
     find: String,
     found: Option<((u64, String), Vec<project_find::Hit>)>,
     sheet_tree: Option<(u64, Vec<(usize, usize)>)>,
-    folds: [bool; 3],
+    libs: project_libs::Tree,
+    folds: [bool; 2],
+    /// The question about a footprint that is being asked.
+    pub(in crate::shell) fp_ask: Option<super::footprint_tools::Ask>,
+    /// Open footprints (by id) that were opened from a part, and which.
+    pub(in crate::shell) fp_from: HashMap<String, String>,
     /// File names, keyed by the save path and each document's id and name.
     names: Option<NamesKey>,
     /// The Find Similar Objects window.
@@ -221,6 +226,8 @@ impl State {
         (self.nav_cache, self.net_cache, self.bom_table, self.drc) = (None, None, None, None);
         (self.found, self.sheet_tree) = (None, None);
         self.find.clear();
+        (self.libs, self.fp_ask) = Default::default();
+        self.fp_from.clear();
     }
 
     /// The board as the canvas should draw it, without the object kinds hidden in View Configuration.

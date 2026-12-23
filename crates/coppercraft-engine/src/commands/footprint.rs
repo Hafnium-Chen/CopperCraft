@@ -20,8 +20,8 @@ pub fn all() -> Vec<&'static Command> {
     vec![&FOOTPRINT_LIST, &FOOTPRINT_NEW, &FOOTPRINT_OPEN, &FOOTPRINT_SAVE, &FOOTPRINT_RENAME, &FOOTPRINT_DELETE, &PART_FOOTPRINT_COPY]
 }
 
-pub use coppercraft_engine_core::footprints::{Alone, id_of, is_footprint};
-use coppercraft_engine_core::footprints::{bare, same_file, stand_in};
+pub use coppercraft_engine_core::footprints::{Alone, bare, id_of, is_footprint};
+use coppercraft_engine_core::footprints::{same_file, stand_in};
 
 /// Refuse a command about pins, symbols or part fields on a footprint open on its own.
 pub(super) fn needs_part(id: &str) -> Result<()> {
@@ -50,36 +50,49 @@ impl Entry {
     }
 }
 
+/// An [`Entry`] that copies nothing, for a list that is drawn often.
+pub struct Listed<'a> {
+    pub library: &'a str,
+    pub file: Option<&'a Path>,
+    pub footprint: &'a pcb::Footprint,
+    pub parts: Vec<&'a str>,
+}
+
 /// Every footprint of the loaded libraries whose name `want` accepts, by name then library. Two
 /// in one library with the same name and other pads are two entries.
 pub fn entries(s: &Session, want: impl Fn(&str) -> bool) -> Vec<Entry> {
-    let own = s.project_lib_path();
-    let mut out: Vec<Entry> = vec![];
-    let mut at: HashMap<(String, String), Vec<usize>> = Default::default();
+    listed(s, s.project_lib_path().as_deref(), true, want).into_iter().map(|e| Entry { library: e.library.into(), file: e.file.map(Path::to_path_buf), footprint: e.footprint.clone(), parts: e.parts.into_iter().map(String::from).collect() }).collect()
+}
+
+/// As [`entries`], borrowed from the session. `own` is the project's library file
+/// (`project_lib_path`); the built-in library is left out unless `built_in`.
+pub fn listed<'a>(s: &'a Session, own: Option<&'a Path>, built_in: bool, want: impl Fn(&str) -> bool) -> Vec<Listed<'a>> {
+    let mut out: Vec<Listed> = vec![];
+    let mut at: HashMap<(&str, Option<&Path>, String), Vec<usize>> = Default::default();
     let base = s.library.base.min(s.library.parts.len());
-    let parts = s.library.parts.iter().enumerate().map(|(i, p)| {
+    let parts = s.library.parts.iter().enumerate().skip(if built_in { 0 } else { base }).map(|(i, p)| {
         let (library, file) = match s.pinned.get(&p.id) {
-            _ if i < base => ("Built-in".to_string(), None),
-            Some((lib, file)) if !s.project_parts.contains(&p.id) => (lib.clone(), Some(file.clone())),
-            _ => ("Project".to_string(), own.clone()),
+            _ if i < base => ("Built-in", None),
+            Some((lib, file)) if !s.project_parts.contains(&p.id) => (lib.as_str(), Some(file.as_path())),
+            _ => ("Project", own),
         };
-        (library, file, &p.footprint, Some(&p.id))
+        (library, file, &p.footprint, Some(p.id.as_str()))
     });
-    let alone = s.footprints.iter().map(|f| (f.library.clone(), f.file.clone(), &f.part.footprint, None));
+    let alone = s.footprints.iter().map(|f| (f.library.as_str(), f.file.as_deref(), &f.part.footprint, None));
     for (library, file, footprint, part) in parts.chain(alone) {
         if footprint.name.is_empty() || !want(&footprint.name) { continue }
-        let same = at.entry((format!("{library}|{}", file.as_deref().unwrap_or(Path::new("")).display()), footprint.name.to_lowercase())).or_default();
-        let k = match same.iter().find(|&&k| out[k].footprint == *footprint) {
+        let same = at.entry((library, file, footprint.name.to_lowercase())).or_default();
+        let k = match same.iter().find(|&&k| out[k].footprint == footprint) {
             Some(&k) => k,
             None => {
                 same.push(out.len());
-                out.push(Entry { library, file, footprint: footprint.clone(), parts: vec![] });
+                out.push(Listed { library, file, footprint, parts: vec![] });
                 out.len() - 1
             }
         };
-        out[k].parts.extend(part.cloned());
+        out[k].parts.extend(part);
     }
-    out.sort_by_cached_key(|e| (e.footprint.name.to_lowercase(), e.library.clone(), e.file.clone()));
+    out.sort_by_cached_key(|e| (e.footprint.name.to_lowercase(), e.library, e.file));
     out
 }
 
@@ -507,12 +520,37 @@ pub(super) fn save(s: &mut Session, id: &str, replace: bool) -> Result<Value> {
     Ok(out)
 }
 
-cmd!(FOOTPRINT_RENAME, "footprint.rename", "Rename Footprint", "Rename a library footprint to `to`. Every part that links to it keeps its link (`parts`), and so do the components placed from them on the sheets and boards of this project (`placed`). Say which with `library` or `part` when several have the name. The library file is written at once: undo puts back the project, not the library.", edits: true,
+/// Give the footprint open on its own at `editing[i]` the name `to`, with all that goes by its id.
+fn rename_open(s: &mut Session, i: usize, to: &str) {
+    let (p, id) = (&mut s.editing[i], id_of(to));
+    let was = std::mem::replace(&mut p.id, id.clone());
+    p.footprint.name = to.into();
+    s.update_saved_part(&was, |q| (q.id, q.footprint.name) = (id.clone(), to.into()));
+    if let Some(f) = s.part_files.get(&was).cloned() { s.part_files.insert(id.clone(), f); }
+    if let Some(mut b) = s.footprint_base.get(&was).cloned() {
+        if let Some(f) = &mut b { f.name = to.into() }
+        s.footprint_base.insert(id, b);
+    }
+}
+
+/// The place in `editing` of the footprint `name` that is open and was never saved.
+fn unsaved(s: &Session, name: &str) -> Option<usize> {
+    let i = s.editing.iter().position(|p| p.id.eq_ignore_ascii_case(&id_of(bare(name.trim()))))?;
+    matches!(s.footprint_base.get(&s.editing[i].id), Some(None)).then_some(i)
+}
+
+cmd!(FOOTPRINT_RENAME, "footprint.rename", "Rename Footprint", "Rename a library footprint to `to`. Every part that links to it keeps its link (`parts`), and so do the components placed from them on the sheets and boards of this project (`placed`). Say which with `library` or `part` when several have the name. The library file is written at once: undo puts back the project, not the library. One that is open and was never saved only changes its name in the editor.", edits: true,
     example: json!({"footprint": "SOT23-WIDE", "to": "SOT23-HAND", "library": "Project", "part": "SOT23-WIDE-PART"}),
     run: |s, v| {
         #[derive(Deserialize)]
         struct A { #[serde(flatten)] which: Which, to: String }
         let a: A = params("footprint.rename", v)?;
+        if let Some(i) = unsaved(s, &a.which.footprint) {
+            let (old, to) = (s.editing[i].footprint.name.clone(), a.to.trim());
+            if to.eq_ignore_ascii_case(&old) { check_name(to)? } else { check_free(s, to)? }
+            rename_open(s, i, to);
+            return Ok(json!({"footprint": to, "was": old, "parts": [], "placed": []}));
+        }
         let e = find(s, &a.which)?;
         let path = file_of(&e)?;
         let (old, to) = (e.footprint.name.clone(), a.to.trim().to_string());
@@ -539,17 +577,8 @@ cmd!(FOOTPRINT_RENAME, "footprint.rename", "Rename Footprint", "Rename a library
             let linked = changed.iter().any(|q| q.id == p.id);
             if !p.footprint.name.eq_ignore_ascii_case(&old) || !(linked || p.id.eq_ignore_ascii_case(&id_of(&old))) { continue }
             p.footprint.name = to.clone();
-            let was = p.id.clone();
-            if !linked { p.id = id_of(&to) }
             let id = p.id.clone();
-            s.update_saved_part(&was, |q| (q.id, q.footprint.name) = (id.clone(), to.clone()));
-            if id != was {
-                if let Some(f) = s.part_files.remove(&was) { s.part_files.insert(id.clone(), f); }
-                if let Some(mut b) = s.footprint_base.remove(&was) {
-                    if let Some(f) = &mut b { f.name = to.clone() }
-                    s.footprint_base.insert(id, b);
-                }
-            }
+            if linked { s.update_saved_part(&id, |q| q.footprint.name = to.clone()) } else { rename_open(s, i, &to) }
         }
         reload(s, &path, &changed);
         // And what was placed from it.
@@ -581,6 +610,10 @@ cmd!(FOOTPRINT_DELETE, "footprint.delete", "Delete Footprint", "Delete a footpri
     example: json!({"footprint": "SOT23-WIDE", "library": "Project"}),
     run: |s, v| {
         let w: Which = params("footprint.delete", v)?;
+        if let Some(i) = unsaved(s, &w.footprint) {
+            let p = &s.editing[i];
+            return Err(Error::Refused(format!("{} is open and not saved, so no library has it yet; part.close {{\"part\": \"{}\"}} drops it", p.footprint.name, p.id)));
+        }
         let e = find(s, &w)?;
         let name = &e.footprint.name;
         let path = file_of(&e)?;
@@ -611,11 +644,11 @@ cmd!(FOOTPRINT_DELETE, "footprint.delete", "Delete Footprint", "Delete a footpri
         Ok(json!({"deleted": name, "library": e.library, "path": path}))
     });
 
-cmd!(PART_FOOTPRINT_COPY, "part.footprint.copy", "Make a Copy for This Part Only", "Give an open part its own copy of the footprint it links to, named `name` (default the footprint's name with the part's id after it), so that edits to it change no other part. The pads stay as they are, so the part's verification does too. The footprint it had stays in the library. Save with part.save.", edits: true,
-    example: json!({"part": "RES-0603-WIDE", "name": "R_0603-WIDE"}),
+cmd!(PART_FOOTPRINT_COPY, "part.footprint.copy", "Make a Copy for This Part Only", "Give an open part its own copy of the footprint it links to, named `name` (default the footprint's name with the part's id after it), so that edits to it change no other part. The pads stay as they are, so the part's verification does too. The footprint it had stays in the library. `edits: true` takes the shared footprint as it is drawn now in its own editor (footprint.open), not saved: the way to keep those edits for this part alone. Save with part.save.", edits: true,
+    example: json!({"part": "RES-0603-WIDE", "name": "R_0603-WIDE", "edits": false}),
     run: |s, v| {
         #[derive(Deserialize)]
-        struct A { part: String, name: Option<String> }
+        struct A { part: String, name: Option<String>, #[serde(default)] edits: bool }
         let a: A = params("part.footprint.copy", v)?;
         needs_part(&a.part)?;
         let p = super::part::open_part(s, &a.part)?;
@@ -630,7 +663,20 @@ cmd!(PART_FOOTPRINT_COPY, "part.footprint.copy", "Make a Copy for This Part Only
                 std::iter::once(first.clone()).chain((2..).map(|k| format!("{first}-{k}"))).find(|n| check_free(s, n).is_ok() || check_name(n).is_err()).expect("a free name").replace(['~', '"'], "-")
             }
         };
+        let drawn = if a.edits {
+            let shared = s.editing.iter().find(|q| q.id.eq_ignore_ascii_case(&id_of(&old))).filter(|q| {
+                super::part_fp::save_path(s, &q.id).zip(super::part_fp::save_path(s, &id)).is_none_or(|(a, b)| same_file(&a, &b))
+            });
+            Some(shared.ok_or_else(|| Error::Refused(format!("{old} is not open on its own, so it has no edits to take; leave out `edits`, or open it with footprint.open {{\"footprint\": \"{old}\", \"part\": \"{id}\"}}")))?.footprint.clone())
+        } else {
+            None
+        };
         let p = super::part::open_part(s, &id)?;
+        if let Some(f) = drawn.filter(|f| *f != p.footprint) {
+            p.footprint = f;
+            p.verified = None;
+            p.checked_against.clear();
+        }
         p.footprint.name = name;
         let mut out = super::part::summary(p);
         out["copy_of"] = json!(old);

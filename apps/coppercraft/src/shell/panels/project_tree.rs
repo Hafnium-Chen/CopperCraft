@@ -1,10 +1,10 @@
 //! The Projects panel: the project's name with Save all, a search field, then Schematics (nested as
-//! the sheet symbols nest them), Boards and the project's own parts. Variants, Other libraries and
-//! Output files stay at the bottom, folded until clicked. Altium's right-click menus are on the
+//! the sheet symbols nest them), Boards and Libraries (project_libs.rs). Variants and Output files
+//! stay at the bottom, folded until clicked. Altium's right-click menus are on the
 //! project name and on each row.
 
 use super::project_find::{Hit, holds};
-use super::project_libs::{self, Lib, LibDo, PartRow};
+use super::project_libs::{Lib, LibDo, Section};
 use super::PART_DOC;
 use crate::shell::{DocKind, Shell, outjob_doc, panel_fields, soon};
 use egui::{Align, Align2, Color32, FontId, Id, Layout, Rect, Response, RichText, Role, Sense, Shape, Stroke, Ui, WidgetInfo, pos2, vec2};
@@ -12,12 +12,13 @@ use serde_json::json;
 use solidcraft_theme::Tokens;
 use solidcraft_ui_kit::type_face;
 use std::path::PathBuf;
+use std::rc::Rc;
 
 const ROW: f32 = 34.0;
 const HEADING: f32 = 32.0;
 const FOOT_ROW: f32 = 44.0;
 const TEXT: f32 = 14.0;
-const NOTE: f32 = 13.0;
+pub(super) const NOTE: f32 = 13.0;
 /// The space left and right of the rows.
 const SIDE: i8 = 8;
 /// A card shorter than this scrolls the bottom rows with the list instead of keeping them in place.
@@ -60,7 +61,7 @@ struct Shown {
     can_save: bool,
     docs: Vec<Doc>,
     /// The project's own library, then the libraries added to it.
-    libs: Vec<Lib>,
+    libs: Rc<Vec<Lib>>,
     active_part: Option<String>,
     /// Name, active, and how many parts it leaves off.
     variants: Vec<(String, bool, usize)>,
@@ -69,10 +70,15 @@ struct Shown {
 
 /// The small drawings in front of the rows, on a 16 x 16 grid.
 #[derive(Clone, Copy)]
-enum Glyph {
+pub(super) enum Glyph {
     Sheet,
     Board,
+    /// A placed part.
+    Component,
+    Library,
     Part,
+    Symbol,
+    Footprint,
     Net,
     Job,
 }
@@ -82,7 +88,11 @@ fn glyph(ui: &Ui, r: Rect, what: Glyph) {
     let ink = match what {
         Glyph::Sheet => t.accent,
         Glyph::Board => t.sketch_ink,
-        Glyph::Part => t.form_tab_ink,
+        Glyph::Component => t.form_tab_ink,
+        Glyph::Library => t.accent,
+        Glyph::Part => t.form_success,
+        Glyph::Symbol => warn_ink(&t),
+        Glyph::Footprint => t.error,
         Glyph::Net | Glyph::Job => t.form_dim,
     };
     let s = r.width() / 16.0;
@@ -100,7 +110,21 @@ fn glyph(ui: &Ui, r: Rect, what: Glyph) {
             frame((2., 3.), (14., 13.), 1.5);
             line(&[(5., 10.), (5., 8.), (7., 6.), (11., 6.)]);
         }
-        Glyph::Part => {
+        Glyph::Library => {
+            line(&[(3., 3.), (3., 13.)]);
+            line(&[(6.5, 3.), (6.5, 13.)]);
+            line(&[(10., 3.), (13., 13.)]);
+        }
+        Glyph::Part => frame((3., 3.), (13., 13.), 2.0),
+        Glyph::Footprint => {
+            for y in [4.5, 8., 11.5] {
+                line(&[(1.5, y), (4.5, y)]);
+                line(&[(11.5, y), (14.5, y)]);
+            }
+            let body = Rect::from_min_max(at(&(5., 2.5)), at(&(11., 13.5)));
+            ui.painter().rect_stroke(body, 0.0, Stroke::new(1.3 * s, t.form_dim), egui::StrokeKind::Middle);
+        }
+        Glyph::Component | Glyph::Symbol => {
             frame((4.5, 3.), (11.5, 13.), 0.0);
             for y in [5.5, 10.5] {
                 line(&[(2., y), (4.5, y)]);
@@ -130,32 +154,63 @@ fn line_text(ui: &Ui, r: Rect, align: Align, text: &str, font: FontId, ink: Colo
     size.x
 }
 
-struct Row<'a> {
-    glyph: Option<Glyph>,
-    label: &'a str,
-    depth: usize,
-    selected: bool,
-    dirty: bool,
-    note: &'a str,
-    /// The note is something to fix.
-    warn: bool,
+/// The chevron in front of a row of the Libraries section.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Fold {
+    /// Not in that section: no room for one.
+    None,
+    /// Nothing under it, but in line with those that have.
+    Leaf,
+    Shut,
+    Open,
+}
+
+impl Fold {
+    pub fn of(open: bool) -> Fold {
+        if open { Fold::Open } else { Fold::Shut }
+    }
+}
+
+/// How far each level of the Libraries section is indented, and the room its chevron takes.
+const FOLD: f32 = 16.0;
+
+pub(super) struct Row<'a> {
+    pub glyph: Option<Glyph>,
+    pub label: &'a str,
+    pub depth: usize,
+    pub fold: Fold,
+    pub selected: bool,
+    pub dirty: bool,
+    pub note: &'a str,
 }
 
 impl<'a> Row<'a> {
-    fn new(glyph: impl Into<Option<Glyph>>, label: &'a str) -> Self {
-        Row { glyph: glyph.into(), label, depth: 0, selected: false, dirty: false, note: "", warn: false }
+    pub fn new(glyph: impl Into<Option<Glyph>>, label: &'a str) -> Self {
+        Row { glyph: glyph.into(), label, depth: 0, fold: Fold::None, selected: false, dirty: false, note: "" }
     }
 
-    fn show(&self, ui: &mut Ui) -> Response {
+    /// Whether a click on a row this deep hit its chevron.
+    pub fn on_fold(r: &Response, depth: usize) -> bool {
+        r.interact_pointer_pos().is_some_and(|p| p.x < r.rect.left() + 10.0 + FOLD * (depth + 1) as f32)
+    }
+
+    pub fn show(&self, ui: &mut Ui) -> Response {
         let t = Tokens::get();
         let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::click());
         resp.widget_info(|| WidgetInfo::selected(Role::Button, true, self.selected, self.label));
         if self.selected || resp.hovered() || resp.has_focus() {
             ui.painter().rect_filled(r, t.control_radius, if self.selected { t.accent_soft } else { t.hover });
         }
-        let left = r.left() + 10.0 + 20.0 * self.depth.min(5) as f32;
+        let left = match self.fold {
+            Fold::None => r.left() + 10.0 + 20.0 * self.depth.min(5) as f32,
+            _ => r.left() + 10.0 + FOLD * (self.depth + 1) as f32,
+        };
+        if matches!(self.fold, Fold::Shut | Fold::Open) {
+            chevron(ui, pos2(left - FOLD / 2.0 - 2.0, r.center().y), self.fold == Fold::Open, t.form_dim);
+        }
         // A row with no drawing lines up with the title of the bottom row it is under.
-        let (left, mut right) = (left + if self.glyph.is_some() { 28.0 } else { 20.0 }, r.right() - 10.0);
+        let indent = if self.glyph.is_some() { 28.0 } else if self.fold == Fold::None { 20.0 } else { 2.0 };
+        let (left, mut right) = (left + indent, r.right() - 10.0);
         if let Some(what) = self.glyph {
             glyph(ui, Rect::from_center_size(pos2(left - 19.0, r.center().y), vec2(18.0, 18.0)), what);
         }
@@ -167,8 +222,7 @@ impl<'a> Row<'a> {
             // The name comes first: the note gets what it leaves, or a third of the row.
             let name = ui.painter().layout_no_wrap(self.label.into(), FontId::proportional(TEXT), t.form_ink).size().x;
             let room = Rect::from_min_max(pos2((left + name + 10.0).min(right - (right - left) / 3.0), r.top()), pos2(right, r.bottom()));
-            let ink = if self.warn { warn_ink(&t) } else { t.form_dim };
-            right -= line_text(ui, room, Align::Max, self.note, FontId::proportional(NOTE), ink) + 10.0;
+            right -= line_text(ui, room, Align::Max, self.note, FontId::proportional(NOTE), t.form_dim) + 10.0;
         }
         line_text(ui, Rect::from_min_max(pos2(left, r.top()), pos2(right, r.bottom())), Align::Min, self.label, FontId::proportional(TEXT), t.form_ink);
         resp
@@ -180,8 +234,13 @@ fn warn_ink(t: &Tokens) -> Color32 {
     if solidcraft_theme::is_dark() { t.warning } else { t.pref_note }
 }
 
-/// A section's title with a + button that adds to it.
-fn heading(ui: &mut Ui, title: &str, add: &str) -> (Response, bool) {
+fn chevron(ui: &Ui, c: egui::Pos2, open: bool, ink: Color32) {
+    let line = if open { [vec2(-3.5, -1.75), vec2(0.0, 1.75), vec2(3.5, -1.75)] } else { [vec2(-1.75, -3.5), vec2(1.75, 0.0), vec2(-1.75, 3.5)] };
+    ui.painter().add(Shape::line(line.iter().map(|&d| c + d).collect(), Stroke::new(1.5, ink)));
+}
+
+/// A section's title with a + button that adds to it: both responses.
+pub(super) fn heading(ui: &mut Ui, title: &str, add: &str) -> (Response, Response) {
     let t = Tokens::get();
     ui.add_space(8.0);
     let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), HEADING), Sense::click());
@@ -196,7 +255,7 @@ fn heading(ui: &mut Ui, title: &str, add: &str) -> (Response, bool) {
     for d in [vec2(4.5, 0.0), vec2(0.0, 4.5)] {
         ui.painter().line_segment([c - d, c + d], Stroke::new(1.5, t.form_dim));
     }
-    (resp, button.clicked())
+    (resp, button)
 }
 
 /// One of the rows at the bottom: a rule above it, a chevron, its name and what it holds.
@@ -211,9 +270,7 @@ fn foot_row(ui: &mut Ui, title: &str, note: &str, unfolded: &mut bool) -> Respon
     if resp.clicked() {
         *unfolded = !*unfolded;
     }
-    let c = pos2(r.left() + 22.0, r.center().y);
-    let chevron = if *unfolded { [vec2(-3.5, -1.75), vec2(0.0, 1.75), vec2(3.5, -1.75)] } else { [vec2(-1.75, -3.5), vec2(1.75, 0.0), vec2(-1.75, 3.5)] };
-    ui.painter().add(Shape::line(chevron.iter().map(|&d| c + d).collect(), Stroke::new(1.5, t.form_ink)));
+    chevron(ui, pos2(r.left() + 22.0, r.center().y), *unfolded, t.form_ink);
     let text = Rect::from_min_max(pos2(r.left() + 38.0, r.top()), pos2(r.right() - 16.0, r.bottom()));
     let used = line_text(ui, Rect::from_min_max(pos2(text.center().x, r.top()), text.max), Align::Max, note, FontId::proportional(NOTE), t.form_dim);
     line_text(ui, Rect::from_min_max(text.min, pos2(text.right() - used - 10.0, r.bottom())), Align::Min, title, FontId::proportional(TEXT), t.form_ink);
@@ -243,6 +300,7 @@ impl Shell {
     fn pt_shown(&mut self) -> Shown {
         let names = self.pn_names();
         let order = self.pt_sheets();
+        let libs = self.pn_libs();
         let p = &self.session.project;
         let front = self.docs.get(self.active).filter(|_| !self.home.active);
         let doc = |kind, index, depth, name: &str, file: Option<&String>, panel| {
@@ -262,9 +320,8 @@ impl Shell {
         };
         let sheets = order.iter().filter_map(|&(i, depth)| p.sheets.get(i).map(|s| doc(DocKind::Schematic, i, depth, &s.name, names.sheets.get(i), false)));
         let docs: Vec<Doc> = sheets.chain(p.boards.iter().enumerate().map(|(i, b)| doc(DocKind::Pcb, i, 0, &b.name, names.boards.get(i), !b.arrays.is_empty()))).collect();
-        let libs = self.pn_libs();
         let saved_before = self.session.path.is_some();
-        let unsaved = docs.iter().filter(|d| d.dirty).count() + libs.iter().filter(|l| l.parts.iter().any(|p| p.dirty)).count();
+        let unsaved = docs.iter().filter(|d| d.dirty).count() + libs.iter().filter(|l| l.parts.iter().any(|p| p.dirty) || l.footprints.iter().any(|f| f.dirty)).count();
         // A change to neither, such as a variant, is in the project file itself.
         let unsaved = if unsaved == 0 && self.session.dirty && saved_before { 1 } else { unsaved };
         Shown {
@@ -288,7 +345,7 @@ impl Shell {
         let want = self.pn.find.trim().to_lowercase();
         self.pn_find(&want);
         let found = self.pn.found.as_ref().map(|f| f.1.as_slice()).unwrap_or_default();
-        let (folds, renaming) = (&mut self.pn.folds, &mut self.pn.renaming);
+        let (folds, renaming, tree) = (&mut self.pn.folds, &mut self.pn.renaming, &mut self.pn.libs);
         let short = ui.available_height() < SHORT;
         if !short {
             egui::Panel::bottom("pn_project_foot").frame(egui::Frame::NONE).resizable(false).show_separator_line(false).show(ui, |ui| foot(ui, &shown, folds, &mut todo));
@@ -298,7 +355,11 @@ impl Shell {
                 let top = ui.cursor().top();
                 documents(ui, &shown, DocKind::Schematic, &want, renaming, &mut todo);
                 documents(ui, &shown, DocKind::Pcb, &want, renaming, &mut todo);
-                own_parts(ui, &shown, &want, &mut todo);
+                let mut ask = None;
+                Section { tree, want: &want, active: shown.active_part.as_deref(), todo: &mut ask }.show(ui, &shown.libs);
+                if let Some(what) = ask {
+                    todo = Some(Do::Lib(what));
+                }
                 if !want.is_empty() {
                     results(ui, found, &mut todo);
                 }
@@ -383,7 +444,7 @@ fn project_menu(ui: &mut Ui, todo: &mut Option<Do>) {
         entry(ui, "Schematic", "", "app.new.schematic");
         entry(ui, "PCB", "", "app.new.pcb");
         entry(ui, "Schematic Library", "A new part in the project's library, opened in the symbol editor", "project.add_new_to_project.schematic_library");
-        entry(ui, "PCB Library", "A new part in the project's library, opened at its footprint", "project.add_new_to_project.pcb_library");
+        entry(ui, "PCB Library", "A new footprint in the project's library, which parts can link to", "project.add_new_to_project.pcb_library");
         ui.menu_button("Output Job File", |ui| {
             for (label, id) in [("JLCPCB", "template.outjob.jlcpcb"), ("PCBWay", "template.outjob.pcbway"), ("Custom...", "template.outjob.custom")] {
                 entry(ui, label, "", id);
@@ -440,7 +501,7 @@ fn documents(ui: &mut Ui, shown: &Shown, kind: DocKind, want: &str, renaming: &m
     if docs.is_empty() && !want.is_empty() {
         return;
     }
-    if heading(ui, title, add).1 {
+    if heading(ui, title, add).1.clicked() {
         *todo = Some(Do::Command(new));
     }
     for d in docs {
@@ -484,37 +545,6 @@ fn rename_row(ui: &mut Ui, d: &Doc, renaming: &mut Renaming, todo: &mut Option<D
     }
 }
 
-/// The parts in the project's own library.
-fn own_parts(ui: &mut Ui, shown: &Shown, want: &str, todo: &mut Option<Do>) {
-    let Some(lib) = shown.libs.first() else { return };
-    let parts: Vec<&PartRow> = lib.parts.iter().filter(|p| holds(&p.id, want) || holds(&p.footprint, want)).collect();
-    if parts.is_empty() && !want.is_empty() {
-        return;
-    }
-    let mut ask = None;
-    let (title, add) = heading(ui, "Parts in this project", "Add a part");
-    title.on_hover_text(&lib.title).context_menu(|ui| project_libs::library_menu(ui, &mut ask));
-    if add {
-        ask = Some(LibDo::Command("app.new.library.schematic_library"));
-    }
-    for part in &parts {
-        let note = if part.symbol_only { "No footprint" } else { &part.footprint };
-        let row = Row { selected: shown.active_part.as_ref() == Some(&part.id), dirty: part.dirty, note, warn: part.symbol_only, ..Row::new(Glyph::Part, &part.id) };
-        let r = row.show(ui).on_hover_text(format!("{}{}\nClick to edit its symbol; right-click for its footprint", if note.is_empty() { &part.id } else { note }, if part.dirty { " (not saved)" } else { "" }));
-        if r.clicked() {
-            ask = Some(LibDo::Open(part.id.clone(), DocKind::Schematic));
-        }
-        r.context_menu(|ui| project_libs::part_menu(ui, part, &mut ask));
-    }
-    if parts.is_empty() || lib.more > 0 {
-        let text = if parts.is_empty() { "None yet".to_string() } else { format!("{} more: search them in the Components panel", lib.more) };
-        egui::Frame::NONE.inner_margin(egui::Margin::symmetric(10, 6)).show(ui, |ui| ui.label(RichText::new(text).size(NOTE).color(Tokens::get().form_dim)));
-    }
-    if let Some(what) = ask {
-        *todo = Some(Do::Lib(what));
-    }
-}
-
 /// The placed parts and nets the search found.
 fn results(ui: &mut Ui, found: &[Hit], todo: &mut Option<Do>) {
     for (net, title) in [(false, "Placed parts"), (true, "Nets")] {
@@ -526,7 +556,7 @@ fn results(ui: &mut Ui, found: &[Hit], todo: &mut Option<Do>) {
         let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), HEADING), Sense::hover());
         line_text(ui, r.shrink2(vec2(10.0, 0.0)), Align::Min, title, type_face::medium(TEXT), Tokens::get().form_dim);
         for (i, h) in hits {
-            let row = Row { note: &h.note, ..Row::new(if net { Glyph::Net } else { Glyph::Part }, &h.name) };
+            let row = Row { note: &h.note, ..Row::new(if net { Glyph::Net } else { Glyph::Component }, &h.name) };
             if row.show(ui).on_hover_text("Click to select it and zoom to it").clicked() {
                 *todo = Some(Do::Found(i));
             }
@@ -534,8 +564,8 @@ fn results(ui: &mut Ui, found: &[Hit], todo: &mut Option<Do>) {
     }
 }
 
-/// Variants, Other libraries and Output files.
-fn foot(ui: &mut Ui, shown: &Shown, folds: &mut [bool; 3], todo: &mut Option<Do>) {
+/// Variants and Output files.
+fn foot(ui: &mut Ui, shown: &Shown, folds: &mut [bool; 2], todo: &mut Option<Do>) {
     let room = (ui.ctx().content_rect().height() * 0.25).max(120.0);
     let body = |ui: &mut Ui, id: &str, add: &mut dyn FnMut(&mut Ui)| {
         egui::ScrollArea::vertical().id_salt(id).max_height(room).auto_shrink([false, true]).show(ui, |ui| {
@@ -553,25 +583,8 @@ fn foot(ui: &mut Ui, shown: &Shown, folds: &mut [bool; 3], todo: &mut Option<Do>
     if folds[0] {
         body(ui, "pn_variants", &mut |ui| variants(ui, shown, todo));
     }
-    let others = shown.libs.get(1..).unwrap_or_default();
-    foot_row(ui, "Other libraries", &others.len().to_string(), &mut folds[1]);
+    foot_row(ui, "Output files", &shown.jobs.len().to_string(), &mut folds[1]).on_hover_text("The project's Output Job files, which write the Gerber, drill and assembly files");
     if folds[1] {
-        body(ui, "pn_other_libs", &mut |ui| {
-            let mut ask = None;
-            ui.scope(|ui| {
-                ui.spacing_mut().item_spacing.y = 4.0;
-                project_libs::tree(ui, others, &mut ask);
-            });
-            if foot_button(ui, "Add Existing Library...").on_hover_text("A .cclib file on this computer").clicked() {
-                ask = Some(LibDo::Command("app.library.add_existing"));
-            }
-            if let Some(what) = ask {
-                *todo = Some(Do::Lib(what));
-            }
-        });
-    }
-    foot_row(ui, "Output files", &shown.jobs.len().to_string(), &mut folds[2]).on_hover_text("The project's Output Job files, which write the Gerber, drill and assembly files");
-    if folds[2] {
         body(ui, "pn_output_files", &mut |ui| {
             for j in &shown.jobs {
                 let name = j.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();

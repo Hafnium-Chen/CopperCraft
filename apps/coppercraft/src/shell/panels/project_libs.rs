@@ -1,31 +1,76 @@
-//! The libraries of the Projects panel: the project's own (with parts not yet saved), whose parts
-//! the panel lists itself, and every library added to the project, with its parts under it.
+//! The Libraries section of the Projects panel: the project's own library (with what is open and
+//! not saved yet), then every library added to the project. Each lists its parts and, on their
+//! own, its footprints: a part links to a footprint, and several parts may link to one.
 //! Also the Design > Add/Remove Library window.
 
-use crate::shell::{DocKind, Shell, icons};
-use egui::{Sense, Ui, Vec2};
-use serde_json::json;
+use super::project_find::holds;
+use super::project_tree::{Fold, Glyph, NOTE, Row, heading};
+use crate::shell::footprint_tools::{Ask, What, parts_text};
+use crate::shell::{DocKind, Shell};
+use coppercraft_engine::commands::{footprint, part_fp};
+use coppercraft_parts::Part;
+use egui::{Align, Key, RichText, Ui};
+use serde_json::{Value, json};
+use solidcraft_theme::Tokens;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::PathBuf;
+use std::rc::Rc;
 
-/// Parts listed under one library; a whole KiCad import is searched in Components instead.
+/// Rows listed in one group; a whole KiCad import is searched in Components instead.
 const SHOWN: usize = 200;
 
 pub(super) struct Lib {
     pub title: String,
+    note: String,
+    /// Where it is on disk.
+    file: String,
     /// The name `library.remove` takes; None for the project's own library.
     remove: Option<String>,
     pub parts: Vec<PartRow>,
-    pub more: usize,
+    pub footprints: Vec<FpRow>,
+}
+
+impl Lib {
+    /// Names a row (a part id, a footprint name, or "" for the group) in the folds and the selection.
+    fn key(&self, group: &str, row: &str) -> String {
+        format!("{}|{group}|{row}", self.remove.as_deref().unwrap_or_default())
+    }
 }
 
 pub(super) struct PartRow {
     pub id: String,
     pub footprint: String,
-    /// It names no footprint and has no pads.
-    pub symbol_only: bool,
     /// Has changes (or is new) and is not saved.
     pub dirty: bool,
     /// Not in any library yet, so it cannot be placed.
     unsaved: bool,
+}
+
+pub(super) struct FpRow {
+    pub name: String,
+    /// The parts that link to it.
+    pub parts: Vec<String>,
+    /// Open with changes that are not saved.
+    pub dirty: bool,
+    /// Open and never saved, so no library has it.
+    unsaved: bool,
+    /// The params that name it for the `footprint.*` commands.
+    which: Value,
+    file: Option<PathBuf>,
+}
+
+/// What the lists were made from: they are made again when any of it changes.
+type Made = ((u64, u64), u64, [usize; 4], Option<PathBuf>);
+
+/// The section between frames.
+#[derive(Default)]
+pub struct Tree {
+    made: Option<(Made, Rc<Vec<Lib>>)>,
+    /// Rows folded or unfolded by hand; the rest are as they start.
+    folds: HashMap<String, bool>,
+    selected: Vec<String>,
+    /// Scroll to the first selected row on the next frame.
+    reveal: bool,
 }
 
 /// What a click or right-click in the section asked for.
@@ -34,77 +79,275 @@ pub(super) enum LibDo {
     Place(String),
     Remove(String),
     Command(&'static str),
+    /// Start one in this library (None: the project's own).
+    NewFootprint(Option<String>),
+    OpenFootprint(Value),
+    Ask(Ask),
+    /// Select these parts in the library with this title.
+    ShowParts(String, Vec<String>),
+    FindOnBoard(String),
 }
 
-/// The right-click entries shared by the parts heading and each library.
-pub(super) fn library_menu(ui: &mut Ui, todo: &mut Option<LibDo>) {
-    for (label, id) in [("New Component", "app.new.library.schematic_library"), ("New Footprint", "app.new.library.pcb_library"), ("Add Existing Library...", "app.library.add_existing")] {
+/// The entries that add to a library, shared by the section's + button and each library's menu.
+fn library_menu(ui: &mut Ui, library: Option<&str>, todo: &mut Option<LibDo>) {
+    for (label, what) in [
+        ("New Component", LibDo::Command("app.new.library.schematic_library")),
+        ("New Footprint", LibDo::NewFootprint(library.map(String::from))),
+        ("Add Existing Library...", LibDo::Command("app.library.add_existing")),
+    ] {
         if ui.button(label).clicked() {
-            *todo = Some(LibDo::Command(id));
+            *todo = Some(what);
             ui.close();
         }
     }
 }
 
 impl Shell {
-    pub(super) fn pn_libs(&self) -> Vec<Lib> {
+    /// The project's own library, then the ones added to it, made once per change.
+    pub(super) fn pn_libs(&mut self) -> Rc<Vec<Lib>> {
+        self.update_document_changes();
         let s = &self.session;
-        let open = |id: &str| s.editing.iter().position(|p| p.id == id);
-        let row = |id: &str| {
-            let at = open(id);
-            let part = at.map(|i| &s.editing[i]).or_else(|| s.library.get(id));
-            let unsaved = s.library.get(id).is_none();
-            let changed = at.and_then(|i| self.document_changes.parts.get(i)).is_some_and(|&(symbol, footprint)| symbol || footprint);
-            PartRow { id: id.to_string(), footprint: part.map(|p| p.footprint.name.clone()).unwrap_or_default(), symbol_only: part.is_some_and(coppercraft_parts::Part::symbol_only), dirty: changed || unsaved, unsaved }
+        let made = (s.document_change_revision(), s.project_generation(), [s.library.parts.len(), s.footprints.len(), s.editing.len(), s.project.libraries.len()], s.path.clone());
+        if let Some((_, libs)) = self.pn.libs.made.as_ref().filter(|(m, _)| *m == made) {
+            return libs.clone();
+        }
+        let libs = Rc::new(self.pn_list_libs());
+        self.pn.libs.made = Some((made, libs.clone()));
+        libs
+    }
+
+    fn pn_list_libs(&self) -> Vec<Lib> {
+        let s = &self.session;
+        let own = s.project_lib_path();
+        let changed = |i: usize| self.document_changes.parts.get(i).copied().unwrap_or_default();
+        let open: HashMap<&str, usize> = s.editing.iter().enumerate().map(|(i, p)| (p.id.as_str(), i)).collect();
+        let row = |p: &Part, unsaved: bool| {
+            let at = open.get(p.id.as_str());
+            let p = at.map_or(p, |&i| &s.editing[i]);
+            PartRow { id: p.id.clone(), footprint: p.footprint.name.clone(), dirty: unsaved || at.is_some_and(|&i| changed(i) != (false, false)), unsaved }
         };
-        let list = |title: String, remove: Option<String>, mut ids: Vec<&str>| {
-            ids.sort_unstable();
-            ids.dedup();
-            let more = ids.len().saturating_sub(SHOWN);
-            Lib { title, remove, parts: ids.into_iter().take(SHOWN).map(row).collect(), more }
+        // By library name, "" for the project's own. The last part with an id is the one it means.
+        let mine: HashSet<&str> = s.project_parts.iter().map(String::as_str).collect();
+        let mut parts: HashMap<&str, BTreeMap<&str, PartRow>> = HashMap::new();
+        for p in &s.library.parts[s.library.base.min(s.library.parts.len())..] {
+            let library = if mine.contains(p.id.as_str()) { "" } else if let Some((l, _)) = s.pinned.get(&p.id) { l } else { continue };
+            parts.entry(library).or_default().insert(&p.id, row(p, false));
+        }
+        for p in s.editing.iter().filter(|p| !footprint::is_footprint(&p.id) && s.library.get(&p.id).is_none()) {
+            parts.entry("").or_default().insert(&p.id, row(p, true));
+        }
+        let mut footprints: HashMap<&str, Vec<FpRow>> = HashMap::new();
+        for e in footprint::listed(s, own.as_deref(), false, |_| true) {
+            let rows = footprints.entry(if e.library == "Project" { "" } else { e.library }).or_default();
+            let mut which = json!({"footprint": e.footprint.name, "library": e.library});
+            // Two of one name in a library are told apart by a part.
+            if let (Some(before), Some(part)) = (rows.last_mut().filter(|r| r.name.eq_ignore_ascii_case(&e.footprint.name)), e.parts.first()) {
+                which["part"] = json!(part);
+                if let Some(p) = before.parts.first() { before.which["part"] = json!(p) }
+            }
+            rows.push(FpRow { name: e.footprint.name.clone(), parts: e.parts.iter().map(|p| p.to_string()).collect(), dirty: false, unsaved: false, which, file: e.file.map(Into::into) });
+        }
+        for (i, p) in s.editing.iter().enumerate() {
+            let file = part_fp::save_path(s, &p.id);
+            let name = &p.footprint.name;
+            let saved = footprints.values_mut().flatten().find(|r| r.file == file && r.name.eq_ignore_ascii_case(name));
+            match (saved, footprint::is_footprint(&p.id)) {
+                (Some(r), true) => r.dirty = changed(i).1,
+                // An open part that was just linked to it counts before it is saved.
+                (Some(r), false) => if !r.parts.contains(&p.id) { r.parts.push(p.id.clone()) },
+                (None, true) => {
+                    let library = s.pinned.values().find(|(_, f)| Some(f) == file.as_ref()).map_or("", |(l, _)| l);
+                    let rows = footprints.entry(library).or_default();
+                    let at = rows.partition_point(|r| r.name.to_lowercase() < name.to_lowercase());
+                    rows.insert(at, FpRow { name: name.clone(), parts: vec![], dirty: true, unsaved: true, which: json!({"footprint": name}), file });
+                }
+                (None, false) => {}
+            }
+        }
+        let mut lib = |key: &str, title: String, note: String, file: String, remove: Option<String>| Lib {
+            title, note, file, remove,
+            parts: parts.remove(key).unwrap_or_default().into_values().collect(),
+            footprints: footprints.remove(key).unwrap_or_default(),
         };
-        // The project's own library: its saved parts, then the parts open in the editor that no
-        // library holds yet.
-        let own_file = s.project_lib_path().and_then(|l| l.file_name().map(|n| n.to_string_lossy().to_string()));
-        let own: Vec<&str> = s.project_parts.iter().map(String::as_str).chain(s.editing.iter().filter(|p| s.library.get(&p.id).is_none()).map(|p| p.id.as_str())).collect();
-        let mut libs = vec![list(own_file.clone().unwrap_or_else(|| "Project library (not saved yet)".into()), None, own)];
+        let stem = |p: &std::path::Path| p.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let mut libs = vec![match &own {
+            Some(f) => lib("", format!("{} library", stem(f)), "project".into(), f.display().to_string(), None),
+            None => lib("", "Project library".into(), "not saved yet".into(), "It goes beside the project when that is saved".into(), None),
+        }];
+        let own_file = own.as_ref().and_then(|l| l.file_name().map(|n| n.to_string_lossy().to_string()));
         for l in s.project.libraries.iter().filter(|l| !(l.url.is_empty() && (l.name == "project" || Some(&l.path) == own_file.as_ref()))) {
-            let ids = s.pinned.iter().filter(|(_, (name, _))| *name == l.name).map(|(id, _)| id.as_str()).collect();
-            let title = if l.url.is_empty() { std::path::Path::new(&l.path).file_name().map_or_else(|| l.path.clone(), |n| n.to_string_lossy().to_string()) } else { format!("{} (git {})", l.name, &l.rev[..l.rev.len().min(8)]) };
-            libs.push(list(title, Some(l.name.clone()), ids));
+            let (title, note, file) = if l.url.is_empty() { (stem(std::path::Path::new(&l.path)), String::new(), l.path.clone()) } else { (l.name.clone(), format!("git {}", &l.rev[..l.rev.len().min(8)]), format!("{} in {}", l.path, l.url)) };
+            libs.push(lib(&l.name, title, note, file, Some(l.name.clone())));
         }
         libs
     }
 }
 
-/// Draw the libraries added to the project; returns what was asked.
-pub(super) fn tree(ui: &mut Ui, libs: &[Lib], todo: &mut Option<LibDo>) {
-    for lib in libs {
-        let h = egui::CollapsingHeader::new(&lib.title).id_salt(("pn_lib", &lib.remove)).default_open(libs.len() == 1).show(ui, |ui| {
-            if lib.parts.is_empty() {
-                ui.weak("No parts (the library file is missing or empty)");
+/// Draws the rows of the section, with what they share.
+pub(super) struct Section<'a> {
+    pub tree: &'a mut Tree,
+    /// The search text, in lower case.
+    pub want: &'a str,
+    /// The id of the part or footprint in the active tab.
+    pub active: Option<&'a str>,
+    pub todo: &'a mut Option<LibDo>,
+}
+
+impl Section<'_> {
+    pub(super) fn show(&mut self, ui: &mut Ui, libs: &[Lib]) {
+        let all = |l: &Lib| l.parts.iter().map(|p| &p.id).chain(l.footprints.iter().map(|f| &f.name)).any(|n| holds(n, self.want)) || l.parts.iter().any(|p| holds(&p.footprint, self.want));
+        let libs: Vec<&Lib> = libs.iter().filter(|l| self.want.is_empty() || all(l)).collect();
+        if libs.is_empty() {
+            return;
+        }
+        let (_, add) = heading(ui, "Libraries", "Add a part, a footprint or a library");
+        egui::Popup::menu(&add).show(|ui| library_menu(ui, None, self.todo));
+        for lib in libs {
+            let key = lib.key("", "");
+            let open = self.open(&key, lib.remove.is_none());
+            let r = Row { fold: Fold::of(open), note: &lib.note, ..Row::new(Glyph::Library, &lib.title) }.show(ui).on_hover_text(&lib.file);
+            if r.clicked() {
+                self.tree.folds.insert(key, !open);
             }
-            for part in &lib.parts {
-                part_row(ui, lib, part, todo);
+            r.context_menu(|ui| {
+                library_menu(ui, lib.remove.as_deref(), self.todo);
+                if let Some(name) = &lib.remove
+                    && ui.button("Remove from Project").on_hover_text("The library file is left as it is").clicked()
+                {
+                    *self.todo = Some(LibDo::Remove(name.clone()));
+                    ui.close();
+                }
+            });
+            if open {
+                self.group(ui, lib, "Parts", &lib.parts, |p, want| holds(&p.id, want) || holds(&p.footprint, want), Self::part);
+                self.group(ui, lib, "Footprints", &lib.footprints, |f, want| holds(&f.name, want), Self::footprint);
             }
-            if lib.more > 0 {
-                ui.weak(format!("{} more: search them in the Components panel", lib.more));
+        }
+    }
+
+    /// Whether a row is unfolded: all are while searching.
+    fn open(&self, key: &str, start: bool) -> bool {
+        !self.want.is_empty() || self.tree.folds.get(key).copied().unwrap_or(start)
+    }
+
+    fn group<T>(&mut self, ui: &mut Ui, lib: &Lib, title: &str, rows: &[T], fits: impl Fn(&T, &str) -> bool, draw: impl Fn(&mut Self, &mut Ui, &Lib, &T)) {
+        let rows: Vec<&T> = rows.iter().filter(|r| self.want.is_empty() || fits(r, self.want)).collect();
+        if rows.is_empty() && !self.want.is_empty() {
+            return;
+        }
+        let key = lib.key(title, "");
+        let open = self.open(&key, true);
+        let fold = if rows.is_empty() { Fold::Leaf } else { Fold::of(open) };
+        if (Row { depth: 1, fold, note: &rows.len().to_string(), ..Row::new(None, title) }).show(ui).clicked() {
+            self.tree.folds.insert(key, !open);
+        }
+        if !open {
+            return;
+        }
+        for r in rows.iter().take(SHOWN) {
+            draw(self, ui, lib, r);
+        }
+        if rows.len() > SHOWN {
+            let text = format!("{} more: search for them above", rows.len() - SHOWN);
+            egui::Frame::NONE.inner_margin(egui::Margin { left: 60, right: 10, top: 6, bottom: 6 }).show(ui, |ui| ui.label(RichText::new(text).size(NOTE).color(Tokens::get().form_dim)));
+        }
+    }
+
+    /// A row that can be selected; a click selects it alone.
+    fn pick(&mut self, ui: &mut Ui, key: &str, active: bool, row: Row) -> egui::Response {
+        let r = Row { selected: active || self.tree.selected.iter().any(|k| k == key), ..row }.show(ui);
+        if self.tree.reveal && self.tree.selected.first().is_some_and(|k| k == key) {
+            r.scroll_to_me(Some(Align::Center));
+            self.tree.reveal = false;
+        }
+        if r.clicked() || r.secondary_clicked() {
+            self.tree.selected = vec![key.into()];
+        }
+        r
+    }
+
+    fn part(&mut self, ui: &mut Ui, lib: &Lib, part: &PartRow) {
+        let key = lib.key("Parts", &part.id);
+        // A search lists parts folded: their footprint is on the row.
+        let open = self.tree.folds.get(&key).copied().unwrap_or(false);
+        let label = starred(&part.id, part.dirty);
+        let linked = if part.footprint.is_empty() { "no footprint" } else { &part.footprint };
+        let row = Row { depth: 2, fold: Fold::of(open), note: if open { "" } else { linked }, ..Row::new(Glyph::Part, &label) };
+        let r = self.pick(ui, &key, self.active == Some(&part.id), row);
+        if r.double_clicked() {
+            *self.todo = Some(LibDo::Open(part.id.clone(), DocKind::Schematic));
+        } else if r.clicked() && Row::on_fold(&r, 2) {
+            self.tree.folds.insert(key, !open);
+        }
+        r.context_menu(|ui| part_menu(ui, part, self.todo));
+        r.on_hover_text(format!("{}: {linked}{}\nDouble-click to open its symbol", part.id, if part.dirty { " (not saved)" } else { "" }));
+        if !open {
+            return;
+        }
+        let footprint = if part.footprint.is_empty() { ("no footprint", "", "Double-click to draw one") } else { (linked, "link", "Double-click to open the footprint it links to") };
+        for (glyph, (name, note, tip), kind) in [(Glyph::Symbol, ("Symbol", "", "Double-click to open it"), DocKind::Schematic), (Glyph::Footprint, footprint, DocKind::Pcb)] {
+            if (Row { depth: 3, fold: Fold::Leaf, note, ..Row::new(glyph, name) }).show(ui).on_hover_text(tip).double_clicked() {
+                *self.todo = Some(LibDo::Open(part.id.clone(), kind));
             }
+        }
+    }
+
+    fn footprint(&mut self, ui: &mut Ui, lib: &Lib, f: &FpRow) {
+        let label = starred(&f.name, f.dirty);
+        let used = match f.parts.len() {
+            0 => String::new(),
+            1 => "1 part".into(),
+            n => format!("{n} parts"),
+        };
+        let active = self.active.is_some_and(|a| a.eq_ignore_ascii_case(&footprint::id_of(&f.name)));
+        let r = self.pick(ui, &lib.key("Footprints", &f.name), active, Row { depth: 2, fold: Fold::Leaf, note: &used, ..Row::new(Glyph::Footprint, &label) });
+        if r.clicked() {
+            r.request_focus();
+        }
+        if r.double_clicked() {
+            *self.todo = Some(LibDo::OpenFootprint(f.which.clone()));
+        }
+        let ask = |what| Some(LibDo::Ask(Ask::new(what, &f.name, f.which.clone(), f.unsaved, &lib.title, &f.parts)));
+        if r.has_focus() {
+            // F2 and Delete work on the row clicked last, while the pointer stays in the panel.
+            let key = |k| ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, k));
+            if key(Key::F2) {
+                *self.todo = ask(What::Rename);
+            } else if key(Key::Delete) || key(Key::Backspace) {
+                *self.todo = ask(if f.parts.is_empty() { What::Delete } else { What::InUse });
+            } else if !ui.rect_contains_pointer(ui.clip_rect()) {
+                r.surrender_focus();
+            }
+        }
+        r.context_menu(|ui| {
+            let mut entry = |ui: &mut Ui, on: bool, label: &str, hint: &str, off: &str, what: &dyn Fn() -> Option<LibDo>| {
+                if ui.add_enabled(on, egui::Button::new(label).shortcut_text(hint)).on_disabled_hover_text(off).clicked() {
+                    *self.todo = what();
+                    ui.close();
+                }
+            };
+            ui.set_min_width(230.0);
+            entry(ui, true, "Open", "Double-click", "", &|| Some(LibDo::OpenFootprint(f.which.clone())));
+            entry(ui, true, "Rename...", "F2", "", &|| ask(What::Rename));
+            entry(ui, !f.unsaved, "Make a Copy...", "", "Save it first", &|| ask(What::Copy));
+            ui.separator();
+            entry(ui, !f.parts.is_empty(), "Show Parts That Use It", &f.parts.len().to_string(), "No part links to it", &|| Some(LibDo::ShowParts(lib.title.clone(), f.parts.clone())));
+            entry(ui, !f.unsaved, "Find on the Board", "", "Save it first", &|| Some(LibDo::FindOnBoard(f.name.clone())));
+            ui.separator();
+            let by = if used.is_empty() { String::new() } else { format!("used by {used}") };
+            entry(ui, f.parts.is_empty(), "Delete", &by, &format!("{} to it: choose another footprint there first", parts_text(&f.parts, "links", "link")), &|| ask(What::Delete));
         });
-        h.header_response.context_menu(|ui| {
-            library_menu(ui, todo);
-            if let Some(name) = &lib.remove
-                && ui.button("Remove from Project").on_hover_text("The library file is left as it is").clicked()
-            {
-                *todo = Some(LibDo::Remove(name.clone()));
-                ui.close();
-            }
-        });
+        r.on_hover_text(if f.parts.is_empty() { format!("{}: no part links to it", f.name) } else { format!("{} to {}", parts_text(&f.parts, "links", "link"), f.name) });
     }
 }
 
+/// A star marks what is not saved, as on its tab.
+fn starred(name: &str, dirty: bool) -> String {
+    format!("{name}{}", if dirty { " *" } else { "" })
+}
+
 /// A part's right-click menu.
-pub(super) fn part_menu(ui: &mut Ui, part: &PartRow, todo: &mut Option<LibDo>) {
+fn part_menu(ui: &mut Ui, part: &PartRow, todo: &mut Option<LibDo>) {
     for (label, kind) in [("Edit Symbol", DocKind::Schematic), ("Edit Footprint", DocKind::Pcb)] {
         if ui.button(label).clicked() {
             *todo = Some(LibDo::Open(part.id.clone(), kind));
@@ -117,44 +360,34 @@ pub(super) fn part_menu(ui: &mut Ui, part: &PartRow, todo: &mut Option<LibDo>) {
     }
 }
 
-fn part_row(ui: &mut Ui, lib: &Lib, part: &PartRow, todo: &mut Option<LibDo>) {
-    let id = ui.make_persistent_id(("pn_part", &lib.remove, &part.id));
-    let open = part.unsaved || lib.parts.len() <= 8;
-    egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, open)
-        .show_header(ui, |ui| {
-            let (r, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
-            icons::doc(ui.painter(), r, "schematic");
-            let label = if part.dirty { format!("{} *", part.id) } else { part.id.clone() };
-            let r = ui.selectable_label(false, label).on_hover_text("Double-click to edit its symbol and footprint");
-            if r.double_clicked() {
-                *todo = Some(LibDo::Open(part.id.clone(), DocKind::Schematic));
-            }
-            r.context_menu(|ui| part_menu(ui, part, todo));
-        })
-        .body(|ui| {
-            let footprint = if part.footprint.is_empty() { "Footprint".to_string() } else { format!("Footprint {}", part.footprint) };
-            for (label, icon, kind) in [("Symbol".to_string(), "schematic", DocKind::Schematic), (footprint, "pcb", DocKind::Pcb)] {
-                ui.horizontal(|ui| {
-                    let (r, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
-                    icons::doc(ui.painter(), r, icon);
-                    if ui.selectable_label(false, label).on_hover_text("Double-click to open its tab").double_clicked() {
-                        *todo = Some(LibDo::Open(part.id.clone(), kind));
-                    }
-                });
-            }
-        });
-}
-
 impl Shell {
     pub(super) fn pn_lib_do(&mut self, what: LibDo) {
         match what {
+            LibDo::Open(id, DocKind::Pcb) => self.lib_edit_footprint(&id),
             LibDo::Open(id, kind) => self.lib_open_part(&id, kind),
             LibDo::Place(id) => self.pn_place(id),
             LibDo::Remove(name) => {
                 self.engine("library.remove", json!({"name": name}));
             }
             LibDo::Command(id) => self.dispatch(id),
+            LibDo::NewFootprint(library) => self.fp_new(library),
+            LibDo::OpenFootprint(which) => self.fp_open(which, None),
+            LibDo::Ask(ask) => self.pn.fp_ask = Some(ask),
+            LibDo::ShowParts(library, parts) => self.pn_show_parts(&library, &parts),
+            LibDo::FindOnBoard(name) => self.fp_find_on_board(&name),
         }
+    }
+
+    /// Select `parts` in the library titled `library`, unfolded and scrolled to.
+    pub(in crate::shell) fn pn_show_parts(&mut self, library: &str, parts: &[String]) {
+        self.show_panel("view.panel.projects");
+        let libs = self.pn_libs();
+        let Some(lib) = libs.iter().find(|l| l.title == library) else { return };
+        let tree = &mut self.pn.libs;
+        tree.folds.extend([(lib.key("", ""), true), (lib.key("Parts", ""), true)]);
+        tree.selected = lib.parts.iter().filter(|p| parts.contains(&p.id)).map(|p| lib.key("Parts", &p.id)).collect();
+        tree.reveal = true;
+        self.pn.find.clear();
     }
 
     /// Ask for a .cclib file and list it in the project.
@@ -220,5 +453,45 @@ mod tests {
         let lib = libs.iter().find(|l| l.title == "std-copy.cclib").expect("the library is in the tree");
         assert_eq!(lib.parts.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), ["RES-0603"]);
         std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn a_library_lists_parts_and_footprints_apart_with_who_links_to_what() {
+        let dir = std::env::temp_dir().join(format!("coppercraft-pnlibs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut s = Shell::new(&egui::Context::default(), None);
+        let mut run = |id: &str, v: Value| s.session.run(id, v).unwrap();
+        run("project.save", json!({"path": dir.join("Sensor.ccprj")}));
+        for (id, footprint) in [("A", "R_0603_1608Metric"), ("B", "R_0603_1608Metric"), ("C", "")] {
+            run("part.new", json!({"id": id}));
+            run("part.pin.add", json!({"part": id, "at": [0, 0], "side": "left", "number": "1"}));
+            if !footprint.is_empty() {
+                run("part.footprint.use", json!({"part": id, "from": "RES-0603"}));
+            }
+            run("part.save", json!({"part": id}));
+            run("part.close", json!({"part": id}));
+        }
+        run("footprint.new", json!({"name": "TP-1MM"}));
+        let libs = s.pn_libs();
+        assert_eq!((libs.len(), libs[0].title.as_str()), (1, "Sensor library"));
+        let linked = s.session.library.get("A").unwrap().footprint.name.clone();
+        assert_eq!(libs[0].parts.iter().map(|p| (p.id.as_str(), p.footprint.as_str(), p.dirty)).collect::<Vec<_>>(), [("A", linked.as_str(), false), ("B", &linked, false), ("C", "", false)]);
+        let rows = |l: &Lib| l.footprints.iter().map(|f| (f.name.clone(), f.parts.len(), f.dirty)).collect::<Vec<_>>();
+        assert_eq!(rows(&libs[0]), [(linked.clone(), 2, false), ("TP-1MM".into(), 0, true)]);
+        assert!(Rc::ptr_eq(&libs, &s.pn_libs()), "made once until something changes");
+        // Saved, the star goes; edited, the shared one gets it and its parts do not.
+        s.session.run("part.pad.add", json!({"part": "footprint:TP-1MM", "at": [0, 0], "size": ["1mm", "1mm"]})).unwrap();
+        s.session.run("footprint.save", json!({"footprint": "TP-1MM"})).unwrap();
+        let which = s.pn_libs()[0].footprints[0].which.clone();
+        s.session.run("footprint.open", which).unwrap();
+        s.session.run("part.pad.add", json!({"part": format!("footprint:{linked}"), "at": ["5mm", 0], "size": ["1mm", "1mm"]})).unwrap();
+        let libs = s.pn_libs();
+        assert_eq!(rows(&libs[0]), [(linked, 2, true), ("TP-1MM".into(), 0, false)]);
+        assert!(libs[0].parts.iter().all(|p| !p.dirty));
+        // Show Parts That Use It selects them.
+        s.pn_show_parts("Sensor library", &["A".into(), "B".into()]);
+        assert_eq!(s.pn.libs.selected, [libs[0].key("Parts", "A"), libs[0].key("Parts", "B")]);
+        let _ = std::fs::remove_dir_all(dir);
     }
 }
