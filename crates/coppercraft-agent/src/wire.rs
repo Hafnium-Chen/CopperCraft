@@ -191,7 +191,7 @@ mod tests {
             json!({"title": "Read /d/a", "kind": "read", "rawInput": {"file_path": "/d/a"}, "_meta": {"claudeCode": {"mcpServer": "x"}}}),
             json!({"title": "Edit /d/a", "kind": "edit", "rawInput": {"file_path": "/d/a"}}),
         ] {
-            assert_eq!(question(call).read, None);
+            assert_eq!(question(&call).read, None);
         }
     }
 
