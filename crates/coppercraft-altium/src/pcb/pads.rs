@@ -85,6 +85,17 @@ impl Pad {
         ok
     }
 
+    /// Give every inner layer of a pad with a size for each layer (stack mode 2) the same `size`,
+    /// `shape` and corner radius (percent, for a rounded rectangle).
+    pub fn set_inner_layers(&mut self, (x, y): (i32, i32), shape: u8, radius: u8) {
+        self.patch_size_shape(0, &x.to_le_bytes().repeat(29));
+        self.patch_size_shape(116, &y.to_le_bytes().repeat(29));
+        // The plain bytes hold a rounded rectangle as round; the 30 at 533 have the real shape.
+        self.patch_size_shape(232, &[if shape == shape::ROUNDED_RECT { shape::ROUND } else { shape }; 29]);
+        self.patch_size_shape(533, &[shape; 30]);
+        self.patch_size_shape(565, &[radius; 30]);
+    }
+
     /// How far the slot is turned from the pad's X axis, 0 up to 180 degrees, when the hole is a
     /// slot (longer than it is wide).
     pub fn slot_angle(&self) -> Option<f64> {

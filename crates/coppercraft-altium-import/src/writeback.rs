@@ -24,7 +24,7 @@ use crate::pcb::Ctx;
 use crate::{Error, file_name};
 use coppercraft_altium::pcb::{self as ap, Layer as AL, PcbDoc, Primitive, PropRecord};
 use coppercraft_model::geom::{Arc, BoardPlacement, Placement, Point, Polygon, pt};
-use coppercraft_model::pcb::{Board, Item, Kind, Layer, NetId, PadShape, Pour, RegionKind};
+use coppercraft_model::pcb::{Board, Item, Kind, Layer, NetId, Pad, PadShape, Pour, RegionKind};
 use coppercraft_model::sch::Sheet;
 use coppercraft_model::{Origin, Project, Shared};
 use std::collections::BTreeMap;
@@ -1046,14 +1046,67 @@ fn write_pour(doc: &mut PcbDoc, cv: &Conv, i: usize, (now, net): (&Pour, Option<
     any
 }
 
-/// Read the pads of `reference` as an import before [`crate::pcb::MID_REV`] did, without their own
-/// inner size, so a board that never had it does not flatten the file's.
-fn forget_mids(reference: &mut Board) {
-    let forget = |it: &mut Item| if let Kind::Pad(p) = &mut it.kind { p.mid = None };
-    reference.items.iter_mut().for_each(|it| forget(it));
+/// Read the pads of `reference` as import revision `rev` did: before [`crate::pcb::MID_REV`]
+/// without their own inner size, and before [`crate::pcb::LAYERS_REV`] without one from a size for
+/// each layer. So a board that never had it does not flatten the file's.
+fn forget_mids(reference: &mut Board, doc: &PcbDoc, rev: u32) {
+    let forget = |it: &mut Item, mirror: bool| {
+        let layers = it.origin.as_ref().and_then(|o| doc.pads().get(o.index as usize)).is_some_and(|a| a.stack_mode() == 2);
+        if let Kind::Pad(p) = &mut it.kind
+            && (rev < crate::pcb::MID_REV || layers)
+        {
+            // Turning a bottom part's sides over kept the board's top size, which stood in for it.
+            p.mid = p.bottom.filter(|b| rev >= crate::pcb::MID_REV && mirror && *b != (p.shape, p.size));
+        }
+    };
+    reference.items.iter_mut().for_each(|it| forget(it, false));
     for c in reference.components.iter_mut() {
-        c.footprint.items.iter_mut().for_each(forget);
+        let mirror = c.placement.xf().mirror;
+        c.footprint.items.iter_mut().for_each(|it| forget(it, mirror));
     }
+}
+
+/// A pad's size and shape on the inner layers.
+fn mid(p: &Pad) -> (PadShape, Point) {
+    p.mid.unwrap_or((p.shape, p.size))
+}
+
+/// The inner layers of pad `a`, whose copper there the project has as it was read, `then`: true
+/// when that is not what the file has, so writing the pad must leave them as they are.
+fn inner_unread(a: &ap::Pad, then: &Pad) -> bool {
+    match crate::pcb::inner(a) {
+        Ok(own) => own.is_some_and(|own| own != mid(then)),
+        Err(()) => true,
+    }
+}
+
+/// Write the inner layers and corner radius of pad `t`, whose edit from `b` to `a` its middle fields
+/// cannot take: it has a size for each layer, or inner copper the project never read. False, with
+/// nothing done, for any other pad.
+fn write_inner(t: &mut ap::Pad, a: &Pad, b: &Pad, pl: Option<Placement>, any: &mut bool, report: &mut Report, file: &str) -> bool {
+    let unread = inner_unread(t, b);
+    let layers = t.stack_mode() == 2;
+    // A pad whose unread inner size was set since is written like any other.
+    if !layers && (!unread || a.mid != b.mid) {
+        return false;
+    }
+    // The board's top and bottom, which share a radius here (32 slots: top, 30 inner, bottom).
+    let top = |p: &Pad| corner(if pl.is_some_and(|pl| pl.mirror) { p.bottom.map_or(p.shape, |b| b.0) } else { p.shape });
+    if top(a) != top(b) {
+        t.patch_size_shape(564, &[top(a) as u8]);
+        t.patch_size_shape(595, &[top(a) as u8]);
+        *any = true;
+    }
+    let uneven = layers && crate::pcb::inner(t).is_err();
+    if uneven && a.mid != b.mid {
+        report.warnings.push(format!("{file}: the new inner size of pad {} was not written back: its inner layers have a size each in Altium, which are not read, so change them there", a.name));
+    } else if !uneven && mid(a) != mid(b) && (!unread || a.mid != b.mid) {
+        let (shape, size) = mid(a);
+        let size = if t.slot_along_y() { (size.y, size.x) } else { (size.x, size.y) };
+        t.set_inner_layers((ap::nm_to_units(size.0), ap::nm_to_units(size.1)), shape_code(shape) as u8, corner(shape) as u8);
+        *any = true;
+    }
+    true
 }
 
 /// Pours shelved or restored since the import: SHELVED follows, and a shelved polygon's poured
@@ -1166,8 +1219,8 @@ fn write_board(board: &Board, sheets: &[Shared<Sheet>], doc: &mut PcbDoc, file: 
     scratch = Project::new("reference");
     reference = crate::pcb::board(&mut scratch, doc, file, &mut vec![]);
     crate::params_from_schematic(sheets, &mut reference);
-    if board.imported < crate::pcb::MID_REV {
-        forget_mids(&mut reference);
+    if board.imported < crate::pcb::LAYERS_REV {
+        forget_mids(&mut reference, doc, board.imported);
     }
     classes::sync(board, &reference, doc, file, report);
     sync_pairs(board, doc, file, report);
@@ -1276,7 +1329,9 @@ fn write_board(board: &Board, sheets: &[Shared<Sheet>], doc: &mut PcbDoc, file: 
                 warn(report, format!("Texts6 record {i} font was not written back: the record is too short to hold a font"));
             }
         }
-        for (k, (a, b)) in now.iter().zip(&then).enumerate() {
+        // Most pads' inner layers are the record's middle fields (16 to 18); the others are written here.
+        let inner = if let (Kind::Pad(a), Kind::Pad(b)) = (&it.kind, &was.kind) { write_inner(&mut doc.pads_mut()[i], a, b, pl, &mut any, report, file) } else { false };
+        for (k, (a, b)) in now.iter().zip(&then).enumerate().filter(|(k, _)| !(inner && matches!(k, 8 | 16..=18))) {
             if a != b {
                 put(doc, stream, i, k, *a);
                 any = true;
