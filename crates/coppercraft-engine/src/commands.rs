@@ -331,7 +331,7 @@ cmd!(PROJECT_SAVE, "project.save", "Save Project", "Save as text files for git: 
             s.project.name = name;
             return Err(e);
         }
-        let path = coppercraft_model::file::save(&s.project, &path).map_err(|e| Error::Refused(e.to_string()))?;
+        let path = save_as::save_to(s, &path)?;
         s.path = Some(path.clone());
         save_project_lib(s, &path)?;
         let repo = if first { vcs::ensure_repo(&path)? } else { None };

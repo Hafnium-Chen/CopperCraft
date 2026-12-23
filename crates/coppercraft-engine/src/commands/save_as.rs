@@ -50,10 +50,22 @@ fn current(s: &crate::Session) -> Option<PathBuf> {
     s.path.as_deref().and_then(|p| coppercraft_model::file::locate(p).ok()).and_then(|p| p.canonicalize().ok())
 }
 
+/// Whether a save to `dest` would replace a file that is not this project's own.
+fn replaces(s: &crate::Session, dest: &Path) -> bool {
+    dest.is_file() && dest.canonicalize().ok() != current(s)
+}
+
+/// Save the project to `path`, over another project's file when that is what it is.
+pub(super) fn save_to(s: &crate::Session, path: &Path) -> crate::Result<PathBuf> {
+    let dest = coppercraft_model::file::destination(&s.project, path).map_err(|e| Error::Refused(e.to_string()))?;
+    let save = if replaces(s, &dest) { coppercraft_model::file::save_replacing } else { coppercraft_model::file::save };
+    save(&s.project, path).map_err(|e| Error::Refused(e.to_string()))
+}
+
 /// Refuse to replace a file that is not this project's own unless `overwrite` asks for it: from
 /// the CLI or MCP nothing else asks first, and the other project's documents are removed.
 fn check_replace(s: &crate::Session, dest: &Path, overwrite: bool) -> crate::Result<()> {
-    if overwrite || !dest.is_file() || dest.canonicalize().ok() == current(s) {
+    if overwrite || !replaces(s, dest) {
         return Ok(());
     }
     Err(Error::Refused(format!(
@@ -124,7 +136,7 @@ cmd!(PROJECT_SAVE_AS, "project.save_as", "Save Project As", "Save the project un
             std::fs::create_dir_all(&a.path).map_err(|e| Error::Refused(format!("could not make the folder {}: {e}", a.path.display())))?;
         }
         super::name_from_path(s, &a.path);
-        let path = coppercraft_model::file::save(&s.project, &a.path).map_err(|e| Error::Refused(e.to_string()))?;
+        let path = save_to(s, &a.path)?;
         let new_dir = path.parent().unwrap_or(Path::new(".")).canonicalize().unwrap_or_else(|_| path.parent().unwrap_or(Path::new(".")).to_path_buf());
         let mut copied = vec![];
         if let Some(old_dir) = old_dir.filter(|d| *d != new_dir) {

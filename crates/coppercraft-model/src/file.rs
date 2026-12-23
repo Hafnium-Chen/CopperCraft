@@ -722,13 +722,24 @@ pub fn destination(project: &Project, path: &Path) -> Result<PathBuf, Error> {
 /// lone `.ccsch`/`.ccpcb` when the project is
 /// just that one document. Returns the file written, which is the path to open it again.
 pub fn save(project: &Project, path: &Path) -> Result<PathBuf, Error> {
+    write_project(project, path, true)
+}
+
+/// [`save`] over a project that is not this one: its documents are removed as `save` removes
+/// them, and none of its file names are taken over (sheets are matched by id, which two
+/// unrelated projects share).
+pub fn save_replacing(project: &Project, path: &Path) -> Result<PathBuf, Error> {
+    write_project(project, path, false)
+}
+
+fn write_project(project: &Project, path: &Path, keep_names: bool) -> Result<PathBuf, Error> {
     let header = match target(project, path)? {
         Target::Lone(doc) => return save_lone(project, &doc),
         Target::Project(h) => h,
     };
     let dir = dir_of(&header);
     let prev = std::fs::read(&header).ok().map(|b| previous(&String::from_utf8_lossy(&b))).unwrap_or_default();
-    let rendered = render(project, &prev)?;
+    let rendered = render(project, if keep_names { &prev } else { &Previous::default() })?;
     // Where names ignore case (macOS, Windows), `Main` and `main` are one file: rename it to the
     // new spelling first, and never remove it below as a document the project no longer has.
     let kept: BTreeSet<String> = rendered.files.keys().map(|k| k.to_lowercase()).collect();
