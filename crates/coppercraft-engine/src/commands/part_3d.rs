@@ -314,16 +314,21 @@ pub fn models_by_footprint(s: &Session, library: Option<&Path>, parts: &[Part]) 
     (out, warnings)
 }
 
-/// Link model `id` from the body that carries it: the one holding a model placement (an imported
-/// body keeps it without the model), else the first, else one added around the pads.
+/// Link model `id` from the body that carries the part's model.
 pub fn link_model(fp: &mut pcb::Footprint, id: coppercraft_model::Id) {
-    let at = fp.bodies.iter().position(|b| b.placement.is_some()).unwrap_or(0);
+    let at = carrier(fp);
+    fp.bodies[at].model = Some(id);
+}
+
+/// The body that carries a part's model: the one holding a model placement (an imported body
+/// keeps it without the model), else the first, else one added around the pads.
+pub(super) fn carrier(fp: &mut pcb::Footprint) -> usize {
     if fp.bodies.is_empty() {
         let r = pad_box(fp);
         let outline = if r.is_empty() { vec![] } else { corners(r) };
         fp.bodies.push(pcb::Body { model: None, layer: pcb::Layer::Mechanical(13), outline, standoff: 0, height: 0, params: vec![], placement: None, origin: None });
     }
-    fp.bodies[at].model = Some(id);
+    fp.bodies.iter().position(|b| b.placement.is_some()).unwrap_or(0)
 }
 
 /// Give a freshly generated footprint a body, as Altium's footprint wizards do: the outline of
