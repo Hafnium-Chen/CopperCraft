@@ -6,7 +6,7 @@ use std::sync::Arc;
 use cad_mesh::Mesh;
 use cad_values::Vec3;
 use coppercraft_geom::{Rect, pt};
-use coppercraft_model::pcb::{self, Component, Kind, Layer};
+use coppercraft_model::pcb::{self, Component, Kind};
 use solidcraft_viewport::Rgb;
 
 use crate::geo::{self, Builder, mm};

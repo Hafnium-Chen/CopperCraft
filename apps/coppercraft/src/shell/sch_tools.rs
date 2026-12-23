@@ -181,6 +181,7 @@ fn port_width(name: &str) -> Coord {
 }
 
 /// "SIG1" -> "SIG2", "D" -> "D1": the next name after one is placed, as Altium increments them.
+#[cfg(test)]
 pub(super) fn next_name(s: &str) -> String {
     next_name_by(s, 1)
 }
