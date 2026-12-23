@@ -194,6 +194,13 @@ fn find(s: &Session, w: &Which) -> Result<Entry> {
     }))
 }
 
+/// A library part with the footprint `name` that `library` holds, or a stand-in when none has it.
+pub(super) fn in_library(s: &Session, name: &str, library: &str) -> Result<Part> {
+    let e = find(s, &Which { footprint: name.into(), library: Some(library.into()), part: None })?;
+    let from = e.parts.iter().rev().filter_map(|id| s.library.get(id)).find(|p| p.footprint == e.footprint);
+    Ok(from.cloned().unwrap_or_else(|| stand_in(e.footprint)))
+}
+
 /// The library file an entry is changed in.
 fn file_of(e: &Entry) -> Result<PathBuf> {
     if e.built_in() {

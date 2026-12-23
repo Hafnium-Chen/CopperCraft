@@ -340,3 +340,46 @@ fn a_copy_for_one_part_can_take_the_edits_of_the_open_footprint() {
     run(&mut b.s, "part.save", json!({"part": "A"}));
     assert_eq!((pads(&b.s.library.get("A").unwrap().footprint), pads(&b.s.library.get("B").unwrap().footprint)), (3, 2));
 }
+
+#[test]
+fn a_part_that_is_not_open_is_linked_in_its_library() {
+    let mut b = Bench::new("closed");
+    b.footprint("LAND");
+    b.part("A", "RES-0603");
+    let out = run(&mut b.s, "part.footprint.use", json!({"part": "a", "from": "LAND", "library": "Project"}));
+    assert!(out["path"].as_str().unwrap().ends_with("t.cclib"), "{out}");
+    assert!(b.s.editing.is_empty());
+    assert_eq!((b.lib().parts[0].footprint.name.as_str(), b.lib().footprints.len()), ("LAND", 0), "linked, not copied");
+    assert_eq!(b.s.library.get("A").unwrap().footprint.name, "LAND");
+    // No footprint: LAND stays in the library, on its own again.
+    let out = run(&mut b.s, "part.footprint.use", json!({"part": "A", "from": ""}));
+    assert_eq!((&out["left_in_library"], out.get("warnings")), (&json!("LAND"), None), "{out}");
+    assert!(b.s.library.get("A").unwrap().symbol_only());
+    has(&refused(&mut b.s, "part.footprint.use", json!({"part": "RES-0603", "from": "LAND"})), &["RES-0603", "built in", "part.open"]);
+    has(&refused(&mut b.s, "part.footprint.use", json!({"part": "NOPE", "from": "LAND"})), &["NOPE"]);
+    assert!(b.s.editing.is_empty());
+}
+
+#[test]
+fn the_library_says_which_of_two_with_one_name_is_meant() {
+    let mut b = Bench::new("which");
+    b.footprint("LAND");
+    let mut other = b.lib();
+    other.footprints[0].items.truncate(1);
+    let team = b.dir.join("team.cclib");
+    cclib::write(&team, &[], &other.footprints).unwrap();
+    run(&mut b.s, "library.add", json!({"path": team}));
+    b.part("A", "RES-0603");
+    b.place("A", "U1", "2000mil");
+    let listed = run(&mut b.s, "footprint.list", json!({"query": "LAND"}));
+    let libraries: Vec<&str> = listed["footprints"].as_array().unwrap().iter().map(|f| f["library"].as_str().unwrap()).collect();
+    assert_eq!(libraries.len(), 2, "{listed}");
+    let team = *libraries.iter().find(|l| **l != "Project").unwrap();
+    // The part's own library has another LAND, which linking must not replace.
+    has(&refused(&mut b.s, "part.footprint.use", json!({"part": "A", "from": "LAND", "library": team})), &["LAND", "footprint.rename"]);
+    // The sheet keeps the name, which means the project's own.
+    has(&refused(&mut b.s, "sch.tools.footprint_manager.set", json!({"designators": ["U1"], "footprint": "LAND", "library": team})), &["LAND", "footprint.rename"]);
+    run(&mut b.s, "sch.tools.footprint_manager.set", json!({"designators": ["U1"], "footprint": "LAND", "library": "Project"}));
+    run(&mut b.s, "part.footprint.use", json!({"part": "A", "from": "LAND", "library": "Project"}));
+    assert_eq!(pads(&b.s.library.get("A").unwrap().footprint), 2);
+}

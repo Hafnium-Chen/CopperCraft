@@ -117,7 +117,7 @@ cmd!(FOOTPRINT_MANAGER, "sch.tools.footprint_manager", "Footprint Manager", "The
         Ok(json!({"count": rows.len(), "missing": missing, "rows": rows}))
     });
 
-fn selected_footprint_parts<'a>(s: &'a Session, designators: &[String]) -> Result<Vec<(&'a sch::Component, BTreeSet<&'a str>)>> {
+pub(super) fn selected_footprint_parts<'a>(s: &'a Session, designators: &[String]) -> Result<Vec<(&'a sch::Component, BTreeSet<&'a str>)>> {
     if designators.is_empty() {
         return Err(Error::Refused("give `designators`, the components to change or find footprints for".into()));
     }
@@ -185,14 +185,22 @@ cmd!(FOOTPRINT_CANDIDATES, "sch.tools.footprint_manager.candidates", "Footprints
         Ok(json!({"count": footprints.len(), "pins": pins, "footprints": footprints}))
     });
 
-cmd!(FOOTPRINT_SET, "sch.tools.footprint_manager.set", "Set Footprint", "Give components a footprint from the library: `footprint` is a library part id or a footprint name (library.search finds both; a name is refused, naming the parts, when footprints with different pads have it), for the parts named in `designators` (every unit of each). Parts already on a board take the new footprint there too. Refuses a footprint with different pad numbers from the pins of any selected component, naming them. A footprint other than the part's own marks the component Unverified.", edits: true,
+cmd!(FOOTPRINT_SET, "sch.tools.footprint_manager.set", "Set Footprint", "Give components a footprint from the library: `footprint` is a library part id or a footprint name (library.search finds both; a name is refused, naming the parts, when footprints with different pads have it; `library`, as footprint.list gives it, says which is meant), for the parts named in `designators` (every unit of each). Parts already on a board take the new footprint there too. Refuses a footprint with different pad numbers from the pins of any selected component, naming them. A footprint other than the part's own marks the component Unverified.", edits: true,
     example: json!({"designators": ["R1"], "footprint": "RES-0603"}),
     run: |s, v| {
         #[derive(Deserialize)]
-        struct A { designators: Vec<String>, footprint: String }
+        struct A { designators: Vec<String>, footprint: String, library: Option<String> }
         let a: A = params("sch.tools.footprint_manager.set", v)?;
         let want = a.footprint.trim();
-        let part = super::footprint::one(s, want)?.filter(|p| !p.symbol_only()).cloned()
+        let from = match &a.library {
+            Some(l) => Some(super::footprint::in_library(s, want, l)?),
+            None => super::footprint::one(s, want)?.cloned(),
+        };
+        // The sheet keeps the name alone, which can mean another library's footprint.
+        if let Some(p) = &from && s.footprint_source(&p.id).is_some_and(|q| q.footprint != p.footprint) {
+            return Err(Error::Refused(format!("the project would take another footprint named {}, as more than one library has the name. Rename one of them first (footprint.rename {{\"footprint\": \"{}\", \"library\": its library, \"to\": a new name}})", p.footprint.name, p.footprint.name)));
+        }
+        let part = from.filter(|p| !p.symbol_only())
             .ok_or_else(|| Error::Refused(format!("no library has a footprint `{want}`; find one with library.search or make it with library.create_part")))?;
         let name = part.footprint.name.clone();
         let pads = footprint_pads(&part.footprint);
