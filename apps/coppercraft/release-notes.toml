@@ -24,6 +24,14 @@ title = "Drag your way"
 about = "Two-click tools also draw by dragging. Hold Ctrl (Cmd on a Mac) while you drag on a board or footprint to leave the grid."
 
 [[release.item]]
+title = "Resize and turn on the sheet"
+about = "Drag the edges and corners of sheet symbols, boxes, notes and images, and connected wires follow. Parts and sheet symbols now turn and flip about their middle."
+
+[[release.item]]
+title = "An icon for every tool"
+about = "Each tool in the bar has its own icon, and the button shows the tool it will start."
+
+[[release.item]]
 title = "A proper test point symbol"
 about = "Test points are a small circle on one pin instead of a chip body."
 
