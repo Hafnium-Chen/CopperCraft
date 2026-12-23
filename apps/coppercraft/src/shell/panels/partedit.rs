@@ -598,6 +598,7 @@ impl Shell {
         let Some((part, symbol)) = self.pe_active() else { return false };
         self.pn.pe.enter(&part.id, symbol);
         let (rect, resp) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
+        crate::shell::focus::take_keyboard(&resp);
         let doc = &mut self.docs[self.active];
         if doc.fit.take().is_some() {
             let sym = unit_symbol(&part, self.pn.pe.unit);
