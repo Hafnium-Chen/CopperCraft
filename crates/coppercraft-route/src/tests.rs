@@ -195,7 +195,7 @@ fn each_layer_keeps_the_width_its_rule_gives() {
         pd.layer = Layer::MultiLayer;
         pd.hole = Some(pcb::Hole { diameter: mm(0.5), slot: None, plated: true });
     }
-    for r in b.rules.iter_mut().filter(|r| r.is_kind(&RuleKind::Width)) {
+    for r in b.rules.iter_mut().filter(|r| r.kind() == RuleKind::Width) {
         r.set_scope1("OnLayer('Top Layer')");
     }
     let mut bottom = Rule::new(RuleKind::Width, "Bottom width", 2);
