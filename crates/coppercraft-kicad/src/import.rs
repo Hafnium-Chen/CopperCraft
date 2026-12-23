@@ -385,6 +385,60 @@ fn track_loop(ids: &mut Ids, out: &mut Vec<Item>, layer: Layer, pts: &[Point], w
     }
 }
 
+/// The footprint's own mask and paste margins, which its pads take unless they set their own.
+/// Its other overrides have no equivalent in a footprint here and are warned about.
+fn footprint_margins(root: &Node, warnings: &mut Vec<String>) -> pcb::Expansion {
+    let value = |n: &str| child_text(root, n).and_then(|s| s.parse::<f64>().ok()).filter(|v| *v != 0.0);
+    if let Some(r) = value("solder_paste_margin_ratio").or(value("solder_paste_ratio")) {
+        warnings.push(format!("the footprint's paste margin as a ratio ({}%) was dropped; set the paste expansion of its pads in the footprint editor", r * 100.0));
+    }
+    if let Some(c) = value("clearance") {
+        warnings.push(format!("the footprint's own clearance ({c} mm) was dropped; add a clearance rule for the part on your board"));
+    }
+    pcb::Expansion { mask: value("solder_mask_margin").map(mm), paste: value("solder_paste_margin").map(mm) }
+}
+
+/// A rule area (keepout zone) of the footprint: a keepout where it forbids tracks, a pour cutout
+/// where it forbids only pours. What cannot be kept is warned about.
+fn rule_area(c: &Node, ids: &mut Ids, items: &mut Vec<Item>, warnings: &mut Vec<String>) {
+    let Some(k) = c.find("keepout") else {
+        warnings.push("a copper zone in the footprint was dropped; draw it as a polygon pour on your board".into());
+        return;
+    };
+    let no = |what: &str| child_text(k, what) == Some("not_allowed");
+    let kind = if no("tracks") {
+        RegionKind::KeepOut
+    } else if no("copperpour") {
+        RegionKind::Cutout
+    } else {
+        warnings.push("a rule area that keeps out only vias, pads or footprints was dropped; draw a keepout in the footprint editor if the part needs one".into());
+        return;
+    };
+    let names: Vec<&str> = match c.find("layers").or(c.find("layer")) {
+        Some(Node::List(v)) => v.iter().skip(1).filter_map(Node::text).collect(),
+        _ => vec![],
+    };
+    let on = |side: &str| names.iter().any(|l| l.strip_suffix(".Cu").is_some_and(|p| p == side || p == "*" || p == "F&B"));
+    let layer = match (on("F"), on("B")) {
+        (true, true) if kind == RegionKind::KeepOut => Layer::KeepOut,
+        (true, true) => Layer::MultiLayer,
+        (true, false) => Layer::Copper(0),
+        // As for a pad on the back only: no footprint layer is the bottom of every board.
+        _ => {
+            warnings.push("a rule area that is not on the front copper was dropped; draw it in the footprint editor on your board's layer".into());
+            return;
+        }
+    };
+    let outline: Vec<Point> = c.find("polygon").map(xy_list).unwrap_or_default().into_iter().map(fp).collect();
+    if outline.len() < 3 {
+        return;
+    }
+    if kind == RegionKind::KeepOut && !(no("vias") && no("pads") && no("copperpour")) {
+        warnings.push("a rule area that keeps out tracks was imported as a keepout for all copper (tracks, vias, pads and pours)".into());
+    }
+    items.push(ids.item(Kind::Region { layer, polygon: Polygon { outline, holes: vec![] }, kind }));
+}
+
 pub fn parse_footprint(text: &str) -> Result<ParsedFootprint, String> {
     let root = sexpr::parse(text).map_err(|e| format!("not a KiCad footprint: {e}"))?;
     if !matches!(root.head(), Some("footprint" | "module")) {
@@ -396,13 +450,15 @@ pub fn parse_footprint(text: &str) -> Result<ParsedFootprint, String> {
     let mut ignored = 0usize;
     let mut texts = 0usize;
     let mut model3d = String::new();
+    let margins = footprint_margins(&root, &mut warnings);
     let Node::List(children) = &root else { unreachable!() };
     for c in children {
         let Some(h) = c.head() else { continue };
         let layer = c.find("layer").and_then(|l| l.arg(0)).and_then(layer_of);
         let w = width_of(c);
         match h {
-            "pad" => pad(c, &mut ids, &mut items, &mut warnings),
+            "pad" => pad(c, margins, &mut ids, &mut items, &mut warnings),
+            "zone" => rule_area(c, &mut ids, &mut items, &mut warnings),
             "model" if model3d.is_empty() => model3d = c.arg(0).unwrap_or("").to_string(),
             "fp_text" if c.arg(0) == Some("user") => texts += 1,
             "fp_line" | "fp_rect" | "fp_circle" | "fp_arc" | "fp_poly" | "fp_curve" => {
@@ -478,7 +534,8 @@ pub fn parse_footprint(text: &str) -> Result<ParsedFootprint, String> {
     Ok(ParsedFootprint { footprint, model3d, warnings })
 }
 
-fn pad(c: &Node, ids: &mut Ids, items: &mut Vec<Item>, warnings: &mut Vec<String>) {
+/// One pad. `footprint` holds the footprint's own margins, which the pad's own replace.
+fn pad(c: &Node, footprint: pcb::Expansion, ids: &mut Ids, items: &mut Vec<Item>, warnings: &mut Vec<String>) {
     let (kind, shape_name) = (c.arg(1).unwrap_or("smd"), c.arg(2).unwrap_or("rect"));
     let at = c.find("at").map_or((0.0, 0.0, 0.0), |a| (num(a, 0), num(a, 1), num(a, 2)));
     let size = p2(c, "size");
@@ -533,7 +590,10 @@ fn pad(c: &Node, ids: &mut Ids, items: &mut Vec<Item>, warnings: &mut Vec<String
     }
     let angle = norm(at.2 + if turned { 90.0 } else { 0.0 });
     let margin = |n: &str| child_text(c, n).and_then(|s| s.parse::<f64>().ok()).map(mm);
-    let mut expansion = pcb::Expansion { mask: margin("solder_mask_margin"), paste: margin("solder_paste_margin") };
+    let mut expansion = pcb::Expansion { mask: margin("solder_mask_margin").or(footprint.mask), paste: margin("solder_paste_margin").or(footprint.paste) };
+    if child_text(c, "solder_paste_margin_ratio").and_then(|s| s.parse::<f64>().ok()).is_some_and(|r| r != 0.0) {
+        warnings.push(format!("pad {} has a paste margin as a ratio, which was dropped; set its paste expansion in the footprint editor", c.arg(0).unwrap_or("")));
+    }
     if c.find("drill").and_then(|d| d.find("offset")).is_some() {
         warnings.push(format!("pad {} has an offset drill; the hole was centred", c.arg(0).unwrap_or("")));
     }

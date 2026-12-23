@@ -699,6 +699,30 @@ fn add<T: From<coppercraft_model::pcb::Item>>(items: &mut Vec<T>, kind: coppercr
     items.push(coppercraft_model::pcb::Item { id: coppercraft_model::Id(u64::MAX - items.len() as u64), origin: None, net: None, kind }.into());
 }
 
+/// A cutout held by a footprint is cut from the board on the fabrication and assembly drawings,
+/// as one drawn on the board is.
+#[test]
+fn a_footprint_cutout_is_drawn_on_the_fab_and_assembly_pdfs() {
+    use coppercraft_geom::{Polygon, mm, pt};
+    use coppercraft_model::pcb::{Edge, Kind, Layer, RegionKind};
+    let plain = led_project();
+    let local = vec![pt(mm(-0.2), mm(-0.2)), pt(mm(0.2), mm(-0.2)), pt(mm(0.2), mm(0.2)), pt(mm(-0.2), mm(0.2))];
+    let xf = plain.boards[0].components[0].placement.xf();
+    let placed: Vec<_> = local.iter().map(|q| xf.apply(*q)).collect();
+    let mut in_part = plain.clone();
+    add(&mut in_part.boards[0].components[0].footprint.items, Kind::Region { layer: Layer::MultiLayer, polygon: Polygon::new(local), kind: RegionKind::BoardCutout });
+    let mut on_board = plain.clone();
+    on_board.boards[0].cutouts.push((0..4).map(|i| Edge::Line { a: placed[i], b: placed[(i + 1) % 4] }).collect());
+    let fab = |p: &coppercraft_model::Project| crate::pdfs::fab_drawing(p, 0, "2026-12-23").unwrap();
+    let assembly = |p: &coppercraft_model::Project| crate::pdfs::assembly(p, 0, None, "2026-12-23", &mut vec![]).unwrap();
+    let strokes = |pdf: &[u8]| coppercraft_render::pdf::text(pdf).matches(" S Q\n").count();
+    for (name, draw) in [("fab drawing", &fab as &dyn Fn(&coppercraft_model::Project) -> Vec<u8>), ("assembly drawing", &assembly)] {
+        let (none, part, board) = (strokes(&draw(&plain)), strokes(&draw(&in_part)), strokes(&draw(&on_board)));
+        assert!(part > none, "{name}: the footprint's cutout is not drawn ({part} strokes, {none} without it)");
+        assert_eq!(part, board, "{name}: drawn as a cutout on the board is");
+    }
+}
+
 #[test]
 fn ipc2581_has_cutouts_drawn_as_regions() {
     use coppercraft_geom::{Polygon, mm, pt};

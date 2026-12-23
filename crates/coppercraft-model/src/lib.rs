@@ -5,6 +5,7 @@
 use serde::{Deserialize, Serialize};
 
 pub mod copper;
+pub mod date;
 pub mod dimension;
 pub mod expansion;
 pub mod file;

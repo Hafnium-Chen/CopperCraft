@@ -36,42 +36,7 @@ pub(crate) fn now_parts() -> (String, String) {
     (format!("{}/{}/{}", &d[8..10], &d[5..7], &d[2..4]), format!("{:02}:{:02}", secs % 86400 / 3600, secs % 3600 / 60))
 }
 
-/// Today's date as `YYYY-MM-DD` on the user's clock (local time, as Altium dates its reports).
-/// The system `date` knows the time zone; where it is missing the UTC date stands in. Asked once a
-/// minute at most, as the app asks every frame.
-pub fn today() -> String {
-    use std::sync::Mutex;
-    use std::time::{Duration, Instant};
-    static CACHE: Mutex<Option<(Instant, String)>> = Mutex::new(None);
-    let mut c = CACHE.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some((_, d)) = c.as_ref().filter(|(at, _)| at.elapsed() < Duration::from_secs(60)) {
-        return d.clone();
-    }
-    let local = std::process::Command::new("date").arg("+%Y-%m-%d").output().ok().filter(|o| o.status.success()).and_then(|o| String::from_utf8(o.stdout).ok()).map(|s| s.trim().to_string()).filter(|s| s.len() == 10 && s.as_bytes()[4] == b'-' && s.as_bytes()[7] == b'-');
-    let d = local.unwrap_or_else(utc_today);
-    *c = Some((Instant::now(), d.clone()));
-    d
-}
-
-/// Today's date as `YYYY-MM-DD` (UTC).
-fn utc_today() -> String {
-    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-    date_from_epoch_days((secs / 86400) as i64)
-}
-
-/// Format a calendar day relative to the Unix epoch as `YYYY-MM-DD`.
-pub fn date_from_epoch_days(days: i64) -> String {
-    let z = i128::from(days) + 719468;
-    let era = z.div_euclid(146097);
-    let doe = z.rem_euclid(146097);
-    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let y = yoe + era * 400 + i128::from(m <= 2);
-    format!("{y:04}-{m:02}-{d:02}")
-}
+pub use coppercraft_model::date::{date_from_epoch_days, today};
 
 fn clean(s: &str) -> String {
     s.chars().map(|c| if c.is_alphanumeric() || "-_.".contains(c) { c } else { '_' }).collect()
