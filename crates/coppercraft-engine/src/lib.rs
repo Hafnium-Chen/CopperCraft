@@ -13,6 +13,7 @@ mod messages;
 pub mod autosave;
 pub mod commands;
 pub mod sch_snap;
+mod turn;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -64,8 +65,9 @@ pub struct Session {
     project_replacement: u64,
     pub path: Option<std::path::PathBuf>,
     pub selection: Vec<Sel>,
-    undo: VecDeque<(String, Project, Vec<coppercraft_parts::Part>)>,
-    redo: Vec<(String, Project, Vec<coppercraft_parts::Part>)>,
+    undo: VecDeque<turn::Step>,
+    redo: Vec<turn::Step>,
+    turn: turn::Turn,
     /// Changes since the last save.
     pub dirty: bool,
     /// Counts every change to the project (commands, undo, redo), for autosave.
@@ -84,6 +86,11 @@ pub struct Session {
     /// The .cclib file each part opened by path came from (part.save writes it back there). Never
     /// the project's own library, which changes with Save As: see `record_part_file`.
     pub part_files: std::collections::HashMap<String, std::path::PathBuf>,
+    /// The footprints of the loaded library files that no part names (`footprint.*` commands).
+    pub footprints: Vec<commands::footprint::Alone>,
+    /// What each open footprint (`footprint.open`) was when it was opened or last saved, by its
+    /// id in `editing`; None for one that no library has yet.
+    pub(crate) footprint_base: std::collections::HashMap<String, Option<coppercraft_model::pcb::Footprint>>,
     /// Editable copies of built-in parts made by part.open: copy id -> built-in id.
     pub(crate) copied_from: std::collections::HashMap<String, String>,
     /// Parts that came from a pinned library: part id -> (library name, its .cclib file in the checkout).
@@ -123,7 +130,7 @@ impl Default for Session {
 
 impl Session {
     pub fn new(project: Project) -> Session {
-        let mut s = Session { project, document_baseline: None, project_generation: 0, project_replacement: 0, path: None, selection: vec![], undo: VecDeque::new(), redo: vec![], dirty: false, edits: 0, registry: commands::all(), library: coppercraft_parts::Library::default(), project_parts: vec![], seen_parts: Default::default(), editing: vec![], part_files: Default::default(), copied_from: Default::default(), pinned: Default::default(), cache: library_cache(), supplier_cache: library_cache().with_file_name("supplier-search"), supplier_fixture: None, altium_source: None, follow_pours: false, device_sheet_folders: vec![] };
+        let mut s = Session { project, document_baseline: None, project_generation: 0, project_replacement: 0, path: None, selection: vec![], undo: VecDeque::new(), redo: vec![], turn: Default::default(), dirty: false, edits: 0, registry: commands::all(), library: coppercraft_parts::Library::default(), project_parts: vec![], seen_parts: Default::default(), editing: vec![], part_files: Default::default(), footprints: vec![], footprint_base: Default::default(), copied_from: Default::default(), pinned: Default::default(), cache: library_cache(), supplier_cache: library_cache().with_file_name("supplier-search"), supplier_fixture: None, altium_source: None, follow_pours: false, device_sheet_folders: vec![] };
         s.refresh_stamp();
         s
     }
@@ -150,6 +157,8 @@ impl Session {
         // Only parts still open keep the file they save to.
         let editing = &self.editing;
         self.part_files.retain(|id, _| editing.iter().any(|p| p.id == *id));
+        self.footprint_base.retain(|id, _| editing.iter().any(|p| p.id == *id));
+        self.footprints.clear();
         self.seen_parts.clear();
         self.load_project_parts();
         self.selection.clear();
@@ -226,8 +235,14 @@ impl Session {
         } else {
             vec![]
         };
+        let held_footprints: Vec<commands::footprint::Alone> = if self.path.is_none() {
+            self.footprints.iter().filter(|f| self.uses_part(&f.part.id)).map(|f| commands::footprint::Alone { library: "Project".into(), file: None, part: f.part.clone() }).collect()
+        } else {
+            vec![]
+        };
         self.library.parts.truncate(self.library.base);
         self.project_parts.clear();
+        self.footprints.clear();
         // An unsaved project has no folder: only libraries listed by an absolute path (or url) load.
         let dir = self.path.as_ref().map(|p| coppercraft_model::file::locate(p).unwrap_or_else(|_| p.clone())).and_then(|f| f.parent().map(std::path::Path::to_path_buf));
         let own = self.project_lib_path();
@@ -247,8 +262,9 @@ impl Session {
                 if Some(&at) == own.as_ref() || !at.is_file() {
                     continue;
                 }
-                if let Ok(parts) = coppercraft_parts::cclib::load(&at) {
-                    for p in parts.into_iter().filter(|p| !builtin.contains(p)) {
+                if let Ok(found) = coppercraft_parts::cclib::read(&at) {
+                    self.footprints.extend(found.footprints.into_iter().map(|f| commands::footprint::Alone::new(&pin.name, Some(at.clone()), f)));
+                    for p in found.parts.into_iter().filter(|p| !builtin.contains(p)) {
                         self.pinned.insert(p.id.clone(), (pin.name.clone(), at.clone()));
                         self.library.parts.push(p);
                     }
@@ -256,8 +272,9 @@ impl Session {
             }
         }
         if let Some(own) = own.filter(|f| f.is_file())
-            && let Ok(parts) = coppercraft_parts::cclib::load(&own)
+            && let Ok(coppercraft_parts::cclib::Contents { parts, footprints }) = coppercraft_parts::cclib::read(&own)
         {
+            self.footprints.extend(footprints.into_iter().map(|f| commands::footprint::Alone::new("Project", Some(own.clone()), f)));
             // A part identical to a built-in stays the built-in (its trust is fixed in the program).
             // A part of the same id in a pinned library that is checked out wins: the project's copy is only a record of what it used.
             let pinned = &self.pinned;
@@ -274,6 +291,11 @@ impl Session {
         for p in held {
             if self.library.get(&p.id).is_none() {
                 self.add_project_part(p);
+            }
+        }
+        for f in held_footprints {
+            if self.footprint_source(&f.part.id).is_none() {
+                self.footprints.push(f);
             }
         }
     }
@@ -328,11 +350,32 @@ impl Session {
     /// Returns the file written.
     pub fn write_project_lib(&mut self) -> Result<Option<std::path::PathBuf>> {
         let Some(path) = self.project_lib_path() else { return Ok(None) };
-        let Some((parts, mine)) = self.project_lib_parts(&path)? else { return Ok(None) };
-        let text = coppercraft_parts::cclib::to_text(&parts);
-        if std::fs::read_to_string(&path).ok().as_deref() != Some(text.as_str()) {
-            coppercraft_parts::cclib::save(&path, &parts).map_err(|e| Error::Refused(format!("cannot write {}: {e}", path.display())))?;
+        let known = |name: &str, parts: &[coppercraft_parts::Part], alone: &[coppercraft_model::pcb::Footprint]| parts.iter().map(|p| &p.footprint).chain(alone).any(|f| f.name.eq_ignore_ascii_case(name));
+        let listed = self.project_lib_parts(&path)?;
+        let on_file = match coppercraft_parts::cclib::read(&path) {
+            Ok(c) => c,
+            // Never written over: with parts to save, this was refused above.
+            Err(_) if path.exists() => return Ok(None),
+            Err(_) => Default::default(),
+        };
+        let found = on_file.footprints.len();
+        let mut footprints = on_file.footprints;
+        // A footprint chosen on a sheet, that no part names, goes along as the parts used do.
+        for f in self.chosen_footprints() {
+            if !known(&f.name, listed.as_ref().map_or(&on_file.parts, |l| &l.0), &footprints) {
+                footprints.push(f);
+            }
         }
+        let (parts, mine) = match listed {
+            Some(l) => l,
+            None if footprints.len() > found => (on_file.parts, vec![]),
+            None => return Ok(None),
+        };
+        let text = coppercraft_parts::cclib::text_with(&parts, &footprints);
+        if std::fs::read_to_string(&path).ok().as_deref() != Some(text.as_str()) {
+            coppercraft_parts::cclib::write(&path, &parts, &footprints).map_err(|e| Error::Refused(format!("cannot write {}: {e}", path.display())))?;
+        }
+        self.set_project_footprints(&path);
         self.seen_parts.extend(mine.into_iter().map(|id| (path.clone(), id)));
         let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
         if !self.project.libraries.iter().any(|l| l.url.is_empty() && l.path == name) {
@@ -385,10 +428,7 @@ impl Session {
                     commands::variants::after_edit(&before, &mut self.project, &mut v);
                 }
                 if self.project != before || self.editing != parts {
-                    if self.undo.len() == UNDO_LIMIT {
-                        self.undo.pop_front();
-                    }
-                    self.undo.push_back((cmd.title.to_string(), before, parts));
+                    self.push_undo((cmd.title.to_string(), before, parts, self.turn.running));
                     self.redo.clear();
                     self.dirty = true;
                     self.edits += 1;
@@ -436,28 +476,28 @@ impl Session {
     }
 
     pub fn undo(&mut self) -> Option<String> {
-        let (title, mut before, parts) = self.undo.pop_back()?;
+        let (title, mut before, parts, own) = self.undo.pop_back()?;
         (before.stamp, before.templates) = (self.project.stamp.clone(), self.project.templates.clone());
         let now = (std::mem::replace(&mut self.project, before), std::mem::replace(&mut self.editing, parts));
         self.project_generation = self.project_generation.wrapping_add(1);
         if self.project.libraries != now.0.libraries {
             self.load_project_parts();
         }
-        self.redo.push((title.clone(), now.0, now.1));
+        self.redo.push((title.clone(), now.0, now.1, own));
         self.dirty = true;
         self.edits += 1;
         Some(title)
     }
 
     pub fn redo(&mut self) -> Option<String> {
-        let (title, mut after, parts) = self.redo.pop()?;
+        let (title, mut after, parts, own) = self.redo.pop()?;
         (after.stamp, after.templates) = (self.project.stamp.clone(), self.project.templates.clone());
         let now = (std::mem::replace(&mut self.project, after), std::mem::replace(&mut self.editing, parts));
         self.project_generation = self.project_generation.wrapping_add(1);
         if self.project.libraries != now.0.libraries {
             self.load_project_parts();
         }
-        self.undo.push_back((title.clone(), now.0, now.1));
+        self.undo.push_back((title.clone(), now.0, now.1, own));
         self.dirty = true;
         self.edits += 1;
         Some(title)

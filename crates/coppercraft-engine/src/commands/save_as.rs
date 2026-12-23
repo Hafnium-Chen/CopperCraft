@@ -123,6 +123,13 @@ cmd!(PROJECT_SAVE_AS, "project.save_as", "Save Project As", "Save the project un
         }
         s.path = Some(path.clone());
         super::save_project_lib(s, &path)?;
+        // The library's footprints that no part names come along too.
+        if let (Some(old), Some(new)) = (&old_lib, s.project_lib_path())
+            && *old != new
+        {
+            let alone = coppercraft_parts::cclib::read(old).unwrap_or_default().footprints;
+            super::footprint::add_to(&new, alone)?;
+        }
         s.load_project_parts();
         let repo = vcs::ensure_repo(&path)?;
         crate::autosave::clear(old.as_deref());

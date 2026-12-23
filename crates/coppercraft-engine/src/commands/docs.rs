@@ -3,7 +3,7 @@
 //! panel does.
 
 use super::{Len, board_mut};
-use crate::{Command, Error, Result, Session, params};
+use crate::{Command, Error, Result, params};
 use coppercraft_model::{Param, pcb, sch};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -61,7 +61,7 @@ fn index<'a>(v: &Value, names: impl Iterator<Item = &'a str>, what: &str) -> Res
     found.ok_or_else(|| Error::Refused(format!("no {what} {v} (the project has {}: {})", names.len(), names.join(", "))))
 }
 
-cmd!(PCB_COMPONENT_SET, "pcb.component.set", "Component Properties", "Set a board component's properties by `designator`: `new_designator` (also renames the schematic part, so the two stay linked), `comment`, `footprint` (a library part id or footprint name; pad nets carry over by pad number), `locked`, `layer` (\"top\" or \"bottom\"), `rotation` in degrees, and `x`, `y`.", edits: true,
+cmd!(PCB_COMPONENT_SET, "pcb.component.set", "Component Properties", "Set a board component's properties by `designator`: `new_designator` (also renames the schematic part, so the two stay linked), `comment`, `footprint` (a library part id, or a footprint name, refused when footprints with different pads have it; pad nets carry over by pad number), `locked`, `layer` (\"top\" or \"bottom\"), `rotation` in degrees, and `x`, `y`.", edits: true,
     example: json!({"board": 0, "designator": "R1", "new_designator": "R10", "comment": "10k", "rotation": 90, "x": "20mm", "y": "15mm", "locked": true}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -81,7 +81,7 @@ cmd!(PCB_COMPONENT_SET, "pcb.component.set", "Component Properties", "Set a boar
         let (mut warning, mut has_model) = (None, false);
         let fp = match &a.footprint {
             Some(f) => {
-                let part = footprint_part(s, f).cloned().ok_or_else(|| Error::Refused(format!("no footprint or part `{f}` in the library (try library.search)")))?;
+                let part = super::footprint::one(s, f)?.cloned().ok_or_else(|| Error::Refused(format!("no footprint or part `{f}` in the library (try library.search)")))?;
                 let (fp, w) = super::part_3d::footprint_with_model(s, &part);
                 (warning, has_model) = (w, !part.model3d.is_empty());
                 Some(fp)
@@ -194,11 +194,6 @@ cmd!(PCB_COMPONENT_SET, "pcb.component.set", "Component Properties", "Set a boar
         }
         Ok(json!({"component": out, "schematic_renamed": renamed}))
     });
-
-/// A library footprint by part id, or by footprint name.
-pub(super) fn footprint_part<'a>(s: &'a Session, name: &str) -> Option<&'a coppercraft_parts::Part> {
-    s.library.get(name).or_else(|| s.library.parts.iter().rev().find(|p| p.footprint.name.eq_ignore_ascii_case(name)))
-}
 
 /// Swap the footprint, keeping each pad's net by pad number and the designator text. Reloading
 /// the same footprint keeps the board's designator and comment texts as they are: however many

@@ -9,6 +9,10 @@
 //! happens only here. Footprints are shared by name (`R_0603_1608Metric`); a footprint of the
 //! same name with different geometry (a part that was edited alone) gets `name~<hash>` for its
 //! id. Symbols are shared when identical and take the smallest part id that uses them.
+//!
+//! A footprint line may stand alone: a footprint belongs to the library, not to a part, so one
+//! that no part names is kept. [`read`] gives those beside the parts, and [`save`] and
+//! [`merge_into`], which are only told about parts, keep the ones the file has.
 
 use crate::{Error, Part};
 use coppercraft_model::pcb::Footprint;
@@ -60,8 +64,28 @@ impl Interner {
     }
 }
 
+/// What a library file holds.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Contents {
+    pub parts: Vec<Part>,
+    /// The footprints no part names.
+    pub footprints: Vec<Footprint>,
+}
+
+impl Contents {
+    /// Every footprint in the file, once for each part that names it and once for each that stands alone.
+    pub fn all_footprints(&self) -> impl Iterator<Item = &Footprint> {
+        self.parts.iter().map(|p| &p.footprint).chain(&self.footprints)
+    }
+}
+
 /// The text of a library holding `parts` (sorted by id; a later part replaces an earlier one with the same id).
 pub fn to_text(parts: &[Part]) -> String {
+    text_with(parts, &[])
+}
+
+/// The text of a library holding `parts`, and `footprints` whether or not a part names them.
+pub fn text_with(parts: &[Part], footprints: &[Footprint]) -> String {
     let mut by_id: BTreeMap<&str, &Part> = BTreeMap::new();
     for p in parts {
         by_id.insert(p.id.as_str(), p);
@@ -77,7 +101,7 @@ pub fn to_text(parts: &[Part]) -> String {
         }
     }
     let syms = Interner::new(sym_names);
-    let fps = Interner::new(by_id.values().map(|p| (js(&p.footprint), if p.footprint.name.is_empty() { "footprint".to_string() } else { p.footprint.name.clone() })).collect());
+    let fps = Interner::new(by_id.values().map(|p| &p.footprint).chain(footprints).map(|f| (js(f), if f.name.is_empty() { "footprint".to_string() } else { f.name.clone() })).collect());
     let mut s = format!("{{\"format\":\"{FORMAT}\"}}\n");
     for (id, c) in &syms.out {
         s += &format!("{{\"symbol\":{{\"id\":{},\"symbol\":{c}}}}}\n", js(id));
@@ -104,6 +128,11 @@ fn bad(line: usize, msg: impl std::fmt::Display) -> Error {
 
 /// Read a library's text into parts, sorted by id.
 pub fn parse(text: &str) -> Result<Vec<Part>, Error> {
+    Ok(parse_all(text)?.parts)
+}
+
+/// Read a library's text: its parts, sorted by id, and the footprints no part names.
+pub fn parse_all(text: &str) -> Result<Contents, Error> {
     let mut lines = text.lines().enumerate().filter(|(_, l)| !l.trim().is_empty());
     let (_, head) = lines.next().ok_or_else(|| Error::Format { found: "an empty file".into() })?;
     let h: Value = serde_json::from_str(head)?;
@@ -131,6 +160,7 @@ pub fn parse(text: &str) -> Result<Vec<Part>, Error> {
         }
     }
     let mut parts = vec![];
+    let mut named = std::collections::BTreeSet::new();
     for (n, mut v) in raw {
         let o = v.as_object_mut().unwrap();
         let sid = o.get("symbol").and_then(Value::as_str).unwrap_or("").to_string();
@@ -148,17 +178,31 @@ pub fn parse(text: &str) -> Result<Vec<Part>, Error> {
             o.insert("units".into(), Value::Array(units));
         }
         parts.push(serde_json::from_value::<Part>(v)?);
+        named.insert(fid);
     }
     parts.sort_by(|a, b| a.id.cmp(&b.id));
-    Ok(parts)
+    // A blank footprint is what a part without one has: on its own it is nothing.
+    let footprints = fps.into_iter().filter(|(id, f)| !named.contains(id) && !f.name.is_empty()).map(|(_, f)| f).collect();
+    Ok(Contents { parts, footprints })
 }
 
 pub fn load(path: &Path) -> Result<Vec<Part>, Error> {
     parse(&std::fs::read_to_string(path)?)
 }
 
-/// Write a library file, replacing any older one (through a temporary name, so a crash leaves the old file).
+/// Read a library file: its parts and the footprints no part names.
+pub fn read(path: &Path) -> Result<Contents, Error> {
+    parse_all(&std::fs::read_to_string(path)?)
+}
+
+/// Write a library file holding `parts`, keeping the footprints of an older one that no part names.
 pub fn save(path: &Path, parts: &[Part]) -> Result<(), Error> {
+    write(path, parts, &read(path).unwrap_or_default().footprints)
+}
+
+/// Write a library file holding exactly `parts` and `footprints`, replacing any older one
+/// (through a temporary name, so a crash leaves the old file).
+pub fn write(path: &Path, parts: &[Part], footprints: &[Footprint]) -> Result<(), Error> {
     use std::io::Write;
 
     let parent = path.parent().filter(|dir| !dir.as_os_str().is_empty()).unwrap_or(Path::new("."));
@@ -166,7 +210,7 @@ pub fn save(path: &Path, parts: &[Part]) -> Result<(), Error> {
     if let Ok(metadata) = path.metadata() {
         tmp.as_file().set_permissions(metadata.permissions())?;
     }
-    tmp.write_all(to_text(parts).as_bytes())?;
+    tmp.write_all(text_with(parts, footprints).as_bytes())?;
     tmp.persist(path).map_err(|error| error.error)?;
     Ok(())
 }
@@ -267,6 +311,27 @@ mod tests {
         let after = to_text(&parts);
         assert_eq!(after.lines().count(), before.lines().count() + 1);
         assert_eq!(parse(&after).unwrap().len(), parts.len());
+    }
+
+    #[test]
+    fn a_footprint_no_part_names_stays_in_the_file() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("parts.cclib");
+        let part = lib().remove(0);
+        let alone = Footprint { name: "ALONE".into(), ..part.footprint.clone() };
+        write(&path, &[], std::slice::from_ref(&alone)).unwrap();
+        // Writers that only know about parts keep it, and saving again changes nothing.
+        merge_into(&path, [part.clone()]).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        save(&path, std::slice::from_ref(&part)).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+        let c = read(&path).unwrap();
+        assert_eq!((c.parts.len(), c.footprints), (1, vec![alone.clone()]));
+        // Once a part names it, it is that part's line, not a second one.
+        merge_into(&path, [Part { footprint: alone, ..part }]).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(text.lines().filter(|l| l.starts_with("{\"footprint\"")).count(), 1);
+        assert!(read(&path).unwrap().footprints.is_empty());
     }
 
     #[test]

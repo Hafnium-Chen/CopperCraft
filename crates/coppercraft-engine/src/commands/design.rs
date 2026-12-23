@@ -345,11 +345,14 @@ cmd!(PCB_UPDATE, "pcb.update_from_schematic", "Update PCB Document", "Bring the 
         for c in &wanted {
             // A chosen footprint is never quietly swapped for the part's own.
             let part = match super::choosefp::chosen_id(c) {
-                Some(id) => s.library.get(id).ok_or_else(|| Error::Refused(format!("{}: its footprint was chosen from library part `{id}`, which is not in the library; add the library that has it (library.add), or choose another footprint (sch.tools.footprint_manager.set)", c.designator)))?,
+                Some(id) => s.footprint_source(id).ok_or_else(|| Error::Refused(format!("{}: its footprint was chosen from library part `{id}`, which is not in the library; add the library that has it (library.add), or choose another footprint (sch.tools.footprint_manager.set)", c.designator)))?,
                 None => s.library.get(&c.lib_ref).ok_or_else(|| Error::Refused(format!("{}: part `{}` is not in the library", c.designator, c.lib_ref)))?,
             };
             parts.push(part.clone());
         }
+        // Footprint names that several footprints with different pads have.
+        let names: std::collections::HashSet<String> = parts.iter().map(|p: &coppercraft_parts::Part| p.footprint.name.to_lowercase()).collect();
+        let twins: std::collections::HashSet<String> = super::footprint::by_name(s, |n| names.contains(n)).into_iter().filter(|(_, v)| super::footprint::by_pads(v).len() > 1).map(|(n, _)| n).collect();
         let ids: Vec<coppercraft_model::Id> = wanted.iter().map(|_| s.project.new_id()).collect();
         let sheet_ids = super::channels::sheet_ids(&s.project);
         let b = board_mut(s, a.board)?;
@@ -386,9 +389,12 @@ cmd!(PCB_UPDATE, "pcb.update_from_schematic", "Update PCB Document", "Bring the 
             }
             // A replaced part is only swapped by footprint name (replace::swap_footprints), so old pads
             // can stay under the new part's name. Said on every run, as long as they differ.
-            if *on == fp.name && coppercraft_model::param(&w.params, super::replace::REPLACED).is_some() && super::libsync::footprint_changes(b, c, part).is_some_and(|d| ["pads_added", "pads_removed", "pads_changed"].iter().any(|k| d[*k].as_array().is_some_and(|a| !a.is_empty()))) {
+            if *on == fp.name && coppercraft_model::param(&w.params, super::replace::REPLACED).is_some() && super::libsync::pads_differ(b, c, part) {
                 let board = if a.board == 0 { String::new() } else { format!("\"board\": {}, ", a.board) };
                 more_warnings.push(format!("{}: its pads on the board differ from the footprint of library part {} (it was replaced, and the footprint name alone does not show which pads the board has, or they were edited on the board): to take the library's pads, losing any board edits to them, use pcb.component.set {{{board}\"designator\": \"{}\", \"footprint\": \"{}\"}}", w.designator, part.id, w.designator, part.id));
+            } else if twins.contains(&fp.name.to_lowercase()) && on.eq_ignore_ascii_case(&fp.name) && super::libsync::pads_differ(b, c, part) {
+                let board = if a.board == 0 { String::new() } else { format!("\"board\": {}, ", a.board) };
+                more_warnings.push(format!("{0} has footprint {on} on the board, but not with the pads that library part {1} has under that name, and the update leaves placed footprints alone: use pcb.component.set {{{board}\"designator\": \"{0}\", \"footprint\": \"{1}\"}} to change the board, or sch.update_from_pcb to keep the board's", w.designator, part.id));
             }
         }
         let kept: Vec<&str> = no_footprint.iter().map(String::as_str).filter(|d| b.components.iter().any(|c| c.designator == *d)).collect();

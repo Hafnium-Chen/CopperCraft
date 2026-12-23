@@ -60,6 +60,11 @@ fn same_shapes(a: &[pcb::Kind], mut b: Vec<pcb::Kind>) -> bool {
     a.len() == b.len() && a.iter().all(|x| b.iter().position(|y| y == x).map(|i| b.swap_remove(i)).is_some())
 }
 
+/// Does the board part have other pads than the library part?
+pub(super) fn pads_differ(b: &pcb::Board, c: &pcb::Component, part: &coppercraft_parts::Part) -> bool {
+    footprint_changes(b, c, part).is_some_and(|d| ["pads_added", "pads_removed", "pads_changed"].iter().any(|k| d[*k].as_array().is_some_and(|a| !a.is_empty())))
+}
+
 /// What differs between a placed footprint and the library's: pads added, removed or changed (by
 /// pad name, ignoring nets), silk and other graphics, and body outlines or heights. None when
 /// they match. Footprints are held top side up, so the side a part is on does not matter.
@@ -231,7 +236,7 @@ struct W {
     footprint: Option<String>,
 }
 
-cmd!(WHERE_USED, "library.where_used", "Where Used", "List where a library part or footprint is used in this project: the schematic components (`part`, matched by library reference, with whether each symbol is `current` against the library) and the board components (matched by footprint name or by the schematic part, with whether each footprint is `current`), plus the library parts that share the footprint. Give `part` (a part id) or `footprint` (a footprint name). Use it before editing a part, then library.update_symbols and pcb.tools.update_from_library to push the change.", edits: false,
+cmd!(WHERE_USED, "library.where_used", "Where Used", "List where a library part or footprint is used in this project: the schematic components (`part`, matched by library reference, with whether each symbol is `current` against the library) and the board components (matched by footprint name or by the schematic part, with whether each footprint is `current`: null when it is not known which of several footprints of that name it is), plus the library parts that share the footprint. Give `part` (a part id) or `footprint` (a footprint name). Use it before editing a part, then library.update_symbols and pcb.tools.update_from_library to push the change.", edits: false,
     example: json!({"part": "RES-0603"}),
     run: |s, v| {
         let a: W = params("library.where_used", v)?;
@@ -241,7 +246,8 @@ cmd!(WHERE_USED, "library.where_used", "Where Used", "List where a library part 
             _ => None,
         };
         let fp_name = a.footprint.clone().or_else(|| part.as_ref().map(|p| p.footprint.name.clone())).unwrap_or_default();
-        let lib_part = part.as_ref().or_else(|| s.library.parts.iter().rev().find(|p| p.footprint.name.eq_ignore_ascii_case(&fp_name)));
+        // Each is judged against its own footprint in the library: others can have its name.
+        let behind = super::libupdate::sheet_parts(s);
         let mut sheets = vec![];
         let mut designators = vec![];
         for sh in &s.project.sheets {
@@ -261,12 +267,15 @@ cmd!(WHERE_USED, "library.where_used", "Where Used", "List where a library part 
         for (bi, b) in s.project.boards.iter().enumerate() {
             for c in &b.components {
                 let linked = designators.iter().any(|(d, u)| *d == c.designator || (!u.is_empty() && *u == c.unique_id));
-                if !(linked && part.is_some() || c.footprint.name.eq_ignore_ascii_case(&fp_name)) { continue }
-                let current = lib_part.map(|p| footprint_changes(b, c, p).is_none());
+                let named = c.footprint.name.eq_ignore_ascii_case(&fp_name);
+                if !(linked && part.is_some() || named) { continue }
+                let from = super::libupdate::source(s, behind.get(&c.designator), &c.footprint.name).ok().flatten();
+                if !linked && let (Some(p), Some(q)) = (&part, from) && !super::choosefp::same_pads(&p.footprint, &q.footprint) { continue }
+                let current = from.map(|p| footprint_changes(b, c, p).is_none());
                 boards.push(json!({"designator": c.designator, "board": bi, "footprint": c.footprint.name, "footprint_current": current}));
             }
         }
-        let shared: Vec<&str> = s.library.parts.iter().filter(|p| p.footprint.name.eq_ignore_ascii_case(&fp_name)).map(|p| p.id.as_str()).collect();
+        let shared: Vec<&str> = s.library.parts.iter().filter(|p| p.footprint.name.eq_ignore_ascii_case(&fp_name) && part.as_ref().is_none_or(|q| super::choosefp::same_pads(&p.footprint, &q.footprint))).map(|p| p.id.as_str()).collect();
         let stale = sheets.iter().filter(|x| x["symbol_current"] == json!(false)).count() + boards.iter().filter(|x| x["footprint_current"] == json!(false)).count();
         Ok(json!({"part": part.as_ref().map(|p| p.id.as_str()), "footprint": fp_name, "schematic": sheets, "board": boards, "library_parts_with_footprint": shared, "out_of_date": stale,
             "next": if stale > 0 { "library.update_symbols and pcb.tools.update_from_library preview and apply the changes" } else { "everything placed matches the library" }}))

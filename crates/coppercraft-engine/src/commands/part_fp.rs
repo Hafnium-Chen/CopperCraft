@@ -2,7 +2,7 @@
 //! Reference, as Altium's PCB library editor, and which other parts and placed components share a
 //! footprint, so saving one can say what else it changes.
 //!
-//! A footprint belongs to a part. Parts in one .cclib that name the same footprint share it, as
+//! A footprint belongs to a library, and parts link to it (footprint.rs). Parts in one .cclib that name the same footprint share it, as
 //! the file stores it once (cclib.rs), so part.save gives every one of them the saved copy.
 
 use super::P;
@@ -30,7 +30,10 @@ pub fn sharing(path: &std::path::Path, id: &str, name: &str) -> Vec<Part> {
     if name.is_empty() || !path.exists() {
         return vec![];
     }
-    coppercraft_parts::cclib::load(path).unwrap_or_default().into_iter().filter(|p| !p.id.eq_ignore_ascii_case(id) && p.footprint.name.eq_ignore_ascii_case(name) && !coppercraft_parts::starter().contains(p)).collect()
+    let all = coppercraft_parts::cclib::load(path).unwrap_or_default();
+    // Of several footprints with that name in the file, the one `id` has there is the shared one.
+    let had = super::footprint::linked(&all, id, name).cloned();
+    all.into_iter().filter(|p| had.as_ref().is_none_or(|h| p.footprint == *h) && !p.id.eq_ignore_ascii_case(id) && p.footprint.name.eq_ignore_ascii_case(name) && !coppercraft_parts::starter().contains(p)).collect()
 }
 
 /// Board components with the footprint `name` (none for a blank one): (board, designator), by board then designator.
@@ -84,7 +87,7 @@ cmd!(PART_FOOTPRINT_ORIGIN, "part.footprint.origin", "Set Reference", "Move an o
         Ok(json!({"part": p.id, "moved_by": [-o.x, -o.y]}))
     });
 
-cmd!(PART_FOOTPRINT_USERS, "part.footprint.users", "Footprint Users", "What else uses an open part's footprint: `shared_with`, the other parts in the library it saves to that name the same footprint (part.save gives them this copy too, and they turn Unverified; rename the footprint with part.set to change this part only), and `placed`, the board components with that footprint (pcb.tools.update_footprint_from_library brings them up to date after saving).", edits: false,
+cmd!(PART_FOOTPRINT_USERS, "part.footprint.users", "Footprint Users", "What else uses an open part's footprint: `shared_with`, the other parts in the library it saves to that name the same footprint (part.save gives them this copy too, and they turn Unverified; part.footprint.copy first changes this part only), and `placed`, the board components with that footprint (pcb.tools.update_footprint_from_library brings them up to date after saving).", edits: false,
     example: json!({"part": "RES-0603-WIDE"}),
     run: |s, v| {
         #[derive(Deserialize)]
