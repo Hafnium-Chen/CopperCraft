@@ -329,7 +329,7 @@ impl Shell {
             f.op.push(last);
         }
         let n = self.docs.len();
-        if k % 10 == 0
+        if k.is_multiple_of(10)
             && let Some(i) = (1..=n).map(|d| (self.active + d) % n).find(|&i| self.docs[i].kind == super::DocKind::Schematic)
         {
             self.active = i;
