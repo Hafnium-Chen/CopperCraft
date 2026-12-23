@@ -764,7 +764,7 @@ impl Shell {
         let sel = self.pn.pe.sel.clone();
         if symbol {
             let sym = unit_symbol(&part, self.pn.pe.unit);
-            view::symbol_ghost(&p, &xf, sym, &Placement::default());
+            view::symbol_ghost(&p, &xf, sym, &Placement::default(), true);
             for s in &sym.shapes {
                 if let sch::Shape::Text(t) = s {
                     sym_text(&p, &xf, t, Color32::from_rgb(0x00, 0x00, 0x80));
@@ -914,7 +914,7 @@ impl Shell {
                             let mil = |c: i64| c as f32 / view::NM_PER_MIL;
                             let zoom = (rect.width() / (mil(ext.width()) * 1.15)).min(rect.height() / (mil(ext.height()) * 1.15));
                             let xf = view::Xf { screen: rect.center(), centre: pos2(mil(ext.centre().x), mil(ext.centre().y)), zoom };
-                            view::symbol_ghost(&p, &xf, sym, &Placement::default());
+                            view::symbol_ghost(&p, &xf, sym, &Placement::default(), false);
                             let side = |a: f64| sym.pins.iter().filter(|x| x.angle == a).count();
                             ui.label(format!("{} pins: {} left, {} right, {} top, {} bottom", sym.pins.len(), side(180.0), side(0.0), side(90.0), side(270.0)));
                             ui.weak("200 mil pins on the 100 mil grid, grouped by type.");
@@ -1540,6 +1540,28 @@ mod tests {
         assert_ne!(pick(amp, true, out_b, 10 * MIL, 1), Some(PeSel::Pin { part: amp.id.clone(), unit: 2, index, number: "7".into() }));
         assert_eq!((unit_letter(1), unit_letter(2)), ('A', 'B'));
         assert_eq!(snap(pt(74 * MIL, -26 * MIL), 50 * MIL), pt(50 * MIL, -50 * MIL));
+    }
+
+    /// The part canvas drawn at 1000 x 800 with `events`, in `ctx`.
+    pub(super) fn canvas(s: &mut Shell, ctx: &egui::Context, events: Vec<egui::Event>) -> Vec<egui::epaint::ClippedShape> {
+        let screen = egui::Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 800.0));
+        let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ui| {
+            s.pe_canvas(ui, false);
+        });
+        out.textures_delta.clear();
+        std::mem::take(&mut out.shapes)
+    }
+
+    #[test]
+    fn a_pin_shows_its_name_before_the_symbol_has_a_body() {
+        let mut s = Shell::new(&egui::Context::default(), None);
+        s.dispatch("app.new.library.schematic_library");
+        s.pe_run("part.pin.add", json!({"at": [0, 0], "side": "left", "name": "RESET"})).unwrap();
+        let ctx = egui::Context::default();
+        canvas(&mut s, &ctx, vec![]);
+        let with = canvas(&mut s, &ctx, vec![]).len();
+        s.session.editing.last_mut().unwrap().symbol.pins[0].hide_name = true;
+        assert!(canvas(&mut s, &ctx, vec![]).len() < with, "a name that is not hidden is drawn");
     }
 
     #[test]

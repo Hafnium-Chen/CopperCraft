@@ -380,7 +380,7 @@ impl Shell {
                         let (rect, r) = ui.allocate_exact_size(size, Sense::click());
                         let p = ui.painter_at(rect);
                         p.rect_filled(rect, 4.0, Color32::from_rgb(0xff, 0xfc, 0xf0));
-                        view::symbol_ghost(&p, &fit(rect, symbol_extent(&part.symbol)), &part.symbol, &Placement::default());
+                        view::symbol_ghost(&p, &fit(rect, symbol_extent(&part.symbol)), &part.symbol, &Placement::default(), false);
                         r
                     } else {
                         footprint_preview(ui, &part.footprint, size)

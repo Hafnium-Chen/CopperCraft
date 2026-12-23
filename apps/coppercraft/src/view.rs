@@ -1013,7 +1013,7 @@ fn component(p: &egui::Painter, xf: &Xf, c: &sch::Component, labels: (sch::Label
             pin_number(p, xf, pin, a, b, pins);
         }
         if SHOW_PIN_NAMES.load(std::sync::atomic::Ordering::Relaxed) {
-            pin_name(p, xf, &c.symbol, pin, &c.placement, pins);
+            pin_name(p, xf, sch::pin_label(&c.symbol, pin, &c.placement), pin, pins);
         }
     }
     let (d, v) = labels;
@@ -2430,8 +2430,8 @@ pub fn pin_number(p: &egui::Painter, xf: &Xf, pin: &sch::Pin, a: Point, b: Point
 }
 
 /// A pin's name inside the body with overbars (`~RESET`), as Altium draws it.
-fn pin_name(p: &egui::Painter, xf: &Xf, symbol: &sch::Symbol, pin: &sch::Pin, pl: &coppercraft_model::geom::Placement, font: &sch::Font) {
-    let Some(l) = sch::pin_label(symbol, pin, pl) else { return };
+fn pin_name(p: &egui::Painter, xf: &Xf, label: Option<sch::PinLabel>, pin: &sch::Pin, font: &sch::Font) {
+    let Some(l) = label else { return };
     let size = if pin.name_size > 0 { pin.name_size } else { font.height(look::PIN_NAME_H) };
     let px = xf.len(size);
     if px < 3.0 {
@@ -2453,8 +2453,9 @@ fn pin_name(p: &egui::Painter, xf: &Xf, symbol: &sch::Symbol, pin: &sch::Pin, pl
     }
 }
 
-/// A symbol drawn faintly where it would be placed, for the part tool.
-pub fn symbol_ghost(p: &egui::Painter, xf: &Xf, symbol: &sch::Symbol, pl: &coppercraft_model::geom::Placement) {
+/// A symbol drawn faintly where it would be placed, for the part tool. `editing` it, pin names show
+/// before there is a body to put them in, which on a sheet they do not.
+pub fn symbol_ghost(p: &egui::Painter, xf: &Xf, symbol: &sch::Symbol, pl: &coppercraft_model::geom::Placement, editing: bool) {
     let f = |q: Point| pl.apply(q);
     for s in &symbol.shapes {
         if !matches!(s, sch::Shape::Text(_)) {
@@ -2463,7 +2464,8 @@ pub fn symbol_ghost(p: &egui::Painter, xf: &Xf, symbol: &sch::Symbol, pl: &coppe
     }
     for pin in symbol.pins.iter().filter(|pin| !pin.hidden && pin.part <= 1) {
         p.line_segment([xf.p(f(pin.at)), xf.p(f(pin.hot()))], xf.stroke(254_000, 1.0, rgb(PIN)));
-        pin_name(p, xf, symbol, pin, pl, &sch::Font::default());
+        let label = if editing { sch::pin_name_label(pin, pl) } else { sch::pin_label(symbol, pin, pl) };
+        pin_name(p, xf, label, pin, &sch::Font::default());
     }
 }
 
