@@ -401,6 +401,11 @@ fn markers_on_a_wire_or_for_connections_cover_more_than_their_own_point() {
     assert_eq!(violations(&mut s, "unconnected_wire").len(), 2);
     s.run("sch.place.no_erc", json!({"sheet": 0, "at": ["2000mil", "1000mil"], "violation": "unconnected_wire"})).unwrap();
     assert!(violations(&mut s, "unconnected_wire").is_empty());
+    // An end a rounding error off another wire is on it, as in the netlist.
+    let mut s = top();
+    wire(&mut s, (1000, 1000), (3000, 1000));
+    s.run("sch.place.wire", json!({"sheet": 0, "points": [[2000 * MIL, 1000 * MIL + 275], [2000 * MIL, 2000 * MIL]]})).unwrap();
+    assert_eq!(violations(&mut s, "unconnected_wire").len(), 3);
     // `connections` waives the pin and wiring kinds at its pin, and nothing else.
     let mut s = top();
     s.run("sch.place.part", json!({"sheet": 0, "at": ["2000mil", "2000mil"], "part": "RES-0603", "designator": "R1"})).unwrap();

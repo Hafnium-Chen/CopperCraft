@@ -186,8 +186,8 @@ struct Segs<'a> {
 
 impl<'a> Segs<'a> {
     fn new(segs: &'a [(usize, Point, Point)]) -> Self {
-        // A point less than 1 nm from a segment lies in its box grown by 1 nm.
-        let boxes = segs.iter().enumerate().map(|(i, &(_, a, b))| (i, coppercraft_model::geom::Rect::new(a, b).inflate(1))).collect();
+        // Grown so a point within rounding of a segment lies in its box.
+        let boxes = segs.iter().enumerate().map(|(i, &(_, a, b))| (i, coppercraft_model::geom::Rect::new(a, b).inflate(directives::WIRE_REACH as i64))).collect();
         Segs { segs, grid: coppercraft_model::geom::RectGrid::from_entries(10_160_000, boxes) }
     }
 
@@ -310,7 +310,7 @@ pub fn netlist_of(design: &channels::Design) -> Netlist {
         let mut junctions = vec![];
         let mut bsegs: Vec<(usize, Point, Point)> = vec![];
         let mut bends: Vec<(usize, Point)> = vec![];
-        let mut tips: Vec<(usize, Point)> = vec![]; // of the directives, also in `points`
+        let mut tips: Vec<(usize, Point)> = vec![]; // of the net labels and directives, also in `points`
         let mut sheet_ports: Vec<(usize, String, Vec<Point>)> = vec![];
         let mut sheet_entries: Vec<(usize, usize, String, Vec<Point>)> = vec![];
         for (ii, item) in sheet.items.iter().enumerate() {
@@ -376,6 +376,7 @@ pub fn netlist_of(design: &channels::Design) -> Netlist {
                     let g = group(&mut uf, &mut global, (Strength::Label, label_key(si, &l.text)));
                     uf.join(n, g);
                     points.push((n, l.at));
+                    tips.push((n, l.at));
                     label_nodes.insert(n, item.id);
                 }
                 Kind::PowerPort(p) => {
@@ -447,7 +448,7 @@ pub fn netlist_of(design: &channels::Design) -> Netlist {
         let buses = Segs::new(&bsegs);
         for &(n, e) in &ends {
             for (m, a, b) in wires.near(e) {
-                if n != m && on(e, a, b) {
+                if n != m && distance_to_segment(e, a, b) <= directives::WIRE_REACH {
                     uf.join(n, m);
                 }
             }
@@ -486,7 +487,7 @@ pub fn netlist_of(design: &channels::Design) -> Netlist {
                 }
             }
         }
-        directives::join_near_wires(&tips, &points, &segs, |n, m| uf.join(n, m));
+        directives::join_near_wires(&tips, &points, &wires, |n, m| uf.join(n, m));
         // A label on bare sheet, or only on another label or a parameter set, names nothing here.
         let notes: HashSet<usize> = psets.iter().map(|p| p.0).collect();
         let mut others: HashMap<Point, bool> = HashMap::new();
@@ -497,6 +498,7 @@ pub fn netlist_of(design: &channels::Design) -> Netlist {
             if let Some(&id) = label_nodes.get(&n)
                 && !others[&p]
                 && !wires.near(p).iter().chain(&buses.near(p)).any(|(_, a, b)| on(p, *a, *b))
+                && directives::near_wire(&wires, p).is_none()
             {
                 loose_labels.insert((si, id));
             }
@@ -1280,6 +1282,30 @@ mod tests {
         assert_eq!(n.net_of("R1", "2"), n.net_of("R2", "1"));
         // Repeat(X, 3, 3) is one channel, and one use keeps the plain name.
         assert_eq!(parts(&repeated(&[("Repeat(Ch, 3, 3)", &[])])), ["R2"]);
+    }
+
+    #[test]
+    fn a_wire_end_a_rounding_error_off_another_wire_joins_it() {
+        // LimeSDR-USB has two such ends, 275 nm off, that Altium's board has as one net.
+        let joined = |off: i64| {
+            let mut s = sch::Sheet::default();
+            for (id, x, y) in [(1, 0.0, 0.0), (2, 2000.0, 1000.0)] {
+                place(&mut s, "RES-0603", &format!("R{id}"), (x, y), 0.0);
+            }
+            let pin = |n: usize| match &s.items[n].kind { Kind::Component(c) => c.placement.apply(c.symbol.pins[1 - n].hot()), _ => unreachable!() };
+            let (a, b) = (pin(0), pin(1));
+            let corner = pt(b.x, a.y);
+            let wires = [vec![a, corner + pt(mil(500.0), 0)], vec![b, corner + pt(0, off)]];
+            for (i, points) in wires.into_iter().enumerate() {
+                s.items.push(sch::Item { id: Id(20 + i as u64), origin: None, style: Default::default(), kind: Kind::Wire { points, style: Default::default() } }.into());
+            }
+            let mut p = Project::new("t");
+            p.sheets.push(s.into());
+            let n = netlist(&p);
+            n.net_of("R1", "2").is_some_and(|x| n.net_of("R2", "1") == Some(x))
+        };
+        assert!(joined(0) && joined(275));
+        assert!(!joined(mil(1.0)));
     }
 
     #[test]

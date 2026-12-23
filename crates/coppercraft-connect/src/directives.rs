@@ -1,16 +1,18 @@
 //! What a directive (Parameter Set) belongs to when its tip is not exactly on a line: Altium's
-//! sheets hold tips a few mil off the blanket they set, and tips a rounding error off their wire.
+//! sheets hold tips a few mil off the blanket they set, and tips and net labels a rounding error
+//! off their wire.
 
-use super::{entry_point, on, port_ends};
+use super::{Segs, entry_point, on, port_ends};
 use coppercraft_model::geom::{Point, distance_to_segment};
 use coppercraft_model::sch::{Blanket, Kind, Sheet};
 
 /// How far off a blanket's outline a directive still sets the blanket (10 mil). LimeSDR-USB 1v4 has
 /// directives up to 7.7 mil off that Altium applied to its board, and none from there to 15 mil.
 const BLANKET_REACH: f64 = 254_000.0;
-/// How far off a wire a directive still sets its net (0.01 mil, the rounding of Altium's
-/// coordinates). In the same design 33 nm off counts and 2.9 mil off does not.
-const WIRE_REACH: f64 = 254.0;
+/// How far off a wire a directive, a net label or another wire's end is still on it (0.02 mil, the
+/// rounding of Altium's coordinates). In the same design Altium joins labels 33 nm off and wire
+/// ends 275 nm off, and leaves a directive 2.9 mil off.
+pub const WIRE_REACH: f64 = 508.0;
 
 fn off_line(points: &[Point], at: Point) -> f64 {
     points.windows(2).map(|w| distance_to_segment(at, w[0], w[1])).fold(f64::INFINITY, f64::min)
@@ -47,16 +49,19 @@ pub fn sets_a_blanket(sheet: &Sheet, at: Point) -> bool {
     sheet.items.iter().any(|i| matches!(&i.kind, Kind::Blanket(b) if sets_blanket(sheet, b, at)))
 }
 
-/// Join each directive in `tips` (its node and tip) that touches nothing to the nearest wire within
-/// rounding of it.
-pub(super) fn join_near_wires(tips: &[(usize, Point)], points: &[(usize, Point)], segs: &[(usize, Point, Point)], mut join: impl FnMut(usize, usize)) {
-    let tip = |n: usize| tips.iter().any(|t| t.0 == n);
+/// The nearest wire within rounding of `at`.
+pub(super) fn near_wire(wires: &Segs, at: Point) -> Option<usize> {
+    let near = wires.near(at).into_iter().map(|(n, a, b)| (distance_to_segment(at, a, b), n)).filter(|s| s.0 <= WIRE_REACH);
+    near.min_by(|a, b| a.0.total_cmp(&b.0)).map(|s| s.1)
+}
+
+/// Join each net label and directive in `tips` (its node and point) that touches nothing to the
+/// nearest wire within rounding of it.
+pub(super) fn join_near_wires(tips: &[(usize, Point)], points: &[(usize, Point)], wires: &Segs, mut join: impl FnMut(usize, usize)) {
     for &(n, at) in tips {
-        if points.iter().any(|&(m, p)| p == at && !tip(m)) || segs.iter().any(|&(_, a, b)| on(at, a, b)) {
-            continue;
-        }
-        let near = segs.iter().map(|&(m, a, b)| (distance_to_segment(at, a, b), m)).filter(|s| s.0 <= WIRE_REACH);
-        if let Some((_, m)) = near.min_by(|a, b| a.0.total_cmp(&b.0)) {
+        let Some(m) = near_wire(wires, at) else { continue };
+        let touches = wires.near(at).iter().any(|&(_, a, b)| on(at, a, b)) || points.iter().any(|&(k, p)| p == at && !tips.iter().any(|t| t.0 == k));
+        if !touches {
             join(n, m);
         }
     }
@@ -96,10 +101,10 @@ mod tests {
     }
 
     #[test]
-    fn a_directive_a_rounding_error_off_a_wire_is_on_its_net() {
-        let on = |dy: i64| {
+    fn a_directive_or_net_label_a_rounding_error_off_a_wire_is_on_its_net() {
+        let on = |label_dy: i64, dy: i64| {
             let mut s = sheet(vec![wire(0)]);
-            let label = coppercraft_model::sch::Label { at: pt(-300 * MIL, 0), text: "RF".into(), angle: 0.0, size: 0, justify: Default::default(), font: Default::default() };
+            let label = coppercraft_model::sch::Label { at: pt(-300 * MIL, label_dy), text: "RF".into(), angle: 0.0, size: 0, justify: Default::default(), font: Default::default() };
             let set = ParameterSet { at: pt(-200 * MIL, dy), angle: 0.0, name: String::new(), params: vec![Param { name: "ClassName".into(), value: "RF".into() }], hidden: vec![] };
             // A resistor pin at the wire's end, so the net has a pin.
             let part = coppercraft_parts::Library::default().get("RES-0603").unwrap().clone();
@@ -110,10 +115,15 @@ mod tests {
             }
             let mut p = Project::new("t");
             p.sheets.push(s.into());
-            crate::netlist(&p).directives.get(&(0, Id(9))).cloned()
+            let n = crate::netlist(&p);
+            (n.directives.get(&(0, Id(9))).cloned(), n.net_of("R1", "1").is_some_and(|n| n == "RF"), n.loose_labels.is_empty())
         };
-        assert_eq!(on(0).as_deref(), Some("RF"));
-        assert_eq!(on(33).as_deref(), Some("RF"));
-        assert_eq!(on(29 * MIL / 10), None, "Altium leaves one 2.9 mil off");
+        let rf = || Some("RF".to_string());
+        assert_eq!(on(0, 0), (rf(), true, true));
+        assert_eq!(on(0, 33), (rf(), true, true));
+        assert_eq!(on(33, 0), (rf(), true, true), "LimeSDR-USB's TXRF1_2BB_P label");
+        assert_eq!(on(33, 33), (rf(), true, true));
+        assert_eq!(on(0, 29 * MIL / 10), (None, true, true), "Altium leaves one 2.9 mil off");
+        assert_eq!(on(29 * MIL / 10, 0), (None, false, false), "a label that far off names nothing");
     }
 }

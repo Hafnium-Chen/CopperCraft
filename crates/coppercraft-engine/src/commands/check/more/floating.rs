@@ -33,7 +33,7 @@ fn wire_ends(v: &View, item: &sch::Item, points: &[Point], out: &mut Vec<ErcViol
     }
     for end in [points[0], points[points.len() - 1]] {
         // Its own end segment is one line through the end; a second is another wire or a loop.
-        let joined = v.wires.through(end).count() > 1 || v.anchors.contains(&end) || v.bus_entries.contains(&end);
+        let joined = v.wires.reached(end).count() > 1 || v.anchors.contains(&end) || v.bus_entries.contains(&end);
         // Ending on a bus or a signal harness is reported as that mistake.
         if !joined && !v.buses.hit(end) && !v.harnesses.hit(end) {
             report(out, "unconnected_wire", v.spot(item, end), format!("a wire on {} ends on nothing at {}", v.sheet.name, loc(end)), "end it on a pin, another wire, a port or a sheet entry, name it with a net label (sch.place.net_label), or delete it (edit.delete)");
