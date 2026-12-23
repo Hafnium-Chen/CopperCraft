@@ -7,6 +7,7 @@
 //! label, then a power port, a port, a sheet entry, or the first pin.
 
 pub mod channels;
+pub mod directives;
 pub mod erc_options;
 pub mod harness;
 pub mod variants;
@@ -309,6 +310,7 @@ pub fn netlist_of(design: &channels::Design) -> Netlist {
         let mut junctions = vec![];
         let mut bsegs: Vec<(usize, Point, Point)> = vec![];
         let mut bends: Vec<(usize, Point)> = vec![];
+        let mut tips: Vec<(usize, Point)> = vec![]; // of the directives, also in `points`
         let mut sheet_ports: Vec<(usize, String, Vec<Point>)> = vec![];
         let mut sheet_entries: Vec<(usize, usize, String, Vec<Point>)> = vec![];
         for (ii, item) in sheet.items.iter().enumerate() {
@@ -419,8 +421,8 @@ pub fn netlist_of(design: &channels::Design) -> Netlist {
                     points.push((n, p.at));
                     psets.push((n, p.params.clone()));
                     pset_items.push((si, item.id, n));
-                    let on_edge = sheet.items.iter().any(|b| matches!(&b.kind, Kind::Blanket(bl) if (0..bl.points.len()).any(|i| coppercraft_model::geom::distance_to_segment(p.at, bl.points[i], bl.points[(i + 1) % bl.points.len()]) < 1.0)));
-                    if on_edge {
+                    tips.push((n, p.at));
+                    if directives::sets_a_blanket(sheet, p.at) {
                         on_blanket.insert(n);
                     }
                 }
@@ -484,6 +486,7 @@ pub fn netlist_of(design: &channels::Design) -> Netlist {
                 }
             }
         }
+        directives::join_near_wires(&tips, &points, &segs, |n, m| uf.join(n, m));
         // A label on bare sheet, or only on another label or a parameter set, names nothing here.
         let notes: HashSet<usize> = psets.iter().map(|p| p.0).collect();
         let mut others: HashMap<Point, bool> = HashMap::new();
