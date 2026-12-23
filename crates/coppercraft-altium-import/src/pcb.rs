@@ -444,6 +444,11 @@ pub fn board(project: &mut Project, d: &PcbDoc, file: &str, warnings: &mut Vec<S
     {
         b.options.get_or_insert_with(Default::default).origin = pt(x, y);
     }
+    let there = |l: &AL| !(l.is_copper() || matches!(l, AL::Plane(_))) || l.id().is_some_and(|i| cx.copper.contains(&i));
+    let hidden: Vec<Layer> = d.hidden_layers().into_iter().filter(there).map(|l| cx.layer(l)).collect();
+    if !hidden.is_empty() {
+        b.options.get_or_insert_with(Default::default).hidden_layers = hidden;
+    }
     if b.outline.is_empty() {
         warnings.push(format!("{file}: the board has no outline"));
     }

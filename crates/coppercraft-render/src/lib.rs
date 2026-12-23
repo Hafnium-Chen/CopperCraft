@@ -453,7 +453,7 @@ fn layer_rank(l: pcb::Layer) -> i32 {
 }
 
 /// The layers drawn when the caller names none: everything but mask and paste, which would
-/// cover the copper.
+/// cover the copper, and the layers the board itself hides.
 fn shown_by_default(l: pcb::Layer) -> bool {
     !matches!(l, pcb::Layer::TopSolder | pcb::Layer::BottomSolder | pcb::Layer::TopPaste | pcb::Layer::BottomPaste)
 }
@@ -487,7 +487,7 @@ pub fn layer_of(k: &pcb::Kind) -> pcb::Layer {
 
 /// A footprint's primitives placed in board space (bottom-side parts on the swapped layers).
 pub fn placed(c: &pcb::Component, copper: usize) -> Vec<pcb::Kind> {
-    let pl = c.placement.xf();
+    let (pl, place) = (c.placement.xf(), coppercraft_shapes::Place::of(c));
     let side = |l: pcb::Layer| if pl.mirror { swap_side(l, copper) } else { l };
     let mut out = vec![];
     for i in &c.footprint.items {
@@ -513,7 +513,7 @@ pub fn placed(c: &pcb::Component, copper: usize) -> Vec<pcb::Kind> {
                 pad.angle = pl.angle(pad.angle);
             }
             pcb::Kind::Via(v) => *v = pcb::Via { at: pl.apply(v.at), ..if pl.mirror { v.flipped(side) } else { v.clone() } },
-            pcb::Kind::Text(t) => *t = pcb::Text { layer: side(t.layer), ..coppercraft_shapes::font::placed_text(t, &pl) },
+            pcb::Kind::Text(t) => *t = pcb::Text { layer: side(t.layer), ..place.text(t) },
             pcb::Kind::Region { layer, polygon, .. } => {
                 *layer = side(*layer);
                 polygon.outline.iter_mut().chain(polygon.holes.iter_mut().flatten()).for_each(|q| *q = pl.apply(*q));
@@ -608,7 +608,7 @@ pub fn draw_board(v: &mut View, b: &pcb::Board, layers: Option<&[pcb::Layer]>) {
     }
     let shown = |l: pcb::Layer| match layers {
         Some(ls) => ls.contains(&l) || (l == pcb::Layer::MultiLayer && ls.iter().any(|x| x.is_copper())),
-        None => shown_by_default(l),
+        None => shown_by_default(l) && b.options.as_ref().is_none_or(|o| !o.hidden_layers.contains(&l)),
     };
     let mut order: Vec<pcb::Layer> = prims.iter().map(layer_of).collect();
     order.sort_by_key(|l| layer_rank(*l));
@@ -1588,5 +1588,22 @@ mod overbar_tests {
                 assert!((f64::from(to.0 - from.0) - fault).abs() < 1.0, "{what}: {} for {fault}", to.0 - from.0);
             }
         }
+    }
+
+    /// A part's `.Designator` text draws as its name, and a board opens without the layers it hides (#849).
+    #[test]
+    fn a_board_draws_special_strings_as_values_and_hides_its_hidden_layers() {
+        use coppercraft_model::pcb::*;
+        let text = |words: &str| Item { id: coppercraft_model::Id(2), origin: None, net: None, kind: Kind::Text(Text { layer: Layer::Mechanical(13), at: pt(0, 0), text: words.into(), height: 1_000_000, stroke: 150_000, angle: 0.0, mirror: false, font: Default::default() }) };
+        let picture = |items: Vec<Item>, hidden: Vec<Layer>| {
+            let mut c = Component { part: Default::default(), id: coppercraft_model::Id(1), origin: None, designator: "R7".into(), placement: Default::default(), footprint: Default::default(), params: vec![], unique_id: String::new(), locked: false };
+            c.footprint.items = items;
+            let corners = [pt(-9_000_000, -9_000_000), pt(9_000_000, -9_000_000), pt(9_000_000, 9_000_000), pt(-9_000_000, 9_000_000)];
+            let outline = (0..4).map(|i| Edge::Line { a: corners[i], b: corners[(i + 1) % 4] }).collect();
+            board_png(&Board { outline, components: vec![c.into()], options: Some(BoardOptions { hidden_layers: hidden, ..Default::default() }), ..Default::default() }, None, 300).unwrap()
+        };
+        assert!(picture(vec![text(".Designator")], vec![]) == picture(vec![text("R7")], vec![]));
+        let (shown, bare) = (picture(vec![text("R7")], vec![]), picture(vec![], vec![]));
+        assert!(shown != bare && picture(vec![text("R7")], vec![Layer::Mechanical(13)]) == bare);
     }
 }

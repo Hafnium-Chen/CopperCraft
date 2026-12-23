@@ -212,8 +212,12 @@ impl Shell {
             DocKind::Pcb if design => {
                 let Some(board) = project.boards.get(doc.index) else { return };
                 p.rect_filled(rect, 0.0, Color32::from_gray(0x1C));
-                if pane.board.update(edits, board) || pane.layers.is_empty() {
+                let first = pane.layers.is_empty();
+                if pane.board.update(edits, board) || first {
                     sync_layers(&mut pane.layers, &mut pane.layer, view::board_layers(board, &pane.board.used_layers()), board.stack.copper_count());
+                }
+                if let Some(o) = board.options.as_ref().filter(|_| first) {
+                    super::hide_layers(&mut pane.layers, &o.hidden_layers);
                 }
                 let looks = panels::layer_looks(&pane.layers, pane.layer, &self.pn.show);
                 view::board_cached(&p, &xf, &mut pane.board, board, &looks, pane.layers[pane.layer].id, None);

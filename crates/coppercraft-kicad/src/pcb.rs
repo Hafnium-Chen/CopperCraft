@@ -287,7 +287,8 @@ pub fn footprint_items(
                 out.push(
                     node("fp_text")
                         .atom("user")
-                        .str(&t.text)
+                        // `.Designator`, `.Comment` and the like read the part's fields.
+                        .str(&if t.text.starts_with('.') { crate::symbols::kicad_special(&t.text, true) } else { t.text.clone() })
                         .child(at_angle(x, y, angle))
                         // Stops KiCad turning part text by its own rule.
                         .child(node("unlocked").atom("yes"))

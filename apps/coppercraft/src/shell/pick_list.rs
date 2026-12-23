@@ -147,7 +147,7 @@ impl Shell {
         if let (Some(c), None) = (part, item) {
             let layer = if c.bottom() { Layer::Copper((b.stack.copper_count().max(1) - 1) as u8) } else { Layer::Copper(0) };
             // Its comment, or its value, or else its footprint.
-            let what = [".Comment", ".Value"].iter().map(|n| view::special_text(n, c)).find(|t| !t.is_empty() && !t.starts_with('.')).unwrap_or_else(|| c.footprint.name.clone());
+            let what = [".Comment", ".Value"].iter().map(|n| coppercraft_model::part_text::special(c, n)).find(|t| !t.is_empty() && !t.starts_with('.')).unwrap_or_else(|| c.footprint.name.clone());
             return Some((format!("Component {}", c.designator), format!("{what}, {}", name(layer)), layer));
         }
         let (own, net, kind) = match (part, item) {

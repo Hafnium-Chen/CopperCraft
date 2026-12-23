@@ -10,7 +10,7 @@ pub use thumb::{SIZE as THUMB, thumb};
 
 use coppercraft_engine::commands::{self, Handle};
 use coppercraft_model::geom::{Coord, Point};
-use coppercraft_model::{Id, pcb, sch};
+use coppercraft_model::{Id, part_text, pcb, sch};
 use egui::{Align2, Color32, FontId, Pos2, Shape, Stroke, vec2};
 
 /// View Configuration on a schematic: what the sheet shows. Exports and checks do not change.
@@ -89,16 +89,6 @@ pub static SHOW_SPECIAL: std::sync::atomic::AtomicBool = std::sync::atomic::Atom
 
 fn show_special() -> bool {
     SHOW_SPECIAL.load(std::sync::atomic::Ordering::Relaxed)
-}
-
-/// A footprint string as Altium converts it on screen: `.Designator`, `.Comment` and any
-/// `.Name` the part has a parameter for. Anything else is kept as typed.
-pub fn special_text(text: &str, c: &pcb::Component) -> String {
-    let Some(name) = text.strip_prefix('.') else { return text.to_string() };
-    if name.eq_ignore_ascii_case("Designator") {
-        return c.designator.clone();
-    }
-    c.params.iter().find(|p| p.name.eq_ignore_ascii_case(name)).map_or_else(|| text.to_string(), |p| p.value.clone())
 }
 
 /// The object kinds of View Configuration's Object Visibility, in its order.
@@ -1276,7 +1266,7 @@ fn placed_kind(c: &pcb::Component, k: &pcb::Kind, copper: usize, special: bool) 
         pcb::Kind::Text(t) => {
             *t = pcb::Text { layer: side(t.layer), ..coppercraft_gerber::font::placed_text(t, &pl) };
             if special {
-                t.text = special_text(&t.text, c);
+                t.text = part_text::special(c, &t.text);
             }
         }
         pcb::Kind::Region { layer, polygon, .. } => {
@@ -2912,11 +2902,11 @@ mod tests {
     fn special_strings_show_the_parts_values() {
         let b = bodied();
         let c = &b.components[0];
-        assert_eq!(special_text(".Designator", c), "R1");
-        assert_eq!(special_text(".comment", c), "10k");
+        assert_eq!(part_text::special(c, ".Designator"), "R1");
+        assert_eq!(part_text::special(c, ".comment"), "10k");
         // No such parameter, or not a special string: drawn as typed.
-        assert_eq!(special_text(".Mfr", c), ".Mfr");
-        assert_eq!(special_text("TOP", c), "TOP");
+        assert_eq!(part_text::special(c, ".Mfr"), ".Mfr");
+        assert_eq!(part_text::special(c, "TOP"), "TOP");
     }
 
     #[test]
