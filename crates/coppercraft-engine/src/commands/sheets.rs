@@ -746,6 +746,7 @@ fn set_one(item: &mut sch::Item, name: &str, val_: &Value) -> Result<()> {
                             .ok_or_else(|| Error::Refused(format!("unknown part type '{text}'; use Standard, Mechanical, Graphical, Net Tie, Standard (No BOM) or Jumper")))?
                     }
                     "locked" | "lock" => c.attrs.locked = val("locked", val_)?,
+                    "design_item_id" => c.attrs.design_item_id = text,
                     "footprint" => {
                         c.footprints.retain(|f| *f != text);
                         c.footprints.insert(0, text);
@@ -769,6 +770,8 @@ fn set_one(item: &mut sch::Item, name: &str, val_: &Value) -> Result<()> {
                         _ => return Err(Error::Refused(format!("alignment `{t}` is not left, centre or right"))),
                     }
                 }
+                "border_width" => f.style.border_width = line_width(val_)?.filter(|w| *w != sch::LineWidth::Small),
+                "clip" | "clip_to_area" => f.style.clip = val("clip", val_)?,
                 "word_wrap" | "wrap" => f.style.no_wrap = !val::<bool>("word_wrap", val_)?,
                 "border_color" | "border_colour" => f.style.border_color = colour(val_)?,
                 "fill_color" | "fill_colour" => f.style.fill_color = colour(val_)?,
@@ -782,7 +785,7 @@ fn set_one(item: &mut sch::Item, name: &str, val_: &Value) -> Result<()> {
                     }
                 }
                 k if set_font(&mut f.font, k, val_)? => {}
-                _ => return Err(unknown("text frame", "text, size, border, fill, note, author, align, word_wrap, border_color, fill_color, x1, y1, x2, y2, font, bold, italic")),
+                _ => return Err(unknown("text frame", "text, size, border, border_width, fill, note, author, align, word_wrap, clip, border_color, fill_color, x1, y1, x2, y2, font, bold, italic")),
             },
             sch::Kind::ParameterSet(p) => match key.as_str() {
                 "name" | "text" => p.name = val("name", val_)?,

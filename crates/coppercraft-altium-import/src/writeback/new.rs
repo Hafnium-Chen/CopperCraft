@@ -64,7 +64,7 @@ pub fn render_new(project: &Project) -> Result<Rendered, Error> {
         if sheet.frame.border_color.is_some() {
             return Err(Error::Read { path: file.clone(), msg: format!("sheet {} has a border colour, which Altium export cannot write yet (clear it with sch.sheet.set border_color \"\" or export to a KiCad project)", sheet.name) });
         }
-        if let Some(c) = sheet.items.iter().find_map(|i| match &i.kind { Kind::Component(c) if !c.attrs.is_default() => Some(c), _ => None }) {
+        if let Some(c) = sheet.items.iter().find_map(|i| match &i.kind { Kind::Component(c) if c.attrs.locked || c.attrs.kind != Default::default() => Some(c), _ => None }) {
             return Err(Error::Read { path: file.clone(), msg: format!("part {} has a Type or lock set, which Altium export cannot write yet (set Type back to Standard and unlock it with sch.set_property)", c.designator) });
         }
         let bytes = sheet_doc(sheet, &project.images, file, &renamed, &mut links, &mut report).map_err(|e| Error::Read { path: file.clone(), msg: e.to_string() })?;
@@ -747,7 +747,7 @@ impl W {
             .at(pl.at)
             .s("COLOR", LINE)
             .s("AREACOLOR", BODY)
-            .text("DESIGNITEMID", &c.lib_ref)
+            .text("DESIGNITEMID", c.design_item_id())
             .s("UNIQUEID", uid);
         self.push(r.done());
         let own = Some((me, c.part.max(1)));
@@ -1250,6 +1250,14 @@ mod tests {
         let e = render_new(&p).unwrap_err().to_string();
         assert!(e.contains("border_color"), "{e}");
         sheet.frame.border_color = None;
+        // A Design Item ID is written, so it is not refused.
+        let Kind::Component(c) = &mut sheet.items[0].kind else { unreachable!() };
+        c.attrs.design_item_id = "RES-1K-0603".into();
+        p.sheets[0] = sheet.clone().into();
+        let (files, _) = render_new(&p).unwrap();
+        let doc = coppercraft_altium::sch::SchDoc::from_compound(coppercraft_altium::ole::Compound::from_bytes(&files.iter().find(|f| f.0.ends_with(".SchDoc")).unwrap().1).unwrap()).unwrap();
+        let ids: Vec<_> = doc.objects().iter().filter_map(|r| r.get_str("DESIGNITEMID")).collect();
+        assert_eq!(ids, ["RES-1K-0603"]);
         let Kind::Component(c) = &mut sheet.items[0].kind else { unreachable!() };
         c.attrs.locked = true;
         p.sheets[0] = sheet.into();
