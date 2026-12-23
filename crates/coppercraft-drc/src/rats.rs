@@ -13,15 +13,7 @@ pub struct Rat {
 
 /// The connections still to route on a board, shortest first within each net.
 pub fn ratsnest(board: &Board) -> Vec<Rat> {
-    let mut cx = Ctx::new(board, &[]);
-    for item in &board.items {
-        cx.item(item, Place::FREE, None);
-    }
-    for comp in &board.components {
-        for item in &comp.footprint.items {
-            cx.item(item, Place::of(comp), Some(comp));
-        }
-    }
+    let cx = Ctx::flatten(board, &[]);
     let objs = &cx.objs;
     let mut uf = cx.copper_islands();
     for layer in 0..cx.copper.count() {
