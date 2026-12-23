@@ -585,7 +585,8 @@ A project imported by an older version keeps the pin's own name: import it again
     After a merge run `pcb.update_from_schematic`, `design.check` and `pcb.drc`: each side was only checked on its own.
     Sharing with a team (needs the `git` program; it uses your SSH agent or git credential helper and never
     prompts): `vcs.remote.set {"url": "git@server:team/board.git"}` once (no url shows it, "" removes it), then
-    `vcs.commit` and `vcs.push {}`. If push says "pull first", run `vcs.pull {}` with the project saved: it merges
+    `vcs.commit` and `vcs.push {}`. If push says "pull first", run `vcs.pull {}` with everything committed (it refuses, naming them, while
+    parts open from the repository have edits: `vcs.commit` saves them, `part.close` drops them): it merges
     object by object and reopens the project. When the same object changed on both sides nothing is changed and
     `conflicts` lists each one (`"component 21 (R1) was changed differently on both sides"`); settle them with
     `vcs.pull {"prefer": "ours"}` (keep yours) or `{"prefer": "theirs"}` (take the remote's), then push.

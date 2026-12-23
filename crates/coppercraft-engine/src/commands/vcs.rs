@@ -39,6 +39,14 @@ fn design_unsaved(s: &Session, file: &Path) -> bool {
     })
 }
 
+/// The open parts and footprints with edits that save into the repository at `root`, where a pull merges files.
+fn edited_in(s: &Session, root: &Path) -> Vec<String> {
+    // The file may not be there yet; its folder is.
+    let real = |p: &Path| p.canonicalize().or_else(|_| p.parent().unwrap_or(p).canonicalize()).unwrap_or_else(|_| p.to_path_buf());
+    let root = real(root);
+    s.unsaved_parts().iter().filter(|p| super::part_fp::save_path(s, &p.id).is_none_or(|f| real(&f).starts_with(&root))).map(|p| p.id.clone()).collect()
+}
+
 /// A later save, perhaps in a clone or by a project older than the merge driver: set the driver up
 /// in the repository's own git folder, so no file changes. Best effort: the save itself went
 /// through, and vcs.commit and vcs.pull do this again and report what is wrong.
@@ -189,16 +197,20 @@ cmd!(VCS_PUSH, "vcs.push", "Push", "Send this branch's revisions to the remote (
         Ok(serde_json::to_value(p).unwrap_or_default())
     });
 
-cmd!(VCS_PULL, "vcs.pull", "Pull", "Fetch the remote's new revisions and merge them into yours. Schematics and boards merge object by object, so edits to different parts, tracks or wires never conflict. When the same object was changed on both sides nothing changes and `conflicts` lists each one per file; pull again with `prefer`: \"ours\" or \"theirs\" to settle them all that way. Needs every change committed first. The project is reopened after a merge.", edits: false, effect: Files,
+cmd!(VCS_PULL, "vcs.pull", "Pull", "Fetch the remote's new revisions and merge them into yours. Schematics and boards merge object by object, so edits to different parts, tracks or wires never conflict. When the same object was changed on both sides nothing changes and `conflicts` lists each one per file; pull again with `prefer`: \"ours\" or \"theirs\" to settle them all that way. Needs every change committed first, and refuses, naming them, while parts or footprints open from the project's repository have edits (vcs.commit saves them, part.close drops them). The project is reopened after a merge.", edits: false, effect: Files,
     example: json!({}),
     run: |s, v| {
         #[derive(Deserialize)]
         struct A { prefer: Option<String> }
         let a: A = params("vcs.pull", v)?;
-        if s.dirty {
+        let (r, file) = (repo(s)?, project_file(s)?);
+        let parts = edited_in(s, r.root());
+        if !parts.is_empty() {
+            return Err(Error::Refused(format!("open with edits that a pull could replace: {}; save them with vcs.commit, or drop them with part.close {{\"part\": \"{}\"}}, then pull", parts.join(", "), parts[0])));
+        }
+        if design_unsaved(s, &file) {
             return Err(Error::Refused("there are unsaved edits; commit them first (vcs.commit), or discard them, then pull".into()));
         }
-        let (r, file) = (repo(s)?, project_file(s)?);
         let p = r.pull(a.prefer.as_deref()).map_err(refused)?;
         if !p.files.is_empty() {
             let project = coppercraft_model::file::open(&file).map_err(|e| refused(format!("pulled, but the merged project does not open: {e}")))?;

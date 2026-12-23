@@ -269,3 +269,30 @@ fn a_commit_leaves_open_parts_without_edits_alone() {
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
+
+/// A pull merges the files open parts came from, so their edits must be saved or dropped first.
+#[test]
+fn a_pull_is_refused_while_a_part_it_could_replace_has_edits() {
+    let (dir, mut s) = open_parts("pull-parts");
+    let (hub, team) = (scratch("pull-parts-hub"), scratch("pull-parts-team"));
+    assert!(Command::new("git").args(["clone", "-q", "--bare"]).args([&dir, &hub]).status().unwrap().success());
+    s.run("vcs.remote.set", json!({"url": hub})).unwrap();
+    s.run("part.pin.set", json!({"part": "A", "pin": "1", "name": "IN"})).unwrap();
+    s.run("footprint.open", json!({"footprint": "SHARED"})).unwrap();
+    s.run("part.pad.set", json!({"part": "footprint:SHARED", "pad": "1", "at": ["-3mm", 0]})).unwrap();
+    let e = s.run("vcs.pull", json!({})).unwrap_err().to_string();
+    assert!(e.contains("A, footprint:SHARED") && e.contains("vcs.commit") && e.contains("part.close"), "{e}");
+    for id in ["A", "footprint:SHARED"] {
+        s.run("part.close", json!({"part": id})).unwrap();
+    }
+
+    // B is open without edits, and a library outside the repository is not the pull's to change.
+    let far = coppercraft_parts::Part { id: "FAR".into(), ..part_in(&dir, "B") };
+    coppercraft_parts::cclib::merge_into(&team.join("team.cclib"), [far]).unwrap();
+    s.run("part.open", json!({"part": "FAR", "path": team.join("team.cclib")})).unwrap();
+    s.run("part.pin.set", json!({"part": "FAR", "pin": "1", "name": "IN"})).unwrap();
+    assert_eq!(s.run("vcs.pull", json!({})).unwrap()["up_to_date"], true);
+    for d in [dir, hub, team] {
+        let _ = std::fs::remove_dir_all(&d);
+    }
+}
