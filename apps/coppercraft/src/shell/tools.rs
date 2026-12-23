@@ -1460,7 +1460,7 @@ mod tests {
         let (moved, _) = (via(from), via(fixed));
         let pad = pt(30_011_111, 10_022_222);
         run("pcb.place.pad", json!({"board": 0, "at": [pad.x, pad.y], "size": ["1mm", "1mm"]}));
-        let stub = run("pcb.place.line", json!({"board": 0, "layer": 0, "points": [[from.x, from.y], [from.x, from.y - 5_000_000]], "width": "0.25mm"}))["ids"][0].as_u64().unwrap();
+        run("pcb.place.line", json!({"board": 0, "layer": 0, "points": [[from.x, from.y], [from.x, from.y - 5_000_000]], "width": "0.25mm"}));
         let lone = run("pcb.place.line", json!({"board": 0, "layer": 0, "points": [[25_000_000, 30_000_000], [35_000_000, 30_000_000]], "width": "0.25mm"}))["ids"][0].as_u64().unwrap();
         let part = run("pcb.place.footprint", json!({"board": 0, "part": "RES-0603", "at": [50_000_000, 50_000_000], "designator": "R1"}))["id"].as_u64().unwrap();
         let off = pt(120_000, -90_000);
@@ -1479,10 +1479,14 @@ mod tests {
             pcb::Kind::Via(v) if i.id.0 == id => Some(v.at),
             _ => None,
         }).unwrap();
-        // A via, pressed off its middle, onto another via and onto a pad; its track comes along.
+        // A via, pressed off its middle, onto another via and onto a pad; its track still
+        // reaches it, in pieces at multiples of 45 degrees.
         for to in [fixed, pad] {
             let (shown, b) = drag(moved, from + pt(50_000, 60_000), to + off);
-            assert_eq!((shown, end_of(&b, moved), end_of(&b, stub)), (Some(to - from), to, to));
+            assert_eq!((shown, end_of(&b, moved)), (Some(to - from), to));
+            let tracks: Vec<_> = b.items.iter().filter_map(|i| if let pcb::Kind::Track { a, b, .. } = i.kind { Some((a, b)) } else { None }).collect();
+            assert!(tracks.iter().any(|(a, b)| *a == to || *b == to), "no track reaches {to:?}");
+            assert!(tracks.iter().map(|(a, b)| *b - *a).all(|d| d.x == 0 || d.y == 0 || d.x.abs() == d.y.abs()), "{tracks:?}");
         }
         // A short way: neither the via itself nor the end of its track holds it back.
         let g = super::super::board_props::step();
