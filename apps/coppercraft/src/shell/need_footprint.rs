@@ -79,7 +79,7 @@ fn count(n: usize, one: &str, many: &str) -> String {
 
 fn title(left: usize) -> String {
     match left {
-        0 => "Every Part Has a Footprint".into(),
+        0 => "No Parts Need a Footprint".into(),
         1 => "1 Part Needs a Footprint".into(),
         n => format!("{n} Parts Need a Footprint"),
     }
