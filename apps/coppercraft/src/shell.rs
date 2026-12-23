@@ -93,6 +93,7 @@ mod new_project;
 pub(crate) mod prefs;
 mod presets;
 mod tools;
+mod turn;
 mod summary;
 mod outjob_doc;
 mod drc_doc;
@@ -634,7 +635,7 @@ impl Shell {
             self.messages.push(format!("{}: not available in Board Planning Mode (press 2 for 2D layout)", self.messages.source));
             return;
         }
-        if self.snap_command(command) || self.tool_key(command) || self.board_clip_command(command) || self.clip_command(command) {
+        if self.turn_held(command) || self.snap_command(command) || self.tool_key(command) || self.board_clip_command(command) || self.clip_command(command) {
             return;
         }
         if self.jump_command(command) || self.reports_command(command) || self.sch_tool_command(command) || self.fpm_command(command) || self.usym_command(command) || self.sx_command(command) || self.component_command(command) || self.schlib_command(command) || self.help_command(command) || self.tiles_command(command) || self.pn_command(command) {

@@ -66,7 +66,7 @@ impl Shell {
             "edit.rotate" if routing => ("Flip Corner".to_string(), Some(self.route_posture())),
             "edit.cycle_corner_mode" if routing => ("Corner Mode".to_string(), Some(self.route_posture())),
             // While placing, Space turns what is on the cursor: nothing selected is rotated.
-            "edit.rotate" if placing => ("Rotate".to_string(), None),
+            "edit.rotate" | "edit.cycle_corner_mode" if placing => ("Rotate".to_string(), None),
             "edit.rotate" if wiring => ("Flip Corner".to_string(), Some(coppercraft_engine::sch_snap::CORNERS[self.ssnap.corner as usize].to_string())),
             "edit.cycle_corner_mode" if wiring => ("Corner Mode".to_string(), Some(coppercraft_engine::sch_snap::CORNERS[self.ssnap.corner as usize].to_string())),
             // A summary that already starts with the title ("Copy: 3 objects") is not said twice.
