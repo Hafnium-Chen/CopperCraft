@@ -382,7 +382,7 @@ impl Popup<'_> {
                 let keys = Keys::read(ui.ctx());
                 let fill = egui::Frame::NONE.fill(solidcraft_theme::Tokens::get().dialog_bg);
                 shown.close |= egui::CentralPanel::default().frame(fill).show(ui, |ui| self.contents(ui, s, Place::Out(&mut back), &mut content)).inner;
-                keys.apply(ui.ctx(), &mut shown);
+                keys.apply(ui.ctx(), None, &mut shown);
             });
             shown.close |= closed;
             if back {
@@ -404,11 +404,14 @@ impl Popup<'_> {
         };
         // Read before the body: a drop-down it holds takes Esc for itself.
         let keys = Keys::read(ctx);
+        let opening = !ctx.memory(|m| m.areas().visible_last_frame(&egui::LayerId::new(egui::Order::Foreground, id)));
         let Some(r) = centred(ctx, id, window).show(ctx, |ui| self.contents(ui, s, Place::Main(&mut leave), content)) else { return UNSHOWN };
         leave_main(ctx, id, id.with("move"), r.response.rect, leave);
         let mut shown = Shown { close: r.inner.unwrap_or(false), enter: false, rect: r.response.rect };
-        if ctx.memory(|m| m.allows_interaction(r.response.layer_id)) {
-            keys.apply(ctx, &mut shown);
+        let layer = r.response.layer_id;
+        Keys::note(ctx);
+        if in_front(ctx, layer, opening) && ctx.memory(|m| m.allows_interaction(layer)) {
+            keys.apply(ctx, Some(layer), &mut shown);
         }
         shown
     }
@@ -436,7 +439,7 @@ impl Popup<'_> {
         });
         let mut shown = Shown { close: r.inner || (beside_closes && r.backdrop_response.clicked()), enter: false, rect: r.response.rect };
         if r.is_top_modal {
-            keys.apply(ctx, &mut shown);
+            keys.apply(ctx, Some(r.response.layer_id), &mut shown);
         }
         shown
     }
@@ -500,28 +503,86 @@ fn frame() -> egui::Frame {
     egui::Frame::NONE.fill(t.dialog_bg).stroke(egui::Stroke::new(1.0, t.dialog_border)).corner_radius(10).shadow(egui::Shadow { offset: [0, 8], blur: 24, spread: 0, color: egui::Color32::from_black_alpha(80) })
 }
 
+fn front_key() -> egui::Id {
+    egui::Id::unique("popup in front")
+}
+
+/// Whether the popup called `id` has the keys, in the main window or in one of its own.
+pub fn has_keys(ctx: &egui::Context, id: &str) -> bool {
+    let layer = egui::LayerId::new(egui::Order::Foreground, egui::Id::unique(("popup", id)));
+    ctx.viewport_id() != egui::ViewportId::ROOT || ctx.data(|d| d.get_temp::<Option<egui::LayerId>>(front_key())).flatten() == Some(layer)
+}
+
+/// Whether the keys go to the popup on `layer`, while others and the board can be used beside it:
+/// it has just opened, or it was the last thing pressed. A menu opened from a popup is still that
+/// popup's.
+fn in_front(ctx: &egui::Context, layer: egui::LayerId, opening: bool) -> bool {
+    let key = front_key();
+    let was = ctx.data(|d| d.get_temp::<Option<egui::LayerId>>(key)).flatten();
+    let gone = |l: &egui::LayerId| !ctx.memory(|m| m.areas().is_visible(l));
+    let mut now = if opening || was.as_ref().is_some_and(gone) { Some(layer) } else { was };
+    if ctx.input(|i| i.pointer.any_pressed())
+        && let Some(at) = ctx.pointer_interact_pos()
+    {
+        match ctx.layer_id_at(at) {
+            Some(l) if l == layer => now = Some(layer),
+            Some(l) if l.order >= egui::Order::Foreground => {}
+            _ => now = None,
+        }
+    }
+    if now != was {
+        ctx.data_mut(|d| d.insert_temp(key, now));
+    }
+    now == Some(layer)
+}
+
 /// Esc and Enter as they stood before the popup's widgets saw them.
 struct Keys {
     esc: bool,
     enter: bool,
+    /// The text box being typed in.
+    typing: Option<egui::Id>,
 }
 
 impl Keys {
     fn read(ctx: &egui::Context) -> Self {
+        let focused = ctx.memory(|m| m.focused());
+        // A box drawn before the popup has let go already when Enter ended its line.
+        let last = ctx.data(|d| d.get_temp::<egui::Id>(Self::last_typed())).filter(|id| focused.is_none() && ctx.memory(|m| m.had_focus_last_frame(*id)));
+        let typing = focused.filter(|_| ctx.text_edit_focused()).or(last);
         // A focused button or box takes Enter for itself; a text field does not.
-        let other_focus = ctx.memory(|m| m.focused().is_some()) && !ctx.text_edit_focused();
+        let other_focus = focused.is_some() && typing.is_none();
         Keys {
             esc: !egui::Popup::is_any_open(ctx) && ctx.input(|i| i.key_pressed(egui::Key::Escape)),
             enter: !other_focus && !egui::Popup::is_any_open(ctx) && ctx.input(|i| i.key_pressed(egui::Key::Enter)),
+            typing,
+        }
+    }
+
+    fn last_typed() -> egui::Id {
+        egui::Id::unique("popup last typed")
+    }
+
+    /// Whether Enter belongs to the text box being typed in: it starts a new line there (a box of
+    /// one line has let go of the keyboard by now), or the box is not on the popup's `layer`.
+    fn typed(&self, ctx: &egui::Context, layer: Option<egui::LayerId>) -> bool {
+        let Some(id) = self.typing else { return false };
+        ctx.memory(|m| m.has_focus(id)) || layer.is_some_and(|l| ctx.read_response(id).is_some_and(|r| r.layer_id != l))
+    }
+
+    /// Remember the text box being typed in, for the next frame's [`Self::read`].
+    fn note(ctx: &egui::Context) {
+        if ctx.text_edit_focused() && let Some(id) = ctx.memory(|m| m.focused()) {
+            ctx.data_mut(|d| d.insert_temp(Self::last_typed(), id));
         }
     }
 
     /// Hand the keys to this popup, so nothing under it acts on them too.
-    fn apply(self, ctx: &egui::Context, shown: &mut Shown) {
+    fn apply(self, ctx: &egui::Context, layer: Option<egui::LayerId>, shown: &mut Shown) {
         if self.esc {
             shown.close |= ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
         }
-        if self.enter {
+        if self.enter && !self.typed(ctx, layer) {
             shown.enter = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
         }
     }
@@ -799,5 +860,80 @@ mod size_tests {
         frame_with(&ctx, vec![], &small, true);
         let rect = frame_with(&ctx, vec![], &small, true).0.rect;
         assert!(rect.height() < 200.0, "a small popup fits its content: {rect:?}");
+    }
+
+    fn enter() -> egui::Event {
+        egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE }
+    }
+
+    /// Enter in a box of several lines starts a line; in a box of one line it is the main action;
+    /// in a box beside the popup it is that box's.
+    #[test]
+    fn enter_belongs_to_the_text_being_typed() {
+        use super::{Part, Popup, Size, super::popout::fake};
+        for (lines, beside, main) in [(true, false, false), (false, false, true), (false, true, false)] {
+            let ctx = egui::Context::default();
+            let id = egui::Id::unique("typed");
+            let mut text = String::from("a");
+            let mut frame = |events, focus: bool| {
+                let mut enter = false;
+                fake::pass(&ctx, events, |ui| {
+                    let mut edit = |ui: &mut egui::Ui| {
+                        let e = if lines { egui::TextEdit::multiline(&mut text) } else { egui::TextEdit::singleline(&mut text) };
+                        let r = ui.add(e.id(id));
+                        if focus {
+                            r.request_focus();
+                        }
+                    };
+                    if beside {
+                        edit(ui);
+                    }
+                    enter = Popup { id: "typing", title: "T", subtitle: "", size: Size::Medium }.show(ui.ctx(), |ui, part| {
+                        if part == Part::Body && !beside {
+                            edit(ui);
+                        }
+                    }).enter;
+                });
+                enter
+            };
+            frame(vec![], true);
+            frame(vec![], false);
+            assert_eq!(frame(vec![enter()], false), main, "lines {lines}, beside {beside}");
+            assert_eq!(text.contains('\n'), lines);
+        }
+    }
+
+    /// The keys go to the popup opened or pressed last, and to the board once the board is pressed.
+    #[test]
+    fn the_keys_go_to_the_popup_in_front() {
+        use super::{Popup, Size, super::popout::fake};
+        let ctx = egui::Context::default();
+        let frame = |events: Vec<egui::Event>, two: bool| {
+            let mut got = [false; 2];
+            let mut at = [egui::Rect::NOTHING; 2];
+            fake::pass(&ctx, events, |ui| {
+                ui.allocate_exact_size(ui.available_size(), egui::Sense::click());
+                for (i, (id, size)) in [("first", Size::Large), ("second", Size::Small)].into_iter().enumerate().take(1 + usize::from(two)) {
+                    let shown = Popup { id, title: id, subtitle: "", size }.show(ui.ctx(), |ui, _| drop(ui.label("x")));
+                    (got[i], at[i]) = (shown.enter, shown.rect);
+                }
+            });
+            (got, at)
+        };
+        frame(vec![], false);
+        frame(vec![], true);
+        let at = frame(vec![], true).1;
+        assert_eq!(frame(vec![enter()], true).0, [false, true], "the one opened last");
+        let press = |p| fake::click(p).into_iter().for_each(|e| drop(frame(e, true)));
+        press(at[0].left_top() + egui::vec2(60.0, 200.0));
+        assert_eq!(frame(vec![enter()], true).0, [true, false], "the one pressed");
+        press(egui::pos2(10.0, 10.0));
+        assert_eq!(frame(vec![enter()], true).0, [false, false], "the board");
+        frame(vec![], false);
+        frame(vec![], true);
+        assert_eq!(frame(vec![enter()], true).0, [false, true]);
+        frame(vec![], false);
+        frame(vec![], false);
+        assert_eq!(frame(vec![enter()], false).0, [true, false], "the one left");
     }
 }

@@ -89,7 +89,7 @@ pub fn layout(v: &Value) -> crate::Result<Vec<(Point, f64)>> {
 }
 
 /// The next number after the free pads already called `prefix` and a number.
-fn next_number(b: &pcb::Board, prefix: &str) -> u64 {
+pub fn next_number(b: &pcb::Board, prefix: &str) -> u64 {
     b.items
         .iter()
         .filter_map(|i| match &i.kind {

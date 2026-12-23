@@ -349,6 +349,7 @@ impl Shell {
         }
         let mut strokes = Vec::new();
         let mut pasted = None;
+        let pin_table = self.wiz.takes_paste(ctx);
         ctx.input(|i| {
             for e in &i.events {
                 match e {
@@ -362,6 +363,7 @@ impl Shell {
                     // egui turns Ctrl/Cmd+C/X/V into these events and sends no key event for them.
                     egui::Event::Copy => strokes.push(command_stroke("C")),
                     egui::Event::Cut => strokes.push(command_stroke("X")),
+                    egui::Event::Paste(_) if pin_table => {}
                     egui::Event::Paste(text) => {
                         // Another Coppercraft window's copy arrives as JSON text.
                         if let Some(v) = serde_json::from_str::<serde_json::Value>(text).ok().filter(|v| v["kind"].is_string() && v["at"].is_array()) {
