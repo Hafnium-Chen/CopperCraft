@@ -18,7 +18,7 @@ fn id(v: Value) -> u64 {
 }
 
 fn fixture() -> Fx {
-    let mut s = Session::default();
+    let mut s = coppercraft_engine::session();
     s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
     let l = id(s.run("sch.place.wire", json!({"sheet": 0, "points": [["1000mil", "1000mil"], ["2000mil", "1000mil"], ["2000mil", "2000mil"]]})).unwrap());
     let branch = id(s.run("sch.place.wire", json!({"sheet": 0, "points": [["2000mil", "1500mil"], ["3000mil", "1500mil"]]})).unwrap());
@@ -142,7 +142,7 @@ fn deselect_takes_objects_out() {
 
 #[test]
 fn boards_select_by_area_too() {
-    let mut s = Session::default();
+    let mut s = coppercraft_engine::session();
     s.run("pcb.board.add", json!({"name": "B"})).unwrap();
     let track = |s: &mut Session, y: &str| s.run("pcb.place.line", json!({"board": 0, "layer": 0, "points": [["1mm", y], ["5mm", y]], "width": "0.25mm"})).unwrap()["ids"][0].as_u64().unwrap();
     let t1 = track(&mut s, "1mm");
@@ -158,12 +158,12 @@ fn touching_a_rotated_part_means_touching_its_pads_not_its_box() {
     use coppercraft_model::geom::{BoardPlacement, pt};
     use coppercraft_model::{Id, pcb};
     let mm = 1_000_000;
-    let mut s = Session::default();
+    let mut s = coppercraft_engine::session();
     s.run("pcb.board.add", json!({"name": "B"})).unwrap();
-    let pad = |x: i64| pcb::Item { id: Id(0), origin: None, net: None, kind: pcb::Kind::Pad(pcb::Pad { name: "1".into(), at: pt(x, 0), angle: 0.0, layer: pcb::Layer::Copper(0), shape: pcb::PadShape::Rect, size: pt(mm * 8 / 10, mm * 6 / 10), bottom: None, expansion: Default::default(), hole: None, net: None }) };
+    let pad = |x: i64| pcb::Item { id: Id(0), origin: None, net: None, kind: pcb::Kind::Pad(pcb::Pad { name: "1".into(), at: pt(x, 0), angle: 0.0, layer: pcb::Layer::Copper(0), shape: pcb::PadShape::Rect, size: pt(mm * 8 / 10, mm * 6 / 10), bottom: None, mid: None, expansion: Default::default(), hole: None, net: None }) };
     let fp = pcb::Footprint { name: "0603".into(), items: vec![pad(-mm), pad(mm)], ..Default::default() };
     let placement = BoardPlacement { at: pt(10 * mm, 10 * mm), rotation: 23.0, mirror: false };
-    s.project.boards[0].components.push(pcb::Component { id: Id(900), origin: None, designator: "R1".into(), placement, footprint: fp, params: vec![], unique_id: "u".into(), locked: false }.into());
+    s.project.boards[0].components.push(pcb::Component { part: Default::default(), id: Id(900), origin: None, designator: "R1".into(), placement, footprint: fp, params: vec![], unique_id: "u".into(), locked: false }.into());
     // The upper left corner of the part's old box holds no copper.
     s.run("edit.select.touching_rectangle", json!({"board": 0, "a": ["8.6mm", "10.9mm"], "b": ["9.0mm", "11.4mm"]})).unwrap();
     assert!(s.selection.is_empty(), "{:?}", s.selection);
@@ -177,7 +177,7 @@ fn a_pour_is_touched_by_its_outline_or_when_wholly_inside_not_by_a_rectangle_in_
     use coppercraft_model::geom::pt;
     use coppercraft_model::{Id, pcb};
     let mm = 1_000_000;
-    let mut s = Session::default();
+    let mut s = coppercraft_engine::session();
     s.run("pcb.board.add", json!({"name": "B"})).unwrap();
     let outline = vec![pt(0, 0), pt(20 * mm, 0), pt(20 * mm, 20 * mm), pt(0, 20 * mm)];
     let pour = pcb::Pour { name: "GND".into(), layer: pcb::Layer::Copper(0), outline, net: None, order: 0, remove_islands: false, settings: Default::default(), fill: Default::default(), poured: 0 };

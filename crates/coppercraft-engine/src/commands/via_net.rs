@@ -59,7 +59,7 @@ mod tests {
     use serde_json::json;
 
     fn two_nets() -> Session {
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("pcb.board.add", json!({"name": "B"})).unwrap();
         s.run("pcb.place.line", json!({"board": 0, "layer": 0, "points": [[0, 0], ["10mm", 0]], "width": "0.25mm", "net": "VIN"})).unwrap();
         s.run("pcb.place.line", json!({"board": 0, "layer": 0, "points": [[0, "0.4mm"], ["10mm", "0.4mm"]], "width": "0.25mm", "net": "GND"})).unwrap();

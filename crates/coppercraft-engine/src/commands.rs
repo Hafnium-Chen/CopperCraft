@@ -1,6 +1,7 @@
 //! The built-in commands. Lengths in params are numbers of nanometres or strings with a unit
 //! ("100mil", "2.54mm", "0.1in"); points are `[x, y]` pairs of lengths.
 
+use coppercraft_commands_reports::{bom, navigator, netreports, schquery};
 use crate::{Command, Error, Result, Sel, Session, params};
 use coppercraft_model::geom::{BoardPlacement, Coord, Point, pt};
 use coppercraft_model::{Id, pcb, sch};
@@ -51,18 +52,12 @@ impl P {
     }
 }
 
-macro_rules! cmd {
-    ($name:ident, $id:literal, $title:literal, $help:literal, edits: $edits:literal, example: $ex:expr, run: $run:expr) => {
-        static $name: Command = Command { id: $id, title: $title, help: $help, example: || $ex, edits: $edits, run: $run };
-    };
-}
-
 mod altium;
 mod dimension_more;
 mod fab_table;
 mod impedance;
 mod areas;
-mod align;
+pub(crate) mod align;
 mod trackedit;
 mod selmore;
 mod boardshape;
@@ -88,8 +83,7 @@ mod channels;
 mod check;
 pub use check::NO_ERC_RULES;
 pub use netparams::{NetInfo, NetValue, net_info};
-mod classes;
-mod schquery;
+pub(crate) mod classes;
 mod editmenu;
 mod sheetfiles;
 mod comp_params;
@@ -99,17 +93,21 @@ pub mod drc_report;
 mod templates;
 mod outjob_edit;
 mod designators;
+mod texts;
+pub(crate) use texts::{owned, part_item, part_kind};
 mod annotate;
-mod navigator;
 mod parameter_table;
 mod reset_designators;
 mod place_more;
 mod docs;
 mod drag;
 mod drag_push;
+mod drag_via;
+mod guides;
 mod drawing;
 mod blanket;
 mod replace;
+mod component_mgmt;
 mod sch_audit;
 mod sch_design;
 mod sch_more;
@@ -122,16 +120,20 @@ mod labels;
 mod wire_vertex;
 pub mod libs;
 pub mod supplier;
-mod bom;
 pub mod library;
 mod net;
 mod objects;
-mod netreports;
-mod variants;
+pub(crate) mod variants;
 mod paste;
+mod turn;
+pub use turn::{footprint_box, footprint_origin, turn_clip, turn_point};
 pub use paste::{PASTE_ARRAY_LIMIT, paste_array_copies, paste_array_position};
 pub mod part;
+pub mod footprint;
 pub mod part_fp;
+pub mod part_clip;
+pub mod part_items;
+mod part_lib;
 pub mod part_3d;
 pub mod libsync;
 mod side;
@@ -142,7 +144,7 @@ mod recover;
 mod history;
 mod save_as;
 mod add_existing;
-mod pcb_route;
+pub mod pcb_route;
 mod ipc2581;
 mod step;
 mod fab_outputs;
@@ -152,6 +154,8 @@ mod sch_route;
 mod rules;
 mod harness;
 mod sheets;
+mod break_wire;
+pub use break_wire::{WireCut, cut_contacts, cut_ends, cut_pieces, wire_cut, wire_point};
 pub mod sheet_sync;
 mod select;
 mod frames;
@@ -209,6 +213,7 @@ pub fn all() -> Vec<&'static Command> {
     v.extend(templates::all());
     v.extend(outjob_edit::all());
     v.extend(designators::all());
+    v.extend(texts::all());
     v.extend(reset_designators::all());
     v.extend(navigator::all());
     v.extend(parameter_table::all());
@@ -218,6 +223,7 @@ pub fn all() -> Vec<&'static Command> {
     v.extend(sch_more::all());
     v.extend(blanket::all());
     v.extend(replace::all());
+    v.extend(component_mgmt::all());
     v.extend(sch_audit::all());
     v.extend(sch_design::all());
     v.extend(netparams::all());
@@ -237,7 +243,11 @@ pub fn all() -> Vec<&'static Command> {
     v.extend(netreports::all());
     v.extend(variants::all());
     v.extend(part::all());
+    v.extend(footprint::all());
     v.extend(part_fp::all());
+    v.extend(part_items::all());
+    v.extend(part_clip::all());
+    v.extend(part_lib::all());
     v.extend(part_3d::all());
     v.extend(libsync::all());
     v.extend(side::all());
@@ -257,6 +267,8 @@ pub fn all() -> Vec<&'static Command> {
     v.extend(save_as::all());
     v.extend(add_existing::all());
     v.extend(sheets::all());
+    v.extend(guides::all());
+    v.extend(break_wire::all());
     v.extend(sheet_sync::all());
     v.extend(select::all());
     v.extend(schquery::all());
@@ -276,11 +288,11 @@ pub fn all() -> Vec<&'static Command> {
 /// Close the parts open in the editor, returning their ids: one left open would be saved into the
 /// next project, over its part of the same id. Not in `Session::replace`, which recovery and
 /// version control use on the same project.
-fn close_parts(s: &mut Session) -> Vec<String> {
+pub(crate) fn close_parts(s: &mut Session) -> Vec<String> {
     s.editing.drain(..).map(|p| p.id).collect()
 }
 
-cmd!(PROJECT_NEW, "project.new", "New Project", "Start an empty project (the current one is closed without saving). Parts open in the editor are closed without saving; `parts_closed` lists them.", edits: false,
+cmd!(PROJECT_NEW, "project.new", "New Project", "Start an empty project (the current one is closed without saving). Parts open in the editor are closed without saving; `parts_closed` lists them. An agent attached to the open window is refused while there is unsaved work, unless it adds `\"discard_unsaved\": true`.", edits: false, effect: Replaces,
     example: json!({"name": "Demo"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -291,17 +303,20 @@ cmd!(PROJECT_NEW, "project.new", "New Project", "Start an empty project (the cur
         Ok(if closed.is_empty() { json!({}) } else { json!({"parts_closed": closed}) })
     });
 
-cmd!(PROJECT_OPEN, "project.open", "Open Project", "Open a .ccprj project, or a lone .ccsch or .ccpcb. If an autosave newer than the files is waiting (after a crash), the result has `recovery`; run project.recover to get it back. Parts open in the editor are closed without saving; `parts_closed` lists them.", edits: false,
+cmd!(PROJECT_OPEN, "project.open", "Open Project", "Open a .ccprj project, or a lone .ccsch or .ccpcb. If an autosave newer than the project's files is waiting (after a crash), or one of parts that were open with unsaved edits, the result has `recovery`; run project.recover to get it back. Parts open in the editor are closed without saving; `parts_closed` lists them. An agent attached to the open window is refused while there is unsaved work, unless it adds `\"discard_unsaved\": true`.", edits: false, effect: Replaces,
     example: json!({"path": "/path/to/design.ccprj"}),
     run: |s, v| {
         #[derive(Deserialize)]
         struct A { path: std::path::PathBuf }
         let a: A = params("project.open", v)?;
-        let p = coppercraft_model::file::open(&a.path).map_err(|e| Error::Refused(e.to_string()))?;
-        let recovery = crate::autosave::pending(Some(&a.path));
+        let mut p = coppercraft_model::file::open(&a.path).map_err(|e| Error::Refused(e.to_string()))?;
+        let unmatched = coppercraft_connect::variants::load(&mut p);
+        let recovery = crate::autosave::pending(s, Some(&a.path));
         let closed = close_parts(s);
         s.replace(p, Some(a.path));
-        let warnings: Vec<String> = s.project_lib_path().filter(|f| f.is_file()).and_then(|f| coppercraft_parts::cclib::load(&f).err().map(|e| format!("cannot read {}: {e}. Its parts are not loaded, and saving is refused while the design uses parts: mend the file or move it elsewhere", f.display()))).into_iter().collect();
+        let warnings: Vec<String> = s.project_lib_path().filter(|f| f.is_file()).and_then(|f| coppercraft_parts::cclib::load(&f).err().map(|e| format!("cannot read {}: {e}. Its parts are not loaded, and saving is refused while the design uses parts: mend the file or move it elsewhere", f.display()))).into_iter()
+            .chain(unmatched.into_iter().map(|(v, n)| format!("variant {v} names {n}, which is no part of the design: that entry applies to nothing (design.check lists it)")))
+            .collect();
         let mut out = json!({"recovery": recovery, "warnings": warnings});
         if !closed.is_empty() {
             out["parts_closed"] = json!(closed);
@@ -309,11 +324,11 @@ cmd!(PROJECT_OPEN, "project.open", "Open Project", "Open a .ccprj project, or a 
         Ok(out)
     });
 
-cmd!(PROJECT_SAVE, "project.save", "Save Project", "Save as text files for git: the .ccprj and its .ccsch/.ccpcb documents beside it, to `path` (a .ccprj, or a folder for <name>.ccprj) or where it was opened from. An Untitled project takes its name from the file (or folder) it is first saved to. Each project needs a folder of its own: a `path` to a new place in a folder that holds another project is refused. The first save of a new project outside any git repository makes one there (see vcs.commit).", edits: false,
+cmd!(PROJECT_SAVE, "project.save", "Save Project", "Save as text files for git: the .ccprj and its .ccsch/.ccpcb documents beside it, to `path` (a .ccprj, or a folder for <name>.ccprj) or where it was opened from. An Untitled project takes its name from the file (or folder) it is first saved to. Each project needs a folder of its own: a `path` to a new place in a folder that holds another project is refused. A `path` to an existing file that this project was not opened from is refused unless `overwrite` is true. The first save of a new project outside any git repository makes one there (see vcs.commit).", edits: false, effect: Files,
     example: json!({"path": "/path/to/design.ccprj"}),
     run: |s, v| {
         #[derive(Deserialize)]
-        struct A { path: Option<std::path::PathBuf> }
+        struct A { path: Option<std::path::PathBuf>, #[serde(default)] overwrite: bool }
         let a: A = params("project.save", v)?;
         let (first, old) = (s.path.is_none(), s.path.clone());
         let new_place = a.path.is_some();
@@ -323,7 +338,7 @@ cmd!(PROJECT_SAVE, "project.save", "Save Project", "Save as text files for git: 
         name_from_path(s, &path);
         let checked = coppercraft_model::file::destination(&s.project, &path).map_err(|e| Error::Refused(e.to_string())).and_then(|to| {
             if new_place {
-                save_as::check_folder(s, &to)?;
+                save_as::check_folder(s, &to, a.overwrite)?;
             }
             s.project_lib_parts(&to.with_extension(coppercraft_parts::cclib::EXT))
         });
@@ -331,13 +346,17 @@ cmd!(PROJECT_SAVE, "project.save", "Save Project", "Save as text files for git: 
             s.project.name = name;
             return Err(e);
         }
-        let path = coppercraft_model::file::save(&s.project, &path).map_err(|e| Error::Refused(e.to_string()))?;
+        let path = save_as::save_to(s, &path)?;
         s.path = Some(path.clone());
         save_project_lib(s, &path)?;
-        let repo = if first { vcs::ensure_repo(&path)? } else { None };
-        crate::autosave::clear(old.as_deref());
-        crate::autosave::clear(Some(&path));
+        let repo = if first {
+            vcs::ensure_repo(&path)?
+        } else {
+            vcs::keep_driver(&path);
+            None
+        };
         s.dirty = false;
+        crate::autosave::saved(s, old.as_deref());
         s.refresh_stamp();
         Ok(json!({"path": path, "new_repository": repo}))
     });
@@ -365,7 +384,7 @@ pub(crate) fn name_from_path(s: &mut Session, path: &std::path::Path) {
     }
 }
 
-cmd!(PROJECT_SUMMARY, "project.summary", "Summary", "Counts of everything in the project.", edits: false,
+cmd!(PROJECT_SUMMARY, "project.summary", "Summary", "Counts of everything in the project.", edits: false, effect: Reads,
     example: json!({}),
     run: |s, _| {
         let p = &s.project;
@@ -383,18 +402,18 @@ cmd!(PROJECT_SUMMARY, "project.summary", "Summary", "Counts of everything in the
 
 // ---- edit
 
-cmd!(EDIT_UNDO, "edit.undo", "Undo", "Undo the last change, or the last `steps` changes (edit.history lists them).", edits: false, example: json!({}),
+cmd!(EDIT_UNDO, "edit.undo", "Undo", "Undo the last change, or the last `steps` changes (edit.history lists them).", edits: false, effect: Edits, example: json!({}),
     run: |s, v| {
         let n = history::steps("edit.undo", v, s.history().0.len())?;
         Ok(json!({"undone": (0..n).filter_map(|_| s.undo()).collect::<Vec<_>>()}))
     });
-cmd!(EDIT_REDO, "edit.redo", "Redo", "Redo the last undone change, or the next `steps` of them.", edits: false, example: json!({}),
+cmd!(EDIT_REDO, "edit.redo", "Redo", "Redo the last undone change, or the next `steps` of them.", edits: false, effect: Edits, example: json!({}),
     run: |s, v| {
         let n = history::steps("edit.redo", v, s.history().1.len())?;
         Ok(json!({"redone": (0..n).filter_map(|_| s.redo()).collect::<Vec<_>>()}))
     });
 
-cmd!(EDIT_SELECT, "edit.select", "Select", "Replace the selection (empty clears it). Selecting one member of a union selects the whole union.", edits: false,
+cmd!(EDIT_SELECT, "edit.select", "Select", "Replace the selection (empty clears it). Selecting one member of a union selects the whole union.", edits: false, effect: Selects,
     example: json!({"items": [{"in": "sheet", "sheet": 0, "id": 12}]}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -415,7 +434,9 @@ fn targets(s: &Session, t: Targets) -> Result<Vec<Sel>> {
     if items.is_empty() {
         return Err(Error::Refused("nothing selected".into()));
     }
-    Ok(items)
+    // What is inside a part that is itself in the list goes with the part.
+    let whole = |x: &Sel| matches!(*x, Sel::Part { board, id, .. } if items.contains(&Sel::Board { board, id }));
+    Ok(items.iter().copied().filter(|x| !whole(x)).collect())
 }
 
 cmd!(EDIT_DELETE, "edit.delete", "Delete", "Delete `items`, or the selection.", edits: true,
@@ -438,6 +459,10 @@ cmd!(EDIT_DELETE, "edit.delete", "Delete", "Delete `items`, or the selection.", 
                     b.components.retain(|c| c.id != Id(id));
                     n += before - b.items.len() - b.components.len();
                 }
+                Sel::Part { board, id, item } => {
+                    let (c, i) = part_item(s, board, id, item)?;
+                    return Err(owned(c, &i.kind));
+                }
             }
         }
         s.selection.retain(|x| !items.contains(x));
@@ -452,12 +477,14 @@ struct MoveArgs {
     dy: Len,
 }
 
-cmd!(EDIT_MOVE, "edit.move", "Move", "Move `items` (or the selection) by dx, dy.", edits: true,
+cmd!(EDIT_MOVE, "edit.move", "Move", "Move `items` (or the selection) by dx, dy. A locked schematic part refuses to move (untick Locked in its Properties first).", edits: true,
     example: json!({"dx": "100mil", "dy": 0}),
     run: |s, v| {
         let a: MoveArgs = params("edit.move", v)?;
         let d = pt(a.dx.0, a.dy.0);
-        for sel in targets(s, a.t)? {
+        let items = targets(s, a.t)?;
+        drag::refuse_locked(s, &items)?;
+        for sel in items {
             transform(s, sel, &|p| p + d, 0.0)?;
         }
         Ok(json!({}))
@@ -475,13 +502,23 @@ fn ninety() -> f64 {
     90.0
 }
 
-cmd!(EDIT_ROTATE, "edit.rotate", "Rotate", "Rotate `items` (or the selection) counter-clockwise about `about`, or each about itself.", edits: true,
+cmd!(EDIT_ROTATE, "edit.rotate", "Rotate", "Rotate `items` (or the selection) counter-clockwise about `about`, or as one group about the middle of their bodies and pins or pads (on a sheet, the point nearest it that keeps pins on the 25 mil grid). To turn several parts each in place, rotate them one at a time. A locked schematic part refuses to turn (untick Locked in its Properties first).", edits: true,
     example: json!({"angle": 90}),
     run: |s, v| {
         let a: RotateArgs = params("edit.rotate", v)?;
-        for sel in targets(s, a.t)? {
-            let c = a.about.map(P::pt).unwrap_or_else(|| anchor(s, sel).unwrap_or_default());
-            let ang = a.angle;
+        let items = targets(s, a.t)?;
+        drag::refuse_locked(s, &items)?;
+        let doc = |sel: &Sel| match *sel {
+            Sel::Sheet { sheet, .. } => (true, sheet),
+            Sel::Board { board, .. } | Sel::Part { board, .. } => (false, board),
+        };
+        let mut about = std::collections::BTreeMap::new();
+        for d in items.iter().map(doc).collect::<std::collections::BTreeSet<_>>() {
+            let here: Vec<Sel> = items.iter().filter(|i| doc(i) == d).copied().collect();
+            about.insert(d, a.about.map(P::pt).or_else(|| turn_point(s, &here, turn::SHEET_GRID, false)).unwrap_or_default());
+        }
+        for sel in items {
+            let (c, ang) = (about[&doc(&sel)], a.angle);
             transform(s, sel, &|p| (p - c).rotated(ang) + c, ang)?;
         }
         Ok(json!({}))
@@ -523,18 +560,23 @@ fn anchor(s: &Session, sel: Sel) -> Option<Point> {
         Sel::Sheet { sheet, id } => s.project.sheets.get(sheet)?.items.iter().find(|i| i.id == Id(id)).map(|i| sch_anchor(i)),
         Sel::Board { board, id } => {
             let b = s.project.boards.get(board)?;
-            b.components.iter().find(|c| c.id == Id(id)).map(|c| c.placement.at).or_else(|| b.items.iter().find(|i| i.id == Id(id)).map(|i| match &i.kind {
-                pcb::Kind::Track { a, .. } => *a,
-                pcb::Kind::Arc { arc, .. } => arc.centre,
-                pcb::Kind::Via(v) => v.at,
-                pcb::Kind::Pad(p) => p.at,
-                pcb::Kind::Fill { a, .. } => *a,
-                pcb::Kind::Text(t) => t.at,
-                pcb::Kind::Region { polygon, .. } => polygon.bbox().centre(),
-                pcb::Kind::Pour(p) => p.outline.first().copied().unwrap_or_default(),
-                pcb::Kind::Dimension(d) => d.anchor(),
-            }))
+            b.components.iter().find(|c| c.id == Id(id)).map(|c| c.placement.at).or_else(|| b.items.iter().find(|i| i.id == Id(id)).map(|i| pcb_anchor(&i.kind)))
         }
+        Sel::Part { board, id, item } => part_kind(s, board, id, item).ok().map(|k| pcb_anchor(&k)),
+    }
+}
+
+fn pcb_anchor(k: &pcb::Kind) -> Point {
+    match k {
+        pcb::Kind::Track { a, .. } => *a,
+        pcb::Kind::Arc { arc, .. } => arc.centre,
+        pcb::Kind::Via(v) => v.at,
+        pcb::Kind::Pad(p) => p.at,
+        pcb::Kind::Fill { a, .. } => *a,
+        pcb::Kind::Text(t) => t.at,
+        pcb::Kind::Region { polygon, .. } => polygon.bbox().centre(),
+        pcb::Kind::Pour(p) => p.outline.first().copied().unwrap_or_default(),
+        pcb::Kind::Dimension(d) => d.anchor(),
     }
 }
 
@@ -607,6 +649,18 @@ pub(crate) fn transform(s: &mut Session, sel: Sel, f: &dyn Fn(Point) -> Point, t
                 pcb::Kind::Dimension(d) => d.map(f, turn),
             }
         }
+        Sel::Part { board, id, item } => {
+            // A part's texts move on their own; the rest of its footprint does not.
+            let (c, i) = part_item(s, board, id, item)?;
+            if !matches!(i.kind, pcb::Kind::Text(_)) {
+                return Err(owned(c, &i.kind));
+            }
+            texts::edit(s, board, id, item, |t, pl| {
+                t.at = pl.unapply(f(pl.apply(t.at)));
+                t.angle = (t.angle + if pl.mirror { -turn } else { turn }).rem_euclid(360.0);
+                Ok(true)
+            })?;
+        }
     }
     Ok(())
 }
@@ -652,6 +706,7 @@ fn reflect(s: &mut Session, sel: Sel, f: &dyn Fn(Point) -> Point, swap_x: bool) 
             Some(pcb::Kind::Pad(p)) => p.angle = (360.0 - p.angle).rem_euclid(360.0),
             _ => {}
         },
+        Sel::Part { .. } => {}
     }
     Ok(())
 }
@@ -664,14 +719,14 @@ pub(crate) fn push_sch(s: &mut Session, sheet: usize, kind: sch::Kind) -> Result
     Ok(json!({"id": id.0}))
 }
 
-cmd!(SCH_SHEET_ADD, "sch.sheet.add", "Add Sheet", "Add an empty sheet. Optional `size` (A4 A3 A2 A1 A0 A B C D E, default A4), `orientation` (landscape or portrait), `template`, `title`, `rev`, `drawn_by`, `date`, `company` fill the title block.", edits: true,
+cmd!(SCH_SHEET_ADD, "sch.sheet.add", "Add Sheet", "Add an empty sheet. Optional `size` (A4 A3 A2 A1 A0 A B C D E, default A4), `orientation` (landscape or portrait), `template` (default Column, see sch.sheet.template.list), `title`, `subtitle`, `rev`, `drawn_by`, `date`, `company`, `notes` ([\"text\", ...]) and `revisions` ([{rev, date, note, by}], oldest first) fill the title block.", edits: true,
     example: json!({"name": "Power", "size": "A4", "title": "Power supply", "rev": "A"}),
     run: |s, v| {
         #[derive(Deserialize)]
         struct A { name: String, #[serde(flatten)] f: sheets::SheetFields }
         let a: A = params("sch.sheet.add", v)?;
         let id = s.project.new_id();
-        let mut sheet = sch::Sheet { id, name: a.name.clone(), file: format!("{}.SchDoc", a.name), size: coppercraft_model::frame::paper_size(&coppercraft_model::frame::PAPERS[0], coppercraft_model::frame::Orientation::Landscape), ..Default::default() };
+        let mut sheet = sch::Sheet { id, name: a.name.clone(), file: format!("{}.SchDoc", a.name), size: coppercraft_model::frame::paper_size(&coppercraft_model::frame::PAPERS[0], coppercraft_model::frame::Orientation::Landscape), template: coppercraft_model::frame::NEW.into(), ..Default::default() };
         sheets::apply_sheet_fields(&coppercraft_model::frame::templates(&s.project), &mut sheet, a.f)?;
         s.project.sheets.push(sheet.into());
         Ok(json!({"sheet": s.project.sheets.len() - 1}))
@@ -690,17 +745,17 @@ cmd!(SCH_WIRE, "sch.place.wire", "Wire", "Place a wire through `points`. Optiona
         push_sch(s, a.sheet, sch::Kind::Wire { points: a.points.into_iter().map(P::pt).collect(), style })
     });
 
-cmd!(SCH_NET_LABEL, "sch.place.net_label", "Net Label", "Place a net label: `text` names the net of the wire or pin end at `at`. `angle` (0, 90, 180 or 270, counter-clockwise) points the label away from that end: 0 reads to the right, 180 suits a pin on a part's left side and still reads left to right, ending at `at`. `font` is \"stroke\" (the schematic default) or a bundled family (Inter, JetBrains Mono, Liberation Sans), with `bold` and `italic`.", edits: true,
+cmd!(SCH_NET_LABEL, "sch.place.net_label", "Net Label", "Place a net label: `text` names the net of the wire or pin end at `at`. `angle` (0, 90, 180 or 270, counter-clockwise) points the label away from that end: 0 reads to the right, 180 suits a pin on a part's left side and still reads left to right, ending at `at`. `font` is \"stroke\" (the schematic default) or a bundled family (Inter, JetBrains Mono, Liberation Sans), with `bold` and `italic`. `justify` says which point of the text sits on `at`: \"bottom_left\" (the default), \"bottom_centre\", \"middle_left\", \"top_right\" and so on. An overbar (active low) is written `~{FAULT}`, `~FAULT` for the whole name, or Altium's `F\\A\\U\\L\\T\\` or `/F/A/U/L/T`. The bar is drawn over the text; the net keeps the name as typed, so spell it the same way everywhere.", edits: true,
     example: json!({"sheet": 0, "at": ["1200mil", "1000mil"], "text": "SDA", "angle": 0}),
     run: |s, v| {
         #[derive(Deserialize)]
-        struct A { sheet: usize, at: P, text: String, #[serde(default)] angle: f64, font: Option<String>, bold: Option<bool>, italic: Option<bool> }
+        struct A { sheet: usize, at: P, text: String, #[serde(default)] angle: f64, font: Option<String>, bold: Option<bool>, italic: Option<bool>, #[serde(default)] justify: sch::Justify }
         let a: A = params("sch.place.net_label", v)?;
         let font = board::font_arg(&Default::default(), a.font.as_deref(), a.bold, a.italic)?;
-        push_sch(s, a.sheet, sch::Kind::NetLabel(sch::Label { at: a.at.pt(), text: a.text, angle: a.angle, size: 0, font }))
+        push_sch(s, a.sheet, sch::Kind::NetLabel(sch::Label { at: a.at.pt(), text: a.text, angle: a.angle, size: 0, justify: a.justify, font }))
     });
 
-cmd!(SCH_POWER, "sch.place.power_port", "Power Port", "Place a power port on net `net`.", edits: true,
+cmd!(SCH_POWER, "sch.place.power_port", "Power Port", "Place a power port on net `net`. An overbar (active low) is written `~{FAULT}`, `~FAULT` for the whole name, or Altium's `F\\A\\U\\L\\T\\` or `/F/A/U/L/T`.", edits: true,
     example: json!({"sheet": 0, "at": ["1000mil", "900mil"], "net": "GND", "style": "power_ground"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -796,7 +851,7 @@ pub(crate) fn rename_sch_component(s: &mut Session, sheet: usize, id: u64, name:
     Ok(())
 }
 
-cmd!(SCH_ANNOTATE, "sch.tools.annotate", "Annotate Schematics", "Number every designator ending in `?` (R? -> next free R number). `order` is up_then_across, down_then_across, across_then_up or across_then_down (default across_then_down: rows from the top, left to right); `start_index` (default 1) and `suffix` shape the names; `sheets` limits the sheets; `only` is unannotated (default), reset or all (renumber every part whose designator is not locked; a part is locked by its DesignatorLocked parameter = true); `preview: true` returns the proposed `changes` (from, to) without applying them.", edits: true,
+cmd!(SCH_ANNOTATE, "sch.tools.annotate", "Annotate Schematics", "Number every designator ending in `?` (R? -> next free R number). `order` is up_then_across, down_then_across, across_then_up or across_then_down (default across_then_down: rows from the top, left to right); `start_index` (default 1) and `suffix` shape the names; `sheets` limits the sheets; `only` is unannotated (default), all (number every part again) or reset (put every designator back to its prefix and `?` without numbering); all and reset leave a locked part alone (a part is locked by its DesignatorLocked parameter = true); `preview: true` returns the proposed `changes` (from, to) without applying them.", edits: true,
     example: json!({"order": "across_then_down", "start_index": 1}),
     run: |s, v| annotate::run(s, v));
 
@@ -809,8 +864,8 @@ cmd!(PCB_BOARD_ADD, "pcb.board.add", "Add Board", "Add an empty two-layer board,
         struct A { name: String }
         let a: A = params("pcb.board.add", v)?;
         let id = s.project.new_id();
-        let copper = |i: u8, name: &str| pcb::StackLayer { layer: Some(pcb::Layer::Copper(i)), name: name.into(), kind: pcb::StackKind::Signal, thickness: 35_000, material: "Copper".into(), dielectric_constant: None };
-        let core = pcb::StackLayer { layer: None, name: "Core".into(), kind: pcb::StackKind::Dielectric, thickness: 1_510_000, material: "FR-4".into(), dielectric_constant: Some(4.5) };
+        let copper = |i: u8, name: &str| pcb::StackLayer { layer: Some(pcb::Layer::Copper(i)), name: name.into(), kind: pcb::StackKind::Signal, thickness: 35_000, material: "Copper".into(), dielectric_constant: None, ply: None };
+        let core = pcb::StackLayer { layer: None, name: "Core".into(), kind: pcb::StackKind::Dielectric, thickness: 1_510_000, material: "FR-4".into(), dielectric_constant: Some(4.5), ply: None };
         s.project.boards.push(pcb::Board { id, name: a.name.clone(), file: format!("{}.PcbDoc", a.name), stack: pcb::LayerStack { layers: vec![copper(0, "Top Layer"), core, copper(1, "Bottom Layer")] }, rules: coppercraft_model::rules::RuleSet::starter().rules, ..Default::default() }.into());
         Ok(json!({"board": s.project.boards.len() - 1}))
     });
@@ -867,13 +922,11 @@ cmd!(PCB_VIA, "pcb.place.via", "Via", "Place a through via. Without a net it tak
         b.items.push(pcb::Item { id, origin: None, net, kind: pcb::Kind::Via(pcb::Via { at, diameter: a.diameter.0, hole: a.hole.0, from: pcb::Layer::Copper(0), to: bottom }) }.into());
         let set = coppercraft_pour::Settings::from_board(b);
         let stale = coppercraft_pour::stale(b);
-        for &p in &stale {
-            coppercraft_pour::repour(b, p, &set).map_err(|e| Error::Refused(format!("could not repour pour {} around the via: {e}", p.0)))?;
-        }
+        coppercraft_pour::repour_many(b, &stale, &set).map_err(|e| Error::Refused(format!("could not repour the pours around the via: {e}")))?;
         Ok(json!({"id": id.0, "net": net.and_then(|n| b.net_name(n)), "repoured": stale.iter().map(|p| p.0).collect::<Vec<_>>()}))
     });
 
-cmd!(PCB_MOVE_COMPONENT, "pcb.component.place", "Place Component", "Move a component by designator to `at`, with optional rotation and side. Rotation is Altium's number on either side: a bottom part (`bottom: true`) is flipped top to bottom in its own frame, then turned by `rotation`.", edits: true,
+cmd!(PCB_MOVE_COMPONENT, "pcb.component.place", "Place Component", "Move a component by designator to `at`, with optional rotation and side. Rotation is the same number on either side: a bottom part (`bottom: true`) is flipped top to bottom in its own frame, then turned by `rotation`. A locked part is refused: unlock it first.", edits: true,
     example: json!({"board": 0, "designator": "R1", "at": ["2000mil", "1500mil"], "rotation": 90, "bottom": false}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -881,11 +934,15 @@ cmd!(PCB_MOVE_COMPONENT, "pcb.component.place", "Place Component", "Move a compo
         let a: A = params("pcb.component.place", v)?;
         let b = board_mut(s, a.board)?;
         let c = b.components.iter_mut().find(|c| c.designator == a.designator).ok_or_else(|| Error::Refused(format!("no component {}", a.designator)))?;
-        c.placement = BoardPlacement { at: a.at.pt(), rotation: a.rotation.unwrap_or(c.placement.rotation), mirror: a.bottom.unwrap_or(c.placement.mirror) };
+        let to = BoardPlacement { at: a.at.pt(), rotation: a.rotation.unwrap_or(c.placement.rotation), mirror: a.bottom.unwrap_or(c.placement.mirror) };
+        if c.locked && to != c.placement {
+            return Err(Error::Refused(format!("{0} is locked; unlock it first with pcb.unlock {{\"designators\": [\"{0}\"]}}", c.designator)));
+        }
+        c.placement = to;
         Ok(json!({"id": c.id.0}))
     });
 
-cmd!(INSPECT_LIST, "inspect.list", "List Objects", "List a sheet's or board's objects with ids (first `limit`, default 50).", edits: false,
+cmd!(INSPECT_LIST, "inspect.list", "List Objects", "List a sheet's or board's objects with ids (first `limit`, default 50).", edits: false, effect: Reads,
     example: json!({"board": 0, "limit": 20}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -918,7 +975,7 @@ mod tests {
 
     #[test]
     fn script_edits_and_undo() {
-        let mut s = Session::default();
+        let mut s = crate::session();
         let out = s
             .run_script(&json!([
                 {"command": "sch.sheet.add", "params": {"name": "Main"}},
@@ -947,7 +1004,7 @@ mod tests {
 
     #[test]
     fn annotate_numbers_question_marks() {
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("sch.sheet.add", json!({"name": "A"})).unwrap();
         let comp = |d: &str, y: i64| sch::Kind::Component(sch::Component {
             designator: d.into(), part: 1, part_count: 1, placement: coppercraft_model::geom::Placement { at: pt(0, y), ..Default::default() }, symbol: Default::default(),
@@ -963,7 +1020,7 @@ mod tests {
 
     #[test]
     fn every_command_has_unique_id_and_parsable_example() {
-        let s = Session::default();
+        let s = crate::session();
         let mut ids: Vec<&str> = s.commands().iter().map(|c| c.id).collect();
         ids.sort();
         ids.dedup();

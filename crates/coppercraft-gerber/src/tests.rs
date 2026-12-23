@@ -9,11 +9,11 @@ fn item(kind: Kind) -> Item {
 }
 
 fn pad(name: &str, at: Point, layer: Layer, shape: PadShape, size: Point, hole: Option<Hole>) -> Item {
-    item(Kind::Pad(Pad { name: name.into(), at, angle: 0.0, layer, shape, size, bottom: None, expansion: Default::default(), hole, net: None }))
+    item(Kind::Pad(Pad { name: name.into(), at, angle: 0.0, layer, shape, size, bottom: None, mid: None, expansion: Default::default(), hole, net: None }))
 }
 
 fn comp(des: &str, placement: Placement, items: Vec<Item>) -> Component {
-    Component {
+    Component { part: Default::default(),
         id: Id(0),
         origin: None,
         designator: des.into(),
@@ -157,7 +157,7 @@ fn file_list_and_headers() {
     let job = serde_json::from_str::<serde_json::Value>(&f["demo-job.gbrjob"]).unwrap();
     // A dielectric with a Dk carries it into the job file, for the fab's impedance check.
     let mut b = board();
-    b.stack.layers.push(coppercraft_model::pcb::StackLayer { layer: None, name: "Core".into(), kind: coppercraft_model::pcb::StackKind::Dielectric, thickness: 1_500_000, material: "FR-4".into(), dielectric_constant: Some(4.3) });
+    b.stack.layers.push(coppercraft_model::pcb::StackLayer { layer: None, name: "Core".into(), kind: coppercraft_model::pcb::StackKind::Dielectric, thickness: 1_500_000, material: "FR-4".into(), dielectric_constant: Some(4.3), ply: None });
     let f: HashMap<String, String> = render(&b, &Options::default()).into_iter().collect();
     let job2 = serde_json::from_str::<serde_json::Value>(&f["demo-job.gbrjob"]).unwrap();
     let dk = |j: &serde_json::Value| j["MaterialStackup"].as_array().unwrap().iter().find_map(|l| l["DielectricConstant"].as_f64());
@@ -562,7 +562,7 @@ fn truetype_text_plots_as_filled_regions_with_its_counters_cut_in() {
 #[test]
 fn blind_and_buried_vias_get_their_own_drill_files() {
     let mut b = board();
-    let cu = |i: u8| StackLayer { layer: Some(Layer::Copper(i)), name: format!("L{}", i + 1), kind: StackKind::Signal, thickness: 35_000, material: String::new(), dielectric_constant: None };
+    let cu = |i: u8| StackLayer { layer: Some(Layer::Copper(i)), name: format!("L{}", i + 1), kind: StackKind::Signal, thickness: 35_000, material: String::new(), dielectric_constant: None, ply: None };
     b.stack.layers = [0, 2, 3, 1].into_iter().map(cu).collect();
     let via = |x: f64, from: u8, to: u8| Kind::Via(Via { at: pt(mm(x), mm(3.0)), diameter: mm(0.6), hole: mm(0.3), from: Layer::Copper(from), to: Layer::Copper(to) });
     let drills = |b: &Board| -> HashMap<String, String> { render(b, &Options::default()).into_iter().filter(|(n, _)| n.ends_with(".drl") || n.ends_with(".gbrjob")).collect() };
@@ -594,10 +594,100 @@ fn vias_outside_the_stack_are_refused() {
     let why = check_vias(&b).unwrap_err();
     assert!(why.contains("(8.000, 3.000) mm from copper layer 1 to copper layer 4") && why.contains("pcb.stackup"), "{why}");
 
-    let layer = |l: Layer| StackLayer { layer: Some(l), name: String::new(), kind: StackKind::Signal, thickness: 35_000, material: String::new(), dielectric_constant: None };
+    let layer = |l: Layer| StackLayer { layer: Some(l), name: String::new(), kind: StackKind::Signal, thickness: 35_000, material: String::new(), dielectric_constant: None, ply: None };
     b.stack.layers = [Layer::Copper(0), Layer::Plane(0), Layer::Copper(2), Layer::Copper(3)].into_iter().map(layer).collect();
     b.items.truncate(b.items.len() - 2);
     b.items.push(item(via(Layer::Copper(0), Layer::Copper(1))).into());
     assert!(check_vias(&b).is_ok());
     assert_eq!(via_span(&b, &Via { at: pt(0, 0), diameter: mm(0.6), hole: mm(0.3), from: Layer::Copper(0), to: Layer::Copper(1) }), Some((0, 1)));
+}
+
+#[test]
+fn an_internal_plane_has_no_pad_or_via_flashes() {
+    let sl = |layer, kind| StackLayer { layer: Some(layer), name: format!("{layer:?}"), kind, thickness: 35_000, material: String::new(), dielectric_constant: None, ply: None };
+    let mut b = board();
+    b.stack = LayerStack { layers: vec![sl(Layer::Copper(0), StackKind::Signal), sl(Layer::Plane(0), StackKind::Plane), sl(Layer::Copper(2), StackKind::Signal)] };
+    b.items = vec![
+        item(Kind::Via(Via { at: pt(mm(25.0), mm(15.0)), diameter: mm(0.8), hole: mm(0.4), from: Layer::Copper(0), to: Layer::Copper(2) })).into(),
+        pad("1", pt(mm(5.0), mm(15.0)), Layer::MultiLayer, PadShape::Round, pt(mm(1.6), mm(1.6)), Some(Hole { diameter: mm(0.9), slot: None, plated: true })).into(),
+    ];
+    b.components.clear();
+    let f = render(&b, &Options::default());
+    let flashes = |n: &str| f.iter().find(|(k, _)| k.contains(n)).map(|(_, t)| parse(t).ev.iter().filter(|e| matches!(e, Ev::Flash { .. })).count());
+    assert_eq!(flashes("In1"), Some(0), "{:?}", f.iter().map(|x| &x.0).collect::<Vec<_>>());
+    assert_eq!(flashes("F_Cu"), Some(2));
+}
+
+#[test]
+fn coordinates_are_relative_to_the_user_origin_unless_absolute() {
+    let mut b = board();
+    b.items = vec![pad("MH", pt(mm(3.0), mm(3.0)), Layer::MultiLayer, PadShape::Round, pt(mm(3.2), mm(3.2)), Some(Hole { diameter: mm(3.2), slot: None, plated: false })).into()];
+    b.components.clear();
+    b.options = Some(BoardOptions { origin: pt(mm(1.0), mm(2.0)), ..Default::default() });
+    let f: HashMap<_, _> = render(&b, &Options::default()).into_iter().collect();
+    assert!(f["demo-NPTH.drl"].contains("X2.0Y1.0"), "{}", f["demo-NPTH.drl"]);
+    assert!(parse(&f["demo-Edge_Cuts.gbr"]).ev.iter().any(|e| matches!(e, Ev::Draw { from, .. } if *from == (-1_000_000, -2_000_000))));
+    let f: HashMap<_, _> = render(&b, &Options { absolute: true, ..Options::default() }).into_iter().collect();
+    assert!(f["demo-NPTH.drl"].contains("X3.0Y3.0"));
+}
+
+#[test]
+fn scoped_mask_and_paste_rules_reach_their_pads() {
+    // Two 1 mm pads: U1.1 on net A, and a free pad on no net.
+    let mut b = Board { name: "s".into(), nets: vec![Net { name: "A".into() }], classes: vec![NetClass { name: "Power".into(), nets: vec!["A".into()] }], ..Default::default() };
+    let one = pt(mm(1.0), mm(1.0));
+    let mut in_part = pad("1", pt(0, 0), Layer::Copper(0), PadShape::Rect, one, None);
+    in_part.net = Some(NetId(0));
+    b.components.push(comp("U1", Placement { at: pt(mm(10.0), mm(10.0)), rotation: 0.0, mirror: false }, vec![in_part]).into());
+    b.items.push(pad("9", pt(mm(20.0), mm(10.0)), Layer::Copper(0), PadShape::Rect, one, None).into());
+    b.component_classes.push(ComponentClass { name: "Fine".into(), components: vec!["U1".into()] });
+    let rule = |kind: RuleKind, name: &str, priority: i64, scope: &str, expansion: &str| {
+        let mut r = Rule::new(kind, name, priority);
+        r.set_scope1(scope);
+        r.set("EXPANSION", expansion);
+        r
+    };
+    let files = |b: &Board| -> HashMap<String, String> { render(b, &Options::default()).into_iter().collect() };
+    for scope in ["InComponent('U1')", "InComponentClass('Fine')", "InNetClass('Power')", "InNet('A') and IsPad and OnLayer('Top Layer')", "HasFootprint('U1') and Name = '1'"] {
+        b.rules = vec![
+            rule(RuleKind::SolderMaskExpansion, "wide", 1, scope, "0.2mm"),
+            rule(RuleKind::SolderMaskExpansion, "all", 2, "All", "0.1mm"),
+            rule(RuleKind::PasteMaskExpansion, "less", 1, scope, "-0.1mm"),
+        ];
+        let f = files(&b);
+        let (mask, paste) = (parse(&f["s-F_Mask.gbr"]), parse(&f["s-F_Paste.gbr"]));
+        let size = |p: &Parsed, x: i64| p.ev.iter().find_map(|e| match e { Ev::Flash { ap, x: at, .. } if *at == x => Some(p.defs[ap].clone()), _ => None }).expect("a flash");
+        assert_eq!(size(&mask, 10_000_000), "R,1.400000X1.400000", "{scope}: the scoped rule");
+        assert_eq!(size(&mask, 20_000_000), "R,1.200000X1.200000", "{scope}: the board-wide rule");
+        assert_eq!(size(&paste, 10_000_000), "R,0.800000X0.800000", "{scope}: the scoped paste rule");
+        assert_eq!(size(&paste, 20_000_000), "R,1.000000X1.000000", "{scope}: no paste rule matches, so the default");
+    }
+    // A scoped rule alone leaves the other pads on the default (0.05 mm), and a pad's own wins.
+    b.rules.remove(1);
+    if let Kind::Pad(p) = &mut b.components[0].footprint.items[0].kind {
+        p.expansion.mask = Some(mm(0.3));
+    }
+    let f = files(&b);
+    assert!(f["s-F_Mask.gbr"].contains("R,1.600000X1.600000") && f["s-F_Mask.gbr"].contains("R,1.100000X1.100000"), "{}", f["s-F_Mask.gbr"]);
+}
+
+#[test]
+fn a_scoped_paste_rule_counts_whatever_the_mask_rules_are() {
+    let mut b = Board { name: "s".into(), ..Default::default() };
+    b.components.push(comp("U1", Placement { at: pt(mm(10.0), mm(10.0)), rotation: 0.0, mirror: false }, vec![pad("1", pt(0, 0), Layer::Copper(0), PadShape::Rect, pt(mm(1.0), mm(1.0)), None)]).into());
+    let rule = |kind: RuleKind, name: &str, priority: i64, scope: &str, expansion: &str| {
+        let mut r = Rule::new(kind, name, priority);
+        r.set_scope1(scope);
+        r.set("EXPANSION", expansion);
+        r
+    };
+    let scoped = rule(RuleKind::PasteMaskExpansion, "less", 1, "InComponent('U1')", "-0.1mm");
+    let mask = rule(RuleKind::SolderMaskExpansion, "mask", 1, "All", "0.1mm");
+    let paste = rule(RuleKind::PasteMaskExpansion, "paste", 2, "All", "0mm");
+    for (case, rules) in [("no mask rule", vec![scoped.clone()]), ("a board-wide mask rule", vec![scoped.clone(), mask.clone()]), ("board-wide mask and paste rules", vec![scoped, mask, paste])] {
+        b.rules = rules;
+        let files: HashMap<String, String> = render(&b, &Options::default()).into_iter().collect();
+        let sizes: Vec<&str> = files["s-F_Paste.gbr"].lines().filter(|l| l.contains("%ADD")).collect();
+        assert!(sizes.iter().any(|l| l.contains("0.800000X0.800000")), "{case}: {sizes:?}");
+    }
 }

@@ -14,7 +14,8 @@ eframe = { workspace = true }
 solidcraft-theme = { workspace = true }
 solidcraft-ui-kit = { workspace = true }
 solidcraft-panel-layout = { workspace = true }
-solidcraft-ui-text = { workspace = true }
+coppercraft-cli = { path = "../coppercraft-cli" }
+coppercraft-agent = { path = "../../crates/coppercraft-agent" }
 coppercraft-keymap = { path = "../../crates/coppercraft-keymap" }
 coppercraft-model = { path = "../../crates/coppercraft-model" }
 coppercraft-connect = { path = "../../crates/coppercraft-connect" }
@@ -58,4 +59,5 @@ winit = { version = "0.30", default-features = false }
 hidapi = { version = "2.6.7", default-features = false, features = ["windows-native"] }
 
 [dev-dependencies]
+coppercraft-pour = { path = "../../crates/coppercraft-pour" }
 solidcraft-mcp-server = { git = "https://github.com/tangency-labs/solidcraft", rev = "feb7a6ceaafe7c436fd439ac3932cfeb60b3b636" }

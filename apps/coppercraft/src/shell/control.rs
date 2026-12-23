@@ -8,6 +8,7 @@
 //! when a port is given.
 
 use super::Shell;
+use coppercraft_engine::{Error, Session, autosave};
 use coppercraft_mcp::attach::APP;
 use eframe::egui;
 use serde_json::{Value, json};
@@ -66,6 +67,20 @@ impl Protocol for Coppercraft {
     }
 }
 
+/// A server for this window's requests.
+pub(super) fn hub(ctx: &egui::Context) -> Arc<Hub> {
+    let wake = ctx.clone();
+    Arc::new(Hub::new(Coppercraft, move || wake.request_repaint(), 32 << 20))
+}
+
+/// Send the result of a request back.
+pub(super) fn answer(req: &ControlRequest, result: Result<Value, String>) {
+    let _ = req.reply.send(match result {
+        Ok(v) => json!({"ok": true, "result": v}),
+        Err(e) => json!({"ok": false, "error": e}),
+    });
+}
+
 /// Start listening; the port, or why not.
 fn listen(ctx: &egui::Context) -> Result<(u16, String, Receiver<ControlRequest>), String> {
     let exact = std::env::var("COPPERCRAFT_CONTROL_PORT").ok().and_then(|p| p.trim().parse::<u16>().ok());
@@ -81,10 +96,44 @@ fn listen(ctx: &egui::Context) -> Result<(u16, String, Receiver<ControlRequest>)
     }
     APP.write_current_port(port).map_err(|e| e.to_string())?;
     let (tx, rx) = channel();
-    let wake = ctx.clone();
-    let hub = Arc::new(Hub::new(Coppercraft, move || wake.request_repaint(), 32 << 20));
-    hub.listen(listener, token.clone(), tx, false).map_err(|e| e.to_string())?;
+    hub(ctx).listen(listener, token.clone(), tx, false).map_err(|e| e.to_string())?;
     Ok((port, token, rx))
+}
+
+/// Before an agent's command `id`: refuse one that would drop unsaved work in the window, unless
+/// its params say `discard_unsaved`. Then the work's autosave goes too, so it is not offered back.
+/// Returns whether there was one.
+fn guard_unsaved(s: &Session, id: &str, params: &mut Value) -> Result<bool, Error> {
+    // project.recover with `discard` only throws away an autosave.
+    let swaps = s.command(id).is_some_and(|c| c.effect() == coppercraft_engine::Effect::Replaces) && !(id == "project.recover" && params["discard"] == true);
+    if !swaps && id != "vcs.discard" {
+        return Ok(false);
+    }
+    let discard = params.as_object_mut().and_then(|p| p.remove("discard_unsaved")).is_some_and(|v| v == true);
+    let parts: Vec<&str> = s.edited_parts().iter().map(|p| p.id.as_str()).collect();
+    if !s.dirty && parts.is_empty() {
+        return Ok(false);
+    }
+    if discard {
+        let kept = autosave::dir_of(s).exists();
+        autosave::clear(s);
+        return Ok(kept);
+    }
+    let mut unsaved = vec![];
+    if s.dirty {
+        unsaved.push(format!("`{}` has unsaved changes ({})", s.project.name, if s.path.is_some() { "project.save {}" } else { "project.save {\"path\": \"<folder>/<name>.ccprj\"}" }));
+    }
+    if !parts.is_empty() {
+        unsaved.push(format!("{} {} open with unsaved edits (part.save {{\"part\": \"{}\"}})", parts.join(", "), if parts.len() == 1 { "is" } else { "are" }, parts[0]));
+    }
+    Err(Error::Refused(format!("{id} would lose work in the open window: {}. Save it first, or ask the user and add \"discard_unsaved\": true to lose it", unsaved.join(", and "))))
+}
+
+/// After the command: work that is still unsaved, as when it failed, gets its autosave back.
+fn autosave_again(s: &Session, had: bool) {
+    if had && (s.dirty || !s.edited_parts().is_empty()) {
+        let _ = autosave::write(s);
+    }
 }
 
 impl Shell {
@@ -105,26 +154,28 @@ impl Shell {
                 }
             }
         }
-        let Some(rx) = &self.fm.control.requests else { return };
+        // While a task holds the design they wait their turn: what they changed would be lost.
+        let Some(rx) = self.fm.control.requests.as_ref().filter(|_| !self.job_running()) else { return };
         let requests: Vec<ControlRequest> = rx.try_iter().collect();
         for req in requests {
             req.started.store(true, std::sync::atomic::Ordering::Relaxed);
-            let reply = match self.control_request(&req.method, &req.params) {
-                Ok(v) => json!({"ok": true, "result": v}),
-                Err(e) => json!({"ok": false, "error": e}),
-            };
-            let _ = req.reply.send(reply);
+            answer(&req, self.control_request(&req.method, &req.params, false));
         }
     }
 
-    fn control_request(&mut self, method: &str, p: &Value) -> Result<Value, String> {
+    /// Carry out one request. `turn`: it is part of the Agents panel's current request.
+    pub(super) fn control_request(&mut self, method: &str, p: &Value, turn: bool) -> Result<Value, String> {
         match method {
             "command.run" => {
                 let id = p["id"].as_str().ok_or("`id` is required, e.g. \"pcb.route\"")?;
-                let params = if p["params"].is_null() { json!({}) } else { p["params"].clone() };
+                let mut params = if p["params"].is_null() { json!({}) } else { p["params"].clone() };
                 let previous_generation = self.session.project_generation();
                 let previous_replacement = self.session.project_replacement();
-                let r = self.session.run(id, params);
+                let r = guard_unsaved(&self.session, id, &mut params).and_then(|had| {
+                    let r = if turn { self.session.in_turn(|s| s.run(id, params)) } else { self.session.run(id, params) };
+                    autosave_again(&self.session, had);
+                    r
+                });
                 self.refresh_project_references(previous_generation, previous_replacement);
                 let title = self.session.command(id).map(|c| c.title).unwrap_or(id);
                 match &r {
@@ -137,14 +188,20 @@ impl Shell {
             "command.script" => {
                 let previous_generation = self.session.project_generation();
                 let previous_replacement = self.session.project_replacement();
-                let r = self.session.run_script(&p["steps"]);
+                let mut had = false;
+                let check = |s: &Session, id: &str, params: &mut Value| {
+                    had |= guard_unsaved(s, id, params)?;
+                    Ok(())
+                };
+                let r = if turn { self.session.in_turn(|s| s.run_script_checked(&p["steps"], check)) } else { self.session.run_script_checked(&p["steps"], check) };
+                autosave_again(&self.session, had);
                 // A failing script can still have replaced the project in an earlier step.
                 self.refresh_project_references(previous_generation, previous_replacement);
                 self.rebuild_docs();
                 match r {
                     Ok(out) => {
                         self.messages.push(format!("Agent: ran {} steps", out.len()));
-                        Ok(json!({"steps": out.len(), "results": out}))
+                        Ok(coppercraft_engine::script_reply(&p["steps"], &out))
                     }
                     Err(e) => {
                         self.messages.push(format!("Agent: script stopped: {e}"));
@@ -171,11 +228,121 @@ mod tests {
         let fail = json!({"command": "unknown_test_command"});
         let replace = json!({"command": "project.new", "params": {"name": "Replacement"}});
 
-        assert!(shell.control_request("command.script", &json!({"steps": [&fail, &replace]})).is_err());
+        assert!(shell.control_request("command.script", &json!({"steps": [&fail, &replace]}), false).is_err());
         assert_eq!(shell.messages.design_len(), 1);
-        assert!(shell.control_request("command.script", &json!({"steps": [&replace, &fail]})).is_err());
+        assert!(shell.control_request("command.script", &json!({"steps": [&replace, &fail]}), false).is_err());
         assert_eq!(shell.session.project.name, "Replacement");
         assert_eq!(shell.messages.design_len(), 0);
         assert!(shell.messages.items.iter().any(|m| m.text == "Log from the active project"));
+    }
+
+    /// A window on a project saved in a folder of its own, with one sheet and its autosaves there too.
+    fn window(name: &str) -> (Shell, std::path::PathBuf) {
+        let mut shell = Shell::new(&egui::Context::default(), None);
+        let dir = std::env::temp_dir().join(format!("cc-control-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        shell.session.unsaved_autosave = dir.join("unsaved/own");
+        shell.session.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
+        shell.session.run("project.save", json!({"path": dir.join("Work.ccprj")})).unwrap();
+        (shell, dir)
+    }
+
+    fn run(shell: &mut Shell, id: &str, params: &Value) -> Result<Value, String> {
+        shell.control_request("command.run", &json!({"id": id, "params": params}), false)
+    }
+
+    const TEXT: &str = "sch.place.text";
+
+    fn text() -> Value {
+        json!({"sheet": 0, "at": [0, 0], "text": "Mine"})
+    }
+
+    /// What an agent asks for while the window works on a copy of the design is carried out after.
+    #[test]
+    fn an_agents_request_waits_for_the_running_task() {
+        let (mut shell, dir) = window("waits");
+        let ctx = egui::Context::default();
+        let (tx, rx) = channel();
+        shell.fm.control.started = true;
+        shell.fm.control.requests = Some(rx);
+        shell.jobs.wait_not_at_all();
+        shell.engine_start("pcb.outline.rect", json!({"board": 0, "a": [0, 0], "b": ["20mm", "20mm"]}));
+        assert!(shell.job_running());
+        let (req, reply) = ControlRequest::new("command.run", json!({"id": TEXT, "params": text()}));
+        tx.send(req).unwrap();
+        shell.control_frame(&ctx);
+        assert!(reply.try_recv().is_err(), "it ran while the task held the design");
+        while shell.job_running() {
+            ctx.run_ui(egui::RawInput::default(), |ui| shell.jobs_frame(ui.ctx())).textures_delta.clear();
+        }
+        shell.control_frame(&ctx);
+        assert_eq!(reply.try_recv().unwrap()["ok"], json!(true));
+        assert!(!shell.session.project.boards[0].outline.is_empty(), "the task's own change is still there");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// #683 point 1, #584 point 2: an agent cannot swap the project under a person's unsaved work
+    /// unless it says to discard it, in a script either.
+    #[test]
+    fn an_agent_is_refused_what_would_drop_unsaved_work() {
+        let (mut shell, dir) = window("refuse");
+        run(&mut shell, TEXT, &text()).unwrap();
+        let before = shell.session.project.clone();
+        let swaps = [
+            ("project.new", json!({"name": "Other"})),
+            ("project.open", json!({"path": dir.join("Work.ccprj")})),
+            ("project.import_altium", json!({"path": dir.join("Board.PrjPcb")})),
+            ("project.recover", json!({})),
+            ("vcs.discard", json!({})),
+        ];
+        for (id, params) in &swaps {
+            let e = run(&mut shell, id, params).unwrap_err();
+            assert!(e.contains("project.save") && e.contains("discard_unsaved"), "{id}: {e}");
+            assert!(shell.session.project == before && shell.session.dirty, "{id} changed something");
+        }
+        // The Agents panel's requests come the same way, and so do the steps of a script.
+        assert!(shell.control_request("command.run", &json!({"id": "project.new"}), true).is_err());
+        let e = shell.control_request("command.script", &json!({"steps": [{"command": "project.new"}]}), false).unwrap_err();
+        assert!(e.starts_with("step 1 (project.new)") && e.contains("discard_unsaved"), "{e}");
+        assert!(shell.session.project == before);
+        // Saved, or saved by the step before, nothing is lost.
+        let steps = json!([{"command": "project.save"}, {"command": "project.new", "params": {"name": "Next"}}]);
+        shell.control_request("command.script", &json!({"steps": steps}), false).unwrap();
+        assert_eq!(shell.session.project.name, "Next");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A part open with unsaved edits counts although the project is saved; the refusal names it.
+    #[test]
+    fn an_agent_is_refused_over_an_unsaved_part() {
+        let (mut shell, dir) = window("part");
+        run(&mut shell, "part.new", &json!({"id": "NEW-1", "prefix": "U"})).unwrap();
+        run(&mut shell, "project.save", &json!({})).unwrap();
+        assert!(!shell.session.dirty);
+        let e = run(&mut shell, "project.new", &json!({"name": "Other"})).unwrap_err();
+        assert!(e.contains("NEW-1") && e.contains("part.save"), "{e}");
+        assert_eq!(shell.session.editing.len(), 1);
+        run(&mut shell, "project.new", &json!({"name": "Other", "discard_unsaved": true})).unwrap();
+        assert!(shell.session.editing.is_empty());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Told to discard, it goes ahead and the dropped work is not offered back later; a command
+    /// that then fails leaves the work and its autosave.
+    #[test]
+    fn discarded_work_is_not_offered_back() {
+        use coppercraft_engine::autosave;
+        let (mut shell, dir) = window("discard");
+        let file = dir.join("Work.ccprj");
+        run(&mut shell, TEXT, &text()).unwrap();
+        autosave::write(&shell.session).unwrap();
+        assert!(run(&mut shell, "project.open", &json!({"path": dir.join("none.ccprj"), "discard_unsaved": true})).is_err());
+        assert!(shell.session.dirty && autosave::pending(&shell.session, Some(&file)).is_some(), "nothing was dropped");
+        let opened = run(&mut shell, "project.open", &json!({"path": file, "discard_unsaved": true})).unwrap();
+        assert!(opened["recovery"].is_null(), "{opened}");
+        assert!(!shell.session.dirty && shell.session.project.sheets[0].items.is_empty());
+        assert!(autosave::pending(&shell.session, Some(&file)).is_none());
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

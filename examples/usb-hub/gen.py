@@ -40,17 +40,17 @@ def noerc(des, number):
     cmd("sch.place.no_erc", pin=f"{des}.{number}")
 
 def note(x, y, text):
-    cmd("sch.place.text", sheet=0, at=pos(x, y), size="100mil", text=text)
+    cmd("sch.place.text", sheet=0, at=pos(x, y), text=text)
 
 # ---------------------------------------------------------------- project and the hub part
 cmd("project.new", name="USB Hub")
 cmd("sch.sheet.add", name="Hub", size="A3", title="4-port USB 2.0 hub test board", rev="A")
-cmd("project.save", path="usb-hub/usb-hub.ccprj")
+cmd("project.save", path="usb-hub/usb-hub.ccprj", overwrite=True)
 cmd("part.new", id="USB2514B", prefix="U", description="4-port USB 2.0 hub controller, QFN-36 6x6 mm, 0.5 mm pitch")
 cmd("part.symbol.from_pins", part="USB2514B", table=TABLE)
 cmd("part.footprint.generate", part="USB2514B", kind="qfn", dims=DIMS)
 cmd("part.set", part="USB2514B", value="USB2514B", mpn="USB2514B-I/M2", manufacturer="Microchip",
-    datasheet="https://ww1.microchip.com/downloads/en/DeviceDoc/USB2514B-Data-Sheet-DS00001692.pdf")
+    datasheet="https://ww1.microchip.com/downloads/aemDocuments/documents/OTH/ProductDocuments/DataSheets/00001692C.pdf")
 cmd("part.save", part="USB2514B")
 
 # ---------------------------------------------------------------- schematic
@@ -167,7 +167,7 @@ for x in (-200, -100, 0, 100, 200, 300):
     wire((UX + x, UY + 1700), (UX + x, UY + 1900))
 rail(UY + 1900, *[UX + x for x in (-200, -100, 0, 100, 200, 300, 500)])
 power("+3V3", UX + 500, UY + 1900)
-wire((UX, UY - 1600), (UX, UY - 1800))
+wire((UX, UY - 1500), (UX, UY - 1800))
 gnd(UX, UY - 1800)
 # Right pins: a short stub to the name of the circuit drawn further right.
 for dy, name in ((1100, "XI"), (1000, "RESET_N"), (900, "VBUS_DET"), (700, "CFG_SEL0"), (100, "XO"), (-500, "NON_REM1"),
@@ -310,25 +310,28 @@ NETS = {
     "HS_K": ["D6.1", "R18.2"], "SUSP_K": ["D7.1", "R19.2"], "PWR_K": ["D8.1", "R20.2"],
 }
 
-def via_stub(net, points, layer=0):
-    """A short track from a pad through `points` to a via at the last one."""
+def via_stub(net, points, layer=0, via=("0.6mm", "0.3mm")):
+    """A short track from a pad through `points` to a via (diameter, hole) at the last one."""
     cmd("pcb.place.line", board=0, layer=layer, net=net, width="0.3mm", points=[[mm(x), mm(y)] for x, y in points])
     x, y = points[-1]
-    cmd("pcb.place.via", board=0, at=[mm(x), mm(y)], diameter="0.6mm", hole="0.3mm", net=net)
+    cmd("pcb.place.via", board=0, at=[mm(x), mm(y)], diameter=via[0], hole=via[1], net=net)
 
+# USB-C-16P's board edge mark is 3.185 mm in front of its origin: placing the origin that far in
+# puts the mark on the outline, and the shell overhangs it by 0.49 mm as the land drawing shows.
+USB_EDGE = 3.185
 UX, UY = 40, 28
 put("U1", UX, UY)
 # Downstream ports down the left edge, each with its ESD array in line with the pair.
 PORT_Y = [46, 34, 22, 10]
 for i, y in enumerate(PORT_Y):
     j, d = f"J{i + 2}", f"D{i + 2}"
-    put(j, 3.65, y, 270)
+    put(j, USB_EDGE, y, 270)
     put(d, 15.5, y + 0.5)
     put(f"R{4 + 2 * i}", 11.5, y + 3.4, 90)       # CC1 to VBUS
     put(f"R{5 + 2 * i}", 11.5, y - 3.0, 90)       # CC2 to VBUS
     put(f"C{15 + i}", 15.5, y - 3.2, 0)           # 10u VBUS
 # Upstream port on the top edge.
-put("J1", 47, H - 3.65, 180)
+put("J1", 47, H - USB_EDGE, 180)
 put("D1", 47, 41, 270)
 put("R2", 51.6, 44.6, 90)
 put("R3", 42.4, 44.6, 90)
@@ -372,16 +375,16 @@ for p in PAIRS:
 # Supply escapes the fanout command cannot make: the connectors' VBUS and GND pads, the ESD
 # arrays' middle pads (boxed in by the pair), and the hub's supply pins hemmed in by the pairs.
 for j in ["J1", "J2", "J3", "J4", "J5"]:
-    for lx, net_ in ((-3.25, "GND"), (3.25, "GND"), (-2.45, "VBUS"), (2.45, "VBUS")):
-        a = world(j, lx, 4.045)
-        b = world(j, lx, 4.045 + 1.4)
+    for lx, net_ in ((-3.2, "GND"), (3.2, "GND"), (-2.4, "VBUS"), (2.4, "VBUS")):
+        a = world(j, lx, 3.675)
+        b = world(j, lx, 3.675 + 1.4)
         via_stub(net_, [a, b])
 for d in ["D1", "D2", "D3", "D4", "D5"]:
     for lx, net_ in ((-1.1375, "GND"), (1.1375, "VBUS")):
         x, y = world(d, lx, 0)
         cmd("pcb.place.via", board=0, at=[mm(x), mm(y)], diameter="0.5mm", hole="0.2mm", net=net_)
-via_stub("+3V3", [(UX - 2.935, UY), (UX - 4.6, UY)])                       # pin 5, between the pairs
-via_stub("+3V3", [(UX + 0.5, UY - 2.935), (UX + 0.5, UY - 3.6), (UX + 1.2, UY - 4.3)])   # pin 15
+via_stub("+3V3", [(UX - 2.815, UY), (UX - 4.6, UY)], via=("0.5mm", "0.2mm"))   # pin 5, between the pairs
+via_stub("+3V3", [(UX + 0.5, UY - 2.815), (UX + 0.5, UY - 3.6), (UX + 1.2, UY - 4.3)])   # pin 15
 
 # The pairs: connector to ESD array, through the array (flow-through), then on to the hub.
 U_PADS = [("31", "30"), ("2", "1"), ("4", "3"), ("7", "6"), ("9", "8")]
@@ -405,11 +408,21 @@ for c in ("C8", "C9"):    # via in the 3V3 pad down to the plane
 # sends the second track back out along the first (a 0 degree corner).
 NETS["XO"] = sorted(NETS["XO"], key=lambda p: ["U1.32", "Y1.3", "R1.2", "C2.2"].index(p))
 THROUGH = {"J1.B5": [["45.25mm", "46.2mm"]]}
+# HS_IND leaves pin 25 between CFG_SEL0 and RESET_N, but its LED sits beyond both of their
+# parts in the column, so it goes first: out under C9 and down to the bottom layer east of it.
+FIRST = {"U1.25": [["43.85mm", "29.25mm"], ["46.5mm", "29.25mm"], ["47.45mm", "28.3mm"], ["47.45mm", "27.3mm"], "via:bottom"]}
+for a, through in FIRST.items():
+    b = next(p[p.index(a) + 1] for p in NETS.values() if a in p)
+    cmd("pcb.route", board=0, **{"from": a, "to": b}, through=through)
 for name, pins in NETS.items():
     for a, b in zip(pins, pins[1:]):
+        if a in FIRST:
+            continue
         extra = {"through": THROUGH[a]} if a in THROUGH else {}
         cmd("pcb.route", board=0, **{"from": a, "to": b}, **extra)
-# Supplies drop to their planes: GND on In1, 3V3 on In2, VBUS to a pour on the bottom.
+# Supplies drop to their planes: GND on In1, 3V3 on In2, VBUS to a pour on the bottom. The hub's
+# exposed pad and C9's GND pad (hemmed in by HS_IND's via) take their via in the pad.
+cmd("pcb.fanout", board=0, net="GND", pads=["U1.37", "C9.1"], via_in_pad=True)
 for n, layer in (("GND", None), ("+3V3", None), ("VBUS", "bottom")):
     p = {"board": 0, "net": n}
     if layer:

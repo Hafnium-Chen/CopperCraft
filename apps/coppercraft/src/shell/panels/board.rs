@@ -1,7 +1,7 @@
 //! Navigator, PCB, View Configuration and Layers, Layer Stack Manager, Net Classes, and PCB Rules
 //! and Violations.
 
-use super::{Found, PcbMode, heading, swatch};
+use super::{Found, PcbMode, heading};
 use crate::shell::{DocKind, Shell};
 use crate::view;
 use coppercraft_engine::Sel;
@@ -292,7 +292,7 @@ impl Shell {
             return;
         }
         let mut open = true;
-        crate::shell::dialog::window(ctx, "Object Class Explorer", crate::shell::dialog::Size::Large).id(egui::Id::unique("class_window")).open(&mut open).fade_in(false).show(ctx, |ui| {
+        crate::shell::dialog::window(ctx, "Object Class Explorer", crate::shell::dialog::Size::Large).id(egui::Id::unique("class_window")).open(&mut open).show(ctx, |ui| {
             let kinds = ["Net Classes", "Differential Pair Classes", "Component Classes", "Design Channel Classes", "From-To Classes", "Layer Classes", "Pad Classes", "Polygon Classes", "Structure Classes"];
             // The model has net classes and differential pairs; the rest are listed as Soon.
             let built = 2;
@@ -355,9 +355,7 @@ impl Shell {
         let hl_now = self.net_hl;
         let cells = &mut self.pn.cells;
         egui::ScrollArea::vertical().show(ui, |ui| class_list(ui, b, bi, hl_now, &mut act, &mut hl, Some((cells, &mut ops))));
-        for (c, p) in ops {
-            self.engine(c, p);
-        }
+        self.engine_each(ops);
         self.pn_go(bi, act, hl);
     }
 
@@ -387,7 +385,7 @@ impl Shell {
 
     /// View Configuration on a schematic: show or hide what is on the sheet.
     fn vc_sheet(&mut self, ui: &mut Ui) {
-        use crate::view::{SHOW_DIRECTIVES, SHOW_HIDDEN_FIELDS, SHOW_HIDDEN_PINS, SHOW_NET_COLORS, SHOW_NO_ERC, SHOW_PIN_NAMES, SHOW_PIN_NUMBERS};
+        use crate::view::{SHOW_COMPILE_MASKS, SHOW_DIFF_PAIRS, SHOW_DIRECTIVES, SHOW_HIDDEN_FIELDS, SHOW_HIDDEN_PINS, SHOW_NET_COLORS, SHOW_NO_ERC, SHOW_PARAMETERS, SHOW_PIN_NAMES, SHOW_PIN_NUMBERS};
         use std::sync::atomic::Ordering::Relaxed;
         ui.strong("View Options");
         let mut grid = crate::shell::prefs::sheet_grid_visible();
@@ -400,9 +398,12 @@ impl Shell {
             ("Pin Numbers", &SHOW_PIN_NUMBERS, "The number beside each pin"),
             ("Pin Names", &SHOW_PIN_NAMES, "The name inside the part body"),
             ("Hidden Pins", &SHOW_HIDDEN_PINS, "Pins a part normally does not draw, such as some power pins"),
+            ("Parameters", &SHOW_PARAMETERS, "The parameters written beside parts and directives (designators and comments stay)"),
             ("Hidden Parameters", &SHOW_HIDDEN_FIELDS, "Every parameter of each part, under it"),
             ("No ERC Markers", &SHOW_NO_ERC, "The crosses that silence the electrical rules check"),
             ("Directives", &SHOW_DIRECTIVES, "Parameter sets, blankets and compile masks"),
+            ("Compile Masks", &SHOW_COMPILE_MASKS, "The boxes that keep part of a sheet out of the netlist, with Directives on"),
+            ("Differential Pairs", &SHOW_DIFF_PAIRS, "The marks that make two nets a differential pair, with Directives on"),
             ("Net Colors", &SHOW_NET_COLORS, "Colour each net's wires"),
         ] {
             let mut on = flag.load(Relaxed);
@@ -535,130 +536,6 @@ impl Shell {
     }
 
 
-    /// The Layer Stack Manager: the copper count, finished thickness and copper weights for the
-    /// whole board, and each layer's name, kind, material, thickness and Dk, all as commands.
-    pub(in crate::shell) fn pn_stack(&mut self, ui: &mut Ui, bi: usize) {
-        // Altium's two tabs: the stack itself, and impedance profiles solved from it.
-        let tab = egui::Id::unique("layer_stack_tab");
-        let mut impedance: bool = ui.data(|d| d.get_temp(tab)).unwrap_or(false);
-        ui.horizontal(|ui| {
-            ui.selectable_value(&mut impedance, false, "Stackup");
-            ui.selectable_value(&mut impedance, true, "Impedance");
-        });
-        ui.data_mut(|d| d.insert_temp(tab, impedance));
-        ui.separator();
-        if impedance {
-            return self.pn_impedance(ui, bi);
-        }
-        let Some(b) = self.session.project.boards.get(bi) else { return };
-        let mm = self.units_mm;
-        // A bare number typed into a length cell is in the current units.
-        let len = move |t: String| if t.trim().parse::<f64>().is_ok() { format!("{}{}", t.trim(), if mm { "mm" } else { "mil" }) } else { t };
-        let oz = |t: Coord| format!("{}oz", ((t as f64 / 35_000.0) * 100.0).round() / 100.0);
-        let stack = &b.stack.layers;
-        let cu = b.stack.copper_count();
-        let mut ops: Vec<(&'static str, Value)> = vec![];
-        let cells = &mut self.pn.cells;
-        ui.horizontal(|ui| {
-            heading(ui, "Layer Stack", Some(stack.len()));
-            ui.separator();
-            ui.weak("Copper layers");
-            for n in [2usize, 4, 6, 8] {
-                if ui.selectable_label(cu == n, n.to_string()).on_hover_text(format!("Rebuild the stack with {n} copper layers, keeping the finished thickness")).clicked() && cu != n {
-                    ops.push(("pcb.stackup", json!({"board": bi, "layers": n})));
-                }
-            }
-            // A fab's published stackup, ply by ply (pcb.stackup.presets).
-            ui.menu_button("Preset", |ui| {
-                for (name, note) in coppercraft_engine::commands::stackup::presets() {
-                    if ui.button(name).on_hover_text(note).clicked() {
-                        ops.push(("pcb.stackup", json!({"board": bi, "preset": name})));
-                        ui.close();
-                    }
-                }
-            });
-            ui.separator();
-            ui.weak("Finished");
-            if let Some(t) = super::cell(ui, cells, "stack:total".into(), &super::len_text(b.thickness(), mm), 70.0) {
-                ops.push(("pcb.stackup", json!({"board": bi, "thickness": len(t)})));
-            }
-            ui.weak("Outer copper");
-            let outer = stack.iter().find(|l| matches!(l.kind, pcb::StackKind::Signal | pcb::StackKind::Plane)).map_or(35_000, |l| l.thickness);
-            if let Some(t) = super::cell(ui, cells, "stack:outer".into(), &oz(outer), 50.0) {
-                ops.push(("pcb.stackup", json!({"board": bi, "copper": t})));
-            }
-            if cu > 2 {
-                ui.weak("Inner");
-                let inner = stack.iter().filter(|l| matches!(l.kind, pcb::StackKind::Signal | pcb::StackKind::Plane)).nth(1).map_or(35_000, |l| l.thickness);
-                if let Some(t) = super::cell(ui, cells, "stack:inner".into(), &oz(inner), 50.0) {
-                    ops.push(("pcb.stackup", json!({"board": bi, "inner_copper": t})));
-                }
-            }
-        });
-        if stack.is_empty() {
-            ui.weak("This board has no stack yet: pick a copper layer count above");
-        }
-        egui::ScrollArea::both().show(ui, |ui| {
-            egui::Grid::new("stack").striped(true).num_columns(6).spacing(vec2(14.0, 3.0)).show(ui, |ui| {
-                for h in ["#", "Name", "Type", "Material", "Thickness", "Dk"] {
-                    ui.strong(h);
-                }
-                ui.end_row();
-                for (i, l) in stack.iter().enumerate() {
-                    let set = |k: &str, v: Value| ("pcb.stackup.layer", json!({"board": bi, "layer": i, k: v}));
-                    let copper = matches!(l.kind, pcb::StackKind::Signal | pcb::StackKind::Plane);
-                    ui.weak(i.to_string());
-                    ui.horizontal(|ui| {
-                        let color = l.layer.map(|x| view::layer_color(x, cu)).unwrap_or(egui::Color32::from_gray(0x70));
-                        swatch(ui, color);
-                        if let Some(t) = super::cell(ui, cells, format!("stack:{i}:name"), &l.name, 110.0) {
-                            ops.push(set("name", t.into()));
-                        }
-                    });
-                    if copper {
-                        let mut plane = l.kind == pcb::StackKind::Plane;
-                        egui::ComboBox::from_id_salt(("stack_kind", i)).selected_text(if plane { "Plane" } else { "Signal" }).width(70.0).show_ui(ui, |ui| {
-                            ui.selectable_value(&mut plane, false, "Signal");
-                            ui.selectable_value(&mut plane, true, "Plane");
-                        });
-                        if plane != (l.kind == pcb::StackKind::Plane) {
-                            ops.push(set("kind", (if plane { "plane" } else { "signal" }).into()));
-                        }
-                    } else {
-                        ui.label(match l.kind {
-                            pcb::StackKind::Dielectric => "Dielectric",
-                            pcb::StackKind::SolderMask => "Solder mask",
-                            pcb::StackKind::Overlay => "Silkscreen",
-                            pcb::StackKind::Paste => "Paste",
-                            _ => "",
-                        });
-                    }
-                    if let Some(t) = super::cell(ui, cells, format!("stack:{i}:mat"), &l.material, 100.0) {
-                        ops.push(set("material", t.into()));
-                    }
-                    let shown = if copper { oz(l.thickness) } else { super::len_text(l.thickness, mm) };
-                    if let Some(t) = super::cell(ui, cells, format!("stack:{i}:t"), &shown, 70.0) {
-                        ops.push(set("thickness", (if copper && t.trim().parse::<f64>().is_ok() { format!("{}oz", t.trim()) } else { len(t) }).into()));
-                    }
-                    if l.kind == pcb::StackKind::Dielectric {
-                        if let Some(t) = super::cell(ui, cells, format!("stack:{i}:dk"), &l.dielectric_constant.map(|d| format!("{d:.2}")).unwrap_or_default(), 44.0) {
-                            match t.trim().parse::<f64>() {
-                                Ok(d) => ops.push(set("dk", d.into())),
-                                Err(_) => ops.push(set("dk", t.into())),
-                            }
-                        }
-                    } else {
-                        ui.label("");
-                    }
-                    ui.end_row();
-                }
-            });
-        });
-        for (c, p) in ops {
-            self.engine(c, p);
-        }
-    }
-
     /// PCB Filter: select board objects with a rule query and zoom to them.
     pub(super) fn pn_filter(&mut self, ui: &mut Ui) {
         let Some(bi) = self.pn_board() else {
@@ -713,7 +590,14 @@ impl Shell {
     }
 
     pub(super) fn pn_run_drc(&mut self, board: usize) {
-        let Some(v) = self.engine("pcb.drc", json!({"board": board})) else { return };
+        self.engine_job("pcb.drc", json!({"board": board}), move |shell, v| {
+            if let Some(v) = v {
+                shell.pn_drc_done(board, &v);
+            }
+        });
+    }
+
+    fn pn_drc_done(&mut self, board: usize, v: &Value) {
         let found = v.get("violations").and_then(Value::as_array).cloned().unwrap_or_default();
         let text = |v: &Value| v.as_str().map(String::from).unwrap_or_else(|| v.to_string());
         self.pn.drc = Some((
@@ -726,9 +610,10 @@ impl Shell {
                     at: f.get("at").and_then(|a| serde_json::from_value::<Point>(a.clone()).ok()).unwrap_or_default(),
                 })
                 .collect(),
+            v["count"].as_u64().unwrap_or(found.len() as u64) as usize,
         ));
         // The same markers Tools > Design Rule Check leaves on the board.
-        self.drc = Some((board, super::super::checks::drc_markers(&v)));
+        self.drc = Some((board, super::super::checks::drc_markers(v)));
     }
 
     pub(super) fn pn_rules(&mut self, ui: &mut Ui) {
@@ -800,7 +685,7 @@ impl Shell {
             });
             ui.separator();
             ui.horizontal(|ui| {
-                heading(ui, "Violations", self.pn.drc.as_ref().filter(|(of, _)| *of == (bi, edits)).map(|(_, v)| v.len()));
+                heading(ui, "Violations", self.pn.drc.as_ref().filter(|(of, ..)| *of == (bi, edits)).map(|(_, _, n)| *n));
                 if ui.button("Run DRC").clicked() {
                     run = true;
                 }
@@ -812,13 +697,16 @@ impl Shell {
                 None => {
                     ui.weak("Run DRC to list violations");
                 }
-                Some((of, _)) if *of != (bi, edits) => {
+                Some((of, ..)) if *of != (bi, edits) => {
                     ui.label("The board has changed since this check: run DRC again");
                 }
-                Some((_, v)) if v.is_empty() => {
+                Some((_, v, _)) if v.is_empty() => {
                     ui.label("No violations");
                 }
-                Some((_, v)) => {
+                Some((_, v, n)) => {
+                    if v.len() < *n {
+                        ui.label(format!("Stopped listing early: showing {} of {n} (Board Options sets the limit)", v.len()));
+                    }
                     for f in v {
                         if ui.selectable_label(false, format!("[{}] {}", f.kind, f.message)).on_hover_text("Zoom to it").clicked() {
                             zoom = Some(GRect::new(f.at, f.at).inflate(1_000_000));

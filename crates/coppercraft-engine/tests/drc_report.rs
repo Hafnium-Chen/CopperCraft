@@ -7,7 +7,7 @@ use serde_json::json;
 
 /// Three parallel tracks 0.1 mm apart (edge to edge) on three nets: clearance violations.
 fn session() -> Session {
-    let mut s = Session::default();
+    let mut s = coppercraft_engine::session();
     s.run("pcb.board.add", json!({"name": "T"})).unwrap();
     let ids: Vec<_> = (0..3).map(|_| s.project.new_id()).collect();
     let b = &mut s.project.boards[0];
@@ -42,7 +42,7 @@ fn the_report_counts_match_pcb_drc() {
 
 #[test]
 fn a_clean_board_says_it_passed() {
-    let mut s = Session::default();
+    let mut s = coppercraft_engine::session();
     s.run("pcb.board.add", json!({"name": "T"})).unwrap();
     let dir = std::env::temp_dir().join(format!("cc-drc-report-ok-{}", std::process::id()));
     let r = s.run("pcb.drc.report", json!({"board": 0, "path": dir})).unwrap();
@@ -54,7 +54,7 @@ fn a_clean_board_says_it_passed() {
 
 #[test]
 fn a_clean_board_lists_the_rules_it_passed_and_a_board_with_every_rule_off_never_passes() {
-    let mut s = Session::default();
+    let mut s = coppercraft_engine::session();
     s.run("pcb.board.add", json!({"name": "T"})).unwrap();
     let drc = s.run("pcb.drc", json!({"board": 0})).unwrap();
     assert_eq!(drc["count"], 0);
@@ -78,7 +78,7 @@ fn a_clean_board_lists_the_rules_it_passed_and_a_board_with_every_rule_off_never
 
 #[test]
 fn a_board_with_no_component_clearance_rule_checks_altiums_default_and_lists_it() {
-    let mut s = Session::default();
+    let mut s = coppercraft_engine::session();
     s.run("pcb.board.add", json!({"name": "T"})).unwrap();
     s.project.boards[0].rules.retain(|r| r.kind() != coppercraft_model::pcb::RuleKind::ComponentClearance);
     let drc = s.run("pcb.drc", json!({"board": 0})).unwrap();

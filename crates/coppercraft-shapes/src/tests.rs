@@ -1,0 +1,127 @@
+use crate::*;
+use coppercraft_geom::{Point, distance_to_segment, pt, ring_contains};
+use coppercraft_model::Id;
+use coppercraft_model::pcb::*;
+
+const FOUR: [Layer; 4] = [Layer::Copper(0), Layer::Copper(1), Layer::Copper(2), Layer::Copper(3)];
+
+fn pad(name: &str, layer: Layer, size: Point, hole: Option<Hole>) -> Pad {
+    Pad { name: name.into(), at: pt(1_000_000, 2_000_000), angle: 30.0, layer, shape: PadShape::Rect, size, bottom: None, mid: None, expansion: Default::default(), hole, net: None }
+}
+
+fn item(id: u64, kind: Kind) -> Item {
+    Item { id: Id(id), origin: None, net: None, kind }
+}
+
+/// A part on the bottom side at (10, 0) mm holding `items`.
+fn bottom_part(items: Vec<Item>) -> Component {
+    let placement = coppercraft_geom::BoardPlacement { at: pt(10_000_000, 0), rotation: 0.0, mirror: true };
+    Component { id: Id(500), origin: None, designator: "U1".into(), placement, footprint: Footprint { items, ..Default::default() }, params: vec![], unique_id: String::new(), locked: false, part: String::new() }
+}
+
+/// Distance from `p` to the edge of `ring`.
+fn to_edge(ring: &[Point], p: Point) -> f64 {
+    (0..ring.len()).map(|i| distance_to_segment(p, ring[i], ring[(i + 1) % ring.len()])).fold(f64::MAX, f64::min)
+}
+
+#[test]
+fn rounded_corners_err_on_the_side_each_user_picked() {
+    let (size, r) = (pt(1_000_000, 600_000), 150_000);
+    // Points on the true corner arc, a hair inside or outside of it.
+    let arc = |r: i64| (0..=90).map(move |a| Point::polar(pt(350_000, 150_000), r, f64::from(a)));
+    let inside = rounded_rect(Point::ZERO, size.x, size.y, r, 0.0, Corners::Inside(6));
+    let outside = rounded_rect(Point::ZERO, size.x, size.y, r, 0.0, Corners::Outside(8));
+    assert!(arc(r + 2).all(|p| !ring_contains(&inside, p)), "a chord never leaves the pad");
+    assert!(arc(r - 2).all(|p| ring_contains(&outside, p)), "a tangent never cuts into the pad");
+    // The most each is wrong by, as [`Corners`] says.
+    let worst = |ring: &[Point]| arc(r).map(|p| to_edge(ring, p)).fold(0.0, f64::max);
+    assert!(worst(&inside) < 0.0087 * r as f64);
+    let tips = outside.iter().map(|p| p.distance(pt(350_000, 150_000)) - r as f64).filter(|d| *d < 10_000.0).fold(0.0, f64::max);
+    assert!(tips < 0.0049 * r as f64, "{tips}");
+}
+
+#[test]
+fn a_pad_as_a_ring_matches_its_line() {
+    let size = pt(1_400_000, 600_000);
+    let Some(PadOutline::Line(a, b, width)) = pad_outline(pt(5, 7), 30.0, PadShape::Round, size, Corners::Inside(8)) else { panic!("an oval is a line") };
+    assert_eq!(width, 600_000);
+    for p in pad_ring(pt(5, 7), 30.0, PadShape::Round, size, Corners::Inside(8)) {
+        assert!((distance_to_segment(p, a, b) - 300_000.0).abs() < 2.0);
+    }
+    assert!(pad_outline(Point::ZERO, 0.0, PadShape::Rect, pt(0, 5), Corners::Inside(8)).is_none());
+}
+
+#[test]
+fn a_bottom_side_part_flips_its_layers() {
+    let copper = Copper(FOUR.to_vec());
+    let (part, mut p) = (bottom_part(vec![]), pad("1", Layer::MultiLayer, pt(900_000, 500_000), None));
+    p.bottom = Some((PadShape::Round, pt(700_000, 700_000)));
+    let on: Vec<_> = copper.pad(&p, Place::of(&part)).map(|o| (o.at, o.shape, o.here)).collect();
+    // The footprint's bottom pad is on the board's top.
+    assert_eq!(on, [(3, PadShape::Rect, true), (2, PadShape::Rect, true), (1, PadShape::Rect, true), (0, PadShape::Round, true)]);
+    p.layer = Layer::Copper(0);
+    let here: Vec<_> = copper.pad(&p, Place::of(&part)).filter(|o| o.here).map(|o| o.at).collect();
+    assert_eq!(here, [3]);
+    assert_eq!(copper.targets(Layer::Copper(1), true), [2]);
+    assert_eq!(copper.targets(Layer::TopOverlay, false), [0usize; 0]);
+}
+
+#[test]
+fn inner_layers_take_the_pads_middle_size() {
+    let copper = Copper(FOUR.to_vec());
+    let mut p = pad("1", Layer::MultiLayer, pt(900_000, 500_000), None);
+    p.mid = Some((PadShape::Round, pt(600_000, 600_000)));
+    let sizes = |p: &Pad, place| copper.pad(p, place).map(|o| (o.at, o.shape, o.size.x)).collect::<Vec<_>>();
+    // No bottom of its own: the bottom side is the top's shape, the two inner layers the middle's.
+    assert_eq!(sizes(&p, Place(None)), [(0, PadShape::Rect, 900_000), (1, PadShape::Round, 600_000), (2, PadShape::Round, 600_000), (3, PadShape::Rect, 900_000)]);
+    p.bottom = Some((PadShape::Octagon, pt(700_000, 700_000)));
+    assert_eq!(sizes(&p, Place::of(&bottom_part(vec![]))), [(3, PadShape::Rect, 900_000), (2, PadShape::Round, 600_000), (1, PadShape::Round, 600_000), (0, PadShape::Octagon, 700_000)]);
+    // On a two layer board there is no inner layer to use it.
+    let two = Copper(FOUR[..2].to_vec());
+    assert!(two.pad(&p, Place(None)).all(|o| o.shape != PadShape::Round));
+}
+
+#[test]
+fn a_plane_keeps_its_copper_number() {
+    let copper = Copper(vec![Layer::Copper(0), Layer::Plane(0), Layer::Copper(2), Layer::Copper(3)]);
+    assert_eq!((copper.pos(Layer::Plane(0)), copper.pos(Layer::Copper(1)), copper.pos(Layer::Copper(4))), (Some(1), Some(1), None));
+    let via = |from, to| Via { at: Point::ZERO, diameter: 2, hole: 1, from, to };
+    assert_eq!(copper.blind(&via(Layer::Copper(3), Layer::Copper(0))), None);
+    assert_eq!(copper.blind(&via(Layer::Copper(1), Layer::Copper(0))), Some((0, 1)));
+    assert_eq!(copper.via(&via(Layer::Copper(0), Layer::Copper(9))), None);
+}
+
+#[test]
+fn removed_shapes_are_found_by_part_and_pad_name() {
+    let strip = |id, pad: Option<&str>, layer| Stripped { id: Id(id), pad: pad.map(Into::into), layers: vec![layer] };
+    let board = Board { stripped: vec![strip(500, Some("1"), FOUR[1]), strip(7, None, FOUR[2])], ..Default::default() };
+    let removed = Removed::of(&board);
+    assert_eq!(removed.pad(Id(7), Some(Id(500)), "1"), [FOUR[1]]);
+    // A pad in a part is never looked up by its own id, which belongs to the footprint.
+    assert_eq!(removed.pad(Id(7), Some(Id(500)), "2"), [Layer::Copper(0); 0]);
+    assert_eq!((removed.pad(Id(7), None, "2"), removed.item(Id(7))), (&[FOUR[2]][..], &[FOUR[2]][..]));
+}
+
+#[test]
+fn drills_and_cutouts_include_those_in_parts() {
+    let slot = Hole { diameter: 500_000, slot: Some(1_500_000), plated: false };
+    assert!(covers(&slot, pt(1_500_000, 500_000)) && !covers(&slot, pt(500_000, 1_500_000)));
+    let square = vec![pt(0, 0), pt(1_000_000, 0), pt(1_000_000, 1_000_000)];
+    let cut = || Kind::Region { layer: Layer::MultiLayer, polygon: coppercraft_geom::Polygon::new(square.clone()), kind: RegionKind::BoardCutout };
+    let mut p = pad("1", Layer::MultiLayer, pt(1_500_000, 500_000), Some(slot));
+    p.angle = 0.0;
+    let via = Via { at: Point::ZERO, diameter: 600_000, hole: 300_000, from: FOUR[0], to: FOUR[1] };
+    let board = Board {
+        items: vec![item(1, Kind::Via(via)).into(), item(2, cut()).into()],
+        components: vec![bottom_part(vec![item(3, Kind::Pad(p)), item(4, cut())]).into()],
+        ..Default::default()
+    };
+    let d = drills(&board);
+    assert_eq!(d.len(), 2);
+    assert_eq!((d[0].at, d[0].dia, d[0].plated, d[0].slot), (Point::ZERO, 300_000, true, None));
+    let (a, b) = d[1].slot.expect("the slot is routed");
+    assert!(!d[1].plated && a.distance(b) == 1_000_000.0 && (a + b) == d[1].at + d[1].at);
+    let part = Place::of(&board.components[0]);
+    assert_eq!(cutouts(&board), [square.clone(), part.ring(&square)]);
+    assert_ne!(part.ring(&square), square);
+}

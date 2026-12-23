@@ -4,7 +4,7 @@ use crate::{BomFormat, BomSettings, NetlistSettings, PnpSettings, Result, Units}
 use coppercraft_geom::{to_mil, to_mm};
 use coppercraft_model::pcb::Board;
 use coppercraft_model::{Param, Project, Variant, panel, param, params, sch};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write;
 
 pub(crate) fn csv_field(s: &str) -> String {
@@ -107,22 +107,39 @@ fn keep(fitted: &mut bool, left_off: bool, keep_unfitted: bool) -> bool {
     !left_off || keep_unfitted
 }
 
+/// Variant `variant` of the design, by the designators of `board` (or of the sheets), with the
+/// warnings it earns.
+pub(crate) fn variant_for(design: &coppercraft_connect::channels::Design, board: Option<&Board>, variant: Option<&str>, warnings: &mut Vec<String>) -> Option<Variant> {
+    let name = variant?;
+    let Some(def) = design.project.variants.iter().find(|x| x.name == name) else {
+        warnings.push(format!("variant `{name}` is not in the project: building the base design"));
+        return None;
+    };
+    let index = coppercraft_connect::variants::Index::new(design);
+    if let Some(board) = board.filter(|_| !def.not_fitted.is_empty() || !def.overrides.is_empty()) {
+        let unkeyed = coppercraft_connect::variants::unkeyed(&index, std::slice::from_ref(def), board);
+        if !unkeyed.is_empty() {
+            warnings.push(format!("variant {name} applies to none of {}: the board does not say which schematic part it is, so run Update PCB", unkeyed.join(", ")));
+        }
+    }
+    Some(index.view(&design.project, def, board))
+}
+
 fn lines(project: &Project, board: Option<&Board>, variant: Option<&str>, warnings: &mut Vec<String>) -> Vec<Line> {
     lines_with(project, board, variant, warnings, false)
 }
 
 fn lines_with(project: &Project, board: Option<&Board>, variant: Option<&str>, warnings: &mut Vec<String>, keep_unfitted: bool) -> Vec<Line> {
     // Every channel of a repeated sheet has its own parts.
-    let project = &*coppercraft_connect::channels::parts(project).project;
-    let var = variant.and_then(|v| project.variants.iter().find(|x| x.name == v));
-    if let (Some(v), None) = (variant, var) {
-        warnings.push(format!("variant `{v}` is not in the project: building the base design"));
-    }
+    let design = coppercraft_connect::channels::parts(project);
+    let view = variant_for(&design, board, variant, warnings);
+    let var = view.as_ref();
+    let project = &*design.project;
     let described = |d: &str, own: &str| var.map_or(own, |v| v.description(d, own)).to_string();
     let mut out: Vec<Line> = vec![];
     // A project without a board takes its bill from the schematic, one line per part.
     let Some(board) = board else {
-        let mut seen = std::collections::BTreeSet::new();
+        let mut seen = BTreeSet::new();
         for (_, k) in project.sch_components() {
             if !seen.insert(k.designator.clone()) {
                 continue;
@@ -161,10 +178,49 @@ fn lines_with(project: &Project, board: Option<&Board>, variant: Option<&str>, w
     out
 }
 
+/// Warn about the schematic parts that would be bought and fitted but are on no board, so a bill
+/// taken from the board leaves them out: a part with no footprint (a symbol-only library part)
+/// never reaches the board, and nothing else in the bill would say it is missing.
+fn off_board(project: &Project, board: Option<&Board>, variant: Option<&str>, warnings: &mut Vec<String>) {
+    let Some(board) = board else { return };
+    let design = coppercraft_connect::channels::parts(project);
+    let view = variant_for(&design, Some(board), variant, &mut vec![]);
+    let (var, project) = (view.as_ref(), &*design.project);
+    let parts = schematic_parts(project);
+    let placed: std::collections::HashSet<&str> = project.boards.iter().flat_map(|b| &b.components).flat_map(|c| [Some(c.designator.as_str()), panel::base_designator(&c.designator)]).flatten().collect();
+    let mut missing: Vec<&str> = parts
+        .iter()
+        .filter(|(d, k)| !d.ends_with('?') && !placed.contains(**d) && k.attrs.kind.in_bom() && !var.is_some_and(|v| v.not_fitted.iter().any(|n| n == *d)) && !is_dnp(&k.params))
+        .map(|(d, _)| *d)
+        .collect();
+    if missing.is_empty() {
+        return;
+    }
+    missing.sort_by_key(|d| designator_key(d));
+    warnings.push(format!(
+        "not in this bill, because not on the board: {}. A part with no footprint stays off the board (sch.tools.component_rule_check names them; give it a footprint, then pcb.update_from_schematic); set DNP to yes on a part that is not to be bought",
+        missing.join(", ")
+    ));
+}
+
 /// A column as `Header=Source`: the header written to the file, and the field it is filled from
 /// (`LCSC Part #=LCSC`). A plain name is both.
 fn split_column(c: &str) -> (&str, &str) {
     c.split_once('=').map_or((c.trim(), c.trim()), |(h, f)| (h.trim(), f.trim()))
+}
+
+/// The endings that make a column of your own an order number, compared without case or spaces.
+const ORDER_NUMBER_ENDINGS: [&str; 8] = ["pn", "p/n", "partnumber", "part#", "sku", "ordercode", "ordernumber", "stockcode"];
+
+/// Whether `column` names an order number the BOM does not already know (`Digikey PN`, `Farnell Order Code`).
+/// The maker's part number is not one: parts that differ only there share a line, with a warning.
+fn custom_order_number(column: &str) -> bool {
+    let c = column.to_ascii_lowercase();
+    if matches!(c.as_str(), "mpn" | "mfg part #" | "manufacturer part number" | "part number") {
+        return false;
+    }
+    let c: String = c.split_whitespace().collect();
+    ORDER_NUMBER_ENDINGS.iter().any(|e| c.ends_with(e))
 }
 
 fn cell(l: &[&Line], column: &str) -> String {
@@ -187,12 +243,23 @@ fn cell(l: &[&Line], column: &str) -> String {
         }
         // The LCSC distributor part number, read from an `LCSC` (or `LCSC Part #`) parameter.
         "lcsc part #" | "lcsc part" | "lcsc" => if p("LCSC").is_empty() { p("LCSC Part #") } else { p("LCSC") },
-        _ => p(column),
+        // A column of your own: where the parts of a line differ, all their values, in designator order.
+        _ => {
+            let mut all: Vec<&str> = vec![];
+            for x in l {
+                let v = param(&x.params, column).unwrap_or("");
+                if !all.contains(&v) {
+                    all.push(v);
+                }
+            }
+            if let [one] = all[..] { one.to_string() } else { all.iter().map(|v| if v.is_empty() { "-" } else { v }).collect::<Vec<_>>().join("; ") }
+        }
     }
 }
 
 pub(crate) fn bom(project: &Project, board: Option<&Board>, variant: Option<&str>, s: &BomSettings, warnings: &mut Vec<String>) -> Result<Vec<u8>> {
     let (columns, rows) = bom_table_from_lines(lines_with(project, board, variant, warnings, s.include_not_fitted), s, warnings);
+    off_board(project, board, variant, warnings);
     if s.format == BomFormat::Xlsx {
         return crate::xlsx::workbook("Bill of Materials", &columns, &rows, &["Quantity", "Qty", "Item #", "Item"]);
     }
@@ -234,7 +301,9 @@ pub fn bom_xlsx(project: &Project, board: &Board, variant: Option<&str>, s: &Bom
 /// The bill of materials as a table: the settings' columns, then one row per line (grouped by value
 /// and footprint when `s.group`). Problems such as missing MPNs go to `warnings`.
 pub fn bom_table(project: &Project, board: &Board, variant: Option<&str>, s: &BomSettings, warnings: &mut Vec<String>) -> (Vec<String>, Vec<Vec<String>>) {
-    bom_table_from_lines(lines_with(project, Some(board), variant, warnings, s.include_not_fitted), s, warnings)
+    let table = bom_table_from_lines(lines_with(project, Some(board), variant, warnings, s.include_not_fitted), s, warnings);
+    off_board(project, Some(board), variant, warnings);
+    table
 }
 
 fn bom_table_from_lines(mut all: Vec<Line>, s: &BomSettings, warnings: &mut Vec<String>) -> (Vec<String>, Vec<Vec<String>>) {
@@ -246,7 +315,9 @@ fn bom_table_from_lines(mut all: Vec<Line>, s: &BomSettings, warnings: &mut Vec<
         for l in &all {
             let mut key: Vec<String> = by.iter().map(|c| cell(&[l], split_column(c).1)).collect();
             // One line is one orderable part, whatever it is grouped by: never merge different order numbers.
-            key.extend(["LCSC", "Supplier PN"].map(|c| cell(&[l], c).trim().to_string()));
+            // That includes the order numbers in columns of your own, when the BOM lists them.
+            let own = s.columns.iter().map(|c| split_column(c).1).filter(|c| custom_order_number(c));
+            key.extend(["LCSC", "Supplier PN"].into_iter().chain(own).map(|c| cell(&[l], c).trim().to_string()));
             key.push(l.fitted.to_string());
             let i = *index.entry(key).or_insert_with(|| {
                 groups.push(vec![]);
@@ -360,12 +431,15 @@ pub fn pnp_table(project: &Project, board: &Board, variant: Option<&str>, s: &Pn
     let columns = if s.columns.is_empty() { PnpSettings::generic_columns() } else { s.columns.clone() };
     let altium = s.is_altium();
     let suffix = if altium { if s.units == Units::Mm { "mm" } else { "mil" } } else { "" };
+    let origin = board.options.as_ref().map(|o| o.origin).filter(|_| !s.absolute).unwrap_or_default();
     let mut rows = vec![];
     for l in &all {
         let c = &board.components[l.index];
         let rot = if s.jlcpcb { crate::jlc::cpl_rotation(c) } else { c.placement.rotation.rem_euclid(360.0) };
         let rot = if rot.abs() < 1e-9 { 0.0 } else { rot };
         let at = if s.jlcpcb { crate::jlc::centroid(c) } else { c.placement.at };
+        // From the board's user origin, as the Gerbers and drill files are, so the files line up.
+        let at = coppercraft_model::geom::Point { x: at.x - origin.x, y: at.y - origin.y };
         let p = |name: &str| param(&l.params, name).unwrap_or("").to_string();
         rows.push(columns.iter().map(|col| match split_column(col).1.to_ascii_lowercase().as_str() {
             "designator" | "ref" | "refdes" => l.designator.clone(),
@@ -387,7 +461,7 @@ pub fn pnp_table(project: &Project, board: &Board, variant: Option<&str>, s: &Pn
 
 /// What a netlist says about each part: designator, footprint, value.
 fn netlist_parts(project: &Project) -> Vec<(String, String, String)> {
-    let mut seen = std::collections::BTreeSet::new();
+    let mut seen = BTreeSet::new();
     let mut parts: Vec<(String, String, String)> = vec![];
     for (_, k) in coppercraft_connect::channels::parts(project).project.sch_components() {
         if !seen.insert(k.designator.clone()) {
@@ -400,11 +474,32 @@ fn netlist_parts(project: &Project) -> Vec<(String, String, String)> {
     parts
 }
 
+/// The names of the parts that have a dot (R1.2, a channel of a repeated sheet) for the formats
+/// where the dot ends the designator: R1_2, or with more underscores when another part has that.
+fn undotted(parts: &[(String, String, String)]) -> BTreeMap<String, String> {
+    let mut taken: BTreeSet<String> = parts.iter().map(|p| p.0.clone()).collect();
+    let mut out = BTreeMap::new();
+    for (d, _, _) in parts.iter().filter(|p| p.0.contains('.')) {
+        let mut name = d.replace('.', "_");
+        while !taken.insert(name.clone()) {
+            name.push('_');
+        }
+        out.insert(d.clone(), name);
+    }
+    out
+}
+
 pub(crate) fn netlist(project: &Project, s: &NetlistSettings, warnings: &mut Vec<String>) -> String {
     use crate::NetlistFormat;
     let nl = coppercraft_connect::netlist(project);
     warnings.extend(nl.warnings.iter().cloned());
     let parts = netlist_parts(project);
+    let plain = if matches!(s.format, NetlistFormat::Pads | NetlistFormat::Telesis) { undotted(&parts) } else { BTreeMap::new() };
+    let name = |d: &str| plain.get(d).cloned().unwrap_or_else(|| d.to_string());
+    if !plain.is_empty() {
+        let list = plain.iter().map(|(d, n)| format!("{d} is {n}")).collect::<Vec<_>>().join(", ");
+        warnings.push(format!("this netlist format ends a designator at the dot, so parts of repeated sheets have other names in it than on the board: {list}"));
+    }
     // Nets with at least one pin, in name order.
     let nets: Vec<&coppercraft_connect::Net> = nl.nets.iter().filter(|n| !n.pins.is_empty()).collect();
     let mut out = String::new();
@@ -432,14 +527,14 @@ pub(crate) fn netlist(project: &Project, s: &NetlistSettings, warnings: &mut Vec
         NetlistFormat::Pads => {
             out.push_str("*PADS-PCB*\n*PART*\n");
             for (d, fp, _) in &parts {
-                let _ = writeln!(out, "{d} {}", if fp.is_empty() { "NONE" } else { fp });
+                let _ = writeln!(out, "{} {}", name(d), if fp.is_empty() { "NONE" } else { fp });
             }
             out.push_str("\n*NET*\n");
             for n in &nets {
                 let _ = write!(out, "*SIGNAL* {}", n.name.replace(' ', "_"));
                 for (i, p) in n.pins.iter().enumerate() {
                     out.push_str(if i % 6 == 0 { "\n" } else { " " });
-                    let _ = write!(out, "{}.{}", p.designator, p.pin);
+                    let _ = write!(out, "{}.{}", name(&p.designator), p.pin);
                 }
                 out.push('\n');
             }
@@ -448,13 +543,13 @@ pub(crate) fn netlist(project: &Project, s: &NetlistSettings, warnings: &mut Vec
         NetlistFormat::Telesis => {
             out.push_str("$PACKAGES\n");
             for (d, fp, v) in &parts {
-                let _ = writeln!(out, "'{}' ! '{}' ; {d}", if fp.is_empty() { "NONE" } else { fp }, v.replace('\'', ""));
+                let _ = writeln!(out, "'{}' ! '{}' ; {}", if fp.is_empty() { "NONE" } else { fp }, v.replace('\'', ""), name(d));
             }
             out.push_str("$NETS\n");
             for n in &nets {
                 let _ = write!(out, "'{}' ; ", n.name);
                 for (i, p) in n.pins.iter().enumerate() {
-                    let _ = write!(out, "{}{}.{}", if i == 0 { "" } else { ", " }, p.designator, p.pin);
+                    let _ = write!(out, "{}{}.{}", if i == 0 { "" } else { ", " }, name(&p.designator), p.pin);
                 }
                 out.push('\n');
             }
@@ -506,11 +601,39 @@ mod order_number_tests {
     }
 
     #[test]
+    fn an_order_number_in_your_own_column_splits_lines_only_when_listed() {
+        let bom = |columns: &[&str], a: Option<(&str, &str)>, b: Option<(&str, &str)>| {
+            let s = BomSettings { columns: columns.iter().map(|c| c.to_string()).collect(), group_by: vec!["Comment".into()], group: true, ..Default::default() };
+            bom_table_from_lines(vec![part("C1", a), part("C2", b)], &s, &mut vec![]).1
+        };
+        for name in ["Digikey PN", "DigikeyPN", "Mouser P/N", "Vendor Part Number", "RS Part #", "Farnell SKU", "Farnell order code", "Order Number", "StockCode"] {
+            assert_eq!(bom(&["Designator", name], Some((name, "A")), Some((name, "B"))), [["C1", "A"], ["C2", "B"]], "{name}");
+            assert_eq!(bom(&["Designator", name], Some((name, "A")), None), [["C1", "A"], ["C2", ""]], "{name}");
+            assert_eq!(bom(&["Designator", name], Some((name, "A")), Some((name, "A"))), [["C1, C2", "A"]], "{name}");
+            assert_eq!(bom(&["Designator"], Some((name, "A")), Some((name, "B"))), [["C1, C2"]], "{name}");
+        }
+        assert_eq!(bom(&["Designator", "Buy=Digikey PN"], Some(("Digikey PN", "A")), Some(("Digikey PN", "B"))).len(), 2);
+    }
+
+    #[test]
+    fn a_column_of_your_own_lists_every_value_on_its_line() {
+        let row = |a: Option<&str>, b: Option<&str>| {
+            let s = BomSettings { columns: vec!["Designator".into(), "Note".into()], group_by: vec!["Comment".into()], group: true, ..Default::default() };
+            let parts = vec![part("C1", a.map(|v| ("Note", v))), part("C2", b.map(|v| ("Note", v)))];
+            bom_table_from_lines(parts, &s, &mut vec![]).1.remove(0).remove(1)
+        };
+        assert_eq!(row(Some("X7R"), Some("C0G")), "X7R; C0G");
+        assert_eq!(row(None, Some("C0G")), "-; C0G");
+        assert_eq!(row(Some("X7R"), Some("X7R")), "X7R");
+        assert_eq!(row(None, None), "");
+    }
+
+    #[test]
     fn pick_and_place_keeps_each_parts_own_position_when_designators_repeat() {
         let at = |x| coppercraft_model::pcb::Component {
             id: coppercraft_model::Id(1), origin: None, designator: "R1".into(),
             placement: coppercraft_geom::BoardPlacement::from_xf(coppercraft_geom::Placement { at: coppercraft_geom::pt(x, 0), rotation: 0.0, mirror: false }),
-            footprint: Default::default(), params: vec![], unique_id: String::new(), locked: false,
+            footprint: Default::default(), params: vec![], unique_id: String::new(), locked: false, part: String::new(),
         };
         let board = Board { components: vec![at(1_000_000).into(), at(2_000_000).into()], ..Default::default() };
         let s = PnpSettings { columns: vec!["X".into()], ..Default::default() };

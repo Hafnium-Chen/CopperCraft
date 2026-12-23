@@ -97,7 +97,7 @@ fn kind_name(k: TableKind) -> &'static str {
     }
 }
 
-cmd!(PCB_TABLE_LIST, "pcb.table.list", "List Tables", "List the drill and layer stack tables on a board: each one's `id`, `kind`, `layer`, top left corner `at` and the `rows` it shows now.", edits: false,
+cmd!(PCB_TABLE_LIST, "pcb.table.list", "List Tables", "List the drill and layer stack tables on a board: each one's `id`, `kind`, `layer`, top left corner `at` and the `rows` it shows now.", edits: false, effect: Reads,
     example: json!({"board": 0}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -159,7 +159,7 @@ mod tests {
     use std::collections::HashSet;
 
     fn usb_board() -> Session {
-        let mut s = Session::default();
+        let mut s = crate::session();
         // Up to the save: the rest writes the project and its outputs into the working folder.
         let script: Vec<serde_json::Value> = serde_json::from_str(include_str!("../../../../examples/usb_led_board.json")).unwrap();
         let end = script.iter().position(|c| c["command"] == "project.save").unwrap_or(script.len());
@@ -221,7 +221,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("coppercraft-fabtable-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         s.run("project.save", json!({"path": dir.join("t.ccprj")})).unwrap();
-        let mut t = Session::default();
+        let mut t = crate::session();
         t.run("project.open", json!({"path": dir.join("t.ccprj")})).unwrap();
         let tb = &t.project.boards[0].tables;
         assert_eq!((tb.len(), tb[0].id.0, tb[0].at), (1, id, coppercraft_model::geom::pt(coppercraft_model::geom::mm(60.0), coppercraft_model::geom::mm(20.0))));

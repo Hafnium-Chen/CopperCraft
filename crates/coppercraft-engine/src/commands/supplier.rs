@@ -145,7 +145,7 @@ pub fn warm(dir: PathBuf, fixture: Option<PathBuf>, query: &str, limit: usize) -
     lookup_in(&dir, fixture.as_deref(), query.trim(), limit.clamp(1, 100), false, false).map(|_| ()).map_err(|e| e.to_string())
 }
 
-cmd!(PART_SEARCH_SUPPLIER, "part.search.supplier", "Manufacturer Part Search", "Search the JLCPCB / LCSC parts library by manufacturer part number or keywords (`AMS1117`, `RC0603FR-0710KL`, `10k 0603`). Each result has MPN, manufacturer, description, package, LCSC number, stock, basic or extended library, datasheet, price breaks in USD, `in_library` (the id of a library part with that MPN, else null) and `can_create` (a footprint generator fits the package). Only the query text is sent. Answers are saved on disk for a day; without a network an older saved answer is used, and with none the command refuses.", edits: false,
+cmd!(PART_SEARCH_SUPPLIER, "part.search.supplier", "Manufacturer Part Search", "Search the JLCPCB / LCSC parts library by manufacturer part number or keywords (`AMS1117`, `RC0603FR-0710KL`, `10k 0603`). Each result has MPN, manufacturer, description, package, LCSC number, stock, basic or extended library, datasheet, price breaks in USD, `in_library` (the id of a library part with that MPN, else null) and `can_create` (a footprint generator fits the package). Only the query text is sent. Answers are saved on disk for a day; without a network an older saved answer is used, and with none the command refuses.", edits: false, effect: Files,
     example: json!({"query": "AMS1117", "limit": 10}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -172,14 +172,16 @@ cmd!(PART_SEARCH_SUPPLIER, "part.search.supplier", "Manufacturer Part Search", "
                 let lib = s.library.parts.iter().find(|p| !h.mpn.is_empty() && p.mpn.eq_ignore_ascii_case(&h.mpn)).map(|p| p.id.clone());
                 let mut r = serde_json::to_value(h).unwrap_or_default();
                 r["in_library"] = json!(lib);
-                r["can_create"] = json!(coppercraft_parts::supplier::from_package(&h.package, &h.category).is_some());
+                let base = coppercraft_parts::supplier::from_package(&h.package, &h.category);
+                r["can_create"] = json!(base.is_some());
+                r["needs_pins"] = json!(base.is_none_or(|p| coppercraft_parts::supplier::needs_pin_names(&p)));
                 r
             })
             .collect();
         Ok(json!({"query": q, "source": source, "fetched": fetched, "count": results.len(), "results": results}))
     });
 
-cmd!(PART_SUPPLIER_ATTACH, "part.supplier.attach", "Use Supplier Part", "Put a supplier search result's MPN, LCSC number and manufacturer on a placed schematic component (then pcb.update_from_schematic carries them to the board). The component keeps its symbol and footprint; check that the footprint fits the package.", edits: true,
+cmd!(PART_SUPPLIER_ATTACH, "part.supplier.attach", "Use Supplier Part", "Put a supplier search result's MPN, LCSC number and manufacturer on a placed schematic component (then pcb.update_from_schematic carries them to the board). The component keeps its symbol and footprint; check that the footprint fits the package.", edits: true, effect: Files,
     example: json!({"sheet": 0, "id": 12, "mpn": "AMS1117-3.3", "lcsc": "C6186", "manufacturer": "Advanced Monolithic Systems"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -210,8 +212,8 @@ cmd!(PART_SUPPLIER_ATTACH, "part.supplier.attach", "Use Supplier Part", "Put a s
         Ok(json!({"designator": c.designator, "set": names}))
     });
 
-cmd!(PART_SUPPLIER_CREATE, "part.supplier.create", "Create Part from Supplier Result", "Make a library part from a supplier search result when a footprint generator fits its package (0402 to 1206 resistors, capacitors and LEDs, SOT-23-3/5/6, SOT-223, SOIC-8/14/16, TSSOP-14/20/28). The part is added to `out` (a .cclib; default the project's library) with the MPN, manufacturer, LCSC number and datasheet link, a plain numbered symbol (the listing gives no pinout) and comes in Unverified: check pins and land pattern against the datasheet before ordering boards.", edits: false,
-    example: json!({"mpn": "AMS1117-3.3", "manufacturer": "Advanced Monolithic Systems", "package": "SOT-223", "category": "Voltage Regulators - Linear, Low Drop Out (LDO) Regulators", "lcsc": "C6186", "datasheet": "https://www.lcsc.com/datasheet/lcsc_datasheet_2410121508_Advanced-Monolithic-Systems-AMS1117-3-3_C6186.pdf"}),
+cmd!(PART_SUPPLIER_CREATE, "part.supplier.create", "Create Part from Supplier Result", "Make a library part from a supplier search result when a footprint generator fits its package (0402 to 1206 resistors, capacitors and LEDs, SOT-23-3/5/6, SOT-223, SOIC-8/14/16, TSSOP-14/20/28). The part is added to `out` (a .cclib; default the project's library) with the MPN, manufacturer, LCSC number and datasheet link, and comes in Unverified: check pins and land pattern against the datasheet before ordering boards. The listing gives no pinout, so anything but a resistor, capacitor or LED needs the datasheet's pin table too, as library.create_part takes it: `pins` or `pins_csv`. For any other package (a QFN, a QFP, a connector) add `footprint` as well (`{\"ipc\": \"qfn\", \"dims\": {...}}` or `{\"generator\": ...}`). The listing still gives the MPN, manufacturer, LCSC number, description and datasheet.", edits: false, effect: Files,
+    example: json!({"mpn": "AMS1117-3.3", "manufacturer": "Advanced Monolithic Systems", "package": "SOT-223", "pins_csv": "1, GND, power_in\n2, VOUT, power_out\n3, VIN, power_in", "category": "Voltage Regulators - Linear, Low Drop Out (LDO) Regulators", "lcsc": "C6186", "datasheet": "https://www.lcsc.com/datasheet/lcsc_datasheet_2410121508_Advanced-Monolithic-Systems-AMS1117-3-3_C6186.pdf"}),
     run: |s, v| {
         #[derive(Deserialize)]
         struct A {
@@ -231,7 +233,8 @@ cmd!(PART_SUPPLIER_CREATE, "part.supplier.create", "Create Part from Supplier Re
             #[serde(default)]
             out: Option<String>,
         }
-        let a: A = params("part.supplier.create", v)?;
+        let custom = ["pins", "pins_csv", "footprint"].iter().any(|k| v.get(*k).is_some());
+        let a: A = params("part.supplier.create", v.clone())?;
         let id = a.id.clone().unwrap_or_else(|| a.mpn.trim().to_string());
         if id.is_empty() {
             return Err(Error::Refused("`mpn` is empty; take it from a part.search.supplier result".into()));
@@ -239,11 +242,39 @@ cmd!(PART_SUPPLIER_CREATE, "part.supplier.create", "Create Part from Supplier Re
         if s.library.get(&id).is_some() {
             return Err(Error::Refused(format!("the library already has a part `{id}`; use part.supplier.attach to put its LCSC number on a placed component, or pass another `id`")));
         }
-        let base = coppercraft_parts::supplier::from_package(&a.package, &a.category).ok_or_else(|| Error::Refused(format!("no footprint generator fits package `{}`; draw the part with part.footprint.generate, or import its KiCad symbol and footprint (part.create), then attach the LCSC number", a.package)))?;
+        if custom {
+            // The datasheet's pins and package through library.create_part's builder; the listing names the part.
+            let package = coppercraft_parts::supplier::from_package(&a.package, &a.category);
+            if v.get("footprint").is_none() && package.is_none() {
+                return Err(Error::Refused(format!("with `pins` or `pins_csv`, give `footprint` too: {{\"ipc\": \"qfn\", \"dims\": {{...}}}} with the package numbers of {}'s datasheet, or {{\"generator\": \"soic\", \"pins\": 8}}", a.mpn)));
+            }
+            let drawn = package.filter(|_| v.get("footprint").is_none()).map(|p| p.footprint);
+            let mut b = v;
+            b["id"] = json!(id);
+            if a.description.is_empty() {
+                b["description"] = json!(a.category);
+            }
+            let (mut part, guessed) = super::library::build_part_on(s, &b, drawn)?;
+            if let Some(e) = super::library::unnamed(&part) {
+                return Err(e);
+            }
+            part.params.retain(|p| !p.name.eq_ignore_ascii_case("LCSC"));
+            if !a.lcsc.trim().is_empty() {
+                part.params.push(coppercraft_model::Param { name: "LCSC".into(), value: a.lcsc.trim().into() });
+            }
+            part.source = format!("JLCPCB parts library {}, {}: pins and package as given from the datasheet; check them against it", a.lcsc.trim(), coppercraft_outjob::today());
+            let (pins, pads) = (part.symbol.pins.len(), part.footprint.items.iter().filter(|i| matches!(i.kind, coppercraft_model::pcb::Kind::Pad(_))).count());
+            let file = super::library::store_import(s, a.out.as_deref(), vec![part])?;
+            return Ok(json!({"part": id, "file": file, "verified": false, "pins": pins, "pads": pads, "guessed_types": guessed, "note": "check pins and land pattern against the datasheet, then library.verify"}));
+        }
+        let base = coppercraft_parts::supplier::from_package(&a.package, &a.category).ok_or_else(|| Error::Refused(format!("no footprint generator fits package `{}`; send the datasheet's pin table (`pins_csv`) and package numbers (`footprint`: {{\"ipc\": \"qfn\", \"dims\": {{...}}}}, see library.footprints) with this result", a.package)))?;
+        if coppercraft_parts::supplier::needs_pin_names(&base) {
+            return Err(Error::Refused(format!("the listing does not say what the {} pins of {} are; add them from its datasheet{}: `pins_csv` as \"1, GND, power_in\\n2, VOUT, power_out\". The {} footprint is filled in for you", base.symbol.pins.len(), a.mpn, if a.datasheet.is_empty() { String::new() } else { format!(" ({})", a.datasheet) }, base.footprint.name)));
+        }
         let mut part = coppercraft_parts::supplier::name_part(base, &a.mpn, &a.manufacturer, &a.description, a.lcsc.trim(), &a.datasheet, &coppercraft_outjob::today());
         part.id = id.clone();
         let file = super::library::store_import(s, a.out.as_deref(), vec![part])?;
-        Ok(json!({"part": id, "file": file, "verified": false, "note": "generic numbered symbol; check pins and land pattern against the datasheet"}))
+        Ok(json!({"part": id, "file": file, "verified": false, "note": "generic symbol; check pins and land pattern against the datasheet"}))
     });
 
 #[cfg(test)]
@@ -251,7 +282,7 @@ mod tests {
     use super::*;
 
     fn fixture() -> Session {
-        let mut s = Session::default();
+        let mut s = crate::session();
         let dir = std::env::temp_dir().join(format!("coppercraft-supplier-{}-{}-{}", std::process::id(), now(), { static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0); N.fetch_add(1, std::sync::atomic::Ordering::Relaxed) }));
         let _ = std::fs::remove_dir_all(&dir);
         s.supplier_cache = dir.join("cache");
@@ -313,7 +344,17 @@ mod tests {
         assert!(e.contains("already has a part"), "{e}");
         assert_eq!(hits["results"][1]["in_library"], "AMS1117-3.3");
         let h = &hits["results"][5];
-        let made = s.run("part.supplier.create", json!({"mpn": h["mpn"], "manufacturer": h["manufacturer"], "package": h["package"], "category": h["category"], "lcsc": h["lcsc"], "datasheet": h["datasheet"]})).unwrap();
+        // The listing has no pinout: bare numbers are refused, the datasheet's names are enough.
+        assert_eq!(h["needs_pins"], true);
+        let mut ask = json!({"mpn": h["mpn"], "manufacturer": h["manufacturer"], "package": h["package"], "category": h["category"], "lcsc": h["lcsc"], "datasheet": h["datasheet"]});
+        let e = s.run("part.supplier.create", ask.clone()).unwrap_err().to_string();
+        assert!(e.contains("does not say what the 3 pins") && e.contains("pins_csv") && e.contains("https://"), "{e}");
+        ask["pins_csv"] = json!("1, 1, passive\n2, 2, passive\n3, 3, passive");
+        let e = s.run("part.supplier.create", ask.clone()).unwrap_err().to_string();
+        assert!(e.contains("numbers but no names"), "{e}");
+        assert!(s.library.get("AMS1117-1.2").is_none());
+        ask["pins_csv"] = json!("1, GND, power_in\n2, VOUT, power_out\n3, VIN, power_in");
+        let made = s.run("part.supplier.create", ask).unwrap();
         assert_eq!(made["part"], "AMS1117-1.2");
         let p = s.library.get("AMS1117-1.2").unwrap();
         assert_eq!(p.footprint.name, "SOT-223-3_TabPin2");
@@ -324,7 +365,39 @@ mod tests {
         let again = s.run("part.search.supplier", json!({"query": "AMS1117"})).unwrap();
         assert_eq!(again["results"][5]["in_library"], "AMS1117-1.2");
         let e = s.run("part.supplier.create", json!({"mpn": "X", "package": "QFN-48", "lcsc": "C1"})).unwrap_err().to_string();
-        assert!(e.contains("no footprint generator"), "{e}");
+        assert!(e.contains("no footprint generator") && e.contains("pins_csv"), "{e}");
+        // A resistor's pins need no names.
+        let r = s.run("part.supplier.create", json!({"mpn": "R-TEST-10K", "package": "0603", "category": "Chip Resistor - Surface Mount", "lcsc": "C1"})).unwrap();
+        assert_eq!(r["part"], "R-TEST-10K");
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// A package no quick generator fits is made from the datasheet's pin table and package numbers,
+    /// keeping what the listing gives.
+    #[test]
+    fn a_qfn_result_is_made_from_the_datasheet_pin_table_and_dims() {
+        let mut s = fixture();
+        let dir = s.supplier_cache.parent().unwrap().to_path_buf();
+        std::fs::create_dir_all(&dir).unwrap();
+        s.run("project.save", json!({"path": dir.join("q.ccprj")})).unwrap();
+        let pins: String = (1..=36).map(|n| format!("{n}, P{n}, bidir\n")).collect();
+        let dims = json!({"pins": 36, "pitch": 0.5, "body": [5.9, 6.1], "lead_len": [0.3, 0.5], "lead_w": [0.18, 0.3], "ep": [3.6, 3.8]});
+        let hit = json!({"mpn": "TEST-QFN36", "manufacturer": "Test", "package": "QFN-36-EP(6x6)", "category": "Interface ICs", "lcsc": "", "datasheet": "https://example.invalid/ds.pdf"});
+        let mut no_fp = hit.clone();
+        no_fp["pins_csv"] = json!(pins);
+        let e = s.run("part.supplier.create", no_fp.clone()).unwrap_err().to_string();
+        assert!(e.contains("give `footprint` too"), "{e}");
+        let mut a = no_fp;
+        a["footprint"] = json!({"ipc": "qfn", "dims": dims});
+        let r = s.run("part.supplier.create", a).unwrap();
+        assert_eq!((r["pins"].as_u64(), r["pads"].as_u64(), &r["verified"]), (Some(37), Some(37), &json!(false)), "{r}");
+        let p = s.library.get("TEST-QFN36").unwrap();
+        assert_eq!((p.mpn.as_str(), p.manufacturer.as_str(), p.description.as_str()), ("TEST-QFN36", "Test", "Interface ICs"));
+        assert_eq!(p.datasheet, "https://example.invalid/ds.pdf");
+        assert_eq!(p.symbol.pins.iter().find(|pin| pin.number == "7").unwrap().name, "P7");
+        assert!(p.footprint_source.as_ref().unwrap()["standard"].as_str().unwrap().contains("IPC-7351B"));
+        assert_eq!(p.trust().label(), "no");
+        assert!(p.source.contains("pins and package as given"), "{}", p.source);
         std::fs::remove_dir_all(dir).ok();
     }
 }

@@ -74,9 +74,13 @@ Then describe the board you want. The agent gets:
 - **`screenshot`**: a picture of any sheet or board, in 2D or 3D.
 - **Checks as data**: ERC and DRC results as JSON.
 - **Errors that name the problem**, such as `R1.1 is on VIN and D1.1 is on GND`. A failed command changes nothing.
-- **`skill_reference`**: guides to the workflow and units, with a worked example.
+- **`skill_reference`**: guides to the workflow and units, with a worked example, and the rules for schematics, boards, symbols, footprints and libraries.
 
 To watch the agent work in the open app, and undo what it does, use `mcp --attach`.
+
+Or work with it inside the app: **View > Panels > Agents** talks to the Claude Code already installed and signed in on your
+computer. It sees the open document and selection, asks before it changes anything (you can change that), and everything it
+does for one request undoes as one step. The conversation, with the design data the agent reads, goes to your Claude Code provider.
 
 ## The desktop app
 
@@ -157,6 +161,7 @@ Start with [CONTRIBUTING.md](CONTRIBUTING.md) and [AGENTS.md](AGENTS.md), which 
 | `coppercraft-render` | PNG and PDF drawings without a window |
 | `coppercraft-3d` | 3D board view |
 | `coppercraft-models` | STEP models for parts |
+| `coppercraft-shapes` | Board objects as exact copper shapes, board text and fonts: what the Gerbers, DRC, pours and views share |
 | `coppercraft-gerber` | Gerber X2 and Excellon drill |
 | `coppercraft-outjob` | Output jobs, BOM, pick-and-place |
 | `coppercraft-altium` | Altium file reading and writing |
@@ -164,6 +169,7 @@ Start with [CONTRIBUTING.md](CONTRIBUTING.md) and [AGENTS.md](AGENTS.md), which 
 | `coppercraft-kicad` | KiCad project export |
 | `coppercraft-vcs` | Git revisions and object-level diffs |
 | `coppercraft-mcp` | MCP server for agents |
+| `coppercraft-agent` | The Agents panel's connection to the installed agent, and what it may do |
 | `coppercraft-keymap` | Shortcut chords |
 | `coppercraft-macos-update` | Updates for the packaged Mac app |
 

@@ -6,18 +6,27 @@
 //! `@x,y` moves the cursor only (for previews), `k:Esc` presses a key, `drag:x,y>x,y` drags with
 //! the select tool and `hold:x,y>x,y` stops before the release (to show the live drag), `c:x,y`
 //! Ctrl+clicks (net highlight), `view:x,y,zoom` centres the view (zoom in px per mil) and
-//! `shift:on` / `shift:off` holds Shift for the clicks after it (`ctrl:on` / `ctrl:off` Ctrl, for box selection), `cmd:<id>` runs a menu command by id, `outjob:<file>|<Container/Output>` opens an Output Job tab and that output's Configure window, `part:<id>` picks a part as the Components panel does, `doc:N` switches tab, `net:<name>` names the power port or net label being placed (its dropdown), `value:<text>` sets the selected component's Value as its Properties field does, `save:<path>` saves the project there, `eco:validate`, `eco:execute` and `eco:close` press the change order's buttons, `remote:push`, `remote:pull`, `remote:ours` and `remote:theirs` press Storage Manager's (open it with COPPERCRAFT_PANELS), `release:<name>` makes a release there, `dock:<panel>:<left|right|bottom|float|other panel>` drags a panel there by its header (`hold:` stops before the release; see shell/docking.rs). `COPPERCRAFT_WIZARD=params.json` opens Design > Make Part
+//! `shift:on` / `shift:off` holds Shift for the clicks after it (`ctrl:on` / `ctrl:off` Ctrl, for box selection), `cmd:<id>` runs a menu command by id, `outjob:<file>|<Container/Output>` opens an Output Job tab and that output's Configure window, `part:<id>` picks a part as the Components panel does, `doc:N` switches tab, `net:<name>` names the power port or net label being placed (its dropdown), `value:<text>` sets the selected component's Value as its Properties field does, `save:<path>` saves the project there, `eco:validate`, `eco:execute` and `eco:close` press the change order's buttons, `job:demo` and `job:busy` start a task that only waits, to show the progress popup with and without a known amount of work, `remote:push`, `remote:pull`, `remote:ours` and `remote:theirs` press Storage Manager's (open it with COPPERCRAFT_PANELS), `release:<name>` makes a release there, `dock:<panel>:<left|right|bottom|float|other panel>` drags a panel there by its header (`hold:` stops before the release; see shell/docking.rs). `COPPERCRAFT_WIZARD=params.json` opens Design > Make Part
 //! filled from library.create_part params (an array makes them in turn) and the click
 //! `wizard:create` presses Create. `COPPERCRAFT_FPS=N` opens the first board (or the tab
 //! `COPPERCRAFT_DOC` names), pans and zooms it for N frames, prints frame and canvas times (ms:
 //! mean, p50, p95, max) to stderr and exits. `COPPERCRAFT_FPS_MODE=select` instead clicks a
 //! different point of the view each frame and `drag` drags what is at `COPPERCRAFT_FPS_AT=x,y`
 //! (mils, default the view centre) a little further each frame without dropping it; both also
-//! print the time of the click or drag step itself ("op ms").
+//! print the time of the click or drag step itself ("op ms"). `tabs` switches to the next
+//! schematic tab every 10 frames, and its "op ms" are the frames right after each switch.
 //! `ui:x,y` clicks the window at screen point x,y (logical points from the top left, so a
 //! button in a dialog) with real pointer events, `dbl:x,y` double-clicks there, `rui:x,y` right-clicks
 //! there (a context menu), `type:text` types into the focused field and
 //! `press:Enter` presses a key the same way; the steps after one wait until it has landed.
+//! `open:<path>` opens a project as Home's Recent list does, and `edit:<part>` a library part as
+//! the Projects panel does. A project or board that opens in the
+//! background is waited for; `COPPERCRAFT_SHOT_OPENING=1` pictures its "Opening" notice
+//! instead, and `=task` waits for that but pictures the progress of the last step's command.
+//! `COPPERCRAFT_SLOW_FRAME_MS=50` makes a shot run name each step with its frame and every frame
+//! that took longer than that, which is how to find what a click costs.
+//! A step the runner cannot read (`ctrl:1`, a misspelt step) is refused with the fix on stderr:
+//! the steps after it do not run and the shot run exits with status 2.
 //! The control channel replaces this later.
 
 use super::Shell;
@@ -50,6 +59,10 @@ pub struct Dev {
     /// Set by docking while a scripted drag holds the frame count.
     pub held: bool,
     warned: bool,
+    /// The screenshot is asked for and not yet saved: a hidden window needs asking for that frame too.
+    shooting: bool,
+    /// A step the run could not read, and what to write instead; a shot run exits on it.
+    pub refused: Option<String>,
 }
 
 /// A shot run shoots by this many seconds after its first frame even if something still holds
@@ -59,13 +72,93 @@ fn shot_deadline() -> f32 {
     std::env::var("COPPERCRAFT_SHOT_DEADLINE").ok().and_then(|s| s.parse().ok()).unwrap_or(30.0)
 }
 
+/// A shot run names every frame that comes more than this many seconds after the one before:
+/// 2 s, or `COPPERCRAFT_SLOW_FRAME_MS` to find what a click costs (each step is then named with
+/// its frame too).
+fn slow_frame() -> f32 {
+    slow_frame_ms().map_or(2.0, |ms| ms / 1000.0)
+}
+
+fn slow_frame_ms() -> Option<f32> {
+    std::env::var("COPPERCRAFT_SLOW_FRAME_MS").ok().and_then(|s| s.parse().ok())
+}
+
 enum Raw {
     /// A point and whether to double-click it.
     Click(egui::Pos2, bool),
     /// A right click at a point (opens context menus).
     RightClick(egui::Pos2),
     Text(String),
-    Key(String),
+    Key(egui::Key, egui::Modifiers),
+}
+
+/// The largest coordinate a step may give, in mils (a 25 m sheet or board).
+const FAR: f64 = 1e6;
+
+/// A number a step gives: finite and within FAR.
+fn num(s: &str) -> Option<f64> {
+    s.trim().parse::<f64>().ok().filter(|v| v.is_finite() && v.abs() <= FAR)
+}
+
+/// `x,y` in mils.
+fn point(s: &str) -> Option<Point> {
+    let (x, y) = s.split_once(',')?;
+    Some(Point { x: mil(num(x)?), y: mil(num(y)?) })
+}
+
+/// `Enter`, `Ctrl+S`, `Cmd+Shift+Z`: a key egui knows and the modifiers ctrl, shift, alt, cmd.
+fn key(k: &str) -> Option<(egui::Key, egui::Modifiers)> {
+    let (mods, name) = k.trim().rsplit_once('+').unwrap_or(("", k.trim()));
+    let mods: Vec<String> = mods.split('+').filter(|m| !m.is_empty()).map(str::to_ascii_lowercase).collect();
+    if mods.iter().any(|m| !["ctrl", "shift", "alt", "cmd"].contains(&m.as_str())) {
+        return None;
+    }
+    let has = |m: &str| mods.iter().any(|x| x == m);
+    let command = has("cmd") || (!cfg!(target_os = "macos") && has("ctrl"));
+    Some((egui::Key::from_name(name)?, egui::Modifiers { ctrl: has("ctrl"), shift: has("shift"), alt: has("alt"), mac_cmd: has("cmd"), command }))
+}
+
+/// The raw input a `ui:`, `dbl:`, `rui:`, `type:` or `press:` step plays, None for any other step
+/// and for one of these that cannot be read.
+fn raw_step(c: &str) -> Option<Raw> {
+    if let Some((how, q)) = c.split_once(':').filter(|(h, _)| ["ui", "dbl", "rui"].contains(h)) {
+        let (x, y) = q.split_once(',')?;
+        let p = egui::pos2(num(x)? as f32, num(y)? as f32);
+        Some(if how == "rui" { Raw::RightClick(p) } else { Raw::Click(p, how == "dbl") })
+    } else if let Some(t) = c.strip_prefix("type:") {
+        Some(Raw::Text(t.to_string()))
+    } else {
+        c.strip_prefix("press:").and_then(key).map(|(k, m)| Raw::Key(k, m))
+    }
+}
+
+/// Check the shape of a step before any step runs, so a run with a bad step in it does nothing
+/// at all. Steps whose meaning depends on the open project (`doc:N`) are checked when they run.
+fn lint(c: &str) -> Result<(), String> {
+    let bad = |fix: &str| Err(format!("`{c}` is not a step: {fix}"));
+    let Some((how, q)) = c.split_once(':') else {
+        return match c {
+            "" | "r" | "d" => Ok(()),
+            _ if point(c.strip_prefix('@').unwrap_or(c)).is_some() => Ok(()),
+            _ if c.contains(',') => bad("give a point in mils, finite and within 1000000, as 1000,2000 (or @1000,2000)"),
+            _ => Ok(()),
+        };
+    };
+    match how {
+        "ui" | "dbl" | "rui" if q.split_once(',').and_then(|(x, y)| Some((num(x)?, num(y)?))).is_none() => bad("give the window point in logical pixels, as ui:120,40"),
+        "press" if key(q).is_none() => bad("name a key with optional ctrl, shift, alt or cmd, as press:Enter or press:Ctrl+S"),
+        "shift" | "ctrl" if !matches!(q.trim(), "on" | "off") => bad(&format!("use {how}:on or {how}:off")),
+        // `hold:<panel>:<target>` is docking's held drag (shell/docking.rs).
+        "hold" if !q.contains('>') && q.split_once(':').is_some_and(|(p, t)| !p.is_empty() && !t.is_empty()) => Ok(()),
+        "drag" | "hold" if q.split_once('>').and_then(|(a, b)| Some((point(a)?, point(b)?))).is_none() => bad(&format!("give two points in mils, as {how}:1000,2000>1500,2000")),
+        "c" if point(q).is_none() => bad("give a point in mils, as @1000,2000 or c:1000,2000"),
+        "view" => match q.split(',').map(num).collect::<Option<Vec<_>>>().as_deref() {
+            // The view keeps the zoom as an f32, where 1e-50 is 0.
+            Some([_, _, z]) if *z as f32 > 0.0 => Ok(()),
+            _ => bad("give the centre in mils and a zoom above 0 in pixels per mil, as view:4000,3000,0.3"),
+        },
+        _ => Ok(()),
+    }
 }
 
 /// A COPPERCRAFT_FPS run: frames left, and per frame the time since the last frame and the time
@@ -77,7 +170,7 @@ pub struct Fps {
     base: Option<(egui::Pos2, f32)>,
     frames: Vec<f32>,
     pub canvas: Vec<f32>,
-    /// `pan`, `select` or `drag` (COPPERCRAFT_FPS_MODE).
+    /// `pan`, `select`, `drag` or `tabs` (COPPERCRAFT_FPS_MODE).
     mode: String,
     /// The time of each frame's click or drag step.
     op: Vec<f32>,
@@ -112,7 +205,7 @@ impl Dev {
             mode: std::env::var("COPPERCRAFT_FPS_MODE").unwrap_or_else(|_| "pan".into()),
             op: vec![],
         });
-        Self { shot: std::env::var("COPPERCRAFT_SHOT").ok(), keys, clicks, cursor: None, shift: false, ctrl: false, frame: 0, fps, raw: None, quiet: 0, clicked: None, start: None, last_ui: None, held: false, warned: false }
+        Self { shot: std::env::var("COPPERCRAFT_SHOT").ok(), keys, clicks, cursor: None, shift: false, ctrl: false, frame: 0, fps, raw: None, quiet: 0, clicked: None, start: None, last_ui: None, held: false, warned: false, shooting: false, refused: None }
     }
 }
 
@@ -120,107 +213,177 @@ impl Shell {
     fn dev_clicks(&mut self) {
         let zoom = self.docs.get(self.active).map(|d| d.zoom).unwrap_or(0.1);
         let tol = (8.0 / zoom * crate::view::NM_PER_MIL) as coppercraft_model::geom::Coord;
-        let point = |s: &str| {
-            let (x, y) = s.split_once(',')?;
-            Some(Point { x: mil(x.trim().parse().ok()?), y: mil(y.trim().parse().ok()?) })
-        };
+        if let Err(why) = self.dev.clicks.iter().try_for_each(|c| lint(c.trim())) {
+            return self.dev_refuse(why);
+        }
         let mut steps = std::mem::take(&mut self.dev.clicks).into_iter();
         while let Some(c) = steps.next() {
-            let at = self.dev.cursor.unwrap_or_default();
-            let raw = if let Some((how, q)) = c.split_once(':').filter(|(h, _)| ["ui", "dbl", "rui"].contains(h)) {
-                q.split_once(',').and_then(|(x, y)| {
-                    let p = egui::pos2(x.trim().parse().ok()?, y.trim().parse().ok()?);
-                    Some(if how == "rui" { Raw::RightClick(p) } else { Raw::Click(p, how == "dbl") })
-                })
-            } else if let Some(t) = c.strip_prefix("type:") {
-                Some(Raw::Text(t.to_string()))
-            } else {
-                c.strip_prefix("press:").map(|k| Raw::Key(k.trim().to_string()))
-            };
-            if let Some(raw) = raw {
-                // Played over the next frames by dev_raw_input; the rest wait for it.
-                self.dev.raw = Some((raw, 0));
+            if slow_frame_ms().is_some() {
+                eprintln!("COPPERCRAFT_SHOT: frame {} runs step {c}, {:.3} s into the run", self.dev.frame, self.dev.start.map_or(0.0, |s| s.elapsed().as_secs_f32()));
+            }
+            if let Err(why) = self.dev_step(c.trim(), &mut steps, tol) {
+                return self.dev_refuse(why);
+            }
+            if self.dev.raw.is_some() {
+                return;
+            }
+            // The steps after one that opens a large document wait until it is on screen.
+            if self.dev_opening() {
                 self.dev.clicks = steps.collect();
                 return;
             }
-            if let Some(v) = c.strip_prefix("shift:") {
-                self.dev.shift = v.trim() == "on";
-            } else if let Some(v) = c.strip_prefix("ctrl:") {
-                self.dev.ctrl = v.trim() == "on";
-            } else if c == "wizard:create" {
-                self.wizard_create();
-            } else if let Some(k) = c.strip_prefix("k:") {
-                self.press_run(k);
-            } else if self.dock_dev(&c) || self.bpaste_dev(&c) || self.page_dev(&c) || self.stitch_dev(&c) || self.pad_array_dev(&c) || self.dim_dev(&c) || self.align_dev(&c) || self.panelize_dev(&c) {
-            } else if let Some((how, rest)) = c.split_once(':').filter(|(h, _)| *h == "drag" || *h == "hold") {
-                let Some((a, b)) = rest.split_once('>').and_then(|(a, b)| Some((point(a)?, point(b)?))) else { continue };
-                self.drag_begin(a, tol);
-                self.dev.cursor = Some(b);
-                if how == "drag" {
-                    self.drag_end(b);
-                } else {
-                    self.drag_preview(b);
-                }
-            } else if c == "r" || c == "d" {
-                self.any_click(at, if c == "r" { Click::Right } else { Click::Double }, tol);
-            } else if c == "find:go" {
-                self.find_go();
-            } else if c == "replace:go" {
-                self.replace_go();
-            } else if let Some(t) = c.strip_prefix("find:") {
-                self.findbox.open = true;
-                self.findbox.text = t.to_string();
-            } else if let Some(t) = c.strip_prefix("replace:") {
-                self.open_find(true);
-                self.findbox.with = t.to_string();
-            } else if c == "eco:validate" {
-                self.eco_validate();
-            } else if c == "eco:execute" {
-                self.eco_execute();
-            } else if c == "eco:close" {
-                self.eco.open = false;
-            } else if let Some(path) = c.strip_prefix("save:") {
-                self.engine("project.save", serde_json::json!({"path": path.trim()}));
-            } else if let Some(id) = c.strip_prefix("part:") {
-                self.pn_place(id.trim().to_string());
-            } else if let Some(n) = c.strip_prefix("doc:").and_then(|n| n.trim().parse::<usize>().ok()).filter(|n| *n < self.docs.len()) {
-                self.active = n;
-            } else if let Some(n) = c.strip_prefix("net:") {
-                self.pick_net(n.trim());
-            } else if let Some(v) = c.strip_prefix("value:") {
-                if let [coppercraft_engine::Sel::Sheet { sheet, id }] = self.session.selection.as_slice() {
-                    let (sheet, id) = (*sheet, *id);
-                    self.engine("sch.set_param", serde_json::json!({"sheet": sheet, "id": id, "name": "Value", "value": v.trim()}));
-                }
-            } else if let Some(spec) = c.strip_prefix("outjob:") {
-                self.dev_outjob(spec);
-            } else if let Some(id) = c.strip_prefix("cmd:") {
-                self.dispatch(id.trim());
-            } else if let Some(b) = c.strip_prefix("remote:") {
-                self.fm.remote.press = Some(b.trim().to_string());
-            } else if let Some(n) = c.strip_prefix("release:") {
-                self.fm.release.press = Some(n.trim().to_string());
-            } else if let Some(v) = c.strip_prefix("view:") {
-                let n: Vec<f32> = v.split(',').filter_map(|x| x.trim().parse().ok()).collect();
-                if let ([x, y, z], Some(doc)) = (n.as_slice(), self.docs.get_mut(self.active)) {
-                    (doc.centre, doc.zoom, doc.fit) = (egui::pos2(*x, *y), *z, None);
-                }
-            } else if let Some(q) = c.strip_prefix("c:").and_then(point) {
-                self.dev.cursor = Some(q);
-                self.any_click(q, Click::Ctrl, tol);
-            } else if let Some(q) = c.strip_prefix('@').and_then(point) {
-                self.dev.cursor = Some(q);
-            } else if let Some(q) = point(&c) {
-                self.dev.cursor = Some(q);
-                self.any_click(q, Click::Left, tol);
+        }
+    }
+
+    /// A project or board is being opened in the background, and the run shows it, not the notice
+    /// (`COPPERCRAFT_SHOT_OPENING=1` takes the picture of the notice).
+    fn dev_opening(&self) -> bool {
+        let task = self.job_running() || super::outjob_doc::checking();
+        match std::env::var("COPPERCRAFT_SHOT_OPENING").as_deref() {
+            Ok("task") => self.board_open.busy() || (task && !self.dev.clicks.is_empty()),
+            Ok(_) => false,
+            Err(_) => task || self.board_open.busy(),
+        }
+    }
+
+    fn dev_refuse(&mut self, why: String) {
+        eprintln!("COPPERCRAFT_CLICKS: {why}");
+        self.messages.push(why.clone());
+        (self.dev.refused, self.dev.clicks, self.dev.raw) = (Some(why), vec![], None);
+    }
+
+    /// The steps that are one fixed word. False when `c` is not one of them.
+    fn dev_word(&mut self, c: &str) -> bool {
+        match c {
+            "wizard:create" => drop(self.wizard_create()),
+            "find:go" => self.find_go(),
+            "replace:go" => self.replace_go(),
+            "eco:validate" => self.eco_validate(),
+            "eco:execute" => self.eco_execute(),
+            "eco:close" => self.eco.open = false,
+            "job:demo" => self.job_demo(true),
+            "job:busy" => self.job_demo(false),
+            _ => return false,
+        }
+        true
+    }
+
+    /// One `COPPERCRAFT_CLICKS` step. A step it cannot read is refused with the fix, so a typo
+    /// never passes silently as a step that did nothing.
+    fn dev_step(&mut self, c: &str, steps: &mut std::vec::IntoIter<String>, tol: coppercraft_model::geom::Coord) -> Result<(), String> {
+        lint(c)?;
+        let bad = |fix: &str| -> Result<(), String> { Err(format!("`{c}` is not a step: {fix}")) };
+        let c = c.to_string();
+        if c.is_empty() {
+            return Ok(());
+        }
+        let at = self.dev.cursor.unwrap_or_default();
+        if let Some(raw) = raw_step(&c) {
+            // Played over the next frames by dev_raw_input; the rest wait for it.
+            self.dev.raw = Some((raw, 0));
+            self.dev.clicks = steps.collect();
+            return Ok(());
+        }
+        if c.starts_with("ui:") || c.starts_with("dbl:") || c.starts_with("rui:") {
+            return bad("give the window point in logical pixels, as ui:120,40");
+        }
+        if let Some((key, v)) = c.split_once(':').filter(|(k, _)| *k == "shift" || *k == "ctrl") {
+            let on = match v.trim() {
+                "on" => true,
+                "off" => false,
+                _ => return bad(&format!("use {key}:on or {key}:off")),
+            };
+            if key == "shift" { (self.dev.shift, self.opts.shift) = (on, on) } else { self.dev.ctrl = on }
+        } else if let Some(k) = c.strip_prefix("k:") {
+            self.press_run(k);
+        } else if self.dev_word(&c) || self.dock_dev(&c) || self.bpaste_dev(&c) || self.page_dev(&c) || self.stitch_dev(&c) || self.pad_array_dev(&c) || self.dim_dev(&c) || self.align_dev(&c) || self.panelize_dev(&c) {
+        } else if let Some((how, rest)) = c.split_once(':').filter(|(h, _)| *h == "drag" || *h == "hold") {
+            let Some((a, b)) = rest.split_once('>').and_then(|(a, b)| Some((point(a)?, point(b)?))) else { return bad(&format!("give two points in mils, as {how}:1000,2000>1500,2000")) };
+            self.drag_begin(a, tol);
+            self.dev.cursor = Some(b);
+            if how == "drag" {
+                self.drag_end(b);
+            } else {
+                self.drag_preview(b);
             }
+        } else if c == "r" || c == "d" {
+            self.any_click(at, if c == "r" { Click::Right } else { Click::Double }, tol);
+        } else if let Some(t) = c.strip_prefix("find:") {
+            self.findbox.open = true;
+            self.findbox.text = t.to_string();
+        } else if let Some(t) = c.strip_prefix("replace:") {
+            self.open_find(true);
+            self.findbox.with = t.to_string();
+        } else if let Some(path) = c.strip_prefix("save:") {
+            self.engine("project.save", serde_json::json!({"path": path.trim(), "overwrite": true}));
+        } else if let Some(path) = c.strip_prefix("open:") {
+            self.open_or_ask(path.trim().into());
+        } else if let Some(id) = c.strip_prefix("edit:") {
+            self.lib_open_part(id.trim(), super::DocKind::Schematic);
+        } else if let Some(id) = c.strip_prefix("part:") {
+            self.pn_place(id.trim().to_string());
+        } else if let Some(n) = c.strip_prefix("doc:") {
+            match n.trim().parse::<usize>().ok().filter(|n| *n < self.docs.len()) {
+                Some(n) => self.active = n,
+                None => return bad(&format!("there are {} documents, doc:0 to doc:{}", self.docs.len(), self.docs.len().saturating_sub(1))),
+            }
+        } else if let Some(n) = c.strip_prefix("net:") {
+            self.pick_net(n.trim());
+        } else if let Some(v) = c.strip_prefix("value:") {
+            if let [coppercraft_engine::Sel::Sheet { sheet, id }] = self.session.selection.as_slice() {
+                let (sheet, id) = (*sheet, *id);
+                self.engine("sch.set_param", serde_json::json!({"sheet": sheet, "id": id, "name": "Value", "value": v.trim()}));
+            }
+        } else if let Some(spec) = c.strip_prefix("outjob:") {
+            self.dev_outjob(spec);
+        } else if let Some(id) = c.strip_prefix("cmd:") {
+            self.dispatch(id.trim());
+        } else if let Some(b) = c.strip_prefix("remote:") {
+            self.fm.remote.press = Some(b.trim().to_string());
+        } else if let Some(n) = c.strip_prefix("release:") {
+            self.fm.release.press = Some(n.trim().to_string());
+        } else if let Some(v) = c.strip_prefix("view:") {
+            let n: Vec<f32> = v.split(',').filter_map(num).map(|x| x as f32).collect();
+            match (n.as_slice(), self.docs.get_mut(self.active)) {
+                ([x, y, z], Some(doc)) => (doc.centre, doc.zoom, doc.fit) = (egui::pos2(*x, *y), *z, None),
+                _ => return bad("give the centre in mils and the zoom in pixels per mil, as view:4000,3000,0.3"),
+            }
+        } else if let Some(q) = c.strip_prefix("c:").or_else(|| c.strip_prefix('@')) {
+            let Some(q) = point(q) else { return bad("give a point in mils, as @1000,2000 or c:1000,2000") };
+            self.dev.cursor = Some(q);
+            if c.starts_with("c:") {
+                self.any_click(q, Click::Ctrl, tol);
+            }
+        } else if let Some(q) = point(&c) {
+            self.dev.cursor = Some(q);
+            self.any_click(q, Click::Left, tol);
+        } else {
+            return bad("see the list of steps at the top of apps/coppercraft/src/shell/dev.rs");
+        }
+        Ok(())
+    }
+
+    /// Frame `k` of a `tabs` run: every 10th frame switch to the next schematic tab, and note the
+    /// time of the frame after each switch.
+    fn fps_tabs(&mut self, k: u32) {
+        if k % 10 == 1
+            && let Some(f) = self.dev.fps.as_mut()
+            && let Some(&last) = f.frames.last()
+        {
+            f.op.push(last);
+        }
+        let n = self.docs.len();
+        if k.is_multiple_of(10)
+            && let Some(i) = (1..=n).map(|d| (self.active + d) % n).find(|&i| self.docs[i].kind == super::DocKind::Schematic)
+        {
+            self.active = i;
         }
     }
 
     /// One frame of a COPPERCRAFT_FPS run: from frame 5, pan in a circle while zooming in and out
     /// about the fitted view, or click or drag in it (COPPERCRAFT_FPS_MODE).
     fn fps_frame(&mut self, ctx: &egui::Context) {
-        let waiting = self.v3_benchmark_waiting();
+        let (waiting, opening) = (self.v3_benchmark_waiting(), self.dev_opening());
         let Some(f) = self.dev.fps.as_mut().filter(|f| f.left > 0) else { return };
         // The run's window sits off screen: keep eframe painting it, as a shot run does.
         ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaintWhileHidden);
@@ -244,7 +407,7 @@ impl Shell {
             return;
         }
         // A 3D timing run counts its frames once the models are in.
-        if self.dev.frame < 5 || super::view3d::loading() {
+        if self.dev.frame < 5 || super::view3d::loading() || opening {
             return;
         }
         let now = std::time::Instant::now();
@@ -271,6 +434,8 @@ impl Shell {
             }
         };
         match mode.as_str() {
+            // Every 10th frame, switch to the next schematic tab; `op` times the frame after each switch.
+            "tabs" => self.fps_tabs(k),
             // Click a 10 by 10 spread of points over the middle of the view, one a frame.
             "select" => {
                 let q = c + egui::vec2((k % 10) as f32 - 4.5, (k / 10 % 10) as f32 - 4.5) * 50.0 / z;
@@ -325,6 +490,7 @@ impl Shell {
             // A timing run with COPPERCRAFT_SHOT ends with a picture of what it timed.
             match self.dev.shot.take() {
                 Some(path) => {
+                    self.dev.shooting = true;
                     shoot(ctx, path);
                     ctx.request_repaint();
                 }
@@ -337,7 +503,7 @@ impl Shell {
         if self.dev.fps.is_some() {
             return self.fps_frame(ctx);
         }
-        if self.dev.shot.is_none() {
+        if self.dev.shot.is_none() && !self.dev.shooting {
             return;
         }
         self.dev.frame += 1;
@@ -347,8 +513,9 @@ impl Shell {
         ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaintWhileHidden);
         let now = std::time::Instant::now();
         // A gap this long is a frozen ui (a slow command in the frame) or a hidden window: name it.
-        if let Some(gap) = self.dev.last_ui.map(|t| now - t).filter(|g| g.as_secs_f32() > 2.0) {
-            eprintln!("COPPERCRAFT_SHOT: frame {} came {:.1} s after the one before", self.dev.frame, gap.as_secs_f32());
+        if let Some(gap) = self.dev.last_ui.map(|t| now - t).filter(|g| g.as_secs_f32() > slow_frame()) {
+            let at = self.dev.start.map_or(0.0, |s| s.elapsed().as_secs_f32());
+            eprintln!("COPPERCRAFT_SHOT: frame {} came {:.3} s after the one before, {at:.3} s into the run", self.dev.frame, gap.as_secs_f32());
         }
         self.dev.last_ui = Some(now);
         let start = *self.dev.start.get_or_insert_with(|| {
@@ -370,8 +537,11 @@ impl Shell {
             }
             self.pn_dev();
             self.dev_clicks();
-        } else if self.dev.frame > 5 && self.dev.raw.is_none() && !self.dev.clicks.is_empty() {
+        } else if self.dev.frame > 5 && self.dev.raw.is_none() && !self.dev.clicks.is_empty() && !self.dev_opening() {
             self.dev_clicks();
+        }
+        if self.dev.refused.is_some() {
+            std::process::exit(2);
         }
         if self.dev.raw.is_some() || !self.dev.clicks.is_empty() {
             self.dev.quiet = self.dev.frame;
@@ -384,9 +554,10 @@ impl Shell {
             );
         }
         // A shot of the 3D view waits for its models, which arrive in the background.
-        if (late || (self.dev.frame >= 10.max(self.dev.quiet + 5) && !super::view3d::loading()))
+        if (late || (self.dev.frame >= 10.max(self.dev.quiet + 5) && !super::view3d::loading() && !self.dev_opening()))
             && let Some(path) = self.dev.shot.take()
         {
+            self.dev.shooting = true;
             shoot(ctx, path);
         }
     }
@@ -412,7 +583,7 @@ impl Shell {
             ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaintWhileHidden);
             ctx.request_repaint();
         }
-        if self.dev.shot.is_none() {
+        if self.dev.shot.is_none() && !self.dev.shooting {
             return;
         }
         ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaintWhileHidden);
@@ -462,15 +633,9 @@ impl Shell {
                 }
             }
             (Raw::Text(t), 0) => ev.push(egui::Event::Text(t.clone())),
-            (Raw::Key(k), 0) => {
-                let (mods, name) = k.rsplit_once('+').unwrap_or(("", k));
-                let has = |m: &str| mods.split('+').any(|x| x.eq_ignore_ascii_case(m));
-                if let Some(key) = egui::Key::from_name(name) {
-                    let modifiers = egui::Modifiers { ctrl: has("ctrl"), shift: has("shift"), alt: has("alt"), mac_cmd: has("cmd"), command: has("cmd") || (!cfg!(target_os = "macos") && has("ctrl")) };
-                    ev.push(egui::Event::Key { key, physical_key: Some(key), pressed: true, repeat: false, modifiers });
-                    ev.push(egui::Event::Key { key, physical_key: Some(key), pressed: false, repeat: false, modifiers });
-                } else {
-                    eprintln!("COPPERCRAFT_CLICKS: no key {name}");
+            (Raw::Key(key, modifiers), 0) => {
+                for pressed in [true, false] {
+                    ev.push(egui::Event::Key { key: *key, physical_key: Some(*key), pressed, repeat: false, modifiers: *modifiers });
                 }
             }
             _ => {}
@@ -522,5 +687,29 @@ mod tests {
         assert!(matches!(&s.tool, Tool::Shape { points, rect: true } if points.is_empty()));
         run(&mut s, "r");
         assert!(s.tool == Tool::Select);
+    }
+
+    #[test]
+    fn a_step_it_cannot_read_is_refused_with_the_fix_and_the_rest_are_dropped() {
+        let mut s = Shell::new(&egui::Context::default(), None);
+        run(&mut s, "ctrl:on;shift:on;@10,20;view:0,0,0.5");
+        assert!(s.dev.ctrl && s.dev.shift && s.dev.refused.is_none(), "{:?}", s.dev.refused);
+        assert_eq!([super::lint("hold:properties:left"), super::lint("hold:1,2>3,4"), super::lint("view:0,0,1e-30")], [Ok(()), Ok(()), Ok(())], "docking's held drag and a tiny zoom are steps");
+        run(&mut s, "ctrl:off;;shift:off");
+        assert!(!s.dev.ctrl && !s.dev.shift && s.dev.refused.is_none(), "an empty step is skipped");
+        for (step, fix) in [("ctrl:1", "use ctrl:on or ctrl:off"), ("doc:9", "doc:0 to"), ("drag:1,2>3", "two points"), ("@1,x", "a point"), ("view:1,2", "zoom"), ("view:1,2,0", "zoom above 0"), ("view:1,2,1e-50", "zoom above 0"), ("hold:1,2", "two points"), ("view:NaN,2,1", "zoom"), ("@inf,2", "a point"), ("1e300,5", "finite"), ("ui:NaN,4", "logical pixels"), ("press:Enetr", "name a key"), ("press:Hyper+S", "name a key"), ("clikc:1,2", "list of steps")] {
+            s.dev.refused = None;
+            run(&mut s, &format!("{step};ctrl:on"));
+            let why = s.dev.refused.clone().unwrap_or_default();
+            assert!(why.contains(&format!("`{step}` is not a step")) && why.contains(fix), "{step}: {why}");
+            assert!(!s.dev.ctrl && s.dev.clicks.is_empty(), "{step}: the steps after it do not run");
+            // A step whose shape is wrong stops the steps before it too.
+            if step == "doc:9" || step == "clikc:1,2" {
+                continue;
+            }
+            s.dev.refused = None;
+            run(&mut s, &format!("ctrl:on;{step}"));
+            assert!(!s.dev.ctrl && s.dev.refused.is_some(), "{step}: nothing runs before a bad step");
+        }
     }
 }

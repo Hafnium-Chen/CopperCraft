@@ -2,8 +2,9 @@
 
 use crate::{Container, Error, Kind, OutJob, Output, Result, outputs};
 use coppercraft_gerber::Options;
-use coppercraft_geom::mm;
+use coppercraft_geom::{mm, to_mm};
 use coppercraft_model::Project;
+use std::borrow::Cow;
 use std::io::Write;
 use std::path::{Component, Path, PathBuf};
 
@@ -36,42 +37,7 @@ pub(crate) fn now_parts() -> (String, String) {
     (format!("{}/{}/{}", &d[8..10], &d[5..7], &d[2..4]), format!("{:02}:{:02}", secs % 86400 / 3600, secs % 3600 / 60))
 }
 
-/// Today's date as `YYYY-MM-DD` on the user's clock (local time, as Altium dates its reports).
-/// The system `date` knows the time zone; where it is missing the UTC date stands in. Asked once a
-/// minute at most, as the app asks every frame.
-pub fn today() -> String {
-    use std::sync::Mutex;
-    use std::time::{Duration, Instant};
-    static CACHE: Mutex<Option<(Instant, String)>> = Mutex::new(None);
-    let mut c = CACHE.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some((_, d)) = c.as_ref().filter(|(at, _)| at.elapsed() < Duration::from_secs(60)) {
-        return d.clone();
-    }
-    let local = std::process::Command::new("date").arg("+%Y-%m-%d").output().ok().filter(|o| o.status.success()).and_then(|o| String::from_utf8(o.stdout).ok()).map(|s| s.trim().to_string()).filter(|s| s.len() == 10 && s.as_bytes()[4] == b'-' && s.as_bytes()[7] == b'-');
-    let d = local.unwrap_or_else(utc_today);
-    *c = Some((Instant::now(), d.clone()));
-    d
-}
-
-/// Today's date as `YYYY-MM-DD` (UTC).
-fn utc_today() -> String {
-    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-    date_from_epoch_days((secs / 86400) as i64)
-}
-
-/// Format a calendar day relative to the Unix epoch as `YYYY-MM-DD`.
-pub fn date_from_epoch_days(days: i64) -> String {
-    let z = i128::from(days) + 719468;
-    let era = z.div_euclid(146097);
-    let doe = z.rem_euclid(146097);
-    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let y = yoe + era * 400 + i128::from(m <= 2);
-    format!("{y:04}-{m:02}-{d:02}")
-}
+pub use coppercraft_model::date::{date_from_epoch_days, today};
 
 fn clean(s: &str) -> String {
     s.chars().map(|c| if c.is_alphanumeric() || "-_.".contains(c) { c } else { '_' }).collect()
@@ -90,6 +56,17 @@ impl Ctx<'_> {
     }
 }
 
+/// What tells one board's (or panel's) output folders from another's: its name, when the project has
+/// more than one, and its number too if another board has that name.
+fn board_suffix(project: &Project, index: usize) -> Option<String> {
+    if project.boards.len() < 2 {
+        return None;
+    }
+    let name = clean(&project.boards[index].name);
+    let shared = project.boards.iter().filter(|b| clean(&b.name).eq_ignore_ascii_case(&name)).count() > 1;
+    Some(if shared || name.is_empty() { format!("{name}{}", index + 1) } else { name })
+}
+
 /// A relative path that stays under its root: `..`, roots and prefixes are dropped.
 fn safe_rel(s: &str) -> PathBuf {
     Path::new(s).components().filter_map(|c| if let Component::Normal(p) = c { Some(p) } else { None }).collect()
@@ -102,7 +79,7 @@ fn file_name(template: &str, default: &str, ctx: &Ctx) -> String {
 }
 
 fn gerber_files(board: &coppercraft_model::pcb::Board, s: &crate::GerberSettings, ext: &[&str], filter_layers: bool) -> Vec<(String, Vec<u8>)> {
-    let opts = Options { stem: s.stem.clone(), mask_expansion: mm(s.mask_expansion_mm), paste_expansion: mm(s.paste_expansion_mm), profile_width: mm(s.profile_width_mm), mechanical: s.mechanical.clone() };
+    let opts = Options { stem: s.stem.clone(), mask_expansion: mm(s.mask_expansion_mm), paste_expansion: mm(s.paste_expansion_mm), profile_width: mm(s.profile_width_mm), mechanical: s.mechanical.clone(), absolute: s.absolute };
     coppercraft_gerber::render(board, &opts)
         .into_iter()
         .filter(|(name, _)| ext.iter().any(|e| name.ends_with(e)))
@@ -158,6 +135,33 @@ fn generate(out: &Output, project: &Project, board_index: Option<usize>, variant
     })
 }
 
+/// The enabled Gerber and drill outputs of board `bi` in a job run for board `run_for`, whether or
+/// not this run makes them: each one's name and whether it writes from absolute zero.
+fn origins<'a>(job: &'a OutJob, project: &Project, run_for: usize, bi: usize) -> Vec<(&'a str, bool)> {
+    let of = |o: &Output| o.source.as_deref().filter(|n| !n.is_empty()).map_or(Some(run_for), |n| project.boards.iter().position(|b| b.name == n));
+    let enabled = job.containers.iter().flat_map(|c| &c.outputs).filter(|o| o.enabled && of(o) == Some(bi));
+    enabled.filter_map(|o| match &o.kind {
+        Kind::Gerber(g) | Kind::NcDrill(g) => Some((o.name.as_str(), g.absolute)),
+        _ => None,
+    }).collect()
+}
+
+/// Output `o` of `board`, with a pick and place file taking absolute zero from the job's Gerber and
+/// drill outputs of that board (`gerbers`) so the files line up. Warns when they differ among
+/// themselves or from its settings. Any other output is as it was.
+fn on_one_origin<'a>(o: &'a Output, board: &coppercraft_model::pcb::Board, gerbers: &[(&str, bool)], warnings: &mut Vec<String>) -> Cow<'a, Output> {
+    let Kind::PickAndPlace(s) = &o.kind else { return Cow::Borrowed(o) };
+    let absolute = s.absolute || !gerbers.is_empty() && gerbers.iter().all(|g| g.1);
+    let origin = board.options.as_ref().map(|o| o.origin).unwrap_or_default();
+    let other: Vec<&str> = gerbers.iter().filter(|g| g.1 != absolute).map(|g| g.0).collect();
+    if (origin.x, origin.y) != (0, 0) && !other.is_empty() {
+        let (user, zero) = (format!("the user origin ({:.3}, {:.3}) mm", to_mm(origin.x), to_mm(origin.y)), "the board's absolute zero".to_string());
+        let (mine, theirs) = if absolute { (zero, user) } else { (user, zero) };
+        warnings.push(format!("positions are measured from {mine}, but {} from {theirs}, so the files do not line up (set `absolute` the same on all of them)", other.join(", ")));
+    }
+    Cow::Owned(Output { kind: Kind::PickAndPlace(crate::PnpSettings { absolute, ..s.clone() }), ..o.clone() })
+}
+
 type Generated<'a> = (&'a Output, Vec<(String, Vec<u8>)>, Vec<String>);
 
 fn selected(c: &Container, o: &Output, only: Option<&str>) -> bool {
@@ -210,14 +214,27 @@ pub fn run_with(job: &OutJob, project: &Project, board_index: usize, out_root: &
     let variant = job.variant.as_deref().or(project.active_variant().map(|v| v.name.as_str()));
     let ctx = Ctx { project: &project.name, board: &board.name, variant: variant.unwrap_or(""), date: today() };
     let mut report = Report::default();
+    let (mut number, total) = (0usize.., job.containers.iter().flat_map(|c| c.outputs.iter().filter(move |o| selected(c, o, only))).count());
     for c in &job.containers {
         let chosen: Vec<&Output> = c.outputs.iter().filter(|o| selected(c, o, only)).collect();
         if chosen.is_empty() {
             continue;
         }
-        let folder = out_root.join(safe_rel(&ctx.expand(&c.folder)));
+        let mut rel = safe_rel(&ctx.expand(&c.folder));
+        if !c.folder.contains("{board}") && let Some(board) = board_suffix(whole, board_index) {
+            match rel.file_name() {
+                Some(last) => {
+                    let mut name = last.to_os_string();
+                    name.push(format!("-{board}"));
+                    rel.set_file_name(name);
+                }
+                None => rel.push(board),
+            }
+        }
+        let folder = out_root.join(rel);
         let mut generated: Vec<Generated> = vec![];
         for o in chosen {
+            coppercraft_model::progress::report(&format!("Making {}", o.name), number.next().unwrap_or(0), total);
             let mut warnings = vec![];
             // An output that names its own variant builds that one instead of the job's.
             let variant = o.variant.as_deref().or(variant);
@@ -234,7 +251,7 @@ pub fn run_with(job: &OutJob, project: &Project, board_index: usize, out_root: &
                 others.insert(bi, coppercraft_model::panel::flatten_project(whole, bi).map_err(Error::Panel)?);
             }
             let from = if bi == board_index { project } else { &others[&bi] };
-            let files = generate(o, from, (!boardless).then_some(bi), variant, &ctx, &mut warnings, made)?;
+            let files = generate(&on_one_origin(o, &from.boards[bi], &origins(job, whole, board_index, bi), &mut warnings), from, (!boardless).then_some(bi), variant, &ctx, &mut warnings, made)?;
             generated.push((o, files, warnings));
         }
         let mut zip = None;

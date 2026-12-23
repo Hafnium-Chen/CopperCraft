@@ -60,6 +60,11 @@ fn same_shapes(a: &[pcb::Kind], mut b: Vec<pcb::Kind>) -> bool {
     a.len() == b.len() && a.iter().all(|x| b.iter().position(|y| y == x).map(|i| b.swap_remove(i)).is_some())
 }
 
+/// Does the board part have other pads than the library part?
+pub(super) fn pads_differ(b: &pcb::Board, c: &pcb::Component, part: &coppercraft_parts::Part) -> bool {
+    footprint_changes(b, c, part).is_some_and(|d| ["pads_added", "pads_removed", "pads_changed"].iter().any(|k| d[*k].as_array().is_some_and(|a| !a.is_empty())))
+}
+
 /// What differs between a placed footprint and the library's: pads added, removed or changed (by
 /// pad name, ignoring nets), silk and other graphics, and body outlines or heights. None when
 /// they match. Footprints are held top side up, so the side a part is on does not matter.
@@ -163,7 +168,7 @@ struct U {
     allow_pin_changes: bool,
 }
 
-cmd!(UPDATE_SYMBOLS, "library.update_symbols", "Update Symbols From Libraries", "Bring schematic components up to date with their library parts (Altium Tools > Update From Libraries). Each component keeps its own copy of the symbol, so editing the part does not change the sheets by itself. Without `apply` this only lists what would change per component (`pins_added`, `pins_removed`, `pins_changed`, `graphics_changed`); with `apply: true` the symbol, unit count and description are replaced. Position, designator and parameters stay. Refused, naming the pins, when a pin number the sheet may have wired is removed, or when pins are swapped against the library (as after sch.update_from_pcb carries back a board pin swap), unless `allow_pin_changes: true`. A moved pin leaves its wire where it was: run sch.check (ERC) afterwards. `designators` limits it; the default is every component whose part is in the library.", edits: true,
+cmd!(UPDATE_SYMBOLS, "library.update_symbols", "Update Symbols From Libraries", "Bring schematic components up to date with their library parts (Tools > Update From Libraries). Each component keeps its own copy of the symbol, so editing the part does not change the sheets by itself. Without `apply` this only lists what would change per component (`pins_added`, `pins_removed`, `pins_changed`, `graphics_changed`, `description_changed`, `units_changed`, and the `part` and `library` it comes from); with `apply: true` the symbol, unit count and description are replaced. Position, designator and parameters stay. Refused, naming the pins, when a pin number the sheet may have wired is removed, or when pins are swapped against the library (as after sch.update_from_pcb carries back a board pin swap), unless `allow_pin_changes: true`. A moved pin leaves its wire where it was: run sch.check (ERC) afterwards. `designators` limits it; the default is every component whose part is in the library.", edits: true,
     example: json!({"designators": ["R1"], "apply": false}),
     run: |s, v| {
         let a: U = params("library.update_symbols", v)?;
@@ -196,6 +201,9 @@ cmd!(UPDATE_SYMBOLS, "library.update_symbols", "Update Symbols From Libraries", 
                 }
                 e["designator"] = json!(c.designator);
                 e["part"] = json!(part.id);
+                e["library"] = json!(s.part_source(&part.id));
+                e["description_changed"] = json!(c.description != part.description);
+                e["units_changed"] = json!(c.part_count != part.unit_count());
                 e["sheet"] = json!(sh.name);
                 if let Some(h) = e.get("pins_changed").and_then(Value::as_array).filter(|p| p.iter().any(|x| x["changes"].as_array().is_some_and(|w| w.iter().any(|y| y == "moved")))) {
                     let _ = h;
@@ -206,7 +214,7 @@ cmd!(UPDATE_SYMBOLS, "library.update_symbols", "Update Symbols From Libraries", 
             }
         }
         if let Some(d) = a.designators.as_ref().and_then(|d| d.iter().find(|d| !s.project.sheets.iter().flat_map(|sh| &sh.items).any(|i| matches!(&i.kind, sch::Kind::Component(c) if c.designator == **d)))) {
-            return Err(Error::Refused(format!("no component {d} in the schematic")));
+            return Err(super::channels::no_component(&s.project, d, &format!("no component {d} in the schematic")));
         }
         let applied = a.apply && !todo.is_empty();
         if a.apply && !blocked.is_empty() && !a.allow_pin_changes {
@@ -231,7 +239,7 @@ struct W {
     footprint: Option<String>,
 }
 
-cmd!(WHERE_USED, "library.where_used", "Where Used", "List where a library part or footprint is used in this project: the schematic components (`part`, matched by library reference, with whether each symbol is `current` against the library) and the board components (matched by footprint name or by the schematic part, with whether each footprint is `current`), plus the library parts that share the footprint. Give `part` (a part id) or `footprint` (a footprint name). Use it before editing a part, then library.update_symbols and pcb.tools.update_from_library to push the change.", edits: false,
+cmd!(WHERE_USED, "library.where_used", "Where Used", "List where a library part or footprint is used in this project: the schematic components (`part`, matched by library reference, with whether each symbol is `current` against the library) and the board components (matched by footprint name or by the schematic part, with whether each footprint is `current`: null when it is not known which of several footprints of that name it is), plus the library parts that share the footprint. Give `part` (a part id) or `footprint` (a footprint name). Use it before editing a part, then library.update_symbols and pcb.tools.update_from_library to push the change.", edits: false, effect: Reads,
     example: json!({"part": "RES-0603"}),
     run: |s, v| {
         let a: W = params("library.where_used", v)?;
@@ -241,7 +249,8 @@ cmd!(WHERE_USED, "library.where_used", "Where Used", "List where a library part 
             _ => None,
         };
         let fp_name = a.footprint.clone().or_else(|| part.as_ref().map(|p| p.footprint.name.clone())).unwrap_or_default();
-        let lib_part = part.as_ref().or_else(|| s.library.parts.iter().rev().find(|p| p.footprint.name.eq_ignore_ascii_case(&fp_name)));
+        // Each is judged against its own footprint in the library: others can have its name.
+        let behind = super::libupdate::sheet_parts(s);
         let mut sheets = vec![];
         let mut designators = vec![];
         for sh in &s.project.sheets {
@@ -261,12 +270,15 @@ cmd!(WHERE_USED, "library.where_used", "Where Used", "List where a library part 
         for (bi, b) in s.project.boards.iter().enumerate() {
             for c in &b.components {
                 let linked = designators.iter().any(|(d, u)| *d == c.designator || (!u.is_empty() && *u == c.unique_id));
-                if !(linked && part.is_some() || c.footprint.name.eq_ignore_ascii_case(&fp_name)) { continue }
-                let current = lib_part.map(|p| footprint_changes(b, c, p).is_none());
+                let named = c.footprint.name.eq_ignore_ascii_case(&fp_name);
+                if !(linked && part.is_some() || named) { continue }
+                let from = super::libupdate::source(s, behind.get(&c.designator), &c.footprint.name).ok().flatten();
+                if !linked && let (Some(p), Some(q)) = (&part, from) && !super::choosefp::same_pads(&p.footprint, &q.footprint) { continue }
+                let current = from.map(|p| footprint_changes(b, c, p).is_none());
                 boards.push(json!({"designator": c.designator, "board": bi, "footprint": c.footprint.name, "footprint_current": current}));
             }
         }
-        let shared: Vec<&str> = s.library.parts.iter().filter(|p| p.footprint.name.eq_ignore_ascii_case(&fp_name)).map(|p| p.id.as_str()).collect();
+        let shared: Vec<&str> = s.library.parts.iter().filter(|p| p.footprint.name.eq_ignore_ascii_case(&fp_name) && part.as_ref().is_none_or(|q| super::choosefp::same_pads(&p.footprint, &q.footprint))).map(|p| p.id.as_str()).collect();
         let stale = sheets.iter().filter(|x| x["symbol_current"] == json!(false)).count() + boards.iter().filter(|x| x["footprint_current"] == json!(false)).count();
         Ok(json!({"part": part.as_ref().map(|p| p.id.as_str()), "footprint": fp_name, "schematic": sheets, "board": boards, "library_parts_with_footprint": shared, "out_of_date": stale,
             "next": if stale > 0 { "library.update_symbols and pcb.tools.update_from_library preview and apply the changes" } else { "everything placed matches the library" }}))
@@ -278,7 +290,7 @@ mod tests {
     use serde_json::json;
 
     fn placed() -> Session {
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("sch.sheet.add", json!({"name": "S"})).unwrap();
         s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["600mil", "2100mil"], "designator": "R1"})).unwrap();
         s.run("pcb.board.add", json!({"name": "B"})).unwrap();
@@ -290,7 +302,7 @@ mod tests {
     #[test]
     fn pads_sharing_a_number_are_compared_as_a_group() {
         use coppercraft_model::pcb;
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("sch.sheet.add", json!({"name": "S"})).unwrap();
         s.run("sch.place.part", json!({"sheet": 0, "part": "SOT-223", "at": ["600mil", "2100mil"], "designator": "U1"})).unwrap();
         s.run("pcb.board.add", json!({"name": "B"})).unwrap();
@@ -381,6 +393,23 @@ mod tests {
         assert_eq!(s.project, before);
         let r = s.run("library.update_symbols", json!({"apply": true, "allow_pin_changes": true})).unwrap();
         assert_eq!(r["count"], 2, "{r}");
+        s.run("edit.undo", json!({})).unwrap();
+        assert_eq!(s.project, before);
+    }
+
+    #[test]
+    fn the_preview_names_the_library_and_apply_does_what_it_lists() {
+        let mut s = placed();
+        let lib = s.library.parts.iter_mut().rev().find(|p| p.id == "RES-0603").unwrap();
+        lib.description = "another".into();
+        let (before, undo) = (s.project.clone(), s.undo.len());
+        let p = s.run("library.update_symbols", json!({})).unwrap();
+        assert_eq!((&s.project, s.undo.len()), (&before, undo), "a preview changes nothing");
+        let e = &p["changes"][0];
+        assert_eq!((&e["library"], &e["description_changed"], &e["units_changed"], &e["graphics_changed"]), (&json!("Built-in"), &json!(true), &json!(false), &json!(null)), "{p}");
+        let a = s.run("library.update_symbols", json!({"apply": true})).unwrap();
+        assert_eq!(a["changes"], p["changes"]);
+        assert_eq!(s.undo.len(), undo + 1);
         s.run("edit.undo", json!({})).unwrap();
         assert_eq!(s.project, before);
     }

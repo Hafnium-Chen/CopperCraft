@@ -72,6 +72,25 @@ fn drill_table(text: &str) -> Vec<(String, f64, usize)> {
     tools
 }
 
+/// The dielectrics of the board's layer stack, top to bottom, each named once. A dielectric with no
+/// material is not guessed at.
+pub(crate) fn material(board: &Board) -> String {
+    let mut names: Vec<&str> = vec![];
+    for l in board.stack.layers.iter().filter(|l| l.kind == StackKind::Dielectric) {
+        let name = match l.material.trim() {
+            "" => "unspecified",
+            m => m,
+        };
+        if !names.iter().any(|n| n.eq_ignore_ascii_case(name)) {
+            names.push(name);
+        }
+    }
+    match names.as_slice() {
+        [] | ["unspecified"] => "not set in the layer stack (tell the fab which to use)".into(),
+        _ => names.join(", "),
+    }
+}
+
 /// The readme text for `board`, given the files that go with it.
 pub(crate) fn readme(board: &Board, files: &[(String, String)]) -> String {
     let fab = board.fab.clone().unwrap_or_default();
@@ -100,7 +119,7 @@ pub(crate) fn readme(board: &Board, files: &[(String, String)]) -> String {
     if cu.len() > 2 {
         let _ = writeln!(o, "Inner copper      {}", oz(cu[1]));
     }
-    let _ = writeln!(o, "Material          FR-4");
+    let _ = writeln!(o, "Material          {}", material(board));
     let _ = writeln!(o, "Surface finish    {}", fab.finish);
     let _ = writeln!(o, "Solder mask       {}, both sides", fab.mask);
     let _ = writeln!(o, "Silkscreen        {}", fab.silk);
@@ -145,4 +164,26 @@ pub(crate) fn readme(board: &Board, files: &[(String, String)]) -> String {
     }
     let _ = writeln!(o, "readme.txt{:<30} these notes", "");
     o
+}
+
+#[cfg(test)]
+mod material_tests {
+    use super::*;
+    use coppercraft_model::pcb::StackLayer;
+
+    #[test]
+    fn the_readme_and_fab_drawing_name_the_stacks_material() {
+        let diel = |material: &str| StackLayer { layer: None, name: "D".into(), kind: StackKind::Dielectric, thickness: 500_000, material: material.into(), dielectric_constant: None, ply: None };
+        for (stack, want) in [
+            (vec!["Rogers 4350B"], "Rogers 4350B"),
+            (vec!["7628 prepreg", "FR-4 core", "7628 prepreg"], "7628 prepreg, FR-4 core"),
+            (vec!["Polyimide", ""], "Polyimide, unspecified"),
+            (vec![""], "not set in the layer stack (tell the fab which to use)"),
+        ] {
+            let mut board = Board::default();
+            board.stack.layers = stack.into_iter().map(diel).collect();
+            assert!(readme(&board, &[]).contains(&format!("Material          {want}\n")), "{want}");
+            assert!(crate::pdfs::notes(&board)[0].starts_with(&format!("Material {want}, ")), "{want}");
+        }
+    }
 }

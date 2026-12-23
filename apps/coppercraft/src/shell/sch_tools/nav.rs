@@ -126,11 +126,10 @@ impl Shell {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use coppercraft_engine::Session;
 
     #[test]
     fn up_and_down_find_each_other() {
-        let mut s = Session::default();
+        let mut s = coppercraft_engine::session();
         s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
         s.run("sch.sheet.add", json!({"name": "Power"})).unwrap();
         s.run("sch.place.port", json!({"sheet": 1, "at": ["500mil", "1000mil"], "name": "VIN"})).unwrap();
@@ -145,7 +144,7 @@ mod tests {
     fn double_click_opens_the_hit_symbol_child_and_remembers_its_parent() {
         use crate::shell::tools::Click;
         use coppercraft_model::geom::{mil, pt};
-        let mut session = Session::default();
+        let mut session = coppercraft_engine::session();
         for name in ["Parent", "First Child", "Second Child"] {
             session.run("sch.sheet.add", json!({"name": name})).unwrap();
         }
@@ -176,7 +175,7 @@ mod tests {
 
     #[test]
     fn hierarchy_reopens_closed_sheets_and_returns_to_the_entered_symbol() {
-        let mut session = Session::default();
+        let mut session = coppercraft_engine::session();
         for name in ["First Parent", "Second Parent", "Shared Child"] {
             session.run("sch.sheet.add", json!({"name": name})).unwrap();
         }

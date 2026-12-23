@@ -37,6 +37,8 @@ pub enum Only {
     Unannotated,
     /// Every part that is not locked, numbered again.
     All,
+    /// Every part that is not locked put back to its prefix and `?`, without numbering (Altium: Reset All).
+    Reset,
 }
 
 #[derive(Deserialize)]
@@ -74,6 +76,21 @@ pub fn prefix(d: &str) -> String {
 /// (sheet, item index, new designator) for each part the options would change.
 pub fn plan(project: &coppercraft_model::Project, o: &Opts) -> Vec<(usize, usize, String)> {
     let in_scope = |si: usize| o.sheets.is_empty() || o.sheets.contains(&si);
+    if o.only == Only::Reset {
+        let mut out = vec![];
+        for (si, sheet) in project.sheets.iter().enumerate().filter(|(si, _)| in_scope(*si)) {
+            for (i, item) in sheet.items.iter().enumerate() {
+                if let sch::Kind::Component(c) = &item.kind
+                    && !locked(c)
+                    && !c.designator.contains('?')
+                    && !prefix(&c.designator).is_empty()
+                {
+                    out.push((si, i, format!("{}?", prefix(&c.designator))));
+                }
+            }
+        }
+        return out;
+    }
     let strip = prefix;
     let wanted = |c: &sch::Component| !locked(c) && (o.only == Only::All || c.designator.ends_with('?'));
     // Names that stay are taken; the rest are numbered in reading order, sheet by sheet.
@@ -157,7 +174,7 @@ mod tests {
 
     /// Parts A (0,1000) B (1000,1000) C (0,0) D (1000,0) mil, all `R?`, in that order on the sheet.
     fn grid() -> Session {
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("sch.sheet.add", json!({"name": "A"})).unwrap();
         for (x, y) in [(0, 1000), (1000, 1000), (0, 0), (1000, 0)] {
             s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": [format!("{x}mil"), format!("{y}mil")], "designator": "R?"})).unwrap();
@@ -182,6 +199,20 @@ mod tests {
             s.run("sch.tools.annotate", json!({"order": order})).unwrap();
             assert_eq!(names(&s), want, "{order}");
         }
+    }
+
+    #[test]
+    fn reset_takes_unlocked_designators_back_to_a_question_mark() {
+        let mut s = grid();
+        s.run("sch.tools.annotate", json!({})).unwrap();
+        s.run("sch.set_param", json!({"designator": "R1", "name": "DesignatorLocked", "value": "true"})).unwrap();
+        let r = s.run("sch.tools.annotate", json!({"only": "reset", "preview": true})).unwrap();
+        assert_eq!(r["annotated"], 3);
+        assert_eq!(names(&s), ["R1", "R2", "R3", "R4"], "a preview changes nothing");
+        s.run("sch.tools.annotate", json!({"only": "reset"})).unwrap();
+        assert_eq!(names(&s), ["R1", "R?", "R?", "R?"]);
+        s.undo();
+        assert_eq!(names(&s), ["R1", "R2", "R3", "R4"]);
     }
 
     #[test]
@@ -216,7 +247,7 @@ mod tests {
             designator: d.into(), part, part_count: count, placement: Placement { at: pt(0, y), ..Default::default() }, symbol: Default::default(),
             lib_ref: lib.into(), description: String::new(), params: vec![], footprints: vec![], unique_id: String::new(), shown: None, attrs: Default::default(),
         });
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("sch.sheet.add", json!({"name": "A"})).unwrap();
         // Op-amp units A and B both say U1; two separate resistors both say R1; two other op-amps (same library part) clash on U2, each with its own A and B.
         for (d, lib, part, count, y) in [("U1", "OPA", 1, 2, 0), ("U1", "OPA", 2, 2, 10), ("R1", "RES", 1, 1, 20), ("R1", "RES", 1, 1, 30), ("U2", "OPA", 1, 2, 40), ("U2", "OPA", 2, 2, 50), ("U2", "OPA", 1, 2, 60), ("U2", "OPA", 2, 2, 70)] {

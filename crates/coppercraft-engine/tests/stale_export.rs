@@ -12,7 +12,7 @@ fn p(x: f64, y: f64) -> Point {
 
 /// A 30 x 20 mm board with a GND plane poured on the bottom and U1, a two-pad SIG part, on top.
 fn session() -> Session {
-    let mut s = Session::default();
+    let mut s = coppercraft_engine::session();
     s.run("pcb.board.add", json!({"name": "T"})).unwrap();
     let b = &mut s.project.boards[0];
     let c = [p(0.0, 0.0), p(30.0, 0.0), p(30.0, 20.0), p(0.0, 20.0)];
@@ -20,11 +20,11 @@ fn session() -> Session {
     b.rules = RuleSet::starter().rules;
     b.nets = vec![Net { name: "GND".into() }, Net { name: "SIG".into() }];
     let (cid, items) = (s.project.new_id(), [-1.5, 1.5].iter().enumerate().map(|(i, &x)| {
-        let pad = Pad { name: (i + 1).to_string(), at: p(x, 0.0), angle: 0.0, layer: Layer::Copper(0), shape: PadShape::Rect, size: p(1.0, 1.0), bottom: None, expansion: Default::default(), hole: None, net: Some(NetId(1)) };
+        let pad = Pad { name: (i + 1).to_string(), at: p(x, 0.0), angle: 0.0, layer: Layer::Copper(0), shape: PadShape::Rect, size: p(1.0, 1.0), bottom: None, mid: None, expansion: Default::default(), hole: None, net: Some(NetId(1)) };
         Item { id: s.project.new_id(), origin: None, net: Some(NetId(1)), kind: Kind::Pad(pad) }
     }).collect());
     let footprint = Footprint { name: "TWO".into(), description: String::new(), items, bodies: vec![] };
-    s.project.boards[0].components.push(Component { id: cid, origin: None, designator: "U1".into(), placement: BoardPlacement { at: p(15.0, 10.0), rotation: 0.0, mirror: false }, footprint, params: vec![], unique_id: String::new(), locked: false }.into());
+    s.project.boards[0].components.push(Component { part: Default::default(), id: cid, origin: None, designator: "U1".into(), placement: BoardPlacement { at: p(15.0, 10.0), rotation: 0.0, mirror: false }, footprint, params: vec![], unique_id: String::new(), locked: false }.into());
     s.run("pcb.pour.add", json!({"net": "GND", "layer": "bottom", "name": "GND plane", "points": [["1mm", "1mm"], ["29mm", "1mm"], ["29mm", "19mm"], ["1mm", "19mm"]]})).unwrap();
     s
 }

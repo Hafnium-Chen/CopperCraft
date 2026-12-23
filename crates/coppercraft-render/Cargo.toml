@@ -6,9 +6,9 @@ license.workspace = true
 description = "Draw Coppercraft sheets and boards without a window: PNG pictures and vector PDF pages"
 
 [dependencies]
-coppercraft-geom = { path = "../coppercraft-geom" }
 coppercraft-model = { path = "../coppercraft-model" }
 coppercraft-gerber = { path = "../coppercraft-gerber" }
+coppercraft-shapes = { path = "../coppercraft-shapes" }
 coppercraft-connect = { path = "../coppercraft-connect" }
 flate2 = "1"
 ttf-parser = { version = "0.25", default-features = false, features = ["std"] }

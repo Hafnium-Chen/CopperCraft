@@ -20,7 +20,7 @@ fn run(s: &mut Session, id: &str, p: Value) -> Value {
 
 #[test]
 fn a_chosen_footprint_reaches_the_board_and_undoes() {
-    let mut s = Session::default();
+    let mut s = coppercraft_engine::session();
     run(&mut s, "sch.sheet.add", json!({"name": "Main"}));
     run(&mut s, "sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": [0, 0], "designator": "R1"}));
     run(&mut s, "sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["1000mil", 0], "designator": "R2"}));
@@ -55,7 +55,7 @@ fn a_chosen_footprint_reaches_the_board_and_undoes() {
 
 #[test]
 fn a_mismatch_is_named_and_the_part_is_unverified() {
-    let mut s = Session::default();
+    let mut s = coppercraft_engine::session();
     run(&mut s, "part.open", json!({"part": "RES-0603", "as": "R-WIDE"}));
     let out = run(&mut s, "part.footprint.use", json!({"part": "R-WIDE", "from": "LDO-SOT23-5"}));
     assert_eq!(out["pins_without_pad"], json!([]));
@@ -68,18 +68,33 @@ fn a_mismatch_is_named_and_the_part_is_unverified() {
     assert!(e.contains("library.search"), "{e}");
 }
 
+/// What of a `.kicad_mod` file has no equivalent here is said, along with the pad mismatch.
+#[test]
+fn a_kicad_footprints_warnings_are_passed_on() {
+    let dir = std::env::temp_dir().join(format!("coppercraft-fp-warnings-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("LAND.kicad_mod");
+    std::fs::write(&file, r#"(footprint "LAND" (clearance 0.3) (pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu" "F.Mask" "F.Paste")))"#).unwrap();
+    let mut s = coppercraft_engine::session();
+    run(&mut s, "part.open", json!({"part": "RES-0603", "as": "R-LAND"}));
+    let out = run(&mut s, "part.footprint.use", json!({"part": "R-LAND", "from": file}));
+    std::fs::remove_dir_all(&dir).ok();
+    let w: Vec<&str> = out["warnings"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+    assert!(w.len() == 2 && w[0].contains("own clearance (0.3 mm)") && w[1].contains("pins with no pad"), "{w:?}");
+}
+
 #[test]
 fn the_part_a_footprint_was_chosen_from_stays_with_the_project() {
     let root = std::env::temp_dir().join(format!("coppercraft-keep-fp-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(root.join("libs")).unwrap();
-    let mut team = Session::default().library.get("RES-0805").unwrap().clone();
+    let mut team = coppercraft_engine::session().library.get("RES-0805").unwrap().clone();
     (team.id, team.footprint.name) = ("TEAM-0805".into(), "TEAM_0805".into());
     let lib = root.join("libs/team.cclib");
     coppercraft_parts::cclib::save(&lib, std::slice::from_ref(&team)).unwrap();
 
     let file = root.join("proj/p.ccprj");
-    let mut s = Session::default();
+    let mut s = coppercraft_engine::session();
     run(&mut s, "project.save", json!({"path": file}));
     run(&mut s, "library.add", json!({"path": lib}));
     run(&mut s, "sch.sheet.add", json!({"name": "Main"}));
@@ -90,7 +105,7 @@ fn the_part_a_footprint_was_chosen_from_stays_with_the_project() {
     run(&mut s, "project.save", json!({"path": file}));
     std::fs::remove_file(&lib).unwrap();
 
-    let mut again = Session::default();
+    let mut again = coppercraft_engine::session();
     run(&mut again, "project.open", json!({"path": file}));
     run(&mut again, "pcb.board.add", json!({"name": "B"}));
     run(&mut again, "pcb.update_from_schematic", json!({"board": 0}));
@@ -105,7 +120,7 @@ fn the_part_a_footprint_was_chosen_from_stays_with_the_project() {
 
 #[test]
 fn a_footprint_reaches_every_channel_of_a_repeated_sheet() {
-    let mut s = Session::default();
+    let mut s = coppercraft_engine::session();
     run(&mut s, "sch.sheet.add", json!({"name": "Main"}));
     run(&mut s, "sch.sheet.add", json!({"name": "Channel"}));
     run(&mut s, "sch.place.part", json!({"sheet": 1, "part": "RES-0603", "at": [0, 0], "designator": "R1"}));

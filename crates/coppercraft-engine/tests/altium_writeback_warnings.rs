@@ -16,7 +16,7 @@ fn export(s: &mut Session, dir: &Path, source: Option<&Path>) -> Vec<String> {
 
 /// An Altium project on disk with sheets Main and Spare (a port and a part on Main) and a board.
 fn original(dir: &Path) -> PathBuf {
-    let mut s = Session::default();
+    let mut s = coppercraft_engine::session();
     for (id, params) in [
         ("project.new", json!({"name": "W"})),
         ("sch.sheet.add", json!({"name": "Main"})),
@@ -36,7 +36,7 @@ fn what_is_not_written_back_is_warned_about() {
     let root = std::env::temp_dir().join(format!("cc-writeback-warnings-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     let prj = original(&root.join("in"));
-    let mut s = Session::default();
+    let mut s = coppercraft_engine::session();
     s.run("project.import_altium", json!({"path": prj})).unwrap();
     assert!(s.came_from_altium());
     // Unedited: no warnings.
@@ -112,9 +112,25 @@ fn what_is_not_written_back_is_warned_about() {
     s.project.sheets.iter_mut().for_each(|x| x.imported = 0);
     s.project.boards.iter_mut().for_each(|x| x.imported = 0);
     assert!(s.came_from_altium());
-    let mut new = Session::default();
+    let mut new = coppercraft_engine::session();
     new.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
     new.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": [0, 0]})).unwrap();
     assert!(!new.came_from_altium());
     std::fs::remove_dir_all(&root).ok();
+}
+
+/// #584: a part left open from the old project is closed by the import, as project.new and
+/// project.open close it, so it cannot be saved into the imported project's library.
+#[test]
+fn importing_closes_the_parts_left_open() {
+    let root = std::env::temp_dir().join(format!("cc-import-closes-parts-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let prj = original(&root.join("in"));
+    let mut s = coppercraft_engine::session();
+    s.run("part.open", json!({"part": "RES-0603", "as": "MINE"})).unwrap();
+    let out = s.run("project.import_altium", json!({"path": prj})).unwrap();
+    assert_eq!(out["parts_closed"], json!(["MINE"]), "{out}");
+    assert!(s.editing.is_empty());
+    assert!(s.run("part.save", json!({"part": "MINE"})).is_err(), "nothing of the old project is left to save into this one");
+    let _ = std::fs::remove_dir_all(&root);
 }

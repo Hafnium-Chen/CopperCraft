@@ -1,7 +1,6 @@
 //! Preview the same engine annotation command that Apply runs on the live project.
 
 use super::Shell;
-use coppercraft_engine::Session;
 use coppercraft_model::{Project, sch};
 use serde_json::json;
 use std::collections::BTreeSet;
@@ -52,7 +51,7 @@ impl Options {
 }
 
 fn preview(project: &Project, scope: Scope, options: &Options) -> Result<Vec<Change>, String> {
-    let mut draft = Session::default();
+    let mut draft = coppercraft_engine::session();
     draft.project = project.clone();
     if options.skipped.len() >= project.sheets.len() && !project.sheets.is_empty() {
         return Ok(vec![]);
@@ -86,47 +85,48 @@ impl Shell {
 
     pub(super) fn annotation_dialog(&mut self, ctx: &egui::Context) {
         let Some(mut dialog) = self.annotation.take() else { return };
-        let result = crate::shell::dialog::modal(egui::Id::new("annotate_schematics")).show(ctx, |ui| {
-            ui.set_width((ctx.content_rect().width() * 0.8).min(530.0));
-            ui.heading("Annotate Schematics");
-            let (previous_scope, previous_options) = (dialog.scope, dialog.options.clone());
-            ui.horizontal_wrapped(|ui| {
-                ui.radio_value(&mut dialog.scope, Scope::Unnumbered, "Only unannotated parts");
-                ui.radio_value(&mut dialog.scope, Scope::All, "Reannotate all parts (locked designators stay)");
-            });
-            ui.horizontal_wrapped(|ui| {
-                ui.label("Order of processing");
-                egui::ComboBox::from_id_salt("annotate_order").selected_text(ORDERS[dialog.options.order].1).show_ui(ui, |ui| {
-                    for (i, (_, label)) in ORDERS.iter().enumerate() {
-                        ui.selectable_value(&mut dialog.options.order, i, *label);
-                    }
+        use crate::shell::dialog::{button, either_or, field, main_button, Part, Popup, Size};
+        let (mut cancel, mut accept) = (false, false);
+        let count = |dialog: &Annotation| dialog.changes.as_ref().map_or(0, |changes| changes.len());
+        let sheets = self.session.project.sheets.len();
+        let subtitle = format!("{sheets} sheet{}", if sheets == 1 { "" } else { "s" });
+        let shown = Popup { id: "annotate", title: "Annotate Schematics", subtitle: &subtitle, size: Size::Large }.show(ctx, |ui, part| match part {
+            Part::Body => {
+                let (previous_scope, previous_options) = (dialog.scope, dialog.options.clone());
+                either_or(ui, &mut dialog.scope, &[(Scope::Unnumbered, "Only unannotated parts"), (Scope::All, "Reannotate all parts (locked designators stay)")]);
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("Order of processing");
+                    egui::ComboBox::from_id_salt("annotate_order").selected_text(ORDERS[dialog.options.order].1).show_ui(ui, |ui| {
+                        for (i, (_, label)) in ORDERS.iter().enumerate() {
+                            ui.selectable_value(&mut dialog.options.order, i, *label);
+                        }
+                    });
+                    ui.label("Start index");
+                    ui.add(egui::DragValue::new(&mut dialog.options.start).range(0..=9999));
+                    ui.label("Suffix");
+                    field(ui, &mut dialog.options.suffix, 40.0);
                 });
-                ui.label("Start index");
-                ui.add(egui::DragValue::new(&mut dialog.options.start).range(0..=9999));
-                ui.label("Suffix");
-                ui.add(egui::TextEdit::singleline(&mut dialog.options.suffix).desired_width(40.0));
-            });
-            ui.collapsing("Schematic Sheets To Annotate", |ui| {
-                for (i, sheet) in self.session.project.sheets.iter().enumerate() {
-                    let mut on = !dialog.options.skipped.contains(&i);
-                    if ui.checkbox(&mut on, &sheet.name).changed() {
-                        if on { dialog.options.skipped.remove(&i); } else { dialog.options.skipped.insert(i); }
-                    }
+                ui.collapsing("Schematic Sheets To Annotate", |ui| {
+                    egui::ScrollArea::vertical().max_height(160.0).show(ui, |ui| {
+                        for (i, sheet) in self.session.project.sheets.iter().enumerate() {
+                            let mut on = !dialog.options.skipped.contains(&i);
+                            if ui.checkbox(&mut on, &sheet.name).changed() {
+                                if on { dialog.options.skipped.remove(&i); } else { dialog.options.skipped.insert(i); }
+                            }
+                        }
+                    });
+                });
+                ui.horizontal(|ui| {
+                    ui.add_enabled(false, egui::Label::new("Matching Options (match parts by parameters and across sheets)"));
+                    ui.label(egui::RichText::new("Soon").small().color(solidcraft_theme::Tokens::get().accent));
+                });
+                if previous_scope != dialog.scope || previous_options != dialog.options || dialog.revision != self.session.edits {
+                    dialog.changes = preview(&self.session.project, dialog.scope, &dialog.options);
+                    dialog.revision = self.session.edits;
                 }
-            });
-            ui.horizontal(|ui| {
-                ui.add_enabled(false, egui::Label::new("Matching Options (match parts by parameters and across sheets)"));
-                ui.label(egui::RichText::new("Soon").small().color(solidcraft_theme::Tokens::get().accent));
-            });
-            if previous_scope != dialog.scope || previous_options != dialog.options || dialog.revision != self.session.edits {
-                dialog.changes = preview(&self.session.project, dialog.scope, &dialog.options);
-                dialog.revision = self.session.edits;
-            }
-            match &dialog.changes {
-                Ok(changes) if changes.is_empty() => { ui.label("No designators need to change."); }
-                Ok(changes) => {
-                    let height = (ctx.content_rect().height() * 0.55).min(380.0);
-                    egui::ScrollArea::both().max_height(height).show(ui, |ui| {
+                match &dialog.changes {
+                    Ok(changes) if changes.is_empty() => {}
+                    Ok(changes) => {
                         egui::Grid::new("annotation_preview").num_columns(3).striped(true).show(ui, |ui| {
                             ui.strong("Sheet");
                             ui.strong("Current");
@@ -139,24 +139,32 @@ impl Shell {
                                 ui.end_row();
                             }
                         });
-                    });
+                    }
+                    Err(_) => {}
                 }
-                Err(error) => { ui.label(error); }
             }
-            ui.separator();
-            ui.horizontal(|ui| {
-                if ui.button("Cancel").clicked() {
-                    ui.close();
+            Part::Buttons => {
+                let n = count(&dialog);
+                let label = format!("Accept {n} Change{}", if n == 1 { "" } else { "s" });
+                accept |= main_button(ui, &label, n > 0).clicked();
+                cancel = button(ui, "Cancel").clicked();
+            }
+            Part::Status => match &dialog.changes {
+                Ok(changes) if changes.is_empty() => {
+                    ui.label("No designators need to change.");
                 }
-                ui.add_enabled(
-                    dialog.changes.as_ref().is_ok_and(|changes| !changes.is_empty()),
-                    egui::Button::new("Accept Changes"),
-                ).clicked()
-            }).inner
+                Ok(_) => {
+                    ui.label("Nothing changes until you accept.");
+                }
+                Err(error) => {
+                    ui.colored_label(solidcraft_theme::Tokens::get().error, error);
+                }
+            },
         });
-        if result.inner {
-            self.engine(dialog.scope.command(), dialog.options.params(self.session.project.sheets.len()));
-        } else if !result.should_close() {
+        accept |= shown.enter && count(&dialog) > 0;
+        if accept {
+            self.engine_start(dialog.scope.command(), dialog.options.params(self.session.project.sheets.len()));
+        } else if !cancel && !shown.close {
             self.annotation = Some(dialog);
         }
     }

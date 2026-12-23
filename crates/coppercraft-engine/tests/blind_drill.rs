@@ -8,13 +8,13 @@ use serde_json::json;
 
 #[test]
 fn blind_vias_keep_their_span_in_ipc2581_and_output_jobs() {
-    let mut s = Session::default();
+    let mut s = coppercraft_engine::session();
     s.run("pcb.board.add", json!({"name": "T"})).unwrap();
     let id = s.project.new_id();
     let b = &mut s.project.boards[0];
     let c = [pt(0, 0), pt(mm(30.0), 0), pt(mm(30.0), mm(20.0)), pt(0, mm(20.0))];
     b.outline = (0..4).map(|i| Edge::Line { a: c[i], b: c[(i + 1) % 4] }).collect();
-    b.stack.layers = [(0, "Top"), (2, "In1"), (3, "In2"), (1, "Bottom")].into_iter().map(|(i, n)| StackLayer { layer: Some(Layer::Copper(i)), name: n.into(), kind: StackKind::Signal, thickness: 35_000, material: String::new(), dielectric_constant: None }).collect();
+    b.stack.layers = [(0, "Top"), (2, "In1"), (3, "In2"), (1, "Bottom")].into_iter().map(|(i, n)| StackLayer { layer: Some(Layer::Copper(i)), name: n.into(), kind: StackKind::Signal, thickness: 35_000, material: String::new(), dielectric_constant: None, ply: None }).collect();
     let via = Via { at: pt(mm(8.0), mm(3.0)), diameter: mm(0.6), hole: mm(0.3), from: Layer::Copper(0), to: Layer::Copper(2) };
     b.items.push(Item { id, origin: None, net: None, kind: Kind::Via(via) }.into());
 
@@ -32,7 +32,7 @@ fn blind_vias_keep_their_span_in_ipc2581_and_output_jobs() {
 
 #[test]
 fn footprint_vias_follow_the_stack_and_stray_vias_refuse_export() {
-    let mut s = Session::default();
+    let mut s = coppercraft_engine::session();
     s.run("pcb.board.add", json!({"name": "T"})).unwrap();
     s.run("pcb.place.footprint", json!({"part": "RES-0603", "at": ["10mm", "10mm"], "designator": "R1"})).unwrap();
     let id = s.project.new_id();
@@ -67,7 +67,7 @@ fn footprint_vias_follow_the_stack_and_stray_vias_refuse_export() {
 
 #[test]
 fn exports_with_blind_vias_say_so_and_name_the_parts() {
-    let mut s = Session::default();
+    let mut s = coppercraft_engine::session();
     s.run("pcb.board.add", json!({"name": "T"})).unwrap();
     s.run("pcb.stackup", json!({"layers": 4})).unwrap();
     s.run("pcb.place.footprint", json!({"part": "RES-0603", "at": ["10mm", "10mm"], "designator": "R1"})).unwrap();

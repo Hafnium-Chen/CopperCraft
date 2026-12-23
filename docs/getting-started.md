@@ -27,12 +27,19 @@ From an empty project to files a board house can make. The same steps are in the
    click one to jump to it. Fix them until it says no violations.
 10. **Add the JLCPCB output job.** File > New > Output Job from Template > JLCPCB (`F, N, J, J`).
     This adds `JLCPCB.ccoutjob` to the project: Gerbers, drill, BOM and pick and place in the
-    shapes JLCPCB asks for.
+    shapes JLCPCB asks for. For another fab, choose Custom... instead and give the job a name.
 11. **Make the fab files.** View > Panels > Output Jobs, pick the JLCPCB job and click Run All.
     The files and a zip to upload land in `Project Outputs` beside the project.
 
 `Ctrl+Z` undoes any step, and Edit > Undo History lists them. `Ctrl+S` saves. On a Mac, Cmd
 works wherever Ctrl is shown.
+
+## Ask an agent for help
+
+View > Panels > Agents opens a panel that works with you on the open design, using the Claude Code installed and signed in on
+your computer (the panel says how to set it up). It can draft a part from a datasheet, review a footprint, schematic or board, or explain
+a message from the checks. It asks before it changes the design, and `Ctrl+Z` undoes a whole request at once. Parts it makes
+stay unverified until you check them against the datasheet.
 
 ## The same board from the command line
 

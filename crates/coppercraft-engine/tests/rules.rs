@@ -10,7 +10,7 @@ use std::path::PathBuf;
 /// A board with Altium's default rules and three parallel tracks 0.3 mm apart (edge to edge):
 /// PWR, SIG and VBAT, with PWR and VBAT in net class Power.
 fn session() -> Session {
-    let mut s = Session::default();
+    let mut s = coppercraft_engine::session();
     s.run("pcb.board.add", json!({"name": "T"})).unwrap();
     let ids: Vec<_> = (0..3).map(|_| s.project.new_id()).collect();
     let b = &mut s.project.boards[0];
@@ -83,6 +83,77 @@ fn bad_query_is_refused_with_its_position() {
 }
 
 #[test]
+fn a_rule_that_would_check_nothing_is_refused() {
+    let mut s = session();
+    s.run("rules.set", json!({"name": "Clearance", "values": {"gap": "0.5mm"}})).unwrap();
+    assert_eq!(clearances(&mut s).len(), 2);
+    let mut refused = |v: Value| {
+        let e = s.run("rules.set", v).unwrap_err().to_string();
+        assert_eq!(clearances(&mut s).len(), 2, "{e}");
+        e
+    };
+    let scoped = |values: Value| json!({"name": "Power", "kind": "Clearance", "scope1": "InNetClass('Power')", "values": values});
+    let e = refused(scoped(json!({"GAPP": "0.4mm"})));
+    assert!(e.contains("`GAPP`") && e.contains("GENERICCLEARANCE"), "{e}");
+    let e = refused(scoped(json!({})));
+    assert!(e.contains("needs GAP"), "{e}");
+    let e = refused(scoped(json!({"GAP": "0.4"})));
+    assert!(e.contains("no unit"), "{e}");
+    let e = refused(scoped(json!({"GAP": 0.4})));
+    assert!(e.contains("too small"), "{e}");
+    let e = refused(scoped(json!({"GAP": "wide"})));
+    assert!(e.contains("not a length"), "{e}");
+    let e = refused(json!({"name": "Clearance", "values": {"NAME": "x"}}));
+    assert!(e.contains("`NAME`"), "{e}");
+    let e = refused(json!({"name": "Width", "values": {"TOPLYER_PREFWIDTH": "0.2mm"}}));
+    assert!(e.contains("_PREFWIDTH"), "{e}");
+}
+
+#[test]
+fn rule_keys_that_are_allowed() {
+    let mut s = session();
+    let mut ok = |v: Value| s.run("rules.set", v).unwrap();
+    ok(json!({"name": "Width", "values": {"TOPLAYER_PREFWIDTH": "0.2mm", "midlayer1_minwidth": 150_000}}));
+    ok(json!({"name": "RoutingLayers", "values": {"TOP LAYER_V5": false}}));
+    // A count, not a length, though its key is LIMIT.
+    let r = ok(json!({"name": "Vias", "kind": "MaximumViaCount", "values": {"LIMIT": 4}}));
+    assert_eq!(r["rule"]["values"]["LIMIT"], "4");
+    // Small values go in with their unit; the refusal of a bare number says how.
+    for v in ["0.005mm", "5um"] {
+        let r = ok(json!({"name": "SolderMaskExpansion", "values": {"EXPANSION": v}}));
+        assert_eq!(r["rule"]["values"]["EXPANSION"], "0.1969mil", "{v}");
+    }
+    // Zero needs no unit.
+    ok(json!({"name": "PasteMaskExpansion", "values": {"EXPANSION": 0}}));
+    ok(json!({"name": "PasteMaskExpansion", "values": {"EXPANSION": "0"}}));
+    ok(json!({"name": "Direct", "kind": "PolygonConnect", "values": {"CONNECTSTYLE": "Direct"}}));
+    let e = s.run("rules.set", json!({"name": "SolderMaskExpansion", "values": {"EXPANSION": 5000}})).unwrap_err().to_string();
+    assert!(e.contains("\"5um\""), "{e}");
+    // A key an imported design brought with it can still be changed.
+    s.project.boards[0].rules.iter_mut().find(|r| r.name() == "Clearance").unwrap().set("SOMETHINGNEW", "1");
+    s.run("rules.set", json!({"name": "Clearance", "values": {"SOMETHINGNEW": "2"}})).unwrap();
+}
+
+/// Every rule of both presets can be given its own values again.
+#[test]
+fn preset_values_are_accepted() {
+    for preset in ["starter", "altium"] {
+        let mut s = session();
+        s.run("rules.reset", json!({"preset": preset})).unwrap();
+        let list = s.run("rules.list", json!({})).unwrap();
+        for r in list["rules"].as_array().unwrap() {
+            s.run("rules.set", json!({"name": r["name"], "values": r["values"]})).unwrap();
+            let mut new = r.clone();
+            new["name"] = json!(format!("{} copy", r["name"].as_str().unwrap()));
+            // Rules Altium ships with no values are exempt.
+            if r["values"].as_object().is_some_and(|v| !v.is_empty()) {
+                s.run("rules.set", new).unwrap();
+            }
+        }
+    }
+}
+
+#[test]
 fn rul_import_then_drc() {
     let dir = scratch("rul");
     let path = dir.join("wide.RUL");
@@ -116,9 +187,76 @@ fn rules_save_with_the_board() {
     let dir = scratch("save");
     let path = dir.join("T.ccprj");
     s.run("project.save", json!({"path": path})).unwrap();
-    let mut t = Session::default();
+    let mut t = coppercraft_engine::session();
     t.run("project.open", json!({"path": path})).unwrap();
     assert_eq!(t.project.boards[0].rules, s.project.boards[0].rules);
     let _: Value = t.run("rules.list", json!({})).unwrap();
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A room holds the parts its scope names: pcb.drc reports the one outside with where it is, a
+/// room scoped to a component class (no `parts`) is a warning that it checks nothing, and a part
+/// in no room is never reported.
+#[test]
+fn a_room_checks_the_parts_it_names() {
+    let script: Value = serde_json::from_str(include_str!("../../../examples/led-board/design.json")).unwrap();
+    let mut s = coppercraft_engine::session();
+    s.run_script(&script).unwrap();
+    let of = |s: &mut Session, kind: &str| -> Vec<Value> {
+        let v = s.run("pcb.drc", json!({"board": 0, "limit": 0})).unwrap();
+        v["violations"].as_array().unwrap().iter().filter(|v| v["kind"] == kind).cloned().collect()
+    };
+    let before = s.run("pcb.drc", json!({"limit": 0})).unwrap();
+    let (name, at) = { let c = &s.project.boards[0].components[0]; (c.designator.clone(), c.placement.at) };
+    let far = mm(500.0);
+    // A room well around the part: nothing to report.
+    let r = s.run("pcb.place.room", json!({"name": "Home", "a": [at.x - mm(20.0), at.y - mm(20.0)], "b": [at.x + mm(20.0), at.y + mm(20.0)], "parts": [name.to_lowercase()]})).unwrap();
+    assert_eq!(r["scope"], format!("InComponent('{name}')"));
+    assert!(of(&mut s, "room").is_empty() && of(&mut s, "unchecked_scope").is_empty());
+    // The same part cannot also be in a room far away.
+    s.run("pcb.place.room", json!({"name": "Away", "a": [far, far], "b": [far + mm(5.0), far + mm(5.0)], "parts": [name]})).unwrap();
+    let v = of(&mut s, "room");
+    assert_eq!(v.len(), 1, "{v:?}");
+    assert!(v[0]["message"].as_str().unwrap().starts_with(&format!("RoomDefinition (Away): {name} is not inside room Away; move it in (pcb.component.place)")), "{}", v[0]);
+    assert_eq!((v[0]["severity"].as_str(), v[0]["at"]["x"].as_i64(), v[0]["at"]["y"].as_i64()), (Some("error"), Some(at.x), Some(at.y)), "{}", v[0]);
+    assert!(v[0]["objects"][0].as_str().is_some_and(|o| o.contains(&name)), "{}", v[0]);
+    // Keeping it out of that far room instead is satisfied.
+    s.run("rules.set", json!({"name": "Away", "values": {"CONFINEMENTSTYLE": "ConfineOut"}})).unwrap();
+    assert!(of(&mut s, "room").is_empty());
+    // No parts: Altium's component class scope, which nothing can be checked against yet.
+    s.run("pcb.place.room", json!({"name": "Empty", "a": [far, far], "b": [far + mm(5.0), far + mm(5.0)]})).unwrap();
+    let w = of(&mut s, "unchecked_scope");
+    assert_eq!(w.len(), 1, "{w:?}");
+    assert!(w[0]["message"].as_str().unwrap().contains("RoomDefinition (Empty): the scope names component class Empty") && w[0]["severity"] == "warning", "{}", w[0]);
+    let after = s.run("pcb.drc", json!({"limit": 0})).unwrap();
+    assert_eq!(after["errors"], before["errors"], "rooms that hold their parts add no errors");
+    let e = s.run("pcb.place.room", json!({"name": "X", "a": [0, 0], "b": ["5mm", "5mm"], "parts": ["ZZ9"]})).unwrap_err().to_string();
+    assert!(e.contains("no component ZZ9 on the board for room X"), "{e}");
+}
+
+/// pcb.drc says when it cannot evaluate a rule's scope, and when copper is not on the board.
+#[test]
+fn drc_reports_an_unsupported_scope_and_copper_off_the_board() {
+    let mut s = session();
+    let of = |s: &mut Session, kind: &str| -> Vec<Value> {
+        let v = s.run("pcb.drc", json!({"board": 0, "limit": 0})).unwrap();
+        v["violations"].as_array().unwrap().iter().filter(|v| v["kind"] == kind).cloned().collect()
+    };
+    assert!(of(&mut s, "unchecked_scope").is_empty(), "the default rules have scopes DRC can evaluate");
+    s.run("rules.set", json!({"name": "Bga", "kind": "Clearance", "scope1": "IsBGA", "scope2": "All", "values": {"GAP": "0.4mm"}})).unwrap();
+    let w = of(&mut s, "unchecked_scope");
+    assert_eq!(w.len(), 1, "{w:?}");
+    assert!(w[0]["message"].as_str().unwrap().starts_with("Clearance (Bga): the scope uses IsBGA, which CopperCraft cannot evaluate") && w[0]["severity"] == "warning", "{}", w[0]);
+    s.run("rules.set", json!({"name": "Bga", "scope1": "InNet('PWR')"})).unwrap();
+    assert!(of(&mut s, "unchecked_scope").is_empty());
+    // The guide's scoped mask rule is one rules.set makes.
+    let r = s.run("rules.set", json!({"name": "U1Mask", "kind": "SolderMaskExpansion", "scope1": "InComponent('U1')", "values": {"EXPANSION": "0.02mm"}})).unwrap();
+    assert_eq!(r["rule"]["scope1"], "InComponent('U1')", "{r}");
+    // An outline that leaves the three tracks (x 0 to 5 mm) outside, well clear of its edge.
+    assert!(of(&mut s, "edge_clearance").is_empty());
+    let c = [pt(mm(20.0), 0), pt(mm(40.0), 0), pt(mm(40.0), mm(20.0)), pt(mm(20.0), mm(20.0))];
+    s.project.boards[0].outline = (0..4).map(|i| pcb::Edge::Line { a: c[i], b: c[(i + 1) % 4] }).collect();
+    let v = of(&mut s, "edge_clearance");
+    assert_eq!(v.len(), 3, "{v:?}");
+    assert!(v.iter().all(|v| v["message"].as_str().unwrap().contains("is off the board") && v["severity"] == "error"), "{v:?}");
 }

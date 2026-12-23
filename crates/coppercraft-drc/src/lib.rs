@@ -8,9 +8,11 @@ mod connect;
 mod fab;
 mod geom;
 mod hispeed;
+mod material;
 mod mfg;
 pub mod names;
 mod rats;
+mod scopes;
 mod parallel;
 mod placement;
 mod routing;
@@ -24,12 +26,14 @@ pub use hispeed::{LengthGroup, Pair, diff_pairs, length_groups, within_pair};
 pub use routing::acute_angles;
 pub use rats::{Rat, ratsnest};
 pub use select::query;
+pub use world::Info;
 
-use coppercraft_geom::{Arc, Coord, Placement, Point, Polygon, Rect, mm, pt, to_mm};
+use coppercraft_geom::{Coord, Point, Polygon, Rect, mm, pt, to_mm};
 use coppercraft_model::Id;
 use coppercraft_model::pcb::{self, *};
 use coppercraft_model::rules::values::{NetScope, RuleValues};
 use coppercraft_model::rules::{self as coppercraft_rules, ObjectInfo, ObjectKind, applicable, of_kind};
+use coppercraft_shapes::{self as shapes, Copper, Corners, PadOutline, Place, Removed, covers, font, hole_ends, slot_length};
 use geom::{Geo, distance, distance_within};
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
@@ -211,56 +215,6 @@ fn label(r: &Rule, value: &str) -> String {
     if value.is_empty() { format!("{} ({})", r.kind(), r.name()) } else { format!("{} ({}) {value}", r.kind(), r.name()) }
 }
 
-/// What a scope expression sees of one board primitive.
-#[derive(Debug, Clone)]
-pub struct Info {
-    kind: ObjectKind,
-    net: Option<String>,
-    classes: Vec<String>,
-    component: Option<String>,
-    footprint: Option<String>,
-    layer: Option<String>,
-    polygon: Option<String>,
-    name: Option<String>,
-    hole: Option<Coord>,
-}
-
-impl ObjectInfo for Info {
-    fn kind(&self) -> ObjectKind {
-        self.kind
-    }
-    fn net(&self) -> Option<&str> {
-        self.net.as_deref()
-    }
-    fn net_classes(&self) -> &[String] {
-        &self.classes
-    }
-    fn component(&self) -> Option<&str> {
-        self.component.as_deref()
-    }
-    fn footprint(&self) -> Option<&str> {
-        self.footprint.as_deref()
-    }
-    fn layer(&self) -> Option<&str> {
-        self.layer.as_deref()
-    }
-    fn polygon(&self) -> Option<&str> {
-        self.polygon.as_deref()
-    }
-    fn name(&self) -> Option<&str> {
-        self.name.as_deref()
-    }
-    fn has_hole(&self) -> bool {
-        self.hole.is_some()
-    }
-    fn number(&self, property: &str) -> Option<f64> {
-        match property.to_ascii_lowercase().as_str() {
-            "holediameter" | "holesize" => self.hole.map(|h| h as f64),
-            _ => None,
-        }
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Kind {
@@ -324,12 +278,15 @@ pub enum Kind {
     /// A component's courtyard outside or overhanging the board outline. A warning: Altium has
     /// no such rule, and edge connectors often overhang on purpose.
     ComponentOffBoard,
+    /// A rule whose scope names a component class the board does not have, so it checks no part. A warning.
+    /// Also a rule whose scope uses a function or property that cannot be evaluated.
+    UncheckedScope,
 }
 
 impl Kind {
     /// "error", or "warning" for findings that do not stop a board being made.
     pub fn severity(self) -> &'static str {
-        if matches!(self, Kind::ComponentOffBoard | Kind::AcuteAngle) { "warning" } else { "error" }
+        if matches!(self, Kind::ComponentOffBoard | Kind::AcuteAngle | Kind::UncheckedScope) { "warning" } else { "error" }
     }
 }
 
@@ -399,36 +356,18 @@ struct Ctx<'a> {
     rules: &'a [Rule],
     profile_widths: HashMap<(&'a str, Layer), Option<Coord>>,
     infos: Vec<Info>,
-    layers: Vec<Layer>,
+    copper: Copper,
     objs: Vec<Obj>,
     out: Vec<Violation>,
     owners: usize,
     /// Centre and angle of each pad, by owner: where its thermal spokes point.
     pad_frames: HashMap<usize, (Point, f64)>,
-    /// [`Board::stripped`] by object, looked up once per via and pad.
-    stripped: HashMap<(Id, Option<&'a str>), &'a [Layer]>,
-}
-
-/// Footprint frame to world.
-#[derive(Clone, Copy)]
-struct Xf(Option<Placement>);
-
-impl Xf {
-    fn p(&self, p: Point) -> Point {
-        self.0.map_or(p, |pl| pl.apply(p))
-    }
-    fn mirror(&self) -> bool {
-        self.0.is_some_and(|p| p.mirror)
-    }
-    fn angle(&self, a: f64) -> f64 {
-        self.0.map_or(a, |p| p.angle(a))
-    }
-    fn arc(&self, a: &Arc) -> Arc {
-        match self.0 {
-            None => *a,
-            Some(pl) => Arc { centre: pl.apply(a.centre), radius: a.radius, start: pl.angle(a.start), sweep: if pl.mirror { -a.sweep } else { a.sweep } },
-        }
-    }
+    /// Owners of pads whose hole is not plated: their layers are not joined.
+    unplated: HashSet<usize>,
+    /// Owners that are copper of a net tie part, with that part: inside one net tie, copper of
+    /// different nets may touch.
+    ties: HashMap<usize, Id>,
+    removed: Removed<'a>,
 }
 
 /// Run every check on a board, driven by its rules (see [`effective_rules`]). A rule with
@@ -444,99 +383,52 @@ pub fn check(board: &Board) -> Vec<Violation> {
 
 /// Run every check with exactly `rules` (no fallbacks).
 pub fn check_rules(board: &Board, rules: &[Rule]) -> Vec<Violation> {
+    let step = |n, what| _ = coppercraft_model::progress::report(what, n, 8);
+    step(0, "Checking sizes");
     let mut cx = Ctx::flatten(board, rules);
+    cx.unsupported_scopes();
+    step(1, "Checking clearances");
     cx.pairs(board);
+    step(2, "Checking the board edge");
     cx.edges(board);
+    step(3, "Checking what the fab can make");
     cx.fab(board);
     cx.mfg(board);
+    step(4, "Checking for open connections");
     cx.routing(board);
     cx.vias();
+    step(5, "Checking part placement");
     cx.placement(board);
+    step(6, "Checking parallel tracks and pad entries");
     cx.parallel();
     cx.smd_entry();
+    step(7, "Checking high-speed nets");
     cx.hispeed(board);
     names::rewrite(board, &mut cx.out);
     cx.out
 }
 
-/// Copper layers in stack order (top first).
-fn copper_layers(board: &Board) -> Vec<Layer> {
-    let layers: Vec<Layer> = board.stack.layers.iter().filter(|l| matches!(l.kind, StackKind::Signal | StackKind::Plane)).filter_map(|l| l.layer).collect();
-    if layers.is_empty() { vec![Layer::Copper(0), Layer::Copper(1)] } else { layers }
-}
-
-/// The board outline and cutouts as straight segments.
-fn edge_segs(board: &Board) -> Vec<(Point, Point)> {
-    let mut segs: Vec<(Point, Point)> = vec![];
-    for e in board.outline.iter().chain(board.cutouts.iter().flatten()) {
-        match e {
-            Edge::Line { a, b } => segs.push((*a, *b)),
-            Edge::Arc { arc } => segs.extend(arc.flatten(2000).windows(2).map(|w| (w[0], w[1]))),
-        }
-    }
-    // Board cutout regions placed in the editor are edges too.
-    for i in &board.items {
-        if let pcb::Kind::Region { polygon, kind: RegionKind::BoardCutout, .. } = &i.kind {
-            let o = &polygon.outline;
-            segs.extend((0..o.len()).map(|k| (o[k], o[(k + 1) % o.len()])));
-        }
-    }
-    segs
-}
-
-fn rotated(pts: &[Point], c: Point, angle: f64) -> Vec<Point> {
-    pts.iter().map(|p| p.rotated(angle) + c).collect()
-}
-
-fn oval(at: Point, w: Coord, h: Coord, angle: f64) -> Geo {
-    let (long, short) = (w.max(h), w.min(h));
-    let half = (long - short) / 2;
-    let dir = if w >= h { pt(half, 0) } else { pt(0, half) }.rotated(angle);
-    Geo::capsule(at - dir, at + dir, short)
-}
-
-fn rounded_rect(c: Point, w: Coord, h: Coord, r: Coord, angle: f64) -> Vec<Point> {
-    let (hw, hh) = (w / 2 - r, h / 2 - r);
-    let mut pts = vec![];
-    for (k, (sx, sy)) in [(1, 1), (-1, 1), (-1, -1), (1, -1)].into_iter().enumerate() {
-        for i in 0..=6 {
-            let a = k as f64 * 90.0 + 90.0 * i as f64 / 6.0;
-            pts.push(pt(sx * hw, sy * hh) + Point::polar(Point::ZERO, r, a));
-        }
-    }
-    rotated(&pts, c, angle)
-}
-
+/// A pad's shape, drawn from inside: see [`Corners`].
 fn pad_geo(at: Point, angle: f64, shape: PadShape, size: Point) -> Option<Geo> {
-    let (w, h) = (size.x, size.y);
-    if w <= 0 || h <= 0 {
-        return None;
-    }
-    let (hw, hh) = (w / 2, h / 2);
-    Some(match shape {
-        PadShape::Round => oval(at, w, h, angle),
-        PadShape::Rect => Geo::polygon(vec![rotated(&[pt(-hw, -hh), pt(hw, -hh), pt(hw, hh), pt(-hw, hh)], at, angle)]),
-        PadShape::Octagon => {
-            let k = w.min(h) / 4;
-            Geo::polygon(vec![rotated(&[pt(hw - k, -hh), pt(hw, -hh + k), pt(hw, hh - k), pt(hw - k, hh), pt(-hw + k, hh), pt(-hw, hh - k), pt(-hw, -hh + k), pt(-hw + k, -hh)], at, angle)])
-        }
-        PadShape::RoundRect(pct) => {
-            let r = (w.min(h) as f64 / 2.0 * f64::from(pct) / 100.0).round() as Coord;
-            if r <= 0 {
-                return pad_geo(at, angle, PadShape::Rect, size);
-            }
-            if 2 * r >= w.min(h) {
-                return Some(oval(at, w, h, angle));
-            }
-            Geo::polygon(vec![rounded_rect(at, w, h, r, angle)])
-        }
+    Some(match shapes::pad_outline(at, angle, shape, size, Corners::Inside(6))? {
+        PadOutline::Line(a, b, width) => Geo::capsule(a, b, width),
+        PadOutline::Ring(ring) => Geo::polygon(vec![ring]),
     })
 }
 
 /// The plated barrel of a hole or slot: what is left of a pad on a layer it has no pad on.
 fn hole_geo(at: Point, angle: f64, h: &Hole) -> Geo {
-    let half = h.slot.filter(|s| *s > h.diameter).map_or(Point::ZERO, |len| pt((len - h.diameter) / 2, 0).rotated(angle));
-    Geo::capsule(at - half, at + half, h.diameter)
+    let (a, b) = hole_ends(at, angle, h);
+    Geo::capsule(a, b, h.diameter)
+}
+
+/// A shape as DRC measures it, arcs as chords within `tol`.
+fn geos(shape: shapes::Shape, tol: Coord) -> Vec<Geo> {
+    match shape {
+        shapes::Shape::Line(a, b, width) => vec![Geo::capsule(a, b, width)],
+        shapes::Shape::Arc(arc, width) => arc.flatten(tol).windows(2).map(|w| Geo::capsule(w[0], w[1], width)).collect(),
+        shapes::Shape::Area(g) => vec![Geo::polygon(shapes::rings(g))],
+    }
 }
 
 impl<'a> Ctx<'a> {
@@ -549,38 +441,23 @@ impl<'a> Ctx<'a> {
         Near(grids)
     }
 
+    /// A board with nothing on it yet.
+    fn new(board: &'a Board, rules: &'a [Rule]) -> Ctx<'a> {
+        Ctx { board, rules, profile_widths: HashMap::new(), infos: vec![], copper: Copper::of(board), objs: vec![], out: vec![], owners: 0, pad_frames: HashMap::new(), unplated: HashSet::new(), ties: HashMap::new(), removed: Removed::of(board) }
+    }
+
     /// Every copper primitive of the board, checking sizes against `rules` on the way.
     fn flatten(board: &'a Board, rules: &'a [Rule]) -> Ctx<'a> {
-        let mut cx = Ctx { board, rules, profile_widths: HashMap::new(), infos: vec![], layers: copper_layers(board), objs: vec![], out: vec![], owners: 0, pad_frames: HashMap::new(), stripped: board.stripped.iter().map(|s| ((s.id, s.pad.as_deref()), &s.layers[..])).collect() };
+        let mut cx = Ctx::new(board, rules);
         for item in &board.items {
-            cx.item(item, Xf(None), None);
+            cx.item(item, Place::FREE, None);
         }
         for comp in &board.components {
             for item in &comp.footprint.items {
-                cx.item(item, Xf(Some(comp.placement.xf())), Some(comp));
+                cx.item(item, Place::of(comp), Some(comp));
             }
         }
         cx
-    }
-
-    fn n(&self) -> usize {
-        self.layers.len()
-    }
-
-    fn cu_pos(&self, l: Layer) -> Option<usize> {
-        self.layers.iter().position(|x| *x == l).or(match l {
-            Layer::Copper(i) if (i as usize) < self.n() => Some(i as usize),
-            _ => None,
-        })
-    }
-
-    /// World copper layer positions a primitive on `l` lands on.
-    fn targets(&self, l: Layer, mirror: bool) -> Vec<usize> {
-        match l {
-            Layer::Copper(_) | Layer::Plane(_) => self.cu_pos(l).map(|p| if mirror { self.n() - 1 - p } else { p }).into_iter().collect(),
-            Layer::MultiLayer => (0..self.n()).collect(),
-            _ => vec![],
-        }
     }
 
     fn add(&mut self, layer: usize, net: Option<NetId>, geo: Geo, owner: usize, key: &ItemRef, is_pad: bool) {
@@ -589,24 +466,10 @@ impl<'a> Ctx<'a> {
 
     /// Altium's name for a layer as seen from the world (after a bottom-side flip).
     fn layer_name(&self, l: Layer, mirror: bool) -> Option<String> {
-        match l {
-            Layer::MultiLayer => Some("MultiLayer".into()),
-            Layer::Copper(_) => {
-                let p = *self.targets(l, mirror).first()?;
-                Some(if p == 0 {
-                    "Top Layer".into()
-                } else if p + 1 == self.n() {
-                    "Bottom Layer".into()
-                } else {
-                    format!("Mid-Layer {p}")
-                })
-            }
-            Layer::Plane(i) => Some(format!("Internal Plane {i}")),
-            _ => None,
-        }
+        self.copper.name(l, mirror)
     }
 
-    fn info(&self, item: &Item, xf: Xf, comp: Option<&Component>) -> Info {
+    fn info(&self, item: &Item, xf: Place, comp: Option<&Component>) -> Info {
         let (kind, layer, net, polygon, name, hole) = match &item.kind {
             pcb::Kind::Track { layer, .. } => (ObjectKind::Track, Some(*layer), item.net, None, None, None),
             pcb::Kind::Arc { layer, .. } => (ObjectKind::Arc, Some(*layer), item.net, None, None, None),
@@ -624,6 +487,7 @@ impl<'a> Ctx<'a> {
             kind,
             net,
             classes,
+            part_classes: comp.map_or_else(Vec::new, |c| self.board.component_classes_of(&c.designator)),
             component: comp.map(|c| c.designator.clone()),
             footprint: comp.map(|c| c.footprint.name.clone()),
             layer: layer.and_then(|l| self.layer_name(l, xf.mirror())),
@@ -633,11 +497,14 @@ impl<'a> Ctx<'a> {
         }
     }
 
-    fn item(&mut self, item: &Item, xf: Xf, comp: Option<&Component>) {
+    fn item(&mut self, item: &Item, xf: Place, comp: Option<&Component>) {
         let owner = self.owners;
         self.owners += 1;
         let info = self.info(item, xf, comp);
         self.infos.push(info);
+        if let Some(c) = comp.filter(|c| c.is_net_tie()) {
+            self.ties.insert(owner, c.id);
+        }
         let designator = comp.map(|c| c.designator.as_str());
         let key = match (&item.kind, designator) {
             (pcb::Kind::Pad(p), Some(d)) => ItemRef::Pad { designator: d.to_string(), pad: p.name.clone() },
@@ -645,48 +512,32 @@ impl<'a> Ctx<'a> {
             (_, None) => ItemRef::Item(item.id),
         };
         match &item.kind {
-            pcb::Kind::Track { layer, a, b, width } => {
-                if layer.is_copper() {
-                    self.width(owner, (*layer, xf.mirror()), *width, &key, xf.p(*a));
+            pcb::Kind::Track { .. } | pcb::Kind::Arc { .. } | pcb::Kind::Fill { .. } | pcb::Kind::Region { kind: RegionKind::Copper | RegionKind::Teardrop, .. } => {
+                let ends = match &item.kind {
+                    pcb::Kind::Track { layer, a, width, .. } => Some((*layer, *width, xf.p(*a))),
+                    pcb::Kind::Arc { layer, arc, width } => Some((*layer, *width, xf.arc(arc).start_point())),
+                    _ => None,
+                };
+                if let Some((layer, width, at)) = ends.filter(|(layer, ..)| layer.is_copper()) {
+                    self.width(owner, (layer, xf.mirror()), width, &key, at);
                 }
-                for t in self.targets(*layer, xf.mirror()) {
-                    self.add(t, item.net, Geo::capsule(xf.p(*a), xf.p(*b), *width), owner, &key, false);
-                }
-            }
-            pcb::Kind::Arc { layer, arc, width } => {
-                let arc = xf.arc(arc);
-                // Finer than [`SLACK`], so a chord's sagitta cannot fail a gap drawn at the rule.
-                let pts = arc.flatten(ARC_TOLERANCE);
-                if layer.is_copper() {
-                    self.width(owner, (*layer, xf.mirror()), *width, &key, arc.start_point());
-                }
-                for t in self.targets(*layer, xf.mirror()) {
-                    for w in pts.windows(2) {
-                        self.add(t, item.net, Geo::capsule(w[0], w[1], *width), owner, &key, false);
-                    }
-                }
+                self.shape(&item.kind, xf, item.net, owner, &key);
             }
             pcb::Kind::Via(v) => self.via(item, v, xf, owner, &key),
             pcb::Kind::Pad(p) => self.pad(item, p, comp.map(|c| c.id), xf, owner, &key),
-            pcb::Kind::Fill { layer, a, b, angle } => {
-                let c = pt((a.x + b.x) / 2, (a.y + b.y) / 2);
-                let (hw, hh) = ((b.x - a.x).abs() / 2, (b.y - a.y).abs() / 2);
-                let ring: Vec<Point> = [pt(-hw, -hh), pt(hw, -hh), pt(hw, hh), pt(-hw, hh)].iter().map(|p| xf.p(p.rotated(*angle) + c)).collect();
-                for t in self.targets(*layer, xf.mirror()) {
-                    self.add(t, item.net, Geo::polygon(vec![ring.clone()]), owner, &key, false);
-                }
-            }
-            pcb::Kind::Region { layer, polygon, kind: RegionKind::Copper | RegionKind::Teardrop } => {
-                let rings = std::iter::once(&polygon.outline).chain(polygon.holes.iter()).map(|r| r.iter().map(|p| xf.p(*p)).collect()).collect::<Vec<Vec<Point>>>();
-                for t in self.targets(*layer, xf.mirror()) {
-                    self.add(t, item.net, Geo::polygon(rings.clone()), owner, &key, false);
-                }
-            }
             pcb::Kind::Pour(p) => {
                 for g in &p.fill {
-                    let rings = std::iter::once(&g.outline).chain(g.holes.iter()).map(|r| r.iter().map(|q| xf.p(*q)).collect()).collect::<Vec<Vec<Point>>>();
-                    for t in self.targets(p.layer, xf.mirror()) {
-                        self.add(t, p.net.or(item.net), Geo::polygon(rings.clone()), owner, &key, false);
+                    let geo = Geo::polygon(shapes::rings(xf.polygon(g)));
+                    self.put(p.layer, xf, p.net.or(item.net), &[geo], owner, &key);
+                }
+            }
+            pcb::Kind::Text(t) if t.layer.is_copper() => self.text(t, xf, item.net, owner, &key),
+            // One owner for all it draws, so its own lines and text never clash.
+            pcb::Kind::Dimension(d) if d.layer.is_copper() => {
+                for kind in d.shapes() {
+                    match kind {
+                        pcb::Kind::Text(text) => self.text(&text, xf, item.net, owner, &key),
+                        kind => self.shape(&kind, xf, item.net, owner, &key),
                     }
                 }
             }
@@ -694,12 +545,40 @@ impl<'a> Ctx<'a> {
         }
     }
 
+    /// `geos` on every copper layer that `layer` lands on.
+    fn put(&mut self, layer: Layer, xf: Place, net: Option<NetId>, geos: &[Geo], owner: usize, key: &ItemRef) {
+        for p in self.copper.targets(layer, xf.mirror()) {
+            for geo in geos {
+                self.add(p, net, geo.clone(), owner, key, false);
+            }
+        }
+    }
+
+    /// A track, arc, fill or region. Chords are finer than [`SLACK`], so an arc's sagitta cannot
+    /// fail a gap drawn at the rule.
+    fn shape(&mut self, kind: &pcb::Kind, xf: Place, net: Option<NetId>, owner: usize, key: &ItemRef) {
+        if let Some((layer, shape)) = shapes::Shape::of(kind, xf).filter(|(layer, _)| !self.copper.targets(*layer, false).is_empty()) {
+            self.put(layer, xf, net, &geos(shape, ARC_TOLERANCE), owner, key);
+        }
+    }
+
+    /// Copper text as the Gerber plots it: its strokes, or its filled TrueType outlines.
+    fn text(&mut self, t: &Text, xf: Place, net: Option<NetId>, owner: usize, key: &ItemRef) {
+        let placed = xf.text(t);
+        let geos: Vec<Geo> = if placed.font.is_stroke() {
+            font::board_text(&placed).into_iter().map(|(a, b)| Geo::capsule(a, b, t.stroke)).collect()
+        } else {
+            font::board_outline(&placed).into_iter().map(|g| Geo::polygon(shapes::rings(g))).collect()
+        };
+        self.put(t.layer, xf, net, &geos, owner, key);
+    }
+
     fn width(&mut self, owner: usize, (layer, mirror): (Layer, bool), width: Coord, key: &ItemRef, at: Point) {
         let Some(r) = applicable(self.rules, &RuleKind::Width, &self.infos[owner], None) else { return };
         let RuleValues::Width(w) = r.values() else { return };
         let profile = r.get("IMPEDANCEPROFILE").and_then(|name| {
-            let position = *self.targets(layer, mirror).first()?;
-            let layer = self.layers[position];
+            let position = *self.copper.targets(layer, mirror).first()?;
+            let layer = self.copper.0[position];
             *self.profile_widths.entry((name, layer))
                 .or_insert_with(|| world::profile_width(r, &self.board.stack, &self.board.impedance, layer))
         });
@@ -723,7 +602,9 @@ impl<'a> Ctx<'a> {
         self.out.push(Violation { kind: Kind::Width, message: format!("{}: {key}: width {:.3} mm is {msg}", label(r, &range), to_mm(width)), at, items: vec![key.clone()] });
     }
 
-    fn hole(&mut self, owner: usize, dia: Coord, ring: Option<Coord>, key: &ItemRef, at: Point) {
+    /// Checks a drill of `dia`. `ring` is the narrowest copper around it, and the layer that is on
+    /// when it is narrower than elsewhere.
+    fn hole(&mut self, owner: usize, dia: Coord, ring: Option<(Coord, Option<Layer>)>, key: &ItemRef, at: Point) {
         let info = &self.infos[owner];
         if let Some(r) = applicable(self.rules, &RuleKind::HoleSize, info, None)
             && let RuleValues::HoleSize(h) = r.values()
@@ -742,29 +623,28 @@ impl<'a> Ctx<'a> {
                 self.out.push(Violation { kind: Kind::Hole, message: m, at, items: vec![key.clone()] });
             }
         }
-        if let Some(copper) = ring
+        if let Some((copper, layer)) = ring
             && let Some(r) = applicable(self.rules, &RuleKind::MinimumAnnularRing, &self.infos[owner], None)
             && let Some(min) = r.length("MINIMUMRING")
         {
             let ring = (copper - dia) / 2;
             if ring < min.0 {
-                let m = format!("{}: {key}: annular ring {:.3} mm is under the minimum", label(r, &mm_str(min.0)), to_mm(ring));
+                let on = layer.and_then(|l| self.copper.name(l, false)).map_or(String::new(), |n| format!(" on {n}"));
+                let m = format!("{}: {key}: annular ring {:.3} mm{on} is under the minimum", label(r, &mm_str(min.0)), to_mm(ring));
                 self.out.push(Violation { kind: Kind::AnnularRing, message: m, at, items: vec![key.clone()] });
             }
         }
     }
 
-    fn via(&mut self, item: &Item, v: &Via, xf: Xf, owner: usize, key: &ItemRef) {
+    fn via(&mut self, item: &Item, v: &Via, xf: Place, owner: usize, key: &ItemRef) {
         let at = xf.p(v.at);
-        self.hole(owner, v.hole, Some(v.diameter), key, at);
+        self.hole(owner, v.hole, Some((v.diameter, None)), key, at);
         self.via_size(owner, v, key, at);
-        let (Some(a), Some(b)) = (self.cu_pos(v.from), self.cu_pos(v.to)) else {
-            return;
-        };
-        let bare = self.stripped.get(&(item.id, None)).copied().unwrap_or_default();
-        for p in a.min(b)..=a.max(b) {
-            // Without a pad on a layer, only the barrel is there.
-            let size = if bare.contains(&self.layers[p]) { v.hole } else { v.diameter };
+        let Some((a, b)) = self.copper.via(v) else { return };
+        let bare = self.removed.item(item.id);
+        for p in a..=b {
+            // Without a pad on a layer, only the barrel is there; an internal plane never has pads.
+            let size = if bare.contains(&self.copper.0[p]) || matches!(self.copper.0[p], Layer::Plane(_)) { v.hole } else { v.diameter };
             self.add(p, item.net, Geo::capsule(at, at, size), owner, key, false);
         }
     }
@@ -787,27 +667,45 @@ impl<'a> Ctx<'a> {
         }
     }
 
-    fn pad(&mut self, item: &Item, pad: &Pad, comp: Option<Id>, xf: Xf, owner: usize, key: &ItemRef) {
-        let n = self.n();
+    fn pad(&mut self, item: &Item, pad: &Pad, comp: Option<Id>, xf: Place, owner: usize, key: &ItemRef) {
         let at = xf.p(pad.at);
         let angle = xf.angle(pad.angle);
         self.pad_frames.insert(owner, (at, angle));
         let net = pad.net.or(item.net);
-        let positions: Vec<usize> = match pad.layer {
-            Layer::MultiLayer => (0..n).collect(),
-            l => self.cu_pos(l).into_iter().collect(),
-        };
-        for p in positions {
-            let (shape, size) = if p + 1 == n && n > 1 { pad.bottom.unwrap_or((pad.shape, pad.size)) } else { (pad.shape, pad.size) };
-            let wp = if xf.mirror() { n - 1 - p } else { p };
-            let owned = comp.and_then(|c| self.stripped.get(&(c, Some(pad.name.as_str())))).or_else(|| self.stripped.get(&(item.id, None)));
-            let barrel = pad.hole.as_ref().filter(|h| h.plated && owned.is_some_and(|l| l.contains(&self.layers[wp])));
-            if let Some(g) = barrel.map(|h| hole_geo(at, angle, h)).or_else(|| pad_geo(at, angle, shape, size)) {
-                self.add(wp, net, g, owner, key, true);
+        if pad.hole.as_ref().is_some_and(|h| !h.plated) {
+            self.unplated.insert(owner);
+        }
+        let removed = self.removed.pad(item.id, comp, &pad.name);
+        // The narrowest the pad gets on the layers it has copper on.
+        let across = pad.size.x.min(pad.size.y);
+        let mut narrow: Option<(Coord, Layer)> = None;
+        // A drill goes through every layer, whether or not the pad has copper there.
+        for on in self.copper.pad(pad, xf).filter(|on| on.here || pad.hole.is_some()) {
+            // Planes have no pads: a hole there is only its barrel, connecting to the plane or not.
+            let plane = matches!(self.copper.0[on.at], Layer::Plane(_));
+            if let Some(h) = pad.hole.as_ref().filter(|h| h.plated && (plane || removed.contains(&self.copper.0[on.at]))) {
+                self.add(on.at, net, hole_geo(at, angle, h), owner, key, true);
+                continue;
+            }
+            let width = on.size.x.min(on.size.y);
+            if on.here && !plane && width > 0 && narrow.is_none_or(|n| width < n.0) {
+                narrow = Some((width, self.copper.0[on.at]));
+            }
+            // As the Gerber has it: a non-plated pad no bigger than its hole has no copper.
+            let bare = pad.hole.as_ref().is_some_and(|h| !h.plated && covers(h, on.size));
+            if on.here && !bare && !plane && let Some(g) = pad_geo(at, angle, on.shape, on.size) {
+                self.add(on.at, net, g, owner, key, true);
+            }
+            // Where the pad does not cover the drill, the hole itself is in the way: a plated
+            // one is copper of the pad's net, any other keeps all copper out.
+            if let Some(h) = &pad.hole
+                && (bare || plane || !on.here || on.size.x < slot_length(h) || on.size.y < h.diameter)
+            {
+                self.add(on.at, net.filter(|_| h.plated), hole_geo(at, angle, h), owner, key, true);
             }
         }
         if let Some(h) = &pad.hole {
-            let ring = (h.plated && h.slot.is_none()).then(|| pad.size.x.min(pad.size.y));
+            let ring = (h.plated && h.slot.is_none()).then(|| narrow.map_or((across, None), |(w, l)| (w, (w != across).then_some(l))));
             self.hole(owner, h.diameter, ring, key, at);
         }
     }
@@ -818,7 +716,7 @@ impl<'a> Ctx<'a> {
         let mut uf = Uf::new(self.objs.len());
         let mut first = HashMap::new();
         for (i, o) in self.objs.iter().enumerate() {
-            if self.infos[o.info].kind == ObjectKind::Polygon {
+            if self.infos[o.info].kind == ObjectKind::Polygon || self.unplated.contains(&o.owner) {
                 continue;
             }
             if let Some(&j) = first.get(&o.owner) {
@@ -828,6 +726,28 @@ impl<'a> Ctx<'a> {
             }
         }
         uf
+    }
+
+    /// One object for each island of each netted pad, pads in order. A non-plated pad has a
+    /// side on each layer: the sides with nothing joined to them are left out when another has,
+    /// and count as one when none has.
+    fn pad_islands(&self, uf: &mut Uf) -> Vec<(usize, usize)> {
+        let mut size: HashMap<usize, usize> = HashMap::new();
+        for i in 0..self.objs.len() {
+            *size.entry(uf.find(i)).or_default() += 1;
+        }
+        let pads: Vec<usize> = (0..self.objs.len()).filter(|&i| self.objs[i].is_pad && self.objs[i].net.is_some()).collect();
+        let mut out = vec![];
+        for sides in pads.chunk_by(|&a, &b| self.objs[a].owner == self.objs[b].owner) {
+            let mut roots: Vec<(usize, usize)> = sides.iter().map(|&i| (uf.find(i), i)).collect();
+            if self.unplated.contains(&self.objs[sides[0]].owner) && roots.iter().any(|(r, _)| size[r] > 1) {
+                roots.retain(|(r, _)| size[r] > 1);
+            } else {
+                roots.truncate(1);
+            }
+            out.extend(roots);
+        }
+        out
     }
 
     /// Clearance, shorts and connectivity, from one sweep over each layer.
@@ -842,7 +762,7 @@ impl<'a> Ctx<'a> {
         // One violation per pair of items, at their closest pieces (a pour is many pieces).
         let mut seen: HashMap<(Kind, ItemRef, ItemRef), (usize, f64)> = HashMap::new();
         let mut found = vec![];
-        for layer in 0..self.n() {
+        for layer in 0..self.copper.count() {
             let mut idx: Vec<usize> = (0..self.objs.len()).filter(|&i| self.objs[i].layer == layer).collect();
             idx.sort_by_key(|&i| self.objs[i].geo.bbox.min.x);
             for (a, &i) in idx.iter().enumerate() {
@@ -859,6 +779,10 @@ impl<'a> Ctx<'a> {
                     let same = oi.net.is_some() && oi.net == oj.net;
                     // Pieces of one pour join only where they touch; other pieces of one item never clash.
                     if !same && (oi.owner == oj.owner || (oi.net.is_none() && oj.net.is_none())) || same && uf.find(i) == uf.find(j) {
+                        continue;
+                    }
+                    // A net tie joins its nets on purpose.
+                    if !same && self.ties.get(&oi.owner).is_some_and(|t| self.ties.get(&oj.owner) == Some(t)) {
                         continue;
                     }
                     // Nothing at `margin` or beyond can short or break a clearance.
@@ -912,9 +836,17 @@ impl<'a> Ctx<'a> {
 
     fn unrouted(&mut self, board: &Board, uf: &mut Uf) {
         let mut islands: HashMap<NetId, Vec<(usize, usize)>> = HashMap::new();
-        for (i, o) in self.objs.iter().enumerate() {
-            let (true, Some(net)) = (o.is_pad, o.net) else { continue };
-            let root = uf.find(i);
+        let pads = self.pad_islands(uf);
+        // The islands each non-plated pad has a side on.
+        let mut split: HashMap<usize, (usize, Vec<usize>)> = HashMap::new();
+        for &(root, i) in &pads {
+            let o = &self.objs[i];
+            if self.unplated.contains(&o.owner) {
+                split.entry(o.owner).or_insert((i, vec![])).1.push(root);
+            }
+        }
+        for (root, i) in pads {
+            let Some(net) = self.objs[i].net else { continue };
             let list = islands.entry(net).or_default();
             if !list.iter().any(|(r, _)| *r == root) {
                 list.push((root, i));
@@ -927,21 +859,31 @@ impl<'a> Ctx<'a> {
             let (_, head) = list[0];
             let Some(rule) = applicable(self.rules, &RuleKind::UnRoutedNet, &self.infos[self.objs[head].info], None) else { continue };
             let tag = label(rule, "");
-            for &(_, i) in &list[1..] {
+            for &(root, i) in &list[1..] {
                 let o = &self.objs[i];
                 let at = o.geo.bbox.centre();
-                self.out.push(Violation { kind: Kind::Unrouted, message: format!("{tag}: net {name}: {} is not connected to {}", o.key, self.objs[head].key), at, items: vec![self.objs[head].key.clone(), o.key.clone()] });
+                let to = &self.objs[head].key;
+                // A pad with a side on each island is where the net is broken.
+                let through = split.values().filter(|(_, roots)| roots.contains(&list[0].0) && roots.contains(&root)).map(|&(i, _)| i).min();
+                let message = if let Some(p) = through {
+                    format!("{tag}: net {name}: the two sides of {} are not connected (its hole is not plated): join them with a via, or plate the pad", self.objs[p].key)
+                } else {
+                    format!("{tag}: net {name}: {} is not connected to {to}", o.key)
+                };
+                self.out.push(Violation { kind: Kind::Unrouted, message, at, items: vec![self.objs[head].key.clone(), o.key.clone()] });
             }
         }
     }
 
-    /// Copper too close to the board edge or a cutout.
+    /// Copper too close to the board edge or a cutout, or off the board altogether.
     fn edges(&mut self, board: &Board) {
-        let segs = edge_segs(board);
+        let material = material::Material::of(board);
+        let segs = material.edges();
         if segs.is_empty() {
             return;
         }
         let edge: Vec<Geo> = segs.iter().map(|(a, b)| Geo::capsule(*a, *b, 0)).collect();
+        let off = material.off();
         let mut seen: HashSet<ItemRef> = HashSet::new();
         let mut found = vec![];
         for o in &self.objs {
@@ -964,6 +906,11 @@ impl<'a> Ctx<'a> {
             if let Some((d, at)) = best {
                 seen.insert(o.key.clone());
                 let message = format!("{}: {} is {:.3} mm from the board edge", label(rule, &mm_str(limit)), o.key, to_mm(d.max(0.0).round() as Coord));
+                found.push(Violation { kind: Kind::EdgeClearance, message, at, items: vec![o.key.clone()] });
+            } else if let Some(&(at, _)) = o.geo.segs.first().filter(|(p, _)| off(*p)) {
+                // Clear of every edge, so wholly on one side of them: one point tells which.
+                seen.insert(o.key.clone());
+                let message = format!("{}: {} is off the board (outside the outline or inside a cutout); move it onto the board or delete it", label(rule, &mm_str(limit)), o.key);
                 found.push(Violation { kind: Kind::EdgeClearance, message, at, items: vec![o.key.clone()] });
             }
         }

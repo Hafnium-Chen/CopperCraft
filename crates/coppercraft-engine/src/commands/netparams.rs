@@ -83,7 +83,7 @@ fn values_of(project: &Project, netlist: &Netlist, net: &str) -> Vec<NetValue> {
             }
             let mut all = bl.params.clone();
             for other in &sheet.items {
-                if let sch::Kind::ParameterSet(ps) = &other.kind && blanket::on_edge(bl, ps.at) {
+                if let sch::Kind::ParameterSet(ps) = &other.kind && coppercraft_connect::directives::sets_blanket(sheet, bl, ps.at) {
                     all.extend(ps.params.iter().filter(|q| !bl.params.iter().any(|b| b.name.eq_ignore_ascii_case(&q.name))).cloned());
                 }
             }
@@ -247,7 +247,7 @@ mod tests {
     }
 
     fn session() -> (Session, u64, u64) {
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("project.new", json!({"name": "T"})).unwrap();
         s.run("sch.sheet.add", json!({"name": "Top"})).unwrap();
         for (x, d) in [("1300mil", "R1"), ("2000mil", "R2")] {

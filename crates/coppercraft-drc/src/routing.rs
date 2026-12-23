@@ -28,7 +28,7 @@ impl Ctx<'_> {
         for id in coppercraft_pour::stale(board) {
             let Some(item) = board.items.iter().find(|i| i.id == id) else { continue };
             let pcb::Kind::Pour(p) = &item.kind else { continue };
-            let info = self.info(item, Xf(None), None);
+            let info = self.info(item, Place::FREE, None);
             let Some(rule) = applicable(self.rules, &RuleKind::ModifiedPolygon, &info, None) else { continue };
             if rule.get("ALLOWMODIFIED").is_some_and(|v| v.eq_ignore_ascii_case("true")) {
                 continue;
@@ -42,13 +42,13 @@ impl Ctx<'_> {
         // them unless it allows shelved polygons (ALLOWSHELVED).
         for item in &board.shelved {
             let pcb::Kind::Pour(p) = &item.kind else { continue };
-            let info = self.info(item, Xf(None), None);
+            let info = self.info(item, Place::FREE, None);
             let Some(rule) = applicable(self.rules, &RuleKind::ModifiedPolygon, &info, None) else { continue };
             if rule.get("ALLOWSHELVED").is_some_and(|v| v.eq_ignore_ascii_case("true")) {
                 continue;
             }
             let name = if p.name.is_empty() { item.id.0.to_string() } else { format!("{:?}", p.name) };
-            let message = format!("{}: pour {name} is shelved; restore it (pcb.tools.polygon_pours.restore_selected) or allow shelved polygons in the rule", label(rule, ""));
+            let message = format!("{}: pour {name} is shelved; unshelve it (pcb.tools.polygon_pours.restore_selected) or allow shelved polygons in the rule", label(rule, ""));
             let at = p.outline.first().copied().unwrap_or_default();
             self.out.push(Violation { kind: Kind::UnpouredPolygon, message, at, items: vec![ItemRef::Item(item.id)] });
         }
@@ -214,7 +214,7 @@ mod tests {
     #[test]
     fn a_pad_on_a_net_with_nothing_reaching_it_is_unconnected() {
         let mut b = board(Rule::new(RuleKind::UnConnectedPin, "UnConnectedPin", 1));
-        let pad = Pad { name: "1".into(), at: pt(mm(5.0), mm(5.0)), angle: 0.0, layer: Layer::Copper(0), shape: PadShape::Round, size: pt(mm(1.0), mm(1.0)), bottom: None, expansion: Default::default(), hole: None, net: Some(NetId(0)) };
+        let pad = Pad { name: "1".into(), at: pt(mm(5.0), mm(5.0)), angle: 0.0, layer: Layer::Copper(0), shape: PadShape::Round, size: pt(mm(1.0), mm(1.0)), bottom: None, mid: None, expansion: Default::default(), hole: None, net: Some(NetId(0)) };
         b.items.push(Item { id: Id(1), origin: None, net: Some(NetId(0)), kind: pcb::Kind::Pad(pad) }.into());
         assert_eq!(kinds(&b), vec![Kind::UnconnectedPin]);
         b.items.push(track(2, Layer::Copper(0), pt(mm(5.0), mm(5.0)), pt(mm(9.0), mm(5.0))).into());

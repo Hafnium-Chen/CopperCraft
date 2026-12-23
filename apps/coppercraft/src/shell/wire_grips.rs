@@ -55,6 +55,19 @@ impl Shell {
             .map(|(index, _)| format!("{SEG}{id}|{index}"))
     }
 
+    /// The pointer action for the drag label of a vertex grip or a segment.
+    pub(super) fn wire_handle(&self, label: Option<&str>) -> Option<super::pointer::Action> {
+        use super::pointer::Action;
+        let label = label?;
+        if label.starts_with(TAG) {
+            return Some(Action::Corner);
+        }
+        let (id, index) = held(label.strip_prefix(SEG)?)?;
+        let sheet = self.session.project.sheets.get(self.sheet_index()?)?;
+        let (_, points) = self.grip_wires(sheet).into_iter().find(|w| w.0 == id)?;
+        Some(Action::Side(*points.get(index)?, *points.get(index + 1)?))
+    }
+
     /// The wire id and vertex index of the grip being dragged.
     pub(super) fn held_grip(&self) -> Option<(u64, usize)> {
         held(self.opts.drag_text.as_deref()?.strip_prefix(TAG)?)

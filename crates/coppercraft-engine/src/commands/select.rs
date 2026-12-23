@@ -147,7 +147,11 @@ fn sheet_geo(item: &sch::Item) -> Geo {
             sch::Shape::Polyline { points, .. } => Geo::Path(points.clone(), 0),
             _ => Geo::Boxed(sh.bbox()),
         },
-        sch::Kind::TextFrame(sch::TextFrame { a, b, .. }) | sch::Kind::Image(sch::Image { a, b, .. }) | sch::Kind::CompileMask { a, b } => Geo::Boxed(Rect::new(*a, *b)),
+        sch::Kind::TextFrame(f) => Geo::Boxed({
+            let (lo, hi) = f.shown_box();
+            Rect::new(lo, hi)
+        }),
+        sch::Kind::Image(sch::Image { a, b, .. }) | sch::Kind::CompileMask { a, b } => Geo::Boxed(Rect::new(*a, *b)),
         sch::Kind::Blanket(b) => Geo::Boxed(b.bbox()),
         sch::Kind::ParameterSet(p) => Geo::Boxed(Rect::new(p.at, Point::polar(p.at, 2_540_000, p.angle + 90.0)).inflate(1_016_000)),
     }
@@ -215,7 +219,7 @@ fn document(s: &Session, a: &A) -> Result<Doc> {
         (None, Some(i)) => Err(Error::Refused(format!("no board {i}"))),
         (None, None) => match a.item.or_else(|| s.selection.first().copied()) {
             Some(Sel::Sheet { sheet, .. }) => Ok(Doc::Sheet(sheet)),
-            Some(Sel::Board { board, .. }) => Ok(Doc::Board(board)),
+            Some(Sel::Board { board, .. } | Sel::Part { board, .. }) => Ok(Doc::Board(board)),
             None if !s.project.sheets.is_empty() => Ok(Doc::Sheet(0)),
             None if !s.project.boards.is_empty() => Ok(Doc::Board(0)),
             None => Err(Error::Refused("there is no sheet or board".into())),
@@ -395,37 +399,37 @@ fn run(s: &mut Session, v: Value, id: &str, how: How, add: bool) -> Result<Value
     Ok(json!({"matched": hit.len(), "selected": s.selection.len(), "changed": s.selection.len().abs_diff(before), "items": hit}))
 }
 
-cmd!(SEL_INSIDE, "edit.select.inside_area", "Select Inside Area", "Add to the selection the objects of `sheet` (or `board`) wholly inside the rectangle with corners `a` and `b`. `replace: true` clears the selection first.", edits: false,
+cmd!(SEL_INSIDE, "edit.select.inside_area", "Select Inside Area", "Add to the selection the objects of `sheet` (or `board`) wholly inside the rectangle with corners `a` and `b`. `replace: true` clears the selection first.", edits: false, effect: Selects,
     example: json!({"sheet": 0, "a": ["500mil", "500mil"], "b": ["2500mil", "2500mil"]}),
     run: |s, v| run(s, v, "edit.select.inside_area", How::Inside, true));
-cmd!(SEL_OUTSIDE, "edit.select.outside_area", "Select Outside Area", "Add to the selection the objects of `sheet` (or `board`) wholly outside the rectangle with corners `a` and `b`.", edits: false,
+cmd!(SEL_OUTSIDE, "edit.select.outside_area", "Select Outside Area", "Add to the selection the objects of `sheet` (or `board`) wholly outside the rectangle with corners `a` and `b`.", edits: false, effect: Selects,
     example: json!({"sheet": 0, "a": ["500mil", "500mil"], "b": ["2500mil", "2500mil"]}),
     run: |s, v| run(s, v, "edit.select.outside_area", How::Outside, true));
-cmd!(SEL_TOUCHING_RECT, "edit.select.touching_rectangle", "Select Touching Rectangle", "Add to the selection the objects of `sheet` (or `board`) inside or crossing the rectangle with corners `a` and `b`.", edits: false,
+cmd!(SEL_TOUCHING_RECT, "edit.select.touching_rectangle", "Select Touching Rectangle", "Add to the selection the objects of `sheet` (or `board`) inside or crossing the rectangle with corners `a` and `b`.", edits: false, effect: Selects,
     example: json!({"sheet": 0, "a": ["500mil", "500mil"], "b": ["2500mil", "2500mil"]}),
     run: |s, v| run(s, v, "edit.select.touching_rectangle", How::TouchingRect, true));
-cmd!(SEL_TOUCHING_LINE, "edit.select.touching_line", "Select Touching Line", "Add to the selection the objects of `sheet` (or `board`) that the line from `a` to `b` crosses or touches.", edits: false,
+cmd!(SEL_TOUCHING_LINE, "edit.select.touching_line", "Select Touching Line", "Add to the selection the objects of `sheet` (or `board`) that the line from `a` to `b` crosses or touches.", edits: false, effect: Selects,
     example: json!({"sheet": 0, "a": ["500mil", "500mil"], "b": ["2500mil", "500mil"]}),
     run: |s, v| run(s, v, "edit.select.touching_line", How::TouchingLine, true));
-cmd!(SEL_CONNECTION, "edit.select.connection", "Select Connection", "Add to the selection the whole physical connection of a wire (or bus, or harness): the wires that touch it end to end or side on, and the junctions, net labels, power ports and bus entries on them. Name the wire with `item`, or a point `at` on it, or select it first.", edits: false,
+cmd!(SEL_CONNECTION, "edit.select.connection", "Select Connection", "Add to the selection the whole physical connection of a wire (or bus, or harness): the wires that touch it end to end or side on, and the junctions, net labels, power ports and bus entries on them. Name the wire with `item`, or a point `at` on it, or select it first.", edits: false, effect: Selects,
     example: json!({"sheet": 0, "at": ["1500mil", "1000mil"]}),
     run: |s, v| run(s, v, "edit.select.connection", How::Connection, true));
-cmd!(SEL_TOGGLE, "edit.select.toggle_selection", "Toggle Selection", "Flip whether one object is selected: `item`, or the object under the point `at`.", edits: false,
+cmd!(SEL_TOGGLE, "edit.select.toggle_selection", "Toggle Selection", "Flip whether one object is selected: `item`, or the object under the point `at`.", edits: false, effect: Selects,
     example: json!({"sheet": 0, "at": ["1500mil", "1000mil"]}),
     run: |s, v| run(s, v, "edit.select.toggle_selection", How::Toggle, true));
 
-cmd!(DESEL_INSIDE, "edit.deselect.inside_area", "Deselect Inside Area", "Take out of the selection the objects wholly inside the rectangle with corners `a` and `b`.", edits: false,
+cmd!(DESEL_INSIDE, "edit.deselect.inside_area", "Deselect Inside Area", "Take out of the selection the objects wholly inside the rectangle with corners `a` and `b`.", edits: false, effect: Selects,
     example: json!({"sheet": 0, "a": ["500mil", "500mil"], "b": ["2500mil", "2500mil"]}),
     run: |s, v| run(s, v, "edit.deselect.inside_area", How::Inside, false));
-cmd!(DESEL_OUTSIDE, "edit.deselect.outside_area", "Deselect Outside Area", "Take out of the selection the objects wholly outside the rectangle with corners `a` and `b`.", edits: false,
+cmd!(DESEL_OUTSIDE, "edit.deselect.outside_area", "Deselect Outside Area", "Take out of the selection the objects wholly outside the rectangle with corners `a` and `b`.", edits: false, effect: Selects,
     example: json!({"sheet": 0, "a": ["500mil", "500mil"], "b": ["2500mil", "2500mil"]}),
     run: |s, v| run(s, v, "edit.deselect.outside_area", How::Outside, false));
-cmd!(DESEL_TOUCHING_RECT, "edit.deselect.touching_rectangle", "Deselect Touching Rectangle", "Take out of the selection the objects inside or crossing the rectangle with corners `a` and `b`.", edits: false,
+cmd!(DESEL_TOUCHING_RECT, "edit.deselect.touching_rectangle", "Deselect Touching Rectangle", "Take out of the selection the objects inside or crossing the rectangle with corners `a` and `b`.", edits: false, effect: Selects,
     example: json!({"sheet": 0, "a": ["500mil", "500mil"], "b": ["2500mil", "2500mil"]}),
     run: |s, v| run(s, v, "edit.deselect.touching_rectangle", How::TouchingRect, false));
-cmd!(DESEL_TOUCHING_LINE, "edit.deselect.touching_line", "Deselect Touching Line", "Take out of the selection the objects the line from `a` to `b` crosses or touches.", edits: false,
+cmd!(DESEL_TOUCHING_LINE, "edit.deselect.touching_line", "Deselect Touching Line", "Take out of the selection the objects the line from `a` to `b` crosses or touches.", edits: false, effect: Selects,
     example: json!({"sheet": 0, "a": ["500mil", "500mil"], "b": ["2500mil", "500mil"]}),
     run: |s, v| run(s, v, "edit.deselect.touching_line", How::TouchingLine, false));
-cmd!(DESEL_TOGGLE, "edit.deselect.toggle_selection", "Deselect Toggle Selection", "Flip whether one object is selected: `item`, or the object under the point `at` (the same as edit.select.toggle_selection).", edits: false,
+cmd!(DESEL_TOGGLE, "edit.deselect.toggle_selection", "Deselect Toggle Selection", "Flip whether one object is selected: `item`, or the object under the point `at` (the same as edit.select.toggle_selection).", edits: false, effect: Selects,
     example: json!({"sheet": 0, "at": ["1500mil", "1000mil"]}),
     run: |s, v| run(s, v, "edit.deselect.toggle_selection", How::Toggle, false));

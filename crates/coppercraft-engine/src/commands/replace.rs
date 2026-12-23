@@ -92,8 +92,11 @@ fn contacts(sheet: &sch::Sheet, at: Point, own: &[u64]) -> BTreeSet<(u64, String
 fn variant_notes(s: &Session, designator: &str) -> Vec<String> {
     let mut names = coppercraft_connect::channels::names(&s.project, designator);
     names.push(designator.to_string());
+    let index = coppercraft_connect::variants::Index::new(&coppercraft_connect::channels::parts(&s.project));
     let mut out = vec![];
-    for v in &s.project.variants {
+    for def in &s.project.variants {
+        // Entries are stored by part: read them by the names the sheets give those parts now.
+        let v = index.view(&s.project, def, None);
         for d in names.iter().collect::<BTreeSet<_>>() {
             if v.not_fitted.contains(d) {
                 out.push(format!("variant {}: {d} is not fitted", v.name));
@@ -182,7 +185,7 @@ fn replace(s: &mut Session, t: &Target, part: &Part, value: Option<String>) -> R
         next.symbol = part.unit(unit.max(1));
         next.lib_ref = part.id.clone();
         next.description = part.description.clone();
-        next.footprints = vec![part.footprint.name.clone()];
+        next.footprints = Some(part.footprint.name.clone()).filter(|f| !f.is_empty()).into_iter().collect();
         next.part_count = units;
         let (params, own_params) = new_params(c, old, part, value.clone());
         next.params = params;
@@ -301,7 +304,7 @@ pub(super) fn swap_footprints(s: &mut Session, board: usize) -> Result<Vec<Strin
         let c = &w.part;
         let Some(old) = coppercraft_model::param(&c.params, REPLACED) else { continue };
         let id = super::choosefp::chosen_id(c).unwrap_or(&c.lib_ref);
-        let Some(part) = s.library.get(id).filter(|p| !p.symbol_only()) else { continue };
+        let Some(part) = s.footprint_source(id).filter(|p| !p.symbol_only()) else { continue };
         let Some(on) = b.components.iter().find(|k| k.designator == c.designator) else { continue };
         let name = &on.footprint.name;
         if old.split('|').any(|n| n == name) && super::libsync::footprint_changes(b, on, part).is_some() {
@@ -327,7 +330,7 @@ mod tests {
 
     #[test]
     fn replace_takes_the_new_parts_fields_and_update_pcb_swaps_the_footprint() {
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("project.new", json!({"name": "T"})).unwrap();
         s.run("sch.sheet.add", json!({"name": "Top"})).unwrap();
         s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["1000mil", "1000mil"], "rotation": 90, "designator": "R1", "mpn": "OLD-MPN", "params": [{"name": "Datasheet", "value": "old.pdf"}]})).unwrap();
@@ -366,7 +369,7 @@ mod tests {
 
     #[test]
     fn placed_text_is_carried_over_and_other_hidden_parameters_are_named() {
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("sch.sheet.add", json!({"name": "Top"})).unwrap();
         s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["1000mil", "1000mil"], "designator": "R1"})).unwrap();
         for (which, x) in [("designator", "1200mil"), ("comment", "1400mil")] {
@@ -395,7 +398,7 @@ mod tests {
 
     #[test]
     fn replacing_back_leaves_later_pad_edits_alone() {
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("sch.sheet.add", json!({"name": "Top"})).unwrap();
         s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["1000mil", "1000mil"], "designator": "R1"})).unwrap();
         s.run("pcb.board.add", json!({"name": "B"})).unwrap();
@@ -415,7 +418,7 @@ mod tests {
 
     #[test]
     fn same_footprint_name_with_other_pads_is_still_swapped() {
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("sch.sheet.add", json!({"name": "Top"})).unwrap();
         let mut other = s.library.get("RES-0603").unwrap().clone();
         other.id = "RES-0603-WIDE".into();
@@ -445,7 +448,7 @@ mod tests {
 
     #[test]
     fn old_pads_kept_under_the_wanted_name_are_warned_about_until_fixed() {
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("sch.sheet.add", json!({"name": "Top"})).unwrap();
         let mut wide = s.library.get("RES-0603").unwrap().clone();
         wide.id = "RES-0603-WIDE".into();
@@ -488,7 +491,7 @@ mod tests {
 
     #[test]
     fn a_footprint_that_repeats_a_pad_number_is_not_warned_about_until_edited() {
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("sch.sheet.add", json!({"name": "Top"})).unwrap();
         s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["1000mil", "1000mil"], "designator": "R1"})).unwrap();
         s.run("pcb.board.add", json!({"name": "B"})).unwrap();
@@ -506,7 +509,7 @@ mod tests {
 
     #[test]
     fn units_that_do_not_fit_are_refused_and_nothing_changes() {
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("project.new", json!({"name": "T"})).unwrap();
         s.run("sch.sheet.add", json!({"name": "Top"})).unwrap();
         for x in ["1000mil", "3000mil"] {

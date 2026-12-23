@@ -101,13 +101,9 @@ pub fn nets_in(project: &Project, netlist: &coppercraft_connect::Netlist, sheet:
     out
 }
 
-/// True when `at` lies on the outline of a blanket on `sheet` (a Parameter Set there belongs to it).
+/// True when a Parameter Set at `at` belongs to a blanket on `sheet` (its tip is on the outline, or a hair off it).
 pub(super) fn on_blanket_edge(project: &Project, sheet: usize, at: Point) -> bool {
-    let Some(sh) = project.sheets.get(sheet) else { return false };
-    sh.items.iter().any(|i| match &i.kind {
-        sch::Kind::Blanket(bl) => on_edge(bl, at),
-        _ => false,
-    })
+    project.sheets.get(sheet).is_some_and(|sh| coppercraft_connect::directives::sets_a_blanket(sh, at))
 }
 
 pub(super) fn on_edge(blanket: &sch::Blanket, at: Point) -> bool {
@@ -151,7 +147,7 @@ pub fn plan_blankets(project: &Project, netlist: &coppercraft_connect::Netlist) 
             let enabled = |value: &str| matches!(value.trim().to_ascii_lowercase().as_str(), "true" | "yes" | "1");
             for other in &sheet.items {
                 if let sch::Kind::ParameterSet(ps) = &other.kind
-                    && on_edge(bl, ps.at)
+                    && coppercraft_connect::directives::sets_blanket(sheet, bl, ps.at)
                 {
                     edge_pairs |= asks(&ps.params) || coppercraft_model::param(&ps.params, "DifferentialPairs").is_some_and(enabled);
                     all.extend(ps.params.iter().filter(|q| !bl.params.iter().any(|b| b.name.eq_ignore_ascii_case(&q.name))).cloned());
@@ -275,12 +271,11 @@ pub fn apply_blankets(b: &mut pcb::Board, plans: &[Plan]) {
 
 #[cfg(test)]
 mod tests {
-    use crate::Session;
     use serde_json::json;
 
     #[test]
     fn a_blanket_carries_class_pairs_and_impedance_to_the_board() {
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("project.new", json!({"name": "T"})).unwrap();
         s.run("sch.sheet.add", json!({"name": "Top"})).unwrap();
         // Two pairs inside the blanket, one net outside it.
@@ -352,8 +347,15 @@ mod tests {
     }
 
     #[test]
-    fn a_parameter_set_on_the_blanket_edge_adds_its_settings() {
-        let mut s = Session::default();
+    fn a_parameter_set_on_the_blanket_edge_or_a_few_mil_off_it_adds_its_settings() {
+        // LimeSDR-USB has directives up to 7.7 mil outside the blanket Altium applies them to.
+        for x in ["1000mil", "992.3mil", "1007.7mil"] {
+            edge_directive_sets_the_class(x);
+        }
+    }
+
+    fn edge_directive_sets_the_class(x: &str) {
+        let mut s = crate::session();
         s.run("project.new", json!({"name": "T"})).unwrap();
         s.run("sch.sheet.add", json!({"name": "Top"})).unwrap();
         for (i, des) in ["R1", "R2"].iter().enumerate() {
@@ -362,19 +364,21 @@ mod tests {
         s.run("sch.place.wire", json!({"sheet": 0, "points": [["1500mil", "1000mil"], ["1800mil", "1000mil"]]})).unwrap();
         s.run("sch.place.net_label", json!({"sheet": 0, "at": ["1500mil", "1000mil"], "text": "CLK"})).unwrap();
         s.run("sch.place.directives.blanket", json!({"sheet": 0, "a": ["1000mil", "800mil"], "b": ["3000mil", "1500mil"], "name": "Fast", "params": {"Note": "x"}})).unwrap();
-        let r = s.run("sch.place.directives.parameter_set", json!({"sheet": 0, "at": ["1000mil", "1000mil"], "params": {"ClassName": "Clocks"}})).unwrap();
+        let r = s.run("sch.place.directives.parameter_set", json!({"sheet": 0, "at": [x, "1000mil"], "params": {"ClassName": "Clocks"}})).unwrap();
         assert!(r.get("warning").is_none(), "{r}");
         assert!(coppercraft_connect::netlist(&s.project).warnings.iter().all(|w| !w.contains("touches no net")));
         s.run("pcb.board.add", json!({"name": "B"})).unwrap();
         s.run("pcb.update_from_schematic", json!({"board": 0})).unwrap();
         let c = s.project.boards[0].classes.iter().find(|c| c.name == "Clocks").expect("class from the edge directive");
         assert_eq!(c.nets, ["CLK"]);
+        let checks = s.run("sch.erc", json!({})).unwrap().to_string();
+        assert!(!checks.contains("floating_directive"), "{x}: {checks}");
     }
 
     #[test]
     fn an_imported_diff_pair_blanket_puts_its_nets_in_the_class_and_pairs_them() {
         use coppercraft_model::sch::{Kind, ParameterSet};
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("project.new", json!({"name": "T"})).unwrap();
         s.run("sch.sheet.add", json!({"name": "Top"})).unwrap();
         for (i, name) in ["USB_P", "USB_N"].iter().enumerate() {
@@ -405,7 +409,7 @@ mod tests {
         let bl = back.sheets[0].items.iter().find_map(|i| if let Kind::Blanket(b) = &i.kind { Some(b) } else { None }).expect("the blanket");
         assert!(bl.is_diff_pair(), "{bl:?}");
         assert_eq!(bl.hidden, ["DifferentialPair"], "hidden parameters stay hidden");
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.project = back;
         s.run("pcb.board.add", json!({"name": "B"})).unwrap();
         s.run("pcb.update_from_schematic", json!({"board": 0})).unwrap();

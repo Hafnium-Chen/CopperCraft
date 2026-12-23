@@ -74,6 +74,11 @@ fn vw() -> MutexGuard<'static, View> {
     VIEW.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// Whether Zoom Area, Pan, Highlight Nets and the like wait for a click on the canvas.
+pub fn picking() -> bool {
+    vw().pick.is_some()
+}
+
 fn mils(p: Point) -> Pos2 {
     pos2(p.x as f32 / view::NM_PER_MIL, p.y as f32 / view::NM_PER_MIL)
 }
@@ -234,13 +239,8 @@ impl Shell {
             "app.save_copy_as" => {
                 let name = format!("{} copy.ccprj", self.session.project.name);
                 if let Some(path) = crate::shell::dialog::FileDialog::new().set_title("Save a copy of the project (you keep working on this one)").add_filter("CopperCraft project", &["ccprj"]).set_file_name(name).save_file() {
-                    // A folder holds one project: a copy picked beside this one gets a folder of its own.
-                    let here = self.session.path.as_deref().and_then(|p| coppercraft_model::file::locate(p).ok()).and_then(|p| p.parent()?.canonicalize().ok());
-                    let path = match (path.parent(), path.file_stem()) {
-                        (Some(dir), Some(stem)) if here.is_some() && dir.canonicalize().ok() == here => dir.join(stem).join(format!("{}.ccprj", stem.to_string_lossy())),
-                        _ => path,
-                    };
-                    self.engine("project.save_copy", json!({"path": path}));
+                    let path = copy_destination(self.session.path.as_deref(), path);
+                    self.engine_start("project.save_copy", json!({"path": path, "overwrite": super::file_menu::confirmed(&path)}));
                 }
             }
             "app.recent_documents.clear_recent_documents" => self.home.clear_recent(),
@@ -251,7 +251,7 @@ impl Shell {
             }
             "app.export.kicad" => {
                 if let Some(dir) = crate::shell::dialog::FileDialog::new().set_title("Folder for the KiCad project").pick_folder() {
-                    self.engine("export.kicad", json!({"dir": dir}));
+                    self.engine_start("export.kicad", json!({"dir": dir}));
                 }
             }
             _ => return false,
@@ -276,7 +276,7 @@ impl Shell {
 
     /// The snap grid of the active editor: a board with its own grid (Board Options) keeps it
     /// there, otherwise the preferences hold it.
-    fn vw_set_grid(&mut self, nm: Coord) {
+    pub(super) fn vw_set_grid(&mut self, nm: Coord) {
         let pcb = self.kind() == DocKind::Pcb;
         match self.board_index().filter(|_| pcb && super::board_edit::grid().is_some()) {
             Some(b) => {
@@ -525,9 +525,44 @@ impl Shell {
     }
 }
 
+/// Where Save Copy As writes. A folder holds one project, so a copy picked beside the open one
+/// gets a folder of its own: the first of `<stem>`, `<stem>-2`, ... that does not exist, since
+/// the file dialog never asked about anything inside it.
+fn copy_destination(current: Option<&std::path::Path>, picked: std::path::PathBuf) -> std::path::PathBuf {
+    let here = current.and_then(|p| coppercraft_model::file::locate(p).ok()).and_then(|p| p.parent()?.canonicalize().ok());
+    let (Some(dir), Some(stem)) = (picked.parent(), picked.file_stem()) else { return picked };
+    if here.is_none() || dir.canonicalize().ok() != here {
+        return picked;
+    }
+    let stem = stem.to_string_lossy();
+    let mut own = dir.join(&*stem);
+    let mut n = 1;
+    while own.exists() {
+        n += 1;
+        own = dir.join(format!("{stem}-{n}"));
+    }
+    own.join(format!("{stem}.ccprj"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_copy_beside_the_project_never_lands_on_an_earlier_copy() {
+        let dir = std::env::temp_dir().join(format!("coppercraft-copy-destination-{}", std::process::id()));
+        std::fs::remove_dir_all(&dir).ok();
+        std::fs::create_dir_all(&dir).unwrap();
+        let current = dir.join("a.ccprj");
+        std::fs::write(&current, "").unwrap();
+        let pick = || super::copy_destination(Some(&current), dir.join("a copy.ccprj"));
+        assert_eq!(pick(), dir.join("a copy/a copy.ccprj"));
+        std::fs::create_dir_all(dir.join("a copy")).unwrap();
+        assert_eq!(pick(), dir.join("a copy-2/a copy.ccprj"));
+        let elsewhere = dir.join("a copy/other.ccprj");
+        assert_eq!(super::copy_destination(Some(&current), elsewhere.clone()), elsewhere);
+        std::fs::remove_dir_all(&dir).ok();
+    }
 
     #[test]
     fn sheet_snap_toggle_frees_the_cursor() {

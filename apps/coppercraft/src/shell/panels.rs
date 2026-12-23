@@ -3,10 +3,13 @@
 //! project; anything that changes the design runs an engine command.
 
 mod board;
+mod board_text;
 mod dimprops;
 pub(super) use board::layer_looks;
 mod files;
+mod fp_wizard;
 mod impedance;
+mod libfilter;
 mod library;
 mod navigator;
 mod netprops;
@@ -17,11 +20,18 @@ pub(in crate::shell) mod part_text;
 mod query;
 mod schfilter;
 mod schprops;
+pub(super) use objects::shape_name;
+pub(super) use schprops::justify_pick;
+mod stack;
+mod stack_draw;
 mod partedit;
-pub(super) use partedit::{PART_DOC, PeTool};
+pub(super) use partedit::{PART_DOC, PeTool, footprint_source};
 mod project;
+mod project_find;
 mod project_libs;
+mod project_tree;
 mod supplier;
+pub(super) use supplier::SupplierJob;
 mod tables;
 
 use super::{DocKind, Shell, soon};
@@ -99,7 +109,7 @@ pub struct State {
     filter: String,
     pub show: Show,
     /// The last Run DRC here: the board and edit count it checked, and what it found.
-    drc: Option<((usize, u64), Vec<Found>)>,
+    drc: Option<((usize, u64), Vec<Found>, usize)>,
     explorer: Option<(std::path::PathBuf, Vec<files::Entry>)>,
     git: Option<files::Git>,
     /// Text of the table cell being edited, by cell key.
@@ -108,6 +118,12 @@ pub struct State {
     closed: std::collections::HashSet<u64>,
     /// The document being renamed in the Projects tree, and the name typed so far.
     renaming: Option<(DocKind, usize, String)>,
+    /// The Projects panel: the search text and what it found, each sheet's place in the hierarchy
+    /// (per edit count), and which of Variants, Other libraries and Output files are unfolded.
+    find: String,
+    found: Option<((u64, String), Vec<project_find::Hit>)>,
+    sheet_tree: Option<(u64, Vec<(usize, usize)>)>,
+    folds: [bool; 3],
     /// File names, keyed by the save path and each document's id and name.
     names: Option<NamesKey>,
     /// The Find Similar Objects window.
@@ -135,22 +151,24 @@ pub struct State {
     lib_out: Option<Result<String, String>>,
     lib_open: bool,
     /// The Manufacturer Part Search panel: query, last answer, picked row and last action result.
-    sup_query: String,
+    pub(super) sup_query: String,
+    /// The pin table pasted for the picked result.
+    sup_pins: String,
     sup_result: Option<Result<serde_json::Value, String>>,
     sup_pick: Option<usize>,
     /// The running background search (its answer arrives here) and the query it was started for.
-    sup_job: Option<std::sync::mpsc::Receiver<Result<(), String>>>,
+    pub(super) sup_job: Option<supplier::SupplierJob>,
     sup_asked: String,
     sup_out: Option<Result<String, String>>,
     /// Tools > Footprint Manager, while it is open.
     pub fpm: Option<super::fp_manager::FpManager>,
-    /// Tools > Update Symbols From Libraries, while it is open.
-    pub usym: Option<super::update_symbols::UpdateSymbols>,
     /// The last Components search: (query, library size, indices into `library.parts` in display order).
     lib_hits: Option<(String, usize, Vec<usize>)>,
     /// The Components panel filters, and the MPNs two parts share (with the library size it was made for).
     lib_filter: coppercraft_parts::Filter,
     lib_dups: Option<(usize, std::collections::HashSet<String>)>,
+    /// The parameter names the library's parts have, for the parameter filter (with that size too).
+    lib_params: Option<(usize, Vec<String>)>,
     /// Components panel: list parts under Source / Kind folders; `lib_closed` holds the folded ones.
     lib_tree: bool,
     lib_closed: std::collections::HashSet<String>,
@@ -182,9 +200,17 @@ pub struct State {
     class_kind: usize,
     /// Component Links: the board it shows while open, and the schematic part picked for each unlinked part.
     pub(in crate::shell) links_board: Option<usize>,
+    /// Component Management, while it is open.
+    pub(in crate::shell) part_prompt: Option<super::schlib_tools::Prompt>,
+    pub components: Option<super::component_mgmt::ComponentTable>,
     pub(in crate::shell) links_pick: std::collections::HashMap<String, String>,
     /// The boards (by id) whose Layer Stack Manager tab is open.
     pub(in crate::shell) stacks: Vec<u64>,
+    /// The stack row clicked in the Layer Stack Manager's table or drawing, and the one the
+    /// pointer was on last frame; `stack_reveal` scrolls the table to a row picked in the drawing.
+    pub(in crate::shell) stack_pick: Option<usize>,
+    pub(in crate::shell) stack_hover: Option<usize>,
+    stack_reveal: bool,
 }
 
 type NamesKey = ((Option<std::path::PathBuf>, Vec<(u64, String)>), coppercraft_model::file::DocNames);
@@ -193,6 +219,8 @@ impl State {
     /// Drop what was worked out from the project as it was.
     pub(super) fn forget(&mut self) {
         (self.nav_cache, self.net_cache, self.bom_table, self.drc) = (None, None, None, None);
+        (self.found, self.sheet_tree) = (None, None);
+        self.find.clear();
     }
 
     /// The board as the canvas should draw it, without the object kinds hidden in View Configuration.
@@ -269,7 +297,7 @@ impl Shell {
             .ui
             .panels
             .iter()
-            .filter(|p| p.attr("editors").is_none_or(|e| e.split(',').any(|x| x == ed)))
+            .filter(|p| super::docking::panel_works_in(p, ed))
             .filter_map(|p| Some((p.command.clone()?, p.label.clone())))
             .collect();
         let mut chosen = None;
@@ -357,10 +385,7 @@ impl Shell {
     /// The height to open the bottom dock at, for the one frame a panel comes to its front: enough
     /// for the panel's content (BOM lines, messages), within limits. None keeps the size the user set.
     pub(in crate::shell) fn pn_bottom_size(&mut self) -> Option<f32> {
-        let shown = match &self.dock_tab[2] {
-            Some(t) if self.open_panels.contains(t) => Some(t.clone()),
-            _ => self.open_panels.iter().find(|p| self.panel_dock(p) == 2).cloned(),
-        };
+        let shown = self.dock_tab[2].clone();
         if shown == self.pn.bottom_last {
             return None;
         }
@@ -391,7 +416,7 @@ impl Shell {
     }
 
     /// A typed length: a bare number is in the current units.
-    fn pn_parse(&self, s: &str) -> Option<Coord> {
+    pub(super) fn pn_parse(&self, s: &str) -> Option<Coord> {
         let s = s.trim();
         let s = if s.parse::<f64>().is_ok() { format!("{s}{}", if self.units_mm { "mm" } else { "mil" }) } else { s.to_string() };
         serde_json::from_value::<coppercraft_engine::commands::Len>(json!(s)).ok().map(|l| l.0)
@@ -416,8 +441,16 @@ impl Shell {
 /// An editable table cell. Returns the new text when the user commits a change (Enter or
 /// clicking away); while not being edited it always shows the model's value.
 fn cell(ui: &mut Ui, cells: &mut HashMap<String, String>, key: String, now: &str, width: f32) -> Option<String> {
+    let size = vec2(width, ui.spacing().interact_size.y);
+    cell_as(ui, cells, key, now, |buf| egui::TextEdit::singleline(buf).min_size(size).desired_width(width))
+}
+
+fn cell_as(ui: &mut Ui, cells: &mut HashMap<String, String>, key: String, now: &str, edit: impl Fn(&mut String) -> egui::TextEdit<'_>) -> Option<String> {
     let buf = cells.entry(key.clone()).or_insert_with(|| now.to_string());
-    let r = ui.add_sized([width, ui.spacing().interact_size.y], egui::TextEdit::singleline(buf));
+    let mut r = ui.add(edit(buf));
+    if now.chars().count() as f32 * 6.0 > r.rect.width() {
+        r = r.on_hover_text(now);
+    }
     if r.lost_focus() {
         let out = (buf.as_str() != now).then(|| buf.clone());
         cells.remove(&key);
@@ -427,6 +460,11 @@ fn cell(ui: &mut Ui, cells: &mut HashMap<String, String>, key: String, now: &str
         cells.remove(&key);
     }
     None
+}
+
+/// [`cell`] for text of several lines: Enter starts a new line, and clicking away commits.
+fn cell_lines(ui: &mut Ui, cells: &mut HashMap<String, String>, key: String, now: &str, width: f32) -> Option<String> {
+    cell_as(ui, cells, key, now, |buf| egui::TextEdit::multiline(buf).desired_rows(3).desired_width(width))
 }
 
 /// A small coloured square, as the layer swatches.

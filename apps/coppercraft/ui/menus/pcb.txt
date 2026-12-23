@@ -13,6 +13,7 @@ File
     Output Job from Template
       JLCPCB                                    template.outjob.jlcpcb
       PCBWay                                    template.outjob.pcbway
+      Custom...                                 template.outjob.custom
     Draftsman Document                          app.new.draftsman_document
     Text Document                               app.new.text_document
     CAM Document                                app.new.cam_document
@@ -214,6 +215,7 @@ View
     Projects                                    view.panel.projects
     Properties                                  view.panel.properties
     Messages                                    view.panel.messages
+    Agents                                      view.panel.agents
     Log                                         view.panel.log
     Components                                  view.panel.components
     Navigator                                   view.panel.navigator
@@ -439,8 +441,8 @@ Tools
     Repour All                                  pcb.tools.repour_all
     Repour Modified                             pcb.tools.polygon_pours.repour_modified
     Shelve Selected                             pcb.tools.polygon_pours.shelve_selected
-    Restore Selected                            pcb.tools.polygon_pours.restore_selected
-    Restore All Polygons                        pcb.tools.polygon_pours.restore_all_polygons
+    Unshelve Selected                           pcb.tools.polygon_pours.restore_selected
+    Unshelve All Polygons                       pcb.tools.polygon_pours.restore_all_polygons
     Shelve All Polygons                         pcb.tools.polygon_pours.shelve_all_polygons
   Outline Selected Objects                      pcb.tools.outline_selected_objects
   Conversion                                    pcb.tools.conversion
@@ -458,7 +460,7 @@ Tools
     Remove Stitching Vias                       pcb.tools.via_stitching_shielding.remove_stitching_vias
   Convert Via Style                             pcb.tools.convert_via_style
   Update From PCB Libraries...                  pcb.tools.update_from_pcb_libraries
-  Update Footprint From Library                 pcb.tools.update_footprint_from_library
+  Update Footprint From Library...              pcb.tools.update_footprint_from_library
   Edit Footprint                                pcb.edit_footprint
   Footprint Wizard...                           part.wizard
   Component Footprint Mismatch                  pcb.tools.component_footprint_mismatch
@@ -502,6 +504,8 @@ Route
     Fan Out Differential Pair                   pcb.route.fanout.fan_out_differential_pair
   Interactive Routing Settings...               pcb.route.interactive_routing_settings
   Cycle Conflict Mode                           pcb.route.cycle_conflict_mode
+  Choose Width                                  pcb.route.choose_width
+  Choose Via Size                               pcb.route.choose_via_size
   Unroute
     All                                         pcb.route.unroute.all
     Net                                         pcb.route.unroute.net
@@ -557,7 +561,7 @@ Help
   Getting Started...                            help.getting_started
   Release Notes                                 help.release_notes
   ---
-  Altium Help                                   help.altium_help
+  CopperCraft Help                              help.altium_help
   Shortcut Keys                                 help.shortcut_keys
   Keyboard Shortcuts...                         help.keyboard_shortcuts
   Online Documentation                          help.online_documentation

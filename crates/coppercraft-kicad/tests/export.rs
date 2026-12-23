@@ -48,7 +48,7 @@ fn footprint() -> Footprint {
             layer: Layer::Copper(0),
             shape: PadShape::RoundRect(25),
             size: pt(mm(1.2), mm(1.4)),
-            bottom: None, expansion: Default::default(),
+            bottom: None, mid: None, expansion: Default::default(),
             hole: None,
             net: Some(NetId(net)),
         }),
@@ -64,7 +64,7 @@ fn footprint() -> Footprint {
             layer: Layer::MultiLayer,
             shape: PadShape::Round,
             size: pt(mm(1.8), mm(1.8)),
-            bottom: None, expansion: Default::default(),
+            bottom: None, mid: None, expansion: Default::default(),
             hole: Some(Hole { diameter: mm(0.9), slot: Some(mm(1.6)), plated: true }),
             net: None,
         }),
@@ -79,8 +79,8 @@ fn footprint() -> Footprint {
 }
 
 fn board() -> Board {
-    let layer = |l, n: &str, k| StackLayer { layer: Some(l), name: n.into(), kind: k, thickness: mm(0.035), material: String::new(), dielectric_constant: None };
-    let comp = |id, d: &str, at: Point, rot, bottom| pcb::Component {
+    let layer = |l, n: &str, k| StackLayer { layer: Some(l), name: n.into(), kind: k, thickness: mm(0.035), material: String::new(), dielectric_constant: None, ply: None };
+    let comp = |id, d: &str, at: Point, rot, bottom| pcb::Component { part: Default::default(),
         id: Id(id),
         origin: None,
         designator: d.into(),
@@ -100,6 +100,7 @@ fn board() -> Board {
     ];
     Board {
         schematic_constraints: Default::default(),
+        component_classes: vec![],
         imported: 0,
         id: Id(50),
         name: "Main".into(),
@@ -117,7 +118,6 @@ fn board() -> Board {
         stripped: vec![],
         fab: None,
         arrays: vec![],
-        rooms: vec![],
         shelved: vec![],
         tables: vec![],
         impedance: vec![],
@@ -311,7 +311,7 @@ fn board_extras_reach_the_files() {
         id: Id(101),
         origin: None,
         net: None,
-        kind: pcb::Kind::Pad(Pad { name: "".into(), at: pt(mm(5.0), mm(5.0)), angle: 0.0, layer: Layer::MultiLayer, shape: PadShape::Round, size: pt(mm(3.0), mm(3.0)), bottom: None, expansion: Default::default(), hole: Some(Hole { diameter: mm(3.0), slot: None, plated: false }), net: None }),
+        kind: pcb::Kind::Pad(Pad { name: "".into(), at: pt(mm(5.0), mm(5.0)), angle: 0.0, layer: Layer::MultiLayer, shape: PadShape::Round, size: pt(mm(3.0), mm(3.0)), bottom: None, mid: None, expansion: Default::default(), hole: Some(Hole { diameter: mm(3.0), slot: None, plated: false }), net: None }),
     }.into());
     let dir = temp_dir("extras");
     let files = coppercraft_kicad::write_project(&p, &dir, "demo").unwrap();
@@ -371,6 +371,44 @@ fn pads_keep_their_own_mask_and_paste_margins() {
     assert!(files.warnings.is_empty(), "{:?}", files.warnings);
 }
 
+/// KiCad has no rule for a pad's margins: the board-wide ones go to the setup, and only the pads a
+/// scoped rule makes different carry their own.
+#[test]
+fn scoped_mask_and_paste_rules_are_written_on_their_pads() {
+    let mut p = project();
+    let b = &mut p.boards[0];
+    b.rules.retain(|r| !matches!(r.kind(), pcb::RuleKind::SolderMaskExpansion | pcb::RuleKind::PasteMaskExpansion));
+    let on = |scope: &'static str, by: &'static str, priority| {
+        move |kind: pcb::RuleKind, name: &str| {
+            let mut r = pcb::Rule::new(kind, name, priority);
+            [("SCOPE1EXPRESSION", scope), ("SCOPE2EXPRESSION", "All"), ("EXPANSION", by)].iter().for_each(|(k, v)| r.set(k, *v));
+            r
+        }
+    };
+    let (r1, all) = (on("InComponent('R1')", "0.2mm", 1), on("All", "0.05mm", 2));
+    b.rules.extend([r1(pcb::RuleKind::SolderMaskExpansion, "MaskR1"), all(pcb::RuleKind::SolderMaskExpansion, "Mask")]);
+    b.rules.extend([r1(pcb::RuleKind::PasteMaskExpansion, "PasteR1"), all(pcb::RuleKind::PasteMaskExpansion, "Paste")]);
+    let pads = b.components[0].footprint.items.iter().filter(|i| matches!(i.kind, pcb::Kind::Pad(_))).count();
+    let dir = temp_dir("scoped-margins");
+    let files = coppercraft_kicad::write_project(&p, &dir, "demo").unwrap();
+    let board = std::fs::read_to_string(&files.boards[0]).unwrap();
+    assert!(board.contains("(pad_to_mask_clearance 0.05)") && board.contains("(pad_to_paste_clearance 0.05)"));
+    for head in ["solder_mask_margin", "solder_paste_margin"] {
+        assert_eq!(board.matches(&format!("({head} 0.2)")).count(), pads, "every pad of R1: {head}");
+        assert_eq!(board.matches(&format!("({head} ")).count(), pads, "and no other: {head}");
+    }
+    assert!(!files.unmapped_rules.iter().any(|r| r.contains("Mask") || r.contains("Paste")), "{:?}", files.unmapped_rules);
+
+    // With no rule for the whole board, R1's is still only R1's.
+    p.boards[0].rules.retain(|r| !["Mask", "Paste"].contains(&r.name()));
+    let files = coppercraft_kicad::write_project(&p, &temp_dir("scoped-margins-only"), "demo").unwrap();
+    let board = std::fs::read_to_string(&files.boards[0]).unwrap();
+    assert!(board.contains("(pad_to_mask_clearance 0)") && board.contains("(pad_to_paste_clearance 0)"));
+    for head in ["solder_mask_margin", "solder_paste_margin"] {
+        assert_eq!(board.matches(&format!("({head} 0.2)")).count(), pads, "{head}");
+    }
+}
+
 #[test]
 fn what_cannot_be_written_is_warned_about_by_part() {
     let mut p = project();
@@ -386,18 +424,175 @@ fn what_cannot_be_written_is_warned_about_by_part() {
         let item = |kind| pcb::Item { id: Id(201), origin: None, net: None, kind };
         items.push(item(pcb::Kind::Via(pcb::Via { at: pt(0, 0), diameter: mm(0.8), hole: mm(0.4), from: Layer::Copper(0), to: Layer::Copper(1) })));
         items.push(item(pcb::Kind::Pour(pcb::Pour { name: "p".into(), layer: Layer::Copper(0), outline: vec![], net: None, order: 1, remove_islands: true, settings: Default::default(), fill: Default::default(), poured: 0 })));
-        items.push(holed(Layer::Copper(0), pcb::RegionKind::Cutout));
-        items.push(holed(Layer::Copper(0), pcb::RegionKind::KeepOut));
     }
     let dir = temp_dir("warnings");
     let files = coppercraft_kicad::write_project(&p, &dir, "demo").unwrap();
     let all = files.warnings.join("\n");
-    for what in ["bottom side", "via", "pour", "cutout", "keepout"] {
+    for what in ["bottom side", "via", "pour"] {
         let w = files.warnings.iter().find(|w| w.contains(what)).unwrap_or_else(|| panic!("no warning for {what}: {all}"));
         assert!(w.contains("R1, R2"), "{w}");
     }
-    let board = std::fs::read_to_string(&files.boards[0]).unwrap();
-    assert!(!board.contains("(fp_poly"), "a keepout is not copper");
+}
+
+/// `(rule` names of a rules file, in file order.
+fn rule_names(path: &Path) -> Vec<String> {
+    std::fs::read_to_string(path).unwrap().lines().filter_map(|l| l.strip_prefix("(rule \"")).map(|l| l.trim_end_matches('"').to_string()).collect()
+}
+
+/// KiCad's DRC of a board: the kind of each violation.
+fn drc_types(cli: &Path, board: &Path, dir: &Path) -> Vec<String> {
+    let out = dir.join("drc.json");
+    let o = run(cli, &["pcb", "drc", "--format", "json", "-o", out.to_str().unwrap(), board.to_str().unwrap()]);
+    check_ok(&o, "drc");
+    let report: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&out).unwrap()).unwrap();
+    report["violations"].as_array().unwrap().iter().filter_map(|v| v["type"].as_str().map(String::from)).collect()
+}
+
+fn free_track(net: u32, layer: Layer, a: Point, b: Point) -> pcb::Item {
+    pcb::Item { id: Id(400 + u64::from(net)), origin: None, net: Some(NetId(net)), kind: pcb::Kind::Track { layer, a, b, width: mm(0.25) } }
+}
+
+/// KiCad lets the last matching rule win, so rules go out lowest priority first, whatever order
+/// they are stored in, and its own DRC then picks the rule ours does.
+#[test]
+fn rules_are_written_so_that_the_same_one_wins_in_kicad() {
+    let gap = |name: &str, priority: i64, scope: &str, gap: &str| {
+        let mut r = pcb::Rule::new(pcb::RuleKind::Clearance, name, priority);
+        for (k, v) in [("SCOPE1EXPRESSION", scope), ("SCOPE2EXPRESSION", "All"), ("GAP", gap)] {
+            r.set(k, v);
+        }
+        r
+    };
+    let near = gap("Near", 1, "InNet('SIG')", "0.1mm");
+    let far = gap("Far", 2, "InNetClass('Power')", "2mm");
+    let tie = gap("Tie", 2, "InNet('SIG')", "0.3mm");
+    let all = |priority| gap("Everywhere", priority, "All", "0.1mm");
+    let dir = temp_dir("order");
+    for (rules, want, too_close) in [
+        (vec![near.clone(), far.clone(), tie.clone(), all(3)], vec!["Tie", "Far", "Near"], false),
+        (vec![all(3), tie.clone(), far.clone(), near.clone()], vec!["Far", "Tie", "Near"], false),
+        // A board-wide rule that outranks the rest is written too, after them.
+        (vec![all(1), far.clone()], vec!["Far", "Everywhere"], false),
+        (vec![gap("First", 1, "InNetClass('Power')", "2mm"), tie.clone(), all(3)], vec!["Tie", "First"], true),
+    ] {
+        let mut p = project();
+        let b = &mut p.boards[0];
+        b.rules = rules;
+        b.components.clear();
+        // Two nets 0.75 mm apart: too close for the 2 mm rules alone.
+        b.items = vec![
+            free_track(0, Layer::Copper(0), pt(mm(25.0), mm(24.0)), pt(mm(35.0), mm(24.0))).into(),
+            free_track(1, Layer::Copper(0), pt(mm(25.0), mm(25.0)), pt(mm(35.0), mm(25.0))).into(),
+        ];
+        let files = coppercraft_kicad::write_project(&p, &dir, "demo").unwrap();
+        assert_eq!(rule_names(files.rules.as_ref().unwrap()), want);
+        if let Some(cli) = kicad_cli() {
+            let types = drc_types(&cli, &files.boards[0], &dir);
+            assert_eq!(types.iter().any(|t| t == "clearance"), too_close, "{want:?}: {types:?}");
+        }
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// A footprint's cutout, pour cutout and keepout go out with it, in the right place for a part
+/// that is turned and on the bottom: KiCad's DRC finds a track in the keepout and not one beside
+/// it, and its Edge.Cuts plot has the hole.
+#[test]
+fn footprint_cutouts_and_keepouts_reach_kicad() {
+    let square = |kind, x: f64| pcb::Item {
+        id: Id(200), origin: None, net: None,
+        kind: pcb::Kind::Region { layer: if kind == pcb::RegionKind::BoardCutout { Layer::MultiLayer } else { Layer::Copper(0) }, polygon: Polygon::new(vec![pt(mm(x), mm(-4.0)), pt(mm(x + 1.0), mm(-4.0)), pt(mm(x + 1.0), mm(-3.0)), pt(mm(x), mm(-3.0))]), kind },
+    };
+    let dir = temp_dir("fpcutout");
+    for part in [0, 1] {
+        let mut p = project();
+        let b = &mut p.boards[0];
+        b.items.clear();
+        b.components[part].footprint.items.extend([square(pcb::RegionKind::KeepOut, 3.0), square(pcb::RegionKind::Cutout, 5.0), square(pcb::RegionKind::BoardCutout, -5.0)]);
+        let place = b.components[part].placement.xf();
+        let layer = if part == 0 { Layer::Copper(0) } else { Layer::Copper(1) };
+        let track = |x: f64| free_track(1, layer, place.apply(pt(mm(x + 0.3), mm(-3.5))), place.apply(pt(mm(x + 0.7), mm(-3.5))));
+        for (tracks, hits) in [(vec![3.0], true), (vec![5.0, 1.0], false)] {
+            let mut q = p.clone();
+            q.boards[0].items.extend(tracks.iter().map(|x| track(*x).into()));
+            let files = coppercraft_kicad::write_project(&q, &dir, "demo").unwrap();
+            assert!(!files.warnings.iter().any(|w| w.contains("cutout") || w.contains("keepout")), "{:?}", files.warnings);
+            let text = std::fs::read_to_string(&files.boards[0]).unwrap();
+            assert_eq!((text.matches("(keepout").count(), text.matches("(fp_poly").count()), (2, 1));
+            let lib = files.footprints.iter().map(|f| std::fs::read_to_string(f).unwrap()).find(|t| t.contains("(keepout")).expect("a library footprint with the areas");
+            assert_eq!((lib.matches("(keepout").count(), lib.matches("\"Edge.Cuts\"").count()), (2, 1));
+            let Some(cli) = kicad_cli() else { continue };
+            let types = drc_types(&cli, &files.boards[0], &dir);
+            assert_eq!(types.iter().any(|t| t == "items_not_allowed"), hits, "part {part}, tracks at {tracks:?}: {types:?}");
+            assert!(!types.iter().any(|t| t == "invalid_outline" || t == "lib_footprint_mismatch"), "part {part}: {types:?}");
+        }
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// Exporting into a folder with a KiCad project keeps the libraries its tables list, however
+/// often it is done, and says so when one could not be kept.
+#[test]
+fn library_tables_already_in_the_folder_are_kept() {
+    let dir = temp_dir("tables");
+    let table = dir.join("sym-lib-table");
+    let theirs = "(sym_lib_table\n  (version 7)\n  (lib (name \"Mine\")(type \"KiCad\")(uri \"${KIPRJMOD}/mine.kicad_sym\")(options \"\")(descr \"my \\\"own\\\" parts\"))\n)\n";
+    std::fs::write(&table, theirs).unwrap();
+    for _ in 0..2 {
+        let files = coppercraft_kicad::write_project(&project(), &dir, "demo").unwrap();
+        assert!(files.warnings.is_empty(), "{:?}", files.warnings);
+        let text = std::fs::read_to_string(&table).unwrap();
+        let root = coppercraft_kicad::sexpr::parse(&text).unwrap();
+        let libs: Vec<&str> = root.find_all("lib").filter_map(|l| l.find("name")?.arg(0)).collect();
+        assert_eq!(libs, ["Mine", "demo"], "{text}");
+        assert!(text.contains("${KIPRJMOD}/mine.kicad_sym") && text.contains("my \\\"own\\\" parts"), "{text}");
+    }
+    let clash = theirs.replace("Mine", "demo");
+    for (old, said) in [("not a table", "could not be read"), (clash.as_str(), "mine.kicad_sym")] {
+        std::fs::write(&table, old).unwrap();
+        let files = coppercraft_kicad::write_project(&project(), &dir, "demo").unwrap();
+        assert!(files.warnings.len() == 1 && files.warnings[0].contains("sym-lib-table") && files.warnings[0].contains(said), "{:?}", files.warnings);
+        assert!(std::fs::read_to_string(&table).unwrap().contains("demo.kicad_sym"));
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// Every board after the first gets a KiCad project of its own with its classes and rules, and
+/// two boards of one name do not overwrite each other.
+#[test]
+fn every_board_keeps_its_classes_and_rules() {
+    let mut p = project();
+    for (class, gap) in [("Fast", "0.4mm"), ("Slow", "0.6mm")] {
+        let mut b = board();
+        b.name = "Panel B".into();
+        b.classes = vec![NetClass { name: class.into(), nets: vec!["SIG".into()] }];
+        b.rules.push(rule(pcb::RuleKind::Clearance, class, &[("SCOPE1EXPRESSION", "InNet('SIG')"), ("SCOPE2EXPRESSION", "All"), ("GAP", gap)]));
+        b.rules.push(rule(pcb::RuleKind::Height, "Tall", &[("MAXHEIGHT", "5mm")]));
+        p.boards.push(b.into());
+    }
+    let dir = temp_dir("boards");
+    let files = coppercraft_kicad::write_project(&p, &dir, "demo").unwrap();
+    assert!(files.all().iter().all(|f| f.exists()));
+    let read = |name: &str| std::fs::read_to_string(dir.join(name)).unwrap_or_else(|e| panic!("{name}: {e}"));
+    for (stem, class, gap) in [("demo_Panel_B", "Fast", "0.4mm"), ("demo_Panel_B_2", "Slow", "0.6mm")] {
+        assert!(files.boards.contains(&dir.join(format!("{stem}.kicad_pcb"))));
+        let json: serde_json::Value = serde_json::from_str(&read(&format!("{stem}.kicad_pro"))).unwrap();
+        assert_eq!(json["net_settings"]["classes"][1]["name"], class);
+        assert!(read(&format!("{stem}.kicad_dru")).contains(gap));
+        assert!(files.warnings.iter().any(|w| w.contains(&format!("{stem}.kicad_pro"))), "{:?}", files.warnings);
+    }
+    assert_eq!(files.unmapped_rules.iter().filter(|r| r.starts_with("board Panel B: Tall")).count(), 2, "{:?}", files.unmapped_rules);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn pictures_left_out_are_named_by_sheet() {
+    let mut p = project();
+    p.sheets[1].items.push(item(90, Kind::Image(sch::Image { a: pt(0, 0), b: pt(mm(10.0), mm(10.0)), hash: String::new(), keep_aspect: false, border: false })).into());
+    let dir = temp_dir("pictures");
+    let files = coppercraft_kicad::write_project(&p, &dir, "demo").unwrap();
+    std::fs::remove_dir_all(&dir).ok();
+    assert!(files.warnings.len() == 1 && files.warnings[0].contains("sheet Logic: 1 picture"), "{:?}", files.warnings);
 }
 
 /// KiCad's own plot of the silkscreen: every text starts where our Gerber starts it, on both

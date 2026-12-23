@@ -26,7 +26,7 @@ pub enum Material {
     Silk,
 }
 
-/// The board's colours from its fab spec.
+/// The board's colours from its fab spec. Bare copper is gold whatever the finish.
 #[derive(Debug, Clone, Copy)]
 pub struct Look {
     pub core: Rgb,
@@ -53,17 +53,12 @@ impl Look {
             let f = |v: u8| (f64::from(v) + (255.0 - f64::from(v)) * k).round() as u8;
             Rgb(f(c.0), f(c.1), f(c.2))
         };
-        let finish = match fab.finish.to_ascii_lowercase() {
-            f if f.contains("enig") || f.contains("gold") => Rgb(226, 186, 92),
-            f if f.contains("osp") || f.contains("bare") => Rgb(206, 126, 76),
-            _ => Rgb(206, 208, 212),
-        };
         let silk = match fab.silk.to_ascii_lowercase() {
             s if s.contains("black") => Rgb(24, 24, 24),
             s if s.contains("yellow") => Rgb(230, 210, 60),
             _ => Rgb(246, 246, 242),
         };
-        Look { core: Rgb(196, 178, 128), mask, covered: lighter(mask, 0.34), finish, silk }
+        Look { core: Rgb(196, 178, 128), mask, covered: lighter(mask, 0.34), finish: Rgb(226, 186, 92), silk }
     }
 
     pub fn colour(&self, m: Material) -> Rgb {
@@ -150,9 +145,9 @@ fn contours(k: &Kind, bottom_pad: bool, grow: Coord, out: &mut Vec<Contour>) {
         }
         Kind::Region { polygon, .. } => geo::polygon(&polygon.outline, &polygon.holes, out),
         Kind::Pour(p) => p.fill.iter().for_each(|f| geo::polygon(&f.outline, &f.holes, out)),
-        Kind::Text(t) if !t.font.is_stroke() => coppercraft_gerber::font::board_outline(t).iter().for_each(|f| geo::polygon(&f.outline, &f.holes, out)),
+        Kind::Text(t) if !t.font.is_stroke() => coppercraft_shapes::font::board_outline(t).iter().for_each(|f| geo::polygon(&f.outline, &f.holes, out)),
         Kind::Text(t) => {
-            for (a, b) in coppercraft_gerber::font::board_text(t) {
+            for (a, b) in coppercraft_shapes::font::board_text(t) {
                 geo::capsule(a, b, t.stroke as f64 / 2.0 + g, out);
             }
         }
@@ -162,18 +157,13 @@ fn contours(k: &Kind, bottom_pad: bool, grow: Coord, out: &mut Vec<Contour>) {
 
 /// A drilled hole's outline: a circle, or a slot `slot` long along the pad's angle.
 fn hole(at: Point, angle: f64, h: &pcb::Hole) -> Contour {
-    let r = h.diameter as f64 / 2.0;
-    match h.slot.filter(|s| *s > h.diameter) {
-        Some(s) => {
-            let half = (s - h.diameter) as f64 / 2.0;
-            let (sn, cs) = angle.to_radians().sin_cos();
-            let d = pt((half * cs).round() as Coord, (half * sn).round() as Coord);
-            let mut out = vec![];
-            geo::capsule(pt(at.x - d.x, at.y - d.y), pt(at.x + d.x, at.y + d.y), r, &mut out);
-            out.pop().unwrap_or_default()
-        }
-        None => geo::circle((at.x as f64, at.y as f64), r),
+    let (r, (a, b)) = (h.diameter as f64 / 2.0, coppercraft_shapes::hole_ends(at, angle, h));
+    if a == b {
+        return geo::circle((at.x as f64, at.y as f64), r);
     }
+    let mut out = vec![];
+    geo::capsule(a, b, r, &mut out);
+    out.pop().unwrap_or_default()
 }
 
 /// On a large board the top and bottom have independent clipping and triangulation work.
@@ -196,8 +186,7 @@ impl Flat {
     fn flatten(b: &pcb::Board, display: bool) -> (Flat, [Option<Shapes>; 2]) {
         let copper = b.stack.copper_count().max(2);
         let last = (copper - 1) as u8;
-        let expansion = coppercraft_model::rules::board_wide(&b.rules, &pcb::RuleKind::SolderMaskExpansion).and_then(|r| r.length("EXPANSION")).map_or(0, |l| l.0);
-        let prims = coppercraft_render::primitives(b);
+        let prims = coppercraft_render::primitives(&coppercraft_model::expansion::applied(b));
         let mut holes = vec![];
         let mut cu: [Vec<Contour>; 2] = [vec![], vec![]];
         let mut open: [Vec<Contour>; 2] = [vec![], vec![]];
@@ -224,7 +213,7 @@ impl Flat {
                     for &s in sides {
                         if p.size.x > 0 && p.size.y > 0 {
                             contours(k, s == 1, 0, &mut cu[s]);
-                            contours(k, s == 1, p.expansion.mask.unwrap_or(expansion), &mut open[s]);
+                            contours(k, s == 1, p.expansion.mask.unwrap_or(0), &mut open[s]);
                         }
                     }
                 }

@@ -5,6 +5,8 @@
 use super::{DocKind, Shell};
 use crate::view;
 use coppercraft_connect::channels::{LeftOff, left_off};
+use coppercraft_connect::variants;
+use coppercraft_model::Variant;
 use coppercraft_model::geom::{Coord, Point};
 use egui::{Align2, Color32, FontId, Stroke, StrokeKind, vec2};
 use serde_json::{Value, json};
@@ -28,8 +30,11 @@ pub(super) struct State {
     alt: String,
     /// The Variant Management rows, with the edit count they were worked out at.
     rows: Option<(u64, Value)>,
+    /// The active variant by the designators of the sheets (None) and of each board drawn, with
+    /// the edit count they were worked out at.
+    marks: (u64, HashMap<Option<usize>, Variant>),
     /// Measure Distance: the first point, and the second once it is clicked.
-    measure: Option<(Option<Point>, Option<Point>)>,
+    pub measure: Option<(Option<Point>, Option<Point>)>,
     /// Design > Templates: the sheet template picker is open.
     templates: bool,
 }
@@ -58,7 +63,7 @@ fn table(ui: &mut egui::Ui, id: &str, v: &Value) {
 }
 
 /// The mark of every drawn part with channels. `drawn` gives the drawn part (R1) of each channel's
-/// part (R1.2); an entry for R1 itself is from before its sheet was repeated and counts for each.
+/// part (R1.2).
 fn channel_marks(not_fitted: &[String], drawn: &BTreeMap<String, String>) -> HashMap<String, LeftOff> {
     let mut names: HashMap<&String, Vec<String>> = HashMap::new();
     for (n, of) in drawn {
@@ -66,8 +71,7 @@ fn channel_marks(not_fitted: &[String], drawn: &BTreeMap<String, String>) -> Has
     }
     names.into_iter().map(|(of, mut names)| {
         names.sort_by_cached_key(|n| coppercraft_model::designator_key(n));
-        let all = not_fitted.contains(of);
-        (of.clone(), left_off(&names, |n| all || not_fitted.iter().any(|d| d == n)))
+        (of.clone(), left_off(&names, |n| not_fitted.iter().any(|d| d == n)))
     }).collect()
 }
 
@@ -86,7 +90,7 @@ impl Shell {
                         coppercraft_model::sch::Kind::Component(c) => Some(c.designator.clone()),
                         _ => None,
                     }),
-                    coppercraft_engine::Sel::Board { board, id } => p.boards.get(board)?.components.iter().find(|c| c.id.0 == id).map(|c| c.designator.clone()),
+                    coppercraft_engine::Sel::Board { board, id } | coppercraft_engine::Sel::Part { board, id, .. } => p.boards.get(board)?.components.iter().find(|c| c.id.0 == id).map(|c| c.designator.clone()),
                 }).collect();
                 ds.dedup();
                 if ds.is_empty() {
@@ -230,8 +234,16 @@ impl Shell {
         if self.rep.hide_variants || self.session.project.active_variant().is_none_or(|v| v.not_fitted.is_empty()) {
             return;
         }
+        // A board's parts are matched by the part they are, so each board has its own names.
+        let board = (kind == DocKind::Pcb).then_some(index);
+        if self.rep.marks.0 != self.session.edits {
+            self.rep.marks = (self.session.edits, HashMap::new());
+        }
+        let project = &self.session.project;
+        let view = self.rep.marks.1.entry(board).or_insert_with(|| variants::view(project, None, board.and_then(|i| project.boards.get(i)).map(|b| &**b)).unwrap_or_default());
+        let not_fitted = view.not_fitted.clone();
         // The sheet has one R1 for its channels R1.1 and R1.2.
-        let off = if kind == DocKind::Schematic { channel_marks(&self.session.project.active_variant().expect("checked above").not_fitted.clone(), &self.sheet_netlist().drawn_names) } else { Default::default() };
+        let off = if kind == DocKind::Schematic { channel_marks(&not_fitted, &self.sheet_netlist().drawn_names) } else { Default::default() };
         let project = &self.session.project;
         let rect = |r: coppercraft_model::geom::Rect| egui::Rect::from_two_pos(xf.p(r.min), xf.p(r.max));
         match kind {
@@ -241,7 +253,7 @@ impl Shell {
                     let coppercraft_model::sch::Kind::Component(c) = &item.kind else { continue };
                     let mark = match off.get(&c.designator) {
                         Some(mark) => mark,
-                        None if project.fitted(&c.designator) => &LeftOff::None,
+                        None if !not_fitted.contains(&c.designator) => &LeftOff::None,
                         None => &LeftOff::All,
                     };
                     let r = rect(view::component_box(c).inflate(1_270_000));
@@ -260,7 +272,7 @@ impl Shell {
             }
             DocKind::Pcb => {
                 for c in project.boards.get(index).map(|b| b.components.as_slice()).unwrap_or_default() {
-                    if project.fitted(&c.designator) {
+                    if !not_fitted.contains(&c.designator) {
                         continue;
                     }
                     let r = rect(view::footprint_box(c).inflate(254_000));
@@ -311,7 +323,7 @@ impl Shell {
             let mut open = true;
             super::dialog::window(ctx, "Project Hierarchy", super::dialog::Size::Medium).open(&mut open).show(ctx, |ui| {
                 ui.weak("Each sheet under the sheet whose sheet symbol places it");
-                egui::ScrollArea::both().show(ui, |ui| ui.monospace(t));
+                egui::ScrollArea::both().show(ui, |ui| ui.monospace(t.as_str()));
             });
             if !open {
                 self.rep.hierarchy = None;
@@ -360,7 +372,7 @@ impl Shell {
             if let (Some(o), Some(x)) = (params.as_object_mut(), extra.as_object()) {
                 o.extend(x.clone());
             }
-            self.engine("reports.export_csv", params);
+            self.engine_start("reports.export_csv", params);
         }
     }
 
@@ -388,6 +400,7 @@ impl Shell {
     /// Drop the rows of the project as it was.
     pub(super) fn forget_variant_rows(&mut self) {
         self.rep.rows = None;
+        self.rep.marks = Default::default();
     }
 
     /// Another project is open: drop the part picked in the old one and what was typed for it.
@@ -419,6 +432,9 @@ impl Shell {
         let project = &self.session.project;
         let r = &mut self.rep;
         r.sel = r.sel.min(project.variants.len().saturating_sub(1));
+        let parts = coppercraft_connect::channels::parts(project);
+        let index = variants::Index::new(&parts);
+        let views: Vec<Variant> = project.variants.iter().map(|v| index.view(project, v, None)).collect();
         super::dialog::window(ctx, "Variant Management", super::dialog::Size::Large).open(&mut open).show(ctx, |ui| {
             ui.weak("Each column is a variant: one build of the design. Set each part Fitted, Not Fitted (DNP) or Alternate (other parameters or another part). The BOM, pick and place and assembly drawing build the active variant unless an output job names another.");
             ui.horizontal(|ui| {
@@ -463,7 +479,7 @@ impl Shell {
                     for h in ["Designator", "Value", "Footprint"] {
                         ui.strong(h);
                     }
-                    for (i, v) in project.variants.iter().enumerate() {
+                    for (i, v) in views.iter().enumerate() {
                         let t = egui::RichText::new(if v.active { format!("{} *", v.name) } else { v.name.clone() }).strong();
                         if ui.selectable_label(i == r.sel, t).on_hover_text(format!("{} not fitted{}", v.not_fitted.len(), if v.active { ", active" } else { "" })).clicked() {
                             r.sel = i;
@@ -482,7 +498,7 @@ impl Shell {
                         }
                         ui.label(value.as_str());
                         ui.label(fp.as_str());
-                        for (i, v) in project.variants.iter().enumerate() {
+                        for (i, v) in views.iter().enumerate() {
                             let dnp = v.not_fitted.contains(d);
                             let overrides: Vec<&str> = v.overrides.iter().filter(|(x, _)| x == d).map(|(_, q)| q.name.as_str()).collect();
                             let (now, color) = if dnp { ("Not Fitted", red) } else if overrides.is_empty() { ("Fitted", ui.visuals().text_color()) } else { ("Alternate", alt) };
@@ -525,7 +541,7 @@ impl Shell {
                 ui.weak("Click a designator to edit its parameters in the selected variant (Alternate)");
                 return;
             };
-            let v = &project.variants[r.sel];
+            let v = &views[r.sel];
             // The drawn part has the parameters of each channel's part. One picked this frame shows on the next.
             let Some(c) = project.sch_components().map(|(_, c)| c).find(|c| picked.as_ref().is_some_and(|(drawn, of)| *of == d && c.designator == *drawn)) else { return };
             ui.separator();
@@ -599,11 +615,17 @@ mod tests {
     use super::{LeftOff, channel_marks};
 
     #[test]
+    fn another_project_does_not_keep_the_marks_of_the_last() {
+        let mut shell = crate::shell::Shell::new(&egui::Context::default(), None);
+        shell.rep.marks = (shell.session.edits, [(None, Default::default())].into());
+        shell.replace_project_session(coppercraft_engine::session());
+        assert!(shell.rep.marks.1.is_empty());
+    }
+
+    #[test]
     fn a_drawn_part_is_crossed_out_when_every_channel_leaves_it_out() {
         let drawn = [("R1.1", "R1"), ("R1.2", "R1"), ("R2.1", "R2"), ("R2.2", "R2"), ("R3.1", "R3")].map(|(a, b)| (a.to_string(), b.to_string())).into();
         let off = channel_marks(&["R1.1", "R1.2", "R2.2", "C7"].map(String::from), &drawn);
         assert_eq!((&off["R1"], &off["R2"], &off["R3"]), (&LeftOff::All, &LeftOff::Some("R2.2".into()), &LeftOff::None));
-        // Not fitted before its sheet was repeated: not fitted in any channel.
-        assert_eq!(channel_marks(&["R2".to_string()], &drawn)["R2"], LeftOff::All);
     }
 }

@@ -266,7 +266,8 @@ pub struct InteractiveRoute {
     infos: Vec<Info>,
     via_info: Info,
     anchor: Point,
-    fixed: Vec<(usize, Piece)>,
+    /// Fixed copper: layer, width when it was fixed, and the piece.
+    fixed: Vec<(usize, Coord, Piece)>,
     vias: Vec<NewVia>,
     /// Pushes kept by `fix`.
     moved: Pushed,
@@ -390,6 +391,24 @@ impl InteractiveRoute {
         self.width = w.max(1);
         self.opts.width = Some(self.width);
     }
+    /// The via (diameter, hole) later layer changes drop.
+    pub fn set_via(&mut self, via: (Coord, Coord)) {
+        self.via = via;
+        self.opts.via = Some(via);
+        self.via_info = self.ix.world.info(&self.board, ObjectKind::Via, self.net, None, Some(via.1));
+    }
+    /// The net's Width rule on the current layer: smallest, preferred and largest width.
+    pub fn width_limits(&self) -> [Option<Coord>; 3] {
+        let (w, info) = (&self.ix.world, &self.infos[self.layer]);
+        let (min, max) = w.width_range(info);
+        [min, w.width_on(info, self.layer), max]
+    }
+    /// The net's RoutingVias rule: smallest, preferred and largest (diameter, hole).
+    pub fn via_limits(&self) -> [(Option<Coord>, Option<Coord>); 3] {
+        let probe = self.ix.world.info(&self.board, ObjectKind::Via, self.net, None, None);
+        let [min, max] = self.ix.world.via_range(&probe);
+        [min, self.ix.world.preferred_via(&probe).unzip(), max]
+    }
     /// Swap which end of a one-bend head gets the bend (Space while routing), in every mode.
     pub fn flip_corner(&mut self) {
         self.flip = !self.flip;
@@ -408,7 +427,7 @@ impl InteractiveRoute {
     /// Keep the proposed head (a click) and continue from its end.
     pub fn fix(&mut self) {
         let head = std::mem::take(&mut self.head);
-        self.fixed.extend(head.pieces.iter().map(|p| (self.layer, *p)));
+        self.fixed.extend(head.pieces.iter().map(|p| (self.layer, self.width, *p)));
         self.moved.extend(head.moved);
         self.anchor = head.end;
         self.points.insert(head.end);
@@ -455,10 +474,10 @@ impl InteractiveRoute {
     pub fn proposal(&self) -> Proposal {
         let l = |i: usize| self.ix.world.layers[i];
         let mut p = Proposal { net: self.net, tracks: vec![], arcs: vec![], vias: self.vias.clone(), moved: vec![], blocked: self.head.blocked.clone(), reached: self.head.reached, end: self.head.end, layer: l(self.layer) };
-        for (layer, piece) in self.fixed.iter().copied().chain(self.head.pieces.iter().map(|x| (self.layer, *x))) {
+        for (layer, width, piece) in self.fixed.iter().copied().chain(self.head.pieces.iter().map(|x| (self.layer, self.width, *x))) {
             match piece {
-                Piece::Line(a, b) => p.tracks.push(Seg { layer: l(layer), a, b, width: self.width_on(layer) }),
-                Piece::Arc(arc) => p.arcs.push(ArcSeg { layer: l(layer), arc, width: self.width_on(layer) }),
+                Piece::Line(a, b) => p.tracks.push(Seg { layer: l(layer), a, b, width }),
+                Piece::Arc(arc) => p.arcs.push(ArcSeg { layer: l(layer), arc, width }),
             }
         }
         let mut moved = self.moved.clone();
@@ -480,10 +499,6 @@ impl InteractiveRoute {
 
     /// Abandon the route; nothing changes.
     pub fn cancel(self) {}
-
-    fn width_on(&self, _layer: usize) -> Coord {
-        self.width
-    }
 
     fn describe(&self, k: Key, walls: &[Wall]) -> String {
         match k {
@@ -524,15 +539,15 @@ impl InteractiveRoute {
     /// Walls for our own copper: the fixed route, a head path on our layer, and our vias.
     fn own_walls(&self, head: &[Point]) -> Vec<Wall> {
         let mut out = vec![];
-        let mut add = |l: usize, a: Point, b: Point| out.push(Wall { layer: Some(l), shape: Shape::capsule(a, b, self.width_on(l)), info: self.infos[l].clone(), net: self.net });
-        for (l, p) in &self.fixed {
+        let mut add = |l: usize, width: Coord, a: Point, b: Point| out.push(Wall { layer: Some(l), shape: Shape::capsule(a, b, width), info: self.infos[l].clone(), net: self.net });
+        for (l, width, p) in &self.fixed {
             match p {
-                Piece::Line(a, b) => add(*l, *a, *b),
-                Piece::Arc(arc) => arc.flatten(1000).windows(2).for_each(|w| add(*l, w[0], w[1])),
+                Piece::Line(a, b) => add(*l, *width, *a, *b),
+                Piece::Arc(arc) => arc.flatten(1000).windows(2).for_each(|w| add(*l, *width, w[0], w[1])),
             }
         }
         for w in head.windows(2) {
-            add(self.layer, w[0], w[1]);
+            add(self.layer, self.width, w[0], w[1]);
         }
         for v in &self.vias {
             out.push(Wall { layer: None, shape: Shape::capsule(v.at, v.at, v.diameter), info: self.via_info.clone(), net: self.net });
@@ -591,14 +606,14 @@ impl InteractiveRoute {
         let mut ids = std::iter::repeat(Id(u64::MAX));
         changes.apply(&mut board, &mut ids);
         let ix = Index::new(&board);
-        let mut out: Vec<(usize, Piece)> = vec![];
+        let mut out: Vec<(usize, Coord, Piece)> = vec![];
         let mut i = 0;
         while i < self.fixed.len() {
-            let l = self.fixed[i].0;
+            let (l, width) = (self.fixed[i].0, self.fixed[i].1);
             let mut j = i;
             let mut pts = vec![];
-            while j < self.fixed.len() && self.fixed[j].0 == l {
-                let Piece::Line(a, b) = self.fixed[j].1 else { break };
+            while j < self.fixed.len() && (self.fixed[j].0, self.fixed[j].1) == (l, width) {
+                let Piece::Line(a, b) = self.fixed[j].2 else { break };
                 if pts.last() != Some(&a) {
                     pts.push(a);
                 }
@@ -611,7 +626,7 @@ impl InteractiveRoute {
                 continue;
             }
             let none = |_: &Ob| false;
-            let f = Field::new(&ix, l, self.width_on(l), &self.infos[l], self.net, &none, &[]);
+            let f = Field::new(&ix, l, width, &self.infos[l], self.net, &none, &[]);
             // Only gloss a run that is clear as it stands (a stop or ignore head may not be).
             let ok = pts.windows(2).all(|w| f.clear(w[0], w[1]));
             let pts = if !ok {
@@ -631,7 +646,7 @@ impl InteractiveRoute {
             } else {
                 search::gloss(&f, &search::dedup(pts), self.opts.corner)
             };
-            out.extend(pts.windows(2).map(|w| (l, Piece::Line(w[0], w[1]))));
+            out.extend(pts.windows(2).map(|w| (l, width, Piece::Line(w[0], w[1]))));
             i = j;
         }
         self.fixed = out;

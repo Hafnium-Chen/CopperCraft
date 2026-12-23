@@ -63,7 +63,7 @@ fn sch_parts(s: &Session) -> Vec<(String, String, String, bool)> {
     }).collect()
 }
 
-cmd!(PCB_COMPONENT_LINKS, "pcb.component_links", "Component Links", "List how each board part is tied to a schematic part, as Altium's Component Links dialog does. A board part is linked to the schematic part with the same unique id, else with the same designator. `links` has one row per part: `designator`, `schematic` (the linked schematic designator or null), `link` (\"unique_id\", \"designator\" or null), `footprint`, `schematic_footprint` and `status` (\"linked\", \"board only\" or \"schematic only\"). Fix a row with pcb.component_link.set.", edits: false,
+cmd!(PCB_COMPONENT_LINKS, "pcb.component_links", "Component Links", "List how each board part is tied to a schematic part, as the Component Links dialog does. A board part is linked to the schematic part with the same unique id, else with the same designator. `links` has one row per part: `designator`, `schematic` (the linked schematic designator or null), `link` (\"unique_id\", \"designator\" or null), `footprint`, `schematic_footprint` and `status` (\"linked\", \"board only\" or \"schematic only\"). Fix a row with pcb.component_link.set.", edits: false, effect: Reads,
     example: json!({"board": 0}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -103,6 +103,7 @@ cmd!(PCB_COMPONENT_LINK_SET, "pcb.component_link.set", "Link Component", "Tie bo
         let Some(want) = a.schematic.as_deref() else {
             let c = board_mut(s, a.board)?.components.iter_mut().find(|c| c.designator == a.component).ok_or_else(|| Error::Refused(format!("no component {} on the board (update the PCB first)", a.component)))?;
             c.unique_id.clear();
+            c.part.clear();
             return Ok(json!({"component": a.component, "schematic": null}));
         };
         if !board_mut(s, a.board)?.components.iter().any(|c| c.designator == a.component) {
@@ -111,22 +112,24 @@ cmd!(PCB_COMPONENT_LINK_SET, "pcb.component_link.set", "Link Component", "Tie bo
         let Some(existing) = sch_parts(s).into_iter().find(|p| p.0 == want) else {
             return Err(super::channels::no_component(&s.project, want, &format!("no schematic component {want}: use a designator from pcb.component_links")));
         };
+        let key = coppercraft_connect::channels::part_keys(&coppercraft_connect::channels::parts(&s.project)).remove(want).unwrap_or_default();
         if existing.3 {
             // The link names the channel, so only one board part can have it.
             for c in &mut board_mut(s, a.board)?.components {
-                if c.designator == a.component { c.unique_id = existing.1.clone() } else if c.unique_id == existing.1 { c.unique_id.clear() }
+                if c.designator == a.component { (c.unique_id, c.part) = (existing.1.clone(), key.clone()) } else if c.unique_id == existing.1 { c.unique_id.clear(); c.part.clear() }
             }
             return Ok(json!({"component": a.component, "schematic": want, "unique_id": existing.1}));
         }
         let uid = if existing.1.is_empty() { super::sch_audit::unique_letters(s.project.new_id().0) } else { existing.1 };
         edit_sch_parts(s, |c| c.designator == want && c.unique_id != uid, |c| c.unique_id = uid.clone());
-        if let Some(c) = board_mut(s, a.board)?.components.iter_mut().find(|c| c.designator == a.component) { c.unique_id = uid.clone() }
+        if let Some(c) = board_mut(s, a.board)?.components.iter_mut().find(|c| c.designator == a.component) { (c.unique_id, c.part) = (uid.clone(), key) }
         Ok(json!({"component": a.component, "schematic": want, "unique_id": uid}))
     });
 
 /// Designators renamed on the board: a board part the schematic lacks, paired with a schematic
 /// part the board lacks (matched by link, else by footprint and pad nets), as (schematic, board).
-/// Parts of a repeated sheet go by their channel's name on both sides.
+/// Parts of a repeated sheet go by their channel's name on both sides. A sheet that is used once
+/// again has plain names, so a board part left from one of its channels (R1.2) is no new name for R1.
 pub(crate) fn board_renames(s: &Session, b: &pcb::Board) -> Vec<(String, String)> {
     let mut sch_parts: Vec<sch::Component> = vec![];
     let design = coppercraft_connect::channels::parts(&s.project);
@@ -136,6 +139,7 @@ pub(crate) fn board_renames(s: &Session, b: &pcb::Board) -> Vec<(String, String)
         }
     }
     let netlist = coppercraft_connect::netlist(&s.project);
+    let channels = design.drawn_names();
     let on_board = |d: &str| b.components.iter().any(|c| c.designator == d);
     let mut free: Vec<&sch::Component> = sch_parts.iter().filter(|c| !on_board(&c.designator)).collect();
     let mut renames: Vec<(String, String)> = vec![];
@@ -145,7 +149,12 @@ pub(crate) fn board_renames(s: &Session, b: &pcb::Board) -> Vec<(String, String)
         let linked = free.iter().position(|p| !c.unique_id.is_empty() && p.unique_id == c.unique_id);
         let found = linked.or_else(|| free.iter().position(|p| p.footprints.first() == Some(&c.footprint.name) && nets.values().any(Option::is_some) && same_nets(p)));
         if let Some(k) = found {
-            renames.push((free.remove(k).designator.clone(), c.designator.clone()));
+            let from = free.remove(k).designator.clone();
+            let left_over = coppercraft_connect::channels::linked_item(&c.unique_id).is_some() && !channels.contains_key(&from);
+            let to = if left_over { super::channels::without_channel(&c.designator) } else { &c.designator };
+            if to != from {
+                renames.push((from, to.to_string()));
+            }
         }
     }
     renames
@@ -188,11 +197,30 @@ cmd!(SCH_UPDATE_FROM_PCB, "sch.update_from_pcb", "Update Schematics in Project",
         }
         let first = |c: &pcb::Component| names.get(&c.designator).is_none_or(|d| channels[d][0].id == c.id);
 
-        // 2. Footprints swapped on the board.
+        // 2. Footprints swapped on the board. The sheet names one, and records the library part
+        // it is from: others can have the same name and different pads.
+        let names: std::collections::HashSet<String> = b.components.iter().map(|c| c.footprint.name.to_lowercase()).collect();
+        let library: HashMap<String, Vec<coppercraft_parts::Part>> = super::footprint::by_name(s, |n| names.contains(n)).into_iter().map(|(n, v)| (n, v.into_iter().cloned().collect())).collect();
         for c in b.components.iter().filter(|c| first(c)) {
             let drawn = drawn(&c.designator);
             if let Some(other) = channels.get(&drawn).and_then(|all| all.iter().find(|o| o.footprint.name != c.footprint.name)) {
                 warnings.push(format!("{} has footprint {} on the board but {} has {}: they are channels of one part, {drawn}, so give them the same footprint first", c.designator, c.footprint.name, other.designator, other.footprint.name));
+                continue;
+            }
+            let all: Vec<&pcb::Component> = channels.get(&drawn).cloned().unwrap_or_else(|| vec![c]);
+            let fits = |p: &coppercraft_parts::Part| all.iter().all(|c| !super::libsync::pads_differ(&b, c, p));
+            let Some(sc) = s.project.sch_components().map(|(_, sc)| sc).find(|sc| sc.designator == drawn).cloned() else { continue };
+            let own = s.library.get(&sc.lib_ref).cloned();
+            let named = library.get(&c.footprint.name.to_lowercase()).map_or(&[][..], Vec::as_slice);
+            let from = named.iter().find(|p| own.as_ref().is_some_and(|o| o.id == p.id) && fits(p)).or_else(|| named.iter().rev().find(|p| fits(p)));
+            if sc.footprints.first() == Some(&c.footprint.name) {
+                let Some(land) = super::choosefp::land(s, &sc).filter(|p| !fits(p)).cloned() else { continue };
+                if let Some(from) = from {
+                    edit_sch_parts(s, |sc| sc.designator == drawn, |sc| super::choosefp::record(sc, from, own.as_ref()));
+                    changes.push(change("Change Footprint", drawn, format!("{0} of {1} to {0} of {2}, which has other pads", c.footprint.name, land.id, from.id)));
+                } else if super::footprint::by_pads(&named.iter().collect::<Vec<_>>()).len() > 1 {
+                    warnings.push(format!("{} has footprint {} on the board, but with the pads of no library part (they were edited there, or its channels differ), so the schematic keeps the one of {}: pcb.tools.update_footprint_from_library {{\"board\": {}, \"designators\": [\"{}\"]}} gives the board that one", c.designator, c.footprint.name, land.id, a.board, c.designator));
+                }
                 continue;
             }
             let mut was = None;
@@ -200,6 +228,7 @@ cmd!(SCH_UPDATE_FROM_PCB, "sch.update_from_pcb", "Update Schematics in Project",
                 was = was.take().or(sc.footprints.first().cloned());
                 sc.footprints.retain(|f| *f != c.footprint.name);
                 sc.footprints.insert(0, c.footprint.name.clone());
+                if let Some(from) = from { super::choosefp::record(sc, from, own.as_ref()) }
             });
             if let Some(w) = was {
                 changes.push(change("Change Footprint", drawn, format!("{w} to {}", c.footprint.name)));
@@ -298,6 +327,11 @@ cmd!(SCH_UPDATE_FROM_PCB, "sch.update_from_pcb", "Update Schematics in Project",
                 changes.push(change("Swap Pins", format!("{drawn}.{spot} and {drawn}.{new}"), format!("{} and {}", name(spot), name(new))));
             }
         }
+        // A board saved before its parts had keys gets them, now that the names agree.
+        if b.components.iter().any(|c| c.part.is_empty()) {
+            let project = s.project.clone();
+            coppercraft_connect::channels::key_board(&coppercraft_connect::channels::parts(&project), board_mut(s, a.board)?);
+        }
         Ok(json!({"changes": changes, "warnings": warnings}))
     });
 
@@ -323,7 +357,7 @@ mod tests {
     use serde_json::json;
 
     fn session() -> Session {
-        let mut s = Session::new(Project::new("t"));
+        let mut s = crate::session_with(Project::new("t"));
         s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
         for (d, x) in [("R1", 1000), ("R2", 2000)] {
             s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": [format!("{x}mil"), "1000mil"], "designator": d})).unwrap();

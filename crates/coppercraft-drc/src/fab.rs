@@ -46,19 +46,19 @@ impl Ctx<'_> {
     /// Copper of any kind inside a keepout region of its layer (or of the all-layer KeepOut layer).
     fn keepouts(&mut self, board: &Board) {
         let mut zones: Vec<(Vec<usize>, Geo, ItemRef, Option<String>)> = vec![];
-        let mut add = |cx: &Self, item: &Item, xf: Xf, comp: Option<&Component>| {
+        let mut add = |cx: &Self, item: &Item, xf: Place, comp: Option<&Component>| {
             let pcb::Kind::Region { layer, polygon, kind: RegionKind::KeepOut } = &item.kind else { return };
-            let layers = if *layer == Layer::KeepOut { (0..cx.n()).collect() } else { cx.targets(*layer, xf.mirror()) };
+            let layers = if *layer == Layer::KeepOut { (0..cx.copper.count()).collect() } else { cx.copper.targets(*layer, xf.mirror()) };
             let ring: Vec<Point> = polygon.outline.iter().map(|p| xf.p(*p)).collect();
             let key = comp.map_or(ItemRef::Item(item.id), |c| ItemRef::Part { designator: c.designator.clone(), id: item.id });
             zones.push((layers, Geo::polygon(vec![ring]), key, comp.map(|c| c.designator.clone())));
         };
         for item in &board.items {
-            add(self, item, Xf(None), None);
+            add(self, item, Place::FREE, None);
         }
         for comp in &board.components {
             for item in &comp.footprint.items {
-                add(self, item, Xf(Some(comp.placement.xf())), Some(comp));
+                add(self, item, Place::of(comp), Some(comp));
             }
         }
         let mut seen: HashSet<(ItemRef, ItemRef)> = HashSet::new();
@@ -82,7 +82,7 @@ impl Ctx<'_> {
     pub(crate) fn layer_label(&self, p: usize) -> String {
         if p == 0 {
             "Top Layer".into()
-        } else if p + 1 == self.n() {
+        } else if p + 1 == self.copper.count() {
             "Bottom Layer".into()
         } else {
             format!("Mid-Layer {p}")
@@ -97,7 +97,7 @@ impl Ctx<'_> {
             .iter()
             .filter_map(|c| {
                 let ring = courtyard(c)?;
-                let info = Info { kind: ObjectKind::Component, net: None, classes: vec![], component: Some(c.designator.clone()), footprint: Some(c.footprint.name.clone()), layer: Some(if c.placement.mirror { "Bottom Layer" } else { "Top Layer" }.into()), polygon: None, name: None, hole: None };
+                let info = Info::part(board, c);
                 Some((usize::from(c.placement.mirror), Geo::polygon(vec![ring]), info))
             })
             .collect();
@@ -188,13 +188,13 @@ mod tests {
     use super::*;
 
     fn pad(name: &str, at: Point) -> Item {
-        let pad = Pad { name: name.into(), at, angle: 0.0, layer: Layer::Copper(0), shape: PadShape::Rect, size: pt(mm(1.0), mm(1.0)), bottom: None, expansion: Default::default(), hole: None, net: None };
+        let pad = Pad { name: name.into(), at, angle: 0.0, layer: Layer::Copper(0), shape: PadShape::Rect, size: pt(mm(1.0), mm(1.0)), bottom: None, mid: None, expansion: Default::default(), hole: None, net: None };
         Item { id: Id(1), origin: None, net: None, kind: pcb::Kind::Pad(pad) }
     }
 
     fn part(designator: &str, at: Point, items: Vec<Item>) -> Component {
         let footprint = Footprint { name: "X".into(), description: String::new(), items, bodies: vec![] };
-        Component { id: Id(0), origin: None, designator: designator.into(), placement: coppercraft_model::geom::BoardPlacement { at, rotation: 0.0, mirror: false }, footprint, params: vec![], unique_id: String::new(), locked: false }
+        Component { part: Default::default(), id: Id(0), origin: None, designator: designator.into(), placement: coppercraft_model::geom::BoardPlacement { at, rotation: 0.0, mirror: false }, footprint, params: vec![], unique_id: String::new(), locked: false }
     }
 
     fn square(c: Point, half: Coord) -> Vec<Point> {

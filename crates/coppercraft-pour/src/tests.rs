@@ -1,10 +1,10 @@
 use super::*;
 use coppercraft_geom::{pt, segment_distance};
-use coppercraft_model::pcb::{Item, NetId, Pour, Text, TextFont};
+use coppercraft_model::pcb::{Item, NetId, Pour, RegionKind, Text, TextFont};
 use crate::flat::Geo;
 
 fn led() -> Board {
-    let mut s = coppercraft_engine::Session::default();
+    let mut s = coppercraft_engine::session();
     s.run_script(&serde_json::from_str(include_str!("../../../examples/led-board/design.json")).unwrap()).unwrap();
     (*s.project.boards[0]).clone()
 }
@@ -25,7 +25,7 @@ fn track(b: &mut Board, layer: Layer, net: Option<NetId>, a: Point, c: Point, wi
     b.items.push(Item { id, origin: None, net, kind: Kind::Track { layer, a, b: c, width } }.into());
 }
 
-fn fill_of(b: &Board, id: Id) -> &[Polygon] {
+fn stored(b: &Board, id: Id) -> &[Polygon] {
     match &b.items.iter().find(|i| i.id == id).unwrap().kind {
         Kind::Pour(p) => &p.fill,
         _ => unreachable!(),
@@ -79,7 +79,7 @@ fn gnd_pour_on_led_board() {
     let mut b = led();
     let gnd = b.net("GND").unwrap();
     let vin = b.net("VIN").unwrap();
-    let layers = flat::copper_layers(&b);
+    let layers = Copper::of(&b).0;
     let bottom = *layers.last().unwrap();
     let id = add_pour(&mut b, bottom, Some(gnd), pt(mm(-1.0), mm(-1.0)), pt(mm(26.0), mm(16.0)));
     // A VIN ring on the bottom fences in a patch of fill with no GND copper: an island.
@@ -92,7 +92,7 @@ fn gnd_pour_on_led_board() {
 
     let s = Settings::from_board(&b);
     repour_all_with(&mut b, &s).unwrap();
-    let fill = fill_of(&b, id).to_vec();
+    let fill = stored(&b, id).to_vec();
     assert!(!fill.is_empty());
     assert!(!inside(&fill, island), "the fenced-in island is removed");
 
@@ -153,7 +153,7 @@ fn gnd_pour_on_led_board() {
     let mut b2 = b.clone();
     let keep = Settings { remove_islands: false, ..s.clone() };
     repour(&mut b2, id, &keep).unwrap();
-    assert!(inside(fill_of(&b2, id), island));
+    assert!(inside(stored(&b2, id), island));
 }
 
 fn to_mm2(nm2: f64) -> f64 {
@@ -194,7 +194,7 @@ fn earlier_pour_is_an_obstacle_and_errors_name_the_fix() {
         p.remove_islands = false;
     }
     repour_all(&mut b).unwrap();
-    let (f1, f2) = (fill_of(&b, first).to_vec(), fill_of(&b, second).to_vec());
+    let (f1, f2) = (stored(&b, first).to_vec(), stored(&b, second).to_vec());
     assert!(inside(&f1, pt(mm(2.0), mm(2.0))) && !inside(&f2, pt(mm(2.0), mm(2.0))));
     assert!(inside(&f2, pt(mm(8.0), mm(8.0))));
     assert!(!inside(&f2, pt(mm(5.1), mm(2.0))), "clearance around the first pour");
@@ -207,13 +207,13 @@ fn svg_dump() {
     let Ok(path) = std::env::var("COPPERCRAFT_POUR_SVG") else { return };
     let mut b = led();
     let gnd = b.net("GND");
-    let bottom = *flat::copper_layers(&b).last().unwrap();
+    let bottom = *Copper::of(&b).0.last().unwrap();
     let id = add_pour(&mut b, bottom, gnd, pt(mm(-1.0), mm(-1.0)), pt(mm(26.0), mm(16.0)));
     repour_all(&mut b).unwrap();
     let cu = flat::flatten(&b, 5000);
     let y = |v: Coord| (mm(15.0) - v) as f64 / 1e4;
     let mut svg = String::from("<svg xmlns='http://www.w3.org/2000/svg' viewBox='-10 -10 2520 1520' width='1260' height='760'><rect x='-10' y='-10' width='2520' height='1520' fill='#111'/>");
-    for g in fill_of(&b, id) {
+    for g in stored(&b, id) {
         svg += "<path fill='#3a6' fill-rule='evenodd' d='";
         for r in std::iter::once(&g.outline).chain(&g.holes) {
             for (i, p) in r.iter().enumerate() {
@@ -246,10 +246,450 @@ fn the_box_round_outline_text_on_copper_covers_what_is_drawn() {
         b.items.push(Item { id, origin: None, net: None, kind: Kind::Text(Text { layer: Layer::Copper(0), at: pt(0, 0), text: text.into(), height, stroke: 0, angle: 0.0, mirror: false, font }) }.into());
         let cu = crate::flat::flatten(&b, 100);
         let (lo, hi) = cu.iter().map(|c| c.geo.bounds()).reduce(|a, c| (pt(a.0.x.min(c.0.x), a.0.y.min(c.0.y)), pt(a.1.x.max(c.1.x), a.1.y.max(c.1.y)))).unwrap();
-        let drawn = coppercraft_gerber::ttf::outlines(text, "JetBrains Mono", false, false, height, false);
+        let drawn = coppercraft_shapes::ttf::outlines(text, "JetBrains Mono", false, false, height, false);
         assert!(!drawn.is_empty());
         for p in drawn.iter().flat_map(|g| &g.outline) {
             assert!(p.x >= lo.x && p.x <= hi.x && p.y >= lo.y && p.y <= hi.y, "{text}: {p:?} is outside {lo:?} {hi:?}");
         }
+    }
+}
+
+/// Two copper layers of tracks, vias and pads, with four overlapping pours on each.
+fn busy() -> (Board, Vec<Id>) {
+    let mut b = plain();
+    b.nets = ["GND", "VIN", "SIG"].map(|n| coppercraft_model::pcb::Net { name: n.into() }).into();
+    let net = |i: i64| Some(NetId((i % 3) as u32));
+    for i in 0..12 {
+        for layer in [Layer::Copper(0), Layer::Copper(1)] {
+            track(&mut b, layer, net(i), pt(mm(3.0) + mm(3.0) * i, mm(4.0)), pt(mm(5.0) + mm(2.0) * i, mm(30.0)), mm(0.3));
+        }
+        let id = next_id(&b);
+        b.items.push(Item { id, origin: None, net: net(i + 1), kind: Kind::Via(coppercraft_model::pcb::Via { at: pt(mm(4.0) + mm(3.0) * i, mm(33.0)), diameter: mm(0.8), hole: mm(0.4), from: Layer::Copper(0), to: Layer::Copper(1) }) }.into());
+    }
+    let mut ids = vec![];
+    for n in 0..8i64 {
+        let x = mm(8.0) * (n / 2);
+        let id = add_pour(&mut b, Layer::Copper((n % 2) as u8), net(n / 2), pt(mm(1.0) + x, mm(1.0)), pt(mm(14.0) + x, mm(36.0)));
+        if let Kind::Pour(p) = &mut b.items.iter_mut().find(|i| i.id == id).unwrap().kind {
+            // Not the item order, so pouring in the wrong order would show.
+            p.order = 7 - n as u32;
+        }
+        ids.push(id);
+    }
+    (b, ids)
+}
+
+/// Every pour's hash and fill.
+fn poured(b: &Board) -> Vec<(Id, u64, Vec<Polygon>)> {
+    b.items.iter().filter_map(|i| match &i.kind { Kind::Pour(p) => Some((i.id, p.poured, p.fill.to_vec())), _ => None }).collect()
+}
+
+#[test]
+fn pouring_together_gives_what_pouring_one_at_a_time_gives_at_any_thread_count() {
+    let (b, _) = busy();
+    let s = Settings::from_board(&b);
+    let mut one = b.clone();
+    for id in pour_ids(&b) {
+        // By the slow way round: a fresh fill, stored, then hashed from the whole board.
+        let fill = pour(&one, id, &s).unwrap();
+        assert!(!fill.is_empty());
+        if let Kind::Pour(p) = &mut one.items.iter_mut().find(|i| i.id == id).unwrap().kind {
+            p.fill = fill.into();
+        }
+        restamp(&mut one, &[id]);
+    }
+    for threads in [1, 2, 7] {
+        let mut many = b.clone();
+        assert_eq!(repour_on(&mut many, &pour_ids(&b), &s, false, threads).unwrap(), pour_ids(&b));
+        assert!(poured(&many) == poured(&one), "{threads} threads gave other fills");
+        assert_eq!(stale(&many), []);
+        // Over fills that are already there, too.
+        repour_on(&mut many, &pour_ids(&b), &s, false, threads).unwrap();
+        assert!(poured(&many) == poured(&one), "{threads} threads gave other fills the second time");
+    }
+}
+
+#[test]
+fn repouring_what_changed_gives_what_repouring_all_gives() {
+    let (mut b, ids) = busy();
+    let s = Settings::from_board(&b);
+    repour_all(&mut b).unwrap();
+    assert_eq!(repour_changed(&mut b, &ids, &s).unwrap(), []);
+    track(&mut b, Layer::Copper(0), Some(NetId(2)), pt(mm(2.0), mm(15.0)), pt(mm(20.0), mm(15.0)), mm(0.5));
+    let mut all = b.clone();
+    repour_all(&mut all).unwrap();
+    let done = repour_changed(&mut b, &ids, &s).unwrap();
+    assert!(!done.is_empty() && done.iter().all(|id| ids.iter().position(|i| i == id).unwrap() % 2 == 0), "only the edited layer's pours: {done:?}");
+    assert!(poured(&b) == poured(&all));
+}
+
+#[test]
+fn a_repour_that_fails_changes_nothing() {
+    let (mut b, ids) = busy();
+    let s = Settings::from_board(&b);
+    let was = b.clone();
+    assert_eq!(repour_many(&mut b, &[ids[0], Id(9999)], &s), Err(Error::NoPour(Id(9999))));
+    assert!(poured(&b) == poured(&was));
+}
+
+#[test]
+fn the_island_check_agrees_with_a_full_overlap() {
+    use i_overlay::i_float::int::point::IntPoint;
+    let sq = |x: i64, y: i64, r: i64, ccw: bool| {
+        let mut c: Contour = [(-r, -r), (r, -r), (r, r), (-r, r)].map(|(a, b)| IntPoint::new(x + a, y + b)).into();
+        if !ccw {
+            c.reverse();
+        }
+        c
+    };
+    // A frame, a square on its own, and one that only touches; the frame's middle is its hole.
+    let own = vec![sq(0, 0, 1000, true), sq(0, 0, 800, false), sq(5000, 0, 100, true)];
+    let all = geo::union(&own);
+    let pieces = geo::Pieces::new(own);
+    for (what, shape, want) in [
+        ("in the hole", vec![sq(0, 0, 300, true)], false),
+        ("across the frame", vec![sq(900, 0, 300, true)], true),
+        ("inside the frame's copper", vec![sq(900, 0, 50, true)], true),
+        ("round the square", vec![sq(5000, 0, 500, true)], true),
+        ("round the square, with a hole for it", vec![sq(5000, 0, 500, true), sq(5000, 0, 200, false)], false),
+        ("touching the square's edge", vec![sq(5200, 0, 100, true)], false),
+        ("inside the square", vec![sq(5010, 10, 20, true)], true),
+        ("far away", vec![sq(9000, 9000, 100, true)], false),
+    ] {
+        assert_eq!(pieces.overlap(&shape), want, "{what}");
+        assert_eq!(geo::overlaps(&shape, &all), want, "{what}, in full");
+    }
+}
+
+/// Every kind of edit that can change a fill, copper on the pour's layer or not: refilling only
+/// what changed gives the fills and hashes of refilling everything.
+#[test]
+fn every_edit_that_changes_a_fill_refills_it() {
+    use coppercraft_geom::BoardPlacement;
+    use coppercraft_model::pcb::{Footprint, NetClass, Pad, PadShape};
+    let (mut b, ids) = busy();
+    let c = [pt(0, 0), pt(mm(42.0), 0), pt(mm(42.0), mm(38.0)), pt(0, mm(38.0))];
+    let ring = |c: [Point; 4]| (0..4).map(|i| Edge::Line { a: c[i], b: c[(i + 1) % 4] }).collect::<Vec<_>>();
+    b.outline = ring(c);
+    let square = |x: f64, y: f64| [pt(mm(x), mm(y)), pt(mm(x + 2.0), mm(y)), pt(mm(x + 2.0), mm(y + 2.0)), pt(mm(x), mm(y + 2.0))];
+    let through = |net| Kind::Pad(Pad { name: "1".into(), at: pt(0, 0), angle: 0.0, layer: Layer::MultiLayer, shape: PadShape::Round, size: pt(mm(1.6), mm(1.6)), bottom: None, mid: None, expansion: Default::default(), hole: Some(coppercraft_model::pcb::Hole { diameter: mm(0.8), slot: None, plated: true }), net: Some(net) });
+    let id = next_id(&b);
+    // On GND inside the GND pours, so it has thermal reliefs.
+    let footprint = Footprint { name: "F".into(), description: String::new(), items: vec![Item { id: Id(1), origin: None, net: Some(NetId(0)), kind: through(NetId(0)) }], bodies: vec![] };
+    b.components.push(Component { id, origin: None, designator: "J1".into(), placement: BoardPlacement { at: pt(mm(9.0), mm(20.0)), rotation: 0.0, mirror: false }, footprint, params: vec![], unique_id: "u".into(), part: String::new(), locked: false }.into());
+    b.classes = vec![NetClass { name: "Power".into(), nets: vec!["VIN".into()] }];
+    let mut r = Rule::new(RuleKind::PolygonConnect, "Power joins directly", 1);
+    r.set_scope1("InNetClass('Power')");
+    r.set("CONNECTSTYLE", "Direct");
+    b.rules.push(r);
+    repour_all(&mut b).unwrap();
+    assert_eq!(stale(&b), []);
+
+    fn pour_mut(b: &mut Board, id: Id) -> &mut Pour {
+        match &mut b.items.iter_mut().find(|i| i.id == id).unwrap().kind { Kind::Pour(p) => p, _ => unreachable!() }
+    }
+    fn via(b: &mut Board) -> &mut Item {
+        b.items.iter_mut().find(|i| matches!(i.kind, Kind::Via(_))).unwrap()
+    }
+    let first = ids[0];
+    let edits: Vec<(&str, Box<dyn Fn(&mut Board)>)> = vec![
+        ("clearance rule", Box::new(|b| {
+            let mut r = Rule::new(RuleKind::Clearance, "Wide", 1);
+            r.set("GAP", "0.5mm");
+            b.rules.push(r);
+        })),
+        ("connect rule", Box::new(|b| b.rules[0].set("CONNECTSTYLE", "NoConnect"))),
+        ("connect rule's scope", Box::new(|b| b.rules[0].set_scope1("InComponent('J1')"))),
+        ("net class", Box::new(|b| b.classes[0].nets.push("GND".into()))),
+        ("net of a via", Box::new(|b| { let it = via(b); it.net = Some(NetId((it.net.unwrap().0 + 1) % 3)); })),
+        ("net of a pour", Box::new(move |b| pour_mut(b, first).net = Some(NetId(2)))),
+        ("via moved", Box::new(|b| if let Kind::Via(v) = &mut via(b).kind { v.at.y -= mm(3.0) })),
+        ("through pad moved with its part", Box::new(|b| b.components[0].placement.at.y += mm(2.0))),
+        ("pad on another net", Box::new(|b| {
+            let it = &mut b.components[0].footprint.items[0];
+            it.net = Some(NetId(1));
+            if let Kind::Pad(p) = &mut it.kind { p.net = Some(NetId(1)) }
+        })),
+        ("board outline", Box::new(move |b| b.outline = ring([pt(mm(3.0), mm(3.0)), c[1], c[2], c[3]]))),
+        ("board cutout", Box::new(move |b| b.cutouts.push(ring(square(5.0, 10.0))))),
+        ("cutout in a footprint", Box::new(move |b| {
+            let kind = Kind::Region { layer: Layer::Copper(0), polygon: Polygon { outline: square(2.0, 3.0).into(), holes: vec![] }, kind: RegionKind::BoardCutout };
+            b.components[0].footprint.items.push(Item { id: Id(2), origin: None, net: None, kind });
+        })),
+        ("pour priority", Box::new(move |b| pour_mut(b, first).order = 0)),
+        ("pour clearance", Box::new(move |b| pour_mut(b, first).settings.clearance = Some(mm(0.6)))),
+        ("pour edge clearance", Box::new(move |b| pour_mut(b, first).settings.edge_clearance = Some(mm(2.0)))),
+        ("pour minimum width", Box::new(move |b| pour_mut(b, first).settings.min_width = Some(mm(2.0)))),
+        ("pour pads", Box::new(move |b| pour_mut(b, first).settings.pads = Some(PourConnect::None))),
+        ("pour vias", Box::new(move |b| pour_mut(b, first).settings.vias = Some(PourConnect::None))),
+        ("pour islands", Box::new(move |b| pour_mut(b, first).remove_islands = false)),
+        ("pour outline", Box::new(move |b| pour_mut(b, first).outline[0].x += mm(1.0))),
+    ];
+    for (what, edit) in edits {
+        let mut some = b.clone();
+        edit(&mut some);
+        let mut all = some.clone();
+        repour_all(&mut all).unwrap();
+        let s = Settings::from_board(&some);
+        let done = repour_changed(&mut some, &ids, &s).unwrap();
+        assert!(!done.is_empty(), "{what}: nothing was refilled");
+        assert!(poured(&some) == poured(&all), "{what}: an old fill is left");
+        assert_eq!(stale(&some), [], "{what}");
+    }
+}
+
+/// A pour that refills takes the pours after it on its layer along, when its new fill is near them.
+#[test]
+fn a_refilled_pour_refills_the_lower_ones_beside_it() {
+    let mut b = plain();
+    let wide = add_pour(&mut b, Layer::Copper(0), Some(NetId(0)), pt(0, 0), pt(mm(20.0), mm(20.0)));
+    let island = add_pour(&mut b, Layer::Copper(0), Some(NetId(1)), pt(mm(5.0), mm(5.0)), pt(mm(15.0), mm(15.0)));
+    for (id, order) in [(wide, 1), (island, 0)] {
+        if let Kind::Pour(p) = &mut b.items.iter_mut().find(|i| i.id == id).unwrap().kind {
+            (p.order, p.remove_islands) = (order, false);
+        }
+    }
+    repour_all(&mut b).unwrap();
+    assert!(!inside(stored(&b, wide), pt(mm(6.0), mm(10.0))));
+    // Only the upper pour's own outline changes; the lower one must fill the room it leaves.
+    if let Kind::Pour(p) = &mut b.items.iter_mut().find(|i| i.id == island).unwrap().kind {
+        p.outline[0].x = mm(10.0);
+        p.outline[3].x = mm(10.0);
+    }
+    let s = Settings::from_board(&b);
+    assert_eq!(repour_changed(&mut b, &[wide, island], &s).unwrap(), [island, wide]);
+    assert!(inside(stored(&b, wide), pt(mm(6.0), mm(10.0))));
+    assert_eq!(stale(&b), []);
+}
+
+/// A fill that came with the design stays as drawn while nothing near it changes, and DRC
+/// reports it as soon as new copper runs into it.
+#[test]
+fn an_imported_fill_is_kept_until_copper_runs_into_it() {
+    let mut b = plain();
+    b.rules.push(Rule::new(RuleKind::ModifiedPolygon, "Unpoured", 1));
+    let ids: Vec<Id> = (0..2).map(|l| add_pour(&mut b, Layer::Copper(l), Some(NetId(0)), pt(0, 0), pt(mm(20.0), mm(20.0)))).collect();
+    // Drawn elsewhere: not what this crate would pour.
+    let drawn = Polygon { outline: vec![pt(mm(1.0), mm(1.0)), pt(mm(19.0), mm(1.0)), pt(mm(10.0), mm(19.0))], holes: vec![] };
+    for it in &mut b.items {
+        if let Kind::Pour(p) = &mut it.kind { p.fill = vec![drawn.clone()].into() }
+    }
+    adopt(&mut b);
+    let s = Settings::from_board(&b);
+    assert_eq!(repour_changed(&mut b, &ids, &s).unwrap(), []);
+    track(&mut b, Layer::Copper(0), Some(NetId(1)), pt(mm(5.0), mm(5.0)), pt(mm(15.0), mm(5.0)), mm(0.3));
+    let told: Vec<_> = coppercraft_drc::check(&b).into_iter().filter(|v| v.kind == coppercraft_drc::Kind::UnpouredPolygon).collect();
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert_eq!(stale(&b), [ids[0]]);
+    assert_eq!(repour_changed(&mut b, &ids, &s).unwrap(), [ids[0]]);
+    assert!(*stored(&b, ids[1]) == [drawn.clone()], "the other layer's fill stays as drawn");
+    // Repour All does refill it.
+    repour_all(&mut b).unwrap();
+    assert!(*stored(&b, ids[1]) != [drawn]);
+}
+
+/// A plane has no pads: a via of another net clears an antipad of the hole plus the clearance on
+/// each side, with no copper ring left inside it, and a via of the plane's net joins through a
+/// thermal relief whose air gap starts 20 mil from the hole. The board has no PlaneClearance or
+/// PlaneConnect rules, so this is also Altium's fallback: 20 mil expansion, 10 mil air gap.
+#[test]
+fn a_plane_clears_whole_antipads_and_relieves_its_own_holes() {
+    use coppercraft_model::pcb::{LayerStack, StackKind, StackLayer, Via};
+    let sl = |layer, kind| StackLayer { layer: Some(layer), name: format!("{layer:?}"), kind, thickness: 35_000, material: String::new(), dielectric_constant: None, ply: None };
+    let mut b = plain();
+    b.stack = LayerStack { layers: vec![sl(Layer::Copper(0), StackKind::Signal), sl(Layer::Plane(0), StackKind::Plane), sl(Layer::Copper(2), StackKind::Signal)] };
+    let id = add_pour(&mut b, Layer::Plane(0), Some(NetId(0)), pt(0, 0), pt(mm(10.0), mm(10.0)));
+    if let Kind::Pour(p) = &mut b.items[0].kind {
+        p.remove_islands = false;
+    }
+    for (at, net) in [(pt(mm(3.0), mm(5.0)), 1), (pt(mm(7.0), mm(5.0)), 0)] {
+        let id = next_id(&b);
+        let v = Via { at, diameter: mm(0.6), hole: mm(0.3), from: Layer::Copper(0), to: Layer::Copper(2) };
+        b.items.push(Item { id, origin: None, net: Some(NetId(net)), kind: Kind::Via(v) }.into());
+    }
+    let s = Settings { min_width: 0, ..Settings::default() };
+    let fill = pour(&b, id, &s).unwrap();
+    // Antipad radius 0.15 + 0.254 = 0.404 mm: no via ring at 0.2 mm, copper again at 0.45 mm.
+    assert!(!inside(&fill, pt(mm(3.0), mm(5.0))) && !inside(&fill, pt(mm(3.2), mm(5.0))), "no pad ring on a plane");
+    assert!(!inside(&fill, pt(mm(3.38), mm(5.0))));
+    assert!(inside(&fill, pt(mm(3.45), mm(5.0))), "the antipad is measured from the hole");
+    // Relief: copper to 0.15 + 0.508 = 0.658 mm, then a 0.254 mm air gap, spokes at 45 degrees.
+    assert!(inside(&fill, pt(mm(7.0) + mm(0.5), mm(5.0))), "the hole's own copper stays");
+    assert!(!inside(&fill, pt(mm(7.0) + mm(0.78), mm(5.0))), "the air gap");
+    assert!(inside(&fill, pt(mm(7.0) + mm(0.55), mm(5.0) + mm(0.55))), "a spoke");
+    assert!(inside(&fill, pt(mm(7.0) + mm(1.0), mm(5.0))));
+}
+
+/// Two reliefs close together: each one's air gap cuts through the other's copper, as Altium's
+/// negative plane images them.
+#[test]
+fn a_relief_gap_cuts_a_neighbouring_relief() {
+    use coppercraft_model::pcb::{LayerStack, StackKind, StackLayer, Via};
+    let sl = |layer, kind| StackLayer { layer: Some(layer), name: format!("{layer:?}"), kind, thickness: 35_000, material: String::new(), dielectric_constant: None, ply: None };
+    let mut b = plain();
+    b.stack = LayerStack { layers: vec![sl(Layer::Copper(0), StackKind::Signal), sl(Layer::Plane(0), StackKind::Plane), sl(Layer::Copper(2), StackKind::Signal)] };
+    let id = add_pour(&mut b, Layer::Plane(0), Some(NetId(0)), pt(0, 0), pt(mm(10.0), mm(10.0)));
+    for x in [mm(4.0), mm(5.0)] {
+        let id = next_id(&b);
+        let v = Via { at: pt(x, mm(5.0)), diameter: mm(0.6), hole: mm(0.3), from: Layer::Copper(0), to: Layer::Copper(2) };
+        b.items.push(Item { id, origin: None, net: Some(NetId(0)), kind: Kind::Via(v) }.into());
+    }
+    let fill = pour(&b, id, &Settings { min_width: 0, ..Settings::default() }).unwrap();
+    // 0.85 mm from the first via is in its air gap (0.658 to 0.912 mm), and 0.15 mm from the second.
+    assert!(!inside(&fill, pt(mm(4.85), mm(5.0))), "the first via's gap clears the second's copper");
+    assert!(inside(&fill, pt(mm(5.0) + mm(0.5), mm(5.0))), "the second via keeps its own copper away from the first");
+}
+
+/// Altium splits a plane with polygons on its layer: a hole in a split joins by the split's net,
+/// even when the plane itself has none.
+#[test]
+fn a_hole_in_a_split_of_a_plane_joins_by_the_split_net() {
+    use coppercraft_model::pcb::{LayerStack, StackKind, StackLayer, Via};
+    let sl = |layer, kind| StackLayer { layer: Some(layer), name: format!("{layer:?}"), kind, thickness: 35_000, material: String::new(), dielectric_constant: None, ply: None };
+    let mut b = plain();
+    b.stack = LayerStack { layers: vec![sl(Layer::Copper(0), StackKind::Signal), sl(Layer::Plane(0), StackKind::Plane), sl(Layer::Copper(2), StackKind::Signal)] };
+    let id = add_pour(&mut b, Layer::Plane(0), None, pt(0, 0), pt(mm(10.0), mm(10.0)));
+    add_pour(&mut b, Layer::Plane(0), Some(NetId(0)), pt(mm(5.0), 0), pt(mm(10.0), mm(10.0)));
+    for (at, net) in [(pt(mm(3.0), mm(5.0)), 0), (pt(mm(7.0), mm(5.0)), 0)] {
+        let id = next_id(&b);
+        let v = Via { at, diameter: mm(0.6), hole: mm(0.3), from: Layer::Copper(0), to: Layer::Copper(2) };
+        b.items.push(Item { id, origin: None, net: Some(NetId(net)), kind: Kind::Via(v) }.into());
+    }
+    let fill = pour(&b, id, &Settings { min_width: 0, ..Settings::default() }).unwrap();
+    // Cleared to 0.404 mm (a relief would leave copper out to 0.658 mm).
+    assert!(!inside(&fill, pt(mm(3.0) + mm(0.3), mm(5.0))) && inside(&fill, pt(mm(3.0) + mm(0.5), mm(5.0))), "outside the split the netless plane clears the via");
+    assert!(inside(&fill, pt(mm(7.0) + mm(0.5), mm(5.0))) && !inside(&fill, pt(mm(7.0) + mm(0.78), mm(5.0))), "inside it the via is relieved");
+}
+
+/// A plane's antipads come from the PlaneClearance rule, so changing the rule makes the plane out
+/// of date, and a repour clears the wider antipad.
+#[test]
+fn a_plane_clearance_rule_change_makes_the_plane_stale() {
+    use coppercraft_model::pcb::{LayerStack, StackKind, StackLayer, Via};
+    let sl = |layer, kind| StackLayer { layer: Some(layer), name: format!("{layer:?}"), kind, thickness: 35_000, material: String::new(), dielectric_constant: None, ply: None };
+    let mut b = plain();
+    b.stack = LayerStack { layers: vec![sl(Layer::Copper(0), StackKind::Signal), sl(Layer::Plane(0), StackKind::Plane), sl(Layer::Copper(2), StackKind::Signal)] };
+    let id = add_pour(&mut b, Layer::Plane(0), Some(NetId(0)), pt(0, 0), pt(mm(10.0), mm(10.0)));
+    let via = next_id(&b);
+    let v = Via { at: pt(mm(5.0), mm(5.0)), diameter: mm(0.6), hole: mm(0.3), from: Layer::Copper(0), to: Layer::Copper(2) };
+    b.items.push(Item { id: via, origin: None, net: Some(NetId(1)), kind: Kind::Via(v) }.into());
+    repour_all(&mut b).unwrap();
+    assert!(stale(&b).is_empty());
+    // 0.15 + 0.254 mm with no rule: copper at 0.5 mm from the hole's centre.
+    assert!(stored(&b, id).iter().any(|p| p.contains(pt(mm(5.5), mm(5.0)))));
+    let mut r = Rule::new(RuleKind::PlaneClearance, "Wide antipads", 1);
+    r.set("CLEARANCE", "0.5mm");
+    b.rules.push(r);
+    assert_eq!(stale(&b), [id]);
+    repour_all(&mut b).unwrap();
+    assert!(!stored(&b, id).iter().any(|p| p.contains(pt(mm(5.5), mm(5.0)))), "0.15 + 0.5 mm is cleared now");
+    assert!(stale(&b).is_empty());
+}
+
+/// DRC measures a plane the way it is made: a via of another net is only its barrel there, so
+/// the antipad that clears the hole is not reported against a pad ring the plane does not have.
+#[test]
+fn a_via_through_a_plane_of_another_net_passes_clearance() {
+    use coppercraft_model::pcb::{LayerStack, StackKind, StackLayer, Via};
+    let sl = |layer, kind| StackLayer { layer: Some(layer), name: format!("{layer:?}"), kind, thickness: 35_000, material: String::new(), dielectric_constant: None, ply: None };
+    let mut b = plain();
+    b.stack = LayerStack { layers: vec![sl(Layer::Copper(0), StackKind::Signal), sl(Layer::Plane(0), StackKind::Plane), sl(Layer::Copper(2), StackKind::Signal)] };
+    add_pour(&mut b, Layer::Plane(0), Some(NetId(0)), pt(0, 0), pt(mm(10.0), mm(10.0)));
+    let id = next_id(&b);
+    let v = Via { at: pt(mm(3.0), mm(5.0)), diameter: mm(0.6), hole: mm(0.3), from: Layer::Copper(0), to: Layer::Copper(2) };
+    b.items.push(Item { id, origin: None, net: Some(NetId(1)), kind: Kind::Via(v) }.into());
+    repour_all(&mut b).unwrap();
+    let found: Vec<_> = coppercraft_drc::check(&b).into_iter().filter(|v| matches!(v.kind, coppercraft_drc::Kind::Clearance | coppercraft_drc::Kind::Short)).collect();
+    assert!(found.is_empty(), "{found:?}");
+}
+
+/// Whoever waits hears each pour by name, and saying "stop" leaves the board as it was.
+#[test]
+fn a_repour_tells_how_far_it_is_and_can_be_stopped() {
+    use coppercraft_model::progress::watch;
+    use std::sync::{Arc, Mutex};
+    let mut b = plain();
+    let ids = [0.0, 6.0].map(|x| add_pour(&mut b, Layer::Copper(0), Some(NetId(0)), pt(mm(x), 0), pt(mm(x + 4.0), mm(10.0))));
+    let (before, s) = (b.clone(), Settings::default());
+    let stopped = watch(Arc::new(|_, done, _| done == 0), || repour_many(&mut b, &ids, &s));
+    assert!(matches!(stopped, Err(Error::Stopped)));
+    assert!(b == before, "a stopped repour changed the board");
+    let heard = Arc::new(Mutex::new(vec![]));
+    let to = heard.clone();
+    watch(Arc::new(move |step, done, total| { to.lock().unwrap().push((step.to_string(), done, total)); true }), || repour_many(&mut b, &ids, &s)).unwrap();
+    let heard = heard.lock().unwrap();
+    assert_eq!(heard.iter().map(|h| (h.1, h.2)).collect::<Vec<_>>(), [(0, 2), (1, 2)]);
+    assert!(heard.iter().all(|h| h.0.starts_with("Pouring ")), "{heard:?}");
+}
+
+/// A 10 mm board with an internal plane between two signal layers, as an Altium import has it.
+fn plane_board() -> Board {
+    use coppercraft_model::pcb::{LayerStack, StackKind, StackLayer};
+    let sl = |layer, kind| StackLayer { layer: Some(layer), name: format!("{layer:?}"), kind, thickness: 35_000, material: String::new(), dielectric_constant: None, ply: None };
+    let mut b = plain();
+    b.stack = LayerStack { layers: vec![sl(Layer::Copper(0), StackKind::Signal), sl(Layer::Plane(0), StackKind::Plane), sl(Layer::Copper(2), StackKind::Signal)] };
+    b
+}
+
+fn add_via(b: &mut Board, x: f64, net: u32) {
+    let v = coppercraft_model::pcb::Via { at: pt(mm(x), mm(5.0)), diameter: mm(0.6), hole: mm(0.3), from: Layer::Copper(0), to: Layer::Copper(2) };
+    let id = next_id(b);
+    b.items.push(Item { id, origin: None, net: Some(NetId(net)), kind: Kind::Via(v) }.into());
+}
+
+/// A split of a plane belongs to its own net whichever pour fills first: the plane around it stays
+/// out of the split and never touches the split net's holes, by relief or directly.
+#[test]
+fn a_split_keeps_the_plane_around_it_off_its_holes_in_either_pour_order() {
+    for (plane_first, direct, x) in [(true, false, 7.0), (true, true, 7.0), (false, false, 7.0), (false, true, 7.0), (true, false, 5.1), (true, true, 5.1), (false, true, 5.1)] {
+        let mut b = plane_board();
+        let plane = add_pour(&mut b, Layer::Plane(0), Some(NetId(0)), pt(0, 0), pt(mm(10.0), mm(10.0)));
+        let split = add_pour(&mut b, Layer::Plane(0), Some(NetId(1)), pt(mm(5.0), 0), pt(mm(10.0), mm(10.0)));
+        for it in b.items.iter_mut() {
+            let first = (it.id == plane) == plane_first;
+            if let Kind::Pour(p) = &mut it.kind {
+                p.order = u32::from(!first) as _;
+                p.remove_islands = false;
+                p.settings.vias = direct.then_some(PourConnect::Direct);
+            }
+        }
+        add_via(&mut b, x, 1);
+        repour_all(&mut b).unwrap();
+        let case = format!("plane first {plane_first}, direct {direct}, via at {x} mm");
+        let at = |id, x: f64| inside(stored(&b, id), pt(mm(x), mm(5.0)));
+        assert!(!at(plane, x + 0.2) && !at(plane, x - 0.2), "plane copper at the split's hole: {case}");
+        assert!(at(plane, 2.0) && !at(plane, 9.0) && at(split, 9.0) && at(split, x + 0.2), "each net fills its own side: {case}");
+        let shorts: Vec<_> = coppercraft_drc::check(&b).into_iter().filter(|v| v.kind == coppercraft_drc::Kind::Short).map(|v| v.message).collect();
+        assert!(shorts.is_empty(), "{case}: {shorts:?}");
+        assert!(stale(&b).is_empty(), "{case}");
+    }
+}
+
+/// A plane rule for a net class reaches a hole through its net's class, so putting the net in
+/// the class makes the plane out of date. A class no plane rule names does not.
+#[test]
+fn a_net_class_change_makes_the_plane_stale() {
+    let class = |name: &str| coppercraft_model::pcb::NetClass { name: name.into(), nets: vec![plain().nets[1].name.clone()] };
+    for (kind, key, value) in [(RuleKind::PlaneClearance, "CLEARANCE", "1mm"), (RuleKind::PlaneConnect, "PLANECONNECTSTYLE", "NoConnect")] {
+        let mut b = plane_board();
+        let connect = kind == RuleKind::PlaneConnect;
+        let id = add_pour(&mut b, Layer::Plane(0), Some(NetId(u32::from(connect))), pt(0, 0), pt(mm(10.0), mm(10.0)));
+        add_via(&mut b, 5.0, 1);
+        let mut r = Rule::new(kind.clone(), "HV", 1);
+        r.set(key, value);
+        r.set("SCOPE1EXPRESSION", "InNetClass('HV')");
+        b.rules.push(r);
+        repour_all(&mut b).unwrap();
+        // 0.6 mm from the hole's centre: past the default antipad, and in a relief's own copper.
+        // 0.35 mm: in the default antipad, and in a relief's own copper.
+        let probe = pt(mm(5.0) + if connect { mm(0.35) } else { mm(0.6) }, mm(5.0));
+        assert!(inside(stored(&b, id), probe), "{kind:?}");
+        b.classes.push(class("Signals"));
+        assert!(stale(&b).is_empty(), "{kind:?}: no plane rule names this class");
+        b.classes.push(class("HV"));
+        assert_eq!(stale(&b), [id], "{kind:?}");
+        repour_all(&mut b).unwrap();
+        assert!(!inside(stored(&b, id), probe), "{kind:?}: the class rule applies now");
+        assert!(stale(&b).is_empty(), "{kind:?}");
     }
 }

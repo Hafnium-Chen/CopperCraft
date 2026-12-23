@@ -72,7 +72,7 @@ pub(crate) fn report(stack: &pcb::LayerStack, p: &ImpedanceProfile) -> Value {
     json!({"name": p.name, "differential": p.differential, "target": p.target, "gap": p.gap, "gap_ratio": p.gap_ratio, "solder_mask": p.solder_mask, "layers": layers})
 }
 
-cmd!(PCB_IMPEDANCE, "pcb.impedance", "Impedance Profiles", "List the board's impedance profiles, each solved on every signal layer: the track `width` (and `gap` for a differential pair) that hits the target, the impedance `z` that width really gives, the structure (microstrip on an outer layer, stripline between two planes), the reference layers and the dielectric height and Dk used. Widths follow the stack: change a dielectric and the numbers change. `profile` picks one. Lengths are in nm.", edits: false,
+cmd!(PCB_IMPEDANCE, "pcb.impedance", "Impedance Profiles", "List the board's impedance profiles, each solved on every signal layer: the track `width` (and `gap` for a differential pair) that hits the target, the impedance `z` that width really gives, the structure (microstrip on an outer layer, stripline between two planes), the reference layers and the dielectric height and Dk used. Widths follow the stack: change a dielectric and the numbers change. `profile` picks one. Lengths are in nm.", edits: false, effect: Reads,
     example: json!({"board": 0}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -222,12 +222,11 @@ cmd!(PCB_IMPEDANCE_DELETE, "pcb.impedance.delete", "Delete Impedance Profile", "
 
 #[cfg(test)]
 mod tests {
-    use crate::Session;
     use serde_json::json;
 
     #[test]
     fn profiles_solve_follow_the_stack_and_save() {
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("pcb.board.add", json!({"name": "B"})).unwrap();
         s.run("pcb.stackup", json!({"board": 0, "layers": 4})).unwrap();
         let e = s.run("pcb.impedance", json!({"board": 0, "profile": "50R"})).unwrap_err().to_string();
@@ -272,7 +271,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("coppercraft-impedance-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         s.run("project.save", json!({"path": dir.join("t.ccprj")})).unwrap();
-        let mut t = Session::default();
+        let mut t = crate::session();
         t.run("project.open", json!({"path": dir.join("t.ccprj")})).unwrap();
         assert_eq!(t.project.boards[0].impedance, s.project.boards[0].impedance);
         assert_eq!(t.project.boards[0].impedance.len(), 2);

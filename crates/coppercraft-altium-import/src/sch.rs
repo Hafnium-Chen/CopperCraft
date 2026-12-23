@@ -94,6 +94,8 @@ impl Frame {
 
 pub(crate) struct Fonts {
     table: Vec<(i64, TextFont)>,
+    /// Which entries are underlined.
+    underlined: Vec<bool>,
     system: i64,
 }
 
@@ -102,6 +104,7 @@ pub(crate) struct Fonts {
 pub(crate) fn fonts(head: Option<&Record>) -> Fonts {
     Fonts {
         system: head.map_or(1, |h| int(h, "SYSTEMFONT").max(1)),
+        underlined: head.map(|h| (1..=int(h, "FONTIDCOUNT")).map(|i| h.get_bool(&format!("UNDERLINE{i}")).unwrap_or(false)).collect()).unwrap_or_default(),
         table: head.map(|h| {
             (1..=int(h, "FONTIDCOUNT"))
                 .map(|i| {
@@ -118,6 +121,10 @@ pub(crate) fn fonts(head: Option<&Record>) -> Fonts {
 impl Fonts {
     fn entry(&self, r: &Record) -> Option<&(i64, TextFont)> {
         self.table.get(int(r, "FONTID").max(1) as usize - 1)
+    }
+
+    fn underlined(&self, r: &Record) -> bool {
+        self.underlined.get(int(r, "FONTID").max(1) as usize - 1).copied().unwrap_or(false)
     }
 
     /// Text height for font `FONTID`: Altium sizes are points at 10 mil a unit, about 10 mil a point.
@@ -232,12 +239,12 @@ const SHEETS: [(i64, i64); 18] = [
 /// leaves out a flag that is off) just Altium's border, or plain paper when BORDERON is off too, as
 /// the sheet's own template graphics are imported as items.
 fn template(head: Option<&Record>) -> String {
-    let Some(h) = head else { return "Altium Border".into() };
+    let Some(h) = head else { return "Edge Border".into() };
     let on = |k| h.get_bool(k) == Some(true);
     if on("TITLEBLOCKON") {
         "Standard".into()
     } else if on("BORDERON") {
-        "Altium Border".into()
+        "Edge Border".into()
     } else {
         "None".into()
     }
@@ -264,14 +271,18 @@ fn sheet_frame(head: Option<&Record>) -> coppercraft_model::sch::SheetFrame {
         x_zones: int(h, "CUSTOMXZONES").clamp(0, 99) as u32,
         y_zones: int(h, "CUSTOMYZONES").clamp(0, 99) as u32,
         margin: mil(int(h, "CUSTOMMARGINWIDTH").max(0) as f64 * 10.0),
-        border_color: None,
+        ..Default::default()
     }
 }
 
 /// Bumped when the importer starts keeping something write-back would otherwise remove or move
 /// (1: a sheet's pictures, `=CurrentDate` and `=CurrentTime`; a board's courtyards on Mechanical
-/// 15 and 16, which change places when a part is on the bottom).
-pub(crate) const IMPORT_REV: u32 = 1;
+/// 15 and 16, which change places when a part is on the bottom; 2: see [`LOOKS_REV`]).
+pub(crate) const IMPORT_REV: u32 = 2;
+/// The [`IMPORT_REV`] from which a net label's justification, a port's fill and name colour, a
+/// text frame's underline, and whether a note is collapsed are read, and a note's box colours are
+/// in its frame style. An older sheet still writes back: see `writeback::older`.
+pub(crate) const LOOKS_REV: u32 = 2;
 
 /// Altium's special strings: a text that is `=Name` shows the sheet's parameter Name, else the
 /// project's (names in any case), or `*` when there is none, as Altium does.
@@ -293,6 +304,16 @@ fn text_frame(r: &Record, fonts: &Fonts) -> Text {
     Text { at: pt(a.x.min(b.x), a.y.max(b.y)), text: text(r, "TEXT").replace("~1", "\n"), size: fonts.size(r), angle: 0.0, justify: Justify::TopLeft, font: fonts.font(r) }
 }
 
+/// The colour a record names under `key`, unless it is the `usual` one.
+fn own_colour(r: &Record, key: &str, usual: i64) -> Option<u32> {
+    r.get_i64(key).filter(|&n| n != usual).map(rgb)
+}
+
+/// A port's border and fill. Altium fills every port, and writes no ISSOLID on one.
+pub(crate) fn port_style(r: &Record) -> Style {
+    Style { fill: own_colour(r, "AREACOLOR", crate::writeback::PORT_FILL), ..style_of(r, false) }
+}
+
 fn regular_port(r: &Record, fonts: &Fonts) -> Port {
     Port {
         at: at(r),
@@ -304,6 +325,7 @@ fn regular_port(r: &Record, fonts: &Fonts) -> Port {
         font: fonts.nth(r.get_i64("TEXTFONTID").or_else(|| r.get_i64("FONTID")).unwrap_or(0)),
         style: [PortStyle::None, PortStyle::Left, PortStyle::Right, PortStyle::LeftRight][(int(r, "STYLE").rem_euclid(4)) as usize],
         align: PortAlign::from_code(int(r, "ALIGNMENT")),
+        text_color: own_colour(r, "TEXTCOLOR", crate::writeback::PORT_LINE),
     }
 }
 
@@ -320,8 +342,9 @@ pub fn sheet(project: &mut Project, d: &SchDoc, file: &str, warnings: &mut Vec<S
     let size = sheet_size(head);
     let name = file.trim_end_matches(".SchDoc").trim_end_matches(".schdoc").to_string();
     let system_font = fonts.nth(0);
-    let mut sh = Sheet { id: id(project), name, file: file.into(), size, items: vec![], params: vec![], template: template(head), system_font, frame: sheet_frame(head), port_xrefs: false, imported: IMPORT_REV };
+    let mut sh = Sheet { id: id(project), name, file: file.into(), size, items: vec![], params: vec![], template: template(head), system_font, frame: sheet_frame(head), port_xrefs: false, imported: IMPORT_REV, guides: vec![], device_items: Default::default() };
     let mut skipped = 0;
+    let mut masks_off = 0;
     let mut linked = 0;
     let pictures = d.compound.stream("/Storage").map(pictures::storage).unwrap_or_default();
     let mut templates = vec![];
@@ -342,7 +365,7 @@ pub fn sheet(project: &mut Project, d: &SchDoc, file: &str, warnings: &mut Vec<S
             Some(T::BusEntry) => Kind::BusEntry { a: at(r), b: corner(r) },
             Some(T::Junction) => Kind::Junction { at: at(r) },
             Some(T::NoErc) => Kind::NoErc { at: at(r), violation: None },
-            Some(T::NetLabel) => Kind::NetLabel(Label { at: at(r), text: text(r, "TEXT"), angle: int(r, "ORIENTATION") as f64 * 90.0, size: fonts.size(r), font: fonts.font(r) }),
+            Some(T::NetLabel) => Kind::NetLabel(Label { at: at(r), text: text(r, "TEXT"), angle: int(r, "ORIENTATION") as f64 * 90.0, size: fonts.size(r), justify: justify(int(r, "JUSTIFICATION")), font: fonts.font(r) }),
             Some(T::PowerPort) => Kind::PowerPort(PowerPort {
                 at: at(r),
                 net: text(r, "TEXT"),
@@ -389,7 +412,7 @@ pub fn sheet(project: &mut Project, d: &SchDoc, file: &str, warnings: &mut Vec<S
                     author: if note { text(r, "AUTHOR") } else { String::new() },
                     font: fonts.font(r),
                     color: Some(rgb(int(r, "TEXTCOLOR"))),
-                    style: coppercraft_model::sch::FrameStyle { align: frame_align(int(r, "ALIGNMENT")), ..Default::default() },
+                    style: coppercraft_model::sch::FrameStyle { align: frame_align(int(r, "ALIGNMENT")), underline: fonts.underlined(r), collapsed: note && flag(r, "COLLAPSED"), ..Default::default() },
                 })
             }
             Some(T::Parameter) => {
@@ -404,6 +427,12 @@ pub fn sheet(project: &mut Project, d: &SchDoc, file: &str, warnings: &mut Vec<S
                 params: children[i].iter().map(|&k| &objs[k]).filter(|k| k.kind() == Some(T::Parameter)).map(|k| Param { name: text(k, "NAME"), value: text(k, "TEXT") }).collect(),
                 hidden: children[i].iter().map(|&k| &objs[k]).filter(|k| k.kind() == Some(T::Parameter) && flag(k, "ISHIDDEN")).map(|k| text(k, "NAME")).collect(),
             }),
+            // A collapsed mask is switched off in Altium, so it hides nothing.
+            Some(T::CompileMask) if flag(r, "COLLAPSED") => {
+                masks_off += 1;
+                continue;
+            }
+            Some(T::CompileMask) => Kind::CompileMask { a: at(r), b: corner(r) },
             Some(T::Blanket) => Kind::Blanket(Blanket { points: vertices(r), ..Default::default() }),
             Some(T::Template) => {
                 templates.push(i);
@@ -433,10 +462,11 @@ pub fn sheet(project: &mut Project, d: &SchDoc, file: &str, warnings: &mut Vec<S
         }
         let mut kind = kind;
         match &mut kind {
+            Kind::Port(_) => style = port_style(r),
             // A wire's colour is part of its own line style, so that editing it shows.
             Kind::Wire { .. } | Kind::Bus { .. } => style.color = None,
-            // So are a text frame's box colours; a note keeps its item colours.
-            Kind::TextFrame(f) if !f.note => {
+            // So are a text frame's and a note's box colours.
+            Kind::TextFrame(f) => {
                 (f.style.border_color, f.style.fill_color) = (style.color.take(), style.fill.take());
             }
             _ => {}
@@ -516,20 +546,37 @@ pub fn sheet(project: &mut Project, d: &SchDoc, file: &str, warnings: &mut Vec<S
     if skipped > 0 {
         warnings.push(format!("{file}: {skipped} objects of kinds CopperCraft does not draw yet were left out"));
     }
+    warnings.extend(mask_warnings(file, &sh, masks_off));
     if linked > 0 {
         warnings.push(format!("{file}: {linked} images linked to a file on disk, or in a format CopperCraft cannot read (it reads embedded PNG, BMP and JPEG), were left out"));
     }
     sh
 }
 
-/// The parts whose record gives them another type than Standard. Which number is which type is not
-/// documented, so it is not read; ordinary parts have no such field, or 0.
+/// What the user should know of the compile masks (record 211): no real Altium file with one was
+/// found to check the record against, so what they leave out is worth a look.
+fn mask_warnings(file: &str, sh: &Sheet, off: usize) -> Vec<String> {
+    let on = sh.items.iter().filter(|i| matches!(i.kind, Kind::CompileMask { .. })).count();
+    let mut out = vec![];
+    if on > 0 {
+        let mut parts: Vec<String> = coppercraft_model::sch::masked(sh).iter().filter_map(|id| sh.items.iter().find(|i| i.id == *id)).filter_map(|i| if let Kind::Component(c) = &i.kind { Some(c.designator.clone()) } else { None }).collect();
+        parts.sort();
+        let parts = if parts.is_empty() { "no parts".into() } else { parts.join(", ") };
+        out.push(format!("{file}: {on} compile masks leave {parts} out of the netlist and the board. Check that against Altium: this part of the file format has not been checked against a real design yet"));
+    }
+    if off > 0 {
+        out.push(format!("{file}: {off} collapsed compile masks are switched off in Altium, so they were left out and what is under them stays in the design"));
+    }
+    out
+}
+
+/// The parts whose record gives a type number that is not a known one: they are read as Standard.
 pub(crate) fn special_types(d: &SchDoc, sh: &Sheet) -> Vec<String> {
     let objs = d.objects();
     sh.items.iter().filter_map(|it| {
         let Kind::Component(c) = &it.kind else { return None };
         let r = objs.get(it.origin.as_ref()?.index as usize)?;
-        ["COMPONENTKIND", "COMPONENTKINDVERSION2", "COMPONENTKINDVERSION3"].iter().any(|k| r.get_i64(k).is_some_and(|v| v != 0)).then(|| c.designator.clone())
+        crate::part_type::read(|k| r.get_i64(k)).is_err().then(|| c.designator.clone())
     }).collect()
 }
 
@@ -660,6 +707,62 @@ mod tests {
         assert_eq!(power, &sheet.system_font);
     }
 
+    fn doc_of(records: &[&str]) -> coppercraft_altium::sch::SchDoc {
+        use coppercraft_altium::{ole::{Compound, Stream}, sch::{RecordStream, SchDoc}};
+        let records = std::iter::once("|HEADER=Protel for Windows - Schematic Capture Binary File Version 5.0|").chain(records.iter().copied()).map(rec).collect();
+        let data = RecordStream { records, trailing: vec![] }.encode().unwrap();
+        SchDoc::from_compound(Compound { streams: vec![Stream { path: "/FileHeader".into(), data }], ..Compound::default() }).unwrap()
+    }
+
+    /// The nets of a sheet made of `records`, each with its pins, and the import's warnings.
+    fn nets_of(records: &[&str]) -> (Vec<(String, Vec<String>)>, Vec<String>) {
+        let mut project = Project::new("Test");
+        let mut warnings = vec![];
+        let sheet = sheet(&mut project, &doc_of(records), "Main.SchDoc", &mut warnings);
+        project.sheets.push(sheet.into());
+        (coppercraft_connect::netlist(&project).nets.into_iter().map(|n| (n.name, n.pins.iter().map(|p| format!("{}.{}", p.designator, p.pin)).collect())).collect(), warnings)
+    }
+
+    /// A made-up hidden supply pin whose net is not its name, as Altium stores it: a parameter of
+    /// the pin. A visible pin with the same parameter stays where it is.
+    #[test]
+    fn a_hidden_pin_joins_the_net_it_names_not_its_own_name() {
+        let (nets, _) = nets_of(&[
+            "|RECORD=31|",
+            "|RECORD=1|LOCATION.X=100|LOCATION.Y=100|CURRENTPARTID=1|",
+            "|RECORD=34|OWNERINDEX=1|TEXT=U1|NAME=Designator|",
+            "|RECORD=2|OWNERINDEX=1|OWNERPARTID=1|LOCATION.X=100|LOCATION.Y=100|PINLENGTH=10|PINCONGLOMERATE=4|NAME=VDD|DESIGNATOR=1|",
+            "|RECORD=41|OWNERINDEX=3|OWNERPARTID=-1|COLOR=8388608|FONTID=1|TEXT=+3V3|NAME=HiddenNetName|",
+            "|RECORD=2|OWNERINDEX=1|OWNERPARTID=1|LOCATION.X=100|LOCATION.Y=110|PINLENGTH=10|PINCONGLOMERATE=4|NAME=GND|DESIGNATOR=2|",
+            "|RECORD=2|OWNERINDEX=1|OWNERPARTID=1|LOCATION.X=100|LOCATION.Y=120|PINLENGTH=10|PINCONGLOMERATE=0|NAME=IN|DESIGNATOR=3|",
+            "|RECORD=41|OWNERINDEX=6|OWNERPARTID=-1|TEXT=OTHER|NAME=HiddenNetName|",
+        ]);
+        let of = |pin: &str| nets.iter().find(|n| n.1.iter().any(|p| p == pin)).map(|n| n.0.as_str());
+        assert_eq!((of("U1.1"), of("U1.2")), (Some("+3V3"), Some("GND")), "{nets:?}");
+        assert!(nets.iter().all(|n| n.0 != "OTHER" && n.0 != "VDD"), "{nets:?}");
+    }
+
+    #[test]
+    fn a_compile_mask_keeps_what_it_covers_out_of_the_netlist_unless_collapsed() {
+        let nets = |mask: &str| {
+            nets_of(&[
+                "|RECORD=31|",
+                mask,
+                "|RECORD=25|LOCATION.X=110|LOCATION.Y=100|TEXT=MASKED|",
+                "|RECORD=27|LOCATIONCOUNT=2|X1=100|Y1=100|X2=140|Y2=100|",
+                "|RECORD=1|LOCATION.X=100|LOCATION.Y=100|CURRENTPARTID=1|",
+                "|RECORD=34|OWNERINDEX=4|TEXT=R1|NAME=Designator|",
+                "|RECORD=2|OWNERINDEX=4|OWNERPARTID=1|LOCATION.X=100|LOCATION.Y=100|PINLENGTH=10|NAME=1|DESIGNATOR=1|",
+            ])
+        };
+        let (masked, warned) = nets("|RECORD=211|LOCATION.X=50|LOCATION.Y=50|CORNER.X=200|CORNER.Y=200|");
+        assert!(masked.is_empty(), "{masked:?}");
+        assert!(warned.iter().any(|w| w.contains("compile masks leave R1 out")), "{warned:?}");
+        let (open, warned) = nets("|RECORD=211|LOCATION.X=50|LOCATION.Y=50|CORNER.X=200|CORNER.Y=200|COLLAPSED=T|");
+        assert_eq!(open[0].1, ["R1.1"], "{open:?}");
+        assert!(warned.iter().any(|w| w.contains("1 collapsed compile masks")), "{warned:?}");
+    }
+
     /// A made-up SPI connector with two entries and a harness leaving it, in Altium's records.
     #[test]
     fn harness_records_become_connectors_and_signal_harnesses() {
@@ -694,7 +797,7 @@ mod tests {
         assert_eq!(sheet_size(Some(&rec("|RECORD=31|USECUSTOMSHEET=T|CUSTOMX=1000|CUSTOMY=800|"))), pt(mil(10_000.0), mil(8_000.0)));
         assert_eq!(template(Some(&rec("|RECORD=31|TITLEBLOCKON=T|"))), "Standard");
         // Altium leaves out a false TITLEBLOCKON.
-        assert_eq!(template(Some(&rec("|RECORD=31|BORDERON=T|"))), "Altium Border");
+        assert_eq!(template(Some(&rec("|RECORD=31|BORDERON=T|"))), "Edge Border");
         assert_eq!(template(Some(&rec("|RECORD=31|"))), "None");
     }
 
@@ -835,6 +938,9 @@ fn pin_font(r: &Record, fonts: &Fonts, conglom: &str, id: &str) -> i64 {
     if int(r, conglom) & 16 == 0 { 0 } else { fonts.nth(int(r, id)).size }
 }
 
+/// The name of the parameter a pin owns for its Connect To net (used only while the pin is hidden).
+pub(crate) const HIDDEN_NET: &str = "HiddenNetName";
+
 /// Component record `i` with its children, drawing part `part` (default: the one placed).
 pub(crate) fn component(objs: &[Record], children: &[Vec<usize>], i: usize, fonts: &Fonts, part: Option<i64>) -> Component {
     let r = &objs[i];
@@ -875,6 +981,8 @@ pub(crate) fn component(objs: &[Record], children: &[Vec<usize>], i: usize, font
                     part: owner_part.max(0) as u32,
                     number_size: pin_font(o, fonts, "PINDESIGNATOR_POSITIONCONGLOMERATE", "DESIGNATOR_CUSTOMFONTID"),
                     name_size: pin_font(o, fonts, "PINNAME_POSITIONCONGLOMERATE", "NAME_CUSTOMFONTID"),
+                    // The Connect To net is a parameter owned by the pin, not a field of it.
+                    hidden_net: children[k].iter().map(|&m| &objs[m]).find(|p| p.kind() == Some(T::Parameter) && text(p, "NAME").eq_ignore_ascii_case(HIDDEN_NET)).map(|p| text(p, "TEXT")),
                 });
             }
             Some(T::Designator) => {
@@ -928,6 +1036,8 @@ pub(crate) fn component(objs: &[Record], children: &[Vec<usize>], i: usize, font
         footprints: footprints.into_iter().map(|(_, n)| n).collect(),
         unique_id: text(r, "UNIQUEID"),
         // Exactly the texts Altium shows, each where and as Altium draws it.
-        shown: Some(shown), attrs: Default::default(),
+        shown: Some(shown),
+        // The Design Item ID is kept only where it is not the library reference.
+        attrs: coppercraft_model::sch::PartAttrs { kind: crate::part_type::read(|k| r.get_i64(k)).unwrap_or_default(), design_item_id: Some(text(r, "DESIGNITEMID")).filter(|id| *id != text(r, "LIBREFERENCE")).unwrap_or_default(), ..Default::default() },
     }
 }

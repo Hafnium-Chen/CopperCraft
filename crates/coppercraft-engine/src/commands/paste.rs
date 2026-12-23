@@ -3,7 +3,7 @@
 
 use super::edit2::{Clip, insert};
 use super::{Len, P};
-use crate::{Command, Error, Result, Sel, params};
+use crate::{Command, Error, Result, Sel, Session, params};
 use coppercraft_model::geom::{Coord, Point, mil, pt};
 use coppercraft_model::sch;
 use serde::Deserialize;
@@ -58,11 +58,11 @@ fn names_of(clip: &Clip) -> Vec<String> {
     out
 }
 
-cmd!(SMART_PASTE, "edit.smart_paste", "Smart Paste", "Paste names as a column of new objects. The names come from `text` (one per line, or separated by tabs or commas, as copied from a spreadsheet or a datasheet pin table) or from a `clipboard` from edit.copy (its net labels, ports, power ports, text, sheet or harness entries, or the pin names of parts). `as` is net_labels, ports, power_ports or text (default: ports for a clipboard of net labels, net labels otherwise). They go on `sheet` from `at` downwards, `step` apart (default 100mil); `direction` right lays them in a row. Ports take `io` (default unspecified).", edits: true,
+cmd!(SMART_PASTE, "edit.smart_paste", "Smart Paste", "Paste names as a column of new objects. The names come from `text` (one per line, or separated by tabs or commas, as copied from a spreadsheet or a datasheet pin table) or from a `clipboard` from edit.copy (its net labels, ports, power ports, text, sheet or harness entries, or the pin names of parts). `as` is net_labels, ports, power_ports or text (default: ports for a clipboard of net labels, net labels otherwise). They go on `sheet` from `at` downwards, `step` apart (default 100mil); `direction` right lays them in a row. Ports take `io` (default unspecified). `rows` and `columns` (default 1) repeat the whole list as an array, `row_step` down and `column_step` across (by default just clear of each other); names that end in a number go up by `increment` per copy (default 1, 0 keeps them), counted down each column first (`increment_direction`: vertical_first, the default, horizontal_first, or none). Maximum 500 objects.", edits: true,
     example: json!({"sheet": 0, "at": ["3000mil", "3000mil"], "text": "SDA\nSCL\nINT", "as": "net_labels"}),
     run: |s, v| {
         #[derive(Deserialize)]
-        struct A { #[serde(default)] sheet: usize, at: P, text: Option<String>, clipboard: Option<Value>, r#as: Option<String>, step: Option<Len>, #[serde(default)] direction: Option<String>, io: Option<String> }
+        struct A { #[serde(default)] sheet: usize, at: P, text: Option<String>, clipboard: Option<Value>, r#as: Option<String>, step: Option<Len>, direction: Option<String>, io: Option<String>, rows: Option<usize>, #[serde(default = "first")] columns: usize, row_step: Option<Len>, column_step: Option<Len>, #[serde(default = "one")] increment: i64, increment_direction: Option<String> }
         let a: A = params("edit.smart_paste", v)?;
         let (names, from_labels) = match (a.text, a.clipboard) {
             (Some(t), _) => (t.split(['\n', '\t', ',', '\r']).map(str::trim).filter(|n| !n.is_empty()).map(String::from).collect::<Vec<_>>(), false),
@@ -86,29 +86,88 @@ cmd!(SMART_PASTE, "edit.smart_paste", "Smart Paste", "Paste names as a column of
             Some("right") => true,
             Some(d) => return Err(Error::Refused(format!("`direction` is down or right, not `{d}`"))),
         };
+        let rows = a.rows.unwrap_or(1);
+        let copies = rows.checked_mul(a.columns).and_then(|n| paste_array_copies(n, names.len())).ok_or_else(|| {
+            Error::Refused(format!("{} names in {rows} rows and {} columns: use from 1 to {PASTE_ARRAY_LIMIT} objects in total", names.len(), a.columns))
+        })? / names.len();
+        let order = CopyOrder::named("increment_direction", a.increment_direction.as_deref())?;
         // Ports and labels sit end to end in a row, so a row steps by the longest name.
         let longest = names.iter().map(|n| n.chars().count()).max().unwrap_or(1) as Coord;
-        let pitch = if right { step.max((longest * 70 + 200) * 25_400) } else { step };
-        let origin = a.at.pt();
+        let wide = (longest * 70 + 200) * 25_400;
+        let pitch = if right { step.max(wide) } else { step };
+        let run = |spacing: Coord| spacing.saturating_mul(names.len() as Coord);
+        // The next copy of the list clears this one, with a gap of one row between lists one above the other.
+        let down = a.row_step.map_or(if right { step } else { run(step).saturating_add(step) }, |l| l.0);
+        let across = a.column_step.map_or(if right { run(pitch) } else { wide }, |l| l.0);
+        let name_step = if right { pt(pitch, 0) } else { pt(0, -pitch) };
+        let mut placed = vec![];
+        for k in 0..copies {
+            let by = i128::from(a.increment) * order.number(k, rows, a.columns) as i128;
+            for (i, name) in names.iter().enumerate() {
+                let at = paste_array_position(a.at.pt(), pt(0, -down), pt(across, 0), k % rows, k / rows)
+                    .and_then(|at| paste_array_position(at, name_step, Point::ZERO, i, 0))
+                    .ok_or_else(|| Error::Refused("Smart Paste goes beyond the coordinate range; reduce the steps, rows or columns".into()))?;
+                placed.push((at, bump(name, by)));
+            }
+        }
         let mut ids = vec![];
-        for (k, name) in names.iter().enumerate() {
-            let at = if right { origin + pt(pitch * k as Coord, 0) } else { origin - pt(0, pitch * k as Coord) };
-            let xy = [at.x, at.y];
-            let r = match kind.as_str() {
-                "net_labels" | "net_label" | "labels" => s.run("sch.place.net_label", json!({"sheet": a.sheet, "at": xy, "text": name})),
-                "ports" | "port" => {
-                    let width = ((name.chars().count() as Coord * 70 + 299) / 100 * 100).max(400) * 25_400;
-                    s.run("sch.place.port", json!({"sheet": a.sheet, "at": xy, "name": name, "io": a.io.as_deref().unwrap_or("unspecified"), "width": width}))
-                }
-                "power_ports" | "power_port" => s.run("sch.place.power_port", json!({"sheet": a.sheet, "at": xy, "net": name, "style": "bar"})),
-                "text" => s.run("sch.place.text", json!({"sheet": a.sheet, "at": xy, "text": name, "size": "100mil"})),
-                other => return Err(Error::Refused(format!("`as` is net_labels, ports, power_ports or text, not `{other}`"))),
-            }?;
-            ids.push(r["id"].as_u64().unwrap_or(0));
+        for (at, name) in &placed {
+            ids.push(place_name(s, &kind, a.sheet, *at, name, a.io.as_deref())?);
         }
         s.selection = ids.iter().map(|&id| Sel::Sheet { sheet: a.sheet, id }).collect();
+        let names: Vec<_> = placed.into_iter().map(|p| p.1).collect();
         Ok(json!({"pasted": ids.len(), "as": kind, "names": names, "ids": ids}))
     });
+
+/// Put one name down as the object `kind` says; returns its id.
+fn place_name(s: &mut Session, kind: &str, sheet: usize, at: Point, name: &str, io: Option<&str>) -> Result<u64> {
+    let xy = [at.x, at.y];
+    let r = match kind {
+        "net_labels" | "net_label" | "labels" => s.run("sch.place.net_label", json!({"sheet": sheet, "at": xy, "text": name})),
+        "ports" | "port" => s.run("sch.place.port", json!({"sheet": sheet, "at": xy, "name": name, "io": io.unwrap_or("unspecified"), "width": sch::Port::fit_width(name)})),
+        "power_ports" | "power_port" => s.run("sch.place.power_port", json!({"sheet": sheet, "at": xy, "net": name, "style": "bar"})),
+        "text" => s.run("sch.place.text", json!({"sheet": sheet, "at": xy, "text": name})),
+        other => return Err(Error::Refused(format!("`as` is net_labels, ports, power_ports or text, not `{other}`"))),
+    }?;
+    Ok(r["id"].as_u64().unwrap_or(0))
+}
+
+/// Which way the numbers in an array's names count up.
+#[derive(Clone, Copy)]
+enum CopyOrder {
+    None,
+    HorizontalFirst,
+    VerticalFirst,
+}
+
+impl CopyOrder {
+    /// The order called `name` (vertical_first when not given), from the parameter `key`.
+    fn named(key: &str, name: Option<&str>) -> Result<Self> {
+        match name {
+            Some("none") => Ok(Self::None),
+            Some("horizontal_first") => Ok(Self::HorizontalFirst),
+            None | Some("vertical_first") => Ok(Self::VerticalFirst),
+            Some(d) => Err(Error::Refused(format!("`{key}` is none, horizontal_first or vertical_first (got {d})"))),
+        }
+    }
+
+    /// How many increments copy `k` is from the first; copies go down each column in turn.
+    fn number(self, k: usize, rows: usize, columns: usize) -> usize {
+        match self {
+            Self::None => 0,
+            Self::HorizontalFirst => (k % rows) * columns + k / rows,
+            Self::VerticalFirst => k,
+        }
+    }
+}
+
+fn one() -> i64 {
+    1
+}
+
+fn first() -> usize {
+    1
+}
 
 pub const PASTE_ARRAY_LIMIT: usize = 500;
 
@@ -127,13 +186,11 @@ pub fn paste_array_position(at: Point, step: Point, across: Point, row: usize, c
     Some(pt(axis(at.x, step.x, across.x)?, axis(at.y, step.y, across.y)?))
 }
 
-cmd!(PASTE_ARRAY, "edit.paste_array", "Paste Array", "Paste the clipboard from edit.copy `count` times: the first copy's middle lands on `at` and each next one `step` further ([dx, dy], default 100mil down). Names that end in a number (net labels, ports, power ports, text) go up by `increment` per copy (default 1, 0 keeps them), so D0 becomes D1, D2...; parts get `R?` designators (annotate after). `columns` (default 1) repeats that column `column_step` further each time ([dx, dy], default 100mil right), as the columns and rows of Altium's Smart Paste array; names count down each column first (`direction`: vertical_first, the default, horizontal_first to count along each row first, or none to keep every name). Maximum 500 total copies. Works on sheets and boards. For a circular array give `center`: copy k goes round it by k times `angle` degrees (default 360 / count, counter-clockwise) and turns with it unless `rotate` is false; `step` is then ignored.", edits: true,
+cmd!(PASTE_ARRAY, "edit.paste_array", "Paste Array", "Paste the clipboard from edit.copy `count` times: the first copy's middle lands on `at` and each next one `step` further ([dx, dy], default 100mil down). Names that end in a number (net labels, ports, power ports, text) go up by `increment` per copy (default 1, 0 keeps them), so D0 becomes D1, D2...; parts get `R?` designators (annotate after). `columns` (default 1) repeats that column `column_step` further each time ([dx, dy], default 100mil right), as the columns and rows of a Smart Paste array; names count down each column first (`direction`: vertical_first, the default, horizontal_first to count along each row first, or none to keep every name). Maximum 500 total copies. Works on sheets and boards. For a circular array give `center`: copy k goes round it by k times `angle` degrees (default 360 / count, counter-clockwise) and turns with it unless `rotate` is false; `step` is then ignored.", edits: true,
     example: json!({"clipboard": {"kind": "sheet", "at": [0, 0], "sheet_items": []}, "at": ["2000mil", "3000mil"], "count": 8, "step": [0, "-100mil"], "sheet": 0}),
     run: |s, v| {
         #[derive(Deserialize)]
         struct A { clipboard: Value, at: P, count: usize, step: Option<P>, #[serde(default = "first")] columns: usize, column_step: Option<P>, #[serde(default = "one")] increment: i64, direction: Option<String>, sheet: Option<usize>, board: Option<usize>, center: Option<P>, angle: Option<f64>, #[serde(default = "yes")] rotate: bool }
-        fn one() -> i64 { 1 }
-        fn first() -> usize { 1 }
         fn yes() -> bool { true }
         let a: A = params("edit.paste_array", v)?;
         let Some(copies) = paste_array_copies(a.count, a.columns) else {
@@ -143,10 +200,7 @@ cmd!(PASTE_ARRAY, "edit.paste_array", "Paste Array", "Paste the clipboard from e
             return Err(Error::Refused("a circular array (`center`) has no `columns`".into()));
         }
         let clip = clip_of(a.clipboard)?;
-        let direction = match a.direction.as_deref().unwrap_or("vertical_first") {
-            d @ ("none" | "horizontal_first" | "vertical_first") => d,
-            d => return Err(Error::Refused(format!("`direction` is none, horizontal_first or vertical_first (got {d})"))),
-        };
+        let order = CopyOrder::named("direction", a.direction.as_deref())?;
         let step = a.step.map_or(pt(0, -mil(100.0)), P::pt);
         let across = a.column_step.map_or(pt(mil(100.0), 0), P::pt);
         let target = if clip.kind == "board" { a.board } else { a.sheet }.unwrap_or(0);
@@ -159,9 +213,7 @@ cmd!(PASTE_ARRAY, "edit.paste_array", "Paste Array", "Paste the clipboard from e
         let mut warning = None;
         for (k, delta) in deltas.into_iter().enumerate() {
             let mut c = clip.clone();
-            let (row, col) = (k % a.count, k / a.count);
-            let n = match direction { "none" => 0, "horizontal_first" => row * a.columns + col, _ => k };
-            let by = i128::from(a.increment) * n as i128;
+            let by = i128::from(a.increment) * order.number(k, a.count, a.columns) as i128;
             for i in &mut c.sheet_items {
                 match &mut i.kind {
                     sch::Kind::NetLabel(l) => l.text = bump(&l.text, by),
@@ -186,7 +238,6 @@ cmd!(PASTE_ARRAY, "edit.paste_array", "Paste Array", "Paste the clipboard from e
 #[cfg(test)]
 mod tests {
     use super::{bump, paste_array_copies};
-    use crate::Session;
     use serde_json::json;
 
     #[test]
@@ -199,7 +250,7 @@ mod tests {
 
     #[test]
     fn oversized_arrays_are_refused_before_the_clipboard_is_read() {
-        let mut s = Session::default();
+        let mut s = crate::session();
         assert_eq!(paste_array_copies(50, 10), Some(500));
         for (rows, columns) in [(0, 2), (50, 11), (usize::MAX, 2)] {
             let error = s.run("edit.paste_array", json!({"clipboard": {}, "at": [0, 0], "count": rows, "columns": columns})).unwrap_err();
@@ -209,7 +260,7 @@ mod tests {
 
     #[test]
     fn array_positions_outside_the_coordinate_range_are_refused() {
-        let mut s = Session::default();
+        let mut s = crate::session();
         let error = s.run("edit.paste_array", json!({
             "clipboard": {"kind": "sheet", "at": [0, 0], "sheet_items": []},
             "at": [0, 0], "count": 1, "columns": 3, "column_step": [i64::MAX, 0]
@@ -219,7 +270,7 @@ mod tests {
 
     #[test]
     fn an_out_of_range_object_rolls_back_the_entire_array() {
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("sch.sheet.add", json!({"name": "A"})).unwrap();
         s.run("sch.place.net_label", json!({"sheet": 0, "at": ["1000mil", "1000mil"], "text": "TEST"})).unwrap();
         let before = s.project.clone();

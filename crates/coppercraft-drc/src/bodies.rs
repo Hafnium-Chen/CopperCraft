@@ -27,7 +27,7 @@ pub fn body_clearance(board: &Board, bodies: &[BodyShape], found: &[Violation]) 
     let off = of.peek().is_some() && of.all(|r| !r.enabled());
     let mut out = vec![];
     let named = |v: &Violation, kind: Kind, d: &str| v.kind == kind && v.items.iter().any(|i| matches!(i, ItemRef::Part { designator, .. } if designator == d));
-    let info = |c: &Component| Info { kind: ObjectKind::Component, net: None, classes: vec![], component: Some(c.designator.clone()), footprint: Some(c.footprint.name.clone()), layer: Some(if c.placement.mirror { "Bottom Layer" } else { "Top Layer" }.into()), polygon: None, name: None, hole: None };
+    let info = |c: &Component| Info::part(board, c);
     let geos: Vec<Geo> = bodies.iter().map(|b| Geo::polygon(vec![b.hull.clone()])).collect();
     // Only pairs whose boxes come within the widest gap of any rule can break one: sweep the
     // boxes left to right instead of trying every pair, then keep the pairs in their old order.
@@ -119,7 +119,7 @@ mod tests {
         for i in 0..n {
             let footprint = Footprint { name: "X".into(), description: String::new(), items: vec![], bodies: vec![] };
             let placement = coppercraft_model::geom::BoardPlacement { at: pt(0, 0), rotation: 0.0, mirror: false };
-            b.components.push(Component { id: Id(0), origin: None, designator: format!("U{}", i + 1), placement, footprint, params: vec![], unique_id: String::new(), locked: false }.into());
+            b.components.push(Component { part: Default::default(), id: Id(0), origin: None, designator: format!("U{}", i + 1), placement, footprint, params: vec![], unique_id: String::new(), locked: false }.into());
         }
         b
     }

@@ -47,7 +47,8 @@ pub fn courtyard_rect(fp: &Footprint) -> Rect {
     let mut r = Rect::EMPTY;
     for i in &fp.items {
         match &i.kind {
-            pcb::Kind::Pad(p) => r = r.union(pad_rect(p)),
+            // A fiducial's mask opening is wider than the courtyard excess.
+            pcb::Kind::Pad(p) => r = r.union(pad_rect(p).inflate((p.expansion.mask.unwrap_or(0) - COURTYARD_EXCESS).max(0))),
             pcb::Kind::Track { layer: Layer::TopOverlay | Layer::BottomOverlay, a, b, .. } => {
                 r.add(*a);
                 r.add(*b);
@@ -59,8 +60,34 @@ pub fn courtyard_rect(fp: &Footprint) -> Rect {
         return r;
     }
     let g = mm(0.01);
-    let r = r.inflate(COURTYARD_EXCESS);
+    let mut r = r.inflate(COURTYARD_EXCESS);
+    let mark = silk_regions(fp);
+    if !mark.is_empty() {
+        r = r.union(mark.inflate(MARK_MARGIN));
+    }
     Rect { min: pt(r.min.x.div_euclid(g) * g, r.min.y.div_euclid(g) * g), max: pt(-(-r.max.x).div_euclid(g) * g, -(-r.max.y).div_euclid(g) * g) }
+}
+
+/// What the courtyard keeps beyond the pin 1 mark.
+pub const MARK_MARGIN: Coord = 50_000;
+
+/// The bounding box of the filled silk shapes (the pin 1 mark), empty when there are none.
+pub fn silk_regions(fp: &Footprint) -> Rect {
+    fp.items
+        .iter()
+        .filter_map(|i| match &i.kind {
+            pcb::Kind::Region { layer: Layer::TopOverlay | Layer::BottomOverlay, polygon, .. } => Some(polygon.outline.iter().copied().collect::<Rect>()),
+            _ => None,
+        })
+        .fold(Rect::EMPTY, Rect::union)
+}
+
+/// Whether segment a-b enters the box.
+pub(crate) fn crosses(r: Rect, a: Point, b: Point) -> bool {
+    let (cx, cy) = ((r.min.x + r.max.x) as f64 / 2.0, (r.min.y + r.max.y) as f64 / 2.0);
+    let (hw, hh) = ((r.max.x - r.min.x) as f64 / 2.0, (r.max.y - r.min.y) as f64 / 2.0);
+    let (t0, t1) = clip(a.x as f64 - cx, a.y as f64 - cy, (b.x - a.x) as f64, (b.y - a.y) as f64, hw, hh);
+    t0 <= t1
 }
 
 /// A pad's bounding box in the footprint frame.
@@ -119,8 +146,12 @@ fn hit(p: &Pad, a: Point, b: Point, grow: Coord) -> (f64, f64) {
         let sq = disc.sqrt();
         return (((-qb - sq) / (2.0 * qa)).max(0.0), ((-qb + sq) / (2.0 * qa)).min(1.0));
     }
-    // Liang-Barsky against the grown rectangle.
     let (hw, hh) = ((p.size.x / 2 + grow) as f64, (p.size.y / 2 + grow) as f64);
+    clip(ax, ay, dx, dy, hw, hh)
+}
+
+/// Liang-Barsky: the parameter interval of `(ax, ay) + t (dx, dy)` inside the box `±hw, ±hh`.
+fn clip(ax: f64, ay: f64, dx: f64, dy: f64, hw: f64, hh: f64) -> (f64, f64) {
     let (mut t0, mut t1) = (0.0f64, 1.0f64);
     for (q, d) in [(ax + hw, -dx), (hw - ax, dx), (ay + hh, -dy), (hh - ay, dy)] {
         if d == 0.0 {
@@ -169,10 +200,95 @@ mod tests {
         }
     }
 
+    /// Across the whole library: pin 1 is marked with a filled round dot, never an arrow or a dash,
+    /// and the dot keeps off the pads' mask clearance and the other silk, inside the courtyard.
+    #[test]
+    fn pin1_is_a_round_dot() {
+        const MARKED: [&str; 14] = ["SOIC", "TSSOP", "MSOP", "SSOP", "SOT", "TO-252", "QFN", "DFN", "WSON", "QFP", "LED_PLCC4", "Crystal_SMD", "SW_Push", "BGA"];
+        let all = crate::starter();
+        let mut marked = 0;
+        for p in all {
+            let fp = &p.footprint;
+            let pads: Vec<&Pad> = fp.items.iter().filter_map(|i| if let pcb::Kind::Pad(p) = &i.kind { Some(p) } else { None }).collect();
+            let silk: Vec<(Point, Point, Coord)> = fp.items.iter().filter_map(|i| if let pcb::Kind::Track { layer: Layer::TopOverlay, a, b, width } = i.kind { Some((a, b, width)) } else { None }).collect();
+            let marks: Vec<Vec<Point>> = fp.items.iter().filter_map(|i| if let pcb::Kind::Region { layer: Layer::TopOverlay, polygon, .. } = &i.kind { Some(polygon.outline.clone()) } else { None }).collect();
+            let wants = MARKED.iter().any(|m| fp.name.contains(m)) && pads.len() > 1;
+            assert_eq!(marks.len(), usize::from(wants), "{} ({}) pin 1 marks", p.id, fp.name);
+            // Outline lines are long, come in mirrored pairs, join other lines or carry on one (where
+            // a pad cut them); a lone one-sided dash does none of that.
+            if pads.iter().map(|q| &q.name).collect::<std::collections::HashSet<_>>().len() > 2 {
+                for &(a, b, _) in &silk {
+                    let near = |p: Point, q: Point| (p.x - q.x).abs() < mm(0.01) && (p.y - q.y).abs() < mm(0.01);
+                    let joined = silk.iter().any(|&(c, d, _)| (c, d) != (a, b) && [c, d].iter().any(|&e| near(a, e) || near(b, e)));
+                    let mirrored = [(-1, 1), (1, -1)].iter().any(|&(x, y)| {
+                        let (ma, mb) = (pt(a.x * x, a.y * y), pt(b.x * x, b.y * y));
+                        silk.iter().any(|&(c, d, _)| (c, d) != (a, b) && (near(ma, c) && near(mb, d) || near(ma, d) && near(mb, c)))
+                    });
+                    let long = ((b.x - a.x) as f64).hypot((b.y - a.y) as f64) > mm(2.0) as f64;
+                    let vertical = (a.x - b.x).abs() < mm(0.01);
+                    let in_line = silk.iter().any(|&(c, d, _)| (c, d) != (a, b) && if vertical { (c.x - a.x).abs() < mm(0.01) && (d.x - a.x).abs() < mm(0.01) } else { (c.y - a.y).abs() < mm(0.01) && (d.y - a.y).abs() < mm(0.01) });
+                    assert!(long || joined || mirrored || in_line, "{} ({}): lone silk dash {a:?}-{b:?}", p.id, fp.name);
+                }
+            }
+            for m in marks {
+                marked += 1;
+                let r: Rect = m.iter().copied().collect();
+                // Round, and wide enough to print: 0.3 to 0.5 mm across.
+                let (c, d) = (pt((r.min.x + r.max.x) / 2, (r.min.y + r.max.y) / 2), r.width());
+                assert!(m.len() >= 24 && m.iter().all(|q| (((q.x - c.x) as f64).hypot((q.y - c.y) as f64) - d as f64 / 2.0).abs() < 2_000.0), "{} ({}): the pin 1 mark is not a round dot", p.id, fp.name);
+                assert!((mm(0.3)..=mm(0.5)).contains(&d), "{}: a {d} nm dot", p.id);
+                for q in &pads {
+                    let c = r.inflate(MASK_EXPANSION + SILK_TO_MASK);
+                    let o = pad_rect(q);
+                    assert!(!(c.min.x < o.max.x && o.min.x < c.max.x && c.min.y < o.max.y && o.min.y < c.max.y), "{}: mark over pad {}", p.id, q.name);
+                }
+                for &(a, b, width) in &silk {
+                    assert!(!crosses(r.inflate(width / 2 + mm(0.1)), a, b), "{}: mark touches silk {a:?}-{b:?}", p.id);
+                }
+                let cy: Rect = fp.items.iter().filter_map(|i| if let pcb::Kind::Track { layer, a, .. } = i.kind { (layer == Layer::COURTYARD).then_some(a) } else { None }).collect();
+                assert!(cy.min.x <= r.min.x && cy.min.y <= r.min.y && cy.max.x >= r.max.x && cy.max.y >= r.max.y, "{}: mark outside the courtyard", p.id);
+                // Near pad 1, and nearer to it than to any other pad.
+                let centre = pt((r.min.x + r.max.x) / 2, (r.min.y + r.max.y) / 2);
+                let from = |q: &Pad| {
+                    let o = pad_rect(q);
+                    let d = |v: Coord, lo: Coord, hi: Coord| (lo - v).max(v - hi).max(0) as f64;
+                    d(centre.x, o.min.x, o.max.x).hypot(d(centre.y, o.min.y, o.max.y))
+                };
+                let one = pads.iter().filter(|q| q.name == "1" || q.name == "A1").map(|q| from(q)).fold(f64::MAX, f64::min);
+                let other = pads.iter().filter(|q| q.name != "1" && q.name != "A1").map(|q| from(q)).fold(f64::MAX, f64::min);
+                assert!(one < other && one < mm(1.5) as f64, "{} ({}): mark does not point at pin 1", p.id, fp.name);
+            }
+        }
+        assert!(marked > 30, "only {marked} parts have a mark");
+    }
+
+    /// Every generated footprint has its designator in the same place: centred above the courtyard,
+    /// just clear of it, one size, reading left to right.
+    #[test]
+    fn designators_are_centred_above_the_courtyard() {
+        let library = crate::starter().iter().cloned().chain(crate::builtin()).map(|p| (p.id, p.footprint));
+        let mut wrong = vec![];
+        let mut seen = 0;
+        for (what, fp) in library.chain(crate::ipc::tests::examples()) {
+            let cy: Rect = fp.items.iter().filter_map(|i| if let pcb::Kind::Track { layer, a, .. } = i.kind { (layer == Layer::COURTYARD).then_some(a) } else { None }).collect();
+            let texts: Vec<&pcb::Text> = fp.items.iter().filter_map(|i| if let pcb::Kind::Text(t) = &i.kind { (t.text == ".Designator").then_some(t) } else { None }).collect();
+            let [t] = texts[..] else { continue };
+            seen += 1;
+            let ink: Rect = coppercraft_model::stroke_font::strokes_spaced("U1", t.height, false, false).into_iter().flat_map(|(a, b)| [t.at + a, t.at + b]).collect::<Rect>().inflate(t.stroke / 2);
+            let off = (ink.min.x + ink.max.x) / 2 - (cy.min.x + cy.max.x) / 2;
+            let gap = ink.min.y - cy.max.y;
+            if off.abs() > 2 || (gap - mm(0.25)).abs() > 2 || t.height != mm(1.0) || t.angle != 0.0 {
+                wrong.push(format!("{what} ({}): {off} nm off centre, {gap} nm above, {} high", fp.name, t.height));
+            }
+        }
+        assert!(seen > 100, "only {seen} footprints have a designator");
+        assert!(wrong.is_empty(), "{} of {seen}:\n{}", wrong.len(), wrong.iter().take(20).cloned().collect::<Vec<_>>().join("\n"));
+    }
+
     #[test]
     fn tact_switch_outline_is_cut_at_the_pads() {
         let sw = crate::builtin().into_iter().find(|p| p.id == "SW-TACT-6MM").unwrap();
-        let silk = sw.footprint.items.iter().filter(|i| matches!(&i.kind, pcb::Kind::Track { layer: Layer::TopOverlay, .. })).count();
-        assert!(silk > 4, "the 6 mm square should be split around its four pads");
+        let silk: Vec<f64> = sw.footprint.items.iter().filter_map(|i| if let pcb::Kind::Track { layer: Layer::TopOverlay, a, b, .. } = i.kind { Some(((b.x - a.x) as f64).hypot((b.y - a.y) as f64)) } else { None }).collect();
+        assert!(silk.len() >= 4 && silk.iter().all(|l| *l < mm(6.0) as f64), "the 6 mm square should be cut back at its four pads: {silk:?}");
     }
 }

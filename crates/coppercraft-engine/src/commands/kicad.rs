@@ -8,7 +8,7 @@ pub fn all() -> Vec<&'static Command> {
     vec![&EXPORT_KICAD]
 }
 
-cmd!(EXPORT_KICAD, "export.kicad", "KiCad Project", "Write the project into `dir` as a KiCad 10 project: .kicad_pro, schematics, boards (with pours, nets, 3D models for standard chip footprints), a footprint and symbol library, and a .kicad_dru for design rules. `unmapped_rules` lists design rules KiCad cannot express and `warnings` lists panels, which are written without the boards on them, and what it could not write (copper, mask, variants, compile masks, repeated sheets) and the nets KiCad will join or leave apart (signal harnesses, names used by more than one net, hidden pins), naming the parts and nets (nothing is dropped silently). Refused while a polygon pour is out of date (repour first). A relative `dir` is taken from the project's folder (or the working folder when unsaved).", edits: false,
+cmd!(EXPORT_KICAD, "export.kicad", "KiCad Project", "Write the project into `dir` as a KiCad 10 project: .kicad_pro, schematics (a repeated sheet is one file with references for each channel; parts not fitted in the active variant are marked Do Not Populate), boards (with pours, nets, 3D models for standard chip footprints), a footprint and symbol library, and a .kicad_dru for design rules. Each board after the first gets a .kicad_pro of its own for its net classes and rules, and libraries listed by a KiCad project already in `dir` stay listed. `unmapped_rules` lists design rules KiCad cannot express and `warnings` lists panels, which are written without the boards on them, and what it could not write (copper, mask, sheet pictures, a part not fitted in only some channels of a repeated sheet) and the nets KiCad will join or leave apart (signal harnesses, names used by more than one net, hidden pins), naming the parts and nets (nothing is dropped silently). Refused while a polygon pour is out of date (repour first). A relative `dir` is taken from the project's folder (or the working folder when unsaved).", edits: false, effect: Files,
     example: json!({"dir": "kicad", "name": "MyBoard"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -36,7 +36,7 @@ cmd!(EXPORT_KICAD, "export.kicad", "KiCad Project", "Write the project into `dir
             boards.dedup();
             f.warnings.push(format!("panel `{}` is written without the boards on it ({}): order the panel from export.gerbers or outjob.run instead", b.name, boards.join(", ")));
         }
-        f.warnings.extend(super::padvia::full_pads_warning(&s.project));
+        f.warnings.extend(super::padvia::kicad_pads_warning(&s.project));
         let base = |p: &std::path::Path| p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         Ok(json!({
             "dir": dir,
@@ -51,12 +51,11 @@ cmd!(EXPORT_KICAD, "export.kicad", "KiCad Project", "Write the project into `dir
 
 #[cfg(test)]
 mod tests {
-    use crate::Session;
     use serde_json::json;
 
     #[test]
     fn exports_a_board_and_reports_the_files() {
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("pcb.board.add", json!({"name": "B"})).unwrap();
         let dir = std::env::temp_dir().join(format!("coppercraft-export-kicad-{}", std::process::id()));
         let r = s.run("export.kicad", json!({"dir": dir, "name": "Demo"})).unwrap();

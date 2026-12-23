@@ -152,7 +152,7 @@ struct FrameArgs {
 fn frame(s: &mut Session, id: &str, v: Value, note: bool) -> Result<Value> {
     let a: FrameArgs = params(id, v)?;
     let (p, q) = corners(if note { "note" } else { "text frame" }, a.a, a.b)?;
-    let size = a.size.map_or(mil(if note { 80.0 } else { 100.0 }), |l| l.0);
+    let size = a.size.map_or(coppercraft_model::sch_look::TEXT_H, |l| l.0);
     let f = sch::TextFrame { a: p, b: q, text: a.text, size, border: a.border.unwrap_or(true), fill: a.fill, note, author: a.author, font: super::board::font_arg(&Default::default(), a.font.as_deref(), a.bold, a.italic)?, color: None, style: Default::default() };
     let lines = coppercraft_gerber::ttf::frame_lines(&f, (q.x - p.x).abs() - 2 * (size / 3));
     let fits = (((q.y - p.y).abs() - size / 3) / (size * 3 / 2)).max(0) as usize;
@@ -164,7 +164,7 @@ fn frame(s: &mut Session, id: &str, v: Value, note: bool) -> Result<Value> {
     Ok(out)
 }
 
-cmd!(TEXT_FRAME, "sch.place.drawing_tools.text_frame", "Text Frame", "Place a box of text that wraps to the box width, from corner `a` to `b`. Use it for design notes that run to several lines; a blank line (\\n\\n) starts a new paragraph. `border` (default true), `fill`, `size` (text height, default 100mil). `font` is \"stroke\" (the schematic default) or a bundled family (Inter, JetBrains Mono, Liberation Sans), with `bold` and `italic`. The result says how many lines it took and warns when they do not fit.", edits: true,
+cmd!(TEXT_FRAME, "sch.place.drawing_tools.text_frame", "Text Frame", "Place a box of text that wraps to the box width, from corner `a` to `b`. Use it for design notes that run to several lines; a blank line (\\n\\n) starts a new paragraph. `border` (default true), `fill`, `size` (text height, default 1.8mm). `font` is \"stroke\" (the schematic default) or a bundled family (Inter, JetBrains Mono, Liberation Sans), with `bold` and `italic`. The result says how many lines it took and warns when they do not fit.", edits: true,
     example: json!({"sheet": 0, "a": ["1000mil", "3000mil"], "b": ["4000mil", "2000mil"], "text": "Keep the crystal traces short and away from the switcher."}),
     run: |s, v| frame(s, "sch.place.drawing_tools.text_frame", v, false));
 
@@ -252,13 +252,12 @@ cmd!(COMPILE_MASK, "sch.place.directives.compile_mask", "Compile Mask", "Draw a 
 
 #[cfg(test)]
 mod frame_tests {
-    use crate::Session;
     use coppercraft_model::sch;
     use serde_json::json;
 
     #[test]
     fn text_frame_style_and_corners_are_properties() {
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("sch.sheet.add", json!({"name": "A"})).unwrap();
         let r = s.run("sch.place.drawing_tools.text_frame", json!({"sheet": 0, "a": ["1000mil", "1000mil"], "b": ["2000mil", "1500mil"], "text": "one two three four five six seven eight nine ten"})).unwrap();
         let id = r["id"].clone();

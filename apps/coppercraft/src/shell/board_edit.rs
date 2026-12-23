@@ -11,7 +11,7 @@ use crate::view;
 use coppercraft_engine::Sel;
 use coppercraft_model::geom::{Coord, Point, pt};
 use coppercraft_model::{pcb, sch};
-use egui::{Align2, Color32, Stroke};
+use egui::{Color32, Stroke};
 use serde_json::{Value, json};
 use std::sync::atomic::{AtomicI64, Ordering};
 
@@ -174,6 +174,8 @@ pub struct State {
     pub grid: String,
     pub ox: String,
     pub oy: String,
+    /// Stop when this many violations are found (Design Rule Check).
+    pub stop: String,
     pub pairs_open: bool,
     pub pair: [String; 3],
     pub msg: String,
@@ -183,7 +185,7 @@ pub struct State {
 
 impl Default for State {
     fn default() -> Self {
-        Self { pad_size: "1.6mm".into(), pad_hole: "0.8mm".into(), pad_shape: "round", pad_net: None, arc_width: "0.25mm".into(), move_open: false, move_focus: false, dx: "0".into(), dy: "0".into(), jump_open: false, jump: String::new(), jump_go: false, opts_open: false, grid: String::new(), ox: String::new(), oy: String::new(), pairs_open: false, pair: Default::default(), msg: String::new(), seen: None }
+        Self { pad_size: "1.6mm".into(), pad_hole: "0.8mm".into(), pad_shape: "round", pad_net: None, arc_width: "0.25mm".into(), move_open: false, move_focus: false, dx: "0".into(), dy: "0".into(), jump_open: false, jump: String::new(), jump_go: false, opts_open: false, grid: String::new(), ox: String::new(), oy: String::new(), stop: String::new(), pairs_open: false, pair: Default::default(), msg: String::new(), seen: None }
     }
 }
 
@@ -194,7 +196,7 @@ fn angle(c: Point, p: Point) -> f64 {
 }
 
 impl Shell {
-    fn be_board(&self) -> Option<&pcb::Board> {
+    pub(super) fn be_board(&self) -> Option<&pcb::Board> {
         self.board_index().and_then(|i| self.session.project.boards.get(i).map(|x| &**x))
     }
 
@@ -245,34 +247,30 @@ impl Shell {
                 if let Some(l) = l.filter(|l| matches!(l, pcb::Layer::Copper(_)) == to_tracks) {
                     p["layer"] = json!(l);
                 }
-                self.engine(command, p);
+                self.engine_start(command, p);
             }
             "pcb.tools.convert.convert_selected_arcs_to_tracks" | "pcb.tools.convert.explode_component_to_free_primitives" | "pcb.tools.convert.create_union_from_selected_objects" | "pcb.tools.convert.break_union" => {
-                self.engine(command, json!({"board": b}));
+                self.engine_start(command, json!({"board": b}));
             }
             "pcb.tools.outline_selected_objects" => {
                 let l = self.layers.get(self.active_layer).map_or(pcb::Layer::Mechanical(1), |l| l.id);
-                self.engine(command, json!({"board": b, "layer": l}));
+                self.engine_start(command, json!({"board": b, "layer": l}));
             }
-            "pcb.tools.remove_unused_pad_shapes" => {
+            "pcb.tools.remove_unused_pad_shapes" | "pcb.tools.legacy_tools.convert_to_standard_via" => {
                 let none = !self.session.selection.iter().any(|x| matches!(x, Sel::Board { board: sb, .. } if *sb == b));
-                self.engine(command, json!({"board": b, "all": none}));
+                self.engine_start(command, json!({"board": b, "all": none}));
             }
             "pcb.tools.convert_via_style" => {
-                self.engine(command, json!({"board": b, "diameter": self.opts.via_diameter, "hole": self.opts.via_hole}));
-            }
-            "pcb.tools.legacy_tools.convert_to_standard_via" => {
-                let none = !self.session.selection.iter().any(|x| matches!(x, Sel::Board { board: sb, .. } if *sb == b));
-                self.engine(command, json!({"board": b, "all": none}));
+                self.engine_start(command, json!({"board": b, "diameter": self.opts.via_diameter, "hole": self.opts.via_hole}));
             }
             "pcb.tools.equalize_net_lengths" => {
-                self.engine("pcb.tools.equalize_net_lengths", json!({"board": b}));
+                self.engine_start("pcb.tools.equalize_net_lengths", json!({"board": b}));
             }
             "edit.origin.reset" => {
                 self.engine("pcb.board.options", json!({"board": b, "origin": null}));
             }
             "pcb.route.unroute.all" => {
-                self.engine("pcb.route.unroute", json!({"board": b}));
+                self.engine_start("pcb.route.unroute", json!({"board": b}));
             }
             "pcb.route.unroute.net" => self.be_set_tool(Edit::UnrouteNet),
             "pcb.route.unroute.connection" => self.be_set_tool(Edit::UnrouteConnection),
@@ -286,6 +284,7 @@ impl Shell {
                 let f = |c: Coord| super::panels::len_text(c, mm);
                 (self.be.ox, self.be.oy) = (f(o.origin.x), f(o.origin.y));
                 self.be.grid = f(o.grid.unwrap_or_else(super::prefs::board_grid));
+                self.be.stop = o.max_violations.unwrap_or(coppercraft_model::pcb::DEFAULT_MAX_VIOLATIONS).to_string();
                 self.be.opts_open = true;
             }
             "pcb.design.board_shape.edit_board_shape" => self.be_set_tool(Edit::Shape { held: None }),
@@ -315,7 +314,7 @@ impl Shell {
 
     /// The last click of a Draw tool: run its engine command.
     fn draw_place(&mut self, b: usize, kind: Draw, pts: &[Point], layer: pcb::Layer, tol: Coord) {
-        let l = super::areas::layer_arg(layer);
+        let l = self.layer_arg(layer);
         let w = self.be.arc_width.clone();
         let net = if layer.is_copper() { self.be_net_at(pts[0], tol) } else { None };
         let pt2 = |q: Point| json!([q.x, q.y]);
@@ -333,7 +332,7 @@ impl Shell {
             (Draw::Room, [a, e]) => ("pcb.place.room", json!({"board": b, "a": pt2(*a), "b": pt2(*e)})),
             _ => return,
         };
-        self.engine(id, p);
+        self.engine_start(id, p);
     }
 
     /// A click with one of these tools. False when the tool is not one.
@@ -355,17 +354,17 @@ impl Shell {
                 let mut p = json!({"board": b, "at": [at.x, at.y], "size": [self.be.pad_size, self.be.pad_size], "shape": self.be.pad_shape, "net": net});
                 match hole {
                     Some(h) => p["hole"] = json!(h),
-                    None => p["layer"] = super::areas::layer_arg(if layer.is_copper() { layer } else { pcb::Layer::Copper(0) }),
+                    None => p["layer"] = self.layer_arg(if layer.is_copper() { layer } else { pcb::Layer::Copper(0) }),
                 }
-                self.engine("pcb.place.pad", p);
+                self.engine_start("pcb.place.pad", p);
             }
             Edit::Arc { centre: None, .. } => self.tool = Tool::Edit(Edit::Arc { centre: Some(at), start: None }),
             Edit::Arc { centre: Some(c), start: None } if at != c => self.tool = Tool::Edit(Edit::Arc { centre: Some(c), start: Some(at) }),
             Edit::Arc { centre: Some(c), start: Some(s) } => {
                 let r = s.distance(c).round() as Coord;
                 let net = if layer.is_copper() { self.be_net_at(s, tol) } else { None };
-                let p = json!({"board": b, "layer": super::areas::layer_arg(layer), "centre": [c.x, c.y], "radius": r, "start": angle(c, s), "end": angle(c, at), "width": self.be.arc_width, "net": net});
-                self.engine("pcb.place.arc", p);
+                let p = json!({"board": b, "layer": self.layer_arg(layer), "centre": [c.x, c.y], "radius": r, "start": angle(c, s), "end": angle(c, at), "width": self.be.arc_width, "net": net});
+                self.engine_start("pcb.place.arc", p);
                 self.tool = Tool::Edit(Edit::Arc { centre: None, start: None });
             }
             Edit::Arc { .. } => {}
@@ -396,12 +395,12 @@ impl Shell {
             },
             Edit::FanPad => match self.be_pad_at(raw, tol) {
                 Some(pad) => {
-                    self.engine("pcb.route.fanout.fan_out_pad", json!({"board": b, "pad": pad}));
+                    self.engine_start("pcb.route.fanout.fan_out_pad", json!({"board": b, "pad": pad}));
                 }
                 None => self.messages.push("Fanout Pad: click an SMD pad".into()),
             },
             Edit::FanConnection => {
-                self.engine("pcb.route.fanout.fan_out_connection", json!({"board": b, "at": [raw.x, raw.y]}));
+                self.engine_start("pcb.route.fanout.fan_out_connection", json!({"board": b, "at": [raw.x, raw.y]}));
             }
             Edit::SelectNet | Edit::UnrouteNet => match self.be_net_at(raw, tol) {
                 Some(net) if e == Edit::SelectNet => {
@@ -409,44 +408,35 @@ impl Shell {
                     self.tool = Tool::Select;
                 }
                 Some(net) => {
-                    self.engine("pcb.route.unroute", json!({"board": b, "net": net}));
+                    self.engine_start("pcb.route.unroute", json!({"board": b, "net": net}));
                 }
                 None => self.messages.push(format!("{}: no copper on a net here", e.name())),
             },
             Edit::UnrouteConnection => {
-                let hit = self.be_board().and_then(|x| view::pick_board(x, raw, tol));
+                let hit = self.board_find(raw, tol, |b, id| b.items.iter().any(|i| i.id.0 == id && matches!(i.kind, pcb::Kind::Track { .. } | pcb::Kind::Arc { .. } | pcb::Kind::Via(_))).then_some(id));
                 match hit {
                     Some(id) => {
-                        self.engine("pcb.route.unroute", json!({"board": b, "item": id}));
+                        self.engine_start("pcb.route.unroute", json!({"board": b, "item": id}));
                     }
                     None => self.messages.push("Unroute Connection: click a track or via".into()),
                 }
             }
             Edit::UnrouteComponent => {
-                let des = self.be_board().and_then(|x| {
-                    let id = view::pick_board(x, raw, tol)?;
-                    x.components.iter().find(|c| c.id.0 == id).map(|c| c.designator.clone())
-                });
+                let des = self.board_find(raw, tol, |b, id| b.components.iter().find(|c| c.id.0 == id).map(|c| c.designator.clone()));
                 match des {
                     Some(d) => {
-                        self.engine("pcb.route.unroute", json!({"board": b, "component": d}));
+                        self.engine_start("pcb.route.unroute", json!({"board": b, "component": d}));
                     }
                     None => self.messages.push("Unroute Component: click a component".into()),
                 }
             }
             Edit::Shape { held: None } => {
-                let near = |q: Point| q.distance(raw) <= (tol * 2) as f64;
-                let outline = self.be_board().map(|x| x.outline.clone()).unwrap_or_default();
-                let corner = outline.iter().position(|e| matches!(e, pcb::Edge::Line { a, .. } if near(*a)));
-                let edge = outline.iter().position(|e| matches!(e, pcb::Edge::Line { a, b } if near(pt((a.x + b.x) / 2, (a.y + b.y) / 2))));
-                match (corner, edge) {
-                    (Some(i), _) => self.tool = Tool::Edit(Edit::Shape { held: Some((i, false)) }),
-                    (None, Some(i)) => self.tool = Tool::Edit(Edit::Shape { held: Some((i, true)) }),
-                    _ => {}
+                if let Some(held) = self.shape_handle(raw, tol) {
+                    self.tool = Tool::Edit(Edit::Shape { held: Some(held) });
                 }
             }
             Edit::Shape { held: Some((i, split)) } => {
-                self.engine("pcb.outline.vertex", json!({"board": b, "index": i, "to": [at.x, at.y], "split": split}));
+                self.engine_start("pcb.outline.vertex", json!({"board": b, "index": i, "to": [at.x, at.y], "split": split}));
                 self.tool = Tool::Edit(Edit::Shape { held: None });
             }
         }
@@ -457,7 +447,7 @@ impl Shell {
     pub(super) fn edit_tool_delete(&mut self) -> bool {
         let (Tool::Edit(Edit::Shape { held: Some((i, false)) }), Some(b)) = (&self.tool, self.board_index()) else { return false };
         let i = *i;
-        self.engine("pcb.outline.vertex", json!({"board": b, "index": i, "delete": true}));
+        self.engine_start("pcb.outline.vertex", json!({"board": b, "index": i, "delete": true}));
         self.tool = Tool::Edit(Edit::Shape { held: None });
         true
     }
@@ -550,6 +540,16 @@ impl Shell {
             }
             _ => cross(Color32::WHITE),
         }
+    }
+
+    /// Edit Board Shape's handle at `raw`: the outline edge that starts at a corner, or the edge
+    /// whose middle it is (true).
+    pub(super) fn shape_handle(&self, raw: Point, tol: Coord) -> Option<(usize, bool)> {
+        let near = |q: Point| q.distance(raw) <= (tol * 2) as f64;
+        let outline = &self.be_board()?.outline;
+        let corner = outline.iter().position(|e| matches!(e, pcb::Edge::Line { a, .. } if near(*a)));
+        let edge = || outline.iter().position(|e| matches!(e, pcb::Edge::Line { a, b } if near(pt((a.x + b.x) / 2, (a.y + b.y) / 2))));
+        corner.map(|i| (i, false)).or_else(|| Some((edge()?, true)))
     }
 
     /// Always on a board: the user origin marker, and the outline's handles while editing it.
@@ -678,14 +678,12 @@ impl Shell {
         if go {
             let unit = |t: &str| super::panels::with_unit(t, self.units_mm);
             let (dx, dy) = (unit(&self.be.dx), unit(&self.be.dy));
-            if self.engine("edit.move", json!({"dx": dx, "dy": dy})).is_some() {
-                self.be.move_open = false;
-            }
+            self.engine_job("edit.move", json!({"dx": dx, "dy": dy}), |shell, moved| shell.be.move_open &= moved.is_none());
         }
     }
 
     /// Find the designator in the jump field on the board (or a sheet), select it and go there.
-    fn be_jump(&mut self) {
+    pub(super) fn be_jump(&mut self) {
         let want = self.be.jump.trim().to_string();
         if let Some(b) = self.board_index() {
             match self.session.run("pcb.jump.component", json!({"board": b, "designator": want})) {
@@ -772,6 +770,9 @@ impl Shell {
                 ui.label("Origin Y");
                 ui.add(egui::TextEdit::singleline(&mut s.oy).desired_width(120.0));
                 ui.end_row();
+                ui.label("DRC: stop when violations found");
+                ui.add(egui::TextEdit::singleline(&mut s.stop).desired_width(120.0)).on_hover_text("How many violations Design Rule Check lists (0 lists all). Totals are always counted.");
+                ui.end_row();
             });
             ui.weak("Coordinates in the status bar are measured from the origin (Edit > Origin > Set).");
             ui.horizontal(|ui| {
@@ -797,6 +798,12 @@ impl Shell {
         if apply {
             let unit = |t: &str| if t.trim().parse::<f64>().is_ok() { format!("{}{}", t.trim(), if mm { "mm" } else { "mil" }) } else { t.trim().to_string() };
             let p = json!({"board": b, "units": if mm { "mm" } else { "mil" }, "grid": unit(&self.be.grid), "origin": [unit(&self.be.ox), unit(&self.be.oy)]});
+            let Ok(stop) = self.be.stop.trim().parse::<usize>() else {
+                self.be.msg = "Stop when violations found: a whole number, 0 for all".into();
+                return;
+            };
+            let mut p = p;
+            p["max_violations"] = json!(stop);
             match self.session.run("pcb.board.options", p) {
                 Ok(_) => {
                     self.rebuild_docs();

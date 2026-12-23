@@ -87,7 +87,7 @@ mod tests {
 
     #[test]
     fn re_route_rips_up_the_run_and_routes_it_again() {
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("pcb.board.add", json!({"name": "B"})).unwrap();
         s.run("pcb.outline.rect", json!({"a": [0, 0], "b": ["40mm", "30mm"]})).unwrap();
         for (d, x) in [("R1", "10mm"), ("R2", "30mm")] {

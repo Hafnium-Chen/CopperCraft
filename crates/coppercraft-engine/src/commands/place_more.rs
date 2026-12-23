@@ -6,7 +6,7 @@ use super::board::{LayerArg, layer, net_id};
 use super::{Len, P, board_mut};
 use crate::{Command, Error, Result, Sel, Session, params};
 use coppercraft_model::geom::{Arc, Coord, Point, Polygon, Rect, mm, pt};
-use coppercraft_model::{Id, pcb};
+use coppercraft_model::{Id, pcb, rooms};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -55,7 +55,7 @@ fn dist(a: Point, b: Point) -> f64 {
     ((a.x - b.x) as f64).hypot((a.y - b.y) as f64)
 }
 
-cmd!(ARC_EDGE, "pcb.place.arc.arc_edge", "Arc (Edge)", "Place a quarter circle (90 degrees) of track from `start` to `end`, as Altium's Arc (Edge): the two points are the arc's ends and the centre follows from them. `flip: true` bulges the arc to the other side (Altium's Spacebar).", edits: true,
+cmd!(ARC_EDGE, "pcb.place.arc.arc_edge", "Arc (Edge)", "Place a quarter circle (90 degrees) of track from `start` to `end`, as the Arc (Edge) tool does: the two points are the arc's ends and the centre follows from them. `flip: true` bulges the arc to the other side (the Spacebar while placing).", edits: true,
     example: json!({"board": 0, "layer": "top_silk", "start": ["10mm", "10mm"], "end": ["14mm", "14mm"], "width": "0.2mm"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -76,7 +76,7 @@ cmd!(ARC_EDGE, "pcb.place.arc.arc_edge", "Arc (Edge)", "Place a quarter circle (
         put_arc(s, a.board, a.layer, arc, a.width, a.net)
     });
 
-cmd!(ARC_ANY_ANGLE, "pcb.place.arc.arc_any_angle", "Arc (Any Angle)", "Place an arc of track around `centre`: `start` is a point on it (it sets the radius and where the arc begins) and `end` a point in the direction it stops. It runs counter-clockwise, or clockwise with `flip: true` (Altium's Spacebar).", edits: true,
+cmd!(ARC_ANY_ANGLE, "pcb.place.arc.arc_any_angle", "Arc (Any Angle)", "Place an arc of track around `centre`: `start` is a point on it (it sets the radius and where the arc begins) and `end` a point in the direction it stops. It runs counter-clockwise, or clockwise with `flip: true` (the Spacebar while placing).", edits: true,
     example: json!({"board": 0, "layer": "top_silk", "centre": ["10mm", "10mm"], "start": ["13mm", "10mm"], "end": ["10mm", "15mm"], "width": "0.2mm"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -183,7 +183,7 @@ cmd!(PLACE_SLOT, "pcb.place.slot", "Slot", "Place a routed slot: an elongated ho
         let ring = if a.plated { mm(1.0) } else { 0 };
         let kind = pcb::Kind::Pad(pcb::Pad {
             name: "SL".into(), at: a.at.pt(), angle: a.angle.rem_euclid(360.0), layer: pcb::Layer::MultiLayer, shape: pcb::PadShape::Round, size: pt(len + ring, w + ring),
-            bottom: None, expansion: Default::default(), hole: Some(pcb::Hole { diameter: w, slot: Some(len), plated: a.plated }), net: None,
+            bottom: None, mid: None, expansion: Default::default(), hole: Some(pcb::Hole { diameter: w, slot: Some(len), plated: a.plated }), net: None,
         });
         let out = super::board::push(s, a.board, a.net, kind)?;
         let b = board_mut(s, a.board)?;
@@ -266,11 +266,11 @@ cmd!(TEXT_FRAME, "pcb.place.text_frame", "Text Frame", "Place `text` inside the 
 
 // ---- room
 
-cmd!(PLACE_ROOM, "pcb.place.room", "Room", "Place a placement room: a named area on the top or bottom side, a rectangle from `a` to `b` or a polygon through `points`. Parts are grouped into a room when they are placed inside it. The room name defaults to Room1, Room2 and so on.", edits: true,
-    example: json!({"board": 0, "name": "Power", "a": ["2mm", "2mm"], "b": ["20mm", "15mm"], "side": "top"}),
+cmd!(PLACE_ROOM, "pcb.place.room", "Room", "Place a placement room: a named area on the top or bottom side, a rectangle from `a` to `b` or a polygon through `points`. `parts` lists the designators the room holds: pcb.drc then reports a `room` violation for each one that is not wholly inside it on that side. The room is stored as a RoomDefinition design rule of that name (see it with rules.list; change its parts later with rules.set `scope1`), and its corners are kept in the rule's 0.0001 mil steps, rounded outward. Without `parts` the room holds the component class of the same name, as in Altium (pcb.component_class.set makes and fills it); until that class exists the room is only drawn and pcb.drc warns that it checks nothing. The room name defaults to Room1, Room2 and so on.", edits: true,
+    example: json!({"board": 0, "name": "Power", "a": ["2mm", "2mm"], "b": ["20mm", "15mm"], "side": "top", "parts": []}),
     run: |s, v| {
         #[derive(Deserialize)]
-        struct A { #[serde(default)] board: usize, name: Option<String>, a: Option<P>, b: Option<P>, #[serde(default)] points: Vec<P>, side: Option<String> }
+        struct A { #[serde(default)] board: usize, name: Option<String>, a: Option<P>, b: Option<P>, #[serde(default)] points: Vec<P>, side: Option<String>, #[serde(default)] parts: Vec<String> }
         let a: A = params("pcb.place.room", v)?;
         let ring: Vec<Point> = match (a.a, a.b) {
             (Some(p), Some(q)) => Polygon::rect(Rect::new(p.pt(), q.pt())).outline,
@@ -284,14 +284,19 @@ cmd!(PLACE_ROOM, "pcb.place.room", "Room", "Place a placement room: a named area
             Some("bottom") => true,
             Some(x) => return Err(Error::Refused(format!("side `{x}` is not top or bottom"))),
         };
-        let id = s.project.new_id();
         let b = board_mut(s, a.board)?;
-        let name = a.name.unwrap_or_else(|| format!("Room{}", b.rooms.len() + 1));
-        if b.rooms.iter().any(|r| r.name == name) {
-            return Err(Error::Refused(format!("there is already a room called {name}: pick another name")));
+        let name = a.name.unwrap_or_else(|| format!("Room{}", rooms::rooms(b).len() + 1));
+        // The designators as the board spells them, so the scope reads like the board.
+        let mut parts = vec![];
+        for d in &a.parts {
+            let c = b.components.iter().find(|c| c.designator.eq_ignore_ascii_case(d)).ok_or_else(|| Error::Refused(format!("no component {d} on the board for room {name} (update the PCB first, or leave it out of `parts`)")))?;
+            parts.push(c.designator.clone());
         }
-        b.rooms.push(pcb::Room { id, name: name.clone(), bottom, outline: ring });
-        Ok(json!({"id": id.0, "name": name}))
+        rooms::add(b, &name, bottom, &ring).map_err(Error::Refused)?;
+        if let (false, Some(rule)) = (parts.is_empty(), b.rules.last_mut()) {
+            rule.set_scope1(&rooms::scope_of(&parts));
+        }
+        Ok(json!({"name": name, "scope": b.rules.last().map(|r| r.scope1().to_string())}))
     });
 
 // ---- convert selected primitives
@@ -438,9 +443,7 @@ cmd!(REPOUR_MODIFIED, "pcb.tools.polygon_pours.repour_modified", "Repour Modifie
         let set = coppercraft_pour::Settings::from_board(b);
         // In pour order, since earlier pours are obstacles to later ones.
         let ordered: Vec<Id> = pour_item_ids(b).into_iter().filter(|id| stale.contains(id)).collect();
-        for id in &ordered {
-            coppercraft_pour::repour(b, *id, &set).map_err(|e| Error::Refused(e.to_string()))?;
-        }
+        coppercraft_pour::repour_many(b, &ordered, &set).map_err(|e| Error::Refused(e.to_string()))?;
         Ok(json!({"repoured": ordered.iter().map(|i| i.0).collect::<Vec<_>>()}))
     });
 
@@ -507,13 +510,11 @@ fn restore(b: &mut pcb::Board, only: Option<&[u64]>) -> Result<Vec<u64>> {
     let ids: Vec<Id> = back.iter().map(|i| i.id).collect();
     b.items.extend(back);
     let set = coppercraft_pour::Settings::from_board(b);
-    for id in pour_item_ids(b).into_iter().filter(|i| ids.contains(i)) {
-        coppercraft_pour::repour(b, id, &set).map_err(|e| Error::Refused(e.to_string()))?;
-    }
+    coppercraft_pour::repour_many(b, &ids, &set).map_err(|e| Error::Refused(e.to_string()))?;
     Ok(ids.iter().map(|i| i.0).collect())
 }
 
-cmd!(RESTORE_ALL, "pcb.tools.polygon_pours.restore_all_polygons", "Restore All Polygons", "Bring every shelved polygon pour back onto the board and refill it.", edits: true,
+cmd!(RESTORE_ALL, "pcb.tools.polygon_pours.restore_all_polygons", "Unshelve All Polygons", "Bring every shelved polygon pour back onto the board and refill it.", edits: true,
     example: json!({"board": 0}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -526,14 +527,14 @@ cmd!(RESTORE_ALL, "pcb.tools.polygon_pours.restore_all_polygons", "Restore All P
         Ok(json!({"restored": restore(b, None)?}))
     });
 
-cmd!(RESTORE_SELECTED, "pcb.tools.polygon_pours.restore_selected", "Restore Selected", "Bring the shelved polygon pours listed in `ids` back onto the board and refill them. Shelved pours cannot be selected (they are not drawn), so the refusal for a missing `ids` lists what is on the shelf.", edits: true,
+cmd!(RESTORE_SELECTED, "pcb.tools.polygon_pours.restore_selected", "Unshelve Selected", "Bring the shelved polygon pours listed in `ids` back onto the board and refill them. Shelved pours cannot be selected (they are not drawn), so the refusal for a missing `ids` lists what is on the shelf.", edits: true,
     example: json!({"board": 0, "ids": [12]}),
     run: |s, v| {
         let a: Ids = params("pcb.tools.polygon_pours.restore_selected", v)?;
         let b = board_mut(s, a.board)?;
         let shelf: Vec<String> = b.shelved.iter().map(|i| match &i.kind { pcb::Kind::Pour(p) => format!("{} (id {})", p.name, i.id.0), _ => format!("id {}", i.id.0) }).collect();
         let Some(ids) = a.ids else {
-            return Err(Error::Refused(if shelf.is_empty() { "no polygon pours are shelved".into() } else { format!("say which to restore with `ids`; shelved: {}. Restore All Polygons brings back every one", shelf.join(", ")) }));
+            return Err(Error::Refused(if shelf.is_empty() { "no polygon pours are shelved".into() } else { format!("say which to unshelve with `ids`; shelved: {}. Unshelve All Polygons brings back every one", shelf.join(", ")) }));
         };
         if let Some(bad) = ids.iter().find(|i| !b.shelved.iter().any(|x| x.id.0 == **i)) {
             return Err(Error::Refused(format!("id {bad} is not a shelved pour; shelved: {}", if shelf.is_empty() { "none".into() } else { shelf.join(", ") })));
@@ -544,11 +545,11 @@ cmd!(RESTORE_SELECTED, "pcb.tools.polygon_pours.restore_selected", "Restore Sele
 #[cfg(test)]
 mod tests {
     use crate::Session;
-    use coppercraft_model::pcb;
+    use coppercraft_model::{pcb, rooms};
     use serde_json::json;
 
     fn board() -> Session {
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("pcb.board.add", json!({"name": "B"})).unwrap();
         s.run("pcb.outline.rect", json!({"a": [0, 0], "b": ["40mm", "30mm"]})).unwrap();
         s
@@ -637,10 +638,12 @@ mod tests {
         let r = s.run("pcb.place.room", json!({"a": ["2mm", "2mm"], "b": ["20mm", "15mm"]})).unwrap();
         assert_eq!(r["name"], "Room1");
         s.run("pcb.place.room", json!({"name": "Power", "points": [[0, 0], ["5mm", 0], ["5mm", "5mm"]], "side": "bottom"})).unwrap();
-        assert!(s.project.boards[0].rooms[1].bottom);
+        let made: Vec<_> = s.project.boards[0].rules.iter().filter(|r| r.kind() == pcb::RuleKind::RoomDefinition).collect();
+        assert_eq!((made[0].get("LAYER"), made[1].get("LAYER")), (Some("TOP"), Some("BOTTOM")));
+        assert_eq!(rooms::ring(made[1]).len(), 3);
         assert!(s.run("pcb.place.room", json!({"name": "Power", "a": [0, 0], "b": ["1mm", "1mm"]})).is_err());
         s.undo();
-        assert_eq!(s.project.boards[0].rooms.len(), 1);
+        assert_eq!(rooms::rooms(&s.project.boards[0]).len(), 1);
     }
 
     /// Four tracks making a 10 x 5 mm rectangle on `layer` (0 = top copper, or a silk layer).
@@ -725,11 +728,11 @@ mod tests {
 
     #[test]
     fn commands_read_a_turned_fill_as_turned() {
-        use crate::{Sel, Session};
+        use crate::Sel;
         use coppercraft_model::geom::{Rect, mm};
         use coppercraft_model::pcb;
         use serde_json::json;
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("pcb.board.add", json!({"name": "B"})).unwrap();
         let id = s.run("pcb.place.fill", json!({"board": 0, "a": ["3mm", "2.9mm"], "b": ["7mm", "3.1mm"]})).unwrap()["id"].as_u64().unwrap();
         for i in s.project.boards[0].items.iter_mut() {
@@ -744,7 +747,7 @@ mod tests {
         s.selection = vec![sel];
         let m = s.run("reports.measure_selected_objects", json!({"board": 0})).unwrap();
         assert!((m["width_mm"].as_f64().unwrap() - 2.97).abs() < 0.01, "{m}");
-        let part = pcb::Component {
+        let part = pcb::Component { part: Default::default(),
             id: coppercraft_model::Id(999), origin: None, designator: "U1".into(), placement: Default::default(),
             footprint: pcb::Footprint { items: vec![pcb::Item { id: coppercraft_model::Id(1), origin: None, net: None, kind: s.project.boards[0].items[0].kind.clone() }], ..Default::default() },
             params: vec![], unique_id: String::new(), locked: false,

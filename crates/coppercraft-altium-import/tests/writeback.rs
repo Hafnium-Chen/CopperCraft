@@ -325,6 +325,62 @@ fn owned(doc: &PcbDoc) -> Vec<(&'static str, Vec<(Option<u16>, Vec<u8>)>)> {
     ]
 }
 
+/// A real board with a net deleted, one renamed and the rest in another order: every track, arc,
+/// via, pad and fill record of the written file is on the net it should be, by name. In memory.
+#[test]
+fn corpus_net_edits_round_trip() {
+    use coppercraft_altium::pcb::Primitive;
+    use coppercraft_model::pcb::NetId;
+    let Some(prj) = coppercraft_altium::corpus_files(&["PrjPcb"]).into_iter().next() else { return };
+    let mut p = coppercraft_altium_import::import(&prj).unwrap().project;
+    let Some(bi) = p.boards.iter().position(|b| b.nets.len() > 2) else { return };
+    let b = &mut p.boards[bi];
+    let file = b.file.clone();
+    let was: Vec<String> = b.nets.iter().map(|n| n.name.clone()).collect();
+    // Net 0 goes, net 1 gets a new name, the order is reversed.
+    let n = was.len() as u32;
+    let to = |k: NetId| (k.0 > 0).then(|| NetId(n - 1 - k.0));
+    b.nets.remove(0);
+    b.nets[0].name = "CC_RENAMED".into();
+    b.nets.reverse();
+    let renet = |i: &mut Item| {
+        i.net = i.net.and_then(to);
+        if let Kind::Pad(pad) = &mut i.kind {
+            pad.net = pad.net.and_then(to);
+        }
+    };
+    b.items.iter_mut().for_each(|i| renet(i));
+    for c in &mut b.components {
+        c.footprint.items.iter_mut().for_each(&renet);
+    }
+    let (files, r) = coppercraft_altium_import::writeback::render(&p, &prj).unwrap();
+    let bytes = &files.iter().find(|(f, _)| f.rsplit('/').next() == Some(file.as_str())).expect("the board").1;
+    let now = PcbDoc::from_bytes(bytes).unwrap();
+    let src = std::fs::read(prj.parent().unwrap().join(&files.iter().find(|(f, _)| f.rsplit('/').next() == Some(file.as_str())).unwrap().0)).unwrap();
+    let orig = PcbDoc::from_bytes(&src).unwrap();
+    let names = |d: &PcbDoc| d.nets().iter().map(|n| n.get("NAME").unwrap_or_default()).collect::<Vec<_>>();
+    let (a, z) = (names(&orig), names(&now));
+    assert!(z.len() == a.len() - 1, "one net fewer");
+    let want = |k: Option<u16>| match k.map(usize::from) {
+        None | Some(0) => None,
+        Some(1) => Some("CC_RENAMED".to_string()),
+        Some(k) => a.get(k).cloned(),
+    };
+    let got = |k: Option<u16>| k.and_then(|k| z.get(usize::from(k)).cloned());
+    let mut checked = 0;
+    macro_rules! same {
+        ($($f:ident)*) => {$(
+            assert!(orig.$f().len() == now.$f().len(), "record count");
+            for (x, y) in orig.$f().iter().zip(now.$f()) {
+                assert!(want(x.net()) == got(y.net()), "a record is on the wrong net");
+                checked += 1;
+            }
+        )*};
+    }
+    same!(tracks arcs vias pads fills texts regions shape_regions);
+    println!("net edits: {} nets, {checked} records on the right net, {} warnings", z.len(), r.warnings.len());
+}
+
 /// Move one component of the local board by 10 mil: its Components6 record and every record
 /// it owns (pads, regions, 3D bodies, hidden designator and comment texts) follow, nothing else
 /// changes, and re-importing the result gives the moved component with the same footprint.
@@ -1331,18 +1387,35 @@ fn typed_parts(path: &Path, n: usize, kind: &str) {
 }
 
 #[test]
-fn parts_with_a_special_altium_type_are_named_on_import_and_keep_it_on_write_back() {
+fn part_types_are_read_and_written_and_an_unknown_one_is_named_and_kept() {
     use coppercraft_altium::sch::SchDoc;
+    use coppercraft_model::sch::PartType;
     let path = scratch("types").join("Main.SchDoc");
     let special = |p: &Path| -> Vec<String> { coppercraft_altium_import::import(p).unwrap().warnings.into_iter().filter(|w| w.contains("special type")).collect() };
-    for kind in ["|COMPONENTKIND=4", "|COMPONENTKINDVERSION2=5"] {
+    let part = |p: &coppercraft_model::Project, d: &str| p.sheets[0].items.iter().find_map(|i| match &i.kind { coppercraft_model::sch::Kind::Component(c) if c.designator == d => Some(c.attrs.kind), _ => None }).unwrap();
+    let set = |p: &mut coppercraft_model::Project, d: &str, kind| p.sheets[0].items.iter_mut().for_each(|i| if let coppercraft_model::sch::Kind::Component(c) = &mut i.kind && c.designator == d { c.attrs.kind = kind });
+    for (kind, want) in [("|COMPONENTKIND=4", PartType::NetTie), ("|COMPONENTKIND=1", PartType::Mechanical), ("|COMPONENTKINDVERSION2=5", PartType::StandardNoBom)] {
         typed_parts(&path, 2, kind);
-        let w = special(&path);
-        assert!(w.len() == 1 && w[0].contains("R1, R2:") && !w[0].contains("C1") && w[0].contains("BOM"), "{w:?}");
+        assert!(special(&path).is_empty());
+        let mut p = coppercraft_altium_import::import(&path).unwrap().project;
+        assert_eq!((part(&p, "R1"), part(&p, "C1")), (want, PartType::Standard));
+        // A Type changed here is in the written sheet, and only on that part.
+        set(&mut p, "R1", PartType::NetTieInBom);
+        let (files, report) = coppercraft_altium_import::writeback::render(&p, &path).unwrap();
+        assert!(report.warnings.iter().all(|w| !w.contains("Type")), "{:?}", report.warnings);
+        std::fs::write(&path, &files[0].1).unwrap();
+        let back = coppercraft_altium_import::import(&path).unwrap().project;
+        assert_eq!((part(&back, "R1"), part(&back, "R2"), part(&back, "C1")), (PartType::NetTieInBom, want, PartType::Standard));
+        // Standard may only mean the sheet was imported before types were read: Altium's stays.
+        set(&mut p, "R1", PartType::Standard);
+        let (files, report) = coppercraft_altium_import::writeback::render(&p, &path).unwrap();
+        assert!(report.warnings.iter().any(|w| w.contains("R1") && w.contains("Standard")), "{:?}", report.warnings);
+        std::fs::write(&path, &files[0].1).unwrap();
+        assert_eq!(part(&coppercraft_altium_import::import(&path).unwrap().project, "R1"), PartType::NetTieInBom);
     }
-    typed_parts(&path, 12, "|COMPONENTKINDVERSION2=5");
+    typed_parts(&path, 12, "|COMPONENTKINDVERSION3=6");
     let w = special(&path);
-    assert!(w.len() == 1 && w[0].contains("R10 and 2 more:") && !w[0].contains("R11"), "{w:?}");
+    assert!(w.len() == 1 && w[0].contains("R10 and 2 more:") && !w[0].contains("R11") && !w[0].contains("C1") && w[0].contains("BOM"), "{w:?}");
     typed_parts(&path, 2, "");
     assert!(special(&path).is_empty());
 
@@ -1357,6 +1430,91 @@ fn parts_with_a_special_altium_type_are_named_on_import_and_keep_it_on_write_bac
     assert_eq!((kinds(&before), kinds(&after)), (vec![5, 5], vec![5, 5]));
     let changed = before.objects().iter().zip(after.objects()).filter(|(a, b)| a != b).count();
     assert!(changed == 1 || changed == 2, "only R1's own records change: {changed}");
+}
+
+/// A project saved before the importer read compile masks and Connect To nets has neither. Writing
+/// it back keeps Altium's, and still moves the part; a mask drawn or moved here is written.
+#[test]
+fn an_older_project_keeps_altiums_compile_mask_and_hidden_nets() {
+    use coppercraft_altium::ole::Stream;
+    use coppercraft_altium::sch::{Record as R, RecordStream, SchDoc};
+    use coppercraft_model::sch::Kind;
+    let path = scratch("masks").join("Main.SchDoc");
+    let records = [
+        "|HEADER=Protel for Windows - Schematic Capture Binary File Version 5.0|",
+        "|RECORD=31|FONTIDCOUNT=1|SIZE1=10|FONTNAME1=Arial|",
+        "|RECORD=1|LIBREFERENCE=X|PARTCOUNT=2|CURRENTPARTID=1|LOCATION.X=500|LOCATION.Y=100|",
+        "|RECORD=34|OWNERINDEX=1|NAME=Designator|TEXT=U1|",
+        "|RECORD=2|OWNERINDEX=1|OWNERPARTID=1|LOCATION.X=500|LOCATION.Y=100|PINLENGTH=10|PINCONGLOMERATE=4|NAME=VDD|DESIGNATOR=1|",
+        "|RECORD=41|OWNERINDEX=3|OWNERPARTID=-1|TEXT=+3V3|NAME=HiddenNetName|",
+        "|RECORD=211|OWNERPARTID=-1|LOCATION.X=50|LOCATION.Y=50|CORNER.X=200|CORNER.Y=200|",
+    ].map(|s| R::from_payload(0, format!("{s}\0").into_bytes())).to_vec();
+    Compound { streams: vec![Stream { path: "/FileHeader".into(), data: RecordStream { records, trailing: vec![] }.encode().unwrap() }], ..Compound::default() }.write(&path).unwrap();
+    let write = |p: &coppercraft_model::Project| {
+        let (files, report) = coppercraft_altium_import::writeback::render(p, &path).unwrap();
+        (files.first().map(|f| SchDoc::from_compound(Compound::from_bytes(&f.1).unwrap()).unwrap()), report.warnings)
+    };
+    let corners = |d: &SchDoc| d.objects().iter().filter(|r| r.get_i64("RECORD") == Some(211)).filter_map(|r| r.get_i64("CORNER.X")).collect::<Vec<_>>();
+
+    let imported = coppercraft_altium_import::import(&path).unwrap().project;
+    let mut old = imported.clone();
+    old.sheets[0].items.retain(|i| !matches!(i.kind, Kind::CompileMask { .. }));
+    for i in &mut old.sheets[0].items {
+        if let Kind::Component(c) = &mut i.kind {
+            assert_eq!(c.symbol.pins[0].hidden_net.take().as_deref(), Some("+3V3"));
+            c.placement.at = c.placement.at + pt(2_540_000, 0);
+        }
+    }
+    let (doc, warned) = write(&old);
+    let doc = doc.unwrap();
+    assert_eq!(corners(&doc), [200]);
+    assert!(doc.objects().iter().any(|r| r.get_str("TEXT").as_deref() == Some("+3V3")));
+    assert!(doc.objects().iter().any(|r| r.get_i64("RECORD") == Some(1) && r.get_i64("LOCATION.X") == Some(510)));
+    assert!(warned.len() == 1 && warned[0].contains("compile masks that are not in this project"), "{warned:?}");
+
+    let mut new = imported.clone();
+    let mask = new.sheets[0].items.iter_mut().find(|i| matches!(i.kind, Kind::CompileMask { .. })).unwrap();
+    mask.kind = Kind::CompileMask { a: pt(50 * 254_000, 50 * 254_000), b: pt(300 * 254_000, 200 * 254_000) };
+    let mut drawn = (**mask).clone();
+    (drawn.id, drawn.origin) = (coppercraft_model::Id(9_999), None);
+    drawn.kind = Kind::CompileMask { a: pt(0, 0), b: pt(70 * 254_000, 70 * 254_000) };
+    new.sheets[0].items.push(drawn.into());
+    let (doc, warned) = write(&new);
+    assert_eq!(corners(&doc.unwrap()), [300, 70], "{warned:?}");
+}
+
+#[test]
+fn a_design_item_id_is_read_and_only_one_set_on_the_part_is_written_back() {
+    use coppercraft_altium::sch::SchDoc;
+    use coppercraft_model::sch::{Component, Kind};
+    let path = scratch("design-item-id").join("Main.SchDoc");
+    typed_parts(&path, 2, "|DESIGNITEMID=PN-100");
+    let imported = coppercraft_altium_import::import(&path).unwrap().project;
+    let part = |p: &mut coppercraft_model::Project, d: &str| -> Component { p.sheets[0].items.iter().find_map(|i| match &i.kind { Kind::Component(c) if c.designator == d => Some(c.clone()), _ => None }).unwrap() };
+    let set = |p: &mut coppercraft_model::Project, d: &str, id: &str| p.sheets[0].items.iter_mut().for_each(|i| if let Kind::Component(c) = &mut i.kind && c.designator == d { c.attrs.design_item_id = id.into() });
+    let mut p = imported.clone();
+    assert_eq!((part(&mut p, "R1").design_item_id().to_string(), part(&mut p, "R1").lib_ref), ("PN-100".into(), "X".into()));
+    assert!(part(&mut p, "C1").attrs.design_item_id.is_empty(), "a part without the key shows its library reference");
+    let ids = |bytes: &[u8]| SchDoc::from_compound(Compound::from_bytes(bytes).unwrap()).unwrap().objects().iter().filter_map(|r| r.get_str("DESIGNITEMID")).collect::<Vec<_>>();
+    assert_eq!(ids(&std::fs::read(&path).unwrap()), ["PN-100", "PN-100"]);
+    let before = std::fs::read(&path).unwrap();
+
+    // A sheet imported before the ID was read has none on its parts: Altium's own stay.
+    set(&mut p, "R1", "");
+    set(&mut p, "R2", "");
+    let (files, report) = coppercraft_altium_import::writeback::render(&p, &path).unwrap();
+    assert!(report.warnings.iter().all(|w| !w.contains("not written back")), "{:?}", report.warnings);
+    let records = |bytes: &[u8]| SchDoc::from_compound(Compound::from_bytes(bytes).unwrap()).unwrap().objects().to_vec();
+    assert!(files.iter().all(|f| records(&f.1) == records(&before)), "no record changes");
+
+    // One changed in CopperCraft is written, on that part only.
+    let mut p = imported;
+    set(&mut p, "R2", "PN-200");
+    let (files, report) = coppercraft_altium_import::writeback::render(&p, &path).unwrap();
+    assert!(report.warnings.iter().all(|w| !w.contains("not written back")), "{:?}", report.warnings);
+    assert_eq!(ids(&files[0].1), ["PN-100", "PN-200"]);
+    let (was, now) = (SchDoc::read(&path).unwrap(), SchDoc::from_compound(Compound::from_bytes(&files[0].1).unwrap()).unwrap());
+    assert_eq!(was.objects().iter().zip(now.objects()).filter(|(a, b)| a != b).count(), 1, "only R2's record changes");
 }
 
 /// An internal plane's position in the stack has no Altium signal layer, and the plane itself is
@@ -1416,21 +1574,6 @@ fn exports_that_would_damage_files_are_refused() {
     let p = coppercraft_altium_import::import(&src).unwrap().project;
     let out = dir.join("out");
 
-    for rename in [false, true] {
-        let mut q = p.clone();
-        if rename {
-            q.boards[0].nets[0].name = "AGND".into();
-        } else {
-            q.boards[0].nets.remove(0);
-        }
-        let e = export(&q, &src, &out).expect_err("refused").to_string();
-        assert!(e.contains("board Board") && e.contains("net 1 \"GND\""), "{e}");
-        assert!(!out.exists(), "nothing was written");
-    }
-    let mut q = p.clone();
-    q.boards[0].nets.push(coppercraft_model::pcb::Net { name: "NEW".into() });
-    export(&q, &src, &dir.join("appended")).unwrap();
-
     // From scratch never writes over a file that is there.
     let e = export_new(&p, src.parent().unwrap()).expect_err("refused").to_string();
     assert!(e.contains("Board.PcbDoc") && e.contains("already exists"), "{e}");
@@ -1462,62 +1605,213 @@ fn exports_that_would_damage_files_are_refused() {
     std::fs::remove_dir_all(dir).ok();
 }
 
-/// Removed via pad flags are not written back yet: every difference from the original is warned.
+/// Each via's removed inner pads, as model layers, in board order.
+fn removed(b: &coppercraft_model::pcb::Board) -> Vec<Vec<coppercraft_model::pcb::Layer>> {
+    b.items.iter().filter(|i| matches!(i.kind, Kind::Via(_))).map(|i| b.stripped_layers(i.id, None).to_vec()).collect()
+}
+
 #[test]
-fn removed_pads_the_written_file_does_not_have_are_warned() {
+fn removed_via_pads_are_written_into_the_via_records() {
     use coppercraft_altium::pcb::{Primitive, build};
     use coppercraft_model::pcb::{Component, Layer, Pad, Stripped};
     let dir = scratch("pad-flags");
     let src = dir.join("Board.PcbDoc");
     let mut doc = PcbDoc::from_compound(Compound::default());
     doc.board_records_mut().push(PropRecord::from_pairs(&[("LAYER1NEXT", "2"), ("LAYER2NEXT", "3"), ("LAYER3NEXT", "32"), ("LAYER32NEXT", "0")]));
-    // The first via came with its layer 2 pad removed, the second with all pads.
-    for k in 0..2 {
+    // The first via came with its layer 2 pad removed, the others with all pads and no flag
+    // header. The fourth holds something else where the flags go. The last is a short record.
+    for k in 0..5 {
         let mut v = build::via();
         v.set_x(10_000_000 * (k + 1));
         v.set_diameter(500_000);
         v.set_hole(250_000);
-        v.set_layers(1, 32);
+        v.set_layers(1, 1);
         if k == 0 {
             v.patch(203, &[0x0f, 0, 3, 1]);
             v.patch(210, &[1]);
         }
+        if k == 3 {
+            v.patch(203, &[9]);
+        }
+        if k < 4 {
+            // The long form: the builder's record with nine more bytes.
+            let mut m = v.main().to_vec();
+            m.resize(308, 0);
+            v.prim_mut().replace_sub(0, &m);
+        }
         doc.vias_mut().push(v);
     }
     doc.to_compound().write(&src).unwrap();
+    let original = std::fs::read(&src).unwrap();
     let p = coppercraft_altium_import::import(&src).unwrap().project;
-    let warned = |p: &coppercraft_model::Project| coppercraft_altium_import::writeback::render(p, &src).unwrap().1.warnings.into_iter().filter(|w| w.contains("inner pads")).collect::<Vec<_>>();
-    assert!(warned(&p).is_empty(), "{:?}", warned(&p));
-    let ids: Vec<_> = p.boards[0].items.iter().map(|i| i.id).collect();
-    let layers = vec![Layer::Copper(1)];
-    let one = |q: &coppercraft_model::Project, what: &str| {
-        let w = warned(q);
-        assert!(w.len() == 1 && w[0].contains(what), "{what}: {w:?}");
+    let (l1, l2) = (Layer::Copper(1), Layer::Copper(2));
+    assert_eq!(removed(&p.boards[0]), [vec![l1], vec![], vec![], vec![], vec![]]);
+    let render = |q: &coppercraft_model::Project| {
+        let (files, report) = coppercraft_altium_import::writeback::render(q, &src).unwrap();
+        (files.into_iter().find(|f| f.0.ends_with(".PcbDoc")).unwrap().1, report)
     };
+    let pads = |w: &[String]| w.iter().filter(|w| w.contains("inner pads")).cloned().collect::<Vec<_>>();
+    let (bytes, report) = render(&p);
+    assert!(bytes == original && pads(&report.warnings).is_empty(), "{report:?}");
 
-    let mut q = p.clone();
-    q.boards[0].stripped.push(Stripped { id: ids[1], pad: None, layers: layers.clone() });
-    one(&q, "1 vias or through-hole pads have inner pads removed");
+    // Restore the first via's pad, remove two from the second, leave the third alone, and add one.
+    let ids: Vec<_> = p.boards[0].items.iter().map(|i| i.id).collect();
     let mut q = p.clone();
     q.boards[0].stripped.clear();
-    one(&q, "come back on 1 vias");
-
-    // A via added since the import.
-    let mut q = p.clone();
+    q.boards[0].stripped.push(Stripped { id: ids[1], pad: None, layers: vec![l1, l2] });
     let mut new = (*q.boards[0].items[0]).clone();
     new.id = q.new_id();
     new.origin = None;
-    q.boards[0].stripped.push(Stripped { id: new.id, pad: None, layers: layers.clone() });
+    q.boards[0].stripped.push(Stripped { id: new.id, pad: None, layers: vec![l2] });
     q.boards[0].items.push(new.into());
-    one(&q, "1 vias or through-hole pads have inner pads removed");
+    let (bytes, report) = render(&q);
+    assert!(pads(&report.warnings).is_empty(), "{report:?}");
+    assert_eq!((report.changed.get("Vias6"), report.added.get("Vias6")), (Some(&2), Some(&1)), "{report:?}");
+    let out = dir.join("out.PcbDoc");
+    std::fs::write(&out, &bytes).unwrap();
+    let (was, now) = (PcbDoc::read(&src).unwrap(), PcbDoc::read(&out).unwrap());
+    let flags: Vec<Vec<u8>> = now.vias().iter().map(|v| v.unused_layer_ids()).collect();
+    assert_eq!(flags, [vec![], vec![2, 3], vec![], vec![], vec![], vec![3]]);
+    assert!(was.vias()[2..] == now.vias()[2..5], "untouched via records changed");
+    let back = coppercraft_altium_import::import(&out).unwrap().project;
+    assert_eq!(removed(&back.boards[0]), removed(&q.boards[0]));
 
-    // A through-hole pad of a component.
+    // A record that cannot hold flags (something else there, or the short form) keeps its bytes
+    // and is named, and so is a through-hole pad.
     let mut q = p.clone();
+    q.boards[0].stripped.push(Stripped { id: ids[4], pad: None, layers: vec![l1] });
+    let (bytes, report) = render(&q);
+    assert!(bytes == original && pads(&report.warnings).len() == 1, "{report:?}");
+    let mut q = p.clone();
+    q.boards[0].stripped.push(Stripped { id: ids[3], pad: None, layers: vec![l1] });
+    let (bytes, report) = render(&q);
+    assert!(bytes == original, "{report:?}");
+    let w = pads(&report.warnings);
+    assert!(w.len() == 1 && w[0].contains("1 vias or through-hole pads"), "{w:?}");
     let (cid, iid) = (q.new_id(), q.new_id());
     let pad: Pad = serde_json::from_value(serde_json::json!({"name": "1", "at": {"x": 0, "y": 0}, "angle": 0.0, "layer": "multi_layer", "shape": "round", "size": {"x": 1000000, "y": 1000000}, "hole": {"diameter": 500000, "plated": true}})).unwrap();
     let mut c: Component = serde_json::from_value(serde_json::json!({"id": cid.0, "designator": "J1", "placement": {"at": {"x": 0, "y": 0}, "rotation": 0.0, "mirror": false}, "footprint": {"name": "J", "description": "", "items": []}, "params": [], "unique_id": "J1", "locked": false})).unwrap();
     c.footprint.items.push(Item { id: iid, origin: None, net: None, kind: Kind::Pad(pad) });
     q.boards[0].components.push(c.into());
-    q.boards[0].stripped.push(Stripped { id: cid, pad: Some("1".into()), layers });
-    one(&q, "1 vias or through-hole pads have inner pads removed");
+    q.boards[0].stripped.push(Stripped { id: cid, pad: Some("1".into()), layers: vec![l1] });
+    let w = pads(&render(&q).1.warnings);
+    assert!(w.len() == 1 && w[0].contains("2 vias or through-hole pads"), "{w:?}");
+
+    // New files, written from scratch, have short records: both vias are named, none flagged.
+    let mut q = p.clone();
+    q.boards[0].stripped.push(Stripped { id: ids[1], pad: None, layers: vec![l2] });
+    let fresh = dir.join("new");
+    let report = coppercraft_altium_import::writeback::export_new(&q, &fresh).unwrap();
+    let w = pads(&report.warnings);
+    assert!(w.len() == 1 && w[0].contains("2 vias or through-hole pads"), "{w:?}");
+    let pcb = report.files.iter().map(PathBuf::from).find(|f| f.extension().is_some_and(|e| e.eq_ignore_ascii_case("PcbDoc"))).unwrap();
+    let pcb = if pcb.is_absolute() { pcb } else { fresh.join(pcb) };
+    let back = coppercraft_altium_import::import(&pcb).unwrap().project;
+    assert_eq!(removed(&back.boards[0]), vec![Vec::<Layer>::new(); 5]);
+}
+
+/// Deleted, renamed and reordered nets are written back by name: every reference follows.
+#[test]
+fn edited_nets_round_trip_by_name() {
+    use coppercraft_altium::pcb::{Primitive, build};
+    use coppercraft_model::pcb::{Net, NetId};
+    let dir = scratch("nets");
+    let src = dir.join("in").join("Board.PcbDoc");
+    std::fs::create_dir_all(src.parent().unwrap()).unwrap();
+    synthetic(&src);
+    let mut doc = PcbDoc::read(&src).unwrap();
+    doc.nets_mut().push(PropRecord::from_pairs(&[("NAME", "SIG")]));
+    doc.tracks_mut().push(track(2, 3_000_000, 2_000_000));
+    doc.classes_mut().push(PropRecord::from_pairs(&[("NAME", "Power"), ("KIND", "0"), ("M0", "GND"), ("M1", "VCC")]));
+    doc.diff_pairs_mut().push(PropRecord::from_pairs(&[("NAME", "D"), ("POSITIVENETNAME", "VCC"), ("NEGATIVENETNAME", "SIG")]));
+    for net in 0..3u16 {
+        let mut v = build::via();
+        v.set_net(Some(net));
+        v.set_layers(1, 1);
+        v.set_x(1_000_000 * i32::from(net));
+        doc.vias_mut().push(v);
+    }
+    let mut odd = build::fill();
+    odd.set_net(Some(1));
+    odd.set_layer_id(1);
+    doc.fills_mut().push(odd);
+    doc.polygons_mut().push(PropRecord::from_pairs(&[("NET", "1"), ("LAYER", "TOP"), ("NAME", "P1")]));
+    doc.write(&src).unwrap();
+    let p = coppercraft_altium_import::import(&src).unwrap().project;
+    // Each track's net by name, in file order.
+    let by_name = |p: &coppercraft_model::Project| {
+        let b = &p.boards[0];
+        b.items.iter().filter(|i| matches!(i.kind, Kind::Track { .. } | Kind::Via(_) | Kind::Fill { .. } | Kind::Pour(_))).map(|i| i.net.map(|n| b.nets[n.0 as usize].name.clone())).collect::<Vec<_>>()
+    };
+    // The new table, as (old net, name): delete, rename, reorder, swap two names.
+    let cases: [&[(u32, &str)]; 4] = [&[(1, "VCC"), (2, "SIG")], &[(0, "AGND"), (1, "VCC"), (2, "SIG")], &[(2, "SIG"), (0, "GND"), (1, "VCC")], &[(0, "VCC"), (1, "GND"), (2, "SIG")]];
+    for (n, table) in cases.into_iter().enumerate() {
+        let mut q = p.clone();
+        let b = &mut q.boards[0];
+        for item in &mut b.items {
+            item.net = item.net.and_then(|o| table.iter().position(|t| t.0 == o.0)).map(|k| NetId(k as u32));
+        }
+        let renamed: Vec<(String, Option<String>)> = b.nets.iter().enumerate().map(|(o, net)| (net.name.clone(), table.iter().find(|t| t.0 as usize == o).map(|t| t.1.to_string()))).collect();
+        b.nets = table.iter().map(|t| Net { name: t.1.into() }).collect();
+        let now = |m: &str| renamed.iter().find(|r| r.0 == m).and_then(|r| r.1.clone());
+        for d in &mut b.pairs {
+            (d.positive, d.negative) = (now(&d.positive).unwrap_or_default(), now(&d.negative).unwrap_or_default());
+        }
+        for c in &mut b.classes {
+            c.nets = c.nets.iter().filter_map(|m| renamed.iter().find(|r| &r.0 == m).and_then(|r| r.1.clone())).collect();
+        }
+        let out = dir.join(format!("out{n}"));
+        coppercraft_altium_import::writeback::export(&q, &src, &out).unwrap();
+        let back = coppercraft_altium_import::import(&out.join("Board.PcbDoc")).unwrap().project;
+        let (w, g) = (&q.boards[0], &back.boards[0]);
+        assert_eq!(g.nets.iter().map(|n| &n.name).collect::<Vec<_>>(), w.nets.iter().map(|n| &n.name).collect::<Vec<_>>(), "case {n}");
+        assert_eq!(by_name(&back), by_name(&q), "case {n}");
+        assert_eq!(g.classes, w.classes, "case {n}");
+        assert_eq!(g.pairs, w.pairs, "case {n}");
+    }
+    // Data that may hold net numbers and cannot be rewritten refuses, but only for such an edit.
+    let mut c = PcbDoc::read(&src).unwrap().to_compound();
+    c.storages.push("/Connections6".into());
+    c.streams.push(coppercraft_altium::ole::Stream { path: "/Connections6/Data".into(), data: vec![1, 2, 3] });
+    c.write(&src).unwrap();
+    let mut q = coppercraft_altium_import::import(&src).unwrap().project;
+    coppercraft_altium_import::writeback::export(&q, &src, &dir.join("untouched")).unwrap();
+    assert!(std::fs::read(dir.join("untouched/Board.PcbDoc")).unwrap() == std::fs::read(&src).unwrap());
+    q.boards[0].nets.remove(0);
+    for item in &mut q.boards[0].items {
+        item.net = item.net.and_then(|n| n.0.checked_sub(1)).map(NetId);
+    }
+    let e = coppercraft_altium_import::writeback::export(&q, &src, &dir.join("refused")).unwrap_err().to_string();
+    assert!(e.contains("Connections6") && !dir.join("refused").exists(), "{e}");
+    std::fs::remove_dir_all(dir).ok();
+} 
+/// A new via's record is copied from one already there, which must not bring its removed pads.
+#[test]
+fn a_new_via_does_not_take_another_vias_removed_pads() {
+    use coppercraft_altium::pcb::{Primitive, build};
+    let dir = scratch("new-via-flags");
+    let src = dir.join("Board.PcbDoc");
+    let mut doc = PcbDoc::from_compound(Compound::default());
+    doc.board_records_mut().push(PropRecord::from_pairs(&[("LAYER1NEXT", "2"), ("LAYER2NEXT", "3"), ("LAYER3NEXT", "32"), ("LAYER32NEXT", "0")]));
+    let mut v = build::via();
+    v.set_x(10_000_000);
+    v.set_diameter(500_000);
+    v.set_hole(250_000);
+    v.set_layers(1, 32);
+    v.patch(203, &[0x0f, 0, 3, 1]);
+    v.patch(210, &[1]);
+    doc.vias_mut().push(v);
+    doc.to_compound().write(&src).unwrap();
+    let mut p = coppercraft_altium_import::import(&src).unwrap().project;
+    assert_eq!(p.boards[0].stripped.len(), 1);
+    let mut new = (*p.boards[0].items[0]).clone();
+    new.id = p.new_id();
+    new.origin = None;
+    let Kind::Via(via) = &mut new.kind else { panic!() };
+    via.at = via.at + pt(2_540_000, 0);
+    p.boards[0].items.push(new.into());
+    coppercraft_altium_import::writeback::export(&p, &src, &dir.join("out")).unwrap();
+    let back = coppercraft_altium_import::import(&dir.join("out/Board.PcbDoc")).unwrap().project;
+    let b = &back.boards[0];
+    assert_eq!((b.items.iter().filter(|i| matches!(i.kind, Kind::Via(_))).count(), b.stripped.len()), (2, 1));
 }

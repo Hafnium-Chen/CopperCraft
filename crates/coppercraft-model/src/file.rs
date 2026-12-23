@@ -32,10 +32,11 @@
 //! then removes the documents and models the previous `.ccprj` listed that the project no longer
 //! has. Files it never listed are never touched. A lone `.ccsch` or `.ccpcb` opens as a project of that one document and saves back to it.
 
-use crate::{Id, LibraryPin, Model, Param, Project, StepHash, Variant, pcb, sch};
+use crate::variant::key_names;
+use crate::{Id, LibraryPin, Model, Param, Project, StepHash, StoredVariant, pcb, sch};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Component, Path, PathBuf};
 
 pub const PROJECT_EXT: &str = "ccprj";
@@ -85,7 +86,7 @@ struct ModelRef {
 #[serde(rename_all = "snake_case")]
 enum ProjectLine {
     Param(Param),
-    Variant(Variant),
+    Variant(StoredVariant),
     Library(LibraryPin),
     HarnessType(crate::sch::HarnessType),
     Sheet(DocRef),
@@ -128,6 +129,10 @@ struct SheetHeader {
     port_xrefs: bool,
     #[serde(default, skip_serializing_if = "is_zero")]
     imported: u32,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    guides: Vec<sch::Guide>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    device_items: std::collections::BTreeMap<Id, sch::DeviceItem>,
 }
 
 #[derive(Deserialize)]
@@ -146,7 +151,14 @@ struct Stacked<T> {
     item: T,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     z: Option<i64>,
+    /// The ids the item had before a merge gave it this one because the other branch used it too
+    /// (see [`own_item_ids`]). Never saved: opening the project settles what still has the old id.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    was: Vec<u64>,
 }
+
+/// The items of a sheet that a merge gave a new id, with the ids they had.
+type Was = BTreeMap<Id, Vec<u64>>;
 
 /// Assign each ascending run its own layer, with the earliest longest run at layer zero.
 fn layers(ids: &[Id]) -> Vec<Option<i64>> {
@@ -166,6 +178,14 @@ fn layers(ids: &[Id]) -> Vec<Option<i64>> {
         layers.push(run);
     }
     layers.into_iter().map(|layer| (layer != longest.0).then_some(layer - longest.0)).collect()
+}
+
+/// A `room` line of boards saved before rooms became RoomDefinition rules: read, never written.
+#[derive(Deserialize)]
+struct OldRoom {
+    name: String,
+    bottom: bool,
+    outline: Vec<crate::geom::Point>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -189,13 +209,14 @@ enum BoardLine {
     Cutout(Vec<pcb::Edge>),
     Net(pcb::Net),
     Class(pcb::NetClass),
+    ComponentClass(pcb::ComponentClass),
     Pair(pcb::DiffPair),
     Options(pcb::BoardOptions),
     Rule(pcb::Rule),
     Component(pcb::Component),
     Item(pcb::Item),
     Array(pcb::EmbeddedBoard),
-    Room(pcb::Room),
+    Room(OldRoom),
     Union(pcb::Union),
     Stripped(pcb::Stripped),
     Shelved(pcb::Item),
@@ -235,10 +256,14 @@ impl Doc {
 }
 
 fn sheet_text(sheet: &sch::Sheet) -> Result<String, Error> {
+    merged_sheet_text(sheet, &Was::new())
+}
+
+fn merged_sheet_text(sheet: &sch::Sheet, was: &Was) -> Result<String, Error> {
     let mut doc = Doc::default();
-    doc.header(&SheetHeader { format: SHEET_FORMAT.into(), id: sheet.id, name: sheet.name.clone(), file: sheet.file.clone(), size: sheet.size, params: sheet.params.clone(), template: sheet.template.clone(), system_font: sheet.system_font.clone(), frame: sheet.frame, port_xrefs: sheet.port_xrefs, imported: sheet.imported })?;
+    doc.header(&SheetHeader { format: SHEET_FORMAT.into(), id: sheet.id, name: sheet.name.clone(), file: sheet.file.clone(), size: sheet.size, params: sheet.params.clone(), template: sheet.template.clone(), system_font: sheet.system_font.clone(), frame: sheet.frame, port_xrefs: sheet.port_xrefs, imported: sheet.imported, guides: sheet.guides.clone(), device_items: sheet.device_items.clone() })?;
     let z = layers(&sheet.items.iter().map(|i| i.id).collect::<Vec<_>>());
-    let mut items: Vec<Stacked<&sch::Item>> = sheet.items.iter().zip(z).map(|(item, z)| Stacked { item: &**item, z }).collect();
+    let mut items: Vec<Stacked<&sch::Item>> = sheet.items.iter().zip(z).map(|(item, z)| Stacked { item: &**item, z, was: was.get(&item.id).cloned().unwrap_or_default() }).collect();
     items.sort_by_key(|i| i.item.id);
     for item in items {
         doc.line("item", &item)?;
@@ -267,6 +292,9 @@ fn board_text(board: &pcb::Board) -> Result<String, Error> {
     for c in &board.classes {
         doc.line("class", c)?;
     }
+    for c in &board.component_classes {
+        doc.line("component_class", c)?;
+    }
     for d in &board.pairs {
         doc.line("pair", d)?;
     }
@@ -290,9 +318,6 @@ fn board_text(board: &pcb::Board) -> Result<String, Error> {
     arrays.sort_by_key(|a| a.id);
     for a in arrays {
         doc.line("array", a)?;
-    }
-    for r in &board.rooms {
-        doc.line("room", r)?;
     }
     let mut unions: Vec<&pcb::Union> = board.unions.iter().collect();
     unions.sort_by_key(|u| u.id);
@@ -335,7 +360,8 @@ pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
     sha2::Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// Paths the previous `.ccprj` gave each sheet and board, by Id.
+/// Paths the previous `.ccprj` gave each sheet and board, by Id (the first, if two share one:
+/// [`own_ids`] gives the other a new Id).
 #[derive(Default)]
 struct Previous {
     sheets: BTreeMap<Id, String>,
@@ -352,11 +378,11 @@ fn previous(header: &str) -> Previous {
         match l {
             ProjectLine::Sheet(r) if relative(&r.path).is_ok() => {
                 out.files.push(r.path.clone());
-                out.sheets.insert(r.id, r.path);
+                out.sheets.entry(r.id).or_insert(r.path);
             }
             ProjectLine::Board(r) if relative(&r.path).is_ok() => {
                 out.files.push(r.path.clone());
-                out.boards.insert(r.id, r.path);
+                out.boards.entry(r.id).or_insert(r.path);
             }
             ProjectLine::Model(m) if relative(&m.path).is_ok() => out.files.push(m.path),
             ProjectLine::Logo(l) | ProjectLine::Image(l) if relative(&l.path).is_ok() => out.files.push(l.path),
@@ -541,18 +567,25 @@ fn read_text(read: Read, dir: &Path, rel: &str) -> Result<String, Error> {
 }
 
 fn parse_sheet(text: &str, path: &str) -> Result<sch::Sheet, Error> {
+    Ok(parse_merged_sheet(text, path)?.0)
+}
+
+fn parse_merged_sheet(text: &str, path: &str) -> Result<(sch::Sheet, Was), Error> {
     let (h, items): (SheetHeader, Vec<SheetLine>) = parse_doc(text, SHEET_FORMAT, path)?;
     let mut items: Vec<Stacked<sch::Item>> = items.into_iter().map(|SheetLine::Item(i)| i).collect();
     if items.iter().any(|item| item.z.is_some()) {
         items.sort_by_key(|item| (item.z.unwrap_or(0), item.item.id));
     }
+    let was = items.iter_mut().filter(|i| !i.was.is_empty()).map(|i| (i.item.id, std::mem::take(&mut i.was))).collect();
     let items = items.into_iter().map(|i| i.item.into()).collect();
-    Ok(sch::Sheet { id: h.id, name: h.name, file: h.file, size: h.size, items, params: h.params, template: h.template, system_font: h.system_font, frame: h.frame, port_xrefs: h.port_xrefs, imported: h.imported })
+    let sheet = sch::Sheet { id: h.id, name: h.name, file: h.file, size: h.size, items, params: h.params, template: h.template, system_font: h.system_font, frame: h.frame, port_xrefs: h.port_xrefs, imported: h.imported, guides: h.guides, device_items: h.device_items };
+    Ok((sheet, was))
 }
 
 fn parse_board(text: &str, path: &str) -> Result<pcb::Board, Error> {
     let (h, lines): (BoardHeader, Vec<BoardLine>) = parse_doc(text, BOARD_FORMAT, path)?;
     let mut b = pcb::Board { id: h.id, name: h.name, file: h.file, schematic_constraints: h.schematic_constraints, imported: h.imported, ..Default::default() };
+    let mut old_rooms = vec![];
     for l in lines {
         match l {
             BoardLine::Stack(v) => b.stack.layers.push(v),
@@ -561,18 +594,30 @@ fn parse_board(text: &str, path: &str) -> Result<pcb::Board, Error> {
             BoardLine::Cutout(v) => b.cutouts.push(v),
             BoardLine::Net(v) => b.nets.push(v),
             BoardLine::Class(v) => b.classes.push(v),
+            BoardLine::ComponentClass(v) => b.component_classes.push(v),
             BoardLine::Pair(v) => b.pairs.push(v),
             BoardLine::Options(v) => b.options = Some(v),
             BoardLine::Rule(v) => b.rules.push(v),
             BoardLine::Component(v) => b.components.push(v.into()),
             BoardLine::Item(v) => b.items.push(v.into()),
             BoardLine::Array(v) => b.arrays.push(v),
-            BoardLine::Room(v) => b.rooms.push(v),
+            BoardLine::Room(v) => old_rooms.push(v),
             BoardLine::Union(v) => b.unions.push(v),
             BoardLine::Stripped(v) => b.stripped.push(v),
             BoardLine::Shelved(v) => b.shelved.push(v.into()),
             BoardLine::Table(v) => b.tables.push(v),
             BoardLine::Impedance(v) => b.impedance.push(v),
+        }
+    }
+    // Rooms are RoomDefinition rules: older versions kept them on lines of their own.
+    // Rule names are unique, so one whose name is taken gets a free one, and keeps its own class.
+    for r in &old_rooms {
+        let used = |b: &pcb::Board, n: &str| b.rules.iter().any(|r| r.name() == n);
+        let free = used(&b, &r.name).then(|| (2..).map(|k| format!("{} {k}", r.name)).find(|n| !used(&b, n) && old_rooms.iter().all(|o| o.name != *n))).flatten();
+        crate::rooms::add(&mut b, free.as_ref().unwrap_or(&r.name), r.bottom, &r.outline).ok();
+        if let (Some(_), Some(rule)) = (free, b.rules.last_mut()) {
+            rule.set_scope1(&format!("InComponentClass('{}')", r.name.replace('\'', "''")));
+            rule.set("COMMENT", format!("This room was called {} until rooms became rules: another rule has that name.", r.name));
         }
     }
     // The outer layers always have their pads: older versions could leave a flag there.
@@ -590,9 +635,8 @@ fn parse_board(text: &str, path: &str) -> Result<pcb::Board, Error> {
 fn parse_project(read: Read, dir: &Path, header: &str, header_name: &str) -> Result<Project, Error> {
     let (head, lines): (ProjectHeader, Vec<ProjectLine>) = parse_doc(header, PROJECT_FORMAT, header_name)?;
     let mut p = Project { name: head.name, next_id: head.next_id, ..Default::default() };
-    let check = |path: &str, what: &str, got: Id, want: Id| {
-        if got == want { Ok(()) } else { Err(format_err(format!("{path}: {what} id {} but the project lists {}", got.0, want.0))) }
-    };
+    let mut listed = vec![];
+    let mut were = BTreeSet::new();
     for line in lines {
         match line {
             ProjectLine::Param(v) => p.params.push(v),
@@ -600,13 +644,14 @@ fn parse_project(read: Read, dir: &Path, header: &str, header_name: &str) -> Res
             ProjectLine::Library(v) => p.libraries.push(v),
             ProjectLine::HarnessType(v) => p.harness_types.push(v),
             ProjectLine::Sheet(r) => {
-                let sheet = parse_sheet(&read_text(read, dir, &r.path)?, &r.path)?;
-                check(&r.path, "sheet", sheet.id, r.id)?;
+                let (sheet, was) = parse_merged_sheet(&read_text(read, dir, &r.path)?, &r.path)?;
+                were.extend(was.into_values().flatten());
+                listed.push(Listed { what: "sheet", at: p.sheets.len(), path: r.path, own: sheet.id, id: r.id });
                 p.sheets.push(sheet.into());
             }
             ProjectLine::Board(r) => {
                 let board = parse_board(&read_text(read, dir, &r.path)?, &r.path)?;
-                check(&r.path, "board", board.id, r.id)?;
+                listed.push(Listed { what: "board", at: p.boards.len(), path: r.path, own: board.id, id: r.id });
                 p.boards.push(board.into());
             }
             ProjectLine::Model(m) => {
@@ -622,9 +667,97 @@ fn parse_project(read: Read, dir: &Path, header: &str, header_name: &str) -> Res
             }
         }
     }
+    own_ids(&mut p, &listed)?;
+    own_item_ids(&mut p, &were);
     // A merge of two branches can bring in ids past the header's count: never reuse them.
     p.next_id = p.next_id.max(max_id(&p) + 1);
     Ok(p)
+}
+
+/// A document as the `.ccprj` lists it.
+struct Listed {
+    what: &'static str,
+    /// Its place in the project's sheets or boards.
+    at: usize,
+    path: String,
+    /// The Id in the document itself, and the one the project gives it.
+    own: Id,
+    id: Id,
+}
+
+/// Give every document an Id of its own. Two branches that each add one hand out the same Id:
+/// merging the `.ccprj` gives the second a new one there, which its own file cannot know yet, and
+/// a merge by hand may leave both with the same. Any other difference between a document and the
+/// project is a file that is not the one the project means, and is refused.
+fn own_ids(p: &mut Project, listed: &[Listed]) -> Result<(), Error> {
+    let mut seen = BTreeSet::new();
+    let mut next = p.next_id.max(max_id(p) + 1).max(listed.iter().map(|l| l.id.0 + 1).max().unwrap_or(0));
+    for l in listed {
+        let twin = || listed.iter().any(|o| o.path != l.path && o.own == l.own && o.id == l.own);
+        if l.own != l.id && !twin() {
+            return Err(format_err(format!("{}: {} id {} but the project lists {}", l.path, l.what, l.own.0, l.id.0)));
+        }
+        let id = if seen.insert(l.id) { l.id } else { next += 1; Id(next - 1) };
+        if id != l.own {
+            match l.what {
+                "sheet" => p.sheets[l.at].id = id,
+                _ => p.boards[l.at].id = id,
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Give every schematic item an Id of its own. Two branches that draw on different sheets hand out
+/// the same Ids, and the sheets merge as separate files. Board parts and variant entries that name
+/// such an Id could mean either part: they go back to the name, which is looked up on opening
+/// (`coppercraft_connect::variants::load`). So do those that name one of `were`, the Ids a merge
+/// of one sheet took from an item: git keeps a board only one branch changed as it is, so its
+/// parts can still have the Id that is now the other branch's part.
+fn own_item_ids(p: &mut Project, were: &BTreeSet<u64>) {
+    let mut seen = HashSet::new();
+    let twice: BTreeSet<u64> = p.sheets.iter().flat_map(|s| s.items.iter()).filter(|i| !seen.insert(i.id)).map(|i| i.id.0).collect();
+    if twice.is_empty() && were.is_empty() {
+        return;
+    }
+    let shared = |id: u64| twice.contains(&id) || were.contains(&id);
+    let mut next = p.next_id.max(max_id(p) + 1);
+    seen.clear();
+    for k in 0..p.sheets.len() {
+        if !p.sheets[k].items.iter().any(|i| twice.contains(&i.id.0)) {
+            continue;
+        }
+        for i in p.sheets[k].items.iter_mut().filter(|i| twice.contains(&i.id.0)) {
+            if !seen.insert(i.id) {
+                i.id = Id(next);
+                next += 1;
+            }
+        }
+    }
+    for b in 0..p.boards.len() {
+        for c in 0..p.boards[b].components.len() {
+            let part = &p.boards[b].components[c];
+            let (key, link) = (key_names(&part.part, shared), part.unique_id.strip_prefix("channel:").is_some_and(|l| key_names(l, shared)));
+            if key || link {
+                let part = &mut p.boards[b].components[c];
+                part.part.clear();
+                if link {
+                    part.unique_id.clear();
+                }
+            }
+        }
+    }
+    p.variants.iter_mut().for_each(|v| v.by_name(shared));
+}
+
+/// A board from the text of its `.ccpcb`, for tools that work on one file (a merge driver).
+pub fn read_board(text: &str) -> Result<pcb::Board, Error> {
+    parse_board(text, "the board")
+}
+
+/// The text of a board's `.ccpcb`.
+pub fn write_board(board: &pcb::Board) -> Result<String, Error> {
+    board_text(board)
 }
 
 /// A sheet or board text rewritten in canonical order (as a save would write it), for tools
@@ -632,16 +765,17 @@ fn parse_project(read: Read, dir: &Path, header: &str, header_name: &str) -> Res
 pub fn canonical(text: &str) -> Result<String, Error> {
     let first = text.lines().find(|l| !l.trim().is_empty()).unwrap_or("");
     match format_of(first, "")?.split_once(' ').map(|(k, _)| k) {
-        Some("ccsch") => sheet_text(&parse_sheet(text, "")?),
+        Some("ccsch") => parse_merged_sheet(text, "").and_then(|(s, was)| merged_sheet_text(&s, &was)),
         Some("ccpcb") => board_text(&parse_board(text, "")?),
         _ => Ok(text.to_string()),
     }
 }
 
-/// The largest Id in a lone document, so a project opened from one hands out fresh ids.
+/// The largest Id in use, so a project opened from one hands out fresh ids.
 fn max_id(p: &Project) -> u64 {
     let sch = p.sheets.iter().flat_map(|s| std::iter::once(s.id).chain(s.items.iter().map(|i| i.id)));
-    let pcb = p.boards.iter().flat_map(|b| std::iter::once(b.id).chain(b.components.iter().map(|c| c.id)).chain(b.items.iter().map(|i| i.id)));
+    let pcb = p.boards.iter().flat_map(|b| std::iter::once(b.id).chain(b.components.iter().map(|c| c.id)).chain(b.items.iter().chain(&b.shelved).map(|i| i.id))
+        .chain(b.arrays.iter().map(|a| a.id)).chain(b.unions.iter().map(|u| u.id)).chain(b.tables.iter().map(|t| t.id)));
     sch.chain(pcb).chain(p.models.iter().map(|m| m.id)).map(|i| i.0).max().unwrap_or(0)
 }
 
@@ -722,22 +856,49 @@ pub fn destination(project: &Project, path: &Path) -> Result<PathBuf, Error> {
 /// lone `.ccsch`/`.ccpcb` when the project is
 /// just that one document. Returns the file written, which is the path to open it again.
 pub fn save(project: &Project, path: &Path) -> Result<PathBuf, Error> {
+    write_project(project, path, true)
+}
+
+/// [`save`] over a project that is not this one: its documents are removed as `save` removes
+/// them, and none of its file names are taken over (sheets are matched by id, which two
+/// unrelated projects share).
+pub fn save_replacing(project: &Project, path: &Path) -> Result<PathBuf, Error> {
+    write_project(project, path, false)
+}
+
+fn write_project(project: &Project, path: &Path, keep_names: bool) -> Result<PathBuf, Error> {
     let header = match target(project, path)? {
         Target::Lone(doc) => return save_lone(project, &doc),
         Target::Project(h) => h,
     };
     let dir = dir_of(&header);
     let prev = std::fs::read(&header).ok().map(|b| previous(&String::from_utf8_lossy(&b))).unwrap_or_default();
-    let rendered = render(project, &prev)?;
+    let fresh = Previous::default();
+    let rendered = render(project, if keep_names { &prev } else { &fresh })?;
+    // Where names ignore case (macOS, Windows), `Main` and `main` are one file: rename it to the
+    // new spelling first.
+    for old in &prev.files {
+        if let Some(new) = rendered.files.keys().find(|k| *k != old && k.to_lowercase() == old.to_lowercase()) {
+            // Nothing there to rename is fine: the file is written below.
+            let _ = std::fs::rename(dir.join(relative(old)?), dir.join(relative(new)?));
+        }
+    }
     for (rel, bytes) in &rendered.files {
         write_atomic(&dir.join(relative(rel)?), bytes)?;
     }
     write_atomic(&header, rendered.header.as_bytes())?;
     // Only our own kinds of file: a hand-edited `.ccprj` cannot make a save delete anything else.
     let ours = |p: &str| has_ext(Path::new(p), SHEET_EXT) || has_ext(Path::new(p), BOARD_EXT) || (p.starts_with("models/") && has_ext(Path::new(p), "step")) || p == LOGO_FILE || (p.starts_with("images/") && has_ext(Path::new(p), "png"));
-    for old in prev.files {
-        if ours(&old) && !rendered.files.contains_key(&old) {
-            remove_if_present(&dir.join(relative(&old)?))?;
+    let gone: Vec<String> = prev.files.into_iter().filter(|old| ours(old) && !rendered.files.contains_key(old)).collect();
+    if !gone.is_empty() {
+        // An old name can still be a file just written, on a disk that ignores case or how
+        // Unicode spells a letter: compare the files themselves, not their names.
+        let written: BTreeSet<PathBuf> = rendered.files.keys().filter_map(|k| dir.join(relative(k).ok()?).canonicalize().ok()).collect();
+        for old in gone {
+            let path = dir.join(relative(&old)?);
+            if !path.canonicalize().is_ok_and(|p| written.contains(&p)) {
+                remove_if_present(&path)?;
+            }
         }
     }
     Ok(header)
@@ -745,6 +906,18 @@ pub fn save(project: &Project, path: &Path) -> Result<PathBuf, Error> {
 
 fn save_lone(project: &Project, path: &Path) -> Result<PathBuf, Error> {
     let lone = |what: &str| format_err(format!("{} holds one {what}; this project has {} sheets, {} boards and {} models, so save it as a .{PROJECT_EXT}", path.display(), project.sheets.len(), project.boards.len(), project.models.len()));
+    // What a lone document has no place for. The library a save writes beside the file is kept there.
+    let lost: Vec<&str> = [
+        ("parameters", !project.params.is_empty()),
+        ("variants", !project.variants.is_empty()),
+        ("harness types", !project.harness_types.is_empty()),
+        ("libraries", project.libraries.iter().any(|l| !(l.name == "project" && l.url.is_empty()))),
+        ("a logo", !project.logo.is_empty()),
+        ("images", !project.images.is_empty()),
+    ].into_iter().filter_map(|(what, there)| there.then_some(what)).collect();
+    if !lost.is_empty() {
+        return Err(format_err(format!("{} holds only one document and would lose this project's {}; nothing was saved. Save it as a project (.{PROJECT_EXT})", path.display(), lost.join(", "))));
+    }
     let text = if has_ext(path, SHEET_EXT) {
         match (project.sheets.as_slice(), project.boards.is_empty(), project.models.is_empty()) {
             ([sheet], true, true) => sheet_text(sheet)?,
@@ -766,6 +939,16 @@ pub fn open(path: &Path) -> Result<Project, Error> {
     let mut p = open_with(&file, &|p| std::fs::read(p))?;
     p.templates = crate::frame::load_dir(&dir_of(&file)).0.into();
     Ok(p)
+}
+
+/// The files that hold the project at `path` (as [`open`] takes it): the `.ccprj` and the sheets
+/// and boards it lists, or the lone document. Other projects' files in the same folder are not among them.
+pub fn own_files(path: &Path) -> Vec<PathBuf> {
+    let Ok(file) = locate(path) else { return vec![] };
+    let dir = dir_of(&file);
+    let prev = std::fs::read(&file).ok().map(|b| previous(&String::from_utf8_lossy(&b))).unwrap_or_default();
+    let docs: Vec<PathBuf> = prev.sheets.values().chain(prev.boards.values()).filter_map(|rel| Some(dir.join(relative(rel).ok()?))).collect();
+    std::iter::once(file).chain(docs).collect()
 }
 
 /// The file `open` reads for `path`: `path` itself, or a folder's single .ccprj.

@@ -3,7 +3,7 @@
 use super::board_mut;
 use crate::{Command, Error, Result, Session, params};
 use coppercraft_model::pcb::{Rule, RuleKind};
-use coppercraft_model::rules::{Query, RuleSet, RulFile, format_length, parse_length};
+use coppercraft_model::rules::{Query, RuleSet, RuleValues, RulFile, format_length, parse_length};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
@@ -53,15 +53,111 @@ fn check_query(field: &str, q: &str) -> Result<()> {
     })
 }
 
-/// Keys whose value is a length in this kind of rule (from the Altium defaults, else by name).
+/// Whether a key's value is a length: from the kind's typed keys, else as [`written_in_mil`].
 fn is_length_key(kind: &RuleKind, key: &str) -> bool {
+    if layer_width(key).is_some() {
+        return true;
+    }
+    known_keys(kind).into_iter().find(|(k, _)| *k == key).map_or_else(|| written_in_mil(kind, key), |(_, length)| length)
+}
+
+/// Whether a length string for this key is stored in mil, as the Altium defaults write it (else
+/// by the key's name). Other lengths are stored as given, so they do not round.
+fn written_in_mil(kind: &RuleKind, key: &str) -> bool {
     let defaults = RuleSet::altium_defaults();
     if let Some(v) = defaults.rules.iter().filter(|r| &r.kind() == kind).find_map(|r| r.get(key)) {
         return v.ends_with("mil");
     }
-    let k = key.to_ascii_uppercase();
-    ["GAP", "WIDTH", "LIMIT", "CLEARANCE", "EXPANSION", "RING", "HOLE", "AIRGAP", "DISTANCE", "HEIGHT", "LENGTH"].iter().any(|w| k.contains(w))
+    layer_width(key).is_some() || ["GAP", "WIDTH", "LIMIT", "CLEARANCE", "EXPANSION", "RING", "HOLE", "AIRGAP", "DISTANCE", "HEIGHT", "LENGTH"].iter().any(|w| key.contains(w))
 }
+
+/// The layer of a per layer width key (`TOPLAYER_PREFWIDTH`).
+fn layer_width(key: &str) -> Option<&str> {
+    ["_MINWIDTH", "_PREFWIDTH", "_MAXWIDTH"].iter().find_map(|end| key.strip_suffix(end))
+}
+
+/// The keys the checker, router and writers know for a kind of rule, with whether each is a length.
+fn known_keys(kind: &RuleKind) -> Vec<(&'static str, bool)> {
+    let mut keys = RuleValues::keys(kind);
+    match kind {
+        RuleKind::Width | RuleKind::DiffPairsRouting => keys.push(("IMPEDANCEPROFILE", false)),
+        // The checker also takes these spellings.
+        RuleKind::ParallelSegment => keys.extend([("GAP", true), ("LIMIT", true)]),
+        _ => {}
+    }
+    keys
+}
+
+/// Refuse a key the kind of rule does not have, so a typo cannot leave a rule that checks
+/// nothing. Kinds without typed values take any key; a key the rule already has (from an
+/// imported design) can always be changed.
+fn check_key(r: &Rule, kind: &RuleKind, key: &str) -> Result<()> {
+    let mut known: Vec<String> = known_keys(kind).into_iter().map(|(k, _)| k.to_string()).collect();
+    if known.is_empty() && *kind != RuleKind::RoutingLayers {
+        return Ok(());
+    }
+    let common = coppercraft_model::rules::rule::COMMON_KEYS;
+    for d in RuleSet::altium_defaults().rules.iter().filter(|d| &d.kind() == kind) {
+        for (k, _) in d.props().iter() {
+            let k = k.to_ascii_uppercase();
+            if !common.iter().any(|c| c.eq_ignore_ascii_case(&k)) && !known.contains(&k) && layer_width(&k).is_none() && !k.ends_with("_V5") {
+                known.push(k);
+            }
+        }
+    }
+    let widths = matches!(kind, RuleKind::Width | RuleKind::DiffPairsRouting);
+    let copper = |l: &str| {
+        matches!(l, "TOPLAYER" | "BOTTOMLAYER") || ["MIDLAYER", "INTERNALPLANE"].iter().any(|p| l.strip_prefix(p).is_some_and(|n| n.parse::<u8>().is_ok()))
+    };
+    if known.iter().any(|k| k == key)
+        || widths && layer_width(key).is_some_and(copper)
+        || *kind == RuleKind::RoutingLayers && key.ends_with("_V5")
+        || r.get(key).is_some() && !common.iter().any(|c| c.eq_ignore_ascii_case(key))
+    {
+        return Ok(());
+    }
+    if widths {
+        known.push("TOPLAYER_MINWIDTH/_PREFWIDTH/_MAXWIDTH (also BOTTOMLAYER, MIDLAYER1)".into());
+    }
+    if *kind == RuleKind::RoutingLayers {
+        known.push("`<LAYER NAME>_V5` (TOP LAYER_V5)".into());
+    }
+    Err(Error::Refused(format!("`{key}` is not a value of a {kind} rule: use {}. (scope1, scope2, priority, enabled and comment are params of their own)", known.join(", "))))
+}
+
+/// What a new rule of a kind must be given, one of each group: without it the rule would take
+/// over from the default and check nothing.
+fn required_keys(kind: &RuleKind) -> &'static [&'static [&'static str]] {
+    use RuleKind as K;
+    match kind {
+        K::Clearance | K::BoardOutlineClearance | K::SilkToBoardRegionClearance | K::HoleToHoleClearance => &[&["GAP"]],
+        K::Width => &[&["MINLIMIT", "MAXLIMIT", "IMPEDANCEPROFILE"]],
+        K::HoleSize => &[&["MINLIMIT", "MAXLIMIT", "MINPERCENT", "MAXPERCENT"]],
+        K::RoutingVias => &[&["MINWIDTH", "MAXWIDTH", "MINHOLEWIDTH", "MAXHOLEWIDTH"]],
+        K::MinimumAnnularRing => &[&["MINIMUMRING"]],
+        K::ComponentClearance => &[&["GAP", "VERTICALGAP"]],
+        K::MinimumSolderMaskSliver => &[&["MINSOLDERMASKWIDTH"]],
+        K::SilkToSolderMaskClearance => &[&["MINSILKSCREENTOMASKGAP"]],
+        K::SilkToSilkClearance => &[&["SILKTOSILKCLEARANCE"]],
+        K::SolderMaskExpansion | K::PasteMaskExpansion => &[&["EXPANSION"]],
+        K::PlaneClearance => &[&["CLEARANCE"]],
+        K::PlaneConnect => &[&["PLANECONNECTSTYLE", "RELIEFEXPANSION", "RELIEFENTRIES", "RELIEFCONDUCTORWIDTH", "RELIEFAIRGAP"]],
+        K::PolygonConnect => &[&["CONNECTSTYLE", "RELIEFENTRIES", "RELIEFCONDUCTORWIDTH", "AIRGAPWIDTH"]],
+        K::Length => &[&["MINLIMIT", "MAXLIMIT"]],
+        K::MatchedLengths => &[&["TOLERANCE"]],
+        K::DaisyChainStubLength | K::MaximumViaCount => &[&["LIMIT"]],
+        K::ParallelSegment => &[&["PARALLELGAP", "GAP"], &["PARALLELLIMIT", "LIMIT"]],
+        K::Height => &[&["MINHEIGHT", "MAXHEIGHT"]],
+        K::SmdToCorner | K::SmdToPlane => &[&["DISTANCE"]],
+        K::SmdNeckDown => &[&["PERCENT"]],
+        K::AcuteAngle => &[&["MINIMUM"]],
+        _ => &[],
+    }
+}
+
+/// A bare number (nanometres) nearer zero than this is taken for a missing unit. Any size can
+/// still be given as a string with its unit.
+const SMALLEST_NM: i64 = 10_000;
 
 /// A value from JSON in Altium's text form: lengths to mil (numbers are nanometres), booleans
 /// as TRUE/FALSE.
@@ -69,18 +165,32 @@ fn value_text(kind: &RuleKind, key: &str, v: &Value) -> Result<String> {
     let length = is_length_key(kind, key);
     Ok(match v {
         Value::Bool(b) => if *b { "TRUE" } else { "FALSE" }.into(),
-        Value::Number(n) if length => format_length(n.as_f64().unwrap_or(0.0).round() as i64),
-        Value::Number(n) => n.to_string(),
-        Value::String(t) if length && t.trim().chars().last().is_some_and(|c| c.is_ascii_alphabetic()) => {
-            let nm = parse_length(t).ok_or_else(|| Error::Refused(format!("{key}: `{t}` is not a length (write it like \"0.25mm\" or \"10mil\")")))?;
+        Value::Number(n) if length => {
+            let nm = n.as_f64().unwrap_or(0.0).round() as i64;
+            if n.as_f64() != Some(0.0) && nm.unsigned_abs() < SMALLEST_NM.unsigned_abs() {
+                let um = n.as_f64().unwrap_or(0.0) / 1000.0;
+                return Err(Error::Refused(format!("{key}: a bare number is nanometres, and {n} nm is too small to be meant: write a string with the unit, \"{n}mm\" or \"{n}mil\", or \"{um}um\" if you do mean {n} nm")));
+            }
             format_length(nm)
+        }
+        Value::Number(n) => n.to_string(),
+        Value::String(t) if length => {
+            let t = t.trim();
+            let unit = t.ends_with(|c: char| c.is_ascii_alphabetic());
+            match parse_length(t) {
+                Some(nm) if unit || nm == 0 => {
+                    if written_in_mil(kind, key) { format_length(nm) } else { t.to_string() }
+                }
+                Some(_) => return Err(Error::Refused(format!("{key}: `{t}` has no unit: write one in the string, like \"0.25mm\" or \"10mil\", or send a plain number for nanometres"))),
+                None => return Err(Error::Refused(format!("{key}: `{t}` is not a length (write it like \"0.25mm\" or \"10mil\")"))),
+            }
         }
         Value::String(t) => t.clone(),
         other => return Err(Error::Refused(format!("{key}: give a string, number or true/false, not {other}"))),
     })
 }
 
-cmd!(RULES_LIST, "rules.list", "Rules", "List a board's design rules: name, kind, priority (1 wins), scope queries and values. The checker uses the highest-priority enabled rule whose scope matches the objects.", edits: false,
+cmd!(RULES_LIST, "rules.list", "Rules", "List a board's design rules: name, kind, priority (1 wins), scope queries and values. The checker uses the highest-priority enabled rule whose scope matches the objects.", edits: false, effect: Reads,
     example: json!({"board": 0}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -93,7 +203,7 @@ cmd!(RULES_LIST, "rules.list", "Rules", "List a board's design rules: name, kind
         Ok(json!({"rules": rules.into_iter().map(rule_json).collect::<Vec<_>>()}))
     });
 
-cmd!(RULES_SET, "rules.set", "Set Rule", "Create a design rule or change one, by name. `values` are Altium keys such as GAP, MINLIMIT, MAXLIMIT, PREFEREDWIDTH; lengths take units (\"0.3mm\"). Scopes are queries like `InNetClass('Power')`; a new scoped rule gets priority 1 so it wins over the board-wide default.", edits: true,
+cmd!(RULES_SET, "rules.set", "Set Rule", "Create a design rule or change one, by name. `values` are Altium keys such as GAP, MINLIMIT, MAXLIMIT, PREFEREDWIDTH; lengths need units (\"0.3mm\"). A new rule must be given its limit, and a key its kind does not have is refused. Scopes are queries like `InNetClass('Power')`; a new scoped rule gets priority 1 so it wins over the board-wide default.", edits: true,
     example: json!({"board": 0, "name": "Power", "kind": "Clearance", "scope1": "InNetClass('Power')", "scope2": "All", "values": {"GAP": "0.3mm"}}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -146,6 +256,16 @@ cmd!(RULES_SET, "rules.set", "Set Rule", "Create a design rule or change one, by
                 b.rules.len() - 1
             }
         };
+        if created {
+            let given: Vec<String> = a.values.keys().map(|k| k.to_ascii_uppercase()).collect();
+            // Misspelt keys are reported first: they name the mistake.
+            for key in &given {
+                check_key(&b.rules[i], &kind, key)?;
+            }
+            if let Some(group) = required_keys(&kind).iter().find(|g| !g.iter().any(|k| given.iter().any(|v| v == k))) {
+                return Err(Error::Refused(format!("a new {kind} rule needs {} in `values`, or it would check nothing (for example {{\"{}\": ...}})", group.join(" or "), group[0])));
+            }
+        }
         let r = &mut b.rules[i];
         if let Some(q) = &a.scope1 {
             r.set_scope1(q);
@@ -164,6 +284,7 @@ cmd!(RULES_SET, "rules.set", "Set Rule", "Create a design rule or change one, by
         }
         for (k, val) in &a.values {
             let key = k.to_ascii_uppercase();
+            check_key(r, &kind, &key)?;
             let text = value_text(&kind, &key, val)?;
             r.set(&key, text);
         }
@@ -294,7 +415,7 @@ cmd!(RULES_IMPORT, "rules.import", "Import Rules", "Load design rules from an Al
         Ok(json!({"added": added, "replaced": replaced, "rules": b.rules.len(), "warnings": warnings}))
     });
 
-cmd!(RULES_EXPORT, "rules.export", "Export Rules", "Write a board's design rules to an Altium .RUL file or a .ccrules file (one rule per line), chosen by the extension. In a .RUL, rules that follow an impedance profile also get Altium's profile keys.", edits: false,
+cmd!(RULES_EXPORT, "rules.export", "Export Rules", "Write a board's design rules to an Altium .RUL file or a .ccrules file (one rule per line), chosen by the extension. In a .RUL, rules that follow an impedance profile also get Altium's profile keys.", edits: false, effect: Files,
     example: json!({"board": 0, "path": "rules.ccrules"}),
     run: |s, v| {
         #[derive(Deserialize)]

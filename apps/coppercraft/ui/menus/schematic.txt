@@ -12,6 +12,7 @@ File
     Output Job from Template
       JLCPCB                                    template.outjob.jlcpcb
       PCBWay                                    template.outjob.pcbway
+      Custom...                                 template.outjob.custom
     Draftsman Document                          app.new.draftsman_document
     Text Document                               app.new.text_document
     CAM Document                                app.new.cam_document
@@ -164,6 +165,7 @@ View
     Projects                                    view.panel.projects
     Properties                                  view.panel.properties
     Messages                                    view.panel.messages
+    Agents                                      view.panel.agents
     Log                                         view.panel.log
     Components                                  view.panel.components
     Navigator                                   view.panel.navigator
@@ -407,7 +409,7 @@ Help
   Getting Started...                            help.getting_started
   Release Notes                                 help.release_notes
   ---
-  Altium Help                                   help.altium_help
+  CopperCraft Help                              help.altium_help
   Shortcut Keys                                 help.shortcut_keys
   Keyboard Shortcuts...                         help.keyboard_shortcuts
   Online Documentation                          help.online_documentation

@@ -13,22 +13,10 @@ pub struct Rat {
 
 /// The connections still to route on a board, shortest first within each net.
 pub fn ratsnest(board: &Board) -> Vec<Rat> {
-    let mut layers: Vec<Layer> = board.stack.layers.iter().filter(|l| matches!(l.kind, StackKind::Signal | StackKind::Plane)).filter_map(|l| l.layer).collect();
-    if layers.is_empty() {
-        layers = vec![Layer::Copper(0), Layer::Copper(1)];
-    }
-    let mut cx = Ctx { board, rules: &[], profile_widths: Default::default(), infos: vec![], layers, objs: vec![], out: vec![], stripped: board.stripped.iter().map(|s| ((s.id, s.pad.as_deref()), &s.layers[..])).collect(), pad_frames: Default::default(), owners: 0 };
-    for item in &board.items {
-        cx.item(item, Xf(None), None);
-    }
-    for comp in &board.components {
-        for item in &comp.footprint.items {
-            cx.item(item, Xf(Some(comp.placement.xf())), Some(comp));
-        }
-    }
+    let cx = Ctx::flatten(board, &[]);
     let objs = &cx.objs;
     let mut uf = cx.copper_islands();
-    for layer in 0..cx.layers.len() {
+    for layer in 0..cx.copper.count() {
         let mut idx: Vec<usize> = (0..objs.len()).filter(|&i| objs[i].layer == layer && objs[i].net.is_some()).collect();
         idx.sort_by_key(|&i| objs[i].geo.bbox.min.x);
         for (k, &i) in idx.iter().enumerate() {
@@ -49,13 +37,9 @@ pub fn ratsnest(board: &Board) -> Vec<Rat> {
     }
     // Per net, the pad centres of each island.
     let mut nets: HashMap<NetId, Vec<(usize, Vec<Point>)>> = HashMap::new();
-    let mut seen: HashSet<usize> = HashSet::new();
-    for (i, o) in objs.iter().enumerate() {
-        let (true, Some(net)) = (o.is_pad, o.net) else { continue };
-        if !seen.insert(o.owner) {
-            continue;
-        }
-        let root = uf.find(i);
+    for (root, i) in cx.pad_islands(&mut uf) {
+        let o = &objs[i];
+        let Some(net) = o.net else { continue };
         let list = nets.entry(net).or_default();
         let at = o.geo.bbox.centre();
         match list.iter_mut().find(|(r, _)| *r == root) {

@@ -72,6 +72,39 @@ fn sch_prop(key: &str) -> Option<&'static str> {
     })
 }
 
+/// Pad shapes: the shape, its name in commands and its name on screen.
+const SHAPES: [(pcb::PadShape, &str, &str); 4] = [(pcb::PadShape::Round, "round", "Round"), (pcb::PadShape::Rect, "rect", "Rectangular"), (pcb::PadShape::Octagon, "octagon", "Octagonal"), (pcb::PadShape::RoundRect(25), "roundrect", "Rounded Rectangle")];
+
+/// A pad shape's name on screen.
+pub(in crate::shell) fn shape_name(now: pcb::PadShape) -> &'static str {
+    SHAPES.iter().find(|(s, ..)| std::mem::discriminant(s) == std::mem::discriminant(&now)).map_or("", |s| s.2)
+}
+
+
+/// A pad shape drop-down. Gives the picked shape's command name, or "" for `none`, the entry
+/// that means the pad has no shape of its own here.
+pub(super) fn shape_combo(ui: &mut Ui, salt: &str, now: Option<pcb::PadShape>, none: Option<&str>) -> Option<&'static str> {
+    let shown = now.map_or(none.unwrap_or_default(), |s| shape_name(s));
+    egui::ComboBox::from_id_salt(salt).selected_text(shown).show_ui(ui, |ui| shape_choices(ui, now, none)).inner.flatten()
+}
+
+/// The entries of [`shape_combo`]'s list.
+pub(super) fn shape_choices(ui: &mut Ui, now: Option<pcb::PadShape>, none: Option<&str>) -> Option<&'static str> {
+    let is = |s: pcb::PadShape| now.is_some_and(|n| std::mem::discriminant(&s) == std::mem::discriminant(&n));
+    let mut picked = None;
+    if let Some(label) = none
+        && ui.selectable_label(now.is_none(), label).clicked()
+        && now.is_some()
+    {
+        picked = Some("");
+    }
+    for (s, key, label) in SHAPES {
+        if ui.selectable_label(is(s), label).clicked() && !is(s) {
+            picked = Some(key);
+        }
+    }
+    picked
+}
 
 impl Shell {
     /// Properties of one free track, arc, via or pad, editable. False when the selection is not one.
@@ -81,6 +114,9 @@ impl Shell {
         }
         if self.tool != tools::Tool::Select {
             return false;
+        }
+        if self.pn_board_text_props(ui) {
+            return true;
         }
         let [Sel::Board { board, id }] = self.session.selection.as_slice() else { return false };
         let (board, id) = (*board, *id);
@@ -207,16 +243,9 @@ impl Shell {
             }
             if let Some(now) = pad_shape {
                 ui.label("Shape");
-                let names = [(pcb::PadShape::Round, "round", "Round"), (pcb::PadShape::Rect, "rect", "Rectangular"), (pcb::PadShape::Octagon, "octagon", "Octagonal"), (pcb::PadShape::RoundRect(25), "roundrect", "Rounded Rectangle")];
-                let is = |s: pcb::PadShape| std::mem::discriminant(&s) == std::mem::discriminant(&now);
-                let shown = names.iter().find(|n| is(n.0)).map_or("", |n| n.2);
-                egui::ComboBox::from_id_salt("pn_object_shape").selected_text(shown).show_ui(ui, |ui| {
-                    for (s, key, label) in names {
-                        if ui.selectable_label(is(s), label).clicked() && !is(s) {
-                            set = Some(json!({"shape": key}));
-                        }
-                    }
-                });
+                if let Some(k) = shape_combo(ui, "pn_object_shape", Some(now), None) {
+                    set = Some(json!({"shape": k}));
+                }
                 ui.end_row();
             }
             if let Some(mut p) = plated {
@@ -278,7 +307,7 @@ impl Shell {
             m.insert("size".into(), json!([x, y]));
         }
         p["items"] = json!([{"in": "board", "board": board, "id": id}]);
-        self.engine("pcb.items.set", p);
+        self.engine_start("pcb.items.set", p);
         true
     }
 
@@ -513,7 +542,7 @@ impl Shell {
             _ => json!(text.trim()),
         };
         if matches!(item, Sel::Board { .. }) {
-            self.engine("pcb.items.set", json!({ "items": items, key: value }));
+            self.engine_job("pcb.items.set", json!({ "items": items, key: value }), |shell, _| shell.pn_similar_read());
         } else {
             let props = match (key, sch_prop(key)) {
                 ("font", _) => Value::Object(crate::shell::font_pick::params(&coppercraft_model::pcb::TextFont::from_label(text), "")),
@@ -532,8 +561,12 @@ impl Shell {
             if items.as_array().is_some_and(|items| !items.is_empty()) {
                 self.engine("sch.set_property", json!({"items": items, "props": props}));
             }
+            self.pn_similar_read();
         }
-        // Read the reference object's properties again so the window shows the new values.
+    }
+
+    /// Read the reference object's properties again so the window shows the new values.
+    fn pn_similar_read(&mut self) {
         if let Some(p) = self.pn_similar_params(false)
             && let Ok(v) = self.session.run("edit.find_similar", p)
             && let Some(s) = &mut self.pn.similar
@@ -549,7 +582,7 @@ impl Shell {
             return;
         }
         let mut open = true;
-        crate::shell::dialog::window(ctx, "Bill of Materials", crate::shell::dialog::Size::Large).id(egui::Id::unique("bom_window")).open(&mut open).fade_in(false).show(ctx, |ui| self.pn_bom(ui));
+        crate::shell::dialog::window(ctx, "Bill of Materials", crate::shell::dialog::Size::Large).id(egui::Id::unique("bom_window")).open(&mut open).show(ctx, |ui| self.pn_bom(ui));
         self.pn.bom_open = open;
     }
 
@@ -655,7 +688,7 @@ impl Shell {
         if export_xlsx
             && let Some(path) = crate::shell::dialog::FileDialog::new().add_filter("Excel", &["xlsx"]).set_file_name(format!("{}-BOM.xlsx", self.session.project.name)).save_file()
         {
-            self.engine("reports.export_xlsx", json!({"path": path, "board": board, "group": !self.pn.bom_flat, "columns": self.pn.bom_cols, "group_by": self.pn.bom_group_by}));
+            self.engine_start("reports.export_xlsx", json!({"path": path, "board": board, "group": !self.pn.bom_flat, "columns": self.pn.bom_cols, "group_by": self.pn.bom_group_by}));
         }
         if export {
             let (report, extra) = if self.pn.bom_pnp { ("pick_place", json!({"board": board, "units": if self.units_mm { "mm" } else { "mil" }})) } else { ("bill_of_materials", json!({"board": board, "group": !self.pn.bom_flat, "columns": self.pn.bom_cols, "group_by": self.pn.bom_group_by})) };

@@ -13,7 +13,7 @@ pub fn scratch(tag: &str) -> PathBuf {
 }
 
 fn component(id: u64, designator: &str, x: i64) -> pcb::Component {
-    pcb::Component {
+    pcb::Component { part: Default::default(),
         id: Id(id),
         origin: None,
         designator: designator.into(),
@@ -32,7 +32,7 @@ fn component(id: u64, designator: &str, x: i64) -> pcb::Component {
                     layer: pcb::Layer::Copper(0),
                     shape: pcb::PadShape::RoundRect(25),
                     size: pt(mil(30.0), mil(35.0)),
-                    bottom: None, expansion: Default::default(),
+                    bottom: None, mid: None, expansion: Default::default(),
                     hole: None,
                     net: Some(pcb::NetId(0)),
                 }),
@@ -66,10 +66,13 @@ fn sample() -> Project {
             params: vec![],
             template: if name == "Power" { "Compact".into() } else { String::new() },
             system_font: if name == "Power" { sch::Font { size: mil(100.0), face: pcb::TextFont::TrueType { family: "Liberation Serif".into(), bold: false, italic: false } } } else { Default::default() },
-            frame: if name == "Power" { sch::SheetFrame { x_zones: 6, y_zones: 4, margin: mil(200.0), border_color: Some(0x112233) } } else { Default::default() },
+            frame: if name == "Power" { sch::SheetFrame { x_zones: 6, y_zones: 4, margin: mil(200.0), border_color: Some(0x112233), sheet_color: Some(0xF0F8FF), hide_border: false, hide_zones: true } } else { Default::default() },
             // Round-trips the header flag that shows port cross references.
             port_xrefs: name == "Power",
             imported: u32::from(name == "Power"),
+            guides: if name == "Power" { vec![sch::Guide { vertical: false, at: mil(-50.0) }, sch::Guide { vertical: true, at: mil(300.0) }] } else { vec![] },
+            // What a device sheet's file had, by the id here.
+            device_items: if name == "Power" { [(crate::Id(3), sch::DeviceItem { id: crate::Id(9), params: vec![crate::Param { name: "Value".into(), value: "10k".into() }], footprints: vec!["R_0603".into()], description: "Resistor".into(), attrs: sch::PartAttrs { locked: true, ..Default::default() }, pins: vec!["1".into(), "2".into()] }), (crate::Id(4), sch::DeviceItem { id: crate::Id(4), ..Default::default() })].into() } else { Default::default() },
         }.into());
     }
     let bid = p.new_id();
@@ -228,6 +231,63 @@ fn a_hand_edited_project_cannot_make_save_delete_other_files() {
     assert!(open(&dir.join("y.ccprj")).is_err());
 }
 
+/// Two branches that each draw on a sheet of their own hand out the same item ids.
+#[test]
+fn items_of_two_sheets_with_one_id_get_their_own_on_opening() {
+    let dir = scratch("shared-item-ids");
+    let mut p = sample();
+    let mut twin = (*p.sheets[0]).clone();
+    (twin.name, twin.id) = ("Twin".into(), Id(2000));
+    p.sheets.push(twin.into());
+    let header = save(&p, &dir).unwrap();
+    let back = open(&header).unwrap();
+    assert_eq!(back.sheets[0], p.sheets[0], "the first sheet keeps its ids");
+    let ids: Vec<_> = back.sheets.iter().flat_map(|s| s.items.iter().map(|i| i.id)).collect();
+    assert_eq!(ids.iter().collect::<HashSet<_>>().len(), ids.len());
+    let kinds = |p: &Project| p.sheets.last().unwrap().items.iter().map(|i| i.kind.clone()).collect::<Vec<_>>();
+    assert_eq!(kinds(&back), kinds(&p));
+    save(&back, &header).unwrap();
+    assert_eq!(open(&header).unwrap(), back);
+}
+
+/// What merging two branches that each added a sheet leaves: the project gives the second a new
+/// id, which its own file does not have yet.
+#[test]
+fn a_document_the_merge_gave_a_new_id_opens_and_saves_with_it() {
+    let dir = scratch("merged-ids");
+    let mut p = sample();
+    let mut twin = (*p.sheets[0]).clone();
+    twin.name = "Twin".into();
+    twin.items.iter_mut().zip(2100..).for_each(|(i, id)| i.id = Id(id));
+    p.sheets.push(twin.into());
+    let own = p.sheets[0].id;
+    p.sheets.last_mut().unwrap().id = Id(2000);
+    let header = save(&p, &dir).unwrap();
+    let twin = dir.join("Twin.ccsch");
+    let text = std::fs::read_to_string(&twin).unwrap();
+    std::fs::write(&twin, text.replacen("\"id\":2000", &format!("\"id\":{}", own.0), 1)).unwrap();
+    let back = open(&header).unwrap();
+    assert_eq!((back.sheets[0].id, back.sheets.last().unwrap().id), (own, Id(2000)));
+    assert!(back.next_id > 2000);
+    save(&back, &header).unwrap();
+    assert_eq!(std::fs::read_to_string(&twin).unwrap(), text);
+
+    // Merged by hand, both may be listed with one id: neither is saved over the other.
+    let listed = std::fs::read_to_string(&header).unwrap();
+    std::fs::write(&header, listed.replacen("\"id\":2000", &format!("\"id\":{}", own.0), 1)).unwrap();
+    std::fs::write(&twin, text.replacen("\"id\":2000", &format!("\"id\":{}", own.0), 1)).unwrap();
+    let back = open(&header).unwrap();
+    assert_ne!(back.sheets.last().unwrap().id, own);
+    save(&back, &header).unwrap();
+    let again = open(&header).unwrap();
+    assert_eq!(again, back);
+    assert_eq!(again.sheets.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), p.sheets.iter().map(|s| s.name.as_str()).collect::<Vec<_>>());
+
+    // Any other id is another file.
+    std::fs::write(&twin, text.replacen("\"id\":2000", "\"id\":77", 1)).unwrap();
+    assert!(open(&header).unwrap_err().to_string().contains("sheet id 77 but the project lists"));
+}
+
 #[test]
 fn lone_documents_open_and_save_back() {
     let dir = scratch("lone");
@@ -297,7 +357,7 @@ fn text_fonts_round_trip_and_stroke_text_writes_no_font() {
 fn schematic_text_fonts_round_trip_and_the_default_writes_none() {
     let mut p = sample();
     let tt = pcb::TextFont::TrueType { family: "Liberation Sans".into(), bold: true, italic: false };
-    let label = |font| sch::Kind::NetLabel(sch::Label { at: pt(0, 0), text: "SDA".into(), angle: 0.0, size: 0, font });
+    let label = |font| sch::Kind::NetLabel(sch::Label { at: pt(0, 0), text: "SDA".into(), angle: 0.0, size: 0, justify: Default::default(), font });
     let text = |font| sch::Kind::Text(sch::Text { at: pt(0, 0), text: "Note".into(), size: 1_270_000, angle: 0.0, justify: sch::Justify::BottomLeft, font });
     for kind in [label(pcb::TextFont::Stroke), label(tt.clone()), text(pcb::TextFont::Stroke), text(tt.clone())] {
         let id = p.new_id();
@@ -308,6 +368,43 @@ fn schematic_text_fonts_round_trip_and_the_default_writes_none() {
     let lines: Vec<&str> = s.lines().filter(|l| l.contains("\"SDA\"") || l.contains("\"Note\"")).collect();
     assert_eq!((lines.len(), lines.iter().filter(|l| l.contains("Liberation Sans")).count()), (4, 2));
     assert_eq!(lines.iter().filter(|l| l.contains("\"font\"")).count(), 2, "the default font writes nothing: {lines:?}");
+}
+
+#[test]
+fn guides_frame_border_and_design_item_id_round_trip_and_files_without_them_still_load() {
+    const KEYS: [&str; 4] = ["\"guides\"", "\"border_width\"", "\"clip\"", "\"design_item_id\""];
+    let frame = sch::TextFrame { a: pt(0, 0), b: pt(mil(500.0), mil(300.0)), text: "Frame".into(), size: 1_270_000, border: true, fill: false, note: false, author: String::new(), font: Default::default(), color: None, style: sch::FrameStyle { no_wrap: true, ..Default::default() } };
+    let part = sch::Component {
+        designator: "R1".into(), part: 1, part_count: 1, placement: Default::default(), symbol: Default::default(), lib_ref: "RES".into(), description: String::new(), params: vec![], footprints: vec![],
+        unique_id: String::new(), shown: None, attrs: sch::PartAttrs { locked: true, ..Default::default() },
+    };
+    let mut old = sch::Sheet { id: Id(1), name: "Main".into(), file: "Main.SchDoc".into(), ..Default::default() };
+    for (n, kind) in [sch::Kind::TextFrame(frame), sch::Kind::Component(part)].into_iter().enumerate() {
+        old.items.push(sch::Item { id: Id(10 + n as u64), origin: None, style: Default::default(), kind }.into());
+    }
+    // A sheet that sets none of them is written exactly as before they existed.
+    let before = sheet_text(&old).unwrap();
+    assert!(KEYS.iter().all(|k| !before.contains(k)), "{before}");
+
+    let mut new = old.clone();
+    new.guides = vec![sch::Guide { vertical: false, at: mil(200.0) }, sch::Guide { vertical: true, at: mil(100.0) }];
+    for item in &mut new.items {
+        match &mut item.kind {
+            sch::Kind::TextFrame(f) => (f.style.border_width, f.style.clip) = (Some(sch::LineWidth::Large), true),
+            sch::Kind::Component(c) => c.attrs.design_item_id = "RES-0603-1K".into(),
+            _ => unreachable!(),
+        }
+    }
+    let after = sheet_text(&new).unwrap();
+    assert!(KEYS.iter().all(|k| after.matches(k).count() == 1), "{after}");
+    let back = parse_sheet(&after, "").unwrap();
+    assert_eq!(back, new);
+    assert_eq!(sheet_text(&back).unwrap(), after, "saving twice gives the same bytes");
+    // New keys come last in their object, so the older keys keep their places.
+    assert!(after.contains(r#""no_wrap":true,"border_width":"large","clip":true}"#) && after.contains(r#""locked":true,"design_item_id":"RES-0603-1K"}"#) && after.lines().next().unwrap().ends_with(r#""guides":[{"vertical":false,"at":5080000},{"vertical":true,"at":2540000}]}"#), "{after}");
+    // A file written before the change opens, and saves back byte for byte.
+    assert_eq!(parse_sheet(&before, "").unwrap(), old);
+    assert_eq!(after.lines().zip(before.lines()).filter(|(a, b)| a != b).count(), 3, "the header and the two edited objects");
 }
 
 #[test]
@@ -390,6 +487,112 @@ fn pcb_round_trips_schematic_constraint_ownership() {
     assert_eq!(parse_board(&text, "board.ccpcb").unwrap().schematic_constraints, board.schematic_constraints);
 }
 
+/// A board saved when rooms had lines of their own opens with each as a RoomDefinition rule, and
+/// saves back as rules only.
+#[test]
+fn an_old_room_line_is_read_as_a_room_rule() {
+    let old = board_text(&pcb::Board::default()).unwrap() + r#"{"room":{"id":7,"name":"Power","bottom":true,"outline":[{"x":0,"y":0},{"x":5080000,"y":0},{"x":5080000,"y":2540000},{"x":0,"y":2540000}]}}"# + "\n";
+    let board = parse_board(&old, "old.ccpcb").unwrap();
+    assert_eq!(crate::rooms::rooms(&board), [("Power".to_string(), vec![pt(0, 0), pt(5_080_000, 0), pt(5_080_000, 2_540_000), pt(0, 2_540_000)])]);
+    assert_eq!(board.rules[0].get("LAYER"), Some("BOTTOM"));
+    let text = board_text(&board).unwrap();
+    assert!(!text.contains("\"room\"") && text.contains("RoomDefinition"), "{text}");
+    assert_eq!(crate::rooms::rooms(&parse_board(&text, "new.ccpcb").unwrap()), crate::rooms::rooms(&board));
+}
+
+/// Rule names are unique, and an older board could have a room called what a rule or another room
+/// is: it is kept under a free name, and still holds the class it was named after.
+#[test]
+fn an_old_room_named_like_a_rule_is_kept_under_a_free_name() {
+    let mut b = pcb::Board::default();
+    b.rules.push(pcb::Rule::new(pcb::RuleKind::Width, "Power", 1));
+    let room = |id: u32, name: &str, x: i64| format!(r#"{{"room":{{"id":{id},"name":"{name}","bottom":false,"outline":[{{"x":{x},"y":0}},{{"x":5080000,"y":0}},{{"x":5080000,"y":2540000}}]}}}}"#) + "\n";
+    let old = board_text(&b).unwrap() + &room(7, "Power", 0) + &room(8, "Power 2", 254) + &room(9, "Power", 508);
+    let board = parse_board(&old, "old.ccpcb").unwrap();
+    let at = |x| vec![pt(x, 0), pt(5_080_000, 0), pt(5_080_000, 2_540_000)];
+    let kept = [("Power 3".to_string(), at(0)), ("Power 2".to_string(), at(254)), ("Power 4".to_string(), at(508))];
+    assert_eq!(crate::rooms::rooms(&board), kept);
+    assert_eq!(board.rules.iter().map(|r| r.scope1()).collect::<Vec<_>>()[1..], ["InComponentClass('Power')", "InComponentClass('Power 2')", "InComponentClass('Power')"]);
+    let renamed = |i: usize| board.rules[i].get("COMMENT").is_some_and(|c| c.contains("called Power until"));
+    assert_eq!([renamed(1), renamed(2), renamed(3)], [true, false, true]);
+    assert_eq!(crate::rooms::rooms(&parse_board(&board_text(&board).unwrap(), "new.ccpcb").unwrap()), kept, "saved and opened again");
+}
+
+/// Component classes are one line each after the net classes, written only when the board has
+/// some, so a board without them saves exactly as it did before they existed (and such a file
+/// still opens); saving twice gives the same bytes, and changing one class changes one line.
+#[test]
+fn component_classes_are_one_stable_line_each() {
+    let mut board = pcb::Board { classes: vec![pcb::NetClass { name: "Power".into(), nets: vec!["VIN".into()] }], ..Default::default() };
+    let old = board_text(&board).unwrap();
+    assert!(!old.contains("component_class"), "{old}");
+    assert!(parse_board(&old, "old.ccpcb").unwrap().component_classes.is_empty());
+    board.component_classes = vec![
+        pcb::ComponentClass { name: "Supply".into(), components: vec!["C1".into(), "U1".into()] },
+        pcb::ComponentClass { name: "Empty".into(), components: vec![] },
+    ];
+    let text = board_text(&board).unwrap();
+    let lines: Vec<&str> = text.lines().collect();
+    let at = lines.iter().position(|l| l.starts_with("{\"class\"")).unwrap();
+    assert_eq!(lines[at + 1..at + 3], [r#"{"component_class":{"name":"Supply","components":["C1","U1"]}}"#, r#"{"component_class":{"name":"Empty","components":[]}}"#]);
+    let back = parse_board(&text, "board.ccpcb").unwrap();
+    assert_eq!(back.component_classes, board.component_classes);
+    assert_eq!(board_text(&back).unwrap(), text);
+    board.component_classes[0].components.push("U2".into());
+    let edited = board_text(&board).unwrap();
+    assert_eq!(edited.lines().zip(text.lines()).filter(|(a, b)| a != b).count(), 1);
+    assert_eq!(edited.replace(r#","U2"]"#, "]"), text);
+}
+
+/// A board part with nothing but its id and designator.
+fn part(id: u64, d: &str) -> crate::Shared<pcb::Component> { pcb::Component { part: Default::default(), id: Id(id), origin: None, designator: d.into(), placement: Default::default(), footprint: pcb::Footprint { name: "X".into(), description: String::new(), items: vec![], bodies: vec![] }, params: vec![], unique_id: String::new(), locked: false }.into() }
+
+/// Classes stay on their parts when designators change (two may swap) and leave a part that is
+/// deleted, unless another part took its designator in the same edit.
+#[test]
+fn component_classes_follow_renamed_and_deleted_parts() {
+    let before = pcb::Board {
+        components: vec![part(1, "R1"), part(2, "R2"), part(3, "C1"), part(4, "C2")],
+        component_classes: vec![pcb::ComponentClass { name: "A".into(), components: vec!["C1".into(), "C2".into(), "R1".into(), "X9".into()] }, pcb::ComponentClass { name: "B".into(), components: vec!["r2".into()] }],
+        ..Default::default()
+    };
+    // R1 and R2 swap, C1 is deleted, C2 is replaced by a new part of the same designator.
+    let mut after = before.clone();
+    after.components = vec![part(1, "R2"), part(2, "R1"), part(9, "C2")];
+    after.follow_components(&before);
+    assert_eq!(after.component_classes[0].components, ["C2", "R2", "X9"]);
+    assert_eq!(after.component_classes[1].components, ["R1"]);
+    assert_eq!(after.component_classes_of("r1"), ["B"]);
+}
+
+/// A class in the order Altium wrote it stays as it is when a part outside it is renamed, and
+/// keeps its order when one of its own is.
+#[test]
+fn component_classes_keep_their_order_and_follow_the_part_not_its_copy() {
+    let class = |name: &str, parts: &[&str]| pcb::ComponentClass { name: name.into(), components: parts.iter().map(|p| p.to_string()).collect() };
+    let before = pcb::Board {
+        components: vec![part(1, "C1"), part(2, "C2"), part(3, "C10"), part(4, "R1"), part(5, "R1")],
+        component_classes: vec![class("Caps", &["C1", "C2", "C10", "C10"]), class("Mixed", &["R1", "C10", "C1"])],
+        ..Default::default()
+    };
+    // The pasted copy of R1 gets its own designator: the member stays with the R1 that is left.
+    let mut after = before.clone();
+    after.components = vec![part(1, "C1"), part(2, "C2"), part(3, "C10"), part(4, "R1"), part(5, "R7")];
+    after.follow_components(&before);
+    assert_eq!(after.component_classes, before.component_classes);
+    // C10 becomes C3: both classes follow in place, and Caps, untidy as it was, loses only the
+    // repeat the rename would write twice.
+    let was = after.clone();
+    after.components = vec![part(1, "C1"), part(2, "C2"), part(3, "C3"), part(4, "R1"), part(5, "R7")];
+    after.follow_components(&was);
+    assert_eq!(after.component_classes, [class("Caps", &["C1", "C2", "C3"]), class("Mixed", &["R1", "C3", "C1"])]);
+    // The copy is deleted while both are still R1: nothing leaves the class.
+    let mut cut = before.clone();
+    cut.components.pop();
+    cut.follow_components(&before);
+    assert_eq!(cut.component_classes, before.component_classes);
+}
+
 /// A model's file is named by the SHA-256 of its bytes. The hash is worked out once and kept
 /// by copies; a project opened from disk takes it from the file name, so the next save names the
 /// file the same without hashing it again.
@@ -412,4 +615,91 @@ fn model_files_are_named_by_a_hash_worked_out_once() {
     let before = tree(&dir);
     save(&back, &header).unwrap();
     assert_eq!(tree(&dir), before);
+}
+
+/// Deleting "Main" and adding "main" writes and removes the same file where names ignore case
+/// (macOS, Windows): the new sheet must survive.
+#[test]
+fn a_sheet_replaced_by_one_differing_only_in_case_is_not_deleted() {
+    let dir = scratch("case");
+    let mut p = Project::new("Demo");
+    let mut main = (*sample().sheets[0]).clone();
+    (main.id, main.name) = (p.new_id(), "Main".into());
+    p.sheets.push(main.clone().into());
+    let file = save(&p, &dir.join("demo.ccprj")).unwrap();
+    (main.id, main.name) = (p.new_id(), "main".into());
+    p.sheets = vec![main.into()];
+    save(&p, &file).unwrap();
+    assert_eq!(open(&file).unwrap().sheets[0].name, "main");
+    let names: Vec<String> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.ends_with(".ccsch")).collect();
+    assert_eq!(names, ["main.ccsch"]);
+}
+
+/// macOS also takes a Korean syllable written as one character or as its letters as one file name.
+#[test]
+fn a_sheet_replaced_by_one_spelled_in_other_unicode_characters_is_not_deleted() {
+    let dir = scratch("unicode");
+    let mut p = Project::new("Demo");
+    let mut sheet = (*sample().sheets[0]).clone();
+    (sheet.id, sheet.name) = (p.new_id(), "\u{ac00}".into());
+    p.sheets.push(sheet.clone().into());
+    let file = save(&p, &dir.join("demo.ccprj")).unwrap();
+    (sheet.id, sheet.name) = (p.new_id(), "\u{1100}\u{1161}".into());
+    p.sheets = vec![sheet.into()];
+    save(&p, &file).unwrap();
+    assert_eq!(open(&file).unwrap().sheets[0].name, "\u{1100}\u{1161}");
+}
+
+/// A lone sheet or board has nowhere to keep what belongs to the project, so saving it as one
+/// is refused and writes nothing.
+#[test]
+fn a_lone_document_that_would_lose_project_data_is_refused() {
+    let dir = scratch("lone-loss");
+    let mut sheet = Project::new("s");
+    sheet.sheets.push(sample().sheets[0].clone());
+    let file = dir.join("s.ccsch");
+    save(&sheet, &file).unwrap();
+    let before = std::fs::read(&file).unwrap();
+    let full = sample();
+    let mut all: Vec<(&str, Project)> = vec![];
+    let mut add = |what: &'static str, change: &dyn Fn(&mut Project)| {
+        let mut p = sheet.clone();
+        change(&mut p);
+        all.push((what, p));
+    };
+    add("parameters", &|p| p.params = full.params.clone());
+    add("variants", &|p| p.variants.push(Default::default()));
+    add("harness types", &|p| p.harness_types = full.harness_types.clone());
+    add("libraries", &|p| p.libraries.push(crate::LibraryPin { name: "vendor".into(), url: "git:x".into(), rev: String::new(), path: String::new() }));
+    add("a logo", &|p| p.logo = full.logo.clone());
+    add("images", &|p| drop(p.add_image(vec![1, 2, 3])));
+    for (what, p) in &all {
+        let e = save(p, &file).unwrap_err().to_string();
+        assert!(e.contains(what) && e.contains(".ccprj"), "{what}: {e}");
+        assert_eq!(std::fs::read(&file).unwrap(), before, "{what}");
+    }
+    // The project library the save itself writes beside the file is not a loss.
+    let mut own = sheet.clone();
+    own.libraries.push(crate::LibraryPin { name: "project".into(), url: String::new(), rev: String::new(), path: "s.cclib".into() });
+    save(&own, &file).unwrap();
+}
+
+/// Two unrelated projects share ids, so a plain save over another project's file would write
+/// this project's sheet under the other one's file name; replacing takes none of its names.
+#[test]
+fn replacing_another_project_takes_none_of_its_file_names() {
+    let dir = scratch("replacing");
+    let project = |sheet: &str| {
+        let mut p = Project::new("Demo");
+        let mut s = (*sample().sheets[0]).clone();
+        (s.id, s.name) = (p.new_id(), sheet.into());
+        p.sheets.push(s.into());
+        p
+    };
+    let file = save(&project("Theirs"), &dir.join("demo.ccprj")).unwrap();
+    save_replacing(&project("Mine"), &file).unwrap();
+    let mut names: Vec<String> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+    names.sort();
+    assert_eq!(names, ["Mine.ccsch", "demo.ccprj"]);
+    assert_eq!(open(&file).unwrap().sheets[0].name, "Mine");
 }

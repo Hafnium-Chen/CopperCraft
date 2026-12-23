@@ -1,7 +1,7 @@
 //! A box symbol from a pin table, as datasheets list pins: number, name, type and an optional
 //! side. Power pins go on top, ground pins at the bottom, inputs on the left, outputs on the
 //! right, and the rest fill whichever of left and right is shorter, in table order. Each side
-//! is grouped by type, and the pins are Altium's 300 mil on the 100 mil grid.
+//! is grouped by type, and the pins are 200 mil long on the 100 mil grid.
 
 use crate::generate::{Side, typed_symbol};
 use coppercraft_model::sch::{PinType, Symbol};
@@ -168,10 +168,10 @@ fn group(t: PinType) -> u8 {
     }
 }
 
-/// Altium's default pin length, 300 mil.
-pub const PIN_LENGTH: coppercraft_model::geom::Coord = 7_620_000;
+/// The length of a new pin when none is given, 200 mil.
+pub const PIN_LENGTH: coppercraft_model::geom::Coord = 5_080_000;
 
-/// A box symbol for the rows, sized as Altium draws one: 300 mil pins on the 100 mil grid.
+/// A box symbol for the rows: 200 mil pins on the 100 mil grid.
 /// Left and right pins are grouped by type (in table order within a group) with an empty
 /// pitch between groups; power pins sit on top and grounds at the bottom, in table order.
 pub fn symbol(rows: &[PinRow]) -> Result<Symbol, String> {
@@ -191,18 +191,7 @@ pub fn symbol(rows: &[PinRow]) -> Result<Symbol, String> {
         }
     }
     let mut s = typed_symbol(&pins);
-    for p in &mut s.pins {
-        p.length = PIN_LENGTH;
-    }
-    // The designator sits clear of the longer top pins.
-    if sides.contains(&Side::Top) {
-        let lift = PIN_LENGTH - coppercraft_model::geom::mil(200.0);
-        for sh in &mut s.shapes {
-            if let coppercraft_model::sch::Shape::Text(t) = sh {
-                t.at.y += lift;
-            }
-        }
-    }
+    s.pins.iter_mut().for_each(|p| p.length = PIN_LENGTH);
     Ok(s)
 }
 
@@ -255,15 +244,15 @@ mod tests {
     }
 
     /// Pins are grouped by type down each side with an empty pitch between groups, at
-    /// Altium's 300 mil length, and everything lands on the 100 mil grid.
+    /// the default length, and everything lands on the 100 mil grid.
     #[test]
-    fn sides_are_grouped_by_type_at_altium_size() {
+    fn sides_are_grouped_by_type_with_200_mil_pins() {
         let t = "1\tVDD\tpower\n2\tPA0\tio\n3\tRESET\tin\n4\tTX\tout\n5\tGND\tpower\n6\tCLK\tin\n7\tPA1\tio\n8\tINT\toc\n9\tRX\tin\n10\tAGND\tground\n11\tVREF\tpassive\n";
         let s = symbol(&parse_table(t).unwrap()).unwrap();
         let pin = |n: &str| s.pins.iter().find(|p| p.number == n).unwrap();
         let mil = |c: i64| c / 25_400;
         assert_eq!(s.pins.len(), 11, "gap slots draw no pins");
-        assert!(s.pins.iter().all(|p| p.length == PIN_LENGTH));
+        assert!(s.pins.iter().all(|p| p.length == PIN_LENGTH && mil(p.length) == 200));
         assert!(s.pins.iter().all(|p| mil(p.at.x) % 100 == 0 && mil(p.at.y) % 100 == 0 && mil(p.hot().x) % 100 == 0 && mil(p.hot().y) % 100 == 0), "on the 100 mil grid");
         // Left: inputs RESET, CLK, RX in table order, a gap, then PA1. Right: output TX, a gap,
         // open collector INT, a gap, PA0, a gap, passive VREF. The bidirectional and passive

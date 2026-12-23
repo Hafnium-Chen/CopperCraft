@@ -1,0 +1,40 @@
+{
+ "about": "a track with a branch in the middle, pushed towards the branch: the joint must hold",
+ "start": [
+  "6mm",
+  "8mm"
+ ],
+ "path": [
+  [
+   "20mm",
+   "12mm"
+  ],
+  {
+   "to": [
+    "20mm",
+    "17mm"
+   ],
+   "steps": 25
+  },
+  {
+   "to": [
+    "20mm",
+    "12mm"
+   ],
+   "steps": 12
+  }
+ ],
+ "home": 0,
+ "board": [
+  {"command": "project.new", "params": {"name": "Routing scene"}},
+  {"command": "pcb.board.add", "params": {"name": "Main"}},
+  {"command": "pcb.outline.rect", "params": {"a": [0, 0], "b": ["40mm", "30mm"], "board": 0}},
+  {"command": "pcb.place.pad", "params": {"at": ["8mm", "14mm"], "name": "A", "net": "N0", "shape": "round", "size": ["0.8mm", "0.8mm"], "layer": "top", "board": 0}},
+  {"command": "pcb.place.pad", "params": {"at": ["32mm", "14mm"], "name": "B", "net": "N0", "shape": "round", "size": ["0.8mm", "0.8mm"], "layer": "top", "board": 0}},
+  {"command": "pcb.place.pad", "params": {"at": ["20mm", "20mm"], "name": "C", "net": "N0", "shape": "round", "size": ["0.8mm", "0.8mm"], "layer": "top", "board": 0}},
+  {"command": "pcb.place.line", "params": {"layer": 0, "net": "N0", "points": [["8mm", "14mm"], ["20mm", "14mm"]], "width": "0.2mm", "board": 0}},
+  {"command": "pcb.place.line", "params": {"layer": 0, "net": "N0", "points": [["20mm", "14mm"], ["32mm", "14mm"]], "width": "0.2mm", "board": 0}},
+  {"command": "pcb.place.line", "params": {"layer": 0, "net": "N0", "points": [["20mm", "14mm"], ["20mm", "20mm"]], "width": "0.2mm", "board": 0}},
+  {"command": "pcb.place.pad", "params": {"at": ["6mm", "8mm"], "name": "S1", "net": "SIG", "shape": "round", "size": ["1mm", "1mm"], "layer": "top", "board": 0}}
+ ]
+}

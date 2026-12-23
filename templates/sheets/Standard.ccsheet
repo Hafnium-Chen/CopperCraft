@@ -1,4 +1,4 @@
-{"format":"ccsheet 1","name":"Standard","description":"Altium's standard sheet: the zone border from the paper's edge and Altium's title block (title; size, number and revision; date and sheet; file and drawn by).","margin":0,"strip":5080000,"zone":75000000,"frame_width":250000,"line_width":150000}
+{"format":"ccsheet 1","name":"Standard","description":"The standard sheet: the zone border from the paper's edge and a title block (title; size, number and revision; date and sheet; file and drawn by).","margin":0,"strip":5080000,"zone":75000000,"frame_width":250000,"line_width":150000}
 {"rect":{"id":1,"min":{"x":-88900000,"y":0},"max":{"x":0,"y":20320000}}}
 {"line":{"id":2,"a":{"x":-88900000,"y":12700000},"b":{"x":0,"y":12700000}}}
 {"line":{"id":3,"a":{"x":-88900000,"y":5080000},"b":{"x":0,"y":5080000}}}

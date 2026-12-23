@@ -11,7 +11,7 @@ const MIL: i64 = 25_400;
 fn led() -> Session {
     let golden: Value = serde_json::from_str(include_str!("../../../bench/specs/led/golden.json")).unwrap();
     let steps: Vec<&Value> = golden.as_array().unwrap().iter().take_while(|st| !st["command"].as_str().unwrap().starts_with("pcb.")).collect();
-    let mut s = Session::default();
+    let mut s = coppercraft_engine::session();
     s.run_script(&json!(steps)).unwrap();
     s
 }
@@ -149,6 +149,29 @@ fn smart_paste_turns_names_into_labels_and_ports() {
     let e = s.run("edit.smart_paste", json!({"sheet": 0, "at": [0, 0], "text": " , \n"})).unwrap_err().to_string();
     assert!(e.contains("nothing to paste"), "{e}");
     assert!(s.run("edit.smart_paste", json!({"sheet": 0, "at": [0, 0], "text": "A", "as": "wires"})).unwrap_err().to_string().contains("`as` is"));
+}
+
+#[test]
+fn smart_paste_repeats_the_list_in_rows_and_columns() {
+    let mut s = led();
+    let labels = |s: &coppercraft_engine::Session, r: &Value| -> Vec<(String, i64, i64)> {
+        r["ids"].as_array().unwrap().iter().map(|id| { let sch::Kind::NetLabel(l) = item(s, id) else { panic!() }; (l.text.clone(), l.at.x / MIL, l.at.y / MIL) }).collect()
+    };
+    let r = s.run("edit.smart_paste", json!({"sheet": 0, "at": ["4000mil", "3000mil"], "text": "A0,B", "rows": 2, "columns": 2, "row_step": "500mil", "column_step": "1000mil", "increment_direction": "horizontal_first"})).unwrap();
+    let want = [("A0", 4000, 3000), ("B", 4000, 2900), ("A2", 4000, 2500), ("B", 4000, 2400), ("A1", 5000, 3000), ("B", 5000, 2900), ("A3", 5000, 2500), ("B", 5000, 2400)];
+    assert_eq!(labels(&s, &r), want.map(|(n, x, y)| (n.to_string(), x, y)));
+    // With no steps the copies clear each other, and count down each column first.
+    let r = s.run("edit.smart_paste", json!({"sheet": 0, "at": [0, 0], "text": "A0,B0", "rows": 2, "columns": 2, "increment": 10})).unwrap();
+    let got = labels(&s, &r);
+    assert_eq!(got.iter().map(|l| l.0.as_str()).collect::<Vec<_>>(), ["A0", "B0", "A10", "B10", "A20", "B20", "A30", "B30"]);
+    assert!(got[2].2 < got[1].2 && got[4].1 > got[0].1, "{got:?}");
+    let count = s.project.sheets[0].items.len();
+    for p in [json!({"rows": 0}), json!({"rows": 20, "columns": 20}), json!({"increment_direction": "up"})] {
+        let mut q = json!({"sheet": 0, "at": [0, 0], "text": "A0,B0"});
+        q.as_object_mut().unwrap().extend(p.as_object().unwrap().clone());
+        assert!(s.run("edit.smart_paste", q).is_err());
+    }
+    assert_eq!(s.project.sheets[0].items.len(), count);
 }
 
 #[test]

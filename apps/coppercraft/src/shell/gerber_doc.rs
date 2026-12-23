@@ -62,7 +62,11 @@ impl Shell {
     /// Open `path` (a zip, a folder or one file) in a preview tab, or show its tab if it is open.
     pub(super) fn gv_open(&mut self, path: PathBuf) {
         let layers = match read::read_path(&path) {
-            Ok(l) => l,
+            // Altium's internal planes are negative: draw the copper they leave.
+            Ok(mut l) => {
+                coppercraft_outjob::compare::positive(&mut l);
+                l
+            }
             Err(e) => return self.messages.push(format!("Gerber preview: {e}")),
         };
         let skipped: usize = layers.iter().map(|l| l.skipped).sum();
@@ -171,6 +175,7 @@ impl Shell {
         }
         let flip = if bottom { -1.0 } else { 1.0 };
         let dragging = resp.dragged();
+        super::pointer::show(&resp, wheel_over_panel, if dragging { super::pointer::Action::Panning } else { super::pointer::Action::CanPan });
         if dragging {
             doc.centre -= vec2(flip * resp.drag_delta().x, -resp.drag_delta().y) / doc.zoom;
         }

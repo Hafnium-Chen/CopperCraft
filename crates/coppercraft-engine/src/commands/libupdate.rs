@@ -2,6 +2,7 @@
 //! board parts back in line with the library, and renumber designators by position.
 
 use super::Len;
+use super::footprint::Named;
 use crate::{Command, Error, Result, Sel, Session, params};
 use coppercraft_model::{pcb, sch};
 use coppercraft_parts::Part;
@@ -24,27 +25,50 @@ fn board(s: &Session, i: usize) -> Result<&pcb::Board> {
 }
 
 /// The sheet component behind each board designator.
-fn sheet_parts(s: &Session) -> HashMap<String, sch::Component> {
+pub(super) fn sheet_parts(s: &Session) -> HashMap<String, sch::Component> {
     let design = coppercraft_connect::channels::expand(&s.project);
     super::channels::wanted(&design).into_iter().map(|w| (w.part.designator.clone(), w.part)).collect()
 }
 
+/// Why there is no telling which library footprint a board part has.
+pub(super) enum Unsure {
+    /// It was chosen from this part, which is in no library.
+    Gone(String),
+    /// Footprints with different pads have its name: a part for each.
+    Several(Vec<String>),
+}
+
+impl Unsure {
+    /// The entry in `missing`, and the warning.
+    fn report(&self, designator: &str, footprint: &str) -> (Value, Value) {
+        match self {
+            Unsure::Gone(id) => (json!({"designator": designator, "footprint": footprint, "chosen_part": id}), chosen_gone(designator, id)),
+            Unsure::Several(ids) => (json!({"designator": designator, "footprint": footprint, "parts": ids}),
+                json!(format!("{designator} does not say which part its footprint {footprint} came from, and footprints with different pads have that name ({}), so it is left as it is: give it one with pcb.tools.update_footprint_from_library {{\"designators\": [\"{designator}\"], \"part\": ...}}", super::footprint::few(ids)))),
+        }
+    }
+}
+
 /// The library part a board part's footprint `name` is reloaded from: the one it was chosen from,
 /// else the component's own, else any with a footprint of that name. `Err` is a chosen part that
-/// is in no library: another footprint of the same name could have other pads.
-fn source<'a>(s: &'a Session, sheet: Option<&sch::Component>, name: &str) -> std::result::Result<Option<&'a Part>, String> {
+/// is in no library, or several footprints of that name: each could have other pads.
+pub(super) fn source<'a>(s: &'a Session, sheet: Option<&sch::Component>, name: &str) -> std::result::Result<Option<&'a Part>, Unsure> {
     if let Some(c) = sheet {
         // A board not yet updated to the sheet's choice still holds another footprint.
         if c.footprints.first().is_some_and(|f| f.eq_ignore_ascii_case(name))
             && let Some(id) = super::choosefp::chosen_id(c)
         {
-            return s.library.get(id).filter(|p| !p.symbol_only()).map(Some).ok_or_else(|| id.to_string());
+            return s.footprint_source(id).filter(|p| !p.symbol_only()).map(Some).ok_or_else(|| Unsure::Gone(id.to_string()));
         }
         if let Some(own) = s.library.get(&c.lib_ref).filter(|p| p.footprint.name.eq_ignore_ascii_case(name)) {
             return Ok(Some(own));
         }
     }
-    Ok(super::docs::footprint_part(s, name))
+    match super::footprint::named(s, name) {
+        Named::None => Ok(None),
+        Named::One(p) => Ok(Some(p)),
+        Named::Several(ids) => Err(Unsure::Several(ids)),
+    }
 }
 
 /// The id of the library part to open for a board part's footprint: as `source`, but refused when
@@ -54,7 +78,11 @@ pub fn part_to_edit(s: &Session, board_i: usize, designator: &str) -> Result<Str
     let name = &c.footprint.name;
     let sheet = sheet_parts(s);
     let sheet = sheet.get(designator);
-    let part = source(s, sheet, name).map_err(|id| Error::Refused(format!("{designator}'s footprint was chosen from part {id}, which is in no library: add that part to the project library, or choose another footprint in Tools > Footprint Manager")))?;
+    let part = match source(s, sheet, name) {
+        Ok(p) => p,
+        Err(Unsure::Several(_)) => None,
+        Err(Unsure::Gone(id)) => return Err(Error::Refused(format!("{designator}'s footprint was chosen from part {id}, which is in no library: add that part to the project library, or choose another footprint in Tools > Footprint Manager"))),
+    };
     if let (Some(c), Some(p)) = (sheet, part)
         && named(c, p)
     {
@@ -101,8 +129,8 @@ pub fn saved_users(s: &Session, id: &str) -> Vec<(usize, String)> {
             let on_sheet = sheet.get(&c.designator);
             let wanted = match (on_sheet, source(s, on_sheet, name)) {
                 (Some(k), Ok(Some(p))) if named(k, p) => p.id == saved.id || base.is_some_and(|b| b.id == p.id) || (same && p.footprint == saved.footprint),
-                (_, Ok(_)) => same,
-                (_, Err(_)) => false,
+                (_, Ok(_) | Err(Unsure::Several(_))) => same,
+                (_, Err(Unsure::Gone(_))) => false,
             };
             if wanted {
                 v.push((bi, c.designator.clone()));
@@ -147,7 +175,8 @@ fn chosen_gone(designator: &str, id: &str) -> Value {
 
 /// Reload the footprint of each board part (board, designator) from the library (see `source`), or
 /// give it `part`'s, which is then recorded as chosen on the sheet, so every channel of a repeated
-/// sheet takes it. Parts whose footprint is in no library are listed in `missing`.
+/// sheet takes it. Parts whose footprint is in no library are listed in `missing`. `changes` says
+/// what differs on each part it reaches.
 fn update(s: &mut Session, targets: &[(usize, String)], part: Option<&Part>) -> Result<Value> {
     let sheet = sheet_parts(s);
     let (mut todo, mut choose) = (vec![], vec![]);
@@ -168,9 +197,10 @@ fn update(s: &mut Session, targets: &[(usize, String)], part: Option<&Part>) -> 
             }
             (Ok(Some(p)), None) => todo.push((*bi, d.clone(), p.id.clone())),
             (Ok(None), None) => missing.push(json!({"designator": d, "footprint": name})),
-            (Err(id), None) => {
-                missing.push(json!({"designator": d, "footprint": name, "chosen_part": id}));
-                warnings.push(chosen_gone(d, &id));
+            (Err(why), None) => {
+                let (m, w) = why.report(d, name);
+                missing.push(m);
+                warnings.push(w);
             }
         }
     }
@@ -178,7 +208,7 @@ fn update(s: &mut Session, targets: &[(usize, String)], part: Option<&Part>) -> 
     let before = s.project.boards.clone();
     if let Some(new) = part.filter(|_| !choose.is_empty()) {
         let set = s.command("sch.tools.footprint_manager.set").expect("registered Set Footprint command").run;
-        set(s, json!({"designators": choose, "footprint": new.id}))?;
+        set(s, json!({"designators": &choose, "footprint": new.id}))?;
     }
     let set = s.command("pcb.component.set").expect("registered PCB component command").run;
     for (bi, d, part) in todo {
@@ -198,6 +228,32 @@ fn update(s: &mut Session, targets: &[(usize, String)], part: Option<&Part>) -> 
             }
         }
     }
+    let mut changes = vec![];
+    for (bi, (old, new)) in before.iter().zip(&s.project.boards).enumerate() {
+        for (o, n) in old.components.iter().zip(&new.components) {
+            let on_sheet = sheet.get(&o.designator);
+            // Updated through the sheet, so with every other channel and board that draws it.
+            let sheet_name = Some(drawn.get(&o.designator).unwrap_or(&o.designator)).filter(|d| on_sheet.is_some() && choose.contains(d));
+            let asked = sheet_name.is_some() && targets.iter().any(|(b, d)| *b == bi && *d == o.designator);
+            if o.footprint == n.footprint && !asked { continue }
+            let Some(p) = part.or_else(|| source(s, on_sheet, &o.footprint.name).ok().flatten()) else { continue };
+            let renamed = o.footprint.name != n.footprint.name;
+            let mut e = match super::libsync::footprint_changes(old, o, p) {
+                Some(e) => e,
+                None if asked || renamed || updated.contains(&(bi, o.designator.clone())) => json!({}),
+                None => continue,
+            };
+            (e["board"], e["designator"], e["footprint"]) = (json!(bi), json!(o.designator), json!(o.footprint.name));
+            (e["part"], e["library"]) = (json!(p.id), json!(s.part_source(&p.id)));
+            if renamed {
+                e["new_footprint"] = json!(n.footprint.name);
+            }
+            if let Some(d) = sheet_name {
+                e["schematic_part"] = json!(d);
+            }
+            changes.push(e);
+        }
+    }
     // In the order asked for, then the other channels and boards a choice on the sheet reached.
     updated.sort_by_key(|u| targets.iter().position(|t| t == u).unwrap_or(usize::MAX));
     if part.is_none() {
@@ -206,16 +262,16 @@ fn update(s: &mut Session, targets: &[(usize, String)], part: Option<&Part>) -> 
         warnings.extend(boards.into_iter().flat_map(|b| copies_not_given(s, b, Some(targets))).map(Value::from));
     }
     let unchanged = targets.iter().filter(|t| !updated.contains(t)).count() - missing.len();
-    Ok(json!({"updated": updated.into_iter().map(|u| u.1).collect::<Vec<_>>(), "unchanged": unchanged, "missing": missing, "warnings": warnings}))
+    Ok(json!({"updated": updated.into_iter().map(|u| u.1).collect::<Vec<_>>(), "unchanged": unchanged, "missing": missing, "warnings": warnings, "changes": changes}))
 }
 
-cmd!(UPDATE_FOOTPRINT, "pcb.tools.update_footprint_from_library", "Update Footprint From Library", "Reload the footprint of the selected board parts (or `designators`) from the library, after the library part was edited: from the part it was chosen from, else the component's own part, else by footprint name. With `part` (a library part id, such as the RES-0603-EDIT that editing a built-in saves) they take that part's footprint instead, and it is recorded on the schematic as chosen for them, so later updates keep it; a part on a repeated sheet changes in every channel. `placed` ([{board, designator}], as part.footprint.users returns) names parts on several boards in place of `board` and `designators`. Pad nets carry over by pad number; placement, designator and parameters stay. Returns the `updated` designators, how many were `unchanged`, and any whose footprint is in no library (`missing`).", edits: true,
+cmd!(UPDATE_FOOTPRINT, "pcb.tools.update_footprint_from_library", "Update Footprint From Library", "Reload the footprint of the selected board parts (or `designators`) from the library, after the library part was edited: from the part it was chosen from, else the component's own part, else by footprint name (left as it is, with a warning, when footprints with different pads have that name). With `part` (a library part id, such as the RES-0603-EDIT that editing a built-in saves) they take that part's footprint instead, and it is recorded on the schematic as chosen for them, so later updates keep it; a part on a repeated sheet changes in every channel. `placed` ([{board, designator}], as part.footprint.users returns) names parts on several boards in place of `board` and `designators`. Pad nets carry over by pad number; placement, designator and parameters stay. With `preview: true` nothing changes and the answer says what would. Returns the `updated` designators, how many were `unchanged`, any whose footprint is in no library (`missing`), the `changes` to each part (pads added, removed or changed, graphics, bodies, the `part` and `library` they come from, and `schematic_part` when the choice is recorded on that part of the schematic).", edits: true,
     example: json!({"board": 0, "designators": ["R1"]}),
     run: |s, v| {
         #[derive(Deserialize)]
         struct At { #[serde(default)] board: usize, designator: String }
         #[derive(Deserialize)]
-        struct A { #[serde(default)] board: usize, designators: Option<Vec<String>>, part: Option<String>, placed: Option<Vec<At>> }
+        struct A { #[serde(default)] board: usize, designators: Option<Vec<String>>, part: Option<String>, placed: Option<Vec<At>>, #[serde(default)] preview: bool }
         let a: A = params("pcb.tools.update_footprint_from_library", v)?;
         let part = match &a.part {
             Some(id) => Some(s.library.get(id).filter(|p| !p.symbol_only()).cloned().ok_or_else(|| Error::Refused(format!("no part `{id}` with a footprint in the library (save it with part.save, or try library.search)")))?),
@@ -236,7 +292,13 @@ cmd!(UPDATE_FOOTPRINT, "pcb.tools.update_footprint_from_library", "Update Footpr
         if targets.is_empty() {
             return Err(Error::Refused("select the parts to update first, or give `designators`".into()));
         }
-        update(s, &targets, part.as_ref())
+        let before = a.preview.then(|| s.project.clone());
+        let mut out = update(s, &targets, part.as_ref())?;
+        out["applied"] = json!(!a.preview);
+        if let Some(p) = before {
+            s.project = p;
+        }
+        Ok(out)
     });
 
 cmd!(UPDATE_ALL, "pcb.tools.update_from_pcb_libraries", "Update From PCB Libraries", "Reload every board part's footprint from the library, as Update Footprint From Library does for the selection. Returns the `updated` designators, how many were `unchanged`, and any whose footprint is in no library (`missing`).", edits: true,
@@ -266,9 +328,10 @@ cmd!(UPDATE_PREVIEW, "pcb.tools.update_from_library", "Update From Library (Prev
                     missing.push(json!({"designator": c.designator, "footprint": c.footprint.name}));
                     continue;
                 }
-                Err(id) => {
-                    missing.push(json!({"designator": c.designator, "footprint": c.footprint.name, "chosen_part": id}));
-                    warnings.push(chosen_gone(&c.designator, &id));
+                Err(why) => {
+                    let (m, w) = why.report(&c.designator, &c.footprint.name);
+                    missing.push(m);
+                    warnings.push(w);
                     continue;
                 }
             };
@@ -354,7 +417,7 @@ mod tests {
     use serde_json::json;
 
     fn board() -> Session {
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("pcb.board.add", json!({"name": "B"})).unwrap();
         s.run("pcb.outline.rect", json!({"a": [0, 0], "b": ["50mm", "50mm"]})).unwrap();
         for (d, x, y) in [("R5", 30, 40), ("R2", 10, 40), ("R9", 20, 10), ("C3", 40, 10)] {
@@ -400,7 +463,7 @@ mod tests {
 
     #[test]
     fn update_reloads_from_the_chosen_part_then_the_own_one() {
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
         for (d, x) in [("R1", "0mil"), ("R2", "1000mil")] {
             s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": [x, 0], "designator": d})).unwrap();
@@ -427,6 +490,30 @@ mod tests {
             assert_eq!(r["missing"][0]["chosen_part"], "CHOSEN", "{id}: {r}");
             assert_eq!(width(&s, "R1"), chosen);
         }
+    }
+
+    #[test]
+    fn a_footprint_preview_changes_nothing_and_the_update_does_what_it_lists_in_one_undo_step() {
+        let mut s = crate::session();
+        s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
+        for (d, x) in [("R1", "0mil"), ("R2", "1000mil")] {
+            s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": [x, 0], "designator": d})).unwrap();
+        }
+        s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+        s.run("pcb.update_from_schematic", json!({"board": 0})).unwrap();
+        variant(&mut s, "WIDE", 100_000);
+        let (before, undo, old) = (s.project.clone(), s.undo.len(), width(&s, "R1"));
+        let ask = |preview: bool| json!({"designators": ["R1"], "part": "WIDE", "preview": preview});
+        let p = s.run("pcb.tools.update_footprint_from_library", ask(true)).unwrap();
+        assert_eq!((&s.project, s.undo.len()), (&before, undo));
+        assert_eq!((&p["applied"], p["changes"].as_array().unwrap().len()), (&json!(false), 1), "{p}");
+        let e = &p["changes"][0];
+        assert_eq!((&e["designator"], &e["part"], &e["schematic_part"], &e["pads_changed"][0]), (&json!("R1"), &json!("WIDE"), &json!("R1"), &json!({"pad": "1", "changes": ["shape or size"]})), "{p}");
+        let a = s.run("pcb.tools.update_footprint_from_library", ask(false)).unwrap();
+        assert_eq!((&a["applied"], &a["changes"], &a["updated"]), (&json!(true), &p["changes"], &json!(["R1"])));
+        assert_eq!((width(&s, "R1"), width(&s, "R2"), s.undo.len()), (old + 100_000, old, undo + 1));
+        s.run("edit.undo", json!({})).unwrap();
+        assert_eq!(s.project, before);
     }
 
     #[test]

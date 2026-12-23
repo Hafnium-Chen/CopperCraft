@@ -3,8 +3,8 @@
 
 use crate::{Error, Session};
 use coppercraft_connect::channels::{self, linked_item};
-use coppercraft_model::{Id, Param, Project, pcb, sch};
-use std::collections::{BTreeMap, HashSet};
+use coppercraft_model::{Id, Project, pcb, sch};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// A part the board should have, with the name its channel gives it.
 pub(super) struct Want {
@@ -36,6 +36,24 @@ pub(super) fn wanted(design: &channels::Design) -> Vec<Want> {
     out
 }
 
+/// Refuse a design in which two parts have one designator and unit: the board can have only one
+/// footprint of that name, and it would get the nets of both.
+pub(super) fn distinct(design: &channels::Design) -> Result<(), Error> {
+    let mut first: HashMap<(&str, u32), (usize, &sch::Component)> = HashMap::new();
+    for (sheet, inst) in design.project.sheets.iter().zip(&design.instances) {
+        for item in &sheet.items {
+            let sch::Kind::Component(c) = &item.kind else { continue };
+            if c.designator.is_empty() { continue }
+            let Some((si, other)) = first.insert((c.designator.as_str(), c.part), (inst.sheet, c)) else { continue };
+            let on = |i: usize, c: &sch::Component| format!("{} on sheet {}", if c.lib_ref.is_empty() { "one" } else { &c.lib_ref }, design.project.sheets.get(i).map_or("?", |s| s.name.as_str()));
+            let d = &c.designator;
+            let unit = if c.part_count > 1 { format!(" unit {}", c.part) } else { String::new() };
+            return Err(Error::Refused(format!("two parts are called {d}{unit}: {} and {}. The board can have only one {d}: run sch.tools.annotation.reset_duplicate_schematic_designators {{}}, which leaves the name to the first and makes the other unnumbered, then sch.tools.annotate {{}}; or name one yourself with sch.set_param {{\"sheet\": {}, \"id\": {}, \"name\": \"Designator\", \"value\": ...}}", on(si, other), on(inst.sheet, c), inst.sheet, item.id.0)));
+        }
+    }
+    Ok(())
+}
+
 /// A link without the channel numbers, which `Repeat(X, 1, 2)` renamed to plain `X` loses.
 fn symbols_of(link: &str) -> String {
     let Some((path, item)) = link.rsplit_once('/') else { return link.to_string() };
@@ -43,11 +61,14 @@ fn symbols_of(link: &str) -> String {
 }
 
 /// Give the board's parts the names and links of the channels they belong to, before parts are
-/// added and removed. A part is found by its link, then by designator; a part of a sheet that was
-/// used once becomes its first channel's, and the other way round, keeping its place. Returns the
-/// renames, and the parts of channels that are gone (another part may have their name now).
-pub(super) fn follow(b: &mut pcb::Board, wanted: &[Want]) -> (Vec<(String, String)>, Vec<Id>) {
-    if !wanted.iter().any(|w| w.channel) && !b.components.iter().any(|c| linked_item(&c.unique_id).is_some()) {
+/// added and removed. A part is found by its link, by the schematic part it was put there for
+/// (`keys`, so one renamed on the sheet is renamed where it stands), then by designator; a part of
+/// a sheet that was used once becomes its first channel's, and the other way round, keeping its
+/// place. Returns the renames, and the parts of channels that are gone (another part may have their name now).
+pub(super) fn follow(b: &mut pcb::Board, wanted: &[Want], keys: &BTreeMap<String, String>) -> (Vec<(String, String)>, Vec<Id>) {
+    // The usual board: every part has the name of the schematic part it is.
+    let named = |c: &pcb::Component| c.part.is_empty() || keys.get(&c.designator) == Some(&c.part);
+    if !wanted.iter().any(|w| w.channel) && b.components.iter().all(|c| linked_item(&c.unique_id).is_none() && named(c)) {
         return Default::default();
     }
     let mut is: Vec<Option<usize>> = vec![None; b.components.len()]; // the wanted part each one is
@@ -60,9 +81,14 @@ pub(super) fn follow(b: &mut pcb::Board, wanted: &[Want]) -> (Vec<(String, Strin
         }
     };
     claim(&|c, w| c.unique_id == w.link);
+    let is_part = |c: &pcb::Component, w: &Want| !c.part.is_empty() && keys.get(&w.part.designator) == Some(&c.part);
+    claim(&|c, w| is_part(c, w) && c.designator == w.part.designator);
+    claim(&is_part);
     claim(&|c, w| c.designator == w.part.designator);
     claim(&|c, w| linked_item(&c.unique_id).is_some() && symbols_of(&c.unique_id) == symbols_of(&w.link));
     claim(&|c, w| w.channel && c.designator == w.drawn && linked_item(&c.unique_id).is_none());
+    // Names that go to a part called something else now: a part left with one of them gives it up.
+    let taken: HashSet<String> = is.iter().enumerate().filter_map(|(k, w)| Some(&wanted[(*w)?].part.designator).filter(|d| **d != b.components[k].designator).cloned()).collect();
     let (mut renames, mut gone) = (vec![], vec![]);
     for (k, w) in is.iter().enumerate() {
         let c = &b.components[k];
@@ -78,7 +104,8 @@ pub(super) fn follow(b: &mut pcb::Board, wanted: &[Want]) -> (Vec<(String, Strin
                     b.components[k].unique_id = link;
                 }
             }
-            None if linked || wanted.iter().any(|w| w.channel && w.part.designator == c.designator) => gone.push(c.id),
+            // Its name went to a channel's part, or to a part renamed to it.
+            None if linked || wanted.iter().any(|w| w.channel && w.part.designator == c.designator) || taken.contains(&c.designator) => gone.push(c.id),
             None => {}
         }
     }
@@ -120,78 +147,6 @@ pub(super) fn known(b: &pcb::Board, wanted: &[Want], gone: &[Id], ids: &BTreeMap
     let (d, one) = (&want.part.designator, found.len() == 1);
     Err(Error::Refused(format!("{list} on the board {} of a repeated sheet with names other than the ones CopperCraft gives channels (such as {d}), so the update would remove {} and add new parts beside the board. Tie each one to its channel first, for example pcb.component_link.set {{\"component\": \"{first}\", \"schematic\": \"{d}\"}} if {first} is that channel (pcb.component_links lists the names), or delete {} from the board if you do want new ones",
         if one { "looks like a part" } else { "look like parts" }, if one { "it" } else { "them" }, if one { "it" } else { "them" })))
-}
-
-/// The names of a board's channel parts, by link.
-pub(super) fn linked(b: &pcb::Board) -> BTreeMap<String, String> {
-    b.components.iter().filter(|c| linked_item(&c.unique_id).is_some()).map(|c| (c.unique_id.clone(), c.designator.clone())).collect()
-}
-
-/// Carry what [`follow`] did on board `board` into the variants: entries of renamed parts follow
-/// them, entries of parts `gone` with their channel go too, and an entry for a part that is now
-/// in several channels goes to each. What a variant already gives the new name wins over what
-/// moves there ([`replaces`]). The boards share the variants, so when another board already
-/// follows the schematic its update has done this, and names the design has now are left alone.
-/// `was` is [`linked`] before the update. Returns a warning when the boards were at different
-/// stages, so that an entry could mean either board's part.
-pub(super) fn follow_variants(p: &mut Project, board: usize, was: &BTreeMap<String, String>, renames: &[(String, String)], gone: &[String], wanted: &[Want]) -> Option<String> {
-    if p.variants.iter().all(|v| v.not_fitted.is_empty() && v.overrides.is_empty()) {
-        return None;
-    }
-    let (mut done, mut unsure) = (false, None);
-    if !renames.is_empty() || !gone.is_empty() {
-        for (_, other) in p.boards.iter().enumerate().filter(|(i, _)| *i != board) {
-            let names = linked(other);
-            let (r, g) = follow(&mut (**other).clone(), wanted);
-            if r.is_empty() && g.is_empty() {
-                done |= !names.is_empty() || !wanted.iter().any(|w| w.channel);
-            } else if names.iter().any(|(link, n)| was.get(link).is_some_and(|m| m != n)) {
-                unsure = Some(format!("board {} was last updated at a different time from this one and its channels had other numbers, so a variant entry could mean either: check the variants (project.variant.list), then update that board too", other.name));
-            }
-        }
-    }
-    let now: HashSet<&str> = wanted.iter().map(|w| w.part.designator.as_str()).collect();
-    let to: BTreeMap<&str, &str> = renames.iter().map(|(from, to)| (from.as_str(), to.as_str())).collect();
-    let of = |d: &str| -> Vec<String> {
-        if done && now.contains(d) {
-            return vec![d.to_string()];
-        }
-        let all: Vec<String> = wanted.iter().filter(|w| w.channel && w.drawn == d && !now.contains(d)).map(|w| w.part.designator.clone()).collect();
-        match to.get(d) {
-            _ if !all.is_empty() => all,
-            Some(to) => vec![to.to_string()],
-            None if gone.iter().any(|g| g == d) => vec![],
-            None => vec![d.to_string()],
-        }
-    };
-    for v in &mut p.variants {
-        let mut seen = HashSet::new();
-        v.not_fitted = v.not_fitted.iter().flat_map(|d| of(d)).filter(|d| seen.insert(d.clone())).collect();
-        let stay: Vec<(String, Param)> = v.overrides.iter().filter(|(d, _)| of(d).contains(d)).cloned().collect();
-        let mut all: Vec<(String, Param)> = vec![];
-        for (from, q) in &v.overrides {
-            for d in of(from) {
-                let moved = d != *from;
-                if moved && (stay.iter().any(|(x, new)| *x == d && replaces(new, q)) || all.iter().any(|(x, r)| *x == d && r.name.eq_ignore_ascii_case(&q.name))) {
-                    continue;
-                }
-                all.push((d, q.clone()));
-            }
-        }
-        v.overrides = all;
-    }
-    unsure.filter(|_| !done)
-}
-
-/// Whether the override `new`, set on a part's new name, takes the place of `old`, moving there from
-/// its old name: the same field, the other of Value and Comment (outputs show one of them as the
-/// value), or an alternate part, which brings its own value, description, status and order fields.
-fn replaces(new: &Param, old: &Param) -> bool {
-    let is = |p: &Param, names: &[&str]| names.iter().any(|n| p.name.eq_ignore_ascii_case(n));
-    let shown = ["Value", "Comment"];
-    new.name.eq_ignore_ascii_case(&old.name)
-        || !new.value.trim().is_empty() && (is(new, &shown) && is(old, &shown)
-            || is(new, &["LibReference"]) && (is(old, &shown) || is(old, &["Description", "Verified"]) || is(old, &coppercraft_model::ORDER_FIELDS)))
 }
 
 /// The drawn part `designator` means on the sheets: itself, or R1 for the channel name R1.2.
@@ -240,11 +195,20 @@ pub(super) fn sound(design: &channels::Design) -> Result<(), Error> {
     }
 }
 
+/// A channel part's name without the channel: `R1` for `R1.2` and for the nested `R1.2.1`.
+pub(super) fn without_channel(designator: &str) -> &str {
+    match designator.rsplit_once('.') {
+        Some((d, n)) if !d.is_empty() && !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) => without_channel(d),
+        _ => designator,
+    }
+}
+
 /// What a change of `from` to `to` on the board means for the drawn part, or why it means nothing.
 /// `None` when the board only needs Update PCB.
 pub(super) fn drawn_rename(names: &BTreeMap<String, String>, from: &str, to: &str) -> Option<Result<(String, String), String>> {
     let Some(d) = names.get(from) else { return Some(Ok((from.into(), to.into()))) };
-    if to == d {
+    // R1, or R1.3 for what is now R1.2: the number is the channel's, which Update PCB brings in line.
+    if without_channel(to) == d {
         return None;
     }
     Some(match to.strip_suffix(&from[d.len()..]).filter(|t| !t.is_empty()) {

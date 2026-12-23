@@ -11,7 +11,7 @@ fn git(dir: &Path, args: &[&str]) -> bool {
 }
 
 fn open(file: &Path) -> Session {
-    let mut s = Session::default();
+    let mut s = coppercraft_engine::session();
     s.run("project.open", json!({"path": file})).unwrap();
     s
 }
@@ -50,7 +50,7 @@ fn two_clones_push_pull_and_merge() {
     // Alice makes the project, sets the remote and pushes.
     let a: PathBuf = dir.join("alice").join("LED Board.ccprj");
     let script: Value = serde_json::from_str(include_str!("../../../examples/led-board/design.json")).unwrap();
-    let mut s = Session::default();
+    let mut s = coppercraft_engine::session();
     s.run_script(&script).unwrap();
     s.run("project.save", json!({"path": a})).unwrap();
     assert!(git(a.parent().unwrap(), &["checkout", "-q", "-B", "main"]));
@@ -99,4 +99,61 @@ fn two_clones_push_pull_and_merge() {
     assert_eq!(pulled["conflicts"], json!([]), "{pulled}");
     assert_eq!(at(&open(&b), "R1"), (r1.0 + 3_000_000, r1.1));
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Issue 679.4: a project kept with plain git has no merge driver set up. A pull sets it up in
+/// the clone's own git folder, so it merges object by object and no file changes for the pull
+/// to trip over.
+#[test]
+fn a_pull_sets_up_the_merge_driver_without_touching_the_work_tree() {
+    if Command::new("git").arg("--version").output().is_err() {
+        eprintln!("git not installed; skipped");
+        return;
+    }
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().subsec_nanos();
+    let dir = std::env::temp_dir().join(format!("coppercraft-cli-plain-{}-{nanos}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("alice/hw")).unwrap();
+    assert!(git(&dir, &["init", "-q", "--bare", "-b", "main", "hub.git"]));
+    let alice = dir.join("alice");
+    assert!(git(&alice, &["init", "-q", "-b", "main"]));
+    let a = alice.join("hw/LED Board.ccprj");
+    let script: Value = serde_json::from_str(include_str!("../../../examples/led-board/design.json")).unwrap();
+    let mut s = coppercraft_engine::session();
+    s.run_script(&script).unwrap();
+    // Written and committed without CopperCraft's commands, as an older version or a script would.
+    coppercraft_model::file::save(&s.project, &a).unwrap();
+    let plain = |d: &Path, message: &str| assert!(git(d, &["add", "."]) && git(d, &["commit", "-q", "-m", message]));
+    plain(&alice, "LED board");
+    assert!(git(&alice, &["remote", "add", "origin", &hub_of(&dir)]) && git(&alice, &["push", "-q", "-u", "origin", "main"]));
+    assert!(git(&dir, &["clone", "-q", "hub.git", "bob"]));
+    let b = dir.join("bob/hw/LED Board.ccprj");
+    assert!(!dir.join("bob/.gitattributes").exists() && !dir.join("bob/hw/.gitattributes").exists());
+
+    // C1 and D1 are neighbouring lines of the board: git's own line merge conflicts.
+    let nudge = |file: &Path, designator: &str, dx: i64| {
+        let mut s = open(file);
+        let (x, y) = at(&s, designator);
+        s.run("pcb.component.place", json!({"board": 0, "designator": designator, "at": [x + dx, y]})).unwrap();
+        coppercraft_model::file::save(&s.project, file).unwrap();
+    };
+    let (c1, d1) = (at(&open(&a), "C1"), at(&open(&a), "D1"));
+    nudge(&a, "C1", 1_000_000);
+    plain(&alice, "Move C1");
+    assert!(git(&alice, &["push", "-q"]));
+    nudge(&b, "D1", -2_000_000);
+    plain(&dir.join("bob"), "Move D1");
+
+    let pulled = cli(&b, "vcs.pull", json!({})).unwrap();
+    assert_eq!(pulled["conflicts"], json!([]), "{pulled}");
+    assert_eq!((at(&open(&b), "C1"), at(&open(&b), "D1")), ((c1.0 + 1_000_000, c1.1), (d1.0 - 2_000_000, d1.1)));
+    let status = Command::new("git").args(["status", "--porcelain"]).current_dir(dir.join("bob")).output().unwrap();
+    assert!(status.stdout.is_empty(), "{}", String::from_utf8_lossy(&status.stdout));
+    let attr = Command::new("git").args(["check-attr", "merge", "--", "hw/LED Board.ccpcb"]).current_dir(dir.join("bob")).output().unwrap();
+    assert!(String::from_utf8_lossy(&attr.stdout).trim().ends_with(": coppercraft"), "{}", String::from_utf8_lossy(&attr.stdout));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn hub_of(dir: &Path) -> String {
+    dir.join("hub.git").to_string_lossy().into_owned()
 }

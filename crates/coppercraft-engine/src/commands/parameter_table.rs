@@ -33,7 +33,7 @@ impl Default for Include {
     }
 }
 
-cmd!(SCH_PARAMS_TABLE, "sch.parameters.table", "Parameter Table", "The Parameter Manager's table: one row per object, one column per parameter, empty where an object lacks the parameter. `include` picks the owners ({parts: true, ports: false, sheet_symbols: false}); `only` limits it to [{sheet, id}] objects (Selected Objects Only); `sheet` limits it to one sheet; `exclude_system` (default true) drops internal and LibReference parameters. Columns follow the order saved with sch.parameters.set_columns, then first appearance. A multi-unit part is one row. Ports and sheet symbols are listed read-only (`readonly`).", edits: false,
+cmd!(SCH_PARAMS_TABLE, "sch.parameters.table", "Parameter Table", "The Parameter Manager's table: one row per object, one column per parameter, empty where an object lacks the parameter. `include` picks the owners ({parts: true, ports: false, sheet_symbols: false}); `only` limits it to [{sheet, id}] objects (Selected Objects Only); `sheet` limits it to one sheet; `exclude_system` (default true) drops internal and LibReference parameters. Columns follow the order saved with sch.parameters.set_columns, then first appearance. A multi-unit part is one row. Ports and sheet symbols are listed read-only (`readonly`).", edits: false, effect: Reads,
     example: json!({"include": {"parts": true}}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -118,7 +118,7 @@ cmd!(SCH_PARAMS_APPLY, "sch.parameters.apply", "Accept Parameter Changes", "Para
         let a: A = super::params("sch.parameters.apply", v)?;
         let mut order = vec![];
         // Work on a copy so a refused change leaves nothing half applied, and a preview leaves nothing.
-        let mut draft = Session::default();
+        let mut draft = crate::session();
         draft.project = s.project.clone();
         for ch in &a.changes {
             let (sheet, id) = match (ch.id, &ch.designator) {
@@ -148,7 +148,7 @@ mod tests {
     use serde_json::json;
 
     fn parts(n: usize) -> Session {
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("sch.sheet.add", json!({"name": "A"})).unwrap();
         s.run("sch.sheet.add", json!({"name": "B"})).unwrap();
         for i in 0..n {

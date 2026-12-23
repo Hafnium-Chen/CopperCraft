@@ -5,7 +5,7 @@ use super::{DocKind, Shell};
 use serde_json::json;
 use coppercraft_engine::Sel;
 use coppercraft_model::pcb::{Kind, Layer};
-use coppercraft_keymap::{ChordState, Context, Keymap, Outcome, Stroke, When};
+use coppercraft_keymap::{ChordState, Context, Keymap, Outcome, Stroke};
 
 #[cfg(test)]
 pub use super::presets::ALTIUM;
@@ -241,7 +241,7 @@ impl Shell {
 
     /// One stroke typed as text (the dev hook): a resolved command, if any.
     pub(super) fn press_text(&mut self, stroke: &str) -> Option<String> {
-        if self.via_pick_key(stroke) || self.pair_offer_key(stroke) {
+        if self.via_pick_key(stroke) || self.pair_offer_key(stroke) || self.size_pick_key(stroke) {
             return None;
         }
         if self.keys.pending.is_none() && self.tune_key(stroke) {
@@ -277,6 +277,12 @@ impl Shell {
         }
     }
 
+    /// Tab opens Properties for the selection when the pointer is over the sheet or board. Over a
+    /// dialog or a panel it moves between fields as usual.
+    fn tab_is_the_drawings(&self) -> bool {
+        self.cursor_mils.is_some() && !self.in_part_tab() && !self.session.selection.is_empty()
+    }
+
     /// An editor-owned Tab still goes through the keymap and egui's repeat detection. Give it
     /// the synthetic command-only modifier so egui does not treat it as widget focus navigation.
     /// Native key events always accompany `command` with the physical Ctrl or Cmd flag.
@@ -284,8 +290,8 @@ impl Shell {
         let tab = |event: &egui::Event| matches!(event, egui::Event::Key { key: egui::Key::Tab, modifiers, .. } if !modifiers.any());
         if !raw.events.iter().any(tab) || self.home.active || self.annotation.is_some()
             || ctx.egui_wants_keyboard_input() || self.prefs_capturing() || !self.keys.typed.is_empty()
-            || self.pcb_tab_seed().is_none()
-            || !matches!(ChordState::default().press_in(&self.keys.map, Stroke::new("Tab"), Context::Pcb, false),
+            || !(self.pcb_tab_seed().is_some() || self.tab_is_the_drawings() || self.can_pause() || self.opts.paused)
+            || !matches!(ChordState::default().press_in(&self.keys.map, Stroke::new("Tab"), self.context(), false),
                 Outcome::Command(command) if command == "edit.properties")
         {
             return;
@@ -301,21 +307,18 @@ impl Shell {
         if ctx.input(|i| i.pointer.any_pressed()) {
             self.keys.pcb_tab_selection = None;
         }
-        // The via net list has the keyboard while it is open.
-        if self.via_pick_keys(ctx) || self.pair_offer_keys(ctx) {
+        // A list at the cursor (via net, pair offer, width or via size) has the keyboard while it is open.
+        if self.via_pick_keys(ctx) || self.pair_offer_keys(ctx) || self.size_pick_keys(ctx) {
             return;
         }
         if let Some(text) = self.keys.to_system.take() {
             ctx.copy_text(text);
         }
-        // Enter after Tab carries on with the paused tool (the field gives up the keyboard).
-        if self.opts.paused && ctx.input(|i| i.key_pressed(egui::Key::Enter)) {
-            self.opts.resume();
-            ctx.memory_mut(|m| m.stop_text_input());
+        if self.pause_keys(ctx) {
             return;
         }
         // Tab while a tool runs pauses it, even when a field (the Components search after P,P) has the keyboard.
-        if !self.opts.paused && (self.tool_active() || self.st.tool.is_some()) && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Tab)) {
+        if !self.opts.paused && self.can_pause() && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Tab)) {
             self.tab_pause();
             return;
         }
@@ -326,8 +329,8 @@ impl Shell {
         if ctx.input(|i| i.key_pressed(egui::Key::Escape)) && self.close_move_dialog() {
             return;
         }
-        if ctx.egui_wants_keyboard_input() {
-            // A project can still be saved while the keyboard is in an editor field.
+        if ctx.egui_wants_keyboard_input() || self.opts.paused {
+            // A project can still be saved while the keyboard is in an editor field or a tool is paused.
             let context = self.context();
             let active = self.tool_active();
             let map = if self.pe_symbol_active() { &self.keys.symbol } else { &self.keys.map };
@@ -417,7 +420,7 @@ impl Shell {
                         self.messages.push(format!("Copy: {} object{}", v["count"], if v["count"] == 1 { "" } else { "s" }));
                         match command {
                             "edit.cut" => {
-                                self.engine("edit.delete", json!({}));
+                                self.engine_start("edit.delete", json!({}));
                             }
                             "edit.rubber_stamp" => self.paste_tool(),
                             _ => {}
@@ -433,20 +436,20 @@ impl Shell {
             }
             "edit.paste" => self.paste_tool(),
             "edit.duplicate" => {
-                self.engine("edit.duplicate", json!({}));
+                self.engine_start("edit.duplicate", json!({}));
             }
             "edit.move.rotate_selection_clockwise" => {
                 if self.session.selection.is_empty() {
                     self.messages.push("Rotate Selection Clockwise: select something first".into());
                 } else {
-                    self.engine("edit.rotate", json!({"angle": 270}));
+                    self.engine_start("edit.rotate", json!({"angle": 270}));
                 }
             }
             "edit.move.bring_to_front" | "edit.move.send_to_back" => {
                 self.engine(command, json!({}));
             }
             "edit.mirror_x" | "edit.mirror_y" => {
-                self.engine("edit.mirror", json!({"axis": &command[command.len() - 1..]}));
+                self.engine_start("edit.mirror", json!({"axis": &command[command.len() - 1..]}));
             }
             "edit.find" => self.open_find(false),
             "edit.replace_text" => self.open_find(true),
@@ -486,9 +489,15 @@ impl Shell {
                 let on = !crate::view::SHOW_HIDDEN_PINS.fetch_xor(true, Relaxed);
                 self.messages.push(format!("Show Hidden Pins: {}", if on { "on" } else { "off" }));
             }
-            "view.show_hidden_fields" | "view.show_net_colors" => {
+            "view.show_hidden_fields" | "view.show_net_colors" | "view.show_parameters" | "view.compile_mask" | "view.show_differential_pair_identifiers" => {
                 use std::sync::atomic::Ordering::Relaxed;
-                let (flag, name) = if command == "view.show_net_colors" { (&crate::view::SHOW_NET_COLORS, "Show Net Colors") } else { (&crate::view::SHOW_HIDDEN_FIELDS, "Show Hidden Fields") };
+                let (flag, name) = match command {
+                    "view.show_net_colors" => (&crate::view::SHOW_NET_COLORS, "Show Net Colors"),
+                    "view.show_parameters" => (&crate::view::SHOW_PARAMETERS, "Show Parameters"),
+                    "view.compile_mask" => (&crate::view::SHOW_COMPILE_MASKS, "Compile Mask"),
+                    "view.show_differential_pair_identifiers" => (&crate::view::SHOW_DIFF_PAIRS, "Show Differential Pair Identifiers"),
+                    _ => (&crate::view::SHOW_HIDDEN_FIELDS, "Show Hidden Fields"),
+                };
                 let on = !flag.fetch_xor(true, Relaxed);
                 self.messages.push(format!("{name}: {}", if on { "on" } else { "off" }));
             }
@@ -533,22 +542,22 @@ impl Shell {
             "edit.select.connected_copper" => {
                 self.engine("pcb.select_connected", json!({}));
             }
-            "edit.align.align_left" => { self.engine("edit.align", align("left")); }
-            "edit.align.align_right" => { self.engine("edit.align", align("right")); }
-            "edit.align.align_top" => { self.engine("edit.align", align("top")); }
-            "edit.align.align_bottom" => { self.engine("edit.align", align("bottom")); }
-            "edit.align.align_horizontal_centers" => { self.engine("edit.align", align("hcenter")); }
-            "edit.align.align_vertical_centers" => { self.engine("edit.align", align("vcenter")); }
-            "edit.align.distribute_horizontally" => { self.engine("edit.align", align("distribute_h")); }
-            "edit.align.distribute_vertically" => { self.engine("edit.align", align("distribute_v")); }
+            "edit.align.align_left" => { self.engine_start("edit.align", align("left")); }
+            "edit.align.align_right" => { self.engine_start("edit.align", align("right")); }
+            "edit.align.align_top" => { self.engine_start("edit.align", align("top")); }
+            "edit.align.align_bottom" => { self.engine_start("edit.align", align("bottom")); }
+            "edit.align.align_horizontal_centers" => { self.engine_start("edit.align", align("hcenter")); }
+            "edit.align.align_vertical_centers" => { self.engine_start("edit.align", align("vcenter")); }
+            "edit.align.distribute_horizontally" => { self.engine_start("edit.align", align("distribute_h")); }
+            "edit.align.distribute_vertically" => { self.engine_start("edit.align", align("distribute_v")); }
             "edit.align.increase_horizontal_spacing" | "edit.align.decrease_horizontal_spacing" | "edit.align.increase_vertical_spacing" | "edit.align.decrease_vertical_spacing" => {
                 let (mode, axis) = command.trim_start_matches("edit.align.").split_once('_').map_or(("increase", "h"), |(m, rest)| (m, if rest.starts_with("horizontal") { "h" } else { "v" }));
                 // One grid step, as Altium does; a board with no grid on falls back to 0.25 mm.
                 let step = if self.board_index().is_some() { super::board_props::step() } else { super::viewcmds::sheet_step() };
                 let step = if step < 10_000 { coppercraft_model::geom::mm(0.25) } else { step };
-                self.engine("edit.spacing", json!({"axis": axis, "mode": mode, "step": step}));
+                self.engine_start("edit.spacing", json!({"axis": axis, "mode": mode, "step": step}));
             }
-            "pcb.tools.component_placement.arrange_within_room" => { self.engine("pcb.arrange.by_sheet", json!({})); }
+            "pcb.tools.component_placement.arrange_within_room" => { self.engine_start("pcb.arrange.by_sheet", json!({})); }
             "pcb.tools.component_placement.lock" => { self.engine("pcb.lock", json!({})); }
             "pcb.tools.component_placement.unlock" => { self.engine("pcb.unlock", json!({})); }
             _ => return false,
@@ -585,7 +594,7 @@ impl Shell {
 
     /// With a drawing tool in hand, Tab pauses it and shows its placement properties.
     fn tab_pause(&mut self) {
-        if self.tool_active() || self.st.tool.is_some() {
+        if self.can_pause() {
             self.keys.pcb_tab_selection = None;
             self.opts.paused = true;
             self.opts.focus = matches!(self.tool, super::tools::Tool::PlacePart { .. })
@@ -630,11 +639,11 @@ impl Shell {
         let scope = ["layer", "vias", "all"][step];
         let mut args = json!({"board": board, "item": seed, "scope": scope, "replace": true});
         if let Some(layer) = layer {
-            args["layer"] = super::areas::layer_arg(layer);
+            args["layer"] = self.layer_arg(layer);
         }
         if self.engine("edit.select.physical_connection", args).is_some() {
             self.keys.pcb_tab_selection = Some(PcbTabSelection {
-                seed, previous: self.session.selection.clone(), next: (step + 1).min(2), layer,
+                seed, previous: self.session.selection.clone(), next: (step + 1) % 3, layer,
                 edits: self.session.edits, generation: self.session.project_generation(),
             });
         }
@@ -741,6 +750,7 @@ pub fn humanize(command: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use coppercraft_keymap::When;
 
     fn resolves(k: &mut Keys, stroke: &str, ctx: Context) -> Option<String> {
         k.press_text(stroke, ctx, false)
@@ -917,7 +927,7 @@ mod tests {
     }
 
     #[test]
-    fn pcb_tab_expands_in_three_stages_and_delete_keeps_canvas_focus() {
+    fn pcb_tab_expands_in_three_stages_round_and_round_and_delete_keeps_canvas_focus() {
         for delete_key in [egui::Key::Delete, egui::Key::Backspace] {
             let ctx = egui::Context::default();
             let mut shell = Shell::new(&ctx, None);
@@ -962,7 +972,7 @@ mod tests {
             assert_stage(&mut shell, &[(tab, true)], 2);
             assert_stage(&mut shell, &[(tab, true)], 2);
             assert_stage(&mut shell, &[(tab, false)], 2);
-            for count in [3, 4, 4] {
+            for count in [3, 4, 2, 3, 4] {
                 assert_stage(&mut shell, &[(tab, true), (tab, false)], count);
             }
             frame(&mut shell, &[(delete_key, true), (delete_key, false)]);
@@ -1023,8 +1033,7 @@ mod tests {
     #[test]
     fn every_chord_resolves_to_a_registered_command() {
         const NOT_BUILT_YET: &[&str] = &[
-            "edit.select.board", "help.altium_help", "pcb.route.interactive_multi_routing",
-            "window.tile",
+            "edit.select.board", "pcb.route.interactive_multi_routing",
         ];
         let engine: std::collections::HashSet<&str> = coppercraft_engine::commands::all().iter().map(|c| c.id).collect();
         let map = Keymap::from_toml(ALTIUM).unwrap();

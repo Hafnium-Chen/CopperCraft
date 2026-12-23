@@ -3,22 +3,20 @@
 
 mod collect;
 mod drill;
-pub mod font;
 mod gbr;
 pub mod read;
 mod silkclip;
-pub mod ttf;
-pub mod table;
 #[cfg(test)]
 mod tests;
 
-use coppercraft_geom::{Coord, mm};
+use coppercraft_geom::{Coord, mm, pt};
 use coppercraft_model::pcb::Board;
 use gbr::Gerber;
 /// The flattened board the writers work from, for other exporters (IPC-2581).
 pub use collect::{Collected, collect};
 pub use collect::{blind_warning, check_vias, via_span};
-pub use drill::{Drill, span_name};
+/// Board text, fab drawing tables and drills live in coppercraft-shapes, shared with the views and checks.
+pub use coppercraft_shapes::{Drill, font, span_name, table, ttf};
 pub use gbr::{Ap, Attr, Prim};
 pub use silkclip::silk_warnings;
 use std::path::{Path, PathBuf};
@@ -39,9 +37,9 @@ pub const NOT_FAB: [u8; 4] = [13, 14, 15, 16];
 pub struct Options {
     /// File name stem; empty means the board name.
     pub stem: String,
-    /// Solder mask opening growth per side. A board `SolderMaskExpansion` rule overrides it.
+    /// Solder mask opening growth per side, for a pad no `SolderMaskExpansion` rule's scope matches.
     pub mask_expansion: Coord,
-    /// Paste opening growth per side. A board `PasteMaskExpansion` rule overrides it.
+    /// Paste opening growth per side, for a pad no `PasteMaskExpansion` rule's scope matches.
     pub paste_expansion: Coord,
     /// Line width of the board profile.
     pub profile_width: Coord,
@@ -51,11 +49,15 @@ pub struct Options {
     /// the board has its own objects there, not only bottom-side parts' courtyards. Mechanical 9 (V-score) is written as `V_Score`, the rest as
     /// `Mechanical_<n>`; Mechanical 10 (outline marks) always goes in the profile.
     pub mechanical: Option<Vec<u8>>,
+    /// Write coordinates from the board's absolute zero instead of its user origin
+    /// (`BoardOptions::origin`, Edit > Origin > Set). Altium's Gerbers are relative to the user
+    /// origin, so that is the default.
+    pub absolute: bool,
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Options { stem: String::new(), mask_expansion: mm(0.05), paste_expansion: 0, profile_width: mm(0.1), mechanical: None }
+        Options { stem: String::new(), mask_expansion: mm(0.05), paste_expansion: 0, profile_width: mm(0.1), mechanical: None, absolute: false }
     }
 }
 
@@ -93,7 +95,10 @@ pub fn render(board: &Board, opts: &Options) -> Vec<(String, String)> {
     // Fab upload tools (JLCPCB, PCBWay) choke on spaces and odd characters in file names.
     let stem: String = stem.trim().chars().map(|c| if c.is_ascii_alphanumeric() || "-_.".contains(c) { c } else { '_' }).collect();
     let stem = if stem.is_empty() { "board".to_string() } else { stem };
-    let c = collect::collect(board, opts);
+    let mut c = collect::collect(board, opts);
+    if let Some(o) = board.options.as_ref().map(|o| o.origin).filter(|o| !opts.absolute && (o.x, o.y) != (0, 0)) {
+        c.shift(pt(-o.x, -o.y));
+    }
     let n = c.copper.len();
     let mut files: Vec<(String, String, String, String)> = vec![]; // name, text, function, polarity
     for (i, prims) in c.copper.iter().enumerate() {
@@ -200,7 +205,7 @@ fn job_file(board: &Board, stem: &str, files: &[(String, String, String, String)
         list.push(serde_json::json!({"Path": format!("{stem}-{suffix}.drl"), "FileFunction": format!("{function},Drill")}));
     }
     let v = serde_json::json!({
-        "Header": {"GenerationSoftware": {"Vendor": "CopperCraft", "Application": "CopperCraft", "Version": "0.1.0"}},
+        "Header": {"GenerationSoftware": {"Vendor": "CopperCraft", "Application": "CopperCraft", "Version": env!("CARGO_PKG_VERSION")}},
         "GeneralSpecs": {
             "ProjectId": {"Name": stem},
             "Size": {"X": w, "Y": h},

@@ -100,11 +100,12 @@ fn net(n: Option<u16>) -> Option<NetId> {
     n.map(|n| NetId(u32::from(n)))
 }
 
-fn shape(code: u8, raw: &[u8]) -> PadShape {
+/// The shape on `slot` of the per-layer block: 0 top, 1 the first inner layer.
+fn shape(code: u8, raw: &[u8], slot: usize) -> PadShape {
     // Altium 18+ keeps round-rect pads as round in the main record with an alternative shape
     // and corner radius (percent) in the size-and-shape block.
-    if raw.len() >= 596 && raw[532] == 9 {
-        return PadShape::RoundRect(raw[564]);
+    if raw.len() >= 596 && raw[532 + slot] == 9 {
+        return PadShape::RoundRect(raw[564 + slot]);
     }
     match code {
         2 => PadShape::Rect,
@@ -114,12 +115,49 @@ fn shape(code: u8, raw: &[u8]) -> PadShape {
     }
 }
 
+/// The size and shape the pad has on every inner layer, where its stack gives them their own
+/// (mode 1, or 2 with a size for each layer). The error is a stack [`Pad::mid`] cannot hold: the
+/// inner layers differ, or the file does not give them all.
+pub(crate) fn inner(a: &ap::Pad) -> Result<Option<(PadShape, Point)>, ()> {
+    let raw = a.prim().sub(5);
+    let size = |x: i32, y: i32| if a.slot_along_y() { p(y, x) } else { p(x, y) };
+    let real = |s: &(PadShape, Point)| s.1.x > 0 && s.1.y > 0;
+    match a.stack_mode() {
+        1 => Ok(Some((shape(a.mid_shape(), raw, 1), size(a.mid_size_x(), a.mid_size_y()))).filter(real)),
+        2 => {
+            // Which entry is which layer is not documented, so only all alike is sure to be right.
+            let s = a.size_and_shape().ok_or(())?;
+            let at = |k: usize| (shape(s.shape(k), raw, k + 1), size(s.size_x(k), s.size_y(k)));
+            let first = at(0);
+            if real(&first) && (1..29).all(|k| at(k) == first) { Ok(Some(first)) } else { Err(()) }
+        }
+        _ => Ok(None),
+    }
+}
+
+/// Says which through-hole pads have inner layers [`inner`] cannot give; `part` names component `c`.
+pub(crate) fn uneven_pads(d: &PcbDoc, file: &str, part: impl Fn(usize) -> String) -> Option<String> {
+    let copper = d.copper_layers();
+    // Nothing is lost on a board known to have no inner signal layer.
+    if copper.len() > 1 && !copper.iter().any(|l| (2..=31).contains(&l.id)) {
+        return None;
+    }
+    let n = d.components().len();
+    let name = |a: &ap::Pad| owner(a.component(), n).map_or_else(|| format!("free pad {}", a.name()), |c| format!("{}.{}", part(c), a.name()));
+    let mut names: Vec<String> = d.pads().iter().filter(|a| a.layer() == AL::MultiLayer && inner(a).is_err()).map(name).collect();
+    names.dedup();
+    (!names.is_empty()).then(|| format!("{file}: the inner layers of these pads differ in size or shape, or the file does not give them all, which is not imported: {}. They are drawn with the top's size there, so check the copper around them on the inner layers against Altium", names.join(", ")))
+}
+
 fn pad(cx: &Ctx, a: &ap::Pad) -> Pad {
     let main = a.prim().sub(4);
     let raw = a.prim().sub(5);
     let ss = a.size_and_shape();
-    let top = (shape(a.top_shape(), raw), p(a.top_size_x(), a.top_size_y()));
-    let bot = (shape(a.bottom_shape(), &[]), p(a.bottom_size_x(), a.bottom_size_y()));
+    // A slot along the pad's Y: the pad turned a quarter, its sizes swapped, has it along X.
+    let turned = a.slot_along_y();
+    let size = |x: i32, y: i32| if turned { p(y, x) } else { p(x, y) };
+    let top = (shape(a.top_shape(), raw, 0), size(a.top_size_x(), a.top_size_y()));
+    let bot = (shape(a.bottom_shape(), &[], 0), size(a.bottom_size_x(), a.bottom_size_y()));
     let layer = cx.layer(a.layer());
     let i32_at = |o: usize| main.get(o..o + 4).map(|b| i32::from_le_bytes([b[0], b[1], b[2], b[3]]));
     // Expansion modes (offsets 101, 102): 2 is a manual value (paste at 86, mask at 90).
@@ -132,11 +170,12 @@ fn pad(cx: &Ctx, a: &ap::Pad) -> Pad {
     Pad {
         name: a.name(),
         at: p(a.x(), a.y()),
-        angle: norm(a.rotation()),
+        angle: norm(a.rotation() + if turned { 90.0 } else { 0.0 }),
         layer,
         shape: top.0,
         size: top.1,
-        bottom: (layer == Layer::MultiLayer && bot != (shape(a.top_shape(), &[]), top.1)).then_some(bot),
+        bottom: (layer == Layer::MultiLayer && bot != (shape(a.top_shape(), &[], 0), top.1)).then_some(bot),
+        mid: inner(a).ok().flatten().filter(|m| layer == Layer::MultiLayer && *m != top),
         expansion: Expansion { mask: manual(102, 90), paste: manual(101, 86) },
         hole,
         net: net(a.net()),
@@ -202,10 +241,135 @@ fn region_polygon(r: &ap::Region) -> Polygon {
     Polygon { outline: ring(&r.outline(false)), holes: r.holes(false).unwrap_or_default().iter().map(|h| ring(h)).filter(|h| h.len() > 2).collect() }
 }
 
-fn stack(d: &PcbDoc, cx: &Ctx) -> LayerStack {
+/// The import revision boards are stamped with: 2 reads the whole stack (mask, plies, types), and
+/// rules and stack are written back; 3 reads a slot along its pad's Y as the pad turned a quarter;
+/// 4 reads component classes; 5 reads a pad's own size on the inner layers; 6 reads it from a pad
+/// with a size for each layer too.
+pub(crate) const BOARD_REV: u32 = 6;
+/// The [`BOARD_REV`] from which a size for each layer is read.
+pub(crate) const LAYERS_REV: u32 = 6;
+/// The [`BOARD_REV`] from which a pad's own size on the inner layers is read.
+pub(crate) const MID_REV: u32 = 5;
+/// The [`BOARD_REV`] from which component classes are read.
+pub(crate) const CLASS_REV: u32 = 4;
+/// The [`BOARD_REV`] from which slotted holes that run across their pads are read turned.
+pub(crate) const SLOT_REV: u32 = 3;
+/// The first revision that read the whole stack.
+pub(crate) const STACK_REV: u32 = 2;
+
+/// A board's stack and the file row behind each of its layers.
+pub(crate) struct StackRead {
+    pub(crate) file: ap::stack::Stack,
+    pub(crate) stack: LayerStack,
+    /// For each layer of `stack`, its row in `file`.
+    pub(crate) rows: Vec<Option<usize>>,
+    /// Values the file does not give, as assumed here.
+    assumed: Vec<String>,
+    /// Rows of the file that were not brought across.
+    skipped: Vec<String>,
+}
+
+impl StackRead {
+    fn push(&mut self, l: StackLayer, row: Option<usize>) {
+        self.stack.layers.push(l);
+        self.rows.push(row);
+    }
+}
+
+pub(crate) fn stack_rows(d: &PcbDoc, cx: &Ctx) -> StackRead {
+    use ap::stack::{CORE, PREPREG, Row, RowKind};
+    let mut out = StackRead { file: ap::stack::Stack::default(), stack: LayerStack::default(), rows: vec![], assumed: vec![], skipped: vec![] };
+    let file = d.stack();
+    let thick = |out: &mut StackRead, r: Option<&Row>, name: &str, or: Coord| {
+        r.and_then(|r| r.thickness.value).map(nm).unwrap_or_else(|| {
+            out.assumed.push(format!("{name} {} um thick", or / 1000));
+            or
+        })
+    };
+    let side = |out: &mut StackRead, al: AL, name: &str, kind: StackKind| {
+        let at = file.rows.iter().position(|r| r.kind == RowKind::Side(al));
+        let r = at.map(|i| &file.rows[i]);
+        let mask = r.filter(|_| kind == StackKind::SolderMask);
+        let thickness = if kind == StackKind::SolderMask { thick(out, r, name, 10_000) } else { 0 };
+        let l = StackLayer { layer: Some(cx.layer(al)), name: name.into(), kind, thickness, material: mask.and_then(|r| r.material.value.clone()).unwrap_or_default(), dielectric_constant: mask.and_then(|r| r.constant.value), ply: None };
+        out.push(l, at);
+    };
+    side(&mut out, AL::TopOverlay, "Top Overlay", StackKind::Overlay);
+    side(&mut out, AL::TopPaste, "Top Paste", StackKind::Paste);
+    side(&mut out, AL::TopSolder, "Top Solder", StackKind::SolderMask);
+    let is_copper = |r: &Row| matches!(r.kind, RowKind::Copper(_));
+    let first = file.rows.iter().position(is_copper).unwrap_or(0);
+    let last = file.rows.iter().rposition(is_copper).unwrap_or(0);
+    let copper = |name: &str, layer: Layer, plane: bool, thickness: Coord| StackLayer { layer: Some(layer), name: name.into(), kind: if plane { StackKind::Plane } else { StackKind::Signal }, thickness, material: "Copper".into(), dielectric_constant: None, ply: None };
+    let (mut n, mut plies) = (0usize, 0usize);
+    for (i, r) in file.rows.iter().enumerate() {
+        match r.kind {
+            RowKind::Copper(al) => {
+                if n > 0 && plies == 0 {
+                    let name = format!("Dielectric {n}");
+                    let l = StackLayer { layer: None, thickness: thick(&mut out, None, &name, 200_000), name, kind: StackKind::Dielectric, material: String::new(), dielectric_constant: None, ply: None };
+                    out.push(l, None);
+                }
+                let name = r.name.value.clone().unwrap_or_else(|| al.name());
+                let t = thick(&mut out, Some(r), &name, 35_000);
+                out.push(copper(&name, cx.layer(al), matches!(al, AL::Plane(_)), t), Some(i));
+                (n, plies) = (n + 1, 0);
+            }
+            RowKind::Dielectric if i > first && i < last => {
+                plies += 1;
+                let name = r.name.value.clone().unwrap_or_else(|| if plies == 1 { format!("Dielectric {n}") } else { format!("Dielectric {n}.{plies}") });
+                let ply = match r.ply.value {
+                    Some(CORE) => Some(Ply::Core),
+                    Some(PREPREG) => Some(Ply::Prepreg),
+                    _ => None,
+                };
+                let thickness = thick(&mut out, Some(r), &name, 200_000);
+                out.push(StackLayer { layer: None, name, kind: StackKind::Dielectric, thickness, material: r.material.value.clone().unwrap_or_default(), dielectric_constant: r.constant.value, ply }, Some(i));
+            }
+            RowKind::Side(_) => {}
+            RowKind::Dielectric | RowKind::Other => out.skipped.push(r.name.value.clone().unwrap_or_else(|| format!("row {}", i + 1))),
+        }
+    }
+    if n == 0 {
+        for l in d.copper_layers() {
+            let al = AL::from_id(l.id);
+            out.push(copper(&l.name, cx.layer(al), matches!(al, AL::Plane(_)), 35_000), None);
+        }
+    }
+    side(&mut out, AL::BottomSolder, "Bottom Solder", StackKind::SolderMask);
+    side(&mut out, AL::BottomPaste, "Bottom Paste", StackKind::Paste);
+    side(&mut out, AL::BottomOverlay, "Bottom Overlay", StackKind::Overlay);
+    out.file = file;
+    out
+}
+
+/// The stack, with a warning for all of it the file did not say.
+fn stack(d: &PcbDoc, cx: &Ctx, warnings: &mut Vec<String>) -> LayerStack {
+    let r = stack_rows(d, cx);
+    let some = |v: &[String]| if v.len() > 8 { format!("{} and {} more", v[..8].join(", "), v.len() - 8) } else { v.join(", ") };
+    let fix = "set it under Design > Layer Stack Manager (pcb.stackup.layer)";
+    if r.file.copper().count() == 0 {
+        warnings.push(format!("{}: the file gives no layer stack, so the board has {} copper layer(s) at assumed thicknesses; {fix}, or pcb.stackup for the layer count", cx.file, r.stack.copper_count()));
+    } else if !r.assumed.is_empty() {
+        warnings.push(format!("{}: the file does not give all of the layer stack, so these are assumed: {}; {fix}", cx.file, some(&r.assumed)));
+    }
+    if !r.skipped.is_empty() {
+        warnings.push(format!("{}: layer stack rows outside the copper or of a kind not known here were not imported: {}", cx.file, some(&r.skipped)));
+    }
+    if let Some(b) = d.board().filter(|_| r.file.newer) {
+        let (now, older) = (r.file.copper().map(|c| c.0).collect::<Vec<_>>(), ap::stack::Stack::older_copper(b));
+        if older.len() > 1 && older != now {
+            warnings.push(format!("{}: the file keeps two layer stacks that differ ({} and {} copper layers); the newer one was imported, so check the layers", cx.file, now.len(), older.len()));
+        }
+    }
+    r.stack
+}
+
+/// The stack as boards of import revision 1 have it, to tell their edits from what they lack.
+pub(crate) fn stack_rev1(d: &PcbDoc, cx: &Ctx) -> LayerStack {
     let b = d.board();
     let key = |k: String| b.and_then(|b| b.get(&k));
-    let side = |layer, name: &str, kind, thick: Coord| StackLayer { layer: Some(layer), name: name.into(), kind, thickness: thick, material: String::new(), dielectric_constant: None };
+    let side = |layer, name: &str, kind, thick: Coord| StackLayer { layer: Some(layer), name: name.into(), kind, thickness: thick, material: String::new(), dielectric_constant: None, ply: None };
     let mut layers = vec![
         side(Layer::TopOverlay, "Top Overlay", StackKind::Overlay, 0),
         side(Layer::TopPaste, "Top Paste", StackKind::Paste, 0),
@@ -217,11 +381,12 @@ fn stack(d: &PcbDoc, cx: &Ctx) -> LayerStack {
         let layer = cx.layer(al);
         layers.push(StackLayer {
             layer: Some(layer),
-            name: l.name.clone(),
+            name: key(format!("LAYER{}NAME", l.id)).unwrap_or_else(|| l.name.clone()),
             kind: if plane { StackKind::Plane } else { StackKind::Signal },
             thickness: len(key(format!("LAYER{}COPTHICK", l.id))).unwrap_or(35_000),
             material: "Copper".into(),
             dielectric_constant: None,
+            ply: None,
         });
         if i + 1 < cx.copper.len() {
             layers.push(StackLayer {
@@ -231,6 +396,7 @@ fn stack(d: &PcbDoc, cx: &Ctx) -> LayerStack {
                 thickness: len(key(format!("LAYER{}DIELHEIGHT", l.id))).unwrap_or(200_000),
                 material: key(format!("LAYER{}DIELMATERIAL", l.id)).unwrap_or_default(),
                 dielectric_constant: key(format!("LAYER{}DIELCONST", l.id)).and_then(|v| v.trim().parse().ok()),
+                ply: None,
             });
         }
     }
@@ -255,18 +421,27 @@ fn font_of(tt: Option<(String, bool, bool)>) -> coppercraft_model::pcb::TextFont
 pub fn board(project: &mut Project, d: &PcbDoc, file: &str, warnings: &mut Vec<String>) -> Board {
     let copper: Vec<u8> = d.copper_layers().iter().map(|l| l.id).collect();
     let cx = Ctx { file, copper };
-    let mut b = Board { id: id(project), name: file.trim_end_matches(".PcbDoc").trim_end_matches(".pcbdoc").into(), file: file.into(), stack: stack(d, &cx), imported: crate::sch::IMPORT_REV, ..Default::default() };
+    let mut b = Board { id: id(project), name: file.trim_end_matches(".PcbDoc").trim_end_matches(".pcbdoc").into(), file: file.into(), stack: stack(d, &cx, warnings), imported: BOARD_REV, ..Default::default() };
 
     b.outline = d.board().map(outline_edges).unwrap_or_default();
+    // The user origin (Edit > Origin > Set): coordinates shown and fabrication outputs are relative to it.
+    if let Some(r) = d.board()
+        && let (Some(x), Some(y)) = (len(r.get("ORIGINX")), len(r.get("ORIGINY")))
+        && (x, y) != (0, 0)
+    {
+        b.options.get_or_insert_with(Default::default).origin = pt(x, y);
+    }
     if b.outline.is_empty() {
         warnings.push(format!("{file}: the board has no outline"));
     }
     b.nets = d.nets().iter().map(|n| Net { name: n.get("NAME").unwrap_or_default() }).collect();
-    for c in d.classes() {
-        // Superclasses (All Nets) are Altium's own, not a class of the design.
-        if c.get_i64("KIND") == Some(0) && c.get_bool("SUPERCLASS") != Some(true) {
-            let nets = c.pairs().into_iter().filter(|(k, _)| k.strip_prefix('M').is_some_and(|r| !r.is_empty() && r.bytes().all(|c| c.is_ascii_digit()))).map(|(_, v)| v).collect();
-            b.classes.push(NetClass { name: c.get("NAME").unwrap_or_default(), nets });
+    for c in d.classes().iter().filter(|c| c.get_bool("SUPERCLASS") != Some(true)) {
+        // Superclasses (All Nets, All Components) are Altium's own, not classes of the design.
+        let members = || c.pairs().into_iter().filter(|(k, _)| k.strip_prefix('M').is_some_and(|r| !r.is_empty() && r.bytes().all(|c| c.is_ascii_digit()))).map(|(k, v)| c.get(&k).unwrap_or(v)).collect();
+        match c.get_i64("KIND") {
+            Some(0) => b.classes.push(NetClass { name: c.get("NAME").unwrap_or_default(), nets: members() }),
+            Some(1) => b.component_classes.push(ComponentClass { name: c.get("NAME").unwrap_or_default(), components: members() }),
+            _ => {}
         }
     }
     b.pairs = d
@@ -302,7 +477,12 @@ pub fn board(project: &mut Project, d: &PcbDoc, file: &str, warnings: &mut Vec<S
         if let Some(v) = c.get("SOURCEDESCRIPTION").filter(|v| !v.is_empty()) {
             params.push(Param { name: "Description".into(), value: v });
         }
-        b.components.push(Component {
+        if let Ok(kind) = crate::part_type::read(|k| c.get(k)?.trim().parse().ok())
+            && kind != Default::default()
+        {
+            params.push(Param { name: coppercraft_model::pcb::COMPONENT_KIND.into(), value: kind.label().into() });
+        }
+        b.components.push(Component { part: Default::default(),
             id: id(project),
             origin: origin(file, "Components6", i),
             designator: d.designator(i).unwrap_or_else(|| format!("U?{i}")),
@@ -357,6 +537,11 @@ pub fn board(project: &mut Project, d: &PcbDoc, file: &str, warnings: &mut Vec<S
             b.stripped.push(Stripped { id: new, pad: None, layers });
         }
     }
+    let askew = d.pads().iter().filter(|a| a.slot_angle().is_some_and(|r| r != 0.0 && r != 90.0)).count();
+    if askew > 0 {
+        warnings.push(format!("{file}: {askew} slotted hole(s) are turned to an angle other than 0 or 90 degrees inside their pad, which is not imported: they were read as running along the pad, so check those slots before making drill files"));
+    }
+    warnings.extend(uneven_pads(d, file, |c| b.components[c].designator.clone()));
     for (i, a) in d.pads().iter().enumerate() {
         let comp = owner(a.component(), n);
         let mut pd = pad(&cx, a);
@@ -365,11 +550,8 @@ pub fn board(project: &mut Project, d: &PcbDoc, file: &str, warnings: &mut Vec<S
             pd.angle = frames[c].angle(pd.angle);
             pd.layer = side(comp, pd.layer);
             // Altium's top and bottom stacks are board sides; the model's are footprint sides.
-            if frames[c].pl.mirror
-                && let Some((shape, size)) = &mut pd.bottom
-            {
-                std::mem::swap(&mut pd.shape, shape);
-                std::mem::swap(&mut pd.size, size);
+            if frames[c].pl.mirror {
+                pd.swap_sides();
             }
         }
         let netid = pd.net;
@@ -474,10 +656,11 @@ pub fn board(project: &mut Project, d: &PcbDoc, file: &str, warnings: &mut Vec<S
             net: netid,
             order: pr.get_i64("POURINDEX").and_then(|v| u32::try_from(v).ok()).unwrap_or(i as u32),
             remove_islands: pr.get_bool("REMOVEDEAD").unwrap_or(true),
-            settings: Default::default(),
+            settings: pour_settings(pr),
             fill: if shelved { Default::default() } else { fill.into() },
             poured: 0,
         };
+        warnings.extend(pour_not_kept(pr).map(|w| format!("{file}: polygon {} {w}", pour.name)));
         put(&mut b, project, None, "Polygons6", i, netid, Kind::Pour(pour));
         if shelved && let Some(it) = b.items.pop() {
             b.shelved.push(it);
@@ -546,15 +729,19 @@ fn bodies(project: &mut Project, d: &PcbDoc, cx: &Ctx, frames: &[Frame], b: &mut
 /// Options6). Rules of a kind it leaves out keep guiding routing but get `DRCCHECK=FALSE`, so
 /// our DRC passes what Altium's passed. Indices are Altium's rule kind enumeration.
 fn batch_drc(d: &PcbDoc, rules: &mut [Rule]) {
-    let Some(data) = d.compound.stream("/Design Rule Checker Options6/Data") else { return };
-    let text: String = data.iter().map(|&b| b as char).collect();
-    let Some(set) = text.split(['|', '\0']).find_map(|kv| kv.strip_prefix("RULESETTOCHECK=")) else { return };
-    let checked: Vec<u16> = set.split(',').filter_map(|n| n.trim().parse().ok()).collect();
+    let Some(checked) = checked_kinds(d) else { return };
     for r in rules.iter_mut() {
         if r.kind().rules6_code().is_some_and(|i| !checked.contains(&i)) {
             r.set("DRCCHECK", "FALSE");
         }
     }
+}
+
+/// The rule kinds Altium's batch DRC checks, when the file says.
+pub(crate) fn checked_kinds(d: &PcbDoc) -> Option<Vec<u16>> {
+    let text: String = d.compound.stream("/Design Rule Checker Options6/Data")?.iter().map(|&b| b as char).collect();
+    let set = text.split(['|', '\0']).find_map(|kv| kv.strip_prefix("RULESETTOCHECK="))?;
+    Some(set.split(',').filter_map(|n| n.trim().parse().ok()).collect())
 }
 
 fn capsule(a: Point, b: Point, w: Coord) -> Polygon {
@@ -576,22 +763,12 @@ fn capsule(a: Point, b: Point, w: Coord) -> Polygon {
 /// and filled here. Altium images a plane in negative: lines, fills and regions drawn on it are
 /// voids, so they become cutouts. Text and footprint objects on a plane, and split planes, are
 /// not converted and are warned about, as is a region on another net: it may be part of a split.
+/// Each plane's pour carries only the pullback and no minimum width: its clearances and
+/// connections come from the board's PlaneClearance and PlaneConnect rules, hole by hole, when it
+/// is filled.
 fn planes(d: &PcbDoc, cx: &Ctx, b: &mut Board, project: &mut Project, warnings: &mut Vec<String>) {
-    use coppercraft_model::rules::board_wide;
     let rec = d.board();
     let key = |k: String| rec.and_then(|r| r.get(&k));
-    let rule_len = |kind: RuleKind, k: &str| board_wide(&b.rules, &kind).and_then(|r| r.length(k)).map(|l| l.0);
-    let connect = board_wide(&b.rules, &RuleKind::PlaneConnect).map(|r| match r.get("PLANECONNECTSTYLE").unwrap_or("Relief").to_ascii_lowercase().as_str() {
-        "direct" => PourConnect::Direct,
-        "noconnect" => PourConnect::None,
-        _ => PourConnect::Relief {
-            spokes: r.get("RELIEFENTRIES").and_then(|v| v.trim().parse().ok()).unwrap_or(4),
-            angle: 45.0,
-            width: r.length("RELIEFCONDUCTORWIDTH").map_or(254_000, |l| l.0),
-            air_gap: r.length("RELIEFAIRGAP").map_or(254_000, |l| l.0),
-        },
-    });
-    let clearance = rule_len(RuleKind::PlaneClearance, "CLEARANCE");
     let mut made = vec![];
     for l in d.copper_layers() {
         let AL::Plane(k) = AL::from_id(l.id) else { continue };
@@ -602,7 +779,10 @@ fn planes(d: &PcbDoc, cx: &Ctx, b: &mut Board, project: &mut Project, warnings: 
             warnings.push(format!("{}: plane {} has no net, so it fills as unconnected copper (set the pour's net, then pcb.pour.repour)", cx.file, l.name));
         }
         warn_plane(d, b, cx.file, k, layer, &l.name, netid, warnings);
-        let settings = PourSettings { clearance, edge_clearance: Some(len(key(format!("LAYER{}PULLBACKDISTANCE", l.id))).unwrap_or(508_000)), pads: connect, vias: connect, min_width: None };
+        // The pullback is kept per plane as PLANE<i>PULLBACK, with PLANE<i>PULLBACK.LAYER naming the plane.
+        let named = (1..=32).find(|i| key(format!("PLANE{i}PULLBACK.LAYER")).is_some_and(|v| v.eq_ignore_ascii_case(&format!("PLANE{k}"))));
+        let pullback = named.and_then(|i| len(key(format!("PLANE{i}PULLBACK")))).or_else(|| len(key(format!("LAYER{}PULLBACKDISTANCE", l.id))));
+        let settings = PourSettings { edge_clearance: Some(pullback.unwrap_or(508_000)), min_width: PLANE_MIN_WIDTH, ..Default::default() };
         made.push(add_plane(b, project, cx.file, layer, &l.name, netid, settings));
     }
     fill_planes(b, &made, cx.file, warnings);
@@ -651,6 +831,7 @@ fn add_plane(b: &mut Board, project: &mut Project, file: &str, layer: Layer, nam
             cuts.extend(pts.windows(2).map(|w| (it.origin.clone(), capsule(w[0], w[1], *width))));
             false
         }
+        // Altium images a plane in negative: a fill or region drawn on it is a void, whatever its net.
         Kind::Fill { layer: x, a, b: e, angle } if *x == layer => {
             let (c, (s, co)) = (((a.x + e.x) as f64 / 2.0, (a.y + e.y) as f64 / 2.0), angle.to_radians().sin_cos());
             let (hw, hh) = ((e.x - a.x).abs() as f64 / 2.0, (e.y - a.y).abs() as f64 / 2.0);
@@ -671,6 +852,44 @@ fn add_plane(b: &mut Board, project: &mut Project, file: &str, layer: Layer, nam
     let pid = id(project);
     b.items.push(Item { id: pid, origin: origin(file, "Board6", 0), net: netid, kind: Kind::Pour(pour) }.into());
     pid
+}
+
+/// A polygon's own pour settings. Its neck width is the pour's minimum width: copper narrower
+/// than it is removed, and with necks kept nothing is.
+fn pour_settings(pr: &PropRecord) -> PourSettings {
+    let min_width = match pr.get_bool("REMOVENECKS") {
+        Some(false) => Some(0),
+        _ => len(pr.get("NECKWIDTHTHRESHOLD")).filter(|w| *w >= 0),
+    };
+    PourSettings { min_width, ..Default::default() }
+}
+
+/// What a polygon is set to do that a repour here does differently, so its stored copper is
+/// right only until then: a hatched or outline-only fill, and not pouring over its own net.
+fn pour_not_kept(pr: &PropRecord) -> impl Iterator<Item = String> {
+    let hatch = pr.get("HATCHSTYLE").filter(|h| !h.eq_ignore_ascii_case("Solid")).map(|h| {
+        let how = if h.eq_ignore_ascii_case("None") { "outline only, with no fill".to_string() } else { format!("hatched ({h})") };
+        format!("is {how} in Altium, which is not imported: its copper came in as separate tracks and arcs, and repouring it here (pcb.pour.repour) fills it solid, so leave it as imported or check the copper after a repour")
+    });
+    // POUROVERSTYLE: 0 pours over nothing of its net, 1 over everything, 2 over polygons only.
+    // Older files have only POUROVER (TRUE is 1).
+    let style = pr.get_i64("POUROVERSTYLE").or_else(|| pr.get_bool("POUROVER").map(i64::from));
+    let over = style.filter(|s| *s != 1).map(|s| {
+        let what = if s == 2 { "only polygons of its own net, not tracks or pads" } else { "nothing of its own net" };
+        format!("pours over {what} in Altium, which is not imported: a repour here (pcb.pour.repour) joins everything on its net, so the copper around same-net tracks changes; check it after a repour")
+    });
+    hatch.into_iter().chain(over)
+}
+
+/// An Altium plane keeps every neck of copper between its anti-pads, so its pour has no minimum
+/// width, on import and on every repour (the pass was also most of a large board's import time).
+/// Polygon pours keep the minimum width from their rules.
+const PLANE_MIN_WIDTH: Option<Coord> = Some(0);
+
+/// How many internal planes on this board were filled (their pours come from the Board6 record).
+/// A plane whose fill failed keeps no pour stamp and is left out: its warning says why.
+pub(crate) fn planes_filled(b: &Board) -> usize {
+    b.items.iter().filter(|i| matches!(&i.kind, Kind::Pour(p) if p.poured != 0) && i.origin.as_ref().is_some_and(|o| o.stream == "Board6")).count()
 }
 
 fn fill_planes(b: &mut Board, made: &[Id], file: &str, warnings: &mut Vec<String>) {
@@ -696,18 +915,20 @@ mod tests {
     #[test]
     fn a_plane_fills_positive_with_clearance_and_split_lines() {
         let mm = |v: f64| (v * 1e6) as Coord;
-        let sl = |layer, kind| StackLayer { layer: Some(layer), name: format!("{layer:?}"), kind, thickness: 35_000, material: String::new(), dielectric_constant: None };
+        let sl = |layer, kind| StackLayer { layer: Some(layer), name: format!("{layer:?}"), kind, thickness: 35_000, material: String::new(), dielectric_constant: None, ply: None };
         let mut b = Board { stack: LayerStack { layers: vec![sl(Layer::Copper(0), StackKind::Signal), sl(Layer::Plane(0), StackKind::Plane), sl(Layer::Copper(2), StackKind::Signal)] }, ..Default::default() };
         let c = [pt(0, 0), pt(mm(20.0), 0), pt(mm(20.0), mm(20.0)), pt(0, mm(20.0))];
         b.outline = (0..4).map(|k| Edge::Line { a: c[k], b: c[(k + 1) % 4] }).collect();
         b.nets = vec![Net { name: "GND".into() }, Net { name: "SIG".into() }];
         let mut project = Project::default();
         for (at, n) in [(pt(mm(5.0), mm(5.0)), 0), (pt(mm(15.0), mm(15.0)), 1)] {
-            let pad = Pad { name: "1".into(), at, angle: 0.0, layer: Layer::MultiLayer, shape: PadShape::Round, size: pt(mm(1.6), mm(1.6)), bottom: None, expansion: Default::default(), hole: Some(Hole { diameter: mm(0.8), slot: None, plated: true }), net: Some(NetId(n)) };
+            let pad = Pad { name: "1".into(), at, angle: 0.0, layer: Layer::MultiLayer, shape: PadShape::Round, size: pt(mm(1.6), mm(1.6)), bottom: None, mid: None, expansion: Default::default(), hole: Some(Hole { diameter: mm(0.8), slot: None, plated: true }), net: Some(NetId(n)) };
             b.items.push(Item { id: id(&mut project), origin: None, net: Some(NetId(n)), kind: Kind::Pad(pad) }.into());
         }
         // A split line across the plane at y = 10mm.
         b.items.push(Item { id: id(&mut project), origin: None, net: None, kind: Kind::Track { layer: Layer::Plane(0), a: pt(0, mm(10.0)), b: pt(mm(20.0), mm(10.0)), width: mm(0.5) } }.into());
+        // A fill on the plane, on the plane's own net: Altium images it as a void.
+        b.items.push(Item { id: id(&mut project), origin: None, net: Some(NetId(0)), kind: Kind::Fill { layer: Layer::Plane(0), a: pt(mm(2.0), mm(14.0)), b: pt(mm(4.0), mm(18.0)), angle: 0.0 } }.into());
         let settings = PourSettings { edge_clearance: Some(mm(0.5)), ..Default::default() };
         let pid = add_plane(&mut b, &mut project, "t", Layer::Plane(0), "Plane1", Some(NetId(0)), settings);
         let mut w = vec![];
@@ -717,13 +938,54 @@ mod tests {
         let fill = b.items.iter().find_map(|i| if let Kind::Pour(p) = &i.kind { Some(p.fill.clone()) } else { None }).unwrap();
         let inside = |q: Point| fill.iter().any(|p| p.contains(q));
         assert!(inside(pt(mm(2.0), mm(2.0))), "copper in the open");
-        assert!(!inside(pt(mm(15.0), mm(15.0) + mm(1.0))), "the SIG pad is cleared");
+        assert!(!inside(pt(mm(15.0), mm(15.0) + mm(0.5))), "the SIG hole is cleared");
+        assert!(inside(pt(mm(15.0), mm(15.0) + mm(1.0))), "the antipad is measured from the hole, not the pad");
         assert!(!inside(pt(mm(10.0), mm(10.0))), "the split line cuts the plane");
+        assert!(!inside(pt(mm(3.0), mm(16.0))) && inside(pt(mm(5.0), mm(16.0))), "a fill on the plane is a void");
+        assert!(!b.items.iter().any(|i| matches!(i.kind, Kind::Fill { .. })), "and not copper in the Gerber");
         assert!(!inside(pt(mm(0.2), mm(2.0))), "pulled back from the edge");
         // The inner (plane) Gerber carries the fill as positive regions.
         let files = coppercraft_gerber::render(&b, &coppercraft_gerber::Options::default());
         let inner = files.iter().find(|(n, _)| n.contains("In1")).map(|(_, t)| t.as_str()).unwrap_or_default();
         assert!(inner.contains("G36") && inner.contains("%LPD*%"), "{:?}", files.iter().map(|f| &f.0).collect::<Vec<_>>());
+    }
+
+    /// A plane keeps a neck of copper narrower than the polygon minimum width between two
+    /// anti-pads, as Altium does, and still has it after a repour.
+    #[test]
+    fn a_plane_keeps_its_necks_through_a_repour() {
+        let mm = |v: f64| (v * 1e6) as Coord;
+        let sl = |layer, kind| StackLayer { layer: Some(layer), name: format!("{layer:?}"), kind, thickness: 35_000, material: String::new(), dielectric_constant: None, ply: None };
+        let fill = |min_width| {
+            let mut b = Board { stack: LayerStack { layers: vec![sl(Layer::Copper(0), StackKind::Signal), sl(Layer::Plane(0), StackKind::Plane), sl(Layer::Copper(2), StackKind::Signal)] }, ..Default::default() };
+            let c = [pt(0, 0), pt(mm(20.0), 0), pt(mm(20.0), mm(20.0)), pt(0, mm(20.0))];
+            b.outline = (0..4).map(|k| Edge::Line { a: c[k], b: c[(k + 1) % 4] }).collect();
+            b.nets = vec![Net { name: "GND".into() }, Net { name: "SIG".into() }];
+            let mut project = Project::default();
+            // Two SIG pads whose 0.2 mm clearances leave an 0.08 mm neck of plane between them (the
+            // hole is the pad's size, so the anti-pad is the same whether it follows the pad or the hole).
+            for y in [mm(8.0), mm(8.0) + mm(2.08)] {
+                let pad = Pad { name: "1".into(), at: pt(mm(10.0), y), angle: 0.0, layer: Layer::MultiLayer, shape: PadShape::Round, size: pt(mm(1.6), mm(1.6)), bottom: None, mid: None, expansion: Default::default(), hole: Some(Hole { diameter: mm(1.6), slot: None, plated: true }), net: Some(NetId(1)) };
+                b.items.push(Item { id: id(&mut project), origin: None, net: Some(NetId(1)), kind: Kind::Pad(pad) }.into());
+            }
+            let settings = PourSettings { clearance: Some(mm(0.2)), edge_clearance: Some(mm(0.5)), min_width, ..Default::default() };
+            let pid = add_plane(&mut b, &mut project, "t", Layer::Plane(0), "Plane1", Some(NetId(0)), settings);
+            fill_planes(&mut b, &[pid], "t", &mut vec![]);
+            (b, pid)
+        };
+        let neck = |b: &Board| b.items.iter().find_map(|i| if let Kind::Pour(p) = &i.kind { Some(p.fill.iter().any(|f| f.contains(pt(mm(10.0), mm(9.04))))) } else { None }).unwrap();
+        // A polygon's minimum width (the default) removes the neck; a plane keeps it.
+        assert!(!neck(&fill(None).0), "the test neck is narrower than the polygon minimum width");
+        let (mut b, pid) = fill(PLANE_MIN_WIDTH);
+        assert!(neck(&b), "the plane keeps the neck");
+        assert_eq!(planes_filled(&b), 1);
+        // A plane that was never filled (its repour failed) is not counted as filled.
+        let mut unfilled = b.clone();
+        if let Some(Kind::Pour(p)) = unfilled.items.iter_mut().find(|i| i.id == pid).map(|i| &mut i.kind) { p.poured = 0; }
+        assert_eq!(planes_filled(&unfilled), 0);
+        let rules = coppercraft_pour::Settings::from_board(&b);
+        coppercraft_pour::repour(&mut b, pid, &rules).unwrap();
+        assert!(neck(&b), "and keeps it after a repour");
     }
 
     #[test]
@@ -779,5 +1041,34 @@ mod font_tests {
         assert_eq!(super::font_of(Some(("Inter".into(), false, false))), tt("Inter", false, false));
         assert_eq!(super::font_of(Some(("Courier New".into(), false, true))), tt("JetBrains Mono", false, true));
         assert_eq!(super::font_of(Some(("Consolas".into(), false, false))), tt("JetBrains Mono", false, false));
+    }
+
+    /// A polygon's neck width is its pour's minimum width, so a repour removes what Altium did.
+    #[test]
+    fn a_polygons_neck_width_is_its_minimum_width() {
+        let width = |pairs: &[(&str, &str)]| super::pour_settings(&super::PropRecord::from_pairs(pairs)).min_width;
+        assert_eq!(width(&[("REMOVENECKS", "TRUE"), ("NECKWIDTHTHRESHOLD", "5mil")]), Some(127_000));
+        assert_eq!(width(&[("NECKWIDTHTHRESHOLD", "3.937mil")]).map(|w| (w as f64 / 100.0).round()), Some(1000.0));
+        assert_eq!(width(&[("REMOVENECKS", "FALSE"), ("NECKWIDTHTHRESHOLD", "5mil")]), Some(0), "necks are kept");
+        assert_eq!(width(&[]), None, "nothing said: the board's rules decide");
+    }
+
+    /// Hatching and the pour-over mode are not imported, and each is said by name with what a
+    /// repour will do. A solid polygon that pours over its net has nothing to say.
+    #[test]
+    fn hatching_and_pour_over_modes_are_warned_about() {
+        let said = |pairs: &[(&str, &str)]| super::pour_not_kept(&super::PropRecord::from_pairs(pairs)).collect::<Vec<_>>();
+        assert!(said(&[("HATCHSTYLE", "Solid"), ("POUROVER", "TRUE"), ("POUROVERSTYLE", "1")]).is_empty());
+        assert!(said(&[("HATCHSTYLE", "Solid"), ("POUROVER", "TRUE")]).is_empty(), "older files have no style");
+        assert!(said(&[]).is_empty());
+        let w = said(&[("HATCHSTYLE", "45Degree"), ("POUROVERSTYLE", "1")]);
+        assert!(w.len() == 1 && w[0].contains("hatched (45Degree)") && w[0].contains("fills it solid"), "{w:?}");
+        let w = said(&[("HATCHSTYLE", "None")]);
+        assert!(w.len() == 1 && w[0].contains("outline only"), "{w:?}");
+        let w = said(&[("HATCHSTYLE", "Solid"), ("POUROVER", "FALSE"), ("POUROVERSTYLE", "2")]);
+        assert!(w.len() == 1 && w[0].contains("only polygons of its own net") && w[0].contains("repour"), "{w:?}");
+        let w = said(&[("POUROVER", "FALSE")]);
+        assert!(w.len() == 1 && w[0].contains("nothing of its own net"), "{w:?}");
+        assert_eq!(said(&[("HATCHSTYLE", "90Degree"), ("POUROVERSTYLE", "0")]).len(), 2);
     }
 }

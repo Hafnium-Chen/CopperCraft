@@ -1,0 +1,22 @@
+[package]
+name = "coppercraft-commands-reports"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Coppercraft's report and query commands: bill of materials, board and net reports, the navigator, schematic queries"
+
+[dependencies]
+coppercraft-engine-core = { path = "../coppercraft-engine-core" }
+coppercraft-model = { path = "../coppercraft-model" }
+coppercraft-connect = { path = "../coppercraft-connect" }
+coppercraft-drc = { path = "../coppercraft-drc" }
+coppercraft-outjob = { path = "../coppercraft-outjob" }
+serde.workspace = true
+serde_json.workspace = true
+
+# The tests build designs with commands from the whole set.
+[dev-dependencies]
+coppercraft-engine = { path = "../coppercraft-engine" }
+
+[lints]
+workspace = true

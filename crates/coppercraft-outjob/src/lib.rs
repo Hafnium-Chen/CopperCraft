@@ -176,6 +176,9 @@ pub struct GerberSettings {
     /// Altium's "Used On", but for the assembly (13), board-edge (14) and courtyard (15, 16) layers.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mechanical: Option<Vec<u8>>,
+    /// Coordinates from the board's absolute zero instead of its user origin (Altium's default).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub absolute: bool,
     pub mask_expansion_mm: f64,
     pub paste_expansion_mm: f64,
     pub profile_width_mm: f64,
@@ -183,7 +186,7 @@ pub struct GerberSettings {
 
 impl Default for GerberSettings {
     fn default() -> Self {
-        GerberSettings { stem: String::new(), layers: vec![], exclude: vec![], mechanical: None, mask_expansion_mm: 0.05, paste_expansion_mm: 0.0, profile_width_mm: 0.1 }
+        GerberSettings { stem: String::new(), layers: vec![], exclude: vec![], mechanical: None, absolute: false, mask_expansion_mm: 0.05, paste_expansion_mm: 0.0, profile_width_mm: 0.1 }
     }
 }
 
@@ -254,11 +257,15 @@ pub struct PnpSettings {
     /// per-package offsets in [`jlc`] and bottom-side parts are turned the way JLCPCB reads them.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub jlcpcb: bool,
+    /// Positions from the board's absolute zero instead of its user origin. A job whose Gerbers
+    /// are all absolute does this by itself.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub absolute: bool,
 }
 
 impl Default for PnpSettings {
     fn default() -> Self {
-        PnpSettings { units: Units::Mm, columns: Self::generic_columns(), file: String::new(), jlcpcb: false }
+        PnpSettings { units: Units::Mm, columns: Self::generic_columns(), file: String::new(), jlcpcb: false, absolute: false }
     }
 }
 

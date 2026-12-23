@@ -356,34 +356,34 @@ fn run(s: &mut Session, v: Value, id: &str, how: How, add: bool) -> Result<Value
     Ok(json!({"matched": hit.len(), "selected": s.selection.len(), "changed": s.selection.len().abs_diff(before), "items": hit}))
 }
 
-cmd!(LASSO, "edit.select.lasso_select", "Lasso Select", "Select every object of `board` (or of schematic `sheet`) that lies wholly inside the shape drawn through `points` (three or more corners).", edits: false,
+cmd!(LASSO, "edit.select.lasso_select", "Lasso Select", "Select every object of `board` (or of schematic `sheet`) that lies wholly inside the shape drawn through `points` (three or more corners).", edits: false, effect: Selects,
     example: json!({"board": 0, "points": [["0mm", "0mm"], ["20mm", "0mm"], ["10mm", "15mm"]]}),
     run: |s, v| if v.get("sheet").is_some() { super::select::lasso(s, v) } else { run(s, v, "edit.select.lasso_select", How::Lasso, true) });
-cmd!(SEL_LAYER, "edit.select.all_on_layer", "Select All on Layer", "Select every object on `layer`: tracks, pads, text and pours on it, vias and through-hole pads for a copper layer, and the parts placed on that side for top or bottom copper.", edits: false,
+cmd!(SEL_LAYER, "edit.select.all_on_layer", "Select All on Layer", "Select every object on `layer`: tracks, pads, text and pours on it, vias and through-hole pads for a copper layer, and the parts placed on that side for top or bottom copper.", edits: false, effect: Selects,
     example: json!({"board": 0, "layer": "top"}),
     run: |s, v| run(s, v, "edit.select.all_on_layer", How::Layer, true));
-cmd!(DESEL_LAYER, "edit.deselect.all_on_layer", "Deselect All on Layer", "Take every object on `layer` out of the selection.", edits: false,
+cmd!(DESEL_LAYER, "edit.deselect.all_on_layer", "Deselect All on Layer", "Take every object on `layer` out of the selection.", edits: false, effect: Selects,
     example: json!({"board": 0, "layer": "top"}),
     run: |s, v| run(s, v, "edit.deselect.all_on_layer", How::Layer, false));
-cmd!(SEL_FREE, "edit.select.free_objects", "Select Free Objects", "Select every board object that is not part of a component: tracks, vias, free pads, text, fills and pours.", edits: false,
+cmd!(SEL_FREE, "edit.select.free_objects", "Select Free Objects", "Select every board object that is not part of a component: tracks, vias, free pads, text, fills and pours.", edits: false, effect: Selects,
     example: json!({"board": 0}),
     run: |s, v| run(s, v, "edit.select.free_objects", How::Free, true));
-cmd!(DESEL_FREE, "edit.deselect.free_objects", "Deselect Free Objects", "Take every object that is not part of a component out of the selection, leaving the parts.", edits: false,
+cmd!(DESEL_FREE, "edit.deselect.free_objects", "Deselect Free Objects", "Take every object that is not part of a component out of the selection, leaving the parts.", edits: false, effect: Selects,
     example: json!({"board": 0}),
     run: |s, v| run(s, v, "edit.deselect.free_objects", How::Free, false));
-cmd!(SEL_LOCKED, "edit.select.all_locked", "Select All Locked", "Select every locked component (pcb.lock).", edits: false,
+cmd!(SEL_LOCKED, "edit.select.all_locked", "Select All Locked", "Select every locked component (pcb.lock).", edits: false, effect: Selects,
     example: json!({"board": 0}),
     run: |s, v| run(s, v, "edit.select.all_locked", How::Locked, true));
-cmd!(DESEL_LOCKED, "edit.deselect.all_locked", "Deselect All Locked", "Take every locked component out of the selection, so a move or align leaves them alone.", edits: false,
+cmd!(DESEL_LOCKED, "edit.deselect.all_locked", "Deselect All Locked", "Take every locked component out of the selection, so a move or align leaves them alone.", edits: false, effect: Selects,
     example: json!({"board": 0}),
     run: |s, v| run(s, v, "edit.deselect.all_locked", How::Locked, false));
-cmd!(SEL_PHYSICAL, "edit.select.physical_connection", "Select Physical Connection", "Select the run of tracks, arcs and vias that touch the picked one (`item`, a point `at`, or the selected track), up to the pads at its ends. Optional `scope: layer | vias | all` limits the run to same-net routing on the picked layer, adds its touching vias, or follows the same-net run across layers. For a via seed, `layer` chooses its starting layer.", edits: false,
+cmd!(SEL_PHYSICAL, "edit.select.physical_connection", "Select Physical Connection", "Select the run of tracks, arcs and vias that touch the picked one (`item`, a point `at`, or the selected track), up to the pads at its ends. Optional `scope: layer | vias | all` limits the run to same-net routing on the picked layer, adds its touching vias, or follows the same-net run across layers. For a via seed, `layer` chooses its starting layer.", edits: false, effect: Selects,
     example: json!({"board": 0, "at": ["10mm", "5mm"]}),
     run: |s, v| run(s, v, "edit.select.physical_connection", How::Physical, true));
-cmd!(SEL_COMP_CONN, "edit.select.component_connections", "Select Component Connections", "Select the tracks, arcs and vias that run out from the pads of the selected parts (or `designators`), each up to the pad at its far end.", edits: false,
+cmd!(SEL_COMP_CONN, "edit.select.component_connections", "Select Component Connections", "Select the tracks, arcs and vias that run out from the pads of the selected parts (or `designators`), each up to the pad at its far end.", edits: false, effect: Selects,
     example: json!({"board": 0, "designators": ["U1"]}),
     run: |s, v| run(s, v, "edit.select.component_connections", How::CompConn, true));
-cmd!(SEL_COMP_NETS, "edit.select.component_nets", "Select Component Nets", "Select every track, arc, via, free pad and pour on the nets of the selected parts (or `designators`).", edits: false,
+cmd!(SEL_COMP_NETS, "edit.select.component_nets", "Select Component Nets", "Select every track, arc, via, free pad and pour on the nets of the selected parts (or `designators`).", edits: false, effect: Selects,
     example: json!({"board": 0, "designators": ["U1"]}),
     run: |s, v| run(s, v, "edit.select.component_nets", How::CompNets, true));
 
@@ -398,7 +398,7 @@ mod tests {
 
     /// Two tracks joined end to end, and a third apart.
     fn board() -> (Session, Vec<u64>) {
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("pcb.board.add", json!({"name": "B"})).unwrap();
         s.run("pcb.place.line", json!({"board": 0, "layer": 0, "points": [["5mm", "5mm"], ["15mm", "5mm"], ["15mm", "15mm"]], "width": "0.25mm"})).unwrap();
         s.run("pcb.place.line", json!({"board": 0, "layer": 0, "points": [["30mm", "30mm"], ["40mm", "30mm"]], "width": "0.25mm"})).unwrap();
@@ -413,7 +413,7 @@ mod tests {
         let b = &mut s.project.boards[0];
         b.stack.layers = (0..4).map(|n| StackLayer {
             layer: Some(Layer::Copper(n)), kind: StackKind::Signal, name: format!("Copper {n}"),
-            thickness: 35_000, material: String::new(), dielectric_constant: None,
+            thickness: 35_000, material: String::new(), dielectric_constant: None, ply: None,
         }).collect();
         let v = s.run("pcb.place.via", json!({"board": 0, "at": ["5mm", "5mm"], "diameter": "0.6mm", "hole": "0.3mm"})).unwrap();
         let via = v["id"].as_u64().unwrap();

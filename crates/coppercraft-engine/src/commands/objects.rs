@@ -48,6 +48,10 @@ cmd!(PCB_ITEMS_SET, "pcb.items.set", "Set Object Properties", "Change free board
         let mut changed = 0;
         let mut warnings = vec![];
         for sel in items {
+            if let Sel::Part { board, id, item } = sel {
+                let (c, i) = super::part_item(s, board, id, item)?;
+                return Err(super::owned(c, &i.kind));
+            }
             let Sel::Board { board, id } = sel else { return Err(Error::Refused("pcb.items.set works on board items; for schematic items use sch.set_property".into())) };
             let b = board_mut(s, board)?;
             let l = a.layer.as_ref().map(|l| layer(b, l)).transpose()?;
@@ -110,8 +114,9 @@ cmd!(PCB_ITEMS_SET, "pcb.items.set", "Set Object Properties", "Change free board
                     if let Some(x) = a.angle { (p.angle, _) = (x.rem_euclid(360.0), hit("angle")); }
                     if let Some(x) = &a.name { (p.name, _) = (x.trim().to_string(), hit("name")); }
                     if let Some(x) = a.shape { (p.shape, _) = (x.pad(), hit("shape")); }
-                    if (a.size.is_some() || a.shape.is_some()) && let Some((shape, z)) = p.bottom.filter(|b| *b != (p.shape, p.size)) {
-                        warnings.push(format!("pad {id} ({}) has its own bottom shape, still {shape:?} {:.3} x {:.3} mm: only its top changed (for the same shape on both sides, delete it and place it again with pcb.place.pad)", p.name, z.x as f64 / 1e6, z.y as f64 / 1e6));
+                    let own = [("inner layer", p.mid), ("bottom", p.bottom)].into_iter().filter_map(|(what, s)| Some((what, s.filter(|s| *s != (p.shape, p.size))?)));
+                    for (what, (shape, z)) in own.filter(|_| a.size.is_some() || a.shape.is_some()) {
+                        warnings.push(format!("pad {id} ({}) has its own {what} shape, still {shape:?} {:.3} x {:.3} mm: only its top changed (for the same shape on every layer, delete it and place it again with pcb.place.pad)", p.name, z.x as f64 / 1e6, z.y as f64 / 1e6));
                     }
                     match &mut p.hole {
                         Some(h) => {
@@ -162,7 +167,7 @@ fn some<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Option<Op
     Option::<String>::deserialize(d).map(Some)
 }
 
-cmd!(EDIT_FIND_SIMILAR, "edit.find_similar", "Find Similar Objects", "Find the objects on the same sheet or board that match `item` (or the one selected object) in every property named in `same`, and differ on properties named in `different` (kind, net, layer, width, diameter, hole, size, footprint, value, comment, side, lib_ref, text; on a schematic also description, rotation, style, io, font, text_size). `sheets` ([0, 2]) looks on those schematic sheets too (Altium's Open Documents; every sheet index for all of them). Returns the reference object's `props`, the matching `items` and `expression` (the same test as an SCH or PCB Filter query), and selects the matches unless `select` is false (`add: true` keeps the current selection too, Altium's Clear Existing off). Then apply one edit to the whole set, e.g. pcb.items.set with the returned items.", edits: false,
+cmd!(EDIT_FIND_SIMILAR, "edit.find_similar", "Find Similar Objects", "Find the objects on the same sheet or board that match `item` (or the one selected object) in every property named in `same`, and differ on properties named in `different` (kind, net, layer, width, diameter, hole, size, footprint, value, comment, side, lib_ref, text; on a schematic also description, rotation, style, io, font, text_size). `sheets` ([0, 2]) looks on those schematic sheets too (every sheet index for all of them). Returns the reference object's `props`, the matching `items` and `expression` (the same test as an SCH or PCB Filter query), and selects the matches unless `select` is false (`add: true` keeps the current selection too). Then apply one edit to the whole set, e.g. pcb.items.set with the returned items.", edits: false, effect: Selects,
     example: json!({"same": ["kind", "net", "width"], "select": true}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -235,7 +240,7 @@ fn yes() -> bool {
 fn objects(s: &Session, item: Sel, sheets: Option<Vec<usize>>) -> Vec<(Sel, Map<String, Value>)> {
     let mut out = vec![];
     match item {
-        Sel::Board { board, .. } => {
+        Sel::Board { board, .. } | Sel::Part { board, .. } => {
             let Some(b) = s.project.boards.get(board) else { return out };
             let last = b.stack.copper_count().max(2) as u8 - 1;
             let net = |n: Option<pcb::NetId>| n.and_then(|n| b.net_name(n)).unwrap_or("No Net").to_string();
@@ -392,7 +397,7 @@ pub(super) fn variant_or_active(p: &coppercraft_model::Project, named: Option<St
     named.or_else(|| p.active_variant().map(|v| v.name.clone())).filter(|v| !v.is_empty())
 }
 
-cmd!(REPORTS_BOM, "reports.bill_of_materials", "Bill of Materials", "The bill of materials of board `board` as a table: `columns` and `rows` (grouped by `group_by`, default Comment, Footprint and MPN, unless `group` is false), for `variant` (default the active variant; \"\" for the base design) with its `not_fitted` parts (left off by the variant or a DNP parameter) listed apart, with `warnings` such as parts that have no MPN, and `available` (every column name you can ask for: the standard ones, then each parameter name the parts carry). `columns` picks and orders the columns; `sort` orders the rows (column names, each optionally followed by asc or desc, such as Quantity desc; default by designator); `include_not_fitted` also lists the parts left off, marked in a Fitted column; Altium's set is Designator, Comment, Description, Footprint, Quantity, Manufacturer, MPN, Supplier, Supplier PN. A part whose DNP parameter is yes, or that the variant does not fit, is left out. outjob.run and reports.export_xlsx write the same table to a file (xlsx, csv, tsv or html; Altium's PDF and XML BOM outputs are not built).", edits: false,
+cmd!(REPORTS_BOM, "reports.bill_of_materials", "Bill of Materials", "The bill of materials of board `board` as a table: `columns` and `rows` (grouped by `group_by`, default Comment, Footprint and MPN, unless `group` is false), for `variant` (default the active variant; \"\" for the base design) with its `not_fitted` parts (left off by the variant or a DNP parameter) listed apart, with `warnings` such as parts that have no MPN, and `available` (every column name you can ask for: the standard ones, then each parameter name the parts carry). `columns` picks and orders the columns; `sort` orders the rows (column names, each optionally followed by asc or desc, such as Quantity desc; default by designator); `include_not_fitted` also lists the parts left off, marked in a Fitted column; the usual set is Designator, Comment, Description, Footprint, Quantity, Manufacturer, MPN, Supplier, Supplier PN. A part whose DNP parameter is yes, or that the variant does not fit, is left out. outjob.run and reports.export_xlsx write the same table to a file (xlsx, csv, tsv or html; PDF and XML BOM outputs are not built).", edits: false, effect: Reads,
     example: json!({"board": 0, "group": true, "group_by": ["Comment", "Footprint", "MPN"], "columns": ["Designator", "Comment", "Description", "Footprint", "Quantity", "Manufacturer", "MPN", "Supplier", "Supplier PN"]}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -420,16 +425,16 @@ cmd!(REPORTS_BOM, "reports.bill_of_materials", "Bill of Materials", "The bill of
         Ok(json!({"columns": columns, "rows": rows, "warnings": warnings, "variant": variant, "not_fitted": not_fitted, "available": available}))
     });
 
-cmd!(REPORTS_PICK_PLACE, "reports.pick_place", "Pick and Place", "The pick-and-place (centroid) table of board `board`: each fitted component's designator, value, package, centre X and Y in `units` (mm or mil), rotation and side, as `columns` and `rows`, for `variant` (default the active variant).", edits: false,
+cmd!(REPORTS_PICK_PLACE, "reports.pick_place", "Pick and Place", "The pick-and-place (centroid) table of board `board`: each fitted component's designator, value, package, centre X and Y in `units` (mm or mil), rotation and side, as `columns` and `rows`, for `variant` (default the active variant). Positions are from the board's user origin, as the Gerbers are; `absolute: true` measures from the board's absolute zero.", edits: false, effect: Reads,
     example: json!({"board": 0, "units": "mm"}),
     run: |s, v| {
         #[derive(Deserialize)]
-        struct A { #[serde(default)] board: usize, variant: Option<String>, units: Option<coppercraft_outjob::Units> }
+        struct A { #[serde(default)] board: usize, variant: Option<String>, units: Option<coppercraft_outjob::Units>, #[serde(default)] absolute: bool }
         let a: A = params("reports.pick_place", v)?;
         let variant = variant_or_active(&s.project, a.variant);
         let project = coppercraft_model::panel::flatten_project(&s.project, a.board).map_err(Error::Refused)?;
         let b = project.boards.get(a.board).map(|x| &**x).ok_or_else(|| Error::Refused(format!("there is no board {} (add one with pcb.board.add)", a.board)))?;
-        let set = coppercraft_outjob::PnpSettings { units: a.units.unwrap_or(coppercraft_outjob::Units::Mm), ..Default::default() };
+        let set = coppercraft_outjob::PnpSettings { units: a.units.unwrap_or(coppercraft_outjob::Units::Mm), absolute: a.absolute, ..Default::default() };
         let mut warnings = vec![];
         let (columns, rows) = coppercraft_outjob::pnp_table(&project, b, variant.as_deref(), &set, &mut warnings);
         Ok(json!({"columns": columns, "rows": rows, "warnings": warnings, "variant": variant}))
@@ -441,7 +446,7 @@ mod tests {
     use serde_json::{Value, json};
 
     fn board() -> Session {
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("pcb.board.add", json!({"name": "PCB1"})).unwrap();
         s
     }
@@ -527,7 +532,7 @@ mod tests {
 
     #[test]
     fn find_similar_matches_schematic_fonts_and_styles_across_sheets() {
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("sch.sheet.add", json!({"name": "A"})).unwrap();
         s.run("sch.sheet.add", json!({"name": "B"})).unwrap();
         let mut ids = vec![];
@@ -557,7 +562,7 @@ mod tests {
 
     #[test]
     fn the_bom_and_pick_place_list_the_board_parts() {
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
         for d in ["R1", "R2"] {
             let r = s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["1000mil", "1000mil"], "designator": d})).unwrap();
@@ -580,7 +585,7 @@ mod tests {
 
     #[test]
     fn a_value_given_when_placing_shows_in_the_bom() {
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
         s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["1000mil", "1000mil"], "designator": "R1", "value": "4k7"})).unwrap();
         s.run("pcb.board.add", json!({"name": "PCB1"})).unwrap();
@@ -591,7 +596,7 @@ mod tests {
 
     #[test]
     fn a_multi_unit_part_is_one_bom_line_per_package() {
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
         for i in 0..4 {
             s.run("sch.place.part", json!({"sheet": 0, "part": "OPAMP-DUAL-SOIC8", "at": [format!("{}mil", 1000 + 1500 * i), "2000mil"]})).unwrap();

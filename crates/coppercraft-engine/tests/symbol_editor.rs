@@ -10,7 +10,7 @@ fn a_symbol_built_by_commands_is_saved_reloaded_placed_wired_and_checked() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let prj = dir.join("buf.ccprj");
-    let mut s = Session::default();
+    let mut s = coppercraft_engine::session();
     s.run("project.new", json!({"name": "Buf"})).unwrap();
     s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
     s.run("project.save", json!({"path": prj})).unwrap();
@@ -59,7 +59,7 @@ fn a_symbol_built_by_commands_is_saved_reloaded_placed_wired_and_checked() {
     assert!(back.units[0].shapes.iter().any(|x| matches!(x, coppercraft_model::sch::Shape::Text(t) if t.text == "BUF")));
     assert_eq!(back.units[1].pins.iter().map(|p| p.number.as_str()).collect::<Vec<_>>(), ["3", "4"]);
     assert!(back.verified.is_none(), "a part drawn by hand is unverified");
-    let mut s = Session::default();
+    let mut s = coppercraft_engine::session();
     s.run("project.open", json!({"path": prj})).unwrap();
     assert_eq!(s.library.get("DUALBUF").map(|p| p.unit_count()), Some(2));
 
@@ -92,7 +92,7 @@ fn pin_name(s: &Session, number: &str) -> String {
 /// The editor's other refusals name the fix.
 #[test]
 fn symbol_editor_refusals_say_what_to_do() {
-    let mut s = Session::default();
+    let mut s = coppercraft_engine::session();
     s.run("part.new", json!({"id": "X1", "prefix": "U"})).unwrap();
     let e = s.run("part.pin.add", json!({"part": "X1", "at": [0, 0], "side": "up-ish"})).unwrap_err().to_string();
     assert!(e.contains("left, right, top or bottom"), "{e}");
@@ -115,7 +115,7 @@ fn symbol_editor_refusals_say_what_to_do() {
 
 #[test]
 fn pin_numbers_follow_the_secondary_increment_up_or_down() {
-    let mut s = Session::default();
+    let mut s = coppercraft_engine::session();
     s.run("project.new", json!({"name": "Inc"})).unwrap();
     s.run("part.new", json!({"id": "STEPS", "prefix": "U"})).unwrap();
     let add = |s: &mut Session, y: i64, increment: i64| s.run("part.pin.add", json!({"part": "STEPS", "at": ["-400mil", format!("{y}mil")], "side": "left", "increment": increment})).unwrap()["pin"].as_str().unwrap().to_string();

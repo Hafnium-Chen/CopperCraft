@@ -4,6 +4,7 @@
 use super::board_mut;
 use crate::{Command, Error, params};
 use coppercraft_model::geom::{Coord, Placement, Rect, pt, ring_contains, to_mm};
+use coppercraft_model::part_text;
 use coppercraft_model::pcb::{self, Board, Layer, Text};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -128,6 +129,14 @@ fn silk(b: &Board) -> Vec<(usize, coppercraft_model::geom::Point, coppercraft_mo
             {
                 out.push((ci, pl.apply(*a), pl.apply(*b), width / 2, (*layer == Layer::TopOverlay) != pl.mirror));
             }
+            // The filled pin 1 mark: its edges, so a designator keeps off it too.
+            if let pcb::Kind::Region { layer, polygon, .. } = &i.kind
+                && matches!(*layer, Layer::TopOverlay | Layer::BottomOverlay)
+            {
+                let top = (*layer == Layer::TopOverlay) != pl.mirror;
+                let next = polygon.outline.iter().cycle().skip(1);
+                out.extend(polygon.outline.iter().zip(next).map(|(a, b)| (ci, pl.apply(*a), pl.apply(*b), 0, top)));
+            }
         }
     }
     out
@@ -164,7 +173,7 @@ pub fn crowded(b: &Board) -> Vec<Value> {
 
 /// Move every silkscreen designator to the nearest clear spot beside its part: above, right,
 /// below, left, the corners and along the sides, a step further out each round. Returns what moved and what found no spot.
-fn tidy(b: &mut Board, only: Option<&[String]>) -> (Vec<Value>, Vec<String>) {
+pub(super) fn tidy(b: &mut Board, only: Option<&[String]>) -> (Vec<Value>, Vec<String>) {
     let ps = parts(b);
     let cu = copper(b);
     let sk = silk(b);
@@ -172,10 +181,11 @@ fn tidy(b: &mut Board, only: Option<&[String]>) -> (Vec<Value>, Vec<String>) {
     let inside = |r: &Rect| ring.len() < 3 || [r.min, pt(r.max.x, r.min.y), r.max, pt(r.min.x, r.max.y)].iter().all(|p| ring_contains(&ring, *p));
     // Boxes of designators already settled, per side; the ones left alone count too.
     let mut placed: Vec<(Rect, bool)> = vec![];
-    let wanted = |d: &str| only.is_none_or(|o| o.iter().any(|x| x.eq_ignore_ascii_case(d)));
+    // One placed by hand stays put unless its part is named.
+    let wanted = |c: &pcb::Component| only.map_or(!part_text::by_hand(c, false), |o| o.iter().any(|x| x.eq_ignore_ascii_case(&c.designator)));
     for c in &b.components {
         if let Some(k) = designator_item(c)
-            && !wanted(&c.designator)
+            && !wanted(c)
             && let pcb::Kind::Text(t) = &c.footprint.items[k].kind
         {
             placed.push((text_box(&c.placement.xf(), t, &c.designator), (t.layer == Layer::TopOverlay) != c.placement.mirror));
@@ -184,7 +194,7 @@ fn tidy(b: &mut Board, only: Option<&[String]>) -> (Vec<Value>, Vec<String>) {
     let (mut moved, mut stuck) = (vec![], vec![]);
     for ci in 0..b.components.len() {
         let c = &b.components[ci];
-        if !wanted(&c.designator) {
+        if !wanted(c) {
             continue;
         }
         let Some(k) = designator_item(c) else { continue };
@@ -248,11 +258,12 @@ fn tidy(b: &mut Board, only: Option<&[String]>) -> (Vec<Value>, Vec<String>) {
         placed.push((target, top));
         moved.push(json!({"designator": c.designator, "at": [to_mm(target.min.x), to_mm(target.min.y)]}));
         c.footprint.items[k].kind = pcb::Kind::Text(t);
+        part_text::set_by_hand(c, false, false);
     }
     (moved, stuck)
 }
 
-cmd!(PCB_DESIGNATORS_TIDY, "pcb.designators.tidy", "Tidy Designators", "Move each component's designator to the nearest clear spot outside its courtyard (above, right, below, left, then the corners and along each side, up to 3 mm out), reading left to right, or reading upwards where only that fits; off other parts' courtyards, pads and silkscreen outlines, routing, other designators (0.26 mm apart, over the silk-to-silk rule) and the board edge. `designators` limits it to some parts. Parts with no clear spot are listed and left where they are.", edits: true,
+cmd!(PCB_DESIGNATORS_TIDY, "pcb.designators.tidy", "Tidy Designators", "Move each component's designator to the nearest clear spot outside its courtyard (above, right, below, left, then the corners and along each side, up to 3 mm out), reading left to right, or reading upwards where only that fits; off other parts' courtyards, pads and silkscreen outlines, routing, other designators (0.26 mm apart, over the silk-to-silk rule) and the board edge. `designators` limits it to some parts. Parts with no clear spot are listed and left where they are; so are those placed by hand (`by_hand`), unless `designators` names them.", edits: true,
     example: json!({"board": 0}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -264,9 +275,10 @@ cmd!(PCB_DESIGNATORS_TIDY, "pcb.designators.tidy", "Tidy Designators", "Move eac
         {
             return Err(Error::Refused(format!("no component {x} on the board (update the PCB first)")));
         }
+        let by_hand: Vec<String> = b.components.iter().filter(|c| a.designators.is_none() && part_text::by_hand(c, false)).map(|c| c.designator.clone()).collect();
         let (moved, stuck) = tidy(b, a.designators.as_deref());
         let crowded = crowded(b);
-        Ok(json!({"moved": moved, "no_room": stuck, "still_crowded": crowded}))
+        Ok(json!({"moved": moved, "no_room": stuck, "by_hand": by_hand, "still_crowded": crowded}))
     });
 
 #[cfg(test)]
@@ -276,7 +288,7 @@ mod tests {
 
     #[test]
     fn a_designator_on_a_neighbour_is_found_and_moved_clear() {
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
         s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["600mil", "2100mil"], "designator": "R1"})).unwrap();
         s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["600mil", "1800mil"], "designator": "R2"})).unwrap();
@@ -289,15 +301,20 @@ mod tests {
         s.run("pcb.text.move", json!({"designator": "R1", "at": ["9.5mm", "11.8mm"]})).unwrap();
         let before = super::crowded(&s.project.boards[0]);
         assert!(before.iter().any(|v| v["message"].as_str().unwrap().starts_with("R1 designator overlaps R2")), "{before:?}");
+        // Placed by hand, it stays until its part is named.
         let r = s.run("pcb.designators.tidy", json!({})).unwrap();
+        assert_eq!(r["by_hand"], json!(["R1"]), "{r}");
+        assert!(r["still_crowded"][0].to_string().contains("R1 designator overlaps R2"), "{r}");
+        let r = s.run("pcb.designators.tidy", json!({"designators": ["R1"]})).unwrap();
         assert_eq!(r["still_crowded"], json!([]), "{r}");
         assert_eq!(r["no_room"], json!([]), "{r}");
+        assert_eq!(s.run("pcb.designators.tidy", json!({})).unwrap()["by_hand"], json!([]), "naming it handed it back");
         assert!(s.run("pcb.designators.tidy", json!({"designators": ["R9"]})).unwrap_err().to_string().contains("R9"));
     }
 
     #[test]
     fn tidy_keeps_designators_off_routing() {
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
         s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["600mil", "2100mil"], "designator": "R1"})).unwrap();
         s.run("pcb.board.add", json!({"name": "B"})).unwrap();
@@ -324,7 +341,7 @@ mod tests {
     /// to a corner, along a side or turned, not left on a neighbour.
     #[test]
     fn a_boxed_in_part_still_gets_a_clear_designator() {
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
         let at = [("R1", 10.0, 10.0), ("R2", 10.0, 11.5), ("R3", 10.0, 8.5), ("R4", 12.3, 10.0), ("R5", 7.7, 10.0)];
         for (i, (d, _, _)) in at.iter().enumerate() {

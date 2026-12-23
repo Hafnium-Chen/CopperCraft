@@ -79,9 +79,11 @@ impl Shell {
                 self.messages.push(format!("Differential Pair Routing: {des} is on pair {}, click a pad of {name}", pair.name));
             }
             Some((d0, p0, _)) => {
-                if self.engine("pcb.route.diff_pair", json!({"board": board, "from": d0, "to": des, "pair": p0})).is_some() {
-                    self.tool = Tool::DiffPair { from: None };
-                }
+                self.engine_job("pcb.route.diff_pair", json!({"board": board, "from": d0, "to": des, "pair": p0}), |shell, routed| {
+                    if routed.is_some() {
+                        shell.tool = Tool::DiffPair { from: None };
+                    }
+                });
             }
         }
         true

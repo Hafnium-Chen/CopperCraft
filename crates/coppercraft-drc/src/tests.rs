@@ -19,7 +19,7 @@ fn pad(id: u64, name: &str, net: Option<NetId>, at: (f64, f64)) -> Item {
         id: Id(id),
         origin: None,
         net: None,
-        kind: pcb::Kind::Pad(Pad { name: name.into(), at: pt(mm(at.0), mm(at.1)), angle: 0.0, layer: Layer::Copper(0), shape: PadShape::Round, size: pt(mm(1.0), mm(1.0)), bottom: None, expansion: Default::default(), hole: None, net }),
+        kind: pcb::Kind::Pad(Pad { name: name.into(), at: pt(mm(at.0), mm(at.1)), angle: 0.0, layer: Layer::Copper(0), shape: PadShape::Round, size: pt(mm(1.0), mm(1.0)), bottom: None, mid: None, expansion: Default::default(), hole: None, net }),
     }
 }
 
@@ -144,7 +144,7 @@ fn through_pad_joins_layers() {
 
 #[test]
 fn led_example_is_clean() {
-    let mut s = coppercraft_engine::Session::default();
+    let mut s = coppercraft_engine::session();
     s.run_script(&serde_json::from_str(include_str!("../../../examples/led-board/design.json")).unwrap()).unwrap();
     let b = &s.project.boards[0];
     assert!(b.components.len() >= 4 && !b.items.is_empty(), "board should be populated");
@@ -172,7 +172,7 @@ fn ratsnest_is_a_spanning_tree_of_islands() {
 
 #[test]
 fn led_example_has_no_ratsnest() {
-    let mut s = coppercraft_engine::Session::default();
+    let mut s = coppercraft_engine::session();
     s.run_script(&serde_json::from_str(include_str!("../../../examples/led-board/design.json")).unwrap()).unwrap();
     assert!(ratsnest(&s.project.boards[0]).is_empty());
 }
@@ -228,4 +228,122 @@ fn a_via_without_a_pad_on_a_layer_is_only_its_barrel_there() {
     assert_eq!(run_at(0.36, false), vec![Kind::Short]);
     // 0.05 mm from the barrel.
     assert_eq!(run_at(0.3, true), vec![Kind::Clearance]);
+}
+
+/// A two-pad part whose pads are on nets A and B and joined by copper of the footprint.
+fn tie_part(kind: Option<&str>) -> Board {
+    let mut b = board();
+    let bridge = track(3, n(0), (0.0, 0.0), (2.0, 0.0), 0.3);
+    let footprint = pcb::Footprint { items: vec![pad(1, "1", n(0), (0.0, 0.0)), pad(2, "2", n(1), (2.0, 0.0)), bridge], ..Default::default() };
+    let params = kind.map(|k| coppercraft_model::Param { name: pcb::COMPONENT_KIND.into(), value: k.into() }).into_iter().collect();
+    b.components = vec![Component { id: Id(10), origin: None, designator: "NT1".into(), placement: Default::default(), footprint, params, unique_id: String::new(), locked: false, part: String::new() }].into_iter().map(Into::into).collect();
+    b
+}
+
+#[test]
+fn copper_inside_a_net_tie_may_join_its_nets() {
+    assert!(kinds(&run(&tie_part(None))).contains(&Kind::Short), "an ordinary part shorting its pads is a short");
+    for kind in ["Net Tie", "Net Tie (in BOM)"] {
+        let v = run(&tie_part(Some(kind)));
+        assert!(!kinds(&v).contains(&Kind::Short) && !kinds(&v).contains(&Kind::Clearance), "{kind}: {v:?}");
+    }
+    // Copper outside the net tie still may not touch it.
+    let mut b = tie_part(Some("Net Tie"));
+    b.items = vec![track(20, n(1), (0.0, -1.0), (0.0, 1.0), 0.2)].into_iter().map(Into::into).collect();
+    assert!(kinds(&run(&b)).contains(&Kind::Short));
+}
+
+fn square(lo: f64, hi: f64) -> Vec<Edge> {
+    let c = [pt(mm(lo), mm(lo)), pt(mm(hi), mm(lo)), pt(mm(hi), mm(hi)), pt(mm(lo), mm(hi))];
+    (0..4).map(|i| Edge::Line { a: c[i], b: c[(i + 1) % 4] }).collect()
+}
+
+#[test]
+fn copper_off_the_board_or_inside_a_cutout_is_reported() {
+    let mut b = board();
+    b.outline = square(0.0, 20.0);
+    b.cutouts = vec![square(8.0, 12.0)];
+    // On the board, far outside the outline, and in the middle of the cutout: none near an edge.
+    b.items = vec![track(1, n(0), (2.0, 3.0), (6.0, 3.0), 0.2), track(2, n(0), (30.0, 5.0), (35.0, 5.0), 0.2), track(3, n(0), (9.5, 10.0), (10.5, 10.0), 0.2)].into_iter().map(Into::into).collect();
+    let v: Vec<Violation> = run(&b).into_iter().filter(|v| v.kind == Kind::EdgeClearance).collect();
+    assert_eq!(v.iter().map(|v| v.items.clone()).collect::<Vec<_>>(), [[ItemRef::Item(Id(2))], [ItemRef::Item(Id(3))]]);
+    assert!(v.iter().all(|v| v.message.contains("is off the board (outside the outline or inside a cutout)")), "{v:?}");
+    assert_eq!(v[0].at, pt(mm(30.0), mm(5.0)));
+    // A cutout region placed in the editor counts as well as one kept as edges.
+    b.cutouts.clear();
+    assert!(run(&b).iter().all(|v| v.items != [ItemRef::Item(Id(3))]));
+    let hole = Polygon { outline: vec![pt(mm(8.0), mm(8.0)), pt(mm(12.0), mm(8.0)), pt(mm(12.0), mm(12.0)), pt(mm(8.0), mm(12.0))], holes: vec![] };
+    b.items.push(Item { id: Id(4), origin: None, net: None, kind: pcb::Kind::Region { layer: Layer::Copper(0), polygon: hole, kind: RegionKind::BoardCutout } }.into());
+    assert!(run(&b).iter().any(|v| v.kind == Kind::EdgeClearance && v.items == [ItemRef::Item(Id(3))]));
+    // An outline that is not closed has no inside, so nothing is called outside it. The cutout still has one.
+    b.outline.pop();
+    let v: Vec<Violation> = run(&b).into_iter().filter(|v| v.kind == Kind::EdgeClearance).collect();
+    assert_eq!(v.iter().map(|v| v.items.clone()).collect::<Vec<_>>(), [[ItemRef::Item(Id(3))]], "{v:?}");
+}
+
+#[test]
+fn off_the_board_is_judged_against_an_outline_with_arcs_and_rounded_joins() {
+    // Three sides of a 20 mm square, closed by a half circle bulging left of x = 0; one join is
+    // 3 nm off, as the ends of a flattened arc can be.
+    let mut b = board();
+    let line = |a: (f64, f64), b: (f64, f64)| Edge::Line { a: pt(mm(a.0), mm(a.1)), b: pt(mm(b.0), mm(b.1)) };
+    b.outline = vec![
+        line((0.0, 0.0), (20.0, 0.0)),
+        line((20.0, 0.0), (20.0, 20.0)),
+        Edge::Line { a: pt(mm(20.0), mm(20.0)), b: pt(3, mm(20.0)) },
+        Edge::Arc { arc: coppercraft_geom::Arc { centre: pt(0, mm(10.0)), radius: mm(10.0), start: 90.0, sweep: 180.0 } },
+    ];
+    // In the bulge (on the board), in the square, and left of the bulge (off it).
+    b.items = vec![track(1, n(0), (-6.0, 10.0), (-4.0, 10.0), 0.2), track(2, n(0), (5.0, 10.0), (8.0, 10.0), 0.2), track(3, n(0), (-15.0, 10.0), (-13.0, 10.0), 0.2)].into_iter().map(Into::into).collect();
+    let v = run(&b);
+    assert_eq!(kinds(&v), vec![Kind::EdgeClearance], "{v:?}");
+    assert_eq!(v[0].items, vec![ItemRef::Item(Id(3))]);
+}
+
+#[test]
+fn doubled_or_overlapping_edges_do_not_confuse_what_is_off_the_board() {
+    let off = |b: &Board| -> Vec<Vec<ItemRef>> { run(b).into_iter().filter(|v| v.message.contains("is off the board")).map(|v| v.items).collect() };
+    let mut b = board();
+    b.items = vec![track(1, n(0), (3.0, 3.0), (6.0, 3.0), 0.2), track(2, n(0), (9.5, 10.0), (10.5, 10.0), 0.2)].into_iter().map(Into::into).collect();
+    // A cutout and no outline: only the copper in the cutout is known to be off the board.
+    b.cutouts = vec![square(8.0, 12.0)];
+    assert_eq!(off(&b), [[ItemRef::Item(Id(2))]]);
+    // The same outline drawn twice, the second time backwards, is still one outline.
+    b.outline = square(0.0, 20.0);
+    b.outline.extend(square(0.0, 20.0).into_iter().map(|e| if let Edge::Line { a, b } = e { Edge::Line { a: b, b: a } } else { e }));
+    assert_eq!(off(&b), [[ItemRef::Item(Id(2))]]);
+    // Copper where two cutouts overlap is in a cutout.
+    b.cutouts.push(square(7.0, 13.0));
+    assert_eq!(off(&b), [[ItemRef::Item(Id(2))]]);
+}
+
+/// The annular ring is the thinnest one on any layer the pad is on: an inner or bottom size counts,
+/// but not on a layer the board lacks, one the pad was removed from, or a plane.
+#[test]
+fn the_annular_ring_is_the_smallest_on_any_layer_of_the_pad() {
+    use coppercraft_model::pcb::{Hole, LayerStack, StackKind, StackLayer, Stripped};
+    let sl = |layer, kind| StackLayer { layer: Some(layer), name: String::new(), kind, thickness: 35_000, material: String::new(), dielectric_constant: None, ply: None };
+    let rings = |inner: Option<Layer>, mid: f64, bottom: f64, strip: Option<Layer>| {
+        let mut b = board();
+        let layers = std::iter::once(Layer::Copper(0)).chain(inner).chain([Layer::Copper(9)]);
+        b.stack = LayerStack { layers: layers.map(|l| sl(l, if matches!(l, Layer::Plane(_)) { StackKind::Plane } else { StackKind::Signal })).collect() };
+        let mut item = pad(1, "1", n(0), (0.0, 0.0));
+        let pcb::Kind::Pad(p) = &mut item.kind else { unreachable!() };
+        let size = |d: f64| Some((PadShape::Round, pt(mm(d), mm(d))));
+        (p.layer, p.size, p.mid, p.bottom) = (Layer::MultiLayer, pt(mm(1.6), mm(1.6)), size(mid), size(bottom));
+        p.hole = Some(Hole { diameter: mm(0.8), slot: None, plated: true });
+        b.items = vec![item.into()];
+        b.stripped = strip.map(|l| Stripped { id: Id(1), pad: None, layers: vec![l] }).into_iter().collect();
+        run(&b).into_iter().filter(|v| v.kind == Kind::AnnularRing).map(|v| v.message).collect::<Vec<_>>()
+    };
+    let inner = Some(Layer::Copper(1));
+    assert!(rings(inner, 1.6, 1.6, None).is_empty());
+    let mid = rings(inner, 0.9, 1.6, None);
+    assert!(mid.len() == 1 && mid[0].contains("ring 0.050 mm on Mid-Layer 1"), "{mid:?}");
+    let bottom = rings(inner, 1.6, 0.9, None);
+    assert!(bottom.len() == 1 && bottom[0].contains("on Bottom Layer"), "{bottom:?}");
+    assert!(rings(None, 0.9, 1.6, None).is_empty(), "no inner layer");
+    assert!(rings(inner, 0.9, 1.6, inner).is_empty(), "the inner pad is removed");
+    assert!(rings(Some(Layer::Plane(0)), 0.9, 1.6, None).is_empty(), "planes have no pads");
+    assert!(rings(inner, 0.0, 1.6, None).is_empty(), "size 0 is no pad on that layer");
 }

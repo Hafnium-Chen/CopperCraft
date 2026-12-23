@@ -9,7 +9,7 @@ use super::part::{edit, fp_layer, open_part, summary};
 use super::{Len, P};
 use crate::{Command, Error, Result, Session, params};
 use coppercraft_model::geom::{Point, Rect, mm, pt};
-use coppercraft_model::{Model, Param, pcb};
+use coppercraft_model::{Model, Param, Project, pcb};
 use coppercraft_parts::Part;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -23,7 +23,8 @@ fn corners(r: Rect) -> Vec<Point> {
     vec![r.min, pt(r.max.x, r.min.y), r.max, pt(r.min.x, r.max.y)]
 }
 
-fn pad_box(fp: &pcb::Footprint) -> Rect {
+/// The box round a footprint's pads, empty when it has none.
+pub fn pad_box(fp: &pcb::Footprint) -> Rect {
     fp.items.iter().filter_map(|i| if let pcb::Kind::Pad(p) = &i.kind { Some(coppercraft_parts::tidy::pad_rect(p)) } else { None }).fold(Rect::EMPTY, Rect::union)
 }
 
@@ -99,7 +100,7 @@ fn body_index(p: &Part, n: Option<usize>) -> Result<usize> {
     Ok(n - 1)
 }
 
-cmd!(PART_BODY_ADD, "part.body.add", "Place 3D Body", "Add an extruded 3D body to an open part's footprint, as Altium's Place > 3D Body in the PCB library editor: the package's outline, `height` above the board (from the datasheet's package drawing) and `standoff` (the gap under the body, default 0). The outline is `rect` ([a, b] corners), `outline` (3 or more points), or taken from the footprint with `from`: assembly (Mechanical 13), silk, pads or courtyard; with none of these it is the assembly drawing if there is one, else the silk outline, else the pads. `layer` (default assembly, Mechanical 13) is a mechanical layer. The 3D view, STEP export and the DRC height checks use the body. The part turns Unverified. Returns the `bodies`, numbered from 1.", edits: true,
+cmd!(PART_BODY_ADD, "part.body.add", "Place 3D Body", "Add an extruded 3D body to an open part's footprint, as Place > 3D Body in the PCB library editor does: the package's outline, `height` above the board (from the datasheet's package drawing) and `standoff` (the gap under the body, default 0). The outline is `rect` ([a, b] corners), `outline` (3 or more points), or taken from the footprint with `from`: assembly (Mechanical 13), silk, pads or courtyard; with none of these it is the assembly drawing if there is one, else the silk outline, else the pads. `layer` (default assembly, Mechanical 13) is a mechanical layer. The 3D view, STEP export and the DRC height checks use the body. The part turns Unverified. Returns the `bodies`, numbered from 1.", edits: true,
     example: json!({"part": "RES-0603-WIDE", "rect": [["-0.8mm", "-0.4mm"], ["0.8mm", "0.4mm"]], "height": "0.45mm"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -109,7 +110,7 @@ cmd!(PART_BODY_ADD, "part.body.add", "Place 3D Body", "Add an extruded 3D body t
             return Err(Error::Refused("`height` is the body's height above the board, more than 0 (take it from the datasheet's package drawing)".into()));
         }
         let layer = a.layer.as_deref().map(fp_layer).transpose()?.unwrap_or(pcb::Layer::Mechanical(13));
-        let p = edit(s, &a.part)?;
+        let p = super::part::draw(s, &a.part)?;
         let outline = a.shape.resolve(p)?;
         p.footprint.bodies.push(pcb::Body { model: None, layer, outline, standoff: a.standoff.map_or(0, |l| l.0), height: a.height.0, params: vec![], placement: None, origin: None });
         let mut out = summary(p);
@@ -188,13 +189,14 @@ fn check_step(path: &Path) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-cmd!(PART_MODEL_SET, "part.model.set", "3D Model", "Attach a STEP model to an open part, or remove it (`path` empty). `path` is a .step or .stp file, absolute or relative to the library folder. A file outside the library folder is copied into `<library folder>/models/` (unless `copy` is false), so the model travels with the .cclib in git; the part keeps the path relative to the library. Save the project first so the library folder is known. A `${VAR}` path (a KiCad model folder) is kept as given. Update PCB embeds the model in the board, shown in the 3D view and STEP export; place it with part.body.set (`offset`, `rotation`, `dz`) once the part has a body (part.body.add). The part turns Unverified.", edits: true,
+cmd!(PART_MODEL_SET, "part.model.set", "3D Model", "Attach a STEP model to an open part, or remove it (`path` empty). `path` is a .step or .stp file, absolute or relative to the library folder. A file outside the library folder is copied into `<library folder>/models/` (unless `copy` is false), so the model travels with the .cclib in git; the part keeps the path relative to the library. Save the project first so the library folder is known. A `${VAR}` path (a KiCad model folder) is kept as given. Update PCB embeds the model in the board, shown in the 3D view and STEP export; place it with part.body.set (`offset`, `rotation`, `dz`) once the part has a body (part.body.add). The part turns Unverified.", edits: true, effect: Files,
     example: json!({"part": "RES-0603-WIDE", "path": "models/R_0603.step"}),
     run: |s, v| {
         #[derive(Deserialize)]
         struct A { part: String, path: String, #[serde(default = "yes")] copy: bool }
         fn yes() -> bool { true }
         let a: A = params("part.model.set", v)?;
+        super::footprint::needs_part(&a.part)?;
         open_part(s, &a.part)?;
         let path = a.path.trim();
         if path.is_empty() {
@@ -246,12 +248,26 @@ cmd!(PART_MODEL_SET, "part.model.set", "3D Model", "Attach a STEP model to an op
 /// project and linked from its first body (one is added around the pads when there is none).
 /// Returns a warning when the model cannot be read; the board then shows a generated body.
 pub fn footprint_with_model(s: &mut Session, part: &Part) -> (pcb::Footprint, Option<String>) {
+    let dir = library_dir(s, &part.id);
+    embed_model(&mut s.project, dir.as_deref(), part)
+}
+
+/// [`footprint_with_model`] for looking at a part without placing it: the session is left alone,
+/// and the models the footprint uses come back in a project of their own.
+pub fn preview_footprint(s: &Session, part: &Part) -> (pcb::Footprint, Project) {
+    let used = |id| part.footprint.bodies.iter().any(|b| b.model == Some(id));
+    let models = s.project.models.iter().filter(|m| used(m.id)).cloned().collect::<Vec<_>>();
+    let mut scratch = Project { models: models.into(), next_id: s.project.next_id, ..Default::default() };
+    let (fp, _) = embed_model(&mut scratch, library_dir(s, &part.id).as_deref(), part);
+    (fp, scratch)
+}
+
+fn embed_model(project: &mut Project, dir: Option<&Path>, part: &Part) -> (pcb::Footprint, Option<String>) {
     let mut fp = part.footprint.clone();
     if part.model3d.is_empty() || part.model3d.starts_with("${") || fp.bodies.iter().any(|b| b.model.is_some()) {
         return (fp, None);
     }
-    let dir = library_dir(s, &part.id);
-    let Some(path) = resolve(dir.as_deref(), &part.model3d) else {
+    let Some(path) = resolve(dir, &part.model3d) else {
         return (fp, Some(format!("{}: 3D model {} is relative to the library folder, which is not known here; the board shows a generated body", part.id, part.model3d)));
     };
     let bytes = match check_step(&path) {
@@ -259,16 +275,43 @@ pub fn footprint_with_model(s: &mut Session, part: &Part) -> (pcb::Footprint, Op
         Err(e) => return (fp, Some(format!("{}: 3D model not used ({e}); the board shows a generated body", part.id))),
     };
     let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-    let id = match s.project.models.iter().find(|m| m.name == name && m.step == bytes) {
+    let id = match project.models.iter().find(|m| m.name == name && m.step == bytes) {
         Some(m) => m.id,
         None => {
-            let id = s.project.new_id();
-            s.project.models.push(Model::new(id, name, bytes));
+            let id = project.new_id();
+            project.models.push(Model::new(id, name, bytes));
             id
         }
     };
     link_model(&mut fp, id);
     (fp, None)
+}
+
+/// STEP models by the footprint name that uses them: the model's name and its bytes.
+pub type Models = std::collections::BTreeMap<String, (String, Vec<u8>)>;
+
+/// The STEP files of `parts` by footprint name, as (file name, bytes), for a library export, and a
+/// warning for each model that could not be read. `library` is the .cclib the parts came from
+/// (its folder holds their `models/`); without it each part's own library folder is used.
+pub fn models_by_footprint(s: &Session, library: Option<&Path>, parts: &[Part]) -> (Models, Vec<String>) {
+    let (mut out, mut warnings) = (std::collections::BTreeMap::new(), vec![]);
+    for p in parts.iter().filter(|p| !p.model3d.is_empty() && !p.symbol_only()) {
+        if out.contains_key(&p.footprint.name) {
+            continue;
+        }
+        let dir = library.and_then(Path::parent).map(Path::to_path_buf).or_else(|| library_dir(s, &p.id));
+        match resolve(dir.as_deref(), &p.model3d).ok_or_else(|| Error::Refused("it is relative to the library folder, which is not known here (save the project first)".into())).and_then(|f| Ok((check_step(&f)?, f))) {
+            Ok((bytes, f)) => {
+                out.insert(p.footprint.name.clone(), (f.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), bytes));
+            }
+            Err(e) => warnings.push(format!("{}: 3D model {} left out: {e}", p.id, p.model3d)),
+        }
+    }
+    // A library of parts that link models this machine does not have says so once.
+    if warnings.len() > 5 {
+        warnings = vec![format!("{} 3D models were left out because their files could not be read; the first: {}", warnings.len(), warnings[0])];
+    }
+    (out, warnings)
 }
 
 /// Link model `id` from the body that carries it: the one holding a model placement (an imported
@@ -292,7 +335,7 @@ pub fn add_estimated_body(fp: &mut pcb::Footprint) {
     }
     let r = [track_box(fp, &[pcb::Layer::Mechanical(13)]), track_box(fp, &[pcb::Layer::TopOverlay]), pad_box(fp)].into_iter().find(|r| !r.is_empty());
     let Some(r) = r else { return };
-    let c = pcb::Component {
+    let c = pcb::Component { part: Default::default(),
         id: coppercraft_model::Id(0), origin: None, designator: "X".into(),
         placement: coppercraft_model::geom::BoardPlacement { at: pt(0, 0), rotation: 0.0, mirror: false },
         footprint: fp.clone(), params: vec![], unique_id: String::new(), locked: false,
@@ -316,7 +359,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("coppercraft-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
         s.run("pcb.board.add", json!({"name": "B"})).unwrap();
         s.run("project.save", json!({"path": dir.join("t.ccprj")})).unwrap();

@@ -190,14 +190,16 @@ fn variant_bom_drops_exactly_the_not_fitted_parts() {
             let mut w = vec![];
             let bom: std::collections::BTreeSet<String> = coppercraft_outjob::bom_table(&p, b, variant, &s, &mut w).1.into_iter().map(|r| r[0].clone()).collect();
             let pnp: std::collections::BTreeSet<String> = coppercraft_outjob::pnp_table(&p, b, variant, &coppercraft_outjob::PnpSettings::default(), &mut w).1.into_iter().map(|r| r[0].clone()).collect();
-            assert_eq!(bom, pnp, "BOM and pick-and-place list the same parts");
+            // A part Altium marks No BOM (a test point, say) is still placed.
+            let no_bom = |d: &str| p.sch_components().any(|(_, c)| c.designator == d && !c.attrs.kind.in_bom());
+            assert_eq!(bom, pnp.into_iter().filter(|d| !no_bom(d)).collect(), "BOM and pick-and-place list the same parts, but for the No BOM ones");
             bom
         };
         let base = designators(None);
         for (i, v) in p.variants.iter().enumerate() {
             let fitted = designators(Some(&v.name));
             let dropped: std::collections::BTreeSet<String> = base.difference(&fitted).cloned().collect();
-            let dnp: std::collections::BTreeSet<String> = v.not_fitted.iter().cloned().collect();
+            let dnp: std::collections::BTreeSet<String> = coppercraft_connect::variants::view(&p, Some(&v.name), Some(b)).expect("its variant").not_fitted.into_iter().collect();
             let ok = dropped == dnp && fitted.is_subset(&base);
             println!("variant {i}: base {} fitted {} not fitted {} dropped {} {}", base.len(), fitted.len(), dnp.len(), dropped.len(), if ok { "pass" } else { "FAIL" });
             assert!(ok);
@@ -227,6 +229,7 @@ fn outjob_variant_bom_leaves_out_its_dnp_parts() {
                 let mut w = vec![];
                 let all = coppercraft_outjob::bom_table(&p, b, None, &s, &mut w).1.len();
                 let fitted = coppercraft_outjob::bom_table(&p, b, Some(&v.name), &s, &mut w).1.len();
+                let v = coppercraft_connect::variants::view(&p, Some(&v.name), Some(b)).expect("its variant");
                 println!("outjob variant: {all} parts, {fitted} fitted, {} not fitted", v.not_fitted.len());
                 assert_eq!(all - fitted, v.not_fitted.len());
                 if job.variant.as_ref() == Some(name) {

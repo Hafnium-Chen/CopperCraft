@@ -253,18 +253,20 @@ impl Shell {
                         params[k] = json!(x);
                     }
                 }
-                if let Some(r) = self.engine("pcb.route.tune_length", params) {
+                let (name, tolerance) = (t.name(), s.tolerance);
+                self.engine_job("pcb.route.tune_length", params, move |shell, r| {
+                    let Some(r) = r else { return };
                     let mut said = vec![];
                     for d in r["tuned"].as_array().into_iter().flatten() {
                         let (after, target) = (d["after"].as_i64().unwrap_or(0), d["target"].as_i64().unwrap_or(0));
-                        let within = s.tolerance.map_or(after == target, |tol| (target - after).abs() <= tol);
+                        let within = tolerance.map_or(after == target, |tol| (target - after).abs() <= tol);
                         said.push(format!("{} is {} mm, {} the {} mm target", d["net"].as_str().unwrap_or("?"), mm(after), if within { "on" } else { "short of" }, mm(target)));
                     }
                     if let Some(m) = r["pair"]["mismatch"].as_i64() {
                         said.push(format!("{} differ by {} mm", r["pair"]["pair"].as_str().unwrap_or("the pair"), mm(m)));
                     }
-                    self.messages.push(format!("{}: {}", t.name(), said.join("; ")));
-                }
+                    shell.messages.push(format!("{name}: {}", said.join("; ")));
+                });
                 t.start = None;
                 *t.preview.borrow_mut() = None;
             }

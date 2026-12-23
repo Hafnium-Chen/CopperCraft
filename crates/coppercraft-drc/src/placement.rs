@@ -2,24 +2,11 @@
 //! its room) and PermittedLayers (parts may sit only on the sides the rule allows).
 
 use super::*;
-
-/// Modern polygon vertices or a documented Protel rectangular room.
-fn room_ring(rule: &Rule) -> Vec<Point> {
-    let points: Vec<_> = (0..)
-        .map_while(|i| Some(pt(rule.length(&format!("VX{i}"))?.0, rule.length(&format!("VY{i}"))?.0)))
-        .collect();
-    if points.len() >= 3 {
-        return points;
-    }
-    let coordinate = |name| rule.length(name).map(|length| length.0);
-    let (Some(x1), Some(y1), Some(x2), Some(y2)) = (
-        coordinate("REGION_X1"), coordinate("REGION_Y1"), coordinate("REGION_X2"), coordinate("REGION_Y2"),
-    ) else { return vec![] };
-    vec![pt(x1, y1), pt(x2, y1), pt(x2, y2), pt(x1, y2)]
-}
+use coppercraft_model::rules::{Expr, Func, query::Literal};
 
 impl Ctx<'_> {
     pub(crate) fn placement(&mut self, board: &Board) {
+        self.unchecked_scopes();
         let rooms = of_kind(self.rules, &RuleKind::RoomDefinition);
         let sides = of_kind(self.rules, &RuleKind::PermittedLayers);
         if rooms.is_empty() && sides.is_empty() {
@@ -36,17 +23,7 @@ impl Ctx<'_> {
         let mut found = vec![];
         for c in &board.components {
             let bottom = c.placement.mirror;
-            let info = Info {
-                kind: ObjectKind::Component,
-                net: None,
-                classes: vec![],
-                component: Some(c.designator.clone()),
-                footprint: Some(c.footprint.name.clone()),
-                layer: Some(if bottom { "Bottom Layer" } else { "Top Layer" }.into()),
-                polygon: None,
-                name: None,
-                hole: None,
-            };
+            let info = Info::part(board, c);
             let at = c.placement.at;
             if let Some(rule) = applicable(self.rules, &RuleKind::PermittedLayers, &info, None) {
                 let (side, keys) = if bottom {
@@ -56,7 +33,7 @@ impl Ctx<'_> {
                 };
                 let banned = keys.into_iter().find_map(|key| rule.get(key).and_then(coppercraft_rules::rule::parse_bool)) == Some(false);
                 if banned {
-                    let message = format!("{}: {} is on the {side} side, which the rule does not permit; move it to the other side (pcb.component.flip)", label(rule, ""), c.designator);
+                    let message = format!("{}: {} is on the {side} side, which the rule does not permit; move it to the other side (pcb.component.place with \"bottom\": {})", label(rule, ""), c.designator, !bottom);
                     found.push(Violation { kind: Kind::PermittedLayer, message, at, items: vec![ItemRef::Part { designator: c.designator.clone(), id: Id(0) }] });
                 }
             }
@@ -65,32 +42,71 @@ impl Ctx<'_> {
                 if !rule.enabled() || rule.get("DRCCHECK") == Some("FALSE") || !rule.applies(&info, None) {
                     continue;
                 }
-                let layer = rule.get("LAYER").unwrap_or("").to_ascii_uppercase();
-                let same = rule.get("LAYERKIND").is_none_or(|k| k.eq_ignore_ascii_case("SameLayer"));
-                if same && ((layer == "TOP" && bottom) || (layer == "BOTTOM" && !bottom)) {
-                    continue;
-                }
-                let ring = room_ring(rule);
+                let ring = coppercraft_model::rooms::ring(rule);
                 if ring.len() < 3 {
                     continue;
                 }
-                let corners = [ext.min, pt(ext.max.x, ext.min.y), ext.max, pt(ext.min.x, ext.max.y)];
-                let inside = corners.iter().filter(|p| coppercraft_geom::ring_contains(&ring, **p)).count();
                 let confine_out = rule.get("CONFINEMENTSTYLE").is_some_and(|s| s.to_ascii_lowercase().contains("out"));
-                let (bad, what) = if confine_out {
+                // A room is on one side of the board: a part on the other side is not in it.
+                let layer = rule.get("LAYER").unwrap_or("").to_ascii_uppercase();
+                let same = rule.get("LAYERKIND").is_none_or(|k| k.eq_ignore_ascii_case("SameLayer"));
+                let other_side = same && ((layer == "TOP" && bottom) || (layer == "BOTTOM" && !bottom));
+                let room = rule.name();
+                let corners = [ext.min, pt(ext.max.x, ext.min.y), ext.max, pt(ext.min.x, ext.max.y)];
+                let why = if other_side {
+                    let (part_side, room_side) = if bottom { ("bottom", "top") } else { ("top", "bottom") };
+                    (!confine_out).then(|| format!("is on the {part_side} side but room {room} is on the {room_side}; move it to that side (pcb.component.place with \"bottom\": {}) or take it out of the rule's scope (rules.set)", !bottom))
+                } else if confine_out {
                     let room_geo = Geo::polygon(vec![ring]);
                     let extent_geo = Geo::polygon(vec![corners.to_vec()]);
-                    (geom::distance(&room_geo, &extent_geo).0 <= 0.0, "overlaps the keep-out room")
+                    (geom::distance(&room_geo, &extent_geo).0 <= 0.0).then(|| format!("overlaps room {room}, which keeps its parts outside; move it clear (pcb.component.place) or change the room"))
                 } else {
-                    (inside < 4, "is not inside its room")
+                    let inside = corners.iter().all(|p| coppercraft_geom::ring_contains(&ring, *p));
+                    (!inside).then(|| format!("is not inside room {room}; move it in (pcb.component.place), or make the room bigger or take the part out of the rule's scope (rules.set)"))
                 };
-                if bad {
-                    let message = format!("{}: {} {what}; move it (pcb.component.place) or change the room", label(rule, ""), c.designator);
+                if let Some(why) = why {
+                    let message = format!("{}: {} {why}", label(rule, ""), c.designator);
                     found.push(Violation { kind: Kind::Room, message, at, items: vec![ItemRef::Part { designator: c.designator.clone(), id: Id(0) }] });
                 }
             }
         }
         self.out.extend(found);
+    }
+
+    /// One warning for each checked or applied rule whose scope names a component class the board does not
+    /// have: that part of the scope matches no part, so the rule checks less than it says (a
+    /// room made by pcb.place.room without `parts` checks nothing until its class exists).
+    fn unchecked_scopes(&mut self) {
+        let has = |class: &String| self.board.component_classes.iter().any(|c| c.name.eq_ignore_ascii_case(class));
+        for rule in self.rules.iter().filter(|r| scopes::used(r)) {
+            let (a, b) = rule.queries();
+            let mut classes = vec![];
+            component_classes(&a.expr, &mut classes);
+            component_classes(&b.expr, &mut classes);
+            classes.retain(|c| !has(c));
+            classes.dedup();
+            let Some(first) = classes.first() else { continue };
+            let at = coppercraft_model::rooms::ring(rule).first().copied().unwrap_or(pt(0, 0));
+            let message = format!(
+                "{}: the scope names component class {}, which the board does not have, so it matches no part and this rule does not check those parts; make the class (pcb.component_class.set {{\"name\": \"{first}\", \"components\": [\"U1\", \"C1\"]}}) or change the scope (rules.set)",
+                label(rule, ""), classes.join(", ")
+            );
+            self.out.push(Violation { kind: Kind::UncheckedScope, message, at, items: vec![] });
+        }
+    }
+}
+
+/// The component classes a scope names, other than Altium's own `All Components`.
+fn component_classes(e: &Expr, out: &mut Vec<String>) {
+    match e {
+        Expr::Call(Func::InComponentClass, args) => out.extend(args.first().filter(|a| !a.eq_ignore_ascii_case("All Components")).cloned()),
+        Expr::Cmp(property, _, Literal::Str(class)) if property.eq_ignore_ascii_case("ComponentClass") => out.push(class.clone()),
+        Expr::Not(a) => component_classes(a, out),
+        Expr::And(a, b) | Expr::Or(a, b) | Expr::Xor(a, b) => {
+            component_classes(a, out);
+            component_classes(b, out);
+        }
+        _ => {}
     }
 }
 
@@ -101,10 +117,10 @@ mod tests {
     fn board(rules: Vec<Rule>) -> Board {
         let c = [pt(0, 0), pt(mm(40.0), 0), pt(mm(40.0), mm(20.0)), pt(0, mm(20.0))];
         let outline = (0..4).map(|i| Edge::Line { a: c[i], b: c[(i + 1) % 4] }).collect();
-        let pad = Pad { name: "1".into(), at: pt(0, 0), angle: 0.0, layer: Layer::Copper(0), shape: PadShape::Rect, size: pt(mm(1.0), mm(1.0)), bottom: None, expansion: Default::default(), hole: None, net: None };
+        let pad = Pad { name: "1".into(), at: pt(0, 0), angle: 0.0, layer: Layer::Copper(0), shape: PadShape::Rect, size: pt(mm(1.0), mm(1.0)), bottom: None, mid: None, expansion: Default::default(), hole: None, net: None };
         let items = vec![Item { id: Id(1), origin: None, net: None, kind: pcb::Kind::Pad(pad) }];
         let footprint = Footprint { name: "X".into(), description: String::new(), items, bodies: vec![] };
-        let comp = Component { id: Id(2), origin: None, designator: "R1".into(), placement: coppercraft_model::geom::BoardPlacement { at: pt(mm(5.0), mm(5.0)), rotation: 0.0, mirror: false }, footprint, params: vec![], unique_id: String::new(), locked: false };
+        let comp = Component { part: Default::default(), id: Id(2), origin: None, designator: "R1".into(), placement: coppercraft_model::geom::BoardPlacement { at: pt(mm(5.0), mm(5.0)), rotation: 0.0, mirror: false }, footprint, params: vec![], unique_id: String::new(), locked: false };
         Board { outline, rules, components: vec![comp.into()], ..Default::default() }
     }
 
@@ -132,11 +148,91 @@ mod tests {
         b.components[0].placement.at = pt(mm(20.0), mm(5.0));
         let v = found(&b, Kind::Room);
         assert_eq!(v.len(), 1, "{v:?}");
-        assert!(v[0].contains("R1 is not inside its room"), "{}", v[0]);
+        assert!(v[0].starts_with("RoomDefinition (Room): R1 is not inside room Room; move it in (pcb.component.place)"), "{}", v[0]);
         b.rules = vec![room("ConfineOut")];
         assert!(found(&b, Kind::Room).is_empty());
         b.components[0].placement.at = pt(mm(5.0), mm(5.0));
-        assert!(found(&b, Kind::Room)[0].contains("overlaps the keep-out room"));
+        assert!(found(&b, Kind::Room)[0].contains("R1 overlaps room Room, which keeps its parts outside"));
+    }
+
+    #[test]
+    fn a_room_is_on_one_side_and_holds_only_the_parts_in_its_scope() {
+        // Inside the outline but on the bottom: not in a top room, and no trouble for a keep-out.
+        let mut b = board(vec![room("ConfineIn")]);
+        b.components[0].placement.mirror = true;
+        let v = found(&b, Kind::Room);
+        assert_eq!(v.len(), 1, "{v:?}");
+        assert!(v[0].contains("R1 is on the bottom side but room Room is on the top; move it to that side (pcb.component.place with \"bottom\": false)"), "{}", v[0]);
+        b.rules = vec![room("ConfineOut")];
+        assert!(found(&b, Kind::Room).is_empty());
+        // A part the scope does not name is not the room's, wherever it is.
+        let mut other = room("ConfineIn");
+        other.set_scope1("InComponent('U9')");
+        let mut b = board(vec![other]);
+        b.components[0].placement.at = pt(mm(20.0), mm(5.0));
+        assert!(found(&b, Kind::Room).is_empty());
+        assert!(found(&b, Kind::UncheckedScope).is_empty());
+    }
+
+    #[test]
+    fn a_scope_on_a_component_class_checks_its_parts_and_a_missing_class_is_reported() {
+        // The room pcb.place.room makes without parts: its class does not exist yet.
+        let mut class_room = room("ConfineIn");
+        class_room.set_scope1("InComponentClass('Room')");
+        let mut gap = Rule::new(RuleKind::Clearance, "Tight", 1);
+        gap.set_scope1("IsPad and not ComponentClass = 'Analog'");
+        gap.set("GAP", "0.3mm");
+        let mut everything = Rule::new(RuleKind::Height, "Tall", 1);
+        everything.set_scope1("InComponentClass('All Components')");
+        let mut off = room("ConfineIn");
+        off.set("NAME", "Off");
+        off.set_scope1("InComponentClass('Off')");
+        off.set_enabled(false);
+        let mut b = board(vec![class_room, gap, everything, off]);
+        b.components[0].placement.at = pt(mm(20.0), mm(5.0));
+        assert!(found(&b, Kind::Room).is_empty());
+        let v = found(&b, Kind::UncheckedScope);
+        assert_eq!(v.len(), 2, "{v:?}");
+        assert!(v.iter().any(|m| m.starts_with("Clearance (Tight): the scope names component class Analog, which the board does not have")), "{v:?}");
+        let room = v.iter().find(|m| m.starts_with("RoomDefinition (Room)")).expect("the room's warning");
+        assert!(room.contains("pcb.component_class.set {\"name\": \"Room\", \"components\": [\"U1\", \"C1\"]}"), "{room}");
+        assert_eq!(Kind::UncheckedScope.severity(), "warning");
+        // An empty class is a class: nothing to warn about, and nothing in the room yet.
+        b.component_classes = vec![ComponentClass { name: "room".into(), components: vec![] }, ComponentClass { name: "Analog".into(), components: vec![] }];
+        assert!(found(&b, Kind::UncheckedScope).is_empty() && found(&b, Kind::Room).is_empty());
+        // With R1 in the class the room holds it: outside is reported, back inside passes.
+        b.component_classes[0].components = vec!["r1".into()];
+        let v = found(&b, Kind::Room);
+        assert_eq!(v.len(), 1, "{v:?}");
+        assert!(v[0].starts_with("RoomDefinition (Room): R1 is not inside room Room"), "{}", v[0]);
+        b.components[0].placement.at = pt(mm(5.0), mm(5.0));
+        assert!(found(&b, Kind::Room).is_empty());
+    }
+
+    /// InComponentClass scopes any rule kind, and reaches the pads of the class's parts.
+    #[test]
+    fn a_component_class_scopes_a_clearance_rule() {
+        let mut b = board(vec![]);
+        let mut r2 = (*b.components[0]).clone();
+        (r2.id, r2.designator, r2.placement.at) = (Id(3), "R2".into(), pt(mm(6.3), mm(5.0)));
+        r2.footprint.items[0].id = Id(4);
+        b.components.push(r2.into());
+        b.nets = vec![Net { name: "A".into() }, Net { name: "B".into() }];
+        for (i, c) in b.components.iter_mut().enumerate() {
+            c.footprint.items[0].net = Some(NetId(i as u32));
+        }
+        // The pads are 0.3 mm apart: fine by default, too close for a 0.5 mm rule on class Close.
+        let mut rule = Rule::new(RuleKind::Clearance, "Close", 1);
+        rule.set_scope1("InComponentClass('Close')");
+        rule.set("GAP", "0.5mm");
+        b.rules = vec![rule];
+        assert!(found(&b, Kind::Clearance).is_empty());
+        b.component_classes = vec![ComponentClass { name: "Close".into(), components: vec!["R2".into()] }];
+        let v = found(&b, Kind::Clearance);
+        assert_eq!(v.len(), 1, "{v:?}");
+        assert!(v[0].starts_with("Clearance (Close) 0.5mm"), "{}", v[0]);
+        b.component_classes[0].components.clear();
+        assert!(found(&b, Kind::Clearance).is_empty());
     }
 
     #[test]

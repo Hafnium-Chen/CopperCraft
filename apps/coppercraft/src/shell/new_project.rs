@@ -65,10 +65,23 @@ fn templates_after_save(text: &str) -> Vec<Value> {
     v.as_array().into_iter().flatten().filter(|s| s["command"] == "project.add_template" && writes_files(s)).cloned().collect()
 }
 
-/// Run a script into a fresh session with no undo history and nothing unsaved.
+/// Run a script into a fresh session with no undo history and nothing unsaved. The project has no
+/// file yet, so a part the script saves stays in the session; the first save writes it to the
+/// project's library.
 pub(super) fn session_from(script: &Value) -> Result<Session, String> {
-    let mut s = Session::default();
-    s.run_script(script).map_err(|e| e.to_string())?;
+    let mut s = coppercraft_engine::session();
+    let steps = script.as_array().ok_or("a script is a JSON array of steps")?;
+    for run in steps.split_inclusive(|step| step["command"] == "part.save") {
+        let (last, before) = run.split_last().expect("a run has a step");
+        if last["command"] != "part.save" {
+            s.run_script(&json!(run)).map_err(|e| e.to_string())?;
+            continue;
+        }
+        s.run_script(&json!(before)).map_err(|e| e.to_string())?;
+        let id = last["params"]["part"].as_str().unwrap_or_default();
+        let part = coppercraft_engine::commands::part::open_part(&mut s, id).map_err(|e| e.to_string())?.clone();
+        s.add_project_part(part);
+    }
     s.reset_history();
     s.dirty = false;
     Ok(s)
@@ -172,72 +185,70 @@ impl Shell {
         let (mut go, mut cancel) = (false, false);
         let t = solidcraft_theme::Tokens::get();
         let d = &mut self.np;
-        let modal = crate::shell::dialog::modal(egui::Id::unique("new-project")).show(ctx, |ui| {
-            ui.set_width(520.0);
-            ui.label(RichText::new("New Project").size(t.font_heading).strong());
-            ui.add_space(10.0);
-            egui::Grid::new("np-grid").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
-                ui.label("Name");
-                let r = ui.add(egui::TextEdit::singleline(&mut d.name).desired_width(380.0));
-                if d.focus {
-                    r.request_focus();
-                    d.focus = false;
-                }
-                ui.end_row();
-                ui.label("Location");
+        use crate::shell::dialog::{button, field, main_button, Part, Popup, Size};
+        let shown = Popup { id: "new-project", title: "New Project", subtitle: "", size: Size::Medium }.show_modal(ctx, |ui, part| match part {
+            Part::Body => {
+                egui::Grid::new("np-grid").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
+                    ui.label("Name");
+                    let r = field(ui, &mut d.name, 420.0);
+                    if d.focus {
+                        r.request_focus();
+                        d.focus = false;
+                    }
+                    ui.end_row();
+                    ui.label("Location");
+                    ui.horizontal(|ui| {
+                        field(ui, &mut d.parent, 330.0);
+                        if ui.button("Browse...").clicked()
+                            && let Some(dir) = crate::shell::dialog::FileDialog::new().set_title("Folder for the new project").set_directory(&d.parent).pick_folder()
+                        {
+                            d.parent = dir.display().to_string();
+                        }
+                    });
+                    ui.end_row();
+                    ui.label("");
+                    ui.label(RichText::new(format!("Creates {}", Path::new(&d.parent).join(d.name.trim()).display())).color(t.form_dim).small());
+                    ui.end_row();
+                });
+                ui.add_space(10.0);
+                ui.label("Start from");
+                ui.radio_value(&mut d.template, false, "An empty project: one schematic sheet and a two-layer board (draw its shape once the parts are on it)");
+                ui.radio_value(&mut d.template, true, "A template: USB-C 5 V input, 3.3 V LDO and an LED, placed and routed");
+                ui.add_space(10.0);
                 ui.horizontal(|ui| {
-                    ui.add(egui::TextEdit::singleline(&mut d.parent).desired_width(300.0));
-                    if ui.button("Browse...").clicked()
-                        && let Some(dir) = crate::shell::dialog::FileDialog::new().set_title("Folder for the new project").set_directory(&d.parent).pick_folder()
-                    {
-                        d.parent = dir.display().to_string();
-                    }
+                    use coppercraft_model::frame::{self, PAPERS};
+                    ui.label("Sheets");
+                    let label = |n: &str| PAPERS.iter().find(|p| p.name == n).map_or(n.to_string(), |p| p.label.to_string());
+                    egui::ComboBox::from_id_salt("np-paper").selected_text(label(d.sheet.paper)).width(170.0).show_ui(ui, |ui| {
+                        for p in &PAPERS {
+                            ui.selectable_value(&mut d.sheet.paper, p.name, p.label);
+                        }
+                    });
+                    egui::ComboBox::from_id_salt("np-orient").selected_text(if d.sheet.portrait { "Portrait" } else { "Landscape" }).width(100.0).show_ui(ui, |ui| {
+                        ui.selectable_value(&mut d.sheet.portrait, false, "Landscape");
+                        ui.selectable_value(&mut d.sheet.portrait, true, "Portrait");
+                    });
+                    egui::ComboBox::from_id_salt("np-template").selected_text(d.sheet.template.clone()).width(110.0).show_ui(ui, |ui| {
+                        for t in frame::templates(&Default::default()) {
+                            ui.selectable_value(&mut d.sheet.template, t.name.clone(), t.name);
+                        }
+                    });
                 });
-                ui.end_row();
-                ui.label("");
-                ui.label(RichText::new(format!("Creates {}", Path::new(&d.parent).join(d.name.trim()).display())).color(t.form_dim).small());
-                ui.end_row();
-            });
-            ui.add_space(10.0);
-            ui.label("Start from");
-            ui.radio_value(&mut d.template, false, "An empty project: one schematic sheet and a two-layer board (draw its shape once the parts are on it)");
-            ui.radio_value(&mut d.template, true, "A template: USB-C 5 V input, 3.3 V LDO and an LED, placed and routed");
-            ui.add_space(10.0);
-            ui.horizontal(|ui| {
-                use coppercraft_model::frame::{self, PAPERS};
-                ui.label("Sheets");
-                let label = |n: &str| PAPERS.iter().find(|p| p.name == n).map_or(n.to_string(), |p| p.label.to_string());
-                egui::ComboBox::from_id_salt("np-paper").selected_text(label(d.sheet.paper)).width(170.0).show_ui(ui, |ui| {
-                    for p in &PAPERS {
-                        ui.selectable_value(&mut d.sheet.paper, p.name, p.label);
-                    }
-                });
-                egui::ComboBox::from_id_salt("np-orient").selected_text(if d.sheet.portrait { "Portrait" } else { "Landscape" }).width(100.0).show_ui(ui, |ui| {
-                    ui.selectable_value(&mut d.sheet.portrait, false, "Landscape");
-                    ui.selectable_value(&mut d.sheet.portrait, true, "Portrait");
-                });
-                egui::ComboBox::from_id_salt("np-template").selected_text(d.sheet.template.clone()).width(110.0).show_ui(ui, |ui| {
-                    for t in frame::templates(&Default::default()) {
-                        ui.selectable_value(&mut d.sheet.template, t.name.clone(), t.name);
-                    }
-                });
-            });
-            ui.add_space(6.0);
-            ui.label(RichText::new("The folder becomes a git repository, so every saved revision can be compared and restored.").color(t.form_dim).small());
-            if let Some(e) = &d.error {
                 ui.add_space(6.0);
-                ui.label(RichText::new(e).color(solidcraft_theme::Tokens::get().error));
+                ui.label(RichText::new("The folder becomes a git repository, so every saved revision can be compared and restored.").color(t.form_dim).small());
             }
-            ui.add_space(12.0);
-            ui.horizontal(|ui| {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    go |= ui.add(egui::Button::new(RichText::new("Create").strong()).fill(t.accent)).clicked();
-                    cancel |= ui.button("Cancel").clicked();
-                });
-            });
-            go |= ui.input(|i| i.key_pressed(egui::Key::Enter));
+            Part::Buttons => {
+                go |= main_button(ui, "Create", true).clicked();
+                cancel |= button(ui, "Cancel").clicked();
+            }
+            Part::Status => {
+                if let Some(e) = &d.error {
+                    ui.label(RichText::new(e).color(t.error));
+                }
+            }
         });
-        if cancel || modal.should_close() {
+        go |= shown.enter;
+        if cancel || shown.close {
             self.np.open = false;
             return;
         }
@@ -316,13 +327,30 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// Every card on Home opens, built the way a click builds it.
     #[test]
     fn examples_build() {
-        // The two small ones; the big boards take minutes to build in a debug test run.
-        for text in crate::shell::home::EXAMPLES.iter().filter(|e| e.path.contains("led-board")).map(|e| e.source) {
-            let s = session_from(&script(text)).unwrap();
-            assert!(!s.project.boards.is_empty() && s.path.is_none());
-        }
+        std::thread::scope(|scope| {
+            for e in &crate::shell::home::EXAMPLES {
+                scope.spawn(move || {
+                    let s = session_from(&script(e.source)).unwrap_or_else(|err| panic!("{}: {err}", e.name));
+                    assert!(!s.project.boards.is_empty() && s.path.is_none() && !s.dirty, "{}", e.name);
+                });
+            }
+        });
+    }
+
+    #[test]
+    fn an_examples_own_part_is_saved_with_the_project() {
+        let source = crate::shell::home::EXAMPLES.iter().find(|e| e.path.contains("usb-hub")).unwrap().source;
+        let mut s = session_from(&script(source)).unwrap();
+        assert_eq!(s.part_source("USB2514B"), "Project");
+        let root = std::env::temp_dir().join(format!("cc-example-part-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        s.run("project.save", json!({"path": root.join("hub.ccprj")})).unwrap();
+        let parts = coppercraft_parts::cclib::load(&root.join("hub.cclib")).unwrap();
+        assert_eq!(parts.iter().find(|p| p.id == "USB2514B").map(|p| p.pins().count()), Some(37));
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

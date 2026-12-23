@@ -194,10 +194,13 @@ pub fn schematic_variant(project: &Project, date: &str, settings: crate::Schemat
     let design = coppercraft_connect::channels::parts(project);
     let mut off: std::collections::BTreeSet<String> = crate::outputs::not_fitted_on_sheets(project, variant).into_iter().collect();
     if let Some(b) = project.boards.first() {
+        // By part, not name: a board not yet updated may call a part something else.
+        let index = coppercraft_connect::variants::Index::new(&design);
+        let here = |d: &str| b.components.iter().find(|c| c.designator == d).and_then(|c| index.name_of(&c.part)).unwrap_or(d).to_string();
         for c in &b.components {
-            off.remove(&c.designator);
+            off.remove(&here(&c.designator));
         }
-        off.extend(crate::not_fitted(project, b, variant));
+        off.extend(crate::not_fitted(project, b, variant).iter().map(|d| here(d)));
     }
     // A repeated sheet is drawn once: cross a part out when every channel leaves it off, else name those that do.
     let mut unfitted = std::collections::BTreeSet::new();
@@ -241,9 +244,9 @@ fn schematic_pages(project: &Project, date: &str, settings: crate::SchematicPdfS
             }
             _ => project,
         };
-        let prims = coppercraft_model::frame::draw(src, i);
-        if !prims.is_empty() {
-            let (p, aff) = framed_sheet(src, i, &prims);
+        // On its own paper, whatever its template draws; only a sheet of no size gets the report frame.
+        if src.sheets[i].size.x > 0 && src.sheets[i].size.y > 0 {
+            let (p, aff) = framed_sheet(src, i);
             doc.pages.push(p);
             maps.push(Some(aff));
             continue;
@@ -593,53 +596,17 @@ pub(crate) fn paper_fit(w: f32, h: f32) -> ((f32, f32), f32) {
     ((pw, ph), ((pw - 2.0 * PAGE_MARGIN) / w).min((ph - 2.0 * PAGE_MARGIN) / h))
 }
 
-/// Sheet `i` on its own paper, with the frame its template draws. Frame text is set
-/// in Helvetica (selectable and searchable), shrunk to fit its cell.
-fn framed_sheet(project: &Project, i: usize, prims: &[coppercraft_model::frame::Prim]) -> (Page, Aff) {
+/// Sheet `i` on its own paper, with the frame its template draws. Frame text is selectable and
+/// searchable, shrunk to fit its cell.
+fn framed_sheet(project: &Project, i: usize) -> (Page, Aff) {
     let sheet = &project.sheets[i];
     let (w, h) = ((to_mm(sheet.size.x) as f32) * PT_PER_MM, (to_mm(sheet.size.y) as f32) * PT_PER_MM);
     // Altium prints a sheet on the smallest ISO paper that holds it with a small margin, scaled up to fill that paper.
     let ((pw, ph), scale) = paper_fit(w, h);
-    let pts = |c: Coord| (to_mm(c) as f32) * PT_PER_MM * scale;
     let mut p = Page::new((pw, ph));
     let mut v = View::fit(&mut p, coppercraft_render::frame::sheet_page(sheet), ((pw - w * scale) / 2.0, (ph - h * scale) / 2.0, w * scale, h * scale), false, false).with_images(&project.images);
-    coppercraft_render::frame::draw_prims(&mut v, prims, true);
-    coppercraft_render::draw_sheet(&mut v, sheet);
-    coppercraft_render::draw_port_xrefs(&mut v, project, i);
+    coppercraft_render::frame::draw_page(&mut v, project, i);
     let aff = Aff::of(&v);
-    let at = |q: Point| v.xy(q);
-    let mut logos = vec![];
-    let mut texts: Vec<_> = prims
-        .iter()
-        .filter_map(|pr| match pr {
-            coppercraft_model::frame::Prim::Text { text, at: q, height, anchor, bold, rgb, fit, serif } => Some((text.clone(), at(*q), pts(*height), *anchor, *bold, *rgb, pts(*fit), *serif)),
-            coppercraft_model::frame::Prim::Logo { min, max, fallback, coppercraft_logo } => {
-                let png = coppercraft_model::frame::logo_png(&project.logo, *coppercraft_logo);
-                logos.push((at(*min), at(*max), fallback.clone(), pts(((max.y - min.y) / 5).min(3_000_000)), pts(max.x - min.x), png));
-                None
-            }
-            _ => None,
-        })
-        .collect();
-    // Place the resolved logo, falling back to the company name if it cannot be rendered.
-    for (a, b, fallback, cap, width, png) in logos {
-        let (lo, hi) = ((a.0.min(b.0), a.1.min(b.1)), (a.0.max(b.0), a.1.max(b.1)));
-        if !p.png(png, lo, (hi.0 - lo.0, hi.1 - lo.1)) {
-            texts.push((fallback, ((lo.0 + hi.0) / 2.0, (lo.1 + hi.1) / 2.0), cap, (0.5, 0.5), true, coppercraft_model::frame::INK, width, false));
-        }
-    }
-    for (text, (x, y), cap, anchor, bold, rgb, fit, serif) in texts {
-        // `cap` is the capitals' height; the face's own capital height gives the size.
-        let style = if serif { coppercraft_render::pdf::Style::new("Times New Roman", bold, false) } else { coppercraft_render::pdf::Style::sans(bold) };
-        let capital = style.cap_em();
-        let mut size = cap / capital;
-        let tw = coppercraft_render::pdf::text_width_in(&text, size, &style);
-        if fit > 0.0 && tw > fit {
-            size *= fit / tw;
-        }
-        let y = y - anchor.1 as f32 * size * capital;
-        p.text_in((x, y), size, &text, rgb, &style, anchor.0 as f32);
-    }
     (p, aff)
 }
 
@@ -1043,11 +1010,11 @@ fn vscores(b: &Board) -> Vec<(Point, Point)> {
     }).collect()
 }
 
-fn notes(b: &Board) -> Vec<String> {
+pub(crate) fn notes(b: &Board) -> Vec<String> {
     let fab = b.fab.clone().unwrap_or_default();
     let cu = b.stack.copper_count();
     let mut out = vec![
-        format!("Material FR-4, {cu} copper layers, finished thickness {} mm.", fmt_mm(b.thickness())),
+        format!("Material {}, {cu} copper layers, finished thickness {} mm.", crate::fabnotes::material(b), fmt_mm(b.thickness())),
         format!("Surface finish: {}.", fab.finish),
         format!("Solder mask: {}, both sides. Silkscreen: {}.", fab.mask, fab.silk),
     ];
@@ -1102,7 +1069,7 @@ mod tests {
     #[test]
     fn smart_pdf_places_notes_on_compiled_wires_and_pins() {
         use coppercraft_model::sch::Kind;
-        let mut session = coppercraft_engine::Session::default();
+        let mut session = coppercraft_engine::session();
         session.run_script(&serde_json::from_str(include_str!("../../../examples/led-board/design.json")).unwrap()).unwrap();
         let project = &session.project;
         let netlist = coppercraft_connect::netlist(project);

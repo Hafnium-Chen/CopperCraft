@@ -48,7 +48,9 @@ pub struct Pulled {
 /// Explain a failed `git` run in plain words.
 fn explain(what: &str, stderr: &str) -> String {
     let e = stderr.to_lowercase();
-    let fix = if e.contains("permission denied (publickey") || e.contains("host key verification failed") {
+    let fix = if e.contains("would be overwritten") {
+        "there are uncommitted changes elsewhere in the repository that this would overwrite: commit or stash them with git, then try again"
+    } else if e.contains("permission denied (publickey") || e.contains("host key verification failed") {
         "the server refused the SSH key: add your key to the agent (`ssh-add`) and to your account on the server, or use an https address with a token"
     } else if e.contains("could not read username") || e.contains("terminal prompts disabled") || e.contains("authentication failed") || e.contains("could not read password") {
         "the server wants a login: store a token with git's credential helper (for example `git config --global credential.helper osxkeychain`, then push once from a terminal), or use an SSH address"
@@ -142,6 +144,11 @@ impl Repo {
         if !pending.is_empty() {
             return Err(msg(format!("{} file(s) changed since the last revision ({}); commit them (vcs.commit) or discard them (vcs.discard) before pulling", pending.len(), pending.iter().map(|c| c.path.as_str()).collect::<Vec<_>>().join(", "))));
         }
+        // A failed merge is undone below, which must never undo one someone else left open.
+        if self.repo.git_dir().join("MERGE_HEAD").exists() {
+            return Err(msg("a git merge is already in progress in this repository; finish it (`git commit`) or drop it (`git merge --abort`) before pulling"));
+        }
+        self.install_driver_here()?;
         self.git("pull (fetch)", &["fetch", REMOTE])?;
         let theirs = format!("refs/remotes/{REMOTE}/{branch}");
         let up_to_date = |fast_forward| Pulled { remote: REMOTE.into(), branch: branch.clone(), up_to_date: true, fast_forward, revisions: 0, files: vec![], conflicts: vec![] };

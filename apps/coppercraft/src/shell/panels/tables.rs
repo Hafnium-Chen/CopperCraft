@@ -227,17 +227,15 @@ impl Shell {
         if let Some(sel) = pick {
             self.pn_select(vec![sel]);
         }
-        for c in changes {
-            match c {
-                Change::Move(sel, dx, dy) => self.engine("edit.move", json!({"items": [sel], "dx": dx, "dy": dy})),
-                Change::Param(sheet, id, name, value) => self.engine("sch.set_param", json!({"sheet": sheet, "id": id, "name": name, "value": value})),
-                Change::Component(board, designator, mut v) => {
-                    v["board"] = json!(board);
-                    v["designator"] = json!(designator);
-                    self.engine("pcb.component.set", v)
-                }
-            };
-        }
+        self.engine_each(changes.into_iter().map(|c| match c {
+            Change::Move(sel, dx, dy) => ("edit.move", json!({"items": [sel], "dx": dx, "dy": dy})),
+            Change::Param(sheet, id, name, value) => ("sch.set_param", json!({"sheet": sheet, "id": id, "name": name, "value": value})),
+            Change::Component(board, designator, mut v) => {
+                v["board"] = json!(board);
+                v["designator"] = json!(designator);
+                ("pcb.component.set", v)
+            }
+        }));
     }
 }
 

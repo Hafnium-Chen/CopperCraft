@@ -72,8 +72,19 @@ fn labelled(mut s: Symbol) -> Symbol {
     s
 }
 
-/// Imperial size, metric code, resistor power rating (thick film, typical).
-const CHIPS: [(&str, &str, &str); 3] = [("0402", "1005", "0.063"), ("0603", "1608", "0.1"), ("0805", "2012", "0.125")];
+/// Imperial size, metric code, resistor power rating (thick film, as Yageo's RC series rates them).
+const CHIPS: [(&str, &str, &str); 8] = [
+    ("0402", "1005", "0.063"), ("0603", "1608", "0.1"), ("0805", "2012", "0.125"), ("1206", "3216", "0.25"),
+    ("1210", "3225", "0.5"), ("1812", "4532", "0.75"), ("2010", "5025", "0.75"), ("2512", "6332", "1"),
+];
+
+/// The chip sizes capacitors and LEDs come in; resistors come in all of [`CHIPS`].
+const CAP_SIZES: [&str; 6] = ["0402", "0603", "0805", "1206", "1210", "1812"];
+const LED_SIZES: [&str; 4] = ["0402", "0603", "0805", "1206"];
+
+fn chips(sizes: &[&str]) -> impl Iterator<Item = (&'static str, &'static str, &'static str)> {
+    CHIPS.into_iter().filter(move |c| sizes.contains(&c.0))
+}
 
 fn chip_fp(size: &str) -> (Footprint, Value) {
     ipc_fp("chip", json!({"size": size}))
@@ -177,7 +188,7 @@ fn grm_rating(n: &str) -> Option<(&'static str, &'static str, &'static str)> {
 /// Ceramic chip capacitors: common values per size, with dielectric and voltage rating as parameters.
 pub fn capacitors() -> Vec<Part> {
     let mut v = vec![];
-    for (size, metric, _) in CHIPS {
+    for (size, metric, _) in chips(&CAP_SIZES) {
         let fp = chip_fp(size);
         let (lo, hi) = cap_range(size);
         for (pf, value) in CAPS.into_iter().filter(|(pf, _)| (lo..=hi).contains(pf)) {
@@ -210,12 +221,13 @@ fn polarise(fp: &mut Footprint) {
     fp.items.push(crate::item(n, crate::silk(coppercraft_model::geom::pt(x, h), coppercraft_model::geom::pt(x, -h))));
     fp.items.retain(|i| !matches!(&i.kind, pcb::Kind::Track { layer, .. } if *layer == Layer::COURTYARD));
     crate::tidy::finish_footprint(fp);
+    crate::label::centre_designator(fp);
 }
 
 /// Chip LEDs in every chip size and five colours.
 pub fn leds() -> Vec<Part> {
     let mut v = vec![];
-    for (size, metric, _) in CHIPS {
+    for (size, metric, _) in chips(&LED_SIZES) {
         let (mut fp, mut src) = chip_fp(size);
         polarise(&mut fp);
         fp.name = fp.name.replacen("Chip_", "Chip_LED_", 1);
@@ -261,10 +273,10 @@ fn usb_a_fp() -> (Footprint, Value) {
         it.add(tht(n, mms(x, 0.0), mm(1.5), mm(0.92), n == "1"));
     }
     for x in [-6.57, 6.57] {
-        it.add(pcb::Kind::Pad(Pad { name: "S1".into(), at: mms(x, -2.71), angle: 0.0, layer: Layer::MultiLayer, shape: PadShape::Round, size: mms(3.0, 3.0), bottom: None, expansion: Default::default(), hole: Some(Hole { diameter: mm(2.3), slot: None, plated: true }), net: None }));
+        it.add(pcb::Kind::Pad(Pad { name: "S1".into(), at: mms(x, -2.71), angle: 0.0, layer: Layer::MultiLayer, shape: PadShape::Round, size: mms(3.0, 3.0), bottom: None, mid: None, expansion: Default::default(), hole: Some(Hole { diameter: mm(2.3), slot: None, plated: true }), net: None }));
     }
     it.rect(-6.6, 1.5, 6.6, -12.5);
-    let fp = it.finish("USB_A_Receptacle_THT_RightAngle", "USB-A receptacle, right angle, through hole; opening at the low Y edge", 2.4);
+    let fp = it.finish("USB_A_Receptacle_THT_RightAngle", "USB-A receptacle, right angle, through hole; opening at the low Y edge");
     (fp, json!({"generator": "usb_a", "params": {"contacts_x": [-3.5, -1.0, 1.0, 3.5], "contact_drill": 0.92, "shell_x": 6.57, "shell_y": -2.71, "shell_drill": 2.3}, "note": "generic outline; check against the chosen receptacle's drawing"}))
 }
 
@@ -303,10 +315,10 @@ pub fn crystals() -> Vec<Part> {
 /// Every family, in the order the README lists them.
 pub fn families() -> Vec<Family> {
     vec![
-        Family { path: "passives/resistors.cclib", title: "Chip resistors, 1 %, E24 10 R to 1 M, 0402 to 0805", parts: resistors() },
-        Family { path: "passives/capacitors.cclib", title: "Ceramic chip capacitors, 10 pF to 22 uF, 0402 to 0805", parts: capacitors() },
+        Family { path: "passives/resistors.cclib", title: "Chip resistors, 1 %, E24 10 R to 1 M, 0402 to 2512", parts: resistors() },
+        Family { path: "passives/capacitors.cclib", title: "Ceramic chip capacitors, 10 pF to 22 uF, 0402 to 1812", parts: capacitors() },
         Family { path: "passives/crystals.cclib", title: "Crystals, 3.2 x 2.5 mm", parts: crystals() },
-        Family { path: "discretes/leds.cclib", title: "Chip LEDs, 0402 to 0805", parts: leds() },
+        Family { path: "discretes/leds.cclib", title: "Chip LEDs, 0402 to 1206", parts: leds() },
         Family { path: "connectors/headers.cclib", title: "Pin headers 1xN and 2xN, 2.54 and 1.27 mm", parts: headers() },
         Family { path: "connectors/usb.cclib", title: "USB-C 2.0 and USB-A receptacles", parts: usb() },
     ]
@@ -471,7 +483,15 @@ mod tests {
     #[test]
     fn families_have_the_expected_counts() {
         let n = |f: fn() -> Vec<Part>| f().len();
-        assert_eq!(n(resistors), 3 * 121);
+        assert_eq!(n(resistors), 8 * 121);
+        // The larger sizes: 2512 resistors rated 1 W on their own land, 1206 and 1812 capacitors, 1206 LEDs.
+        assert!(resistors().iter().any(|p| p.id == "RES-2512-10k" && p.param("Power") == Some("1W") && p.footprint.name == "Chip_2512_6332Metric"));
+        assert!(resistors().iter().any(|p| p.mpn == "RC1206FR-0710KL"));
+        assert!(capacitors().iter().any(|p| p.mpn == "GRM31CR71E106KA12L"));
+        assert!(capacitors().iter().any(|p| p.param("Package") == Some("1812")) && !capacitors().iter().any(|p| p.param("Package") == Some("2512")));
+        assert!(leds().iter().any(|p| p.mpn == "LTST-C150KRKT"));
+        // The quick `chip` generator draws from the same IPC table.
+        assert_eq!(generate::footprint_for("chip", &json!({"size": "2512"})).unwrap().name, chip_fp("2512").0.name);
         assert_eq!(n(headers), 2 * 2 * 40);
         assert!(resistors().iter().any(|p| p.mpn == "RC0603FR-0710KL" && p.id == "RC0603FR-0710KL"));
         assert!(crystals().iter().any(|p| p.id == "ABM8-24.000MHZ-B2-T" && p.manufacturer == "Abracon"));

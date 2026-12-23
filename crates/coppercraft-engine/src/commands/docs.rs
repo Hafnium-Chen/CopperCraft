@@ -3,7 +3,7 @@
 //! panel does.
 
 use super::{Len, board_mut};
-use crate::{Command, Error, Result, Session, params};
+use crate::{Command, Error, Result, params};
 use coppercraft_model::{Param, pcb, sch};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -61,7 +61,7 @@ fn index<'a>(v: &Value, names: impl Iterator<Item = &'a str>, what: &str) -> Res
     found.ok_or_else(|| Error::Refused(format!("no {what} {v} (the project has {}: {})", names.len(), names.join(", "))))
 }
 
-cmd!(PCB_COMPONENT_SET, "pcb.component.set", "Component Properties", "Set a board component's properties by `designator`: `new_designator` (also renames the schematic part, so the two stay linked), `comment`, `footprint` (a library part id or footprint name; pad nets carry over by pad number), `locked`, `layer` (\"top\" or \"bottom\"), `rotation` in degrees, and `x`, `y`.", edits: true,
+cmd!(PCB_COMPONENT_SET, "pcb.component.set", "Component Properties", "Set a board component's properties by `designator`: `new_designator` (also renames the schematic part, so the two stay linked), `comment`, `footprint` (a library part id, or a footprint name, refused when footprints with different pads have it; pad nets carry over by pad number), `locked`, `layer` (\"top\" or \"bottom\"), `rotation` in degrees, and `x`, `y`.", edits: true,
     example: json!({"board": 0, "designator": "R1", "new_designator": "R10", "comment": "10k", "rotation": 90, "x": "20mm", "y": "15mm", "locked": true}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -81,7 +81,7 @@ cmd!(PCB_COMPONENT_SET, "pcb.component.set", "Component Properties", "Set a boar
         let (mut warning, mut has_model) = (None, false);
         let fp = match &a.footprint {
             Some(f) => {
-                let part = footprint_part(s, f).cloned().ok_or_else(|| Error::Refused(format!("no footprint or part `{f}` in the library (try library.search)")))?;
+                let part = super::footprint::one(s, f)?.cloned().ok_or_else(|| Error::Refused(format!("no footprint or part `{f}` in the library (try library.search)")))?;
                 let (fp, w) = super::part_3d::footprint_with_model(s, &part);
                 (warning, has_model) = (w, !part.model3d.is_empty());
                 Some(fp)
@@ -191,22 +191,9 @@ cmd!(PCB_COMPONENT_SET, "pcb.component.set", "Component Properties", "Set a boar
                     }
                 }
             }
-            // Variants name parts by designator. A name the sheet gives to another part is that part's.
-            if renamed > 0 || !s.project.sch_components().any(|(_, c)| c.designator == d) {
-                for v in &mut s.project.variants {
-                    v.not_fitted.retain(|x| x != d);
-                    v.overrides.retain(|(x, _)| x != d);
-                    v.not_fitted.iter_mut().chain(v.overrides.iter_mut().map(|(x, _)| x)).filter(|x| **x == a.designator).for_each(|x| *x = d.to_string());
-                }
-            }
         }
         Ok(json!({"component": out, "schematic_renamed": renamed}))
     });
-
-/// A library footprint by part id, or by footprint name.
-pub(super) fn footprint_part<'a>(s: &'a Session, name: &str) -> Option<&'a coppercraft_parts::Part> {
-    s.library.get(name).or_else(|| s.library.parts.iter().rev().find(|p| p.footprint.name.eq_ignore_ascii_case(name)))
-}
 
 /// Swap the footprint, keeping each pad's net by pad number and the designator text. Reloading
 /// the same footprint keeps the board's designator and comment texts as they are: however many
@@ -222,28 +209,30 @@ fn replace_footprint(c: &mut pcb::Component, mut fp: pcb::Footprint) {
                 continue;
             }
             let mut item = item.clone();
-            // `.Designator` is filled in below; a comment keeps the board's own string.
+            // Named here, so it stays where it is; a comment keeps the board's own string.
             if let pcb::Kind::Text(t) = &mut item.kind
                 && is_designator(&old.text)
             {
-                t.text = ".Designator".into();
+                t.text = c.designator.clone();
             }
             fp.items.push(item);
+        }
+    } else {
+        // Another footprint brings its texts at its own places, so none is placed by hand now.
+        for comment in [false, true] {
+            coppercraft_model::part_text::set_by_hand(c, comment, false);
         }
     }
     let nets: Vec<(String, Option<pcb::NetId>)> = c.footprint.items.iter().filter_map(|i| if let pcb::Kind::Pad(p) = &i.kind { Some((p.name.clone(), p.net.or(i.net))) } else { None }).collect();
     for item in &mut fp.items {
-        match &mut item.kind {
-            pcb::Kind::Pad(p) => {
-                if let Some((_, n)) = nets.iter().find(|(name, _)| *name == p.name) {
-                    p.net = *n;
-                    item.net = *n;
-                }
-            }
-            pcb::Kind::Text(t) => t.text = t.text.replace(".Designator", &c.designator),
-            _ => {}
+        if let pcb::Kind::Pad(p) = &mut item.kind
+            && let Some((_, n)) = nets.iter().find(|(name, _)| *name == p.name)
+        {
+            p.net = *n;
+            item.net = *n;
         }
     }
+    coppercraft_parts::label::name_texts(&mut fp, &c.designator, &c.placement.xf());
     c.footprint = fp;
 }
 
@@ -259,8 +248,21 @@ mod tests {
     use crate::Session;
     use serde_json::json;
 
+    /// Text turned by hand goes with the footprint it was on: automatic placement takes over the
+    /// next one's, and a reload of the same one leaves it alone.
+    #[test]
+    fn another_footprint_forgets_text_placed_by_hand() {
+        let mut s = linked();
+        let by_hand = |s: &Session| coppercraft_model::part_text::by_hand(&s.project.boards[0].components[0], false);
+        s.run("pcb.text.move", json!({"board": 0, "designator": "R1", "rotation": 270, "dx": "3mm"})).unwrap();
+        for (footprint, kept) in [("RES-0603", true), ("RES-0805", false)] {
+            s.run("pcb.component.set", json!({"board": 0, "designator": "R1", "footprint": footprint})).unwrap();
+            assert_eq!(by_hand(&s), kept, "{footprint}");
+        }
+    }
+
     fn linked() -> Session {
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
         s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": [0, 0], "designator": "R1"})).unwrap();
         s.run("pcb.board.add", json!({"name": "B"})).unwrap();
@@ -315,7 +317,6 @@ mod tests {
 #[cfg(test)]
 mod reload_tests {
     use super::replace_footprint;
-    use crate::Session;
     use coppercraft_model::geom::{mm, pt};
     use coppercraft_model::pcb::{self, Layer};
     use serde_json::json;
@@ -323,7 +324,7 @@ mod reload_tests {
     /// The board texts of a resistor reading R1, as layer and position, after `edit` has set them
     /// up and the same footprint has been loaded again.
     fn reloaded(edit: &[(Layer, i64)]) -> Vec<(Layer, i64, String)> {
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("pcb.board.add", json!({"name": "B"})).unwrap();
         s.run("pcb.place.footprint", json!({"board": 0, "part": "RES-0603", "at": [0, 0], "designator": "R1"})).unwrap();
         let mut c = (*s.project.boards[0].components[0]).clone();

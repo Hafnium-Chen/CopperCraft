@@ -25,14 +25,171 @@ fn discard_stays_in_the_project_folder() {
         std::fs::write(d.join(f), "two\n").unwrap();
     }
     std::fs::remove_file(d.join("hw/board/gone.ccpcb")).unwrap();
-    let restored: Vec<String> = r.discard(&d.join("hw/board")).unwrap().into_iter().map(|c| c.path).collect();
+    let restored: Vec<String> = open(&d.join("hw/board")).unwrap().discard().unwrap().into_iter().map(|c| c.path).collect();
     assert_eq!(restored, ["hw/board/a.ccsch", "hw/board/gone.ccpcb"]);
     let read = |f: &str| std::fs::read(d.join(f)).unwrap();
     assert_eq!((read(files[1]), read(files[2])), (b"one\n".to_vec(), b"one\n".to_vec()));
     assert_eq!((read(files[0]), read(files[3])), (b"two\n".to_vec(), b"two\n".to_vec()));
     // A project at the root still restores everything.
-    assert_eq!(r.discard(&d).unwrap().len(), 2);
+    assert_eq!(r.discard().unwrap().len(), 2);
     assert!(status(&r).is_empty());
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// Run the real `git`, so the tests check what it sees.
+fn git_cli(dir: &Path, args: &[&str]) -> String {
+    let out = std::process::Command::new("git").args(["-c", "user.name=t", "-c", "user.email=t@t", "-C"]).arg(dir).args(args).output().unwrap();
+    assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    String::from_utf8_lossy(&out.stdout).trim_end().to_string()
+}
+
+fn write(d: &Path, file: &str, text: &str) {
+    std::fs::create_dir_all(d.join(file).parent().unwrap()).unwrap();
+    std::fs::write(d.join(file), text).unwrap();
+}
+
+/// A repository with other work in it and the project in `hw/board`.
+fn shared(tag: &str) -> (PathBuf, Repo) {
+    let d = scratch(tag);
+    let mut r = init(&d).unwrap();
+    for f in ["firmware/main.c", "firmware/old.c", "hw/board/a.ccsch"] {
+        write(&d, f, "one\n");
+    }
+    r.commit_all("first").unwrap();
+    let board = open(&d.join("hw/board")).unwrap();
+    (d, board)
+}
+
+#[test]
+fn commit_leaves_files_outside_the_project_alone() {
+    let (d, mut r) = shared("outside");
+    write(&d, "firmware/main.c", "staged\n");
+    write(&d, "firmware/new.c", "staged\n");
+    git_cli(&d, &["add", "firmware"]);
+    git_cli(&d, &["rm", "-q", "firmware/old.c"]);
+    write(&d, "firmware/main.c", "unstaged\n");
+    write(&d, "notes.txt", "untracked\n");
+    let outside = git_cli(&d, &["status", "--porcelain"]);
+    write(&d, "hw/board/a.ccsch", "two\n");
+    write(&d, "hw/board/b.ccpcb", "b\n");
+    assert_eq!(status(&r), vec![("hw/board/a.ccsch".into(), FileStatus::Modified), ("hw/board/b.ccpcb".into(), FileStatus::Added)]);
+    let c = r.commit_all("board").unwrap();
+    assert_eq!(c.files.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(), ["hw/board/a.ccsch", "hw/board/b.ccpcb"]);
+    assert_eq!(r.read_at("HEAD", "firmware/main.c").unwrap(), b"one\n");
+    assert_eq!(r.read_at("HEAD", "firmware/old.c").unwrap(), b"one\n");
+    assert_eq!(git_cli(&d, &["status", "--porcelain"]), outside, "staged, unstaged and untracked work is as it was");
+    assert!(status(&r).is_empty());
+    assert!(r.commit_all("again").unwrap_err().to_string().contains("nothing changed"));
+    git_cli(&d, &["fsck", "--strict"]);
+    // Emptying a folder drops it from the revision.
+    std::fs::remove_file(d.join("hw/board/b.ccpcb")).unwrap();
+    std::fs::remove_file(d.join("hw/board/a.ccsch")).unwrap();
+    r.commit_all("empty").unwrap();
+    assert_eq!(git_cli(&d, &["ls-tree", "-r", "-t", "--name-only", "HEAD", "hw"]), "");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[cfg(unix)]
+#[test]
+fn commit_keeps_executables() {
+    use std::os::unix::fs::PermissionsExt;
+    let (d, mut r) = shared("exec");
+    let mode = |f: &str, m: u32| std::fs::set_permissions(d.join(f), std::fs::Permissions::from_mode(m)).unwrap();
+    write(&d, "firmware/flash.sh", "#!/bin/sh\n");
+    write(&d, "hw/board/build.sh", "#!/bin/sh\n");
+    mode("firmware/flash.sh", 0o755);
+    mode("hw/board/build.sh", 0o755);
+    git_cli(&d, &["add", "firmware"]);
+    git_cli(&d, &["commit", "-qm", "flash"]);
+    r.commit_all("script").unwrap();
+    let listed = |f: &str| git_cli(&d, &["ls-tree", "HEAD", f])[..6].to_string();
+    assert_eq!((listed("firmware/flash.sh"), listed("hw/board/build.sh")), ("100755".into(), "100755".into()));
+    assert_eq!(git_cli(&d, &["status", "--porcelain"]), "");
+    // A change of mode alone is a change, and discard puts it back.
+    mode("hw/board/build.sh", 0o644);
+    assert_eq!(status(&r), vec![("hw/board/build.sh".into(), FileStatus::Modified)]);
+    r.discard().unwrap();
+    assert!(status(&r).is_empty());
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[cfg(unix)]
+#[test]
+fn commit_keeps_symlinks() {
+    use std::os::unix::fs::symlink;
+    let (d, mut r) = shared("links");
+    symlink("main.c", d.join("firmware/link.c")).unwrap();
+    git_cli(&d, &["add", "firmware"]);
+    git_cli(&d, &["commit", "-qm", "link"]);
+    symlink("../../firmware", d.join("hw/board/fw")).unwrap();
+    assert_eq!(status(&r), vec![("hw/board/fw".into(), FileStatus::Added)], "the link, not what it points at");
+    r.commit_all("link").unwrap();
+    let listed = |f: &str| git_cli(&d, &["ls-tree", "HEAD", f])[..6].to_string();
+    assert_eq!((listed("firmware/link.c"), listed("hw/board/fw")), ("120000".into(), "120000".into()));
+    assert_eq!(git_cli(&d, &["status", "--porcelain"]), "");
+    // A file that became a link is put back without writing through the link.
+    std::fs::remove_file(d.join("hw/board/a.ccsch")).unwrap();
+    symlink("../../firmware/main.c", d.join("hw/board/a.ccsch")).unwrap();
+    std::fs::remove_file(d.join("hw/board/fw")).unwrap();
+    assert_eq!(r.discard().unwrap().len(), 2);
+    assert!(!d.join("hw/board/a.ccsch").is_symlink() && d.join("hw/board/fw").is_symlink());
+    assert_eq!(std::fs::read_to_string(d.join("firmware/main.c")).unwrap(), "one\n");
+    assert!(status(&r).is_empty());
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn commit_leaves_submodules_and_nested_repositories_alone() {
+    let (d, mut r) = shared("modules");
+    // A checked-out submodule, one that was never fetched, and a plain clone.
+    for sub in ["hw/board/lib", "hw/board/clone"] {
+        write(&d.join(sub), "part.txt", "p\n");
+        git_cli(&d.join(sub), &["init", "-q"]);
+        git_cli(&d.join(sub), &["add", "part.txt"]);
+        git_cli(&d.join(sub), &["commit", "-qm", "part"]);
+    }
+    let pinned = git_cli(&d.join("hw/board/lib"), &["rev-parse", "HEAD"]);
+    for sub in ["hw/board/lib", "hw/board/absent"] {
+        git_cli(&d, &["update-index", "--add", "--cacheinfo", &format!("160000,{pinned},{sub}")]);
+    }
+    std::fs::create_dir_all(d.join("hw/board/absent")).unwrap();
+    git_cli(&d, &["commit", "-qm", "submodules"]);
+    write(&d, "hw/board/lib/part.txt", "changed\n");
+    write(&d, "hw/board/absent/stray.txt", "s\n");
+    assert!(status(&r).is_empty(), "{:?}", status(&r));
+    write(&d, "hw/board/a.ccsch", "two\n");
+    let c = r.commit_all("board").unwrap();
+    assert_eq!(c.files.len(), 1);
+    for sub in ["hw/board/lib", "hw/board/absent"] {
+        assert_eq!(git_cli(&d, &["ls-tree", "HEAD", sub]), format!("160000 commit {pinned}\t{sub}"));
+        assert!(git_cli(&d, &["ls-files", "-s", sub]).starts_with("160000"));
+    }
+    assert_eq!(git_cli(&d, &["ls-tree", "HEAD", "hw/board/clone"]), "");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn a_project_at_the_root_commits_everything() {
+    let (d, _) = shared("root");
+    let mut r = open(&d).unwrap();
+    write(&d, "firmware/main.c", "two\n");
+    write(&d, "hw/board/a.ccsch", "two\n");
+    git_cli(&d, &["rm", "-q", "firmware/old.c"]);
+    assert_eq!(r.commit_all("all").unwrap().files.len(), 3);
+    assert_eq!(git_cli(&d, &["status", "--porcelain"]), "");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn pull_leaves_a_merge_someone_left_open() {
+    let (d, r) = shared("merging");
+    r.set_remote(d.to_str().unwrap()).unwrap();
+    // Opened again to read the remote just added.
+    let r = open(&d.join("hw/board")).unwrap();
+    write(&d, ".git/MERGE_HEAD", "0000000000000000000000000000000000000000\n");
+    let e = r.pull(None).unwrap_err().to_string();
+    assert!(e.contains("already in progress"), "{e}");
+    assert!(d.join(".git/MERGE_HEAD").exists());
     let _ = std::fs::remove_dir_all(&d);
 }
 
@@ -63,7 +220,7 @@ fn init_commit_status_log_read_discard_tag() {
         status(&r),
         vec![("a.ccsch".into(), FileStatus::Modified), ("b.ccpcb".into(), FileStatus::Added), ("models/m.step".into(), FileStatus::Deleted)]
     );
-    let restored = r.discard(&d).unwrap();
+    let restored = r.discard().unwrap();
     assert_eq!(restored.len(), 2);
     assert_eq!(std::fs::read_to_string(d.join("a.ccsch")).unwrap(), "one\n");
     assert!(d.join("models/m.step").exists() && d.join("b.ccpcb").exists(), "added files are kept");
@@ -103,7 +260,7 @@ fn millimetres_read_well() {
 }
 
 mod merging {
-    use crate::merge::merge;
+    use crate::merge::{merge, merge_prefer};
 
     const BASE: &str = "{\"format\":\"ccprj 1\",\"name\":\"P\",\"next_id\":10}
 {\"component\":{\"id\":1,\"designator\":\"J1\",\"x\":0}}
@@ -144,6 +301,22 @@ mod merging {
         assert!(m.text.contains("{\"id\":10,\"designator\":\"D1\"") && m.text.contains("{\"id\":11,\"designator\":\"D2\""), "{}", m.text);
     }
 
+    /// Issue 679.2: each side adds a document under the project's next id. Both stay listed,
+    /// whichever side settles conflicts, and so do pictures, which have no id at all.
+    #[test]
+    fn documents_both_sides_added_stay_listed() {
+        let base = "{\"format\":\"ccprj 1\",\"name\":\"P\",\"next_id\":10}\n{\"sheet\":{\"id\":1,\"path\":\"Main.ccsch\"}}\n";
+        let ours = edit(base, "\"next_id\":10", "\"next_id\":14") + "{\"sheet\":{\"id\":10,\"path\":\"Power.ccsch\"}}\n{\"image\":{\"path\":\"images/a.png\"}}\n";
+        let theirs = edit(base, "\"next_id\":10", "\"next_id\":12") + "{\"sheet\":{\"id\":10,\"path\":\"Sensor.ccsch\"}}\n{\"image\":{\"path\":\"images/b.png\"}}\n";
+        for prefer in [None, Some("ours"), Some("theirs")] {
+            let m = crate::merge::merge_prefer(base, &ours, &theirs, prefer);
+            assert!(m.conflicts.is_empty(), "{prefer:?}: {:?}", m.conflicts);
+            for want in ["Main.ccsch", "Power.ccsch", "Sensor.ccsch", "images/a.png", "images/b.png", "\"next_id\":14"] {
+                assert_eq!(m.text.matches(want).count(), 1, "{prefer:?}: {want} in {}", m.text);
+            }
+        }
+    }
+
     #[test]
     fn deleting_what_the_other_side_changed_conflicts() {
         let ours = BASE.replace("{\"component\":{\"id\":2,\"designator\":\"C1\",\"x\":0}}\n", "");
@@ -151,6 +324,276 @@ mod merging {
         let m = merge(BASE, &ours, &theirs);
         assert_eq!(m.conflicts, ["component 2 (C1) was deleted on our side and changed on theirs"]);
     }
+
+    use coppercraft_model::file::{read_board, write_board};
+    use coppercraft_model::geom::pt;
+    use coppercraft_model::pcb::{Board, Item, Kind, Layer, Net, NetClass, Stripped, Union};
+    use coppercraft_model::Id;
+    use std::collections::BTreeMap;
+
+    /// A board with these nets, and a track by id on each of the nets named.
+    fn board(nets: &[&str], tracks: &[(u64, &str)]) -> Board {
+        let mut b = Board { id: Id(1), name: "B".into(), nets: nets.iter().map(|n| Net { name: n.to_string() }).collect(), ..Default::default() };
+        tracks.iter().for_each(|t| track(&mut b, *t));
+        b
+    }
+
+    fn track(b: &mut Board, (id, net): (u64, &str)) {
+        let net = Some(b.net(net).unwrap());
+        b.items.push(Item { id: Id(id), origin: None, net, kind: Kind::Track { layer: Layer::Copper(0), a: pt(id as i64, 0), b: pt(id as i64, 1000), width: 100 } }.into());
+    }
+
+    fn text(b: &Board) -> String {
+        write_board(b).unwrap()
+    }
+
+    fn net_of(b: &Board) -> BTreeMap<u64, String> {
+        b.items.iter().map(|i| (i.id.0, b.net_name(i.net.unwrap()).unwrap().to_string())).collect()
+    }
+
+    fn net_names(b: &Board) -> Vec<&str> {
+        b.nets.iter().map(|n| n.name.as_str()).collect()
+    }
+
+    fn clean(base: &Board, ours: &Board, theirs: &Board) -> Board {
+        let m = merge(&text(base), &text(ours), &text(theirs));
+        assert!(m.conflicts.is_empty(), "{:?}\n{}", m.conflicts, m.text);
+        read_board(&m.text).unwrap()
+    }
+
+    fn nets(want: &[(u64, &str)]) -> BTreeMap<u64, String> {
+        want.iter().map(|(i, n)| (*i, n.to_string())).collect()
+    }
+
+    #[test]
+    fn a_net_added_on_each_side_keeps_its_own_copper() {
+        let base = board(&["GND", "VCC"], &[(10, "GND"), (11, "VCC")]);
+        let ours = board(&["GND", "VCC", "SCL"], &[(10, "GND"), (11, "VCC"), (12, "SCL")]);
+        let theirs = board(&["GND", "VCC", "SDA", "SCL"], &[(10, "GND"), (11, "VCC"), (13, "SDA"), (14, "SCL")]);
+        // Nothing conflicts, so it does not matter which side is preferred.
+        for prefer in [None, Some("ours"), Some("theirs")] {
+            let m = merge_prefer(&text(&base), &text(&ours), &text(&theirs), prefer);
+            assert!(m.conflicts.is_empty(), "{:?}", m.conflicts);
+            let m = read_board(&m.text).unwrap();
+            assert_eq!(net_names(&m), ["GND", "VCC", "SCL", "SDA"]);
+            assert_eq!(net_of(&m), nets(&[(10, "GND"), (11, "VCC"), (12, "SCL"), (13, "SDA"), (14, "SCL")]));
+        }
+    }
+
+    /// The same track moved to different nets is still a conflict, and either choice is a real net.
+    #[test]
+    fn copper_put_on_two_different_nets_conflicts() {
+        let base = board(&["GND", "VCC"], &[(2, "GND"), (3, "GND")]);
+        let ours = board(&["GND", "VCC", "A"], &[(2, "A"), (3, "GND")]);
+        let theirs = board(&["GND", "VCC", "B"], &[(2, "B"), (3, "GND")]);
+        let m = merge(&text(&base), &text(&ours), &text(&theirs));
+        assert_eq!(m.conflicts, ["item 2 was changed differently on both sides"]);
+        for (side, net) in [("ours", "A"), ("theirs", "B")] {
+            let m = read_board(&merge_prefer(&text(&base), &text(&ours), &text(&theirs), Some(side)).text).unwrap();
+            assert_eq!(net_of(&m), nets(&[(2, net), (3, "GND")]));
+        }
+    }
+
+    /// Two different new files that share a name are not mixed, nor is one dropped.
+    #[test]
+    fn a_file_each_side_added_is_not_merged() {
+        let (ours, theirs) = (text(&board(&["A"], &[(2, "A")])), text(&board(&["B"], &[(2, "B")])));
+        for prefer in [None, Some("ours"), Some("theirs")] {
+            let m = merge_prefer("", &ours, &theirs, prefer);
+            assert!(m.conflicts.len() == 1 && m.conflicts[0].contains("rename its file"), "{:?}", m.conflicts);
+            assert_eq!(m.text, ours);
+        }
+        assert!(merge("", &ours, &ours).conflicts.is_empty());
+    }
+
+    /// Both sides hand out the ids from the base's next one, so a new entry's id may be the other
+    /// side's part: it goes by name. Entries for parts the base has keep their id.
+    #[test]
+    fn a_variant_entry_for_a_new_part_goes_by_name() {
+        let base = "{\"format\":\"ccprj 1\",\"name\":\"P\",\"next_id\":10}\n{\"variant\":{\"name\":\"Lite\",\"not_fitted\":[],\"overrides\":[]}}\n";
+        let ours = edit(base, "\"next_id\":10", "\"next_id\":14");
+        let theirs = edit(&edit(base, "\"next_id\":10", "\"next_id\":12"), "\"not_fitted\":[]", "\"not_fitted\":[{\"part\":\"4\",\"was\":\"R1\"},{\"part\":\"10\",\"was\":\"R20\"}]");
+        let m = merge(base, &ours, &theirs);
+        assert!(m.conflicts.is_empty(), "{:?}", m.conflicts);
+        assert!(m.text.contains("\"not_fitted\":[{\"part\":\"4\",\"was\":\"R1\"},\"R20\"]"), "{}", m.text);
+    }
+
+    /// A sheet item given a new id keeps the ones it had, through a second merge as well, until the
+    /// project is opened: a board can still name the first.
+    #[test]
+    fn a_sheet_item_with_a_new_id_says_which_ids_it_had() {
+        let sheet = |items: &[(u64, &str)]| {
+            let line = |(id, text): &(u64, &str)| format!("{{\"item\":{{\"id\":{id},\"kind\":\"{text}\"}}}}\n");
+            format!("{{\"format\":\"ccsch 1\",\"id\":1}}\n{}", items.iter().map(line).collect::<String>())
+        };
+        let base = sheet(&[(2, "x")]);
+        let once = merge(&base, &sheet(&[(2, "x"), (3, "ours")]), &sheet(&[(2, "x"), (3, "theirs")])).text;
+        assert!(once.contains("{\"item\":{\"id\":4,\"kind\":\"theirs\",\"was\":[3]}}"), "{once}");
+        let twice = merge(&base, &sheet(&[(2, "x"), (3, "ours"), (4, "third")]), &once);
+        assert!(twice.conflicts.is_empty(), "{:?}", twice.conflicts);
+        assert!(twice.text.contains("{\"item\":{\"id\":5,\"kind\":\"theirs\",\"was\":[3,4]}}"), "{}", twice.text);
+    }
+
+    /// Deleting a net moves the number of every net after it.
+    #[test]
+    fn a_deleted_net_does_not_move_the_other_sides_copper() {
+        let base = board(&["GND", "OLD", "VCC"], &[(10, "GND"), (11, "OLD"), (12, "VCC")]);
+        let ours = board(&["GND", "VCC"], &[(10, "GND"), (12, "VCC")]);
+        let theirs = board(&["GND", "OLD", "VCC"], &[(10, "GND"), (11, "OLD"), (12, "VCC"), (13, "VCC")]);
+        for m in [clean(&base, &ours, &theirs), clean(&base, &theirs, &ours)] {
+            assert_eq!(net_names(&m), ["GND", "VCC"]);
+            assert_eq!(net_of(&m), nets(&[(10, "GND"), (12, "VCC"), (13, "VCC")]));
+        }
+        // Copper the other side added on the deleted net keeps the net.
+        let theirs = board(&["GND", "OLD", "VCC"], &[(10, "GND"), (11, "OLD"), (12, "VCC"), (13, "OLD")]);
+        let m = clean(&base, &ours, &theirs);
+        assert_eq!(net_of(&m), nets(&[(10, "GND"), (12, "VCC"), (13, "OLD")]));
+    }
+
+    #[test]
+    fn a_renamed_net_takes_the_other_sides_copper_and_constraints() {
+        let base = board(&["GND", "VCC"], &[(10, "GND"), (11, "VCC")]);
+        let ours = board(&["GND", "+3V3"], &[(10, "GND"), (11, "+3V3")]);
+        let mut theirs = board(&["GND", "VCC"], &[(10, "GND"), (11, "VCC"), (12, "VCC")]);
+        theirs.classes = vec![NetClass { name: "Power".into(), nets: vec!["VCC".into()] }];
+        for m in [clean(&base, &ours, &theirs), clean(&base, &theirs, &ours)] {
+            assert_eq!(net_names(&m), ["GND", "+3V3"]);
+            assert_eq!(net_of(&m), nets(&[(10, "GND"), (11, "+3V3"), (12, "+3V3")]));
+            assert_eq!(m.classes[0].nets, ["+3V3"]);
+        }
+        // Another name on each side is one conflict, on the net.
+        let other = board(&["GND", "VDD"], &[(10, "GND"), (11, "VDD")]);
+        let c = merge(&text(&base), &text(&ours), &text(&other));
+        assert_eq!(c.conflicts, ["net VCC was renamed +3V3 on our side and VDD on theirs"]);
+        assert_eq!(c.text.matches("<<<<<<< ours").count(), 1, "{}", c.text);
+        for (side, name) in [("ours", "+3V3"), ("theirs", "VDD")] {
+            let p = merge_prefer(&text(&base), &text(&ours), &text(&other), Some(side));
+            assert!(p.conflicts.is_empty(), "{:?}", p.conflicts);
+            assert_eq!(net_of(&read_board(&p.text).unwrap()), nets(&[(10, "GND"), (11, name)]));
+        }
+    }
+
+    #[test]
+    fn a_board_that_cannot_be_read_is_not_merged_by_net_number() {
+        let base = text(&board(&["GND"], &[(10, "GND")]));
+        let ours = text(&board(&["GND", "A"], &[(10, "GND")])) + "{\"newer\":{\"id\":5}}\n";
+        let theirs = text(&board(&["GND", "B"], &[(10, "GND"), (11, "B")]));
+        let m = merge(&base, &ours, &theirs);
+        assert!(m.conflicts.len() == 1 && m.conflicts[0].contains("nets were changed"), "{:?}", m.conflicts);
+        assert!(m.text.contains(&ours) && m.text.contains(&theirs));
+    }
+
+    fn off(id: u64, pad: Option<&str>, layer: u8) -> Stripped {
+        Stripped { id: Id(id), pad: pad.map(Into::into), layers: vec![Layer::Copper(layer)] }
+    }
+
+    #[test]
+    fn every_pad_of_a_part_keeps_its_removed_shapes() {
+        let mut base = board(&["GND"], &[]);
+        base.stripped = vec![off(5, Some("1"), 1), off(5, Some("2"), 1), off(5, Some("3"), 1)];
+        let (mut ours, mut theirs) = (base.clone(), base.clone());
+        ours.stripped[0].layers = vec![Layer::Copper(2)];
+        theirs.stripped[1].layers = vec![Layer::Copper(3)];
+        assert_eq!(clean(&base, &ours, &theirs).stripped, [off(5, Some("1"), 2), off(5, Some("2"), 3), off(5, Some("3"), 1)]);
+    }
+
+    /// What refers to an object by id follows it when it gets a new one.
+    #[test]
+    fn unions_and_removed_pads_follow_an_object_that_gets_a_new_id() {
+        let base = board(&["GND"], &[(2, "GND")]);
+        let (mut ours, mut theirs) = (base.clone(), base.clone());
+        track(&mut ours, (10, "GND"));
+        ours.stripped = vec![off(10, None, 1)];
+        theirs.nets.push(Net { name: "VCC".into() });
+        track(&mut theirs, (10, "VCC"));
+        theirs.unions = vec![Union { id: Id(11), members: vec![Id(2), Id(10)] }];
+        theirs.stripped = vec![off(10, None, 2)];
+        let m = clean(&base, &ours, &theirs);
+        assert_eq!(net_of(&m), nets(&[(2, "GND"), (10, "GND"), (12, "VCC")]));
+        assert_eq!(m.unions, [Union { id: Id(11), members: vec![Id(2), Id(12)] }]);
+        assert_eq!(m.stripped, [off(10, None, 1), off(12, None, 2)]);
+    }
+
+    /// One id for two kinds of object is a clash too: a union names either by id alone.
+    #[test]
+    fn objects_of_two_kinds_do_not_share_an_id() {
+        let base = board(&["GND"], &[(2, "GND")]);
+        let (mut ours, mut theirs) = (base.clone(), base.clone());
+        track(&mut ours, (10, "GND"));
+        theirs.unions = vec![Union { id: Id(10), members: vec![Id(2)] }];
+        let m = clean(&base, &ours, &theirs);
+        assert_eq!((m.items[1].id, m.unions[0].id), (Id(10), Id(11)));
+    }
+
+    #[test]
+    fn a_sheet_added_on_each_side_stays() {
+        let base = "{\"format\":\"ccprj 1\",\"name\":\"P\",\"next_id\":10}\n{\"sheet\":{\"id\":1,\"path\":\"Main.ccsch\"}}\n";
+        let add = |id: u64, path: &str, next: u64| edit(base, "\"next_id\":10", &format!("\"next_id\":{next}")) + &format!("{{\"sheet\":{{\"id\":{id},\"path\":\"{path}\"}}}}\n");
+        let m = merge(base, &add(10, "A.ccsch", 14), &add(10, "B.ccsch", 12));
+        assert!(m.conflicts.is_empty(), "{:?}", m.conflicts);
+        assert!(m.text.contains("{\"id\":10,\"path\":\"A.ccsch\"}") && m.text.contains("{\"id\":14,\"path\":\"B.ccsch\"}"), "{}", m.text);
+        // The same file on both sides is one sheet: which one is a question for a person.
+        let m = merge(base, &add(10, "A.ccsch", 14), &add(11, "A.ccsch", 12));
+        assert_eq!(m.conflicts, ["sheet 10 was changed differently on both sides"]);
+    }
+}
+
+fn repo_without_driver(tag: &str) -> (PathBuf, Repo) {
+    let d = scratch(tag);
+    git_cli(&d, &["init", "-q"]);
+    std::fs::create_dir_all(d.join("hw/board")).unwrap();
+    let r = open(&d.join("hw/board")).unwrap();
+    (d, r)
+}
+
+#[test]
+fn a_repository_made_before_the_project_gets_the_merge_driver() {
+    let (d, r) = repo_without_driver("driver-old-repo");
+    r.install_merge_driver().unwrap();
+    assert_eq!(std::fs::read_to_string(d.join("hw/board/.gitattributes")).unwrap(), GITATTRIBUTES);
+    assert!(git_cli(&d, &["config", "merge.coppercraft.driver"]).contains("merge-driver %O %A %B"));
+    assert_eq!(git_cli(&d, &["check-attr", "merge", "hw/board/a.ccpcb"]), "hw/board/a.ccpcb: merge: coppercraft");
+    // Twice is once, and one at the root is enough.
+    let config = std::fs::read_to_string(d.join(".git/config")).unwrap();
+    r.install_merge_driver().unwrap();
+    assert_eq!(std::fs::read_to_string(d.join(".git/config")).unwrap(), config);
+    std::fs::rename(d.join("hw/board/.gitattributes"), d.join(".gitattributes")).unwrap();
+    r.install_merge_driver().unwrap();
+    assert!(!d.join("hw/board/.gitattributes").exists());
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// A pull must not change the project's files first.
+#[test]
+fn a_clone_without_gitattributes_gets_the_merge_driver_outside_the_project() {
+    let (d, r) = repo_without_driver("driver-clone");
+    r.install_driver_here().unwrap();
+    r.install_driver_here().unwrap();
+    assert!(status(&r).is_empty());
+    assert_eq!(std::fs::read_to_string(d.join(".git/info/attributes")).unwrap().matches("*.ccpcb").count(), 1);
+    assert_eq!(git_cli(&d, &["check-attr", "merge", "hw/board/a.ccpcb"]), "hw/board/a.ccpcb: merge: coppercraft");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn a_merge_driver_that_moved_is_found_again_and_another_is_left_alone() {
+    let (d, r) = repo_without_driver("driver-moved");
+    let set = |cmd: &str| git_cli(&d, &["config", "merge.coppercraft.driver", cmd]);
+    let get = || git_cli(&d, &["config", "merge.coppercraft.driver"]);
+    r.install_merge_driver().unwrap();
+    git_cli(&d, &["config", "after.key", "kept"]);
+    let gone = format!("'{}' merge-driver %O %A %B", d.join("gone/coppercraft-cli").display());
+    set(&gone);
+    r.install_merge_driver().unwrap();
+    assert_eq!(get(), driver_command());
+    assert_eq!(git_cli(&d, &["config", "after.key"]), "kept");
+    let here = format!("'{}' merge-driver %O %A %B", std::env::current_exe().unwrap().display());
+    for own in [here.as_str(), "my-merge %O %A %B"] {
+        set(own);
+        r.install_merge_driver().unwrap();
+        assert_eq!(get(), own);
+    }
+    let _ = std::fs::remove_dir_all(&d);
 }
 
 /// A release commits its ignored outputs folder; later revisions keep those files, other
@@ -195,4 +638,22 @@ fn a_fill_that_only_turned_says_so() {
     }
     let changes = diff(&a, &b);
     assert!(changes.len() == 1 && changes[0].summary.contains("rotated"), "{:?}", changes.iter().map(|c| &c.summary).collect::<Vec<_>>());
+}
+
+/// A sheet's header says which of its objects came from a device sheet's file. An object that gets
+/// a new id in the merge keeps its entry, and ours with the old id does not take it over.
+#[test]
+fn what_a_device_sheet_had_follows_an_object_to_its_new_id() {
+    let sheet = |held: &str, item: &str| format!("{{\"format\":\"s\",\"id\":1,\"device_items\":{{{held}}}}}\n{{\"item\":{{\"id\":3}}}}\n{item}");
+    let base = sheet("\"3\":{\"id\":9}", "");
+    let ours = sheet("\"3\":{\"id\":9}", "{\"item\":{\"id\":4,\"text\":\"ours\"}}\n");
+    let theirs = sheet("\"3\":{\"id\":9},\"4\":{\"id\":12}", "{\"item\":{\"id\":4,\"text\":\"theirs\"}}\n");
+    let m = crate::merge::merge(&base, &ours, &theirs);
+    assert!(m.conflicts.is_empty(), "{:?}", m.conflicts);
+    let lines: Vec<serde_json::Value> = m.text.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    let id = |text: &str| lines.iter().find(|l| l["item"]["text"] == text).unwrap()["item"]["id"].to_string();
+    assert_ne!(id("ours"), id("theirs"));
+    let held = &lines[0]["device_items"];
+    assert_eq!((&held["3"]["id"], &held[id("theirs")]["id"]), (&9.into(), &12.into()), "{held}");
+    assert!(held.get(id("ours")).is_none(), "{held}");
 }

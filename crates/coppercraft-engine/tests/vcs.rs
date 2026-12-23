@@ -8,7 +8,7 @@ use std::process::Command;
 
 fn led() -> Session {
     let script: Value = serde_json::from_str(include_str!("../../../examples/led-board/design.json")).unwrap();
-    let mut s = Session::default();
+    let mut s = coppercraft_engine::session();
     s.run_script(&script).unwrap();
     s
 }
@@ -79,7 +79,7 @@ fn git(dir: &Path, args: &[&str]) -> std::process::Output {
 }
 
 fn open(file: &Path) -> Session {
-    let mut s = Session::default();
+    let mut s = coppercraft_engine::session();
     s.run("project.open", json!({"path": file})).unwrap();
     s
 }
@@ -139,4 +139,53 @@ fn net_renames_and_track_widths_read_plainly() {
     let d = summaries(&s.run("vcs.diff", json!({})).unwrap());
     assert_eq!(d, ["net GND renamed to 0V", "GND track on Top Layer width 0.25 to 0.4 mm"]);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// What git would merge `path` with: "coppercraft" once the driver is set up for it.
+fn merge_attr(dir: &Path, path: &str) -> String {
+    let o = git(dir, &["check-attr", "merge", "--", path]);
+    String::from_utf8_lossy(&o.stdout).trim().rsplit(": ").next().unwrap_or_default().to_string()
+}
+
+/// Issue 679.4: a project saved into a folder of a repository that already exists gets the
+/// object merge too, not git's line merge, and the rest of the repository is left alone.
+#[test]
+fn a_project_saved_inside_an_existing_repository_gets_the_merge_driver() {
+    if Command::new("git").arg("--version").output().is_err() {
+        eprintln!("git not installed; skipped");
+        return;
+    }
+    let dir = scratch("existing-repo");
+    assert!(git(&dir, &["init", "-q"]).status.success());
+    std::fs::write(dir.join("README.md"), "firmware and hardware\n").unwrap();
+    assert!(git(&dir, &["add", "."]).status.success() && git(&dir, &["commit", "-q", "-m", "start"]).status.success());
+    let file = dir.join("hw/LED Board.ccprj");
+    let mut s = led();
+    let saved = s.run("project.save", json!({"path": file})).unwrap();
+    assert!(saved["new_repository"].is_null(), "no repository inside a repository: {saved}");
+    assert!(!dir.join("hw/.git").exists());
+    for doc in ["hw/LED Board.ccprj", "hw/LED Board.ccpcb", "hw/Main.ccsch"] {
+        assert_eq!(merge_attr(&dir, doc), "coppercraft", "{doc}");
+    }
+    assert_eq!(merge_attr(&dir, "README.md"), "unspecified");
+    let driver = String::from_utf8_lossy(&git(&dir, &["config", "merge.coppercraft.driver"]).stdout).to_string();
+    assert!(driver.contains("merge-driver %O %A %B"), "{driver}");
+    assert!(std::fs::read_to_string(dir.join("hw/.gitattributes")).unwrap().contains("*.ccpcb merge=coppercraft"), "committed with the project, so other clones know");
+    assert!(!dir.join(".gitattributes").exists(), "only the project's folder");
+    s.run("vcs.commit", json!({"message": "LED board"})).unwrap();
+
+    // A clone made by an older version, or with plain git, has neither: the next save or
+    // revision sets it up, without leaving a file for the pull to trip over.
+    let clone = scratch("existing-clone");
+    assert!(git(&clone, &["clone", "-q", &dir.to_string_lossy(), "."]).status.success());
+    assert!(String::from_utf8_lossy(&git(&clone, &["config", "merge.coppercraft.driver"]).stdout).trim().is_empty());
+    std::fs::remove_file(clone.join("hw/.gitattributes")).unwrap();
+    assert!(git(&clone, &["commit", "-q", "-am", "as an older version left it"]).status.success());
+    let mut c = open(&clone.join("hw/LED Board.ccprj"));
+    nudge(&mut c, "R1", 1);
+    c.run("project.save", json!({})).unwrap();
+    assert_eq!(merge_attr(&clone, "hw/LED Board.ccpcb"), "coppercraft");
+    assert!(String::from_utf8_lossy(&git(&clone, &["config", "merge.coppercraft.driver"]).stdout).contains("merge-driver"));
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&clone);
 }

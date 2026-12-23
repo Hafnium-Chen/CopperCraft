@@ -39,7 +39,7 @@ pub fn listing(b: &pcb::Board) -> Vec<Value> {
     on.chain(b.shelved.iter().filter_map(|it| row(it, "shelved"))).collect()
 }
 
-cmd!(PCB_POUR_LIST, "pcb.pour.list", "Polygon Pours", "List the board's polygon pours in pour order (lower pours are poured first, and later ones keep clear of their copper), each with `id`, `name`, `net`, `layer`, `order`, `state` (\"poured\", \"out of date\", \"empty\" or \"shelved\"), `islands` and `area_mm2`. Shelved pours come last.", edits: false,
+cmd!(PCB_POUR_LIST, "pcb.pour.list", "Polygon Pours", "List the board's polygon pours in pour order (lower pours are poured first, and later ones keep clear of their copper), each with `id`, `name`, `net`, `layer`, `order`, `state` (\"poured\", \"out of date\", \"empty\" or \"shelved\"), `islands` and `area_mm2`. Shelved pours come last.", edits: false, effect: Reads,
     example: json!({"board": 0}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -92,7 +92,7 @@ mod tests {
 
     /// Two pours on the top layer that overlap in the middle: GND poured first, then VIN.
     fn overlapping() -> (Session, u64, u64) {
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("pcb.board.add", json!({"name": "B"})).unwrap();
         s.run("pcb.outline.rect", json!({"a": [0, 0], "b": ["30mm", "20mm"]})).unwrap();
         let mut pour = |net: &str, x0: &str, x1: &str| s.run("pcb.pour.add", json!({"board": 0, "net": net, "layer": "top", "points": [[x0, "2mm"], [x1, "2mm"], [x1, "18mm"], [x0, "18mm"]], "settings": {"remove_islands": false}})).unwrap()["id"].as_u64().unwrap();

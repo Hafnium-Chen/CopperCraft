@@ -76,7 +76,7 @@ fn mm(n: f64) -> f64 {
     (n / 1e3).round() / 1e3
 }
 
-cmd!(SELECT_NET_BY_LAYER, "pcb.tools.select_net_by_layer", "Select Net By Layer", "Select the copper of `net` on one `layer` only (the current layer in the app): its tracks, arcs, fills, regions, pours and free pads there, and its vias that pass through that layer. Returns the `ids` selected.", edits: false,
+cmd!(SELECT_NET_BY_LAYER, "pcb.tools.select_net_by_layer", "Select Net By Layer", "Select the copper of `net` on one `layer` only (the current layer in the app): its tracks, arcs, fills, regions, pours and free pads there, and its vias that pass through that layer. Returns the `ids` selected.", edits: false, effect: Selects,
     example: json!({"board": 0, "net": "GND", "layer": "top"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -146,7 +146,7 @@ fn length_rows(b: &pcb::Board, only: &[String]) -> Vec<Value> {
     out.into_iter().map(|(_, v)| v).collect()
 }
 
-cmd!(NET_LENGTH_REPORT, "pcb.tools.net_length_report", "Net Length Report", "A table of routed length per net, longest first: the total in mm, how much of it runs on each layer, and its tracks, arcs and vias. Only nets with routing are listed; give `nets` to list some of them. The length counts tracks and arcs, not via barrels or pad-to-pad gaps.", edits: false,
+cmd!(NET_LENGTH_REPORT, "pcb.tools.net_length_report", "Net Length Report", "A table of routed length per net, longest first: the total in mm, how much of it runs on each layer, and its tracks, arcs and vias. Only nets with routing are listed; give `nets` to list some of them. The length counts tracks and arcs, not via barrels or pad-to-pad gaps.", edits: false, effect: Reads,
     example: json!({"board": 0}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -240,7 +240,7 @@ mod tests {
     fn usb_led() -> Session {
         let script: Vec<Value> = serde_json::from_str(include_str!("../../../../examples/usb_led_board.json")).unwrap();
         let upto = script.iter().position(|x| x["command"] == "pcb.place.text").unwrap();
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run_script(&json!(script[..upto])).unwrap();
         s
     }

@@ -5,6 +5,8 @@
 #   scripts/bundle-macos.sh            build, bundle, sign, install
 #   NO_INSTALL=1 scripts/bundle-macos.sh   skip the ~/Applications copy
 #   UNIVERSAL=1 scripts/bundle-macos.sh    build for Apple Silicon and Intel
+#   ONLY_OTHER=<file> scripts/bundle-macos.sh  compile for the other processor into <file>, no bundle
+#   UNIVERSAL=1 OTHER_BINARY=<file> scripts/bundle-macos.sh  use that instead of compiling both
 #   RELEASE=1 scripts/bundle-macos.sh      plain app icon, no version stamp
 #   BETA_DATE=2026.12.21 scripts/bundle-macos.sh   dated beta bundle and icon
 #
@@ -59,15 +61,24 @@ if [ -n "${BETA_FEED_URL:-}" ]; then
 fi
 
 target="${CARGO_TARGET_DIR:-$root/target}"
-build=(cargo build --locked --release -p coppercraft -p coppercraft-cli)
-if [ "${UNIVERSAL:-0}" = 1 ]; then
+build=(cargo build --locked --release -p coppercraft)
+if [ "${UNIVERSAL:-0}" = 1 ] || [ -n "${ONLY_OTHER:-}" ]; then
   case "$(uname -m)" in
     x86_64) other=aarch64-apple-darwin ;;
     arm64) other=x86_64-apple-darwin ;;
     *) echo "Universal packaging requires a Mac" >&2; exit 1 ;;
   esac
-  rustup target add "$other"
-  "${build[@]}" --target "$other"
+  other_binary="${OTHER_BINARY:-}"
+  if [ -z "$other_binary" ]; then
+    rustup target add "$other"
+    "${build[@]}" --target "$other"
+    other_binary="$target/$other/release/coppercraft"
+  fi
+  if [ -n "${ONLY_OTHER:-}" ]; then
+    mkdir -p "$(dirname "$ONLY_OTHER")"
+    cp "$other_binary" "$ONLY_OTHER"
+    exit 0
+  fi
 fi
 "${build[@]}"
 app="${BUNDLE_OUTPUT_DIR:-$target}/$bundle_name.app"
@@ -75,19 +86,19 @@ brand="$root/apps/coppercraft/assets/brand"
 
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources/brand/png"
-for executable in coppercraft coppercraft-cli; do
-  if [ "${UNIVERSAL:-0}" = 1 ]; then
-    lipo -create "$target/release/$executable" "$target/$other/release/$executable" \
-      -output "$app/Contents/MacOS/$executable"
-    archs=" $(lipo -archs "$app/Contents/MacOS/$executable") "
-    if [[ "$archs" != *" arm64 "* || "$archs" != *" x86_64 "* ]]; then
-      echo "macOS binary must contain arm64 and x86_64. Found:$archs" >&2
-      exit 1
-    fi
-  else
-    cp "$target/release/$executable" "$app/Contents/MacOS/"
+executable="$app/Contents/MacOS/coppercraft"
+if [ "${UNIVERSAL:-0}" = 1 ]; then
+  lipo -create "$target/release/coppercraft" "$other_binary" -output "$executable"
+  chmod 755 "$executable"
+  archs=" $(lipo -archs "$executable") "
+  if [[ "$archs" != *" arm64 "* || "$archs" != *" x86_64 "* ]]; then
+    echo "macOS binary must contain arm64 and x86_64. Found:$archs" >&2
+    exit 1
   fi
-done
+else
+  cp "$target/release/coppercraft" "$executable"
+fi
+ln -s coppercraft "$app/Contents/MacOS/coppercraft-cli" # the app is the command line by this name
 # Dev builds stamp the build date and time on the app icon so installed
 # copies can be told apart; releases use the committed icon as is.
 stamped=""
@@ -198,7 +209,6 @@ if [ -n "${BETA_FEED_URL:-}" ]; then
 fi
 plutil -lint "$app/Contents/Info.plist" >/dev/null
 
-codesign --force --sign - "$app/Contents/MacOS/coppercraft-cli"
 codesign --force --sign - "$app"
 codesign --verify --strict "$app"
 echo "built $app ($version)"

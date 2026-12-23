@@ -48,7 +48,7 @@ fn export(s: &mut Session, name: &str) -> std::path::PathBuf {
 }
 
 fn import(prj: &std::path::Path) -> Session {
-    let mut back = Session::default();
+    let mut back = coppercraft_engine::session();
     back.run("project.import_altium", json!({"path": prj})).unwrap();
     back
 }
@@ -57,7 +57,7 @@ fn import(prj: &std::path::Path) -> Session {
 fn free_pads_go_to_altium_and_back() {
     let script: Value = serde_json::from_str(include_str!("../../../examples/usb_led_board.json")).unwrap();
     let steps: Vec<Value> = script.as_array().unwrap().iter().filter(|s| !matches!(s["command"].as_str(), Some("project.save" | "project.add_template" | "outjob.run"))).cloned().collect();
-    let mut s = Session::default();
+    let mut s = coppercraft_engine::session();
     s.run_script(&Value::Array(steps)).unwrap();
     // An SMD test point on the bottom on GND, a plated mounting pad on VBUS, a turned
     // rectangle with no net and a row of three numbered test points.

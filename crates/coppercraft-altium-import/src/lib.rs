@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 
 pub mod impedance;
 pub mod library;
+mod part_type;
 mod pcb;
 mod pictures;
 pub mod writeback;
@@ -34,7 +35,11 @@ pub enum Error {
     Reimport(String),
     #[error("board {0} was imported by an older CopperCraft, and writing it back could move bottom-side courtyards between Mechanical 15 and 16 in the Altium file; import it again first (nothing was written)")]
     ReimportBoard(String),
-    #[error("board {board} has {now} copper layers and {file} has {was}: writing back keeps the original's layer stack, so copper would land on the wrong layers (nothing was written); set the board back to {was} copper layers (pcb.stackup), or to keep {now} write new Altium files instead: save the project (project.save), open it again (project.open) and run export.altium without `source`")]
+    #[error("board {0} was imported by an older CopperCraft, which read its slotted holes that run across their pads a quarter turn out, and writing it back would turn those pads in the Altium file; import it again first (nothing was written)")]
+    ReimportSlots(String),
+    #[error("board {0} was imported by an older CopperCraft, which did not read the Altium file's component classes, so writing back the component classes made here would delete the file's own; import it again first, or delete the ones made here (pcb.component_class.delete) to keep the file's as they are (nothing was written)")]
+    ReimportClasses(String),
+    #[error("board {board} has {now} copper layers and {file} has {was}: writing back keeps the original's copper layers, so copper would land on the wrong layers (nothing was written); set the board back to {was} copper layers (pcb.stackup), or to keep {now} write new Altium files instead: save the project (project.save), open it again (project.open) and run export.altium without `source`")]
     LayerCount { board: String, now: usize, file: String, was: usize },
 }
 
@@ -43,6 +48,8 @@ pub enum Error {
 pub struct Imported {
     pub project: Project,
     pub warnings: Vec<String>,
+    /// Things worth knowing about the import that need no action.
+    pub info: Vec<String>,
 }
 
 pub(crate) fn origin(file: &str, stream: &str, index: usize) -> Option<Origin> {
@@ -60,12 +67,14 @@ fn ext(p: &Path) -> String {
 /// Import a `.PrjPcb` (with every SchDoc and PcbDoc it lists) or a single `.SchDoc`/`.PcbDoc`.
 pub fn import(path: &Path) -> Result<Imported, Error> {
     let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "Imported".into());
-    let mut out = Imported { project: Project::new(&stem), warnings: vec![] };
+    let mut out = Imported { project: Project::new(&stem), ..Imported::default() };
+    let mut unique_ids = std::collections::BTreeMap::new();
     let docs: Vec<PathBuf> = match ext(path).as_str() {
         "prjpcb" => {
             let text = std::fs::read(path).map_err(|e| Error::Read { path: path.display().to_string(), msg: e.to_string() })?;
             let prj = prj::Prj::parse(&String::from_utf8_lossy(&text));
             prj.apply(&mut out.project);
+            unique_ids = prj.unique_ids();
             out.warnings.extend(prj.scope_warning(&out.project));
             out.warnings.extend(prj.alternate_warning(&out.project));
             let dir = path.parent().unwrap_or(Path::new("."));
@@ -107,6 +116,10 @@ pub fn import(path: &Path) -> Result<Imported, Error> {
             let m = std::time::Instant::now();
             spent[2] += m - t;
             let b = board(&mut out.project, &doc, &name, &mut out.warnings);
+            match pcb::planes_filled(&b) {
+                0 => {}
+                n => out.info.push(format!("{name}: {n} internal plane{} filled from the plane rules (Altium stores no fill for planes)", if n == 1 { " was" } else { "s were" })),
+            }
             out.project.boards.push(b.into());
             spent[3] += m.elapsed();
         }
@@ -115,9 +128,15 @@ pub fn import(path: &Path) -> Result<Imported, Error> {
     special.dedup();
     if !special.is_empty() {
         let more = if special.len() > 10 { format!(" and {} more", special.len() - 10) } else { String::new() };
-        out.warnings.push(format!("{}{more}: Altium gives these parts a special type (such as No BOM or Net Tie), which CopperCraft does not read yet. They were imported as Standard, so they will be in the BOM; check them in Altium and set each one's Type in Properties", special[..special.len().min(10)].join(", ")));
+        out.warnings.push(format!("{}{more}: Altium gives these parts a special type whose number CopperCraft does not know. They were imported as Standard, so they will be in the BOM; check them in Altium and set each one's Type in Properties", special[..special.len().min(10)].join(", ")));
     }
     let unsure: Vec<String> = out.project.boards.iter_mut().flat_map(|b| params_from_schematic(&out.project.sheets, b)).collect();
+    // Each board part says which schematic part it is, as Update PCB would have it.
+    let sheets = out.project.clone();
+    let design = coppercraft_connect::channels::parts(&sheets);
+    out.project.boards.iter_mut().for_each(|b| coppercraft_connect::channels::key_board(&design, b));
+    let unmatched = coppercraft_connect::variants::resolve(&mut out.project, &unique_ids);
+    out.warnings.extend(unmatched.into_iter().map(|(v, n)| format!("variant {v} names {n}, which is no part of the design: that entry is kept and applies to nothing")));
     if !unsure.is_empty() {
         let more = if unsure.len() > 10 { format!(" and {} more", unsure.len() - 10) } else { String::new() };
         out.warnings.push(format!("{}{more} could be more than one schematic part, so the parameters those parts do not agree on (in brackets) were not copied: give each schematic part its own designator and import again", unsure[..unsure.len().min(10)].join(", ")));
@@ -168,6 +187,11 @@ pub(crate) fn params_from_schematic(sheets: &[Shared<Sheet>], board: &mut Board)
             if !p.name.starts_with('_') && !names.iter().any(|n| n.eq_ignore_ascii_case(&p.name)) {
                 names.push(&p.name);
             }
+        }
+        // The board part has its schematic part's Type too, where the PcbDoc does not say it.
+        let kind = found[0].attrs.kind;
+        if kind != Default::default() && c.kind().is_none() && found.iter().all(|f| f.attrs.kind == kind) {
+            c.params.push(Param { name: coppercraft_model::pcb::COMPONENT_KIND.into(), value: kind.label().into() });
         }
         let mut differ = vec![];
         for name in names {
@@ -240,7 +264,7 @@ mod channel_params_tests {
     }
 
     fn board_part(designator: &str, unique_id: &str) -> Placed {
-        Placed { id: Id(0), origin: None, designator: designator.into(), placement: Default::default(), footprint: Footprint { name: String::new(), description: String::new(), items: vec![], bodies: vec![] }, params: vec![], unique_id: unique_id.into(), locked: false }
+        Placed { part: Default::default(), id: Id(0), origin: None, designator: designator.into(), placement: Default::default(), footprint: Footprint { name: String::new(), description: String::new(), items: vec![], bodies: vec![] }, params: vec![], unique_id: unique_id.into(), locked: false }
     }
 
     #[test]
@@ -255,6 +279,22 @@ mod channel_params_tests {
         assert_eq!(mpn, [Some("one"), Some("one"), None, None]);
         assert!(board.components.iter().all(|c| param(&c.params, "_Comment").is_none()));
         assert_eq!(unsure, ["R7 (MPN)"]);
+    }
+
+    /// Each imported board part is keyed by its schematic part: by Altium's unique id when one
+    /// part has it, else by designator, and not at all when neither says which.
+    #[test]
+    fn board_parts_are_keyed_by_unique_id_then_designator() {
+        let mut items = [sheet_part("R1", "AAAAAAAA", ""), sheet_part("R7", "BBBBBBBB", "")];
+        (items[0].id, items[1].id) = (Id(11), Id(12));
+        let mut project = coppercraft_model::Project::new("P");
+        project.sheets.push(Sheet { items: items.into_iter().map(Into::into).collect(), ..Default::default() }.into());
+        let mut board = Board::default();
+        for (d, u) in [("R9", "\\SYM\\AAAAAAAA"), ("R7", "\\UNKNOWN"), ("R8", "")] {
+            board.components.push(board_part(d, u).into());
+        }
+        coppercraft_connect::channels::key_board(&coppercraft_connect::channels::parts(&project), &mut board);
+        assert_eq!(board.components.iter().map(|c| c.part.as_str()).collect::<Vec<_>>(), ["11", "12", ""]);
     }
 
     #[test]

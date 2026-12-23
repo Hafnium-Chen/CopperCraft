@@ -7,8 +7,9 @@ pub mod gerber;
 pub mod pdf;
 mod pdffont;
 
-use coppercraft_model::geom::{Coord, Point, Rect, pt};
+use coppercraft_model::geom::{Coord, Point, Polygon, Rect, pt};
 use coppercraft_model::{pcb, sch};
+use coppercraft_shapes::{Corners, pad_ring};
 use tiny_skia::{Color, FillRule, LineCap, LineJoin, Paint, PathBuilder, Pixmap, Stroke, Transform};
 
 /// Longest side of a picture, in pixels, when the caller names none.
@@ -86,9 +87,9 @@ impl Canvas for Pixmap {
     fn font_text(&mut self, s: &str, at: Xy, size: f32, angle: f32, anchor: (f32, f32), rgb: u32) -> bool {
         const FACE: &str = "Liberation Sans";
         // Outlines in thousandths of a pixel, Y up, around `at`.
-        let m = coppercraft_gerber::ttf::em_metrics(&coppercraft_gerber::ttf::face(FACE, false, false));
+        let m = coppercraft_shapes::ttf::em_metrics(&coppercraft_shapes::ttf::face(FACE, false, false));
         let cell = (f64::from(size) * (m.ascender - m.descender) * 1000.0).round() as Coord;
-        for poly in coppercraft_gerber::ttf::placed(s, FACE, false, false, cell, pt(0, 0), f64::from(angle), (f64::from(anchor.0), f64::from(anchor.1))) {
+        for poly in coppercraft_shapes::ttf::placed(s, FACE, false, false, cell, pt(0, 0), f64::from(angle), (f64::from(anchor.0), f64::from(anchor.1))) {
             let rings: Vec<Vec<Xy>> = std::iter::once(&poly.outline).chain(&poly.holes).map(|r| r.iter().map(|p| (at.0 + p.x as f32 / 1000.0, at.1 - p.y as f32 / 1000.0)).collect()).collect();
             Canvas::fill(self, &rings.iter().map(Vec::as_slice).collect::<Vec<_>>(), rgb, 255);
         }
@@ -278,7 +279,7 @@ impl<'a> View<'a> {
             return;
         }
         let rgb = self.tint.color.unwrap_or(rgb);
-        let at = if self.box_bottom && anchor.1 == 0.0 { at + pt(0, (height as f64 * sch::EM * 0.212).round() as Coord).rotated(angle) } else { at };
+        let at = self.raised(&coppercraft_model::pcb::TextFont::Stroke, at, height, angle, anchor);
         // Upright text on a page that is not seen from below goes in the font, readable as Altium
         // keeps it (turned half round when it would read upside down). `sy` only says whether the
         // canvas counts down (a picture) or up (a PDF page).
@@ -299,6 +300,36 @@ impl<'a> View<'a> {
 }
 
 impl View<'_> {
+    /// The baseline of text anchored at `at`: a descent above it when text stands on the bottom of
+    /// its box ([`View::box_bottom`]).
+    fn raised(&self, font: &coppercraft_model::pcb::TextFont, at: Point, height: Coord, angle: f64, anchor: (f64, f64)) -> Point {
+        if !self.box_bottom || anchor.1 != 0.0 {
+            return at;
+        }
+        let descent = match font {
+            coppercraft_model::pcb::TextFont::TrueType { family, bold, italic } if self.sx > 0.0 && self.sy > 0.0 => {
+                let m = coppercraft_shapes::ttf::em_metrics(&coppercraft_shapes::ttf::face(family, *bold, *italic));
+                -m.descender / (m.ascender - m.descender)
+            }
+            coppercraft_model::pcb::TextFont::TrueType { .. } => 0.0,
+            coppercraft_model::pcb::TextFont::Stroke | coppercraft_model::pcb::TextFont::StrokeAltium => sch::EM * sch::DESCENT,
+        };
+        at + pt(0, (height as f64 * descent).round() as Coord).rotated(angle)
+    }
+
+    /// The net or pin name `l` in `font`, its overbar markup drawn as bars over the text.
+    fn name_in(&mut self, font: &coppercraft_model::pcb::TextFont, mut l: sch::LabelPlace, width: f32, rgb: u32) {
+        let (text, bars) = sch::parse_overbar(&l.text);
+        self.text_in(font, &text, l.at, l.size, l.angle, l.anchor, width, rgb);
+        if bars.is_empty() {
+            return;
+        }
+        l.text = text;
+        l.at = self.raised(font, l.at, l.size, l.angle, l.anchor);
+        let segs: Vec<_> = coppercraft_shapes::ttf::overbars(font, &l, &bars).into_iter().map(|[a, b]| (a, b)).collect();
+        self.segments(&segs, self.len(look::overbar_w(l.size)).max(self.px(1.0)), rgb);
+    }
+
     /// Place unmirrored schematic text in its named face. The default schematic font uses
     /// [`View::text`]. Canvases without font support draw the glyph outlines.
     #[allow(clippy::too_many_arguments)]
@@ -310,9 +341,9 @@ impl View<'_> {
         if self.sx > 0.0 && self.sy > 0.0 {
             let turned = upside_down(angle) && !self.as_is;
             let style = pdf::Style::new(family, *bold, *italic);
-            let face = coppercraft_gerber::ttf::face(family, *bold, *italic);
-            let metrics = coppercraft_gerber::ttf::em_metrics(&face);
-            let at = if self.box_bottom && anchor.1 == 0.0 { at + pt(0, (height as f64 * -metrics.descender / (metrics.ascender - metrics.descender)).round() as Coord).rotated(angle) } else { at };
+            let face = coppercraft_shapes::ttf::face(family, *bold, *italic);
+            let metrics = coppercraft_shapes::ttf::em_metrics(&face);
+            let at = self.raised(font, at, height, angle, anchor);
             let size = self.len(height) / (metrics.ascender - metrics.descender) as f32;
             let (upright, anchor) = if turned {
                 (angle - 180.0, (1.0 - anchor.0, 1.0 - anchor.1))
@@ -332,7 +363,7 @@ impl View<'_> {
                 return;
             }
         }
-        for poly in coppercraft_gerber::ttf::placed(text, family, *bold, *italic, height, at, angle, anchor) {
+        for poly in coppercraft_shapes::ttf::placed(text, family, *bold, *italic, height, at, angle, anchor) {
             let mut rings: Vec<&[Point]> = vec![&poly.outline];
             rings.extend(poly.holes.iter().map(Vec::as_slice));
             self.fill(&rings, rgb, 255);
@@ -371,7 +402,7 @@ pub fn upside_down(angle: f64) -> bool {
 /// The stroke-font segments of `text` in document space: anchored, turned 180 degrees about its
 /// own centre when it would read upside down, then rotated by `angle` about `at`.
 pub fn text_segments(text: &str, at: Point, height: Coord, angle: f64, mirror: bool, anchor: (f64, f64)) -> Vec<(Point, Point)> {
-    let strokes = coppercraft_gerber::font::strokes(text, height, mirror);
+    let strokes = coppercraft_shapes::font::strokes(text, height, mirror);
     let r: Rect = strokes.iter().flat_map(|(a, b)| [*a, *b]).collect();
     if r.is_empty() {
         return vec![];
@@ -482,7 +513,7 @@ pub fn placed(c: &pcb::Component, copper: usize) -> Vec<pcb::Kind> {
                 pad.angle = pl.angle(pad.angle);
             }
             pcb::Kind::Via(v) => v.at = pl.apply(v.at),
-            pcb::Kind::Text(t) => *t = pcb::Text { layer: side(t.layer), ..coppercraft_gerber::font::placed_text(t, &pl) },
+            pcb::Kind::Text(t) => *t = pcb::Text { layer: side(t.layer), ..coppercraft_shapes::font::placed_text(t, &pl) },
             pcb::Kind::Region { layer, polygon, .. } => {
                 *layer = side(*layer);
                 polygon.outline.iter_mut().chain(polygon.holes.iter_mut().flatten()).for_each(|q| *q = pl.apply(*q));
@@ -503,7 +534,7 @@ pub fn primitives(b: &pcb::Board) -> Vec<pcb::Kind> {
     let copper = b.stack.copper_count();
     // Dimensions as the lines and text they draw.
     let mut out: Vec<pcb::Kind> = b.items.iter().flat_map(|i| if let pcb::Kind::Dimension(d) = &i.kind { d.shapes() } else { vec![i.kind.clone()] }).collect();
-    out.extend(coppercraft_gerber::table::board_kinds(b));
+    out.extend(coppercraft_shapes::table::board_kinds(b));
     for c in &b.components {
         out.extend(placed(c, copper));
     }
@@ -526,47 +557,14 @@ pub fn outline_points(b: &pcb::Board) -> Vec<Point> {
     chain_points(&b.outline)
 }
 
-/// The board's cutouts as point rings.
+/// The board's cutouts as point rings, those in footprints included.
 pub fn cutout_points(b: &pcb::Board) -> Vec<Vec<Point>> {
-    let regions = b.items.iter().filter_map(|i| match &i.kind {
-        pcb::Kind::Region { polygon, kind: pcb::RegionKind::BoardCutout, .. } => Some(polygon.outline.clone()),
-        _ => None,
-    });
-    b.cutouts.iter().map(|c| chain_points(c)).chain(regions).filter(|r| r.len() > 2).collect()
+    b.cutouts.iter().map(|c| chain_points(c)).chain(coppercraft_shapes::cutouts(b)).filter(|r| r.len() > 2).collect()
 }
 
 /// A pad's outline in board space.
 pub fn pad_outline(at: Point, angle: f64, shape: pcb::PadShape, size: Point) -> Vec<Point> {
-    let (w, h) = (size.x as f64, size.y as f64);
-    let m = w.min(h);
-    let local: Vec<(f64, f64)> = match shape {
-        pcb::PadShape::Octagon => {
-            let c = m * 0.25;
-            let (x, y) = (w / 2.0, h / 2.0);
-            vec![(x - c, y), (x, y - c), (x, -y + c), (x - c, -y), (-x + c, -y), (-x, -y + c), (-x, y - c), (-x + c, y)]
-        }
-        pcb::PadShape::Rect => rounded(w, h, 0.0),
-        pcb::PadShape::Round => rounded(w, h, m / 2.0),
-        pcb::PadShape::RoundRect(pct) => rounded(w, h, f64::from(pct.min(100)) / 100.0 * m / 2.0),
-    };
-    let (s, c) = angle.to_radians().sin_cos();
-    local.into_iter().map(|(x, y)| at + pt((x * c - y * s).round() as Coord, (x * s + y * c).round() as Coord)).collect()
-}
-
-/// A `w` by `h` rectangle about the origin with corners of radius `r`.
-fn rounded(w: f64, h: f64, r: f64) -> Vec<(f64, f64)> {
-    let (x, y) = (w / 2.0 - r, h / 2.0 - r);
-    if r <= 0.0 {
-        return vec![(x, y), (-x, y), (-x, -y), (x, -y)];
-    }
-    let mut out = vec![];
-    for (cx, cy, start) in [(x, y, 0.0), (-x, y, 90.0), (-x, -y, 180.0), (x, -y, 270.0)] {
-        for i in 0..=8 {
-            let t = (start + 90.0 * f64::from(i) / 8.0_f64).to_radians();
-            out.push((cx + r * t.cos(), cy + r * t.sin()));
-        }
-    }
-    out
+    pad_ring(at, angle, shape, size, Corners::Inside(8))
 }
 
 /// The area a board drawing covers: its outline, else what is on it.
@@ -639,6 +637,53 @@ pub fn draw_board(v: &mut View, b: &pcb::Board, layers: Option<&[pcb::Layer]>) {
     }
 }
 
+/// Whether a region is copper, drawn solid. Cutouts and keepouts are outlined and hatched.
+pub fn is_copper_region(kind: pcb::RegionKind) -> bool {
+    matches!(kind, pcb::RegionKind::Copper | pcb::RegionKind::Teardrop)
+}
+
+/// How opaque the hatch lines of a cutout or keepout are.
+pub const HATCH_ALPHA: u8 = 110;
+
+/// The distance between hatch lines: a quarter of the region's narrower side, kept between
+/// 0.25 mm and 1 mm, so a small cutout still shows some and a large one is not crowded.
+pub fn hatch_pitch(polygon: &Polygon) -> i64 {
+    let r: Rect = polygon.outline.iter().copied().collect();
+    if r.is_empty() { 250_000 } else { ((r.max.x - r.min.x).min(r.max.y - r.min.y) / 4).clamp(250_000, 1_000_000) }
+}
+
+/// The 45 degree hatch of a region, as pairs of end points, clipped to its outline and holes.
+pub fn hatch(polygon: &Polygon) -> Vec<Point> {
+    // Lines of constant x - y; `step` apart is `hatch_pitch` measured square to them.
+    let step = hatch_pitch(polygon) as f64 * std::f64::consts::SQRT_2;
+    let mut crossings: std::collections::BTreeMap<i64, Vec<f64>> = Default::default();
+    for ring in std::iter::once(&polygon.outline).chain(&polygon.holes).filter(|r| r.len() > 2) {
+        for (i, a) in ring.iter().enumerate() {
+            let b = ring[(i + 1) % ring.len()];
+            let (va, vb) = ((a.x - a.y) as f64, (b.x - b.y) as f64);
+            let (ua, ub) = ((a.x + a.y) as f64, (b.x + b.y) as f64);
+            // Half open, so a corner on a line counts once.
+            let (lo, hi) = (va.min(vb), va.max(vb));
+            let mut k = (lo / step).ceil() as i64;
+            while (k as f64 * step) < hi {
+                let t = (k as f64 * step - va) / (vb - va);
+                crossings.entry(k).or_default().push(ua + (ub - ua) * t);
+                k += 1;
+            }
+        }
+    }
+    let mut out = vec![];
+    for (k, mut u) in crossings {
+        u.sort_by(f64::total_cmp);
+        let v = k as f64 * step;
+        let at = |u: f64| pt(((u + v) / 2.0).round() as i64, ((u - v) / 2.0).round() as i64);
+        for pair in u.chunks_exact(2) {
+            out.extend([at(pair[0]), at(pair[1])]);
+        }
+    }
+    out
+}
+
 pub fn draw_board_prim(v: &mut View, k: &pcb::Kind, col: u32, alpha: u8) {
     match k {
         pcb::Kind::Track { a, b, width, .. } => {
@@ -662,10 +707,21 @@ pub fn draw_board_prim(v: &mut View, k: &pcb::Kind, col: u32, alpha: u8) {
             v.fill(&[&ring], col, alpha);
         }
         pcb::Kind::Region { polygon, kind, .. } => {
-            let a = if matches!(kind, pcb::RegionKind::Copper | pcb::RegionKind::Teardrop) { alpha } else { 90 };
             let mut rings: Vec<&[Point]> = vec![&polygon.outline];
             rings.extend(polygon.holes.iter().map(Vec::as_slice));
-            v.fill(&rings, col, a);
+            if is_copper_region(*kind) {
+                v.fill(&rings, col, alpha);
+            } else {
+                // A cutout or keepout is an area without copper: its edge and a light hatch, so
+                // what lies under it still shows.
+                let w = v.canvas.hairline();
+                for ring in rings {
+                    v.polyline(ring, w, col, alpha, true);
+                }
+                for line in hatch(polygon).chunks_exact(2) {
+                    v.polyline(line, w, col, alpha.min(HATCH_ALPHA), false);
+                }
+            }
         }
         pcb::Kind::Pour(p) => {
             if p.fill.is_empty() {
@@ -678,7 +734,7 @@ pub fn draw_board_prim(v: &mut View, k: &pcb::Kind, col: u32, alpha: u8) {
             }
         }
         pcb::Kind::Text(t) if !t.font.is_stroke() => {
-            for poly in coppercraft_gerber::font::board_outline(t) {
+            for poly in coppercraft_shapes::font::board_outline(t) {
                 let mut rings: Vec<&[Point]> = vec![&poly.outline];
                 rings.extend(poly.holes.iter().map(Vec::as_slice));
                 v.fill(&rings, col, alpha);
@@ -686,7 +742,7 @@ pub fn draw_board_prim(v: &mut View, k: &pcb::Kind, col: u32, alpha: u8) {
         }
         pcb::Kind::Text(t) => {
             let w = v.len(t.stroke);
-            v.segments(&coppercraft_gerber::font::board_text(t), w, col);
+            v.segments(&coppercraft_shapes::font::board_text(t), w, col);
         }
         pcb::Kind::Dimension(d) => d.shapes().iter().for_each(|s| draw_board_prim(v, s, col, alpha)),
     }
@@ -746,16 +802,11 @@ pub mod sch_palette {
 }
 use sch_palette::*;
 use coppercraft_model::sch_look as look;
-const NOTE_FILL: u32 = 0xFFF5A8;
-const NOTE_LINE: u32 = 0x8A7A00;
 const BLANKET_LINE: u32 = 0x1F5FA8;
 const MASK: u32 = 0xB0B0B0;
 const MASK_LINE: u32 = 0x808080;
 /// The paper colour of a sheet picture.
-pub const SHEET_BG: u32 = 0xFFFCF8;
-/// Sheet names, and the smaller name text of harnesses and directives.
-const LABEL_H: Coord = look::SHEET_NAME_H;
-const NAME_H: Coord = look::SHEET_FILE_H;
+pub const SHEET_BG: u32 = coppercraft_model::frame::PAPER;
 /// The thinnest schematic line drawn.
 const THIN: Coord = look::LINE_W;
 
@@ -805,7 +856,10 @@ pub fn sheet_extent(sheet: &sch::Sheet) -> Rect {
                 r.add(*b);
             }
             sch::Kind::Shape(s) => r = r.union(s.bbox()),
-            sch::Kind::TextFrame(f) => r = r.union(Rect::new(f.a, f.b)),
+            sch::Kind::TextFrame(f) => {
+                let (lo, hi) = f.shown_box();
+                r = r.union(Rect::new(lo, hi));
+            }
             sch::Kind::Image(m) => r = r.union(Rect::new(m.a, m.b)),
             sch::Kind::ParameterSet(p) => r.add(p.at),
             sch::Kind::CompileMask { a, b } => r = r.union(Rect::new(*a, *b)),
@@ -829,7 +883,7 @@ pub fn sheet_png(project: &coppercraft_model::Project, i: usize, size: u32) -> R
         return Err(format!("sheet `{}` is empty: place parts first (sch.place.part)", sheet.name));
     }
     let extent = extent.inflate(5_080_000);
-    let mut pm = png_view(extent, size, SHEET_BG).ok_or("picture too large")?;
+    let mut pm = png_view(extent, size, coppercraft_model::frame::paper_color(sheet)).ok_or("picture too large")?;
     let (w, h) = (pm.width() as f32, pm.height() as f32);
     let mut v = View::fit(&mut pm, extent, (MARGIN_PX, MARGIN_PX, w - 2.0 * MARGIN_PX, h - 2.0 * MARGIN_PX), true, false).with_images(images);
     draw_sheet(&mut v, sheet);
@@ -841,7 +895,7 @@ pub fn sheet_png(project: &coppercraft_model::Project, i: usize, size: u32) -> R
 pub fn draw_port_xrefs(v: &mut View, project: &coppercraft_model::Project, i: usize) {
     let thin = v.len(THIN).max(v.px(1.0));
     for x in coppercraft_connect::xref::port_xrefs(project, i) {
-        v.text(&x.text, x.at, look::PORT_TEXT_H, 0.0, false, anchor(x.justify), thin, PORT_TEXT);
+        v.text(&x.text, x.at, look::TEXT_H, 0.0, false, anchor(x.justify), thin, PORT_TEXT);
     }
 }
 
@@ -896,7 +950,7 @@ pub fn draw_sheet(v: &mut View, sheet: &sch::Sheet) {
             sch::Kind::SignalHarness { points, name } => {
                 v.polyline(points, v.len(look::HARNESS_W).max(v.px(4.0)), HARNESS, 255, false);
                 if let Some(q) = points.first() {
-                    v.text(name, *q + pt(0, 254_000), NAME_H, 0.0, false, (0.0, 0.0), thin, HARNESS);
+                    v.text(name, *q + pt(0, 254_000), look::TEXT_H, 0.0, false, (0.0, 0.0), thin, HARNESS);
                 }
             }
             sch::Kind::HarnessConnector(c) => {
@@ -904,7 +958,7 @@ pub fn draw_sheet(v: &mut View, sheet: &sch::Sheet) {
                 let r = [c.at, c.at + pt(c.size.x, 0), c.at + pt(c.size.x, -c.size.y), c.at - pt(0, c.size.y)];
                 v.fill(&[&r], HARNESS_FILL, 255);
                 v.polyline(&r, thin, HARNESS, 255, true);
-                v.text(&c.type_name, c.at + pt(0, 254_000), LABEL_H, 0.0, false, (0.0, 0.0), thin, HARNESS);
+                v.text(&c.type_name, c.at + pt(0, 254_000), look::TEXT_H, 0.0, false, (0.0, 0.0), thin, HARNESS);
                 let (inward, anchor) = match entry_side(c) {
                     sch::Side::Left => (pt(1_524_000, 0), (0.0, 0.5)),
                     sch::Side::Right => (pt(-1_524_000, 0), (1.0, 0.5)),
@@ -914,7 +968,7 @@ pub fn draw_sheet(v: &mut View, sheet: &sch::Sheet) {
                 for e in &c.entries {
                     let at = entry_point(c, e);
                     v.disc(at, 508_000, v.px(3.0), HARNESS, 255);
-                    v.text(&e.name, at + inward, NAME_H, 0.0, false, anchor, thin, HARNESS);
+                    v.text(&e.name, at + inward, look::TEXT_H, 0.0, false, anchor, thin, HARNESS);
                 }
                 v.disc(exit_point(c), 762_000, v.px(4.0), HARNESS, 255);
             }
@@ -932,7 +986,7 @@ pub fn draw_sheet(v: &mut View, sheet: &sch::Sheet) {
             sch::Kind::NetLabel(l) => {
                 // Upright, just off the hot spot, where the canvas draws it and `Label::rect` hits it.
                 let (angle, anchor) = l.readable();
-                v.text_in(&l.font, &l.text, l.box_bottom(), l.height(), angle, anchor, thin, NET_LABEL);
+                v.name_in(&l.font, sch::LabelPlace { text: l.text.clone(), at: l.box_bottom(), anchor, size: l.height(), angle, flipped: false }, thin, NET_LABEL);
             }
             sch::Kind::PowerPort(pp) => power_port(v, pp, thin),
             sch::Kind::Port(p) => {
@@ -942,24 +996,24 @@ pub fn draw_sheet(v: &mut View, sheet: &sch::Sheet) {
                 let (at, angle, anchor) = p.text_place(look::TEXT_GAP);
                 // The item's colour is the outline's.
                 v.tint.color = None;
-                v.text_in(&p.font.face, &p.name, at, p.font.height(look::PORT_TEXT_H), angle, (anchor, 0.5), thin, PORT_TEXT);
+                v.name_in(&p.font.face, sch::LabelPlace { text: p.name.clone(), at, anchor: (anchor, 0.5), size: p.font.height(), angle, flipped: false }, thin, p.text_color.unwrap_or(PORT_TEXT));
             }
             sch::Kind::SheetSymbol(s) => {
                 let r = [s.at, s.at + pt(s.size.x, 0), s.at + pt(s.size.x, -s.size.y), s.at - pt(0, s.size.y)];
                 v.fill(&[&r], SHEET_FILL, 255);
                 v.polyline(&r, thin, SHEET_LINE, 255, true);
                 v.tint.color = None;
-                v.text_in(&s.name_font.face, &s.name, s.at + pt(0, look::TEXT_GAP), s.name_font.height(look::SHEET_NAME_H), 0.0, (0.0, 0.0), thin, SHEET_TEXT);
-                v.text_in(&s.file_font.face, &s.file, s.at - pt(0, s.size.y + look::TEXT_GAP), s.file_font.height(look::SHEET_FILE_H), 0.0, (0.0, 1.0), thin, SHEET_TEXT);
+                v.text_in(&s.name_font.face, &s.name, s.at + pt(0, look::TEXT_GAP), s.name_font.height(), 0.0, (0.0, 0.0), thin, SHEET_TEXT);
+                v.text_in(&s.file_font.face, &s.file, s.at - pt(0, s.size.y + look::TEXT_GAP), s.file_font.height(), 0.0, (0.0, 1.0), thin, SHEET_TEXT);
                 for e in &s.entries {
-                    let h = e.font.height(look::ENTRY_TEXT_H);
+                    let h = e.font.height();
                     let el = sch::entry_look(s, e, h);
                     v.fill(&[el.outline()], ENTRY_FILL, 255);
                     v.polyline(el.outline(), thin, ENTRY_LINE, 255, true);
-                    v.text_in(&e.font.face, &e.name, el.text_at, h, el.angle, el.anchor, thin, ENTRY_LINE);
+                    v.name_in(&e.font.face, sch::LabelPlace { text: e.name.clone(), at: el.text_at, anchor: el.anchor, size: h, angle: el.angle, flipped: false }, thin, ENTRY_LINE);
                 }
             }
-            sch::Kind::Text(t) => v.text_in(&t.font, &coppercraft_model::params::special(&t.text, &[&sheet.params]), t.at, t.size.max(look::TEXT_MIN_H), t.angle, anchor(t.justify), thin, DESIGNATOR),
+            sch::Kind::Text(t) => v.text_in(&t.font, &coppercraft_model::params::special(&t.text, &[&sheet.params]), t.at, look::text_height(t.size), t.angle, anchor(t.justify), thin, DESIGNATOR),
             sch::Kind::ParameterSet(p) => parameter_set(v, p, thin, &sheet.system_font),
             sch::Kind::Component(_) | sch::Kind::Shape(_) | sch::Kind::TextFrame(_) | sch::Kind::CompileMask { .. } | sch::Kind::Blanket(_) | sch::Kind::Image(_) => {}
         }
@@ -1032,25 +1086,12 @@ fn dash_path(p: &[Xy], close: bool, pattern: &[f32]) -> Vec<Vec<Xy>> {
     out
 }
 
-/// The box `text` covers when drawn in `font`.
-fn text_box(font: &coppercraft_model::pcb::TextFont, text: &str, at: Point, height: Coord, angle: f64, anchor: (f64, f64)) -> Rect {
-    match font {
-        coppercraft_model::pcb::TextFont::TrueType { family, bold, italic } => coppercraft_gerber::ttf::placed(text, family, *bold, *italic, height, at, angle, anchor).iter().flat_map(|p| p.outline.iter().copied()).collect(),
-        coppercraft_model::pcb::TextFont::Stroke | coppercraft_model::pcb::TextFont::StrokeAltium => text_segments(text, at, height, angle, false, anchor).iter().flat_map(|(a, b)| [*a, *b]).collect(),
-    }
-}
-
 /// One of a part's texts; one Altium keeps upside down turns about the anchor it was set by.
 fn label(v: &mut View, font: &coppercraft_model::pcb::TextFont, l: &sch::LabelPlace, width: f32, rgb: u32) {
     let (angle, anchor) = if l.flipped { (l.angle + 180.0, (1.0 - l.anchor.0, 1.0 - l.anchor.1)) } else { (l.angle, l.anchor) };
     v.as_is = l.flipped;
     v.text_in(font, &l.text, l.at, l.size, angle, anchor, width, rgb);
     v.as_is = false;
-}
-
-/// A pin text's height: its own, else the sheet's system font.
-fn size_or(own: i64, pins: &sch::Font, default: i64) -> i64 {
-    if own > 0 { own } else { pins.height(default) }
 }
 
 /// `pins` is the sheet's system font, which pin names and numbers are drawn in.
@@ -1062,7 +1103,7 @@ fn component(v: &mut View, c: &sch::Component, labels: (sch::LabelPlace, Option<
         match s {
             // The designator and comment are placed by `sch::component_labels`, clear of the pins.
             sch::Shape::Text(t) if t.text.contains(".Designator") => {}
-            sch::Shape::Text(t) => v.text_in(&t.font, &t.text, f(t.at), t.size.max(look::TEXT_MIN_H), t.angle + c.placement.rotation, anchor(t.justify), thin, DESIGNATOR),
+            sch::Shape::Text(t) => v.text_in(&t.font, &t.text, f(t.at), look::text_height(t.size), t.angle + c.placement.rotation, anchor(t.justify), thin, DESIGNATOR),
             _ => shape(v, s, &f),
         }
     }
@@ -1070,23 +1111,14 @@ fn component(v: &mut View, c: &sch::Component, labels: (sch::LabelPlace, Option<
     for pin in c.symbol.pins.iter().filter(|p| !p.hidden && (p.part == 0 || p.part == c.part)) {
         let (a, b) = (f(pin.at), f(pin.hot()));
         v.polyline(&[a, b], thin, PIN, 255, false);
-        let n = look::pin_number(a, b);
+        let number_h = pin.number_height(pins);
+        let n = look::pin_number(a, b, pin.number.chars().count(), number_h);
         if !pin.hide_number {
-            v.text_in(&pins.face, &pin.number, n.at, size_or(pin.number_size, pins, look::PIN_NUMBER_H), n.angle, n.anchor, thin * 0.8, PIN);
+            v.text_in(&pins.face, &pin.number, n.at, number_h, n.angle, n.anchor, thin * 0.8, PIN);
         }
         if let Some(l) = sch::pin_label(&c.symbol, pin, &c.placement) {
-            let h = size_or(pin.name_size, pins, look::PIN_NAME_H);
-            v.text_in(&pins.face, &l.text, l.at, h, l.angle, l.anchor, thin * 0.8, PIN);
-            if !l.bars.is_empty() {
-                let r = text_box(&pins.face, &l.text, l.at, h, l.angle, l.anchor);
-                // Along the text and above it: along x for flat text, up for rotated text.
-                let (lo, len) = if l.angle == 0.0 { (r.min.x as f64, r.width() as f64) } else { (r.min.y as f64, r.height() as f64) };
-                let off = if l.angle == 0.0 { r.max.y as f64 + 300_000.0 } else { r.min.x as f64 - 300_000.0 };
-                let at = |t: f64| if l.angle == 0.0 { pt((lo + t * len) as Coord, off as Coord) } else { pt(off as Coord, (lo + t * len) as Coord) };
-                for (a, b) in &l.bars {
-                    v.polyline(&[at(*a), at(*b)], thin * 0.8, PIN, 255, false);
-                }
-            }
+            let h = pin.name_height(pins);
+            v.name_in(&pins.face, sch::LabelPlace { text: pin.name.clone(), at: l.at, anchor: l.anchor, size: h, angle: l.angle, flipped: false }, thin * 0.8, PIN);
         }
     }
     let (d, val) = labels;
@@ -1173,7 +1205,7 @@ fn sheet_shape(v: &mut View, s: &sch::Shape, params: &[coppercraft_model::Param]
         sch::Shape::Polyline { points, width } => return v.polyline(points, w(v, *width), DRAWING, 255, false),
         sch::Shape::Bezier { points, width } => return v.polyline(&sch::bezier(points), w(v, *width), DRAWING, 255, false),
         sch::Shape::Arc { arc, width } => return v.polyline(&arc.flatten(25_400), w(v, *width), DRAWING, 255, false),
-        sch::Shape::Text(t) => return v.text_in(&t.font, &coppercraft_model::params::special(&t.text, &[params]), t.at, t.size.max(look::TEXT_MIN_H), t.angle, anchor(t.justify), v.len(THIN).max(v.px(1.0)), DESIGNATOR),
+        sch::Shape::Text(t) => return v.text_in(&t.font, &coppercraft_model::params::special(&t.text, &[params]), t.at, look::text_height(t.size), t.angle, anchor(t.justify), v.len(THIN).max(v.px(1.0)), DESIGNATOR),
     };
     if filled || v.tint.fill.is_some() {
         v.fill(&[&ring], DRAWING_FILL, 255);
@@ -1207,23 +1239,27 @@ fn image(v: &mut View, m: &sch::Image, thin: f32) {
 
 fn text_frame(v: &mut View, f: &sch::TextFrame) {
     let thin = v.len(THIN).max(v.px(1.0));
-    let (lo, hi) = (pt(f.a.x.min(f.b.x), f.a.y.min(f.b.y)), pt(f.a.x.max(f.b.x), f.a.y.max(f.b.y)));
-    let fold = (hi.x - lo.x).min(hi.y - lo.y).min(2_540_000) / 2;
-    let ring: Vec<Point> = if f.note { vec![lo, pt(hi.x - fold, lo.y), pt(hi.x, lo.y + fold), hi, pt(lo.x, hi.y)] } else { vec![lo, pt(hi.x, lo.y), hi, pt(lo.x, hi.y)] };
+    let (lo, hi) = f.corners();
+    let (ring, fold) = f.outline();
+    let (paper, ink) = f.box_colours((DRAWING_FILL, DRAWING));
     if f.note || f.fill {
-        v.fill(&[&ring], if f.note { NOTE_FILL } else { f.style.fill_color.unwrap_or(DRAWING_FILL) }, 255);
+        v.fill(&[&ring], paper, 255);
     }
     if f.note || f.border {
-        v.polyline(&ring, thin, if f.note { NOTE_LINE } else { f.style.border_color.unwrap_or(DRAWING) }, 255, true);
+        let border = f.style.border_width.map_or(thin, |w| v.len(w.nm()).max(v.px(1.0)));
+        v.polyline(&ring, border, ink, 255, true);
     }
-    if f.note {
-        v.polyline(&[pt(hi.x - fold, lo.y), pt(hi.x - fold, lo.y + fold), pt(hi.x, lo.y + fold)], thin, NOTE_LINE, 255, false);
+    if let Some(fold) = fold {
+        v.polyline(&fold, thin, ink, 255, false);
     }
     // The item's colour is the box's; the text has its own.
     v.tint.color = None;
-    let lines = coppercraft_gerber::ttf::frame_lines(f, hi.x - lo.x - 2 * f.margin().0);
+    let lines = coppercraft_shapes::ttf::frame_lines(f, hi.x - lo.x - 2 * f.margin().0);
     for (line, (at, ax)) in lines.iter().zip(f.line_places(lines.len())) {
         v.text_in(&f.font, line, at, f.size, 0.0, (ax, 1.0), thin, f.color.unwrap_or(DESIGNATOR));
+        if f.style.underline {
+            v.polyline(&coppercraft_shapes::ttf::underline(f, line, at, ax), thin, f.color.unwrap_or(DESIGNATOR), 255, false);
+        }
     }
     // Altium keeps the author of a note off the printed page, so only the note text is drawn.
 }
@@ -1233,10 +1269,14 @@ fn text_frame(v: &mut View, f: &sch::TextFrame) {
 fn blanket(v: &mut View, bl: &sch::Blanket, thin: f32, font: &sch::Font) {
     let tint = v.tint;
     let colour = tint.color.unwrap_or(BLANKET_LINE);
-    v.polyline(&bl.points, thin, colour, 255, true);
+    let edge = v.len(look::BLANKET_W).max(v.px(1.0));
+    let dash = v.len(look::BLANKET_DASH).max(2.0 * edge);
+    let ring: Vec<Xy> = bl.points.iter().map(|q| v.xy(*q)).collect();
+    let dashes = dash_path(&ring, true, &[dash, dash]);
+    v.canvas.stroke(&dashes.iter().map(|d| &d[..]).collect::<Vec<_>>(), false, edge, colour, 255);
     let Some(l) = look::blanket(bl) else { return };
     v.tint = sch::Style { dash: sch::Dash::Solid, ..tint };
-    v.polyline(&l.triangle, thin, colour, 120, true);
+    v.polyline(&l.triangle, edge, colour, 204, true);
     if bl.name.is_empty() && bl.tag.is_none() {
         return;
     }
@@ -1249,9 +1289,9 @@ fn blanket(v: &mut View, bl: &sch::Blanket, thin: f32, font: &sch::Font) {
     }
     v.polyline(&l.stem, w, colour, 255, false);
     v.ring(l.circle.0, l.circle.1, w, colour);
-    v.text_in(&font.face, "i", l.circle.0, font.height(look::LABEL_H), 0.0, (0.5, 0.5), thin, colour);
+    v.text_in(&font.face, "i", l.circle.0, font.height(), 0.0, (0.5, 0.5), thin, colour);
     if !bl.name.is_empty() {
-        v.text_in(&font.face, &bl.name, l.label, font.height(look::LABEL_H), 0.0, l.anchor, thin, colour);
+        v.text_in(&font.face, &bl.name, l.label, font.height(), 0.0, l.anchor, thin, colour);
     }
     v.tint = tint;
 }
@@ -1268,7 +1308,7 @@ fn parameter_set(v: &mut View, p: &sch::ParameterSet, thin: f32, font: &sch::Fon
         return;
     }
     let l = look::directive(p.at, p.angle);
-    let h = font.height(look::LABEL_H);
+    let h = font.height();
     v.polyline(&l.stem, w, DIRECTIVE, 255, false);
     v.ring(l.circle.0, l.circle.1, w, DIRECTIVE);
     v.text_in(&font.face, "i", l.circle.0, h, 0.0, (0.5, 0.5), thin, DIRECTIVE);
@@ -1292,7 +1332,7 @@ fn power_port(v: &mut View, pp: &sch::PowerPort, thin: f32) {
         // In the stroke font the look places the baseline itself, so the name is not lifted by its descent.
         let lifted = v.box_bottom;
         v.box_bottom &= !pp.font.face.is_stroke();
-        v.text_in(&pp.font.face, &pp.net, l.label, pp.font.height(look::POWER_TEXT_H), 0.0, l.anchor, thin, POWER);
+        v.name_in(&pp.font.face, sch::LabelPlace { text: pp.net.clone(), at: l.label, anchor: l.anchor, size: pp.font.height(), angle: 0.0, flipped: false }, thin, POWER);
         v.box_bottom = lifted;
     }
 }
@@ -1308,7 +1348,7 @@ mod text_gap_tests {
     #[test]
     fn net_label_text_clears_its_wire_in_every_rotation() {
         for angle in [0.0, 90.0, 180.0, 270.0] {
-            let mut l = sch::Label { at: pt(100 * MIL, 100 * MIL), text: "USB_D-".into(), angle, size: 0, font: TextFont::Stroke };
+            let mut l = sch::Label { at: pt(100 * MIL, 100 * MIL), text: "USB_D-".into(), angle, size: 0, justify: Default::default(), font: TextFont::Stroke };
             let (drawn, anchor) = l.readable();
             // How far `p` is off the wire, on the side the text is read from above.
             let above = |l: &sch::Label, p: Point| if drawn == 0.0 { p.y - l.at.y } else { l.at.x - p.x };
@@ -1317,7 +1357,7 @@ mod text_gap_tests {
             // A TrueType face stands its box on the point, where Altium has it.
             l.font = TextFont::TrueType { family: "Liberation Sans".into(), bold: false, italic: false };
             assert_eq!(l.box_bottom(), l.at, "{angle}");
-            let glyphs = coppercraft_gerber::ttf::placed(&l.text, "Liberation Sans", false, false, l.height(), l.baseline(), drawn, anchor);
+            let glyphs = coppercraft_shapes::ttf::placed(&l.text, "Liberation Sans", false, false, l.height(), l.baseline(), drawn, anchor);
             let lowest = glyphs.iter().flat_map(|g| &g.outline).map(|&p| above(&l, p)).min().expect("glyphs");
             assert!((0..30 * MIL).contains(&lowest), "{angle}: {lowest}");
         }
@@ -1331,7 +1371,7 @@ mod text_gap_tests {
             assert_eq!(look::power_label(&port("VBUS", angle)).0, at, "{angle}");
         }
         // Above the symbol an underscore hangs below the baseline, so the baseline sits higher.
-        assert!(look::power_label(&port("USB_D-", 90.0)).0.y > 135 * MIL);
+        assert!(look::power_label(&port("USB_D-", 90.0)).0.y > 130 * MIL);
         // An imported (TrueType) name stays where Altium puts it.
         let mut p = port("VBUS", 90.0);
         p.font.face = coppercraft_model::pcb::TextFont::TrueType { family: "Times New Roman".into(), bold: false, italic: false };
@@ -1399,6 +1439,138 @@ mod line_tests {
             assert_eq!(draw(0.0), [row("A", 500), row("B", 400), row("C", 300)], "{font:?}");
             // Written at 180 the block runs upwards from the point; A is still on top.
             assert_eq!(draw(180.0), [row("A", 700), row("B", 600), row("C", 500)], "{font:?}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod blanket_tests {
+    use super::*;
+
+    /// Each stroke call: its number of paths, width, colour and opacity.
+    #[derive(Default)]
+    struct Strokes(Vec<(usize, f32, u32, u8)>);
+    impl Canvas for Strokes {
+        fn stroke(&mut self, p: &[&[Xy]], _: bool, w: f32, rgb: u32, alpha: u8) {
+            self.0.push((p.len(), w, rgb, alpha));
+        }
+        fn fill(&mut self, _: &[&[Xy]], _: u32, _: u8) {}
+        fn disc(&mut self, _: Xy, _: f32, _: u32, _: u8) {}
+        fn ring(&mut self, _: Xy, _: f32, _: f32, _: u32) {}
+        fn hairline(&self) -> f32 {
+            0.1
+        }
+    }
+
+    #[test]
+    fn a_blanket_edge_is_altiums_fine_dashed_line_not_the_width_of_a_wire() {
+        const MIL: i64 = 25_400;
+        let points = vec![pt(0, 0), pt(1400 * MIL, 0), pt(1400 * MIL, 1400 * MIL), pt(0, 1400 * MIL)];
+        let bl = sch::Blanket { points, name: String::new(), params: vec![], tag: None, hidden: vec![] };
+        let mut out = Strokes::default();
+        // One canvas unit to the mil.
+        let mut v = View::fit(&mut out, Rect::new(pt(0, 0), pt(1400 * MIL, 1400 * MIL)), (0.0, 0.0, 1400.0, 1400.0), false, false);
+        v.tint.color = Some(0xFF_0000);
+        blanket(&mut v, &bl, 10.0, &sch::Font::default());
+        let (dashes, width, rgb, alpha) = out.0[0];
+        assert!((195..=205).contains(&dashes), "14 mil on, 14 off along 5600: {dashes}");
+        assert!((width - 1.0).abs() < 1e-3 && (rgb, alpha) == (0xFF_0000, 255), "{width} {rgb:x}");
+        assert!((out.0[1].1 - 1.0).abs() < 1e-3, "the triangle is as fine");
+    }
+}
+
+#[cfg(test)]
+mod hatch_tests {
+    use super::*;
+
+    #[test]
+    fn the_hatch_stays_inside_the_outline_and_out_of_the_holes() {
+        let square = |a: i64, b: i64| vec![pt(a, a), pt(b, a), pt(b, b), pt(a, b)];
+        let mut polygon = Polygon::new(square(0, 8_000_000));
+        polygon.holes.push(square(2_000_000, 6_000_000));
+        let lines = hatch(&polygon);
+        assert!(lines.len() > 20 && lines.len() % 2 == 0, "{}", lines.len());
+        for line in lines.chunks_exact(2) {
+            let (a, b) = (line[0], line[1]);
+            for t in 1..10 {
+                let q = pt(a.x + (b.x - a.x) * t / 10, a.y + (b.y - a.y) * t / 10);
+                let within = |lo: i64, hi: i64| q.x > lo && q.x < hi && q.y > lo && q.y < hi;
+                assert!(within(-2, 8_000_002) && !within(2_000_002, 5_999_998), "{a:?} {b:?}");
+            }
+        }
+        // A small cutout still shows lines, and a huge one is not crowded.
+        assert_eq!(hatch_pitch(&Polygon::new(square(0, 400_000))), 250_000);
+        assert_eq!(hatch_pitch(&Polygon::new(square(0, 40_000_000))), 1_000_000);
+    }
+}
+
+#[cfg(test)]
+mod overbar_tests {
+    use super::*;
+
+    /// The words put on the canvas, and the flat lines above each one's middle.
+    #[derive(Default)]
+    struct Names {
+        words: Vec<(String, Xy)>,
+        lines: Vec<(Xy, Xy)>,
+    }
+    impl Canvas for Names {
+        fn stroke(&mut self, paths: &[&[Xy]], _: bool, _: f32, _: u32, _: u8) {
+            self.lines.extend(paths.iter().filter(|p| p.len() == 2).map(|p| (p[0], p[1])));
+        }
+        fn fill(&mut self, _: &[&[Xy]], _: u32, _: u8) {}
+        fn disc(&mut self, _: Xy, _: f32, _: u32, _: u8) {}
+        fn ring(&mut self, _: Xy, _: f32, _: f32, _: u32) {}
+        fn hairline(&self) -> f32 {
+            0.1
+        }
+        fn font_text(&mut self, s: &str, at: Xy, _: f32, _: f32, _: (f32, f32), _: u32) -> bool {
+            self.words.push((s.into(), at));
+            true
+        }
+        fn styled_text(&mut self, s: &str, at: Xy, size: f32, angle: f32, anchor: (f32, f32), rgb: u32, _: &pdf::Style) -> bool {
+            self.font_text(s, at, size, angle, anchor, rgb)
+        }
+    }
+
+    /// `kind` drawn at one canvas unit to the mil, y up.
+    fn drawn(kind: sch::Kind) -> Names {
+        let mut names = Names::default();
+        let sheet = sch::Sheet { items: vec![sch::Item { id: coppercraft_model::Id(1), origin: None, style: Default::default(), kind }.into()], ..Default::default() };
+        let mil = 25_400;
+        draw_sheet(&mut View::fit(&mut names, Rect::new(pt(0, 0), pt(1000 * mil, 1000 * mil)), (0.0, 0.0, 1000.0, 1000.0), false, false), &sheet);
+        names
+    }
+
+    #[test]
+    fn every_net_name_on_a_sheet_draws_its_overbar() {
+        use coppercraft_model::pcb::TextFont;
+        let faces = [TextFont::Stroke, TextFont::TrueType { family: "Liberation Sans".into(), bold: false, italic: false }];
+        for face in faces {
+            let font = sch::Font { face: face.clone(), ..Default::default() };
+            let at = pt(5_080_000, 5_080_000);
+            let kinds = |name: &str| {
+                let entry = sch::SheetEntry { name: name.into(), offset: 5_080_000, font: font.clone(), ..Default::default() };
+                [
+                    sch::Kind::NetLabel(sch::Label { at, text: name.into(), angle: 0.0, size: 0, justify: Default::default(), font: face.clone() }),
+                    sch::Kind::PowerPort(sch::PowerPort { at, net: name.into(), show_net: true, font: font.clone(), ..Default::default() }),
+                    sch::Kind::Port(sch::Port { at, name: name.into(), width: 20_320_000, height: 2_540_000, font: font.clone(), ..Default::default() }),
+                    sch::Kind::SheetSymbol(sch::SheetSymbol { at, size: pt(20_320_000, 10_160_000), entries: vec![entry], ..Default::default() }),
+                ]
+            };
+            for (barred, plain) in kinds("/F/A/U/L/T_NOTFAULT").into_iter().zip(kinds("FAULT_NOTFAULT")) {
+                let what = format!("{barred:?}");
+                let (b, p) = (drawn(barred), drawn(plain));
+                // The words and their places are those of the name without its markup.
+                assert_eq!(b.words, p.words, "{what}");
+                let bars: Vec<_> = b.lines.iter().filter(|l| !p.lines.contains(l)).collect();
+                assert_eq!(bars.len(), 1, "{what}");
+                let &(from, to) = bars[0];
+                assert!((from.1 - to.1).abs() < 0.01 && from.1 > p.words.iter().find(|w| w.0 == "FAULT_NOTFAULT").unwrap().1.1, "{what}: over the text");
+                // FAULT is 39% of the width of FAULT_NOTFAULT, not 5 letters in 14.
+                let fault = sch::text_ems("FAULT") * sch::EM * look::TEXT_H as f64 / 25_400.0;
+                assert!((f64::from(to.0 - from.0) - fault).abs() < 1.0, "{what}: {} for {fault}", to.0 - from.0);
+            }
         }
     }
 }

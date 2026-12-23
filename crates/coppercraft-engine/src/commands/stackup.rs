@@ -3,7 +3,7 @@
 use super::{Len, board_mut};
 use crate::{Command, Error, Result, params};
 use coppercraft_model::geom::{Coord, mm, to_mm};
-use coppercraft_model::pcb::{self, StackKind};
+use coppercraft_model::pcb::{self, Ply, StackKind};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -129,7 +129,7 @@ fn apply(b: &mut pcb::Board, p: &Preset) -> Result<()> {
                 l.thickness = *t;
                 mid.push(l);
             }
-            D(name, material, t, dk) => mid.push(pcb::StackLayer { layer: None, name: (*name).into(), kind: StackKind::Dielectric, thickness: *t, material: (*material).into(), dielectric_constant: Some(*dk) }),
+            D(name, material, t, dk) => mid.push(pcb::StackLayer { layer: None, name: (*name).into(), kind: StackKind::Dielectric, thickness: *t, material: (*material).into(), dielectric_constant: Some(*dk), ply: Ply::of(material) }),
         }
     }
     let mut layers: Vec<pcb::StackLayer> = b.stack.layers[..first].to_vec();
@@ -162,7 +162,7 @@ pub fn presets() -> Vec<(&'static str, &'static str)> {
     PRESETS.iter().map(|p| (p.name, p.note)).collect()
 }
 
-cmd!(PCB_STACKUP_PRESETS, "pcb.stackup.presets", "Stackup Presets", "List the fab stackups `pcb.stackup {\"preset\"}` can put on a board: each one's copper layers, plies (thickness, material, Dk), finished thickness, the page its numbers come from and a note. Fabs change their stackups: check the source before ordering controlled impedance.", edits: false,
+cmd!(PCB_STACKUP_PRESETS, "pcb.stackup.presets", "Stackup Presets", "List the fab stackups `pcb.stackup {\"preset\"}` can put on a board: each one's copper layers, plies (thickness, material, Dk), finished thickness, the page its numbers come from and a note. Fabs change their stackups: check the source before ordering controlled impedance.", edits: false, effect: Reads,
     example: json!({}),
     run: |_s, _v| Ok(json!({"presets": PRESETS.iter().map(preset_json).collect::<Vec<_>>()})));
 
@@ -315,9 +315,27 @@ pub(super) fn renumber(b: &mut pcb::Board, m: usize) -> Result<()> {
             c.footprint.items.iter_mut().for_each(&mut apply);
         }
     }
+    // Impedance layer settings follow their layers. One for a dropped layer goes; so does one that
+    // used a dropped layer as a reference, unless it only turns its layer off.
+    for p in &mut b.impedance {
+        p.layers.retain_mut(|x| {
+            let Ok(layer) = map(x.layer) else { return false };
+            x.layer = layer;
+            match (x.top_ref.map(map).transpose(), x.bottom_ref.map(map).transpose()) {
+                (Ok(top), Ok(bottom)) => {
+                    (x.top_ref, x.bottom_ref) = (top, bottom);
+                    true
+                }
+                _ => {
+                    (x.top_ref, x.bottom_ref) = (None, None);
+                    x.off
+                }
+            }
+        });
+    }
     if let Some(i) = gone.iter().min() {
         let name = b.stack.layers.iter().find(|s| s.layer == Some(pcb::Layer::Copper(*i as u8))).map(|s| s.name.clone()).unwrap_or_else(|| format!("copper layer {i}"));
-        return Err(Error::Refused(format!("{} items (tracks, vias, pours) use {name}, which a {m}-layer stack drops: delete or move them first (restore shelved pours to reach them)", gone.len())));
+        return Err(Error::Refused(format!("{} items (tracks, vias, pours) use {name}, which a {m}-layer stack drops: delete or move them first (unshelve shelved pours to reach them)", gone.len())));
     }
     // Removed pad shapes are on inner layers. One whose layer is dropped, or becomes the new
     // bottom, is forgotten: the pad there is a full one.
@@ -391,10 +409,10 @@ fn set_layers(b: &mut pcb::Board, arg: LayersArg) -> Result<()> {
             let (mat, dk) = if core { ("FR-4 core", 4.6) } else { ("FR-4 prepreg", 4.4) };
             // The names stay as they always were (Core 1, Prepreg 1, Core 2...), which scripts and saved files refer to.
             let n = if m == 2 { "Core".into() } else if k % 2 == 1 { format!("Core {}", k.div_ceil(2)) } else { format!("Prepreg {}", k / 2) };
-            layers.push(pcb::StackLayer { layer: None, name: n, kind: StackKind::Dielectric, thickness: t, material: mat.into(), dielectric_constant: Some(dk) });
+            layers.push(pcb::StackLayer { layer: None, name: n, kind: StackKind::Dielectric, thickness: t, material: mat.into(), dielectric_constant: Some(dk), ply: Ply::of(mat) });
         }
         let t = if k == 0 || k + 1 == m { outer } else { inner };
-        layers.push(pcb::StackLayer { layer: Some(pcb::Layer::Copper(k as u8)), name, kind, thickness: t, material: "Copper".into(), dielectric_constant: None });
+        layers.push(pcb::StackLayer { layer: Some(pcb::Layer::Copper(k as u8)), name, kind, thickness: t, material: "Copper".into(), dielectric_constant: None, ply: None });
     }
     // Keep any non-copper, non-dielectric entries (mask, overlay, paste) at the outside.
     let top: Vec<pcb::StackLayer> = b.stack.layers.iter().take_while(|l| !matches!(l.kind, StackKind::Signal | StackKind::Plane | StackKind::Dielectric)).cloned().collect();
@@ -475,7 +493,7 @@ mod tests {
 
     #[test]
     fn stackup_sets_thickness_copper_finish_and_colours() {
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("pcb.board.add", json!({"name": "B"})).unwrap();
         let r = s.run("pcb.stackup", json!({"board": 0})).unwrap();
         assert_eq!((r["thickness_mm"].as_f64(), r["outer_copper"].as_str(), r["finish"].as_str()), (Some(1.6), Some("1oz"), Some("HASL lead-free")));
@@ -491,7 +509,7 @@ mod tests {
 
     #[test]
     fn stackup_layers_make_a_four_layer_board_and_move_the_bottom_copper() {
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("pcb.board.add", json!({"name": "B"})).unwrap();
         s.run("pcb.place.line", json!({"board": 0, "layer": 1, "width": "0.2mm", "points": [["1mm", "1mm"], ["5mm", "1mm"]]})).unwrap();
         let r = s.run("pcb.stackup", json!({"board": 0, "layers": ["Top Layer", {"name": "GND", "kind": "plane"}, {"name": "PWR", "kind": "plane"}, "Bottom Layer"]})).unwrap();
@@ -511,9 +529,31 @@ mod tests {
         assert!(s.project.boards[0].items.iter().any(|i| matches!(i.kind, coppercraft_model::pcb::Kind::Track { layer: coppercraft_model::pcb::Layer::Copper(5), .. })));
     }
 
+    #[test]
+    fn impedance_layer_overrides_follow_the_stack() {
+        use coppercraft_model::pcb::Layer::Copper;
+        let mut s = crate::session();
+        s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+        s.run("pcb.stackup", json!({"board": 0, "layers": 4})).unwrap();
+        s.run("pcb.impedance.profile", json!({"board": 0, "name": "50R", "target": 50, "layer": "bottom", "top_ref": "Mid-Layer 1"})).unwrap();
+        s.run("pcb.impedance.profile", json!({"board": 0, "name": "50R", "layer": "top", "bottom_ref": "bottom"})).unwrap();
+        s.run("pcb.impedance.profile", json!({"board": 0, "name": "50R", "layer": "Mid-Layer 2", "off": true})).unwrap();
+        let layers = |s: &Session| s.project.boards[0].impedance[0].layers.iter().map(|l| (l.layer, l.off, l.top_ref, l.bottom_ref)).collect::<Vec<_>>();
+        s.run("pcb.stackup", json!({"board": 0, "layers": 6})).unwrap();
+        let l = layers(&s);
+        assert_eq!((l[0].0, l[0].2), (Copper(5), Some(Copper(1))), "{l:?}");
+        assert_eq!((l[1].0, l[1].3), (Copper(0), Some(Copper(5))), "{l:?}");
+        assert_eq!((l[2].0, l[2].1), (Copper(2), true), "{l:?}");
+        // On 2 layers the inner ones are gone: a setting for one goes, and so does one that used one.
+        s.run("pcb.stackup", json!({"board": 0, "layers": 2})).unwrap();
+        let l = layers(&s);
+        assert_eq!(l.len(), 1, "{l:?}");
+        assert_eq!((l[0].0, l[0].3), (Copper(0), Some(Copper(1))), "{l:?}");
+    }
+
     /// A board with a GND pour on `layer`, shelved.
     fn shelved_pour(layers: usize, layer: u8) -> Session {
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("pcb.board.add", json!({"name": "B"})).unwrap();
         s.run("pcb.outline.rect", json!({"board": 0, "a": [0, 0], "b": ["20mm", "20mm"]})).unwrap();
         s.run("pcb.stackup", json!({"board": 0, "layers": layers})).unwrap();
@@ -535,7 +575,7 @@ mod tests {
     fn a_layer_used_by_a_shelved_pour_is_not_dropped() {
         let mut s = shelved_pour(4, 2);
         let e = s.run("pcb.stackup", json!({"board": 0, "layers": 2})).unwrap_err().to_string();
-        assert!(e.contains("pours") && e.contains("restore"), "{e}");
+        assert!(e.contains("pours") && e.contains("unshelve"), "{e}");
         assert_eq!(s.project.boards[0].stack.copper_count(), 4);
     }
 
@@ -545,7 +585,7 @@ mod tests {
 
     #[test]
     fn a_default_four_layer_stack_is_thin_prepreg_outside_a_core() {
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("pcb.board.add", json!({"name": "B"})).unwrap();
         let r = s.run("pcb.stackup", json!({"board": 0, "layers": 4})).unwrap();
         assert_eq!(r["thickness_mm"].as_f64(), Some(1.6), "{r}");
@@ -563,7 +603,7 @@ mod tests {
 
     #[test]
     fn presets_put_the_fabs_published_stackup_on_the_board() {
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("pcb.board.add", json!({"name": "B"})).unwrap();
         s.run("pcb.place.line", json!({"board": 0, "layer": 1, "width": "0.2mm", "points": [["1mm", "1mm"], ["5mm", "1mm"]]})).unwrap();
         let list = s.run("pcb.stackup.presets", json!({})).unwrap();

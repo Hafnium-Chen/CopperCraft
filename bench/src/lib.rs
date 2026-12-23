@@ -13,7 +13,6 @@
 //! JSON-RPC lines a real client sends), which is how the tests prove the scorer works without a
 //! model.
 
-use coppercraft_engine::Session;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -143,7 +142,7 @@ impl Score {
 /// with a note saying why.
 pub fn score(spec: &Spec, project: &Path) -> Score {
     let mut sc = Score { spec: spec.id.clone(), nets_total: spec.nets.len(), ..Default::default() };
-    let mut s = Session::default();
+    let mut s = coppercraft_engine::session();
     if let Err(e) = s.run("project.open", json!({"path": project})) {
         sc.notes.push(format!("could not open {}: {e}", project.display()));
         return sc;

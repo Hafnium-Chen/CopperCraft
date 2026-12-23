@@ -28,26 +28,21 @@ fn place(s: &mut Session, board: usize, part: &str, placement: BoardPlacement, d
     let b = board_mut(s, board)?;
     let mut fp = part.footprint.clone();
     super::stackup::onto_board(&mut fp, b)?;
-    for item in &mut fp.items {
-        if let pcb::Kind::Text(t) = &mut item.kind {
-            t.text = t.text.replace(".Designator", &designator);
-        }
-    }
+    coppercraft_parts::label::name_texts(&mut fp, &designator, &placement.xf());
     let mut params = part.params.clone();
     let value = part.default_value();
     if !value.is_empty() && !params.iter().any(|p| p.name.eq_ignore_ascii_case("Value")) { params.push(coppercraft_model::Param { name: "Value".into(), value }) }
-    b.components.push(pcb::Component { id, origin: None, designator: designator.clone(), placement, footprint: fp, params: params, unique_id: String::new(), locked: false }.into());
+    b.components.push(pcb::Component { part: Default::default(), id, origin: None, designator: designator.clone(), placement, footprint: fp, params: params, unique_id: String::new(), locked: false }.into());
     Ok(json!({"id": id.0, "designator": designator, "footprint": part.footprint.name}))
 }
 
 #[cfg(test)]
 mod tests {
-    use crate::Session;
     use serde_json::json;
 
     #[test]
     fn library_parts_get_a_default_value_but_passives_stay_flagged() {
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("pcb.board.add", json!({"name": "B"})).unwrap();
         s.run("pcb.place.footprint", json!({"part": "USB-C-16P", "at": ["5mm", "5mm"], "designator": "J1"})).unwrap();
         s.run("pcb.place.footprint", json!({"part": "RES-0603", "at": ["15mm", "5mm"], "designator": "R1"})).unwrap();
@@ -62,7 +57,7 @@ mod tests {
 
     #[test]
     fn a_footprint_goes_on_the_board_alone() {
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("pcb.board.add", json!({"name": "PCB1"})).unwrap();
         let r = s.run("pcb.place.footprint", json!({"part": "RES-0603", "at": ["10mm", "5mm"], "rotation": 90})).unwrap();
         assert_eq!(r["designator"], "R?");

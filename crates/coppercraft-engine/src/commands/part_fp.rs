@@ -2,7 +2,7 @@
 //! Reference, as Altium's PCB library editor, and which other parts and placed components share a
 //! footprint, so saving one can say what else it changes.
 //!
-//! A footprint belongs to a part. Parts in one .cclib that name the same footprint share it, as
+//! A footprint belongs to a library, and parts link to it (footprint.rs). Parts in one .cclib that name the same footprint share it, as
 //! the file stores it once (cclib.rs), so part.save gives every one of them the saved copy.
 
 use super::P;
@@ -30,37 +30,43 @@ pub fn sharing(path: &std::path::Path, id: &str, name: &str) -> Vec<Part> {
     if name.is_empty() || !path.exists() {
         return vec![];
     }
-    coppercraft_parts::cclib::load(path).unwrap_or_default().into_iter().filter(|p| !p.id.eq_ignore_ascii_case(id) && p.footprint.name.eq_ignore_ascii_case(name) && !coppercraft_parts::starter().contains(p)).collect()
+    let all = coppercraft_parts::cclib::load(path).unwrap_or_default();
+    // Of several footprints with that name in the file, the one `id` has there is the shared one.
+    let had = super::footprint::linked(&all, id, name).cloned();
+    all.into_iter().filter(|p| had.as_ref().is_none_or(|h| p.footprint == *h) && !p.id.eq_ignore_ascii_case(id) && p.footprint.name.eq_ignore_ascii_case(name) && !coppercraft_parts::starter().contains(p)).collect()
 }
 
-/// Board components with the footprint `name`: (board, designator), by board then designator.
+/// Board components with the footprint `name` (none for a blank one): (board, designator), by board then designator.
 pub fn placed(s: &Session, name: &str) -> Vec<(usize, String)> {
-    let mut v: Vec<(usize, String)> = s.project.boards.iter().enumerate().flat_map(|(b, board)| board.components.iter().filter(|c| c.footprint.name.eq_ignore_ascii_case(name)).map(move |c| (b, c.designator.clone()))).collect();
+    let mut v: Vec<(usize, String)> = s.project.boards.iter().enumerate().flat_map(|(b, board)| board.components.iter().filter(|c| !name.is_empty() && c.footprint.name.eq_ignore_ascii_case(name)).map(move |c| (b, c.designator.clone()))).collect();
     v.sort();
     v
+}
+
+/// Put every point of a footprint item through `f`, which only shifts.
+pub(super) fn shift_item(kind: &mut pcb::Kind, f: &dyn Fn(Point) -> Point) {
+    match kind {
+        pcb::Kind::Track { a, b, .. } | pcb::Kind::Fill { a, b, .. } => (*a, *b) = (f(*a), f(*b)),
+        pcb::Kind::Arc { arc, .. } => arc.centre = f(arc.centre),
+        pcb::Kind::Via(v) => v.at = f(v.at),
+        pcb::Kind::Pad(p) => p.at = f(p.at),
+        pcb::Kind::Text(t) => t.at = f(t.at),
+        pcb::Kind::Region { polygon, .. } => polygon.outline.iter_mut().chain(polygon.holes.iter_mut().flatten()).for_each(|p| *p = f(*p)),
+        pcb::Kind::Pour(p) => p.outline.iter_mut().for_each(|q| *q = f(*q)),
+        pcb::Kind::Dimension(d) => d.map(&f, 0.0),
+    }
 }
 
 /// Move every point of a footprint by `-o`, so `o` becomes its origin.
 fn shift(fp: &mut pcb::Footprint, o: Point) {
     let f = |p: Point| pt(p.x - o.x, p.y - o.y);
-    for item in &mut fp.items {
-        match &mut item.kind {
-            pcb::Kind::Track { a, b, .. } | pcb::Kind::Fill { a, b, .. } => (*a, *b) = (f(*a), f(*b)),
-            pcb::Kind::Arc { arc, .. } => arc.centre = f(arc.centre),
-            pcb::Kind::Via(v) => v.at = f(v.at),
-            pcb::Kind::Pad(p) => p.at = f(p.at),
-            pcb::Kind::Text(t) => t.at = f(t.at),
-            pcb::Kind::Region { polygon, .. } => polygon.outline.iter_mut().chain(polygon.holes.iter_mut().flatten()).for_each(|p| *p = f(*p)),
-            pcb::Kind::Pour(p) => p.outline.iter_mut().for_each(|q| *q = f(*q)),
-            pcb::Kind::Dimension(d) => d.map(&f, 0.0),
-        }
-    }
+    fp.items.iter_mut().for_each(|i| shift_item(&mut i.kind, &f));
     for b in &mut fp.bodies {
         b.outline.iter_mut().for_each(|p| *p = f(*p));
     }
 }
 
-cmd!(PART_FOOTPRINT_ORIGIN, "part.footprint.origin", "Set Reference", "Move an open part's footprint origin, the point a board places and turns it by, as Altium's Edit > Set Reference in the PCB library editor: to `at` (a point in the footprint as it is now), or `to` \"centre\" (the middle of the pads) or \"pin1\" (pad 1's centre). Everything in the footprint moves so that point becomes 0, 0. The part turns Unverified.", edits: true,
+cmd!(PART_FOOTPRINT_ORIGIN, "part.footprint.origin", "Set Reference", "Move an open part's footprint origin, the point a board places and turns it by, as Edit > Set Reference in the PCB library editor does: to `at` (a point in the footprint as it is now), or `to` \"centre\" (the middle of the pads) or \"pin1\" (pad 1's centre). Everything in the footprint moves so that point becomes 0, 0. The part turns Unverified.", edits: true,
     example: json!({"part": "RES-0603-WIDE", "to": "centre"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -84,7 +90,7 @@ cmd!(PART_FOOTPRINT_ORIGIN, "part.footprint.origin", "Set Reference", "Move an o
         Ok(json!({"part": p.id, "moved_by": [-o.x, -o.y]}))
     });
 
-cmd!(PART_FOOTPRINT_USERS, "part.footprint.users", "Footprint Users", "What else uses an open part's footprint: `shared_with`, the other parts in the library it saves to that name the same footprint (part.save gives them this copy too, and they turn Unverified; rename the footprint with part.set to change this part only), and `placed`, the board components with that footprint (pcb.tools.update_footprint_from_library brings them up to date after saving).", edits: false,
+cmd!(PART_FOOTPRINT_USERS, "part.footprint.users", "Footprint Users", "What else uses an open part's footprint: `shared_with`, the other parts in the library it saves to that name the same footprint (part.save gives them this copy too, and they turn Unverified; part.footprint.copy first changes this part only), and `placed`, the board components with that footprint (pcb.tools.update_footprint_from_library brings them up to date after saving).", edits: false, effect: Reads,
     example: json!({"part": "RES-0603-WIDE"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -111,7 +117,6 @@ mod tests {
     /// A three-pin part drawn by commands, its footprint as SOT-23-like pads with silk and an arc.
     fn draw(s: &mut Session, id: &str, footprint: &str) {
         s.run("part.new", json!({"id": id, "prefix": "Q"})).unwrap();
-        s.run("part.set", json!({"part": id, "footprint": footprint})).unwrap();
         for (n, y) in [("1", 100), ("2", -100), ("3", 0)] {
             s.run("part.pin.add", json!({"part": id, "at": [if n == "3" { "300mil" } else { "-300mil" }, format!("{y}mil")], "side": if n == "3" { "right" } else { "left" }, "number": n})).unwrap();
         }
@@ -120,11 +125,12 @@ mod tests {
         s.run("part.pad.add", json!({"part": id, "at": ["2mm", "4.05mm"], "size": ["0.6mm", "0.7mm"]})).unwrap();
         s.run("part.graphic.add", json!({"part": id, "shape": "line", "a": ["0.5mm", "2.6mm"], "b": ["3.5mm", "2.6mm"]})).unwrap();
         s.run("part.graphic.add", json!({"part": id, "shape": "arc", "centre": ["2mm", "3mm"], "radius": "0.3mm", "start": 0, "end": 180, "layer": "mechanical13"})).unwrap();
+        s.run("part.set", json!({"part": id, "footprint": footprint})).unwrap();
     }
 
     #[test]
     fn set_reference_moves_the_footprint_and_refuses_what_it_cannot_do() {
-        let mut s = Session::default();
+        let mut s = crate::session();
         draw(&mut s, "MY-FET", "MY_SOT23");
         let before = pads(&s, "MY-FET");
         // Refusals change nothing.
@@ -153,7 +159,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("coppercraft-fpshare-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("project.save", json!({"path": dir.join("d.ccprj")})).unwrap();
         draw(&mut s, "FET-A", "MY_SOT23");
         draw(&mut s, "FET-B", "MY_SOT23");

@@ -5,7 +5,7 @@ fn usb_board() -> pcb::Board {
     let script: serde_json::Value = serde_json::from_str(include_str!("../../../examples/usb_led_board.json")).unwrap();
     let steps = script.as_array().unwrap();
     let at = steps.iter().position(|c| c["command"] == "project.save").unwrap_or(steps.len());
-    let mut s = coppercraft_engine::Session::default();
+    let mut s = coppercraft_engine::session();
     s.run_script(&serde_json::Value::Array(steps[..at].to_vec())).unwrap();
     (*s.project.boards[0]).clone()
 }
@@ -122,7 +122,7 @@ fn generated_bodies_stand_at_their_package_heights() {
 
 /// The USB hub board's packages, placed from the library on a bare board.
 fn hub_parts() -> pcb::Board {
-    let mut s = coppercraft_engine::Session::default();
+    let mut s = coppercraft_engine::session();
     let steps = serde_json::json!([
         {"command": "project.new", "params": {"name": "Hub parts"}},
         {"command": "pcb.board.add", "params": {"name": "Hub parts"}},
@@ -203,7 +203,7 @@ fn a_rebuild_reuses_the_bodies_of_unchanged_parts() {
 #[test]
 fn a_qfn_body_takes_the_package_size_from_its_name() {
     let mut board = hub_parts();
-    let dims = serde_json::json!({"pins": 36, "pitch": 0.5, "body": [5.9, 6.1], "lead_len": [0.3, 0.5], "lead_w": [0.18, 0.3], "ep": [3.6, 3.8]});
+    let dims = serde_json::json!({"pins": 36, "pitch": 0.5, "body": [5.9, 6.1], "lead_len": [0.5, 0.75], "lead_w": [0.18, 0.3], "ep": [3.7, 3.7]});
     let (fp, _) = coppercraft_parts::ipc::generate("qfn", &dims).unwrap();
     assert!(fp.name.contains("6x6mm"), "{}", fp.name);
     board.components[0].footprint = fp;
@@ -356,4 +356,59 @@ fn pending_models_have_no_placeholder_and_can_appear_without_changing_component_
     for i in 0..board.components.len() {
         assert!(tris(&ready, What::Body(i)) > 0);
     }
+}
+
+#[test]
+fn a_scoped_mask_rule_opens_the_mask_over_its_pads() {
+    let mut b = usb_board();
+    b.rules.retain(|r| r.kind() != pcb::RuleKind::SolderMaskExpansion);
+    // The widest opening over R1's pads, which are kept to one part so nothing else is near.
+    b.components.retain(|c| c.designator == "R1");
+    b.items.clear();
+    let width = |b: &pcb::Board| {
+        let f = board::Flat::of(b);
+        f.openings.iter().flatten().flatten().map(|c| c.iter().map(|p| p.x).max().unwrap() - c.iter().map(|p| p.x).min().unwrap()).max().unwrap()
+    };
+    let before = width(&b);
+    let mut rule = pcb::Rule::new(pcb::RuleKind::SolderMaskExpansion, "R1Mask", 1);
+    rule.set("EXPANSION", "0.05mm");
+    rule.set_scope1("InComponent('R2')");
+    b.rules.push(rule);
+    assert_eq!(width(&b), before, "a rule for another part");
+    b.rules.last_mut().unwrap().set_scope1("InComponent('R1')");
+    assert!((width(&b) - before - 100_000).abs() <= 2, "{} then {}", before, width(&b));
+}
+
+/// The area in mm2 of the flat faces at the top of the pieces of `what`.
+fn top_area(b: &Board3d, what: What) -> f64 {
+    let meshes: Vec<_> = b.pieces.iter().filter(|p| p.what == what).map(|p| p.world()).collect();
+    let top = meshes.iter().flat_map(|m| m.positions.iter().map(|v| v.z)).fold(f64::MIN, f64::max);
+    let mut area = 0.0;
+    for m in &meshes {
+        for t in &m.triangles {
+            let [a, b, c] = t.map(|i| m.positions[i as usize]);
+            if [a, b, c].iter().all(|v| (v.z - top).abs() < 1e-9) {
+                area += ((b.x - a.x) * (c.y - a.y) - (c.x - a.x) * (b.y - a.y)).abs() / 2.0;
+            }
+        }
+    }
+    area
+}
+
+/// A cutout held by a footprint is a hole through the 3D board, in the quick view and the full one.
+#[test]
+fn a_footprint_cutout_is_cut_from_the_3d_board() {
+    use coppercraft_model::geom::{Polygon, mm, pt};
+    let plain = usb_board();
+    let mut cut = plain.clone();
+    let r1 = cut.components.iter_mut().find(|c| c.designator == "R1").unwrap();
+    // 0.4 mm square between the resistor's pads.
+    let ring = vec![pt(mm(-0.2), mm(-0.2)), pt(mm(0.2), mm(-0.2)), pt(mm(0.2), mm(0.2)), pt(mm(-0.2), mm(0.2))];
+    r1.footprint.items.push(pcb::Item { id: coppercraft_model::Id(9_999), origin: None, net: None, kind: pcb::Kind::Region { layer: pcb::Layer::MultiLayer, polygon: Polygon::new(ring), kind: pcb::RegionKind::BoardCutout } });
+    let quick = What::Board(Material::Mask);
+    let lost = top_area(&preview(&plain), quick) - top_area(&preview(&cut), quick);
+    assert!((lost - 0.16).abs() < 1e-6, "quick view: {lost} mm2 cut, 0.16 expected");
+    let core = What::Board(Material::Core);
+    let lost = top_area(&build(&plain, &NoModels), core) - top_area(&build(&cut, &NoModels), core);
+    assert!((lost - 0.16).abs() < 1e-6, "full view: {lost} mm2 cut, 0.16 expected");
 }

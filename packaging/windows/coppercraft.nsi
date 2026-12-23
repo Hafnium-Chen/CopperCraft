@@ -1,4 +1,6 @@
 Unicode True
+SetCompressor /SOLID lzma
+SetCompressorDictSize 64
 !include "LogicLib.nsh"
 !include "x64.nsh"
 
@@ -25,7 +27,13 @@ UninstPage instfiles
 Section "CopperCraft"
   SetOutPath "$INSTDIR"
   File "${BINARIES}/coppercraft.exe"
-  File "${BINARIES}/coppercraft-cli.exe"
+  ; The app is also the command line when started by this name: a second name for the same file, or a copy where the
+  ; disk has no hard links.
+  Delete "$INSTDIR\coppercraft-cli.exe"
+  System::Call 'kernel32::CreateHardLinkW(w "$INSTDIR\coppercraft-cli.exe", w "$INSTDIR\coppercraft.exe", p 0) i .r0'
+  ${If} $0 = 0
+    CopyFiles /SILENT "$INSTDIR\coppercraft.exe" "$INSTDIR\coppercraft-cli.exe"
+  ${EndIf}
   File /oname=CopperCraft.ico "${ICON}"
   CreateShortcut "$SMPROGRAMS\CopperCraft.lnk" "$INSTDIR\coppercraft.exe" "" "$INSTDIR\CopperCraft.ico"
   WriteUninstaller "$INSTDIR\Uninstall.exe"

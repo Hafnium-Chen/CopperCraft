@@ -137,7 +137,7 @@ impl Shell {
         if self.panel_dlg.preview.as_ref().is_some_and(|(k, _)| *k == p) {
             return;
         }
-        let mut s = coppercraft_engine::Session::default();
+        let mut s = coppercraft_engine::session();
         s.project = self.session.project.clone();
         let made = s.run(self.panel_dlg.command(), p.clone()).map_err(|e| e.to_string()).and_then(|r| {
             let pi = r["board"].as_u64().unwrap_or(0) as usize;
@@ -164,7 +164,7 @@ impl Shell {
         };
         let (mut open, mut go) = (true, false);
         let d = &mut self.panel_dlg;
-        super::dialog::window(ctx, title, super::dialog::Size::Medium).id(egui::Id::unique("panelize")).open(&mut open).fade_in(false).show(ctx, |ui| {
+        super::dialog::window(ctx, title, super::dialog::Size::Medium).id(egui::Id::unique("panelize")).open(&mut open).show(ctx, |ui| {
             ui.horizontal_top(|ui| {
                 ui.vertical(|ui| {
                     ui.set_width(250.0);
@@ -258,12 +258,14 @@ impl Shell {
     /// Make the panel and show it. The dialog stays open if the engine refuses.
     fn panelize_go(&mut self) {
         let p = self.panel_dlg.params();
-        let Some(r) = self.engine(self.panel_dlg.command(), p) else { return };
-        self.panel_dlg.open = false;
-        let pi = r["board"].as_u64().unwrap_or(0) as usize;
-        if let Some(i) = self.docs.iter().position(|d| d.kind == DocKind::Pcb && d.index == pi) {
-            self.active = i;
-        }
+        self.engine_job(self.panel_dlg.command(), p, |shell, r| {
+            let Some(r) = r else { return };
+            shell.panel_dlg.open = false;
+            let pi = r["board"].as_u64().unwrap_or(0) as usize;
+            if let Some(i) = shell.docs.iter().position(|d| d.kind == DocKind::Pcb && d.index == pi) {
+                shell.active = i;
+            }
+        });
     }
 }
 

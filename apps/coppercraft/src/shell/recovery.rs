@@ -69,7 +69,7 @@ impl Shell {
         if automated() {
             return;
         }
-        self.rec.offer = autosave::pending(path).map(|p| (path.map(Path::to_path_buf), p));
+        self.rec.offer = autosave::pending(&self.session, path).map(|p| (path.map(Path::to_path_buf), p));
     }
 
     /// Close the project, open another, or quit: first asking about unsaved changes (not in automated runs).
@@ -104,7 +104,7 @@ impl Shell {
     }
 
     /// Save the parts and the project before the session goes. False leaves it unsaved.
-    fn save_all(&mut self) -> bool {
+    pub(super) fn save_all(&mut self) -> bool {
         if self.session.path.is_none() && !self.save_design(false) {
             return false;
         }
@@ -142,6 +142,10 @@ impl Shell {
     }
 
     fn finish_guard_if_ready(&mut self, ctx: &egui::Context) {
+        // Files half written are worth nothing: close once they are done.
+        if self.job_writing() {
+            return;
+        }
         let Some(after) = self.rec.closing.clone() else { return };
         let needs_save = self.needs_save(&after);
         if (!needs_save || automated()) && let Some(after) = self.rec.closing.take() {
@@ -183,9 +187,12 @@ impl Shell {
         }
         self.title(ctx);
 
-        if ctx.input(|i| i.viewport().close_requested()) && !self.rec.may_close && self.unsaved() && !super::native_menu::close_swallowed() {
+        if ctx.input(|i| i.viewport().close_requested()) && !self.rec.may_close && (self.job_writing() || self.unsaved()) && !super::native_menu::close_swallowed() {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
             self.guard(After::Window);
+        }
+        if self.job_writing() {
+            return;
         }
         let choice = if let Some(after) = &self.rec.closing {
             let name = self.display_name();
@@ -205,7 +212,7 @@ impl Shell {
             ask(ctx, "Save changes?", &text, &[("Save", Choice::Save), ("Don't Save", Choice::DontSave), ("Cancel", Choice::Cancel)])
         } else if let Some((path, p)) = &self.rec.offer {
             let name = path.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "A project that was never saved".into());
-            let text = format!("{name} has work from {} that was autosaved but never saved, probably because CopperCraft closed unexpectedly. Recover it, or discard it and keep the files as they are?", ago(p.saved_at));
+            let text = format!("{name} has work from {} that was autosaved but never saved, probably because CopperCraft closed unexpectedly{}. Recover it, or discard it and keep the files as they are?", ago(p.saved_at), with_parts(&p.parts));
             ask(ctx, "Recover unsaved work?", &text, &[("Recover", Choice::Recover), ("Discard", Choice::Discard)])
         } else {
             None
@@ -232,7 +239,7 @@ impl Shell {
             Some(Choice::DontSave) => {
                 if let Some(after) = self.rec.closing.take() {
                     if !matches!(after, After::Tabs(_)) {
-                        autosave::clear(self.session.path.as_deref());
+                        autosave::clear(&self.session);
                     }
                     self.carry_out(ctx, after);
                 }
@@ -279,24 +286,41 @@ impl Shell {
     }
 }
 
-/// A small modal question; returns the button pressed this frame.
+/// A small modal question; returns the button pressed this frame. Esc answers Cancel, if asked.
 fn ask(ctx: &egui::Context, title: &str, text: &str, buttons: &[(&str, Choice)]) -> Option<Choice> {
+    use crate::shell::dialog::{button, main_button, Part, Popup, Size};
     let mut picked = None;
-    crate::shell::dialog::modal(egui::Id::unique(("coppercraft.ask", title))).show(ctx, |ui| {
-        ui.set_max_width(380.0);
-        ui.heading(title);
-        ui.add_space(6.0);
-        ui.label(text);
-        ui.add_space(10.0);
-        ui.horizontal(|ui| {
+    // The first button is the main action.
+    let shown = Popup { id: title, title, subtitle: "", size: Size::Small }.show_modal(ctx, |ui, part| match part {
+        Part::Body => {
+            ui.label(text);
+        }
+        Part::Buttons => {
             for (i, (label, _)) in buttons.iter().enumerate() {
-                if ui.button(*label).clicked() {
+                let r = if i == 0 { main_button(ui, label, true) } else { button(ui, label) };
+                if r.clicked() {
                     picked = Some(i);
                 }
             }
-        });
+        }
+        Part::Status => {}
     });
+    if shown.enter {
+        picked = picked.or(Some(0));
+    }
+    if shown.close {
+        picked = picked.or_else(|| buttons.iter().position(|b| matches!(b.1, Choice::Cancel)));
+    }
     picked.map(|i| buttons[i].1)
+}
+
+/// The symbols and footprints an autosave holds, for the question about it.
+fn with_parts(parts: &[String]) -> String {
+    match parts {
+        [] => String::new(),
+        [one] => format!(". It includes edits to the part {one}"),
+        many => format!(". It includes edits to the parts {}", many.join(", ")),
+    }
 }
 
 /// "3 minutes ago" from a Unix time.

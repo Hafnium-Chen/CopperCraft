@@ -1,0 +1,51 @@
+{
+ "about": "a wide high-voltage track with its own clearance among thin tracks, all pushed",
+ "start": [
+  "6mm",
+  "5mm"
+ ],
+ "path": [
+  [
+   "20mm",
+   "10mm"
+  ],
+  {
+   "to": [
+    "20mm",
+    "16mm"
+   ],
+   "steps": 30
+  },
+  {
+   "to": [
+    "20mm",
+    "10mm"
+   ],
+   "steps": 15
+  }
+ ],
+ "home": 0,
+ "board": [
+  {"command": "project.new", "params": {"name": "Routing scene"}},
+  {"command": "pcb.board.add", "params": {"name": "Main"}},
+  {"command": "pcb.outline.rect", "params": {"a": [0, 0], "b": ["40mm", "30mm"], "board": 0}},
+  {"command": "pcb.place.pad", "params": {"at": ["4mm", "9.0mm"], "name": "A0", "net": "N0", "shape": "round", "size": ["0.8mm", "0.8mm"], "hole": "0.4mm", "board": 0}},
+  {"command": "pcb.place.pad", "params": {"at": ["36mm", "9.0mm"], "name": "B0", "net": "N0", "shape": "round", "size": ["0.8mm", "0.8mm"], "hole": "0.4mm", "board": 0}},
+  {"command": "pcb.place.line", "params": {"layer": 0, "net": "N0", "points": [["4mm", "9.0mm"], ["8mm", "9.0mm"], ["11.0mm", "12.0mm"], ["29.0mm", "12.0mm"], ["32mm", "9.0mm"], ["36mm", "9.0mm"]], "width": "0.15mm", "board": 0}},
+  {"command": "pcb.place.pad", "params": {"at": ["4mm", "11.6mm"], "name": "A1", "net": "HV", "shape": "round", "size": ["0.8mm", "0.8mm"], "hole": "0.4mm", "board": 0}},
+  {"command": "pcb.place.pad", "params": {"at": ["36mm", "11.6mm"], "name": "B1", "net": "HV", "shape": "round", "size": ["0.8mm", "0.8mm"], "hole": "0.4mm", "board": 0}},
+  {"command": "pcb.place.line", "params": {"layer": 0, "net": "HV", "points": [["4mm", "11.6mm"], ["8mm", "11.6mm"], ["10.2mm", "13.8mm"], ["29.8mm", "13.8mm"], ["32mm", "11.6mm"], ["36mm", "11.6mm"]], "width": "1.0mm", "board": 0}},
+  {"command": "pcb.place.pad", "params": {"at": ["4mm", "14.2mm"], "name": "A2", "net": "N1", "shape": "round", "size": ["0.8mm", "0.8mm"], "hole": "0.4mm", "board": 0}},
+  {"command": "pcb.place.pad", "params": {"at": ["36mm", "14.2mm"], "name": "B2", "net": "N1", "shape": "round", "size": ["0.8mm", "0.8mm"], "hole": "0.4mm", "board": 0}},
+  {"command": "pcb.place.line", "params": {"layer": 0, "net": "N1", "points": [["4mm", "14.2mm"], ["8mm", "14.2mm"], ["9.4mm", "15.6mm"], ["30.6mm", "15.6mm"], ["32mm", "14.2mm"], ["36mm", "14.2mm"]], "width": "0.15mm", "board": 0}},
+  {"command": "pcb.place.pad", "params": {"at": ["4mm", "16.8mm"], "name": "A3", "net": "N2", "shape": "round", "size": ["0.8mm", "0.8mm"], "hole": "0.4mm", "board": 0}},
+  {"command": "pcb.place.pad", "params": {"at": ["36mm", "16.8mm"], "name": "B3", "net": "N2", "shape": "round", "size": ["0.8mm", "0.8mm"], "hole": "0.4mm", "board": 0}},
+  {"command": "pcb.place.line", "params": {"layer": 0, "net": "N2", "points": [["4mm", "16.8mm"], ["8mm", "16.8mm"], ["8.7mm", "16.1mm"], ["31.3mm", "16.1mm"], ["32mm", "16.8mm"], ["36mm", "16.8mm"]], "width": "0.3mm", "board": 0}},
+  {"command": "pcb.place.pad", "params": {"at": ["4mm", "19.4mm"], "name": "A4", "net": "N3", "shape": "round", "size": ["0.8mm", "0.8mm"], "hole": "0.4mm", "board": 0}},
+  {"command": "pcb.place.pad", "params": {"at": ["36mm", "19.4mm"], "name": "B4", "net": "N3", "shape": "round", "size": ["0.8mm", "0.8mm"], "hole": "0.4mm", "board": 0}},
+  {"command": "pcb.place.line", "params": {"layer": 0, "net": "N3", "points": [["4mm", "19.4mm"], ["8mm", "19.4mm"], ["10.8mm", "16.6mm"], ["29.2mm", "16.6mm"], ["32mm", "19.4mm"], ["36mm", "19.4mm"]], "width": "0.15mm", "board": 0}},
+  {"command": "pcb.place.pad", "params": {"at": ["6mm", "5mm"], "name": "S1", "net": "SIG", "shape": "round", "size": ["1mm", "1mm"], "layer": "top", "board": 0}},
+  {"command": "pcb.class.set", "params": {"name": "High", "nets": ["HV"], "board": 0}},
+  {"command": "rules.set", "params": {"name": "HV gap", "kind": "Clearance", "scope1": "InNetClass('High')", "scope2": "All", "values": {"GAP": "1mm"}, "board": 0}}
+ ]
+}

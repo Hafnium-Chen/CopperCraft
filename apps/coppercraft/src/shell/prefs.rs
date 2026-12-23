@@ -8,6 +8,11 @@
 //! navigation, outputs, device_sheets, schematic, schematic.grids and the other schematic pages, pcb, colors) opens the dialog on that page and
 //! `COPPERCRAFT_THEME=light` starts in the light theme; dev runs never write the file.
 
+mod schematic;
+pub use schematic::{Show, break_gap, break_show, reset_designators};
+#[cfg(test)]
+pub use schematic::{Cut, set_break_wire, set_reset_designators};
+
 use super::presets::{self, Preset};
 use super::Shell;
 use coppercraft_keymap::{Binding, Context, Keymap, Stroke, When};
@@ -61,6 +66,10 @@ pub struct Prefs {
     /// Folders Device Sheet Symbol looks in (Data Management > Device Sheets), besides the
     /// `Device Sheets` folder beside the project.
     pub device_sheets: Vec<String>,
+    /// What the Agents panel's agent may do without asking (a `coppercraft_agent::gate::Setting` id).
+    pub agent_setting: String,
+    /// Schematic editing: Reset Parts Designators On Paste and the Break Wire page.
+    pub sch: schematic::SchEdit,
 }
 
 impl Default for Prefs {
@@ -78,7 +87,7 @@ impl Default for Prefs {
             dark: true,
             sheet_size: "A4",
             sheet_portrait: false,
-            sheet_template: frame::DEFAULT.into(),
+            sheet_template: frame::NEW.into(),
             output_dir: OUTPUTS.into(),
             layer_colors: BTreeMap::new(),
             cross_select: true,
@@ -89,6 +98,8 @@ impl Default for Prefs {
             auto_secondary: 1,
             page: Default::default(),
             device_sheets: vec![],
+            agent_setting: "ask".into(),
+            sch: Default::default(),
         }
     }
 }
@@ -97,6 +108,8 @@ impl Default for Prefs {
 pub const OUTPUTS: &str = "Project Outputs";
 
 /// How far the electrical grid reaches.
+/// What the sheet's snap grid and electrical range can be: 0.01 mm to an inch.
+pub const SHEET_STEPS: std::ops::RangeInclusive<Coord> = 10_000..=25_400_000;
 const ELEC_RANGES: [(Coord, &str); 5] = [(254_000, "10 mil"), (508_000, "20 mil"), (1_016_000, "40 mil"), (1_524_000, "60 mil"), (2_032_000, "80 mil")];
 const SHEET_GRIDS: [(Coord, &str); 4] = [(254_000, "10 mil"), (635_000, "25 mil"), (1_270_000, "50 mil"), (2_540_000, "100 mil")];
 pub(crate) const BOARD_GRIDS: [(Coord, &str); 9] = [
@@ -170,6 +183,13 @@ pub fn set_page(page: coppercraft_outjob::SchematicPdfSettings) -> Result<(), St
 pub fn auto_increment() -> (i64, i64) {
     let p = get();
     (p.auto_primary, p.auto_secondary)
+}
+
+/// Remember what the Agents panel's agent may do without asking.
+pub fn set_agent_setting(id: &str) -> Result<(), String> {
+    let mut p = get();
+    p.agent_setting = id.into();
+    store(&p)
 }
 
 /// How far the schematic electrical grid reaches, or 0 when it is off.
@@ -256,7 +276,7 @@ pub fn set_grid(sheet: bool, nm: Coord) -> Result<(), String> {
 
 /// A grid as the status bar shows it.
 pub fn grid_label(nm: Coord) -> String {
-    SHEET_GRIDS.iter().chain(&BOARD_GRIDS).find(|g| g.0 == nm).map(|g| g.1.replace(' ', "")).unwrap_or_else(|| format!("{}mm", nm as f64 / 1e6))
+    SHEET_GRIDS.iter().chain(&BOARD_GRIDS).find(|g| g.0 == nm).map(|g| g.1.replace(' ', "")).unwrap_or_else(|| super::panels::len_text(nm, nm % 25_400 != 0))
 }
 
 fn file() -> Option<std::path::PathBuf> {
@@ -284,22 +304,24 @@ fn load_from(f: &std::path::Path) -> Prefs {
 fn from_json(v: &serde_json::Value) -> Prefs {
     let d = Prefs::default();
     let pick = |key: &str, allowed: &[Coord], default: Coord| v[key].as_i64().filter(|g| allowed.contains(g)).unwrap_or(default);
+    let step = |key: &str, default: Coord| v[key].as_i64().filter(|g| SHEET_STEPS.contains(g)).unwrap_or(default);
     let text = |key: &str, default: String| v[key].as_str().map(str::trim).filter(|s| !s.is_empty()).map_or(default, str::to_string);
     let flag = |key: &str, default: bool| v[key].as_bool().unwrap_or(default);
     Prefs {
         units_mm: v["units"].as_str().map_or(d.units_mm, |u| u == "mm"),
-        sheet_grid: pick("sheet_grid_nm", &SHEET_GRIDS.map(|g| g.0), d.sheet_grid),
+        sheet_grid: step("sheet_grid_nm", d.sheet_grid),
         board_grid: pick("board_grid_nm", &BOARD_GRIDS.map(|g| g.0), d.board_grid),
         sheet_grid_visible: flag("sheet_grid_visible", d.sheet_grid_visible),
         elec_grid: flag("electrical_grid", d.elec_grid),
-        elec_range: pick("electrical_grid_range_nm", &ELEC_RANGES.map(|g| g.0), d.elec_range),
+        elec_range: step("electrical_grid_range_nm", d.elec_range),
         hot_spot: flag("electrical_hot_spot", d.hot_spot),
         autosave_secs: v["autosave_seconds"].as_u64().filter(|s| AUTOSAVE.iter().any(|a| a.0 == *s)).unwrap_or(d.autosave_secs),
         keymap: v["keymap"].as_str().and_then(Preset::from_id).unwrap_or(d.keymap),
         dark: v["theme"].as_str().map_or(d.dark, |t| t != "light"),
         sheet_size: v["sheet_size"].as_str().and_then(|s| frame::PAPERS.iter().find(|o| o.name.eq_ignore_ascii_case(s))).map_or(d.sheet_size, |o| o.name),
         sheet_portrait: v["sheet_orientation"].as_str() == Some("portrait"),
-        sheet_template: text("sheet_template", d.sheet_template),
+        // The old key was saved with every other preference, so "Standard" there is as a rule only the default of the time.
+        sheet_template: v["new_sheet_template"].as_str().or_else(|| v["sheet_template"].as_str().filter(|t| *t != "Standard")).map_or(d.sheet_template, str::to_string),
         output_dir: text("output_dir", d.output_dir),
         layer_colors: v["layer_colors"].as_object().map(|m| m.iter().filter_map(|(k, c)| Some((k.clone(), u32::from_str_radix(c.as_str()?.trim_start_matches('#'), 16).ok()?))).collect()).unwrap_or_default(),
         cross_select: flag("cross_select", d.cross_select),
@@ -310,13 +332,16 @@ fn from_json(v: &serde_json::Value) -> Prefs {
         auto_secondary: v["auto_increment_secondary"].as_i64().unwrap_or(d.auto_secondary),
         page: serde_json::from_value(v["page_setup"].clone()).unwrap_or_default(),
         device_sheets: v["device_sheet_folders"].as_array().map(|a| a.iter().filter_map(|f| f.as_str()).map(str::trim).filter(|f| !f.is_empty()).map(str::to_string).collect()).unwrap_or_default(),
+        agent_setting: text("agent_setting", d.agent_setting),
+        sch: schematic::read(v),
     }
 }
 
 fn to_json(p: &Prefs) -> serde_json::Value {
     let colors: serde_json::Map<String, serde_json::Value> = p.layer_colors.iter().map(|(k, c)| (k.clone(), json!(format!("#{c:06X}")))).collect();
-    json!({
+    let mut out = json!({
         "units": if p.units_mm { "mm" } else { "mil" },
+        "agent_setting": p.agent_setting,
         "sheet_grid_nm": p.sheet_grid,
         "board_grid_nm": p.board_grid,
         "sheet_grid_visible": p.sheet_grid_visible,
@@ -328,7 +353,7 @@ fn to_json(p: &Prefs) -> serde_json::Value {
         "theme": if p.dark { "dark" } else { "light" },
         "sheet_size": p.sheet_size,
         "sheet_orientation": if p.sheet_portrait { "portrait" } else { "landscape" },
-        "sheet_template": p.sheet_template,
+        "new_sheet_template": p.sheet_template,
         "output_dir": p.output_dir,
         "layer_colors": colors,
         "cross_select": p.cross_select,
@@ -339,7 +364,9 @@ fn to_json(p: &Prefs) -> serde_json::Value {
         "auto_increment_secondary": p.auto_secondary,
         "page_setup": p.page,
         "device_sheet_folders": p.device_sheets,
-    })
+    });
+    schematic::write(&p.sch, &mut out);
+    out
 }
 
 fn save_to(f: &std::path::Path, p: &Prefs) -> Result<(), String> {
@@ -529,9 +556,7 @@ impl Shell {
         let max_height = (bounds.height() - 48.0).max(1.0);
         super::dialog::window(ctx, "Preferences", size)
             .id(egui::Id::new(PREFERENCES_WINDOW))
-            .constrain_to(bounds)
-            .min_height((size.of(ctx).y * 0.5).min(max_height))
-            .max_height(max_height)
+            .with(|w| w.min_height((size.of(ctx).y * 0.5).min(max_height)).max_height(max_height))
             .open(&mut open)
             .show(ctx, |ui| {
                 let body_height = (ui.available_height() - 42.0).max(1.0);
@@ -669,14 +694,18 @@ impl Shell {
             }
             Page::Sch(SchPage::Grids) => {
                 title(ui, "Schematic - Grids", "Parts, wires and labels snap to this grid. Part pins sit on 100 mil, so finer grids are for drawing and text.");
-                schematic_grid_controls(ui, p);
-                return;
+                return schematic::controls(ui, p, "grids");
+            }
+            Page::Sch(SchPage::BreakWire) => {
+                title(ui, "Schematic - Break Wire", "How much wire Edit > Break Wire cuts out, and what it shows while you aim.");
+                return schematic::controls(ui, p, "break_wire");
             }
             Page::Sch(SchPage::Graphical) => {
                 title(ui, "Schematic - Graphical Editing", "How objects are grabbed and edited on a sheet.");
                 ui.label("Object grab reference");
                 ui.radio_value(&mut p.hot_spot, false, "Center Of Object").on_hover_text("A drag holds the object's own reference point, wherever on it you grab.");
                 ui.radio_value(&mut p.hot_spot, true, "Object's Electrical Hot Spot").on_hover_text("A drag holds the pin end, port end or wire vertex nearest where you grab.");
+                ui.checkbox(&mut p.sch.reset_designators, "Reset Parts Designators On Paste").on_hover_text("Pasted parts get R? to annotate. Off, they keep R7, so the copies duplicate the originals until you annotate.");
             }
             Page::Sch(page) => {
                 let name = SCH_PAGES.iter().find(|s| s.0 == page).map_or("", |s| s.2);
@@ -975,48 +1004,13 @@ impl Shell {
     }
 }
 
-fn choose(ui: &mut egui::Ui, id: &str, value: &mut Coord, options: &[(Coord, &str)]) {
-    let shown = options.iter().find(|o| o.0 == *value).map_or("", |o| o.1);
+fn choose<T: PartialEq + Copy>(ui: &mut egui::Ui, id: &str, value: &mut T, options: &[(T, &str)]) {
+    let shown = options.iter().find(|o| o.0 == *value).map_or("Custom", |o| o.1);
     egui::ComboBox::from_id_salt(id).selected_text(shown).width(160.0).show_ui(ui, |ui| {
         for (v, label) in options {
             ui.selectable_value(value, *v, *label);
         }
     });
-}
-
-fn schematic_grid_controls(ui: &mut egui::Ui, p: &mut Prefs) {
-    let Some(kind) = super::panel_fields::kind("prefs.schematic.grids") else { return };
-    for (title, fields) in &kind.sections {
-        super::soon::section(ui, title);
-        for (label, built) in fields {
-            if !built {
-                super::soon::field_row(ui, label);
-                continue;
-            }
-            ui.horizontal(|ui| {
-                ui.add_sized([135.0, ui.spacing().interact_size.y], egui::Label::new(label.as_str()));
-                match label.as_str() {
-                    "Visible Grid" => {
-                        ui.checkbox(&mut p.sheet_grid_visible, "Draw the grid lines on sheets");
-                    }
-                    "Snap Grid" => choose(ui, "prefs-sheet-grid", &mut p.sheet_grid, &SHEET_GRIDS),
-                    "Electrical Grid" => {
-                        ui.checkbox(&mut p.elec_grid, "Jump to pin ends and wires nearby (Shift+E)");
-                    }
-                    "Electrical Grid Range" => choose(ui, "prefs-elec-range", &mut p.elec_range, &ELEC_RANGES),
-                    "Primary" => {
-                        ui.add(egui::DragValue::new(&mut p.auto_primary).range(-1000..=1000));
-                        ui.weak("net labels, ports, sheet entries; negative counts down");
-                    }
-                    "Secondary" => {
-                        ui.add(egui::DragValue::new(&mut p.auto_secondary).range(-1000..=1000));
-                        ui.weak("pin numbers in the part editor");
-                    }
-                    _ => {}
-                }
-            });
-        }
-    }
 }
 
 #[cfg(test)]
@@ -1057,6 +1051,7 @@ mod tests {
         // A missing file is the defaults.
         assert!(load_from(&f) == Prefs::default());
         let p = Prefs {
+            agent_setting: "allow".into(),
             units_mm: false,
             sheet_grid: 1_270_000,
             board_grid: 127_000,
@@ -1080,14 +1075,22 @@ mod tests {
             auto_secondary: 5,
             page: coppercraft_outjob::SchematicPdfSettings { paper: coppercraft_outjob::Paper::A3, margin_mm: 12.5, ..Default::default() },
             device_sheets: vec!["/tmp/Device Sheets".into()],
+            sch: schematic::SchEdit { reset_designators: true, break_length: Cut::Fixed, break_multiple: 7, break_fixed: 25, break_box: Show::Always, break_ends: Show::Never },
         };
         save_to(&f, &p).unwrap();
         let back = load_from(&f);
         let _ = std::fs::remove_dir_all(&dir);
         assert!(back == p, "prefs did not survive a save and reload: {}", to_json(&back));
+        // Properties takes any grid, not only the listed ones.
+        let typed = from_json(&json!({"sheet_grid_nm": 762_000, "electrical_grid_range_nm": 762_000}));
+        assert_eq!((typed.sheet_grid, typed.elec_range, grid_label(typed.sheet_grid)), (762_000, 762_000, "30mil".to_string()));
         // Unknown values fall back to the defaults instead of failing.
         let odd = from_json(&json!({"sheet_size": "Z9", "sheet_grid_nm": 3, "theme": 7, "layer_colors": {"Top Layer": "green"}}));
         assert!(odd == Prefs::default());
+        // The template preference of before the Column default: kept unless it was that default.
+        for (old, now) in [("Standard", frame::NEW), ("Compact", "Compact")] {
+            assert_eq!(from_json(&json!({"sheet_template": old})).sheet_template, now);
+        }
     }
 
     #[test]
@@ -1109,10 +1112,10 @@ mod tests {
     }
 
     #[test]
-    fn schematic_grid_controls_show_current_settings_and_both_preset_groups() {
+    fn schematic_controls_show_current_settings_and_both_preset_groups() {
         let ctx = egui::Context::default();
         let mut prefs = Prefs::default();
-        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| schematic_grid_controls(ui, &mut prefs));
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| schematic::controls(ui, &mut prefs, "grids"));
         out.textures_delta.clear();
         let labels: Vec<_> = out.shapes.iter().filter_map(|shape| match &shape.shape {
             egui::Shape::Text(text) => Some(text.galley.job.text.as_str()),

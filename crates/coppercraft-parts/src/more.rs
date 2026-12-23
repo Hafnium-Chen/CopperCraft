@@ -2,7 +2,7 @@
 //! screw terminal. Pin tables and land patterns are from the documents named in each part; none
 //! is marked verified (that needs a person).
 
-use super::generate::{Items, Side, part, typed_symbol};
+use super::generate::{Items, Side, part, pin1_marker, typed_symbol};
 use super::{Part, mms, smd};
 use coppercraft_model::geom::{mm, pt};
 use coppercraft_model::pcb::{self, Hole, Layer, Pad, PadShape};
@@ -31,8 +31,8 @@ pub fn tps62160() -> Part {
     // Silk clear of the pads, and a pin 1 mark beside the first pad.
     it.line((-0.5, 1.15), (0.5, 1.15));
     it.line((-0.5, -1.15), (0.5, -1.15));
-    it.line((-1.65, 0.75), (-1.45, 0.75));
-    let mut p = part("TPS62160DSG", "U", "TPS62160 3 to 17 V 1 A step-down converter with DCS-Control, adjustable output, WSON-8 2 x 2 mm (EP is AGND)", "TPS62160", sym, it.finish("WSON-8-1EP_2x2mm_P0.5mm_EP0.9x1.6mm", "", 1.5));
+    pin1_marker(&mut it, (-1.0, -1.0, 1.0, 1.0));
+    let mut p = part("TPS62160DSG", "U", "TPS62160 3 to 17 V 1 A step-down converter with DCS-Control, adjustable output, WSON-8 2 x 2 mm (EP is AGND)", "TPS62160", sym, it.finish("WSON-8-1EP_2x2mm_P0.5mm_EP0.9x1.6mm", ""));
     p.mpn = "TPS62160DSG".into();
     p.manufacturer = "Texas Instruments".into();
     p.datasheet = "https://www.ti.com/lit/ds/symlink/tps62160.pdf".into();
@@ -57,13 +57,14 @@ pub fn tb002_500_02() -> Part {
             shape: if i == 0 { PadShape::Rect } else { PadShape::Round },
             size: pt(mm(2.6), mm(2.6)),
             bottom: None,
+            mid: None,
             expansion: Default::default(),
             hole: Some(Hole { diameter: mm(1.3), slot: None, plated: true }),
             net: None,
         }));
     }
     it.rect(-2.5, -4.1, 7.5, 3.5);
-    let mut p = part("TB002-500-02", "J", "2-pole screw terminal, 5.00 mm pitch, through hole, wire to board (Same Sky TB002-500)", "TB002-500-02", sym, it.finish("TerminalBlock_SameSky_TB002-500-02_1x02_P5.00mm_Horizontal", "", 5.5));
+    let mut p = part("TB002-500-02", "J", "2-pole screw terminal, 5.00 mm pitch, through hole, wire to board (Same Sky TB002-500)", "TB002-500-02", sym, it.finish("TerminalBlock_SameSky_TB002-500-02_1x02_P5.00mm_Horizontal", ""));
     p.mpn = "TB002-500-02BE".into();
     p.manufacturer = "Same Sky (CUI Devices)".into();
     p.datasheet = "https://www.cuidevices.com/product/resource/tb002-500.pdf".into();

@@ -116,6 +116,8 @@ fn gen_fields(g: &str) -> &'static [(&'static str, &'static str, &'static str)] 
     }
 }
 
+/// Look Up asks the catalogue for this many hits.
+const LOOK_LIMIT: usize = 10;
 const PIN_HEADER: &str = "number, name, type, side\n";
 
 pub struct Wizard {
@@ -134,7 +136,7 @@ pub struct Wizard {
     pins_auto: bool,
     status: Option<String>,
     /// A running MPN lookup (Look Up), and what the last one found.
-    look: Option<std::sync::mpsc::Receiver<Result<(), String>>>,
+    look: Option<super::panels::SupplierJob>,
     look_asked: String,
     look_note: Option<String>,
     /// Where Create puts the part: "" for the project's own library, or a pinned library's name
@@ -368,7 +370,7 @@ fn draw_symbol(ui: &mut Ui, sym: &sch::Symbol, size: egui::Vec2) {
     p.rect_filled(r, 4.0, Color32::from_rgb(0xfb, 0xf6, 0xe6));
     let (lo, hi) = bounds(sym.pins.iter().flat_map(|q| [mils(q.at), mils(q.hot())]).chain(sym.shapes.iter().filter_map(|s| if let sch::Shape::Rect { a, b, .. } = s { Some([mils(*a), mils(*b)]) } else { None }).flatten()));
     let xf = fit(r, lo, hi);
-    view::symbol_ghost(&p, &xf, sym, &Placement::default());
+    view::symbol_ghost(&p, &xf, sym, &Placement::default(), false);
     let font = egui::FontId::proportional((xf.zoom * 50.0).clamp(8.0, 13.0));
     for q in &sym.pins {
         let (dir, anchor) = match q.angle as i32 {
@@ -425,35 +427,23 @@ impl Shell {
         self.wiz.queue = list;
     }
 
-    /// Look Up: search the supplier catalogue for the MPN on a background thread.
+    /// Look Up: search the supplier catalogue for the MPN in the background.
     pub(super) fn wizard_look_start(&mut self, ctx: &egui::Context) {
         let q = self.wiz.mpn.trim().to_string();
         if q.is_empty() || self.wiz.look.is_some() {
             return;
         }
-        let (dir, fixture) = (self.session.supplier_cache.clone(), self.session.supplier_fixture.clone());
-        let (tx, rx) = std::sync::mpsc::channel();
-        let ctx = ctx.clone();
-        self.wiz.look = Some(rx);
-        self.wiz.look_asked = q.clone();
+        self.wiz.look = Some(self.supplier_fetch(ctx, &format!("Looking up {q}"), &q, LOOK_LIMIT));
+        self.wiz.look_asked = q;
         self.wiz.look_note = None;
-        std::thread::spawn(move || {
-            let _ = tx.send(coppercraft_engine::commands::supplier::warm(dir, fixture, &q, 10));
-            ctx.request_repaint();
-        });
     }
 
     /// Pick up a finished Look Up: the hit whose MPN matches exactly fills the form.
     fn wizard_look_poll(&mut self) {
-        let Some(rx) = &self.wiz.look else { return };
-        let done = match rx.try_recv() {
-            Ok(r) => r,
-            Err(std::sync::mpsc::TryRecvError::Empty) => return,
-            Err(_) => Err("the lookup stopped unexpectedly; try again".into()),
-        };
+        let Some(done) = self.wiz.look.as_mut().and_then(super::jobs::Job::poll_done) else { return };
         self.wiz.look = None;
         let q = self.wiz.look_asked.clone();
-        let found = done.and_then(|()| self.session.run("part.search.supplier", json!({"query": q, "limit": 10, "cache_only": true})).map_err(|e| e.to_string()));
+        let found = self.supplier_found(done, &q, LOOK_LIMIT);
         match found {
             Ok(r) => {
                 let hits = r["results"].as_array().cloned().unwrap_or_default();
@@ -696,7 +686,7 @@ mod tests {
         let p = w.params();
         assert_eq!(p["footprint"]["ipc"], "qfn");
         assert_eq!(p["footprint"]["dims"]["lead_w"], json!([0.18, 0.3]));
-        let (part, _) = coppercraft_engine::commands::library::build_part(&coppercraft_engine::Session::default(), &p).unwrap();
+        let (part, _) = coppercraft_engine::commands::library::build_part(&coppercraft_engine::session(), &p).unwrap();
         assert_eq!(part.footprint.items.iter().filter(|i| matches!(i.kind, pcb::Kind::Pad(_))).count(), 37);
         assert_eq!(part.param("LCSC"), Some("C220679"));
         // The form reads its own params back.

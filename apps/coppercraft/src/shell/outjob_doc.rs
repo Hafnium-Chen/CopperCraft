@@ -8,7 +8,7 @@
 //! from each output to the container it writes into: point at either end (or select it) to light
 //! up the pair, and drag an output's port onto another card to make it write there.
 
-use super::{DocKind, Shell, icons, panels::PART_DOC};
+use super::{DocKind, Shell, icons, jobs::Job, panels::PART_DOC};
 use coppercraft_outjob::{Container, Kind, OutJob};
 use egui::{Align, Color32, Layout, RichText, Sense, Ui, vec2};
 use serde_json::{Value, json};
@@ -70,11 +70,15 @@ struct Config {
 /// The open Output Job tabs, by file, and what the last run wrote.
 struct State {
     open: Vec<PathBuf>,
+    /// The name being typed for a new Custom output job.
+    naming: Option<String>,
     board: usize,
     log: Vec<String>,
     done: Option<Done>,
     /// The readiness strip, for (edit count, board, JLC job).
     ready: Option<((u64, usize, bool), Vec<Ready>)>,
+    /// The check the readiness strip waits for, and the edit count and board it is of.
+    checking: Option<((u64, usize), Job<Value>)>,
     config: Option<Config>,
     /// The output picked in the table ("Container/Output"), for Properties.
     selected: Option<(PathBuf, String)>,
@@ -91,15 +95,20 @@ struct State {
     layers: Option<((u64, usize), Vec<String>)>,
 }
 
-static STATE: Mutex<State> = Mutex::new(State { open: vec![], board: 0, log: vec![], done: None, ready: None, config: None, selected: None, rename: None, layers: None, focus: None, hot: None, runs: vec![] });
+static STATE: Mutex<State> = Mutex::new(State { open: vec![], board: 0, log: vec![], done: None, ready: None, checking: None, config: None, naming: None, selected: None, rename: None, layers: None, focus: None, hot: None, runs: vec![] });
 
 fn state<R>(f: impl FnOnce(&mut State) -> R) -> R {
     f(&mut STATE.lock().unwrap_or_else(|e| e.into_inner()))
 }
 
+/// Whether the readiness strip is still being worked out.
+pub(super) fn checking() -> bool {
+    state(|s| s.checking.is_some())
+}
+
 /// Drop what was worked out from the project as it was.
 pub(super) fn forget() {
-    state(|s| (s.ready, s.layers) = (None, None));
+    state(|s| (s.ready, s.checking, s.layers) = (None, None, None));
 }
 
 /// The project's folder: beside its .ccprj (or the folder it was saved as).
@@ -685,6 +694,48 @@ impl Shell {
         }
     }
 
+    /// Output Job from Template > Custom: ask what to call it.
+    pub(super) fn oj_ask_name(&mut self) {
+        if project_dir(self.session.path.as_deref()).is_none() {
+            self.messages.push("Save the project first: an Output Job is a file in the project folder".into());
+            return;
+        }
+        state(|s| s.naming = Some("Custom".into()));
+    }
+
+    pub(super) fn oj_name_window(&mut self, ctx: &egui::Context) {
+        let Some(mut name) = state(|s| s.naming.clone()) else { return };
+        let t = solidcraft_theme::Tokens::get();
+        let (mut ok, mut cancel) = (false, false);
+        let mut open = true;
+        super::dialog::window(ctx, "Custom Output Job", super::dialog::Size::Small).open(&mut open).show(ctx, |ui| {
+            ui.label("Name");
+            let mut field = egui::TextEdit::singleline(&mut name).desired_width(f32::INFINITY).show(ui);
+            if field.response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                ok = true;
+            } else if !field.response.has_focus() && !field.response.lost_focus() {
+                field.response.request_focus();
+            }
+            // The offered name is selected, so typing replaces it.
+            if field.response.gained_focus() {
+                let all = egui::text::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(name.chars().count()));
+                field.state.cursor.set_char_range(Some(all));
+                field.state.store(ui.ctx(), field.response.id);
+            }
+            ui.label(RichText::new("A job for any fab: Gerbers, drill, BOM, pick and place and drawings. Change its outputs afterwards.").color(t.text_dim).size(t.font_small));
+            ui.add_space(t.space_8);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ok |= primary(ui, "Create", vec2(80.0, 0.0)).clicked();
+                cancel |= ui.button("Cancel").clicked();
+            });
+            cancel |= ui.input(|i| i.key_pressed(egui::Key::Escape));
+        });
+        state(|s| s.naming = (!ok && !cancel && open).then(|| name.clone()));
+        if ok && let Some(v) = self.engine("template.outjob.custom", json!({"name": name})) {
+            self.opened_template(&v);
+        }
+    }
+
     /// Fabrication Outputs > Gerber Setup / NC Drill Setup: the settings of that output in the project's
     /// Output Job (added when missing), in the same Configure window the Output Job document uses.
     pub(super) fn output_setup(&mut self, kind: &str) {
@@ -736,7 +787,12 @@ impl Shell {
         if let Some(o) = only {
             params["only"] = json!(o);
         }
-        let (log, done, wrote) = match self.engine("outjob.run", params) {
+        let (job, only) = (job.map(Path::to_path_buf), only.map(String::from));
+        self.engine_job("outjob.run", params, move |shell, v| shell.oj_run_done(job.as_deref(), only.as_deref(), v));
+    }
+
+    fn oj_run_done(&mut self, job: Option<&Path>, only: Option<&str>, result: Option<Value>) {
+        let (log, done, wrote) = match result {
             Some(v) => {
                 let mut log: Vec<String> = v.get("outputs").and_then(Value::as_array).into_iter().flatten().map(|o| {
                     let s = |k| o.get(k).and_then(Value::as_str).unwrap_or("");
@@ -790,13 +846,24 @@ impl Shell {
         }
     }
 
-    /// The readiness strip for `board`, worked out again only after an edit.
-    fn oj_readiness(&mut self, board: usize, jlc: bool) -> Vec<Ready> {
+    /// The readiness strip for `board`, worked out again only after an edit. The check can take
+    /// seconds, so it runs in the background and the strip is empty until it is done.
+    fn oj_readiness(&mut self, ctx: &egui::Context, board: usize, jlc: bool) -> Vec<Ready> {
         let key = (self.session.edits, board, jlc);
         if let Some(r) = state(|s| s.ready.as_ref().filter(|(k, _)| *k == key).map(|(_, r)| r.clone())) {
             return r;
         }
-        let check = self.session.run("design.check", json!({"board": board})).unwrap_or(Value::Null);
+        let check = state(|s| {
+            let of = (self.session.edits, board);
+            if s.checking.as_ref().is_none_or(|(at, _)| *at != of) {
+                let mut copy = self.session.clone();
+                s.checking = Some((of, Job::start("Check Design for Fabrication", ctx, move |_| copy.run("design.check", json!({"board": board})).unwrap_or(Value::Null))));
+            }
+            let done = s.checking.as_mut().and_then(|(_, job)| job.poll_done())?;
+            s.checking = None;
+            Some(done.unwrap_or(Value::Null))
+        });
+        let Some(check) = check else { return vec![] };
         let lcsc: Option<Vec<String>> = jlc.then(|| {
             let mut l: Vec<String> = self.session.project.boards.get(board).into_iter().flat_map(|b| b.components.iter()).filter(|c| !c.designator.starts_with("FID") && coppercraft_model::param(&c.params, "LCSC").unwrap_or("").trim().is_empty()).map(|c| c.designator.clone()).collect();
             l.sort();
@@ -836,7 +903,7 @@ impl Shell {
         let proj_dir = project_dir(self.session.path.as_deref());
         let outputs_rel = super::prefs::get().output_dir;
         let jlc = job.name.to_ascii_lowercase().contains("jlc") || job.containers.iter().flat_map(|c| &c.outputs).any(|o| matches!(&o.kind, Kind::PickAndPlace(p) if p.jlcpcb));
-        let ready = if boards.is_empty() { vec![] } else { self.oj_readiness(board, jlc) };
+        let ready = if boards.is_empty() { vec![] } else { self.oj_readiness(ui.ctx(), board, jlc) };
         let done = state(|s| s.done.clone());
         let desc = job.extra.get("description").and_then(Value::as_str).unwrap_or("").to_string();
         let row_h = t.control_height.max(24.0);
@@ -895,7 +962,10 @@ impl Shell {
                     ui.colored_label(t.error, "The project has no board to make outputs for: add one with File > New > PCB");
                 }
                 // The readiness strip: click a check to see its problems.
-                if !ready.is_empty() {
+                if ready.is_empty() && !boards.is_empty() {
+                    ui.add_space(t.space_6);
+                    ui.weak("Checking the design...");
+                } else if !ready.is_empty() {
                     ui.add_space(t.space_6);
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing.x = t.space_6;

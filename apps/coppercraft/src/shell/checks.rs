@@ -161,9 +161,21 @@ impl Shell {
     /// Tools > Design Rule Check: every violation goes to Messages (click one to go there) and
     /// stays marked on the board until the next run.
     pub(super) fn run_drc(&mut self, board: usize) {
+        self.run_drc_then(board, |_| {});
+    }
+
+    fn run_drc_then(&mut self, board: usize, then: impl FnOnce(&mut Shell) + 'static) {
         let from = self.messages.len();
-        let Some(v) = self.engine("pcb.drc", json!({"board": board})) else { return };
-        let marks = drc_markers(&v);
+        self.engine_job("pcb.drc", json!({"board": board}), move |shell, v| {
+            if let Some(v) = v {
+                shell.drc_done(board, from, &v);
+            }
+            then(shell);
+        });
+    }
+
+    fn drc_done(&mut self, board: usize, from: usize, v: &serde_json::Value) {
+        let marks = drc_markers(v);
         let mut per_rule: std::collections::BTreeMap<String, usize> = Default::default();
         for x in v["violations"].as_array().into_iter().flatten() {
             let at = Point { x: x["at"]["x"].as_i64().unwrap_or(0), y: x["at"]["y"].as_i64().unwrap_or(0) };
@@ -175,24 +187,31 @@ impl Shell {
             m.source = "Design Rule Check".into();
         }
         // The summary rows say what ran; the DRC chip counts only the violations above.
-        let checked = coppercraft_engine::commands::drc_report::evaluated(&v).map_or(per_rule.len(), |c| c.len());
+        let checked = coppercraft_engine::commands::drc_report::evaluated(v).map_or(per_rule.len(), |c| c.len());
+        // A capped list: the counts are the true ones, and the text says it stopped.
+        let listed: usize = per_rule.values().sum();
+        for (class, n) in coppercraft_engine::commands::drc_report::totals(v) {
+            per_rule.insert(class, n);
+        }
         let count: usize = per_rule.values().sum();
+        let stopped = (listed < count).then(|| format!("DRC stopped listing early: {listed}+ violation(s) ({count} found), showing {listed} of {count}. Board Options sets the limit; the report file lists all."));
         let text = if count == 0 && checked == 0 { "No rules were checked: every design rule is turned off".to_string() } else if count == 0 { format!("DRC passed: {checked} rule(s) checked, 0 violations") } else { format!("DRC finished: {count} violation(s) in {} of {} rules", per_rule.len(), checked.max(per_rule.len())) };
-        self.messages.note(Sev::Info, Kind::Drc, "", text).source = "Design Rule Check".into();
+        self.messages.note(Sev::Info, Kind::Drc, "", stopped.unwrap_or(text)).source = "Design Rule Check".into();
         for (class, n) in &per_rule {
             self.messages.note(Sev::Info, Kind::Drc, class, format!("{class}: {n} violation(s)")).source = "Design Rule Check".into();
         }
         self.drc = Some((board, marks));
-        self.dr_open(board, &v);
+        self.dr_open(board, v);
         self.messages.set_doc_from(from, &self.board_doc(board));
     }
 
     /// Reports > Design Rule Check: the check and its report tab, and the HTML report written to
     /// Project Outputs (the temp folder for a project not saved yet) as a file for others.
     pub(super) fn run_drc_report(&mut self, board: usize) {
-        self.run_drc(board);
-        let params = if self.session.path.is_some() { json!({"board": board}) } else { json!({"board": board, "path": std::env::temp_dir()}) };
-        self.engine("pcb.drc.report", params);
+        self.run_drc_then(board, move |shell| {
+            let params = if shell.session.path.is_some() { json!({"board": board}) } else { json!({"board": board, "path": std::env::temp_dir()}) };
+            shell.engine_start("pcb.drc.report", params);
+        });
     }
 
     /// The name of the document that shows board `board`.
@@ -219,7 +238,14 @@ impl Shell {
     /// problems (click one with a location to jump there) and how to fix it.
     pub(super) fn run_check(&mut self, board: usize) {
         let from = self.messages.len();
-        let Some(v) = self.engine("design.check", json!({"board": board})) else { return };
+        self.engine_job("design.check", json!({"board": board}), move |shell, v| {
+            if let Some(v) = v {
+                shell.check_done(board, from, &v);
+            }
+        });
+    }
+
+    fn check_done(&mut self, board: usize, from: usize, v: &serde_json::Value) {
         let checks: Vec<&serde_json::Value> = v["checks"].as_array().into_iter().flatten().collect();
         let failing: Vec<&&serde_json::Value> = checks.iter().filter(|c| c["ok"] != true).collect();
         let blocking = failing.iter().filter(|c| c["blocking"] == true).count();
@@ -253,27 +279,30 @@ impl Shell {
         use coppercraft_connect::erc_options::Level;
 
         let from = self.messages.len();
-        let Some(v) = self.engine("sch.erc", json!({})) else { return };
-        let mut list: Vec<_> = v["violations"].as_array().into_iter().flatten().map(|x| {
-            let level = x["severity"].as_str().and_then(Level::parse).unwrap_or(Level::Warning);
-            (x, level)
-        }).collect();
-        list.sort_by_key(|(_, level)| !level.blocking());
-        for &(x, level) in &list {
+        let Some(v) = self.engine("sch.erc", json!({"show_suppressed": true})) else { return };
+        let leveled = |key: &str| -> Vec<_> {
+            let mut list: Vec<_> = v[key].as_array().into_iter().flatten().map(|x| (x, x["severity"].as_str().and_then(Level::parse).unwrap_or(Level::Warning))).collect();
+            list.sort_by_key(|(_, level)| !level.blocking());
+            list
+        };
+        // The rows No ERC markers waive come last, hidden until the Suppressed chip is on.
+        let (list, waived) = (leveled("violations"), leveled("suppressed"));
+        for (&(x, level), suppressed) in list.iter().map(|r| (r, false)).chain(waived.iter().map(|r| (r, true))) {
             let fix = x["fix"].as_str().map(|f| format!("; fix: {}", self.for_people(f))).unwrap_or_default();
             let sev = if level.blocking() { Sev::Error } else { Sev::Warning };
-            let rule = super::keys::humanize(x["kind"].as_str().unwrap_or("?"));
+            let rule = x["title"].as_str().map_or_else(|| super::keys::humanize(x["kind"].as_str().unwrap_or("?")), String::from);
             let target = erc_target(&self.session.project, x);
             let message = coppercraft_engine::commands::drc_report::erc_message(x);
             let m = self.messages.note(sev, Kind::Erc, &rule, message);
             m.detail = fix.trim_start_matches("; ").to_string();
             m.source = "Electrical Rules Check".into();
             m.sch = target;
+            m.suppressed = suppressed;
             // A marker only takes effect on the pin or edge ERC names, not on a guessed centre.
             let pin = x["items"].as_array().into_iter().flatten().find_map(|r| r["pin"].as_str());
             let exact = x["at"]["x"].is_i64() || pin.is_some();
-            m.waive = x["kind"].as_str().filter(|k| exact && NO_ERC_RULES.iter().any(|(rule, _)| rule == k))
-                .map(|k| (k.to_string(), pin.map_or_else(|| "this sheet entry".into(), |p| format!("pin {p}"))));
+            let place = || pin.map_or_else(|| x["objects"][0].as_str().unwrap_or("this place").to_string(), |p| format!("pin {p}"));
+            m.waive = x["kind"].as_str().filter(|k| exact && !suppressed && NO_ERC_RULES.iter().any(|(rule, _)| rule == k)).map(|k| (k.to_string(), place()));
         }
         if list.is_empty() {
             self.messages.note(Sev::Info, Kind::Erc, "", "No electrical rule violations".into()).source = "Electrical Rules Check".into();
@@ -301,21 +330,26 @@ impl Shell {
                 None => return,
             },
         };
-        let Some(v) = self.engine("outjob.run", json!({"board": board, "dir": dir})) else {
+        self.engine_job("outjob.run", json!({"board": board, "dir": dir}), move |shell, v| match v {
+            Some(v) => shell.fab_outputs_done(board, from, &v),
             // Not in `engine`, because the Output Job tab shows its own runs' errors.
-            if let Some(e) = self.messages.last().cloned() {
-                let name = self.messages.source.clone();
-                self.transfer_failed(&name, &e);
+            None => {
+                if let Some(e) = shell.messages.last().cloned() {
+                    let name = shell.messages.source.clone();
+                    shell.transfer_failed(&name, &e);
+                }
             }
-            return;
-        };
+        });
+    }
+
+    fn fab_outputs_done(&mut self, board: usize, from: usize, v: &serde_json::Value) {
         for o in v["outputs"].as_array().into_iter().flatten() {
             self.messages.note(Sev::Info, Kind::Output, "", format!("{}: {}", o["output"].as_str().unwrap_or("?"), o["path"].as_str().unwrap_or(""))).source = "Fabrication Outputs".into();
             for f in o["files"].as_array().into_iter().flatten() {
                 self.messages.note(Sev::Info, Kind::Output, "", f.as_str().unwrap_or("").to_string()).source = "Fabrication Outputs".into();
             }
         }
-        self.transfer_warnings("Exported", "Fabrication Outputs", &v);
+        self.transfer_warnings("Exported", "Fabrication Outputs", v);
         self.messages.set_doc_from(from, &self.board_doc(board));
     }
 

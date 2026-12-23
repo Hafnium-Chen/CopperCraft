@@ -22,7 +22,7 @@ fn power(s: &mut Session, sheet: usize, x: i64, y: i64) {
 
 /// Sheet 1, Channel: port SIG - R1 - net MID - R2 - GND. Sheet 0, Main, is empty.
 fn channel() -> Session {
-    let mut s = Session::default();
+    let mut s = coppercraft_engine::session();
     s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
     s.run("sch.sheet.add", json!({"name": "Channel"})).unwrap();
     res(&mut s, 1, "R1", 2000, 2000);
@@ -167,7 +167,7 @@ fn a_second_copy_keeps_the_first_ones_layout_and_variants() {
     assert_eq!(r["renamed"], json!([{"from": "R1", "to": "R1.1"}, {"from": "R2", "to": "R2.1"}]), "{r}");
     assert_eq!(on_board(&s), ["R1.1", "R1.2", "R10", "R11", "R2.1", "R2.2"]);
     assert_eq!(at(&s, "R1.1"), was);
-    assert_eq!(s.project.variants[0].not_fitted, ["R1.1", "R1.2"]);
+    assert_eq!(variant(&s).0, ["R1.1", "R1.2"]);
     // Moving a symbol changes neither names nor links.
     let before = s.project.boards[0].clone();
     s.run("edit.move", json!({"items": [{"in": "sheet", "sheet": 0, "id": first}], "dx": 0, "dy": "-4000mil"})).unwrap();
@@ -273,6 +273,53 @@ fn board_changes_go_back_only_when_every_channel_agrees() {
 }
 
 #[test]
+fn a_channels_old_name_is_not_carried_back_to_the_drawn_part() {
+    // R3 is between VCC and GND, so its nets are the same in every channel and in none.
+    let three = || {
+        let mut s = channel();
+        res(&mut s, 1, "R3", 3000, 1000);
+        s.run("sch.place.power_port", json!({"sheet": 1, "at": ["2800mil", "1000mil"], "net": "VCC"})).unwrap();
+        power(&mut s, 1, 3200, 1000);
+        let ids = [use_channel(&mut s, "R10", 7000), use_channel(&mut s, "R11", 5000), use_channel(&mut s, "R12", 3000)];
+        update(&mut s);
+        (s, ids)
+    };
+    let (mut s, ids) = three();
+    // Two symbols left: R3.1 and R3.2 on the sheet, and the board's R3.2 and R3.3 are no new names
+    // for them. One left: plain R3 on the sheet, still R3.1 to R3.3 on the board.
+    for gone in [&ids[..1], &ids[1..2]] {
+        delete(&mut s, gone);
+        let before = s.project.sheets.clone();
+        let r = s.run("sch.update_from_pcb", json!({})).unwrap();
+        assert_eq!(r["changes"], json!([]), "{r}");
+        let r = s.run("sch.back_annotate", json!({})).unwrap();
+        assert_eq!((&r["renamed"], &r["warnings"]), (&json!(0), &Value::Null), "{r}");
+        assert!(before == s.project.sheets, "the drawing changed");
+    }
+    // The board follows the sheet, not the other way round.
+    update(&mut s);
+    assert_eq!(on_board(&s), ["R1", "R10", "R11", "R12", "R2", "R3"]);
+    // A channel part renamed on the board before its last sibling went is still a rename.
+    let (mut s, ids) = three();
+    for c in &mut s.project.boards[0].components {
+        c.designator = c.designator.replace("R3.", "R7.");
+    }
+    delete(&mut s, &ids[1..]);
+    let r = s.run("sch.update_from_pcb", json!({})).unwrap();
+    assert_eq!(r["changes"], json!([{"action": "Change Designator", "object": "R3", "detail": "R3 to R7"}]), "{r}");
+}
+
+#[test]
+fn update_symbols_says_which_part_a_channel_is() {
+    let (mut s, _) = two_copies();
+    let e = refusal(&mut s, "library.update_symbols", json!({"designators": ["R1.1"]}));
+    assert!(e.contains("R1.1 is one channel of R1, which is drawn once for all of them: change R1"), "{e}");
+    let e = refusal(&mut s, "library.update_symbols", json!({"designators": ["R99"]}));
+    assert!(e.contains("no component R99 in the schematic"), "{e}");
+    s.run("library.update_symbols", json!({"designators": ["R1"]})).unwrap();
+}
+
+#[test]
 fn renaming_the_drawn_part_renames_every_channel() {
     let (mut s, _) = two_copies();
     update(&mut s);
@@ -322,7 +369,7 @@ fn lists_and_netlists_have_every_channel() {
 
 #[test]
 fn a_repeat_entry_is_its_port_when_sheets_are_synchronized() {
-    let mut s = Session::default();
+    let mut s = coppercraft_engine::session();
     s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
     let id = s.run("sch.place.sheet_symbol", json!({"sheet": 0, "at": ["4000mil", "5000mil"], "name": "Repeat(Channel, 1, 2)", "file": "", "entries": [{"name": "Repeat(SIG)", "side": "left", "offset": "200mil", "io": "input"}]})).unwrap()["id"].clone();
     s.run("sch.design.create_sheet_from_symbol", json!({"sheet": 0, "id": id})).unwrap();
@@ -353,7 +400,7 @@ fn links_and_rooms_go_by_channel() {
     assert!(e.contains("R1.1, R1.2"), "{e}");
     s.run("pcb.outline.rect", json!({"board": 0, "a": ["0mm", "0mm"], "b": ["50mm", "50mm"]})).unwrap();
     s.run("pcb.arrange.by_sheet", json!({"board": 0})).unwrap();
-    let mut rooms: Vec<String> = s.project.boards[0].rooms.iter().map(|r| r.name.clone()).collect();
+    let mut rooms: Vec<String> = coppercraft_model::rooms::rooms(&s.project.boards[0]).into_iter().map(|r| r.0).collect();
     rooms.sort();
     assert_eq!(rooms, ["Channel.1", "Channel.2", "Main"]);
 }
@@ -377,12 +424,12 @@ fn delete_symbol(s: &mut Session, id: u64) {
 }
 /// The active variant: its parts not fitted, and its overrides as "R1.2=4k7".
 fn variant(s: &Session) -> (Vec<String>, Vec<String>) {
-    let v = &s.project.variants[0];
-    (v.not_fitted.clone(), v.overrides.iter().map(|(d, q)| format!("{d}={}", q.value)).collect())
+    let v = coppercraft_connect::variants::view(&s.project, None, None).expect("an active variant");
+    (v.not_fitted, v.overrides.iter().map(|(d, q)| format!("{d}={}", q.value)).collect())
 }
 
 #[test]
-fn a_deleted_channels_variant_entries_go_with_it() {
+fn a_deleted_channels_variant_entries_apply_to_no_other_channel() {
     let (mut s, ids) = three_on_two_boards();
     s.run("project.variant.fit", json!({"designators": ["R1.1"], "fitted": false})).unwrap();
     s.run("project.variant.set_param", json!({"designator": "R2.1", "name": "Value", "value": "4k7"})).unwrap();
@@ -403,8 +450,11 @@ fn a_renumbered_channel_keeps_its_variant_entries_on_two_boards() {
     update_board(&mut s, 0);
     let want = (vec!["R1.2".to_string()], vec!["R2.2=4k7".to_string()]);
     assert_eq!(variant(&s), want);
-    // An entry made between the two updates already has the new name, so the second board leaves it.
-    s.run("project.variant.fit", json!({"designators": ["R2.1"], "fitted": false})).unwrap();
+    // Between the two updates board B calls another part R2.1: the name is refused, the key taken.
+    let e = refusal(&mut s, "project.variant.fit", json!({"designators": ["R2.1"], "fitted": false}));
+    assert!(e.contains("more than one part") && e.contains("on board B"), "{e}");
+    let key = coppercraft_connect::channels::part_keys(&coppercraft_connect::channels::parts(&s.project))["R2.1"].clone();
+    s.run("project.variant.fit", json!({"designators": [{"part": key}], "fitted": false})).unwrap();
     let r = update_board(&mut s, 1);
     assert_eq!(variant(&s), (vec!["R1.2".to_string(), "R2.1".to_string()], want.1), "{r}");
     // Board B is updated first this time, and only one channel is left.
@@ -416,7 +466,7 @@ fn a_renumbered_channel_keeps_its_variant_entries_on_two_boards() {
 }
 
 #[test]
-fn boards_updated_at_different_times_say_to_check_the_variants() {
+fn boards_updated_at_different_times_need_no_check_of_the_variants() {
     let (mut s, ids) = three_on_two_boards();
     s.run("project.variant.fit", json!({"designators": ["R1.3"], "fitted": false})).unwrap();
     use_channel(&mut s, "R13", 1000);
@@ -426,7 +476,9 @@ fn boards_updated_at_different_times_say_to_check_the_variants() {
     delete_symbol(&mut s, ids[1]);
     // B still has the names from before both changes, and A those from between them.
     let r = update_board(&mut s, 1);
-    assert!(r["warnings"].to_string().contains("check the variants"), "{r}");
+    assert!(!r["warnings"].to_string().contains("check the variants"), "{r}");
+    // The third channel, left off, is the first now.
+    assert_eq!(variant(&s), (vec!["R1.1".to_string()], vec![]), "{r}");
 }
 
 #[test]
@@ -472,16 +524,16 @@ fn a_not_fitted_part_stays_so_in_new_channels_before_the_board_is_updated() {
     use_channel(&mut s, "R11", 3000);
     let is = |a: &str, b: &str| vec![("R1.1".to_string(), a.to_string()), ("R1.2".to_string(), b.to_string())];
     assert_eq!(fitted_rows(&mut s), is("no", "no"));
-    let project = &*coppercraft_connect::channels::parts(&s.project).project;
-    let v = &project.variants[0];
-    assert_eq!(v.not_fitted, ["R1", "R1.1", "R1.2"], "R1 is still what the board has");
-    assert_eq!(v.overrides.iter().map(|o| o.0.as_str()).collect::<Vec<_>>(), ["R2", "R2.1", "R2.2"]);
+    let on_board = coppercraft_connect::variants::view(&s.project, None, Some(&s.project.boards[0])).unwrap();
+    assert_eq!(on_board.not_fitted, ["R1"], "R1 is still what the board has");
+    assert_eq!(on_board.overrides.iter().map(|o| o.0.as_str()).collect::<Vec<_>>(), ["R2"]);
+    assert_eq!(variant(&s), (vec!["R1.1".to_string(), "R1.2".to_string()], vec!["R2.1=4k7".to_string(), "R2.2=4k7".to_string()]));
     // Fitting one of them leaves the other out, now and after the update.
     s.run("project.variant.fit", json!({"designators": ["R1.2"], "fitted": true})).unwrap();
     assert_eq!(fitted_rows(&mut s), is("no", "yes"));
     update(&mut s);
     assert_eq!(fitted_rows(&mut s), is("no", "yes"));
-    assert_eq!(s.project.variants[0].not_fitted, ["R1.1"]);
+    assert_eq!(variant(&s).0, ["R1.1"]);
 }
 
 /// A track, a via and a pour on `net`, near x mm. Returns their ids.
@@ -508,7 +560,7 @@ fn copper_nets(s: &Session, ids: &[u64]) -> Vec<String> {
 /// R1 to R4 in a row on one sheet: R1.2 to R2.1 on net A, R3.2 to R4.1 on net B. Returns the
 /// wires and labels of A, then B.
 fn two_nets() -> (Session, [Vec<u64>; 2]) {
-    let mut s = Session::default();
+    let mut s = coppercraft_engine::session();
     s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
     let mut row = |a: &str, b: &str, y: i64, net: &str| {
         res(&mut s, 0, a, 2000, y);
@@ -607,6 +659,8 @@ fn altium_names() -> Session {
             None => String::new(),
         };
         c.designator = c.designator.replace(".1", "A").replace(".2", "B");
+        // The importer cannot tell which channel's part it is.
+        c.part.clear();
     }
     s
 }
@@ -888,8 +942,7 @@ fn a_parameter_override_outlives_a_swap_and_the_update_in_new_channels() {
     // The board still has R1 when the part is swapped.
     s.run("sch.tools.swap_parts", json!({"designators": ["R1"], "part": "RES-0805"})).unwrap();
     update(&mut s);
-    let v = &s.project.variants[0];
-    assert_eq!(v.overrides.iter().map(|(d, q)| (d.as_str(), q.value.as_str())).collect::<Vec<_>>(), [("R1.1", "LITE-1"), ("R1.2", "LITE-1")]);
+    assert_eq!(variant(&s).1, ["R1.1=LITE-1", "R1.2=LITE-1"]);
     // Both channels lose the old part's number, and only the variant has its own.
     let mut bom = |variant: &str| {
         let r = s.run("reports.bill_of_materials", json!({"variant": variant, "group": false, "columns": ["Designator", "MPN", "LCSC"]})).unwrap();
@@ -989,7 +1042,7 @@ fn rename(s: &mut Session, from: &str, to: &str) {
 }
 /// The overrides of part `d` in Lite as "Value=4k7", sorted.
 fn given(s: &Session, d: &str) -> Vec<String> {
-    let mut all: Vec<String> = s.project.variants[0].overrides.iter().filter(|(x, _)| x == d).map(|(_, q)| format!("{}={}", q.name, q.value)).collect();
+    let mut all: Vec<String> = coppercraft_connect::variants::view(&s.project, Some("Lite"), None).unwrap().overrides.iter().filter(|(x, _)| x == d).map(|(_, q)| format!("{}={}", q.name, q.value)).collect();
     all.sort();
     all
 }
@@ -1010,8 +1063,8 @@ fn an_override_set_on_the_new_name_before_the_update_wins() {
         (&[("Value", "4k7")], ("Value", "1k"), &["Value=1k"], "1k"),
         (&[("Value", "4k7")], ("value", "1k"), &["value=1k"], "1k"),
         (&[("Value", "4k7")], ("MPN", "NEW-1"), &["MPN=NEW-1", "Value=4k7"], "4k7"),
-        (&[("Value", "4k7"), ("MPN", "OLD-1")], ("Comment", "1k"), &["Comment=1k", "MPN=OLD-1"], "1k"),
-        (&[("Comment", "4k7")], ("Value", "1k"), &["Value=1k"], "1k"),
+        (&[("Value", "4k7"), ("MPN", "OLD-1")], ("Comment", "1k"), &["Comment=1k", "MPN=OLD-1", "Value=4k7"], "4k7"),
+        (&[("Comment", "4k7")], ("Value", "1k"), &["Comment=4k7", "Value=1k"], "1k"),
     ];
     for (old, new, want, value) in CASES {
         let old: Vec<_> = old.iter().map(|(n, v)| ("R1.2", *n, *v)).collect();
@@ -1033,9 +1086,8 @@ fn an_alternate_chosen_on_the_new_name_takes_nothing_from_the_old() {
     let mut s = lite(&[("R1.2", "MPN", "OLD-1"), ("R1.2", "Value", "4k7"), ("R1.2", "Tolerance", "1%")]);
     rename(&mut s, "R1", "R5");
     s.run("project.variant.alternate", json!({"designator": "R5.2", "part": "CAP-0603"})).unwrap();
-    let mut want = given(&s, "R5.2");
-    want.push("Tolerance=1%".into());
-    want.sort();
+    let want = given(&s, "R5.2");
+    assert!(want.contains(&"Tolerance=1%".to_string()) && !want.contains(&"MPN=OLD-1".to_string()) && !want.contains(&"Value=4k7".to_string()), "{want:?}");
     update(&mut s);
     assert_eq!(given(&s, "R5.2"), want);
 }

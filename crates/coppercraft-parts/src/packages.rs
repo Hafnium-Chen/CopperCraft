@@ -9,7 +9,7 @@ use coppercraft_model::geom::mm as nm;
 use coppercraft_model::pcb::{self, Expansion, Footprint, Layer, Pad, PadShape};
 
 fn pad(name: &str, at: (f64, f64), size: (f64, f64), shape: PadShape, expansion: Expansion) -> pcb::Kind {
-    pcb::Kind::Pad(Pad { name: name.into(), at: mms(at.0, at.1), angle: 0.0, layer: Layer::Copper(0), shape, size: mms(size.0, size.1), bottom: None, expansion, hole: None, net: None })
+    pcb::Kind::Pad(Pad { name: name.into(), at: mms(at.0, at.1), angle: 0.0, layer: Layer::Copper(0), shape, size: mms(size.0, size.1), bottom: None, mid: None, expansion, hole: None, net: None })
 }
 
 fn rect_pad(name: &str, at: (f64, f64), size: (f64, f64)) -> pcb::Kind {
@@ -74,12 +74,12 @@ pub fn qfn(pins: usize, pitch: f64, body: f64, ep: Option<(f64, f64)>) -> Footpr
         it.add(ep_pad(e));
     }
     corner_marks(&mut it, body, y0 + w / 2.0 + 0.1);
-    pin1_marker(&mut it, -c - len / 2.0, y0);
+    pin1_marker(&mut it, (-body / 2.0, -body / 2.0, body / 2.0, body / 2.0));
     let name = match ep {
         Some(e) => format!("QFN-{pins}-1EP_{body}x{body}mm_P{pitch}mm_EP{}x{}mm", e.0, e.1),
         None => format!("QFN-{pins}_{body}x{body}mm_P{pitch}mm"),
     };
-    it.finish(&name, &format!("QFN, {pins} pins, {pitch} mm pitch, {body} x {body} mm body"), body / 2.0 + 1.0)
+    it.finish(&name, &format!("QFN, {pins} pins, {pitch} mm pitch, {body} x {body} mm body"))
 }
 
 /// Dual flat no-lead: two rows, pin 1 top left, counting down the left and up the right. The
@@ -104,12 +104,12 @@ pub fn dfn(pins: usize, pitch: f64, body_w: f64, body_h: f64, ep: Option<(f64, f
     let ty = (body_h / 2.0 + 0.1).max(y0 + w / 2.0 + 0.2);
     it.line((-body_w / 2.0, ty), (body_w / 2.0, ty));
     it.line((-body_w / 2.0, -ty), (body_w / 2.0, -ty));
-    pin1_marker(&mut it, -c - len / 2.0, y0);
+    pin1_marker(&mut it, (-body_w / 2.0, -body_h / 2.0, body_w / 2.0, body_h / 2.0));
     let name = match ep {
         Some(e) => format!("DFN-{pins}-1EP_{body_w}x{body_h}mm_P{pitch}mm_EP{}x{}mm", e.0, e.1),
         None => format!("DFN-{pins}_{body_w}x{body_h}mm_P{pitch}mm"),
     };
-    it.finish(&name, &format!("DFN, {pins} pins, {pitch} mm pitch, {body_w} x {body_h} mm body"), ty + 0.9)
+    it.finish(&name, &format!("DFN, {pins} pins, {pitch} mm pitch, {body_w} x {body_h} mm body"))
 }
 
 /// Square QFP/LQFP/TQFP with gull-wing leads (`pitch` 0.5 or 0.8; `body` is the plastic width;
@@ -139,9 +139,9 @@ pub fn qfp_pads(pins: usize, pitch: f64, body: f64, centre: f64, pad: (f64, f64)
         it.add(ep_pad(e));
     }
     corner_marks(&mut it, body, y0 + w / 2.0 + 0.1);
-    pin1_marker(&mut it, -c - len / 2.0, y0);
+    pin1_marker(&mut it, (-body / 2.0, -body / 2.0, body / 2.0, body / 2.0));
     let name = format!("{}QFP-{pins}_{body}x{body}mm_P{pitch}mm", if pitch < 0.6 { "L" } else { "T" });
-    it.finish(&name, &format!("QFP, {pins} pins, {pitch} mm pitch, {body} x {body} mm body"), c + len / 2.0 + 0.7625)
+    it.finish(&name, &format!("QFP, {pins} pins, {pitch} mm pitch, {body} x {body} mm body"))
 }
 
 // ---- two-pad SMD diodes and the like
@@ -157,7 +157,7 @@ fn two_pad(name: &str, description: &str, x: f64, size: (f64, f64), body: (f64, 
     // Pin 1 is the cathode: a bar beside it.
     let bx = -(x + size.0 / 2.0 + 0.3);
     it.line((bx, size.1 / 2.0), (bx, -size.1 / 2.0));
-    it.finish(name, description, top + 0.9)
+    it.finish(name, description)
 }
 
 /// SOD-123 diode. Pad 1 is the cathode.
@@ -193,7 +193,7 @@ pub fn led_plcc2() -> Footprint {
     it.line((-1.6, 1.8), (1.6, 1.8));
     it.line((-1.6, -1.8), (1.6, -1.8));
     it.line((-2.6, 1.3), (-2.6, -1.3));
-    it.finish("LED_PLCC-2_3.4x3.0mm", "PLCC-2 LED, 3.4 x 3.0 mm, pad 1 cathode", 2.7)
+    it.finish("LED_PLCC-2_3.4x3.0mm", "PLCC-2 LED, 3.4 x 3.0 mm, pad 1 cathode")
 }
 
 // ---- power packages
@@ -207,8 +207,8 @@ pub fn sot223() -> Footprint {
     it.add(rect_pad("2", (3.15, 0.0), (2.0, 3.8)));
     it.line((-1.75, 3.25), (1.75, 3.25));
     it.line((-1.75, -3.25), (1.75, -3.25));
-    it.line((-4.45, 3.2), (-4.45, 3.5));
-    it.finish("SOT-223-3_TabPin2", "SOT-223, 3 pins and tab (pin 2), 2.3 mm pitch", 4.2)
+    pin1_marker(&mut it, (-1.75, -3.25, 1.75, 3.25));
+    it.finish("SOT-223-3_TabPin2", "SOT-223, 3 pins and tab (pin 2), 2.3 mm pitch")
 }
 
 /// SOT-89-3: pins 1 and 3 outside, pin 2 is the middle pin plus the large tab (two pads named 2).
@@ -220,8 +220,8 @@ pub fn sot89() -> Footprint {
     it.add(rect_pad("3", (-1.95, -1.5), (1.3, 0.9)));
     it.line((-0.5, 2.3), (2.4, 2.3));
     it.line((-0.5, -2.3), (2.4, -2.3));
-    it.line((-3.0, 2.1), (-3.0, 2.5));
-    it.finish("SOT-89-3", "SOT-89, 3 pins and tab (pin 2), 1.5 mm pitch", 3.3)
+    pin1_marker(&mut it, (-1.25, -2.25, 1.25, 2.25));
+    it.finish("SOT-89-3", "SOT-89, 3 pins and tab (pin 2), 1.5 mm pitch")
 }
 
 /// TO-252 (DPAK), 3 leads with the tab joined to the middle pin (two pads named 2).
@@ -231,10 +231,10 @@ pub fn to252() -> Footprint {
         it.add(rect_pad(n, (-5.04, y), (2.2, 1.2)));
     }
     it.add(pad("2", (1.26, 0.0), (6.4, 5.8), PadShape::RoundRect(25), Expansion { mask: None, paste: Some(-nm(0.6)) }));
-    it.line((-3.0, 3.5), (-3.0, 3.1));
     it.line((-4.0, 3.3), (-0.5, 3.3));
     it.line((-4.0, -3.3), (-0.5, -3.3));
-    it.finish("TO-252-3_TabPin2", "TO-252 (DPAK), 3 pins and tab (pin 2), 2.28 mm pitch", 4.4)
+    pin1_marker(&mut it, (-4.0, -3.3, 3.0, 3.3));
+    it.finish("TO-252-3_TabPin2", "TO-252 (DPAK), 3 pins and tab (pin 2), 2.28 mm pitch")
 }
 
 /// SOT-363 / SC-70-6, 0.65 mm pitch.
@@ -287,7 +287,7 @@ pub fn elec_cap(diameter: f64, height: f64) -> Option<Footprint> {
     let bx = -(x + size.0 / 2.0 + 0.3);
     it.line((bx, size.1 / 2.0), (bx, -size.1 / 2.0));
     it.line((bx - 0.3, 0.0), (bx + 0.3, 0.0));
-    Some(it.finish(&format!("CP_Elec_{diameter}x{height}"), &format!("SMD electrolytic capacitor, {diameter} x {height} mm can, pad 1 positive"), h + 0.9))
+    Some(it.finish(&format!("CP_Elec_{diameter}x{height}"), &format!("SMD electrolytic capacitor, {diameter} x {height} mm can, pad 1 positive")))
 }
 
 /// SMD power inductor, square body `4`, `6` or `8` mm. Land patterns follow KiCad's Bourns
@@ -306,7 +306,7 @@ pub fn power_inductor(size: u32) -> Option<Footprint> {
     let inner = x - pad_size.0 / 2.0 - 0.2;
     it.line((-inner, h), (inner, h));
     it.line((-inner, -h), (inner, -h));
-    Some(it.finish(&format!("L_SMD_{size}x{size}mm"), &format!("SMD power inductor, {size} x {size} mm"), pad_size.1.max(f64::from(size)) / 2.0 + 0.9))
+    Some(it.finish(&format!("L_SMD_{size}x{size}mm"), &format!("SMD power inductor, {size} x {size} mm")))
 }
 
 /// Axial through-hole resistor (DIN0207 style, 1.6 mm pads, 0.8 mm holes), `pitch` 7.62 or 10.16.
@@ -317,7 +317,7 @@ pub fn axial_resistor(pitch: f64) -> Footprint {
     it.add(tht("2", mms(pitch, 0.0), mm(1.6), mm(0.8), false));
     let (x0, x1) = (pitch / 2.0 - 3.15, pitch / 2.0 + 3.15);
     it.rect(x0, 1.25, x1, -1.25);
-    it.finish(&format!("R_Axial_DIN0207_L6.3mm_D2.5mm_P{pitch:.2}mm_Horizontal"), "Axial resistor, 0207, horizontal", 2.2)
+    it.finish(&format!("R_Axial_DIN0207_L6.3mm_D2.5mm_P{pitch:.2}mm_Horizontal"), "Axial resistor, 0207, horizontal")
 }
 
 /// Radial electrolytic capacitor: diameter 5, 6.3, 8 or 10 mm. Pad 1 (square) is positive.
@@ -338,7 +338,7 @@ pub fn radial_cap(diameter: f64) -> Option<Footprint> {
     it.rect(cx - r, r, cx + r, -r);
     it.line((-1.7, 0.6), (-1.7, -0.6));
     it.line((-2.0, 0.0), (-1.4, 0.0));
-    Some(it.finish(&format!("CP_Radial_D{diameter}mm_P{pitch:.2}mm"), &format!("Radial electrolytic capacitor, {diameter} mm can, pad 1 positive"), r + 0.9))
+    Some(it.finish(&format!("CP_Radial_D{diameter}mm_P{pitch:.2}mm"), &format!("Radial electrolytic capacitor, {diameter} mm can, pad 1 positive")))
 }
 
 // ---- connectors and markers
@@ -351,7 +351,7 @@ pub fn pin_header_right_angle(pins: usize) -> Footprint {
     }
     let bottom = -2.54 * (pins as f64 - 1.0) - 1.27;
     it.rect(1.51, 1.27, 4.04, bottom);
-    it.finish(&format!("PinHeader_1x{pins:02}_P2.54mm_Horizontal"), &format!("Pin header, 1x{pins}, 2.54 mm, right angle"), 2.2)
+    it.finish(&format!("PinHeader_1x{pins:02}_P2.54mm_Horizontal"), &format!("Pin header, 1x{pins}, 2.54 mm, right angle"))
 }
 
 /// Two-pin screw terminal, `pitch` 5.0 or 5.08 mm (2.6 mm pads, 1.3 mm holes).
@@ -361,21 +361,21 @@ pub fn screw_terminal_2(pitch: f64) -> Footprint {
     it.add(tht("1", mms(0.0, 0.0), mm(2.6), mm(1.3), true));
     it.add(tht("2", mms(pitch, 0.0), mm(2.6), mm(1.3), false));
     it.rect(-2.6, 3.6, pitch + 2.6, -4.6);
-    it.finish(&format!("TerminalBlock_1x02_P{pitch:.2}mm_Horizontal"), "2-pin screw terminal block", 4.5)
+    it.finish(&format!("TerminalBlock_1x02_P{pitch:.2}mm_Horizontal"), "2-pin screw terminal block")
 }
 
 /// A round SMD test point pad of `diameter` mm (1.5 or 2.0 are the usual sizes).
 pub fn test_point(diameter: f64) -> Footprint {
     let mut it = Items::default();
     it.add(pad("1", (0.0, 0.0), (diameter, diameter), PadShape::Round, Expansion::default()));
-    it.finish(&format!("TestPoint_Pad_D{diameter}mm"), &format!("Test point, {diameter} mm round pad"), diameter / 2.0 + 0.9)
+    it.finish(&format!("TestPoint_Pad_D{diameter}mm"), &format!("Test point, {diameter} mm round pad"))
 }
 
 /// A 1 mm round fiducial with a 2 mm solder mask opening. The pad has no name.
 pub fn fiducial() -> Footprint {
     let mut it = Items::default();
     it.add(pad("", (0.0, 0.0), (1.0, 1.0), PadShape::Round, Expansion { mask: Some(nm(0.5)), paste: None }));
-    it.finish("Fiducial_1mm_Mask2mm", "Fiducial, 1 mm pad, 2 mm mask opening", 1.9)
+    it.finish("Fiducial_1mm_Mask2mm", "Fiducial, 1 mm pad, 2 mm mask opening")
 }
 
 /// 5.0 x 5.0 mm PLCC-4 addressable LED (WS2812B, SK6812 style), pad 1 top left, counter-clockwise.
@@ -386,6 +386,6 @@ pub fn led_plcc4_5050() -> Footprint {
     }
     it.line((-1.6, 2.7), (1.6, 2.7));
     it.line((-1.6, -2.7), (1.6, -2.7));
-    it.line((-3.5, 2.3), (-3.5, 1.0));
-    it.finish("LED_PLCC4_5.0x5.0mm_P3.2mm", "PLCC-4 LED, 5.0 x 5.0 mm, pad 1 top left, counter-clockwise", 3.6)
+    pin1_marker(&mut it, (-2.5, -2.5, 2.5, 2.5));
+    it.finish("LED_PLCC4_5.0x5.0mm_P3.2mm", "PLCC-4 LED, 5.0 x 5.0 mm, pad 1 top left, counter-clockwise")
 }

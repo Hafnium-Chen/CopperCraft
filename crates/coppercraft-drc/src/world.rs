@@ -4,6 +4,79 @@
 use super::*;
 pub use crate::geom::{Geo as Shape, distance};
 
+/// What a scope expression sees of one board primitive.
+#[derive(Debug, Clone)]
+pub struct Info {
+    pub(crate) kind: ObjectKind,
+    pub(crate) net: Option<String>,
+    pub(crate) classes: Vec<String>,
+    /// The component classes of the part this is, or belongs to.
+    pub(crate) part_classes: Vec<String>,
+    pub(crate) component: Option<String>,
+    pub(crate) footprint: Option<String>,
+    pub(crate) layer: Option<String>,
+    pub(crate) polygon: Option<String>,
+    pub(crate) name: Option<String>,
+    pub(crate) hole: Option<Coord>,
+}
+
+impl ObjectInfo for Info {
+    fn kind(&self) -> ObjectKind {
+        self.kind
+    }
+    fn net(&self) -> Option<&str> {
+        self.net.as_deref()
+    }
+    fn net_classes(&self) -> &[String] {
+        &self.classes
+    }
+    fn component(&self) -> Option<&str> {
+        self.component.as_deref()
+    }
+    fn component_classes(&self) -> &[String] {
+        &self.part_classes
+    }
+    fn footprint(&self) -> Option<&str> {
+        self.footprint.as_deref()
+    }
+    fn layer(&self) -> Option<&str> {
+        self.layer.as_deref()
+    }
+    fn polygon(&self) -> Option<&str> {
+        self.polygon.as_deref()
+    }
+    fn name(&self) -> Option<&str> {
+        self.name.as_deref()
+    }
+    fn has_hole(&self) -> bool {
+        self.hole.is_some()
+    }
+    fn number(&self, property: &str) -> Option<f64> {
+        match property.to_ascii_lowercase().as_str() {
+            "holediameter" | "holesize" => self.hole.map(|h| h as f64),
+            _ => None,
+        }
+    }
+}
+
+impl Info {
+    /// What the rules see of a whole part: its designator, footprint, side and component classes.
+    pub(crate) fn part(board: &Board, c: &Component) -> Info {
+        Info {
+            kind: ObjectKind::Component,
+            net: None,
+            classes: vec![],
+            part_classes: board.component_classes_of(&c.designator),
+            component: Some(c.designator.clone()),
+            footprint: Some(c.footprint.name.clone()),
+            layer: Some(if c.bottom() { "Bottom Layer" } else { "Top Layer" }.into()),
+            polygon: None,
+            name: None,
+            hole: None,
+        }
+    }
+}
+
 /// One copper primitive on one copper layer.
 #[derive(Debug, Clone)]
 pub struct Copper {
@@ -87,16 +160,13 @@ impl World {
     pub fn new(board: &Board) -> World {
         let cx = Ctx::flatten(board, &[]);
         let objs = cx.objs.into_iter().map(|o| Copper { layer: o.layer, net: o.net, key: o.key, is_pad: o.is_pad, info: o.info, shape: o.geo }).collect();
-        let keepouts = keepouts(board, &cx.layers);
-        World { layers: cx.layers, objs, infos: cx.infos, rules: effective_rules(board), edges: edge_segs(board), keepouts, stack: board.stack.clone(), impedance: board.impedance.clone() }
+        let keepouts = keepouts(board, &cx.copper.0);
+        World { layers: cx.copper.0, objs, infos: cx.infos, rules: effective_rules(board), edges: crate::material::Material::of(board).edges(), keepouts, stack: board.stack.clone(), impedance: board.impedance.clone() }
     }
 
     /// Position of a copper layer in the stack (top is 0).
     pub fn layer_pos(&self, l: Layer) -> Option<usize> {
-        self.layers.iter().position(|x| *x == l).or(match l {
-            Layer::Copper(i) if (i as usize) < self.layers.len() => Some(i as usize),
-            _ => None,
-        })
+        shapes::layer_pos(&self.layers, l)
     }
 
     /// What the rules see of a new free track (`layer` is a position) or, with `layer` None, a
@@ -140,6 +210,19 @@ impl World {
         self.preferred_width(a)
     }
 
+    /// The smallest and largest track width the Width rule allows an object.
+    pub fn width_range(&self, a: &Info) -> (Option<Coord>, Option<Coord>) {
+        let Some(RuleValues::Width(w)) = applicable(&self.rules, &RuleKind::Width, a, None).map(|r| r.values()) else { return (None, None) };
+        (w.limits.min.map(|l| round10(l.0)), w.limits.max.map(|l| round10(l.0)))
+    }
+
+    /// The smallest and largest via (diameter, hole) the RoutingVias rule allows an object.
+    pub fn via_range(&self, a: &Info) -> [(Option<Coord>, Option<Coord>); 2] {
+        let Some(RuleValues::RoutingVias(v)) = applicable(&self.rules, &RuleKind::RoutingVias, a, None).map(|r| r.values()) else { return [(None, None); 2] };
+        let nm = |l: Option<coppercraft_rules::Length>| l.map(|l| round10(l.0));
+        [(nm(v.min_width), nm(v.min_hole)), (nm(v.max_width), nm(v.max_hole))]
+    }
+
     /// The preferred via (diameter, hole) for an object, from its RoutingVias rule.
     pub fn preferred_via(&self, a: &Info) -> Option<(Coord, Coord)> {
         let RuleValues::RoutingVias(v) = applicable(&self.rules, &RuleKind::RoutingVias, a, None)?.values() else { return None };
@@ -150,7 +233,7 @@ impl World {
 pub(crate) fn free_copper_info(board: &Board, kind: ObjectKind, net: Option<NetId>, layer: String, hole: Option<Coord>) -> Info {
     let name = net.and_then(|n| board.net_name(n)).map(str::to_string);
     let classes = name.as_ref().map_or_else(Vec::new, |n| board.classes.iter().filter(|c| c.nets.iter().any(|x| x == n)).map(|c| c.name.clone()).collect());
-    Info { kind, net: name, classes, component: None, footprint: None, layer: Some(layer), polygon: None, name: None, hole }
+    Info { kind, net: name, classes, part_classes: vec![], component: None, footprint: None, layer: Some(layer), polygon: None, name: None, hole }
 }
 
 pub(crate) fn copper_clearance(rules: &[Rule], a: &Info, b: &Info) -> Coord {

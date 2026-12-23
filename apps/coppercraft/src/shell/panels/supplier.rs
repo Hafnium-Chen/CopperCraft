@@ -1,14 +1,18 @@
 //! Manufacturer Part Search: look a part up at the JLC/LCSC catalogue, then put its MPN and LCSC
-//! number on the selected component or make a part from the result. The download runs on a
-//! background thread so a slow network never freezes the app; the Manufacturer Part Search panel
+//! number on the selected component or make a part from the result. The download runs as a
+//! background job so a slow network never freezes the app; the Manufacturer Part Search panel
 //! and the "From supplier" section of the Components panel share this code and state.
 
 use super::super::Shell;
+use super::super::jobs::Job;
 use coppercraft_engine::Sel;
 use egui::{RichText, Ui};
 use serde_json::{Value, json};
 
 const LIMIT: usize = 25;
+
+/// A catalogue download on its way.
+pub(in crate::shell) type SupplierJob = Job<Result<(), String>>;
 
 impl Shell {
     /// The placed component picked in the schematic, as (sheet, id).
@@ -19,39 +23,37 @@ impl Shell {
         })
     }
 
-    /// Start a search on a background thread; [`Shell::supplier_poll`] picks up the answer.
+    /// Download a catalogue search into the supplier cache as a background job, so a slow
+    /// network never freezes the window; [`Shell::supplier_found`] reads the answer.
+    pub(in crate::shell) fn supplier_fetch(&self, ctx: &egui::Context, title: &str, query: &str, limit: usize) -> SupplierJob {
+        let (dir, fixture, q) = (self.session.supplier_cache.clone(), self.session.supplier_fixture.clone(), query.to_string());
+        Job::start(title, ctx, move |_| coppercraft_engine::commands::supplier::warm(dir, fixture, &q, limit))
+    }
+
+    /// The results of a finished [`Shell::supplier_fetch`], read from the cache by the command.
+    pub(in crate::shell) fn supplier_found(&mut self, fetched: Result<Result<(), String>, String>, query: &str, limit: usize) -> Result<Value, String> {
+        fetched.and_then(|r| r)?;
+        self.session.run("part.search.supplier", json!({"query": query, "limit": limit, "cache_only": true})).map_err(|e| e.to_string())
+    }
+
+    /// Start a search in the background; [`Shell::supplier_poll`] picks up the answer.
     pub(in crate::shell) fn supplier_start(&mut self, ctx: &egui::Context, query: &str) {
         let q = query.trim().to_string();
         if q.is_empty() || self.pn.sup_job.is_some() {
             return;
         }
-        let (dir, fixture) = (self.session.supplier_cache.clone(), self.session.supplier_fixture.clone());
-        let (tx, rx) = std::sync::mpsc::channel();
-        let ctx = ctx.clone();
         self.pn.sup_pick = None;
         self.pn.sup_out = None;
-        self.pn.sup_asked = q.clone();
-        self.pn.sup_job = Some(rx);
-        std::thread::spawn(move || {
-            let _ = tx.send(coppercraft_engine::commands::supplier::warm(dir, fixture, &q, LIMIT));
-            ctx.request_repaint();
-        });
+        self.pn.sup_job = Some(self.supplier_fetch(ctx, &format!("Searching for {q}"), &q, LIMIT));
+        self.pn.sup_asked = q;
     }
 
     /// Collect a finished background search (cheap; call every frame the panels draw).
     pub(in crate::shell) fn supplier_poll(&mut self) {
-        let Some(rx) = &self.pn.sup_job else { return };
-        let done = match rx.try_recv() {
-            Ok(r) => r,
-            Err(std::sync::mpsc::TryRecvError::Empty) => return,
-            Err(_) => Err("the search stopped unexpectedly; try again".to_string()),
-        };
+        let Some(done) = self.pn.sup_job.as_mut().and_then(Job::poll_done) else { return };
         self.pn.sup_job = None;
         let q = self.pn.sup_asked.clone();
-        self.pn.sup_result = Some(match done {
-            Ok(()) => self.session.run("part.search.supplier", json!({"query": q, "limit": LIMIT, "cache_only": true})).map_err(|e| e.to_string()),
-            Err(e) => Err(e),
-        });
+        self.pn.sup_result = Some(self.supplier_found(done, &q, LIMIT));
     }
 
     /// Spinner while searching, else the results with their actions. `height` limits the list.
@@ -95,6 +97,16 @@ impl Shell {
                 });
                 if let Some(r) = self.pn.sup_pick.and_then(|i| rows.get(i)) {
                     let s = |k: &str| r[k].as_str().unwrap_or("").to_string();
+                    let makes = r["in_library"].is_null() && r["can_create"].as_bool() == Some(true);
+                    if makes && r["needs_pins"].as_bool() == Some(true) {
+                        ui.weak("To create this part, paste its pin table from the datasheet: number, name, type.");
+                        ui.add(egui::TextEdit::multiline(&mut self.pn.sup_pins).hint_text("1, GND, power_in\n2, VOUT, power_out").desired_rows(3).desired_width(f32::INFINITY));
+                    }
+                    let why = match (r["in_library"].is_null(), makes) {
+                        (false, _) => "The library already has this part",
+                        (true, false) => "No footprint generator fits this package; use New Part",
+                        (true, true) => "Paste the pin table from the datasheet first",
+                    };
                     ui.horizontal(|ui| {
                         let b = ui.add_enabled(comp.is_some(), egui::Button::new("Use for selected part"));
                         if b.on_hover_text("Set MPN, LCSC and Manufacturer on the selected schematic component").on_disabled_hover_text("Select a placed component in the schematic first").clicked() {
@@ -102,9 +114,14 @@ impl Shell {
                                 run = Some(("part.supplier.attach", json!({"sheet": sheet, "id": id, "mpn": s("mpn"), "lcsc": s("lcsc"), "manufacturer": s("manufacturer"), "datasheet": s("datasheet")})));
                             }
                         }
-                        let can = r["in_library"].is_null() && r["can_create"].as_bool() == Some(true);
-                        if ui.add_enabled(can, egui::Button::new("Create part")).on_hover_text("Generate symbol and footprint from the package; comes in Unverified").clicked() {
-                            run = Some(("part.supplier.create", json!({"mpn": s("mpn"), "manufacturer": s("manufacturer"), "package": s("package"), "category": s("category"), "description": s("description"), "lcsc": s("lcsc"), "datasheet": s("datasheet")})));
+                        let needs = r["needs_pins"].as_bool() == Some(true);
+                        let can = makes && (!needs || !self.pn.sup_pins.trim().is_empty());
+                        if ui.add_enabled(can, egui::Button::new("Create part")).on_hover_text("Generate symbol and footprint from the package; comes in Unverified").on_disabled_hover_text(why).clicked() {
+                            let mut p = json!({"mpn": s("mpn"), "manufacturer": s("manufacturer"), "package": s("package"), "category": s("category"), "description": s("description"), "lcsc": s("lcsc"), "datasheet": s("datasheet")});
+                            if needs {
+                                p["pins_csv"] = json!(self.pn.sup_pins);
+                            }
+                            run = Some(("part.supplier.create", p));
                         }
                     });
                     if let Some(u) = r["datasheet"].as_str().filter(|u| !u.is_empty()) {
@@ -115,6 +132,7 @@ impl Shell {
         }
         if let Some(i) = pick {
             self.pn.sup_pick = Some(i);
+            self.pn.sup_pins.clear();
         }
         if let Some((id, params)) = run {
             self.pn.sup_out = Some(self.session.run(id, params).map(|v| v.to_string()).map_err(|e| e.to_string()));

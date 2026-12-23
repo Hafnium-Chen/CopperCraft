@@ -1,0 +1,17 @@
+[package]
+name = "coppercraft-engine-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "What a Coppercraft command is written against: the session, its history, and the command type"
+
+[dependencies]
+coppercraft-model = { path = "../coppercraft-model" }
+coppercraft-parts = { path = "../coppercraft-parts" }
+coppercraft-connect = { path = "../coppercraft-connect" }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

@@ -7,12 +7,13 @@ use super::{Len, P, push_sch, sheet_mut};
 use crate::{Command, Error, Result, Session, params};
 use coppercraft_model::geom::Point;
 use coppercraft_model::params::ParamText;
-use coppercraft_model::sch::{self, Justify, LABEL_H, LabelPlace};
+use coppercraft_model::sch::{self, Justify, LabelPlace};
+use coppercraft_model::sch_look::TEXT_H;
 use serde::Deserialize;
 use serde_json::json;
 
 pub fn all() -> Vec<&'static Command> {
-    vec![&SCH_COMPONENT_SET_PARAM, &SCH_COMPONENT_REMOVE_PARAM, &SCH_PLACE_PARAMETER, &SCH_PARAMS_ADD_COLUMN, &SCH_PARAMS_REMOVE_COLUMN, &SCH_PARAMS_RENAME_COLUMN]
+    vec![&SCH_COMPONENT_SET_PARAM, &SCH_COMPONENT_SET_PIN, &SCH_COMPONENT_REMOVE_PARAM, &SCH_PLACE_PARAMETER, &SCH_PARAMS_ADD_COLUMN, &SCH_PARAMS_REMOVE_COLUMN, &SCH_PARAMS_RENAME_COLUMN]
 }
 
 /// The sheet and item index of the part named by `sheet` and `id`, or by `designator`.
@@ -82,7 +83,7 @@ fn next_place(room: &sch::LabelRoom, c: &sch::Component, name: &str) -> ParamTex
     let right = own.iter().map(|b| b.max.x).fold(r.max.x, i64::max) + 600_000;
     let left = own.iter().map(|b| b.min.x).fold(r.min.x, i64::min) - 600_000;
     let text = coppercraft_model::param(&c.params, name).filter(|v| !v.is_empty()).unwrap_or(name).to_string();
-    let at = |x, y, anchor| LabelPlace { text: text.clone(), at: Point { x, y }, anchor, size: LABEL_H, angle: 0.0, flipped: false };
+    let at = |x, y, anchor| LabelPlace { text: text.clone(), at: Point { x, y }, anchor, size: TEXT_H, angle: 0.0, flipped: false };
     let tries = [at(r.min.x, low, (0.0, 1.0)), at(r.min.x, high, (0.0, 0.0)), at(right, r.max.y, (0.0, 1.0)), at(left, r.max.y, (1.0, 1.0))];
     let fits = |l: &LabelPlace| {
         // With a margin: the drawn font runs a little wider than the estimate.
@@ -129,7 +130,7 @@ fn own_column(name: &str, what: &str) -> Result<()> {
     Ok(())
 }
 
-cmd!(SCH_COMPONENT_SET_PARAM, "sch.component.set_param", "Set Component Parameter", "Add or change a parameter of a schematic part, as in Altium's Properties panel. Name the part by `sheet` and `id` or by `designator`. `value` sets the value (a new name adds the parameter; `Designator` renames the part; a `Comment` of `=Value` shows the Value parameter). `new_name` renames the parameter. `visible` shows or hides it on the sheet; `show_name` draws `Name: value`; `at` (sheet point) or `by` (a move, e.g. [\"100mil\", 0]), `size`, `angle` and `justify` (bottom_left ... top_right) place its text. Parameters go to the BOM and to the footprint on Update PCB. Automatic text placement keeps clear of other objects, and (a CopperCraft choice, not Altium's) a connector's comment that only repeats its library name is left off the sheet when there is no room for it.", edits: true,
+cmd!(SCH_COMPONENT_SET_PARAM, "sch.component.set_param", "Set Component Parameter", "Add or change a parameter of a schematic part, as the Properties panel does. Name the part by `sheet` and `id` or by `designator`. `value` sets the value (a new name adds the parameter; `Designator` renames the part; a `Comment` of `=Value` shows the Value parameter). `new_name` renames the parameter. `visible` shows or hides it on the sheet; `show_name` draws `Name: value`; `at` (sheet point) or `by` (a move, e.g. [\"100mil\", 0]), `size`, `angle` and `justify` (bottom_left ... top_right) place its text. Parameters go to the BOM and to the footprint on Update PCB. Automatic text placement keeps clear of other objects, and (a CopperCraft choice) a connector's comment that only repeats its library name is left off the sheet when there is no room for it.", edits: true,
     example: json!({"designator": "R1", "name": "Tolerance", "value": "1%", "visible": true}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -185,6 +186,9 @@ cmd!(SCH_COMPONENT_SET_PARAM, "sch.component.set_param", "Set Component Paramete
             name = new;
         }
         let places = a.show_name.is_some() || a.at.is_some() || a.by.is_some() || a.size.is_some() || a.angle.is_some() || a.justify.is_some();
+        if a.at.is_some() || a.by.is_some() || a.angle.is_some() || a.justify.is_some() {
+            super::labels::refuse_text_locked(c, &name)?;
+        }
         if a.visible.is_some() || places {
             make_explicit(c, drawn);
             let shown_now = c.shown.as_ref().is_some_and(|l| l.iter().any(|t| t.name.eq_ignore_ascii_case(&name)));
@@ -227,6 +231,26 @@ cmd!(SCH_COMPONENT_SET_PARAM, "sch.component.set_param", "Set Component Paramete
         Ok(json!({"sheet": si, "id": id.0, "designator": c.designator, "name": name, "value": coppercraft_model::params::value_of(c, &name), "visible": visible}))
     });
 
+cmd!(SCH_COMPONENT_SET_PIN, "sch.component.set_pin", "Show Or Hide Pin", "Hide or show one pin of a placed schematic part, as the eye in the Pins list of its Properties does. Name the part by `sheet` and `id` or by `designator`, and the pin by its number `pin`. A hidden pin is not drawn but stays in the netlist; only this placed part changes, not its library part.", edits: true,
+    example: json!({"designator": "U1", "pin": "8", "hidden": true}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        struct A { sheet: Option<usize>, id: Option<u64>, designator: Option<String>, pin: String, hidden: bool }
+        let a: A = params("sch.component.set_pin", v)?;
+        let (si, ii) = find(s, a.sheet, a.id, a.designator.as_deref())?;
+        let item = &mut s.project.sheets[si].items[ii];
+        let id = item.id.0;
+        let sch::Kind::Component(c) = &mut item.kind else { unreachable!() };
+        let (unit, designator) = (c.part, c.designator.clone());
+        let mut pins: Vec<&mut sch::Pin> = c.symbol.pins.iter_mut().filter(|p| p.number == a.pin && (p.part == 0 || p.part == unit)).collect();
+        if pins.is_empty() {
+            let have: Vec<&str> = c.symbol.pins.iter().filter(|p| p.part == 0 || p.part == unit).map(|p| p.number.as_str()).collect();
+            return Err(Error::Refused(format!("{designator} has no pin `{}` (its pins are {})", a.pin, have.join(", "))));
+        }
+        pins.iter_mut().for_each(|p| p.hidden = a.hidden);
+        Ok(json!({"sheet": si, "id": id, "designator": designator, "pin": a.pin, "hidden": a.hidden}))
+    });
+
 cmd!(SCH_COMPONENT_REMOVE_PARAM, "sch.component.remove_param", "Remove Component Parameter", "Delete a parameter from a schematic part (and its text from the sheet). Name the part by `sheet` and `id` or by `designator`. Designator, Description and LibReference cannot be removed; hide them with sch.component.set_param {visible: false}.", edits: true,
     example: json!({"designator": "R1", "name": "Tolerance"}),
     run: |s, v| {
@@ -251,7 +275,7 @@ cmd!(SCH_COMPONENT_REMOVE_PARAM, "sch.component.remove_param", "Remove Component
         Ok(json!({"removed": a.name}))
     });
 
-cmd!(SCH_PLACE_PARAMETER, "sch.place.parameter", "Parameter", "Place a free parameter on a sheet (Altium's Place > Parameter): the sheet gets the parameter `name` = `value`, and a text at `at` shows its value. The text reads `=name`, so changing the sheet parameter (sch.sheet.set params) changes what it shows.", edits: true,
+cmd!(SCH_PLACE_PARAMETER, "sch.place.parameter", "Parameter", "Place a free parameter on a sheet (Place > Parameter): the sheet gets the parameter `name` = `value`, and a text at `at` shows its value. The text reads `=name`, so changing the sheet parameter (sch.sheet.set params) changes what it shows.", edits: true,
     example: json!({"sheet": 0, "at": ["1000mil", "500mil"], "name": "Approved", "value": "TH"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -269,7 +293,7 @@ cmd!(SCH_PLACE_PARAMETER, "sch.place.parameter", "Parameter", "Place a free para
             }
             None => {}
         }
-        let size = a.size.map_or(LABEL_H, |z| z.0).max(1);
+        let size = a.size.map_or(TEXT_H, |z| z.0).max(1);
         let r = push_sch(s, a.sheet, sch::Kind::Text(sch::Text { at: a.at.pt(), text: format!("={name}"), size, angle: 0.0, justify: Justify::BottomLeft, font: Default::default() }))?;
         Ok(json!({"id": r["id"], "name": name}))
     });
@@ -363,8 +387,24 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn a_placed_parts_pin_hides_and_shows() {
+        let mut s = crate::session();
+        s.run("sch.sheet.add", json!({"name": "A"})).unwrap();
+        s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["1000mil", "1000mil"], "designator": "R1"})).unwrap();
+        let hidden = |s: &Session| s.project.sch_components().flat_map(|(_, c)| c.symbol.pins.iter().map(|p| p.hidden).collect::<Vec<_>>()).collect::<Vec<_>>();
+        let r = s.run("sch.component.set_pin", json!({"designator": "R1", "pin": "2", "hidden": true})).unwrap();
+        assert_eq!((r["pin"].as_str(), r["hidden"].as_bool()), (Some("2"), Some(true)));
+        assert_eq!(hidden(&s), [false, true]);
+        assert!(s.library.get("RES-0603").unwrap().symbol.pins.iter().all(|p| !p.hidden), "the library part is untouched");
+        s.run("sch.component.set_pin", json!({"designator": "R1", "pin": "2", "hidden": false})).unwrap();
+        assert_eq!(hidden(&s), [false, false]);
+        let e = s.run("sch.component.set_pin", json!({"designator": "R1", "pin": "9", "hidden": true})).unwrap_err().to_string();
+        assert!(e.contains("R1 has no pin `9`") && e.contains("1, 2"), "{e}");
+    }
+
+    #[test]
     fn automatic_labels_keep_clear_of_wires_and_neighbours() {
-        let mut s = Session::default();
+        let mut s = crate::session();
         // Up to the save: the rest writes the project and its outputs into the working folder.
         let script: Vec<serde_json::Value> = serde_json::from_str(include_str!("../../../../examples/usb_led_board.json")).unwrap();
         let end = script.iter().position(|c| c["command"] == "project.save").unwrap_or(script.len());
@@ -388,7 +428,7 @@ mod tests {
             assert!(coppercraft_model::sch::text_hits(sheet, &texts, t).is_empty() && room.clear(c, t.rect), "{} is not clear", t.what);
         }
         // A part with nothing around it keeps Altium's layout: designator above, comment below.
-        let mut lone = Session::default();
+        let mut lone = crate::session();
         lone.run("sch.sheet.add", json!({"name": "A"})).unwrap();
         lone.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": [0, 0], "designator": "R1", "value": "1k"})).unwrap();
         let coppercraft_model::sch::Kind::Component(c) = &lone.project.sheets[0].items[0].kind else { panic!() };
@@ -397,7 +437,7 @@ mod tests {
 
     #[test]
     fn a_connector_comment_that_repeats_its_library_name_is_dropped_when_it_has_no_room() {
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("sch.sheet.add", json!({"name": "A"})).unwrap();
         // A header with wires leaving both pins up and down, and a capacitor close on its right.
         for (part, at, rotation) in [("HDR-1x02-2.54", ["2000mil", "3500mil"], 0), ("CAP-0603", ["2300mil", "3300mil"], 90)] {
@@ -423,7 +463,7 @@ mod tests {
     }
 
     fn session() -> Session {
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
         s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["1000mil", "1000mil"], "designator": "R1", "value": "10k"})).unwrap();
         s

@@ -265,6 +265,10 @@ impl Boot {
             let ctx = ctx.clone();
             inbox.set_wake(move || ctx.request_repaint());
         }
+        if headless() {
+            // One invisible window: nothing may leave it (shell/popout.rs).
+            ctx.set_embed_viewports(true);
+        }
         let about = std::env::var_os("COPPERCRAFT_ABOUT").is_some();
         let mut boot = Self {
             shell: None,
@@ -361,6 +365,8 @@ impl Boot {
         ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(egui::WindowLevel::Normal));
         ctx.send_viewport_cmd(egui::ViewportCommand::Decorations(true));
         ctx.send_viewport_cmd(egui::ViewportCommand::Resizable(true));
+        // On X11 a window that opened with a fixed size keeps that size as its maximum when it becomes resizable.
+        ctx.send_viewport_cmd(egui::ViewportCommand::MaxInnerSize(Vec2::INFINITY));
         ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(vec2(800.0, 500.0)));
         ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(MAIN));
         ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(true));
@@ -428,16 +434,20 @@ impl Boot {
             return;
         }
         let art = self.art.get_or_insert_with(|| Art::load(ctx));
-        let screen = ctx.content_rect();
-        let w = (screen.width() * 0.8).clamp(320.0, SPLASH.x);
-        let size = vec2(w, w * SPLASH.y / SPLASH.x);
-        let modal = crate::shell::dialog::modal(egui::Id::unique("about")).frame(egui::Frame::NONE).backdrop_color(Color32::from_black_alpha(150)).show(ctx, |ui| {
-            let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click());
-            let status = "Free and open source, GPL-3.0-or-later. Click to close.";
-            paint_card(ui.painter(), rect, art, &Card { status, progress: None }, 1.0);
-            resp.clicked()
+        use crate::shell::dialog::{main_button, Part, Popup, Size};
+        let mut ok = false;
+        let shown = Popup { id: "about", title: "About CopperCraft", subtitle: "", size: Size::Medium }.show_modal(ctx, |ui, part| match part {
+            Part::Body => {
+                let w = ui.available_width().min(SPLASH.x);
+                let (rect, _) = ui.allocate_exact_size(vec2(w, w * SPLASH.y / SPLASH.x), egui::Sense::hover());
+                paint_card(ui.painter(), rect, art, &Card { status: "", progress: None }, 1.0);
+            }
+            Part::Buttons => ok = main_button(ui, "Close", true).clicked(),
+            Part::Status => {
+                ui.label("Free and open source, GPL-3.0-or-later.");
+            }
         });
-        if modal.inner || modal.should_close() {
+        if ok || shown.enter || shown.close {
             self.about = false;
         }
     }

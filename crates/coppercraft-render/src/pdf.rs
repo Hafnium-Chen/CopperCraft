@@ -1,10 +1,10 @@
 //! A small vector PDF writer: pages of stroked and filled paths, circles, text in the bundled
-//! faces (`coppercraft_gerber::ttf::face` picks the face for a font name; subsets are embedded so
+//! faces (`coppercraft_shapes::ttf::face` picks the face for a font name; subsets are embedded so
 //! every reader shows the same glyphs and the text copies and searches) and PNG pictures. Coordinates are points
 //! (1/72 inch), Y up from the bottom left of the page.
 
 use std::collections::{BTreeMap, BTreeSet};
-use coppercraft_gerber::ttf::Face;
+use coppercraft_shapes::ttf::Face;
 use std::fmt::Write;
 
 /// Points per millimetre.
@@ -66,7 +66,7 @@ fn font_cids<T>(font: &Face, read: impl FnOnce(&FontCids) -> T) -> T {
 }
 
 /// A font as a sheet records it: a name (Times New Roman, Arial, ...), bold and italic. The face
-/// it draws in comes from `coppercraft_gerber::ttf::face`, the one mapping the canvas uses too.
+/// it draws in comes from `coppercraft_shapes::ttf::face`, the one mapping the canvas uses too.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Style {
     pub family: String,
@@ -85,13 +85,13 @@ impl Style {
     }
 
     fn face(&self) -> Face {
-        coppercraft_gerber::ttf::face(&self.family, self.bold, self.italic)
+        coppercraft_shapes::ttf::face(&self.family, self.bold, self.italic)
     }
 
     /// The height of this face's capitals as a fraction of its em (OS/2, read where the canvas
     /// reads it): a text's anchor sits this far above the baseline per unit of anchor.
     pub fn cap_em(&self) -> f32 {
-        coppercraft_gerber::ttf::em_metrics(&self.face()).cap as f32
+        coppercraft_shapes::ttf::em_metrics(&self.face()).cap as f32
     }
 }
 
@@ -781,7 +781,7 @@ impl Doc {
                 let _ = write!(widths, " {cid} [{width}]");
                 unicode.push((cid, character));
             }
-            let metrics = coppercraft_gerber::ttf::em_metrics(face);
+            let metrics = coppercraft_shapes::ttf::em_metrics(face);
             let font_unit = |em: f64| (em * 1000.0).round() as i32;
             let italic = name.contains("Italic");
             let flags = 32 + if face.family == "Liberation Serif" { 2 } else { 0 } + if italic { 64 } else { 0 };
@@ -1001,7 +1001,7 @@ mod tests {
         // below, and Times' capitals are not Arial's.
         for family in ["Times New Roman", "Arial"] {
             let style = Style::new(family, false, false);
-            let m = coppercraft_gerber::ttf::em_metrics(&coppercraft_gerber::ttf::face(family, false, false));
+            let m = coppercraft_shapes::ttf::em_metrics(&coppercraft_shapes::ttf::face(family, false, false));
             let mut p = Page::new(A4_PORTRAIT);
             p.text_turned_in((50.0, 100.0), 20.0, "H", 0, &style, 0.0, (0.0, 0.5));
             let want = 100.0 - 0.5 * 20.0 * m.cap as f32;

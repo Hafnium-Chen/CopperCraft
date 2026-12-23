@@ -16,9 +16,9 @@ fn p(x: f64, y: f64) -> Point {
 fn part(s: &mut Session, des: &str, at: Point, net: u32, size: f64, through: bool) {
     let (cid, pid) = (s.project.new_id(), s.project.new_id());
     let (layer, hole) = if through { (Layer::MultiLayer, Some(Hole { diameter: mm(size / 2.0), slot: None, plated: true })) } else { (Layer::Copper(0), None) };
-    let pad = Pad { name: "1".into(), at: pt(0, 0), angle: 0.0, layer, shape: PadShape::Round, size: p(size, size), bottom: None, expansion: Default::default(), hole, net: Some(NetId(net)) };
+    let pad = Pad { name: "1".into(), at: pt(0, 0), angle: 0.0, layer, shape: PadShape::Round, size: p(size, size), bottom: None, mid: None, expansion: Default::default(), hole, net: Some(NetId(net)) };
     let footprint = Footprint { name: "PAD".into(), description: String::new(), items: vec![Item { id: pid, origin: None, net: Some(NetId(net)), kind: Kind::Pad(pad) }], bodies: vec![] };
-    let c = Component { id: cid, origin: None, designator: des.into(), placement: BoardPlacement { at, rotation: 0.0, mirror: false }, footprint, params: vec![], unique_id: String::new(), locked: false };
+    let c = Component { part: Default::default(), id: cid, origin: None, designator: des.into(), placement: BoardPlacement { at, rotation: 0.0, mirror: false }, footprint, params: vec![], unique_id: String::new(), locked: false };
     s.project.boards[0].components.push(c.into());
 }
 
@@ -35,7 +35,7 @@ fn track(s: &mut Session, net: u32, pts: &[Point]) -> Vec<u64> {
 /// A 30 x 20 mm two-layer board with starter rules, nets A and B, and A pads R1.1 at (5, 10)
 /// and R2.1 at (25, 10).
 fn session() -> Session {
-    let mut s = Session::default();
+    let mut s = coppercraft_engine::session();
     s.run("pcb.board.add", json!({"name": "T"})).unwrap();
     let b = &mut s.project.boards[0];
     let c = [p(0.0, 0.0), p(30.0, 0.0), p(30.0, 20.0), p(0.0, 20.0)];
@@ -112,6 +112,27 @@ fn interactive_route_through_points_and_a_via() {
     assert_clean(&s);
 }
 
+/// "width:" and "via_size:" stops size what comes after them only.
+#[test]
+fn interactive_route_changes_width_and_via_size_on_the_way() {
+    let mut s = session();
+    let first = s.run("pcb.route.interactive", json!({"from": "R1.1", "to_points": [["12mm", "10mm"], "width:0.4mm", "via_size:0.8mm/0.4mm", ["15mm", "10mm"], "via", "R2.1"], "corner": "45"})).unwrap();
+    assert_eq!(first["reached"], json!(true), "{first}");
+    let b = &s.project.boards[0];
+    for i in &b.items {
+        match &i.kind {
+            Kind::Track { a, b, width, .. } => assert_eq!(*width == mm(0.4), a.x.max(b.x) > mm(12.0), "{i:?}"),
+            Kind::Via(v) => assert_eq!((v.diameter, v.hole), (mm(0.8), mm(0.4))),
+            _ => {}
+        }
+    }
+    assert_clean(&s);
+    for (stop, want) in [("width:wide", "is not a track width"), ("via_size:0.3mm/0.6mm", "a smaller hole")] {
+        let e = s.run("pcb.route.interactive", json!({"from": "R1.1", "to_points": [stop, "R2.1"]})).unwrap_err().to_string();
+        assert!(e.contains(want), "{e}");
+    }
+}
+
 #[test]
 fn interactive_partial_keeps_what_fits() {
     let mut s = session();
@@ -140,11 +161,11 @@ fn soic(s: &mut Session) {
     for n in 1..=8u32 {
         let (x, y) = if n <= 4 { (-1.905 + 1.27 * (n - 1) as f64, -2.7) } else { (1.905 - 1.27 * (n - 5) as f64, 2.7) };
         let net = if [2, 4, 7].contains(&n) { 1 } else { 0 };
-        let pad = Pad { name: n.to_string(), at: p(x, y), angle: 0.0, layer: Layer::Copper(0), shape: PadShape::Rect, size: p(0.6, 1.5), bottom: None, expansion: Default::default(), hole: None, net: Some(NetId(net)) };
+        let pad = Pad { name: n.to_string(), at: p(x, y), angle: 0.0, layer: Layer::Copper(0), shape: PadShape::Rect, size: p(0.6, 1.5), bottom: None, mid: None, expansion: Default::default(), hole: None, net: Some(NetId(net)) };
         items.push(Item { id: s.project.new_id(), origin: None, net: Some(NetId(net)), kind: Kind::Pad(pad) });
     }
     let footprint = Footprint { name: "SOIC".into(), description: String::new(), items, bodies: vec![] };
-    s.project.boards[0].components.push(Component { id: cid, origin: None, designator: "U1".into(), placement: BoardPlacement { at: p(15.0, 10.0), rotation: 0.0, mirror: false }, footprint, params: vec![], unique_id: String::new(), locked: false }.into());
+    s.project.boards[0].components.push(Component { part: Default::default(), id: cid, origin: None, designator: "U1".into(), placement: BoardPlacement { at: p(15.0, 10.0), rotation: 0.0, mirror: false }, footprint, params: vec![], unique_id: String::new(), locked: false }.into());
 }
 
 #[test]

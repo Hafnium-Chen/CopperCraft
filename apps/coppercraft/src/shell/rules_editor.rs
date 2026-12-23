@@ -584,11 +584,11 @@ impl Shell {
         let mm = self.units_mm;
         let mut open = true;
         let title = format!("PCB Rules and Constraints Editor [{}]", if mm { "mm" } else { "mil" });
-        let act = super::dialog::window(ctx, title, super::dialog::Size::Large)
+        let mut act = None;
+        super::dialog::window(ctx, title, super::dialog::Size::Large)
             .id(egui::Id::unique("pcb_rules_editor"))
             .open(&mut open)
-            .show(ctx, |ui| self.rules_ed.body(ui, mm))
-            .and_then(|r| r.inner.flatten());
+            .show(ctx, |ui| act = act.take().or(self.rules_ed.body(ui, mm)));
         if !open {
             self.rules_ed.open = false;
         }

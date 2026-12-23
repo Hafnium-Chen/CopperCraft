@@ -3,7 +3,7 @@
 //! where a part's origin goes so its pin ends land on the grid, the wire corner modes, and the
 //! offset of a drag whose grabbed point lands on the grid. Pure geometry: nothing here edits.
 
-use coppercraft_model::geom::{Coord, Placement, Point, pt};
+use coppercraft_model::geom::{Coord, Placement, Point, Rect, pt};
 use coppercraft_model::{Id, sch};
 
 /// What the cursor jumped to on the electrical grid.
@@ -18,6 +18,27 @@ pub enum Hot {
     Object,
 }
 
+/// Lines `at` up with the electrical points of the sheet: x moves to a point's x when within
+/// `range` of it, and y likewise, each axis on its own (Altium's Axes snap). A point already
+/// on a hot spot is left alone by the caller.
+pub fn axes(sheet: &sch::Sheet, at: Point, range: Coord) -> Point {
+    if range <= 0 {
+        return at;
+    }
+    let pts: Vec<Point> = sheet.items.iter().flat_map(|i| item_points(i)).map(|p| p.0).collect();
+    let near = |v: Coord, f: fn(&Point) -> Coord| pts.iter().map(f).filter(|c| (c - v).abs() <= range).min_by_key(|c| (c - v).abs()).unwrap_or(v);
+    pt(near(at.x, |p| p.x), near(at.y, |p| p.y))
+}
+
+/// Moves `at` onto a guide line of the sheet when within `range` of it, each axis on its own.
+pub fn guides(sheet: &sch::Sheet, at: Point, range: Coord) -> Point {
+    if range <= 0 {
+        return at;
+    }
+    let near = |v: Coord, vertical: bool| sheet.guides.iter().filter(|g| g.vertical == vertical && (g.at - v).abs() <= range).min_by_key(|g| (g.at - v).abs()).map_or(v, |g| g.at);
+    pt(near(at.x, true), near(at.y, false))
+}
+
 /// The nearest grid point.
 pub fn snap(p: Point, grid: Coord) -> Point {
     if grid <= 1 {
@@ -25,6 +46,11 @@ pub fn snap(p: Point, grid: Coord) -> Point {
     }
     let r = |v: Coord| (v as f64 / grid as f64).round() as Coord * grid;
     pt(r(p.x), r(p.y))
+}
+
+/// The offset that takes `held` onto the grid point nearest where a move by `by` would put it.
+pub fn land(held: Point, by: Point, grid: Coord) -> Point {
+    snap(held + by, grid) - held
 }
 
 /// Whether `p` is on the grid.
@@ -126,13 +152,28 @@ fn first_pin(symbol: &sch::Symbol, unit: u32, rotation: f64, mirror: bool) -> Op
     symbol.pins.iter().find(|p| !p.hidden && (p.part == 0 || p.part == unit.max(1))).map(|p| pl.apply(p.hot()))
 }
 
+/// The box of a symbol's body and visible pins (of unit `unit`) as placed. Its texts do not count.
+pub fn symbol_box(symbol: &sch::Symbol, unit: u32, pl: &Placement) -> Rect {
+    let pins = symbol.pins.iter().filter(|p| !p.hidden && (p.part == 0 || p.part == unit.max(1))).flat_map(|p| [p.at, p.hot()]);
+    let body = symbol.shapes.iter().filter(|s| !matches!(s, sch::Shape::Text(_))).map(sch::Shape::bbox).filter(|r| !r.is_empty());
+    let r: Rect = pins.chain(body.flat_map(|r| [r.min, r.max])).map(|p| pl.apply(p)).collect();
+    if r.is_empty() { Rect::new(pl.at, pl.at) } else { r }
+}
+
 /// The origin that puts a part's pin ends on the grid with its body at `cursor` (a grid point):
 /// a symbol drawn with its origin off the pin grid is shifted by that offset, so it is the pins,
-/// not the origin, that land on the grid, as Altium holds a part by its pins.
+/// not the origin, that land on the grid, as Altium holds a part by its pins. Turned or mirrored,
+/// the middle of the part stays where it was, to the nearest grid step.
 pub fn part_origin(symbol: &sch::Symbol, unit: u32, rotation: f64, mirror: bool, cursor: Point, grid: Coord) -> Point {
+    let mid = |rotation, mirror| {
+        let r = symbol_box(symbol, unit, &Placement { at: Point::ZERO, rotation, mirror });
+        r.min + r.max
+    };
+    let d = mid(0.0, false) - mid(rotation, mirror);
+    let at = cursor + pt(d.x / 2, d.y / 2);
     match first_pin(symbol, unit, rotation, mirror) {
-        Some(hot) if grid > 1 => cursor - (hot - snap(hot, grid)),
-        _ => cursor,
+        Some(hot) if grid > 1 => snap(at + hot, grid) - hot,
+        _ => at,
     }
 }
 
@@ -231,33 +272,7 @@ fn anchor(i: &sch::Item) -> Option<Point> {
 pub fn drag_offset(sheet: &sch::Sheet, ids: &[Id], press: Point, now: Point, grid: Coord, range: Coord, hot: bool) -> Point {
     let held = grab_point(sheet, ids, press, hot);
     let want = held + (now - press);
-    let to = electrical(sheet, want, range, grid, ids).map_or_else(|| snap(want, grid), |h| h.0);
-    to - held
-}
-
-/// The point a rotation or mirror of `ids` turns about: the grid point nearest the middle of
-/// their electrical points, so pins on the grid stay on it (a quarter turn about a grid point
-/// maps the grid onto itself). With no grid, the middle itself.
-pub fn turn_point(sheet: &sch::Sheet, ids: &[Id], grid: Coord) -> Option<Point> {
-    let moved: Vec<&sch::Item> = sheet.items.iter().filter(|i| ids.contains(&i.id)).map(|i| &**i).collect();
-    let mut pts: Vec<Point> = moved.iter().flat_map(|i| item_points(i)).map(|p| p.0).collect();
-    if pts.is_empty() {
-        pts = moved.iter().filter_map(|i| anchor(i)).collect();
-    }
-    let n = pts.len() as i64;
-    if n == 0 {
-        return None;
-    }
-    let sum = pts.iter().fold(pt(0, 0), |a, p| pt(a.x + p.x, a.y + p.y));
-    let mid = pt(sum.x / n, sum.y / n);
-    // A lone part turns about its pin end nearest the middle, which is on its pin grid even when
-    // that grid is offset from the sheet's.
-    if let [one] = moved.as_slice()
-        && let sch::Kind::Component(c) = &one.kind
-    {
-        return pin_ends(c).min_by(|a, b| a.distance(mid).total_cmp(&b.distance(mid))).or(Some(snap(mid, grid)));
-    }
-    Some(snap(mid, grid))
+    electrical(sheet, want, range, grid, ids).map_or_else(|| land(held, now - press, grid), |h| h.0 - held)
 }
 
 /// Parts with a pin end off the grid, by designator, with the first such pin end.
@@ -282,14 +297,14 @@ mod tests {
     const MIL: Coord = 25_400;
 
     fn session() -> Session {
-        let mut s = Session::new(coppercraft_model::Project::default());
+        let mut s = crate::session_with(coppercraft_model::Project::default());
         s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
         s
     }
 
     /// A symbol whose origin is 30 mil off its pins (as imported symbols often are).
     fn odd_symbol() -> sch::Symbol {
-        let pin = |n: &str, x: Coord| sch::Pin { number: n.into(), name: n.into(), at: pt(x, 30 * MIL), length: 0, angle: 0.0, electrical: sch::PinType::Passive, hidden: false, hide_number: false, hide_name: false, part: 0, number_size: 0, name_size: 0 };
+        let pin = |n: &str, x: Coord| sch::Pin { number: n.into(), name: n.into(), at: pt(x, 30 * MIL), length: 0, angle: 0.0, electrical: sch::PinType::Passive, hidden: false, hide_number: false, hide_name: false, part: 0, number_size: 0, name_size: 0, hidden_net: None };
         sch::Symbol { pins: vec![pin("1", -130 * MIL), pin("2", 270 * MIL)], shapes: vec![], styles: vec![] }
     }
 
@@ -318,8 +333,10 @@ mod tests {
                 for p in &sym.pins {
                     assert!(on_grid(pl.apply(p.hot()), G), "rotation {rot} mirror {mirror}: pin {} at {:?}", p.number, pl.apply(p.hot()));
                 }
-                // The body stays within a grid step of the cursor.
-                assert!(at.distance(pt(10 * G, 5 * G)) < G as f64);
+                // The middle of the part stays within a grid step of where it is unturned.
+                let mid = |pl: &Placement| symbol_box(&sym, 1, pl).centre();
+                let unturned = Placement { at: part_origin(&sym, 1, 0.0, false, pt(10 * G, 5 * G), G), rotation: 0.0, mirror: false };
+                assert!(mid(&pl).distance(mid(&unturned)) < G as f64);
             }
         }
     }
@@ -426,8 +443,8 @@ mod tests {
         }
         for one in [vec![ids[0]], ids.clone()] {
             for _ in 0..4 {
-                let c = turn_point(&s.project.sheets[0], &one, G).unwrap();
-                let items: Vec<_> = one.iter().map(|i| json!({"in": "sheet", "sheet": 0, "id": i.0})).collect();
+                let items: Vec<_> = one.iter().map(|i| crate::Sel::Sheet { sheet: 0, id: i.0 }).collect();
+                let c = crate::commands::turn_point(&s, &items, G, false).unwrap();
                 s.run("edit.rotate", json!({"items": items, "about": [c.x, c.y]})).unwrap();
                 assert!(off_grid_pins(&s.project.sheets[0], G).is_empty(), "after a rotation about {c:?}");
                 s.run("edit.mirror", json!({"items": items, "axis": "x", "about": [c.x, c.y]})).unwrap();
@@ -473,5 +490,41 @@ mod tests {
         let tee = tee.unwrap();
         assert!(tee.contains(&pt(4 * G, 2 * G)), "the T follows the wire: {tee:?}");
         assert!(orthogonal(&tee));
+    }
+
+    #[test]
+    fn axes_line_up_with_electrical_points_per_axis() {
+        let mut s = session();
+        s.run("sch.place.manual_junction", json!({"sheet": 0, "at": [1000, 5000]})).unwrap();
+        let sheet = &s.project.sheets[0];
+        assert_eq!(axes(sheet, pt(1100, 9000), 200), pt(1000, 9000));
+        assert_eq!(axes(sheet, pt(1100, 5100), 200), pt(1000, 5000));
+        assert_eq!(axes(sheet, pt(1100, 5100), 0), pt(1100, 5100));
+    }
+
+    #[test]
+    fn guides_are_added_removed_and_snapped_to() {
+        let mut s = session();
+        s.run("sch.guide.add", json!({"sheet": 0, "axis": "x", "at": 1000})).unwrap();
+        s.run("sch.guide.add", json!({"sheet": 0, "axis": "x", "at": 1000})).unwrap();
+        let r = s.run("sch.guide.add", json!({"sheet": 0, "axis": "y", "at": 5000})).unwrap();
+        assert_eq!(r["guides"], json!([{"axis": "y", "at": 5000}, {"axis": "x", "at": 1000}]), "adding one twice keeps one");
+        let sheet = &s.project.sheets[0];
+        assert_eq!(guides(sheet, pt(1100, 9000), 200), pt(1000, 9000));
+        assert_eq!(guides(sheet, pt(1100, 5100), 200), pt(1000, 5000));
+        assert_eq!(guides(sheet, pt(1100, 5100), 0), pt(1100, 5100));
+        let before = s.project.clone();
+        let e = s.run("sch.guide.remove", json!({"sheet": 0, "axis": "y", "at": 1})).unwrap_err().to_string();
+        assert!(e.contains("no y guide") && e.contains("5000"), "{e}");
+        let e = s.run("sch.guide.remove", json!({"sheet": 0})).unwrap_err().to_string();
+        assert!(e.contains("say which guide"), "{e}");
+        let e = s.run("sch.guide.add", json!({"sheet": 0, "axis": "z", "at": 1})).unwrap_err().to_string();
+        assert!(e.contains("use \"x\""), "{e}");
+        assert!(s.project == before, "a refused command changes nothing");
+        let r = s.run("sch.guide.remove", json!({"sheet": 0, "axis": "x", "at": 1000})).unwrap();
+        assert_eq!(r["guides"], json!([{"axis": "y", "at": 5000}]));
+        s.run("edit.undo", json!({})).unwrap();
+        assert_eq!(s.project.sheets[0].guides.len(), 2, "undo puts the guide back");
+        assert_eq!(s.run("sch.guide.remove", json!({"sheet": 0, "all": true})).unwrap()["guides"], json!([]));
     }
 }

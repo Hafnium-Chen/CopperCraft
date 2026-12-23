@@ -14,9 +14,9 @@
 + Snap to Electrical Object Hotspots
 + Document Font
 + Sheet Border
-- Sheet Color
-- Show Reference Zones
-- Show Border
++ Sheet Color
++ Show Reference Zones
++ Show Border
 - Show Template Graphics
 # Page Options
 + Size
@@ -33,11 +33,11 @@
 + Grids
 + Objects Hotspots
 + Snap Distance
-- Guides
-- Axes
++ Guides
++ Axes
 # Parameters
-- Parameters Table
-- Add Parameter
++ Parameters Table
++ Add Parameter
 # Units and Grids
 - Grid Colour
 - Electrical Grid
@@ -48,7 +48,7 @@
 + Comment
 + Part N of M
 + Description
-- Design Item ID
++ Design Item ID
 - Source
 - Library Link
 + Type
@@ -89,7 +89,7 @@
 # General
 + Net Name
 + Font
-- Color
++ Color
 - Justification
 # Location
 + Location X
@@ -104,9 +104,9 @@
 + Width
 + Height
 + Alignment
-- Border Colour
-- Fill Colour
-- Text Colour
++ Border Colour
++ Fill Colour
++ Text Colour
 - Unique ID
 # Location
 + Location X
@@ -117,8 +117,8 @@
 # General
 + Net
 + Style
-- Font
-- Color
++ Font
++ Color
 # Location
 + Location X
 + Location Y
@@ -163,9 +163,9 @@
 # Text Frame
 + Word Wrap
 + Show Border
-- Clip To Area
++ Clip To Area
 + Fill Colour
-- Border Width
++ Border Width
 
 [pcb.board]
 # Search
@@ -392,12 +392,62 @@
 
 # Panels
 
+[part.symbol]
+# General
++ Design Item ID
++ Designator
++ Comment
++ Description
+- Type
+# Parameters
+- Parameters Table
+# Graphical
+- Local Colors
+
+[part.footprint]
+# Footprint
++ Name
+- Description
+- Height
+- Type
+
+[part.pin]
+# Location
++ Location X
++ Location Y
++ Rotation
+# Properties
++ Designator
++ Name
++ Electrical Type
+- Description
++ Pin Length
+# Symbols
+- Symbols
+# Font Settings
+- Font Settings
+
+[part.pad]
+# Properties
++ Designator
++ Plated
+- Locked
+- Template
+# Testpoint
+- Testpoint
+
+[part.graphic]
+# Properties
+- Location
+- Line Width
+- Fill Color
+
 [panel.projects]
 # Toolbar
-- Workspace Switcher
-- Search
-- Filter By Document Type
++ Search
 # Project Tree
+- Workspace Switcher
+- Filter By Document Type
 - Project Variants
 - Design Rules
 - Settings
@@ -602,7 +652,7 @@
 - Place Sheet Entries Automatically
 - Protect Locked Objects
 - Sheet Entries And Ports Use Harness Color
-- Reset Parts Designators On Paste
++ Reset Parts Designators On Paste
 - Net Color Override
 # Auto Pan Options
 - Style
@@ -685,13 +735,13 @@
 
 [prefs.schematic.break_wire]
 # Cutting Length
-- Snap To Segment
-- Snap Grid Size Multiple
-- Fixed Length
-# Show Cutting Box
-- Show Cutting Box
++ Snap To Segment
++ Snap Grid Size Multiple
++ Fixed Length
+# Show Cutter Box
++ Show Cutter Box
 # Show Extremity Markers
-- Show Extremity Markers
++ Show Extremity Markers
 
 [prefs.schematic.defaults]
 # Units

@@ -6,14 +6,18 @@
 
 mod flat;
 mod geo;
+mod plane;
 
 use coppercraft_geom::{Coord, Point, Polygon, mil, mm};
 use coppercraft_model::{Id, Project};
-use coppercraft_model::pcb::{Board, Component, Edge, Item, Kind, Layer, PourConnect, PourSettings, RegionKind, Rule, RuleKind};
-use coppercraft_model::rules::{ObjectInfo, ObjectKind, of_kind, values::{ConnectStyle, RuleValues}};
+use coppercraft_model::pcb::{Board, Component, Edge, Item, Kind, Layer, PourConnect, PourSettings, Rule, RuleKind};
+use coppercraft_shapes::Copper;
+use coppercraft_model::rules::{ObjectInfo, ObjectKind, board_wide, of_kind, values::{ConnectStyle, RuleValues}};
 use flat::{Cu, Role};
 use geo::{Contour, Shapes};
 use i_overlay::core::overlay_rule::OverlayRule;
+use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
 
 /// How a same-net pad or via joins the pour.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -166,6 +170,9 @@ struct ThermalScope<'a> {
     component: Option<&'a Component>,
     net: Option<&'a str>,
     classes: Vec<String>,
+    part_classes: Vec<String>,
+    /// Altium's built-in `All Pads` class holds every pad.
+    pad_classes: Vec<String>,
     layer: String,
 }
 
@@ -176,6 +183,8 @@ impl ObjectInfo for ThermalScope<'_> {
 
     fn net(&self) -> Option<&str> { self.net }
     fn net_classes(&self) -> &[String] { &self.classes }
+    fn component_classes(&self) -> &[String] { &self.part_classes }
+    fn pad_classes(&self) -> &[String] { &self.pad_classes }
     fn component(&self) -> Option<&str> { self.component.map(|component| component.designator.as_str()) }
     fn footprint(&self) -> Option<&str> { self.component.map(|component| component.footprint.name.as_str()) }
     fn layer(&self) -> Option<&str> { Some(&self.layer) }
@@ -203,37 +212,37 @@ impl ObjectInfo for ThermalScope<'_> {
     }
 }
 
-fn connection_for(board: &Board, c: &Cu, layers: &[Layer], settings: &Settings, overrides: &PourSettings, rules: &[&Rule]) -> Connect {
+/// The pad or via a piece of flattened copper came from, as rules see it.
+fn thermal_scope<'a>(board: &'a Board, c: &Cu, layers: usize) -> Option<ThermalScope<'a>> {
+    let component = c.footprint_item.map(|(index, _)| &*board.components[index]);
+    let source = match (component, c.footprint_item, c.item) {
+        (Some(owner), Some((_, index)), _) => &owner.footprint.items[index],
+        (_, _, Some(index)) => &*board.items[index],
+        _ => return None,
+    };
+    let net = c.net.and_then(|net| board.net_name(net));
+    let classes = net.map_or_else(Vec::new, |name| board.classes.iter()
+        .filter(|class| class.nets.iter().any(|member| member == name))
+        .map(|class| class.name.clone()).collect());
+    let pad_classes = if matches!(source.kind, Kind::Pad(_)) { vec!["All Pads".to_string()] } else { vec![] };
+    let layer = match &source.kind {
+        Kind::Via(_) | Kind::Pad(coppercraft_model::pcb::Pad { layer: Layer::MultiLayer, .. }) => "MultiLayer".into(),
+        Kind::Pad(coppercraft_model::pcb::Pad { layer: Layer::Plane(id), .. }) => format!("Internal Plane {id}"),
+        _ if c.layer == 0 => "Top Layer".into(),
+        _ if c.layer + 1 == layers => "Bottom Layer".into(),
+        _ => format!("Mid-Layer {}", c.layer),
+    };
+    let part_classes = component.map_or_else(Vec::new, |part| board.component_classes_of(&part.designator));
+    Some(ThermalScope { source, component, net, classes, part_classes, pad_classes, layer })
+}
+
+fn connection_for(board: &Board, c: &Cu, layers: usize, settings: &Settings, overrides: &PourSettings, rules: &[&Rule]) -> Connect {
     let via = match c.role {
         Role::Pad => false,
         Role::Via => true,
         _ => return Connect::Direct,
     };
-    let selected = if rules.is_empty() {
-        None
-    } else {
-        let component = c.footprint_item.map(|(index, _)| &*board.components[index]);
-        let source = match (component, c.footprint_item, c.item) {
-            (Some(owner), Some((_, index)), _) => Some(&owner.footprint.items[index]),
-            (_, _, Some(index)) => Some(&*board.items[index]),
-            _ => None,
-        };
-        source.and_then(|source| {
-            let net = c.net.and_then(|net| board.net_name(net));
-            let classes = net.map_or_else(Vec::new, |name| board.classes.iter()
-                .filter(|class| class.nets.iter().any(|member| member == name))
-                .map(|class| class.name.clone()).collect());
-            let layer = match &source.kind {
-                Kind::Via(_) | Kind::Pad(coppercraft_model::pcb::Pad { layer: Layer::MultiLayer, .. }) => "MultiLayer".into(),
-                Kind::Pad(coppercraft_model::pcb::Pad { layer: Layer::Plane(id), .. }) => format!("Internal Plane {id}"),
-                _ if c.layer == 0 => "Top Layer".into(),
-                _ if c.layer + 1 == layers.len() => "Bottom Layer".into(),
-                _ => format!("Mid-Layer {}", c.layer),
-            };
-            let scope = ThermalScope { source, component, net, classes, layer };
-            rules.iter().copied().find(|rule| rule.applies(&scope, None))
-        })
-    };
+    let selected = if rules.is_empty() { None } else { thermal_scope(board, c, layers).and_then(|scope| rules.iter().copied().find(|rule| rule.applies(&scope, None))) };
     polygon_connection(settings, overrides, selected, via)
 }
 
@@ -241,6 +250,8 @@ fn connection_for(board: &Board, c: &Cu, layers: &[Layer], settings: &Settings, 
 pub enum Error {
     NoPour(Id),
     NotCopper(Id),
+    /// Whoever waited for it does not any more (see [`coppercraft_model::progress`]).
+    Stopped,
 }
 
 impl std::fmt::Display for Error {
@@ -248,6 +259,7 @@ impl std::fmt::Display for Error {
         match self {
             Error::NoPour(id) => write!(f, "no pour with id {} on the board (list the board items to find it)", id.0),
             Error::NotCopper(id) => write!(f, "pour {} is not on a copper layer of the board stack (move it to a copper layer)", id.0),
+            Error::Stopped => write!(f, "repouring was stopped, nothing was changed"),
         }
     }
 }
@@ -282,19 +294,142 @@ pub fn repour_all(board: &mut Board) -> Result<(), Error> {
 /// [`repour_all`] with explicit settings. Pours earlier in the order are obstacles to later
 /// ones of other nets. On error nothing changes.
 pub fn repour_all_with(board: &mut Board, s: &Settings) -> Result<(), Error> {
-    let mut work = board.clone();
-    let ids = pour_ids(&work);
-    for it in &mut work.items {
-        if let Kind::Pour(p) = &mut it.kind {
-            p.fill.clear();
+    let ids = pour_ids(board);
+    repour_many(board, &ids, s)
+}
+
+/// Recompute the pours `ids`, in pour order, and store their fills: the same result as [`repour`]
+/// on each in turn, but the board is flattened once and layers are poured side by side. On error
+/// nothing changes.
+pub fn repour_many(board: &mut Board, ids: &[Id], s: &Settings) -> Result<(), Error> {
+    repour_on(board, ids, s, false, threads()).map(drop)
+}
+
+/// [`repour_many`], but a pour that is up to date when its turn comes (see [`stale`]) is left as
+/// it is. Returns the pours that were refilled, in pour order.
+pub fn repour_changed(board: &mut Board, ids: &[Id], s: &Settings) -> Result<Vec<Id>, Error> {
+    repour_on(board, ids, s, true, threads())
+}
+
+fn threads() -> usize {
+    std::thread::available_parallelism().map_or(1, |n| n.get())
+}
+
+/// A pour's item index with its new fill and hash.
+type Poured = (usize, Vec<Polygon>, u64);
+
+/// One layer's work: its position, the pours to fill (order and item index) and its copper.
+type Job = (usize, Vec<(u32, usize)>, Vec<Cu>);
+
+fn repour_on(board: &mut Board, ids: &[Id], s: &Settings, changed: bool, threads: usize) -> Result<Vec<Id>, Error> {
+    // A pour is only shaped by copper on its own layer, earlier pours' fills included, so each
+    // layer is one job, poured in order.
+    let mut layers: BTreeMap<usize, Vec<(u32, usize)>> = BTreeMap::new();
+    for id in ids {
+        let (idx, order, layer) = find(board, *id)?;
+        layers.entry(layer).or_default().push((order, idx));
+    }
+    if layers.is_empty() {
+        return Ok(vec![]);
+    }
+    let mut copper: BTreeMap<usize, Vec<Cu>> = BTreeMap::new();
+    for c in flat::flatten(board, s.tolerance.max(100)) {
+        if layers.contains_key(&c.layer) {
+            copper.entry(c.layer).or_default().push(c);
         }
     }
-    for id in ids {
-        let fill = pour(&work, id, s)?;
-        store(&mut work, id, fill, s);
+    let jobs: Vec<Job> = layers.into_iter().map(|(layer, mut pours)| {
+        pours.sort_unstable();
+        pours.dedup();
+        (layer, pours, copper.remove(&layer).unwrap_or_default())
+    }).collect();
+    let threads = threads.clamp(1, jobs.len());
+    let watch = Watch::new(board, jobs.iter().map(|j| j.1.len()).sum());
+    let jobs = std::sync::Mutex::new(jobs.into_iter());
+    let next = || jobs.lock().unwrap_or_else(std::sync::PoisonError::into_inner).next();
+    let work = |board: &Board| -> Vec<Poured> {
+        std::iter::from_fn(next).flat_map(|(layer, pours, cu)| repour_layer(board, layer, &pours, cu, s, changed, &watch)).collect()
+    };
+    let shared = &*board;
+    let mut done: Vec<Poured> = if threads == 1 {
+        work(shared)
+    } else {
+        std::thread::scope(|scope| {
+            let running: Vec<_> = (0..threads).map(|_| scope.spawn(|| work(shared))).collect();
+            running.into_iter().flat_map(|t| t.join().unwrap_or_else(|e| std::panic::resume_unwind(e))).collect()
+        })
+    };
+    if watch.stopped.load(Relaxed) {
+        return Err(Error::Stopped);
     }
-    *board = work;
-    Ok(())
+    FILLS.with(|n| n.set(n.get() + done.len()));
+    done.sort_unstable_by_key(|(idx, ..)| match &board.items[*idx].kind {
+        Kind::Pour(p) => (p.order, *idx),
+        _ => (0, *idx),
+    });
+    Ok(done.into_iter().map(|(idx, fill, hash)| {
+        if let Kind::Pour(p) = &mut board.items[idx].kind {
+            p.fill = fill.into();
+            p.poured = hash;
+        }
+        board.items[idx].id
+    }).collect())
+}
+
+/// Tells whoever waits which pour is next and how many are done.
+struct Watch {
+    to: Option<coppercraft_model::progress::Sink>,
+    copper: Copper,
+    done: AtomicUsize,
+    total: usize,
+    stopped: AtomicBool,
+}
+
+impl Watch {
+    fn new(board: &Board, total: usize) -> Watch {
+        Watch { to: coppercraft_model::progress::sink(), copper: Copper::of(board), done: AtomicUsize::new(0), total, stopped: AtomicBool::new(false) }
+    }
+
+    /// The pour at item `idx` begins. False when the fills are not wanted any more.
+    fn begin(&self, board: &Board, idx: usize) -> bool {
+        let (Some(to), Kind::Pour(p)) = (&self.to, &board.items[idx].kind) else { return true };
+        let name = p.net.and_then(|n| board.net_name(n)).unwrap_or(&p.name);
+        let step = format!("Pouring {name} on {}", self.copper.name(p.layer, false).unwrap_or_default());
+        let go = !self.stopped.load(Relaxed) && to(&step, self.done.load(Relaxed), self.total);
+        if !go {
+            self.stopped.store(true, Relaxed);
+        }
+        go
+    }
+}
+
+/// Pour the pours `pours` (order and item index, sorted) of one layer. `cu` is the copper on that
+/// layer; each new fill replaces the old one in it, where [`flat::flatten`] would put it. With
+/// `changed`, pours whose hash still matches are left out.
+fn repour_layer(board: &Board, layer: usize, pours: &[(u32, usize)], mut cu: Vec<Cu>, s: &Settings, changed: bool, watch: &Watch) -> Vec<Poured> {
+    pours.iter().take_while(|p| watch.begin(board, p.1)).filter_map(|&(_, idx)| {
+        watch.done.fetch_add(1, Relaxed);
+        if changed && matches!(&board.items[idx].kind, Kind::Pour(p) if stamp(board, idx, &p.fill, s, &cu) == Some(p.poured)) {
+            return None;
+        }
+        let fill = fill_of(board, idx, layer, s, &cu);
+        let hash = stamp(board, idx, &fill, s, &cu).unwrap_or(0);
+        let at = cu.partition_point(|c| c.item.is_some_and(|i| i < idx));
+        let end = at + cu[at..].iter().take_while(|c| c.item == Some(idx)).count();
+        cu.splice(at..end, flat::fill(&board.items[idx], Some(idx), layer, &fill));
+        Some((idx, fill, hash))
+    }).collect()
+}
+
+/// Pour `id`'s item index, order and copper layer position.
+fn find(board: &Board, id: Id) -> Result<(usize, u32, usize), Error> {
+    let (idx, item) = board.items.iter().enumerate().find(|(_, it)| it.id == id).ok_or(Error::NoPour(id))?;
+    let Kind::Pour(p) = &item.kind else { return Err(Error::NoPour(id)) };
+    let layer = match p.layer {
+        Layer::Copper(_) | Layer::Plane(_) => Copper::of(board).pos(p.layer).ok_or(Error::NotCopper(id))?,
+        _ => return Err(Error::NotCopper(id)),
+    };
+    Ok((idx, p.order, layer))
 }
 
 /// Board pours that are out of date: what they were poured from (their outline and rules, the
@@ -307,7 +442,7 @@ pub fn stale(board: &Board) -> Vec<Id> {
     let s = Settings::from_board(board);
     let cu = flat::flatten(board, s.tolerance.max(100));
     board.items.iter().enumerate().filter_map(|(i, it)| match &it.kind {
-        Kind::Pour(p) if stamp(board, i, &s, &cu).is_some_and(|h| h != p.poured) => Some(it.id),
+        Kind::Pour(p) if stamp(board, i, &p.fill, &s, &cu).is_some_and(|h| h != p.poured) => Some(it.id),
         _ => None,
     }).collect()
 }
@@ -341,24 +476,9 @@ pub fn out_of_date(project: &Project, bi: usize) -> Option<String> {
     (!found.is_empty()).then(|| format!("out-of-date pour {}, so the files would have the wrong copper: repour those with {} (or Tools > Polygon Pours > Repour All)", found.join("; pour "), fix.join(" and ")))
 }
 
-/// Recompute one pour and store its fill.
+/// Recompute one pour and store its fill, with the hash [`stale`] checks it against.
 pub fn repour(board: &mut Board, id: Id, s: &Settings) -> Result<(), Error> {
-    let fill = pour(board, id, s)?;
-    store(board, id, fill, s);
-    Ok(())
-}
-
-/// Store a fresh fill on pour `id` with the hash [`stale`] checks it against.
-fn store(board: &mut Board, id: Id, fill: Vec<Polygon>, s: &Settings) {
-    let Some(idx) = board.items.iter().position(|it| it.id == id) else { return };
-    if let Kind::Pour(p) = &mut board.items[idx].kind {
-        p.fill = fill.into();
-    }
-    let cu = flat::flatten(board, s.tolerance.max(100));
-    let h = stamp(board, idx, s, &cu).unwrap_or(0);
-    if let Kind::Pour(p) = &mut board.items[idx].kind {
-        p.poured = h;
-    }
+    repour_many(board, &[id], s)
 }
 
 /// Take the stored fills of pours `ids` as current: store the hash [`stale`] checks against, so
@@ -367,7 +487,10 @@ fn store(board: &mut Board, id: Id, fill: Vec<Polygon>, s: &Settings) {
 pub fn restamp(board: &mut Board, ids: &[Id]) {
     let s = Settings::from_board(board);
     let cu = flat::flatten(board, s.tolerance.max(100));
-    let hs: Vec<(usize, u64)> = board.items.iter().enumerate().filter(|(_, it)| ids.contains(&it.id)).filter_map(|(i, _)| Some((i, stamp(board, i, &s, &cu)?))).collect();
+    let hs: Vec<(usize, u64)> = board.items.iter().enumerate().filter(|(_, it)| ids.contains(&it.id)).filter_map(|(i, it)| match &it.kind {
+        Kind::Pour(p) => Some((i, stamp(board, i, &p.fill, &s, &cu)?)),
+        _ => None,
+    }).collect();
     for (i, h) in hs {
         if let Kind::Pour(p) = &mut board.items[i].kind {
             p.poured = h;
@@ -399,53 +522,102 @@ impl std::hash::Hasher for Fnv {
     }
 }
 
+/// Which copper can shape a pour: what reaches near its outline's box.
+struct Near {
+    lo: Point,
+    hi: Point,
+    reach: Coord,
+}
+
+impl Near {
+    /// `s` has the pour's own settings applied; `rules` are the board's polygon connect rules.
+    fn new(outline: &[Point], s: &Settings, rules: &[&Rule]) -> Near {
+        // Copper further out than this cannot reach the outline: a clearance, or a spoke.
+        let relief = |c: Connect| match c {
+            Connect::Relief { conductor_width, air_gap, .. } => conductor_width + air_gap,
+            _ => 0,
+        };
+        let reach = rules.iter().filter_map(|rule| Connect::from_rule(rule, s.clearance)).map(relief)
+            .fold(s.clearance.max(relief(s.pads)).max(relief(s.vias)), Coord::max)
+            .saturating_add(2 * s.tolerance.max(100) + 1000);
+        let (mut lo, mut hi) = (Point { x: Coord::MAX, y: Coord::MAX }, Point { x: Coord::MIN, y: Coord::MIN });
+        for q in outline {
+            (lo.x, lo.y, hi.x, hi.y) = (lo.x.min(q.x), lo.y.min(q.y), hi.x.max(q.x), hi.y.max(q.y));
+        }
+        Near { lo, hi, reach }
+    }
+
+    fn holds(&self, geo: &flat::Geo) -> bool {
+        let (a, b) = geo.bounds();
+        !(b.x + self.reach < self.lo.x || a.x - self.reach > self.hi.x || b.y + self.reach < self.lo.y || a.y - self.reach > self.hi.y)
+    }
+}
+
 /// The hash of everything the fill of the pour at item index `idx` is poured from, and of its
-/// stored fill: the pour itself, its settings over `s`, the board edge and cutouts, and the
-/// copper on its layer (earlier pours' fills included) that reaches near its outline. `cu` is
+/// `fill`: the pour itself, its settings over `s`, the board edge and cutouts, and the
+/// copper on its layer (earlier pours' fills included) that reaches near its outline, and on a
+/// plane its rules and the outlines and nets of the pours that split it. `cu` is
 /// the flattened board. None for a pour not on a copper layer. Never 0.
-fn stamp(board: &Board, idx: usize, s: &Settings, cu: &[Cu]) -> Option<u64> {
+fn stamp(board: &Board, idx: usize, fill: &[Polygon], s: &Settings, cu: &[Cu]) -> Option<u64> {
     use std::hash::{Hash, Hasher};
     let item = &board.items[idx];
     let Kind::Pour(p) = &item.kind else { return None };
     let s = s.with_pour(&p.settings);
-    let layers = flat::copper_layers(board);
+    let layers = Copper::of(board);
     let layer = match p.layer {
-        Layer::Copper(_) | Layer::Plane(_) => flat::cu_pos(&layers, p.layer)?,
+        Layer::Copper(_) | Layer::Plane(_) => layers.pos(p.layer)?,
         _ => return None,
     };
     let tol = s.tolerance.max(100);
     let mut h = Fnv(0xcbf2_9ce4_8422_2325);
     format!("{:?}|{:?}|{}|{:?}|{}|{:?}", p.layer, p.net.or(item.net), p.order, p.outline, p.remove_islands, s).hash(&mut h);
-    for f in &p.fill {
+    for f in fill {
         f.outline.hash(&mut h);
         f.holes.hash(&mut h);
     }
     for l in loops(&board.outline, tol).iter().chain(&cutouts(board, tol)) {
         l.hash(&mut h);
     }
-    // Copper further out than this cannot reach the outline: a clearance, or a spoke.
-    let relief = |c: Connect| match c {
-        Connect::Relief { conductor_width, air_gap, .. } => conductor_width + air_gap,
-        _ => 0,
-    };
-    let rules = of_kind(&board.rules, &RuleKind::PolygonConnect);
-    let reach = rules.iter().filter_map(|rule| Connect::from_rule(rule, s.clearance)).map(relief)
-        .fold(s.clearance.max(relief(s.pads)).max(relief(s.vias)), Coord::max)
-        .saturating_add(2 * tol + 1000);
-    let (mut lo, mut hi) = (Point { x: Coord::MAX, y: Coord::MAX }, Point { x: Coord::MIN, y: Coord::MIN });
-    for q in &p.outline {
-        (lo.x, lo.y, hi.x, hi.y) = (lo.x.min(q.x), lo.y.min(q.y), hi.x.max(q.x), hi.y.max(q.y));
+    // A plane fills from its own rules, hole by hole, and the other pours on it split it: their
+    // outlines and nets decide its holes' joins.
+    let plane = matches!(p.layer, Layer::Plane(_));
+    if plane {
+        for kind in [RuleKind::PlaneClearance, RuleKind::PlaneConnect] {
+            format!("{:?}", of_kind(&board.rules, &kind)).hash(&mut h);
+        }
+        for it in &board.items {
+            if let Kind::Pour(q) = &it.kind && q.layer == p.layer {
+                q.outline.hash(&mut h);
+                q.net.or(it.net).hash(&mut h);
+            }
+        }
+        // Marks a fill that leaves its smaller splits free; one saved before it did is out of date.
+        let splits = plane::splits(board, p.layer);
+        let on = plane::On { layers: layers.count(), net: p.net.or(item.net), splits: &splits, idx };
+        for split in plane::taken(&splits, idx, on.net) {
+            split.2.hash(&mut h);
+        }
+        // A scoped rule reaches a hole through its net class or part, which the rule's text does
+        // not show. Only the holes it changes count, so other boards' planes stay up to date.
+        let rules = plane::Rules::of(board);
+        for c in cu.iter().filter(|c| rules.scoped() && c.layer == layer && matches!(c.role, Role::Hole(_))) {
+            if let Some(how) = rules.special(c, &on, &s, &p.settings) {
+                format!("{:?}{how:?}", c.at).hash(&mut h);
+            }
+        }
     }
+    let rules = of_kind(&board.rules, &RuleKind::PolygonConnect);
+    let near = Near::new(&p.outline, &s, &rules);
     let key = (p.order, idx);
     let later = |i: usize| matches!(&board.items[i].kind, Kind::Pour(q) if (q.order, i) >= key);
     for c in cu.iter().filter(|c| c.layer == layer && c.item.is_none_or(|i| !later(i))) {
-        let (a, b) = c.geo.bounds();
-        if b.x + reach < lo.x || a.x - reach > hi.x || b.y + reach < lo.y || a.y - reach > hi.y {
+        // A plane's antipads and reliefs come from its own rules, so all its layer's copper counts.
+        if !plane && !near.holds(&c.geo) {
             continue;
         }
         c.hash_into(&mut h);
         if c.net.is_some() && c.net == p.net.or(item.net) && matches!(c.role, Role::Pad | Role::Via) {
-            let connection = connection_for(board, c, &layers, &s, &p.settings, &rules);
+            let connection = connection_for(board, c, layers.count(), &s, &p.settings, &rules);
             let baseline = if c.role == Role::Pad { s.pads } else { s.vias };
             if connection != baseline {
                 format!("{connection:?}").hash(&mut h);
@@ -460,23 +632,23 @@ fn stamp(board: &Board, idx: usize, s: &Settings, cu: &[Cu]) -> Option<u64> {
 /// order (other nets) are obstacles; later ones are ignored.
 pub fn pour(board: &Board, id: Id, s: &Settings) -> Result<Vec<Polygon>, Error> {
     FILLS.with(|n| n.set(n.get() + 1));
-    let (idx, item) = board.items.iter().enumerate().find(|(_, it)| it.id == id).ok_or(Error::NoPour(id))?;
-    let Kind::Pour(p) = &item.kind else { return Err(Error::NoPour(id)) };
+    let (idx, _, layer) = find(board, id)?;
+    Ok(fill_of(board, idx, layer, s, &flat::flatten(board, s.tolerance.max(100))))
+}
+
+/// The fill of the pour at item index `idx`, on copper layer `layer`, from the flattened copper
+/// `cu` (at least all of that layer's).
+fn fill_of(board: &Board, idx: usize, layer: usize, s: &Settings, cu: &[Cu]) -> Vec<Polygon> {
+    let item = &board.items[idx];
+    let Kind::Pour(p) = &item.kind else { return vec![] };
     let s = &s.with_pour(&p.settings);
     let net = p.net.or(item.net);
-    let layers = flat::copper_layers(board);
-    let layer = match p.layer {
-        Layer::Copper(_) | Layer::Plane(_) => flat::cu_pos(&layers, p.layer).ok_or(Error::NotCopper(id))?,
-        _ => return Err(Error::NotCopper(id)),
-    };
+    let layers = Copper::of(board);
     let tol = s.tolerance.max(100);
     let tolf = tol as f64;
-    let key = (p.order, idx);
     // Pours later in the order, and this one, do not count as copper here.
-    let skip: Vec<usize> = board.items.iter().enumerate().filter_map(|(i, it)| match &it.kind {
-        Kind::Pour(q) if (q.order, i) >= key => Some(i),
-        _ => None,
-    }).collect();
+    let key = (p.order, idx);
+    let later = |i: usize| matches!(&board.items[i].kind, Kind::Pour(q) if (q.order, i) >= key);
 
     let outline: Vec<Contour> = geo::polygon(std::slice::from_ref(&p.outline));
     let mut allowed = geo::union(&outline);
@@ -484,15 +656,22 @@ pub fn pour(board: &Board, id: Id, s: &Settings) -> Result<Vec<Polygon>, Error> 
         allowed = geo::op(&allowed, &board_area(board, s.edge_clearance, tol), OverlayRule::Intersect);
     }
 
-    let cu: Vec<Cu> = flat::flatten(board, tol).into_iter().filter(|c| c.layer == layer && c.item.is_none_or(|i| !skip.contains(&i))).collect();
+    if matches!(p.layer, Layer::Plane(_)) {
+        let splits = plane::splits(board, p.layer);
+        let here: Vec<&Cu> = cu.iter().filter(|c| c.layer == layer && c.item.is_none_or(|i| !later(i))).collect();
+        let fill = plane::fill(board, &here, &plane::On { layers: layers.count(), net, splits: &splits, idx }, s, &p.settings, &allowed, tolf);
+        return fill.into_iter().filter(|sh| geo::area(sh) > 0.0).map(to_polygon).collect();
+    }
+    let rules = of_kind(&board.rules, &RuleKind::PolygonConnect);
+    // A small pour on a big board must not pay for all the copper on its layer.
+    let near = Near::new(&p.outline, s, &rules);
     let same = |c: &Cu| net.is_some() && c.net == net;
     let clear = s.clearance as f64;
     let mut obstacles: Vec<Contour> = vec![];
     let mut reliefs: Vec<(&Cu, Connect)> = vec![];
     let mut own: Vec<Contour> = vec![];
-    let rules = of_kind(&board.rules, &RuleKind::PolygonConnect);
-    for c in &cu {
-        let connect = if same(c) { connection_for(board, c, &layers, s, &p.settings, &rules) } else { Connect::Direct };
+    for c in cu.iter().filter(|c| c.layer == layer && c.item.is_none_or(|i| !later(i)) && near.holds(&c.geo)) {
+        let connect = if same(c) { connection_for(board, c, layers.count(), s, &p.settings, &rules) } else { Connect::Direct };
         match c.role {
             Role::Cutout => c.geo.grown(0.0, tolf, &mut obstacles),
             Role::KeepOut => c.geo.grown(clear, tolf, &mut obstacles),
@@ -524,14 +703,7 @@ pub fn pour(board: &Board, id: Id, s: &Settings) -> Result<Vec<Polygon>, Error> 
     let mut bars: Vec<Contour> = vec![];
     for (c, k) in &reliefs {
         let Connect::Relief { spokes: n, angle, conductor_width, air_gap } = *k else { continue };
-        for i in 0..n.max(1) {
-            let a = (c.angle + angle + 360.0 * f64::from(i) / f64::from(n.max(1))).to_radians();
-            let d = (a.cos(), a.sin());
-            let len = c.geo.reach(c.at, d) + air_gap as f64 + conductor_width as f64;
-            let from = (c.at.x as f64, c.at.y as f64);
-            let to = (from.0 + d.0 * len, from.1 + d.1 * len);
-            bars.extend(geo::bar(from, to, conductor_width as f64 / 2.0 - 2.0));
-        }
+        bars.extend(spoke_bars(c, angle, n, air_gap as f64, conductor_width as f64, |_| c.at));
     }
     let mut spokes: Vec<Contour> = vec![];
     if !bars.is_empty() {
@@ -553,10 +725,25 @@ pub fn pour(board: &Board, id: Id, s: &Settings) -> Result<Vec<Polygon>, Error> 
     }
 
     if s.remove_islands && p.remove_islands && net.is_some() {
-        let own = geo::union(&own);
-        fill.retain(|sh| geo::overlaps(sh, &own));
+        let own = geo::Pieces::new(own);
+        fill.retain(|sh| own.overlap(sh));
     }
-    Ok(fill.into_iter().filter(|sh| geo::area(sh) > 0.0).map(to_polygon).collect())
+    fill.into_iter().filter(|sh| geo::area(sh) > 0.0).map(to_polygon).collect()
+}
+
+/// The bars of a relief's `n` spokes, the first at `angle` past the copper's own, each running
+/// from where `from` puts it for its direction, across the copper, `beyond` and one `width` more.
+pub(crate) fn spoke_bars(c: &Cu, angle: f64, n: u8, beyond: f64, width: f64, from: impl Fn((f64, f64)) -> Point) -> Vec<Contour> {
+    let mut bars = vec![];
+    for i in 0..n.max(1) {
+        let a = (c.angle + angle + 360.0 * f64::from(i) / f64::from(n.max(1))).to_radians();
+        let d = (a.cos(), a.sin());
+        let at = from(d);
+        let len = c.geo.reach(at, d) + beyond + width;
+        let p = (at.x as f64, at.y as f64);
+        bars.extend(geo::bar(p, (p.0 + d.0 * len, p.1 + d.1 * len), width / 2.0 - 2.0));
+    }
+    bars
 }
 
 fn to_polygon(sh: Vec<Contour>) -> Polygon {
@@ -621,18 +808,7 @@ fn board_area(board: &Board, edge: Coord, tol: Coord) -> Shapes {
 /// The board's cutouts as closed loops: its own, cutout regions and those in footprints.
 fn cutouts(board: &Board, tol: Coord) -> Vec<Vec<Point>> {
     let mut cutouts: Vec<Vec<Point>> = board.cutouts.iter().flat_map(|c| loops(c, tol)).collect();
-    for it in &board.items {
-        if let Kind::Region { polygon, kind: RegionKind::BoardCutout, .. } = &it.kind {
-            cutouts.push(polygon.outline.clone());
-        }
-    }
-    for comp in &board.components {
-        for it in &comp.footprint.items {
-            if let Kind::Region { polygon, kind: RegionKind::BoardCutout, .. } = &it.kind {
-                cutouts.push(polygon.outline.iter().map(|q| comp.placement.apply(*q)).collect());
-            }
-        }
-    }
+    cutouts.extend(coppercraft_shapes::cutouts(board));
     cutouts
 }
 

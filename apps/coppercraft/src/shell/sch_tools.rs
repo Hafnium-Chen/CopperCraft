@@ -12,6 +12,8 @@ use egui::{Align2, Color32, FontId, Shape, Stroke, StrokeKind, Ui, vec2};
 use serde_json::json;
 
 mod array;
+mod break_wire;
+mod graphic;
 mod nav;
 pub(super) mod paste;
 pub(super) mod sheet_sync;
@@ -41,6 +43,8 @@ pub enum Tool {
     PasteArray,
     /// Add Sheet From File or Device Sheet Symbol: the file is chosen, the click places its symbol.
     SheetFrom { device: bool, path: String },
+    /// A picture from a file: click two opposite corners.
+    Graphic { path: String, first: Option<Point> },
 }
 
 const ENTRY_MARGIN: Coord = 100 * MIL;
@@ -84,7 +88,6 @@ const DRAWS: &[(&str, &str, usize)] = &[
 ];
 /// Paste Array increment Direction: (label, engine key), as Altium offers them.
 const ARRAY_DIRECTION: [(&str, &str); 3] = [("Vertical First", "vertical_first"), ("Horizontal First", "horizontal_first"), ("None", "none")];
-const PASTE_AS: [&str; 5] = ["automatic", "net_labels", "ports", "power_ports", "text"];
 
 const DIRS: [&str; 4] = ["down_right", "up_right", "up_left", "down_left"];
 const IOS: [&str; 4] = ["unspecified", "input", "output", "bidirectional"];
@@ -151,9 +154,7 @@ pub struct State {
     /// Blanket: pair the _P/_N nets inside, and the impedance target ("90R diff").
     blanket_pairs: bool,
     blanket_imp: String,
-    /// Smart Paste: names typed or pasted (empty: the names in the last copy) and what they become.
-    names: String,
-    paste_as: usize,
+    smart: array::Smart,
     /// Paste Array: copies down a column, the step between them in mil, the columns and their
     /// step across, how much trailing numbers count up, and whether the steps fit the copy.
     count: u32,
@@ -166,21 +167,18 @@ pub struct State {
     fit: bool,
     /// The paste tool's ghost (sch_tools/paste.rs).
     paste_ghost: Option<paste::Ghost>,
+    /// What Smart Paste or Paste Array would put down (sch_tools/array.rs).
+    array_ghost: Option<array::Ghost>,
 }
 
 impl Default for State {
     fn default() -> Self {
-        Self { tool: None, port: "Port1".into(), port_io: 0, entry: "Entry1".into(), entry_io: 1, child: None, selected_entry: None, part_text: None, menu: None, hierarchy_parents: Default::default(), text: "Text".into(), dir: 0, harness_type: "SPI".into(), harness_signals: "SCK, MOSI, MISO, CS".into(), harness_side: 0, harness_entry: "SIG1".into(), harness_name: String::new(), frame_text: "Note text".into(), pset_name: String::new(), pset_class: "Power".into(), pair_neg: false, no_erc_rule: 0, blanket_pairs: false, blanket_imp: String::new(), names: String::new(), paste_as: 0, count: 4, step: [0, -100], cols: 1, col_step: 100, increment: 1, direction: 0, fit: true, paste_ghost: None, sheet_sync: None }
+        Self { tool: None, port: "Port1".into(), port_io: 0, entry: "Entry1".into(), entry_io: 1, child: None, selected_entry: None, part_text: None, menu: None, hierarchy_parents: Default::default(), text: "Text".into(), dir: 0, harness_type: "SPI".into(), harness_signals: "SCK, MOSI, MISO, CS".into(), harness_side: 0, harness_entry: "SIG1".into(), harness_name: String::new(), frame_text: "Note text".into(), pset_name: String::new(), pset_class: "Power".into(), pair_neg: false, no_erc_rule: 0, blanket_pairs: false, blanket_imp: String::new(), smart: Default::default(), count: 4, step: [0, -100], cols: 1, col_step: 100, increment: 1, direction: 0, fit: true, paste_ghost: None, array_ghost: None, sheet_sync: None }
     }
 }
 
-/// A port just long enough for its name (about 70 mil a character at the 100 mil text size, plus
-/// the ends), at least 400 mil, rounded up to 100 mil so its far end lands on the grid.
-fn port_width(name: &str) -> Coord {
-    ((name.chars().count() as Coord * 70 + 299) / 100 * 100).max(400) * MIL
-}
-
 /// "SIG1" -> "SIG2", "D" -> "D1": the next name after one is placed, as Altium increments them.
+#[cfg(test)]
 pub(super) fn next_name(s: &str) -> String {
     next_name_by(s, 1)
 }
@@ -245,6 +243,7 @@ impl Tool {
             Tool::PasteArray => "Paste Array",
             Tool::SheetFrom { device: false, .. } => "Add Sheet From File",
             Tool::SheetFrom { device: true, .. } => "Device Sheet Symbol",
+            Tool::Graphic { .. } => "Graphic",
         }
     }
 }
@@ -296,6 +295,10 @@ impl Shell {
                     None => return true,
                 }
             }
+            "sch.place.drawing_tools.graphic" if sheet => match self.graphic_pick() {
+                Some(t) => t,
+                None => return true,
+            },
             "sch.design.update_schematics_in_sheet" | "reports.port_cross_reference.add_to_sheet" | "reports.port_cross_reference.remove_from_sheet" if sheet => {
                 self.sheet_file_command(command);
                 return true;
@@ -442,7 +445,7 @@ impl Shell {
             self.st.tool = None;
             return false;
         };
-        if self.opts.resume() && matches!(click, Click::Left | Click::Double) {
+        if self.opts.paused {
             return true;
         }
         let at = self.sch_point(raw);
@@ -489,7 +492,7 @@ impl Shell {
         }
         match tool {
             Tool::Port => {
-                let p = json!({"sheet": sheet, "at": [at.x, at.y], "name": self.st.port, "io": IOS[self.st.port_io], "width": port_width(&self.st.port)});
+                let p = json!({"sheet": sheet, "at": [at.x, at.y], "name": self.st.port, "io": IOS[self.st.port_io], "width": sch::Port::fit_width(&self.st.port)});
                 if self.engine("sch.place.port", p).is_some() {
                     self.st.port = next_name_by(&self.st.port, super::prefs::auto_increment().0);
                 }
@@ -520,7 +523,7 @@ impl Shell {
                 self.engine("sch.place.bus_entry", json!({"sheet": sheet, "at": [at.x, at.y], "dir": DIRS[self.st.dir]}));
             }
             Tool::Text => {
-                self.engine("sch.place.text", json!({"sheet": sheet, "at": [at.x, at.y], "text": self.st.text, "size": "100mil"}));
+                self.engine("sch.place.text", json!({"sheet": sheet, "at": [at.x, at.y], "text": self.st.text}));
             }
             Tool::Parameter => {
                 let (name, value) = self.st.text.split_once('=').unwrap_or((self.st.text.as_str(), ""));
@@ -585,9 +588,8 @@ impl Shell {
                     self.st.tool = None;
                 }
             }
-            Tool::BreakWire => {
-                self.engine("edit.break_wire", json!({"sheet": sheet, "at": [raw.x, raw.y], "gap": "100mil"}));
-            }
+            Tool::Graphic { path, first } => self.graphic_click(sheet, at, path, first),
+            Tool::BreakWire => self.break_wire_click(sheet, raw),
             Tool::Draw { kind, mut points } => {
                 points.push(at);
                 let done = DRAWS[kind].2 == points.len();
@@ -596,37 +598,21 @@ impl Shell {
                     self.sch_finish_draw();
                 }
             }
-            Tool::SmartPaste => {
-                let mut p = json!({"sheet": sheet, "at": [at.x, at.y]});
-                if !self.st.names.trim().is_empty() {
-                    p["text"] = json!(self.st.names);
-                } else if let Some(clip) = &self.keys.clip {
-                    p["clipboard"] = clip.clone();
-                } else {
-                    self.messages.push("Smart Paste: type or paste names in Properties, or copy labels, ports or a part first".into());
-                    return true;
-                }
-                if self.st.paste_as > 0 {
-                    p["as"] = json!(PASTE_AS[self.st.paste_as]);
-                }
-                self.engine("edit.smart_paste", p);
-            }
+            Tool::SmartPaste => match self.array_command(sheet, at) {
+                Some((command, p)) => _ = self.engine(command, p),
+                None => self.messages.push("Smart Paste: type or paste names in Properties, or copy labels, ports or a part first".into()),
+            },
             Tool::PasteArray if paste_array_copies(self.st.count as usize, self.st.cols as usize).is_none() => {
                 self.messages.push(format!("Paste Array supports up to {PASTE_ARRAY_LIMIT} copies. Reduce the rows or columns in Properties."));
             }
-            Tool::PasteArray => match self.keys.clip.clone() {
-                Some(clip) => {
-                    let (step, col_step) = self.array_steps(&clip);
-                    let Some((step, across)) = array::steps_nm(step, col_step) else {
-                        self.messages.push("Paste Array step is outside the coordinate range. Reduce the step in Properties.".to_string());
-                        return true;
-                    };
-                    let p = json!({"sheet": sheet, "clipboard": clip, "at": [at.x, at.y], "count": self.st.count, "step": [step.x, step.y], "columns": self.st.cols, "column_step": [across.x, across.y], "increment": self.st.increment, "direction": ARRAY_DIRECTION[self.st.direction.min(2)].1});
-                    if self.engine("edit.paste_array", p).is_some() {
+            Tool::PasteArray if self.keys.clip.is_none() => self.st.tool = None,
+            Tool::PasteArray => match self.array_command(sheet, at) {
+                Some((command, p)) => {
+                    if self.engine(command, p).is_some() {
                         self.st.tool = None;
                     }
                 }
-                None => self.st.tool = None,
+                None => self.messages.push("Paste Array step is outside the coordinate range. Reduce the step in Properties.".to_string()),
             },
         }
         true
@@ -699,13 +685,14 @@ impl Shell {
             self.tool_click(xf.world(at), super::tools::Click::Left, tol);
         }
         if self.st.tool.is_none() {
+            self.st.array_ghost = None;
             return false;
         }
         if self.sheet_index().is_none() {
             self.st.tool = None;
             return false;
         }
-        let raw = self.dev.cursor.or_else(|| resp.hover_pos().map(|s| xf.world(s)));
+        let raw = self.pointer(resp, &xf);
         if let Some(raw) = raw {
             let click = if resp.double_clicked() {
                 Some(Click::Double)
@@ -720,6 +707,7 @@ impl Shell {
                 self.sch_tool_click(raw, c);
             }
         }
+        self.array_ghost_sync();
         if let (Some(raw), Some(tool)) = (raw, &self.st.tool) {
             self.sch_tool_draw(p, &xf, tool, raw);
             if *tool != Tool::SheetEntry {
@@ -741,7 +729,7 @@ impl Shell {
         let font = FontId::proportional(xf.len(100 * MIL).max(9.0));
         match tool {
             Tool::Port => {
-                let (w, h) = (xf.len(port_width(&self.st.port)), xf.len(100 * MIL));
+                let (w, h) = (xf.len(sch::Port::fit_width(&self.st.port)), xf.len(100 * MIL));
                 let pts = vec![c + vec2(0.0, -h / 2.0), c + vec2(w - h / 2.0, -h / 2.0), c + vec2(w, 0.0), c + vec2(w - h / 2.0, h / 2.0), c + vec2(0.0, h / 2.0)];
                 p.add(Shape::convex_polygon(pts, Color32::from_rgb(0xFF, 0xFF, 0xB0), thin));
                 p.text(c + vec2(h / 2.0, 0.0), Align2::LEFT_CENTER, &self.st.port, font, navy);
@@ -824,13 +812,13 @@ impl Shell {
                     }
                 }
             }
-            Tool::BreakWire => {
-                let s = xf.len(50 * MIL).max(5.0);
-                let red = Stroke::new(1.5, Color32::RED);
-                p.line_segment([c - vec2(s, s), c + vec2(s, s)], red);
-                p.line_segment([c - vec2(s, -s), c + vec2(s, -s)], red);
-                p.circle_stroke(c, s * 1.2, thin);
+            Tool::Graphic { first, .. } => {
+                cross();
+                if let Some(a) = first {
+                    p.rect_stroke(egui::Rect::from_two_pos(xf.p(*a), c), 0.0, Stroke::new(1.0, navy), StrokeKind::Middle);
+                }
             }
+            Tool::BreakWire => self.break_wire_preview(p, xf, raw),
             Tool::Draw { kind, points } => {
                 cross();
                 let blue = Stroke::new(1.5, Color32::from_rgb(0x00, 0x00, 0xFF));
@@ -857,22 +845,6 @@ impl Shell {
                     _ => {}
                 }
             }
-            Tool::PasteArray if self.keys.clip.is_some() => {
-                let copies = paste_array_copies(self.st.count as usize, self.st.cols as usize);
-                if let (Some(n), Some(clip)) = (copies, self.keys.clip.as_ref()) {
-                    let (step, col_step) = self.array_steps(clip);
-                    if let Some(spots) = array::spots(at, self.st.count, step, self.st.cols, col_step) {
-                        array::draw(p, xf, &array::boxes(clip), &spots);
-                        p.text(c + vec2(8.0, -8.0), Align2::LEFT_BOTTOM, format!("{n} copies"), font, navy);
-                    } else {
-                        cross();
-                        p.text(c + vec2(8.0, -8.0), Align2::LEFT_BOTTOM, "Array exceeds the coordinate range", font, solidcraft_theme::Tokens::get().error);
-                    }
-                } else {
-                    cross();
-                    p.text(c + vec2(8.0, -8.0), Align2::LEFT_BOTTOM, format!("Limit: {PASTE_ARRAY_LIMIT} copies"), font, solidcraft_theme::Tokens::get().error);
-                }
-            }
             Tool::SheetFrom { path, .. } => {
                 cross();
                 let name = std::path::Path::new(path).file_stem().map_or(String::new(), |s| s.to_string_lossy().into_owned());
@@ -880,8 +852,13 @@ impl Shell {
             }
             Tool::SmartPaste | Tool::PasteArray => {
                 cross();
-                let what = if matches!(tool, Tool::PasteArray) { format!("{} copies", self.st.count) } else if self.st.names.trim().is_empty() { "names from the last copy".into() } else { self.st.names.split(['\n', ',', '\t']).filter(|n| !n.trim().is_empty()).map(str::trim).collect::<Vec<_>>().join(", ") };
-                p.text(c + vec2(8.0, -8.0), Align2::LEFT_BOTTOM, what, font, navy);
+                let say = |text: &str, ink| _ = p.text(c + vec2(8.0, -8.0), Align2::LEFT_BOTTOM, text, font.clone(), ink);
+                match self.st.array_ghost.as_ref().map(|g| &g.view) {
+                    Some(Ok(ghost)) => ghost.draw(p, xf, at),
+                    Some(Err(why)) => say(why, solidcraft_theme::Tokens::get().error),
+                    None if matches!(tool, Tool::SmartPaste) => say("Type the names in Properties", navy),
+                    None => say("Array exceeds the coordinate range", solidcraft_theme::Tokens::get().error),
+                }
             }
         }
     }
@@ -1015,8 +992,11 @@ impl Shell {
                         (_, true) => "Click the opposite corner",
                     });
                 }
+                Tool::Graphic { first, .. } => {
+                    ui.weak(if first.is_none() { "Click one corner of the picture" } else { "Click the opposite corner" });
+                }
                 Tool::BreakWire => {
-                    ui.weak("Click a wire to cut a 100 mil gap in it");
+                    ui.weak(break_wire::hint());
                 }
                 Tool::SheetFrom { path, .. } => {
                     ui.weak(format!("Click where the top left corner of the sheet symbol for {path} goes"));
@@ -1081,19 +1061,7 @@ impl Shell {
                         _ => "Click two corners",
                     });
                 }
-                Tool::SmartPaste => {
-                    ui.label("Names");
-                    ui.add(egui::TextEdit::multiline(&mut st.names).hint_text("one per line, or empty for the last copy").desired_rows(3));
-                    ui.end_row();
-                    ui.label("Paste as");
-                    egui::ComboBox::from_id_salt("smart_paste_as").selected_text(PASTE_AS[st.paste_as].replace('_', " ")).show_ui(ui, |ui| {
-                        for (i, name) in PASTE_AS.iter().enumerate() {
-                            ui.selectable_value(&mut st.paste_as, i, name.replace('_', " "));
-                        }
-                    });
-                    ui.end_row();
-                    ui.weak("Click where the first one goes; the rest follow down");
-                }
+                Tool::SmartPaste => st.smart.ui(ui),
                 Tool::PasteArray => {
                     // Fitted steps show what the click will use; typing a step stops fitting.
                     if st.fit && let Some(clip) = &self.keys.clip {
@@ -1121,16 +1089,7 @@ impl Shell {
                     if (st.step, st.col_step) != before {
                         st.fit = false;
                     }
-                    ui.label("Text increment");
-                    ui.add(egui::DragValue::new(&mut st.increment));
-                    ui.end_row();
-                    ui.label("Direction");
-                    egui::ComboBox::from_id_salt("paste_array_direction").selected_text(ARRAY_DIRECTION[st.direction.min(2)].0).show_ui(ui, |ui| {
-                        for (i, (label, _)) in ARRAY_DIRECTION.iter().enumerate() {
-                            ui.selectable_value(&mut st.direction, i, *label);
-                        }
-                    });
-                    ui.end_row();
+                    array::increment_ui(ui, "paste_array_direction", &mut st.increment, &mut st.direction);
                     if paste_array_copies(st.count as usize, st.cols as usize).is_some() {
                         ui.weak("Click where the first copy goes");
                     } else {
@@ -1232,7 +1191,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("coppercraft-app-sheetfile-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let mut other = coppercraft_engine::Session::default();
+        let mut other = coppercraft_engine::session();
         other.run("project.new", json!({"name": "P"})).unwrap();
         other.run("sch.sheet.add", json!({"name": "Power"})).unwrap();
         other.run("sch.place.port", json!({"sheet": 0, "at": ["1000mil", "3000mil"], "name": "VIN", "io": "input"})).unwrap();
@@ -1387,8 +1346,9 @@ mod tests {
         assert_eq!(shell.st.pset_name, "USB 90R", "the Name field has the keyboard");
         let a = coppercraft_model::geom::pt(10 * MIL, 10 * MIL);
         shell.any_click(a, Click::Left, MIL);
-        assert!(!shell.opts.paused);
-        assert!(matches!(&shell.st.tool, Some(Tool::Draw { points, .. }) if points.is_empty()), "the resume click does not place a corner");
+        assert!(shell.opts.paused);
+        shell.resume_tool();
+        assert!(matches!(&shell.st.tool, Some(Tool::Draw { points, .. }) if points.is_empty()), "a click while paused does not place a corner");
         shell.any_click(a, Click::Left, MIL);
         assert!(matches!(&shell.st.tool, Some(Tool::Draw { points, .. }) if points.len() == 1));
     }
@@ -1445,14 +1405,6 @@ mod tests {
             shell.any_click(coppercraft_model::geom::pt(10 * MIL, 10 * MIL), Click::Left, MIL);
             assert_eq!(shell.session.project.sheets[si].items.len(), before + 1, "{command}");
         }
-    }
-
-    #[test]
-    fn ports_fit_their_names() {
-        use super::{MIL, port_width};
-        assert_eq!(port_width("A"), 400 * MIL);
-        assert_eq!(port_width("Port1"), 600 * MIL);
-        assert_eq!(port_width("SPI_CLOCK_OUT"), 1200 * MIL);
     }
 
     #[test]

@@ -4,7 +4,7 @@
 use super::{Len, board_mut};
 use crate::{Command, Error, params};
 use coppercraft_model::geom::{Coord, to_mm};
-use coppercraft_model::pcb::{self, StackKind};
+use coppercraft_model::pcb::{self, Ply, StackKind};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -31,7 +31,7 @@ fn row(i: usize, l: &pcb::StackLayer) -> Value {
         StackKind::Overlay => "overlay",
         StackKind::Paste => "paste",
     };
-    json!({"index": i, "name": l.name, "kind": kind, "thickness_mm": to_mm(l.thickness), "material": l.material, "dk": l.dielectric_constant})
+    json!({"index": i, "name": l.name, "kind": kind, "thickness_mm": to_mm(l.thickness), "material": l.material, "dk": l.dielectric_constant, "type": l.ply})
 }
 
 cmd!(PCB_STACKUP_LAYER, "pcb.stackup.layer", "Edit Stack Layer", "Change one layer of the stack, picked by `layer` (its name, or its row number from the top as pcb.stackup.layer with only `board` lists them): `thickness` (\"0.2mm\"; on copper also a weight like \"1oz\"), `dk` (the dielectric constant, 4.5 for FR-4, for impedance), `material` (\"FR-4\", \"Prepreg 2116\"), `name`, or `kind` (\"signal\" or \"plane\" for copper, \"core\" or \"prepreg\" for a dielectric, which also sets its material). The board's finished thickness follows; pcb.stackup sets the layer count.", edits: true,
@@ -82,8 +82,8 @@ cmd!(PCB_STACKUP_LAYER, "pcb.stackup.layer", "Edit Stack Layer", "Change one lay
             match (copper, k.as_str()) {
                 (true, "signal") => l.kind = StackKind::Signal,
                 (true, "plane") => l.kind = StackKind::Plane,
-                (false, "core") if l.kind == StackKind::Dielectric => l.material = "FR-4 Core".into(),
-                (false, "prepreg") if l.kind == StackKind::Dielectric => l.material = "FR-4 Prepreg".into(),
+                (false, "core") if l.kind == StackKind::Dielectric => (l.ply, l.material) = (Some(Ply::Core), "FR-4 Core".into()),
+                (false, "prepreg") if l.kind == StackKind::Dielectric => (l.ply, l.material) = (Some(Ply::Prepreg), "FR-4 Prepreg".into()),
                 _ => return Err(Error::Refused(format!("{} cannot be kind `{k}`: copper takes \"signal\" or \"plane\", a dielectric \"core\" or \"prepreg\"", l.name))),
             }
         }
@@ -97,12 +97,11 @@ cmd!(PCB_STACKUP_LAYER, "pcb.stackup.layer", "Edit Stack Layer", "Change one lay
 
 #[cfg(test)]
 mod tests {
-    use crate::Session;
     use serde_json::json;
 
     #[test]
     fn a_dielectric_gets_thickness_and_dk_and_copper_a_weight() {
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("pcb.board.add", json!({"name": "B"})).unwrap();
         let rows = s.run("pcb.stackup.layer", json!({"board": 0})).unwrap();
         let rows = rows["layers"].as_array().unwrap();
@@ -112,6 +111,8 @@ mod tests {
         let r = s.run("pcb.stackup.layer", json!({"board": 0, "layer": diel, "thickness": "1.2mm", "dk": 4.2, "material": "FR-4 Core"})).unwrap();
         assert_eq!((r["layer"]["thickness_mm"].as_f64(), r["layer"]["dk"].as_f64()), (Some(1.2), Some(4.2)));
         assert_ne!(s.project.boards[0].thickness(), before);
+        let r = s.run("pcb.stackup.layer", json!({"board": 0, "layer": diel, "kind": "prepreg"})).unwrap();
+        assert_eq!((r["layer"]["type"].as_str(), r["layer"]["material"].as_str()), (Some("prepreg"), Some("FR-4 Prepreg")));
         let r = s.run("pcb.stackup.layer", json!({"board": 0, "layer": cu, "thickness": "2oz", "kind": "plane"})).unwrap();
         assert_eq!((r["layer"]["thickness_mm"].as_f64(), r["layer"]["kind"].as_str()), (Some(0.07), Some("plane")));
         let e = s.run("pcb.stackup.layer", json!({"board": 0, "layer": cu, "dk": 4.0})).unwrap_err().to_string();

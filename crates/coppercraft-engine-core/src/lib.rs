@@ -1,0 +1,647 @@
+//! The session the GUI, the CLI and agents (MCP) all drive. Everything that changes a design is a
+//! command: an id, JSON params checked against the command's own types, and a JSON result. A
+//! command that changes the project is one undo step. The session keeps the most recent steps.
+//! Headless and windowed sessions are the same object, so a script works in both.
+
+use coppercraft_model::Project;
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::collections::VecDeque;
+
+pub mod footprints;
+mod messages;
+mod turn;
+use footprints::{Alone, chosen_id, is_folder};
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error("unknown command `{0}`")]
+    Unknown(String),
+    #[error("{command}: bad params: {msg}")]
+    Params { command: String, msg: String },
+    #[error("{0}")]
+    Refused(String),
+    #[error("{0} is coming soon")]
+    Soon(String),
+}
+
+pub type Result<T> = std::result::Result<T, Error>;
+
+/// What a command is, for menus, help, scripts and MCP tool lists.
+pub struct Command {
+    pub id: &'static str,
+    pub title: &'static str,
+    pub help: &'static str,
+    /// An example of its params, shown to agents as the shape to send.
+    pub example: fn() -> Value,
+    /// Whether it changes the project (and so makes an undo step).
+    pub edits: bool,
+    /// What running it can touch, as said in its definition (see [`Command::effect`]).
+    pub stated: Option<Effect>,
+    pub run: fn(&mut Session, Value) -> Result<Value>,
+}
+
+/// What running a command can touch. Clients that approve harmless tools by themselves go by
+/// it, so a command says `Reads` only when it changes nothing at all.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Effect {
+    /// Only looks: nothing in the session, on disk or anywhere else changes.
+    Reads,
+    /// Changes what is selected or another setting of the session, never the design or a file.
+    Selects,
+    /// Changes the design or the open parts in memory; undo takes it back.
+    Edits,
+    /// Swaps the open project for another, so unsaved work in the old one is lost.
+    Replaces,
+    /// Writes, overwrites or deletes files, or talks to a server (whether or not it also edits).
+    Files,
+}
+
+impl Command {
+    /// What running it can touch: what its definition says, `Edits` for a command that edits,
+    /// and `Files`, the most careful answer, for one that says nothing.
+    pub fn effect(&self) -> Effect {
+        self.stated.unwrap_or(if self.edits { Effect::Edits } else { Effect::Files })
+    }
+}
+
+/// Define a command as a static: `cmd!(NAME, "id", "Title", "help", edits: bool, example: json, run: |s, v| ...)`.
+/// A command that does not edit the design says what it does instead, after `edits: false`:
+/// `effect: Reads` (or `Selects`, `Edits`, `Replaces`, `Files`, see [`Effect`]). One that says
+/// nothing is taken to write files.
+#[macro_export]
+macro_rules! cmd {
+    ($name:ident, $id:literal, $title:literal, $help:literal, edits: $edits:literal, example: $ex:expr, run: $run:expr) => {
+        static $name: $crate::Command = $crate::Command { id: $id, title: $title, help: $help, example: || $ex, edits: $edits, stated: None, run: $run };
+    };
+    ($name:ident, $id:literal, $title:literal, $help:literal, edits: $edits:literal, effect: $effect:ident, example: $ex:expr, run: $run:expr) => {
+        static $name: $crate::Command = $crate::Command { id: $id, title: $title, help: $help, example: || $ex, edits: $edits, stated: Some($crate::Effect::$effect), run: $run };
+    };
+}
+
+/// What the session asks of the commands, which this crate cannot name: the crate that holds
+/// them (coppercraft-engine) gives these when it makes a session.
+#[derive(Clone, Copy)]
+pub struct Hooks {
+    /// After an edit: give a via or pad that copper has come to join its pad back.
+    pub restore_joined_pads: fn(&Project, &mut Project),
+    /// After an edit, when `Session::follow_pours` is on: repour the pours near what changed.
+    pub follow_pours: fn(&Project, &mut Project) -> Result<()>,
+    /// After an edit: keep the variants in step, and note it in the result.
+    pub after_edit: fn(&Project, &mut Project, &mut Value),
+    /// The revision and date that title blocks show, for the project at this path (unsaved or not).
+    pub stamp: fn(Option<&std::path::Path>, bool) -> coppercraft_model::frame::Stamp,
+}
+
+/// A selected object: a schematic item, a board item or component by id, or one thing inside a
+/// placed component (`id`), such as a pad or its designator, by its footprint `item` id.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(tag = "in", rename_all = "snake_case")]
+pub enum Sel {
+    Sheet { sheet: usize, id: u64 },
+    Board { board: usize, id: u64 },
+    Part { board: usize, id: u64, item: u64 },
+}
+
+impl Sel {
+    /// The board it is on, if it is on one.
+    pub fn board(&self) -> Option<usize> {
+        match *self {
+            Sel::Sheet { .. } => None,
+            Sel::Board { board, .. } | Sel::Part { board, .. } => Some(board),
+        }
+    }
+}
+
+mod document_changes;
+pub use document_changes::DocumentChanges;
+mod script_checks;
+pub use script_checks::{check_fails, check_line, script_checks, script_reply};
+pub use turn::{Step, Turn};
+
+// Each entry owns a project snapshot until document-level undo is available.
+pub const UNDO_LIMIT: usize = 64;
+
+/// The commands [`Session::preview`] runs: drags and placements that change only the project.
+pub const PREVIEWS: &[&str] = &["edit.move", "pcb.drag", "pcb.text.move", "sch.component.set_param", "sch.drag", "sch.label.move", "sch.wire.vertex", "sch.place.wire"];
+
+/// A copy is cheap (documents are shared until one changes): a slow command can run on a copy, off
+/// the window's thread, and the copy takes the session's place when it is done.
+#[derive(Clone)]
+pub struct Session {
+    pub project: Project,
+    document_baseline: Option<document_changes::Baseline>,
+    project_generation: u64,
+    project_replacement: u64,
+    pub path: Option<std::path::PathBuf>,
+    pub selection: Vec<Sel>,
+    pub undo: VecDeque<Step>,
+    pub redo: Vec<Step>,
+    pub turn: Turn,
+    /// Changes since the last save.
+    pub dirty: bool,
+    /// Counts every change to the project (commands, undo, redo), for autosave.
+    pub edits: u64,
+    registry: Vec<&'static Command>,
+    hooks: Hooks,
+    /// Parts to place from: the built-ins plus loaded libraries.
+    pub library: coppercraft_parts::Library,
+    /// Ids of the library parts that came from this project's own `.cclib`.
+    pub project_parts: Vec<String>,
+    /// The parts this session has had from each project library file (id in lower case). Saving
+    /// keeps every other part such a file holds: it was never loaded, so never deleted here.
+    seen_parts: std::collections::HashSet<(std::path::PathBuf, String)>,
+    /// Parts open in the symbol and footprint editor (`part.*` commands). Undo covers them as it
+    /// does the project.
+    pub editing: Vec<coppercraft_parts::Part>,
+    /// The .cclib file each part opened by path came from (part.save writes it back there). Never
+    /// the project's own library, which changes with Save As: see `record_part_file`.
+    pub part_files: std::collections::HashMap<String, std::path::PathBuf>,
+    /// The footprints of the loaded library files that no part names (`footprint.*` commands).
+    pub footprints: Vec<Alone>,
+    /// What each open footprint (`footprint.open`) was when it was opened or last saved, by its
+    /// id in `editing`; None for one that no library has yet.
+    pub footprint_base: std::collections::HashMap<String, Option<coppercraft_model::pcb::Footprint>>,
+    /// Editable copies of built-in parts made by part.open: copy id -> built-in id.
+    pub copied_from: std::collections::HashMap<String, String>,
+    /// Parts that came from a pinned library: part id -> (library name, its .cclib file in the checkout).
+    pub pinned: std::collections::HashMap<String, (String, std::path::PathBuf)>,
+    /// Where pinned libraries are checked out (`library_cache()`; tests point it elsewhere).
+    pub cache: std::path::PathBuf,
+    /// Supplier search answers kept on disk (`part.search.supplier`); tests point it at a scratch folder.
+    pub supplier_cache: std::path::PathBuf,
+    /// A recorded supplier response read instead of the network (tests); a missing file means offline.
+    pub supplier_fixture: Option<std::path::PathBuf>,
+    /// The Altium file the open project was imported from (`project.import_altium`), the default
+    /// source for `export.altium`.
+    pub altium_source: Option<std::path::PathBuf>,
+    /// Repour the poured pours near anything a command moves, adds or removes (Altium's "repour
+    /// all dependent polygons after editing"). The app turns it on; scripts repour when they ask.
+    pub follow_pours: bool,
+    /// Folders searched for device sheets besides `Device Sheets` beside the project (Altium's
+    /// Device Sheets preference; `preferences.device_sheets` sets it, the app from its preferences).
+    pub device_sheet_folders: Vec<std::path::PathBuf>,
+    /// Where this session's autosave goes while its project has never been saved: a folder of
+    /// its own under `<app data>/autosave/unsaved` (tests point it elsewhere).
+    pub unsaved_autosave: std::path::PathBuf,
+}
+
+/// Where Coppercraft keeps its own files: `~/Library/Application Support/Coppercraft` on macOS,
+/// `%APPDATA%\Coppercraft` on Windows, `$XDG_DATA_HOME/coppercraft` (or `~/.local/share`) elsewhere.
+pub fn app_data() -> std::path::PathBuf {
+    let env = |k| std::env::var_os(k).map(std::path::PathBuf::from);
+    let home = env("HOME").or_else(|| env("USERPROFILE")).unwrap_or_else(std::env::temp_dir);
+    if cfg!(target_os = "macos") {
+        home.join("Library/Application Support/Coppercraft")
+    } else if cfg!(windows) {
+        env("APPDATA").unwrap_or(home).join("Coppercraft")
+    } else {
+        env("XDG_DATA_HOME").unwrap_or_else(|| home.join(".local/share")).join("coppercraft")
+    }
+}
+
+/// A folder name no other session has: this process, the time, and a count within the process.
+fn session_key() -> String {
+    static COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+    format!("{}-{now}-{}", std::process::id(), COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+}
+
+/// Where pinned libraries are checked out, shared by every project: `COPPERCRAFT_LIBRARIES`, else
+/// `~/Library/Application Support/Coppercraft/libraries` (macOS) or `~/.local/share/Coppercraft/libraries`.
+pub fn library_cache() -> std::path::PathBuf {
+    if let Some(d) = std::env::var_os("COPPERCRAFT_LIBRARIES") {
+        return d.into();
+    }
+    let home = std::path::PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
+    if cfg!(target_os = "macos") { home.join("Library/Application Support/Coppercraft/libraries") } else { home.join(".local/share/Coppercraft/libraries") }
+}
+
+impl Session {
+    /// A session on `project` that runs the commands of `registry`. coppercraft-engine's `session()`
+    /// and `session_with(project)` give one with every command.
+    pub fn with(project: Project, registry: Vec<&'static Command>, hooks: Hooks) -> Session {
+        let mut s = Session { project, document_baseline: None, project_generation: 0, project_replacement: 0, path: None, selection: vec![], undo: VecDeque::new(), redo: vec![], turn: Default::default(), dirty: false, edits: 0, registry, hooks, library: coppercraft_parts::Library::default(), project_parts: vec![], seen_parts: Default::default(), editing: vec![], part_files: Default::default(), footprints: vec![], footprint_base: Default::default(), copied_from: Default::default(), pinned: Default::default(), cache: library_cache(), supplier_cache: library_cache().with_file_name("supplier-search"), supplier_fixture: None, altium_source: None, follow_pours: false, device_sheet_folders: vec![], unsaved_autosave: app_data().join("autosave").join("unsaved").join(session_key()) };
+        s.refresh_stamp();
+        s
+    }
+
+    /// Fill in what title blocks show by themselves: the revision from version control and the
+    /// date of the last save or commit. Opening, saving and committing call it.
+    pub fn refresh_stamp(&mut self) {
+        let mut stamp = (self.hooks.stamp)(self.path.as_deref(), self.dirty);
+        stamp.files = coppercraft_model::file::doc_names(&self.project, self.path.as_deref()).sheets;
+        self.project.stamp = stamp;
+    }
+
+    /// Swap in another project, keeping the library; history and selection start over.
+    pub fn replace(&mut self, mut project: Project, path: Option<std::path::PathBuf>) {
+        coppercraft_connect::variants::load(&mut project);
+        self.project = project;
+        self.project_replacement = self.project_replacement.wrapping_add(1);
+        self.project_generation = self.project_generation.wrapping_add(1);
+        self.path = path;
+        self.altium_source = None;
+        // The old project's parts must not be carried into this one.
+        self.project_parts.clear();
+        self.copied_from.clear();
+        // Only parts still open keep the file they save to.
+        let editing = &self.editing;
+        self.part_files.retain(|id, _| editing.iter().any(|p| p.id == *id));
+        self.footprint_base.retain(|id, _| editing.iter().any(|p| p.id == *id));
+        self.footprints.clear();
+        self.seen_parts.clear();
+        self.load_project_parts();
+        self.selection.clear();
+        self.dirty = false;
+        self.reset_history();
+        self.refresh_stamp();
+        self.record_saved_documents();
+    }
+
+    /// Changes when replacing or restoring a project snapshot that can reuse document and item IDs.
+    pub fn project_generation(&self) -> u64 {
+        self.project_generation
+    }
+
+    /// Changes when switching projects within the session. Undo and redo keep the same project.
+    pub fn project_replacement(&self) -> u64 {
+        self.project_replacement
+    }
+
+    /// Remember that part.save writes part `id` to `file`, unless that is the project's own
+    /// library: a part with no entry goes to whichever project is open when it is saved.
+    pub fn record_part_file(&mut self, id: &str, file: &std::path::Path) {
+        let real = |p: &std::path::Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+        if self.project_lib_path().is_some_and(|own| real(&own) == real(file)) {
+            self.part_files.remove(id);
+        } else {
+            self.part_files.insert(id.into(), file.into());
+        }
+    }
+
+    /// The project's own library: `<project>.cclib` beside the `.ccprj`, once it has a path.
+    pub fn project_lib_path(&self) -> Option<std::path::PathBuf> {
+        let p = self.path.as_ref()?;
+        let file = coppercraft_model::file::locate(p).unwrap_or_else(|_| p.clone());
+        Some(file.with_extension(coppercraft_parts::cclib::EXT))
+    }
+
+    /// Whether a component on a sheet came from library part `id`, or takes its footprint from it.
+    pub fn uses_part(&self, id: &str) -> bool {
+        self.project.sheets.iter().flat_map(|s| &s.items).any(|i| matches!(&i.kind, coppercraft_model::sch::Kind::Component(c) if c.lib_ref.eq_ignore_ascii_case(id) || chosen_id(c).is_some_and(|f| f.eq_ignore_ascii_case(id))))
+    }
+
+    /// Put one project part into the library, replacing an older one with the same id.
+    pub fn add_project_part(&mut self, part: coppercraft_parts::Part) {
+        let base = self.library.base;
+        let mut i = 0;
+        self.library.parts.retain(|p| {
+            i += 1;
+            i <= base || p.id != part.id
+        });
+        if !self.project_parts.contains(&part.id) {
+            self.project_parts.push(part.id.clone());
+        }
+        self.library.parts.push(part);
+    }
+
+    /// Where a library part comes from, for the Components panel: "Project", a pinned library's name, or "Built-in".
+    pub fn part_source(&self, id: &str) -> String {
+        if self.project_parts.iter().any(|p| p == id) {
+            "Project".into()
+        } else if let Some((lib, _)) = self.pinned.get(id) {
+            lib.clone()
+        } else {
+            "Built-in".into()
+        }
+    }
+
+    /// Reload the libraries a project lists and its own: pinned `.cclib` files first, then
+    /// `<project>.cclib`, so the project's own parts win. Forget the previous project's.
+    pub fn load_project_parts(&mut self) {
+        // With no folder yet, parts kept from a removed library exist only here.
+        let held: Vec<coppercraft_parts::Part> = if self.path.is_none() {
+            self.project_parts.iter().filter(|id| self.uses_part(id)).filter_map(|id| self.library.get(id).cloned()).collect()
+        } else {
+            vec![]
+        };
+        let held_footprints: Vec<Alone> = if self.path.is_none() {
+            self.footprints.iter().filter(|f| self.uses_part(&f.part.id)).map(|f| Alone { library: "Project".into(), file: None, part: f.part.clone() }).collect()
+        } else {
+            vec![]
+        };
+        self.library.parts.truncate(self.library.base);
+        self.project_parts.clear();
+        self.footprints.clear();
+        // An unsaved project has no folder: only libraries listed by an absolute path (or url) load.
+        let dir = self.path.as_ref().map(|p| coppercraft_model::file::locate(p).unwrap_or_else(|_| p.clone())).and_then(|f| f.parent().map(std::path::Path::to_path_buf));
+        let own = self.project_lib_path();
+        let builtin = coppercraft_parts::starter();
+        // A library entry names a file in the project folder, or (with a url) in the shared checkout.
+        self.pinned.clear();
+        for pin in self.project.libraries.clone().iter().filter(|l| !l.path.is_empty()) {
+            let at = match &dir {
+                _ if !pin.url.is_empty() => self.cache.join(&pin.name).join(&pin.path),
+                Some(dir) => dir.join(&pin.path),
+                None if std::path::Path::new(&pin.path).is_absolute() => pin.path.clone().into(),
+                None => continue,
+            };
+            // A pinned folder (`.` or `passives`) loads every .cclib under it.
+            let files = if !pin.url.is_empty() && is_folder(&pin.path) { cclib_files(&at) } else { vec![at] };
+            for at in files {
+                if Some(&at) == own.as_ref() || !at.is_file() {
+                    continue;
+                }
+                if let Ok(found) = coppercraft_parts::cclib::read(&at) {
+                    self.footprints.extend(found.footprints.into_iter().map(|f| Alone::new(&pin.name, Some(at.clone()), f)));
+                    for p in found.parts.into_iter().filter(|p| !builtin.contains(p)) {
+                        self.pinned.insert(p.id.clone(), (pin.name.clone(), at.clone()));
+                        self.library.parts.push(p);
+                    }
+                }
+            }
+        }
+        if let Some(own) = own.filter(|f| f.is_file())
+            && let Ok(coppercraft_parts::cclib::Contents { parts, footprints }) = coppercraft_parts::cclib::read(&own)
+        {
+            self.footprints.extend(footprints.into_iter().map(|f| Alone::new("Project", Some(own.clone()), f)));
+            // A part identical to a built-in stays the built-in (its trust is fixed in the program).
+            // A part of the same id in a pinned library that is checked out wins: the project's copy is only a record of what it used.
+            let pinned = &self.pinned;
+            let keep: Vec<_> = parts.into_iter().filter(|p| !pinned.contains_key(&p.id)).collect();
+            for p in keep {
+                // Had from the file even when it is the built-in the program already holds.
+                self.seen_parts.insert((own.clone(), p.id.to_ascii_lowercase()));
+                if builtin.contains(&p) {
+                    continue;
+                }
+                self.add_project_part(p);
+            }
+        }
+        for p in held {
+            if self.library.get(&p.id).is_none() {
+                self.add_project_part(p);
+            }
+        }
+        for f in held_footprints {
+            if self.footprint_source(&f.part.id).is_none() {
+                self.footprints.push(f);
+            }
+        }
+    }
+
+    /// What `<project>.cclib` at `path` is to hold: the project's own parts and every library
+    /// part the design uses (returned second, on their own), plus whatever else the file holds.
+    /// Refused when writing that would lose a part. `None` when the design uses no parts.
+    pub fn project_lib_parts(&self, path: &std::path::Path) -> Result<Option<(Vec<coppercraft_parts::Part>, Vec<String>)>> {
+        let mut ids: Vec<String> = self.project_parts.clone();
+        for sheet in &self.project.sheets {
+            for item in &sheet.items {
+                let coppercraft_model::sch::Kind::Component(c) = &item.kind else { continue };
+                for id in [Some(c.lib_ref.as_str()).filter(|r| !r.is_empty()), chosen_id(c)].into_iter().flatten() {
+                    if !ids.iter().any(|i| i.eq_ignore_ascii_case(id)) {
+                        ids.push(id.to_string());
+                    }
+                }
+            }
+        }
+        let mut parts: Vec<coppercraft_parts::Part> = ids.iter().filter_map(|i| self.library.get(i).cloned()).collect();
+        if parts.is_empty() {
+            return Ok(None);
+        }
+        let mine: Vec<String> = parts.iter().map(|p| p.id.to_ascii_lowercase()).collect();
+        let old = if path.exists() {
+            coppercraft_parts::cclib::load(path).map_err(|e| Error::Refused(format!("nothing was saved: cannot read {}: {e}. Saving would replace it and lose its parts. Mend the file (a merge conflict, or a newer CopperCraft wrote it) or move it elsewhere, then save again", path.display())))?
+        } else {
+            vec![]
+        };
+        let builtin = coppercraft_parts::starter();
+        for o in old {
+            // A part of an added library wins over the project's copy, which only records it.
+            let pinned = self.pinned.contains_key(&o.id);
+            let seen = self.seen_parts.contains(&(path.to_path_buf(), o.id.to_ascii_lowercase()));
+            match parts.iter_mut().find(|p| p.id.eq_ignore_ascii_case(&o.id)) {
+                // The file's copy of a built-in was changed after it was read (a pull, or an
+                // older part.save) while the session holds the untouched built-in: the file's stays.
+                Some(p) if seen && !pinned && *p != o && builtin.contains(p) => *p = o,
+                Some(p) if *p == o || seen || pinned => {}
+                Some(p) => return Err(Error::Refused(format!("nothing was saved: {} already has a part `{}` that differs from the design's `{}`, and saving would replace it. Save the project under another name (project.save_as), or move that file elsewhere, then save again", path.display(), o.id, p.id))),
+                // Had from this file and gone since: deleted.
+                None if seen || pinned && self.library.get(&o.id) == Some(&o) => {}
+                None => parts.push(o),
+            }
+        }
+        Ok(Some((parts, mine)))
+    }
+
+    /// Write `<project>.cclib` (see [`Session::project_lib_parts`]), so the project opens on a
+    /// machine with no other library. The library is listed in the `.ccprj` (the caller saves it
+    /// again when this adds the entry). Nothing is written for a design that uses no parts.
+    /// Returns the file written.
+    pub fn write_project_lib(&mut self) -> Result<Option<std::path::PathBuf>> {
+        let Some(path) = self.project_lib_path() else { return Ok(None) };
+        let known = |name: &str, parts: &[coppercraft_parts::Part], alone: &[coppercraft_model::pcb::Footprint]| parts.iter().map(|p| &p.footprint).chain(alone).any(|f| f.name.eq_ignore_ascii_case(name));
+        let listed = self.project_lib_parts(&path)?;
+        let on_file = match coppercraft_parts::cclib::read(&path) {
+            Ok(c) => c,
+            // Never written over: with parts to save, this was refused above.
+            Err(_) if path.exists() => return Ok(None),
+            Err(_) => Default::default(),
+        };
+        let found = on_file.footprints.len();
+        let mut footprints = on_file.footprints;
+        // A footprint chosen on a sheet, that no part names, goes along as the parts used do.
+        for f in self.chosen_footprints() {
+            if !known(&f.name, listed.as_ref().map_or(&on_file.parts, |l| &l.0), &footprints) {
+                footprints.push(f);
+            }
+        }
+        let (parts, mine) = match listed {
+            Some(l) => l,
+            None if footprints.len() > found => (on_file.parts, vec![]),
+            None => return Ok(None),
+        };
+        let text = coppercraft_parts::cclib::text_with(&parts, &footprints);
+        if std::fs::read_to_string(&path).ok().as_deref() != Some(text.as_str()) {
+            coppercraft_parts::cclib::write(&path, &parts, &footprints).map_err(|e| Error::Refused(format!("cannot write {}: {e}", path.display())))?;
+        }
+        self.set_project_footprints(&path);
+        self.seen_parts.extend(mine.into_iter().map(|id| (path.clone(), id)));
+        let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+        if !self.project.libraries.iter().any(|l| l.url.is_empty() && l.path == name) {
+            self.project.libraries.push(coppercraft_model::LibraryPin { name: "project".into(), url: String::new(), rev: String::new(), path: name });
+        }
+        Ok(Some(path))
+    }
+
+    pub fn commands(&self) -> &[&'static Command] {
+        &self.registry
+    }
+
+    pub fn command(&self, id: &str) -> Option<&'static Command> {
+        self.registry.iter().copied().find(|c| c.id == id)
+    }
+
+    /// Run command `id` as one step of the command that calls it: no undo step or message of its
+    /// own (the caller's undo step and snapshot cover it).
+    pub fn run_within(&mut self, id: &str, params: Value) -> Result<Value> {
+        let cmd = self.command(id).ok_or_else(|| Error::Unknown(id.into()))?;
+        (cmd.run)(self, params)
+    }
+
+    /// Run one command. On error the project is left as it was.
+    pub fn run(&mut self, id: &str, params: Value) -> Result<Value> {
+        let cmd = self.command(id).ok_or_else(|| Error::Unknown(id.into()))?;
+        // Each result gets a `message` sentence for the Messages panel (messages.rs).
+        let said = if messages::wants_params(id) { params.clone() } else { Value::Null };
+        let picked = params.get("items").and_then(Value::as_array).map_or(self.selection.len(), Vec::len);
+        let said = move |v: Value| messages::add(id, &said, picked, v);
+        if !cmd.edits {
+            let result = (cmd.run)(self, params);
+            if result.is_ok() && matches!(id, "project.save" | "project.save_as") {
+                self.record_saved_documents();
+            }
+            return result.map(said);
+        }
+        let (before, parts, generation, replacement) = (self.project.clone(), self.editing.clone(), self.project_generation, self.project_replacement);
+        let ran = (cmd.run)(self, params).and_then(|v| {
+            // A via or pad that copper has come to join gets its pad back, however the copper
+            // came, and before the pours refill so that they keep clear of it.
+            if self.project_replacement == replacement {
+                (self.hooks.restore_joined_pads)(&before, &mut self.project);
+            }
+            if self.follow_pours && !id.starts_with("pcb.pour.") { (self.hooks.follow_pours)(&before, &mut self.project).map(|()| v) } else { Ok(v) }
+        });
+        match ran {
+            Ok(mut v) => {
+                if self.project_replacement == replacement {
+                    (self.hooks.after_edit)(&before, &mut self.project, &mut v);
+                }
+                if self.project != before || self.editing != parts {
+                    self.push_undo((cmd.title.to_string(), before, parts, self.turn.running));
+                    self.redo.clear();
+                    self.dirty = true;
+                    self.edits += 1;
+                }
+                Ok(said(v))
+            }
+            Err(e) => {
+                (self.project, self.editing) = (before, parts);
+                self.project_generation = generation;
+                self.project_replacement = replacement;
+                Err(e)
+            }
+        }
+    }
+
+    /// Run an editing command on a copy of the project and return the copy, leaving the session
+    /// as it was (no undo step, no message). Drag previews use it once per mouse move; the copy
+    /// shares every document the command leaves alone, so it costs what the command changes.
+    /// Only the drag and place commands in [`PREVIEWS`] can be previewed: they change nothing
+    /// but the project, so putting it back leaves no trace (no file written, no history moved).
+    pub fn preview(&mut self, id: &str, params: Value) -> Result<Project> {
+        let cmd = self.command(id).ok_or_else(|| Error::Unknown(id.into()))?;
+        if !cmd.edits || !PREVIEWS.contains(&id) {
+            return Err(Error::Refused(format!("{id} cannot be previewed (only {} can); run it instead", PREVIEWS.join(", "))));
+        }
+        let keep = (self.project.clone(), self.editing.clone(), self.selection.clone(), self.dirty, self.project_generation, self.project_replacement);
+        let ran = (cmd.run)(self, params);
+        let after = std::mem::replace(&mut self.project, keep.0);
+        (self.editing, self.selection, self.dirty, self.project_generation, self.project_replacement) = (keep.1, keep.2, keep.3, keep.4, keep.5);
+        ran.map(|_| after)
+    }
+
+    /// Run a script: a JSON array of `{"command": id, "params": {...}}`. Stops at the first
+    /// failure and says which step it was; earlier steps stay applied. The most recent steps
+    /// can be undone one by one.
+    pub fn run_script(&mut self, script: &Value) -> Result<Vec<Value>> {
+        self.run_script_checked(script, |_, _, _| Ok(()))
+    }
+
+    /// Run a script, asking `check` before each step: it sees the session as the step finds it
+    /// and may change the step's params, and its refusal stops the script there like the
+    /// step's own would.
+    pub fn run_script_checked(&mut self, script: &Value, mut check: impl FnMut(&Session, &str, &mut Value) -> Result<()>) -> Result<Vec<Value>> {
+        let steps = script.as_array().ok_or_else(|| Error::Refused("a script is a JSON array of steps".into()))?;
+        let mut out = vec![];
+        for (i, step) in steps.iter().enumerate() {
+            let id = step.get("command").and_then(Value::as_str).ok_or_else(|| Error::Refused(format!("step {}: no `command`", i + 1)))?;
+            let mut params = step.get("params").cloned().unwrap_or(json!({}));
+            out.push(check(self, id, &mut params).and_then(|()| self.run(id, params)).map_err(|e| Error::Refused(format!("step {} ({id}): {e}", i + 1)))?);
+        }
+        Ok(out)
+    }
+
+    pub fn undo(&mut self) -> Option<String> {
+        let (title, mut before, parts, own) = self.undo.pop_back()?;
+        (before.stamp, before.templates) = (self.project.stamp.clone(), self.project.templates.clone());
+        let now = (std::mem::replace(&mut self.project, before), std::mem::replace(&mut self.editing, parts));
+        self.project_generation = self.project_generation.wrapping_add(1);
+        if self.project.libraries != now.0.libraries {
+            self.load_project_parts();
+        }
+        self.redo.push((title.clone(), now.0, now.1, own));
+        self.dirty = true;
+        self.edits += 1;
+        Some(title)
+    }
+
+    pub fn redo(&mut self) -> Option<String> {
+        let (title, mut after, parts, own) = self.redo.pop()?;
+        (after.stamp, after.templates) = (self.project.stamp.clone(), self.project.templates.clone());
+        let now = (std::mem::replace(&mut self.project, after), std::mem::replace(&mut self.editing, parts));
+        self.project_generation = self.project_generation.wrapping_add(1);
+        if self.project.libraries != now.0.libraries {
+            self.load_project_parts();
+        }
+        self.undo.push_back((title.clone(), now.0, now.1, own));
+        self.dirty = true;
+        self.edits += 1;
+        Some(title)
+    }
+
+    pub fn can_undo(&self) -> Option<&str> {
+        self.undo.back().map(|(t, ..)| t.as_str())
+    }
+
+    pub fn can_redo(&self) -> Option<&str> {
+        self.redo.last().map(|(t, ..)| t.as_str())
+    }
+
+    /// Titles of the changes that can be undone (oldest first) and redone (next first).
+    pub fn history(&self) -> (Vec<&str>, Vec<&str>) {
+        (self.undo.iter().map(|u| u.0.as_str()).collect(), self.redo.iter().rev().map(|r| r.0.as_str()).collect())
+    }
+
+    /// Start a new history, as after opening a file.
+    pub fn reset_history(&mut self) {
+        self.undo.clear();
+        self.redo.clear();
+        self.dirty = false;
+    }
+}
+
+/// Parse a command's params into its own type, with a message that names the command.
+pub fn params<T: DeserializeOwned>(command: &str, v: Value) -> Result<T> {
+    serde_json::from_value(v).map_err(|e| Error::Params { command: command.into(), msg: e.to_string() })
+}
+
+/// Every .cclib file under `dir` (not inside `.git`), in path order.
+pub fn cclib_files(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let mut out = vec![];
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        for e in std::fs::read_dir(&d).into_iter().flatten().flatten() {
+            let p = e.path();
+            if p.is_dir() && e.file_name() != ".git" {
+                stack.push(p);
+            } else if p.extension().is_some_and(|x| x == coppercraft_parts::cclib::EXT) {
+                out.push(p);
+            }
+        }
+    }
+    out.sort();
+    out
+}

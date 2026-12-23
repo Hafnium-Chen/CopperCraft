@@ -4,7 +4,10 @@
 
 use serde::{Deserialize, Serialize};
 
+pub mod copper;
+pub mod date;
 pub mod dimension;
+pub mod expansion;
 pub mod file;
 pub mod frame;
 pub mod impedance;
@@ -14,12 +17,16 @@ pub mod params;
 pub mod part_text;
 pub mod pcb;
 pub mod planning;
+pub mod progress;
+pub mod rooms;
 pub mod sch;
 pub mod sch_look;
 pub mod shared;
 pub mod stroke_font;
+pub mod variant;
 
 pub use shared::Shared;
+pub use variant::{PartRef, StoredVariant};
 
 pub use coppercraft_geom as geom;
 pub use coppercraft_rules as rules;
@@ -56,7 +63,8 @@ pub fn designator_key(d: &str) -> (String, u64, String) {
     (d[..cut].to_string(), digits.parse().unwrap_or(0), d.to_string())
 }
 
-/// A design variant: which designators are not fitted, and parameter overrides.
+/// A variant by designator, as one board or the sheets see it: which are not fitted, and parameter
+/// overrides. The project stores [`StoredVariant`].
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct Variant {
     pub name: String,
@@ -198,7 +206,7 @@ pub struct Project {
     #[serde(default)]
     pub boards: Vec<Shared<pcb::Board>>,
     #[serde(default)]
-    pub variants: Vec<Variant>,
+    pub variants: Vec<StoredVariant>,
     #[serde(default)]
     pub libraries: Vec<LibraryPin>,
     /// Signal harness types (SPI, I2C...) schematic harness connectors can carry.
@@ -242,13 +250,8 @@ impl Project {
     }
 
     /// The active variant, if one is chosen.
-    pub fn active_variant(&self) -> Option<&Variant> {
+    pub fn active_variant(&self) -> Option<&StoredVariant> {
         self.variants.iter().find(|v| v.active)
-    }
-
-    /// Whether `designator` is fitted in the active variant.
-    pub fn fitted(&self, designator: &str) -> bool {
-        self.active_variant().is_none_or(|v| !v.not_fitted.iter().any(|d| d == designator))
     }
 
     /// Every schematic component across all sheets, with its sheet.

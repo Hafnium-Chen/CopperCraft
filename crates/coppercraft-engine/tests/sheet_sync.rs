@@ -20,7 +20,7 @@ fn status(rows: &Value, name: &str) -> String {
 /// Main has R2 wired to the entry SIG of a symbol for Child, where R1 is wired to the port SIG.
 /// The two sides then disagree in each way the preview reports.
 fn mismatched() -> (Session, u64) {
-    let mut s = Session::default();
+    let mut s = coppercraft_engine::session();
     s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
     s.run("sch.sheet.add", json!({"name": "Child"})).unwrap();
     s.run("sch.place.part", json!({"sheet": 1, "part": "RES-0603", "at": ["2000mil", "2000mil"], "designator": "R1"})).unwrap();
@@ -111,7 +111,7 @@ fn a_refused_action_changes_nothing() {
 
 /// Main with an empty symbol for Child; returns the session, the symbol id and Child's index.
 fn bare() -> (Session, u64, usize) {
-    let mut s = Session::default();
+    let mut s = coppercraft_engine::session();
     s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
     s.run("sch.sheet.add", json!({"name": "Child"})).unwrap();
     let id = s.run("sch.place.sheet_symbol", json!({"sheet": 0, "at": ["3000mil", "3000mil"], "child_sheet": "Child", "size": ["1000mil", "800mil"]})).unwrap()["id"].as_u64().unwrap();
@@ -270,7 +270,7 @@ fn a_new_port_never_joins_another_symbols_net_and_stays_on_the_sheet() {
     assert!(err.to_string().contains("Child on Main"), "{err}");
 
     // On a short custom sheet the new port still lies inside the drawing area.
-    s.run("sch.sheet.set", json!({"sheet": child, "width": "3000mil", "height": "1500mil"})).unwrap();
+    s.run("sch.sheet.set", json!({"sheet": child, "width": "3000mil", "height": "1500mil", "template": "Standard"})).unwrap();
     s.run("sch.place.sheet_entry", json!({"sheet": 0, "id": id, "name": "K", "side": "left", "offset": "400mil"})).unwrap();
     s.run("sch.design.sheet_sync.apply", json!({"sheet": 0, "id": id, "actions": [{"action": "add_port", "entry": "K"}]})).unwrap();
     let size = s.project.sheets[child].size;

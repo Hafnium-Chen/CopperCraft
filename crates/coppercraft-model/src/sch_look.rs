@@ -3,31 +3,49 @@
 //! default where Altium has one; the colours are in `coppercraft_render::sch_palette`.
 
 use crate::geom::{Coord, Point};
-use crate::sch::{PowerPort, PowerStyle};
-
-pub use crate::sch::{LABEL_H, NET_LABEL_H};
+use crate::sch::{LabelPlace, PowerPort, PowerStyle};
 
 /// One Altium schematic unit (10 mil); its "Small" line width.
 pub const UNIT: Coord = 254_000;
 /// Wires, pins and object outlines: Altium's Small width.
 pub const LINE_W: Coord = UNIT;
+/// A blanket's edge in Altium's PDF of LimeSDR-USB: a 1 mil line, dashes and gaps about 14 mil.
+pub const BLANKET_W: Coord = 25_400;
+pub const BLANKET_DASH: Coord = 14 * 25_400;
 pub const BUS_W: Coord = 3 * UNIT;
 pub const HARNESS_W: Coord = 6 * UNIT;
 /// Measured from Altium's PDF of its automatic junctions.
 pub const JUNCTION_R: Coord = 2 * UNIT;
 
-/// Pin names and numbers are set in the sheet's system font; these are their heights without one.
-pub const PIN_NUMBER_H: Coord = 1_219_200;
-pub const PIN_NAME_H: Coord = 4 * UNIT;
-pub const PORT_TEXT_H: Coord = 8 * UNIT;
-pub const POWER_TEXT_H: Coord = 8 * UNIT;
-pub const SHEET_NAME_H: Coord = 10 * UNIT;
-pub const SHEET_FILE_H: Coord = 8 * UNIT;
-pub const ENTRY_TEXT_H: Coord = 8 * UNIT;
-/// Free text and symbol text are never drawn smaller than this.
-pub const TEXT_MIN_H: Coord = 5 * UNIT;
+/// The one default height of schematic text, for everything that has no size of its own (a stored
+/// size of 0). It is the font's line height: capitals are about 1.15 mm of it, so names on pins
+/// 2.54 mm apart stay clear of each other.
+pub const TEXT_H: Coord = 1_800_000;
+/// Free text and symbol text given a size are never drawn smaller than this.
+const TEXT_MIN_H: Coord = 5 * UNIT;
+
+/// The height a free or symbol text of `size` is drawn at.
+pub fn text_height(size: Coord) -> Coord {
+    if size > 0 { size.max(TEXT_MIN_H) } else { TEXT_H }
+}
 /// Gap between a text and the object edge it labels (port name, sheet name and file).
 pub const TEXT_GAP: Coord = UNIT;
+
+/// An overbar's width, for a name `h` high.
+pub fn overbar_w(h: Coord) -> Coord {
+    h / 16
+}
+
+/// The bars over the name `l`, its markup already taken out by [`crate::sch::parse_overbar`], which
+/// gave `bars`. `top` is how far the tops of its capitals are above `l.at`, and `width` measures a
+/// piece of it in the font it is drawn in.
+pub fn overbars(l: &LabelPlace, bars: &[(f64, f64)], top: f64, width: impl Fn(&str) -> f64) -> Vec<[Point; 2]> {
+    let letters = l.text.chars().count() as f64;
+    let until = |f: f64| width(&l.text.chars().take((f * letters).round() as usize).collect::<String>());
+    let (start, y) = (l.anchor.0 * width(&l.text), (top + 0.08 * l.size as f64).round() as Coord);
+    let at = |f: f64| l.at + Point { x: (until(f) - start).round() as Coord, y }.rotated(l.angle);
+    bars.iter().map(|(a, b)| [at(*a), at(*b)]).collect()
+}
 
 /// Where a pin's number goes and which corner of the text sits there ((0, 0) bottom left).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -37,18 +55,20 @@ pub struct PinNumber {
     pub anchor: (f64, f64),
 }
 
-/// The number of a pin from `a` (body end) to `b` (sheet frame).
-pub fn pin_number(a: Point, b: Point) -> PinNumber {
+/// The number of a pin from `a` (body end) to `b` (sheet frame), `chars` long and `h` high.
+pub fn pin_number(a: Point, b: Point, chars: usize, h: Coord) -> PinNumber {
     // Altium sets the number at the body end of the pin (`a`), 60 mil along it, above a flat pin
     // and left of a vertical one.
-    const ALONG: Coord = 80 * 25_400;
+    // One too long for that slides towards the body, so it does not run past the tip into a net label.
+    let room = (b.x - a.x).abs().max((b.y - a.y).abs()) - UNIT - chars as Coord * h * 6 / 10;
+    let along = room.clamp(UNIT, 8 * UNIT);
     if a.x == b.x {
         let dir = if b.y >= a.y { 1 } else { -1 };
         // Read bottom to top, its baseline left of the pin.
-        PinNumber { at: Point { x: a.x - UNIT, y: a.y + dir * ALONG }, angle: 90.0, anchor: (if dir > 0 { 0.0 } else { 1.0 }, 0.0) }
+        PinNumber { at: Point { x: a.x - UNIT, y: a.y + dir * along }, angle: 90.0, anchor: (if dir > 0 { 0.0 } else { 1.0 }, 0.0) }
     } else {
         let dir = if b.x >= a.x { 1 } else { -1 };
-        PinNumber { at: Point { x: a.x + dir * ALONG, y: a.y + UNIT }, angle: 0.0, anchor: (if dir > 0 { 0.0 } else { 1.0 }, 0.0) }
+        PinNumber { at: Point { x: a.x + dir * along, y: a.y + UNIT }, angle: 0.0, anchor: (if dir > 0 { 0.0 } else { 1.0 }, 0.0) }
     }
 }
 
@@ -92,7 +112,7 @@ fn power_label_at(pp: &PowerPort, dir: impl Fn(f64, f64) -> Point) -> (Point, (f
             };
         // Above the symbol, a name with anything hanging below the baseline clears it by that much.
         if quarter == 1 && pp.net.contains(['_', 'g', 'j', 'p', 'q', 'y', 'Q', ',', '(', ')']) {
-            d += pp.font.height(POWER_TEXT_H) as f64 * crate::sch::EM * crate::sch::DESCENT / 25_400.0;
+            d += pp.font.height() as f64 * crate::sch::EM * crate::sch::DESCENT / 25_400.0;
         }
         d
     } else {
@@ -241,10 +261,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn numbers_of_vertical_pins_100_mil_apart_stay_between_their_own_lines() {
+        for tip in [-300, 300] {
+            let mil = |x: i64, y: i64| Point { x: x * 25_400, y: y * 25_400 };
+            let n = pin_number(mil(100, 0), mil(100, tip), 2, TEXT_H);
+            // Turned along the pin, so only its height, not its digits, goes towards the next pin.
+            assert_eq!(n.angle, 90.0);
+            assert!(n.at.x < mil(100, 0).x && n.at.x - TEXT_H > mil(0, 0).x, "clear of both lines");
+        }
+    }
+
+    #[test]
     fn pin_numbers_sit_above_or_beside_the_pin() {
         let mil = |x: i64, y: i64| Point { x: x * 25_400, y: y * 25_400 };
-        assert_eq!(pin_number(mil(0, 0), mil(200, 0)), PinNumber { at: mil(80, 10), angle: 0.0, anchor: (0.0, 0.0) });
-        assert_eq!(pin_number(mil(0, 0), mil(0, -200)), PinNumber { at: mil(-10, -80), angle: 90.0, anchor: (1.0, 0.0) });
+        assert_eq!(pin_number(mil(0, 0), mil(200, 0), 2, TEXT_H), PinNumber { at: mil(80, 10), angle: 0.0, anchor: (0.0, 0.0) });
+        assert_eq!(pin_number(mil(0, 0), mil(0, -200), 2, TEXT_H), PinNumber { at: mil(-10, -80), angle: 90.0, anchor: (1.0, 0.0) });
+        // A short pin, or a long number, keeps the number over the pin.
+        for (chars, len) in [(1, 100), (2, 100), (4, 200)] {
+            let end = pin_number(mil(0, 0), mil(len, 0), chars, TEXT_H).at.x + chars as Coord * TEXT_H * 6 / 10;
+            assert!(end <= mil(len, 0).x, "{chars} characters on {len} mil");
+        }
     }
 
     #[test]

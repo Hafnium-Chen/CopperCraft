@@ -47,6 +47,12 @@ impl Pad {
         self.patch(49, &[top, mid, bottom]);
     }
 
+    /// How the pad's copper is given: 0 the same on every layer, 1 top, middle and bottom, 2 each
+    /// layer its own (the size-and-shape block).
+    pub fn stack_mode(&self) -> u8 {
+        self.main().get(62).copied().unwrap_or(0)
+    }
+
     pub fn plated(&self) -> bool {
         self.main().get(60).copied().unwrap_or(0) != 0
     }
@@ -77,6 +83,30 @@ impl Pad {
             s[at..at + bytes.len()].copy_from_slice(bytes);
         }
         ok
+    }
+
+    /// Give every inner layer of a pad with a size for each layer (stack mode 2) the same `size`,
+    /// `shape` and corner radius (percent, for a rounded rectangle).
+    pub fn set_inner_layers(&mut self, (x, y): (i32, i32), shape: u8, radius: u8) {
+        self.patch_size_shape(0, &x.to_le_bytes().repeat(29));
+        self.patch_size_shape(116, &y.to_le_bytes().repeat(29));
+        // The plain bytes hold a rounded rectangle as round; the 30 at 533 have the real shape.
+        self.patch_size_shape(232, &[if shape == shape::ROUNDED_RECT { shape::ROUND } else { shape }; 29]);
+        self.patch_size_shape(533, &[shape; 30]);
+        self.patch_size_shape(565, &[radius; 30]);
+    }
+
+    /// How far the slot is turned from the pad's X axis, 0 up to 180 degrees, when the hole is a
+    /// slot (longer than it is wide).
+    pub fn slot_angle(&self) -> Option<f64> {
+        let s = self.size_and_shape()?;
+        (s.hole_shape() == 2 && s.slot_size() > self.hole()).then(|| s.slot_rotation().rem_euclid(180.0))
+    }
+
+    /// Whether the slot runs along the pad's Y axis. The model's slots run along X, so such a
+    /// pad is read turned a quarter with its sizes swapped, and written back the same way.
+    pub fn slot_along_y(&self) -> bool {
+        self.slot_angle() == Some(90.0)
     }
 
     /// The optional size-and-shape block (per layer sizes, hole shape, slot).

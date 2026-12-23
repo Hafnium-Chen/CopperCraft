@@ -2,7 +2,7 @@
 //! paste onto one layer), and the circular form of Paste Array.
 
 use super::board::{LayerArg, layer, move_text};
-use super::edit2::{Clip, each_net, insert, onto_stack, pasted, rename};
+use super::edit2::{Clip, insert, onto_stack, pasted, rename};
 use super::{P, transform};
 use crate::{Command, Error, Result, Sel, Session, params};
 use coppercraft_model::geom::Point;
@@ -70,7 +70,7 @@ cmd!(PASTE_SPECIAL, "edit.paste_special", "Paste Special", "Paste a clipboard fr
         }
         if !a.keep_nets {
             for i in clip.board_items.iter_mut().chain(clip.components.iter_mut().flat_map(|c| &mut c.footprint.items)) {
-                each_net(i, &mut |net| *net = None);
+                i.each_net(|net| *net = None);
                 if let pcb::Kind::Pour(p) = &mut i.kind {
                     p.fill.clear();
                 }
@@ -105,6 +105,7 @@ fn restore_designators(s: &mut Session, new: &[Sel], names: &[String]) {
                     c.designator = names.next().cloned().unwrap_or_default();
                 }
             }
+            Sel::Part { .. } => {}
         }
     }
 }
@@ -133,7 +134,7 @@ mod tests {
     use serde_json::json;
 
     fn board() -> Session {
-        let mut s = Session::new(Project::new("t"));
+        let mut s = crate::session_with(Project::new("t"));
         s.run("pcb.board.add", json!({"name": "Main"})).unwrap();
         s.run("pcb.outline.rect", json!({"a": [0, 0], "b": ["40mm", "40mm"]})).unwrap();
         s

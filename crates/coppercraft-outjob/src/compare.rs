@@ -3,7 +3,7 @@
 //! pick-and-place CSV as rows, netlists as nets. A report holds only counts and pass/fail, never
 //! names, values or pictures from the files, so it is safe to run on a customer corpus.
 
-use coppercraft_gerber::read::{Geom, Kind, Layer, X2, read_text_with_x2};
+use coppercraft_gerber::read::{Geom, Kind, Layer, Obj, X2, read_text_with_x2};
 use i_overlay::core::fill_rule::FillRule;
 use i_overlay::core::overlay::{Overlay, ShapeType};
 use i_overlay::core::overlay_rule::OverlayRule;
@@ -401,8 +401,67 @@ fn area(s: &Shapes) -> f64 {
 
 /// Square millimetres of the XOR of two layers' images.
 pub fn xor_mm2(a: &Layer, b: &Layer) -> f64 {
-    let x = run(OverlayRule::Xor, &flat(&image(a)), &flat(&image(b)));
-    area(&x) / 1e12
+    xor_shown(&flat(&image(a)), &flat(&image(b)))
+}
+
+fn xor_shown(a: &[Ring], b: &[Ring]) -> f64 {
+    area(&run(OverlayRule::Xor, a, b)) / 1e12
+}
+
+/// The XOR with its five largest pieces, as `(x, y) area` in millimetres, so a mismatch can be found.
+fn xor_where(a: &[Ring], b: &[Ring]) -> (f64, String) {
+    let x = run(OverlayRule::Xor, a, b);
+    let mut pieces: Vec<(f64, f64, f64)> = x.iter().map(|sh| {
+        let (lo, hi) = sh[0].iter().fold(((i64::MAX, i64::MAX), (i64::MIN, i64::MIN)), |(lo, hi), p| ((lo.0.min(p.x), lo.1.min(p.y)), (hi.0.max(p.x), hi.1.max(p.y))));
+        (area(&vec![sh.clone()]) / 1e12, (lo.0 + hi.0) as f64 / 2e6, (lo.1 + hi.1) as f64 / 2e6)
+    }).collect();
+    pieces.sort_by(|p, q| q.0.total_cmp(&p.0));
+    let top: Vec<String> = pieces.iter().take(5).map(|(a, x, y)| format!("({x:.2}, {y:.2}) {a:.2}")).collect();
+    (area(&x) / 1e12, if top.is_empty() { String::new() } else { format!(", largest at {}", top.join(", ")) })
+}
+
+/// The inside of the board as shapes, each board's outer ring then its cutouts: every closed loop
+/// of the outline strokes, filled even-odd, less the strokes, so a panel keeps each of its boards
+/// and a cutout inside a board stays open. Empty when no loop closes.
+fn board_shapes(profile: &Layer) -> Shapes {
+    let strokes = image(profile);
+    let inside = strokes.iter().flat_map(|sh| sh.iter().skip(1)).fold(Vec::new(), |acc, r| flat(&run(OverlayRule::Xor, &acc, &[ccw(r.clone())])));
+    run(OverlayRule::Difference, &inside, &flat(&strokes))
+}
+
+/// Turn each negative copper layer (Altium's internal planes) into a positive one for drawing:
+/// the board, from the first outline layer (or the layer's own extent), with what the file draws
+/// erased from it.
+pub fn positive(layers: &mut [Layer]) {
+    let board = layers.iter().find(|l| l.kind == Kind::Profile).map(board_shapes).unwrap_or_default();
+    for l in layers.iter_mut() {
+        positive_on(l, &board);
+    }
+}
+
+/// Whether a layer is a negative copper plane, which [`positive_on`] turns into copper.
+fn is_plane(l: &Layer) -> bool {
+    l.negative && l.kind == Kind::Copper
+}
+
+/// [`positive`] for one layer against a board: every board of a panel, each with its cutouts
+/// erased, then what the file draws erased; without a board, the layer's own extent.
+fn positive_on(l: &mut Layer, board: &Shapes) {
+    if !is_plane(l) {
+        return;
+    }
+    let poly = |r: &Ring, clear: bool| Obj { geom: Geom::Poly(r.iter().map(|p| coppercraft_geom::pt(p.x, p.y)).collect()), clear };
+    let mut base: Vec<Obj> = board.iter().flat_map(|sh| sh.iter().enumerate().map(|(i, r)| poly(r, i > 0))).collect();
+    if base.is_empty() {
+        let e = l.extent();
+        if e.is_empty() {
+            return;
+        }
+        base.push(Obj { geom: Geom::Poly(vec![e.min, coppercraft_geom::pt(e.max.x, e.min.y), e.max, coppercraft_geom::pt(e.min.x, e.max.y)]), clear: false });
+    }
+    let objs = std::mem::take(&mut l.objs).into_iter().map(|o| Obj { clear: !o.clear, ..o });
+    l.objs = base.into_iter().chain(objs).collect();
+    l.negative = false;
 }
 
 /// Hits and slots of a drill layer, rounded to a micron, sorted.
@@ -509,6 +568,14 @@ fn fabs(rep: &mut Report, a: &[File], b: &[File], tol: Tolerance) {
         }).collect()
     };
     let (la, lb) = (load(a), load(b));
+    // A negative layer is read against the board outline, ours first, else the reference's.
+    // Both sides are drawn as the Gerber viewer draws them ([`positive_on`]).
+    let board = la.iter().chain(&lb).find(|t| t.2.kind == Kind::Profile).map(|t| board_shapes(&t.2)).unwrap_or_default();
+    let shown = |l: &Layer| {
+        let mut p = l.clone();
+        positive_on(&mut p, &board);
+        flat(&image(&p))
+    };
     let mut left: Vec<_> = lb.iter().collect();
     for (key, ta, x) in &la {
         let Some(i) = left.iter().position(|(k, ..)| k == key) else {
@@ -529,13 +596,17 @@ fn fabs(rep: &mut Report, a: &[File], b: &[File], tol: Tolerance) {
             rep.add("drill", key.clone(), format!("holes {} / {}, unmatched {d}, tool sizes {} / {}", ha.len(), hb.len(), tx.len(), ty.len()), d == 0 && tx == ty);
             continue;
         }
-        let xor = xor_mm2(x, y);
+        if (is_plane(x) || is_plane(y)) && board.is_empty() {
+            rep.add("gerber", key.clone(), "a negative plane is read as the board less what it draws, and neither side has a board outline (profile layer) with a closed loop: export the outline layer with the planes", false);
+            continue;
+        }
+        let (xor, at) = xor_where(&shown(x), &shown(y));
         let (pa, pb) = (aperture_attributes(ta), aperture_attributes(tb));
         let ad = unmatched(&pa, &pb);
         let fd = unmatched(&file_attributes(ta), &file_attributes(tb));
         let (oa, ob) = (object_attributes(x, ta), object_attributes(y, tb));
         let od = unmatched(&oa, &ob);
-        rep.add("gerber", key.clone(), format!("XOR {xor:.6} mm2, apertures with attributes {} / {} (unmatched {ad}), file attributes unmatched {fd}, attributed objects {} / {} (unmatched {od})", pa.len(), pb.len(), oa.len(), ob.len()), xor <= tol.xor_mm2 && ad == 0 && fd == 0 && od == 0);
+        rep.add("gerber", key.clone(), format!("XOR {xor:.6} mm2, apertures with attributes {} / {} (unmatched {ad}), file attributes unmatched {fd}, attributed objects {} / {} (unmatched {od}){at}", pa.len(), pb.len(), oa.len(), ob.len()), xor <= tol.xor_mm2 && ad == 0 && fd == 0 && od == 0);
     }
     for (key, _, x) in left {
         rep.add(if x.kind == Kind::Drill { "drill" } else { "gerber" }, key.clone(), "no such layer in ours", false);
@@ -674,7 +745,7 @@ mod tests {
     use super::*;
 
     fn led() -> (coppercraft_model::Project, std::path::PathBuf) {
-        let mut s = coppercraft_engine::Session::default();
+        let mut s = coppercraft_engine::session();
         s.run_script(&serde_json::from_str(include_str!("../../../examples/led-board/design.json")).unwrap()).unwrap();
         let d = std::env::temp_dir().join(format!("coppercraft-compare-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
@@ -736,7 +807,7 @@ mod tests {
 
     #[test]
     fn xor_area_of_shapes() {
-        let sq = |x: i64, w: i64| Layer { name: "a.gbr".into(), function: String::new(), kind: Kind::Copper, side: coppercraft_gerber::read::Side::Top, copper: Some(1), skipped: 0,
+        let sq = |x: i64, w: i64| Layer { name: "a.gbr".into(), function: String::new(), kind: Kind::Copper, side: coppercraft_gerber::read::Side::Top, copper: Some(1), negative: false, skipped: 0,
             objs: vec![coppercraft_gerber::read::Obj { geom: Geom::Poly(vec![coppercraft_geom::pt(x, 0), coppercraft_geom::pt(x + w, 0), coppercraft_geom::pt(x + w, w), coppercraft_geom::pt(x, w)]), clear: false }] };
         let mm = 1_000_000;
         assert!(xor_mm2(&sq(0, mm), &sq(0, mm)) < 1e-9);
@@ -800,6 +871,96 @@ mod tests {
         let mut report = Report::default();
         fabs(&mut report, &[file("Conductor")], &[file("EtchedComponent")], Tolerance::default());
         assert!(!report.passed(), "{:?}", report.checks);
+    }
+
+    #[test]
+    fn a_negative_altium_plane_is_read_as_the_board_less_what_it_draws() {
+        let file = |rel: &str, body: &str| File { rel: rel.into(), bytes: format!("%FSLAX46Y46*%%MOMM*%{body}M02*").into_bytes() };
+        // A 10 mm square outline drawn with a 0.1 mm line: the board inside it runs 0.05 to 9.95 mm.
+        let outline = || file("board.gm1", "%ADD10C,0.1*%D10*X0Y0D02*X10000000Y0D01*X10000000Y10000000D01*X0Y10000000D01*X0Y0D01*");
+        let ours = [outline(), file("plane.gbr", "%TF.FileFunction,Copper,L2,Inr*%%ADD11C,2*%G36*X50000Y50000D02*X9950000Y50000D01*X9950000Y9950000D01*X50000Y9950000D01*X50000Y50000D01*G37*%LPC*%D11*X5000000Y5000000D03*")];
+        let plane = |hole: &str| file("board.GP1", &format!("G04 Layer_Physical_Order=2*\nG04 #@! TF.FilePolarity,Negative*\n%ADD11C,2*%D11*{hole}"));
+        let xor = |reference: &[File]| {
+            let mut report = Report::default();
+            fabs(&mut report, &ours, reference, Tolerance::default());
+            let c = report.checks.iter().find(|c| c.item.starts_with("Copper Inner Some(2)")).expect("the plane pairs with layer 2");
+            c.detail.split_whitespace().nth(1).unwrap().parse::<f64>().unwrap()
+        };
+        assert!(xor(&[outline(), plane("X5000000Y5000000D03*")]) < 1e-4);
+        // Without the clearance the reference has a 2 mm disc of copper more.
+        assert!((xor(&[outline(), plane("")]) - std::f64::consts::PI).abs() < 0.01);
+    }
+
+    #[test]
+    fn positive_draws_a_negative_plane_as_the_board_less_its_clearances() {
+        let read = |rel: &str, body: &str| coppercraft_gerber::read::read_text(rel, &format!("%FSLAX46Y46*%%MOMM*%{body}M02*"));
+        let mut layers = vec![
+            read("board.gm1", "%ADD10C,0.1*%D10*X0Y0D02*X10000000Y0D01*X10000000Y10000000D01*X0Y10000000D01*X0Y0D01*"),
+            read("board.GP1", "G04 Layer_Physical_Order=2*\nG04 #@! TF.FilePolarity,Negative*\n%ADD11C,2*%D11*X5000000Y5000000D03*"),
+        ];
+        assert!(layers[1].negative && layers[1].kind == Kind::Copper);
+        positive(&mut layers);
+        let p = &layers[1];
+        assert!(!p.negative && matches!(&p.objs[0].geom, Geom::Poly(r) if r.len() >= 4) && !p.objs[0].clear);
+        assert!(p.objs[1].clear, "the antipad erases the board");
+        assert!(p.dark_at(coppercraft_geom::pt(1_000_000, 1_000_000)) && !p.dark_at(coppercraft_geom::pt(5_000_000, 5_000_000)));
+    }
+
+    #[test]
+    fn positive_draws_a_negative_plane_on_every_board_of_a_panel_less_its_cutouts() {
+        let read = |rel: &str, body: &str| coppercraft_gerber::read::read_text(rel, &format!("%FSLAX46Y46*%%MOMM*%{body}M02*"));
+        let square = |x0: i64, s: i64| format!("X{x0}Y{x0}D02*X{}Y{x0}D01*X{}Y{}D01*X{x0}Y{}D01*X{x0}Y{x0}D01*", x0 + s, x0 + s, x0 + s, x0 + s);
+        // A 10 mm board at the origin with a 2 mm cutout at 4..6 mm, and a 2 mm board at 20..22 mm.
+        let outline = format!("%ADD10C,0.1*%D10*{}{}{}", square(0, 10_000_000), square(4_000_000, 2_000_000), square(20_000_000, 2_000_000));
+        let mut layers = vec![read("board.gm1", &outline), read("board.GP1", "G04 Layer_Physical_Order=2*\nG04 #@! TF.FilePolarity,Negative*\n")];
+        positive(&mut layers);
+        let dark = |x: i64, y: i64| layers[1].dark_at(coppercraft_geom::pt(x, y));
+        assert!(dark(1_000_000, 1_000_000) && dark(21_000_000, 21_000_000), "both boards are copper");
+        assert!(!dark(5_000_000, 5_000_000), "the cutout is not");
+    }
+
+    #[test]
+    fn a_negative_plane_without_a_board_outline_fails_rather_than_comparing_nothing() {
+        let file = |rel: &str, body: &str| File { rel: rel.into(), bytes: format!("%FSLAX46Y46*%%MOMM*%{body}M02*").into_bytes() };
+        // An outline drawn as an open line has no inside either.
+        for outline in [false, true] {
+            let set = |rel: &str, body: &str| {
+                let mut v = vec![file(rel, body)];
+                if outline { v.push(file("board.gm1", "%ADD10C,0.1*%D10*X0Y0D02*X10000000Y0D01*")); }
+                v
+            };
+            let ours = set("plane.gbr", "%TF.FileFunction,Copper,L2,Inr*%%ADD11C,2*%D11*X5000000Y5000000D03*");
+            let theirs = set("board.GP1", "G04 Layer_Physical_Order=2*\nG04 #@! TF.FilePolarity,Negative*\n%ADD11C,2*%D11*X5000000Y5000000D03*");
+            let mut report = Report::default();
+            fabs(&mut report, &ours, &theirs, Tolerance::default());
+            let c = report.checks.iter().find(|c| c.item.starts_with("Copper Inner Some(2)")).expect("the plane pairs with layer 2");
+            assert!(!c.ok && c.detail.contains("board outline"), "{c:?}");
+        }
+    }
+
+    #[test]
+    fn a_negative_plane_on_a_panel_is_read_against_every_board() {
+        let file = |rel: &str, body: &str| File { rel: rel.into(), bytes: format!("%FSLAX46Y46*%%MOMM*%{body}M02*").into_bytes() };
+        // Two boards side by side: a large one (0..10 mm) and a small one (20..24 mm) with a 1 mm square cutout.
+        let square = |x0: i64, y0: i64, s: i64| { let (x1, y1) = (x0 + s, y0 + s); format!("X{x0}Y{y0}D02*X{x1}Y{y0}D01*X{x1}Y{y1}D01*X{x0}Y{y1}D01*X{x0}Y{y0}D01*") };
+        let outline = || file("board.gm1", &format!("%ADD10C,0.1*%D10*{}{}{}", square(0, 0, 10_000_000), square(20_000_000, 0, 4_000_000), square(21_000_000, 1_000_000, 1_000_000)));
+        let region = |x0: i64, y0: i64, s: i64| { let (x1, y1) = (x0 + s, y0 + s); format!("G36*X{x0}Y{y0}D02*X{x1}Y{y0}D01*X{x1}Y{y1}D01*X{x0}Y{y1}D01*X{x0}Y{y0}D01*G37*") };
+        // Our copper fills both boards to the outline's inner edge, leaving the cutout open.
+        let big = region(50_000, 50_000, 9_900_000);
+        let small = format!("{}%LPC*%{}%LPD*%", region(20_050_000, 50_000, 3_900_000), region(20_950_000, 950_000, 1_100_000));
+        let ours = || [outline(), file("plane.gbr", &format!("%TF.FileFunction,Copper,L2,Inr*%{big}{small}"))];
+        let plane = || file("board.GP1", "G04 Layer_Physical_Order=2*\nG04 #@! TF.FilePolarity,Negative*\n");
+        let xor = |ours: &[File]| {
+            let mut report = Report::default();
+            fabs(&mut report, ours, &[outline(), plane()], Tolerance::default());
+            let c = report.checks.iter().find(|c| c.item.starts_with("Copper Inner Some(2)")).expect("the plane pairs with layer 2");
+            c.detail.split_whitespace().nth(1).unwrap().parse::<f64>().unwrap()
+        };
+        // Only the round outer corners of the cutout's 0.1 mm stroke differ (4 x 0.05^2 x (1 - pi/4)).
+        assert!(xor(&ours()) < 0.01, "{}", xor(&ours()));
+        // Copper missing from the small board shows, though the large board is the bigger loop.
+        let without_small = [outline(), file("plane.gbr", &format!("%TF.FileFunction,Copper,L2,Inr*%{big}"))];
+        assert!(xor(&without_small) > 10.0);
     }
 
     #[test]

@@ -20,6 +20,7 @@ pub mod mpn;
 pub mod lcsc;
 pub mod supplier;
 pub mod tidy;
+pub mod label;
 pub mod packages;
 pub mod devices;
 pub mod extra;
@@ -262,7 +263,8 @@ pub struct Filter {
     pub category: String,
     pub trust: Option<Trust>,
     pub has_mpn: Option<bool>,
-    /// Parameter name and the text its value must contain.
+    /// Parameter name and the text its value must contain. A blank name is any parameter, a blank
+    /// value any part that has the parameter, and both blank no limit.
     pub params: Vec<(String, String)>,
 }
 
@@ -276,7 +278,7 @@ impl Filter {
             && (self.category.is_empty() || p.category().eq_ignore_ascii_case(&self.category))
             && self.trust.is_none_or(|t| p.trust() == t)
             && self.has_mpn.is_none_or(|m| m == !p.mpn.trim().is_empty())
-            && self.params.iter().all(|(k, v)| p.params.iter().any(|q| q.name.eq_ignore_ascii_case(k) && has(&q.value, v)))
+            && self.params.iter().all(|(k, v)| (k.is_empty() && v.is_empty()) || p.params.iter().any(|q| (k.is_empty() || q.name.eq_ignore_ascii_case(k)) && has(&q.value, v)))
     }
 }
 
@@ -343,6 +345,15 @@ impl Library {
         v.dedup();
         v
     }
+    /// The distinct parameter names of the parts, sorted, one of each whatever its case.
+    pub fn param_names(&self) -> Vec<String> {
+        let names = self.parts.iter().flat_map(|p| &p.params).filter(|q| !q.name.is_empty());
+        let mut seen: std::collections::BTreeMap<String, &str> = Default::default();
+        for q in names {
+            seen.entry(q.name.to_lowercase()).or_insert(&q.name);
+        }
+        seen.into_values().map(str::to_string).collect()
+    }
     pub fn add(&mut self, parts: impl IntoIterator<Item = Part>) {
         self.parts.extend(parts);
     }
@@ -365,7 +376,7 @@ const LINE: Coord = 254_000; // 10 mil symbol lines
 const SILK: Coord = 150_000;
 
 fn pin(number: &str, name: &str, at: Point, angle: f64, length: Coord) -> Pin {
-    Pin { number: number.into(), name: name.into(), at, length, angle, electrical: PinType::Passive, hidden: false, hide_number: false, hide_name: false, part: 0, number_size: 0, name_size: 0 }
+    Pin { number: number.into(), name: name.into(), at, length, angle, electrical: PinType::Passive, hidden: false, hide_number: false, hide_name: false, part: 0, number_size: 0, name_size: 0, hidden_net: None }
 }
 
 fn mils(x: f64, y: f64) -> Point {
@@ -383,13 +394,14 @@ fn silk(a: Point, b: Point) -> pcb::Kind {
     pcb::Kind::Track { layer: Layer::TopOverlay, a, b, width: SILK }
 }
 
-/// The designator text on silk. `.Designator` is replaced with the real one when placed.
-fn designator(at: Point) -> pcb::Kind {
-    pcb::Kind::Text(pcb::Text { layer: Layer::TopOverlay, at, text: ".Designator".into(), height: mm(1.0), stroke: SILK, angle: 0.0, mirror: false, font: Default::default() })
+/// The designator text on silk. `.Designator` is replaced with the real one when placed, and
+/// [`label::centre_designator`] puts it above the courtyard.
+fn designator() -> pcb::Kind {
+    pcb::Kind::Text(pcb::Text { layer: Layer::TopOverlay, at: Point::ZERO, text: ".Designator".into(), height: mm(1.0), stroke: SILK, angle: 0.0, mirror: false, font: Default::default() })
 }
 
 fn smd(name: &str, at: Point, size: Point) -> pcb::Kind {
-    pcb::Kind::Pad(Pad { name: name.into(), at, angle: 0.0, layer: Layer::Copper(0), shape: PadShape::RoundRect(25), size, bottom: None, expansion: Default::default(), hole: None, net: None })
+    pcb::Kind::Pad(Pad { name: name.into(), at, angle: 0.0, layer: Layer::Copper(0), shape: PadShape::RoundRect(25), size, bottom: None, mid: None, expansion: Default::default(), hole: None, net: None })
 }
 
 fn tht(name: &str, at: Point, size: Coord, drill: Coord, square: bool) -> pcb::Kind {
@@ -400,7 +412,7 @@ fn tht(name: &str, at: Point, size: Coord, drill: Coord, square: bool) -> pcb::K
         layer: Layer::MultiLayer,
         shape: if square { PadShape::Rect } else { PadShape::Round },
         size: pt(size, size),
-        bottom: None, expansion: Default::default(),
+        bottom: None, mid: None, expansion: Default::default(),
         hole: Some(Hole { diameter: drill, slot: None, plated: true }),
         net: None,
     })
@@ -422,16 +434,19 @@ fn chip(name: &str, pitch: f64, pad: (f64, f64), _body: (f64, f64), polarised: b
         // A bar beside pad 1 (the cathode) joining the two lines, outside the pad's mask clearance.
         items.push(item(5, silk(mms(x0, by), mms(x0, -by))));
     }
-    items.push(item(6, designator(mms(0.0, by + 0.75))));
+    items.push(item(6, designator()));
     let mut f = Footprint { name: name.into(), description: String::new(), items, bodies: vec![] };
     tidy::courtyard_from_pads(&mut f);
     tidy::finish_footprint(&mut f);
+    label::centre_designator(&mut f);
     f
 }
 
 fn two_pin_symbol(shapes: Vec<Shape>, names: [&str; 2], numbers: [&str; 2], half: f64) -> Symbol {
     let len = mil(200.0 - half);
-    Symbol { pins: vec![pin(numbers[0], names[0], mils(-half, 0.0), 180.0, len), pin(numbers[1], names[1], mils(half, 0.0), 0.0, len)], shapes, styles: vec![] }
+    // Numbers on a resistor or capacitor are clutter; a name is kept when it says more (A, K).
+    let end = |i: usize, x: f64, angle| Pin { hide_number: true, hide_name: names[i] == numbers[i], ..pin(numbers[i], names[i], mils(x, 0.0), angle, len) };
+    Symbol { pins: vec![end(0, -half, 180.0), end(1, half, 0.0)], shapes, styles: vec![] }
 }
 
 /// The starter parts: chip resistors, capacitors and LEDs, transistors, regulators, ICs in
@@ -524,6 +539,14 @@ mod tests {
         assert!(nf, "values are never matched loosely");
     }
 
+
+    #[test]
+    fn two_pin_parts_draw_no_pin_numbers() {
+        for id in ["RES-0603", "CAP-0402", "LED-0603", "IND-4x4"] {
+            let Some(p) = builtin().into_iter().find(|p| p.id == id) else { panic!("no {id}") };
+            assert!(p.symbol.pins.iter().all(|p| p.hide_number && (p.hide_name || p.name != p.number)), "{id}");
+        }
+    }
 
     #[test]
     fn builtins_round_trip_and_line_up() {
@@ -632,23 +655,33 @@ mod tests {
         assert_eq!(part.mpn, "TYPE-C-31-M-12");
         let got = pads("USB-C-16P");
         let contacts: Vec<_> = got.iter().take(12).collect();
-        let want = [("A1B12", -3.25, 0.6), ("A4B9", -2.45, 0.6), ("B8", -1.75, 0.3), ("A5", -1.25, 0.3), ("B7", -0.75, 0.3), ("A6", -0.25, 0.3), ("A7", 0.25, 0.3), ("B6", 0.75, 0.3), ("A8", 1.25, 0.3), ("B5", 1.75, 0.3), ("B4A9", 2.45, 0.6), ("B1A12", 3.25, 0.6)];
+        // The Recommend PCB Layout: GND 6.40 and VBUS 4.80 apart, 0.5 mm signal pitch, 1.14 mm long pads.
+        let want = [("A1B12", -3.2, 0.6), ("A4B9", -2.4, 0.6), ("B8", -1.75, 0.3), ("A5", -1.25, 0.3), ("B7", -0.75, 0.3), ("A6", -0.25, 0.3), ("A7", 0.25, 0.3), ("B6", 0.75, 0.3), ("A8", 1.25, 0.3), ("B5", 1.75, 0.3), ("B4A9", 2.4, 0.6), ("B1A12", 3.2, 0.6)];
         let signals = [("A1B12", "GND"), ("A4B9", "VBUS"), ("B8", "SBU2"), ("A5", "CC1"), ("B7", "D-"), ("A6", "D+"), ("A7", "D-"), ("B6", "D+"), ("A8", "SBU1"), ("B5", "CC2"), ("B4A9", "VBUS"), ("B1A12", "GND"), ("S1", "SHIELD")];
         assert_eq!(part.symbol.pins.len(), signals.len());
         for (number, name) in signals {
             assert!(part.symbol.pins.iter().any(|p| p.number == number && p.name == name), "{number} is {name}");
         }
         for (g, w) in contacts.iter().zip(want) {
-            assert!(g.0 == w.0 && (g.1 - w.1).abs() < 1e-9 && (g.2 - 4.045).abs() < 1e-9 && (g.3 - w.2).abs() < 1e-9 && (g.4 - 1.45).abs() < 1e-9, "{g:?}");
+            assert!(g.0 == w.0 && (g.1 - w.1).abs() < 1e-9 && (g.2 - 3.675).abs() < 1e-9 && (g.3 - w.2).abs() < 1e-9 && (g.4 - 1.14).abs() < 1e-9, "{g:?}");
         }
-        // The board edge is marked at the shell's front face, opposite the contact pads, so DRC lets it overhang.
-        assert!(part.footprint.items.iter().any(|i| matches!(&i.kind, pcb::Kind::Track { layer, a, b, .. } if *layer == pcb::Layer::BOARD_EDGE && a.y == b.y && a.y < 0)));
+        // The board edge is 5.79 mm in front of the pegs, so the 0.49 mm of shell in front of it overhangs.
+        assert!(part.footprint.items.iter().any(|i| matches!(&i.kind, pcb::Kind::Track { layer, a, b, .. } if *layer == pcb::Layer::BOARD_EDGE && a.y == b.y && a.y == mm(-3.185))));
         let holes: Vec<&Pad> = part.footprint.items.iter().filter_map(|i| if let pcb::Kind::Pad(p) = &i.kind { Some(p) } else { None }).skip(12).collect();
         assert_eq!(holes.len(), 6);
-        // Four plated shield slots (0.6 x 1.7 and 0.6 x 1.2), two 0.65 mm NPTH pegs.
-        let slots: Vec<_> = holes.iter().filter(|p| p.name == "S1").map(|p| (p.at.x / 10_000, p.at.y / 10_000, p.hole.as_ref().unwrap().diameter, p.hole.as_ref().unwrap().slot.unwrap())).collect();
-        assert_eq!(slots, vec![(-432, 313, mm(0.6), mm(1.7)), (-432, -105, mm(0.6), mm(1.2)), (432, 313, mm(0.6), mm(1.7)), (432, -105, mm(0.6), mm(1.2))]);
-        assert!(holes.iter().filter(|p| p.name.is_empty()).all(|p| p.hole.as_ref().is_some_and(|h| !h.plated && h.diameter == mm(0.65) && p.at.y == mm(2.6))));
+        // Four plated shield slots (0.6 x 1.7 at the rear, 0.6 x 1.4 at the front, 8.65 apart), two 0.60 mm NPTH pegs.
+        let slots: Vec<_> = holes.iter().filter(|p| p.name == "S1").map(|p| (p.at.x, p.at.y, p.size, p.hole.as_ref().unwrap().diameter, p.hole.as_ref().unwrap().slot.unwrap())).collect();
+        let (rear, front) = (pt(mm(2.0), mm(0.9)), pt(mm(1.7), mm(0.9)));
+        assert_eq!(
+            slots,
+            vec![
+                (mm(-4.325), mm(3.105), rear, mm(0.6), mm(1.7)),
+                (mm(-4.325), mm(-1.075), front, mm(0.6), mm(1.4)),
+                (mm(4.325), mm(3.105), rear, mm(0.6), mm(1.7)),
+                (mm(4.325), mm(-1.075), front, mm(0.6), mm(1.4))
+            ]
+        );
+        assert!(holes.iter().filter(|p| p.name.is_empty()).all(|p| p.hole.as_ref().is_some_and(|h| !h.plated && h.diameter == mm(0.6) && p.at.y == mm(2.605) && p.at.x.abs() == mm(2.89))));
     }
 
 
@@ -810,7 +843,8 @@ mod tests {
         assert_eq!(lib.get("RP2040").unwrap().trust(), Trust::ReferenceChecked);
         assert_eq!(lib.get("IND-4x4").unwrap().trust(), Trust::Unverified);
         assert!(lib.get("RP2040").unwrap().datasheet.starts_with("https://datasheets.raspberrypi.com"));
-        assert_eq!(trust::today().len(), 10);
+        // One clock for every date: a verification is stamped with the local day, as reports are.
+        assert_eq!(trust::today(), coppercraft_model::date::today());
         // An older file without the new fields still reads.
         let mut v: serde_json::Value = serde_json::to_value(lib.get("RP2040").unwrap()).unwrap();
         for k in ["datasheet", "model3d", "checked_against"] {
@@ -830,6 +864,25 @@ mod tests {
         }
         let note = lib.get("BSS138").unwrap().footprint_source.as_ref().unwrap()["note"].to_string();
         assert!(note.contains("unconfirmed"), "{note}");
+    }
+
+    #[test]
+    fn a_parameter_filter_matches_by_name_value_or_either_alone() {
+        let r = Library::default().get("RES-0603").unwrap().clone();
+        let part = |id: &str, params: &[(&str, &str)]| Part { id: id.into(), params: params.iter().map(|(n, v)| Param { name: (*n).into(), value: (*v).into(), ..r.params[0].clone() }).collect(), ..r.clone() };
+        let lib = Library { base: 0, parts: vec![part("A", &[("Tolerance", "1%"), ("Voltage", "50V")]), part("B", &[("tolerance", "5%")]), part("C", &[])] };
+        let ids = |params: &[(&str, &str)]| {
+            let f = Filter { params: params.iter().map(|(k, v)| ((*k).into(), (*v).into())).collect(), ..Default::default() };
+            let mut v: Vec<&str> = lib.hits_filtered("", &f).into_iter().map(|i| lib.parts[i].id.as_str()).collect();
+            v.sort_unstable();
+            v
+        };
+        assert_eq!(ids(&[("TOLERANCE", "1%")]), ["A"]);
+        assert_eq!(ids(&[("Tolerance", "")]), ["A", "B"], "a blank value: any part that has it");
+        assert_eq!(ids(&[("", "50v")]), ["A"], "a blank name: any parameter");
+        assert_eq!(ids(&[("", "")]), ["A", "B", "C"], "a filter not filled in yet hides nothing");
+        assert_eq!(ids(&[("Tolerance", "%"), ("Voltage", "50")]), ["A"], "every filter must hold");
+        assert_eq!(lib.param_names(), ["Tolerance", "Voltage"]);
     }
 
     /// A pin number is the contact's or pad's designator (`4`, `A6`, `A1B12`, `S1`), never a
@@ -875,7 +928,8 @@ mod tests {
         let hit = |a: &Box_, b: &Box_| a.0 < b.2 && b.0 < a.2 && a.1 < b.3 && b.1 < a.3;
         let lib = Library::default();
         // The sizes the labels are drawn at.
-        let (number_h, name_h) = (coppercraft_model::sch_look::PIN_NUMBER_H as f64 / 1e6, coppercraft_model::sch_look::PIN_NAME_H as f64 / 1e6);
+        let number_h = coppercraft_model::sch_look::TEXT_H as f64 / 1e6;
+        let name_h = number_h;
         for (p, sym) in lib.parts.iter().flat_map(|p| if p.units.is_empty() { vec![(p, &p.symbol)] } else { p.units.iter().map(|u| (p, u)).collect() }) {
             let (mut numbers, mut names): (Labels, Labels) = (vec![], vec![]);
             for pin in &sym.pins {
@@ -926,7 +980,7 @@ mod tests {
             let (lo, hi) = (pt(mm(0.0), mm(0.0)), pt(mm(300.0), mm(300.0)));
             let c = [lo, pt(hi.x, lo.y), hi, pt(lo.x, hi.y)];
             b.outline = (0..4).map(|i| pcb::Edge::Line { a: c[i], b: c[(i + 1) % 4] }).collect();
-            b.components.push(pcb::Component { id: coppercraft_model::Id(1), origin: None, designator: "U1".into(), placement: BoardPlacement { at: pt(mm(150.0), mm(150.0)), rotation: 0.0, mirror: false }, footprint: p.footprint.clone(), params: vec![], unique_id: String::new(), locked: false }.into());
+            b.components.push(pcb::Component { part: Default::default(), id: coppercraft_model::Id(1), origin: None, designator: "U1".into(), placement: BoardPlacement { at: pt(mm(150.0), mm(150.0)), rotation: 0.0, mirror: false }, footprint: p.footprint.clone(), params: vec![], unique_id: String::new(), locked: false }.into());
             for v in coppercraft_drc::check(&b).into_iter().filter(|v| v.kind != coppercraft_drc::Kind::MaskSliver) {
                 failures.push(format!("{}: {}", p.id, v.message));
             }

@@ -50,7 +50,7 @@ fn net_named(b: &pcb::Board, name: &str) -> Result<pcb::NetId> {
     })
 }
 
-cmd!(SELECT_ALL, "pcb.select.all", "Select All", "Select every free object and component on the board, or only the free objects on `layer` (top, bottom, top_silk, ...).", edits: false,
+cmd!(SELECT_ALL, "pcb.select.all", "Select All", "Select every free object and component on the board, or only the free objects on `layer` (top, bottom, top_silk, ...).", edits: false, effect: Selects,
     example: json!({"board": 0}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -66,7 +66,7 @@ cmd!(SELECT_ALL, "pcb.select.all", "Select All", "Select every free object and c
         Ok(json!({"selected": sel.len()}))
     });
 
-cmd!(SELECT_NET, "pcb.select.net", "Select Net", "Select every track, arc, via, pad, fill and pour on `net`, and list the component pads on it.", edits: false,
+cmd!(SELECT_NET, "pcb.select.net", "Select Net", "Select every track, arc, via, pad, fill and pour on `net`, and list the component pads on it.", edits: false, effect: Selects,
     example: json!({"board": 0, "net": "GND"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -84,7 +84,7 @@ cmd!(SELECT_NET, "pcb.select.net", "Select Net", "Select every track, arc, via, 
         Ok(json!({"net": name, "selected": sel.len(), "pads": pads}))
     });
 
-cmd!(JUMP_COMPONENT, "pcb.jump.component", "Jump to Component", "Find a component by designator and select it; the result gives where it is so the view can go there.", edits: false,
+cmd!(JUMP_COMPONENT, "pcb.jump.component", "Jump to Component", "Find a component by designator and select it; the result gives where it is so the view can go there.", edits: false, effect: Selects,
     example: json!({"board": 0, "designator": "U1"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -260,7 +260,7 @@ cmd!(PLACE_PAD, "pcb.place.pad", "Pad", "Place a free pad (a test point, a mount
         let net = net_id(b, a.net);
         let shape = a.shape.pad();
         let n = b.items.iter().filter(|i| matches!(i.kind, pcb::Kind::Pad(_))).count() + 1;
-        let pad = pcb::Pad { name: a.name.unwrap_or_else(|| n.to_string()), at: a.at.pt(), angle: a.angle, layer: l, shape, size, bottom: None, expansion: Default::default(), hole: a.hole.map(|h| pcb::Hole { diameter: h.0, slot: None, plated: true }), net };
+        let pad = pcb::Pad { name: a.name.unwrap_or_else(|| n.to_string()), at: a.at.pt(), angle: a.angle, layer: l, shape, size, bottom: None, mid: None, expansion: Default::default(), hole: a.hole.map(|h| pcb::Hole { diameter: h.0, slot: None, plated: true }), net };
         b.items.push(pcb::Item { id, origin: None, net, kind: pcb::Kind::Pad(pad) }.into());
         Ok(json!({"id": id.0}))
     });
@@ -300,15 +300,15 @@ fn options_json(o: &pcb::BoardOptions) -> Value {
         pcb::TextFont::StrokeAltium => json!({"font": o.text_font.label("stroke")}),
         pcb::TextFont::TrueType { family, bold, italic } => json!({"font": family, "bold": bold, "italic": italic}),
     };
-    json!({"origin": [o.origin.x, o.origin.y], "grid": o.grid, "units": o.mm.map(|m| if m { "mm" } else { "mil" }), "text_font": font})
+    json!({"origin": [o.origin.x, o.origin.y], "grid": o.grid, "units": o.mm.map(|m| if m { "mm" } else { "mil" }), "text_font": font, "max_violations": o.max_violations.unwrap_or(pcb::DEFAULT_MAX_VIOLATIONS)})
 }
 
-cmd!(BOARD_OPTIONS, "pcb.board.options", "Board Options", "Set the board's user origin (coordinates are shown from it; Edit > Origin > Set), its snap `grid`, its display `units` (mm or mil), and the `text_font` new text takes (`stroke` or a TrueType family such as `Inter`, with `text_bold` and `text_italic`). Give `origin: null` (or Origin > Reset) to go back to the absolute origin. With nothing set it gives the current options.", edits: true,
+cmd!(BOARD_OPTIONS, "pcb.board.options", "Board Options", "Set the board's user origin (coordinates are shown from it; Edit > Origin > Set), its snap `grid`, its display `units` (mm or mil), the `text_font` new text takes (`stroke` or a TrueType family such as `Inter`, with `text_bold` and `text_italic`), and `max_violations`, how many violations pcb.drc lists before it stops (default 500, 0 for all). Give `origin: null` (or Origin > Reset) to go back to the absolute origin. With nothing set it gives the current options.", edits: true,
     example: json!({"board": 0, "origin": ["5mm", "5mm"], "grid": "0.5mm", "units": "mm"}),
     run: |s, v| {
         let reset = v.get("origin").is_some_and(Value::is_null);
         #[derive(Deserialize)]
-        struct A { #[serde(default)] board: usize, origin: Option<P>, grid: Option<Len>, units: Option<String>, text_font: Option<String>, text_bold: Option<bool>, text_italic: Option<bool> }
+        struct A { #[serde(default)] board: usize, origin: Option<P>, grid: Option<Len>, units: Option<String>, text_font: Option<String>, text_bold: Option<bool>, text_italic: Option<bool>, max_violations: Option<usize> }
         let a: A = params("pcb.board.options", v)?;
         let mm = match a.units.as_deref().map(str::to_ascii_lowercase).as_deref() {
             None => None,
@@ -335,6 +335,9 @@ cmd!(BOARD_OPTIONS, "pcb.board.options", "Board Options", "Set the board's user 
         }
         if mm.is_some() {
             o.mm = mm;
+        }
+        if let Some(n) = a.max_violations {
+            o.max_violations = (n != pcb::DEFAULT_MAX_VIOLATIONS).then_some(n);
         }
         if a.text_font.is_some() || a.text_bold.is_some() || a.text_italic.is_some() {
             o.text_font = super::board::font_arg(&o.text_font, a.text_font.as_deref(), a.text_bold, a.text_italic)?;
@@ -483,7 +486,7 @@ mod tests {
     use serde_json::json;
 
     fn board() -> Session {
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("project.new", json!({"name": "T"})).unwrap();
         s.run("pcb.board.add", json!({"name": "B"})).unwrap();
         s.run("pcb.outline.rect", json!({"board": 0, "a": [0, 0], "b": ["50mm", "30mm"]})).unwrap();
