@@ -839,7 +839,7 @@ impl Shell {
             }
         }
         // Clicks, and a preview of what the next click makes.
-        let hover = self.dev.cursor.or_else(|| resp.hover_pos().map(|s| xf.world(s)));
+        let hover = self.pointer(&resp, &xf);
         self.cursor_mils = hover.map(|h| pos2(h.x as f32 / view::NM_PER_MIL, h.y as f32 / view::NM_PER_MIL));
         let tol = (6.0 / xf.zoom * view::NM_PER_MIL) as Coord;
         if let Some(h) = resp.interact_pointer_pos().map(|s| xf.world(s)) {

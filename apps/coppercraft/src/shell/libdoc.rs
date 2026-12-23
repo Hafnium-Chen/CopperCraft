@@ -314,10 +314,10 @@ impl Shell {
         state(|s| std::mem::take(&mut s.focus))
     }
 
-    /// A click on a part canvas, before the part editor's tools: Tab's pause ends, and Set
+    /// A click on a part canvas, before the part editor's tools: nothing while paused by Tab, and Set
     /// Reference takes its point. False to let the part editor have it.
     pub(super) fn lib_click(&mut self, raw: Point, left: bool) -> bool {
-        if left && std::mem::take(&mut self.opts.paused) {
+        if self.opts.paused {
             return true;
         }
         if !state(|s| s.origin_pick) {
@@ -473,12 +473,12 @@ mod tests {
         s.pe_click(pt(0, 0), true, 10_000);
         s.pe_click(pt(2_000_000, 0), true, 10_000);
         assert_eq!(pads(&s).iter().map(|p| p.0.as_str()).collect::<Vec<_>>(), ["1", "2"]);
-        // Tab pauses placing for Properties; a click carries on without placing.
+        // Tab pauses placing for Properties: a click then places nothing.
         assert!(s.lib_tab());
         assert!(s.opts.paused);
         s.pe_click(pt(4_000_000, 0), true, 10_000);
         assert_eq!(pads(&s).len(), 2);
-        assert!(!s.opts.paused);
+        s.resume_tool();
         // P,L draws an overlay line; P,A an arc by centre, start and end.
         s.dispatch("pcb.place.line");
         s.pe_click(pt(-1_000_000, 1_000_000), true, 10_000);

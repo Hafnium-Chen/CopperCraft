@@ -179,7 +179,7 @@ impl Shell {
     }
 
     /// Keep the track to the cursor, drop a via and carry on on copper layer `to(now)`.
-    fn route_layer_to(&mut self, to: impl Fn(u8) -> u8) {
+    pub(super) fn route_layer_to(&mut self, to: impl Fn(u8) -> u8) {
         let Some(l) = &mut self.live else { return };
         let (end, anchor) = (l.prop.end, l.r.anchor());
         if end != anchor {
