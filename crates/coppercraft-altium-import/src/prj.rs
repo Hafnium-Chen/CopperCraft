@@ -73,7 +73,7 @@ impl Prj {
         out
     }
 
-    /// Project parameters and variants.
+    /// Project parameters, variants, and the levels of the electrical checks.
     pub fn apply(&self, p: &mut Project) {
         // One [ParameterN] section each, as we export them, or all of them in [Parameters].
         for kv in self.sections("Parameter") {
@@ -120,6 +120,10 @@ impl Prj {
             }
             p.variants.push(v);
         }
+        crate::erc_levels::read(p, |section, key| {
+            let (_, kv) = self.sections.iter().find(|(n, _)| n.eq_ignore_ascii_case(section))?;
+            get(kv, key)
+        });
     }
 }
 

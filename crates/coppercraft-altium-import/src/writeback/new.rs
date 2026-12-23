@@ -85,9 +85,12 @@ pub fn render_new(project: &Project) -> Result<Rendered, Error> {
     if !project.variants.is_empty() {
         report.warnings.push(format!("{prj}: the variants ({}) are not written: set them up in Altium under Project > Variants", project.variants.iter().map(|v| v.name.as_str()).collect::<Vec<_>>().join(", ")));
     }
-    if !project.params.is_empty() {
+    // The check levels have sections of their own; only what those cannot hold is a parameter.
+    text.push_str(&crate::erc_levels::sections(&project.params));
+    let params: Vec<_> = project.params.iter().filter(|p| !crate::erc_levels::fits(p)).collect();
+    if !params.is_empty() {
         text.push_str("\r\n");
-        for (k, p) in project.params.iter().enumerate() {
+        for (k, p) in params.iter().enumerate() {
             text.push_str(&format!("[Parameter{}]\r\nName={}\r\nValue={}\r\n", k + 1, p.name, p.value));
         }
     }

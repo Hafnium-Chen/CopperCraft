@@ -9,6 +9,7 @@ use coppercraft_model::{Id, Origin, Param, Project, Shared};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
+mod erc_levels;
 pub mod impedance;
 pub mod library;
 mod part_type;

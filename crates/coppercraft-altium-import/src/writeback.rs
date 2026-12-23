@@ -16,13 +16,15 @@
 //! reference in the file (see `nets`).
 //! In a SchDoc: moved components with everything they own, designators and parameter values,
 //! wires, buses, junctions, net labels, power ports, ports and free texts (see `sch`).
+//! In the .PrjPcb: the levels of the electrical checks and the connection matrix (see `erc_levels`).
 //! Everything else that was edited is listed in [`Report::warnings`], never dropped silently.
 //!
 //! A project that did not come from Altium is written from scratch by [`export_new`].
 
 use crate::pcb::Ctx;
-use crate::{Error, file_name};
+use crate::{Error, erc_levels, file_name};
 use coppercraft_altium::pcb::{self as ap, Layer as AL, PcbDoc, Primitive, PropRecord};
+use coppercraft_connect::erc_options::{LEVEL_PREFIX, is_option};
 use coppercraft_model::geom::{Arc, BoardPlacement, Placement, Point, Polygon, pt};
 use coppercraft_model::pcb::{Board, Item, Kind, Layer, NetId, Pad, PadShape, Pour, RegionKind};
 use coppercraft_model::sch::Sheet;
@@ -114,20 +116,32 @@ pub type Rendered = (Vec<(String, Vec<u8>)>, Report);
 pub fn render(project: &Project, source: &Path) -> Result<Rendered, Error> {
     let src_dir = folder_of(source).to_path_buf();
     let mut rel: Vec<PathBuf> = vec![];
-    let mut changed_params = None;
+    let mut changed_params = vec![];
     let mut changed_variants = None;
+    // The .PrjPcb with the check levels written into it.
+    let mut project_file = None;
     let mut outside = Vec::new();
     match ext(source).as_str() {
         "prjpcb" => {
             let text = std::fs::read(source).map_err(io(source))?;
             rel.push(PathBuf::from(file_name(source)));
             let prj = crate::prj::Prj::parse(&String::from_utf8_lossy(&text));
-            // The project file is copied as it is, so say when its parameters no longer match.
+            // Only the check levels are written into the project file, so say when its parameters no longer match.
             let mut was = Project::new("");
             prj.apply(&mut was);
-            if was.params != project.params {
-                changed_params = Some(format!("{}: changed project parameters (the Net Identifier Scope and ERC settings are among them) are not written back to the .PrjPcb yet: change them in Altium under Project Options", file_name(source)));
+            let plain = |p: &Project| p.params.iter().filter(|x| !is_option(&x.name)).cloned().collect::<Vec<_>>();
+            if plain(&was) != plain(project) {
+                changed_params.push(format!("{}: changed project parameters (the Net Identifier Scope is among them) are not written back to the .PrjPcb yet: change them in Altium under Project Options", file_name(source)));
             }
+            let ours = |p: &Project| p.params.iter().filter(|x| is_option(&x.name) && !erc_levels::fits(x)).cloned().collect::<Vec<_>>();
+            if ours(&was) != ours(project) {
+                changed_params.push(format!("{}: levels of checks that only CopperCraft has ({}) are not written to the .PrjPcb, which has no place for them: they stay in the .ccprj", file_name(source), ours(project).iter().map(|x| x.name.trim_start_matches(LEVEL_PREFIX)).collect::<Vec<_>>().join(", ")));
+            }
+            let (patched, left) = erc_levels::patch(&text, &project.params);
+            if !left.is_empty() {
+                changed_params.push(format!("{}: the .PrjPcb has its own setting for {}, and this project uses the default, so the file keeps what it had: to change it there, set the level you want with sch.erc.set_level or sch.erc.set_matrix and export again", file_name(source), left.join(", ")));
+            }
+            project_file = Some(patched);
             // Which variant is active is ours alone.
             // By what they apply to now: the file names parts, the project says which.
             let mut read = project.clone();
@@ -244,6 +258,7 @@ pub fn render(project: &Project, source: &Path) -> Result<Rendered, Error> {
                 }
                 None => bytes,
             },
+            ("prjpcb", _) => project_file.take().unwrap_or(bytes),
             _ => bytes,
         };
         let rel = r.to_string_lossy().replace('\\', "/");
