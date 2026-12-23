@@ -127,8 +127,13 @@ It also names parts with a special Altium type (such as No BOM), which come in a
    `project.variant.fit {"variant": "Lite", "designators": ["D1", "R5"], "fitted": false}`. `project.variant.set_active
    {"variant": "Lite"}` (null for the base design) picks the one the BOM, pick and place, IPC-2581, STEP and output jobs build when
    none is named; the BOM then lists the variant's `not_fitted` parts apart. `project.variant.list`, `.rename` and
-   `.remove` manage them. Variants name parts by designator and do not follow a part that is renamed or annotated on the schematic:
-   after a rename, run `pcb.update_from_schematic` first, then check `project.variant.list` and set the part again under its new name if it is missing. `project.variant.exclude {"designators": ["J1"]}` fits parts in every variant. A variant can also change a part instead of leaving it off:
+   `.remove` manage them. A variant holds the part itself, not its designator: renaming, annotating or renumbering
+   keeps it, on the sheets and on every board, before and after Update PCB. A part that is deleted and placed again is a
+   new part, fitted in every variant: the command that removes a named part says so in `warnings`, and `design.check`
+   fails until you say again (`project.variant.exclude` on the name, then set it). `project.variant.list` gives each
+   variant's `entries` with the part's key (`part`), its `designator` now, the names boards that are behind still call it
+   (`boards`) and `dormant` for one whose part is gone. When a name means one part on the sheets and another on a board
+   that is behind, the command is refused: run `pcb.update_from_schematic`, or pass `{"part": "<key>"}` in place of the name. `project.variant.exclude {"designators": ["J1"]}` fits parts in every variant. A variant can also change a part instead of leaving it off:
    `project.variant.set_param {"variant": "Lite", "designator": "R1", "name": "Value", "value": "4k7"}` (an empty value
    removes the change), or `project.variant.alternate {"designator": "U2", "part": "<library id>"}` fits another library
    part with the same footprint: its value, description and order fields (MPN, Manufacturer, LCSC, Supplier and their part numbers) go to
@@ -140,7 +145,7 @@ It also names parts with a special Altium type (such as No BOM), which come in a
    CSV (also `pick_place` and `component_cross_reference`). Altium-style BOM: `reports.bill_of_materials` takes
    `group_by` (column names, default Comment, Footprint, MPN), `sort` (`["Quantity desc", "Comment"]`), `include_not_fitted` (also lists DNP and variant-unfitted parts, with a Fitted column) and returns `available` (every column and parameter name
    you can ask for); the columns Manufacturer, MPN, Supplier and Supplier PN read same-named parameters (Supplier falls
-   back to LCSC when an LCSC parameter exists). A part with no Value shows its Comment there, in pick and place and in IPC-2581. A part with a `DNP` parameter of yes/true/1 is left off. So is one whose Type is Standard (No BOM), Net Tie or Graphical (`sch.set_property {sheet, id, "name": "type", "value": "Standard (No BOM)"}`), but it stays in pick and place. `reports.export_xlsx
+   back to LCSC when an LCSC parameter exists). Any other column reads the parameter of its name; where the parts on a line differ, the cell lists every value (`X7R; C0G`, `-` for none). A column whose name ends in PN, P/N, Part Number, Part #, SKU, Order Code, Order Number or Stock Code (`Digikey PN`) is an order number: when it is listed, parts that differ in it get separate lines, as they do for LCSC and Supplier PN. A part with no Value shows its Comment there, in pick and place and in IPC-2581. A part with a `DNP` parameter of yes/true/1 is left off. So is one whose Type is Standard (No BOM), Net Tie or Graphical (`sch.set_property {sheet, id, "name": "type", "value": "Standard (No BOM)"}`), but it stays in pick and place. `reports.export_xlsx
    {"path": "bom.xlsx"}` writes the same table as an Excel file (same params as the BOM); an output job BOM with
    `"format": "xlsx"` does too. `reports.component_cross_reference {}` lists every part
    with its sheet, footprint, whether it is on the board and whether it is fitted; `reports.report_project_hierarchy {}`
@@ -392,6 +397,8 @@ It also names parts with a special Altium type (such as No BOM), which come in a
     layers TopLayer/BottomLayer, positions with their unit; any other `columns` list gives plain CSV). For a fab's own column names and file names, add its output
     job after saving: `project.add_template {"kind": "outjob", "name": "JLCPCB"}` (or `"PCBWay"`) writes `JLCPCB.ccoutjob`
     into the project folder; run it with `outjob.run {"board": 0, "dir": "Project Outputs", "job": "JLCPCB.ccoutjob"}`.
+    For any other fab, `template.outjob.custom {"name": "My fab"}` writes a job with generic BOM and pick and place
+    columns (`My fab.ccoutjob`, numbered if taken); change its outputs with the `outjob.output` commands.
     Turn one of its outputs off (or back on) with `outjob.output.enable {"job": "JLCPCB.ccoutjob", "output": "Assembly/Assembly Drawing", "enabled": false}`;
     a disabled output is skipped by outjob.run.
     The templates start with a Validation container (design rules, electrical rules, design check) and set

@@ -380,10 +380,7 @@ pub fn write(project: &Project, bi: usize, variant: Option<&str>, when: &str, wa
 /// placed from it, the others are built from their footprints. [`write`] reads the project's embedded models and the STEP files its footprints name.
 pub fn write_with(project: &Project, bi: usize, variant: Option<&str>, when: &str, warnings: &mut Vec<String>, models: &dyn Models) -> Result<String, String> {
     let mut board = project.boards.get(bi).map(|x| &**x).ok_or_else(|| format!("no board {bi}"))?.clone();
-    let var = variant.and_then(|v| project.variants.iter().find(|x| x.name == v));
-    if let (Some(v), None) = (variant, var) {
-        warnings.push(format!("variant `{v}` is not in the project: building the base design"));
-    }
+    crate::outputs::variant_for(&coppercraft_connect::channels::parts(project), Some(&board), variant, warnings);
     let left_off = crate::not_fitted(project, &board, variant);
     board.components.retain(|c| !left_off.contains(&c.designator));
     if board.outline.is_empty() {

@@ -107,17 +107,34 @@ fn keep(fitted: &mut bool, left_off: bool, keep_unfitted: bool) -> bool {
     !left_off || keep_unfitted
 }
 
+/// Variant `variant` of the design, by the designators of `board` (or of the sheets), with the
+/// warnings it earns.
+pub(crate) fn variant_for(design: &coppercraft_connect::channels::Design, board: Option<&Board>, variant: Option<&str>, warnings: &mut Vec<String>) -> Option<Variant> {
+    let name = variant?;
+    let Some(def) = design.project.variants.iter().find(|x| x.name == name) else {
+        warnings.push(format!("variant `{name}` is not in the project: building the base design"));
+        return None;
+    };
+    let index = coppercraft_connect::variants::Index::new(design);
+    if let Some(board) = board.filter(|_| !def.not_fitted.is_empty() || !def.overrides.is_empty()) {
+        let unkeyed = coppercraft_connect::variants::unkeyed(&index, std::slice::from_ref(def), board);
+        if !unkeyed.is_empty() {
+            warnings.push(format!("variant {name} applies to none of {}: the board does not say which schematic part it is, so run Update PCB", unkeyed.join(", ")));
+        }
+    }
+    Some(index.view(&design.project, def, board))
+}
+
 fn lines(project: &Project, board: Option<&Board>, variant: Option<&str>, warnings: &mut Vec<String>) -> Vec<Line> {
     lines_with(project, board, variant, warnings, false)
 }
 
 fn lines_with(project: &Project, board: Option<&Board>, variant: Option<&str>, warnings: &mut Vec<String>, keep_unfitted: bool) -> Vec<Line> {
     // Every channel of a repeated sheet has its own parts.
-    let project = &*coppercraft_connect::channels::parts(project).project;
-    let var = variant.and_then(|v| project.variants.iter().find(|x| x.name == v));
-    if let (Some(v), None) = (variant, var) {
-        warnings.push(format!("variant `{v}` is not in the project: building the base design"));
-    }
+    let design = coppercraft_connect::channels::parts(project);
+    let view = variant_for(&design, board, variant, warnings);
+    let var = view.as_ref();
+    let project = &*design.project;
     let described = |d: &str, own: &str| var.map_or(own, |v| v.description(d, own)).to_string();
     let mut out: Vec<Line> = vec![];
     // A project without a board takes its bill from the schematic, one line per part.
@@ -167,6 +184,20 @@ fn split_column(c: &str) -> (&str, &str) {
     c.split_once('=').map_or((c.trim(), c.trim()), |(h, f)| (h.trim(), f.trim()))
 }
 
+/// The endings that make a column of your own an order number, compared without case or spaces.
+const ORDER_NUMBER_ENDINGS: [&str; 8] = ["pn", "p/n", "partnumber", "part#", "sku", "ordercode", "ordernumber", "stockcode"];
+
+/// Whether `column` names an order number the BOM does not already know (`Digikey PN`, `Farnell Order Code`).
+/// The maker's part number is not one: parts that differ only there share a line, with a warning.
+fn custom_order_number(column: &str) -> bool {
+    let c = column.to_ascii_lowercase();
+    if matches!(c.as_str(), "mpn" | "mfg part #" | "manufacturer part number" | "part number") {
+        return false;
+    }
+    let c: String = c.split_whitespace().collect();
+    ORDER_NUMBER_ENDINGS.iter().any(|e| c.ends_with(e))
+}
+
 fn cell(l: &[&Line], column: &str) -> String {
     let first = l[0];
     let p = |name: &str| param(&first.params, name).unwrap_or("").to_string();
@@ -187,7 +218,17 @@ fn cell(l: &[&Line], column: &str) -> String {
         }
         // The LCSC distributor part number, read from an `LCSC` (or `LCSC Part #`) parameter.
         "lcsc part #" | "lcsc part" | "lcsc" => if p("LCSC").is_empty() { p("LCSC Part #") } else { p("LCSC") },
-        _ => p(column),
+        // A column of your own: where the parts of a line differ, all their values, in designator order.
+        _ => {
+            let mut all: Vec<&str> = vec![];
+            for x in l {
+                let v = param(&x.params, column).unwrap_or("");
+                if !all.contains(&v) {
+                    all.push(v);
+                }
+            }
+            if let [one] = all[..] { one.to_string() } else { all.iter().map(|v| if v.is_empty() { "-" } else { v }).collect::<Vec<_>>().join("; ") }
+        }
     }
 }
 
@@ -246,7 +287,9 @@ fn bom_table_from_lines(mut all: Vec<Line>, s: &BomSettings, warnings: &mut Vec<
         for l in &all {
             let mut key: Vec<String> = by.iter().map(|c| cell(&[l], split_column(c).1)).collect();
             // One line is one orderable part, whatever it is grouped by: never merge different order numbers.
-            key.extend(["LCSC", "Supplier PN"].map(|c| cell(&[l], c).trim().to_string()));
+            // That includes the order numbers in columns of your own, when the BOM lists them.
+            let own = s.columns.iter().map(|c| split_column(c).1).filter(|c| custom_order_number(c));
+            key.extend(["LCSC", "Supplier PN"].into_iter().chain(own).map(|c| cell(&[l], c).trim().to_string()));
             key.push(l.fitted.to_string());
             let i = *index.entry(key).or_insert_with(|| {
                 groups.push(vec![]);
@@ -503,6 +546,34 @@ mod order_number_tests {
             assert_eq!(designators(Some((name, "C14663")), None), ["C1", "C2"], "{name}");
         }
         assert_eq!(designators(Some(("LCSC", "C14663")), Some(("LCSC Part #", "C14663"))), ["C1, C2"]);
+    }
+
+    #[test]
+    fn an_order_number_in_your_own_column_splits_lines_only_when_listed() {
+        let bom = |columns: &[&str], a: Option<(&str, &str)>, b: Option<(&str, &str)>| {
+            let s = BomSettings { columns: columns.iter().map(|c| c.to_string()).collect(), group_by: vec!["Comment".into()], group: true, ..Default::default() };
+            bom_table_from_lines(vec![part("C1", a), part("C2", b)], &s, &mut vec![]).1
+        };
+        for name in ["Digikey PN", "DigikeyPN", "Mouser P/N", "Vendor Part Number", "RS Part #", "Farnell SKU", "Farnell order code", "Order Number", "StockCode"] {
+            assert_eq!(bom(&["Designator", name], Some((name, "A")), Some((name, "B"))), [["C1", "A"], ["C2", "B"]], "{name}");
+            assert_eq!(bom(&["Designator", name], Some((name, "A")), None), [["C1", "A"], ["C2", ""]], "{name}");
+            assert_eq!(bom(&["Designator", name], Some((name, "A")), Some((name, "A"))), [["C1, C2", "A"]], "{name}");
+            assert_eq!(bom(&["Designator"], Some((name, "A")), Some((name, "B"))), [["C1, C2"]], "{name}");
+        }
+        assert_eq!(bom(&["Designator", "Buy=Digikey PN"], Some(("Digikey PN", "A")), Some(("Digikey PN", "B"))).len(), 2);
+    }
+
+    #[test]
+    fn a_column_of_your_own_lists_every_value_on_its_line() {
+        let row = |a: Option<&str>, b: Option<&str>| {
+            let s = BomSettings { columns: vec!["Designator".into(), "Note".into()], group_by: vec!["Comment".into()], group: true, ..Default::default() };
+            let parts = vec![part("C1", a.map(|v| ("Note", v))), part("C2", b.map(|v| ("Note", v)))];
+            bom_table_from_lines(parts, &s, &mut vec![]).1.remove(0).remove(1)
+        };
+        assert_eq!(row(Some("X7R"), Some("C0G")), "X7R; C0G");
+        assert_eq!(row(None, Some("C0G")), "-; C0G");
+        assert_eq!(row(Some("X7R"), Some("X7R")), "X7R");
+        assert_eq!(row(None, None), "");
     }
 
     #[test]
