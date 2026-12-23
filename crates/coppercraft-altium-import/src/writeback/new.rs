@@ -2,7 +2,7 @@
 //! per sheet and one PcbDoc per board. Boards go through the same writer as an edited board
 //! (every object is new), sheets are written record by record here.
 
-use super::{Report, altium_id, letters, write_board};
+use super::{Rendered, Report, altium_id, letters, write_board};
 use crate::Error;
 use coppercraft_altium::pcb::build::{self, CopperLayer, Dielectric};
 use coppercraft_altium::pcb::{OutlineArc, OutlineVertex, PcbDoc, PropRecord, nm_to_units};
@@ -48,7 +48,7 @@ fn file_for(file: &str, name: &str, ext: &str, fallback: &str, taken: &mut BTree
 }
 
 /// [`export_new`] in memory: each file's name and bytes.
-pub fn render_new(project: &Project) -> Result<(Vec<(String, Vec<u8>)>, Report), Error> {
+pub fn render_new(project: &Project) -> Result<Rendered, Error> {
     let mut report = Report::default();
     let mut files = vec![];
     let mut taken = BTreeSet::new();

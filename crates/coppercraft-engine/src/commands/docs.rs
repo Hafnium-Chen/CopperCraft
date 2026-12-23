@@ -195,9 +195,10 @@ cmd!(PCB_COMPONENT_SET, "pcb.component.set", "Component Properties", "Set a boar
         Ok(json!({"component": out, "schematic_renamed": renamed}))
     });
 
-/// A library footprint by part id, or by footprint name.
+/// A library footprint by part id, or by footprint name; a stand-in when no part names it.
 pub(super) fn footprint_part<'a>(s: &'a Session, name: &str) -> Option<&'a coppercraft_parts::Part> {
     s.library.get(name).or_else(|| s.library.parts.iter().rev().find(|p| p.footprint.name.eq_ignore_ascii_case(name)))
+        .or_else(|| s.footprint_source(name)).or_else(|| s.footprints.iter().map(|f| &f.part).find(|p| p.footprint.name.eq_ignore_ascii_case(name)))
 }
 
 /// Swap the footprint, keeping each pad's net by pad number and the designator text. Reloading

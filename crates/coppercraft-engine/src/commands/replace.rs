@@ -304,7 +304,7 @@ pub(super) fn swap_footprints(s: &mut Session, board: usize) -> Result<Vec<Strin
         let c = &w.part;
         let Some(old) = coppercraft_model::param(&c.params, REPLACED) else { continue };
         let id = super::choosefp::chosen_id(c).unwrap_or(&c.lib_ref);
-        let Some(part) = s.library.get(id).filter(|p| !p.symbol_only()) else { continue };
+        let Some(part) = s.footprint_source(id).filter(|p| !p.symbol_only()) else { continue };
         let Some(on) = b.components.iter().find(|k| k.designator == c.designator) else { continue };
         let name = &on.footprint.name;
         if old.split('|').any(|n| n == name) && super::libsync::footprint_changes(b, on, part).is_some() {
