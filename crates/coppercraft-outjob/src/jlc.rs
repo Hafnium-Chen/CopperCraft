@@ -111,7 +111,7 @@ mod tests {
     }
 
     fn part(footprint: &str, rotation: f64, mirror: bool) -> Component {
-        Component {
+        Component { part: Default::default(),
             id: coppercraft_model::Id(1), origin: None, designator: "U1".into(),
             placement: coppercraft_geom::BoardPlacement::from_xf(coppercraft_geom::Placement { at: pt(0, 0), rotation, mirror }),
             footprint: coppercraft_model::pcb::Footprint { name: footprint.into(), ..Default::default() },

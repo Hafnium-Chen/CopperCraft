@@ -227,8 +227,73 @@ impl Bounds {
     pub fn meets(&self, o: &Bounds) -> bool {
         self.lo.x <= o.hi.x && o.lo.x <= self.hi.x && self.lo.y <= o.hi.y && o.lo.y <= self.hi.y
     }
+    pub fn has(&self, p: Ip) -> bool {
+        self.lo.x <= p.x && p.x <= self.hi.x && self.lo.y <= p.y && p.y <= self.hi.y
+    }
     /// The box as a counter-clockwise contour.
     pub fn contour(&self) -> Contour {
         vec![self.lo, IntPoint::new(self.hi.x, self.lo.y), self.hi, IntPoint::new(self.lo.x, self.hi.y)]
     }
+}
+
+/// Loose contours, combined by non-zero winding, to test shapes against.
+pub struct Pieces {
+    /// Each contour with its box and, where it has one, a grid point well inside it.
+    contours: Vec<(Bounds, Contour, Option<Ip>)>,
+}
+
+impl Pieces {
+    pub fn new(contours: Vec<Contour>) -> Self {
+        // A clockwise ring is a hole: a middle in one may not be copper at all.
+        let holes: Vec<(Bounds, Contour)> = contours.iter().filter(|c| signed_area(c) <= 0.0).map(|c| (bounds(c), c.clone())).collect();
+        let solid = |m: &Ip| !holes.iter().any(|(b, h)| b.has(*m) && inside(std::slice::from_ref(h), *m));
+        Pieces { contours: contours.into_iter().map(|c| (bounds(&c), middle(&c).filter(solid), c)).map(|(b, m, c)| (b, c, m)).collect() }
+    }
+
+    /// Whether `sh` and the contours share any area. A contour whose middle is inside `sh` settles
+    /// it, which almost every piece of a fill finds at once; only the rest pay for an overlay, and
+    /// then only with the contours near them.
+    pub fn overlap(&self, sh: &Shape) -> bool {
+        let b = bounds(sh.iter().flatten());
+        if self.contours.iter().any(|(_, _, m)| m.is_some_and(|m| b.has(m) && inside(sh, m))) {
+            return true;
+        }
+        let near: Vec<Contour> = self.contours.iter().filter(|(r, ..)| r.meets(&b)).map(|(_, c, _)| c.clone()).collect();
+        overlaps(sh, &union(&near))
+    }
+}
+
+/// The mean of the vertices of a convex counter-clockwise contour, if that is strictly inside it.
+fn middle(c: &Contour) -> Option<Ip> {
+    let n = c.len();
+    let turn = |i: usize| {
+        let (a, b, d) = (c[i], c[(i + 1) % n], c[(i + 2) % n]);
+        i128::from(b.x - a.x) * i128::from(d.y - b.y) - i128::from(b.y - a.y) * i128::from(d.x - b.x)
+    };
+    if n < 3 || (0..n).any(|i| turn(i) < 0) {
+        return None;
+    }
+    let m = IntPoint::new(c.iter().map(|p| p.x).sum::<i64>() / n as i64, c.iter().map(|p| p.y).sum::<i64>() / n as i64);
+    inside(std::slice::from_ref(c), m).then_some(m)
+}
+
+/// Whether `p` is strictly inside the rings (outline and holes, even-odd); a point on an edge is not.
+pub fn inside(rings: &[Contour], p: Ip) -> bool {
+    let mut odd = false;
+    for c in rings {
+        for i in 0..c.len() {
+            let (a, b) = (c[i], c[(i + 1) % c.len()]);
+            if a.y.min(b.y) > p.y || a.y.max(b.y) < p.y {
+                continue;
+            }
+            let side = i128::from(b.x - a.x) * i128::from(p.y - a.y) - i128::from(b.y - a.y) * i128::from(p.x - a.x);
+            if side == 0 && a.x.min(b.x) <= p.x && p.x <= a.x.max(b.x) {
+                return false;
+            }
+            if (a.y > p.y) != (b.y > p.y) && (side > 0) == (b.y > a.y) {
+                odd = !odd;
+            }
+        }
+    }
+    odd
 }

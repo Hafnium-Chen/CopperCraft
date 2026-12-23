@@ -167,6 +167,20 @@ fn split_column(c: &str) -> (&str, &str) {
     c.split_once('=').map_or((c.trim(), c.trim()), |(h, f)| (h.trim(), f.trim()))
 }
 
+/// The endings that make a column of your own an order number, compared without case or spaces.
+const ORDER_NUMBER_ENDINGS: [&str; 8] = ["pn", "p/n", "partnumber", "part#", "sku", "ordercode", "ordernumber", "stockcode"];
+
+/// Whether `column` names an order number the BOM does not already know (`Digikey PN`, `Farnell Order Code`).
+/// The maker's part number is not one: parts that differ only there share a line, with a warning.
+fn custom_order_number(column: &str) -> bool {
+    let c = column.to_ascii_lowercase();
+    if matches!(c.as_str(), "mpn" | "mfg part #" | "manufacturer part number" | "part number") {
+        return false;
+    }
+    let c: String = c.split_whitespace().collect();
+    ORDER_NUMBER_ENDINGS.iter().any(|e| c.ends_with(e))
+}
+
 fn cell(l: &[&Line], column: &str) -> String {
     let first = l[0];
     let p = |name: &str| param(&first.params, name).unwrap_or("").to_string();
@@ -187,7 +201,17 @@ fn cell(l: &[&Line], column: &str) -> String {
         }
         // The LCSC distributor part number, read from an `LCSC` (or `LCSC Part #`) parameter.
         "lcsc part #" | "lcsc part" | "lcsc" => if p("LCSC").is_empty() { p("LCSC Part #") } else { p("LCSC") },
-        _ => p(column),
+        // A column of your own: where the parts of a line differ, all their values, in designator order.
+        _ => {
+            let mut all: Vec<&str> = vec![];
+            for x in l {
+                let v = param(&x.params, column).unwrap_or("");
+                if !all.contains(&v) {
+                    all.push(v);
+                }
+            }
+            if let [one] = all[..] { one.to_string() } else { all.iter().map(|v| if v.is_empty() { "-" } else { v }).collect::<Vec<_>>().join("; ") }
+        }
     }
 }
 
@@ -246,7 +270,9 @@ fn bom_table_from_lines(mut all: Vec<Line>, s: &BomSettings, warnings: &mut Vec<
         for l in &all {
             let mut key: Vec<String> = by.iter().map(|c| cell(&[l], split_column(c).1)).collect();
             // One line is one orderable part, whatever it is grouped by: never merge different order numbers.
-            key.extend(["LCSC", "Supplier PN"].map(|c| cell(&[l], c).trim().to_string()));
+            // That includes the order numbers in columns of your own, when the BOM lists them.
+            let own = s.columns.iter().map(|c| split_column(c).1).filter(|c| custom_order_number(c));
+            key.extend(["LCSC", "Supplier PN"].into_iter().chain(own).map(|c| cell(&[l], c).trim().to_string()));
             key.push(l.fitted.to_string());
             let i = *index.entry(key).or_insert_with(|| {
                 groups.push(vec![]);
@@ -506,11 +532,39 @@ mod order_number_tests {
     }
 
     #[test]
+    fn an_order_number_in_your_own_column_splits_lines_only_when_listed() {
+        let bom = |columns: &[&str], a: Option<(&str, &str)>, b: Option<(&str, &str)>| {
+            let s = BomSettings { columns: columns.iter().map(|c| c.to_string()).collect(), group_by: vec!["Comment".into()], group: true, ..Default::default() };
+            bom_table_from_lines(vec![part("C1", a), part("C2", b)], &s, &mut vec![]).1
+        };
+        for name in ["Digikey PN", "DigikeyPN", "Mouser P/N", "Vendor Part Number", "RS Part #", "Farnell SKU", "Farnell order code", "Order Number", "StockCode"] {
+            assert_eq!(bom(&["Designator", name], Some((name, "A")), Some((name, "B"))), [["C1", "A"], ["C2", "B"]], "{name}");
+            assert_eq!(bom(&["Designator", name], Some((name, "A")), None), [["C1", "A"], ["C2", ""]], "{name}");
+            assert_eq!(bom(&["Designator", name], Some((name, "A")), Some((name, "A"))), [["C1, C2", "A"]], "{name}");
+            assert_eq!(bom(&["Designator"], Some((name, "A")), Some((name, "B"))), [["C1, C2"]], "{name}");
+        }
+        assert_eq!(bom(&["Designator", "Buy=Digikey PN"], Some(("Digikey PN", "A")), Some(("Digikey PN", "B"))).len(), 2);
+    }
+
+    #[test]
+    fn a_column_of_your_own_lists_every_value_on_its_line() {
+        let row = |a: Option<&str>, b: Option<&str>| {
+            let s = BomSettings { columns: vec!["Designator".into(), "Note".into()], group_by: vec!["Comment".into()], group: true, ..Default::default() };
+            let parts = vec![part("C1", a.map(|v| ("Note", v))), part("C2", b.map(|v| ("Note", v)))];
+            bom_table_from_lines(parts, &s, &mut vec![]).1.remove(0).remove(1)
+        };
+        assert_eq!(row(Some("X7R"), Some("C0G")), "X7R; C0G");
+        assert_eq!(row(None, Some("C0G")), "-; C0G");
+        assert_eq!(row(Some("X7R"), Some("X7R")), "X7R");
+        assert_eq!(row(None, None), "");
+    }
+
+    #[test]
     fn pick_and_place_keeps_each_parts_own_position_when_designators_repeat() {
         let at = |x| coppercraft_model::pcb::Component {
             id: coppercraft_model::Id(1), origin: None, designator: "R1".into(),
             placement: coppercraft_geom::BoardPlacement::from_xf(coppercraft_geom::Placement { at: coppercraft_geom::pt(x, 0), rotation: 0.0, mirror: false }),
-            footprint: Default::default(), params: vec![], unique_id: String::new(), locked: false,
+            footprint: Default::default(), params: vec![], unique_id: String::new(), locked: false, part: String::new(),
         };
         let board = Board { components: vec![at(1_000_000).into(), at(2_000_000).into()], ..Default::default() };
         let s = PnpSettings { columns: vec!["X".into()], ..Default::default() };

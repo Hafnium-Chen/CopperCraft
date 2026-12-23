@@ -713,6 +713,7 @@ impl Shell {
                 self.pn.classes_open = true;
                 return;
             }
+            "template.outjob.custom" => return self.oj_ask_name(),
             // File > New > Output Job from Template, Design > Import Rules from Template.
             c if c.starts_with("template.") => {
                 if let Some((kind, name)) = c["template.".len()..].split_once('.')
@@ -1397,6 +1398,7 @@ impl eframe::App for Shell {
         self.eco_window(&ctx);
         self.pour_manager(&ctx);
         self.oj_config_window(&ctx);
+        self.oj_name_window(&ctx);
         self.component_links(&ctx);
         self.bom_window(&ctx);
         self.class_window(&ctx);

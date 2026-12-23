@@ -217,15 +217,301 @@ pub fn window<'a>(ctx: &egui::Context, title: impl Into<egui::WidgetText>, size:
         .default_pos(ctx.content_rect().center())
 }
 
-/// A modal dialog (backdrop and centred frame). Like [`window`] it appears at full opacity from its
+/// A modal (backdrop and centred frame). Like [`window`] it appears at full opacity from its
 /// first frame, so a click that lands while it opens hits the control under it.
-pub fn modal(id: egui::Id) -> egui::Modal {
+fn modal(id: egui::Id) -> egui::Modal {
     egui::Modal::new(id).area(egui::Modal::default_area(id).fade_in(false))
+}
+
+const HEADER: f32 = 44.0;
+const FOOTER: f32 = 54.0;
+
+/// The one popup: a title bar with a short subtitle, a scrolling body, and a footer with the
+/// status on the left and the buttons on the right. Small fits its content; Medium and Large are
+/// that size and resizable.
+pub struct Popup<'a> {
+    pub id: &'a str,
+    pub title: &'a str,
+    /// One short line saying what it applies to. May be empty.
+    pub subtitle: &'a str,
+    pub size: Size,
+}
+
+/// Which part of a [`Popup`] the content closure is asked to draw.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Part {
+    Body,
+    /// The footer's buttons, laid out right to left: add the [`main_button`] first.
+    Buttons,
+    /// What is left of the footer.
+    Status,
+}
+
+/// What the user did to the popup itself this frame.
+#[derive(Clone, Copy, Debug)]
+pub struct Shown {
+    /// Cancel: the title bar's close button or Esc.
+    pub close: bool,
+    /// Run the main action: Enter.
+    pub enter: bool,
+    pub rect: egui::Rect,
+}
+
+const UNSHOWN: Shown = Shown { close: false, enter: false, rect: egui::Rect::NOTHING };
+
+impl Popup<'_> {
+    /// A window: what is behind it stays usable.
+    pub fn show(&self, ctx: &egui::Context, content: impl FnMut(&mut egui::Ui, Part)) -> Shown {
+        let s = self.size.of(ctx);
+        let id = egui::Id::unique(("popup", self.id));
+        let mut window = egui::Window::new(self.title)
+            .id(id)
+            .order(egui::Order::Foreground)
+            .fade_in(false)
+            .title_bar(false)
+            .frame(frame())
+            .pivot(egui::Align2::CENTER_CENTER)
+            .default_pos(ctx.content_rect().center());
+        window = match self.size {
+            Size::Small => window.resizable(false),
+            _ => window.resizable(true).default_size(s).min_size(s * 0.5).max_size(ctx.content_rect().size()),
+        };
+        // Read before the body: a drop-down it holds takes Esc for itself.
+        let keys = Keys::read(ctx);
+        let Some(r) = window.show(ctx, |ui| self.contents(ui, s, content)) else { return UNSHOWN };
+        let mut shown = Shown { close: r.inner.unwrap_or(false), enter: false, rect: r.response.rect };
+        if ctx.memory(|m| m.allows_interaction(r.response.layer_id)) {
+            keys.apply(ctx, &mut shown);
+        }
+        shown
+    }
+
+    /// A modal: nothing behind it can be used until it is answered.
+    pub fn show_modal(&self, ctx: &egui::Context, content: impl FnMut(&mut egui::Ui, Part)) -> Shown {
+        let s = self.size.of(ctx);
+        let keys = Keys::read(ctx);
+        let r = modal(egui::Id::unique(("popup", self.id))).frame(frame()).show(ctx, |ui| {
+            ui.set_width(s.x);
+            if self.size != Size::Small {
+                ui.set_height(s.y);
+            }
+            self.contents(ui, s, content)
+        });
+        let mut shown = Shown { close: r.inner || r.backdrop_response.clicked(), enter: false, rect: r.response.rect };
+        if r.is_top_modal {
+            keys.apply(ctx, &mut shown);
+        }
+        shown
+    }
+
+    /// Draws all three parts; true when the close button was pressed.
+    fn contents(&self, ui: &mut egui::Ui, size: egui::Vec2, mut content: impl FnMut(&mut egui::Ui, Part)) -> bool {
+        let t = solidcraft_theme::Tokens::get();
+        let fit = self.size == Size::Small;
+        if fit {
+            ui.set_width(size.x);
+        }
+        let gap = ui.spacing().item_spacing;
+        ui.spacing_mut().item_spacing.y = 0.0;
+        let width = ui.available_width();
+        let height = ui.available_height();
+
+        let (head, _) = ui.allocate_exact_size(egui::vec2(width, HEADER), egui::Sense::hover());
+        ui.painter().rect_filled(head, egui::CornerRadius { nw: 10, ne: 10, sw: 0, se: 0 }, t.panel_header);
+        ui.painter().hline(head.x_range(), head.bottom(), egui::Stroke::new(1.0, t.dialog_rule));
+        let mut bar = ui.new_child(egui::UiBuilder::new().max_rect(head.shrink2(egui::vec2(8.0, 0.0))).layout(egui::Layout::right_to_left(egui::Align::Center)));
+        let close = bar.add(egui::Button::new(egui::RichText::new("\u{d7}").size(20.0).color(t.text_dim)).frame(false).min_size(egui::vec2(28.0, 28.0))).on_hover_text("Close (Esc)").clicked();
+        bar.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+            ui.add_space(8.0);
+            ui.spacing_mut().item_spacing.x = 12.0;
+            ui.add(egui::Label::new(egui::RichText::new(self.title).size(15.0).strong().color(t.text)).selectable(false));
+            ui.add(egui::Label::new(egui::RichText::new(self.subtitle).size(13.0).color(t.text_dim)).selectable(false).truncate());
+        });
+
+        let rest = if fit { ui.ctx().content_rect().height() * 0.7 } else { (height - HEADER - FOOTER).max(40.0) };
+        egui::Frame::NONE.inner_margin(16).show(ui, |ui| {
+            egui::ScrollArea::vertical().id_salt((self.id, "body")).max_height(rest - 32.0).min_scrolled_height(rest - 32.0).auto_shrink([false, fit]).show(ui, |ui| {
+                ui.spacing_mut().item_spacing = gap.max(egui::vec2(8.0, 8.0));
+                content(ui, Part::Body);
+            });
+        });
+
+        let (foot, _) = ui.allocate_exact_size(egui::vec2(width, FOOTER), egui::Sense::hover());
+        ui.painter().hline(foot.x_range(), foot.top(), egui::Stroke::new(1.0, t.dialog_rule));
+        let mut row = ui.new_child(egui::UiBuilder::new().max_rect(foot.shrink2(egui::vec2(16.0, 0.0))).layout(egui::Layout::right_to_left(egui::Align::Center)));
+        row.spacing_mut().item_spacing.x = 8.0;
+        content(&mut row, Part::Buttons);
+        row.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+            ui.visuals_mut().override_text_color = Some(t.text_dim);
+            content(ui, Part::Status);
+        });
+        close
+    }
+}
+
+fn frame() -> egui::Frame {
+    let t = solidcraft_theme::Tokens::get();
+    egui::Frame::NONE.fill(t.dialog_bg).stroke(egui::Stroke::new(1.0, t.dialog_border)).corner_radius(10).shadow(egui::Shadow { offset: [0, 8], blur: 24, spread: 0, color: egui::Color32::from_black_alpha(80) })
+}
+
+/// Esc and Enter as they stood before the popup's widgets saw them.
+struct Keys {
+    esc: bool,
+    enter: bool,
+}
+
+impl Keys {
+    fn read(ctx: &egui::Context) -> Self {
+        // A focused button or box takes Enter for itself; a text field does not.
+        let other_focus = ctx.memory(|m| m.focused().is_some()) && !ctx.text_edit_focused();
+        Keys {
+            esc: !egui::Popup::is_any_open(ctx) && ctx.input(|i| i.key_pressed(egui::Key::Escape)),
+            enter: !other_focus && !egui::Popup::is_any_open(ctx) && ctx.input(|i| i.key_pressed(egui::Key::Enter)),
+        }
+    }
+
+    /// Hand the keys to this popup, so nothing under it acts on them too.
+    fn apply(self, ctx: &egui::Context, shown: &mut Shown) {
+        if self.esc {
+            shown.close |= ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+        }
+        if self.enter {
+            shown.enter = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
+        }
+    }
+}
+
+fn styled_button(ui: &mut egui::Ui, button: egui::Button<'_>, enabled: bool) -> egui::Response {
+    ui.scope(|ui| {
+        ui.spacing_mut().button_padding = egui::vec2(16.0, 6.0);
+        ui.add_enabled(enabled, button.min_size(egui::vec2(0.0, 32.0)).corner_radius(6))
+    })
+    .inner
+}
+
+/// A popup's ordinary button.
+pub fn button(ui: &mut egui::Ui, text: &str) -> egui::Response {
+    let edge = egui::Stroke::new(1.0, solidcraft_theme::Tokens::get().control_border);
+    styled_button(ui, egui::Button::new(text).stroke(edge), true)
+}
+
+/// The popup's main action, filled with the accent colour. Say what it will do ("Place 10 Pads").
+pub fn main_button(ui: &mut egui::Ui, text: &str, enabled: bool) -> egui::Response {
+    let t = solidcraft_theme::Tokens::get();
+    styled_button(ui, egui::Button::new(egui::RichText::new(text).color(egui::Color32::WHITE)).fill(t.accent), enabled)
+}
+
+/// A one-line text field.
+pub fn field(ui: &mut egui::Ui, text: &mut String, width: f32) -> egui::Response {
+    let edge = egui::Stroke::new(1.0, solidcraft_theme::Tokens::get().control_border);
+    ui.scope(|ui| {
+        ui.visuals_mut().widgets.inactive.bg_stroke = edge;
+        ui.add(egui::TextEdit::singleline(text).desired_width(width).margin(egui::Margin::symmetric(8, 5)))
+    })
+    .inner
+}
+
+/// Either/or: the choices side by side, the chosen one filled. True when it changed.
+pub fn either_or<T: PartialEq + Copy>(ui: &mut egui::Ui, value: &mut T, choices: &[(T, &str)]) -> bool {
+    let t = solidcraft_theme::Tokens::get();
+    let before = *value;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        ui.spacing_mut().button_padding = egui::vec2(12.0, 5.0);
+        for (i, (v, label)) in choices.iter().enumerate() {
+            let on = *v == *value;
+            let (first, last) = (i == 0, i + 1 == choices.len());
+            let corners = egui::CornerRadius { nw: if first { 6 } else { 0 }, sw: if first { 6 } else { 0 }, ne: if last { 6 } else { 0 }, se: if last { 6 } else { 0 } };
+            let b = egui::Button::new(*label).corner_radius(corners).min_size(egui::vec2(0.0, 30.0));
+            if ui.add(if on { b.fill(t.accent_soft).stroke(egui::Stroke::new(1.0, t.accent)) } else { b }).clicked() {
+                *value = *v;
+            }
+        }
+    });
+    before != *value
+}
+
+/// What a row or a filter is about.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[allow(dead_code, reason = "the ECO window uses these next")]
+pub enum Mark {
+    Added,
+    Changed,
+    Removed,
+    Warning,
+    Checked,
+}
+
+/// The small square sign for a [`Mark`]; hover names it.
+#[allow(dead_code, reason = "the ECO window uses this next")]
+pub fn mark(ui: &mut egui::Ui, kind: Mark, side: f32) -> egui::Response {
+    let t = solidcraft_theme::Tokens::get();
+    let (colour, name, lines): (_, _, &[&[(f32, f32)]]) = match kind {
+        Mark::Added => (t.form_success, "Add", &[&[(5.0, 10.0), (15.0, 10.0)], &[(10.0, 5.0), (10.0, 15.0)]]),
+        Mark::Changed => (t.accent, "Change", &[&[(4.0, 7.0), (14.0, 7.0), (11.0, 4.0)], &[(16.0, 13.0), (6.0, 13.0), (9.0, 16.0)]]),
+        Mark::Removed => (t.error, "Remove", &[&[(5.0, 10.0), (15.0, 10.0)]]),
+        Mark::Warning => (t.warning, "Warning", &[&[(10.0, 4.0), (10.0, 11.0)], &[(10.0, 14.0), (10.0, 15.5)]]),
+        Mark::Checked => (t.form_success, "Checked", &[&[(4.0, 10.0), (8.5, 14.5), (16.0, 6.0)]]),
+    };
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(side, side), egui::Sense::hover());
+    if kind != Mark::Checked {
+        ui.painter().rect_filled(rect, 5, colour.gamma_multiply(0.22));
+    }
+    for line in lines {
+        let points = line.iter().map(|&(x, y)| rect.min + egui::vec2(x, y) * (side / 20.0)).collect();
+        ui.painter().line(points, egui::Stroke::new(1.8, colour));
+    }
+    response.on_hover_text(name)
+}
+
+/// A filter with its count, lit when chosen.
+#[allow(dead_code, reason = "the ECO window uses this next")]
+pub fn chip(ui: &mut egui::Ui, text: &str, count: usize, on: bool, kind: Option<Mark>) -> egui::Response {
+    let t = solidcraft_theme::Tokens::get();
+    let edge = if on { t.accent } else { t.dialog_rule };
+    let fill = if on { t.accent_soft } else { egui::Color32::TRANSPARENT };
+    egui::Frame::NONE
+        .fill(fill)
+        .stroke(egui::Stroke::new(1.0, edge))
+        .corner_radius(7)
+        .inner_margin(egui::Margin::symmetric(10, 7))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                if let Some(kind) = kind {
+                    mark(ui, kind, 18.0);
+                }
+                ui.add(egui::Label::new(text).selectable(false));
+                ui.add(egui::Label::new(egui::RichText::new(count.to_string()).strong()).selectable(false));
+            });
+        })
+        .response
+        .interact(egui::Sense::click())
+}
+
+/// A progress bar across the width; `None` when the total is unknown, which slides a block along.
+#[allow(dead_code, reason = "the progress popup uses this next")]
+pub fn bar(ui: &mut egui::Ui, fraction: Option<f32>) {
+    let t = solidcraft_theme::Tokens::get();
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 8.0), egui::Sense::hover());
+    ui.painter().rect_filled(rect, 4, t.field);
+    let (from, to) = match fraction {
+        Some(f) => (0.0, f.clamp(0.0, 1.0)),
+        None => {
+            ui.ctx().request_repaint();
+            let at = (ui.input(|i| i.time) * 0.8).rem_euclid(1.25) as f32;
+            ((at - 0.25).max(0.0), at.min(1.0))
+        }
+    };
+    if to > from {
+        let part = egui::Rect::from_x_y_ranges(rect.left() + rect.width() * from..=rect.left() + rect.width() * to, rect.y_range());
+        ui.painter().rect_filled(part, 4, t.accent);
+    }
 }
 
 #[cfg(test)]
 mod size_tests {
-    /// Every dialog in the app declares a size class: none builds an egui::Window by hand.
+    /// Every dialog in the app declares a size class: none builds an egui::Window or a modal by
+    /// hand; they are a [`super::Popup`] or (until they are moved) a [`super::window`].
     #[test]
     fn every_dialog_declares_a_size_class() {
         fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
@@ -245,13 +531,13 @@ mod size_tests {
         let (mut bare, mut sized) = (vec![], 0);
         for f in &files {
             let text = std::fs::read_to_string(f).unwrap();
-            sized += text.matches("dialog::window(").count();
+            sized += text.matches("dialog::window(").count() + text.matches("Popup {").count();
             if f.ends_with("shell/dialog.rs") {
                 continue;
             }
             for (i, line) in text.lines().enumerate() {
                 if line.contains(&modal) && !line.trim_start().starts_with("//") {
-                    bare.push(format!("{}:{} (use dialog::modal)", f.display(), i + 1));
+                    bare.push(format!("{}:{} (use dialog::Popup)", f.display(), i + 1));
                 }
                 if line.contains(&needle) && !line.trim_start().starts_with("//") {
                     bare.push(format!("{}:{}", f.display(), i + 1));
@@ -273,5 +559,47 @@ mod size_tests {
         let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0))), ..Default::default() }, |_| {});
         out.textures_delta.clear();
         assert_eq!(Size::Large.of(&ctx), egui::vec2(720.0, 540.0));
+    }
+
+    fn frame_with(ctx: &egui::Context, events: Vec<egui::Event>, popup: &super::Popup, modal: bool) -> (super::Shown, Vec<super::Part>) {
+        let mut shown = super::UNSHOWN;
+        let mut parts = vec![];
+        let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 1000.0))), events, ..Default::default() };
+        let mut out = ctx.run_ui(input, |ui| {
+            let body = |ui: &mut egui::Ui, part| {
+                parts.push(part);
+                ui.label("x");
+            };
+            shown = if modal { popup.show_modal(ui.ctx(), body) } else { popup.show(ui.ctx(), body) };
+        });
+        out.textures_delta.clear();
+        (shown, parts)
+    }
+
+    /// A popup draws body, buttons and status, keeps its size, and turns Esc and Enter into
+    /// cancel and the main action.
+    #[test]
+    fn a_popup_has_three_parts_and_answers_esc_and_enter() {
+        use super::{Part, Popup, Size};
+        let key = |key| vec![egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE }];
+        for modal in [false, true] {
+            let ctx = egui::Context::default();
+            let popup = Popup { id: "t", title: "Title", subtitle: "sub", size: Size::Large };
+            let mut last = frame_with(&ctx, vec![], &popup, modal);
+            for _ in 0..3 {
+                last = frame_with(&ctx, vec![], &popup, modal);
+            }
+            assert_eq!(last.1, [Part::Body, Part::Buttons, Part::Status], "modal {modal}");
+            assert!(!last.0.close && !last.0.enter);
+            let size = last.0.rect.size();
+            assert!((size.x - 1000.0).abs() < 8.0 && (size.y - 680.0).abs() < 8.0, "modal {modal}: {size:?}");
+            assert!(frame_with(&ctx, key(egui::Key::Escape), &popup, modal).0.close, "Esc, modal {modal}");
+            assert!(frame_with(&ctx, key(egui::Key::Enter), &popup, modal).0.enter, "Enter, modal {modal}");
+        }
+        let ctx = egui::Context::default();
+        let small = Popup { id: "s", title: "Title", subtitle: "", size: Size::Small };
+        frame_with(&ctx, vec![], &small, true);
+        let rect = frame_with(&ctx, vec![], &small, true).0.rect;
+        assert!(rect.height() < 200.0, "a small popup fits its content: {rect:?}");
     }
 }

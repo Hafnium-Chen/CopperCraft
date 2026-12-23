@@ -9,7 +9,7 @@
 
 use crate::{child_sheet, compiled};
 use coppercraft_model::sch::{Kind, SheetSymbol};
-use coppercraft_model::{Id, Project, Variant};
+use coppercraft_model::{pcb, Id, Project, Variant};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -95,6 +95,49 @@ impl Design<'_> {
     /// it and the part, by item id. Moving, renaming or adding symbols does not change it.
     pub fn link(&self, sheet: usize, id: Id) -> String {
         link(&self.instances[sheet].path, id)
+    }
+}
+
+/// The key of every part of a compiled design, by designator: what [`pcb::Component::part`]
+/// holds. The units of a part are one part: it is known by the lowest.
+pub fn part_keys(d: &Design) -> BTreeMap<String, String> {
+    let mut lowest: BTreeMap<&str, (u32, u64, &str)> = BTreeMap::new();
+    for (sheet, i) in d.project.sheets.iter().zip(&d.instances) {
+        for item in &sheet.items {
+            if let Kind::Component(c) = &item.kind {
+                let new = (c.part, item.id.0, i.path.as_str());
+                lowest.entry(&c.designator).and_modify(|old| *old = (*old).min(new)).or_insert(new);
+            }
+        }
+    }
+    lowest.into_iter().map(|(d, (_, id, path))| (d.to_string(), if path.is_empty() { id.to_string() } else { format!("{path}/{id}") })).collect()
+}
+
+/// Give each part of `board` that has no key the one of its schematic part: the one its unique id
+/// names (a channel link, or Altium's id as the last step of its path) when only one part has it,
+/// else the one with its designator. `d` is [`parts`] of the project.
+pub fn key_board(d: &Design, board: &mut pcb::Board) {
+    let keys = part_keys(d);
+    let mut by_uid: HashMap<&str, Vec<&str>> = HashMap::new();
+    for (_, c) in d.project.sch_components().filter(|(_, c)| !c.unique_id.is_empty()) {
+        let names = by_uid.entry(&c.unique_id).or_default();
+        if !names.contains(&c.designator.as_str()) {
+            names.push(&c.designator);
+        }
+    }
+    let linked = |c: &pcb::Component| by_uid.get(c.unique_id.as_str()).or_else(|| by_uid.get(c.unique_id.rsplit('\\').next()?));
+    for k in 0..board.components.len() {
+        let c = &board.components[k];
+        if !c.part.is_empty() {
+            continue;
+        }
+        let key = match linked(c) {
+            Some(names) if names.len() == 1 => keys.get(names[0]),
+            _ => keys.get(&c.designator),
+        };
+        if let Some(key) = key.cloned() {
+            board.components[k].part = key;
+        }
     }
 }
 

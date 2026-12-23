@@ -237,7 +237,7 @@ impl Shell {
                     ui.close();
                 }
                 ui.menu_button("Output Job File", |ui| {
-                    for (label, id) in [("JLCPCB", "template.outjob.jlcpcb"), ("PCBWay", "template.outjob.pcbway")] {
+                    for (label, id) in [("JLCPCB", "template.outjob.jlcpcb"), ("PCBWay", "template.outjob.pcbway"), ("Custom...", "template.outjob.custom")] {
                         if ui.button(label).clicked() {
                             todo = Some(Do::Command(id));
                             ui.close();
