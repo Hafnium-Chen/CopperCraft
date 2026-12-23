@@ -450,7 +450,7 @@ mod tests {
         coppercraft_parts::cclib::merge_into(&dir.join("std-copy.cclib"), [part]).unwrap();
         s.session.run("library.add", serde_json::json!({"path": dir.join("std-copy.cclib")})).unwrap();
         let libs = s.pn_libs();
-        let lib = libs.iter().find(|l| l.title == "std-copy.cclib").expect("the library is in the tree");
+        let lib = libs.iter().find(|l| l.title == "std-copy").expect("the library is in the tree");
         assert_eq!(lib.parts.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), ["RES-0603"]);
         std::fs::remove_dir_all(dir).ok();
     }
