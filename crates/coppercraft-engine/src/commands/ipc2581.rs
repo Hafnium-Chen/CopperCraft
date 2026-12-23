@@ -25,6 +25,7 @@ cmd!(EXPORT_IPC2581, "export.ipc2581", "IPC-2581", "Write board `board` as one I
     example: json!({"board": 0, "path": "Project Outputs"}),
     run: |s, v| {
         let a: A = params("export.ipc2581", v)?;
+        super::needs::ready(s)?;
         let doc = document_project(s);
         if let Some(why) = coppercraft_pour::out_of_date(&doc, a.board) {
             return Err(Error::Refused(why));

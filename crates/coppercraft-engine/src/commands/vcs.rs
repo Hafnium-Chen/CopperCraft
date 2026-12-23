@@ -273,6 +273,7 @@ cmd!(VCS_RELEASE, "vcs.release", "Release", "Make a numbered release for the fab
         if s.dirty || !parts.is_empty() {
             s.run("project.save", json!({}))?;
         }
+        super::needs::ready(s)?;
         let check = s.run("design.check", json!({"board": a.board}))?;
         if check["ready"] != json!(true) {
             let failing: Vec<String> = check["checks"].as_array().into_iter().flatten().filter(|c| c["blocking"] == json!(true) && c["ok"] != json!(true)).map(|c| format!("{} ({})", c["name"].as_str().unwrap_or("?"), c["fix"].as_str().unwrap_or(""))).collect();
