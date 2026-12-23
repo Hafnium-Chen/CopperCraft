@@ -96,7 +96,7 @@ fn parts_to_export(s: &crate::Session, file: Option<&std::path::Path>, ids: &[St
     Ok(all.into_iter().filter(|p| ids.is_empty() || ids.contains(&p.id)).collect())
 }
 
-cmd!(LIB_EXPORT_ALTIUM, "library.export.altium", "Export Altium Library", "Write parts as an Altium library pair into the folder `dir`: `<name>.SchLib` with one symbol per part (every unit of a multi-part symbol, its pins, graphics, parameters, Manufacturer, Manufacturer Part Number and Datasheet, and a link to its footprint) and `<name>.PcbLib` with one footprint per footprint name (pads, copper, silk and other layers, texts, regions and 3D body outlines with their heights; 3D models are left out). The parts are the project's own library by default, or `parts` (ids that library.search finds), or every part of the .cclib file `library`. `name` defaults to the project's name. Existing files of that name are replaced, both or neither. An Altium library has no place for a part's verification, so an unverified part is still unverified after the export: `unverified` lists them, and library.import.altium reads every part back as Unverified. `warnings` says what the files could not hold. A relative `dir` is taken from the project's folder.", edits: false, effect: Files,
+cmd!(LIB_EXPORT_ALTIUM, "library.export.altium", "Export Altium Library", "Write parts as an Altium library pair into the folder `dir`: `<name>.SchLib` with one symbol per part (every unit of a multi-part symbol, its pins, graphics, parameters, Manufacturer, Manufacturer Part Number and Datasheet, and a link to its footprint) and `<name>.PcbLib` with one footprint per footprint name (pads, copper, silk and other layers, texts, regions, 3D body outlines with their heights, and each part's STEP model embedded in the file; `models` counts the footprints that carry one, and a model whose file cannot be read is left out with a warning). The parts are the project's own library by default, or `parts` (ids that library.search finds), or every part of the .cclib file `library`. `name` defaults to the project's name. Existing files of that name are replaced, both or neither. An Altium library has no place for a part's verification, so an unverified part is still unverified after the export: `unverified` lists them, and library.import.altium reads every part back as Unverified. `warnings` says what the files could not hold. A relative `dir` is taken from the project's folder.", edits: false, effect: Files,
     example: json!({"dir": "altium-lib", "parts": ["ATTINY85-20SU"]}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -116,10 +116,12 @@ cmd!(LIB_EXPORT_ALTIUM, "library.export.altium", "Export Altium Library", "Write
         }
         let dir = if a.dir.is_relative() { s.path.as_deref().map(super::design::project_dir).unwrap_or_default().join(&a.dir) } else { a.dir.clone() };
         let name = a.name.or_else(|| a.library.as_ref().and_then(|f| f.file_stem()).map(|n| n.to_string_lossy().into_owned())).unwrap_or_else(|| if s.project.name.is_empty() { "Parts".into() } else { s.project.name.clone() });
-        let r = coppercraft_altium_import::writeback::export_library(&parts, &name, &dir).map_err(|e| Error::Refused(format!("could not write the Altium library: {e}")))?;
+        let (models, mut unread) = super::part_3d::models_by_footprint(s, a.library.as_deref(), &parts);
+        let r = coppercraft_altium_import::writeback::export_library(&parts, &models, &name, &dir).map_err(|e| Error::Refused(format!("could not write the Altium library: {e}")))?;
         let ids: Vec<&str> = parts.iter().map(|p| p.id.as_str()).collect();
         let unverified: Vec<&str> = parts.iter().filter(|p| p.trust() != coppercraft_parts::Trust::Verified).map(|p| p.id.as_str()).collect();
-        Ok(json!({"dir": dir, "files": r.files, "parts": ids, "unverified": unverified, "warnings": r.warnings,
+        unread.extend(r.warnings);
+        Ok(json!({"dir": dir, "files": r.files, "parts": ids, "unverified": unverified, "models": models.len(), "warnings": unread,
             "next": "library.import.altium {\"files\": [the SchLib, the PcbLib]} reads them back, to check the same pins and pads return; open them in Altium as a library pair"}))
     });
 

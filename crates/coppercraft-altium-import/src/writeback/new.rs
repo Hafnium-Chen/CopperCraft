@@ -998,7 +998,7 @@ pub(super) fn mask_record(a: Point, b: Point) -> Record {
 }
 
 mod libs;
-pub use libs::{export_library, render_library};
+pub use libs::{Models, export_library, render_library};
 
 fn kind_name(k: &Kind) -> &'static str {
     match k {

@@ -95,6 +95,16 @@ impl Shell {
                 });
                 if let Some(r) = self.pn.sup_pick.and_then(|i| rows.get(i)) {
                     let s = |k: &str| r[k].as_str().unwrap_or("").to_string();
+                    let makes = r["in_library"].is_null() && r["can_create"].as_bool() == Some(true);
+                    if makes && r["needs_pins"].as_bool() == Some(true) {
+                        ui.weak("To create this part, paste its pin table from the datasheet: number, name, type.");
+                        ui.add(egui::TextEdit::multiline(&mut self.pn.sup_pins).hint_text("1, GND, power_in\n2, VOUT, power_out").desired_rows(3).desired_width(f32::INFINITY));
+                    }
+                    let why = match (r["in_library"].is_null(), makes) {
+                        (false, _) => "The library already has this part",
+                        (true, false) => "No footprint generator fits this package; use New Part",
+                        (true, true) => "Paste the pin table from the datasheet first",
+                    };
                     ui.horizontal(|ui| {
                         let b = ui.add_enabled(comp.is_some(), egui::Button::new("Use for selected part"));
                         if b.on_hover_text("Set MPN, LCSC and Manufacturer on the selected schematic component").on_disabled_hover_text("Select a placed component in the schematic first").clicked() {
@@ -102,9 +112,14 @@ impl Shell {
                                 run = Some(("part.supplier.attach", json!({"sheet": sheet, "id": id, "mpn": s("mpn"), "lcsc": s("lcsc"), "manufacturer": s("manufacturer"), "datasheet": s("datasheet")})));
                             }
                         }
-                        let can = r["in_library"].is_null() && r["can_create"].as_bool() == Some(true);
-                        if ui.add_enabled(can, egui::Button::new("Create part")).on_hover_text("Generate symbol and footprint from the package; comes in Unverified").clicked() {
-                            run = Some(("part.supplier.create", json!({"mpn": s("mpn"), "manufacturer": s("manufacturer"), "package": s("package"), "category": s("category"), "description": s("description"), "lcsc": s("lcsc"), "datasheet": s("datasheet")})));
+                        let needs = r["needs_pins"].as_bool() == Some(true);
+                        let can = makes && (!needs || !self.pn.sup_pins.trim().is_empty());
+                        if ui.add_enabled(can, egui::Button::new("Create part")).on_hover_text("Generate symbol and footprint from the package; comes in Unverified").on_disabled_hover_text(why).clicked() {
+                            let mut p = json!({"mpn": s("mpn"), "manufacturer": s("manufacturer"), "package": s("package"), "category": s("category"), "description": s("description"), "lcsc": s("lcsc"), "datasheet": s("datasheet")});
+                            if needs {
+                                p["pins_csv"] = json!(self.pn.sup_pins);
+                            }
+                            run = Some(("part.supplier.create", p));
                         }
                     });
                     if let Some(u) = r["datasheet"].as_str().filter(|u| !u.is_empty()) {
@@ -115,6 +130,7 @@ impl Shell {
         }
         if let Some(i) = pick {
             self.pn.sup_pick = Some(i);
+            self.pn.sup_pins.clear();
         }
         if let Some((id, params)) = run {
             self.pn.sup_out = Some(self.session.run(id, params).map(|v| v.to_string()).map_err(|e| e.to_string()));

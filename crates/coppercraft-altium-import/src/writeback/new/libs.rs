@@ -44,11 +44,15 @@ impl W {
     }
 }
 
+/// The STEP file of each footprint that has a 3D model: footprint name to (model name, bytes).
+pub type Models = BTreeMap<String, (String, Vec<u8>)>;
+
 /// Write `parts` as `<name>.SchLib` and `<name>.PcbLib` into `dir`. Both files are rendered and
 /// checked first, then staged beside their destinations and renamed into place together, so a
-/// refused or failed export leaves any existing library as it was.
-pub fn export_library(parts: &[Part], name: &str, dir: &Path) -> Result<Report, Error> {
-    let (files, report) = render_library(parts, name)?;
+/// refused or failed export leaves any existing library as it was. `models` are embedded in the
+/// PcbLib, each on its footprint's body.
+pub fn export_library(parts: &[Part], models: &Models, name: &str, dir: &Path) -> Result<Report, Error> {
+    let (files, report) = render_library(parts, models, name)?;
     std::fs::create_dir_all(dir).map_err(super::super::io(dir))?;
     for (rel, _) in &files {
         let to = dir.join(rel);
@@ -96,13 +100,13 @@ fn check_pin_text(parts: &[Part]) -> Result<(), Error> {
 }
 
 /// The SchLib and PcbLib bytes for `parts`, named `<name>.SchLib` and `<name>.PcbLib`.
-pub fn render_library(parts: &[Part], name: &str) -> Result<super::Rendered, Error> {
+pub fn render_library(parts: &[Part], models: &Models, name: &str) -> Result<super::Rendered, Error> {
     let mut report = Report::default();
     check_pin_text(parts)?;
     let base = super::safe(name, "Library");
     let (sch, pcb) = (format!("{base}.SchLib"), format!("{base}.PcbLib"));
     let s = schlib(parts, &sch, &mut report).map_err(|e| Error::Read { path: sch.clone(), msg: e.to_string() })?;
-    let p = pcblib(parts, &pcb, &mut report).map_err(|msg| Error::Read { path: pcb.clone(), msg })?;
+    let p = pcblib(parts, models, &pcb, &mut report).map_err(|msg| Error::Read { path: pcb.clone(), msg })?;
     report.files = vec![sch.clone(), pcb.clone()];
     Ok((vec![(sch, s), (pcb, p)], report))
 }
@@ -318,7 +322,25 @@ fn cut<P: Primitive + coppercraft_altium::pcb::record::Record + Clone>(list: &[P
     }
 }
 
-fn pcblib(parts: &[Part], file: &str, report: &mut Report) -> Result<Vec<u8>, String> {
+/// Put the STEP model `name` on footprint `f`: on the body that says where a model sits, else the
+/// first body, else a new body with no outline. The same file used twice is stored once.
+fn link_model(f: &mut coppercraft_model::pcb::Footprint, name: &str, step: &[u8], steps: &mut Vec<coppercraft_model::Model>) {
+    let id = match steps.iter().find(|m| m.name == name && m.step == step) {
+        Some(m) => m.id,
+        None => {
+            let id = Id(steps.len() as u64 + 1);
+            steps.push(coppercraft_model::Model::new(id, name.into(), step.to_vec()));
+            id
+        }
+    };
+    if f.bodies.is_empty() {
+        f.bodies.push(coppercraft_model::pcb::Body { model: None, layer: coppercraft_model::pcb::Layer::Mechanical(13), outline: vec![], standoff: 0, height: 0, params: vec![], placement: None, origin: None });
+    }
+    let at = f.bodies.iter().position(|b| b.placement.is_some()).unwrap_or(0);
+    f.bodies[at].model = Some(id);
+}
+
+fn pcblib(parts: &[Part], models: &Models, file: &str, report: &mut Report) -> Result<Vec<u8>, String> {
     // One footprint per name, the first part's copy.
     let mut fps: Vec<coppercraft_model::pcb::Footprint> = vec![];
     let mut owners: Vec<&str> = vec![];
@@ -335,12 +357,13 @@ fn pcblib(parts: &[Part], file: &str, report: &mut Report) -> Result<Vec<u8>, St
         }
     }
     // Every footprint at the origin of one board, written as any board is, then cut apart.
-    let mut dropped = parts.iter().filter(|p| !p.model3d.is_empty()).count();
     let mut b = coppercraft_model::pcb::Board { name: "Library".into(), ..Default::default() };
+    let mut steps: Vec<coppercraft_model::Model> = vec![];
     for (i, f) in fps.iter().enumerate() {
         let mut f = f.clone();
-        for body in &mut f.bodies {
-            dropped += usize::from(body.model.take().is_some());
+        f.bodies.iter_mut().for_each(|body| body.model = None);
+        if let Some((name, step)) = models.get(&f.name) {
+            link_model(&mut f, name, step, &mut steps);
         }
         b.components.push(coppercraft_model::pcb::Component {
             id: Id(i as u64 + 1),
@@ -354,10 +377,14 @@ fn pcblib(parts: &[Part], file: &str, report: &mut Report) -> Result<Vec<u8>, St
             part: String::new(),
         }.into());
     }
-    if dropped > 0 {
-        report.warnings.push(format!("{file}: {dropped} 3D models were left out (body outlines and heights are kept)"));
+    // A part's model is named by its footprint: one with a model and no footprint, or whose file was not given, goes without.
+    let dropped: BTreeSet<&str> = parts.iter().filter(|p| !p.model3d.is_empty() && !models.contains_key(&p.footprint.name)).map(|p| p.model3d.as_str()).collect();
+    if !dropped.is_empty() {
+        report.warnings.push(format!("{file}: {} 3D models were left out because their STEP files were not read (body outlines and heights are kept)", dropped.len()));
     }
-    let doc = PcbDoc::from_bytes(&board_doc(&b, &[], file, &BTreeMap::new(), report)?).map_err(|e| e.to_string())?;
+    let doc = PcbDoc::from_bytes(&board_doc(&b, &steps, file, &BTreeMap::new(), report)?).map_err(|e| e.to_string())?;
+    // A library keeps its models under /Library/Models, shared by every footprint.
+    let shared: Vec<Stream> = doc.compound.streams.iter().filter_map(|s| s.path.strip_prefix("/Models/").map(|rest| stream(format!("/Library/Models/{rest}"), s.data.clone()))).collect();
     let mut c = Compound::default();
     let mut taken: BTreeSet<String> = ["FILEHEADER", "SECTIONKEYS", "LIBRARY", "FILEVERSIONINFO"].map(String::from).into();
     let (mut keys, mut names) = (vec![], vec![]);
@@ -424,6 +451,10 @@ fn pcblib(parts: &[Part], file: &str, report: &mut Report) -> Result<Vec<u8>, St
     }
     head.push(stream("/Library/Header".into(), 1u32.to_le_bytes().to_vec()));
     head.push(stream("/Library/Data".into(), lib));
+    if !shared.is_empty() {
+        c.storages.insert(0, "/Library/Models".into());
+        head.extend(shared);
+    }
     c.storages.insert(0, "/Library".into());
     c.streams.splice(0..0, head);
     c.to_bytes().map_err(|e| e.to_string())
@@ -464,7 +495,7 @@ mod tests {
         r.datasheet = "https://example.com/r.pdf".into();
         let parts = vec![r, generate::pin_header(1, 4), multi::dual_opamp()];
         let dir = std::env::temp_dir().join(format!("cc-libexport-{}", std::process::id()));
-        let report = export_library(&parts, "Test Lib", &dir).unwrap();
+        let report = export_library(&parts, &Models::new(), "Test Lib", &dir).unwrap();
         assert_eq!(report.files, ["Test Lib.SchLib", "Test Lib.PcbLib"]);
         let h = crate::library::harvest(&[dir.join("Test Lib.SchLib"), dir.join("Test Lib.PcbLib")], &[]).unwrap();
         std::fs::remove_dir_all(&dir).ok();
@@ -494,7 +525,7 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
         std::fs::create_dir_all(dir.join("L.PcbLib")).unwrap();
         std::fs::write(dir.join("L.SchLib"), b"keep me").unwrap();
-        let e = export_library(&[generate::chip("R", "0603").unwrap()], "L", &dir).unwrap_err().to_string();
+        let e = export_library(&[generate::chip("R", "0603").unwrap()], &Models::new(), "L", &dir).unwrap_err().to_string();
         assert!(e.contains("folder is in the way"), "{e}");
         assert_eq!(std::fs::read(dir.join("L.SchLib")).unwrap(), b"keep me");
         std::fs::remove_dir_all(&dir).ok();
@@ -504,11 +535,11 @@ mod tests {
         let mut b = generate::chip("C", "0603").unwrap();
         b.footprint.name = a.footprint.name.clone();
         b.footprint.items.clear();
-        let e = render_library(&[a.clone(), b], "L").unwrap_err().to_string();
+        let e = render_library(&[a.clone(), b], &Models::new(), "L").unwrap_err().to_string();
         assert!(e.contains("draw it differently"), "{e}");
         let mut c = a;
         c.symbol.pins[0].name = "ÉN".into();
-        let e = render_library(&[c], "L").unwrap_err().to_string();
+        let e = render_library(&[c], &Models::new(), "L").unwrap_err().to_string();
         assert!(e.contains("ASCII only"), "{e}");
 
         // A symbol with no footprint links none and adds none; a pin text size the record cannot hold is reported.
@@ -516,7 +547,7 @@ mod tests {
         only.id = "SYMBOL-ONLY".into();
         only.footprint = Default::default();
         only.symbol.pins[0].name_size = 2_540_000;
-        let (files, report) = render_library(&[only], "L").unwrap();
+        let (files, report) = render_library(&[only], &Models::new(), "L").unwrap();
         assert!(report.warnings.iter().any(|w| w.contains("1 pins lose the text size")), "{:?}", report.warnings);
         assert_eq!(coppercraft_altium::pcb::PcbLib::from_compound(Compound::from_bytes(&files[1].1).unwrap()).footprints().len(), 0);
     }
