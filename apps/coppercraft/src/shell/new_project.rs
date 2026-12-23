@@ -65,10 +65,23 @@ fn templates_after_save(text: &str) -> Vec<Value> {
     v.as_array().into_iter().flatten().filter(|s| s["command"] == "project.add_template" && writes_files(s)).cloned().collect()
 }
 
-/// Run a script into a fresh session with no undo history and nothing unsaved.
+/// Run a script into a fresh session with no undo history and nothing unsaved. The project has no
+/// file yet, so a part the script saves stays in the session; the first save writes it to the
+/// project's library.
 pub(super) fn session_from(script: &Value) -> Result<Session, String> {
     let mut s = coppercraft_engine::session();
-    s.run_script(script).map_err(|e| e.to_string())?;
+    let steps = script.as_array().ok_or("a script is a JSON array of steps")?;
+    for run in steps.split_inclusive(|step| step["command"] == "part.save") {
+        let (last, before) = run.split_last().expect("a run has a step");
+        if last["command"] != "part.save" {
+            s.run_script(&json!(run)).map_err(|e| e.to_string())?;
+            continue;
+        }
+        s.run_script(&json!(before)).map_err(|e| e.to_string())?;
+        let id = last["params"]["part"].as_str().unwrap_or_default();
+        let part = coppercraft_engine::commands::part::open_part(&mut s, id).map_err(|e| e.to_string())?.clone();
+        s.add_project_part(part);
+    }
     s.reset_history();
     s.dirty = false;
     Ok(s)
@@ -314,13 +327,30 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// Every card on Home opens, built the way a click builds it.
     #[test]
     fn examples_build() {
-        // The two small ones; the big boards take minutes to build in a debug test run.
-        for text in crate::shell::home::EXAMPLES.iter().filter(|e| e.path.contains("led-board")).map(|e| e.source) {
-            let s = session_from(&script(text)).unwrap();
-            assert!(!s.project.boards.is_empty() && s.path.is_none());
-        }
+        std::thread::scope(|scope| {
+            for e in &crate::shell::home::EXAMPLES {
+                scope.spawn(move || {
+                    let s = session_from(&script(e.source)).unwrap_or_else(|err| panic!("{}: {err}", e.name));
+                    assert!(!s.project.boards.is_empty() && s.path.is_none() && !s.dirty, "{}", e.name);
+                });
+            }
+        });
+    }
+
+    #[test]
+    fn an_examples_own_part_is_saved_with_the_project() {
+        let source = crate::shell::home::EXAMPLES.iter().find(|e| e.path.contains("usb-hub")).unwrap().source;
+        let mut s = session_from(&script(source)).unwrap();
+        assert_eq!(s.part_source("USB2514B"), "Project");
+        let root = std::env::temp_dir().join(format!("cc-example-part-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        s.run("project.save", json!({"path": root.join("hub.ccprj")})).unwrap();
+        let parts = coppercraft_parts::cclib::load(&root.join("hub.cclib")).unwrap();
+        assert_eq!(parts.iter().find(|p| p.id == "USB2514B").map(|p| p.pins().count()), Some(37));
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

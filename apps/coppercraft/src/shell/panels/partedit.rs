@@ -5,6 +5,8 @@
 
 mod pad;
 mod pins;
+mod preview3d;
+pub(in crate::shell) use preview3d::footprint_source;
 
 use super::super::{Doc, DocKind, Shell, grid};
 use super::library::{footprint_extent, symbol_extent};
@@ -717,6 +719,9 @@ impl Shell {
 
     /// The canvas of a part document. False when the active document is not a part.
     pub(in crate::shell) fn pe_canvas(&mut self, ui: &mut Ui, wheel_over_panel: bool) -> bool {
+        if self.pe_canvas_3d(ui, wheel_over_panel) {
+            return true;
+        }
         let Some((part, symbol)) = self.pe_active() else { return false };
         let (rect, resp) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
         let doc = &mut self.docs[self.active];
@@ -798,8 +803,7 @@ impl Shell {
                 }
             }
         } else {
-            let c = pcb::Component { part: Default::default(), id: coppercraft_model::Id(0), origin: None, designator: format!("{}?", part.prefix), placement: Default::default(), footprint: part.footprint.clone(), params: vec![], unique_id: String::new(), locked: false };
-            let b = pcb::Board { components: vec![c].into_iter().map(Into::into).collect(), ..Default::default() };
+            let b = preview3d::one_part_board(format!("{}?", part.prefix), part.footprint.clone(), vec![]);
             // Drawn in this order: mask and paste, copper, then silk and courtyard on top.
             let layers = [pcb::Layer::TopSolder, pcb::Layer::TopPaste, pcb::Layer::Mechanical(13), pcb::Layer::KeepOut, pcb::Layer::Copper(0), pcb::Layer::MultiLayer, pcb::Layer::TopOverlay, pcb::Layer::COURTYARD];
             let looks: Vec<view::LayerLook> = layers.iter().map(|l| view::LayerLook { layer: *l, color: view::layer_color(*l, 2), visible: !matches!(l, pcb::Layer::TopSolder | pcb::Layer::TopPaste) }).collect();
@@ -982,8 +986,7 @@ impl Shell {
                     let mil = |c: i64| c as f32 / view::NM_PER_MIL;
                     let zoom = (rect.width() / (mil(ext.width()) * 1.2)).min(rect.height() / (mil(ext.height()) * 1.2));
                     let xf = view::Xf { screen: rect.center(), centre: pos2(mil(ext.centre().x), mil(ext.centre().y)), zoom };
-                    let c = pcb::Component { part: Default::default(), id: coppercraft_model::Id(0), origin: None, designator: "U?".into(), placement: Default::default(), footprint: fp.clone(), params: vec![], unique_id: String::new(), locked: false };
-                    let b = pcb::Board { components: vec![c].into_iter().map(Into::into).collect(), ..Default::default() };
+                    let b = preview3d::one_part_board("U?".into(), fp.clone(), vec![]);
                     let layers = [pcb::Layer::Copper(0), pcb::Layer::MultiLayer, pcb::Layer::TopPaste, pcb::Layer::TopOverlay, pcb::Layer::COURTYARD];
                     let looks: Vec<view::LayerLook> = layers.iter().map(|l| view::LayerLook { layer: *l, color: view::layer_color(*l, 2), visible: true }).collect();
                     view::board(&p, &xf, &b, &looks, pcb::Layer::Copper(0), None);

@@ -553,9 +553,7 @@ impl Shell {
         let max_height = (bounds.height() - 48.0).max(1.0);
         super::dialog::window(ctx, "Preferences", size)
             .id(egui::Id::new(PREFERENCES_WINDOW))
-            .constrain_to(bounds)
-            .min_height((size.of(ctx).y * 0.5).min(max_height))
-            .max_height(max_height)
+            .with(|w| w.min_height((size.of(ctx).y * 0.5).min(max_height)).max_height(max_height))
             .open(&mut open)
             .show(ctx, |ui| {
                 let body_height = (ui.available_height() - 42.0).max(1.0);

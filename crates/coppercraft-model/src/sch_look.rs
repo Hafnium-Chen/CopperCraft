@@ -3,7 +3,7 @@
 //! default where Altium has one; the colours are in `coppercraft_render::sch_palette`.
 
 use crate::geom::{Coord, Point};
-use crate::sch::{PowerPort, PowerStyle};
+use crate::sch::{LabelPlace, PowerPort, PowerStyle};
 
 pub use crate::sch::{LABEL_H, NET_LABEL_H};
 
@@ -31,6 +31,22 @@ pub const ENTRY_TEXT_H: Coord = 8 * UNIT;
 pub const TEXT_MIN_H: Coord = 5 * UNIT;
 /// Gap between a text and the object edge it labels (port name, sheet name and file).
 pub const TEXT_GAP: Coord = UNIT;
+
+/// An overbar's width, for a name `h` high.
+pub fn overbar_w(h: Coord) -> Coord {
+    h / 16
+}
+
+/// The bars over the name `l`, its markup already taken out by [`crate::sch::parse_overbar`], which
+/// gave `bars`. `top` is how far the tops of its capitals are above `l.at`, and `width` measures a
+/// piece of it in the font it is drawn in.
+pub fn overbars(l: &LabelPlace, bars: &[(f64, f64)], top: f64, width: impl Fn(&str) -> f64) -> Vec<[Point; 2]> {
+    let letters = l.text.chars().count() as f64;
+    let until = |f: f64| width(&l.text.chars().take((f * letters).round() as usize).collect::<String>());
+    let (start, y) = (l.anchor.0 * width(&l.text), (top + 0.08 * l.size as f64).round() as Coord);
+    let at = |f: f64| l.at + Point { x: (until(f) - start).round() as Coord, y }.rotated(l.angle);
+    bars.iter().map(|(a, b)| [at(*a), at(*b)]).collect()
+}
 
 /// Where a pin's number goes and which corner of the text sits there ((0, 0) bottom left).
 #[derive(Debug, Clone, Copy, PartialEq)]

@@ -280,9 +280,7 @@ impl Shell {
             "pcb.route.interactive" | "pcb.place.interactive_routing" | "pcb.place.line" if board => Tool::Route { points: vec![], net: None, layer: 0 },
             "pcb.place.via" if board => Tool::Via,
             "edit.rotate" => {
-                if let Tool::PlacePart { rotation, .. } = &mut self.tool {
-                    *rotation = (*rotation + 90.0) % 360.0;
-                } else if !self.session.selection.is_empty() {
+                if !self.session.selection.is_empty() {
                     self.engine("edit.rotate", json!({}));
                 }
                 return true;
@@ -502,6 +500,7 @@ impl Shell {
             }
             // On a board the part's footprint goes on alone (designator R? and so on).
             Tool::PlacePart { part, rotation } if self.board_index().is_some() => {
+                let at = self.board_part_origin(&part, rotation, at);
                 self.engine("pcb.place.footprint", json!({"board": board, "part": part, "at": [at.x, at.y], "rotation": rotation, "bottom": self.opts.bottom}));
             }
             Tool::PlacePart { part, rotation } => {
@@ -605,6 +604,7 @@ impl Shell {
             self.live_move(self.tool_point(raw, tol));
         }
         self.paste_ghost_sync();
+        self.board_ghost_sync();
         if let Some(raw) = raw {
             if self.tool != Tool::Select {
                 self.draw_tool(p, &xf, self.tool_point(raw, tol));
@@ -929,9 +929,8 @@ impl Shell {
                 cross(Color32::WHITE);
             }
             Tool::PlacePart { part: id, rotation } => {
-                let pl = Placement { at, rotation: *rotation, mirror: false };
                 match self.session.library.get(id) {
-                    Some(part) if self.board_index().is_some() => view::footprint_ghost(p, xf, &part.footprint, &Placement { mirror: self.opts.bottom, ..pl }, &format!("{}?", part.prefix)),
+                    Some(part) if self.board_index().is_some() => view::footprint_ghost(p, xf, &part.footprint, &Placement { at: self.board_part_origin(id, *rotation, at), rotation: *rotation, mirror: self.opts.bottom }, &format!("{}?", part.prefix)),
                     Some(part) => {
                         if let Some(ghost) = self.pn_place_ghost(part, self.sch_part_placement(id, *rotation, at)) {
                             let fallback = sch::Font::default();
@@ -955,7 +954,9 @@ impl Shell {
                 view::label_mark(p, xf, at);
             }
             Tool::Paste { clip } => {
-                self.paste_ghost_draw(p, xf, clip, at);
+                if !self.paste_ghost_draw(p, xf, clip, at) {
+                    self.board_ghost_draw(p, xf, clip, at);
+                }
                 cross(navy);
                 let n = ["sheet_items", "board_items", "components"].iter().filter_map(|k| clip[k].as_array()).map(Vec::len).sum::<usize>();
                 p.text(c + egui::vec2(8.0, 8.0), Align2::LEFT_TOP, format!("Paste {n}"), FontId::proportional(11.0), navy);

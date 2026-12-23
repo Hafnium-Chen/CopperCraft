@@ -436,9 +436,7 @@ cmd!(PCB_UPDATE, "pcb.update_from_schematic", "Update PCB Document", "Bring the 
             let Some(mut fp) = fp else { continue };
             if b.components.iter().any(|k| k.designator == c.designator) { continue }
             super::stackup::onto_board(&mut fp, b).map_err(|e| Error::Refused(format!("{}: {e}", c.designator)))?;
-            for item in &mut fp.items {
-                if let pcb::Kind::Text(t) = &mut item.kind { t.text = t.text.replace(".Designator", &c.designator) }
-            }
+            coppercraft_parts::label::name_texts(&mut fp, &c.designator, &Default::default());
             let bb = footprint_bbox(&fp);
             let new_block = block.is_some_and(|b| b != sheet);
             if new_block || (x > x0 && x + bb.width() > x0 + wrap) {

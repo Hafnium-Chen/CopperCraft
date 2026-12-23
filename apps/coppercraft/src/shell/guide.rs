@@ -40,8 +40,7 @@ impl Shell {
         let style = ctx.global_style();
         super::dialog::window(ctx, "Getting Started", super::dialog::Size::Medium)
             .open(&mut open)
-            .frame(egui::Frame::window(&style).fill(style.visuals.panel_fill))
-            .fade_in(false)
+            .with(|w| w.frame(egui::Frame::window(&style).fill(style.visuals.panel_fill)))
             .show(ctx, |ui| {
                 ui.label("From an empty project to files a board house can make. Keys are pressed one after another, not together.");
                 ui.separator();

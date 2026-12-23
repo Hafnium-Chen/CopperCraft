@@ -256,11 +256,11 @@ mod tests {
     }
 
     /// The new symbol's VBUS pins, wired by hand: its pins are further out than the old ones, so
-    /// the old wires do not reach them.
+    /// the old VBUS wire does not touch them.
     fn update_and_wire(s: &mut Session) {
         s.run("library.update_symbols", json!({"designators": ["J1"], "apply": true, "allow_pin_changes": true})).unwrap();
         s.run("pcb.update_from_schematic", json!({})).unwrap();
-        assert_eq!((pad_net(s, "A4B9"), pad_net(s, "A5")), (None, None));
+        assert_eq!(pad_net(s, "A4B9"), None);
         for y in ["3300mil", "3200mil"] {
             s.run("sch.place.power_port", json!({"sheet": 0, "at": ["1400mil", y], "net": "VBUS"})).unwrap();
         }

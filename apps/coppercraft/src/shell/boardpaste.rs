@@ -6,6 +6,7 @@ use super::tools::{Click, Tool, len};
 use super::{DocKind, Shell};
 use crate::view;
 use coppercraft_model::geom::{Coord, Point, pt};
+use coppercraft_model::pcb;
 use egui::{Color32, Stroke};
 use serde_json::{Value, json};
 
@@ -30,15 +31,23 @@ pub struct BoardPaste {
     pub dy: String,
     pub angle: String,
     pub rotate: bool,
+    /// The board copy in hand as it will land, with the clipboard it was drawn from and whether
+    /// its parts keep their designators.
+    ghost: Option<(Value, bool, view::BoardGhost)>,
 }
 
 impl Default for BoardPaste {
     fn default() -> Self {
-        Self { win: None, keep_nets: true, keep_designators: false, on_layer: false, special: None, count: "4".into(), increment: "1".into(), circular: false, dx: "2.54mm".into(), dy: "0".into(), angle: String::new(), rotate: true }
+        Self { win: None, keep_nets: true, keep_designators: false, on_layer: false, special: None, count: "4".into(), increment: "1".into(), circular: false, dx: "2.54mm".into(), dy: "0".into(), angle: String::new(), rotate: true, ghost: None }
     }
 }
 
 impl BoardPaste {
+    #[cfg(test)]
+    pub fn has_ghost(&self) -> bool {
+        self.ghost.is_some()
+    }
+
     fn count(&self) -> usize {
         self.count.trim().parse().unwrap_or(0)
     }
@@ -62,6 +71,33 @@ impl BoardPaste {
 }
 
 impl Shell {
+    /// Build the ghost of the board copy in hand, or drop it when there is none.
+    pub(super) fn board_ghost_sync(&mut self) {
+        let clip = match &self.tool {
+            Tool::Paste { clip } | Tool::Array { clip, .. } if self.kind() == DocKind::Pcb && clip["kind"] == "board" => clip,
+            _ => return self.bpaste.ghost = None,
+        };
+        let keep = self.paste_keeps_designators(clip);
+        if self.bpaste.ghost.as_ref().is_some_and(|g| g.0 == *clip && g.1 == keep) {
+            return;
+        }
+        let items: Vec<pcb::Item> = serde_json::from_value(clip["board_items"].clone()).unwrap_or_default();
+        let mut components: Vec<pcb::Component> = serde_json::from_value(clip["components"].clone()).unwrap_or_default();
+        if !keep {
+            components.iter_mut().for_each(|c| c.designator = coppercraft_engine::commands::unannotated(&c.designator));
+        }
+        let stack = self.board_index().and_then(|i| self.session.project.boards.get(i)).map(|b| b.stack.clone()).unwrap_or_default();
+        let b = pcb::Board { stack, items: items.into_iter().map(Into::into).collect(), components: components.into_iter().map(Into::into).collect(), ..Default::default() };
+        self.bpaste.ghost = Some((clip.clone(), keep, view::BoardGhost::new(&b)));
+    }
+
+    /// Draw the board copy faintly where a click at `at` puts it.
+    pub(super) fn board_ghost_draw(&self, p: &egui::Painter, xf: &view::Xf, clip: &Value, at: Point) {
+        if let Some((_, _, ghost)) = self.bpaste.ghost.as_ref().filter(|g| g.0 == *clip) {
+            ghost.draw(p, xf, at - super::sch_tools::paste::clip_at(clip));
+        }
+    }
+
     fn board_clip(&self) -> Option<Value> {
         self.keys.clip.clone().filter(|c| c["kind"] == "board")
     }
@@ -180,7 +216,7 @@ impl Shell {
                 mark(at, 10.0);
                 p.text(xf.p(at) + egui::vec2(10.0, 10.0), egui::Align2::LEFT_TOP, if *cut { "Cut: reference point" } else { "Copy: reference point" }, font, navy);
             }
-            Tool::Array { center, .. } => {
+            Tool::Array { center, clip } => {
                 if self.bpaste.circular && center.is_none() {
                     mark(at, 10.0);
                     p.text(xf.p(at) + egui::vec2(10.0, 10.0), egui::Align2::LEFT_TOP, "Array centre", font, navy);
@@ -190,6 +226,7 @@ impl Shell {
                     mark(*c, 6.0);
                     p.circle_stroke(xf.p(*c), xf.p(*c).distance(xf.p(at)), Stroke::new(1.0, navy.gamma_multiply(0.5)));
                 }
+                self.board_ghost_draw(p, xf, clip, at);
                 for (k, q) in self.bpaste.spots(at, *center).into_iter().enumerate() {
                     mark(q, if k == 0 { 10.0 } else { 6.0 });
                 }
@@ -230,7 +267,7 @@ impl Shell {
         let (mut open, mut go) = (true, None);
         let b = &mut self.bpaste;
         let title = if win == Win::Special { "Paste Special" } else { "Paste Array" };
-        super::dialog::window(ctx, title, super::dialog::Size::Small).id(egui::Id::unique("board_paste")).open(&mut open).fade_in(false).show(ctx, |ui| match win {
+        super::dialog::window(ctx, title, super::dialog::Size::Small).id(egui::Id::unique("board_paste")).open(&mut open).show(ctx, |ui| match win {
             Win::Special => {
                 ui.checkbox(&mut b.on_layer, format!("Paste on the current layer ({})", layer.map_or("none", |l| l.0)));
                 ui.checkbox(&mut b.keep_nets, "Keep net names");

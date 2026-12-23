@@ -266,8 +266,7 @@ fn erc_marked(p: &Project, honour_markers: bool) -> Vec<ErcViolation> {
             out.push(ErcViolation { kind: "pin_conflict", severity, message: format!("net {}: {:?} pin {}.{} and {:?} pin {}.{} should not share a net", net.name, a.kind, ra.designator, ra.pin, b.kind, rb.designator, rb.pin), fix: "change a pin's electrical type in the symbol if it is wrong, split the net, or set this pair to No Report with sch.erc.set_matrix".into(), at: None, items: vec![pref(&ra.designator, &ra.pin, a), pref(&rb.designator, &rb.pin, b)] });
         }
     }
-    // A wire passing over a pin end it does not stop at leaves that pin unconnected (a pin joins
-    // a wire only at the wire's ends, corners or a junction), which looks connected but is not.
+    // A wire joins every pin end it crosses, so one drawn straight over a two-pin part shorts it.
     for (si, sheet) in p.sheets.iter().enumerate() {
         // The sheet's pin ends in a grid: each wire tests only the pins near it, in pin order.
         let here: Vec<(&(String, String), &PinInfo)> = pins.iter().filter(|(_, pi)| pi.sheet == si).collect();
@@ -283,11 +282,16 @@ fn erc_marked(p: &Project, honour_markers: bool) -> Vec<ErcViolation> {
             }
             near.sort_unstable();
             near.dedup();
-            for ((d, n), pi) in near.into_iter().map(|i| here[i]) {
-                let hit = points.windows(2).any(|w| distance_to_segment(pi.at, w[0], w[1]) < 1.0) && !points.iter().any(|v| v.distance(pi.at) <= WIRE_REACH);
-                if hit && !waived_pin(pi, "wire_through_pin") {
-                    out.push(ErcViolation { kind: "wire_through_pin", severity: "warning", message: format!("a wire runs over the end of {d}.{n} ({}) without stopping at it, so {d}.{n} is not connected to it", pi.name), fix: format!("to connect {d}.{n}, end the wire on it or place a junction there (sch.place.manual_junction); otherwise route the wire clear of the pin (sch.connect detours on its own)"), at: Some(pi.at), items: vec![SchRef { sheet: si, id: item.id.0, pin: None }, pref(d, n, pi)] });
+            near.retain(|&i| points.windows(2).any(|w| distance_to_segment(here[i].1.at, w[0], w[1]) < 1.0));
+            let ends = |i: usize| points.iter().any(|v| v.distance(here[i].1.at) <= WIRE_REACH);
+            for (i, &x) in near.iter().enumerate() {
+                let ((d, a), pa) = here[x];
+                let Some(&y) = near[i + 1..].iter().find(|&&y| here[y].0.0 == *d) else { continue };
+                let ((_, b), pb) = here[y];
+                if (ends(x) && ends(y)) || pins.keys().filter(|k| k.0 == *d).count() != 2 || waived_pin(pa, "wire_through_pin") || waived_pin(pb, "wire_through_pin") {
+                    continue;
                 }
+                out.push(ErcViolation { kind: "wire_through_pin", severity: "warning", message: format!("a wire runs across both ends of {d}, so {d}.{a} and {d}.{b} are joined and the part does nothing"), fix: format!("split the wire at {d}: end one piece on {d}.{a} and start the other on {d}.{b}, or move the wire clear of the part (sch.connect detours on its own)"), at: Some(pa.at), items: vec![SchRef { sheet: si, id: item.id.0, pin: None }, pref(d, a, pa), pref(d, b, pb)] });
             }
         }
     }
@@ -860,20 +864,21 @@ mod tests {
             let at = &pins["pins"].as_array().unwrap().iter().find(|p| p["pin"] == "1").unwrap()["at"];
             let (x, y) = (at["x"].as_i64().unwrap(), at["y"].as_i64().unwrap());
             s.run("sch.place.wire", json!({
-                "sheet": 0, "points": [[x, y - mil(200.0)], [x, y + mil(200.0)]],
+                "sheet": 0, "points": [[x - mil(200.0), y], [x + mil(600.0), y]],
             })).unwrap();
         }
+        s.run("sch.place.part", json!({"sheet": 0, "at": ["1600mil", "3500mil"], "part": "RES-0603", "designator": "R3"})).unwrap();
         let has = |s: &Session, kind: &str, name: &str| super::erc(&s.project).iter().any(|v| {
             v.kind == kind && v.items.iter().any(|r| r.pin.as_deref() == Some(name))
         });
-        assert!(has(&s, "unconnected_pin", "R1.1"));
+        assert!(has(&s, "unconnected_pin", "R3.1"));
         assert!(has(&s, "wire_through_pin", "R1.1"));
         assert!(has(&s, "wire_through_pin", "R2.1"));
         assert!(s.run("sch.place.no_erc", json!({"pin": "R1.1", "violation": "unannotated"})).is_err());
 
-        s.run("sch.place.no_erc", json!({"pin": "R1.1", "violation": "unconnected_pin"})).unwrap();
-        assert!(!has(&s, "unconnected_pin", "R1.1"));
-        assert!(has(&s, "unconnected_pin", "R1.2"));
+        s.run("sch.place.no_erc", json!({"pin": "R3.1", "violation": "unconnected_pin"})).unwrap();
+        assert!(!has(&s, "unconnected_pin", "R3.1"));
+        assert!(has(&s, "unconnected_pin", "R3.2"));
         assert!(has(&s, "wire_through_pin", "R1.1"));
 
         s.run("sch.place.directives.blanket", json!({
@@ -884,10 +889,10 @@ mod tests {
         })).unwrap();
         assert!(!has(&s, "wire_through_pin", "R1.1"));
         assert!(has(&s, "wire_through_pin", "R2.1"));
-        assert!(has(&s, "unconnected_pin", "R1.2"));
+        assert!(has(&s, "unconnected_pin", "R3.2"));
     }
 
-    /// ERC finds a wire over a pin end anywhere along a long or diagonal wire, and only there.
+    /// A wire joins every pin it crosses along its length; ERC names the parts it runs right across.
     #[test]
     fn wire_through_pin_along_long_and_diagonal_wires() {
         use coppercraft_model::geom::mil;
@@ -904,8 +909,12 @@ mod tests {
         let (r1, r3) = (ends[0], ends[2]);
         s.run("sch.place.wire", json!({"sheet": 0, "points": [[r1.0 - mil(15000.0), r1.1], [ends[1].0 + mil(500.0), r1.1]]})).unwrap();
         s.run("sch.place.wire", json!({"sheet": 0, "points": [[r3.0 - mil(3000.0), r3.1 - mil(3000.0)], [r3.0 + mil(3000.0), r3.1 + mil(3000.0)]]})).unwrap();
+        s.run("sch.place.power_port", json!({"sheet": 0, "at": [r3.0 - mil(3000.0), r3.1 - mil(3000.0)], "net": "DIAG"})).unwrap();
         let through: Vec<String> = super::erc(&s.project).into_iter().filter(|v| v.kind == "wire_through_pin").filter_map(|v| v.items.iter().find_map(|r| r.pin.clone())).collect();
-        assert_eq!(through, ["R1.1", "R1.2", "R2.1", "R2.2", "R3.1"]);
+        assert_eq!(through, ["R1.1", "R2.1"]);
+        let nets = coppercraft_connect::netlist(&s.project);
+        assert!(nets.net_of("R1", "2").is_some() && nets.net_of("R1", "2") == nets.net_of("R2", "2"));
+        assert_eq!((nets.net_of("R3", "1"), nets.net_of("R3", "2")), (Some("DIAG"), None));
     }
 
     #[test]
