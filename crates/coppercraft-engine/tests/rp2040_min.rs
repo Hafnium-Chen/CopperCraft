@@ -56,6 +56,23 @@ fn rp2040_min_example_is_clean_and_exports() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+/// examples/rp2040-hierarchy is the same board drawn on six sheets. It has no save step, so the
+/// whole script runs in memory: ERC and DRC are clean, nothing is unrouted and the design is ready.
+#[test]
+fn rp2040_hierarchy_example_is_clean_and_ready() {
+    let script: Value = serde_json::from_str(include_str!("../../../examples/rp2040-hierarchy/design.json")).unwrap();
+    let mut s = coppercraft_engine::session();
+    s.run_script(&script).unwrap();
+    let erc = s.run("sch.erc", json!({})).unwrap();
+    assert_eq!(erc["violations"].as_array().map(|v| v.len()), Some(0), "{erc:#}");
+    let drc = s.run("pcb.drc", json!({"board": 0})).unwrap();
+    assert_eq!(drc["violations"].as_array().map(|v| v.len()), Some(0), "{drc:#}");
+    let r = s.run("design.check", json!({"board": 0})).unwrap();
+    assert_eq!(r["ready"], true, "{r:#}");
+    let unrouted = r["checks"].as_array().unwrap().iter().find(|c| c["name"] == "unrouted").unwrap();
+    assert_eq!(unrouted["count"], 0, "{unrouted:#}");
+}
+
 fn walk(d: &std::path::Path) -> Vec<std::path::PathBuf> {
     let mut v = vec![];
     for e in std::fs::read_dir(d).into_iter().flatten().flatten() {
