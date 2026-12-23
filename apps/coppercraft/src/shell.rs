@@ -1052,7 +1052,7 @@ impl Shell {
                 // The paper, then the grid, the frame and the drawing.
                 let size = project.sheets.get(doc.index).map(|s| s.size).unwrap_or_default();
                 let sheet = Rect::from_two_pos(to_screen(doc, pos2(0.0, 0.0)), to_screen(doc, pos2(size.x as f32 / view::NM_PER_MIL, size.y as f32 / view::NM_PER_MIL)));
-                p.rect_filled(sheet, 0.0, Color32::from_rgb(0xFF, 0xFC, 0xF8));
+                p.rect_filled(sheet, 0.0, view::rgb(project.sheets.get(doc.index).map_or(coppercraft_model::frame::PAPER, coppercraft_model::frame::paper_color)));
                 if prefs::sheet_grid_visible() {
                     let step = prefs::sheet_grid() as f32 / view::NM_PER_MIL;
                     grid(&p, rect, doc, step, Color32::from_gray(0xE4), &to_screen);

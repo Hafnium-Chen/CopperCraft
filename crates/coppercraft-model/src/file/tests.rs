@@ -66,7 +66,7 @@ fn sample() -> Project {
             params: vec![],
             template: if name == "Power" { "Compact".into() } else { String::new() },
             system_font: if name == "Power" { sch::Font { size: mil(100.0), face: pcb::TextFont::TrueType { family: "Liberation Serif".into(), bold: false, italic: false } } } else { Default::default() },
-            frame: if name == "Power" { sch::SheetFrame { x_zones: 6, y_zones: 4, margin: mil(200.0), border_color: Some(0x112233) } } else { Default::default() },
+            frame: if name == "Power" { sch::SheetFrame { x_zones: 6, y_zones: 4, margin: mil(200.0), border_color: Some(0x112233), sheet_color: Some(0xF0F8FF), hide_border: false, hide_zones: true } } else { Default::default() },
             // Round-trips the header flag that shows port cross references.
             port_xrefs: name == "Power",
             imported: u32::from(name == "Power"),

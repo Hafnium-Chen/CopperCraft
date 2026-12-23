@@ -219,7 +219,7 @@ thread_local! {
     static GLOW: std::cell::Cell<Option<(Color32, f32)>> = const { std::cell::Cell::new(None) };
 }
 
-fn rgb(hex: u32) -> Color32 {
+pub fn rgb(hex: u32) -> Color32 {
     if let Some((c, _)) = GLOW.get() {
         return c;
     }
@@ -489,11 +489,16 @@ impl SheetCache {
 
 /// Draw a net label.
 pub fn net_label(p: &egui::Painter, xf: &Xf, l: &sch::Label) {
+    net_label_in(p, xf, l, rgb(NET_LABEL));
+}
+
+/// A net label in colour `ink` (its own Color, when it has one).
+fn net_label_in(p: &egui::Painter, xf: &Xf, l: &sch::Label, ink: Color32) {
     let (angle, anchor) = l.readable();
     let align = if anchor.0 > 0.5 { Align2::RIGHT_BOTTOM } else { Align2::LEFT_BOTTOM };
     // The stroke font's galley stands on its bottom, a TrueType face on its baseline.
     let at = if l.font.is_stroke() { l.box_bottom() } else { l.baseline() };
-    text_in(p, xf, &l.font, at, &l.text, l.height(), align, angle, rgb(NET_LABEL));
+    text_in(p, xf, &l.font, at, &l.text, l.height(), align, angle, ink);
 }
 
 /// The connection points to mark on the canvas: those of net labels that are selected (`ids`) or
@@ -565,14 +570,14 @@ fn sheet_items(
                 p.circle_filled(xf.p(*at), xf.len(look::JUNCTION_R).max(2.5), colour.unwrap_or_else(|| rgb(WIRE)));
             }
             sch::Kind::NoErc { at, violation } => no_erc(p, xf.p(*at), xf.len(762_000), violation.is_some(), 1.5),
-            sch::Kind::NetLabel(l) => net_label(p, xf, l),
-            sch::Kind::PowerPort(pp) => power_port(p, xf, pp),
+            sch::Kind::NetLabel(l) => net_label_in(p, xf, l, rgb(item.style.color.unwrap_or(NET_LABEL))),
+            sch::Kind::PowerPort(pp) => power_port_in(p, xf, pp, rgb(item.style.color.unwrap_or(POWER))),
             sch::Kind::Port(port) => {
                 let outline: Vec<Pos2> = port.shape().iter().map(|q| xf.p(*q)).collect();
-                p.add(Shape::convex_polygon(outline, fill_rgb(PORT_FILL), Stroke::new(1.0 + glow_px(), rgb(PORT_LINE))));
+                p.add(Shape::convex_polygon(outline, fill_rgb(item.style.fill.unwrap_or(PORT_FILL)), Stroke::new(1.0 + glow_px(), rgb(item.style.color.unwrap_or(PORT_LINE)))));
                 let (at, angle, anchor) = port.text_place(look::TEXT_GAP);
                 let align = [Align2::LEFT_CENTER, Align2::CENTER_CENTER, Align2::RIGHT_CENTER][if anchor < 0.25 { 0 } else if anchor < 0.75 { 1 } else { 2 }];
-                text_in(p, xf, &port.font.face, at, &port.name, port.font.height(look::PORT_TEXT_H), align, angle, rgb(PORT_TEXT));
+                text_in(p, xf, &port.font.face, at, &port.name, port.font.height(look::PORT_TEXT_H), align, angle, rgb(port.text_color.unwrap_or(PORT_TEXT)));
             }
             sch::Kind::SheetSymbol(s) => {
                 let r = egui::Rect::from_two_pos(xf.p(s.at), xf.p(s.at + coppercraft_model::geom::pt(s.size.x, -s.size.y)));
@@ -981,7 +986,12 @@ fn component(p: &egui::Painter, xf: &Xf, c: &sch::Component, labels: (sch::Label
 }
 
 pub fn power_port(p: &egui::Painter, xf: &Xf, pp: &sch::PowerPort) {
-    let s = xf.stroke(look::LINE_W, 1.0, rgb(POWER));
+    power_port_in(p, xf, pp, rgb(POWER));
+}
+
+/// A power port in colour `ink` (its own Color, when it has one).
+fn power_port_in(p: &egui::Painter, xf: &Xf, pp: &sch::PowerPort, ink: Color32) {
+    let s = xf.stroke(look::LINE_W, 1.0, ink);
     let l = look::power_port(pp);
     for [a, b] in &l.lines {
         p.line_segment([xf.p(*a), xf.p(*b)], s);
@@ -1000,7 +1010,7 @@ pub fn power_port(p: &egui::Painter, xf: &Xf, pp: &sch::PowerPort) {
             _ => 0.0,
         };
         let at = l.label + pt(0, (h as f64 * shift).round() as Coord);
-        text_in(p, xf, &pp.font.face, at, &pp.net, h, align(l.anchor), 0.0, rgb(POWER));
+        text_in(p, xf, &pp.font.face, at, &pp.net, h, align(l.anchor), 0.0, ink);
     }
 }
 
