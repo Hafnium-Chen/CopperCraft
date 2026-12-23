@@ -677,9 +677,10 @@ mod tests {
         assert_eq!(s.pn.place_des, "R10", "the designator field has the keyboard");
         let mm = |m: i64| coppercraft_model::geom::pt(m * 1_000_000, 50_000_000);
         let tol = 250_000;
-        // The first click on the canvas carries on without placing; then R10 and R11 go down.
+        // A click while paused places nothing; after carrying on R10 and R11 go down.
         s.tool_click(mm(20), crate::shell::tools::Click::Left, tol);
-        assert!(!s.opts.paused);
+        assert!(s.opts.paused);
+        s.resume_tool();
         let des = |s: &Shell| s.session.project.sheets[0].items.iter().filter_map(|i| if let sch::Kind::Component(c) = &i.kind { Some(c.designator.clone()) } else { None }).collect::<Vec<_>>();
         let before = des(&s).len();
         s.tool_click(mm(20), crate::shell::tools::Click::Left, tol);

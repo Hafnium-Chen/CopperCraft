@@ -39,14 +39,14 @@ impl Shell {
         let pins = self.pe_selected_pins(part);
         if !pins.is_empty() {
             let rows = merged(pins.iter().map(|(_, _, p)| pin_fields(p)));
-            let set = self.pe_shared(ui, format!("pins:{}:{}", pins[0].1, pins.len()), format!("Pins ({})", pins.len()), &rows);
+            let set = self.pe_shared(ui, &format!("pins:{}:{}", pins[0].1, pins.len()), format!("Pins ({})", pins.len()), &rows);
             self.pe_set_pins(part, set);
         }
         let pads = self.pe_selected_pads(part);
         if !pads.is_empty() {
             let rows = merged(pads.iter().map(|p| pad::shared_fields(p)));
-            let set = self.pe_shared(ui, format!("pads:{}:{}", pads[0].name, pads.len()), format!("Pads ({})", pads.len()), &rows);
-            self.pe_set_pads(part, set);
+            let set = self.pe_shared(ui, &format!("pads:{}:{}", pads[0].name, pads.len()), format!("Pads ({})", pads.len()), &rows);
+            self.pe_set_pads(part, &set);
         }
         ui.add_space(4.0);
         ui.weak("Drag one to move them all.");
@@ -55,13 +55,13 @@ impl Shell {
         }
     }
 
-    fn pe_shared(&mut self, ui: &mut Ui, key: String, title: String, rows: &[Field]) -> Vec<(String, Value)> {
+    fn pe_shared(&mut self, ui: &mut Ui, key: &str, title: String, rows: &[Field]) -> Vec<(String, Value)> {
         ui.add_space(4.0);
         ui.strong(title);
         if rows.iter().any(|r| r.now == MIXED) {
             ui.weak("* they differ; a new value goes to every one");
         }
-        field_grid(ui, &mut self.pn.pe.cells, &key, &key, false, rows)
+        field_grid(ui, &mut self.pn.pe.cells, key, key, false, rows)
     }
 
     /// The selected pins of `part`: unit, place in it, and the pin.
@@ -98,13 +98,13 @@ impl Shell {
     }
 
     /// Give every selected pad the new values, in one undo step.
-    pub(super) fn pe_set_pads(&mut self, part: &Part, set: Vec<(String, Value)>) {
+    pub(super) fn pe_set_pads(&mut self, part: &Part, set: &[(String, Value)]) {
         if set.is_empty() {
             return;
         }
         let pads: Vec<Value> = self.pe_selected_pads(part).iter().map(|q| {
             let mut row = json!({"pad": q.name});
-            for (prop, v) in &set {
+            for (prop, v) in set {
                 let typed = v.as_str().map_or_else(|| v.to_string(), str::to_string);
                 let new = if prop == "plated" { json!({"plated": v}) } else { pad::change(q, prop, &typed) };
                 for (k, v) in new.as_object().into_iter().flatten() {
@@ -168,8 +168,8 @@ mod tests {
         }
         s.dispatch("edit.select.all");
         let p = part(&s);
-        s.pe_set_pads(&p, set("w", json!("0.8")));
-        s.pe_set_pads(&p, set("shape", json!("round")));
+        s.pe_set_pads(&p, &set("w", json!("0.8")));
+        s.pe_set_pads(&p, &set("shape", json!("round")));
         let pads = s.pe_selected_pads(&part(&s));
         assert_eq!(pads.iter().map(|q| q.size).collect::<Vec<_>>(), [pt(800_000, 1_000_000), pt(800_000, 2_000_000)]);
         assert!(pads.iter().all(|q| q.shape == pcb::PadShape::Round));

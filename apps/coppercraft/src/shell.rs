@@ -55,6 +55,7 @@ pub(crate) mod dialog;
 mod popout;
 mod net_pick;
 mod panel_fields;
+mod pause;
 mod boardtools;
 mod pair_tools;
 mod tiles;
@@ -785,7 +786,7 @@ impl Shell {
             return;
         }
         if self.opts.paused {
-            ui.colored_label(ui.visuals().warn_fg_color, "Paused: Enter or a click on the canvas carries on");
+            ui.colored_label(ui.visuals().warn_fg_color, "Paused: Enter or the button on the drawing carries on");
         }
         let Some(doc) = self.docs.get(self.active) else {
             ui.weak("No document is open. Open a sheet or board from the Projects panel.");
@@ -891,7 +892,14 @@ impl Shell {
     }
 
     fn canvas(&mut self, ui: &mut egui::Ui, over_panel: bool) {
-        if self.dr_canvas(ui) || self.st_canvas(ui) || self.gv_canvas(ui, over_panel) || self.pe_canvas(ui, over_panel) || self.oj_canvas(ui) || self.v3_canvas(ui, over_panel) {
+        let whole = ui.available_rect_before_wrap();
+        if self.pe_canvas(ui, over_panel) {
+            self.pause_overlay(ui, whole);
+            return pointer::refuse_part(ui.ctx(), ui.clip_rect(), over_panel);
+        }
+        if self.dr_canvas(ui) || self.st_canvas(ui) || self.gv_canvas(ui, over_panel) || self.oj_canvas(ui) || self.v3_canvas(ui, over_panel) {
+            // Nothing here shows a pause, so none is left on.
+            self.opts.resume();
             return pointer::refuse_part(ui.ctx(), ui.clip_rect(), over_panel);
         }
         let kind = self.kind();
@@ -921,7 +929,7 @@ impl Shell {
         let to_screen = |doc: &Doc, w: Pos2| rect.center() + vec2(w.x - doc.centre.x, doc.centre.y - w.y) * doc.zoom;
         let to_world = |doc: &Doc, s: Pos2| doc.centre + vec2(s.x - rect.center().x, rect.center().y - s.y) / doc.zoom;
         // Ctrl+Shift+wheel while routing changes layer (and drops a via) instead of zooming.
-        let layer_wheel = !over_panel && resp.hovered() && matches!(self.tool, tools::Tool::Route { .. })
+        let layer_wheel = !over_panel && !self.opts.paused && resp.hovered() && matches!(self.tool, tools::Tool::Route { .. })
             && ui.input(|i| i.modifiers.shift && (i.modifiers.ctrl || i.modifiers.command) && i.events.iter().any(|e| matches!(e, egui::Event::MouseWheel { .. })));
         if let Some(hover) = resp.hover_pos() {
             let scroll = if over_panel || layer_wheel { 0.0 } else { ui.input(|i| i.smooth_scroll_delta.y) };
@@ -1031,7 +1039,10 @@ impl Shell {
         if !self.net_pick_frame(&resp, &p, xf) && !self.view_frame(&resp, &p, xf) && !self.measure_frame(&resp, &p, xf) && !self.sch_tool_frame(&resp, &p, xf) {
             self.tool_frame(&resp, &p, xf);
         }
-        self.canvas_pointer(&resp, over_panel, &xf);
+        if !self.opts.paused {
+            self.canvas_pointer(&resp, over_panel, &xf);
+        }
+        self.pause_overlay(ui, rect);
         self.active_bar_overlay(ui, rect);
         self.chord_hint(ui.ctx(), rect.min + vec2(12.0, 44.0));
         self.key_toast(ui.ctx(), rect);

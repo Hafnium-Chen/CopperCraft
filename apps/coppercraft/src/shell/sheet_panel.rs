@@ -79,8 +79,8 @@ impl<'a> Sheet<'a> {
         Some(Sheet { project, index, sheet, own, shown: Fields::of(project, index), mm })
     }
 
-    fn set(&self, run: &mut Run, key: &str, value: Value) {
-        run.push(("sch.sheet.set", json!({"sheet": self.index, key: value})));
+    fn set(&self, run: &mut Run, key: &str, value: impl Into<Value>) {
+        run.push(("sch.sheet.set", json!({"sheet": self.index, key: value.into()})));
     }
 
     fn size_name(&self) -> &'static str {

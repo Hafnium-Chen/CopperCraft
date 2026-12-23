@@ -290,7 +290,7 @@ impl Shell {
         let tab = |event: &egui::Event| matches!(event, egui::Event::Key { key: egui::Key::Tab, modifiers, .. } if !modifiers.any());
         if !raw.events.iter().any(tab) || self.home.active || self.annotation.is_some()
             || ctx.egui_wants_keyboard_input() || self.prefs_capturing() || !self.keys.typed.is_empty()
-            || !(self.pcb_tab_seed().is_some() || self.tab_is_the_drawings())
+            || !(self.pcb_tab_seed().is_some() || self.tab_is_the_drawings() || self.can_pause() || self.opts.paused)
             || !matches!(ChordState::default().press_in(&self.keys.map, Stroke::new("Tab"), self.context(), false),
                 Outcome::Command(command) if command == "edit.properties")
         {
@@ -314,14 +314,11 @@ impl Shell {
         if let Some(text) = self.keys.to_system.take() {
             ctx.copy_text(text);
         }
-        // Enter after Tab carries on with the paused tool (the field gives up the keyboard).
-        if self.opts.paused && ctx.input(|i| i.key_pressed(egui::Key::Enter)) {
-            self.opts.resume();
-            ctx.memory_mut(|m| m.stop_text_input());
+        if self.pause_keys(ctx) {
             return;
         }
         // Tab while a tool runs pauses it, even when a field (the Components search after P,P) has the keyboard.
-        if !self.opts.paused && (self.tool_active() || self.st.tool.is_some()) && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Tab)) {
+        if !self.opts.paused && self.can_pause() && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Tab)) {
             self.tab_pause();
             return;
         }
@@ -332,8 +329,8 @@ impl Shell {
         if ctx.input(|i| i.key_pressed(egui::Key::Escape)) && self.close_move_dialog() {
             return;
         }
-        if ctx.egui_wants_keyboard_input() {
-            // A project can still be saved while the keyboard is in an editor field.
+        if ctx.egui_wants_keyboard_input() || self.opts.paused {
+            // A project can still be saved while the keyboard is in an editor field or a tool is paused.
             let context = self.context();
             let active = self.tool_active();
             let map = if self.pe_symbol_active() { &self.keys.symbol } else { &self.keys.map };
@@ -597,7 +594,7 @@ impl Shell {
 
     /// With a drawing tool in hand, Tab pauses it and shows its placement properties.
     fn tab_pause(&mut self) {
-        if self.tool_active() || self.st.tool.is_some() {
+        if self.can_pause() {
             self.keys.pcb_tab_selection = None;
             self.opts.paused = true;
             self.opts.focus = matches!(self.tool, super::tools::Tool::PlacePart { .. })

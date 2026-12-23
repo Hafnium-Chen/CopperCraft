@@ -4,7 +4,7 @@
 use super::{Len, Targets, anchor, board_mut, targets, transform};
 use crate::sch_snap::land;
 use crate::{Command, Error, Sel, Session, params};
-use coppercraft_model::geom::{Coord, Point, Rect, pt};
+use coppercraft_model::geom::{Coord, Point, Rect};
 use coppercraft_model::pcb::{self, Layer};
 use coppercraft_parts::label::{part_box, put_text, world_rect};
 use serde::Deserialize;

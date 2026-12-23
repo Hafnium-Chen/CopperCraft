@@ -39,7 +39,7 @@ pub(super) fn via_text((d, h): (Coord, Coord), mm: bool) -> String {
 }
 
 impl Size {
-    fn text(self, mm: bool) -> String {
+    pub(super) fn text(self, mm: bool) -> String {
         match self {
             Size::Width(w) => len_text(w, mm),
             Size::Via(d, h) => via_text((d, h), mm),
@@ -60,6 +60,15 @@ fn rows(rule: [Option<Size>; 3], common: impl Iterator<Item = Size>, now: Size, 
     v
 }
 
+/// A dropdown of `rows`.
+pub(super) fn size_combo(ui: &mut egui::Ui, now: &mut Size, rows: &[(Size, &'static str)], mm: bool) {
+    egui::ComboBox::from_id_salt("route_via").selected_text(now.text(mm)).show_ui(ui, |ui| {
+        for (size, name) in rows {
+            ui.selectable_value(now, *size, format!("{}  {name}", size.text(mm)));
+        }
+    });
+}
+
 fn within(v: Coord, min: Option<Coord>, max: Option<Coord>) -> bool {
     min.is_none_or(|m| v >= m) && max.is_none_or(|m| v <= m)
 }
@@ -67,15 +76,23 @@ fn within(v: Coord, min: Option<Coord>, max: Option<Coord>) -> bool {
 impl Shell {
     /// Shift+W (or, with `via`, Shift+V) while routing: open the list at the cursor.
     pub(super) fn size_pick_open(&mut self, via: bool) {
-        let unit = if self.units_mm { mm(1.0) as f64 } else { crate::view::NM_PER_MIL as f64 };
-        let nm = |v: f64| (v * unit).round() as Coord;
-        let Some(l) = &mut self.live else {
+        let Some((now, rows)) = self.size_rows(via) else {
             let (what, key) = if via { ("via size", "Shift+V") } else { ("width", "Shift+W") };
             self.messages.push(format!("Choose the {what} while routing: Route > Interactive Routing, click where the track starts, then press {key}"));
             return;
         };
-        let r = l.route();
-        let (now, rows) = if via {
+        let sel = rows.iter().position(|(s, _)| *s == now).unwrap_or(0);
+        if let Some(l) = &mut self.live {
+            l.pick = Some(SizePick { at: l.end(), rows, sel });
+        }
+    }
+
+    /// The width or via size of the track under way, and the ones to offer for it.
+    pub(super) fn size_rows(&self, via: bool) -> Option<(Size, Vec<(Size, &'static str)>)> {
+        let unit = if self.units_mm { mm(1.0) as f64 } else { crate::view::NM_PER_MIL as f64 };
+        let nm = |v: f64| (v * unit).round() as Coord;
+        let r = self.live.as_ref()?.route();
+        Some(if via {
             let now = Size::Via(r.via().0, r.via().1);
             let [min, pref, max] = r.via_limits();
             let size = |(d, h): (Option<Coord>, Option<Coord>)| Some(Size::Via(d?, h?));
@@ -86,9 +103,14 @@ impl Shell {
             let [min, pref, max] = r.width_limits();
             let common = if self.units_mm { WIDTHS_MM } else { WIDTHS_MIL };
             (now, rows([min, pref, max].map(|w| w.map(Size::Width)), common.into_iter().map(|w| Size::Width(nm(w))), now, |s| matches!(s, Size::Width(w) if within(w, min, max))))
-        };
-        let sel = rows.iter().position(|(s, _)| *s == now).unwrap_or(0);
-        l.pick = Some(SizePick { at: l.end(), rows, sel });
+        })
+    }
+
+    /// The via size picked in Properties.
+    pub(super) fn route_via_picked(&mut self, size: Size) {
+        if self.live.as_ref().is_some_and(|l| Size::Via(l.route().via().0, l.route().via().1) != size) {
+            self.route_size(size);
+        }
     }
 
     /// Carry on routing with row `i`, or None to keep the size.
@@ -112,7 +134,7 @@ impl Shell {
                 via_stop(d, h)
             }
         };
-        if let Some(Err(e)) = self.live.as_mut().map(|l| l.set_size(stop)) {
+        if let Some(Err(e)) = self.live.as_mut().map(|l| l.set_size(&stop)) {
             self.messages.push(e);
         }
     }

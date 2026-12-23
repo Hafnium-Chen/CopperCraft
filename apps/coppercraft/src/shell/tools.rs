@@ -110,8 +110,12 @@ pub struct Opts {
     pub focus: bool,
     /// P,P: the Components search takes the keyboard on its next draw.
     pub search_focus: bool,
-    /// Tab paused the tool to edit its Properties: Enter or a click on the canvas carries on.
+    /// Tab paused the tool to edit its Properties (pause.rs).
     pub paused: bool,
+    /// Where the pointer was last on the drawing: the tool stays there while paused.
+    pub pointer: Option<Point>,
+    /// The copper layer picked for the track while paused.
+    pub paused_layer: Option<u8>,
     /// Routing conflict mode, an index into live_route::MODES.
     pub route_mode: u8,
     /// Move Selection (M,S) is armed: the next drag moves objects without dragging their wires along.
@@ -132,7 +136,7 @@ pub struct Opts {
 
 impl Default for Opts {
     fn default() -> Self {
-        Self { power_net: "GND".into(), label: "NET1".into(), increment_label: false, label_font: Default::default(), label_justify: Default::default(), wire_width: "Small".into(), wire_color: String::new(), width: "0.25mm".into(), via_diameter: "0.6mm".into(), via_hole: "0.3mm".into(), search: String::new(), width_set: false, route_via: None, corner: 0, route_flip: false, arc_radius: None, bottom: false, mirror: (false, false), corner_radius: "0mm".into(), pour_net: None, text: "TEXT".into(), text_height: "1mm".into(), text_rotation: 0.0, hole: "3.2mm".into(), drag_text: None, last_pick: None, focus: false, search_focus: false, paused: false, route_mode: 0 , plain_move: false, shift: false, carry: 0, preview_plain: false, drag_refused: None, boxsel: None, ctrl: false }
+        Self { power_net: "GND".into(), label: "NET1".into(), increment_label: false, label_font: Default::default(), label_justify: Default::default(), wire_width: "Small".into(), wire_color: String::new(), width: "0.25mm".into(), via_diameter: "0.6mm".into(), via_hole: "0.3mm".into(), search: String::new(), width_set: false, route_via: None, corner: 0, route_flip: false, arc_radius: None, bottom: false, mirror: (false, false), corner_radius: "0mm".into(), pour_net: None, text: "TEXT".into(), text_height: "1mm".into(), text_rotation: 0.0, hole: "3.2mm".into(), drag_text: None, last_pick: None, focus: false, search_focus: false, paused: false, pointer: None, paused_layer: None, route_mode: 0 , plain_move: false, shift: false, carry: 0, preview_plain: false, drag_refused: None, boxsel: None, ctrl: false }
     }
 }
 
@@ -140,6 +144,7 @@ impl Opts {
     /// Leave the Tab pause and discard any focus request the Properties panel has yet to consume.
     pub(super) fn resume(&mut self) -> bool {
         let was_paused = std::mem::take(&mut self.paused);
+        self.paused_layer = None;
         if was_paused {
             self.focus = false;
         }
@@ -381,8 +386,8 @@ impl Shell {
 
     /// One click on the canvas at a raw document point.
     pub(super) fn tool_click(&mut self, raw: Point, click: Click, tol: Coord) {
-        // Paused by Tab: a click on the canvas carries on placing rather than placing.
-        if self.opts.resume() && matches!(click, Click::Left | Click::Double) {
+        // Paused by Tab: only the overlay's button carries on.
+        if self.opts.paused {
             return;
         }
         if click == Click::Ctrl && !self.plan_on() {
@@ -577,7 +582,7 @@ impl Shell {
     pub(super) fn tool_frame(&mut self, resp: &egui::Response, p: &egui::Painter, xf: view::Xf) {
         self.plan_guard();
         let tol = (PICK_PX / xf.zoom * view::NM_PER_MIL) as Coord;
-        let raw = self.dev.cursor.or_else(|| resp.hover_pos().map(|s| xf.world(s)));
+        let raw = self.pointer(resp, &xf);
         // Read before the click: the right click that ends a tool must not also open the menu.
         let busy = self.tool != Tool::Select || self.opts.carry != 0;
         if let Some(raw) = raw {
@@ -614,7 +619,7 @@ impl Shell {
         self.via_pick_popup(&resp.ctx, p, &xf);
         self.pair_offer_popup(&resp.ctx, p, &xf);
         self.size_pick_popup(&resp.ctx, &xf);
-        if let (Some(raw), Tool::Route { .. }) = (raw, &self.tool) {
+        if let (Some(raw), Tool::Route { .. }, false) = (raw, &self.tool, self.opts.paused) {
             self.live_move(self.tool_point(raw, tol));
         }
         self.paste_ghost_sync();
@@ -1067,7 +1072,9 @@ impl Shell {
         }
         if self.tool != Tool::Select {
             ui.strong(self.tool.name());
-            let mut typed_width = false;
+            let (mut typed_width, mut layer) = (false, None);
+            let layers = self.route_layers();
+            let mut via = self.size_rows(true);
             let posture = self.route_posture();
             egui::Grid::new("tool_props").num_columns(2).show(ui, |ui| {
                 match &mut self.tool {
@@ -1132,10 +1139,26 @@ impl Shell {
                         ui.label("Mode");
                         ui.label(format!("{} (Shift+R)", super::live_route::MODES[self.opts.route_mode as usize].2));
                         ui.end_row();
+                        ui.label("Layer");
+                        let name = layers.1.iter().find(|l| Some(l.0) == layers.0).map_or("", |l| l.1);
+                        egui::ComboBox::from_id_salt("route_layer").selected_text(name).show_ui(ui, |ui| {
+                            for (n, name) in &layers.1 {
+                                if ui.selectable_label(Some(*n) == layers.0, *name).clicked() {
+                                    layer = Some(*n);
+                                }
+                            }
+                        });
+                        ui.end_row();
                         ui.label("Via");
-                        ui.weak(match self.opts.route_via {
-                            Some(v) => format!("{} (Shift+V; * drops one)", super::size_pick::via_text(v, self.units_mm)),
-                            None => "Routing Via rule (Shift+V; * drops one)".into(),
+                        ui.horizontal(|ui| {
+                            if let Some((now, rows)) = &mut via {
+                                super::size_pick::size_combo(ui, now, rows, self.units_mm);
+                            } else if let Some(v) = self.opts.route_via {
+                                ui.weak(super::size_pick::via_text(v, self.units_mm));
+                            } else {
+                                ui.weak("Routing Via rule");
+                            }
+                            ui.weak("(Shift+V; * drops one)");
                         });
                         ui.end_row();
                         ui.label("Net");
@@ -1176,6 +1199,12 @@ impl Shell {
             ui.add_space(8.0);
             if typed_width {
                 self.route_width_typed();
+            }
+            if let Some(n) = layer {
+                self.route_layer_picked(n);
+            }
+            if let Some((now, _)) = via {
+                self.route_via_picked(now);
             }
             return;
         }

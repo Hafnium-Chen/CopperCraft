@@ -55,8 +55,8 @@ impl Live {
     }
 
     /// Carry on from the last click with a new size ("width:0.3mm", "via_size:0.6mm/0.3mm").
-    pub(super) fn set_size(&mut self, stop: String) -> Result<(), String> {
-        coppercraft_engine::commands::pcb_route::size_stop(&mut self.r, &stop)?;
+    pub(super) fn set_size(&mut self, stop: &str) -> Result<(), String> {
+        coppercraft_engine::commands::pcb_route::size_stop(&mut self.r, stop)?;
         // Of several choices of one size at the same click only the last counts.
         let kind = stop.split_once(':').map_or("", |(k, _)| k).to_string();
         let tail = self.stops.iter().rposition(|s| !is_size(s)).map_or(0, |i| i + 1);
@@ -179,7 +179,7 @@ impl Shell {
     }
 
     /// Keep the track to the cursor, drop a via and carry on on copper layer `to(now)`.
-    fn route_layer_to(&mut self, to: impl Fn(u8) -> u8) {
+    pub(super) fn route_layer_to(&mut self, to: impl Fn(u8) -> u8) {
         let Some(l) = &mut self.live else { return };
         let (end, anchor) = (l.prop.end, l.r.anchor());
         if end != anchor {

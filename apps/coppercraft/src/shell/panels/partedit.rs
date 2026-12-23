@@ -644,7 +644,7 @@ impl Shell {
         let oc = if symbol { Color32::from_rgb(0x80, 0x00, 0x00) } else { Color32::WHITE };
         p.line_segment([o - vec2(10.0, 0.0), o + vec2(10.0, 0.0)], Stroke::new(1.0, oc));
         p.line_segment([o - vec2(0.0, 10.0), o + vec2(0.0, 10.0)], Stroke::new(1.0, oc));
-        let hover = self.dev.cursor.or_else(|| resp.hover_pos().map(|s| xf.world(s)));
+        let hover = self.pointer(&resp, &xf);
         // While the selection is dragged or a copy pasted, the part is drawn as letting go would leave it.
         let whole = part.clone();
         let part = self.pe_pasting(self.pe_dragged(part, symbol, hover), symbol, hover);

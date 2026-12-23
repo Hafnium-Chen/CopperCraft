@@ -11,21 +11,22 @@ pub(super) fn take_keyboard(drawing: &egui::Response) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use crate::shell::{DocKind, Shell, docking, tools::Tool};
     use coppercraft_engine::Sel;
     use egui::{Event, Key, Modifiers, PointerButton, Pos2, pos2, vec2};
     use serde_json::json;
 
-    struct Rig {
-        ctx: egui::Context,
-        s: Shell,
+    /// The shell in real frames, with its panels.
+    pub struct Rig {
+        pub ctx: egui::Context,
+        pub s: Shell,
         time: f64,
     }
 
     impl Rig {
         /// The new project's sheet or board, with two resistors on the sheet.
-        fn new(kind: DocKind) -> Self {
+        pub fn new(kind: DocKind) -> Self {
             let ctx = egui::Context::default();
             let mut s = Shell::new(&ctx, None);
             s.set_keymap(crate::shell::presets::builtin(crate::shell::presets::Preset::Altium));
@@ -44,7 +45,7 @@ mod tests {
         }
 
         /// One frame in the order the app runs it.
-        fn frame(&mut self, events: Vec<Event>) {
+        pub fn frame(&mut self, events: Vec<Event>) {
             self.time += 0.05;
             let screen_rect = Some(egui::Rect::from_min_size(Pos2::ZERO, vec2(1400.0, 1000.0)));
             let mut raw = egui::RawInput { screen_rect, events, time: Some(self.time), focused: true, ..Default::default() };
@@ -58,7 +59,7 @@ mod tests {
             out.textures_delta.clear();
         }
 
-        fn press(&mut self, key: Key) {
+        pub fn press(&mut self, key: Key) {
             let ev = |pressed| Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE };
             let mut events = vec![ev(true)];
             if key.name().len() == 1 {
@@ -68,11 +69,11 @@ mod tests {
             self.frame(vec![ev(false)]);
         }
 
-        fn button(&mut self, pos: Pos2, pressed: bool) {
+        pub fn button(&mut self, pos: Pos2, pressed: bool) {
             self.frame(vec![Event::PointerMoved(pos), Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE }]);
         }
 
-        fn click(&mut self, pos: Pos2) {
+        pub fn click(&mut self, pos: Pos2) {
             self.frame(vec![Event::PointerMoved(pos)]);
             self.button(pos, true);
             self.button(pos, false);
@@ -91,7 +92,7 @@ mod tests {
         }
 
         /// Click into a text field of Properties and type.
-        fn edit(&mut self, text: &str) {
+        pub fn edit(&mut self, text: &str) {
             let right = docking::uncovered().unwrap().right();
             for y in (120..900).step_by(12) {
                 self.click(pos2(right + 180.0, y as f32));
