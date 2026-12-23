@@ -500,6 +500,24 @@ fn an_old_room_line_is_read_as_a_room_rule() {
     assert_eq!(crate::rooms::rooms(&parse_board(&text, "new.ccpcb").unwrap()), crate::rooms::rooms(&board));
 }
 
+/// Rule names are unique, and an older board could have a room called what a rule or another room
+/// is: it is kept under a free name, and still holds the class it was named after.
+#[test]
+fn an_old_room_named_like_a_rule_is_kept_under_a_free_name() {
+    let mut b = pcb::Board::default();
+    b.rules.push(pcb::Rule::new(pcb::RuleKind::Width, "Power", 1));
+    let room = |id: u32, name: &str, x: i64| format!(r#"{{"room":{{"id":{id},"name":"{name}","bottom":false,"outline":[{{"x":{x},"y":0}},{{"x":5080000,"y":0}},{{"x":5080000,"y":2540000}}]}}}}"#) + "\n";
+    let old = board_text(&b).unwrap() + &room(7, "Power", 0) + &room(8, "Power 2", 254) + &room(9, "Power", 508);
+    let board = parse_board(&old, "old.ccpcb").unwrap();
+    let at = |x| vec![pt(x, 0), pt(5_080_000, 0), pt(5_080_000, 2_540_000)];
+    let kept = [("Power 3".to_string(), at(0)), ("Power 2".to_string(), at(254)), ("Power 4".to_string(), at(508))];
+    assert_eq!(crate::rooms::rooms(&board), kept);
+    assert_eq!(board.rules.iter().map(|r| r.scope1()).collect::<Vec<_>>()[1..], ["InComponentClass('Power')", "InComponentClass('Power 2')", "InComponentClass('Power')"]);
+    let renamed = |i: usize| board.rules[i].get("COMMENT").is_some_and(|c| c.contains("called Power until"));
+    assert_eq!([renamed(1), renamed(2), renamed(3)], [true, false, true]);
+    assert_eq!(crate::rooms::rooms(&parse_board(&board_text(&board).unwrap(), "new.ccpcb").unwrap()), kept, "saved and opened again");
+}
+
 /// Component classes are one line each after the net classes, written only when the board has
 /// some, so a board without them saves exactly as it did before they existed (and such a file
 /// still opens); saving twice gives the same bytes, and changing one class changes one line.
