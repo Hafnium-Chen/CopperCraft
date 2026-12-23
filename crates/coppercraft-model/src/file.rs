@@ -199,6 +199,7 @@ enum BoardLine {
     Cutout(Vec<pcb::Edge>),
     Net(pcb::Net),
     Class(pcb::NetClass),
+    ComponentClass(pcb::ComponentClass),
     Pair(pcb::DiffPair),
     Options(pcb::BoardOptions),
     Rule(pcb::Rule),
@@ -276,6 +277,9 @@ fn board_text(board: &pcb::Board) -> Result<String, Error> {
     }
     for c in &board.classes {
         doc.line("class", c)?;
+    }
+    for c in &board.component_classes {
+        doc.line("component_class", c)?;
     }
     for d in &board.pairs {
         doc.line("pair", d)?;
@@ -569,6 +573,7 @@ fn parse_board(text: &str, path: &str) -> Result<pcb::Board, Error> {
             BoardLine::Cutout(v) => b.cutouts.push(v),
             BoardLine::Net(v) => b.nets.push(v),
             BoardLine::Class(v) => b.classes.push(v),
+            BoardLine::ComponentClass(v) => b.component_classes.push(v),
             BoardLine::Pair(v) => b.pairs.push(v),
             BoardLine::Options(v) => b.options = Some(v),
             BoardLine::Rule(v) => b.rules.push(v),

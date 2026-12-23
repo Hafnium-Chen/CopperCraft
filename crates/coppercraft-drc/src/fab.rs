@@ -97,7 +97,7 @@ impl Ctx<'_> {
             .iter()
             .filter_map(|c| {
                 let ring = courtyard(c)?;
-                let info = Info { kind: ObjectKind::Component, net: None, classes: vec![], component: Some(c.designator.clone()), footprint: Some(c.footprint.name.clone()), layer: Some(if c.placement.mirror { "Bottom Layer" } else { "Top Layer" }.into()), polygon: None, name: None, hole: None };
+                let info = Info::part(board, c);
                 Some((usize::from(c.placement.mirror), Geo::polygon(vec![ring]), info))
             })
             .collect();
