@@ -263,7 +263,7 @@ fn run(mut args: Vec<String>) -> Result<(), String> {
             let mut s = coppercraft_engine::session();
             let r = s.run("library.import.kicad", params).map_err(|e| e.to_string())?;
             for w in r["warnings"].as_array().into_iter().flatten() {
-                eprintln!("warning: {}", w);
+                eprintln!("warning: {}", w.as_str().unwrap_or_default());
             }
             eprintln!("{} parts imported, {} skipped", r["imported"], r["skipped_count"]);
             for k in r["skipped"].as_array().into_iter().flatten() {

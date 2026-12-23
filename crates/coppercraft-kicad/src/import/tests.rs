@@ -436,7 +436,7 @@ fn footprint_rule_areas_become_keepouts_and_cutouts() {
         _ => None,
     }).collect();
     assert_eq!(areas, [(Layer::KeepOut, RegionKind::KeepOut), (Layer::Copper(0), RegionKind::Cutout), (Layer::KeepOut, RegionKind::KeepOut)]);
-    for what in ["keeps out tracks was imported as a keepout for all copper", "not on the front copper was left out", "keeps out only vias, pads or footprints was dropped", "a copper zone in the footprint was dropped"] {
+    for what in ["keeps out tracks was imported as a keepout for all copper", "not on the front copper was dropped", "keeps out only vias, pads or footprints was dropped", "a copper zone in the footprint was dropped"] {
         assert_eq!(p.warnings.iter().filter(|w| w.contains(what)).count(), 1, "{what}: {:?}", p.warnings);
     }
     assert_eq!(p.warnings.len(), 4, "{:?}", p.warnings);

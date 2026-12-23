@@ -425,7 +425,7 @@ fn rule_area(c: &Node, ids: &mut Ids, items: &mut Vec<Item>, warnings: &mut Vec<
         (true, false) => Layer::Copper(0),
         // As for a pad on the back only: no footprint layer is the bottom of every board.
         _ => {
-            warnings.push("a rule area that is not on the front copper was left out; draw it in the footprint editor on your board's layer".into());
+            warnings.push("a rule area that is not on the front copper was dropped; draw it in the footprint editor on your board's layer".into());
             return;
         }
     };

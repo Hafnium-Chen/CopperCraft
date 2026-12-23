@@ -251,7 +251,7 @@ fn entries(dir: &std::path::Path, ext: &str) -> Vec<std::path::PathBuf> {
     v
 }
 
-cmd!(LIB_IMPORT_KICAD, "library.import.kicad", "Import KiCad Library", "Turn KiCad symbol libraries (`symbols`: a `.kicad_sym` file, a list of them, or a folder of them such as KiCad's SharedSupport/symbols) and footprint libraries (`footprints`: `.pretty` folders, or a folder of them such as SharedSupport/footprints) into parts, added to the library file `out` (a .cclib; default: the project's own library, where library.search finds them). Each symbol is paired with the footprint named in its Footprint property; for symbols that name none (Device:R) pass `footprint`, such as \"R_0603_1608Metric\". Multi-unit symbols, pin types, graphics, every pad shape (roundrect and custom too), courtyard, silk, fab and the 3D model reference come across. `only` limits it to named symbols. Parts come in Unverified with their source recorded; check them against the datasheet before library.verify. Power symbols and symbols with no usable footprint are listed in `skipped` with the reason. To bind one symbol to one chosen footprint use part.create.", edits: false,
+cmd!(LIB_IMPORT_KICAD, "library.import.kicad", "Import KiCad Library", "Turn KiCad symbol libraries (`symbols`: a `.kicad_sym` file, a list of them, or a folder of them such as KiCad's SharedSupport/symbols) and footprint libraries (`footprints`: `.pretty` folders, or a folder of them such as SharedSupport/footprints) into parts, added to the library file `out` (a .cclib; default: the project's own library, where library.search finds them). Each symbol is paired with the footprint named in its Footprint property; for symbols that name none (Device:R) pass `footprint`, such as \"R_0603_1608Metric\". Multi-unit symbols, pin types, graphics, every pad shape (roundrect and custom too), courtyard, silk, fab and the 3D model reference come across. `only` limits it to named symbols. Parts come in Unverified with their source recorded; check them against the datasheet before library.verify. Power symbols and symbols with no usable footprint are listed in `skipped` with the reason. `warnings` names each part and what of its KiCad files has no equivalent here (the first 100; `warnings_count` is how many there are). To bind one symbol to one chosen footprint use part.create.", edits: false,
     example: json!({"symbols": "/path/to/Device.kicad_sym", "footprints": ["/path/to/Resistor_SMD.pretty"], "only": ["R"], "footprint": "R_0603_1608Metric"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -289,8 +289,8 @@ cmd!(LIB_IMPORT_KICAD, "library.import.kicad", "Import KiCad Library", "Turn KiC
             return Err(Error::Refused("no .kicad_sym files found in `symbols`".into()));
         }
         let opts = coppercraft_kicad::import::Options { only: a.only, footprint: a.footprint };
-        let (mut parts, mut ids, mut warned, mut skipped) = (vec![], vec![], serde_json::Map::new(), vec![]);
-        let mut skipped_count = 0;
+        let (mut parts, mut ids, mut warned, mut skipped) = (vec![], vec![], vec![], vec![]);
+        let (mut skipped_count, mut warnings_count) = (0, 0);
         for f in &files {
             let report = coppercraft_kicad::import::import(f, &dirs, &opts).map_err(Error::Refused)?;
             skipped_count += report.skipped.len();
@@ -298,14 +298,13 @@ cmd!(LIB_IMPORT_KICAD, "library.import.kicad", "Import KiCad Library", "Turn KiC
             skipped.extend(report.skipped.iter().take(100usize.saturating_sub(skipped.len())).map(|(n, why)| json!({"symbol": if files.len() > 1 { format!("{lib}:{n}") } else { n.clone() }, "reason": why})));
             for imp in report.parts {
                 ids.push(imp.part.id.clone());
-                if !imp.warnings.is_empty() && warned.len() < 20 {
-                    warned.insert(imp.part.id.clone(), json!(imp.warnings));
-                }
+                warnings_count += imp.warnings.len();
+                warned.extend(imp.warnings.iter().take(100usize.saturating_sub(warned.len())).map(|w| format!("{}: {w}", imp.part.id)));
                 parts.push(imp.part);
             }
         }
         let file = store_import(s, a.out.as_deref(), parts)?;
-        Ok(json!({"imported": ids.len(), "ids": ids, "out": file, "libraries": files.len(), "skipped": skipped, "skipped_count": skipped_count, "warnings": warned,
+        Ok(json!({"imported": ids.len(), "ids": ids, "out": file, "libraries": files.len(), "skipped": skipped, "skipped_count": skipped_count, "warnings": warned, "warnings_count": warnings_count,
             "next": "library.search {\"query\": ...} finds them; sch.place.part {\"part\": id}. They are Unverified until library.verify."}))
     });
 
@@ -925,12 +924,14 @@ mod tests {
         let pretty = dir.join("Fix.pretty");
         std::fs::create_dir_all(&pretty).unwrap();
         std::fs::write(dir.join("Fix.kicad_sym"), "(kicad_symbol_lib (symbol \"R\" (property \"Reference\" \"R\") (property \"Value\" \"R\") (property \"Footprint\" \"Fix:RES\") (symbol \"R_1_1\" (pin passive line (at 0 3.81 270) (length 1.27) (name \"~\") (number \"1\")) (pin passive line (at 0 -3.81 90) (length 1.27) (name \"~\") (number \"2\")))) (symbol \"X\" (property \"Reference\" \"U\") (symbol \"X_1_1\" (pin input line (at 0 0 0) (length 1) (name \"A\") (number \"1\")))))").unwrap();
-        std::fs::write(pretty.join("RES.kicad_mod"), "(footprint \"RES\" (pad \"1\" smd rect (at -0.8 0) (size 0.9 0.9) (layers \"F.Cu\")) (pad \"2\" smd rect (at 0.8 0) (size 0.9 0.9) (layers \"F.Cu\")))").unwrap();
+        std::fs::write(pretty.join("RES.kicad_mod"), "(footprint \"RES\" (clearance 0.3) (pad \"1\" smd rect (at -0.8 0) (size 0.9 0.9) (layers \"F.Cu\")) (pad \"2\" smd rect (at 0.8 0) (size 0.9 0.9) (layers \"F.Cu\")))").unwrap();
         let mut s = crate::session();
         let out = dir.join("out.cclib");
         let r = s.run("library.import.kicad", json!({"symbols": dir.join("Fix.kicad_sym"), "footprints": pretty, "out": out})).unwrap();
         assert_eq!(r["imported"], 1, "{r}");
         assert_eq!(r["skipped"][0]["symbol"], "X");
+        let w: Vec<&str> = r["warnings"].as_array().unwrap().iter().filter_map(|w| w.as_str()).collect();
+        assert!(w.len() == 1 && w[0].starts_with("Fix_R: ") && w[0].contains("own clearance") && r["warnings_count"] == 1, "{r}");
         let part = coppercraft_parts::cclib::load(&out).unwrap().into_iter().find(|p| p.id == "Fix_R").unwrap();
         assert_eq!(part.trust(), coppercraft_parts::Trust::Unverified);
         assert_eq!(part.source, "imported from KiCad Fix:R");
