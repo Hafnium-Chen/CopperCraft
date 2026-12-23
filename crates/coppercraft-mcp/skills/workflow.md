@@ -49,6 +49,10 @@ A project imported by an older version keeps the pin's own name: import it again
    `sch.place.wire` draws a polyline; put a `sch.place.manual_junction` where a wire tees into another.
    A net label names the net at a wire or pin end: `sch.place.net_label {"sheet": 0, "at": [...], "text": "SDA", "angle": 180}`;
    `angle` points it away from that end (0 for a pin on a part's right side, 180 for the left; it still reads left to right).
+   Overbars (active low) work in net labels, ports, power ports, sheet entries and pin names: `~{FAULT}_OUT` bars a part, a leading
+   `~FAULT` the whole name, and Altium's `F\A\U\L\T\_OUT` (a backslash after each letter) or `/F/A/U/L/T_OUT` (a slash before each,
+   from the start of the name, two or more) a letter at a time. `/RESET`, `I/O`, `R/W` and `A/B/C` are plain names. Nets join by the
+   name as typed: `~{FAULT}` and `F\A\U\L\T\` are two nets, so use one spelling for a net.
    Check with `design.netlist {}`. A pin left open on purpose (USB D+/D-, SBU, an NC pin) gets
    `sch.place.no_erc {"pin": "J1.A8"}` (a USB-C SBU1); then `sch.erc {}` must return `count: 0` (it reports unnumbered or
    repeated designators, open pins, single-pin nets and undriven power, each with a `fix`).
