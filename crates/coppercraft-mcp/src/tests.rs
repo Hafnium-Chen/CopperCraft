@@ -89,7 +89,7 @@ fn a_script_reply_lists_what_its_check_steps_found() {
     ]);
     let r = rpc(&mut s, 1, "tools/call", json!({"name": "run_script", "arguments": {"steps": steps}}));
     assert_ne!(r["isError"], true, "{r}");
-    let reply: Value = serde_json::from_str(text(&r).as_str().unwrap()).unwrap();
+    let reply = text(&r);
     let checks = reply["checks"].as_array().unwrap();
     assert_eq!(checks.len(), 1, "{checks:?}");
     assert_eq!((&checks[0]["step"], &checks[0]["command"]), (&json!(6), &json!("pcb.drc")), "{checks:?}");
