@@ -26,6 +26,19 @@ fn repo(s: &Session) -> Result<coppercraft_vcs::Repo> {
     coppercraft_vcs::open(&project_file(s)?).map_err(refused)
 }
 
+/// Save the parts and footprints open with edits; one that cannot be saved is named, and nothing is `done`.
+fn save_parts(s: &mut Session, done: &str, again: &str) -> Result<Vec<String>> {
+    super::part::save_open(s).map_err(|e| Error::Refused(format!("nothing was {done}, as an open part or footprint could not be saved: {e}. Mend it, or drop its edits with part.close {{\"part\": its name}}, then {again} again")))
+}
+
+/// Whether the design differs from its files. `dirty` alone does not say: edits to open parts set it too.
+fn design_unsaved(s: &Session, file: &Path) -> bool {
+    s.dirty && !coppercraft_model::file::open(file).is_ok_and(|mut p| {
+        coppercraft_connect::variants::load(&mut p);
+        p == s.project
+    })
+}
+
 /// A later save, perhaps in a clone or by a project older than the merge driver: set the driver up
 /// in the repository's own git folder, so no file changes. Best effort: the save itself went
 /// through, and vcs.commit and vcs.pull do this again and report what is wrong.
@@ -77,7 +90,7 @@ cmd!(VCS_COMMIT, "vcs.commit", "Save Revision", "Save the parts and footprints o
         }
         project_file(s)?;
         // The parts first, as the project then lists a library they make.
-        let parts = super::part::save_open(s).map_err(|e| Error::Refused(format!("nothing was committed, as an open part or footprint could not be saved: {e}. Mend it, or drop its edits with part.close {{\"part\": its name}}, then commit again")))?;
+        let parts = save_parts(s, "committed", "commit")?;
         s.run("project.save", json!({}))?;
         let mut r = repo(s)?;
         r.install_merge_driver().map_err(refused)?;
@@ -215,7 +228,7 @@ fn release_job(s: &Session, job: Option<PathBuf>) -> Result<Option<PathBuf>> {
     }
 }
 
-cmd!(VCS_RELEASE, "vcs.release", "Release", "Make a numbered release for the fab: checks that every edit is saved and committed and that design.check says ready, runs the project's output job (its only .ccoutjob, `job`, or the default fab set) into Project Outputs/<name>/, saves those outputs as a revision and tags it release/<name>. `notes` go in the revision message. A refused release changes nothing.", edits: false, effect: Files,
+cmd!(VCS_RELEASE, "vcs.release", "Release", "Make a numbered release for the fab: checks that the design is saved and committed, saves the parts and footprints open with edits (`parts_saved`; one that cannot be saved stops the release and is named), checks that design.check says ready, runs the project's output job (its only .ccoutjob, `job`, or the default fab set) into Project Outputs/<name>/, saves those outputs and parts as a revision and tags it release/<name>. `notes` go in the revision message. A refused release commits and tags nothing.", edits: false, effect: Files,
     example: json!({"name": "v1.0", "notes": "First boards for JLCPCB"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -226,7 +239,7 @@ cmd!(VCS_RELEASE, "vcs.release", "Release", "Make a numbered release for the fab
             return Err(Error::Refused(format!("release name `{name}` should start with a letter or digit and use only letters, digits, `.`, `-` and `_` (for example v1.0)")));
         }
         let mut r = repo(s)?;
-        if s.dirty {
+        if design_unsaved(s, &project_file(s)?) {
             return Err(Error::Refused("there are unsaved edits; save and commit them first (vcs.commit), so the release is exactly what is in the revision".into()));
         }
         let changed = r.status().map_err(refused)?;
@@ -238,16 +251,21 @@ cmd!(VCS_RELEASE, "vcs.release", "Release", "Make a numbered release for the fab
         if r.tags(&tag).map_err(refused)?.iter().any(|(t, _)| *t == tag) {
             return Err(Error::Refused(format!("there is already a release {name}; pick another name (vcs.releases lists them)")));
         }
-        let check = s.run("design.check", json!({"board": a.board}))?;
-        if check["ready"] != json!(true) {
-            let failing: Vec<String> = check["checks"].as_array().into_iter().flatten().filter(|c| c["blocking"] == json!(true) && c["ok"] != json!(true)).map(|c| format!("{} ({})", c["name"].as_str().unwrap_or("?"), c["fix"].as_str().unwrap_or(""))).collect();
-            return Err(Error::Refused(format!("design.check is not ready, so nothing was released: {}", failing.join("; "))));
-        }
         let dir = release_dir(s, name)?;
         if dir.exists() {
             return Err(Error::Refused(format!("{} already exists; delete that folder or pick another release name", dir.display())));
         }
         let job = release_job(s, a.job)?;
+        // Before the check, which reads the libraries. The release's own revision holds these edits.
+        let parts = save_parts(s, "released", "release")?;
+        if s.dirty || !parts.is_empty() {
+            s.run("project.save", json!({}))?;
+        }
+        let check = s.run("design.check", json!({"board": a.board}))?;
+        if check["ready"] != json!(true) {
+            let failing: Vec<String> = check["checks"].as_array().into_iter().flatten().filter(|c| c["blocking"] == json!(true) && c["ok"] != json!(true)).map(|c| format!("{} ({})", c["name"].as_str().unwrap_or("?"), c["fix"].as_str().unwrap_or(""))).collect();
+            return Err(Error::Refused(format!("design.check is not ready, so nothing was released: {}", failing.join("; "))));
+        }
         let mut params = json!({"board": a.board, "dir": dir});
         if let Some(j) = &job { params["job"] = json!(j) }
         let ran = s.run("outjob.run", params).inspect_err(|_| { let _ = std::fs::remove_dir_all(&dir); })?;
@@ -258,7 +276,7 @@ cmd!(VCS_RELEASE, "vcs.release", "Release", "Make a numbered release for the fab
         };
         let c = r.commit_including(&message, &[&rel]).map_err(|e| { let _ = std::fs::remove_dir_all(&dir); refused(e) })?;
         r.tag(&tag, Some(&c.id)).map_err(refused)?;
-        Ok(json!({"name": name, "tag": tag, "id": c.id, "short": c.short, "dir": dir, "job": job, "files": c.files.len(), "warnings": ran["warnings"]}))
+        Ok(json!({"name": name, "tag": tag, "id": c.id, "short": c.short, "dir": dir, "job": job, "files": c.files.len(), "parts_saved": parts, "warnings": ran["warnings"]}))
     });
 
 cmd!(VCS_RELEASES, "vcs.releases", "Releases", "Every release made with vcs.release, newest first: its name, tag, revision, date, notes and the folder its outputs are in (`exists` is false when that folder was deleted; its files are still in the tagged revision).", edits: false, effect: Reads,

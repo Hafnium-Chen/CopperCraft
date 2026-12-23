@@ -591,7 +591,8 @@ A project imported by an older version keeps the pin's own name: import it again
     `vcs.pull {"prefer": "ours"}` (keep yours) or `{"prefer": "theirs"}` (take the remote's), then push.
     An Untitled project takes its name from the file or folder it is first saved to.
     Releasing for the fab: `vcs.release {"name": "v1.0", "notes": "first order"}` once everything is committed and
-    `design.check` is ready (otherwise it refuses and says what to fix). It runs the project's output job (its only
+    `design.check` is ready (otherwise it refuses and says what to fix). Open part and footprint edits are saved first and
+    go in the release (`parts_saved`; one that cannot be saved stops it and is named). It runs the project's output job (its only
     .ccoutjob, `job`, or the default set) into `Project Outputs/v1.0/`, commits those files (later revisions keep
     them) and tags the revision `release/v1.0`. `vcs.releases {}` lists them with their folders. In the app:
     Project > Version Control > Release, or Storage Manager > Releases.
