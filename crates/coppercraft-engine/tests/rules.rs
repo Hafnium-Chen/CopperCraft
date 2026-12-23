@@ -10,7 +10,7 @@ use std::path::PathBuf;
 /// A board with Altium's default rules and three parallel tracks 0.3 mm apart (edge to edge):
 /// PWR, SIG and VBAT, with PWR and VBAT in net class Power.
 fn session() -> Session {
-    let mut s = Session::default();
+    let mut s = coppercraft_engine::session();
     s.run("pcb.board.add", json!({"name": "T"})).unwrap();
     let ids: Vec<_> = (0..3).map(|_| s.project.new_id()).collect();
     let b = &mut s.project.boards[0];
@@ -187,7 +187,7 @@ fn rules_save_with_the_board() {
     let dir = scratch("save");
     let path = dir.join("T.ccprj");
     s.run("project.save", json!({"path": path})).unwrap();
-    let mut t = Session::default();
+    let mut t = coppercraft_engine::session();
     t.run("project.open", json!({"path": path})).unwrap();
     assert_eq!(t.project.boards[0].rules, s.project.boards[0].rules);
     let _: Value = t.run("rules.list", json!({})).unwrap();

@@ -2,7 +2,7 @@ use super::*;
 use std::io::Read;
 
 fn led_project() -> coppercraft_model::Project {
-    let mut s = coppercraft_engine::Session::default();
+    let mut s = coppercraft_engine::session();
     s.run_script(&serde_json::from_str(include_str!("../../../examples/led-board/design.json")).unwrap()).unwrap();
     s.project
 }
@@ -223,7 +223,7 @@ fn boardless_bom_resolves_a_renamed_value_with_variant_overrides() {
     use coppercraft_model::{Param, Variant};
     use serde_json::json;
 
-    let mut s = coppercraft_engine::Session::default();
+    let mut s = coppercraft_engine::session();
     s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
     s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": [0, 0], "designator": "R1", "value": "10k"})).unwrap();
     s.run("sch.parameters.rename_column", json!({"name": "Value", "to": "Nominal"})).unwrap();
@@ -246,7 +246,7 @@ fn a_no_bom_part_is_left_out_of_the_bom_and_stays_in_pick_and_place() {
     use coppercraft_model::sch::{Kind as Item, PartType};
     use serde_json::json;
 
-    let mut s = coppercraft_engine::Session::default();
+    let mut s = coppercraft_engine::session();
     s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
     for (d, y) in [("R1", "1000mil"), ("R2", "2000mil")] {
         s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["1000mil", y], "designator": d, "value": "10k"})).unwrap();
@@ -422,7 +422,7 @@ fn gerber_settings_leave_out_layers() {
 #[test]
 fn hierarchical_schematic_pdf_numbers_sheets_in_hierarchy_order() {
     use serde_json::json;
-    let mut s = coppercraft_engine::Session::default();
+    let mut s = coppercraft_engine::session();
     s.run("project.new", json!({"name": "H"})).unwrap();
     for name in ["Power", "Top", "Mcu"] {
         s.run("sch.sheet.add", json!({"name": name, "template": "CopperCraft"})).unwrap();
@@ -584,7 +584,7 @@ fn legacy_schematic_output_loads_with_hover_notes_disabled() {
 
 #[test]
 fn schematic_pdf_uses_the_face_recorded_on_text() {
-    let mut session = coppercraft_engine::Session::default();
+    let mut session = coppercraft_engine::session();
     session.run("sch.sheet.add", serde_json::json!({"name": "Named faces"})).unwrap();
     session.run("sch.place.text", serde_json::json!({
         "sheet": 0, "at": ["1000mil", "2000mil"], "text": "Measured 10 kΩ\nAt 25°C",
@@ -654,7 +654,7 @@ fn schematic_pdf_page_setup_sets_paper_orientation_margins_and_colour() {
 #[test]
 fn the_bom_writes_tab_separated_text_and_html() {
     use serde_json::json;
-    let mut s = coppercraft_engine::Session::default();
+    let mut s = coppercraft_engine::session();
     s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
     s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": [0, 0], "designator": "R1", "value": "10k"})).unwrap();
     for (format, needle) in [(BomFormat::Tsv, "R1\t10k"), (BomFormat::Html, "<td>R1</td><td>10k</td>")] {
@@ -736,7 +736,7 @@ fn ipc2581_of_a_v_scored_panel_says_to_send_the_score_gerber() {
 
 #[test]
 fn the_schematic_pdf_crosses_out_dnp_parts_and_names_the_channel_of_a_repeated_one() {
-    let mut s = coppercraft_engine::Session::default();
+    let mut s = coppercraft_engine::session();
     for (id, p) in [
         ("sch.sheet.add", serde_json::json!({"name": "Main"})),
         ("sch.sheet.add", serde_json::json!({"name": "Channel"})),
@@ -774,7 +774,7 @@ fn the_schematic_pdf_crosses_out_dnp_parts_and_names_the_channel_of_a_repeated_o
 #[test]
 fn a_bom_without_a_board_gives_an_alternate_part_only_its_own_order_numbers() {
     use serde_json::json;
-    let mut s = coppercraft_engine::Session::default();
+    let mut s = coppercraft_engine::session();
     s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
     s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": [0, 0], "designator": "R1", "value": "10k"})).unwrap();
     s.run("sch.set_param", json!({"designator": "R1", "name": "MPN", "value": "OWN-1"})).unwrap();
@@ -797,7 +797,7 @@ fn a_bom_without_a_board_gives_an_alternate_part_only_its_own_order_numbers() {
 #[test]
 fn a_part_with_only_a_comment_shows_it_with_and_without_a_board() {
     use serde_json::json;
-    let mut s = coppercraft_engine::Session::default();
+    let mut s = coppercraft_engine::session();
     s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
     for (i, d) in ["R1", "R2", "R3", "R4"].iter().enumerate() {
         s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": [format!("{i}000mil"), 0], "designator": d, "value": "1k"})).unwrap();

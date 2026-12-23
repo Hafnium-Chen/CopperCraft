@@ -356,7 +356,7 @@ mod tests {
     use serde_json::{Value, json};
 
     fn board() -> Session {
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("pcb.board.add", json!({"name": "B"})).unwrap();
         s
     }

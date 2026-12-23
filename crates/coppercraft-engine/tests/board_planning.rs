@@ -9,7 +9,7 @@ fn mm(v: i64) -> i64 {
 }
 
 fn session() -> Session {
-    let mut s = Session::default();
+    let mut s = coppercraft_engine::session();
     s.run("project.new", json!({"name": "Plan"})).unwrap();
     s.run("pcb.board.add", json!({"name": "PCB1"})).unwrap();
     s

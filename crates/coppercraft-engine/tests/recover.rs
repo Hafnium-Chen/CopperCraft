@@ -1,6 +1,6 @@
 //! Autosave and crash recovery on the LED example.
 
-use coppercraft_engine::{Session, autosave};
+use coppercraft_engine::autosave;
 use serde_json::{Value, json};
 
 #[test]
@@ -10,7 +10,7 @@ fn autosave_is_offered_back_after_a_crash() {
     std::fs::create_dir_all(&dir).unwrap();
     let file = dir.join("LED Board.ccprj");
     let script: Value = serde_json::from_str(include_str!("../../../examples/led-board/design.json")).unwrap();
-    let mut s = Session::default();
+    let mut s = coppercraft_engine::session();
     s.run_script(&script).unwrap();
     s.run("project.save", json!({"path": file})).unwrap();
     assert!(std::fs::read_to_string(dir.join(".gitignore")).unwrap().contains(".coppercraft/"));
@@ -33,7 +33,7 @@ fn autosave_is_offered_back_after_a_crash() {
     assert!(!seen.is_empty() && seen.iter().all(|f| !f.path.starts_with(".coppercraft")), "git does not see the autosave: {seen:?}");
 
     // "Crash": a new session opens the project and is told about the autosave.
-    let mut again = Session::default();
+    let mut again = coppercraft_engine::session();
     let opened = again.run("project.open", json!({"path": file})).unwrap();
     assert!(opened["recovery"]["autosave"].is_string(), "{opened}");
     again.run("project.recover", json!({})).unwrap();

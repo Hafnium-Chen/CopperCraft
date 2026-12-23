@@ -191,7 +191,6 @@ cmd!(PORT_XREF_REMOVE, "reports.port_cross_reference.remove_from_sheet", "Port C
 
 #[cfg(test)]
 mod tests {
-    use crate::Session;
     use serde_json::json;
 
     #[test]
@@ -200,7 +199,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("Device Sheets")).unwrap();
         // A device sheet with two ports.
-        let mut d = Session::default();
+        let mut d = crate::session();
         d.run("project.new", json!({"name": "Dev"})).unwrap();
         d.run("sch.sheet.add", json!({"name": "Regulator"})).unwrap();
         d.run("sch.place.port", json!({"sheet": 0, "at": ["1000mil", "3000mil"], "name": "VIN", "io": "input"})).unwrap();
@@ -208,7 +207,7 @@ mod tests {
         let dev = dir.join("Device Sheets").join("Regulator.ccsch");
         d.run("project.save", json!({"path": dev})).unwrap();
 
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("project.new", json!({"name": "Top"})).unwrap();
         s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
         s.run("project.save", json!({"path": dir.join("Top.ccprj")})).unwrap();

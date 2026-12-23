@@ -578,7 +578,7 @@ cmd!(LIB_UPDATE_FROM, "library.update_from", "Update From Library", "Bring the p
 mod tests {
     #[test]
     fn footprints_whose_names_make_one_file_name_keep_their_own_models() {
-        let base = crate::Session::default().library.get("RES-0603").expect("a built-in resistor").clone();
+        let base = crate::session().library.get("RES-0603").expect("a built-in resistor").clone();
         let mut parts: Vec<coppercraft_parts::Part> = ["A/B", "A:B", "A/B"].iter().map(|n| {
             let mut p = base.clone();
             p.footprint.name = n.to_string();
@@ -613,7 +613,7 @@ mod tests {
     #[test]
     fn symbol_only_parts_place_stay_off_the_board_and_are_flagged() {
         let d = dir("symonly");
-        let mut s = Session::default();
+        let mut s = crate::session();
         let mut p = s.library.get("RES-0603").unwrap().clone();
         (p.id, p.footprint, p.mpn) = ("NET-TIE".into(), Default::default(), String::new());
         assert!(p.symbol_only());
@@ -636,7 +636,7 @@ mod tests {
 
     #[test]
     fn search_filters_limits_and_flags_duplicates() {
-        let mut s = Session::default();
+        let mut s = crate::session();
         let all = s.run("library.search", json!({})).unwrap();
         assert_eq!(all.as_array().unwrap().len(), 25, "the default limit");
         assert!(all[0]["pins"].is_number(), "a count, not a pin dump");
@@ -659,7 +659,7 @@ mod tests {
     #[test]
     fn made_parts_place_wire_and_reach_the_board() {
         let d = dir("make");
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("project.new", json!({"name": "Mk"})).unwrap();
         let err = s.run("library.create_part", attiny()).unwrap_err().to_string();
         assert!(err.contains("save the project first"), "{err}");
@@ -686,7 +686,7 @@ mod tests {
         assert!(net_of("U1", "8").is_some() && net_of("U1", "8") == net_of("U2", "5"), "VCC joins VOUT");
         assert!(net_of("U1", "4").is_some() && net_of("U1", "4") == net_of("U2", "2"), "grounds join");
         // A new session in the same folder finds the parts again.
-        let mut t = Session::default();
+        let mut t = crate::session();
         t.run("project.open", json!({"path": d.join("mk.ccprj")})).unwrap();
         assert!(t.library.get("ATTINY85-20SU").is_some());
     }
@@ -696,7 +696,7 @@ mod tests {
     #[test]
     fn a_qfn_made_from_datasheet_numbers_places_on_the_board() {
         let d = dir("ipcqfn");
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("project.new", json!({"name": "Q"})).unwrap();
         s.run("project.save", json!({"path": d.join("q.ccprj")})).unwrap();
         let pins: String = (1..=36).map(|n| format!("{n}, P{n}, bidir\n")).collect();
@@ -726,7 +726,7 @@ mod tests {
     #[test]
     fn the_project_library_travels_with_the_project() {
         let d = dir("travel");
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("project.new", json!({"name": "T"})).unwrap();
         s.run("project.save", json!({"path": d.join("t.ccprj")})).unwrap();
         s.run("library.create_part", attiny()).unwrap();
@@ -747,7 +747,7 @@ mod tests {
         for f in std::fs::read_dir(&d).unwrap().map(|f| f.unwrap().path()).filter(|f| f.is_file()) {
             std::fs::copy(&f, e.join(f.file_name().unwrap())).unwrap();
         }
-        let mut t = Session::default();
+        let mut t = crate::session();
         t.run("project.open", json!({"path": e.join("t.ccprj")})).unwrap();
         assert_eq!(t.project_parts, vec!["ATTINY85-20SU".to_string()], "the built-in RES-0603 stays the built-in");
         let found = t.run("library.search", json!({"query": "attiny"})).unwrap();
@@ -763,7 +763,7 @@ mod tests {
     #[test]
     fn update_from_shows_the_difference_before_copying() {
         let d = dir("upd");
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("project.save", json!({"path": d.join("u.ccprj")})).unwrap();
         s.run("library.create_part", attiny()).unwrap();
         s.run("library.create_part", ap2112()).unwrap();
@@ -804,7 +804,7 @@ mod tests {
     #[test]
     fn mismatches_are_refused_with_the_fix() {
         let d = dir("bad");
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("project.save", json!({"path": d.join("x.ccprj")})).unwrap();
         let mut a = attiny();
         a["footprint"] = json!({"generator": "soic", "pins": 14});
@@ -816,7 +816,7 @@ mod tests {
 
     #[test]
     fn imports_a_pasted_pin_table_and_guesses_types() {
-        let mut s = Session::default();
+        let mut s = crate::session();
         let r = s.run("library.import_pins", json!({"csv": "Pin\tName\tType\n1\tVCC\n2\tSDA\tbidir\n3\tGND"})).unwrap();
         assert_eq!(r["count"], 3);
         assert_eq!(r["pins"][0]["type"], "power_in");
@@ -826,7 +826,7 @@ mod tests {
     #[test]
     fn exposed_pad_packages_get_an_ep_pin() {
         let d = dir("qfn");
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("project.save", json!({"path": d.join("q.ccprj")})).unwrap();
         let pins: Vec<_> = (1..=16).map(|i| json!({"number": i.to_string(), "name": if i == 1 { "VDD".to_string() } else { format!("P{i}") }, "type": if i == 1 { "power_in" } else { "bidir" }})).collect();
         let r = s.run("library.create_part", json!({"mpn": "QFN16-TEST", "pins": pins, "footprint": {"generator": "qfn", "pins": 16, "pitch": 0.5, "body": 3.0, "ep": [1.7, 1.7]}})).unwrap();
@@ -837,7 +837,7 @@ mod tests {
     #[test]
     fn builtin_ids_and_mpns_are_refused() {
         let d = dir("dup");
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("project.new", json!({"name": "Dup"})).unwrap();
         s.run("project.save", json!({"path": d.join("d.ccprj")})).unwrap();
         let e = s.run("library.create_part", json!({"mpn": "AP2112K-3.3TRG1", "prefix": "U", "pins_csv": "1,A,in\n2,B,in\n3,C,in\n4,D,in\n5,E,out", "footprint": {"generator": "sot23", "pins": 5}})).unwrap_err().to_string();
@@ -847,7 +847,7 @@ mod tests {
     #[test]
     fn verifying_needs_a_datasheet_and_reaches_placed_parts() {
         let d = dir("verify");
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("project.new", json!({"name": "V"})).unwrap();
         s.run("project.save", json!({"path": d.join("v.ccprj")})).unwrap();
         let mut no_ds = attiny();
@@ -876,7 +876,7 @@ mod tests {
     #[test]
     fn connect_detours_around_neighbouring_pins_and_erc_flags_wires_over_pins() {
         let d = dir("route");
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("project.new", json!({"name": "R"})).unwrap();
         s.run("project.save", json!({"path": d.join("r.ccprj")})).unwrap();
         s.run("library.create_part", attiny()).unwrap();
@@ -907,7 +907,7 @@ mod tests {
     /// A missing or non-Altium file is refused, naming it.
     #[test]
     fn library_import_altium_refuses_with_the_fix() {
-        let mut s = Session::default();
+        let mut s = crate::session();
         let e = s.run("library.import.altium", json!({"files": "/no/such/Parts.SchLib", "out": "x.cclib"})).unwrap_err().to_string();
         assert!(e.contains("no file at /no/such/Parts.SchLib"), "{e}");
         let f = std::env::temp_dir().join(format!("coppercraft-import-altium-{}.txt", std::process::id()));
@@ -925,7 +925,7 @@ mod tests {
         std::fs::create_dir_all(&pretty).unwrap();
         std::fs::write(dir.join("Fix.kicad_sym"), "(kicad_symbol_lib (symbol \"R\" (property \"Reference\" \"R\") (property \"Value\" \"R\") (property \"Footprint\" \"Fix:RES\") (symbol \"R_1_1\" (pin passive line (at 0 3.81 270) (length 1.27) (name \"~\") (number \"1\")) (pin passive line (at 0 -3.81 90) (length 1.27) (name \"~\") (number \"2\")))) (symbol \"X\" (property \"Reference\" \"U\") (symbol \"X_1_1\" (pin input line (at 0 0 0) (length 1) (name \"A\") (number \"1\")))))").unwrap();
         std::fs::write(pretty.join("RES.kicad_mod"), "(footprint \"RES\" (pad \"1\" smd rect (at -0.8 0) (size 0.9 0.9) (layers \"F.Cu\")) (pad \"2\" smd rect (at 0.8 0) (size 0.9 0.9) (layers \"F.Cu\")))").unwrap();
-        let mut s = Session::default();
+        let mut s = crate::session();
         let out = dir.join("out.cclib");
         let r = s.run("library.import.kicad", json!({"symbols": dir.join("Fix.kicad_sym"), "footprints": pretty, "out": out})).unwrap();
         assert_eq!(r["imported"], 1, "{r}");
@@ -959,7 +959,7 @@ mod tests {
         std::fs::create_dir_all(&fps).unwrap();
         std::fs::write(syms.join("Fix.kicad_sym"), SYM).unwrap();
         std::fs::write(fps.join("RES2.kicad_mod"), MOD).unwrap();
-        let mut s = Session::default();
+        let mut s = crate::session();
         // A symbol that names no footprint is skipped with the fix...
         let r = s.run("library.import.kicad", json!({"symbols": syms, "footprints": root.join("footprints"), "out": root.join("a.cclib")})).unwrap();
         assert_eq!(r["imported"], 0, "{r}");

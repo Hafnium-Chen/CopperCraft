@@ -317,7 +317,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("coppercraft-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
         s.run("pcb.board.add", json!({"name": "B"})).unwrap();
         s.run("project.save", json!({"path": dir.join("t.ccprj")})).unwrap();

@@ -20,7 +20,7 @@ fn status(rows: &Value, name: &str) -> String {
 /// Main has R2 wired to the entry SIG of a symbol for Child, where R1 is wired to the port SIG.
 /// The two sides then disagree in each way the preview reports.
 fn mismatched() -> (Session, u64) {
-    let mut s = Session::default();
+    let mut s = coppercraft_engine::session();
     s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
     s.run("sch.sheet.add", json!({"name": "Child"})).unwrap();
     s.run("sch.place.part", json!({"sheet": 1, "part": "RES-0603", "at": ["2000mil", "2000mil"], "designator": "R1"})).unwrap();
@@ -111,7 +111,7 @@ fn a_refused_action_changes_nothing() {
 
 /// Main with an empty symbol for Child; returns the session, the symbol id and Child's index.
 fn bare() -> (Session, u64, usize) {
-    let mut s = Session::default();
+    let mut s = coppercraft_engine::session();
     s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
     s.run("sch.sheet.add", json!({"name": "Child"})).unwrap();
     let id = s.run("sch.place.sheet_symbol", json!({"sheet": 0, "at": ["3000mil", "3000mil"], "child_sheet": "Child", "size": ["1000mil", "800mil"]})).unwrap()["id"].as_u64().unwrap();

@@ -143,7 +143,6 @@ cmd!(TO_PRIMITIVES, "pcb.design.board_shape.create_primitives_from_board_shape",
 
 #[cfg(test)]
 mod tests {
-    use crate::Session;
     use serde_json::json;
 
     fn ids(v: &serde_json::Value) -> Vec<u64> {
@@ -152,7 +151,7 @@ mod tests {
 
     #[test]
     fn outline_to_lines_and_back() {
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("pcb.board.add", json!({"name": "B"})).unwrap();
         s.run("pcb.outline.rect", json!({"a": [0, 0], "b": ["30mm", "20mm"], "corner_radius": "2mm"})).unwrap();
         let made = s.run("pcb.design.board_shape.create_primitives_from_board_shape", json!({})).unwrap();
@@ -183,7 +182,7 @@ mod tests {
 
     #[test]
     fn a_selected_square_of_tracks_becomes_the_outline() {
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("pcb.board.add", json!({"name": "B"})).unwrap();
         let mut ids = vec![];
         for (a, b) in [([0, 0], [10, 0]), ([10, 10], [10, 0]), ([10, 10], [0, 10]), ([0, 0], [0, 10])] {

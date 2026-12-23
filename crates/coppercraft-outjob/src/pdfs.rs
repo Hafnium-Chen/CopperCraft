@@ -1105,7 +1105,7 @@ mod tests {
     #[test]
     fn smart_pdf_places_notes_on_compiled_wires_and_pins() {
         use coppercraft_model::sch::Kind;
-        let mut session = coppercraft_engine::Session::default();
+        let mut session = coppercraft_engine::session();
         session.run_script(&serde_json::from_str(include_str!("../../../examples/led-board/design.json")).unwrap()).unwrap();
         let project = &session.project;
         let netlist = coppercraft_connect::netlist(project);

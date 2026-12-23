@@ -337,7 +337,7 @@ mod tests {
         s.dispatch("sch.design.synchronize_sheet_entries_and_ports");
         assert!(s.st.sheet_sync.is_some());
         // A fresh session can carry the same replacement count, so the shell clears it itself.
-        let mut fresh = coppercraft_engine::Session::default();
+        let mut fresh = coppercraft_engine::session();
         fresh.project = s.session.project.clone();
         s.replace_project_session(fresh);
         assert!(s.st.sheet_sync.is_none());

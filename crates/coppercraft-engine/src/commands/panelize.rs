@@ -750,7 +750,7 @@ mod tests {
     }
 
     fn led() -> Session {
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run_script(&serde_json::from_str(include_str!("../../../../examples/led-board/design.json")).unwrap()).unwrap();
         s
     }
@@ -772,7 +772,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("coppercraft-panel-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         s.run("project.save", json!({"path": dir.join("p.ccprj")})).unwrap();
-        let mut t = Session::default();
+        let mut t = crate::session();
         t.run("project.open", json!({"path": dir.join("p.ccprj")})).unwrap();
         assert_eq!(t.project.boards[pi].arrays.len(), 1);
         // Outputs: the PnP has one row per placed part per copy; the BOM counts them all.
@@ -812,7 +812,7 @@ mod tests {
 
     /// A 30 x 20 mm rectangular board with a track 0.2 mm in from its bottom edge.
     fn rect_board() -> Session {
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("pcb.board.add", json!({"name": "R"})).unwrap();
         s.run("pcb.outline.rect", json!({"a": [0, 0], "b": ["30mm", "20mm"]})).unwrap();
         s.run("pcb.place.line", json!({"board": 0, "layer": 0, "points": [["5mm", "0.3mm"], ["10mm", "0.3mm"]], "width": "0.2mm", "net": "A"})).unwrap();

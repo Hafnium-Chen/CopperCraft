@@ -183,7 +183,7 @@ mod tests {
 
     #[test]
     fn fan_out_component_covers_each_net_and_pad_by_name() {
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("pcb.board.add", json!({"name": "B"})).unwrap();
         s.run("pcb.outline.rect", json!({"a": [0, 0], "b": ["40mm", "40mm"]})).unwrap();
         s.run("pcb.place.footprint", json!({"part": "RES-0603", "at": ["20mm", "20mm"], "designator": "R1"})).unwrap();
@@ -210,7 +210,7 @@ mod tests {
     fn fan_out_gives_each_of_two_pads_with_one_name_its_own_via() {
         use coppercraft_model::pcb;
         for via_in_pad in [false, true] {
-            let mut s = Session::default();
+            let mut s = crate::session();
             s.run("pcb.board.add", json!({"name": "B"})).unwrap();
             s.run("pcb.outline.rect", json!({"a": [0, 0], "b": ["40mm", "40mm"]})).unwrap();
             s.run("pcb.place.footprint", json!({"part": "RES-0603", "at": ["20mm", "20mm"], "designator": "J1"})).unwrap();
@@ -240,7 +240,7 @@ mod tests {
     fn fanouts_on_the_usb_led_board_stay_drc_clean() {
         let script: Vec<serde_json::Value> = serde_json::from_str(include_str!("../../../../examples/usb_led_board.json")).unwrap();
         let upto = script.iter().position(|x| x["command"] == "pcb.place.line").unwrap();
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run_script(&json!(script[..upto])).unwrap();
         s.run("project.add_template", json!({"kind": "rules", "name": "JLCPCB 2-layer", "board": 0})).unwrap();
         let other = |s: &Session| {

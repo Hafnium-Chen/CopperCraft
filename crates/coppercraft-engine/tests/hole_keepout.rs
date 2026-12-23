@@ -1,6 +1,5 @@
 //! A drilled hole is in copper's way even where its pad does not cover it.
 
-use coppercraft_engine::Session;
 use coppercraft_model::geom::{mm, pt};
 use coppercraft_model::pcb::{self, Item, Layer, Net, NetId};
 use serde_json::json;
@@ -8,7 +7,7 @@ use serde_json::json;
 /// One 2 mm pad with a 1 mm hole on net A, edited by `edit`, and a net B track on the bottom
 /// layer `y` mm above its centre. Returns the DRC messages for copper too close.
 fn clashes(y: f64, edit: impl Fn(&mut pcb::Pad)) -> Vec<String> {
-    let mut s = Session::default();
+    let mut s = coppercraft_engine::session();
     s.run("pcb.board.add", json!({"name": "T"})).unwrap();
     s.project.boards[0].nets = ["A", "B"].iter().map(|n| Net { name: (*n).into() }).collect();
     s.run("pcb.place.pad", json!({"board": 0, "at": [0, 0], "net": "A", "size": ["2mm", "2mm"], "hole": "1mm"})).unwrap();

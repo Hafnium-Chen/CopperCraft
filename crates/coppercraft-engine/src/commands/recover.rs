@@ -31,7 +31,7 @@ cmd!(PROJECT_RECOVER, "project.recover", "Recover Autosave", "Get back unsaved w
 
 fn recover(s: &mut Session, autosave: &std::path::Path, path: Option<PathBuf>) -> crate::Result<()> {
     let p = coppercraft_model::file::open(autosave).map_err(|e| Error::Refused(format!("the autosave {} cannot be read ({e}); discard it with {{\"discard\": true}}", autosave.display())))?;
-    let saved = if s.document_baseline.is_some() {
+    let saved = if s.tracks_document_saves() {
         path.as_deref().and_then(|file| coppercraft_model::file::open(file).ok()).map(|mut p| {
             coppercraft_connect::variants::load(&mut p);
             p
@@ -53,14 +53,14 @@ mod tests {
     #[test]
     fn recovered_changes_are_compared_to_the_saved_file() {
         let dir = std::env::temp_dir().join(format!("cc-recovery-markers-{}", std::process::id()));
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("sch.sheet.add", json!({"name": "Top"})).unwrap();
         s.run("sch.sheet.add", json!({"name": "Other"})).unwrap();
         let saved = coppercraft_model::file::save(&s.project, &dir.join("saved/project.ccprj")).unwrap();
         s.run("sch.place.text", json!({"sheet": 1, "at": [0, 0], "text": "Unsaved"})).unwrap();
         let autosave = coppercraft_model::file::save(&s.project, &dir.join("scratch/autosave.ccprj")).unwrap();
 
-        let mut reopened = Session::default();
+        let mut reopened = crate::session();
         reopened.track_document_saves();
         recover(&mut reopened, &autosave, Some(saved)).unwrap();
         assert!(reopened.dirty);

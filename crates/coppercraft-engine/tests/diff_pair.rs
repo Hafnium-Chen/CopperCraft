@@ -35,7 +35,7 @@ fn part(s: &mut Session, des: &str, at: Point, size: (f64, f64), pads: &[(&str, 
 /// and U1 on the right (GND, D+, D-, GND facing left), with a GND pad in between. Rules for
 /// 0.5 mm pitch: 0.15 mm clearance, pair at 10 mil wide with a 0.15 mm gap.
 fn session() -> Session {
-    let mut s = Session::default();
+    let mut s = coppercraft_engine::session();
     s.run("pcb.board.add", json!({"name": "T"})).unwrap();
     let b = &mut s.project.boards[0];
     let c = [p(0.0, 0.0), p(30.0, 0.0), p(30.0, 20.0), p(0.0, 20.0)];
@@ -250,7 +250,7 @@ fn tunes_a_net_to_a_target_and_refuses_what_cannot_fit() {
 
 /// A USB-C-16P (J1) and a SOIC-8 (U2) with D+/D- between them, at 0.5 mm pitch rules.
 fn usb_c_session() -> Session {
-    let mut s = Session::default();
+    let mut s = coppercraft_engine::session();
     let steps = json!([
         ["sch.sheet.add", {"name": "Main"}],
         ["sch.place.part", {"sheet": 0, "part": "USB-C-16P", "at": ["1500mil", "2000mil"], "designator": "J1"}],

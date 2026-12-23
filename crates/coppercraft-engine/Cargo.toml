@@ -8,6 +8,8 @@ description = "Coppercraft's session: every change is a named command with JSON 
 autotests = false
 
 [dependencies]
+coppercraft-engine-core = { path = "../coppercraft-engine-core" }
+coppercraft-commands-reports = { path = "../coppercraft-commands-reports" }
 coppercraft-model = { path = "../coppercraft-model" }
 coppercraft-parts = { path = "../coppercraft-parts" }
 coppercraft-connect = { path = "../coppercraft-connect" }

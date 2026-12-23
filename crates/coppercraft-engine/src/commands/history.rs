@@ -33,12 +33,12 @@ cmd!(EDIT_HISTORY, "edit.history", "Undo History", "List the changes that can be
 
 #[cfg(test)]
 mod bounded_tests {
-    use crate::{Session, UNDO_LIMIT};
+    use crate::UNDO_LIMIT;
     use serde_json::json;
 
     #[test]
     fn long_scripts_keep_recent_undo_and_redo_without_retaining_every_snapshot() {
-        let mut session = Session::default();
+        let mut session = crate::session();
         let count = UNDO_LIMIT + 10;
         let commands: Vec<_> = (0..count).map(|i| json!({
             "command": "sch.sheet.add", "params": {"name": format!("Sheet {i}")}

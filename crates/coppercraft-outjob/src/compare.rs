@@ -674,7 +674,7 @@ mod tests {
     use super::*;
 
     fn led() -> (coppercraft_model::Project, std::path::PathBuf) {
-        let mut s = coppercraft_engine::Session::default();
+        let mut s = coppercraft_engine::session();
         s.run_script(&serde_json::from_str(include_str!("../../../examples/led-board/design.json")).unwrap()).unwrap();
         let d = std::env::temp_dir().join(format!("coppercraft-compare-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);

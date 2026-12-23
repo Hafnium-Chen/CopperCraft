@@ -157,7 +157,7 @@ mod tests {
 
     /// Parts A (0,1000) B (1000,1000) C (0,0) D (1000,0) mil, all `R?`, in that order on the sheet.
     fn grid() -> Session {
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("sch.sheet.add", json!({"name": "A"})).unwrap();
         for (x, y) in [(0, 1000), (1000, 1000), (0, 0), (1000, 0)] {
             s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": [format!("{x}mil"), format!("{y}mil")], "designator": "R?"})).unwrap();
@@ -216,7 +216,7 @@ mod tests {
             designator: d.into(), part, part_count: count, placement: Placement { at: pt(0, y), ..Default::default() }, symbol: Default::default(),
             lib_ref: lib.into(), description: String::new(), params: vec![], footprints: vec![], unique_id: String::new(), shown: None, attrs: Default::default(),
         });
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("sch.sheet.add", json!({"name": "A"})).unwrap();
         // Op-amp units A and B both say U1; two separate resistors both say R1; two other op-amps (same library part) clash on U2, each with its own A and B.
         for (d, lib, part, count, y) in [("U1", "OPA", 1, 2, 0), ("U1", "OPA", 2, 2, 10), ("R1", "RES", 1, 1, 20), ("R1", "RES", 1, 1, 30), ("U2", "OPA", 1, 2, 40), ("U2", "OPA", 2, 2, 50), ("U2", "OPA", 1, 2, 60), ("U2", "OPA", 2, 2, 70)] {

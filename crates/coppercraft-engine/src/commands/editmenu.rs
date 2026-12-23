@@ -172,7 +172,7 @@ mod tests {
 
     #[test]
     fn edit_menu_change_copy_labels_deselect_and_restack() {
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("sch.sheet.add", json!({"name": "A"})).unwrap();
         s.run("sch.sheet.add", json!({"name": "B"})).unwrap();
         let id = |v: serde_json::Value| v["id"].as_u64().unwrap();

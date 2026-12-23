@@ -104,7 +104,7 @@ mod tests {
     }
 
     fn setup() -> Session {
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("sch.sheet.add", json!({"name": "A"})).unwrap();
         // R1 twice (the upper one is first in reading order), an op-amp's two units, a lone C4, an unnumbered R?.
         for (d, lib, part, count, y) in [("R1", "RES", 1, 1, 0), ("R1", "RES", 1, 1, 10), ("U1", "OPA", 1, 2, 20), ("U1", "OPA", 2, 2, 30), ("C4", "CAP", 1, 1, 40), ("R?", "RES", 1, 1, 50)] {

@@ -186,7 +186,6 @@ cmd!(PASTE_ARRAY, "edit.paste_array", "Paste Array", "Paste the clipboard from e
 #[cfg(test)]
 mod tests {
     use super::{bump, paste_array_copies};
-    use crate::Session;
     use serde_json::json;
 
     #[test]
@@ -199,7 +198,7 @@ mod tests {
 
     #[test]
     fn oversized_arrays_are_refused_before_the_clipboard_is_read() {
-        let mut s = Session::default();
+        let mut s = crate::session();
         assert_eq!(paste_array_copies(50, 10), Some(500));
         for (rows, columns) in [(0, 2), (50, 11), (usize::MAX, 2)] {
             let error = s.run("edit.paste_array", json!({"clipboard": {}, "at": [0, 0], "count": rows, "columns": columns})).unwrap_err();
@@ -209,7 +208,7 @@ mod tests {
 
     #[test]
     fn array_positions_outside_the_coordinate_range_are_refused() {
-        let mut s = Session::default();
+        let mut s = crate::session();
         let error = s.run("edit.paste_array", json!({
             "clipboard": {"kind": "sheet", "at": [0, 0], "sheet_items": []},
             "at": [0, 0], "count": 1, "columns": 3, "column_step": [i64::MAX, 0]
@@ -219,7 +218,7 @@ mod tests {
 
     #[test]
     fn an_out_of_range_object_rolls_back_the_entire_array() {
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("sch.sheet.add", json!({"name": "A"})).unwrap();
         s.run("sch.place.net_label", json!({"sheet": 0, "at": ["1000mil", "1000mil"], "text": "TEST"})).unwrap();
         let before = s.project.clone();

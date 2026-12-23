@@ -5,7 +5,7 @@ use super::*;
 use coppercraft_gerber::read::{self, Kind, Side};
 
 fn led_project() -> coppercraft_model::Project {
-    let mut s = coppercraft_engine::Session::default();
+    let mut s = coppercraft_engine::session();
     s.run_script(&serde_json::from_str(include_str!("../../../examples/led-board/design.json")).unwrap()).unwrap();
     s.project
 }

@@ -287,7 +287,7 @@ mod tests {
     use serde_json::json;
 
     fn placed() -> Session {
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("sch.sheet.add", json!({"name": "S"})).unwrap();
         s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["600mil", "2100mil"], "designator": "R1"})).unwrap();
         s.run("pcb.board.add", json!({"name": "B"})).unwrap();
@@ -299,7 +299,7 @@ mod tests {
     #[test]
     fn pads_sharing_a_number_are_compared_as_a_group() {
         use coppercraft_model::pcb;
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("sch.sheet.add", json!({"name": "S"})).unwrap();
         s.run("sch.place.part", json!({"sheet": 0, "part": "SOT-223", "at": ["600mil", "2100mil"], "designator": "U1"})).unwrap();
         s.run("pcb.board.add", json!({"name": "B"})).unwrap();

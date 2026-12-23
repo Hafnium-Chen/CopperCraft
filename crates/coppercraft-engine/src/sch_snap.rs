@@ -282,7 +282,7 @@ mod tests {
     const MIL: Coord = 25_400;
 
     fn session() -> Session {
-        let mut s = Session::new(coppercraft_model::Project::default());
+        let mut s = crate::session_with(coppercraft_model::Project::default());
         s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
         s
     }

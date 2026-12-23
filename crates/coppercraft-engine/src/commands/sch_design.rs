@@ -220,7 +220,7 @@ mod tests {
 
     /// R1 on USB_D+ and R2 on USB_D-, each with a wire and a net label.
     fn usb() -> Session {
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("project.new", json!({"name": "T"})).unwrap();
         s.run("sch.sheet.add", json!({"name": "Top"})).unwrap();
         for (i, (des, net)) in [("R1", "USB_D+"), ("R2", "USB_D-")].into_iter().enumerate() {

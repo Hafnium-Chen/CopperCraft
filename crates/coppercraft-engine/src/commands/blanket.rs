@@ -275,12 +275,11 @@ pub fn apply_blankets(b: &mut pcb::Board, plans: &[Plan]) {
 
 #[cfg(test)]
 mod tests {
-    use crate::Session;
     use serde_json::json;
 
     #[test]
     fn a_blanket_carries_class_pairs_and_impedance_to_the_board() {
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("project.new", json!({"name": "T"})).unwrap();
         s.run("sch.sheet.add", json!({"name": "Top"})).unwrap();
         // Two pairs inside the blanket, one net outside it.
@@ -353,7 +352,7 @@ mod tests {
 
     #[test]
     fn a_parameter_set_on_the_blanket_edge_adds_its_settings() {
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("project.new", json!({"name": "T"})).unwrap();
         s.run("sch.sheet.add", json!({"name": "Top"})).unwrap();
         for (i, des) in ["R1", "R2"].iter().enumerate() {
@@ -374,7 +373,7 @@ mod tests {
     #[test]
     fn an_imported_diff_pair_blanket_puts_its_nets_in_the_class_and_pairs_them() {
         use coppercraft_model::sch::{Kind, ParameterSet};
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("project.new", json!({"name": "T"})).unwrap();
         s.run("sch.sheet.add", json!({"name": "Top"})).unwrap();
         for (i, name) in ["USB_P", "USB_N"].iter().enumerate() {
@@ -405,7 +404,7 @@ mod tests {
         let bl = back.sheets[0].items.iter().find_map(|i| if let Kind::Blanket(b) = &i.kind { Some(b) } else { None }).expect("the blanket");
         assert!(bl.is_diff_pair(), "{bl:?}");
         assert_eq!(bl.hidden, ["DifferentialPair"], "hidden parameters stay hidden");
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.project = back;
         s.run("pcb.board.add", json!({"name": "B"})).unwrap();
         s.run("pcb.update_from_schematic", json!({"board": 0})).unwrap();

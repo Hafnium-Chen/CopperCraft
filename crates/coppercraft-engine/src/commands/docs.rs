@@ -247,7 +247,7 @@ mod tests {
     use serde_json::json;
 
     fn linked() -> Session {
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
         s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": [0, 0], "designator": "R1"})).unwrap();
         s.run("pcb.board.add", json!({"name": "B"})).unwrap();
@@ -302,7 +302,6 @@ mod tests {
 #[cfg(test)]
 mod reload_tests {
     use super::replace_footprint;
-    use crate::Session;
     use coppercraft_model::geom::{mm, pt};
     use coppercraft_model::pcb::{self, Layer};
     use serde_json::json;
@@ -310,7 +309,7 @@ mod reload_tests {
     /// The board texts of a resistor reading R1, as layer and position, after `edit` has set them
     /// up and the same footprint has been loaded again.
     fn reloaded(edit: &[(Layer, i64)]) -> Vec<(Layer, i64, String)> {
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("pcb.board.add", json!({"name": "B"})).unwrap();
         s.run("pcb.place.footprint", json!({"board": 0, "part": "RES-0603", "at": [0, 0], "designator": "R1"})).unwrap();
         let mut c = (*s.project.boards[0].components[0]).clone();

@@ -222,12 +222,11 @@ cmd!(PCB_IMPEDANCE_DELETE, "pcb.impedance.delete", "Delete Impedance Profile", "
 
 #[cfg(test)]
 mod tests {
-    use crate::Session;
     use serde_json::json;
 
     #[test]
     fn profiles_solve_follow_the_stack_and_save() {
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("pcb.board.add", json!({"name": "B"})).unwrap();
         s.run("pcb.stackup", json!({"board": 0, "layers": 4})).unwrap();
         let e = s.run("pcb.impedance", json!({"board": 0, "profile": "50R"})).unwrap_err().to_string();
@@ -272,7 +271,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("coppercraft-impedance-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         s.run("project.save", json!({"path": dir.join("t.ccprj")})).unwrap();
-        let mut t = Session::default();
+        let mut t = crate::session();
         t.run("project.open", json!({"path": dir.join("t.ccprj")})).unwrap();
         assert_eq!(t.project.boards[0].impedance, s.project.boards[0].impedance);
         assert_eq!(t.project.boards[0].impedance.len(), 2);

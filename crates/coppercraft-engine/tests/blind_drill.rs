@@ -8,7 +8,7 @@ use serde_json::json;
 
 #[test]
 fn blind_vias_keep_their_span_in_ipc2581_and_output_jobs() {
-    let mut s = Session::default();
+    let mut s = coppercraft_engine::session();
     s.run("pcb.board.add", json!({"name": "T"})).unwrap();
     let id = s.project.new_id();
     let b = &mut s.project.boards[0];
@@ -32,7 +32,7 @@ fn blind_vias_keep_their_span_in_ipc2581_and_output_jobs() {
 
 #[test]
 fn footprint_vias_follow_the_stack_and_stray_vias_refuse_export() {
-    let mut s = Session::default();
+    let mut s = coppercraft_engine::session();
     s.run("pcb.board.add", json!({"name": "T"})).unwrap();
     s.run("pcb.place.footprint", json!({"part": "RES-0603", "at": ["10mm", "10mm"], "designator": "R1"})).unwrap();
     let id = s.project.new_id();
@@ -67,7 +67,7 @@ fn footprint_vias_follow_the_stack_and_stray_vias_refuse_export() {
 
 #[test]
 fn exports_with_blind_vias_say_so_and_name_the_parts() {
-    let mut s = Session::default();
+    let mut s = coppercraft_engine::session();
     s.run("pcb.board.add", json!({"name": "T"})).unwrap();
     s.run("pcb.stackup", json!({"layers": 4})).unwrap();
     s.run("pcb.place.footprint", json!({"part": "RES-0603", "at": ["10mm", "10mm"], "designator": "R1"})).unwrap();

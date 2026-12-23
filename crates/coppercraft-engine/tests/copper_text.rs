@@ -7,7 +7,7 @@ use coppercraft_model::pcb::{self, Item, Layer, Net, NetId};
 use serde_json::json;
 
 fn session() -> Session {
-    let mut s = Session::default();
+    let mut s = coppercraft_engine::session();
     s.run("pcb.board.add", json!({"name": "T"})).unwrap();
     s.run("pcb.outline.rect", json!({"board": 0, "a": ["-10mm", "-10mm"], "b": ["30mm", "20mm"]})).unwrap();
     s.project.boards[0].nets = ["A", "B"].iter().map(|n| Net { name: (*n).into() }).collect();

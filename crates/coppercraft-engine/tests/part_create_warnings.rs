@@ -1,6 +1,5 @@
 //! `part.create` passes on what the KiCad importer could not keep.
 
-use coppercraft_engine::Session;
 use serde_json::json;
 
 #[test]
@@ -16,7 +15,7 @@ fn part_create_returns_the_importers_warnings() {
     std::fs::write(d.join("r.kicad_mod"), fp).unwrap();
     let symbol = format!("{}:R", d.join("a.kicad_sym").display());
     let footprint = d.join("r.kicad_mod").display().to_string();
-    let mut s = Session::default();
+    let mut s = coppercraft_engine::session();
     let out = d.join("out.cclib").display().to_string();
     let both = |v: &serde_json::Value| {
         let w = v["warnings"].to_string();

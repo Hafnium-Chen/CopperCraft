@@ -23,7 +23,7 @@ fn a_release_commits_its_outputs_and_tags_them() {
     let golden: Value = serde_json::from_str(include_str!("../../../bench/specs/led/golden.json")).unwrap();
     let steps = golden.as_array().unwrap();
     let routing = |st: &&Value| st["command"].as_str().is_some_and(|c| c.starts_with("pcb.route") || c == "pcb.place.line" || c == "pcb.place.via");
-    let mut s = Session::default();
+    let mut s = coppercraft_engine::session();
     s.run_script(&json!(steps.iter().filter(|st| !routing(st)).collect::<Vec<_>>())).unwrap();
     assert!(refusal(&mut s, json!({"name": "v1"})).contains("not been saved"));
 
@@ -65,7 +65,7 @@ fn a_release_commits_its_outputs_and_tags_them() {
     // A project opened by a relative path releases into its own folder too. (The only test in
     // this file, so changing the working folder is safe.)
     std::env::set_current_dir(dir.parent().unwrap()).unwrap();
-    let mut s = Session::default();
+    let mut s = coppercraft_engine::session();
     s.run("project.open", json!({"path": format!("{}/led.ccprj", dir.file_name().unwrap().to_string_lossy())})).unwrap();
     s.run("vcs.release", json!({"name": "v3"})).unwrap();
     assert!(dir.join("Project Outputs/v3").is_dir() && !dir.join(dir.file_name().unwrap()).exists());

@@ -193,7 +193,7 @@ impl Shell {
     }
 
     pub(super) fn home_import_now(&mut self, path: &Path) {
-        let mut s = coppercraft_engine::Session::default();
+        let mut s = coppercraft_engine::session();
         match s.run("project.import_altium", serde_json::json!({"path": path})) {
             Ok(v) => {
                 self.np_use(s, format!("imported {} (File > Save Project As to keep it)", path.display()));

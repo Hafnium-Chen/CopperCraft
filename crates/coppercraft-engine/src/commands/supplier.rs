@@ -251,7 +251,7 @@ mod tests {
     use super::*;
 
     fn fixture() -> Session {
-        let mut s = Session::default();
+        let mut s = crate::session();
         let dir = std::env::temp_dir().join(format!("coppercraft-supplier-{}-{}-{}", std::process::id(), now(), { static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0); N.fetch_add(1, std::sync::atomic::Ordering::Relaxed) }));
         let _ = std::fs::remove_dir_all(&dir);
         s.supplier_cache = dir.join("cache");

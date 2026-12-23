@@ -864,7 +864,7 @@ mod tests {
     #[test]
     fn no_erc_on_a_blanket_edge_waives_only_the_pins_inside() {
         use super::{Project, erc};
-        let mut s = crate::Session::default();
+        let mut s = crate::session();
         s.run("sch.sheet.add", json!({"name": "Top"})).unwrap();
         for (name, x) in [("R1", "1600mil"), ("R2", "3600mil")] {
             s.run("sch.place.part", json!({
@@ -888,7 +888,7 @@ mod tests {
     fn specific_no_erc_only_waives_its_selected_rule_and_location() {
         use coppercraft_model::geom::mil;
 
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("sch.sheet.add", json!({"name": "Top"})).unwrap();
         for (designator, at) in [("R1", "1600mil"), ("R2", "3600mil")] {
             s.run("sch.place.part", json!({
@@ -929,7 +929,7 @@ mod tests {
     #[test]
     fn wire_through_pin_along_long_and_diagonal_wires() {
         use coppercraft_model::geom::mil;
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("sch.sheet.add", json!({"name": "Top"})).unwrap();
         let mut ends = vec![];
         for (designator, x, y) in [("R1", 20000.0, 2000.0), ("R2", 40000.0, 2000.0), ("R3", 6000.0, 20000.0)] {
@@ -948,7 +948,7 @@ mod tests {
 
     #[test]
     fn a_specific_waiver_preserves_other_conflicts_on_the_same_net() {
-        let mut s = Session::default();
+        let mut s = crate::session();
         for (sheet, name) in [(0, "First"), (1, "Second"), (2, "Third")] {
             s.run("sch.sheet.add", json!({"name": name})).unwrap();
             s.run("sch.place.part", json!({
@@ -984,7 +984,7 @@ mod tests {
 
     #[test]
     fn erc_levels_and_the_connection_matrix_come_from_the_project() {
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("sch.sheet.add", json!({"name": "A"})).unwrap();
         s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["1000mil", "1000mil"]})).unwrap();
         let sev = |s: &mut Session, kind: &str| s.run("sch.erc", json!({})).unwrap()["violations"].as_array().unwrap().iter().find(|x| x["kind"] == kind).map(|x| x["severity"].as_str().unwrap().to_string());
@@ -1008,7 +1008,7 @@ mod tests {
 
     #[test]
     fn the_matrix_severity_is_applied_to_connected_outputs_and_blocks_fab_when_fatal() {
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("sch.sheet.add", json!({"name": "A"})).unwrap();
         s.run("pcb.board.add", json!({"name": "B"})).unwrap();
         for (designator, x) in [("R1", "1000mil"), ("R2", "2000mil")] {
@@ -1048,7 +1048,7 @@ mod tests {
 
     #[test]
     fn a_power_output_sources_supply_pins_and_clashes_with_other_outputs() {
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("sch.sheet.add", json!({"name": "Top"})).unwrap();
         s.run("sch.place.part", json!({"sheet": 0, "at": ["2000mil", "3000mil"], "part": "AP2112K-3.3TRG1", "designator": "U1"})).unwrap();
         for (designator, x) in [("R1", "4000mil"), ("R2", "5000mil")] {
@@ -1085,7 +1085,7 @@ mod tests {
     #[test]
     fn only_supply_outputs_of_one_symbol_may_share_a_net() {
         for kind in [PinType::Output, PinType::PowerOutput] {
-            let mut s = Session::default();
+            let mut s = crate::session();
             s.run("sch.sheet.add", json!({"name": "Top"})).unwrap();
             for (designator, x) in [("R1", "2000mil"), ("R2", "4000mil")] {
                 s.run("sch.place.part", json!({"sheet": 0, "at": [x, "2000mil"], "part": "RES-0603", "designator": designator})).unwrap();
@@ -1105,7 +1105,7 @@ mod tests {
 
     #[test]
     fn outputs_of_two_units_of_one_part_still_clash() {
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("sch.sheet.add", json!({"name": "Top"})).unwrap();
         for (unit, x) in [(1, "2000mil"), (2, "4000mil")] {
             s.run("sch.place.part", json!({"sheet": 0, "at": [x, "2000mil"], "part": "LM358DR", "designator": "U1", "unit": unit})).unwrap();
@@ -1116,7 +1116,7 @@ mod tests {
 
     #[test]
     fn erc_resolves_sources_by_compiled_net_for_local_power_ports() {
-        let mut session = Session::default();
+        let mut session = crate::session();
         for (sheet, name, designator) in [(0, "A", "R1"), (1, "B", "R2")] {
             session.run("sch.sheet.add", json!({"name": name})).unwrap();
             session.run("sch.place.part", json!({"sheet": sheet, "part": "RES-0603", "at": ["1000mil", "1000mil"], "designator": designator})).unwrap();
@@ -1139,7 +1139,7 @@ mod tests {
 
     #[test]
     fn erc_finds_the_usual_mistakes() {
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("sch.sheet.add", json!({"name": "A"})).unwrap();
         s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["1000mil", "1000mil"], "designator": "R1"})).unwrap();
         let second = s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["2000mil", "1000mil"], "designator": "R2"})).unwrap()["id"].clone();
@@ -1168,7 +1168,7 @@ mod tests {
 
     #[test]
     fn design_check_says_what_is_missing() {
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("pcb.board.add", json!({"name": "B"})).unwrap();
         let v = s.run("design.check", json!({})).unwrap();
         assert_eq!(v["ready"], false);
@@ -1187,7 +1187,7 @@ mod tests {
 
     #[test]
     fn design_check_names_both_parts_that_share_a_designator() {
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("pcb.board.add", json!({"name": "B"})).unwrap();
         s.run("pcb.outline.rect", json!({"a": [0, 0], "b": ["40mm", "20mm"]})).unwrap();
         let id = s.run("pcb.place.footprint", json!({"part": "RES-0603", "at": ["8mm", "10mm"], "designator": "R1"})).unwrap()["id"].clone();
@@ -1202,7 +1202,7 @@ mod tests {
 
     #[test]
     fn design_check_reports_each_status_of_one_part_on_its_own_line() {
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
         for (d, x) in [("R1", "0mil"), ("R2", "1000mil")] {
             s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": [x, 0], "designator": d})).unwrap();
@@ -1232,7 +1232,7 @@ mod tests {
             c["params"]["path"] = json!(dir.join("usb_led_board.ccprj"));
         }
         let at = steps.iter().position(|c| c["command"] == "project.save").unwrap();
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run_script(&serde_json::Value::Array(steps[..at].to_vec())).unwrap();
         let r = s.run("design.check", json!({"board": 0})).unwrap();
         assert_eq!(r["ready"], true, "{r:#}");

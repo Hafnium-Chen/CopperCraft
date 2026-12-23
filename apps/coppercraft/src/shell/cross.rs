@@ -197,11 +197,10 @@ impl Shell {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use coppercraft_engine::Session;
 
     #[test]
     fn parts_select_across_by_designator() {
-        let mut s = Session::new(Project::new("t"));
+        let mut s = coppercraft_engine::session_with(Project::new("t"));
         s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
         for (d, x) in [("R1", 1000), ("R2", 2000)] {
             s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": [format!("{x}mil"), "1000mil"], "designator": d})).unwrap();
@@ -219,7 +218,7 @@ mod tests {
 
     #[test]
     fn a_part_on_a_repeated_sheet_selects_every_channel() {
-        let mut s = Session::new(Project::new("t"));
+        let mut s = coppercraft_engine::session_with(Project::new("t"));
         s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
         s.run("sch.sheet.add", json!({"name": "Channel"})).unwrap();
         s.run("sch.place.part", json!({"sheet": 1, "part": "RES-0603", "at": ["1000mil", "1000mil"], "designator": "R1"})).unwrap();

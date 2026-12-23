@@ -398,7 +398,7 @@ mod tests {
 
     /// Two tracks joined end to end, and a third apart.
     fn board() -> (Session, Vec<u64>) {
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("pcb.board.add", json!({"name": "B"})).unwrap();
         s.run("pcb.place.line", json!({"board": 0, "layer": 0, "points": [["5mm", "5mm"], ["15mm", "5mm"], ["15mm", "15mm"]], "width": "0.25mm"})).unwrap();
         s.run("pcb.place.line", json!({"board": 0, "layer": 0, "points": [["30mm", "30mm"], ["40mm", "30mm"]], "width": "0.25mm"})).unwrap();

@@ -199,14 +199,13 @@ pub fn capability(b: &Board) -> Option<(String, Vec<Value>)> {
 #[cfg(test)]
 mod tests {
     use super::TEMPLATES;
-    use crate::Session;
     use serde_json::json;
 
     #[test]
     fn a_custom_output_job_runs_and_never_overwrites_another() {
         let dir = std::env::temp_dir().join(format!("cc-custom-outjob-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        let mut s = Session::default();
+        let mut s = crate::session();
         assert!(s.run("template.outjob.custom", json!({})).unwrap_err().to_string().contains("save the project first"));
         s.run("pcb.board.add", json!({"name": "b"})).unwrap();
         s.run("pcb.outline.rect", json!({"a": [0, 0], "b": ["20mm", "20mm"]})).unwrap();
@@ -264,7 +263,7 @@ mod tests {
 
     #[test]
     fn rules_template_sets_rules_and_design_check_reports_against_them() {
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("pcb.board.add", json!({"name": "b"})).unwrap();
         s.run("pcb.outline.rect", json!({"board": 0, "a": [0, 0], "b": ["20mm", "20mm"]})).unwrap();
         let err = s.run("project.add_template", json!({"kind": "rules", "name": "oshpark"})).unwrap_err().to_string();
@@ -291,7 +290,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("coppercraft-template-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("pcb.board.add", json!({"name": "b"})).unwrap();
         s.run("project.save", json!({"path": dir.join("t.ccprj")})).unwrap();
         let r = s.run("project.add_template", json!({"kind": "output job", "name": "PCBWay"})).unwrap();

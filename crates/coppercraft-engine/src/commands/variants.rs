@@ -688,7 +688,6 @@ pub(crate) fn after_edit(before: &Project, after: &mut Project, result: &mut Val
 
 #[cfg(test)]
 mod tests {
-    use crate::Session;
     use serde_json::json;
 
     #[test]
@@ -696,7 +695,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("coppercraft-outjob-variant-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("pcb.board.add", json!({"name": "b"})).unwrap();
         s.run("project.variant.add", json!({"name": "Lite"})).unwrap();
         s.run("project.save", json!({"path": dir.join("t.ccprj")})).unwrap();
@@ -719,7 +718,7 @@ mod tests {
 
     #[test]
     fn variant_parameters_and_alternates_reach_the_bom_values() {
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
         s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["1000mil", "1000mil"], "designator": "R1", "value": "10k"})).unwrap();
         s.run("project.variant.add", json!({"name": "Lite", "active": true})).unwrap();
@@ -748,7 +747,7 @@ mod tests {
 
     #[test]
     fn measure_gives_mm_and_mil() {
-        let mut s = Session::default();
+        let mut s = crate::session();
         let r = s.run("reports.measure_distance", json!({"a": [0, 0], "b": ["3mm", "4mm"]})).unwrap();
         assert_eq!((r["distance_mm"].as_f64(), r["dx_mil"].as_f64()), (Some(5.0), Some(118.11)));
     }

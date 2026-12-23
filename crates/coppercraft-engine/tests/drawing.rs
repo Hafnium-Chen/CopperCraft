@@ -11,7 +11,7 @@ const MIL: i64 = 25_400;
 fn led() -> Session {
     let golden: Value = serde_json::from_str(include_str!("../../../bench/specs/led/golden.json")).unwrap();
     let steps: Vec<&Value> = golden.as_array().unwrap().iter().take_while(|st| !st["command"].as_str().unwrap().starts_with("pcb.")).collect();
-    let mut s = Session::default();
+    let mut s = coppercraft_engine::session();
     s.run_script(&json!(steps)).unwrap();
     s
 }
