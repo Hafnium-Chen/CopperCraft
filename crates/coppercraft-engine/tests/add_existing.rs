@@ -180,6 +180,32 @@ fn repeated_sheet_keeps_its_channels(between: u64) {
     update_keeps(&mut s, &["R10.1", "R10.2"]);
 }
 
+/// However a panel or sheet symbol spells its board or sheet, it goes on meaning the added one.
+#[test]
+fn a_panel_and_a_sheet_symbol_keep_their_own_child() {
+    for child in ["Main", "main", "MAIN.pcbdoc"] {
+        let t = Temp::new(&format!("child{}", child.len() + usize::from(child == "main") * 100));
+        let mut o = coppercraft_engine::session();
+        run(&mut o, "project.new", json!({"name": "Other"}));
+        for name in ["Main", "Top"] {
+            run(&mut o, "sch.sheet.add", json!({"name": name}));
+            run(&mut o, "pcb.board.add", json!({"name": name}));
+        }
+        run(&mut o, "sch.place.sheet_symbol", json!({"sheet": 1, "at": ["2000mil", "2000mil"], "child_sheet": "Main"}));
+        run(&mut o, "pcb.place.embedded_board", json!({"board": 1, "child": child, "spacing": ["50mm", "50mm"]}));
+        let path = t.save(&mut o);
+        let mut s = coppercraft_engine::session();
+        run(&mut s, "project.new", json!({"name": "Here"}));
+        run(&mut s, "sch.sheet.add", json!({"name": "main"}));
+        run(&mut s, "pcb.board.add", json!({"name": "main"}));
+        run(&mut s, "project.add_existing_to_project", json!({"path": path}));
+        let p = &s.project;
+        assert_eq!(coppercraft_model::panel::child(p, &p.boards[2].arrays[0]).unwrap().0, 1, "{child}");
+        let symbol = p.sheets[2].items.iter().find_map(|i| if let sch::Kind::SheetSymbol(x) = &i.kind { Some(x) } else { None }).unwrap();
+        assert_eq!(coppercraft_connect::child_sheet(p, symbol), Some(1), "{child}");
+    }
+}
+
 /// A board on its own brings no sheets, so its keys would name the host's parts by chance.
 #[test]
 fn a_lone_board_goes_by_designator() {

@@ -149,7 +149,7 @@ fn origins<'a>(job: &'a OutJob, project: &Project, run_for: usize, bi: usize) ->
 /// Output `o` of `board`, with a pick and place file taking absolute zero from the job's Gerber and
 /// drill outputs of that board (`gerbers`) so the files line up. Warns when they differ among
 /// themselves or from its settings. Any other output is as it was.
-fn on_one_origin<'a>(o: &'a Output, board: &coppercraft_model::pcb::Board, gerbers: Vec<(&str, bool)>, warnings: &mut Vec<String>) -> Cow<'a, Output> {
+fn on_one_origin<'a>(o: &'a Output, board: &coppercraft_model::pcb::Board, gerbers: &[(&str, bool)], warnings: &mut Vec<String>) -> Cow<'a, Output> {
     let Kind::PickAndPlace(s) = &o.kind else { return Cow::Borrowed(o) };
     let absolute = s.absolute || !gerbers.is_empty() && gerbers.iter().all(|g| g.1);
     let origin = board.options.as_ref().map(|o| o.origin).unwrap_or_default();
@@ -251,7 +251,7 @@ pub fn run_with(job: &OutJob, project: &Project, board_index: usize, out_root: &
                 others.insert(bi, coppercraft_model::panel::flatten_project(whole, bi).map_err(Error::Panel)?);
             }
             let from = if bi == board_index { project } else { &others[&bi] };
-            let files = generate(&on_one_origin(o, &from.boards[bi], origins(job, whole, board_index, bi), &mut warnings), from, (!boardless).then_some(bi), variant, &ctx, &mut warnings, made)?;
+            let files = generate(&on_one_origin(o, &from.boards[bi], &origins(job, whole, board_index, bi), &mut warnings), from, (!boardless).then_some(bi), variant, &ctx, &mut warnings, made)?;
             generated.push((o, files, warnings));
         }
         let mut zip = None;

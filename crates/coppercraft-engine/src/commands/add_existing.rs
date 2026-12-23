@@ -2,9 +2,10 @@
 //! project. Ids the project already uses are renumbered, and so are names already taken.
 
 use crate::{Command, Error, params};
-use coppercraft_connect::{channels::LINK, variants};
+use coppercraft_connect::{channels::LINK, child_sheet, variants};
+use coppercraft_model::sch::Kind;
 use coppercraft_model::variant::map_key;
-use coppercraft_model::{Id, Project};
+use coppercraft_model::{Id, Project, panel};
 use serde::Deserialize;
 use serde_json::json;
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -95,35 +96,34 @@ pub fn merge(p: &mut Project, mut inc: Project) -> usize {
         b.stripped.iter_mut().for_each(|x| x.id = follow(x.id.0));
         b.unions.iter_mut().flat_map(|u| &mut u.members).for_each(|m| *m = follow(m.0));
     }
-    // Sheet symbols name their child by file, panels their boards by file or name.
+    // Sheet symbols and panels find their sheet or board by name: look before any is renamed.
+    let children: Vec<Option<usize>> = inc.sheets.iter().flat_map(|s| &s.items).filter_map(|i| if let Kind::SheetSymbol(s) = &i.kind { Some(child_sheet(&inc, s)) } else { None }).collect();
+    let panels: Vec<Option<usize>> = inc.boards.iter().flat_map(|b| &b.arrays).map(|a| panel::child(&inc, a).ok().map(|c| c.0)).collect();
     let mut taken: HashSet<String> = p.sheets.iter().flat_map(|s| [s.name.to_lowercase(), s.file.to_lowercase()]).collect();
-    let mut files: HashMap<String, String> = HashMap::new();
     for s in &mut inc.sheets {
-        if let Some((name, file)) = rename(&s.name, &s.file, "SchDoc", &taken) {
-            s.name = name;
-            files.insert(std::mem::replace(&mut s.file, file), s.file.clone());
+        if let Some(new) = rename(&s.name, &s.file, "SchDoc", &taken) {
+            (s.name, s.file) = new;
         }
         taken.extend([s.name.to_lowercase(), s.file.to_lowercase()]);
     }
-    for it in inc.sheets.iter_mut().flat_map(|s| s.items.iter_mut()) {
-        if let coppercraft_model::sch::Kind::SheetSymbol(sym) = &mut it.kind
-            && let Some((_, f)) = files.iter().find(|(old, _)| old.eq_ignore_ascii_case(&sym.file))
-        {
-            sym.file = f.clone();
-        }
-    }
     let mut taken: HashSet<String> = p.boards.iter().flat_map(|b| [b.name.to_lowercase(), b.file.to_lowercase()]).collect();
-    let mut boards: HashMap<String, String> = HashMap::new();
     for b in &mut inc.boards {
-        if let Some((name, file)) = rename(&b.name, &b.file, "PcbDoc", &taken) {
-            boards.insert(std::mem::replace(&mut b.name, name), b.name.clone());
-            boards.insert(std::mem::replace(&mut b.file, file), b.file.clone());
+        if let Some(new) = rename(&b.name, &b.file, "PcbDoc", &taken) {
+            (b.name, b.file) = new;
         }
         taken.extend([b.name.to_lowercase(), b.file.to_lowercase()]);
     }
-    for a in inc.boards.iter_mut().flat_map(|b| b.arrays.iter_mut()) {
-        if let Some(n) = boards.get(&a.child) {
-            a.child = n.clone();
+    let files: Vec<String> = inc.sheets.iter().map(|s| s.file.clone()).collect();
+    let symbols = inc.sheets.iter_mut().flat_map(|s| s.items.iter_mut()).filter_map(|i| if let Kind::SheetSymbol(s) = &mut i.kind { Some(s) } else { None });
+    for (s, child) in symbols.zip(children) {
+        if let Some(i) = child {
+            s.file.clone_from(&files[i]);
+        }
+    }
+    let files: Vec<String> = inc.boards.iter().map(|b| b.file.clone()).collect();
+    for (a, child) in inc.boards.iter_mut().flat_map(|b| b.arrays.iter_mut()).zip(panels) {
+        if let Some(i) = child {
+            a.child.clone_from(&files[i]);
         }
     }
     for h in inc.harness_types {

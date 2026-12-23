@@ -799,9 +799,10 @@ impl Shell {
             Some((i, b)) => {
                 let ids: Vec<Id> = self.session.selection.iter().filter_map(|s| if let Sel::Board { board, id } = *s { (board == i).then_some(Id(id)) } else { None }).collect();
                 let under = |p| super::board_props::snap().object_but(b, p, 0, &ids).map(|o| o.0);
-                // What was under the press already does not pull.
-                let onto = under(now).filter(|to| under(start) != Some(*to));
-                let held = onto.and_then(|to| Some(to - hot_spot(b, &ids, start)?));
+                let spot = hot_spot(b, &ids, start);
+                // What was under the press already does not pull, unless the held point was on it.
+                let onto = under(now).filter(|to| spot == Some(*to) || under(start) != Some(*to));
+                let held = onto.and_then(|to| Some(to - spot?));
                 held.unwrap_or_else(|| drag_offset(b, &ids, start, now, self.grid()))
             }
             None => snap(now - start, self.grid()),
@@ -1554,6 +1555,15 @@ mod tests {
             assert_ne!(origin(&s), over, "{nudge:?}");
             assert!(nudge != Point::ZERO || origin(&s) == before);
         }
+        // A via that sat on an off-grid centre goes back to it when dropped near it.
+        let centre = pt(90_012_345, 90_023_456);
+        let mut via = || s.session.run("pcb.place.via", json!({"board": 0, "at": [centre.x, centre.y], "diameter": "0.8mm", "hole": "0.4mm"})).unwrap()["id"].as_u64().unwrap();
+        let (_, top) = (via(), via());
+        s.session.run("edit.select", json!({"items": [Sel::Board { board: 0, id: top }]})).unwrap();
+        s.drag_begin(centre, 1_000);
+        s.drag_end(centre + pt(50_000, 0));
+        let at = s.session.project.boards[0].items.iter().find_map(|i| if let coppercraft_model::pcb::Kind::Via(v) = &i.kind { (i.id.0 == top).then_some(v.at) } else { None });
+        assert_eq!(at, Some(centre));
         // Away from any object, the grid as before.
         let c = s.session.project.boards[0].components[0].placement.at;
         s.drag_begin(c, 1_000);
