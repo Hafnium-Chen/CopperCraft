@@ -44,7 +44,7 @@ impl Shell {
         }
         let pads = self.pe_selected_pads(part);
         if !pads.is_empty() {
-            let rows = merged(pads.iter().map(|p| pad::shared_fields(p)));
+            let rows = merged(pads.iter().map(pad::shared_fields));
             let set = self.pe_shared(ui, &format!("pads:{}:{}", pads[0].name, pads.len()), format!("Pads ({})", pads.len()), &rows);
             self.pe_set_pads(part, &set);
         }
