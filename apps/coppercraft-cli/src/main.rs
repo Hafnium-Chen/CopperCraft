@@ -52,10 +52,13 @@ fn main() -> ExitCode {
 }
 
 /// Pull `--name value` out of the arguments.
-fn flag(args: &mut Vec<String>, name: &str) -> Option<String> {
-    let i = args.iter().position(|a| a == name)?;
+fn flag(args: &mut Vec<String>, name: &str) -> Result<Option<String>, String> {
+    let Some(i) = args.iter().position(|a| a == name) else { return Ok(None) };
     args.remove(i);
-    (i < args.len()).then(|| args.remove(i))
+    if args.get(i).is_none_or(|v| v.starts_with("--")) {
+        return Err(format!("{name} needs a value: write `{name} <value>`, or leave {name} out"));
+    }
+    Ok(Some(args.remove(i)))
 }
 
 fn session(open: Option<String>) -> Result<Session, String> {
@@ -88,8 +91,8 @@ fn finish(s: &mut Session, save: Option<String>) -> Result<(), String> {
 }
 
 fn run(mut args: Vec<String>) -> Result<(), String> {
-    let open = flag(&mut args, "--open");
-    let save = flag(&mut args, "--save");
+    let open = flag(&mut args, "--open")?;
+    let save = flag(&mut args, "--save")?;
     let json_out = args.iter().any(|a| a == "--json");
     TIMING.store(args.iter().any(|a| a == "--timing"), std::sync::atomic::Ordering::Relaxed);
     args.retain(|a| a != "--json" && a != "--timing");
@@ -134,10 +137,10 @@ fn run(mut args: Vec<String>) -> Result<(), String> {
         }
         "compare" => {
             let mut tol = coppercraft_outjob::compare::Tolerance::default();
-            if let Some(v) = flag(&mut args, "--xor-mm2") {
+            if let Some(v) = flag(&mut args, "--xor-mm2")? {
                 tol.xor_mm2 = v.parse().map_err(|_| format!("--xor-mm2 needs a number, not {v}"))?;
             }
-            if let Some(v) = flag(&mut args, "--dpi") {
+            if let Some(v) = flag(&mut args, "--dpi")? {
                 tol.dpi = v.parse().map_err(|_| format!("--dpi needs a whole number, not {v}"))?;
             }
             let (Some(a), Some(b)) = (args.get(1), args.get(2)) else { return Err("compare needs <ours-dir> and <reference-dir>".into()) };
@@ -199,11 +202,11 @@ fn run(mut args: Vec<String>) -> Result<(), String> {
             if sub != "import-kicad" && sub != "import-altium" && sub != "generate" {
                 return Err("lib takes a subcommand: lib import-kicad <symbols.kicad_sym> <footprints.pretty>..., lib import-altium <x.SchLib|x.PcbLib|x.IntLib|x.PrjPcb>... [--out <library.cclib>] or lib generate --out <dir>".into());
             }
-            let out = flag(&mut args, "--out");
+            let out = flag(&mut args, "--out")?;
             if sub == "generate" {
                 let Some(out) = out else { return Err("lib generate needs --out <dir>, the folder to write the standard library into".into()) };
                 let mut only = Vec::new();
-                while let Some(o) = flag(&mut args, "--only") {
+                while let Some(o) = flag(&mut args, "--only")? {
                     only.push(o);
                 }
                 let r = Session::default().run("library.generate.standard", json!({"out": out, "only": only})).map_err(|e| e.to_string())?;
@@ -213,9 +216,9 @@ fn run(mut args: Vec<String>) -> Result<(), String> {
                 println!("{}", r["out"].as_str().unwrap_or(&out));
                 return Ok(());
             }
-            let footprint = flag(&mut args, "--footprint");
+            let footprint = flag(&mut args, "--footprint")?;
             let mut only = Vec::new();
-            while let Some(o) = flag(&mut args, "--only") {
+            while let Some(o) = flag(&mut args, "--only")? {
                 only.push(o);
             }
             if sub == "import-altium" {
@@ -263,13 +266,13 @@ fn run(mut args: Vec<String>) -> Result<(), String> {
             Err(format!("{} conflict(s): {}. Edit the file, keep one side between the <<<<<<< and >>>>>>> markers, then save.", conflicts.len(), conflicts.join("; ")))
         }
         "mcp" => {
-            let project = flag(&mut args, "--project").map(PathBuf::from);
+            let project = flag(&mut args, "--project")?.map(PathBuf::from);
             let core = args.iter().any(|a| a == "--core");
             if args.iter().any(|a| a == "--attach") {
                 if project.is_some() {
                     return Err("--attach drives the project open in the window; open it there (File > Open) instead of --project".into());
                 }
-                let port = match flag(&mut args, "--port") {
+                let port = match flag(&mut args, "--port")? {
                     Some(p) => Some(p.parse::<u16>().map_err(|_| format!("--port takes a port number like 27879, not `{p}`"))?),
                     None => None,
                 };
