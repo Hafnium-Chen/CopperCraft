@@ -392,6 +392,56 @@
 
 # Panels
 
+[part.symbol]
+# General
++ Design Item ID
++ Designator
++ Comment
++ Description
+- Type
+# Parameters
+- Parameters Table
+# Graphical
+- Local Colors
+
+[part.footprint]
+# Footprint
++ Name
+- Description
+- Height
+- Type
+
+[part.pin]
+# Location
++ Location X
++ Location Y
++ Rotation
+# Properties
++ Designator
++ Name
++ Electrical Type
+- Description
++ Pin Length
+# Symbols
+- Symbols
+# Font Settings
+- Font Settings
+
+[part.pad]
+# Properties
++ Designator
++ Plated
+- Locked
+- Template
+# Testpoint
+- Testpoint
+
+[part.graphic]
+# Properties
+- Location
+- Line Width
+- Fill Color
+
 [panel.projects]
 # Toolbar
 + Search

@@ -157,7 +157,7 @@ cmd!(SCH_LABEL_SET, "sch.label.set", "Part Text Properties", "Set how a part's d
         Ok(json!({"designator": a.designator, "autoposition": style.at.is_none()}))
     });
 
-cmd!(SCH_LABELS_TIDY, "sch.labels.tidy", "Tidy Designators", "Move each part's designator and value text to the nearest spot that is clear of other text, part bodies and wires (the default spot first, then above, below and to the sides, nearest first), turning Autoposition back on for text placed by hand. `sheet` limits it to one sheet and `designators` to some parts. Text that finds no clear spot is listed in `stuck` and left where it is; move the power port or wire in its way.", edits: true,
+cmd!(SCH_LABELS_TIDY, "sch.labels.tidy", "Tidy Designators", "Move each part's designator and value text to the nearest spot that is clear of other text, part bodies and wires (the default spot first, then above, below and to the sides, nearest first). `sheet` limits it to one sheet and `designators` to some parts. Text placed by hand (Autoposition off) stays put unless `designators` names its part, which turns its Autoposition on again. Text that finds no clear spot is listed in `stuck` and left where it is; move the power port or wire in its way.", edits: true,
     example: json!({"sheet": 0}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -190,10 +190,11 @@ pub(crate) fn tidy_sheet(sheet: &mut sch::Sheet, only: Option<&[coppercraft_mode
     if reset {
         for &i in &order {
             if let sch::Kind::Component(c) = &mut sheet.items[i].kind {
-                // Tidying turns Autoposition back on; the font and size chosen stay. A locked text stays.
+                // Tidying a named part turns its Autoposition back on; the font and size chosen
+                // stay. A locked text stays, and one placed by hand when no part is named.
                 for (name, offset) in [(DESIGNATOR_TEXT, DESIGNATOR_OFFSET), (COMMENT_TEXT, COMMENT_OFFSET)] {
                     let t = part_text::get(c, name);
-                    if !t.locked {
+                    if !t.locked && (only.is_some() || t.at.is_none()) {
                         c.params.retain(|p| !p.name.eq_ignore_ascii_case(offset));
                         part_text::set(c, name, &PartText { size: t.size, font: t.font, auto: t.auto, ..Default::default() });
                     }
@@ -339,7 +340,10 @@ mod tests {
         assert!(!kinds(&mut s).contains("overlapping_text"), "{}", kinds(&mut s));
         s.run("sch.label.move", json!({"designator": "R1", "which": "comment", "dy": "-150mil"})).unwrap();
         assert!(kinds(&mut s).contains("overlapping_text"), "{}", kinds(&mut s));
-        let r = s.run("sch.labels.tidy", json!({})).unwrap();
+        // Placed by hand, it stays until its part is named.
+        s.run("sch.labels.tidy", json!({})).unwrap();
+        assert!(kinds(&mut s).contains("overlapping_text"));
+        let r = s.run("sch.labels.tidy", json!({"designators": ["R1"]})).unwrap();
         assert!(r["stuck"].as_array().unwrap().is_empty(), "{r}");
         assert!(!kinds(&mut s).contains("overlapping_text"), "{}", kinds(&mut s));
         // Idempotent: a second run moves nothing new and keeps the text clear.

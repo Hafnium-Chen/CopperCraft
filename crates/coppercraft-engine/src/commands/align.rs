@@ -5,6 +5,7 @@ use super::{Len, Targets, anchor, board_mut, targets, transform};
 use crate::sch_snap::land;
 use crate::{Command, Error, Sel, Session, params};
 use coppercraft_model::geom::{Coord, Point, Rect};
+use coppercraft_model::part_text;
 use coppercraft_model::pcb::{self, Layer};
 use coppercraft_parts::label::{part_box, put_text, world_rect};
 use serde::Deserialize;
@@ -118,7 +119,7 @@ pub(super) fn board_text_box(t: &pcb::Text) -> Rect {
 
 /// Put one of a part's texts at `cell` around its box, reading left to right on the board.
 /// Returns false when the part has no such text.
-fn place_text(c: &mut pcb::Component, comment: bool, cell: (i8, i8), gap: Coord) -> bool {
+pub(super) fn place_text(c: &mut pcb::Component, comment: bool, cell: (i8, i8), gap: Coord) -> bool {
     let value = coppercraft_model::param(&c.params, "Value").or_else(|| coppercraft_model::param(&c.params, "Comment")).unwrap_or("").to_string();
     let shown = if comment { value.clone() } else { c.designator.clone() };
     let (pl, bx, designator) = (c.placement.xf(), part_box(&c.footprint, &c.placement.xf()), c.designator.clone());
@@ -135,7 +136,7 @@ fn place_text(c: &mut pcb::Component, comment: bool, cell: (i8, i8), gap: Coord)
     true
 }
 
-cmd!(EDIT_POSITION_TEXT, "edit.align.position_component_text", "Position Component Text", "Move the designator and/or comment of `designators` (or the selected parts, or every part) to a spot around each part's courtyard: `designator` and `comment` each take top-left, top, top-right, left, center, right, bottom-left, bottom or bottom-right (leave one out to keep it where it is). The text turns to read left to right, `gap` (default 0.15 mm) clear of the courtyard.", edits: true,
+cmd!(EDIT_POSITION_TEXT, "edit.align.position_component_text", "Position Component Text", "Move the designator and/or comment of `designators` (or the selected parts, or every part) to a spot around each part's courtyard: `designator` and `comment` each take top-left, top, top-right, left, center, right, bottom-left, bottom or bottom-right (leave one out to keep it where it is). The text turns to read left to right, `gap` (default 0.15 mm) clear of the courtyard. Text placed by hand stays put unless its part is named or selected.", edits: true,
     example: json!({"board": 0, "designator": "top", "comment": "bottom"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -162,13 +163,17 @@ cmd!(EDIT_POSITION_TEXT, "edit.align.position_component_text", "Position Compone
                 if sel.is_empty() { (0..b.components.len()).collect() } else { sel }
             }
         };
+        let all = a.designators.is_none() && !b.components.iter().any(|c| selected.contains(&c.id.0));
         let (mut moved, mut missing) = (vec![], vec![]);
         for i in pick {
             let c = &mut b.components[i];
             let mut any = false;
             for (want, comment) in [(dc, false), (cc, true)] {
                 if let Some(cell) = want {
-                    if place_text(c, comment, cell, gap) {
+                    if all && part_text::by_hand(c, comment) {
+                        missing.push(format!("{0}'s {1} was placed by hand (name {0} in `designators` to move it)", c.designator, if comment { "comment" } else { "designator" }));
+                    } else if place_text(c, comment, cell, gap) {
+                        part_text::set_by_hand(c, comment, false);
                         any = true;
                     } else {
                         missing.push(format!("{} has no {} on the silkscreen", c.designator, if comment { "comment" } else { "designator" }));

@@ -7,7 +7,7 @@ mod pick;
 pub use pick::{BoardPickCache, Look, Under, under};
 
 use coppercraft_model::geom::{Coord, Point};
-use coppercraft_model::{pcb, sch};
+use coppercraft_model::{Id, pcb, sch};
 use egui::{Align2, Color32, FontId, Pos2, Shape, Stroke, vec2};
 
 /// View Configuration on a schematic: what the sheet shows. Exports and checks do not change.
@@ -2257,14 +2257,14 @@ fn wire_joints(sheet: &sch::Sheet) -> std::collections::HashSet<Point> {
     joints
 }
 
-/// Every pad on a board: centre, half its larger side, and net.
-pub fn pads(b: &pcb::Board) -> Vec<(Point, Coord, Option<pcb::NetId>)> {
+/// Every pad on a board, of the items and parts `of` lets through: centre, half its larger side, and net.
+pub fn pads(b: &pcb::Board, of: &dyn Fn(Id) -> bool) -> Vec<(Point, Coord, Option<pcb::NetId>)> {
     let half = |pad: &pcb::Pad| pad.size.x.max(pad.size.y) / 2;
-    let free = b.items.iter().filter_map(|i| match &i.kind {
+    let free = b.items.iter().filter(|i| of(i.id)).filter_map(|i| match &i.kind {
         pcb::Kind::Pad(pad) => Some((pad.at, half(pad), i.net)),
         _ => None,
     });
-    let placed = b.components.iter().flat_map(|c| {
+    let placed = b.components.iter().filter(|c| of(c.id)).flat_map(|c| {
         let xf = c.placement.xf();
         c.footprint.items.iter().filter_map(move |i| match &i.kind {
             pcb::Kind::Pad(pad) => Some((xf.apply(pad.at), half(pad), pad.net.or(i.net))),
@@ -2275,10 +2275,10 @@ pub fn pads(b: &pcb::Board) -> Vec<(Point, Coord, Option<pcb::NetId>)> {
 }
 
 /// Every place a track may start or end on copper: pads, vias and track ends, each with the
-/// distance from its centre that still counts as on it, and its net.
-pub fn anchors(b: &pcb::Board) -> Vec<(Point, Coord, Option<pcb::NetId>)> {
-    let mut out = pads(b);
-    for i in &b.items {
+/// distance from its centre that still counts as on it, and its net. Only of what `of` lets through.
+pub fn anchors(b: &pcb::Board, of: &dyn Fn(Id) -> bool) -> Vec<(Point, Coord, Option<pcb::NetId>)> {
+    let mut out = pads(b, of);
+    for i in b.items.iter().filter(|i| of(i.id)) {
         match &i.kind {
             pcb::Kind::Via(v) => out.push((v.at, v.diameter / 2, i.net)),
             pcb::Kind::Track { a, b, width, .. } => out.extend([(*a, width / 2, i.net), (*b, width / 2, i.net)]),
@@ -3123,7 +3123,7 @@ mod tests {
         assert_eq!(copper_at(&b, pt(0, 5_200_000), 0), Some(None));
         assert_eq!(copper_at(&b, pt(5_000_000, 2_000_000), 0), None);
         // Track ends and the via are places a route may start, each with its net.
-        let a = anchors(&b);
+        let a = anchors(&b, &|_| true);
         assert!(a.contains(&(pt(10_000_000, 0), 125_000, vin)) && a.contains(&(pt(0, 5_000_000), 300_000, None)));
     }
     #[test]

@@ -223,9 +223,11 @@ A project imported by an older version keeps the pin's own name: import it again
    (above, right, below, left, then the corners and along each side, up to 3 mm out, reading upwards where only that fits),
    off other parts' courtyards and pads, routing, other designators and the edge; `no_room` lists any it could not place
    (Edit > Align > Tidy Designators in the app). design.check warns (`designators`) when one overlaps another part's courtyard or pads.
-   Move one by hand: `pcb.text.move {"board": 0, "designator": "J1", "at": ["11.5mm", "5mm"]}`.
+   Move or turn one by hand: `pcb.text.move {"board": 0, "designator": "J1", "at": ["11.5mm", "5mm"], "rotation": 90}` (`"which": "comment"` for its value).
+   A place or angle set by hand stays: tidying leaves it (listed in `by_hand`) unless `designators` names the part. `"reset": true`
+   (or `pcb.text.set {"items": [...], "autoposition": true}`) puts it back beside its part.
    Or put them all in the same spot: `edit.align.position_component_text {"board": 0, "designator": "top", "comment": "bottom"}`
-   (any of the nine spots around the courtyard; `designators` limits it to some parts). `edit.align.move_all_components_origin_to_grid
+   (any of the nine spots around the courtyard; `designators` limits it to some parts, and also moves the ones placed by hand). `edit.align.move_all_components_origin_to_grid
    {"board": 0, "grid": "0.5mm"}` puts every part's origin on a grid; `edit.align.align_to_grid {"grid": "0.5mm"}` does the selection.
    Put a placed part on the bottom side (mirrored, pads on bottom copper, silk on the bottom overlay) with
    `pcb.flip {"items": [{"in": "board", "board": 0, "id": 40}]}`; run it again to bring it back to the top.
@@ -783,7 +785,7 @@ A part with several units (library id `OPAMP-DUAL-SOIC8`, a dual op-amp) is plac
 
 ## Text overlap and placement helpers
 
-- `sch.labels.tidy {sheet?, designators?}` resets designator and value text to the clearest spot (clear of other text, part bodies and wires). New and moved parts tidy their own text automatically. Power-port and net-label text is not moved by it; the ERC warning `overlapping_text` reports every text that sits on another text, a part body, a pin name, a wire, a no-connect mark or a power or sheet port symbol, and a designator touching its own value, with the fix. `overlapping_objects` reports drawn things on top of each other (a wire through a part body, pin or port, two symbols or bodies overlapping, pin names that cross each other or the body outline). Run `sch.erc` (or `design.check`) after drawing and fix every `overlapping_` finding: each has the sheet in `message`, a point `at`, the two `items` and a `fix`. It also turns Autoposition back on for text placed by hand (font and size stay); automatic tidying after a place or move leaves such text where it was put.
+- `sch.labels.tidy {sheet?, designators?}` resets designator and value text to the clearest spot (clear of other text, part bodies and wires). Text placed by hand (Autoposition off) stays unless `designators` names its part. New and moved parts tidy their own text automatically. Power-port and net-label text is not moved by it; the ERC warning `overlapping_text` reports every text that sits on another text, a part body, a pin name, a wire, a no-connect mark or a power or sheet port symbol, and a designator touching its own value, with the fix. `overlapping_objects` reports drawn things on top of each other (a wire through a part body, pin or port, two symbols or bodies overlapping, pin names that cross each other or the body outline). Run `sch.erc` (or `design.check`) after drawing and fix every `overlapping_` finding: each has the sheet in `message`, a point `at`, the two `items` and a `fix`. Naming a part also turns Autoposition back on for its text placed by hand (font and size stay); automatic tidying after a place or move leaves such text where it was put.
 - How to draw a sheet a person can read: the `schematic` guide.
 - A multi-unit part is one BOM line per package (U1A and U1B count once).
 - Schematic drag: `sch.drag {items?, dx, dy}` moves parts, ports and wires with the wires attached to them stretching square (Ctrl+drag in the app); `edit.move` leaves the wires behind. `sch.drag {items?, angle: 90, about: [x, y]}` or `{mirror: "x"|"y", about}` turns or flips them in place with the wires still following (Space, X and Y in the middle of a Ctrl+drag).

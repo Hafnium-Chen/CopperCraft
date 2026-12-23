@@ -371,13 +371,13 @@ impl Shell {
 
     /// A snapped board point and, when it lands on a pad, via or track end, that object's net
     /// (None for no net).
-    fn board_snap(&self, raw: Point, tol: Coord) -> (Point, Option<Option<String>>) {
+    pub(super) fn board_snap(&self, raw: Point, tol: Coord) -> (Point, Option<Option<String>>) {
         let Some(b) = self.board_index().and_then(|i| self.session.project.boards.get(i)) else { return (snap(raw, super::board_props::step()), None) };
         board_snap(b, raw, tol, super::prefs::board_grid())
     }
 
     /// Where the active tool would put something for a raw cursor point.
-    fn tool_point(&self, raw: Point, tol: Coord) -> Point {
+    pub(super) fn tool_point(&self, raw: Point, tol: Coord) -> Point {
         match self.kind() {
             DocKind::Schematic => self.sch_point(raw),
             DocKind::Pcb => self.board_tool_point(raw).unwrap_or_else(|| self.board_snap(raw, tol).0),
@@ -791,12 +791,16 @@ impl Shell {
     }
 
     /// The offset of a drag from `start` to `now`: the grabbed pin end or part origin lands on the
-    /// grid; a dragged designator moves by whole grid steps.
+    /// grid, or on a board with a pad, via or track end under the pointer, the grabbed centre, pad
+    /// or track end lands on that (pointer size does not count, so preview and drop agree); a dragged designator moves by whole grid steps.
     fn drag_delta(&self, start: Point, now: Point) -> Point {
+        use coppercraft_engine::pcb_snap::{drag_offset, hot_spot};
         let free = || match self.board_index().filter(|_| self.opts.drag_text.is_none()).and_then(|i| Some((i, self.session.project.boards.get(i)?))) {
             Some((i, b)) => {
                 let ids: Vec<Id> = self.session.selection.iter().filter_map(|s| if let Sel::Board { board, id } = *s { (board == i).then_some(Id(id)) } else { None }).collect();
-                coppercraft_engine::pcb_snap::drag_offset(b, &ids, start, now, self.grid())
+                let onto = super::board_props::snap().object_but(b, now, 0, &ids).map(|o| o.0);
+                let held = onto.and_then(|to| Some(to - hot_spot(b, &ids, start)?));
+                held.unwrap_or_else(|| drag_offset(b, &ids, start, now, self.grid()))
             }
             None => snap(now - start, self.grid()),
         };
@@ -1442,6 +1446,67 @@ mod tests {
         s.tool = Tool::Paste { clip };
         s.tool_click(pt(8_017_000, 6_029_000), Click::Left, 1_000);
         assert!(on(at(&s, 3)), "pasted at {:?}", at(&s, 3));
+    }
+
+    /// #801: what is dragged goes onto the pad, via or track end under the pointer by its own
+    /// centre, end or nearest pad, as the preview shows, and never onto what comes along with it.
+    #[test]
+    fn a_drag_lands_on_the_pad_or_via_under_the_pointer() {
+        let mut s = Shell::new(&egui::Context::default(), None);
+        s.active = s.docs.iter().position(|doc| doc.kind == DocKind::Pcb).unwrap();
+        let mut run = |cmd: &str, v: serde_json::Value| s.session.run(cmd, v).unwrap();
+        let mut via = |at: Point| run("pcb.place.via", json!({"board": 0, "at": [at.x, at.y], "diameter": "0.6mm", "hole": "0.3mm"}))["id"].as_u64().unwrap();
+        let (from, fixed) = (pt(10_000_000, 10_000_000), pt(20_012_345, 20_023_456));
+        let (moved, _) = (via(from), via(fixed));
+        let pad = pt(30_011_111, 10_022_222);
+        run("pcb.place.pad", json!({"board": 0, "at": [pad.x, pad.y], "size": ["1mm", "1mm"]}));
+        run("pcb.place.line", json!({"board": 0, "layer": 0, "points": [[from.x, from.y], [from.x, from.y - 5_000_000]], "width": "0.25mm"}));
+        let lone = run("pcb.place.line", json!({"board": 0, "layer": 0, "points": [[25_000_000, 30_000_000], [35_000_000, 30_000_000]], "width": "0.25mm"}))["ids"][0].as_u64().unwrap();
+        let part = run("pcb.place.footprint", json!({"board": 0, "part": "RES-0603", "at": [50_000_000, 50_000_000], "designator": "R1"}))["id"].as_u64().unwrap();
+        let off = pt(120_000, -90_000);
+        let mut drag = |id: u64, start: Point, end: Point| {
+            s.session.run("edit.select", json!({"items": [Sel::Board { board: 0, id }]})).unwrap();
+            s.drag_begin(start, 1_000);
+            s.drag_preview(end);
+            let shown = s.drag_view.as_ref().map(|v| v.0);
+            s.drag_end(end);
+            let b = s.session.project.boards[0].clone();
+            s.dispatch("edit.undo");
+            (shown, b)
+        };
+        let end_of = |b: &pcb::Board, id: u64| b.items.iter().find_map(|i| match &i.kind {
+            pcb::Kind::Track { a, .. } if i.id.0 == id => Some(*a),
+            pcb::Kind::Via(v) if i.id.0 == id => Some(v.at),
+            _ => None,
+        }).unwrap();
+        // A via, pressed off its middle, onto another via and onto a pad; its track still
+        // reaches it, in pieces at multiples of 45 degrees.
+        for to in [fixed, pad] {
+            let (shown, b) = drag(moved, from + pt(50_000, 60_000), to + off);
+            assert_eq!((shown, end_of(&b, moved)), (Some(to - from), to));
+            let tracks: Vec<_> = b.items.iter().filter_map(|i| if let pcb::Kind::Track { a, b, .. } = i.kind { Some((a, b)) } else { None }).collect();
+            assert!(tracks.iter().any(|(a, b)| *a == to || *b == to), "no track reaches {to:?}");
+            assert!(tracks.iter().map(|(a, b)| *b - *a).all(|d| d.x == 0 || d.y == 0 || d.x.abs() == d.y.abs()), "{tracks:?}");
+        }
+        // A short way: neither the via itself nor the end of its track holds it back.
+        let g = super::super::board_props::step();
+        let near = pt((from.x / g + 1) * g, (from.y / g + 1) * g);
+        assert_eq!(end_of(&drag(moved, from, near).1, moved), near);
+        // A track slides until it runs through the pad.
+        assert_eq!(end_of(&drag(lone, pt(28_000_000, 30_000_000), pad + off).1, lone).y, pad.y);
+        // A part puts the pad it was held by there.
+        let pad_at = |b: &pcb::Board| view::pads(b, &|id| id.0 == part)[1].0;
+        let held = pad_at(&s.session.project.boards[0]);
+        s.session.run("edit.select", json!({"items": [Sel::Board { board: 0, id: part }]})).unwrap();
+        s.drag_begin(held + pt(40_000, 30_000), 1_000);
+        s.drag_end(fixed + off);
+        assert_eq!(pad_at(&s.session.project.boards[0]), fixed);
+        // Away from any object, the grid as before.
+        let c = s.session.project.boards[0].components[0].placement.at;
+        s.drag_begin(c, 1_000);
+        s.drag_end(pt(60_123_456, 60_234_567));
+        let c = s.session.project.boards[0].components[0].placement.at;
+        assert_eq!((c.x % g, c.y % g), (0, 0));
     }
 
     #[test]
