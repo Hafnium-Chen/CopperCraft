@@ -404,7 +404,7 @@ impl Shell {
     }
 
     /// A typed length: a bare number is in the current units.
-    fn pn_parse(&self, s: &str) -> Option<Coord> {
+    pub(super) fn pn_parse(&self, s: &str) -> Option<Coord> {
         let s = s.trim();
         let s = if s.parse::<f64>().is_ok() { format!("{s}{}", if self.units_mm { "mm" } else { "mil" }) } else { s.to_string() };
         serde_json::from_value::<coppercraft_engine::commands::Len>(json!(s)).ok().map(|l| l.0)

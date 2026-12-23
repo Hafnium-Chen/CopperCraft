@@ -6,6 +6,7 @@ mod drawing;
 mod fields;
 
 use super::super::dialog::{Part, Popup, Size, button, main_button};
+use super::super::prop_rows::{chevron, text_box};
 use super::super::{Shell, soon};
 use super::SupplierJob;
 use super::library::footprint_extent;
@@ -270,17 +271,6 @@ fn package_card(ui: &mut Ui, card: &Card, on: bool, found: bool) -> Response {
     r.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
-/// A dark one-line box, with the edge lit while it is typed in and red while it is wrong.
-fn text_box<'a>(text: &'a mut String, hint: &str, focused: bool, wrong: bool) -> egui::TextEdit<'a> {
-    let t = Tokens::get();
-    let edge = if wrong { t.error } else if focused { t.accent } else { t.control_border };
-    egui::TextEdit::singleline(text)
-        .hint_text(hint.to_string())
-        .font(FontId::proportional(14.0))
-        .align(Align2::LEFT_CENTER)
-        .frame(egui::Frame::NONE.fill(t.control_fill).stroke(Stroke::new(1.0, edge)).corner_radius(6).inner_margin(egui::Margin::symmetric(10, 0)))
-}
-
 fn numbers_step(ctx: &egui::Context, w: &mut Wizard, asked: &mut Asked) {
     let Some(form) = &mut w.form else { return };
     let made = form.make();
@@ -386,8 +376,7 @@ fn fold(ui: &mut Ui, text: &str, open: bool) -> bool {
     let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::click());
     let c = if r.hovered() { t.text } else { mix(t.text_dim, t.text, 0.4) };
     let at = pos2(rect.left() + 7.0, rect.center().y);
-    let points = if open { [vec2(-4.0, -2.0), vec2(0.0, 2.0), vec2(4.0, -2.0)] } else { [vec2(-2.0, -4.0), vec2(2.0, 0.0), vec2(-2.0, 4.0)] };
-    ui.painter().line(points.iter().map(|v| at + *v).collect(), Stroke::new(1.5, c));
+    chevron(ui, at, open, c);
     ui.painter().text(pos2(rect.left() + 20.0, rect.center().y), Align2::LEFT_CENTER, text, FontId::proportional(14.0), c);
     r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
 }
