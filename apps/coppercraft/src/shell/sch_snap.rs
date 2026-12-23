@@ -193,7 +193,6 @@ impl Shell {
                 let _ = prefs::set_elec_grid(on);
                 self.messages.push(format!("Electrical grid {}", if on { "on" } else { "off" }));
             }
-            "edit.rotate" if matches!(self.tool, Tool::Power { .. } | Tool::Label { .. }) && self.st.tool.is_none() => self.ssnap.turn = (self.ssnap.turn + 90.0) % 360.0,
             "edit.rotate" | "edit.move.rotate_selection_clockwise" if self.tool == Tool::Select && self.st.tool.is_none() && self.turn_part_text(if command == "edit.rotate" { 90.0 } else { 270.0 }) => {}
             // Held or selected objects turn about their middle, at a point that keeps pins on the grid.
             "edit.rotate" | "edit.move.rotate_selection_clockwise" | "edit.mirror_x" | "edit.mirror_y" if (held || (self.tool == Tool::Select && self.st.tool.is_none())) && !ids.is_empty() => {
