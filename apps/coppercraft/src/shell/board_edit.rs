@@ -417,7 +417,7 @@ impl Shell {
                 None => self.messages.push(format!("{}: no copper on a net here", e.name())),
             },
             Edit::UnrouteConnection => {
-                let hit = self.be_board().and_then(|x| view::pick_board(x, raw, tol));
+                let hit = self.board_find(raw, tol, |b, id| b.items.iter().any(|i| i.id.0 == id && matches!(i.kind, pcb::Kind::Track { .. } | pcb::Kind::Arc { .. } | pcb::Kind::Via(_))).then_some(id));
                 match hit {
                     Some(id) => {
                         self.engine("pcb.route.unroute", json!({"board": b, "item": id}));
@@ -426,10 +426,7 @@ impl Shell {
                 }
             }
             Edit::UnrouteComponent => {
-                let des = self.be_board().and_then(|x| {
-                    let id = view::pick_board(x, raw, tol)?;
-                    x.components.iter().find(|c| c.id.0 == id).map(|c| c.designator.clone())
-                });
+                let des = self.board_find(raw, tol, |b, id| b.components.iter().find(|c| c.id.0 == id).map(|c| c.designator.clone()));
                 match des {
                     Some(d) => {
                         self.engine("pcb.route.unroute", json!({"board": b, "component": d}));

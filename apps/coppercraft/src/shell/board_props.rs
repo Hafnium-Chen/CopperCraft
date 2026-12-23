@@ -45,9 +45,9 @@ pub fn object_of(k: &pcb::Kind) -> usize {
     }
 }
 
-/// The board item or component at `q` that the filter `f` lets through.
-pub fn pick(b: &pcb::Board, cache: &view::BoardPickCache, q: Point, tol: Coord, f: u16) -> Option<u64> {
-    view::pick_board_filtered(b, Some(cache), q, tol, on(f, 0), |k| on(f, object_of(k)))
+/// Whether the filter `f` lets through a board object of kind `k`, or a whole part for `None`.
+pub fn lets(f: u16, k: Option<&pcb::Kind>) -> bool {
+    on(f, k.map_or(0, object_of))
 }
 
 /// Snap Options and Snapping Distance.
@@ -218,6 +218,22 @@ fn info(ui: &mut egui::Ui, label: &str, value: &str) {
 }
 
 impl Shell {
+    /// What is under `raw` on the active board that the filter `f` lets through, in picking order.
+    pub(super) fn board_under(&self, raw: Point, tol: Coord, f: u16) -> Vec<view::Under> {
+        let Some((index, b)) = self.board_index().and_then(|i| Some((i, self.session.project.boards.get(i)?))).filter(|_| !self.plan_on()) else { return vec![] };
+        let mut cache = self.board_pick_cache.borrow_mut();
+        cache.update(self.session.edits, index, b);
+        let looks = super::panels::layer_looks(&self.layers, self.active_layer, &self.pn.show);
+        let shown = |l: pcb::Layer| looks.iter().find(|x| x.layer == l).is_none_or(|x| x.visible);
+        view::under(b, raw, tol, &view::Look { cache: &cache, active: self.layers.get(self.active_layer).map(|l| l.id), shown: &shown, on: &|k| lets(f, k) })
+    }
+
+    /// The board item or part under `raw` that `want` accepts first, whatever the filter says.
+    pub(super) fn board_find<T>(&self, raw: Point, tol: Coord, want: impl Fn(&pcb::Board, u64) -> Option<T>) -> Option<T> {
+        let b = self.session.project.boards.get(self.board_index()?)?;
+        self.board_under(raw, tol, ALL).into_iter().filter(|u| u.item.is_none()).find_map(|u| want(b, u.id))
+    }
+
     /// Dev hook from COPPERCRAFT_PANELS: `bp:search=snap+dist` types into Search, `bp:off=Vias+Tracks`
     /// turns Selection Filter buttons off, `bp:axes` turns Snap To Axes on, `bp:nogrids` turns
     /// Snap To Grids off.
@@ -396,8 +412,9 @@ mod tests {
         let vias = 1 << 6;
         let mut cache = view::BoardPickCache::default();
         cache.update(0, 0, &b);
-        assert_eq!(pick(&b, &cache, pt(1_000_000, 2_000_000), 10_000, ALL), Some(1));
-        assert_eq!(pick(&b, &cache, pt(1_000_000, 2_000_000), 10_000, ALL & !vias), None);
+        let pick = |f: u16| view::under(&b, pt(1_000_000, 2_000_000), 10_000, &view::Look { cache: &cache, active: None, shown: &|_| true, on: &|k| lets(f, k) }).first().map(|u| u.id);
+        assert_eq!(pick(ALL), Some(1));
+        assert_eq!(pick(ALL & !vias), None);
     }
 
     #[test]

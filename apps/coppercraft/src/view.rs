@@ -2,6 +2,9 @@
 //! conventions Altium users read at a glance (navy wires, red top copper, blue bottom).
 
 mod par;
+mod pick;
+
+pub use pick::{BoardPickCache, Look, Under, under};
 
 use coppercraft_model::geom::{Coord, Point};
 use coppercraft_model::{pcb, sch};
@@ -1227,47 +1230,8 @@ fn primitives(b: &pcb::Board, special: bool) -> Vec<(pcb::Layer, pcb::Kind, Opti
     // Drill and layer stack tables, drawn from the board as the Gerber plots them.
     out.extend(coppercraft_gerber::table::board_kinds(b).into_iter().map(|k| (layer_of(&k), k, None)));
     for c in &b.components {
-        let pl = c.placement.xf();
         for i in &c.footprint.items {
-            let mut k = i.kind.clone();
-            let side = |l: pcb::Layer| if pl.mirror { coppercraft_render::swap_side(l, copper) } else { l };
-            match &mut k {
-                pcb::Kind::Track { layer, a, b, .. } => (*layer, *a, *b) = (side(*layer), pl.apply(*a), pl.apply(*b)),
-                pcb::Kind::Arc { layer, arc, .. } => {
-                    *layer = side(*layer);
-                    let s = pl.apply(arc.start_point());
-                    arc.centre = pl.apply(arc.centre);
-                    arc.start = ((s.y - arc.centre.y) as f64).atan2((s.x - arc.centre.x) as f64).to_degrees();
-                    if pl.mirror {
-                        arc.sweep = -arc.sweep;
-                    }
-                }
-                pcb::Kind::Pad(pad) => {
-                    pad.layer = side(pad.layer);
-                    pad.at = pl.apply(pad.at);
-                    pad.angle = pl.angle(pad.angle);
-                }
-                pcb::Kind::Via(v) => v.at = pl.apply(v.at),
-                pcb::Kind::Text(t) => {
-                    *t = pcb::Text { layer: side(t.layer), ..coppercraft_gerber::font::placed_text(t, &pl) };
-                    if special {
-                        t.text = special_text(&t.text, c);
-                    }
-                }
-                pcb::Kind::Region { layer, polygon, .. } => {
-                    *layer = side(*layer);
-                    polygon.outline.iter_mut().chain(polygon.holes.iter_mut().flatten()).for_each(|q| *q = pl.apply(*q));
-                }
-                pcb::Kind::Fill { layer, a, b, angle } => {
-                    *layer = side(*layer);
-                    shape::place_fill(a, b, angle, &pl);
-                }
-                pcb::Kind::Pour(_) => {}
-                pcb::Kind::Dimension(d) => {
-                    d.layer = side(d.layer);
-                    d.transform(&pl);
-                }
-            }
+            let k = placed_kind(c, &i.kind, copper, special);
             let net = match &k {
                 pcb::Kind::Pad(pad) => pad.net.or(i.net),
                 _ => i.net,
@@ -1276,6 +1240,51 @@ fn primitives(b: &pcb::Board, special: bool) -> Vec<(pcb::Layer, pcb::Kind, Opti
         }
     }
     out
+}
+
+/// A primitive of a placed part's footprint in board space, on the layer it lands on.
+fn placed_kind(c: &pcb::Component, k: &pcb::Kind, copper: usize, special: bool) -> pcb::Kind {
+    let pl = c.placement.xf();
+    let mut k = k.clone();
+    let side = |l: pcb::Layer| if pl.mirror { coppercraft_render::swap_side(l, copper) } else { l };
+    match &mut k {
+        pcb::Kind::Track { layer, a, b, .. } => (*layer, *a, *b) = (side(*layer), pl.apply(*a), pl.apply(*b)),
+        pcb::Kind::Arc { layer, arc, .. } => {
+            *layer = side(*layer);
+            let s = pl.apply(arc.start_point());
+            arc.centre = pl.apply(arc.centre);
+            arc.start = ((s.y - arc.centre.y) as f64).atan2((s.x - arc.centre.x) as f64).to_degrees();
+            if pl.mirror {
+                arc.sweep = -arc.sweep;
+            }
+        }
+        pcb::Kind::Pad(pad) => {
+            pad.layer = side(pad.layer);
+            pad.at = pl.apply(pad.at);
+            pad.angle = pl.angle(pad.angle);
+        }
+        pcb::Kind::Via(v) => v.at = pl.apply(v.at),
+        pcb::Kind::Text(t) => {
+            *t = pcb::Text { layer: side(t.layer), ..coppercraft_gerber::font::placed_text(t, &pl) };
+            if special {
+                t.text = special_text(&t.text, c);
+            }
+        }
+        pcb::Kind::Region { layer, polygon, .. } => {
+            *layer = side(*layer);
+            polygon.outline.iter_mut().chain(polygon.holes.iter_mut().flatten()).for_each(|q| *q = pl.apply(*q));
+        }
+        pcb::Kind::Fill { layer, a, b, angle } => {
+            *layer = side(*layer);
+            shape::place_fill(a, b, angle, &pl);
+        }
+        pcb::Kind::Pour(_) => {}
+        pcb::Kind::Dimension(d) => {
+            d.layer = side(d.layer);
+            d.transform(&pl);
+        }
+    }
+    k
 }
 
 fn layer_of(k: &pcb::Kind) -> pcb::Layer {
@@ -2290,32 +2299,6 @@ pub fn sch_label_at(sheet: &sch::Sheet, q: Point, tol: Coord) -> Option<String> 
 
 /// The copper under `q` (pads, vias, tracks, arcs): `Some(net)` when there is any, with `net`
 /// None for copper on no net.
-/// The component whose designator text on the silkscreen is under `q` (and not over a footprint),
-/// for dragging it alone.
-pub fn designator_at(b: &pcb::Board, q: Point, tol: Coord) -> Option<String> {
-    // A press on a footprint itself moves the part, even where its designator overlaps it.
-    if b.components.iter().map(|c| footprint_box(c)).any(|r| r.min.x <= q.x && q.x <= r.max.x && r.min.y <= q.y && q.y <= r.max.y) {
-        return None;
-    }
-    b.components.iter().rev().find_map(|c| {
-        c.footprint.items.iter().find_map(|i| match &i.kind {
-            pcb::Kind::Text(t) if t.text == c.designator || t.text == ".Designator" => {
-                let mut t = coppercraft_gerber::font::placed_text(t, &c.placement.xf());
-                if SHOW_SPECIAL.load(std::sync::atomic::Ordering::Relaxed) {
-                    t.text = special_text(&t.text, c);
-                }
-                // The box its strokes fill, taken in the text's own unturned frame.
-                let local = |p: Point| (p - t.at).rotated(-t.angle);
-                let strokes = coppercraft_gerber::font::board_text(&t);
-                let drawn: coppercraft_model::geom::Rect = strokes.iter().flat_map(|&(a, b)| [local(a), local(b)]).collect();
-                let reach = tol + if t.font.is_stroke() { t.stroke / 2 } else { 0 };
-                (!strokes.is_empty() && drawn.inflate(reach).contains(local(q))).then(|| c.designator.clone())
-            }
-            _ => None,
-        })
-    })
-}
-
 pub fn copper_at(b: &pcb::Board, q: Point, tol: Coord) -> Option<Option<pcb::NetId>> {
     let tol = tol as f64;
     primitives(b, show_special()).into_iter().rev().find(|(_, k, _)| match k {
@@ -2370,92 +2353,9 @@ pub fn board_item_box(b: &pcb::Board, id: u64) -> Option<coppercraft_model::geom
     })
 }
 
-/// The outlines that are expensive to build when picking on a dense board. Their geometry
-/// depends on the committed board, and the selection filter is applied at query time.
-#[derive(Default)]
-pub struct BoardPickCache {
-    key: Option<(u64, usize)>,
-    text: std::collections::HashMap<u64, PickOutline>,
-    parts: std::collections::HashMap<u64, PickOutline>,
-}
-
-struct PickOutline {
-    ring: Vec<Point>,
-    bounds: coppercraft_model::geom::Rect,
-}
-
-impl PickOutline {
-    fn new(ring: Vec<Point>) -> Self {
-        let bounds = ring.iter().copied().collect();
-        Self { ring, bounds }
-    }
-
-    fn near(&self, q: Point, tol: Coord) -> bool {
-        self.bounds.inflate(tol).contains(q) && shape::near(&self.ring, q, tol)
-    }
-}
-
-impl BoardPickCache {
-    pub fn update(&mut self, edits: u64, index: usize, b: &pcb::Board) {
-        let key = (edits, index);
-        if self.key == Some(key) {
-            return;
-        }
-        self.key = Some(key);
-        self.text = b.items.iter().filter_map(|i| {
-            if let pcb::Kind::Text(t) = &i.kind {
-                Some((i.id.0, PickOutline::new(text_ring(t))))
-            } else {
-                None
-            }
-        }).collect();
-        self.parts = b.components.iter().filter_map(|c| {
-            let rings = shape::component_rings(c, 0);
-            (!rings.is_empty()).then(|| (c.id.0, PickOutline::new(shape::hull(&rings))))
-        }).collect();
-    }
-}
-
-/// The board item or component at `q`: vias and tracks first, then footprints.
-pub fn pick_board(b: &pcb::Board, q: Point, tol: Coord) -> Option<u64> {
-    pick_board_filtered(b, None, q, tol, true, |_| true)
-}
-
-pub fn pick_board_filtered(
-    b: &pcb::Board, cache: Option<&BoardPickCache>, q: Point, tol: Coord,
-    components: bool, item_enabled: impl Fn(&pcb::Kind) -> bool,
-) -> Option<u64> {
-    let items = || b.items.iter().rev().filter(|i| item_enabled(&i.kind));
-    // A click on the via itself picks it even when a newer track ends on top of it.
-    if let Some(via) = items().find(|i| {
-        matches!(&i.kind, pcb::Kind::Via(v) if q.distance(v.at) <= (v.diameter / 2) as f64)
-    }) {
-        return Some(via.id.0);
-    }
-    let item = items().find(|i| match &i.kind {
-        pcb::Kind::Track { a, b, width, .. } => seg_dist(q, *a, *b) <= (width / 2 + tol) as f64,
-        pcb::Kind::Via(v) => q.distance(v.at) <= (v.diameter / 2 + tol) as f64,
-        pcb::Kind::Pour(_) | pcb::Kind::Region { .. } => false,
-        pcb::Kind::Arc { arc, width, .. } if !arc.is_circle() => inside(&shape::arc_band(arc, width / 2 + tol), q),
-        pcb::Kind::Arc { arc, width, .. } => (q.distance(arc.centre) - arc.radius as f64).abs() <= (width / 2 + tol) as f64,
-        pcb::Kind::Text(t) => cache.and_then(|cache| cache.text.get(&i.id.0))
-            .map_or_else(|| shape::near(&text_ring(t), q, tol), |outline| outline.near(q, tol)),
-        k => shape::item_rings(k, 0).is_some_and(|rs| rs.iter().any(|r| shape::near(r, q, tol))),
-    });
-    item.map(|i| i.id.0)
-        .or_else(|| {
-            if !components {
-                return None;
-            }
-            b.components.iter().rev().find(|c| {
-                match cache {
-                    Some(cache) => cache.parts.get(&c.id.0)
-                        .map_or_else(|| q.distance(c.placement.at) <= tol as f64, |outline| outline.near(q, tol)),
-                    None => shape::component_near(c, q, tol),
-                }
-            }).map(|c| c.id.0)
-        })
-        .or_else(|| items().find(|i| matches!(&i.kind, pcb::Kind::Pour(p) if inside(&p.outline, q))).map(|i| i.id.0))
+/// Whether a footprint text is its part's designator: typed as `.Designator` or as the name itself.
+pub fn is_designator(c: &pcb::Component, item: u64) -> bool {
+    c.footprint.items.iter().any(|i| i.id.0 == item && matches!(&i.kind, pcb::Kind::Text(t) if t.text == c.designator || t.text == ".Designator"))
 }
 
 /// Whether `q` is inside the closed polygon `pts` (even-odd rule).
@@ -2542,6 +2442,17 @@ mod tests {
     use super::*;
     use coppercraft_model::geom::pt;
 
+    /// What the first click at `q` finds with every layer shown and none active.
+    fn picked(b: &pcb::Board, q: Point, tol: Coord) -> Option<(u64, Option<u64>)> {
+        let mut cache = BoardPickCache::default();
+        cache.update(0, 0, b);
+        under(b, q, tol, &Look { cache: &cache, active: None, shown: &|_| true, on: &|_| true }).first().map(|u| (u.id, u.item))
+    }
+
+    fn pick_board(b: &pcb::Board, q: Point, tol: Coord) -> Option<u64> {
+        picked(b, q, tol).map(|p| p.0)
+    }
+
     #[test]
     fn a_designator_is_grabbed_where_it_is_drawn() {
         use coppercraft_model::geom::BoardPlacement;
@@ -2555,7 +2466,7 @@ mod tests {
             let part = pcb::Component { part: Default::default(), id: coppercraft_model::Id(1), origin: None, designator: "R12".into(), placement: BoardPlacement { at, rotation, mirror: bottom }, footprint: pcb::Footprint { items: vec![item], ..Default::default() }, params: vec![], unique_id: String::new(), locked: false };
             let b = pcb::Board { components: vec![part.into()], ..Default::default() };
             // `x` hundredths of the width along the text and `y` of the height above its baseline.
-            let grab = |x: i64, y: i64| designator_at(&b, at + pt(along.0, along.1) * (w * x / 100) + pt(up.0, up.1) * (H * y / 100), H / 20).is_some();
+            let grab = |x: i64, y: i64| picked(&b, at + pt(along.0, along.1) * (w * x / 100) + pt(up.0, up.1) * (H * y / 100), H / 20) == Some((1, Some(2)));
             let how = (rotation, bottom);
             assert!(grab(10, 20), "{how:?}: the left part");
             assert!(grab(90, 80), "{how:?}: the top right");
@@ -3139,15 +3050,16 @@ mod tests {
         cache.update(0, 0, &board);
         let q = pt(0, 0);
         let tol = 250_000;
+        let look = |cache: &BoardPickCache, board: &pcb::Board, q: Point, on: bool| under(board, q, tol, &Look { cache, active: None, shown: &|_| true, on: &|_| on }).first().map(|u| u.id);
         assert_eq!(pick_board(&board, q, tol), Some(11));
-        assert_eq!(pick_board_filtered(&board, Some(&cache), q, tol, true, |_| true), Some(11));
-        assert_eq!(pick_board_filtered(&board, Some(&cache), q, tol, true, |_| false), None);
+        assert_eq!(look(&cache, &board, q, true), Some(11));
+        assert_eq!(look(&cache, &board, q, false), None);
         if let pcb::Kind::Text(t) = &mut board.items[0].kind {
             t.at = pt(10_000_000, 0);
         }
         cache.update(1, 0, &board);
-        assert_eq!(pick_board_filtered(&board, Some(&cache), q, tol, true, |_| true), None);
-        assert_eq!(pick_board_filtered(&board, Some(&cache), pt(10_000_000, 0), tol, true, |_| true), Some(11));
+        assert_eq!(look(&cache, &board, q, true), None);
+        assert_eq!(look(&cache, &board, pt(10_000_000, 0), true), Some(11));
     }
 
     #[test]
