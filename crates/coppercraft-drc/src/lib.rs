@@ -822,7 +822,7 @@ impl<'a> Ctx<'a> {
             if let Some(h) = &pad.hole
                 && (bare || !has_pad || size.x < slot_len || size.y < h.diameter)
             {
-                self.add(wp, net.filter(|_| h.plated), hole_geo(at, angle, h), owner, key, h.plated);
+                self.add(wp, net.filter(|_| h.plated), hole_geo(at, angle, h), owner, key, true);
             }
         }
         if let Some(h) = &pad.hole {
