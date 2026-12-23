@@ -122,6 +122,8 @@ mod net;
 mod objects;
 pub(crate) mod variants;
 mod paste;
+mod turn;
+pub use turn::{footprint_box, footprint_origin, turn_clip, turn_point};
 pub use paste::{PASTE_ARRAY_LIMIT, paste_array_copies, paste_array_position};
 pub mod part;
 pub mod footprint;
@@ -486,15 +488,23 @@ fn ninety() -> f64 {
     90.0
 }
 
-cmd!(EDIT_ROTATE, "edit.rotate", "Rotate", "Rotate `items` (or the selection) counter-clockwise about `about`, or each about itself. A locked schematic part refuses to turn (untick Locked in its Properties first).", edits: true,
+cmd!(EDIT_ROTATE, "edit.rotate", "Rotate", "Rotate `items` (or the selection) counter-clockwise about `about`, or as one group about the middle of their bodies and pins or pads (on a sheet, the point nearest it that keeps pins on the 25 mil grid). To turn several parts each in place, rotate them one at a time. A locked schematic part refuses to turn (untick Locked in its Properties first).", edits: true,
     example: json!({"angle": 90}),
     run: |s, v| {
         let a: RotateArgs = params("edit.rotate", v)?;
         let items = targets(s, a.t)?;
         drag::refuse_locked(s, &items)?;
+        let doc = |sel: &Sel| match *sel {
+            Sel::Sheet { sheet, .. } => (true, sheet),
+            Sel::Board { board, .. } => (false, board),
+        };
+        let mut about = std::collections::BTreeMap::new();
+        for d in items.iter().map(doc).collect::<std::collections::BTreeSet<_>>() {
+            let here: Vec<Sel> = items.iter().filter(|i| doc(i) == d).copied().collect();
+            about.insert(d, a.about.map(P::pt).or_else(|| turn_point(s, &here, turn::SHEET_GRID, false)).unwrap_or_default());
+        }
         for sel in items {
-            let c = a.about.map(P::pt).unwrap_or_else(|| anchor(s, sel).unwrap_or_default());
-            let ang = a.angle;
+            let (c, ang) = (about[&doc(&sel)], a.angle);
             transform(s, sel, &|p| (p - c).rotated(ang) + c, ang)?;
         }
         Ok(json!({}))
@@ -703,7 +713,7 @@ cmd!(SCH_WIRE, "sch.place.wire", "Wire", "Place a wire through `points`. Optiona
         push_sch(s, a.sheet, sch::Kind::Wire { points: a.points.into_iter().map(P::pt).collect(), style })
     });
 
-cmd!(SCH_NET_LABEL, "sch.place.net_label", "Net Label", "Place a net label: `text` names the net of the wire or pin end at `at`. `angle` (0, 90, 180 or 270, counter-clockwise) points the label away from that end: 0 reads to the right, 180 suits a pin on a part's left side and still reads left to right, ending at `at`. `font` is \"stroke\" (the schematic default) or a bundled family (Inter, JetBrains Mono, Liberation Sans), with `bold` and `italic`. `justify` says which point of the text sits on `at`: \"bottom_left\" (the default), \"bottom_centre\", \"middle_left\", \"top_right\" and so on.", edits: true,
+cmd!(SCH_NET_LABEL, "sch.place.net_label", "Net Label", "Place a net label: `text` names the net of the wire or pin end at `at`. `angle` (0, 90, 180 or 270, counter-clockwise) points the label away from that end: 0 reads to the right, 180 suits a pin on a part's left side and still reads left to right, ending at `at`. `font` is \"stroke\" (the schematic default) or a bundled family (Inter, JetBrains Mono, Liberation Sans), with `bold` and `italic`. `justify` says which point of the text sits on `at`: \"bottom_left\" (the default), \"bottom_centre\", \"middle_left\", \"top_right\" and so on. An overbar (active low) is written `~{FAULT}`, `~FAULT` for the whole name, or Altium's `F\\A\\U\\L\\T\\` or `/F/A/U/L/T`. The bar is drawn over the text; the net keeps the name as typed, so spell it the same way everywhere.", edits: true,
     example: json!({"sheet": 0, "at": ["1200mil", "1000mil"], "text": "SDA", "angle": 0}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -713,7 +723,7 @@ cmd!(SCH_NET_LABEL, "sch.place.net_label", "Net Label", "Place a net label: `tex
         push_sch(s, a.sheet, sch::Kind::NetLabel(sch::Label { at: a.at.pt(), text: a.text, angle: a.angle, size: 0, justify: a.justify, font }))
     });
 
-cmd!(SCH_POWER, "sch.place.power_port", "Power Port", "Place a power port on net `net`.", edits: true,
+cmd!(SCH_POWER, "sch.place.power_port", "Power Port", "Place a power port on net `net`. An overbar (active low) is written `~{FAULT}`, `~FAULT` for the whole name, or Altium's `F\\A\\U\\L\\T\\` or `/F/A/U/L/T`.", edits: true,
     example: json!({"sheet": 0, "at": ["1000mil", "900mil"], "net": "GND", "style": "power_ground"}),
     run: |s, v| {
         #[derive(Deserialize)]

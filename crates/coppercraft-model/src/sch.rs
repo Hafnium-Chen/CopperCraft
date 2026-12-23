@@ -970,7 +970,7 @@ impl Label {
     /// The box the label's text covers, down to its connection point.
     pub fn rect(&self) -> coppercraft_geom::Rect {
         let (angle, anchor) = self.readable();
-        let mut r = text_rect(&self.text, self.baseline(), anchor, self.height(), angle);
+        let mut r = text_rect(&parse_overbar(&self.text).0, self.baseline(), anchor, self.height(), angle);
         r.add(self.at);
         r
     }
@@ -1166,7 +1166,7 @@ impl Port {
     /// A port just long enough for its name (about 70 mil a character at the 100 mil text size, plus
     /// the ends), at least 400 mil, rounded up to 100 mil so its far end lands on the grid.
     pub fn fit_width(name: &str) -> i64 {
-        ((name.chars().count() as i64 * 70 + 299) / 100 * 100).max(400) * 25_400
+        ((parse_overbar(name).0.chars().count() as i64 * 70 + 299) / 100 * 100).max(400) * 25_400
     }
 
     /// Altium's port STYLE value: 0 none, 1 point left, 2 point right, 3 both, plus 4 for a vertical port.
@@ -1312,13 +1312,24 @@ pub struct PinLabel {
     pub bars: Vec<(f64, f64)>,
 }
 
-/// Split a pin name into plain text and overbar ranges. A leading `~` overbars the whole name
-/// (`~RESET`), `~{WR}` overbars a part (`A~{B}C`).
+/// Split a net or pin name into plain text and overbar ranges, as fractions of its letters. A
+/// leading `~` overbars the whole name (`~RESET`), `~{WR}` a part (`A~{B}C`). Altium's forms bar a
+/// letter at a time: a backslash after each (`E\N\`), or a slash before each from the start of the
+/// name (`/E/N`, at least two, so `/RESET`, `I/O` and `A/B/C` are plain names).
 pub fn parse_overbar(name: &str) -> (String, Vec<(f64, f64)>) {
     let mut text = String::new();
     let mut ranges: Vec<(usize, usize)> = vec![];
+    if !name.starts_with('/') && !name.contains(['~', '\\']) {
+        return (name.into(), vec![]);
+    }
     let cs: Vec<char> = name.chars().collect();
+    let slashed = cs.chunks_exact(2).take_while(|p| p[0] == '/' && !p[1].is_whitespace() && !matches!(p[1], '/' | '\\' | '~')).count();
     let mut i = 0;
+    if slashed >= 2 {
+        text.extend(cs[..slashed * 2].iter().skip(1).step_by(2));
+        ranges.push((0, slashed));
+        i = slashed * 2;
+    }
     while i < cs.len() {
         if cs[i] == '~' && cs.get(i + 1) == Some(&'{') && let Some(end) = cs[i + 2..].iter().position(|c| *c == '}') {
             let start = text.chars().count();
@@ -1405,6 +1416,34 @@ pub fn pin_label(symbol: &Symbol, pin: &Pin, pl: &crate::geom::Placement) -> Opt
         let s = dy.signum();
         PinLabel { text, at: Point { x: body.x, y: body.y + s * gap }, angle: 90.0, anchor: (if s > 0 { 0.0 } else { 1.0 }, 0.5), bars }
     })
+}
+
+#[cfg(test)]
+mod overbar_tests {
+    use super::*;
+
+    #[test]
+    fn a_slash_or_backslash_with_each_letter_overbars_it() {
+        let fault = ("FAULT_NOTFAULT".to_string(), vec![(0.0, 5.0 / 14.0)]);
+        for name in ["/F/A/U/L/T_NOTFAULT", "F\\A\\U\\L\\T\\_NOTFAULT", "~{FAULT}_NOTFAULT"] {
+            assert_eq!(parse_overbar(name), fault, "{name}");
+        }
+        assert_eq!(parse_overbar("/C/S"), ("CS".into(), vec![(0.0, 1.0)]));
+        for name in ["I/O", "R/W", "PA5/SPI1_SCK", "/RESET", "A/B/C", "/", "//", "", "~", "/CPU/SDA"] {
+            assert_eq!(parse_overbar(name), (name.to_string(), vec![]), "{name}");
+        }
+    }
+
+    #[test]
+    fn overbar_markup_takes_no_room() {
+        let label = |text: &str| Label { at: Point::ZERO, text: text.into(), angle: 0.0, size: 0, justify: Justify::BottomLeft, font: Default::default() };
+        let power = |net: &str| Sheet { items: vec![Item { id: Id(1), origin: None, style: Default::default(), kind: Kind::PowerPort(PowerPort { net: net.into(), show_net: true, ..Default::default() }) }.into()], ..Default::default() };
+        for name in ["/F/A/U/L/T", "F\\A\\U\\L\\T\\", "~{FAULT}", "~FAULT"] {
+            assert_eq!(label(name).rect(), label("FAULT").rect(), "{name}");
+            assert_eq!(sheet_texts(&power(name))[0].rect, sheet_texts(&power("FAULT"))[0].rect, "{name}");
+            assert_eq!(Port::fit_width(name), Port::fit_width("FAULT"), "{name}");
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1643,7 +1682,7 @@ impl LabelRoom {
                     let (at, anchor) = crate::sch_look::power_label(pp);
                     boxes.push((0, power_box(pp)));
                     if pp.show_net {
-                        boxes.push((0, text_rect(&pp.net, at, anchor, pp.font.height(crate::sch_look::POWER_TEXT_H), 0.0)));
+                        boxes.push((0, text_rect(&parse_overbar(&pp.net).0, at, anchor, pp.font.height(crate::sch_look::POWER_TEXT_H), 0.0)));
                     }
                 }
                 Kind::Port(p) => boxes.push((0, port_box(p))),
@@ -1725,8 +1764,8 @@ pub fn component_labels_in(sheet: &Sheet, c: &Component) -> (LabelPlace, Option<
 }
 
 /// Where junction dots go on a sheet without anyone placing them: a point where three or more
-/// connections meet (a wire end on the side of another wire, three wires at a corner, a pin
-/// where wires meet). Drawn from the geometry, so they appear and vanish as wires are added and
+/// connections meet (a wire end on the side of another wire, three wires at a corner, a wire
+/// crossing the end of a pin). Drawn from the geometry, so they appear and vanish as wires are added and
 /// removed. Dots someone placed by hand are separate items.
 pub fn junction_points(sheet: &Sheet) -> Vec<Point> {
     let mut segs: Vec<(Point, Point)> = vec![];
@@ -1754,11 +1793,6 @@ pub fn junction_points(sheet: &Sheet) -> Vec<Point> {
     let mut out = vec![];
     for q in cands {
         let mine = || near.candidates_at(q).map(|i| segs[i]);
-        // A pin end only joins a wire that ends or turns on it, so a wire passing a lone pin end
-        // makes no dot (coppercraft-connect follows the same rule).
-        if !mine().any(|(a, b)| a == q || b == q) {
-            continue;
-        }
         let mut arms = pins.get(&q).copied().unwrap_or(0);
         for (a, b) in mine() {
             if a == q || b == q {
@@ -1884,7 +1918,7 @@ pub fn sheet_texts(sheet: &Sheet) -> Vec<SheetText> {
             Kind::NetLabel(l) => out.push(SheetText { what: format!("net label {}", l.text), rect: l.rect(), item: i.id, label: 0 }),
             Kind::PowerPort(p) if p.show_net => {
                 let (at, anchor) = crate::sch_look::power_label(p);
-                out.push(SheetText { what: format!("power port {}", p.net), rect: text_rect(&p.net, at, anchor, p.font.height(crate::sch_look::POWER_TEXT_H), 0.0), item: i.id, label: 3 });
+                out.push(SheetText { what: format!("power port {}", p.net), rect: text_rect(&parse_overbar(&p.net).0, at, anchor, p.font.height(crate::sch_look::POWER_TEXT_H), 0.0), item: i.id, label: 3 });
             }
             Kind::Text(t) => out.push(SheetText { what: format!("text {}", t.text), rect: text_rect(&t.text, t.at, justify_anchor(t.justify), t.size.max(1_270_000), t.angle), item: i.id, label: 0 }),
             _ => {}

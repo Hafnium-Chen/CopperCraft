@@ -161,6 +161,15 @@ pub struct Board3d {
     pub capped: usize,
 }
 
+impl Board3d {
+    /// Takes out the bodies guessed from pads or a courtyard, for parts of `b` that have no model
+    /// (or one that cannot be read) and no body drawn in their footprint.
+    pub fn drop_guessed_bodies(&mut self, b: &pcb::Board) {
+        let guessed = |i: usize| matches!(self.bodies[i].source, Source::Generated { .. }) && b.components[i].footprint.bodies.is_empty();
+        self.pieces.retain(|p| !matches!(p.what, What::Body(i) if guessed(i)));
+    }
+}
+
 /// A component's body: where it came from and how tall it stands.
 #[derive(Debug, Clone)]
 pub struct BodyInfo {

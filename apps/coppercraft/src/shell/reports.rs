@@ -323,7 +323,7 @@ impl Shell {
             let mut open = true;
             super::dialog::window(ctx, "Project Hierarchy", super::dialog::Size::Medium).open(&mut open).show(ctx, |ui| {
                 ui.weak("Each sheet under the sheet whose sheet symbol places it");
-                egui::ScrollArea::both().show(ui, |ui| ui.monospace(t));
+                egui::ScrollArea::both().show(ui, |ui| ui.monospace(t.as_str()));
             });
             if !open {
                 self.rep.hierarchy = None;
