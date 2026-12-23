@@ -195,6 +195,7 @@ impl View {
     /// Esc), which only a task that says it `can_cancel` offers.
     pub fn popup(&self, ctx: &egui::Context, can_cancel: bool) -> bool {
         let waited = self.started.elapsed();
+        ctx.set_cursor_icon(super::pointer::shape(super::pointer::Action::Waiting(can_cancel)));
         if waited < DELAY {
             dialog::block_input(ctx, "job");
             ctx.request_repaint_after(DELAY - waited);

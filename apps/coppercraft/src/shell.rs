@@ -55,6 +55,7 @@ mod panel_fields;
 mod boardtools;
 mod pair_tools;
 mod tiles;
+mod pointer;
 mod tune_tool;
 mod checks;
 mod smart_pdf;
@@ -956,7 +957,7 @@ impl Shell {
 
     fn canvas(&mut self, ui: &mut egui::Ui, over_panel: bool) {
         if self.dr_canvas(ui) || self.st_canvas(ui) || self.gv_canvas(ui, over_panel) || self.pe_canvas(ui, over_panel) || self.oj_canvas(ui) || self.v3_canvas(ui, over_panel) {
-            return;
+            return pointer::refuse_part(ui.ctx(), ui.clip_rect(), over_panel);
         }
         let kind = self.kind();
         let (rect, resp) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
@@ -1094,6 +1095,7 @@ impl Shell {
         if !self.net_pick_frame(&resp, &p, xf) && !self.view_frame(&resp, &p, xf) && !self.measure_frame(&resp, &p, xf) && !self.sch_tool_frame(&resp, &p, xf) {
             self.tool_frame(&resp, &p, xf);
         }
+        self.canvas_pointer(&resp, over_panel, &xf);
         self.active_bar_overlay(ui, rect);
         self.chord_hint(ui.ctx(), rect.min + vec2(12.0, 44.0));
         self.key_toast(ui.ctx(), rect);

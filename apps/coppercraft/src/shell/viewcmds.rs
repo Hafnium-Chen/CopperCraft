@@ -74,6 +74,11 @@ fn vw() -> MutexGuard<'static, View> {
     VIEW.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// Whether Zoom Area, Pan, Highlight Nets and the like wait for a click on the canvas.
+pub fn picking() -> bool {
+    vw().pick.is_some()
+}
+
 fn mils(p: Point) -> Pos2 {
     pos2(p.x as f32 / view::NM_PER_MIL, p.y as f32 / view::NM_PER_MIL)
 }

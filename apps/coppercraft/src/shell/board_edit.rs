@@ -196,7 +196,7 @@ fn angle(c: Point, p: Point) -> f64 {
 }
 
 impl Shell {
-    fn be_board(&self) -> Option<&pcb::Board> {
+    pub(super) fn be_board(&self) -> Option<&pcb::Board> {
         self.board_index().and_then(|i| self.session.project.boards.get(i).map(|x| &**x))
     }
 
@@ -438,14 +438,8 @@ impl Shell {
                 }
             }
             Edit::Shape { held: None } => {
-                let near = |q: Point| q.distance(raw) <= (tol * 2) as f64;
-                let outline = self.be_board().map(|x| x.outline.clone()).unwrap_or_default();
-                let corner = outline.iter().position(|e| matches!(e, pcb::Edge::Line { a, .. } if near(*a)));
-                let edge = outline.iter().position(|e| matches!(e, pcb::Edge::Line { a, b } if near(pt((a.x + b.x) / 2, (a.y + b.y) / 2))));
-                match (corner, edge) {
-                    (Some(i), _) => self.tool = Tool::Edit(Edit::Shape { held: Some((i, false)) }),
-                    (None, Some(i)) => self.tool = Tool::Edit(Edit::Shape { held: Some((i, true)) }),
-                    _ => {}
+                if let Some(held) = self.shape_handle(raw, tol) {
+                    self.tool = Tool::Edit(Edit::Shape { held: Some(held) });
                 }
             }
             Edit::Shape { held: Some((i, split)) } => {
@@ -553,6 +547,16 @@ impl Shell {
             }
             _ => cross(Color32::WHITE),
         }
+    }
+
+    /// Edit Board Shape's handle at `raw`: the outline edge that starts at a corner, or the edge
+    /// whose middle it is (true).
+    pub(super) fn shape_handle(&self, raw: Point, tol: Coord) -> Option<(usize, bool)> {
+        let near = |q: Point| q.distance(raw) <= (tol * 2) as f64;
+        let outline = &self.be_board()?.outline;
+        let corner = outline.iter().position(|e| matches!(e, pcb::Edge::Line { a, .. } if near(*a)));
+        let edge = || outline.iter().position(|e| matches!(e, pcb::Edge::Line { a, b } if near(pt((a.x + b.x) / 2, (a.y + b.y) / 2))));
+        corner.map(|i| (i, false)).or_else(|| Some((edge()?, true)))
     }
 
     /// Always on a board: the user origin marker, and the outline's handles while editing it.
