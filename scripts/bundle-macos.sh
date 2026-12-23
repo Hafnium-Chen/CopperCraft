@@ -62,8 +62,10 @@ if [ -n "$channel" ]; then
     echo "COPPERCRAFT_CHANNEL must be staging or main" >&2
     exit 1
   fi
-  test -n "${SPARKLE_PUBLIC_KEY:-}"
-  test -d "${SPARKLE_DIR:?set the verified Sparkle directory}/Sparkle.framework"
+  if [ -z "${ONLY_OTHER:-}" ]; then
+    test -n "${SPARKLE_PUBLIC_KEY:-}"
+    test -d "${SPARKLE_DIR:?set the verified Sparkle directory}/Sparkle.framework"
+  fi
   bundle_name=Coppercraft
 fi
 
