@@ -123,8 +123,8 @@ pub fn write_project(project: &Project, dir: &Path, name: &str) -> Result<Files,
     // Schematics.
     let plan = sch::plan(project, name);
     let mut symlib = symbols::SymLib::default();
-    let (mut pwr, mut page) = (0u32, 0u32);
-    let mut paths: HashMap<String, String> = HashMap::new();
+    let mut pwr = 0u32;
+    let (mut paths, mut refs): (HashMap<String, String>, HashMap<String, String>) = Default::default();
     let mut outputs: Vec<(String, String)> = vec![];
     {
         let mut ctx = sch::Ctx {
@@ -136,8 +136,8 @@ pub fn write_project(project: &Project, dir: &Path, name: &str) -> Result<Files,
             fp_names: &fp_by_name,
             plan: &plan,
             pwr_count: &mut pwr,
-            page_no: &mut page,
             paths: &mut paths,
+            refs: &mut refs,
         };
         if plan.root_sheet.is_none() {
             outputs.push((plan.root_file.clone(), sch::render_root(&mut ctx).text));
@@ -153,7 +153,7 @@ pub fn write_project(project: &Project, dir: &Path, name: &str) -> Result<Files,
         files.schematics.push(p);
     }
     files.root_sheet = dir.join(&plan.root_file);
-    files.warnings = sch::unwritten(project);
+    files.warnings = sch::unwritten(&plan, project);
     files.warnings.extend(netdiff::warnings(project));
 
     // Boards.
@@ -167,7 +167,7 @@ pub fn write_project(project: &Project, dir: &Path, name: &str) -> Result<Files,
         let lib_name = |c: &coppercraft_model::pcb::Component| {
             fp_by_key.get(&fp_key(&c.footprint)).cloned().unwrap_or_else(|| sanitize(&c.footprint.name))
         };
-        let fpn = pcb::FpNames { nick: &fp_nick, lib_name: &lib_name, paths: &paths };
+        let fpn = pcb::FpNames { nick: &fp_nick, lib_name: &lib_name, paths: &paths, refs: &refs };
         let p = dir.join(file);
         write(&p, &pcb::board_file(b, bi, &fpn).to_text())?;
         files.boards.push(p);

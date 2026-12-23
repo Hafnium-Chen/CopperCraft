@@ -572,12 +572,10 @@ pub fn netlist_of(design: &channels::Design) -> Netlist {
             continue;
         };
         let (_, a, b, _) = bus_range(bus).unwrap_or_default();
-        // Channel 3 takes member 3; when the bus counts differently (D[0..3] for channels 1 to 4), the third takes the third.
-        let k = if (a.min(b)..=a.max(b)).contains(&ch.first) && (a.min(b)..=a.max(b)).contains(&ch.last) { (ch.index - a).unsigned_abs() } else { (ch.index - ch.first) as u64 };
         if a.abs_diff(b) < ch.last.abs_diff(ch.first) {
             warnings.push(format!("bus {bus} on {parent} has {} nets but Repeat({name}) needs {}, one for each channel", a.abs_diff(b) + 1, ch.last - ch.first + 1));
         }
-        let Some(member) = expand(bus).into_iter().nth(k as usize) else { continue };
+        let Some(member) = fan_member(bus, ch) else { continue };
         let net = group(&mut uf, &mut global, (Strength::Label, label_key(*si, &member)));
         on_port.for_each(|n| uf.join(n, net));
     }
@@ -698,6 +696,23 @@ pub fn netlist_of(design: &channels::Design) -> Netlist {
         }
     }
     Netlist { nets: out, warnings, items, loose_labels, port_groups, params, directives, drawn: design.instances.iter().map(|i| i.sheet).collect(), first_channel, drawn_names: design.drawn_names() }
+}
+
+/// The member of `bus` that channel `ch` of a Repeat takes. Channel 3 takes member 3; when the bus
+/// counts differently (D[0..3] for channels 1 to 4), the third takes the third.
+fn fan_member(bus: &str, ch: &channels::Repeat) -> Option<String> {
+    let (_, a, b, _) = bus_range(bus).unwrap_or_default();
+    let within = |n: i64| (a.min(b)..=a.max(b)).contains(&n);
+    let k = if within(ch.first) && within(ch.last) { (ch.index - a).unsigned_abs() } else { (ch.index - ch.first) as u64 };
+    expand(bus).into_iter().nth(k as usize)
+}
+
+/// The net label that names what the `Repeat(port)` entry `e` of `ss` gives channel `ch` on the
+/// symbol's own sheet: a member of the bus the entry is wired to. `None` for any other entry, and
+/// for one that reaches no bus.
+pub fn repeat_net(sheet: &coppercraft_model::sch::Sheet, ss: &SheetSymbol, e: &SheetEntry, ch: &channels::Repeat) -> Option<String> {
+    let port = channels::repeat_port(&e.name)?;
+    fan_member(&fan_bus(sheet, entry_point(ss, e), port)?, ch)
 }
 
 /// The range name of the bus a `Repeat(port)` entry at `at` reaches: on the bus itself, or through

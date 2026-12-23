@@ -102,6 +102,8 @@ fn same_names(design: &Design, ours: &Netlist) -> (Vec<String>, Vec<String>) {
     let project = &*design.project;
     let global_labels = !hierarchical(project);
     let global_ports = global_labels || net_scope(project) == NetScope::Flat;
+    // Under Strict Hierarchical scope a power port is written as a net label of its sheet.
+    let global_powers = net_scope(project) != NetScope::StrictHierarchical;
     let nets = pin_nets(ours);
     let mut uses: BTreeMap<&str, BTreeSet<Use>> = BTreeMap::new();
     for (si, sheet) in project.sheets.iter().enumerate() {
@@ -110,7 +112,7 @@ fn same_names(design: &Design, ours: &Netlist) -> (Vec<String>, Vec<String>) {
             let (name, global, power) = match &i.kind {
                 Kind::NetLabel(l) => (&l.text, global_labels, false),
                 Kind::Port(p) => (&p.name, global_ports || p.io == PortIo::OffSheet, false),
-                Kind::PowerPort(p) => (&p.net, true, true),
+                Kind::PowerPort(p) => (&p.net, global_powers, true),
                 Kind::Component(c) => {
                     for p in c.symbol.pins.iter().filter(|p| p.hidden && p.electrical == PinType::Power && (p.part == 0 || p.part == c.part)) {
                         if let Some(net) = nets.get(&PinRef { designator: c.designator.clone(), pin: p.number.clone() }) {
