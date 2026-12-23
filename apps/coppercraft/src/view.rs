@@ -795,10 +795,22 @@ fn text_frame(p: &egui::Painter, xf: &Xf, f: &sch::TextFrame) {
     for (line, (at, ax)) in lines.iter().zip(f.line_places(lines.len())) {
         text_in(p, xf, &f.font, at, line, f.size, align((ax, 1.0)), 0.0, rgb(f.color.unwrap_or(DESIGNATOR)));
         if f.style.underline {
-            p.line_segment(coppercraft_gerber::ttf::underline(f, line, at, ax).map(|q| xf.p(q)), xf.stroke(look::LINE_W, 1.0, rgb(f.color.unwrap_or(DESIGNATOR))));
+            let ink = rgb(f.color.unwrap_or(DESIGNATOR));
+            p.line_segment(underline(p, xf, f, line, at, ax), xf.stroke(look::LINE_W, 1.0, ink));
         }
     }
     // Altium keeps a note's author off the sheet (it is in the note's properties), so it is not drawn here.
+}
+
+/// Where the underline of a text frame's `line` goes: along the bottom of the words as [`text_in`]
+/// draws them, which in the default font is egui's layout and not the font of the picture.
+fn underline(p: &egui::Painter, xf: &Xf, f: &sch::TextFrame, line: &str, at: Point, ax: f64) -> [Pos2; 2] {
+    if matches!(f.font, coppercraft_model::pcb::TextFont::TrueType { .. }) {
+        return coppercraft_gerber::ttf::underline(f, line, at, ax).map(|q| xf.p(q));
+    }
+    let size = laid_out(p, line, xf.len(f.size).max(1.0), Color32::PLACEHOLDER).size();
+    let r = align((ax, 1.0)).anchor_size(xf.p(at), size);
+    [r.left_bottom(), r.right_bottom()]
 }
 
 /// A parameter set: the "i" circle on a stem, its name and visible parameters (as printed).
@@ -2920,5 +2932,23 @@ mod tests {
         let texts = |f: &sch::TextFrame| scene(|p| text_frame(p, &xf, f)).iter().filter(|s| matches!(s, Shape::Text(_))).count();
         assert_eq!(texts(&note("DR")), texts(&note("")), "the author adds no text");
         assert!(texts(&note("")) > 0);
+    }
+
+    /// Text frames: the underline runs under the words, from their first letter to their last.
+    #[test]
+    fn a_text_frames_underline_is_below_the_words_it_was_drawn_with() {
+        let frame: sch::TextFrame = serde_json::from_value(serde_json::json!({"a": [0, 0], "b": [40_000_000, 20_000_000], "text": "Underlined", "size": 2_540_000})).unwrap();
+        let xf = Xf { screen: Pos2::new(400.0, 300.0), centre: Pos2::ZERO, zoom: 1.0 };
+        let mut out = egui::Context::default().run_ui(egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0))), ..Default::default() }, |ui| {
+            let p = ui.painter();
+            let words = laid_out(p, &frame.text, xf.len(frame.size), Color32::BLACK).size();
+            for ax in [0.0, 0.5, 1.0] {
+                let [a, b] = underline(p, &xf, &frame, &frame.text, pt(0, 0), ax);
+                let top = xf.p(pt(0, 0));
+                assert!((b.x - a.x - words.x).abs() < 0.5 && (a.x - (top.x - ax as f32 * words.x)).abs() < 0.5, "as wide as the words at {ax}");
+                assert!(a.y == b.y && (a.y - top.y - words.y).abs() < 0.5, "under them, not through them");
+            }
+        });
+        out.textures_delta.clear();
     }
 }

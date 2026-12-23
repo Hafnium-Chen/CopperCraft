@@ -194,9 +194,20 @@ mod tests {
         assert!(steps_nm([i64::MAX, 0], 0).is_none(), "a step beyond the coordinate range has no preview");
     }
 
+    /// One frame of the schematic canvas, which is what builds the preview.
+    fn frame(s: &mut Shell) {
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
+        let xf = view::Xf { screen: rect.center(), centre: egui::Pos2::ZERO, zoom: 0.1 };
+        let mut out = egui::Context::default().run_ui(egui::RawInput { screen_rect: Some(rect), ..Default::default() }, |ui| {
+            let response = ui.interact(rect, egui::Id::unique("canvas"), egui::Sense::click_and_drag());
+            s.sch_tool_frame(&response, ui.painter(), xf);
+        });
+        out.textures_delta.clear();
+    }
+
     /// The names and places (mil) of the net labels in a preview.
     fn labels(s: &mut Shell) -> Vec<(String, i64, i64)> {
-        s.array_ghost_sync();
+        frame(s);
         s.st.array_ghost.as_ref().unwrap().view.as_ref().unwrap().items().filter_map(|i| if let sch::Kind::NetLabel(l) = &i.kind { Some((l.text.clone(), l.at.x / MIL, l.at.y / MIL)) } else { None }).collect()
     }
 
@@ -228,7 +239,10 @@ mod tests {
 
         // Too many copies: the preview says why, as the click would.
         s.st.smart.rows = 400;
-        s.array_ghost_sync();
+        frame(&mut s);
         assert!(s.st.array_ghost.as_ref().unwrap().view.as_ref().is_err_and(|e| e.contains("500")));
+        s.st.tool = None;
+        frame(&mut s);
+        assert!(s.st.array_ghost.is_none(), "gone with the tool");
     }
 }
