@@ -624,4 +624,17 @@ mod tests {
         // Arial's metrics: a 10 point line of capitals is as wide in Liberation Sans as in Arial.
         assert!((advance("HELLO", "Liberation Sans", false, 1_117_000) - 3_279_000).abs() < 30_000, "{}", advance("HELLO", "Liberation Sans", false, 1_117_000));
     }
+
+    /// The canvas keeps one outline per string at the origin and moves it to each copy.
+    #[test]
+    fn placed_text_is_the_same_outline_moved_to_its_point() {
+        let at = pt(12_345_677, -7_654_321);
+        for (angle, anchor) in [(0.0, (0.0, 0.0)), (37.5, (0.5, 0.5)), (90.0, (1.0, 1.0)), (200.0, (0.0, 1.0))] {
+            let moved: Vec<Polygon> = placed("Rg 4k7", "Liberation Sans", true, false, 1_270_001, pt(0, 0), angle, anchor)
+                .iter()
+                .map(|p| Polygon { outline: p.outline.iter().map(|&q| q + at).collect(), holes: p.holes.iter().map(|h| h.iter().map(|&q| q + at).collect()).collect() })
+                .collect();
+            assert_eq!(moved, placed("Rg 4k7", "Liberation Sans", true, false, 1_270_001, at, angle, anchor), "angle {angle}");
+        }
+    }
 }

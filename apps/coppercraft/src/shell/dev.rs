@@ -13,7 +13,8 @@
 //! mean, p50, p95, max) to stderr and exits. `COPPERCRAFT_FPS_MODE=select` instead clicks a
 //! different point of the view each frame and `drag` drags what is at `COPPERCRAFT_FPS_AT=x,y`
 //! (mils, default the view centre) a little further each frame without dropping it; both also
-//! print the time of the click or drag step itself ("op ms").
+//! print the time of the click or drag step itself ("op ms"). `tabs` switches to the next
+//! schematic tab every 10 frames, and its "op ms" are the frames right after each switch.
 //! `ui:x,y` clicks the window at screen point x,y (logical points from the top left, so a
 //! button in a dialog) with real pointer events, `dbl:x,y` double-clicks there, `rui:x,y` right-clicks
 //! there (a context menu), `type:text` types into the focused field and
@@ -77,7 +78,7 @@ pub struct Fps {
     base: Option<(egui::Pos2, f32)>,
     frames: Vec<f32>,
     pub canvas: Vec<f32>,
-    /// `pan`, `select` or `drag` (COPPERCRAFT_FPS_MODE).
+    /// `pan`, `select`, `drag` or `tabs` (COPPERCRAFT_FPS_MODE).
     mode: String,
     /// The time of each frame's click or drag step.
     op: Vec<f32>,
@@ -271,6 +272,21 @@ impl Shell {
             }
         };
         match mode.as_str() {
+            // Every 10th frame, switch to the next schematic tab; `op` times the frame after each switch.
+            "tabs" => {
+                if k % 10 == 1
+                    && let Some(f) = self.dev.fps.as_mut()
+                    && let Some(&last) = f.frames.last()
+                {
+                    f.op.push(last);
+                }
+                let n = self.docs.len();
+                if k % 10 == 0
+                    && let Some(i) = (1..=n).map(|d| (self.active + d) % n).find(|&i| self.docs[i].kind == super::DocKind::Schematic)
+                {
+                    self.active = i;
+                }
+            }
             // Click a 10 by 10 spread of points over the middle of the view, one a frame.
             "select" => {
                 let q = c + egui::vec2((k % 10) as f32 - 4.5, (k / 10 % 10) as f32 - 4.5) * 50.0 / z;
