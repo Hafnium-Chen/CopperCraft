@@ -348,3 +348,109 @@ fn a_part_added_on_a_new_sheet_of_each_branch_keeps_its_place_on_the_board() {
     assert_eq!(copper(&open(&file)), want);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The designator of the schematic part each board part is linked to; empty when it has no link.
+fn links(s: &Session) -> BTreeMap<String, String> {
+    let parts = || s.project.sheets.iter().flat_map(|s| s.items.iter()).filter_map(|i| if let coppercraft_model::sch::Kind::Component(c) = &i.kind { Some((i.id.0.to_string(), c.designator.clone())) } else { None });
+    let drawn: BTreeMap<String, String> = parts().collect();
+    s.project.boards[0].components.iter().map(|c| (c.designator.clone(), if c.part.is_empty() { String::new() } else { drawn.get(&c.part).cloned().unwrap_or_else(|| format!("no part {}", c.part)) })).collect()
+}
+
+/// Two branches, `a` merged into `b`, that each add a part to the one sheet. Only one of them puts
+/// its part on the board, so git takes that board as it is.
+fn one_side_placed(tag: &str, (a, b): (&str, &str), a_placed: bool) -> Option<(PathBuf, Session)> {
+    let (dir, file, base, _) = led_repo(tag)?;
+    for (branch, part, placed, x) in [("a", a, a_placed, "7000mil"), ("b", b, !a_placed, "8000mil")] {
+        checkout(&dir, &["-B", branch, &base]);
+        let mut s = open(&file);
+        s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": [x, "4000mil"], "designator": part})).unwrap();
+        if placed {
+            s.run("pcb.update_from_schematic", json!({})).unwrap();
+        }
+        s.run("vcs.commit", json!({"message": part})).unwrap();
+    }
+    let m = merge(&dir, "a", None);
+    assert!(m.status.success(), "merge: {}", said(&m));
+    Some((dir, open(&file)))
+}
+
+/// Both parts get the same id, and the one from `a` a new one, which the board file does not have.
+#[test]
+fn a_part_only_one_branch_placed_stays_linked_to_its_own_schematic_part() {
+    for a_placed in [true, false] {
+        let Some((dir, mut s)) = one_side_placed(&format!("placed-{a_placed}"), ("R10", "R20"), a_placed) else { return };
+        for (part, linked) in links(&s) {
+            assert_eq!(part, linked, "a placed: {a_placed}");
+        }
+        s.run("pcb.update_from_schematic", json!({})).unwrap();
+        s.run("project.save", json!({})).unwrap();
+        let again = open(&dir.join("LED Board.ccprj"));
+        assert_eq!(links(&again), links(&s));
+        assert!(!std::fs::read_to_string(dir.join("Main.ccsch")).unwrap().contains("\"was\""), "a save settles it");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// Both branches call their part R10: which of the two is on the board is not known, so it is
+/// linked to neither.
+#[test]
+fn a_placed_part_whose_designator_both_branches_used_is_linked_to_neither() {
+    for a_placed in [true, false] {
+        let Some((dir, mut s)) = one_side_placed(&format!("same-name-{a_placed}"), ("R10", "R10"), a_placed) else { return };
+        assert_eq!(links(&s)["R10"], "", "a placed: {a_placed}");
+        assert_eq!(links(&s)["R1"], "R1");
+        let erc = s.run("sch.erc", json!({})).unwrap().to_string();
+        assert!(erc.contains("R10"), "the check names the parts: {erc}");
+        // Updating the board does not guess either, nor does a variant entry by that name.
+        s.run("pcb.update_from_schematic", json!({})).unwrap();
+        assert_eq!(links(&s)["R10"], "");
+        s.project.variants.push(serde_json::from_value(json!({"name": "Lite", "not_fitted": ["R10"], "overrides": []})).unwrap());
+        assert_eq!(coppercraft_connect::variants::load(&mut s.project), [("Lite".to_string(), "R10".to_string())]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// Each branch gives another part a 3D model, and both models get the same id. A board body names
+/// its model by id only, so dropping either would show it on the other's part.
+#[test]
+fn two_branches_each_adding_a_3d_model_never_lose_or_swap_one() {
+    for prefer in [None, Some("ours"), Some("theirs")] {
+        let Some((dir, file, base, _)) = led_repo(&format!("models-{}", prefer.unwrap_or("none"))) else { return };
+        for (branch, part, model) in [("a", "R1", "A.step"), ("b", "D1", "B.step")] {
+            checkout(&dir, &["-B", branch, &base]);
+            let mut s = open(&file);
+            let id = s.project.new_id();
+            s.project.models.push(coppercraft_model::Model::new(id, model.into(), format!("ISO-10303-21; {model}").into_bytes()));
+            let c = s.project.boards.iter_mut().flat_map(|b| b.components.iter_mut()).find(|c| c.designator == part).unwrap();
+            coppercraft_engine::commands::part_3d::link_model(&mut c.footprint, id);
+            s.run("vcs.commit", json!({"message": model})).unwrap();
+        }
+        let m = merge(&dir, "a", prefer);
+        assert!(!m.status.success(), "preferring {prefer:?} settled it: {}", said(&m));
+        assert!(said(&m).contains("A.step") && said(&m).contains("B.step"), "{}", said(&m));
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(text.contains("A.step") && text.contains("B.step"), "both are in the file to settle: {text}");
+
+        // What the message says to do works.
+        assert!(git(&dir, &["merge", "--abort"]).status.success());
+        let id = said(&m).split_once("both have id ").unwrap().1.split(',').next().unwrap().to_string();
+        checkout(&dir, &["a"]);
+        for (file, old, new) in [("LED Board.ccprj", format!("{{\"model\":{{\"id\":{id},"), "{\"model\":{\"id\":900,"), ("LED Board.ccpcb", format!("\"model\":{id},"), "\"model\":900,")] {
+            let text = std::fs::read_to_string(dir.join(file)).unwrap();
+            assert_eq!(text.matches(&old).count(), 1, "{file}");
+            std::fs::write(dir.join(file), text.replace(&old, new)).unwrap();
+        }
+        assert!(git(&dir, &["commit", "-qam", "Another id"]).status.success());
+        checkout(&dir, &["b"]);
+        let m = merge(&dir, "a", prefer);
+        assert!(m.status.success(), "{}", said(&m));
+        let s = open(&file);
+        let model = |part: &str| {
+            let c = s.project.boards[0].components.iter().find(|c| c.designator == part).unwrap();
+            let id = c.footprint.bodies.iter().find_map(|b| b.model).unwrap();
+            s.project.models.iter().find(|m| m.id == id).unwrap().name.clone()
+        };
+        assert_eq!((model("R1").as_str(), model("D1").as_str()), ("A.step", "B.step"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
