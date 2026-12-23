@@ -2,7 +2,7 @@
 //! placed, sized and justified on its own, showing its value (and its name when asked). A
 //! comment of `=Value` shows the Value parameter; the same `=Name` indirection works in text.
 
-use crate::sch::{Component, Justify, LABEL_H, LabelPlace, justify_anchor, part_designator, upright};
+use crate::sch::{Component, Justify, LabelPlace, justify_anchor, part_designator, upright};
 use crate::{Param, param};
 use coppercraft_geom::Point;
 use serde::{Deserialize, Serialize};
@@ -114,7 +114,7 @@ pub(crate) fn text_place(c: &Component, t: &ParamText, text: String) -> Option<L
     let turned = c.placement.angle(t.angle);
     let (angle, anchor) = upright(turned, justify_anchor(t.justify));
     let flipped = (turned.rem_euclid(360.0) - 180.0).abs() < 1.0;
-    Some(LabelPlace { text, at: c.placement.apply(t.at), anchor, size: if t.size > 0 { t.size } else { LABEL_H }, angle, flipped })
+    Some(LabelPlace { text, at: c.placement.apply(t.at), anchor, size: if t.size > 0 { t.size } else { crate::sch_look::TEXT_H }, angle, flipped })
 }
 
 /// The visible parameters a part draws besides its designator and comment, by name.

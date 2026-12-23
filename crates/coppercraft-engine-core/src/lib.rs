@@ -126,6 +126,9 @@ pub const UNDO_LIMIT: usize = 64;
 /// The commands [`Session::preview`] runs: drags and placements that change only the project.
 pub const PREVIEWS: &[&str] = &["edit.move", "pcb.drag", "pcb.text.move", "sch.component.set_param", "sch.drag", "sch.label.move", "sch.wire.vertex", "sch.place.wire"];
 
+/// A copy is cheap (documents are shared until one changes): a slow command can run on a copy, off
+/// the window's thread, and the copy takes the session's place when it is done.
+#[derive(Clone)]
 pub struct Session {
     pub project: Project,
     document_baseline: Option<document_changes::Baseline>,

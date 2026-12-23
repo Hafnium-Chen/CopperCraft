@@ -133,6 +133,10 @@ fn core_mode_lists_five_tools_and_skills_load() {
     assert_eq!(t.list().len(), CORE_TOOLS.len());
     assert!(text(&t.call("skill_reference", &json!({"topic": "units"}))).as_str().unwrap().contains("nanometres"));
     assert!(text(&t.call("skill_reference", &json!({}))).as_str().unwrap().contains("workflow"));
+    // The rules the Agents panel sends are the ones any other agent reads.
+    for (topic, rule) in [("symbol", "always filled"), ("symbol", "100 mil grid"), ("footprint", "from memory"), ("library", "verified"), ("schematic", "sch.erc"), ("board", "pcb.drc")] {
+        assert!(text(&t.call("skill_reference", &json!({"topic": topic}))).as_str().unwrap().contains(rule), "{topic}: {rule}");
+    }
 }
 
 #[test]
@@ -166,7 +170,7 @@ fn a_sheet_picture_keeps_lower_case() {
 /// or a server.
 const READ_ONLY: &[&str] = &[
     "design_check", "design_netlist", "edit_copy", "edit_copy_as_text", "edit_history", "find_commands", "footprint_list", "inspect_list",
-    "inspect_pins", "library_footprints", "library_import_pins", "library_search", "library_where_used", "part_footprint_users", "part_get",
+    "inspect_pins", "library_footprints", "library_import_pins", "library_search", "library_where_used", "part_footprint_users", "part_get", "part_item_copy",
     "pcb_board_regions", "pcb_component_links", "pcb_drc", "pcb_impedance", "pcb_pour_list", "pcb_stackup_presets", "pcb_table_list",
     "pcb_tools_net_length_report", "project_navigator", "project_summary", "project_variant_list", "reports_bill_of_materials",
     "reports_board_information", "reports_component_cross_reference", "reports_fab_files", "reports_measure_distance",

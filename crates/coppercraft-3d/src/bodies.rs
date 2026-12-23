@@ -195,9 +195,9 @@ fn pad_box(p: &pcb::Pad) -> Rect {
 }
 
 /// The courtyard's extent in the footprint frame (Mechanical 15), if drawn.
-fn courtyard(c: &Component) -> Rect {
+pub fn courtyard(fp: &pcb::Footprint) -> Rect {
     let mut r = Rect::EMPTY;
-    for i in &c.footprint.items {
+    for i in &fp.items {
         match &i.kind {
             Kind::Track { layer, a, b, .. } if layer.is_courtyard() => {
                 r.add(*a);
@@ -328,7 +328,7 @@ fn generate(c: &Component, h: f64, through: f64) -> (Local, &'static str) {
             return (l, "pads");
         }
     }
-    let court = courtyard(c);
+    let court = courtyard(&c.footprint);
     let pad_ext: Rect = ps.iter().flat_map(|p| [pad_box(p).min, pad_box(p).max]).collect();
     let th: Vec<&&pcb::Pad> = ps.iter().filter(|p| p.hole.is_some()).collect();
     let header = ["HEADER", "PINHEADER", "PIN_HEADER", "HDR"].iter().any(|s| name.contains(s));
@@ -554,7 +554,7 @@ fn power_tab(l: &mut Local, smd: &[&&pcb::Pad], h: f64) {
 /// A crystal: an HC-49 oval metal can (on a plastic base when surface mount), or a ceramic SMD
 /// package with a metal lid (3225, 2520, 5032).
 fn crystal(l: &mut Local, c: &Component, ps: &[&pcb::Pad], h: f64, hc49: bool, through: f64) {
-    let court = courtyard(c);
+    let court = courtyard(&c.footprint);
     let pad_ext: Rect = ps.iter().flat_map(|p| [pad_box(p).min, pad_box(p).max]).collect();
     let (x0, y0, x1, y1) = if court.is_empty() { rect_mm(pad_ext, 0.0) } else { rect_mm(court, 0.25) };
     let th = ps.iter().any(|p| p.hole.is_some());

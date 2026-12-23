@@ -87,7 +87,7 @@ impl Default for Prefs {
             dark: true,
             sheet_size: "A4",
             sheet_portrait: false,
-            sheet_template: frame::DEFAULT.into(),
+            sheet_template: frame::NEW.into(),
             output_dir: OUTPUTS.into(),
             layer_colors: BTreeMap::new(),
             cross_select: true,
@@ -108,6 +108,8 @@ impl Default for Prefs {
 pub const OUTPUTS: &str = "Project Outputs";
 
 /// How far the electrical grid reaches.
+/// What the sheet's snap grid and electrical range can be: 0.01 mm to an inch.
+pub const SHEET_STEPS: std::ops::RangeInclusive<Coord> = 10_000..=25_400_000;
 const ELEC_RANGES: [(Coord, &str); 5] = [(254_000, "10 mil"), (508_000, "20 mil"), (1_016_000, "40 mil"), (1_524_000, "60 mil"), (2_032_000, "80 mil")];
 const SHEET_GRIDS: [(Coord, &str); 4] = [(254_000, "10 mil"), (635_000, "25 mil"), (1_270_000, "50 mil"), (2_540_000, "100 mil")];
 pub(crate) const BOARD_GRIDS: [(Coord, &str); 9] = [
@@ -274,7 +276,7 @@ pub fn set_grid(sheet: bool, nm: Coord) -> Result<(), String> {
 
 /// A grid as the status bar shows it.
 pub fn grid_label(nm: Coord) -> String {
-    SHEET_GRIDS.iter().chain(&BOARD_GRIDS).find(|g| g.0 == nm).map(|g| g.1.replace(' ', "")).unwrap_or_else(|| format!("{}mm", nm as f64 / 1e6))
+    SHEET_GRIDS.iter().chain(&BOARD_GRIDS).find(|g| g.0 == nm).map(|g| g.1.replace(' ', "")).unwrap_or_else(|| super::panels::len_text(nm, nm % 25_400 != 0))
 }
 
 fn file() -> Option<std::path::PathBuf> {
@@ -302,22 +304,24 @@ fn load_from(f: &std::path::Path) -> Prefs {
 fn from_json(v: &serde_json::Value) -> Prefs {
     let d = Prefs::default();
     let pick = |key: &str, allowed: &[Coord], default: Coord| v[key].as_i64().filter(|g| allowed.contains(g)).unwrap_or(default);
+    let step = |key: &str, default: Coord| v[key].as_i64().filter(|g| SHEET_STEPS.contains(g)).unwrap_or(default);
     let text = |key: &str, default: String| v[key].as_str().map(str::trim).filter(|s| !s.is_empty()).map_or(default, str::to_string);
     let flag = |key: &str, default: bool| v[key].as_bool().unwrap_or(default);
     Prefs {
         units_mm: v["units"].as_str().map_or(d.units_mm, |u| u == "mm"),
-        sheet_grid: pick("sheet_grid_nm", &SHEET_GRIDS.map(|g| g.0), d.sheet_grid),
+        sheet_grid: step("sheet_grid_nm", d.sheet_grid),
         board_grid: pick("board_grid_nm", &BOARD_GRIDS.map(|g| g.0), d.board_grid),
         sheet_grid_visible: flag("sheet_grid_visible", d.sheet_grid_visible),
         elec_grid: flag("electrical_grid", d.elec_grid),
-        elec_range: pick("electrical_grid_range_nm", &ELEC_RANGES.map(|g| g.0), d.elec_range),
+        elec_range: step("electrical_grid_range_nm", d.elec_range),
         hot_spot: flag("electrical_hot_spot", d.hot_spot),
         autosave_secs: v["autosave_seconds"].as_u64().filter(|s| AUTOSAVE.iter().any(|a| a.0 == *s)).unwrap_or(d.autosave_secs),
         keymap: v["keymap"].as_str().and_then(Preset::from_id).unwrap_or(d.keymap),
         dark: v["theme"].as_str().map_or(d.dark, |t| t != "light"),
         sheet_size: v["sheet_size"].as_str().and_then(|s| frame::PAPERS.iter().find(|o| o.name.eq_ignore_ascii_case(s))).map_or(d.sheet_size, |o| o.name),
         sheet_portrait: v["sheet_orientation"].as_str() == Some("portrait"),
-        sheet_template: text("sheet_template", d.sheet_template),
+        // The old key was saved with every other preference, so "Standard" there is as a rule only the default of the time.
+        sheet_template: v["new_sheet_template"].as_str().or_else(|| v["sheet_template"].as_str().filter(|t| *t != "Standard")).map_or(d.sheet_template, str::to_string),
         output_dir: text("output_dir", d.output_dir),
         layer_colors: v["layer_colors"].as_object().map(|m| m.iter().filter_map(|(k, c)| Some((k.clone(), u32::from_str_radix(c.as_str()?.trim_start_matches('#'), 16).ok()?))).collect()).unwrap_or_default(),
         cross_select: flag("cross_select", d.cross_select),
@@ -349,7 +353,7 @@ fn to_json(p: &Prefs) -> serde_json::Value {
         "theme": if p.dark { "dark" } else { "light" },
         "sheet_size": p.sheet_size,
         "sheet_orientation": if p.sheet_portrait { "portrait" } else { "landscape" },
-        "sheet_template": p.sheet_template,
+        "new_sheet_template": p.sheet_template,
         "output_dir": p.output_dir,
         "layer_colors": colors,
         "cross_select": p.cross_select,
@@ -552,9 +556,7 @@ impl Shell {
         let max_height = (bounds.height() - 48.0).max(1.0);
         super::dialog::window(ctx, "Preferences", size)
             .id(egui::Id::new(PREFERENCES_WINDOW))
-            .constrain_to(bounds)
-            .min_height((size.of(ctx).y * 0.5).min(max_height))
-            .max_height(max_height)
+            .with(|w| w.min_height((size.of(ctx).y * 0.5).min(max_height)).max_height(max_height))
             .open(&mut open)
             .show(ctx, |ui| {
                 let body_height = (ui.available_height() - 42.0).max(1.0);
@@ -1003,7 +1005,7 @@ impl Shell {
 }
 
 fn choose<T: PartialEq + Copy>(ui: &mut egui::Ui, id: &str, value: &mut T, options: &[(T, &str)]) {
-    let shown = options.iter().find(|o| o.0 == *value).map_or("", |o| o.1);
+    let shown = options.iter().find(|o| o.0 == *value).map_or("Custom", |o| o.1);
     egui::ComboBox::from_id_salt(id).selected_text(shown).width(160.0).show_ui(ui, |ui| {
         for (v, label) in options {
             ui.selectable_value(value, *v, *label);
@@ -1079,9 +1081,16 @@ mod tests {
         let back = load_from(&f);
         let _ = std::fs::remove_dir_all(&dir);
         assert!(back == p, "prefs did not survive a save and reload: {}", to_json(&back));
+        // Properties takes any grid, not only the listed ones.
+        let typed = from_json(&json!({"sheet_grid_nm": 762_000, "electrical_grid_range_nm": 762_000}));
+        assert_eq!((typed.sheet_grid, typed.elec_range, grid_label(typed.sheet_grid)), (762_000, 762_000, "30mil".to_string()));
         // Unknown values fall back to the defaults instead of failing.
         let odd = from_json(&json!({"sheet_size": "Z9", "sheet_grid_nm": 3, "theme": 7, "layer_colors": {"Top Layer": "green"}}));
         assert!(odd == Prefs::default());
+        // The template preference of before the Column default: kept unless it was that default.
+        for (old, now) in [("Standard", frame::NEW), ("Compact", "Compact")] {
+            assert_eq!(from_json(&json!({"sheet_template": old})).sheet_template, now);
+        }
     }
 
     #[test]

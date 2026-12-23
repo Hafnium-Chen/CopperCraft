@@ -637,9 +637,9 @@ impl W {
     fn font(&mut self, size: i64) -> i64 {
         self.font_in(size, &coppercraft_model::pcb::TextFont::Stroke, false)
     }
-    /// `r` with its own FONTID, when `font` is not the usual one for its kind (text `usual` high).
-    fn label_font(&mut self, r: R, font: &coppercraft_model::sch::Font, usual: i64) -> R {
-        if *font == coppercraft_model::sch::Font::default() { r } else { r.s("FONTID", self.font_in(font.height(usual), &font.face, false)) }
+    /// `r` with its own FONTID, when `font` is not the default.
+    fn label_font(&mut self, r: R, font: &coppercraft_model::sch::Font) -> R {
+        if *font == coppercraft_model::sch::Font::default() { r } else { r.s("FONTID", self.font_in(font.height(), &font.face, false)) }
     }
     /// [`W::font`] in `font`: a bundled family under the name Altium knows it by.
     fn font_in(&mut self, size: i64, font: &coppercraft_model::pcb::TextFont, underline: bool) -> i64 {
@@ -663,7 +663,7 @@ impl W {
     fn param_set(&mut self, at: Point, angle: f64, name: &str, params: &[Param], hidden: &[String], seed: &str) {
         let me = self.recs.len() - 1;
         let unique = self.unique("", seed);
-        let font = self.font(1_016_000);
+        let font = self.font(coppercraft_model::sch_look::TEXT_H);
         self.push(R::new(T::WarningSign).s("OWNERPARTID", -1).s("COLOR", LINE).at(at).int("ORIENTATION", quarter(angle)).text("NAME", name).s("UNIQUEID", unique).done());
         for (k, p) in params.iter().enumerate() {
             let below = Point { x: at.x, y: at.y - 2_540_000 * (k as i64 + 1) };
@@ -825,7 +825,9 @@ fn io_type(io: PortIo) -> i64 {
 }
 
 fn sheet_doc(sheet: &Sheet, images: &BTreeMap<String, Vec<u8>>, file: &str, renamed: &BTreeMap<String, String>, links: &mut BTreeMap<String, String>, report: &mut Report) -> coppercraft_altium::Result<Vec<u8>> {
-    let mut w = W { recs: vec![], fonts: vec![(10, "Times New Roman".into(), false, false, false)], ids: BTreeSet::new(), skipped: BTreeMap::new(), links: std::mem::take(links), pictures: vec![], named: BTreeMap::new() };
+    let mut w = W { recs: vec![], fonts: vec![], ids: BTreeSet::new(), skipped: BTreeMap::new(), links: std::mem::take(links), pictures: vec![], named: BTreeMap::new() };
+    // Font 1 is the system font, which pins and everything without a font of its own use.
+    w.font(sheet.system_font.height());
     // The header record, then the sheet record (object 0), filled in once the fonts are known.
     w.push(R(vec![]).done());
     w.push(R::new(T::Sheet).done());
@@ -871,11 +873,11 @@ fn sheet_doc(sheet: &Sheet, images: &BTreeMap<String, Vec<u8>>, file: &str, rena
             }
             Kind::PowerPort(p) => {
                 let style = PowerStyle::ALL.iter().position(|&s| s == p.style).unwrap_or(2);
-                let r = w.label_font(R::new(T::PowerPort), &p.font, coppercraft_model::sch_look::POWER_TEXT_H);
+                let r = w.label_font(R::new(T::PowerPort), &p.font);
                 r.int("COLOR", ink(it.style.color, LINE)).int("STYLE", style as i64).at(p.at).int("ORIENTATION", quarter(p.angle)).s("SHOWNETNAME", if p.show_net { "T" } else { "F" }).text("TEXT", &p.net)
             }
             Kind::Port(p) => {
-                w.label_font(R::new(T::Port), &p.font, coppercraft_model::sch_look::PORT_TEXT_H)
+                w.label_font(R::new(T::Port), &p.font)
                 .int("STYLE", p.style_code())
                 .int("IOTYPE", io_type(p.io))
                 .int("ALIGNMENT", p.align.code())
@@ -891,7 +893,7 @@ fn sheet_doc(sheet: &Sheet, images: &BTreeMap<String, Vec<u8>>, file: &str, rena
                 let me = w.recs.len() - 1;
                 let unique = w.unique("", &seed);
                 w.push(R::new(T::SheetSymbol).s("OWNERPARTID", -1).at(s.at).c("XSIZE", s.size.x).c("YSIZE", s.size.y).s("COLOR", LINE).s("AREACOLOR", BODY).flag("ISSOLID", true).s("UNIQUEID", unique).done());
-                let font = w.font(1_016_000);
+                let font = w.font(coppercraft_model::sch_look::TEXT_H);
                 let below = Point { x: s.at.x, y: s.at.y - s.size.y - 1_270_000 };
                 w.push(R::new(T::SheetName).s("OWNERINDEX", me).s("COLOR", LINE).s("FONTID", font).at(Point { x: s.at.x, y: s.at.y + 500_000 }).text("TEXT", &s.name).done());
                 let child = renamed.get(&s.file.to_ascii_lowercase()).cloned().unwrap_or_else(|| s.file.clone());
@@ -967,7 +969,7 @@ fn sheet_doc(sheet: &Sheet, images: &BTreeMap<String, Vec<u8>>, file: &str, rena
         .s("SYSTEMFONT", 1)
         .flag("BORDERON", sheet.template != "None" && !sheet.frame.hide_border)
         // Templates with a title block; Border, Edge Border and None have none.
-        .flag("TITLEBLOCKON", matches!(sheet.template.as_str(), "" | "Standard" | "CopperCraft" | "Compact"))
+        .flag("TITLEBLOCKON", matches!(sheet.template.as_str(), "" | "Standard" | "Column" | "CopperCraft" | "Compact"))
         .s("SHEETNUMBERSPACESIZE", 4)
         .int("AREACOLOR", ink(sheet.frame.sheet_color, 16_317_695))
         .s("SNAPGRIDON", "T")

@@ -303,22 +303,23 @@ pub(super) fn extent(s: &Session, sel: Sel) -> Option<Rect> {
             if let Some(c) = b.components.iter().find(|c| c.id == Id(id)) {
                 return Some(super::align::body_box(c));
             }
-            Some(b.items.iter().find(|i| i.id == Id(id)).map_or(Rect::new(at, at), |i| pcb_extent(&i.kind)))
+            let Some(item) = b.items.iter().find(|i| i.id == Id(id)) else { return Some(Rect::new(at, at)) };
+            Some(kind_box(&item.kind))
         }
-        Sel::Part { board, id, item } => super::part_kind(s, board, id, item).ok().map(|k| pcb_extent(&k)),
+        Sel::Part { board, id, item } => super::part_kind(s, board, id, item).ok().map(|k| kind_box(&k)),
     }
 }
 
-fn pcb_extent(k: &pcb::Kind) -> Rect {
-    let pts = |v: &[Point]| v.iter().copied().collect::<Rect>();
+/// The box one board object fills.
+pub(super) fn kind_box(k: &pcb::Kind) -> Rect {
     match k {
-        pcb::Kind::Track { a, b, width, .. } => pts(&[*a, *b]).inflate(width / 2),
+        pcb::Kind::Track { a, b, width, .. } => Rect::new(*a, *b).inflate(width / 2),
         pcb::Kind::Arc { arc, width, .. } => arc.bbox().inflate(width / 2),
         pcb::Kind::Via(v) => Rect::new(v.at, v.at).inflate(v.diameter / 2),
         pcb::Kind::Pad(p) => Rect::new(p.at, p.at).inflate(p.size.x.max(p.size.y) / 2),
-        pcb::Kind::Fill { a, b, angle, .. } => pts(&coppercraft_model::outline::fill_ring(*a, *b, *angle)),
+        pcb::Kind::Fill { a, b, angle, .. } => coppercraft_model::outline::fill_ring(*a, *b, *angle).into_iter().collect(),
         pcb::Kind::Region { polygon, .. } => polygon.bbox(),
-        pcb::Kind::Pour(p) => pts(&p.outline),
+        pcb::Kind::Pour(p) => p.outline.iter().copied().collect(),
         pcb::Kind::Text(t) => super::align::board_text_box(t),
         pcb::Kind::Dimension(d) => d.bbox(),
     }
@@ -460,7 +461,7 @@ cmd!(EDIT_MIRROR, "edit.mirror", "Mirror", "Flip `items` (or the selection) abou
         super::drag::refuse_locked(s, &items)?;
         let c = match a.about {
             Some(p) => p.pt(),
-            None => items.iter().filter_map(|&i| extent(s, i)).fold(Rect::EMPTY, Rect::union).centre(),
+            None => super::turn_point(s, &items, super::turn::SHEET_GRID, true).unwrap_or_default(),
         };
         let f = move |p: Point| if horiz { pt(2 * c.x - p.x, p.y) } else { pt(p.x, 2 * c.y - p.y) };
         for &sel in &items {

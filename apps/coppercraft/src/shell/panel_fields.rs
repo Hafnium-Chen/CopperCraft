@@ -126,10 +126,9 @@ fn soon_button(ui: &mut egui::Ui, label: &str) {
 
 /// The soon controls of a list-style panel where Altium has them: its toolbar row (first section)
 /// as disabled buttons with Soon badges, and every other section in the panel menu (three bars) at the row end.
-/// `skip` names sections drawn elsewhere (the Projects tree's go in the right-click menu).
-pub fn draw_toolbar(ui: &mut egui::Ui, kind: &str, skip: &[&str]) {
+pub fn draw_toolbar(ui: &mut egui::Ui, kind: &str) {
     let Some(k) = kinds().iter().find(|k| k.name == kind) else { return };
-    let soon_of = |s: &&(String, Vec<(String, bool)>)| !skip.contains(&s.0.as_str()) && s.1.iter().any(|f| !f.1);
+    let soon_of = |s: &&(String, Vec<(String, bool)>)| s.1.iter().any(|f| !f.1);
     let secs: Vec<&(String, Vec<(String, bool)>)> = k.sections.iter().filter(soon_of).collect();
     if secs.is_empty() {
         return;
@@ -220,7 +219,6 @@ impl Shell {
     pub(super) fn soon_fields(&self, ui: &mut egui::Ui, panel: &str, top: bool) {
         let kind = match panel {
             "view.panel.properties" if self.tool == super::tools::Tool::Select && self.st.tool.is_none() => self.properties_kind(),
-            "view.panel.projects" => Some("panel.projects"),
             "view.panel.messages" => Some("panel.messages"),
             "view.panel.navigator" => Some("panel.navigator"),
             "view.panel.components" => Some("panel.components"),
@@ -232,11 +230,11 @@ impl Shell {
         match kind {
             Some(k) if k.starts_with("panel.") => {
                 if top {
-                    draw_toolbar(ui, k, &["Project Tree"]);
+                    draw_toolbar(ui, k);
                 }
             }
-            // The board's own fields draw their Soon rows in place (board_props).
-            Some("pcb.board") => {}
+            // These draw their Soon rows themselves (board_props, sheet_panel).
+            Some("pcb.board" | "sch.document") => {}
             Some(k) if !top => draw(ui, k),
             _ => {}
         }

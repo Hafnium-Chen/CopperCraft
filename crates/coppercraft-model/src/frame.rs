@@ -7,12 +7,16 @@
 //! sorted by id. Object coordinates are nanometres from the bottom right corner of the drawing
 //! border, so they are zero or negative in x and zero or positive in y.
 //! The optional header `block_bounds` reserves space without drawing an outline.
+//! With the optional header `column` the title block is instead a band down the whole right edge of
+//! the paper, filled by `row` objects that stack and wrap ([`Column`], [`Row`]).
 //!
 //! Text may hold fields in braces, filled in when the frame is drawn ([`Fields`]):
 //! `{Title}`, `{DocumentNumber}`, `{Revision}`, `{DrawnBy}`, `{CheckedBy}`, `{Company}`, `{Date}`,
 //! `{SheetNumber}`, `{SheetTotal}`, `{DocumentName}` (the sheet's file), `{ProjectName}` and
 //! `{Size}` (the paper), or any other parameter name, such as the revision history rows
-//! `{Rev1}`, `{Rev1Date}`, `{Rev1Note}` and `{Rev1By}` the CopperCraft template shows. A sheet parameter wins over a project parameter of the same name,
+//! `{Rev1}`, `{Rev1Date}`, `{Rev1Note}` and `{Rev1By}` the CopperCraft and Column templates show, or
+//! the drawing notes `{Note1}`, `{Note2}`... `{CurrentRevision}` is the revision set by hand, else the
+//! newest of those rows, else the one from version control. A sheet parameter wins over a project parameter of the same name,
 //! which wins over the automatic value (the revision from version control, the date of the last
 //! save or commit, the sheet's own name for the title).
 //!
@@ -25,12 +29,21 @@ use crate::sch::{Justify, Sheet, justify_anchor};
 use crate::{Id, Project};
 use serde::{Deserialize, Serialize};
 
+mod column;
+mod fields;
+pub mod inter;
+pub use fields::{Fields, Stamp, child_sheet, date_of, in_list, key, paper_for, sheet_order, sheet_tree};
+pub use column::{Cell, Column, Each, Row};
+
 pub const FORMAT: &str = "ccsheet 1";
 pub const EXT: &str = "ccsheet";
-/// The template a sheet without one uses.
+/// The template a sheet that names none uses: sheets saved without one keep their look.
 pub const DEFAULT: &str = "Standard";
+/// The template a new sheet is given.
+pub const NEW: &str = "Column";
 /// Templates every project has; a project's own `templates/*.ccsheet` of the same name win.
-pub const BUILT_IN: [&str; 6] = [
+pub const BUILT_IN: [&str; 7] = [
+    include_str!("../../../templates/sheets/Column.ccsheet"),
     include_str!("../../../templates/sheets/CopperCraft.ccsheet"),
     include_str!("../../../templates/sheets/Standard.ccsheet"), include_str!("../../../templates/sheets/Compact.ccsheet"), include_str!("../../../templates/sheets/Border.ccsheet"), include_str!("../../../templates/sheets/AltiumBorder.ccsheet"), include_str!("../../../templates/sheets/None.ccsheet"),
 ];
@@ -149,6 +162,9 @@ pub struct Template {
     /// Altium's look: black serif zone labels and frame, and its zone counts for the paper.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub altium: bool,
+    /// The title block is a band down the paper's right edge, filled by [`Object::Row`]s.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub column: Option<Column>,
     pub objects: Vec<Object>,
 }
 
@@ -173,6 +189,8 @@ struct Header {
     zone_ticks: Coord,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     altium: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    column: Option<Column>,
 }
 
 /// How a template text is set.
@@ -219,6 +237,8 @@ pub enum Object {
     /// Where the project's logo goes, scaled to fit and centred; the company name when there is
     /// no logo.
     Logo { id: Id, min: Point, max: Point },
+    /// A row of a column title block; only drawn when the template has a `column`.
+    Row(Row),
 }
 
 fn is_zero(c: &Coord) -> bool {
@@ -229,6 +249,7 @@ impl Object {
     pub fn id(&self) -> Id {
         match self {
             Object::Line { id, .. } | Object::Rect { id, .. } | Object::Text { id, .. } | Object::Logo { id, .. } => *id,
+            Object::Row(r) => r.id,
         }
     }
 }
@@ -236,7 +257,24 @@ impl Object {
 impl Template {
     /// Resolve the logo without adding bundled assets to project data.
     pub fn logo<'a>(&self, project_logo: &'a [u8]) -> &'a [u8] {
-        logo_png(project_logo, self.coppercraft_logo)
+        logo_png(project_logo, self.art())
+    }
+
+    fn art(&self) -> Art {
+        if self.coppercraft_logo { Art::ProjectOrLine } else { Art::Project }
+    }
+
+    /// Whether the title block shows a CopperCraft mark in the logo's place until the project has one.
+    pub fn has_logo(&self) -> bool {
+        self.coppercraft_logo || self.objects.iter().any(|o| matches!(o, Object::Row(r) if r.cells.iter().any(|c| c.logo == Some(Art::ProjectOrMark))))
+    }
+
+    /// The template's rows laid out as the column of `sheet`, when it is a column.
+    fn lay(&self, sheet: &Sheet, f: &Fields) -> Option<column::Laid> {
+        let c = self.column.as_ref()?;
+        areas(sheet, self)?;
+        let rows: Vec<&Row> = self.objects.iter().filter_map(|o| if let Object::Row(r) = o { Some(r) } else { None }).collect();
+        Some(column::lay(c, self.line_width, &rows, Rect::new(Point::ZERO, sheet.size), f))
     }
 
     pub fn parse(text: &str, path: &str) -> Result<Template, Error> {
@@ -245,14 +283,14 @@ impl Template {
             return Err(format_err(format!("{path}: the template has no name")));
         }
         objects.sort_by_key(Object::id);
-        Ok(Template { coppercraft_logo: h.coppercraft_logo, block_bounds: h.block_bounds, name: h.name, description: h.description, margin: h.margin, strip: h.strip, zone: h.zone, frame_width: h.frame_width, line_width: h.line_width, outer_width: h.outer_width, zone_ticks: h.zone_ticks, altium: h.altium, objects })
+        Ok(Template { coppercraft_logo: h.coppercraft_logo, block_bounds: h.block_bounds, name: h.name, description: h.description, margin: h.margin, strip: h.strip, zone: h.zone, frame_width: h.frame_width, line_width: h.line_width, outer_width: h.outer_width, zone_ticks: h.zone_ticks, altium: h.altium, column: h.column, objects })
     }
 
     /// The template as its canonical text.
     pub fn to_text(&self) -> Result<String, Error> {
         let mut doc = Doc::default();
         let t = self.clone();
-        doc.header(&Header { coppercraft_logo: t.coppercraft_logo, block_bounds: t.block_bounds, format: FORMAT.into(), name: t.name, description: t.description, margin: t.margin, strip: t.strip, zone: t.zone, frame_width: t.frame_width, line_width: t.line_width, outer_width: t.outer_width, zone_ticks: t.zone_ticks, altium: t.altium })?;
+        doc.header(&Header { coppercraft_logo: t.coppercraft_logo, block_bounds: t.block_bounds, format: FORMAT.into(), name: t.name, description: t.description, margin: t.margin, strip: t.strip, zone: t.zone, frame_width: t.frame_width, line_width: t.line_width, outer_width: t.outer_width, zone_ticks: t.zone_ticks, altium: t.altium, column: t.column })?;
         let mut objects = self.objects.clone();
         objects.sort_by_key(Object::id);
         for o in &objects {
@@ -274,7 +312,7 @@ impl Template {
                     r.add(*min);
                     r.add(*max);
                 }
-                Object::Text { .. } => {}
+                Object::Text { .. } | Object::Row(_) => {}
             }
         }
         r
@@ -330,169 +368,6 @@ pub fn load_dir(dir: &std::path::Path) -> (Vec<Template>, Vec<String>) {
     (out, errors)
 }
 
-// ---- fields
-
-/// What version control and saving tell a title block: set by whoever opens, saves or commits
-/// the project, never stored in it. Not part of the design, so any two stamps compare equal: a
-/// project read back from its files equals the one that was saved.
-#[derive(Debug, Clone, Default)]
-pub struct Stamp {
-    /// The last commit's short id or tag, "+" when changed since.
-    pub revision: String,
-    /// The day of the last save or commit, YYYY-MM-DD.
-    pub date: String,
-    /// The file name each sheet is saved as, in sheet order.
-    pub files: Vec<String>,
-}
-
-impl PartialEq for Stamp {
-    fn eq(&self, _: &Stamp) -> bool {
-        true
-    }
-}
-
-/// The calendar day (YYYY-MM-DD) of a Unix time in seconds, in UTC (add the zone's offset first
-/// for a local day).
-pub fn date_of(secs: i64) -> String {
-    let z = secs.div_euclid(86400) + 719_468;
-    let (era, doe) = (z.div_euclid(146_097), z.rem_euclid(146_097));
-    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    format!("{:04}-{m:02}-{d:02}", yoe + era * 400 + i64::from(m <= 2))
-}
-
-/// The values a sheet's frame fills its fields from.
-#[derive(Debug, Clone, Default)]
-pub struct Fields(Vec<(String, String)>);
-
-/// A field or parameter name as it is matched: case, spaces, `_` and `-` do not count, and
-/// common short names mean the long ones.
-pub fn key(name: &str) -> String {
-    let k: String = name.chars().filter(|c| c.is_alphanumeric()).collect::<String>().to_ascii_lowercase();
-    match k.as_str() {
-        "rev" => "revision".into(),
-        "number" | "docnumber" | "documentno" | "drawingnumber" | "partnumber" => "documentnumber".into(),
-        "drawn" | "author" => "drawnby".into(),
-        "checked" => "checkedby".into(),
-        "organization" | "organisation" => "company".into(),
-        "filename" | "file" => "documentname".into(),
-        "sheet" => "sheetnumber".into(),
-        "sheets" | "sheetcount" => "sheettotal".into(),
-        "project" => "projectname".into(),
-        _ => k,
-    }
-}
-
-/// The sheet a sheet symbol stands for: by file name, then file stem, then sheet name.
-pub fn child_sheet(project: &Project, ss: &crate::sch::SheetSymbol) -> Option<usize> {
-    let low = |s: &str| s.to_lowercase();
-    let stem = |s: &str| low(s.rsplit_once('.').map_or(s, |x| x.0));
-    let sheets = &project.sheets;
-    sheets
-        .iter()
-        .position(|s| !ss.file.is_empty() && low(&s.file) == low(&ss.file))
-        .or_else(|| sheets.iter().position(|s| !ss.file.is_empty() && stem(&s.file) == stem(&ss.file)))
-        .or_else(|| sheets.iter().position(|s| !ss.name.is_empty() && low(&s.name) == low(&ss.name)))
-}
-
-/// The order sheets are numbered and printed in: each top sheet (one no sheet symbol points at),
-/// then the sheets below it depth first, a sheet's children in reading order (top to bottom, then
-/// left to right). A sheet used by several symbols counts once; sheets reached by none follow in
-/// project order. Every sheet appears exactly once.
-pub fn sheet_order(project: &Project) -> Vec<usize> {
-    let n = project.sheets.len();
-    let children: Vec<Vec<usize>> = project
-        .sheets
-        .iter()
-        .enumerate()
-        .map(|(si, s)| {
-            let mut v: Vec<(Point, usize)> = s.items.iter().filter_map(|it| if let crate::sch::Kind::SheetSymbol(ss) = &it.kind { child_sheet(project, ss).filter(|&c| c != si).map(|c| (ss.at, c)) } else { None }).collect();
-            v.sort_by_key(|(at, _)| (-at.y, at.x));
-            v.into_iter().map(|x| x.1).collect()
-        })
-        .collect();
-    let referenced: std::collections::HashSet<usize> = children.iter().flatten().copied().collect();
-    let (mut out, mut seen) = (Vec::with_capacity(n), vec![false; n]);
-    fn visit(i: usize, children: &[Vec<usize>], seen: &mut [bool], out: &mut Vec<usize>) {
-        if std::mem::replace(&mut seen[i], true) {
-            return;
-        }
-        out.push(i);
-        for &c in &children[i] {
-            visit(c, children, seen, out);
-        }
-    }
-    for i in (0..n).filter(|i| !referenced.contains(i)).chain(0..n) {
-        visit(i, &children, &mut seen, &mut out);
-    }
-    out
-}
-
-/// The smallest landscape ISO paper (A4 to A0) that holds `extent` drawn from its bottom-left
-/// corner, for a sheet saved without a size. None when it reaches below or left of the corner or
-/// is bigger than A0.
-pub fn paper_for(extent: Rect) -> Option<Point> {
-    if extent.is_empty() {
-        return Some(paper_size(&PAPERS[0], Orientation::Landscape));
-    }
-    if extent.min.x < 0 || extent.min.y < 0 {
-        return None;
-    }
-    PAPERS.iter().filter(|p| p.name.starts_with('A') && p.name.len() == 2).map(|p| paper_size(p, Orientation::Landscape)).filter(|s| extent.max.x <= s.x && extent.max.y <= s.y).min_by_key(|s| s.x)
-}
-
-impl Fields {
-    /// The fields of sheet `index` of `project`.
-    pub fn of(project: &Project, index: usize) -> Fields {
-        let mut f = Fields::default();
-        let Some(sheet) = project.sheets.get(index) else { return f };
-        f.set("Title", &sheet.name);
-        let order = sheet_order(project);
-        f.set("SheetNumber", &(order.iter().position(|&i| i == index).unwrap_or(index) + 1).to_string());
-        f.set("SheetTotal", &order.len().to_string());
-        let file = project.stamp.files.get(index).map(|f| f.rsplit('/').next().unwrap_or(f).to_string());
-        f.set("DocumentName", &file.unwrap_or_else(|| format!("{}.{}", sheet.name, crate::file::SHEET_EXT)));
-        f.set("ProjectName", &project.name);
-        f.set("Size", &paper_of(sheet.size).map_or_else(|| "Custom".to_string(), |p| if p.name.len() == 1 { format!("ANSI {}", p.name) } else { p.name.to_string() }));
-        f.set("Revision", &project.stamp.revision);
-        f.set("Date", &project.stamp.date);
-        for p in project.params.iter().chain(&sheet.params).filter(|p| !p.value.trim().is_empty()) {
-            f.set(&p.name, &p.value);
-        }
-        f
-    }
-
-    pub fn set(&mut self, name: &str, value: &str) {
-        let k = key(name);
-        match self.0.iter_mut().find(|(n, _)| *n == k) {
-            Some(e) => e.1 = value.to_string(),
-            None => self.0.push((k, value.to_string())),
-        }
-    }
-
-    pub fn get(&self, name: &str) -> Option<&str> {
-        let k = key(name);
-        self.0.iter().find(|(n, _)| *n == k).map(|(_, v)| v.as_str())
-    }
-
-    /// `text` with each `{Field}` replaced (by nothing when the field is unset).
-    pub fn fill(&self, text: &str) -> String {
-        let mut out = String::new();
-        let mut rest = text;
-        while let Some(open) = rest.find('{') {
-            let Some(close) = rest[open..].find('}') else { break };
-            out.push_str(&rest[..open]);
-            out.push_str(self.get(&rest[open + 1..open + close]).unwrap_or(""));
-            rest = &rest[open + close + 1..];
-        }
-        out.push_str(rest);
-        out
-    }
-}
-
 // ---- drawing
 
 /// Colours of a frame on light paper.
@@ -500,6 +375,31 @@ pub const INK: u32 = 0x2B3038;
 pub const LABEL: u32 = 0x7A818C;
 pub const RULE: u32 = 0x8A9099;
 pub const SHADE: u32 = 0xEEF0F3;
+
+/// The font a frame's text is set in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Font {
+    /// What the program uses for plain text: Helvetica in a PDF.
+    #[default]
+    Plain,
+    /// Times, as Altium's zone labels.
+    Serif,
+    Inter,
+}
+
+/// The picture a logo box shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Art {
+    /// The project's logo.
+    Project,
+    /// The project's logo, else CopperCraft's line drawing.
+    ProjectOrLine,
+    /// The project's logo, else CopperCraft's mark in colour.
+    ProjectOrMark,
+    /// CopperCraft's mark in colour.
+    Mark,
+}
 
 /// Something to paint, in sheet nanometres with Y up.
 #[derive(Debug, Clone, PartialEq)]
@@ -510,10 +410,23 @@ pub enum Prim {
     /// `height` is the cap height; `anchor` is the fraction of the text's width and height that
     /// sits on `at` ((0, 0) bottom left). Text wider than `fit` (when above zero) is drawn
     /// smaller so it fits.
-    Text { text: String, at: Point, height: Coord, anchor: (f64, f64), bold: bool, rgb: u32, fit: Coord, serif: bool },
+    Text { text: String, at: Point, height: Coord, anchor: (f64, f64), bold: bool, rgb: u32, fit: Coord, font: Font },
     /// The project logo, scaled to fit the box and centred. `fallback` is drawn instead when the
     /// project has none.
-    Logo { min: Point, max: Point, fallback: String, coppercraft_logo: bool },
+    Logo { min: Point, max: Point, fallback: String, art: Art },
+}
+
+impl Prim {
+    /// The same thing `by` further along.
+    fn moved(mut self, by: Point) -> Prim {
+        match &mut self {
+            Prim::Line { a, b, .. } | Prim::Rect { min: a, max: b, .. } | Prim::Logo { min: a, max: b, .. } => {
+                (*a, *b) = (*a + by, *b + by);
+            }
+            Prim::Text { at, .. } => *at = *at + by,
+        }
+        self
+    }
 }
 
 /// The sheet's paper, its outer frame and its drawing border, or `None` when the sheet has no
@@ -523,10 +436,15 @@ pub fn areas(sheet: &Sheet, t: &Template) -> Option<(Rect, Rect, Rect)> {
         return None;
     }
     let paper = Rect::new(Point::ZERO, sheet.size);
-    let outer = paper.inflate(-t.margin);
+    let mut outer = paper.inflate(-t.margin);
     // The sheet's own margin width replaces the template's zone strip.
     let strip = if sheet.frame.margin > 0 && t.strip > 0 { sheet.frame.margin } else { t.strip };
-    let inner = outer.inflate(-strip);
+    let mut inner = outer.inflate(-strip);
+    if let Some(c) = &t.column {
+        // The column takes the right edge, where there are no zone letters.
+        outer.max.x = c.band(paper).min.x;
+        inner.max.x = outer.max.x - t.margin;
+    }
     (!inner.is_empty()).then_some((paper, outer, inner))
 }
 
@@ -534,7 +452,10 @@ pub fn areas(sheet: &Sheet, t: &Template) -> Option<(Rect, Rect, Rect)> {
 /// when the sheet has no size. The second rect is the title block, empty when there is none.
 pub fn drawing_area(project: &Project, sheet: &Sheet) -> Option<(Rect, Rect)> {
     let t = template(project, &sheet.template).unwrap_or_else(|| template(project, DEFAULT).expect("the default template is built in"));
-    let (_, _, inner) = areas(sheet, &t)?;
+    let (paper, _, inner) = areas(sheet, &t)?;
+    if let Some(c) = &t.column {
+        return Some((inner, c.band(paper)));
+    }
     let b = t.block();
     let block = if b.is_empty() { b } else { Rect { min: b.min + pt(inner.max.x, inner.min.y), max: b.max + pt(inner.max.x, inner.min.y) } };
     Some((inner, block))
@@ -654,13 +575,12 @@ pub fn draw(project: &Project, index: usize) -> Vec<Prim> {
 }
 
 /// Project artwork takes precedence over the logo selected by the template.
-pub fn logo_png(project_logo: &[u8], coppercraft_logo: bool) -> &[u8] {
-    if !project_logo.is_empty() {
-        project_logo
-    } else if coppercraft_logo {
-        include_bytes!("../../../templates/sheets/logo-mono-256.png")
-    } else {
-        &[]
+pub fn logo_png(project_logo: &[u8], art: Art) -> &[u8] {
+    match art {
+        Art::Project | Art::ProjectOrLine | Art::ProjectOrMark if !project_logo.is_empty() => project_logo,
+        Art::Project => &[],
+        Art::ProjectOrLine => include_bytes!("../../../templates/sheets/logo-mono-256.png"),
+        Art::ProjectOrMark | Art::Mark => include_bytes!("../../../apps/coppercraft/assets/brand/png/logo-256.png"),
     }
 }
 
@@ -672,11 +592,18 @@ pub fn paper_color(sheet: &Sheet) -> u32 {
     sheet.frame.sheet_color.unwrap_or(PAPER)
 }
 
+/// What the title block of sheet `index` leaves out or shortens for want of room, in plain words.
+pub fn cuts(project: &Project, index: usize) -> Vec<String> {
+    let Some(sheet) = project.sheets.get(index) else { return vec![] };
+    template(project, &sheet.template).and_then(|t| t.lay(sheet, &Fields::of(project, index))).map_or_else(Vec::new, |l| l.cut)
+}
+
 /// A sheet's frame from template `t` with fields `f`.
 pub fn draw_with(sheet: &Sheet, t: &Template, f: &Fields) -> Vec<Prim> {
     let Some((_, outer, inner)) = areas(sheet, t) else { return vec![] };
     let mut out = vec![];
-    let (ink, rule, tag) = sheet.frame.border_color.map_or(if t.altium { (0, 0, 0) } else { (INK, RULE, LABEL) }, |c| (c, c, c));
+    let usual = if t.altium { (0, 0, 0) } else { (INK, RULE, t.column.as_ref().map_or(LABEL, |c| c.zones)) };
+    let (ink, rule, tag) = sheet.frame.border_color.map_or(usual, |c| (c, c, c));
     let rect = |min: Point, max: Point, width: Coord| Prim::Rect { min, max, width, rgb: ink, fill: None };
     if t.frame_width > 0 && !sheet.frame.hide_border {
         if t.strip > 0 {
@@ -689,12 +616,16 @@ pub fn draw_with(sheet: &Sheet, t: &Template, f: &Fields) -> Vec<Prim> {
     let tick = if t.zone_ticks > 0 { t.zone_ticks.min(t.strip) } else { t.strip };
     if t.strip > 0 && t.zone > 0 && !sheet.frame.hide_zones {
         let (zoned, nx, ny) = zones(sheet, t, outer, inner);
-        let h = if t.altium { (t.strip * 3 / 10).max(mm(1.0)) } else { (t.strip * 2 / 5).max(mm(1.0)) };
-        let label = |text: String, at: Point| Prim::Text { text, at, height: h, anchor: (0.5, 0.5), bold: false, rgb: tag, fit: 0, serif: t.altium };
+        let (h, font) = match &t.column {
+            Some(_) => (t.strip / 3, Font::Inter),
+            None if t.altium => ((t.strip * 3 / 10).max(mm(1.0)), Font::Serif),
+            None => ((t.strip * 2 / 5).max(mm(1.0)), Font::Plain),
+        };
+        let label = |text: String, at: Point| Prim::Text { text, at, height: h, anchor: (0.5, 0.5), bold: false, rgb: tag, fit: 0, font };
         let mid = |a: Coord, b: Coord| (a + b) / 2;
         for i in 0..nx {
             let (x0, x1) = (zoned.min.x + zoned.width() * i as Coord / nx as Coord, zoned.min.x + zoned.width() * (i + 1) as Coord / nx as Coord);
-            if i > 0 {
+            if i > 0 && t.column.is_none() {
                 for (a, b) in [(outer.max.y, outer.max.y - tick), (outer.min.y, outer.min.y + tick)] {
                     out.push(Prim::Line { a: pt(x0, a), b: pt(x0, b), width: t.line_width, rgb: rule });
                 }
@@ -705,15 +636,18 @@ pub fn draw_with(sheet: &Sheet, t: &Template, f: &Fields) -> Vec<Prim> {
         for j in 0..ny {
             // Letters run from the top down.
             let (y1, y0) = (zoned.max.y - zoned.height() * j as Coord / ny as Coord, zoned.max.y - zoned.height() * (j + 1) as Coord / ny as Coord);
-            if j > 0 {
+            if j > 0 && t.column.is_none() {
                 for (a, b) in [(outer.min.x, outer.min.x + tick), (outer.max.x, outer.max.x - tick)] {
                     out.push(Prim::Line { a: pt(a, y1), b: pt(b, y1), width: t.line_width, rgb: rule });
                 }
             }
             out.push(label(zone_letter(j), pt(mid(outer.min.x, inner.min.x), mid(y0, y1))));
-            out.push(label(zone_letter(j), pt(mid(inner.max.x, outer.max.x), mid(y0, y1))));
+            if t.column.is_none() {
+                out.push(label(zone_letter(j), pt(mid(inner.max.x, outer.max.x), mid(y0, y1))));
+            }
         }
     }
+    out.extend(t.lay(sheet, f).into_iter().flat_map(|l| l.prims));
     let o = pt(inner.max.x, inner.min.y);
     let block = t.block();
     if !block.is_empty() {
@@ -740,9 +674,10 @@ pub fn draw_with(sheet: &Sheet, t: &Template, f: &Fields) -> Vec<Prim> {
                     Style::Strong => (true, INK),
                 };
                 let text = if *style == Style::Label { text.to_uppercase() } else { text };
-                out.push(Prim::Text { text, at: *at + o, height: *size, anchor: justify_anchor(*justify), bold, rgb, fit: *fit, serif: false });
+                out.push(Prim::Text { text, at: *at + o, height: *size, anchor: justify_anchor(*justify), bold, rgb, fit: *fit, font: Font::Plain });
             }
-            Object::Logo { min, max, .. } => out.push(Prim::Logo { min: *min + o, max: *max + o, fallback: f.get("Company").unwrap_or("").to_string(), coppercraft_logo: t.coppercraft_logo }),
+            Object::Logo { min, max, .. } => out.push(Prim::Logo { min: *min + o, max: *max + o, fallback: f.get("Company").unwrap_or("").to_string(), art: t.art() }),
+            Object::Row(_) => {}
         }
     }
     out
@@ -759,6 +694,23 @@ mod tests {
         }
         let names: Vec<String> = built_in().into_iter().map(|t| t.name).collect();
         assert!(names.contains(&DEFAULT.to_string()));
+    }
+
+    #[test]
+    fn a_sheet_sits_one_level_under_the_sheet_that_uses_it() {
+        use crate::{Id, sch};
+        let mut p = Project::default();
+        // Spare is used by no sheet, Child by Top, and Grandchild by Child.
+        for (name, uses) in [("Grandchild", ""), ("Spare", ""), ("Top", "Child"), ("Child", "Grandchild")] {
+            let mut sheet = sch::Sheet { name: name.into(), ..Default::default() };
+            if !uses.is_empty() {
+                let kind = sch::Kind::SheetSymbol(sch::SheetSymbol { name: uses.into(), ..Default::default() });
+                sheet.items.push(sch::Item { id: Id::default(), origin: None, style: Default::default(), kind }.into());
+            }
+            p.sheets.push(sheet.into());
+        }
+        assert_eq!(sheet_tree(&p), [(1, 0), (2, 0), (3, 1), (0, 2)]);
+        assert_eq!(sheet_order(&p), [1, 2, 3, 0]);
     }
 
     #[test]
@@ -789,14 +741,14 @@ mod tests {
         let mut p = Project::new("Lamp");
         p.sheets.push(Sheet { name: "A".into(), file: "A.ccsch".into(), size: pt(mm(420.0), mm(297.0)), template: "Edge Border".into(), ..Default::default() }.into());
         let prims = draw(&p, 0);
-        let digits = prims.iter().filter(|q| matches!(q, Prim::Text { text, serif: true, .. } if text.parse::<u32>().is_ok())).count();
+        let digits = prims.iter().filter(|q| matches!(q, Prim::Text { text, font: Font::Serif, .. } if text.parse::<u32>().is_ok())).count();
         assert_eq!(digits, 16, "A3 has 8 zones across, on the top and bottom");
-        let letters = prims.iter().filter(|q| matches!(q, Prim::Text { text, serif: true, .. } if text.parse::<u32>().is_err())).count();
+        let letters = prims.iter().filter(|q| matches!(q, Prim::Text { text, font: Font::Serif, .. } if text.parse::<u32>().is_err())).count();
         assert_eq!(letters, 8, "and 4 down, on both sides");
         // Altium prints an A4 sheet with 4 by 4 zones, dividing the whole outer line evenly.
         p.sheets[0].size = pt(mm(297.0), mm(210.0));
         let a4 = draw(&p, 0);
-        let across = a4.iter().filter(|q| matches!(q, Prim::Text { text, serif: true, .. } if text.parse::<u32>().is_ok())).count();
+        let across = a4.iter().filter(|q| matches!(q, Prim::Text { text, font: Font::Serif, .. } if text.parse::<u32>().is_ok())).count();
         assert_eq!(across, 8);
         assert!(prims.iter().all(|q| match q { Prim::Line { rgb, .. } | Prim::Rect { rgb, .. } | Prim::Text { rgb, .. } => *rgb == 0, _ => true }), "frame ink is black");
     }
@@ -885,7 +837,7 @@ mod tests {
         // Standard is Altium's title block, captions as written.
         p.sheets[0].template.clear();
         assert_eq!(template(&p, "").unwrap().name, "Standard");
-        assert!(logo_png(&[], template(&p, "").unwrap().coppercraft_logo).is_empty());
+        assert!(template(&p, "").unwrap().logo(&[]).is_empty());
         let texts: Vec<String> = draw(&p, 0).into_iter().filter_map(|q| if let Prim::Text { text, .. } = q { Some(text) } else { None }).collect();
         for want in ["Title", "Size", "Number", "Revision", "Drawn By:", "Power supply", "A3", "DOC-7"] {
             assert!(texts.iter().any(|t| t == want), "{want} missing from {texts:?}");

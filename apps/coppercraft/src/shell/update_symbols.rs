@@ -1,264 +1,380 @@
-//! Tools > Update Symbols From Libraries: the parts whose symbol differs from the library, what
-//! changed, and which to update. The comparison and the change are library.update_symbols.
+//! Placed parts brought up to date with their library, through the Engineering Change Order
+//! dialog (eco.rs): Update Symbols From Libraries, Update From PCB Libraries, Update Footprint
+//! From Library, and the offer after a footprint is saved. The comparison and the change are
+//! library.update_symbols and pcb.tools.update_footprint_from_library; here their answers become
+//! the lines of the list.
 
+use super::eco::Change;
 use super::Shell;
+use coppercraft_engine::{Sel, Session};
 use serde_json::{Value, json};
-use std::collections::BTreeSet;
 
 pub const COMMAND: &str = "sch.tools.update_from_libraries";
+const FOOTPRINTS: &str = "pcb.tools.update_footprint_from_library";
 
-/// One designator (all units of a multi-part component).
-struct Row {
-    designator: String,
-    part: String,
-    sheets: BTreeSet<String>,
-    /// What changed, and whether the line is about pins.
-    changes: Vec<(bool, String)>,
+/// What the change order updates.
+#[derive(Clone)]
+pub enum Job {
+    /// The symbols of these designators; None for every component.
+    Symbols(Option<Vec<String>>),
+    /// The footprints of these board parts (board, designator): from `part`, else each from its own.
+    Footprints { part: Option<String>, placed: Vec<(usize, String)> },
+}
+
+/// What can be left out of the update on its own: one component, or for a footprint chosen on the
+/// schematic every board part it draws.
+pub struct Target {
+    name: String,
+    placed: Vec<(usize, String)>,
     /// Pins move, go or swap, so wires on the sheet may no longer meet them.
     wiring: bool,
-    on: bool,
+    pub on: bool,
 }
 
-#[derive(Default)]
-pub struct UpdateSymbols {
-    project_replacement: u64,
-    /// Session::edits the rows were made for.
-    edits: u64,
-    rows: Vec<Row>,
-    up_to_date: u64,
-    missing: Vec<String>,
-    /// Selected parts that are not listed because they already match.
-    current: Vec<String>,
-    allow: bool,
-    error: Option<String>,
+/// The library side of an open change order.
+pub struct LibraryUpdate {
+    pub job: Job,
+    pub targets: Vec<Target>,
+    /// Which target each line of the list belongs to.
+    pub of: Vec<usize>,
+    /// The user has agreed to pin changes that can break the wiring.
+    pub allow: bool,
+    pub project_replacement: u64,
 }
 
-fn list<'a>(v: &'a Value, key: &str) -> impl Iterator<Item = &'a Value> {
-    v[key].as_array().into_iter().flatten()
+impl LibraryUpdate {
+    /// The ticked parts whose wires may come loose.
+    pub fn wiring(&self) -> Vec<&str> {
+        self.targets.iter().filter(|t| t.on && t.wiring).map(|t| t.name.as_str()).collect()
+    }
+
+    pub fn ready(&self) -> bool {
+        self.targets.iter().any(|t| t.on) && (self.allow || self.wiring().is_empty())
+    }
+
+    /// Keep the choices made in `old` for the parts that are still listed.
+    pub fn keep(&mut self, old: &LibraryUpdate) {
+        self.allow = old.allow;
+        for t in &mut self.targets {
+            t.on = old.targets.iter().find(|o| o.name == t.name).is_none_or(|o| o.on);
+        }
+    }
+
+    /// The command that makes the ticked changes.
+    pub fn command(&self) -> (&'static str, Value) {
+        let on = self.targets.iter().filter(|t| t.on);
+        match &self.job {
+            Job::Symbols(_) => ("library.update_symbols", json!({"designators": on.map(|t| &t.name).collect::<Vec<_>>(), "apply": true, "allow_pin_changes": self.allow && !self.wiring().is_empty()})),
+            Job::Footprints { part, .. } => (FOOTPRINTS, footprints(part.as_deref(), on.flat_map(|t| &t.placed), false)),
+        }
+    }
+}
+
+fn footprints<'a>(part: Option<&str>, placed: impl Iterator<Item = &'a (usize, String)>, preview: bool) -> Value {
+    json!({"part": part, "placed": placed.map(|(board, d)| json!({"board": board, "designator": d})).collect::<Vec<_>>(), "preview": preview})
+}
+
+fn list<'a>(v: &'a Value, key: &str) -> impl Iterator<Item = &'a str> {
+    v[key].as_array().into_iter().flatten().filter_map(Value::as_str)
 }
 
 fn text(v: &Value) -> &str {
     v.as_str().unwrap_or("")
 }
 
-/// The lines for one entry of the command's `changes`, and whether it can break wiring.
-fn describe(e: &Value) -> (Vec<(bool, String)>, bool) {
-    let mut lines = vec![];
+/// "RES-0603 from the project library".
+fn origin(e: &Value) -> String {
+    let library = match text(&e["library"]) {
+        "Project" => "the project library",
+        "Built-in" => "the built-in library",
+        name => name,
+    };
+    format!("{} from {library}", text(&e["part"]))
+}
+
+/// The lines for one entry of library.update_symbols, and whether it can break wiring.
+fn symbol_lines(e: &Value) -> (Vec<Change>, bool) {
+    let d = text(&e["designator"]);
+    let line = |action: &str, object: String, detail: String| (action.to_string(), object, detail);
+    let mut out = vec![line("Update Symbol", d.into(), format!("to {}", origin(e)))];
     let mut wiring = false;
     for p in list(e, "pins_removed") {
-        lines.push((true, format!("Pin removed: {}", text(p))));
+        out.push(line("Remove Pin", d.into(), format!("pin {p}")));
         wiring = true;
     }
-    for p in list(e, "pins_added") {
-        lines.push((true, format!("Pin added: {}", text(p))));
-    }
-    for p in list(e, "pins_changed") {
+    out.extend(list(e, "pins_added").map(|p| line("Add Pin", d.into(), format!("pin {p}"))));
+    for p in e["pins_changed"].as_array().into_iter().flatten() {
+        let pin = format!("{d}.{}", text(&p["pin"]));
         wiring |= list(p, "changes").any(|w| w == "moved");
-        let what: Vec<&str> = list(p, "changes").map(text).collect();
-        lines.push((true, format!("Pin {}: {}", text(&p["pin"]), what.join(", "))));
+        let (names, other): (Vec<&str>, Vec<&str>) = list(p, "changes").partition(|w| w.starts_with("name "));
+        out.extend(names.iter().map(|n| line("Rename Pin", pin.clone(), n["name ".len()..].replacen(" -> ", " to ", 1))));
+        if !other.is_empty() {
+            out.push(line("Change Pin", pin, other.join(", ").replace(" -> ", " to ")));
+        }
     }
-    let swapped: Vec<&str> = list(e, "pins_swapped").map(text).collect();
+    let swapped: Vec<&str> = list(e, "pins_swapped").collect();
     if !swapped.is_empty() {
-        lines.push((true, format!("Pins {} are swapped against the library; updating undoes the swap", swapped.join(", "))));
+        out.push(line("Undo Pin Swap", d.into(), format!("pins {} go back to their places in the library", swapped.join(", "))));
         wiring = true;
     }
-    if e["graphics_changed"] == true {
-        lines.push((false, "Symbol drawing changed".into()));
+    for (key, what) in [("graphics_changed", "symbol drawing"), ("description_changed", "description"), ("units_changed", "number of units")] {
+        if e[key] == true {
+            out.push(line("Change Symbol", d.into(), what.into()));
+        }
     }
-    if lines.is_empty() {
-        lines.push((false, "Description or number of units changed".into()));
+    (out, wiring)
+}
+
+/// The lines for one entry of the footprint update; `d` names the board part.
+fn footprint_lines(e: &Value, d: &str) -> Vec<Change> {
+    let line = |action: &str, object: String, detail: &str| (action.to_string(), object, detail.to_string());
+    let mut out = vec![];
+    if let Some(sheet) = e["schematic_part"].as_str() {
+        out.push(line("Set Footprint", format!("{sheet} on the schematic"), &format!("to the footprint of {}", origin(e))));
     }
-    (lines, wiring)
+    let before = out.len();
+    out.extend(list(e, "pads_removed").map(|p| line("Remove Pad", format!("{d}.{p}"), "")));
+    out.extend(list(e, "pads_added").map(|p| line("Add Pad", format!("{d}.{p}"), "")));
+    for p in e["pads_changed"].as_array().into_iter().flatten() {
+        out.push(line("Change Pad", format!("{d}.{}", text(&p["pad"])), &list(p, "changes").collect::<Vec<_>>().join(", ")));
+    }
+    for (key, what) in [("graphics_changed", "silkscreen or other drawing"), ("bodies_changed", "3D body"), ("model_added", "3D model")] {
+        if e[key] == true {
+            out.push(line("Change Footprint", d.into(), what));
+        }
+    }
+    let new = e["new_footprint"].as_str();
+    if out.len() > before || new.is_some() || before == 0 {
+        let detail = match new {
+            Some(new) => format!("{} to {new}, {}", text(&e["footprint"]), origin(e)),
+            None => format!("to {}", origin(e)),
+        };
+        out.insert(before, line("Update Footprint", d.into(), &detail));
+    }
+    out
+}
+
+/// The list, its warnings and the targets, or why there is none.
+pub type Found = Result<(Vec<Change>, Vec<String>, LibraryUpdate), String>;
+
+/// The list, warnings and targets for `job`, from the engine's preview. Changes nothing.
+pub fn preview(s: &mut Session, job: &Job) -> Found {
+    let (id, params) = match job {
+        Job::Symbols(d) => ("library.update_symbols", json!({"designators": d})),
+        Job::Footprints { part, placed } => (FOOTPRINTS, footprints(part.as_deref(), placed.iter(), true)),
+    };
+    let v = s.run(id, params).map_err(|e| e.to_string())?;
+    let mut targets: Vec<(Target, Vec<Change>)> = vec![];
+    for e in v["changes"].as_array().into_iter().flatten() {
+        let d = text(&e["designator"]);
+        let (name, placed, (lines, wiring)) = match job {
+            Job::Symbols(_) => (d.to_string(), None, symbol_lines(e)),
+            Job::Footprints { .. } => {
+                let board = e["board"].as_u64().unwrap_or(0) as usize;
+                let shown = match s.project.boards.get(board) {
+                    Some(b) if s.project.boards.len() > 1 => format!("{d} on {}", b.name),
+                    _ => d.to_string(),
+                };
+                let lines = footprint_lines(e, &shown);
+                (e["schematic_part"].as_str().map_or(shown, |p| format!("{p} on the schematic")), Some((board, d.to_string())), (lines, false))
+            }
+        };
+        let i = targets.iter().position(|(t, _)| t.name == name).unwrap_or_else(|| {
+            targets.push((Target { name, placed: vec![], wiring: false, on: true }, vec![]));
+            targets.len() - 1
+        });
+        let (target, have) = &mut targets[i];
+        target.placed.extend(placed);
+        target.wiring |= wiring;
+        // The units of one component, and its channels, share lines.
+        for line in lines {
+            if !have.contains(&line) {
+                have.push(line);
+            }
+        }
+    }
+    targets.sort_by(|(a, _), (b, _)| (a.name.len(), &a.name).cmp(&(b.name.len(), &b.name)));
+    let mut notes: Vec<String> = list(&v, "warnings").map(String::from).collect();
+    let mut missing: Vec<&str> = list(&v, "missing_parts").collect();
+    missing.extend(v["missing"].as_array().into_iter().flatten().filter(|m| m["chosen_part"].is_null() && m["parts"].is_null()).map(|m| text(&m["designator"])));
+    if !missing.is_empty() {
+        notes.push(format!("Not checked, in no library: {}", missing.join(", ")));
+    }
+    let of = targets.iter().enumerate().flat_map(|(i, (_, lines))| vec![i; lines.len()]).collect();
+    let (targets, lines): (Vec<_>, Vec<_>) = targets.into_iter().unzip();
+    let library = LibraryUpdate { job: job.clone(), targets, of, allow: false, project_replacement: s.project_replacement() };
+    Ok((lines.concat(), notes, library))
 }
 
 impl Shell {
+    /// The menu commands that update placed parts. With parts selected, only those.
     pub(super) fn usym_command(&mut self, command: &str) -> bool {
-        if command != COMMAND {
-            return false;
-        }
-        let selected = self.selected_designators();
-        let mut d = self.usym_rows();
-        if !selected.is_empty() {
-            d.rows.iter_mut().for_each(|r| r.on = selected.contains(&r.designator));
-            d.current = selected.into_iter().filter(|s| !d.rows.iter().any(|r| r.designator == *s)).collect::<BTreeSet<_>>().into_iter().collect();
-        }
-        self.pn.usym = Some(d);
-        true
-    }
-
-    /// The window with only the components placed from part `id` ticked. False when all of them match.
-    pub(super) fn usym_for_part(&mut self, id: &str) -> bool {
-        let mut d = self.usym_rows();
-        d.rows.iter_mut().for_each(|r| r.on = r.part.eq_ignore_ascii_case(id));
-        if d.error.is_none() && !d.rows.iter().any(|r| r.on) {
-            return false;
-        }
-        self.pn.usym = Some(d);
-        true
-    }
-
-    /// The preview, every listed part ticked.
-    fn usym_rows(&mut self) -> UpdateSymbols {
-        let mut d = UpdateSymbols { project_replacement: self.session.project_replacement(), edits: self.session.edits, ..Default::default() };
-        let v = match self.session.run("library.update_symbols", json!({})) {
-            Ok(v) => v,
-            Err(e) => {
-                d.error = Some(e.to_string());
-                return d;
+        let job = match command {
+            COMMAND => Job::Symbols(Some(self.selected_designators()).filter(|d| !d.is_empty())),
+            FOOTPRINTS | "pcb.tools.update_from_pcb_libraries" => {
+                let Some(board) = self.board_index() else { return false };
+                let selected = &self.session.selection;
+                let placed: Vec<_> = self.session.project.boards[board].components.iter()
+                    .filter(|c| command != FOOTPRINTS || selected.iter().any(|s| matches!(s, Sel::Board { board: b, id } if *b == board && *id == c.id.0)))
+                    .map(|c| (board, c.designator.clone())).collect();
+                if placed.is_empty() {
+                    self.say(if command == FOOTPRINTS { "Update Footprint From Library: select the parts to update on the board first" } else { "Update From PCB Libraries: there are no parts on this board yet" });
+                    return true;
+                }
+                Job::Footprints { part: None, placed }
             }
+            _ => return false,
         };
-        d.up_to_date = v["up_to_date"].as_u64().unwrap_or(0);
-        d.missing = list(&v, "missing_parts").map(|m| text(m).to_string()).collect();
-        for e in list(&v, "changes") {
-            let designator = text(&e["designator"]).to_string();
-            let (lines, wiring) = describe(e);
-            let i = d.rows.iter().position(|r| r.designator == designator).unwrap_or_else(|| {
-                d.rows.push(Row { designator, part: text(&e["part"]).into(), sheets: BTreeSet::new(), changes: vec![], wiring: false, on: true });
-                d.rows.len() - 1
-            });
-            let row = &mut d.rows[i];
-            row.sheets.insert(text(&e["sheet"]).to_string());
-            row.wiring |= wiring;
-            for line in lines {
-                if !row.changes.contains(&line) {
-                    row.changes.push(line);
-                }
-            }
-        }
-        d.rows.sort_by(|a, b| (a.designator.len(), &a.designator).cmp(&(b.designator.len(), &b.designator)));
-        d
-    }
-
-    /// Update the ticked parts in one undo step. True when done.
-    fn usym_apply(&mut self, d: &mut UpdateSymbols) -> bool {
-        let ticked: Vec<&Row> = d.rows.iter().filter(|r| r.on).collect();
-        let wiring = ticked.iter().any(|r| r.wiring);
-        if ticked.is_empty() || wiring && !d.allow {
-            return false;
-        }
-        let designators: Vec<&str> = ticked.iter().map(|r| r.designator.as_str()).collect();
-        if self.engine("library.update_symbols", json!({"designators": designators, "apply": true, "allow_pin_changes": wiring})).is_none() {
-            d.error = Some(self.notice.clone());
-            return false;
-        }
-        if wiring {
-            self.messages.push("Update Symbols From Libraries: pins changed; run Project > Compile Document to find wires left unconnected".into());
-        }
+        self.open_eco_library(job);
         true
     }
 
-    pub(super) fn usym_window(&mut self, ctx: &egui::Context) {
-        let Some(mut d) = self.pn.usym.take() else { return };
-        if d.project_replacement != self.session.project_replacement() {
-            return;
-        }
-        // Edited or undone behind the dialog: compare again, keeping the ticks.
-        if d.edits != self.session.edits {
-            let mut new = self.usym_rows();
-            for r in &mut new.rows {
-                r.on = d.rows.iter().any(|o| o.designator == r.designator && o.on);
+    /// The change order with only the components placed from part `id`.
+    pub(super) fn usym_for_part(&mut self, id: &str) {
+        let placed = self.session.project.sch_components().filter(|(_, c)| c.lib_ref.eq_ignore_ascii_case(id)).map(|(_, c)| c.designator.clone()).collect();
+        self.open_eco_library(Job::Symbols(Some(placed)));
+    }
+
+    fn say(&mut self, line: &str) {
+        self.notice = line.into();
+        self.messages.push(line.into());
+    }
+
+    /// Work out what `job` would change, off the window's thread, on a copy.
+    pub(super) fn usym_preview(&mut self, job: Job, then: impl FnOnce(&mut Shell, Found) + 'static) {
+        let mut session = self.session.clone();
+        self.run_job("Comparing Parts and Libraries", true, move |worker| worker.watch(|| preview(&mut session, &job)), move |shell, found| then(shell, found.and_then(|p| p)));
+    }
+
+    /// List what `job` would change and wait for Execute Changes; when nothing differs, say so.
+    pub(super) fn open_eco_library(&mut self, job: Job) {
+        self.usym_preview(job.clone(), move |shell, found| {
+            if let Ok((changes, notes, _)) = &found
+                && changes.is_empty()
+            {
+                let line = match &job {
+                    Job::Symbols(None) => "Nothing to update: every symbol already matches its library part",
+                    Job::Symbols(Some(_)) => "Nothing to update: the symbols of the chosen parts already match the library",
+                    Job::Footprints { .. } => "Nothing to update: the footprints already match the library",
+                };
+                shell.say(line);
+                shell.messages.extend(notes.iter().cloned());
+                return;
             }
-            d = new;
-        }
-        let (mut open, mut ok, mut cancel) = (true, false, false);
-        let warn = solidcraft_theme::Tokens::get().error;
-        super::dialog::window(ctx, "Update Symbols From Libraries", super::dialog::Size::Medium).id(egui::Id::unique("update_symbols")).open(&mut open).show(ctx, |ui| {
-            if let Some(e) = &d.error {
-                ui.colored_label(warn, e);
-            }
-            if d.rows.is_empty() {
-                if d.error.is_none() {
-                    ui.label(if d.up_to_date == 0 { "No part on the sheets was found in the libraries." } else { "Everything is current: every symbol matches its library part." });
-                }
-            } else {
-                ui.horizontal(|ui| {
-                    ui.label(format!("{} to update, {} already current", d.rows.len(), d.up_to_date));
-                    if ui.button("All").clicked() {
-                        d.rows.iter_mut().for_each(|r| r.on = true);
-                    }
-                    if ui.button("None").clicked() {
-                        d.rows.iter_mut().for_each(|r| r.on = false);
-                    }
-                });
-            }
-            if !d.current.is_empty() {
-                ui.weak(format!("Selected and already current or not in a library: {}", d.current.join(", ")));
-            }
-            if !d.missing.is_empty() {
-                ui.weak(format!("Not checked, no such library part: {}", d.missing.join(", ")));
-            }
-            ui.separator();
-            egui::ScrollArea::vertical().max_height((ui.available_height() - 90.0).max(80.0)).auto_shrink([false, true]).show(ui, |ui| {
-                for r in &mut d.rows {
-                    ui.checkbox(&mut r.on, format!("{}  ({}, {})", r.designator, r.part, r.sheets.iter().cloned().collect::<Vec<_>>().join(", ")));
-                    ui.indent(&r.designator, |ui| {
-                        for (pin, line) in &r.changes {
-                            if *pin {
-                                ui.colored_label(warn, line);
-                            } else {
-                                ui.weak(line);
-                            }
-                        }
-                    });
-                }
-            });
-            ui.separator();
-            let count = d.rows.iter().filter(|r| r.on).count();
-            let wiring: Vec<&str> = d.rows.iter().filter(|r| r.on && r.wiring).map(|r| r.designator.as_str()).collect();
-            if !wiring.is_empty() {
-                ui.colored_label(warn, format!("Pins move, go or swap on {}. Wires stay where they are and may no longer connect.", wiring.join(", ")));
-                ui.checkbox(&mut d.allow, "Change these pins anyway");
-            }
-            let ready = count > 0 && (wiring.is_empty() || d.allow);
-            ui.horizontal(|ui| {
-                if !d.rows.is_empty() {
-                    ok = ui.add_enabled(ready, egui::Button::new(format!("Update {count}"))).clicked();
-                }
-                cancel = ui.button(if d.rows.is_empty() { "Close" } else { "Cancel" }).clicked();
-            });
+            shell.eco_show_library(found);
         });
-        if ok && self.usym_apply(&mut d) {
-            return;
-        }
-        if open && !cancel {
-            self.pn.usym = Some(d);
-        }
+    }
+
+    /// Make the ticked changes in one undo step. `then` hears whether they were made.
+    pub(super) fn usym_execute(&mut self, library: &LibraryUpdate, then: impl FnOnce(&mut Shell, bool) + 'static) {
+        let (id, params) = library.command();
+        let wiring = !library.wiring().is_empty();
+        self.engine_job(id, params, move |shell, done| {
+            if done.is_some() && wiring {
+                shell.messages.push("Update Symbols From Libraries: pins changed; run Project > Compile Document to find wires left unconnected".into());
+            }
+            then(shell, done.is_some());
+        });
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::super::{DocKind, Shell};
+    use super::super::DocKind;
     use super::*;
 
-    #[test]
-    fn selected_parts_start_ticked_pins_need_confirming_and_one_undo_restores() {
+    /// A sheet with R1 and R2, updated to the board.
+    fn placed() -> (Shell, usize) {
         let mut shell = Shell::new(&egui::Context::default(), None);
         shell.active = shell.docs.iter().position(|doc| doc.kind == DocKind::Schematic).unwrap();
         let sheet = shell.sheet_index().unwrap();
         for (d, x) in [("R1", "1000mil"), ("R2", "3000mil")] {
             shell.session.run("sch.place.part", json!({"sheet": sheet, "part": "RES-0603", "at": [x, "2000mil"], "designator": d})).unwrap();
         }
+        shell.session.run("pcb.update_from_schematic", json!({"board": 0})).unwrap();
+        shell.session.run("edit.select", json!({"items": []})).unwrap();
+        (shell, sheet)
+    }
+
+    fn library_part(shell: &mut Shell) -> &mut coppercraft_parts::Part {
+        shell.session.library.parts.iter_mut().rev().find(|p| p.id == "RES-0603").unwrap()
+    }
+
+    fn lines(shell: &Shell) -> Vec<(&str, &str, &str)> {
+        shell.eco.changes.iter().map(|c| (c.0.as_str(), c.1.as_str(), c.2.as_str())).collect()
+    }
+
+    #[test]
+    fn symbols_open_the_change_order_pins_need_confirming_and_one_undo_restores() {
+        let (mut shell, sheet) = placed();
+        shell.dispatch(COMMAND);
+        assert!(!shell.eco.open && shell.notice.starts_with("Nothing to update"), "{}", shell.notice);
+
+        let lib = library_part(&mut shell);
+        lib.symbol.pins[0].at.x -= 2_540_000;
+        lib.symbol.pins[0].name = "A".into();
+        lib.units.clear();
+        let before = shell.session.project.clone();
+        shell.dispatch(COMMAND);
+        assert!(shell.eco.open);
+        assert_eq!(shell.session.project, before, "opening it changes nothing");
+        let all = lines(&shell);
+        assert!(all.contains(&("Update Symbol", "R1", "to RES-0603 from the built-in library")) && all.contains(&("Change Pin", "R2.1", "moved")), "{all:?}");
+        assert!(all.iter().any(|l| l.0 == "Rename Pin" && l.1 == "R1.1" && l.2.ends_with(" to A")), "{all:?}");
+
+        // With R1 selected, only R1.
+        let r1 = shell.session.project.sheets[sheet].items.iter().find(|i| matches!(&i.kind, coppercraft_model::sch::Kind::Component(c) if c.designator == "R1")).unwrap().id.0;
+        shell.session.run("edit.select", json!({"items": [Sel::Sheet { sheet, id: r1 }]})).unwrap();
+        shell.dispatch(COMMAND);
+        assert!(lines(&shell).iter().all(|l| l.1.starts_with("R1")));
+        shell.eco_execute();
+        assert_eq!(shell.session.project, before, "moved pins wait for the confirmation");
+        shell.eco.library.as_mut().unwrap().allow = true;
+        shell.eco_execute();
+        assert!(shell.eco.done);
         shell.session.run("edit.select", json!({"items": []})).unwrap();
         shell.dispatch(COMMAND);
-        assert!(shell.pn.usym.as_ref().is_some_and(|d| d.rows.is_empty() && d.up_to_date == 2));
-
-        let lib = shell.session.library.parts.iter_mut().rev().find(|p| p.id == "RES-0603").unwrap();
-        lib.symbol.pins[0].at.x -= 2_540_000;
-        lib.units.clear();
-        let r1 = shell.session.project.sheets[sheet].items.iter().find(|i| matches!(&i.kind, coppercraft_model::sch::Kind::Component(c) if c.designator == "R1")).unwrap().id.0;
-        shell.session.run("edit.select", json!({"items": [coppercraft_engine::Sel::Sheet { sheet, id: r1 }]})).unwrap();
-        shell.dispatch(COMMAND);
-        let mut d = shell.pn.usym.take().unwrap();
-        assert_eq!(d.rows.iter().map(|r| (r.designator.as_str(), r.on, r.wiring)).collect::<Vec<_>>(), [("R1", true, true), ("R2", false, true)]);
-
-        let before = shell.session.project.clone();
-        assert!(!shell.usym_apply(&mut d), "moved pins wait for the confirmation");
-        assert_eq!(shell.session.project, before);
-        d.allow = true;
-        assert!(shell.usym_apply(&mut d));
-        assert_eq!(shell.usym_rows().rows.len(), 1, "only R1 was updated");
+        assert!(lines(&shell).iter().all(|l| l.1.starts_with("R2")), "only R1 was updated");
         shell.session.run("edit.undo", json!({})).unwrap();
         assert_eq!(shell.session.project, before);
+    }
+
+    #[test]
+    fn footprints_open_the_change_order_and_a_part_left_unticked_stays() {
+        let (mut shell, _) = placed();
+        shell.active = shell.docs.iter().position(|doc| doc.kind == DocKind::Pcb).unwrap();
+        shell.dispatch(FOOTPRINTS);
+        assert!(!shell.eco.open && shell.notice.contains("select the parts"), "{}", shell.notice);
+        shell.dispatch("pcb.tools.update_from_pcb_libraries");
+        assert!(!shell.eco.open && shell.notice.starts_with("Nothing to update"), "{}", shell.notice);
+
+        let gone = |p: &coppercraft_model::pcb::Item| matches!(&p.kind, coppercraft_model::pcb::Kind::Pad(p) if p.name == "2");
+        library_part(&mut shell).footprint.items.retain(|i| !gone(i));
+        let before = shell.session.project.clone();
+        shell.dispatch("pcb.tools.update_from_pcb_libraries");
+        assert_eq!(shell.session.project, before);
+        assert_eq!(lines(&shell).iter().filter(|l| l.0 == "Remove Pad").map(|l| l.1).collect::<Vec<_>>(), ["R1.2", "R2.2"]);
+        shell.eco.library.as_mut().unwrap().targets[1].on = false;
+        shell.eco_execute();
+        assert!(shell.eco.done);
+        let has: Vec<bool> = shell.session.project.boards[0].components.iter().map(|c| c.footprint.items.iter().any(gone)).collect();
+        assert_eq!(has, [false, true]);
+        shell.session.run("edit.undo", json!({})).unwrap();
+        assert_eq!(shell.session.project, before);
+    }
+
+    #[test]
+    fn a_list_the_library_has_outrun_is_shown_again_before_it_runs() {
+        let (mut shell, _) = placed();
+        library_part(&mut shell).description = "one".into();
+        shell.dispatch(COMMAND);
+        let before = shell.session.project.clone();
+        library_part(&mut shell).symbol.pins[0].name = "A".into();
+        library_part(&mut shell).units.clear();
+        shell.eco_execute();
+        assert!(!shell.eco.done && shell.session.project == before);
+        assert!(lines(&shell).iter().any(|l| l.0 == "Rename Pin"));
+        shell.eco_execute();
+        assert!(shell.eco.done);
     }
 }

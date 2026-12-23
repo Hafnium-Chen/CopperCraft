@@ -107,9 +107,11 @@ impl Shell {
             }
             Click::Left => {
                 let p = self.pad_array.params(b, at, self.units_mm);
-                if self.engine("pcb.place.pad_array", p).is_some() {
-                    self.tool = Tool::Select;
-                }
+                self.engine_job("pcb.place.pad_array", p, |shell, placed| {
+                    if placed.is_some() {
+                        shell.tool = Tool::Select;
+                    }
+                });
             }
             _ => {}
         }
@@ -202,7 +204,7 @@ impl Shell {
         let field = |ui: &mut egui::Ui, s: &mut String, hint: &str| {
             ui.add(egui::TextEdit::singleline(s).hint_text(hint).desired_width(70.0));
         };
-        super::dialog::window(ctx, "Pad Array", super::dialog::Size::Medium).id(egui::Id::unique("pad_array")).open(&mut open).fade_in(false).show(ctx, |ui| {
+        super::dialog::window(ctx, "Pad Array", super::dialog::Size::Medium).id(egui::Id::unique("pad_array")).open(&mut open).show(ctx, |ui| {
             ui.horizontal(|ui| {
                 ui.radio_value(&mut a.circle, false, "Rows");
                 ui.radio_value(&mut a.circle, true, "Circle");

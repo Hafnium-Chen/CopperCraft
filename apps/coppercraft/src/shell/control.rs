@@ -154,7 +154,8 @@ impl Shell {
                 }
             }
         }
-        let Some(rx) = &self.fm.control.requests else { return };
+        // While a task holds the design they wait their turn: what they changed would be lost.
+        let Some(rx) = self.fm.control.requests.as_ref().filter(|_| !self.job_running()) else { return };
         let requests: Vec<ControlRequest> = rx.try_iter().collect();
         for req in requests {
             req.started.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -255,6 +256,30 @@ mod tests {
 
     fn text() -> Value {
         json!({"sheet": 0, "at": [0, 0], "text": "Mine"})
+    }
+
+    /// What an agent asks for while the window works on a copy of the design is carried out after.
+    #[test]
+    fn an_agents_request_waits_for_the_running_task() {
+        let (mut shell, dir) = window("waits");
+        let ctx = egui::Context::default();
+        let (tx, rx) = channel();
+        shell.fm.control.started = true;
+        shell.fm.control.requests = Some(rx);
+        shell.jobs.wait_not_at_all();
+        shell.engine_start("pcb.outline.rect", json!({"board": 0, "a": [0, 0], "b": ["20mm", "20mm"]}));
+        assert!(shell.job_running());
+        let (req, reply) = ControlRequest::new("command.run", json!({"id": TEXT, "params": text()}));
+        tx.send(req).unwrap();
+        shell.control_frame(&ctx);
+        assert!(reply.try_recv().is_err(), "it ran while the task held the design");
+        while shell.job_running() {
+            ctx.run_ui(egui::RawInput::default(), |ui| shell.jobs_frame(ui.ctx())).textures_delta.clear();
+        }
+        shell.control_frame(&ctx);
+        assert_eq!(reply.try_recv().unwrap()["ok"], json!(true));
+        assert!(!shell.session.project.boards[0].outline.is_empty(), "the task's own change is still there");
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// #683 point 1, #584 point 2: an agent cannot swap the project under a person's unsaved work

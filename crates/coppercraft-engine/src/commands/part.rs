@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 pub fn all() -> Vec<&'static Command> {
     vec![
         &PART_NEW, &PART_OPEN, &PART_CLOSE, &PART_GET, &PART_SET, &PART_SAVE, &PART_PIN_ADD, &PART_PIN_SET, &PART_PINS_SET, &PART_PIN_REMOVE, &PART_SHAPE_ADD, &PART_SHAPE_REMOVE,
-        &PART_PAD_ADD, &PART_PAD_ARRAY, &PART_PAD_SET, &PART_PAD_REMOVE, &PART_GRAPHIC_ADD, &PART_ITEM_REMOVE, &PART_COURTYARD_FIT, &PART_FOOTPRINT_GENERATE, &PART_SYMBOL_FROM_PINS, &PART_COMPARE_LAND_PATTERN,
+        &PART_PAD_ADD, &PART_PAD_ARRAY, &PART_PAD_SET, &PART_PADS_SET, &PART_PAD_REMOVE, &PART_GRAPHIC_ADD, &PART_COURTYARD_FIT, &PART_FOOTPRINT_GENERATE, &PART_SYMBOL_FROM_PINS, &PART_COMPARE_LAND_PATTERN,
         &PART_UNIT_ADD, &PART_UNIT_REMOVE, &PART_PARAM_SET, &PART_PARAM_REMOVE,
     ]
 }
@@ -51,7 +51,7 @@ pub(super) fn draw<'a>(s: &'a mut Session, id: &str) -> Result<&'a mut Part> {
 
 /// Run `f` on unit `unit` (from 1; 1 for an ordinary part) of an open part's symbol. `symbol` is
 /// kept equal to the first unit, as the .cclib format and placing expect.
-fn on_unit<T>(p: &mut Part, unit: Option<u32>, f: impl FnOnce(&mut sch::Symbol) -> Result<T>) -> Result<T> {
+pub(super) fn on_unit<T>(p: &mut Part, unit: Option<u32>, f: impl FnOnce(&mut sch::Symbol) -> Result<T>) -> Result<T> {
     let n = unit.unwrap_or(1);
     let count = p.unit_count();
     if n == 0 || n > count {
@@ -123,7 +123,7 @@ pub(super) fn fp_layer(l: &str) -> Result<pcb::Layer> {
     })
 }
 
-fn next_item_id(f: &pcb::Footprint) -> u64 {
+pub(super) fn next_item_id(f: &pcb::Footprint) -> u64 {
     f.items.iter().map(|i| i.id.0).max().unwrap_or(0) + 1
 }
 
@@ -148,12 +148,12 @@ fn pin_pad_mismatch(p: &Part) -> (Vec<String>, Vec<String>, Option<String>) {
     (no_pad, no_pin, warning)
 }
 
-fn pads(f: &pcb::Footprint) -> impl Iterator<Item = &pcb::Pad> {
+pub(super) fn pads(f: &pcb::Footprint) -> impl Iterator<Item = &pcb::Pad> {
     f.items.iter().filter_map(|i| if let pcb::Kind::Pad(p) = &i.kind { Some(p) } else { None })
 }
 
 /// The next number after the highest numeric one (pins or pads), as Altium's auto-increment.
-fn next_number<'a>(names: impl Iterator<Item = &'a str>) -> String {
+pub(super) fn next_number<'a>(names: impl Iterator<Item = &'a str>) -> String {
     next_number_by(names, 1)
 }
 
@@ -683,7 +683,7 @@ cmd!(PART_PIN_ADD, "part.pin.add", "Place Pin", "Add a pin to an open part's sym
         if p.pins().any(|q| q.number == number) {
             return Err(Error::Refused(format!("`{}` already has pin {number}; give another `number` or change that pin with part.pin.set", p.id)));
         }
-        let length = a.length.map_or(mm(5.08), |l| l.0);
+        let length = a.length.map_or(coppercraft_parts::pintable::PIN_LENGTH, |l| l.0);
         if length <= 0 {
             return Err(Error::Refused("a pin's `length` must be more than 0, such as \"200mil\"".into()));
         }
@@ -701,7 +701,7 @@ cmd!(PART_PIN_ADD, "part.pin.add", "Place Pin", "Add a pin to an open part's sym
     });
 
 /// The index of a pin in one unit. A table row supplies both its index and expected number.
-fn pin_row(symbol: &sch::Symbol, number: &str, index: Option<usize>) -> Option<usize> {
+pub(super) fn pin_row(symbol: &sch::Symbol, number: &str, index: Option<usize>) -> Option<usize> {
     match index {
         Some(index) => symbol.pins.get(index).filter(|pin| pin.number == number).map(|_| index),
         None => symbol.pins.iter().position(|pin| pin.number == number),
@@ -710,13 +710,13 @@ fn pin_row(symbol: &sch::Symbol, number: &str, index: Option<usize>) -> Option<u
 
 /// The fields part.pin.set and part.pins.set change on one pin; unset ones stay as they are.
 #[derive(Deserialize, Default, Clone)]
-struct PinChange { number: Option<String>, name: Option<String>, #[serde(rename = "type")] kind: Option<String>, at: Option<P>, angle: Option<f64>, side: Option<String>, length: Option<Len>, hidden: Option<bool> }
+struct PinChange { number: Option<String>, name: Option<String>, #[serde(rename = "type")] kind: Option<String>, at: Option<P>, angle: Option<f64>, side: Option<String>, length: Option<Len>, hidden: Option<bool>, show_name: Option<bool>, show_number: Option<bool> }
 
 impl PinChange {
     /// The fields `row` gives, over these.
     fn over(&self, row: PinChange) -> PinChange {
         let s = self.clone();
-        PinChange { number: row.number.or(s.number), name: row.name.or(s.name), kind: row.kind.or(s.kind), at: row.at.or(s.at), angle: row.angle.or(s.angle), side: row.side.or(s.side), length: row.length.or(s.length), hidden: row.hidden.or(s.hidden) }
+        PinChange { number: row.number.or(s.number), name: row.name.or(s.name), kind: row.kind.or(s.kind), at: row.at.or(s.at), angle: row.angle.or(s.angle), side: row.side.or(s.side), length: row.length.or(s.length), hidden: row.hidden.or(s.hidden), show_name: row.show_name.or(s.show_name), show_number: row.show_number.or(s.show_number) }
     }
 }
 
@@ -765,11 +765,17 @@ fn set_pin(p: &mut Part, pin: &str, unit: Option<u32>, index: Option<usize>, mut
         if let Some(h) = a.hidden {
             pin.hidden = h;
         }
+        if let Some(show) = a.show_name {
+            pin.hide_name = !show;
+        }
+        if let Some(show) = a.show_number {
+            pin.hide_number = !show;
+        }
         Ok(pin.number.clone())
     })
 }
 
-cmd!(PART_PIN_SET, "part.pin.set", "Pin Properties", "Change one pin of an open part, found by its number (`pin`) on any unit: `number`, `name`, `type`, `at` (the electrical end), `side` (left, right, top, bottom) or `angle`, `length`, `hidden`. Supply a 1-based unit and optional 0-based index to address a specific pin row. Only the fields you give change. part.pins.set changes several pins in one step.", edits: true,
+cmd!(PART_PIN_SET, "part.pin.set", "Pin Properties", "Change one pin of an open part, found by its number (`pin`) on any unit: `number`, `name`, `type`, `at` (the electrical end), `side` (left, right, top, bottom) or `angle`, `length`, `hidden`, and `show_name` and `show_number` (false leaves that text off the drawing). Supply a 1-based unit and optional 0-based index to address a specific pin row. Only the fields you give change. part.pins.set changes several pins in one step.", edits: true,
     example: json!({"part": "RES-0603-WIDE", "pin": "1", "name": "A", "type": "passive"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -781,7 +787,7 @@ cmd!(PART_PIN_SET, "part.pin.set", "Pin Properties", "Change one pin of an open 
         Ok(json!({"pin": number}))
     });
 
-cmd!(PART_PINS_SET, "part.pins.set", "Edit Pins", "Change several pins of an open part in one step, as editing many rows of a pin table at once. `pins` lists them: a pin number (\"3\"), or an object {\"pin\": \"3\"} with that pin's own new fields and, for one row of a multi-unit part, `unit` and `index`. Fields given beside `pins` (`name`, `type`, `side` or `angle`, `length`, `hidden`) go to every pin listed, and a pin's own fields win. A pin's `number` is changed in its own object only, since two pins cannot share one. If any pin is refused, nothing changes.", edits: true,
+cmd!(PART_PINS_SET, "part.pins.set", "Edit Pins", "Change several pins of an open part in one step, as editing many rows of a pin table at once. `pins` lists them: a pin number (\"3\"), or an object {\"pin\": \"3\"} with that pin's own new fields and, for one row of a multi-unit part, `unit` and `index`. Fields given beside `pins` (`name`, `type`, `side` or `angle`, `length`, `hidden`, `show_name`, `show_number`) go to every pin listed, and a pin's own fields win. A pin's `number` is changed in its own object only, since two pins cannot share one. If any pin is refused, nothing changes.", edits: true,
     example: json!({"part": "RES-0603-WIDE", "pins": ["1", {"pin": "2", "name": "B"}], "type": "passive", "length": "200mil"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -888,7 +894,7 @@ cmd!(PART_SHAPE_ADD, "part.shape.add", "Place Symbol Graphic", "Draw on an open 
                 if a.text.trim().is_empty() {
                     return Err(Error::Refused("give the `text` to draw, such as \"VCC\"".into()));
                 }
-                let size = a.size.map_or(mm(1.27), |l| l.0);
+                let size = a.size.map_or(coppercraft_model::sch_look::TEXT_H, |l| l.0);
                 if size <= 0 {
                     return Err(Error::Refused("text `size` must be more than 0, such as \"50mil\"".into()));
                 }
@@ -1019,53 +1025,91 @@ cmd!(PART_PAD_ARRAY, "part.pad.array", "Place Pad Array", "Add a row (or grid) o
         Ok(json!({"pads": names}))
     });
 
-cmd!(PART_PAD_SET, "part.pad.set", "Pad Properties", "Change one pad of an open part, found by name (`pad`): `name`, `at`, `size`, `shape`, `hole` (a drill for through-hole, or 0 to make it SMD), `angle`, and the stack fields of part.pad.add (`mask`, `paste`, `corner`, `slot`, `plated`, `mid_size`, `mid_shape`, `bottom_size`, `bottom_shape`). Only the fields you give change.", edits: true,
+/// The fields part.pad.set and part.pads.set change on one pad; unset ones stay as they are.
+#[derive(Deserialize)]
+struct PadChange { name: Option<String>, at: Option<P>, size: Option<P>, shape: Option<String>, hole: Option<Len>, angle: Option<f64>, #[serde(flatten)] stack: Stack }
+
+/// Change pad `pad_name` of `p`; the pad's name afterwards.
+fn set_pad(p: &mut Part, pad_name: &str, a: PadChange) -> Result<String> {
+    let id = p.id.clone();
+    if let Some(n) = &a.name
+        && n != pad_name
+        && pads(&p.footprint).any(|q| q.name == *n)
+    {
+        return Err(Error::Refused(format!("`{id}` already has pad {n}")));
+    }
+    let pad = p.footprint.items.iter_mut().find_map(|i| if let pcb::Kind::Pad(q) = &mut i.kind { (q.name == pad_name).then_some(q) } else { None });
+    let pad = pad.ok_or_else(|| Error::Refused(format!("`{id}` has no pad {} (part.get lists them)", pad_name)))?;
+    let hole = match a.hole {
+        Some(h) if h.0 <= 0 => None,
+        Some(h) => Some(h.0),
+        None => pad.hole.as_ref().map(|h| h.diameter),
+    };
+    let shape = a.shape.clone().or_else(|| {
+        Some(match pad.shape {
+            pcb::PadShape::Rect => "rect",
+            pcb::PadShape::Round => "round",
+            pcb::PadShape::Octagon => "octagon",
+            pcb::PadShape::RoundRect(_) => "roundrect",
+        }.into())
+    });
+    let mut new = make_pad(a.name.unwrap_or(pad.name.clone()), a.at.map_or(pad.at, P::pt), a.size.map_or(pad.size, P::pt), shape.as_deref(), hole, a.angle.unwrap_or(pad.angle))?;
+    // A pad keeps its corner, slot, plating and bottom side unless they are given.
+    if let (pcb::PadShape::RoundRect(c), pcb::PadShape::RoundRect(_), None) = (pad.shape, new.shape, &a.shape) {
+        new.shape = pcb::PadShape::RoundRect(c);
+    }
+    if let (Some(h), Some(old)) = (new.hole.as_mut(), pad.hole.as_ref()) {
+        (h.slot, h.plated) = (old.slot.filter(|l| *l > h.diameter), old.plated);
+    }
+    new.expansion = pad.expansion;
+    (new.mid, new.bottom) = if new.hole.is_some() { (pad.mid, pad.bottom) } else { (None, None) };
+    new.net = pad.net;
+    // A surface pad stays on its side of the board.
+    if new.hole.is_none() && pad.hole.is_none() {
+        new.layer = pad.layer;
+    }
+    a.stack.apply(&mut new, a.shape.as_deref())?;
+    *pad = new;
+    Ok(pad.name.clone())
+}
+
+cmd!(PART_PAD_SET, "part.pad.set", "Pad Properties", "Change one pad of an open part, found by name (`pad`; part.pads.set changes several in one step): `name`, `at`, `size`, `shape`, `hole` (a drill for through-hole, or 0 to make it SMD), `angle`, and the stack fields of part.pad.add (`mask`, `paste`, `corner`, `slot`, `plated`, `mid_size`, `mid_shape`, `bottom_size`, `bottom_shape`). Only the fields you give change.", edits: true,
     example: json!({"part": "RES-0603-WIDE", "pad": "1", "size": ["1.1mm", "1mm"]}),
     run: |s, v| {
         #[derive(Deserialize)]
-        struct A { part: String, pad: String, name: Option<String>, at: Option<P>, size: Option<P>, shape: Option<String>, hole: Option<Len>, angle: Option<f64>, #[serde(flatten)] stack: Stack }
+        struct A { part: String, pad: String, #[serde(flatten)] change: PadChange }
         let a: A = params("part.pad.set", v)?;
+        let name = set_pad(edit(s, &a.part)?, &a.pad, a.change)?;
+        Ok(json!({"pad": name}))
+    });
+
+cmd!(PART_PADS_SET, "part.pads.set", "Edit Pads", "Change several pads of an open part's footprint in one step. `pads` lists them: a pad name (\"3\"), or an object {\"pad\": \"3\"} with that pad's own new fields. Fields of part.pad.set given beside `pads` (`size`, `shape`, `hole`, `angle`, `mask`, `paste`, ...) go to every pad listed, and a pad's own fields win. A pad's `name` and `at` are changed in its own object only. If any pad is refused, nothing changes.", edits: true,
+    example: json!({"part": "RES-0603-WIDE", "pads": ["1", {"pad": "2", "angle": 0}], "size": ["1.1mm", "1mm"]}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Row { Name(String), One { pad: String, #[serde(flatten)] change: serde_json::Map<String, Value> } }
+        #[derive(Deserialize)]
+        struct A { part: String, pads: Vec<Row>, #[serde(flatten)] all: serde_json::Map<String, Value> }
+        let a: A = params("part.pads.set", v)?;
+        if a.pads.is_empty() {
+            return Err(Error::Refused("`pads` is empty: list the pads to change, such as [\"1\", \"2\"] (part.get shows them)".into()));
+        }
+        if let Some(k) = ["name", "at"].into_iter().find(|k| a.all.contains_key(*k)) {
+            return Err(Error::Refused(format!("`{k}` beside `pads` would give every pad the same one: put it in that pad's own object, such as {{\"pad\": \"1\", \"{k}\": ...}}")));
+        }
         let p = edit(s, &a.part)?;
-        let id = p.id.clone();
-        if let Some(n) = &a.name
-            && *n != a.pad
-            && pads(&p.footprint).any(|q| q.name == *n)
-        {
-            return Err(Error::Refused(format!("`{id}` already has pad {n}")));
+        let mut done = vec![];
+        for row in a.pads {
+            let (pad, own) = match row {
+                Row::Name(pad) => (pad, Default::default()),
+                Row::One { pad, change } => (pad, change),
+            };
+            let mut fields = a.all.clone();
+            fields.extend(own);
+            done.push(set_pad(p, &pad, params("part.pads.set", Value::Object(fields))?)?);
         }
-        let pad = p.footprint.items.iter_mut().find_map(|i| if let pcb::Kind::Pad(q) = &mut i.kind { (q.name == a.pad).then_some(q) } else { None });
-        let pad = pad.ok_or_else(|| Error::Refused(format!("`{id}` has no pad {} (part.get lists them)", a.pad)))?;
-        let hole = match a.hole {
-            Some(h) if h.0 <= 0 => None,
-            Some(h) => Some(h.0),
-            None => pad.hole.as_ref().map(|h| h.diameter),
-        };
-        let shape = a.shape.clone().or_else(|| {
-            Some(match pad.shape {
-                pcb::PadShape::Rect => "rect",
-                pcb::PadShape::Round => "round",
-                pcb::PadShape::Octagon => "octagon",
-                pcb::PadShape::RoundRect(_) => "roundrect",
-            }.into())
-        });
-        let mut new = make_pad(a.name.unwrap_or(pad.name.clone()), a.at.map_or(pad.at, P::pt), a.size.map_or(pad.size, P::pt), shape.as_deref(), hole, a.angle.unwrap_or(pad.angle))?;
-        // A pad keeps its corner, slot, plating and bottom side unless they are given.
-        if let (pcb::PadShape::RoundRect(c), pcb::PadShape::RoundRect(_), None) = (pad.shape, new.shape, &a.shape) {
-            new.shape = pcb::PadShape::RoundRect(c);
-        }
-        if let (Some(h), Some(old)) = (new.hole.as_mut(), pad.hole.as_ref()) {
-            (h.slot, h.plated) = (old.slot.filter(|l| *l > h.diameter), old.plated);
-        }
-        new.expansion = pad.expansion;
-        (new.mid, new.bottom) = if new.hole.is_some() { (pad.mid, pad.bottom) } else { (None, None) };
-        new.net = pad.net;
-        // A surface pad stays on its side of the board.
-        if new.hole.is_none() && pad.hole.is_none() {
-            new.layer = pad.layer;
-        }
-        a.stack.apply(&mut new, a.shape.as_deref())?;
-        *pad = new;
-        Ok(json!({"pad": pad.name}))
+        Ok(json!({"pads": done}))
     });
 
 cmd!(PART_PAD_REMOVE, "part.pad.remove", "Delete Pad", "Remove a pad, by name, from an open part's footprint.", edits: true,
@@ -1163,20 +1207,6 @@ cmd!(PART_GRAPHIC_ADD, "part.graphic.add", "Place Footprint Graphic", "Draw on a
         Ok(json!({"ids": ids}))
     });
 
-cmd!(PART_ITEM_REMOVE, "part.item.remove", "Delete Footprint Item", "Remove footprint items (pads, silk, courtyard lines, text) by their `ids` (part.get lists them).", edits: true,
-    example: json!({"part": "RES-0603-WIDE", "ids": [3]}),
-    run: |s, v| {
-        #[derive(Deserialize)]
-        struct A { part: String, ids: Vec<u64> }
-        let a: A = params("part.item.remove", v)?;
-        let p = edit(s, &a.part)?;
-        if let Some(bad) = a.ids.iter().find(|id| !p.footprint.items.iter().any(|i| i.id.0 == **id)) {
-            return Err(Error::Refused(format!("`{}` has no footprint item {bad} (part.get lists them)", p.id)));
-        }
-        p.footprint.items.retain(|i| !a.ids.contains(&i.id.0));
-        Ok(json!({"items": p.footprint.items.len()}))
-    });
-
 cmd!(PART_COURTYARD_FIT, "part.courtyard.fit", "Fit Courtyard", "Replace an open part's courtyard with a rectangle around its pads and silk, plus `margin` (default 0.25 mm, the IPC nominal), and keep the silk off the pads.", edits: true,
     example: json!({"part": "RES-0603-WIDE"}),
     run: |s, v| {
@@ -1226,7 +1256,7 @@ cmd!(PART_FOOTPRINT_GENERATE, "part.footprint.generate", "Footprint Wizard", "Re
         Ok(out)
     });
 
-cmd!(PART_SYMBOL_FROM_PINS, "part.symbol.from_pins", "Symbol From Pin Table", "Replace an open part's symbol with a box laid out from its pin table, at the usual size (300 mil pins on the 100 mil grid): supply pins on top, ground pins (GND, VSS, V-) at the bottom, inputs on the left, outputs on the right, the rest filling the shorter side. Each side is grouped by type (inputs, outputs, open collector and tristate, bidirectional, passive) with an empty pitch between groups, in table order within a group. Give `pins` as [{number, name, type, side}] (type in, out, bidir, power, passive, open_collector, hiz; side left, right, top or bottom overrides the layout), or `table` as CSV or TSV pasted from a datasheet or spreadsheet, one pin a line: number, name, type, side (a header row and quotes are fine). If the footprint already has pads, `warning` names pins with no pad and pads with no pin.", edits: true,
+cmd!(PART_SYMBOL_FROM_PINS, "part.symbol.from_pins", "Symbol From Pin Table", "Replace an open part's symbol with a box laid out from its pin table, at the usual size (200 mil pins on the 100 mil grid): supply pins on top, ground pins (GND, VSS, V-) at the bottom, inputs on the left, outputs on the right, the rest filling the shorter side. Each side is grouped by type (inputs, outputs, open collector and tristate, bidirectional, passive) with an empty pitch between groups, in table order within a group. Give `pins` as [{number, name, type, side}] (type in, out, bidir, power, passive, open_collector, hiz; side left, right, top or bottom overrides the layout), or `table` as CSV or TSV pasted from a datasheet or spreadsheet, one pin a line: number, name, type, side (a header row and quotes are fine). If the footprint already has pads, `warning` names pins with no pad and pads with no pin.", edits: true,
     example: json!({"part": "RES-0603-WIDE", "pins": [{"number": "1", "name": "OUT", "type": "out"}, {"number": "2", "name": "V-", "type": "power"}, {"number": "3", "name": "IN+", "type": "in"}, {"number": "4", "name": "IN-", "type": "in"}, {"number": "5", "name": "V+", "type": "power"}]}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -1263,13 +1293,16 @@ cmd!(PART_SYMBOL_FROM_PINS, "part.symbol.from_pins", "Symbol From Pin Table", "R
 mod tests {
     use super::*;
 
+    fn pad(s: &Session, n: &str) -> pcb::Pad {
+        pads(&s.editing[0].footprint).find(|p| p.name == n).unwrap().clone()
+    }
+
     #[test]
     fn pad_stacks_take_expansions_slots_corners_and_a_bottom_side() {
         let mut s = crate::session();
         s.run("part.new", json!({"id": "STACK"})).unwrap();
         s.run("part.pad.add", json!({"part": "STACK", "at": [0, 0], "size": ["1mm", "0.6mm"], "corner": 50, "mask": "0.05mm", "paste": "-0.02mm"})).unwrap();
         s.run("part.pad.add", json!({"part": "STACK", "at": ["3mm", 0], "size": ["3mm", "1.6mm"], "hole": "0.8mm", "slot": "2mm", "bottom_size": ["2mm", "1.6mm"], "bottom_shape": "rect"})).unwrap();
-        let pad = |s: &Session, n: &str| pads(&s.editing[0].footprint).find(|p| p.name == n).unwrap().clone();
         let p1 = pad(&s, "1");
         assert_eq!((p1.shape, p1.expansion.mask, p1.expansion.paste), (pcb::PadShape::RoundRect(50), Some(mm(0.05)), Some(-mm(0.02))));
         let p2 = pad(&s, "2");
@@ -1318,6 +1351,36 @@ mod tests {
         s.run("part.pad.set", json!({"part": "STACK", "pad": "2", "slot": "3mm"})).unwrap();
         s.run("part.pad.array", json!({"part": "STACK", "at": [0, "5mm"], "count": 2, "pitch": ["3mm", 0], "size": ["2mm", "1mm"], "start": 3, "mask": "0.1mm"})).unwrap();
         assert_eq!((pad(&s, "3").expansion.mask, pad(&s, "4").expansion.mask), (Some(mm(0.1)), Some(mm(0.1))));
+    }
+
+    #[test]
+    fn several_pads_change_in_one_step_or_not_at_all() {
+        let mut s = crate::session();
+        s.run("part.new", json!({"id": "PADS"})).unwrap();
+        s.run("part.pad.array", json!({"part": "PADS", "at": [0, 0], "count": 3, "pitch": ["3mm", 0], "size": ["2mm", "1mm"]})).unwrap();
+        let before = s.editing[0].footprint.clone();
+        let edits = s.edits;
+        let out = s.run("part.pads.set", json!({"part": "PADS", "pads": ["1", {"pad": "2", "shape": "round", "name": "9"}], "size": ["1mm", "1mm"], "shape": "octagon", "mask": "0.1mm"})).unwrap();
+        assert_eq!((&out["pads"], s.edits), (&json!(["1", "9"]), edits + 1));
+        assert_eq!((pad(&s, "1").shape, pad(&s, "9").shape), (pcb::PadShape::Octagon, pcb::PadShape::Round), "a pad's own shape wins");
+        for n in ["1", "9"] {
+            assert_eq!((pad(&s, n).size, pad(&s, n).expansion.mask), (pt(mm(1.0), mm(1.0)), Some(mm(0.1))));
+        }
+        assert_eq!(pad(&s, "3").size, pt(mm(2.0), mm(1.0)));
+        let got = s.editing[0].footprint.clone();
+        for (change, says) in [
+            (json!({"pads": ["1", "7"], "size": ["3mm", "3mm"]}), "no pad 7"),
+            (json!({"pads": ["1", "3"], "at": [0, 0]}), "own object"),
+            (json!({"pads": [], "angle": 90}), "`pads` is empty"),
+        ] {
+            let mut p = change.clone();
+            p["part"] = json!("PADS");
+            let e = s.run("part.pads.set", p).unwrap_err().to_string();
+            assert!(e.contains(says), "{change}: {e}");
+            assert_eq!(s.editing[0].footprint, got, "{change} changed a pad");
+        }
+        s.run("edit.undo", json!({})).unwrap();
+        assert_eq!(s.editing[0].footprint, before);
     }
 
     #[test]

@@ -175,6 +175,7 @@ impl Shell {
         }
         let flip = if bottom { -1.0 } else { 1.0 };
         let dragging = resp.dragged();
+        super::pointer::show(&resp, wheel_over_panel, if dragging { super::pointer::Action::Panning } else { super::pointer::Action::CanPan });
         if dragging {
             doc.centre -= vec2(flip * resp.drag_delta().x, -resp.drag_delta().y) / doc.zoom;
         }

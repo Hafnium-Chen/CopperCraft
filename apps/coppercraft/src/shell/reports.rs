@@ -34,7 +34,7 @@ pub(super) struct State {
     /// the edit count they were worked out at.
     marks: (u64, HashMap<Option<usize>, Variant>),
     /// Measure Distance: the first point, and the second once it is clicked.
-    measure: Option<(Option<Point>, Option<Point>)>,
+    pub measure: Option<(Option<Point>, Option<Point>)>,
     /// Design > Templates: the sheet template picker is open.
     templates: bool,
 }
@@ -323,7 +323,7 @@ impl Shell {
             let mut open = true;
             super::dialog::window(ctx, "Project Hierarchy", super::dialog::Size::Medium).open(&mut open).show(ctx, |ui| {
                 ui.weak("Each sheet under the sheet whose sheet symbol places it");
-                egui::ScrollArea::both().show(ui, |ui| ui.monospace(t));
+                egui::ScrollArea::both().show(ui, |ui| ui.monospace(t.as_str()));
             });
             if !open {
                 self.rep.hierarchy = None;
@@ -372,7 +372,7 @@ impl Shell {
             if let (Some(o), Some(x)) = (params.as_object_mut(), extra.as_object()) {
                 o.extend(x.clone());
             }
-            self.engine("reports.export_csv", params);
+            self.engine_start("reports.export_csv", params);
         }
     }
 

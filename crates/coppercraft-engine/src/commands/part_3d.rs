@@ -9,7 +9,7 @@ use super::part::{edit, fp_layer, open_part, summary};
 use super::{Len, P};
 use crate::{Command, Error, Result, Session, params};
 use coppercraft_model::geom::{Point, Rect, mm, pt};
-use coppercraft_model::{Model, Param, pcb};
+use coppercraft_model::{Model, Param, Project, pcb};
 use coppercraft_parts::Part;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -23,7 +23,8 @@ fn corners(r: Rect) -> Vec<Point> {
     vec![r.min, pt(r.max.x, r.min.y), r.max, pt(r.min.x, r.max.y)]
 }
 
-fn pad_box(fp: &pcb::Footprint) -> Rect {
+/// The box round a footprint's pads, empty when it has none.
+pub fn pad_box(fp: &pcb::Footprint) -> Rect {
     fp.items.iter().filter_map(|i| if let pcb::Kind::Pad(p) = &i.kind { Some(coppercraft_parts::tidy::pad_rect(p)) } else { None }).fold(Rect::EMPTY, Rect::union)
 }
 
@@ -247,12 +248,26 @@ cmd!(PART_MODEL_SET, "part.model.set", "3D Model", "Attach a STEP model to an op
 /// project and linked from its first body (one is added around the pads when there is none).
 /// Returns a warning when the model cannot be read; the board then shows a generated body.
 pub fn footprint_with_model(s: &mut Session, part: &Part) -> (pcb::Footprint, Option<String>) {
+    let dir = library_dir(s, &part.id);
+    embed_model(&mut s.project, dir.as_deref(), part)
+}
+
+/// [`footprint_with_model`] for looking at a part without placing it: the session is left alone,
+/// and the models the footprint uses come back in a project of their own.
+pub fn preview_footprint(s: &Session, part: &Part) -> (pcb::Footprint, Project) {
+    let used = |id| part.footprint.bodies.iter().any(|b| b.model == Some(id));
+    let models = s.project.models.iter().filter(|m| used(m.id)).cloned().collect::<Vec<_>>();
+    let mut scratch = Project { models: models.into(), next_id: s.project.next_id, ..Default::default() };
+    let (fp, _) = embed_model(&mut scratch, library_dir(s, &part.id).as_deref(), part);
+    (fp, scratch)
+}
+
+fn embed_model(project: &mut Project, dir: Option<&Path>, part: &Part) -> (pcb::Footprint, Option<String>) {
     let mut fp = part.footprint.clone();
     if part.model3d.is_empty() || part.model3d.starts_with("${") || fp.bodies.iter().any(|b| b.model.is_some()) {
         return (fp, None);
     }
-    let dir = library_dir(s, &part.id);
-    let Some(path) = resolve(dir.as_deref(), &part.model3d) else {
+    let Some(path) = resolve(dir, &part.model3d) else {
         return (fp, Some(format!("{}: 3D model {} is relative to the library folder, which is not known here; the board shows a generated body", part.id, part.model3d)));
     };
     let bytes = match check_step(&path) {
@@ -260,11 +275,11 @@ pub fn footprint_with_model(s: &mut Session, part: &Part) -> (pcb::Footprint, Op
         Err(e) => return (fp, Some(format!("{}: 3D model not used ({e}); the board shows a generated body", part.id))),
     };
     let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-    let id = match s.project.models.iter().find(|m| m.name == name && m.step == bytes) {
+    let id = match project.models.iter().find(|m| m.name == name && m.step == bytes) {
         Some(m) => m.id,
         None => {
-            let id = s.project.new_id();
-            s.project.models.push(Model::new(id, name, bytes));
+            let id = project.new_id();
+            project.models.push(Model::new(id, name, bytes));
             id
         }
     };

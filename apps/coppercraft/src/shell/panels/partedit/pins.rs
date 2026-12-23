@@ -100,15 +100,18 @@ impl Shell {
         {
             // The rows below moved up, so the ticks no longer name the same pins.
             self.pn.pe.ticked.1.clear();
-            if let Some(PeSel::Pin { part: owner, unit, index: selected, .. }) = &mut self.pn.pe.sel
-                && *owner == part.id && *unit == u
-            {
-                match (*selected).cmp(&index) {
-                    std::cmp::Ordering::Equal => self.pn.pe.sel = None,
-                    std::cmp::Ordering::Greater => *selected -= 1,
-                    std::cmp::Ordering::Less => {}
+            self.pn.pe.sel.retain_mut(|s| {
+                if let PeSel::Pin { part: owner, unit, index: selected, .. } = s
+                    && *owner == part.id && *unit == u
+                {
+                    match (*selected).cmp(&index) {
+                        std::cmp::Ordering::Equal => return false,
+                        std::cmp::Ordering::Greater => *selected -= 1,
+                        std::cmp::Ordering::Less => {}
+                    }
                 }
-            }
+                true
+            });
         }
         if add {
             self.pe_command("part.pin_editor.add");
@@ -132,11 +135,12 @@ impl Shell {
         change["unit"] = json!(u);
         change["index"] = json!(index);
         let new = change["number"].as_str().map(str::to_string);
+        let was = PeSel::Pin { part: part.id.clone(), unit: u, index, number: n };
         if self.pe_run("part.pin.set", change).is_some()
             && let Some(m) = new
-            && self.pn.pe.sel == Some(PeSel::Pin { part: part.id.clone(), unit: u, index, number: n })
+            && let Some(s) = self.pn.pe.sel.iter_mut().find(|s| **s == was)
         {
-            self.pn.pe.sel = Some(PeSel::Pin { part: part.id.clone(), unit: u, index, number: m });
+            *s = PeSel::Pin { part: part.id.clone(), unit: u, index, number: m };
         }
     }
 }

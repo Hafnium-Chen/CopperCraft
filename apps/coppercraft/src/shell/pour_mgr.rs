@@ -1,6 +1,6 @@
 //! Tools > Polygon Pours > Polygon Manager (T,G,M), as in Altium: every pour on the board in pour
 //! order, with its net, layer and state (poured, out of date, empty or shelved). Tick rows to
-//! repour, shelve, restore or select them; drag a row by its handle (or Move Up / Move Down) to
+//! repour, shelve, unshelve or select them; drag a row by its handle (or Move Up / Move Down) to
 //! change the pour order, which repours the board in one undo step.
 
 use super::Shell;
@@ -79,7 +79,7 @@ impl Shell {
         }
         let id = ids.remove(from);
         ids.insert(to, id);
-        self.engine("pcb.pour.reorder", json!({"board": board, "ids": ids}));
+        self.engine_start("pcb.pour.reorder", json!({"board": board, "ids": ids}));
     }
 
     /// Tick or untick pour `id`.
@@ -97,16 +97,16 @@ impl Shell {
         let (on, off) = (ticked(false), ticked(true));
         match what {
             "repour" if !on.is_empty() => {
-                self.engine("pcb.pour.repour", json!({"board": board, "ids": on}));
+                self.engine_start("pcb.pour.repour", json!({"board": board, "ids": on}));
             }
             "repour_all" => {
-                self.engine("pcb.pour.repour", json!({"board": board}));
+                self.engine_start("pcb.pour.repour", json!({"board": board}));
             }
             "shelve" if !on.is_empty() => {
-                self.engine("pcb.tools.polygon_pours.shelve_selected", json!({"board": board, "ids": on}));
+                self.engine_start("pcb.tools.polygon_pours.shelve_selected", json!({"board": board, "ids": on}));
             }
             "restore" if !off.is_empty() => {
-                self.engine("pcb.tools.polygon_pours.restore_selected", json!({"board": board, "ids": off}));
+                self.engine_start("pcb.tools.polygon_pours.restore_selected", json!({"board": board, "ids": off}));
             }
             "select" if !on.is_empty() => {
                 let items: Vec<Value> = on.iter().map(|id| json!({"in": "board", "board": board, "id": id})).collect();
@@ -134,7 +134,7 @@ impl Shell {
         let mut st = std::mem::take(&mut self.align.pours);
         st.checked.retain(|id| rows.iter().any(|r| r.id == *id));
         let (mut open, mut act, mut mv): (bool, Option<&str>, Option<(usize, usize)>) = (true, None, None);
-        super::dialog::window(ctx, "Polygon Pour Manager", super::dialog::Size::Large).id(egui::Id::unique("pour_manager")).open(&mut open).fade_in(false).show(ctx, |ui| {
+        super::dialog::window(ctx, "Polygon Pour Manager", super::dialog::Size::Large).id(egui::Id::unique("pour_manager")).open(&mut open).show(ctx, |ui| {
             if rows.is_empty() {
                 ui.label("No polygon pours on this board. Place one with Place > Polygon Pour.");
                 return;
@@ -224,7 +224,7 @@ impl Shell {
                     ("Repour Selected", "repour", on > 0),
                     ("Repour All", "repour_all", poured > 0),
                     ("Shelve Selected", "shelve", on > 0),
-                    ("Restore Selected", "restore", off > 0),
+                    ("Unshelve Selected", "restore", off > 0),
                     ("Select on Board", "select", on > 0),
                 ] {
                     if ui.add_enabled(enabled, egui::Button::new(label)).clicked() {
@@ -260,6 +260,11 @@ mod tests {
         s.active = s.docs.iter().position(|d| d.kind == DocKind::Pcb).expect("the new project has a board");
         s.dispatch("pcb.tools.polygon_pours.polygon_manager");
         assert!(s.areas.manager, "T,G,M opens the manager");
+        // The menu underlines E in Unshelve All Polygons, as its shortcut T,G,E says.
+        let tools = s.ui.pcb_menus.iter().find(|m| m.label == "Tools").unwrap();
+        let pours = tools.children.iter().find(|m| m.label == "Polygon Pours").unwrap();
+        let unshelve = pours.children.iter().find(|m| m.label == "Unshelve All Polygons").unwrap();
+        assert_eq!(unshelve.attr("path"), Some("T,G,E"));
         s.session.run("pcb.outline.rect", json!({"a": [0, 0], "b": ["30mm", "20mm"]})).unwrap();
         for (net, x0, x1) in [("PA", "2mm", "20mm"), ("PB", "10mm", "28mm")] {
             s.session.run("pcb.pour.add", json!({"board": 0, "net": net, "layer": "top", "points": [[x0, "2mm"], [x1, "2mm"], [x1, "18mm"], [x0, "18mm"]], "settings": {"remove_islands": false}})).unwrap();

@@ -1,0 +1,312 @@
+//! Running an engine command from the window and reporting how it went. [`Shell::engine`] runs it
+//! here and now; [`Shell::engine_job`] runs one that can be slow off the window's thread, under
+//! the standard progress popup (jobs.rs). What follows a command is the same for both.
+
+use super::jobs::Worker;
+use super::{Shell, file_menu, msgs, short};
+use coppercraft_engine::{Effect, Error, Session};
+use serde_json::Value;
+
+type Outcome = Result<Value, Error>;
+
+/// Commands that can take more than about 0.2 s on a large board, whatever they change: the window
+/// never waits for these. Any other change to copper can be as slow, by the repour that follows it.
+const SLOW: &[&str] = &[
+    "design.check", "export.altium", "export.gerbers", "export.ipc2581", "export.kicad", "export.pdf.assembly", "export.pdf.fab_drawing", "export.pdf.schematic", "export.step",
+    "outjob.run", "pcb.drc", "pcb.drc.report", "pcb.pour.repour", "pcb.teardrops", "pcb.update_from_schematic", "pcb.via_shield", "pcb.via_stitch", "sch.update_from_pcb",
+];
+
+/// The session as it was when a job took its copy.
+#[derive(PartialEq)]
+struct Seen {
+    edits: u64,
+    generation: u64,
+    replacement: u64,
+    dirty: bool,
+    path: Option<std::path::PathBuf>,
+}
+
+impl Seen {
+    fn of(s: &Session) -> Seen {
+        Seen { edits: s.edits, generation: s.project_generation(), replacement: s.project_replacement(), dirty: s.dirty, path: s.path.clone() }
+    }
+}
+
+impl Shell {
+    /// Run an engine command and report the outcome in Messages. The window stands still until it
+    /// is done, so a command that can take longer than a blink goes through [`Shell::engine_job`].
+    pub(super) fn engine(&mut self, id: &str, params: Value) -> Option<Value> {
+        debug_assert!(!SLOW.contains(&id), "{id} can take seconds: run it with engine_job or engine_start");
+        let before = (self.session.project_generation(), self.session.project_replacement());
+        let result = self.session.run(id, params);
+        self.engine_done(id, before, result)
+    }
+
+    /// [`Shell::engine`] for a command that can take long: it runs on a copy of the session, off
+    /// the window's thread, and the copy takes the session's place when it is done, so until then
+    /// (and after an error, a panic or Cancel) the design is as it was. `then` gets the result
+    /// once Messages has it. A quick command is over before this returns, like `engine`.
+    ///
+    /// Cancel is offered unless the command writes files or opens another project.
+    pub(super) fn engine_job(&mut self, id: &str, params: Value, then: impl FnOnce(&mut Shell, Option<Value>) + 'static) {
+        let Some(command) = self.session.command(id) else {
+            let result = self.engine(id, params);
+            return then(self, result);
+        };
+        let writes = matches!(command.effect(), Effect::Files | Effect::Replaces);
+        let (seen, mut copy) = (Seen::of(&self.session), self.session.clone());
+        // Later frames have a source and document of their own; this result goes under today's.
+        let (source, doc) = (self.messages.source.clone(), self.messages.doc.clone());
+        let work = move |worker: &Worker<(Session, Outcome)>| {
+            let result = worker.watch(|| copy.run(command.id, params));
+            (copy, result)
+        };
+        let done = move |shell: &mut Shell, got: Result<(Session, Outcome), String>| {
+            let now = (std::mem::replace(&mut shell.messages.source, source), std::mem::replace(&mut shell.messages.doc, doc));
+            let result = match got {
+                Err(why) => Err(Error::Refused(why)),
+                Ok((session, result)) if Seen::of(&shell.session) == seen => {
+                    shell.session = session;
+                    result
+                }
+                // Something else changed the design meanwhile, and that is not thrown away.
+                Ok((_, Ok(_))) if command.edits => Err(Error::Refused("the design changed while this ran, so its result was left out: run it again".into())),
+                Ok((_, result)) => result,
+            };
+            let value = shell.engine_done(command.id, (seen.generation, seen.replacement), result);
+            then(shell, value);
+            (shell.messages.source, shell.messages.doc) = now;
+        };
+        self.run_job_writing(command.title, writes, work, done);
+    }
+
+    /// [`Shell::engine_job`] with nothing more to do once it is done.
+    pub(super) fn engine_start(&mut self, id: &str, params: Value) {
+        self.engine_job(id, params, |_, _| {});
+    }
+
+    /// Each of `commands` in turn, as [`Shell::engine_start`]: one that is refused does not stop the rest.
+    pub(super) fn engine_each(&mut self, commands: impl IntoIterator<Item = (&'static str, Value), IntoIter: 'static>) {
+        let mut rest = commands.into_iter();
+        if let Some((id, params)) = rest.next() {
+            self.engine_job(id, params, move |shell, _| shell.engine_each(rest));
+        }
+    }
+
+    /// What follows an engine command: the refreshes, the line in Messages and the notice.
+    /// `before`: the project's generation and replacement before it ran.
+    fn engine_done(&mut self, id: &str, before: (u64, u64), result: Outcome) -> Option<Value> {
+        self.refresh_project_references(before.0, before.1);
+        if id.starts_with("part.") || id.starts_with("library.") {
+            self.pn_library_changed();
+        }
+        // These have no dialog or tab of their own that says why they were refused.
+        let transfer = id.starts_with("export.") || id.starts_with("library.import.") || ["rules.import", "rules.export", "reports.export_csv", "reports.export_xlsx", "reports.test_point_report"].contains(&id);
+        let save = ["project.save", "project.save_as", "project.save_copy"].contains(&id);
+        match result {
+            Ok(v) => {
+                if save {
+                    self.save_succeeded();
+                }
+                if transfer || id == "outjob.run" {
+                    self.transfer_succeeded();
+                }
+                let title = self.session.command(id).map(|c| c.title).unwrap_or(id);
+                let m = self.messages.note(msgs::Sev::Info, msgs::Kind::General, "", short(&v));
+                m.source = title.to_string();
+                self.rebuild_docs();
+                match id {
+                    "export.altium" | "export.kicad" | "export.gerbers" => self.transfer_warnings("Exported", title, &v),
+                    "library.import.kicad" | "library.import.altium" => self.transfer_warnings("Imported", title, &v),
+                    "project.save_as" | "project.save_copy" => {
+                        if let Some(w) = file_menu::left_behind_note(&v) {
+                            self.messages.note(msgs::Sev::Warning, msgs::Kind::General, "", w).source = title.to_string();
+                        }
+                    }
+                    "pcb.tools.update_from_pcb_libraries" | "pcb.tools.update_footprint_from_library" => {
+                        for w in v["warnings"].as_array().into_iter().flatten().filter_map(|w| w.as_str()) {
+                            self.messages.note(msgs::Sev::Warning, msgs::Kind::General, "", w.to_string()).source = title.to_string();
+                        }
+                    }
+                    _ => {}
+                }
+                Some(v)
+            }
+            Err(e) => {
+                let title = self.session.command(id).map(|c| c.title).unwrap_or(id);
+                let m = self.messages.note(msgs::Sev::Error, msgs::Kind::General, "", e.to_string());
+                m.source = title.to_string();
+                if save {
+                    self.transfer_failed(msgs::SAVE, &e.to_string());
+                } else if transfer {
+                    // Named as the menu item that was picked; a panel's button has only the command.
+                    let menu = !self.messages.source.is_empty() && !id.starts_with("reports.export");
+                    let name = if menu { self.messages.source.clone() } else { title.to_string() };
+                    self.transfer_failed(&name, &e.to_string());
+                }
+                None
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::tools::{Click, Tool};
+    use super::super::{DocKind, Shell};
+    use coppercraft_engine::Sel;
+    use coppercraft_model::geom::{mm, pt};
+    use serde_json::json;
+    use std::time::Duration;
+
+    /// A board with a ground pour not poured yet, and its tab on screen.
+    fn board(ctx: &egui::Context) -> Shell {
+        let mut shell = Shell::new(ctx, None);
+        for (id, params) in [
+            ("pcb.outline.rect", json!({"board": 0, "a": [0, 0], "b": ["40mm", "30mm"]})),
+            ("pcb.place.via", json!({"board": 0, "at": ["10mm", "10mm"], "diameter": "0.6mm", "hole": "0.3mm", "net": "VCC"})),
+            ("pcb.place.via", json!({"board": 0, "at": ["5mm", "5mm"], "diameter": "0.6mm", "hole": "0.3mm", "net": "GND"})),
+            ("pcb.pour.add", json!({"board": 0, "layer": 0, "net": "GND", "points": [["1mm", "1mm"], ["39mm", "1mm"], ["39mm", "29mm"], ["1mm", "29mm"]]})),
+        ] {
+            shell.session.run(id, params).unwrap();
+        }
+        shell.rebuild_docs();
+        shell.active = shell.docs.iter().position(|d| d.kind == DocKind::Pcb).unwrap();
+        let board = &mut shell.session.project.boards[0];
+        for item in &mut board.items {
+            if let coppercraft_model::pcb::Kind::Pour(p) = &mut item.kind {
+                p.fill.clear();
+            }
+        }
+        shell
+    }
+
+    fn bytes(shell: &Shell) -> String {
+        serde_json::to_string(&shell.session.project.boards[0]).unwrap()
+    }
+
+    fn finish(ctx: &egui::Context, shell: &mut Shell) {
+        let start = std::time::Instant::now();
+        while shell.job_running() {
+            assert!(start.elapsed().as_secs() < 60, "the command never finished");
+            ctx.run_ui(egui::RawInput::default(), |ui| shell.jobs_frame(ui.ctx())).textures_delta.clear();
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    #[test]
+    fn repour_from_the_menu_runs_off_the_windows_thread_and_is_one_undo_step() {
+        let ctx = egui::Context::default();
+        let mut shell = board(&ctx);
+        let mut direct = shell.session.clone();
+        direct.run("pcb.pour.repour", json!({"board": 0})).unwrap();
+        let (before, poured, said) = (bytes(&shell), coppercraft_pour::fills_poured(), shell.messages.len());
+
+        shell.jobs.wait_not_at_all();
+        shell.dispatch("pcb.tools.repour_all");
+        assert!(shell.job_running());
+        assert_eq!(bytes(&shell), before, "the window draws the old board until the new one is ready");
+        finish(&ctx, &mut shell);
+
+        assert_eq!(coppercraft_pour::fills_poured(), poured, "nothing is poured on the window's thread");
+        assert_ne!(bytes(&shell), before);
+        assert_eq!(bytes(&shell), serde_json::to_string(&direct.project.boards[0]).unwrap());
+        assert_eq!((shell.session.edits, shell.session.dirty), (direct.edits, direct.dirty));
+        assert_eq!(shell.messages.len(), said + 1, "one line in Messages, as for any command");
+        shell.dispatch("edit.undo");
+        assert_eq!(bytes(&shell), before, "one undo takes the whole repour back");
+    }
+
+    #[test]
+    fn a_refused_command_says_why_and_changes_nothing() {
+        let ctx = egui::Context::default();
+        let mut shell = board(&ctx);
+        let (before, edits) = (bytes(&shell), shell.session.edits);
+        shell.jobs.wait_not_at_all();
+        let why = shell.session.clone().run("pcb.pour.repour", json!({"board": 7})).unwrap_err().to_string();
+        shell.engine_job("pcb.pour.repour", json!({"board": 7}), move |shell, result| {
+            assert!(result.is_none());
+            assert_eq!(shell.messages.last(), Some(&why));
+            shell.messages.push("then".into());
+        });
+        finish(&ctx, &mut shell);
+        assert_eq!(shell.messages.last().map(String::as_str), Some("then"));
+        assert_eq!((bytes(&shell), shell.session.edits), (before, edits));
+    }
+
+    #[test]
+    fn cancel_changes_nothing_and_a_command_runs_after_it() {
+        let ctx = egui::Context::default();
+        let mut shell = board(&ctx);
+        let before = bytes(&shell);
+        shell.jobs.wait_not_at_all();
+        shell.dispatch("pcb.tools.repour_all");
+        shell.job_cancel();
+        assert!(!shell.job_running());
+        std::thread::sleep(Duration::from_millis(50));
+        finish(&ctx, &mut shell);
+        assert_eq!(bytes(&shell), before);
+        assert!(shell.messages.last().is_some_and(|m| m.ends_with("cancelled, nothing was changed")));
+        shell.dispatch("pcb.tools.repour_all");
+        finish(&ctx, &mut shell);
+        assert_ne!(bytes(&shell), before);
+    }
+
+    #[test]
+    fn a_change_made_meanwhile_is_kept() {
+        let ctx = egui::Context::default();
+        let mut shell = board(&ctx);
+        shell.jobs.wait_not_at_all();
+        shell.dispatch("pcb.tools.repour_all");
+        shell.session.run("pcb.place.via", json!({"board": 0, "at": ["20mm", "10mm"], "diameter": "0.6mm", "hole": "0.3mm", "net": "VCC"})).unwrap();
+        let changed = bytes(&shell);
+        finish(&ctx, &mut shell);
+        assert_eq!(bytes(&shell), changed);
+        assert!(shell.messages.last().is_some_and(|m| m.contains("run it again")));
+    }
+
+    /// Space, and the click that puts a copy down: the pour around it is not the window's to wait for.
+    #[test]
+    fn turning_and_pasting_repour_off_the_windows_thread_and_leave_the_parts_selected() {
+        let ctx = egui::Context::default();
+        let mut shell = board(&ctx);
+        let id = shell.session.run("pcb.place.footprint", json!({"board": 0, "part": "RES-0603", "at": ["20mm", "15mm"], "designator": "R1"})).unwrap()["id"].clone();
+        shell.session.run("pcb.pour.repour", json!({"board": 0})).unwrap();
+        shell.session.run("edit.select", json!({"items": [{"in": "board", "board": 0, "id": id}]})).unwrap();
+        let clip = shell.session.run("edit.copy", json!({})).unwrap()["clipboard"].clone();
+        shell.jobs.wait_not_at_all();
+        let paste = |shell: &mut Shell| {
+            shell.tool = Tool::Paste { clip: clip.clone() };
+            shell.tool_click(pt(mm(28.0), mm(15.0)), Click::Left, 1000);
+        };
+        for (parts, act) in [(1, &(|shell: &mut Shell| shell.dispatch("edit.rotate")) as &dyn Fn(&mut Shell)), (2, &paste)] {
+            let (before, poured) = (bytes(&shell), coppercraft_pour::fills_poured());
+            act(&mut shell);
+            assert!(shell.job_running());
+            finish(&ctx, &mut shell);
+            assert_eq!(coppercraft_pour::fills_poured(), poured, "nothing is poured on the window's thread");
+            let (after, components) = (bytes(&shell), &shell.session.project.boards[0].components);
+            assert_eq!(components.len(), parts);
+            let last = components.last().unwrap().id.0;
+            assert_eq!(shell.session.selection, [Sel::Board { board: 0, id: last }], "what was turned or pasted is selected");
+            shell.dispatch("edit.undo");
+            assert_eq!(bytes(&shell), before, "one undo takes it back");
+            shell.dispatch("edit.redo");
+            finish(&ctx, &mut shell);
+            assert_eq!(bytes(&shell), after);
+            shell.session.run("edit.select", json!({"items": [{"in": "board", "board": 0, "id": last}]})).unwrap();
+        }
+    }
+
+    #[test]
+    fn commands_in_a_row_all_run() {
+        let ctx = egui::Context::default();
+        let mut shell = board(&ctx);
+        shell.jobs.wait_not_at_all();
+        let vias = |shell: &Shell| shell.session.project.boards[0].items.len();
+        let before = vias(&shell);
+        shell.engine_each(["20mm", "25mm", "30mm"].map(|x| ("pcb.place.via", json!({"board": 0, "at": [x, "10mm"], "diameter": "0.6mm", "hole": "0.3mm", "net": "VCC"}))));
+        finish(&ctx, &mut shell);
+        assert_eq!(vias(&shell), before + 3);
+    }
+}
