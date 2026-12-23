@@ -12,7 +12,7 @@ use eframe::egui_wgpu::RenderState;
 use eframe::wgpu::{self, util::DeviceExt};
 
 const SAMPLES: u32 = 4;
-const COLOR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
+const COLOR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 /// Position and normal: six f32 per vertex.
 const STRIDE: u64 = 24;
@@ -41,9 +41,6 @@ struct V { @builtin(position) pos: vec4<f32>, @location(0) n: vec3<f32>, @locati
     }
     return o;
 }
-fn lin(x: vec3<f32>) -> vec3<f32> {
-    return select(pow((x + 0.055) / 1.055, vec3<f32>(2.4)), x / 12.92, x <= vec3<f32>(0.04045));
-}
 @fragment fn fs(i: V) -> @location(0) vec4<f32> {
     var n = normalize(i.n);
     if (dot(n, u.view.xyz) < 0.0) { n = -n; }
@@ -51,8 +48,9 @@ fn lin(x: vec3<f32>) -> vec3<f32> {
     let fill = max(dot(n, u.view.xyz), 0.0);
     let spec = pow(max(dot(n, u.half.xyz), 0.0), 40.0) * 0.25;
     let k = 0.42 + 0.38 * diff + 0.25 * fill;
-    // Shaded in the same byte space as the CPU picture; the sRGB target stores it back unchanged.
-    return vec4<f32>(lin(min(i.c * k + spec, vec3<f32>(1.0))), 1.0);
+    // Shaded in the same byte space as the CPU picture, which is also what egui samples: a target
+    // that converts to or from sRGB would darken everything.
+    return vec4<f32>(min(i.c * k + spec, vec3<f32>(1.0)), 1.0);
 }
 ";
 
