@@ -223,7 +223,7 @@ impl Shell {
         };
         let mut open = true;
         let mut go: Option<(&str, usize)> = None;
-        super::dialog::window(ctx, "Undo History", super::dialog::Size::Medium).open(&mut open).frame(egui::Frame::window(&ctx.global_style()).fill(ctx.global_style().visuals.panel_fill)).fade_in(false).show(ctx, |ui| {
+        super::dialog::window(ctx, "Undo History", super::dialog::Size::Medium).open(&mut open).with(|w| w.frame(egui::Frame::window(&ctx.global_style()).fill(ctx.global_style().visuals.panel_fill))).show(ctx, |ui| {
             ui.weak("Click a step to go back to just after it. Ctrl+Z undoes one, Ctrl+Y redoes one.");
             ui.separator();
             egui::ScrollArea::vertical().max_height((ui.available_height() - 40.0).max(80.0)).auto_shrink([false, false]).show(ui, |ui| {

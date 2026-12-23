@@ -22,7 +22,7 @@ impl Shell {
         let mut picks = std::mem::take(&mut self.pn.links_pick);
         let (mut open, mut act): (bool, Option<(String, Option<String>)>) = (true, None);
         let text = |l: &Value, k: &str| l[k].as_str().unwrap_or("").to_string();
-        super::dialog::window(ctx, "Component Links", super::dialog::Size::Large).id(egui::Id::unique("component_links")).open(&mut open).fade_in(false).show(ctx, |ui| {
+        super::dialog::window(ctx, "Component Links", super::dialog::Size::Large).id(egui::Id::unique("component_links")).open(&mut open).show(ctx, |ui| {
             ui.label(format!("{} linked, {} on the board only, {} in the schematic only", r["linked"], r["board_only"], r["schematic_only"]));
             ui.add_space(4.0);
             egui::ScrollArea::vertical().auto_shrink([false, true]).show(ui, |ui| {
