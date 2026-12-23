@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # Clippy as CI runs it: findings print as usual, and the counts go to $1 (default: target/clippy.json).
+# Lints that are errors by default only warn here, so one of them cannot stop the count.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 out=${1:-target/clippy.json}
 mkdir -p "$(dirname "$out")" target
-cargo clippy --locked --workspace --message-format=json-diagnostic-rendered-ansi -- \
+cargo clippy --locked --workspace --message-format=json-diagnostic-rendered-ansi -- --cap-lints warn \
   -W clippy::todo -W clippy::unimplemented -W clippy::dbg_macro -W clippy::unwrap_used \
   -W clippy::cognitive_complexity -W clippy::needless_pass_by_value -W clippy::redundant_clone \
   > target/clippy.jsonl || true
