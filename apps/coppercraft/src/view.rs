@@ -1241,6 +1241,15 @@ type Entry = rstar::primitives::GeomWithData<rstar::primitives::Rectangle<[i64; 
 pub struct Tess {
     pts: Vec<Point>,
     tris: Vec<u32>,
+    /// A big fill cut into tiles ([`Tess::tiled`]), so a view draws only the tiles it shows.
+    tiles: Vec<Tile>,
+}
+
+/// A patch of a fill: its bounds, and its own run of the points and of the triangles.
+struct Tile {
+    bounds: coppercraft_model::geom::Rect,
+    pts: std::ops::Range<usize>,
+    tris: std::ops::Range<usize>,
 }
 
 impl Tess {
@@ -1281,13 +1290,68 @@ impl Tess {
         self.tris.extend(earcutr::earcut(&flat, &starts, 2).unwrap_or_default().into_iter().map(|i| base + i as u32));
     }
 
+    /// Points with no triangles: a polyline, or pairs of points that are separate lines.
+    fn lines(pts: Vec<Point>) -> Tess {
+        Tess { pts, ..Default::default() }
+    }
+
+    /// Triangles a tile holds: small enough that a close view skips most of a pour, big enough
+    /// that the whole board is a few hundred tiles.
+    const TILE: usize = 2048;
+
+    /// The same triangles sorted into a grid of tiles, each with its own copy of its points. A
+    /// pour covers the board, so without tiles every view would draw all of it.
+    fn tiled(self) -> Tess {
+        let count = self.tris.len() / 3;
+        if count < 2 * Self::TILE {
+            return self;
+        }
+        let all: coppercraft_model::geom::Rect = self.pts.iter().copied().collect();
+        let side = ((count / Self::TILE) as f64).sqrt().ceil() as Coord;
+        let cell = |i: usize| {
+            let [a, b, c] = [0, 1, 2].map(|k| self.pts[self.tris[3 * i + k] as usize]);
+            let along = |v: Coord, lo: Coord, hi: Coord| (v / 3 - lo) * side / (hi - lo + 1);
+            along(a.y + b.y + c.y, all.min.y, all.max.y) * side + along(a.x + b.x + c.x, all.min.x, all.max.x)
+        };
+        let mut order: Vec<(Coord, usize)> = (0..count).map(|i| (cell(i), i)).collect();
+        order.sort_unstable();
+        let mut out = Tess::default();
+        // Where each point went, which counts only when that is inside the tile being filled.
+        let mut slot = vec![u32::MAX; self.pts.len()];
+        for run in order.chunk_by(|a, b| a.0 == b.0) {
+            let (first, tris) = (out.pts.len(), out.tris.len());
+            for v in run.iter().flat_map(|&(_, i)| &self.tris[3 * i..3 * i + 3]).map(|&v| v as usize) {
+                if slot[v] == u32::MAX || (slot[v] as usize) < first {
+                    slot[v] = out.pts.len() as u32;
+                    out.pts.push(self.pts[v]);
+                }
+                out.tris.push(slot[v]);
+            }
+            out.tiles.push(Tile { bounds: out.pts[first..].iter().copied().collect(), pts: first..out.pts.len(), tris: tris..out.tris.len() });
+        }
+        out
+    }
+
     fn mesh(&self, xf: &Xf, c: Color32) -> Shape {
         self.mesh_at(xf, c, pt(0, 0))
     }
 
     fn mesh_at(&self, xf: &Xf, c: Color32, at: Point) -> Shape {
-        let vertices = self.pts.iter().map(|q| egui::epaint::Vertex { pos: xf.p(at + *q), uv: egui::epaint::WHITE_UV, color: c }).collect();
-        Shape::mesh(egui::Mesh { indices: self.tris.clone(), vertices, ..Default::default() })
+        let mut mesh = egui::Mesh::default();
+        self.fill(&mut mesh, xf, c, at, None);
+        Shape::mesh(mesh)
+    }
+
+    /// Add the triangles, moved by `at`, to `out`: all of them, or of a tiled fill only the tiles
+    /// that meet `view` (board space).
+    fn fill(&self, out: &mut egui::Mesh, xf: &Xf, c: Color32, at: Point, view: Option<&coppercraft_model::geom::Rect>) {
+        let whole = [Tile { bounds: coppercraft_model::geom::Rect::EMPTY, pts: 0..self.pts.len(), tris: 0..self.tris.len() }];
+        let tiles = if self.tiles.is_empty() { &whole[..] } else { &self.tiles[..] };
+        for t in tiles.iter().filter(|t| self.tiles.is_empty() || view.is_none_or(|v| v.intersects(&t.bounds))) {
+            let shift = (out.vertices.len() as u32).wrapping_sub(t.pts.start as u32);
+            out.vertices.extend(self.pts[t.pts.clone()].iter().map(|q| egui::epaint::Vertex { pos: xf.p(at + *q), uv: egui::epaint::WHITE_UV, color: c }));
+            out.indices.extend(self.tris[t.tris.clone()].iter().map(|i| i.wrapping_add(shift)));
+        }
     }
 }
 
@@ -1342,15 +1406,12 @@ impl BoardCache {
             .prims
             .iter()
             .map(|(_, k, _)| match k {
-                pcb::Kind::Arc { arc, .. } => Some(Tess { pts: arc.flatten(2_540), tris: vec![] }),
-                pcb::Kind::Region { polygon, kind, .. } if coppercraft_render::is_copper_region(*kind) => Some(Tess::polygons([polygon])),
+                pcb::Kind::Arc { arc, .. } => Some(Tess::lines(arc.flatten(2_540))),
+                pcb::Kind::Region { polygon, kind, .. } if coppercraft_render::is_copper_region(*kind) => Some(Tess::polygons([polygon]).tiled()),
                 // A cutout or keepout keeps its hatch lines here, as pairs of points.
-                pcb::Kind::Region { polygon, .. } => Some(Tess { pts: coppercraft_render::hatch(polygon), tris: vec![] }),
-                pcb::Kind::Pour(p) => Some(Tess::polygons(&p.fill)),
-                pcb::Kind::Text(t) if t.font.is_stroke() => Some(Tess {
-                    pts: coppercraft_gerber::font::board_text(t).into_iter().flat_map(|(a, b)| [a, b]).collect(),
-                    tris: vec![],
-                }),
+                pcb::Kind::Region { polygon, .. } => Some(Tess::lines(coppercraft_render::hatch(polygon))),
+                pcb::Kind::Pour(p) => Some(Tess::polygons(&p.fill).tiled()),
+                pcb::Kind::Text(t) if t.font.is_stroke() => Some(Tess::lines(coppercraft_gerber::font::board_text(t).into_iter().flat_map(|(a, b)| [a, b]).collect())),
                 pcb::Kind::Text(t) => Some(Tess::polygons(&coppercraft_gerber::font::board_outline(t))),
                 _ => None,
             })
@@ -1449,6 +1510,7 @@ pub fn board_cached(p: &egui::Painter, xf: &Xf, cache: &mut BoardCache, b: &pcb:
         p.add(Shape::closed_line(cache.outline.pts.iter().map(|q| xf.p(*q)).collect(), Stroke::new(1.0, rgb(0x5A5A5A))));
     }
     let clip = p.clip_rect();
+    let mut sink = Sink::new(p);
     let on_screen = cache.cull([xf.world(clip.left_top()), xf.world(clip.right_bottom())].into_iter().collect());
     let visible = |l: pcb::Layer| layers.iter().find(|x| x.layer == l).is_none_or(|x| x.visible);
     let color = |l: pcb::Layer| layers.iter().find(|x| x.layer == l).map(|x| x.color).unwrap_or(rgb(0xC0C0C0));
@@ -1474,9 +1536,10 @@ pub fn board_cached(p: &egui::Painter, xf: &Xf, cache: &mut BoardCache, b: &pcb:
                 let (_, k, net) = &cache.prims[i];
                 let a = opacity(k);
                 if a > 0.0 {
-                    prim(p, xf, k, cache.tess[i].as_ref(), c, fade(hl, *net) * a);
+                    prim(&mut sink, xf, k, cache.tess[i].as_ref(), c, fade(hl, *net) * a);
                 }
             }
+            sink.flush(p);
             // Later layers and pads cover text just as they cover traces.
             let labels = shown().map(|i| &cache.prims[i]).filter(|(_, kind, _)| !show_holes || drill(kind).is_none());
             net_labels(p, xf, b, labels, &label_alpha, hl);
@@ -1503,9 +1566,10 @@ pub fn board_cached(p: &egui::Painter, xf: &Xf, cache: &mut BoardCache, b: &pcb:
         });
         for (_, kind, _) in drilled() {
             if let Some((at, diameter)) = drill(kind) {
-                p.circle_filled(xf.p(at), xf.len(diameter / 2), rgb(0x404040));
+                sink.circle_filled(xf.p(at), xf.len(diameter / 2), rgb(0x404040));
             }
         }
+        sink.flush(p);
         net_labels(p, xf, b, drilled(), &label_alpha, hl);
     }
 }
@@ -1612,7 +1676,99 @@ pub fn upright(angle: f64) -> f64 {
     if a > 90.0 && a <= 270.0 { a - 180.0 } else { a }
 }
 
-fn prim(p: &egui::Painter, xf: &Xf, k: &pcb::Kind, tess: Option<&Tess>, c: Color32, fade: f32) {
+/// Where [`prim`] draws: the shapes of a run of primitives, in order, with the fills that follow
+/// one another gathered into one mesh. They go to the painter in groups ([`Sink::flush`]), and
+/// egui tessellates each group on its own core, which on a big board is most of a frame.
+struct Sink {
+    shapes: Vec<Shape>,
+    /// The fills since the last shape.
+    mesh: egui::Mesh,
+    clip: egui::Rect,
+}
+
+impl Sink {
+    /// Shapes in a group: enough that a group is worth a thread, few enough to spread a view.
+    const GROUP: usize = 1024;
+
+    fn new(p: &egui::Painter) -> Self {
+        Self { shapes: vec![], mesh: Default::default(), clip: p.clip_rect() }
+    }
+
+    fn clip_rect(&self) -> egui::Rect {
+        self.clip
+    }
+
+    /// End the mesh being gathered: what comes next is drawn over it.
+    fn close(&mut self) {
+        if !self.mesh.is_empty() {
+            self.shapes.push(Shape::mesh(std::mem::take(&mut self.mesh)));
+        }
+    }
+
+    fn add(&mut self, s: impl Into<Shape>) {
+        self.close();
+        self.shapes.push(s.into());
+    }
+
+    fn extend(&mut self, s: impl IntoIterator<Item = Shape>) {
+        self.close();
+        self.shapes.extend(s);
+    }
+
+    fn line_segment(&mut self, points: [Pos2; 2], stroke: Stroke) {
+        self.add(Shape::LineSegment { points, stroke });
+    }
+
+    fn circle_filled(&mut self, centre: Pos2, radius: f32, fill: Color32) {
+        self.add(Shape::circle_filled(centre, radius, fill));
+    }
+
+    fn rect_filled(&mut self, rect: egui::Rect, radius: f32, fill: Color32) {
+        self.add(egui::epaint::RectShape::filled(rect, radius, fill));
+    }
+
+    /// A fill: `tess` when the caller kept one, or else what `make` builds. Only the part in view
+    /// (and a little around it) is drawn.
+    fn mesh(&mut self, xf: &Xf, c: Color32, tess: Option<&Tess>, make: impl FnOnce() -> Tess) {
+        let view: coppercraft_model::geom::Rect = [self.clip.left_top(), self.clip.right_bottom()].into_iter().map(|q| xf.world(q)).collect();
+        let view = view.inflate((2.0 / xf.zoom * NM_PER_MIL) as Coord + 1);
+        let own;
+        let tess = match tess {
+            Some(t) => t,
+            None => {
+                own = make();
+                &own
+            }
+        };
+        tess.fill(&mut self.mesh, xf, c, pt(0, 0), Some(&view));
+    }
+
+    /// Hand what was drawn so far to the painter, under whatever it draws next.
+    fn flush(&mut self, p: &egui::Painter) {
+        self.close();
+        let mut group = vec![];
+        let send = |group: &mut Vec<Shape>| {
+            if !group.is_empty() {
+                p.add(Shape::Vec(std::mem::take(group)));
+            }
+        };
+        for s in self.shapes.drain(..) {
+            // A big mesh goes as it is: in a group it would be copied once more.
+            if matches!(&s, Shape::Mesh(m) if m.vertices.len() > Self::GROUP) {
+                send(&mut group);
+                p.add(s);
+                continue;
+            }
+            group.push(s);
+            if group.len() == Self::GROUP {
+                send(&mut group);
+            }
+        }
+        send(&mut group);
+    }
+}
+
+fn prim(p: &mut Sink, xf: &Xf, k: &pcb::Kind, tess: Option<&Tess>, c: Color32, fade: f32) {
     let (c, metal) = (c.gamma_multiply(fade), rgb(0xC0C0C0).gamma_multiply(fade));
     match k {
         pcb::Kind::Track { a, b, width, .. } => {
@@ -1676,7 +1832,7 @@ fn prim(p: &egui::Painter, xf: &Xf, k: &pcb::Kind, tess: Option<&Tess>, c: Color
             }
         }
         pcb::Kind::Region { polygon, kind, .. } if coppercraft_render::is_copper_region(*kind) => {
-            p.add(tess.map_or_else(|| Tess::polygons([polygon]).mesh(xf, c), |t| t.mesh(xf, c)));
+            p.mesh(xf, c, tess, || Tess::polygons([polygon]));
         }
         // No copper here: the edge and a light hatch, so copper, pads and names under it show.
         pcb::Kind::Region { polygon, .. } => {
@@ -1703,7 +1859,7 @@ fn prim(p: &egui::Painter, xf: &Xf, k: &pcb::Kind, tess: Option<&Tess>, c: Color
         }
         // TrueType text fills the outlines the Gerber plots as regions.
         pcb::Kind::Text(t) if !t.font.is_stroke() && xf.len(t.height) >= 2.0 => {
-            p.add(tess.map_or_else(|| Tess::polygons(&coppercraft_gerber::font::board_outline(t)).mesh(xf, c), |t| t.mesh(xf, c)));
+            p.mesh(xf, c, tess, || Tess::polygons(&coppercraft_gerber::font::board_outline(t)));
         }
         // The stroke font the Gerber plots, so bottom text shows mirrored and every text sits
         // where the fab will print it.
@@ -1737,7 +1893,7 @@ fn prim(p: &egui::Painter, xf: &Xf, k: &pcb::Kind, tess: Option<&Tess>, c: Color
             // Then draw the original outline, dashed.
             let [r, g, b, _] = c.gamma_multiply(0.75).to_array();
             let fill = Color32::from_rgba_premultiplied(r, g, b, c.a());
-            p.add(tess.map_or_else(|| Tess::polygons(&pour.fill).mesh(xf, fill), |t| t.mesh(xf, fill)));
+            p.mesh(xf, fill, tess, || Tess::polygons(&pour.fill));
             let mut pts: Vec<Pos2> = pour.outline.iter().map(|q| xf.p(*q)).collect();
             if let Some(&first) = pts.first() {
                 pts.push(first);
@@ -2222,12 +2378,14 @@ pub fn component_ghost(p: &egui::Painter, xf: &Xf, c: &sch::Component, pins: &sc
 pub fn footprint_ghost(p: &egui::Painter, xf: &Xf, fp: &pcb::Footprint, pl: &coppercraft_model::geom::Placement, designator: &str) {
     let c = pcb::Component { part: Default::default(), id: coppercraft_model::Id(0), origin: None, designator: String::new(), placement: coppercraft_model::geom::BoardPlacement { at: pl.at, rotation: pl.rotation, mirror: pl.mirror }, footprint: fp.clone(), params: vec![], unique_id: String::new(), locked: false };
     let b = pcb::Board { components: vec![c].into_iter().map(Into::into).collect(), ..Default::default() };
+    let mut sink = Sink::new(p);
     for (l, mut k, _) in primitives(&b) {
         if let pcb::Kind::Text(t) = &mut k {
             t.text = t.text.replace(".Designator", designator);
         }
-        prim(p, xf, &k, None, layer_color(l, 2), 0.6);
+        prim(&mut sink, xf, &k, None, layer_color(l, 2), 0.6);
     }
+    sink.flush(p);
 }
 
 #[cfg(test)]
@@ -2868,7 +3026,11 @@ mod tests {
         let r = bounds(&fill, None);
         assert!((r.max.x - half).abs() <= 2 && (r.max.y - half).abs() <= 2, "{r:?}");
         let xf = Xf { screen: Pos2::new(250.0, 250.0), centre: Pos2::ZERO, zoom: 1.0 };
-        let drawn = scene(|p| prim(p, &xf, &fill, None, Color32::WHITE, 1.0));
+        let drawn = scene(|p| {
+            let mut sink = Sink::new(p);
+            prim(&mut sink, &xf, &fill, None, Color32::WHITE, 1.0);
+            sink.flush(p);
+        });
         let [Shape::Path(path)] = &drawn[..] else { panic!("{drawn:?}") };
         assert_eq!(path.points.len(), 4);
         assert!(path.points.iter().any(|q| (q.x - xf.p(pt(0, 0)).x).abs() < 0.01), "no corner above the centre: {:?}", path.points);
