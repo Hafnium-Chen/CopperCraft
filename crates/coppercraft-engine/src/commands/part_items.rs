@@ -22,8 +22,8 @@ enum PinRef {
 
 /// What a command acts on: pins and shapes of one unit's symbol, pads by name, footprint items by id.
 #[derive(Deserialize)]
-struct Items {
-    unit: Option<u32>,
+pub(super) struct Items {
+    pub unit: Option<u32>,
     #[serde(default)]
     pins: Vec<PinRef>,
     #[serde(default)]
@@ -36,19 +36,19 @@ struct Items {
 
 /// [`Items`] found in a part: places in the unit's pins and shapes, and footprint item ids. Each
 /// list is sorted with no repeats.
-struct Found {
-    pins: Vec<usize>,
-    shapes: Vec<usize>,
-    ids: Vec<u64>,
+pub(super) struct Found {
+    pub pins: Vec<usize>,
+    pub shapes: Vec<usize>,
+    pub ids: Vec<u64>,
 }
 
 impl Items {
-    fn symbol(&self) -> bool {
+    pub fn symbol(&self) -> bool {
         !self.pins.is_empty() || !self.shapes.is_empty()
     }
 
     /// Find everything first, so one bad name changes nothing.
-    fn find(&self, p: &mut Part) -> Result<Found> {
+    pub fn find(&self, p: &mut Part) -> Result<Found> {
         if !self.symbol() && self.pads.is_empty() && self.ids.is_empty() {
             return Err(Error::Refused("give what to act on: `pins` (numbers), `shapes` (indexes), `pads` (names) or `ids` (footprint items); part.get lists them".into()));
         }

@@ -94,14 +94,11 @@ impl Shell {
         let mut ask_supplier = false;
         ui.horizontal(|ui| {
             let r = ui.add(egui::TextEdit::singleline(&mut self.opts.search).hint_text("Search library; Enter also searches suppliers").desired_width(ui.available_width() - 70.0));
-            // Focus the search when the panel comes into view (opened, or its tab picked), so
-            // typing searches straight away. Not at startup, where keys belong to the canvas.
-            let (seen, now) = (egui::Id::unique("components-search-seen"), ui.ctx().cumulative_frame_nr());
-            let last = ui.data(|d| d.get_temp::<u64>(seen));
-            if std::mem::take(&mut self.opts.search_focus) || last.map_or(now > 30, |l| now > l + 1) {
+            // Only P,P and Replace Part put the keyboard here: the panel also comes forward by
+            // itself, and shortcuts would then be typed into the search.
+            if std::mem::take(&mut self.opts.search_focus) {
                 r.request_focus();
             }
-            ui.data_mut(|d| d.insert_temp(seen, now));
             ask_supplier = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
             if ui.add_enabled(self.pn.sup_job.is_none(), egui::Button::new("Supplier")).on_hover_text("Also search the JLC/LCSC catalogue for this text (only the text is sent)").clicked() {
                 ask_supplier = true;
@@ -680,9 +677,10 @@ mod tests {
         assert_eq!(s.pn.place_des, "R10", "the designator field has the keyboard");
         let mm = |m: i64| coppercraft_model::geom::pt(m * 1_000_000, 50_000_000);
         let tol = 250_000;
-        // The first click on the canvas carries on without placing; then R10 and R11 go down.
+        // A click while paused places nothing; after carrying on R10 and R11 go down.
         s.tool_click(mm(20), crate::shell::tools::Click::Left, tol);
-        assert!(!s.opts.paused);
+        assert!(s.opts.paused);
+        s.resume_tool();
         let des = |s: &Shell| s.session.project.sheets[0].items.iter().filter_map(|i| if let sch::Kind::Component(c) = &i.kind { Some(c.designator.clone()) } else { None }).collect::<Vec<_>>();
         let before = des(&s).len();
         s.tool_click(mm(20), crate::shell::tools::Click::Left, tol);

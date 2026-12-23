@@ -172,6 +172,7 @@ impl Shell {
                 });
             } else {
                 let resp = ui.interact(body, ui.scope_id().with(("tile", i)), Sense::click_and_drag());
+                super::focus::take_keyboard(&resp);
                 self.tile_picture(ui, body, i);
                 if !over_panel && (head.clicked() || resp.is_pointer_button_down_on()) {
                     show = Some(i);

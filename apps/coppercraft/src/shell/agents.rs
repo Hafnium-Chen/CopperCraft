@@ -221,8 +221,13 @@ impl Shell {
     /// Once a frame: take in what the agent sent, and run or hold what it asks for.
     pub(super) fn agents_frame(&mut self, ctx: &egui::Context) {
         self.agents_demo(ctx);
+        let waiting = self.job_running();
         let Some(chat) = &mut self.agents.chat else { return };
         chat.client.poll();
+        // Its requests, and the end of its turn, wait until the task that holds the design is over.
+        if waiting {
+            return;
+        }
         let (working, busy) = (chat.client.state() == &Run::Working, chat.client.busy());
         if matches!(chat.client.state(), Run::Starting | Run::Stopping) {
             ctx.request_repaint_after(Duration::from_millis(500));

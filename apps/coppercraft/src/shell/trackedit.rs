@@ -74,7 +74,7 @@ impl Shell {
                 let b = &self.session.project.boards[board];
                 let picked = self.session.selection.iter().any(|s| matches!(s, Sel::Board { board: i, id } if *i == board && b.items.iter().any(|x| x.id.0 == *id && matches!(x.kind, pcb::Kind::Track { .. } | pcb::Kind::Arc { .. }))));
                 if picked {
-                    self.engine("pcb.route.re_route", json!({"board": board}));
+                    self.engine_start("pcb.route.re_route", json!({"board": board}));
                     return true;
                 }
                 Op::ReRoute
@@ -97,25 +97,25 @@ impl Shell {
                     if parts.is_empty() {
                         self.messages.push("Flip Selection: select the parts to flip to the other side first".into());
                     } else {
-                        self.engine("pcb.flip", json!({"items": parts}));
+                        self.engine_start("pcb.flip", json!({"items": parts}));
                     }
                 } else if self.session.selection.is_empty() {
                     self.messages.push("Snap Selection To Grid: select something first".into());
                 } else {
                     let grid = super::board_props::step();
-                    self.engine("edit.align.align_to_grid", json!({"grid": grid}));
+                    self.engine_start("edit.align.align_to_grid", json!({"grid": grid}));
                 }
                 return true;
             }
             "pcb.design.board_shape.define_from_selected_objects" | "pcb.design.board_shape.from_selected" | "pcb.design.board_shape.create_primitives_from_board_shape" => {
                 let Some(board) = self.board_index() else { return false };
                 let id = if command.ends_with("from_board_shape") { command } else { "pcb.design.board_shape.define_from_selected_objects" };
-                self.engine(id, json!({"board": board}));
+                self.engine_start(id, json!({"board": board}));
                 return true;
             }
             "pcb.route.glossing.gloss_selected" | "pcb.route.glossing.gloss_all" | "pcb.route.retrace_selected" | "pcb.route.remove_loops" | "pcb.tools.reannotate.re_annotate" | "pcb.route.fanout.fan_out_selected_components" | "pcb.design.netlist.create_netlist_from_connected_copper" => {
                 let Some(board) = self.board_index() else { return false };
-                self.engine(command, json!({"board": board}));
+                self.engine_start(command, json!({"board": board}));
                 return true;
             }
             "pcb.route.fanout.fan_out_component" | "pcb.route.fanout.component" => {
@@ -127,7 +127,7 @@ impl Shell {
                 });
                 match part {
                     Some(d) => {
-                        self.engine("pcb.route.fanout.fan_out_component", json!({"board": board, "component": d}));
+                        self.engine_start("pcb.route.fanout.fan_out_component", json!({"board": board, "component": d}));
                     }
                     None => self.messages.push("Fan Out Component: select the part to fan out first".into()),
                 }
@@ -157,7 +157,7 @@ impl Shell {
                 });
                 match net {
                     Some(net) => {
-                        self.engine(command, json!({"board": board, "net": net}));
+                        self.engine_start(command, json!({"board": board, "net": net}));
                     }
                     None => self.messages.push(if command.ends_with("gloss_net") { "Gloss Net: select a track of the net to gloss first" } else { "Fan Out Net: select a track or via of the net first" }.into()),
                 }
@@ -211,9 +211,7 @@ impl Shell {
 
     /// The track under `raw`, if any: its id and ends.
     fn track_at(&self, raw: Point, tol: Coord) -> Option<(u64, Point, Point)> {
-        let b = self.session.project.boards.get(self.board_index()?)?;
-        let id = view::pick_board(b, raw, tol)?;
-        b.items.iter().find(|i| i.id.0 == id).and_then(|i| if let pcb::Kind::Track { a, b, .. } = &i.kind { Some((id, *a, *b)) } else { None })
+        self.board_find(raw, tol, |b, id| b.items.iter().find(|i| i.id.0 == id).and_then(|i| if let pcb::Kind::Track { a, b, .. } = &i.kind { Some((id, *a, *b)) } else { None }))
     }
 
     /// A click with one of these tools. False when the tool is not one.
@@ -226,8 +224,7 @@ impl Shell {
         let pt2 = |q: Point| json!([q.x, q.y]);
         match (op, from) {
             (Op::Component, _) => {
-                let b = &self.session.project.boards[board];
-                let hit = view::pick_board(b, raw, tol).filter(|id| b.components.iter().any(|c| c.id.0 == *id));
+                let hit = self.board_find(raw, tol, |b, id| b.components.iter().any(|c| c.id.0 == id).then_some(id));
                 let Some(id) = hit else {
                     self.messages.push("Move Component: click on a part".into());
                     return true;
@@ -241,7 +238,7 @@ impl Shell {
             }
             (Op::ReRoute, _) => match self.track_at(raw, tol) {
                 Some((id, ..)) => {
-                    self.engine("pcb.route.re_route", json!({"board": board, "item": id}));
+                    self.engine_start("pcb.route.re_route", json!({"board": board, "item": id}));
                 }
                 None => self.messages.push("Re-Route: click on a track of the connection".into()),
             },
@@ -249,7 +246,7 @@ impl Shell {
             (Op::Reposition, Some((_, id))) => {
                 let d = self.session.project.boards[board].components.iter().find(|c| c.id.0 == id).map(|c| c.designator.clone());
                 if let Some(d) = d {
-                    self.engine("pcb.component.set", json!({"board": board, "designator": d, "x": at.x, "y": at.y}));
+                    self.engine_start("pcb.component.set", json!({"board": board, "designator": d, "x": at.x, "y": at.y}));
                 }
                 match self.reposition_next(Some(id)) {
                     Some(next) => {
@@ -268,11 +265,12 @@ impl Shell {
                 None => self.messages.push("Break Track: click on a straight track".into()),
             },
             (Op::Break, Some((q, id))) => {
-                let ok = self.engine("edit.move.break_track", json!({"board": board, "item": id, "at": pt2(q), "to": pt2(at)})).is_some();
                 self.tool = Tool::Track { op, from: None };
-                if ok {
-                    self.messages.push(format!("{}: {}", op.name(), op.prompt(false)));
-                }
+                self.engine_job("edit.move.break_track", json!({"board": board, "item": id, "at": pt2(q), "to": pt2(at)}), move |shell, done| {
+                    if done.is_some() {
+                        shell.messages.push(format!("{}: {}", op.name(), op.prompt(false)));
+                    }
+                });
             }
             (Op::DragEnd, None) => {
                 let end = self.track_at(raw, tol).map(|(id, a, b)| (if a.distance(raw) <= b.distance(raw) { a } else { b }, id));
@@ -282,12 +280,12 @@ impl Shell {
                 }
             }
             (Op::DragEnd, Some((q, _))) => {
-                self.engine("edit.move.drag_track_end", json!({"board": board, "at": pt2(q), "to": pt2(at), "tolerance": 1}));
+                self.engine_start("edit.move.drag_track_end", json!({"board": board, "at": pt2(q), "to": pt2(at), "tolerance": 1}));
                 self.tool = Tool::Track { op, from: None };
             }
             (Op::Slice, None) => self.tool = Tool::Track { op, from: Some((at, 0)) },
             (Op::Slice, Some((q, _))) => {
-                self.engine("edit.slice_tracks", json!({"board": board, "a": pt2(q), "b": pt2(at)}));
+                self.engine_start("edit.slice_tracks", json!({"board": board, "a": pt2(q), "b": pt2(at)}));
                 self.tool = Tool::Track { op, from: None };
             }
         }

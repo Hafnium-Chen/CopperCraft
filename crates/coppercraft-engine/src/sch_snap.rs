@@ -48,6 +48,11 @@ pub fn snap(p: Point, grid: Coord) -> Point {
     pt(r(p.x), r(p.y))
 }
 
+/// The offset that takes `held` onto the grid point nearest where a move by `by` would put it.
+pub fn land(held: Point, by: Point, grid: Coord) -> Point {
+    snap(held + by, grid) - held
+}
+
 /// Whether `p` is on the grid.
 pub fn on_grid(p: Point, grid: Coord) -> bool {
     grid <= 1 || (p.x % grid == 0 && p.y % grid == 0)
@@ -267,8 +272,7 @@ fn anchor(i: &sch::Item) -> Option<Point> {
 pub fn drag_offset(sheet: &sch::Sheet, ids: &[Id], press: Point, now: Point, grid: Coord, range: Coord, hot: bool) -> Point {
     let held = grab_point(sheet, ids, press, hot);
     let want = held + (now - press);
-    let to = electrical(sheet, want, range, grid, ids).map_or_else(|| snap(want, grid), |h| h.0);
-    to - held
+    electrical(sheet, want, range, grid, ids).map_or_else(|| land(held, now - press, grid), |h| h.0 - held)
 }
 
 /// Parts with a pin end off the grid, by designator, with the first such pin end.

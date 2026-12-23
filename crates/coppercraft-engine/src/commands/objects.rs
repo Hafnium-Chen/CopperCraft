@@ -48,6 +48,10 @@ cmd!(PCB_ITEMS_SET, "pcb.items.set", "Set Object Properties", "Change free board
         let mut changed = 0;
         let mut warnings = vec![];
         for sel in items {
+            if let Sel::Part { board, id, item } = sel {
+                let (c, i) = super::part_item(s, board, id, item)?;
+                return Err(super::owned(c, &i.kind));
+            }
             let Sel::Board { board, id } = sel else { return Err(Error::Refused("pcb.items.set works on board items; for schematic items use sch.set_property".into())) };
             let b = board_mut(s, board)?;
             let l = a.layer.as_ref().map(|l| layer(b, l)).transpose()?;
@@ -236,7 +240,7 @@ fn yes() -> bool {
 fn objects(s: &Session, item: Sel, sheets: Option<Vec<usize>>) -> Vec<(Sel, Map<String, Value>)> {
     let mut out = vec![];
     match item {
-        Sel::Board { board, .. } => {
+        Sel::Board { board, .. } | Sel::Part { board, .. } => {
             let Some(b) = s.project.boards.get(board) else { return out };
             let last = b.stack.copper_count().max(2) as u8 - 1;
             let net = |n: Option<pcb::NetId>| n.and_then(|n| b.net_name(n)).unwrap_or("No Net").to_string();

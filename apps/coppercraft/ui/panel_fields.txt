@@ -394,10 +394,10 @@
 
 [panel.projects]
 # Toolbar
-- Workspace Switcher
-- Search
-- Filter By Document Type
++ Search
 # Project Tree
+- Workspace Switcher
+- Filter By Document Type
 - Project Variants
 - Design Rules
 - Settings

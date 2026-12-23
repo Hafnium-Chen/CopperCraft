@@ -57,7 +57,7 @@ mod dimension_more;
 mod fab_table;
 mod impedance;
 mod areas;
-mod align;
+pub(crate) mod align;
 mod trackedit;
 mod selmore;
 mod boardshape;
@@ -93,6 +93,8 @@ pub mod drc_report;
 mod templates;
 mod outjob_edit;
 mod designators;
+mod texts;
+pub(crate) use texts::{owned, part_item, part_kind};
 mod annotate;
 mod parameter_table;
 mod reset_designators;
@@ -129,6 +131,7 @@ pub use paste::{PASTE_ARRAY_LIMIT, paste_array_copies, paste_array_position};
 pub mod part;
 pub mod footprint;
 pub mod part_fp;
+pub mod part_clip;
 pub mod part_items;
 mod part_lib;
 pub mod part_3d;
@@ -141,7 +144,7 @@ mod recover;
 mod history;
 mod save_as;
 mod add_existing;
-mod pcb_route;
+pub mod pcb_route;
 mod ipc2581;
 mod step;
 mod fab_outputs;
@@ -210,6 +213,7 @@ pub fn all() -> Vec<&'static Command> {
     v.extend(templates::all());
     v.extend(outjob_edit::all());
     v.extend(designators::all());
+    v.extend(texts::all());
     v.extend(reset_designators::all());
     v.extend(navigator::all());
     v.extend(parameter_table::all());
@@ -242,6 +246,7 @@ pub fn all() -> Vec<&'static Command> {
     v.extend(footprint::all());
     v.extend(part_fp::all());
     v.extend(part_items::all());
+    v.extend(part_clip::all());
     v.extend(part_lib::all());
     v.extend(part_3d::all());
     v.extend(libsync::all());
@@ -429,7 +434,9 @@ fn targets(s: &Session, t: Targets) -> Result<Vec<Sel>> {
     if items.is_empty() {
         return Err(Error::Refused("nothing selected".into()));
     }
-    Ok(items)
+    // What is inside a part that is itself in the list goes with the part.
+    let whole = |x: &Sel| matches!(*x, Sel::Part { board, id, .. } if items.contains(&Sel::Board { board, id }));
+    Ok(items.iter().copied().filter(|x| !whole(x)).collect())
 }
 
 cmd!(EDIT_DELETE, "edit.delete", "Delete", "Delete `items`, or the selection.", edits: true,
@@ -451,6 +458,10 @@ cmd!(EDIT_DELETE, "edit.delete", "Delete", "Delete `items`, or the selection.", 
                     b.items.retain(|i| i.id != Id(id));
                     b.components.retain(|c| c.id != Id(id));
                     n += before - b.items.len() - b.components.len();
+                }
+                Sel::Part { board, id, item } => {
+                    let (c, i) = part_item(s, board, id, item)?;
+                    return Err(owned(c, &i.kind));
                 }
             }
         }
@@ -499,7 +510,7 @@ cmd!(EDIT_ROTATE, "edit.rotate", "Rotate", "Rotate `items` (or the selection) co
         drag::refuse_locked(s, &items)?;
         let doc = |sel: &Sel| match *sel {
             Sel::Sheet { sheet, .. } => (true, sheet),
-            Sel::Board { board, .. } => (false, board),
+            Sel::Board { board, .. } | Sel::Part { board, .. } => (false, board),
         };
         let mut about = std::collections::BTreeMap::new();
         for d in items.iter().map(doc).collect::<std::collections::BTreeSet<_>>() {
@@ -549,18 +560,23 @@ fn anchor(s: &Session, sel: Sel) -> Option<Point> {
         Sel::Sheet { sheet, id } => s.project.sheets.get(sheet)?.items.iter().find(|i| i.id == Id(id)).map(|i| sch_anchor(i)),
         Sel::Board { board, id } => {
             let b = s.project.boards.get(board)?;
-            b.components.iter().find(|c| c.id == Id(id)).map(|c| c.placement.at).or_else(|| b.items.iter().find(|i| i.id == Id(id)).map(|i| match &i.kind {
-                pcb::Kind::Track { a, .. } => *a,
-                pcb::Kind::Arc { arc, .. } => arc.centre,
-                pcb::Kind::Via(v) => v.at,
-                pcb::Kind::Pad(p) => p.at,
-                pcb::Kind::Fill { a, .. } => *a,
-                pcb::Kind::Text(t) => t.at,
-                pcb::Kind::Region { polygon, .. } => polygon.bbox().centre(),
-                pcb::Kind::Pour(p) => p.outline.first().copied().unwrap_or_default(),
-                pcb::Kind::Dimension(d) => d.anchor(),
-            }))
+            b.components.iter().find(|c| c.id == Id(id)).map(|c| c.placement.at).or_else(|| b.items.iter().find(|i| i.id == Id(id)).map(|i| pcb_anchor(&i.kind)))
         }
+        Sel::Part { board, id, item } => part_kind(s, board, id, item).ok().map(|k| pcb_anchor(&k)),
+    }
+}
+
+fn pcb_anchor(k: &pcb::Kind) -> Point {
+    match k {
+        pcb::Kind::Track { a, .. } => *a,
+        pcb::Kind::Arc { arc, .. } => arc.centre,
+        pcb::Kind::Via(v) => v.at,
+        pcb::Kind::Pad(p) => p.at,
+        pcb::Kind::Fill { a, .. } => *a,
+        pcb::Kind::Text(t) => t.at,
+        pcb::Kind::Region { polygon, .. } => polygon.bbox().centre(),
+        pcb::Kind::Pour(p) => p.outline.first().copied().unwrap_or_default(),
+        pcb::Kind::Dimension(d) => d.anchor(),
     }
 }
 
@@ -633,6 +649,19 @@ pub(crate) fn transform(s: &mut Session, sel: Sel, f: &dyn Fn(Point) -> Point, t
                 pcb::Kind::Dimension(d) => d.map(f, turn),
             }
         }
+        Sel::Part { board, id, item } => {
+            // A part's texts move on their own; the rest of its footprint does not.
+            let (c, i) = part_item(s, board, id, item)?;
+            if !matches!(i.kind, pcb::Kind::Text(_)) {
+                return Err(owned(c, &i.kind));
+            }
+            let pl = c.placement;
+            let texts = board_mut(s, board)?.components.iter_mut().filter(|c| c.id == Id(id)).flat_map(|c| &mut c.footprint.items);
+            for t in texts.filter(|i| i.id == Id(item)).filter_map(|i| if let pcb::Kind::Text(t) = &mut i.kind { Some(t) } else { None }) {
+                t.at = pl.unapply(f(pl.apply(t.at)));
+                t.angle = (t.angle + if pl.mirror { -turn } else { turn }).rem_euclid(360.0);
+            }
+        }
     }
     Ok(())
 }
@@ -678,6 +707,7 @@ fn reflect(s: &mut Session, sel: Sel, f: &dyn Fn(Point) -> Point, swap_x: bool) 
             Some(pcb::Kind::Pad(p)) => p.angle = (360.0 - p.angle).rem_euclid(360.0),
             _ => {}
         },
+        Sel::Part { .. } => {}
     }
     Ok(())
 }
@@ -690,14 +720,14 @@ pub(crate) fn push_sch(s: &mut Session, sheet: usize, kind: sch::Kind) -> Result
     Ok(json!({"id": id.0}))
 }
 
-cmd!(SCH_SHEET_ADD, "sch.sheet.add", "Add Sheet", "Add an empty sheet. Optional `size` (A4 A3 A2 A1 A0 A B C D E, default A4), `orientation` (landscape or portrait), `template`, `title`, `rev`, `drawn_by`, `date`, `company` fill the title block.", edits: true,
+cmd!(SCH_SHEET_ADD, "sch.sheet.add", "Add Sheet", "Add an empty sheet. Optional `size` (A4 A3 A2 A1 A0 A B C D E, default A4), `orientation` (landscape or portrait), `template` (default Column, see sch.sheet.template.list), `title`, `subtitle`, `rev`, `drawn_by`, `date`, `company`, `notes` ([\"text\", ...]) and `revisions` ([{rev, date, note, by}], oldest first) fill the title block.", edits: true,
     example: json!({"name": "Power", "size": "A4", "title": "Power supply", "rev": "A"}),
     run: |s, v| {
         #[derive(Deserialize)]
         struct A { name: String, #[serde(flatten)] f: sheets::SheetFields }
         let a: A = params("sch.sheet.add", v)?;
         let id = s.project.new_id();
-        let mut sheet = sch::Sheet { id, name: a.name.clone(), file: format!("{}.SchDoc", a.name), size: coppercraft_model::frame::paper_size(&coppercraft_model::frame::PAPERS[0], coppercraft_model::frame::Orientation::Landscape), ..Default::default() };
+        let mut sheet = sch::Sheet { id, name: a.name.clone(), file: format!("{}.SchDoc", a.name), size: coppercraft_model::frame::paper_size(&coppercraft_model::frame::PAPERS[0], coppercraft_model::frame::Orientation::Landscape), template: coppercraft_model::frame::NEW.into(), ..Default::default() };
         sheets::apply_sheet_fields(&coppercraft_model::frame::templates(&s.project), &mut sheet, a.f)?;
         s.project.sheets.push(sheet.into());
         Ok(json!({"sheet": s.project.sheets.len() - 1}))

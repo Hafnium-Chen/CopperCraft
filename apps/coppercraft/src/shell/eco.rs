@@ -240,15 +240,23 @@ impl Shell {
             self.messages.push("there is no PCB in this project yet: add one with File > New > PCB first".into());
             return;
         }
-        let (Preview { changes, notes }, error) = match preview(&self.session, board, back) {
-            Ok(p) => (p, None),
-            Err(e) => (Preview::default(), Some(e)),
-        };
-        self.eco = Eco { open: true, board, back, changes, notes, error, ..Eco::default() };
+        self.eco_preview(board, back, move |shell, found| {
+            let (Preview { changes, notes }, error) = match found {
+                Ok(p) => (p, None),
+                Err(e) => (Preview::default(), Some(e)),
+            };
+            shell.eco = Eco { open: true, board, back, changes, notes, error, ..Eco::default() };
+        });
+    }
+
+    /// Work out what the update would change, off the window's thread: it is the whole update, on a copy.
+    fn eco_preview(&mut self, board: usize, back: bool, then: impl FnOnce(&mut Shell, Result<Preview, String>) + 'static) {
+        let session = self.session.clone();
+        self.run_job("Comparing Schematic and Board", true, move |worker| worker.watch(|| preview(&session, board, back)), move |shell, found| then(shell, found.and_then(|p| p)));
     }
 
     /// The change order for placed parts and their library, from `update_symbols::preview`.
-    pub(super) fn eco_show_library(&mut self, found: Result<(Vec<Change>, Vec<String>, LibraryUpdate), String>) {
+    pub(super) fn eco_show_library(&mut self, found: update_symbols::Found) {
         self.eco = match found {
             Ok((changes, notes, library)) => Eco { open: true, library: Some(library), changes, notes, ..Eco::default() },
             Err(e) => Eco { open: true, error: Some(e), ..Eco::default() },
@@ -312,9 +320,11 @@ impl Shell {
             });
         });
         if annotate {
-            if self.engine("sch.tools.annotate", json!({})).is_some() {
-                self.open_eco_dir(self.eco.board, self.eco.back);
-            }
+            self.engine_job("sch.tools.annotate", json!({}), |shell, done| {
+                if done.is_some() {
+                    shell.open_eco_dir(shell.eco.board, shell.eco.back);
+                }
+            });
         }
         if validate {
             self.eco_validate();
@@ -328,21 +338,29 @@ impl Shell {
     }
 
     pub(super) fn eco_validate(&mut self) {
-        if let Some(old) = self.eco.library.take() {
-            match update_symbols::preview(&mut self.session, &old.job) {
+        if let Some(library) = &self.eco.library {
+            return self.eco_validate_library(library.job.clone(), |_| {});
+        }
+        self.eco_preview(self.eco.board, self.eco.back, |shell, found| match found {
+            Ok(p) => (shell.eco.changes, shell.eco.notes, shell.eco.validated) = (p.changes, p.notes, true),
+            Err(err) => shell.eco.error = Some(err),
+        });
+    }
+
+    /// Make the library list again, keeping what is ticked.
+    fn eco_validate_library(&mut self, job: update_symbols::Job, then: impl FnOnce(&mut Shell) + 'static) {
+        self.usym_preview(job, |shell, found| {
+            match found {
                 Ok((changes, notes, mut library)) => {
-                    library.keep(&old);
-                    self.eco = Eco { open: true, library: Some(library), changes, notes, validated: true, ..Eco::default() };
+                    if let Some(old) = &shell.eco.library {
+                        library.keep(old);
+                    }
+                    shell.eco = Eco { open: true, library: Some(library), changes, notes, validated: true, ..Eco::default() };
                 }
-                Err(err) => (self.eco.library, self.eco.error) = (Some(old), Some(err)),
+                Err(err) => shell.eco.error = Some(err),
             }
-            return;
-        }
-        let board = self.eco.board;
-        match preview(&self.session, board, self.eco.back) {
-            Ok(p) => (self.eco.changes, self.eco.notes, self.eco.validated) = (p.changes, p.notes, true),
-            Err(err) => self.eco.error = Some(err),
-        }
+            then(shell);
+        });
     }
 
     pub(super) fn eco_execute(&mut self) {
@@ -355,37 +373,49 @@ impl Shell {
         }
         let board = self.eco.board;
         let id = if self.eco.back { "sch.update_from_pcb" } else { "pcb.update_from_schematic" };
-        if self.engine(id, json!({"board": board})).is_some() {
-            self.eco.done = true;
-            if self.eco.back {
+        let mut params = json!({"board": board});
+        if !self.eco.back {
+            // New parts wait beside the board with their origins on the grid in use.
+            params["grid"] = json!(super::prefs::board_grid());
+        }
+        self.engine_job(id, params, move |shell, done| {
+            if done.is_none() {
                 return;
             }
-            if let Some(i) = self.docs.iter().position(|d| d.kind == DocKind::Pcb && d.index == board) {
-                self.active = i;
-                self.docs[i].fit = Some(Fit::Objects);
+            shell.eco.done = true;
+            if shell.eco.back {
+                return;
             }
-        }
+            if let Some(i) = shell.docs.iter().position(|d| d.kind == DocKind::Pcb && d.index == board) {
+                shell.active = i;
+                shell.docs[i].fit = Some(Fit::Objects);
+            }
+        });
     }
 
     /// Execute exactly what the list shows: when the design or the library has moved on since it
     /// was made, show the new list instead and wait for another Execute Changes.
     fn eco_execute_library(&mut self) {
+        let Some(job) = self.eco.library.as_ref().map(|l| l.job.clone()) else { return };
         let shown = self.eco.changes.clone();
-        self.eco_validate();
-        if self.eco.changes != shown {
-            self.eco.notes.insert(0, "The design or the library changed after this list was made, so nothing was executed. This is the new list: check it, then execute it.".into());
-            return;
-        }
-        if !self.eco.can_execute() {
-            return;
-        }
-        if let Some(library) = self.eco.library.take() {
-            self.eco.done = self.usym_execute(&library);
-            if !self.eco.done {
-                self.eco.error = self.messages.last().cloned();
+        self.eco_validate_library(job, move |shell| {
+            if shell.eco.changes != shown {
+                shell.eco.notes.insert(0, "The design or the library changed after this list was made, so nothing was executed. This is the new list: check it, then execute it.".into());
+                return;
             }
-            self.eco.library = Some(library);
-        }
+            if !shell.eco.can_execute() {
+                return;
+            }
+            if let Some(library) = shell.eco.library.take() {
+                shell.usym_execute(&library, |shell, done| {
+                    shell.eco.done = done;
+                    if !done {
+                        shell.eco.error = shell.messages.last().cloned();
+                    }
+                });
+                shell.eco.library = Some(library);
+            }
+        });
     }
 }
 

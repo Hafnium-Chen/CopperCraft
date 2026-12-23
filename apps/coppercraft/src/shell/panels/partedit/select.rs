@@ -11,7 +11,7 @@ use coppercraft_model::{Id, Shared};
 use coppercraft_parts::Part;
 
 /// The pins and shapes, or pads and footprint items, a box `r` selects.
-fn hits(part: &Part, symbol: bool, unit: u32, r: Rect, window: bool) -> Vec<PeSel> {
+pub(super) fn hits(part: &Part, symbol: bool, unit: u32, r: Rect, window: bool) -> Vec<PeSel> {
     if !symbol {
         let items = &part.footprint.items;
         let b = pcb::Board { items: items.iter().cloned().map(Shared::from).collect(), ..Default::default() };
@@ -54,13 +54,13 @@ impl PeState {
         self.on = (part.into(), symbol);
     }
 
-    /// Let go of a box, a move or a shape being drawn without doing it. True when there was one.
+    /// Let go of a box, a move, a shape being drawn or a paste without doing it. True when there was one.
     pub(in crate::shell) fn drop_drag(&mut self) -> bool {
         let drawing = self.draw.take().is_some();
         if drawing {
             self.points.clear();
         }
-        drawing | self.boxsel.take().is_some() | self.grab.take().is_some()
+        drawing | std::mem::take(&mut self.paste) | self.boxsel.take().is_some() | self.grab.take().is_some()
     }
 }
 
@@ -80,6 +80,9 @@ impl Shell {
         let Some((part, symbol)) = self.pe_active() else { return false };
         let (shift, ctrl) = (self.opts.shift || self.dev.shift, self.opts.ctrl || self.dev.ctrl);
         let st = &mut self.pn.pe;
+        if st.paste {
+            return true;
+        }
         if st.tool.two_points() {
             self.pe_draw_begin(start, tol);
             return true;
@@ -103,7 +106,9 @@ impl Shell {
     /// Release: the box selects, or the selection moves in one undo step.
     pub(in crate::shell) fn pe_drag_end(&mut self, end: Point) -> bool {
         let Some((part, symbol)) = self.pe_active() else { return false };
-        if let Some(d) = self.pn.pe.draw.take() {
+        if self.pn.pe.paste {
+            self.pe_paste_click(&part, symbol, end, true);
+        } else if let Some(d) = self.pn.pe.draw.take() {
             self.pe_draw_end(d, end, symbol);
         } else if let Some(b) = self.pn.pe.boxsel.take() {
             self.pn.pe.sel = self.pe_box_result(&b, &part, symbol, end);
@@ -140,7 +145,7 @@ impl Shell {
 
     /// The selection as `part.item.move` and `part.item.remove` take it. None with nothing of
     /// `part` selected.
-    fn pe_picked(&self, part: &Part) -> Option<Value> {
+    pub(super) fn pe_picked(&self, part: &Part) -> Option<Value> {
         let mut unit = self.pn.pe.unit.min(part.unit_count());
         let (mut pins, mut shapes, mut pads, mut ids) = (vec![], vec![], vec![], vec![]);
         for s in &self.pn.pe.sel {
@@ -165,25 +170,6 @@ impl Shell {
         self.pn.pe.sel.clear();
         if let Some(params) = picked {
             self.pe_run("part.item.remove", params);
-        }
-    }
-
-    /// Properties with several things selected: what they are, and Delete for all of them.
-    pub(super) fn pe_several_props(&mut self, ui: &mut Ui) {
-        let sel = &self.pn.pe.sel;
-        ui.strong(format!("{} objects selected", sel.len()));
-        let count = |f: fn(&PeSel) -> bool| sel.iter().filter(|s| f(s)).count();
-        let rows = [("Pins", count(|s| matches!(s, PeSel::Pin { .. }))), ("Pads", count(|s| matches!(s, PeSel::Pad(_)))), ("Graphics", count(|s| matches!(s, PeSel::Shape(_) | PeSel::Item(_))))];
-        egui::Grid::new("pe_several").num_columns(2).show(ui, |ui| {
-            for (label, n) in rows.into_iter().filter(|r| r.1 > 0) {
-                ui.label(label);
-                ui.label(n.to_string());
-                ui.end_row();
-            }
-        });
-        ui.weak("Drag one to move them all.");
-        if ui.button("Delete all").clicked() {
-            self.pe_command("edit.delete");
         }
     }
 }

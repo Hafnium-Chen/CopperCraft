@@ -328,12 +328,13 @@ fn follow_kind(kind: sch::PartType, board: &mut Vec<Param>) -> usize {
     1
 }
 
-cmd!(PCB_UPDATE, "pcb.update_from_schematic", "Update PCB Document", "Bring the board in line with the schematic: give parts replaced with sch.component.replace their new footprint where they stand (`swapped_footprints`), add missing footprints (packed in rows to the right of the board, one block per sheet), remove ones no longer in the schematic, and set every pad's net. A part renamed, re-annotated or swapped with another on the schematic keeps its footprint, place, side, lock and routing and takes the new name (`renamed`). Refused, naming both, while two parts have one designator. When all of a net's pads go to one other net (a renamed net), its tracks, vias and pours go too (`copper_moved`), and so do the board's own net classes, differential pairs and InNet rule scopes that name it (`constraints_renamed`); what it cannot place, when pads split between nets or join a net in use, is named in `warnings`, and so are classes, pairs and rules that miss another net after a rename: the old name when other parts are on it, or a new channel's, and so are placed parts whose footprint is not the schematic's, and symbol pins with no pad of the same number on the board, which stay unconnected. A sheet that several sheet symbols open, or a `Repeat(Name, First, Last)` symbol repeats, gives one set of parts for each use, called R1.1, R1.2 and so on; parts that change name when a sheet symbol is added or removed are in `renamed` too. Parts with no footprint (symbol-only) are not added and are listed in `no_footprint`, and `no_footprint_fix` says how to choose one; one that is on the board already is kept, with a warning. A part whose Type is not Standard gives its footprint a `ComponentKind` parameter (Net Tie, Jumper, ...); pcb.drc lets the copper inside a Net Tie footprint join the nets on its pads.", edits: true,
+cmd!(PCB_UPDATE, "pcb.update_from_schematic", "Update PCB Document", "Bring the board in line with the schematic: give parts replaced with sch.component.replace their new footprint where they stand (`swapped_footprints`), add missing footprints (packed in rows to the right of the board, one block per sheet, their origins on `grid`, default 0.5 mm), remove ones no longer in the schematic, and set every pad's net. A part renamed, re-annotated or swapped with another on the schematic keeps its footprint, place, side, lock and routing and takes the new name (`renamed`). Refused, naming both, while two parts have one designator. When all of a net's pads go to one other net (a renamed net), its tracks, vias and pours go too (`copper_moved`), and so do the board's own net classes, differential pairs and InNet rule scopes that name it (`constraints_renamed`); what it cannot place, when pads split between nets or join a net in use, is named in `warnings`, and so are classes, pairs and rules that miss another net after a rename: the old name when other parts are on it, or a new channel's, and so are placed parts whose footprint is not the schematic's, and symbol pins with no pad of the same number on the board, which stay unconnected. A sheet that several sheet symbols open, or a `Repeat(Name, First, Last)` symbol repeats, gives one set of parts for each use, called R1.1, R1.2 and so on; parts that change name when a sheet symbol is added or removed are in `renamed` too. Parts with no footprint (symbol-only) are not added and are listed in `no_footprint`, and `no_footprint_fix` says how to choose one; one that is on the board already is kept, with a warning. A part whose Type is not Standard gives its footprint a `ComponentKind` parameter (Net Tie, Jumper, ...); pcb.drc lets the copper inside a Net Tie footprint join the nets on its pads.", edits: true,
     example: json!({"board": 0}),
     run: |s, v| {
         #[derive(Deserialize)]
-        struct A { #[serde(default)] board: usize }
+        struct A { #[serde(default)] board: usize, grid: Option<Len> }
         let a: A = params("pcb.update_from_schematic", v)?;
+        let grid = super::align::grid(a.grid, mm(0.5))?;
         let unannotated: Vec<String> = s.project.sch_components().filter(|(_, c)| c.designator.ends_with('?')).map(|(_, c)| c.designator.clone()).collect();
         if !unannotated.is_empty() {
             return Err(Error::Refused(format!("annotate first: {} not numbered", unannotated.join(", "))));
@@ -443,9 +444,10 @@ cmd!(PCB_UPDATE, "pcb.update_from_schematic", "Update PCB Document", "Bring the 
                 (x, y, row_h) = (x0, y - row_h - mm(if new_block { 5.0 } else { 2.0 }), 0);
             }
             block = Some(sheet);
-            let at = pt(x - bb.min.x, y - bb.max.y);
-            x += bb.width() + mm(2.0);
-            row_h = row_h.max(bb.height());
+            // The origin goes on the grid, right and down, so the gaps only grow.
+            let at = pt(-(bb.min.x - x).div_euclid(grid) * grid, (y - bb.max.y).div_euclid(grid) * grid);
+            x = at.x + bb.max.x + mm(2.0);
+            row_h = row_h.max(y - at.y - bb.min.y);
             let params = c.params.clone();
             b.components.push(pcb::Component { part: Default::default(), id, origin: None, designator: c.designator.clone(), placement: coppercraft_model::geom::BoardPlacement { at, rotation: 0.0, mirror: false }, footprint: fp, params, unique_id: if want.channel { want.link.clone() } else { String::new() }, locked: false }.into());
             added.push(c.designator.clone());
@@ -946,6 +948,7 @@ mod tests {
             let r = super::footprint_bbox(&c.footprint);
             (c.designator.clone(), coppercraft_model::geom::Rect::new(c.placement.at + r.min, c.placement.at + r.max))
         }).collect();
+        assert!(b.components.iter().all(|c| c.placement.at.x % 500_000 == 0 && c.placement.at.y % 500_000 == 0), "origins are parked on the 0.5 mm grid");
         for (d, r) in &boxes {
             assert!(r.min.x >= coppercraft_model::geom::mm(25.0), "{d} is not right of the board: {r:?}");
         }

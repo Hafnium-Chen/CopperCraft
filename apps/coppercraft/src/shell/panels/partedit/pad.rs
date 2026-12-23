@@ -2,6 +2,7 @@
 //! expansion, slot and plating, and its own size inside the board and on the bottom.
 
 use super::super::objects::shape_combo;
+use super::super::schprops::{Ed, Field};
 use super::super::with_unit;
 use super::{PeSel, mm_num};
 use crate::shell::Shell;
@@ -40,9 +41,29 @@ fn stack_fields(pad: &Pad) -> Vec<(&'static str, &'static str, String, &'static 
     v
 }
 
+const SHAPES: &[(&str, &str)] = &[("Round", "\"round\""), ("Rectangular", "\"rect\""), ("Octagonal", "\"octagon\""), ("Rounded Rectangle", "\"roundrect\"")];
+
+/// The rows this pad has in the Properties of several: all but its name, which is its own.
+pub(super) fn shared_fields(pad: &Pad) -> Vec<Field> {
+    let f = |label: &str, prop: &str, ed: Ed, now: String| Field { section: "Pads", label: label.into(), prop: prop.into(), ed, now };
+    let shape = match pad.shape {
+        PadShape::Round => "round",
+        PadShape::Rect => "rect",
+        PadShape::Octagon => "octagon",
+        PadShape::RoundRect(_) => "roundrect",
+    };
+    let mut rows: Vec<Field> = fields(pad).into_iter().filter(|r| r.1 != "name").map(|(label, key, now, _)| f(label, key, Ed::Text, now)).collect();
+    rows.push(f("Shape", "shape", Ed::Pick(SHAPES), json!(shape).to_string()));
+    rows.extend(stack_fields(pad).into_iter().map(|(label, key, now, _)| f(label, key, Ed::Text, now)));
+    if let Some(h) = &pad.hole {
+        rows.push(f("Plated", "plated", Ed::Check, h.plated.to_string()));
+    }
+    rows
+}
+
 /// The `part.pad.set` fields for `v` typed into field `key`. The half of a size or place that was
 /// not typed goes back to the nanometre.
-fn change(pad: &Pad, key: &str, v: &str) -> Value {
+pub(super) fn change(pad: &Pad, key: &str, v: &str) -> Value {
     let v = v.trim();
     let len = || with_unit(v, true);
     let number = || v.parse::<f64>().map_or_else(|_| json!(v), |n| json!(n));

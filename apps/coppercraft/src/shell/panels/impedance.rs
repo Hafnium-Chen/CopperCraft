@@ -49,9 +49,7 @@ impl Shell {
         let Some(p) = b.impedance.get(sel) else {
             ui.weak("No impedance profiles yet. Add one, and Width or Differential Pairs Routing rules can take their widths from it.");
             ui.data_mut(|d| d.insert_temp(sel_id, sel));
-            for (c, v) in ops {
-                self.engine(c, v);
-            }
+            self.engine_each(ops);
             return;
         };
         let set = |k: &str, v: Value| ("pcb.impedance.profile", json!({"board": bi, "name": p.name, k: v}));
@@ -182,9 +180,7 @@ impl Shell {
             ui.weak("Surface layers are solved as microstrip, bare copper unless Solder mask is ticked (mask lowers Z by a few ohms), inner layers as stripline between their references. Widths follow the stack as it changes.");
         });
         ui.data_mut(|d| d.insert_temp(sel_id, sel));
-        for (c, v) in ops {
-            self.engine(c, v);
-        }
+        self.engine_each(ops);
     }
 }
 

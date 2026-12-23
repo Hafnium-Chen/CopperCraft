@@ -31,11 +31,11 @@ impl Shell {
             "pcb.place.string" => Tool::Text,
             "pcb.place.hole" => Tool::Hole,
             "pcb.tools.repour_all" | "pcb.tools.polygon_pours.repour_selected" => {
-                self.engine("pcb.pour.repour", json!({"board": board}));
+                self.engine_start("pcb.pour.repour", json!({"board": board}));
                 return true;
             }
             "pcb.tools.convert.create_region_from_selected_primitives" | "pcb.tools.convert.create_board_cutout_from_selected_primitives" | "pcb.tools.convert.create_polygon_from_selected_primitives" | "pcb.tools.polygon_pours.repour_modified" | "pcb.tools.polygon_pours.shelve_selected" | "pcb.tools.polygon_pours.shelve_all_polygons" | "pcb.tools.polygon_pours.restore_all_polygons" => {
-                self.engine(command, json!({"board": board}));
+                self.engine_start(command, json!({"board": board}));
                 return true;
             }
             "pcb.tools.polygon_pours.restore_selected" => {
@@ -45,7 +45,7 @@ impl Shell {
                     0 => self.messages.push("Unshelve Selected: no polygon pours are shelved".into()),
                     _ => {
                         let ids: Vec<u64> = self.session.project.boards[board].shelved.iter().map(|i| i.id.0).collect();
-                        self.engine("pcb.tools.polygon_pours.restore_selected", json!({"board": board, "ids": ids}));
+                        self.engine_start("pcb.tools.polygon_pours.restore_selected", json!({"board": board, "ids": ids}));
                     }
                 }
                 return true;
@@ -69,8 +69,9 @@ impl Shell {
                 (Click::Left, None) => self.tool = Tool::Shape { points: vec![at], rect: true },
                 (Click::Left, Some(&a)) => {
                     points.clear();
-                    let ok = self.engine("pcb.outline.rect", json!({"board": board, "a": [a.x, a.y], "b": [at.x, at.y], "corner_radius": self.opts.corner_radius})).is_some();
-                    self.tool = if ok { Tool::Select } else { Tool::Shape { points, rect: true } };
+                    self.engine_job("pcb.outline.rect", json!({"board": board, "a": [a.x, a.y], "b": [at.x, at.y], "corner_radius": self.opts.corner_radius}), |shell, done| {
+                        shell.tool = if done.is_some() { Tool::Select } else { Tool::Shape { points, rect: true } };
+                    });
                 }
                 _ => self.tool = Tool::Select,
             },
@@ -93,17 +94,18 @@ impl Shell {
                 (Click::Left, None) => self.tool = Tool::Arrange { corner: Some(at) },
                 (Click::Left, Some(a)) => {
                     let (lo, hi) = (Point { x: a.x.min(at.x), y: a.y.min(at.y) }, Point { x: a.x.max(at.x), y: a.y.max(at.y) });
-                    let ok = self.engine("pcb.arrange.within_rectangle", json!({"board": board, "x": lo.x, "y": lo.y, "width": hi.x - lo.x, "height": hi.y - lo.y})).is_some();
-                    self.tool = if ok { Tool::Select } else { Tool::Arrange { corner: None } };
+                    self.engine_job("pcb.arrange.within_rectangle", json!({"board": board, "x": lo.x, "y": lo.y, "width": hi.x - lo.x, "height": hi.y - lo.y}), |shell, done| {
+                        shell.tool = if done.is_some() { Tool::Select } else { Tool::Arrange { corner: None } };
+                    });
                 }
                 _ => self.tool = Tool::Select,
             },
             Tool::Text if click == Click::Left => {
                 let silk = if matches!(active, pcb::Layer::BottomOverlay) || active == pcb::Layer::Copper(self.copper_count() as u8 - 1) { "bottom_silk" } else { "top_silk" };
-                self.engine("pcb.place.text", json!({"board": board, "at": [at.x, at.y], "text": self.opts.text, "height": self.opts.text_height, "layer": silk, "rotation": self.opts.text_rotation}));
+                self.engine_start("pcb.place.text", json!({"board": board, "at": [at.x, at.y], "text": self.opts.text, "height": self.opts.text_height, "layer": silk, "rotation": self.opts.text_rotation}));
             }
             Tool::Hole if click == Click::Left => {
-                self.engine("pcb.place.hole", json!({"board": board, "at": [at.x, at.y], "diameter": self.opts.hole}));
+                self.engine_start("pcb.place.hole", json!({"board": board, "at": [at.x, at.y], "diameter": self.opts.hole}));
             }
             Tool::Text | Tool::Hole => self.tool = Tool::Select,
             _ => return false,
@@ -120,10 +122,10 @@ impl Shell {
         };
         match std::mem::replace(&mut self.tool, Tool::Select) {
             Tool::Shape { points, rect: false } if points.len() >= 3 => {
-                self.engine("pcb.outline.polygon", json!({"board": board, "points": xy(&points), "corner_radius": self.opts.corner_radius}));
+                self.engine_start("pcb.outline.polygon", json!({"board": board, "points": xy(&points), "corner_radius": self.opts.corner_radius}));
             }
             Tool::Pour { points } if points.len() >= 3 => {
-                self.engine("pcb.pour.add", json!({"board": board, "layer": layer, "net": self.opts.pour_net, "points": xy(&points), "settings": self.areas.pour_settings()}));
+                self.engine_start("pcb.pour.add", json!({"board": board, "layer": layer, "net": self.opts.pour_net, "points": xy(&points), "settings": self.areas.pour_settings()}));
                 self.tool = Tool::Pour { points: vec![] };
             }
             Tool::Pour { .. } => self.tool = Tool::Pour { points: vec![] },
@@ -284,6 +286,8 @@ impl Shell {
                 self.live_restyle();
             }
             ("pcb.route.cycle_conflict_mode", _) if board.is_some() => self.cycle_route_mode(),
+            ("pcb.route.choose_width", _) if board.is_some() => self.size_pick_open(false),
+            ("pcb.route.choose_via_size", _) if board.is_some() => self.size_pick_open(true),
             ("place.backspace", Tool::Route { points, .. }) if !points.is_empty() => self.live_back(),
             ("pcb.layer.next_signal", Tool::Route { points, .. }) if !points.is_empty() => self.route_layer_switch(),
             ("pcb.layer.flip", Tool::Route { points, .. }) if !points.is_empty() => self.route_layer_flip(),
@@ -308,6 +312,10 @@ impl Shell {
                         let angle = if command == "edit.rotate" { 90 } else { 270 };
                         self.engine("edit.rotate", json!({"angle": angle}));
                     }
+                    "pcb.layer.flip" if has_parts && self.drag.is_none() => {
+                        self.engine_start("pcb.flip", json!({}));
+                    }
+                    // The held parts go on following the pointer, so this one is waited for.
                     "pcb.layer.flip" if has_parts => {
                         self.engine("pcb.flip", json!({}));
                     }

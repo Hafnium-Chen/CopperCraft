@@ -602,3 +602,22 @@ fn a_via_through_a_plane_of_another_net_passes_clearance() {
     let found: Vec<_> = coppercraft_drc::check(&b).into_iter().filter(|v| matches!(v.kind, coppercraft_drc::Kind::Clearance | coppercraft_drc::Kind::Short)).collect();
     assert!(found.is_empty(), "{found:?}");
 }
+
+/// Whoever waits hears each pour by name, and saying "stop" leaves the board as it was.
+#[test]
+fn a_repour_tells_how_far_it_is_and_can_be_stopped() {
+    use coppercraft_model::progress::watch;
+    use std::sync::{Arc, Mutex};
+    let mut b = plain();
+    let ids = [0.0, 6.0].map(|x| add_pour(&mut b, Layer::Copper(0), Some(NetId(0)), pt(mm(x), 0), pt(mm(x + 4.0), mm(10.0))));
+    let (before, s) = (b.clone(), Settings::default());
+    let stopped = watch(Arc::new(|_, done, _| done == 0), || repour_many(&mut b, &ids, &s));
+    assert!(matches!(stopped, Err(Error::Stopped)));
+    assert!(b == before, "a stopped repour changed the board");
+    let heard = Arc::new(Mutex::new(vec![]));
+    let to = heard.clone();
+    watch(Arc::new(move |step, done, total| { to.lock().unwrap().push((step.to_string(), done, total)); true }), || repour_many(&mut b, &ids, &s)).unwrap();
+    let heard = heard.lock().unwrap();
+    assert_eq!(heard.iter().map(|h| (h.1, h.2)).collect::<Vec<_>>(), [(0, 2), (1, 2)]);
+    assert!(heard.iter().all(|h| h.0.starts_with("Pouring ")), "{heard:?}");
+}

@@ -391,6 +391,24 @@ impl InteractiveRoute {
         self.width = w.max(1);
         self.opts.width = Some(self.width);
     }
+    /// The via (diameter, hole) later layer changes drop.
+    pub fn set_via(&mut self, via: (Coord, Coord)) {
+        self.via = via;
+        self.opts.via = Some(via);
+        self.via_info = self.ix.world.info(&self.board, ObjectKind::Via, self.net, None, Some(via.1));
+    }
+    /// The net's Width rule on the current layer: smallest, preferred and largest width.
+    pub fn width_limits(&self) -> [Option<Coord>; 3] {
+        let (w, info) = (&self.ix.world, &self.infos[self.layer]);
+        let (min, max) = w.width_range(info);
+        [min, w.width_on(info, self.layer), max]
+    }
+    /// The net's RoutingVias rule: smallest, preferred and largest (diameter, hole).
+    pub fn via_limits(&self) -> [(Option<Coord>, Option<Coord>); 3] {
+        let probe = self.ix.world.info(&self.board, ObjectKind::Via, self.net, None, None);
+        let [min, max] = self.ix.world.via_range(&probe);
+        [min, self.ix.world.preferred_via(&probe).unzip(), max]
+    }
     /// Swap which end of a one-bend head gets the bend (Space while routing), in every mode.
     pub fn flip_corner(&mut self) {
         self.flip = !self.flip;

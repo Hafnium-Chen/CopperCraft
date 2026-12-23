@@ -330,6 +330,7 @@ impl Shell {
             return false;
         }
         let (rect, resp) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
+        crate::shell::focus::take_keyboard(&resp);
         self.cursor_mils = None;
         let timing_enabled = timing();
         // Timing runs: rebuild every 30th frame as an edit would, and select another part and

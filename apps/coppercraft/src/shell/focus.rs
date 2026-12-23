@@ -1,0 +1,194 @@
+//! Who has the keyboard. A field takes keys only once it was clicked or tabbed into; a press on
+//! the sheet, the board or the 3D view gives them back to the drawing.
+
+/// A press on the drawing takes the keyboard from the field being edited. egui does this only
+/// when a click ends: a drag kept the field, and a click selected something else first, which
+/// lost the edit. The panels draw after the drawing, so the field still sees it end and commits.
+pub(super) fn take_keyboard(drawing: &egui::Response) {
+    if drawing.is_pointer_button_down_on() && drawing.ctx.input(|i| i.pointer.any_pressed()) {
+        drawing.ctx.memory_mut(|m| m.stop_text_input());
+    }
+}
+
+#[cfg(test)]
+pub(super) mod tests {
+    use crate::shell::{DocKind, Shell, docking, tools::Tool};
+    use coppercraft_engine::Sel;
+    use egui::{Event, Key, Modifiers, PointerButton, Pos2, pos2, vec2};
+    use serde_json::json;
+
+    /// The shell in real frames, with its panels.
+    pub struct Rig {
+        pub ctx: egui::Context,
+        pub s: Shell,
+        time: f64,
+    }
+
+    impl Rig {
+        /// The new project's sheet or board, with two resistors on the sheet.
+        pub fn new(kind: DocKind) -> Self {
+            let ctx = egui::Context::default();
+            let mut s = Shell::new(&ctx, None);
+            s.set_keymap(crate::shell::presets::builtin(crate::shell::presets::Preset::Altium));
+            s.home.active = false;
+            s.active = s.docs.iter().position(|d| d.kind == kind).expect("the new project has both");
+            for x in [50, 100] {
+                s.session.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": [format!("{x}mm"), "100mm"]})).unwrap();
+            }
+            s.session.selection.clear();
+            let mut r = Self { ctx, s, time: 0.0 };
+            // Past the start, when the panels have settled.
+            for _ in 0..35 {
+                r.frame(vec![]);
+            }
+            r
+        }
+
+        /// One frame in the order the app runs it.
+        pub fn frame(&mut self, events: Vec<Event>) {
+            self.time += 0.05;
+            let screen_rect = Some(egui::Rect::from_min_size(Pos2::ZERO, vec2(1400.0, 1000.0)));
+            let mut raw = egui::RawInput { screen_rect, events, time: Some(self.time), focused: true, ..Default::default() };
+            let s = &mut self.s;
+            s.pcb_tab_raw_input(&self.ctx, &mut raw);
+            let mut out = self.ctx.run_ui(raw, |ui| {
+                s.auto_panels();
+                s.handle_keys(ui.ctx());
+                s.docks(ui, |s, ui, _, blocked| s.canvas(ui, blocked));
+            });
+            out.textures_delta.clear();
+        }
+
+        pub fn press(&mut self, key: Key) {
+            let ev = |pressed| Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE };
+            let mut events = vec![ev(true)];
+            if key.name().len() == 1 {
+                events.push(Event::Text(key.name().to_lowercase()));
+            }
+            self.frame(events);
+            self.frame(vec![ev(false)]);
+        }
+
+        pub fn button(&mut self, pos: Pos2, pressed: bool) {
+            self.frame(vec![Event::PointerMoved(pos), Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE }]);
+        }
+
+        pub fn click(&mut self, pos: Pos2) {
+            self.frame(vec![Event::PointerMoved(pos)]);
+            self.button(pos, true);
+            self.button(pos, false);
+            self.time += 1.0;
+            self.frame(vec![]);
+        }
+
+        /// Select a resistor of the sheet, as a click on it does.
+        fn select(&mut self, n: usize) -> u64 {
+            let id = self.s.session.project.sheets[0].items.iter().filter(|i| matches!(i.kind, coppercraft_model::sch::Kind::Component(_))).nth(n).unwrap().id.0;
+            self.s.session.selection = vec![Sel::Sheet { sheet: 0, id }];
+            for _ in 0..3 {
+                self.frame(vec![]);
+            }
+            id
+        }
+
+        /// Click into a text field of Properties and type.
+        pub fn edit(&mut self, text: &str) {
+            let right = docking::uncovered().unwrap().right();
+            for y in (120..900).step_by(12) {
+                self.click(pos2(right + 180.0, y as f32));
+                if self.ctx.text_edit_focused() {
+                    return self.frame(vec![Event::Text(text.into())]);
+                }
+            }
+            panic!("no field in Properties");
+        }
+
+        fn empty_canvas(&self) -> Pos2 {
+            docking::uncovered().unwrap().center() + vec2(0.0, 200.0)
+        }
+
+        /// How often the typed text is in the design.
+        fn count(&self, text: &str) -> usize {
+            serde_json::to_string(&self.s.session.project.sheets[0]).unwrap().matches(text).count()
+        }
+
+        /// P,W starts a wire or a track: the keyboard is the drawing's.
+        fn assert_shortcuts_work(&mut self, how: &str) {
+            let before = serde_json::to_string(&self.s.session.project.sheets[0]).unwrap();
+            assert!(!self.ctx.egui_wants_keyboard_input(), "{how}: something still has the keyboard");
+            self.press(Key::P);
+            self.press(if self.s.kind() == DocKind::Pcb { Key::T } else { Key::W });
+            assert!(self.s.tool != Tool::Select || self.s.st.tool.is_some(), "{how}: the shortcut did not run");
+            assert_eq!(before, serde_json::to_string(&self.s.session.project.sheets[0]).unwrap(), "{how}: the keys went into a field");
+        }
+    }
+
+    #[test]
+    fn selecting_a_part_leaves_the_keyboard_with_the_drawing() {
+        let mut r = Rig::new(DocKind::Schematic);
+        r.select(0);
+        r.assert_shortcuts_work("after selecting");
+    }
+
+    #[test]
+    fn a_click_on_the_sheet_keeps_the_edit_and_takes_the_keyboard() {
+        let mut r = Rig::new(DocKind::Schematic);
+        r.select(0);
+        r.edit("QZX");
+        r.click(r.empty_canvas());
+        assert_eq!(r.count("QZX"), 1, "the edit is kept, once");
+        r.assert_shortcuts_work("after a click on the sheet");
+    }
+
+    #[test]
+    fn a_drag_on_the_sheet_keeps_the_edit_and_takes_the_keyboard() {
+        let mut r = Rig::new(DocKind::Schematic);
+        r.select(0);
+        r.edit("QZX");
+        let at = r.empty_canvas();
+        r.button(at, true);
+        for d in [10.0, 40.0, 80.0] {
+            r.frame(vec![Event::PointerMoved(at + vec2(d, d))]);
+        }
+        r.button(at + vec2(80.0, 80.0), false);
+        assert_eq!(r.count("QZX"), 1, "the edit is kept, once");
+        r.assert_shortcuts_work("after a drag on the sheet");
+    }
+
+    #[test]
+    fn enter_and_esc_finish_an_edit_and_give_the_keyboard_back() {
+        for key in [Key::Enter, Key::Escape] {
+            let mut r = Rig::new(DocKind::Schematic);
+            r.select(0);
+            r.edit("QZX");
+            r.press(key);
+            assert!(key != Key::Enter || r.count("QZX") == 1, "Enter keeps the edit");
+            r.assert_shortcuts_work(key.name());
+        }
+    }
+
+    #[test]
+    fn a_panel_that_comes_into_view_does_not_take_the_keyboard() {
+        for kind in [DocKind::Schematic, DocKind::Pcb] {
+            let mut r = Rig::new(kind);
+            for panel in ["view.panel.properties", "view.panel.components"] {
+                r.s.show_panel(panel);
+                for _ in 0..4 {
+                    r.frame(vec![]);
+                }
+            }
+            r.assert_shortcuts_work("after Components came forward");
+        }
+    }
+
+    #[test]
+    fn tab_on_a_selection_does_not_move_the_keyboard_into_a_panel() {
+        let mut r = Rig::new(DocKind::Schematic);
+        r.select(0);
+        r.frame(vec![Event::PointerMoved(r.empty_canvas())]);
+        for _ in 0..3 {
+            r.press(Key::Tab);
+        }
+        r.assert_shortcuts_work("after Tab");
+    }
+}

@@ -17,6 +17,7 @@ use flat::{Cu, Role};
 use geo::{Contour, Shapes};
 use i_overlay::core::overlay_rule::OverlayRule;
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
 
 /// How a same-net pad or via joins the pour.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -249,6 +250,8 @@ fn connection_for(board: &Board, c: &Cu, layers: usize, settings: &Settings, ove
 pub enum Error {
     NoPour(Id),
     NotCopper(Id),
+    /// Whoever waited for it does not any more (see [`coppercraft_model::progress`]).
+    Stopped,
 }
 
 impl std::fmt::Display for Error {
@@ -256,6 +259,7 @@ impl std::fmt::Display for Error {
         match self {
             Error::NoPour(id) => write!(f, "no pour with id {} on the board (list the board items to find it)", id.0),
             Error::NotCopper(id) => write!(f, "pour {} is not on a copper layer of the board stack (move it to a copper layer)", id.0),
+            Error::Stopped => write!(f, "repouring was stopped, nothing was changed"),
         }
     }
 }
@@ -340,10 +344,11 @@ fn repour_on(board: &mut Board, ids: &[Id], s: &Settings, changed: bool, threads
         (layer, pours, copper.remove(&layer).unwrap_or_default())
     }).collect();
     let threads = threads.clamp(1, jobs.len());
+    let watch = Watch::new(board, jobs.iter().map(|j| j.1.len()).sum());
     let jobs = std::sync::Mutex::new(jobs.into_iter());
     let next = || jobs.lock().unwrap_or_else(std::sync::PoisonError::into_inner).next();
     let work = |board: &Board| -> Vec<Poured> {
-        std::iter::from_fn(next).flat_map(|(layer, pours, cu)| repour_layer(board, layer, &pours, cu, s, changed)).collect()
+        std::iter::from_fn(next).flat_map(|(layer, pours, cu)| repour_layer(board, layer, &pours, cu, s, changed, &watch)).collect()
     };
     let shared = &*board;
     let mut done: Vec<Poured> = if threads == 1 {
@@ -354,6 +359,9 @@ fn repour_on(board: &mut Board, ids: &[Id], s: &Settings, changed: bool, threads
             running.into_iter().flat_map(|t| t.join().unwrap_or_else(|e| std::panic::resume_unwind(e))).collect()
         })
     };
+    if watch.stopped.load(Relaxed) {
+        return Err(Error::Stopped);
+    }
     FILLS.with(|n| n.set(n.get() + done.len()));
     done.sort_unstable_by_key(|(idx, ..)| match &board.items[*idx].kind {
         Kind::Pour(p) => (p.order, *idx),
@@ -368,11 +376,39 @@ fn repour_on(board: &mut Board, ids: &[Id], s: &Settings, changed: bool, threads
     }).collect())
 }
 
+/// Tells whoever waits which pour is next and how many are done.
+struct Watch {
+    to: Option<coppercraft_model::progress::Sink>,
+    copper: Copper,
+    done: AtomicUsize,
+    total: usize,
+    stopped: AtomicBool,
+}
+
+impl Watch {
+    fn new(board: &Board, total: usize) -> Watch {
+        Watch { to: coppercraft_model::progress::sink(), copper: Copper::of(board), done: AtomicUsize::new(0), total, stopped: AtomicBool::new(false) }
+    }
+
+    /// The pour at item `idx` begins. False when the fills are not wanted any more.
+    fn begin(&self, board: &Board, idx: usize) -> bool {
+        let (Some(to), Kind::Pour(p)) = (&self.to, &board.items[idx].kind) else { return true };
+        let name = p.net.and_then(|n| board.net_name(n)).unwrap_or(&p.name);
+        let step = format!("Pouring {name} on {}", self.copper.name(p.layer, false).unwrap_or_default());
+        let go = !self.stopped.load(Relaxed) && to(&step, self.done.load(Relaxed), self.total);
+        if !go {
+            self.stopped.store(true, Relaxed);
+        }
+        go
+    }
+}
+
 /// Pour the pours `pours` (order and item index, sorted) of one layer. `cu` is the copper on that
 /// layer; each new fill replaces the old one in it, where [`flat::flatten`] would put it. With
 /// `changed`, pours whose hash still matches are left out.
-fn repour_layer(board: &Board, layer: usize, pours: &[(u32, usize)], mut cu: Vec<Cu>, s: &Settings, changed: bool) -> Vec<Poured> {
-    pours.iter().filter_map(|&(_, idx)| {
+fn repour_layer(board: &Board, layer: usize, pours: &[(u32, usize)], mut cu: Vec<Cu>, s: &Settings, changed: bool, watch: &Watch) -> Vec<Poured> {
+    pours.iter().take_while(|p| watch.begin(board, p.1)).filter_map(|&(_, idx)| {
+        watch.done.fetch_add(1, Relaxed);
         if changed && matches!(&board.items[idx].kind, Kind::Pour(p) if stamp(board, idx, &p.fill, s, &cu) == Some(p.poured)) {
             return None;
         }

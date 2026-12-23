@@ -99,6 +99,11 @@ impl FramePanelContent for Bodies<'_> {
                 self.0.agents_panel(ui);
                 return Ok(());
             }
+            // Its header and its Variants, libraries and output rows stay put around the scrolled list.
+            if context.instance.0 == "view.panel.projects" {
+                self.0.pn_projects(ui);
+                return Ok(());
+            }
             egui::Frame::NONE.inner_margin(egui::Margin { left: 8, right: 4, top: 4, bottom: 4 }).show(ui, |ui| {
                 egui::ScrollArea::vertical().id_salt(("panel", &context.instance.0)).auto_shrink([false, false]).show(ui, |ui| self.0.panel_content(ui, &context.instance.0));
             });
@@ -303,7 +308,7 @@ pub(super) fn default_layout(registry: &PanelRegistry) -> PanelResult<Layout> {
                 "bottom" => Zone::Bottom,
                 _ => Zone::Right,
             };
-            let size = if zone == Zone::Bottom { Size { width: 600.0, height: 200.0 } } else { Size { width: if zone == Zone::Left { 240.0 } else { 280.0 }, height: 400.0 } };
+            let size = if zone == Zone::Bottom { Size { width: 600.0, height: 200.0 } } else { Size { width: 280.0, height: 400.0 } };
             Destination::NewSection { section: section(sec), index: 0, location: SectionLocation::Dock { zone }, size }
         };
         mutations.push(Mutation::Open { kind, instance: InstanceId::new(id)?, destination: Some(destination) });
@@ -354,7 +359,10 @@ impl Docking {
         let (layout, away) = load_bytes(saved.as_deref(), &registry).or_else(|_| load_bytes(None, &registry))?;
         let runtime = build_runtime(panels, &registry, layout)?;
         // As SolidCraft's own panels: cards that let the canvas show through their edges.
-        let mut options = HostOptions::default();
+        // The tab row is the only header and there is no footer: without these zeros the host keeps
+        // an empty band above and below every panel's body.
+        let mut options = HostOptions { content_header_height: 0.0, ..Default::default() };
+        options.metrics.footer_height = 0.0;
         options.geometry.default_opaque = false;
         // Tabs keep their whole title: a tab narrower than its title would be cut to "Mess…", so
         // the tabs that do not fit go into the strip's overflow menu instead (the host's limit).
@@ -745,7 +753,6 @@ impl Shell {
     pub(super) fn panel_content(&mut self, ui: &mut egui::Ui, id: &str) {
         self.soon_fields(ui, id, true);
         match id {
-            "view.panel.projects" => self.projects(ui),
             "view.panel.properties" => self.properties(ui),
             "view.panel.messages" => self.messages_panel(ui),
             "view.panel.agents" => self.agents_panel(ui),

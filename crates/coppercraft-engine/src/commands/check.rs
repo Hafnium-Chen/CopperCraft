@@ -170,10 +170,13 @@ fn erc_marked(p: &Project, honour_markers: bool) -> Vec<ErcViolation> {
             }
             let r = SchRef { sheet: si, id: item.id.0, pin: None };
             let what = coppercraft_model::frame::item_name(item);
-            if !(area.contains(b.min) && area.contains(b.max)) {
+            // A title column is outside the drawing area, so ask about the title block first there.
+            let column = block.min.x >= area.max.x && !block.is_empty() && block.contains(b.centre());
+            let inside = area.contains(b.min) && area.contains(b.max);
+            if !inside && !column {
                 out.push(ErcViolation { kind: "outside_sheet", severity: "warning", message: format!("{what} on {} is outside the sheet border", sheet.name), fix: "move it inside the border (edit.move), or give the sheet a bigger paper with sch.sheet.set {\"size\": \"A3\"}".into(), at: Some(b.centre()), items: vec![r] });
-            } else if !block.is_empty() && b.intersects(&block) {
-                out.push(ErcViolation { kind: "under_title_block", severity: "warning", message: format!("{what} on {} is under the title block", sheet.name), fix: "move it clear of the sheet title block (edit.move), or pick a smaller title block with sch.sheet.set {\"template\": \"Compact\"}".into(), at: Some(b.centre()), items: vec![r] });
+            } else if column || (!block.is_empty() && b.intersects(&block)) {
+                out.push(ErcViolation { kind: "under_title_block", severity: "warning", message: format!("{what} on {} is under the title block", sheet.name), fix: "move it clear of the sheet title block (edit.move), or give the sheet a bigger paper or a smaller title block with sch.sheet.set {\"template\": \"Compact\"}".into(), at: Some(b.centre()), items: vec![r] });
             }
         }
     }

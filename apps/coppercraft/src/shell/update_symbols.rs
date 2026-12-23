@@ -154,8 +154,11 @@ fn footprint_lines(e: &Value, d: &str) -> Vec<Change> {
     out
 }
 
+/// The list, its warnings and the targets, or why there is none.
+pub type Found = Result<(Vec<Change>, Vec<String>, LibraryUpdate), String>;
+
 /// The list, warnings and targets for `job`, from the engine's preview. Changes nothing.
-pub fn preview(s: &mut Session, job: &Job) -> Result<(Vec<Change>, Vec<String>, LibraryUpdate), String> {
+pub fn preview(s: &mut Session, job: &Job) -> Found {
     let (id, params) = match job {
         Job::Symbols(d) => ("library.update_symbols", json!({"designators": d})),
         Job::Footprints { part, placed } => (FOOTPRINTS, footprints(part.as_deref(), placed.iter(), true)),
@@ -222,14 +225,14 @@ impl Shell {
             }
             _ => return false,
         };
-        self.open_eco_library(&job);
+        self.open_eco_library(job);
         true
     }
 
     /// The change order with only the components placed from part `id`.
     pub(super) fn usym_for_part(&mut self, id: &str) {
         let placed = self.session.project.sch_components().filter(|(_, c)| c.lib_ref.eq_ignore_ascii_case(id)).map(|(_, c)| c.designator.clone()).collect();
-        self.open_eco_library(&Job::Symbols(Some(placed)));
+        self.open_eco_library(Job::Symbols(Some(placed)));
     }
 
     fn say(&mut self, line: &str) {
@@ -237,34 +240,41 @@ impl Shell {
         self.messages.push(line.into());
     }
 
-    /// List what `job` would change and wait for Execute Changes; when nothing differs, say so.
-    pub(super) fn open_eco_library(&mut self, job: &Job) {
-        let found = preview(&mut self.session, job);
-        if let Ok((changes, notes, _)) = &found
-            && changes.is_empty()
-        {
-            let line = match job {
-                Job::Symbols(None) => "Nothing to update: every symbol already matches its library part",
-                Job::Symbols(Some(_)) => "Nothing to update: the symbols of the chosen parts already match the library",
-                Job::Footprints { .. } => "Nothing to update: the footprints already match the library",
-            };
-            self.say(line);
-            self.messages.extend(notes.iter().cloned());
-            return;
-        }
-        self.eco_show_library(found);
+    /// Work out what `job` would change, off the window's thread, on a copy.
+    pub(super) fn usym_preview(&mut self, job: Job, then: impl FnOnce(&mut Shell, Found) + 'static) {
+        let mut session = self.session.clone();
+        self.run_job("Comparing Parts and Libraries", true, move |worker| worker.watch(|| preview(&mut session, &job)), move |shell, found| then(shell, found.and_then(|p| p)));
     }
 
-    /// Make the ticked changes in one undo step. True when done.
-    pub(super) fn usym_execute(&mut self, library: &LibraryUpdate) -> bool {
+    /// List what `job` would change and wait for Execute Changes; when nothing differs, say so.
+    pub(super) fn open_eco_library(&mut self, job: Job) {
+        self.usym_preview(job.clone(), move |shell, found| {
+            if let Ok((changes, notes, _)) = &found
+                && changes.is_empty()
+            {
+                let line = match &job {
+                    Job::Symbols(None) => "Nothing to update: every symbol already matches its library part",
+                    Job::Symbols(Some(_)) => "Nothing to update: the symbols of the chosen parts already match the library",
+                    Job::Footprints { .. } => "Nothing to update: the footprints already match the library",
+                };
+                shell.say(line);
+                shell.messages.extend(notes.iter().cloned());
+                return;
+            }
+            shell.eco_show_library(found);
+        });
+    }
+
+    /// Make the ticked changes in one undo step. `then` hears whether they were made.
+    pub(super) fn usym_execute(&mut self, library: &LibraryUpdate, then: impl FnOnce(&mut Shell, bool) + 'static) {
         let (id, params) = library.command();
-        if self.engine(id, params).is_none() {
-            return false;
-        }
-        if !library.wiring().is_empty() {
-            self.messages.push("Update Symbols From Libraries: pins changed; run Project > Compile Document to find wires left unconnected".into());
-        }
-        true
+        let wiring = !library.wiring().is_empty();
+        self.engine_job(id, params, move |shell, done| {
+            if done.is_some() && wiring {
+                shell.messages.push("Update Symbols From Libraries: pins changed; run Project > Compile Document to find wires left unconnected".into());
+            }
+            then(shell, done.is_some());
+        });
     }
 }
 

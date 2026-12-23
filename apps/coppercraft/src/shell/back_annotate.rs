@@ -98,7 +98,7 @@ impl Shell {
             d.refresh(&self.session);
         }
         if accept {
-            self.engine("sch.back_annotate", d.params(false));
+            self.engine_start("sch.back_annotate", d.params(false));
         } else if open && !cancel {
             self.back_annotate = Some(d);
         }

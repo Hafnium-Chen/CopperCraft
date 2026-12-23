@@ -128,10 +128,8 @@ impl Shell {
         if st().offer.is_none() {
             return false;
         }
-        for (k, name) in [(egui::Key::ArrowUp, "Up"), (egui::Key::ArrowDown, "Down"), (egui::Key::Enter, "Enter"), (egui::Key::Escape, "Esc"), (egui::Key::I, "I"), (egui::Key::P, "P")] {
-            if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, k)) {
-                self.pair_offer_key(name);
-            }
+        for name in super::via_pick::list_keys(ctx, &[(egui::Key::I, "I"), (egui::Key::P, "P")]) {
+            self.pair_offer_key(name);
         }
         true
     }
@@ -146,19 +144,16 @@ impl Shell {
         let c = xf.p(at);
         p.circle_stroke(c, 6.0, egui::Stroke::new(1.5, Color32::from_rgb(0x40, 0xE0, 0xFF)));
         let mut chosen = None;
-        egui::Area::new(egui::Id::unique("pair_offer")).fixed_pos(c + egui::vec2(14.0, 10.0)).constrain(true).order(egui::Order::Foreground).fade_in(false).show(ctx, |ui| {
-            egui::Frame::popup(ui.style()).show(ui, |ui| {
-                ui.set_min_width(200.0);
-                ui.strong(format!("{pair} is a differential pair"));
-                for (i, row) in ROWS.iter().enumerate() {
-                    if ui.selectable_label(i == sel, *row).clicked() {
-                        chosen = Some(i == 0);
-                    }
+        super::via_pick::list_popup(ctx, "pair_offer", c, 200.0, |ui| {
+            ui.strong(format!("{pair} is a differential pair"));
+            for (i, row) in ROWS.iter().enumerate() {
+                if ui.selectable_label(i == sel, *row).clicked() {
+                    chosen = Some(i == 0);
                 }
-                if !hint.is_empty() {
-                    ui.weak(hint);
-                }
-            });
+            }
+            if !hint.is_empty() {
+                ui.weak(hint);
+            }
         });
         if let Some(c) = chosen {
             self.pair_offer_done(Some(c));

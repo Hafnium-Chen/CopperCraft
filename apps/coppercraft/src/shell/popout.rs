@@ -64,6 +64,16 @@ pub fn button(ui: &mut Ui, id: Id, rect: Rect, out: bool) -> bool {
     r.clicked()
 }
 
+fn busy(ctx: &Context) -> bool {
+    ctx.data(|d| d.get_temp(Id::unique("popout_busy"))).unwrap_or(false)
+}
+
+/// Whether a task holds the design: its popup covers only the main window, so the others take no
+/// input meanwhile.
+pub fn set_busy(ctx: &Context, busy: bool) {
+    ctx.data_mut(|d| d.insert_temp(Id::unique("popout_busy"), busy));
+}
+
 /// A window of its own for `content`; true when the user closed it with the system's button. With
 /// `above` it stays above the main window, as a dialog must.
 pub fn window(ctx: &Context, id: Id, title: &str, out: Out, above: bool, mut content: impl FnMut(&mut Ui)) -> bool {
@@ -76,6 +86,9 @@ pub fn window(ctx: &Context, id: Id, title: &str, out: Out, above: bool, mut con
     }
     let mut closed = false;
     ctx.show_viewport_immediate(ViewportId::from_hash_of(id), builder, |ui, _| {
+        if busy(ui.ctx()) {
+            ui.disable();
+        }
         content(ui);
         closed |= ui.input(|i| i.viewport().close_requested());
     });
@@ -241,6 +254,14 @@ mod tests {
         assert!(own[0].rect.unwrap().expand(1.0).contains(desktop), "opens where it was let go: {:?}", own[0].rect);
         // The button at its top right puts it back, in the middle.
         let back = pos2(own[0].rect.unwrap().width() - 20.0, 18.0);
+        set_busy(&ctx, true);
+        for events in fake::click(back) {
+            fake::send(events, false);
+            dialog(&ctx, &mut open, vec![]);
+        }
+        fake::send(vec![], false);
+        assert_eq!(dialog(&ctx, &mut open, vec![]).1.len(), 1, "it takes no click while a task runs");
+        set_busy(&ctx, false);
         for events in fake::click(back) {
             fake::send(events, false);
             dialog(&ctx, &mut open, vec![]);

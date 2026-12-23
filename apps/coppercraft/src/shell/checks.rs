@@ -161,9 +161,21 @@ impl Shell {
     /// Tools > Design Rule Check: every violation goes to Messages (click one to go there) and
     /// stays marked on the board until the next run.
     pub(super) fn run_drc(&mut self, board: usize) {
+        self.run_drc_then(board, |_| {});
+    }
+
+    fn run_drc_then(&mut self, board: usize, then: impl FnOnce(&mut Shell) + 'static) {
         let from = self.messages.len();
-        let Some(v) = self.engine("pcb.drc", json!({"board": board})) else { return };
-        let marks = drc_markers(&v);
+        self.engine_job("pcb.drc", json!({"board": board}), move |shell, v| {
+            if let Some(v) = v {
+                shell.drc_done(board, from, &v);
+            }
+            then(shell);
+        });
+    }
+
+    fn drc_done(&mut self, board: usize, from: usize, v: &serde_json::Value) {
+        let marks = drc_markers(v);
         let mut per_rule: std::collections::BTreeMap<String, usize> = Default::default();
         for x in v["violations"].as_array().into_iter().flatten() {
             let at = Point { x: x["at"]["x"].as_i64().unwrap_or(0), y: x["at"]["y"].as_i64().unwrap_or(0) };
@@ -175,10 +187,10 @@ impl Shell {
             m.source = "Design Rule Check".into();
         }
         // The summary rows say what ran; the DRC chip counts only the violations above.
-        let checked = coppercraft_engine::commands::drc_report::evaluated(&v).map_or(per_rule.len(), |c| c.len());
+        let checked = coppercraft_engine::commands::drc_report::evaluated(v).map_or(per_rule.len(), |c| c.len());
         // A capped list: the counts are the true ones, and the text says it stopped.
         let listed: usize = per_rule.values().sum();
-        for (class, n) in coppercraft_engine::commands::drc_report::totals(&v) {
+        for (class, n) in coppercraft_engine::commands::drc_report::totals(v) {
             per_rule.insert(class, n);
         }
         let count: usize = per_rule.values().sum();
@@ -189,16 +201,17 @@ impl Shell {
             self.messages.note(Sev::Info, Kind::Drc, class, format!("{class}: {n} violation(s)")).source = "Design Rule Check".into();
         }
         self.drc = Some((board, marks));
-        self.dr_open(board, &v);
+        self.dr_open(board, v);
         self.messages.set_doc_from(from, &self.board_doc(board));
     }
 
     /// Reports > Design Rule Check: the check and its report tab, and the HTML report written to
     /// Project Outputs (the temp folder for a project not saved yet) as a file for others.
     pub(super) fn run_drc_report(&mut self, board: usize) {
-        self.run_drc(board);
-        let params = if self.session.path.is_some() { json!({"board": board}) } else { json!({"board": board, "path": std::env::temp_dir()}) };
-        self.engine("pcb.drc.report", params);
+        self.run_drc_then(board, move |shell| {
+            let params = if shell.session.path.is_some() { json!({"board": board}) } else { json!({"board": board, "path": std::env::temp_dir()}) };
+            shell.engine_start("pcb.drc.report", params);
+        });
     }
 
     /// The name of the document that shows board `board`.
@@ -225,7 +238,14 @@ impl Shell {
     /// problems (click one with a location to jump there) and how to fix it.
     pub(super) fn run_check(&mut self, board: usize) {
         let from = self.messages.len();
-        let Some(v) = self.engine("design.check", json!({"board": board})) else { return };
+        self.engine_job("design.check", json!({"board": board}), move |shell, v| {
+            if let Some(v) = v {
+                shell.check_done(board, from, &v);
+            }
+        });
+    }
+
+    fn check_done(&mut self, board: usize, from: usize, v: &serde_json::Value) {
         let checks: Vec<&serde_json::Value> = v["checks"].as_array().into_iter().flatten().collect();
         let failing: Vec<&&serde_json::Value> = checks.iter().filter(|c| c["ok"] != true).collect();
         let blocking = failing.iter().filter(|c| c["blocking"] == true).count();
@@ -310,21 +330,26 @@ impl Shell {
                 None => return,
             },
         };
-        let Some(v) = self.engine("outjob.run", json!({"board": board, "dir": dir})) else {
+        self.engine_job("outjob.run", json!({"board": board, "dir": dir}), move |shell, v| match v {
+            Some(v) => shell.fab_outputs_done(board, from, &v),
             // Not in `engine`, because the Output Job tab shows its own runs' errors.
-            if let Some(e) = self.messages.last().cloned() {
-                let name = self.messages.source.clone();
-                self.transfer_failed(&name, &e);
+            None => {
+                if let Some(e) = shell.messages.last().cloned() {
+                    let name = shell.messages.source.clone();
+                    shell.transfer_failed(&name, &e);
+                }
             }
-            return;
-        };
+        });
+    }
+
+    fn fab_outputs_done(&mut self, board: usize, from: usize, v: &serde_json::Value) {
         for o in v["outputs"].as_array().into_iter().flatten() {
             self.messages.note(Sev::Info, Kind::Output, "", format!("{}: {}", o["output"].as_str().unwrap_or("?"), o["path"].as_str().unwrap_or(""))).source = "Fabrication Outputs".into();
             for f in o["files"].as_array().into_iter().flatten() {
                 self.messages.note(Sev::Info, Kind::Output, "", f.as_str().unwrap_or("").to_string()).source = "Fabrication Outputs".into();
             }
         }
-        self.transfer_warnings("Exported", "Fabrication Outputs", &v);
+        self.transfer_warnings("Exported", "Fabrication Outputs", v);
         self.messages.set_doc_from(from, &self.board_doc(board));
     }
 

@@ -112,6 +112,27 @@ fn interactive_route_through_points_and_a_via() {
     assert_clean(&s);
 }
 
+/// "width:" and "via_size:" stops size what comes after them only.
+#[test]
+fn interactive_route_changes_width_and_via_size_on_the_way() {
+    let mut s = session();
+    let first = s.run("pcb.route.interactive", json!({"from": "R1.1", "to_points": [["12mm", "10mm"], "width:0.4mm", "via_size:0.8mm/0.4mm", ["15mm", "10mm"], "via", "R2.1"], "corner": "45"})).unwrap();
+    assert_eq!(first["reached"], json!(true), "{first}");
+    let b = &s.project.boards[0];
+    for i in &b.items {
+        match &i.kind {
+            Kind::Track { a, b, width, .. } => assert_eq!(*width == mm(0.4), a.x.max(b.x) > mm(12.0), "{i:?}"),
+            Kind::Via(v) => assert_eq!((v.diameter, v.hole), (mm(0.8), mm(0.4))),
+            _ => {}
+        }
+    }
+    assert_clean(&s);
+    for (stop, want) in [("width:wide", "is not a track width"), ("via_size:0.3mm/0.6mm", "a smaller hole")] {
+        let e = s.run("pcb.route.interactive", json!({"from": "R1.1", "to_points": [stop, "R2.1"]})).unwrap_err().to_string();
+        assert!(e.contains(want), "{e}");
+    }
+}
+
 #[test]
 fn interactive_partial_keeps_what_fits() {
     let mut s = session();

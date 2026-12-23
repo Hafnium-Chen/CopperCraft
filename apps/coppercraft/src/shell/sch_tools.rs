@@ -445,7 +445,7 @@ impl Shell {
             self.st.tool = None;
             return false;
         };
-        if self.opts.resume() && matches!(click, Click::Left | Click::Double) {
+        if self.opts.paused {
             return true;
         }
         let at = self.sch_point(raw);
@@ -692,7 +692,7 @@ impl Shell {
             self.st.tool = None;
             return false;
         }
-        let raw = self.dev.cursor.or_else(|| resp.hover_pos().map(|s| xf.world(s)));
+        let raw = self.pointer(resp, &xf);
         if let Some(raw) = raw {
             let click = if resp.double_clicked() {
                 Some(Click::Double)
@@ -1346,8 +1346,9 @@ mod tests {
         assert_eq!(shell.st.pset_name, "USB 90R", "the Name field has the keyboard");
         let a = coppercraft_model::geom::pt(10 * MIL, 10 * MIL);
         shell.any_click(a, Click::Left, MIL);
-        assert!(!shell.opts.paused);
-        assert!(matches!(&shell.st.tool, Some(Tool::Draw { points, .. }) if points.is_empty()), "the resume click does not place a corner");
+        assert!(shell.opts.paused);
+        shell.resume_tool();
+        assert!(matches!(&shell.st.tool, Some(Tool::Draw { points, .. }) if points.is_empty()), "a click while paused does not place a corner");
         shell.any_click(a, Click::Left, MIL);
         assert!(matches!(&shell.st.tool, Some(Tool::Draw { points, .. }) if points.len() == 1));
     }
