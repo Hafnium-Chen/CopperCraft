@@ -43,21 +43,24 @@ pub fn placed(s: &Session, name: &str) -> Vec<(usize, String)> {
     v
 }
 
+/// Put every point of a footprint item through `f`, which only shifts.
+pub(super) fn shift_item(kind: &mut pcb::Kind, f: &dyn Fn(Point) -> Point) {
+    match kind {
+        pcb::Kind::Track { a, b, .. } | pcb::Kind::Fill { a, b, .. } => (*a, *b) = (f(*a), f(*b)),
+        pcb::Kind::Arc { arc, .. } => arc.centre = f(arc.centre),
+        pcb::Kind::Via(v) => v.at = f(v.at),
+        pcb::Kind::Pad(p) => p.at = f(p.at),
+        pcb::Kind::Text(t) => t.at = f(t.at),
+        pcb::Kind::Region { polygon, .. } => polygon.outline.iter_mut().chain(polygon.holes.iter_mut().flatten()).for_each(|p| *p = f(*p)),
+        pcb::Kind::Pour(p) => p.outline.iter_mut().for_each(|q| *q = f(*q)),
+        pcb::Kind::Dimension(d) => d.map(&f, 0.0),
+    }
+}
+
 /// Move every point of a footprint by `-o`, so `o` becomes its origin.
 fn shift(fp: &mut pcb::Footprint, o: Point) {
     let f = |p: Point| pt(p.x - o.x, p.y - o.y);
-    for item in &mut fp.items {
-        match &mut item.kind {
-            pcb::Kind::Track { a, b, .. } | pcb::Kind::Fill { a, b, .. } => (*a, *b) = (f(*a), f(*b)),
-            pcb::Kind::Arc { arc, .. } => arc.centre = f(arc.centre),
-            pcb::Kind::Via(v) => v.at = f(v.at),
-            pcb::Kind::Pad(p) => p.at = f(p.at),
-            pcb::Kind::Text(t) => t.at = f(t.at),
-            pcb::Kind::Region { polygon, .. } => polygon.outline.iter_mut().chain(polygon.holes.iter_mut().flatten()).for_each(|p| *p = f(*p)),
-            pcb::Kind::Pour(p) => p.outline.iter_mut().for_each(|q| *q = f(*q)),
-            pcb::Kind::Dimension(d) => d.map(&f, 0.0),
-        }
-    }
+    fp.items.iter_mut().for_each(|i| shift_item(&mut i.kind, &f));
     for b in &mut fp.bodies {
         b.outline.iter_mut().for_each(|p| *p = f(*p));
     }

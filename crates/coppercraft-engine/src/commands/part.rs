@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 pub fn all() -> Vec<&'static Command> {
     vec![
         &PART_NEW, &PART_OPEN, &PART_CLOSE, &PART_GET, &PART_SET, &PART_SAVE, &PART_PIN_ADD, &PART_PIN_SET, &PART_PINS_SET, &PART_PIN_REMOVE, &PART_SHAPE_ADD, &PART_SHAPE_REMOVE,
-        &PART_PAD_ADD, &PART_PAD_ARRAY, &PART_PAD_SET, &PART_PAD_REMOVE, &PART_GRAPHIC_ADD, &PART_ITEM_REMOVE, &PART_COURTYARD_FIT, &PART_FOOTPRINT_GENERATE, &PART_SYMBOL_FROM_PINS, &PART_COMPARE_LAND_PATTERN,
+        &PART_PAD_ADD, &PART_PAD_ARRAY, &PART_PAD_SET, &PART_PAD_REMOVE, &PART_GRAPHIC_ADD, &PART_COURTYARD_FIT, &PART_FOOTPRINT_GENERATE, &PART_SYMBOL_FROM_PINS, &PART_COMPARE_LAND_PATTERN,
         &PART_UNIT_ADD, &PART_UNIT_REMOVE, &PART_PARAM_SET, &PART_PARAM_REMOVE,
     ]
 }
@@ -51,7 +51,7 @@ pub(super) fn draw<'a>(s: &'a mut Session, id: &str) -> Result<&'a mut Part> {
 
 /// Run `f` on unit `unit` (from 1; 1 for an ordinary part) of an open part's symbol. `symbol` is
 /// kept equal to the first unit, as the .cclib format and placing expect.
-fn on_unit<T>(p: &mut Part, unit: Option<u32>, f: impl FnOnce(&mut sch::Symbol) -> Result<T>) -> Result<T> {
+pub(super) fn on_unit<T>(p: &mut Part, unit: Option<u32>, f: impl FnOnce(&mut sch::Symbol) -> Result<T>) -> Result<T> {
     let n = unit.unwrap_or(1);
     let count = p.unit_count();
     if n == 0 || n > count {
@@ -683,7 +683,7 @@ cmd!(PART_PIN_ADD, "part.pin.add", "Place Pin", "Add a pin to an open part's sym
         if p.pins().any(|q| q.number == number) {
             return Err(Error::Refused(format!("`{}` already has pin {number}; give another `number` or change that pin with part.pin.set", p.id)));
         }
-        let length = a.length.map_or(mm(5.08), |l| l.0);
+        let length = a.length.map_or(coppercraft_parts::pintable::PIN_LENGTH, |l| l.0);
         if length <= 0 {
             return Err(Error::Refused("a pin's `length` must be more than 0, such as \"200mil\"".into()));
         }
@@ -701,7 +701,7 @@ cmd!(PART_PIN_ADD, "part.pin.add", "Place Pin", "Add a pin to an open part's sym
     });
 
 /// The index of a pin in one unit. A table row supplies both its index and expected number.
-fn pin_row(symbol: &sch::Symbol, number: &str, index: Option<usize>) -> Option<usize> {
+pub(super) fn pin_row(symbol: &sch::Symbol, number: &str, index: Option<usize>) -> Option<usize> {
     match index {
         Some(index) => symbol.pins.get(index).filter(|pin| pin.number == number).map(|_| index),
         None => symbol.pins.iter().position(|pin| pin.number == number),
@@ -1163,20 +1163,6 @@ cmd!(PART_GRAPHIC_ADD, "part.graphic.add", "Place Footprint Graphic", "Draw on a
         Ok(json!({"ids": ids}))
     });
 
-cmd!(PART_ITEM_REMOVE, "part.item.remove", "Delete Footprint Item", "Remove footprint items (pads, silk, courtyard lines, text) by their `ids` (part.get lists them).", edits: true,
-    example: json!({"part": "RES-0603-WIDE", "ids": [3]}),
-    run: |s, v| {
-        #[derive(Deserialize)]
-        struct A { part: String, ids: Vec<u64> }
-        let a: A = params("part.item.remove", v)?;
-        let p = edit(s, &a.part)?;
-        if let Some(bad) = a.ids.iter().find(|id| !p.footprint.items.iter().any(|i| i.id.0 == **id)) {
-            return Err(Error::Refused(format!("`{}` has no footprint item {bad} (part.get lists them)", p.id)));
-        }
-        p.footprint.items.retain(|i| !a.ids.contains(&i.id.0));
-        Ok(json!({"items": p.footprint.items.len()}))
-    });
-
 cmd!(PART_COURTYARD_FIT, "part.courtyard.fit", "Fit Courtyard", "Replace an open part's courtyard with a rectangle around its pads and silk, plus `margin` (default 0.25 mm, the IPC nominal), and keep the silk off the pads.", edits: true,
     example: json!({"part": "RES-0603-WIDE"}),
     run: |s, v| {
@@ -1226,7 +1212,7 @@ cmd!(PART_FOOTPRINT_GENERATE, "part.footprint.generate", "Footprint Wizard", "Re
         Ok(out)
     });
 
-cmd!(PART_SYMBOL_FROM_PINS, "part.symbol.from_pins", "Symbol From Pin Table", "Replace an open part's symbol with a box laid out from its pin table, at the usual size (300 mil pins on the 100 mil grid): supply pins on top, ground pins (GND, VSS, V-) at the bottom, inputs on the left, outputs on the right, the rest filling the shorter side. Each side is grouped by type (inputs, outputs, open collector and tristate, bidirectional, passive) with an empty pitch between groups, in table order within a group. Give `pins` as [{number, name, type, side}] (type in, out, bidir, power, passive, open_collector, hiz; side left, right, top or bottom overrides the layout), or `table` as CSV or TSV pasted from a datasheet or spreadsheet, one pin a line: number, name, type, side (a header row and quotes are fine). If the footprint already has pads, `warning` names pins with no pad and pads with no pin.", edits: true,
+cmd!(PART_SYMBOL_FROM_PINS, "part.symbol.from_pins", "Symbol From Pin Table", "Replace an open part's symbol with a box laid out from its pin table, at the usual size (200 mil pins on the 100 mil grid): supply pins on top, ground pins (GND, VSS, V-) at the bottom, inputs on the left, outputs on the right, the rest filling the shorter side. Each side is grouped by type (inputs, outputs, open collector and tristate, bidirectional, passive) with an empty pitch between groups, in table order within a group. Give `pins` as [{number, name, type, side}] (type in, out, bidir, power, passive, open_collector, hiz; side left, right, top or bottom overrides the layout), or `table` as CSV or TSV pasted from a datasheet or spreadsheet, one pin a line: number, name, type, side (a header row and quotes are fine). If the footprint already has pads, `warning` names pins with no pad and pads with no pin.", edits: true,
     example: json!({"part": "RES-0603-WIDE", "pins": [{"number": "1", "name": "OUT", "type": "out"}, {"number": "2", "name": "V-", "type": "power"}, {"number": "3", "name": "IN+", "type": "in"}, {"number": "4", "name": "IN-", "type": "in"}, {"number": "5", "name": "V+", "type": "power"}]}),
     run: |s, v| {
         #[derive(Deserialize)]

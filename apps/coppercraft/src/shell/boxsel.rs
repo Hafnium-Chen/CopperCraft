@@ -20,18 +20,18 @@ pub enum How {
 
 /// The box being dragged: where it started, how it combines, and what it would select now.
 #[derive(Clone, Debug)]
-pub struct BoxSel {
+pub struct BoxSel<T = Sel> {
     pub start: Point,
     pub how: How,
     /// The view is mirrored left to right (board seen from the bottom), so screen left is world right.
     pub mirrored: bool,
     /// The live result and the corner it was worked out for.
-    pub live: Vec<Sel>,
+    pub live: Vec<T>,
     last: Option<Point>,
 }
 
-impl BoxSel {
-    pub fn new(start: Point, shift: bool, ctrl: bool) -> BoxSel {
+impl<T> BoxSel<T> {
+    pub fn new(start: Point, shift: bool, ctrl: bool) -> Self {
         let how = if ctrl { How::Toggle } else if shift { How::Add } else { How::Replace };
         BoxSel { start, how, mirrored: false, live: vec![], last: None }
     }
@@ -40,14 +40,29 @@ impl BoxSel {
     pub fn window(&self, cur: Point) -> bool {
         (cur.x >= self.start.x) != self.mirrored
     }
+
+    /// Each frame while the box is out: work out the live result when the corner moves, and draw.
+    pub fn frame(&mut self, p: &egui::Painter, xf: &view::Xf, cur: Point, result: impl FnOnce(&Self) -> Vec<T>) {
+        self.mirrored = xf.p(pt(1_000_000, 0)).x < xf.p(Point::ZERO).x;
+        if self.last != Some(cur) {
+            self.live = result(self);
+            self.last = Some(cur);
+        }
+        draw(p, xf, self.start, cur, self.window(cur));
+    }
+
+    /// The live result, once there is one.
+    pub fn shown(&self) -> Option<&[T]> {
+        self.last.is_some().then_some(&self.live[..])
+    }
 }
 
 /// The selection after a box: `hits` replace, add to or toggle against `base`.
-pub fn combine(base: &[Sel], hits: Vec<Sel>, how: How) -> Vec<Sel> {
+pub fn combine<T: Clone + PartialEq>(base: &[T], hits: Vec<T>, how: How) -> Vec<T> {
     match how {
         How::Replace => hits,
-        How::Add => base.iter().copied().chain(hits.into_iter().filter(|h| !base.contains(h))).collect(),
-        How::Toggle => base.iter().copied().filter(|s| !hits.contains(s)).chain(hits.iter().copied().filter(|h| !base.contains(h))).collect(),
+        How::Add => base.iter().cloned().chain(hits.into_iter().filter(|h| !base.contains(h))).collect(),
+        How::Toggle => base.iter().filter(|s| !hits.contains(s)).cloned().chain(hits.iter().filter(|h| !base.contains(h)).cloned()).collect(),
     }
 }
 
@@ -163,19 +178,13 @@ impl Shell {
         } else {
             vec![]
         };
-        let base = if b.how == How::Replace { &[][..] } else { &self.session.selection[..] };
-        combine(base, hits, b.how)
+        combine(&self.session.selection, hits, b.how)
     }
 
-    /// Each frame while the box is out: work out the live result when the corner moves, and draw.
+    /// Each frame while the box is out.
     pub(super) fn box_frame(&mut self, p: &egui::Painter, xf: &view::Xf, cur: Point) {
         let Some(mut b) = self.opts.boxsel.take() else { return };
-        b.mirrored = xf.p(pt(1_000_000, 0)).x < xf.p(Point::ZERO).x;
-        if b.last != Some(cur) {
-            b.live = self.box_result(&b, cur);
-            b.last = Some(cur);
-        }
-        draw(p, xf, b.start, cur, b.window(cur));
+        b.frame(p, xf, cur, |b| self.box_result(b, cur));
         self.opts.boxsel = Some(b);
     }
 
@@ -187,7 +196,7 @@ impl Shell {
 
     /// The live result, outlined as the selection would be while the box is out.
     pub(super) fn box_live(&self) -> Option<&[Sel]> {
-        self.opts.boxsel.as_ref().filter(|b| b.last.is_some()).map(|b| &b.live[..])
+        self.opts.boxsel.as_ref()?.shown()
     }
 }
 

@@ -158,23 +158,23 @@ for j, d, (p, n), y in ports:
 for k, pair in enumerate([UP] + DN):
     for i, name in enumerate(pair):
         y = UY + 1100 - 200 * k - 100 * i
-        wire((UX - 800, y), (UX - 1000, y))
+        wire((UX - 700, y), (UX - 1000, y))
         label(name, UX - 1000, y, 180)
 cmd("sch.place.directives.blanket", sheet=0, a=pos(UX - 2000, UY + 1900), b=pos(UX - 850, UY + 100),
     name="USB 90R", **{"class": "USB90", "differential_pairs": True, "impedance": "90R diff"})
 # The six supply pins on top share one rail and one port.
 for x in (-200, -100, 0, 100, 200, 300):
-    wire((UX + x, UY + 1700), (UX + x, UY + 1900))
+    wire((UX + x, UY + 1600), (UX + x, UY + 1900))
 rail(UY + 1900, *[UX + x for x in (-200, -100, 0, 100, 200, 300, 500)])
 power("+3V3", UX + 500, UY + 1900)
-wire((UX, UY - 1600), (UX, UY - 1800))
+wire((UX, UY - 1500), (UX, UY - 1800))
 gnd(UX, UY - 1800)
 # Right pins: a short stub to the name of the circuit drawn further right.
 for dy, name in ((1100, "XI"), (1000, "RESET_N"), (900, "VBUS_DET"), (700, "CFG_SEL0"), (100, "XO"), (-500, "NON_REM1"),
                  (-600, "HS_IND"), (-700, "SUSP_IND"), (-900, "CRFILT"), (-1000, "PLLFILT"), (-1100, "RBIAS")):
-    wire((UX + 800, UY + dy), (UX + 1000, UY + dy))
+    wire((UX + 700, UY + dy), (UX + 1000, UY + dy))
     label(name, UX + 1000, UY + dy)
-wire((UX + 800, UY + 800), (10000, UY + 800))  # TEST, to the ground of the reset capacitor
+wire((UX + 700, UY + 800), (10000, UY + 800))  # TEST, to the ground of the reset capacitor
 for n in ("13", "17", "19", "21", "12", "16", "18", "20"):
     noerc("U1", n)  # over-current inputs (internal pull-ups) and port power outputs: no power switches on this test board
 

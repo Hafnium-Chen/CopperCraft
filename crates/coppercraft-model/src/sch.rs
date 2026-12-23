@@ -1398,10 +1398,12 @@ pub fn has_body(symbol: &Symbol) -> bool {
 /// The label for `pin` placed with `pl`, or None when the name adds nothing (empty, the same as
 /// the number) or the symbol has no body to put it in.
 pub fn pin_label(symbol: &Symbol, pin: &Pin, pl: &crate::geom::Placement) -> Option<PinLabel> {
+    pin_name_label(pin, pl).filter(|_| has_body(symbol))
+}
+
+/// [`pin_label`] whether or not the symbol has a body yet, as the symbol editor shows it.
+pub fn pin_name_label(pin: &Pin, pl: &crate::geom::Placement) -> Option<PinLabel> {
     if pin.hidden || pin.hide_name || pin.name.is_empty() || (pin.name == pin.number && !pin.hide_number) || pin.name == "~" || pin.name == "*" {
-        return None;
-    }
-    if !has_body(symbol) {
         return None;
     }
     let (body, hot) = (pl.apply(pin.at), pl.apply(pin.hot()));
@@ -1487,8 +1489,10 @@ mod pin_label_tests {
         let l = pin_label(&s, &pin, &crate::geom::Placement::default()).expect("op-amp triangle of lines is a body");
         assert_eq!(l.text, "IN+");
         assert!(l.at.x > pin.at.x, "inside the body");
-        // An open pair of lines is not a body, nor is a small filled arrow.
+        // An open pair of lines is not a body, nor is a small filled arrow. The symbol editor
+        // shows the name all the same.
         s.shapes.pop();
+        assert_eq!(pin_name_label(&pin, &crate::geom::Placement::default()), Some(l));
         assert!(pin_label(&s, &pin, &crate::geom::Placement::default()).is_none());
         s.shapes = vec![Shape::Polygon { points: vec![mil(0, 0), mil(40, 20), mil(0, 40)], width: 0, filled: true }];
         assert!(!has_body(&s));
@@ -1498,6 +1502,7 @@ mod pin_label_tests {
         // A pin whose name Altium keeps off the page gets no label.
         s.shapes = vec![line(mil(-200, 300), mil(-200, -300)), line(mil(-200, -300), mil(300, 0)), line(mil(300, 0), mil(-200, 300))];
         let quiet = Pin { hide_name: true, ..pin.clone() };
+        assert!(pin_name_label(&quiet, &crate::geom::Placement::default()).is_none());
         assert!(pin_label(&s, &quiet, &crate::geom::Placement::default()).is_none());
     }
 }

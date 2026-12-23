@@ -462,7 +462,7 @@ impl Shell {
         self.st.hierarchy_parents.clear();
         self.st.menu = None;
         self.st.selected_entry = None;
-        self.pn.pe.sel = None;
+        self.pn.pe.sel.clear();
         self.messages.clear(msgs::Dest::Messages);
         self.msg_view.sel = None;
         self.check_reports.clear();

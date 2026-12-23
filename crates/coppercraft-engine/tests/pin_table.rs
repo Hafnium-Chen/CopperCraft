@@ -1,5 +1,5 @@
 //! The pin table symbol generator end to end: a spreadsheet CSV pasted into
-//! `part.symbol.from_pins` gives an Altium-sized symbol grouped by side and type, which undo
+//! `part.symbol.from_pins` gives a symbol with 200 mil pins, grouped by side and type, which undo
 //! takes back, with every pin on the 100 mil grid.
 
 use serde_json::json;
@@ -23,7 +23,7 @@ const TABLE: &str = "Pin,Name,Type,Side
 ";
 
 #[test]
-fn a_pasted_csv_makes_a_grouped_altium_sized_symbol() {
+fn a_pasted_csv_makes_a_grouped_symbol_with_200_mil_pins() {
     let mut s = coppercraft_engine::session();
     s.run("project.new", json!({"name": "Pins"})).unwrap();
     s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
@@ -39,7 +39,7 @@ fn a_pasted_csv_makes_a_grouped_altium_sized_symbol() {
     let got = s.run("part.get", json!({"part": "MCU11"})).unwrap();
     let pins = got["symbol"]["pins"].as_array().expect("part.get lists the symbol's pins");
     let pin = |n: &str| pins.iter().find(|p| p["number"] == n).unwrap_or_else(|| panic!("pin {n} in {got}"));
-    assert!(pins.iter().all(|p| p["length"].as_i64() == Some(300 * MIL)), "Altium's 300 mil pins");
+    assert!(pins.iter().all(|p| p["length"].as_i64() == Some(200 * MIL)), "200 mil pins");
     assert!(pins.iter().all(|p| p["at"]["x"].as_i64().unwrap() % (100 * MIL) == 0 && p["at"]["y"].as_i64().unwrap() % (100 * MIL) == 0), "on the 100 mil grid");
     assert_eq!(pin("3")["name"], "NRST", "quotes are stripped");
     assert_eq!(pin("1")["electrical"], "power");
