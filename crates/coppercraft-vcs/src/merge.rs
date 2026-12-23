@@ -246,7 +246,7 @@ fn with_members(line: &str, to: impl Fn(u64) -> Option<u64>) -> String {
 
 /// Sheets and boards both sides added at one path are one file: they meet in one line, whatever
 /// ids they were given.
-fn by_path(o: &[(Key, String)], a: &[(Key, String)], b: &mut Vec<(Key, String)>) {
+fn by_path(o: &[(Key, String)], a: &[(Key, String)], b: &mut [(Key, String)]) {
     let path = |k: &Key, l: &str| match k {
         Key::Id(kind, _) if ids_of(kind) == Some(1) => serde_json::from_str::<serde_json::Value>(l).ok()?[kind]["path"].as_str().map(|p| (kind.clone(), p.to_string())),
         _ => None,
