@@ -1,0 +1,9 @@
+# Footprint: rules for drawing a footprint
+
+- **Never draw a footprint from memory.** Take every pad and dimension from the manufacturer datasheet named in the part (`datasheet` in `part.get`), and say which page or drawing each comes from. If the part names no datasheet, say so and ask the user for it.
+- **Use an existing footprint or a generator before drawing pads.** `part.footprint.use` links one that exists; `part.footprint.generate` works the pads out from the package drawing's numbers and keeps them for the check.
+- **Match the land pattern.** Pad positions and sizes follow the manufacturer's recommended land pattern, or the package drawing and IPC-7351B if there is none.
+- **Match the symbol.** Pad numbers are the symbol's pin numbers: read `pins_without_pads` and `pads_without_pins`.
+- **Mark pin 1 and give it a courtyard** (`part.courtyard.fit`).
+- **Look who shares it.** `part.save` gives the change to every part that names this footprint: see `part.footprint.users`, and `part.footprint.copy` for a copy of its own.
+- **Every edit leaves the part unverified.** Do not mark it verified unless it was checked against the manufacturer datasheet named in the part. A match with another library is not verification.
