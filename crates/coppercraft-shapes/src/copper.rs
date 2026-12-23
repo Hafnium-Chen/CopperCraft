@@ -1,20 +1,13 @@
 use crate::Place;
 use coppercraft_geom::Point;
 use coppercraft_model::Id;
-use coppercraft_model::pcb::{Board, Layer, Pad, PadShape, StackKind, Via};
+use coppercraft_model::copper;
+use coppercraft_model::pcb::{Board, Layer, Pad, PadShape, Via};
 use std::collections::HashMap;
 
 /// A board's copper layers, top to bottom. A layer's place in the list is its position.
 #[derive(Debug, Clone)]
 pub struct Copper(pub Vec<Layer>);
-
-/// [`Copper::pos`] for a plain list of a board's copper layers.
-pub fn layer_pos(layers: &[Layer], l: Layer) -> Option<usize> {
-    layers.iter().position(|x| *x == l).or(match l {
-        Layer::Copper(i) if (i as usize) < layers.len() => Some(i as usize),
-        _ => None,
-    })
-}
 
 /// What a pad has at one copper position.
 pub struct PadOn {
@@ -29,8 +22,7 @@ pub struct PadOn {
 
 impl Copper {
     pub fn of(board: &Board) -> Copper {
-        let layers: Vec<Layer> = board.stack.layers.iter().filter(|l| matches!(l.kind, StackKind::Signal | StackKind::Plane)).filter_map(|l| l.layer).collect();
-        Copper(if layers.is_empty() { vec![Layer::Copper(0), Layer::Copper(1)] } else { layers })
+        Copper(copper::layers(board))
     }
 
     /// How many copper layers there are, never 0.
@@ -41,7 +33,7 @@ impl Copper {
     /// The position of `l`: where the stack lists it, else by its number (a stack that lists an
     /// internal plane as `Plane` still has copper layer `i` in position `i`).
     pub fn pos(&self, l: Layer) -> Option<usize> {
-        layer_pos(&self.0, l)
+        copper::position(&self.0, l)
     }
 
     /// The position an object at `pos` lands on: on a bottom-side part, counted from the bottom.
@@ -52,21 +44,7 @@ impl Copper {
     /// The name rule scopes know layer `l` by (`OnLayer('Top Layer')`), for an object on a
     /// bottom-side part when `mirror`: none when `l` is not copper.
     pub fn name(&self, l: Layer, mirror: bool) -> Option<String> {
-        match l {
-            Layer::MultiLayer => Some("MultiLayer".into()),
-            Layer::Copper(_) => {
-                let p = *self.targets(l, mirror).first()?;
-                Some(if p == 0 {
-                    "Top Layer".into()
-                } else if p + 1 == self.count() {
-                    "Bottom Layer".into()
-                } else {
-                    format!("Mid-Layer {p}")
-                })
-            }
-            Layer::Plane(i) => Some(format!("Internal Plane {i}")),
-            _ => None,
-        }
+        copper::name(&self.0, l, mirror)
     }
 
     /// The positions an object on layer `l` lands on: none when `l` is not copper.

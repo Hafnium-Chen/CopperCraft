@@ -8,6 +8,7 @@ mod connect;
 mod fab;
 mod geom;
 mod hispeed;
+mod material;
 mod mfg;
 pub mod names;
 mod rats;
@@ -442,41 +443,6 @@ pub fn check_rules(board: &Board, rules: &[Rule]) -> Vec<Violation> {
     cx.hispeed(board);
     names::rewrite(board, &mut cx.out);
     cx.out
-}
-
-/// The board outline and cutouts as straight segments.
-fn edge_segs(board: &Board) -> Vec<(Point, Point)> {
-    let mut segs: Vec<(Point, Point)> = vec![];
-    for e in board.outline.iter().chain(board.cutouts.iter().flatten()) {
-        match e {
-            Edge::Line { a, b } => segs.push((*a, *b)),
-            Edge::Arc { arc } => segs.extend(arc.flatten(2000).windows(2).map(|w| (w[0], w[1]))),
-        }
-    }
-    // Board cutout regions, placed in the editor or held by a footprint, are edges too.
-    for o in shapes::cutouts(board) {
-        segs.extend((0..o.len()).map(|k| (o[k], o[(k + 1) % o.len()])));
-    }
-    segs
-}
-
-/// Whether the edge pieces make closed loops: wherever one ends, another starts (within 10 um,
-/// as a flattened arc's ends are rounded). An outline with a gap has no inside to test against.
-fn closed(segs: &[(Point, Point)]) -> bool {
-    let mut ends: HashMap<Point, usize> = HashMap::new();
-    for (a, b) in segs.iter().filter(|(a, b)| a != b) {
-        *ends.entry(*a).or_default() += 1;
-        *ends.entry(*b).or_default() += 1;
-    }
-    let loose: Vec<Point> = ends.iter().filter(|(_, n)| !n.is_multiple_of(2)).map(|(p, _)| *p).collect();
-    !ends.is_empty() && loose.iter().all(|p| loose.iter().any(|q| q != p && q.distance(*p) <= 10_000.0))
-}
-
-/// Whether `p` is on board material: inside the outline and in no cutout. A ray from `p` crosses
-/// the edges of closed loops an odd number of times, whatever order the pieces are kept in.
-fn on_board(segs: &[(Point, Point)], p: Point) -> bool {
-    let crosses = |(a, b): &&(Point, Point)| (a.y > p.y) != (b.y > p.y) && (p.x as f64) < a.x as f64 + (p.y - a.y) as f64 * (b.x - a.x) as f64 / (b.y - a.y) as f64;
-    segs.iter().filter(crosses).count() % 2 == 1
 }
 
 /// A pad's shape, drawn from inside: see [`Corners`].
@@ -930,12 +896,13 @@ impl<'a> Ctx<'a> {
 
     /// Copper too close to the board edge or a cutout, or off the board altogether.
     fn edges(&mut self, board: &Board) {
-        let segs = edge_segs(board);
+        let material = material::Material::of(board);
+        let segs = material.edges();
         if segs.is_empty() {
             return;
         }
         let edge: Vec<Geo> = segs.iter().map(|(a, b)| Geo::capsule(*a, *b, 0)).collect();
-        let closed = closed(&segs);
+        let off = material.off();
         let mut seen: HashSet<ItemRef> = HashSet::new();
         let mut found = vec![];
         for o in &self.objs {
@@ -959,7 +926,7 @@ impl<'a> Ctx<'a> {
                 seen.insert(o.key.clone());
                 let message = format!("{}: {} is {:.3} mm from the board edge", label(rule, &mm_str(limit)), o.key, to_mm(d.max(0.0).round() as Coord));
                 found.push(Violation { kind: Kind::EdgeClearance, message, at, items: vec![o.key.clone()] });
-            } else if let Some(&(at, _)) = o.geo.segs.first().filter(|(p, _)| closed && !on_board(&segs, *p)) {
+            } else if let Some(&(at, _)) = o.geo.segs.first().filter(|(p, _)| off(*p)) {
                 // Clear of every edge, so wholly on one side of them: one point tells which.
                 seen.insert(o.key.clone());
                 let message = format!("{}: {} is off the board (outside the outline or inside a cutout); move it onto the board or delete it", label(rule, &mm_str(limit)), o.key);

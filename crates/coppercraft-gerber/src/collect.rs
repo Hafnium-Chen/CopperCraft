@@ -3,9 +3,10 @@
 use crate::Options;
 use crate::gbr::{Ap, Attr, Prim};
 use coppercraft_geom::{Coord, Point, Polygon, pt};
+use coppercraft_model::expansion::Expansions;
 use coppercraft_model::outline::oriented_box;
 use coppercraft_model::pcb::*;
-use coppercraft_shapes::{Copper, Corners, Drill, Expansions, Place, Removed, Shape, corner_radius, covers, font, octagon, rounded_rect, slot_length, span_name};
+use coppercraft_shapes::{Copper, Corners, Drill, Place, Removed, Shape, corner_radius, covers, font, octagon, rounded_rect, slot_length, span_name};
 
 pub struct Collected {
     /// Copper primitives with their X2 attributes (aperture function, net, pad, component).

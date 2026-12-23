@@ -354,7 +354,7 @@ every copper neck as Altium does (also on repour). `info` in the result lists no
     trap a fab may over-etch: reroute the corner as two 45-degree bends.
     `edge_clearance` (BoardOutlineClearance) is copper too near the board edge or a cutout, and also copper that is
     off the board altogether, wholly outside the outline or inside a cutout (`... is off the board`): move it onto the
-    board or delete it. Off-board copper is only judged against a closed outline.
+    board or delete it. An outline or cutout with a gap in it has no inside, so nothing is judged against it.
     `unchecked_scope` is also given for an enabled rule whose scope uses something CopperCraft cannot evaluate (an
     Altium function or property it does not have such as `IsBGA`, `InPadClass` or `InRoom`, or a scope that does not
     parse): that part counts as false, so the rule may match nothing, or with `not` everything. Rewrite the scope with

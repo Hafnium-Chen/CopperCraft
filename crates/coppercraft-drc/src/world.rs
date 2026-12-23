@@ -88,7 +88,7 @@ impl World {
         let cx = Ctx::flatten(board, &[]);
         let objs = cx.objs.into_iter().map(|o| Copper { layer: o.layer, net: o.net, key: o.key, is_pad: o.is_pad, info: o.info, shape: o.geo }).collect();
         let keepouts = keepouts(board, &cx.copper.0);
-        World { layers: cx.copper.0, objs, infos: cx.infos, rules: effective_rules(board), edges: edge_segs(board), keepouts, stack: board.stack.clone(), impedance: board.impedance.clone() }
+        World { layers: cx.copper.0, objs, infos: cx.infos, rules: effective_rules(board), edges: crate::material::Material::of(board).edges(), keepouts, stack: board.stack.clone(), impedance: board.impedance.clone() }
     }
 
     /// Position of a copper layer in the stack (top is 0).

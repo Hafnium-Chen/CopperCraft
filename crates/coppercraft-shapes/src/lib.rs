@@ -4,7 +4,6 @@
 //! step: apertures, polygons with a tolerance, or pixels.
 
 mod copper;
-mod expansion;
 pub mod font;
 mod hole;
 mod pad;
@@ -15,8 +14,8 @@ pub mod table;
 mod tests;
 pub mod ttf;
 
-pub use copper::{Copper, PadOn, Removed, layer_pos};
-pub use expansion::Expansions;
+pub use copper::{Copper, PadOn, Removed};
+pub use coppercraft_model::copper::position as layer_pos;
 pub use hole::{Drill, covers, drills, hole_ends, slot_length, span_name};
 pub use pad::{Corners, PadOutline, corner_radius, octagon, pad_outline, pad_ring, rounded_rect};
 pub use place::Place;

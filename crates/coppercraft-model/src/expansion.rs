@@ -1,13 +1,13 @@
 //! The solder mask and paste expansion each pad gets: its own, else the one its rule gives it.
 
-use crate::Copper;
-use coppercraft_model::pcb::{Board, Component, Expansion, Item, Kind, Pad, Rule, RuleKind};
-use coppercraft_model::rules::{ObjectInfo, ObjectKind, of_kind};
+use crate::copper;
+use crate::pcb::{Board, Component, Expansion, Item, Kind, Layer, Pad, Rule, RuleKind};
+use crate::rules::{ObjectInfo, ObjectKind, of_kind};
 
 /// A board's enabled SolderMaskExpansion and PasteMaskExpansion rules, best priority first.
 pub struct Expansions<'a> {
     board: &'a Board,
-    copper: Copper,
+    layers: Vec<Layer>,
     mask: Vec<&'a Rule>,
     paste: Vec<&'a Rule>,
 }
@@ -59,7 +59,7 @@ impl ObjectInfo for PadScope<'_> {
 
 impl<'a> Expansions<'a> {
     pub fn of(board: &'a Board) -> Expansions<'a> {
-        Expansions { board, copper: Copper::of(board), mask: of_kind(&board.rules, &RuleKind::SolderMaskExpansion), paste: of_kind(&board.rules, &RuleKind::PasteMaskExpansion) }
+        Expansions { board, layers: copper::layers(board), mask: of_kind(&board.rules, &RuleKind::SolderMaskExpansion), paste: of_kind(&board.rules, &RuleKind::PasteMaskExpansion) }
     }
 
     /// The expansions of the pad `item` is, in `part` or free on the board: the pad's own, else
@@ -81,7 +81,28 @@ impl<'a> Expansions<'a> {
     fn scope<'p>(&'p self, item: &Item, pad: &'p Pad, part: Option<&'p Component>) -> PadScope<'p> {
         let net = pad.net.or(item.net).and_then(|n| self.board.net_name(n));
         let classes = net.map_or_else(Vec::new, |n| self.board.classes.iter().filter(|c| c.nets.iter().any(|x| x == n)).map(|c| c.name.clone()).collect());
-        let layer = self.copper.name(pad.layer, part.is_some_and(|c| c.placement.mirror));
+        let layer = copper::name(&self.layers, pad.layer, part.is_some_and(|c| c.placement.mirror));
         PadScope { pad, part, net, classes, pad_classes: ["All Pads".to_string()], layer }
     }
+}
+
+/// `board` with each pad carrying the expansions its rules give it, for a use that keeps the pads
+/// but not the rules or the parts they name.
+pub fn applied(board: &Board) -> Board {
+    let expansions = Expansions::of(board);
+    let set = |item: &mut Item, e: Expansion| {
+        if let Kind::Pad(p) = &mut item.kind {
+            p.expansion = e;
+        }
+    };
+    let mut out = board.clone();
+    for (to, from) in out.items.iter_mut().zip(&board.items).filter(|(_, i)| matches!(i.kind, Kind::Pad(_))) {
+        set(to, expansions.of_pad(from, None));
+    }
+    for (to, from) in out.components.iter_mut().zip(&board.components) {
+        for (to, item) in to.footprint.items.iter_mut().zip(&from.footprint.items) {
+            set(to, expansions.of_pad(item, Some(from)));
+        }
+    }
+    out
 }

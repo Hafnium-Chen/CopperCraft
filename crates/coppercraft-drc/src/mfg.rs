@@ -86,7 +86,7 @@ impl Ctx<'_> {
     /// The silk and solder mask shapes of both sides, as the Gerbers draw them: pad openings
     /// grow by the pad's mask expansion (else its SolderMaskExpansion rule's), vias are tented.
     fn outer(&self, board: &Board) -> Outer {
-        let expansions = shapes::Expansions::of(board);
+        let expansions = coppercraft_model::expansion::Expansions::of(board);
         let mut out = Outer::default();
         let mut groups = 1;
         let mut visit = |cx: &Self, item: &Item, xf: Place, comp: Option<&Component>, outline: usize| {
