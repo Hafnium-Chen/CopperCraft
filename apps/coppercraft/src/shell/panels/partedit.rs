@@ -4,11 +4,13 @@
 //! or boards by index finds them. Every change runs a `part.*` command.
 
 mod pad;
+mod pick;
 mod pins;
 
 use super::super::{Doc, DocKind, Shell, grid};
 use super::library::{footprint_extent, symbol_extent};
 use super::with_unit;
+use pick::{hit, mark, sym_text};
 use crate::view;
 use coppercraft_model::geom::{Arc, Coord, Placement, Point, pt};
 use coppercraft_model::{pcb, sch};
@@ -246,14 +248,6 @@ fn mil_num(c: Coord) -> String {
     format!("{}", (c as f64 / MIL as f64 * 1e4).round() / 1e4)
 }
 
-/// Distance from `q` to the segment ab.
-fn seg_dist(q: Point, a: Point, b: Point) -> f64 {
-    let (dx, dy) = ((b.x - a.x) as f64, (b.y - a.y) as f64);
-    let len2 = dx * dx + dy * dy;
-    let t = if len2 == 0.0 { 0.0 } else { (((q.x - a.x) as f64 * dx + (q.y - a.y) as f64 * dy) / len2).clamp(0.0, 1.0) };
-    ((q.x as f64 - a.x as f64 - t * dx).powi(2) + (q.y as f64 - a.y as f64 - t * dy).powi(2)).sqrt()
-}
-
 /// Unit `unit` (from 1) of a part's symbol: the one symbol of an ordinary part.
 fn unit_symbol(part: &coppercraft_parts::Part, unit: u32) -> &sch::Symbol {
     part.units.get(unit.max(1) as usize - 1).unwrap_or(&part.symbol)
@@ -265,50 +259,6 @@ const PIN_TYPES: [&str; 9] = ["in", "out", "bidir", "power", "power_out", "passi
 /// A unit's letter, as in U1A: 1 is A.
 fn unit_letter(unit: u32) -> char {
     (b'A' + (unit.clamp(1, 26) - 1) as u8) as char
-}
-
-/// The pin, shape, pad or footprint item under `q` (within `tol`), pins and pads first.
-fn pick(part: &coppercraft_parts::Part, symbol: bool, q: Point, tol: Coord, unit: u32) -> Option<PeSel> {
-    let tol = tol as f64;
-    if symbol {
-        let sym = unit_symbol(part, unit);
-        if let Some(index) = sym.pins.iter().position(|p| seg_dist(q, p.at, p.hot()) <= tol) {
-            return Some(PeSel::Pin { part: part.id.clone(), unit, index, number: sym.pins[index].number.clone() });
-        }
-        return sym.shapes.iter().position(|s| match s {
-            sch::Shape::Line { a, b, .. } => seg_dist(q, *a, *b) <= tol,
-            sch::Shape::Rect { a, b, .. } | sch::Shape::RoundRect { a, b, .. } => {
-                let c = [*a, pt(b.x, a.y), *b, pt(a.x, b.y)];
-                (0..4).any(|k| seg_dist(q, c[k], c[(k + 1) % 4]) <= tol)
-            }
-            sch::Shape::Arc { arc, .. } => (((q.x - arc.centre.x) as f64).hypot((q.y - arc.centre.y) as f64) - arc.radius as f64).abs() <= tol,
-            sch::Shape::Polyline { points, .. } => points.windows(2).any(|w| seg_dist(q, w[0], w[1]) <= tol),
-            sch::Shape::Polygon { points, .. } => (0..points.len()).any(|k| seg_dist(q, points[k], points[(k + 1) % points.len()]) <= tol),
-            sch::Shape::Bezier { points, .. } => sch::bezier(points).windows(2).any(|w| seg_dist(q, w[0], w[1]) <= tol),
-            sch::Shape::Ellipse { centre, radius, .. } => {
-                // Near the outline: the point's distance in radii from the centre is about 1.
-                let (dx, dy) = ((q.x - centre.x) as f64, (q.y - centre.y) as f64);
-                let k = (dx / radius.x.max(1) as f64).hypot(dy / radius.y.max(1) as f64);
-                (k - 1.0).abs() * (radius.x.min(radius.y).max(1) as f64) <= tol
-            }
-            sch::Shape::Text(t) => seg_dist(q, t.at, t.at) <= tol.max(t.size as f64),
-        }).map(PeSel::Shape);
-    }
-    for i in &part.footprint.items {
-        if let pcb::Kind::Pad(p) = &i.kind
-            && coppercraft_parts::tidy::pad_rect(p).inflate(tol as Coord).contains(q)
-        {
-            return Some(PeSel::Pad(p.name.clone()));
-        }
-    }
-    part.footprint.items.iter().find(|i| match &i.kind {
-        pcb::Kind::Track { a, b, width, .. } => seg_dist(q, *a, *b) <= tol + *width as f64 / 2.0,
-        pcb::Kind::Arc { arc, .. } => (((q.x - arc.centre.x) as f64).hypot((q.y - arc.centre.y) as f64) - arc.radius as f64).abs() <= tol,
-        pcb::Kind::Text(t) => seg_dist(q, t.at, t.at) <= tol * 3.0,
-        pcb::Kind::Fill { a, b, angle, .. } => view::inside(&coppercraft_model::outline::fill_ring(*a, *b, *angle), q),
-        pcb::Kind::Region { polygon, .. } => polygon.contains(q),
-        _ => false,
-    }).map(|i| PeSel::Item(i.id.0))
 }
 
 impl Shell {
@@ -604,7 +554,7 @@ impl Shell {
         let at = snap(raw, if symbol { 50 * MIL } else { 50_000 });
         let st = &mut self.pn.pe;
         match st.tool {
-            PeTool::Select => st.sel = pick(&part, symbol, raw, tol, st.unit),
+            PeTool::Select => st.sel = hit(&part, symbol, raw, tol, st.unit).map(|h| h.sel),
             PeTool::Pin => {
                 let p = json!({"at": [mils(at.x), mils(at.y)], "angle": st.pin_angle, "type": st.pin_type, "increment": super::super::prefs::auto_increment().1});
                 let p = self.pe_unit(&part, p);
@@ -764,8 +714,6 @@ impl Shell {
         let oc = if symbol { Color32::from_rgb(0x80, 0x00, 0x00) } else { Color32::WHITE };
         p.line_segment([o - vec2(10.0, 0.0), o + vec2(10.0, 0.0)], Stroke::new(1.0, oc));
         p.line_segment([o - vec2(0.0, 10.0), o + vec2(0.0, 10.0)], Stroke::new(1.0, oc));
-        let hl = Stroke::new(2.0, Color32::from_rgb(0x30, 0xA0, 0xFF));
-        let sel = self.pn.pe.sel.clone();
         if symbol {
             let sym = unit_symbol(&part, self.pn.pe.unit);
             view::symbol_ghost(&p, &xf, sym, &Placement::default(), true);
@@ -783,23 +731,6 @@ impl Shell {
                 view::pin_number(&p, &xf, pin, pin.at, pin.hot(), &sch::Font::default());
                 let h = xf.p(pin.hot());
                 p.circle_stroke(h, 3.0, Stroke::new(1.0, Color32::from_rgb(0x00, 0x60, 0xC0)));
-                if matches!(&sel, Some(PeSel::Pin { part: owner, unit, index: selected, number }) if *owner == part.id && *unit == self.pn.pe.unit && *selected == index && *number == pin.number) {
-                    p.line_segment([xf.p(pin.at), h], hl);
-                }
-            }
-            if let Some(PeSel::Shape(i)) = &sel
-                && let Some(s) = sym.shapes.get(*i)
-            {
-                match s {
-                    sch::Shape::Text(t) => drop(p.circle_stroke(xf.p(t.at), 4.0, hl)),
-                    sch::Shape::Line { a, b, .. } => drop(p.line_segment([xf.p(*a), xf.p(*b)], hl)),
-                    sch::Shape::Rect { a, b, .. } | sch::Shape::RoundRect { a, b, .. } => drop(p.rect_stroke(egui::Rect::from_two_pos(xf.p(*a), xf.p(*b)), 0.0, hl, egui::StrokeKind::Middle)),
-                    sch::Shape::Arc { arc, .. } => drop(p.circle_stroke(xf.p(arc.centre), xf.len(arc.radius), hl)),
-                    sch::Shape::Polyline { points, .. } => drop(p.add(egui::Shape::line(points.iter().map(|q| xf.p(*q)).collect(), hl))),
-                    sch::Shape::Polygon { points, .. } => drop(p.add(egui::Shape::closed_line(points.iter().map(|q| xf.p(*q)).collect(), hl))),
-                    sch::Shape::Bezier { points, .. } => drop(p.add(egui::Shape::line(sch::bezier(points).into_iter().map(|q| xf.p(q)).collect(), hl))),
-                    sch::Shape::Ellipse { centre, radius, .. } => drop(p.add(egui::Shape::ellipse_stroke(xf.p(*centre), vec2(xf.len(radius.x), xf.len(radius.y)), hl))),
-                }
             }
         } else {
             let c = pcb::Component { part: Default::default(), id: coppercraft_model::Id(0), origin: None, designator: format!("{}?", part.prefix), placement: Default::default(), footprint: part.footprint.clone(), params: vec![], unique_id: String::new(), locked: false };
@@ -818,33 +749,21 @@ impl Shell {
                     p.text(r.center_top() - vec2(0.0, 2.0), Align2::CENTER_BOTTOM, format!("DS {}", q.name), FontId::proportional(11.0), ds);
                 }
             }
-            for i in &part.footprint.items {
-                let on = match (&sel, &i.kind) {
-                    (Some(PeSel::Pad(n)), pcb::Kind::Pad(q)) => q.name == *n,
-                    (Some(PeSel::Item(id)), _) => i.id.0 == *id,
-                    _ => false,
-                };
-                if !on {
-                    continue;
-                }
-                match &i.kind {
-                    pcb::Kind::Pad(q) => {
-                        let r = coppercraft_parts::tidy::pad_rect(q);
-                        p.rect_stroke(egui::Rect::from_two_pos(xf.p(r.min), xf.p(r.max)), 0.0, hl, egui::StrokeKind::Outside);
-                    }
-                    pcb::Kind::Track { a, b, .. } => drop(p.line_segment([xf.p(*a), xf.p(*b)], hl)),
-                    pcb::Kind::Arc { arc, .. } => drop(p.circle_stroke(xf.p(arc.centre), xf.len(arc.radius), hl)),
-                    pcb::Kind::Fill { a, b, angle, .. } => drop(p.add(egui::Shape::closed_line(coppercraft_model::outline::fill_ring(*a, *b, *angle).into_iter().map(|q| xf.p(q)).collect(), hl))),
-                    pcb::Kind::Region { polygon, .. } => drop(p.add(egui::Shape::closed_line(polygon.outline.iter().map(|q| xf.p(*q)).collect(), hl))),
-                    pcb::Kind::Text(t) => drop(p.circle_stroke(xf.p(t.at), 4.0, hl)),
-                    _ => {}
-                }
-            }
         }
         // Clicks, and a preview of what the next click makes.
         let hover = self.dev.cursor.or_else(|| resp.hover_pos().map(|s| xf.world(s)));
         self.cursor_mils = hover.map(|h| pos2(h.x as f32 / view::NM_PER_MIL, h.y as f32 / view::NM_PER_MIL));
         let tol = (6.0 / xf.zoom * view::NM_PER_MIL) as Coord;
+        // The selection, and more faintly what a click here would select.
+        let (st, hl) = (&self.pn.pe, Color32::from_rgb(0x30, 0xA0, 0xFF));
+        if st.tool == PeTool::Select
+            && let Some(h) = hover.filter(|_| !resp.is_pointer_button_down_on()).and_then(|h| hit(&part, symbol, h, tol, st.unit))
+        {
+            mark(&p, &xf, &part, symbol, st.unit, &h.sel, Stroke::new(2.0, hl.gamma_multiply(0.45)));
+        }
+        if let Some(sel) = &st.sel {
+            mark(&p, &xf, &part, symbol, st.unit, sel, Stroke::new(2.0, hl));
+        }
         if let Some(h) = resp.interact_pointer_pos().map(|s| xf.world(s)) {
             if resp.clicked() {
                 self.pe_click(h, true, tol);
@@ -1470,32 +1389,6 @@ fn tool_button(ui: &mut Ui, t: PeTool, on: bool) -> egui::Response {
 }
 
 /// A symbol's text string, anchored by its justification and turned by its angle.
-fn sym_text(p: &egui::Painter, xf: &view::Xf, t: &sch::Text, colour: Color32) {
-    use sch::Justify::*;
-    // Too small to read: a larger minimum would run into its neighbours when zoomed out.
-    if xf.len(t.size) < 3.0 {
-        return;
-    }
-    let align = match t.justify {
-        BottomLeft => Align2::LEFT_BOTTOM,
-        BottomCentre => Align2::CENTER_BOTTOM,
-        BottomRight => Align2::RIGHT_BOTTOM,
-        MiddleLeft => Align2::LEFT_CENTER,
-        MiddleCentre => Align2::CENTER_CENTER,
-        MiddleRight => Align2::RIGHT_CENTER,
-        TopLeft => Align2::LEFT_TOP,
-        TopCentre => Align2::CENTER_TOP,
-        TopRight => Align2::RIGHT_TOP,
-    };
-    let galley = p.layout_no_wrap(t.text.clone(), FontId::proportional(xf.len(t.size)), colour);
-    let anchor = xf.p(t.at);
-    let d = align.anchor_size(anchor, galley.size()).min - anchor;
-    // Screen Y points down, so a counter-clockwise turn on the sheet is a negative angle here.
-    let a = -(t.angle.to_radians() as f32);
-    let pos = anchor + vec2(d.x * a.cos() - d.y * a.sin(), d.x * a.sin() + d.y * a.cos());
-    p.add(egui::epaint::TextShape::new(pos, galley, colour).with_angle(a));
-}
-
 fn side(angle: f64) -> &'static str {
     match angle.rem_euclid(360.0) as i64 {
         0 => "Right",
@@ -1532,16 +1425,16 @@ mod tests {
         let lib = coppercraft_parts::Library::default();
         let r = lib.get("RES-0603").unwrap();
         let pin = &r.symbol.pins[0];
-        assert_eq!(pick(r, true, pin.hot(), 10 * MIL, 1), Some(PeSel::Pin { part: r.id.clone(), unit: 1, index: 0, number: pin.number.clone() }));
+        assert_eq!(hit(r, true, pin.hot(), 10 * MIL, 1).map(|h| h.sel), Some(PeSel::Pin { part: r.id.clone(), unit: 1, index: 0, number: pin.number.clone() }));
         let p1 = pad(r, "1").unwrap();
-        assert_eq!(pick(r, false, p1.at, 10_000, 1), Some(PeSel::Pad("1".into())));
-        assert_eq!(pick(r, true, pt(5000 * MIL, 0), 10 * MIL, 1), None);
+        assert_eq!(hit(r, false, p1.at, 10_000, 1).map(|h| h.sel), Some(PeSel::Pad("1".into())));
+        assert_eq!(hit(r, true, pt(5000 * MIL, 0), 10 * MIL, 1).map(|h| h.sel), None);
         // On a dual op-amp, unit B's output pin is picked only while unit B is shown.
         let amp = lib.get("OPAMP-DUAL-SOIC8").unwrap();
         let index = amp.units[1].pins.iter().position(|p| p.number == "7").unwrap();
         let out_b = amp.units[1].pins[index].hot();
-        assert_eq!(pick(amp, true, out_b, 10 * MIL, 2), Some(PeSel::Pin { part: amp.id.clone(), unit: 2, index, number: "7".into() }));
-        assert_ne!(pick(amp, true, out_b, 10 * MIL, 1), Some(PeSel::Pin { part: amp.id.clone(), unit: 2, index, number: "7".into() }));
+        assert_eq!(hit(amp, true, out_b, 10 * MIL, 2).map(|h| h.sel), Some(PeSel::Pin { part: amp.id.clone(), unit: 2, index, number: "7".into() }));
+        assert_ne!(hit(amp, true, out_b, 10 * MIL, 1).map(|h| h.sel), Some(PeSel::Pin { part: amp.id.clone(), unit: 2, index, number: "7".into() }));
         assert_eq!((unit_letter(1), unit_letter(2)), ('A', 'B'));
         assert_eq!(snap(pt(74 * MIL, -26 * MIL), 50 * MIL), pt(50 * MIL, -50 * MIL));
     }
