@@ -233,6 +233,7 @@ cmd!(VCS_RELEASE, "vcs.release", "Release", "Make a numbered release for the fab
         if r.tags(&tag).map_err(refused)?.iter().any(|(t, _)| *t == tag) {
             return Err(Error::Refused(format!("there is already a release {name}; pick another name (vcs.releases lists them)")));
         }
+        super::needs::ready(s)?;
         let check = s.run("design.check", json!({"board": a.board}))?;
         if check["ready"] != json!(true) {
             let failing: Vec<String> = check["checks"].as_array().into_iter().flatten().filter(|c| c["blocking"] == json!(true) && c["ok"] != json!(true)).map(|c| format!("{} ({})", c["name"].as_str().unwrap_or("?"), c["fix"].as_str().unwrap_or(""))).collect();

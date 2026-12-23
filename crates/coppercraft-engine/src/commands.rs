@@ -65,6 +65,7 @@ mod planning;
 mod routeclean;
 pub mod libupdate;
 pub mod choosefp;
+pub mod needs;
 mod stdlib;
 mod fanout_more;
 mod nettools;
@@ -190,6 +191,7 @@ pub fn all() -> Vec<&'static Command> {
     v.extend(routeclean::all());
     v.extend(libupdate::all());
     v.extend(choosefp::all());
+    v.extend(needs::all());
     v.extend(stdlib::all());
     v.extend(fanout_more::all());
     v.extend(nettools::all());

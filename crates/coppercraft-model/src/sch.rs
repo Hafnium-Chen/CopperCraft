@@ -759,6 +759,12 @@ impl PartType {
         !matches!(self, PartType::Graphical | PartType::NetTie | PartType::StandardNoBom)
     }
 
+    /// Does Update PCB put a part of this type on the board? Not Graphical and Mechanical ones,
+    /// which Altium too adds to neither side; one already on the board stays there.
+    pub fn on_board(self) -> bool {
+        !matches!(self, PartType::Graphical | PartType::Mechanical)
+    }
+
     /// Does the part join the nets on its pads on purpose? The board check then lets the copper
     /// inside its footprint touch across those nets.
     pub fn is_net_tie(self) -> bool {

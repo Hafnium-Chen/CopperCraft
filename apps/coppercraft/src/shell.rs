@@ -86,6 +86,7 @@ mod selmore;
 mod aligndlg;
 mod netdlg;
 mod fp_choose;
+mod need_footprint;
 mod via_pick;
 mod size_pick;
 mod pour_mgr;
@@ -611,10 +612,7 @@ impl Shell {
                 self.engine_start("sch.tools.annotate", json!({}));
                 return;
             }
-            "sch.design.update_pcb" | "pcb.design.import_changes" => {
-                let board = self.board_index().or_else(|| self.docs.iter().find(|d| d.kind == DocKind::Pcb).map(|d| d.index)).unwrap_or(0);
-                return self.open_eco(board);
-            }
+            "sch.design.update_pcb" | "pcb.design.import_changes" => return self.update_pcb(),
             "pcb.design.update_schematics_in_project" => return self.open_eco_back(board),
             "project.show_differences" => return self.compare_choose(),
             "project.component_links" => {

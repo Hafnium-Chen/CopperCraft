@@ -359,14 +359,14 @@ fn no_footprints(s: &Session) -> Vec<ErcViolation> {
     let sheets = coppercraft_connect::compiled(&s.project);
     sheets.sheets.iter().enumerate().flat_map(|(si, sheet)| sheet.items.iter().map(move |i| (si, i))).filter_map(|(si, item)| {
         let sch::Kind::Component(c) = &item.kind else { return None };
-        if c.symbol.pins.is_empty() || !super::choosefp::no_footprint(s, c) {
+        if c.symbol.pins.is_empty() || !c.attrs.kind.on_board() || !super::choosefp::no_footprint(s, c) {
             return None;
         }
         // The units of one part share a footprint; unnumbered parts cannot be told apart by name.
         if !c.designator.ends_with('?') && !said.insert(c.designator.clone()) {
             return None;
         }
-        Some(ErcViolation { kind: KIND, severity, message: format!("{} has no footprint, so Update PCB leaves it off the board", c.designator), fix: format!("{}; or, if it is not meant for the board, sch.erc.set_level {{\"kind\": \"{KIND}\", \"level\": \"No Report\"}}", super::choosefp::choose_footprint(s, c)), at: Some(c.placement.at), items: vec![SchRef { sheet: si, id: item.id.0, pin: None }] })
+        Some(ErcViolation { kind: KIND, severity, message: format!("{} has no footprint, so Update PCB leaves it off the board", c.designator), fix: format!("{}; or, if it does not belong on the board, {}", super::choosefp::choose_footprint(s, c), super::needs::mark(&super::channels::drawn(&s.project, &c.designator))), at: Some(c.placement.at), items: vec![SchRef { sheet: si, id: item.id.0, pin: None }] })
     }).collect()
 }
 
@@ -694,13 +694,15 @@ cmd!(DESIGN_CHECK, "design.check", "Check Design for Fabrication", "One verdict 
         let netlist = coppercraft_connect::netlist(p);
         let mut mismatch = vec![];
         let sch_des: std::collections::BTreeSet<&str> = parts.sch_components().map(|(_, c)| c.designator.as_str()).collect();
+        let lands = super::needs::Lands::new(s);
         for d in &sch_des {
             if !d.ends_with('?') && !b.components.iter().any(|c| sch_name(&c.designator) == *d) {
                 // Updating the board would not add this one: it has to be given a footprint first.
-                let bare = p.sch_components().map(|(_, c)| c).find(|c| c.designator == *d).filter(|c| super::choosefp::no_footprint(s, c));
-                mismatch.push(json!(match bare {
-                    Some(c) => format!("{d} has no footprint, so it is not on the board: {}, then pcb.update_from_schematic", super::choosefp::choose_footprint(s, c)),
-                    None => format!("{d} is in the schematic but not on the board"),
+                let Some(c) = parts.sch_components().map(|(_, c)| c).find(|c| c.designator == *d) else { continue };
+                if !c.attrs.kind.on_board() { continue }
+                mismatch.push(json!(match lands.of(c) {
+                    None => format!("{d} has no footprint, so it is not on the board: {}", super::needs::fix(s, d)),
+                    Some(_) => format!("{d} is in the schematic but not on the board"),
                 }));
             }
         }
