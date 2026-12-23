@@ -315,6 +315,24 @@ pub(super) fn renumber(b: &mut pcb::Board, m: usize) -> Result<()> {
             c.footprint.items.iter_mut().for_each(&mut apply);
         }
     }
+    // Impedance layer settings follow their layers. One for a dropped layer goes; so does one that
+    // used a dropped layer as a reference, unless it only turns its layer off.
+    for p in &mut b.impedance {
+        p.layers.retain_mut(|x| {
+            let Ok(layer) = map(x.layer) else { return false };
+            x.layer = layer;
+            match (x.top_ref.map(map).transpose(), x.bottom_ref.map(map).transpose()) {
+                (Ok(top), Ok(bottom)) => {
+                    (x.top_ref, x.bottom_ref) = (top, bottom);
+                    true
+                }
+                _ => {
+                    (x.top_ref, x.bottom_ref) = (None, None);
+                    x.off
+                }
+            }
+        });
+    }
     if let Some(i) = gone.iter().min() {
         let name = b.stack.layers.iter().find(|s| s.layer == Some(pcb::Layer::Copper(*i as u8))).map(|s| s.name.clone()).unwrap_or_else(|| format!("copper layer {i}"));
         return Err(Error::Refused(format!("{} items (tracks, vias, pours) use {name}, which a {m}-layer stack drops: delete or move them first (restore shelved pours to reach them)", gone.len())));
