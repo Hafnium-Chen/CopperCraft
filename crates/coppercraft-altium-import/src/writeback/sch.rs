@@ -526,6 +526,40 @@ pub(super) fn off_sheet_warning(file: &str, sheet: &Sheet) -> Option<String> {
     (!names.is_empty()).then(|| format!("{file}: off-sheet connector {} is written as an Unspecified port, so Altium may not join it across sheets: replace it in Altium with an Off Sheet Connector", names.join(", ")))
 }
 
+/// Write a text frame's or note's changes into its record.
+fn text_frame(r: &mut Record, a: &coppercraft_model::sch::TextFrame, b: &coppercraft_model::sch::TextFrame) -> Result<(), &'static str> {
+    if (a.size, a.note, &a.font, a.style.underline) != (b.size, b.note, &b.font, b.style.underline) {
+        return Err("text frame sizes, fonts and note status");
+    }
+    if a.style.collapsed != b.style.collapsed {
+        set_flag(r, "COLLAPSED", b.style.collapsed);
+    }
+    move_at(r, b.a - a.a);
+    move_pair(r, "CORNER.X", "CORNER.Y", b.b - a.b);
+    if a.color != b.color {
+        match b.color {
+            Some(c) => r.set("TEXTCOLOR", crate::sch::rgb(c.into()).to_string()),
+            None => r.remove("TEXTCOLOR"),
+        }
+    }
+    if a.style.align != b.style.align {
+        set_int(r, "ALIGNMENT", crate::sch::align_code(b.style.align));
+    }
+    for (key, was, now) in [("COLOR", a.style.border_color, b.style.border_color), ("AREACOLOR", a.style.fill_color, b.style.fill_color)] {
+        if let Some(c) = now.filter(|_| was != now) {
+            r.set(key, crate::sch::rgb(c.into()).to_string());
+        }
+    }
+    if a.style.no_wrap != b.style.no_wrap {
+        set_flag(r, "WORDWRAP", !b.style.no_wrap);
+    }
+    set_text(r, "TEXT", &a.text.replace('\n', "~1"), &b.text.replace('\n', "~1"))?;
+    set_text(r, "AUTHOR", &a.author, &b.author)?;
+    set_flag(r, "SHOWBORDER", b.border);
+    set_flag(r, "ISSOLID", b.fill);
+    Ok(())
+}
+
 /// Write one item's changes into record `i`; the error names what could not be written.
 pub(super) fn write_item(doc: &mut SchDoc, kids: &[Vec<usize>], i: usize, was: &Kind, now: &Kind) -> Result<(), &'static str> {
     match (was, now) {
@@ -603,37 +637,7 @@ pub(super) fn write_item(doc: &mut SchDoc, kids: &[Vec<usize>], i: usize, was: &
             move_pair(r, "CORNER.X", "CORNER.Y", d);
         }
         (Kind::Text(_), Kind::Text(_)) => return Err("text frame edits other than moves"),
-        (Kind::TextFrame(a), Kind::TextFrame(b)) => {
-            if (a.size, a.note, &a.font, a.style.underline) != (b.size, b.note, &b.font, b.style.underline) {
-                return Err("text frame sizes, fonts and note status");
-            }
-            if a.style.collapsed != b.style.collapsed {
-                set_flag(r, "COLLAPSED", b.style.collapsed);
-            }
-            move_at(r, b.a - a.a);
-            move_pair(r, "CORNER.X", "CORNER.Y", b.b - a.b);
-            if a.color != b.color {
-                match b.color {
-                    Some(c) => r.set("TEXTCOLOR", crate::sch::rgb(c.into()).to_string()),
-                    None => r.remove("TEXTCOLOR"),
-                }
-            }
-            if a.style.align != b.style.align {
-                set_int(r, "ALIGNMENT", crate::sch::align_code(b.style.align));
-            }
-            for (key, was, now) in [("COLOR", a.style.border_color, b.style.border_color), ("AREACOLOR", a.style.fill_color, b.style.fill_color)] {
-                if let Some(c) = now.filter(|_| was != now) {
-                    r.set(key, crate::sch::rgb(c.into()).to_string());
-                }
-            }
-            if a.style.no_wrap != b.style.no_wrap {
-                set_flag(r, "WORDWRAP", !b.style.no_wrap);
-            }
-            set_text(r, "TEXT", &a.text.replace('\n', "~1"), &b.text.replace('\n', "~1"))?;
-            set_text(r, "AUTHOR", &a.author, &b.author)?;
-            set_flag(r, "SHOWBORDER", b.border);
-            set_flag(r, "ISSOLID", b.fill);
-        }
+        (Kind::TextFrame(a), Kind::TextFrame(b)) => text_frame(r, a, b)?,
         (Kind::Image(a), Kind::Image(b)) if a.hash == b.hash => {
             set_at(r, Point { x: b.a.x.min(b.b.x), y: b.a.y.min(b.b.y) });
             set_coord(r, "CORNER.X", e5(b.a.x.max(b.b.x)));

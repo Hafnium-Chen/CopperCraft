@@ -388,10 +388,8 @@ impl Shell {
                         }
                         Ed::Text | Ed::Lines | Ed::Len => {
                             let edit = if r.ed == Ed::Lines { cell_lines } else { cell };
-                            if let Some(t) = edit(ui, cells, format!("{key}:{}", r.prop), &r.now, 170.0) {
-                                if t != MIXED {
-                                    set.push((r.prop.clone(), json!(if r.ed == Ed::Len { with_unit(&t, mm) } else { t })));
-                                }
+                            if let Some(t) = edit(ui, cells, format!("{key}:{}", r.prop), &r.now, 170.0).filter(|t| t != MIXED) {
+                                set.push((r.prop.clone(), json!(if r.ed == Ed::Len { with_unit(&t, mm) } else { t })));
                             }
                         }
                         Ed::Check => {

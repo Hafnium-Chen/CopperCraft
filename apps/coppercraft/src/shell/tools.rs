@@ -605,7 +605,6 @@ impl Shell {
             self.live_move(self.tool_point(raw, tol));
         }
         self.paste_ghost_sync();
-        self.array_ghost_sync();
         if let Some(raw) = raw {
             if self.tool != Tool::Select {
                 self.draw_tool(p, &xf, self.tool_point(raw, tol));

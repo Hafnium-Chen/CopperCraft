@@ -685,6 +685,7 @@ impl Shell {
             self.tool_click(xf.world(at), super::tools::Click::Left, tol);
         }
         if self.st.tool.is_none() {
+            self.st.array_ghost = None;
             return false;
         }
         if self.sheet_index().is_none() {
@@ -706,6 +707,7 @@ impl Shell {
                 self.sch_tool_click(raw, c);
             }
         }
+        self.array_ghost_sync();
         if let (Some(raw), Some(tool)) = (raw, &self.st.tool) {
             self.sch_tool_draw(p, &xf, tool, raw);
             if *tool != Tool::SheetEntry {
