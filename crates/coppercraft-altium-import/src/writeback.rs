@@ -318,7 +318,7 @@ impl Conv<'_> {
     fn layer(&self, l: Layer) -> Option<f64> {
         // Copper only goes on the file's own copper layers: any other id is unused, and an
         // internal plane's position has no signal layer at all.
-        let other = if matches!(l, Layer::Copper(_)) { 1..=0 } else { 1..=74u8 };
+        let other = if matches!(l, Layer::Copper(_)) { 0..0 } else { 1..75u8 };
         self.cx.copper.iter().copied().chain(other).find(|&id| self.cx.layer(AL::from_id(id)) == l).map(f64::from)
     }
     /// Board-space layer of a footprint item.
