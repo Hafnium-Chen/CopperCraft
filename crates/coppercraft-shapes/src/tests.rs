@@ -86,9 +86,23 @@ fn a_plane_keeps_its_copper_number() {
     let copper = Copper(vec![Layer::Copper(0), Layer::Plane(0), Layer::Copper(2), Layer::Copper(3)]);
     assert_eq!((copper.pos(Layer::Plane(0)), copper.pos(Layer::Copper(1)), copper.pos(Layer::Copper(4))), (Some(1), Some(1), None));
     let via = |from, to| Via { at: Point::ZERO, diameter: 2, hole: 1, from, to };
-    assert_eq!(copper.blind(&via(Layer::Copper(3), Layer::Copper(0))), None);
-    assert_eq!(copper.blind(&via(Layer::Copper(1), Layer::Copper(0))), Some((0, 1)));
-    assert_eq!(copper.via(&via(Layer::Copper(0), Layer::Copper(9))), None);
+    assert_eq!(copper.blind(&via(Layer::Copper(3), Layer::Copper(0)), Place::FREE), None);
+    assert_eq!(copper.blind(&via(Layer::Copper(1), Layer::Copper(0)), Place::FREE), Some((0, 1)));
+    assert_eq!(copper.via(&via(Layer::Copper(0), Layer::Copper(9)), Place::FREE), None);
+}
+
+#[test]
+fn a_blind_via_in_a_bottom_part_starts_at_the_bottom() {
+    let via = |from, to| Kind::Via(Via { at: Point::ZERO, diameter: 600_000, hole: 300_000, from, to });
+    let four = |l: &Layer| StackLayer { name: String::new(), kind: StackKind::Signal, layer: Some(*l), thickness: 35_000, dielectric_constant: None, material: String::new(), ply: None };
+    let board = Board {
+        stack: LayerStack { layers: FOUR.iter().map(four).collect() },
+        items: vec![item(1, via(FOUR[0], FOUR[1])).into()],
+        components: vec![bottom_part(vec![item(2, via(FOUR[0], FOUR[1])), item(3, via(FOUR[0], FOUR[3]))]).into()],
+        ..Default::default()
+    };
+    let spans: Vec<_> = drills(&board).iter().map(|d| d.span).collect();
+    assert_eq!(spans, [Some((0, 1)), Some((2, 3)), None]);
 }
 
 #[test]
