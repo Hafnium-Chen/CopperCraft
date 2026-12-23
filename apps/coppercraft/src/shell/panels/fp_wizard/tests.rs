@@ -263,3 +263,91 @@ fn a_land_drawing_can_be_measured_three_ways() {
     assert!(f.make().footprint.is_some(), "{:?}", f.make().wrong);
     assert!(!f.shown(f.cell("gap_y").unwrap()));
 }
+
+fn inset(s: &mut Shell) -> &mut Inset {
+    s.pn.pe.wizard.as_mut().unwrap().solid.as_mut().expect("in 3D")
+}
+
+/// Frames until the 3D view shows the numbers as they stand.
+fn settle(ctx: &egui::Context, s: &mut Shell) -> std::sync::Arc<coppercraft_3d::Board3d> {
+    for _ in 0..1000 {
+        frame(ctx, s, vec![]);
+        if let Some((scene, true)) = inset(s).on_screen() {
+            return scene;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    panic!("no 3D view after 10 s");
+}
+
+/// The mockup's QFN-16 with 3D clicked, and where the texts are.
+fn in_3d(ctx: &egui::Context) -> (Shell, Vec<(String, Pos2)>) {
+    let mut s = shell(ctx);
+    s.pn.pe.wizard.as_mut().unwrap().open(Some(qfn16()));
+    for _ in 0..3 {
+        frame(ctx, &mut s, vec![]);
+    }
+    let texts = frame(ctx, &mut s, vec![]);
+    click(ctx, &mut s, at(&texts, "3D"));
+    (s, texts)
+}
+
+/// A click on 3D builds the footprint in the background, and typed numbers follow while the
+/// last picture stays. Nothing in the project or the open part changes.
+#[test]
+fn the_3d_view_follows_the_numbers() {
+    let ctx = egui::Context::default();
+    let (mut s, texts) = in_3d(&ctx);
+    let (part, edits) = (s.pe_active().unwrap().0, s.session.edits);
+    let first = settle(&ctx, &mut s);
+    let before = inset(&mut s).camera().unwrap();
+
+    s.pn.pe.wizard.as_mut().unwrap().set("body", "5.9, 6.1");
+    frame(&ctx, &mut s, vec![]);
+    let (still, current) = inset(&mut s).on_screen().unwrap();
+    assert!(std::sync::Arc::ptr_eq(&still, &first) && !current, "the last picture stays while the next is built");
+    let second = settle(&ctx, &mut s);
+    assert!(!std::sync::Arc::ptr_eq(&first, &second));
+    let after = inset(&mut s).camera().unwrap();
+    assert!(after.distance > before.distance && after.yaw == before.yaw, "a larger part is seen from farther away");
+
+    assert!(s.pe_active().unwrap().0.footprint == part.footprint && s.session.edits == edits);
+    click(&ctx, &mut s, at(&texts, "2D"));
+    assert!(s.pn.pe.wizard.as_ref().unwrap().solid.is_none());
+}
+
+#[test]
+fn a_drag_turns_the_3d_view_and_the_wheel_zooms() {
+    let ctx = egui::Context::default();
+    let (mut s, texts) = in_3d(&ctx);
+    settle(&ctx, &mut s);
+    let start = inset(&mut s).camera().unwrap();
+    let from = at(&texts, "3D") + vec2(-100.0, 150.0);
+    let button = |pos, pressed| Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+    frame(&ctx, &mut s, vec![Event::PointerMoved(from)]);
+    frame(&ctx, &mut s, vec![button(from, true)]);
+    for i in 1..4 {
+        frame(&ctx, &mut s, vec![Event::PointerMoved(from + vec2(20.0 * i as f32, 0.0))]);
+    }
+    frame(&ctx, &mut s, vec![button(from + vec2(60.0, 0.0), false)]);
+    let turned = inset(&mut s).camera().unwrap();
+    assert!((turned.yaw - start.yaw).abs() > 1e-3);
+
+    frame(&ctx, &mut s, vec![Event::MouseWheel { source: egui::MouseWheelSource::Wheel, unit: egui::MouseWheelUnit::Point, delta: vec2(0.0, 80.0), phase: egui::TouchPhase::Move, modifiers: egui::Modifiers::NONE }]);
+    for _ in 0..5 {
+        frame(&ctx, &mut s, vec![]);
+    }
+    assert!(inset(&mut s).camera().unwrap().distance < turned.distance);
+}
+
+#[test]
+fn a_3d_view_that_fails_says_so_and_can_be_tried_again() {
+    let ctx = egui::Context::default();
+    let (mut s, _) = in_3d(&ctx);
+    settle(&ctx, &mut s);
+    inset(&mut s).fail();
+    let texts = frame(&ctx, &mut s, vec![]);
+    at(&texts, "This computer could not make the 3D view.\nThe 2D view shows the same footprint.");
+    let again = click(&ctx, &mut s, at(&texts, "Try again"));
+    assert!(!again.iter().any(|t| t.0 == "Try again"));
+}

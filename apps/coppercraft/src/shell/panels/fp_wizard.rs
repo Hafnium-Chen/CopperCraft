@@ -6,9 +6,11 @@ mod drawing;
 mod fields;
 
 use super::super::dialog::{Part, Popup, Size, button, main_button};
-use super::super::{Shell, soon};
+use super::super::view3d::{Inset, Source};
+use super::super::Shell;
 use super::SupplierJob;
 use super::library::footprint_extent;
+use super::partedit::{footprint_source, one_part_board};
 use crate::view;
 use coppercraft_model::pcb;
 use coppercraft_parts::ipc::Density;
@@ -21,6 +23,8 @@ use solidcraft_theme::Tokens;
 
 /// How many catalogue hits a part number look up reads.
 const LOOK_LIMIT: usize = 10;
+/// The board the 3D view builds for a footprint.
+type ToSource<'a> = dyn Fn(&pcb::Footprint) -> Option<Source> + 'a;
 const CARD: Vec2 = vec2(170.0, 140.0);
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -43,12 +47,14 @@ pub(in crate::shell) struct Wizard {
     grab: bool,
     /// The folded section is open.
     more: bool,
+    /// The footprint shows in 3D.
+    solid: Option<Inset>,
 }
 
 impl Wizard {
     /// The first step: what the part looks like.
     pub fn pick() -> Wizard {
-        Wizard { step: Step::Package, card: None, search: String::new(), look: None, note: None, form: None, focus: None, grab: false, more: false }
+        Wizard { step: Step::Package, card: None, search: String::new(), look: None, note: None, form: None, focus: None, grab: false, more: false, solid: None }
     }
 
     /// The numbers of a generator kind (`part.wizard:qfn`).
@@ -139,7 +145,10 @@ impl Shell {
         let mut asked = Asked::default();
         match w.step {
             Step::Package => package_step(ctx, &mut w, &mut asked),
-            Step::Numbers => numbers_step(ctx, &mut w, &mut asked),
+            Step::Numbers => numbers_step(ctx, &mut w, &mut asked, &|fp| {
+                let (part, _) = self.pe_active()?;
+                Some(footprint_source(&self.session, &coppercraft_parts::Part { footprint: fp.clone(), ..part }))
+            }),
         }
         if asked.next {
             w.next();
@@ -281,7 +290,7 @@ fn text_box<'a>(text: &'a mut String, hint: &str, focused: bool, wrong: bool) ->
         .frame(egui::Frame::NONE.fill(t.control_fill).stroke(Stroke::new(1.0, edge)).corner_radius(6).inner_margin(egui::Margin::symmetric(10, 0)))
 }
 
-fn numbers_step(ctx: &egui::Context, w: &mut Wizard, asked: &mut Asked) {
+fn numbers_step(ctx: &egui::Context, w: &mut Wizard, asked: &mut Asked, source: &ToSource) {
     let Some(form) = &mut w.form else { return };
     let made = form.make();
     let title = format!("{} footprint", w.card.map_or("", |c| c.name));
@@ -305,7 +314,7 @@ fn numbers_step(ctx: &egui::Context, w: &mut Wizard, asked: &mut Asked) {
             ui1.add_space(6.0);
             ui1.label(dim("Click a number and its place on the drawing lights up. Your datasheet may use other letters.", 13.0));
             numbers(&mut column(ui, left + 24.0, right - 24.0 - 14.0), form, &made, &mut w.focus, &mut w.grab, &mut w.more);
-            result(&mut column(ui, right, body.right()), form, &made, w.more);
+            result(&mut column(ui, right, body.right()), form, &made, w.more, &mut w.solid, source);
             ui.advance_cursor_after_rect(body);
         }
         Part::Buttons => {
@@ -500,19 +509,21 @@ impl Rows<'_> {
 }
 
 /// The right column: the footprint as it will be, and the pad size.
-fn result(ui: &mut Ui, form: &mut Form, made: &Made, paste: bool) {
+fn result(ui: &mut Ui, form: &mut Form, made: &Made, paste: bool, solid: &mut Option<Inset>, source: &ToSource) {
     let t = Tokens::get();
     ui.spacing_mut().item_spacing.y = 0.0;
     let head = column_head(ui, ui.available_width(), "Footprint");
-    view_switch(ui, head);
+    view_switch(ui, head, solid);
     ui.add_space(8.0);
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 276.0), Sense::hover());
     ui.painter().rect_filled(rect, 8.0, Color32::from_rgb(0x11, 0x13, 0x18));
     ui.add_space(10.0);
     match &made.footprint {
         Some((fp, _)) => {
-            // The 3D view of `view_switch` goes here, in the same `rect`.
-            preview(&ui.painter_at(rect), rect, fp, paste);
+            match solid {
+                Some(view) => view.show(ui, rect, fp, || source(fp)),
+                None => preview(&ui.painter_at(rect), rect, fp, paste),
+            }
             ui.label(RichText::new(form.title()).size(15.0).strong()).on_hover_text(&fp.name);
             ui.add_space(3.0);
             let exposed = made.footprint.as_ref().and_then(|m| m.1["dims"]["ep_name"].as_str());
@@ -558,17 +569,24 @@ fn result(ui: &mut Ui, form: &mut Form, made: &Made, paste: bool) {
 /// Pad sizes in place of the IPC density letters.
 const SIZES: [(Density, &str, &str); 3] = [(Density::Most, "Larger", "Hand solder"), (Density::Nominal, "Normal", "Reflow"), (Density::Least, "Smaller", "Tight boards")];
 
-/// 2D or 3D. 3D is not built yet: give the wizard a chosen view here and draw it in [`result`].
-fn view_switch(ui: &Ui, head: Rect) {
+/// 2D or 3D, at the right of the column's head.
+fn view_switch(ui: &mut Ui, head: Rect, solid: &mut Option<Inset>) {
     let t = Tokens::get();
-    let all = Rect::from_min_max(pos2(head.right() - 128.0, head.top()), head.max);
-    let p = ui.painter();
-    p.rect(all, 6.0, t.control_fill, Stroke::new(1.0, t.control_border), StrokeKind::Inside);
-    let flat = Rect::from_min_size(all.min + vec2(3.0, 3.0), vec2(42.0, all.height() - 6.0));
-    p.rect(flat, 4.0, t.accent_soft, Stroke::NONE, StrokeKind::Inside);
-    p.text(flat.center(), Align2::CENTER_CENTER, "2D", FontId::proportional(14.0), t.text);
-    p.text(pos2(flat.right() + 12.0, all.center().y), Align2::LEFT_CENTER, "3D", FontId::proportional(14.0), t.text_dim);
-    soon::pill(ui, all.right() - 8.0, all.center().y);
+    let all = Rect::from_min_max(pos2(head.right() - 92.0, head.top()), head.max);
+    ui.painter().rect(all, 6.0, t.control_fill, Stroke::new(1.0, t.control_border), StrokeKind::Inside);
+    let inner = all.shrink(3.0);
+    let (flat, deep) = inner.split_left_right_at_fraction(0.5);
+    for (r, name, is_3d) in [(flat, "2D", false), (deep, "3D", true)] {
+        let on = solid.is_some() == is_3d;
+        let response = ui.interact(r, ui.scope_id().with(name), Sense::click());
+        response.widget_info(|| WidgetInfo::selected(Role::RadioButton, true, on, name));
+        let edge = if response.has_focus() { Stroke::new(1.0, t.accent) } else { Stroke::NONE };
+        ui.painter().rect(r, 4.0, if on { t.accent_soft } else { Color32::TRANSPARENT }, edge, StrokeKind::Inside);
+        ui.painter().text(r.center(), Align2::CENTER_CENTER, name, FontId::proportional(14.0), if on || response.hovered() { t.text } else { t.text_dim });
+        if response.clicked() && !on {
+            *solid = is_3d.then(Inset::default);
+        }
+    }
 }
 
 /// The footprint as the board shows it, fitted to `rect`; with the paste windows of an exposed
@@ -580,8 +598,7 @@ fn preview(p: &egui::Painter, rect: Rect, fp: &pcb::Footprint, paste: bool) {
     let room = rect.shrink(12.0);
     let zoom = (room.width() / mil(ext.width()).max(1.0)).min(room.height() / mil(ext.height()).max(1.0));
     let xf = view::Xf { screen: rect.center(), centre: pos2(mil(ext.centre().x), mil(ext.centre().y)), zoom };
-    let c = pcb::Component { part: Default::default(), id: coppercraft_model::Id(0), origin: None, designator: String::new(), placement: Default::default(), footprint: fp.clone(), params: vec![], unique_id: String::new(), locked: false };
-    let b = pcb::Board { components: vec![c.into()], ..Default::default() };
+    let b = one_part_board(String::new(), fp.clone(), vec![]);
     let layers = [pcb::Layer::Copper(0), pcb::Layer::MultiLayer, pcb::Layer::TopOverlay, pcb::Layer::COURTYARD, pcb::Layer::BOARD_EDGE];
     let looks: Vec<view::LayerLook> = layers.iter().map(|l| view::LayerLook { layer: *l, color: view::layer_color(*l, 2), visible: true }).collect();
     view::board(p, &xf, &b, &looks, pcb::Layer::Copper(0), None);

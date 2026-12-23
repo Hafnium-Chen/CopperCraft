@@ -11,7 +11,7 @@ use coppercraft_parts::Part;
 use egui::Ui;
 
 /// A board that holds only `footprint`, at the origin.
-pub(super) fn one_part_board(designator: String, footprint: pcb::Footprint, params: Vec<Param>) -> pcb::Board {
+pub(in crate::shell) fn one_part_board(designator: String, footprint: pcb::Footprint, params: Vec<Param>) -> pcb::Board {
     let c = pcb::Component { part: Default::default(), id: Id(0), origin: None, designator, placement: Default::default(), footprint, params, unique_id: String::new(), locked: false };
     pcb::Board { components: vec![c.into()], ..Default::default() }
 }

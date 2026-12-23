@@ -9,7 +9,7 @@ mod pick;
 mod pins;
 mod preview3d;
 mod select;
-pub(in crate::shell) use preview3d::footprint_source;
+pub(in crate::shell) use preview3d::{footprint_source, one_part_board};
 
 use super::super::boxsel::BoxSel;
 use super::super::{Doc, DocKind, Shell, grid};
