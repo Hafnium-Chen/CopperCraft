@@ -664,3 +664,32 @@ fn a_split_keeps_the_plane_around_it_off_its_holes_in_either_pour_order() {
         assert!(stale(&b).is_empty(), "{case}");
     }
 }
+
+/// A plane rule for a net class reaches a hole through its net's class, so putting the net in
+/// the class makes the plane out of date. A class no plane rule names does not.
+#[test]
+fn a_net_class_change_makes_the_plane_stale() {
+    let class = |name: &str| coppercraft_model::pcb::NetClass { name: name.into(), nets: vec![plain().nets[1].name.clone()] };
+    for (kind, key, value) in [(RuleKind::PlaneClearance, "CLEARANCE", "1mm"), (RuleKind::PlaneConnect, "PLANECONNECTSTYLE", "NoConnect")] {
+        let mut b = plane_board();
+        let connect = kind == RuleKind::PlaneConnect;
+        let id = add_pour(&mut b, Layer::Plane(0), Some(NetId(u32::from(connect))), pt(0, 0), pt(mm(10.0), mm(10.0)));
+        add_via(&mut b, 5.0, 1);
+        let mut r = Rule::new(kind.clone(), "HV", 1);
+        r.set(key, value);
+        r.set("SCOPE1EXPRESSION", "InNetClass('HV')");
+        b.rules.push(r);
+        repour_all(&mut b).unwrap();
+        // 0.6 mm from the hole's centre: past the default antipad, and in a relief's own copper.
+        // 0.35 mm: in the default antipad, and in a relief's own copper.
+        let probe = pt(mm(5.0) + if connect { mm(0.35) } else { mm(0.6) }, mm(5.0));
+        assert!(inside(stored(&b, id), probe), "{kind:?}");
+        b.classes.push(class("Signals"));
+        assert!(stale(&b).is_empty(), "{kind:?}: no plane rule names this class");
+        b.classes.push(class("HV"));
+        assert_eq!(stale(&b), [id], "{kind:?}");
+        repour_all(&mut b).unwrap();
+        assert!(!inside(stored(&b, id), probe), "{kind:?}: the class rule applies now");
+        assert!(stale(&b).is_empty(), "{kind:?}");
+    }
+}

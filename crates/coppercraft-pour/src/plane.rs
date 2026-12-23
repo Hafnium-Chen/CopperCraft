@@ -9,21 +9,22 @@ use coppercraft_model::pcb::NetId;
 use flat::Geo;
 use geo::Shape;
 
-#[derive(Clone, Copy)]
-enum Join {
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Join {
     Direct,
-    Clear,
+    /// Copper stays this far from the hole's edge.
+    Clear(f64),
     Relief { expansion: f64, gap: f64, width: f64, spokes: u8 },
 }
 
 /// Altium's default plane relief: 20 mil from the hole to the air gap.
 const EXPANSION: f64 = 508_000.0;
 
-fn join(rule: Option<&Rule>, explicit: Option<PourConnect>) -> Join {
+fn join(rule: Option<&Rule>, explicit: Option<PourConnect>, clearance: f64) -> Join {
     if let Some(c) = explicit {
         return match c {
             PourConnect::Direct => Join::Direct,
-            PourConnect::None => Join::Clear,
+            PourConnect::None => Join::Clear(clearance),
             PourConnect::Relief { spokes, width, air_gap, .. } => Join::Relief { expansion: EXPANSION, gap: air_gap as f64, width: width as f64, spokes },
         };
     }
@@ -33,7 +34,7 @@ fn join(rule: Option<&Rule>, explicit: Option<PourConnect>) -> Join {
     };
     match v.style {
         Some(ConnectStyle::Direct) => Join::Direct,
-        Some(ConnectStyle::NoConnect) => Join::Clear,
+        Some(ConnectStyle::NoConnect) => Join::Clear(clearance),
         _ => Join::Relief {
             expansion: v.expansion.map_or(EXPANSION, |l| l.0 as f64),
             gap: v.air_gap.map_or(mil(10.0), |l| l.0) as f64,
@@ -84,10 +85,59 @@ impl On<'_> {
     }
 }
 
+/// The board's plane rules, best priority first.
+pub(crate) struct Rules<'a> {
+    board: &'a Board,
+    clear: Vec<&'a Rule>,
+    connect: Vec<&'a Rule>,
+    /// The clearance and connect rules for the whole board.
+    wide: (Option<&'a Rule>, Option<&'a Rule>),
+}
+
+impl<'a> Rules<'a> {
+    pub fn of(board: &'a Board) -> Rules<'a> {
+        let rules = &board.rules;
+        let (clear, connect) = (RuleKind::PlaneClearance, RuleKind::PlaneConnect);
+        Rules { board, clear: of_kind(rules, &clear), connect: of_kind(rules, &connect), wide: (board_wide(rules, &clear), board_wide(rules, &connect)) }
+    }
+
+    /// What the plane does at hole `c`, by the rules `clear` and `connect`.
+    fn by(c: &Cu, on: &On, s: &Settings, o: &PourSettings, via: bool, clear: Option<&Rule>, connect: Option<&Rule>) -> Join {
+        let clearance = o.clearance.or_else(|| match clear.map(Rule::values) {
+            Some(RuleValues::PlaneClearance(v)) => v.clearance.map(|l| l.0),
+            _ => None,
+        });
+        let clearance = clearance.unwrap_or(s.clearance) as f64;
+        // The hole joins the plane, or the split of it that it sits in, if they share its net.
+        // A plane with a net never reaches into a split of another one.
+        let here = on.net_at(c.at);
+        let ours = matches!(c.role, Role::Hole(true)) && here.is_some() && c.net == here && (on.net.is_none() || here == on.net);
+        if ours { join(connect, if via { o.vias } else { o.pads }, clearance) } else { Join::Clear(clearance) }
+    }
+
+    /// The join at hole `c`, and the one the board-wide rules alone would give it.
+    fn hole(&self, c: &Cu, on: &On, s: &Settings, o: &PourSettings) -> (Join, Join) {
+        let scope = thermal_scope(self.board, c, on.layers);
+        let via = scope.as_ref().is_some_and(|sc| sc.kind() == ObjectKind::Via);
+        let how = Self::by(c, on, s, o, via, first(&self.clear, scope.as_ref()), first(&self.connect, scope.as_ref()));
+        (how, Self::by(c, on, s, o, via, self.wide.0, self.wide.1))
+    }
+
+    /// Whether any rule covers only some holes, by their class, part or name.
+    pub fn scoped(&self) -> bool {
+        self.clear.iter().chain(&self.connect).any(|r| !r.queries().0.is_all())
+    }
+
+    /// The join at hole `c` when a scoped rule makes it differ from the board-wide rules' one.
+    pub fn special(&self, c: &Cu, on: &On, s: &Settings, o: &PourSettings) -> Option<Join> {
+        let (how, wide) = self.hole(c, on, s, o);
+        (how != wide).then_some(how)
+    }
+}
+
 pub(crate) fn fill(board: &Board, cu: &[&Cu], on: &On, s: &Settings, o: &PourSettings, allowed: &Shapes, tol: f64) -> Shapes {
-    let (net, layers) = (on.net, on.layers);
-    let clear_rules = of_kind(&board.rules, &RuleKind::PlaneClearance);
-    let connect_rules = of_kind(&board.rules, &RuleKind::PlaneConnect);
+    let net = on.net;
+    let rules = Rules::of(board);
     let mut obstacles: Vec<Contour> = vec![];
     for split in taken(on.splits, on.idx, net) {
         Geo::Poly(vec![split.1.outline.clone()]).grown(s.clearance as f64, tol, &mut obstacles);
@@ -96,8 +146,8 @@ pub(crate) fn fill(board: &Board, cu: &[&Cu], on: &On, s: &Settings, o: &PourSet
     // through a neighbour's spokes and copper.
     let (mut gaps, mut holed): (Vec<Contour>, Vec<Shape>) = (vec![], vec![]);
     for c in cu {
-        let plated = match c.role {
-            Role::Hole(plated) => plated,
+        match c.role {
+            Role::Hole(_) => {}
             Role::Cutout => {
                 c.geo.grown(0.0, tol, &mut obstacles);
                 continue;
@@ -111,22 +161,10 @@ pub(crate) fn fill(board: &Board, cu: &[&Cu], on: &On, s: &Settings, o: &PourSet
             }
             // A plane has no pads: the hole stands for each pad and via.
             _ => continue,
-        };
-        let scope = thermal_scope(board, c, layers);
-        let clearance = o.clearance.or_else(|| match first(&clear_rules, scope.as_ref()).map(Rule::values) {
-            Some(RuleValues::PlaneClearance(v)) => v.clearance.map(|l| l.0),
-            _ => None,
-        });
-        let clearance = clearance.unwrap_or(s.clearance) as f64;
-        let via = scope.as_ref().is_some_and(|sc| sc.kind() == ObjectKind::Via);
-        // The hole joins the plane, or the split of it that it sits in, if they share its net.
-        // A plane with a net never reaches into a split of another one.
-        let here = on.net_at(c.at);
-        let ours = plated && here.is_some() && c.net == here && (net.is_none() || here == net);
-        let how = if ours { join(first(&connect_rules, scope.as_ref()), if via { o.vias } else { o.pads }) } else { Join::Clear };
-        match how {
+        }
+        match rules.hole(c, on, s, o).0 {
             Join::Direct => {}
-            Join::Clear => c.geo.grown(clearance, tol, &mut obstacles),
+            Join::Clear(clearance) => c.geo.grown(clearance, tol, &mut obstacles),
             Join::Relief { expansion, gap, width, spokes } => {
                 let (mut outer, mut inner) = (vec![], vec![]);
                 c.geo.grown(expansion + gap, tol, &mut outer);

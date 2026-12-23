@@ -12,7 +12,7 @@ use coppercraft_geom::{Coord, Point, Polygon, mil, mm};
 use coppercraft_model::{Id, Project};
 use coppercraft_model::pcb::{Board, Component, Edge, Item, Kind, Layer, PourConnect, PourSettings, Rule, RuleKind};
 use coppercraft_shapes::Copper;
-use coppercraft_model::rules::{ObjectInfo, ObjectKind, of_kind, values::{ConnectStyle, RuleValues}};
+use coppercraft_model::rules::{ObjectInfo, ObjectKind, board_wide, of_kind, values::{ConnectStyle, RuleValues}};
 use flat::{Cu, Role};
 use geo::{Contour, Shapes};
 use i_overlay::core::overlay_rule::OverlayRule;
@@ -592,8 +592,18 @@ fn stamp(board: &Board, idx: usize, fill: &[Polygon], s: &Settings, cu: &[Cu]) -
             }
         }
         // Marks a fill that leaves its smaller splits free; one saved before it did is out of date.
-        for split in plane::taken(&plane::splits(board, p.layer), idx, p.net.or(item.net)) {
+        let splits = plane::splits(board, p.layer);
+        let on = plane::On { layers: layers.count(), net: p.net.or(item.net), splits: &splits, idx };
+        for split in plane::taken(&splits, idx, on.net) {
             split.2.hash(&mut h);
+        }
+        // A scoped rule reaches a hole through its net class or part, which the rule's text does
+        // not show. Only the holes it changes count, so other boards' planes stay up to date.
+        let rules = plane::Rules::of(board);
+        for c in cu.iter().filter(|c| rules.scoped() && c.layer == layer && matches!(c.role, Role::Hole(_))) {
+            if let Some(how) = rules.special(c, &on, &s, &p.settings) {
+                format!("{:?}{how:?}", c.at).hash(&mut h);
+            }
         }
     }
     let rules = of_kind(&board.rules, &RuleKind::PolygonConnect);
