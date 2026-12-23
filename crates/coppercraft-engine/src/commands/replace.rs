@@ -295,8 +295,9 @@ cmd!(REPLACE, "sch.component.replace", "Replace Component", "Swap placed compone
     });
 
 /// Before Update PCB: give each board part whose schematic part was replaced the new footprint,
-/// where it stands. Returns the designators changed.
-pub(super) fn swap_footprints(s: &mut Session, board: usize) -> Result<Vec<String>> {
+/// where it stands, if `gate` allows it. Returns the designators changed.
+pub(super) fn swap_footprints(s: &mut Session, board: usize, gate: &mut super::eco::Gate) -> Result<Vec<String>> {
+    const KIND: super::eco::Kind = super::eco::Kind::ChangeFootprint;
     let Some(b) = s.project.boards.get(board) else { return Ok(vec![]) };
     let design = coppercraft_connect::channels::expand(&s.project);
     let mut todo = vec![];
@@ -307,15 +308,19 @@ pub(super) fn swap_footprints(s: &mut Session, board: usize) -> Result<Vec<Strin
         let Some(part) = s.footprint_source(id).filter(|p| !p.symbol_only()) else { continue };
         let Some(on) = b.components.iter().find(|k| k.designator == c.designator) else { continue };
         let name = &on.footprint.name;
-        if old.split('|').any(|n| n == name) && super::libsync::footprint_changes(b, on, part).is_some() {
-            todo.push((c.designator.clone(), part.id.clone()));
+        if old.split('|').any(|n| n == name) && gate.may(KIND, &c.designator) && super::libsync::footprint_changes(b, on, part).is_some() {
+            todo.push((c.designator.clone(), part.id.clone(), part.footprint.name.clone()));
         }
     }
     let set = s.command("pcb.component.set").expect("registered PCB component command").run;
-    for (d, part) in &todo {
-        set(s, json!({"board": board, "designator": d, "footprint": part}))?;
+    let mut done = vec![];
+    for (d, part, name) in todo {
+        match set(s, json!({"board": board, "designator": d, "footprint": part})) {
+            Ok(_) => done.push(d),
+            Err(e) => gate.fail(KIND, &d, Some(name), e)?,
+        }
     }
-    Ok(todo.into_iter().map(|t| t.0).collect())
+    Ok(done)
 }
 
 #[cfg(test)]

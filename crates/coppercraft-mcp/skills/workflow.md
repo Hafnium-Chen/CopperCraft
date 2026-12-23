@@ -107,6 +107,12 @@ A project imported by an older version keeps the pin's own name: import it again
    selects what it matches (the PCB Filter panel) and lists matching component pads as `pads`.
 7. **Update PCB.** `pcb.update_from_schematic {}` brings every component and net onto the board.
    New parts wait beside the board with their origins on a 0.5 mm grid (`"grid": "0.25mm"` for another).
+   To see the change order first, add `"preview": true`: nothing is changed, and `changes` lists every change
+   (`{"id": "change_comment:R1.Value", "kind": "change_comment", "object": "R1", "from": "10k", "to": "47k"}`),
+   with a `problem` on one that cannot be made. To make only some of them, name the others:
+   `pcb.update_from_schematic {"leave_out": ["change_comment:R1.Value", "add_rule"]}` takes ids, or a `kind` for
+   all of that kind. What `needs` a change left out is left out too (a new part's pad nets go with the part);
+   `left_out` lists them all, and the next update offers them again.
    It refuses while a part is still `R?` or two parts have one designator, naming them: run
    `sch.tools.annotation.reset_duplicate_schematic_designators {}`, then `sch.tools.annotate {}`.
 8. **Place.** `pcb.component.place {"board": 0, "designator": "R1", "at": ["13mm", "10mm"], "rotation": 90}`
@@ -137,7 +143,8 @@ A project imported by an older version keeps the pin's own name: import it again
    Swap two equal pins of a part on the board (gate inputs, GPIOs) to untangle routing with
    `pcb.swap_pins {"board": 0, "pins": ["U1.3", "U1.4"]}`, then carry board changes back to the schematic
    with `sch.update_from_pcb {"board": 0}`: renamed designators, swapped footprints and swapped pins
-   (the symbol's pin numbers and names follow). It lists each change in `changes`.
+   (the symbol's pin numbers and names follow). It lists each change in `changes`, and takes
+   `preview` and `leave_out` as Update PCB does.
    Change tracks, arcs, vias and free pads with `pcb.items.set {"items": [{"in": "board", "board": 0, "id": 40}],
    "width": "0.5mm", "layer": "bottom", "diameter": "0.8mm", "hole": "0.4mm", "size": ["1mm", "1mm"], "net": "GND"}`
    (`items` defaults to the selection; `"net": null` clears the net). Each field goes to the items it fits.
