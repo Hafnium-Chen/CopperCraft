@@ -7,6 +7,7 @@ mod dimprops;
 pub(super) use board::layer_looks;
 mod files;
 mod impedance;
+mod libfilter;
 mod library;
 mod navigator;
 mod netprops;
@@ -17,11 +18,15 @@ pub(in crate::shell) mod part_text;
 mod query;
 mod schfilter;
 mod schprops;
+pub(super) use schprops::justify_pick;
+mod stack;
+mod stack_draw;
 mod partedit;
 pub(super) use partedit::{PART_DOC, PeTool};
 mod project;
 mod project_libs;
 mod supplier;
+pub(super) use supplier::SupplierJob;
 mod tables;
 
 use super::{DocKind, Shell, soon};
@@ -135,11 +140,13 @@ pub struct State {
     lib_out: Option<Result<String, String>>,
     lib_open: bool,
     /// The Manufacturer Part Search panel: query, last answer, picked row and last action result.
-    sup_query: String,
+    pub(super) sup_query: String,
+    /// The pin table pasted for the picked result.
+    sup_pins: String,
     sup_result: Option<Result<serde_json::Value, String>>,
     sup_pick: Option<usize>,
     /// The running background search (its answer arrives here) and the query it was started for.
-    sup_job: Option<std::sync::mpsc::Receiver<Result<(), String>>>,
+    pub(super) sup_job: Option<supplier::SupplierJob>,
     sup_asked: String,
     sup_out: Option<Result<String, String>>,
     /// Tools > Footprint Manager, while it is open.
@@ -151,6 +158,8 @@ pub struct State {
     /// The Components panel filters, and the MPNs two parts share (with the library size it was made for).
     lib_filter: coppercraft_parts::Filter,
     lib_dups: Option<(usize, std::collections::HashSet<String>)>,
+    /// The parameter names the library's parts have, for the parameter filter (with that size too).
+    lib_params: Option<(usize, Vec<String>)>,
     /// Components panel: list parts under Source / Kind folders; `lib_closed` holds the folded ones.
     lib_tree: bool,
     lib_closed: std::collections::HashSet<String>,
@@ -182,9 +191,17 @@ pub struct State {
     class_kind: usize,
     /// Component Links: the board it shows while open, and the schematic part picked for each unlinked part.
     pub(in crate::shell) links_board: Option<usize>,
+    /// Component Management, while it is open.
+    pub(in crate::shell) part_prompt: Option<super::schlib_tools::Prompt>,
+    pub components: Option<super::component_mgmt::ComponentTable>,
     pub(in crate::shell) links_pick: std::collections::HashMap<String, String>,
     /// The boards (by id) whose Layer Stack Manager tab is open.
     pub(in crate::shell) stacks: Vec<u64>,
+    /// The stack row clicked in the Layer Stack Manager's table or drawing, and the one the
+    /// pointer was on last frame; `stack_reveal` scrolls the table to a row picked in the drawing.
+    pub(in crate::shell) stack_pick: Option<usize>,
+    pub(in crate::shell) stack_hover: Option<usize>,
+    stack_reveal: bool,
 }
 
 type NamesKey = ((Option<std::path::PathBuf>, Vec<(u64, String)>), coppercraft_model::file::DocNames);
@@ -416,8 +433,16 @@ impl Shell {
 /// An editable table cell. Returns the new text when the user commits a change (Enter or
 /// clicking away); while not being edited it always shows the model's value.
 fn cell(ui: &mut Ui, cells: &mut HashMap<String, String>, key: String, now: &str, width: f32) -> Option<String> {
+    let size = vec2(width, ui.spacing().interact_size.y);
+    cell_as(ui, cells, key, now, |buf| egui::TextEdit::singleline(buf).min_size(size).desired_width(width))
+}
+
+fn cell_as(ui: &mut Ui, cells: &mut HashMap<String, String>, key: String, now: &str, edit: impl Fn(&mut String) -> egui::TextEdit<'_>) -> Option<String> {
     let buf = cells.entry(key.clone()).or_insert_with(|| now.to_string());
-    let r = ui.add_sized([width, ui.spacing().interact_size.y], egui::TextEdit::singleline(buf));
+    let mut r = ui.add(edit(buf));
+    if now.chars().count() as f32 * 6.0 > r.rect.width() {
+        r = r.on_hover_text(now);
+    }
     if r.lost_focus() {
         let out = (buf.as_str() != now).then(|| buf.clone());
         cells.remove(&key);
@@ -427,6 +452,11 @@ fn cell(ui: &mut Ui, cells: &mut HashMap<String, String>, key: String, now: &str
         cells.remove(&key);
     }
     None
+}
+
+/// [`cell`] for text of several lines: Enter starts a new line, and clicking away commits.
+fn cell_lines(ui: &mut Ui, cells: &mut HashMap<String, String>, key: String, now: &str, width: f32) -> Option<String> {
+    cell_as(ui, cells, key, now, |buf| egui::TextEdit::multiline(buf).desired_rows(3).desired_width(width))
 }
 
 /// A small coloured square, as the layer swatches.

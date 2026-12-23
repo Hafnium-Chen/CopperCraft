@@ -4,7 +4,7 @@ use crate::{BomFormat, BomSettings, NetlistSettings, PnpSettings, Result, Units}
 use coppercraft_geom::{to_mil, to_mm};
 use coppercraft_model::pcb::Board;
 use coppercraft_model::{Param, Project, Variant, panel, param, params, sch};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write;
 
 pub(crate) fn csv_field(s: &str) -> String {
@@ -139,7 +139,7 @@ fn lines_with(project: &Project, board: Option<&Board>, variant: Option<&str>, w
     let mut out: Vec<Line> = vec![];
     // A project without a board takes its bill from the schematic, one line per part.
     let Some(board) = board else {
-        let mut seen = std::collections::BTreeSet::new();
+        let mut seen = BTreeSet::new();
         for (_, k) in project.sch_components() {
             if !seen.insert(k.designator.clone()) {
                 continue;
@@ -176,6 +176,31 @@ fn lines_with(project: &Project, board: Option<&Board>, variant: Option<&str>, w
     }
     out.sort_by_key(|l| designator_key(&l.designator));
     out
+}
+
+/// Warn about the schematic parts that would be bought and fitted but are on no board, so a bill
+/// taken from the board leaves them out: a part with no footprint (a symbol-only library part)
+/// never reaches the board, and nothing else in the bill would say it is missing.
+fn off_board(project: &Project, board: Option<&Board>, variant: Option<&str>, warnings: &mut Vec<String>) {
+    let Some(board) = board else { return };
+    let design = coppercraft_connect::channels::parts(project);
+    let view = variant_for(&design, Some(board), variant, &mut vec![]);
+    let (var, project) = (view.as_ref(), &*design.project);
+    let parts = schematic_parts(project);
+    let placed: std::collections::HashSet<&str> = project.boards.iter().flat_map(|b| &b.components).flat_map(|c| [Some(c.designator.as_str()), panel::base_designator(&c.designator)]).flatten().collect();
+    let mut missing: Vec<&str> = parts
+        .iter()
+        .filter(|(d, k)| !d.ends_with('?') && !placed.contains(**d) && k.attrs.kind.in_bom() && !var.is_some_and(|v| v.not_fitted.iter().any(|n| n == *d)) && !is_dnp(&k.params))
+        .map(|(d, _)| *d)
+        .collect();
+    if missing.is_empty() {
+        return;
+    }
+    missing.sort_by_key(|d| designator_key(d));
+    warnings.push(format!(
+        "not in this bill, because not on the board: {}. A part with no footprint stays off the board (sch.tools.component_rule_check names them; give it a footprint, then pcb.update_from_schematic); set DNP to yes on a part that is not to be bought",
+        missing.join(", ")
+    ));
 }
 
 /// A column as `Header=Source`: the header written to the file, and the field it is filled from
@@ -234,6 +259,7 @@ fn cell(l: &[&Line], column: &str) -> String {
 
 pub(crate) fn bom(project: &Project, board: Option<&Board>, variant: Option<&str>, s: &BomSettings, warnings: &mut Vec<String>) -> Result<Vec<u8>> {
     let (columns, rows) = bom_table_from_lines(lines_with(project, board, variant, warnings, s.include_not_fitted), s, warnings);
+    off_board(project, board, variant, warnings);
     if s.format == BomFormat::Xlsx {
         return crate::xlsx::workbook("Bill of Materials", &columns, &rows, &["Quantity", "Qty", "Item #", "Item"]);
     }
@@ -275,7 +301,9 @@ pub fn bom_xlsx(project: &Project, board: &Board, variant: Option<&str>, s: &Bom
 /// The bill of materials as a table: the settings' columns, then one row per line (grouped by value
 /// and footprint when `s.group`). Problems such as missing MPNs go to `warnings`.
 pub fn bom_table(project: &Project, board: &Board, variant: Option<&str>, s: &BomSettings, warnings: &mut Vec<String>) -> (Vec<String>, Vec<Vec<String>>) {
-    bom_table_from_lines(lines_with(project, Some(board), variant, warnings, s.include_not_fitted), s, warnings)
+    let table = bom_table_from_lines(lines_with(project, Some(board), variant, warnings, s.include_not_fitted), s, warnings);
+    off_board(project, Some(board), variant, warnings);
+    table
 }
 
 fn bom_table_from_lines(mut all: Vec<Line>, s: &BomSettings, warnings: &mut Vec<String>) -> (Vec<String>, Vec<Vec<String>>) {
@@ -433,7 +461,7 @@ pub fn pnp_table(project: &Project, board: &Board, variant: Option<&str>, s: &Pn
 
 /// What a netlist says about each part: designator, footprint, value.
 fn netlist_parts(project: &Project) -> Vec<(String, String, String)> {
-    let mut seen = std::collections::BTreeSet::new();
+    let mut seen = BTreeSet::new();
     let mut parts: Vec<(String, String, String)> = vec![];
     for (_, k) in coppercraft_connect::channels::parts(project).project.sch_components() {
         if !seen.insert(k.designator.clone()) {
@@ -446,11 +474,32 @@ fn netlist_parts(project: &Project) -> Vec<(String, String, String)> {
     parts
 }
 
+/// The names of the parts that have a dot (R1.2, a channel of a repeated sheet) for the formats
+/// where the dot ends the designator: R1_2, or with more underscores when another part has that.
+fn undotted(parts: &[(String, String, String)]) -> BTreeMap<String, String> {
+    let mut taken: BTreeSet<String> = parts.iter().map(|p| p.0.clone()).collect();
+    let mut out = BTreeMap::new();
+    for (d, _, _) in parts.iter().filter(|p| p.0.contains('.')) {
+        let mut name = d.replace('.', "_");
+        while !taken.insert(name.clone()) {
+            name.push('_');
+        }
+        out.insert(d.clone(), name);
+    }
+    out
+}
+
 pub(crate) fn netlist(project: &Project, s: &NetlistSettings, warnings: &mut Vec<String>) -> String {
     use crate::NetlistFormat;
     let nl = coppercraft_connect::netlist(project);
     warnings.extend(nl.warnings.iter().cloned());
     let parts = netlist_parts(project);
+    let plain = if matches!(s.format, NetlistFormat::Pads | NetlistFormat::Telesis) { undotted(&parts) } else { BTreeMap::new() };
+    let name = |d: &str| plain.get(d).cloned().unwrap_or_else(|| d.to_string());
+    if !plain.is_empty() {
+        let list = plain.iter().map(|(d, n)| format!("{d} is {n}")).collect::<Vec<_>>().join(", ");
+        warnings.push(format!("this netlist format ends a designator at the dot, so parts of repeated sheets have other names in it than on the board: {list}"));
+    }
     // Nets with at least one pin, in name order.
     let nets: Vec<&coppercraft_connect::Net> = nl.nets.iter().filter(|n| !n.pins.is_empty()).collect();
     let mut out = String::new();
@@ -478,14 +527,14 @@ pub(crate) fn netlist(project: &Project, s: &NetlistSettings, warnings: &mut Vec
         NetlistFormat::Pads => {
             out.push_str("*PADS-PCB*\n*PART*\n");
             for (d, fp, _) in &parts {
-                let _ = writeln!(out, "{d} {}", if fp.is_empty() { "NONE" } else { fp });
+                let _ = writeln!(out, "{} {}", name(d), if fp.is_empty() { "NONE" } else { fp });
             }
             out.push_str("\n*NET*\n");
             for n in &nets {
                 let _ = write!(out, "*SIGNAL* {}", n.name.replace(' ', "_"));
                 for (i, p) in n.pins.iter().enumerate() {
                     out.push_str(if i % 6 == 0 { "\n" } else { " " });
-                    let _ = write!(out, "{}.{}", p.designator, p.pin);
+                    let _ = write!(out, "{}.{}", name(&p.designator), p.pin);
                 }
                 out.push('\n');
             }
@@ -494,13 +543,13 @@ pub(crate) fn netlist(project: &Project, s: &NetlistSettings, warnings: &mut Vec
         NetlistFormat::Telesis => {
             out.push_str("$PACKAGES\n");
             for (d, fp, v) in &parts {
-                let _ = writeln!(out, "'{}' ! '{}' ; {d}", if fp.is_empty() { "NONE" } else { fp }, v.replace('\'', ""));
+                let _ = writeln!(out, "'{}' ! '{}' ; {}", if fp.is_empty() { "NONE" } else { fp }, v.replace('\'', ""), name(d));
             }
             out.push_str("$NETS\n");
             for n in &nets {
                 let _ = write!(out, "'{}' ; ", n.name);
                 for (i, p) in n.pins.iter().enumerate() {
-                    let _ = write!(out, "{}{}.{}", if i == 0 { "" } else { ", " }, p.designator, p.pin);
+                    let _ = write!(out, "{}{}.{}", if i == 0 { "" } else { ", " }, name(&p.designator), p.pin);
                 }
                 out.push('\n');
             }

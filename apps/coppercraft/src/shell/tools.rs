@@ -73,6 +73,9 @@ pub struct Opts {
     pub power_net: String,
     pub label: String,
     increment_label: bool,
+    /// Font and justification for the next net labels.
+    label_font: coppercraft_model::pcb::TextFont,
+    label_justify: sch::Justify,
     /// Width and colour for the next wires, from the Tab-pause Properties (Small and the theme colour by default).
     wire_width: String,
     wire_color: String,
@@ -125,7 +128,7 @@ pub struct Opts {
 
 impl Default for Opts {
     fn default() -> Self {
-        Self { power_net: "GND".into(), label: "NET1".into(), increment_label: false, wire_width: "Small".into(), wire_color: String::new(), width: "0.25mm".into(), via_diameter: "0.6mm".into(), via_hole: "0.3mm".into(), search: String::new(), width_set: false, corner: 0, route_flip: false, arc_radius: None, bottom: false, mirror: (false, false), corner_radius: "0mm".into(), pour_net: None, text: "TEXT".into(), text_height: "1mm".into(), text_rotation: 0.0, hole: "3.2mm".into(), drag_text: None, focus: false, search_focus: false, paused: false, route_mode: 0 , plain_move: false, shift: false, carry: 0, preview_plain: false, drag_refused: None, boxsel: None, ctrl: false }
+        Self { power_net: "GND".into(), label: "NET1".into(), increment_label: false, label_font: Default::default(), label_justify: Default::default(), wire_width: "Small".into(), wire_color: String::new(), width: "0.25mm".into(), via_diameter: "0.6mm".into(), via_hole: "0.3mm".into(), search: String::new(), width_set: false, corner: 0, route_flip: false, arc_radius: None, bottom: false, mirror: (false, false), corner_radius: "0mm".into(), pour_net: None, text: "TEXT".into(), text_height: "1mm".into(), text_rotation: 0.0, hole: "3.2mm".into(), drag_text: None, focus: false, search_focus: false, paused: false, route_mode: 0 , plain_move: false, shift: false, carry: 0, preview_plain: false, drag_refused: None, boxsel: None, ctrl: false }
     }
 }
 
@@ -516,7 +519,9 @@ impl Shell {
                 self.engine("sch.place.power_port", p);
             }
             Tool::Label { text } => {
-                let p = json!({"sheet": sheet, "at": [at.x, at.y], "text": text, "angle": self.sch_label_angle()});
+                let mut p = super::font_pick::params(&self.opts.label_font, "");
+                p.extend([("sheet", json!(sheet)), ("at", json!([at.x, at.y])), ("text", json!(text)), ("angle", json!(self.sch_label_angle())), ("justify", json!(self.opts.label_justify))].map(|(k, v)| (k.to_string(), v)));
+                let p = serde_json::Value::Object(p);
                 if self.engine("sch.place.net_label", p).is_some() && self.opts.increment_label && text.ends_with(|c: char| c.is_ascii_digit()) {
                     let next = super::sch_tools::next_name_by(&text, super::prefs::auto_increment().0);
                     (self.tool, self.opts.label) = (Tool::Label { text: next.clone() }, next);
@@ -946,7 +951,7 @@ impl Shell {
             }
             Tool::Label { text } => {
                 cross(navy);
-                view::net_label(p, xf, &coppercraft_model::sch::Label { at, text: text.clone(), angle: self.sch_label_angle(), size: 0, font: Default::default() });
+                view::net_label(p, xf, &coppercraft_model::sch::Label { at, text: text.clone(), angle: self.sch_label_angle(), size: 0, justify: self.opts.label_justify, font: self.opts.label_font.clone() });
                 view::label_mark(p, xf, at);
             }
             Tool::Paste { clip } => {
@@ -1035,6 +1040,16 @@ impl Shell {
                         egui::ComboBox::from_id_salt("label_rotation").selected_text(format!("{:.0} degrees", turn.rem_euclid(360.0))).show_ui(ui, |ui| {
                             for a in [0.0, 90.0, 180.0, 270.0] {
                                 ui.selectable_value(turn, a, format!("{a:.0} degrees"));
+                            }
+                        });
+                        ui.end_row();
+                        ui.label("Justification");
+                        super::panels::justify_pick(ui, "label_justify", &mut self.opts.label_justify);
+                        ui.end_row();
+                        ui.label("");
+                        ui.vertical(|ui| {
+                            if let Some(f) = super::font_pick::picker_as(ui, "label_font", &self.opts.label_font, "Default", "The schematic's own font on screen, stroke letters in PDF") {
+                                self.opts.label_font = f;
                             }
                         });
                     }

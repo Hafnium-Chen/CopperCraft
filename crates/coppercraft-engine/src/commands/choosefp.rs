@@ -138,6 +138,17 @@ pub(super) fn rename(c: &mut sch::Component, old: &str, to: &str) -> bool {
     hit
 }
 
+/// Follow a library part's new id on a placed component: as its part, and as the part whose
+/// footprint it was given. Whether it named the old one.
+pub(super) fn rename_part(c: &mut sch::Component, old: &str, to: &str) -> bool {
+    let chosen = chosen_id(c).is_some_and(|id| id.eq_ignore_ascii_case(old));
+    if chosen { set_param(&mut c.params, CHOICE, to) }
+    let placed = c.lib_ref.eq_ignore_ascii_case(old);
+    if placed { c.lib_ref = to.to_string() }
+    if c.attrs.design_item_id.eq_ignore_ascii_case(old) { c.attrs.design_item_id = to.to_string() }
+    chosen || placed
+}
+
 /// Forget a chosen footprint, as when the component is changed to another part.
 pub(super) fn forget(c: &mut sch::Component) {
     c.params.retain(|p| p.name != CHOICE && p.name != CHOICE_NAME);
@@ -171,7 +182,7 @@ fn source(s: &Session, from: &str) -> Result<Part> {
     Ok(part.clone())
 }
 
-cmd!(PART_FOOTPRINT_USE, "part.footprint.use", "Choose Footprint", "Give a part open in the editor an existing footprint: `from` is a library part id, a footprint name (refused, naming the parts, when footprints with different pads have it), or a `.kicad_mod` file. Its real pads and drawing are copied. The answer names pins with no pad and pads with no pin. The part becomes Unverified; save it with part.save.", edits: true,
+cmd!(PART_FOOTPRINT_USE, "part.footprint.use", "Choose Footprint", "Give a part open in the editor an existing footprint: `from` is a library part id, a footprint name (refused, naming the parts, when footprints with different pads have it), or a `.kicad_mod` file. Its real pads and drawing are copied. The answer names pins with no pad, pads with no pin, and what of a `.kicad_mod` file has no equivalent here. The part becomes Unverified; save it with part.save.", edits: true,
     example: json!({"part": "RES-0603-WIDE", "from": "RES-0805"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -179,9 +190,11 @@ cmd!(PART_FOOTPRINT_USE, "part.footprint.use", "Choose Footprint", "Give a part 
         let a: A = params("part.footprint.use", v)?;
         super::footprint::needs_part(&a.part)?;
         let id = super::part::open_part(s, &a.part)?.id.clone();
+        let mut warnings = vec![];
         let (footprint, model3d, from) = if a.from.ends_with(".kicad_mod") {
             let text = std::fs::read_to_string(&a.from).map_err(|e| Error::Refused(format!("cannot read {}: {e}", a.from)))?;
             let p = coppercraft_kicad::import::parse_footprint(&text).map_err(Error::Refused)?;
+            warnings = p.warnings;
             (p.footprint, p.model3d, a.from.clone())
         } else {
             let p = source(s, &a.from)?;
@@ -204,8 +217,9 @@ cmd!(PART_FOOTPRINT_USE, "part.footprint.use", "Choose Footprint", "Give a part 
         let (no_pad, no_pin) = pairing(part.pins().map(|p| p.number.as_str()), &part.footprint);
         let mut out = super::part::summary(part);
         out["from"] = json!(from);
-        if let Some(w) = mismatch_text(&no_pad, &no_pin) {
-            out["warnings"] = json!([w]);
+        warnings.extend(mismatch_text(&no_pad, &no_pin));
+        if !warnings.is_empty() {
+            out["warnings"] = json!(warnings);
         }
         out["pins_without_pad"] = json!(no_pad);
         out["pads_without_pin"] = json!(no_pin);

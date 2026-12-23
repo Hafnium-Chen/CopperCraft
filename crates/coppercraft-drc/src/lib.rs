@@ -364,6 +364,9 @@ struct Ctx<'a> {
     pad_frames: HashMap<usize, (Point, f64)>,
     /// Owners of pads whose hole is not plated: their layers are not joined.
     unplated: HashSet<usize>,
+    /// Owners that are copper of a net tie part, with that part: inside one net tie, copper of
+    /// different nets may touch.
+    ties: HashMap<usize, Id>,
     removed: Removed<'a>,
 }
 
@@ -431,7 +434,7 @@ impl<'a> Ctx<'a> {
 
     /// A board with nothing on it yet.
     fn new(board: &'a Board, rules: &'a [Rule]) -> Ctx<'a> {
-        Ctx { board, rules, profile_widths: HashMap::new(), infos: vec![], copper: Copper::of(board), objs: vec![], out: vec![], owners: 0, pad_frames: HashMap::new(), unplated: HashSet::new(), removed: Removed::of(board) }
+        Ctx { board, rules, profile_widths: HashMap::new(), infos: vec![], copper: Copper::of(board), objs: vec![], out: vec![], owners: 0, pad_frames: HashMap::new(), unplated: HashSet::new(), ties: HashMap::new(), removed: Removed::of(board) }
     }
 
     /// Every copper primitive of the board, checking sizes against `rules` on the way.
@@ -490,6 +493,9 @@ impl<'a> Ctx<'a> {
         self.owners += 1;
         let info = self.info(item, xf, comp);
         self.infos.push(info);
+        if let Some(c) = comp.filter(|c| c.is_net_tie()) {
+            self.ties.insert(owner, c.id);
+        }
         let designator = comp.map(|c| c.designator.as_str());
         let key = match (&item.kind, designator) {
             (pcb::Kind::Pad(p), Some(d)) => ItemRef::Pad { designator: d.to_string(), pad: p.name.clone() },
@@ -754,6 +760,10 @@ impl<'a> Ctx<'a> {
                     let same = oi.net.is_some() && oi.net == oj.net;
                     // Pieces of one pour join only where they touch; other pieces of one item never clash.
                     if !same && (oi.owner == oj.owner || (oi.net.is_none() && oj.net.is_none())) || same && uf.find(i) == uf.find(j) {
+                        continue;
+                    }
+                    // A net tie joins its nets on purpose.
+                    if !same && self.ties.get(&oi.owner).is_some_and(|t| self.ties.get(&oj.owner) == Some(t)) {
                         continue;
                     }
                     // Nothing at `margin` or beyond can short or break a clearance.

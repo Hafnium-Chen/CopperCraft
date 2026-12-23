@@ -86,6 +86,17 @@ impl Shell {
         true
     }
 
+    /// The window with only the components placed from part `id` ticked. False when all of them match.
+    pub(super) fn usym_for_part(&mut self, id: &str) -> bool {
+        let mut d = self.usym_rows();
+        d.rows.iter_mut().for_each(|r| r.on = r.part.eq_ignore_ascii_case(id));
+        if d.error.is_none() && !d.rows.iter().any(|r| r.on) {
+            return false;
+        }
+        self.pn.usym = Some(d);
+        true
+    }
+
     /// The preview, every listed part ticked.
     fn usym_rows(&mut self) -> UpdateSymbols {
         let mut d = UpdateSymbols { project_replacement: self.session.project_replacement(), edits: self.session.edits, ..Default::default() };

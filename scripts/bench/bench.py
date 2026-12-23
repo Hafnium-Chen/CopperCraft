@@ -58,7 +58,7 @@ def project(cli, src, work):
     name = Path(src).stem
     if src.lower().endswith(".prjpcb"):
         out = work / name
-        r = timed([cli, "convert", src, str(out)])
+        r = timed([cli, "convert", src, str(out), "--overwrite"])
         row(name, "import Altium + save", r)
         if not r[0]:
             return

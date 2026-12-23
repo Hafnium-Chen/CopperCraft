@@ -5,6 +5,7 @@
 
 use super::cell;
 use crate::shell::Shell;
+use coppercraft_model::part_text::{self, COMMENT_TEXT, DESIGNATOR_TEXT};
 use egui::{Color32, Sense, Stroke, Ui, vec2};
 use serde_json::{Value, json};
 
@@ -36,6 +37,11 @@ struct Row {
     value: String,
     shown: bool,
     show_name: bool,
+}
+
+/// The sch.label.set parameters that lock or free a part's designator or comment text.
+fn lock_text(c: &coppercraft_model::sch::Component, name: &str, locked: bool) -> Value {
+    json!({"designator": c.designator, "unit": c.part.max(1), "which": name.to_ascii_lowercase(), "locked": locked})
 }
 
 impl Shell {
@@ -110,6 +116,10 @@ impl Shell {
                     out.push(("sch.component.set_param", with(base.clone(), json!({"name": format!("Parameter{n}"), "value": ""}))));
                 }
             });
+            let mut locked = coppercraft_model::param(&c.params, "DesignatorLocked").is_some_and(|v| v.eq_ignore_ascii_case("true") || v == "T");
+            if ui.checkbox(&mut locked, "Lock designator").on_hover_text("Annotate keeps this part's designator, even when every part is numbered again").changed() {
+                out.push(("sch.set_param", lock_designator(sheet, id, locked)));
+            }
             egui::Grid::new(("pn_params", sheet, id)).num_columns(4).striped(true).spacing(vec2(6.0, 3.0)).show(ui, |ui| {
                 ui.label("");
                 ui.weak("Name");
@@ -117,7 +127,7 @@ impl Shell {
                 ui.label("");
                 ui.end_row();
                 // Designator and Comment first: built in, not deleted, not renamed.
-                for (name, now) in [("Designator", c.designator.clone()), ("Comment", comment.clone())] {
+                for (name, now, text) in [("Designator", c.designator.clone(), DESIGNATOR_TEXT), ("Comment", comment.clone(), COMMENT_TEXT)] {
                     let on = shown(name).is_some();
                     if eye(ui, on, if on { "Shown on the sheet: click to hide" } else { "Hidden: click to show on the sheet" }) {
                         out.push(("sch.component.set_param", with(base.clone(), json!({"name": name, "visible": !on}))));
@@ -126,8 +136,10 @@ impl Shell {
                     if let Some(v) = cell(ui, cells, format!("prm:{id}:{name}"), &now, 140.0) {
                         out.push(("sch.component.set_param", with(base.clone(), json!({"name": name, "value": v}))));
                     }
-                    // Altium's lock keeps the text from being dragged; not built yet.
-                    ui.add_enabled(false, egui::Button::new("lock").frame(false).small()).on_disabled_hover_text("Lock: coming soon");
+                    let mut held = part_text::get(&c, text).locked;
+                    if ui.toggle_value(&mut held, "lock").on_hover_text("Keep this text where it is: it cannot be dragged, and moves only with its part").clicked() {
+                        out.push(("sch.label.set", lock_text(&c, name, held)));
+                    }
                     ui.end_row();
                 }
                 for r in &rows {
@@ -178,5 +190,43 @@ impl Shell {
         if choose {
             self.choose_footprint(crate::shell::fp_choose::Target::Component(c.designator.clone()));
         }
+    }
+}
+
+/// `sch.set_param` arguments that lock or free the designator of the part `id` (every unit of it).
+fn lock_designator(sheet: usize, id: u64, locked: bool) -> Value {
+    json!({"sheet": sheet, "id": id, "name": "DesignatorLocked", "value": if locked { "true" } else { "" }})
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_locked_designator_survives_reannotating() {
+        let mut session = coppercraft_engine::session();
+        session.run("sch.sheet.add", json!({"name": "A"})).unwrap();
+        let id = session.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["1000mil", "1000mil"], "designator": "R7"})).unwrap()["id"].as_u64().unwrap();
+        session.run("sch.set_param", lock_designator(0, id, true)).unwrap();
+        session.run("sch.tools.annotation.force_annotate_all_schematics", json!({})).unwrap();
+        let name = |s: &coppercraft_engine::Session| s.project.sch_components().map(|(_, c)| c.designator.clone()).collect::<Vec<_>>();
+        assert_eq!(name(&session), ["R7"]);
+        session.run("sch.set_param", lock_designator(0, id, false)).unwrap();
+        session.run("sch.tools.annotation.force_annotate_all_schematics", json!({})).unwrap();
+        assert_eq!(name(&session), ["R1"]);
+    }
+
+    #[test]
+    fn the_lock_beside_the_designator_and_comment_holds_that_text_only() {
+        let mut session = coppercraft_engine::session();
+        session.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
+        session.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["2000mil", "2000mil"], "designator": "R1"})).unwrap();
+        let part = |s: &coppercraft_engine::Session| s.project.sch_components().next().unwrap().1.clone();
+        let locks = |s: &coppercraft_engine::Session| [DESIGNATOR_TEXT, COMMENT_TEXT].map(|t| part_text::get(&part(s), t).locked);
+        session.run("sch.label.set", lock_text(&part(&session), "Comment", true)).unwrap();
+        assert_eq!(locks(&session), [false, true]);
+        session.run("sch.label.set", lock_text(&part(&session), "Designator", true)).unwrap();
+        session.run("sch.label.set", lock_text(&part(&session), "Comment", false)).unwrap();
+        assert_eq!(locks(&session), [true, false]);
     }
 }

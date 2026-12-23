@@ -59,7 +59,7 @@ When you add a feature, add the check that proves it worked.
 Design files are text: one header line, then one canonical JSON line per object sorted by its stable `Id`, keys in a fixed order. Saving twice gives identical bytes; changing one object changes one line. Keep it that way: it is what makes agent edits reviewable in git and lets two people (or agents) merge their work.
 
 ### 6. Never guess hardware
-A footprint or symbol drawn from memory is unverified. Parts carry their datasheet and verification status, and unverified parts are flagged in checks and the BOM. Do not mark a part verified unless it was checked against the manufacturer datasheet named in the part.
+A footprint or symbol drawn from memory is unverified. Parts carry their datasheet and verification status, and unverified parts are flagged in checks and the BOM. Do not mark a part verified unless it was checked against the manufacturer datasheet named in the part. [Verifying parts](docs/verifying-parts.md) says how.
 
 ### 7. The UI matches Altium in function, not in artwork
 Menus, panels, shortcut chords and command names follow Altium so its users feel at home. Icons, colours of the chrome, logos and help text are our own. Altium appears only as a file format we read and write. Unbuilt features stay visible with a **Soon** badge (`apps/coppercraft/src/shell/soon.rs` lists the built ones).

@@ -1,7 +1,7 @@
 [
   {"command": "project.new", "params": {"name": "USB Hub"}},
   {"command": "sch.sheet.add", "params": {"name": "Hub", "size": "A3", "title": "4-port USB 2.0 hub test board", "rev": "A"}},
-  {"command": "project.save", "params": {"path": "usb-hub/usb-hub.ccprj"}},
+  {"command": "project.save", "params": {"path": "usb-hub/usb-hub.ccprj", "overwrite": true}},
   {"command": "part.new", "params": {"id": "USB2514B", "prefix": "U", "description": "4-port USB 2.0 hub controller, QFN-36 6x6 mm, 0.5 mm pitch"}},
   {"command": "part.symbol.from_pins", "params": {"part": "USB2514B", "table": "number, name, type, side\n31,USBDP_UP,io,left\n30,USBDM_UP,io,left\n2,USBDP_DN1,io,left\n1,USBDM_DN1,io,left\n4,USBDP_DN2,io,left\n3,USBDM_DN2,io,left\n7,USBDP_DN3,io,left\n6,USBDM_DN3,io,left\n9,USBDP_DN4,io,left\n8,USBDM_DN4,io,left\n33,XTALIN,in,right\n32,XTALOUT,out,right\n26,RESET_N,in,right\n27,VBUS_DET,in,right\n11,TEST,in,right\n24,SCL/CFG_SEL0,in,right\n22,SDA/NON_REM1,io,right\n25,HS_IND/CFG_SEL1,io,right\n28,SUSP_IND/LOCAL_PWR,io,right\n13,OCS1_N,in,right\n17,OCS2_N,in,right\n19,OCS3_N,in,right\n21,OCS4_N,in,right\n12,PRTPWR1,out,right\n16,PRTPWR2,out,right\n18,PRTPWR3,out,right\n20,PRTPWR4,out,right\n14,CRFILT,passive,right\n34,PLLFILT,passive,right\n35,RBIAS,passive,right\n5,VDDA33,power,top\n10,VDDA33,power,top\n29,VDDA33,power,top\n36,VDDA33,power,top\n15,VDD33,power,top\n23,VDD33,power,top\n37,VSS,power,bottom\n"}},
   {"command": "part.footprint.generate", "params": {"part": "USB2514B", "kind": "qfn", "dims": {"pins": 36, "pitch": 0.5, "body": [5.9, 6.1], "lead_len": [0.5, 0.75], "lead_w": [0.18, 0.3], "ep": [3.7, 3.7]}}},

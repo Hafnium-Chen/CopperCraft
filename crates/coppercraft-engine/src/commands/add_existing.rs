@@ -58,6 +58,10 @@ pub fn merge(p: &mut Project, mut inc: Project) -> usize {
             *i = *map.entry(i.0).or_insert_with(|| p.new_id());
         }
     });
+    // A device sheet knows by id which of its file's objects each of its own is.
+    for s in &mut inc.sheets {
+        s.device_items = std::mem::take(&mut s.device_items).into_iter().map(|(id, d)| (map.get(&id.0).copied().unwrap_or(id), d)).collect();
+    }
     // Bodies point at models by id: follow the renumbering, and drop links to models that did
     // not come along (a lone board file carries none).
     let models: HashSet<Id> = inc.models.iter().map(|m| m.id).collect();

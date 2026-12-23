@@ -262,7 +262,8 @@ pub struct Filter {
     pub category: String,
     pub trust: Option<Trust>,
     pub has_mpn: Option<bool>,
-    /// Parameter name and the text its value must contain.
+    /// Parameter name and the text its value must contain. A blank name is any parameter, a blank
+    /// value any part that has the parameter, and both blank no limit.
     pub params: Vec<(String, String)>,
 }
 
@@ -276,7 +277,7 @@ impl Filter {
             && (self.category.is_empty() || p.category().eq_ignore_ascii_case(&self.category))
             && self.trust.is_none_or(|t| p.trust() == t)
             && self.has_mpn.is_none_or(|m| m == !p.mpn.trim().is_empty())
-            && self.params.iter().all(|(k, v)| p.params.iter().any(|q| q.name.eq_ignore_ascii_case(k) && has(&q.value, v)))
+            && self.params.iter().all(|(k, v)| (k.is_empty() && v.is_empty()) || p.params.iter().any(|q| (k.is_empty() || q.name.eq_ignore_ascii_case(k)) && has(&q.value, v)))
     }
 }
 
@@ -343,6 +344,15 @@ impl Library {
         v.dedup();
         v
     }
+    /// The distinct parameter names of the parts, sorted, one of each whatever its case.
+    pub fn param_names(&self) -> Vec<String> {
+        let names = self.parts.iter().flat_map(|p| &p.params).filter(|q| !q.name.is_empty());
+        let mut seen: std::collections::BTreeMap<String, &str> = Default::default();
+        for q in names {
+            seen.entry(q.name.to_lowercase()).or_insert(&q.name);
+        }
+        seen.into_values().map(str::to_string).collect()
+    }
     pub fn add(&mut self, parts: impl IntoIterator<Item = Part>) {
         self.parts.extend(parts);
     }
@@ -365,7 +375,7 @@ const LINE: Coord = 254_000; // 10 mil symbol lines
 const SILK: Coord = 150_000;
 
 fn pin(number: &str, name: &str, at: Point, angle: f64, length: Coord) -> Pin {
-    Pin { number: number.into(), name: name.into(), at, length, angle, electrical: PinType::Passive, hidden: false, hide_number: false, hide_name: false, part: 0, number_size: 0, name_size: 0 }
+    Pin { number: number.into(), name: name.into(), at, length, angle, electrical: PinType::Passive, hidden: false, hide_number: false, hide_name: false, part: 0, number_size: 0, name_size: 0, hidden_net: None }
 }
 
 fn mils(x: f64, y: f64) -> Point {
@@ -389,7 +399,7 @@ fn designator(at: Point) -> pcb::Kind {
 }
 
 fn smd(name: &str, at: Point, size: Point) -> pcb::Kind {
-    pcb::Kind::Pad(Pad { name: name.into(), at, angle: 0.0, layer: Layer::Copper(0), shape: PadShape::RoundRect(25), size, bottom: None, expansion: Default::default(), hole: None, net: None })
+    pcb::Kind::Pad(Pad { name: name.into(), at, angle: 0.0, layer: Layer::Copper(0), shape: PadShape::RoundRect(25), size, bottom: None, mid: None, expansion: Default::default(), hole: None, net: None })
 }
 
 fn tht(name: &str, at: Point, size: Coord, drill: Coord, square: bool) -> pcb::Kind {
@@ -400,7 +410,7 @@ fn tht(name: &str, at: Point, size: Coord, drill: Coord, square: bool) -> pcb::K
         layer: Layer::MultiLayer,
         shape: if square { PadShape::Rect } else { PadShape::Round },
         size: pt(size, size),
-        bottom: None, expansion: Default::default(),
+        bottom: None, mid: None, expansion: Default::default(),
         hole: Some(Hole { diameter: drill, slot: None, plated: true }),
         net: None,
     })
@@ -820,7 +830,8 @@ mod tests {
         assert_eq!(lib.get("RP2040").unwrap().trust(), Trust::ReferenceChecked);
         assert_eq!(lib.get("IND-4x4").unwrap().trust(), Trust::Unverified);
         assert!(lib.get("RP2040").unwrap().datasheet.starts_with("https://datasheets.raspberrypi.com"));
-        assert_eq!(trust::today().len(), 10);
+        // One clock for every date: a verification is stamped with the local day, as reports are.
+        assert_eq!(trust::today(), coppercraft_model::date::today());
         // An older file without the new fields still reads.
         let mut v: serde_json::Value = serde_json::to_value(lib.get("RP2040").unwrap()).unwrap();
         for k in ["datasheet", "model3d", "checked_against"] {
@@ -840,6 +851,25 @@ mod tests {
         }
         let note = lib.get("BSS138").unwrap().footprint_source.as_ref().unwrap()["note"].to_string();
         assert!(note.contains("unconfirmed"), "{note}");
+    }
+
+    #[test]
+    fn a_parameter_filter_matches_by_name_value_or_either_alone() {
+        let r = Library::default().get("RES-0603").unwrap().clone();
+        let part = |id: &str, params: &[(&str, &str)]| Part { id: id.into(), params: params.iter().map(|(n, v)| Param { name: (*n).into(), value: (*v).into(), ..r.params[0].clone() }).collect(), ..r.clone() };
+        let lib = Library { base: 0, parts: vec![part("A", &[("Tolerance", "1%"), ("Voltage", "50V")]), part("B", &[("tolerance", "5%")]), part("C", &[])] };
+        let ids = |params: &[(&str, &str)]| {
+            let f = Filter { params: params.iter().map(|(k, v)| ((*k).into(), (*v).into())).collect(), ..Default::default() };
+            let mut v: Vec<&str> = lib.hits_filtered("", &f).into_iter().map(|i| lib.parts[i].id.as_str()).collect();
+            v.sort_unstable();
+            v
+        };
+        assert_eq!(ids(&[("TOLERANCE", "1%")]), ["A"]);
+        assert_eq!(ids(&[("Tolerance", "")]), ["A", "B"], "a blank value: any part that has it");
+        assert_eq!(ids(&[("", "50v")]), ["A"], "a blank name: any parameter");
+        assert_eq!(ids(&[("", "")]), ["A", "B", "C"], "a filter not filled in yet hides nothing");
+        assert_eq!(ids(&[("Tolerance", "%"), ("Voltage", "50")]), ["A"], "every filter must hold");
+        assert_eq!(lib.param_names(), ["Tolerance", "Voltage"]);
     }
 
     /// A pin number is the contact's or pad's designator (`4`, `A6`, `A1B12`, `S1`), never a

@@ -38,7 +38,8 @@ impl Shell {
         let msg = match command {
             "sch.design.update_schematics_in_sheet" => {
                 let missing = r["missing"].as_array().map_or(String::new(), |m| m.iter().map(|x| format!("; could not read {}: {}", x["path"].as_str().unwrap_or(""), x["problem"].as_str().unwrap_or(""))).collect());
-                format!("Update Schematics in Sheet: {} device sheet(s) reloaded{missing}", count("updated"))
+                let sum = |k: &str| r["updated"].as_array().map_or(0, |u| u.iter().filter_map(|x| x[k].as_array()).map(Vec::len).sum::<usize>());
+                format!("Update Schematics in Sheet: {} device sheet(s) reloaded, {} object(s) added, {} removed{missing}", count("updated"), sum("added"), sum("removed"))
             }
             "reports.port_cross_reference.add_to_sheet" => format!("Port Cross Reference: shown beside {} port(s)", count("shown")),
             _ => "Port Cross Reference: hidden".into(),

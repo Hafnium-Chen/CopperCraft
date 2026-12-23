@@ -189,12 +189,12 @@ fn file_of(e: &Entry) -> Result<PathBuf> {
     e.file.clone().ok_or_else(|| Error::Refused("save the project first (project.save {\"path\": \"design.ccprj\"}); its footprints are kept in <project>.cclib beside it".into()))
 }
 
-fn read(path: &Path) -> Result<cclib::Contents> {
+pub(super) fn read(path: &Path) -> Result<cclib::Contents> {
     if !path.exists() { return Ok(Default::default()) }
     cclib::read(path).map_err(|e| Error::Refused(format!("cannot read {}: {e}", path.display())))
 }
 
-fn write(path: &Path, c: &cclib::Contents) -> Result<()> {
+pub(super) fn write(path: &Path, c: &cclib::Contents) -> Result<()> {
     cclib::write(path, &c.parts, &c.footprints).map_err(|e| Error::Refused(format!("cannot write {}: {e}", path.display())))
 }
 
@@ -255,7 +255,7 @@ pub(super) fn check_link(s: &Session, id: &str, footprint: &pcb::Footprint) -> R
 }
 
 /// Load what was just written to library `path`: `changed` are its parts that differ now.
-fn reload(s: &mut Session, path: &Path, changed: &[Part]) {
+pub(super) fn reload(s: &mut Session, path: &Path, changed: &[Part]) {
     if s.project_lib_path().is_some_and(|own| same_file(&own, path)) {
         for p in changed.iter().filter(|p| s.project_parts.contains(&p.id)).cloned().collect::<Vec<_>>() {
             s.add_project_part(p);
@@ -267,7 +267,7 @@ fn reload(s: &mut Session, path: &Path, changed: &[Part]) {
 }
 
 /// The open parts and footprints that save to library `path`, by place in `editing`.
-fn open_from(s: &Session, path: &Path) -> Vec<usize> {
+pub(super) fn open_from(s: &Session, path: &Path) -> Vec<usize> {
     (0..s.editing.len()).filter(|&i| super::part_fp::save_path(s, &s.editing[i].id).is_some_and(|p| same_file(&p, path))).collect()
 }
 
@@ -294,7 +294,7 @@ fn check_free(s: &Session, name: &str) -> Result<()> {
     Ok(())
 }
 
-cmd!(FOOTPRINT_LIST, "footprint.list", "Footprints", "List the footprints of the loaded libraries, each with the `library` it is in (\"Built-in\", \"Project\", or a library's name), its pad count and the `parts` that link to it (none for a footprint on its own). `query` keeps the names that contain it, `library` one library, `limit` (default 50) how many are listed; `count` is how many match.", edits: false,
+cmd!(FOOTPRINT_LIST, "footprint.list", "Footprints", "List the footprints of the loaded libraries, each with the `library` it is in (\"Built-in\", \"Project\", or a library's name), its pad count and the `parts` that link to it (none for a footprint on its own). `query` keeps the names that contain it, `library` one library, `limit` (default 50) how many are listed; `count` is how many match.", edits: false, effect: Reads,
     example: json!({"query": "SOT", "library": "Built-in", "limit": 50}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -413,7 +413,7 @@ cmd!(FOOTPRINT_OPEN, "footprint.open", "Edit Footprint", "Open a library footpri
         Ok(out)
     });
 
-cmd!(FOOTPRINT_SAVE, "footprint.save", "Save Footprint", "Save an open footprint (`footprint`, its name) into the library it belongs to. Every part that links to it takes the saved copy and turns Unverified (`parts_updated`). Components on a board keep theirs until pcb.tools.update_footprint_from_library (`placed` lists them). Refused when the library's copy changed since this one was opened; `replace: true` saves over it.", edits: false,
+cmd!(FOOTPRINT_SAVE, "footprint.save", "Save Footprint", "Save an open footprint (`footprint`, its name) into the library it belongs to. Every part that links to it takes the saved copy and turns Unverified (`parts_updated`). Components on a board keep theirs until pcb.tools.update_footprint_from_library (`placed` lists them). Refused when the library's copy changed since this one was opened; `replace: true` saves over it.", edits: false, effect: Files,
     example: json!({"footprint": "SOT23-WIDE", "replace": false}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -481,6 +481,7 @@ pub(super) fn save(s: &mut Session, id: &str, replace: bool) -> Result<Value> {
     }
     s.footprint_base.insert(part.id.clone(), Some(new.clone()));
     s.record_saved_part(&part);
+    crate::autosave::parts_changed(s);
     let placed: Vec<Value> = super::part_fp::placed(s, &new.name).into_iter().map(|(b, d)| json!({"board": b, "designator": d})).collect();
     let mut out = summary(&part);
     out["path"] = json!(path);
@@ -576,7 +577,7 @@ cmd!(FOOTPRINT_RENAME, "footprint.rename", "Rename Footprint", "Rename a library
         Ok(json!({"footprint": to, "was": old, "library": e.library, "parts": changed.iter().map(|p| &p.id).collect::<Vec<_>>(), "placed": placed}))
     });
 
-cmd!(FOOTPRINT_DELETE, "footprint.delete", "Delete Footprint", "Delete a footprint that nothing uses from its library. Refused, naming them, while parts link to it or placed components were given it; give those another footprint first (part.footprint.use, sch.tools.footprint_manager.set). Say which with `library` when several have the name. The library file is written at once and undo does not bring the footprint back.", edits: false,
+cmd!(FOOTPRINT_DELETE, "footprint.delete", "Delete Footprint", "Delete a footprint that nothing uses from its library. Refused, naming them, while parts link to it or placed components were given it; give those another footprint first (part.footprint.use, sch.tools.footprint_manager.set). Say which with `library` when several have the name. The library file is written at once and undo does not bring the footprint back.", edits: false, effect: Files,
     example: json!({"footprint": "SOT23-WIDE", "library": "Project"}),
     run: |s, v| {
         let w: Which = params("footprint.delete", v)?;

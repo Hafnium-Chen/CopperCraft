@@ -29,6 +29,22 @@ impl Shell {
         }
     }
 
+    /// The Navigator's Mask: show `ids` of `sheet` and fade the rest, until Clear Filter (Shift+C).
+    fn nav_mask(&mut self, sheet: usize, ids: Vec<u64>) {
+        self.nav_go(sheet, ids.clone(), false, true);
+        self.pn.sch_mask = Some((sheet, ids));
+    }
+
+    /// What Interactive Navigation lights up on `sheet`: the items of the net it is listing, for as
+    /// long as the object it was asked about stays selected and the design is unchanged.
+    pub(in crate::shell) fn nav_lit(&self, sheet: usize) -> Vec<u64> {
+        let Some(((edits, at, id), Ok(net))) = self.pn.net_cache.as_ref() else { return vec![] };
+        if !self.pn.nav_interactive || *edits != self.session.edits || !self.session.selection.contains(&Sel::Sheet { sheet: *at, id: *id }) {
+            return vec![];
+        }
+        net["items"].as_array().into_iter().flatten().filter(|i| i["sheet"] == sheet).filter_map(|i| i["id"].as_u64()).collect()
+    }
+
     /// The Navigator's rows for a documents view. Compiling the project walks every part and pin,
     /// so it is done once per edit, not per frame.
     pub(in crate::shell) fn pn_nav(&mut self, view: usize) -> Result<Value, String> {
@@ -144,6 +160,10 @@ impl Shell {
                                         ui.close();
                                     }
                                 }
+                                if ui.button("Mask").on_hover_text("Show this part and fade the rest (Shift+C clears)").clicked() {
+                                    acts.push(Box::new(move |s| s.nav_mask(sheet, vec![id])));
+                                    ui.close();
+                                }
                                 if ui.button("Report").on_hover_text("Copy the part and its pins to the clipboard").clicked() {
                                     let mut out = format!("{} {}\n", text(c, "designator"), text(c, "comment"));
                                     for p in &pins {
@@ -190,6 +210,11 @@ impl Shell {
                                         acts.push(Box::new(move |s| s.nav_go(t, ids, select, zoom)));
                                         ui.close();
                                     }
+                                }
+                                if ui.add_enabled(target.is_some(), egui::Button::new("Mask")).on_hover_text("Show this net on its sheet and fade the rest (Shift+C clears)").clicked() {
+                                    let (ids, t) = (ids.clone(), target.unwrap_or(si));
+                                    acts.push(Box::new(move |s| s.nav_mask(t, ids)));
+                                    ui.close();
                                 }
                                 if ui.button("Report").on_hover_text("Copy the net and its pins to the clipboard").clicked() {
                                     ui.ctx().copy_text(format!("{name}\n{}\n", pins.iter().filter_map(Value::as_str).collect::<Vec<_>>().join("\n")));
@@ -251,15 +276,37 @@ mod tests {
         assert_eq!(s.pn.nav_cache.as_ref().unwrap().0, (s.session.edits, 1));
     }
 
-    #[test]
-    fn the_picked_net_is_looked_up_once_per_edit() {
-        let mut s = shell();
+    /// A wire named SIG leaving R1's pin 1 to the left: the pin's place and the wire's id.
+    fn labelled_wire(s: &mut Shell) -> (i64, i64, u64) {
         let pins = s.session.run("inspect.pins", json!({"designator": "R1"})).unwrap();
         let p = pins["pins"].as_array().unwrap().iter().find(|p| p["pin"] == "1").unwrap()["at"].clone();
         let (x, y) = (p["x"].as_i64().unwrap(), p["y"].as_i64().unwrap());
         s.session.run("sch.place.wire", json!({"sheet": 0, "points": [[x, y], [x - 25400 * 500, y]]})).unwrap();
         s.session.run("sch.place.net_label", json!({"sheet": 0, "at": [x - 25400 * 200, y], "text": "SIG"})).unwrap();
-        let id = s.session.project.sheets[0].items.iter().find(|i| matches!(i.kind, sch::Kind::Wire { .. })).unwrap().id.0;
+        (x, y, s.session.project.sheets[0].items.iter().find(|i| matches!(i.kind, sch::Kind::Wire { .. })).unwrap().id.0)
+    }
+
+    #[test]
+    fn mask_and_interactive_navigation_light_the_objects() {
+        let mut s = shell();
+        let wire = labelled_wire(&mut s).2;
+        s.nav_mask(0, vec![wire]);
+        assert_eq!(s.pn.sch_mask, Some((0, vec![wire])));
+        s.dispatch("edit.clear_filter");
+        assert_eq!(s.pn.sch_mask, None);
+        s.pn.nav_interactive = true;
+        s.pn_select(vec![Sel::Sheet { sheet: 0, id: wire }]);
+        s.pn_net(0, wire).unwrap();
+        let lit = s.nav_lit(0);
+        assert!(lit.len() >= 2 && lit.contains(&wire), "the wire and its label: {lit:?}");
+        s.pn_select(vec![]);
+        assert!(s.nav_lit(0).is_empty(), "nothing picked, nothing lit");
+    }
+
+    #[test]
+    fn the_picked_net_is_looked_up_once_per_edit() {
+        let mut s = shell();
+        let (x, y, id) = labelled_wire(&mut s);
         let first = s.pn_net(0, id);
         assert!(first.is_ok(), "{first:?}");
         assert_eq!(s.pn.net_cache.as_ref().unwrap().0, (s.session.edits, 0, id));

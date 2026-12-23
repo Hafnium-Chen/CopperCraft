@@ -131,6 +131,8 @@ struct SheetHeader {
     imported: u32,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     guides: Vec<sch::Guide>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    device_items: std::collections::BTreeMap<Id, sch::DeviceItem>,
 }
 
 #[derive(Deserialize)]
@@ -259,7 +261,7 @@ fn sheet_text(sheet: &sch::Sheet) -> Result<String, Error> {
 
 fn merged_sheet_text(sheet: &sch::Sheet, was: &Was) -> Result<String, Error> {
     let mut doc = Doc::default();
-    doc.header(&SheetHeader { format: SHEET_FORMAT.into(), id: sheet.id, name: sheet.name.clone(), file: sheet.file.clone(), size: sheet.size, params: sheet.params.clone(), template: sheet.template.clone(), system_font: sheet.system_font.clone(), frame: sheet.frame, port_xrefs: sheet.port_xrefs, imported: sheet.imported, guides: sheet.guides.clone() })?;
+    doc.header(&SheetHeader { format: SHEET_FORMAT.into(), id: sheet.id, name: sheet.name.clone(), file: sheet.file.clone(), size: sheet.size, params: sheet.params.clone(), template: sheet.template.clone(), system_font: sheet.system_font.clone(), frame: sheet.frame, port_xrefs: sheet.port_xrefs, imported: sheet.imported, guides: sheet.guides.clone(), device_items: sheet.device_items.clone() })?;
     let z = layers(&sheet.items.iter().map(|i| i.id).collect::<Vec<_>>());
     let mut items: Vec<Stacked<&sch::Item>> = sheet.items.iter().zip(z).map(|(item, z)| Stacked { item: &**item, z, was: was.get(&item.id).cloned().unwrap_or_default() }).collect();
     items.sort_by_key(|i| i.item.id);
@@ -576,7 +578,7 @@ fn parse_merged_sheet(text: &str, path: &str) -> Result<(sch::Sheet, Was), Error
     }
     let was = items.iter_mut().filter(|i| !i.was.is_empty()).map(|i| (i.item.id, std::mem::take(&mut i.was))).collect();
     let items = items.into_iter().map(|i| i.item.into()).collect();
-    let sheet = sch::Sheet { id: h.id, name: h.name, file: h.file, size: h.size, items, params: h.params, template: h.template, system_font: h.system_font, frame: h.frame, port_xrefs: h.port_xrefs, imported: h.imported, guides: h.guides };
+    let sheet = sch::Sheet { id: h.id, name: h.name, file: h.file, size: h.size, items, params: h.params, template: h.template, system_font: h.system_font, frame: h.frame, port_xrefs: h.port_xrefs, imported: h.imported, guides: h.guides, device_items: h.device_items };
     Ok((sheet, was))
 }
 
@@ -848,22 +850,49 @@ pub fn destination(project: &Project, path: &Path) -> Result<PathBuf, Error> {
 /// lone `.ccsch`/`.ccpcb` when the project is
 /// just that one document. Returns the file written, which is the path to open it again.
 pub fn save(project: &Project, path: &Path) -> Result<PathBuf, Error> {
+    write_project(project, path, true)
+}
+
+/// [`save`] over a project that is not this one: its documents are removed as `save` removes
+/// them, and none of its file names are taken over (sheets are matched by id, which two
+/// unrelated projects share).
+pub fn save_replacing(project: &Project, path: &Path) -> Result<PathBuf, Error> {
+    write_project(project, path, false)
+}
+
+fn write_project(project: &Project, path: &Path, keep_names: bool) -> Result<PathBuf, Error> {
     let header = match target(project, path)? {
         Target::Lone(doc) => return save_lone(project, &doc),
         Target::Project(h) => h,
     };
     let dir = dir_of(&header);
     let prev = std::fs::read(&header).ok().map(|b| previous(&String::from_utf8_lossy(&b))).unwrap_or_default();
-    let rendered = render(project, &prev)?;
+    let fresh = Previous::default();
+    let rendered = render(project, if keep_names { &prev } else { &fresh })?;
+    // Where names ignore case (macOS, Windows), `Main` and `main` are one file: rename it to the
+    // new spelling first.
+    for old in &prev.files {
+        if let Some(new) = rendered.files.keys().find(|k| *k != old && k.to_lowercase() == old.to_lowercase()) {
+            // Nothing there to rename is fine: the file is written below.
+            let _ = std::fs::rename(dir.join(relative(old)?), dir.join(relative(new)?));
+        }
+    }
     for (rel, bytes) in &rendered.files {
         write_atomic(&dir.join(relative(rel)?), bytes)?;
     }
     write_atomic(&header, rendered.header.as_bytes())?;
     // Only our own kinds of file: a hand-edited `.ccprj` cannot make a save delete anything else.
     let ours = |p: &str| has_ext(Path::new(p), SHEET_EXT) || has_ext(Path::new(p), BOARD_EXT) || (p.starts_with("models/") && has_ext(Path::new(p), "step")) || p == LOGO_FILE || (p.starts_with("images/") && has_ext(Path::new(p), "png"));
-    for old in prev.files {
-        if ours(&old) && !rendered.files.contains_key(&old) {
-            remove_if_present(&dir.join(relative(&old)?))?;
+    let gone: Vec<String> = prev.files.into_iter().filter(|old| ours(old) && !rendered.files.contains_key(old)).collect();
+    if !gone.is_empty() {
+        // An old name can still be a file just written, on a disk that ignores case or how
+        // Unicode spells a letter: compare the files themselves, not their names.
+        let written: BTreeSet<PathBuf> = rendered.files.keys().filter_map(|k| dir.join(relative(k).ok()?).canonicalize().ok()).collect();
+        for old in gone {
+            let path = dir.join(relative(&old)?);
+            if !path.canonicalize().is_ok_and(|p| written.contains(&p)) {
+                remove_if_present(&path)?;
+            }
         }
     }
     Ok(header)
@@ -871,6 +900,18 @@ pub fn save(project: &Project, path: &Path) -> Result<PathBuf, Error> {
 
 fn save_lone(project: &Project, path: &Path) -> Result<PathBuf, Error> {
     let lone = |what: &str| format_err(format!("{} holds one {what}; this project has {} sheets, {} boards and {} models, so save it as a .{PROJECT_EXT}", path.display(), project.sheets.len(), project.boards.len(), project.models.len()));
+    // What a lone document has no place for. The library a save writes beside the file is kept there.
+    let lost: Vec<&str> = [
+        ("parameters", !project.params.is_empty()),
+        ("variants", !project.variants.is_empty()),
+        ("harness types", !project.harness_types.is_empty()),
+        ("libraries", project.libraries.iter().any(|l| !(l.name == "project" && l.url.is_empty()))),
+        ("a logo", !project.logo.is_empty()),
+        ("images", !project.images.is_empty()),
+    ].into_iter().filter_map(|(what, there)| there.then_some(what)).collect();
+    if !lost.is_empty() {
+        return Err(format_err(format!("{} holds only one document and would lose this project's {}; nothing was saved. Save it as a project (.{PROJECT_EXT})", path.display(), lost.join(", "))));
+    }
     let text = if has_ext(path, SHEET_EXT) {
         match (project.sheets.as_slice(), project.boards.is_empty(), project.models.is_empty()) {
             ([sheet], true, true) => sheet_text(sheet)?,
@@ -892,6 +933,16 @@ pub fn open(path: &Path) -> Result<Project, Error> {
     let mut p = open_with(&file, &|p| std::fs::read(p))?;
     p.templates = crate::frame::load_dir(&dir_of(&file)).0.into();
     Ok(p)
+}
+
+/// The files that hold the project at `path` (as [`open`] takes it): the `.ccprj` and the sheets
+/// and boards it lists, or the lone document. Other projects' files in the same folder are not among them.
+pub fn own_files(path: &Path) -> Vec<PathBuf> {
+    let Ok(file) = locate(path) else { return vec![] };
+    let dir = dir_of(&file);
+    let prev = std::fs::read(&file).ok().map(|b| previous(&String::from_utf8_lossy(&b))).unwrap_or_default();
+    let docs: Vec<PathBuf> = prev.sheets.values().chain(prev.boards.values()).filter_map(|rel| Some(dir.join(relative(rel).ok()?))).collect();
+    std::iter::once(file).chain(docs).collect()
 }
 
 /// The file `open` reads for `path`: `path` itself, or a folder's single .ccprj.

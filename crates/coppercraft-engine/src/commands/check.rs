@@ -2,6 +2,7 @@
 
 use super::{P, push_sch};
 use crate::{Command, Error, Session, params};
+use coppercraft_connect::directives::WIRE_REACH;
 use coppercraft_connect::erc_options::{ErcOptions, KINDS, Level, SLOTS, slot};
 use coppercraft_model::geom::{Point, Rect, RectGrid, distance_to_segment, ring_contains, to_mm};
 use coppercraft_model::sch::PinType;
@@ -272,7 +273,7 @@ fn erc_marked(p: &Project, honour_markers: bool) -> Vec<ErcViolation> {
             let sch::Kind::Wire { points, .. } = &item.kind else { continue };
             let mut near = vec![];
             for w in points.windows(2) {
-                grid.any_candidate(Rect::new(w[0], w[1]).inflate(1), |i, _| {
+                grid.any_candidate(Rect::new(w[0], w[1]).inflate(WIRE_REACH as i64), |i, _| {
                     near.push(i);
                     false
                 });
@@ -280,7 +281,7 @@ fn erc_marked(p: &Project, honour_markers: bool) -> Vec<ErcViolation> {
             near.sort_unstable();
             near.dedup();
             for ((d, n), pi) in near.into_iter().map(|i| here[i]) {
-                let hit = points.windows(2).any(|w| distance_to_segment(pi.at, w[0], w[1]) < 1.0) && !points.iter().any(|v| v.distance(pi.at) < 1.0);
+                let hit = points.windows(2).any(|w| distance_to_segment(pi.at, w[0], w[1]) < 1.0) && !points.iter().any(|v| v.distance(pi.at) <= WIRE_REACH);
                 if hit && !waived_pin(pi, "wire_through_pin") {
                     out.push(ErcViolation { kind: "wire_through_pin", severity: "warning", message: format!("a wire runs over the end of {d}.{n} ({}) without stopping at it, so {d}.{n} is not connected to it", pi.name), fix: format!("to connect {d}.{n}, end the wire on it or place a junction there (sch.place.manual_junction); otherwise route the wire clear of the pin (sch.connect detours on its own)"), at: Some(pi.at), items: vec![SchRef { sheet: si, id: item.id.0, pin: None }, pref(d, n, pi)] });
                 }
@@ -369,7 +370,7 @@ fn erc_json(p: &Project, v: &[ErcViolation]) -> Value {
     json!({"count": v.len(), "errors": errors, "warnings": v.len() - errors, "violations": list})
 }
 
-cmd!(SCH_ERC, "sch.erc", "Electrical Rules Check", "Check the schematic: unnumbered or repeated designators, pins connected to nothing, nets with a single pin, inputs and power pins nobody drives, outputs fighting, parts with no footprint; net labels, power ports, wire ends and directives on nothing; bus names, sheet symbols, ports and harnesses that do not add up; differential pairs with a side missing. Each violation has its `kind`, that kind in words (`title`), the items, where it is (`at`) and how to fix it. `show_suppressed: true` adds `suppressed`: what No ERC markers waive, so a waiver that hides a real mistake can be found.", edits: false,
+cmd!(SCH_ERC, "sch.erc", "Electrical Rules Check", "Check the schematic: unnumbered or repeated designators, pins connected to nothing, nets with a single pin, inputs and power pins nobody drives, outputs fighting, parts with no footprint; net labels, power ports, wire ends and directives on nothing; bus names, sheet symbols, ports and harnesses that do not add up; differential pairs with a side missing. Each violation has its `kind`, that kind in words (`title`), the items, where it is (`at`) and how to fix it. `show_suppressed: true` adds `suppressed`: what No ERC markers waive, so a waiver that hides a real mistake can be found.", edits: false, effect: Reads,
     example: json!({}),
     run: |s, v| {
         let mut j = erc_json(&s.project, &erc_with_library(s));
@@ -380,7 +381,7 @@ cmd!(SCH_ERC, "sch.erc", "Electrical Rules Check", "Check the schematic: unnumbe
         Ok(j)
     });
 
-cmd!(SCH_ERC_OPTIONS, "sch.erc.options", "ERC Options", "Show the ERC options: the pin connection matrix (pairs of pin types that are reported, as `W` warning, `E` error, `F` fatal, `N` no report) and the level set for each kind of violation. `kinds` lists every kind with its name, its default level (`From matrix` for the pin conflicts) and the level in force.", edits: false,
+cmd!(SCH_ERC_OPTIONS, "sch.erc.options", "ERC Options", "Show the ERC options: the pin connection matrix (pairs of pin types that are reported, as `W` warning, `E` error, `F` fatal, `N` no report) and the level set for each kind of violation. `kinds` lists every kind with its name, its default level (`From matrix` for the pin conflicts) and the level in force.", edits: false, effect: Reads,
     example: json!({}),
     run: |s, _| {
         let o = ErcOptions::from_params(&s.project.params);
@@ -554,7 +555,7 @@ fn check(name: &'static str, blocking: bool, details: Vec<Value>, fix: &str) -> 
     Check { name, ok: details.is_empty(), blocking, count: details.len(), details: details.into_iter().take(50).collect(), fix: if fix.is_empty() { String::new() } else { fix.into() } }
 }
 
-cmd!(DESIGN_CHECK, "design.check", "Check Design for Fabrication", "One verdict on whether a board can be ordered: outline, ERC, DRC, unrouted connections, parts without an MPN, unnumbered designators, two parts sharing one designator, board out of step with the schematic (parts, pad nets, and a value, order number or DNP changed there since the last Update PCB), parts off the board, copper in keepouts, and net lengths against MatchedLengths rules, for net classes and differential pairs (`diff_pairs` lists each routed pair's lengths); it warns when a pair's width or gap differs from the DiffPairsRouting rule or it changes layer without a via pair. `ready` is true when every blocking check passes; each failing check says how to fix it. The part number, value and datasheet checks cover the active variant's alternate parts in place of the parts they replace. As in its BOM, a part number or value the variant gives counts, a Comment stands in for a missing Value, and a part that is not fitted (by the variant or a `DNP` parameter) needs none.", edits: false,
+cmd!(DESIGN_CHECK, "design.check", "Check Design for Fabrication", "One verdict on whether a board can be ordered: outline, ERC, DRC, unrouted connections, parts without an MPN, unnumbered designators, two parts sharing one designator, board out of step with the schematic (parts, pad nets, and a value, order number or DNP changed there since the last Update PCB), parts off the board, copper in keepouts, and net lengths against MatchedLengths rules, for net classes and differential pairs (`diff_pairs` lists each routed pair's lengths); it warns when a pair's width or gap differs from the DiffPairsRouting rule or it changes layer without a via pair. `ready` is true when every blocking check passes; each failing check says how to fix it. The part number, value and datasheet checks cover the active variant's alternate parts in place of the parts they replace. As in its BOM, a part number or value the variant gives counts, a Comment stands in for a missing Value, and a part that is not fitted (by the variant or a `DNP` parameter) needs none.", edits: false, effect: Reads,
     example: json!({"board": 0}),
     run: |s, v| {
         #[derive(Deserialize)]

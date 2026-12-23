@@ -291,12 +291,7 @@ impl Shell {
         });
         match act {
             Some(Act::Show(i)) => {
-                if self.active != i {
-                    self.st.selected_entry = None;
-                }
-                self.active = i;
-                self.home.active = false;
-                self.tool = tools::Tool::Select;
+                self.show_doc(i);
             }
             Some(Act::Close(what, i)) => self.dt_close_requested(what, i),
             Some(Act::Move { from, target, after }) => {
@@ -324,6 +319,16 @@ impl Shell {
         };
     }
 
+    /// Make tab `i` the active document.
+    pub(super) fn show_doc(&mut self, i: usize) {
+        if self.active != i {
+            self.st.selected_entry = None;
+        }
+        self.active = i;
+        self.home.active = false;
+        self.tool = tools::Tool::Select;
+    }
+
     fn dt_close_requested(&mut self, what: CloseTabs, i: usize) {
         if self.pn_none_open() {
             return;
@@ -334,6 +339,11 @@ impl Shell {
             CloseTabs::All => true,
             CloseTabs::Type => self.dt_type(*at) == self.dt_type(i),
         }).map(|(_, doc)| doc.key.clone()).collect();
+        self.dt_close_docs(docs);
+    }
+
+    /// Close these documents, asking first when one has changes to save.
+    pub(super) fn dt_close_docs(&mut self, docs: Vec<DocKey>) {
         if self.dt_need_save(&docs) && !super::recovery::automated() {
             self.guard(super::recovery::After::Tabs(docs));
         } else {

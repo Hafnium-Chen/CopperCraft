@@ -54,7 +54,7 @@ fn walk(p: &coppercraft_model::Project) -> Vec<(usize, usize, String, Option<u64
     out
 }
 
-cmd!(PROJECT_NAVIGATOR, "project.navigator", "Navigator", "What the Navigator panel lists after a compile. `view` is hierarchy (default, Full Design Hierarchy: documents nested under the sheet symbols that use them), flattened (Flattened Hierarchy: one entry per sheet instance, with its path) or sheets (Individual Sheets: every sheet once). Returns `documents` (sheet, name, depth, path, symbol), `components` for the whole project (sheet, id, designator, comment, pins with number, name and net) and `nets` (name, pins, ports, items to select). `sheet` limits components and nets to one sheet.", edits: false,
+cmd!(PROJECT_NAVIGATOR, "project.navigator", "Navigator", "What the Navigator panel lists after a compile. `view` is hierarchy (default, Full Design Hierarchy: documents nested under the sheet symbols that use them), flattened (Flattened Hierarchy: one entry per sheet instance, with its path) or sheets (Individual Sheets: every sheet once). Returns `documents` (sheet, name, depth, path, symbol), `components` for the whole project (sheet, id, designator, comment, pins with number, name and net) and `nets` (name, pins, ports, items to select). `sheet` limits components and nets to one sheet.", edits: false, effect: Reads,
     example: json!({"view": "hierarchy"}),
     run: |s, v| {
         #[derive(Deserialize, Default)]
@@ -113,7 +113,7 @@ cmd!(PROJECT_NAVIGATOR, "project.navigator", "Navigator", "What the Navigator pa
         Ok(json!({"view": if a.view.is_empty() { "hierarchy" } else { &a.view }, "documents": documents, "components": components, "nets": nets}))
     });
 
-cmd!(SCH_NAVIGATOR_NET, "sch.navigator.net", "Interactive Navigation", "The net an object is on, as Interactive Navigation shows it after a click: `sheet` and `id` of a wire, net label, power port or port give the net `name`, its `pins` (designator.pin) and the `items` on every sheet that belong to it (to highlight or select).", edits: false,
+cmd!(SCH_NAVIGATOR_NET, "sch.navigator.net", "Interactive Navigation", "The net an object is on, as Interactive Navigation shows it after a click: `sheet` and `id` of a wire, net label, power port or port give the net `name`, its `pins` (designator.pin) and the `items` on every sheet that belong to it (to highlight or select).", edits: false, effect: Reads,
     example: json!({"sheet": 0, "id": 1}),
     run: |s, v| {
         #[derive(Deserialize)]

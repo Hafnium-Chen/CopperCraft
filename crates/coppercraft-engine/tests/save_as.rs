@@ -1,4 +1,4 @@
-//! Save As copies the project folder; the undo history reads as data and steps back several at once.
+//! Save As copies the project's own files; the undo history reads as data and steps back several at once.
 
 use coppercraft_engine::Session;
 use serde_json::{Value, json};
@@ -17,33 +17,140 @@ fn led() -> Session {
     s
 }
 
-#[test]
-fn save_as_copies_the_folder_but_not_its_history_or_outputs() {
-    let (a, b) = (temp("save-as-a"), temp("save-as-b"));
-    let mut s = led();
+/// A project folder as people really have them: the project's own files among notes, downloads
+/// and private papers (a project saved into Documents or onto the Desktop).
+fn busy_folder(s: &mut Session, a: &std::path::Path) {
     s.run("project.save", json!({"path": a.join("LED Board.ccprj")})).unwrap();
-    std::fs::create_dir_all(a.join("notes")).unwrap();
-    std::fs::write(a.join("notes/todo.txt"), "order parts").unwrap();
-    std::fs::create_dir_all(a.join("Project Outputs")).unwrap();
-    std::fs::write(a.join("Project Outputs/top.gbr"), "G04*").unwrap();
-    std::fs::create_dir_all(a.join(".coppercraft/autosave")).unwrap();
-
-    let dest = b.join("Copy").join("Blinky.ccprj");
-    let out = s.run("project.save_as", json!({"path": dest})).unwrap();
-    let copy = b.join("Copy");
-    assert_eq!(std::fs::read_to_string(copy.join("notes/todo.txt")).unwrap(), "order parts");
-    for gone in ["Project Outputs", ".coppercraft", "LED Board.ccprj"] {
-        assert!(!copy.join(gone).exists(), "{gone} should not be copied: {out}");
+    s.run("project.add_template", json!({"kind": "outjob", "name": "JLCPCB"})).unwrap();
+    let lib = std::fs::read(a.join("LED Board.cclib")).unwrap();
+    std::fs::create_dir_all(a.join("libs")).unwrap();
+    std::fs::write(a.join("libs/team.cclib"), &lib).unwrap();
+    std::fs::write(a.join("libs/datasheet.pdf"), "pdf").unwrap();
+    std::fs::write(a.join("spare.cclib"), &lib).unwrap();
+    s.run("library.add", json!({"name": "team", "path": "libs/team.cclib"})).unwrap();
+    s.run("project.save", json!({})).unwrap();
+    for (file, text) in [
+        ("fab.OutJob", "altium job"),
+        ("JLCPCB 2-layer.ccrules", "rules"),
+        ("templates/Ours.ccsheet", "sheet template"),
+        ("templates/readme.txt", "about the templates"),
+        ("notes/todo.txt", "order parts"),
+        ("notes/deep/more/big.bin", "a large download"),
+        ("tax return.pdf", "private"),
+        ("Stale.ccsch", "a sheet no project lists"),
+        ("Project Outputs/top.gbr", "G04*"),
+        (".coppercraft/autosave/x", ""),
+    ] {
+        std::fs::create_dir_all(a.join(file).parent().unwrap()).unwrap();
+        std::fs::write(a.join(file), text).unwrap();
     }
-    // Documents keep their own file names; the save writes them fresh.
-    assert!(copy.join("Blinky.ccprj").exists() && copy.join("LED Board.ccpcb").exists() && copy.join(".git").is_dir() && copy.join(".gitignore").exists(), "{out}");
-    assert!(!out["new_repository"].is_null(), "{out}");
-    assert_eq!(s.path.as_deref(), Some(dest.as_path()));
-    assert!(!s.dirty);
-    let again = coppercraft_model::file::open(&dest).unwrap();
-    assert_eq!(again.boards[0].components.len(), s.project.boards[0].components.len());
-    // The original is untouched.
-    assert!(a.join("LED Board.ccprj").exists() && a.join("notes/todo.txt").exists());
+}
+
+/// A library's 3D models live beside it and it names them by path, so they come along with it;
+/// other files among them stay and are listed.
+#[test]
+fn save_as_brings_the_models_its_libraries_name() {
+    let (a, b) = (temp("save-as-models-a"), temp("save-as-models-b"));
+    let mut s = led();
+    s.run("project.save", json!({"path": a.join("p.ccprj")})).unwrap();
+    let own = a.join("p.cclib");
+    let mut parts = coppercraft_parts::cclib::load(&own).unwrap();
+    parts[0].model3d = "models/box.step".into();
+    coppercraft_parts::cclib::write(&own, &parts, &[]).unwrap();
+    parts[0].model3d = "3d/team.step".into();
+    parts[1].model3d = "../secret.step".into();
+    std::fs::create_dir_all(a.join("libs/3d")).unwrap();
+    coppercraft_parts::cclib::write(&a.join("libs/team.cclib"), &parts, &[]).unwrap();
+    std::fs::create_dir_all(a.join("models")).unwrap();
+    for f in ["models/box.step", "models/unused.step", "libs/3d/team.step", "secret.step"] {
+        std::fs::write(a.join(f), format!("ISO-10303-21; {f}")).unwrap();
+    }
+    let mut s = coppercraft_engine::session();
+    s.run("project.open", json!({"path": a.join("p.ccprj")})).unwrap();
+    s.run("library.add", json!({"name": "team", "path": "libs/team.cclib", "use_library": true})).unwrap();
+    let out = s.run("project.save_as", json!({"path": b.join("q/q.ccprj")})).unwrap();
+    let copy = b.join("q");
+    for f in ["models/box.step", "libs/3d/team.step", "libs/team.cclib"] {
+        assert_eq!(std::fs::read(copy.join(f)).ok(), std::fs::read(a.join(f)).ok(), "{f}: {out}");
+        assert!(copy.join(f).is_file(), "{f}: {out}");
+    }
+    assert!(!copy.join("models/unused.step").exists() && !copy.join("secret.step").exists());
+    assert_eq!(out["left_behind"], json!(["models/unused.step", "secret.step"]), "{out}");
+    let _ = std::fs::remove_dir_all(&a);
+    let _ = std::fs::remove_dir_all(&b);
+}
+
+fn tree(dir: &std::path::Path, base: &std::path::Path, out: &mut Vec<String>) {
+    for e in std::fs::read_dir(dir).unwrap().flatten() {
+        if e.file_name() == ".git" {
+            continue;
+        }
+        if e.path().is_dir() {
+            tree(&e.path(), base, out);
+        } else {
+            out.push(e.path().strip_prefix(base).unwrap().to_string_lossy().replace('\\', "/"));
+        }
+    }
+    out.sort();
+}
+
+/// #685: Save As and Save Copy As take the project, its libraries, Output Job and rules files
+/// and sheet templates, and nothing else from the old folder; what stays behind is listed.
+#[test]
+fn save_as_copies_only_the_projects_files_and_lists_what_it_left() {
+    for command in ["project.save_as", "project.save_copy"] {
+        let (a, b) = (temp("save-as-a"), temp("save-as-b"));
+        let mut s = led();
+        busy_folder(&mut s, &a);
+        let dest = b.join("Copy").join("Blinky.ccprj");
+        let out = s.run(command, json!({"path": dest})).unwrap();
+        let copy = b.join("Copy");
+        let mut got = vec![];
+        tree(&copy, &copy, &mut got);
+        let sheets: Vec<String> = s.project.sheets.iter().map(|x| format!("{}.ccsch", x.name)).collect();
+        let mut want: Vec<String> = [".gitattributes", ".gitignore", "Blinky.cclib", "Blinky.ccprj", "JLCPCB 2-layer.ccrules", "JLCPCB.ccoutjob", "LED Board.ccpcb", "fab.OutJob", "libs/team.cclib", "spare.cclib", "templates/Ours.ccsheet"].iter().map(|x| x.to_string()).chain(sheets).collect();
+        want.sort();
+        assert_eq!(got, want, "{command}: {out}");
+        assert_eq!(out["left_behind"], json!(["Stale.ccsch", "libs/datasheet.pdf", "notes/", "tax return.pdf", "templates/readme.txt"]), "{command}: {out}");
+        assert_eq!(out["left_behind_count"], 5, "{command}: {out}");
+        let copied: Vec<String> = out["copied"].as_array().unwrap().iter().map(|c| std::path::Path::new(c.as_str().unwrap()).strip_prefix(copy.canonicalize().unwrap()).unwrap().to_string_lossy().replace('\\', "/")).collect();
+        assert_eq!(copied, [".gitattributes", ".gitignore", "JLCPCB 2-layer.ccrules", "JLCPCB.ccoutjob", "fab.OutJob", "libs/team.cclib", "spare.cclib", "templates/Ours.ccsheet"], "{command}: {out}");
+        assert!(copy.join(".git").is_dir() && !out["new_repository"].is_null(), "{out}");
+        // The copy opens with its board and its added library.
+        let mut again = coppercraft_engine::session();
+        again.run("project.open", json!({"path": dest})).unwrap();
+        assert_eq!(again.project.boards[0].components.len(), s.project.boards[0].components.len());
+        assert!(again.project.libraries.iter().any(|l| l.name == "team" && l.path == "libs/team.cclib"), "{:?}", again.project.libraries);
+        // The original is untouched.
+        assert!(a.join("LED Board.ccprj").exists() && a.join("notes/todo.txt").exists() && a.join("tax return.pdf").exists());
+        if command == "project.save_as" {
+            assert_eq!(s.path.as_deref(), Some(dest.as_path()));
+            assert!(!s.dirty);
+        } else {
+            assert_eq!(s.path.as_deref(), Some(a.join("LED Board.ccprj").as_path()));
+        }
+        let _ = std::fs::remove_dir_all(&a);
+        let _ = std::fs::remove_dir_all(&b);
+    }
+}
+
+/// A folder with far more in it than the project: the list of what stayed is cut short, with
+/// the full count, and nothing below the top folder is read.
+#[test]
+fn save_as_from_a_crowded_folder_lists_a_capped_count() {
+    let (a, b) = (temp("save-as-crowd-a"), temp("save-as-crowd-b"));
+    let mut s = coppercraft_engine::session();
+    s.run("project.save", json!({"path": a.join("p.ccprj")})).unwrap();
+    for n in 0..300 {
+        std::fs::write(a.join(format!("photo {n:03}.jpg")), "x").unwrap();
+    }
+    let out = s.run("project.save_as", json!({"path": b.join("q/q.ccprj")})).unwrap();
+    assert_eq!(out["left_behind_count"], 300, "{out}");
+    assert_eq!(out["left_behind"].as_array().unwrap().len(), 100);
+    assert_eq!(out["copied"].as_array().unwrap().len(), 2, "only the two git settings files: {out}");
+    let mut got = vec![];
+    tree(&b.join("q"), &b.join("q"), &mut got);
+    assert!(got.iter().all(|f| !f.ends_with(".jpg")), "{got:?}");
     let _ = std::fs::remove_dir_all(&a);
     let _ = std::fs::remove_dir_all(&b);
 }

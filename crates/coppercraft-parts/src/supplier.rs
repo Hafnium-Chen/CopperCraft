@@ -1,6 +1,7 @@
 //! Parts made from a supplier search result (JLCPCB / LCSC): the package name decides which of our
 //! footprint generators draws the land pattern. Only packages we generate are mapped; the symbol
-//! is a plain numbered one because a supplier listing does not give the pinout.
+//! is a plain numbered one because a supplier listing does not give the pinout: [`needs_pin_names`]
+//! says which parts must have the datasheet's pin table before they are any use.
 
 use crate::{Part, generate as g, packages as pk};
 use coppercraft_model::Param;
@@ -49,6 +50,12 @@ pub fn from_package(package: &str, category: &str) -> Option<Part> {
     Some(part)
 }
 
+/// Whether nobody has named this part's pins: every one has only its number. A chip's pins (a
+/// resistor's, a capacitor's) need no name.
+pub fn needs_pin_names(part: &Part) -> bool {
+    part.symbol.pins.len() > 2 && part.symbol.pins.iter().all(|p| p.name.is_empty() || p.name == p.number)
+}
+
 /// Fill in the identity of a part made by [`from_package`] from a supplier listing. The part stays
 /// unverified: nobody has compared its pins or land pattern with the datasheet.
 pub fn name_part(mut part: Part, mpn: &str, manufacturer: &str, description: &str, lcsc: &str, datasheet: &str, today: &str) -> Part {
@@ -63,7 +70,7 @@ pub fn name_part(mut part: Part, mpn: &str, manufacturer: &str, description: &st
         part.params.push(Param { name: "LCSC".into(), value: lcsc.into() });
     }
     part.datasheet = datasheet.into();
-    part.source = format!("JLCPCB parts library {lcsc}, {today}: generic numbered symbol, pin names unknown; check pins and land pattern against the datasheet");
+    part.source = format!("JLCPCB parts library {lcsc}, {today}: generic symbol; check pins and land pattern against the datasheet");
     part
 }
 

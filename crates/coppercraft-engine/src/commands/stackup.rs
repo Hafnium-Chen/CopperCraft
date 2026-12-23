@@ -162,7 +162,7 @@ pub fn presets() -> Vec<(&'static str, &'static str)> {
     PRESETS.iter().map(|p| (p.name, p.note)).collect()
 }
 
-cmd!(PCB_STACKUP_PRESETS, "pcb.stackup.presets", "Stackup Presets", "List the fab stackups `pcb.stackup {\"preset\"}` can put on a board: each one's copper layers, plies (thickness, material, Dk), finished thickness, the page its numbers come from and a note. Fabs change their stackups: check the source before ordering controlled impedance.", edits: false,
+cmd!(PCB_STACKUP_PRESETS, "pcb.stackup.presets", "Stackup Presets", "List the fab stackups `pcb.stackup {\"preset\"}` can put on a board: each one's copper layers, plies (thickness, material, Dk), finished thickness, the page its numbers come from and a note. Fabs change their stackups: check the source before ordering controlled impedance.", edits: false, effect: Reads,
     example: json!({}),
     run: |_s, _v| Ok(json!({"presets": PRESETS.iter().map(preset_json).collect::<Vec<_>>()})));
 

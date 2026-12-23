@@ -188,7 +188,7 @@ fn check_step(path: &Path) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-cmd!(PART_MODEL_SET, "part.model.set", "3D Model", "Attach a STEP model to an open part, or remove it (`path` empty). `path` is a .step or .stp file, absolute or relative to the library folder. A file outside the library folder is copied into `<library folder>/models/` (unless `copy` is false), so the model travels with the .cclib in git; the part keeps the path relative to the library. Save the project first so the library folder is known. A `${VAR}` path (a KiCad model folder) is kept as given. Update PCB embeds the model in the board, shown in the 3D view and STEP export; place it with part.body.set (`offset`, `rotation`, `dz`) once the part has a body (part.body.add). The part turns Unverified.", edits: true,
+cmd!(PART_MODEL_SET, "part.model.set", "3D Model", "Attach a STEP model to an open part, or remove it (`path` empty). `path` is a .step or .stp file, absolute or relative to the library folder. A file outside the library folder is copied into `<library folder>/models/` (unless `copy` is false), so the model travels with the .cclib in git; the part keeps the path relative to the library. Save the project first so the library folder is known. A `${VAR}` path (a KiCad model folder) is kept as given. Update PCB embeds the model in the board, shown in the 3D view and STEP export; place it with part.body.set (`offset`, `rotation`, `dz`) once the part has a body (part.body.add). The part turns Unverified.", edits: true, effect: Files,
     example: json!({"part": "RES-0603-WIDE", "path": "models/R_0603.step"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -270,6 +270,33 @@ pub fn footprint_with_model(s: &mut Session, part: &Part) -> (pcb::Footprint, Op
     };
     link_model(&mut fp, id);
     (fp, None)
+}
+
+/// STEP models by the footprint name that uses them: the model's name and its bytes.
+pub type Models = std::collections::BTreeMap<String, (String, Vec<u8>)>;
+
+/// The STEP files of `parts` by footprint name, as (file name, bytes), for a library export, and a
+/// warning for each model that could not be read. `library` is the .cclib the parts came from
+/// (its folder holds their `models/`); without it each part's own library folder is used.
+pub fn models_by_footprint(s: &Session, library: Option<&Path>, parts: &[Part]) -> (Models, Vec<String>) {
+    let (mut out, mut warnings) = (std::collections::BTreeMap::new(), vec![]);
+    for p in parts.iter().filter(|p| !p.model3d.is_empty() && !p.symbol_only()) {
+        if out.contains_key(&p.footprint.name) {
+            continue;
+        }
+        let dir = library.and_then(Path::parent).map(Path::to_path_buf).or_else(|| library_dir(s, &p.id));
+        match resolve(dir.as_deref(), &p.model3d).ok_or_else(|| Error::Refused("it is relative to the library folder, which is not known here (save the project first)".into())).and_then(|f| Ok((check_step(&f)?, f))) {
+            Ok((bytes, f)) => {
+                out.insert(p.footprint.name.clone(), (f.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), bytes));
+            }
+            Err(e) => warnings.push(format!("{}: 3D model {} left out: {e}", p.id, p.model3d)),
+        }
+    }
+    // A library of parts that link models this machine does not have says so once.
+    if warnings.len() > 5 {
+        warnings = vec![format!("{} 3D models were left out because their files could not be read; the first: {}", warnings.len(), warnings[0])];
+    }
+    (out, warnings)
 }
 
 /// Link model `id` from the body that carries it: the one holding a model placement (an imported

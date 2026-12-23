@@ -228,7 +228,7 @@ cmd!(PCB_COMPONENT_CLASS_DELETE, "pcb.component_class.delete", "Delete Component
         Ok(describe_parts(b))
     });
 
-cmd!(PCB_SELECT_QUERY, "pcb.select.query", "PCB Filter", "Select the board objects a rule query matches, such as InNet('GND') and IsVia, or IsComponent and OnLayer('Bottom Layer'). Free tracks, vias, pours and components become the selection; matching component pads are listed in `pads` (\"U1.3\"). The query language is the one design rules use for their scope.", edits: false,
+cmd!(PCB_SELECT_QUERY, "pcb.select.query", "PCB Filter", "Select the board objects a rule query matches, such as InNet('GND') and IsVia, or IsComponent and OnLayer('Bottom Layer'). Free tracks, vias, pours and components become the selection; matching component pads are listed in `pads` (\"U1.3\"). The query language is the one design rules use for their scope.", edits: false, effect: Selects,
     example: json!({"board": 0, "query": "InNet('GND') and IsVia"}),
     run: |s, v| {
         #[derive(Deserialize)]

@@ -11,6 +11,9 @@ pub use crate::sch::{LABEL_H, NET_LABEL_H};
 pub const UNIT: Coord = 254_000;
 /// Wires, pins and object outlines: Altium's Small width.
 pub const LINE_W: Coord = UNIT;
+/// A blanket's edge in Altium's PDF of LimeSDR-USB: a 1 mil line, dashes and gaps about 14 mil.
+pub const BLANKET_W: Coord = 25_400;
+pub const BLANKET_DASH: Coord = 14 * 25_400;
 pub const BUS_W: Coord = 3 * UNIT;
 pub const HARNESS_W: Coord = 6 * UNIT;
 /// Measured from Altium's PDF of its automatic junctions.
@@ -239,6 +242,17 @@ pub fn directive(at: Point, angle: f64) -> DirectiveLook {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn numbers_of_vertical_pins_100_mil_apart_stay_between_their_own_lines() {
+        for tip in [-300, 300] {
+            let mil = |x: i64, y: i64| Point { x: x * 25_400, y: y * 25_400 };
+            let n = pin_number(mil(100, 0), mil(100, tip));
+            // Turned along the pin, so only its height, not its digits, goes towards the next pin.
+            assert_eq!(n.angle, 90.0);
+            assert!(n.at.x < mil(100, 0).x && n.at.x - PIN_NUMBER_H > mil(0, 0).x, "clear of both lines");
+        }
+    }
 
     #[test]
     fn pin_numbers_sit_above_or_beside_the_pin() {

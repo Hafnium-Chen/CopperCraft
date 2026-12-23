@@ -6,7 +6,7 @@
 //! `@x,y` moves the cursor only (for previews), `k:Esc` presses a key, `drag:x,y>x,y` drags with
 //! the select tool and `hold:x,y>x,y` stops before the release (to show the live drag), `c:x,y`
 //! Ctrl+clicks (net highlight), `view:x,y,zoom` centres the view (zoom in px per mil) and
-//! `shift:on` / `shift:off` holds Shift for the clicks after it (`ctrl:on` / `ctrl:off` Ctrl, for box selection), `cmd:<id>` runs a menu command by id, `outjob:<file>|<Container/Output>` opens an Output Job tab and that output's Configure window, `part:<id>` picks a part as the Components panel does, `doc:N` switches tab, `net:<name>` names the power port or net label being placed (its dropdown), `value:<text>` sets the selected component's Value as its Properties field does, `save:<path>` saves the project there, `eco:validate`, `eco:execute` and `eco:close` press the change order's buttons, `remote:push`, `remote:pull`, `remote:ours` and `remote:theirs` press Storage Manager's (open it with COPPERCRAFT_PANELS), `release:<name>` makes a release there, `dock:<panel>:<left|right|bottom|float|other panel>` drags a panel there by its header (`hold:` stops before the release; see shell/docking.rs). `COPPERCRAFT_WIZARD=params.json` opens Design > Make Part
+//! `shift:on` / `shift:off` holds Shift for the clicks after it (`ctrl:on` / `ctrl:off` Ctrl, for box selection), `cmd:<id>` runs a menu command by id, `outjob:<file>|<Container/Output>` opens an Output Job tab and that output's Configure window, `part:<id>` picks a part as the Components panel does, `doc:N` switches tab, `net:<name>` names the power port or net label being placed (its dropdown), `value:<text>` sets the selected component's Value as its Properties field does, `save:<path>` saves the project there, `eco:validate`, `eco:execute` and `eco:close` press the change order's buttons, `job:demo` and `job:busy` start a task that only waits, to show the progress popup with and without a known amount of work, `remote:push`, `remote:pull`, `remote:ours` and `remote:theirs` press Storage Manager's (open it with COPPERCRAFT_PANELS), `release:<name>` makes a release there, `dock:<panel>:<left|right|bottom|float|other panel>` drags a panel there by its header (`hold:` stops before the release; see shell/docking.rs). `COPPERCRAFT_WIZARD=params.json` opens Design > Make Part
 //! filled from library.create_part params (an array makes them in turn) and the click
 //! `wizard:create` presses Create. `COPPERCRAFT_FPS=N` opens the first board (or the tab
 //! `COPPERCRAFT_DOC` names), pans and zooms it for N frames, prints frame and canvas times (ms:
@@ -19,6 +19,11 @@
 //! button in a dialog) with real pointer events, `dbl:x,y` double-clicks there, `rui:x,y` right-clicks
 //! there (a context menu), `type:text` types into the focused field and
 //! `press:Enter` presses a key the same way; the steps after one wait until it has landed.
+//! `open:<path>` opens a project as Home's Recent list does, and `edit:<part>` a library part as
+//! the Projects panel does. A project or board that opens in the
+//! background is waited for; `COPPERCRAFT_SHOT_OPENING=1` pictures its "Opening" notice instead.
+//! `COPPERCRAFT_SLOW_FRAME_MS=50` makes a shot run name each step with its frame and every frame
+//! that took longer than that, which is how to find what a click costs.
 //! A step the runner cannot read (`ctrl:1`, a misspelt step) is refused with the fix on stderr:
 //! the steps after it do not run and the shot run exits with status 2.
 //! The control channel replaces this later.
@@ -53,6 +58,8 @@ pub struct Dev {
     /// Set by docking while a scripted drag holds the frame count.
     pub held: bool,
     warned: bool,
+    /// The screenshot is asked for and not yet saved: a hidden window needs asking for that frame too.
+    shooting: bool,
     /// A step the run could not read, and what to write instead; a shot run exits on it.
     pub refused: Option<String>,
 }
@@ -62,6 +69,17 @@ pub struct Dev {
 /// screenshot never lands, so an automated run never hangs.
 fn shot_deadline() -> f32 {
     std::env::var("COPPERCRAFT_SHOT_DEADLINE").ok().and_then(|s| s.parse().ok()).unwrap_or(30.0)
+}
+
+/// A shot run names every frame that comes more than this many seconds after the one before:
+/// 2 s, or `COPPERCRAFT_SLOW_FRAME_MS` to find what a click costs (each step is then named with
+/// its frame too).
+fn slow_frame() -> f32 {
+    slow_frame_ms().map_or(2.0, |ms| ms / 1000.0)
+}
+
+fn slow_frame_ms() -> Option<f32> {
+    std::env::var("COPPERCRAFT_SLOW_FRAME_MS").ok().and_then(|s| s.parse().ok())
 }
 
 enum Raw {
@@ -186,7 +204,7 @@ impl Dev {
             mode: std::env::var("COPPERCRAFT_FPS_MODE").unwrap_or_else(|_| "pan".into()),
             op: vec![],
         });
-        Self { shot: std::env::var("COPPERCRAFT_SHOT").ok(), keys, clicks, cursor: None, shift: false, ctrl: false, frame: 0, fps, raw: None, quiet: 0, clicked: None, start: None, last_ui: None, held: false, warned: false, refused: None }
+        Self { shot: std::env::var("COPPERCRAFT_SHOT").ok(), keys, clicks, cursor: None, shift: false, ctrl: false, frame: 0, fps, raw: None, quiet: 0, clicked: None, start: None, last_ui: None, held: false, warned: false, shooting: false, refused: None }
     }
 }
 
@@ -199,13 +217,27 @@ impl Shell {
         }
         let mut steps = std::mem::take(&mut self.dev.clicks).into_iter();
         while let Some(c) = steps.next() {
+            if slow_frame_ms().is_some() {
+                eprintln!("COPPERCRAFT_SHOT: frame {} runs step {c}, {:.3} s into the run", self.dev.frame, self.dev.start.map_or(0.0, |s| s.elapsed().as_secs_f32()));
+            }
             if let Err(why) = self.dev_step(c.trim(), &mut steps, tol) {
                 return self.dev_refuse(why);
             }
             if self.dev.raw.is_some() {
                 return;
             }
+            // The steps after one that opens a large document wait until it is on screen.
+            if self.dev_opening() {
+                self.dev.clicks = steps.collect();
+                return;
+            }
         }
+    }
+
+    /// A project or board is being opened in the background, and the run shows it, not the notice
+    /// (`COPPERCRAFT_SHOT_OPENING=1` takes the picture of the notice).
+    fn dev_opening(&self) -> bool {
+        (self.job_running() || self.board_open.busy()) && std::env::var_os("COPPERCRAFT_SHOT_OPENING").is_none()
     }
 
     fn dev_refuse(&mut self, why: String) {
@@ -223,6 +255,8 @@ impl Shell {
             "eco:validate" => self.eco_validate(),
             "eco:execute" => self.eco_execute(),
             "eco:close" => self.eco.open = false,
+            "job:demo" => self.job_demo(true),
+            "job:busy" => self.job_demo(false),
             _ => return false,
         }
         true
@@ -275,7 +309,11 @@ impl Shell {
             self.open_find(true);
             self.findbox.with = t.to_string();
         } else if let Some(path) = c.strip_prefix("save:") {
-            self.engine("project.save", serde_json::json!({"path": path.trim()}));
+            self.engine("project.save", serde_json::json!({"path": path.trim(), "overwrite": true}));
+        } else if let Some(path) = c.strip_prefix("open:") {
+            self.open_or_ask(path.trim().into());
+        } else if let Some(id) = c.strip_prefix("edit:") {
+            self.lib_open_part(id.trim(), super::DocKind::Schematic);
         } else if let Some(id) = c.strip_prefix("part:") {
             self.pn_place(id.trim().to_string());
         } else if let Some(n) = c.strip_prefix("doc:") {
@@ -339,7 +377,7 @@ impl Shell {
     /// One frame of a COPPERCRAFT_FPS run: from frame 5, pan in a circle while zooming in and out
     /// about the fitted view, or click or drag in it (COPPERCRAFT_FPS_MODE).
     fn fps_frame(&mut self, ctx: &egui::Context) {
-        let waiting = self.v3_benchmark_waiting();
+        let (waiting, opening) = (self.v3_benchmark_waiting(), self.dev_opening());
         let Some(f) = self.dev.fps.as_mut().filter(|f| f.left > 0) else { return };
         // The run's window sits off screen: keep eframe painting it, as a shot run does.
         ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaintWhileHidden);
@@ -363,7 +401,7 @@ impl Shell {
             return;
         }
         // A 3D timing run counts its frames once the models are in.
-        if self.dev.frame < 5 || super::view3d::loading() {
+        if self.dev.frame < 5 || super::view3d::loading() || opening {
             return;
         }
         let now = std::time::Instant::now();
@@ -446,6 +484,7 @@ impl Shell {
             // A timing run with COPPERCRAFT_SHOT ends with a picture of what it timed.
             match self.dev.shot.take() {
                 Some(path) => {
+                    self.dev.shooting = true;
                     shoot(ctx, path);
                     ctx.request_repaint();
                 }
@@ -458,7 +497,7 @@ impl Shell {
         if self.dev.fps.is_some() {
             return self.fps_frame(ctx);
         }
-        if self.dev.shot.is_none() {
+        if self.dev.shot.is_none() && !self.dev.shooting {
             return;
         }
         self.dev.frame += 1;
@@ -468,8 +507,9 @@ impl Shell {
         ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaintWhileHidden);
         let now = std::time::Instant::now();
         // A gap this long is a frozen ui (a slow command in the frame) or a hidden window: name it.
-        if let Some(gap) = self.dev.last_ui.map(|t| now - t).filter(|g| g.as_secs_f32() > 2.0) {
-            eprintln!("COPPERCRAFT_SHOT: frame {} came {:.1} s after the one before", self.dev.frame, gap.as_secs_f32());
+        if let Some(gap) = self.dev.last_ui.map(|t| now - t).filter(|g| g.as_secs_f32() > slow_frame()) {
+            let at = self.dev.start.map_or(0.0, |s| s.elapsed().as_secs_f32());
+            eprintln!("COPPERCRAFT_SHOT: frame {} came {:.3} s after the one before, {at:.3} s into the run", self.dev.frame, gap.as_secs_f32());
         }
         self.dev.last_ui = Some(now);
         let start = *self.dev.start.get_or_insert_with(|| {
@@ -491,7 +531,7 @@ impl Shell {
             }
             self.pn_dev();
             self.dev_clicks();
-        } else if self.dev.frame > 5 && self.dev.raw.is_none() && !self.dev.clicks.is_empty() {
+        } else if self.dev.frame > 5 && self.dev.raw.is_none() && !self.dev.clicks.is_empty() && !self.dev_opening() {
             self.dev_clicks();
         }
         if self.dev.refused.is_some() {
@@ -508,9 +548,10 @@ impl Shell {
             );
         }
         // A shot of the 3D view waits for its models, which arrive in the background.
-        if (late || (self.dev.frame >= 10.max(self.dev.quiet + 5) && !super::view3d::loading()))
+        if (late || (self.dev.frame >= 10.max(self.dev.quiet + 5) && !super::view3d::loading() && !self.dev_opening()))
             && let Some(path) = self.dev.shot.take()
         {
+            self.dev.shooting = true;
             shoot(ctx, path);
         }
     }
@@ -536,7 +577,7 @@ impl Shell {
             ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaintWhileHidden);
             ctx.request_repaint();
         }
-        if self.dev.shot.is_none() {
+        if self.dev.shot.is_none() && !self.dev.shooting {
             return;
         }
         ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaintWhileHidden);

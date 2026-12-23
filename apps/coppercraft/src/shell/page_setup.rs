@@ -1,7 +1,8 @@
 //! File > Page Setup and Print Preview for schematics: paper, orientation, scale, margins and
 //! colour set. The same settings go to Print and Smart PDF (`export.pdf.schematic`), and the
-//! preview draws the current sheet on the paper they describe.
+//! preview draws each sheet on the paper they describe, starting at the current one.
 
+use super::dialog::{self, Part, Popup, Size};
 use super::{Shell, prefs};
 use coppercraft_outjob::{ColourSet, Orientation, Paper, ScaleMode, SchematicPdfSettings};
 use egui::{Color32, Stroke, vec2};
@@ -13,6 +14,8 @@ pub struct PageSetup {
     pub setup_open: bool,
     pub preview_open: bool,
     pub settings: SchematicPdfSettings,
+    /// The sheet the preview is on.
+    page: usize,
     /// The sheet picture the preview shows, with what it was made from.
     tex: Option<((usize, ColourSet, u64), egui::TextureHandle, (f32, f32))>,
 }
@@ -27,6 +30,9 @@ impl PageSetup {
         self.tex = None;
     }
 }
+
+/// The preview's popup id.
+const PREVIEW: &str = "print-preview";
 
 impl Shell {
     /// The engine parameters for a schematic PDF with the Page Setup applied.
@@ -48,16 +54,23 @@ impl Shell {
             self.messages.push("Page Setup: add a schematic sheet first".into());
         } else {
             *open = true;
+            self.page.page = self.sheet_index().unwrap_or(0);
         }
         true
     }
 
+    /// Go `by` pages on in the preview, stopping at the first and last sheet.
+    fn preview_turn(&mut self, by: isize) {
+        self.page.page = self.page.page.saturating_add_signed(by).min(self.session.project.sheets.len().saturating_sub(1));
+    }
+
     /// Screenshot hooks: `page:paper=A4`, `page:portrait`, `page:landscape`, `page:fit`, `page:percent=50`,
-    /// `page:margin=10`, `page:mono`, `page:gray`, `page:colour`.
+    /// `page:margin=10`, `page:mono`, `page:gray`, `page:colour`, `page:next`.
     pub(super) fn page_dev(&mut self, c: &str) -> bool {
         let Some(c) = c.strip_prefix("page:") else { return false };
         let s = &mut self.page.settings;
         match c {
+            "next" => self.preview_turn(1),
             "portrait" => s.orientation = Orientation::Portrait,
             "landscape" => s.orientation = Orientation::Landscape,
             "fit" => s.scale_mode = ScaleMode::Fit,
@@ -143,10 +156,12 @@ impl Shell {
     }
 
     fn page_preview(&mut self, ctx: &egui::Context) {
-        let Some(si) = self.sheet_index().or(Some(0)).filter(|&i| i < self.session.project.sheets.len()) else {
+        if self.session.project.sheets.is_empty() {
             self.page.preview_open = false;
             return;
-        };
+        }
+        self.preview_turn(0);
+        let si = self.page.page;
         let (set, edits) = (self.page.settings, self.session.edits as u64);
         let key = (si, set.colour_set, edits);
         if self.page.tex.as_ref().is_none_or(|t| t.0 != key) {
@@ -167,47 +182,106 @@ impl Shell {
                 (key, ctx.load_texture("page_preview", ci, egui::TextureOptions::LINEAR), own)
             });
         }
-        let mut open = true;
-        let (mut print, mut close) = (false, false);
+        let (mut print, mut close, mut turn) = (false, false, 0);
         let name = self.session.project.sheets[si].name.clone();
         let total = self.session.project.sheets.len();
         let tex = self.page.tex.as_ref().map(|t| (t.1.clone(), t.2));
-        super::dialog::window(ctx, "Print Preview", super::dialog::Size::Large).id(egui::Id::new("print_preview")).open(&mut open).fade_in(false).show(ctx, |ui| {
-            let (tex, own) = match tex {
-                Some((t, own)) => (Some(t), own),
-                None => (None, (297_000_000.0, 210_000_000.0)),
-            };
-            let page = set.page_pt(own);
-            let margin = set.margin_mm.max(0.0) * 72.0 / 25.4;
-            let room = ((page.0 - 2.0 * margin).max(1.0), (page.1 - 2.0 * margin).max(1.0));
-            let (ow, oh) = (own.0 * PT_PER_NM, own.1 * PT_PER_NM);
-            let scale = coppercraft_render::pdf::place_scale((ow, oh), page, margin, (set.scale_mode == ScaleMode::Percent).then(|| set.scale_percent.max(1.0) / 100.0));
-            ui.label(format!("Page 1 of {total}: {name}   |   {:.0} x {:.0} mm   |   scale {:.0} %", page.0 * 25.4 / 72.0, page.1 * 25.4 / 72.0, scale * 100.0));
-            let avail = ui.available_size() - vec2(0.0, 50.0);
-            let k = (avail.x / page.0).min(avail.y / page.1).max(0.05);
-            let (rect, _) = ui.allocate_exact_size(vec2(page.0 * k, page.1 * k), egui::Sense::hover());
-            let p = ui.painter_at(rect);
-            p.rect_filled(rect, 0.0, Color32::WHITE);
-            let inner = egui::Rect::from_min_size(rect.min + vec2(margin, margin) * k, vec2(room.0, room.1) * k);
-            p.rect_stroke(inner, 0.0, Stroke::new(1.0, Color32::from_gray(190)), egui::StrokeKind::Inside);
-            let drawn = egui::Rect::from_center_size(rect.center(), vec2(ow, oh) * scale * k);
-            match tex {
-                Some(tex) => {
-                    p.image(tex.id(), drawn, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
+        let (tex, own) = match tex {
+            Some((t, own)) => (Some(t), own),
+            None => (None, (297_000_000.0, 210_000_000.0)),
+        };
+        let (ow, oh) = (own.0 * PT_PER_NM, own.1 * PT_PER_NM);
+        let page = set.page_pt((ow, oh));
+        let margin = set.margin_mm.max(0.0) * 72.0 / 25.4;
+        let scale = coppercraft_render::pdf::place_scale((ow, oh), page, margin, (set.scale_mode == ScaleMode::Percent).then(|| set.scale_percent.max(1.0) / 100.0));
+        let subtitle = format!("Page {} of {total}: {name}   |   {:.0} x {:.0} mm   |   scale {:.0} %", si + 1, page.0 * 25.4 / 72.0, page.1 * 25.4 / 72.0, scale * 100.0);
+        let shown = Popup { id: PREVIEW, title: "Print Preview", subtitle: &subtitle, size: Size::Large }.show(ctx, |ui, part| match part {
+            Part::Body => {
+                // The body scrolls, so its own height has no end: fit the page to what shows of it.
+                let avail = vec2(ui.available_width(), ui.clip_rect().height() - 16.0);
+                let k = (avail.x / page.0).min(avail.y / page.1).max(0.05);
+                let rect = ui.vertical_centered(|ui| ui.allocate_exact_size(vec2(page.0 * k, page.1 * k), egui::Sense::hover()).0).inner;
+                let room = vec2((page.0 - 2.0 * margin).max(1.0), (page.1 - 2.0 * margin).max(1.0));
+                let p = ui.painter_at(rect);
+                p.rect_filled(rect, 0.0, Color32::WHITE);
+                let inner = egui::Rect::from_min_size(rect.min + vec2(margin, margin) * k, room * k);
+                p.rect_stroke(inner, 0.0, Stroke::new(1.0, Color32::from_gray(190)), egui::StrokeKind::Inside);
+                let drawn = egui::Rect::from_center_size(rect.center(), vec2(ow, oh) * scale * k);
+                match &tex {
+                    Some(tex) => {
+                        p.image(tex.id(), drawn, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
+                    }
+                    None => {
+                        p.rect_stroke(drawn, 0.0, Stroke::new(1.0, Color32::from_gray(150)), egui::StrokeKind::Inside);
+                    }
                 }
-                None => {
-                    p.rect_stroke(drawn, 0.0, Stroke::new(1.0, Color32::from_gray(150)), egui::StrokeKind::Inside);
+                p.rect_stroke(rect, 0.0, Stroke::new(1.0, Color32::from_gray(90)), egui::StrokeKind::Inside);
+            }
+            Part::Buttons => {
+                print = dialog::main_button(ui, "Print...", true).clicked();
+                close = dialog::button(ui, "Close").clicked();
+            }
+            Part::Status => {
+                for (text, by, on) in [("Previous", -1, si > 0), ("Next", 1, si + 1 < total)] {
+                    if ui.add_enabled(on, egui::Button::new(text)).clicked() {
+                        turn = by;
+                    }
                 }
             }
-            p.rect_stroke(rect, 0.0, Stroke::new(1.0, Color32::from_gray(90)), egui::StrokeKind::Outside);
-            ui.horizontal(|ui| {
-                print = ui.button("Print...").clicked();
-                close = ui.button("Close").clicked();
-            });
         });
-        self.page.preview_open = open && !close;
-        if print {
+        if turn == 0 && total > 1 {
+            turn = ctx.input(|i| isize::from(i.key_pressed(egui::Key::PageDown)) - isize::from(i.key_pressed(egui::Key::PageUp)));
+        }
+        self.preview_turn(turn);
+        self.page.preview_open = !shown.close && !close;
+        if print || shown.enter {
             self.print_pdf();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn the_preview_starts_at_the_current_sheet_and_turns_through_all_of_them() {
+        let mut session = coppercraft_engine::session();
+        for name in ["Main", "Power", "Radio"] {
+            session.run("sch.sheet.add", json!({"name": name})).unwrap();
+        }
+        let mut s = Shell::new(&egui::Context::default(), None);
+        s.np_use(session, String::new());
+        s.pn_open_doc(crate::shell::DocKind::Schematic, 1);
+        s.dispatch("app.print_preview");
+        let mut turn = |by| {
+            s.preview_turn(by);
+            s.page.page
+        };
+        assert_eq!([0, 1, 1, -1, -1, -1].map(&mut turn), [1, 2, 2, 1, 0, 0]);
+    }
+
+    /// On the sheet's own paper the page was taken as nanometres and covered the whole screen.
+    #[test]
+    fn the_preview_fits_its_window() {
+        let mut session = coppercraft_engine::session();
+        session.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
+        session.run("sch.place.net_label", json!({"sheet": 0, "at": ["500mil", "500mil"], "text": "D0"})).unwrap();
+        let ctx = egui::Context::default();
+        let mut s = Shell::new(&ctx, None);
+        s.np_use(session, String::new());
+        s.pn_open_doc(crate::shell::DocKind::Schematic, 0);
+        s.dispatch("app.print_preview");
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(1600.0, 1000.0));
+        let sizes: Vec<_> = (0..20)
+            .map(|_| {
+                let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| s.page_preview(ui.ctx()));
+                out.textures_delta.clear();
+                ctx.memory(|m| m.area_rect(egui::Id::unique(("popup", PREVIEW)))).unwrap().size()
+            })
+            .collect();
+        assert!((sizes[19] - sizes[2]).length() < 1.0 && sizes[19].x < 1010.0 && sizes[19].y < 690.0, "{sizes:?}");
+        assert!(s.page.tex.is_some() && s.page.preview_open);
     }
 }

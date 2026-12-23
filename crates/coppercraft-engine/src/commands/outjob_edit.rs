@@ -81,7 +81,7 @@ struct One {
     output: String,
 }
 
-cmd!(OUTJOB_SETUP, "outjob.setup", "Output Setup", "Find the settings of the Gerber or NC Drill output the Gerber Setup and NC Drill Setup dialogs edit. `kind` is gerber or nc_drill. It uses the first Output Job file in the project (or `job`), writes the default job into the project folder when the project has none, and adds an output of that kind when the job has none (so it writes files). Returns the job, the output (\"Container/Output\") and its current settings; change them with outjob.output.set, so the dialog, the Output Job document and agents all edit the same settings.", edits: false,
+cmd!(OUTJOB_SETUP, "outjob.setup", "Output Setup", "Find the settings of the Gerber or NC Drill output the Gerber Setup and NC Drill Setup dialogs edit. `kind` is gerber or nc_drill. It uses the first Output Job file in the project (or `job`), writes the default job into the project folder when the project has none, and adds an output of that kind when the job has none (so it writes files). Returns the job, the output (\"Container/Output\") and its current settings; change them with outjob.output.set, so the dialog, the Output Job document and agents all edit the same settings.", edits: false, effect: Files,
     example: json!({"kind": "gerber"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -114,7 +114,7 @@ cmd!(OUTJOB_SETUP, "outjob.setup", "Output Setup", "Find the settings of the Ger
         Ok(json!({"job": path, "output": full_name(&job, ci, oi), "kind": id, "settings": settings}))
     });
 
-cmd!(OUTJOB_ADD, "outjob.output.add", "Add Output", "Add an output to an Output Job file, as Add New ... Output in the Output Job editor. `kind` is one of gerber, nc_drill, gerber_job, fab_notes, fab_drawing_pdf, ipc2581, pick_and_place, assembly_pdf, schematic_pdf, step, bom, netlist, drc_report, erc_report, design_check; it starts with default settings (change them with outjob.output.set). It goes at the end of `container`, else of the container that already holds outputs of its group (Fabrication, Assembly, Documentation, Report, Validation, Export), else of a new container named after the group. `name` defaults to the kind's usual name, numbered if taken. `job` is the .ccoutjob (relative to the project folder). outjob.undo takes it back out.", edits: false,
+cmd!(OUTJOB_ADD, "outjob.output.add", "Add Output", "Add an output to an Output Job file, as Add New ... Output in the Output Job editor. `kind` is one of gerber, nc_drill, gerber_job, fab_notes, fab_drawing_pdf, ipc2581, pick_and_place, assembly_pdf, schematic_pdf, step, bom, netlist, drc_report, erc_report, design_check; it starts with default settings (change them with outjob.output.set). It goes at the end of `container`, else of the container that already holds outputs of its group (Fabrication, Assembly, Documentation, Report, Validation, Export), else of a new container named after the group. `name` defaults to the kind's usual name, numbered if taken. `job` is the .ccoutjob (relative to the project folder). outjob.undo takes it back out.", edits: false, effect: Files,
     example: json!({"job": "JLCPCB.ccoutjob", "kind": "drc_report"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -154,7 +154,7 @@ cmd!(OUTJOB_ADD, "outjob.output.add", "Add Output", "Add an output to an Output 
         Ok(json!({"job": path, "output": full, "kind": id, "group": group, "message": message}))
     });
 
-cmd!(OUTJOB_DELETE, "outjob.output.delete", "Delete Output", "Remove an output from an Output Job file. `output` is \"Container/Output\" or an output name only one container has; `job` is the .ccoutjob (relative to the project folder). outjob.undo puts it back.", edits: false,
+cmd!(OUTJOB_DELETE, "outjob.output.delete", "Delete Output", "Remove an output from an Output Job file. `output` is \"Container/Output\" or an output name only one container has; `job` is the .ccoutjob (relative to the project folder). outjob.undo puts it back.", edits: false, effect: Files,
     example: json!({"job": "JLCPCB.ccoutjob", "output": "Documentation/Schematic"}),
     run: |s, v| {
         let a: One = params("outjob.output.delete", v)?;
@@ -166,7 +166,7 @@ cmd!(OUTJOB_DELETE, "outjob.output.delete", "Delete Output", "Remove an output f
         Ok(json!({"job": path, "deleted": full, "message": message}))
     });
 
-cmd!(OUTJOB_RENAME, "outjob.output.rename", "Rename Output", "Rename an output of an Output Job file. `output` is \"Container/Output\" or an output name only one container has, `name` the new name (unique in its container, no `/`); `job` is the .ccoutjob (relative to the project folder).", edits: false,
+cmd!(OUTJOB_RENAME, "outjob.output.rename", "Rename Output", "Rename an output of an Output Job file. `output` is \"Container/Output\" or an output name only one container has, `name` the new name (unique in its container, no `/`); `job` is the .ccoutjob (relative to the project folder).", edits: false, effect: Files,
     example: json!({"job": "JLCPCB.ccoutjob", "output": "Assembly/Bill of Materials", "name": "BOM"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -188,7 +188,7 @@ cmd!(OUTJOB_RENAME, "outjob.output.rename", "Rename Output", "Rename an output o
         Ok(json!({"job": path, "was": was, "output": now, "message": message}))
     });
 
-cmd!(OUTJOB_MOVE, "outjob.output.move", "Move Output", "Move an output up or down in its container's list, as dragging it in the Output Job editor: `by` -1 is up one, 1 down one; it stops at either end. `output` is \"Container/Output\" or an output name only one container has; `job` is the .ccoutjob (relative to the project folder).", edits: false,
+cmd!(OUTJOB_MOVE, "outjob.output.move", "Move Output", "Move an output up or down in its container's list, as dragging it in the Output Job editor: `by` -1 is up one, 1 down one; it stops at either end. `output` is \"Container/Output\" or an output name only one container has; `job` is the .ccoutjob (relative to the project folder).", edits: false, effect: Files,
     example: json!({"job": "JLCPCB.ccoutjob", "output": "Fabrication/Drill", "by": -1}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -209,7 +209,7 @@ cmd!(OUTJOB_MOVE, "outjob.output.move", "Move Output", "Move an output up or dow
         Ok(json!({"job": path, "output": full, "index": to, "message": message}))
     });
 
-cmd!(OUTJOB_ENABLE, "outjob.output.enable", "Enable Output", "Turn one output of an Output Job file on or off: a disabled output is skipped by outjob.run. `job` is the .ccoutjob (relative to the project folder), `output` is \"Container/Output\" or an output name that only one container has.", edits: false,
+cmd!(OUTJOB_ENABLE, "outjob.output.enable", "Enable Output", "Turn one output of an Output Job file on or off: a disabled output is skipped by outjob.run. `job` is the .ccoutjob (relative to the project folder), `output` is \"Container/Output\" or an output name that only one container has.", edits: false, effect: Files,
     example: json!({"job": "JLCPCB.ccoutjob", "output": "Assembly/Assembly Drawing", "enabled": false}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -223,7 +223,7 @@ cmd!(OUTJOB_ENABLE, "outjob.output.enable", "Enable Output", "Turn one output of
         Ok(json!({"job": path, "output": full, "enabled": a.enabled, "message": message}))
     });
 
-cmd!(OUTJOB_SET, "outjob.output.set", "Set Output Settings", "Change an output's settings in an Output Job file, as its Configure dialog or the Properties panel in the Output Job editor: Gerber layers and expansions, BOM columns and grouping, pick and place units and columns, file names. `settings` holds only the values to change; the rest stay. `job` is the .ccoutjob (relative to the project folder), `output` is \"Container/Output\" or an output name only one container has. A wrong setting name is refused with the names that output has.", edits: false,
+cmd!(OUTJOB_SET, "outjob.output.set", "Set Output Settings", "Change an output's settings in an Output Job file, as its Configure dialog or the Properties panel in the Output Job editor: Gerber layers and expansions, BOM columns and grouping, pick and place units and columns, file names. `settings` holds only the values to change; the rest stay. `job` is the .ccoutjob (relative to the project folder), `output` is \"Container/Output\" or an output name only one container has. A wrong setting name is refused with the names that output has.", edits: false, effect: Files,
     example: json!({"job": "JLCPCB.ccoutjob", "output": "Assembly/Pick and Place", "settings": {"units": "mil"}}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -261,7 +261,7 @@ fn find_container(path: &Path, job: &OutJob, want: &str) -> Result<usize, Error>
     })
 }
 
-cmd!(OUTJOB_LINK, "outjob.output.link", "Write Output To", "Make an output of an Output Job write into another container, as relinking it in the Output Job editor: it moves to the end of `container`'s list and from then on is written into that container's folder or zip. `output` is \"Container/Output\" or an output name only one container has; `job` is the .ccoutjob (relative to the project folder).", edits: false,
+cmd!(OUTJOB_LINK, "outjob.output.link", "Write Output To", "Make an output of an Output Job write into another container, as relinking it in the Output Job editor: it moves to the end of `container`'s list and from then on is written into that container's folder or zip. `output` is \"Container/Output\" or an output name only one container has; `job` is the .ccoutjob (relative to the project folder).", edits: false, effect: Files,
     example: json!({"job": "JLCPCB.ccoutjob", "output": "Assembly/Assembly Drawing", "container": "Documentation"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -284,7 +284,7 @@ cmd!(OUTJOB_LINK, "outjob.output.link", "Write Output To", "Make an output of an
         Ok(json!({"job": path, "was": was, "output": full, "message": format!("{name} now writes to {}", job.containers[to].name)}))
     });
 
-cmd!(OUTJOB_SOURCE, "outjob.output.source", "Set Data Source", "Choose the board an output of an Output Job is made from, as the Data Source column of the Output Job editor: `source` is a board name, or null for the board the job runs for. Outputs made from the whole project (schematic prints, netlist) and the check reports have no board to choose. `output` is \"Container/Output\" or an output name only one container has; `job` is the .ccoutjob (relative to the project folder).", edits: false,
+cmd!(OUTJOB_SOURCE, "outjob.output.source", "Set Data Source", "Choose the board an output of an Output Job is made from, as the Data Source column of the Output Job editor: `source` is a board name, or null for the board the job runs for. Outputs made from the whole project (schematic prints, netlist) and the check reports have no board to choose. `output` is \"Container/Output\" or an output name only one container has; `job` is the .ccoutjob (relative to the project folder).", edits: false, effect: Files,
     example: json!({"job": "JLCPCB.ccoutjob", "output": "Fabrication/Gerber", "source": null}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -312,7 +312,7 @@ cmd!(OUTJOB_SOURCE, "outjob.output.source", "Set Data Source", "Choose the board
         Ok(json!({"job": path, "output": full, "source": source, "message": message}))
     });
 
-cmd!(CONTAINER_ADD, "outjob.container.add", "Add Output Container", "Add an output container to an Output Job, as Add New Output Container in the Output Job editor. `kind` is \"folder\" (Folder Structure: each output's files in a folder) or \"zip\" (one zip file). `name` defaults to the kind's name, numbered if taken; the folder is `<name>/{project}-{date}` under Project Outputs (change it with outjob.container.set). Link outputs to it with outjob.output.link. `job` is the .ccoutjob (relative to the project folder).", edits: false,
+cmd!(CONTAINER_ADD, "outjob.container.add", "Add Output Container", "Add an output container to an Output Job, as Add New Output Container in the Output Job editor. `kind` is \"folder\" (Folder Structure: each output's files in a folder) or \"zip\" (one zip file). `name` defaults to the kind's name, numbered if taken; the folder is `<name>/{project}-{date}` under Project Outputs (change it with outjob.container.set). Link outputs to it with outjob.output.link. `job` is the .ccoutjob (relative to the project folder).", edits: false, effect: Files,
     example: json!({"job": "JLCPCB.ccoutjob", "kind": "zip", "name": "Release"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -337,7 +337,7 @@ cmd!(CONTAINER_ADD, "outjob.container.add", "Add Output Container", "Add an outp
         Ok(json!({"job": path, "container": name, "zip": zip, "message": format!("Added container {name}")}))
     });
 
-cmd!(CONTAINER_SET, "outjob.container.set", "Output Container Properties", "Change an output container of an Output Job: `name` renames it, `folder` is where it writes under Project Outputs ({project}, {date}, {variant} and {board} expand; in a project with more than one board or panel, a folder without {board} gets the board's name added, so one board's files do not overwrite another's), `zip` true writes one zip file instead of a folder. Only the values you give change. `job` is the .ccoutjob (relative to the project folder).", edits: false,
+cmd!(CONTAINER_SET, "outjob.container.set", "Output Container Properties", "Change an output container of an Output Job: `name` renames it, `folder` is where it writes under Project Outputs ({project}, {date}, {variant} and {board} expand; in a project with more than one board or panel, a folder without {board} gets the board's name added, so one board's files do not overwrite another's), `zip` true writes one zip file instead of a folder. Only the values you give change. `job` is the .ccoutjob (relative to the project folder).", edits: false, effect: Files,
     example: json!({"job": "JLCPCB.ccoutjob", "container": "Assembly", "zip": true}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -377,7 +377,7 @@ cmd!(CONTAINER_SET, "outjob.container.set", "Output Container Properties", "Chan
         Ok(json!({"job": path, "container": c.name, "folder": c.folder, "zip": c.zip, "message": format!("{was}: {}", said.join(", "))}))
     });
 
-cmd!(CONTAINER_DELETE, "outjob.container.delete", "Delete Output Container", "Remove an output container from an Output Job. A container that still has outputs is refused: link them to another container (outjob.output.link) or delete them first. `job` is the .ccoutjob (relative to the project folder); outjob.undo puts it back.", edits: false,
+cmd!(CONTAINER_DELETE, "outjob.container.delete", "Delete Output Container", "Remove an output container from an Output Job. A container that still has outputs is refused: link them to another container (outjob.output.link) or delete them first. `job` is the .ccoutjob (relative to the project folder); outjob.undo puts it back.", edits: false, effect: Files,
     example: json!({"job": "JLCPCB.ccoutjob", "container": "Zip"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -420,7 +420,7 @@ fn step(s: &crate::Session, job: &Path, undo: bool) -> Result<Value, Error> {
     Ok(out)
 }
 
-cmd!(OUTJOB_UNDO, "outjob.undo", "Undo Output Job Edit", "Take back the last edit of an Output Job file (outjob.output.add, delete, rename, move, enable, set). `job` is the .ccoutjob (relative to the project folder). Refused when the file changed outside CopperCraft since.", edits: false,
+cmd!(OUTJOB_UNDO, "outjob.undo", "Undo Output Job Edit", "Take back the last edit of an Output Job file (outjob.output.add, delete, rename, move, enable, set). `job` is the .ccoutjob (relative to the project folder). Refused when the file changed outside CopperCraft since.", edits: false, effect: Files,
     example: json!({"job": "JLCPCB.ccoutjob"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -429,7 +429,7 @@ cmd!(OUTJOB_UNDO, "outjob.undo", "Undo Output Job Edit", "Take back the last edi
         step(s, &a.job, true)
     });
 
-cmd!(OUTJOB_REDO, "outjob.redo", "Redo Output Job Edit", "Make again the last Output Job edit outjob.undo took back. `job` is the .ccoutjob (relative to the project folder).", edits: false,
+cmd!(OUTJOB_REDO, "outjob.redo", "Redo Output Job Edit", "Make again the last Output Job edit outjob.undo took back. `job` is the .ccoutjob (relative to the project folder).", edits: false, effect: Files,
     example: json!({"job": "JLCPCB.ccoutjob"}),
     run: |s, v| {
         #[derive(Deserialize)]

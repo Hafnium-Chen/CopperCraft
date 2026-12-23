@@ -189,6 +189,7 @@ impl super::Shell {
                     run.push(("sch.sheet.set", json!({"sheet": index, "border_color": if t.trim().is_empty() { serde_json::Value::Null } else { json!(t.trim()) }})));
                 }
                 ui.end_row();
+                display_rows(ui, index, &frame_opts, &mut run);
                 ui.label("Orientation");
                 egui::ComboBox::from_id_salt(("sheet-orient", index)).selected_text(if orient == Orientation::Landscape { "Landscape" } else { "Portrait" }).show_ui(ui, |ui| {
                     for (o, name) in [(Orientation::Landscape, "Landscape"), (Orientation::Portrait, "Portrait")] {
@@ -238,10 +239,56 @@ impl super::Shell {
                 run.push(("sch.sheet.template.apply", json!({"template": template, "size": size, "orientation": orient.name()})));
             }
         });
+        let params = project.sheets[index].params.clone();
+        egui::CollapsingHeader::new("Parameters").id_salt(("sheet-params", index)).default_open(false).show(ui, |ui| parameter_rows(ui, index, &params, &mut run));
         for (id, params) in run {
             self.engine(id, params);
         }
     }
+}
+
+/// Sheet Color, Show Border and Show Reference Zones, each through `sch.sheet.set`.
+fn display_rows(ui: &mut egui::Ui, index: usize, f: &coppercraft_model::sch::SheetFrame, run: &mut Vec<(&str, serde_json::Value)>) {
+    use serde_json::json;
+    ui.label("Sheet Colour");
+    if let Some(t) = text_field(ui, ("sheet-colour", index), &f.sheet_color.map_or(String::new(), |c| format!("#{c:06X}")), "#RRGGBB, or the usual paper") {
+        run.push(("sch.sheet.set", json!({"sheet": index, "sheet_color": if t.trim().is_empty() { serde_json::Value::Null } else { json!(t.trim()) }})));
+    }
+    ui.end_row();
+    for (label, key, mut on) in [("Show Border", "show_border", !f.hide_border), ("Show Reference Zones", "show_zones", !f.hide_zones)] {
+        ui.label(label);
+        if ui.checkbox(&mut on, "").changed() {
+            run.push(("sch.sheet.set", json!({"sheet": index, key: on})));
+        }
+        ui.end_row();
+    }
+}
+
+/// The sheet's own parameters as a table: change a value, remove a row, or add one.
+fn parameter_rows(ui: &mut egui::Ui, index: usize, params: &[coppercraft_model::Param], run: &mut Vec<(&str, serde_json::Value)>) {
+    use serde_json::json;
+    egui::Grid::new(("sheet-params-grid", index)).num_columns(3).show(ui, |ui| {
+        for p in params {
+            ui.label(&p.name);
+            if let Some(v) = text_field(ui, ("sheet-param", index, &p.name), &p.value, "") {
+                run.push(("sch.sheet.set", json!({"sheet": index, "params": [{"name": p.name, "value": v}]})));
+            }
+            if ui.small_button("Remove").clicked() {
+                run.push(("sch.sheet.set", json!({"sheet": index, "remove_params": [p.name]})));
+            }
+            ui.end_row();
+        }
+    });
+    let id = egui::Id::unique(("sheet-param-new", index));
+    let mut name = ui.data_mut(|d| d.get_temp::<String>(id)).unwrap_or_default();
+    ui.horizontal(|ui| {
+        ui.add(egui::TextEdit::singleline(&mut name).hint_text("New parameter name").desired_width(150.0));
+        if ui.add_enabled(!name.trim().is_empty(), egui::Button::new("Add Parameter")).clicked() {
+            run.push(("sch.sheet.set", json!({"sheet": index, "params": [{"name": name.trim(), "value": ""}]})));
+            name.clear();
+        }
+    });
+    ui.data_mut(|d| d.insert_temp(id, name));
 }
 
 /// A one-line edit that shows `value` (or `hint` greyed when empty) and returns the new text

@@ -255,11 +255,27 @@ pub struct Pad {
     /// Different shape or size on the bottom side, when the pad has one.
     #[serde(default)]
     pub bottom: Option<(PadShape, Point)>,
+    /// Different shape or size on the inner copper layers of a through-hole pad (Altium's
+    /// Top-Middle-Bottom stack), when the pad has one; unset is the same as the top.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mid: Option<(PadShape, Point)>,
     /// Manual solder mask and paste expansions; unset follows the board rules.
     #[serde(default, skip_serializing_if = "Expansion::is_empty")]
     pub expansion: Expansion,
     pub hole: Option<Hole>,
     pub net: Option<NetId>,
+}
+
+impl Pad {
+    /// Swap the top and bottom sides, as when the board's sides become a bottom part's own. The
+    /// inner layers keep their copper.
+    pub fn swap_sides(&mut self) {
+        let Some(bottom) = &mut self.bottom else { return };
+        let mid = self.mid.unwrap_or((self.shape, self.size));
+        std::mem::swap(&mut self.shape, &mut bottom.0);
+        std::mem::swap(&mut self.size, &mut bottom.1);
+        self.mid = (mid != (self.shape, self.size)).then_some(mid);
+    }
 }
 
 /// A pad's own mask and paste expansions (negative paste shrinks the stencil opening).
@@ -537,9 +553,23 @@ pub struct Component {
     pub part: String,
 }
 
+/// The board-part parameter that holds its schematic part's Type when it is not Standard
+/// (`Net Tie`, `Jumper`, ...). Update PCB writes it.
+pub const COMPONENT_KIND: &str = "ComponentKind";
+
 impl Component {
     pub fn bottom(&self) -> bool {
         self.placement.mirror
+    }
+
+    /// A net tie joins the nets on its pads on purpose, so copper inside it may touch across them.
+    pub fn is_net_tie(&self) -> bool {
+        self.kind().is_some_and(crate::sch::PartType::is_net_tie)
+    }
+
+    /// Its schematic part's Type, when that is not Standard.
+    pub fn kind(&self) -> Option<crate::sch::PartType> {
+        crate::param(&self.params, COMPONENT_KIND).and_then(crate::sch::PartType::named)
     }
 }
 

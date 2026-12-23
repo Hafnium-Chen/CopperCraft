@@ -79,6 +79,18 @@ impl Session {
         }
     }
 
+    /// The copy an open part is compared with: what it was when opened or last saved.
+    pub fn saved_part(&self, id: &str) -> Option<&Part> {
+        self.document_baseline.as_ref()?.parts.get(id)
+    }
+
+    /// The open parts with edits that no library file has yet. A session that does not track
+    /// saves (`track_document_saves`) cannot tell, so every open part counts.
+    pub fn edited_parts(&self) -> Vec<&Part> {
+        let Some(base) = &self.document_baseline else { return self.editing.iter().collect() };
+        self.editing.iter().filter(|part| base.parts.get(&part.id) != Some(part)).collect()
+    }
+
     /// Stable until a model edit, successful save, or replacement changes a marker.
     pub fn document_change_revision(&self) -> (u64, u64) {
         (self.edits, self.document_baseline.as_ref().map_or(0, |base| base.revision))
