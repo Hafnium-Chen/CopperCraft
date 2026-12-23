@@ -18,6 +18,7 @@ struct PadScope<'a> {
     part: Option<&'a Component>,
     net: Option<&'a str>,
     classes: Vec<String>,
+    part_classes: Vec<String>,
     /// Altium's built-in `All Pads` class holds every pad.
     pad_classes: [String; 1],
     layer: Option<String>,
@@ -32,6 +33,9 @@ impl ObjectInfo for PadScope<'_> {
     }
     fn net_classes(&self) -> &[String] {
         &self.classes
+    }
+    fn component_classes(&self) -> &[String] {
+        &self.part_classes
     }
     fn pad_classes(&self) -> &[String] {
         &self.pad_classes
@@ -82,7 +86,8 @@ impl<'a> Expansions<'a> {
         let net = pad.net.or(item.net).and_then(|n| self.board.net_name(n));
         let classes = net.map_or_else(Vec::new, |n| self.board.classes.iter().filter(|c| c.nets.iter().any(|x| x == n)).map(|c| c.name.clone()).collect());
         let layer = copper::name(&self.layers, pad.layer, part.is_some_and(|c| c.placement.mirror));
-        PadScope { pad, part, net, classes, pad_classes: ["All Pads".to_string()], layer }
+        let part_classes = part.map_or_else(Vec::new, |c| self.board.component_classes_of(&c.designator));
+        PadScope { pad, part, net, classes, part_classes, pad_classes: ["All Pads".to_string()], layer }
     }
 }
 

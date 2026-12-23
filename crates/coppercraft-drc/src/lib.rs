@@ -278,7 +278,7 @@ pub enum Kind {
     /// A component's courtyard outside or overhanging the board outline. A warning: Altium has
     /// no such rule, and edge connectors often overhang on purpose.
     ComponentOffBoard,
-    /// A rule whose scope names a component class: boards keep none, so it checks no part. A warning.
+    /// A rule whose scope names a component class the board does not have, so it checks no part. A warning.
     /// Also a rule whose scope uses a function or property that cannot be evaluated.
     UncheckedScope,
 }

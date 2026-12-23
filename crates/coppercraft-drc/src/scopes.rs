@@ -9,10 +9,8 @@ impl Ctx<'_> {
     /// Altium function or property CopperCraft does not have, or a scope that does not parse.
     /// That part counts as false, so the rule may match nothing, and `not` of it everything.
     pub(crate) fn unsupported_scopes(&mut self) {
-        use RuleKind as K;
-        // Mask and paste expansion rules are not checked here, but the Gerbers apply them.
-        for rule in self.rules.iter().filter(|r| r.enabled() && (checks(&r.kind()) || matches!(r.kind(), K::SolderMaskExpansion | K::PasteMaskExpansion))) {
-            let pairs = matches!(rule.kind(), K::DiffPairsRouting | K::MatchedLengths);
+        for rule in self.rules.iter().filter(|r| used(r)) {
+            let pairs = matches!(rule.kind(), RuleKind::DiffPairsRouting | RuleKind::MatchedLengths);
             let (a, b) = rule.queries();
             let mut odd = vec![];
             for q in [a, b] {
@@ -30,6 +28,11 @@ impl Ctx<'_> {
             self.out.push(Violation { kind: Kind::UncheckedScope, message, at: pt(0, 0), items: vec![] });
         }
     }
+}
+
+/// Whether the rule's scope matters: DRC checks the rule, or the Gerbers apply it to the mask or paste.
+pub(crate) fn used(r: &Rule) -> bool {
+    r.enabled() && (checks(&r.kind()) || matches!(r.kind(), RuleKind::SolderMaskExpansion | RuleKind::PasteMaskExpansion))
 }
 
 /// What `e` itself asks that DRC cannot answer. `pairs`: the rule is checked pair by pair, so
@@ -108,6 +111,10 @@ mod tests {
         // Mask and paste expansion rules are applied when Gerbers are made: theirs count too.
         let mut mask = Rule::new(RuleKind::SolderMaskExpansion, "Mask", 1);
         mask.set_scope1("IsBGA");
-        assert_eq!(warnings(vec![mask]).len(), 1);
+        assert_eq!(warnings(vec![mask.clone()]).len(), 1);
+        // So does a component class the board does not have.
+        mask.set_scope1("InComponentClass('Fine')");
+        let w = warnings(vec![mask]);
+        assert!(w.len() == 1 && w[0].contains("component class Fine, which the board does not have"), "{w:?}");
     }
 }

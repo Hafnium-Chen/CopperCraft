@@ -640,6 +640,7 @@ fn scoped_mask_and_paste_rules_reach_their_pads() {
     in_part.net = Some(NetId(0));
     b.components.push(comp("U1", Placement { at: pt(mm(10.0), mm(10.0)), rotation: 0.0, mirror: false }, vec![in_part]).into());
     b.items.push(pad("9", pt(mm(20.0), mm(10.0)), Layer::Copper(0), PadShape::Rect, one, None).into());
+    b.component_classes.push(ComponentClass { name: "Fine".into(), components: vec!["U1".into()] });
     let rule = |kind: RuleKind, name: &str, priority: i64, scope: &str, expansion: &str| {
         let mut r = Rule::new(kind, name, priority);
         r.set_scope1(scope);
@@ -647,7 +648,7 @@ fn scoped_mask_and_paste_rules_reach_their_pads() {
         r
     };
     let files = |b: &Board| -> HashMap<String, String> { render(b, &Options::default()).into_iter().collect() };
-    for scope in ["InComponent('U1')", "InNetClass('Power')", "InNet('A') and IsPad and OnLayer('Top Layer')", "HasFootprint('U1') and Name = '1'"] {
+    for scope in ["InComponent('U1')", "InComponentClass('Fine')", "InNetClass('Power')", "InNet('A') and IsPad and OnLayer('Top Layer')", "HasFootprint('U1') and Name = '1'"] {
         b.rules = vec![
             rule(RuleKind::SolderMaskExpansion, "wide", 1, scope, "0.2mm"),
             rule(RuleKind::SolderMaskExpansion, "all", 2, "All", "0.1mm"),
