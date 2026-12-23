@@ -109,7 +109,7 @@ cmd!(PART_BODY_ADD, "part.body.add", "Place 3D Body", "Add an extruded 3D body t
             return Err(Error::Refused("`height` is the body's height above the board, more than 0 (take it from the datasheet's package drawing)".into()));
         }
         let layer = a.layer.as_deref().map(fp_layer).transpose()?.unwrap_or(pcb::Layer::Mechanical(13));
-        let p = edit(s, &a.part)?;
+        let p = super::part::draw(s, &a.part)?;
         let outline = a.shape.resolve(p)?;
         p.footprint.bodies.push(pcb::Body { model: None, layer, outline, standoff: a.standoff.map_or(0, |l| l.0), height: a.height.0, params: vec![], placement: None, origin: None });
         let mut out = summary(p);

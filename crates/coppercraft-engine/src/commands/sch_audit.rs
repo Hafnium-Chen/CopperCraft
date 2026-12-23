@@ -93,6 +93,15 @@ fn footprint_of(c: &sch::Component) -> &str {
     c.footprints.first().map_or("", String::as_str)
 }
 
+/// The footprint a component gets on the board: the sheet's, or its library part's when the sheet
+/// names none (the part was given one after it was placed). Blank when there is none.
+fn footprint_now<'a>(s: &'a Session, c: &'a sch::Component) -> &'a str {
+    match footprint_of(c) {
+        "" => s.library.get(&c.lib_ref).map_or("", |p| &p.footprint.name),
+        name => name,
+    }
+}
+
 cmd!(FOOTPRINT_MANAGER, "sch.tools.footprint_manager", "Footprint Manager", "The table of every schematic component and its footprint: designator, library part, value, footprint, sheet, whether the part is on a board yet and whether the footprint is a known one (`in_library`). Change one with sch.tools.footprint_manager.set. Returns `rows` and the count with no footprint.", edits: false,
     example: json!({}),
     run: |s, _| {
@@ -100,8 +109,8 @@ cmd!(FOOTPRINT_MANAGER, "sch.tools.footprint_manager", "Footprint Manager", "The
         let on_board = |d: &str| s.project.boards.iter().any(|b| b.components.iter().any(|c| c.designator == d));
         let mut rows: Vec<Value> = comps(s).into_iter().map(|(si, id, c)| json!({
             "sheet": si, "id": id, "designator": c.designator, "part": c.lib_ref,
-            "value": coppercraft_model::params::comment(c).unwrap_or_default(), "footprint": footprint_of(c),
-            "in_library": !footprint_of(c).is_empty() && known.contains(&footprint_of(c).to_lowercase()), "on_board": on_board(&c.designator),
+            "value": coppercraft_model::params::comment(c).unwrap_or_default(), "footprint": footprint_now(s, c),
+            "in_library": !footprint_now(s, c).is_empty() && known.contains(&footprint_now(s, c).to_lowercase()), "on_board": on_board(&c.designator),
         })).collect();
         rows.sort_by(|a, b| a["designator"].as_str().cmp(&b["designator"].as_str()));
         let missing = rows.iter().filter(|r| r["footprint"] == "").count();
@@ -161,7 +170,7 @@ cmd!(FOOTPRINT_CANDIDATES, "sch.tools.footprint_manager.candidates", "Footprints
             if selected.iter().any(|(_, needed)| *needed != pads) {
                 continue;
             }
-            let current = selected.iter().any(|(c, _)| footprint_of(c).eq_ignore_ascii_case(&fp.name));
+            let current = selected.iter().any(|(c, _)| footprint_now(s, c).eq_ignore_ascii_case(&fp.name));
             out.push(json!({"footprint": fp.name, "part": applied.id, "pads": pads.len(), "current": current}));
         }
         // The current footprint first; a stable sort keeps the search's order after it.
@@ -230,10 +239,10 @@ cmd!(RULE_CHECK, "sch.tools.component_rule_check", "Component Rule Check", "Chec
         let mut findings: Vec<Value> = vec![];
         for (si, id, c) in comps(s) {
             let mut add = |rule: &str, msg: String, fix: &str| findings.push(json!({"rule": rule, "sheet": si, "id": id, "designator": c.designator, "message": msg, "fix": fix}));
-            let fp = footprint_of(c);
+            let fp = footprint_now(s, c);
             let part = s.library.get(&c.lib_ref);
             if fp.is_empty() {
-                add("missing_footprint", format!("{} has no footprint", c.designator), "sch.tools.footprint_manager.set {designators, footprint}");
+                add("missing_footprint", format!("{} has no footprint", c.designator), &super::choosefp::choose_footprint(s, c));
             } else if !known.contains(&fp.to_lowercase()) {
                 add("unknown_footprint", format!("{} uses footprint {fp}, which no library has", c.designator), "sch.tools.footprint_manager.set to a library footprint, or add the footprint to the project library");
             }
@@ -297,7 +306,7 @@ cmd!(SWAP_PARTS, "sch.tools.swap_parts", "Swap Parts", "Replace the library part
                 c.symbol = symbol;
                 c.lib_ref = part.id.clone();
                 c.description = part.description.clone();
-                c.footprints = vec![part.footprint.name.clone()];
+                c.footprints = Some(part.footprint.name.clone()).filter(|f| !f.is_empty()).into_iter().collect();
                 c.part_count = part.unit_count();
                 if let Some(val) = part.param("Value").filter(|v| !v.is_empty()) {
                     set_param(&mut c.params, "Value", val);
@@ -443,7 +452,9 @@ mod tests {
         // Rule check: clear one footprint and the MPN of C1.
         for it in &mut s.project.sheets[1].items {
             if let coppercraft_model::sch::Kind::Component(c) = &mut it.kind {
+                // Its library part would give it one, so it is a part of no library.
                 c.footprints.clear();
+                c.lib_ref = "GONE".into();
                 c.params.retain(|p| !p.name.eq_ignore_ascii_case("MPN"));
             }
         }

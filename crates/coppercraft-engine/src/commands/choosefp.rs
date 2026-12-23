@@ -98,6 +98,29 @@ fn same_land(a: &pcb::Footprint, b: &pcb::Footprint) -> bool {
     a.name == b.name && pads(a) == pads(b)
 }
 
+/// Has this placed component no footprint to put on a board? None was chosen for it, and its
+/// library part has none (or it is in no library, and the sheet names none either).
+pub(super) fn no_footprint(s: &Session, c: &sch::Component) -> bool {
+    chosen_id(c).is_none() && match s.library.get(&c.lib_ref) {
+        Some(p) => p.symbol_only(),
+        None => c.footprints.iter().all(|f| f.trim().is_empty()),
+    }
+}
+
+/// How to give the library part `part`, and so what is placed from it, a footprint.
+pub(super) fn give_part_footprint(part: &str) -> String {
+    format!("part.open {{\"part\": \"{part}\"}}, then part.footprint.use {{\"part\": \"{part}\", \"from\": a footprint or part from library.search}} (or part.footprint.generate, or draw one with part.pad.add), then part.save")
+}
+
+/// How to give placed component `c` a footprint: for its library part, or for it alone.
+pub(super) fn choose_footprint(s: &Session, c: &sch::Component) -> String {
+    // A channel's part (R1.2) is chosen for by the name it is drawn with.
+    let name = super::channels::drawn(&s.project, &c.designator);
+    let here = format!("sch.tools.footprint_manager.set {{\"designators\": [\"{}\"], \"footprint\": a footprint name}} (Tools > Footprint Manager) chooses one for {name} only", name);
+    if s.library.get(&c.lib_ref).is_none() { return here }
+    format!("{here}; for every {}: {}", c.lib_ref, give_part_footprint(&c.lib_ref))
+}
+
 /// Forget a chosen footprint, as when the component is changed to another part.
 pub(super) fn forget(c: &mut sch::Component) {
     c.params.retain(|p| p.name != CHOICE && p.name != CHOICE_NAME);

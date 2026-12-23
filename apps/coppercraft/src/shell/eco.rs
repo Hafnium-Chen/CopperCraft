@@ -39,7 +39,7 @@ fn notes(r: &serde_json::Value) -> Vec<String> {
     let mut out = list("warnings");
     let none = list("no_footprint");
     if !none.is_empty() {
-        out.push(format!("No footprint in the library, so not added to the board: {}", none.join(", ")));
+        out.push(format!("No footprint, so not added to the board: {}. To choose one: {}", none.join(", "), r["no_footprint_fix"].as_str().unwrap_or("Tools > Footprint Manager")));
     }
     out
 }
