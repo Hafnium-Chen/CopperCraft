@@ -1,0 +1,33 @@
+# cargo deny check, run by .ci/workflows/quality.yml
+[graph]
+targets = ["x86_64-unknown-linux-gnu", "x86_64-pc-windows-msvc", "aarch64-apple-darwin", "x86_64-apple-darwin"]
+
+[advisories]
+yanked = "deny"
+# The first three come from `pgp`, which solidcraft-io brings in. We only call its STEP reader and
+# mesh export, and hold no secret keys for a timing or signature fault to give away. Drop them when
+# SolidCraft updates or makes `pgp` optional.
+ignore = [
+    { id = "RUSTSEC-2023-0071", reason = "rsa timing, only through pgp" },
+    { id = "RUSTSEC-2026-0387", reason = "crypto-bigint timing, only through pgp" },
+    { id = "RUSTSEC-2026-0620", reason = "curve25519-dalek AVX-512 on nightly Rust only, only through pgp" },
+    { id = "RUSTSEC-2026-0192", reason = "ttf-parser is unmaintained but has no known fault; skrifa is the replacement" },
+]
+
+[licenses]
+# All of these let us ship a closed or open product as long as their notices go with it. OFL and
+# Ubuntu-font cover the fonts built into egui. Ask before adding a copyleft licence (GPL, LGPL, MPL).
+allow = [
+    "MIT", "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "BSL-1.0", "ISC", "OFL-1.1",
+    "Ubuntu-font-1.0", "Unicode-3.0", "Zlib",
+]
+confidence-threshold = 0.9
+
+[bans]
+multiple-versions = "allow"
+wildcards = "allow"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-git = ["https://github.com/tangency-labs/solidcraft"]
