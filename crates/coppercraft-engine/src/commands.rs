@@ -876,7 +876,7 @@ cmd!(PCB_VIA, "pcb.place.via", "Via", "Place a through via. Without a net it tak
         Ok(json!({"id": id.0, "net": net.and_then(|n| b.net_name(n)), "repoured": stale.iter().map(|p| p.0).collect::<Vec<_>>()}))
     });
 
-cmd!(PCB_MOVE_COMPONENT, "pcb.component.place", "Place Component", "Move a component by designator to `at`, with optional rotation and side. Rotation is Altium's number on either side: a bottom part (`bottom: true`) is flipped top to bottom in its own frame, then turned by `rotation`.", edits: true,
+cmd!(PCB_MOVE_COMPONENT, "pcb.component.place", "Place Component", "Move a component by designator to `at`, with optional rotation and side. Rotation is Altium's number on either side: a bottom part (`bottom: true`) is flipped top to bottom in its own frame, then turned by `rotation`. A locked part is refused: unlock it first.", edits: true,
     example: json!({"board": 0, "designator": "R1", "at": ["2000mil", "1500mil"], "rotation": 90, "bottom": false}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -884,7 +884,11 @@ cmd!(PCB_MOVE_COMPONENT, "pcb.component.place", "Place Component", "Move a compo
         let a: A = params("pcb.component.place", v)?;
         let b = board_mut(s, a.board)?;
         let c = b.components.iter_mut().find(|c| c.designator == a.designator).ok_or_else(|| Error::Refused(format!("no component {}", a.designator)))?;
-        c.placement = BoardPlacement { at: a.at.pt(), rotation: a.rotation.unwrap_or(c.placement.rotation), mirror: a.bottom.unwrap_or(c.placement.mirror) };
+        let to = BoardPlacement { at: a.at.pt(), rotation: a.rotation.unwrap_or(c.placement.rotation), mirror: a.bottom.unwrap_or(c.placement.mirror) };
+        if c.locked && to != c.placement {
+            return Err(Error::Refused(format!("{0} is locked; unlock it first with pcb.unlock {{\"designators\": [\"{0}\"]}}", c.designator)));
+        }
+        c.placement = to;
         Ok(json!({"id": c.id.0}))
     });
 

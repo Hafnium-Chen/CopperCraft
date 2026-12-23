@@ -743,6 +743,10 @@ mod tests {
         assert_eq!(s.pinned["TEAM-R1"].0, "team");
         assert!(s.run("library.add", json!({"name": "team", "url": url, "path": "parts.cclib"})).unwrap_err().to_string().contains("already lists"));
 
+        // library.update_from takes the library by name and reads its checkout.
+        let r = s.run("library.update_from", json!({"library": "team"})).unwrap();
+        assert_eq!(r["new"], json!(["TEAM-R1", "TEAM-R2"]), "{r}");
+
         // Use a part and save: the project's own library holds it, so it opens with no cache.
         s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
         s.run("sch.place.part", json!({"sheet": 0, "part": "TEAM-R1", "at": ["1000mil", "1000mil"], "designator": "R1"})).unwrap();
