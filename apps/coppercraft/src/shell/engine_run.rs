@@ -99,6 +99,7 @@ impl Shell {
         self.refresh_project_references(before.0, before.1);
         if id.starts_with("part.") || id.starts_with("library.") {
             self.pn_library_changed();
+            self.contribute_changed();
         }
         // These have no dialog or tab of their own that says why they were refused.
         let transfer = id.starts_with("export.") || id.starts_with("library.import.") || ["rules.import", "rules.export", "reports.export_csv", "reports.export_xlsx", "reports.test_point_report"].contains(&id);

@@ -70,6 +70,10 @@ pub struct Tree {
     /// Rows folded or unfolded by hand; the rest are as they start.
     folds: HashMap<String, bool>,
     selected: Vec<String>,
+    /// The part rows drawn on this frame and the last, in order: a Shift+click selects a run of them.
+    rows: [Vec<String>; 2],
+    /// Where that run starts: the row clicked last without Shift.
+    anchor: String,
     /// Scroll to the first selected row on the next frame.
     reveal: bool,
 }
@@ -79,6 +83,8 @@ pub(super) enum LibDo {
     Open(String, DocKind),
     Place(String),
     ChooseFootprint(String),
+    /// Send these parts to a shared library.
+    Contribute(Vec<String>),
     Remove(String),
     Command(&'static str),
     /// Start one in this library (None: the project's own).
@@ -203,6 +209,7 @@ pub(super) struct Section<'a> {
 
 impl Section<'_> {
     pub(super) fn show(&mut self, ui: &mut Ui, libs: &[Lib]) {
+        self.tree.rows = [vec![], std::mem::take(&mut self.tree.rows[0])];
         let all = |l: &Lib| l.parts.iter().map(|p| &p.id).chain(l.footprints.iter().map(|f| &f.name)).any(|n| holds(n, self.want)) || l.parts.iter().any(|p| holds(&p.footprint, self.want));
         let libs: Vec<&Lib> = libs.iter().filter(|l| self.want.is_empty() || all(l)).collect();
         if libs.is_empty() {
@@ -275,6 +282,41 @@ impl Section<'_> {
         r
     }
 
+    /// [`Self::pick`] for a part: Ctrl (Cmd on a Mac) adds it to the selection or takes it out,
+    /// Shift takes the run from the last one, and a right-click on a selected one keeps them all.
+    fn pick_part(&mut self, ui: &mut Ui, key: &str, active: bool, row: Row) -> egui::Response {
+        self.tree.rows[0].push(key.into());
+        let before = self.tree.selected.clone();
+        let r = self.pick(ui, key, active, row);
+        let (m, tree) = (ui.input(|i| i.modifiers), &mut *self.tree);
+        if r.secondary_clicked() {
+            if before.iter().any(|k| k == key) { tree.selected = before }
+        } else if r.clicked() && m.command {
+            tree.selected = before;
+            match tree.selected.iter().position(|k| k == key) {
+                Some(i) => drop(tree.selected.remove(i)),
+                None => tree.selected.push(key.into()),
+            }
+            tree.anchor = key.into();
+        } else if r.clicked() {
+            let at = |k: &str| tree.rows[1].iter().position(|r| r == k);
+            match (m.shift, at(&tree.anchor), at(key)) {
+                (true, Some(a), Some(b)) => tree.selected = tree.rows[1][a.min(b)..=a.max(b)].to_vec(),
+                _ => tree.anchor = key.into(),
+            }
+        }
+        r
+    }
+
+    /// The parts selected, `id` among them.
+    fn picked_parts(&self, id: &str) -> Vec<String> {
+        let mut ids: Vec<String> = self.tree.selected.iter().filter_map(|k| k.split_once("|Parts|").map(|(_, id)| id.to_string())).filter(|id| !id.is_empty()).collect();
+        if !ids.iter().any(|i| i == id) { ids = vec![id.into()] }
+        ids.sort();
+        ids.dedup();
+        ids
+    }
+
     fn part(&mut self, ui: &mut Ui, lib: &Lib, part: &PartRow) {
         let key = lib.key("Parts", &part.id);
         // A search lists parts folded: their footprint is on the row.
@@ -282,13 +324,13 @@ impl Section<'_> {
         let label = starred(&part.id, part.dirty);
         let linked = if part.footprint.is_empty() { "no footprint" } else { &part.footprint };
         let row = Row { depth: 2, fold: Fold::of(open), note: if open { "" } else { linked }, ..Row::new(Glyph::Part, &label) };
-        let r = self.pick(ui, &key, self.active == Some(&part.id), row);
+        let r = self.pick_part(ui, &key, self.active == Some(&part.id), row);
         if r.double_clicked() {
             *self.todo = Some(LibDo::Open(part.id.clone(), DocKind::Schematic));
         } else if r.clicked() && Row::on_fold(&r, 2) {
             self.tree.folds.insert(key, !open);
         }
-        r.context_menu(|ui| part_menu(ui, part, self.todo));
+        r.context_menu(|ui| part_menu(ui, part, self.picked_parts(&part.id), self.todo));
         r.on_hover_text(format!("{}: {linked}{}\nDouble-click to open its symbol", part.id, if part.dirty { " (not saved)" } else { "" }));
         if !open {
             return;
@@ -356,7 +398,7 @@ fn starred(name: &str, dirty: bool) -> String {
 }
 
 /// A part's right-click menu.
-fn part_menu(ui: &mut Ui, part: &PartRow, todo: &mut Option<LibDo>) {
+fn part_menu(ui: &mut Ui, part: &PartRow, picked: Vec<String>, todo: &mut Option<LibDo>) {
     for (label, kind) in [("Edit Symbol", DocKind::Schematic), ("Edit Footprint", DocKind::Pcb)] {
         if ui.button(label).clicked() {
             *todo = Some(LibDo::Open(part.id.clone(), kind));
@@ -371,6 +413,12 @@ fn part_menu(ui: &mut Ui, part: &PartRow, todo: &mut Option<LibDo>) {
         *todo = Some(LibDo::Place(part.id.clone()));
         ui.close();
     }
+    ui.separator();
+    let label = if picked.len() > 1 { format!("Contribute {} Parts...", picked.len()) } else { "Contribute Part...".into() };
+    if ui.button(label).on_hover_text("Send to a shared library, with nothing of this project in it. Ctrl or Shift selects more parts.").clicked() {
+        *todo = Some(LibDo::Contribute(picked));
+        ui.close();
+    }
 }
 
 impl Shell {
@@ -380,6 +428,7 @@ impl Shell {
             LibDo::Open(id, kind) => self.lib_open_part(&id, kind),
             LibDo::Place(id) => self.pn_place(id),
             LibDo::ChooseFootprint(id) => self.choose_footprint(Target::Part(id)),
+            LibDo::Contribute(parts) => self.contribute_open(parts),
             LibDo::Remove(name) => {
                 self.engine("library.remove", json!({"name": name}));
             }
@@ -506,6 +555,50 @@ mod tests {
         // Show Parts That Use It selects them.
         s.pn_show_parts("Sensor library", &["A".into(), "B".into()]);
         assert_eq!(s.pn.libs.selected, [libs[0].key("Parts", "A"), libs[0].key("Parts", "B")]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Clicks on the rows of the Projects panel, with the keys held.
+    #[test]
+    fn ctrl_and_shift_select_several_parts_and_a_right_click_keeps_them() {
+        use egui::{Event, Modifiers, PointerButton, Pos2, Rect, Shape};
+        let dir = std::env::temp_dir().join(format!("coppercraft-pnpick-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let ctx = egui::Context::default();
+        let mut s = Shell::new(&ctx, None);
+        let part = s.session.library.get("RES-0603").unwrap().clone();
+        coppercraft_parts::cclib::merge_into(&dir.join("t.cclib"), ["AAA", "BBB", "CCC", "DDD"].map(|id| coppercraft_parts::Part { id: id.into(), ..part.clone() })).unwrap();
+        s.session.run("project.save", json!({"path": dir.join("t.ccprj")})).unwrap();
+        // Adding a library reads them all again.
+        coppercraft_parts::cclib::merge_into(&dir.join("other.cclib"), [part]).unwrap();
+        s.session.run("library.add", json!({"path": dir.join("other.cclib")})).unwrap();
+        let mut frame = |s: &mut Shell, modifiers, mut events: Vec<Event>| {
+            events.insert(0, Event::ModifiersChanged(modifiers));
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(400.0, 900.0))), events, focused: true, ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| s.pn_projects(ui));
+            out.textures_delta.clear();
+            out.shapes.iter().filter_map(|x| if let Shape::Text(t) = &x.shape { Some((t.galley.job.text.clone(), t.pos)) } else { None }).collect::<Vec<_>>()
+        };
+        let mut click = |s: &mut Shell, id: &str, button, modifiers| {
+            for _ in 0..2 { frame(s, modifiers, vec![]); }
+            let shown = frame(s, modifiers, vec![]);
+            let at = shown.iter().find(|(t, _)| t == id).unwrap_or_else(|| panic!("no {id} in {shown:?}")).1 + egui::vec2(4.0, 4.0);
+            frame(s, modifiers, vec![Event::PointerMoved(at)]);
+            for pressed in [true, false] { frame(s, modifiers, vec![Event::PointerButton { pos: at, button, pressed, modifiers }]); }
+            let texts: Vec<String> = frame(s, modifiers, vec![]).into_iter().map(|t| t.0).collect();
+            let picked: Vec<String> = s.pn.libs.selected.iter().map(|k| k.rsplit('|').next().unwrap().to_string()).collect();
+            (picked.join(" "), texts)
+        };
+        let (left, right, none) = (PointerButton::Primary, PointerButton::Secondary, Modifiers::NONE);
+        assert_eq!(click(&mut s, "AAA", left, none).0, "AAA");
+        assert_eq!(click(&mut s, "CCC", left, Modifiers::COMMAND).0, "AAA CCC");
+        assert_eq!(click(&mut s, "AAA", left, Modifiers::COMMAND).0, "CCC");
+        click(&mut s, "BBB", left, none);
+        assert_eq!(click(&mut s, "DDD", left, Modifiers::SHIFT).0, "BBB CCC DDD");
+        let (picked, texts) = click(&mut s, "CCC", right, none);
+        assert_eq!(picked, "BBB CCC DDD");
+        assert!(texts.iter().any(|t| t == "Contribute 3 Parts..."), "{texts:?}");
         let _ = std::fs::remove_dir_all(dir);
     }
 }

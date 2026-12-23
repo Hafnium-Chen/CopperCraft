@@ -195,6 +195,8 @@ pub enum Size {
     Medium,
     /// Tables and lists: ECO, Footprint Manager, Rules, and the like.
     Large,
+    /// A form as wide as Medium with more on it, this high.
+    Tall(u16),
     /// A page with pictures beside its form, this high: the Footprint Wizard's steps.
     Wide(u16),
 }
@@ -205,6 +207,7 @@ impl Size {
         let (w, h): (f32, f32) = match self {
             Size::Small => (420.0, 200.0),
             Size::Medium => (640.0, 480.0),
+            Size::Tall(h) => (680.0, h.into()),
             Size::Large => (1000.0, 680.0),
             Size::Wide(h) => (1180.0, h.into()),
         };

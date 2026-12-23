@@ -86,6 +86,7 @@ mod selmore;
 mod aligndlg;
 mod netdlg;
 mod fp_choose;
+mod contribute;
 mod need_footprint;
 mod via_pick;
 mod size_pick;

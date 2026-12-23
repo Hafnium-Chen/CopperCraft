@@ -14,7 +14,7 @@ mod libfilter;
 mod library;
 mod navigator;
 mod netprops;
-pub(super) use library::{PartDrag, footprint_preview};
+pub(super) use library::{PartDrag, footprint_preview, symbol_preview};
 mod objects;
 mod params;
 pub(in crate::shell) mod part_text;
