@@ -149,7 +149,14 @@ struct Stacked<T> {
     item: T,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     z: Option<i64>,
+    /// The ids the item had before a merge gave it this one because the other branch used it too
+    /// (see [`own_item_ids`]). Never saved: opening the project settles what still has the old id.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    was: Vec<u64>,
 }
+
+/// The items of a sheet that a merge gave a new id, with the ids they had.
+type Was = BTreeMap<Id, Vec<u64>>;
 
 /// Assign each ascending run its own layer, with the earliest longest run at layer zero.
 fn layers(ids: &[Id]) -> Vec<Option<i64>> {
@@ -247,10 +254,14 @@ impl Doc {
 }
 
 fn sheet_text(sheet: &sch::Sheet) -> Result<String, Error> {
+    merged_sheet_text(sheet, &Was::new())
+}
+
+fn merged_sheet_text(sheet: &sch::Sheet, was: &Was) -> Result<String, Error> {
     let mut doc = Doc::default();
     doc.header(&SheetHeader { format: SHEET_FORMAT.into(), id: sheet.id, name: sheet.name.clone(), file: sheet.file.clone(), size: sheet.size, params: sheet.params.clone(), template: sheet.template.clone(), system_font: sheet.system_font.clone(), frame: sheet.frame, port_xrefs: sheet.port_xrefs, imported: sheet.imported, guides: sheet.guides.clone() })?;
     let z = layers(&sheet.items.iter().map(|i| i.id).collect::<Vec<_>>());
-    let mut items: Vec<Stacked<&sch::Item>> = sheet.items.iter().zip(z).map(|(item, z)| Stacked { item: &**item, z }).collect();
+    let mut items: Vec<Stacked<&sch::Item>> = sheet.items.iter().zip(z).map(|(item, z)| Stacked { item: &**item, z, was: was.get(&item.id).cloned().unwrap_or_default() }).collect();
     items.sort_by_key(|i| i.item.id);
     for item in items {
         doc.line("item", &item)?;
@@ -554,13 +565,19 @@ fn read_text(read: Read, dir: &Path, rel: &str) -> Result<String, Error> {
 }
 
 fn parse_sheet(text: &str, path: &str) -> Result<sch::Sheet, Error> {
+    Ok(parse_merged_sheet(text, path)?.0)
+}
+
+fn parse_merged_sheet(text: &str, path: &str) -> Result<(sch::Sheet, Was), Error> {
     let (h, items): (SheetHeader, Vec<SheetLine>) = parse_doc(text, SHEET_FORMAT, path)?;
     let mut items: Vec<Stacked<sch::Item>> = items.into_iter().map(|SheetLine::Item(i)| i).collect();
     if items.iter().any(|item| item.z.is_some()) {
         items.sort_by_key(|item| (item.z.unwrap_or(0), item.item.id));
     }
+    let was = items.iter_mut().filter(|i| !i.was.is_empty()).map(|i| (i.item.id, std::mem::take(&mut i.was))).collect();
     let items = items.into_iter().map(|i| i.item.into()).collect();
-    Ok(sch::Sheet { id: h.id, name: h.name, file: h.file, size: h.size, items, params: h.params, template: h.template, system_font: h.system_font, frame: h.frame, port_xrefs: h.port_xrefs, imported: h.imported, guides: h.guides })
+    let sheet = sch::Sheet { id: h.id, name: h.name, file: h.file, size: h.size, items, params: h.params, template: h.template, system_font: h.system_font, frame: h.frame, port_xrefs: h.port_xrefs, imported: h.imported, guides: h.guides };
+    Ok((sheet, was))
 }
 
 fn parse_board(text: &str, path: &str) -> Result<pcb::Board, Error> {
@@ -611,6 +628,7 @@ fn parse_project(read: Read, dir: &Path, header: &str, header_name: &str) -> Res
     let (head, lines): (ProjectHeader, Vec<ProjectLine>) = parse_doc(header, PROJECT_FORMAT, header_name)?;
     let mut p = Project { name: head.name, next_id: head.next_id, ..Default::default() };
     let mut listed = vec![];
+    let mut were = BTreeSet::new();
     for line in lines {
         match line {
             ProjectLine::Param(v) => p.params.push(v),
@@ -618,7 +636,8 @@ fn parse_project(read: Read, dir: &Path, header: &str, header_name: &str) -> Res
             ProjectLine::Library(v) => p.libraries.push(v),
             ProjectLine::HarnessType(v) => p.harness_types.push(v),
             ProjectLine::Sheet(r) => {
-                let sheet = parse_sheet(&read_text(read, dir, &r.path)?, &r.path)?;
+                let (sheet, was) = parse_merged_sheet(&read_text(read, dir, &r.path)?, &r.path)?;
+                were.extend(was.into_values().flatten());
                 listed.push(Listed { what: "sheet", at: p.sheets.len(), path: r.path, own: sheet.id, id: r.id });
                 p.sheets.push(sheet.into());
             }
@@ -641,7 +660,7 @@ fn parse_project(read: Read, dir: &Path, header: &str, header_name: &str) -> Res
         }
     }
     own_ids(&mut p, &listed)?;
-    own_item_ids(&mut p);
+    own_item_ids(&mut p, &were);
     // A merge of two branches can bring in ids past the header's count: never reuse them.
     p.next_id = p.next_id.max(max_id(&p) + 1);
     Ok(p)
@@ -684,21 +703,23 @@ fn own_ids(p: &mut Project, listed: &[Listed]) -> Result<(), Error> {
 /// Give every schematic item an Id of its own. Two branches that draw on different sheets hand out
 /// the same Ids, and the sheets merge as separate files. Board parts and variant entries that name
 /// such an Id could mean either part: they go back to the name, which is looked up on opening
-/// (`coppercraft_connect::variants::load`).
-fn own_item_ids(p: &mut Project) {
+/// (`coppercraft_connect::variants::load`). So do those that name one of `were`, the Ids a merge
+/// of one sheet took from an item: git keeps a board only one branch changed as it is, so its
+/// parts can still have the Id that is now the other branch's part.
+fn own_item_ids(p: &mut Project, were: &BTreeSet<u64>) {
     let mut seen = HashSet::new();
     let twice: BTreeSet<u64> = p.sheets.iter().flat_map(|s| s.items.iter()).filter(|i| !seen.insert(i.id)).map(|i| i.id.0).collect();
-    if twice.is_empty() {
+    if twice.is_empty() && were.is_empty() {
         return;
     }
-    let shared = |id: u64| twice.contains(&id);
+    let shared = |id: u64| twice.contains(&id) || were.contains(&id);
     let mut next = p.next_id.max(max_id(p) + 1);
     seen.clear();
     for k in 0..p.sheets.len() {
-        if !p.sheets[k].items.iter().any(|i| shared(i.id.0)) {
+        if !p.sheets[k].items.iter().any(|i| twice.contains(&i.id.0)) {
             continue;
         }
-        for i in p.sheets[k].items.iter_mut().filter(|i| shared(i.id.0)) {
+        for i in p.sheets[k].items.iter_mut().filter(|i| twice.contains(&i.id.0)) {
             if !seen.insert(i.id) {
                 i.id = Id(next);
                 next += 1;
@@ -736,7 +757,7 @@ pub fn write_board(board: &pcb::Board) -> Result<String, Error> {
 pub fn canonical(text: &str) -> Result<String, Error> {
     let first = text.lines().find(|l| !l.trim().is_empty()).unwrap_or("");
     match format_of(first, "")?.split_once(' ').map(|(k, _)| k) {
-        Some("ccsch") => sheet_text(&parse_sheet(text, "")?),
+        Some("ccsch") => parse_merged_sheet(text, "").and_then(|(s, was)| merged_sheet_text(&s, &was)),
         Some("ccpcb") => board_text(&parse_board(text, "")?),
         _ => Ok(text.to_string()),
     }

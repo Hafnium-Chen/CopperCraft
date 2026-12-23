@@ -12,6 +12,8 @@ pub struct Index {
     /// Every unit's key of each designator, the part's own (the lowest unit's) first.
     units: BTreeMap<String, Vec<String>>,
     of: HashMap<String, String>,
+    /// Designators that two parts have, not as units of one part: they say neither.
+    shared: BTreeSet<String>,
 }
 
 /// A part a variant can be about: its name, its key (empty when it has none) and, for a part on
@@ -34,12 +36,18 @@ impl Index {
                 }
             }
         }
+        let shared = found.iter().filter(|(_, u)| u.iter().map(|x| x.0).collect::<BTreeSet<_>>().len() < u.len()).map(|(d, _)| d.to_string()).collect();
         let units: BTreeMap<String, Vec<String>> = found.into_iter().map(|(d, mut u)| {
             u.sort_unstable();
             (d.to_string(), u.into_iter().map(|(_, id, path)| if path.is_empty() { id.to_string() } else { format!("{path}/{id}") }).collect())
         }).collect();
         let of = units.iter().flat_map(|(d, keys)| keys.iter().map(move |k| (k.clone(), d.clone()))).collect();
-        Index { units, of }
+        Index { units, of, shared }
+    }
+
+    /// Whether two different parts have this designator, so it does not say which is meant.
+    pub fn is_shared(&self, designator: &str) -> bool {
+        self.shared.contains(designator)
     }
 
     /// Every part of the sheets by designator, with its key.
@@ -186,6 +194,9 @@ pub fn resolve(project: &mut Project, uids: &BTreeMap<String, String>) -> Vec<(S
                 if names.len() == 1 {
                     return names.first().and_then(|n| index.key(n)).map(part).into_iter().collect();
                 }
+            }
+            if index.is_shared(name) {
+                return vec![];
             }
             if let Some(key) = index.key(name) {
                 return vec![part(key)];
