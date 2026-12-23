@@ -826,12 +826,14 @@ mod tests {
         let id = part["id"].clone();
         s.run("sch.set_property", json!({"sheet": 0, "id": id, "props": {"locked": true, "type": "Net Tie"}})).unwrap();
         let item = |s: &Session| match &s.project.sheets[0].items[0].kind {
-            sch::Kind::Component(c) => c.attrs,
+            sch::Kind::Component(c) => c.attrs.clone(),
             _ => unreachable!(),
         };
         assert!(item(&s).locked && item(&s).kind == sch::PartType::NetTie);
         let moved = s.run("sch.drag", json!({"items": [{"in": "sheet", "sheet": 0, "id": id}], "dx": "100mil", "dy": 0}));
         assert!(moved.unwrap_err().to_string().contains("locked"));
+        let moved = s.run("edit.move", json!({"items": [{"in": "sheet", "sheet": 0, "id": id}], "dx": "100mil", "dy": 0}));
+        assert!(moved.unwrap_err().to_string().contains("locked"), "edit.move refuses a locked part too");
         s.run("sch.set_property", json!({"sheet": 0, "id": id, "name": "locked", "value": false})).unwrap();
         s.run("sch.drag", json!({"items": [{"in": "sheet", "sheet": 0, "id": id}], "dx": "100mil", "dy": 0})).unwrap();
     }

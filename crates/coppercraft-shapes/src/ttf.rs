@@ -433,7 +433,19 @@ pub fn advance_styled(text: &str, family: &str, bold: bool, italic: bool, height
 /// font, or by an average letter for the schematic default.
 pub fn frame_lines(f: &coppercraft_model::sch::TextFrame, width: Coord) -> Vec<String> {
     if f.style.no_wrap {
-        return f.text.lines().map(str::to_string).collect();
+        let lines = f.text.lines().map(str::to_string);
+        if !f.style.clip {
+            return lines.collect();
+        }
+        // Clip To Area: each line keeps the letters that fit before the right edge.
+        let measure = |s: &str| match &f.font {
+            coppercraft_model::pcb::TextFont::TrueType { family, bold, italic } => advance_styled(s, family, *bold, *italic, f.size),
+            coppercraft_model::pcb::TextFont::Stroke | coppercraft_model::pcb::TextFont::StrokeAltium => (s.chars().count() as f64 * f.size as f64 * 0.6) as Coord,
+        };
+        return lines.map(|l| {
+            let fits = l.char_indices().map(|(i, c)| i + c.len_utf8()).take_while(|&end| measure(&l[..end]) <= width).last().unwrap_or(0);
+            l[..fits].to_string()
+        }).collect();
     }
     match &f.font {
         coppercraft_model::pcb::TextFont::TrueType { family, bold, italic } => coppercraft_model::sch::wrap_by(&f.text, width, |s| advance_styled(s, family, *bold, *italic, f.size)),

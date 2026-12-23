@@ -9,7 +9,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 pub fn all() -> Vec<&'static Command> {
-    vec![&SCH_SHEET_SET, &SCH_PORT, &SCH_SHEET_SYMBOL, &SCH_SHEET_FROM_SYMBOL, &SCH_SYMBOL_FROM_SHEET, &SCH_SHEET_ENTRY, &SCH_SHEET_ENTRY_SET, &SCH_SYNC_ENTRIES, &EDIT_BREAK_WIRE, &EDIT_TO_FRONT, &EDIT_TO_BACK, &SCH_BUS, &SCH_BUS_ENTRY, &SCH_TEXT, &SCH_SET_PROPERTY, &SCH_NET_SCOPE]
+    vec![&SCH_SHEET_SET, &SCH_PORT, &SCH_SHEET_SYMBOL, &SCH_SHEET_FROM_SYMBOL, &SCH_SYMBOL_FROM_SHEET, &SCH_SHEET_ENTRY, &SCH_SHEET_ENTRY_SET, &SCH_SYNC_ENTRIES, &EDIT_TO_FRONT, &EDIT_TO_BACK, &SCH_BUS, &SCH_BUS_ENTRY, &SCH_TEXT, &SCH_SET_PROPERTY, &SCH_NET_SCOPE]
 }
 
 // ---- sheet size and title block
@@ -415,60 +415,6 @@ cmd!(SCH_SYNC_ENTRIES, "sch.design.synchronize_sheet_entries_and_ports", "Synchr
         Ok(json!({"entries_added": entries_added, "ports_added": ports_added, "unmatched": unmatched}))
     });
 
-cmd!(EDIT_BREAK_WIRE, "edit.break_wire", "Break Wire", "Cut the wire (or bus) under `at` on `sheet` in two. With `gap` (a length) a piece that long centred on `at` is taken out, leaving two separate wires; without it the wire is just split there, so each half can be moved or deleted on its own. The result has the ids of the two wires.", edits: true,
-    example: json!({"sheet": 0, "at": ["1250mil", "1000mil"], "gap": "100mil"}),
-    run: |s, v| {
-        #[derive(Deserialize)]
-        struct A { sheet: usize, at: P, gap: Option<Len> }
-        let a: A = params("edit.break_wire", v)?;
-        let at = a.at.pt();
-        let gap = a.gap.map_or(0, |l| l.0).max(0) as f64;
-        let sh = sheet_mut(s, a.sheet)?;
-        // The wire and segment nearest `at`, within 10 mil.
-        let mut best: Option<(f64, usize, usize)> = None;
-        for (ii, it) in sh.items.iter().enumerate() {
-            let (sch::Kind::Wire { points, .. } | sch::Kind::Bus { points, .. }) = &it.kind else { continue };
-            for k in 1..points.len() {
-                let d = coppercraft_model::geom::distance_to_segment(at, points[k - 1], points[k]);
-                if d <= mil(10.0) as f64 && best.is_none_or(|b| d < b.0) {
-                    best = Some((d, ii, k));
-                }
-            }
-        }
-        let Some((_, ii, k)) = best else { return Err(Error::Refused(format!("no wire at ({:.0} mil, {:.0} mil) on sheet {}; give `at` a point on a wire", at.x as f64 / 25400.0, at.y as f64 / 25400.0, a.sheet))) };
-        let item = sh.items[ii].clone();
-        let (sch::Kind::Wire { points, .. } | sch::Kind::Bus { points, .. }) = &item.kind else { unreachable!() };
-        let (p, q) = (points[k - 1], points[k]);
-        let (dx, dy) = ((q.x - p.x) as f64, (q.y - p.y) as f64);
-        let len = dx.hypot(dy);
-        // Project `at` onto the segment, then step half the gap each way.
-        let t = (((at.x - p.x) as f64 * dx + (at.y - p.y) as f64 * dy) / len.max(1.0)).clamp(0.0, len);
-        let (t0, t1) = ((t - gap / 2.0).max(0.0), (t + gap / 2.0).min(len));
-        let along = |t: f64| pt(p.x + (dx * t / len.max(1.0)).round() as i64, p.y + (dy * t / len.max(1.0)).round() as i64);
-        let mut first: Vec<Point> = points[..k].to_vec();
-        let mut second: Vec<Point> = points[k..].to_vec();
-        if t0 > 0.0 { first.push(along(t0)) }
-        if t1 < len { second.insert(0, along(t1)) }
-        let keep = |v: &Vec<Point>| v.len() >= 2 && v.windows(2).any(|w| w[0] != w[1]);
-        if !keep(&first) && !keep(&second) {
-            return Err(Error::Refused("the gap is longer than the wire; delete the wire instead".into()));
-        }
-        let make = |pts: Vec<Point>| match item.kind { sch::Kind::Bus { style, .. } => sch::Kind::Bus { points: pts, style }, sch::Kind::Wire { style, .. } => sch::Kind::Wire { points: pts, style }, _ => sch::Kind::Wire { points: pts, style: Default::default() } };
-        let mut ids = vec![];
-        let sh = sheet_mut(s, a.sheet)?;
-        let old = sh.items.remove(ii);
-        let mut at_i = ii;
-        for part in [first, second] {
-            if keep(&part) {
-                let id = if ids.is_empty() { old.id } else { s.project.new_id() };
-                s.project.sheets[a.sheet].items.insert(at_i, sch::Item { id, origin: None, style: Default::default(), kind: make(part) }.into());
-                at_i += 1;
-                ids.push(id.0);
-            }
-        }
-        Ok(json!({"ids": ids}))
-    });
-
 /// Move the schematic `items` (or the selection) to the end of their sheet's list (drawn last,
 /// on top) or to the start (drawn first, underneath).
 fn restack(s: &mut Session, v: Value, id: &str, front: bool) -> Result<Value> {
@@ -746,6 +692,7 @@ fn set_one(item: &mut sch::Item, name: &str, val_: &Value) -> Result<()> {
                             .ok_or_else(|| Error::Refused(format!("unknown part type '{text}'; use Standard, Mechanical, Graphical, Net Tie, Standard (No BOM) or Jumper")))?
                     }
                     "locked" | "lock" => c.attrs.locked = val("locked", val_)?,
+                    "design_item_id" => c.attrs.design_item_id = text,
                     "footprint" => {
                         c.footprints.retain(|f| *f != text);
                         c.footprints.insert(0, text);
@@ -769,6 +716,8 @@ fn set_one(item: &mut sch::Item, name: &str, val_: &Value) -> Result<()> {
                         _ => return Err(Error::Refused(format!("alignment `{t}` is not left, centre or right"))),
                     }
                 }
+                "border_width" => f.style.border_width = line_width(val_)?.filter(|w| *w != sch::LineWidth::Small),
+                "clip" | "clip_to_area" => f.style.clip = val("clip", val_)?,
                 "word_wrap" | "wrap" => f.style.no_wrap = !val::<bool>("word_wrap", val_)?,
                 "border_color" | "border_colour" => f.style.border_color = colour(val_)?,
                 "fill_color" | "fill_colour" => f.style.fill_color = colour(val_)?,
@@ -782,7 +731,7 @@ fn set_one(item: &mut sch::Item, name: &str, val_: &Value) -> Result<()> {
                     }
                 }
                 k if set_font(&mut f.font, k, val_)? => {}
-                _ => return Err(unknown("text frame", "text, size, border, fill, note, author, align, word_wrap, border_color, fill_color, x1, y1, x2, y2, font, bold, italic")),
+                _ => return Err(unknown("text frame", "text, size, border, border_width, fill, note, author, align, word_wrap, clip, border_color, fill_color, x1, y1, x2, y2, font, bold, italic")),
             },
             sch::Kind::ParameterSet(p) => match key.as_str() {
                 "name" | "text" => p.name = val("name", val_)?,

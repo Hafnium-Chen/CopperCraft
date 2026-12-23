@@ -390,6 +390,13 @@ fn part_texts(doc: &mut SchDoc, i: usize, a: &Component, b: &Component) -> Resul
 }
 
 fn component(doc: &mut SchDoc, kids: &[Vec<usize>], i: usize, a: &Component, b: &Component) -> Result<(), &'static str> {
+    // A Design Item ID set on the part is written. An empty one leaves the record's own alone:
+    // a sheet imported before the ID was read has none, and must not wipe Altium's.
+    let id = Some(b.design_item_id()).filter(|id| !b.attrs.design_item_id.is_empty() && *id != a.design_item_id());
+    let a = &Component { attrs: coppercraft_model::sch::PartAttrs { design_item_id: b.attrs.design_item_id.clone(), ..a.attrs.clone() }, ..a.clone() };
+    if let Some(id) = id {
+        put_text(&mut doc.objects_mut()[i], "DESIGNITEMID", id)?;
+    }
     if a.attrs != b.attrs {
         return Err("part Type and lock (set them back, or edit the SchDoc in Altium)");
     }

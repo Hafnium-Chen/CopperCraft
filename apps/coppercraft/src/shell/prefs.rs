@@ -8,6 +8,11 @@
 //! navigation, outputs, device_sheets, schematic, schematic.grids and the other schematic pages, pcb, colors) opens the dialog on that page and
 //! `COPPERCRAFT_THEME=light` starts in the light theme; dev runs never write the file.
 
+mod schematic;
+pub use schematic::{Show, break_gap, break_show, reset_designators};
+#[cfg(test)]
+pub use schematic::{Cut, set_break_wire, set_reset_designators};
+
 use super::presets::{self, Preset};
 use super::Shell;
 use coppercraft_keymap::{Binding, Context, Keymap, Stroke, When};
@@ -63,6 +68,8 @@ pub struct Prefs {
     pub device_sheets: Vec<String>,
     /// What the Agents panel's agent may do without asking (a `coppercraft_agent::gate::Setting` id).
     pub agent_setting: String,
+    /// Schematic editing: Reset Parts Designators On Paste and the Break Wire page.
+    pub sch: schematic::SchEdit,
 }
 
 impl Default for Prefs {
@@ -92,6 +99,7 @@ impl Default for Prefs {
             page: Default::default(),
             device_sheets: vec![],
             agent_setting: "ask".into(),
+            sch: Default::default(),
         }
     }
 }
@@ -321,12 +329,13 @@ fn from_json(v: &serde_json::Value) -> Prefs {
         page: serde_json::from_value(v["page_setup"].clone()).unwrap_or_default(),
         device_sheets: v["device_sheet_folders"].as_array().map(|a| a.iter().filter_map(|f| f.as_str()).map(str::trim).filter(|f| !f.is_empty()).map(str::to_string).collect()).unwrap_or_default(),
         agent_setting: text("agent_setting", d.agent_setting),
+        sch: schematic::read(v),
     }
 }
 
 fn to_json(p: &Prefs) -> serde_json::Value {
     let colors: serde_json::Map<String, serde_json::Value> = p.layer_colors.iter().map(|(k, c)| (k.clone(), json!(format!("#{c:06X}")))).collect();
-    json!({
+    let mut out = json!({
         "units": if p.units_mm { "mm" } else { "mil" },
         "agent_setting": p.agent_setting,
         "sheet_grid_nm": p.sheet_grid,
@@ -351,7 +360,9 @@ fn to_json(p: &Prefs) -> serde_json::Value {
         "auto_increment_secondary": p.auto_secondary,
         "page_setup": p.page,
         "device_sheet_folders": p.device_sheets,
-    })
+    });
+    schematic::write(&p.sch, &mut out);
+    out
 }
 
 fn save_to(f: &std::path::Path, p: &Prefs) -> Result<(), String> {
@@ -681,14 +692,18 @@ impl Shell {
             }
             Page::Sch(SchPage::Grids) => {
                 title(ui, "Schematic - Grids", "Parts, wires and labels snap to this grid. Part pins sit on 100 mil, so finer grids are for drawing and text.");
-                schematic_grid_controls(ui, p);
-                return;
+                return schematic::controls(ui, p, "grids");
+            }
+            Page::Sch(SchPage::BreakWire) => {
+                title(ui, "Schematic - Break Wire", "How much wire Edit > Break Wire cuts out, and what it shows while you aim.");
+                return schematic::controls(ui, p, "break_wire");
             }
             Page::Sch(SchPage::Graphical) => {
                 title(ui, "Schematic - Graphical Editing", "How objects are grabbed and edited on a sheet.");
                 ui.label("Object grab reference");
                 ui.radio_value(&mut p.hot_spot, false, "Center Of Object").on_hover_text("A drag holds the object's own reference point, wherever on it you grab.");
                 ui.radio_value(&mut p.hot_spot, true, "Object's Electrical Hot Spot").on_hover_text("A drag holds the pin end, port end or wire vertex nearest where you grab.");
+                ui.checkbox(&mut p.sch.reset_designators, "Reset Parts Designators On Paste").on_hover_text("Pasted parts get R? to annotate. Off, they keep R7, so the copies duplicate the originals until you annotate.");
             }
             Page::Sch(page) => {
                 let name = SCH_PAGES.iter().find(|s| s.0 == page).map_or("", |s| s.2);
@@ -987,48 +1002,13 @@ impl Shell {
     }
 }
 
-fn choose(ui: &mut egui::Ui, id: &str, value: &mut Coord, options: &[(Coord, &str)]) {
+fn choose<T: PartialEq + Copy>(ui: &mut egui::Ui, id: &str, value: &mut T, options: &[(T, &str)]) {
     let shown = options.iter().find(|o| o.0 == *value).map_or("", |o| o.1);
     egui::ComboBox::from_id_salt(id).selected_text(shown).width(160.0).show_ui(ui, |ui| {
         for (v, label) in options {
             ui.selectable_value(value, *v, *label);
         }
     });
-}
-
-fn schematic_grid_controls(ui: &mut egui::Ui, p: &mut Prefs) {
-    let Some(kind) = super::panel_fields::kind("prefs.schematic.grids") else { return };
-    for (title, fields) in &kind.sections {
-        super::soon::section(ui, title);
-        for (label, built) in fields {
-            if !built {
-                super::soon::field_row(ui, label);
-                continue;
-            }
-            ui.horizontal(|ui| {
-                ui.add_sized([135.0, ui.spacing().interact_size.y], egui::Label::new(label.as_str()));
-                match label.as_str() {
-                    "Visible Grid" => {
-                        ui.checkbox(&mut p.sheet_grid_visible, "Draw the grid lines on sheets");
-                    }
-                    "Snap Grid" => choose(ui, "prefs-sheet-grid", &mut p.sheet_grid, &SHEET_GRIDS),
-                    "Electrical Grid" => {
-                        ui.checkbox(&mut p.elec_grid, "Jump to pin ends and wires nearby (Shift+E)");
-                    }
-                    "Electrical Grid Range" => choose(ui, "prefs-elec-range", &mut p.elec_range, &ELEC_RANGES),
-                    "Primary" => {
-                        ui.add(egui::DragValue::new(&mut p.auto_primary).range(-1000..=1000));
-                        ui.weak("net labels, ports, sheet entries; negative counts down");
-                    }
-                    "Secondary" => {
-                        ui.add(egui::DragValue::new(&mut p.auto_secondary).range(-1000..=1000));
-                        ui.weak("pin numbers in the part editor");
-                    }
-                    _ => {}
-                }
-            });
-        }
-    }
 }
 
 #[cfg(test)]
@@ -1093,6 +1073,7 @@ mod tests {
             auto_secondary: 5,
             page: coppercraft_outjob::SchematicPdfSettings { paper: coppercraft_outjob::Paper::A3, margin_mm: 12.5, ..Default::default() },
             device_sheets: vec!["/tmp/Device Sheets".into()],
+            sch: schematic::SchEdit { reset_designators: true, break_length: Cut::Fixed, break_multiple: 7, break_fixed: 25, break_box: Show::Always, break_ends: Show::Never },
         };
         save_to(&f, &p).unwrap();
         let back = load_from(&f);
@@ -1122,10 +1103,10 @@ mod tests {
     }
 
     #[test]
-    fn schematic_grid_controls_show_current_settings_and_both_preset_groups() {
+    fn schematic_controls_show_current_settings_and_both_preset_groups() {
         let ctx = egui::Context::default();
         let mut prefs = Prefs::default();
-        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| schematic_grid_controls(ui, &mut prefs));
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| schematic::controls(ui, &mut prefs, "grids"));
         out.textures_delta.clear();
         let labels: Vec<_> = out.shapes.iter().filter_map(|shape| match &shape.shape {
             egui::Shape::Text(text) => Some(text.galley.job.text.as_str()),

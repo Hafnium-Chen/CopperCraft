@@ -103,8 +103,21 @@ impl Shell {
         }
     }
 
-    /// A paste click: Paste Special's options if it started the paste, else a plain paste.
+    /// Whether a paste of `clip` keeps part designators: Paste Special's choice if it started the
+    /// paste, else on a sheet unless Reset Parts Designators On Paste is on. The ghost and the
+    /// paste both ask this, so the preview shows what the click commits.
+    pub(super) fn paste_keeps_designators(&self, clip: &Value) -> bool {
+        match &self.bpaste.special {
+            Some(o) => o["keep_designators"] == true,
+            None => clip["kind"] != "board" && !super::prefs::reset_designators(),
+        }
+    }
+
+    /// A paste click: Paste Special's options if it started the paste, else a plain paste. On a
+    /// sheet the copy moves by whole grid steps (as the ghost shows), so its objects stay on the grid.
     pub(super) fn paste_at(&mut self, clip: Value, at: Point, sheet: usize, board: usize) {
+        let keep = self.paste_keeps_designators(&clip);
+        let at = if clip["kind"] == "sheet" { super::sch_tools::paste::grid_paste_point(&clip, at) } else { at };
         match self.bpaste.special.take() {
             Some(mut opts) => {
                 opts["clipboard"] = clip;
@@ -112,9 +125,10 @@ impl Shell {
                 opts["board"] = json!(board);
                 self.engine("edit.paste_special", opts);
             }
+            None if keep => {
+                self.engine("edit.paste_special", json!({"clipboard": clip, "at": [at.x, at.y], "sheet": sheet, "keep_designators": true}));
+            }
             None => {
-                // On a sheet the copy moves by whole grid steps, so its objects stay on the grid.
-                let at = if clip["kind"] == "sheet" { super::sch_tools::paste::grid_paste_point(&clip, at) } else { at };
                 self.engine("edit.paste", json!({"clipboard": clip, "at": [at.x, at.y], "sheet": sheet, "board": board}));
             }
         }
@@ -298,5 +312,43 @@ impl Shell {
                 self.tool = Tool::Array { clip, center: None };
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{DocKind, Shell};
+    use coppercraft_model::{geom::pt, sch};
+    use serde_json::json;
+
+    fn designators(shell: &Shell) -> Vec<String> {
+        shell.session.project.sheets[0].items.iter().filter_map(|i| match &i.kind { sch::Kind::Component(c) => Some(c.designator.clone()), _ => None }).collect()
+    }
+
+    #[test]
+    fn pasted_parts_keep_their_designators_unless_the_preference_resets_them() {
+        use super::super::tools::Tool;
+        let mut shell = Shell::new(&egui::Context::default(), None);
+        shell.active = shell.docs.iter().position(|doc| doc.kind == DocKind::Schematic).unwrap();
+        let id = shell.session.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["1000mil", "1000mil"], "designator": "R7"})).unwrap()["id"].clone();
+        let clip = shell.session.run("edit.copy", json!({"items": [{"in": "sheet", "sheet": 0, "id": id}]})).unwrap()["clipboard"].clone();
+        let at = |shell: &Shell, i: usize| match &shell.session.project.sheets[0].items[i].kind { sch::Kind::Component(c) => c.placement.at, _ => unreachable!() };
+        let step = super::super::viewcmds::sheet_step();
+        let original = at(&shell, 0);
+        assert!(!super::super::prefs::reset_designators(), "designators are kept on paste by default");
+        // For each preference value the ghost shows what the click commits, and an off-grid click
+        // lands the copy whole grid steps from the original, as the ghost draws it.
+        for (reset, want) in [(false, "R7"), (true, "R?")] {
+            super::super::prefs::set_reset_designators(reset).unwrap();
+            shell.tool = Tool::Paste { clip: clip.clone() };
+            shell.paste_ghost_sync();
+            assert_eq!(shell.paste_ghost_designators(), [want], "reset {reset}");
+            shell.paste_at(clip.clone(), pt(2_013 * 25_400, 1_007 * 25_400), 0, 0);
+            let n = shell.session.project.sheets[0].items.len();
+            assert_eq!(designators(&shell).last().map(String::as_str), Some(want), "reset {reset}");
+            let moved = at(&shell, n - 1) - original;
+            assert!(moved.x % step == 0 && moved.y % step == 0 && moved.x != 0, "reset {reset}: moved {moved:?} is not whole grid steps of {step}");
+        }
+        super::super::prefs::set_reset_designators(false).unwrap();
     }
 }

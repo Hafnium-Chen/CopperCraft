@@ -12,6 +12,7 @@ use egui::{Align2, Color32, FontId, Shape, Stroke, StrokeKind, Ui, vec2};
 use serde_json::json;
 
 mod array;
+mod break_wire;
 mod nav;
 pub(super) mod paste;
 pub(super) mod sheet_sync;
@@ -586,9 +587,7 @@ impl Shell {
                     self.st.tool = None;
                 }
             }
-            Tool::BreakWire => {
-                self.engine("edit.break_wire", json!({"sheet": sheet, "at": [raw.x, raw.y], "gap": "100mil"}));
-            }
+            Tool::BreakWire => self.break_wire_click(sheet, raw),
             Tool::Draw { kind, mut points } => {
                 points.push(at);
                 let done = DRAWS[kind].2 == points.len();
@@ -825,13 +824,7 @@ impl Shell {
                     }
                 }
             }
-            Tool::BreakWire => {
-                let s = xf.len(50 * MIL).max(5.0);
-                let red = Stroke::new(1.5, Color32::RED);
-                p.line_segment([c - vec2(s, s), c + vec2(s, s)], red);
-                p.line_segment([c - vec2(s, -s), c + vec2(s, -s)], red);
-                p.circle_stroke(c, s * 1.2, thin);
-            }
+            Tool::BreakWire => self.break_wire_preview(p, xf, raw),
             Tool::Draw { kind, points } => {
                 cross();
                 let blue = Stroke::new(1.5, Color32::from_rgb(0x00, 0x00, 0xFF));
@@ -1017,7 +1010,7 @@ impl Shell {
                     });
                 }
                 Tool::BreakWire => {
-                    ui.weak("Click a wire to cut a 100 mil gap in it");
+                    ui.weak(break_wire::hint());
                 }
                 Tool::SheetFrom { path, .. } => {
                     ui.weak(format!("Click where the top left corner of the sheet symbol for {path} goes"));

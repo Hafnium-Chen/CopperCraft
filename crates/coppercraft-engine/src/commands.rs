@@ -100,6 +100,7 @@ mod place_more;
 mod docs;
 mod drag;
 mod drag_push;
+mod guides;
 mod drawing;
 mod blanket;
 mod replace;
@@ -144,6 +145,8 @@ mod sch_route;
 mod rules;
 mod harness;
 mod sheets;
+mod break_wire;
+pub use break_wire::{WireCut, cut_contacts, cut_ends, cut_pieces, wire_cut, wire_point};
 pub mod sheet_sync;
 mod select;
 mod frames;
@@ -250,6 +253,8 @@ pub fn all() -> Vec<&'static Command> {
     v.extend(save_as::all());
     v.extend(add_existing::all());
     v.extend(sheets::all());
+    v.extend(guides::all());
+    v.extend(break_wire::all());
     v.extend(sheet_sync::all());
     v.extend(select::all());
     v.extend(schquery::all());
@@ -448,12 +453,14 @@ struct MoveArgs {
     dy: Len,
 }
 
-cmd!(EDIT_MOVE, "edit.move", "Move", "Move `items` (or the selection) by dx, dy.", edits: true,
+cmd!(EDIT_MOVE, "edit.move", "Move", "Move `items` (or the selection) by dx, dy. A locked schematic part refuses to move (untick Locked in its Properties first).", edits: true,
     example: json!({"dx": "100mil", "dy": 0}),
     run: |s, v| {
         let a: MoveArgs = params("edit.move", v)?;
         let d = pt(a.dx.0, a.dy.0);
-        for sel in targets(s, a.t)? {
+        let items = targets(s, a.t)?;
+        drag::refuse_locked(s, &items)?;
+        for sel in items {
             transform(s, sel, &|p| p + d, 0.0)?;
         }
         Ok(json!({}))
