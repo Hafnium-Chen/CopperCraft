@@ -35,7 +35,7 @@ mod new;
 mod sch;
 mod setup;
 
-pub use new::{export_new, render_new};
+pub use new::{export_library, export_new, render_library, render_new};
 
 /// What [`export`] wrote.
 #[derive(Debug, Clone, Default)]
