@@ -829,7 +829,10 @@ pub fn sheet_extent(sheet: &sch::Sheet) -> Rect {
                 r.add(*b);
             }
             sch::Kind::Shape(s) => r = r.union(s.bbox()),
-            sch::Kind::TextFrame(f) => r = r.union(Rect::new(f.a, f.b)),
+            sch::Kind::TextFrame(f) => {
+                let (lo, hi) = f.shown_box();
+                r = r.union(Rect::new(lo, hi));
+            }
             sch::Kind::Image(m) => r = r.union(Rect::new(m.a, m.b)),
             sch::Kind::ParameterSet(p) => r.add(p.at),
             sch::Kind::CompileMask { a, b } => r = r.union(Rect::new(*a, *b)),

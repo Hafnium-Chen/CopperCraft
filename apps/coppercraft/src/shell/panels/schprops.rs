@@ -2,7 +2,7 @@
 //! same kind at once. A field the selected objects disagree on shows `*`; setting it sets every
 //! one. Each edit is one sch.set_property call over all of them, so it is one undo step.
 
-use super::{cell, len_text, with_unit};
+use super::{cell, cell_lines, len_text, with_unit};
 use crate::shell::Shell;
 use coppercraft_engine::Sel;
 use coppercraft_model::pcb::TextFont;
@@ -14,6 +14,8 @@ use serde_json::{Value, json};
 #[derive(Clone, Copy, PartialEq)]
 enum Ed {
     Text,
+    /// Text of several lines: Enter starts a new line, clicking away commits.
+    Lines,
     Len,
     Check,
     /// A fixed list: (label, value as a JSON literal).
@@ -75,6 +77,18 @@ const JUSTIFY: &[(&str, &str)] = &[
     ("Top Right", "\"top_right\""),
 ];
 
+/// A Justification list for a tool's options.
+pub(in crate::shell) fn justify_pick(ui: &mut Ui, id: &str, now: &mut sch::Justify) {
+    let at = |j: sch::Justify| JUSTIFY.iter().find(|o| o.1 == lit(json!(j))).map_or("", |o| o.0);
+    egui::ComboBox::from_id_salt(id).selected_text(at(*now)).show_ui(ui, |ui| {
+        for (label, v) in JUSTIFY {
+            if let Ok(j) = serde_json::from_str(v) {
+                ui.selectable_value(now, j, *label);
+            }
+        }
+    });
+}
+
 /// The font of a text-like item, for the font picker.
 fn font_of(k: &sch::Kind) -> Option<&TextFont> {
     match k {
@@ -134,6 +148,7 @@ fn fields(item: &sch::Item, mm: bool) -> Vec<Field> {
         }
         sch::Kind::NetLabel(l) => {
             f(g, "Net Name", "text", Ed::Text, l.text.clone());
+            f(g, "Justification", "justify", Ed::Pick(JUSTIFY), lit(json!(l.justify)));
             turn = Some((angle(l.angle), "angle"));
         }
         sch::Kind::PowerPort(p) => {
@@ -174,12 +189,13 @@ fn fields(item: &sch::Item, mm: bool) -> Vec<Field> {
             turn = Some((angle(t.angle), "angle"));
         }
         sch::Kind::TextFrame(t) => {
-            f(g, "Text", "text", Ed::Text, t.text.clone());
+            f(g, "Text", "text", Ed::Lines, t.text.clone());
             f(g, "Size", "size", Ed::Len, len(t.size));
             if t.note {
                 f(g, "Author", "author", Ed::Text, t.author.clone());
             }
             f(g, "Alignment", "align", Ed::Pick(FRAME_ALIGN), lit(json!(t.style.align)));
+            f(g, "Underline", "underline", Ed::Check, t.style.underline.to_string());
             f(g, "Word Wrap", "word_wrap", Ed::Check, (!t.style.no_wrap).to_string());
             f("Text Frame", "Show Border", "border", Ed::Check, t.border.to_string());
             f("Text Frame", "Border Width", "border_width", Ed::Pick(LINE_WIDTHS), lit(json!(t.style.border_width.unwrap_or(sch::LineWidth::Small).label())));
@@ -188,6 +204,9 @@ fn fields(item: &sch::Item, mm: bool) -> Vec<Field> {
             f("Text Frame", "Fill", "fill", Ed::Check, t.fill.to_string());
             f("Text Frame", "Fill Colour", "fill_color", Ed::Text, t.style.fill_color.map_or(String::new(), |c| format!("#{c:06X}")));
             f("Text Frame", "Note", "note", Ed::Check, t.note.to_string());
+            if t.note {
+                f("Text Frame", "Collapsed", "collapsed", Ed::Check, t.style.collapsed.to_string());
+            }
             f("Corners", "X1", "x1", Ed::Len, len(t.a.x));
             f("Corners", "Y1", "y1", Ed::Len, len(t.a.y));
             f("Corners", "X2", "x2", Ed::Len, len(t.b.x));
@@ -355,8 +374,9 @@ impl Shell {
                         Ed::Info => {
                             ui.label(&r.now);
                         }
-                        Ed::Text | Ed::Len => {
-                            if let Some(t) = cell(ui, cells, format!("{key}:{}", r.prop), &r.now, 170.0) {
+                        Ed::Text | Ed::Lines | Ed::Len => {
+                            let edit = if r.ed == Ed::Lines { cell_lines } else { cell };
+                            if let Some(t) = edit(ui, cells, format!("{key}:{}", r.prop), &r.now, 170.0) {
                                 if t != MIXED {
                                     set.push((r.prop.clone(), json!(if r.ed == Ed::Len { with_unit(&t, mm) } else { t })));
                                 }
@@ -422,28 +442,36 @@ impl Shell {
             _ => None,
         }) else { return };
         let pins: Vec<&sch::Pin> = c.symbol.pins.iter().filter(|p| p.part == 0 || p.part == c.part).collect();
+        let mut hide = None;
         ui.add_space(4.0);
         egui::CollapsingHeader::new(egui::RichText::new(format!("Pins ({})", pins.len())).strong()).id_salt(("sch_pins", sheet, id)).default_open(true).show(ui, |ui| {
-            egui::Grid::new(("sch_pins_grid", sheet, id)).num_columns(3).spacing(vec2(10.0, 2.0)).show(ui, |ui| {
+            egui::Grid::new(("sch_pins_grid", sheet, id)).num_columns(4).spacing(vec2(10.0, 2.0)).show(ui, |ui| {
                 ui.weak("Pin");
                 ui.weak("Name");
                 ui.weak("Type");
+                ui.weak("Hidden");
                 ui.end_row();
                 for p in pins {
                     ui.label(&p.number);
                     ui.label(&p.name);
                     ui.label(format!("{:?}", p.electrical));
+                    let mut hidden = p.hidden;
+                    if ui.checkbox(&mut hidden, "").on_hover_text("Do not draw this pin. It still connects, and still counts in checks").changed() {
+                        hide = Some(json!({"sheet": sheet, "id": id, "pin": p.number, "hidden": hidden}));
+                    }
                     ui.end_row();
                 }
             });
         });
+        if let Some(v) = hide {
+            self.engine("sch.component.set_pin", v);
+        }
     }
 }
 
 fn items_kind(p: &coppercraft_model::Project, sheet: usize, id: u64) -> Option<&'static str> {
     p.sheets.get(sheet)?.items.iter().find(|i| i.id.0 == id).map(|i| i.kind.title())
 }
-
 
 #[cfg(test)]
 mod tests {
@@ -452,7 +480,7 @@ mod tests {
     use coppercraft_model::geom::{mil, pt};
 
     fn label(id: u64, x: f64, text: &str) -> sch::Item {
-        sch::Item { id: Id(id), origin: None, style: Default::default(), kind: sch::Kind::NetLabel(sch::Label { at: pt(mil(x), mil(100.0)), text: text.into(), angle: 0.0, size: 0, font: TextFont::Stroke }) }
+        sch::Item { id: Id(id), origin: None, style: Default::default(), kind: sch::Kind::NetLabel(sch::Label { at: pt(mil(x), mil(100.0)), text: text.into(), angle: 0.0, size: 0, justify: Default::default(), font: TextFont::Stroke }) }
     }
 
     #[test]

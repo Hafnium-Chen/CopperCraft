@@ -276,11 +276,20 @@ mod tests {
         assert_eq!(s.pn.nav_cache.as_ref().unwrap().0, (s.session.edits, 1));
     }
 
+    /// A wire named SIG leaving R1's pin 1 to the left: the pin's place and the wire's id.
+    fn labelled_wire(s: &mut Shell) -> (i64, i64, u64) {
+        let pins = s.session.run("inspect.pins", json!({"designator": "R1"})).unwrap();
+        let p = pins["pins"].as_array().unwrap().iter().find(|p| p["pin"] == "1").unwrap()["at"].clone();
+        let (x, y) = (p["x"].as_i64().unwrap(), p["y"].as_i64().unwrap());
+        s.session.run("sch.place.wire", json!({"sheet": 0, "points": [[x, y], [x - 25400 * 500, y]]})).unwrap();
+        s.session.run("sch.place.net_label", json!({"sheet": 0, "at": [x - 25400 * 200, y], "text": "SIG"})).unwrap();
+        (x, y, s.session.project.sheets[0].items.iter().find(|i| matches!(i.kind, sch::Kind::Wire { .. })).unwrap().id.0)
+    }
+
     #[test]
     fn mask_and_interactive_navigation_light_the_objects() {
         let mut s = shell();
-        let wire = s.session.run("sch.place.wire", json!({"sheet": 0, "points": [["2000mil", "2000mil"], ["3000mil", "2000mil"]]})).unwrap()["id"].as_u64().unwrap();
-        s.session.run("sch.place.net_label", json!({"sheet": 0, "at": ["2500mil", "2000mil"], "text": "SIG"})).unwrap();
+        let wire = labelled_wire(&mut s).2;
         s.nav_mask(0, vec![wire]);
         assert_eq!(s.pn.sch_mask, Some((0, vec![wire])));
         s.dispatch("edit.clear_filter");
@@ -297,12 +306,7 @@ mod tests {
     #[test]
     fn the_picked_net_is_looked_up_once_per_edit() {
         let mut s = shell();
-        let pins = s.session.run("inspect.pins", json!({"designator": "R1"})).unwrap();
-        let p = pins["pins"].as_array().unwrap().iter().find(|p| p["pin"] == "1").unwrap()["at"].clone();
-        let (x, y) = (p["x"].as_i64().unwrap(), p["y"].as_i64().unwrap());
-        s.session.run("sch.place.wire", json!({"sheet": 0, "points": [[x, y], [x - 25400 * 500, y]]})).unwrap();
-        s.session.run("sch.place.net_label", json!({"sheet": 0, "at": [x - 25400 * 200, y], "text": "SIG"})).unwrap();
-        let id = s.session.project.sheets[0].items.iter().find(|i| matches!(i.kind, sch::Kind::Wire { .. })).unwrap().id.0;
+        let (x, y, id) = labelled_wire(&mut s);
         let first = s.pn_net(0, id);
         assert!(first.is_ok(), "{first:?}");
         assert_eq!(s.pn.net_cache.as_ref().unwrap().0, (s.session.edits, 0, id));

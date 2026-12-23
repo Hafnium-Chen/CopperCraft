@@ -978,6 +978,7 @@ impl Shell {
         if self.drag_view.is_none() && self.docs.get(self.active).is_some_and(|d| d.kind == DocKind::Schematic && (net_colours || labels(d))) {
             self.sheet_netlist();
         }
+        let nav_lit = self.docs.get(self.active).filter(|d| d.kind == DocKind::Schematic).map(|d| self.nav_lit(d.index)).unwrap_or_default();
         let Some(doc) = self.docs.get_mut(self.active) else { return };
         let project = self.drag_view.as_ref().map_or(&self.session.project, |v| &v.1);
         // The first frame has no panel layout yet: fit on the next one, clear of the panels.
@@ -1066,7 +1067,7 @@ impl Shell {
                     if let Some((_, ids)) = self.pn.sch_mask.as_ref().filter(|(s, _)| *s == doc.index) {
                         view::sheet_mask(&p, &xf, &self.sheet_cache, sheet, ids);
                     }
-                    view::sheet_glow(&p, &xf, &self.sheet_cache, sheet, &self.nav_lit(doc.index), Color32::from_rgba_unmultiplied(0xFF, 0x9A, 0x00, 110), 3.0);
+                    view::sheet_glow(&p, &xf, &self.sheet_cache, sheet, &nav_lit, Color32::from_rgba_unmultiplied(0xFF, 0x9A, 0x00, 110), 3.0);
                 }
             }
             DocKind::Pcb => {

@@ -85,7 +85,6 @@ const DRAWS: &[(&str, &str, usize)] = &[
 ];
 /// Paste Array increment Direction: (label, engine key), as Altium offers them.
 const ARRAY_DIRECTION: [(&str, &str); 3] = [("Vertical First", "vertical_first"), ("Horizontal First", "horizontal_first"), ("None", "none")];
-const PASTE_AS: [&str; 5] = ["automatic", "net_labels", "ports", "power_ports", "text"];
 
 const DIRS: [&str; 4] = ["down_right", "up_right", "up_left", "down_left"];
 const IOS: [&str; 4] = ["unspecified", "input", "output", "bidirectional"];
@@ -152,9 +151,7 @@ pub struct State {
     /// Blanket: pair the _P/_N nets inside, and the impedance target ("90R diff").
     blanket_pairs: bool,
     blanket_imp: String,
-    /// Smart Paste: names typed or pasted (empty: the names in the last copy) and what they become.
-    names: String,
-    paste_as: usize,
+    smart: array::Smart,
     /// Paste Array: copies down a column, the step between them in mil, the columns and their
     /// step across, how much trailing numbers count up, and whether the steps fit the copy.
     count: u32,
@@ -167,11 +164,13 @@ pub struct State {
     fit: bool,
     /// The paste tool's ghost (sch_tools/paste.rs).
     paste_ghost: Option<paste::Ghost>,
+    /// What Smart Paste or Paste Array would put down (sch_tools/array.rs).
+    array_ghost: Option<array::Ghost>,
 }
 
 impl Default for State {
     fn default() -> Self {
-        Self { tool: None, port: "Port1".into(), port_io: 0, entry: "Entry1".into(), entry_io: 1, child: None, selected_entry: None, part_text: None, menu: None, hierarchy_parents: Default::default(), text: "Text".into(), dir: 0, harness_type: "SPI".into(), harness_signals: "SCK, MOSI, MISO, CS".into(), harness_side: 0, harness_entry: "SIG1".into(), harness_name: String::new(), frame_text: "Note text".into(), pset_name: String::new(), pset_class: "Power".into(), pair_neg: false, no_erc_rule: 0, blanket_pairs: false, blanket_imp: String::new(), names: String::new(), paste_as: 0, count: 4, step: [0, -100], cols: 1, col_step: 100, increment: 1, direction: 0, fit: true, paste_ghost: None, sheet_sync: None }
+        Self { tool: None, port: "Port1".into(), port_io: 0, entry: "Entry1".into(), entry_io: 1, child: None, selected_entry: None, part_text: None, menu: None, hierarchy_parents: Default::default(), text: "Text".into(), dir: 0, harness_type: "SPI".into(), harness_signals: "SCK, MOSI, MISO, CS".into(), harness_side: 0, harness_entry: "SIG1".into(), harness_name: String::new(), frame_text: "Note text".into(), pset_name: String::new(), pset_class: "Power".into(), pair_neg: false, no_erc_rule: 0, blanket_pairs: false, blanket_imp: String::new(), smart: Default::default(), count: 4, step: [0, -100], cols: 1, col_step: 100, increment: 1, direction: 0, fit: true, paste_ghost: None, array_ghost: None, sheet_sync: None }
     }
 }
 
@@ -590,37 +589,21 @@ impl Shell {
                     self.sch_finish_draw();
                 }
             }
-            Tool::SmartPaste => {
-                let mut p = json!({"sheet": sheet, "at": [at.x, at.y]});
-                if !self.st.names.trim().is_empty() {
-                    p["text"] = json!(self.st.names);
-                } else if let Some(clip) = &self.keys.clip {
-                    p["clipboard"] = clip.clone();
-                } else {
-                    self.messages.push("Smart Paste: type or paste names in Properties, or copy labels, ports or a part first".into());
-                    return true;
-                }
-                if self.st.paste_as > 0 {
-                    p["as"] = json!(PASTE_AS[self.st.paste_as]);
-                }
-                self.engine("edit.smart_paste", p);
-            }
+            Tool::SmartPaste => match self.array_command(sheet, at) {
+                Some((command, p)) => _ = self.engine(command, p),
+                None => self.messages.push("Smart Paste: type or paste names in Properties, or copy labels, ports or a part first".into()),
+            },
             Tool::PasteArray if paste_array_copies(self.st.count as usize, self.st.cols as usize).is_none() => {
                 self.messages.push(format!("Paste Array supports up to {PASTE_ARRAY_LIMIT} copies. Reduce the rows or columns in Properties."));
             }
-            Tool::PasteArray => match self.keys.clip.clone() {
-                Some(clip) => {
-                    let (step, col_step) = self.array_steps(&clip);
-                    let Some((step, across)) = array::steps_nm(step, col_step) else {
-                        self.messages.push("Paste Array step is outside the coordinate range. Reduce the step in Properties.".to_string());
-                        return true;
-                    };
-                    let p = json!({"sheet": sheet, "clipboard": clip, "at": [at.x, at.y], "count": self.st.count, "step": [step.x, step.y], "columns": self.st.cols, "column_step": [across.x, across.y], "increment": self.st.increment, "direction": ARRAY_DIRECTION[self.st.direction.min(2)].1});
-                    if self.engine("edit.paste_array", p).is_some() {
+            Tool::PasteArray if self.keys.clip.is_none() => self.st.tool = None,
+            Tool::PasteArray => match self.array_command(sheet, at) {
+                Some((command, p)) => {
+                    if self.engine(command, p).is_some() {
                         self.st.tool = None;
                     }
                 }
-                None => self.st.tool = None,
+                None => self.messages.push("Paste Array step is outside the coordinate range. Reduce the step in Properties.".to_string()),
             },
         }
         true
@@ -845,22 +828,6 @@ impl Shell {
                     _ => {}
                 }
             }
-            Tool::PasteArray if self.keys.clip.is_some() => {
-                let copies = paste_array_copies(self.st.count as usize, self.st.cols as usize);
-                if let (Some(n), Some(clip)) = (copies, self.keys.clip.as_ref()) {
-                    let (step, col_step) = self.array_steps(clip);
-                    if let Some(spots) = array::spots(at, self.st.count, step, self.st.cols, col_step) {
-                        array::draw(p, xf, &array::boxes(clip), &spots);
-                        p.text(c + vec2(8.0, -8.0), Align2::LEFT_BOTTOM, format!("{n} copies"), font, navy);
-                    } else {
-                        cross();
-                        p.text(c + vec2(8.0, -8.0), Align2::LEFT_BOTTOM, "Array exceeds the coordinate range", font, solidcraft_theme::Tokens::get().error);
-                    }
-                } else {
-                    cross();
-                    p.text(c + vec2(8.0, -8.0), Align2::LEFT_BOTTOM, format!("Limit: {PASTE_ARRAY_LIMIT} copies"), font, solidcraft_theme::Tokens::get().error);
-                }
-            }
             Tool::SheetFrom { path, .. } => {
                 cross();
                 let name = std::path::Path::new(path).file_stem().map_or(String::new(), |s| s.to_string_lossy().into_owned());
@@ -868,8 +835,13 @@ impl Shell {
             }
             Tool::SmartPaste | Tool::PasteArray => {
                 cross();
-                let what = if matches!(tool, Tool::PasteArray) { format!("{} copies", self.st.count) } else if self.st.names.trim().is_empty() { "names from the last copy".into() } else { self.st.names.split(['\n', ',', '\t']).filter(|n| !n.trim().is_empty()).map(str::trim).collect::<Vec<_>>().join(", ") };
-                p.text(c + vec2(8.0, -8.0), Align2::LEFT_BOTTOM, what, font, navy);
+                let say = |text: &str, ink| _ = p.text(c + vec2(8.0, -8.0), Align2::LEFT_BOTTOM, text, font.clone(), ink);
+                match self.st.array_ghost.as_ref().map(|g| &g.view) {
+                    Some(Ok(ghost)) => ghost.draw(p, xf, at),
+                    Some(Err(why)) => say(why, solidcraft_theme::Tokens::get().error),
+                    None if matches!(tool, Tool::SmartPaste) => say("Type the names in Properties", navy),
+                    None => say("Array exceeds the coordinate range", solidcraft_theme::Tokens::get().error),
+                }
             }
         }
     }
@@ -1069,19 +1041,7 @@ impl Shell {
                         _ => "Click two corners",
                     });
                 }
-                Tool::SmartPaste => {
-                    ui.label("Names");
-                    ui.add(egui::TextEdit::multiline(&mut st.names).hint_text("one per line, or empty for the last copy").desired_rows(3));
-                    ui.end_row();
-                    ui.label("Paste as");
-                    egui::ComboBox::from_id_salt("smart_paste_as").selected_text(PASTE_AS[st.paste_as].replace('_', " ")).show_ui(ui, |ui| {
-                        for (i, name) in PASTE_AS.iter().enumerate() {
-                            ui.selectable_value(&mut st.paste_as, i, name.replace('_', " "));
-                        }
-                    });
-                    ui.end_row();
-                    ui.weak("Click where the first one goes; the rest follow down");
-                }
+                Tool::SmartPaste => st.smart.ui(ui),
                 Tool::PasteArray => {
                     // Fitted steps show what the click will use; typing a step stops fitting.
                     if st.fit && let Some(clip) = &self.keys.clip {
@@ -1109,16 +1069,7 @@ impl Shell {
                     if (st.step, st.col_step) != before {
                         st.fit = false;
                     }
-                    ui.label("Text increment");
-                    ui.add(egui::DragValue::new(&mut st.increment));
-                    ui.end_row();
-                    ui.label("Direction");
-                    egui::ComboBox::from_id_salt("paste_array_direction").selected_text(ARRAY_DIRECTION[st.direction.min(2)].0).show_ui(ui, |ui| {
-                        for (i, (label, _)) in ARRAY_DIRECTION.iter().enumerate() {
-                            ui.selectable_value(&mut st.direction, i, *label);
-                        }
-                    });
-                    ui.end_row();
+                    array::increment_ui(ui, "paste_array_direction", &mut st.increment, &mut st.direction);
                     if paste_array_copies(st.count as usize, st.cols as usize).is_some() {
                         ui.weak("Click where the first copy goes");
                     } else {
