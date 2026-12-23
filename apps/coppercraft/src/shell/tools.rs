@@ -681,6 +681,13 @@ impl Shell {
         }
     }
 
+    /// What a press at `raw` takes hold of. Inside a pour, away from its edge, is open canvas for
+    /// a box (as for a click on empty space).
+    pub(super) fn press_hit(&self, raw: Point, tol: Coord) -> Option<Sel> {
+        self.pick_at(raw, tol).filter(|hit| !matches!(*hit, Sel::Board { board, id }
+            if self.session.project.boards.get(board).is_some_and(|b| super::boxsel::pour_inside(b, id, raw, tol))))
+    }
+
     /// Press on an object to drag it (and the rest of the selection, if it was selected).
     pub(super) fn drag_begin(&mut self, start: Point, tol: Coord) {
         if self.plan_on() {
@@ -704,11 +711,7 @@ impl Shell {
         if self.select_sheet_entry(start, tol) {
             return;
         }
-        let mut hit = self.pick_at(start, tol);
-        // Inside a pour, away from its edge, is open canvas for a box (as for a click on empty space).
-        if let Some(Sel::Board { board, id }) = hit && self.session.project.boards.get(board).is_some_and(|b| super::boxsel::pour_inside(b, id, start, tol)) {
-            hit = None;
-        }
+        let hit = self.press_hit(start, tol);
         if hit.is_none() {
             self.box_begin(start);
             return;

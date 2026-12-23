@@ -472,6 +472,7 @@ impl Shell {
             v.pivot = resp.interact_pointer_pos().map(|p| anchor(cam, p));
         }
         let moving = resp.dragged_by(egui::PointerButton::Secondary);
+        super::pointer::show(&resp, wheel_over_panel, if moving { super::pointer::Action::Panning } else { super::pointer::Action::Idle });
         if moving {
             let d = resp.drag_delta();
             if shift {

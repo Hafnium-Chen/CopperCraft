@@ -34,7 +34,7 @@ pub(super) struct State {
     /// the edit count they were worked out at.
     marks: (u64, HashMap<Option<usize>, Variant>),
     /// Measure Distance: the first point, and the second once it is clicked.
-    measure: Option<(Option<Point>, Option<Point>)>,
+    pub measure: Option<(Option<Point>, Option<Point>)>,
     /// Design > Templates: the sheet template picker is open.
     templates: bool,
 }
