@@ -7,7 +7,7 @@ use coppercraft_model::variant::map_key;
 use coppercraft_model::{Id, Project};
 use serde::Deserialize;
 use serde_json::json;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 
 pub fn all() -> Vec<&'static Command> {
@@ -63,20 +63,18 @@ pub fn merge(p: &mut Project, mut inc: Project) -> usize {
     // A variant or board of `p` can still name a deleted object, so its id is not free either.
     let mut free = p.next_id.max(1);
     each_id(p, &mut |i| free = free.max(i.0 + 1));
-    let mut own = HashSet::new();
+    let mut own = BTreeSet::new();
     each_id(&mut inc, &mut |i| {
         own.insert(i.0);
     });
-    p.next_id = own.iter().max().map_or(free, |top| free.max(top + 1));
-    let mut map: HashMap<u64, Id> = HashMap::new();
-    each_id(&mut inc, &mut |i| {
-        if i.0 < free {
-            *i = *map.entry(i.0).or_insert_with(|| p.new_id());
-        }
-    });
+    // All of them or none, in the same order: channels of a repeated sheet are counted by id.
+    let clash = own.first().is_some_and(|low| *low < free);
+    p.next_id = if clash { free } else { own.last().map_or(free, |top| top + 1) };
+    let mut map: HashMap<u64, Id> = if clash { own.iter().map(|id| (*id, p.new_id())).collect() } else { HashMap::new() };
+    each_id(&mut inc, &mut |i| *i = map.get(&i.0).copied().unwrap_or(*i));
     let renumbered = map.len();
     // References follow. One to an object `inc` no longer has gets an id nothing else will have.
-    let mut follow = |id: u64| if own.contains(&id) && id >= free { Id(id) } else { *map.entry(id).or_insert_with(|| p.new_id()) };
+    let mut follow = |id: u64| if !clash && own.contains(&id) { Id(id) } else { *map.entry(id).or_insert_with(|| p.new_id()) };
     // A device sheet knows by id which of its file's objects each of its own is.
     for s in &mut inc.sheets {
         s.device_items = std::mem::take(&mut s.device_items).into_iter().map(|(id, d)| (follow(id.0), d)).collect();
@@ -109,7 +107,7 @@ pub fn merge(p: &mut Project, mut inc: Project) -> usize {
     }
     for it in inc.sheets.iter_mut().flat_map(|s| s.items.iter_mut()) {
         if let coppercraft_model::sch::Kind::SheetSymbol(sym) = &mut it.kind
-            && let Some(f) = files.get(&sym.file)
+            && let Some((_, f)) = files.iter().find(|(old, _)| old.eq_ignore_ascii_case(&sym.file))
         {
             sym.file = f.clone();
         }

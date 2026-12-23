@@ -136,7 +136,19 @@ fn a_key_to_a_part_that_is_gone_stays_a_key_to_nothing() {
 /// A sheet used twice: the board parts name the sheet symbol of their channel as well.
 #[test]
 fn a_repeated_sheet_keeps_its_channels() {
-    let t = Temp::new("channels");
+    repeated_sheet_keeps_its_channels(0);
+}
+
+/// Only the first symbol's id is one the host has given out: both change, so the channels keep
+/// their order and their names.
+#[test]
+fn a_repeated_sheet_keeps_the_order_of_its_channels() {
+    repeated_sheet_keeps_its_channels(40);
+}
+
+/// `between` other objects lie between the ids of the two sheet symbols.
+fn repeated_sheet_keeps_its_channels(between: u64) {
+    let t = Temp::new(&format!("channels{between}"));
     let mut o = coppercraft_engine::session();
     run(&mut o, "project.new", json!({"name": "Other"}));
     run(&mut o, "sch.sheet.add", json!({"name": "Channel"}));
@@ -144,6 +156,9 @@ fn a_repeated_sheet_keeps_its_channels() {
     run(&mut o, "sch.sheet.add", json!({"name": "Top"}));
     for y in ["4000mil", "2000mil"] {
         run(&mut o, "sch.place.sheet_symbol", json!({"sheet": 1, "at": ["2000mil", y], "child_sheet": "Channel"}));
+        for k in 0..between {
+            run(&mut o, "sch.place.wire", json!({"sheet": 1, "points": [[0, k * 1_000_000], ["100mil", k * 1_000_000]]}));
+        }
     }
     run(&mut o, "pcb.board.add", json!({"name": "Other"}));
     run(&mut o, "pcb.update_from_schematic", json!({"board": 0}));
