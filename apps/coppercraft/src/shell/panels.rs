@@ -18,6 +18,8 @@ mod query;
 mod schfilter;
 mod schprops;
 pub(super) use schprops::justify_pick;
+mod stack;
+mod stack_draw;
 mod partedit;
 pub(super) use partedit::{PART_DOC, PeTool};
 mod project;
@@ -189,6 +191,11 @@ pub struct State {
     pub(in crate::shell) links_pick: std::collections::HashMap<String, String>,
     /// The boards (by id) whose Layer Stack Manager tab is open.
     pub(in crate::shell) stacks: Vec<u64>,
+    /// The stack row clicked in the Layer Stack Manager's table or drawing, and the one the
+    /// pointer was on last frame; `stack_reveal` scrolls the table to a row picked in the drawing.
+    pub(in crate::shell) stack_pick: Option<usize>,
+    pub(in crate::shell) stack_hover: Option<usize>,
+    stack_reveal: bool,
 }
 
 type NamesKey = ((Option<std::path::PathBuf>, Vec<(u64, String)>), coppercraft_model::file::DocNames);

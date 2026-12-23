@@ -13,7 +13,7 @@ pub struct Dru {
 
 /// Rule kinds carried elsewhere in the export (net classes, project minimums, zones, board setup).
 fn carried_elsewhere(k: &RuleKind) -> bool {
-    matches!(k, RuleKind::PolygonConnect | RuleKind::SolderMaskExpansion)
+    matches!(k, RuleKind::PolygonConnect | RuleKind::SolderMaskExpansion | RuleKind::PasteMaskExpansion)
 }
 
 fn layer_name(altium: &str, b: &Board) -> Option<String> {
