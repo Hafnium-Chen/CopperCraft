@@ -73,6 +73,10 @@ pub static SHOW_BODIES: std::sync::atomic::AtomicBool = std::sync::atomic::Atomi
 /// drawn as their values; off shows the strings as typed.
 pub static SHOW_SPECIAL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 
+fn show_special() -> bool {
+    SHOW_SPECIAL.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// A footprint string as Altium converts it on screen: `.Designator`, `.Comment` and any
 /// `.Name` the part has a parameter for. Anything else is kept as typed.
 pub fn special_text(text: &str, c: &pcb::Component) -> String {
@@ -1123,7 +1127,7 @@ impl BoardCache {
 }
 
 /// Every primitive on the board with its layer, footprints included, in board space.
-fn primitives(b: &pcb::Board) -> Vec<(pcb::Layer, pcb::Kind, Option<pcb::NetId>)> {
+fn primitives(b: &pcb::Board, special: bool) -> Vec<(pcb::Layer, pcb::Kind, Option<pcb::NetId>)> {
     let copper = b.stack.copper_count();
     let mut out: Vec<(pcb::Layer, pcb::Kind, Option<pcb::NetId>)> = vec![];
     for i in &b.items {
@@ -1155,7 +1159,7 @@ fn primitives(b: &pcb::Board) -> Vec<(pcb::Layer, pcb::Kind, Option<pcb::NetId>)
                 pcb::Kind::Via(v) => v.at = pl.apply(v.at),
                 pcb::Kind::Text(t) => {
                     *t = pcb::Text { layer: side(t.layer), ..coppercraft_gerber::font::placed_text(t, &pl) };
-                    if SHOW_SPECIAL.load(std::sync::atomic::Ordering::Relaxed) {
+                    if special {
                         t.text = special_text(&t.text, c);
                     }
                 }
@@ -1319,8 +1323,8 @@ impl Tess {
 #[derive(Default)]
 pub struct BoardCache {
     key: Option<u64>,
-    /// The id of the board this was built from.
-    board: Option<u64>,
+    /// What this was built from: the board, and whether special strings were filled in.
+    source: Option<(pcb::Board, bool)>,
     prims: Vec<Prim>,
     tess: Vec<Option<Tess>>,
     tree: rstar::RTree<Entry>,
@@ -1352,49 +1356,48 @@ fn bounds(k: &pcb::Kind, t: Option<&Tess>) -> coppercraft_model::geom::Rect {
 }
 
 impl BoardCache {
-    /// Rebuild from `b` unless it was built with the same `key` (anything that changes when the
-    /// board does, such as the session's edit count).
-    /// Rebuild for `b` unless `key` is the one it was built for; says whether it rebuilt.
+    /// Rebuild for `b` unless this already [`fits`](Self::fits); says whether it rebuilt.
     pub fn update(&mut self, key: u64, b: &pcb::Board) -> bool {
-        if self.key == Some(key) {
+        if self.fits(key, b) {
             return false;
         }
         *self = Self::build(key, b);
         true
     }
 
-    /// Whether this was built with `key`.
-    pub fn is_for(&self, key: u64) -> bool {
+    /// Whether this draws `b`: it was built with `key` (anything that changes when the board
+    /// does, such as the session's edit count), or from a board equal to `b`, as after an edit to
+    /// another document, and then it goes by the new key.
+    pub fn fits(&mut self, key: u64, b: &pcb::Board) -> bool {
+        if self.key != Some(key) && self.source.as_ref().is_some_and(|(from, special)| *special == show_special() && from == b) {
+            self.key = Some(key);
+        }
         self.key == Some(key)
-    }
-
-    /// Whether this was built from the board `b` is, as it was then.
-    pub fn shows(&self, b: &pcb::Board) -> bool {
-        self.board == Some(b.id.0)
     }
 
     /// The cache of `b`. Cutting its copper into triangles is most of the work and is spread
     /// over the cores; nothing here touches the window, so it can run on any thread.
     pub fn build(key: u64, b: &pcb::Board) -> Self {
-        let mut cache = Self { key: Some(key), board: Some(b.id.0), prims: primitives(b), ..Self::default() };
+        let special = show_special();
+        let mut cache = Self { key: Some(key), prims: primitives(b, special), source: Some((b.clone(), special)), ..Self::default() };
         cache.fill(b);
         cache
     }
 
     fn fill(&mut self, b: &pcb::Board) {
         self.tess = par::map(&self.prims, |(_, k, _)| match k {
-                pcb::Kind::Arc { arc, .. } => Some(Tess { pts: arc.flatten(2_540), tris: vec![] }),
-                pcb::Kind::Region { polygon, kind, .. } if coppercraft_render::is_copper_region(*kind) => Some(Tess::polygons([polygon])),
-                // A cutout or keepout keeps its hatch lines here, as pairs of points.
-                pcb::Kind::Region { polygon, .. } => Some(Tess { pts: coppercraft_render::hatch(polygon), tris: vec![] }),
-                pcb::Kind::Pour(p) => Some(Tess::polygons(&p.fill)),
-                pcb::Kind::Text(t) if t.font.is_stroke() => Some(Tess {
-                    pts: coppercraft_gerber::font::board_text(t).into_iter().flat_map(|(a, b)| [a, b]).collect(),
-                    tris: vec![],
-                }),
-                pcb::Kind::Text(t) => Some(Tess::polygons(&coppercraft_gerber::font::board_outline(t))),
-                _ => None,
-            });
+            pcb::Kind::Arc { arc, .. } => Some(Tess { pts: arc.flatten(2_540), tris: vec![] }),
+            pcb::Kind::Region { polygon, kind, .. } if coppercraft_render::is_copper_region(*kind) => Some(Tess::polygons([polygon])),
+            // A cutout or keepout keeps its hatch lines here, as pairs of points.
+            pcb::Kind::Region { polygon, .. } => Some(Tess { pts: coppercraft_render::hatch(polygon), tris: vec![] }),
+            pcb::Kind::Pour(p) => Some(Tess::polygons(&p.fill)),
+            pcb::Kind::Text(t) if t.font.is_stroke() => Some(Tess {
+                pts: coppercraft_gerber::font::board_text(t).into_iter().flat_map(|(a, b)| [a, b]).collect(),
+                tris: vec![],
+            }),
+            pcb::Kind::Text(t) => Some(Tess::polygons(&coppercraft_gerber::font::board_outline(t))),
+            _ => None,
+        });
         let entries: Vec<Entry> = self
             .prims
             .iter()
@@ -2062,7 +2065,7 @@ pub fn designator_at(b: &pcb::Board, q: Point, tol: Coord) -> Option<String> {
 
 pub fn copper_at(b: &pcb::Board, q: Point, tol: Coord) -> Option<Option<pcb::NetId>> {
     let tol = tol as f64;
-    primitives(b).into_iter().rev().find(|(_, k, _)| match k {
+    primitives(b, show_special()).into_iter().rev().find(|(_, k, _)| match k {
         pcb::Kind::Track { a, b, width, .. } => seg_dist(q, *a, *b) <= *width as f64 / 2.0 + tol,
         pcb::Kind::Arc { arc, width, .. } => arc.flatten(25_400).windows(2).any(|w| seg_dist(q, w[0], w[1]) <= *width as f64 / 2.0 + tol),
         pcb::Kind::Via(v) => q.distance(v.at) <= v.diameter as f64 / 2.0 + tol,
@@ -2261,7 +2264,7 @@ pub fn component_ghost(p: &egui::Painter, xf: &Xf, c: &sch::Component, pins: &sc
 pub fn footprint_ghost(p: &egui::Painter, xf: &Xf, fp: &pcb::Footprint, pl: &coppercraft_model::geom::Placement, designator: &str) {
     let c = pcb::Component { part: Default::default(), id: coppercraft_model::Id(0), origin: None, designator: String::new(), placement: coppercraft_model::geom::BoardPlacement { at: pl.at, rotation: pl.rotation, mirror: pl.mirror }, footprint: fp.clone(), params: vec![], unique_id: String::new(), locked: false };
     let b = pcb::Board { components: vec![c].into_iter().map(Into::into).collect(), ..Default::default() };
-    for (l, mut k, _) in primitives(&b) {
+    for (l, mut k, _) in primitives(&b, show_special()) {
         if let pcb::Kind::Text(t) = &mut k {
             t.text = t.text.replace(".Designator", designator);
         }
@@ -2615,7 +2618,7 @@ mod tests {
         let line = pcb::Item { id: coppercraft_model::Id(1), origin: None, net: None, kind: pcb::Kind::Track { layer: pcb::Layer::COURTYARD, a: pt(0, 0), b: pt(1_000_000, 0), width: 50_000 } };
         let part = |mirror| pcb::Component { part: Default::default(), id: coppercraft_model::Id(2), origin: None, designator: "C1".into(), placement: coppercraft_model::geom::BoardPlacement { at: pt(0, 0), rotation: 0.0, mirror }, footprint: coppercraft_model::pcb::Footprint { items: vec![line.clone()], ..Default::default() }, params: vec![], unique_id: String::new(), locked: false };
         let b = pcb::Board { components: vec![part(false).into(), part(true).into()], ..Default::default() };
-        let layers: Vec<pcb::Layer> = primitives(&b).into_iter().map(|p| p.0).collect();
+        let layers: Vec<pcb::Layer> = primitives(&b, true).into_iter().map(|p| p.0).collect();
         assert_eq!(layers, [Mechanical(15), Mechanical(16)]);
         let order = paint_order(vec![Copper(0), Copper(1), Mechanical(15), Mechanical(16), TopOverlay], Copper(0));
         let at = |l| order.iter().position(|x| *x == l).unwrap();
@@ -2901,7 +2904,7 @@ mod tests {
         let footprint = pcb::Footprint { name: "F".into(), items: vec![pcb::Item { id: coppercraft_model::Id(1), origin: None, net: None, kind }], ..Default::default() };
         let part = pcb::Component { part: Default::default(), id: coppercraft_model::Id(2), origin: None, designator: "U1".into(), placement: coppercraft_model::geom::BoardPlacement { at: pt(0, 0), rotation: 45.0, mirror: false }, footprint, params: vec![], unique_id: String::new(), locked: false };
         let b = pcb::Board { components: vec![part.into()], ..Default::default() };
-        let (_, fill, _) = primitives(&b).pop().unwrap();
+        let (_, fill, _) = primitives(&b, true).pop().unwrap();
         // Turned 45 degrees, the 2 mm square reaches root two millimetres along each axis.
         let half = 1_414_214;
         let r = bounds(&fill, None);

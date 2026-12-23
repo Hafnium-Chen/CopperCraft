@@ -19,6 +19,8 @@
 //! button in a dialog) with real pointer events, `dbl:x,y` double-clicks there, `rui:x,y` right-clicks
 //! there (a context menu), `type:text` types into the focused field and
 //! `press:Enter` presses a key the same way; the steps after one wait until it has landed.
+//! `open:<path>` opens a project as Home's Recent list does. A project or board that opens in the
+//! background is waited for; `COPPERCRAFT_SHOT_OPENING=1` pictures its "Opening" notice instead.
 //! `COPPERCRAFT_SLOW_FRAME_MS=50` makes a shot run name each step with its frame and every frame
 //! that took longer than that, which is how to find what a click costs.
 //! A step the runner cannot read (`ctrl:1`, a misspelt step) is refused with the fix on stderr:
@@ -221,7 +223,18 @@ impl Shell {
             if self.dev.raw.is_some() {
                 return;
             }
+            // The steps after one that opens a large document wait until it is on screen.
+            if self.dev_opening() {
+                self.dev.clicks = steps.collect();
+                return;
+            }
         }
+    }
+
+    /// A project or board is being opened in the background, and the run shows it, not the notice
+    /// (`COPPERCRAFT_SHOT_OPENING=1` takes the picture of the notice).
+    fn dev_opening(&self) -> bool {
+        (self.project_open.busy() || self.board_open.busy()) && std::env::var_os("COPPERCRAFT_SHOT_OPENING").is_none()
     }
 
     fn dev_refuse(&mut self, why: String) {
@@ -292,6 +305,8 @@ impl Shell {
             self.findbox.with = t.to_string();
         } else if let Some(path) = c.strip_prefix("save:") {
             self.engine("project.save", serde_json::json!({"path": path.trim()}));
+        } else if let Some(path) = c.strip_prefix("open:") {
+            self.open_or_ask(path.trim().into());
         } else if let Some(id) = c.strip_prefix("part:") {
             self.pn_place(id.trim().to_string());
         } else if let Some(n) = c.strip_prefix("doc:") {
@@ -355,7 +370,7 @@ impl Shell {
     /// One frame of a COPPERCRAFT_FPS run: from frame 5, pan in a circle while zooming in and out
     /// about the fitted view, or click or drag in it (COPPERCRAFT_FPS_MODE).
     fn fps_frame(&mut self, ctx: &egui::Context) {
-        let waiting = self.v3_benchmark_waiting();
+        let (waiting, opening) = (self.v3_benchmark_waiting(), self.dev_opening());
         let Some(f) = self.dev.fps.as_mut().filter(|f| f.left > 0) else { return };
         // The run's window sits off screen: keep eframe painting it, as a shot run does.
         ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaintWhileHidden);
@@ -379,7 +394,7 @@ impl Shell {
             return;
         }
         // A 3D timing run counts its frames once the models are in.
-        if self.dev.frame < 5 || super::view3d::loading() || self.board_open.busy() {
+        if self.dev.frame < 5 || super::view3d::loading() || opening {
             return;
         }
         let now = std::time::Instant::now();
@@ -508,7 +523,7 @@ impl Shell {
             }
             self.pn_dev();
             self.dev_clicks();
-        } else if self.dev.frame > 5 && self.dev.raw.is_none() && !self.dev.clicks.is_empty() {
+        } else if self.dev.frame > 5 && self.dev.raw.is_none() && !self.dev.clicks.is_empty() && !self.dev_opening() {
             self.dev_clicks();
         }
         if self.dev.refused.is_some() {
@@ -525,7 +540,7 @@ impl Shell {
             );
         }
         // A shot of the 3D view waits for its models, which arrive in the background.
-        if (late || (self.dev.frame >= 10.max(self.dev.quiet + 5) && !super::view3d::loading() && !self.board_open.busy()))
+        if (late || (self.dev.frame >= 10.max(self.dev.quiet + 5) && !super::view3d::loading() && !self.dev_opening()))
             && let Some(path) = self.dev.shot.take()
         {
             shoot(ctx, path);

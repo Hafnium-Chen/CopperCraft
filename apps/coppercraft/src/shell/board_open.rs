@@ -1,12 +1,12 @@
 //! Opening a large board without freezing the window. Before a board can be drawn its copper is
 //! cut into triangles and its ratsnest worked out, which takes seconds on a board with many
 //! planes. A board that heavy is prepared on its own thread while the canvas says "Opening
-//! <name>…"; a small board, and any board after an edit, is prepared in the frame as before.
+//! <name>…"; a small board, and an edit to the board on screen, is prepared in the frame.
 
+use super::background::{Job, Poll};
 use crate::view::BoardCache;
 use coppercraft_drc::Rat;
 use coppercraft_model::pcb;
-use std::sync::mpsc;
 
 /// The ratsnest kept by the shell: the board it is of, and its lines.
 pub(super) type Rats = Option<(pcb::Board, Vec<Rat>)>;
@@ -20,12 +20,14 @@ const HEAVY: usize = 60_000;
 pub(super) struct BoardOpen {
     heavy: usize,
     /// The key of the cache being built, and where it arrives.
-    job: Option<(u64, mpsc::Receiver<Built>)>,
+    job: Option<(u64, Job<Built>)>,
+    /// The board drawn last, by id, and the frame that drew it.
+    drawn: Option<(u64, u64)>,
 }
 
 impl Default for BoardOpen {
     fn default() -> Self {
-        Self { heavy: HEAVY, job: None }
+        Self { heavy: HEAVY, job: None, drawn: None }
     }
 }
 
@@ -49,49 +51,49 @@ impl BoardOpen {
     /// still being opened (draw [`notice`] instead of the board). `shown` is `board` as the canvas
     /// draws it, and `rats` the ratsnest to fill in with it when the ratsnest is shown.
     pub(super) fn ready(&mut self, cache: &mut BoardCache, rats: Option<&mut Rats>, ctx: &egui::Context, key: u64, board: &pcb::Board, shown: &pcb::Board) -> Option<bool> {
-        if cache.is_for(key) {
+        let ready = self.prepare(cache, rats, ctx, key, board, shown);
+        if ready.is_some() {
             self.job = None;
+            self.drawn = Some((board.id.0, ctx.cumulative_frame_nr()));
+        }
+        ready
+    }
+
+    fn prepare(&mut self, cache: &mut BoardCache, rats: Option<&mut Rats>, ctx: &egui::Context, key: u64, board: &pcb::Board, shown: &pcb::Board) -> Option<bool> {
+        if cache.fits(key, shown) {
             return Some(false);
         }
-        if let Some((_, rx)) = self.job.as_ref().filter(|j| j.0 == key) {
-            return match rx.try_recv() {
-                Ok((built, lines)) => {
+        if let Some((_, job)) = self.job.as_ref().filter(|j| j.0 == key) {
+            return match job.poll(ctx) {
+                Poll::Running => None,
+                Poll::Done((built, lines)) => {
                     *cache = built;
                     if let (Some(rats), Some(lines)) = (rats, lines) {
                         *rats = Some(lines);
                     }
-                    self.job = None;
                     Some(true)
                 }
-                Err(mpsc::TryRecvError::Empty) => None,
-                // The thread died: do the work here, where a failure is seen.
-                Err(mpsc::TryRecvError::Disconnected) => {
-                    self.job = None;
-                    Some(cache.update(key, shown))
-                }
+                // Do the work here, where a failure is seen.
+                Poll::Died => Some(cache.update(key, shown)),
             };
         }
-        // An edit to the board already on screen is redrawn in its own frame, never blanked.
-        if cache.shows(shown) || weight(shown) < self.heavy {
-            self.job = None;
+        // An edit to the board on screen is drawn in its own frame, never blanked.
+        let on_screen = self.drawn.is_some_and(|(id, frame)| id == board.id.0 && frame + 1 >= ctx.cumulative_frame_nr());
+        if on_screen || weight(shown) < self.heavy {
             return Some(cache.update(key, shown));
         }
-        let (tx, rx) = mpsc::channel();
-        let (drawn, whole, ctx) = (shown.clone(), rats.is_some().then(|| board.clone()), ctx.clone());
+        let (drawn, whole) = (shown.clone(), rats.is_some().then(|| board.clone()));
         let work = move || {
             // The ratsnest is one long sum on one core: work it out beside the cache.
             let (built, lines) = std::thread::scope(|scope| {
                 let lines = scope.spawn(|| whole.as_ref().map(coppercraft_drc::ratsnest));
                 (BoardCache::build(key, &drawn), lines.join().ok().flatten())
             });
-            let rats = whole.zip(lines);
-            // Nobody is listening if the board changed or closed meanwhile.
-            let _ = tx.send((built, rats));
-            ctx.request_repaint();
+            (built, whole.zip(lines))
         };
-        match std::thread::Builder::new().name("coppercraft-board-open".into()).spawn(work) {
-            Ok(_) => {
-                self.job = Some((key, rx));
+        match Job::start("board-open", work) {
+            Ok(job) => {
+                self.job = Some((key, job));
                 None
             }
             Err(_) => Some(cache.update(key, shown)),
@@ -128,6 +130,18 @@ mod tests {
         pcb::Board::clone(&s.project.boards[0])
     }
 
+    /// Ask for the board until it is there.
+    fn wait(open: &mut BoardOpen, cache: &mut BoardCache, rats: &mut Rats, ctx: &egui::Context, key: u64, b: &pcb::Board) -> bool {
+        let start = std::time::Instant::now();
+        loop {
+            if let Some(rebuilt) = open.ready(cache, Some(rats), ctx, key, b, b) {
+                return rebuilt;
+            }
+            assert!(start.elapsed().as_secs() < 30, "the board never opened");
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+    }
+
     #[test]
     fn a_heavy_board_opens_in_the_background_and_an_edit_to_it_does_not() {
         let (b, ctx) = (board(), egui::Context::default());
@@ -137,26 +151,39 @@ mod tests {
         assert_eq!(open.ready(&mut cache, Some(&mut rats), &ctx, 1, &b, &b), Some(true));
         assert!(!open.busy() && rats.is_none(), "the canvas works a light board's ratsnest out itself");
         // Made heavy, it is not ready at once, and the window keeps running until it is.
-        let (mut cache, mut open) = (BoardCache::default(), BoardOpen { heavy: 0, job: None });
+        let (mut cache, mut open) = (BoardCache::default(), BoardOpen { heavy: 0, ..Default::default() });
         assert_eq!(open.ready(&mut cache, Some(&mut rats), &ctx, 1, &b, &b), None);
-        assert!(open.busy() && !cache.is_for(1));
-        let start = std::time::Instant::now();
-        let ready = loop {
-            if let Some(ready) = open.ready(&mut cache, Some(&mut rats), &ctx, 1, &b, &b) {
-                break ready;
-            }
-            assert!(start.elapsed().as_secs() < 30, "the board never opened");
-            std::thread::sleep(std::time::Duration::from_millis(2));
-        };
-        assert!(ready && !open.busy() && cache.is_for(1));
+        assert!(open.busy());
+        assert!(wait(&mut open, &mut cache, &mut rats, &ctx, 1, &b) && !open.busy());
         assert_eq!(rats.as_ref().map(|r| (r.0 == b, r.1.len())), Some((true, coppercraft_drc::ratsnest(&b).len())));
-        assert_eq!(open.ready(&mut cache, None, &ctx, 1, &b, &b), Some(false));
-        // An edit (a new key for the board on screen) redraws in its own frame.
-        assert_eq!(open.ready(&mut cache, None, &ctx, 2, &b, &b), Some(true));
+        // An edit to the board on screen is drawn in its own frame.
+        let mut edited = b.clone();
+        edited.items.pop();
+        assert_eq!(open.ready(&mut cache, None, &ctx, 2, &edited, &edited), Some(true));
         // A result for a key that is no longer wanted is dropped and the board opened again.
-        let (mut cache, mut open) = (BoardCache::default(), BoardOpen { heavy: 0, job: None });
+        let (mut cache, mut open) = (BoardCache::default(), BoardOpen { heavy: 0, ..Default::default() });
         assert_eq!(open.ready(&mut cache, None, &ctx, 3, &b, &b), None);
         assert_eq!(open.ready(&mut cache, None, &ctx, 4, &b, &b), None);
         assert_eq!(open.job.as_ref().map(|j| j.0), Some(4));
+    }
+
+    #[test]
+    fn going_back_to_a_board_reuses_it_unless_it_changed_meanwhile() {
+        let (b, ctx) = (board(), egui::Context::default());
+        let (mut cache, mut rats, mut open): (BoardCache, Rats, _) = (Default::default(), None, BoardOpen { heavy: 0, ..Default::default() });
+        wait(&mut open, &mut cache, &mut rats, &ctx, 1, &b);
+        // Some frames on a sheet, which is edited: the project's edit count (the key) goes up.
+        for _ in 0..3 {
+            ctx.run_ui(egui::RawInput::default(), |_| {}).textures_delta.clear();
+        }
+        assert_eq!(open.ready(&mut cache, Some(&mut rats), &ctx, 2, &b, &b), Some(false), "the same board is not prepared again");
+        for _ in 0..3 {
+            ctx.run_ui(egui::RawInput::default(), |_| {}).textures_delta.clear();
+        }
+        // Update PCB from the sheet: the board is another one when it comes back.
+        let mut edited = b.clone();
+        edited.items.pop();
+        assert_eq!(open.ready(&mut cache, Some(&mut rats), &ctx, 3, &edited, &edited), None, "opened in the background");
+        assert!(wait(&mut open, &mut cache, &mut rats, &ctx, 3, &edited));
     }
 }
