@@ -136,6 +136,9 @@ impl PeSel {
     }
 }
 
+/// The rows read from a pin table and the symbol made of them, or why there is none.
+type PinSymbol = (Result<Vec<coppercraft_parts::pintable::PinRow>, String>, Result<sch::Symbol, String>);
+
 pub(in crate::shell) struct PeState {
     pub tool: PeTool,
     /// Points clicked so far by a line, rectangle or arc tool.
@@ -169,7 +172,7 @@ pub(in crate::shell) struct PeState {
     /// The pasted pin table of Symbol From Pins, while its window is open.
     pub pin_table: Option<String>,
     /// The pins and the symbol that text gives.
-    pin_symbol: Kept<String, (Result<Vec<coppercraft_parts::pintable::PinRow>, String>, Result<sch::Symbol, String>)>,
+    pin_symbol: Kept<String, PinSymbol>,
     /// The Component Pin Editor window is open.
     pub pin_editor: bool,
     /// The rows ticked in it, by unit and place in the unit, and the part they belong to.

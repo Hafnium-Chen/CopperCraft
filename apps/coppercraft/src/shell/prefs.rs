@@ -519,7 +519,7 @@ impl Shell {
         self.prefs_ui.draft.is_some() && self.prefs_ui.cap.is_some()
     }
 
-    fn prefs_apply(&mut self, p: Prefs) {
+    fn prefs_apply(&mut self, p: &Prefs) {
         if p.keymap != get().keymap || self.prefs_ui.map_dirty {
             let map = match self.prefs_ui.map.take() {
                 Some((pr, m)) if pr == p.keymap => m,
@@ -539,7 +539,7 @@ impl Shell {
         if let Err(e) = self.session.run("preferences.device_sheets", json!({"folders": p.device_sheets})) {
             self.messages.push(e.to_string());
         }
-        self.prefs_ui.error = store(&p).err();
+        self.prefs_ui.error = store(p).err();
     }
 
     pub(super) fn prefs_dialog(&mut self, ctx: &egui::Context) {
@@ -602,7 +602,7 @@ impl Shell {
         ok |= shown.enter;
         cancel |= shown.close;
         if ok || apply {
-            self.prefs_apply(p.clone());
+            self.prefs_apply(&p);
             solidcraft_theme::apply(ctx);
         }
         if !(cancel || (ok && self.prefs_ui.error.is_none())) {

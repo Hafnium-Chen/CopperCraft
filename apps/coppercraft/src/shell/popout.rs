@@ -220,7 +220,13 @@ mod tests {
     fn dialog(ctx: &Context, open: &mut bool, events: Vec<Event>) -> (Vec<(String, Rect)>, Vec<fake::Seen>) {
         fake::pass(ctx, events, |ui| {
             if *open {
-                dialog::window(ui.ctx(), "Rules", dialog::Size::Small).open(open).show(ui.ctx(), |ui| drop(ui.label("the rules")));
+                let popup = dialog::Popup { id: "rules", title: "Rules", subtitle: "", size: dialog::Size::Small };
+                let shown = popup.show(ui.ctx(), |ui, part| {
+                    if part == dialog::Part::Body {
+                        ui.label("the rules");
+                    }
+                });
+                *open = !shown.close;
             }
         })
     }
@@ -252,8 +258,8 @@ mod tests {
         assert_eq!(own[0].title, "Rules");
         let desktop = to + vec2(100.0, 50.0);
         assert!(own[0].rect.unwrap().expand(1.0).contains(desktop), "opens where it was let go: {:?}", own[0].rect);
-        // The button at its top right puts it back, in the middle.
-        let back = pos2(own[0].rect.unwrap().width() - 20.0, 18.0);
+        // The button beside its close button puts it back, in the middle.
+        let back = pos2(own[0].rect.unwrap().width() - 58.0, 22.0);
         set_busy(&ctx, true);
         for events in fake::click(back) {
             fake::send(events, false);
@@ -268,7 +274,7 @@ mod tests {
         }
         fake::send(vec![], false);
         assert!(open && dialog(&ctx, &mut open, vec![]).1.is_empty());
-        assert!((opened(&ctx).center().x - fake::MAIN.center().x).abs() < 40.0);
+        assert!((opened(&ctx).center() - title).length() < 2.0);
     }
 
     #[test]
@@ -276,8 +282,8 @@ mod tests {
         let ctx = fake::context();
         let mut open = true;
         opened(&ctx);
-        let bar = ctx.read_response(Id::unique("Rules").with("__title_click")).expect("the title bar").rect;
-        for events in fake::click(bar.right_center() - vec2(14.0, 0.0)) {
+        let out = ctx.read_response(Id::unique(("popup", "rules")).with("popout")).expect("the button").rect;
+        for events in fake::click(out.center()) {
             dialog(&ctx, &mut open, events);
         }
         assert!(open && dialog(&ctx, &mut open, vec![]).1.len() == 1);

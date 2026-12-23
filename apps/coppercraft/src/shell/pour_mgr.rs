@@ -134,7 +134,7 @@ impl Shell {
         let poured = rows.iter().filter(|r| r.state != "shelved").count();
         let mut st = std::mem::take(&mut self.align.pours);
         st.checked.retain(|id| rows.iter().any(|r| r.id == *id));
-        let (mut close, mut act, mut mv): (bool, Option<&str>, Option<(usize, usize)>) = (false, None, None);
+        let (mut close, mut act, mut mv): (bool, Option<&'static str>, Option<(usize, usize)>) = (false, None, None);
         let shown = Popup { id: "pour_manager", title: "Polygon Pour Manager", subtitle: "", size: Size::Large }.show(ctx, |ui, part| match part {
             Part::Body => {
                 if rows.is_empty() {
@@ -218,21 +218,7 @@ impl Shell {
                 }
                 ui.separator();
                 let (on, off) = rows.iter().filter(|r| st.checked.contains(&r.id)).fold((0, 0), |(a, b), r| if r.state == "shelved" { (a, b + 1) } else { (a + 1, b) });
-                ui.horizontal_wrapped(|ui| {
-                    for (label, what, enabled) in [
-                        ("Move Up", "up", on == 1 && off == 0),
-                        ("Move Down", "down", on == 1 && off == 0),
-                        ("Repour Selected", "repour", on > 0),
-                        ("Repour All", "repour_all", poured > 0),
-                        ("Shelve Selected", "shelve", on > 0),
-                        ("Unshelve Selected", "restore", off > 0),
-                        ("Select on Board", "select", on > 0),
-                    ] {
-                        if ui.add_enabled(enabled, egui::Button::new(label)).clicked() {
-                            act = Some(what);
-                        }
-                    }
-                });
+                act = pour_actions(ui, on, off, poured);
             }
             Part::Buttons => {
                 close = button(ui, "Close").clicked();
@@ -253,6 +239,27 @@ impl Shell {
             self.pour_act(board, a);
         }
     }
+}
+
+/// The buttons under the list, for `on` ticked pours, `off` ticked shelved ones and `poured` in all; the one pressed.
+fn pour_actions(ui: &mut egui::Ui, on: usize, off: usize, poured: usize) -> Option<&'static str> {
+    let mut act = None;
+    ui.horizontal_wrapped(|ui| {
+        for (label, what, enabled) in [
+            ("Move Up", "up", on == 1 && off == 0),
+            ("Move Down", "down", on == 1 && off == 0),
+            ("Repour Selected", "repour", on > 0),
+            ("Repour All", "repour_all", poured > 0),
+            ("Shelve Selected", "shelve", on > 0),
+            ("Unshelve Selected", "restore", off > 0),
+            ("Select on Board", "select", on > 0),
+        ] {
+            if ui.add_enabled(enabled, egui::Button::new(label)).clicked() {
+                act = Some(what);
+            }
+        }
+    });
+    act
 }
 
 #[cfg(test)]
