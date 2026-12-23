@@ -6,21 +6,24 @@ use coppercraft_model::pcb::{Board, RuleKind};
 use serde_json::{Value, json};
 
 /// A library table that lists our library. `existing` is the table already in the folder: its
-/// other libraries are kept, and an entry of ours from an earlier export is replaced. The flag
-/// says that `existing` was not a table of this kind, so nothing of it could be kept.
-pub fn lib_table(kind: &str, nick: &str, uri: &str, existing: Option<&str>) -> (String, bool) {
+/// other libraries are kept, and an entry of ours from an earlier export is replaced. The second
+/// value says what of `existing` could not be kept.
+pub fn lib_table(kind: &str, nick: &str, uri: &str, existing: Option<&str>) -> (String, Option<String>) {
     use crate::sexpr::{Node, node, parse};
     let uri = format!("${{KIPRJMOD}}/{uri}");
     let fresh = format!("({kind}\n\t(version 7)\n\t(lib (name \"{nick}\")(type \"KiCad\")(uri \"{uri}\")(options \"\")(descr \"CopperCraft export\"))\n)\n");
-    let Some(text) = existing.filter(|t| !t.trim().is_empty()) else { return (fresh, false) };
+    let Some(text) = existing.filter(|t| !t.trim().is_empty()) else { return (fresh, None) };
     match parse(text) {
         Ok(Node::List(mut v)) if v.first().and_then(Node::text) == Some(kind) => {
-            v.retain(|c| !(c.head() == Some("lib") && c.find("name").and_then(|n| n.arg(0)) == Some(nick)));
+            let arg = |c: &Node, k: &str| c.find(k).and_then(|n| n.arg(0)).unwrap_or("").to_string();
+            let ours = |c: &Node| c.head() == Some("lib") && arg(c, "name") == nick;
+            let other = v.iter().filter(|c| ours(c)).map(|c| arg(c, "uri")).find(|u| *u != uri);
+            v.retain(|c| !ours(c));
             let lib = |k: &str, val: &str| node(k).str(val);
             v.push(node("lib").child(lib("name", nick)).child(lib("type", "KiCad")).child(lib("uri", &uri)).child(lib("options", "")).child(lib("descr", "CopperCraft export")));
-            (Node::List(v).to_text(), false)
+            (Node::List(v).to_text(), other.map(|u| format!("listed a library {nick} at {u}, which this export replaced with its own: add that library again under another name")))
         }
-        _ => (fresh, true),
+        _ => (fresh, Some("could not be read as a KiCad library table and was replaced: add its libraries again".into())),
     }
 }
 

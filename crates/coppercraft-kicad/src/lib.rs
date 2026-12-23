@@ -168,13 +168,14 @@ pub fn write_project(project: &Project, dir: &Path, name: &str) -> Result<Files,
     files.warnings.extend(pictures_left_out(project));
 
     // Boards.
-    let board_stem = |bi: usize| match &project.boards[bi].name {
-        _ if bi == 0 => stem.clone(),
-        n if n.is_empty() => format!("{stem}_board{}", bi + 1),
-        n => format!("{stem}_{}", sanitize(n)),
-    };
+    let mut stems = Unique::default();
+    let board_stems: Vec<String> = project.boards.iter().enumerate().map(|(bi, b)| match &b.name {
+        _ if bi == 0 => stems.take(&stem),
+        n if n.is_empty() => stems.take(&format!("{stem}_board{}", bi + 1)),
+        n => stems.take(&format!("{stem}_{}", sanitize(n))),
+    }).collect();
     for (bi, b) in project.boards.iter().enumerate() {
-        let file = format!("{}.kicad_pcb", board_stem(bi));
+        let file = format!("{}.kicad_pcb", board_stems[bi]);
         let lib_name = |c: &coppercraft_model::pcb::Component| {
             fp_by_key.get(&fp_key(&c.footprint)).cloned().unwrap_or_else(|| sanitize(&c.footprint.name))
         };
@@ -194,15 +195,15 @@ pub fn write_project(project: &Project, dir: &Path, name: &str) -> Result<Files,
     for (path, kind, nick, lib) in [(&files.sym_lib_table, "sym_lib_table", &nick, format!("{stem}.kicad_sym")), (&files.fp_lib_table, "fp_lib_table", &fp_nick, format!("{stem}.pretty"))] {
         // A KiCad project already in the folder keeps the libraries its table lists.
         let (text, lost) = pro::lib_table(kind, nick, &lib, std::fs::read_to_string(path).ok().as_deref());
-        if lost {
-            files.warnings.push(format!("{} in the folder could not be read as a KiCad library table and was replaced: add its libraries again in KiCad (Preferences > Manage Symbol or Footprint Libraries)", path.file_name().unwrap_or_default().to_string_lossy()));
+        if let Some(lost) = lost {
+            files.warnings.push(format!("{} in the folder {lost} in KiCad (Preferences > Manage Symbol or Footprint Libraries)", path.file_name().unwrap_or_default().to_string_lossy()));
         }
         write(path, &text)?;
     }
 
     // Rules, and for each further board a project of its own to carry its classes and rules.
     for (bi, b) in project.boards.iter().enumerate() {
-        let (bstem, d) = (board_stem(bi), dru::build(b));
+        let (bstem, d) = (&board_stems[bi], dru::build(b));
         let rules = (d.text.lines().count() > 1).then(|| dir.join(format!("{bstem}.kicad_dru")));
         if let Some(p) = &rules {
             write(p, &d.text)?;

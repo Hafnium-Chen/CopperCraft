@@ -499,13 +499,14 @@ fn frame_pt(p: Point) -> (f64, f64) {
     (mm(p.x), -mm(p.y))
 }
 
-/// A rule area over `outline` (board points) on `layer`, or on the other side when `flip`.
-fn keepout_zone(lm: &LayerMap, layer: Layer, flip: bool, outline: &[Point], copper_only: bool, seed: &str) -> Node {
+/// A rule area over `outline` (board points) on `layer`, or on the other side when `flip`: `pour_only`
+/// keeps out pours and nothing else (a polygon cutout), as the rules here do.
+fn keepout_zone(lm: &LayerMap, layer: Layer, flip: bool, outline: &[Point], pour_only: bool, seed: &str) -> Node {
     let o: Vec<_> = outline.iter().map(|&p| frame_pt(p)).collect();
     let (l, layers_all) = (lm.name(layer, flip), !layer.is_copper() || layer == Layer::MultiLayer);
     let allow = |a: &str, v: &str| node(a).atom(v);
-    let (tracks, vias, pads, pour, fps) = if copper_only {
-        ("not_allowed", "allowed", "allowed", "not_allowed", "allowed")
+    let (tracks, vias, pads, pour, fps) = if pour_only {
+        ("allowed", "allowed", "allowed", "not_allowed", "allowed")
     } else {
         ("not_allowed", "not_allowed", "not_allowed", "not_allowed", "not_allowed")
     };
