@@ -72,7 +72,7 @@
   {"command": "pcb.designators.tidy", "params": {"board": 0}},
   {"command": "pcb.drc", "params": {"board": 0}},
   {"command": "design.check", "params": {"board": 0}},
-  {"command": "project.save", "params": {"path": "usb-4layer/usb-4layer.ccprj"}},
+  {"command": "project.save", "params": {"path": "usb-4layer/usb-4layer.ccprj", "overwrite": true}},
   {"command": "project.add_template", "params": {"kind": "outjob", "name": "JLCPCB"}},
   {"command": "outjob.run", "params": {"board": 0, "dir": "Project Outputs", "job": "JLCPCB.ccoutjob"}}
 ]

@@ -44,7 +44,7 @@ fn sch_pin(s: &Session, r: &str) -> Result<(usize, Point)> {
     Err(Error::Refused(format!("no schematic pin {r}{}", name_hint(&s.project, des, num))))
 }
 
-cmd!(LIB_SEARCH, "library.search", "Search Parts", "Search the parts library by words in the id, MPN, description or parameters, best match first (every word must match; a misspelt word like resitor still finds the part). Narrow it with `package` (a word of the footprint name: 0603, SOIC), `category` (Resistor, Capacitor, Inductor, Diode, Transistor, IC, Crystal, Connector, Switch...), `trust` (verified, reference-checked or unverified), `has_mpn` and `params` ({\"Tolerance\": \"1%\"}). Gives at most `limit` parts (default 25) as `{id, mpn, manufacturer, description, category, package, trust, pins (a count), params, source, duplicate_mpn}`; `pins: true` adds the pin list. `duplicate_mpn` is true when another part with a different id has the same MPN.", edits: false,
+cmd!(LIB_SEARCH, "library.search", "Search Parts", "Search the parts library by words in the id, MPN, description or parameters, best match first (every word must match; a misspelt word like resitor still finds the part). Narrow it with `package` (a word of the footprint name: 0603, SOIC), `category` (Resistor, Capacitor, Inductor, Diode, Transistor, IC, Crystal, Connector, Switch...), `trust` (verified, reference-checked or unverified), `has_mpn` and `params` ({\"Tolerance\": \"1%\"}). Gives at most `limit` parts (default 25) as `{id, mpn, manufacturer, description, category, package, trust, pins (a count), params, source, duplicate_mpn}`; `pins: true` adds the pin list. `duplicate_mpn` is true when another part with a different id has the same MPN.", edits: false, effect: Reads,
     example: json!({"query": "0603 res", "category": "Resistor", "has_mpn": true, "limit": 10}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -229,7 +229,7 @@ cmd!(SCH_PART_SWITCH, "sch.part.switch", "Switch Part", "Show another unit of a 
         Ok(out)
     });
 
-cmd!(INSPECT_PINS, "inspect.pins", "Pins", "The wire-end points of a component's schematic pins.", edits: false,
+cmd!(INSPECT_PINS, "inspect.pins", "Pins", "The wire-end points of a component's schematic pins.", edits: false, effect: Reads,
     example: json!({"designator": "R1"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -277,7 +277,7 @@ cmd!(SCH_CONNECT, "sch.connect", "Connect", "Wire one pin (\"R1.2\") to another 
         push_sch(s, sheet, sch::Kind::Wire { points, style: Default::default() })
     });
 
-cmd!(DESIGN_NETLIST, "design.netlist", "Netlist", "The schematic's nets and the pins on each.", edits: false,
+cmd!(DESIGN_NETLIST, "design.netlist", "Netlist", "The schematic's nets and the pins on each.", edits: false, effect: Reads,
     example: json!({}),
     run: |s, _| Ok(serde_json::to_value(coppercraft_connect::netlist(&s.project)).expect("netlists serialize")));
 
@@ -312,7 +312,7 @@ pub(super) fn follow_params(sheet: &[Param], board: &mut Vec<Param>) -> usize {
     changed
 }
 
-cmd!(PCB_UPDATE, "pcb.update_from_schematic", "Update PCB Document", "Bring the board in line with the schematic: give parts replaced with sch.component.replace their new footprint where they stand (`swapped_footprints`), add missing footprints (packed in rows to the right of the board, one block per sheet), remove ones no longer in the schematic, and set every pad's net. When all of a net's pads go to one other net (a renamed net), its tracks, vias and pours go too (`copper_moved`), and so do the board's own net classes, differential pairs and InNet rule scopes that name it (`constraints_renamed`); what it cannot place, when pads split between nets or join a net in use, is named in `warnings`, and so are classes, pairs and rules that miss another net after a rename: the old name when other parts are on it, or a new channel's, and so are placed parts whose footprint is not the schematic's, and symbol pins with no pad of the same number on the board, which stay unconnected. A sheet that several sheet symbols open, or a `Repeat(Name, First, Last)` symbol repeats, gives one set of parts for each use, called R1.1, R1.2 and so on; `renamed` lists parts that changed name when a sheet symbol was added or removed (they keep their place). Parts with no footprint (symbol-only) are not added and are listed in `no_footprint`, and `no_footprint_fix` says how to choose one; one that is on the board already is kept, with a warning.", edits: true,
+cmd!(PCB_UPDATE, "pcb.update_from_schematic", "Update PCB Document", "Bring the board in line with the schematic: give parts replaced with sch.component.replace their new footprint where they stand (`swapped_footprints`), add missing footprints (packed in rows to the right of the board, one block per sheet), remove ones no longer in the schematic, and set every pad's net. A part renamed, re-annotated or swapped with another on the schematic keeps its footprint, place, side, lock and routing and takes the new name (`renamed`). Refused, naming both, while two parts have one designator. When all of a net's pads go to one other net (a renamed net), its tracks, vias and pours go too (`copper_moved`), and so do the board's own net classes, differential pairs and InNet rule scopes that name it (`constraints_renamed`); what it cannot place, when pads split between nets or join a net in use, is named in `warnings`, and so are classes, pairs and rules that miss another net after a rename: the old name when other parts are on it, or a new channel's, and so are placed parts whose footprint is not the schematic's, and symbol pins with no pad of the same number on the board, which stay unconnected. A sheet that several sheet symbols open, or a `Repeat(Name, First, Last)` symbol repeats, gives one set of parts for each use, called R1.1, R1.2 and so on; parts that change name when a sheet symbol is added or removed are in `renamed` too. Parts with no footprint (symbol-only) are not added and are listed in `no_footprint`, and `no_footprint_fix` says how to choose one; one that is on the board already is kept, with a warning.", edits: true,
     example: json!({"board": 0}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -322,11 +322,10 @@ cmd!(PCB_UPDATE, "pcb.update_from_schematic", "Update PCB Document", "Bring the 
         if !unannotated.is_empty() {
             return Err(Error::Refused(format!("annotate first: {} not numbered", unannotated.join(", "))));
         }
-        // Parts replaced on the schematic (sch.component.replace) take their new footprint where they stand.
-        let swapped = super::replace::swap_footprints(s, a.board)?;
         // One of each part for each channel its sheet is used in, in sheet then designator order.
         let design = coppercraft_connect::channels::expand(&s.project);
         super::channels::sound(&design)?;
+        super::channels::distinct(&design)?;
         let netlist = coppercraft_connect::netlist_of(&design);
         let blankets = super::blanket::plan_blankets(&design.project, &netlist);
         let wants = super::channels::wanted(&design);
@@ -356,15 +355,22 @@ cmd!(PCB_UPDATE, "pcb.update_from_schematic", "Update PCB Document", "Bring the 
         let ids: Vec<coppercraft_model::Id> = wanted.iter().map(|_| s.project.new_id()).collect();
         let sheet_ids = super::channels::sheet_ids(&s.project);
         let b = board_mut(s, a.board)?;
-        let (renames, gone) = super::channels::follow(b, &wants);
+        let (renames, gone) = super::channels::follow(b, &wants, &keys);
         super::channels::known(b, &wants, &gone, &sheet_ids)?;
-        let pads_were = super::netedit::pad_nets(b);
+        let mut pads_were = super::netedit::pad_nets(b);
         let mut removed = vec![];
         b.components.retain(|c| {
             let keep = !gone.contains(&c.id) && wanted.iter().any(|w| w.designator == c.designator);
             if !keep { removed.push(c.designator.clone()) }
             keep
         });
+        // Parts replaced on the schematic (sch.component.replace) take their new footprint where
+        // they stand, now that each part on the board has its name on the sheet.
+        let swapped = super::replace::swap_footprints(s, a.board)?;
+        let b = board_mut(s, a.board)?;
+        if !swapped.is_empty() {
+            super::netedit::repad(b, &mut pads_were);
+        }
         // Only a part not yet on the board needs a footprint, and so its STEP model read and embedded.
         let missing: Vec<bool> = wanted.iter().map(|w| !b.components.iter().any(|k| k.designator == w.designator)).collect();
         let footprints: Vec<Option<pcb::Footprint>> = parts.iter().zip(missing).map(|(part, missing)| (missing && !part.symbol_only()).then(|| {
@@ -562,7 +568,7 @@ pub(crate) fn board_pad(b: &pcb::Board, r: &str) -> Result<(Point, pcb::Layer, O
     Ok((c.placement.apply(pad.at), layer, pad.net))
 }
 
-cmd!(EXPORT_GERBERS, "export.gerbers", "Gerber Files", "Write Gerber X2 layers, Excellon drill files and a job file for a board into `dir`. A relative `dir` is taken from the project's folder (or the working folder when unsaved). Every mechanical layer with objects on it gets its own file, but for the assembly (13), board-edge (14) and courtyard (15, 16) layers a fab does not build (16 is written when the board has its own objects on it, not only bottom-side parts' courtyards); `mechanical` lists the layer numbers to plot instead (`[]` for none). Blind and buried vias are not in the PTH file: each pair of layers they join has its own plated drill file (`<board>-L1-L2.drl`); tell the fab, as not every process offers them. Coordinates are relative to the board's user origin (Edit > Origin > Set); `absolute: true` writes them from the board's absolute zero. Refused while a polygon pour is out of date (repour first).", edits: false,
+cmd!(EXPORT_GERBERS, "export.gerbers", "Gerber Files", "Write Gerber X2 layers, Excellon drill files and a job file for a board into `dir`. A relative `dir` is taken from the project's folder (or the working folder when unsaved). Every mechanical layer with objects on it gets its own file, but for the assembly (13), board-edge (14) and courtyard (15, 16) layers a fab does not build (16 is written when the board has its own objects on it, not only bottom-side parts' courtyards); `mechanical` lists the layer numbers to plot instead (`[]` for none). Blind and buried vias are not in the PTH file: each pair of layers they join has its own plated drill file (`<board>-L1-L2.drl`); tell the fab, as not every process offers them. Coordinates are relative to the board's user origin (Edit > Origin > Set); `absolute: true` writes them from the board's absolute zero. Refused while a polygon pour is out of date (repour first).", edits: false, effect: Files,
     example: json!({"board": 0, "dir": "gerbers"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -633,7 +639,7 @@ pub(crate) fn drc(p: &coppercraft_model::Project, b: &coppercraft_model::pcb::Bo
     found
 }
 
-cmd!(PCB_DRC, "pcb.drc", "Design Rule Check", "Check a board for clearance, shorts, width, hole, annular ring, board edge clearance, component clearance (courtyards, and the 3D bodies against each other and the board edge) and unrouted nets. `count` and `errors` are always the true totals and `kinds` counts each kind. Only `limit` violations are listed (default: the board's Board Options, 500; 0 lists all): then `capped` is true, `shown` says how many are listed and `message` says so. Returns the violations, among them one `pour_out_of_date` warning per pour whose fill no longer matches the copper around it (DRC never repours; `stale_pours` lists their ids for pcb.pour.repour).", edits: false,
+cmd!(PCB_DRC, "pcb.drc", "Design Rule Check", "Check a board for clearance, shorts, width, hole, annular ring, board edge clearance, component clearance (courtyards, and the 3D bodies against each other and the board edge) and unrouted nets. `count` and `errors` are always the true totals and `kinds` counts each kind. Only `limit` violations are listed (default: the board's Board Options, 500; 0 lists all): then `capped` is true, `shown` says how many are listed and `message` says so. Returns the violations, among them one `pour_out_of_date` warning per pour whose fill no longer matches the copper around it (DRC never repours; `stale_pours` lists their ids for pcb.pour.repour).", edits: false, effect: Reads,
     example: json!({"board": 0}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -676,7 +682,7 @@ cmd!(PCB_DRC, "pcb.drc", "Design Rule Check", "Check a board for clearance, shor
         Ok(out)
     });
 
-cmd!(OUTJOB_RUN, "outjob.run", "Run Output Job", "Run an Output Job (`job`: a .ccoutjob or Altium .OutJob file; default: Gerbers, drill, job file, readme and fab drawing PDF zipped; BOM, pick-and-place and assembly drawing PDF; schematic PDF) for a board into `dir` (default: the project's Project Outputs folder). `only` runs one container or output by name. A relative path is taken from the project's folder.", edits: false,
+cmd!(OUTJOB_RUN, "outjob.run", "Run Output Job", "Run an Output Job (`job`: a .ccoutjob or Altium .OutJob file; default: Gerbers, drill, job file, readme and fab drawing PDF zipped; BOM, pick-and-place and assembly drawing PDF; schematic PDF) for a board into `dir` (default: the project's Project Outputs folder). `only` runs one container or output by name. A relative path is taken from the project's folder.", edits: false, effect: Files,
     example: json!({"board": 0}),
     run: |s, v| {
         #[derive(Deserialize)]

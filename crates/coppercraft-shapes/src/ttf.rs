@@ -453,6 +453,34 @@ pub fn frame_lines(f: &coppercraft_model::sch::TextFrame, width: Coord) -> Vec<S
     }
 }
 
+/// How [`placed`] sets a text: the turn, and for each line its letters and where the lower left
+/// corner of its cell goes before the turn.
+struct Setting<'a> {
+    sin: f64,
+    cos: f64,
+    lines: Vec<(&'a str, f64, f64)>,
+}
+
+impl Setting<'_> {
+    fn turn(&self, x: f64, y: f64) -> Point {
+        pt((x * self.cos - y * self.sin).round() as Coord, (x * self.sin + y * self.cos).round() as Coord)
+    }
+}
+
+fn setting<'a>(text: &'a str, family: &str, bold: bool, italic: bool, height: Coord, angle: f64, anchor: (f64, f64)) -> Setting<'a> {
+    let a = angle.rem_euclid(360.0);
+    let (angle, anchor) = if a > 90.0 && a <= 270.0 { (angle - 180.0, (1.0 - anchor.0, 1.0 - anchor.1)) } else { (angle, anchor) };
+    let m = metrics(&face(family, bold, italic));
+    let s = height as f64 / (m.ascender - m.descender).max(1.0);
+    let (base, cap) = (-m.descender * s, m.cap * s);
+    let (sin, cos) = angle.to_radians().sin_cos();
+    let line = |(k, line): (usize, &'a str)| {
+        let w = advance_styled(line, family, bold, italic, height) as f64;
+        (line, -anchor.0 * w, -(base + anchor.1 * cap) - k as f64 * height as f64)
+    };
+    Setting { sin, cos, lines: text.lines().enumerate().map(line).collect() }
+}
+
 /// Outlines of `text` set as schematic text is: `height` the cell, `anchor` the fraction of the
 /// advance width and of the capital height that sits on `at` ((0, 0) the left end of the
 /// baseline, (0.5, 0.5) the middle of the capitals), turned `angle` degrees counter-clockwise,
@@ -460,23 +488,41 @@ pub fn frame_lines(f: &coppercraft_model::sch::TextFrame, width: Coord) -> Vec<S
 /// stack one cell below the first.
 #[allow(clippy::too_many_arguments)]
 pub fn placed(text: &str, family: &str, bold: bool, italic: bool, height: Coord, at: Point, angle: f64, anchor: (f64, f64)) -> Vec<Polygon> {
-    let a = angle.rem_euclid(360.0);
-    let (angle, anchor) = if a > 90.0 && a <= 270.0 { (angle - 180.0, (1.0 - anchor.0, 1.0 - anchor.1)) } else { (angle, anchor) };
-    let m = metrics(&face(family, bold, italic));
-    let s = height as f64 / (m.ascender - m.descender).max(1.0);
-    let (base, cap) = (-m.descender * s, m.cap * s);
-    let (sin, cos) = angle.to_radians().sin_cos();
+    let set = setting(text, family, bold, italic, height, angle, anchor);
     let mut out = Vec::new();
-    for (k, line) in text.lines().enumerate() {
-        let w = advance_styled(line, family, bold, italic, height) as f64;
-        let (dx, dy) = (-anchor.0 * w, -(base + anchor.1 * cap) - k as f64 * height as f64);
-        let at = |p: &Point| {
-            let (x, y) = (p.x as f64 + dx, p.y as f64 + dy);
-            at + pt((x * cos - y * sin).round() as Coord, (x * sin + y * cos).round() as Coord)
-        };
+    for &(line, dx, dy) in &set.lines {
+        let at = |p: &Point| at + set.turn(p.x as f64 + dx, p.y as f64 + dy);
         out.extend(outlines(line, family, bold, italic, height, false).iter().map(|p| Polygon { outline: p.outline.iter().map(at).collect(), holes: p.holes.iter().map(|h| h.iter().map(at).collect()).collect() }));
     }
     out
+}
+
+/// The cell height of a [`letter`].
+pub const LETTER_CELL: Coord = 10_000_000;
+
+/// One letter's outline, as [`outlines`] gives it at [`LETTER_CELL`]: what [`placed_letters`]
+/// moves into place.
+pub fn letter(c: char, family: &str, bold: bool, italic: bool) -> Vec<Polygon> {
+    outlines(c.encode_utf8(&mut [0; 4]), family, bold, italic, LETTER_CELL, false)
+}
+
+/// [`placed`] at the origin, one letter at a time, for a canvas that keeps each letter's
+/// triangles: `each` gets a letter and the map from a point of its [`letter`] to its place in the
+/// text. Letters are not merged with their neighbours, so setting a text is only arithmetic.
+#[allow(clippy::too_many_arguments)]
+pub fn placed_letters(text: &str, family: &str, bold: bool, italic: bool, height: Coord, angle: f64, anchor: (f64, f64), mut each: impl FnMut(char, &dyn Fn(Point) -> Point)) {
+    let set = setting(text, family, bold, italic, height, angle, anchor);
+    let f = face(family, bold, italic);
+    let m = metrics(&f);
+    let s = height as f64 / (m.ascender - m.descender).max(1.0);
+    let k = height as f64 / LETTER_CELL as f64;
+    for &(line, dx, dy) in &set.lines {
+        let mut x0 = 0.0;
+        for c in line.chars().filter(|c| *c != '\r') {
+            each(c, &|p| set.turn(p.x as f64 * k + x0 * s + dx, p.y as f64 * k + dy));
+            x0 += glyph(&f, c).advance;
+        }
+    }
 }
 
 #[cfg(test)]
@@ -635,6 +681,26 @@ mod tests {
         assert!(v.height() > v.width() && v.min.y >= at.y - 5_000 && v.max.x <= at.x + 5_000, "{v:?}");
         // Arial's metrics: a 10 point line of capitals is as wide in Liberation Sans as in Arial.
         assert!((advance("HELLO", "Liberation Sans", false, 1_117_000) - 3_279_000).abs() < 30_000, "{}", advance("HELLO", "Liberation Sans", false, 1_117_000));
+    }
+
+    /// The canvas sets a text from letters it has already triangulated: they land where the
+    /// merged outline of the whole text does.
+    #[test]
+    fn letters_set_one_at_a_time_land_where_the_whole_text_does() {
+        for (family, bold, italic) in [("Liberation Sans", true, false), ("JetBrains Mono", false, true), ("Times New Roman", false, true)] {
+            for (angle, anchor) in [(0.0, (0.0, 0.0)), (37.5, (0.5, 0.5)), (90.0, (1.0, 1.0)), (200.0, (0.0, 1.0))] {
+                let (text, height) = ("Rg 4k7\nVCC_3V3", 1_270_001);
+                let whole: coppercraft_geom::Rect = placed(text, family, bold, italic, height, pt(0, 0), angle, anchor).iter().flat_map(|p| p.outline.clone()).collect();
+                let (mut pts, mut letters) = (vec![], 0);
+                placed_letters(text, family, bold, italic, height, angle, anchor, |c, to| {
+                    letters += 1;
+                    pts.extend(letter(c, family, bold, italic).iter().flat_map(|p| p.outline.iter().map(|&q| to(q)).collect::<Vec<_>>()));
+                });
+                let set: coppercraft_geom::Rect = pts.into_iter().collect();
+                let near = |a: Point, b: Point| (a.x - b.x).abs() <= 2 && (a.y - b.y).abs() <= 2;
+                assert!(letters == 13 && near(whole.min, set.min) && near(whole.max, set.max), "{family} at {angle}: {whole:?} {set:?}");
+            }
+        }
     }
 
     /// The canvas keeps one outline per string at the origin and moves it to each copy.

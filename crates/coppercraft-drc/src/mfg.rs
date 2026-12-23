@@ -84,9 +84,9 @@ impl Ctx<'_> {
     }
 
     /// The silk and solder mask shapes of both sides, as the Gerbers draw them: pad openings
-    /// grow by the pad's mask expansion (else the board's SolderMaskExpansion), vias are tented.
+    /// grow by the pad's mask expansion (else its SolderMaskExpansion rule's), vias are tented.
     fn outer(&self, board: &Board) -> Outer {
-        let expansion = coppercraft_model::rules::board_wide(&board.rules, &RuleKind::SolderMaskExpansion).and_then(|r| r.length("EXPANSION")).map_or(MASK_EXPANSION, |l| l.0);
+        let expansions = coppercraft_model::expansion::Expansions::of(board);
         let mut out = Outer::default();
         let mut groups = 1;
         let mut visit = |cx: &Self, item: &Item, xf: Place, comp: Option<&Component>, outline: usize| {
@@ -105,7 +105,7 @@ impl Ctx<'_> {
                         Layer::MultiLayer => vec![0, 1],
                         l => cx.copper.targets(l, xf.mirror()).into_iter().filter_map(|q| cx.copper.side(q)).collect(),
                     };
-                    let e = p.expansion.mask.unwrap_or(expansion);
+                    let e = expansions.of_pad(item, comp).mask.unwrap_or(MASK_EXPANSION);
                     let size = p.size + pt(2 * e, 2 * e);
                     let Some(g) = pad_geo(xf.p(p.at), xf.angle(p.angle), p.shape, size) else { return };
                     let info = cx.info(item, xf, comp);
@@ -383,7 +383,7 @@ impl Ctx<'_> {
     fn heights(&mut self, board: &Board) {
         for c in &board.components {
             let Some(h) = c.footprint.bodies.iter().map(|b| b.height.max(b.standoff)).max().filter(|h| *h > 0) else { continue };
-            let info = Info { kind: ObjectKind::Component, net: None, classes: vec![], component: Some(c.designator.clone()), footprint: Some(c.footprint.name.clone()), layer: Some(if c.placement.mirror { "Bottom Layer" } else { "Top Layer" }.into()), polygon: None, name: None, hole: None };
+            let info = Info::part(board, c);
             let Some(rule) = applicable(self.rules, &RuleKind::Height, &info, None) else { continue };
             let RuleValues::Height(v) = rule.values() else { continue };
             let (msg, limit) = if let Some(m) = v.max.map(|l| l.0).filter(|m| h > *m) {
@@ -417,7 +417,7 @@ mod tests {
     fn pad(name: &str, at: Point, size: Coord, hole: Option<Coord>) -> Item {
         let hole = hole.map(|d| Hole { diameter: d, slot: None, plated: true });
         let layer = if hole.is_some() { Layer::MultiLayer } else { Layer::Copper(0) };
-        item(1, None, pcb::Kind::Pad(Pad { name: name.into(), at, angle: 0.0, layer, shape: PadShape::Rect, size: pt(size, size), bottom: None, expansion: Default::default(), hole, net: None }))
+        item(1, None, pcb::Kind::Pad(Pad { name: name.into(), at, angle: 0.0, layer, shape: PadShape::Rect, size: pt(size, size), bottom: None, mid: None, expansion: Default::default(), hole, net: None }))
     }
 
     fn silk(id: u64, a: Point, b: Point) -> Item {
@@ -462,6 +462,24 @@ mod tests {
         assert!(v[0].message.contains("0.200 mm apart"), "{}", v[0].message);
         b.components[1].placement.at = pt(mm(0.45), 0);
         assert!(kinds(&b).is_empty());
+    }
+
+    #[test]
+    fn a_scoped_mask_expansion_rule_sets_the_openings_of_its_pads() {
+        // 0.3 mm pads at 0.8 mm pitch: a 0.4 mm web at the default 0.05 mm expansion.
+        let mut b = Board::default();
+        b.components.push(part("U1", pt(0, 0), vec![pad("1", pt(0, 0), mm(0.3), None), pad("2", pt(mm(0.8), 0), mm(0.3), None)]).into());
+        b.rules.push(rule(RuleKind::MinimumSolderMaskSliver, "MINSOLDERMASKWIDTH", mm(0.254)));
+        assert!(kinds(&b).is_empty());
+        // A rule for U1's pads opens them 0.15 mm a side: a 0.2 mm web. One for another part does not.
+        let mut wide = rule(RuleKind::SolderMaskExpansion, "EXPANSION", mm(0.15));
+        wide.set_scope1("InComponent('U2')");
+        b.rules.push(wide);
+        assert!(kinds(&b).is_empty());
+        b.rules[1].set_scope1("InComponent('U1')");
+        let v = check(&b);
+        assert_eq!(v.iter().map(|v| v.kind).collect::<Vec<_>>(), vec![Kind::MaskSliver]);
+        assert!(v[0].message.contains("is 0.200 mm wide"), "{}", v[0].message);
     }
 
     #[test]

@@ -30,6 +30,7 @@ use coppercraft_model::{Origin, Project, Shared};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+mod classes;
 mod nets;
 mod new;
 mod sch;
@@ -189,8 +190,11 @@ pub fn render(project: &Project, source: &Path) -> Result<Rendered, Error> {
         {
             let from = src_dir.join(r);
             let doc = PcbDoc::from_bytes(&std::fs::read(&from).map_err(io(&from))?).map_err(|e| Error::Read { path: name.clone(), msg: e.to_string() })?;
-            if b.imported < crate::pcb::BOARD_REV && doc.pads().iter().any(|p| p.slot_along_y()) {
+            if b.imported < crate::pcb::SLOT_REV && doc.pads().iter().any(|p| p.slot_along_y()) {
                 return Err(Error::ReimportSlots(b.name.clone()));
+            }
+            if !b.component_classes.is_empty() && classes::unread(b, &doc) {
+                return Err(Error::ReimportClasses(b.name.clone()));
             }
             let reference = crate::pcb::board(&mut Project::new("reference"), &doc, &b.file, &mut vec![]);
             nets::check(&nets::plan(b, &reference, &b.file), &doc, &name)?;
@@ -314,7 +318,7 @@ impl Conv<'_> {
     fn layer(&self, l: Layer) -> Option<f64> {
         // Copper only goes on the file's own copper layers: any other id is unused, and an
         // internal plane's position has no signal layer at all.
-        let other = if matches!(l, Layer::Copper(_)) { 1..=0 } else { 1..=74u8 };
+        let other = if matches!(l, Layer::Copper(_)) { 0..0 } else { 1..75u8 };
         self.cx.copper.iter().copied().chain(other).find(|&id| self.cx.layer(AL::from_id(id)) == l).map(f64::from)
     }
     /// Board-space layer of a footprint item.
@@ -375,6 +379,7 @@ fn fields(cv: &Conv, it: &Item, pl: Option<Placement>) -> Result<Vec<f64>, Strin
             // The model's stacks are footprint sides; on a bottom part they land the other way up.
             let (fp_top, fp_bottom) = ((p.shape, p.size), p.bottom.unwrap_or((p.shape, p.size)));
             let ((ts, tz), (bs, bz)) = if pl.is_some_and(|pl| pl.mirror) { (fp_bottom, fp_top) } else { (fp_top, fp_bottom) };
+            let (ms, mz) = p.mid.unwrap_or(fp_top);
             let hole = p.hole.as_ref();
             vec![
                 u(q.x),
@@ -393,6 +398,9 @@ fn fields(cv: &Conv, it: &Item, pl: Option<Placement>) -> Result<Vec<f64>, Strin
                 f64::from(u8::from(hole.is_some_and(|h| h.plated))),
                 p.expansion.mask.map_or(UNSET, u),
                 p.expansion.paste.map_or(UNSET, u),
+                u(mz.x),
+                u(mz.y),
+                shape_code(ms),
             ]
         }
         Kind::Text(t) => {
@@ -412,6 +420,11 @@ fn fields(cv: &Conv, it: &Item, pl: Option<Placement>) -> Result<Vec<f64>, Strin
         }
         _ => return Err("this kind of object is not written back yet".into()),
     })
+}
+
+/// Whether a pad's [`fields`] give the inner layers and the bottom the top's size and shape.
+fn same_on_every_layer(f: &[f64]) -> bool {
+    f[5..8] == f[9..12] && f[5..8] == f[16..19]
 }
 
 /// An expansion that follows the board rules.
@@ -500,8 +513,8 @@ fn put(doc: &mut PcbDoc, stream: &str, i: usize, k: usize, v: f64) {
             // A slot along the pad's Y was read as the pad turned a quarter with its sizes swapped.
             let turned = t.slot_along_y();
             let k = match k {
-                5 | 9 if turned => k + 1,
-                6 | 10 if turned => k - 1,
+                5 | 9 | 16 if turned => k + 1,
+                6 | 10 | 17 if turned => k - 1,
                 k => k,
             };
             match k {
@@ -510,17 +523,11 @@ fn put(doc: &mut PcbDoc, stream: &str, i: usize, k: usize, v: f64) {
                 2 => t.set_rotation(if turned { (v - 90.0).rem_euclid(360.0) } else { v }),
                 3 => set_net(t, v),
                 4 => t.set_layer_id(v as u8),
-                5 => {
-                    t.set_top_size_x(iv);
-                    t.set_mid_size_x(iv);
-                }
-                6 => {
-                    t.set_top_size_y(iv);
-                    t.set_mid_size_y(iv);
-                }
+                5 => t.set_top_size_x(iv),
+                6 => t.set_top_size_y(iv),
                 7 => {
-                    t.set_shapes(main(v), main(v), t.bottom_shape());
-                    t.patch_size_shape(532, &[v as u8; 31]);
+                    t.set_shapes(main(v), t.mid_shape(), t.bottom_shape());
+                    t.patch_size_shape(532, &[v as u8]);
                 }
                 8 => {
                     t.patch_size_shape(564, &[v as u8; 32]);
@@ -540,11 +547,18 @@ fn put(doc: &mut PcbDoc, stream: &str, i: usize, k: usize, v: f64) {
                         t.patch(90, &iv.to_le_bytes());
                     }
                 }
-                _ => {
+                15 => {
                     t.patch(101, &[if v == UNSET { 1 } else { 2 }]);
                     if v != UNSET {
                         t.patch(86, &iv.to_le_bytes());
                     }
+                }
+                // The inner layers: the top's size and shape unless the pad has its own.
+                16 => t.set_mid_size_x(iv),
+                17 => t.set_mid_size_y(iv),
+                _ => {
+                    t.set_shapes(t.top_shape(), main(v), t.bottom_shape());
+                    t.patch_size_shape(533, &[v as u8; 30]);
                 }
             }
         }
@@ -1008,6 +1022,16 @@ fn write_pour(doc: &mut PcbDoc, cv: &Conv, i: usize, (now, net): (&Pour, Option<
     any
 }
 
+/// Read the pads of `reference` as an import before [`crate::pcb::MID_REV`] did, without their own
+/// inner size, so a board that never had it does not flatten the file's.
+fn forget_mids(reference: &mut Board) {
+    let forget = |it: &mut Item| if let Kind::Pad(p) = &mut it.kind { p.mid = None };
+    reference.items.iter_mut().for_each(|it| forget(it));
+    for c in reference.components.iter_mut() {
+        c.footprint.items.iter_mut().for_each(forget);
+    }
+}
+
 /// Pours shelved or restored since the import: SHELVED follows, and a shelved polygon's poured
 /// copper is taken out of the file. Returns the polygons it wrote.
 fn write_shelf(board: &Board, reference: &Board, doc: &mut PcbDoc, file: &str, report: &mut Report) -> Vec<u32> {
@@ -1118,6 +1142,10 @@ fn write_board(board: &Board, sheets: &[Shared<Sheet>], doc: &mut PcbDoc, file: 
     scratch = Project::new("reference");
     reference = crate::pcb::board(&mut scratch, doc, file, &mut vec![]);
     crate::params_from_schematic(sheets, &mut reference);
+    if board.imported < crate::pcb::MID_REV {
+        forget_mids(&mut reference);
+    }
+    classes::sync(board, &reference, doc, file, report);
     sync_pairs(board, doc, file, report);
     let cv = Conv { cx: Ctx { file, copper: doc.copper_layers().iter().map(|l| l.id).collect() }, nets: doc.nets().len() };
     let warn = |report: &mut Report, msg: String| report.warnings.push(format!("{file}: {msg}"));
@@ -1189,7 +1217,7 @@ fn write_board(board: &Board, sheets: &[Shared<Sheet>], doc: &mut PcbDoc, file: 
             }
         };
         let i = key.1 as usize;
-        if stream == "Pads6" && (now[7] == 9.0 || now[11] == 9.0) && (now[7] != then[7] || now[8] != then[8] || now[11] != then[11]) && doc.pads()[i].prim().sub(5).len() < 596 {
+        if stream == "Pads6" && [7, 11, 18].iter().any(|k| now[*k] == 9.0) && [7, 8, 11, 18].iter().any(|k| now[*k] != then[*k]) && doc.pads()[i].prim().sub(5).len() < 596 {
             warn(report, format!("Pads6 record {i} was not written back: this pad has no per-layer block to hold a rounded rectangle (make it rounded in Altium once, then edit it here)"));
             continue;
         }
@@ -1229,6 +1257,10 @@ fn write_board(board: &Board, sheets: &[Shared<Sheet>], doc: &mut PcbDoc, file: 
                 put(doc, stream, i, k, *a);
                 any = true;
             }
+        }
+        // Altium reads the middle and bottom sizes only in a top, middle, bottom stack.
+        if any && stream == "Pads6" && !same_on_every_layer(&now) && doc.pads()[i].stack_mode() == 0 {
+            ap::build::set_pad_mode(&mut doc.pads_mut()[i], 1);
         }
         if any {
             *report.changed.entry(stream.into()).or_default() += 1;
@@ -1697,7 +1729,7 @@ fn add_item(doc: &mut PcbDoc, cv: &Conv, it: &Item, owner: Option<Owner>, remove
         Kind::Pad(p) => {
             let t = &mut doc.pads_mut()[n];
             // Top, middle and bottom stack when the sides differ.
-            build::set_pad_mode(t, u8::from(f[5..8] != [f[9], f[10], f[11]]));
+            build::set_pad_mode(t, u8::from(!same_on_every_layer(&f)));
             if let Some(slot) = p.hole.as_ref().and_then(|h| h.slot) {
                 build::set_pad_slot(t, ap::nm_to_units(slot), 0.0);
             }

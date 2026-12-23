@@ -44,22 +44,30 @@ fn notes(r: &serde_json::Value) -> Vec<String> {
     out
 }
 
-/// Parameter and footprint changes to the parts that stay on the board.
+/// Name, parameter and footprint changes to the parts that stay on the board.
 fn component_changes(old: &pcb::Board, new: &pcb::Board) -> Vec<Change> {
-    // Pad nets are listed on their own.
-    let shape = |f: &pcb::Footprint| {
-        let mut f = f.clone();
+    // Pad nets are listed on their own, and so is the name the silkscreen shows.
+    let shape = |c: &pcb::Component| {
+        let mut f = c.footprint.clone();
         for item in &mut f.items {
             item.net = None;
             if let pcb::Kind::Pad(p) = &mut item.kind {
                 p.net = None;
+            }
+            if let pcb::Kind::Text(t) = &mut item.kind
+                && t.text == c.designator
+            {
+                t.text.clear();
             }
         }
         f
     };
     let mut out = vec![];
     for c in &new.components {
-        let Some(o) = old.components.iter().find(|o| o.designator == c.designator) else { continue };
+        let Some(o) = old.components.iter().find(|o| o.id == c.id) else { continue };
+        if o.designator != c.designator {
+            out.push(("Change Designator".into(), o.designator.clone(), format!("{} to {}", o.designator, c.designator)));
+        }
         let (mut internal, mut listed) = (false, false);
         for p in &c.params {
             let was = o.params.iter().find(|q| q.name.eq_ignore_ascii_case(&p.name)).map(|q| q.value.as_str());
@@ -78,7 +86,7 @@ fn component_changes(old: &pcb::Board, new: &pcb::Board) -> Vec<Change> {
         if internal && !listed {
             out.push(("Change Parameter".into(), c.designator.clone(), "internal data".into()));
         }
-        if shape(&o.footprint) != shape(&c.footprint) {
+        if shape(o) != shape(c) {
             let (was, now) = (&o.footprint.name, &c.footprint.name);
             let detail = if was == now { format!("{now}: pads or artwork") } else { format!("{was} to {now}") };
             out.push(("Change Footprint".into(), c.designator.clone(), detail));
@@ -108,12 +116,12 @@ fn preview(s: &Session, board: usize, back: bool) -> Result<Preview, String> {
     let (Some(old), Some(new)) = (s.project.boards.get(board), copy.project.boards.get(board)) else { return Ok(Preview::default()) };
     let mut out = component_changes(old, new);
     for c in &new.components {
-        if !old.components.iter().any(|o| o.designator == c.designator) {
+        if !old.components.iter().any(|o| o.id == c.id) {
             out.push(("Add Component".into(), c.designator.clone(), c.footprint.name.clone()));
         }
     }
     for c in &old.components {
-        if !new.components.iter().any(|n| n.designator == c.designator) {
+        if !new.components.iter().any(|n| n.id == c.id) {
             out.push(("Remove Component".into(), c.designator.clone(), c.footprint.name.clone()));
         }
     }
@@ -129,7 +137,7 @@ fn preview(s: &Session, board: usize, back: bool) -> Result<Preview, String> {
         }).collect()
     };
     for c in &new.components {
-        let Some(o) = old.components.iter().find(|o| o.designator == c.designator) else { continue };
+        let Some(o) = old.components.iter().find(|o| o.id == c.id) else { continue };
         let before = pads(old, o);
         for (pad, net) in pads(new, c) {
             match before.iter().find(|b| b.0 == pad) {
@@ -351,6 +359,15 @@ mod tests {
     fn a_board_that_matches_lists_nothing() {
         let p = preview(&placed(), 0, false).unwrap();
         assert!(p.changes.is_empty() && p.notes.is_empty(), "{:?} {:?}", p.changes, p.notes);
+    }
+
+    #[test]
+    fn a_renamed_part_is_listed_as_renamed_not_removed_and_added() {
+        let mut s = placed();
+        s.run("sch.set_param", json!({"designator": "R1", "name": "Designator", "value": "R7"})).unwrap();
+        let changes = preview(&s, 0, false).unwrap().changes;
+        assert!(changes.contains(&("Change Designator".into(), "R1".into(), "R1 to R7".into())), "{changes:?}");
+        assert!(!changes.iter().any(|c| ["Add Component", "Remove Component", "Change Footprint", "Change Parameter"].contains(&c.0.as_str())), "{changes:?}");
     }
 
     #[test]

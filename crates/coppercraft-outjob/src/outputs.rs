@@ -4,7 +4,7 @@ use crate::{BomFormat, BomSettings, NetlistSettings, PnpSettings, Result, Units}
 use coppercraft_geom::{to_mil, to_mm};
 use coppercraft_model::pcb::Board;
 use coppercraft_model::{Param, Project, Variant, panel, param, params, sch};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write;
 
 pub(crate) fn csv_field(s: &str) -> String {
@@ -139,7 +139,7 @@ fn lines_with(project: &Project, board: Option<&Board>, variant: Option<&str>, w
     let mut out: Vec<Line> = vec![];
     // A project without a board takes its bill from the schematic, one line per part.
     let Some(board) = board else {
-        let mut seen = std::collections::BTreeSet::new();
+        let mut seen = BTreeSet::new();
         for (_, k) in project.sch_components() {
             if !seen.insert(k.designator.clone()) {
                 continue;
@@ -461,7 +461,7 @@ pub fn pnp_table(project: &Project, board: &Board, variant: Option<&str>, s: &Pn
 
 /// What a netlist says about each part: designator, footprint, value.
 fn netlist_parts(project: &Project) -> Vec<(String, String, String)> {
-    let mut seen = std::collections::BTreeSet::new();
+    let mut seen = BTreeSet::new();
     let mut parts: Vec<(String, String, String)> = vec![];
     for (_, k) in coppercraft_connect::channels::parts(project).project.sch_components() {
         if !seen.insert(k.designator.clone()) {
@@ -474,11 +474,32 @@ fn netlist_parts(project: &Project) -> Vec<(String, String, String)> {
     parts
 }
 
+/// The names of the parts that have a dot (R1.2, a channel of a repeated sheet) for the formats
+/// where the dot ends the designator: R1_2, or with more underscores when another part has that.
+fn undotted(parts: &[(String, String, String)]) -> BTreeMap<String, String> {
+    let mut taken: BTreeSet<String> = parts.iter().map(|p| p.0.clone()).collect();
+    let mut out = BTreeMap::new();
+    for (d, _, _) in parts.iter().filter(|p| p.0.contains('.')) {
+        let mut name = d.replace('.', "_");
+        while !taken.insert(name.clone()) {
+            name.push('_');
+        }
+        out.insert(d.clone(), name);
+    }
+    out
+}
+
 pub(crate) fn netlist(project: &Project, s: &NetlistSettings, warnings: &mut Vec<String>) -> String {
     use crate::NetlistFormat;
     let nl = coppercraft_connect::netlist(project);
     warnings.extend(nl.warnings.iter().cloned());
     let parts = netlist_parts(project);
+    let plain = if matches!(s.format, NetlistFormat::Pads | NetlistFormat::Telesis) { undotted(&parts) } else { BTreeMap::new() };
+    let name = |d: &str| plain.get(d).cloned().unwrap_or_else(|| d.to_string());
+    if !plain.is_empty() {
+        let list = plain.iter().map(|(d, n)| format!("{d} is {n}")).collect::<Vec<_>>().join(", ");
+        warnings.push(format!("this netlist format ends a designator at the dot, so parts of repeated sheets have other names in it than on the board: {list}"));
+    }
     // Nets with at least one pin, in name order.
     let nets: Vec<&coppercraft_connect::Net> = nl.nets.iter().filter(|n| !n.pins.is_empty()).collect();
     let mut out = String::new();
@@ -506,14 +527,14 @@ pub(crate) fn netlist(project: &Project, s: &NetlistSettings, warnings: &mut Vec
         NetlistFormat::Pads => {
             out.push_str("*PADS-PCB*\n*PART*\n");
             for (d, fp, _) in &parts {
-                let _ = writeln!(out, "{d} {}", if fp.is_empty() { "NONE" } else { fp });
+                let _ = writeln!(out, "{} {}", name(d), if fp.is_empty() { "NONE" } else { fp });
             }
             out.push_str("\n*NET*\n");
             for n in &nets {
                 let _ = write!(out, "*SIGNAL* {}", n.name.replace(' ', "_"));
                 for (i, p) in n.pins.iter().enumerate() {
                     out.push_str(if i % 6 == 0 { "\n" } else { " " });
-                    let _ = write!(out, "{}.{}", p.designator, p.pin);
+                    let _ = write!(out, "{}.{}", name(&p.designator), p.pin);
                 }
                 out.push('\n');
             }
@@ -522,13 +543,13 @@ pub(crate) fn netlist(project: &Project, s: &NetlistSettings, warnings: &mut Vec
         NetlistFormat::Telesis => {
             out.push_str("$PACKAGES\n");
             for (d, fp, v) in &parts {
-                let _ = writeln!(out, "'{}' ! '{}' ; {d}", if fp.is_empty() { "NONE" } else { fp }, v.replace('\'', ""));
+                let _ = writeln!(out, "'{}' ! '{}' ; {}", if fp.is_empty() { "NONE" } else { fp }, v.replace('\'', ""), name(d));
             }
             out.push_str("$NETS\n");
             for n in &nets {
                 let _ = write!(out, "'{}' ; ", n.name);
                 for (i, p) in n.pins.iter().enumerate() {
-                    let _ = write!(out, "{}{}.{}", if i == 0 { "" } else { ", " }, p.designator, p.pin);
+                    let _ = write!(out, "{}{}.{}", if i == 0 { "" } else { ", " }, name(&p.designator), p.pin);
                 }
                 out.push('\n');
             }

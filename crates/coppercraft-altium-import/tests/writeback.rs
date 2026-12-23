@@ -1415,6 +1415,57 @@ fn parts_with_a_special_altium_type_are_named_on_import_and_keep_it_on_write_bac
     assert!(changed == 1 || changed == 2, "only R1's own records change: {changed}");
 }
 
+/// A project saved before the importer read compile masks and Connect To nets has neither. Writing
+/// it back keeps Altium's, and still moves the part; a mask drawn or moved here is written.
+#[test]
+fn an_older_project_keeps_altiums_compile_mask_and_hidden_nets() {
+    use coppercraft_altium::ole::Stream;
+    use coppercraft_altium::sch::{Record as R, RecordStream, SchDoc};
+    use coppercraft_model::sch::Kind;
+    let path = scratch("masks").join("Main.SchDoc");
+    let records = [
+        "|HEADER=Protel for Windows - Schematic Capture Binary File Version 5.0|",
+        "|RECORD=31|FONTIDCOUNT=1|SIZE1=10|FONTNAME1=Arial|",
+        "|RECORD=1|LIBREFERENCE=X|PARTCOUNT=2|CURRENTPARTID=1|LOCATION.X=500|LOCATION.Y=100|",
+        "|RECORD=34|OWNERINDEX=1|NAME=Designator|TEXT=U1|",
+        "|RECORD=2|OWNERINDEX=1|OWNERPARTID=1|LOCATION.X=500|LOCATION.Y=100|PINLENGTH=10|PINCONGLOMERATE=4|NAME=VDD|DESIGNATOR=1|",
+        "|RECORD=41|OWNERINDEX=3|OWNERPARTID=-1|TEXT=+3V3|NAME=HiddenNetName|",
+        "|RECORD=211|OWNERPARTID=-1|LOCATION.X=50|LOCATION.Y=50|CORNER.X=200|CORNER.Y=200|",
+    ].map(|s| R::from_payload(0, format!("{s}\0").into_bytes())).to_vec();
+    Compound { streams: vec![Stream { path: "/FileHeader".into(), data: RecordStream { records, trailing: vec![] }.encode().unwrap() }], ..Compound::default() }.write(&path).unwrap();
+    let write = |p: &coppercraft_model::Project| {
+        let (files, report) = coppercraft_altium_import::writeback::render(p, &path).unwrap();
+        (files.first().map(|f| SchDoc::from_compound(Compound::from_bytes(&f.1).unwrap()).unwrap()), report.warnings)
+    };
+    let corners = |d: &SchDoc| d.objects().iter().filter(|r| r.get_i64("RECORD") == Some(211)).filter_map(|r| r.get_i64("CORNER.X")).collect::<Vec<_>>();
+
+    let imported = coppercraft_altium_import::import(&path).unwrap().project;
+    let mut old = imported.clone();
+    old.sheets[0].items.retain(|i| !matches!(i.kind, Kind::CompileMask { .. }));
+    for i in &mut old.sheets[0].items {
+        if let Kind::Component(c) = &mut i.kind {
+            assert_eq!(c.symbol.pins[0].hidden_net.take().as_deref(), Some("+3V3"));
+            c.placement.at = c.placement.at + pt(2_540_000, 0);
+        }
+    }
+    let (doc, warned) = write(&old);
+    let doc = doc.unwrap();
+    assert_eq!(corners(&doc), [200]);
+    assert!(doc.objects().iter().any(|r| r.get_str("TEXT").as_deref() == Some("+3V3")));
+    assert!(doc.objects().iter().any(|r| r.get_i64("RECORD") == Some(1) && r.get_i64("LOCATION.X") == Some(510)));
+    assert!(warned.len() == 1 && warned[0].contains("compile masks that are not in this project"), "{warned:?}");
+
+    let mut new = imported.clone();
+    let mask = new.sheets[0].items.iter_mut().find(|i| matches!(i.kind, Kind::CompileMask { .. })).unwrap();
+    mask.kind = Kind::CompileMask { a: pt(50 * 254_000, 50 * 254_000), b: pt(300 * 254_000, 200 * 254_000) };
+    let mut drawn = (**mask).clone();
+    (drawn.id, drawn.origin) = (coppercraft_model::Id(9_999), None);
+    drawn.kind = Kind::CompileMask { a: pt(0, 0), b: pt(70 * 254_000, 70 * 254_000) };
+    new.sheets[0].items.push(drawn.into());
+    let (doc, warned) = write(&new);
+    assert_eq!(corners(&doc.unwrap()), [300, 70], "{warned:?}");
+}
+
 #[test]
 fn a_design_item_id_is_read_and_only_one_set_on_the_part_is_written_back() {
     use coppercraft_altium::sch::SchDoc;

@@ -188,7 +188,7 @@ fn check_step(path: &Path) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-cmd!(PART_MODEL_SET, "part.model.set", "3D Model", "Attach a STEP model to an open part, or remove it (`path` empty). `path` is a .step or .stp file, absolute or relative to the library folder. A file outside the library folder is copied into `<library folder>/models/` (unless `copy` is false), so the model travels with the .cclib in git; the part keeps the path relative to the library. Save the project first so the library folder is known. A `${VAR}` path (a KiCad model folder) is kept as given. Update PCB embeds the model in the board, shown in the 3D view and STEP export; place it with part.body.set (`offset`, `rotation`, `dz`) once the part has a body (part.body.add). The part turns Unverified.", edits: true,
+cmd!(PART_MODEL_SET, "part.model.set", "3D Model", "Attach a STEP model to an open part, or remove it (`path` empty). `path` is a .step or .stp file, absolute or relative to the library folder. A file outside the library folder is copied into `<library folder>/models/` (unless `copy` is false), so the model travels with the .cclib in git; the part keeps the path relative to the library. Save the project first so the library folder is known. A `${VAR}` path (a KiCad model folder) is kept as given. Update PCB embeds the model in the board, shown in the 3D view and STEP export; place it with part.body.set (`offset`, `rotation`, `dz`) once the part has a body (part.body.add). The part turns Unverified.", edits: true, effect: Files,
     example: json!({"part": "RES-0603-WIDE", "path": "models/R_0603.step"}),
     run: |s, v| {
         #[derive(Deserialize)]

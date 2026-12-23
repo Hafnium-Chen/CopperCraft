@@ -365,7 +365,7 @@ const LINE: Coord = 254_000; // 10 mil symbol lines
 const SILK: Coord = 150_000;
 
 fn pin(number: &str, name: &str, at: Point, angle: f64, length: Coord) -> Pin {
-    Pin { number: number.into(), name: name.into(), at, length, angle, electrical: PinType::Passive, hidden: false, hide_number: false, hide_name: false, part: 0, number_size: 0, name_size: 0 }
+    Pin { number: number.into(), name: name.into(), at, length, angle, electrical: PinType::Passive, hidden: false, hide_number: false, hide_name: false, part: 0, number_size: 0, name_size: 0, hidden_net: None }
 }
 
 fn mils(x: f64, y: f64) -> Point {
@@ -389,7 +389,7 @@ fn designator(at: Point) -> pcb::Kind {
 }
 
 fn smd(name: &str, at: Point, size: Point) -> pcb::Kind {
-    pcb::Kind::Pad(Pad { name: name.into(), at, angle: 0.0, layer: Layer::Copper(0), shape: PadShape::RoundRect(25), size, bottom: None, expansion: Default::default(), hole: None, net: None })
+    pcb::Kind::Pad(Pad { name: name.into(), at, angle: 0.0, layer: Layer::Copper(0), shape: PadShape::RoundRect(25), size, bottom: None, mid: None, expansion: Default::default(), hole: None, net: None })
 }
 
 fn tht(name: &str, at: Point, size: Coord, drill: Coord, square: bool) -> pcb::Kind {
@@ -400,7 +400,7 @@ fn tht(name: &str, at: Point, size: Coord, drill: Coord, square: bool) -> pcb::K
         layer: Layer::MultiLayer,
         shape: if square { PadShape::Rect } else { PadShape::Round },
         size: pt(size, size),
-        bottom: None, expansion: Default::default(),
+        bottom: None, mid: None, expansion: Default::default(),
         hole: Some(Hole { diameter: drill, slot: None, plated: true }),
         net: None,
     })
@@ -820,7 +820,8 @@ mod tests {
         assert_eq!(lib.get("RP2040").unwrap().trust(), Trust::ReferenceChecked);
         assert_eq!(lib.get("IND-4x4").unwrap().trust(), Trust::Unverified);
         assert!(lib.get("RP2040").unwrap().datasheet.starts_with("https://datasheets.raspberrypi.com"));
-        assert_eq!(trust::today().len(), 10);
+        // One clock for every date: a verification is stamped with the local day, as reports are.
+        assert_eq!(trust::today(), coppercraft_model::date::today());
         // An older file without the new fields still reads.
         let mut v: serde_json::Value = serde_json::to_value(lib.get("RP2040").unwrap()).unwrap();
         for k in ["datasheet", "model3d", "checked_against"] {

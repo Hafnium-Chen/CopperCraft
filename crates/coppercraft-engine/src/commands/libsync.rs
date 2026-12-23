@@ -211,7 +211,7 @@ cmd!(UPDATE_SYMBOLS, "library.update_symbols", "Update Symbols From Libraries", 
             }
         }
         if let Some(d) = a.designators.as_ref().and_then(|d| d.iter().find(|d| !s.project.sheets.iter().flat_map(|sh| &sh.items).any(|i| matches!(&i.kind, sch::Kind::Component(c) if c.designator == **d)))) {
-            return Err(Error::Refused(format!("no component {d} in the schematic")));
+            return Err(super::channels::no_component(&s.project, d, &format!("no component {d} in the schematic")));
         }
         let applied = a.apply && !todo.is_empty();
         if a.apply && !blocked.is_empty() && !a.allow_pin_changes {
@@ -236,7 +236,7 @@ struct W {
     footprint: Option<String>,
 }
 
-cmd!(WHERE_USED, "library.where_used", "Where Used", "List where a library part or footprint is used in this project: the schematic components (`part`, matched by library reference, with whether each symbol is `current` against the library) and the board components (matched by footprint name or by the schematic part, with whether each footprint is `current`: null when it is not known which of several footprints of that name it is), plus the library parts that share the footprint. Give `part` (a part id) or `footprint` (a footprint name). Use it before editing a part, then library.update_symbols and pcb.tools.update_from_library to push the change.", edits: false,
+cmd!(WHERE_USED, "library.where_used", "Where Used", "List where a library part or footprint is used in this project: the schematic components (`part`, matched by library reference, with whether each symbol is `current` against the library) and the board components (matched by footprint name or by the schematic part, with whether each footprint is `current`: null when it is not known which of several footprints of that name it is), plus the library parts that share the footprint. Give `part` (a part id) or `footprint` (a footprint name). Use it before editing a part, then library.update_symbols and pcb.tools.update_from_library to push the change.", edits: false, effect: Reads,
     example: json!({"part": "RES-0603"}),
     run: |s, v| {
         let a: W = params("library.where_used", v)?;

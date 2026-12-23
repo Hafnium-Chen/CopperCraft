@@ -45,7 +45,7 @@ fn one(project: &Project, board: usize, dir: PathBuf, name: &str, kind: coppercr
     Ok(json!({"dir": dir, "files": files, "warnings": warnings}))
 }
 
-cmd!(EXPORT_NC_DRILL, "export.nc_drill", "NC Drill Files", "Write the NC drill files of board `board` (Excellon, plated and non-plated holes in separate files, slots as routed slots) into `dir`, relative to the project's folder; default `Project Outputs`. The same files the Output Job puts in the fabrication zip.", edits: false,
+cmd!(EXPORT_NC_DRILL, "export.nc_drill", "NC Drill Files", "Write the NC drill files of board `board` (Excellon, plated and non-plated holes in separate files, slots as routed slots) into `dir`, relative to the project's folder; default `Project Outputs`. The same files the Output Job puts in the fabrication zip.", edits: false, effect: Files,
     example: json!({"board": 0, "dir": "Project Outputs"}),
     run: |s, v| {
         let a: A = params("export.nc_drill", v)?;
@@ -53,7 +53,7 @@ cmd!(EXPORT_NC_DRILL, "export.nc_drill", "NC Drill Files", "Write the NC drill f
         one(&p, a.board, out_dir(s, a.dir), "NC Drill", coppercraft_outjob::Kind::NcDrill(Default::default()))
     });
 
-cmd!(EXPORT_PICK_AND_PLACE, "export.pick_and_place", "Pick and Place Files", "Write the pick and place file of board `board` (CSV, one line per fitted part: designator, comment, layer, footprint, centre X and Y from the board's user origin as the Gerbers are, rotation, description) for the assembler's machines into `dir`, relative to the project's folder; default `Project Outputs`. `units` is mm (default) or mil. Fab specific layouts (JLCPCB) come from Output Job templates.", edits: false,
+cmd!(EXPORT_PICK_AND_PLACE, "export.pick_and_place", "Pick and Place Files", "Write the pick and place file of board `board` (CSV, one line per fitted part: designator, comment, layer, footprint, centre X and Y from the board's user origin as the Gerbers are, rotation, description) for the assembler's machines into `dir`, relative to the project's folder; default `Project Outputs`. `units` is mm (default) or mil. Fab specific layouts (JLCPCB) come from Output Job templates.", edits: false, effect: Files,
     example: json!({"board": 0, "dir": "Project Outputs", "units": "mm"}),
     run: |s, v| {
         let a: A = params("export.pick_and_place", v)?;
@@ -67,7 +67,7 @@ cmd!(EXPORT_PICK_AND_PLACE, "export.pick_and_place", "Pick and Place Files", "Wr
         one(&p, a.board, out_dir(s, a.dir), "Pick and Place", coppercraft_outjob::Kind::PickAndPlace(set))
     });
 
-cmd!(EXPORT_NETLIST, "export.netlist", "Netlist", "Write the schematic's netlist (each net's name, then its pins as R1-2) into `dir`, relative to the project's folder; default `Project Outputs`. Works with or without a board.", edits: false,
+cmd!(EXPORT_NETLIST, "export.netlist", "Netlist", "Write the schematic's netlist (each net's name, then its pins as R1-2) into `dir`, relative to the project's folder; default `Project Outputs`. Works with or without a board.", edits: false, effect: Files,
     example: json!({"dir": "Project Outputs"}),
     run: |s, v| {
         let a: A = params("export.netlist", v)?;
@@ -89,7 +89,7 @@ fn is_test_point(c: &coppercraft_model::pcb::Component) -> bool {
     (d.starts_with("TP") && d[2..].starts_with(|ch: char| ch.is_ascii_digit())) || c.footprint.name.to_ascii_lowercase().starts_with("testpoint")
 }
 
-cmd!(TEST_POINT_REPORT, "reports.test_point_report", "Test Point Report", "Write the test point report of board `board` for the bed-of-nails or flying probe tester: every pad of a test point part (designator TP1, TP2, ... or a TestPoint footprint) with its net, centre X and Y in mm, the side it is probed from (Top, Bottom or Both for through-hole), pad size and hole. Saved as `<project>-TestPoints.csv` in `dir` (relative to the project's folder; default `Project Outputs`). The result also lists the nets with two or more pads that have no test point.", edits: false,
+cmd!(TEST_POINT_REPORT, "reports.test_point_report", "Test Point Report", "Write the test point report of board `board` for the bed-of-nails or flying probe tester: every pad of a test point part (designator TP1, TP2, ... or a TestPoint footprint) with its net, centre X and Y in mm, the side it is probed from (Top, Bottom or Both for through-hole), pad size and hole. Saved as `<project>-TestPoints.csv` in `dir` (relative to the project's folder; default `Project Outputs`). The result also lists the nets with two or more pads that have no test point.", edits: false, effect: Files,
     example: json!({"board": 0, "dir": "Project Outputs"}),
     run: |s, v| {
         let a: A = params("reports.test_point_report", v)?;
@@ -147,7 +147,7 @@ struct R {
     path: PathBuf,
 }
 
-cmd!(FAB_FILES_REPORT, "reports.fab_files", "Read Back Fab Files", "Read fabrication files back as the fab will: a zip, a folder or one Gerber or drill file at `path` (relative to the project's folder). Lists each file with what it is (its X2 function, or a guess from its name), its side, how many objects it draws and the area they cover in mm, and warns about anything missing (no top copper, no outline, no drill file) or not understood. Use it to check a fab zip before ordering; the app's Gerber preview (File > Open of the zip) shows the same files.", edits: false,
+cmd!(FAB_FILES_REPORT, "reports.fab_files", "Read Back Fab Files", "Read fabrication files back as the fab will: a zip, a folder or one Gerber or drill file at `path` (relative to the project's folder). Lists each file with what it is (its X2 function, or a guess from its name), its side, how many objects it draws and the area they cover in mm, and warns about anything missing (no top copper, no outline, no drill file) or not understood. Use it to check a fab zip before ordering; the app's Gerber preview (File > Open of the zip) shows the same files.", edits: false, effect: Reads,
     example: json!({"path": "Project Outputs/Fabrication.zip"}),
     run: |s, v| {
         let a: R = params("reports.fab_files", v)?;

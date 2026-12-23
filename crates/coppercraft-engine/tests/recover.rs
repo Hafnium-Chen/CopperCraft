@@ -48,8 +48,231 @@ fn autosave_is_offered_back_after_a_crash() {
     // Discard throws it away.
     autosave::write(&s).unwrap();
     std::thread::sleep(std::time::Duration::from_millis(10));
-    assert!(autosave::pending(Some(&file)).is_some());
+    assert!(autosave::pending(&s, Some(&file)).is_some());
     again.run("project.recover", json!({"path": file, "discard": true})).unwrap();
-    assert!(autosave::pending(Some(&file)).is_none());
+    assert!(autosave::pending(&s, Some(&file)).is_none());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn scratch(name: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("coppercraft-autosave-{name}-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// A session, as the app's (it tracks what is saved), on a project saved in `dir` with one sheet.
+fn saved_project(dir: &std::path::Path) -> (coppercraft_engine::Session, std::path::PathBuf) {
+    let mut s = coppercraft_engine::session();
+    s.track_document_saves();
+    s.unsaved_autosave = dir.join("unsaved/own");
+    s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
+    let file = dir.join("project/Board.ccprj");
+    s.run("project.save", json!({"path": file})).unwrap();
+    (s, file)
+}
+
+/// Open LOCAL-R from a library file beside the project and rename its first pin: an unsaved part edit.
+fn edit_part(s: &mut coppercraft_engine::Session, dir: &std::path::Path) -> std::path::PathBuf {
+    let library = dir.join("parts.cclib");
+    let mut part = s.library.get("RES-0603").unwrap().clone();
+    part.id = "LOCAL-R".into();
+    coppercraft_parts::cclib::merge_into(&library, [part]).unwrap();
+    s.run("part.open", json!({"part": "LOCAL-R", "path": library})).unwrap();
+    s.run("part.pin.set", json!({"part": "LOCAL-R", "pin": "1", "name": "IN"})).unwrap();
+    library
+}
+
+/// #684 point 1: a symbol or footprint being edited is autosaved and comes back with the project.
+#[test]
+fn an_open_part_with_edits_is_autosaved_and_recovered() {
+    let dir = scratch("parts");
+    let (mut s, file) = saved_project(&dir);
+    let library = edit_part(&mut s, &dir);
+    s.run("sch.place.text", json!({"sheet": 0, "at": [0, 0], "text": "Unsaved"})).unwrap();
+    autosave::write(&s).unwrap();
+
+    let mut again = coppercraft_engine::session();
+    again.track_document_saves();
+    let opened = again.run("project.open", json!({"path": file})).unwrap();
+    assert_eq!(opened["recovery"]["parts"], json!(["LOCAL-R"]), "{opened}");
+    let recovered = again.run("project.recover", json!({})).unwrap();
+    assert_eq!(recovered["parts"], json!(["LOCAL-R"]), "{recovered}");
+    assert_eq!(again.project.sheets, s.project.sheets);
+    assert_eq!(again.editing, s.editing, "the part is open again with its edit");
+    assert_eq!(again.document_changes().parts, [(true, false)], "and marked unsaved against the library's copy");
+    // It still saves into the file it was opened from.
+    again.run("part.save", json!({"part": "LOCAL-R"})).unwrap();
+    assert_eq!(coppercraft_parts::cclib::load(&library).unwrap().iter().find(|p| p.id == "LOCAL-R").unwrap().symbol.pins[0].name, "IN");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// #684 point 1: saving the project leaves a part's edits unsaved, so their autosave stays; saving the part ends it.
+#[test]
+fn saving_the_project_keeps_the_autosave_of_unsaved_parts() {
+    let dir = scratch("parts-after-save");
+    let (mut s, file) = saved_project(&dir);
+    edit_part(&mut s, &dir);
+    s.run("project.save", json!({})).unwrap();
+    assert!(!s.dirty);
+    let pending = autosave::pending(&s, Some(&file)).expect("the part's edits are still only in memory");
+    assert_eq!(pending.parts, ["LOCAL-R"]);
+
+    // A crash now: the project opens as saved, and the part comes back on top of it.
+    let mut again = coppercraft_engine::session();
+    again.run("project.open", json!({"path": file})).unwrap();
+    again.run("project.recover", json!({})).unwrap();
+    assert_eq!(again.editing, s.editing);
+    assert_eq!(again.project.sheets, s.project.sheets);
+
+    s.run("part.save", json!({"part": "LOCAL-R"})).unwrap();
+    assert!(autosave::pending(&s, Some(&file)).is_none(), "nothing is unsaved any more");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// #684 point 1: the timer autosaves a part edit made after the project was saved, and writes no
+/// copy of a project that has nothing unsaved.
+#[test]
+fn the_timer_autosaves_part_edits_alone() {
+    let dir = scratch("parts-timer");
+    let (mut s, file) = saved_project(&dir);
+    let mut timer = autosave::Timer::default();
+    timer.reset(&s);
+    timer.every = std::time::Duration::ZERO;
+    edit_part(&mut s, &dir);
+    s.dirty = false;
+    assert!(timer.tick(&s).expect("a part edit is due").is_ok());
+    let pending = autosave::pending(&s, Some(&file)).unwrap();
+    assert_eq!(pending.parts, ["LOCAL-R"]);
+    assert!(!autosave::dir_for(&file).join("autosave.ccprj").exists(), "the project has no unsaved change to keep");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// #684 point 2: Save Copy As writes a copy elsewhere; the original's unsaved work keeps its autosave.
+#[test]
+fn save_copy_keeps_the_originals_autosave() {
+    let dir = scratch("save-copy");
+    let (mut s, file) = saved_project(&dir);
+    s.run("sch.place.text", json!({"sheet": 0, "at": [0, 0], "text": "Unsaved"})).unwrap();
+    autosave::write(&s).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    s.run("project.save_copy", json!({"path": dir.join("copy/Snap.ccprj")})).unwrap();
+    assert!(s.dirty && s.path.as_deref() == Some(file.as_path()));
+    assert!(autosave::pending(&s, Some(&file)).is_some(), "the original is still unsaved, so its autosave stays");
+    assert!(autosave::pending(&s, Some(&dir.join("copy/Snap.ccprj"))).is_none(), "the copy is all on disk");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// #684 point 3: a recovery is hidden only by a newer save of the project's own files, not of a neighbour's.
+#[test]
+fn a_neighbouring_file_does_not_hide_a_recovery() {
+    let dir = scratch("neighbour");
+    let (mut s, file) = saved_project(&dir);
+    s.run("sch.place.text", json!({"sheet": 0, "at": [0, 0], "text": "Unsaved"})).unwrap();
+    autosave::write(&s).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    for other in ["Other.ccprj", "Other.ccsch", "Other.ccpcb"] {
+        std::fs::write(file.with_file_name(other), "not this project's").unwrap();
+    }
+    assert!(autosave::pending(&s, Some(&file)).is_some(), "files the project does not list say nothing about it");
+    // Its own sheet saved later (by another window, or git) does.
+    let sheet = file.with_file_name("Main.ccsch");
+    std::fs::write(&sheet, std::fs::read(&sheet).unwrap()).unwrap();
+    assert!(autosave::pending(&s, Some(&file)).is_none());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// #684 point 4: each session that was never saved has its own autosave folder, so the first save
+/// of one leaves the others' alone, and a crashed one is offered to the next session.
+#[test]
+fn unsaved_sessions_do_not_share_an_autosave() {
+    let dir = scratch("unsaved");
+    let unsaved = |name: &str| {
+        let mut s = coppercraft_engine::session();
+        s.unsaved_autosave = dir.join("unsaved").join(name);
+        s.run("sch.sheet.add", json!({"name": name})).unwrap();
+        s
+    };
+    let (mut a, b) = (unsaved("A"), unsaved("B"));
+    assert_ne!(coppercraft_engine::session().unsaved_autosave, coppercraft_engine::session().unsaved_autosave, "one folder per session");
+    let kept = autosave::write(&b).unwrap();
+    autosave::write(&a).unwrap();
+    a.run("project.save", json!({"path": dir.join("a/A.ccprj")})).unwrap();
+    assert!(kept.exists(), "saving A must not delete B's autosave");
+    assert!(!dir.join("unsaved/A").exists(), "A's own is gone with its save");
+
+    // B is still running (in this process), so a third session is not offered its work.
+    let mut c = unsaved("C");
+    assert!(autosave::pending(&c, None).is_none(), "a live session's autosave is not a crash");
+    assert!(c.run("project.recover", json!({})).unwrap_err().to_string().contains("no autosave"));
+    // A session that crashed leaves its folder with nothing holding it: that one is offered.
+    let dead = dir.join("unsaved/dead");
+    std::fs::create_dir_all(&dead).unwrap();
+    for e in std::fs::read_dir(dir.join("unsaved/B")).unwrap().flatten().filter(|e| e.file_name() != "lock") {
+        std::fs::copy(e.path(), dead.join(e.file_name())).unwrap();
+    }
+    assert!(autosave::pending(&c, None).is_some());
+    c.run("project.recover", json!({})).unwrap();
+    assert_eq!(c.project.sheets, b.project.sheets);
+    assert!(c.dirty && c.path.is_none());
+    // The work moved to C's own folder: it is not offered twice, and not lost if C crashes next.
+    assert!(!dead.exists() && dir.join("unsaved/C/autosave.ccprj").exists());
+    assert!(kept.exists(), "B's is untouched");
+    // Discarding throws away the crashed session's work, never a live one's.
+    std::fs::create_dir_all(&dead).unwrap();
+    std::fs::copy(&kept, dead.join("autosave.ccprj")).unwrap();
+    c.run("project.recover", json!({"discard": true})).unwrap();
+    assert!(!dead.exists() && kept.exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Recovering another project closes the open one's parts, as opening it would: they must not be
+/// saved into its library.
+#[test]
+fn recovering_another_project_closes_the_parts_left_open() {
+    let dir = scratch("other-parts");
+    let (mut s, file) = saved_project(&dir);
+    s.run("sch.place.text", json!({"sheet": 0, "at": [0, 0], "text": "Unsaved"})).unwrap();
+    autosave::write(&s).unwrap();
+    let mut other = coppercraft_engine::session();
+    other.run("part.open", json!({"part": "RES-0603", "as": "MINE"})).unwrap();
+    let out = other.run("project.recover", json!({"path": file})).unwrap();
+    assert_eq!(out["parts_closed"], json!(["MINE"]), "{out}");
+    assert!(other.editing.is_empty() && other.path.as_deref() == Some(file.as_path()));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Files newer than the autosaved project (another window's save, a git pull) stay when only the parts are recovered.
+#[test]
+fn recovering_parts_does_not_bring_back_an_older_project() {
+    let dir = scratch("old-project");
+    let (mut s, file) = saved_project(&dir);
+    edit_part(&mut s, &dir);
+    s.run("sch.place.text", json!({"sheet": 0, "at": [0, 0], "text": "Old"})).unwrap();
+    autosave::write(&s).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    let sheet = file.with_file_name("Main.ccsch");
+    std::fs::write(&sheet, std::fs::read(&sheet).unwrap()).unwrap();
+    let mut again = coppercraft_engine::session();
+    let opened = again.run("project.open", json!({"path": file})).unwrap();
+    assert_eq!(opened["recovery"]["parts"], json!(["LOCAL-R"]), "{opened}");
+    let on_disk = again.project.clone();
+    again.run("project.recover", json!({})).unwrap();
+    assert_eq!(again.project, on_disk);
+    assert_eq!(again.editing, s.editing);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// vcs.discard drops the unsaved edits on purpose, so their autosave goes with them.
+#[test]
+fn discarding_changes_drops_their_autosave() {
+    let dir = scratch("vcs-discard");
+    let (mut s, file) = saved_project(&dir);
+    s.run("vcs.commit", json!({"message": "First"})).unwrap();
+    s.run("sch.place.text", json!({"sheet": 0, "at": [0, 0], "text": "Unsaved"})).unwrap();
+    autosave::write(&s).unwrap();
+    assert!(autosave::pending(&s, Some(&file)).is_some());
+    s.run("vcs.discard", json!({})).unwrap();
+    assert!(autosave::pending(&s, Some(&file)).is_none());
     let _ = std::fs::remove_dir_all(&dir);
 }

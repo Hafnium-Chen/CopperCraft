@@ -372,7 +372,7 @@ fn every_edit_that_changes_a_fill_refills_it() {
     let ring = |c: [Point; 4]| (0..4).map(|i| Edge::Line { a: c[i], b: c[(i + 1) % 4] }).collect::<Vec<_>>();
     b.outline = ring(c);
     let square = |x: f64, y: f64| [pt(mm(x), mm(y)), pt(mm(x + 2.0), mm(y)), pt(mm(x + 2.0), mm(y + 2.0)), pt(mm(x), mm(y + 2.0))];
-    let through = |net| Kind::Pad(Pad { name: "1".into(), at: pt(0, 0), angle: 0.0, layer: Layer::MultiLayer, shape: PadShape::Round, size: pt(mm(1.6), mm(1.6)), bottom: None, expansion: Default::default(), hole: Some(coppercraft_model::pcb::Hole { diameter: mm(0.8), slot: None, plated: true }), net: Some(net) });
+    let through = |net| Kind::Pad(Pad { name: "1".into(), at: pt(0, 0), angle: 0.0, layer: Layer::MultiLayer, shape: PadShape::Round, size: pt(mm(1.6), mm(1.6)), bottom: None, mid: None, expansion: Default::default(), hole: Some(coppercraft_model::pcb::Hole { diameter: mm(0.8), slot: None, plated: true }), net: Some(net) });
     let id = next_id(&b);
     // On GND inside the GND pours, so it has thermal reliefs.
     let footprint = Footprint { name: "F".into(), description: String::new(), items: vec![Item { id: Id(1), origin: None, net: Some(NetId(0)), kind: through(NetId(0)) }], bodies: vec![] };

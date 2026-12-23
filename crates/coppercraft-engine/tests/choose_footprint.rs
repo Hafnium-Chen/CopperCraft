@@ -68,6 +68,21 @@ fn a_mismatch_is_named_and_the_part_is_unverified() {
     assert!(e.contains("library.search"), "{e}");
 }
 
+/// What of a `.kicad_mod` file has no equivalent here is said, along with the pad mismatch.
+#[test]
+fn a_kicad_footprints_warnings_are_passed_on() {
+    let dir = std::env::temp_dir().join(format!("coppercraft-fp-warnings-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("LAND.kicad_mod");
+    std::fs::write(&file, r#"(footprint "LAND" (clearance 0.3) (pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu" "F.Mask" "F.Paste")))"#).unwrap();
+    let mut s = coppercraft_engine::session();
+    run(&mut s, "part.open", json!({"part": "RES-0603", "as": "R-LAND"}));
+    let out = run(&mut s, "part.footprint.use", json!({"part": "R-LAND", "from": file}));
+    std::fs::remove_dir_all(&dir).ok();
+    let w: Vec<&str> = out["warnings"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+    assert!(w.len() == 2 && w[0].contains("own clearance (0.3 mm)") && w[1].contains("pins with no pad"), "{w:?}");
+}
+
 #[test]
 fn the_part_a_footprint_was_chosen_from_stays_with_the_project() {
     let root = std::env::temp_dir().join(format!("coppercraft-keep-fp-{}", std::process::id()));

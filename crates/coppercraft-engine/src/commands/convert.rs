@@ -139,9 +139,8 @@ pub(super) fn placed(k: &pcb::Kind, pl: &Placement, last: u8, designator: &str) 
             p.angle = pl.angle(p.angle).rem_euclid(360.0);
             p.layer = side(p.layer);
             // A part's top and bottom shapes are its own sides; a free pad's are the board's.
-            if pl.mirror && let Some((shape, size)) = &mut p.bottom {
-                std::mem::swap(&mut p.shape, shape);
-                std::mem::swap(&mut p.size, size);
+            if pl.mirror {
+                p.swap_sides();
             }
         }
         pcb::Kind::Fill { layer, a, b, angle } => {
@@ -378,7 +377,7 @@ mod tests {
             let mut c = (*b.components[k]).clone();
             (c.placement.mirror, c.placement.rotation) = (mirror, rotation);
             let pad = |name: &str, x: f64, bottom| Kind::Pad(Pad {
-                name: name.into(), at: pt(mm(x), mm(3.0)), angle: 20.0, layer: Layer::MultiLayer, shape: PadShape::Round, size: pt(mm(1.0), mm(1.0)), bottom,
+                name: name.into(), at: pt(mm(x), mm(3.0)), angle: 20.0, layer: Layer::MultiLayer, shape: PadShape::Round, size: pt(mm(1.0), mm(1.0)), bottom, mid: None,
                 expansion: Default::default(), hole: Some(Hole { diameter: mm(0.5), slot: None, plated: true }), net: None,
             });
             let text = Text { layer: Layer::TopOverlay, at: pt(mm(1.0), mm(-2.0)), text: "AB".into(), height: mm(1.0), stroke: mm(0.1), angle: 25.0, mirror: false, font: Default::default() };
@@ -441,6 +440,10 @@ mod tests {
         let r = s.run("pcb.items.set", json!({"items": item, "size": ["2mm", "2mm"]})).unwrap();
         let w = r["warnings"][0].as_str().unwrap();
         assert!(w.contains("bottom") && w.contains("1.500 x 1.000 mm"), "{w}");
+        // The inner layers' own size is named too.
+        s.project.boards[0].items.iter_mut().filter(|i| i.id.0 == pads[0]).for_each(|i| if let Kind::Pad(p) = &mut i.kind { p.mid = Some((PadShape::Round, pt(mm(1.2), mm(1.2)))) });
+        let r = s.run("pcb.items.set", json!({"items": item, "size": ["2.1mm", "2mm"]})).unwrap();
+        assert!(r["warnings"][0].as_str().unwrap().contains("inner layer shape, still Round 1.200 x 1.200 mm"), "{r}");
         // Nothing to say when the edit leaves size and shape alone.
         assert!(s.run("pcb.items.set", json!({"items": item, "angle": 10})).unwrap().get("warnings").is_none());
     }

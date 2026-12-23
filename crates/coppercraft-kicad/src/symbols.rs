@@ -226,14 +226,16 @@ impl SymLib {
         name
     }
 
-    /// A power symbol for a net and style, flagged as power so KiCad names the net after it.
-    pub fn power(&mut self, net: &str, style: PowerStyle) -> String {
-        let key = format!("power|{net}|{style:?}");
+    /// A power symbol for a net and style, flagged as power so KiCad names the net after it. A
+    /// `local` one is only the picture: it names nothing, and a net label beside it keeps the net
+    /// on its sheet.
+    pub fn power(&mut self, net: &str, style: PowerStyle, local: bool) -> String {
+        let key = format!("power|{net}|{style:?}|{local}");
         if let Some(n) = self.by_key.get(&key) {
             return n.clone();
         }
-        let name = self.unique_name(&format!("{net}_{style:?}").to_lowercase());
-        let node = build_power(&name, net, style);
+        let name = self.unique_name(&format!("{net}_{style:?}{}", if local { "_sheet" } else { "" }).to_lowercase());
+        let node = build_power(&name, net, style, local);
         self.entries.push(Entry { name: name.clone(), node });
         self.by_key.insert(key, name.clone());
         name
@@ -267,13 +269,15 @@ fn build_component(name: &str, c: &Component) -> Node {
     for s in &c.symbol.shapes {
         common = common.children(shape_nodes(s, &id, None));
     }
-    if !c.symbol.shapes.is_empty() {
+    // Pins that belong to every unit of a part with several are drawn on each: KiCad's unit 0.
+    let shared = |p: &&coppercraft_model::sch::Pin| units > 1 && p.part == 0;
+    common = common.children(c.symbol.pins.iter().filter(shared).map(pin_node));
+    if !c.symbol.shapes.is_empty() || c.symbol.pins.iter().any(|p| shared(&p)) {
         sym = sym.child(common);
     }
-    // Pins that belong to every part live in the first unit.
     for u in 1..=units {
         let mut un = node("symbol").str(&format!("{name}_{u}_1"));
-        for p in c.symbol.pins.iter().filter(|p| p.part == u || (u == 1 && (p.part == 0 || p.part > units))) {
+        for p in c.symbol.pins.iter().filter(|p| p.part == u || (u == 1 && !shared(p) && (p.part == 0 || p.part > units))) {
             un = un.child(pin_node(p));
         }
         sym = sym.child(un);
@@ -296,7 +300,7 @@ fn pin_node(p: &coppercraft_model::sch::Pin) -> Node {
     n.child(node("name").str(name).child(pe())).child(node("number").str(&p.number).child(pe()))
 }
 
-fn build_power(name: &str, net: &str, style: PowerStyle) -> Node {
+fn build_power(name: &str, net: &str, style: PowerStyle, local: bool) -> Node {
     let line = |pts_: &[(f64, f64)]| {
         node("polyline")
             .child(pts(pts_))
@@ -340,10 +344,11 @@ fn build_power(name: &str, net: &str, style: PowerStyle) -> Node {
     }
     let pin_angle = if label_y < 0.0 { 90.0 } else { 270.0 };
     let pn = effects(1.27, None, false);
-    node("symbol")
-        .str(name)
-        .child(node("power").atom("global"))
-        .child(node("pin_numbers").child(node("hide").atom("yes")))
+    let mut sym = node("symbol").str(name);
+    if !local {
+        sym = sym.child(node("power").atom("global"));
+    }
+    sym.child(node("pin_numbers").child(node("hide").atom("yes")))
         .child(node("pin_names").child(node("offset").num(0.0)).child(node("hide").atom("yes")))
         .child(node("exclude_from_sim").atom("no"))
         .child(node("in_bom").atom("yes"))
@@ -357,7 +362,7 @@ fn build_power(name: &str, net: &str, style: PowerStyle) -> Node {
         .child(
             node("symbol").str(&format!("{name}_1_1")).child(
                 node("pin")
-                    .atom("power_in")
+                    .atom(if local { "passive" } else { "power_in" })
                     .atom("line")
                     .child(at_angle(0.0, 0.0, pin_angle))
                     .child(node("length").num(0.0))
