@@ -110,7 +110,7 @@ fn named(c: &sch::Component, p: &Part) -> bool {
 
 /// The built-in part that `id` is an editable copy of (see part.open).
 fn copied_from<'a>(s: &'a Session, id: &str) -> Option<&'a Part> {
-    let builtin = |b: &str| s.library.get(b).filter(|p| s.part_source(&p.id) == "Built-in");
+    let builtin = |b: &str| s.library.get(b).filter(|p| coppercraft_parts::starter().contains(p));
     s.copied_from.get(id).and_then(|b| builtin(b)).or_else(|| builtin(id.strip_suffix("-EDIT")?))
 }
 

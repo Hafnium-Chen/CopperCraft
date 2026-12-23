@@ -203,3 +203,22 @@ impl Shell {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_library_of_built_in_parts_lists_them() {
+        let dir = std::env::temp_dir().join(format!("cc-std-copy-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut s = Shell::new(&egui::Context::default(), None);
+        let part = s.session.library.get("RES-0603").unwrap().clone();
+        coppercraft_parts::cclib::merge_into(&dir.join("std-copy.cclib"), [part]).unwrap();
+        s.session.run("library.add", serde_json::json!({"path": dir.join("std-copy.cclib")})).unwrap();
+        let libs = s.pn_libs();
+        let lib = libs.iter().find(|l| l.title == "std-copy.cclib").expect("the library is in the tree");
+        assert_eq!(lib.parts.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), ["RES-0603"]);
+        std::fs::remove_dir_all(dir).ok();
+    }
+}

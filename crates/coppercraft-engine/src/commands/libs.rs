@@ -278,13 +278,13 @@ pub(super) fn is_added_file(s: &Session, file: &Path) -> bool {
 /// Parts are found by id alone, so a library whose part has the id of a different part already in
 /// the project would hide it (or be hidden): name them instead of adding it.
 fn check_clashes(s: &Session, parts: &[coppercraft_parts::Part], what: &str) -> Result<()> {
-    let loaded = &s.library.parts[s.library.base.min(s.library.parts.len())..];
+    // A built-in counts only when a library of the project holds it too.
+    let loaded = |id: &str| s.library.parts.iter().enumerate().rev().find(|(i, q)| q.id.eq_ignore_ascii_case(id) && (*i >= s.library.base || s.pinned.contains_key(&q.id)));
     let clashes: Vec<String> = parts.iter().filter_map(|p| {
-        let same = |q: &&coppercraft_parts::Part| q.id.eq_ignore_ascii_case(&p.id);
-        if let Some(q) = loaded.iter().rev().find(same) {
+        if let Some((_, q)) = loaded(&p.id) {
             return (q != p).then(|| format!("`{}` (in {})", q.id, s.part_source(&q.id)));
         }
-        s.editing.iter().find(same).filter(|q| *q != p).map(|q| format!("`{}` (open, not saved)", q.id))
+        s.editing.iter().find(|q| q.id.eq_ignore_ascii_case(&p.id)).filter(|q| *q != p).map(|q| format!("`{}` (open, not saved)", q.id))
     }).collect();
     if clashes.is_empty() {
         return Ok(());
@@ -992,6 +992,45 @@ mod tests {
         assert_eq!(r["parts"], 1, "{r}");
         s.run("library.remove", json!({"name": "all"})).unwrap();
         assert!(s.library.get("TEAM-C1").is_some() && s.library.get("TEAM-R1").is_none(), "only the folder's parts stay");
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    /// #475: a library whose parts are the built-in ones is still that library: its parts are
+    /// listed, edited in its file, and a different part with one of their ids is a clash.
+    #[test]
+    fn a_library_of_built_in_parts_keeps_its_parts_and_its_ids() {
+        let root = std::env::temp_dir().join(format!("coppercraft-std-copy-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let mut s = crate::session();
+        s.run("library.generate.standard", json!({"out": root.join("std"), "only": ["connectors/headers"]})).unwrap();
+        s.run("project.save", json!({"path": root.join("proj/p.ccprj")})).unwrap();
+        let lib = root.join("proj/std-copy.cclib");
+        std::fs::copy(root.join("std/connectors/headers.cclib"), &lib).unwrap();
+        let parts = coppercraft_parts::cclib::load(&lib).unwrap();
+        let same = parts.iter().find(|p| coppercraft_parts::starter().contains(p)).expect("a part the program holds too").clone();
+        let r = s.run("library.add", json!({"name": "std-copy", "path": lib})).unwrap();
+        assert_eq!(r["parts"], parts.len());
+        assert!(parts.iter().all(|p| s.part_source(&p.id) == "std-copy" && s.pinned.contains_key(&p.id)));
+        assert_eq!(s.library.parts.iter().filter(|p| p.id == same.id).count(), 1, "found once in a search");
+
+        let mut other = same.clone();
+        other.description = "A different part".into();
+        let clash = root.join("proj/clash.cclib");
+        coppercraft_parts::cclib::save(&clash, &[other]).unwrap();
+        let e = s.run("library.add", json!({"path": clash})).unwrap_err().to_string();
+        assert!(e.contains(&same.id) && e.contains("std-copy"), "{e}");
+        assert!(s.project.libraries.iter().all(|l| l.name != "clash"));
+
+        // Edited in place, as any part of an added library, and renamed there.
+        assert_eq!(s.run("part.open", json!({"part": same.id})).unwrap()["part"], json!(same.id));
+        s.run("part.set", json!({"part": same.id, "description": "Ours"})).unwrap();
+        s.run("part.save", json!({"part": same.id})).unwrap();
+        assert_eq!(s.library.get(&same.id).unwrap().description, "Ours");
+        let next = parts.iter().find(|p| p.id != same.id && coppercraft_parts::starter().contains(p)).unwrap();
+        s.run("part.rename", json!({"part": next.id, "to": "OUR-HEADER"})).unwrap();
+        let ids: Vec<String> = coppercraft_parts::cclib::load(&lib).unwrap().into_iter().map(|p| p.id).collect();
+        assert!(ids.contains(&"OUR-HEADER".to_string()) && !ids.contains(&next.id));
+        assert_eq!(s.part_source("OUR-HEADER"), "std-copy");
         std::fs::remove_dir_all(root).ok();
     }
 }

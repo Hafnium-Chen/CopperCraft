@@ -356,9 +356,12 @@ impl Session {
                 }
                 if let Ok(found) = coppercraft_parts::cclib::read(&at) {
                     self.footprints.extend(found.footprints.into_iter().map(|f| Alone::new(&pin.name, Some(at.clone()), f)));
-                    for p in found.parts.into_iter().filter(|p| !builtin.contains(p)) {
+                    for p in found.parts {
                         self.pinned.insert(p.id.clone(), (pin.name.clone(), at.clone()));
-                        self.library.parts.push(p);
+                        // The program holds a built-in already: a second copy would be found twice.
+                        if !builtin.contains(&p) || self.library.get(&p.id) != Some(&p) {
+                            self.library.parts.push(p);
+                        }
                     }
                 }
             }
