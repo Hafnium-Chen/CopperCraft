@@ -33,7 +33,20 @@ fn format_build_time(time: &str) -> Option<String> {
     Some(format!("Built at {hour}:{minute:02}{suffix}"))
 }
 
-fn main() -> eframe::Result {
+fn main() -> std::process::ExitCode {
+    if coppercraft_cli::called() {
+        return coppercraft_cli::main();
+    }
+    match window() {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("error: {e}");
+            std::process::ExitCode::FAILURE
+        }
+    }
+}
+
+fn window() -> eframe::Result {
     let splash = splash::enabled();
     let open = std::env::args_os().nth(1).map(Into::into);
     // Files from Finder arrive as Apple events, not arguments; the guard lives until the app quits.

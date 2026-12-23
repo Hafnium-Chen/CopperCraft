@@ -425,16 +425,16 @@ cmd!(REPORTS_BOM, "reports.bill_of_materials", "Bill of Materials", "The bill of
         Ok(json!({"columns": columns, "rows": rows, "warnings": warnings, "variant": variant, "not_fitted": not_fitted, "available": available}))
     });
 
-cmd!(REPORTS_PICK_PLACE, "reports.pick_place", "Pick and Place", "The pick-and-place (centroid) table of board `board`: each fitted component's designator, value, package, centre X and Y in `units` (mm or mil), rotation and side, as `columns` and `rows`, for `variant` (default the active variant).", edits: false, effect: Reads,
+cmd!(REPORTS_PICK_PLACE, "reports.pick_place", "Pick and Place", "The pick-and-place (centroid) table of board `board`: each fitted component's designator, value, package, centre X and Y in `units` (mm or mil), rotation and side, as `columns` and `rows`, for `variant` (default the active variant). Positions are from the board's user origin, as the Gerbers are; `absolute: true` measures from the board's absolute zero.", edits: false, effect: Reads,
     example: json!({"board": 0, "units": "mm"}),
     run: |s, v| {
         #[derive(Deserialize)]
-        struct A { #[serde(default)] board: usize, variant: Option<String>, units: Option<coppercraft_outjob::Units> }
+        struct A { #[serde(default)] board: usize, variant: Option<String>, units: Option<coppercraft_outjob::Units>, #[serde(default)] absolute: bool }
         let a: A = params("reports.pick_place", v)?;
         let variant = variant_or_active(&s.project, a.variant);
         let project = coppercraft_model::panel::flatten_project(&s.project, a.board).map_err(Error::Refused)?;
         let b = project.boards.get(a.board).map(|x| &**x).ok_or_else(|| Error::Refused(format!("there is no board {} (add one with pcb.board.add)", a.board)))?;
-        let set = coppercraft_outjob::PnpSettings { units: a.units.unwrap_or(coppercraft_outjob::Units::Mm), ..Default::default() };
+        let set = coppercraft_outjob::PnpSettings { units: a.units.unwrap_or(coppercraft_outjob::Units::Mm), absolute: a.absolute, ..Default::default() };
         let mut warnings = vec![];
         let (columns, rows) = coppercraft_outjob::pnp_table(&project, b, variant.as_deref(), &set, &mut warnings);
         Ok(json!({"columns": columns, "rows": rows, "warnings": warnings, "variant": variant}))

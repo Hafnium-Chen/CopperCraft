@@ -8,6 +8,7 @@
 //! A test that must own the whole process (it changes the working folder, say) gets its own
 //! `[[test]]` in Cargo.toml instead, as `release` has.
 
+mod add_existing;
 mod altium_free_pads;
 mod altium_from_scratch;
 mod altium_public_library;

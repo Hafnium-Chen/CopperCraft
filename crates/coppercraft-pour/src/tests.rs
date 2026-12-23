@@ -621,3 +621,75 @@ fn a_repour_tells_how_far_it_is_and_can_be_stopped() {
     assert_eq!(heard.iter().map(|h| (h.1, h.2)).collect::<Vec<_>>(), [(0, 2), (1, 2)]);
     assert!(heard.iter().all(|h| h.0.starts_with("Pouring ")), "{heard:?}");
 }
+
+/// A 10 mm board with an internal plane between two signal layers, as an Altium import has it.
+fn plane_board() -> Board {
+    use coppercraft_model::pcb::{LayerStack, StackKind, StackLayer};
+    let sl = |layer, kind| StackLayer { layer: Some(layer), name: format!("{layer:?}"), kind, thickness: 35_000, material: String::new(), dielectric_constant: None, ply: None };
+    let mut b = plain();
+    b.stack = LayerStack { layers: vec![sl(Layer::Copper(0), StackKind::Signal), sl(Layer::Plane(0), StackKind::Plane), sl(Layer::Copper(2), StackKind::Signal)] };
+    b
+}
+
+fn add_via(b: &mut Board, x: f64, net: u32) {
+    let v = coppercraft_model::pcb::Via { at: pt(mm(x), mm(5.0)), diameter: mm(0.6), hole: mm(0.3), from: Layer::Copper(0), to: Layer::Copper(2) };
+    let id = next_id(b);
+    b.items.push(Item { id, origin: None, net: Some(NetId(net)), kind: Kind::Via(v) }.into());
+}
+
+/// A split of a plane belongs to its own net whichever pour fills first: the plane around it stays
+/// out of the split and never touches the split net's holes, by relief or directly.
+#[test]
+fn a_split_keeps_the_plane_around_it_off_its_holes_in_either_pour_order() {
+    for (plane_first, direct, x) in [(true, false, 7.0), (true, true, 7.0), (false, false, 7.0), (false, true, 7.0), (true, false, 5.1), (true, true, 5.1), (false, true, 5.1)] {
+        let mut b = plane_board();
+        let plane = add_pour(&mut b, Layer::Plane(0), Some(NetId(0)), pt(0, 0), pt(mm(10.0), mm(10.0)));
+        let split = add_pour(&mut b, Layer::Plane(0), Some(NetId(1)), pt(mm(5.0), 0), pt(mm(10.0), mm(10.0)));
+        for it in b.items.iter_mut() {
+            let first = (it.id == plane) == plane_first;
+            if let Kind::Pour(p) = &mut it.kind {
+                p.order = u32::from(!first) as _;
+                p.remove_islands = false;
+                p.settings.vias = direct.then_some(PourConnect::Direct);
+            }
+        }
+        add_via(&mut b, x, 1);
+        repour_all(&mut b).unwrap();
+        let case = format!("plane first {plane_first}, direct {direct}, via at {x} mm");
+        let at = |id, x: f64| inside(stored(&b, id), pt(mm(x), mm(5.0)));
+        assert!(!at(plane, x + 0.2) && !at(plane, x - 0.2), "plane copper at the split's hole: {case}");
+        assert!(at(plane, 2.0) && !at(plane, 9.0) && at(split, 9.0) && at(split, x + 0.2), "each net fills its own side: {case}");
+        let shorts: Vec<_> = coppercraft_drc::check(&b).into_iter().filter(|v| v.kind == coppercraft_drc::Kind::Short).map(|v| v.message).collect();
+        assert!(shorts.is_empty(), "{case}: {shorts:?}");
+        assert!(stale(&b).is_empty(), "{case}");
+    }
+}
+
+/// A plane rule for a net class reaches a hole through its net's class, so putting the net in
+/// the class makes the plane out of date. A class no plane rule names does not.
+#[test]
+fn a_net_class_change_makes_the_plane_stale() {
+    let class = |name: &str| coppercraft_model::pcb::NetClass { name: name.into(), nets: vec![plain().nets[1].name.clone()] };
+    for (kind, key, value) in [(RuleKind::PlaneClearance, "CLEARANCE", "1mm"), (RuleKind::PlaneConnect, "PLANECONNECTSTYLE", "NoConnect")] {
+        let mut b = plane_board();
+        let connect = kind == RuleKind::PlaneConnect;
+        let id = add_pour(&mut b, Layer::Plane(0), Some(NetId(u32::from(connect))), pt(0, 0), pt(mm(10.0), mm(10.0)));
+        add_via(&mut b, 5.0, 1);
+        let mut r = Rule::new(kind.clone(), "HV", 1);
+        r.set(key, value);
+        r.set("SCOPE1EXPRESSION", "InNetClass('HV')");
+        b.rules.push(r);
+        repour_all(&mut b).unwrap();
+        // 0.6 mm from the hole's centre: past the default antipad, and in a relief's own copper.
+        // 0.35 mm: in the default antipad, and in a relief's own copper.
+        let probe = pt(mm(5.0) + if connect { mm(0.35) } else { mm(0.6) }, mm(5.0));
+        assert!(inside(stored(&b, id), probe), "{kind:?}");
+        b.classes.push(class("Signals"));
+        assert!(stale(&b).is_empty(), "{kind:?}: no plane rule names this class");
+        b.classes.push(class("HV"));
+        assert_eq!(stale(&b), [id], "{kind:?}");
+        repour_all(&mut b).unwrap();
+        assert!(!inside(stored(&b, id), probe), "{kind:?}: the class rule applies now");
+        assert!(stale(&b).is_empty(), "{kind:?}");
+    }
+}

@@ -798,13 +798,17 @@ impl Shell {
         let free = || match self.board_index().filter(|_| self.opts.drag_text.is_none()).and_then(|i| Some((i, self.session.project.boards.get(i)?))) {
             Some((i, b)) => {
                 let ids: Vec<Id> = self.session.selection.iter().filter_map(|s| if let Sel::Board { board, id } = *s { (board == i).then_some(Id(id)) } else { None }).collect();
-                let onto = super::board_props::snap().object_but(b, now, 0, &ids).map(|o| o.0);
-                let held = onto.and_then(|to| Some(to - hot_spot(b, &ids, start)?));
+                let under = |p| super::board_props::snap().object_but(b, p, 0, &ids).map(|o| o.0);
+                let spot = hot_spot(b, &ids, start);
+                // What was under the press already does not pull, unless the held point was on it.
+                let onto = under(now).filter(|to| spot == Some(*to) || under(start) != Some(*to));
+                let held = onto.and_then(|to| Some(to - spot?));
                 held.unwrap_or_else(|| drag_offset(b, &ids, start, now, self.grid()))
             }
             None => snap(now - start, self.grid()),
         };
-        self.sch_drag_delta(start, now).unwrap_or_else(free)
+        // A press and release without a move is a click, which moves nothing.
+        if start == now { Point::ZERO } else { self.sch_drag_delta(start, now).unwrap_or_else(free) }
     }
 
     /// Release: one undoable drag that keeps wires and tracks connected.
@@ -1023,7 +1027,7 @@ impl Shell {
             }
             Tool::Paste { clip } => {
                 if !self.paste_ghost_draw(p, xf, clip, at) {
-                    self.board_ghost_draw(p, xf, clip, at);
+                    self.board_ghost_draw(p, xf, clip, self.paste_point(clip, at));
                 }
                 cross(navy);
                 let n = ["sheet_items", "board_items", "components"].iter().filter_map(|k| clip[k].as_array()).map(Vec::len).sum::<usize>();
@@ -1448,6 +1452,44 @@ mod tests {
         assert!(on(at(&s, 3)), "pasted at {:?}", at(&s, 3));
     }
 
+    #[test]
+    fn a_board_paste_lands_where_its_ghost_is_drawn() {
+        let ctx = egui::Context::default();
+        let mut s = Shell::new(&ctx, None);
+        s.active = s.docs.iter().position(|doc| doc.kind == DocKind::Pcb).unwrap();
+        let g = s.grid();
+        // R1's pad is not whole grid steps from its middle, so a copy held by the pad is nudged
+        // onto the grid, except on the via, where the pad goes exactly.
+        let (part, held, via) = (pt(20_000_000, 20_000_000), pt(20_812_345, 20_023_456), pt(30_012_345, 30_023_456));
+        s.session.run("pcb.place.via", json!({"board": 0, "at": [via.x, via.y], "diameter": "0.6mm", "hole": "0.3mm"})).unwrap();
+        let id = s.session.run("pcb.place.footprint", json!({"board": 0, "part": "RES-0603", "at": [part.x, part.y], "designator": "R1"})).unwrap()["id"].as_u64().unwrap();
+        let mut clip = s.session.run("edit.copy", json!({"items": [Sel::Board { board: 0, id }]})).unwrap()["clipboard"].clone();
+        clip["at"] = json!([held.x, held.y]);
+        // The boxes round what `draw` paints, in pixels, with 1 mil as 10 of them.
+        let xf = view::Xf { screen: egui::pos2(500.0, 500.0), centre: egui::pos2(1000.0, 1000.0), zoom: 10.0 };
+        let boxes = |draw: &dyn Fn(&egui::Painter)| {
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| draw(&ui.ctx().layer_painter(egui::LayerId::background()).with_clip_rect(egui::Rect::EVERYTHING)));
+            out.textures_delta.clear();
+            out.shapes.iter().map(|c| c.shape.visual_bounding_rect()).collect::<Vec<_>>()
+        };
+        for (click, nudged) in [(pt(200 * g, 150 * g), true), (via, false)] {
+            s.tool = Tool::Paste { clip: clip.clone() };
+            s.board_ghost_sync();
+            let at = s.tool_point(click, 1_000);
+            assert_eq!(at, click);
+            let shown = boxes(&|p| s.draw_tool(p, &xf, at));
+            let ghost = s.bpaste.ghost.take().unwrap().2;
+            s.tool_click(click, Click::Left, 1_000);
+            let by = s.session.project.boards[0].components.iter().last().unwrap().placement.at - part;
+            assert_eq!(by != click - held, nudged);
+            let landed = boxes(&|p| ghost.draw(p, &xf, by));
+            assert!(!landed.is_empty() && shown.len() > landed.len());
+            for (a, b) in shown.iter().zip(&landed) {
+                assert!((a.min - b.min).length() < 0.5 && (a.max - b.max).length() < 0.5, "click {click:?}: drawn at {a:?}, landed at {b:?}");
+            }
+        }
+    }
+
     /// #801: what is dragged goes onto the pad, via or track end under the pointer by its own
     /// centre, end or nearest pad, as the preview shows, and never onto what comes along with it.
     #[test]
@@ -1501,6 +1543,27 @@ mod tests {
         s.drag_begin(held + pt(40_000, 30_000), 1_000);
         s.drag_end(fixed + off);
         assert_eq!(pad_at(&s.session.project.boards[0]), fixed);
+        // Pressed where it lies over a via, a part does not jump onto that via.
+        let origin = |s: &Shell| s.session.project.boards[0].components.iter().find(|c| c.id.0 == part).unwrap().placement.at;
+        let before = origin(&s);
+        let over = before + pt(300_000, 0);
+        s.session.run("pcb.place.via", json!({"board": 0, "at": [over.x, over.y], "diameter": "0.4mm", "hole": "0.2mm"})).unwrap();
+        s.session.run("edit.select", json!({"items": [Sel::Board { board: 0, id: part }]})).unwrap();
+        for nudge in [Point::ZERO, pt(1, 0)] {
+            s.drag_begin(over, 1_000);
+            s.drag_end(over + nudge);
+            assert_ne!(origin(&s), over, "{nudge:?}");
+            assert!(nudge != Point::ZERO || origin(&s) == before);
+        }
+        // A via that sat on an off-grid centre goes back to it when dropped near it.
+        let centre = pt(90_012_345, 90_023_456);
+        let mut via = || s.session.run("pcb.place.via", json!({"board": 0, "at": [centre.x, centre.y], "diameter": "0.8mm", "hole": "0.4mm"})).unwrap()["id"].as_u64().unwrap();
+        let (_, top) = (via(), via());
+        s.session.run("edit.select", json!({"items": [Sel::Board { board: 0, id: top }]})).unwrap();
+        s.drag_begin(centre, 1_000);
+        s.drag_end(centre + pt(50_000, 0));
+        let at = s.session.project.boards[0].items.iter().find_map(|i| if let coppercraft_model::pcb::Kind::Via(v) = &i.kind { (i.id.0 == top).then_some(v.at) } else { None });
+        assert_eq!(at, Some(centre));
         // Away from any object, the grid as before.
         let c = s.session.project.boards[0].components[0].placement.at;
         s.drag_begin(c, 1_000);

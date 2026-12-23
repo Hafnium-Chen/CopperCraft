@@ -3,6 +3,39 @@
 # (dated version) shows the newest entry. Describe only what is in the app.
 
 [[release]]
+version = "0.1.1"
+date = "2026-12-24"
+title = "Fixes from the first testers"
+
+[[release.item]]
+title = "Wires join the pins they cross"
+about = "A wire that runs across the end of a pin now connects to it. A schematic from 0.1.0 with such a wire can get a different netlist, so run the electrical check after opening it."
+
+[[release.item]]
+title = "A much better part editor"
+about = "Move, copy, box select and change several pins at once, draw shapes by dragging, and pick a footprint from pictures in the new wizard with a 3D view beside it."
+
+[[release.item]]
+title = "Pick and move what you mean on the board"
+about = "Select a pad inside a part, silkscreen text and designators, rotate them, and drag onto the middle of a pad. Moved vias keep their tracks at 45 degrees."
+
+[[release.item]]
+title = "Routing you can pause"
+about = "Tab pauses the tool until you click to carry on, and Shift+W and Shift+V choose the track width and via size while you route."
+
+[[release.item]]
+title = "New sheet template and calmer panels"
+about = "New sheets use a clean title column, the sheet and part Properties are redrawn, and dialogs can be dragged out of the main window."
+
+[[release.item]]
+title = "No more frozen window"
+about = "Opening projects, repouring and other slow work run behind a progress popup, and large boards pan faster in 2D."
+
+[[release.item]]
+title = "Planes and imports closer to Altium"
+about = "Internal planes fill the way Altium images them, and more of an Altium or KiCad file is kept or named when it cannot be. Some imported planes with splits or special rules read as out of date once: run Repour All before exporting."
+
+[[release]]
 version = "0.1.0"
 date = "2026-12-22"
 title = "Schematic capture and PCB design, end to end"

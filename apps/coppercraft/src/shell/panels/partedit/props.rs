@@ -142,8 +142,8 @@ impl Shell {
                 self.pe_pin_props(ui, part, (unit, index), pin);
                 "part.pin"
             }
-            Some(PeSel::Pad(n)) if let Some(pad) = pad(part, &n) => {
-                self.pe_pad_props(ui, &n, pad);
+            Some(PeSel::Pad(id)) if let Some(pad) = pad_item(part, id) => {
+                self.pe_pad_props(ui, part, (id, pad));
                 "part.pad"
             }
             Some(sel @ (PeSel::Shape(_) | PeSel::Item(_))) => {

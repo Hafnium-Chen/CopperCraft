@@ -5,10 +5,11 @@ use super::super::objects::{shape_choices, shape_name};
 use super::super::schprops::{Ed, Field};
 use super::super::with_unit;
 use super::props::{pair, text, unit_of};
-use super::{PeSel, mm_num};
+use super::mm_num;
 use crate::shell::Shell;
 use crate::shell::prop_rows as rows;
-use coppercraft_model::pcb::{Pad, PadShape};
+use coppercraft_model::pcb::{Kind, Pad, PadShape};
+use coppercraft_parts::Part;
 use egui::Ui;
 use serde_json::{Value, json};
 
@@ -87,14 +88,20 @@ pub(super) fn change(pad: &Pad, key: &str, v: &str) -> Value {
     }
 }
 
+fn pads_named(part: &Part, name: &str) -> usize {
+    part.footprint.items.iter().filter(|i| matches!(&i.kind, Kind::Pad(q) if q.name == name)).count()
+}
+
 impl Shell {
-    pub(super) fn pe_pad_props(&mut self, ui: &mut Ui, n: &str, pad: &Pad) {
+    pub(super) fn pe_pad_props(&mut self, ui: &mut Ui, part: &Part, (item, pad): (u64, &Pad)) {
+        let n = &pad.name;
+        let same = pads_named(part, n);
         let hole = if pad.hole.is_some() { "through-hole" } else { "surface" };
-        if rows::header_delete(ui, &format!("Pad {n}"), &format!("{} x {} mm, {hole}", mm_num(pad.size.x), mm_num(pad.size.y)), "Delete pad") {
+        if rows::header_delete(ui, &format!("Pad {n}"), &format!("{}{} x {} mm, {hole}", if same > 1 { format!("One of {same}, ") } else { String::new() }, mm_num(pad.size.x), mm_num(pad.size.y)), "Delete pad") {
             self.pe_command("edit.delete");
             return;
         }
-        let id = format!("pad.{n}");
+        let id = format!("pad.{n}.{item}");
         let own = fields(pad);
         let mut set = None;
         rows::section(ui, |ui| {
@@ -126,14 +133,15 @@ impl Shell {
                 }
             }
         });
-        let Some(mut p) = set else { return };
-        p["pad"] = json!(n);
-        let new = p["name"].as_str().map(str::to_string);
-        if self.pe_run("part.pad.set", p).is_some()
-            && let Some(m) = new
-        {
-            self.pn.pe.sel = vec![PeSel::Pad(m)];
+        if let Some(p) = set {
+            self.pe_set_pad((item, pad), p);
         }
+    }
+
+    /// Change the pad shown, and no other that shares its name.
+    fn pe_set_pad(&mut self, (item, pad): (u64, &Pad), mut p: Value) {
+        (p["pad"], p["id"]) = (json!(pad.name), json!(item));
+        self.pe_run("part.pad.set", p);
     }
 }
 
@@ -158,7 +166,7 @@ fn shape(ui: &mut Ui, label: &str, (now, none): (Option<PadShape>, Option<&str>)
 
 #[cfg(test)]
 mod tests {
-    use super::super::pad;
+    use super::super::{PeSel, pad};
     use super::*;
     use coppercraft_model::geom::pt;
 
@@ -193,5 +201,84 @@ mod tests {
         let before = now(&s);
         assert!(!set(&mut s, "mid_w", "0.1"));
         assert_eq!(now(&s), before);
+    }
+
+    /// A thermal pad (3 x 2 mm) over three vias, all named 17, and pin 17: the footprint tab is open.
+    fn thermal() -> Shell {
+        let mut s = Shell::new(&egui::Context::default(), None);
+        s.dispatch("app.new.library.pcb_library");
+        s.pe_run("part.pad.add", json!({"name": "17", "at": [0, 0], "size": ["3mm", "2mm"]})).unwrap();
+        s.pe_run("part.pad.array", json!({"start": 1, "at": ["-1mm", 0], "count": 3, "pitch": ["1mm", 0], "size": ["0.5mm", "0.5mm"], "shape": "round", "hole": "0.2mm"})).unwrap();
+        for i in &mut s.session.editing[0].footprint.items {
+            if let Kind::Pad(q) = &mut i.kind {
+                q.name = "17".into();
+            }
+        }
+        s.dispatch("part.tool.select");
+        s
+    }
+
+    fn part(s: &Shell) -> Part {
+        s.pe_active().unwrap().0
+    }
+
+    #[test]
+    fn an_edit_of_a_picked_thermal_pad_leaves_its_vias_alone() {
+        let mut s = thermal();
+        let before = part(&s).footprint;
+        let id = |n: usize| before.items[n].id.0;
+        let edit = |s: &mut Shell, key: &str, v: &str| {
+            let [PeSel::Pad(id)] = s.pn.pe.sel[..] else { panic!("one pad is picked: {:?}", s.pn.pe.sel) };
+            let q = super::super::pad_item(&part(s), id).unwrap().clone();
+            s.pe_set_pad((id, &q), change(&q, key, v));
+        };
+        // Zoomed out, the vias are within reach of the click, but it is on the pad.
+        s.pe_click(pt(1_400_000, 900_000), true, 2_000_000);
+        assert_eq!(s.pn.pe.sel, [PeSel::Pad(id(0))]);
+        for (key, v) in [("w", "3.4"), ("angle", "90"), ("shape", "rect"), ("y", "0.1")] {
+            edit(&mut s, key, v);
+        }
+        let now = part(&s).footprint;
+        let ep = pad(&part(&s), "17").unwrap().clone();
+        assert_eq!((ep.size, ep.angle, ep.shape, ep.at), (pt(3_400_000, 2_000_000), 90.0, PadShape::Rect, pt(0, 100_000)));
+        assert_eq!(now.items[1..], before.items[1..]);
+        // A via over the pad is the one a click there picks, and it can leave the group.
+        s.pe_click(pt(0, 0), true, 1_000);
+        assert_eq!(s.pn.pe.sel, [PeSel::Pad(id(2))]);
+        edit(&mut s, "name", "V");
+        assert_eq!((pads_named(&part(&s), "17"), pads_named(&part(&s), "V")), (3, 1));
+        assert_eq!(s.pn.pe.sel, [PeSel::Pad(id(2))], "it stays picked");
+        for _ in 0..5 {
+            s.dispatch("edit.undo");
+        }
+        assert_eq!(part(&s).footprint, before);
+    }
+
+    #[test]
+    fn a_picked_via_is_copied_moved_and_deleted_without_the_thermal_pad() {
+        let mut s = thermal();
+        let before = part(&s).footprint;
+        s.pe_click(pt(1_000_000, 0), true, 1_000);
+        s.dispatch("edit.duplicate");
+        let [PeSel::Pad(copy)] = s.pn.pe.sel[..] else { panic!("the copy is picked: {:?}", s.pn.pe.sel) };
+        let q = super::super::pad_item(&part(&s), copy).unwrap().clone();
+        assert_eq!((part(&s).footprint.items.len(), q.name.as_str(), q.size), (5, "18", pt(500_000, 500_000)));
+        s.dispatch("edit.undo");
+        s.pe_click(pt(1_000_000, 0), true, 1_000);
+        s.pe_drag_begin(pt(1_000_000, 0), 1_000);
+        s.pe_drag_end(pt(1_000_000, 5_000_000));
+        let now = part(&s).footprint;
+        assert_ne!(now.items[3], before.items[3]);
+        assert_eq!(now.items[..3], before.items[..3]);
+        s.dispatch("edit.delete");
+        assert_eq!(part(&s).footprint.items, before.items[..3]);
+        s.dispatch("edit.undo");
+        s.dispatch("edit.undo");
+        assert_eq!(part(&s).footprint, before);
+        // All of them together keep one name between them.
+        s.dispatch("edit.select.all");
+        assert_eq!(s.pn.pe.sel.len(), 4);
+        s.dispatch("edit.duplicate");
+        assert_eq!((s.pn.pe.sel.len(), pads_named(&part(&s), "18")), (4, 4));
     }
 }

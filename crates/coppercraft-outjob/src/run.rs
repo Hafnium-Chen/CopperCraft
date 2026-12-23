@@ -2,8 +2,9 @@
 
 use crate::{Container, Error, Kind, OutJob, Output, Result, outputs};
 use coppercraft_gerber::Options;
-use coppercraft_geom::mm;
+use coppercraft_geom::{mm, to_mm};
 use coppercraft_model::Project;
+use std::borrow::Cow;
 use std::io::Write;
 use std::path::{Component, Path, PathBuf};
 
@@ -134,6 +135,33 @@ fn generate(out: &Output, project: &Project, board_index: Option<usize>, variant
     })
 }
 
+/// The enabled Gerber and drill outputs of board `bi` in a job run for board `run_for`, whether or
+/// not this run makes them: each one's name and whether it writes from absolute zero.
+fn origins<'a>(job: &'a OutJob, project: &Project, run_for: usize, bi: usize) -> Vec<(&'a str, bool)> {
+    let of = |o: &Output| o.source.as_deref().filter(|n| !n.is_empty()).map_or(Some(run_for), |n| project.boards.iter().position(|b| b.name == n));
+    let enabled = job.containers.iter().flat_map(|c| &c.outputs).filter(|o| o.enabled && of(o) == Some(bi));
+    enabled.filter_map(|o| match &o.kind {
+        Kind::Gerber(g) | Kind::NcDrill(g) => Some((o.name.as_str(), g.absolute)),
+        _ => None,
+    }).collect()
+}
+
+/// Output `o` of `board`, with a pick and place file taking absolute zero from the job's Gerber and
+/// drill outputs of that board (`gerbers`) so the files line up. Warns when they differ among
+/// themselves or from its settings. Any other output is as it was.
+fn on_one_origin<'a>(o: &'a Output, board: &coppercraft_model::pcb::Board, gerbers: &[(&str, bool)], warnings: &mut Vec<String>) -> Cow<'a, Output> {
+    let Kind::PickAndPlace(s) = &o.kind else { return Cow::Borrowed(o) };
+    let absolute = s.absolute || !gerbers.is_empty() && gerbers.iter().all(|g| g.1);
+    let origin = board.options.as_ref().map(|o| o.origin).unwrap_or_default();
+    let other: Vec<&str> = gerbers.iter().filter(|g| g.1 != absolute).map(|g| g.0).collect();
+    if (origin.x, origin.y) != (0, 0) && !other.is_empty() {
+        let (user, zero) = (format!("the user origin ({:.3}, {:.3}) mm", to_mm(origin.x), to_mm(origin.y)), "the board's absolute zero".to_string());
+        let (mine, theirs) = if absolute { (zero, user) } else { (user, zero) };
+        warnings.push(format!("positions are measured from {mine}, but {} from {theirs}, so the files do not line up (set `absolute` the same on all of them)", other.join(", ")));
+    }
+    Cow::Owned(Output { kind: Kind::PickAndPlace(crate::PnpSettings { absolute, ..s.clone() }), ..o.clone() })
+}
+
 type Generated<'a> = (&'a Output, Vec<(String, Vec<u8>)>, Vec<String>);
 
 fn selected(c: &Container, o: &Output, only: Option<&str>) -> bool {
@@ -223,7 +251,7 @@ pub fn run_with(job: &OutJob, project: &Project, board_index: usize, out_root: &
                 others.insert(bi, coppercraft_model::panel::flatten_project(whole, bi).map_err(Error::Panel)?);
             }
             let from = if bi == board_index { project } else { &others[&bi] };
-            let files = generate(o, from, (!boardless).then_some(bi), variant, &ctx, &mut warnings, made)?;
+            let files = generate(&on_one_origin(o, &from.boards[bi], &origins(job, whole, board_index, bi), &mut warnings), from, (!boardless).then_some(bi), variant, &ctx, &mut warnings, made)?;
             generated.push((o, files, warnings));
         }
         let mut zip = None;

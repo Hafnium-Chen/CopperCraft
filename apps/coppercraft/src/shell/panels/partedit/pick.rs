@@ -47,8 +47,10 @@ pub(super) fn hit(part: &Part, symbol: bool, q: Point, tol: Coord, unit: u32) ->
         }), tol);
     }
     let items = &part.footprint.items;
-    if let Some(name) = items.iter().find_map(|i| if let pcb::Kind::Pad(p) = &i.kind { pad_rect(p).inflate(tol).contains(q).then(|| p.name.clone()) } else { None }) {
-        return Some(on(PeSel::Pad(name)));
+    // The smallest pad under `q`, so a via in a thermal pad can be picked, and only then one near it.
+    let pads = items.iter().filter_map(|i| if let pcb::Kind::Pad(p) = &i.kind { Some((i.id.0, pad_rect(p))) } else { None });
+    if let Some((id, _)) = pads.filter(|(_, r)| r.inflate(tol).contains(q)).min_by_key(|(_, r)| (!r.contains(q), i128::from(r.width()) * i128::from(r.height()))) {
+        return Some(on(PeSel::Pad(id)));
     }
     if let Some(i) = items.iter().rfind(|i| matches!(&i.kind, pcb::Kind::Text(t) if ring_contains(&view::text_ring(t), q) || q.distance(t.at) <= tol as f64)) {
         return Some(on(PeSel::Item(i.id.0)));
@@ -112,7 +114,7 @@ pub(super) fn mark(p: &egui::Painter, xf: &view::Xf, part: &Part, symbol: bool, 
     }
     for i in &part.footprint.items {
         match (sel, &i.kind) {
-            (PeSel::Pad(n), pcb::Kind::Pad(q)) if q.name == *n => {
+            (PeSel::Pad(id), pcb::Kind::Pad(q)) if i.id.0 == *id => {
                 let r = pad_rect(q);
                 p.rect_stroke(egui::Rect::from_two_pos(xf.p(r.min), xf.p(r.max)), 0.0, stroke, egui::StrokeKind::Outside);
             }

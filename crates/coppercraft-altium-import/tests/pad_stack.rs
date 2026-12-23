@@ -68,6 +68,38 @@ fn a_pads_inner_size_is_read_from_its_stack_and_written_back() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+/// On a bottom part the two sides are the other way up, which an older import already allowed for.
+#[test]
+fn a_bottom_parts_sizes_for_each_layer_survive_an_older_import() {
+    let dir = std::env::temp_dir().join(format!("coppercraft-pad-layers-bottom-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let src = dir.join("Board.PcbDoc");
+    let mut doc = full_stack(&[&|_| 600_000, &|k| 500_000 + k as i32]);
+    doc.components_mut().push(PropRecord::from_pairs(&[("X", "100mil"), ("Y", "0mil"), ("LAYER", "BOTTOM"), ("ROTATION", "0"), ("PATTERN", "HDR")]));
+    for p in doc.pads_mut() {
+        p.set_component(Some(0));
+        p.set_bottom_size_x(900_000);
+        p.set_bottom_size_y(900_000);
+    }
+    doc.to_compound().write(&src).unwrap();
+    let original = std::fs::read(&src).unwrap();
+    let imported = coppercraft_altium_import::import(&src).unwrap();
+    assert!(imported.warnings.iter().any(|w| w.contains("inner layers") && w.contains("U?0.2")), "{:?}", imported.warnings);
+    let mut p = imported.project;
+    let render = |q: &Project| coppercraft_altium_import::writeback::render(q, &src).unwrap().0.into_iter().find(|f| f.0.ends_with(".PcbDoc")).unwrap().1;
+    assert!(render(&p) == original, "an untouched board changed");
+    p.boards[0].imported = 5;
+    let Kind::Pad(pad) = &mut p.boards[0].components[0].footprint.items[0].kind else { panic!("not a pad") };
+    assert_eq!((pad.size.x, pad.mid, pad.bottom.map(|b| b.1.x)), (2_286_000, Some((PadShape::Round, pt(1_524_000, 1_524_000))), Some(2_032_000)));
+    // The board's top stood in for the inner layers.
+    pad.mid = pad.bottom;
+    assert!(render(&p) == original, "an older import flattened the file's stack");
+
+    let found = coppercraft_altium_import::library::harvest(&[src], &[]).unwrap();
+    assert!(found.warnings.iter().any(|w| w.contains("HDR.2")), "{:?}", found.warnings);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 #[test]
 fn swapping_a_pads_sides_keeps_its_inner_copper() {
     let (a, b, c) = ((PadShape::Rect, pt(3, 3)), (PadShape::Round, pt(2, 2)), (PadShape::Round, pt(1, 1)));
@@ -80,4 +112,85 @@ fn swapping_a_pads_sides_keeps_its_inner_copper() {
         p.swap_sides();
         assert_eq!((p.bottom, p.mid.unwrap_or(a)), (bottom, mid.unwrap_or(a)), "twice is no change");
     }
+}
+
+/// Round pads on a four layer board, each layer its own size: 80 mil on top and at the bottom, and
+/// `inner(k)` (10 000ths of a mil) on inner layer `k`.
+fn full_stack(inner: &[&dyn Fn(usize) -> i32]) -> PcbDoc {
+    let mut doc = PcbDoc::from_compound(Compound::default());
+    doc.board_records_mut().push(PropRecord::from_pairs(&[("LAYER1NEXT", "2"), ("LAYER2NEXT", "3"), ("LAYER3NEXT", "32"), ("LAYER32NEXT", "0")]));
+    for (n, size) in inner.iter().enumerate() {
+        let mut p = build::pad(&(n + 1).to_string());
+        p.set_layer_id(74);
+        p.set_x(1_000_000 * (n as i32 + 1));
+        p.set_shapes(1, 1, 1);
+        // The middle size, which this kind of stack does not use.
+        p.set_top_size_x(800_000);
+        p.set_mid_size_x(700_000);
+        p.set_bottom_size_x(800_000);
+        p.set_top_size_y(800_000);
+        p.set_mid_size_y(700_000);
+        p.set_bottom_size_y(800_000);
+        p.set_hole(300_000);
+        p.set_plated(true);
+        for k in 0..29 {
+            p.patch_size_shape(4 * k, &size(k).to_le_bytes());
+            p.patch_size_shape(116 + 4 * k, &size(k).to_le_bytes());
+            p.patch_size_shape(232 + k, &[1]);
+        }
+        build::set_pad_mode(&mut p, 2);
+        doc.pads_mut().push(p);
+    }
+    doc
+}
+
+#[test]
+fn a_size_for_each_layer_is_read_where_the_inner_ones_agree_and_named_where_not() {
+    let dir = std::env::temp_dir().join(format!("coppercraft-pad-layers-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let src = dir.join("Board.PcbDoc");
+    let doc = full_stack(&[&|_| 600_000, &|k| if k == 0 { 500_000 } else { 600_000 }, &|_| 800_000]);
+    doc.to_compound().write(&src).unwrap();
+    let original = std::fs::read(&src).unwrap();
+    let imported = coppercraft_altium_import::import(&src).unwrap();
+    let p = imported.project;
+    let round = |mm: i64| Some((PadShape::Round, pt(mm, mm)));
+    assert_eq!(pads(&p.boards[0]).iter().map(|p| p.mid).collect::<Vec<_>>(), [round(1_524_000), None, None]);
+    let named: Vec<&String> = imported.warnings.iter().filter(|w| w.contains("inner layers")).collect();
+    assert!(named.len() == 1 && named[0].contains("free pad 2") && !named[0].contains("pad 1") && !named[0].contains("pad 3"), "{:?}", imported.warnings);
+
+    let render = |q: &Project| coppercraft_altium_import::writeback::render(q, &src).unwrap();
+    let file = |q: &Project| render(q).0.into_iter().find(|f| f.0.ends_with(".PcbDoc")).unwrap().1;
+    let reread = |q: &Project| {
+        let out = dir.join("out.PcbDoc");
+        std::fs::write(&out, file(q)).unwrap();
+        (PcbDoc::read(&out).unwrap(), coppercraft_altium_import::import(&out).unwrap().project)
+    };
+    let inner = |d: &PcbDoc, i: usize| (0..29).map(|k| d.pads()[i].size_and_shape().unwrap().size_x(k)).collect::<Vec<_>>();
+    assert!(file(&p) == original, "an untouched board changed");
+
+    // Read before these sizes were (import revision 5): the file's stay, whatever else is edited.
+    let mut old = p.clone();
+    old.boards[0].imported = 5;
+    edit(&mut old, 0, |p| p.mid = None);
+    assert!(file(&old) == original, "an older import flattened the file's stack");
+    edit(&mut old, 0, |p| p.size = pt(2_540_000, 2_540_000));
+    let (now, _) = reread(&old);
+    assert_eq!((now.pads()[0].top_size_x(), inner(&now, 0)), (1_000_000, inner(&doc, 0)));
+
+    // A new inner size goes to every inner layer; a new top leaves sizes that were not read alone.
+    let mut q = p.clone();
+    edit(&mut q, 0, |p| p.mid = Some((PadShape::Rect, pt(1_016_000, 1_270_000))));
+    edit(&mut q, 1, |p| p.size = pt(2_540_000, 2_540_000));
+    let (now, back) = reread(&q);
+    assert_eq!(pads(&back.boards[0]), pads(&q.boards[0]));
+    assert_eq!((now.pads()[1].top_size_x(), inner(&now, 1)), (1_000_000, inner(&doc, 1)));
+
+    // One size for inner layers that differ in the file is not written, and says so.
+    let mut q = p.clone();
+    edit(&mut q, 1, |p| p.mid = Some((PadShape::Round, pt(1_016_000, 1_016_000))));
+    let (_, report) = render(&q);
+    assert!(report.warnings.iter().any(|w| w.contains("pad 2") && w.contains("inner layers")), "{:?}", report.warnings);
+    assert_eq!(inner(&reread(&q).0, 1), inner(&doc, 1));
+    std::fs::remove_dir_all(&dir).ok();
 }

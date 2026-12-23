@@ -114,11 +114,17 @@ impl PeTool {
 pub(in crate::shell) enum PeSel {
     Pin { part: String, unit: u32, index: usize, number: String },
     Shape(usize),
-    Pad(String),
+    /// A pad by its footprint item id, so one of several that share a name is picked alone.
+    Pad(u64),
+    /// Any other footprint item, by id.
     Item(u64),
 }
 
 impl PeSel {
+    /// Footprint item `id` of `part`.
+    fn on_footprint(part: &coppercraft_parts::Part, id: u64) -> Self {
+        if pad_item(part, id).is_some() { Self::Pad(id) } else { Self::Item(id) }
+    }
     fn added_pin(part: &str, value: &Value) -> Option<Self> {
         Some(Self::Pin {
             part: part.into(),
@@ -589,7 +595,7 @@ impl Shell {
                     p["pitch"] = json!([format!("{}mm", num(&st.pitch).unwrap_or(2.54)), "0mm"]);
                     self.pe_run("part.pad.array", p);
                 } else if let Some(v) = self.pe_run("part.pad.add", p) {
-                    self.pn.pe.sel = v["pad"].as_str().map(|n| PeSel::Pad(n.into())).into_iter().collect();
+                    self.pn.pe.sel = v["id"].as_u64().map(PeSel::Pad).into_iter().collect();
                 }
             }
             _ => {}
@@ -1038,6 +1044,11 @@ fn side(angle: f64) -> &'static str {
     }
 }
 
+/// The pad that is footprint item `id`.
+fn pad_item(part: &coppercraft_parts::Part, id: u64) -> Option<&pcb::Pad> {
+    part.footprint.items.iter().find_map(|i| if let pcb::Kind::Pad(p) = &i.kind { (i.id.0 == id).then_some(p) } else { None })
+}
+
 fn pad<'a>(part: &'a coppercraft_parts::Part, name: &str) -> Option<&'a pcb::Pad> {
     part.footprint.items.iter().find_map(|i| if let pcb::Kind::Pad(p) = &i.kind { (p.name == name).then_some(p) } else { None })
 }
@@ -1053,7 +1064,7 @@ mod tests {
         let pin = &r.symbol.pins[0];
         assert_eq!(hit(r, true, pin.hot(), 10 * MIL, 1).map(|h| h.sel), Some(PeSel::Pin { part: r.id.clone(), unit: 1, index: 0, number: pin.number.clone() }));
         let p1 = pad(r, "1").unwrap();
-        assert_eq!(hit(r, false, p1.at, 10_000, 1).map(|h| h.sel), Some(PeSel::Pad("1".into())));
+        assert_eq!(hit(r, false, p1.at, 10_000, 1).map(|h| h.sel), Some(PeSel::Pad(r.footprint.items.iter().find(|i| matches!(&i.kind, pcb::Kind::Pad(p) if p.name == "1")).unwrap().id.0)));
         assert_eq!(hit(r, true, pt(5000 * MIL, 0), 10 * MIL, 1).map(|h| h.sel), None);
         // On a dual op-amp, unit B's output pin is picked only while unit B is shown.
         let amp = lib.get("OPAMP-DUAL-SOIC8").unwrap();

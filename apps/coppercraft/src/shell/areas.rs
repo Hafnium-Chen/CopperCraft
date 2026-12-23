@@ -90,10 +90,12 @@ impl Areas {
     }
 }
 
-/// The engine's name for a board layer.
-pub fn layer_arg(l: pcb::Layer) -> Value {
+/// The engine's name for a board layer. It numbers copper from the top, so an internal plane goes by
+/// its place in `copper`, the board's copper layers ([`Shell::layer_arg`] has them).
+pub fn layer_arg(l: pcb::Layer, copper: &[pcb::Layer]) -> Value {
     match l {
-        pcb::Layer::Copper(n) | pcb::Layer::Plane(n) => json!(n),
+        pcb::Layer::Copper(n) => json!(n),
+        pcb::Layer::Plane(n) => json!(coppercraft_model::copper::position(copper, l).unwrap_or(n.into())),
         pcb::Layer::TopOverlay => json!("top_silk"),
         pcb::Layer::BottomOverlay => json!("bottom_silk"),
         pcb::Layer::TopPaste => json!("top_paste"),
@@ -111,6 +113,11 @@ pub fn layer_arg(l: pcb::Layer) -> Value {
 const CONNECT: [(&str, &str); 4] = [("relief", "Relief, 90"), ("relief45", "Relief, 45"), ("direct", "Direct"), ("none", "No connect")];
 
 impl Shell {
+    /// The engine's name for layer `l` of the active board.
+    pub(super) fn layer_arg(&self, l: pcb::Layer) -> Value {
+        layer_arg(l, &self.be_board().map(coppercraft_model::copper::layers).unwrap_or_default())
+    }
+
     /// Start an area tool or the pour manager from a menu or key. False for any other command.
     pub(super) fn area_tool(&mut self, command: &str) -> bool {
         if self.board_index().is_none() {
@@ -141,7 +148,7 @@ impl Shell {
         match kind {
             Area::Keepout | Area::KeepoutFill | Area::KeepoutTrack if self.areas.keepout_all || !active.is_copper() => json!("all"),
             Area::PourCutout if !active.is_copper() => json!(0),
-            _ => layer_arg(active),
+            _ => self.layer_arg(active),
         }
     }
 
@@ -331,5 +338,40 @@ impl Shell {
                 ui.end_row();
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An imported board counts its internal planes apart from its other copper, and the engine
+    /// numbers copper layers from the top, so what is drawn on a plane goes to its place in the stack.
+    #[test]
+    fn drawing_on_an_internal_plane_goes_to_its_place_in_the_stack() {
+        use coppercraft_model::pcb::{Layer, LayerStack, StackKind, StackLayer};
+        let mut s = Shell::new(&egui::Context::default(), None);
+        s.session.run("pcb.outline.rect", json!({"a": [0, 0], "b": ["60mm", "30mm"]})).unwrap();
+        s.active = s.docs.iter().position(|d| d.kind == super::super::DocKind::Pcb).unwrap();
+        let sl = |layer, kind| StackLayer { layer: Some(layer), name: format!("{layer:?}"), kind, thickness: 35_000, material: String::new(), dielectric_constant: None, ply: None };
+        let copper = [Layer::Copper(0), Layer::Plane(0), Layer::Plane(1), Layer::Copper(3)];
+        s.session.project.boards[0].stack = LayerStack { layers: copper.map(|l| sl(l, if matches!(l, Layer::Plane(_)) { StackKind::Plane } else { StackKind::Signal })).into() };
+        assert_eq!(copper.map(|l| s.layer_arg(l)), [json!(0), json!(1), json!(2), json!(3)]);
+        assert_eq!(s.layer_arg(Layer::TopOverlay), json!("top_silk"));
+
+        s.active_layer = s.layers.iter().position(|l| l.id == Layer::Copper(0)).unwrap();
+        s.layers[s.active_layer].id = Layer::Plane(1);
+        let corner = |x: i64, y: i64| Point { x: x * 1_000_000, y: y * 1_000_000 };
+        s.tool = Tool::Area { kind: Area::Fill, points: vec![corner(5, 5)] };
+        assert!(s.area_tool_click(corner(10, 10), Click::Left));
+        s.tool = Tool::Pour { points: vec![corner(20, 5), corner(30, 5), corner(30, 15)] };
+        s.board_finish();
+        let on: Vec<Layer> = s.session.project.boards[0].items.iter().filter_map(|i| match &i.kind {
+            pcb::Kind::Fill { layer, .. } => Some(*layer),
+            pcb::Kind::Pour(p) => Some(p.layer),
+            _ => None,
+        }).collect();
+        // Copper 2 is the engine's name for the third copper layer, the second plane.
+        assert_eq!(on, [Layer::Copper(2); 2], "{:?}", s.messages.last());
     }
 }

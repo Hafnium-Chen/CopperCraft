@@ -1508,6 +1508,9 @@ mod tests {
         std::fs::write(&source, bytes).unwrap();
         let mut p = crate::import(&source).unwrap().project;
         assert!(crate::writeback::render(&p, &source).is_ok());
+        // 0.1.0's import, whose unread fields write-back knows.
+        p.sheets[0].imported = 1;
+        assert!(crate::writeback::render(&p, &source).is_ok());
         p.sheets[0].imported = 0;
         let err = crate::writeback::export(&p, &source, &out).unwrap_err().to_string();
         assert!(err.contains("import it again first"), "{err}");

@@ -398,6 +398,15 @@ fn scoped_mask_and_paste_rules_are_written_on_their_pads() {
         assert_eq!(board.matches(&format!("({head} ")).count(), pads, "and no other: {head}");
     }
     assert!(!files.unmapped_rules.iter().any(|r| r.contains("Mask") || r.contains("Paste")), "{:?}", files.unmapped_rules);
+
+    // With no rule for the whole board, R1's is still only R1's.
+    p.boards[0].rules.retain(|r| !["Mask", "Paste"].contains(&r.name()));
+    let files = coppercraft_kicad::write_project(&p, &temp_dir("scoped-margins-only"), "demo").unwrap();
+    let board = std::fs::read_to_string(&files.boards[0]).unwrap();
+    assert!(board.contains("(pad_to_mask_clearance 0)") && board.contains("(pad_to_paste_clearance 0)"));
+    for head in ["solder_mask_margin", "solder_paste_margin"] {
+        assert_eq!(board.matches(&format!("({head} 0.2)")).count(), pads, "{head}");
+    }
 }
 
 #[test]

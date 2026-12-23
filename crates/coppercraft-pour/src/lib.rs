@@ -12,7 +12,7 @@ use coppercraft_geom::{Coord, Point, Polygon, mil, mm};
 use coppercraft_model::{Id, Project};
 use coppercraft_model::pcb::{Board, Component, Edge, Item, Kind, Layer, PourConnect, PourSettings, Rule, RuleKind};
 use coppercraft_shapes::Copper;
-use coppercraft_model::rules::{ObjectInfo, ObjectKind, of_kind, values::{ConnectStyle, RuleValues}};
+use coppercraft_model::rules::{ObjectInfo, ObjectKind, board_wide, of_kind, values::{ConnectStyle, RuleValues}};
 use flat::{Cu, Role};
 use geo::{Contour, Shapes};
 use i_overlay::core::overlay_rule::OverlayRule;
@@ -591,6 +591,20 @@ fn stamp(board: &Board, idx: usize, fill: &[Polygon], s: &Settings, cu: &[Cu]) -
                 q.net.or(it.net).hash(&mut h);
             }
         }
+        // Marks a fill that leaves its smaller splits free; one saved before it did is out of date.
+        let splits = plane::splits(board, p.layer);
+        let on = plane::On { layers: layers.count(), net: p.net.or(item.net), splits: &splits, idx };
+        for split in plane::taken(&splits, idx, on.net) {
+            split.2.hash(&mut h);
+        }
+        // A scoped rule reaches a hole through its net class or part, which the rule's text does
+        // not show. Only the holes it changes count, so other boards' planes stay up to date.
+        let rules = plane::Rules::of(board);
+        for c in cu.iter().filter(|c| rules.scoped() && c.layer == layer && matches!(c.role, Role::Hole(_))) {
+            if let Some(how) = rules.special(c, &on, &s, &p.settings) {
+                format!("{:?}{how:?}", c.at).hash(&mut h);
+            }
+        }
     }
     let rules = of_kind(&board.rules, &RuleKind::PolygonConnect);
     let near = Near::new(&p.outline, &s, &rules);
@@ -643,15 +657,9 @@ fn fill_of(board: &Board, idx: usize, layer: usize, s: &Settings, cu: &[Cu]) -> 
     }
 
     if matches!(p.layer, Layer::Plane(_)) {
-        // Altium splits a plane with polygons on its layer: a hole belongs to the net of the
-        // smallest pour on the layer around it (this one included).
-        let mut splits: Vec<plane::Split> = board.items.iter().filter_map(|it| match &it.kind {
-            Kind::Pour(q) if q.layer == p.layer => Some((coppercraft_geom::ring_area(&q.outline).abs(), Polygon::new(q.outline.clone()), q.net.or(it.net))),
-            _ => None,
-        }).collect();
-        splits.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let splits = plane::splits(board, p.layer);
         let here: Vec<&Cu> = cu.iter().filter(|c| c.layer == layer && c.item.is_none_or(|i| !later(i))).collect();
-        let fill = plane::fill(board, &here, &plane::On { layers: layers.count(), net, splits: &splits }, s, &p.settings, &allowed, tolf);
+        let fill = plane::fill(board, &here, &plane::On { layers: layers.count(), net, splits: &splits, idx }, s, &p.settings, &allowed, tolf);
         return fill.into_iter().filter(|sh| geo::area(sh) > 0.0).map(to_polygon).collect();
     }
     let rules = of_kind(&board.rules, &RuleKind::PolygonConnect);

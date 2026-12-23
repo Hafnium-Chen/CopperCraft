@@ -176,8 +176,23 @@ fn check_libs(s: &mut crate::Session, to: &Path, old_dir: Option<&Path>, old_lib
 }
 
 /// Save the project to the new place in `v` and move the session there; the result, and where
-/// the session was before. The autosaves are left to the caller.
+/// the session was before. The autosaves are left to the caller. When it fails the session stays
+/// as it was.
 fn save_elsewhere(s: &mut crate::Session, v: serde_json::Value) -> crate::Result<(serde_json::Value, Option<PathBuf>)> {
+    let (project, path) = (s.project.clone(), s.path.clone());
+    let moved = move_to(s, v);
+    if moved.is_err() {
+        // Reading the parts again would drop the unplaced ones of a project with no folder yet.
+        let reload = path.is_some() && s.path != path;
+        (s.project, s.path) = (project, path);
+        if reload {
+            s.load_project_parts();
+        }
+    }
+    moved
+}
+
+fn move_to(s: &mut crate::Session, v: serde_json::Value) -> crate::Result<(serde_json::Value, Option<PathBuf>)> {
     #[derive(Deserialize)]
     struct A { path: PathBuf, #[serde(default)] overwrite: bool }
     let a: A = params("project.save_as", v)?;

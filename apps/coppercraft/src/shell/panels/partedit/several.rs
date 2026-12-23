@@ -76,8 +76,8 @@ impl Shell {
             self.pe_pins_rows(ui, part, &pins, kinds.len() > 1);
         }
         if !pads.is_empty() {
-            let fields = merged(pads.iter().map(pad::shared_fields));
-            let id = format!("pads:{}:{}", pads[0].name, pads.len());
+            let fields = merged(pads.iter().map(|q| pad::shared_fields(&q.1)));
+            let id = format!("pads:{}:{:?}", part.id, pads.iter().map(|q| q.0).collect::<Vec<_>>());
             let mut set = vec![];
             rows::section(ui, |ui| {
                 if kinds.len() > 1 {
@@ -99,7 +99,7 @@ impl Shell {
     fn pe_pins_rows(&mut self, ui: &mut Ui, part: &Part, pins: &[Picked], mixed: bool) {
         let fields = merged(pins.iter().map(|(_, _, p)| pin_fields(p)));
         let some = |props: &[&str]| -> Vec<Field> { props.iter().filter_map(|p| fields.iter().find(|f| f.prop == *p).cloned()).collect() };
-        let id = format!("pins:{}:{}:{}", part.id, pins[0].1, pins.len());
+        let id = format!("pins:{}:{:?}", part.id, pins.iter().map(|q| (q.0, q.1)).collect::<Vec<_>>());
         let mut set = vec![];
         rows::section(ui, |ui| {
             if mixed {
@@ -177,8 +177,9 @@ impl Shell {
         }).collect()
     }
 
-    fn pe_selected_pads(&self, part: &Part) -> Vec<pcb::Pad> {
-        self.pn.pe.sel.iter().filter_map(|s| if let PeSel::Pad(n) = s { super::pad(part, n).cloned() } else { None }).collect()
+    /// The selected pads with their item ids.
+    fn pe_selected_pads(&self, part: &Part) -> Vec<(u64, pcb::Pad)> {
+        self.pn.pe.sel.iter().filter_map(|s| if let PeSel::Pad(id) = s { pad_item(part, *id).map(|q| (*id, q.clone())) } else { None }).collect()
     }
 
     /// Give every selected pin the new values, in one undo step.
@@ -205,8 +206,8 @@ impl Shell {
         if set.is_empty() {
             return;
         }
-        let pads: Vec<Value> = self.pe_selected_pads(part).iter().map(|q| {
-            let mut row = json!({"pad": q.name});
+        let pads: Vec<Value> = self.pe_selected_pads(part).iter().map(|(id, q)| {
+            let mut row = json!({"pad": q.name, "id": id});
             for (prop, v) in set {
                 let typed = v.as_str().map_or_else(|| v.to_string(), str::to_string);
                 let new = if prop == "plated" { json!({"plated": v}) } else { pad::change(q, prop, &typed) };
@@ -283,14 +284,49 @@ mod tests {
         s.pe_set_pads(&p, &set("w", json!("0.8")));
         s.pe_set_pads(&p, &set("shape", json!("round")));
         let pads = s.pe_selected_pads(&part(&s));
-        assert_eq!(pads.iter().map(|q| q.size).collect::<Vec<_>>(), [pt(800_000, 1_000_000), pt(800_000, 2_000_000)]);
-        assert!(pads.iter().all(|q| q.shape == pcb::PadShape::Round));
-        let rows = merged(pads.iter().map(pad::shared_fields));
+        assert_eq!(pads.iter().map(|q| q.1.size).collect::<Vec<_>>(), [pt(800_000, 1_000_000), pt(800_000, 2_000_000)]);
+        assert!(pads.iter().all(|q| q.1.shape == pcb::PadShape::Round));
+        let rows = merged(pads.iter().map(|q| pad::shared_fields(&q.1)));
         let now = |prop: &str| rows.iter().find(|f| f.prop == prop).map(|f| f.now.as_str());
         assert_eq!((now("w"), now("h"), now("name"), now("slot")), (Some("0.8"), Some(MIXED), None, None));
         s.dispatch("edit.undo");
         s.dispatch("edit.undo");
         assert_eq!(part(&s).footprint, p.footprint);
+    }
+
+    #[test]
+    fn a_clicked_pad_shows_its_own_values_and_moves_alone_among_pads_of_its_name() {
+        let mut s = Shell::new(&egui::Context::default(), None);
+        s.dispatch("app.new.library.pcb_library");
+        let mm = 1_000_000;
+        for x in [0, 3, 6] {
+            s.pe_run("part.pad.add", json!({"at": [x * mm, 0], "size": ["1mm", "1mm"]})).unwrap();
+        }
+        for i in &mut s.session.editing[0].footprint.items {
+            if let pcb::Kind::Pad(q) = &mut i.kind {
+                q.name = "9".into();
+            }
+        }
+        s.dispatch("part.tool.select");
+        let pads = |s: &Shell| part(s).footprint.items.iter().filter_map(|i| if let pcb::Kind::Pad(q) = &i.kind { Some(q.clone()) } else { None }).collect::<Vec<_>>();
+        let shown = |s: &Shell| merged(s.pe_selected_pads(&part(s)).iter().map(|q| pad::shared_fields(&q.1))).into_iter().find(|f| f.prop == "x").unwrap().now;
+        for (x, now) in [(3, "3"), (6, "6")] {
+            s.pe_click(pt(x * mm, 0), true, 1_000);
+            assert_eq!((s.pn.pe.sel.len(), shown(&s).as_str()), (1, now), "Properties shows the pad that was clicked");
+        }
+        let p = part(&s);
+        s.pe_set_pads(&p, &set("y", json!("2")));
+        assert_eq!(pads(&s).iter().map(|q| q.at).collect::<Vec<_>>(), [pt(0, 0), pt(3 * mm, 0), pt(6 * mm, 2 * mm)]);
+        s.pe_set_pads(&part(&s), &set("paste", json!("-0.1")));
+        assert_eq!(pads(&s).iter().map(|q| q.expansion.paste).collect::<Vec<_>>(), [None, None, Some(-100_000)]);
+        // Two of the three: a width goes to those two, and no height changes.
+        s.pe_run("part.pad.set", json!({"pad": "9", "id": 2, "size": ["1mm", "2mm"]})).unwrap();
+        s.opts.shift = true;
+        s.pe_click(pt(3 * mm, 0), true, 1_000);
+        s.opts.shift = false;
+        assert_eq!(s.pn.pe.sel, [PeSel::Pad(3), PeSel::Pad(2)]);
+        s.pe_set_pads(&part(&s), &set("w", json!("0.7")));
+        assert_eq!(pads(&s).iter().map(|q| q.size).collect::<Vec<_>>(), [pt(mm, mm), pt(700_000, 2 * mm), pt(700_000, mm)]);
     }
 
     #[test]

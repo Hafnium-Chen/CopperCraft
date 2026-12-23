@@ -743,9 +743,10 @@ pub fn board_file(b: &Board, bi: usize, fpn: &FpNames) -> Node {
     n.child(node("embedded_fonts").atom("no"))
 }
 
-/// The board-wide solder mask and paste expansions (KiCad's pad to mask and paste clearance).
+/// The board-wide solder mask and paste expansions (KiCad's pad to mask and paste clearance), from
+/// rules on every object: a scoped rule goes on its pads.
 fn wide_expansions(b: &Board) -> Expansion {
-    let wide = |k: RuleKind| coppercraft_model::rules::board_wide(&b.rules, &k).and_then(|r| r.length("EXPANSION")).map(|l| l.0);
+    let wide = |k: RuleKind| coppercraft_model::rules::board_wide(&b.rules, &k).filter(|r| r.queries().0.is_all()).and_then(|r| r.length("EXPANSION")).map(|l| l.0);
     Expansion { mask: wide(RuleKind::SolderMaskExpansion), paste: wide(RuleKind::PasteMaskExpansion) }
 }
 
