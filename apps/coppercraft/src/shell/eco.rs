@@ -355,7 +355,12 @@ impl Shell {
         }
         let board = self.eco.board;
         let id = if self.eco.back { "sch.update_from_pcb" } else { "pcb.update_from_schematic" };
-        if self.engine(id, json!({"board": board})).is_some() {
+        let mut params = json!({"board": board});
+        if !self.eco.back {
+            // New parts wait beside the board with their origins on the grid in use.
+            params["grid"] = json!(super::prefs::board_grid());
+        }
+        if self.engine(id, params).is_some() {
             self.eco.done = true;
             if self.eco.back {
                 return;

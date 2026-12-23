@@ -10,6 +10,18 @@ use coppercraft_model::pcb;
 use egui::{Color32, Stroke};
 use serde_json::{Value, json};
 
+/// Where a board paste clicked at grid point `at` goes so that its first part's origin is on the
+/// grid too. A click on a pad or via (off the grid) keeps the reference point there.
+fn board_paste_point(clip: &Value, at: Point) -> Point {
+    use coppercraft_engine::sch_snap::{land, on_grid};
+    let (step, part) = (super::board_props::step(), &clip["components"][0]["placement"]);
+    if part.is_null() || !on_grid(at, step) {
+        return at;
+    }
+    let was = super::sch_tools::paste::clip_at(clip);
+    was + land(super::sch_tools::paste::clip_at(part), at - was, step)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Win {
     Special,
@@ -153,7 +165,7 @@ impl Shell {
     /// sheet the copy moves by whole grid steps (as the ghost shows), so its objects stay on the grid.
     pub(super) fn paste_at(&mut self, clip: Value, at: Point, sheet: usize, board: usize) {
         let keep = self.paste_keeps_designators(&clip);
-        let at = if clip["kind"] == "sheet" { super::sch_tools::paste::grid_paste_point(&clip, at) } else { at };
+        let at = if clip["kind"] == "sheet" { super::sch_tools::paste::grid_paste_point(&clip, at) } else { board_paste_point(&clip, at) };
         match self.bpaste.special.take() {
             Some(mut opts) => {
                 opts["clipboard"] = clip;

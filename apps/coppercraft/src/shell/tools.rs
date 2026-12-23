@@ -5,7 +5,7 @@ use super::{DocKind, Shell};
 use crate::view;
 use coppercraft_engine::Sel;
 use coppercraft_model::geom::{Coord, Placement, Point, pt};
-use coppercraft_model::{pcb, sch};
+use coppercraft_model::{Id, pcb, sch};
 use egui::{Align2, Color32, FontId, Shape, Stroke, StrokeKind};
 use serde_json::{Value, json};
 
@@ -85,6 +85,8 @@ pub struct Opts {
     pub search: String,
     /// The route width was typed in, so it no longer follows the Width rule.
     pub width_set: bool,
+    /// Via (diameter, hole) chosen while routing (Shift+V); None follows the Routing Via rule.
+    pub route_via: Option<(Coord, Coord)>,
     /// Routing corner style, an index into boardtools::CORNERS.
     pub corner: u8,
     /// Space while routing: the other leg of each corner comes first.
@@ -130,7 +132,7 @@ pub struct Opts {
 
 impl Default for Opts {
     fn default() -> Self {
-        Self { power_net: "GND".into(), label: "NET1".into(), increment_label: false, label_font: Default::default(), label_justify: Default::default(), wire_width: "Small".into(), wire_color: String::new(), width: "0.25mm".into(), via_diameter: "0.6mm".into(), via_hole: "0.3mm".into(), search: String::new(), width_set: false, corner: 0, route_flip: false, arc_radius: None, bottom: false, mirror: (false, false), corner_radius: "0mm".into(), pour_net: None, text: "TEXT".into(), text_height: "1mm".into(), text_rotation: 0.0, hole: "3.2mm".into(), drag_text: None, last_pick: None, focus: false, search_focus: false, paused: false, route_mode: 0 , plain_move: false, shift: false, carry: 0, preview_plain: false, drag_refused: None, boxsel: None, ctrl: false }
+        Self { power_net: "GND".into(), label: "NET1".into(), increment_label: false, label_font: Default::default(), label_justify: Default::default(), wire_width: "Small".into(), wire_color: String::new(), width: "0.25mm".into(), via_diameter: "0.6mm".into(), via_hole: "0.3mm".into(), search: String::new(), width_set: false, route_via: None, corner: 0, route_flip: false, arc_radius: None, bottom: false, mirror: (false, false), corner_radius: "0mm".into(), pour_net: None, text: "TEXT".into(), text_height: "1mm".into(), text_rotation: 0.0, hole: "3.2mm".into(), drag_text: None, last_pick: None, focus: false, search_focus: false, paused: false, route_mode: 0 , plain_move: false, shift: false, carry: 0, preview_plain: false, drag_refused: None, boxsel: None, ctrl: false }
     }
 }
 
@@ -156,13 +158,7 @@ pub enum Click {
 
 // ---- pure geometry, unit tested below
 
-fn round_to(v: Coord, g: Coord) -> Coord {
-    (v as f64 / g as f64).round() as Coord * g
-}
-
-pub fn snap(p: Point, grid: Coord) -> Point {
-    pt(round_to(p.x, grid), round_to(p.y, grid))
-}
+pub use coppercraft_engine::sch_snap::snap;
 
 /// The points after `a` of a wire to `b`: horizontal first, then vertical.
 #[cfg(test)]
@@ -617,6 +613,7 @@ impl Shell {
         self.edit_overlay(p, &xf);
         self.via_pick_popup(&resp.ctx, p, &xf);
         self.pair_offer_popup(&resp.ctx, p, &xf);
+        self.size_pick_popup(&resp.ctx, &xf);
         if let (Some(raw), Tool::Route { .. }) = (raw, &self.tool) {
             self.live_move(self.tool_point(raw, tol));
         }
@@ -795,6 +792,19 @@ impl Shell {
         }
     }
 
+    /// The offset of a drag from `start` to `now`: the grabbed pin end or part origin lands on the
+    /// grid; a dragged designator moves by whole grid steps.
+    fn drag_delta(&self, start: Point, now: Point) -> Point {
+        let free = || match self.board_index().filter(|_| self.opts.drag_text.is_none()).and_then(|i| Some((i, self.session.project.boards.get(i)?))) {
+            Some((i, b)) => {
+                let ids: Vec<Id> = self.session.selection.iter().filter_map(|s| if let Sel::Board { board, id } = *s { (board == i).then_some(Id(id)) } else { None }).collect();
+                coppercraft_engine::pcb_snap::drag_offset(b, &ids, start, now, self.grid())
+            }
+            None => snap(now - start, self.grid()),
+        };
+        self.sch_drag_delta(start, now).unwrap_or_else(free)
+    }
+
     /// Release: one undoable drag that keeps wires and tracks connected.
     pub(super) fn drag_end(&mut self, end: Point) {
         if self.pe_drag_end(end) {
@@ -806,7 +816,7 @@ impl Shell {
             return;
         }
         let Some(start) = self.drag.take() else { return };
-        let mut d = self.sch_drag_delta(start, end).unwrap_or_else(|| snap(end - start, self.grid()));
+        let mut d = self.drag_delta(start, end);
         // A push that could not be made: drop where the preview last worked.
         if self.opts.drag_refused.take() == Some(d) {
             d = good.unwrap_or(Point::ZERO);
@@ -823,7 +833,7 @@ impl Shell {
     /// While dragging, the document as it would be after the drag, drawn instead of the real one.
     pub(super) fn drag_preview(&mut self, now: Point) {
         let Some(start) = self.drag else { return };
-        let d = self.sch_drag_delta(start, now).unwrap_or_else(|| snap(now - start, self.grid()));
+        let d = self.drag_delta(start, now);
         let plain = !self.ssnap.keep;
         if (self.drag_view.as_ref().is_some_and(|v| v.0 == d) || self.opts.drag_refused == Some(d)) && self.opts.preview_plain == plain {
             return;
@@ -1060,7 +1070,7 @@ impl Shell {
         }
         if self.tool != Tool::Select {
             ui.strong(self.tool.name());
-            let mut restyle = false;
+            let mut typed_width = false;
             let posture = self.route_posture();
             egui::Grid::new("tool_props").num_columns(2).show(ui, |ui| {
                 match &mut self.tool {
@@ -1116,8 +1126,7 @@ impl Shell {
                     Tool::Route { net, .. } => {
                         ui.label("Width");
                         if ui.text_edit_singleline(&mut self.opts.width).lost_focus() {
-                            self.opts.width_set = true;
-                            restyle = true;
+                            typed_width = true;
                         }
                         ui.end_row();
                         ui.label("Corners");
@@ -1127,7 +1136,10 @@ impl Shell {
                         ui.label(format!("{} (Shift+R)", super::live_route::MODES[self.opts.route_mode as usize].2));
                         ui.end_row();
                         ui.label("Via");
-                        ui.weak("Routing Via rule (* or Ctrl+Shift+wheel)");
+                        ui.weak(match self.opts.route_via {
+                            Some(v) => format!("{} (Shift+V; * drops one)", super::size_pick::via_text(v, self.units_mm)),
+                            None => "Routing Via rule (Shift+V; * drops one)".into(),
+                        });
                         ui.end_row();
                         ui.label("Net");
                         ui.label(net.as_deref().unwrap_or("(from start pad)"));
@@ -1165,8 +1177,8 @@ impl Shell {
                 ui.end_row();
             });
             ui.add_space(8.0);
-            if restyle {
-                self.live_restyle();
+            if typed_width {
+                self.route_width_typed();
             }
             return;
         }
@@ -1382,6 +1394,46 @@ mod tests {
         assert!(shell.opts.search_focus);
         shell.pick_part("RES-0603".into());
         assert!(matches!(shell.tool, Tool::PlacePart { .. }));
+    }
+
+    /// #791: a part that starts off the grid lands on it, where the preview showed it; the rest of
+    /// a group keeps its place beside the part that was grabbed. So does a part placed or pasted.
+    #[test]
+    fn a_dragged_part_lands_its_origin_on_the_board_grid() {
+        let mut s = Shell::new(&egui::Context::default(), None);
+        s.active = s.docs.iter().position(|doc| doc.kind == DocKind::Pcb).unwrap();
+        let g = s.grid();
+        let on = |p: Point| p.x % g == 0 && p.y % g == 0;
+        let (a, b) = (pt(20_033_000, 20_041_000), pt(30_012_345, 20_054_321));
+        let ids = [("R1", a), ("R2", b)].map(|(d, at)| s.session.run("pcb.place.footprint", json!({"board": 0, "part": "RES-0603", "at": [at.x, at.y], "designator": d})).unwrap()["id"].as_u64().unwrap());
+        let at = |s: &Shell, i: usize| s.session.project.boards[0].components[i].placement.at;
+        // Grabbed off its middle, and dropped anywhere.
+        let (press, end) = (a + pt(120_000, 90_000), a + pt(3_141_592, -2_718_281));
+        s.drag_begin(press, 1_000);
+        s.drag_preview(end);
+        let shown = s.drag_view.as_ref().expect("a preview").1.boards[0].components[0].placement.at;
+        s.drag_end(end);
+        assert_eq!(at(&s, 0), shown, "it lands where the preview was");
+        assert!(on(shown) && shown.distance(a + (end - press)) <= g as f64, "{shown:?}");
+        assert_eq!(at(&s, 1), b, "the other part stays");
+        // Both, grabbed by R2: R2 lands on the grid and R1 keeps its place beside it.
+        s.session.run("edit.select", json!({"items": ids.map(|id| Sel::Board { board: 0, id })})).unwrap();
+        let apart = b - at(&s, 0);
+        s.drag_begin(b, 1_000);
+        s.drag_end(b + pt(1_234_567, 987_654));
+        assert!(on(at(&s, 1)), "{:?}", at(&s, 1));
+        assert_eq!(at(&s, 1) - at(&s, 0), apart);
+        // The command itself stays exact.
+        s.session.run("pcb.drag", json!({"items": [Sel::Board { board: 0, id: ids[1] }], "dx": 7, "dy": 11})).unwrap();
+        assert!(!on(at(&s, 1)));
+        // Placing, and pasting a copy whose reference point is not on the grid.
+        s.pick_part("RES-0603".into());
+        s.tool_click(pt(5_017_000, 6_029_000), Click::Left, 1_000);
+        assert!(on(at(&s, 2)), "placed at {:?}", at(&s, 2));
+        let clip = s.session.run("edit.copy", json!({"items": [Sel::Board { board: 0, id: ids[1] }]})).unwrap()["clipboard"].clone();
+        s.tool = Tool::Paste { clip };
+        s.tool_click(pt(8_017_000, 6_029_000), Click::Left, 1_000);
+        assert!(on(at(&s, 3)), "pasted at {:?}", at(&s, 3));
     }
 
     #[test]
