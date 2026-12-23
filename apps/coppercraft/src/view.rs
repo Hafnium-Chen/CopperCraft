@@ -2737,7 +2737,7 @@ mod tests {
     #[test]
     fn a_rotated_part_is_outlined_by_its_own_pads_not_an_axis_aligned_box() {
         let mm = 1_000_000;
-        let pad = |x: i64| pcb::Item { id: coppercraft_model::Id(0), origin: None, net: None, kind: pcb::Kind::Pad(pcb::Pad { name: "1".into(), at: pt(x, 0), angle: 0.0, layer: pcb::Layer::Copper(0), shape: pcb::PadShape::Rect, size: pt(mm * 8 / 10, mm * 6 / 10), bottom: None, expansion: Default::default(), hole: None, net: None }) };
+        let pad = |x: i64| pcb::Item { id: coppercraft_model::Id(0), origin: None, net: None, kind: pcb::Kind::Pad(pcb::Pad { name: "1".into(), at: pt(x, 0), angle: 0.0, layer: pcb::Layer::Copper(0), shape: pcb::PadShape::Rect, size: pt(mm * 8 / 10, mm * 6 / 10), bottom: None, mid: None, expansion: Default::default(), hole: None, net: None }) };
         let fp = pcb::Footprint { name: "0603".into(), items: vec![pad(-mm), pad(mm)], ..Default::default() };
         let placement = coppercraft_model::geom::BoardPlacement { at: pt(10 * mm, 10 * mm), rotation: 23.0, mirror: false };
         let c = pcb::Component { part: Default::default(), id: coppercraft_model::Id(5), origin: None, designator: "R203".into(), placement, footprint: fp, params: vec![], unique_id: "u".into(), locked: false };
@@ -2798,7 +2798,7 @@ mod tests {
                 item(4, None, pcb::Kind::Fill { layer: pcb::Layer::TopSolder, a: pt(-mm, mm / 2), b: pt(mm, 3 * mm / 2), angle: 0.0 }),
                 item(5, None, pcb::Kind::Pad(pcb::Pad {
                     name: "1".into(), at: pt(0, 0), angle: 0.0, layer: inner, shape: pcb::PadShape::Rect,
-                    size: pt(2 * mm, mm), bottom: None, expansion: Default::default(), hole: None, net: None,
+                    size: pt(2 * mm, mm), bottom: None, mid: None, expansion: Default::default(), hole: None, net: None,
                 })),
             ],
             ..Default::default()

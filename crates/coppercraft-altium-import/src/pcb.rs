@@ -100,11 +100,12 @@ fn net(n: Option<u16>) -> Option<NetId> {
     n.map(|n| NetId(u32::from(n)))
 }
 
-fn shape(code: u8, raw: &[u8]) -> PadShape {
+/// The shape on `slot` of the per-layer block: 0 top, 1 the first inner layer.
+fn shape(code: u8, raw: &[u8], slot: usize) -> PadShape {
     // Altium 18+ keeps round-rect pads as round in the main record with an alternative shape
     // and corner radius (percent) in the size-and-shape block.
-    if raw.len() >= 596 && raw[532] == 9 {
-        return PadShape::RoundRect(raw[564]);
+    if raw.len() >= 596 && raw[532 + slot] == 9 {
+        return PadShape::RoundRect(raw[564 + slot]);
     }
     match code {
         2 => PadShape::Rect,
@@ -121,8 +122,11 @@ fn pad(cx: &Ctx, a: &ap::Pad) -> Pad {
     // A slot along the pad's Y: the pad turned a quarter, its sizes swapped, has it along X.
     let turned = a.slot_along_y();
     let size = |x: i32, y: i32| if turned { p(y, x) } else { p(x, y) };
-    let top = (shape(a.top_shape(), raw), size(a.top_size_x(), a.top_size_y()));
-    let bot = (shape(a.bottom_shape(), &[]), size(a.bottom_size_x(), a.bottom_size_y()));
+    let top = (shape(a.top_shape(), raw, 0), size(a.top_size_x(), a.top_size_y()));
+    let bot = (shape(a.bottom_shape(), &[], 0), size(a.bottom_size_x(), a.bottom_size_y()));
+    // The inner layers' own size counts only in a top, middle, bottom stack; elsewhere it is stale.
+    let mid = (shape(a.mid_shape(), raw, 1), size(a.mid_size_x(), a.mid_size_y()));
+    let own_mid = a.stack_mode() == 1 && mid.1.x > 0 && mid.1.y > 0 && mid != top;
     let layer = cx.layer(a.layer());
     let i32_at = |o: usize| main.get(o..o + 4).map(|b| i32::from_le_bytes([b[0], b[1], b[2], b[3]]));
     // Expansion modes (offsets 101, 102): 2 is a manual value (paste at 86, mask at 90).
@@ -139,7 +143,8 @@ fn pad(cx: &Ctx, a: &ap::Pad) -> Pad {
         layer,
         shape: top.0,
         size: top.1,
-        bottom: (layer == Layer::MultiLayer && bot != (shape(a.top_shape(), &[]), top.1)).then_some(bot),
+        bottom: (layer == Layer::MultiLayer && bot != (shape(a.top_shape(), &[], 0), top.1)).then_some(bot),
+        mid: (layer == Layer::MultiLayer && own_mid).then_some(mid),
         expansion: Expansion { mask: manual(102, 90), paste: manual(101, 86) },
         hole,
         net: net(a.net()),
@@ -207,8 +212,12 @@ fn region_polygon(r: &ap::Region) -> Polygon {
 
 /// The import revision boards are stamped with: 2 reads the whole stack (mask, plies, types), and
 /// rules and stack are written back; 3 reads a slot along its pad's Y as the pad turned a quarter;
-/// 4 reads component classes.
-pub(crate) const BOARD_REV: u32 = 4;
+/// 4 reads component classes; 5 reads a pad's own size on the inner layers.
+pub(crate) const BOARD_REV: u32 = 5;
+/// The [`BOARD_REV`] from which a pad's own size on the inner layers is read.
+pub(crate) const MID_REV: u32 = 5;
+/// The [`BOARD_REV`] from which component classes are read.
+pub(crate) const CLASS_REV: u32 = 4;
 /// The [`BOARD_REV`] from which slotted holes that run across their pads are read turned.
 pub(crate) const SLOT_REV: u32 = 3;
 /// The first revision that read the whole stack.
@@ -501,11 +510,8 @@ pub fn board(project: &mut Project, d: &PcbDoc, file: &str, warnings: &mut Vec<S
             pd.angle = frames[c].angle(pd.angle);
             pd.layer = side(comp, pd.layer);
             // Altium's top and bottom stacks are board sides; the model's are footprint sides.
-            if frames[c].pl.mirror
-                && let Some((shape, size)) = &mut pd.bottom
-            {
-                std::mem::swap(&mut pd.shape, shape);
-                std::mem::swap(&mut pd.size, size);
+            if frames[c].pl.mirror {
+                pd.swap_sides();
             }
         }
         let netid = pd.net;
@@ -876,7 +882,7 @@ mod tests {
         b.nets = vec![Net { name: "GND".into() }, Net { name: "SIG".into() }];
         let mut project = Project::default();
         for (at, n) in [(pt(mm(5.0), mm(5.0)), 0), (pt(mm(15.0), mm(15.0)), 1)] {
-            let pad = Pad { name: "1".into(), at, angle: 0.0, layer: Layer::MultiLayer, shape: PadShape::Round, size: pt(mm(1.6), mm(1.6)), bottom: None, expansion: Default::default(), hole: Some(Hole { diameter: mm(0.8), slot: None, plated: true }), net: Some(NetId(n)) };
+            let pad = Pad { name: "1".into(), at, angle: 0.0, layer: Layer::MultiLayer, shape: PadShape::Round, size: pt(mm(1.6), mm(1.6)), bottom: None, mid: None, expansion: Default::default(), hole: Some(Hole { diameter: mm(0.8), slot: None, plated: true }), net: Some(NetId(n)) };
             b.items.push(Item { id: id(&mut project), origin: None, net: Some(NetId(n)), kind: Kind::Pad(pad) }.into());
         }
         // A split line across the plane at y = 10mm.
@@ -919,7 +925,7 @@ mod tests {
             // Two SIG pads whose 0.2 mm clearances leave an 0.08 mm neck of plane between them (the
             // hole is the pad's size, so the anti-pad is the same whether it follows the pad or the hole).
             for y in [mm(8.0), mm(8.0) + mm(2.08)] {
-                let pad = Pad { name: "1".into(), at: pt(mm(10.0), y), angle: 0.0, layer: Layer::MultiLayer, shape: PadShape::Round, size: pt(mm(1.6), mm(1.6)), bottom: None, expansion: Default::default(), hole: Some(Hole { diameter: mm(1.6), slot: None, plated: true }), net: Some(NetId(1)) };
+                let pad = Pad { name: "1".into(), at: pt(mm(10.0), y), angle: 0.0, layer: Layer::MultiLayer, shape: PadShape::Round, size: pt(mm(1.6), mm(1.6)), bottom: None, mid: None, expansion: Default::default(), hole: Some(Hole { diameter: mm(1.6), slot: None, plated: true }), net: Some(NetId(1)) };
                 b.items.push(Item { id: id(&mut project), origin: None, net: Some(NetId(1)), kind: Kind::Pad(pad) }.into());
             }
             let settings = PourSettings { clearance: Some(mm(0.2)), edge_clearance: Some(mm(0.5)), min_width, ..Default::default() };

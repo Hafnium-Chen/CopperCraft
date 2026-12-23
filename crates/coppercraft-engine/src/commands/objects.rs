@@ -110,8 +110,9 @@ cmd!(PCB_ITEMS_SET, "pcb.items.set", "Set Object Properties", "Change free board
                     if let Some(x) = a.angle { (p.angle, _) = (x.rem_euclid(360.0), hit("angle")); }
                     if let Some(x) = &a.name { (p.name, _) = (x.trim().to_string(), hit("name")); }
                     if let Some(x) = a.shape { (p.shape, _) = (x.pad(), hit("shape")); }
-                    if (a.size.is_some() || a.shape.is_some()) && let Some((shape, z)) = p.bottom.filter(|b| *b != (p.shape, p.size)) {
-                        warnings.push(format!("pad {id} ({}) has its own bottom shape, still {shape:?} {:.3} x {:.3} mm: only its top changed (for the same shape on both sides, delete it and place it again with pcb.place.pad)", p.name, z.x as f64 / 1e6, z.y as f64 / 1e6));
+                    let own = [("inner layer", p.mid), ("bottom", p.bottom)].into_iter().filter_map(|(what, s)| Some((what, s.filter(|s| *s != (p.shape, p.size))?)));
+                    for (what, (shape, z)) in own.filter(|_| a.size.is_some() || a.shape.is_some()) {
+                        warnings.push(format!("pad {id} ({}) has its own {what} shape, still {shape:?} {:.3} x {:.3} mm: only its top changed (for the same shape on every layer, delete it and place it again with pcb.place.pad)", p.name, z.x as f64 / 1e6, z.y as f64 / 1e6));
                     }
                     match &mut p.hole {
                         Some(h) => {

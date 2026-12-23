@@ -47,6 +47,12 @@ impl Pad {
         self.patch(49, &[top, mid, bottom]);
     }
 
+    /// How the pad's copper is given: 0 the same on every layer, 1 top, middle and bottom, 2 each
+    /// layer its own (the size-and-shape block).
+    pub fn stack_mode(&self) -> u8 {
+        self.main().get(62).copied().unwrap_or(0)
+    }
+
     pub fn plated(&self) -> bool {
         self.main().get(60).copied().unwrap_or(0) != 0
     }

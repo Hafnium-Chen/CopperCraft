@@ -376,7 +376,7 @@ fn component_node(
 /// What `board_file` cannot write of `b`'s copper and mask: one warning per kind, naming the parts.
 pub fn unwritten(b: &Board) -> Vec<String> {
     const KINDS: [&str; 3] = [
-        "a pad with a different shape on the bottom side is written with its top shape on both sides; fix the pad in KiCad",
+        "a pad with a different shape on the inner layers or the bottom side is written with its top shape on every layer; fix the pad in KiCad",
         "a via inside the footprint is left out; add it on the board in KiCad",
         "a pour inside the footprint is left out; draw it as a zone in KiCad",
     ];
@@ -386,7 +386,7 @@ pub fn unwritten(b: &Board) -> Vec<String> {
             named[k].push(who.into());
         }
     };
-    let two_shapes = |p: &Pad| p.layer == Layer::MultiLayer && p.bottom.is_some_and(|x| x != (p.shape, p.size));
+    let two_shapes = |p: &Pad| p.layer == Layer::MultiLayer && [p.mid, p.bottom].into_iter().flatten().any(|x| x != (p.shape, p.size));
     for c in &b.components {
         for it in &c.footprint.items {
             match &it.kind {

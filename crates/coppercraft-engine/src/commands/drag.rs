@@ -391,7 +391,7 @@ impl Port {
         match kind {
             pcb::Kind::Via(v) => Some(Port { at: v.at, net, from: v.from, to: v.to, pad: None, reach: v.diameter / 2 }),
             pcb::Kind::Pad(p) => {
-                let size = p.bottom.map_or(p.size, |(_, b)| pt(b.x.max(p.size.x), b.y.max(p.size.y)));
+                let size = [p.mid, p.bottom].into_iter().flatten().fold(p.size, |a, (_, b)| pt(b.x.max(a.x), b.y.max(a.y)));
                 Some(Port { at: p.at, net: p.net.or(net), from: p.layer, to: p.layer, pad: Some(p.clone()), reach: size.x.max(size.y) })
             }
             _ => None,
@@ -423,12 +423,19 @@ impl Port {
     }
 }
 
-/// Whether `q` is on the copper of pad `p` on `layer`.
+/// Whether `q` is on the copper of pad `p` on `layer`. Below the top layer either of the pad's
+/// inner and bottom shapes counts, as the layer alone does not say which of the two it is.
 fn in_pad(p: &pcb::Pad, layer: pcb::Layer, q: Point) -> bool {
-    let (shape, size) = match p.bottom {
-        Some(b) if p.layer == pcb::Layer::MultiLayer && layer != pcb::Layer::Copper(0) => b,
-        _ => (p.shape, p.size),
-    };
+    let top = (p.shape, p.size);
+    if p.layer == pcb::Layer::MultiLayer && layer != pcb::Layer::Copper(0) {
+        [p.mid, p.bottom].into_iter().any(|s| in_shape(p, s.unwrap_or(top), q))
+    } else {
+        in_shape(p, top, q)
+    }
+}
+
+/// Whether `q` is inside `shape` drawn at pad `p`'s place and angle.
+fn in_shape(p: &pcb::Pad, (shape, size): (pcb::PadShape, Point), q: Point) -> bool {
     let (sin, cos) = (-p.angle).to_radians().sin_cos();
     let v = q - p.at;
     let x = (v.x as f64 * cos - v.y as f64 * sin).abs();

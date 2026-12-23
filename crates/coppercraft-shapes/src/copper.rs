@@ -83,9 +83,10 @@ impl Copper {
     /// A pad on every copper position, in the footprint's own layer order.
     pub fn pad(&self, pad: &Pad, place: Place) -> impl Iterator<Item = PadOn> + use<> {
         let (n, on) = (self.count(), self.targets(pad.layer, false));
-        let (top, bottom, mirror) = ((pad.shape, pad.size), pad.bottom.unwrap_or((pad.shape, pad.size)), place.mirror());
+        let top = (pad.shape, pad.size);
+        let (mid, bottom, mirror) = (pad.mid.unwrap_or(top), pad.bottom.unwrap_or(top), place.mirror());
         (0..n).map(move |p| {
-            let (shape, size) = if p + 1 == n && n > 1 { bottom } else { top };
+            let (shape, size) = if p + 1 == n && n > 1 { bottom } else if p > 0 { mid } else { top };
             PadOn { at: if mirror { n - 1 - p } else { p }, shape, size, here: on.contains(&p) }
         })
     }
