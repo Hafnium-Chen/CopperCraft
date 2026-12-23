@@ -49,9 +49,18 @@ pub struct Sheet {
 pub struct DeviceItem {
     /// The object's id in the file.
     pub id: Id,
-    /// A component's parameters in the file.
+    /// The rest is a component's, as in the file: its parameters, footprints, description, type
+    /// and pin numbers in order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub params: Vec<Param>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub footprints: Vec<String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
+    #[serde(default, skip_serializing_if = "PartAttrs::is_default")]
+    pub attrs: PartAttrs,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pins: Vec<String>,
 }
 
 /// A guide line across a sheet: a vertical line at x or a horizontal line at y.

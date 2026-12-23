@@ -354,6 +354,15 @@ mod tests {
     }
 
     #[test]
+    fn a_renamed_part_is_listed_as_renamed_not_removed_and_added() {
+        let mut s = placed();
+        s.run("sch.set_param", json!({"designator": "R1", "name": "Designator", "value": "R7"})).unwrap();
+        let changes = preview(&s, 0, false).unwrap().changes;
+        assert!(changes.contains(&("Change Designator".into(), "R1".into(), "R1 to R7".into())), "{changes:?}");
+        assert!(!changes.iter().any(|c| ["Add Component", "Remove Component", "Change Footprint", "Change Parameter"].contains(&c.0.as_str())), "{changes:?}");
+    }
+
+    #[test]
     fn a_footprint_the_update_changes_is_listed() {
         let s = placed();
         let old = &s.project.boards[0];

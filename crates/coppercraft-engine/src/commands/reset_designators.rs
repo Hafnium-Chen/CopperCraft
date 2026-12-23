@@ -11,7 +11,7 @@ pub fn all() -> Vec<&'static Command> {
 }
 
 /// "R12" -> "R?"; designators that are already unnumbered stay as they are.
-fn unnumbered(designator: &str) -> Option<String> {
+pub(super) fn unnumbered(designator: &str) -> Option<String> {
     if designator.is_empty() || designator.contains('?') {
         return None;
     }

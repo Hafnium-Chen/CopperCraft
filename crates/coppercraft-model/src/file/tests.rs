@@ -72,7 +72,7 @@ fn sample() -> Project {
             imported: u32::from(name == "Power"),
             guides: if name == "Power" { vec![sch::Guide { vertical: false, at: mil(-50.0) }, sch::Guide { vertical: true, at: mil(300.0) }] } else { vec![] },
             // What a device sheet's file had, by the id here.
-            device_items: if name == "Power" { [(crate::Id(3), sch::DeviceItem { id: crate::Id(9), params: vec![crate::Param { name: "Value".into(), value: "10k".into() }] }), (crate::Id(4), sch::DeviceItem { id: crate::Id(4), params: vec![] })].into() } else { Default::default() },
+            device_items: if name == "Power" { [(crate::Id(3), sch::DeviceItem { id: crate::Id(9), params: vec![crate::Param { name: "Value".into(), value: "10k".into() }], footprints: vec!["R_0603".into()], description: "Resistor".into(), attrs: sch::PartAttrs { locked: true, ..Default::default() }, pins: vec!["1".into(), "2".into()] }), (crate::Id(4), sch::DeviceItem { id: crate::Id(4), ..Default::default() })].into() } else { Default::default() },
         }.into());
     }
     let bid = p.new_id();

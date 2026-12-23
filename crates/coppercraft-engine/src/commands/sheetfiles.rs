@@ -5,7 +5,7 @@ use crate::{Command, Error, Result, Session, params};
 use coppercraft_model::{Id, Param, sch};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 pub fn all() -> Vec<&'static Command> {
@@ -115,7 +115,14 @@ cmd!(SCH_DEVICE_SHEET, "sch.place.device_sheet_symbol", "Device Sheet Symbol", "
 
 /// What the file has for one of its objects, kept to find the object again at the next update.
 fn file_item(it: &sch::Item) -> sch::DeviceItem {
-    sch::DeviceItem { id: it.id, params: match &it.kind { sch::Kind::Component(c) => c.params.clone(), _ => vec![] } }
+    match &it.kind {
+        sch::Kind::Component(c) => sch::DeviceItem { id: it.id, params: c.params.clone(), footprints: c.footprints.clone(), description: c.description.clone(), attrs: c.attrs.clone(), pins: pin_numbers(c) },
+        _ => sch::DeviceItem { id: it.id, ..Default::default() },
+    }
+}
+
+fn pin_numbers(c: &sch::Component) -> Vec<String> {
+    c.symbol.pins.iter().map(|p| p.number.clone()).collect()
 }
 
 /// Remember which of the file's objects each object of a device sheet just copied in is.
@@ -136,6 +143,38 @@ fn merge_params(here: &[Param], base: Option<&[Param]>, file: &[Param]) -> Vec<P
     out
 }
 
+/// Was the part replaced in this project since `base`? The mark can also have come with the file.
+fn replaced_here(here: &sch::Component, base: Option<&sch::DeviceItem>, file: &sch::Component) -> bool {
+    let mark = |params: &[Param]| coppercraft_model::param(params, super::replace::REPLACED).map(String::from);
+    mark(&here.params).is_some_and(|m| Some(m) != mark(base.map_or(&file.params, |b| &b.params)))
+}
+
+/// Give `new`, a part as its device sheet's file has it, what `here`, the same part on the sheet,
+/// is in this project: its designator, its unique id and what was set here since `base`, which is
+/// what the file had last time. Without a base what the part has here stays.
+fn keep_local(here: &sch::Component, base: Option<&sch::DeviceItem>, new: &mut sch::Component) {
+    new.designator.clone_from(&here.designator);
+    if !here.unique_id.is_empty() {
+        new.unique_id.clone_from(&here.unique_id);
+    }
+    // Pins swapped here (sch.update_from_pcb), while the file still has the ones it had.
+    let (mine, theirs) = (pin_numbers(here), pin_numbers(new));
+    let sorted = |v: &[String]| { let mut v = v.to_vec(); v.sort_unstable(); v };
+    if mine != theirs && base.map_or_else(|| sorted(&mine) == sorted(&theirs), |b| b.pins == theirs) {
+        new.symbol = here.symbol.clone();
+    }
+    new.params = merge_params(&here.params, base.map(|b| b.params.as_slice()), &new.params);
+    if base.is_none_or(|b| b.footprints != here.footprints) {
+        new.footprints.clone_from(&here.footprints);
+    }
+    if base.is_none_or(|b| b.description != here.description) {
+        new.description.clone_from(&here.description);
+    }
+    if base.is_none_or(|b| b.attrs != here.attrs) {
+        new.attrs = here.attrs.clone();
+    }
+}
+
 fn described(it: &sch::Item) -> Value {
     let mut v = json!({"id": it.id.0, "kind": it.kind.title()});
     if let sch::Kind::Component(c) = &it.kind {
@@ -148,6 +187,8 @@ fn described(it: &sch::Item) -> Value {
 #[derive(Default)]
 struct Reloaded {
     added: Vec<Id>,
+    /// The added ones that are another unit of a part the sheet has.
+    joined: Vec<Id>,
     removed: Vec<Value>,
     /// Parts replaced in this project, which stay as they are here.
     kept: Vec<String>,
@@ -158,7 +199,7 @@ struct Reloaded {
 /// has no `was`: there a part is found by library part and place, an object by being the same,
 /// and then by an id the file still has.
 fn matched(old: &[coppercraft_model::Shared<sch::Item>], was: &BTreeMap<Id, sch::DeviceItem>, file: &[coppercraft_model::Shared<sch::Item>]) -> Vec<Option<usize>> {
-    let part = |it: &sch::Item| match &it.kind { sch::Kind::Component(c) => Some((c.unique_id.clone(), c.lib_ref.clone(), c.placement.at)), _ => None };
+    let part = |it: &sch::Item| match &it.kind { sch::Kind::Component(c) => Some(((c.unique_id.clone(), c.part), c.lib_ref.clone(), c.placement.at)), _ => None };
     let alike = |a: &sch::Item, b: &sch::Item| std::mem::discriminant(&a.kind) == std::mem::discriminant(&b.kind);
     let mut is: Vec<Option<usize>> = vec![None; file.len()];
     let mut used = vec![false; old.len()];
@@ -169,8 +210,12 @@ fn matched(old: &[coppercraft_model::Shared<sch::Item>], was: &BTreeMap<Id, sch:
             }
         }
     };
-    claim(&|o, n| part(o).zip(part(n)).is_some_and(|(o, n)| !o.0.is_empty() && o.0 == n.0));
-    claim(&|o, n| was.get(&o.id).is_some_and(|d| d.id == n.id) && alike(o, n));
+    // The units of a part, and a copy of it, can have one unique id: the file's id settles it.
+    let same_uid = |o: &sch::Item, n: &sch::Item| part(o).zip(part(n)).is_some_and(|(o, n)| !o.0.0.is_empty() && o.0 == n.0);
+    let same_id = |o: &sch::Item, n: &sch::Item| was.get(&o.id).is_some_and(|d| d.id == n.id) && alike(o, n);
+    claim(&|o, n| same_uid(o, n) && same_id(o, n));
+    claim(&same_uid);
+    claim(&same_id);
     if was.is_empty() {
         claim(&|o, n| part(o).zip(part(n)).is_some_and(|(o, n)| (o.1, o.2) == (n.1, n.2)));
         claim(&|o, n| part(o).is_none() && o.kind == n.kind);
@@ -190,7 +235,7 @@ fn reload(sheet: &mut sch::Sheet, file: Vec<coppercraft_model::Shared<sch::Item>
     // A new unit of a part that has another name here takes that name.
     let mut names: HashMap<String, String> = HashMap::new();
     for (new, k) in file.iter().zip(&is) {
-        if let (sch::Kind::Component(n), Some(sch::Kind::Component(o))) = (&new.kind, k.map(|k| &old[k].kind)) {
+        if let (sch::Kind::Component(n), Some(sch::Kind::Component(o))) = (&new.kind, k.map(|k| &old[k].kind)) && n.part_count > 1 && !n.designator.ends_with('?') {
             names.insert(n.designator.clone(), o.designator.clone());
         }
     }
@@ -201,22 +246,20 @@ fn reload(sheet: &mut sch::Sheet, file: Vec<coppercraft_model::Shared<sch::Item>
             Some(o) => {
                 it.id = o.id;
                 if let (sch::Kind::Component(n), sch::Kind::Component(c)) = (&mut it.kind, &o.kind) {
-                    if coppercraft_model::param(&c.params, super::replace::REPLACED).is_some() {
+                    let base = was.get(&o.id);
+                    if replaced_here(c, base, n) {
                         out.kept.push(c.designator.clone());
                         *n = c.clone();
                     } else {
-                        n.params = merge_params(&c.params, was.get(&o.id).map(|d| d.params.as_slice()), &n.params);
-                        n.designator = c.designator.clone();
-                        if !c.unique_id.is_empty() {
-                            n.unique_id = c.unique_id.clone();
-                        }
+                        keep_local(c, base, n);
                     }
                 }
             }
             None => {
                 it.id = new_id();
                 if let sch::Kind::Component(n) = &mut it.kind && let Some(here) = names.get(&n.designator) {
-                    n.designator = here.clone();
+                    n.designator.clone_from(here);
+                    out.joined.push(it.id);
                 }
                 out.added.push(it.id);
             }
@@ -231,25 +274,32 @@ fn reload(sheet: &mut sch::Sheet, file: Vec<coppercraft_model::Shared<sch::Item>
     out
 }
 
-/// Take the number off each part in `ids` of sheet `i` whose designator and unit another part
-/// has, so Annotate gives it one of its own.
-fn unnumber_clashes(p: &mut coppercraft_model::Project, i: usize, ids: &[Id]) {
+/// Take the number off each part just added to sheet `i` whose designator is in use, so Annotate
+/// gives it one of its own: a unit that joined its part when that unit is there already, any
+/// other when some part had the name before.
+fn unnumber_clashes(p: &mut coppercraft_model::Project, i: usize, r: &Reloaded) {
     let mut count: HashMap<(String, u32), usize> = HashMap::new();
-    for (_, c) in p.sch_components() {
-        *count.entry((c.designator.clone(), c.part)).or_default() += 1;
-    }
-    for it in p.sheets[i].items.iter_mut().filter(|it| ids.contains(&it.id)) {
+    let mut before: HashSet<String> = HashSet::new();
+    for it in p.sheets.iter().flat_map(|s| s.items.iter()) {
         let sch::Kind::Component(c) = &it.kind else { continue };
-        if c.designator.ends_with('?') || count.get(&(c.designator.clone(), c.part)).is_none_or(|n| *n < 2) {
-            continue;
+        *count.entry((c.designator.clone(), c.part)).or_default() += 1;
+        if !r.added.contains(&it.id) {
+            before.insert(c.designator.clone());
         }
-        if let sch::Kind::Component(c) = &mut it.kind {
-            c.designator = format!("{}?", c.designator.trim_end_matches(|x: char| !x.is_ascii_alphabetic()));
+    }
+    for it in p.sheets[i].items.iter_mut().filter(|it| r.added.contains(&it.id)) {
+        let sch::Kind::Component(c) = &it.kind else { continue };
+        let clash = count.get(&(c.designator.clone(), c.part)).is_some_and(|n| *n > 1) || !r.joined.contains(&it.id) && before.contains(&c.designator);
+        if clash
+            && let Some(new) = super::reset_designators::unnumbered(&c.designator)
+            && let sch::Kind::Component(c) = &mut it.kind
+        {
+            c.designator = new;
         }
     }
 }
 
-cmd!(SCH_UPDATE_DEVICE_SHEETS, "sch.design.update_schematics_in_sheet", "Update Schematics in Sheet", "Reload device sheets from their files, so changes made to a shared device sheet reach this design. With `sheet`, the device sheets placed on that sheet (and the sheet itself if it is one); without, every device sheet in the project. Each sheet takes the file's drawing, and what it already has is kept as the same object: a part keeps its designator and the values set in this project (a value not changed here follows the file), so the board's footprints stay where they are at the next Update PCB. A part replaced here with sch.component.replace stays as it is (`kept`), and so does anything drawn on the sheet in this project. For each sheet `added` and `removed` list what came and went; a new part whose designator is taken here comes as `R?`, so run sch.tools.annotate, then pcb.update_from_schematic.", edits: true,
+cmd!(SCH_UPDATE_DEVICE_SHEETS, "sch.design.update_schematics_in_sheet", "Update Schematics in Sheet", "Reload device sheets from their files, so changes made to a shared device sheet reach this design. With `sheet`, the device sheets placed on that sheet (and the sheet itself if it is one); without, every device sheet in the project. Each sheet takes the file's drawing, and what it already has is kept as the same object: a part keeps its designator and the values, footprint, type and swapped pins set in this project (what was not changed here follows the file), so the board's footprints stay where they are at the next Update PCB. A part replaced here with sch.component.replace stays as it is (`kept`), and so does anything drawn on the sheet in this project; an object deleted here that the file still has comes back. For each sheet `added` and `removed` list what came and went; a new part whose designator is taken here comes as `R?`, so run sch.tools.annotate, then pcb.update_from_schematic.", edits: true,
     example: json!({"sheet": 0}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -284,7 +334,7 @@ cmd!(SCH_UPDATE_DEVICE_SHEETS, "sch.design.update_schematics_in_sheet", "Update 
             let mut sheet = std::mem::take(&mut *s.project.sheets[i]);
             let r = reload(&mut sheet, items, || s.project.new_id());
             *s.project.sheets[i] = sheet;
-            unnumber_clashes(&mut s.project, i, &r.added);
+            unnumber_clashes(&mut s.project, i, &r);
             let sheet = &s.project.sheets[i];
             let added: Vec<Value> = sheet.items.iter().filter(|it| r.added.contains(&it.id)).map(|it| described(it)).collect();
             let mut u = json!({"sheet": i, "name": sheet.name, "items": sheet.items.len(), "added": added, "removed": r.removed});

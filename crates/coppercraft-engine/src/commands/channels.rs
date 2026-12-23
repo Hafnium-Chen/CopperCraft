@@ -43,12 +43,12 @@ pub(super) fn distinct(design: &channels::Design) -> Result<(), Error> {
     for (sheet, inst) in design.project.sheets.iter().zip(&design.instances) {
         for item in &sheet.items {
             let sch::Kind::Component(c) = &item.kind else { continue };
+            if c.designator.is_empty() { continue }
             let Some((si, other)) = first.insert((c.designator.as_str(), c.part), (inst.sheet, c)) else { continue };
             let on = |i: usize, c: &sch::Component| format!("{} on sheet {}", if c.lib_ref.is_empty() { "one" } else { &c.lib_ref }, design.project.sheets.get(i).map_or("?", |s| s.name.as_str()));
             let d = &c.designator;
             let unit = if c.part_count > 1 { format!(" unit {}", c.part) } else { String::new() };
-            let prefix = d.trim_end_matches(|x: char| !x.is_ascii_alphabetic());
-            return Err(Error::Refused(format!("two parts are called {d}{unit}: {} and {}. The board can have only one {d}, so give one of them a name of its own with sch.set_param {{\"sheet\": {}, \"id\": {}, \"name\": \"Designator\", \"value\": \"{prefix}?\"}} and then number it with sch.tools.annotate {{}}", on(si, other), on(inst.sheet, c), inst.sheet, item.id.0)));
+            return Err(Error::Refused(format!("two parts are called {d}{unit}: {} and {}. The board can have only one {d}: run sch.tools.annotation.reset_duplicate_schematic_designators {{}}, which leaves the name to the first and makes the other unnumbered, then sch.tools.annotate {{}}; or name one yourself with sch.set_param {{\"sheet\": {}, \"id\": {}, \"name\": \"Designator\", \"value\": ...}}", on(si, other), on(inst.sheet, c), inst.sheet, item.id.0)));
         }
     }
     Ok(())
@@ -62,9 +62,9 @@ fn symbols_of(link: &str) -> String {
 
 /// Give the board's parts the names and links of the channels they belong to, before parts are
 /// added and removed. A part is found by its link, by the schematic part it was put there for
-/// (`keys`, so one renamed on the sheet is renamed where it stands), then by designator; a part of a sheet that was
-/// used once becomes its first channel's, and the other way round, keeping its place. Returns the
-/// renames, and the parts of channels that are gone (another part may have their name now).
+/// (`keys`, so one renamed on the sheet is renamed where it stands), then by designator; a part of
+/// a sheet that was used once becomes its first channel's, and the other way round, keeping its
+/// place. Returns the renames, and the parts of channels that are gone (another part may have their name now).
 pub(super) fn follow(b: &mut pcb::Board, wanted: &[Want], keys: &BTreeMap<String, String>) -> (Vec<(String, String)>, Vec<Id>) {
     // The usual board: every part has the name of the schematic part it is.
     let named = |c: &pcb::Component| c.part.is_empty() || keys.get(&c.designator) == Some(&c.part);
