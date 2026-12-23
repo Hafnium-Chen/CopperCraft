@@ -86,77 +86,81 @@ impl Shell {
 
     pub(super) fn annotation_dialog(&mut self, ctx: &egui::Context) {
         let Some(mut dialog) = self.annotation.take() else { return };
-        let result = crate::shell::dialog::modal(egui::Id::new("annotate_schematics")).show(ctx, |ui| {
-            ui.set_width((ctx.content_rect().width() * 0.8).min(530.0));
-            ui.heading("Annotate Schematics");
-            let (previous_scope, previous_options) = (dialog.scope, dialog.options.clone());
-            ui.horizontal_wrapped(|ui| {
-                ui.radio_value(&mut dialog.scope, Scope::Unnumbered, "Only unannotated parts");
-                ui.radio_value(&mut dialog.scope, Scope::All, "Reannotate all parts (locked designators stay)");
-            });
-            ui.horizontal_wrapped(|ui| {
-                ui.label("Order of processing");
-                egui::ComboBox::from_id_salt("annotate_order").selected_text(ORDERS[dialog.options.order].1).show_ui(ui, |ui| {
-                    for (i, (_, label)) in ORDERS.iter().enumerate() {
-                        ui.selectable_value(&mut dialog.options.order, i, *label);
-                    }
+        use crate::shell::dialog::{window, Size};
+        // Esc cancels, unless it is closing a drop-down. Read before the drop-down handles it.
+        let esc = !egui::Popup::is_any_open(ctx) && ctx.input(|i| i.key_pressed(egui::Key::Escape));
+        let (mut open, mut cancel, mut accept) = (true, false, false);
+        window(ctx, "Annotate Schematics", Size::Large).max_size(Size::Large.of(ctx)).id(egui::Id::unique("annotate_schematics_window")).open(&mut open).show(ctx, |ui| {
+            // The buttons sit in a bottom panel and the preview fills the rest, as in the ECO.
+            egui::Panel::bottom("annotate_foot").frame(egui::Frame::NONE).show(ui, |ui| {
+                ui.separator();
+                ui.horizontal(|ui| {
+                    cancel = ui.button("Cancel").clicked();
+                    let can = dialog.changes.as_ref().is_ok_and(|changes| !changes.is_empty());
+                    accept = ui.add_enabled(can, egui::Button::new("Accept Changes")).clicked();
                 });
-                ui.label("Start index");
-                ui.add(egui::DragValue::new(&mut dialog.options.start).range(0..=9999));
-                ui.label("Suffix");
-                ui.add(egui::TextEdit::singleline(&mut dialog.options.suffix).desired_width(40.0));
             });
-            ui.collapsing("Schematic Sheets To Annotate", |ui| {
-                for (i, sheet) in self.session.project.sheets.iter().enumerate() {
-                    let mut on = !dialog.options.skipped.contains(&i);
-                    if ui.checkbox(&mut on, &sheet.name).changed() {
-                        if on { dialog.options.skipped.remove(&i); } else { dialog.options.skipped.insert(i); }
-                    }
-                }
-            });
-            ui.horizontal(|ui| {
-                ui.add_enabled(false, egui::Label::new("Matching Options (match parts by parameters and across sheets)"));
-                ui.label(egui::RichText::new("Soon").small().color(solidcraft_theme::Tokens::get().accent));
-            });
-            if previous_scope != dialog.scope || previous_options != dialog.options || dialog.revision != self.session.edits {
-                dialog.changes = preview(&self.session.project, dialog.scope, &dialog.options);
-                dialog.revision = self.session.edits;
-            }
-            match &dialog.changes {
-                Ok(changes) if changes.is_empty() => { ui.label("No designators need to change."); }
-                Ok(changes) => {
-                    let height = (ctx.content_rect().height() * 0.55).min(380.0);
-                    egui::ScrollArea::both().max_height(height).show(ui, |ui| {
-                        egui::Grid::new("annotation_preview").num_columns(3).striped(true).show(ui, |ui| {
-                            ui.strong("Sheet");
-                            ui.strong("Current");
-                            ui.strong("Proposed");
-                            ui.end_row();
-                            for row in changes {
-                                ui.label(&row.sheet);
-                                ui.monospace(&row.before);
-                                ui.monospace(&row.after);
-                                ui.end_row();
-                            }
-                        });
+            egui::CentralPanel::default().show(ui, |ui| {
+                let (previous_scope, previous_options) = (dialog.scope, dialog.options.clone());
+                ui.horizontal_wrapped(|ui| {
+                    ui.radio_value(&mut dialog.scope, Scope::Unnumbered, "Only unannotated parts");
+                    ui.radio_value(&mut dialog.scope, Scope::All, "Reannotate all parts (locked designators stay)");
+                });
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("Order of processing");
+                    egui::ComboBox::from_id_salt("annotate_order").selected_text(ORDERS[dialog.options.order].1).show_ui(ui, |ui| {
+                        for (i, (_, label)) in ORDERS.iter().enumerate() {
+                            ui.selectable_value(&mut dialog.options.order, i, *label);
+                        }
                     });
+                    ui.label("Start index");
+                    ui.add(egui::DragValue::new(&mut dialog.options.start).range(0..=9999));
+                    ui.label("Suffix");
+                    ui.add(egui::TextEdit::singleline(&mut dialog.options.suffix).desired_width(40.0));
+                });
+                ui.collapsing("Schematic Sheets To Annotate", |ui| {
+                    egui::ScrollArea::vertical().max_height(160.0).show(ui, |ui| {
+                        for (i, sheet) in self.session.project.sheets.iter().enumerate() {
+                            let mut on = !dialog.options.skipped.contains(&i);
+                            if ui.checkbox(&mut on, &sheet.name).changed() {
+                                if on { dialog.options.skipped.remove(&i); } else { dialog.options.skipped.insert(i); }
+                            }
+                        }
+                    });
+                });
+                ui.horizontal(|ui| {
+                    ui.add_enabled(false, egui::Label::new("Matching Options (match parts by parameters and across sheets)"));
+                    ui.label(egui::RichText::new("Soon").small().color(solidcraft_theme::Tokens::get().accent));
+                });
+                if previous_scope != dialog.scope || previous_options != dialog.options || dialog.revision != self.session.edits {
+                    dialog.changes = preview(&self.session.project, dialog.scope, &dialog.options);
+                    dialog.revision = self.session.edits;
                 }
-                Err(error) => { ui.label(error); }
-            }
-            ui.separator();
-            ui.horizontal(|ui| {
-                if ui.button("Cancel").clicked() {
-                    ui.close();
+                match &dialog.changes {
+                    Ok(changes) if changes.is_empty() => { ui.label("No designators need to change."); }
+                    Ok(changes) => {
+                        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                            egui::Grid::new("annotation_preview").num_columns(3).striped(true).show(ui, |ui| {
+                                ui.strong("Sheet");
+                                ui.strong("Current");
+                                ui.strong("Proposed");
+                                ui.end_row();
+                                for row in changes {
+                                    ui.label(&row.sheet);
+                                    ui.monospace(&row.before);
+                                    ui.monospace(&row.after);
+                                    ui.end_row();
+                                }
+                            });
+                        });
+                    }
+                    Err(error) => { ui.label(error); }
                 }
-                ui.add_enabled(
-                    dialog.changes.as_ref().is_ok_and(|changes| !changes.is_empty()),
-                    egui::Button::new("Accept Changes"),
-                ).clicked()
-            }).inner
+            });
         });
-        if result.inner {
+        if accept {
             self.engine(dialog.scope.command(), dialog.options.params(self.session.project.sheets.len()));
-        } else if !result.should_close() {
+        } else if open && !cancel && !esc {
             self.annotation = Some(dialog);
         }
     }
