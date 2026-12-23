@@ -104,7 +104,7 @@ impl Shell {
             if self.pe_run("part.pad.set", p).is_some()
                 && let Some(m) = new
             {
-                self.pn.pe.sel = Some(PeSel::Pad(m));
+                self.pn.pe.sel = vec![PeSel::Pad(m)];
             }
         }
         if ui.button("Delete pad").clicked() {

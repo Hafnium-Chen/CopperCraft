@@ -97,7 +97,8 @@ pub(super) fn mark(p: &egui::Painter, xf: &view::Xf, part: &Part, symbol: bool, 
         match sel {
             PeSel::Pin { part: owner, unit: u, index, number } if *owner == part.id && *u == unit => {
                 if let Some(pin) = sym.pins.get(*index).filter(|pin| pin.number == *number) {
-                    line(&[pin.at, pin.hot()], false);
+                    // As wide as the pin is drawn, or it would be lost on the black.
+                    p.line_segment([xf.p(pin.at), xf.p(pin.hot())], Stroke::new(stroke.width.max(xf.len(254_000)) + 1.0, stroke.color));
                 }
             }
             PeSel::Shape(i) => {
@@ -195,7 +196,7 @@ mod tests {
 
     fn click(s: &mut Shell, q: Point) -> Option<PeSel> {
         s.pe_click(q, true, TOL);
-        s.pn.pe.sel.clone()
+        s.pn.pe.sel.first().cloned()
     }
 
     #[test]
