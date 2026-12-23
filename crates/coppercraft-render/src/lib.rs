@@ -562,6 +562,12 @@ pub fn cutout_points(b: &pcb::Board) -> Vec<Vec<Point>> {
     b.cutouts.iter().map(|c| chain_points(c)).chain(coppercraft_shapes::cutouts(b)).filter(|r| r.len() > 2).collect()
 }
 
+/// The board itself: its outline less its cutouts, one polygon per piece. Nothing without an outline.
+pub fn board_shape(b: &pcb::Board) -> Vec<Polygon> {
+    let outline = outline_points(b);
+    if outline.len() > 2 { coppercraft_shapes::less(outline, &cutout_points(b)) } else { vec![] }
+}
+
 /// A pad's outline in board space.
 pub fn pad_outline(at: Point, angle: f64, shape: pcb::PadShape, size: Point) -> Vec<Point> {
     pad_ring(at, angle, shape, size, Corners::Inside(8))
@@ -598,13 +604,13 @@ pub fn board_png(b: &pcb::Board, layers: Option<&[pcb::Layer]>, size: u32) -> Re
     encode(&pm)
 }
 
-/// The board's layers as the editor shows them: outline black, layers in Altium's colours.
+/// The board's layers as the editor shows them: the board black with its cutouts open, layers in Altium's colours.
 pub fn draw_board(v: &mut View, b: &pcb::Board, layers: Option<&[pcb::Layer]>) {
     let copper = b.stack.copper_count().max(2);
-    let outline = outline_points(b);
+    let shape: Vec<Vec<Vec<Point>>> = board_shape(b).into_iter().map(coppercraft_shapes::rings).collect();
     let prims = primitives(b);
-    if outline.len() > 2 {
-        v.fill(&[&outline], 0x000000, 255);
+    for piece in &shape {
+        v.fill(&piece.iter().map(Vec::as_slice).collect::<Vec<_>>(), 0x000000, 255);
     }
     let shown = |l: pcb::Layer| match layers {
         Some(ls) => ls.contains(&l) || (l == pcb::Layer::MultiLayer && ls.iter().any(|x| x.is_copper())),
@@ -632,8 +638,8 @@ pub fn draw_board(v: &mut View, b: &pcb::Board, layers: Option<&[pcb::Layer]>) {
             _ => {}
         }
     }
-    if outline.len() > 2 {
-        v.polyline(&outline, 1.5, 0xFFFF00, 255, true);
+    for ring in shape.iter().flatten() {
+        v.polyline(ring, 1.5, 0xFFFF00, 255, true);
     }
 }
 
@@ -1556,6 +1562,25 @@ mod overbar_tests {
             let sizes = drawn(kind).sizes;
             assert!(sizes.len() == 1 && (f64::from(sizes[0]) - sch::EM * height as f64 / 25_400.0).abs() < 0.01, "{sizes:?} mil for {height} nm");
         }
+    }
+
+    /// The background shows through a cutout, and the board is black beside it.
+    #[test]
+    fn a_board_picture_is_open_at_its_cutouts() {
+        let mm = |v: i64| v * 1_000_000;
+        let edges = |x: i64, y: i64| -> Vec<pcb::Edge> {
+            let r = [pt(mm(-x), mm(-y)), pt(mm(x), mm(-y)), pt(mm(x), mm(y)), pt(mm(-x), mm(y))];
+            (0..4).map(|i| pcb::Edge::Line { a: r[i], b: r[(i + 1) % 4] }).collect()
+        };
+        let mut b = pcb::Board { outline: edges(20, 10), ..Default::default() };
+        // The grey of the pixels at the middle and half way to the right edge.
+        let look = |b: &pcb::Board| {
+            let pm = Pixmap::decode_png(&board_png(b, None, 400).unwrap()).unwrap();
+            [2, 4].map(|k| pm.pixel(pm.width() - pm.width() / k, pm.height() / 2).unwrap().red())
+        };
+        assert_eq!(look(&b), [0, 0]);
+        b.cutouts = vec![edges(2, 2)];
+        assert_eq!(look(&b), [0x2B, 0]);
     }
 
     #[test]

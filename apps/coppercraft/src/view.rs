@@ -1502,7 +1502,9 @@ pub struct BoardCache {
     tess: Vec<Option<Tess>>,
     tree: rstar::RTree<Entry>,
     layers: Vec<(pcb::Layer, Vec<usize>)>,
-    outline: Tess,
+    /// The board less its cutouts, and every edge of it: the outline's and the openings'.
+    shape: Tess,
+    edges: Vec<Vec<Point>>,
     shown: Vec<bool>,
 }
 
@@ -1598,11 +1600,9 @@ impl BoardCache {
                 }
             }
         }
-        let pts = outline_points(b);
-        self.outline = Tess::polygons([&coppercraft_model::geom::Polygon::new(pts)]);
-        if self.outline.tris.is_empty() {
-            self.outline.pts.clear();
-        }
+        let shape = coppercraft_render::board_shape(b);
+        self.shape = Tess::polygons(&shape);
+        self.edges = if self.shape.tris.is_empty() { vec![] } else { shape.into_iter().flat_map(|p| [vec![p.outline], p.holes].concat()).collect() };
     }
 }
 
@@ -1655,10 +1655,11 @@ pub fn board(p: &egui::Painter, xf: &Xf, b: &pcb::Board, layers: &[LayerLook], a
 /// [`board`] from a cache built from `b`: only primitives inside the painter's clip rectangle
 /// are drawn.
 pub fn board_cached(p: &egui::Painter, xf: &Xf, cache: &mut BoardCache, b: &pcb::Board, layers: &[LayerLook], active: pcb::Layer, hl: Option<pcb::NetId>) {
-    if !cache.outline.pts.is_empty() {
-        // The board shape, dark against the darker workspace, as Altium draws it.
-        p.add(cache.outline.mesh(xf, rgb(0x000000)));
-        p.add(Shape::closed_line(cache.outline.pts.iter().map(|q| xf.p(*q)).collect(), Stroke::new(1.0, rgb(0x5A5A5A))));
+    if !cache.edges.is_empty() {
+        // The board shape, dark against the darker workspace, as Altium draws it. Its cutouts
+        // are open: the workspace shows through them.
+        p.add(cache.shape.mesh(xf, rgb(0x000000)));
+        p.extend(cache.edges.iter().map(|e| Shape::closed_line(e.iter().map(|q| xf.p(*q)).collect(), Stroke::new(1.0, rgb(0x5A5A5A)))));
     }
     let clip = p.clip_rect();
     let mut sink = Sink::new(p);
@@ -3121,6 +3122,35 @@ mod tests {
         cache.update(1, 0, &board);
         assert_eq!(look(&cache, &board, q, true), None);
         assert_eq!(look(&cache, &board, pt(10_000_000, 0), true), Some(11));
+    }
+
+    /// A slot drawn as edges, one that runs over the board's edge and a cutout in a footprint are
+    /// all open: no black over them, and a line round each edge.
+    #[test]
+    fn cutouts_are_openings_in_the_board_shape() {
+        let mm = |v: i64| v * 1_000_000;
+        let rect = |x0, y0, x1, y1| vec![pt(mm(x0), mm(y0)), pt(mm(x1), mm(y0)), pt(mm(x1), mm(y1)), pt(mm(x0), mm(y1))];
+        let edges = |r: Vec<Point>| -> Vec<pcb::Edge> { (0..4).map(|i| pcb::Edge::Line { a: r[i], b: r[(i + 1) % 4] }).collect() };
+        let cut = pcb::Kind::Region { layer: pcb::Layer::MultiLayer, polygon: coppercraft_model::geom::Polygon::new(rect(-1, -1, 1, 1)), kind: pcb::RegionKind::BoardCutout };
+        let part = pcb::Component {
+            footprint: pcb::Footprint { items: vec![pcb::Item { id: coppercraft_model::Id(2), origin: None, net: None, kind: cut }], ..Default::default() },
+            placement: coppercraft_model::geom::BoardPlacement { at: pt(mm(15), mm(5)), rotation: 0.0, mirror: false },
+            part: Default::default(), id: coppercraft_model::Id(1), origin: None, designator: "J1".into(), params: vec![], unique_id: String::new(), locked: false,
+        };
+        let mut b = pcb::Board { outline: edges(rect(0, 0, 20, 10)), ..Default::default() };
+        let black = |b: &pcb::Board, q: Point| {
+            let mut c = BoardCache::default();
+            c.update(0, b);
+            let on = c.shape.tris.chunks(3).any(|t| inside(&[0, 1, 2].map(|i| c.shape.pts[t[i] as usize]), q));
+            (on, c.edges.len())
+        };
+        assert_eq!(black(&b, pt(mm(3), mm(4))), (true, 1));
+        b.cutouts = vec![edges(rect(2, 2, 5, 8)), edges(rect(8, 6, 10, 12))];
+        b.components.push(part.into());
+        for open in [pt(mm(3), mm(4)), pt(mm(9), mm(8)), pt(mm(15) + 100_000, mm(5))] {
+            assert_eq!(black(&b, open), (false, 3), "{open:?} is an opening");
+        }
+        assert_eq!(black(&b, pt(mm(12), mm(4))), (true, 3));
     }
 
     #[test]
