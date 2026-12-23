@@ -1,0 +1,318 @@
+//! Nets are written back by name. The model's net `k` becomes Nets6 record `k`, so after a delete,
+//! rename or reorder every reference in the file is renumbered or renamed to match, before the
+//! edited items are compared. What cannot be followed refuses the export.
+
+use super::{Report, by_origin};
+use crate::Error;
+use coppercraft_altium::pcb::{Data, PcbDoc, PropRec, PropRecord, Primitive, Records};
+use coppercraft_model::pcb::{Board, Item, Kind};
+use std::collections::{BTreeMap, BTreeSet};
+
+/// Property streams with nothing that refers to a net, or (Board6, Classes6, ...) handled below.
+const KNOWN: [&str; 24] = ["Nets6", "Classes6", "DifferentialPairs6", "Polygons6", "Board6", "Components6", "SignalClasses", "Advanced Placer Options6", "Design Rule Checker Options6", "Pin Swap Options6", "ExtendedPrimitiveInformation", "UniqueIDPrimitiveInformation", "FileVersionInfo", "PadViaLibrary", "PadViaLibraryCache", "PadViaLibraryLinks", "TRoutingViaStyleViolation", "UnionNames", "SmartUnions", "Textures", "Embeddeds6", "Dimensions6", "Coordinates6", "ModelsNoEmbed"];
+
+pub(super) struct Plan {
+    /// For each net of the board, the file's record it keeps (with its properties and unique id).
+    record: Vec<Option<usize>>,
+    /// For each net of the file, where its copper is now. None: it is on no net.
+    copper: Vec<Option<usize>>,
+    /// Lower case old name to the new one, None for a net that is gone.
+    names: BTreeMap<String, Option<String>>,
+}
+
+impl Plan {
+    /// Every net of the file keeps its number: at most some are appended.
+    fn in_place(&self) -> bool {
+        self.copper.iter().enumerate().all(|(k, j)| *j == Some(k))
+    }
+}
+
+/// The net of every item that came from the file, keyed by where it came from.
+fn item_nets(b: &Board, file: &str) -> BTreeMap<(String, u32, String), Option<u32>> {
+    let net = |it: &Item| it.net.map(|n| n.0);
+    let mut out: BTreeMap<_, _> = by_origin(b, file).into_iter().map(|((s, i), (it, _))| ((s, i, String::new()), net(it))).collect();
+    // Internal planes are pours made from the board record, one a layer.
+    for it in &b.items {
+        if let (Some(o), Kind::Pour(p)) = (&it.origin, &it.kind)
+            && o.file == file
+            && o.stream == "Board6"
+        {
+            out.insert((o.stream.clone(), o.index, format!("{:?}", p.layer)), net(it));
+        }
+    }
+    out
+}
+
+/// Match the file's nets to the board's, by name, and where a name is gone by what its copper is
+/// on now. `reference` is the board as the file imports.
+pub(super) fn plan(board: &Board, reference: &Board, file: &str) -> Plan {
+    let (old, new) = (&reference.nets, &board.nets);
+    let mut copper: Vec<Option<usize>> = vec![None; old.len()];
+    let mut record: Vec<Option<usize>> = vec![None; new.len()];
+    let (was, now) = (item_nets(reference, file), item_nets(board, file));
+    let mut targets: Vec<BTreeSet<Option<u32>>> = vec![BTreeSet::new(); old.len()];
+    let mut sources: Vec<BTreeSet<Option<u32>>> = vec![BTreeSet::new(); new.len()];
+    for (key, to) in &now {
+        let Some(from) = was.get(key) else { continue };
+        if let Some(t) = from.and_then(|k| targets.get_mut(k as usize)) {
+            t.insert(*to);
+        }
+        if let Some(s) = to.and_then(|j| sources.get_mut(j as usize)) {
+            s.insert(*from);
+        }
+    }
+    // The copper says first: all of one net's items on one net that holds no others, under a
+    // name the file does not have (a rename), or under one whose items left it (a swap).
+    let on_old = |name: &str| old.iter().position(|n| n.name == name);
+    let on_new = |name: &str| new.iter().position(|n| n.name == name);
+    let left = |m: usize, j: usize| !targets[m].is_empty() && !targets[m].contains(&Some(j as u32));
+    let taken = |i: usize, k: usize| !sources[i].is_empty() && !sources[i].contains(&Some(k as u32));
+    for k in 0..old.len() {
+        let Some(j) = targets[k].first().copied().flatten().filter(|_| targets[k].len() == 1).map(|j| j as usize) else { continue };
+        if j >= new.len() || sources[j].len() != 1 || !sources[j].contains(&Some(k as u32)) || old[k].name == new[j].name {
+            continue;
+        }
+        let renamed = on_new(&old[k].name).is_none() && on_old(&new[j].name).is_none();
+        let swapped = on_old(&new[j].name).is_some_and(|m| left(m, j)) && on_new(&old[k].name).is_some_and(|i| taken(i, k));
+        if renamed || swapped {
+            (copper[k], record[j]) = (Some(j), Some(k));
+        }
+    }
+    // The rest by name.
+    for (k, net) in old.iter().enumerate() {
+        if copper[k].is_some() {
+            continue;
+        }
+        let free = |j: &usize| record[*j].is_none() && new[*j].name == net.name;
+        // Its own number first, so an untouched table stays as it is when names repeat.
+        if let Some(j) = Some(k).filter(|j| *j < new.len() && free(j)).or_else(|| (0..new.len()).find(free)) {
+            (copper[k], record[j]) = (Some(j), Some(k));
+        }
+    }
+    let gone: Vec<usize> = (0..old.len()).filter(|&k| copper[k].is_none()).collect();
+    let fresh: Vec<usize> = (0..new.len()).filter(|&j| record[j].is_none()).collect();
+    let mut names: BTreeMap<String, Option<String>> = old.iter().enumerate().map(|(k, n)| (n.name.to_lowercase(), copper[k].map(|j| new[j].name.clone()))).collect();
+    // A net with no items has nothing to tell by: one gone and one new in its place keeps the
+    // record and its names. No copper follows this guess.
+    if let ([k], [j]) = (gone.as_slice(), fresh.as_slice())
+        && k == j
+        && targets[*k].is_empty()
+        && sources[*j].is_empty()
+    {
+        record[*j] = Some(*k);
+        names.insert(old[*k].name.to_lowercase(), Some(new[*j].name.clone()));
+    }
+    names.retain(|k, v| v.as_ref().is_none_or(|v| !old.iter().any(|n| n.name.to_lowercase() == *k && n.name == *v)));
+    Plan { record, copper, names }
+}
+
+fn framed<T: Primitive>(r: &Records<T>) -> bool {
+    r.tail.is_empty() && r.items.iter().all(|i| i.main().len() >= 5)
+}
+
+/// Refuse before anything is written if renumbering would leave a stale reference behind.
+pub(super) fn check(plan: &Plan, doc: &PcbDoc, file: &str) -> Result<(), Error> {
+    if plan.in_place() {
+        return Ok(());
+    }
+    for (name, data) in &doc.streams {
+        let ok = match data {
+            Data::Tracks(r) => framed(r),
+            Data::Arcs(r) => framed(r),
+            Data::Vias(r) => framed(r),
+            Data::Pads(r) => framed(r),
+            Data::Fills(r) => framed(r),
+            Data::Texts(r) => framed(r),
+            Data::Regions(r) => framed(r),
+            Data::Bodies(r) => framed(r),
+            Data::Rules(r) => r.tail.is_empty(),
+            Data::WideStrings(_) | Data::Models(_) | Data::Opaque(_) => true,
+            Data::Props(r) => match name.as_str() {
+                "Dimensions6" | "Coordinates6" => true,
+                // Signal classes name xSignals; one that names a changed net is not followed.
+                "SignalClasses" => r.tail.is_empty() && !r.items.iter().any(|p| members(p).iter().any(|(_, m)| plan.names.contains_key(&m.to_lowercase()))),
+                n if KNOWN.contains(&n) => r.tail.is_empty(),
+                _ => r.is_empty() && r.tail.is_empty(),
+            },
+        };
+        if !ok {
+            return Err(Error::Read { path: file.into(), msg: format!("nets were deleted, renamed or reordered here, and the file's {name} data may refer to nets in a way that cannot be rewritten (nothing was written); make the net change in Altium and import the project again") });
+        }
+    }
+    Ok(())
+}
+
+fn renumber<T: Primitive>(r: &mut Records<T>, copper: &[Option<usize>]) {
+    for i in &mut r.items {
+        if let Some(k) = i.net() {
+            let to = copper.get(k as usize).copied().flatten().map(|j| j as u16);
+            if to != Some(k) {
+                i.set_net(to);
+            }
+        }
+    }
+}
+
+/// Set `key`, and its `%UTF8%` twin when there is one (which is the one read back).
+fn set<const P: usize>(r: &mut PropRec<P>, key: &str, value: &str) {
+    r.set(key, value);
+    let wide = format!("%UTF8%{key}");
+    if r.contains(&wide) {
+        r.set(&wide, value);
+    }
+}
+
+/// The `M0`, `M1`, ... members of a class record, in order.
+fn members(r: &PropRecord) -> Vec<(u32, String)> {
+    let mut out: Vec<(u32, String)> = r.pairs().into_iter().filter_map(|(k, _)| k.strip_prefix('M').and_then(|n| n.parse().ok())).filter_map(|n: u32| Some((n, r.get(&format!("M{n}"))?))).collect();
+    out.sort_by_key(|m| m.0);
+    out
+}
+
+/// `InNet('..')` in a rule scope with the nets' new names, and the names that are gone. Names
+/// match without regard to case, as in Altium; `InNetClass` is left alone.
+pub(crate) fn rename_in_scope(expr: &str, names: &BTreeMap<String, Option<String>>) -> (String, Vec<String>) {
+    let (mut out, mut gone, mut rest) = (String::new(), vec![], expr);
+    // ASCII lowering keeps every byte position.
+    while let Some(at) = rest.to_ascii_lowercase().find("innet") {
+        let after = &rest[at + 5..];
+        let quoted = after.trim_start().strip_prefix('(').and_then(|a| a.trim_start().strip_prefix('\''));
+        let found = quoted.and_then(|q| q.find('\'').map(|end| (rest.len() - q.len(), &q[..end])));
+        let Some((start, name)) = found else {
+            out.push_str(&rest[..at + 5]);
+            rest = after;
+            continue;
+        };
+        out.push_str(&rest[..start]);
+        match names.get(&name.to_lowercase()) {
+            Some(Some(new)) => out.push_str(new),
+            Some(None) => {
+                gone.push(name.to_string());
+                out.push_str(name);
+            }
+            None => out.push_str(name),
+        }
+        rest = &rest[start + name.len()..];
+    }
+    out.push_str(rest);
+    (out, gone)
+}
+
+/// Make `doc`'s net table the board's and point every reference at it.
+pub(super) fn apply(plan: &Plan, board: &Board, doc: &mut PcbDoc, file: &str, report: &mut Report) {
+    let was = doc.nets().to_vec();
+    let table: Vec<PropRecord> = board
+        .nets
+        .iter()
+        .zip(&plan.record)
+        .map(|(n, k)| match k.and_then(|k| was.get(k)) {
+            Some(r) => {
+                let mut r = r.clone();
+                if r.get("NAME").unwrap_or_default() != n.name {
+                    set(&mut r, "NAME", &n.name);
+                    *report.changed.entry("Nets6".into()).or_default() += 1;
+                }
+                r
+            }
+            None => {
+                *report.added.entry("Nets6".into()).or_default() += 1;
+                PropRecord::from_pairs(&[("SELECTION", "FALSE"), ("LAYER", "TOP"), ("LOCKED", "FALSE"), ("POLYGONOUTLINE", "FALSE"), ("USERROUTED", "TRUE"), ("KEEPOUT", "FALSE"), ("UNIONINDEX", "0"), ("NAME", n.name.as_str()), ("VISIBLE", "TRUE")])
+            }
+        })
+        .collect();
+    let deleted = (0..was.len()).filter(|k| !plan.record.contains(&Some(*k))).count();
+    if deleted > 0 {
+        *report.deleted.entry("Nets6".into()).or_default() += deleted;
+    }
+    if table != was {
+        *doc.nets_mut() = table;
+    }
+    if plan.in_place() && plan.names.is_empty() {
+        return;
+    }
+    let copper = &plan.copper;
+    for data in doc.streams.values_mut() {
+        match data {
+            Data::Tracks(r) => renumber(r, copper),
+            Data::Arcs(r) => renumber(r, copper),
+            Data::Vias(r) => renumber(r, copper),
+            Data::Pads(r) => renumber(r, copper),
+            Data::Fills(r) => renumber(r, copper),
+            Data::Texts(r) => renumber(r, copper),
+            Data::Regions(r) => renumber(r, copper),
+            Data::Bodies(r) => renumber(r, copper),
+            _ => {}
+        }
+    }
+    if !doc.polygons().is_empty() {
+        for p in doc.polygons_mut() {
+            let Some(k) = p.get_i64("NET").and_then(|v| usize::try_from(v).ok()).filter(|k| *k < copper.len()) else { continue };
+            match copper[k] {
+                Some(j) if j != k => p.set("NET", &j.to_string()),
+                Some(_) => {}
+                None => {
+                    p.remove("NET");
+                }
+            }
+        }
+    }
+    // Names are looked up once each, so two nets can swap theirs.
+    let new_name = |v: &str| plan.names.get(&v.to_lowercase());
+    if !doc.board_records().is_empty() {
+        for r in doc.board_records_mut() {
+            for (key, value) in r.pairs() {
+                if (key.ends_with("NETNAME") || key == "RESTORENET")
+                    && let Some(to) = new_name(&value)
+                {
+                    r.set(&key, to.as_deref().unwrap_or("(No Net)"));
+                }
+            }
+        }
+    }
+    if !doc.classes().is_empty() {
+        for c in doc.classes_mut() {
+            if c.get_i64("KIND") != Some(0) {
+                continue;
+            }
+            let had = members(c);
+            if !had.iter().any(|(_, m)| new_name(m).is_some()) {
+                continue;
+            }
+            for (n, _) in &had {
+                c.remove(&format!("M{n}"));
+                c.remove(&format!("%UTF8%M{n}"));
+            }
+            let kept = had.iter().filter_map(|(_, m)| new_name(m).map_or_else(|| Some(m.clone()), Clone::clone));
+            for (n, m) in kept.enumerate() {
+                c.set(&format!("M{n}"), &m);
+            }
+        }
+    }
+    if !doc.rules().is_empty() {
+        for r in doc.rules_mut() {
+            for key in ["SCOPE1EXPRESSION", "SCOPE2EXPRESSION"] {
+                let Some(expr) = r.get(key) else { continue };
+                let (now, gone) = rename_in_scope(&expr, &plan.names);
+                for net in gone {
+                    report.warnings.push(format!("{file}: rule {} still applies to net {net}, which was deleted: change or remove it in Altium", r.get("NAME").unwrap_or_default()));
+                }
+                if now != expr {
+                    set(r, key, &now);
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scopes_follow_renames_exactly() {
+        let names = BTreeMap::from([("vcc".to_string(), Some("3V3".to_string())), ("a".into(), Some("B".into())), ("b".into(), Some("A".into())), ("old".into(), None)]);
+        let (out, gone) = rename_in_scope("InNet('VCC') or innet ( 'a' ) or InNet('b') or InNetClass('vcc') or InNet('VCC2') or InNet('Old')", &names);
+        assert_eq!(out, "InNet('3V3') or innet ( 'B' ) or InNet('A') or InNetClass('vcc') or InNet('VCC2') or InNet('Old')");
+        assert_eq!(gone, ["Old"]);
+    }
+}
