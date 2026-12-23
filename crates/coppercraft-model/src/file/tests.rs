@@ -413,3 +413,55 @@ fn model_files_are_named_by_a_hash_worked_out_once() {
     save(&back, &header).unwrap();
     assert_eq!(tree(&dir), before);
 }
+
+/// Deleting "Main" and adding "main" writes and removes the same file where names ignore case
+/// (macOS, Windows): the new sheet must survive.
+#[test]
+fn a_sheet_replaced_by_one_differing_only_in_case_is_not_deleted() {
+    let dir = scratch("case");
+    let mut p = Project::new("Demo");
+    let mut main = (*sample().sheets[0]).clone();
+    (main.id, main.name) = (p.new_id(), "Main".into());
+    p.sheets.push(main.clone().into());
+    let file = save(&p, &dir.join("demo.ccprj")).unwrap();
+    (main.id, main.name) = (p.new_id(), "main".into());
+    p.sheets = vec![main.into()];
+    save(&p, &file).unwrap();
+    assert_eq!(open(&file).unwrap().sheets[0].name, "main");
+    let names: Vec<String> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.ends_with(".ccsch")).collect();
+    assert_eq!(names, ["main.ccsch"]);
+}
+
+/// A lone sheet or board has nowhere to keep what belongs to the project, so saving it as one
+/// is refused and writes nothing.
+#[test]
+fn a_lone_document_that_would_lose_project_data_is_refused() {
+    let dir = scratch("lone-loss");
+    let mut sheet = Project::new("s");
+    sheet.sheets.push(sample().sheets[0].clone());
+    let file = dir.join("s.ccsch");
+    save(&sheet, &file).unwrap();
+    let before = std::fs::read(&file).unwrap();
+    let full = sample();
+    let mut all: Vec<(&str, Project)> = vec![];
+    let mut add = |what: &'static str, change: &dyn Fn(&mut Project)| {
+        let mut p = sheet.clone();
+        change(&mut p);
+        all.push((what, p));
+    };
+    add("parameters", &|p| p.params = full.params.clone());
+    add("variants", &|p| p.variants.push(Default::default()));
+    add("harness types", &|p| p.harness_types = full.harness_types.clone());
+    add("libraries", &|p| p.libraries.push(crate::LibraryPin { name: "vendor".into(), url: "git:x".into(), rev: String::new(), path: String::new() }));
+    add("logo", &|p| p.logo = full.logo.clone());
+    add("images", &|p| drop(p.add_image(vec![1, 2, 3])));
+    for (what, p) in &all {
+        let e = save(p, &file).unwrap_err().to_string();
+        assert!(e.contains(what) && e.contains(".ccprj"), "{what}: {e}");
+        assert_eq!(std::fs::read(&file).unwrap(), before, "{what}");
+    }
+    // The project library the save itself writes beside the file is not a loss.
+    let mut own = sheet.clone();
+    own.libraries.push(crate::LibraryPin { name: "project".into(), url: String::new(), rev: String::new(), path: "s.cclib".into() });
+    save(&own, &file).unwrap();
+}

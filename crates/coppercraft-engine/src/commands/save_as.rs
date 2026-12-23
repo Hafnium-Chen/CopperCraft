@@ -199,4 +199,40 @@ mod tests {
         s.run("project.save", json!({"path": dir.join("orig.ccprj")})).unwrap();
         std::fs::remove_dir_all(&dir).ok();
     }
+
+    /// From the CLI or MCP nothing asks "replace?": a save onto a file that is not this
+    /// project's own is refused until `overwrite` says so.
+    #[test]
+    fn a_save_never_replaces_another_project_unasked() {
+        let dir = std::env::temp_dir().join(format!("coppercraft-replace-{}", std::process::id()));
+        std::fs::remove_dir_all(&dir).ok();
+        let session = |sheet: &str| {
+            let mut s = Session::default();
+            s.run("sch.sheet.add", json!({"name": sheet})).unwrap();
+            s
+        };
+        session("Theirs").run("project.save", json!({"path": dir.join("a/one.ccprj")})).unwrap();
+        session("Lone").run("project.save", json!({"path": dir.join("b/lone.ccsch")})).unwrap();
+        let before = files(&dir.join("a"));
+        let lone = std::fs::read(dir.join("b/lone.ccsch")).unwrap();
+        let mut s = session("Mine");
+        for command in ["project.save", "project.save_as", "project.save_copy"] {
+            for path in [dir.join("a/one.ccprj"), dir.join("a"), dir.join("b/lone.ccsch")] {
+                let e = s.run(command, json!({"path": path})).unwrap_err().to_string();
+                assert!(e.contains("overwrite"), "{command} {path:?}: {e}");
+            }
+        }
+        assert_eq!(files(&dir.join("a")), before);
+        assert_eq!(std::fs::read(dir.join("b/lone.ccsch")).unwrap(), lone);
+        assert!(s.path.is_none());
+        // Asked for, it replaces; after that the file is this project's own.
+        s.run("project.save", json!({"path": dir.join("a/one.ccprj"), "overwrite": true})).unwrap();
+        assert!(!dir.join("a/Theirs.ccsch").exists() && dir.join("a/Mine.ccsch").exists());
+        s.run("project.save", json!({"path": dir.join("a/one.ccprj")})).unwrap();
+        s.run("project.save", json!({"path": dir.join("a")})).unwrap();
+        let mut again = Session::default();
+        again.run("project.open", json!({"path": dir.join("a")})).unwrap();
+        again.run("project.save", json!({"path": dir.join("a/one.ccprj")})).unwrap();
+        std::fs::remove_dir_all(&dir).ok();
+    }
 }
