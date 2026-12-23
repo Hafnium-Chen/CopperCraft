@@ -6,7 +6,7 @@ fn main() {
             .file("src/updater.m")
             .flag("-fobjc-arc")
             .flag("-fblocks")
-            .compile("coppercraft_macos_update");
+            .compile("coppercraft_update_bridge");
         println!("cargo:rustc-link-lib=framework=Foundation");
     }
 }

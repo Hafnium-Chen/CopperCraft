@@ -29,6 +29,7 @@ coppercraft-models = { path = "../../crates/coppercraft-models" }
 bytemuck = "1"
 coppercraft-route = { path = "../../crates/coppercraft-route" }
 coppercraft-outjob = { path = "../../crates/coppercraft-outjob" }
+coppercraft-update = { path = "../../crates/coppercraft-update" }
 coppercraft-vcs = { path = "../../crates/coppercraft-vcs" }
 coppercraft-mcp = { path = "../../crates/coppercraft-mcp" }
 solidcraft-control.workspace = true
@@ -50,7 +51,6 @@ fmv-macos-events = "0.2"
 solidcraft-3dx-client = { git = "https://github.com/tangency-labs/solidcraft", rev = "feb7a6ceaafe7c436fd439ac3932cfeb60b3b636" }
 hidapi = { version = "2.6.7", default-features = false, features = ["macos-shared-device"] }
 muda = { version = "0.21.2", default-features = false }
-coppercraft-macos-update = { path = "../../crates/coppercraft-macos-update" }
 # Automated runs start as an accessory app (no Dock icon, never frontmost); see `splash::headless`.
 # The workspace patch makes this the same winit that eframe uses.
 winit = { version = "0.30", default-features = false }

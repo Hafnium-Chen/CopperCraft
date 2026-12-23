@@ -1,5 +1,5 @@
 [package]
-name = "coppercraft-macos-update"
+name = "coppercraft-update"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

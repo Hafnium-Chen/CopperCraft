@@ -788,7 +788,6 @@ dependencies = [
  "coppercraft-engine",
  "coppercraft-gerber",
  "coppercraft-keymap",
- "coppercraft-macos-update",
  "coppercraft-mcp",
  "coppercraft-model",
  "coppercraft-models",
@@ -797,6 +796,7 @@ dependencies = [
  "coppercraft-pour",
  "coppercraft-render",
  "coppercraft-route",
+ "coppercraft-update",
  "coppercraft-vcs",
  "earcutr",
  "eframe",
@@ -1018,13 +1018,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "coppercraft-macos-update"
-version = "0.1.1"
-dependencies = [
- "cc",
-]
-
-[[package]]
 name = "coppercraft-mcp"
 version = "0.1.1"
 dependencies = [
@@ -1154,6 +1147,13 @@ dependencies = [
  "coppercraft-model",
  "i_overlay",
  "ttf-parser",
+]
+
+[[package]]
+name = "coppercraft-update"
+version = "0.1.1"
+dependencies = [
+ "cc",
 ]
 
 [[package]]

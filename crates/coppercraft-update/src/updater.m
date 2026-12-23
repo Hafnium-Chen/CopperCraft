@@ -3,7 +3,7 @@
 // Sparkle is optional for local builds. Resolve its controller from the bundled
 // framework so those builds need neither the framework nor its headers.
 @protocol CopperCraftUpdater
-@property(copy) NSDictionary<NSString *, NSString *> *httpHeaders;
+- (void)checkForUpdatesInBackground;
 @end
 
 @protocol CopperCraftUpdaterController
@@ -16,20 +16,27 @@
 @end
 
 @interface CopperCraftUpdateDelegate : NSObject
+@property(copy) NSString *feed;
+@property BOOL checked;
 @end
 
 @implementation CopperCraftUpdateDelegate
 - (NSString *)feedURLStringForUpdater:(id)updater {
-    return [NSBundle.mainBundle objectForInfoDictionaryKey:@"SUFeedURL"];
+    return self.feed;
 }
 
-- (void)updater:(id)updater willDownloadUpdate:(id)item withRequest:(NSMutableURLRequest *)request {
-    NSURL *feed = [NSURL URLWithString:[self feedURLStringForUpdater:updater]];
-    NSURL *download = request.URL;
-    if (![download.scheme isEqualToString:@"https"] ||
-        ![download.host isEqualToString:feed.host] ||
-        (download.port ?: @443).integerValue != (feed.port ?: @443).integerValue) {
-        [request setValue:nil forHTTPHeaderField:@"Authorization"];
+- (BOOL)updater:(id)updater mayPerformUpdateCheck:(NSInteger)check error:(NSError **)error {
+    self.checked = YES;
+    return YES;
+}
+
+// Sparkle waits out the rest of the hour since the last check, also over a restart. Check once at start.
+- (void)updater:(id<CopperCraftUpdater>)updater willScheduleUpdateCheckAfterDelay:(NSTimeInterval)delay {
+    if (!self.checked) {
+        self.checked = YES;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [updater checkForUpdatesInBackground];
+        });
     }
 }
 
@@ -46,20 +53,20 @@
 static id<CopperCraftUpdaterController> controller;
 static CopperCraftUpdateDelegate *delegate;
 
-bool coppercraft_update_start(void) {
-    if (![NSThread isMainThread]) {
+// The feed is public: nothing here may send a key.
+bool coppercraft_update_start(const char *feed) {
+    if (![NSThread isMainThread] || !feed) {
         return false;
     }
     if (controller) {
+        delegate.feed = @(feed);
         return true;
     }
 
-    NSBundle *main = NSBundle.mainBundle;
-    NSString *feed = [main objectForInfoDictionaryKey:@"SUFeedURL"];
-    if (![feed hasPrefix:@"https://"] || !main.privateFrameworksURL) {
+    NSURL *frameworkURL = [NSBundle.mainBundle.privateFrameworksURL URLByAppendingPathComponent:@"Sparkle.framework"];
+    if (![frameworkURL checkResourceIsReachableAndReturnError:nil]) {
         return false;
     }
-    NSURL *frameworkURL = [main.privateFrameworksURL URLByAppendingPathComponent:@"Sparkle.framework"];
     NSBundle *framework = [NSBundle bundleWithURL:frameworkURL];
     NSError *error = nil;
     if (![framework loadAndReturnError:&error]) {
@@ -68,20 +75,11 @@ bool coppercraft_update_start(void) {
     }
     Class controllerClass = NSClassFromString(@"SPUStandardUpdaterController");
     delegate = [CopperCraftUpdateDelegate new];
+    delegate.feed = @(feed);
     controller = [(id<CopperCraftUpdaterController>)[controllerClass alloc]
         initWithStartingUpdater:NO updaterDelegate:delegate userDriverDelegate:nil];
-    if (!controller) {
-        return false;
-    }
-    NSURL *tokenURL = [main URLForResource:@"BetaFeedToken" withExtension:nil];
-    if (tokenURL) {
-        NSString *token = [NSString stringWithContentsOfURL:tokenURL encoding:NSUTF8StringEncoding error:nil];
-        if (token.length) {
-            controller.updater.httpHeaders = @{@"Authorization": [@"token " stringByAppendingString:token]};
-        }
-    }
     [controller startUpdater];
-    return true;
+    return controller != nil;
 }
 
 void coppercraft_update_check(void) {

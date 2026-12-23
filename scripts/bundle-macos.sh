@@ -9,6 +9,8 @@
 #   UNIVERSAL=1 OTHER_BINARY=<file> scripts/bundle-macos.sh  use that instead of compiling both
 #   RELEASE=1 scripts/bundle-macos.sh      plain app icon, no version stamp
 #   BETA_DATE=2026.12.21 scripts/bundle-macos.sh   dated beta bundle and icon
+#   COPPERCRAFT_CHANNEL=staging|main SPARKLE_DIR=... SPARKLE_PUBLIC_KEY=... COPPERCRAFT_BUILD=2026.12.21.3100
+#                                          an app that updates itself, for the packaging job
 #
 # The menus, keymap and splash art are compiled into the binary, so the bundle
 # needs no data files at run time. Resources holds the icon and brand assets.
@@ -32,7 +34,7 @@ display_name=CopperCraft
 bundle_name=Coppercraft
 short_version="$version"
 bundle_version="$version"
-build_id=""
+channel="${COPPERCRAFT_CHANNEL:-}"
 if [ -n "${BETA_DATE:-}" ]; then
   if [[ ! "$BETA_DATE" =~ ^[0-9]{4}\.[0-9]{2}\.[0-9]{2}$ ]]; then
     echo "BETA_DATE must be YYYY.MM.DD" >&2
@@ -42,17 +44,22 @@ if [ -n "${BETA_DATE:-}" ]; then
   bundle_name="$display_name $version"
   short_version="$BETA_DATE"
   bundle_version="$BETA_DATE"
-  if [[ "$version" =~ ^"$BETA_DATE"\.([1-9][0-9]*)$ ]]; then
-    # Keep the existing increasing Sparkle build version across the display-version change.
-    build_id="${BASH_REMATCH[1]}"
-    bundle_version="$((build_id / 10000 + 1)).$((build_id / 100 % 100)).$((build_id % 100))"
-  fi
+fi
+
+# The updater compares only this number. It comes from the run for betas and releases alike, so any
+# later build is newer, whichever channel it is on.
+if [[ "${COPPERCRAFT_BUILD:-$version}" =~ ^[0-9]{4}\.[0-9]{2}\.[0-9]{2}\.([1-9][0-9]*)$ ]]; then
+  build_id="${BASH_REMATCH[1]}"
+  bundle_version="$((build_id / 10000 + 1)).$((build_id / 100 % 100)).$((build_id % 100))"
+elif [ -n "$channel" ]; then
+  echo "An app that updates itself needs COPPERCRAFT_BUILD as YYYY.MM.DD.RUN" >&2
+  exit 1
 fi
 
 # Sparkle uses the bundle identifier and filename to replace the installed app.
-if [ -n "${BETA_FEED_URL:-}" ]; then
-  if [ -z "$build_id" ]; then
-    echo "Sparkle beta versions must be YYYY.MM.DD.RUN" >&2
+if [ -n "$channel" ]; then
+  if [[ "$channel" != staging && "$channel" != main ]]; then
+    echo "COPPERCRAFT_CHANNEL must be staging or main" >&2
     exit 1
   fi
   test -n "${SPARKLE_PUBLIC_KEY:-}"
@@ -193,17 +200,16 @@ $utis  </array>
 </dict>
 </plist>
 EOF
-if [ -n "${BETA_FEED_URL:-}" ]; then
+if [ -n "$channel" ]; then
   mkdir -p "$app/Contents/Frameworks"
   ditto "$SPARKLE_DIR/Sparkle.framework" "$app/Contents/Frameworks/Sparkle.framework"
-  if [ -n "${BETA_FEED_TOKEN:-}" ]; then
-    printf '%s' "$BETA_FEED_TOKEN" >"$app/Contents/Resources/BetaFeedToken"
-  fi
   plist="$app/Contents/Info.plist"
-  plutil -insert SUFeedURL -string "$BETA_FEED_URL" "$plist"
   plutil -insert SUPublicEDKey -string "$SPARKLE_PUBLIC_KEY" "$plist"
   plutil -insert SUVerifyUpdateBeforeExtraction -bool YES "$plist"
   plutil -insert SURequireSignedFeed -bool YES "$plist"
+  # Sparkle would accept a badly signed feed after it has failed for some weeks. Never do.
+  plutil -insert SUSignedFeedFailureExpirationInterval -integer 0 "$plist"
+  plutil -insert SUScheduledCheckInterval -integer 3600 "$plist"
   plutil -insert SUEnableAutomaticChecks -bool YES "$plist"
   plutil -insert SUAutomaticallyUpdate -bool YES "$plist"
 fi

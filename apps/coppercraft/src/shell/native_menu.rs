@@ -276,7 +276,7 @@ impl Shell {
             if std::env::var_os("COPPERCRAFT_MENU").is_some() || super::recovery::automated() || crate::splash::headless() {
                 return false;
             }
-            self.native.can_update.get_or_insert_with(coppercraft_macos_update::start);
+            self.native.can_update.get_or_insert_with(|| coppercraft_update::channel(super::prefs::get().update_channel).is_some_and(coppercraft_update::start));
             // Resolve the queued keys with the bar that produced them before a tab
             // switch or keymap change replaces its menu table.
             let events = menu_events(ctx);

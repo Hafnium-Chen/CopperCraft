@@ -556,7 +556,7 @@ impl Shell {
     fn check_for_updates(&mut self) {
         #[cfg(target_os = "macos")]
         {
-            coppercraft_macos_update::check();
+            coppercraft_update::check();
             self.messages.push("checking for updates (the installed app shows the result)".into());
         }
         #[cfg(not(target_os = "macos"))]
