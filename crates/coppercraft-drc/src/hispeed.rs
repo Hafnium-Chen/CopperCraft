@@ -259,7 +259,7 @@ impl<'a> Ctx<'a> {
 
     fn run_info(&self, board: &Board, r: &Run) -> Info {
         let item = board.items.iter().find(|i| i.id == r.id).expect("run comes from the board");
-        self.info(item, Xf(None), None)
+        self.info(item, Place::FREE, None)
     }
 
     /// Assign layers to the rule that routes them. A rule may cover multiple layers and
@@ -491,8 +491,8 @@ mod tests {
     fn a_rule_naming_an_impedance_profile_takes_its_width_and_gap() {
         use coppercraft_model::impedance::{resolve, ImpedanceProfile};
         use coppercraft_model::pcb::{LayerStack, StackKind, StackLayer};
-        let cu = |n: u8, kind| StackLayer { layer: Some(Layer::Copper(n)), name: format!("L{}", n + 1), kind, thickness: 35_000, material: "Copper".into(), dielectric_constant: None };
-        let diel = StackLayer { layer: None, name: "Diel".into(), kind: StackKind::Dielectric, thickness: 200_000, material: "FR-4".into(), dielectric_constant: Some(4.3) };
+        let cu = |n: u8, kind| StackLayer { layer: Some(Layer::Copper(n)), name: format!("L{}", n + 1), kind, thickness: 35_000, material: "Copper".into(), dielectric_constant: None, ply: None };
+        let diel = StackLayer { layer: None, name: "Diel".into(), kind: StackKind::Dielectric, thickness: 200_000, material: "FR-4".into(), dielectric_constant: Some(4.3), ply: None };
         let stack = LayerStack { layers: vec![cu(0, StackKind::Signal), diel, cu(1, StackKind::Plane)] };
         let profile = ImpedanceProfile { name: "90R".into(), differential: true, target: 90.0, gap: Some(mm(0.2)), ..Default::default() };
         let (pw, pg) = resolve(&stack, std::slice::from_ref(&profile), "90R", Layer::Copper(0)).expect("solves on the top layer");

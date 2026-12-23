@@ -1301,11 +1301,11 @@ dependencies = [
  "cad-values",
  "coppercraft-engine",
  "coppercraft-geom",
- "coppercraft-gerber",
  "coppercraft-kicad",
  "coppercraft-model",
  "coppercraft-parts",
  "coppercraft-render",
+ "coppercraft-shapes",
  "earcutr",
  "i_overlay",
  "serde_json",
@@ -1385,9 +1385,9 @@ version = "0.1.0"
 dependencies = [
  "coppercraft-engine",
  "coppercraft-geom",
- "coppercraft-gerber",
  "coppercraft-model",
  "coppercraft-pour",
+ "coppercraft-shapes",
  "serde",
  "serde_json",
 ]
@@ -1434,11 +1434,10 @@ version = "0.1.0"
 dependencies = [
  "coppercraft-geom",
  "coppercraft-model",
- "i_overlay",
+ "coppercraft-shapes",
  "jiff",
  "serde_json",
  "thiserror 2.0.21",
- "ttf-parser",
  "zip",
 ]
 
@@ -1557,6 +1556,7 @@ dependencies = [
  "coppercraft-geom",
  "coppercraft-gerber",
  "coppercraft-model",
+ "coppercraft-shapes",
  "i_overlay",
  "serde_json",
 ]
@@ -1568,6 +1568,7 @@ dependencies = [
  "coppercraft-connect",
  "coppercraft-gerber",
  "coppercraft-model",
+ "coppercraft-shapes",
  "flate2",
  "tiny-skia",
  "ttf-parser",
@@ -1592,6 +1593,16 @@ dependencies = [
  "coppercraft-altium",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "coppercraft-shapes"
+version = "0.1.0"
+dependencies = [
+ "coppercraft-geom",
+ "coppercraft-model",
+ "i_overlay",
+ "ttf-parser",
 ]
 
 [[package]]

@@ -9,7 +9,7 @@ description = "The 3D board: board, mask, copper, finish, silk and component bod
 coppercraft-geom = { path = "../coppercraft-geom" }
 coppercraft-model = { path = "../coppercraft-model" }
 coppercraft-render = { path = "../coppercraft-render" }
-coppercraft-gerber = { path = "../coppercraft-gerber" }
+coppercraft-shapes = { path = "../coppercraft-shapes" }
 coppercraft-kicad = { path = "../coppercraft-kicad" }
 i_overlay = "9.3"
 earcutr = "0.4"

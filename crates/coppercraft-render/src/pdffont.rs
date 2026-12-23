@@ -2,7 +2,7 @@
 //! composite (Type0, Identity-H) TrueType font. Text is written as glyph ids, with a ToUnicode
 //! map, so any character the face has can be shown, and copied or searched as the text it is.
 
-use coppercraft_gerber::ttf::PdfSubsetSource;
+use coppercraft_shapes::ttf::PdfSubsetSource;
 use std::collections::BTreeSet;
 /// The whole-file OpenType checksum after setting `head.checkSumAdjustment`.
 const SFNT_CHECKSUM: u32 = 0xB1B0AFBA;
@@ -138,7 +138,7 @@ mod tests {
 
     #[test]
     fn the_subset_parses_and_keeps_only_the_glyphs_it_was_asked_for() {
-        let font = coppercraft_gerber::ttf::face("Liberation Serif", false, false).data;
+        let font = coppercraft_shapes::ttf::face("Liberation Serif", false, false).data;
         let chars: BTreeSet<char> = "A \u{b5}\u{3a9}".chars().collect();
         let e = subset(font, &chars).unwrap();
         assert!(e.file.len() < font.len() / 4, "{} of {}", e.file.len(), font.len());
@@ -152,11 +152,11 @@ mod tests {
 
     #[test]
     fn the_embedded_font_keeps_required_tables_and_valid_checksums() {
-        let input = coppercraft_gerber::ttf::font_file("Liberation Sans", false);
+        let input = coppercraft_shapes::ttf::font_file("Liberation Sans", false);
         let e = subset(input, &"AΩ".chars().collect()).unwrap();
         let count = u16_at(&e.file, 4);
         let records = &e.file[12..12 + count * 16];
-        for tag in coppercraft_gerber::ttf::PDF_SUBSET_TABLES {
+        for tag in coppercraft_shapes::ttf::PDF_SUBSET_TABLES {
             assert!(records.chunks_exact(16).any(|r| &r[..4] == tag), "missing {:?}", String::from_utf8_lossy(tag));
         }
         for r in records.chunks_exact(16) {
@@ -174,7 +174,7 @@ mod tests {
 
     #[test]
     fn an_incomplete_system_font_cannot_reach_the_pdf() {
-        use coppercraft_gerber::ttf::{first_embeddable, font_file};
+        use coppercraft_shapes::ttf::{first_embeddable, font_file};
         let bundled = font_file("Liberation Serif", false);
         let chars = ['A'].into_iter().collect();
         let post = (12..12 + 16 * u16_at(bundled, 4)).step_by(16)
@@ -192,7 +192,7 @@ mod tests {
 
     #[test]
     fn invalid_glyph_locations_and_components_fall_back() {
-        use coppercraft_gerber::ttf::{first_embeddable, font_file};
+        use coppercraft_shapes::ttf::{first_embeddable, font_file};
         let bundled = font_file("Liberation Serif", false);
         let source = PdfSubsetSource::parse(bundled).unwrap();
         let record = |tag: &[u8; 4]| (12..12 + 16 * u16_at(bundled, 4)).step_by(16)

@@ -25,6 +25,11 @@ impl Plan {
     fn in_place(&self) -> bool {
         self.copper.iter().enumerate().all(|(k, j)| *j == Some(k))
     }
+
+    /// A rule scope of the file as [`apply`] leaves it.
+    pub(super) fn scope(&self, expr: &str) -> String {
+        rename_in_scope(expr, &self.names).0
+    }
 }
 
 /// The net of every item that came from the file, keyed by where it came from.

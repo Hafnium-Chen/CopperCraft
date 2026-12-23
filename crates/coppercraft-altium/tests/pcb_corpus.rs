@@ -166,7 +166,8 @@ fn layer_names_agree_with_board_stack() {
         let stack = doc.stack_layers();
         assert!(!stack.is_empty());
         for l in &stack {
-            if l.id != 0 {
+            // Copper layers are often renamed.
+            if l.id != 0 && !Layer::from_id(l.id).is_copper() {
                 assert_eq!(Layer::from_id(l.id).name(), l.name, "V7 id mapping disagrees with the board's own name");
             }
         }

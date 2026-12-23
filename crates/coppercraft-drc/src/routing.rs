@@ -28,7 +28,7 @@ impl Ctx<'_> {
         for id in coppercraft_pour::stale(board) {
             let Some(item) = board.items.iter().find(|i| i.id == id) else { continue };
             let pcb::Kind::Pour(p) = &item.kind else { continue };
-            let info = self.info(item, Xf(None), None);
+            let info = self.info(item, Place::FREE, None);
             let Some(rule) = applicable(self.rules, &RuleKind::ModifiedPolygon, &info, None) else { continue };
             if rule.get("ALLOWMODIFIED").is_some_and(|v| v.eq_ignore_ascii_case("true")) {
                 continue;
@@ -42,7 +42,7 @@ impl Ctx<'_> {
         // them unless it allows shelved polygons (ALLOWSHELVED).
         for item in &board.shelved {
             let pcb::Kind::Pour(p) = &item.kind else { continue };
-            let info = self.info(item, Xf(None), None);
+            let info = self.info(item, Place::FREE, None);
             let Some(rule) = applicable(self.rules, &RuleKind::ModifiedPolygon, &info, None) else { continue };
             if rule.get("ALLOWSHELVED").is_some_and(|v| v.eq_ignore_ascii_case("true")) {
                 continue;
