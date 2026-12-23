@@ -18,7 +18,7 @@ pub(super) fn hits(part: &Part, symbol: bool, unit: u32, r: Rect, window: bool) 
         let shown = |l: pcb::Layer| FP_LAYERS.contains(&(l, true));
         let mut out = vec![];
         for id in boxsel::board_hits(&b, r, window, u16::MAX, &shown, pcb::Layer::Copper(1)) {
-            let sel = items.iter().find_map(|i| if let pcb::Kind::Pad(p) = &i.kind { (i.id.0 == id).then(|| PeSel::Pad(p.name.clone())) } else { None }).unwrap_or(PeSel::Item(id));
+            let sel = items.iter().find_map(|i| if let pcb::Kind::Pad(p) = &i.kind { (i.id.0 == id).then(|| PeSel::pad(&p.name, Some(id))) } else { None }).unwrap_or(PeSel::Item(id));
             // Pads of one name are selected as one, as a click does.
             if !out.contains(&sel) {
                 out.push(sel);
@@ -156,7 +156,7 @@ impl Shell {
                 }
                 PeSel::Pin { .. } => {}
                 PeSel::Shape(i) => shapes.push(*i),
-                PeSel::Pad(n) => pads.push(n),
+                PeSel::Pad(n) => pads.push(&n.name),
                 PeSel::Item(id) => ids.push(*id),
             }
         }
@@ -280,7 +280,7 @@ mod tests {
         s.pe_run("part.graphic.add", json!({"shape": "line", "a": [-mm, 2 * mm], "b": [4 * mm, 2 * mm], "layer": "silk"})).unwrap();
         s.dispatch("part.tool.select");
         drag(&mut s, pt(-2 * mm, 3 * mm), pt(mm, -mm));
-        assert_eq!(s.pn.pe.sel, [PeSel::Pad("1".into())], "the silk line runs out of the box");
+        assert_eq!(s.pn.pe.sel, [PeSel::pad("1", None)], "the silk line runs out of the box");
         drag(&mut s, pt(mm, 3 * mm), pt(-2 * mm, -mm));
         assert_eq!(s.pn.pe.sel.len(), 2, "touching takes the line too");
         s.dispatch("edit.delete");

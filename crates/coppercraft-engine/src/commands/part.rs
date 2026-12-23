@@ -1025,12 +1025,13 @@ cmd!(PART_PAD_ARRAY, "part.pad.array", "Place Pad Array", "Add a row (or grid) o
         Ok(json!({"pads": names}))
     });
 
-/// The fields part.pad.set and part.pads.set change on one pad; unset ones stay as they are.
+/// The fields part.pad.set and part.pads.set change; unset ones stay as they are. `id` is one pad's
+/// footprint item, for a position when several pads share the name.
 #[derive(Deserialize)]
-struct PadChange { name: Option<String>, at: Option<P>, size: Option<P>, shape: Option<String>, hole: Option<Len>, angle: Option<f64>, #[serde(flatten)] stack: Stack }
+struct PadChange { id: Option<u64>, name: Option<String>, at: Option<P>, size: Option<P>, shape: Option<String>, hole: Option<Len>, angle: Option<f64>, #[serde(flatten)] stack: Stack }
 
-/// Change pad `pad_name` of `p`; the pad's name afterwards.
-fn set_pad(p: &mut Part, pad_name: &str, a: PadChange) -> Result<String> {
+/// Change every pad named `pad_name` of `p`, but a position only on the one meant; the name afterwards.
+fn set_pad(p: &mut Part, pad_name: &str, a: &PadChange) -> Result<String> {
     let id = p.id.clone();
     if let Some(n) = &a.name
         && n != pad_name
@@ -1038,8 +1039,29 @@ fn set_pad(p: &mut Part, pad_name: &str, a: PadChange) -> Result<String> {
     {
         return Err(Error::Refused(format!("`{id}` already has pad {n}")));
     }
-    let pad = p.footprint.items.iter_mut().find_map(|i| if let pcb::Kind::Pad(q) = &mut i.kind { (q.name == pad_name).then_some(q) } else { None });
-    let pad = pad.ok_or_else(|| Error::Refused(format!("`{id}` has no pad {} (part.get lists them)", pad_name)))?;
+    let mut same: Vec<(u64, &mut pcb::Pad)> = p.footprint.items.iter_mut().filter_map(|i| if let pcb::Kind::Pad(q) = &mut i.kind { (q.name == pad_name).then_some((i.id.0, q)) } else { None }).collect();
+    let ids: Vec<u64> = same.iter().map(|q| q.0).collect();
+    let list = || ids.iter().map(u64::to_string).collect::<Vec<_>>().join(", ");
+    match (ids.as_slice(), a.id) {
+        ([], _) => return Err(Error::Refused(format!("`{id}` has no pad {pad_name} (part.get lists them)"))),
+        (_, Some(i)) if !ids.contains(&i) => return Err(Error::Refused(format!("item {i} of `{id}` is not a pad named {pad_name}; the `id` can be {} (part.get lists them)", list()))),
+        ([first, _, ..], None) if a.at.is_some() => {
+            return Err(Error::Refused(format!("`{id}` has {} pads named {pad_name}, and `at` moves only one: say which by its item id, such as {{\"pad\": \"{pad_name}\", \"id\": {first}, \"at\": ...}}. The ids are {} (part.get shows where each one is), and part.item.move moves them all together", ids.len(), list())));
+        }
+        _ => {}
+    }
+    for (item, pad) in &mut same {
+        let at = a.at.filter(|_| a.id.is_none_or(|i| i == *item)).map_or(pad.at, P::pt);
+        **pad = changed(pad, a, at).map_err(|e| match e {
+            Error::Refused(why) if ids.len() > 1 => Error::Refused(format!("{why} (item {item}, one of the {} pads named {pad_name}, which all take this change)", ids.len())),
+            e => e,
+        })?;
+    }
+    Ok(a.name.clone().unwrap_or_else(|| pad_name.into()))
+}
+
+/// `pad` at `at` with the other fields of `a`.
+fn changed(pad: &pcb::Pad, a: &PadChange, at: Point) -> Result<pcb::Pad> {
     let hole = match a.hole {
         Some(h) if h.0 <= 0 => None,
         Some(h) => Some(h.0),
@@ -1053,7 +1075,7 @@ fn set_pad(p: &mut Part, pad_name: &str, a: PadChange) -> Result<String> {
             pcb::PadShape::RoundRect(_) => "roundrect",
         }.into())
     });
-    let mut new = make_pad(a.name.unwrap_or(pad.name.clone()), a.at.map_or(pad.at, P::pt), a.size.map_or(pad.size, P::pt), shape.as_deref(), hole, a.angle.unwrap_or(pad.angle))?;
+    let mut new = make_pad(a.name.clone().unwrap_or_else(|| pad.name.clone()), at, a.size.map_or(pad.size, P::pt), shape.as_deref(), hole, a.angle.unwrap_or(pad.angle))?;
     // A pad keeps its corner, slot, plating and bottom side unless they are given.
     if let (pcb::PadShape::RoundRect(c), pcb::PadShape::RoundRect(_), None) = (pad.shape, new.shape, &a.shape) {
         new.shape = pcb::PadShape::RoundRect(c);
@@ -1069,21 +1091,20 @@ fn set_pad(p: &mut Part, pad_name: &str, a: PadChange) -> Result<String> {
         new.layer = pad.layer;
     }
     a.stack.apply(&mut new, a.shape.as_deref())?;
-    *pad = new;
-    Ok(pad.name.clone())
+    Ok(new)
 }
 
-cmd!(PART_PAD_SET, "part.pad.set", "Pad Properties", "Change one pad of an open part, found by name (`pad`; part.pads.set changes several in one step): `name`, `at`, `size`, `shape`, `hole` (a drill for through-hole, or 0 to make it SMD), `angle`, and the stack fields of part.pad.add (`mask`, `paste`, `corner`, `slot`, `plated`, `mid_size`, `mid_shape`, `bottom_size`, `bottom_shape`). Only the fields you give change.", edits: true,
+cmd!(PART_PAD_SET, "part.pad.set", "Pad Properties", "Change a pad of an open part, found by name (`pad`; part.pads.set changes several in one step): `name`, `at`, `size`, `shape`, `hole` (a drill for through-hole, or 0 to make it SMD), `angle`, and the stack fields of part.pad.add (`mask`, `paste`, `corner`, `slot`, `plated`, `mid_size`, `mid_shape`, `bottom_size`, `bottom_shape`). Only the fields you give change. When several pads share the name (a thermal pad in pieces), the change goes to all of them, except `at`, which moves one: give its footprint item `id` from part.get too.", edits: true,
     example: json!({"part": "RES-0603-WIDE", "pad": "1", "size": ["1.1mm", "1mm"]}),
     run: |s, v| {
         #[derive(Deserialize)]
         struct A { part: String, pad: String, #[serde(flatten)] change: PadChange }
         let a: A = params("part.pad.set", v)?;
-        let name = set_pad(edit(s, &a.part)?, &a.pad, a.change)?;
+        let name = set_pad(edit(s, &a.part)?, &a.pad, &a.change)?;
         Ok(json!({"pad": name}))
     });
 
-cmd!(PART_PADS_SET, "part.pads.set", "Edit Pads", "Change several pads of an open part's footprint in one step. `pads` lists them: a pad name (\"3\"), or an object {\"pad\": \"3\"} with that pad's own new fields. Fields of part.pad.set given beside `pads` (`size`, `shape`, `hole`, `angle`, `mask`, `paste`, ...) go to every pad listed, and a pad's own fields win. A pad's `name` and `at` are changed in its own object only. If any pad is refused, nothing changes.", edits: true,
+cmd!(PART_PADS_SET, "part.pads.set", "Edit Pads", "Change several pads of an open part's footprint in one step. `pads` lists them: a pad name (\"3\"), or an object {\"pad\": \"3\"} with that pad's own new fields. Fields of part.pad.set given beside `pads` (`size`, `shape`, `hole`, `angle`, `mask`, `paste`, ...) go to every pad listed, and a pad's own fields win. A pad's `name` and `at` are changed in its own object only; `at` needs its item `id` there too when several pads share the name, and every other change goes to all pads of that name. If any pad is refused, nothing changes.", edits: true,
     example: json!({"part": "RES-0603-WIDE", "pads": ["1", {"pad": "2", "angle": 0}], "size": ["1.1mm", "1mm"]}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -1095,7 +1116,7 @@ cmd!(PART_PADS_SET, "part.pads.set", "Edit Pads", "Change several pads of an ope
         if a.pads.is_empty() {
             return Err(Error::Refused("`pads` is empty: list the pads to change, such as [\"1\", \"2\"] (part.get shows them)".into()));
         }
-        if let Some(k) = ["name", "at"].into_iter().find(|k| a.all.contains_key(*k)) {
+        if let Some(k) = ["name", "at", "id"].into_iter().find(|k| a.all.contains_key(*k)) {
             return Err(Error::Refused(format!("`{k}` beside `pads` would give every pad the same one: put it in that pad's own object, such as {{\"pad\": \"1\", \"{k}\": ...}}")));
         }
         let p = edit(s, &a.part)?;
@@ -1107,7 +1128,7 @@ cmd!(PART_PADS_SET, "part.pads.set", "Edit Pads", "Change several pads of an ope
             };
             let mut fields = a.all.clone();
             fields.extend(own);
-            done.push(set_pad(p, &pad, params("part.pads.set", Value::Object(fields))?)?);
+            done.push(set_pad(p, &pad, &params("part.pads.set", Value::Object(fields))?)?);
         }
         Ok(json!({"pads": done}))
     });
@@ -1351,6 +1372,60 @@ mod tests {
         s.run("part.pad.set", json!({"part": "STACK", "pad": "2", "slot": "3mm"})).unwrap();
         s.run("part.pad.array", json!({"part": "STACK", "at": [0, "5mm"], "count": 2, "pitch": ["3mm", 0], "size": ["2mm", "1mm"], "start": 3, "mask": "0.1mm"})).unwrap();
         assert_eq!((pad(&s, "3").expansion.mask, pad(&s, "4").expansion.mask), (Some(mm(0.1)), Some(mm(0.1))));
+    }
+
+    #[test]
+    fn a_change_reaches_every_pad_of_the_name_and_a_new_position_only_the_one_named() {
+        let mut s = crate::session();
+        s.run("part.new", json!({"id": "SPLIT"})).unwrap();
+        s.run("part.pad.array", json!({"part": "SPLIT", "at": [0, 0], "count": 4, "pitch": ["3mm", 0], "size": ["2mm", "1mm"]})).unwrap();
+        // Pads 1 to 3 become a thermal pad in three pieces, all named 9.
+        for i in s.editing[0].footprint.items.iter_mut().take(3) {
+            if let pcb::Kind::Pad(q) = &mut i.kind {
+                q.name = "9".into();
+            }
+        }
+        let ids: Vec<u64> = s.editing[0].footprint.items.iter().map(|i| i.id.0).collect();
+        let all = |s: &Session| pads(&s.editing[0].footprint).cloned().collect::<Vec<_>>();
+        let before = all(&s);
+        s.run("part.pad.set", json!({"part": "SPLIT", "pad": "9", "size": ["1.5mm", "1.4mm"], "shape": "round", "hole": "0.5mm", "mask": "0.1mm", "paste": "-0.1mm"})).unwrap();
+        s.run("part.pads.set", json!({"part": "SPLIT", "pads": ["9"], "slot": "0.8mm"})).unwrap();
+        let now = all(&s);
+        for (q, was) in now.iter().zip(&before).take(3) {
+            assert_eq!((q.at, q.size, q.shape), (was.at, pt(mm(1.5), mm(1.4)), pcb::PadShape::Round));
+            assert_eq!(q.hole.as_ref().map(|h| (h.diameter, h.slot)), Some((mm(0.5), Some(mm(0.8)))));
+            assert_eq!((q.expansion.mask, q.expansion.paste), (Some(mm(0.1)), Some(-mm(0.1))));
+        }
+        assert_eq!(now[3], before[3], "another name stays as it is");
+
+        // A position by the name alone says which ids to choose from, and changes nothing.
+        for (id, p) in [
+            ("part.pad.set", json!({"part": "SPLIT", "pad": "9", "at": [0, "5mm"], "size": ["3mm", "3mm"]})),
+            ("part.pads.set", json!({"part": "SPLIT", "pads": ["4", {"pad": "9", "at": [0, "5mm"]}], "size": ["3mm", "3mm"]})),
+        ] {
+            let e = s.run(id, p).unwrap_err().to_string();
+            assert!(e.contains("3 pads named 9") && e.contains(&format!("\"id\": {}", ids[0])) && e.contains(&ids[2].to_string()), "{e}");
+            assert_eq!(all(&s), now);
+        }
+        s.run("part.pad.set", json!({"part": "SPLIT", "pad": "9", "id": ids[1], "at": [0, "5mm"], "mask": "rule"})).unwrap();
+        s.run("part.pads.set", json!({"part": "SPLIT", "pads": [{"pad": "9", "id": ids[2], "at": [0, "7mm"]}, {"pad": "9", "id": ids[0], "at": [0, "9mm"]}]})).unwrap();
+        let moved = all(&s);
+        assert_eq!(moved.iter().map(|q| q.at).collect::<Vec<_>>(), [pt(0, mm(9.0)), pt(0, mm(5.0)), pt(0, mm(7.0)), before[3].at]);
+        assert!(moved[..3].iter().all(|q| q.expansion.mask.is_none()), "the mask still goes to all of them");
+        // An id of another pad, or one id for a whole list, is refused.
+        assert!(s.run("part.pad.set", json!({"part": "SPLIT", "pad": "9", "id": ids[3], "at": [0, 0]})).unwrap_err().to_string().contains("not a pad named 9"));
+        assert!(s.run("part.pads.set", json!({"part": "SPLIT", "pads": ["4", "9"], "id": ids[0], "mask": 0})).unwrap_err().to_string().contains("own object"));
+        // One piece that cannot take the change leaves the others alone, and is named.
+        s.run("part.pad.add", json!({"part": "SPLIT", "at": [0, 0], "size": ["1mm", "1mm"], "name": "S"})).unwrap();
+        if let pcb::Kind::Pad(q) = &mut s.editing[0].footprint.items[4].kind {
+            q.name = "9".into();
+        }
+        let mixed = all(&s);
+        let e = s.run("part.pad.set", json!({"part": "SPLIT", "pad": "9", "slot": "0.9mm"})).unwrap_err().to_string();
+        assert!(e.contains("has no hole") && e.contains("one of the 4 pads named 9"), "{e}");
+        assert_eq!(all(&s), mixed);
+        s.run("part.pad.set", json!({"part": "SPLIT", "pad": "9", "name": "EP"})).unwrap();
+        assert_eq!(all(&s).iter().filter(|q| q.name == "EP").count(), 4);
     }
 
     #[test]

@@ -8,7 +8,8 @@ use super::props::{pair, text, unit_of};
 use super::{PeSel, mm_num};
 use crate::shell::Shell;
 use crate::shell::prop_rows as rows;
-use coppercraft_model::pcb::{Pad, PadShape};
+use coppercraft_model::pcb::{Kind, Pad, PadShape};
+use coppercraft_parts::Part;
 use egui::Ui;
 use serde_json::{Value, json};
 
@@ -87,14 +88,20 @@ pub(super) fn change(pad: &Pad, key: &str, v: &str) -> Value {
     }
 }
 
+fn pads_named(part: &Part, name: &str) -> usize {
+    part.footprint.items.iter().filter(|i| matches!(&i.kind, Kind::Pad(q) if q.name == name)).count()
+}
+
 impl Shell {
-    pub(super) fn pe_pad_props(&mut self, ui: &mut Ui, n: &str, pad: &Pad) {
+    pub(super) fn pe_pad_props(&mut self, ui: &mut Ui, part: &Part, (item, pad): (u64, &Pad)) {
+        let n = &pad.name;
+        let same = pads_named(part, n);
         let hole = if pad.hole.is_some() { "through-hole" } else { "surface" };
-        if rows::header_delete(ui, &format!("Pad {n}"), &format!("{} x {} mm, {hole}", mm_num(pad.size.x), mm_num(pad.size.y)), "Delete pad") {
+        if rows::header_delete(ui, &format!("Pad {n}"), &format!("{} x {} mm, {hole}{}", mm_num(pad.size.x), mm_num(pad.size.y), if same > 1 { format!(", one of {same}") } else { String::new() }), "Delete pad") {
             self.pe_command("edit.delete");
             return;
         }
-        let id = format!("pad.{n}");
+        let id = format!("pad.{n}.{item}");
         let own = fields(pad);
         let mut set = None;
         rows::section(ui, |ui| {
@@ -126,13 +133,19 @@ impl Shell {
                 }
             }
         });
-        let Some(mut p) = set else { return };
-        p["pad"] = json!(n);
+        if let Some(p) = set {
+            self.pe_set_pad((item, pad), p);
+        }
+    }
+
+    /// Change the pad shown, which stays selected under a new name.
+    fn pe_set_pad(&mut self, (item, pad): (u64, &Pad), mut p: Value) {
+        (p["pad"], p["id"]) = (json!(pad.name), json!(item));
         let new = p["name"].as_str().map(str::to_string);
         if self.pe_run("part.pad.set", p).is_some()
             && let Some(m) = new
         {
-            self.pn.pe.sel = vec![PeSel::Pad(m)];
+            self.pn.pe.sel = vec![PeSel::pad(&m, Some(item))];
         }
     }
 }
@@ -193,5 +206,26 @@ mod tests {
         let before = now(&s);
         assert!(!set(&mut s, "mid_w", "0.1"));
         assert_eq!(now(&s), before);
+    }
+
+    #[test]
+    fn a_new_position_moves_the_pad_shown_and_it_stays_shown_under_a_new_name() {
+        let mut s = Shell::new(&egui::Context::default(), None);
+        s.pe_open(json!({"part": "HDR-1x02-2.54", "as": "HDR"}));
+        for i in &mut s.session.editing[0].footprint.items {
+            if let Kind::Pad(q) = &mut i.kind {
+                q.name = "9".into();
+            }
+        }
+        let part = |s: &Shell| s.pe_active().unwrap().0;
+        let before = part(&s);
+        let first = pad(&before, "9").unwrap().at;
+        let (item, last) = before.footprint.items.iter().rev().find_map(|i| if let Kind::Pad(q) = &i.kind { Some((i.id.0, q)) } else { None }).unwrap();
+        s.pe_set_pad((item, last), change(last, "y", "4"));
+        s.pe_set_pad((item, last), json!({"name": "A"}));
+        let now = part(&s);
+        assert_eq!((pads_named(&now, "A"), pad(&now, "A").unwrap().at), (2, first), "the other pad stays where it was");
+        let [PeSel::Pad(sel)] = &s.pn.pe.sel[..] else { panic!("one pad stays selected") };
+        assert_eq!(sel.find(&now).map(|(i, q)| (i, q.at)), Some((item, pt(last.at.x, 4_000_000))));
     }
 }

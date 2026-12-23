@@ -45,7 +45,7 @@ pub struct BoardPaste {
     pub rotate: bool,
     /// The board copy in hand as it will land, with the clipboard it was drawn from and whether
     /// its parts keep their designators.
-    ghost: Option<(Value, bool, view::BoardGhost)>,
+    pub(super) ghost: Option<(Value, bool, view::BoardGhost)>,
 }
 
 impl Default for BoardPaste {
@@ -103,7 +103,7 @@ impl Shell {
         self.bpaste.ghost = Some((clip.clone(), keep, view::BoardGhost::new(&b)));
     }
 
-    /// Draw the board copy faintly where a click at `at` puts it.
+    /// Draw the board copy faintly with its reference point at `at`.
     pub(super) fn board_ghost_draw(&self, p: &egui::Painter, xf: &view::Xf, clip: &Value, at: Point) {
         if let Some((_, _, ghost)) = self.bpaste.ghost.as_ref().filter(|g| g.0 == *clip) {
             ghost.draw(p, xf, at - super::sch_tools::paste::clip_at(clip));
@@ -161,12 +161,23 @@ impl Shell {
         }
     }
 
-    /// A paste click: Paste Special's options if it started the paste, else a plain paste. On a
-    /// sheet the copy moves by whole grid steps (as the ghost shows), so its objects stay on the grid.
-    /// On a board a click on a pad, via or track end puts the reference point exactly there.
+    /// Where a paste clicked at `at` puts the reference point; the ghost is drawn there too. On a
+    /// sheet the copy moves by whole grid steps, so its objects stay on the grid. On a board a click
+    /// on a pad, via or track end puts the reference point exactly there.
+    pub(super) fn paste_point(&self, clip: &Value, at: Point) -> Point {
+        if clip["kind"] == "sheet" {
+            super::sch_tools::paste::grid_paste_point(clip, at)
+        } else if self.board_snap(at, 0).1.is_some() {
+            at
+        } else {
+            board_paste_point(clip, at)
+        }
+    }
+
+    /// A paste click: Paste Special's options if it started the paste, else a plain paste.
     pub(super) fn paste_at(&mut self, clip: Value, at: Point, sheet: usize, board: usize) {
         let keep = self.paste_keeps_designators(&clip);
-        let at = if clip["kind"] == "sheet" { super::sch_tools::paste::grid_paste_point(&clip, at) } else if self.board_snap(at, 0).1.is_some() { at } else { board_paste_point(&clip, at) };
+        let at = self.paste_point(&clip, at);
         match self.bpaste.special.take() {
             Some(mut opts) => {
                 opts["clipboard"] = clip;
