@@ -128,16 +128,17 @@ fn part_line(p: &Part, footprint: &str, symbol: impl Fn(&Symbol) -> String) -> S
 }
 
 /// The text of a library with `parts` added, and the lines that were added. Every line the library
-/// has stays as it is, byte for byte: an identical symbol or footprint is named, not repeated.
+/// has stays as it is, byte for byte, and new ones end the way its lines do: an identical symbol or footprint is named, not repeated.
 /// Refused when it already has a part with one of their ids. An empty `text` is a new library.
 pub fn add_to_text(text: &str, parts: &[Part]) -> Result<(String, Vec<String>), Error> {
     let head = format!("{{\"format\":\"{FORMAT}\"}}\n");
     let text = if text.trim().is_empty() { head.as_str() } else { text };
     let have = parse(text)?;
+    let end = if text.lines().next().is_some_and(|l| text[l.len()..].starts_with("\r\n")) { "\r\n" } else { "\n" };
     // Each line with its place in the order: symbols, footprints, parts, by id. The header has none.
     let mut lines: Vec<(Option<(u8, String)>, String)> = vec![];
     let (mut symbols, mut footprints): (BTreeMap<String, String>, BTreeMap<String, String>) = Default::default();
-    for line in text.lines() {
+    for line in text.split_inclusive('\n') {
         let v: Value = serde_json::from_str(line).unwrap_or_default();
         let id = |kind: &str| v[kind]["id"].as_str().map(str::to_string);
         let key = if let Some(id) = id("symbol") {
@@ -149,10 +150,11 @@ pub fn add_to_text(text: &str, parts: &[Part]) -> Result<(String, Vec<String>), 
         } else {
             id("part").map(|id| (2, id))
         };
-        lines.push((key, format!("{line}\n")));
+        lines.push((key, if line.ends_with('\n') { line.into() } else { format!("{line}{end}") }));
     }
     let mut added = vec![];
     let mut put = |key: (u8, String), line: String| {
+        let line = format!("{}{end}", line.trim_end());
         added.push(line.trim_end().to_string());
         let at = lines.iter().position(|(k, _)| k.as_ref().is_some_and(|k| *k > key)).unwrap_or(lines.len());
         lines.insert(at, (Some(key), line));
@@ -416,6 +418,17 @@ mod tests {
         want.sort_by(|a, b| a.id.cmp(&b.id));
         assert_eq!(parse(&after).unwrap(), want);
         assert!(add_to_text(&after, &rest[..1]).is_err(), "never replaces a part");
+    }
+
+    #[test]
+    fn a_library_with_windows_line_endings_keeps_them() {
+        let parts = lib();
+        let (some, rest) = parts.split_at(parts.len() / 2);
+        let before = to_text(some).replace('\n', "\r\n");
+        let (after, added) = add_to_text(&before, rest).unwrap();
+        let kept: String = after.split_inclusive('\n').filter(|l| !added.iter().any(|a| a == l.trim_end())).collect();
+        assert!(kept == before && added.iter().all(|a| !a.contains('\r')));
+        assert_eq!(after, add_to_text(&to_text(some), rest).unwrap().0.replace('\n', "\r\n"));
     }
 
     #[test]

@@ -170,7 +170,8 @@ fn a_sheet_picture_keeps_lower_case() {
 /// or a server.
 const READ_ONLY: &[&str] = &[
     "design_check", "design_netlist", "edit_copy", "edit_copy_as_text", "edit_history", "find_commands", "footprint_list", "inspect_list",
-    "inspect_pins", "library_footprints", "library_import_pins", "library_search", "library_where_used", "part_footprint_users", "part_get", "part_item_copy",
+    "inspect_pins", "library_contribute_check", "library_footprints", "library_import_pins", "library_search", "library_where_used", "part_footprint_users",
+    "part_get", "part_item_copy",
     "pcb_board_regions", "pcb_component_links", "pcb_drc", "pcb_impedance", "pcb_pour_list", "pcb_stackup_presets", "pcb_table_list",
     "pcb_tools_net_length_report", "project_navigator", "project_summary", "project_variant_list", "reports_bill_of_materials",
     "reports_board_information", "reports_component_cross_reference", "reports_fab_files", "reports_measure_distance",

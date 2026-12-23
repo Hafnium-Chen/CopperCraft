@@ -44,6 +44,7 @@ enum Act {
     CheckNow(String),
     Save(String),
     NameOk,
+    Again,
     Preview,
     Send,
     Close,
@@ -114,7 +115,7 @@ fn lines(found: &Value) -> Vec<Line> {
     let open = parts.iter().find(|p| p["verified"] != true);
     let checked = parts.iter().filter(|p| p["verified"] == true).count();
     let detail = match one {
-        Some(_) if checked == 1 => "yes".into(),
+        Some(_) if checked == 1 => "yes, but others get it as not verified, as a check names who made it".into(),
         Some(_) => "not yet".into(),
         None => format!("{checked} of {all}"),
     };
@@ -123,7 +124,7 @@ fn lines(found: &Value) -> Vec<Line> {
     let held = |what: &str| parts.iter().filter(|p| p["in_library"] == what).count();
     let twin = parts.iter().find(|p| p["same_number"].is_string());
     let (sign, detail) = match (held("different"), held("same"), twin) {
-        _ if held("not_checked") > 0 => (Sign::Note, "looked up when it is sent".into()),
+        _ if held("not_checked") > 0 => (Sign::Stop, "not known until the library answers".into()),
         (0, 0, None) => (Sign::Fine, if one.is_some_and(|p| p["mpn"] == "") { "no part with this name" } else { "no part with this number" }.into()),
         (0, 0, Some(p)) => (Sign::Note, format!("{} has the number {}", text(&p["same_number"]), text(&p["mpn"]))),
         (0, n, _) if n == all => (Sign::Stop, "the same is there, so there is nothing to send".into()),
@@ -142,6 +143,7 @@ fn lines(found: &Value) -> Vec<Line> {
         let button = match kind {
             _ if footprint => Some(("Choose Footprint...", Act::ChooseFootprint(id.clone()))),
             "unsaved" => Some(("Save", Act::Save(id.clone()))),
+            "unreachable" => Some(("Try Again", Act::Again)),
             "project_name" => Some(("It Is an Ordinary Word", Act::NameOk)),
             _ => None,
         };
@@ -151,9 +153,49 @@ fn lines(found: &Value) -> Vec<Line> {
             "pins_without_pad" => "its footprint has no pad for some pins".into(),
             _ => text(&p["text"]),
         };
-        out.push(line(Sign::Stop, &id, why, button));
+        let name = if id.is_empty() { text(&found["library"]) } else { id };
+        out.push(line(Sign::Stop, &name, why, button));
+    }
+    // What a row above does not say already.
+    for w in list(found, "warnings").filter_map(Value::as_str).filter(|w| !w.contains("no datasheet link is sent; ") && !w.contains("same maker's part number")) {
+        let (name, why) = w.split_once(": ").filter(|(id, _)| parts.iter().any(|p| p["part"] == *id)).unwrap_or(("Please check", w));
+        out.push(line(Sign::Note, name, why.split("; part.set").next().unwrap_or(why).into(), None));
     }
     out
+}
+
+/// The texts of one part, exactly as they go out. Those of the same kind, such as the names of its
+/// pins, are one row.
+fn texts(part: &Value) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = vec![];
+    for pair in list(part, "sent") {
+        let (what, words) = (capital(pair[0].as_str().unwrap_or_default()), pair[1].as_str().unwrap_or_default());
+        match out.iter_mut().find(|r| r.0 == what) {
+            Some(r) => r.1 = format!("{}   {words}", r.1),
+            None => out.push((what, words.into())),
+        }
+    }
+    out
+}
+
+/// What a check found would be sent, as text: for the question about an agent's send.
+pub(super) fn described(found: &Value) -> String {
+    let commit = &found["commit"];
+    let mut out = vec![
+        format!("Library: {}", text(&found["library"])),
+        format!("Address: {}", text(&found["url"])),
+        format!("Branch: {}", text(&commit["branch"])),
+        format!("Files: {}", list(found, "files").map(|f| text(&f["path"])).collect::<Vec<_>>().join(", ")),
+        format!("From: {}", text(&commit["author"])),
+        format!("Message: {}", text(&commit["message"])),
+    ];
+    out.extend(list(found, "project_name_in").map(|n| format!("HOLDS THIS PROJECT'S NAME: {} {} \"{}\"", text(&n["part"]), text(&n["what"]), text(&n["text"])).replace(":  ", ": ")));
+    out.extend(list(found, "warnings").map(|w| format!("Note: {}", text(w))));
+    for p in list(found, "parts").filter(|p| list(p, "sent").next().is_some()) {
+        out.push(format!("\n{}, every text that is sent:", text(&p["part"])));
+        out.extend(texts(p).into_iter().map(|(what, words)| format!("  {what}: {words}")));
+    }
+    out.join("\n")
 }
 
 /// What goes and what stays, in a sentence each.
@@ -166,7 +208,8 @@ fn summary(found: &Value) -> String {
     if list(found, "parts").flat_map(|p| list(p, "sent")).any(|s| s[0].as_str().is_some_and(|n| n.starts_with("parameter"))) { what.push("electrical values") }
     if any("datasheet", json!("")) { what.push("datasheet link") }
     let last = what.pop().unwrap_or_default();
-    format!("The {} and {last}. Your project name, prices, notes and file locations stay here.", what.join(", "))
+    let stays = if list(found, "project_name_in").next().is_some() { "Prices" } else { "Your project name, prices" };
+    format!("The {} and {last}, with no text but these. {stays}, notes and file locations stay here.", what.join(", "))
 }
 
 impl Shell {
@@ -210,6 +253,7 @@ impl Shell {
             Act::To(name) => (c.library, c.file, c.seen) = (name, None, None),
             Act::File(file) => (c.file, c.seen) = (Some(file), None),
             Act::NameOk => (c.project_name_ok, c.seen) = (true, None),
+            Act::Again => (c.refused, c.seen) = (String::new(), None),
             Act::Preview => c.preview ^= true,
             Act::Close => self.align.contribute = None,
             Act::AddLibrary => {
@@ -229,7 +273,10 @@ impl Shell {
     /// goes on as it is whatever comes of it.
     fn contribute_send(&mut self) {
         let Some(c) = &self.align.contribute else { return };
-        let (params, library, mut copy) = (c.params(), c.library.clone(), self.session.clone());
+        let (mut params, library, mut copy) = (c.params(), c.library.clone(), self.session.clone());
+        // Only what this window shows is sent: anything else has another digest.
+        let Some(digest) = c.settled().map(|f| f["digest"].clone()) else { return };
+        params["digest"] = digest;
         let work = move |_: &super::jobs::Worker<Result<Value, String>>| copy.run("library.contribute", params).map_err(|e| e.to_string());
         self.run_job_writing("Contribute Part", true, work, move |shell, got| match got.and_then(|r| r) {
             Ok(v) => {
@@ -302,17 +349,19 @@ fn show(ctx: &egui::Context, c: &Contribute, places: &[Place], s: &Session) -> O
     let mut act = None;
     let subtitle = if c.parts.len() > 3 { count(c.parts.len(), "part") } else { c.parts.join(", ") };
     let title = if c.parts.len() > 1 { "Contribute Parts" } else { "Contribute Part" };
-    let shown = Popup { id: "contribute", title, subtitle: &subtitle, size: Size::Tall(620) }.show(ctx, |ui, at| match at {
+    let shown = Popup { id: "contribute", title, subtitle: &subtitle, size: Size::Large }.show(ctx, |ui, at| match at {
         Part::Body if c.preview => preview(ui, c, s),
-        Part::Body => act = act.take().or(body(ui, c, places)),
+        Part::Body => ui.columns_const(|[left, right]| {
+            act = act.take().or(body(left, c, places));
+            if let Some(Ok(found)) = &c.found { outgoing(right, c, found) }
+        }),
         Part::Buttons => {
             if main_button(ui, "Send", c.ready()).clicked() { act = Some(Act::Send) }
             if button(ui, "Cancel").clicked() { act = Some(Act::Close) }
             if c.settled().is_some() && button(ui, if c.preview { "Back" } else { "Preview" }).on_hover_text("Everything that is sent, and what stays here").clicked() { act = Some(Act::Preview) }
         }
         Part::Status => {
-            let unchecked = c.found.as_ref().and_then(|f| f.as_ref().ok()).is_some_and(|f| list(f, "parts").any(|p| p["verified"] != true));
-            let text = if c.job.is_some() { "Checking..." } else if unchecked { "Sent as not verified until checked" } else { "" };
+            let text = if c.job.is_some() { "Checking..." } else if c.ready() { "Sent as not verified" } else { "" };
             ui.add(Label::new(text).truncate());
         }
     });
@@ -384,13 +433,26 @@ fn body(ui: &mut Ui, c: &Contribute, places: &[Place]) -> Option<Act> {
             for l in lines(found) {
                 if row(ui, &l) { act = l.button.map(|b| b.1) }
             }
-            ui.add_space(4.0);
-            heading(ui, "What is sent");
-            ui.add(Label::new(RichText::new(summary(found)).color(t.text_dim)).wrap());
-            ui.add(Label::new(RichText::new(format!("The library's history shows the name your git uses: {}.", text(&found["commit"]["author"]))).color(t.text_dim)).wrap());
         }
     }
     act
+}
+
+/// What leaves this computer, beside the rest so that it is seen before Send without a click.
+fn outgoing(ui: &mut Ui, c: &Contribute, found: &Value) {
+    let t = Tokens::get();
+    heading(ui, "What is sent");
+    ui.add(Label::new(RichText::new(summary(found)).color(t.text_dim)).wrap());
+    for p in list(found, "parts").filter(|p| list(p, "sent").next().is_some()) {
+        ui.add_space(4.0);
+        if c.parts.len() > 1 { ui.label(RichText::new(text(&p["part"])).strong()); }
+        rows(ui, &text(&p["part"]), texts(p));
+    }
+    let commit = &found["commit"];
+    if commit["author"] == "" { return } // the library did not answer
+    ui.add_space(4.0);
+    heading(ui, "Everyone with the library sees");
+    rows(ui, "commit", vec![("From".into(), text(&commit["author"])), ("Message".into(), text(&commit["message"])), ("Branch".into(), text(&commit["branch"])), ("Address".into(), text(&found["url"]))]);
 }
 
 /// Its sign, name and detail, and its button at the right: true when that was pressed.
@@ -406,6 +468,18 @@ fn row(ui: &mut Ui, l: &Line) -> bool {
         });
         pressed
     }).inner
+}
+
+/// Texts under what they are, word for word.
+fn rows(ui: &mut Ui, id: &str, texts: Vec<(String, String)>) {
+    let t = Tokens::get();
+    egui::Grid::new(("contribute", id)).num_columns(2).spacing(vec2(16.0, 6.0)).show(ui, |ui| {
+        for (what, words) in texts {
+            ui.add(Label::new(RichText::new(what).color(t.text_dim)).extend());
+            ui.add(Label::new(words).wrap());
+            ui.end_row();
+        }
+    });
 }
 
 /// Everything that is sent, as the check gives it, then what stays.
@@ -424,14 +498,8 @@ fn preview(ui: &mut Ui, c: &Contribute, s: &Session) {
                 if !part.symbol_only() { super::panels::footprint_preview(ui, &part.footprint, size); }
             });
         }
-        egui::Grid::new(("contribute", &id)).num_columns(2).spacing(vec2(16.0, 6.0)).show(ui, |ui| {
-            for pair in list(p, "sent") {
-                ui.label(RichText::new(capital(pair[0].as_str().unwrap_or_default())).color(t.text_dim));
-                ui.add(Label::new(pair[1].as_str().unwrap_or_default()).wrap());
-                ui.end_row();
-            }
-        });
-        dim(ui, format!("And the number, name, type and place of its {}, and its {}.", count(p["pins"].as_u64().unwrap_or(0) as usize, "pin"), count(p["pads"].as_u64().unwrap_or(0) as usize, "pad")));
+        rows(ui, &id, texts(p));
+        dim(ui, format!("And its drawing, with {} and {}.", count(p["pins"].as_u64().unwrap_or(0) as usize, "pin"), count(p["pads"].as_u64().unwrap_or(0) as usize, "pad")));
         ui.add_space(4.0);
     }
     heading(ui, "Written to the library");
@@ -457,4 +525,4 @@ fn capital(s: &str) -> String {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

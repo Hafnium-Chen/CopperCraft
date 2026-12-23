@@ -1,5 +1,7 @@
 //! System git for library repositories: it never asks for a password and never forces a push.
 
+pub(crate) use coppercraft_vcs::redact;
+use std::ffi::OsStr;
 use std::path::Path;
 
 type Out<T> = Result<T, String>;
@@ -10,19 +12,23 @@ pub(crate) fn git(dir: Option<&Path>, args: &[&str]) -> Out<String> {
 }
 
 pub(crate) fn git_output(dir: Option<&Path>, args: &[&str], index: Option<&Path>) -> Out<String> {
-    String::from_utf8(git_bytes(dir, args, index, None)?).map_err(|_| "Git returned a non-UTF-8 path or result".into())
+    let env: Vec<_> = index.iter().map(|i| ("GIT_INDEX_FILE", i.as_os_str())).collect();
+    String::from_utf8(git_bytes(dir, args, &env, None)?).map_err(|_| "Git returned a non-UTF-8 path or result".into())
+}
+
+/// [`git`] with these environment variables.
+pub(crate) fn git_env(dir: &Path, args: &[&str], env: &[(&str, &OsStr)]) -> Out<String> {
+    git_bytes(Some(dir), args, env, None).map(|out| String::from_utf8_lossy(&out).trim().to_string())
 }
 
 /// Git's stdout as it is, with `input` on its stdin.
-pub(crate) fn git_bytes(dir: Option<&Path>, args: &[&str], index: Option<&Path>, input: Option<&[u8]>) -> Out<Vec<u8>> {
+pub(crate) fn git_bytes(dir: Option<&Path>, args: &[&str], env: &[(&str, &OsStr)], input: Option<&[u8]>) -> Out<Vec<u8>> {
     use std::io::{Seek, Write};
     let mut c = std::process::Command::new("git");
     if let Some(d) = dir {
         c.arg("-C").arg(d);
     }
-    if let Some(index) = index {
-        c.env("GIT_INDEX_FILE", index);
-    }
+    c.envs(env.iter().copied());
     if let Some(input) = input {
         let file = || -> std::io::Result<std::fs::File> {
             let mut f = tempfile::tempfile()?;
@@ -38,7 +44,7 @@ pub(crate) fn git_bytes(dir: Option<&Path>, args: &[&str], index: Option<&Path>,
     }
     // A push starts its complaint with where it was going, which says nothing about why.
     let err = String::from_utf8_lossy(&out.stderr);
-    Err(err.lines().map(str::trim).find(|l| !l.is_empty() && !l.starts_with("To ")).unwrap_or("git failed").to_string())
+    Err(err.lines().map(str::trim).find(|l| !l.is_empty() && !l.starts_with("To ")).map_or_else(|| "git failed".into(), redact))
 }
 
 /// The arguments that give a commit the user's own git identity, or CopperCraft's when git has none.
@@ -70,12 +76,17 @@ pub(crate) fn branch_tip(dir: &Path, branch: &str) -> Option<String> {
 /// branch has a commit that `rev` does not follow. A local working folder with the branch checked
 /// out takes the commit by fast-forward instead.
 pub(crate) fn push(dir: &Path, url: &str, rev: &str, branch: &str) -> Out<()> {
-    let Err(e) = git(Some(dir), &["push", "-q", "origin", &format!("{rev}:refs/heads/{branch}")]) else { return Ok(()) };
+    let Err(e) = git(Some(dir), &["push", "-q", "--no-follow-tags", "origin", &format!("{rev}:refs/heads/{branch}")]) else { return Ok(()) };
+    if into_working_folder(dir, url, rev, branch) { Ok(()) } else { Err(e) }
+}
+
+/// Bring commit `rev` of `dir` into `url`, when that is a folder on this computer with `branch`
+/// checked out and no changes of its own: git takes no push there.
+pub(crate) fn into_working_folder(dir: &Path, url: &str, rev: &str, branch: &str) -> bool {
     let work = Path::new(url);
-    let taken = work.join(".git").exists()
+    work.join(".git").exists()
         && git(Some(work), &["symbolic-ref", "--short", "HEAD"]).is_ok_and(|b| b == branch)
         && git(Some(work), &["status", "--porcelain", "--untracked-files=no"]).is_ok_and(|st| st.is_empty())
-        && git(Some(work), &["fetch", "-q", &dir.to_string_lossy(), rev]).is_ok()
-        && git(Some(work), &["merge", "-q", "--ff-only", rev]).is_ok();
-    if taken { Ok(()) } else { Err(e) }
+        && git(Some(work), &["fetch", "-q", "--no-tags", &dir.to_string_lossy(), rev]).is_ok()
+        && git(Some(work), &["merge", "-q", "--ff-only", rev]).is_ok()
 }

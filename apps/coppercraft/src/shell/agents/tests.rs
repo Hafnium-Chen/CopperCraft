@@ -138,6 +138,35 @@ fn files_and_the_persons_own_changes_are_asked_about_even_when_changes_are_allow
 }
 
 #[test]
+fn a_send_to_a_shared_library_is_asked_about_with_every_text_it_sends() {
+    let bench = super::super::contribute::tests::Bench::new("agent", true);
+    let (mut s, ctx) = shell(Setting::Allow);
+    s.session = bench.s.session.clone();
+    let before = bench.log();
+    let ask = |id: &str, digest: &str| format!("tool call_command {}", json!({"id": id, "params": {"parts": ["AMP"], "library": "team", "digest": digest}}));
+    // Without a check of this conversation there is nothing to show, so nobody is asked.
+    send(&mut s, &ctx, &ask("library.contribute", "abc"));
+    finish(&mut s, &ctx);
+    assert!(tools(&s)[0].output.contains("library.contribute.check") && tools(&s)[0].state == ToolState::Failed);
+    send(&mut s, &ctx, &ask("library.contribute.check", ""));
+    finish(&mut s, &ctx);
+    let digest = s.agents.checked[0]["digest"].as_str().unwrap().to_string();
+    for script in [false, true] {
+        let one = json!({"command": "library.contribute", "params": {"parts": ["AMP"], "library": "team", "digest": digest}});
+        send(&mut s, &ctx, &if script { format!("tool run_script {}", json!({"steps": [one]})) } else { ask("library.contribute", &digest) });
+        until(&mut s, &ctx, "question", |s| !s.agents.held.is_empty());
+        let detail = s.agents.held[0].detail.clone();
+        for what in ["Library: team", "team.git", "Branch: main", "From: Test Sender <sender@example.com>", "Message: Add AMP", "Part name: AMP", "Maker's part number: AMP-9", "https://example.com/ds.pdf", "Name of a pad: 1   2"] {
+            assert!(detail.contains(what), "no {what} in {detail}");
+        }
+        assert_eq!(bench.log(), before);
+        s.agents_answer(script, false);
+        finish(&mut s, &ctx);
+    }
+    assert!(bench.log().contains("Add AMP"));
+}
+
+#[test]
 fn stopping_refuses_what_waits() {
     let (mut s, ctx) = shell(Setting::Ask);
     let n = boards(&s).len();

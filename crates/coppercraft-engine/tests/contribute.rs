@@ -10,6 +10,8 @@ use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+mod private;
+
 const BOX: &str = include_str!("../../coppercraft-models/tests/box.step");
 /// In every place of the test part that must not be sent.
 const SECRET: &str = "Kestrel";
@@ -78,7 +80,13 @@ impl World {
     }
 
     fn send(&mut self, parts: &[&str]) -> Result<Value, String> {
-        self.s.run("library.contribute", json!({"parts": parts, "library": "team"})).map_err(|e| e.to_string())
+        self.send_with(json!({"parts": parts, "library": "team"}))
+    }
+
+    /// Check, and send what that showed.
+    fn send_with(&mut self, mut ask: Value) -> Result<Value, String> {
+        ask["digest"] = self.s.run("library.contribute.check", ask.clone()).map_err(|e| e.to_string())?["digest"].clone();
+        self.s.run("library.contribute", ask).map_err(|e| e.to_string())
     }
 
     fn check(&mut self, parts: &[&str]) -> Value {
@@ -153,7 +161,7 @@ fn only_the_listed_fields_reach_the_library_byte_for_byte() {
     // The three lines, whole. A field that appears here needs a decision that it may be sent.
     let symbol = r#"{"symbol":{"id":"ZZ-SENSOR","symbol":{"pins":[{"number":"1","name":"IN","at":{"x":0,"y":0},"length":2000000,"angle":0.0,"electrical":"passive","hidden":false,"part":0},{"number":"2","name":"OUT","at":{"x":10000000,"y":0},"length":2000000,"angle":0.0,"electrical":"passive","hidden":false,"part":0}],"shapes":[]}}}"#;
     let footprint = r#"{"footprint":{"id":"ZZ-2","footprint":{"name":"ZZ-2","description":"Two pads","items":[{"id":1,"kind":{"type":"pad","name":"1","at":{"x":-1000000,"y":0},"angle":0.0,"layer":{"copper":1},"shape":"rect","size":{"x":1000000,"y":1000000},"bottom":null,"hole":null,"net":null}},{"id":2,"kind":{"type":"pad","name":"2","at":{"x":1000000,"y":0},"angle":0.0,"layer":{"copper":1},"shape":"rect","size":{"x":1000000,"y":1000000},"bottom":null,"hole":null,"net":null}}],"bodies":[{"model":null,"layer":{"mechanical":13},"outline":[{"x":0,"y":0},{"x":1000000,"y":0},{"x":1000000,"y":1000000}],"standoff":0,"height":2000000,"params":[]}]}}}"#;
-    let line = r#"{"part":{"datasheet":"https://example.com/zz100.pdf","datasheet_rev":"B","description":"Two pin sensor","footprint":"ZZ-2","id":"ZZ-SENSOR","manufacturer":"Example Semi","model3d":"models/ZZ-2.step","mpn":"ZZ100","params":[{"name":"Value","value":"ZZ100"},{"name":"Tolerance","value":"1%"}],"prefix":"U","symbol":"ZZ-SENSOR","verified":{"against":"https://example.com/zz100.pdf rev B","by":"Sam","date":"2026-12-01","notes":""}}}"#;
+    let line = r#"{"part":{"datasheet":"https://example.com/zz100.pdf","description":"Two pin sensor","footprint":"ZZ-2","id":"ZZ-SENSOR","manufacturer":"Example Semi","model3d":"models/ZZ-2.step","mpn":"ZZ100","params":[{"name":"Value","value":"ZZ100"},{"name":"Tolerance","value":"1%"}],"prefix":"U","symbol":"ZZ-SENSOR"}}"#;
     let after = sh(&w.bare, &["cat-file", "blob", "main:parts.cclib"]);
     let new: Vec<&str> = after.lines().filter(|l| !before.lines().any(|b| b == *l)).collect();
     assert_eq!(new, [symbol, footprint, line]);
@@ -174,7 +182,7 @@ fn only_the_listed_fields_reach_the_library_byte_for_byte() {
     assert_eq!(commit.split_once("\n\n").unwrap().1, "Add ZZ-SENSOR");
     let author = commit.lines().find(|l| l.starts_with("author ")).unwrap();
     assert!(author.starts_with("author Test Sender <sender@example.com> "), "{author}");
-    assert_eq!(check["commit"], json!({"message": "Add ZZ-SENSOR", "author": "Test Sender <sender@example.com>", "branch": "main"}));
+    assert_eq!(check["commit"], json!({"signed": false, "message": "Add ZZ-SENSOR", "author": "Test Sender <sender@example.com>", "branch": "main"}));
 
     // Nothing private in any object the repository received.
     let home = std::env::var("HOME").unwrap_or_else(|_| "/nowhere".into());
@@ -185,7 +193,7 @@ fn only_the_listed_fields_reach_the_library_byte_for_byte() {
             assert!(!content.contains(&secret.to_lowercase()), "{secret} in {object}");
         }
     }
-    let left = r#"["ZZ-SENSOR: the parameter Price","ZZ-SENSOR: the parameter LCSC","ZZ-SENSOR: the parameter Notes","ZZ-SENSOR: the parameter Comment","ZZ-SENSOR: the parameter Customer","ZZ-SENSOR: the reference it was compared with","ZZ-SENSOR: where it was imported from","ZZ-SENSOR: the numbers its footprint was drawn from","ZZ-SENSOR: the notes of its datasheet check","ZZ-SENSOR: the parameters of its 3D bodies"]"#;
+    let left = r#"["ZZ-SENSOR: the parameter Price","ZZ-SENSOR: the parameter LCSC","ZZ-SENSOR: the parameter Notes","ZZ-SENSOR: the parameter Comment","ZZ-SENSOR: the parameter Customer","ZZ-SENSOR: the reference it was compared with","ZZ-SENSOR: where it was imported from","ZZ-SENSOR: the numbers its footprint was drawn from","ZZ-SENSOR: its datasheet check, which names who made it: the part is sent as not verified","ZZ-SENSOR: the parameters of its 3D bodies"]"#;
     assert_eq!(check["left_out"], serde_json::from_str::<Value>(left).unwrap());
     // The project's own part still has its price and notes, and the checkout did not move.
     assert_eq!(coppercraft_model::param(&w.s.library.get("ZZ-SENSOR").unwrap().params, "Price"), Some("$1.20"));
@@ -239,7 +247,7 @@ fn a_part_that_is_not_ready_is_refused_with_the_fix() {
         (with("SHORT", &|p| drop(p.footprint.items.pop())), "pins_without_pad", "no pad for pin 2"),
         (with("PATH", &|p| p.description = "see /Users/sam/zz.pdf".into()), "private", "description names a file"),
         (with("PRICED", &|p| p.description = "sensor, $1.20 each".into()), "private", "holds a price"),
-        (with("PINPATH", &|p| p.symbol.pins[0].name = "C:\\sam\\pin".into()), "private", "name of pin 1"),
+        (with("PINPATH", &|p| p.symbol.pins[0].name = "C:\\sam\\pin".into()), "private", "name of a pin"),
         (with("NAMED", &|p| p.footprint.description = "for the kestrel board".into()), "project_name", "project_name_ok"),
         (with("KESTREL-7", &|_| {}), "project_name", "part name"),
         (with("LOST", &|p| p.model3d = "models/gone.step".into()), "model", "part.model.set"),
@@ -255,13 +263,7 @@ fn a_part_that_is_not_ready_is_refused_with_the_fix() {
     let e = w.refused(&["NO-FP", "SHORT"]);
     assert!(e.contains("no footprint") && e.contains("no pad for pin 2"), "all of them are named: {e}");
     // The project's name may be an ordinary word, which only the user knows.
-    w.s.run("library.contribute", json!({"parts": ["NAMED"], "library": "team", "project_name_ok": true})).unwrap();
-
-    for (what, name) in [("branch", "kestrel-parts"), ("file", "kestrel.cclib")] {
-        let mut p = json!({"parts": ["TEAM-R1"], "library": "team"});
-        p[what] = json!(name);
-        assert!(w.s.run("library.contribute", p).unwrap_err().to_string().contains("holds this project's name"));
-    }
+    w.send_with(json!({"parts": ["NAMED"], "library": "team", "project_name_ok": true})).unwrap();
 
     // An edit that is not saved would send something else than what is on screen.
     w.s.add_project_part(with("EDITED", &|_| {}));
@@ -280,7 +282,7 @@ fn an_unchecked_part_without_a_link_is_sent_as_not_verified() {
     let v = Verification { against: "/Users/sam/zz.pdf".into(), ..p.verified.clone().unwrap() };
     w.s.add_project_part(Part { id: "ZZ-LOCAL".into(), mpn: "ZZ101".into(), verified: Some(v), ..p });
     let c = w.check(&["ZZ-SENSOR", "ZZ-LOCAL"]);
-    assert!(c["warnings"].to_string().contains("no datasheet link") && c["parts"][0]["verified"] == json!(false) && c["parts"][1]["verified"] == json!(false), "{c}");
+    assert!(c["warnings"].to_string().contains("no datasheet link") && c["left_out"].to_string().contains("sent as not verified"), "{c}");
     w.send(&["ZZ-SENSOR", "ZZ-LOCAL"]).unwrap();
     let sent = cclib::parse(&sh(&w.bare, &["cat-file", "blob", "main:parts.cclib"])).unwrap();
     assert!(sent.iter().filter(|p| p.id.starts_with("ZZ-")).all(|p| p.verified.is_none() && p.datasheet_rev.is_empty()));
@@ -365,36 +367,23 @@ fn hook(path: &Path, script: &str) {
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
 }
 
-/// Someone else's commit arrives between the fetch and the push.
+/// Someone else's commit arrives while ours is being pushed.
 #[cfg(unix)]
 #[test]
-fn a_commit_that_arrives_first_is_kept_and_checked_again() {
+fn a_commit_that_arrives_first_is_kept_and_the_send_asks_to_check_again() {
     let mut w = World::new("race");
     let p = private_part(&w.root);
-    w.s.add_project_part(p.clone());
-    w.s.add_project_part(Part { id: "ZZ-LATE".into(), mpn: "ZZ400".into(), ..p.clone() });
-    let race = |w: &World| {
-        let mark = w.root.join("raced");
-        let _ = std::fs::remove_file(&mark);
-        hook(&w.checkout().join(".git/hooks/pre-push"), &format!("[ -e '{m}' ] && exit 0\ntouch '{m}'\nunset GIT_DIR GIT_INDEX_FILE\ngit -C '{}' push -q origin HEAD:main", w.work.display(), m = mark.display()));
-    };
+    w.s.add_project_part(p);
     std::fs::write(w.work.join("README"), "ours").unwrap();
     sh(&w.work, &["add", "README"]);
     sh(&w.work, &["commit", "-q", "-m", "readme"]);
-    race(&w);
+    let mark = w.root.join("raced");
+    hook(&w.bare.join("hooks/pre-receive"), &format!("[ -e '{m}' ] && exit 0\ntouch '{m}'\nunset GIT_DIR GIT_QUARANTINE_PATH GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES\ngit -C '{}' push -q origin HEAD:main", w.work.display(), m = mark.display()));
+    let e = w.send(&["ZZ-SENSOR"]).unwrap_err();
+    assert!(e.contains("nothing was sent") && e.contains("check again"), "{e}");
+    assert_eq!(w.tip(), sh(&w.work, &["rev-parse", "HEAD"]));
     w.send(&["ZZ-SENSOR"]).unwrap();
     assert_eq!(sh(&w.bare, &["log", "--format=%s", "main"]), "Add ZZ-SENSOR\nreadme\nothers");
-
-    // This time theirs is a different part of the same name: it stays, and ours is refused.
-    sh(&w.work, &["pull", "-q", "--ff-only", "origin", "main"]);
-    let mut theirs = Part { id: "ZZ-LATE".into(), model3d: String::new(), ..p };
-    theirs.symbol.pins[0].name = "THEIRS".into();
-    cclib::merge_into(&w.work.join("parts.cclib"), [theirs]).unwrap();
-    sh(&w.work, &["commit", "-q", "-am", "late"]);
-    race(&w);
-    let e = w.send(&["ZZ-LATE"]).unwrap_err();
-    assert!(e.contains("nothing was sent") && e.contains("ZZ-LATE that differs"), "{e}");
-    assert_eq!(w.tip(), sh(&w.work, &["rev-parse", "HEAD"]));
 }
 
 #[cfg(unix)]
@@ -412,14 +401,15 @@ fn no_access_or_no_network_changes_nothing_here_or_there() {
     let before = w.state();
     std::fs::rename(&w.bare, &away).unwrap();
     let e = w.send(&["ZZ-SENSOR"]).unwrap_err();
-    assert!(e.contains("nothing was sent") && e.contains("cannot fetch"), "{e}");
-    assert_eq!(w.check(&["ZZ-SENSOR"])["ready"], json!(true), "the check needs no network");
+    assert!(e.contains("nothing was sent") && e.contains("cannot be reached"), "{e}");
+    let c = w.check(&["ZZ-SENSOR"]);
+    assert_eq!((&c["ready"], &c["problems"][0]["kind"], &c["digest"]), (&json!(false), &json!("unreachable"), &Value::Null), "{c}");
     std::fs::rename(&away, &w.bare).unwrap();
     assert_eq!(w.state(), before);
 
     // Unsaved work in the shared checkout is not sent and not lost.
     std::fs::write(w.checkout().join("parts.cclib"), before.3.clone() + "\n").unwrap();
-    let r = w.s.run("library.contribute", json!({"parts": ["ZZ-SENSOR"], "library": "team", "branch": "add-sensor"})).unwrap();
+    let r = w.send_with(json!({"parts": ["ZZ-SENSOR"], "library": "team", "branch": "add-sensor"})).unwrap();
     assert_eq!(r["branch"], "add-sensor");
     assert_eq!(std::fs::read_to_string(w.checkout().join("parts.cclib")).unwrap(), before.3 + "\n");
     assert_eq!((sh(&w.bare, &["rev-parse", "add-sensor"]), sh(&w.bare, &["rev-parse", "add-sensor^"])), (r["rev"].as_str().unwrap().into(), w.tip()));

@@ -44,6 +44,8 @@ pub struct State {
     turn: Option<Turn>,
     /// Requests waiting for the person's answer, oldest first.
     held: VecDeque<Held>,
+    /// What `library.contribute.check` gave the agent, so that the question about a send shows it.
+    checked: VecDeque<Value>,
     input: String,
     files: Vec<PathBuf>,
     /// Tool rows folded open, by their place in the conversation.
@@ -263,6 +265,8 @@ impl Shell {
         match verdict {
             Verdict::Run => self.agents_run(&request),
             Verdict::Refuse(why) => refuse(&request, &why),
+            // A send can only be judged by what it sends, which the check of its digest has.
+            Verdict::Ask if sends(&request).any(|p| self.checked(p).is_none()) => refuse(&request, UNCHECKED),
             Verdict::Ask => {
                 if self.agents.held.is_empty() {
                     self.show_panel(PANEL);
@@ -279,7 +283,14 @@ impl Shell {
     }
 
     fn agents_run(&mut self, request: &ControlRequest) {
-        control::answer(request, self.control_request(&request.method, &request.params, true));
+        let got = self.control_request(&request.method, &request.params, true);
+        if let Ok(v) = &got {
+            let found = v["results"].as_array().map_or_else(|| std::slice::from_ref(v), Vec::as_slice);
+            let steps = steps(request).zip(found).filter(|((id, _), v)| *id == "library.contribute.check" && v["digest"].is_string());
+            self.agents.checked.extend(steps.map(|(_, v)| v.clone()));
+            while self.agents.checked.len() > 20 { self.agents.checked.pop_front(); }
+        }
+        control::answer(request, got);
         // The agent itself may have opened a project, with leave.
         if let Some(turn) = &mut self.agents.turn {
             turn.project = self.session.project_replacement();
@@ -314,14 +325,24 @@ impl Shell {
         }
     }
 
+    /// The check a send of the agent goes by.
+    fn checked(&self, send: &Value) -> Option<&Value> {
+        self.agents.checked.iter().find(|c| c["digest"].is_string() && c["digest"] == send["digest"])
+    }
+
     /// The title and the details the person decides on.
     fn agents_describe(&self, r: &ControlRequest) -> (String, String) {
         let title = |id: &Value| id.as_str().and_then(|id| self.session.command(id)).map_or("Unknown command", |c| c.title);
+        // Of a send, what is sent: its parameters say nothing about that.
+        let sent: Vec<String> = sends(r).filter_map(|p| self.checked(p)).map(super::contribute::described).collect();
+        if r.method == "command.run" && let [sent] = &sent[..] {
+            return (title(&r.params["id"]).to_string(), sent.clone());
+        }
         let line = |v: &Value| if v.is_null() { "{}".into() } else { v.to_string() };
         match r.params["steps"].as_array() {
             Some(steps) if r.method == "command.script" => {
                 let all: Vec<String> = steps.iter().map(|s| format!("{} ({}) {}", title(&s["command"]), s["command"].as_str().unwrap_or("?"), line(&s["params"]))).collect();
-                (format!("Run {} steps", steps.len()), all.join("\n"))
+                (format!("Run {} steps", steps.len()), [all, sent].concat().join("\n"))
             }
             _ => {
                 // Short parameters stay on one line, so a small panel shows them whole.
@@ -397,6 +418,21 @@ impl Shell {
 }
 
 const OTHER_PROJECT: &str = "the user opened another project after sending this request, so nothing was changed. Stop, and say what was done and what was not";
+
+const UNCHECKED: &str = "nothing was sent: run library.contribute.check in this conversation first, show the user what it returns, and pass its `digest`, so that the user can be asked about exactly that";
+
+/// The commands of a request, with their parameters.
+fn steps(r: &ControlRequest) -> impl Iterator<Item = (&str, &Value)> {
+    let p = &r.params;
+    let one = (r.method == "command.run").then(|| (p["id"].as_str().unwrap_or(""), &p["params"]));
+    let all = p["steps"].as_array().filter(|_| r.method == "command.script");
+    one.into_iter().chain(all.into_iter().flatten().map(|s| (s["command"].as_str().unwrap_or(""), &s["params"])))
+}
+
+/// The parameters of its sends to a shared library.
+fn sends(r: &ControlRequest) -> impl Iterator<Item = &Value> {
+    steps(r).filter(|(id, _)| *id == "library.contribute").map(|(_, p)| p)
+}
 
 fn refuse(request: &ControlRequest, why: &str) {
     control::answer(request, Err(why.to_string()));

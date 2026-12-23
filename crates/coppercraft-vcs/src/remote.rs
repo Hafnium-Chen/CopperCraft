@@ -45,6 +45,23 @@ pub struct Pulled {
     pub conflicts: Vec<FileConflict>,
 }
 
+/// `text` with no sign-in, key or query in the addresses it names, for showing.
+pub fn redact(text: &str) -> String {
+    let (mut out, mut rest) = (String::new(), text);
+    while let Some(at) = rest.find("://") {
+        let (before, after) = rest.split_at(at + 3);
+        let word = &after[..after.find(|c: char| c.is_whitespace() || "'\"`<>".contains(c)).unwrap_or(after.len())];
+        let host = &word[..word.find('/').unwrap_or(word.len())];
+        // A password with a `/` in it makes what is before it look like the host.
+        let port = host.split_once(':').is_none_or(|(_, p)| p.bytes().all(|c| c.is_ascii_digit()));
+        let sign_in = if host.contains('@') { host.rfind('@') } else if port { None } else { word.rfind('@') };
+        let shown = &word[sign_in.map_or(0, |i| i + 1)..];
+        let end = shown.find(['?', '#']).unwrap_or(shown.len());
+        (out, rest) = (out + before + &shown[..end], &after[word.len()..]);
+    }
+    out + rest
+}
+
 /// Explain a failed `git` run in plain words.
 fn explain(what: &str, stderr: &str) -> String {
     let e = stderr.to_lowercase();
@@ -63,7 +80,7 @@ fn explain(what: &str, stderr: &str) -> String {
     } else {
         "see the message above"
     };
-    format!("{what} failed: {}. {fix}", stderr.trim().lines().last().unwrap_or("no message"))
+    format!("{what} failed: {}. {fix}", redact(stderr.trim().lines().last().unwrap_or("no message")))
 }
 
 impl Repo {
@@ -213,5 +230,21 @@ impl Repo {
             out.push(FileConflict { path: path.to_string(), objects });
         }
         Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::redact;
+
+    #[test]
+    fn an_address_is_shown_without_its_sign_in_and_query() {
+        for (text, want) in [
+            ("https://sam:pw@example.com/a.git", "https://example.com/a.git"), ("https://TOKEN@example.com/a.git", "https://example.com/a.git"), ("https://sam:p@w@example.com/a", "https://example.com/a"), ("https://sam:p/w@example.com/a", "https://example.com/a"),
+            ("fatal: unable to access 'https://sam:pw@h.example/a.git?token=T/': no", "fatal: unable to access 'https://h.example/a.git': no"), ("https://h.example:8443/@scope/a", "https://h.example:8443/@scope/a"),
+            ("https://a:b@x.example/1 and https://c:d@y.example/2", "https://x.example/1 and https://y.example/2"), ("git@example.com:team/a.git", "git@example.com:team/a.git"), ("no address", "no address"),
+        ] {
+            assert_eq!(redact(text), want);
+        }
     }
 }

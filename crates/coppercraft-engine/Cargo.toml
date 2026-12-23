@@ -28,6 +28,7 @@ serde_json.workspace = true
 tempfile = "3"
 jiff = "1"
 i_overlay = "9.3"
+unicode-normalization = "0.1"
 
 [dev-dependencies]
 coppercraft-altium = { path = "../coppercraft-altium" }
