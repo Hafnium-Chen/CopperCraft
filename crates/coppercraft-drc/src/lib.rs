@@ -26,6 +26,7 @@ pub use hispeed::{LengthGroup, Pair, diff_pairs, length_groups, within_pair};
 pub use routing::acute_angles;
 pub use rats::{Rat, ratsnest};
 pub use select::query;
+pub use world::Info;
 
 use coppercraft_geom::{Coord, Point, Polygon, Rect, mm, pt, to_mm};
 use coppercraft_model::Id;
@@ -212,56 +213,6 @@ fn mm_str(c: Coord) -> String {
 /// `Clearance (Power) 0.3mm`.
 fn label(r: &Rule, value: &str) -> String {
     if value.is_empty() { format!("{} ({})", r.kind(), r.name()) } else { format!("{} ({}) {value}", r.kind(), r.name()) }
-}
-
-/// What a scope expression sees of one board primitive.
-#[derive(Debug, Clone)]
-pub struct Info {
-    kind: ObjectKind,
-    net: Option<String>,
-    classes: Vec<String>,
-    component: Option<String>,
-    footprint: Option<String>,
-    layer: Option<String>,
-    polygon: Option<String>,
-    name: Option<String>,
-    hole: Option<Coord>,
-}
-
-impl ObjectInfo for Info {
-    fn kind(&self) -> ObjectKind {
-        self.kind
-    }
-    fn net(&self) -> Option<&str> {
-        self.net.as_deref()
-    }
-    fn net_classes(&self) -> &[String] {
-        &self.classes
-    }
-    fn component(&self) -> Option<&str> {
-        self.component.as_deref()
-    }
-    fn footprint(&self) -> Option<&str> {
-        self.footprint.as_deref()
-    }
-    fn layer(&self) -> Option<&str> {
-        self.layer.as_deref()
-    }
-    fn polygon(&self) -> Option<&str> {
-        self.polygon.as_deref()
-    }
-    fn name(&self) -> Option<&str> {
-        self.name.as_deref()
-    }
-    fn has_hole(&self) -> bool {
-        self.hole.is_some()
-    }
-    fn number(&self, property: &str) -> Option<f64> {
-        match property.to_ascii_lowercase().as_str() {
-            "holediameter" | "holesize" => self.hole.map(|h| h as f64),
-            _ => None,
-        }
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
@@ -524,6 +475,7 @@ impl<'a> Ctx<'a> {
             kind,
             net,
             classes,
+            part_classes: comp.map_or_else(Vec::new, |c| self.board.component_classes_of(&c.designator)),
             component: comp.map(|c| c.designator.clone()),
             footprint: comp.map(|c| c.footprint.name.clone()),
             layer: layer.and_then(|l| self.layer_name(l, xf.mirror())),

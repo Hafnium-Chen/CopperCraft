@@ -101,6 +101,12 @@ impl ObjectInfo for InPair<'_> {
     fn net_classes(&self) -> &[String] {
         self.info.net_classes()
     }
+    fn component(&self) -> Option<&str> {
+        self.info.component()
+    }
+    fn component_classes(&self) -> &[String] {
+        self.info.component_classes()
+    }
     fn layer(&self) -> Option<&str> {
         self.info.layer()
     }
