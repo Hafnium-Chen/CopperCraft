@@ -1,0 +1,15 @@
+[package]
+name = "coppercraft-shapes"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Board objects as exact copper shapes, and board text as strokes and outlines"
+
+[dependencies]
+coppercraft-geom = { path = "../coppercraft-geom" }
+coppercraft-model = { path = "../coppercraft-model" }
+i_overlay = "9.3"
+ttf-parser = { version = "0.25", default-features = false, features = ["std"] }
+
+[lints]
+workspace = true
