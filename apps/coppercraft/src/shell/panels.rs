@@ -25,7 +25,9 @@ mod stack_draw;
 mod partedit;
 pub(super) use partedit::{PART_DOC, PeTool, footprint_source};
 mod project;
+mod project_find;
 mod project_libs;
+mod project_tree;
 mod supplier;
 pub(super) use supplier::SupplierJob;
 mod tables;
@@ -114,6 +116,12 @@ pub struct State {
     closed: std::collections::HashSet<u64>,
     /// The document being renamed in the Projects tree, and the name typed so far.
     renaming: Option<(DocKind, usize, String)>,
+    /// The Projects panel: the search text and what it found, each sheet's place in the hierarchy
+    /// (per edit count), and which of Variants, Other libraries and Output files are unfolded.
+    find: String,
+    found: Option<((u64, String), Vec<project_find::Hit>)>,
+    sheet_tree: Option<(u64, Vec<(usize, usize)>)>,
+    folds: [bool; 3],
     /// File names, keyed by the save path and each document's id and name.
     names: Option<NamesKey>,
     /// The Find Similar Objects window.
@@ -209,6 +217,8 @@ impl State {
     /// Drop what was worked out from the project as it was.
     pub(super) fn forget(&mut self) {
         (self.nav_cache, self.net_cache, self.bom_table, self.drc) = (None, None, None, None);
+        (self.found, self.sheet_tree) = (None, None);
+        self.find.clear();
     }
 
     /// The board as the canvas should draw it, without the object kinds hidden in View Configuration.

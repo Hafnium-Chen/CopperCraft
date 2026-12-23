@@ -820,10 +820,6 @@ impl Shell {
         }
     }
 
-    fn projects(&mut self, ui: &mut egui::Ui) {
-        self.pn_projects(ui);
-    }
-
     fn properties(&mut self, ui: &mut egui::Ui) {
         // Board Planning Mode shows its regions, not the copper options.
         if self.plan_props(ui) {

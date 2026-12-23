@@ -403,6 +403,11 @@ pub fn child_sheet(project: &Project, ss: &crate::sch::SheetSymbol) -> Option<us
 /// left to right). A sheet used by several symbols counts once; sheets reached by none follow in
 /// project order. Every sheet appears exactly once.
 pub fn sheet_order(project: &Project) -> Vec<usize> {
+    sheet_tree(project).into_iter().map(|(i, _)| i).collect()
+}
+
+/// [`sheet_order`] with how deep each sheet sits below its top sheet (0 for a top sheet).
+pub fn sheet_tree(project: &Project) -> Vec<(usize, usize)> {
     let n = project.sheets.len();
     let children: Vec<Vec<usize>> = project
         .sheets
@@ -416,17 +421,17 @@ pub fn sheet_order(project: &Project) -> Vec<usize> {
         .collect();
     let referenced: std::collections::HashSet<usize> = children.iter().flatten().copied().collect();
     let (mut out, mut seen) = (Vec::with_capacity(n), vec![false; n]);
-    fn visit(i: usize, children: &[Vec<usize>], seen: &mut [bool], out: &mut Vec<usize>) {
+    fn visit(i: usize, depth: usize, children: &[Vec<usize>], seen: &mut [bool], out: &mut Vec<(usize, usize)>) {
         if std::mem::replace(&mut seen[i], true) {
             return;
         }
-        out.push(i);
+        out.push((i, depth));
         for &c in &children[i] {
-            visit(c, children, seen, out);
+            visit(c, depth + 1, children, seen, out);
         }
     }
     for i in (0..n).filter(|i| !referenced.contains(i)).chain(0..n) {
-        visit(i, &children, &mut seen, &mut out);
+        visit(i, 0, &children, &mut seen, &mut out);
     }
     out
 }
@@ -759,6 +764,23 @@ mod tests {
         }
         let names: Vec<String> = built_in().into_iter().map(|t| t.name).collect();
         assert!(names.contains(&DEFAULT.to_string()));
+    }
+
+    #[test]
+    fn a_sheet_sits_one_level_under_the_sheet_that_uses_it() {
+        use crate::{Id, sch};
+        let mut p = Project::default();
+        // Spare is used by no sheet, Child by Top, and Grandchild by Child.
+        for (name, uses) in [("Grandchild", ""), ("Spare", ""), ("Top", "Child"), ("Child", "Grandchild")] {
+            let mut sheet = sch::Sheet { name: name.into(), ..Default::default() };
+            if !uses.is_empty() {
+                let kind = sch::Kind::SheetSymbol(sch::SheetSymbol { name: uses.into(), ..Default::default() });
+                sheet.items.push(sch::Item { id: Id::default(), origin: None, style: Default::default(), kind }.into());
+            }
+            p.sheets.push(sheet.into());
+        }
+        assert_eq!(sheet_tree(&p), [(1, 0), (2, 0), (3, 1), (0, 2)]);
+        assert_eq!(sheet_order(&p), [1, 2, 3, 0]);
     }
 
     #[test]
