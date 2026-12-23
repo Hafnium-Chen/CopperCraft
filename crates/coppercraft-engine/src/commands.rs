@@ -867,9 +867,7 @@ cmd!(PCB_VIA, "pcb.place.via", "Via", "Place a through via. Without a net it tak
         b.items.push(pcb::Item { id, origin: None, net, kind: pcb::Kind::Via(pcb::Via { at, diameter: a.diameter.0, hole: a.hole.0, from: pcb::Layer::Copper(0), to: bottom }) }.into());
         let set = coppercraft_pour::Settings::from_board(b);
         let stale = coppercraft_pour::stale(b);
-        for &p in &stale {
-            coppercraft_pour::repour(b, p, &set).map_err(|e| Error::Refused(format!("could not repour pour {} around the via: {e}", p.0)))?;
-        }
+        coppercraft_pour::repour_many(b, &stale, &set).map_err(|e| Error::Refused(format!("could not repour the pours around the via: {e}")))?;
         Ok(json!({"id": id.0, "net": net.and_then(|n| b.net_name(n)), "repoured": stale.iter().map(|p| p.0).collect::<Vec<_>>()}))
     });
 

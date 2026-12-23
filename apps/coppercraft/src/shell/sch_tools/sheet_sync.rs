@@ -172,22 +172,10 @@ impl Shell {
         let mut switch_to = None;
         let mut apply = false;
         let mut close = false;
-        let mut open = true;
-        // Esc closes, unless it is closing a drop-down. Read before the drop-down handles it.
-        let esc = !egui::Popup::is_any_open(ctx) && ctx.input(|i| i.key_pressed(egui::Key::Escape));
-        use crate::shell::dialog::{window, Size};
-        window(ctx, "Synchronize Sheet Entries and Ports", Size::Large).max_size(Size::Large.of(ctx)).id(egui::Id::unique("sheet_sync_window")).open(&mut open).show(ctx, |ui| {
-            // The buttons sit in a bottom panel and the rows fill the rest, as in the ECO.
-            egui::Panel::bottom("sheet_sync_foot").frame(egui::Frame::NONE).show(ui, |ui| {
-                ui.separator();
-                let n = d.actions().len();
-                ui.horizontal(|ui| {
-                    close = ui.button("Close").clicked();
-                    apply = ui.add_enabled(n > 0, egui::Button::new(format!("Apply {n} update{}", if n == 1 { "" } else { "s" }))).clicked();
-                    ui.weak("Renames and direction changes keep the wiring. One undo reverts the lot.");
-                });
-            });
-            egui::CentralPanel::default().show(ui, |ui| {
+        use crate::shell::dialog::{button, either_or, main_button, Part, Popup, Size};
+        let subtitle = all.iter().find(|s| s.0 == d.sheet && s.1 == d.id).map_or(String::new(), |s| s.2.clone());
+        let shown = Popup { id: "sheet_sync", title: "Synchronize Sheet Entries and Ports", subtitle: &subtitle, size: Size::Large }.show(ctx, |ui, part| match part {
+            Part::Body => {
                 ui.horizontal(|ui| {
                     ui.label("Sheet symbol");
                     let current = all.iter().find(|s| s.0 == d.sheet && s.1 == d.id).map_or(String::new(), |s| s.2.clone());
@@ -201,11 +189,8 @@ impl Shell {
                 });
                 ui.horizontal(|ui| {
                     ui.label("Update");
-                    let before = d.way;
-                    ui.radio_value(&mut d.way, Way::Both, "Both ways");
-                    ui.radio_value(&mut d.way, Way::SymbolFromSheet, "Sheet symbol from sheet");
-                    ui.radio_value(&mut d.way, Way::SheetFromSymbol, "Sheet from sheet symbol");
-                    if before != d.way {
+                    let ways = [(Way::Both, "Both ways"), (Way::SymbolFromSheet, "Sheet symbol from sheet"), (Way::SheetFromSymbol, "Sheet from sheet symbol")];
+                    if either_or(ui, &mut d.way, &ways) {
                         d.picks = d.rows.iter().map(|r| default_pick(r, d.way)).collect();
                     }
                 });
@@ -213,7 +198,6 @@ impl Shell {
                 if d.rows.is_empty() {
                     ui.label("The symbol has no entries and its sheet has no ports.");
                 }
-                egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                     egui::Grid::new("sheet_sync_rows").num_columns(6).striped(true).spacing([14.0, 6.0]).show(ui, |ui| {
                         for h in ["Sheet entry", "Direction", "Port", "Direction", "Status", "Update"] {
                             ui.strong(h);
@@ -253,10 +237,18 @@ impl Shell {
                             ui.end_row();
                         }
                     });
-                });
-            });
+            }
+            Part::Buttons => {
+                let n = d.actions().len();
+                apply |= main_button(ui, &format!("Apply {n} Update{}", if n == 1 { "" } else { "s" }), n > 0).clicked();
+                close = button(ui, "Close").clicked();
+            }
+            Part::Status => {
+                ui.label("Renames and direction changes keep the wiring. One undo reverts the lot.");
+            }
         });
-        if close || !open || esc {
+        apply |= shown.enter && !d.actions().is_empty();
+        if close || shown.close {
             return;
         }
         if let Some((sheet, id)) = switch_to {

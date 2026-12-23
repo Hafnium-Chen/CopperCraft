@@ -279,23 +279,31 @@ impl Shell {
     }
 }
 
-/// A small modal question; returns the button pressed this frame.
+/// A small modal question; returns the button pressed this frame. Esc answers Cancel, if asked.
 fn ask(ctx: &egui::Context, title: &str, text: &str, buttons: &[(&str, Choice)]) -> Option<Choice> {
+    use crate::shell::dialog::{button, main_button, Part, Popup, Size};
     let mut picked = None;
-    crate::shell::dialog::modal(egui::Id::unique(("coppercraft.ask", title))).show(ctx, |ui| {
-        ui.set_max_width(380.0);
-        ui.heading(title);
-        ui.add_space(6.0);
-        ui.label(text);
-        ui.add_space(10.0);
-        ui.horizontal(|ui| {
+    // The first button is the main action.
+    let shown = Popup { id: title, title, subtitle: "", size: Size::Small }.show_modal(ctx, |ui, part| match part {
+        Part::Body => {
+            ui.label(text);
+        }
+        Part::Buttons => {
             for (i, (label, _)) in buttons.iter().enumerate() {
-                if ui.button(*label).clicked() {
+                let r = if i == 0 { main_button(ui, label, true) } else { button(ui, label) };
+                if r.clicked() {
                     picked = Some(i);
                 }
             }
-        });
+        }
+        Part::Status => {}
     });
+    if shown.enter {
+        picked = picked.or(Some(0));
+    }
+    if shown.close {
+        picked = picked.or_else(|| buttons.iter().position(|b| matches!(b.1, Choice::Cancel)));
+    }
     picked.map(|i| buttons[i].1)
 }
 

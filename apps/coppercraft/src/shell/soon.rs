@@ -21,6 +21,7 @@ pub const BUILT: &[&str] = &[
     "project.add_new_to_project.output_job_file",
     "template.outjob.jlcpcb",
     "template.outjob.pcbway",
+    "template.outjob.custom",
     "template.rules.jlcpcb_2layer",
     "template.rules.pcbway_2layer",
     "design.make_part",
