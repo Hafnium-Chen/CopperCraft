@@ -32,10 +32,11 @@
 //! then removes the documents and models the previous `.ccprj` listed that the project no longer
 //! has. Files it never listed are never touched. A lone `.ccsch` or `.ccpcb` opens as a project of that one document and saves back to it.
 
+use crate::variant::key_names;
 use crate::{Id, LibraryPin, Model, Param, Project, StepHash, StoredVariant, pcb, sch};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Component, Path, PathBuf};
 
 pub const PROJECT_EXT: &str = "ccprj";
@@ -199,6 +200,7 @@ enum BoardLine {
     Cutout(Vec<pcb::Edge>),
     Net(pcb::Net),
     Class(pcb::NetClass),
+    ComponentClass(pcb::ComponentClass),
     Pair(pcb::DiffPair),
     Options(pcb::BoardOptions),
     Rule(pcb::Rule),
@@ -277,6 +279,9 @@ fn board_text(board: &pcb::Board) -> Result<String, Error> {
     for c in &board.classes {
         doc.line("class", c)?;
     }
+    for c in &board.component_classes {
+        doc.line("component_class", c)?;
+    }
     for d in &board.pairs {
         doc.line("pair", d)?;
     }
@@ -342,7 +347,8 @@ pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
     sha2::Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// Paths the previous `.ccprj` gave each sheet and board, by Id.
+/// Paths the previous `.ccprj` gave each sheet and board, by Id (the first, if two share one:
+/// [`own_ids`] gives the other a new Id).
 #[derive(Default)]
 struct Previous {
     sheets: BTreeMap<Id, String>,
@@ -359,11 +365,11 @@ fn previous(header: &str) -> Previous {
         match l {
             ProjectLine::Sheet(r) if relative(&r.path).is_ok() => {
                 out.files.push(r.path.clone());
-                out.sheets.insert(r.id, r.path);
+                out.sheets.entry(r.id).or_insert(r.path);
             }
             ProjectLine::Board(r) if relative(&r.path).is_ok() => {
                 out.files.push(r.path.clone());
-                out.boards.insert(r.id, r.path);
+                out.boards.entry(r.id).or_insert(r.path);
             }
             ProjectLine::Model(m) if relative(&m.path).is_ok() => out.files.push(m.path),
             ProjectLine::Logo(l) | ProjectLine::Image(l) if relative(&l.path).is_ok() => out.files.push(l.path),
@@ -569,6 +575,7 @@ fn parse_board(text: &str, path: &str) -> Result<pcb::Board, Error> {
             BoardLine::Cutout(v) => b.cutouts.push(v),
             BoardLine::Net(v) => b.nets.push(v),
             BoardLine::Class(v) => b.classes.push(v),
+            BoardLine::ComponentClass(v) => b.component_classes.push(v),
             BoardLine::Pair(v) => b.pairs.push(v),
             BoardLine::Options(v) => b.options = Some(v),
             BoardLine::Rule(v) => b.rules.push(v),
@@ -603,9 +610,7 @@ fn parse_board(text: &str, path: &str) -> Result<pcb::Board, Error> {
 fn parse_project(read: Read, dir: &Path, header: &str, header_name: &str) -> Result<Project, Error> {
     let (head, lines): (ProjectHeader, Vec<ProjectLine>) = parse_doc(header, PROJECT_FORMAT, header_name)?;
     let mut p = Project { name: head.name, next_id: head.next_id, ..Default::default() };
-    let check = |path: &str, what: &str, got: Id, want: Id| {
-        if got == want { Ok(()) } else { Err(format_err(format!("{path}: {what} id {} but the project lists {}", got.0, want.0))) }
-    };
+    let mut listed = vec![];
     for line in lines {
         match line {
             ProjectLine::Param(v) => p.params.push(v),
@@ -614,12 +619,12 @@ fn parse_project(read: Read, dir: &Path, header: &str, header_name: &str) -> Res
             ProjectLine::HarnessType(v) => p.harness_types.push(v),
             ProjectLine::Sheet(r) => {
                 let sheet = parse_sheet(&read_text(read, dir, &r.path)?, &r.path)?;
-                check(&r.path, "sheet", sheet.id, r.id)?;
+                listed.push(Listed { what: "sheet", at: p.sheets.len(), path: r.path, own: sheet.id, id: r.id });
                 p.sheets.push(sheet.into());
             }
             ProjectLine::Board(r) => {
                 let board = parse_board(&read_text(read, dir, &r.path)?, &r.path)?;
-                check(&r.path, "board", board.id, r.id)?;
+                listed.push(Listed { what: "board", at: p.boards.len(), path: r.path, own: board.id, id: r.id });
                 p.boards.push(board.into());
             }
             ProjectLine::Model(m) => {
@@ -635,9 +640,95 @@ fn parse_project(read: Read, dir: &Path, header: &str, header_name: &str) -> Res
             }
         }
     }
+    own_ids(&mut p, &listed)?;
+    own_item_ids(&mut p);
     // A merge of two branches can bring in ids past the header's count: never reuse them.
     p.next_id = p.next_id.max(max_id(&p) + 1);
     Ok(p)
+}
+
+/// A document as the `.ccprj` lists it.
+struct Listed {
+    what: &'static str,
+    /// Its place in the project's sheets or boards.
+    at: usize,
+    path: String,
+    /// The Id in the document itself, and the one the project gives it.
+    own: Id,
+    id: Id,
+}
+
+/// Give every document an Id of its own. Two branches that each add one hand out the same Id:
+/// merging the `.ccprj` gives the second a new one there, which its own file cannot know yet, and
+/// a merge by hand may leave both with the same. Any other difference between a document and the
+/// project is a file that is not the one the project means, and is refused.
+fn own_ids(p: &mut Project, listed: &[Listed]) -> Result<(), Error> {
+    let mut seen = BTreeSet::new();
+    let mut next = p.next_id.max(max_id(p) + 1).max(listed.iter().map(|l| l.id.0 + 1).max().unwrap_or(0));
+    for l in listed {
+        let twin = || listed.iter().any(|o| o.path != l.path && o.own == l.own && o.id == l.own);
+        if l.own != l.id && !twin() {
+            return Err(format_err(format!("{}: {} id {} but the project lists {}", l.path, l.what, l.own.0, l.id.0)));
+        }
+        let id = if seen.insert(l.id) { l.id } else { next += 1; Id(next - 1) };
+        if id != l.own {
+            match l.what {
+                "sheet" => p.sheets[l.at].id = id,
+                _ => p.boards[l.at].id = id,
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Give every schematic item an Id of its own. Two branches that draw on different sheets hand out
+/// the same Ids, and the sheets merge as separate files. Board parts and variant entries that name
+/// such an Id could mean either part: they go back to the name, which is looked up on opening
+/// (`coppercraft_connect::variants::load`).
+fn own_item_ids(p: &mut Project) {
+    let mut seen = HashSet::new();
+    let twice: BTreeSet<u64> = p.sheets.iter().flat_map(|s| s.items.iter()).filter(|i| !seen.insert(i.id)).map(|i| i.id.0).collect();
+    if twice.is_empty() {
+        return;
+    }
+    let shared = |id: u64| twice.contains(&id);
+    let mut next = p.next_id.max(max_id(p) + 1);
+    seen.clear();
+    for k in 0..p.sheets.len() {
+        if !p.sheets[k].items.iter().any(|i| shared(i.id.0)) {
+            continue;
+        }
+        for i in p.sheets[k].items.iter_mut().filter(|i| shared(i.id.0)) {
+            if !seen.insert(i.id) {
+                i.id = Id(next);
+                next += 1;
+            }
+        }
+    }
+    for b in 0..p.boards.len() {
+        for c in 0..p.boards[b].components.len() {
+            let part = &p.boards[b].components[c];
+            let (key, link) = (key_names(&part.part, shared), part.unique_id.strip_prefix("channel:").is_some_and(|l| key_names(l, shared)));
+            if key || link {
+                let part = &mut p.boards[b].components[c];
+                part.part.clear();
+                if link {
+                    part.unique_id.clear();
+                }
+            }
+        }
+    }
+    p.variants.iter_mut().for_each(|v| v.by_name(shared));
+}
+
+/// A board from the text of its `.ccpcb`, for tools that work on one file (a merge driver).
+pub fn read_board(text: &str) -> Result<pcb::Board, Error> {
+    parse_board(text, "the board")
+}
+
+/// The text of a board's `.ccpcb`.
+pub fn write_board(board: &pcb::Board) -> Result<String, Error> {
+    board_text(board)
 }
 
 /// A sheet or board text rewritten in canonical order (as a save would write it), for tools
@@ -651,10 +742,11 @@ pub fn canonical(text: &str) -> Result<String, Error> {
     }
 }
 
-/// The largest Id in a lone document, so a project opened from one hands out fresh ids.
+/// The largest Id in use, so a project opened from one hands out fresh ids.
 fn max_id(p: &Project) -> u64 {
     let sch = p.sheets.iter().flat_map(|s| std::iter::once(s.id).chain(s.items.iter().map(|i| i.id)));
-    let pcb = p.boards.iter().flat_map(|b| std::iter::once(b.id).chain(b.components.iter().map(|c| c.id)).chain(b.items.iter().map(|i| i.id)));
+    let pcb = p.boards.iter().flat_map(|b| std::iter::once(b.id).chain(b.components.iter().map(|c| c.id)).chain(b.items.iter().chain(&b.shelved).map(|i| i.id))
+        .chain(b.arrays.iter().map(|a| a.id)).chain(b.unions.iter().map(|u| u.id)).chain(b.tables.iter().map(|t| t.id)));
     sch.chain(pcb).chain(p.models.iter().map(|m| m.id)).map(|i| i.0).max().unwrap_or(0)
 }
 

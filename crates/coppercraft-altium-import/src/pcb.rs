@@ -210,8 +210,11 @@ fn region_polygon(r: &ap::Region) -> Polygon {
 }
 
 /// The import revision boards are stamped with: 2 reads the whole stack (mask, plies, types), and
-/// rules and stack are written back; 3 reads a slot along its pad's Y as the pad turned a quarter.
-pub(crate) const BOARD_REV: u32 = 3;
+/// rules and stack are written back; 3 reads a slot along its pad's Y as the pad turned a quarter;
+/// 4 reads component classes.
+pub(crate) const BOARD_REV: u32 = 4;
+/// The [`BOARD_REV`] from which slotted holes that run across their pads are read turned.
+pub(crate) const SLOT_REV: u32 = 3;
 /// The first revision that read the whole stack.
 pub(crate) const STACK_REV: u32 = 2;
 
@@ -393,11 +396,13 @@ pub fn board(project: &mut Project, d: &PcbDoc, file: &str, warnings: &mut Vec<S
         warnings.push(format!("{file}: the board has no outline"));
     }
     b.nets = d.nets().iter().map(|n| Net { name: n.get("NAME").unwrap_or_default() }).collect();
-    for c in d.classes() {
-        // Superclasses (All Nets) are Altium's own, not a class of the design.
-        if c.get_i64("KIND") == Some(0) && c.get_bool("SUPERCLASS") != Some(true) {
-            let nets = c.pairs().into_iter().filter(|(k, _)| k.strip_prefix('M').is_some_and(|r| !r.is_empty() && r.bytes().all(|c| c.is_ascii_digit()))).map(|(_, v)| v).collect();
-            b.classes.push(NetClass { name: c.get("NAME").unwrap_or_default(), nets });
+    for c in d.classes().iter().filter(|c| c.get_bool("SUPERCLASS") != Some(true)) {
+        // Superclasses (All Nets, All Components) are Altium's own, not classes of the design.
+        let members = || c.pairs().into_iter().filter(|(k, _)| k.strip_prefix('M').is_some_and(|r| !r.is_empty() && r.bytes().all(|c| c.is_ascii_digit()))).map(|(k, v)| c.get(&k).unwrap_or(v)).collect();
+        match c.get_i64("KIND") {
+            Some(0) => b.classes.push(NetClass { name: c.get("NAME").unwrap_or_default(), nets: members() }),
+            Some(1) => b.component_classes.push(ComponentClass { name: c.get("NAME").unwrap_or_default(), components: members() }),
+            _ => {}
         }
     }
     b.pairs = d

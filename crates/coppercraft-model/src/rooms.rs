@@ -41,8 +41,9 @@ fn outward(nm: i64, low_side: bool) -> i64 {
 }
 
 /// Add a room as a RoomDefinition rule that keeps its parts inside. Its scope is the component
-/// class named after it, as Altium's is. A board keeps no component classes, so until the scope
-/// names parts ([`scope_of`]) the room holds none and DRC says so. The error says what to change.
+/// class named after it, as Altium's is. Until the board has that class
+/// ([`Board::component_classes`]) or the scope names parts ([`scope_of`]) the room holds none
+/// and DRC says so. The error says what to change.
 pub fn add(b: &mut Board, name: &str, bottom: bool, corners: &[Point]) -> Result<(), String> {
     // Rule names are unique on a board, whatever the kind.
     match b.rules.iter().find(|r| r.name() == name).map(Rule::kind) {
