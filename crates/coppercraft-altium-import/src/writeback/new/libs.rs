@@ -1,0 +1,510 @@
+//! Parts as an Altium library pair: a SchLib with one symbol per part and a PcbLib with one
+//! footprint per footprint name. Symbols go through the sheet writer and footprints through the
+//! board writer, as a from-scratch SchDoc and PcbDoc would, and are then cut into the library
+//! layout that `library::harvest` reads back: each symbol a storage whose `Data` holds the
+//! component record and its children (no OwnerIndex on direct children, pins as binary records),
+//! each footprint a storage whose `Data` holds its name and its primitives with no component.
+
+use super::{BTreeMap, BTreeSet, Component, Frame, LabelRoom, PinType, Placement, R, Report, SHEET_FRAME, T, W, board_doc, quarter};
+use crate::Error;
+use coppercraft_altium::ole::{Compound, Stream};
+use coppercraft_altium::pcb::record::Record as _;
+use coppercraft_altium::pcb::{PcbDoc, Primitive, PropRecord};
+use coppercraft_altium::sch::{FLAG_BINARY, Record, RecordStream};
+use coppercraft_model::geom::Point;
+use coppercraft_model::sch::Symbol;
+use coppercraft_model::{Id, Param};
+use coppercraft_parts::Part;
+use std::path::Path;
+
+impl W {
+    /// The pins and graphics of one part (`unit`) of component record `me`.
+    pub(super) fn unit(&mut self, me: usize, symbol: &Symbol, unit: u32, f: &Frame) {
+        for p in &symbol.pins {
+            let electrical = [PinType::Input, PinType::Io, PinType::Output, PinType::OpenCollector, PinType::Passive, PinType::HiZ, PinType::OpenEmitter, PinType::Power].iter().position(|&t| t == if p.electrical == PinType::PowerOutput { PinType::Power } else { p.electrical }).unwrap_or(4); // Altium has no Power Output
+            let conglom = quarter(f.angle(p.angle)) | if p.hidden { 4 } else { 0 } | if p.hide_name { 0 } else { 8 } | if p.hide_number { 0 } else { 16 };
+            let part = if p.part == 0 { unit } else { p.part };
+            let mut r = R::new(T::Pin).owner(Some((me, part))).int("ELECTRICAL", electrical as i64).s("PINCONGLOMERATE", conglom).c("PINLENGTH", p.length).at(f.p(p.at)).text("NAME", &p.name).text("DESIGNATOR", &p.number);
+            for (size, conglom, id) in [(p.number_size, "PINDESIGNATOR_POSITIONCONGLOMERATE", "DESIGNATOR_CUSTOMFONTID"), (p.name_size, "PINNAME_POSITIONCONGLOMERATE", "NAME_CUSTOMFONTID")] {
+                if size > 0 {
+                    let font = self.font_in(size, &coppercraft_model::pcb::TextFont::Stroke);
+                    r = r.int(conglom, 16).int(id, font);
+                }
+            }
+            self.push(r.done());
+        }
+        for s in &symbol.shapes {
+            self.shape(s, f, Some((me, unit)));
+        }
+    }
+}
+
+/// Write `parts` as `<name>.SchLib` and `<name>.PcbLib` into `dir`. Both files are rendered and
+/// checked first, then staged beside their destinations and renamed into place together, so a
+/// refused or failed export leaves any existing library as it was.
+pub fn export_library(parts: &[Part], name: &str, dir: &Path) -> Result<Report, Error> {
+    let (files, report) = render_library(parts, name)?;
+    std::fs::create_dir_all(dir).map_err(super::super::io(dir))?;
+    for (rel, _) in &files {
+        let to = dir.join(rel);
+        match std::fs::symlink_metadata(&to) {
+            Ok(m) if m.is_dir() => return Err(Error::Read { path: to.display().to_string(), msg: "a folder is in the way; move it or pick another `dir` or `name`".into() }),
+            Ok(m) if m.file_type().is_symlink() => return Err(Error::Read { path: to.display().to_string(), msg: "it is a symbolic link; delete the link or pick another `dir` or `name`".into() }),
+            _ => {}
+        }
+    }
+    let mut staged = vec![];
+    for (rel, bytes) in &files {
+        let tmp = dir.join(format!(".{rel}.tmp"));
+        if let Err(e) = std::fs::write(&tmp, bytes) {
+            staged.iter().for_each(|t: &std::path::PathBuf| drop(std::fs::remove_file(t)));
+            let _ = std::fs::remove_file(&tmp);
+            return Err(super::super::io(&tmp)(e));
+        }
+        staged.push(tmp);
+    }
+    for ((rel, _), tmp) in files.iter().zip(&staged) {
+        let to = dir.join(rel);
+        if let Err(e) = std::fs::rename(tmp, &to) {
+            staged.iter().for_each(|t| drop(std::fs::remove_file(t)));
+            return Err(super::super::io(&to)(e));
+        }
+    }
+    Ok(report)
+}
+
+/// A SchLib pin is a binary record that holds ASCII only, so a name or number outside it would
+/// come back as `?`. Refuse it by name rather than write it wrong.
+fn check_pin_text(parts: &[Part]) -> Result<(), Error> {
+    for p in parts {
+        for u in 1..=p.unit_count() {
+            for pin in &p.unit(u).pins {
+                for (what, text) in [("name", &pin.name), ("number", &pin.number)] {
+                    if !text.is_ascii() {
+                        return Err(Error::Read { path: p.id.clone(), msg: format!("pin {} has the {what} `{text}`, which a SchLib cannot hold (its pin records are ASCII only); rename it with plain letters before exporting", pin.number) });
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The SchLib and PcbLib bytes for `parts`, named `<name>.SchLib` and `<name>.PcbLib`.
+pub fn render_library(parts: &[Part], name: &str) -> Result<(Vec<(String, Vec<u8>)>, Report), Error> {
+    let mut report = Report::default();
+    check_pin_text(parts)?;
+    let base = super::safe(name, "Library");
+    let (sch, pcb) = (format!("{base}.SchLib"), format!("{base}.PcbLib"));
+    let s = schlib(parts, &sch, &mut report).map_err(|e| Error::Read { path: sch.clone(), msg: e.to_string() })?;
+    let p = pcblib(parts, &pcb, &mut report).map_err(|msg| Error::Read { path: pcb.clone(), msg })?;
+    report.files = vec![sch.clone(), pcb.clone()];
+    Ok((vec![(sch, s), (pcb, p)], report))
+}
+
+/// Storage names as Altium makes them: at most 31 characters, `/ \ : !` as `_`, a counter on
+/// the end when two collide (or one is a reserved name).
+fn storage_name(name: &str, taken: &mut BTreeSet<String>) -> String {
+    let cut = |s: &str, n: usize| s.chars().take(n).map(|c| if "/\\:!".contains(c) { '_' } else { c }).collect::<String>();
+    let mut s = if name.is_empty() { "_".to_string() } else { cut(name, 31) };
+    let mut k = 1;
+    while taken.contains(&s.to_ascii_uppercase()) || s.ends_with(' ') {
+        let suffix = k.to_string();
+        s = format!("{}{suffix}", cut(name, 31 - suffix.len()));
+        k += 1;
+    }
+    taken.insert(s.to_ascii_uppercase());
+    s
+}
+
+fn stream(path: String, data: Vec<u8>) -> Stream {
+    Stream { path, data }
+}
+
+/// The parameters a library symbol carries: the part's own, then its MPN, maker and datasheet
+/// under the names Altium libraries use (and the importer reads).
+fn symbol_params(p: &Part) -> Vec<Param> {
+    let mut out = p.params.clone();
+    let mut add = |name: &str, value: &str| {
+        if !value.is_empty() && !out.iter().any(|q| q.name.eq_ignore_ascii_case(name)) {
+            out.push(Param { name: name.into(), value: value.into() });
+        }
+    };
+    add("Manufacturer", &p.manufacturer);
+    add("Manufacturer Part Number", &p.mpn);
+    add("Datasheet", &p.datasheet);
+    out
+}
+
+/// A text pin record as the binary pin a SchLib holds (the layout `library::binary_pin` reads),
+/// or `None` when a coordinate is off the 10 mil grid the binary form stores.
+fn binary_pin(r: &Record) -> Option<Record> {
+    if ["PINLENGTH_FRAC", "LOCATION.X_FRAC", "LOCATION.Y_FRAC"].iter().any(|k| r.get_i64(k).unwrap_or(0) != 0) {
+        return None;
+    }
+    let int = |k: &str| r.get_i64(k).unwrap_or(0);
+    let i16_of = |k: &str| i16::try_from(int(k)).ok();
+    let pascal = |out: &mut Vec<u8>, b: &[u8]| {
+        let b = &b[..b.len().min(255)];
+        out.push(b.len() as u8);
+        out.extend_from_slice(b);
+    };
+    let mut d = 2i32.to_le_bytes().to_vec();
+    d.push(0);
+    d.extend((int("OWNERPARTID") as i16).to_le_bytes());
+    d.push(0); // display mode
+    d.extend([0, 0, 0, 0]); // symbol decorations
+    pascal(&mut d, b""); // description
+    d.push(1); // formal type
+    d.push(int("ELECTRICAL") as u8);
+    d.push(int("PINCONGLOMERATE") as u8);
+    for k in ["PINLENGTH", "LOCATION.X", "LOCATION.Y"] {
+        d.extend(i16_of(k)?.to_le_bytes());
+    }
+    d.extend(0i32.to_le_bytes()); // colour
+    pascal(&mut d, r.get("NAME").unwrap_or_default());
+    pascal(&mut d, r.get("DESIGNATOR").unwrap_or_default());
+    pascal(&mut d, b""); // swap id
+    pascal(&mut d, b"|&|"); // part and pin swap ids
+    Some(Record::from_payload(FLAG_BINARY, d))
+}
+
+fn schlib(parts: &[Part], file: &str, report: &mut Report) -> coppercraft_altium::Result<Vec<u8>> {
+    let mut w = W { recs: vec![], fonts: vec![(10, "Times New Roman".into(), false, false)], ids: BTreeSet::new(), skipped: BTreeMap::new(), links: BTreeMap::new(), pictures: vec![], named: BTreeMap::new() };
+    let room = LabelRoom::new(&Default::default());
+    let mut c = Compound::default();
+    let mut taken: BTreeSet<String> = ["FILEHEADER", "SECTIONKEYS", "STORAGE"].map(String::from).into();
+    let (mut keys, mut off_grid, mut weight, mut sized, mut power_out) = (vec![], 0, 0, 0, 0);
+    let mut head: Vec<(String, Vec<u8>)> = vec![];
+    for (i, p) in parts.iter().enumerate() {
+        // A stand-in header record at 0 so the component is object 0, as in a SchLib stream.
+        w.recs = vec![R(vec![]).done()];
+        let units = p.unit_count();
+        let comp = Component {
+            designator: format!("{}?", if p.prefix.is_empty() { "U" } else { &p.prefix }),
+            part: 1,
+            part_count: units,
+            placement: Placement::default(),
+            symbol: p.unit(1),
+            lib_ref: p.id.clone(),
+            description: p.description.clone(),
+            params: symbol_params(p),
+            footprints: if p.symbol_only() { vec![] } else { vec![p.footprint.name.clone()] },
+            unique_id: String::new(),
+            shown: None,
+            attrs: Default::default(),
+        };
+        w.component(&comp, &room, &format!("{file}/{}", p.id));
+        for u in 2..=units {
+            w.unit(0, &p.unit(u), u, &SHEET_FRAME);
+        }
+        for pin in (1..=units).flat_map(|u| p.unit(u).pins) {
+            sized += usize::from(pin.number_size > 0 || pin.name_size > 0);
+            power_out += usize::from(pin.electrical == PinType::PowerOutput);
+        }
+        let mut recs: Vec<Record> = w.recs.drain(1..).collect();
+        for r in recs.iter_mut().skip(1) {
+            if r.owner_index() == Some(0) {
+                r.remove("OWNERINDEX");
+            }
+            if r.kind() == Some(T::Pin) {
+                match binary_pin(r) {
+                    Some(b) => *r = b,
+                    None => off_grid += 1,
+                }
+            }
+        }
+        weight += recs.len();
+        let storage = storage_name(&p.id, &mut taken);
+        if storage != p.id {
+            keys.push((p.id.clone(), storage.clone()));
+        }
+        c.storages.push(format!("/{storage}"));
+        c.streams.push(stream(format!("/{storage}/Data"), RecordStream { records: recs, trailing: vec![] }.encode()?));
+        head.push((format!("LIBREF{i}"), p.id.as_bytes().to_vec()));
+        if !p.description.is_empty() {
+            head.push((format!("COMPDESCR{i}"), p.description.as_bytes().to_vec()));
+        }
+        head.push((format!("PARTCOUNT{i}"), (units + 1).to_string().into_bytes()));
+    }
+    for (n, what) in [
+        (off_grid, "pins off the 10 mil grid were written as text records, which Altium may not read in a library"),
+        (sized, "pins lose the text size set for their name or number (a library pin record has no place for it)"),
+        (power_out, "power output pins are written as power pins (Altium has no power output type)"),
+    ] {
+        if n > 0 {
+            report.warnings.push(format!("{file}: {n} {what}"));
+        }
+    }
+    for (what, n) in std::mem::take(&mut w.skipped) {
+        report.warnings.push(format!("{file}: {n} {what} not written (Altium files from scratch do not carry these yet)"));
+    }
+    let mut h = R(vec![("HEADER".into(), b"Protel for Windows - Schematic Library Editor Binary File Version 5.0".to_vec())])
+        .s("WEIGHT", weight + 1)
+        .s("MINORVERSION", 9)
+        .s("UNIQUEID", super::letters(file, 0))
+        .s("FONTIDCOUNT", w.fonts.len());
+    for (i, (pts, name, bold, italic)) in w.fonts.iter().enumerate() {
+        h = h.s(&format!("SIZE{}", i + 1), pts).s(&format!("FONTNAME{}", i + 1), name).flag(&format!("BOLD{}", i + 1), *bold).flag(&format!("ITALIC{}", i + 1), *italic);
+    }
+    let mut h = h
+        .s("USEMBCS", "T")
+        .s("ISBOC", "T")
+        .s("SHEETSTYLE", 9)
+        .s("BORDERON", "T")
+        .s("SHEETNUMBERSPACESIZE", 12)
+        .s("AREACOLOR", 16_317_695)
+        .s("SNAPGRIDON", "T")
+        .s("SNAPGRIDSIZE", 10)
+        .s("VISIBLEGRIDON", "T")
+        .s("VISIBLEGRIDSIZE", 10)
+        .s("CUSTOMX", 18_000)
+        .s("CUSTOMY", 18_000)
+        .s("USECUSTOMSHEET", "T")
+        .s("REFERENCEZONESON", "T")
+        .s("DISPLAY_UNIT", 0)
+        .s("COMPCOUNT", parts.len());
+    h.0.extend(head);
+    let header = RecordStream { records: vec![h.done()], trailing: vec![] };
+    c.streams.insert(0, stream("/FileHeader".into(), header.encode()?));
+    if !keys.is_empty() {
+        let mut k = R(vec![]).s("KEYCOUNT", keys.len());
+        for (i, (name, storage)) in keys.iter().enumerate() {
+            k = k.s(&format!("LIBREF{i}"), name).s(&format!("SECTIONKEY{i}"), storage);
+        }
+        c.streams.insert(1, stream("/SectionKeys".into(), RecordStream { records: vec![k.done()], trailing: vec![] }.encode()?));
+    }
+    let storage = RecordStream { records: vec![R(vec![("HEADER".into(), b"Icon storage".to_vec())]).done()], trailing: vec![] };
+    c.streams.push(stream("/Storage".into(), storage.encode()?));
+    c.to_bytes()
+}
+
+/// `u32 (n + 1)`, `u8 n`, then the bytes: Altium's string block.
+fn string_block(out: &mut Vec<u8>, s: &str) {
+    let b = &s.as_bytes()[..s.len().min(255)];
+    out.extend((b.len() as u32 + 1).to_le_bytes());
+    out.push(b.len() as u8);
+    out.extend_from_slice(b);
+}
+
+/// Texts6 byte 40 marks a comment string and 41 a designator: the component's own labels, which a
+/// library footprint does not hold.
+fn label(t: &coppercraft_altium::pcb::Text) -> bool {
+    let m = t.main();
+    m.get(40).is_some_and(|&b| b != 0) || m.get(41).is_some_and(|&b| b != 0)
+}
+
+/// The primitives of `list` that belong to component `own` and pass `keep`, with no component,
+/// onto `data`.
+fn cut<P: Primitive + coppercraft_altium::pcb::record::Record + Clone>(list: &[P], own: Option<u16>, keep: impl Fn(&P) -> bool, data: &mut Vec<u8>, count: &mut u32) {
+    for x in list.iter().filter(|x| x.component() == own && keep(x)) {
+        let mut x = x.clone();
+        x.set_component(None);
+        data.extend_from_slice(x.raw());
+        *count += 1;
+    }
+}
+
+fn pcblib(parts: &[Part], file: &str, report: &mut Report) -> Result<Vec<u8>, String> {
+    // One footprint per name, the first part's copy.
+    let mut fps: Vec<coppercraft_model::pcb::Footprint> = vec![];
+    let mut owners: Vec<&str> = vec![];
+    for p in parts.iter().filter(|p| !p.symbol_only()) {
+        match fps.iter().position(|f| f.name == p.footprint.name) {
+            None => {
+                fps.push(p.footprint.clone());
+                owners.push(&p.id);
+            }
+            Some(i) if fps[i] != p.footprint => {
+                return Err(format!("{} and {} both use a footprint called `{}` but draw it differently; rename one footprint (or export them separately) so no symbol points at the wrong pads", owners[i], p.id, p.footprint.name));
+            }
+            Some(_) => {}
+        }
+    }
+    // Every footprint at the origin of one board, written as any board is, then cut apart.
+    let mut dropped = parts.iter().filter(|p| !p.model3d.is_empty()).count();
+    let mut b = coppercraft_model::pcb::Board { name: "Library".into(), ..Default::default() };
+    for (i, f) in fps.iter().enumerate() {
+        let mut f = f.clone();
+        for body in &mut f.bodies {
+            dropped += usize::from(body.model.take().is_some());
+        }
+        b.components.push(coppercraft_model::pcb::Component {
+            id: Id(i as u64 + 1),
+            origin: None,
+            designator: format!("U{}", i + 1),
+            placement: coppercraft_model::geom::BoardPlacement { at: Point::ZERO, rotation: 0.0, mirror: false },
+            footprint: f,
+            params: vec![],
+            unique_id: String::new(),
+            locked: false,
+            part: String::new(),
+        }.into());
+    }
+    if dropped > 0 {
+        report.warnings.push(format!("{file}: {dropped} 3D models were left out (body outlines and heights are kept)"));
+    }
+    let doc = PcbDoc::from_bytes(&board_doc(&b, &[], file, &BTreeMap::new(), report)?).map_err(|e| e.to_string())?;
+    let mut c = Compound::default();
+    let mut taken: BTreeSet<String> = ["FILEHEADER", "SECTIONKEYS", "LIBRARY", "FILEVERSIONINFO"].map(String::from).into();
+    let (mut keys, mut names) = (vec![], vec![]);
+    for (i, f) in fps.iter().enumerate() {
+        let mut data = vec![];
+        string_block(&mut data, &f.name);
+        let mut count = 0;
+        let own = Some(i as u16);
+        cut(doc.arcs(), own, |_| true, &mut data, &mut count);
+        cut(doc.pads(), own, |_| true, &mut data, &mut count);
+        cut(doc.vias(), own, |_| true, &mut data, &mut count);
+        cut(doc.tracks(), own, |_| true, &mut data, &mut count);
+        cut(doc.texts(), own, |t| !label(t), &mut data, &mut count);
+        cut(doc.fills(), own, |_| true, &mut data, &mut count);
+        cut(doc.regions(), own, |_| true, &mut data, &mut count);
+        cut(doc.bodies(), own, |_| true, &mut data, &mut count);
+        // The texts' strings, as `ENCODEDTEXTn` lists of UTF-16 code units.
+        let wide: Vec<(String, String)> = doc
+            .texts()
+            .iter()
+            .filter(|t| t.component() == own && !label(t))
+            .filter_map(|t| t.wide_index().map(|n| (format!("ENCODEDTEXT{n}"), doc.text_string(t).encode_utf16().map(|u| u.to_string()).collect::<Vec<_>>().join(","))))
+            .collect();
+        let height = f.bodies.iter().map(|b| b.standoff + b.height).max().unwrap_or(0);
+        let params = PropRecord::from_pairs(&[
+            ("PATTERN", f.name.clone()),
+            ("HEIGHT", super::super::fmt_mil(coppercraft_altium::pcb::nm_to_units(height))),
+            ("DESCRIPTION", f.description.clone()),
+            ("ITEMGUID", String::new()),
+            ("REVISIONGUID", String::new()),
+        ]);
+        let storage = storage_name(&f.name, &mut taken);
+        if storage != f.name {
+            keys.push((f.name.clone(), storage.clone()));
+        }
+        c.storages.push(format!("/{storage}"));
+        c.streams.push(stream(format!("/{storage}/Header"), count.to_le_bytes().to_vec()));
+        c.streams.push(stream(format!("/{storage}/Data"), data));
+        c.streams.push(stream(format!("/{storage}/Parameters"), params.raw().to_vec()));
+        c.streams.push(stream(format!("/{storage}/WideStrings"), PropRecord::from_pairs(&wide).raw().to_vec()));
+        names.push(f.name.clone());
+    }
+    // FileHeader: u32 27, the Pascal string, the version as an f64 and an eight letter id.
+    let mut fh = 27u32.to_le_bytes().to_vec();
+    fh.push(27);
+    fh.extend(b"PCB 6.0 Binary Library File");
+    fh.extend(5.01f64.to_le_bytes());
+    fh.extend(8u32.to_le_bytes());
+    fh.push(8);
+    fh.extend(super::letters(file, 0).as_bytes());
+    let mut lib = PropRecord::from_pairs(&[("WEIGHT", names.len().to_string())]).raw().to_vec();
+    lib.extend((names.len() as u32).to_le_bytes());
+    for n in &names {
+        string_block(&mut lib, n);
+    }
+    let mut head = vec![stream("/FileHeader".into(), fh)];
+    if !keys.is_empty() {
+        let mut k = (keys.len() as u32).to_le_bytes().to_vec();
+        for (name, storage) in &keys {
+            string_block(&mut k, name);
+            string_block(&mut k, storage);
+        }
+        head.push(stream("/SectionKeys".into(), k));
+    }
+    head.push(stream("/Library/Header".into(), 1u32.to_le_bytes().to_vec()));
+    head.push(stream("/Library/Data".into(), lib));
+    c.storages.insert(0, "/Library".into());
+    c.streams.splice(0..0, head);
+    c.to_bytes().map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn storage_names_are_cut_cleaned_and_kept_apart() {
+        let mut t = BTreeSet::from(["FILEHEADER".to_string()]);
+        assert_eq!(storage_name("SOIC-8/EP", &mut t), "SOIC-8_EP");
+        assert_eq!(storage_name("FileHeader", &mut t), "FileHeader1");
+        let long = "A".repeat(40);
+        assert_eq!(storage_name(&long, &mut t).len(), 31);
+        assert_eq!(storage_name(&long, &mut t), format!("{}1", "A".repeat(30)));
+    }
+
+    fn pads(f: &coppercraft_model::pcb::Footprint) -> Vec<(String, Point, Point)> {
+        let mut v: Vec<_> = f.items.iter().filter_map(|i| if let coppercraft_model::pcb::Kind::Pad(d) = &i.kind { Some((d.name.clone(), d.at, d.size)) } else { None }).collect();
+        v.sort_by(|a, b| a.0.cmp(&b.0));
+        v
+    }
+
+    fn pins(s: &coppercraft_model::sch::Symbol) -> Vec<(String, String, Point, i64, coppercraft_model::sch::PinType)> {
+        let mut v: Vec<_> = s.pins.iter().map(|p| (p.number.clone(), p.name.clone(), p.at, p.length, p.electrical)).collect();
+        v.sort_by(|a, b| a.0.cmp(&b.0));
+        v
+    }
+
+    #[test]
+    fn a_library_comes_back_through_the_importer_with_the_same_pins_and_pads() {
+        use coppercraft_parts::{generate, multi};
+        let mut r = generate::chip("R", "0603").unwrap();
+        r.mpn = "TEST-R".into();
+        r.manufacturer = "Test Maker".into();
+        r.datasheet = "https://example.com/r.pdf".into();
+        let parts = vec![r, generate::pin_header(1, 4), multi::dual_opamp()];
+        let dir = std::env::temp_dir().join(format!("cc-libexport-{}", std::process::id()));
+        let report = export_library(&parts, "Test Lib", &dir).unwrap();
+        assert_eq!(report.files, ["Test Lib.SchLib", "Test Lib.PcbLib"]);
+        let h = crate::library::harvest(&[dir.join("Test Lib.SchLib"), dir.join("Test Lib.PcbLib")], &[]).unwrap();
+        std::fs::remove_dir_all(&dir).ok();
+        assert!(h.skipped.is_empty(), "{:?}", h.skipped);
+        assert_eq!(h.parts.len(), parts.len());
+        for p in &parts {
+            let q = h.parts.iter().find(|q| q.id == p.id).unwrap_or_else(|| panic!("{} came back", p.id));
+            assert_eq!((&q.mpn, &q.manufacturer, &q.datasheet, &q.description), (&p.mpn, &p.manufacturer, &p.datasheet, &p.description), "{}", p.id);
+            assert_eq!(q.unit_count(), p.unit_count(), "{}", p.id);
+            for u in 1..=p.unit_count() {
+                assert_eq!(pins(&q.unit(u)), pins(&p.unit(u)), "{} unit {u}", p.id);
+            }
+            assert_eq!(q.footprint.name, p.footprint.name);
+            let (a, b) = (pads(&q.footprint), pads(&p.footprint));
+            assert_eq!(a.len(), b.len(), "{}", p.id);
+            for (x, y) in a.iter().zip(&b) {
+                let near = |m: Point, n: Point| (m.x - n.x).abs() <= 1000 && (m.y - n.y).abs() <= 1000;
+                assert!(x.0 == y.0 && near(x.1, y.1) && near(x.2, y.2), "{} pad {}", p.id, x.0);
+            }
+        }
+    }
+
+    #[test]
+    fn an_export_that_cannot_be_written_whole_is_refused_and_touches_nothing() {
+        use coppercraft_parts::generate;
+        let dir = std::env::temp_dir().join(format!("cc-libexport-refuse-{}", std::process::id()));
+        std::fs::remove_dir_all(&dir).ok();
+        std::fs::create_dir_all(dir.join("L.PcbLib")).unwrap();
+        std::fs::write(dir.join("L.SchLib"), b"keep me").unwrap();
+        let e = export_library(&[generate::chip("R", "0603").unwrap()], "L", &dir).unwrap_err().to_string();
+        assert!(e.contains("folder is in the way"), "{e}");
+        assert_eq!(std::fs::read(dir.join("L.SchLib")).unwrap(), b"keep me");
+        std::fs::remove_dir_all(&dir).ok();
+
+        // Two parts that share a footprint name but not its pads, and a pin the binary record cannot hold.
+        let a = generate::chip("R", "0603").unwrap();
+        let mut b = generate::chip("C", "0603").unwrap();
+        b.footprint.name = a.footprint.name.clone();
+        b.footprint.items.clear();
+        let e = render_library(&[a.clone(), b], "L").unwrap_err().to_string();
+        assert!(e.contains("draw it differently"), "{e}");
+        let mut c = a;
+        c.symbol.pins[0].name = "ÉN".into();
+        let e = render_library(&[c], "L").unwrap_err().to_string();
+        assert!(e.contains("ASCII only"), "{e}");
+
+        // A symbol with no footprint links none and adds none; a pin text size the record cannot hold is reported.
+        let mut only = generate::chip("R", "0603").unwrap();
+        only.id = "SYMBOL-ONLY".into();
+        only.footprint = Default::default();
+        only.symbol.pins[0].name_size = 2_540_000;
+        let (files, report) = render_library(&[only], "L").unwrap();
+        assert!(report.warnings.iter().any(|w| w.contains("1 pins lose the text size")), "{:?}", report.warnings);
+        assert_eq!(coppercraft_altium::pcb::PcbLib::from_compound(Compound::from_bytes(&files[1].1).unwrap()).footprints().len(), 0);
+    }
+}

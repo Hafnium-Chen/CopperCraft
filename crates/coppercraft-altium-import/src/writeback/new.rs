@@ -750,24 +750,7 @@ impl W {
             .text("DESIGNITEMID", &c.lib_ref)
             .s("UNIQUEID", uid);
         self.push(r.done());
-        let own = Some((me, c.part.max(1)));
-        for p in &c.symbol.pins {
-            let electrical = [PinType::Input, PinType::Io, PinType::Output, PinType::OpenCollector, PinType::Passive, PinType::HiZ, PinType::OpenEmitter, PinType::Power].iter().position(|&t| t == if p.electrical == PinType::PowerOutput { PinType::Power } else { p.electrical }).unwrap_or(4); // Altium has no Power Output
-            let conglom = quarter(f.angle(p.angle)) | if p.hidden { 4 } else { 0 } | if p.hide_name { 0 } else { 8 } | if p.hide_number { 0 } else { 16 };
-            let part = if p.part == 0 { c.part.max(1) } else { p.part };
-            let r = R::new(T::Pin).owner(Some((me, part))).int("ELECTRICAL", electrical as i64).s("PINCONGLOMERATE", conglom).c("PINLENGTH", p.length).at(f.p(p.at)).text("NAME", &p.name).text("DESIGNATOR", &p.number);
-            let mut r = r;
-            for (size, conglom, id) in [(p.number_size, "PINDESIGNATOR_POSITIONCONGLOMERATE", "DESIGNATOR_CUSTOMFONTID"), (p.name_size, "PINNAME_POSITIONCONGLOMERATE", "NAME_CUSTOMFONTID")] {
-                if size > 0 {
-                    let font = self.font_in(size, &coppercraft_model::pcb::TextFont::Stroke);
-                    r = r.int(conglom, 16).int(id, font);
-                }
-            }
-            self.push(r.done());
-        }
-        for s in &c.symbol.shapes {
-            self.shape(s, &f, own);
-        }
+        self.unit(me, &c.symbol, c.part.max(1), &f);
         // Designator and parameters: exactly the shown ones visible, as the importer reads them;
         // with no list, Coppercraft's automatic places (designator above, comment below). The
         // comment drawn there is the Comment parameter, else the Value.
@@ -994,6 +977,9 @@ fn sheet_doc(sheet: &Sheet, images: &BTreeMap<String, Vec<u8>>, file: &str, rena
     c.streams.push(coppercraft_altium::ole::Stream { path: "/Storage".into(), data: storage });
     c.to_bytes()
 }
+
+mod libs;
+pub use libs::{export_library, render_library};
 
 fn kind_name(k: &Kind) -> &'static str {
     match k {
