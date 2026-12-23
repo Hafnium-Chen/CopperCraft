@@ -376,7 +376,7 @@ fn every_edit_that_changes_a_fill_refills_it() {
     let id = next_id(&b);
     // On GND inside the GND pours, so it has thermal reliefs.
     let footprint = Footprint { name: "F".into(), description: String::new(), items: vec![Item { id: Id(1), origin: None, net: Some(NetId(0)), kind: through(NetId(0)) }], bodies: vec![] };
-    b.components.push(Component { id, origin: None, designator: "J1".into(), placement: BoardPlacement { at: pt(mm(9.0), mm(20.0)), rotation: 0.0, mirror: false }, footprint, params: vec![], unique_id: "u".into(), locked: false }.into());
+    b.components.push(Component { id, origin: None, designator: "J1".into(), placement: BoardPlacement { at: pt(mm(9.0), mm(20.0)), rotation: 0.0, mirror: false }, footprint, params: vec![], unique_id: "u".into(), part: String::new(), locked: false }.into());
     b.classes = vec![NetClass { name: "Power".into(), nets: vec!["VIN".into()] }];
     let mut r = Rule::new(RuleKind::PolygonConnect, "Power joins directly", 1);
     r.set_scope1("InNetClass('Power')");
