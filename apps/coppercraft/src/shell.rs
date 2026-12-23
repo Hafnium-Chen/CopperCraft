@@ -1066,6 +1066,7 @@ impl Shell {
                     if let Some((_, ids)) = self.pn.sch_mask.as_ref().filter(|(s, _)| *s == doc.index) {
                         view::sheet_mask(&p, &xf, &self.sheet_cache, sheet, ids);
                     }
+                    view::sheet_glow(&p, &xf, &self.sheet_cache, sheet, &self.nav_lit(doc.index), Color32::from_rgba_unmultiplied(0xFF, 0x9A, 0x00, 110), 3.0);
                 }
             }
             DocKind::Pcb => {
