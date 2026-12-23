@@ -19,6 +19,8 @@ pub(crate) enum Join {
 
 /// Altium's default plane relief: 20 mil from the hole to the air gap.
 const EXPANSION: f64 = 508_000.0;
+/// Altium's plane reliefs have their spokes on the diagonals.
+const SPOKES_AT: f64 = 45.0;
 
 fn join(rule: Option<&Rule>, explicit: Option<PourConnect>, clearance: f64) -> Join {
     if let Some(c) = explicit {
@@ -41,6 +43,16 @@ fn join(rule: Option<&Rule>, explicit: Option<PourConnect>, clearance: f64) -> J
             width: v.conductor_width.map_or(mil(10.0), |l| l.0) as f64,
             spokes: v.entries.map_or(4, |e| e.clamp(0, 255) as u8),
         },
+    }
+}
+
+/// The relief of a hole on an internal plane by its PlaneConnect `rule` and the pour's own
+/// settings, and how far from the hole's edge its air gap starts. None when the hole joins the
+/// plane directly or not at all.
+pub fn plane_relief(overrides: &PourSettings, rule: Option<&Rule>, via: bool) -> Option<(Connect, Coord)> {
+    match join(rule, if via { overrides.vias } else { overrides.pads }, 0.0) {
+        Join::Relief { expansion, gap, width, spokes } => Some((Connect::Relief { spokes, angle: SPOKES_AT, conductor_width: width as Coord, air_gap: gap as Coord }, expansion as Coord)),
+        _ => None,
     }
 }
 
@@ -172,7 +184,7 @@ pub(crate) fn fill(board: &Board, cu: &[&Cu], on: &On, s: &Settings, o: &PourSet
                 c.geo.grown(expansion + gap, tol, &mut outer);
                 c.geo.grown(expansion, tol, &mut inner);
                 // A slot's spokes leave from the centre of its nearer round end, as Altium's do.
-                let bars = crate::spoke_bars(c, 45.0, spokes, expansion + gap, width, |d| match c.geo {
+                let bars = crate::spoke_bars(c, SPOKES_AT, spokes, expansion + gap, width, |d| match c.geo {
                     Geo::Cap(a, b, _) => if (b.x - a.x) as f64 * d.0 + (b.y - a.y) as f64 * d.1 >= 0.0 { b } else { a },
                     _ => c.at,
                 });

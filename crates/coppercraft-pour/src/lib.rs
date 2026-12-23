@@ -7,6 +7,7 @@
 mod flat;
 mod geo;
 mod plane;
+pub use plane::plane_relief;
 
 use coppercraft_geom::{Coord, Point, Polygon, mil, mm};
 use coppercraft_model::{Id, Project};
