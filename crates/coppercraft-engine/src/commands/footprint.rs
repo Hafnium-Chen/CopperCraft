@@ -20,8 +20,8 @@ pub fn all() -> Vec<&'static Command> {
     vec![&FOOTPRINT_LIST, &FOOTPRINT_NEW, &FOOTPRINT_OPEN, &FOOTPRINT_SAVE, &FOOTPRINT_RENAME, &FOOTPRINT_DELETE, &PART_FOOTPRINT_COPY]
 }
 
-pub use coppercraft_engine_core::footprints::{Alone, id_of, is_footprint};
-use coppercraft_engine_core::footprints::{bare, same_file, stand_in};
+pub use coppercraft_engine_core::footprints::{Alone, bare, id_of, is_footprint};
+use coppercraft_engine_core::footprints::{same_file, stand_in};
 
 /// Refuse a command about pins, symbols or part fields on a footprint open on its own.
 pub(super) fn needs_part(id: &str) -> Result<()> {

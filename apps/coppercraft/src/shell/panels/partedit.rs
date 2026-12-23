@@ -276,12 +276,14 @@ impl Shell {
         params
     }
 
-    /// Document tabs for the parts open in the editor: symbol and footprint each.
+    /// Document tabs for the parts open in the editor: symbol and footprint each, and one for a
+    /// footprint open on its own.
     pub(in crate::shell) fn pe_docs(&self) -> Vec<(String, DocKind, usize)> {
         self.session.editing.iter().enumerate().flat_map(|(i, p)| {
+            let alone = coppercraft_engine::commands::footprint::is_footprint(&p.id);
             [(DocKind::Schematic, "Symbol"), (DocKind::Pcb, "Footprint")].into_iter()
-                .filter(move |(kind, _)| !self.closed_part_tabs.iter().any(|(id, k)| id == &p.id && k == kind))
-                .map(move |(kind, suffix)| (format!("{} {suffix}", p.id), kind, PART_DOC + i))
+                .filter(move |(kind, _)| !(alone && *kind == DocKind::Schematic) && !self.closed_part_tabs.iter().any(|(id, k)| id == &p.id && k == kind))
+                .map(move |(kind, suffix)| (format!("{} {suffix}", if alone { &p.footprint.name } else { &p.id }), kind, PART_DOC + i))
         }).collect()
     }
 
@@ -735,7 +737,7 @@ impl Shell {
         } else {
             self.fp_wizard(ui.ctx());
         }
-        self.lib_overlay(ui, rect, &whole, symbol);
+        self.lib_overlay(ui, rect, symbol);
         true
     }
 
