@@ -137,7 +137,7 @@ mod recover;
 mod history;
 mod save_as;
 mod add_existing;
-mod pcb_route;
+pub mod pcb_route;
 mod ipc2581;
 mod step;
 mod fab_outputs;

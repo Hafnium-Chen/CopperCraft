@@ -241,7 +241,7 @@ impl Shell {
 
     /// One stroke typed as text (the dev hook): a resolved command, if any.
     pub(super) fn press_text(&mut self, stroke: &str) -> Option<String> {
-        if self.via_pick_key(stroke) || self.pair_offer_key(stroke) {
+        if self.via_pick_key(stroke) || self.pair_offer_key(stroke) || self.size_pick_key(stroke) {
             return None;
         }
         if self.keys.pending.is_none() && self.tune_key(stroke) {
@@ -301,8 +301,8 @@ impl Shell {
         if ctx.input(|i| i.pointer.any_pressed()) {
             self.keys.pcb_tab_selection = None;
         }
-        // The via net list has the keyboard while it is open.
-        if self.via_pick_keys(ctx) || self.pair_offer_keys(ctx) {
+        // A list at the cursor (via net, pair offer, width or via size) has the keyboard while it is open.
+        if self.via_pick_keys(ctx) || self.pair_offer_keys(ctx) || self.size_pick_keys(ctx) {
             return;
         }
         if let Some(text) = self.keys.to_system.take() {

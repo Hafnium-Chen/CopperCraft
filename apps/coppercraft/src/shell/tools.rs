@@ -85,6 +85,8 @@ pub struct Opts {
     pub search: String,
     /// The route width was typed in, so it no longer follows the Width rule.
     pub width_set: bool,
+    /// Via (diameter, hole) chosen while routing (Shift+V); None follows the Routing Via rule.
+    pub route_via: Option<(Coord, Coord)>,
     /// Routing corner style, an index into boardtools::CORNERS.
     pub corner: u8,
     /// Space while routing: the other leg of each corner comes first.
@@ -128,7 +130,7 @@ pub struct Opts {
 
 impl Default for Opts {
     fn default() -> Self {
-        Self { power_net: "GND".into(), label: "NET1".into(), increment_label: false, label_font: Default::default(), label_justify: Default::default(), wire_width: "Small".into(), wire_color: String::new(), width: "0.25mm".into(), via_diameter: "0.6mm".into(), via_hole: "0.3mm".into(), search: String::new(), width_set: false, corner: 0, route_flip: false, arc_radius: None, bottom: false, mirror: (false, false), corner_radius: "0mm".into(), pour_net: None, text: "TEXT".into(), text_height: "1mm".into(), text_rotation: 0.0, hole: "3.2mm".into(), drag_text: None, focus: false, search_focus: false, paused: false, route_mode: 0 , plain_move: false, shift: false, carry: 0, preview_plain: false, drag_refused: None, boxsel: None, ctrl: false }
+        Self { power_net: "GND".into(), label: "NET1".into(), increment_label: false, label_font: Default::default(), label_justify: Default::default(), wire_width: "Small".into(), wire_color: String::new(), width: "0.25mm".into(), via_diameter: "0.6mm".into(), via_hole: "0.3mm".into(), search: String::new(), width_set: false, route_via: None, corner: 0, route_flip: false, arc_radius: None, bottom: false, mirror: (false, false), corner_radius: "0mm".into(), pour_net: None, text: "TEXT".into(), text_height: "1mm".into(), text_rotation: 0.0, hole: "3.2mm".into(), drag_text: None, focus: false, search_focus: false, paused: false, route_mode: 0 , plain_move: false, shift: false, carry: 0, preview_plain: false, drag_refused: None, boxsel: None, ctrl: false }
     }
 }
 
@@ -595,6 +597,7 @@ impl Shell {
         self.edit_overlay(p, &xf);
         self.via_pick_popup(&resp.ctx, p, &xf);
         self.pair_offer_popup(&resp.ctx, p, &xf);
+        self.size_pick_popup(&resp.ctx, &xf);
         if let (Some(raw), Tool::Route { .. }) = (raw, &self.tool) {
             self.live_move(self.tool_point(raw, tol));
         }
@@ -1014,7 +1017,7 @@ impl Shell {
         }
         if self.tool != Tool::Select {
             ui.strong(self.tool.name());
-            let mut restyle = false;
+            let mut typed_width = false;
             let posture = self.route_posture();
             egui::Grid::new("tool_props").num_columns(2).show(ui, |ui| {
                 match &mut self.tool {
@@ -1070,8 +1073,7 @@ impl Shell {
                     Tool::Route { net, .. } => {
                         ui.label("Width");
                         if ui.text_edit_singleline(&mut self.opts.width).lost_focus() {
-                            self.opts.width_set = true;
-                            restyle = true;
+                            typed_width = true;
                         }
                         ui.end_row();
                         ui.label("Corners");
@@ -1081,7 +1083,10 @@ impl Shell {
                         ui.label(format!("{} (Shift+R)", super::live_route::MODES[self.opts.route_mode as usize].2));
                         ui.end_row();
                         ui.label("Via");
-                        ui.weak("Routing Via rule (* or Ctrl+Shift+wheel)");
+                        ui.weak(match self.opts.route_via {
+                            Some(v) => format!("{} (Shift+V; * drops one)", super::size_pick::via_text(v, self.units_mm)),
+                            None => "Routing Via rule (Shift+V; * drops one)".into(),
+                        });
                         ui.end_row();
                         ui.label("Net");
                         ui.label(net.as_deref().unwrap_or("(from start pad)"));
@@ -1119,8 +1124,8 @@ impl Shell {
                 ui.end_row();
             });
             ui.add_space(8.0);
-            if restyle {
-                self.live_restyle();
+            if typed_width {
+                self.route_width_typed();
             }
             return;
         }

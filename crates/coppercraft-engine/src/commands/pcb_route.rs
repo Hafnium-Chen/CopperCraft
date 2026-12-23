@@ -14,12 +14,27 @@ pub fn all() -> Vec<&'static Command> {
     vec![&PCB_ROUTE, &PCB_ROUTE_INTERACTIVE, &PCB_ROUTE_DIFF_PAIR, &PCB_ROUTE_DIFF_PAIRS_ALL, &PCB_TUNE_LENGTH, &PCB_FANOUT]
 }
 
-/// A stop: a point, a pad (`"R1.2"`), `"via"` / `"via:bottom"` to change layer, or `"flip"`.
+/// A stop: a point, a pad (`"R1.2"`), `"via"` / `"via:bottom"` to change layer, `"flip"`, or a size (see [`size_stop`]).
 #[derive(Deserialize, Clone)]
 #[serde(untagged)]
 enum Stop {
     At(P),
     Name(String),
+}
+
+/// A `"width:0.3mm"` stop sets the track width from there on, `"via_size:0.6mm/0.3mm"` the via
+/// (diameter/hole) of later layer changes. False when `stop` is neither.
+pub fn size_stop(r: &mut InteractiveRoute, stop: &str) -> std::result::Result<bool, String> {
+    let len = |t: &str| super::parse_len(t).filter(|w| *w > 0);
+    if let Some(w) = stop.strip_prefix("width:") {
+        r.set_width(len(w).ok_or_else(|| format!("`{w}` is not a track width (try \"width:0.3mm\")"))?);
+    } else if let Some(v) = stop.strip_prefix("via_size:") {
+        let via = v.split_once('/').and_then(|(d, h)| Some((len(d)?, len(h)?))).filter(|(d, h)| h < d);
+        r.set_via(via.ok_or_else(|| format!("`{v}` is not a via diameter and a smaller hole (try \"via_size:0.6mm/0.3mm\")"))?);
+    } else {
+        return Ok(false);
+    }
+    Ok(true)
 }
 
 fn mm(p: Point) -> String {
@@ -239,7 +254,7 @@ cmd!(PCB_ROUTE, "pcb.route", "Route", "Route a track between two pads (\"R1.2\")
         finish(s, a.board, r)
     });
 
-cmd!(PCB_ROUTE_INTERACTIVE, "pcb.route.interactive", "Interactive Routing", "Route the way a person does with the mouse: start at a pad (\"R1.2\") or a point, then go to each of `to_points` in turn (points, pads, or \"via\" to drop a via and carry on one layer down, \"via:top\" for a given layer). `mode` is walkaround (go around other copper), shove (push other nets' tracks and vias aside), stop (stop short of the first obstacle) or ignore. `corner` is \"45\", \"arc45\" (45 degrees with arcs), \"90\", \"arc90\" or \"any\"; `arc_radius` sizes the arcs (default four track widths). A \"flip\" stop swaps the two legs of each later corner, so the bend sits at the other end (Space while routing). With `partial` the route is kept up to where it got stuck instead of refused.", edits: true,
+cmd!(PCB_ROUTE_INTERACTIVE, "pcb.route.interactive", "Interactive Routing", "Route the way a person does with the mouse: start at a pad (\"R1.2\") or a point, then go to each of `to_points` in turn (points, pads, or \"via\" to drop a via and carry on one layer down, \"via:top\" for a given layer). `mode` is walkaround (go around other copper), shove (push other nets' tracks and vias aside), stop (stop short of the first obstacle) or ignore. `corner` is \"45\", \"arc45\" (45 degrees with arcs), \"90\", \"arc90\" or \"any\"; `arc_radius` sizes the arcs (default four track widths). A \"flip\" stop swaps the two legs of each later corner, so the bend sits at the other end (Space while routing). A \"width:0.3mm\" stop sets the track width from there on and \"via_size:0.6mm/0.3mm\" the diameter and hole of later vias (Shift+W and Shift+V while routing); what came before keeps its size. With `partial` the route is kept up to where it got stuck instead of refused.", edits: true,
     example: json!({"board": 0, "from": "R1.2", "to_points": [["12mm", "8mm"], "via", "D1.2"], "mode": "shove", "corner": "45"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -275,6 +290,7 @@ cmd!(PCB_ROUTE_INTERACTIVE, "pcb.route.interactive", "Interactive Routing", "Rou
                     last = r.proposal();
                     continue;
                 }
+                Stop::Name(n) if size_stop(&mut r, n).map_err(Error::Refused)? => continue,
                 Stop::Name(n) => (n.clone(), check_pad(b, &r, &from, n)?),
             };
             last = r.move_to(at);

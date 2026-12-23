@@ -240,7 +240,8 @@ A project imported by an older version keeps the pin's own name: import it again
    it goes to each point or pad in turn, and `"via"` drops a via and carries on one layer down (`"via:top"` for a
    given layer). `mode` is walkaround, shove, stop or ignore; `corner` is "45", "arc45", "90", "arc90" or "any"
    (`arc_radius` sizes the arcs, default four track widths); a `"flip"` stop swaps the two legs of each later
-   corner so the bend sits at the other end (as Space does while routing);
+   corner so the bend sits at the other end (as Space does while routing); `"width:0.3mm"` sets the track width
+   from there on (to neck down into a fine pad) and `"via_size:0.6mm/0.3mm"` the diameter and hole of later vias;
    `"partial": true` keeps the route up to where it got stuck (see `reached` and `blocked`). Every committed route
    leaves no clearance violations, and corners that are not needed are removed (your `through` and `to_points`
    corners are kept). Keepouts and board cutouts are obstacles; pours are not: a route cuts through a pour and

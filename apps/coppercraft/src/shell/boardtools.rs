@@ -284,6 +284,8 @@ impl Shell {
                 self.live_restyle();
             }
             ("pcb.route.cycle_conflict_mode", _) if board.is_some() => self.cycle_route_mode(),
+            ("pcb.route.choose_width", _) if board.is_some() => self.size_pick_open(false),
+            ("pcb.route.choose_via_size", _) if board.is_some() => self.size_pick_open(true),
             ("place.backspace", Tool::Route { points, .. }) if !points.is_empty() => self.live_back(),
             ("pcb.layer.next_signal", Tool::Route { points, .. }) if !points.is_empty() => self.route_layer_switch(),
             ("pcb.layer.flip", Tool::Route { points, .. }) if !points.is_empty() => self.route_layer_flip(),

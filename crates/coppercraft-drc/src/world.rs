@@ -210,6 +210,19 @@ impl World {
         self.preferred_width(a)
     }
 
+    /// The smallest and largest track width the Width rule allows an object.
+    pub fn width_range(&self, a: &Info) -> (Option<Coord>, Option<Coord>) {
+        let Some(RuleValues::Width(w)) = applicable(&self.rules, &RuleKind::Width, a, None).map(|r| r.values()) else { return (None, None) };
+        (w.limits.min.map(|l| round10(l.0)), w.limits.max.map(|l| round10(l.0)))
+    }
+
+    /// The smallest and largest via (diameter, hole) the RoutingVias rule allows an object.
+    pub fn via_range(&self, a: &Info) -> [(Option<Coord>, Option<Coord>); 2] {
+        let Some(RuleValues::RoutingVias(v)) = applicable(&self.rules, &RuleKind::RoutingVias, a, None).map(|r| r.values()) else { return [(None, None); 2] };
+        let nm = |l: Option<coppercraft_rules::Length>| l.map(|l| round10(l.0));
+        [(nm(v.min_width), nm(v.min_hole)), (nm(v.max_width), nm(v.max_hole))]
+    }
+
     /// The preferred via (diameter, hole) for an object, from its RoutingVias rule.
     pub fn preferred_via(&self, a: &Info) -> Option<(Coord, Coord)> {
         let RuleValues::RoutingVias(v) = applicable(&self.rules, &RuleKind::RoutingVias, a, None)?.values() else { return None };
