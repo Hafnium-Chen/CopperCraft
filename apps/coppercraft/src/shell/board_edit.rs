@@ -314,7 +314,7 @@ impl Shell {
 
     /// The last click of a Draw tool: run its engine command.
     fn draw_place(&mut self, b: usize, kind: Draw, pts: &[Point], layer: pcb::Layer, tol: Coord) {
-        let l = super::areas::layer_arg(layer);
+        let l = self.layer_arg(layer);
         let w = self.be.arc_width.clone();
         let net = if layer.is_copper() { self.be_net_at(pts[0], tol) } else { None };
         let pt2 = |q: Point| json!([q.x, q.y]);
@@ -354,7 +354,7 @@ impl Shell {
                 let mut p = json!({"board": b, "at": [at.x, at.y], "size": [self.be.pad_size, self.be.pad_size], "shape": self.be.pad_shape, "net": net});
                 match hole {
                     Some(h) => p["hole"] = json!(h),
-                    None => p["layer"] = super::areas::layer_arg(if layer.is_copper() { layer } else { pcb::Layer::Copper(0) }),
+                    None => p["layer"] = self.layer_arg(if layer.is_copper() { layer } else { pcb::Layer::Copper(0) }),
                 }
                 self.engine_start("pcb.place.pad", p);
             }
@@ -363,7 +363,7 @@ impl Shell {
             Edit::Arc { centre: Some(c), start: Some(s) } => {
                 let r = s.distance(c).round() as Coord;
                 let net = if layer.is_copper() { self.be_net_at(s, tol) } else { None };
-                let p = json!({"board": b, "layer": super::areas::layer_arg(layer), "centre": [c.x, c.y], "radius": r, "start": angle(c, s), "end": angle(c, at), "width": self.be.arc_width, "net": net});
+                let p = json!({"board": b, "layer": self.layer_arg(layer), "centre": [c.x, c.y], "radius": r, "start": angle(c, s), "end": angle(c, at), "width": self.be.arc_width, "net": net});
                 self.engine_start("pcb.place.arc", p);
                 self.tool = Tool::Edit(Edit::Arc { centre: None, start: None });
             }

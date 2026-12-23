@@ -639,7 +639,7 @@ impl Shell {
         let scope = ["layer", "vias", "all"][step];
         let mut args = json!({"board": board, "item": seed, "scope": scope, "replace": true});
         if let Some(layer) = layer {
-            args["layer"] = super::areas::layer_arg(layer);
+            args["layer"] = self.layer_arg(layer);
         }
         if self.engine("edit.select.physical_connection", args).is_some() {
             self.keys.pcb_tab_selection = Some(PcbTabSelection {

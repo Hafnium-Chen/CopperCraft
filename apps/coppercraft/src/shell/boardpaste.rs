@@ -352,7 +352,7 @@ impl Shell {
                 let b = &self.bpaste;
                 let mut opts = json!({"keep_nets": b.keep_nets, "keep_designators": b.keep_designators});
                 if let (true, Some(l)) = (b.on_layer, self.layers.get(self.active_layer)) {
-                    opts["layer"] = super::areas::layer_arg(l.id);
+                    opts["layer"] = self.layer_arg(l.id);
                 }
                 self.bpaste.special = Some(opts);
                 self.tool = Tool::Paste { clip };
