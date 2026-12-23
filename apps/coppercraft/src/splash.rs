@@ -361,6 +361,8 @@ impl Boot {
         ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(egui::WindowLevel::Normal));
         ctx.send_viewport_cmd(egui::ViewportCommand::Decorations(true));
         ctx.send_viewport_cmd(egui::ViewportCommand::Resizable(true));
+        // On X11 a window that opened with a fixed size keeps that size as its maximum when it becomes resizable.
+        ctx.send_viewport_cmd(egui::ViewportCommand::MaxInnerSize(Vec2::INFINITY));
         ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(vec2(800.0, 500.0)));
         ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(MAIN));
         ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(true));
