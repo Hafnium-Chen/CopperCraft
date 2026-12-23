@@ -45,7 +45,7 @@ impl Shell {
         if v["none"].as_array().is_some_and(|n| !n.is_empty()) {
             self.messages.push(format!("  No footprint: {}; choose one in Tools > Footprint Manager", words(&v["none"])));
         }
-        self.show_panel("view.panel.messages");
+        self.show_panel("view.panel.log");
     }
 
     /// Manufacturer Part Search with the selected part's number filled in. Searching sends that
@@ -54,6 +54,7 @@ impl Shell {
         let picked = self.selected_designators();
         let Some(designator) = picked.first() else {
             self.messages.push("Supplier Links: select a component first, then choose it again to find its supplier number".into());
+            self.show_panel("view.panel.log");
             return;
         };
         let rows = self.session.run("sch.tools.component_management", json!({})).unwrap_or_default();
