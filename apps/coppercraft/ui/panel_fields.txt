@@ -602,7 +602,7 @@
 - Place Sheet Entries Automatically
 - Protect Locked Objects
 - Sheet Entries And Ports Use Harness Color
-- Reset Parts Designators On Paste
++ Reset Parts Designators On Paste
 - Net Color Override
 # Auto Pan Options
 - Style
@@ -685,13 +685,13 @@
 
 [prefs.schematic.break_wire]
 # Cutting Length
-- Snap To Segment
-- Snap Grid Size Multiple
-- Fixed Length
-# Show Cutting Box
-- Show Cutting Box
++ Snap To Segment
++ Snap Grid Size Multiple
++ Fixed Length
+# Show Cutter Box
++ Show Cutter Box
 # Show Extremity Markers
-- Show Extremity Markers
++ Show Extremity Markers
 
 [prefs.schematic.defaults]
 # Units
