@@ -1393,7 +1393,6 @@ impl eframe::App for Shell {
         self.sx_windows(&ctx);
         self.replace_window(&ctx);
         self.fpm_window(&ctx);
-        self.usym_window(&ctx);
         self.view_windows(&ctx);
         self.finish_key_save(&ctx);
     }

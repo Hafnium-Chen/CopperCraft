@@ -1,8 +1,10 @@
 //! Design > Update PCB Document: the Engineering Change Order dialog. It previews what
 //! `pcb.update_from_schematic` would change on a copy of the project, lets the user validate
 //! the list, then executes the real command (undoable as one step). Design > Update Schematics
-//! in Project uses the same dialog the other way, with `sch.update_from_pcb`.
+//! in Project uses the same dialog the other way, with `sch.update_from_pcb`, and so do the
+//! commands that update placed parts from a library (update_symbols.rs).
 
+use super::update_symbols::{self, LibraryUpdate};
 use super::{DocKind, Fit, Shell};
 use coppercraft_engine::Session;
 use coppercraft_model::pcb;
@@ -10,7 +12,7 @@ use egui::RichText;
 use serde_json::json;
 
 /// One line of the change list: action, object, detail.
-type Change = (String, String, String);
+pub(super) type Change = (String, String, String);
 
 #[derive(Default)]
 pub struct Eco {
@@ -18,13 +20,15 @@ pub struct Eco {
     board: usize,
     /// Board to schematic (back annotation) rather than schematic to board.
     back: bool,
-    changes: Vec<Change>,
+    /// Placed parts from their library, not schematic to board or back.
+    pub(super) library: Option<LibraryUpdate>,
+    pub(super) changes: Vec<Change>,
     /// The command's warnings, and the parts it leaves off the board.
     notes: Vec<String>,
     /// Why the update cannot run, in the engine's words.
     error: Option<String>,
     validated: bool,
-    done: bool,
+    pub(super) done: bool,
 }
 
 #[derive(Default)]
@@ -98,7 +102,45 @@ fn component_changes(old: &pcb::Board, new: &pcb::Board) -> Vec<Change> {
 impl Eco {
     /// Whether the Validate and Execute buttons are live.
     fn can_execute(&self) -> bool {
-        self.error.is_none() && !self.changes.is_empty() && !self.done
+        self.error.is_none() && !self.changes.is_empty() && !self.done && self.library.as_ref().is_none_or(LibraryUpdate::ready)
+    }
+
+    /// What to say when the changes have been made.
+    fn done_text(&self) -> &'static str {
+        match (&self.library, self.back) {
+            (Some(_), _) => "Changes executed. One Undo takes them all back.",
+            (None, true) => "Changes executed. The schematic now matches the board.",
+            (None, false) => "Changes executed. New footprints are packed to the right of the board.",
+        }
+    }
+
+    /// The table of changes, with a tick for each part when it updates parts from a library.
+    fn table(&mut self, ui: &mut egui::Ui) {
+        let ticks = self.library.is_some();
+        egui::Grid::new("eco_grid").striped(true).num_columns(5 + usize::from(ticks)).min_col_width(60.0).show(ui, |ui| {
+            for h in ["Enable", "Action", "Affected Object", "Detail", "Check", "Done"].iter().skip(usize::from(!ticks)) {
+                ui.label(RichText::new(*h).strong());
+            }
+            ui.end_row();
+            for (i, (action, object, detail)) in self.changes.iter().enumerate() {
+                if let Some(l) = &mut self.library {
+                    // One tick for a part, on its first line: its changes go together.
+                    if i == 0 || l.of[i] != l.of[i - 1] {
+                        ui.add_enabled(!self.done, egui::Checkbox::without_text(&mut l.targets[l.of[i]].on)).on_hover_text("Untick to leave this part as it is");
+                    } else {
+                        ui.label("");
+                    }
+                }
+                let on = self.library.as_ref().is_none_or(|l| l.targets[l.of[i]].on);
+                for text in [action, object, detail] {
+                    ui.add_enabled(on, egui::Label::new(text));
+                }
+                for ok in [self.validated || self.done, self.done] {
+                    ui.label(if ok && on { RichText::new("OK").color(solidcraft_theme::Tokens::get().form_success) } else { RichText::new("") });
+                }
+                ui.end_row();
+            }
+        });
     }
 }
 
@@ -202,16 +244,26 @@ impl Shell {
             Ok(p) => (p, None),
             Err(e) => (Preview::default(), Some(e)),
         };
-        self.eco = Eco { open: true, board, back, changes, notes, error, validated: false, done: false };
+        self.eco = Eco { open: true, board, back, changes, notes, error, ..Eco::default() };
+    }
+
+    /// The change order for placed parts and their library, from `update_symbols::preview`.
+    pub(super) fn eco_show_library(&mut self, found: Result<(Vec<Change>, Vec<String>, LibraryUpdate), String>) {
+        self.eco = match found {
+            Ok((changes, notes, library)) => Eco { open: true, library: Some(library), changes, notes, ..Eco::default() },
+            Err(e) => Eco { open: true, error: Some(e), ..Eco::default() },
+        };
     }
 
     /// Draw the dialog and act on its buttons.
     pub(super) fn eco_window(&mut self, ctx: &egui::Context) {
+        // Another project was opened behind the list of this one.
+        self.eco.open &= self.eco.library.as_ref().is_none_or(|l| l.project_replacement == self.session.project_replacement());
         if !self.eco.open {
             return;
         }
         let (mut open, mut validate, mut execute, mut close, mut annotate) = (true, false, false, false, false);
-        let e = &self.eco;
+        let e = &mut self.eco;
         super::dialog::window(ctx, "Engineering Change Order", super::dialog::Size::Large).max_size(super::dialog::Size::Large.of(ctx)).id(egui::Id::unique("eco")).open(&mut open).fade_in(false).show(ctx, |ui| {
             // The buttons, the error line and its Annotate button sit in a bottom panel and the
             // table fills the central panel above them. Panels take exactly the space the window
@@ -226,6 +278,11 @@ impl Shell {
                         annotate = ui.button("Annotate").on_hover_text("Number the parts (Tools > Annotate), then refresh this list").clicked();
                     }
                 }
+                let wiring = e.library.as_ref().filter(|_| !e.done).map(|l| l.wiring().join(", ")).unwrap_or_default();
+                if let Some(l) = e.library.as_mut().filter(|_| !wiring.is_empty()) {
+                    ui.colored_label(solidcraft_theme::Tokens::get().error, format!("Pins move, go or swap on {wiring}. Wires stay where they are and may no longer connect."));
+                    ui.checkbox(&mut l.allow, "Change these pins anyway");
+                }
                 ui.separator();
                 ui.horizontal(|ui| {
                     let can = e.can_execute();
@@ -233,32 +290,16 @@ impl Shell {
                     execute = ui.add_enabled(can, egui::Button::new("Execute Changes")).clicked();
                     close = ui.button("Close").clicked();
                     if e.done {
-                        ui.label(if e.back { "Changes executed. The schematic now matches the board." } else { "Changes executed. New footprints are packed to the right of the board." });
+                        ui.label(e.done_text());
                     }
                 });
             });
             egui::CentralPanel::default().show(ui, |ui| {
                 ui.label(RichText::new("Modifications").strong());
                 egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                    egui::Grid::new("eco_grid").striped(true).num_columns(5).min_col_width(60.0).show(ui, |ui| {
-                        for h in ["Action", "Affected Object", "Detail", "Check", "Done"] {
-                            ui.label(RichText::new(h).strong());
-                        }
-                        ui.end_row();
-                        for (action, object, detail) in &e.changes {
-                            ui.label(action);
-                            ui.label(object);
-                            ui.label(detail);
-                            let tick = |ui: &mut egui::Ui, on: bool| {
-                                ui.label(if on { RichText::new("OK").color(solidcraft_theme::Tokens::get().form_success) } else { RichText::new("") })
-                            };
-                            tick(ui, e.validated || e.done);
-                            tick(ui, e.done);
-                            ui.end_row();
-                        }
-                    });
+                    e.table(ui);
                     if e.changes.is_empty() && e.error.is_none() {
-                        ui.label(if e.back { "The schematic already matches the PCB: nothing to change." } else { "The PCB already matches the schematic: nothing to change." });
+                        ui.label(if e.library.is_some() { "The placed parts already match the library: nothing to change." } else if e.back { "The schematic already matches the PCB: nothing to change." } else { "The PCB already matches the schematic: nothing to change." });
                     }
                     if !e.notes.is_empty() {
                         ui.add_space(8.0);
@@ -287,6 +328,16 @@ impl Shell {
     }
 
     pub(super) fn eco_validate(&mut self) {
+        if let Some(old) = self.eco.library.take() {
+            match update_symbols::preview(&mut self.session, &old.job) {
+                Ok((changes, notes, mut library)) => {
+                    library.keep(&old);
+                    self.eco = Eco { open: true, library: Some(library), changes, notes, validated: true, ..Eco::default() };
+                }
+                Err(err) => (self.eco.library, self.eco.error) = (Some(old), Some(err)),
+            }
+            return;
+        }
         let board = self.eco.board;
         match preview(&self.session, board, self.eco.back) {
             Ok(p) => (self.eco.changes, self.eco.notes, self.eco.validated) = (p.changes, p.notes, true),
@@ -299,6 +350,9 @@ impl Shell {
         if !self.eco.can_execute() {
             return;
         }
+        if self.eco.library.is_some() {
+            return self.eco_execute_library();
+        }
         let board = self.eco.board;
         let id = if self.eco.back { "sch.update_from_pcb" } else { "pcb.update_from_schematic" };
         if self.engine(id, json!({"board": board})).is_some() {
@@ -310,6 +364,27 @@ impl Shell {
                 self.active = i;
                 self.docs[i].fit = Some(Fit::Objects);
             }
+        }
+    }
+
+    /// Execute exactly what the list shows: when the design or the library has moved on since it
+    /// was made, show the new list instead and wait for another Execute Changes.
+    fn eco_execute_library(&mut self) {
+        let shown = self.eco.changes.clone();
+        self.eco_validate();
+        if self.eco.changes != shown {
+            self.eco.notes.insert(0, "The design or the library changed after this list was made, so nothing was executed. This is the new list: check it, then execute it.".into());
+            return;
+        }
+        if !self.eco.can_execute() {
+            return;
+        }
+        if let Some(library) = self.eco.library.take() {
+            self.eco.done = self.usym_execute(&library);
+            if !self.eco.done {
+                self.eco.error = self.messages.last().cloned();
+            }
+            self.eco.library = Some(library);
         }
     }
 }
