@@ -563,9 +563,6 @@ pub struct Board {
     /// Embedded board arrays: this board is a panel of copies of other boards ([`crate::panel`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub arrays: Vec<EmbeddedBoard>,
-    /// Placement rooms (Place > Room): named areas on one side of the board.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub rooms: Vec<Room>,
     /// Unions (Tools > Convert > Create Union): objects that are selected and moved together.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unions: Vec<Union>,
@@ -626,15 +623,6 @@ pub struct Stripped {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pad: Option<String>,
     pub layers: Vec<Layer>,
-}
-
-/// A placement room: an area, on the top or the bottom side, that parts can be grouped into.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Room {
-    pub id: Id,
-    pub name: String,
-    pub bottom: bool,
-    pub outline: Vec<Point>,
 }
 
 /// Altium's Embedded Board Array: copies of another board of the project in a grid on a panel.
