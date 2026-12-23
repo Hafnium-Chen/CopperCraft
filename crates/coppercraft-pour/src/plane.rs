@@ -63,9 +63,10 @@ pub(crate) fn splits(board: &Board, layer: Layer) -> Vec<Split> {
     splits
 }
 
-/// The smaller splits that take their area from the pour `idx` of net `net`, whichever fills first.
+/// The smaller splits that take their area from the pour `idx` of net `net` (or of none), whichever
+/// fills first.
 pub(crate) fn taken(splits: &[Split], idx: usize, net: Option<NetId>) -> impl Iterator<Item = &Split> {
-    splits.iter().take_while(move |s| s.3 != idx).filter(move |s| net.is_some() && s.2.is_some() && s.2 != net)
+    splits.iter().take_while(move |s| s.3 != idx).filter(move |s| s.2.is_some() && s.2 != net)
 }
 
 /// The plane being filled: how many copper layers the board has, the plane's net and the pours
@@ -109,9 +110,9 @@ impl<'a> Rules<'a> {
         });
         let clearance = clearance.unwrap_or(s.clearance) as f64;
         // The hole joins the plane, or the split of it that it sits in, if they share its net.
-        // A plane with a net never reaches into a split of another one.
+        // A plane never reaches into a split of another net, whether it has one of its own or not.
         let here = on.net_at(c.at);
-        let ours = matches!(c.role, Role::Hole(true)) && here.is_some() && c.net == here && (on.net.is_none() || here == on.net);
+        let ours = matches!(c.role, Role::Hole(true)) && here.is_some() && c.net == here && here == on.net;
         if ours { join(connect, if via { o.vias } else { o.pads }, clearance) } else { Join::Clear(clearance) }
     }
 
