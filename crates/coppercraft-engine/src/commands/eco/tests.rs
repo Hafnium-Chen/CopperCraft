@@ -1,0 +1,279 @@
+use super::{Change, Kind};
+use crate::Session;
+use coppercraft_model::pcb;
+use serde_json::{Value, json};
+
+fn run(s: &mut Session, id: &str, p: Value) -> Value {
+    s.run(id, p).unwrap_or_else(|e| panic!("{id}: {e}"))
+}
+
+fn place(s: &mut Session, part: &str, d: &str, x: i64, y: i64) {
+    run(s, "sch.place.part", json!({"sheet": 0, "part": part, "at": [format!("{x}mil"), format!("{y}mil")], "designator": d, "value": "10k"}));
+}
+
+/// A net label on the left (`side` -200) or right (200) pin end of the resistor at `x`, `y`.
+fn label(s: &mut Session, x: i64, y: i64, side: i64, net: &str) {
+    run(s, "sch.place.net_label", json!({"sheet": 0, "at": [format!("{}mil", x + side), format!("{y}mil")], "text": net}));
+}
+
+/// R1 (A, B), R2 (B, C) and R3 on the sheet and on the board.
+fn placed() -> Session {
+    let mut s = crate::session();
+    run(&mut s, "sch.sheet.add", json!({"name": "Main"}));
+    run(&mut s, "pcb.board.add", json!({"name": "Main"}));
+    for (d, x) in [("R1", 1000), ("R2", 2000), ("R3", 3000)] {
+        place(&mut s, "RES-0603", d, x, 1000);
+    }
+    for (x, side, net) in [(1000, -200, "A"), (1000, 200, "B"), (2000, -200, "B"), (2000, 200, "C")] {
+        label(&mut s, x, 1000, side, net);
+    }
+    run(&mut s, FORWARD, json!({}));
+    s
+}
+
+const FORWARD: &str = "pcb.update_from_schematic";
+const BACK: &str = "sch.update_from_pcb";
+
+fn changes(v: &Value) -> Vec<Change> {
+    serde_json::from_value(v["changes"].clone()).unwrap_or_else(|e| panic!("{e}: {v}"))
+}
+
+fn preview(s: &mut Session, id: &str) -> Vec<Change> {
+    let before = (s.project.clone(), s.history().0.len());
+    let list = changes(&run(s, id, json!({"preview": true})));
+    assert!((s.project.clone(), s.history().0.len()) == before, "a preview changes nothing");
+    list
+}
+
+fn ids(list: &[Change]) -> Vec<&str> {
+    list.iter().map(|c| c.id.as_str()).collect()
+}
+
+/// Leave each change out in turn: it and what needs it are still listed after, everything else
+/// was made, one Undo takes it all back, and making the rest then gives what one update gives.
+fn each_can_be_left_out(s: &Session, id: &str) -> Vec<Change> {
+    let mut s = s.clone();
+    let list = preview(&mut s, id);
+    let all: Vec<String> = list.iter().map(|c| c.id.clone()).collect();
+    let before = s.project.clone();
+    for c in &list {
+        let r = run(&mut s, id, json!({"leave_out": [c.id]}));
+        let left: Vec<String> = r["left_out"].as_array().unwrap().iter().map(|v| v.as_str().unwrap().to_string()).collect();
+        let want = super::with_dependents(&list, [c.id.clone()]);
+        assert!(left.iter().all(|l| want.contains(l)) && left.len() == want.len(), "{}: left {left:?}, wanted {want:?}", c.id);
+        let made = changes(&r);
+        assert_eq!(made.len() + left.len(), all.len(), "{}", c.id);
+        let after = preview(&mut s, id);
+        assert_eq!(ids(&after), all.iter().filter(|i| want.contains(*i)).map(String::as_str).collect::<Vec<_>>(), "{} is offered again, and nothing else", c.id);
+        if made.is_empty() {
+            assert!(s.project.boards[0].components == before.boards[0].components && s.project.sheets == before.sheets, "{}", c.id);
+        } else {
+            run(&mut s, "edit.undo", json!({}));
+        }
+        assert!(s.project.boards == before.boards && s.project.sheets == before.sheets, "{}: one Undo takes it all back", c.id);
+    }
+    // All left out: nothing is made.
+    let r = run(&mut s, id, json!({"leave_out": all}));
+    assert_eq!(r["changes"], json!([]));
+    assert_eq!(ids(&preview(&mut s, id)), all.iter().map(String::as_str).collect::<Vec<_>>());
+    list
+}
+
+fn find<'a>(list: &'a [Change], id: &str) -> &'a Change {
+    list.iter().find(|c| c.id == id).unwrap_or_else(|| panic!("no {id} in {:?}", ids(list)))
+}
+
+fn net<'a>(s: &'a Session, d: &str, pad: &str) -> Option<&'a str> {
+    let b = &s.project.boards[0];
+    b.components.iter().find(|c| c.designator == d)?.footprint.items.iter().find_map(|i| match &i.kind {
+        pcb::Kind::Pad(p) if p.name == pad => p.net.and_then(|n| b.net_name(n)),
+        _ => None,
+    })
+}
+
+fn has(s: &Session, d: &str) -> bool {
+    s.project.boards[0].components.iter().any(|c| c.designator == d)
+}
+
+#[test]
+fn parts_nets_and_pads_can_each_be_left_out_with_what_needs_them() {
+    let mut s = placed();
+    run(&mut s, "sch.set_param", json!({"designator": "R1", "name": "Value", "value": "47k"}));
+    run(&mut s, "sch.set_param", json!({"designator": "R1", "name": "MPN", "value": "NEW"}));
+    run(&mut s, "sch.set_param", json!({"designator": "R2", "name": "Designator", "value": "R8"}));
+    let r3 = s.project.sheets[0].items.iter().find(|i| matches!(&i.kind, coppercraft_model::sch::Kind::Component(c) if c.designator == "R3")).unwrap().id;
+    s.project.sheets[0].items.retain(|i| i.id != r3);
+    place(&mut s, "RES-0603", "R4", 1000, 3000);
+    label(&mut s, 1000, 3000, -200, "NEW");
+    label(&mut s, 1000, 3000, 200, "A");
+    let list = each_can_be_left_out(&s, FORWARD);
+    assert_eq!(ids(&list), ["remove_component:R3", "add_component:R4", "change_designator:R2", "change_comment:R1.Value", "change_parameter:R1.MPN", "add_net:NEW", "change_pad_net:R4.1", "change_pad_net:R4.2"]);
+    let value = find(&list, "change_comment:R1.Value");
+    assert_eq!((value.object.as_str(), value.from.as_deref(), value.to.as_deref()), ("R1", Some("10k"), Some("47k")));
+    assert_eq!(find(&list, "change_pad_net:R4.1").needs, ["add_component:R4", "add_net:NEW"]);
+    assert_eq!(find(&list, "add_net:NEW").to.as_deref(), Some("R4.1"));
+
+    let r = run(&mut s, FORWARD, json!({"leave_out": ["add_net:NEW", "remove_component"]}));
+    assert_eq!(r["left_out"], json!(["remove_component:R3", "add_net:NEW", "change_pad_net:R4.1"]), "{r}");
+    assert!(has(&s, "R3") && has(&s, "R4") && has(&s, "R8"));
+    assert_eq!((net(&s, "R4", "1"), net(&s, "R4", "2")), (None, Some("A")));
+}
+
+#[test]
+fn a_name_is_only_given_when_the_part_that_has_it_gives_it_up() {
+    let mut s = placed();
+    // R1 and R3 swap names through R9.
+    for (from, to) in [("R1", "R9"), ("R3", "R1"), ("R9", "R3")] {
+        run(&mut s, "sch.set_param", json!({"designator": from, "name": "Designator", "value": to}));
+    }
+    let list = each_can_be_left_out(&s, FORWARD);
+    assert_eq!(find(&list, "change_designator:R1").needs, ["change_designator:R3"]);
+    let r = run(&mut s, FORWARD, json!({"leave_out": ["change_designator:R1"]}));
+    assert_eq!(r["changes"], json!([]), "a swap is made whole or not at all: {r}");
+}
+
+#[test]
+fn a_renamed_net_takes_its_copper_and_class_only_with_all_its_pads() {
+    let mut s = placed();
+    run(&mut s, "pcb.class.set", json!({"name": "Power", "add": ["B"]}));
+    run(&mut s, "pcb.route", json!({"from": "R1.2", "to": "R2.1", "width": "0.25mm"}));
+    for i in &mut s.project.sheets[0].items {
+        let coppercraft_model::sch::Kind::NetLabel(l) = &i.kind else { continue };
+        if l.text == "B" {
+            let mut l = l.clone();
+            l.text = "VCC".into();
+            i.kind = coppercraft_model::sch::Kind::NetLabel(l);
+        }
+    }
+    let list = preview(&mut s, FORWARD);
+    assert_eq!(find(&list, "add_net_class_member:Power/VCC").needs, ["change_pad_net:R1.2", "change_pad_net:R2.1", "add_net:VCC"]);
+    let copper = |s: &Session| s.project.boards[0].items.iter().filter_map(|i| i.net).filter_map(|n| s.project.boards[0].net_name(n)).map(String::from).next();
+    run(&mut s, FORWARD, json!({"leave_out": ["change_pad_net:R2.1"]}));
+    assert_eq!((copper(&s).as_deref(), net(&s, "R1", "2"), net(&s, "R2", "1")), (Some("B"), Some("VCC"), Some("B")));
+    assert_eq!(s.project.boards[0].classes[0].nets, ["B"]);
+    run(&mut s, "edit.undo", json!({}));
+    // The class alone can stay on the old name.
+    let r = run(&mut s, FORWARD, json!({"leave_out": ["add_net_class_member", "remove_net_class_member"]}));
+    assert_eq!((copper(&s).as_deref(), s.project.boards[0].classes[0].nets.as_slice()), (Some("VCC"), &["B".to_string()][..]));
+    assert_eq!(r["constraints_renamed"], Value::Null, "{r}");
+}
+
+#[test]
+fn classes_pairs_impedance_and_rules_can_be_left_out() {
+    let mut s = placed();
+    for (y, net) in [(3000, "D_P"), (3500, "D_N")] {
+        place(&mut s, "RES-0603", &format!("R{}", y / 100), 1000, y);
+        label(&mut s, 1000, y, -200, net);
+    }
+    run(&mut s, "rules.set", json!({"kind": "Width", "name": "Mine", "scope1": "All", "values": {"MINLIMIT": "0.2mm"}}));
+    run(&mut s, "sch.place.directives.blanket", json!({"sheet": 0, "a": ["500mil", "2800mil"], "b": ["1500mil", "3700mil"], "class": "USB", "differential_pairs": true, "impedance": "90R diff"}));
+    let list = each_can_be_left_out(&s, FORWARD);
+    for id in ["add_differential_pair:D", "add_net_class:USB", "add_net_class_member:USB/D_P", "add_impedance_profile:90R diff", "add_rule:USB width", "add_rule:USB diff pair"] {
+        find(&list, id);
+    }
+    assert_eq!(find(&list, "add_rule:USB diff pair").to.as_deref(), Some("Differential pair, 90 Ω"));
+    assert_eq!(find(&list, "add_rule:USB width").needs, ["add_impedance_profile:90R diff", "add_net_class:USB"]);
+    let order = |s: &Session| s.project.boards[0].rules.iter().map(|r| (r.name().to_string(), r.priority())).collect::<Vec<_>>();
+    let was = order(&s);
+    run(&mut s, FORWARD, json!({"leave_out": ["add_rule"]}));
+    assert_eq!(order(&s), was, "the rules there keep their priorities");
+
+    // The blanket goes, and its pair and members with it, unless they are left out.
+    run(&mut s, FORWARD, json!({}));
+    s.project.sheets[0].items.retain(|i| !matches!(i.kind, coppercraft_model::sch::Kind::Blanket(_)));
+    let list = each_can_be_left_out(&s, FORWARD);
+    assert!(ids(&list).contains(&"remove_differential_pair:D") && ids(&list).contains(&"remove_net_class_member:USB/D_P"), "{:?}", ids(&list));
+}
+
+#[test]
+fn a_rule_the_schematic_changes_can_be_left_out() {
+    let mut s = placed();
+    run(&mut s, "sch.place.directives.blanket", json!({"sheet": 0, "a": ["500mil", "800mil"], "b": ["2500mil", "1200mil"], "class": "RF", "impedance": "50R"}));
+    run(&mut s, FORWARD, json!({}));
+    for i in &mut s.project.sheets[0].items {
+        let coppercraft_model::sch::Kind::Blanket(b) = &i.kind else { continue };
+        let mut b = b.clone();
+        for p in b.params.iter_mut().filter(|p| p.name == "Impedance") { p.value = "75R".into() }
+        i.kind = coppercraft_model::sch::Kind::Blanket(b);
+    }
+    let list = each_can_be_left_out(&s, FORWARD);
+    let rule = find(&list, "change_rule:RF width");
+    assert_eq!((rule.from.as_deref(), rule.to.as_deref()), (Some("50 Ω"), Some("75 Ω")));
+    assert_eq!(rule.needs, ["add_impedance_profile:75R"]);
+}
+
+#[test]
+fn a_replaced_part_can_keep_its_footprint_and_a_misfit_is_a_problem() {
+    let mut s = placed();
+    run(&mut s, "sch.component.replace", json!({"designator": "R1", "part": "SOIC-8"}));
+    let list = each_can_be_left_out(&s, FORWARD);
+    let fp = find(&list, "change_footprint:R1");
+    assert_eq!(fp.problem, None, "{fp:?}");
+    let name = s.project.boards[0].components[0].footprint.name.clone();
+    let r = run(&mut s, FORWARD, json!({"leave_out": ["change_footprint"]}));
+    assert_eq!(s.project.boards[0].components[0].footprint.name, name);
+    assert!(!r["warnings"].to_string().contains("leaves placed footprints alone"), "{r}");
+
+    // The symbol has a pin 9 that the footprint has no pad for.
+    let mut s = placed();
+    run(&mut s, "sch.component.replace", json!({"designator": "R1", "part": "SOIC-8"}));
+    super::super::edit_sch_parts(&mut s, |c| c.designator == "R1", |c| {
+        let mut pin = c.symbol.pins[0].clone();
+        pin.number = "9".into();
+        c.symbol.pins.push(pin);
+    });
+    let list = preview(&mut s, FORWARD);
+    let why = find(&list, "change_footprint:R1").problem.clone().unwrap();
+    assert!(why.ends_with("has 8 pads but the symbol has 9 pins"), "{why}");
+}
+
+#[test]
+fn a_part_that_cannot_be_added_is_a_problem_and_the_rest_goes_on_without_it() {
+    let mut s = placed();
+    place(&mut s, "RES-0603", "R4", 1000, 3000);
+    super::super::edit_sch_parts(&mut s, |c| c.designator == "R4", |c| c.lib_ref = "GONE".into());
+    run(&mut s, "sch.set_param", json!({"designator": "R1", "name": "Value", "value": "47k"}));
+    let list = preview(&mut s, FORWARD);
+    assert_eq!(ids(&list), ["add_component:R4", "change_comment:R1.Value"]);
+    assert_eq!(list[0].problem.as_deref(), Some("R4: part `GONE` is not in the library"));
+    // Ticked, it fails and changes nothing, with or without other changes left out.
+    let before = s.project.clone();
+    for p in [json!({}), json!({"leave_out": ["change_comment"]})] {
+        let e = s.run(FORWARD, p).unwrap_err().to_string();
+        assert!(e.contains("GONE") && s.project == before, "{e}");
+    }
+    run(&mut s, FORWARD, json!({"leave_out": ["add_component:R4"]}));
+    assert!(!has(&s, "R4"));
+    assert!(preview(&mut s, FORWARD).iter().all(|c| c.object == "R4"));
+}
+
+#[test]
+fn an_unknown_change_is_refused_with_the_fix_and_nothing_is_made() {
+    let mut s = placed();
+    run(&mut s, "sch.set_param", json!({"designator": "R1", "name": "Value", "value": "47k"}));
+    let before = s.project.clone();
+    for id in [FORWARD, BACK] {
+        let e = s.run(id, json!({"leave_out": ["R1"]})).unwrap_err().to_string();
+        assert!(e.contains("`R1` is not one of the changes") && e.contains("preview"), "{e}");
+    }
+    assert!(s.project == before);
+    // A kind with nothing of it now is no mistake.
+    run(&mut s, FORWARD, json!({"leave_out": ["add_rule"]}));
+    assert!(preview(&mut s, FORWARD).is_empty());
+}
+
+#[test]
+fn board_changes_can_be_left_out_on_the_way_back() {
+    let mut s = placed();
+    s.project.boards[0].components.iter_mut().find(|c| c.designator == "R2").unwrap().designator = "R7".into();
+    run(&mut s, "pcb.component_link.set", json!({"component": "R7", "schematic": "R2"}));
+    run(&mut s, "pcb.swap_pins", json!({"pins": ["R1.1", "R1.2"]}));
+    run(&mut s, "pcb.component.set", json!({"designator": "R7", "footprint": "RES-0805"}));
+    let list = each_can_be_left_out(&s, BACK);
+    assert_eq!(list.iter().map(|c| c.kind).collect::<Vec<_>>(), [Kind::ChangeDesignator, Kind::ChangeFootprint, Kind::SwapPins]);
+    assert_eq!(list[2].object, "R1.1 and R1.2");
+    // The footprint of a part whose new name is left out still goes to that part.
+    run(&mut s, BACK, json!({"leave_out": ["change_designator"]}));
+    let (_, r2) = s.project.sch_components().find(|(_, c)| c.designator == "R2").unwrap();
+    assert_eq!(r2.footprints[0], s.library.get("RES-0805").unwrap().footprint.name);
+}

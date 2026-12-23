@@ -628,7 +628,7 @@ mod tests {
         s.active = part_tab;
         s.dispatch("part.update_placed");
         assert_eq!(widths(&s), old, "the change order lists it first");
-        let listed: Vec<_> = s.eco.changes.iter().map(|c| (c.0.as_str(), c.1.as_str())).collect();
+        let listed: Vec<_> = s.eco.list.rows.iter().map(|r| (r.line.action.as_str(), r.line.object.as_str())).collect();
         assert!([("Set Footprint", "R1 on the schematic"), ("Change Pad", "R1.1"), ("Change Pad", "R2.1")].iter().all(|w| listed.contains(w)), "{listed:?}");
         s.eco_execute();
         assert_eq!(widths(&s), [1_700_000, 1_700_000]);

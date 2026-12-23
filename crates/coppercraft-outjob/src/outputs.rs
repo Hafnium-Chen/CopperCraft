@@ -7,7 +7,8 @@ use coppercraft_model::{Param, Project, Variant, panel, param, params, sch};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write;
 
-pub(crate) fn csv_field(s: &str) -> String {
+/// One CSV cell, in quotes when it needs them.
+pub fn csv_field(s: &str) -> String {
     if s.contains([',', '"', '\n', '\r']) { format!("\"{}\"", s.replace('"', "\"\"")) } else { s.to_string() }
 }
 
