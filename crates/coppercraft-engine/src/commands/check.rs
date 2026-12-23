@@ -215,7 +215,7 @@ fn erc_marked(p: &Project, honour_markers: bool) -> Vec<ErcViolation> {
         // Waiving one pin does not change what drives its net or waive other pins.
         let outputs = refs("output_conflict", PinType::Output);
         if outputs.len() > 1 && let Some(severity) = opts.pins(PinType::Output, PinType::Output).report_code() {
-            out.push(ErcViolation { kind: "output_conflict", severity, message: format!("net {}: {} outputs drive each other", net.name, outputs.len()), fix: "only one output per net: split the net or use open-collector pins".into(), at: first_at(&outputs), net: Some(net.name.clone()), items: outputs, ..Default::default() });
+            out.push(ErcViolation { kind: "output_conflict", severity, message: format!("net {}: {} outputs drive each other", net.name, outputs.len()), fix: "only one output per net: split the net or use open-collector pins".into(), at: first_at(&outputs), net: Some(net.name.clone()), items: outputs });
         }
         // The first pin of each type covers unlike pairs. Same-type pairs need one more pin, which
         // for a supply output must be on another symbol.
@@ -246,7 +246,7 @@ fn erc_marked(p: &Project, honour_markers: bool) -> Vec<ErcViolation> {
                 continue;
             }
             let Some(severity) = opts.pins(x, y).report_code() else { continue };
-            out.push(ErcViolation { kind: "pin_conflict", severity, message: format!("net {}: {:?} pin {}.{} and {:?} pin {}.{} should not share a net", net.name, a.kind, ra.designator, ra.pin, b.kind, rb.designator, rb.pin), fix: "change a pin's electrical type in the symbol if it is wrong, split the net, or set this pair to No Report with sch.erc.set_matrix".into(), at: Some(a.at), net: Some(net.name.clone()), items: vec![pref(&ra.designator, &ra.pin, a), pref(&rb.designator, &rb.pin, b)], ..Default::default() });
+            out.push(ErcViolation { kind: "pin_conflict", severity, message: format!("net {}: {:?} pin {}.{} and {:?} pin {}.{} should not share a net", net.name, a.kind, ra.designator, ra.pin, b.kind, rb.designator, rb.pin), fix: "change a pin's electrical type in the symbol if it is wrong, split the net, or set this pair to No Report with sch.erc.set_matrix".into(), at: Some(a.at), net: Some(net.name.clone()), items: vec![pref(&ra.designator, &ra.pin, a), pref(&rb.designator, &rb.pin, b)] });
         }
     }
     // A wire joins every pin end it crosses, so one drawn straight over a two-pin part shorts it.
