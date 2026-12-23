@@ -19,8 +19,12 @@
 use crate::generate::{Items, pin1_marker};
 use crate::{mms, smd, tht};
 use coppercraft_model::geom::mm as nm;
-use coppercraft_model::pcb::{self, Expansion, Footprint, Layer, Pad, PadShape};
+use coppercraft_model::pcb::{self, Expansion, Footprint, Hole, Layer, Pad, PadShape};
 use serde_json::{Map, Value, json};
+
+mod drawn;
+mod mixed;
+use drawn::{Drawn, drawn_land, usbc};
 
 /// Fabrication and placement tolerances, mm.
 pub const FAB: f64 = 0.1;
@@ -240,6 +244,7 @@ pub fn describe(key: &str) -> &'static str {
         "tab_w" => "tab lead width, b2",
         "ep" => "exposed pad [width, height]",
         "paste" => "paste coverage of the exposed pad, 0.5 to 0.8",
+        "lead_overrides" => "leads that differ from the rest: [{pins: [3, 8], lead_w: [min, max], lead_len: [min, max]}]",
         "ep_name" => "exposed pad name: blank numbers it after the last pin (pins + 1), or give EP",
         "rows" => "rows of pins",
         "cols" => "pins per row",
@@ -248,6 +253,31 @@ pub fn describe(key: &str) -> &'static str {
         "ball" => "ball diameter",
         "size" => "imperial size code, such as 0603",
         "density" => "IPC-7351B density level: A most, B nominal, C least",
+        "power_w" => "GND and VBUS pad width",
+        "pad_len" => "contact pad length",
+        "gnd_span" => "GND pad centre to centre (A1/B12 to B1/A12)",
+        "vbus_span" => "VBUS pad centre to centre (A4/B9 to B4/A9)",
+        "peg_span" => "locating peg centre to centre",
+        "peg_drill" => "locating peg hole diameter (not plated)",
+        "peg_y" => "pad front edge to peg centre, toward the opening",
+        "slot_span" => "shell slot centre to centre",
+        "rear_pad_w" | "front_pad_w" => "shell slot pad width (across the slot)",
+        "rear_pad_l" | "front_pad_l" => "shell slot pad length (along the slot)",
+        "rear_drill_w" | "front_drill_w" => "shell slot drill width",
+        "rear_drill_l" | "front_drill_l" => "shell slot drill length",
+        "rear_slot_y" => "pad front edge to the rear shell slots' centre, toward the opening",
+        "front_slot_y" => "pad front edge to the front shell slots' centre, toward the opening",
+        "edge_y" => "pad front edge to the board edge, toward the opening",
+        "body_front_y" => "pad front edge to the shell's front face, toward the opening",
+        "pad_w" => "pad width across the part (X) from the recommended land; for usbc the signal contacts' width (the eight 0.5 mm pitch ones)",
+        "pad_h" => "pad height (Y), from the recommended land",
+        "pitch_x" => "pad centre to centre across the part (X)",
+        "gap_x" => "gap between the pads' inner edges across the part (X)",
+        "pitch_y" => "pad centre to centre between the rows (Y)",
+        "gap_y" => "gap between the rows' inner edges (Y)",
+        "outer_x" => "the pads' outer edge to outer edge across the part (X)",
+        "outer_y" => "the rows' outer edge to outer edge (Y)",
+        "name" => "footprint name, such as the manufacturer's part number",
         _ => "see part.footprint.generate",
     }
 }
@@ -260,12 +290,26 @@ pub const KINDS: &[(&str, &str, &str)] = &[
     ("msop", "pins, pitch, span, lead_len, lead_w, body_l, body_w (JEDEC MO-187 defaults)", r#"{"pins": 8}"#),
     ("sot23", "pins (3, 5, 6), pitch, span, lead_len, lead_w, body_l, body_w", r#"{"pins": 3}"#),
     ("sot223", "pitch, span, lead_len, lead_w, tab_w, body_l, body_w", r#"{}"#),
-    ("qfn", "pins, pitch, body, lead_len, lead_w, ep, paste, ep_name", r#"{"pins": 16, "pitch": 0.5, "body": [2.9, 3.1], "lead_len": [0.3, 0.5], "lead_w": [0.18, 0.3], "ep": [1.7, 1.7]}"#),
-    ("dfn", "pins, pitch, body_w, body_l, lead_len, lead_w, ep, paste, ep_name", r#"{"pins": 8, "pitch": 0.5, "body_w": [1.9, 2.1], "body_l": [1.9, 2.1], "lead_len": [0.3, 0.5], "lead_w": [0.2, 0.3], "ep": [0.9, 1.6]}"#),
+    ("qfn", "pins, pitch, body, lead_len, lead_w, lead_overrides, ep, paste, ep_name", r#"{"pins": 16, "pitch": 0.5, "body": [2.9, 3.1], "lead_len": [0.3, 0.5], "lead_w": [0.18, 0.3], "ep": [1.7, 1.7]}"#),
+    ("dfn", "pins, pitch, body_w, body_l, lead_len, lead_w, lead_overrides, ep, paste, ep_name", r#"{"pins": 8, "pitch": 0.5, "body_w": [1.9, 2.1], "body_l": [1.9, 2.1], "lead_len": [0.3, 0.5], "lead_w": [0.2, 0.3], "ep": [0.9, 1.6]}"#),
     ("qfp", "pins, pitch, span, lead_len, lead_w, body", r#"{"pins": 32, "pitch": 0.8, "span": [8.8, 9.2], "lead_len": [0.45, 0.75], "lead_w": [0.3, 0.45], "body": [6.9, 7.1]}"#),
     ("header", "pitch (2.54, 2.0, 1.27), rows, cols, drill, pad", r#"{"pitch": 2.54, "rows": 1, "cols": 4}"#),
     ("bga", "rows, cols, pitch, ball, body", r#"{"rows": 8, "cols": 8, "pitch": 0.8, "ball": [0.35, 0.45], "body": [6.9, 7.1]}"#),
+    ("usbc", "the recommended land drawing of a 16 pin USB-C receptacle: pad, peg, shell slot and board edge numbers", USBC_EXAMPLE),
+    ("osccc", "the recommended land drawing of a ceramic crystal or oscillator: pins (4 or 2), pad_w, pad_h, pitch_x, gap_x or outer_x, pitch_y, gap_y or outer_y, body_l, body_w", OSCCC_EXAMPLE),
+    ("sodfl", "the recommended land drawing of a flat-lead two-terminal part (SOD-923, SOD-523, SOD-123F): pad_w, pad_h, pitch_x, gap_x or outer_x, body_l, body_w; pad 1 is the cathode", SODFL_EXAMPLE),
 ];
+
+/// GCT USB4105-GF-A, from its recommended PCB layout.
+const USBC_EXAMPLE: &str = r#"{"pins": 16, "pitch": 0.5, "pad_w": 0.3, "power_w": 0.6, "pad_len": 1.15, "gnd_span": 6.4, "vbus_span": 4.8, "peg_span": 5.78, "peg_drill": 0.65, "peg_y": 0.5, "slot_span": 8.64, "rear_pad_w": 1.0, "rear_pad_l": 2.1, "rear_drill_w": 0.6, "rear_drill_l": 1.7, "rear_slot_y": 0, "front_pad_w": 1.0, "front_pad_l": 1.8, "front_drill_w": 0.6, "front_drill_l": 1.4, "front_slot_y": 4.18, "edge_y": 6.78, "body_w": 8.94, "body_l": 7.35, "body_front_y": 6.78, "name": "USB_C_Receptacle_GCT_USB4105"}"#;
+
+/// YXC YSX321SL (3.2 x 2.5 mm) Top View Suggested Layout: 1.4 x 1.2 pads, 0.8 and 0.5 apart.
+/// onsemi ESD9B (SOD-923) Soldering Footprint: two 0.36 x 0.25 pads, 1.20 outer edge to outer edge.
+const SODFL_EXAMPLE: &str = r#"{"pad_w": 0.36, "pad_h": 0.25, "outer_x": 1.2, "body_l": 0.8, "body_w": 0.6}"#;
+const OSCCC_EXAMPLE: &str = r#"{"pins": 4, "pad_w": 1.4, "pad_h": 1.2, "gap_x": 0.8, "gap_y": 0.5, "body_l": 3.2, "body_w": 2.5}"#;
+/// YXC YST310S (3.2 x 1.5 mm, 32.768 kHz) Recommended soldering Pattern: 1.0 x 1.80 pads, 1.50 apart.
+#[cfg(test)]
+const YST310S: &str = r#"{"pins": 2, "pad_w": 1.0, "pad_h": 1.8, "gap_x": 1.5, "body_l": 3.2, "body_w": 1.5}"#;
 
 /// The dims keys a kind reads, in the order a form shows them.
 pub fn fields(kind: &str) -> &'static [&'static str] {
@@ -278,9 +322,17 @@ pub fn fields(kind: &str) -> &'static [&'static str] {
         "qfp" => &["pins", "pitch", "span", "lead_len", "lead_w", "body"],
         "header" => &["pitch", "rows", "cols", "drill", "pad"],
         "bga" => &["rows", "cols", "pitch", "ball", "body"],
+        "usbc" => &USBC_FIELDS,
+        "osccc" => &["pins", "pad_w", "pad_h", "pitch_x", "gap_x", "outer_x", "pitch_y", "gap_y", "outer_y", "body_l", "body_w", "name"],
+        "sodfl" => &["pad_w", "pad_h", "pitch_x", "gap_x", "outer_x", "body_l", "body_w", "name"],
         _ => &[],
     }
 }
+
+const USBC_FIELDS: [&str; 26] = [
+    "pins", "pitch", "pad_w", "power_w", "pad_len", "gnd_span", "vbus_span", "peg_span", "peg_drill", "peg_y", "slot_span", "rear_pad_w", "rear_pad_l", "rear_drill_w", "rear_drill_l", "rear_slot_y", "front_pad_w", "front_pad_l",
+    "front_drill_w", "front_drill_l", "front_slot_y", "edge_y", "body_w", "body_l", "body_front_y", "name",
+];
 
 /// A footprint of `kind` from datasheet `dims` (mm) at nominal density, and the numbers it used.
 pub fn generate(kind: &str, dims: &Value) -> Result<(Footprint, Value), String> {
@@ -305,12 +357,17 @@ pub fn generate_at(kind: &str, dims: &Value, density: Density) -> Result<(Footpr
         "qfp" | "lqfp" | "tqfp" => qfp(&mut d)?,
         "header" | "pinheader" => header(&mut d)?,
         "bga" => bga(&mut d)?,
+        "usbc" | "usbtypec" => usbc(&mut d)?,
+        "osccc" | "crystal" | "oscillator" => drawn_land(&mut d, Drawn::Crystal)?,
+        "sodfl" | "sod" => drawn_land(&mut d, Drawn::FlatLead)?,
         other => return Err(format!("no footprint kind `{other}`; use one of: {}", KINDS.iter().map(|k| k.0).collect::<Vec<_>>().join(", "))),
     };
     if let Some((body, excess)) = d.body {
         courtyard(&mut fp, body, excess);
     }
-    let record = json!({"kind": kind, "density": density.letter(), "dims": Value::Object(d.used), "standard": density.standard()});
+    // Kinds built from the datasheet's own land drawing follow no IPC density level.
+    let standard = if kind.starts_with("usb") || matches!(kind.as_str(), "osccc" | "crystal" | "oscillator" | "sodfl" | "sod") { "the manufacturer's recommended land pattern, as drawn".to_string() } else { density.standard() };
+    let record = json!({"kind": kind, "density": density.letter(), "dims": Value::Object(d.used), "standard": standard});
     Ok((fp, record))
 }
 
@@ -327,9 +384,19 @@ fn courtyard(fp: &mut Footprint, body: (f64, f64, f64, f64), excess: f64) {
             (x0, y0, x1, y1) = (x0.min(f(r.min.x)), y0.min(f(r.min.y)), x1.max(f(r.max.x)), y1.max(f(r.max.y)));
         }
     }
+    // The pin 1 mark may sit further out than the lands: the courtyard grows to hold it.
+    let mark = crate::tidy::silk_regions(fp).inflate(crate::tidy::MARK_MARGIN);
     let g = COURTYARD_GRID;
     let (lo, hi) = (|v: f64| ((v - excess) / g + 1e-6).floor() * g, |v: f64| ((v + excess) / g - 1e-6).ceil() * g);
-    let c = [pt(nm(lo(x0)), nm(lo(y0))), pt(nm(hi(x1)), nm(lo(y0))), pt(nm(hi(x1)), nm(hi(y1))), pt(nm(lo(x0)), nm(hi(y1)))];
+    let (mut lo_x, mut lo_y, mut hi_x, mut hi_y) = (lo(x0), lo(y0), hi(x1), hi(y1));
+    if !mark.is_empty() {
+        let f = |c: i64| c as f64 / 1e6;
+        lo_x = lo_x.min((f(mark.min.x) / g + 1e-6).floor() * g);
+        lo_y = lo_y.min((f(mark.min.y) / g + 1e-6).floor() * g);
+        hi_x = hi_x.max((f(mark.max.x) / g - 1e-6).ceil() * g);
+        hi_y = hi_y.max((f(mark.max.y) / g - 1e-6).ceil() * g);
+    }
+    let c = [pt(nm(lo_x), nm(lo_y)), pt(nm(hi_x), nm(lo_y)), pt(nm(hi_x), nm(hi_y)), pt(nm(lo_x), nm(hi_y))];
     let first = fp.items.iter().map(|i| i.id.0).max().unwrap_or(0) + 1;
     for k in 0..4 {
         fp.items.push(pcb::Item { id: coppercraft_model::Id(first + k as u64), origin: None, net: None, kind: pcb::Kind::Track { layer: Layer::COURTYARD, a: c[k], b: c[(k + 1) % 4], width: crate::tidy::COURTYARD_LINE } });
@@ -442,7 +509,7 @@ fn dual_gull(d: &mut Dims) -> Result<Footprint, String> {
     let ty = body_l.max / 2.0 + 0.1;
     it.line((-body_w.nom() / 2.0, ty), (body_w.nom() / 2.0, ty));
     it.line((-body_w.nom() / 2.0, -ty), (body_w.nom() / 2.0, -ty));
-    pin1_marker(&mut it, -c - len / 2.0, y0);
+    pin1_marker(&mut it, d.body.map_or_else(Default::default, |b| b.0));
     let up = kind.to_uppercase();
     Ok(it.finish(&format!("{up}-{pins}_{}x{}mm_P{pitch}mm", body_w.nom(), body_l.nom()), &format!("{up}, {pins} pins, {pitch} mm pitch, {}", d.density.standard()), ty + 0.9))
 }
@@ -479,7 +546,7 @@ fn sot23(d: &mut Dims) -> Result<Footprint, String> {
     let bx = body_w.nom() / 2.0;
     it.line((-bx, ty), (bx, ty));
     it.line((-bx, -ty), (bx, -ty));
-    pin1_marker(&mut it, -c - len / 2.0, p);
+    pin1_marker(&mut it, d.body.map_or_else(Default::default, |b| b.0));
     Ok(it.finish(&format!("SOT-23-{pins}_P{pitch}mm"), &format!("SOT-23, {pins} pins, {}", d.density.standard()), ty + 0.9))
 }
 
@@ -507,24 +574,28 @@ fn sot223(d: &mut Dims) -> Result<Footprint, String> {
     let bx = body_w.nom() / 2.0;
     it.line((-bx, ty), (bx, ty));
     it.line((-bx, -ty), (bx, -ty));
-    pin1_marker(&mut it, -c - len / 2.0, pitch);
+    pin1_marker(&mut it, d.body.map_or_else(Default::default, |b| b.0));
     Ok(it.finish("SOT-223-3_TabPin4", &format!("SOT-223, 3 leads and tab (pad 4), {}", d.density.standard()), ty + 0.9))
 }
 
 /// Pads on four sides, pin 1 at the top of the left side, counter-clockwise.
-fn quad_pads(it: &mut Items, n: usize, pitch: f64, c: f64, len: f64, x: f64) {
+/// `land(pin)` gives each pad's (centre from the middle, length, width).
+fn quad_pads(it: &mut Items, n: usize, pitch: f64, land: &dyn Fn(usize) -> (f64, f64, f64)) {
     let y0 = (n as f64 - 1.0) * pitch / 2.0;
     for i in 0..n {
-        let s = i as f64 * pitch;
-        it.add(smd(&(i + 1).to_string(), mms(-c, y0 - s), mms(len, x)));
+        let (c, len, x) = land(i + 1);
+        it.add(smd(&(i + 1).to_string(), mms(-c, y0 - i as f64 * pitch), mms(len, x)));
     }
     for i in 0..n {
+        let (c, len, x) = land(n + i + 1);
         it.add(smd(&(n + i + 1).to_string(), mms(-y0 + i as f64 * pitch, -c), mms(x, len)));
     }
     for i in 0..n {
+        let (c, len, x) = land(2 * n + i + 1);
         it.add(smd(&(2 * n + i + 1).to_string(), mms(c, -y0 + i as f64 * pitch), mms(len, x)));
     }
     for i in 0..n {
+        let (c, len, x) = land(3 * n + i + 1);
         it.add(smd(&(3 * n + i + 1).to_string(), mms(y0 - i as f64 * pitch, c), mms(x, len)));
     }
 }
@@ -610,11 +681,12 @@ fn no_lead(d: &mut Dims) -> Result<Footprint, String> {
         return Err(format!("`paste` is the share of the exposed pad that gets paste, 0.3 to 1.0 (0.5 to 0.8 is usual), not {coverage}"));
     }
     let f = fillet(Leads::NoLead, d.density);
-    let (mut c, mut len, x) = lands(body_w, lead, lead_w, f);
     d.body = Some(((-body_w.max / 2.0, -body_l.max / 2.0, body_w.max / 2.0, body_l.max / 2.0), f.courtyard));
-    let x = fit_width(x, pitch);
-    // Keep the inner pad ends clear of the exposed pad.
-    if let Some(e) = ep {
+    // A lead's land: (centre from the middle, length, width), its inner end kept clear of the exposed pad.
+    let land = |lead: Dim, lead_w: Dim| -> Result<(f64, f64, f64), String> {
+        // The width is trimmed to the pitch by the caller: a wide lead beside narrow ones may use their room.
+        let (c, len, x) = lands(body_w, lead, lead_w, f);
+        let Some(e) = ep else { return Ok((c, len, x)) };
         let outer = c + len / 2.0;
         let span = if dual { e.0 } else { e.0.max(e.1) };
         let inner = (c - len / 2.0).max(span / 2.0 + PAD_GAP);
@@ -625,27 +697,42 @@ fn no_lead(d: &mut Dims) -> Result<Footprint, String> {
         if (e.0 / 1.6).ceil() * (e.1 / 1.6).ceil() > 10_000.0 {
             return Err("the exposed pad requires too many paste windows; check the dimensions in mm".into());
         }
-        (c, len) = ((outer + inner) / 2.0, outer - inner);
+        Ok(((outer + inner) / 2.0, outer - inner, x))
+    };
+    let (c, len, x) = land(lead, lead_w)?;
+    let x = fit_width(x, pitch);
+    // Leads that differ from the rest (wider ground leads, say): each group's numbers go through
+    // the same equations.
+    let overrides = d.given.get("lead_overrides").filter(|v| !v.is_null());
+    let differ = match overrides {
+        Some(v) => mixed::lead_overrides(v, pins, if dual { pins / 2 } else { pins / 4 }, pitch, x, (lead, lead_w), &land)?,
+        None => Default::default(),
+    };
+    if let Some(v) = overrides {
+        d.note("lead_overrides", v.clone());
     }
+    let pad = |n: usize| differ.get(&n).copied().unwrap_or((c, len, x));
     let mut it = Items::default();
     if dual {
         let per = pins / 2;
         let y0 = (per as f64 - 1.0) * pitch / 2.0;
         for i in 0..per {
+            let (c, len, x) = pad(i + 1);
             it.add(smd(&(i + 1).to_string(), mms(-c, y0 - i as f64 * pitch), mms(len, x)));
         }
         for i in 0..per {
+            let (c, len, x) = pad(per + i + 1);
             it.add(smd(&(per + i + 1).to_string(), mms(c, -y0 + i as f64 * pitch), mms(len, x)));
         }
         let ty = (body_l.max / 2.0 + 0.1).max(y0 + x / 2.0 + 0.3);
         it.line((-body_w.nom() / 2.0, ty), (body_w.nom() / 2.0, ty));
         it.line((-body_w.nom() / 2.0, -ty), (body_w.nom() / 2.0, -ty));
-        pin1_marker(&mut it, -c - len / 2.0, y0);
+        pin1_marker(&mut it, d.body.map_or_else(Default::default, |b| b.0));
     } else {
-        quad_pads(&mut it, pins / 4, pitch, c, len, x);
+        quad_pads(&mut it, pins / 4, pitch, &pad);
         let h = body_w.max / 2.0 + 0.1;
         corners(&mut it, h, h);
-        pin1_marker(&mut it, -c - len / 2.0, (pins / 4 - 1) as f64 * pitch / 2.0);
+        pin1_marker(&mut it, d.body.map_or_else(Default::default, |b| b.0));
     }
     if let Some(e) = ep {
         exposed_pad(&mut it, e, coverage, &ep_name);
@@ -672,10 +759,10 @@ fn qfp(d: &mut Dims) -> Result<Footprint, String> {
     d.body = Some(((-body.max / 2.0, -body.max / 2.0, body.max / 2.0, body.max / 2.0), f.courtyard));
     let n = pins / 4;
     let mut it = Items::default();
-    quad_pads(&mut it, n, pitch, c, len, x);
+    quad_pads(&mut it, n, pitch, &|_| (c, len, x));
     let h = body.max / 2.0 + 0.1;
     corners(&mut it, h, h);
-    pin1_marker(&mut it, -c - len / 2.0, (n - 1) as f64 * pitch / 2.0);
+    pin1_marker(&mut it, d.body.map_or_else(Default::default, |b| b.0));
     Ok(it.finish(&format!("QFP-{pins}_{0}x{0}mm_P{pitch}mm", body.nom()), &format!("QFP, {pins} pins, {pitch} mm pitch, {}", d.density.standard()), c + len / 2.0 + 0.9))
 }
 
@@ -744,8 +831,7 @@ fn bga(d: &mut Dims) -> Result<Footprint, String> {
     let h = body.max / 2.0 + 0.1;
     it.rect(-h, h, h, -h);
     d.body = Some(((-body.max / 2.0, -body.max / 2.0, body.max / 2.0, body.max / 2.0), d.density.pick(2.0, 1.0, 0.5)));
-    // A1 corner mark.
-    it.line((-h - 0.4, h), (-h - 0.4, h - 1.0));
+    pin1_marker(&mut it, (-body.max / 2.0, -body.max / 2.0, body.max / 2.0, body.max / 2.0));
     Ok(it.finish(&format!("BGA-{}_{rows}x{cols}_{1}x{1}mm_P{pitch}mm", rows * cols, body.nom()), &format!("BGA, {rows} x {cols} balls, {pitch} mm pitch, {}", d.density.standard()), h + 0.9))
 }
 
@@ -770,7 +856,7 @@ mod tests {
         for size in ["0201", "0402", "0805", "1206", "1210", "1812", "2010", "2512"] {
             v.push((format!("chip {size}"), generate("chip", &json!({"size": size})).unwrap().0));
         }
-        for (kind, dims) in [("soic", json!({"pins": 16})), ("tssop", json!({"pins": 20})), ("msop", json!({"pins": 10})), ("sot23", json!({"pins": 5})), ("sot23", json!({"pins": 6})), ("header", json!({"pitch": 2.0, "rows": 2, "cols": 5})), ("header", json!({"pitch": 1.27, "rows": 2, "cols": 6}))] {
+        for (kind, dims) in [("soic", json!({"pins": 16})), ("tssop", json!({"pins": 20})), ("msop", json!({"pins": 10})), ("sot23", json!({"pins": 5})), ("sot23", json!({"pins": 6})), ("header", json!({"pitch": 2.0, "rows": 2, "cols": 5})), ("header", json!({"pitch": 1.27, "rows": 2, "cols": 6})), ("osccc", serde_json::from_str::<Value>(YST310S).unwrap())] {
             v.push((format!("{kind} {dims}"), generate(kind, &dims).unwrap().0));
         }
         v
@@ -820,7 +906,7 @@ mod tests {
     #[test]
     fn the_exposed_pad_is_numbered_after_the_last_lead() {
         let name = |extra: Value| {
-            let mut dims = json!({"pins": 36, "pitch": 0.5, "body": [5.9, 6.1], "lead_len": [0.3, 0.5], "lead_w": [0.18, 0.3], "ep": [3.6, 3.8]});
+            let mut dims = json!({"pins": 36, "pitch": 0.5, "body": [5.9, 6.1], "lead_len": [0.5, 0.75], "lead_w": [0.18, 0.3], "ep": [3.7, 3.7]});
             dims.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
             generate("qfn", &dims).map(|(fp, rec)| {
                 let at_centre = fp.items.iter().find_map(|i| match &i.kind { pcb::Kind::Pad(p) if p.at.x == 0 && p.at.y == 0 => Some(p.name.clone()), _ => None });
@@ -864,7 +950,7 @@ mod tests {
     #[test]
     fn pin_1_sits_where_ipc_7351b_zero_orientation_puts_it() {
         let pads = |fp: &Footprint| fp.items.iter().filter_map(|i| match &i.kind { pcb::Kind::Pad(p) => Some((p.name.clone(), p.at.x, p.at.y)), _ => None }).collect::<Vec<_>>();
-        let usb2514b = json!({"pins": 36, "pitch": 0.5, "body": [5.9, 6.1], "lead_len": [0.3, 0.5], "lead_w": [0.18, 0.3], "ep": [3.6, 3.8]});
+        let usb2514b = json!({"pins": 36, "pitch": 0.5, "body": [5.9, 6.1], "lead_len": [0.5, 0.75], "lead_w": [0.18, 0.3], "ep": [3.7, 3.7]});
         let son = json!({"pins": 8, "pitch": 0.65, "body_w": [2.9, 3.1], "body_l": [2.9, 3.1], "lead_len": [0.3, 0.5], "lead_w": [0.25, 0.35]});
         let extra = [("qfn 36", generate("qfn", &usb2514b).unwrap().0), ("son 8", generate("son", &son).unwrap().0)];
         let mut checked = std::collections::BTreeSet::new();
@@ -878,9 +964,23 @@ mod tests {
                     let (p1, p2) = (at("1"), at("2"));
                     assert!(p1.0 < 0 && p1.1 == 0 && p2.0 > 0, "{what}: pad 1 at {p1:?} is not on the left");
                 }
+                "osccc" | "sodfl" => {
+                    // The drawings' top views: pad 1 bottom left, counter-clockwise (2 pads: 1 on the left).
+                    let (p1, p2) = (at("1"), at("2"));
+                    assert!(p1.0 < 0 && p1.0 == left && p2.0 > 0 && p2.1 == p1.1, "{what}: pad 1 at {p1:?}, pad 2 at {p2:?}");
+                    if all.len() == 4 {
+                        assert!(p1.1 < 0 && at("3") == (-p1.0, -p1.1) && at("4") == (p1.0, -p1.1), "{what}: pads are not counter-clockwise from bottom left");
+                    }
+                }
                 "header" | "bga" => {
                     let p1 = at(if kind == "bga" { "A1" } else { "1" });
                     assert_eq!(p1, (left, top), "{what}: pin 1 is not top left");
+                }
+                "usbc" => {
+                    // Seen from the component side with the opening at the bottom: A1/B12 is the
+                    // leftmost contact, and the contacts sit above the middle.
+                    let xs: Vec<i64> = ["A1B12", "A4B9", "B8", "A5", "B7", "A6", "A7", "B6", "A8", "B5", "B4A9", "B1A12"].iter().map(|n| at(n).0).collect();
+                    assert!(xs.windows(2).all(|w| w[0] < w[1]) && at("A1B12").1 > 0, "{what}: contacts out of order {xs:?}");
                 }
                 _ => {
                     // Leads only: an exposed pad sits at the origin.
@@ -990,7 +1090,9 @@ mod against_datasheets {
             let y = 1.905;
             check(&format!("SOIC-8 {}", dn.letter()), &fp, &[("1", -c, y, len, w), ("4", -c, -y, len, w), ("5", c, -y, len, w), ("8", c, y, len, w)]);
             let r = courtyard(&fp);
-            assert!((r.0 + cx).abs() < 1e-4 && (r.2 - cx).abs() < 1e-4 && (r.1 + cy).abs() < 1e-4 && (r.3 - cy).abs() < 1e-4, "{}: courtyard {r:?}, want {cx} x {cy}", dn.letter());
+            // At density C the pin 1 arrow reaches past the IPC courtyard, which grows to hold it.
+            let top = if dn == Density::Least { cy + 0.15 } else { cy };
+            assert!((r.0 + cx).abs() < 1e-4 && (r.2 - cx).abs() < 1e-4 && (r.1 + cy).abs() < 1e-4 && (r.3 - top).abs() < 1e-4, "{}: courtyard {r:?}, want {cx} x {cy}", dn.letter());
             assert_eq!(rec["density"], dn.letter());
         }
     }
@@ -1036,6 +1138,36 @@ mod against_datasheets {
         let (fp, _) = generate("qfn", &dims).unwrap();
         let (c, len, w) = (1.4525, 0.825, 0.26);
         check("QFN-16", &fp, &[("1", -c, 0.75, len, w), ("4", -c, -0.75, len, w), ("5", -0.75, -c, w, len), ("9", c, -0.75, len, w), ("13", 0.75, c, w, len), ("16", -0.75, c, w, len), ("17", 0.0, 0.0, 1.68, 1.68)]);
+    }
+
+    /// TI DQA0010A (USON-10, TPD4E05U06): D 0.9 to 1.1 across the leads, E 2.4 to 2.6,
+    /// e 0.5, L 0.30 to 0.43, b 0.15 to 0.25 except the ground leads 3 and 8 at 0.35 to
+    /// 0.45. TI's land is 0.2 wide with 0.4 for leads 3 and 8; the IPC wide land (0.42) is
+    /// trimmed to 0.38 so it keeps 0.2 mm from its 0.22 neighbours.
+    #[test]
+    fn uson10_ti_dqa0010a_with_wide_ground_leads() {
+        let dims = json!({"pins": 10, "pitch": 0.5, "body_w": [0.9, 1.1], "body_l": [2.4, 2.6], "lead_len": [0.3, 0.43], "lead_w": [0.15, 0.25],
+            "lead_overrides": [{"pins": [3, 8], "lead_w": [0.35, 0.45]}]});
+        let (fp, rec) = generate("dfn", &dims).unwrap();
+        let (c, len) = (0.46, 0.81);
+        check("USON-10", &fp, &[("1", -c, 1.0, len, 0.22), ("2", -c, 0.5, len, 0.22), ("3", -c, 0.0, len, 0.38), ("4", -c, -0.5, len, 0.22),
+            ("6", c, -1.0, len, 0.22), ("8", c, 0.0, len, 0.38), ("10", c, 1.0, len, 0.22)]);
+        assert_eq!(rec["dims"]["lead_overrides"], dims["lead_overrides"]);
+        // Two wide leads side by side keep their own widths (each already fits the pitch).
+        let (fp, _) = generate("dfn", &json!({"pins": 10, "pitch": 0.5, "body_w": [0.9, 1.1], "body_l": [2.4, 2.6], "lead_len": [0.3, 0.43], "lead_w": [0.15, 0.25],
+            "lead_overrides": [{"pins": [2, 3], "lead_w": [0.25, 0.3]}]})).unwrap();
+        check("USON-10 pair", &fp, &[("2", -c, 0.5, len, 0.29), ("3", -c, 0.0, len, 0.29), ("1", -c, 1.0, len, 0.22)]);
+        // A fractional pitch: the wide override is capped without rounding up, so both gaps stay at 0.2 mm or more.
+        let (fp, _) = generate("dfn", &json!({"pins": 10, "pitch": 0.503, "body_w": [0.9, 1.1], "body_l": [2.4, 2.6], "lead_len": [0.3, 0.43], "lead_w": [0.15, 0.25],
+            "lead_overrides": [{"pins": [3], "lead_w": [0.35, 0.45]}]})).unwrap();
+        let got = pads(&fp);
+        let w = |n: &str| got.iter().find(|p| p.0 == n).unwrap().4;
+        let gap = |a: &str, b: &str| 0.503 - (w(a) + w(b)) / 2.0;
+        assert!(gap("2", "3") >= 0.2 - 1e-9 && gap("3", "4") >= 0.2 - 1e-9, "{} {}", gap("2", "3"), gap("3", "4"));
+        let bad = |o: Value| generate("dfn", &json!({"pins": 10, "pitch": 0.5, "body_w": [0.9, 1.1], "body_l": [2.4, 2.6], "lead_len": [0.3, 0.43], "lead_w": [0.15, 0.25], "lead_overrides": o})).unwrap_err();
+        assert!(bad(json!([{"pins": [11], "lead_w": 0.4}])).contains("from 1 to 10"));
+        assert!(bad(json!([{"pins": [3], "lead_w": 0.4}, {"pins": [3], "lead_w": 0.3}])).contains("more than one"));
+        assert!(bad(json!({"pins": [3]})).contains("is a list"));
     }
 
     /// A 0603 thick-film chip resistor drawing: L 1.60 +/- 0.10, W 0.80 +/- 0.10,

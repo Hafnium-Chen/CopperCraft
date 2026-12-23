@@ -16,7 +16,7 @@ fn level(s: &mut Session, kind: &str) -> Value {
 
 #[test]
 fn a_level_changes_the_next_check_is_saved_and_goes_back_to_its_default() {
-    let mut s = Session::default();
+    let mut s = coppercraft_engine::session();
     s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
     s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["1000mil", "1000mil"], "designator": "R1"})).unwrap();
     assert_eq!(severities(&mut s, "unconnected_pin"), ["error", "error"]);
@@ -27,7 +27,7 @@ fn a_level_changes_the_next_check_is_saved_and_goes_back_to_its_default() {
     s.run("sch.erc.set_matrix", json!({"a": "Passive", "b": "Passive", "level": "Error"})).unwrap();
     let dir = std::env::temp_dir().join(format!("coppercraft-erc-options-{}", std::process::id()));
     s.run("project.save", json!({"path": dir.join("e.ccprj")})).unwrap();
-    let mut again = Session::default();
+    let mut again = coppercraft_engine::session();
     again.run("project.open", json!({"path": dir.join("e.ccprj")})).unwrap();
     assert_eq!(level(&mut again, "unconnected_pin"), "Warning");
     assert_eq!(again.run("sch.erc.options", json!({})).unwrap()["matrix"][4].as_str().unwrap().chars().nth(4), Some('E'));
@@ -51,7 +51,7 @@ fn a_level_changes_the_next_check_is_saved_and_goes_back_to_its_default() {
 
 #[test]
 fn a_wrong_kind_or_section_is_refused_and_changes_nothing() {
-    let mut s = Session::default();
+    let mut s = coppercraft_engine::session();
     let e = s.run("sch.erc.set_level", json!({"kind": "loose_pin", "level": "Error"})).unwrap_err().to_string();
     assert!(e.contains("loose_pin") && e.contains("sch.erc.options"), "{e}");
     let e = s.run("sch.erc.reset", json!({"section": "all"})).unwrap_err().to_string();

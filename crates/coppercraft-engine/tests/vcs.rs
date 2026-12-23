@@ -8,7 +8,7 @@ use std::process::Command;
 
 fn led() -> Session {
     let script: Value = serde_json::from_str(include_str!("../../../examples/led-board/design.json")).unwrap();
-    let mut s = Session::default();
+    let mut s = coppercraft_engine::session();
     s.run_script(&script).unwrap();
     s
 }
@@ -79,7 +79,7 @@ fn git(dir: &Path, args: &[&str]) -> std::process::Output {
 }
 
 fn open(file: &Path) -> Session {
-    let mut s = Session::default();
+    let mut s = coppercraft_engine::session();
     s.run("project.open", json!({"path": file})).unwrap();
     s
 }

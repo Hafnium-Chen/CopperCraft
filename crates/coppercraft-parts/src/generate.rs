@@ -3,8 +3,9 @@
 
 use super::{LINE, Part, chip as chip_footprint, designator, item, mils, mms, pin, silk, smd, tht, two_pin_symbol};
 use coppercraft_model::Param;
-use coppercraft_model::geom::{Point, mil, mm, pt};
-use coppercraft_model::pcb::{self, Footprint, Hole, Item, Layer, Pad, PadShape};
+use crate::tidy::{MASK_EXPANSION, SILK_TO_MASK, crosses, pad_rect};
+use coppercraft_model::geom::{Point, Polygon, Rect, mil, mm, pt};
+use coppercraft_model::pcb::{self, Footprint, Hole, Item, Layer, Pad, PadShape, RegionKind};
 use coppercraft_model::sch::{Justify, Shape, Symbol, Text};
 
 /// Which edge of an IC symbol a pin sits on.
@@ -253,9 +254,65 @@ pub fn chip(prefix: &str, size_code: &str) -> Option<Part> {
 
 // ---- SMD packages
 
-pub(crate) fn pin1_marker(it: &mut Items, outer_x: f64, y: f64) {
-    let dir = if outer_x < 0.0 { -1.0 } else { 1.0 };
-    it.line((outer_x + dir * 0.3, y), (outer_x + dir * 0.8, y));
+/// The pin 1 arrow, length and base width, and the radius of the dot used where it does not fit (mm).
+const ARROW: (f64, f64) = (0.275, 0.45);
+const DOT_RADIUS: f64 = 0.2;
+
+/// Mark pin 1 (the first pad named `1` or `A1`) with a small filled silk triangle pointing at
+/// it, or with a dot where the triangle does not fit. Never a line: a dash reads as part of the
+/// outline. The mark stays off every pad's mask clearance, off the other silk, and outside
+/// `body` `(x0, y0, x1, y1)` so it still shows once the part is soldered. Call it after the pads
+/// and silk lines are in.
+pub(crate) fn pin1_marker(it: &mut Items, body: (f64, f64, f64, f64)) {
+    let pads: Vec<&Pad> = it.0.iter().filter_map(|i| if let pcb::Kind::Pad(p) = &i.kind { Some(p) } else { None }).collect();
+    let Some(one) = pads.iter().find(|p| p.name == "1" || p.name == "A1") else { return };
+    let one = pad_rect(one);
+    let body = Rect { min: mms(body.0.min(body.2), body.1.min(body.3)), max: mms(body.0.max(body.2), body.1.max(body.3)) };
+    let overlap = |a: Rect, b: Rect| a.min.x < b.max.x && b.min.x < a.max.x && a.min.y < b.max.y && b.min.y < a.max.y;
+    let free = |mark: &[Point]| {
+        let r: Rect = mark.iter().copied().collect();
+        !overlap(r.inflate(mm(0.1)), body)
+            && pads.iter().all(|p| !overlap(r.inflate(MASK_EXPANSION + SILK_TO_MASK + mm(0.01)), pad_rect(p)))
+            && it.0.iter().all(|i| match &i.kind {
+                pcb::Kind::Track { layer: Layer::TopOverlay, a, b, width } => !crosses(r.inflate(width / 2 + mm(0.15)), *a, *b),
+                _ => true,
+            })
+    };
+    // Work in the quadrant pad 1 is in: `u` runs outward in x, `v` outward in y.
+    let mid = |a: i64, b: i64| (a + b) as f64 / 2e6;
+    let (cx, cy) = (mid(one.min.x, one.max.x), mid(one.min.y, one.max.y));
+    let (sx, sy) = (if cx <= 0.0 { -1.0 } else { 1.0 }, if cy >= 0.0 { 1.0 } else { -1.0 });
+    let far = |s: f64, lo: i64, hi: i64| (s * lo as f64).max(s * hi as f64) / 1e6;
+    let (pu, pv) = (far(sx, one.min.x, one.max.x), far(sy, one.min.y, one.max.y));
+    let (bu, bv) = (far(sx, body.min.x, body.max.x), far(sy, body.min.y, body.max.y));
+    let (u, v) = (sx * cx, sy * cy);
+    let at = |u: f64, v: f64| mms(sx * u, sy * v);
+    let (len, half) = (ARROW.0, ARROW.1 / 2.0);
+    let gap = 0.215;
+    // Above (or below) pad 1, past the side of the body.
+    let beside_body = u.max(bu + half + 0.15);
+    let steps = || (0..30).map(|k| f64::from(k) * 0.05);
+    let above = |cu: f64, tip: f64| vec![at(cu, tip), at(cu + half, tip + len), at(cu - half, tip + len)];
+    let outside = |tip: f64| vec![at(tip, v), at(tip + len, v + half), at(tip + len, v - half)];
+    let arrows = steps()
+        .take(7)
+        .filter(|_| beside_body <= pu)
+        .map(|k| above(beside_body, pv + gap + k))
+        .chain(steps().take(13).map(|k| outside((pu + gap).max(bu + 0.15) + k)))
+        .chain(steps().take(13).map(|k| above(u, (pv + gap).max(bv + 0.15) + k)));
+    let circle = |cu: f64, cv: f64| (0..16).map(|k| f64::from(k) * std::f64::consts::TAU / 16.0).map(|a| at(cu + DOT_RADIUS * a.cos(), cv + DOT_RADIUS * a.sin())).collect::<Vec<_>>();
+    let r = DOT_RADIUS;
+    let dots = steps().flat_map(|k| {
+        [circle((pu + gap).max(bu + 0.15) + r + k, v), circle(u, (pv + gap).max(bv + 0.15) + r + k), circle((pu + gap).max(bu + 0.15) + r + k, (pv + gap).max(bv + 0.15) + r + k)]
+    });
+    let mark = arrows.chain(dots).find(|m| free(m));
+    if let Some(mut outline) = mark {
+        // Counter-clockwise, whichever quadrant it was mirrored into.
+        if sx * sy < 0.0 {
+            outline.reverse();
+        }
+        it.add(pcb::Kind::Region { layer: Layer::TopOverlay, polygon: Polygon::new(outline), kind: RegionKind::Copper });
+    }
 }
 
 /// SOT-23-3, -5 or -6 (0.95 mm pitch). Pin 1 top left, counting down the left side then up the right.
@@ -283,7 +340,7 @@ pub(crate) fn dual_row(name: &str, description: &str, n: usize, pitch: f64, x: f
     let ty = body.1 / 2.0 + 0.1;
     it.line((-body.0 / 2.0, ty), (body.0 / 2.0, ty));
     it.line((-body.0 / 2.0, -ty), (body.0 / 2.0, -ty));
-    pin1_marker(&mut it, -x - pad.0 / 2.0, y0);
+    pin1_marker(&mut it, (-body.0 / 2.0, -body.1 / 2.0, body.0 / 2.0, body.1 / 2.0));
     it.finish(name, description, ty + 0.9)
 }
 
@@ -382,20 +439,16 @@ pub fn tactile_switch_6mm() -> Part {
         it.add(tht(n, mms(x, y), mm(2.0), mm(1.1), false));
     }
     it.rect(-3.0, 3.0, 3.0, -3.0);
-    it.line((-3.55, 3.55), (-2.55, 3.55));
+    pin1_marker(&mut it, (-3.0, -3.0, 3.0, 3.0));
     part("SW-TACT-6MM", "SW", "Tactile switch, 6 x 6 mm, through hole, 4 pins", "", switch_symbol(), it.finish("SW_Push_6mm", "", 4.0))
 }
 
 /// 3.2 x 2.5 mm 4-pad SMD crystal. Pins 1 and 3 are the crystal, 2 and 4 ground.
 pub fn crystal_3225() -> Part {
-    let mut it = Items::default();
-    for (n, x, y) in [("1", -1.1, -0.85), ("2", 1.1, -0.85), ("3", 1.1, 0.85), ("4", -1.1, 0.85)] {
-        it.add(smd(n, mms(x, y), mms(1.4, 1.2)));
-    }
-    it.line((-1.7, 1.8), (1.7, 1.8));
-    it.line((-1.7, -1.8), (1.7, -1.8));
-    it.line((-2.2, -1.5), (-2.2, -1.9));
-    part("XTAL-3225", "Y", "Crystal, 3.2 x 2.5 mm, 4 pad SMD", "16M", crystal_symbol(), it.finish("Crystal_SMD_3225-4Pin_3.2x2.5mm", "", 2.7))
+    // The YXC YSX321SL Top View Suggested Layout: 1.4 x 1.2 pads, 0.8 apart across and 0.5 between the rows.
+    let dims = serde_json::json!({"pins": 4, "pad_w": 1.4, "pad_h": 1.2, "gap_x": 0.8, "gap_y": 0.5, "body_l": 3.2, "body_w": 2.5, "name": "Crystal_SMD_3225-4Pin_3.2x2.5mm"});
+    let (footprint, _) = crate::ipc::generate("osccc", &dims).expect("the 3225 crystal land builds");
+    part("XTAL-3225", "Y", "Crystal, 3.2 x 2.5 mm, 4 pad SMD", "16M", crystal_symbol(), footprint)
 }
 
 /// USB Type-C receptacle, HRO TYPE-C-31-M-12 (16 pin, USB 2.0): 12 contact pads where the A/B
@@ -404,41 +457,16 @@ pub fn crystal_3225() -> Part {
 /// layout" and pin table; a shared pad is `A1B12` for A1/B12. The drawing gives the shell legs no
 /// number: `S1` is ours.
 pub fn usb_c_16p() -> Part {
-    let mut it = Items::default();
-    // (number, x, width): the wide outer pads are GND and VBUS, the rest are 0.5 mm pitch signals.
-    let contacts = [
-        ("A1B12", -3.25, 0.6),
-        ("A4B9", -2.45, 0.6),
-        ("B8", -1.75, 0.3),
-        ("A5", -1.25, 0.3),
-        ("B7", -0.75, 0.3),
-        ("A6", -0.25, 0.3),
-        ("A7", 0.25, 0.3),
-        ("B6", 0.75, 0.3),
-        ("A8", 1.25, 0.3),
-        ("B5", 1.75, 0.3),
-        ("B4A9", 2.45, 0.6),
-        ("B1A12", 3.25, 0.6),
-    ];
-    for (n, x, w) in contacts {
-        it.add(smd(n, mms(x, 4.045), mms(w, 1.45)));
-    }
-    let hole = |diameter: f64, slot: Option<f64>, plated: bool| Some(Hole { diameter: mm(diameter), slot: slot.map(mm), plated });
-    let mut pad = |name: &str, at: Point, size: Point, angle: f64, shape: PadShape, hole: Option<Hole>| {
-        it.add(pcb::Kind::Pad(Pad { name: name.into(), at, angle, layer: Layer::MultiLayer, shape, size, bottom: None, expansion: Default::default(), hole, net: None }));
-    };
-    // Vertical slots: the pad is rotated 90 degrees so its length (and the slot) runs along Y.
-    for x in [-4.32, 4.32] {
-        pad("S1", mms(x, 3.13), mms(2.1, 1.0), 90.0, PadShape::RoundRect(100), hole(0.6, Some(1.7), true));
-        pad("S1", mms(x, -1.05), mms(1.6, 1.0), 90.0, PadShape::RoundRect(100), hole(0.6, Some(1.2), true));
-    }
-    for x in [-2.89, 2.89] {
-        pad("", mms(x, 2.6), mms(0.65, 0.65), 0.0, PadShape::Round, hole(0.65, None, false));
-    }
-    it.rect(-4.47, 3.65, 4.47, -3.65);
-    // The receptacle opening is the shell's front face (low Y): the board edge goes there, so the
-    // part may overhang the outline (Mechanical 14 marks it for DRC).
-    it.add(pcb::Kind::Track { layer: Layer::BOARD_EDGE, a: mms(-4.47, -3.65), b: mms(4.47, -3.65), width: mm(0.1) });
+    // The HRO TYPE-C-31-M-12 Recommend PCB Layout (drawing 2020.12.08 rev A), built by the `usbc`
+    // generator, which names the pads as above.
+    let dims = serde_json::json!({
+        "pins": 16, "pitch": 0.5, "pad_w": 0.3, "power_w": 0.6, "pad_len": 1.14, "gnd_span": 6.4, "vbus_span": 4.8,
+        "peg_span": 5.78, "peg_drill": 0.6, "peg_y": 0.5, "slot_span": 8.65,
+        "rear_pad_w": 0.9, "rear_pad_l": 2.0, "rear_drill_w": 0.6, "rear_drill_l": 1.7, "rear_slot_y": 0,
+        "front_pad_w": 0.9, "front_pad_l": 1.7, "front_drill_w": 0.6, "front_drill_l": 1.4, "front_slot_y": 4.18,
+        "edge_y": 6.29, "body_w": 8.94, "body_l": 7.35, "body_front_y": 6.78, "name": "USB_C_Receptacle_HRO_TYPE-C-31-M-12"
+    });
+    let (footprint, _) = crate::ipc::generate("usbc", &dims).expect("the HRO TYPE-C-31-M-12 land builds");
     let pins = [
         ("VBUS", "A4B9", Side::Left),
         ("VBUS", "B4A9", Side::Left),
@@ -460,11 +488,11 @@ pub fn usb_c_16p() -> Part {
         "USB Type-C receptacle, USB 2.0, 16 pin (12 contacts + 4 shield slots), HRO TYPE-C-31-M-12",
         "",
         ic_symbol(&pins),
-        it.finish("USB_C_Receptacle_HRO_TYPE-C-31-M-12", "", 6.2),
+        footprint,
     );
     p.mpn = "TYPE-C-31-M-12".into();
     p.datasheet = "https://www.lcsc.com/datasheet/C165948.pdf".into();
-    p.datasheet_rev = "HRO drawing rev A, 2020-12-08 (contact numbers; the shell legs S1 are unnumbered there)".into();
+    p.datasheet_rev = "HRO drawing rev A, 2020-12-08, Recommend PCB Layout (contact numbers; the shell legs S1 are unnumbered there)".into();
     p.manufacturer = "HRO (Korean Hroparts)".into();
     p
 }
@@ -532,7 +560,7 @@ pub const GENERATORS: &[(&str, &str)] = &[
     ("soic", "pins (8..16, even); pitch 1.27"),
     ("tssop", "pins (8..28, even)"),
     ("sot23", "pins (3, 5 or 6)"),
-    ("chip", "size (0402, 0603, 0805, 1206)"),
+    ("chip", "size (0201, 0402, 0603, 0805, 1206, 1210, 1812, 2010, 2512)"),
     ("pin_header", "rows (1 or 2), cols"),
     ("jst_ph", "pins (2..6)"),
     ("qfn", "pins (multiple of 4), pitch (mm), body (mm square), ep ([w, h] mm, optional)"),
@@ -565,8 +593,9 @@ pub fn footprint_for(generator: &str, p: &serde_json::Value) -> Result<Footprint
             n => return Err(format!("`sot23` takes 3, 5 or 6 pins, not {n}")),
         },
         "chip" => {
-            let size = p.get("size").and_then(|v| v.as_str().map(String::from).or_else(|| v.as_u64().map(|n| format!("{n:04}")))).ok_or("`chip` needs `size`: 0402, 0603, 0805 or 1206")?;
-            chip("R", &size).ok_or(format!("`chip` size `{size}` is not one of 0402, 0603, 0805, 1206"))?.footprint
+            // The IPC-7351B chip land from the same size table the standard library uses.
+            let size = p.get("size").and_then(|v| v.as_str().map(String::from).or_else(|| v.as_u64().map(|n| format!("{n:04}")))).ok_or("`chip` needs `size`: 0201 to 2512, such as 0603")?;
+            crate::ipc::generate("chip", &serde_json::json!({"size": size}))?.0
         }
         "pin_header" => {
             let (rows, cols) = (int("rows")?, int("cols")?);

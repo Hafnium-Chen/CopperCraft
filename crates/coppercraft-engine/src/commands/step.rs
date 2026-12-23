@@ -46,14 +46,13 @@ cmd!(EXPORT_STEP, "export.step", "STEP 3D Model", "Write the assembled board `bo
 
 #[cfg(test)]
 mod tests {
-    use crate::Session;
     use serde_json::json;
 
     #[test]
     fn step_of_the_led_board() {
         let dir = std::env::temp_dir().join(format!("coppercraft-step-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run_script(&serde_json::from_str(include_str!("../../../../examples/led-board/design.json")).unwrap()).unwrap();
         s.run("project.save", json!({"path": dir.join("led.ccprj")})).unwrap();
         let r = s.run("export.step", json!({})).unwrap();

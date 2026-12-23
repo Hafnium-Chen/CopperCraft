@@ -86,6 +86,25 @@ pub struct StackLayer {
     pub material: String,
     #[serde(default)]
     pub dielectric_constant: Option<f64>,
+    /// Core or prepreg, for a dielectric that says which.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ply: Option<Ply>,
+}
+
+/// What a dielectric is made as: a cured core, or prepreg that bonds the layers in the press.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Ply {
+    Core,
+    Prepreg,
+}
+
+impl Ply {
+    /// From a layer's name or material, when it says (`FR-4 core`, `Prepreg 1`).
+    pub fn of(text: &str) -> Option<Ply> {
+        let t = text.to_ascii_lowercase();
+        if t.contains("prepreg") { Some(Ply::Prepreg) } else if t.contains("core") { Some(Ply::Core) } else { None }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
@@ -285,7 +304,7 @@ pub struct Text {
 
 /// How a board text is drawn, as Altium's Text Properties: the single-line Stroke font, whose
 /// line width is the text's `stroke`, or a TrueType font, filled as outlines on the canvas, in
-/// Gerber, PDF and 3D. Families are the bundled ones (`coppercraft_gerber::font::FAMILIES`); an unknown
+/// Gerber, PDF and 3D. Families are the bundled ones (`coppercraft_shapes::ttf::FAMILIES`); an unknown
 /// name draws in the first.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -544,9 +563,6 @@ pub struct Board {
     /// Embedded board arrays: this board is a panel of copies of other boards ([`crate::panel`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub arrays: Vec<EmbeddedBoard>,
-    /// Placement rooms (Place > Room): named areas on one side of the board.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub rooms: Vec<Room>,
     /// Unions (Tools > Convert > Create Union): objects that are selected and moved together.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unions: Vec<Union>,
@@ -607,15 +623,6 @@ pub struct Stripped {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pad: Option<String>,
     pub layers: Vec<Layer>,
-}
-
-/// A placement room: an area, on the top or the bottom side, that parts can be grouped into.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Room {
-    pub id: Id,
-    pub name: String,
-    pub bottom: bool,
-    pub outline: Vec<Point>,
 }
 
 /// Altium's Embedded Board Array: copies of another board of the project in a grid on a panel.
@@ -679,8 +686,7 @@ impl Board {
         self.stripped.iter().find(|s| s.id == id && s.pad.as_deref() == pad).map_or(&[], |s| &s.layers)
     }
 
-    /// How many vias and pads that are still on the board have pad shapes removed. An export
-    /// that draws full pads says so with this.
+    /// How many vias and pads that are still on the board have pad shapes removed.
     pub fn stripped_count(&self) -> usize {
         let here: std::collections::HashSet<Id> = self.items.iter().map(|i| i.id).chain(self.components.iter().flat_map(|c| std::iter::once(c.id).chain(c.footprint.items.iter().map(|i| i.id)))).collect();
         self.stripped.iter().filter(|s| !s.layers.is_empty() && here.contains(&s.id)).count()

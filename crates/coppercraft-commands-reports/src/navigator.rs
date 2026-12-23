@@ -1,7 +1,7 @@
 //! The Navigator panel's data: the document hierarchy, every component with its pins and nets, and the
 //! nets with their pins. Doc: https://www.altium.com/documentation/altium-designer/sch-pcb/navigator-panel
 
-use crate::{Command, Error};
+use coppercraft_engine_core::{Command, Error};
 use coppercraft_model::sch;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -132,12 +132,11 @@ cmd!(SCH_NAVIGATOR_NET, "sch.navigator.net", "Interactive Navigation", "The net 
 
 #[cfg(test)]
 mod tests {
-    use crate::Session;
     use serde_json::json;
 
     #[test]
     fn navigator_lists_every_component_and_nests_child_sheets() {
-        let mut s = Session::default();
+        let mut s = coppercraft_engine::session();
         s.run("sch.sheet.add", json!({"name": "Top"})).unwrap();
         let sym = s.run("sch.place.sheet_symbol", json!({"sheet": 0, "at": ["1000mil", "3000mil"], "name": "Sub", "file": "Sub.SchDoc", "entries": []})).unwrap();
         s.run("sch.design.create_sheet_from_symbol", json!({"sheet": 0, "id": sym["id"]})).unwrap();
@@ -161,7 +160,7 @@ mod tests {
 
     #[test]
     fn interactive_navigation_gives_the_net_and_pins_of_a_clicked_wire() {
-        let mut s = Session::default();
+        let mut s = coppercraft_engine::session();
         s.run("sch.sheet.add", json!({"name": "Top"})).unwrap();
         s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["2000mil", "2000mil"], "designator": "R1"})).unwrap();
         let pins = s.run("inspect.pins", json!({"designator": "R1"})).unwrap();

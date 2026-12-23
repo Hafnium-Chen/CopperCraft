@@ -194,10 +194,13 @@ pub fn schematic_variant(project: &Project, date: &str, settings: crate::Schemat
     let design = coppercraft_connect::channels::parts(project);
     let mut off: std::collections::BTreeSet<String> = crate::outputs::not_fitted_on_sheets(project, variant).into_iter().collect();
     if let Some(b) = project.boards.first() {
+        // By part, not name: a board not yet updated may call a part something else.
+        let index = coppercraft_connect::variants::Index::new(&design);
+        let here = |d: &str| b.components.iter().find(|c| c.designator == d).and_then(|c| index.name_of(&c.part)).unwrap_or(d).to_string();
         for c in &b.components {
-            off.remove(&c.designator);
+            off.remove(&here(&c.designator));
         }
-        off.extend(crate::not_fitted(project, b, variant));
+        off.extend(crate::not_fitted(project, b, variant).iter().map(|d| here(d)));
     }
     // A repeated sheet is drawn once: cross a part out when every channel leaves it off, else name those that do.
     let mut unfitted = std::collections::BTreeSet::new();
@@ -1102,7 +1105,7 @@ mod tests {
     #[test]
     fn smart_pdf_places_notes_on_compiled_wires_and_pins() {
         use coppercraft_model::sch::Kind;
-        let mut session = coppercraft_engine::Session::default();
+        let mut session = coppercraft_engine::session();
         session.run_script(&serde_json::from_str(include_str!("../../../examples/led-board/design.json")).unwrap()).unwrap();
         let project = &session.project;
         let netlist = coppercraft_connect::netlist(project);

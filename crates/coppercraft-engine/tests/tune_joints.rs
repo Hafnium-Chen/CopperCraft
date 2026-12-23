@@ -16,7 +16,7 @@ fn line(s: &mut Session, a: (f64, f64), b: (f64, f64)) -> u64 {
 
 /// A 20 mm track between two pads, and its id.
 fn board() -> (Session, u64) {
-    let mut s = Session::default();
+    let mut s = coppercraft_engine::session();
     s.run("pcb.board.add", json!({"name": "B"})).unwrap();
     pad(&mut s, "a", 0.0, 0.0);
     pad(&mut s, "b", 20.0, 0.0);

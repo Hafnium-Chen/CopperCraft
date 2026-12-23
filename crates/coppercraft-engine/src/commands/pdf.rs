@@ -102,14 +102,13 @@ cmd!(EXPORT_PDF_FAB_DRAWING, "export.pdf.fab_drawing", "Fabrication Drawing PDF"
 
 #[cfg(test)]
 mod tests {
-    use crate::Session;
     use serde_json::json;
 
     #[test]
     fn pdfs_of_the_led_board() {
         let dir = std::env::temp_dir().join(format!("coppercraft-pdf-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run_script(&serde_json::from_str(include_str!("../../../../examples/led-board/design.json")).unwrap()).unwrap();
         s.run("project.save", json!({"path": dir.join("led.ccprj")})).unwrap();
         s.run("vcs.commit", json!({"message": "first"})).unwrap();

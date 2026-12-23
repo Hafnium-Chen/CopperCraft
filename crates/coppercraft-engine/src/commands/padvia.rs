@@ -392,12 +392,6 @@ cmd!(REMOVE_UNUSED, "pcb.tools.remove_unused_pad_shapes", "Remove Unused Pad Sha
         Ok(json!({"objects": objects, "pad_shapes_removed": removed}))
     });
 
-/// For an export that writes every pad shape: what it says when some were removed.
-pub(super) fn full_pads_warning(p: &coppercraft_model::Project) -> Option<String> {
-    let n: usize = p.boards.iter().map(|b| b.stripped_count()).sum();
-    (n > 0).then(|| format!("{n} vias or pads have unused pad shapes removed, which this export does not write: they come back as full pads on inner layers and can short, so check the inner layers there (DRC) before making fab files"))
-}
-
 /// KiCad removes unused pads itself, keeping a layer only where something connects, so it gives
 /// a different answer where a kept layer has nothing on it or a removed one does.
 pub(super) fn kicad_pads_warning(p: &coppercraft_model::Project) -> Option<String> {
@@ -496,7 +490,7 @@ mod tests {
     fn usb_led() -> Session {
         let script: Vec<Value> = serde_json::from_str(include_str!("../../../../examples/usb_led_board.json")).unwrap();
         let upto = script.iter().position(|x| x["command"] == "pcb.place.text").unwrap();
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run_script(&Value::Array(script[..upto].to_vec())).unwrap();
         s
     }
@@ -600,10 +594,15 @@ mod tests {
         let mut t = s.project.clone();
         t.boards[0].stripped[0].layers.truncate(1);
         assert!(super::kicad_pads_warning(&t).is_some());
-        for id in ["export.altium"] {
-            let r = s.run(id, json!({"dir": dir.join(id)})).unwrap();
-            assert!(r["warnings"].to_string().contains(&format!("{n} vias or pads")), "{id}: {r}");
-        }
+        // A new Altium file's via records are the short form, so vias and pads are all named.
+        // One for each pad: pads of one part that share a name share one entry.
+        let b = &s.project.boards[0];
+        let n: usize = b.stripped.iter().filter(|x| !x.layers.is_empty()).map(|x| match &x.pad {
+            Some(name) => b.components.iter().filter(|c| c.id == x.id).flat_map(|c| &c.footprint.items).filter(|i| matches!(&i.kind, pcb::Kind::Pad(p) if p.name == *name)).count(),
+            None => 1,
+        }).sum();
+        let r = s.run("export.altium", json!({"dir": dir.join("altium")})).unwrap();
+        assert!(r["warnings"].to_string().contains(&format!("{n} vias or through-hole pads")), "{n}: {r}");
         // Layer 2 of 4 becomes the bottom of 2: no pad there may stay removed.
         s.run("pcb.stackup", json!({"board": 0, "layers": 2})).unwrap();
         assert!(s.project.boards[0].stripped.is_empty());
@@ -636,7 +635,7 @@ mod tests {
 
     #[test]
     fn pads_sharing_a_name_keep_a_layer_any_of_them_uses() {
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("pcb.board.add", json!({"name": "B"})).unwrap();
         s.run("pcb.stackup", json!({"board": 0, "layers": 4})).unwrap();
         for x in ["0mm", "5mm"] {
@@ -659,7 +658,7 @@ mod tests {
 
     #[test]
     fn routing_to_a_stripped_via_leaves_a_foreign_pour_clear_of_the_pad() {
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("pcb.board.add", json!({"name": "B"})).unwrap();
         s.run("pcb.stackup", json!({"board": 0, "layers": 4})).unwrap();
         s.run("pcb.outline.rect", json!({"board": 0, "a": [0, 0], "b": ["20mm", "20mm"]})).unwrap();
@@ -681,7 +680,7 @@ mod tests {
 
     #[test]
     fn a_track_over_the_ring_only_does_not_count_as_joined_already() {
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("pcb.board.add", json!({"name": "B"})).unwrap();
         s.run("pcb.stackup", json!({"board": 0, "layers": 4})).unwrap();
         s.run("pcb.place.via", json!({"board": 0, "at": ["10mm", "10mm"], "net": "A", "diameter": "1mm", "hole": "0.3mm"})).unwrap();
@@ -698,7 +697,7 @@ mod tests {
     #[test]
     fn a_pad_is_joined_by_a_turned_fill_where_its_outline_is() {
         use coppercraft_model::geom::{mm, pt};
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("pcb.board.add", json!({"name": "B"})).unwrap();
         s.run("pcb.place.line", json!({"board": 0, "layer": 0, "points": [[0, 0], ["10mm", 0]], "width": "0.25mm", "net": "VIN"})).unwrap();
         s.run("pcb.place.fill", json!({"board": 0, "a": ["3mm", "2.9mm"], "b": ["7mm", "3.1mm"], "net": "VIN"})).unwrap();

@@ -39,7 +39,7 @@ fn notes(r: &serde_json::Value) -> Vec<String> {
     let mut out = list("warnings");
     let none = list("no_footprint");
     if !none.is_empty() {
-        out.push(format!("No footprint in the library, so not added to the board: {}", none.join(", ")));
+        out.push(format!("No footprint, so not added to the board: {}. To choose one: {}", none.join(", "), r["no_footprint_fix"].as_str().unwrap_or("Tools > Footprint Manager")));
     }
     out
 }
@@ -96,7 +96,7 @@ impl Eco {
 
 /// What running the update would change, found by running it on a copy of the project.
 fn preview(s: &Session, board: usize, back: bool) -> Result<Preview, String> {
-    let mut copy = Session::new(s.project.clone());
+    let mut copy = coppercraft_engine::session_with(s.project.clone());
     copy.library = s.library.clone();
     if back {
         let r = copy.run("sch.update_from_pcb", json!({"board": board})).map_err(|e| e.to_string())?;
@@ -312,7 +312,7 @@ mod tests {
 
     /// A 10k resistor on a sheet and, updated from it, on a board.
     fn placed() -> Session {
-        let mut s = Session::default();
+        let mut s = coppercraft_engine::session();
         // A symbol with no footprint, for the parts the board never gets.
         let mut tie = s.library.get("RES-0603").unwrap().clone();
         (tie.id, tie.footprint, tie.mpn) = ("NET-TIE".into(), Default::default(), String::new());

@@ -271,7 +271,7 @@ mod tests {
 
     #[test]
     fn multi_unit_parts_place_annotate_and_count_once() {
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("sch.sheet.add", json!({"name": "A"})).unwrap();
         for (i, y) in [(0, 4000), (1, 3000), (2, 2000), (3, 1000)] {
             let r = s.run("sch.place.part", json!({"sheet": 0, "part": "OPAMP-DUAL-SOIC8", "at": [format!("{}mil", 1000 + 2000 * (i % 2)), format!("{y}mil")]})).unwrap();
@@ -299,7 +299,7 @@ mod tests {
 
     #[test]
     fn tidy_clears_overlapping_part_text_and_erc_warns_before() {
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("sch.sheet.add", json!({"name": "A"})).unwrap();
         // R3 sits close under R1: the automatic text keeps clear of it, but R1's value dragged
         // down lands on R3.
@@ -323,7 +323,7 @@ mod tests {
 
     #[test]
     fn tidy_moves_power_port_names_off_wires() {
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("sch.sheet.add", json!({"name": "A"})).unwrap();
         s.run("sch.place.power_port", json!({"sheet": 0, "at": ["1000mil", "1000mil"], "net": "VBUS", "angle": 90})).unwrap();
         // A wire running through where the name is drawn.

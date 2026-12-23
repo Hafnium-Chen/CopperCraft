@@ -153,6 +153,13 @@ cmd!(PROJECT_SAVE_AS, "project.save_as", "Save Project As", "Save the project un
         }
         s.path = Some(path.clone());
         super::save_project_lib(s, &path)?;
+        // The library's footprints that no part names come along too.
+        if let (Some(old), Some(new)) = (&old_lib, s.project_lib_path())
+            && *old != new
+        {
+            let alone = coppercraft_parts::cclib::read(old).unwrap_or_default().footprints;
+            super::footprint::add_to(&new, alone)?;
+        }
         s.load_project_parts();
         let repo = vcs::ensure_repo(&path)?;
         crate::autosave::clear(old.as_deref());
@@ -174,14 +181,13 @@ cmd!(PROJECT_SAVE_COPY, "project.save_copy", "Save Copy As", "Write a copy of th
 
 #[cfg(test)]
 mod tests {
-    use crate::Session;
     use serde_json::json;
 
     /// Save Copy As writes the copy and leaves the open project where it was, unsaved changes included.
     #[test]
     fn save_copy_keeps_the_original_open() {
         let dir = std::env::temp_dir().join(format!("coppercraft-save-copy-{}", std::process::id()));
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("pcb.board.add", json!({"name": "Main"})).unwrap();
         s.run("project.save", json!({"path": dir.join("a/orig.ccprj")})).unwrap();
         s.run("pcb.outline.rect", json!({"a": [0, 0], "b": ["20mm", "10mm"]})).unwrap();
@@ -203,7 +209,7 @@ mod tests {
     fn a_save_beside_another_project_is_refused() {
         let dir = std::env::temp_dir().join(format!("coppercraft-shared-folder-{}", std::process::id()));
         std::fs::remove_dir_all(&dir).ok();
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("pcb.board.add", json!({"name": "Main"})).unwrap();
         s.run("project.save", json!({"path": dir.join("orig.ccprj")})).unwrap();
         s.run("pcb.outline.rect", json!({"a": [0, 0], "b": ["20mm", "10mm"]})).unwrap();
@@ -212,7 +218,7 @@ mod tests {
             let e = s.run(command, json!({"path": dir.join("orig copy.ccprj")})).unwrap_err().to_string();
             assert!(e.contains("orig.ccprj") && e.contains("folder of its own"), "{e}");
         }
-        let mut other = Session::default();
+        let mut other = crate::session();
         other.run("pcb.board.add", json!({"name": "Main"})).unwrap();
         other.run("project.save", json!({"path": dir.join("new.ccprj")})).unwrap_err();
         assert_eq!(files(&dir), before, "nothing written or changed");

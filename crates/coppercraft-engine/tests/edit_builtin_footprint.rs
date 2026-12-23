@@ -16,7 +16,7 @@ fn dir(name: &str) -> PathBuf {
 
 /// R1 and R2 from the sheet, R7 placed on the board only, all RES-0603, saved in `dir`.
 fn design(dir: &Path) -> Session {
-    let mut s = Session::default();
+    let mut s = coppercraft_engine::session();
     s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
     for (d, x) in [("R1", "0mil"), ("R2", "1000mil")] {
         s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": [x, 0], "designator": d})).unwrap();
@@ -87,7 +87,7 @@ fn a_saved_copy_reaches_the_parts_it_is_given_to_and_the_gerbers() {
 
     // Saved and opened again: R2 is still the built-in, and later updates keep each part's own.
     s.run("project.save", json!({})).unwrap();
-    let mut s = Session::default();
+    let mut s = coppercraft_engine::session();
     s.run("project.open", json!({"path": dir.join("d.ccprj")})).unwrap();
     s.run("pcb.tools.update_footprint_from_library", json!({"designators": ["R1", "R2"]})).unwrap();
     assert_eq!(["R1", "R2", "R7"].map(|d| width(&s, d)), [1_700_000, old, 1_700_000]);
@@ -115,7 +115,7 @@ fn editing_the_builtin_again_keeps_the_first_edit() {
         if save {
             s.run("project.save", json!({})).unwrap();
         }
-        s = Session::default();
+        s = coppercraft_engine::session();
         s.run("project.open", json!({"path": dir.join("d.ccprj")})).unwrap();
         assert_eq!(s.part_source("RES-0603"), "Built-in", "the copy's save leaves the built-in alone");
         assert_eq!(kept(&mut s), Some(1_700_000));
@@ -132,7 +132,7 @@ fn editing_the_builtin_again_keeps_the_first_edit() {
 #[test]
 fn every_channel_of_a_repeated_sheet_takes_the_copy_and_other_parts_are_not_offered_it() {
     let dir = dir("channels");
-    let mut s = Session::default();
+    let mut s = coppercraft_engine::session();
     s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
     s.run("sch.sheet.add", json!({"name": "Channel"})).unwrap();
     s.run("sch.place.part", json!({"sheet": 1, "part": "RES-0603", "at": ["2000mil", "2000mil"], "designator": "R1"})).unwrap();

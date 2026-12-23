@@ -2,10 +2,10 @@
 //! per sheet and one PcbDoc per board. Boards go through the same writer as an edited board
 //! (every object is new), sheets are written record by record here.
 
-use super::{Report, altium_id, letters, write_board};
+use super::{Rendered, Report, altium_id, letters, write_board};
 use crate::Error;
 use coppercraft_altium::pcb::build::{self, CopperLayer, Dielectric};
-use coppercraft_altium::pcb::{OutlineArc, OutlineVertex, PcbDoc, PropRecord, RuleRecord, nm_to_units};
+use coppercraft_altium::pcb::{OutlineArc, OutlineVertex, PcbDoc, PropRecord, nm_to_units};
 use coppercraft_altium::sch::{Record, RecordType as T};
 use coppercraft_model::{Param, Project};
 use coppercraft_model::geom::{Placement, Point};
@@ -48,7 +48,7 @@ fn file_for(file: &str, name: &str, ext: &str, fallback: &str, taken: &mut BTree
 }
 
 /// [`export_new`] in memory: each file's name and bytes.
-pub fn render_new(project: &Project) -> Result<(Vec<(String, Vec<u8>)>, Report), Error> {
+pub fn render_new(project: &Project) -> Result<Rendered, Error> {
     let mut report = Report::default();
     let mut files = vec![];
     let mut taken = BTreeSet::new();
@@ -64,7 +64,7 @@ pub fn render_new(project: &Project) -> Result<(Vec<(String, Vec<u8>)>, Report),
         if sheet.frame.border_color.is_some() {
             return Err(Error::Read { path: file.clone(), msg: format!("sheet {} has a border colour, which Altium export cannot write yet (clear it with sch.sheet.set border_color \"\" or export to a KiCad project)", sheet.name) });
         }
-        if let Some(c) = sheet.items.iter().find_map(|i| match &i.kind { Kind::Component(c) if !c.attrs.is_default() => Some(c), _ => None }) {
+        if let Some(c) = sheet.items.iter().find_map(|i| match &i.kind { Kind::Component(c) if c.attrs.locked || c.attrs.kind != Default::default() => Some(c), _ => None }) {
             return Err(Error::Read { path: file.clone(), msg: format!("part {} has a Type or lock set, which Altium export cannot write yet (set Type back to Standard and unlock it with sch.set_property)", c.designator) });
         }
         let bytes = sheet_doc(sheet, &project.images, file, &renamed, &mut links, &mut report).map_err(|e| Error::Read { path: file.clone(), msg: e.to_string() })?;
@@ -105,7 +105,7 @@ pub fn render_new(project: &Project) -> Result<(Vec<(String, Vec<u8>)>, Report),
 
 /// The copper layers of `b`'s stack as Altium layers: the first is Top (1), the last signal layer
 /// Bottom (32), signal layers between them Mid-Layer 1, 2, ... and planes Internal Plane 1, 2, ...
-fn copper(b: &Board) -> Result<Vec<CopperLayer>, String> {
+fn copper(b: &Board, joined: &mut Vec<String>) -> Result<Vec<CopperLayer>, String> {
     let ls = &b.stack.layers;
     let cu: Vec<usize> = (0..ls.len()).filter(|&i| matches!(ls[i].kind, StackKind::Signal | StackKind::Plane)).collect();
     if cu.len() < 2 {
@@ -131,11 +131,17 @@ fn copper(b: &Board) -> Result<Vec<CopperLayer>, String> {
         } else {
             next(&mut mid, 31, "signal layers")?
         };
-        let dielectric = ls.get(i + 1).filter(|d| d.kind == StackKind::Dielectric).map_or_else(Dielectric::default, |d| Dielectric {
-            height: nm_to_units(d.thickness),
+        // Altium's older keys hold one dielectric a gap: several plies go as one of their height.
+        let plies: Vec<_> = ls[i + 1..].iter().take_while(|d| d.kind == StackKind::Dielectric).collect();
+        let dielectric = plies.first().map_or_else(Dielectric::default, |d| Dielectric {
+            height: nm_to_units(plies.iter().map(|d| d.thickness).sum()),
             constant: d.dielectric_constant.unwrap_or(4.8),
             material: if d.material.is_empty() { "FR-4".into() } else { d.material.clone() },
+            ply: d.ply.map(super::setup::ply_code),
         });
+        if plies.len() > 1 {
+            joined.push(l.name.clone());
+        }
         out.push(CopperLayer { id, name: l.name.clone(), thickness: nm_to_units(l.thickness), dielectric });
     }
     Ok(out)
@@ -167,6 +173,7 @@ fn planes_to_signal(b: &mut Board, file: &str, report: &mut Report) {
             *l = new;
         }
     };
+    b.stripped.iter_mut().flat_map(|s| &mut s.layers).for_each(&to);
     for it in b.items.iter_mut().chain(&mut b.shelved) {
         match &mut it.kind {
             PcbKind::Track { layer, .. } | PcbKind::Arc { layer, .. } | PcbKind::Fill { layer, .. } | PcbKind::Region { layer, .. } => to(layer),
@@ -215,7 +222,12 @@ fn board_doc(b: &Board, models: &[coppercraft_model::Model], file: &str, links: 
     let mut nb = b.clone();
     nb.file = file.into();
     planes_to_signal(&mut nb, file, report);
-    let mut record = build::board_record(&copper(&nb)?, &outline(&b.outline));
+    let mut joined = vec![];
+    let mut record = build::board_record(&copper(&nb, &mut joined)?, &outline(&b.outline));
+    if !joined.is_empty() {
+        report.warnings.push(format!("{file}: the dielectric plies below {} are written as one of their total thickness, with the first one's material and Dk: split them in Altium under Design > Layer Stack Manager", joined.join(", ")));
+    }
+    super::setup::mask_keys(b, &mut record);
     crate::impedance::write_profiles(&mut record, &b.impedance);
     let mut doc = PcbDoc::blank(record);
     cutouts(b, &mut doc, report);
@@ -233,7 +245,7 @@ fn board_doc(b: &Board, models: &[coppercraft_model::Model], file: &str, links: 
             it.origin = None;
         }
     }
-    write_board(&nb, &[], &mut doc, file, report);
+    write_board(&nb, &[], &mut doc, file, false, report);
     bodies(&nb, models, &mut doc, file, report);
     doc.to_bytes().map_err(|e| e.to_string())
 }
@@ -429,6 +441,7 @@ fn rules(b: &Board, doc: &mut PcbDoc, file: &str, report: &mut Report) {
     let mut skipped = BTreeSet::new();
     let mut all = b.rules.clone();
     crate::impedance::to_altium(&mut all, &b.impedance);
+    let mut unwritten = Vec::new();
     for (i, r) in all.iter().enumerate() {
         let Some(code) = r.kind().rules6_code() else {
             skipped.insert(r.kind().name().to_string());
@@ -438,10 +451,14 @@ fn rules(b: &Board, doc: &mut PcbDoc, file: &str, report: &mut Report) {
         if r.unique_id().is_empty() {
             r.set_unique_id(&letters(&format!("{file}/rule/{i}/{}", r.name()), 0));
         }
-        let mut raw = code.to_le_bytes().to_vec();
-        raw.extend_from_slice(coppercraft_altium::pcb::Record::raw(&PropRecord::from_pairs(r.props())));
-        doc.rules_mut().push(<RuleRecord as coppercraft_altium::pcb::Record>::from_raw(raw));
+        if super::setup::by_boundary(&r) {
+            unwritten.push((r.name().into(), super::setup::BOUNDARY_LOST.into()));
+        }
+        r.remove(super::setup::BOUNDARY);
+        doc.rules_mut().push(super::setup::rule_record(code, &r));
     }
+    report.lost(file, "the design rules", unwritten);
+    super::setup::missing_nets(doc, b, &Board::default(), file, report);
     if !skipped.is_empty() {
         let kinds: Vec<String> = skipped.into_iter().collect();
         report.warnings.push(format!("{file}: rules of kind {} have no Altium rule number and are not written", kinds.join(", ")));
@@ -730,27 +747,10 @@ impl W {
             .at(pl.at)
             .s("COLOR", LINE)
             .s("AREACOLOR", BODY)
-            .text("DESIGNITEMID", &c.lib_ref)
+            .text("DESIGNITEMID", c.design_item_id())
             .s("UNIQUEID", uid);
         self.push(r.done());
-        let own = Some((me, c.part.max(1)));
-        for p in &c.symbol.pins {
-            let electrical = [PinType::Input, PinType::Io, PinType::Output, PinType::OpenCollector, PinType::Passive, PinType::HiZ, PinType::OpenEmitter, PinType::Power].iter().position(|&t| t == if p.electrical == PinType::PowerOutput { PinType::Power } else { p.electrical }).unwrap_or(4); // Altium has no Power Output
-            let conglom = quarter(f.angle(p.angle)) | if p.hidden { 4 } else { 0 } | if p.hide_name { 0 } else { 8 } | if p.hide_number { 0 } else { 16 };
-            let part = if p.part == 0 { c.part.max(1) } else { p.part };
-            let r = R::new(T::Pin).owner(Some((me, part))).int("ELECTRICAL", electrical as i64).s("PINCONGLOMERATE", conglom).c("PINLENGTH", p.length).at(f.p(p.at)).text("NAME", &p.name).text("DESIGNATOR", &p.number);
-            let mut r = r;
-            for (size, conglom, id) in [(p.number_size, "PINDESIGNATOR_POSITIONCONGLOMERATE", "DESIGNATOR_CUSTOMFONTID"), (p.name_size, "PINNAME_POSITIONCONGLOMERATE", "NAME_CUSTOMFONTID")] {
-                if size > 0 {
-                    let font = self.font_in(size, &coppercraft_model::pcb::TextFont::Stroke);
-                    r = r.int(conglom, 16).int(id, font);
-                }
-            }
-            self.push(r.done());
-        }
-        for s in &c.symbol.shapes {
-            self.shape(s, &f, own);
-        }
+        self.unit(me, &c.symbol, c.part.max(1), &f);
         // Designator and parameters: exactly the shown ones visible, as the importer reads them;
         // with no list, Coppercraft's automatic places (designator above, comment below). The
         // comment drawn there is the Comment parameter, else the Value.
@@ -952,7 +952,7 @@ fn sheet_doc(sheet: &Sheet, images: &BTreeMap<String, Vec<u8>>, file: &str, rena
         .s("HOTSPOTGRIDSIZE", 4)
         .s("SYSTEMFONT", 1)
         .flag("BORDERON", sheet.template != "None")
-        // Templates with a title block; Border, Altium Border and None have none.
+        // Templates with a title block; Border, Edge Border and None have none.
         .flag("TITLEBLOCKON", matches!(sheet.template.as_str(), "" | "Standard" | "CopperCraft" | "Compact"))
         .s("SHEETNUMBERSPACESIZE", 4)
         .s("AREACOLOR", 16_317_695)
@@ -977,6 +977,9 @@ fn sheet_doc(sheet: &Sheet, images: &BTreeMap<String, Vec<u8>>, file: &str, rena
     c.streams.push(coppercraft_altium::ole::Stream { path: "/Storage".into(), data: storage });
     c.to_bytes()
 }
+
+mod libs;
+pub use libs::{export_library, render_library};
 
 fn kind_name(k: &Kind) -> &'static str {
     match k {
@@ -1035,7 +1038,7 @@ mod tests {
     #[test]
     fn an_imported_internal_plane_is_written_as_a_signal_layer() {
         use coppercraft_model::pcb::{LayerStack, RegionKind, StackLayer};
-        let layer = |l, kind| StackLayer { layer: Some(l), name: "L".into(), kind, thickness: 35_000, material: String::new(), dielectric_constant: None };
+        let layer = |l, kind| StackLayer { layer: Some(l), name: "L".into(), kind, thickness: 35_000, material: String::new(), dielectric_constant: None, ply: None };
         let region = coppercraft_model::pcb::Item { id: Default::default(), origin: None, net: None, kind: PcbKind::Region { layer: Layer::Plane(0), polygon: Default::default(), kind: RegionKind::Copper } };
         let stack = LayerStack { layers: vec![layer(Layer::Copper(0), StackKind::Signal), layer(Layer::Plane(0), StackKind::Plane), layer(Layer::Copper(2), StackKind::Signal)] };
         let mut b = Board { stack, items: vec![region.into()], ..Default::default() };
@@ -1233,6 +1236,14 @@ mod tests {
         let e = render_new(&p).unwrap_err().to_string();
         assert!(e.contains("border_color"), "{e}");
         sheet.frame.border_color = None;
+        // A Design Item ID is written, so it is not refused.
+        let Kind::Component(c) = &mut sheet.items[0].kind else { unreachable!() };
+        c.attrs.design_item_id = "RES-1K-0603".into();
+        p.sheets[0] = sheet.clone().into();
+        let (files, _) = render_new(&p).unwrap();
+        let doc = coppercraft_altium::sch::SchDoc::from_compound(coppercraft_altium::ole::Compound::from_bytes(&files.iter().find(|f| f.0.ends_with(".SchDoc")).unwrap().1).unwrap()).unwrap();
+        let ids: Vec<_> = doc.objects().iter().filter_map(|r| r.get_str("DESIGNITEMID")).collect();
+        assert_eq!(ids, ["RES-1K-0603"]);
         let Kind::Component(c) = &mut sheet.items[0].kind else { unreachable!() };
         c.attrs.locked = true;
         p.sheets[0] = sheet.into();
@@ -1426,5 +1437,16 @@ mod tests {
         assert_eq!(doc.header.records, before, "nothing was written for the refused port");
         assert_eq!(report.warnings.len(), 1, "{:?}", report.warnings);
         assert!(report.warnings[0].contains("port CLK") && report.warnings[0].contains("not written back"), "{:?}", report.warnings);
+    }
+
+    #[test]
+    fn sheet_templates_round_trip_through_the_border_flags() {
+        for template in ["Standard", "Edge Border", "None"] {
+            let sheet = Sheet { name: "Main".into(), file: "Main.SchDoc".into(), size: pt(279_400_000, 215_900_000), template: template.into(), ..Default::default() };
+            let bytes = sheet_doc(&sheet, &BTreeMap::new(), "Main.SchDoc", &BTreeMap::new(), &mut BTreeMap::new(), &mut Report::default()).unwrap();
+            let doc = coppercraft_altium::sch::SchDoc::from_compound(coppercraft_altium::ole::Compound::from_bytes(&bytes).unwrap()).unwrap();
+            let back = crate::sch::sheet(&mut Project::new("scratch"), &doc, "Main.SchDoc", &mut vec![]);
+            assert_eq!(back.template, template, "the border style survives export and import");
+        }
     }
 }

@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 const MIL: i64 = 25_400;
 
 fn session() -> Session {
-    let mut s = Session::default();
+    let mut s = coppercraft_engine::session();
     run(&mut s, "sch.sheet.add", json!({"name": "Main"}));     run(&mut s, "sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["1000mil", "1000mil"], "designator": "R1", "value": "10k"}));
     s
 }

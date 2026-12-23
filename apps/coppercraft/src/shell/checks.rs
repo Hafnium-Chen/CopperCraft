@@ -259,27 +259,30 @@ impl Shell {
         use coppercraft_connect::erc_options::Level;
 
         let from = self.messages.len();
-        let Some(v) = self.engine("sch.erc", json!({})) else { return };
-        let mut list: Vec<_> = v["violations"].as_array().into_iter().flatten().map(|x| {
-            let level = x["severity"].as_str().and_then(Level::parse).unwrap_or(Level::Warning);
-            (x, level)
-        }).collect();
-        list.sort_by_key(|(_, level)| !level.blocking());
-        for &(x, level) in &list {
+        let Some(v) = self.engine("sch.erc", json!({"show_suppressed": true})) else { return };
+        let leveled = |key: &str| -> Vec<_> {
+            let mut list: Vec<_> = v[key].as_array().into_iter().flatten().map(|x| (x, x["severity"].as_str().and_then(Level::parse).unwrap_or(Level::Warning))).collect();
+            list.sort_by_key(|(_, level)| !level.blocking());
+            list
+        };
+        // The rows No ERC markers waive come last, hidden until the Suppressed chip is on.
+        let (list, waived) = (leveled("violations"), leveled("suppressed"));
+        for (&(x, level), suppressed) in list.iter().map(|r| (r, false)).chain(waived.iter().map(|r| (r, true))) {
             let fix = x["fix"].as_str().map(|f| format!("; fix: {}", self.for_people(f))).unwrap_or_default();
             let sev = if level.blocking() { Sev::Error } else { Sev::Warning };
-            let rule = super::keys::humanize(x["kind"].as_str().unwrap_or("?"));
+            let rule = x["title"].as_str().map_or_else(|| super::keys::humanize(x["kind"].as_str().unwrap_or("?")), String::from);
             let target = erc_target(&self.session.project, x);
             let message = coppercraft_engine::commands::drc_report::erc_message(x);
             let m = self.messages.note(sev, Kind::Erc, &rule, message);
             m.detail = fix.trim_start_matches("; ").to_string();
             m.source = "Electrical Rules Check".into();
             m.sch = target;
+            m.suppressed = suppressed;
             // A marker only takes effect on the pin or edge ERC names, not on a guessed centre.
             let pin = x["items"].as_array().into_iter().flatten().find_map(|r| r["pin"].as_str());
             let exact = x["at"]["x"].is_i64() || pin.is_some();
-            m.waive = x["kind"].as_str().filter(|k| exact && NO_ERC_RULES.iter().any(|(rule, _)| rule == k))
-                .map(|k| (k.to_string(), pin.map_or_else(|| "this sheet entry".into(), |p| format!("pin {p}"))));
+            let place = || pin.map_or_else(|| x["objects"][0].as_str().unwrap_or("this place").to_string(), |p| format!("pin {p}"));
+            m.waive = x["kind"].as_str().filter(|k| exact && !suppressed && NO_ERC_RULES.iter().any(|(rule, _)| rule == k)).map(|k| (k.to_string(), place()));
         }
         if list.is_empty() {
             self.messages.note(Sev::Info, Kind::Erc, "", "No electrical rule violations".into()).source = "Electrical Rules Check".into();

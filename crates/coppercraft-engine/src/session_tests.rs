@@ -1,93 +1,70 @@
-//! In-memory save baselines used by the editor's per-document markers.
+//! Tests of the session (coppercraft-engine-core) that need the commands.
 
-use crate::Session;
-use coppercraft_model::{Id, Project, Shared, pcb, sch};
-use coppercraft_parts::Part;
-use std::collections::HashMap;
+mod turn {
+    use crate::{Session, UNDO_LIMIT};
+    use serde_json::json;
 
-#[derive(Default)]
-pub(crate) struct Baseline {
-    // Shared copies: taking a baseline copies nothing, and an unchanged document compares by pointer.
-    sheets: HashMap<Id, Shared<sch::Sheet>>,
-    boards: HashMap<Id, Shared<pcb::Board>>,
-    parts: HashMap<String, Part>,
-    revision: u64,
-}
-
-impl Baseline {
-    fn capture(&mut self, project: Option<&Project>) {
-        self.sheets = project.into_iter().flat_map(|project| &project.sheets)
-            .map(|sheet| (sheet.id, sheet.clone())).collect();
-        self.boards = project.into_iter().flat_map(|project| &project.boards)
-            .map(|board| (board.id, board.clone())).collect();
-        self.revision = self.revision.wrapping_add(1);
+    fn add(s: &mut Session, name: &str) {
+        s.run("pcb.board.add", json!({"name": name})).unwrap();
     }
-}
+    fn titles(s: &Session) -> Vec<String> {
+        s.history().0.into_iter().map(String::from).collect()
+    }
 
-#[derive(Default)]
-pub struct DocumentChanges {
-    pub sheets: Vec<bool>,
-    pub boards: Vec<bool>,
-    /// (symbol, footprint) flags in open part order.
-    pub parts: Vec<(bool, bool)>,
-}
+    #[test]
+    fn a_turn_undoes_as_one_step_and_redoes_as_one() {
+        let mut s = crate::session();
+        add(&mut s, "Mine");
+        let before = s.project.clone();
+        s.begin_turn("Agent: two boards");
+        s.in_turn(|s| add(s, "A"));
+        s.in_turn(|s| add(s, "B"));
+        assert_eq!((s.history().0.len(), s.turn_steps()), (3, (2, 0)));
+        s.in_turn(|s| s.undo());
+        assert_eq!(s.turn_steps(), (1, 1));
+        s.in_turn(|s| s.redo());
+        s.end_turn();
+        let after = s.project.clone();
+        assert_eq!(titles(&s)[1..], ["Agent: two boards"]);
+        assert_eq!(s.undo().as_deref(), Some("Agent: two boards"));
+        assert_eq!(s.project.boards, before.boards);
+        s.redo();
+        assert_eq!(s.project.boards, after.boards);
+    }
 
-impl Session {
-    /// Compare subsequent edits against the documents loaded into this editor.
-    pub fn track_document_saves(&mut self) {
-        self.document_baseline.get_or_insert_with(Baseline::default);
-        self.record_saved_documents();
-        for part in &self.editing {
-            if let Some(base) = &mut self.document_baseline {
-                base.parts.insert(part.id.clone(), part.clone());
-            }
+    #[test]
+    fn a_change_the_person_makes_stays_its_own_step() {
+        let mut s = crate::session();
+        s.begin_turn("Agent: x");
+        s.in_turn(|s| add(s, "A"));
+        add(&mut s, "Mine");
+        assert_eq!(s.turn_steps(), (0, 0));
+        s.in_turn(|s| add(s, "B"));
+        s.in_turn(|s| add(s, "C"));
+        s.end_turn();
+        let t = titles(&s);
+        assert_eq!((t.len(), &*t[0], &*t[2]), (3, "Agent: x", "Agent: x"));
+        assert_ne!(t[1], "Agent: x");
+    }
+
+    #[test]
+    fn a_turn_longer_than_the_history_still_undoes_to_its_start() {
+        let mut s = crate::session();
+        add(&mut s, "Mine");
+        let before = s.project.boards.clone();
+        s.begin_turn("Agent: many");
+        for i in 0..UNDO_LIMIT + 5 {
+            s.in_turn(|s| add(s, &format!("B{i}")));
         }
-    }
-
-    pub(crate) fn record_saved_documents(&mut self) {
-        if let Some(base) = &mut self.document_baseline {
-            base.capture(Some(&self.project));
-        }
-    }
-
-    pub(crate) fn restore_document_baseline(&mut self, saved: Option<&Project>) {
-        if let Some(base) = &mut self.document_baseline {
-            base.capture(saved);
-        }
-    }
-
-    pub(crate) fn record_saved_part(&mut self, part: &Part) {
-        if let Some(base) = &mut self.document_baseline {
-            base.parts.insert(part.id.clone(), part.clone());
-            base.revision = base.revision.wrapping_add(1);
-        }
-    }
-
-    /// Stable until a model edit, successful save, or replacement changes a marker.
-    pub fn document_change_revision(&self) -> (u64, u64) {
-        (self.edits, self.document_baseline.as_ref().map_or(0, |base| base.revision))
-    }
-
-    pub fn document_changes(&self) -> DocumentChanges {
-        let Some(base) = &self.document_baseline else { return DocumentChanges::default() };
-        let sheets = self.project.sheets.iter().map(|sheet| base.sheets.get(&sheet.id) != Some(sheet)).collect();
-        let boards = self.project.boards.iter().map(|board| base.boards.get(&board.id) != Some(board)).collect();
-        let parts = self.editing.iter().map(|part| match base.parts.get(&part.id) {
-            Some(saved) if saved == part => (false, false),
-            Some(saved) => {
-                let symbol = saved.symbol != part.symbol || saved.units != part.units;
-                let footprint = saved.footprint != part.footprint;
-                if symbol || footprint { (symbol, footprint) } else { (true, true) }
-            }
-            None => (true, true),
-        }).collect();
-        DocumentChanges { sheets, boards, parts }
+        assert_eq!(s.history().0.len(), UNDO_LIMIT);
+        s.end_turn();
+        s.undo();
+        assert_eq!(s.project.boards, before);
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+mod document_changes {
+    
     use serde_json::json;
 
     #[test]
@@ -95,7 +72,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("cc-shared-markers-{}", std::process::id()));
         let path = dir.join("parts.cclib");
         std::fs::create_dir_all(&dir).unwrap();
-        let mut s = Session::default();
+        let mut s = crate::session();
         let mut a = s.library.get("RES-0603").unwrap().clone();
         a.id = "A".into();
         let mut b = a.clone();
@@ -117,7 +94,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("cc-shared-close-{}", std::process::id()));
         let path = dir.join("parts.cclib");
         std::fs::create_dir_all(&dir).unwrap();
-        let mut s = Session::default();
+        let mut s = crate::session();
         let mut a = s.library.get("RES-0603").unwrap().clone();
         a.id = "A".into();
         let mut b = a.clone();
@@ -146,7 +123,7 @@ mod tests {
 
     #[test]
     fn markers_follow_individual_documents_and_only_clear_on_success() {
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("sch.sheet.add", json!({"name": "Top"})).unwrap();
         s.run("sch.sheet.add", json!({"name": "Child"})).unwrap();
         s.run("pcb.board.add", json!({"name": "Board"})).unwrap();
@@ -167,5 +144,15 @@ mod tests {
         s.undo();
         assert_eq!(s.document_changes().sheets, [false, true]);
         let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+mod messages {
+    use serde_json::json;
+
+    #[test]
+    fn session_results_carry_the_message() {
+        let mut s = crate::session_with(coppercraft_model::Project::new("t"));
+        assert_eq!(s.run("edit.undo", json!({})).unwrap()["message"], "Nothing to undo");
     }
 }

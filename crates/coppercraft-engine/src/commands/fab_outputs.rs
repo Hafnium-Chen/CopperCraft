@@ -53,7 +53,7 @@ cmd!(EXPORT_NC_DRILL, "export.nc_drill", "NC Drill Files", "Write the NC drill f
         one(&p, a.board, out_dir(s, a.dir), "NC Drill", coppercraft_outjob::Kind::NcDrill(Default::default()))
     });
 
-cmd!(EXPORT_PICK_AND_PLACE, "export.pick_and_place", "Pick and Place Files", "Write the pick and place file of board `board` (CSV, one line per fitted part: designator, comment, layer, footprint, centre X and Y, rotation, description) for the assembler's machines into `dir`, relative to the project's folder; default `Project Outputs`. `units` is mm (default) or mil. Fab specific layouts (JLCPCB) come from Output Job templates.", edits: false,
+cmd!(EXPORT_PICK_AND_PLACE, "export.pick_and_place", "Pick and Place Files", "Write the pick and place file of board `board` (CSV, one line per fitted part: designator, comment, layer, footprint, centre X and Y from the board's user origin as the Gerbers are, rotation, description) for the assembler's machines into `dir`, relative to the project's folder; default `Project Outputs`. `units` is mm (default) or mil. Fab specific layouts (JLCPCB) come from Output Job templates.", edits: false,
     example: json!({"board": 0, "dir": "Project Outputs", "units": "mm"}),
     run: |s, v| {
         let a: A = params("export.pick_and_place", v)?;
@@ -195,7 +195,7 @@ mod tests {
     fn fab_and_assembly_outputs_of_the_led_board() {
         let dir = std::env::temp_dir().join(format!("coppercraft-fabout-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run_script(&serde_json::from_str(include_str!("../../../../examples/led-board/design.json")).unwrap()).unwrap();
         s.run("project.save", json!({"path": dir.join("led.ccprj")})).unwrap();
         let files = |r: &serde_json::Value| r["files"].as_array().unwrap().iter().map(|f| f.as_str().unwrap().to_string()).collect::<Vec<_>>();
@@ -225,7 +225,7 @@ mod tests {
     fn fab_template_zips_carry_no_courtyards() {
         let dir = std::env::temp_dir().join(format!("coppercraft-mech-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run_script(&serde_json::from_str(include_str!("../../../../examples/led-board/design.json")).unwrap()).unwrap();
         s.run("project.save", json!({"path": dir.join("led.ccprj")})).unwrap();
         let zip = |s: &mut Session, out: &str, job: Option<&str>| {
@@ -263,7 +263,7 @@ mod tests {
     fn the_jlc_job_names_bom_lines_without_an_lcsc_part_or_a_value() {
         let dir = std::env::temp_dir().join(format!("coppercraft-lcsc-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run_script(&serde_json::from_str(include_str!("../../../../examples/led-board/design.json")).unwrap()).unwrap();
         s.run("project.save", json!({"path": dir.join("led.ccprj")})).unwrap();
         // The LED board's J1 has no LCSC number; take its value away too, on the board and on the
@@ -293,7 +293,7 @@ mod tests {
     fn a_test_point_part_is_reported() {
         let dir = std::env::temp_dir().join(format!("coppercraft-tp-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run_script(&serde_json::from_str(include_str!("../../../../examples/led-board/design.json")).unwrap()).unwrap();
         s.run("project.save", json!({"path": dir.join("led.ccprj")})).unwrap();
         s.run("pcb.place.footprint", json!({"part": "TP-1.5", "designator": "TP1", "at": ["5mm", "5mm"]})).unwrap();

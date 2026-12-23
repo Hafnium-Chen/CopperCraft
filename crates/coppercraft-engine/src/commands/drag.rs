@@ -124,7 +124,7 @@ pub(super) fn refuse_locked(s: &Session, items: &[Sel]) -> Result<()> {
     Ok(())
 }
 
-cmd!(SCH_DRAG, "sch.drag", "Drag", "Move `items` (or the selection) by dx, dy, dragging the ends of wires attached to moved pins and ports, and of wires teed onto a moved wire, so the wires stay square. Where a part, wire, net label, power port, port, No ERC or directive sat straight on a pin, power port or port with no wire to stretch, a new wire is added so it stays connected. Net labels, No ERC markers, parameter set directives and junctions on a moved pin, or on a wire that moves or stretches, stay on it, except that a net label or junction also on a wire that stays is left there. With `angle` (degrees counter-clockwise) or `mirror` (\"x\" swaps left and right, \"y\" top and bottom) about `about` it turns or flips them instead, the wires still following, as Space, X and Y do in the middle of an Altium drag.", edits: true,
+cmd!(SCH_DRAG, "sch.drag", "Drag", "Move `items` (or the selection) by dx, dy, dragging the ends of wires attached to moved pins and ports, and of wires teed onto a moved wire, so the wires stay square. Where a part, wire, net label, power port, port, No ERC or directive sat straight on a pin, power port or port with no wire to stretch, a new wire is added so it stays connected. Net labels, No ERC markers, parameter set directives and junctions on a moved pin, or on a wire that moves or stretches, stay on it, except that a net label or junction also on a wire that stays is left there. With `angle` (degrees counter-clockwise) or `mirror` (\"x\" swaps left and right, \"y\" top and bottom) about `about` it turns or flips them instead, the wires still following, as Space, X and Y do in the middle of a drag.", edits: true,
     example: json!({"dx": "100mil", "dy": 0}),
     run: |s, v| {
         let a: SchDragArgs = params("sch.drag", v)?;
@@ -760,7 +760,7 @@ mod tests {
 
     #[test]
     fn a_dragged_track_keeps_its_corners() {
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("pcb.board.add", json!({"name": "B"})).unwrap();
         // A step: right, 45 up, right. Drag the diagonal one sideways.
         let out = s.run("pcb.place.line", json!({"board": 0, "layer": 0, "points": [[0, 0], [1000, 0], [2000, 1000], [3000, 1000]], "width": 100})).unwrap();
@@ -781,7 +781,7 @@ mod tests {
 
     #[test]
     fn a_track_from_a_via_gets_a_joining_segment() {
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("pcb.board.add", json!({"name": "B"})).unwrap();
         s.run("pcb.place.via", json!({"board": 0, "at": [0, 0], "diameter": 600, "hole": 300})).unwrap();
         let t = ids(&s.run("pcb.place.line", json!({"board": 0, "layer": 0, "points": [[0, 0], [5000, 0]], "width": 100})).unwrap());
@@ -795,7 +795,7 @@ mod tests {
 
     #[test]
     fn tracks_follow_a_moved_via() {
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("pcb.board.add", json!({"name": "B"})).unwrap();
         let via = s.run("pcb.place.via", json!({"board": 0, "at": [1000, 0], "diameter": 600, "hole": 300})).unwrap()["id"].as_u64().unwrap();
         let t = ids(&s.run("pcb.place.line", json!({"board": 0, "layer": 0, "points": [[0, 0], [1000, 0]], "width": 100})).unwrap());
@@ -806,7 +806,7 @@ mod tests {
 
     #[test]
     fn tracks_follow_a_moved_footprint() {
-        let mut s = Session::default();
+        let mut s = crate::session();
         let script: Value = serde_json::from_str(include_str!("../../../../examples/led-board/design.json")).unwrap();
         s.run_script(&script).unwrap();
         let b = &s.project.boards[0];
@@ -820,25 +820,27 @@ mod tests {
 
     #[test]
     fn a_locked_part_refuses_to_move_and_the_type_is_set() {
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("sch.sheet.add", json!({"name": "A"})).unwrap();
         let part = s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["1000mil", "1000mil"]})).unwrap();
         let id = part["id"].clone();
         s.run("sch.set_property", json!({"sheet": 0, "id": id, "props": {"locked": true, "type": "Net Tie"}})).unwrap();
         let item = |s: &Session| match &s.project.sheets[0].items[0].kind {
-            sch::Kind::Component(c) => c.attrs,
+            sch::Kind::Component(c) => c.attrs.clone(),
             _ => unreachable!(),
         };
         assert!(item(&s).locked && item(&s).kind == sch::PartType::NetTie);
         let moved = s.run("sch.drag", json!({"items": [{"in": "sheet", "sheet": 0, "id": id}], "dx": "100mil", "dy": 0}));
         assert!(moved.unwrap_err().to_string().contains("locked"));
+        let moved = s.run("edit.move", json!({"items": [{"in": "sheet", "sheet": 0, "id": id}], "dx": "100mil", "dy": 0}));
+        assert!(moved.unwrap_err().to_string().contains("locked"), "edit.move refuses a locked part too");
         s.run("sch.set_property", json!({"sheet": 0, "id": id, "name": "locked", "value": false})).unwrap();
         s.run("sch.drag", json!({"items": [{"in": "sheet", "sheet": 0, "id": id}], "dx": "100mil", "dy": 0})).unwrap();
     }
 
     #[test]
     fn wires_follow_a_dragged_part() {
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("sch.sheet.add", json!({"name": "A"})).unwrap();
         let part = s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["1000mil", "1000mil"]})).unwrap();
         let (id, pin) = (part["id"].as_u64().unwrap(), &part["pins"][0]["at"]);
@@ -857,7 +859,7 @@ mod tests {
     fn turning_both_attached_ends_keeps_the_wire_intact() {
         use coppercraft_model::geom::mil;
 
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("sch.sheet.add", json!({"name": "A"})).unwrap();
         let (a, b) = (pt(mil(1000.0), mil(1000.0)), pt(mil(2000.0), mil(1000.0)));
         let anchor = |p: Point| [p.x, p.y];
@@ -875,7 +877,7 @@ mod tests {
     fn turning_an_implicitly_moved_wire_keeps_its_tee_connected() {
         use coppercraft_model::geom::mil;
 
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("sch.sheet.add", json!({"name": "A"})).unwrap();
         let a = [mil(1000.0), mil(1000.0)];
         let b = [mil(2000.0), mil(1000.0)];
@@ -903,7 +905,7 @@ mod tests {
     #[test]
     fn diagonal_drag_keeps_wires_square_and_a_plain_move_breaks_them() {
         for (cmd, follows) in [("sch.drag", true), ("edit.move", false)] {
-            let mut s = Session::default();
+            let mut s = crate::session();
             s.run("sch.sheet.add", json!({"name": "A"})).unwrap();
             let a = s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["1000mil", "1000mil"], "designator": "R1"})).unwrap();
             s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["2000mil", "1000mil"], "designator": "R2"})).unwrap();
@@ -932,7 +934,7 @@ mod tests {
 
     #[test]
     fn junction_dots_follow_the_wires() {
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("sch.sheet.add", json!({"name": "A"})).unwrap();
         s.run("sch.place.wire", json!({"sheet": 0, "points": [["1000mil", "1000mil"], ["2000mil", "1000mil"]]})).unwrap();
         assert!(sch::junction_points(&s.project.sheets[0]).is_empty(), "a lone wire has no dot");
@@ -996,7 +998,7 @@ mod follow_tests {
     }
 
     fn session() -> Session {
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
         s
     }
@@ -1233,7 +1235,7 @@ mod board_tests {
     const MM: i64 = 1_000_000;
 
     fn board() -> Session {
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("pcb.board.add", json!({"name": "B"})).unwrap();
         s
     }
@@ -1452,7 +1454,7 @@ mod board_tests {
 
     #[test]
     fn a_dragged_part_leaves_another_nets_track_under_its_pad() {
-        let mut s = Session::default();
+        let mut s = crate::session();
         let script: Value = serde_json::from_str(include_str!("../../../../examples/led-board/design.json")).unwrap();
         s.run_script(&script).unwrap();
         let r1 = s.project.boards[0].components.iter().find(|c| c.designator == "R1").unwrap();

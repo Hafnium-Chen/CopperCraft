@@ -34,7 +34,9 @@ pub enum Error {
     Reimport(String),
     #[error("board {0} was imported by an older CopperCraft, and writing it back could move bottom-side courtyards between Mechanical 15 and 16 in the Altium file; import it again first (nothing was written)")]
     ReimportBoard(String),
-    #[error("board {board} has {now} copper layers and {file} has {was}: writing back keeps the original's layer stack, so copper would land on the wrong layers (nothing was written); set the board back to {was} copper layers (pcb.stackup), or to keep {now} write new Altium files instead: save the project (project.save), open it again (project.open) and run export.altium without `source`")]
+    #[error("board {0} was imported by an older CopperCraft, which read its slotted holes that run across their pads a quarter turn out, and writing it back would turn those pads in the Altium file; import it again first (nothing was written)")]
+    ReimportSlots(String),
+    #[error("board {board} has {now} copper layers and {file} has {was}: writing back keeps the original's copper layers, so copper would land on the wrong layers (nothing was written); set the board back to {was} copper layers (pcb.stackup), or to keep {now} write new Altium files instead: save the project (project.save), open it again (project.open) and run export.altium without `source`")]
     LayerCount { board: String, now: usize, file: String, was: usize },
 }
 
@@ -43,6 +45,8 @@ pub enum Error {
 pub struct Imported {
     pub project: Project,
     pub warnings: Vec<String>,
+    /// Things worth knowing about the import that need no action.
+    pub info: Vec<String>,
 }
 
 pub(crate) fn origin(file: &str, stream: &str, index: usize) -> Option<Origin> {
@@ -60,12 +64,14 @@ fn ext(p: &Path) -> String {
 /// Import a `.PrjPcb` (with every SchDoc and PcbDoc it lists) or a single `.SchDoc`/`.PcbDoc`.
 pub fn import(path: &Path) -> Result<Imported, Error> {
     let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "Imported".into());
-    let mut out = Imported { project: Project::new(&stem), warnings: vec![] };
+    let mut out = Imported { project: Project::new(&stem), ..Imported::default() };
+    let mut unique_ids = std::collections::BTreeMap::new();
     let docs: Vec<PathBuf> = match ext(path).as_str() {
         "prjpcb" => {
             let text = std::fs::read(path).map_err(|e| Error::Read { path: path.display().to_string(), msg: e.to_string() })?;
             let prj = prj::Prj::parse(&String::from_utf8_lossy(&text));
             prj.apply(&mut out.project);
+            unique_ids = prj.unique_ids();
             out.warnings.extend(prj.scope_warning(&out.project));
             out.warnings.extend(prj.alternate_warning(&out.project));
             let dir = path.parent().unwrap_or(Path::new("."));
@@ -107,6 +113,10 @@ pub fn import(path: &Path) -> Result<Imported, Error> {
             let m = std::time::Instant::now();
             spent[2] += m - t;
             let b = board(&mut out.project, &doc, &name, &mut out.warnings);
+            match pcb::planes_filled(&b) {
+                0 => {}
+                n => out.info.push(format!("{name}: {n} internal plane{} filled from the plane rules (Altium stores no fill for planes)", if n == 1 { " was" } else { "s were" })),
+            }
             out.project.boards.push(b.into());
             spent[3] += m.elapsed();
         }
@@ -122,6 +132,8 @@ pub fn import(path: &Path) -> Result<Imported, Error> {
     let sheets = out.project.clone();
     let design = coppercraft_connect::channels::parts(&sheets);
     out.project.boards.iter_mut().for_each(|b| coppercraft_connect::channels::key_board(&design, b));
+    let unmatched = coppercraft_connect::variants::resolve(&mut out.project, &unique_ids);
+    out.warnings.extend(unmatched.into_iter().map(|(v, n)| format!("variant {v} names {n}, which is no part of the design: that entry is kept and applies to nothing")));
     if !unsure.is_empty() {
         let more = if unsure.len() > 10 { format!(" and {} more", unsure.len() - 10) } else { String::new() };
         out.warnings.push(format!("{}{more} could be more than one schematic part, so the parameters those parts do not agree on (in brackets) were not copied: give each schematic part its own designator and import again", unsure[..unsure.len().min(10)].join(", ")));

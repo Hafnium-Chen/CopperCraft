@@ -147,7 +147,7 @@ mod tests {
     use serde_json::json;
 
     fn board() -> Session {
-        let mut s = Session::new(Project::new("t"));
+        let mut s = crate::session_with(Project::new("t"));
         s.run("pcb.board.add", json!({"name": "Main"})).unwrap();
         s.run("pcb.outline.rect", json!({"a": [0, 0], "b": ["30mm", "20mm"]})).unwrap();
         s

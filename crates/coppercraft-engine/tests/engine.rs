@@ -1,0 +1,83 @@
+//! Every engine integration test, as one test program. Each file beside this one is a module of it,
+//! so a change to the engine links one program and not fifty.
+//!
+//!   cargo test -p coppercraft-engine --test engine            all of them
+//!   cargo test -p coppercraft-engine --test engine route::    one file's tests
+//!
+//! A new test file needs its `mod` line here; `every_test_file_is_listed` fails until it has one.
+//! A test that must own the whole process (it changes the working folder, say) gets its own
+//! `[[test]]` in Cargo.toml instead, as `release` has.
+
+mod altium_free_pads;
+mod altium_from_scratch;
+mod altium_usb_hub;
+mod altium_writeback_warnings;
+mod blind_drill;
+mod board_planning;
+mod body_clearance;
+mod channels;
+mod choose_footprint;
+mod copper_text;
+mod diff_pair;
+mod drawing;
+mod drc_report;
+mod edit_builtin_footprint;
+mod erc_options;
+mod example_sheets;
+mod examples_ready;
+mod footprint_bottom;
+mod footprint_cutout;
+mod footprints;
+mod hierarchy;
+mod hole_keepout;
+mod no_footprint;
+mod npth_connect;
+mod part_create_warnings;
+mod part_keys;
+mod part_params;
+mod part_text;
+mod pin_table;
+mod project_files;
+mod project_lib;
+mod props_leftovers;
+mod recover;
+mod route;
+mod route_replay;
+mod rp2040_min;
+mod rules;
+mod same_name_footprints;
+mod save_as;
+mod select;
+mod sharing;
+mod sheet_sync;
+mod stale_export;
+mod stale_order_fields;
+mod stitch;
+mod stitch_area;
+mod symbol_editor;
+mod tune_interactive;
+mod tune_joints;
+mod usb_4layer;
+mod usb_hub;
+mod variant_findings;
+mod variant_identity;
+mod variants;
+mod vcs;
+
+/// Test programs with their own `[[test]]` entry in Cargo.toml.
+const OWN_PROGRAM: &[&str] = &["release"];
+
+#[test]
+fn every_test_file_is_listed() {
+    let listed = include_str!("engine.rs");
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
+    let mut missing = Vec::new();
+    for entry in std::fs::read_dir(&dir).unwrap().flatten() {
+        let path = entry.path();
+        let Some(name) = path.file_stem().and_then(|s| s.to_str()) else { continue };
+        if path.extension().is_some_and(|e| e == "rs") && name != "engine" && !OWN_PROGRAM.contains(&name) && !listed.contains(&format!("\nmod {name};\n")) {
+            missing.push(name.to_string());
+        }
+    }
+    assert!(missing.is_empty(), "tests/{{{}}}.rs never run: add `mod <name>;` for each to crates/coppercraft-engine/tests/engine.rs", missing.join(","));
+}

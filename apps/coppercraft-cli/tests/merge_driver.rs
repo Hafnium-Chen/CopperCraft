@@ -11,7 +11,7 @@ fn git(dir: &Path, args: &[&str]) -> std::process::Output {
 }
 
 fn open(file: &Path) -> Session {
-    let mut s = Session::default();
+    let mut s = coppercraft_engine::session();
     s.run("project.open", json!({"path": file})).unwrap();
     s
 }
@@ -37,7 +37,7 @@ fn neighbouring_components_merge_with_the_driver() {
     std::fs::create_dir_all(&dir).unwrap();
     let file = dir.join("LED Board.ccprj");
     let script: Value = serde_json::from_str(include_str!("../../../examples/led-board/design.json")).unwrap();
-    let mut s = Session::default();
+    let mut s = coppercraft_engine::session();
     s.run_script(&script).unwrap();
     s.run("project.save", json!({"path": file})).unwrap();
     assert!(std::fs::read_to_string(dir.join(".gitattributes")).unwrap().contains("*.ccpcb merge=coppercraft"));

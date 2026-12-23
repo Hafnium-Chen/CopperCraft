@@ -129,7 +129,7 @@ fn own_column(name: &str, what: &str) -> Result<()> {
     Ok(())
 }
 
-cmd!(SCH_COMPONENT_SET_PARAM, "sch.component.set_param", "Set Component Parameter", "Add or change a parameter of a schematic part, as in Altium's Properties panel. Name the part by `sheet` and `id` or by `designator`. `value` sets the value (a new name adds the parameter; `Designator` renames the part; a `Comment` of `=Value` shows the Value parameter). `new_name` renames the parameter. `visible` shows or hides it on the sheet; `show_name` draws `Name: value`; `at` (sheet point) or `by` (a move, e.g. [\"100mil\", 0]), `size`, `angle` and `justify` (bottom_left ... top_right) place its text. Parameters go to the BOM and to the footprint on Update PCB. Automatic text placement keeps clear of other objects, and (a CopperCraft choice, not Altium's) a connector's comment that only repeats its library name is left off the sheet when there is no room for it.", edits: true,
+cmd!(SCH_COMPONENT_SET_PARAM, "sch.component.set_param", "Set Component Parameter", "Add or change a parameter of a schematic part, as the Properties panel does. Name the part by `sheet` and `id` or by `designator`. `value` sets the value (a new name adds the parameter; `Designator` renames the part; a `Comment` of `=Value` shows the Value parameter). `new_name` renames the parameter. `visible` shows or hides it on the sheet; `show_name` draws `Name: value`; `at` (sheet point) or `by` (a move, e.g. [\"100mil\", 0]), `size`, `angle` and `justify` (bottom_left ... top_right) place its text. Parameters go to the BOM and to the footprint on Update PCB. Automatic text placement keeps clear of other objects, and (a CopperCraft choice) a connector's comment that only repeats its library name is left off the sheet when there is no room for it.", edits: true,
     example: json!({"designator": "R1", "name": "Tolerance", "value": "1%", "visible": true}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -251,7 +251,7 @@ cmd!(SCH_COMPONENT_REMOVE_PARAM, "sch.component.remove_param", "Remove Component
         Ok(json!({"removed": a.name}))
     });
 
-cmd!(SCH_PLACE_PARAMETER, "sch.place.parameter", "Parameter", "Place a free parameter on a sheet (Altium's Place > Parameter): the sheet gets the parameter `name` = `value`, and a text at `at` shows its value. The text reads `=name`, so changing the sheet parameter (sch.sheet.set params) changes what it shows.", edits: true,
+cmd!(SCH_PLACE_PARAMETER, "sch.place.parameter", "Parameter", "Place a free parameter on a sheet (Place > Parameter): the sheet gets the parameter `name` = `value`, and a text at `at` shows its value. The text reads `=name`, so changing the sheet parameter (sch.sheet.set params) changes what it shows.", edits: true,
     example: json!({"sheet": 0, "at": ["1000mil", "500mil"], "name": "Approved", "value": "TH"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -364,7 +364,7 @@ mod tests {
 
     #[test]
     fn automatic_labels_keep_clear_of_wires_and_neighbours() {
-        let mut s = Session::default();
+        let mut s = crate::session();
         // Up to the save: the rest writes the project and its outputs into the working folder.
         let script: Vec<serde_json::Value> = serde_json::from_str(include_str!("../../../../examples/usb_led_board.json")).unwrap();
         let end = script.iter().position(|c| c["command"] == "project.save").unwrap_or(script.len());
@@ -388,7 +388,7 @@ mod tests {
             assert!(coppercraft_model::sch::text_hits(sheet, &texts, t).is_empty() && room.clear(c, t.rect), "{} is not clear", t.what);
         }
         // A part with nothing around it keeps Altium's layout: designator above, comment below.
-        let mut lone = Session::default();
+        let mut lone = crate::session();
         lone.run("sch.sheet.add", json!({"name": "A"})).unwrap();
         lone.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": [0, 0], "designator": "R1", "value": "1k"})).unwrap();
         let coppercraft_model::sch::Kind::Component(c) = &lone.project.sheets[0].items[0].kind else { panic!() };
@@ -397,7 +397,7 @@ mod tests {
 
     #[test]
     fn a_connector_comment_that_repeats_its_library_name_is_dropped_when_it_has_no_room() {
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("sch.sheet.add", json!({"name": "A"})).unwrap();
         // A header with wires leaving both pins up and down, and a capacitor close on its right.
         for (part, at, rotation) in [("HDR-1x02-2.54", ["2000mil", "3500mil"], 0), ("CAP-0603", ["2300mil", "3300mil"], 90)] {
@@ -423,7 +423,7 @@ mod tests {
     }
 
     fn session() -> Session {
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
         s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["1000mil", "1000mil"], "designator": "R1", "value": "10k"})).unwrap();
         s

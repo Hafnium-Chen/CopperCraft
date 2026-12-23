@@ -138,7 +138,7 @@ impl CoppercraftTools {
             };
         }
         match self.session.run_script(&a["steps"]) {
-            Ok(out) => text_result(json!({"steps": out.len(), "results": out}).to_string(), false),
+            Ok(out) => text_result(coppercraft_engine::script_reply(&a["steps"], &out).to_string(), false),
             Err(e) => text_result(format!("{e} (earlier steps stay applied; edit_undo {{\"steps\": n}} takes back the last n)"), true),
         }
     }
@@ -258,9 +258,9 @@ impl Tools for CoppercraftTools {
                 object(json!({"query": string("Words to look for, e.g. \"route\", \"power port\", \"gerber\""), "limit": {"type": "integer", "description": "Most matches (default 10)"}}), &["query"]), Effect::ReadOnly),
             tool("call_command", "Call Command", "Run one CopperCraft command by id (\"pcb.route\") with its params object. A failed command changes nothing.",
                 object(json!({"id": string("Command id, e.g. \"sch.place.part\""), "params": {"type": "object", "description": "The command's params (see find_commands for an example)"}}), &["id"]), Effect::Files),
-            tool("run_script", "Run Script", "Run several commands in order: steps is an array of {command, params}. Stops at the first failure and names the step; earlier steps stay applied.",
+            tool("run_script", "Run Script", "Run several commands in order: steps is an array of {command, params}. Stops at the first failure and names the step; earlier steps stay applied. `checks` in the reply lists each sch.erc, pcb.drc or design.check step that found errors or warnings.",
                 object(json!({"steps": {"type": "array", "description": "[{\"command\": \"pcb.route\", \"params\": {...}}, ...]"}}), &["steps"]), Effect::Files),
-            tool("screenshot", "Screenshot", "A PNG of a schematic sheet or a board, drawn from the design without a window (Altium colours, Y up; the reply also lists component positions).",
+            tool("screenshot", "Screenshot", "A PNG of a schematic sheet or a board, drawn from the design without a window (Y up; the reply also lists component positions).",
                 object(json!({"doc": string("\"sheet:0\" or \"board:0\""), "layers": {"type": "array", "description": "Board layers to draw, e.g. [\"top\", \"silk\"] or [{\"copper\": 1}]; default all but mask and paste"}, "size": {"type": "integer", "description": "Longest side in pixels (default 1200)"}, "view3d": string("Boards only: draw the board in 3D with component bodies instead of layers. \"iso\", \"top\", \"bottom\", \"front\", \"back\", \"left\", \"right\", \"yaw,pitch\" in degrees, or any of them after \"flip \" to see the underside")}), &["doc"]), Effect::ReadOnly),
             tool("skill_reference", "Skill Reference", "Guides for designing boards with Coppercraft: `workflow` (the steps and a worked example), `units` (lengths, points, pins). No topic lists them.",
                 object(json!({"topic": string("\"workflow\" or \"units\"")}), &[]), Effect::ReadOnly),
@@ -304,7 +304,7 @@ impl Tools for CoppercraftTools {
 /// A server over a session, with `project` opened if it exists (or remembered as where
 /// `project.save` writes when it does not yet).
 pub fn server(project: Option<&Path>, core_only: bool) -> Result<Server<CoppercraftTools>, String> {
-    let mut session = Session::default();
+    let mut session = coppercraft_engine::session();
     if let Some(p) = project {
         if p.exists() {
             let proj = coppercraft_model::file::open(p).map_err(|e| format!("{}: {e}", p.display()))?;
@@ -322,7 +322,7 @@ pub fn server(project: Option<&Path>, core_only: bool) -> Result<Server<Coppercr
 /// A server whose tools drive the open window (see [`attach`]); `port` and `token` as
 /// [`attach::Attached::new`].
 pub fn server_attached(port: Option<u16>, token: Option<&str>, core_only: bool) -> Result<Server<CoppercraftTools>, String> {
-    let mut tools = CoppercraftTools::new(Session::default());
+    let mut tools = CoppercraftTools::new(coppercraft_engine::session());
     tools.attached = Some(attach::Attached::new(port, token)?);
     tools.core_only = core_only;
     let info = Info { name: "coppercraft", title: "CopperCraft", version: match option_env!("COPPERCRAFT_VERSION") { Some(v) => v, None => env!("CARGO_PKG_VERSION") }, max_line: 32 << 20 };

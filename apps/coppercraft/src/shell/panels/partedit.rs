@@ -1432,14 +1432,20 @@ impl Shell {
                 if ui.button("Choose...").on_hover_text("Use an existing footprint from the library or a .kicad_mod file (part.footprint.use)").clicked() {
                     self.choose_footprint(crate::shell::fp_choose::Target::Part(part.id.clone()));
                 }
-                ui.label(&part.footprint.name);
+                if part.symbol_only() {
+                    ui.weak("None").on_hover_text("Choose one, or draw one on the footprint tab. Update PCB leaves a part with no footprint off the board.");
+                } else {
+                    ui.label(&part.footprint.name);
+                }
             });
             ui.end_row();
-            ui.label("Rename footprint").on_hover_text("Changes this footprint's name only, not its pads");
-            if let Some(v) = self.pe_field(ui, "part.footprint", &part.footprint.name) {
-                set = Some(json!({"footprint": v}));
+            if !part.symbol_only() {
+                ui.label("Rename footprint").on_hover_text("Changes this footprint's name only, not its pads");
+                if let Some(v) = self.pe_field(ui, "part.footprint", &part.footprint.name) {
+                    set = Some(json!({"footprint": v}));
+                }
+                ui.end_row();
             }
-            ui.end_row();
             ui.label("Contents");
             let pins = part.pins().count();
             ui.label(format!("{} pins in {} part{}, {} pads", pins, part.unit_count(), if part.unit_count() == 1 { "" } else { "s" }, part.footprint.items.iter().filter(|i| matches!(i.kind, pcb::Kind::Pad(_))).count()));

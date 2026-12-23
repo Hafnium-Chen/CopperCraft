@@ -118,7 +118,7 @@ cmd!(SCH_PARAMS_APPLY, "sch.parameters.apply", "Accept Parameter Changes", "Para
         let a: A = super::params("sch.parameters.apply", v)?;
         let mut order = vec![];
         // Work on a copy so a refused change leaves nothing half applied, and a preview leaves nothing.
-        let mut draft = Session::default();
+        let mut draft = crate::session();
         draft.project = s.project.clone();
         for ch in &a.changes {
             let (sheet, id) = match (ch.id, &ch.designator) {
@@ -148,7 +148,7 @@ mod tests {
     use serde_json::json;
 
     fn parts(n: usize) -> Session {
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("sch.sheet.add", json!({"name": "A"})).unwrap();
         s.run("sch.sheet.add", json!({"name": "B"})).unwrap();
         for i in 0..n {

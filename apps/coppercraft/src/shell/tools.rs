@@ -160,6 +160,7 @@ pub fn snap(p: Point, grid: Coord) -> Point {
 }
 
 /// The points after `a` of a wire to `b`: horizontal first, then vertical.
+#[cfg(test)]
 pub fn l_path(a: Point, b: Point) -> Vec<Point> {
     if a.x == b.x || a.y == b.y { vec![b] } else { vec![pt(b.x, a.y), b] }
 }
@@ -1266,7 +1267,7 @@ mod tests {
     #[test]
     fn shift_click_toggles_items_on_schematics_and_boards() {
         use coppercraft_model::geom::mil;
-        let mut session = coppercraft_engine::Session::default();
+        let mut session = coppercraft_engine::session();
         session.run("sch.sheet.add", json!({"name": "Test Sheet"})).unwrap();
         session.run("pcb.board.add", json!({"name": "Test Board"})).unwrap();
         let x = [mil(1000.0), mil(2000.0)];

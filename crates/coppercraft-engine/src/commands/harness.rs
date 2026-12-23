@@ -113,7 +113,6 @@ cmd!(SCH_SIGNAL_HARNESS, "sch.place.signal_harness", "Signal Harness", "Draw a s
 
 #[cfg(test)]
 mod tests {
-    use crate::Session;
     use serde_json::json;
 
     fn kinds(v: &serde_json::Value) -> Vec<String> {
@@ -122,7 +121,7 @@ mod tests {
 
     #[test]
     fn harness_commands_build_a_checked_harness() {
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("sch.sheet.add", json!({"name": "A"})).unwrap();
         s.run("sch.harness.type", json!({"name": "SPI", "signals": ["SCK", "MOSI"]})).unwrap();
         let a = s.run("sch.place.harness_connector", json!({"sheet": 0, "at": ["1000mil", "2000mil"], "type": "SPI"})).unwrap();
@@ -131,7 +130,10 @@ mod tests {
         // Connector a exits at (2000, 1700) mil, b at (3000, 1700) mil (height 600 mil).
         s.run("sch.place.signal_harness", json!({"sheet": 0, "points": [["2000mil", "1700mil"], ["3000mil", "1700mil"]]})).unwrap();
         let erc = s.run("sch.erc", json!({})).unwrap();
-        assert!(!kinds(&erc).iter().any(|k| k.starts_with("harness")), "{erc}");
+        // The harness itself is right; its four entries have no wire or label yet.
+        let wrong = |k: &[String]| k.iter().any(|k| k.starts_with("harness") && k != "harness_unconnected_entry");
+        assert!(!wrong(&kinds(&erc)), "{erc}");
+        assert_eq!(kinds(&erc).iter().filter(|k| *k == "harness_unconnected_entry").count(), 4, "{erc}");
         // One extra entry has no partner; a wrong signal breaks the type.
         s.run("sch.place.harness_entry", json!({"sheet": 0, "id": a["id"], "name": "CS"})).unwrap();
         let k = kinds(&s.run("sch.erc", json!({})).unwrap());
@@ -142,7 +144,7 @@ mod tests {
         s.run("sch.set_property", json!({"sheet": 0, "id": b["id"], "name": "rename_entry", "value": ["CS", "SS"]})).unwrap();
         s.run("sch.set_property", json!({"sheet": 0, "id": b["id"], "name": "rename_entry", "value": ["SS", "CS"]})).unwrap();
         let k = kinds(&s.run("sch.erc", json!({})).unwrap());
-        assert!(!k.iter().any(|k| k.starts_with("harness")), "{k:?}");
+        assert!(!wrong(&k), "{k:?}");
         // A loose harness is dangling; an unknown type is refused with the fix.
         s.run("sch.place.signal_harness", json!({"sheet": 0, "points": [["500mil", "500mil"], ["900mil", "500mil"]]})).unwrap();
         assert!(kinds(&s.run("sch.erc", json!({})).unwrap()).contains(&"harness_dangling".to_string()));

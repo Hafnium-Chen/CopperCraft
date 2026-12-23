@@ -35,7 +35,7 @@ fn track(s: &mut Session, net: u32, pts: &[Point]) -> Vec<u64> {
 /// A 30 x 20 mm two-layer board with starter rules, nets A and B, and A pads R1.1 at (5, 10)
 /// and R2.1 at (25, 10).
 fn session() -> Session {
-    let mut s = Session::default();
+    let mut s = coppercraft_engine::session();
     s.run("pcb.board.add", json!({"name": "T"})).unwrap();
     let b = &mut s.project.boards[0];
     let c = [p(0.0, 0.0), p(30.0, 0.0), p(30.0, 20.0), p(0.0, 20.0)];

@@ -3,7 +3,6 @@
 //! every D+/D- pair the 90R class; the pairs are routed as diff pairs at the width the impedance
 //! profile solves for a JLC-style 4-layer stack, skew-tuned, and the board is ready to order.
 
-use coppercraft_engine::Session;
 use serde_json::{Value, json};
 
 #[test]
@@ -17,7 +16,7 @@ fn usb_hub_example_is_ready_matched_and_fabbed() {
     }
     // The last save is where the board is done; the outjob runs after it.
     let at = steps.iter().rposition(|c| c["command"] == "project.save").unwrap();
-    let mut s = Session::default();
+    let mut s = coppercraft_engine::session();
     s.run_script(&Value::Array(steps[..at].to_vec())).unwrap();
 
     let st = s.run("pcb.stackup", json!({"board": 0})).unwrap();
@@ -83,7 +82,7 @@ fn usb_hub_pairs_route_in_any_given_order() {
     let mut legs: Vec<Value> = steps[first..=last].chunks(2).map(|c| json!([c[0]["params"], c[1]["params"]])).collect();
     legs.sort_by_key(|l| l[0]["from"].as_str().unwrap_or("").to_string());
     let routes: Vec<Value> = legs.iter().flat_map(|l| l.as_array().unwrap().clone()).collect();
-    let mut s = Session::default();
+    let mut s = coppercraft_engine::session();
     let head: Vec<Value> = steps[..first].to_vec();
     s.run_script(&Value::Array(head)).unwrap();
     let r = s.run("pcb.route.diff_pairs_all", json!({"board": 0, "routes": routes})).unwrap();

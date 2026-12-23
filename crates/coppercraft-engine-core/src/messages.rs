@@ -5,13 +5,13 @@
 use serde_json::{Value, json};
 
 /// The commands whose sentence needs their params; the others are described from the result alone.
-pub(crate) fn wants_params(id: &str) -> bool {
+pub fn wants_params(id: &str) -> bool {
     matches!(id, "edit.rotate" | "edit.mirror" | "edit.align" | "edit.spacing" | "pcb.board.options" | "sch.set_param" | "pcb.place.region" | "pcb.component.set" | "pcb.route.unroute" | "sch.place.wire" | "sch.place.net_label" | "sch.place.power_port")
 }
 
 /// Add `message` to `v` unless it has one. `picked` is how many items the command acted on
 /// (its `items`, else the selection), for the commands whose result does not count them.
-pub(crate) fn add(id: &str, params: &Value, picked: usize, mut v: Value) -> Value {
+pub fn add(id: &str, params: &Value, picked: usize, mut v: Value) -> Value {
     if v.get("message").is_none() {
         if let Some(m) = describe(id, params, picked, &v) {
             if let Some(o) = v.as_object_mut() {
@@ -206,11 +206,5 @@ mod tests {
         // A command's own message stays; a query with nothing set says nothing.
         assert_eq!(d("vcs.commit", json!({}), json!({"message": "Move R1"})), "Move R1");
         assert_eq!(add("pcb.board.options", &json!({"board": 0}), 0, json!({"grid": 1})).get("message"), None);
-    }
-
-    #[test]
-    fn session_results_carry_the_message() {
-        let mut s = crate::Session::new(coppercraft_model::Project::new("t"));
-        assert_eq!(s.run("edit.undo", json!({})).unwrap()["message"], "Nothing to undo");
     }
 }

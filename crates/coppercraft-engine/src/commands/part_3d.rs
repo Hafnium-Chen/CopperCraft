@@ -99,7 +99,7 @@ fn body_index(p: &Part, n: Option<usize>) -> Result<usize> {
     Ok(n - 1)
 }
 
-cmd!(PART_BODY_ADD, "part.body.add", "Place 3D Body", "Add an extruded 3D body to an open part's footprint, as Altium's Place > 3D Body in the PCB library editor: the package's outline, `height` above the board (from the datasheet's package drawing) and `standoff` (the gap under the body, default 0). The outline is `rect` ([a, b] corners), `outline` (3 or more points), or taken from the footprint with `from`: assembly (Mechanical 13), silk, pads or courtyard; with none of these it is the assembly drawing if there is one, else the silk outline, else the pads. `layer` (default assembly, Mechanical 13) is a mechanical layer. The 3D view, STEP export and the DRC height checks use the body. The part turns Unverified. Returns the `bodies`, numbered from 1.", edits: true,
+cmd!(PART_BODY_ADD, "part.body.add", "Place 3D Body", "Add an extruded 3D body to an open part's footprint, as Place > 3D Body in the PCB library editor does: the package's outline, `height` above the board (from the datasheet's package drawing) and `standoff` (the gap under the body, default 0). The outline is `rect` ([a, b] corners), `outline` (3 or more points), or taken from the footprint with `from`: assembly (Mechanical 13), silk, pads or courtyard; with none of these it is the assembly drawing if there is one, else the silk outline, else the pads. `layer` (default assembly, Mechanical 13) is a mechanical layer. The 3D view, STEP export and the DRC height checks use the body. The part turns Unverified. Returns the `bodies`, numbered from 1.", edits: true,
     example: json!({"part": "RES-0603-WIDE", "rect": [["-0.8mm", "-0.4mm"], ["0.8mm", "0.4mm"]], "height": "0.45mm"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -109,7 +109,7 @@ cmd!(PART_BODY_ADD, "part.body.add", "Place 3D Body", "Add an extruded 3D body t
             return Err(Error::Refused("`height` is the body's height above the board, more than 0 (take it from the datasheet's package drawing)".into()));
         }
         let layer = a.layer.as_deref().map(fp_layer).transpose()?.unwrap_or(pcb::Layer::Mechanical(13));
-        let p = edit(s, &a.part)?;
+        let p = super::part::draw(s, &a.part)?;
         let outline = a.shape.resolve(p)?;
         p.footprint.bodies.push(pcb::Body { model: None, layer, outline, standoff: a.standoff.map_or(0, |l| l.0), height: a.height.0, params: vec![], placement: None, origin: None });
         let mut out = summary(p);
@@ -195,6 +195,7 @@ cmd!(PART_MODEL_SET, "part.model.set", "3D Model", "Attach a STEP model to an op
         struct A { part: String, path: String, #[serde(default = "yes")] copy: bool }
         fn yes() -> bool { true }
         let a: A = params("part.model.set", v)?;
+        super::footprint::needs_part(&a.part)?;
         open_part(s, &a.part)?;
         let path = a.path.trim();
         if path.is_empty() {
@@ -316,7 +317,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("coppercraft-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
         s.run("pcb.board.add", json!({"name": "B"})).unwrap();
         s.run("project.save", json!({"path": dir.join("t.ccprj")})).unwrap();

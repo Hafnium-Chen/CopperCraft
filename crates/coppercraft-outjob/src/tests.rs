@@ -2,7 +2,7 @@ use super::*;
 use std::io::Read;
 
 fn led_project() -> coppercraft_model::Project {
-    let mut s = coppercraft_engine::Session::default();
+    let mut s = coppercraft_engine::session();
     s.run_script(&serde_json::from_str(include_str!("../../../examples/led-board/design.json")).unwrap()).unwrap();
     s.project
 }
@@ -168,6 +168,7 @@ fn an_output_builds_its_own_variant_over_the_jobs() {
     let mut p = led_project();
     let d = p.boards[0].components[0].designator.clone();
     p.variants.push(serde_json::from_value(serde_json::json!({"name": "Lite", "not_fitted": [d]})).unwrap());
+    coppercraft_connect::variants::load(&mut p);
     let root = scratch("outvariant");
     let mut job = OutJob::new("t");
     let pnp = |file: &str| Kind::PickAndPlace(PnpSettings { file: file.into(), ..Default::default() });
@@ -222,7 +223,7 @@ fn boardless_bom_resolves_a_renamed_value_with_variant_overrides() {
     use coppercraft_model::{Param, Variant};
     use serde_json::json;
 
-    let mut s = coppercraft_engine::Session::default();
+    let mut s = coppercraft_engine::session();
     s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
     s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": [0, 0], "designator": "R1", "value": "10k"})).unwrap();
     s.run("sch.parameters.rename_column", json!({"name": "Value", "to": "Nominal"})).unwrap();
@@ -230,7 +231,8 @@ fn boardless_bom_resolves_a_renamed_value_with_variant_overrides() {
         name: "Alt".into(),
         overrides: vec![("R1".into(), Param { name: "Nominal".into(), value: "20k".into() })],
         ..Variant::default()
-    });
+    }.into());
+    coppercraft_connect::variants::load(&mut s.project);
     let settings = BomSettings { format: BomFormat::Csv, columns: vec!["Designator".into(), "Value".into()], ..Default::default() };
     for (variant, expected) in [(None, "R1,10k"), (Some("Alt"), "R1,20k")] {
         let csv = crate::outputs::bom(&s.project, None, variant, &settings, &mut vec![]).unwrap();
@@ -244,7 +246,7 @@ fn a_no_bom_part_is_left_out_of_the_bom_and_stays_in_pick_and_place() {
     use coppercraft_model::sch::{Kind as Item, PartType};
     use serde_json::json;
 
-    let mut s = coppercraft_engine::Session::default();
+    let mut s = coppercraft_engine::session();
     s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
     for (d, y) in [("R1", "1000mil"), ("R2", "2000mil")] {
         s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["1000mil", y], "designator": d, "value": "10k"})).unwrap();
@@ -420,7 +422,7 @@ fn gerber_settings_leave_out_layers() {
 #[test]
 fn hierarchical_schematic_pdf_numbers_sheets_in_hierarchy_order() {
     use serde_json::json;
-    let mut s = coppercraft_engine::Session::default();
+    let mut s = coppercraft_engine::session();
     s.run("project.new", json!({"name": "H"})).unwrap();
     for name in ["Power", "Top", "Mcu"] {
         s.run("sch.sheet.add", json!({"name": name, "template": "CopperCraft"})).unwrap();
@@ -582,7 +584,7 @@ fn legacy_schematic_output_loads_with_hover_notes_disabled() {
 
 #[test]
 fn schematic_pdf_uses_the_face_recorded_on_text() {
-    let mut session = coppercraft_engine::Session::default();
+    let mut session = coppercraft_engine::session();
     session.run("sch.sheet.add", serde_json::json!({"name": "Named faces"})).unwrap();
     session.run("sch.place.text", serde_json::json!({
         "sheet": 0, "at": ["1000mil", "2000mil"], "text": "Measured 10 kΩ\nAt 25°C",
@@ -601,6 +603,7 @@ fn the_schematic_pdf_follows_its_job_options_and_variant() {
     let mut p = led_project();
     let d = p.sch_components().next().unwrap().1.designator.clone();
     p.variants.push(serde_json::from_value(serde_json::json!({"name": "Lite", "not_fitted": [d]})).unwrap());
+    coppercraft_connect::variants::load(&mut p);
     let text = |settings, variant| coppercraft_render::pdf::text(&crate::pdfs::schematic_variant(&p, "2026-12-21", settings, variant).unwrap());
     let base = text(SchematicPdfSettings::default(), None);
     assert!(base.contains("/Type /OCG /Name (Components)") && base.contains("/Type /OCG /Name (Wires)"), "layers");
@@ -651,7 +654,7 @@ fn schematic_pdf_page_setup_sets_paper_orientation_margins_and_colour() {
 #[test]
 fn the_bom_writes_tab_separated_text_and_html() {
     use serde_json::json;
-    let mut s = coppercraft_engine::Session::default();
+    let mut s = coppercraft_engine::session();
     s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
     s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": [0, 0], "designator": "R1", "value": "10k"})).unwrap();
     for (format, needle) in [(BomFormat::Tsv, "R1\t10k"), (BomFormat::Html, "<td>R1</td><td>10k</td>")] {
@@ -700,6 +703,7 @@ fn a_dnp_part_is_not_fitted_in_ipc2581_step_and_assembly_pdf() {
     // The assembly drawing draws it as a variant that leaves it off does.
     let mut lite = led_project();
     lite.variants.push(serde_json::from_value(serde_json::json!({"name": "Lite", "not_fitted": ["D1"]})).unwrap());
+    coppercraft_connect::variants::load(&mut lite);
     let pdf = |p: &coppercraft_model::Project, v| coppercraft_render::pdf::text(&crate::pdfs::assembly(p, 0, v, "2026-12-23", &mut vec![]).unwrap());
     assert!(pdf(&dnp, None) == pdf(&lite, Some("Lite")));
 }
@@ -732,7 +736,7 @@ fn ipc2581_of_a_v_scored_panel_says_to_send_the_score_gerber() {
 
 #[test]
 fn the_schematic_pdf_crosses_out_dnp_parts_and_names_the_channel_of_a_repeated_one() {
-    let mut s = coppercraft_engine::Session::default();
+    let mut s = coppercraft_engine::session();
     for (id, p) in [
         ("sch.sheet.add", serde_json::json!({"name": "Main"})),
         ("sch.sheet.add", serde_json::json!({"name": "Channel"})),
@@ -761,7 +765,8 @@ fn the_schematic_pdf_crosses_out_dnp_parts_and_names_the_channel_of_a_repeated_o
     // A variant entry from before the sheet was repeated counts for both, with no board yet.
     p.boards.clear();
     assert!(!crossed(&pdf(&p)));
-    p.variants.push(coppercraft_model::Variant { name: "Lite".into(), not_fitted: vec!["R1".into()], active: true, ..Default::default() });
+    p.variants.push(coppercraft_model::Variant { name: "Lite".into(), not_fitted: vec!["R1".into()], active: true, ..Default::default() }.into());
+    coppercraft_connect::variants::load(&mut p);
     let t = pdf(&p);
     assert!(crossed(&t) && !t.contains("not fitted: "));
 }
@@ -769,7 +774,7 @@ fn the_schematic_pdf_crosses_out_dnp_parts_and_names_the_channel_of_a_repeated_o
 #[test]
 fn a_bom_without_a_board_gives_an_alternate_part_only_its_own_order_numbers() {
     use serde_json::json;
-    let mut s = coppercraft_engine::Session::default();
+    let mut s = coppercraft_engine::session();
     s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
     s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": [0, 0], "designator": "R1", "value": "10k"})).unwrap();
     s.run("sch.set_param", json!({"designator": "R1", "name": "MPN", "value": "OWN-1"})).unwrap();
@@ -792,7 +797,7 @@ fn a_bom_without_a_board_gives_an_alternate_part_only_its_own_order_numbers() {
 #[test]
 fn a_part_with_only_a_comment_shows_it_with_and_without_a_board() {
     use serde_json::json;
-    let mut s = coppercraft_engine::Session::default();
+    let mut s = coppercraft_engine::session();
     s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
     for (i, d) in ["R1", "R2", "R3", "R4"].iter().enumerate() {
         s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": [format!("{i}000mil"), 0], "designator": d, "value": "1k"})).unwrap();
@@ -839,4 +844,28 @@ fn each_board_of_a_project_gets_its_own_output_folders() {
 
 fn clean_name(s: &str) -> String {
     s.chars().map(|c| if c.is_alphanumeric() || "-_.".contains(c) { c } else { '_' }).collect()
+}
+
+#[test]
+fn gerber_settings_keep_absolute_through_a_save() {
+    let g = GerberSettings { absolute: true, ..Default::default() };
+    let text = serde_json::to_string(&g).unwrap();
+    assert!(serde_json::from_str::<GerberSettings>(&text).unwrap().absolute, "{text}");
+    // The default (the user origin) writes nothing, so older jobs read back unchanged.
+    let text = serde_json::to_string(&GerberSettings::default()).unwrap();
+    assert!(!text.contains("absolute") && !serde_json::from_str::<GerberSettings>(&text).unwrap().absolute);
+}
+
+#[test]
+fn pick_and_place_is_measured_from_the_user_origin_like_the_gerbers() {
+    let mut p = led_project();
+    let s = PnpSettings::default();
+    let x = |p: &coppercraft_model::Project| {
+        let (head, rows) = crate::outputs::pnp_table(p, &p.boards[0], None, &s, &mut vec![]);
+        let i = head.iter().position(|h| h.to_ascii_lowercase().contains('x')).expect("an X column");
+        rows[0][i].trim_end_matches(char::is_alphabetic).parse::<f64>().unwrap()
+    };
+    let before = x(&p);
+    p.boards[0].options.get_or_insert_with(Default::default).origin = coppercraft_model::geom::Point { x: 5_000_000, y: 2_000_000 };
+    assert!((before - x(&p) - 5.0).abs() < 1e-6, "{before} {}", x(&p));
 }

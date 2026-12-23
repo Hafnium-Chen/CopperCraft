@@ -128,6 +128,14 @@ fn silk(b: &Board) -> Vec<(usize, coppercraft_model::geom::Point, coppercraft_mo
             {
                 out.push((ci, pl.apply(*a), pl.apply(*b), width / 2, (*layer == Layer::TopOverlay) != pl.mirror));
             }
+            // The filled pin 1 mark: its edges, so a designator keeps off it too.
+            if let pcb::Kind::Region { layer, polygon, .. } = &i.kind
+                && matches!(*layer, Layer::TopOverlay | Layer::BottomOverlay)
+            {
+                let top = (*layer == Layer::TopOverlay) != pl.mirror;
+                let next = polygon.outline.iter().cycle().skip(1);
+                out.extend(polygon.outline.iter().zip(next).map(|(a, b)| (ci, pl.apply(*a), pl.apply(*b), 0, top)));
+            }
         }
     }
     out
@@ -276,7 +284,7 @@ mod tests {
 
     #[test]
     fn a_designator_on_a_neighbour_is_found_and_moved_clear() {
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
         s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["600mil", "2100mil"], "designator": "R1"})).unwrap();
         s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["600mil", "1800mil"], "designator": "R2"})).unwrap();
@@ -297,7 +305,7 @@ mod tests {
 
     #[test]
     fn tidy_keeps_designators_off_routing() {
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
         s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["600mil", "2100mil"], "designator": "R1"})).unwrap();
         s.run("pcb.board.add", json!({"name": "B"})).unwrap();
@@ -324,7 +332,7 @@ mod tests {
     /// to a corner, along a side or turned, not left on a neighbour.
     #[test]
     fn a_boxed_in_part_still_gets_a_clear_designator() {
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
         let at = [("R1", 10.0, 10.0), ("R2", 10.0, 11.5), ("R3", 10.0, 8.5), ("R4", 12.3, 10.0), ("R5", 7.7, 10.0)];
         for (i, (d, _, _)) in at.iter().enumerate() {

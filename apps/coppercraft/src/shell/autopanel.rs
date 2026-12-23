@@ -62,14 +62,14 @@ impl Shell {
             let fire = match &when {
                 When::Tool { except } => tool.is_some_and(|t| self.auto.tool != Some(t) && !except.iter().any(|e| e == t)),
                 When::Select => selected && !self.auto.selected && tool.is_none(),
-                When::Errors { kinds } => self.messages.items.iter().filter(|m| m.sev == Sev::Error && kinds.contains(&m.kind)).count() > self.auto.errors,
+                When::Errors { kinds } => self.messages.items.iter().filter(|m| m.sev == Sev::Error && !m.suppressed && kinds.contains(&m.kind)).count() > self.auto.errors,
             };
             if fire && !show.contains(&panel) {
                 show.push(panel);
             }
         }
         let kinds: Vec<Kind> = rules().into_iter().flat_map(|(w, _)| if let When::Errors { kinds } = w { kinds } else { vec![] }).collect();
-        self.auto = Auto { tool, selected, errors: self.messages.items.iter().filter(|m| m.sev == Sev::Error && kinds.contains(&m.kind)).count() };
+        self.auto = Auto { tool, selected, errors: self.messages.items.iter().filter(|m| m.sev == Sev::Error && !m.suppressed && kinds.contains(&m.kind)).count() };
         for p in show {
             self.show_panel(&p);
         }

@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 
 /// Pads on net A at these x positions (mm); the hole of the one at x = 5 is not plated.
 fn session(pads: &[f64]) -> Session {
-    let mut s = Session::default();
+    let mut s = coppercraft_engine::session();
     s.run("pcb.board.add", json!({"name": "T"})).unwrap();
     s.project.boards[0].nets = vec![Net { name: "A".into() }];
     for x in pads {

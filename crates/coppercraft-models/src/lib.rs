@@ -76,14 +76,21 @@ pub fn mesh_of_step(bytes: &[u8]) -> Option<Mesh> {
     mesh_step(bytes, false)
 }
 
+/// The largest STEP file read (SolidCraft's own import limit).
+const MAX_STEP_BYTES: usize = 512 << 20;
+
 fn mesh_step(bytes: &[u8], display: bool) -> Option<Mesh> {
-    let feature = solidcraft_io::step_import_feature(bytes, "model.step").ok()?;
+    if bytes.len() > MAX_STEP_BYTES {
+        return None;
+    }
+    // STEP is 7-bit text; a stray 8-bit byte can only be inside a name, which is not used here.
+    let import = solidcraft_kernel::step_import_selection_shared(&String::from_utf8_lossy(bytes), None).ok()?;
     let mut out = Mesh::default();
-    for (i, b) in feature.import.bodies.iter().enumerate() {
-        if feature.invisible.get(i).copied().unwrap_or(false) {
-            continue;
-        }
-        let export = || solidcraft_io::export_mesh_at(&b.body, solidcraft_io::MeshQuality::Standard);
+    // A body the file marks invisible is left out.
+    for b in import.bodies.iter().filter(|b| !b.hidden) {
+        // The strict mesher: a face it cannot mesh fails the body. Chord is SolidCraft's standard
+        // export quality, a share of the body's size and never finer than 1 µm.
+        let export = || b.body.export_mesh(&solidcraft_kernel::MeshSpec::chord((b.body.size() * 2e-4).max(1e-3))).map(|(mesh, _)| mesh);
         let mesh = if display {
             b.body.mesh(&solidcraft_kernel::display_tolerance(b.body.size()))
                 .ok().filter(|mesh| covers_faces(mesh, b.body.face_count())).or_else(|| export().ok())

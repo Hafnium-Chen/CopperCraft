@@ -187,7 +187,7 @@ mod tests {
     }
 
     fn board() -> Session {
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("pcb.board.add", json!({"name": "B"})).unwrap();
         s.run("pcb.place.line", json!({"board": 0, "points": [[0, 0], ["10mm", 0], ["10mm", "10mm"]], "width": "0.25mm", "layer": 0})).unwrap();
         s

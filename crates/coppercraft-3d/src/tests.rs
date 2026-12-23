@@ -5,7 +5,7 @@ fn usb_board() -> pcb::Board {
     let script: serde_json::Value = serde_json::from_str(include_str!("../../../examples/usb_led_board.json")).unwrap();
     let steps = script.as_array().unwrap();
     let at = steps.iter().position(|c| c["command"] == "project.save").unwrap_or(steps.len());
-    let mut s = coppercraft_engine::Session::default();
+    let mut s = coppercraft_engine::session();
     s.run_script(&serde_json::Value::Array(steps[..at].to_vec())).unwrap();
     (*s.project.boards[0]).clone()
 }
@@ -122,7 +122,7 @@ fn generated_bodies_stand_at_their_package_heights() {
 
 /// The USB hub board's packages, placed from the library on a bare board.
 fn hub_parts() -> pcb::Board {
-    let mut s = coppercraft_engine::Session::default();
+    let mut s = coppercraft_engine::session();
     let steps = serde_json::json!([
         {"command": "project.new", "params": {"name": "Hub parts"}},
         {"command": "pcb.board.add", "params": {"name": "Hub parts"}},
@@ -203,7 +203,7 @@ fn a_rebuild_reuses_the_bodies_of_unchanged_parts() {
 #[test]
 fn a_qfn_body_takes_the_package_size_from_its_name() {
     let mut board = hub_parts();
-    let dims = serde_json::json!({"pins": 36, "pitch": 0.5, "body": [5.9, 6.1], "lead_len": [0.3, 0.5], "lead_w": [0.18, 0.3], "ep": [3.6, 3.8]});
+    let dims = serde_json::json!({"pins": 36, "pitch": 0.5, "body": [5.9, 6.1], "lead_len": [0.5, 0.75], "lead_w": [0.18, 0.3], "ep": [3.7, 3.7]});
     let (fp, _) = coppercraft_parts::ipc::generate("qfn", &dims).unwrap();
     assert!(fp.name.contains("6x6mm"), "{}", fp.name);
     board.components[0].footprint = fp;

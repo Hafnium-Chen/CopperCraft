@@ -1,6 +1,6 @@
 //! Bill of Materials export to an Excel workbook; the table itself is `reports.bill_of_materials`.
 
-use crate::{Command, Error, params};
+use coppercraft_engine_core::{Command, Error, params};
 use serde::Deserialize;
 use serde_json::json;
 
@@ -8,7 +8,7 @@ pub fn all() -> Vec<&'static Command> {
     vec![&EXPORT_XLSX]
 }
 
-cmd!(EXPORT_XLSX, "reports.export_xlsx", "Export Bill of Materials to Excel", "Write the bill of materials of board `board` to an Excel workbook (.xlsx) that Excel, Numbers and LibreOffice open, or by the extension of `path` to tab-separated text (.tsv or .txt) or an HTML table (.html): the same table as reports.bill_of_materials, with the same `variant`, `columns`, `group` and `group_by` params. A relative `path` is taken from the project's folder (or the working folder when unsaved). Altium's PDF and XML BOM outputs are not built. Returns the path and the row count.", edits: false,
+cmd!(EXPORT_XLSX, "reports.export_xlsx", "Export Bill of Materials to Excel", "Write the bill of materials of board `board` to an Excel workbook (.xlsx) that Excel, Numbers and LibreOffice open, or by the extension of `path` to tab-separated text (.tsv or .txt) or an HTML table (.html): the same table as reports.bill_of_materials, with the same `variant`, `columns`, `group` and `group_by` params. A relative `path` is taken from the project's folder (or the working folder when unsaved). PDF and XML BOM outputs are not built. Returns the path and the row count.", edits: false,
     example: json!({"path": "bom.xlsx", "board": 0, "columns": ["Designator", "Comment", "Description", "Footprint", "Quantity", "Manufacturer", "MPN", "Supplier", "Supplier PN"]}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -45,11 +45,11 @@ cmd!(EXPORT_XLSX, "reports.export_xlsx", "Export Bill of Materials to Excel", "W
 
 #[cfg(test)]
 mod tests {
-    use crate::Session;
+    use coppercraft_engine_core::Session;
     use serde_json::json;
 
     fn board(dnp: bool) -> Session {
-        let mut s = Session::default();
+        let mut s = coppercraft_engine::session();
         s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
         for (d, v, mpn) in [("R1", "10k", "RC0603FR-0710KL"), ("R2", "10k", "RC0603FR-0710KL"), ("R3", "10k", "ERJ-3EKF1002V"), ("R4", "1k", "")] {
             let r = s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["1000mil", "1000mil"], "designator": d, "value": v})).unwrap();

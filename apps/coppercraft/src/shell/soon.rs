@@ -40,6 +40,7 @@ pub const BUILT: &[&str] = &[
     "view.panel.projects",
     "view.panel.properties",
     "view.panel.messages",
+    "view.panel.agents",
     "view.panel.log",
     "view.workspace_panels.reset_panel_layout",
     "app.exit",

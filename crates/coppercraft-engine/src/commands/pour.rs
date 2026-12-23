@@ -390,14 +390,14 @@ mod tests {
     use serde_json::json;
 
     fn led() -> Session {
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run_script(&serde_json::from_str(include_str!("../../../../examples/led-board/design.json")).unwrap()).unwrap();
         s
     }
 
     #[test]
     fn a_pour_never_makes_a_net_it_cannot_fill_and_says_why_it_is_empty() {
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("pcb.board.add", json!({"name": "B"})).unwrap();
         s.run("pcb.outline.rect", json!({"a": [0, 0], "b": ["40mm", "30mm"]})).unwrap();
         let area = json!([["2mm", "2mm"], ["20mm", "2mm"], ["20mm", "20mm"], ["2mm", "20mm"]]);
@@ -508,7 +508,7 @@ mod tests {
     /// save and load.
     #[test]
     fn drc_never_pours_and_only_copper_near_a_pour_makes_it_stale() {
-        let mut s = Session::default();
+        let mut s = crate::session();
         let script: Vec<serde_json::Value> = serde_json::from_str(include_str!("../../../../examples/usb_led_board.json")).unwrap();
         // Up to the pours; the rest saves and writes outputs.
         let upto = script.iter().position(|c| c["command"] == "pcb.drc").unwrap();
@@ -574,7 +574,7 @@ mod tests {
         doc.regions_mut().push(Region::from_raw(raw));
         doc.to_compound().write(&path).unwrap();
 
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("project.import_altium", json!({"path": path})).unwrap();
         let b = &s.project.boards[0];
         let fill = b.items.iter().find_map(|i| match &i.kind { coppercraft_model::pcb::Kind::Pour(p) => Some(p.fill.len()), _ => None });
@@ -604,7 +604,7 @@ mod tests {
         doc.polygons_mut().push(PropRecord::from_pairs(&[("LAYER", "TOP"), ("NET", "0"), ("NAME", "Ground"), ("KIND0", "0"), ("VX0", "0mil"), ("VY0", "0mil"), ("KIND1", "0"), ("VX1", "900mil"), ("VY1", "0mil"), ("KIND2", "0"), ("VX2", "900mil"), ("VY2", "900mil")]));
         doc.to_compound().write(&path).unwrap();
 
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("project.import_altium", json!({"path": path})).unwrap();
         // Altium's "UnpouredPolygon" rule, which this hand-made file lacks.
         use coppercraft_model::rules::{Rule, RuleKind};
@@ -687,7 +687,7 @@ mod tests {
     #[test]
     fn moving_a_turned_fill_beside_a_pour_repours_it() {
         use coppercraft_model::pcb;
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("pcb.board.add", json!({"name": "B"})).unwrap();
         s.run("pcb.outline.rect", json!({"a": [0, 0], "b": ["40mm", "50mm"]})).unwrap();
         s.run("pcb.pour.add", json!({"layer": "top", "points": [["1mm", "1mm"], ["25mm", "1mm"], ["25mm", "20mm"], ["1mm", "20mm"]]})).unwrap();

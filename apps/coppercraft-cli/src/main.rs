@@ -7,9 +7,12 @@ use std::process::ExitCode;
 
 const HELP: &str = "coppercraft-cli <command>
 
-  run <script.json> [--open <project>] [--save <project>] [--overwrite] [--timing]
-        run a command script (a JSON array of {command, params}); --timing prints the time
-        to open, to run each step and to save to stderr
+  run <script.json> [--open <project>] [--save <project>] [--overwrite] [--strict] [--timing]
+        run a command script (a JSON array of {command, params}). After `N steps ok` comes one
+        line for each sch.erc, pcb.drc or design.check step that found errors or warnings.
+        --strict exits 1 when such a step found errors or design.check is not ready (the
+        project is still saved); --timing prints the time to open, to run each step and to
+        save to stderr
   do <command> [params-json] [--open <project>] [--save <project>] [--overwrite]
         run one command
   commands [--json]          list every command (with example params as JSON)
@@ -53,14 +56,17 @@ fn main() -> ExitCode {
 }
 
 /// Pull `--name value` out of the arguments.
-fn flag(args: &mut Vec<String>, name: &str) -> Option<String> {
-    let i = args.iter().position(|a| a == name)?;
+fn flag(args: &mut Vec<String>, name: &str) -> Result<Option<String>, String> {
+    let Some(i) = args.iter().position(|a| a == name) else { return Ok(None) };
     args.remove(i);
-    (i < args.len()).then(|| args.remove(i))
+    if args.get(i).is_none_or(|v| v.starts_with("--")) {
+        return Err(format!("{name} needs a value: write `{name} <value>`, or leave {name} out"));
+    }
+    Ok(Some(args.remove(i)))
 }
 
 fn session(open: Option<String>) -> Result<Session, String> {
-    let mut s = Session::default();
+    let mut s = coppercraft_engine::session();
     if let Some(p) = open {
         let t = std::time::Instant::now();
         let project = coppercraft_model::file::open(std::path::Path::new(&p)).map_err(|e| format!("{p}: {e}"))?;
@@ -89,12 +95,13 @@ fn finish(s: &mut Session, save: Option<String>, overwrite: bool) -> Result<(), 
 }
 
 fn run(mut args: Vec<String>) -> Result<(), String> {
-    let open = flag(&mut args, "--open");
-    let save = flag(&mut args, "--save");
+    let open = flag(&mut args, "--open")?;
+    let save = flag(&mut args, "--save")?;
     let overwrite = args.iter().any(|a| a == "--overwrite");
     let json_out = args.iter().any(|a| a == "--json");
     TIMING.store(args.iter().any(|a| a == "--timing"), std::sync::atomic::Ordering::Relaxed);
-    args.retain(|a| a != "--json" && a != "--timing" && a != "--overwrite");
+    let strict = args.iter().any(|a| a == "--strict");
+    args.retain(|a| a != "--json" && a != "--timing" && a != "--strict" && a != "--overwrite");
     let Some(cmd) = args.first().cloned() else {
         print!("{HELP}");
         return Ok(());
@@ -118,10 +125,19 @@ fn run(mut args: Vec<String>) -> Result<(), String> {
                 s.run_script(&script).map_err(|e| e.to_string())?
             };
             eprintln!("{} steps ok", out.len());
+            let checks = coppercraft_engine::script_checks(&script, &out);
+            for c in &checks {
+                eprintln!("{}", coppercraft_engine::check_line(c));
+            }
             if json_out {
                 println!("{}", serde_json::to_string_pretty(&out).unwrap());
             }
-            finish(&mut s, save, overwrite)
+            finish(&mut s, save, overwrite)?;
+            let failed: Vec<String> = checks.iter().filter(|c| coppercraft_engine::check_fails(c)).map(|c| format!("step {} ({})", c["step"], c["command"].as_str().unwrap_or_default())).collect();
+            if strict && !failed.is_empty() {
+                return Err(format!("--strict: {} found errors; fix what the step reports (run it with `do` for the list), or leave --strict out", failed.join(", ")));
+            }
+            Ok(())
         }
         "do" => {
             let id = args.get(1).ok_or("do needs a command id")?;
@@ -136,10 +152,10 @@ fn run(mut args: Vec<String>) -> Result<(), String> {
         }
         "compare" => {
             let mut tol = coppercraft_outjob::compare::Tolerance::default();
-            if let Some(v) = flag(&mut args, "--xor-mm2") {
+            if let Some(v) = flag(&mut args, "--xor-mm2")? {
                 tol.xor_mm2 = v.parse().map_err(|_| format!("--xor-mm2 needs a number, not {v}"))?;
             }
-            if let Some(v) = flag(&mut args, "--dpi") {
+            if let Some(v) = flag(&mut args, "--dpi")? {
                 tol.dpi = v.parse().map_err(|_| format!("--dpi needs a whole number, not {v}"))?;
             }
             let (Some(a), Some(b)) = (args.get(1), args.get(2)) else { return Err("compare needs <ours-dir> and <reference-dir>".into()) };
@@ -152,7 +168,7 @@ fn run(mut args: Vec<String>) -> Result<(), String> {
             if rep.passed() { Ok(()) } else { Err("the outputs differ".into()) }
         }
         "commands" => {
-            let s = Session::default();
+            let s = coppercraft_engine::session();
             if json_out {
                 let all: Vec<Value> = s.commands().iter().map(|c| json!({"id": c.id, "title": c.title, "help": c.help, "edits": c.edits, "example": (c.example)()})).collect();
                 println!("{}", serde_json::to_string_pretty(&all).unwrap());
@@ -180,7 +196,7 @@ fn run(mut args: Vec<String>) -> Result<(), String> {
         }
         "convert" => {
             let (Some(src), Some(out)) = (args.get(1), args.get(2)) else { return Err("convert needs an Altium file and an output folder: convert design.PrjPcb out/".into()) };
-            let mut s = Session::default();
+            let mut s = coppercraft_engine::session();
             let t = std::time::Instant::now();
             let r = s.run("project.import_altium", json!({"path": src})).map_err(|e| e.to_string())?;
             timing("import", t);
@@ -195,6 +211,9 @@ fn run(mut args: Vec<String>) -> Result<(), String> {
             for w in r["warnings"].as_array().into_iter().flatten() {
                 eprintln!("warning: {}", w.as_str().unwrap_or_default());
             }
+            for i in r["info"].as_array().into_iter().flatten() {
+                eprintln!("info: {}", i.as_str().unwrap_or_default());
+            }
             let n = |k: &str| r[k].as_u64().unwrap_or(0);
             eprintln!("{} sheets, {} boards, {} schematic components, {} board components, {} tracks, {} vias, {} pours, {} nets", n("sheets"), n("boards"), n("sheet_components"), n("board_components"), n("tracks"), n("vias"), n("pours"), n("nets"));
             println!("{}", written.display());
@@ -205,30 +224,30 @@ fn run(mut args: Vec<String>) -> Result<(), String> {
             if sub != "import-kicad" && sub != "import-altium" && sub != "generate" {
                 return Err("lib takes a subcommand: lib import-kicad <symbols.kicad_sym> <footprints.pretty>..., lib import-altium <x.SchLib|x.PcbLib|x.IntLib|x.PrjPcb>... [--out <library.cclib>] or lib generate --out <dir>".into());
             }
-            let out = flag(&mut args, "--out");
+            let out = flag(&mut args, "--out")?;
             if sub == "generate" {
                 let Some(out) = out else { return Err("lib generate needs --out <dir>, the folder to write the standard library into".into()) };
                 let mut only = Vec::new();
-                while let Some(o) = flag(&mut args, "--only") {
+                while let Some(o) = flag(&mut args, "--only")? {
                     only.push(o);
                 }
-                let r = Session::default().run("library.generate.standard", json!({"out": out, "only": only})).map_err(|e| e.to_string())?;
+                let r = coppercraft_engine::session().run("library.generate.standard", json!({"out": out, "only": only})).map_err(|e| e.to_string())?;
                 for f in r["manifest"]["files"].as_array().into_iter().flatten() {
                     eprintln!("{:>5} parts {:>4} footprints  {}", f["parts"], f["footprints"], f["path"].as_str().unwrap_or_default());
                 }
                 println!("{}", r["out"].as_str().unwrap_or(&out));
                 return Ok(());
             }
-            let footprint = flag(&mut args, "--footprint");
+            let footprint = flag(&mut args, "--footprint")?;
             let mut only = Vec::new();
-            while let Some(o) = flag(&mut args, "--only") {
+            while let Some(o) = flag(&mut args, "--only")? {
                 only.push(o);
             }
             if sub == "import-altium" {
                 let files: Vec<&String> = args[2..].iter().collect();
                 let Some(first) = files.first() else { return Err("lib import-altium needs at least one file: lib import-altium Parts.SchLib Parts.PcbLib (or a .IntLib, or a .PrjPcb to harvest a design's parts)".into()) };
                 let out = out.unwrap_or_else(|| format!("{}.cclib", std::path::Path::new(first).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "library".into())));
-                let mut s = Session::default();
+                let mut s = coppercraft_engine::session();
                 let r = s.run("library.import.altium", json!({"files": files, "out": out, "only": only})).map_err(|e| e.to_string())?;
                 for w in r["warnings"].as_array().into_iter().flatten() {
                     eprintln!("warning: {}", w.as_str().unwrap_or_default());
@@ -247,7 +266,7 @@ fn run(mut args: Vec<String>) -> Result<(), String> {
             if let Some(f) = footprint {
                 params["footprint"] = json!(f);
             }
-            let mut s = Session::default();
+            let mut s = coppercraft_engine::session();
             let r = s.run("library.import.kicad", params).map_err(|e| e.to_string())?;
             for w in r["warnings"].as_array().into_iter().flatten() {
                 eprintln!("warning: {}", w);
@@ -269,13 +288,13 @@ fn run(mut args: Vec<String>) -> Result<(), String> {
             Err(format!("{} conflict(s): {}. Edit the file, keep one side between the <<<<<<< and >>>>>>> markers, then save.", conflicts.len(), conflicts.join("; ")))
         }
         "mcp" => {
-            let project = flag(&mut args, "--project").map(PathBuf::from);
+            let project = flag(&mut args, "--project")?.map(PathBuf::from);
             let core = args.iter().any(|a| a == "--core");
             if args.iter().any(|a| a == "--attach") {
                 if project.is_some() {
                     return Err("--attach drives the project open in the window; open it there (File > Open) instead of --project".into());
                 }
-                let port = match flag(&mut args, "--port") {
+                let port = match flag(&mut args, "--port")? {
                     Some(p) => Some(p.parse::<u16>().map_err(|_| format!("--port takes a port number like 27879, not `{p}`"))?),
                     None => None,
                 };
@@ -288,5 +307,18 @@ fn run(mut args: Vec<String>) -> Result<(), String> {
             Ok(())
         }
         other => Err(format!("unknown command `{other}`\n\n{HELP}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_option_with_no_value_is_refused() {
+        for args in [&["do", "x", "--save"][..], &["do", "x", "--save", "--json"], &["do", "x", "--open"]] {
+            let e = run(args.iter().map(|a| a.to_string()).collect()).unwrap_err();
+            assert!(e.contains("needs a value"), "{args:?}: {e}");
+        }
     }
 }

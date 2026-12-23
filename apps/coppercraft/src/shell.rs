@@ -3,6 +3,7 @@
 //! document, the layer tabs along the bottom. Drawn with our own glyphs, not Altium's artwork.
 
 mod accel;
+mod agents;
 mod annotation;
 mod erc_tabs;
 mod component_links;
@@ -296,6 +297,8 @@ pub struct Shell {
     be: board_edit::State,
     /// The Reports menu dialogs, Project > Variants and Measure Distance (shell/reports.rs).
     rep: reports::State,
+    /// The Agents panel (shell/agents.rs).
+    agents: agents::State,
 }
 
 impl Shell {
@@ -306,7 +309,7 @@ impl Shell {
         let mut keys = keys::Keys::new(presets::load(prefs::get().keymap));
         keys::bind_menus(&mut ui, &mut keys);
         let mut shell = Self {
-            session: { let mut s = Session::default(); s.follow_pours = true; s.device_sheet_folders = prefs::device_sheet_folders(); s },
+            session: { let mut s = coppercraft_engine::session(); s.follow_pours = true; s.device_sheet_folders = prefs::device_sheet_folders(); s },
             docs: vec![],
             closed_part_tabs: vec![],
             document_changes: Default::default(),
@@ -369,6 +372,7 @@ impl Shell {
             prefs_ui: Default::default(),
             be: Default::default(),
             rep: Default::default(),
+            agents: Default::default(),
         };
         match open {
             Some(path) => shell.open(&path),
@@ -380,7 +384,7 @@ impl Shell {
 
     /// A new project with one empty sheet and board, as Altium's File > New > Project gives.
     fn new_project(&mut self) {
-        let mut s = Session::default();
+        let mut s = coppercraft_engine::session();
         let steps = json!([
             {"command": "project.new", "params": {"name": "Untitled"}},
             {"command": "sch.sheet.add", "params": prefs::new_sheet("Sheet1")},
@@ -490,7 +494,7 @@ impl Shell {
         }
         let result = if path.extension().is_some_and(|e| e == "json") {
             std::fs::read_to_string(path).map_err(|e| e.to_string()).and_then(|t| serde_json::from_str::<serde_json::Value>(&t).map_err(|e| e.to_string())).and_then(|script| {
-                let mut s = Session::default();
+                let mut s = coppercraft_engine::session();
                 s.run_script(&script).map_err(|e| e.to_string())?;
                 s.reset_history();
                 Ok((s, serde_json::Value::Null))
@@ -498,7 +502,7 @@ impl Shell {
         } else {
             // An Altium project or document is imported; File > Save Project As keeps it.
             let altium = path.extension().and_then(|e| e.to_str()).is_some_and(|e| ["prjpcb", "schdoc", "pcbdoc"].contains(&e.to_ascii_lowercase().as_str()));
-            let mut s = Session::default();
+            let mut s = coppercraft_engine::session();
             s.run(if altium { "project.import_altium" } else { "project.open" }, json!({"path": path})).map(|v| (s, v)).map_err(|e| e.to_string())
         };
         match result {
@@ -1058,6 +1062,7 @@ impl Shell {
                     self.sheet_cache.update(key, project, doc.index, committed);
                     view::load_pictures(p.ctx(), &project.images);
                     view::sheet_cached(&p, &xf, &self.sheet_cache, sheet);
+                    sch_snap::draw_guides(&p, &xf, rect, sheet);
                     if let Some((_, ids)) = self.pn.sch_mask.as_ref().filter(|(s, _)| *s == doc.index) {
                         view::sheet_mask(&p, &xf, &self.sheet_cache, sheet, ids);
                     }
@@ -1347,6 +1352,7 @@ impl eframe::App for Shell {
         self.cmd_w_guard(&ctx);
         self.dev_frame(&ctx);
         self.control_frame(&ctx);
+        self.agents_frame(&ctx);
         self.cross_frame();
         self.auto_panels();
         if !self.home.active && self.annotation.is_none() {
@@ -1442,7 +1448,7 @@ mod sheet_cache_tests {
     #[test]
     fn net_colours_use_the_replacement_project_with_equal_edit_counts() {
         fn project(name: &str) -> (Session, coppercraft_model::Id) {
-            let mut session = Session::default();
+            let mut session = coppercraft_engine::session();
             session.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
             session.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["200mil", 0], "designator": "R1"})).unwrap();
             let wire = session.run("sch.place.wire", json!({"sheet": 0, "points": [[0, 0], ["1000mil", 0]]})).unwrap();
@@ -1464,7 +1470,7 @@ mod sheet_cache_tests {
     #[test]
     fn an_unedited_project_does_not_show_the_last_ones_rows() {
         let project = |des: &str, net: &str| {
-            let mut s = Session::default();
+            let mut s = coppercraft_engine::session();
             s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
             s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": [0, 0], "designator": des})).unwrap();
             s.run("pcb.board.add", json!({"name": "B"})).unwrap();
@@ -1481,7 +1487,7 @@ mod sheet_cache_tests {
         };
         // Another project opened: a new session, whose edit count starts at 0 again.
         for (p, des, net, not) in [(&a, "R1", "NETA", "C7"), (&b, "C7", "NETB", "R1")] {
-            shell.replace_project_session(Session::new(p.clone()));
+            shell.replace_project_session(coppercraft_engine::session_with(p.clone()));
             assert_eq!(shell.session.edits, 0);
             check(&mut shell, des, net, not);
             shell.show_param_manager();
@@ -1505,7 +1511,7 @@ mod sheet_cache_tests {
         };
         assert!(shell.sheet_cache.update(42, &project, 0, None));
         assert!(!shell.sheet_cache.update(42, &project, 0, None));
-        shell.replace_project_session(Session::default());
+        shell.replace_project_session(coppercraft_engine::session());
         assert!(shell.sheet_cache.update(42, &project, 0, None));
     }
 }

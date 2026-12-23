@@ -1,6 +1,7 @@
 //! The built-in commands. Lengths in params are numbers of nanometres or strings with a unit
 //! ("100mil", "2.54mm", "0.1in"); points are `[x, y]` pairs of lengths.
 
+use coppercraft_commands_reports::{bom, navigator, netreports, schquery};
 use crate::{Command, Error, Result, Sel, Session, params};
 use coppercraft_model::geom::{BoardPlacement, Coord, Point, pt};
 use coppercraft_model::{Id, pcb, sch};
@@ -51,12 +52,6 @@ impl P {
     }
 }
 
-macro_rules! cmd {
-    ($name:ident, $id:literal, $title:literal, $help:literal, edits: $edits:literal, example: $ex:expr, run: $run:expr) => {
-        static $name: Command = Command { id: $id, title: $title, help: $help, example: || $ex, edits: $edits, run: $run };
-    };
-}
-
 mod altium;
 mod dimension_more;
 mod fab_table;
@@ -89,7 +84,6 @@ mod check;
 pub use check::NO_ERC_RULES;
 pub use netparams::{NetInfo, NetValue, net_info};
 mod classes;
-mod schquery;
 mod editmenu;
 mod sheetfiles;
 mod comp_params;
@@ -100,13 +94,13 @@ mod templates;
 mod outjob_edit;
 mod designators;
 mod annotate;
-mod navigator;
 mod parameter_table;
 mod reset_designators;
 mod place_more;
 mod docs;
 mod drag;
 mod drag_push;
+mod guides;
 mod drawing;
 mod blanket;
 mod replace;
@@ -122,15 +116,14 @@ mod labels;
 mod wire_vertex;
 pub mod libs;
 pub mod supplier;
-mod bom;
 pub mod library;
 mod net;
 mod objects;
-mod netreports;
-mod variants;
+pub(crate) mod variants;
 mod paste;
 pub use paste::{PASTE_ARRAY_LIMIT, paste_array_copies, paste_array_position};
 pub mod part;
+pub mod footprint;
 pub mod part_fp;
 pub mod part_3d;
 pub mod libsync;
@@ -152,6 +145,8 @@ mod sch_route;
 mod rules;
 mod harness;
 mod sheets;
+mod break_wire;
+pub use break_wire::{WireCut, cut_contacts, cut_ends, cut_pieces, wire_cut, wire_point};
 pub mod sheet_sync;
 mod select;
 mod frames;
@@ -237,6 +232,7 @@ pub fn all() -> Vec<&'static Command> {
     v.extend(netreports::all());
     v.extend(variants::all());
     v.extend(part::all());
+    v.extend(footprint::all());
     v.extend(part_fp::all());
     v.extend(part_3d::all());
     v.extend(libsync::all());
@@ -257,6 +253,8 @@ pub fn all() -> Vec<&'static Command> {
     v.extend(save_as::all());
     v.extend(add_existing::all());
     v.extend(sheets::all());
+    v.extend(guides::all());
+    v.extend(break_wire::all());
     v.extend(sheet_sync::all());
     v.extend(select::all());
     v.extend(schquery::all());
@@ -297,11 +295,14 @@ cmd!(PROJECT_OPEN, "project.open", "Open Project", "Open a .ccprj project, or a 
         #[derive(Deserialize)]
         struct A { path: std::path::PathBuf }
         let a: A = params("project.open", v)?;
-        let p = coppercraft_model::file::open(&a.path).map_err(|e| Error::Refused(e.to_string()))?;
+        let mut p = coppercraft_model::file::open(&a.path).map_err(|e| Error::Refused(e.to_string()))?;
+        let unmatched = coppercraft_connect::variants::load(&mut p);
         let recovery = crate::autosave::pending(Some(&a.path));
         let closed = close_parts(s);
         s.replace(p, Some(a.path));
-        let warnings: Vec<String> = s.project_lib_path().filter(|f| f.is_file()).and_then(|f| coppercraft_parts::cclib::load(&f).err().map(|e| format!("cannot read {}: {e}. Its parts are not loaded, and saving is refused while the design uses parts: mend the file or move it elsewhere", f.display()))).into_iter().collect();
+        let warnings: Vec<String> = s.project_lib_path().filter(|f| f.is_file()).and_then(|f| coppercraft_parts::cclib::load(&f).err().map(|e| format!("cannot read {}: {e}. Its parts are not loaded, and saving is refused while the design uses parts: mend the file or move it elsewhere", f.display()))).into_iter()
+            .chain(unmatched.into_iter().map(|(v, n)| format!("variant {v} names {n}, which is no part of the design: that entry applies to nothing (design.check lists it)")))
+            .collect();
         let mut out = json!({"recovery": recovery, "warnings": warnings});
         if !closed.is_empty() {
             out["parts_closed"] = json!(closed);
@@ -452,12 +453,14 @@ struct MoveArgs {
     dy: Len,
 }
 
-cmd!(EDIT_MOVE, "edit.move", "Move", "Move `items` (or the selection) by dx, dy.", edits: true,
+cmd!(EDIT_MOVE, "edit.move", "Move", "Move `items` (or the selection) by dx, dy. A locked schematic part refuses to move (untick Locked in its Properties first).", edits: true,
     example: json!({"dx": "100mil", "dy": 0}),
     run: |s, v| {
         let a: MoveArgs = params("edit.move", v)?;
         let d = pt(a.dx.0, a.dy.0);
-        for sel in targets(s, a.t)? {
+        let items = targets(s, a.t)?;
+        drag::refuse_locked(s, &items)?;
+        for sel in items {
             transform(s, sel, &|p| p + d, 0.0)?;
         }
         Ok(json!({}))
@@ -809,8 +812,8 @@ cmd!(PCB_BOARD_ADD, "pcb.board.add", "Add Board", "Add an empty two-layer board,
         struct A { name: String }
         let a: A = params("pcb.board.add", v)?;
         let id = s.project.new_id();
-        let copper = |i: u8, name: &str| pcb::StackLayer { layer: Some(pcb::Layer::Copper(i)), name: name.into(), kind: pcb::StackKind::Signal, thickness: 35_000, material: "Copper".into(), dielectric_constant: None };
-        let core = pcb::StackLayer { layer: None, name: "Core".into(), kind: pcb::StackKind::Dielectric, thickness: 1_510_000, material: "FR-4".into(), dielectric_constant: Some(4.5) };
+        let copper = |i: u8, name: &str| pcb::StackLayer { layer: Some(pcb::Layer::Copper(i)), name: name.into(), kind: pcb::StackKind::Signal, thickness: 35_000, material: "Copper".into(), dielectric_constant: None, ply: None };
+        let core = pcb::StackLayer { layer: None, name: "Core".into(), kind: pcb::StackKind::Dielectric, thickness: 1_510_000, material: "FR-4".into(), dielectric_constant: Some(4.5), ply: None };
         s.project.boards.push(pcb::Board { id, name: a.name.clone(), file: format!("{}.PcbDoc", a.name), stack: pcb::LayerStack { layers: vec![copper(0, "Top Layer"), core, copper(1, "Bottom Layer")] }, rules: coppercraft_model::rules::RuleSet::starter().rules, ..Default::default() }.into());
         Ok(json!({"board": s.project.boards.len() - 1}))
     });
@@ -871,7 +874,7 @@ cmd!(PCB_VIA, "pcb.place.via", "Via", "Place a through via. Without a net it tak
         Ok(json!({"id": id.0, "net": net.and_then(|n| b.net_name(n)), "repoured": stale.iter().map(|p| p.0).collect::<Vec<_>>()}))
     });
 
-cmd!(PCB_MOVE_COMPONENT, "pcb.component.place", "Place Component", "Move a component by designator to `at`, with optional rotation and side. Rotation is Altium's number on either side: a bottom part (`bottom: true`) is flipped top to bottom in its own frame, then turned by `rotation`.", edits: true,
+cmd!(PCB_MOVE_COMPONENT, "pcb.component.place", "Place Component", "Move a component by designator to `at`, with optional rotation and side. Rotation is the same number on either side: a bottom part (`bottom: true`) is flipped top to bottom in its own frame, then turned by `rotation`. A locked part is refused: unlock it first.", edits: true,
     example: json!({"board": 0, "designator": "R1", "at": ["2000mil", "1500mil"], "rotation": 90, "bottom": false}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -879,7 +882,11 @@ cmd!(PCB_MOVE_COMPONENT, "pcb.component.place", "Place Component", "Move a compo
         let a: A = params("pcb.component.place", v)?;
         let b = board_mut(s, a.board)?;
         let c = b.components.iter_mut().find(|c| c.designator == a.designator).ok_or_else(|| Error::Refused(format!("no component {}", a.designator)))?;
-        c.placement = BoardPlacement { at: a.at.pt(), rotation: a.rotation.unwrap_or(c.placement.rotation), mirror: a.bottom.unwrap_or(c.placement.mirror) };
+        let to = BoardPlacement { at: a.at.pt(), rotation: a.rotation.unwrap_or(c.placement.rotation), mirror: a.bottom.unwrap_or(c.placement.mirror) };
+        if c.locked && to != c.placement {
+            return Err(Error::Refused(format!("{0} is locked; unlock it first with pcb.unlock {{\"designators\": [\"{0}\"]}}", c.designator)));
+        }
+        c.placement = to;
         Ok(json!({"id": c.id.0}))
     });
 
@@ -916,7 +923,7 @@ mod tests {
 
     #[test]
     fn script_edits_and_undo() {
-        let mut s = Session::default();
+        let mut s = crate::session();
         let out = s
             .run_script(&json!([
                 {"command": "sch.sheet.add", "params": {"name": "Main"}},
@@ -945,7 +952,7 @@ mod tests {
 
     #[test]
     fn annotate_numbers_question_marks() {
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("sch.sheet.add", json!({"name": "A"})).unwrap();
         let comp = |d: &str, y: i64| sch::Kind::Component(sch::Component {
             designator: d.into(), part: 1, part_count: 1, placement: coppercraft_model::geom::Placement { at: pt(0, y), ..Default::default() }, symbol: Default::default(),
@@ -961,7 +968,7 @@ mod tests {
 
     #[test]
     fn every_command_has_unique_id_and_parsable_example() {
-        let s = Session::default();
+        let s = crate::session();
         let mut ids: Vec<&str> = s.commands().iter().map(|c| c.id).collect();
         ids.sort();
         ids.dedup();

@@ -33,12 +33,11 @@ cmd!(PCB_FLIP, "pcb.flip", "Flip to Other Side", "Move components (`items`, or t
 
 #[cfg(test)]
 mod tests {
-    use crate::Session;
     use serde_json::json;
 
     #[test]
     fn a_footprint_flips_to_the_bottom_and_back() {
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("pcb.board.add", json!({"name": "PCB1"})).unwrap();
         let id = s.run("pcb.place.footprint", json!({"part": "RES-0603", "at": [0, 0]})).unwrap()["id"].clone();
         let items = json!([{"in": "board", "board": 0, "id": id}]);

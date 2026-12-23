@@ -1,6 +1,5 @@
 //! Every example schematic reads cleanly: no text, symbol or wire on top of another.
 
-use coppercraft_engine::Session;
 use serde_json::{Value, json};
 
 #[test]
@@ -26,7 +25,7 @@ fn example_sheets_have_no_overlaps() {
         for c in steps.iter_mut().filter(|c| c["command"] == "project.save") {
             c["params"]["path"] = json!(dir.join(format!("{name}.ccprj")));
         }
-        let mut s = Session::default();
+        let mut s = coppercraft_engine::session();
         s.run_script(&Value::Array(steps)).unwrap_or_else(|e| panic!("{name}: {e}"));
         let erc = s.run("sch.erc", json!({})).unwrap();
         for v in erc["violations"].as_array().unwrap().iter().filter(|v| v["kind"].as_str().is_some_and(|k| k.starts_with("overlapping_"))) {
@@ -39,7 +38,7 @@ fn example_sheets_have_no_overlaps() {
 
 #[test]
 fn a_ground_symbol_on_a_wire_and_text_on_it_are_reported() {
-    let mut s = Session::default();
+    let mut s = coppercraft_engine::session();
     s.run("sch.sheet.add", json!({"name": "A"})).unwrap();
     s.run("sch.place.power_port", json!({"sheet": 0, "at": ["1000mil", "1000mil"], "net": "GND", "angle": 270, "style": "power_ground"})).unwrap();
     // A wire through the ground bars, and a note on top of them.

@@ -328,6 +328,24 @@ mod tests {
     }
 
     #[test]
+    fn erc_rows_a_no_erc_marker_waives_are_in_messages_but_hidden_until_asked() {
+        let mut s = Shell::new(&egui::Context::default(), None);
+        let sheet = s.session.project.sheets.len();
+        s.session.run("sch.sheet.add", json!({"name": "A"})).unwrap();
+        s.session.run("sch.place.net_label", json!({"sheet": sheet, "at": ["1500mil", "3000mil"], "text": "LOOSE"})).unwrap();
+        s.session.run("sch.place.no_erc", json!({"sheet": sheet, "at": ["1500mil", "3000mil"], "violation": "floating_net_label"})).unwrap();
+        s.rebuild_docs();
+        s.active = s.docs.iter().position(|d| d.kind == DocKind::Schematic).expect("the sheet has a tab");
+        s.dispatch("sch.tools.erc");
+        let row = s.messages.items.iter().find(|m| m.rule == "Net label on nothing").expect("the waived row is kept");
+        assert!(row.suppressed && row.waive.is_none());
+        assert!(!s.msg_view.shows(row), "hidden by default");
+        s.msg_view.show_suppressed = true;
+        assert!(s.msg_view.shows(row));
+        assert!(!s.check_reports[0].rows.iter().any(|r| r.rule == "Net label on nothing"), "the report tab lists live violations only");
+    }
+
+    #[test]
     fn running_erc_opens_a_report_tab_with_named_objects_and_a_click_selects_them() {
         let mut s = Shell::new(&egui::Context::default(), None);
         let sheet = s.session.project.sheets.len();

@@ -34,6 +34,19 @@ pub(super) fn edit<'a>(s: &'a mut Session, id: &str) -> Result<&'a mut Part> {
     Ok(p)
 }
 
+/// The open part, to draw its footprint. A part with none yet starts its own here, named after the
+/// part, with a number added when another footprint has that name: sharing it would change that one.
+pub(super) fn draw<'a>(s: &'a mut Session, id: &str) -> Result<&'a mut Part> {
+    let p = open_part(s, id)?;
+    if p.footprint.name.trim().is_empty() {
+        let id = p.id.clone();
+        let taken = |n: &str| s.library.parts.iter().chain(s.editing.iter().filter(|q| q.id != id)).any(|q| q.footprint.name.eq_ignore_ascii_case(n));
+        let name = std::iter::once(id.clone()).chain((2..).map(|k| format!("{id}-{k}"))).find(|n| !taken(n)).expect("a free name");
+        open_part(s, &id)?.footprint.name = name;
+    }
+    edit(s, id)
+}
+
 /// Every pin of every unit (the one symbol of an ordinary part).
 
 /// Run `f` on unit `unit` (from 1; 1 for an ordinary part) of an open part's symbol. `symbol` is
@@ -281,15 +294,15 @@ pub(super) fn summary(p: &Part) -> Value {
     json!({"part": p.id, "pins": p.pins().count(), "units": p.unit_count(), "shapes": p.symbol.shapes.len(), "pads": pads(&p.footprint).count(), "footprint": p.footprint.name, "verified": p.trust().label()})
 }
 
-cmd!(PART_NEW, "part.new", "New Component", "Start a new, empty part in the symbol and footprint editor. Add pins (part.pin.add), body graphics (part.shape.add), pads (part.pad.add, part.pad.array) and silk, then part.save.", edits: true,
+cmd!(PART_NEW, "part.new", "New Component", "Start a new, empty part in the symbol and footprint editor. It has no footprint. Add pins (part.pin.add) and body graphics (part.shape.add), then choose a footprint from the library (part.footprint.use), generate one from the datasheet (part.footprint.generate) or draw one (part.pad.add, part.pad.array), then part.save. It can be saved and placed without one; Update PCB leaves it off the board until it has one.", edits: true,
     example: json!({"id": "MY-SENSOR", "prefix": "U", "description": "Humidity sensor"}),
     run: |s, v| {
         #[derive(Deserialize)]
         struct A { id: String, #[serde(default)] prefix: Option<String>, #[serde(default)] description: String, #[serde(default)] mpn: String }
         let a: A = params("part.new", v)?;
         let id = a.id.trim().to_string();
-        if id.is_empty() || id.contains(['/', '\\']) {
-            return Err(Error::Refused("give the part an `id` without slashes, such as \"MY-SENSOR\"".into()));
+        if id.is_empty() || id.contains(['/', '\\']) || super::footprint::is_footprint(&id) {
+            return Err(Error::Refused("give the part an `id` without slashes (or a `footprint:` in front), such as \"MY-SENSOR\"".into()));
         }
         if s.editing.iter().any(|p| p.id.eq_ignore_ascii_case(&id)) || s.library.get(&id).is_some() {
             return Err(Error::Refused(format!("a part `{id}` already exists; part.open it to edit it, or choose another id")));
@@ -299,7 +312,6 @@ cmd!(PART_NEW, "part.new", "New Component", "Start a new, empty part in the symb
             mpn: a.mpn,
             prefix: a.prefix.unwrap_or_else(|| "U".into()),
             description: a.description,
-            footprint: pcb::Footprint { name: id.clone(), ..Default::default() },
             ..Default::default()
         };
         let out = summary(&part);
@@ -384,16 +396,29 @@ cmd!(PART_GET, "part.get", "Component Details", "An open part as JSON: its pins,
         Ok(serde_json::to_value(&*p).unwrap_or_default())
     });
 
-cmd!(PART_SET, "part.set", "Component Properties", "Change an open part's fields: `id` (renames it), `prefix` (R, C, U), `value`, `mpn`, `manufacturer`, `description`, `datasheet`, `footprint` (the footprint's name). Only the fields you give change.", edits: true,
+cmd!(PART_SET, "part.set", "Component Properties", "Change an open part's fields: `id` (renames it), `prefix` (R, C, U), `value`, `mpn`, `manufacturer`, `description`, `datasheet`, `footprint` (a new name for this part's footprint, which then is its own copy; footprint.rename renames the one in the library for every part). Only the fields you give change.", edits: true,
     example: json!({"part": "RES-0603-WIDE", "description": "Resistor, 0603, wide pads", "value": "10k"}),
     run: |s, v| {
         #[derive(Deserialize)]
         struct A { part: String, id: Option<String>, prefix: Option<String>, value: Option<String>, mpn: Option<String>, manufacturer: Option<String>, description: Option<String>, datasheet: Option<String>, footprint: Option<String> }
         let a: A = params("part.set", v)?;
+        super::footprint::needs_part(&a.part)?;
         if let Some(id) = &a.id
             && (s.library.get(id).is_some() || s.editing.iter().any(|p| p.id.eq_ignore_ascii_case(id)))
         {
             return Err(Error::Refused(format!("a part `{id}` already exists; choose another id")));
+        }
+        if a.id.as_deref().is_some_and(super::footprint::is_footprint) {
+            return Err(Error::Refused("a part's id cannot start with `footprint:`, which names a footprint on its own; choose another id".into()));
+        }
+        if let Some(name) = &a.footprint {
+            let p = open_part(s, &a.part)?;
+            if p.symbol_only() {
+                return Err(Error::Refused(format!("`{}` has no footprint to rename: choose one with part.footprint.use {{\"part\": \"{}\", \"from\": a footprint or part from library.search}}, generate one with part.footprint.generate, or draw one with part.pad.add", p.id, p.id)));
+            }
+            if name.trim().is_empty() {
+                return Err(Error::Refused(format!("give `{}`'s footprint a name; it is {} now", p.id, p.footprint.name)));
+            }
         }
         let p = edit(s, &a.part)?;
         for (f, v) in [(&mut p.prefix, a.prefix), (&mut p.mpn, a.mpn), (&mut p.manufacturer, a.manufacturer), (&mut p.description, a.description), (&mut p.datasheet, a.datasheet), (&mut p.footprint.name, a.footprint)] {
@@ -432,12 +457,13 @@ fn params_json(p: &Part) -> Value {
     json!(p.params.iter().map(|q| json!({"name": q.name, "value": q.value})).collect::<Vec<_>>())
 }
 
-cmd!(PART_PARAM_SET, "part.param.set", "Component Parameter", "Set a parameter on an open part, as Altium's component Parameters list: `name` and `value` (\"Tolerance\": \"1%\", \"Voltage\": \"50V\", \"Package\": \"0603\"), or `params` as an object of several. Placed copies of the part carry its parameters. A name that is a field of the part (MPN, Manufacturer) sets that field, so the part keeps one MPN; changing one of those turns the part Unverified. An existing name (any case) changes in place; an empty `value` is allowed and keeps the name. part.get lists them, part.param.remove removes one.", edits: true,
+cmd!(PART_PARAM_SET, "part.param.set", "Component Parameter", "Set a parameter on an open part, as the component Parameters list does: `name` and `value` (\"Tolerance\": \"1%\", \"Voltage\": \"50V\", \"Package\": \"0603\"), or `params` as an object of several. Placed copies of the part carry its parameters. A name that is a field of the part (MPN, Manufacturer) sets that field, so the part keeps one MPN; changing one of those turns the part Unverified. An existing name (any case) changes in place; an empty `value` is allowed and keeps the name. part.get lists them, part.param.remove removes one.", edits: true,
     example: json!({"part": "RES-0603-WIDE", "name": "Tolerance", "value": "1%"}),
     run: |s, v| {
         #[derive(Deserialize)]
         struct A { part: String, name: Option<String>, value: Option<String>, params: Option<std::collections::BTreeMap<String, String>> }
         let a: A = params("part.param.set", v)?;
+        super::footprint::needs_part(&a.part)?;
         let mut pairs: Vec<(String, String)> = a.params.unwrap_or_default().into_iter().collect();
         match (a.name, a.value) {
             (Some(n), Some(v)) => pairs.push((n, v)),
@@ -479,6 +505,7 @@ cmd!(PART_PARAM_REMOVE, "part.param.remove", "Remove Component Parameter", "Remo
         #[derive(Deserialize)]
         struct A { part: String, name: String }
         let a: A = params("part.param.remove", v)?;
+        super::footprint::needs_part(&a.part)?;
         let p = open_part(s, &a.part)?;
         let Some(i) = p.params.iter().position(|q| q.name.eq_ignore_ascii_case(a.name.trim())) else {
             let names: Vec<&str> = p.params.iter().map(|q| q.name.as_str()).collect();
@@ -490,13 +517,16 @@ cmd!(PART_PARAM_REMOVE, "part.param.remove", "Remove Component Parameter", "Remo
         Ok(out)
     });
 
-cmd!(PART_SAVE, "part.save", "Save Component", "Save an open part into a .cclib library: the file it was opened from, `path` if given, or the project's own library (<project>.cclib). The library then holds the saved version, so the next sch.place.part uses it. Edited parts are saved Unverified. Other parts in that library naming the same footprint share it, so they take the saved footprint too and turn Unverified (`shared_updated`; part.footprint.users lists them first, and renaming the footprint with part.set keeps the change to this part). Components already placed keep their copy until pcb.tools.update_footprint_from_library. Refuses when saving would give that file a second part with the same MPN (the library would hold one component twice; `allow_duplicate_mpn: true` saves anyway, for variants such as two packages under one MPN). Re-saving a part that already shared its MPN there, and a match in another library, only warn (`duplicate_mpn`).", edits: false,
+cmd!(PART_SAVE, "part.save", "Save Component", "Save an open part into a .cclib library: the file it was opened from, `path` if given, or the project's own library (<project>.cclib). The library then holds the saved version, so the next sch.place.part uses it. Edited parts are saved Unverified. Other parts in that library naming the same footprint share it, so they take the saved footprint too and turn Unverified (`shared_updated`; part.footprint.users lists them first, and part.footprint.copy keeps the change to this part). A footprint this part no longer uses stays in the library for other parts (`left_in_library`; footprint.delete removes it). Components already placed keep their copy until pcb.tools.update_footprint_from_library. Refuses when saving would give that file a second part with the same MPN (the library would hold one component twice; `allow_duplicate_mpn: true` saves anyway, for variants such as two packages under one MPN). Re-saving a part that already shared its MPN there, and a match in another library, only warn (`duplicate_mpn`).", edits: false,
     example: json!({"part": "RES-0603-WIDE"}),
     run: |s, v| {
         #[derive(Deserialize)]
         struct A { part: String, path: Option<std::path::PathBuf>, #[serde(default)] allow_duplicate_mpn: bool }
         let a: A = params("part.save", v)?;
         let part = open_part(s, &a.part)?.clone();
+        if super::footprint::is_footprint(&part.id) {
+            return super::footprint::save(s, &part.id, false);
+        }
         if part.pins().next().is_none() {
             return Err(Error::Refused(format!("`{}` has no pins; add some with part.pin.add before saving", part.id)));
         }
@@ -532,7 +562,7 @@ cmd!(PART_SAVE, "part.save", "Save Component", "Save an open part into a .cclib 
             q.checked_against.clear();
             q
         }).collect();
-        coppercraft_parts::cclib::merge_into(&path, std::iter::once(part.clone()).chain(shared.iter().cloned())).map_err(|e| Error::Refused(format!("cannot write {}: {e}", path.display())))?;
+        let left = super::footprint::write_part(&path, &part, &shared)?;
         if pinned.is_some() || super::libs::is_added_file(s, &path) {
             // Edited in place in an added library or a pinned library's checkout: reload it, and commit there to review the change.
             s.load_project_parts();
@@ -542,6 +572,7 @@ cmd!(PART_SAVE, "part.save", "Save Component", "Save an open part into a .cclib 
             for q in listed {
                 s.add_project_part(q);
             }
+            s.set_project_footprints(&path);
         }
         s.record_part_file(&part.id, &path);
         let mut out = summary(&part);
@@ -553,16 +584,21 @@ cmd!(PART_SAVE, "part.save", "Save Component", "Save an open part into a .cclib 
         if !shared.is_empty() {
             out["shared_updated"] = json!(shared.iter().map(|q| &q.id).collect::<Vec<_>>());
         }
+        if let Some(name) = left {
+            out["left_in_library"] = json!(name);
+        }
         if !elsewhere.is_empty() {
             out["duplicate_mpn"] = json!(format!("MPN {} is also the MPN of {} in the library; search for it (library.search) before placing, so one component is not two parts", part.mpn, elsewhere.join(", ")));
         }
-        if let Some(w) = mismatch {
+        if part.symbol_only() {
+            out["warning"] = json!(format!("{} has no footprint, so Update PCB leaves it off the board; choose one with part.footprint.use {{\"part\": \"{}\", \"from\": a footprint or part from library.search}}, generate one with part.footprint.generate, or draw one with part.pad.add, then save again", part.id, part.id));
+        } else if let Some(w) = mismatch {
             out["warning"] = json!(w);
         } else if !missing.is_empty() {
             out["warning"] = json!(format!("pins with no pad: {} (add pads, or the board will have nothing to route them to)", missing.join(", ")));
         }
         s.record_saved_part(&part);
-        if s.document_baseline.is_some() && !shared.is_empty() {
+        if s.tracks_document_saves() && !shared.is_empty() {
             let saved_file = path.canonicalize().unwrap_or(path);
             for affected in &shared {
                 let source = s.part_files.get(&affected.id).cloned().or_else(|| s.project_lib_path());
@@ -624,6 +660,7 @@ cmd!(PART_PIN_ADD, "part.pin.add", "Place Pin", "Add a pin to an open part's sym
         #[derive(Deserialize)]
         struct A { part: String, at: P, angle: Option<f64>, side: Option<String>, number: Option<String>, #[serde(default)] name: String, #[serde(rename = "type", default)] kind: String, length: Option<Len>, #[serde(default)] hidden: bool, unit: Option<u32>, increment: Option<i64> }
         let a: A = params("part.pin.add", v)?;
+        super::footprint::needs_part(&a.part)?;
         let electrical = pin_type(&a.kind)?;
         let angle = match (&a.side, a.angle) {
             (Some(side), None) => side_angle(side)?,
@@ -666,6 +703,7 @@ cmd!(PART_PIN_SET, "part.pin.set", "Pin Properties", "Change one pin of an open 
         #[derive(Deserialize)]
         struct A { part: String, pin: String, number: Option<String>, name: Option<String>, #[serde(rename = "type")] kind: Option<String>, at: Option<P>, angle: Option<f64>, side: Option<String>, length: Option<Len>, hidden: Option<bool>, unit: Option<u32>, index: Option<usize> }
         let mut a: A = params("part.pin.set", v)?;
+        super::footprint::needs_part(&a.part)?;
         let electrical = a.kind.as_deref().map(pin_type).transpose()?;
         if let Some(angle) = a.side.as_deref().map(side_angle).transpose()? {
             a.angle = Some(angle);
@@ -718,6 +756,7 @@ cmd!(PART_PIN_REMOVE, "part.pin.remove", "Delete Pin", "Remove a pin from an ope
         #[derive(Deserialize)]
         struct A { part: String, pin: String, unit: Option<u32>, index: Option<usize> }
         let a: A = params("part.pin.remove", v)?;
+        super::footprint::needs_part(&a.part)?;
         let p = edit(s, &a.part)?;
         if let Some(unit) = a.unit {
             let id = p.id.clone();
@@ -751,6 +790,7 @@ cmd!(PART_SHAPE_ADD, "part.shape.add", "Place Symbol Graphic", "Draw on an open 
             360.0
         }
         let a: A = params("part.shape.add", v)?;
+        super::footprint::needs_part(&a.part)?;
         let width = a.width.map_or(254_000, |w| w.0);
         let ends = || match (a.a, a.b) {
             (Some(x), Some(y)) if x.pt() != y.pt() => Ok((x.pt(), y.pt())),
@@ -811,6 +851,7 @@ cmd!(PART_SHAPE_REMOVE, "part.shape.remove", "Delete Symbol Graphic", "Remove a 
         #[derive(Deserialize)]
         struct A { part: String, index: usize, unit: Option<u32> }
         let a: A = params("part.shape.remove", v)?;
+        super::footprint::needs_part(&a.part)?;
         let p = edit(s, &a.part)?;
         let id = p.id.clone();
         let left = on_unit(p, a.unit, |u| {
@@ -823,12 +864,13 @@ cmd!(PART_SHAPE_REMOVE, "part.shape.remove", "Delete Symbol Graphic", "Remove a 
         Ok(json!({"shapes": left}))
     });
 
-cmd!(PART_UNIT_ADD, "part.unit.add", "Add Part", "Add a unit to an open part, as Altium's Tools > New Part: a dual op-amp is two units placed apart (U1A, U1B) that share one footprint. The new unit is empty, or a copy of unit `copy` without its pins. Draw on it with `unit` in part.pin.add and part.shape.add. Returns the new unit's number.", edits: true,
+cmd!(PART_UNIT_ADD, "part.unit.add", "Add Part", "Add a unit to an open part, as Tools > New Part does: a dual op-amp is two units placed apart (U1A, U1B) that share one footprint. The new unit is empty, or a copy of unit `copy` without its pins. Draw on it with `unit` in part.pin.add and part.shape.add. Returns the new unit's number.", edits: true,
     example: json!({"part": "RES-0603-WIDE", "copy": 1}),
     run: |s, v| {
         #[derive(Deserialize)]
         struct A { part: String, copy: Option<u32> }
         let a: A = params("part.unit.add", v)?;
+        super::footprint::needs_part(&a.part)?;
         let p = edit(s, &a.part)?;
         if p.units.is_empty() {
             p.units.push(p.symbol.clone());
@@ -848,6 +890,7 @@ cmd!(PART_UNIT_REMOVE, "part.unit.remove", "Remove Part", "Remove unit `unit` (f
         #[derive(Deserialize)]
         struct A { part: String, unit: u32 }
         let a: A = params("part.unit.remove", v)?;
+        super::footprint::needs_part(&a.part)?;
         let p = edit(s, &a.part)?;
         if p.units.len() < 2 {
             return Err(Error::Refused(format!("`{}` has one unit, which is its symbol; it cannot be removed", p.id)));
@@ -871,7 +914,7 @@ cmd!(PART_PAD_ADD, "part.pad.add", "Place Pad", "Add a pad to an open part's foo
         #[derive(Deserialize)]
         struct A { part: String, at: P, size: P, name: Option<String>, shape: Option<String>, hole: Option<Len>, #[serde(default)] angle: f64, #[serde(flatten)] stack: Stack }
         let a: A = params("part.pad.add", v)?;
-        let p = edit(s, &a.part)?;
+        let p = draw(s, &a.part)?;
         let name = a.name.unwrap_or_else(|| next_number(pads(&p.footprint).map(|p| p.name.as_str())));
         let mut pad = make_pad(name.clone(), a.at.pt(), a.size.pt(), a.shape.as_deref(), a.hole.map(|h| h.0), a.angle)?;
         a.stack.apply(&mut pad, a.shape.as_deref())?;
@@ -895,7 +938,7 @@ cmd!(PART_PAD_ARRAY, "part.pad.array", "Place Pad Array", "Add a row (or grid) o
         if a.rows > 1 && a.row_pitch.is_none() {
             return Err(Error::Refused("several `rows` need a `row_pitch` [dx, dy] between them".into()));
         }
-        let p = edit(s, &a.part)?;
+        let p = draw(s, &a.part)?;
         let first = a.start.unwrap_or_else(|| next_number(pads(&p.footprint).map(|p| p.name.as_str())).parse().unwrap_or(1));
         let (step, row) = (a.pitch.pt(), a.row_pitch.map_or(pt(0, 0), P::pt));
         let mut id = next_item_id(&p.footprint);
@@ -1051,7 +1094,7 @@ cmd!(PART_GRAPHIC_ADD, "part.graphic.add", "Place Footprint Graphic", "Draw on a
             }
             k => return Err(Error::Refused(format!("`{k}` is not a footprint graphic (use line, rect, arc, text, fill, region or keepout)"))),
         };
-        let p = edit(s, &a.part)?;
+        let p = draw(s, &a.part)?;
         let mut ids = vec![];
         for kind in kinds {
             let id = next_item_id(&p.footprint);
@@ -1098,7 +1141,7 @@ cmd!(PART_COURTYARD_FIT, "part.courtyard.fit", "Fit Courtyard", "Replace an open
         Ok(json!({"courtyard": [[r.min.x, r.min.y], [r.max.x, r.max.y]]}))
     });
 
-cmd!(PART_FOOTPRINT_GENERATE, "part.footprint.generate", "Footprint Wizard", "Replace an open part's footprint with one worked out from the datasheet's package numbers by the IPC-7351B equations: pads, silk clear of the pads, pin 1 mark and the IPC courtyard. `density` is the IPC level: A (most copper, for hand soldering or wave), B (nominal, the default) or C (least, for dense boards); it sets the solder fillets and the courtyard excess. `kind` is chip, soic, tssop, msop, sot23, sot223, qfn, dfn, qfp, header or bga. `dims` holds the drawing's numbers in mm as [min, max] (or one number): pins, pitch, span (lead tip to tip), lead_len, lead_w, body, body_l, body_w, ep (exposed pad [w, h], numbered after the last lead as datasheets do, or `ep_name` such as \"EP\"), paste (exposed pad paste share, default 0.6); chip takes `size` like \"0603\". Missing numbers fall back to the JEDEC outline and are listed in the result. The numbers used are kept in the part for review, and the part stays Unverified until checked against the datasheet.", edits: true,
+cmd!(PART_FOOTPRINT_GENERATE, "part.footprint.generate", "Footprint Wizard", "Replace an open part's footprint with one worked out from the datasheet's package numbers by the IPC-7351B equations: pads, silk clear of the pads, pin 1 mark and the IPC courtyard. `density` is the IPC level: A (most copper, for hand soldering or wave), B (nominal, the default) or C (least, for dense boards); it sets the solder fillets and the courtyard excess. `kind` is chip, soic, tssop, msop, sot23, sot223, qfn, dfn, qfp, header or bga, or usbc for a 16 pin USB-C receptacle, which takes every number as the manufacturer's land drawing gives it (library.footprints shows an example with every key). `dims` holds the drawing's numbers in mm as [min, max] (or one number): pins, pitch, span (lead tip to tip), lead_len, lead_w, body, body_l, body_w, ep (exposed pad [w, h], numbered after the last lead as datasheets do, or `ep_name` such as \"EP\"), paste (exposed pad paste share, default 0.6); chip takes `size` like \"0603\". Missing numbers fall back to the JEDEC outline and are listed in the result. The numbers used are kept in the part for review, and the part stays Unverified until checked against the datasheet. Crystals and oscillators take kind osccc: the datasheet's recommended land as drawn (pins 4 or 2, pad_w, pad_h, pitch_x or gap_x, pitch_y or gap_y, body_l, body_w), and flat-lead diodes take kind sodfl the same way (pad 1 the cathode).", edits: true,
     example: json!({"part": "RES-0603-WIDE", "kind": "soic", "density": "B", "dims": {"pins": 8, "pitch": 1.27, "span": [5.8, 6.2], "lead_len": [0.4, 1.27], "lead_w": [0.31, 0.51]}}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -1110,6 +1153,10 @@ cmd!(PART_FOOTPRINT_GENERATE, "part.footprint.generate", "Footprint Wizard", "Re
         super::part_3d::add_estimated_body(&mut fp);
         let p = edit(s, &a.part)?;
         let count = pads(&fp).count();
+        // A footprint open on its own keeps its name: the parts that link to it go by that.
+        if super::footprint::is_footprint(&p.id) {
+            fp.name = p.footprint.name.clone();
+        }
         p.footprint = fp;
         p.footprint_source = Some(record.clone());
         let (no_pad, no_pin, warning) = pin_pad_mismatch(p);
@@ -1120,7 +1167,7 @@ cmd!(PART_FOOTPRINT_GENERATE, "part.footprint.generate", "Footprint Wizard", "Re
         Ok(out)
     });
 
-cmd!(PART_SYMBOL_FROM_PINS, "part.symbol.from_pins", "Symbol From Pin Table", "Replace an open part's symbol with a box laid out from its pin table, Altium sized (300 mil pins on the 100 mil grid): supply pins on top, ground pins (GND, VSS, V-) at the bottom, inputs on the left, outputs on the right, the rest filling the shorter side. Each side is grouped by type (inputs, outputs, open collector and tristate, bidirectional, passive) with an empty pitch between groups, in table order within a group. Give `pins` as [{number, name, type, side}] (type in, out, bidir, power, passive, open_collector, hiz; side left, right, top or bottom overrides the layout), or `table` as CSV or TSV pasted from a datasheet or spreadsheet, one pin a line: number, name, type, side (a header row and quotes are fine). If the footprint already has pads, `warning` names pins with no pad and pads with no pin.", edits: true,
+cmd!(PART_SYMBOL_FROM_PINS, "part.symbol.from_pins", "Symbol From Pin Table", "Replace an open part's symbol with a box laid out from its pin table, at the usual size (300 mil pins on the 100 mil grid): supply pins on top, ground pins (GND, VSS, V-) at the bottom, inputs on the left, outputs on the right, the rest filling the shorter side. Each side is grouped by type (inputs, outputs, open collector and tristate, bidirectional, passive) with an empty pitch between groups, in table order within a group. Give `pins` as [{number, name, type, side}] (type in, out, bidir, power, passive, open_collector, hiz; side left, right, top or bottom overrides the layout), or `table` as CSV or TSV pasted from a datasheet or spreadsheet, one pin a line: number, name, type, side (a header row and quotes are fine). If the footprint already has pads, `warning` names pins with no pad and pads with no pin.", edits: true,
     example: json!({"part": "RES-0603-WIDE", "pins": [{"number": "1", "name": "OUT", "type": "out"}, {"number": "2", "name": "V-", "type": "power"}, {"number": "3", "name": "IN+", "type": "in"}, {"number": "4", "name": "IN-", "type": "in"}, {"number": "5", "name": "V+", "type": "power"}]}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -1128,6 +1175,7 @@ cmd!(PART_SYMBOL_FROM_PINS, "part.symbol.from_pins", "Symbol From Pin Table", "R
         #[derive(Deserialize)]
         struct A { part: String, #[serde(default)] pins: Vec<Row>, table: Option<String> }
         let a: A = params("part.symbol.from_pins", v)?;
+        super::footprint::needs_part(&a.part)?;
         let rows = match (&a.table, a.pins.is_empty()) {
             (Some(t), true) => coppercraft_parts::pintable::parse_table(t).map_err(Error::Refused)?,
             (None, false) => a.pins.iter().map(|r| {
@@ -1158,7 +1206,7 @@ mod tests {
 
     #[test]
     fn pad_stacks_take_expansions_slots_corners_and_a_bottom_side() {
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("part.new", json!({"id": "STACK"})).unwrap();
         s.run("part.pad.add", json!({"part": "STACK", "at": [0, 0], "size": ["1mm", "0.6mm"], "corner": 50, "mask": "0.05mm", "paste": "-0.02mm"})).unwrap();
         s.run("part.pad.add", json!({"part": "STACK", "at": ["3mm", 0], "size": ["3mm", "1.6mm"], "hole": "0.8mm", "slot": "2mm", "bottom_size": ["2mm", "1.6mm"], "bottom_shape": "rect"})).unwrap();
@@ -1206,7 +1254,7 @@ mod tests {
 
     #[test]
     fn footprint_text_fills_regions_and_keepouts_are_drawn() {
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("part.new", json!({"id": "FP"})).unwrap();
         let add = |s: &mut Session, v: Value| s.run("part.graphic.add", v);
         add(&mut s, json!({"part": "FP", "shape": "text", "at": [0, "2mm"], "text": "+"})).unwrap();
@@ -1231,7 +1279,7 @@ mod tests {
 
     #[test]
     fn symbol_polygons_ellipses_beziers_and_rounded_rectangles_are_drawn() {
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("part.new", json!({"id": "SHAPES"})).unwrap();
         let add = |s: &mut Session, v: Value| s.run("part.shape.add", v).map(|r| r["index"].as_u64().unwrap());
         assert_eq!(add(&mut s, json!({"part": "SHAPES", "shape": "polygon", "points": [[0, 0], ["100mil", 0], [0, "100mil"]], "filled": true})).unwrap(), 0);
@@ -1255,7 +1303,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("coppercraft-part-edit-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
         s.run("project.save", json!({"path": dir.join("t.ccprj")})).unwrap();
         s.run("part.new", json!({"id": "HDR4", "prefix": "J", "description": "4 pin header"})).unwrap();
@@ -1291,7 +1339,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("coppercraft-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
         s.run("project.save", json!({"path": dir.join("t.ccprj")})).unwrap();
         (s, dir)
@@ -1357,7 +1405,7 @@ mod tests {
 
     #[test]
     fn shared_pin_numbers_can_be_edited_and_removed_by_unit_and_row() {
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("part.new", json!({"id": "SHARED", "prefix": "U"})).unwrap();
         s.run("part.pin.add", json!({"part": "SHARED", "at": [0, 0], "number": "1", "name": "Common"})).unwrap();
         s.run("part.unit.add", json!({"part": "SHARED"})).unwrap();
@@ -1378,7 +1426,7 @@ mod tests {
 
     #[test]
     fn a_footprint_is_generated_from_datasheet_numbers_and_kept_for_review() {
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("part.new", json!({"id": "OPA", "prefix": "U"})).unwrap();
         let r = s.run("part.footprint.generate", json!({"part": "OPA", "kind": "soic", "dims": {"pins": 8, "span": [5.8, 6.2]}})).unwrap();
         assert_eq!(r["pads"], 8);
@@ -1396,7 +1444,7 @@ mod tests {
 
     #[test]
     fn the_footprint_wizard_takes_a_density_level() {
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("part.new", json!({"id": "OPA", "prefix": "U"})).unwrap();
         let dims = json!({"pins": 8, "span": [5.8, 6.2], "lead_len": [0.4, 1.27], "lead_w": [0.31, 0.51]});
         let pad1 = |s: &mut Session| open_part(s, "OPA").unwrap().footprint.items.iter().find_map(|i| match &i.kind { pcb::Kind::Pad(p) if p.name == "1" => Some(p.size.x), _ => None }).unwrap();
@@ -1413,7 +1461,7 @@ mod tests {
 
     #[test]
     fn a_symbol_is_laid_out_from_a_pasted_pin_table() {
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("part.new", json!({"id": "AMP", "prefix": "U"})).unwrap();
         let r = s.run("part.symbol.from_pins", json!({"part": "AMP", "table": "1\tOUT\tout\n2\tV-\tpower\n3\tIN+\tin\n4\tIN-\tin\n5\tV+\tpower"})).unwrap();
         assert_eq!((r["left"].as_u64(), r["right"].as_u64(), r["top"].as_u64(), r["bottom"].as_u64()), (Some(2), Some(1), Some(1), Some(1)));
@@ -1429,7 +1477,7 @@ mod tests {
     /// caught by both from_pins and the generator, naming the pin and the pad.
     #[test]
     fn a_pin_with_no_pad_and_a_pad_with_no_pin_are_named() {
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("part.new", json!({"id": "HUB", "prefix": "U"})).unwrap();
         let dims = json!({"pins": 16, "pitch": 0.5, "body": [2.9, 3.1], "lead_len": [0.3, 0.5], "lead_w": [0.18, 0.3], "ep": [1.68, 1.68]});
         // No pins yet: nothing to compare against.
@@ -1459,7 +1507,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("coppercraft-part-copy-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
         s.run("project.save", json!({"path": dir.join("t.ccprj")})).unwrap();
         let o = s.run("part.open", json!({"part": "RES-0603"})).unwrap();
@@ -1485,6 +1533,7 @@ cmd!(PART_COMPARE_LAND_PATTERN, "part.compare_land_pattern", "Compare Land Patte
         #[derive(Deserialize)]
         struct A { part: String }
         let a: A = params("part.compare_land_pattern", v)?;
+        super::footprint::needs_part(&a.part)?;
         let id = match s.editing.iter().find(|p| p.id.eq_ignore_ascii_case(&a.part)) {
             Some(p) => p.id.clone(),
             None => (PART_OPEN.run)(s, json!({"part": a.part}))?["part"].as_str().unwrap_or_default().to_string(),

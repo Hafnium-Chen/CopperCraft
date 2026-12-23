@@ -8,7 +8,7 @@ fn built(script: &str) -> Session {
     let steps: Value = serde_json::from_str(script).unwrap();
     let steps = steps.as_array().unwrap();
     let end = steps.iter().position(|c| c["command"] == "project.save").unwrap_or(steps.len());
-    let mut s = Session::default();
+    let mut s = coppercraft_engine::session();
     s.run_script(&Value::Array(steps[..end].to_vec())).unwrap();
     s
 }

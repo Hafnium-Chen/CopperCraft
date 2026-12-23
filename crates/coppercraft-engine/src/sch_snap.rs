@@ -18,6 +18,27 @@ pub enum Hot {
     Object,
 }
 
+/// Lines `at` up with the electrical points of the sheet: x moves to a point's x when within
+/// `range` of it, and y likewise, each axis on its own (Altium's Axes snap). A point already
+/// on a hot spot is left alone by the caller.
+pub fn axes(sheet: &sch::Sheet, at: Point, range: Coord) -> Point {
+    if range <= 0 {
+        return at;
+    }
+    let pts: Vec<Point> = sheet.items.iter().flat_map(|i| item_points(i)).map(|p| p.0).collect();
+    let near = |v: Coord, f: fn(&Point) -> Coord| pts.iter().map(f).filter(|c| (c - v).abs() <= range).min_by_key(|c| (c - v).abs()).unwrap_or(v);
+    pt(near(at.x, |p| p.x), near(at.y, |p| p.y))
+}
+
+/// Moves `at` onto a guide line of the sheet when within `range` of it, each axis on its own.
+pub fn guides(sheet: &sch::Sheet, at: Point, range: Coord) -> Point {
+    if range <= 0 {
+        return at;
+    }
+    let near = |v: Coord, vertical: bool| sheet.guides.iter().filter(|g| g.vertical == vertical && (g.at - v).abs() <= range).min_by_key(|g| (g.at - v).abs()).map_or(v, |g| g.at);
+    pt(near(at.x, true), near(at.y, false))
+}
+
 /// The nearest grid point.
 pub fn snap(p: Point, grid: Coord) -> Point {
     if grid <= 1 {
@@ -282,7 +303,7 @@ mod tests {
     const MIL: Coord = 25_400;
 
     fn session() -> Session {
-        let mut s = Session::new(coppercraft_model::Project::default());
+        let mut s = crate::session_with(coppercraft_model::Project::default());
         s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
         s
     }
@@ -473,5 +494,41 @@ mod tests {
         let tee = tee.unwrap();
         assert!(tee.contains(&pt(4 * G, 2 * G)), "the T follows the wire: {tee:?}");
         assert!(orthogonal(&tee));
+    }
+
+    #[test]
+    fn axes_line_up_with_electrical_points_per_axis() {
+        let mut s = session();
+        s.run("sch.place.manual_junction", json!({"sheet": 0, "at": [1000, 5000]})).unwrap();
+        let sheet = &s.project.sheets[0];
+        assert_eq!(axes(sheet, pt(1100, 9000), 200), pt(1000, 9000));
+        assert_eq!(axes(sheet, pt(1100, 5100), 200), pt(1000, 5000));
+        assert_eq!(axes(sheet, pt(1100, 5100), 0), pt(1100, 5100));
+    }
+
+    #[test]
+    fn guides_are_added_removed_and_snapped_to() {
+        let mut s = session();
+        s.run("sch.guide.add", json!({"sheet": 0, "axis": "x", "at": 1000})).unwrap();
+        s.run("sch.guide.add", json!({"sheet": 0, "axis": "x", "at": 1000})).unwrap();
+        let r = s.run("sch.guide.add", json!({"sheet": 0, "axis": "y", "at": 5000})).unwrap();
+        assert_eq!(r["guides"], json!([{"axis": "y", "at": 5000}, {"axis": "x", "at": 1000}]), "adding one twice keeps one");
+        let sheet = &s.project.sheets[0];
+        assert_eq!(guides(sheet, pt(1100, 9000), 200), pt(1000, 9000));
+        assert_eq!(guides(sheet, pt(1100, 5100), 200), pt(1000, 5000));
+        assert_eq!(guides(sheet, pt(1100, 5100), 0), pt(1100, 5100));
+        let before = s.project.clone();
+        let e = s.run("sch.guide.remove", json!({"sheet": 0, "axis": "y", "at": 1})).unwrap_err().to_string();
+        assert!(e.contains("no y guide") && e.contains("5000"), "{e}");
+        let e = s.run("sch.guide.remove", json!({"sheet": 0})).unwrap_err().to_string();
+        assert!(e.contains("say which guide"), "{e}");
+        let e = s.run("sch.guide.add", json!({"sheet": 0, "axis": "z", "at": 1})).unwrap_err().to_string();
+        assert!(e.contains("use \"x\""), "{e}");
+        assert!(s.project == before, "a refused command changes nothing");
+        let r = s.run("sch.guide.remove", json!({"sheet": 0, "axis": "x", "at": 1000})).unwrap();
+        assert_eq!(r["guides"], json!([{"axis": "y", "at": 5000}]));
+        s.run("edit.undo", json!({})).unwrap();
+        assert_eq!(s.project.sheets[0].guides.len(), 2, "undo puts the guide back");
+        assert_eq!(s.run("sch.guide.remove", json!({"sheet": 0, "all": true})).unwrap()["guides"], json!([]));
     }
 }

@@ -107,17 +107,34 @@ fn keep(fitted: &mut bool, left_off: bool, keep_unfitted: bool) -> bool {
     !left_off || keep_unfitted
 }
 
+/// Variant `variant` of the design, by the designators of `board` (or of the sheets), with the
+/// warnings it earns.
+pub(crate) fn variant_for(design: &coppercraft_connect::channels::Design, board: Option<&Board>, variant: Option<&str>, warnings: &mut Vec<String>) -> Option<Variant> {
+    let name = variant?;
+    let Some(def) = design.project.variants.iter().find(|x| x.name == name) else {
+        warnings.push(format!("variant `{name}` is not in the project: building the base design"));
+        return None;
+    };
+    let index = coppercraft_connect::variants::Index::new(design);
+    if let Some(board) = board.filter(|_| !def.not_fitted.is_empty() || !def.overrides.is_empty()) {
+        let unkeyed = coppercraft_connect::variants::unkeyed(&index, std::slice::from_ref(def), board);
+        if !unkeyed.is_empty() {
+            warnings.push(format!("variant {name} applies to none of {}: the board does not say which schematic part it is, so run Update PCB", unkeyed.join(", ")));
+        }
+    }
+    Some(index.view(&design.project, def, board))
+}
+
 fn lines(project: &Project, board: Option<&Board>, variant: Option<&str>, warnings: &mut Vec<String>) -> Vec<Line> {
     lines_with(project, board, variant, warnings, false)
 }
 
 fn lines_with(project: &Project, board: Option<&Board>, variant: Option<&str>, warnings: &mut Vec<String>, keep_unfitted: bool) -> Vec<Line> {
     // Every channel of a repeated sheet has its own parts.
-    let project = &*coppercraft_connect::channels::parts(project).project;
-    let var = variant.and_then(|v| project.variants.iter().find(|x| x.name == v));
-    if let (Some(v), None) = (variant, var) {
-        warnings.push(format!("variant `{v}` is not in the project: building the base design"));
-    }
+    let design = coppercraft_connect::channels::parts(project);
+    let view = variant_for(&design, board, variant, warnings);
+    let var = view.as_ref();
+    let project = &*design.project;
     let described = |d: &str, own: &str| var.map_or(own, |v| v.description(d, own)).to_string();
     let mut out: Vec<Line> = vec![];
     // A project without a board takes its bill from the schematic, one line per part.
@@ -386,12 +403,15 @@ pub fn pnp_table(project: &Project, board: &Board, variant: Option<&str>, s: &Pn
     let columns = if s.columns.is_empty() { PnpSettings::generic_columns() } else { s.columns.clone() };
     let altium = s.is_altium();
     let suffix = if altium { if s.units == Units::Mm { "mm" } else { "mil" } } else { "" };
+    let origin = board.options.as_ref().map(|o| o.origin).unwrap_or_default();
     let mut rows = vec![];
     for l in &all {
         let c = &board.components[l.index];
         let rot = if s.jlcpcb { crate::jlc::cpl_rotation(c) } else { c.placement.rotation.rem_euclid(360.0) };
         let rot = if rot.abs() < 1e-9 { 0.0 } else { rot };
         let at = if s.jlcpcb { crate::jlc::centroid(c) } else { c.placement.at };
+        // From the board's user origin, as the Gerbers and drill files are, so the files line up.
+        let at = coppercraft_model::geom::Point { x: at.x - origin.x, y: at.y - origin.y };
         let p = |name: &str| param(&l.params, name).unwrap_or("").to_string();
         rows.push(columns.iter().map(|col| match split_column(col).1.to_ascii_lowercase().as_str() {
             "designator" | "ref" | "refdes" => l.designator.clone(),

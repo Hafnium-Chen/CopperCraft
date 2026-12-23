@@ -43,8 +43,57 @@ struct Graph {
     runs: Vec<Run>,
     /// Each pad's layer (none or MultiLayer: every layer) and copper box.
     pads: Vec<(Option<pcb::Layer>, Rect)>,
-    /// Via id, place and radius.
-    vias: Vec<(u64, Point, Coord)>,
+    vias: Vec<Hole>,
+}
+
+/// A via as copper: its node, place, radius and the copper layers it spans.
+struct Hole {
+    /// The lowest id of the vias stacked with this one, which are one connection.
+    node: u64,
+    at: Point,
+    radius: Coord,
+    span: (u8, u8),
+}
+
+impl Hole {
+    fn reaches(&self, l: pcb::Layer) -> bool {
+        matches!(l, pcb::Layer::Copper(i) if i >= self.span.0 && i <= self.span.1)
+    }
+
+    fn covers(&self, p: Point) -> bool {
+        ((p.x - self.at.x) as f64).hypot((p.y - self.at.y) as f64) <= self.radius as f64
+    }
+}
+
+/// The net's vias; ones that touch and share a layer get one node.
+fn holes(b: &pcb::Board, net: pcb::NetId) -> Vec<Hole> {
+    let index = |l: pcb::Layer, or: u8| if let pcb::Layer::Copper(i) = l { i } else { or };
+    let mut holes: Vec<Hole> = b.items.iter().filter(|i| i.net == Some(net)).filter_map(|i| match &i.kind {
+        pcb::Kind::Via(v) => {
+            let (a, z) = (index(v.from, 0), index(v.to, u8::MAX));
+            Some(Hole { node: i.id.0, at: v.at, radius: v.diameter / 2, span: (a.min(z), a.max(z)) })
+        }
+        _ => None,
+    }).collect();
+    let mut parent: Vec<usize> = (0..holes.len()).collect();
+    for i in 0..holes.len() {
+        for j in i + 1..holes.len() {
+            let (a, c) = (&holes[i], &holes[j]);
+            if (a.covers(c.at) || c.covers(a.at)) && a.span.0 <= c.span.1 && c.span.0 <= a.span.1 {
+                let (x, y) = (find(&mut parent, i), find(&mut parent, j));
+                parent[x] = y;
+            }
+        }
+    }
+    let mut lowest = std::collections::BTreeMap::new();
+    for (i, h) in holes.iter().enumerate() {
+        let n = lowest.entry(find(&mut parent, i)).or_insert(h.node);
+        *n = h.node.min(*n);
+    }
+    for (i, h) in holes.iter_mut().enumerate() {
+        h.node = lowest[&find(&mut parent, i)];
+    }
+    holes
 }
 
 /// A track or arc as copper: its layer, centreline and width.
@@ -97,13 +146,14 @@ fn on(pad: Option<pcb::Layer>, l: pcb::Layer) -> bool {
 
 fn graph(b: &pcb::Board, net: pcb::NetId) -> Graph {
     let pads: Vec<(Option<pcb::Layer>, Rect)> = super::selmore::pieces(b, 0).into_iter().filter_map(|(p, _)| Some((p.layer, p.pad?))).collect();
-    let vias: Vec<(u64, Point, Coord)> = b.items.iter().filter(|i| i.net == Some(net)).filter_map(|i| match &i.kind { pcb::Kind::Via(v) => Some((i.id.0, v.at, v.diameter / 2)), _ => None }).collect();
-    let mut g = Graph { nodes: vias.iter().map(|v| Node::Via(v.0)).collect(), edges: vec![], runs: vec![], pads: pads.clone(), vias: vias.clone() };
+    let vias = holes(b, net);
+    let nodes = vias.iter().map(|v| v.node).collect::<BTreeSet<_>>().into_iter().map(Node::Via).collect();
+    let mut g = Graph { nodes, edges: vec![], runs: vec![], pads: pads.clone(), vias: vec![] };
     let node = |g: &mut Graph, p: Point, l: pcb::Layer| -> usize {
         let key = if let Some(k) = pads.iter().position(|(pl, r)| on(*pl, l) && r.contains(p)) {
             Node::Pad(k)
-        } else if let Some(v) = vias.iter().find(|v| ((p.x - v.1.x) as f64).hypot((p.y - v.1.y) as f64) <= v.2 as f64) {
-            Node::Via(v.0)
+        } else if let Some(v) = vias.iter().find(|v| v.reaches(l) && v.covers(p)) {
+            Node::Via(v.node)
         } else {
             g.nodes.iter().find(|n| matches!(n, Node::Free(nl, q) if *nl == l && near(*q, p))).copied().unwrap_or(Node::Free(l, p))
         };
@@ -125,6 +175,7 @@ fn graph(b: &pcb::Board, net: pcb::NetId) -> Graph {
         let ends = [node(&mut g, a, l), node(&mut g, z, l)];
         g.edges.push((i.id.0, ends, straight.then_some([a, z])));
     }
+    g.vias = vias;
     g
 }
 
@@ -147,8 +198,8 @@ fn part_way(b: &pcb::Board, world: &World, net: pcb::NetId, g: &mut Graph) -> Ve
             }
         }
         for v in &g.vias {
-            if run.bbox.intersects(&Rect::new(v.1, v.1).inflate(v.2)) && run.distance(v.1) <= v.2 as f64 + run.width as f64 / 2.0 {
-                mids[e].extend(g.nodes.iter().position(|n| *n == Node::Via(v.0)));
+            if v.reaches(run.layer) && run.bbox.intersects(&Rect::new(v.at, v.at).inflate(v.radius)) && run.distance(v.at) <= v.radius as f64 + run.width as f64 / 2.0 {
+                mids[e].extend(g.nodes.iter().position(|n| *n == Node::Via(v.node)));
             }
         }
         let layer = world.layer_pos(run.layer);
@@ -401,7 +452,7 @@ mod tests {
     }
 
     fn board() -> Session {
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("pcb.board.add", json!({"name": "B"})).unwrap();
         s.run("pcb.outline.rect", json!({"a": [0, 0], "b": ["50mm", "50mm"]})).unwrap();
         s
@@ -521,6 +572,44 @@ mod tests {
         let r = s.run("pcb.route.remove_loops", json!({})).unwrap();
         assert_eq!(r["removed"], json!([]));
         assert_eq!(tracks(&s), 2);
+    }
+
+    /// TP1 to TP2 on top, then a newer way: bottom track from TP1, a via in the middle that
+    /// spans `vias`, and a top track on to TP2. Returns the old track.
+    fn loop_through_vias(vias: &[(u8, u8)]) -> (Session, u64) {
+        let mut s = board();
+        s.run("pcb.stackup", json!({"board": 0, "layers": 4})).unwrap();
+        pad(&mut s, "TP1", "5mm", "5mm");
+        pad(&mut s, "TP2", "25mm", "5mm");
+        let old = line(&mut s, json!([["5mm", "5mm"], ["25mm", "5mm"]]), "N")[0];
+        s.run("pcb.place.line", json!({"board": 0, "layer": 3, "points": [["5mm", "5mm"], ["15mm", "15mm"]], "width": "0.25mm", "net": "N"})).unwrap();
+        for &(from, to) in vias {
+            let r = s.run("pcb.place.via", json!({"board": 0, "at": ["15mm", "15mm"], "diameter": "0.6mm", "hole": "0.3mm", "net": "N"})).unwrap();
+            for i in &mut super::super::board_mut(&mut s, 0).unwrap().items {
+                if i.id.0 == r["id"].as_u64().unwrap()
+                    && let pcb::Kind::Via(v) = &mut i.kind
+                {
+                    (v.from, v.to) = (pcb::Layer::Copper(from), pcb::Layer::Copper(to));
+                }
+            }
+        }
+        line(&mut s, json!([["15mm", "15mm"], ["25mm", "5mm"]]), "N");
+        (s, old)
+    }
+
+    #[test]
+    fn remove_loops_knows_which_layers_a_blind_via_reaches() {
+        // The via stops above the bottom track, so there is one connection and no loop.
+        let (mut s, old) = loop_through_vias(&[(0, 1)]);
+        let r = s.run("pcb.route.remove_loops", json!({})).unwrap();
+        assert!(s.project.boards[0].items.iter().any(|i| i.id.0 == old), "{r}");
+        assert_eq!(unrouted(&mut s), Vec::<serde_json::Value>::new());
+        // Stacked vias that together reach the bottom track do make a loop.
+        for vias in [[(0, 2), (2, 3)], [(2, 3), (0, 2)]] {
+            let (mut s, old) = loop_through_vias(&vias);
+            let r = s.run("pcb.route.remove_loops", json!({})).unwrap();
+            assert_eq!(r["removed"], json!([old]), "{vias:?}: {r}");
+        }
     }
 
     #[test]

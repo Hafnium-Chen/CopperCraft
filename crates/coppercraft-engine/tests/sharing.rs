@@ -5,7 +5,7 @@ use coppercraft_model::Shared;
 use serde_json::json;
 
 fn two_sheets_and_a_board() -> Session {
-    let mut s = Session::default();
+    let mut s = coppercraft_engine::session();
     s.run("sch.sheet.add", json!({"name": "A"})).unwrap();
     s.run("sch.sheet.add", json!({"name": "B"})).unwrap();
     s.run("pcb.board.add", json!({"name": "Main"})).unwrap();
@@ -69,7 +69,7 @@ fn a_preview_refuses_commands_with_other_effects() {
 /// A parameter edit or a rename copies only the sheets holding the part's units.
 #[test]
 fn a_parameter_edit_copies_only_the_sheets_it_changes() {
-    let mut s = Session::default();
+    let mut s = coppercraft_engine::session();
     for name in ["A", "B", "C"] {
         s.run("sch.sheet.add", json!({"name": name})).unwrap();
     }
@@ -101,7 +101,7 @@ fn a_parameter_edit_copies_only_the_sheets_it_changes() {
 /// Three sheets holding one resistor each (R1, R2, R3), every pin on its own named net, and a board
 /// made from them.
 fn a_resistor_on_each_of_three_sheets() -> Session {
-    let mut s = Session::default();
+    let mut s = coppercraft_engine::session();
     for (sheet, name) in ["A", "B", "C"].into_iter().enumerate() {
         s.run("sch.sheet.add", json!({"name": name})).unwrap();
         s.run("sch.place.part", json!({"sheet": sheet, "part": "RES-0603", "at": ["1000mil", "1000mil"], "designator": format!("R{}", sheet + 1)})).unwrap();

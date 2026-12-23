@@ -157,7 +157,7 @@ fn file_list_and_headers() {
     let job = serde_json::from_str::<serde_json::Value>(&f["demo-job.gbrjob"]).unwrap();
     // A dielectric with a Dk carries it into the job file, for the fab's impedance check.
     let mut b = board();
-    b.stack.layers.push(coppercraft_model::pcb::StackLayer { layer: None, name: "Core".into(), kind: coppercraft_model::pcb::StackKind::Dielectric, thickness: 1_500_000, material: "FR-4".into(), dielectric_constant: Some(4.3) });
+    b.stack.layers.push(coppercraft_model::pcb::StackLayer { layer: None, name: "Core".into(), kind: coppercraft_model::pcb::StackKind::Dielectric, thickness: 1_500_000, material: "FR-4".into(), dielectric_constant: Some(4.3), ply: None });
     let f: HashMap<String, String> = render(&b, &Options::default()).into_iter().collect();
     let job2 = serde_json::from_str::<serde_json::Value>(&f["demo-job.gbrjob"]).unwrap();
     let dk = |j: &serde_json::Value| j["MaterialStackup"].as_array().unwrap().iter().find_map(|l| l["DielectricConstant"].as_f64());
@@ -562,7 +562,7 @@ fn truetype_text_plots_as_filled_regions_with_its_counters_cut_in() {
 #[test]
 fn blind_and_buried_vias_get_their_own_drill_files() {
     let mut b = board();
-    let cu = |i: u8| StackLayer { layer: Some(Layer::Copper(i)), name: format!("L{}", i + 1), kind: StackKind::Signal, thickness: 35_000, material: String::new(), dielectric_constant: None };
+    let cu = |i: u8| StackLayer { layer: Some(Layer::Copper(i)), name: format!("L{}", i + 1), kind: StackKind::Signal, thickness: 35_000, material: String::new(), dielectric_constant: None, ply: None };
     b.stack.layers = [0, 2, 3, 1].into_iter().map(cu).collect();
     let via = |x: f64, from: u8, to: u8| Kind::Via(Via { at: pt(mm(x), mm(3.0)), diameter: mm(0.6), hole: mm(0.3), from: Layer::Copper(from), to: Layer::Copper(to) });
     let drills = |b: &Board| -> HashMap<String, String> { render(b, &Options::default()).into_iter().filter(|(n, _)| n.ends_with(".drl") || n.ends_with(".gbrjob")).collect() };
@@ -594,10 +594,39 @@ fn vias_outside_the_stack_are_refused() {
     let why = check_vias(&b).unwrap_err();
     assert!(why.contains("(8.000, 3.000) mm from copper layer 1 to copper layer 4") && why.contains("pcb.stackup"), "{why}");
 
-    let layer = |l: Layer| StackLayer { layer: Some(l), name: String::new(), kind: StackKind::Signal, thickness: 35_000, material: String::new(), dielectric_constant: None };
+    let layer = |l: Layer| StackLayer { layer: Some(l), name: String::new(), kind: StackKind::Signal, thickness: 35_000, material: String::new(), dielectric_constant: None, ply: None };
     b.stack.layers = [Layer::Copper(0), Layer::Plane(0), Layer::Copper(2), Layer::Copper(3)].into_iter().map(layer).collect();
     b.items.truncate(b.items.len() - 2);
     b.items.push(item(via(Layer::Copper(0), Layer::Copper(1))).into());
     assert!(check_vias(&b).is_ok());
     assert_eq!(via_span(&b, &Via { at: pt(0, 0), diameter: mm(0.6), hole: mm(0.3), from: Layer::Copper(0), to: Layer::Copper(1) }), Some((0, 1)));
+}
+
+#[test]
+fn an_internal_plane_has_no_pad_or_via_flashes() {
+    let sl = |layer, kind| StackLayer { layer: Some(layer), name: format!("{layer:?}"), kind, thickness: 35_000, material: String::new(), dielectric_constant: None, ply: None };
+    let mut b = board();
+    b.stack = LayerStack { layers: vec![sl(Layer::Copper(0), StackKind::Signal), sl(Layer::Plane(0), StackKind::Plane), sl(Layer::Copper(2), StackKind::Signal)] };
+    b.items = vec![
+        item(Kind::Via(Via { at: pt(mm(25.0), mm(15.0)), diameter: mm(0.8), hole: mm(0.4), from: Layer::Copper(0), to: Layer::Copper(2) })).into(),
+        pad("1", pt(mm(5.0), mm(15.0)), Layer::MultiLayer, PadShape::Round, pt(mm(1.6), mm(1.6)), Some(Hole { diameter: mm(0.9), slot: None, plated: true })).into(),
+    ];
+    b.components.clear();
+    let f = render(&b, &Options::default());
+    let flashes = |n: &str| f.iter().find(|(k, _)| k.contains(n)).map(|(_, t)| parse(t).ev.iter().filter(|e| matches!(e, Ev::Flash { .. })).count());
+    assert_eq!(flashes("In1"), Some(0), "{:?}", f.iter().map(|x| &x.0).collect::<Vec<_>>());
+    assert_eq!(flashes("F_Cu"), Some(2));
+}
+
+#[test]
+fn coordinates_are_relative_to_the_user_origin_unless_absolute() {
+    let mut b = board();
+    b.items = vec![pad("MH", pt(mm(3.0), mm(3.0)), Layer::MultiLayer, PadShape::Round, pt(mm(3.2), mm(3.2)), Some(Hole { diameter: mm(3.2), slot: None, plated: false })).into()];
+    b.components.clear();
+    b.options = Some(BoardOptions { origin: pt(mm(1.0), mm(2.0)), ..Default::default() });
+    let f: HashMap<_, _> = render(&b, &Options::default()).into_iter().collect();
+    assert!(f["demo-NPTH.drl"].contains("X2.0Y1.0"), "{}", f["demo-NPTH.drl"]);
+    assert!(parse(&f["demo-Edge_Cuts.gbr"]).ev.iter().any(|e| matches!(e, Ev::Draw { from, .. } if *from == (-1_000_000, -2_000_000))));
+    let f: HashMap<_, _> = render(&b, &Options { absolute: true, ..Options::default() }).into_iter().collect();
+    assert!(f["demo-NPTH.drl"].contains("X3.0Y3.0"));
 }

@@ -26,7 +26,6 @@ fn each_id(p: &mut Project, f: &mut impl FnMut(&mut Id)) {
             c.footprint.items.iter_mut().for_each(|i| f(&mut i.id));
         }
         b.items.iter_mut().chain(b.shelved.iter_mut()).for_each(|i| f(&mut i.id));
-        b.rooms.iter_mut().for_each(|r| f(&mut r.id));
         b.arrays.iter_mut().for_each(|a| f(&mut a.id));
         b.tables.iter_mut().for_each(|t| f(&mut t.id));
     }
@@ -142,7 +141,6 @@ cmd!(PROJECT_ADD_EXISTING, "project.add_existing_to_project", "Add Existing to P
 
 #[cfg(test)]
 mod tests {
-    use crate::Session;
     use serde_json::json;
 
     #[test]
@@ -151,7 +149,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         // The other project: a sheet named Main with a wire, and a board.
-        let mut o = Session::default();
+        let mut o = crate::session();
         o.run("project.new", json!({"name": "Other"})).unwrap();
         o.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
         o.run("sch.place.wire", json!({"sheet": 0, "points": [[0, 0], ["100mil", 0]]})).unwrap();
@@ -162,7 +160,7 @@ mod tests {
         o.run("project.save", json!({"path": other})).unwrap();
 
         // This project uses the same ids and names.
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("project.new", json!({"name": "Here"})).unwrap();
         s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
         s.run("sch.place.wire", json!({"sheet": 0, "points": [[0, 0], ["200mil", 0]]})).unwrap();

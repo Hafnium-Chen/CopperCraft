@@ -100,21 +100,23 @@ cmd!(DIFF_PAIR_DIRECTIVE, "sch.place.directives.differential_pair", "Differentia
         Ok(out)
     });
 
+/// The pair a net's `DifferentialPair` parameter puts it in, and whether it is the positive side.
+pub(super) fn pair_of(net: &str, ps: &[Param]) -> Option<(String, bool)> {
+    let name = coppercraft_model::param(ps, "DifferentialPair").filter(|n| !n.is_empty())?;
+    // Altium's directive says only `True`: the net's name (_P / _N) says which pair and side.
+    match name.to_ascii_lowercase().as_str() {
+        "false" => None,
+        "true" => super::blanket::pair_side(net),
+        _ => Some((name.to_string(), !coppercraft_model::param(ps, "Polarity").is_some_and(|p| p.eq_ignore_ascii_case("negative")))),
+    }
+}
+
 /// Differential pairs named by `DifferentialPair` and `Polarity` parameters on nets. A pair needs
 /// both sides; returns the names of pairs that were added.
 pub fn pairs_from_netlist(b: &mut pcb::Board, netlist: &coppercraft_connect::Netlist) -> Vec<String> {
     let mut sides: std::collections::BTreeMap<String, (Option<String>, Option<String>)> = Default::default();
     for (net, ps) in &netlist.params {
-        let Some(name) = coppercraft_model::param(ps, "DifferentialPair").filter(|n| !n.is_empty()) else { continue };
-        // Altium's directive says only `True`: the net's name (_P / _N) says which pair and side.
-        let (name, positive) = match name.to_ascii_lowercase().as_str() {
-            "false" => continue,
-            "true" => match super::blanket::pair_side(net) {
-                Some(side) => side,
-                None => continue,
-            },
-            _ => (name.to_string(), !coppercraft_model::param(ps, "Polarity").is_some_and(|p| p.eq_ignore_ascii_case("negative"))),
-        };
+        let Some((name, positive)) = pair_of(net, ps) else { continue };
         let e = sides.entry(name).or_default();
         if positive { e.0 = Some(net.clone()) } else { e.1 = Some(net.clone()) }
     }
@@ -134,7 +136,7 @@ mod tests {
     use serde_json::json;
 
     fn session() -> Session {
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("project.new", json!({"name": "T"})).unwrap();
         s.run("sch.sheet.add", json!({"name": "Top"})).unwrap();
         s

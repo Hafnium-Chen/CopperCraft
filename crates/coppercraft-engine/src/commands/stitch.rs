@@ -92,7 +92,7 @@ fn add_vias(s: &mut Session, board: usize, n: pcb::NetId, v: ViaSpec, pts: Vec<c
     Ok(json!({"added": kept.len(), "dropped_by_drc": dropped, "ids": kept.iter().map(|i| i.0).collect::<Vec<_>>()}))
 }
 
-cmd!(PCB_TEARDROPS, "pcb.teardrops", "Teardrops", "Add or remove teardrops: copper that widens a track where it meets a pad or via, so the joint survives drilling and flexing. `action` is \"add\" (the default; it replaces teardrops already in scope) or \"remove\"; `objects` picks \"vias\", \"tht\" (through-hole pads) and \"smd\" pads (all by default); `scope` \"selected\" limits it to the selected vias, components and tracks, and `nets` to some nets. `length` and `width` are fractions of the pad's width (1 = 100%, as in Altium). A teardrop that would come too close to other copper is left out; pours are repoured. Returns how many were added, removed and left out.", edits: true,
+cmd!(PCB_TEARDROPS, "pcb.teardrops", "Teardrops", "Add or remove teardrops: copper that widens a track where it meets a pad or via, so the joint survives drilling and flexing. `action` is \"add\" (the default; it replaces teardrops already in scope) or \"remove\"; `objects` picks \"vias\", \"tht\" (through-hole pads) and \"smd\" pads (all by default); `scope` \"selected\" limits it to the selected vias, components and tracks, and `nets` to some nets. `length` and `width` are fractions of the pad's width (1 = 100%). A teardrop that would come too close to other copper is left out; pours are repoured. Returns how many were added, removed and left out.", edits: true,
     example: json!({"board": 0, "action": "add", "objects": ["vias", "tht", "smd"], "scope": "all", "length": 1.0, "width": 1.0}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -229,12 +229,11 @@ cmd!(PCB_VIA_STITCH_REMOVE, "pcb.via_stitch.remove", "Remove Stitching Vias", "R
 
 #[cfg(test)]
 mod tests {
-    use crate::Session;
     use serde_json::json;
 
     #[test]
     fn remove_stitching_keeps_vias_in_their_pads_and_under_their_tracks() {
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("pcb.board.add", json!({"name": "B"})).unwrap();
         s.run("pcb.place.pad", json!({"board": 0, "at": ["10mm", "10mm"], "size": ["3mm", "3mm"], "shape": "rect", "name": "EP", "net": "GND"})).unwrap();
         s.run("pcb.place.line", json!({"board": 0, "layer": 0, "points": [["20mm", "10mm"], ["30mm", "10mm"]], "width": "0.3mm", "net": "GND"})).unwrap();
