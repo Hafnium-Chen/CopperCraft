@@ -371,13 +371,13 @@ impl Shell {
 
     /// A snapped board point and, when it lands on a pad, via or track end, that object's net
     /// (None for no net).
-    fn board_snap(&self, raw: Point, tol: Coord) -> (Point, Option<Option<String>>) {
+    pub(super) fn board_snap(&self, raw: Point, tol: Coord) -> (Point, Option<Option<String>>) {
         let Some(b) = self.board_index().and_then(|i| self.session.project.boards.get(i)) else { return (snap(raw, super::board_props::step()), None) };
         board_snap(b, raw, tol, super::prefs::board_grid())
     }
 
     /// Where the active tool would put something for a raw cursor point.
-    fn tool_point(&self, raw: Point, tol: Coord) -> Point {
+    pub(super) fn tool_point(&self, raw: Point, tol: Coord) -> Point {
         match self.kind() {
             DocKind::Schematic => self.sch_point(raw),
             DocKind::Pcb => self.board_tool_point(raw).unwrap_or_else(|| self.board_snap(raw, tol).0),

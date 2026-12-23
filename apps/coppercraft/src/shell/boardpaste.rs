@@ -10,7 +10,7 @@ use egui::{Color32, Stroke};
 use serde_json::{Value, json};
 
 /// Where a board paste clicked at grid point `at` goes so that its first part's origin is on the
-/// grid too. A click on a pad or via (off the grid) keeps the reference point there.
+/// grid too. A point off the grid keeps the reference point there.
 fn board_paste_point(clip: &Value, at: Point) -> Point {
     use coppercraft_engine::sch_snap::{land, on_grid};
     let (step, part) = (super::board_props::step(), &clip["components"][0]["placement"]);
@@ -127,9 +127,10 @@ impl Shell {
 
     /// A paste click: Paste Special's options if it started the paste, else a plain paste. On a
     /// sheet the copy moves by whole grid steps (as the ghost shows), so its objects stay on the grid.
+    /// On a board a click on a pad, via or track end puts the reference point exactly there.
     pub(super) fn paste_at(&mut self, clip: Value, at: Point, sheet: usize, board: usize) {
         let keep = self.paste_keeps_designators(&clip);
-        let at = if clip["kind"] == "sheet" { super::sch_tools::paste::grid_paste_point(&clip, at) } else { board_paste_point(&clip, at) };
+        let at = if clip["kind"] == "sheet" { super::sch_tools::paste::grid_paste_point(&clip, at) } else if self.board_snap(at, 0).1.is_some() { at } else { board_paste_point(&clip, at) };
         match self.bpaste.special.take() {
             Some(mut opts) => {
                 opts["clipboard"] = clip;
@@ -362,5 +363,109 @@ mod tests {
             assert!(moved.x % step == 0 && moved.y % step == 0 && moved.x != 0, "reset {reset}: moved {moved:?} is not whole grid steps of {step}");
         }
         super::super::prefs::set_reset_designators(false).unwrap();
+    }
+
+    fn board_shell() -> Shell {
+        let mut s = Shell::new(&egui::Context::default(), None);
+        s.active = s.docs.iter().position(|doc| doc.kind == DocKind::Pcb).unwrap();
+        s
+    }
+
+    /// #797: whatever a box takes, Copy takes and Paste gives back, vias and all.
+    #[test]
+    fn a_box_copies_and_pastes_every_kind_of_object() {
+        use super::super::tools::{Click, Tool};
+        let mut s = board_shell();
+        for (cmd, mut v) in [
+            ("pcb.place.via", json!({"at": ["10mm", "10mm"], "diameter": "0.6mm", "hole": "0.3mm", "net": "GND"})),
+            ("pcb.place.via", json!({"at": ["13mm", "10mm"], "diameter": "0.6mm", "hole": "0.3mm"})),
+            ("pcb.place.line", json!({"layer": 0, "points": [["10mm", "10mm"], ["13mm", "10mm"]], "width": "0.25mm"})),
+            ("pcb.place.footprint", json!({"part": "RES-0603", "at": ["11mm", "14mm"], "designator": "R1"})),
+            ("pcb.place.pad", json!({"at": ["15mm", "10mm"], "size": ["1mm", "1mm"]})),
+            ("pcb.place.arc", json!({"layer": 0, "centre": ["15mm", "13mm"], "radius": "1mm", "start": 0, "end": 90, "width": "0.25mm"})),
+            ("pcb.place.text", json!({"at": ["7mm", "7mm"], "text": "A", "height": "1mm"})),
+            ("pcb.place.fill", json!({"layer": 0, "a": ["7mm", "9mm"], "b": ["8mm", "10mm"]})),
+            ("pcb.place.region", json!({"layer": 0, "points": [["7mm", "11mm"], ["8mm", "11mm"], ["8mm", "12mm"]]})),
+            ("pcb.pour.add", json!({"layer": 1, "net": "GND", "points": [["6mm", "6mm"], ["17mm", "6mm"], ["17mm", "17mm"], ["6mm", "17mm"]]})),
+        ] {
+            v["board"] = json!(0);
+            s.session.run(cmd, v).unwrap();
+        }
+        let kinds = |s: &Shell| {
+            let b = &s.session.project.boards[0];
+            let mut v: Vec<String> = b.items.iter().map(|i| format!("{:?}", i.kind).split(['(', ' ']).next().unwrap().to_string()).collect();
+            v.extend(b.components.iter().map(|_| "part".into()));
+            v.sort();
+            v
+        };
+        let before = kinds(&s);
+        assert_eq!(before.len(), 10);
+        for (from, to) in [(pt(5_000_000, 5_000_000), pt(18_000_000, 18_000_000)), (pt(18_000_000, 18_000_000), pt(5_000_000, 5_000_000))] {
+            s.drag_begin(from, 1_000);
+            s.drag_end(to);
+            assert_eq!(s.session.selection.len(), 10, "the box takes them all");
+            s.dispatch("edit.copy");
+            s.tool_click(pt(10_000_000, 10_000_000), Click::Left, 1_000);
+            s.dispatch("edit.paste");
+            assert!(matches!(s.tool, Tool::Paste { .. }));
+            s.tool_click(pt(40_000_000, 40_000_000), Click::Left, 1_000);
+            let mut twice = [before.clone(), before.clone()].concat();
+            twice.sort();
+            assert_eq!(kinds(&s), twice);
+            assert!(s.session.project.boards[0].items.iter().any(|i| matches!(&i.kind, coppercraft_model::pcb::Kind::Via(v) if v.at == pt(40_000_000, 40_000_000))));
+            s.dispatch("edit.undo");
+        }
+    }
+
+    /// #797: a via is drawn on Multi-Layer, so a box takes it with its copper layers hidden.
+    #[test]
+    fn a_box_takes_a_via_that_shows_with_its_copper_layers_hidden() {
+        use coppercraft_model::pcb::Layer;
+        let mut s = board_shell();
+        s.session.run("pcb.place.via", json!({"board": 0, "at": ["10mm", "10mm"], "diameter": "0.6mm", "hole": "0.3mm"})).unwrap();
+        let mut boxed = |hidden: fn(Layer) -> bool| {
+            s.layers.iter_mut().for_each(|l| l.visible = !hidden(l.id));
+            s.session.selection.clear();
+            s.drag_begin(pt(5_000_000, 5_000_000), 1_000);
+            s.drag_end(pt(18_000_000, 18_000_000));
+            s.session.selection.len()
+        };
+        assert_eq!(boxed(|l| matches!(l, Layer::Copper(_))), 1);
+        assert_eq!(boxed(|l| l == Layer::MultiLayer), 0, "a hidden via stays out");
+    }
+
+    /// #797: the reference and paste points go to pad and via centres and track ends under the
+    /// pointer, off the grid as they are, and the marker is drawn there; elsewhere to the grid.
+    #[test]
+    fn copy_reference_and_paste_points_snap_to_objects() {
+        use super::super::tools::{Click, Tool};
+        let mut s = board_shell();
+        let g = super::super::board_props::step();
+        let (via, end, pad) = (pt(10_012_345, 10_023_456), pt(20_034_567, 10_045_678), pt(30 * g, 40 * g));
+        s.session.run("pcb.place.via", json!({"board": 0, "at": [via.x, via.y], "diameter": "0.6mm", "hole": "0.3mm"})).unwrap();
+        s.session.run("pcb.place.line", json!({"board": 0, "layer": 0, "points": [[end.x, end.y], [end.x + 5_000_000, end.y]], "width": "0.25mm"})).unwrap();
+        s.session.run("pcb.place.pad", json!({"board": 0, "at": [pad.x, pad.y], "size": ["1mm", "1mm"]})).unwrap();
+        // R1 is off the grid, so its copy would be nudged onto it unless the click was on an object.
+        let part = s.session.run("pcb.place.footprint", json!({"board": 0, "part": "RES-0603", "at": [40_011_111, 40_022_222], "designator": "R1"})).unwrap()["id"].clone();
+        let off = pt(90_000, -80_000);
+        for tool in [Tool::Reference { cut: false }, Tool::Array { clip: json!({}), center: None }, Tool::Paste { clip: json!({}) }] {
+            s.tool = tool;
+            for at in [via, end, pad] {
+                assert_eq!(s.tool_point(at + off, 1_000), at, "{:?}", s.tool);
+            }
+            let free = s.tool_point(pt(50_034_567, 50_045_678), 1_000);
+            assert!(free.x % g == 0 && free.y % g == 0);
+        }
+        s.session.run("edit.select", json!({"items": [{"in": "board", "board": 0, "id": part}]})).unwrap();
+        s.tool = Tool::Select;
+        s.dispatch("edit.copy");
+        s.tool_click(via + off, Click::Left, 1_000);
+        assert_eq!(super::super::sch_tools::paste::clip_at(s.keys.clip.as_ref().unwrap()), via);
+        for at in [end, pad] {
+            s.dispatch("edit.paste");
+            s.tool_click(at + off, Click::Left, 1_000);
+            let c = s.session.project.boards[0].components.iter().last().unwrap().placement.at;
+            assert_eq!(c - at, pt(40_011_111, 40_022_222) - via, "the reference point lands on the object");
+        }
     }
 }

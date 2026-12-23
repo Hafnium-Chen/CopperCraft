@@ -80,11 +80,11 @@ fn ring_hits(ring: &[Point], r: Rect, solid: bool) -> bool {
     !ring.is_empty() && ((0..ring.len()).any(|i| seg_hits(ring[i], ring[(i + 1) % ring.len()], r)) || (solid && view::inside(ring, r.centre())))
 }
 
-/// The layer an item is drawn on; vias answer for both ends.
+/// The layer an item is drawn on, vias on Multi-Layer: what can be seen can be boxed.
 fn layers(k: &pcb::Kind) -> Vec<pcb::Layer> {
     match k {
         pcb::Kind::Track { layer, .. } | pcb::Kind::Arc { layer, .. } | pcb::Kind::Fill { layer, .. } | pcb::Kind::Region { layer, .. } => vec![*layer],
-        pcb::Kind::Via(v) => vec![v.from, v.to],
+        pcb::Kind::Via(_) => vec![pcb::Layer::MultiLayer],
         pcb::Kind::Pad(p) => vec![p.layer],
         pcb::Kind::Text(t) => vec![t.layer],
         pcb::Kind::Pour(p) => vec![p.layer],
@@ -110,7 +110,7 @@ pub fn board_hits(b: &pcb::Board, r: Rect, window: bool, f: u16, shown: &dyn Fn(
         _ => view::board_item_outline(b, id, 0).is_some_and(|rings| rings.iter().any(|g| ring_hits(g, r, true))),
     };
     let take = |id: u64, k: Option<&pcb::Kind>| if window { view::board_item_box(b, id).is_some_and(within) } else { touches(id, k) };
-    let items = b.items.iter().filter(|i| on(super::board_props::object_of(&i.kind)) && layers(&i.kind).into_iter().any(|l| l == pcb::Layer::MultiLayer || shown(l)));
+    let items = b.items.iter().filter(|i| on(super::board_props::object_of(&i.kind)) && layers(&i.kind).into_iter().any(shown));
     let items = items.filter(|i| take(i.id.0, Some(&i.kind))).map(|i| i.id.0);
     let parts = b.components.iter().filter(|c| on(0) && shown(if c.bottom() { bottom } else { pcb::Layer::Copper(0) }));
     items.chain(parts.filter(|c| take(c.id.0, None)).map(|c| c.id.0)).collect()
