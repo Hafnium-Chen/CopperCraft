@@ -373,6 +373,13 @@ pub fn board(project: &mut Project, d: &PcbDoc, file: &str, warnings: &mut Vec<S
     let mut b = Board { id: id(project), name: file.trim_end_matches(".PcbDoc").trim_end_matches(".pcbdoc").into(), file: file.into(), stack: stack(d, &cx, warnings), imported: BOARD_REV, ..Default::default() };
 
     b.outline = d.board().map(outline_edges).unwrap_or_default();
+    // The user origin (Edit > Origin > Set): coordinates shown and fabrication outputs are relative to it.
+    if let Some(r) = d.board()
+        && let (Some(x), Some(y)) = (len(r.get("ORIGINX")), len(r.get("ORIGINY")))
+        && (x, y) != (0, 0)
+    {
+        b.options.get_or_insert_with(Default::default).origin = pt(x, y);
+    }
     if b.outline.is_empty() {
         warnings.push(format!("{file}: the board has no outline"));
     }
@@ -695,22 +702,12 @@ fn capsule(a: Point, b: Point, w: Coord) -> Polygon {
 /// and filled here. Altium images a plane in negative: lines, fills and regions drawn on it are
 /// voids, so they become cutouts. Text and footprint objects on a plane, and split planes, are
 /// not converted and are warned about, as is a region on another net: it may be part of a split.
+/// Each plane's pour carries only the pullback and no minimum width: its clearances and
+/// connections come from the board's PlaneClearance and PlaneConnect rules, hole by hole, when it
+/// is filled.
 fn planes(d: &PcbDoc, cx: &Ctx, b: &mut Board, project: &mut Project, warnings: &mut Vec<String>) {
-    use coppercraft_model::rules::board_wide;
     let rec = d.board();
     let key = |k: String| rec.and_then(|r| r.get(&k));
-    let rule_len = |kind: RuleKind, k: &str| board_wide(&b.rules, &kind).and_then(|r| r.length(k)).map(|l| l.0);
-    let connect = board_wide(&b.rules, &RuleKind::PlaneConnect).map(|r| match r.get("PLANECONNECTSTYLE").unwrap_or("Relief").to_ascii_lowercase().as_str() {
-        "direct" => PourConnect::Direct,
-        "noconnect" => PourConnect::None,
-        _ => PourConnect::Relief {
-            spokes: r.get("RELIEFENTRIES").and_then(|v| v.trim().parse().ok()).unwrap_or(4),
-            angle: 45.0,
-            width: r.length("RELIEFCONDUCTORWIDTH").map_or(254_000, |l| l.0),
-            air_gap: r.length("RELIEFAIRGAP").map_or(254_000, |l| l.0),
-        },
-    });
-    let clearance = rule_len(RuleKind::PlaneClearance, "CLEARANCE");
     let mut made = vec![];
     for l in d.copper_layers() {
         let AL::Plane(k) = AL::from_id(l.id) else { continue };
@@ -721,7 +718,10 @@ fn planes(d: &PcbDoc, cx: &Ctx, b: &mut Board, project: &mut Project, warnings: 
             warnings.push(format!("{}: plane {} has no net, so it fills as unconnected copper (set the pour's net, then pcb.pour.repour)", cx.file, l.name));
         }
         warn_plane(d, b, cx.file, k, layer, &l.name, netid, warnings);
-        let settings = PourSettings { clearance, edge_clearance: Some(len(key(format!("LAYER{}PULLBACKDISTANCE", l.id))).unwrap_or(508_000)), pads: connect, vias: connect, min_width: None };
+        // The pullback is kept per plane as PLANE<i>PULLBACK, with PLANE<i>PULLBACK.LAYER naming the plane.
+        let named = (1..=32).find(|i| key(format!("PLANE{i}PULLBACK.LAYER")).is_some_and(|v| v.eq_ignore_ascii_case(&format!("PLANE{k}"))));
+        let pullback = named.and_then(|i| len(key(format!("PLANE{i}PULLBACK")))).or_else(|| len(key(format!("LAYER{}PULLBACKDISTANCE", l.id))));
+        let settings = PourSettings { edge_clearance: Some(pullback.unwrap_or(508_000)), min_width: PLANE_MIN_WIDTH, ..Default::default() };
         made.push(add_plane(b, project, cx.file, layer, &l.name, netid, settings));
     }
     fill_planes(b, &made, cx.file, warnings);
@@ -770,6 +770,7 @@ fn add_plane(b: &mut Board, project: &mut Project, file: &str, layer: Layer, nam
             cuts.extend(pts.windows(2).map(|w| (it.origin.clone(), capsule(w[0], w[1], *width))));
             false
         }
+        // Altium images a plane in negative: a fill or region drawn on it is a void, whatever its net.
         Kind::Fill { layer: x, a, b: e, angle } if *x == layer => {
             let (c, (s, co)) = (((a.x + e.x) as f64 / 2.0, (a.y + e.y) as f64 / 2.0), angle.to_radians().sin_cos());
             let (hw, hh) = ((e.x - a.x).abs() as f64 / 2.0, (e.y - a.y).abs() as f64 / 2.0);
@@ -790,6 +791,17 @@ fn add_plane(b: &mut Board, project: &mut Project, file: &str, layer: Layer, nam
     let pid = id(project);
     b.items.push(Item { id: pid, origin: origin(file, "Board6", 0), net: netid, kind: Kind::Pour(pour) }.into());
     pid
+}
+
+/// An Altium plane keeps every neck of copper between its anti-pads, so its pour has no minimum
+/// width, on import and on every repour (the pass was also most of a large board's import time).
+/// Polygon pours keep the minimum width from their rules.
+const PLANE_MIN_WIDTH: Option<Coord> = Some(0);
+
+/// How many internal planes on this board were filled (their pours come from the Board6 record).
+/// A plane whose fill failed keeps no pour stamp and is left out: its warning says why.
+pub(crate) fn planes_filled(b: &Board) -> usize {
+    b.items.iter().filter(|i| matches!(&i.kind, Kind::Pour(p) if p.poured != 0) && i.origin.as_ref().is_some_and(|o| o.stream == "Board6")).count()
 }
 
 fn fill_planes(b: &mut Board, made: &[Id], file: &str, warnings: &mut Vec<String>) {
@@ -827,6 +839,8 @@ mod tests {
         }
         // A split line across the plane at y = 10mm.
         b.items.push(Item { id: id(&mut project), origin: None, net: None, kind: Kind::Track { layer: Layer::Plane(0), a: pt(0, mm(10.0)), b: pt(mm(20.0), mm(10.0)), width: mm(0.5) } }.into());
+        // A fill on the plane, on the plane's own net: Altium images it as a void.
+        b.items.push(Item { id: id(&mut project), origin: None, net: Some(NetId(0)), kind: Kind::Fill { layer: Layer::Plane(0), a: pt(mm(2.0), mm(14.0)), b: pt(mm(4.0), mm(18.0)), angle: 0.0 } }.into());
         let settings = PourSettings { edge_clearance: Some(mm(0.5)), ..Default::default() };
         let pid = add_plane(&mut b, &mut project, "t", Layer::Plane(0), "Plane1", Some(NetId(0)), settings);
         let mut w = vec![];
@@ -836,13 +850,54 @@ mod tests {
         let fill = b.items.iter().find_map(|i| if let Kind::Pour(p) = &i.kind { Some(p.fill.clone()) } else { None }).unwrap();
         let inside = |q: Point| fill.iter().any(|p| p.contains(q));
         assert!(inside(pt(mm(2.0), mm(2.0))), "copper in the open");
-        assert!(!inside(pt(mm(15.0), mm(15.0) + mm(1.0))), "the SIG pad is cleared");
+        assert!(!inside(pt(mm(15.0), mm(15.0) + mm(0.5))), "the SIG hole is cleared");
+        assert!(inside(pt(mm(15.0), mm(15.0) + mm(1.0))), "the antipad is measured from the hole, not the pad");
         assert!(!inside(pt(mm(10.0), mm(10.0))), "the split line cuts the plane");
+        assert!(!inside(pt(mm(3.0), mm(16.0))) && inside(pt(mm(5.0), mm(16.0))), "a fill on the plane is a void");
+        assert!(!b.items.iter().any(|i| matches!(i.kind, Kind::Fill { .. })), "and not copper in the Gerber");
         assert!(!inside(pt(mm(0.2), mm(2.0))), "pulled back from the edge");
         // The inner (plane) Gerber carries the fill as positive regions.
         let files = coppercraft_gerber::render(&b, &coppercraft_gerber::Options::default());
         let inner = files.iter().find(|(n, _)| n.contains("In1")).map(|(_, t)| t.as_str()).unwrap_or_default();
         assert!(inner.contains("G36") && inner.contains("%LPD*%"), "{:?}", files.iter().map(|f| &f.0).collect::<Vec<_>>());
+    }
+
+    /// A plane keeps a neck of copper narrower than the polygon minimum width between two
+    /// anti-pads, as Altium does, and still has it after a repour.
+    #[test]
+    fn a_plane_keeps_its_necks_through_a_repour() {
+        let mm = |v: f64| (v * 1e6) as Coord;
+        let sl = |layer, kind| StackLayer { layer: Some(layer), name: format!("{layer:?}"), kind, thickness: 35_000, material: String::new(), dielectric_constant: None, ply: None };
+        let fill = |min_width| {
+            let mut b = Board { stack: LayerStack { layers: vec![sl(Layer::Copper(0), StackKind::Signal), sl(Layer::Plane(0), StackKind::Plane), sl(Layer::Copper(2), StackKind::Signal)] }, ..Default::default() };
+            let c = [pt(0, 0), pt(mm(20.0), 0), pt(mm(20.0), mm(20.0)), pt(0, mm(20.0))];
+            b.outline = (0..4).map(|k| Edge::Line { a: c[k], b: c[(k + 1) % 4] }).collect();
+            b.nets = vec![Net { name: "GND".into() }, Net { name: "SIG".into() }];
+            let mut project = Project::default();
+            // Two SIG pads whose 0.2 mm clearances leave an 0.08 mm neck of plane between them (the
+            // hole is the pad's size, so the anti-pad is the same whether it follows the pad or the hole).
+            for y in [mm(8.0), mm(8.0) + mm(2.08)] {
+                let pad = Pad { name: "1".into(), at: pt(mm(10.0), y), angle: 0.0, layer: Layer::MultiLayer, shape: PadShape::Round, size: pt(mm(1.6), mm(1.6)), bottom: None, expansion: Default::default(), hole: Some(Hole { diameter: mm(1.6), slot: None, plated: true }), net: Some(NetId(1)) };
+                b.items.push(Item { id: id(&mut project), origin: None, net: Some(NetId(1)), kind: Kind::Pad(pad) }.into());
+            }
+            let settings = PourSettings { clearance: Some(mm(0.2)), edge_clearance: Some(mm(0.5)), min_width, ..Default::default() };
+            let pid = add_plane(&mut b, &mut project, "t", Layer::Plane(0), "Plane1", Some(NetId(0)), settings);
+            fill_planes(&mut b, &[pid], "t", &mut vec![]);
+            (b, pid)
+        };
+        let neck = |b: &Board| b.items.iter().find_map(|i| if let Kind::Pour(p) = &i.kind { Some(p.fill.iter().any(|f| f.contains(pt(mm(10.0), mm(9.04))))) } else { None }).unwrap();
+        // A polygon's minimum width (the default) removes the neck; a plane keeps it.
+        assert!(!neck(&fill(None).0), "the test neck is narrower than the polygon minimum width");
+        let (mut b, pid) = fill(PLANE_MIN_WIDTH);
+        assert!(neck(&b), "the plane keeps the neck");
+        assert_eq!(planes_filled(&b), 1);
+        // A plane that was never filled (its repour failed) is not counted as filled.
+        let mut unfilled = b.clone();
+        if let Some(Kind::Pour(p)) = unfilled.items.iter_mut().find(|i| i.id == pid).map(|i| &mut i.kind) { p.poured = 0; }
+        assert_eq!(planes_filled(&unfilled), 0);
+        let rules = coppercraft_pour::Settings::from_board(&b);
+        coppercraft_pour::repour(&mut b, pid, &rules).unwrap();
+        assert!(neck(&b), "and keeps it after a repour");
     }
 
     #[test]
