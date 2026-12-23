@@ -42,6 +42,7 @@ mod recover;
 mod route;
 mod rp2040_min;
 mod rules;
+mod same_name_footprints;
 mod save_as;
 mod select;
 mod sharing;
