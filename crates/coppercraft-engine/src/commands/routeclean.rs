@@ -523,6 +523,44 @@ mod tests {
         assert_eq!(tracks(&s), 2);
     }
 
+    /// TP1 to TP2 on top, then a newer way: bottom track from TP1, a via in the middle that
+    /// spans `vias`, and a top track on to TP2. Returns the old track.
+    fn loop_through_vias(vias: &[(u8, u8)]) -> (Session, u64) {
+        let mut s = board();
+        s.run("pcb.stackup", json!({"board": 0, "layers": 4})).unwrap();
+        pad(&mut s, "TP1", "5mm", "5mm");
+        pad(&mut s, "TP2", "25mm", "5mm");
+        let old = line(&mut s, json!([["5mm", "5mm"], ["25mm", "5mm"]]), "N")[0];
+        s.run("pcb.place.line", json!({"board": 0, "layer": 3, "points": [["5mm", "5mm"], ["15mm", "15mm"]], "width": "0.25mm", "net": "N"})).unwrap();
+        for &(from, to) in vias {
+            let r = s.run("pcb.place.via", json!({"board": 0, "at": ["15mm", "15mm"], "diameter": "0.6mm", "hole": "0.3mm", "net": "N"})).unwrap();
+            for i in &mut super::super::board_mut(&mut s, 0).unwrap().items {
+                if i.id.0 == r["id"].as_u64().unwrap()
+                    && let pcb::Kind::Via(v) = &mut i.kind
+                {
+                    (v.from, v.to) = (pcb::Layer::Copper(from), pcb::Layer::Copper(to));
+                }
+            }
+        }
+        line(&mut s, json!([["15mm", "15mm"], ["25mm", "5mm"]]), "N");
+        (s, old)
+    }
+
+    #[test]
+    fn remove_loops_knows_which_layers_a_blind_via_reaches() {
+        // The via stops above the bottom track, so there is one connection and no loop.
+        let (mut s, old) = loop_through_vias(&[(0, 1)]);
+        let r = s.run("pcb.route.remove_loops", json!({})).unwrap();
+        assert!(s.project.boards[0].items.iter().any(|i| i.id.0 == old), "{r}");
+        assert_eq!(unrouted(&mut s), Vec::<serde_json::Value>::new());
+        // Stacked vias that together reach the bottom track do make a loop.
+        for vias in [[(0, 2), (2, 3)], [(2, 3), (0, 2)]] {
+            let (mut s, old) = loop_through_vias(&vias);
+            let r = s.run("pcb.route.remove_loops", json!({})).unwrap();
+            assert_eq!(r["removed"], json!([old]), "{vias:?}: {r}");
+        }
+    }
+
     #[test]
     fn retrace_sets_the_rule_width() {
         let mut s = board();

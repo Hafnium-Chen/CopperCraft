@@ -511,6 +511,28 @@ mod tests {
         assert!(s.project.boards[0].items.iter().any(|i| matches!(i.kind, coppercraft_model::pcb::Kind::Track { layer: coppercraft_model::pcb::Layer::Copper(5), .. })));
     }
 
+    #[test]
+    fn impedance_layer_overrides_follow_the_stack() {
+        use coppercraft_model::pcb::Layer::Copper;
+        let mut s = Session::default();
+        s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+        s.run("pcb.stackup", json!({"board": 0, "layers": 4})).unwrap();
+        s.run("pcb.impedance.profile", json!({"board": 0, "name": "50R", "target": 50, "layer": "bottom", "top_ref": "Mid-Layer 1"})).unwrap();
+        s.run("pcb.impedance.profile", json!({"board": 0, "name": "50R", "layer": "top", "bottom_ref": "bottom"})).unwrap();
+        s.run("pcb.impedance.profile", json!({"board": 0, "name": "50R", "layer": "Mid-Layer 2", "off": true})).unwrap();
+        let layers = |s: &Session| s.project.boards[0].impedance[0].layers.iter().map(|l| (l.layer, l.off, l.top_ref, l.bottom_ref)).collect::<Vec<_>>();
+        s.run("pcb.stackup", json!({"board": 0, "layers": 6})).unwrap();
+        let l = layers(&s);
+        assert_eq!((l[0].0, l[0].2), (Copper(5), Some(Copper(1))), "{l:?}");
+        assert_eq!((l[1].0, l[1].3), (Copper(0), Some(Copper(5))), "{l:?}");
+        assert_eq!((l[2].0, l[2].1), (Copper(2), true), "{l:?}");
+        // On 2 layers the inner ones are gone: a setting for one goes, and so does one that used one.
+        s.run("pcb.stackup", json!({"board": 0, "layers": 2})).unwrap();
+        let l = layers(&s);
+        assert_eq!(l.len(), 1, "{l:?}");
+        assert_eq!((l[0].0, l[0].3), (Copper(0), Some(Copper(1))), "{l:?}");
+    }
+
     /// A board with a GND pour on `layer`, shelved.
     fn shelved_pour(layers: usize, layer: u8) -> Session {
         let mut s = Session::default();
