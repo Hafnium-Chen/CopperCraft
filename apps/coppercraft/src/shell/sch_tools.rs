@@ -60,6 +60,16 @@ fn entry_offset(at: Coord, length: Coord, step: Coord) -> Coord {
 }
 
 impl Tool {
+    /// Whether a tool that takes two points has its first; None for any other tool.
+    pub(super) fn two_point(&self) -> Option<bool> {
+        match self {
+            Self::Draw { kind, points } if DRAWS[*kind].2 == 2 => Some(!points.is_empty()),
+            Self::Area { kind, first } if AREAS[*kind].2 != "click" => Some(first.is_some()),
+            Self::Graphic { first, .. } => Some(first.is_some()),
+            _ => None,
+        }
+    }
+
     pub(super) fn has_directive_name_field(&self) -> bool {
         matches!(self, Self::Draw { kind, .. } if matches!(DRAWS[*kind].0, "sch.place.directives.blanket" | "sch.place.directives.parameter_set" | "sch.place.directives.net_class"))
     }
@@ -693,12 +703,16 @@ impl Shell {
             return false;
         }
         let raw = self.pointer(resp, &xf);
+        if self.two_points() {
+            self.canvas_drag(resp, &xf, raw, (super::tools::PICK_PX / xf.zoom * view::NM_PER_MIL) as Coord);
+        }
+        let right = self.right_clicked(resp);
         if let Some(raw) = raw {
             let click = if resp.double_clicked() {
                 Some(Click::Double)
             } else if resp.clicked() {
                 Some(Click::Left)
-            } else if resp.secondary_clicked() {
+            } else if right {
                 Some(Click::Right)
             } else {
                 None

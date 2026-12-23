@@ -233,6 +233,8 @@ A project imported by an older version keeps the pin's own name: import it again
    `pcb.flip {"items": [{"in": "board", "board": 0, "id": 40}]}`; run it again to bring it back to the top.
    `pcb.place.fill` draws a copper rectangle; `pcb.place.keepout {"board": 0, "a": .., "b": ..}` marks an area copper must
    stay out of (pours flow around it; pcb.drc reports `keep_out` for anything else inside).
+   (In the app, a tool that takes two points, on a sheet or a board, takes two clicks or one drag. Esc or a right click
+   during the drag drops the shape and keeps the tool.)
    A fill goes on any layer (`"layer": "top_paste"`, `"mechanical1"`); only copper takes a `net`. For any shape use
    `pcb.place.region {"board": 0, "kind": "copper"|"pour_cutout"|"board_cutout"|"keepout", "layer": .., "points": [..]}`:
    a pour cutout keeps pours off that area of one copper layer, a board cutout is a hole through the board (corners

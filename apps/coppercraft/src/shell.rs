@@ -102,6 +102,7 @@ pub(crate) mod prefs;
 mod presets;
 mod tools;
 mod turn;
+mod two_points;
 mod summary;
 mod outjob_doc;
 mod drc_doc;
@@ -268,6 +269,8 @@ pub struct Shell {
     /// Schematic placing tools beyond the basic ones (ports, sheet symbols, buses, text).
     st: sch_tools::State,
     ssnap: sch_snap::State,
+    /// The press of a two-point tool's drag (shell/two_points.rs).
+    two: two_points::State,
     /// The net highlighted with Ctrl+click: (board, net), until Esc or a click on nothing.
     net_hl: Option<(usize, pcb::NetId)>,
     /// The net of the copper under the cursor ("No Net" for copper on none).
@@ -368,6 +371,7 @@ impl Shell {
             pn: Default::default(),
             st: Default::default(),
             ssnap: Default::default(),
+            two: Default::default(),
             net_hl: None,
             hover_net: None,
             rules_ed: Default::default(),
@@ -570,6 +574,10 @@ impl Shell {
         // Esc while a Net box's eyedropper waits stops the picker and nothing else.
         if command == "app.cancel" && net_pick::active() {
             return net_pick::cancel();
+        }
+        // Esc with the button down on a shape drops the shape and keeps the tool.
+        if command == "app.cancel" && self.two_drop() {
+            return;
         }
         if command.starts_with("view.panel.") {
             return self.dock_toggle(command);

@@ -91,7 +91,7 @@ impl Draw {
     }
 
     /// Clicks needed.
-    fn clicks(self) -> usize {
+    pub(super) fn clicks(self) -> usize {
         match self {
             Draw::ArcAnyAngle | Draw::KeepoutArc => 3,
             _ => 2,
