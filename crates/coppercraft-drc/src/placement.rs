@@ -23,17 +23,7 @@ impl Ctx<'_> {
         let mut found = vec![];
         for c in &board.components {
             let bottom = c.placement.mirror;
-            let info = Info {
-                kind: ObjectKind::Component,
-                net: None,
-                classes: vec![],
-                component: Some(c.designator.clone()),
-                footprint: Some(c.footprint.name.clone()),
-                layer: Some(if bottom { "Bottom Layer" } else { "Top Layer" }.into()),
-                polygon: None,
-                name: None,
-                hole: None,
-            };
+            let info = Info::part(board, c);
             let at = c.placement.at;
             if let Some(rule) = applicable(self.rules, &RuleKind::PermittedLayers, &info, None) {
                 let (side, keys) = if bottom {
@@ -83,23 +73,23 @@ impl Ctx<'_> {
         self.out.extend(found);
     }
 
-    /// One warning for each checked rule whose scope names a component class. A board keeps no
-    /// component classes, so that part of the scope matches no part and the rule checks less
-    /// than it says (a room made by pcb.place.room without `parts` checks nothing).
+    /// One warning for each checked or applied rule whose scope names a component class the board does not
+    /// have: that part of the scope matches no part, so the rule checks less than it says (a
+    /// room made by pcb.place.room without `parts` checks nothing until its class exists).
     fn unchecked_scopes(&mut self) {
-        for rule in self.rules.iter().filter(|r| r.enabled() && checks(&r.kind())) {
+        let has = |class: &String| self.board.component_classes.iter().any(|c| c.name.eq_ignore_ascii_case(class));
+        for rule in self.rules.iter().filter(|r| scopes::used(r)) {
             let (a, b) = rule.queries();
             let mut classes = vec![];
             component_classes(&a.expr, &mut classes);
             component_classes(&b.expr, &mut classes);
-            if classes.is_empty() {
-                continue;
-            }
+            classes.retain(|c| !has(c));
             classes.dedup();
+            let Some(first) = classes.first() else { continue };
             let at = coppercraft_model::rooms::ring(rule).first().copied().unwrap_or(pt(0, 0));
             let message = format!(
-                "{}: the scope names component class {}, and a board keeps no component classes yet, so it matches no part and this rule does not check those parts; name the parts instead (rules.set {{\"name\": \"{}\", \"scope1\": \"InComponent('U1') or InComponent('C1')\"}})",
-                label(rule, ""), classes.join(", "), rule.name()
+                "{}: the scope names component class {}, which the board does not have, so it matches no part and this rule does not check those parts; make the class (pcb.component_class.set {{\"name\": \"{first}\", \"components\": [\"U1\", \"C1\"]}}) or change the scope (rules.set)",
+                label(rule, ""), classes.join(", ")
             );
             self.out.push(Violation { kind: Kind::UncheckedScope, message, at, items: vec![] });
         }
@@ -185,8 +175,8 @@ mod tests {
     }
 
     #[test]
-    fn a_scope_that_names_a_component_class_is_reported_as_unchecked() {
-        // The room pcb.place.room makes without parts: outside it, yet nothing to check it against.
+    fn a_scope_on_a_component_class_checks_its_parts_and_a_missing_class_is_reported() {
+        // The room pcb.place.room makes without parts: its class does not exist yet.
         let mut class_room = room("ConfineIn");
         class_room.set_scope1("InComponentClass('Room')");
         let mut gap = Rule::new(RuleKind::Clearance, "Tight", 1);
@@ -203,10 +193,46 @@ mod tests {
         assert!(found(&b, Kind::Room).is_empty());
         let v = found(&b, Kind::UncheckedScope);
         assert_eq!(v.len(), 2, "{v:?}");
-        assert!(v[0].starts_with("Clearance (Tight): the scope names component class Analog") || v[1].starts_with("Clearance (Tight): the scope names component class Analog"), "{v:?}");
+        assert!(v.iter().any(|m| m.starts_with("Clearance (Tight): the scope names component class Analog, which the board does not have")), "{v:?}");
         let room = v.iter().find(|m| m.starts_with("RoomDefinition (Room)")).expect("the room's warning");
-        assert!(room.contains("component class Room") && room.contains("rules.set {\"name\": \"Room\", \"scope1\": \"InComponent('U1') or InComponent('C1')\"}"), "{room}");
+        assert!(room.contains("pcb.component_class.set {\"name\": \"Room\", \"components\": [\"U1\", \"C1\"]}"), "{room}");
         assert_eq!(Kind::UncheckedScope.severity(), "warning");
+        // An empty class is a class: nothing to warn about, and nothing in the room yet.
+        b.component_classes = vec![ComponentClass { name: "room".into(), components: vec![] }, ComponentClass { name: "Analog".into(), components: vec![] }];
+        assert!(found(&b, Kind::UncheckedScope).is_empty() && found(&b, Kind::Room).is_empty());
+        // With R1 in the class the room holds it: outside is reported, back inside passes.
+        b.component_classes[0].components = vec!["r1".into()];
+        let v = found(&b, Kind::Room);
+        assert_eq!(v.len(), 1, "{v:?}");
+        assert!(v[0].starts_with("RoomDefinition (Room): R1 is not inside room Room"), "{}", v[0]);
+        b.components[0].placement.at = pt(mm(5.0), mm(5.0));
+        assert!(found(&b, Kind::Room).is_empty());
+    }
+
+    /// InComponentClass scopes any rule kind, and reaches the pads of the class's parts.
+    #[test]
+    fn a_component_class_scopes_a_clearance_rule() {
+        let mut b = board(vec![]);
+        let mut r2 = (*b.components[0]).clone();
+        (r2.id, r2.designator, r2.placement.at) = (Id(3), "R2".into(), pt(mm(6.3), mm(5.0)));
+        r2.footprint.items[0].id = Id(4);
+        b.components.push(r2.into());
+        b.nets = vec![Net { name: "A".into() }, Net { name: "B".into() }];
+        for (i, c) in b.components.iter_mut().enumerate() {
+            c.footprint.items[0].net = Some(NetId(i as u32));
+        }
+        // The pads are 0.3 mm apart: fine by default, too close for a 0.5 mm rule on class Close.
+        let mut rule = Rule::new(RuleKind::Clearance, "Close", 1);
+        rule.set_scope1("InComponentClass('Close')");
+        rule.set("GAP", "0.5mm");
+        b.rules = vec![rule];
+        assert!(found(&b, Kind::Clearance).is_empty());
+        b.component_classes = vec![ComponentClass { name: "Close".into(), components: vec!["R2".into()] }];
+        let v = found(&b, Kind::Clearance);
+        assert_eq!(v.len(), 1, "{v:?}");
+        assert!(v[0].starts_with("Clearance (Close) 0.5mm"), "{}", v[0]);
+        b.component_classes[0].components.clear();
+        assert!(found(&b, Kind::Clearance).is_empty());
     }
 
     #[test]

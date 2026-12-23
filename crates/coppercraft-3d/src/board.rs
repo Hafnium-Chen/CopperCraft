@@ -191,8 +191,7 @@ impl Flat {
     fn flatten(b: &pcb::Board, display: bool) -> (Flat, [Option<Shapes>; 2]) {
         let copper = b.stack.copper_count().max(2);
         let last = (copper - 1) as u8;
-        let expansion = coppercraft_model::rules::board_wide(&b.rules, &pcb::RuleKind::SolderMaskExpansion).and_then(|r| r.length("EXPANSION")).map_or(0, |l| l.0);
-        let prims = coppercraft_render::primitives(b);
+        let prims = coppercraft_render::primitives(&coppercraft_model::expansion::applied(b));
         let mut holes = vec![];
         let mut cu: [Vec<Contour>; 2] = [vec![], vec![]];
         let mut open: [Vec<Contour>; 2] = [vec![], vec![]];
@@ -219,7 +218,7 @@ impl Flat {
                     for &s in sides {
                         if p.size.x > 0 && p.size.y > 0 {
                             contours(k, s == 1, 0, &mut cu[s]);
-                            contours(k, s == 1, p.expansion.mask.unwrap_or(expansion), &mut open[s]);
+                            contours(k, s == 1, p.expansion.mask.unwrap_or(0), &mut open[s]);
                         }
                     }
                 }

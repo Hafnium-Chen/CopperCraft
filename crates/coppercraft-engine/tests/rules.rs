@@ -233,3 +233,30 @@ fn a_room_checks_the_parts_it_names() {
     let e = s.run("pcb.place.room", json!({"name": "X", "a": [0, 0], "b": ["5mm", "5mm"], "parts": ["ZZ9"]})).unwrap_err().to_string();
     assert!(e.contains("no component ZZ9 on the board for room X"), "{e}");
 }
+
+/// pcb.drc says when it cannot evaluate a rule's scope, and when copper is not on the board.
+#[test]
+fn drc_reports_an_unsupported_scope_and_copper_off_the_board() {
+    let mut s = session();
+    let of = |s: &mut Session, kind: &str| -> Vec<Value> {
+        let v = s.run("pcb.drc", json!({"board": 0, "limit": 0})).unwrap();
+        v["violations"].as_array().unwrap().iter().filter(|v| v["kind"] == kind).cloned().collect()
+    };
+    assert!(of(&mut s, "unchecked_scope").is_empty(), "the default rules have scopes DRC can evaluate");
+    s.run("rules.set", json!({"name": "Bga", "kind": "Clearance", "scope1": "IsBGA", "scope2": "All", "values": {"GAP": "0.4mm"}})).unwrap();
+    let w = of(&mut s, "unchecked_scope");
+    assert_eq!(w.len(), 1, "{w:?}");
+    assert!(w[0]["message"].as_str().unwrap().starts_with("Clearance (Bga): the scope uses IsBGA, which CopperCraft cannot evaluate") && w[0]["severity"] == "warning", "{}", w[0]);
+    s.run("rules.set", json!({"name": "Bga", "scope1": "InNet('PWR')"})).unwrap();
+    assert!(of(&mut s, "unchecked_scope").is_empty());
+    // The guide's scoped mask rule is one rules.set makes.
+    let r = s.run("rules.set", json!({"name": "U1Mask", "kind": "SolderMaskExpansion", "scope1": "InComponent('U1')", "values": {"EXPANSION": "0.02mm"}})).unwrap();
+    assert_eq!(r["rule"]["scope1"], "InComponent('U1')", "{r}");
+    // An outline that leaves the three tracks (x 0 to 5 mm) outside, well clear of its edge.
+    assert!(of(&mut s, "edge_clearance").is_empty());
+    let c = [pt(mm(20.0), 0), pt(mm(40.0), 0), pt(mm(40.0), mm(20.0)), pt(mm(20.0), mm(20.0))];
+    s.project.boards[0].outline = (0..4).map(|i| pcb::Edge::Line { a: c[i], b: c[(i + 1) % 4] }).collect();
+    let v = of(&mut s, "edge_clearance");
+    assert_eq!(v.len(), 3, "{v:?}");
+    assert!(v.iter().all(|v| v["message"].as_str().unwrap().contains("is off the board") && v["severity"] == "error"), "{v:?}");
+}

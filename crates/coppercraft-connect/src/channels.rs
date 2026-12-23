@@ -99,9 +99,11 @@ impl Design<'_> {
 }
 
 /// The key of every part of a compiled design, by designator: what [`pcb::Component::part`]
-/// holds. The units of a part are one part: it is known by the lowest.
+/// holds. The units of a part are one part: it is known by the lowest. A designator that two
+/// parts have is left out: it does not say which one.
 pub fn part_keys(d: &Design) -> BTreeMap<String, String> {
-    crate::variants::Index::new(d).parts().map(|(d, k)| (d.to_string(), k.to_string())).collect()
+    let index = crate::variants::Index::new(d);
+    index.parts().filter(|(d, _)| !index.is_shared(d)).map(|(d, k)| (d.to_string(), k.to_string())).collect()
 }
 
 /// Give each part of `board` that has no key the one of its schematic part: the one its unique id

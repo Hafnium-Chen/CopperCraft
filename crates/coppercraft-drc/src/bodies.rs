@@ -27,7 +27,7 @@ pub fn body_clearance(board: &Board, bodies: &[BodyShape], found: &[Violation]) 
     let off = of.peek().is_some() && of.all(|r| !r.enabled());
     let mut out = vec![];
     let named = |v: &Violation, kind: Kind, d: &str| v.kind == kind && v.items.iter().any(|i| matches!(i, ItemRef::Part { designator, .. } if designator == d));
-    let info = |c: &Component| Info { kind: ObjectKind::Component, net: None, classes: vec![], component: Some(c.designator.clone()), footprint: Some(c.footprint.name.clone()), layer: Some(if c.placement.mirror { "Bottom Layer" } else { "Top Layer" }.into()), polygon: None, name: None, hole: None };
+    let info = |c: &Component| Info::part(board, c);
     let geos: Vec<Geo> = bodies.iter().map(|b| Geo::polygon(vec![b.hull.clone()])).collect();
     // Only pairs whose boxes come within the widest gap of any rule can break one: sweep the
     // boxes left to right instead of trying every pair, then keep the pairs in their old order.

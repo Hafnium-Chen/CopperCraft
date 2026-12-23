@@ -7,9 +7,12 @@ use std::process::ExitCode;
 
 const HELP: &str = "coppercraft-cli <command>
 
-  run <script.json> [--open <project>] [--save <project>] [--timing]
-        run a command script (a JSON array of {command, params}); --timing prints the time
-        to open, to run each step and to save to stderr
+  run <script.json> [--open <project>] [--save <project>] [--strict] [--timing]
+        run a command script (a JSON array of {command, params}). After `N steps ok` comes one
+        line for each sch.erc, pcb.drc or design.check step that found errors or warnings.
+        --strict exits 1 when such a step found errors or design.check is not ready (the
+        project is still saved); --timing prints the time to open, to run each step and to
+        save to stderr
   do <command> [params-json] [--open <project>] [--save <project>]
         run one command
   commands [--json]          list every command (with example params as JSON)
@@ -95,7 +98,8 @@ fn run(mut args: Vec<String>) -> Result<(), String> {
     let save = flag(&mut args, "--save")?;
     let json_out = args.iter().any(|a| a == "--json");
     TIMING.store(args.iter().any(|a| a == "--timing"), std::sync::atomic::Ordering::Relaxed);
-    args.retain(|a| a != "--json" && a != "--timing");
+    let strict = args.iter().any(|a| a == "--strict");
+    args.retain(|a| a != "--json" && a != "--timing" && a != "--strict");
     let Some(cmd) = args.first().cloned() else {
         print!("{HELP}");
         return Ok(());
@@ -119,10 +123,19 @@ fn run(mut args: Vec<String>) -> Result<(), String> {
                 s.run_script(&script).map_err(|e| e.to_string())?
             };
             eprintln!("{} steps ok", out.len());
+            let checks = coppercraft_engine::script_checks(&script, &out);
+            for c in &checks {
+                eprintln!("{}", coppercraft_engine::check_line(c));
+            }
             if json_out {
                 println!("{}", serde_json::to_string_pretty(&out).unwrap());
             }
-            finish(&mut s, save)
+            finish(&mut s, save)?;
+            let failed: Vec<String> = checks.iter().filter(|c| coppercraft_engine::check_fails(c)).map(|c| format!("step {} ({})", c["step"], c["command"].as_str().unwrap_or_default())).collect();
+            if strict && !failed.is_empty() {
+                return Err(format!("--strict: {} found errors; fix what the step reports (run it with `do` for the list), or leave --strict out", failed.join(", ")));
+            }
+            Ok(())
         }
         "do" => {
             let id = args.get(1).ok_or("do needs a command id")?;
@@ -266,7 +279,9 @@ fn run(mut args: Vec<String>) -> Result<(), String> {
             if conflicts.is_empty() {
                 return Ok(());
             }
-            Err(format!("{} conflict(s): {}. Edit the file, keep one side between the <<<<<<< and >>>>>>> markers, then save.", conflicts.len(), conflicts.join("; ")))
+            let marked = std::fs::read_to_string(&ours).is_ok_and(|t| t.contains("<<<<<<< "));
+            let fix = if marked { " Unless it says how, edit the file, keep one side between the <<<<<<< and >>>>>>> markers, then save." } else { "" };
+            Err(format!("{} conflict(s): {}.{fix}", conflicts.len(), conflicts.join("; ")))
         }
         "mcp" => {
             let project = flag(&mut args, "--project")?.map(PathBuf::from);
