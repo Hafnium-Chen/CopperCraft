@@ -383,7 +383,7 @@ impl Ctx<'_> {
     fn heights(&mut self, board: &Board) {
         for c in &board.components {
             let Some(h) = c.footprint.bodies.iter().map(|b| b.height.max(b.standoff)).max().filter(|h| *h > 0) else { continue };
-            let info = Info { kind: ObjectKind::Component, net: None, classes: vec![], component: Some(c.designator.clone()), footprint: Some(c.footprint.name.clone()), layer: Some(if c.placement.mirror { "Bottom Layer" } else { "Top Layer" }.into()), polygon: None, name: None, hole: None };
+            let info = Info::part(board, c);
             let Some(rule) = applicable(self.rules, &RuleKind::Height, &info, None) else { continue };
             let RuleValues::Height(v) = rule.values() else { continue };
             let (msg, limit) = if let Some(m) = v.max.map(|l| l.0).filter(|m| h > *m) {
