@@ -48,6 +48,10 @@ pub struct State {
     open: HashSet<usize>,
     /// Why the agent could not be started.
     failed: Option<String>,
+    /// Drawing: where the part under the header starts, and the height of the last question
+    /// without its details.
+    body_top: f32,
+    question_rest: f32,
 }
 
 struct Chat {
@@ -338,7 +342,14 @@ impl Shell {
                 let all: Vec<String> = steps.iter().map(|s| format!("{} ({}) {}", title(&s["command"]), s["command"].as_str().unwrap_or("?"), line(&s["params"]))).collect();
                 (format!("Run {} steps", steps.len()), all.join("\n"))
             }
-            _ => (title(&r.params["id"]).to_string(), format!("{} {}", r.params["id"].as_str().unwrap_or("?"), serde_json::to_string_pretty(&r.params["params"]).unwrap_or_default())),
+            _ => {
+                // Short parameters stay on one line, so a small panel shows them whole.
+                let params = match line(&r.params["params"]) {
+                    short if short.len() <= 80 => short,
+                    _ => serde_json::to_string_pretty(&r.params["params"]).unwrap_or_default(),
+                };
+                (title(&r.params["id"]).to_string(), format!("{} {params}", r.params["id"].as_str().unwrap_or("?")))
+            }
         }
     }
 

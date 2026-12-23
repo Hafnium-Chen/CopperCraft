@@ -2,7 +2,7 @@
 //! message box.
 
 use super::super::{DocKind, Shell, prefs};
-use super::{Held, Setting, State, prose, setting};
+use super::{Setting, State, prose, setting};
 use coppercraft_agent::client::State as Run;
 use coppercraft_agent::conversation::{Item, Tool, ToolState, summary};
 use coppercraft_agent::{find, gate::Reach};
@@ -84,7 +84,11 @@ impl Shell {
             if a.chat.as_ref().is_some_and(|c| c.client.state() == &Run::SignIn) {
                 return setup(ui, "Sign in to Claude Code", "Claude Code is installed but not signed in. Run this in a terminal, sign in, then choose Try Again. Your message is kept.", &[find::SIGN_IN], "Try Again", Act::New, &mut act);
             }
-            egui::Panel::bottom("agents_foot").frame(egui::Frame::NONE).show_separator_line(false).show(ui, |ui| foot(ui, a, &context, &mut act));
+            a.body_top = ui.cursor().top();
+            section(ui, "agents_foot", |ui| foot(ui, a, &context, &mut act));
+            if !a.held.is_empty() {
+                section(ui, "agents_question", |ui| question(ui, a, &mut act));
+            }
             egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| conversation(ui, a, &mut act));
         });
         if let Some(act) = act {
@@ -132,6 +136,17 @@ impl Shell {
                 self.agents.files.push(f);
             }
         }
+    }
+}
+
+/// A part at the bottom of the panel, as high as its content. What is drawn next ends above it.
+fn section(ui: &mut Ui, name: &str, add: impl FnOnce(&mut Ui)) {
+    let r = egui::Panel::bottom(name).frame(egui::Frame::NONE).resizable(false).show_separator_line(false).show(ui, add);
+    // Its place comes from its last height, so a new height needs another frame.
+    let height = r.response.rect.height();
+    let before = ui.data_mut(|d| std::mem::replace(d.get_temp_mut_or(egui::Id::unique((name, "height")), 0.0_f32), height));
+    if (before - height).abs() > 0.5 {
+        ui.ctx().request_repaint();
     }
 }
 
@@ -193,7 +208,7 @@ fn setup(ui: &mut Ui, title: &str, body: &str, lines: &[&str], button: &str, the
 
 fn conversation(ui: &mut Ui, a: &mut State, act: &mut Option<Act>) {
     let t = Tokens::get();
-    egui::ScrollArea::vertical().id_salt("agents_conversation").auto_shrink([false, false]).stick_to_bottom(true).show(ui, |ui| {
+    egui::ScrollArea::vertical().id_salt("agents_conversation").min_scrolled_height(0.0).auto_shrink([false, false]).stick_to_bottom(true).show(ui, |ui| {
         egui::Frame::NONE.inner_margin(egui::Margin::symmetric(t.space_12 as i8, t.space_10 as i8)).show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = t.space_10;
@@ -287,81 +302,99 @@ fn tool_rows(ui: &mut Ui, tools: &[Tool], open: &mut std::collections::HashSet<u
                     ui.add(Label::new(RichText::new(&tool.name).size(t.font_small).color(t.form_ink)).truncate());
                 });
                 let given = if tool.input.is_null() { String::new() } else { tool.input.to_string() };
-                details(ui, "given", &[given.as_str(), tool.output.as_str()].iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join("\n\n"));
+                details(ui, "given", &[given.as_str(), tool.output.as_str()].iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join("\n\n"), DETAILS);
             });
         }
     });
 }
 
-/// Longer text in a box of its own that scrolls.
-fn details(ui: &mut Ui, salt: &str, text: &str) {
+/// The most height longer text gets before it scrolls.
+const DETAILS: f32 = 150.0;
+
+/// Longer text in a box of its own that scrolls when it is higher than `most`. Returns the height
+/// of the text shown.
+fn details(ui: &mut Ui, salt: &str, text: &str, most: f32) -> f32 {
     if text.is_empty() {
-        return;
+        return 0.0;
     }
     let t = Tokens::get();
     kit::assistant_tool_detail(ui, |ui| {
         ui.set_min_width(ui.available_width());
-        egui::ScrollArea::vertical().id_salt(salt).max_height(150.0).auto_shrink([false, true]).show(ui, |ui| {
+        egui::ScrollArea::vertical().id_salt(salt).max_height(most).min_scrolled_height(0.0).auto_shrink([false, true]).show(ui, |ui| {
             ui.add(Label::new(RichText::new(text).monospace().size(t.font_small).color(t.form_ink)).wrap());
-        });
-    });
+        }).inner_rect.height()
+    }).inner
 }
 
-/// The oldest request that waits for an answer.
-fn question(ui: &mut Ui, h: &Held, waiting: usize, act: &mut Option<Act>) {
-    kit::assistant_approval(ui, &h.title, |ui| {
-        dim(ui, match h.reach {
-            Reach::Design => "The agent wants to change the design. You can undo it.",
-            _ => "The agent wants to do something that Undo does not take back: work with files, the network, another project or your own changes.",
-        });
-        details(ui, "asked", &h.detail);
-        if waiting > 1 {
-            dim(ui, &format!("{} more waiting", waiting - 1));
-        }
-        kit::assistant_actions(ui, |ui| {
-            if kit::primary_button(ui, "Allow").clicked() {
-                *act = Some(Act::Answer { yes: true, all: false });
+/// The oldest request that waits for an answer. Its details scroll in what is left of the height
+/// under a few lines of the conversation, so the buttons stay in view.
+fn question(ui: &mut Ui, a: &mut State, act: &mut Option<Act>) {
+    let t = Tokens::get();
+    let Some(h) = a.held.front() else { return };
+    let design = h.reach == Reach::Design;
+    let most = (ui.max_rect().bottom() - a.body_top - a.question_rest - 2.0 * t.space_16).clamp(t.space_24, DETAILS);
+    let mut shown = 0.0;
+    let r = egui::Frame::NONE.inner_margin(egui::Margin { left: t.space_10 as i8, right: t.space_10 as i8, top: t.space_4 as i8, bottom: 0 }).show(ui, |ui| {
+        kit::assistant_approval(ui, &h.title, |ui| {
+            dim(ui, if design {
+                "Changes the design; Undo takes it back. Allow All covers the rest of this request."
+            } else {
+                "Works with files, the network, another project or your own changes. Undo does not take it back."
+            });
+            shown = details(ui, "asked", &h.detail, most);
+            if a.held.len() > 1 {
+                dim(ui, &format!("{} more waiting", a.held.len() - 1));
             }
-            if h.reach == Reach::Design && kit::button(ui, "Allow for This Request", kit::Button::Normal).on_hover_text("Do not ask again about design changes until the agent has finished this request").clicked() {
-                *act = Some(Act::Answer { yes: true, all: true });
-            }
-            if kit::button(ui, "Do Not Allow", kit::Button::Normal).clicked() {
-                *act = Some(Act::Answer { yes: false, all: false });
-            }
+            // Right to left: Allow is at the right end.
+            kit::assistant_actions(ui, |ui| {
+                ui.spacing_mut().item_spacing.x = t.space_6;
+                if kit::primary_button(ui, "Allow").clicked() {
+                    *act = Some(Act::Answer { yes: true, all: false });
+                }
+                if design && kit::button(ui, "Allow All", kit::Button::Normal).on_hover_text("Do not ask again about design changes until the agent has finished this request").clicked() {
+                    *act = Some(Act::Answer { yes: true, all: true });
+                }
+                if kit::button(ui, "Do Not Allow", kit::Button::Normal).clicked() {
+                    *act = Some(Act::Answer { yes: false, all: false });
+                }
+            });
         });
     });
+    a.question_rest = r.response.rect.height() - shown;
 }
 
 fn foot(ui: &mut Ui, a: &mut State, context: &str, act: &mut Option<Act>) {
     let t = Tokens::get();
     let ended = a.chat.as_ref().is_some_and(|c| matches!(c.client.state(), Run::Ended(_)));
     let (busy, stopping) = (a.turn.is_some(), a.chat.as_ref().is_some_and(|c| c.client.state() == &Run::Stopping));
+    // A long message scrolls before it takes the height of a small panel.
+    let input = ((ui.max_rect().bottom() - a.body_top) * 0.25).clamp(2.0 * t.space_16, 160.0);
     kit::assistant_composer_footer(ui, |ui| {
-        if let Some(h) = a.held.front() {
-            question(ui, h, a.held.len(), act);
-        }
         if let Some(e) = &a.failed {
             kit::assistant_banner(ui, Tone::Error, |ui| ui.add(Label::new(RichText::new(e).size(t.font_label).color(t.form_ink)).wrap()));
         }
         if ended {
             dim(ui, "The agent has ended. Choose New to start another conversation.");
         }
-        ui.horizontal_wrapped(|ui| {
-            dim_chip(ui, context, "The agent is told what you have open and selected");
-            for (i, f) in a.files.iter().enumerate() {
-                let name = f.file_name().unwrap_or_default().to_string_lossy();
-                if ui.small_button(format!("{name}  x")).on_hover_text("Remove this file").clicked() {
-                    *act = Some(Act::Detach(i));
+        // Nothing can be sent while a question waits, so it gets this row's height.
+        if a.held.is_empty() {
+            ui.horizontal_wrapped(|ui| {
+                dim_chip(ui, context, "The agent is told what you have open and selected");
+                for (i, f) in a.files.iter().enumerate() {
+                    let name = f.file_name().unwrap_or_default().to_string_lossy();
+                    if ui.small_button(format!("{name}  x")).on_hover_text("Remove this file").clicked() {
+                        *act = Some(Act::Detach(i));
+                    }
                 }
-            }
-        });
+            });
+        }
         let id = Shell::agents_box();
         let focused = ui.memory(|m| m.has_focus(id));
         // Enter sends; Shift+Enter is a new line.
         let enter = focused && ui.input_mut(|i| !i.modifiers.any() && i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
         let can = !busy && !ended && !a.input.trim().is_empty();
         kit::assistant_composer(ui, focused, |ui| {
-            egui::ScrollArea::vertical().id_salt("agents_box").max_height(160.0).auto_shrink([false, true]).show(ui, |ui| kit::assistant_input(ui, id, &mut a.input, HINT));
+            egui::ScrollArea::vertical().id_salt("agents_box").max_height(input).min_scrolled_height(0.0).auto_shrink([false, true]).show(ui, |ui| kit::assistant_input(ui, id, &mut a.input, HINT));
             ui.horizontal(|ui| {
                 if kit::assistant_add(ui, !ended, "Attach a datasheet or another file the agent may read").clicked() {
                     *act = Some(Act::Attach);
@@ -384,7 +417,7 @@ fn foot(ui: &mut Ui, a: &mut State, context: &str, act: &mut Option<Act>) {
                 });
             });
         });
-        dim(ui, "This conversation, and the design data and files the agent reads, go to your Claude Code provider.");
+        dim(ui, "This conversation and the design data and files the agent reads go to your Claude Code provider.");
     });
 }
 
