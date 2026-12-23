@@ -571,10 +571,13 @@ mod tests {
         let flash = format!("<Location x=\"{}\" y=\"{}\"/>", mm(at.x), mm(at.y));
         let has = |l: pcb::Layer| xml.split("<LayerFeature ").find(|x| x.starts_with(&format!("layerRef=\"{}\"", name(l)))).is_some_and(|x| x.split("</LayerFeature>").next().unwrap().contains(&flash));
         assert!(has(pcb::Layer::Copper(0)) && !has(layer), "{flash}");
-        for id in ["export.kicad", "export.altium"] {
-            let r = s.run(id, json!({"dir": dir.join(id)})).unwrap();
-            assert!(r["warnings"].to_string().contains(&format!("{n} vias or pads")), "{id}: {r}");
-        }
+        let r = s.run("export.kicad", json!({"dir": dir.join("kicad")})).unwrap();
+        assert!(r["warnings"].to_string().contains(&format!("{n} vias or pads")), "{r}");
+        // Altium takes the vias' flags; only through-hole pads are left to warn about.
+        let pads = s.project.boards[0].stripped.iter().filter(|x| x.pad.is_some() && !x.layers.is_empty()).count();
+        let r = s.run("export.altium", json!({"dir": dir.join("altium")})).unwrap();
+        let w = r["warnings"].to_string();
+        assert!(if pads == 0 { !w.contains("inner pads") } else { w.contains(&format!("{pads} vias or through-hole pads")) }, "{pads}: {r}");
         // Layer 2 of 4 becomes the bottom of 2: no pad there may stay removed.
         s.run("pcb.stackup", json!({"board": 0, "layers": 2})).unwrap();
         assert!(s.project.boards[0].stripped.is_empty());

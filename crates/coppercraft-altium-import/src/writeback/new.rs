@@ -167,6 +167,7 @@ fn planes_to_signal(b: &mut Board, file: &str, report: &mut Report) {
             *l = new;
         }
     };
+    b.stripped.iter_mut().flat_map(|s| &mut s.layers).for_each(&to);
     for it in b.items.iter_mut().chain(&mut b.shelved) {
         match &mut it.kind {
             PcbKind::Track { layer, .. } | PcbKind::Arc { layer, .. } | PcbKind::Fill { layer, .. } | PcbKind::Region { layer, .. } => to(layer),

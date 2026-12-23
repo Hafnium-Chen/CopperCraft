@@ -1462,17 +1462,22 @@ fn exports_that_would_damage_files_are_refused() {
     std::fs::remove_dir_all(dir).ok();
 }
 
-/// Removed via pad flags are not written back yet: every difference from the original is warned.
+/// Each via's removed inner pads, as model layers, in board order.
+fn removed(b: &coppercraft_model::pcb::Board) -> Vec<Vec<coppercraft_model::pcb::Layer>> {
+    b.items.iter().filter(|i| matches!(i.kind, Kind::Via(_))).map(|i| b.stripped_layers(i.id, None).to_vec()).collect()
+}
+
 #[test]
-fn removed_pads_the_written_file_does_not_have_are_warned() {
+fn removed_via_pads_are_written_into_the_via_records() {
     use coppercraft_altium::pcb::{Primitive, build};
     use coppercraft_model::pcb::{Component, Layer, Pad, Stripped};
     let dir = scratch("pad-flags");
     let src = dir.join("Board.PcbDoc");
     let mut doc = PcbDoc::from_compound(Compound::default());
     doc.board_records_mut().push(PropRecord::from_pairs(&[("LAYER1NEXT", "2"), ("LAYER2NEXT", "3"), ("LAYER3NEXT", "32"), ("LAYER32NEXT", "0")]));
-    // The first via came with its layer 2 pad removed, the second with all pads.
-    for k in 0..2 {
+    // The first via came with its layer 2 pad removed, the others with all pads and no flag
+    // header. The last holds something else where the flags go.
+    for k in 0..4 {
         let mut v = build::via();
         v.set_x(10_000_000 * (k + 1));
         v.set_diameter(500_000);
@@ -1482,42 +1487,70 @@ fn removed_pads_the_written_file_does_not_have_are_warned() {
             v.patch(203, &[0x0f, 0, 3, 1]);
             v.patch(210, &[1]);
         }
+        if k == 3 {
+            v.patch(203, &[9]);
+        }
         doc.vias_mut().push(v);
     }
     doc.to_compound().write(&src).unwrap();
+    let original = std::fs::read(&src).unwrap();
     let p = coppercraft_altium_import::import(&src).unwrap().project;
-    let warned = |p: &coppercraft_model::Project| coppercraft_altium_import::writeback::render(p, &src).unwrap().1.warnings.into_iter().filter(|w| w.contains("inner pads")).collect::<Vec<_>>();
-    assert!(warned(&p).is_empty(), "{:?}", warned(&p));
-    let ids: Vec<_> = p.boards[0].items.iter().map(|i| i.id).collect();
-    let layers = vec![Layer::Copper(1)];
-    let one = |q: &coppercraft_model::Project, what: &str| {
-        let w = warned(q);
-        assert!(w.len() == 1 && w[0].contains(what), "{what}: {w:?}");
+    let (l1, l2) = (Layer::Copper(1), Layer::Copper(2));
+    assert_eq!(removed(&p.boards[0]), [vec![l1], vec![], vec![], vec![]]);
+    let render = |q: &coppercraft_model::Project| {
+        let (files, report) = coppercraft_altium_import::writeback::render(q, &src).unwrap();
+        (files.into_iter().find(|f| f.0.ends_with(".PcbDoc")).unwrap().1, report)
     };
+    let pads = |w: &[String]| w.iter().filter(|w| w.contains("inner pads")).cloned().collect::<Vec<_>>();
+    let (bytes, report) = render(&p);
+    assert!(bytes == original && pads(&report.warnings).is_empty(), "{report:?}");
 
-    let mut q = p.clone();
-    q.boards[0].stripped.push(Stripped { id: ids[1], pad: None, layers: layers.clone() });
-    one(&q, "1 vias or through-hole pads have inner pads removed");
+    // Restore the first via's pad, remove two from the second, leave the third alone, and add one.
+    let ids: Vec<_> = p.boards[0].items.iter().map(|i| i.id).collect();
     let mut q = p.clone();
     q.boards[0].stripped.clear();
-    one(&q, "come back on 1 vias");
-
-    // A via added since the import.
-    let mut q = p.clone();
+    q.boards[0].stripped.push(Stripped { id: ids[1], pad: None, layers: vec![l1, l2] });
     let mut new = (*q.boards[0].items[0]).clone();
     new.id = q.new_id();
     new.origin = None;
-    q.boards[0].stripped.push(Stripped { id: new.id, pad: None, layers: layers.clone() });
+    q.boards[0].stripped.push(Stripped { id: new.id, pad: None, layers: vec![l2] });
     q.boards[0].items.push(new.into());
-    one(&q, "1 vias or through-hole pads have inner pads removed");
+    let (bytes, report) = render(&q);
+    assert!(pads(&report.warnings).is_empty(), "{report:?}");
+    assert_eq!((report.changed.get("Vias6"), report.added.get("Vias6")), (Some(&2), Some(&1)), "{report:?}");
+    let out = dir.join("out.PcbDoc");
+    std::fs::write(&out, &bytes).unwrap();
+    let (was, now) = (PcbDoc::read(&src).unwrap(), PcbDoc::read(&out).unwrap());
+    let flags: Vec<Vec<u8>> = now.vias().iter().map(|v| v.unused_layer_ids()).collect();
+    assert_eq!(flags, [vec![], vec![2, 3], vec![], vec![], vec![3]]);
+    assert!(was.vias()[2..] == now.vias()[2..4], "untouched via records changed");
+    let back = coppercraft_altium_import::import(&out).unwrap().project;
+    assert_eq!(removed(&back.boards[0]), removed(&q.boards[0]));
 
-    // A through-hole pad of a component.
+    // A record that cannot hold flags keeps its bytes and is named, and so is a through-hole pad.
     let mut q = p.clone();
+    q.boards[0].stripped.push(Stripped { id: ids[3], pad: None, layers: vec![l1] });
+    let (bytes, report) = render(&q);
+    assert!(bytes == original, "{report:?}");
+    let w = pads(&report.warnings);
+    assert!(w.len() == 1 && w[0].contains("1 vias or through-hole pads"), "{w:?}");
     let (cid, iid) = (q.new_id(), q.new_id());
     let pad: Pad = serde_json::from_value(serde_json::json!({"name": "1", "at": {"x": 0, "y": 0}, "angle": 0.0, "layer": "multi_layer", "shape": "round", "size": {"x": 1000000, "y": 1000000}, "hole": {"diameter": 500000, "plated": true}})).unwrap();
     let mut c: Component = serde_json::from_value(serde_json::json!({"id": cid.0, "designator": "J1", "placement": {"at": {"x": 0, "y": 0}, "rotation": 0.0, "mirror": false}, "footprint": {"name": "J", "description": "", "items": []}, "params": [], "unique_id": "J1", "locked": false})).unwrap();
     c.footprint.items.push(Item { id: iid, origin: None, net: None, kind: Kind::Pad(pad) });
     q.boards[0].components.push(c.into());
-    q.boards[0].stripped.push(Stripped { id: cid, pad: Some("1".into()), layers });
-    one(&q, "1 vias or through-hole pads have inner pads removed");
+    q.boards[0].stripped.push(Stripped { id: cid, pad: Some("1".into()), layers: vec![l1] });
+    let w = pads(&render(&q).1.warnings);
+    assert!(w.len() == 1 && w[0].contains("2 vias or through-hole pads"), "{w:?}");
+
+    // New files, written from scratch.
+    let mut q = p.clone();
+    q.boards[0].stripped.push(Stripped { id: ids[1], pad: None, layers: vec![l2] });
+    let fresh = dir.join("new");
+    let report = coppercraft_altium_import::writeback::export_new(&q, &fresh).unwrap();
+    assert!(pads(&report.warnings).is_empty(), "{report:?}");
+    let pcb = report.files.iter().map(PathBuf::from).find(|f| f.extension().is_some_and(|e| e.eq_ignore_ascii_case("PcbDoc"))).unwrap();
+    let pcb = if pcb.is_absolute() { pcb } else { fresh.join(pcb) };
+    let back = coppercraft_altium_import::import(&pcb).unwrap().project;
+    assert_eq!(removed(&back.boards[0]), [vec![l1], vec![l2], vec![], vec![]]);
 }

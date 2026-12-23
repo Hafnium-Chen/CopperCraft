@@ -40,6 +40,21 @@ impl Via {
         }
     }
 
+    /// Set the mid layers (ids 2..=31) this via has no pad on; other ids are ignored. A record
+    /// with nothing where the flags go gets the header Altium writes. False, with nothing
+    /// changed, when the record is too short or holds something else there.
+    pub fn set_unused_layer_ids(&mut self, ids: &[u8]) -> bool {
+        const HEADER: [u8; 7] = [0x0f, 0, 3, 1, 0, 0, 0];
+        match self.main().get(203..240) {
+            Some(t) if t[..4] == HEADER[..4] => {}
+            Some(t) if t.iter().all(|&b| b == 0) => self.patch(203, &HEADER),
+            _ => return false,
+        }
+        let flags: [u8; 30] = std::array::from_fn(|k| u8::from(ids.contains(&(k as u8 + 2))));
+        self.patch(210, &flags);
+        true
+    }
+
     pub fn set_layers(&mut self, from: u8, to: u8) {
         self.patch(29, &[from, to]);
     }
