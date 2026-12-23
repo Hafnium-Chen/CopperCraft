@@ -294,7 +294,7 @@ fn check_free(s: &Session, name: &str) -> Result<()> {
     Ok(())
 }
 
-cmd!(FOOTPRINT_LIST, "footprint.list", "Footprints", "List the footprints of the loaded libraries, each with the `library` it is in (\"Built-in\", \"Project\", or a library's name), its pad count and the `parts` that link to it (none for a footprint on its own). `query` keeps the names that contain it, `library` one library, `limit` (default 50) how many are listed; `count` is how many match.", edits: false,
+cmd!(FOOTPRINT_LIST, "footprint.list", "Footprints", "List the footprints of the loaded libraries, each with the `library` it is in (\"Built-in\", \"Project\", or a library's name), its pad count and the `parts` that link to it (none for a footprint on its own). `query` keeps the names that contain it, `library` one library, `limit` (default 50) how many are listed; `count` is how many match.", edits: false, effect: Reads,
     example: json!({"query": "SOT", "library": "Built-in", "limit": 50}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -413,7 +413,7 @@ cmd!(FOOTPRINT_OPEN, "footprint.open", "Edit Footprint", "Open a library footpri
         Ok(out)
     });
 
-cmd!(FOOTPRINT_SAVE, "footprint.save", "Save Footprint", "Save an open footprint (`footprint`, its name) into the library it belongs to. Every part that links to it takes the saved copy and turns Unverified (`parts_updated`). Components on a board keep theirs until pcb.tools.update_footprint_from_library (`placed` lists them). Refused when the library's copy changed since this one was opened; `replace: true` saves over it.", edits: false,
+cmd!(FOOTPRINT_SAVE, "footprint.save", "Save Footprint", "Save an open footprint (`footprint`, its name) into the library it belongs to. Every part that links to it takes the saved copy and turns Unverified (`parts_updated`). Components on a board keep theirs until pcb.tools.update_footprint_from_library (`placed` lists them). Refused when the library's copy changed since this one was opened; `replace: true` saves over it.", edits: false, effect: Files,
     example: json!({"footprint": "SOT23-WIDE", "replace": false}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -577,7 +577,7 @@ cmd!(FOOTPRINT_RENAME, "footprint.rename", "Rename Footprint", "Rename a library
         Ok(json!({"footprint": to, "was": old, "library": e.library, "parts": changed.iter().map(|p| &p.id).collect::<Vec<_>>(), "placed": placed}))
     });
 
-cmd!(FOOTPRINT_DELETE, "footprint.delete", "Delete Footprint", "Delete a footprint that nothing uses from its library. Refused, naming them, while parts link to it or placed components were given it; give those another footprint first (part.footprint.use, sch.tools.footprint_manager.set). Say which with `library` when several have the name. The library file is written at once and undo does not bring the footprint back.", edits: false,
+cmd!(FOOTPRINT_DELETE, "footprint.delete", "Delete Footprint", "Delete a footprint that nothing uses from its library. Refused, naming them, while parts link to it or placed components were given it; give those another footprint first (part.footprint.use, sch.tools.footprint_manager.set). Say which with `library` when several have the name. The library file is written at once and undo does not bring the footprint back.", edits: false, effect: Files,
     example: json!({"footprint": "SOT23-WIDE", "library": "Project"}),
     run: |s, v| {
         let w: Which = params("footprint.delete", v)?;

@@ -135,7 +135,7 @@ fn save_to(s: &mut crate::Session, v: serde_json::Value) -> crate::Result<(serde
     Ok((json!({"path": path, "copied": copied, "new_repository": repo}), old))
 }
 
-cmd!(PROJECT_SAVE_AS, "project.save_as", "Save Project As", "Save the project under a new name or in a new folder (`path`: a .ccprj, or a folder for <name>.ccprj) and carry on working there. A folder holds one project, so a folder that already has another is refused. Everything else in the old project folder (libraries, notes, output job settings) is copied along, except its git history, autosaves and Project Outputs; files already at the new place are kept. A new folder outside any git repository becomes one.", edits: false,
+cmd!(PROJECT_SAVE_AS, "project.save_as", "Save Project As", "Save the project under a new name or in a new folder (`path`: a .ccprj, or a folder for <name>.ccprj) and carry on working there. A folder holds one project, so a folder that already has another is refused. Everything else in the old project folder (libraries, notes, output job settings) is copied along, except its git history, autosaves and Project Outputs; files already at the new place are kept. A new folder outside any git repository becomes one.", edits: false, effect: Files,
     example: json!({"path": "/path/to/copy/design.ccprj"}),
     run: |s, v| {
         let (out, old) = save_to(s, v)?;
@@ -145,7 +145,7 @@ cmd!(PROJECT_SAVE_AS, "project.save_as", "Save Project As", "Save the project un
         Ok(out)
     });
 
-cmd!(PROJECT_SAVE_COPY, "project.save_copy", "Save Copy As", "Write a copy of the project to `path` (a .ccprj, or a folder for <name>.ccprj), with the other files of its folder as project.save_as copies them (in a folder of its own: beside another project it is refused), and keep working on the original: the open project, where it saves and its unsaved changes stay as they were. Use it for a snapshot to send or to try something in.", edits: false,
+cmd!(PROJECT_SAVE_COPY, "project.save_copy", "Save Copy As", "Write a copy of the project to `path` (a .ccprj, or a folder for <name>.ccprj), with the other files of its folder as project.save_as copies them (in a folder of its own: beside another project it is refused), and keep working on the original: the open project, where it saves and its unsaved changes stay as they were. Use it for a snapshot to send or to try something in.", edits: false, effect: Files,
     example: json!({"path": "/path/to/snapshot/design.ccprj"}),
     run: |s, v| {
         let (project, path, dirty) = (s.project.clone(), s.path.clone(), s.dirty);

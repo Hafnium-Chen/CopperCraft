@@ -69,7 +69,7 @@ fn device_sheets(folders: &[PathBuf]) -> Vec<(String, PathBuf)> {
     v
 }
 
-cmd!(DEVICE_SHEET_FOLDERS, "preferences.device_sheets", "Device Sheet Folders", "The folders Device Sheet Symbol looks in for ready-made sheets (.ccsch files), as in Preferences > Data Management > Device Sheets. Give `folders` to set the list; leave it out to read it. A Device Sheets folder beside the project is always searched too.", edits: false,
+cmd!(DEVICE_SHEET_FOLDERS, "preferences.device_sheets", "Device Sheet Folders", "The folders Device Sheet Symbol looks in for ready-made sheets (.ccsch files), as in Preferences > Data Management > Device Sheets. Give `folders` to set the list; leave it out to read it. A Device Sheets folder beside the project is always searched too.", edits: false, effect: Selects,
     example: json!({"folders": ["/path/to/Device Sheets"]}),
     run: |s, v| {
         #[derive(Deserialize)]

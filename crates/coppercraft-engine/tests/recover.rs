@@ -225,3 +225,54 @@ fn unsaved_sessions_do_not_share_an_autosave() {
     assert!(!dead.exists() && kept.exists());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Recovering another project closes the open one's parts, as opening it would: they must not be
+/// saved into its library.
+#[test]
+fn recovering_another_project_closes_the_parts_left_open() {
+    let dir = scratch("other-parts");
+    let (mut s, file) = saved_project(&dir);
+    s.run("sch.place.text", json!({"sheet": 0, "at": [0, 0], "text": "Unsaved"})).unwrap();
+    autosave::write(&s).unwrap();
+    let mut other = coppercraft_engine::session();
+    other.run("part.open", json!({"part": "RES-0603", "as": "MINE"})).unwrap();
+    let out = other.run("project.recover", json!({"path": file})).unwrap();
+    assert_eq!(out["parts_closed"], json!(["MINE"]), "{out}");
+    assert!(other.editing.is_empty() && other.path.as_deref() == Some(file.as_path()));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Files newer than the autosaved project (another window's save, a git pull) stay when only the parts are recovered.
+#[test]
+fn recovering_parts_does_not_bring_back_an_older_project() {
+    let dir = scratch("old-project");
+    let (mut s, file) = saved_project(&dir);
+    edit_part(&mut s, &dir);
+    s.run("sch.place.text", json!({"sheet": 0, "at": [0, 0], "text": "Old"})).unwrap();
+    autosave::write(&s).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    let sheet = file.with_file_name("Main.ccsch");
+    std::fs::write(&sheet, std::fs::read(&sheet).unwrap()).unwrap();
+    let mut again = coppercraft_engine::session();
+    let opened = again.run("project.open", json!({"path": file})).unwrap();
+    assert_eq!(opened["recovery"]["parts"], json!(["LOCAL-R"]), "{opened}");
+    let on_disk = again.project.clone();
+    again.run("project.recover", json!({})).unwrap();
+    assert_eq!(again.project, on_disk);
+    assert_eq!(again.editing, s.editing);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// vcs.discard drops the unsaved edits on purpose, so their autosave goes with them.
+#[test]
+fn discarding_changes_drops_their_autosave() {
+    let dir = scratch("vcs-discard");
+    let (mut s, file) = saved_project(&dir);
+    s.run("vcs.commit", json!({"message": "First"})).unwrap();
+    s.run("sch.place.text", json!({"sheet": 0, "at": [0, 0], "text": "Unsaved"})).unwrap();
+    autosave::write(&s).unwrap();
+    assert!(autosave::pending(&s, Some(&file)).is_some());
+    s.run("vcs.discard", json!({})).unwrap();
+    assert!(autosave::pending(&s, Some(&file)).is_none());
+    let _ = std::fs::remove_dir_all(&dir);
+}

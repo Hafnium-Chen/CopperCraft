@@ -205,7 +205,7 @@ impl Shell {
             ask(ctx, "Save changes?", &text, &[("Save", Choice::Save), ("Don't Save", Choice::DontSave), ("Cancel", Choice::Cancel)])
         } else if let Some((path, p)) = &self.rec.offer {
             let name = path.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "A project that was never saved".into());
-            let text = format!("{name} has work from {} that was autosaved but never saved, probably because CopperCraft closed unexpectedly. Recover it, or discard it and keep the files as they are?", ago(p.saved_at));
+            let text = format!("{name} has work from {} that was autosaved but never saved, probably because CopperCraft closed unexpectedly{}. Recover it, or discard it and keep the files as they are?", ago(p.saved_at), with_parts(&p.parts));
             ask(ctx, "Recover unsaved work?", &text, &[("Recover", Choice::Recover), ("Discard", Choice::Discard)])
         } else {
             None
@@ -305,6 +305,15 @@ fn ask(ctx: &egui::Context, title: &str, text: &str, buttons: &[(&str, Choice)])
         picked = picked.or_else(|| buttons.iter().position(|b| matches!(b.1, Choice::Cancel)));
     }
     picked.map(|i| buttons[i].1)
+}
+
+/// The symbols and footprints an autosave holds, for the question about it.
+fn with_parts(parts: &[String]) -> String {
+    match parts {
+        [] => String::new(),
+        [one] => format!(". It includes edits to the part {one}"),
+        many => format!(". It includes edits to the parts {}", many.join(", ")),
+    }
 }
 
 /// "3 minutes ago" from a Unix time.

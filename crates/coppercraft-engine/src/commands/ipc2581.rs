@@ -21,7 +21,7 @@ struct A {
     variant: Option<String>,
 }
 
-cmd!(EXPORT_IPC2581, "export.ipc2581", "IPC-2581", "Write board `board` as one IPC-2581 revision C file (XML, millimetres): the layer stackup, the copper, mask, paste and legend of every layer, drills and slots, the board profile, every component with its package and pins, the netlist, and the bill of materials with manufacturer part numbers (`variant` decides which parts are fitted: default the active variant, \"\" for the base design). Many fabricators and assemblers take it instead of Gerbers plus a BOM and pick and place. `path` is an .xml file or a folder, relative to the project's folder; default `Project Outputs/<project>-IPC-2581C.xml`.", edits: false,
+cmd!(EXPORT_IPC2581, "export.ipc2581", "IPC-2581", "Write board `board` as one IPC-2581 revision C file (XML, millimetres): the layer stackup, the copper, mask, paste and legend of every layer, drills and slots, the board profile, every component with its package and pins, the netlist, and the bill of materials with manufacturer part numbers (`variant` decides which parts are fitted: default the active variant, \"\" for the base design). Many fabricators and assemblers take it instead of Gerbers plus a BOM and pick and place. `path` is an .xml file or a folder, relative to the project's folder; default `Project Outputs/<project>-IPC-2581C.xml`.", edits: false, effect: Files,
     example: json!({"board": 0, "path": "Project Outputs"}),
     run: |s, v| {
         let a: A = params("export.ipc2581", v)?;

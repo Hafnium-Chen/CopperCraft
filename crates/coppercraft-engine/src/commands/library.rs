@@ -100,7 +100,7 @@ pub fn build_part(s: &Session, a: &Value) -> Result<(coppercraft_parts::Part, Ve
     Ok((part, guessed))
 }
 
-cmd!(LIB_CREATE_PART, "library.create_part", "Make Part", "Make a part that is not in the library (an MCU, a connector, any IC) and add it to the project's library (<project>.cclib beside the .ccprj), where library.search and sch.place.part find it. Give the pins as a table (`pins`, or `pins_csv` pasted from the datasheet) and the footprint as a generator (`{\"generator\": \"soic\", \"pins\": 8}`; soic, tssop, sot23, chip, pin_header, jst_ph, qfn, dfn, qfp) or the id of a library part to copy it from. With the datasheet's package numbers, give `{\"ipc\": kind, \"dims\": {...}, \"density\": \"B\"}` instead: the IPC-7351B equations of part.footprint.generate (chip, soic, tssop, msop, sot23, sot223, qfn, dfn, qfp, header, bga; ranges as [min, max] in mm), or usbc with the numbers of a USB-C receptacle's land drawing as drawn; osccc and sodfl take a crystal's or flat-lead diode's recommended land as drawn. With `library` (a pinned library's name, and `file` for one that pins a folder) the part goes into that library's checkout instead, ready for library.commit to share it. Refused when pin numbers and pad names differ; the error lists which. Save the project first.", edits: false,
+cmd!(LIB_CREATE_PART, "library.create_part", "Make Part", "Make a part that is not in the library (an MCU, a connector, any IC) and add it to the project's library (<project>.cclib beside the .ccprj), where library.search and sch.place.part find it. Give the pins as a table (`pins`, or `pins_csv` pasted from the datasheet) and the footprint as a generator (`{\"generator\": \"soic\", \"pins\": 8}`; soic, tssop, sot23, chip, pin_header, jst_ph, qfn, dfn, qfp) or the id of a library part to copy it from. With the datasheet's package numbers, give `{\"ipc\": kind, \"dims\": {...}, \"density\": \"B\"}` instead: the IPC-7351B equations of part.footprint.generate (chip, soic, tssop, msop, sot23, sot223, qfn, dfn, qfp, header, bga; ranges as [min, max] in mm), or usbc with the numbers of a USB-C receptacle's land drawing as drawn; osccc and sodfl take a crystal's or flat-lead diode's recommended land as drawn. With `library` (a pinned library's name, and `file` for one that pins a folder) the part goes into that library's checkout instead, ready for library.commit to share it. Refused when pin numbers and pad names differ; the error lists which. Save the project first.", edits: false, effect: Files,
     example: json!({"mpn": "ATTINY85-20SU", "manufacturer": "Microchip", "description": "8-bit AVR MCU, 8 KB flash, SOIC-8", "prefix": "U", "datasheet": "https://ww1.microchip.com/downloads/en/DeviceDoc/ATtiny25-45-85-DataSheet-DS40002196G.pdf",
         "pins": [{"number": "1", "name": "PB5", "type": "bidir"}, {"number": "2", "name": "PB3", "type": "bidir"}, {"number": "3", "name": "PB4", "type": "bidir"}, {"number": "4", "name": "GND", "type": "power_in"},
                  {"number": "5", "name": "PB0", "type": "bidir"}, {"number": "6", "name": "PB1", "type": "bidir"}, {"number": "7", "name": "PB2", "type": "bidir"}, {"number": "8", "name": "VCC", "type": "power_in"}],
@@ -251,7 +251,7 @@ fn entries(dir: &std::path::Path, ext: &str) -> Vec<std::path::PathBuf> {
     v
 }
 
-cmd!(LIB_IMPORT_KICAD, "library.import.kicad", "Import KiCad Library", "Turn KiCad symbol libraries (`symbols`: a `.kicad_sym` file, a list of them, or a folder of them such as KiCad's SharedSupport/symbols) and footprint libraries (`footprints`: `.pretty` folders, or a folder of them such as SharedSupport/footprints) into parts, added to the library file `out` (a .cclib; default: the project's own library, where library.search finds them). Each symbol is paired with the footprint named in its Footprint property; for symbols that name none (Device:R) pass `footprint`, such as \"R_0603_1608Metric\". Multi-unit symbols, pin types, graphics, every pad shape (roundrect and custom too), courtyard, silk, fab and the 3D model reference come across. `only` limits it to named symbols. Parts come in Unverified with their source recorded; check them against the datasheet before library.verify. Power symbols and symbols with no usable footprint are listed in `skipped` with the reason. To bind one symbol to one chosen footprint use part.create.", edits: false,
+cmd!(LIB_IMPORT_KICAD, "library.import.kicad", "Import KiCad Library", "Turn KiCad symbol libraries (`symbols`: a `.kicad_sym` file, a list of them, or a folder of them such as KiCad's SharedSupport/symbols) and footprint libraries (`footprints`: `.pretty` folders, or a folder of them such as SharedSupport/footprints) into parts, added to the library file `out` (a .cclib; default: the project's own library, where library.search finds them). Each symbol is paired with the footprint named in its Footprint property; for symbols that name none (Device:R) pass `footprint`, such as \"R_0603_1608Metric\". Multi-unit symbols, pin types, graphics, every pad shape (roundrect and custom too), courtyard, silk, fab and the 3D model reference come across. `only` limits it to named symbols. Parts come in Unverified with their source recorded; check them against the datasheet before library.verify. Power symbols and symbols with no usable footprint are listed in `skipped` with the reason. To bind one symbol to one chosen footprint use part.create.", edits: false, effect: Files,
     example: json!({"symbols": "/path/to/Device.kicad_sym", "footprints": ["/path/to/Resistor_SMD.pretty"], "only": ["R"], "footprint": "R_0603_1608Metric"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -309,7 +309,7 @@ cmd!(LIB_IMPORT_KICAD, "library.import.kicad", "Import KiCad Library", "Turn KiC
             "next": "library.search {\"query\": ...} finds them; sch.place.part {\"part\": id}. They are Unverified until library.verify."}))
     });
 
-cmd!(LIB_IMPORT_ALTIUM, "library.import.altium", "Import Altium Library", "Turn Altium libraries and designs into parts, added to the library file `out` (a .cclib; default: the project's own library, where library.search finds them). `files` is a .SchLib, .PcbLib, .IntLib, .SchDoc, .PcbDoc or .PrjPcb, or a list of them: a project brings in every part placed in its sheets and board. Each symbol is paired with the footprint it names, found in the PcbLibs or boards given; a footprint used many times is stored once. `only` limits it to named symbols (library references). A footprint's embedded STEP model is written to models/<footprint>.step beside `out` and linked as the part's 3D model (as <footprint>-2.step and so on when that name already holds a different model) with its offset, rotation about X, Y and Z, and standoff kept on the part's body. Parts come in Unverified with their source recorded; check them against the datasheet before library.verify. Title blocks and symbols whose footprint is in none of the files are listed in `skipped` with the reason.", edits: false,
+cmd!(LIB_IMPORT_ALTIUM, "library.import.altium", "Import Altium Library", "Turn Altium libraries and designs into parts, added to the library file `out` (a .cclib; default: the project's own library, where library.search finds them). `files` is a .SchLib, .PcbLib, .IntLib, .SchDoc, .PcbDoc or .PrjPcb, or a list of them: a project brings in every part placed in its sheets and board. Each symbol is paired with the footprint it names, found in the PcbLibs or boards given; a footprint used many times is stored once. `only` limits it to named symbols (library references). A footprint's embedded STEP model is written to models/<footprint>.step beside `out` and linked as the part's 3D model (as <footprint>-2.step and so on when that name already holds a different model) with its offset, rotation about X, Y and Z, and standoff kept on the part's body. Parts come in Unverified with their source recorded; check them against the datasheet before library.verify. Title blocks and symbols whose footprint is in none of the files are listed in `skipped` with the reason.", edits: false, effect: Files,
     example: json!({"files": ["/path/to/Parts.SchLib", "/path/to/Parts.PcbLib"], "out": "Altium-Parts.cclib"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -345,7 +345,7 @@ cmd!(LIB_IMPORT_ALTIUM, "library.import.altium", "Import Altium Library", "Turn 
             "next": "library.search {\"query\": ...} finds them; sch.place.part {\"part\": id}. They are Unverified until library.verify."}))
     });
 
-cmd!(PART_CREATE, "part.create", "Pair Symbol and Footprint", "Bind one KiCad symbol to one footprint you choose and add the part to `out` (a .cclib; default the project's library). `symbol` is `\"/path/Device.kicad_sym:R\"` (file, colon, symbol name) or the id of a library part to take the symbol from; `footprint` is a `.kicad_mod` file or the id of a library part to take the footprint from. Refused, naming the pins, when a symbol pin has no pad. The part comes in Unverified; `warnings` lists what was left out of the KiCad files. `mpn`, `id`, `manufacturer`, `description` are optional.", edits: false,
+cmd!(PART_CREATE, "part.create", "Pair Symbol and Footprint", "Bind one KiCad symbol to one footprint you choose and add the part to `out` (a .cclib; default the project's library). `symbol` is `\"/path/Device.kicad_sym:R\"` (file, colon, symbol name) or the id of a library part to take the symbol from; `footprint` is a `.kicad_mod` file or the id of a library part to take the footprint from. Refused, naming the pins, when a symbol pin has no pad. The part comes in Unverified; `warnings` lists what was left out of the KiCad files. `mpn`, `id`, `manufacturer`, `description` are optional.", edits: false, effect: Files,
     example: json!({"symbol": "/path/to/Device.kicad_sym:R", "footprint": "/path/to/Resistor_SMD.pretty/R_0603_1608Metric.kicad_mod", "id": "R-0603-IMPORT", "mpn": "RC0603FR-0710KL"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -411,7 +411,7 @@ cmd!(PART_CREATE, "part.create", "Pair Symbol and Footprint", "Bind one KiCad sy
         Ok(json!({"id": id, "out": file, "warnings": warnings, "next": "sch.place.part {\"part\": id}; library.verify after checking it against the datasheet"}))
     });
 
-cmd!(LIB_IMPORT_PINS, "library.import_pins", "Import Pin Table", "Parse a pin table pasted from a datasheet (lines of `number, name, type, side`, separated by commas, tabs or semicolons; type and side are optional) into the `pins` list library.create_part takes. Types: in, out, bidir, power_in, power_out, passive, nc. A missing type is guessed from the name and listed in `guessed`.", edits: false,
+cmd!(LIB_IMPORT_PINS, "library.import_pins", "Import Pin Table", "Parse a pin table pasted from a datasheet (lines of `number, name, type, side`, separated by commas, tabs or semicolons; type and side are optional) into the `pins` list library.create_part takes. Types: in, out, bidir, power_in, power_out, passive, nc. A missing type is guessed from the name and listed in `guessed`.", edits: false, effect: Reads,
     example: json!({"csv": "1, PB5, bidir\n2, PB3, bidir\n3, PB4, bidir\n4, GND, power_in\n5, PB0, bidir\n6, PB1, bidir\n7, PB2, bidir\n8, VCC, power_in"}),
     run: |_, v| {
         #[derive(Deserialize)]
@@ -421,7 +421,7 @@ cmd!(LIB_IMPORT_PINS, "library.import_pins", "Import Pin Table", "Parse a pin ta
         Ok(json!({"pins": pins, "count": pins.len(), "guessed": guessed}))
     });
 
-cmd!(LIB_FOOTPRINTS, "library.footprints", "Footprint Generators", "List the footprint generators library.create_part knows and the params each takes: the quick ones (`generator`) and the IPC-7351B ones from datasheet numbers (`ipc`, with the `dims` they read and an example).", edits: false,
+cmd!(LIB_FOOTPRINTS, "library.footprints", "Footprint Generators", "List the footprint generators library.create_part knows and the params each takes: the quick ones (`generator`) and the IPC-7351B ones from datasheet numbers (`ipc`, with the `dims` they read and an example).", edits: false, effect: Reads,
     example: json!({}),
     run: |_, _| Ok(Value::Array(coppercraft_parts::generate::GENERATORS.iter().map(|(n, p)| json!({"generator": n, "params": p}))
         .chain(coppercraft_parts::ipc::KINDS.iter().map(|(k, d, ex)| json!({"ipc": k, "dims": d, "example": serde_json::from_str::<Value>(ex).unwrap_or(Value::Null)}))).collect())));
@@ -466,7 +466,7 @@ fn store_trust(s: &mut Session, part: coppercraft_parts::Part) -> Result<Value> 
     Ok(out)
 }
 
-cmd!(LIB_VERIFY, "library.verify", "Verify Part", "Record that you checked a project part's symbol (pin names and numbers) and footprint (pad positions and sizes) against the manufacturer's datasheet. Refused when the part has no datasheet URL; pass `datasheet` (and `datasheet_rev`) to set one. Only do this after reading the datasheet: unverified parts are flagged by design.check and in the BOM. A KiCad-library comparison is not verification.", edits: true,
+cmd!(LIB_VERIFY, "library.verify", "Verify Part", "Record that you checked a project part's symbol (pin names and numbers) and footprint (pad positions and sizes) against the manufacturer's datasheet. Refused when the part has no datasheet URL; pass `datasheet` (and `datasheet_rev`) to set one. Only do this after reading the datasheet: unverified parts are flagged by design.check and in the BOM. A KiCad-library comparison is not verification.", edits: true, effect: Files,
     example: json!({"part": "ATTINY85-20SU", "by": "sam", "notes": "pinout and SOIC-8 land pattern checked against DS40002196G", "datasheet": "https://ww1.microchip.com/downloads/en/DeviceDoc/ATtiny25-45-85-DataSheet-DS40002196G.pdf", "datasheet_rev": "G"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -486,7 +486,7 @@ cmd!(LIB_VERIFY, "library.verify", "Verify Part", "Record that you checked a pro
         store_trust(s, part)
     });
 
-cmd!(LIB_UNVERIFY, "library.unverify", "Unverify Part", "Remove the verification record of a project part, for example after its pins or footprint were edited.", edits: true,
+cmd!(LIB_UNVERIFY, "library.unverify", "Unverify Part", "Remove the verification record of a project part, for example after its pins or footprint were edited.", edits: true, effect: Files,
     example: json!({"part": "ATTINY85-20SU"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -518,7 +518,7 @@ pub(super) fn part_diff(old: &coppercraft_parts::Part, new: &coppercraft_parts::
     d
 }
 
-cmd!(LIB_UPDATE_FROM, "library.update_from", "Update From Library", "Bring the project's own parts up to date from another library file (`library`: a .cclib, such as a pinned team library checked out on disk, or the name of a library listed in the project). Without `apply` it only shows the per-part difference: `changed` (with what differs: symbol, footprint, fields, verification), `new` (in the other library only) and `same`. With `apply: true` it copies the changed parts into the project's library, and the new ones too when `add: true`; `only` limits it to named parts. Components already placed keep the copy they have.", edits: false,
+cmd!(LIB_UPDATE_FROM, "library.update_from", "Update From Library", "Bring the project's own parts up to date from another library file (`library`: a .cclib, such as a pinned team library checked out on disk, or the name of a library listed in the project). Without `apply` it only shows the per-part difference: `changed` (with what differs: symbol, footprint, fields, verification), `new` (in the other library only) and `same`. With `apply: true` it copies the changed parts into the project's library, and the new ones too when `add: true`; `only` limits it to named parts. Components already placed keep the copy they have.", edits: false, effect: Files,
     example: json!({"library": "/path/to/team.cclib"}),
     run: |s, v| {
         #[derive(Deserialize)]

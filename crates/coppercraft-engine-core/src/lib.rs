@@ -48,13 +48,13 @@ pub struct Command {
 pub enum Effect {
     /// Only looks: nothing in the session, on disk or anywhere else changes.
     Reads,
-    /// Changes what is selected, never the design.
+    /// Changes what is selected or another setting of the session, never the design or a file.
     Selects,
     /// Changes the design or the open parts in memory; undo takes it back.
     Edits,
     /// Swaps the open project for another, so unsaved work in the old one is lost.
     Replaces,
-    /// Writes, overwrites or deletes files, or talks to a remote.
+    /// Writes, overwrites or deletes files, or talks to a server (whether or not it also edits).
     Files,
 }
 

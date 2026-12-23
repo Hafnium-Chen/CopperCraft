@@ -9,7 +9,7 @@ pub fn all() -> Vec<&'static Command> {
     vec![&PROJECT_RECOVER]
 }
 
-cmd!(PROJECT_RECOVER, "project.recover", "Recover Autosave", "Get back unsaved work after a crash: open the autosave of the project at `path` (default: the open project; with none open, what a project that was never saved left behind) with its changes marked unsaved, so the next save keeps them. Symbols and footprints that were open with unsaved edits open again (`parts`), still unsaved: part.save keeps each. With `\"discard\": true` the autosave is thrown away instead.", edits: false, effect: Replaces,
+cmd!(PROJECT_RECOVER, "project.recover", "Recover Autosave", "Get back unsaved work after a crash: open the autosave of the project at `path` (default: the open project; with none open, what a project that was never saved left behind) with its changes marked unsaved, so the next save keeps them. Symbols and footprints that were open with unsaved edits open again (`parts`), still unsaved: part.save keeps each. Parts open from another project are closed without saving; `parts_closed` lists them. With `\"discard\": true` the autosave is thrown away instead. An agent attached to the open window is refused while there is unsaved work, unless it adds `\"discard_unsaved\": true`.", edits: false, effect: Replaces,
     example: json!({}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -30,11 +30,17 @@ cmd!(PROJECT_RECOVER, "project.recover", "Recover Autosave", "Get back unsaved w
         let Some(dir) = found else { return Err(Error::Refused(format!("there is no autosave for {what}; nothing to recover"))) };
         let project = dir.join("autosave.ccprj");
         let real = |p: &PathBuf| p.canonicalize().unwrap_or_else(|_| p.clone());
-        if project.exists() {
-            recover(s, &project, path.clone())?;
-        } else if let Some(p) = path.as_ref().filter(|p| asked && s.path.as_ref().map(real) != Some(real(p))) {
+        let other = path.is_none() || (asked && s.path.as_ref().map(real) != path.as_ref().map(real));
+        // Parts outlive a save of the project: an autosaved project older than its files stays out of their way.
+        let pending = crate::autosave::pending(s, path.as_deref());
+        let newer = project.exists() && pending.is_none_or(|p| p.autosave == project || p.parts.is_empty());
+        let mut closed = vec![];
+        if newer {
+            closed = recover(s, &project, path.clone(), other)?;
+        } else if let Some(p) = path.as_ref().filter(|_| other) {
             // Only parts were autosaved: they go on top of the project as it was saved.
-            s.run_within("project.open", json!({"path": p}))?;
+            let opened = s.run_within("project.open", json!({"path": p}))?;
+            closed = opened["parts_closed"].as_array().into_iter().flatten().filter_map(|id| Some(id.as_str()?.to_string())).collect();
         }
         let parts = crate::autosave::restore_parts(s, &dir);
         if path.is_none() {
@@ -42,10 +48,16 @@ cmd!(PROJECT_RECOVER, "project.recover", "Recover Autosave", "Get back unsaved w
             crate::autosave::write(s).map_err(Error::Refused)?;
             crate::autosave::remove_abandoned(s, &dir);
         }
-        Ok(json!({"recovered": if project.exists() || path.is_none() { project } else { dir }, "parts": parts}))
+        let mut out = json!({"recovered": if newer { project } else { dir }, "parts": parts});
+        if !closed.is_empty() {
+            out["parts_closed"] = json!(closed);
+        }
+        Ok(out)
     });
 
-fn recover(s: &mut Session, autosave: &std::path::Path, path: Option<PathBuf>) -> crate::Result<()> {
+/// Open the autosaved project over the session's. `other`: it is another project than the open
+/// one, whose parts are closed; returns their ids.
+fn recover(s: &mut Session, autosave: &std::path::Path, path: Option<PathBuf>, other: bool) -> crate::Result<Vec<String>> {
     let p = coppercraft_model::file::open(autosave).map_err(|e| Error::Refused(format!("the autosave {} cannot be read ({e}); discard it with {{\"discard\": true}}", autosave.display())))?;
     let saved = if s.tracks_document_saves() {
         path.as_deref().and_then(|file| coppercraft_model::file::open(file).ok()).map(|mut p| {
@@ -55,11 +67,12 @@ fn recover(s: &mut Session, autosave: &std::path::Path, path: Option<PathBuf>) -
     } else {
         None
     };
+    let closed = if other { super::close_parts(s) } else { vec![] };
     s.replace(p, path);
     s.restore_document_baseline(saved.as_ref());
     s.dirty = true;
     s.edits += 1;
-    Ok(())
+    Ok(closed)
 }
 
 #[cfg(test)]
@@ -78,7 +91,7 @@ mod tests {
 
         let mut reopened = crate::session();
         reopened.track_document_saves();
-        recover(&mut reopened, &autosave, Some(saved)).unwrap();
+        recover(&mut reopened, &autosave, Some(saved), true).unwrap();
         assert!(reopened.dirty);
         assert_eq!(reopened.document_changes().sheets, [false, true]);
         let _ = std::fs::remove_dir_all(dir);
