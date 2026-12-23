@@ -178,6 +178,31 @@ fn lines_with(project: &Project, board: Option<&Board>, variant: Option<&str>, w
     out
 }
 
+/// Warn about the schematic parts that would be bought and fitted but are on no board, so a bill
+/// taken from the board leaves them out: a part with no footprint (a symbol-only library part)
+/// never reaches the board, and nothing else in the bill would say it is missing.
+fn off_board(project: &Project, board: Option<&Board>, variant: Option<&str>, warnings: &mut Vec<String>) {
+    let Some(board) = board else { return };
+    let design = coppercraft_connect::channels::parts(project);
+    let view = variant_for(&design, Some(board), variant, &mut vec![]);
+    let (var, project) = (view.as_ref(), &*design.project);
+    let parts = schematic_parts(project);
+    let placed: std::collections::HashSet<&str> = project.boards.iter().flat_map(|b| &b.components).flat_map(|c| [Some(c.designator.as_str()), panel::base_designator(&c.designator)]).flatten().collect();
+    let mut missing: Vec<&str> = parts
+        .iter()
+        .filter(|(d, k)| !d.ends_with('?') && !placed.contains(**d) && k.attrs.kind.in_bom() && !var.is_some_and(|v| v.not_fitted.iter().any(|n| n == *d)) && !is_dnp(&k.params))
+        .map(|(d, _)| *d)
+        .collect();
+    if missing.is_empty() {
+        return;
+    }
+    missing.sort_by_key(|d| designator_key(d));
+    warnings.push(format!(
+        "not in this bill, because not on the board: {}. A part with no footprint stays off the board (sch.tools.component_rule_check names them; give it a footprint, then pcb.update_from_schematic); set DNP to yes on a part that is not to be bought",
+        missing.join(", ")
+    ));
+}
+
 /// A column as `Header=Source`: the header written to the file, and the field it is filled from
 /// (`LCSC Part #=LCSC`). A plain name is both.
 fn split_column(c: &str) -> (&str, &str) {
@@ -234,6 +259,7 @@ fn cell(l: &[&Line], column: &str) -> String {
 
 pub(crate) fn bom(project: &Project, board: Option<&Board>, variant: Option<&str>, s: &BomSettings, warnings: &mut Vec<String>) -> Result<Vec<u8>> {
     let (columns, rows) = bom_table_from_lines(lines_with(project, board, variant, warnings, s.include_not_fitted), s, warnings);
+    off_board(project, board, variant, warnings);
     if s.format == BomFormat::Xlsx {
         return crate::xlsx::workbook("Bill of Materials", &columns, &rows, &["Quantity", "Qty", "Item #", "Item"]);
     }
@@ -275,7 +301,9 @@ pub fn bom_xlsx(project: &Project, board: &Board, variant: Option<&str>, s: &Bom
 /// The bill of materials as a table: the settings' columns, then one row per line (grouped by value
 /// and footprint when `s.group`). Problems such as missing MPNs go to `warnings`.
 pub fn bom_table(project: &Project, board: &Board, variant: Option<&str>, s: &BomSettings, warnings: &mut Vec<String>) -> (Vec<String>, Vec<Vec<String>>) {
-    bom_table_from_lines(lines_with(project, Some(board), variant, warnings, s.include_not_fitted), s, warnings)
+    let table = bom_table_from_lines(lines_with(project, Some(board), variant, warnings, s.include_not_fitted), s, warnings);
+    off_board(project, Some(board), variant, warnings);
+    table
 }
 
 fn bom_table_from_lines(mut all: Vec<Line>, s: &BomSettings, warnings: &mut Vec<String>) -> (Vec<String>, Vec<Vec<String>>) {

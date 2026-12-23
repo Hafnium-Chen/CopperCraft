@@ -10,6 +10,7 @@
 
 mod altium_free_pads;
 mod altium_from_scratch;
+mod altium_public_library;
 mod altium_usb_hub;
 mod altium_writeback_warnings;
 mod blind_drill;
