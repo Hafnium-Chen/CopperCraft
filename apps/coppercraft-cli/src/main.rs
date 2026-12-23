@@ -279,7 +279,9 @@ fn run(mut args: Vec<String>) -> Result<(), String> {
             if conflicts.is_empty() {
                 return Ok(());
             }
-            Err(format!("{} conflict(s): {}. Edit the file, keep one side between the <<<<<<< and >>>>>>> markers, then save.", conflicts.len(), conflicts.join("; ")))
+            let marked = std::fs::read_to_string(&ours).is_ok_and(|t| t.contains("<<<<<<< "));
+            let fix = if marked { " Edit the file, keep one side between the <<<<<<< and >>>>>>> markers, then save." } else { "" };
+            Err(format!("{} conflict(s): {}.{fix}", conflicts.len(), conflicts.join("; ")))
         }
         "mcp" => {
             let project = flag(&mut args, "--project")?.map(PathBuf::from);
