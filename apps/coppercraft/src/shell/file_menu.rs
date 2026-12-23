@@ -258,7 +258,7 @@ impl Shell {
 }
 
 #[cfg(test)]
-mod left_behind_tests {
+mod tests {
     use super::left_behind_note;
     use serde_json::json;
 
