@@ -1023,7 +1023,7 @@ impl Shell {
             }
             Tool::Paste { clip } => {
                 if !self.paste_ghost_draw(p, xf, clip, at) {
-                    self.board_ghost_draw(p, xf, clip, at);
+                    self.board_ghost_draw(p, xf, clip, self.paste_point(clip, at));
                 }
                 cross(navy);
                 let n = ["sheet_items", "board_items", "components"].iter().filter_map(|k| clip[k].as_array()).map(Vec::len).sum::<usize>();
@@ -1446,6 +1446,44 @@ mod tests {
         s.tool = Tool::Paste { clip };
         s.tool_click(pt(8_017_000, 6_029_000), Click::Left, 1_000);
         assert!(on(at(&s, 3)), "pasted at {:?}", at(&s, 3));
+    }
+
+    #[test]
+    fn a_board_paste_lands_where_its_ghost_is_drawn() {
+        let ctx = egui::Context::default();
+        let mut s = Shell::new(&ctx, None);
+        s.active = s.docs.iter().position(|doc| doc.kind == DocKind::Pcb).unwrap();
+        let g = s.grid();
+        // R1's pad is not whole grid steps from its middle, so a copy held by the pad is nudged
+        // onto the grid, except on the via, where the pad goes exactly.
+        let (part, held, via) = (pt(20_000_000, 20_000_000), pt(20_812_345, 20_023_456), pt(30_012_345, 30_023_456));
+        s.session.run("pcb.place.via", json!({"board": 0, "at": [via.x, via.y], "diameter": "0.6mm", "hole": "0.3mm"})).unwrap();
+        let id = s.session.run("pcb.place.footprint", json!({"board": 0, "part": "RES-0603", "at": [part.x, part.y], "designator": "R1"})).unwrap()["id"].as_u64().unwrap();
+        let mut clip = s.session.run("edit.copy", json!({"items": [Sel::Board { board: 0, id }]})).unwrap()["clipboard"].clone();
+        clip["at"] = json!([held.x, held.y]);
+        // The boxes round what `draw` paints, in pixels, with 1 mil as 10 of them.
+        let xf = view::Xf { screen: egui::pos2(500.0, 500.0), centre: egui::pos2(1000.0, 1000.0), zoom: 10.0 };
+        let boxes = |draw: &dyn Fn(&egui::Painter)| {
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| draw(&ui.ctx().layer_painter(egui::LayerId::background()).with_clip_rect(egui::Rect::EVERYTHING)));
+            out.textures_delta.clear();
+            out.shapes.iter().map(|c| c.shape.visual_bounding_rect()).collect::<Vec<_>>()
+        };
+        for (click, nudged) in [(pt(200 * g, 150 * g), true), (via, false)] {
+            s.tool = Tool::Paste { clip: clip.clone() };
+            s.board_ghost_sync();
+            let at = s.tool_point(click, 1_000);
+            assert_eq!(at, click);
+            let shown = boxes(&|p| s.draw_tool(p, &xf, at));
+            let ghost = s.bpaste.ghost.take().unwrap().2;
+            s.tool_click(click, Click::Left, 1_000);
+            let by = s.session.project.boards[0].components.iter().last().unwrap().placement.at - part;
+            assert_eq!(by != click - held, nudged);
+            let landed = boxes(&|p| ghost.draw(p, &xf, by));
+            assert!(!landed.is_empty() && shown.len() > landed.len());
+            for (a, b) in shown.iter().zip(&landed) {
+                assert!((a.min - b.min).length() < 0.5 && (a.max - b.max).length() < 0.5, "click {click:?}: drawn at {a:?}, landed at {b:?}");
+            }
+        }
     }
 
     /// #801: what is dragged goes onto the pad, via or track end under the pointer by its own
