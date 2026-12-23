@@ -640,7 +640,7 @@ impl Shell {
         }
         if self.engine("edit.select.physical_connection", args).is_some() {
             self.keys.pcb_tab_selection = Some(PcbTabSelection {
-                seed, previous: self.session.selection.clone(), next: (step + 1).min(2), layer,
+                seed, previous: self.session.selection.clone(), next: (step + 1) % 3, layer,
                 edits: self.session.edits, generation: self.session.project_generation(),
             });
         }
@@ -924,7 +924,7 @@ mod tests {
     }
 
     #[test]
-    fn pcb_tab_expands_in_three_stages_and_delete_keeps_canvas_focus() {
+    fn pcb_tab_expands_in_three_stages_round_and_round_and_delete_keeps_canvas_focus() {
         for delete_key in [egui::Key::Delete, egui::Key::Backspace] {
             let ctx = egui::Context::default();
             let mut shell = Shell::new(&ctx, None);
@@ -969,7 +969,7 @@ mod tests {
             assert_stage(&mut shell, &[(tab, true)], 2);
             assert_stage(&mut shell, &[(tab, true)], 2);
             assert_stage(&mut shell, &[(tab, false)], 2);
-            for count in [3, 4, 4] {
+            for count in [3, 4, 2, 3, 4] {
                 assert_stage(&mut shell, &[(tab, true), (tab, false)], count);
             }
             frame(&mut shell, &[(delete_key, true), (delete_key, false)]);
