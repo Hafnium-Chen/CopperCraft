@@ -327,6 +327,7 @@ cmd!(PCB_UPDATE, "pcb.update_from_schematic", "Update PCB Document", "Bring the 
         // One of each part for each channel its sheet is used in, in sheet then designator order.
         let design = coppercraft_connect::channels::expand(&s.project);
         super::channels::sound(&design)?;
+        super::channels::distinct(&design)?;
         let netlist = coppercraft_connect::netlist_of(&design);
         let blankets = super::blanket::plan_blankets(&design.project, &netlist);
         let wants = super::channels::wanted(&design);
@@ -356,7 +357,7 @@ cmd!(PCB_UPDATE, "pcb.update_from_schematic", "Update PCB Document", "Bring the 
         let ids: Vec<coppercraft_model::Id> = wanted.iter().map(|_| s.project.new_id()).collect();
         let sheet_ids = super::channels::sheet_ids(&s.project);
         let b = board_mut(s, a.board)?;
-        let (renames, gone) = super::channels::follow(b, &wants);
+        let (renames, gone) = super::channels::follow(b, &wants, &keys);
         super::channels::known(b, &wants, &gone, &sheet_ids)?;
         let pads_were = super::netedit::pad_nets(b);
         let mut removed = vec![];

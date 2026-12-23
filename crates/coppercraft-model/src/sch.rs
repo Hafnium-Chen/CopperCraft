@@ -37,6 +37,21 @@ pub struct Sheet {
     /// Guide lines the cursor can snap to (Altium's Snap Guides), kept sorted.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub guides: Vec<Guide>,
+    /// On a device sheet, what its file had for each object that came from the file, by the
+    /// object's id here: Update Schematics in Sheet finds the object again by it, and tells a
+    /// value set here from one the file changed.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub device_items: std::collections::BTreeMap<Id, DeviceItem>,
+}
+
+/// One object of a device sheet as its file had it when the sheet was last read.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct DeviceItem {
+    /// The object's id in the file.
+    pub id: Id,
+    /// A component's parameters in the file.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub params: Vec<Param>,
 }
 
 /// A guide line across a sheet: a vertical line at x or a horizontal line at y.

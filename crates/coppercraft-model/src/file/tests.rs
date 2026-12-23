@@ -71,6 +71,8 @@ fn sample() -> Project {
             port_xrefs: name == "Power",
             imported: u32::from(name == "Power"),
             guides: if name == "Power" { vec![sch::Guide { vertical: false, at: mil(-50.0) }, sch::Guide { vertical: true, at: mil(300.0) }] } else { vec![] },
+            // What a device sheet's file had, by the id here.
+            device_items: if name == "Power" { [(crate::Id(3), sch::DeviceItem { id: crate::Id(9), params: vec![crate::Param { name: "Value".into(), value: "10k".into() }] }), (crate::Id(4), sch::DeviceItem { id: crate::Id(4), params: vec![] })].into() } else { Default::default() },
         }.into());
     }
     let bid = p.new_id();

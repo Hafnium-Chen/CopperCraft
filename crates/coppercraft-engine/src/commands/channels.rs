@@ -4,7 +4,7 @@
 use crate::{Error, Session};
 use coppercraft_connect::channels::{self, linked_item};
 use coppercraft_model::{Id, Project, pcb, sch};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// A part the board should have, with the name its channel gives it.
 pub(super) struct Want {
@@ -36,6 +36,24 @@ pub(super) fn wanted(design: &channels::Design) -> Vec<Want> {
     out
 }
 
+/// Refuse a design in which two parts have one designator and unit: the board can have only one
+/// footprint of that name, and it would get the nets of both.
+pub(super) fn distinct(design: &channels::Design) -> Result<(), Error> {
+    let mut first: HashMap<(&str, u32), (usize, &sch::Component)> = HashMap::new();
+    for (sheet, inst) in design.project.sheets.iter().zip(&design.instances) {
+        for item in &sheet.items {
+            let sch::Kind::Component(c) = &item.kind else { continue };
+            let Some((si, other)) = first.insert((c.designator.as_str(), c.part), (inst.sheet, c)) else { continue };
+            let on = |i: usize, c: &sch::Component| format!("{} on sheet {}", if c.lib_ref.is_empty() { "one" } else { &c.lib_ref }, design.project.sheets.get(i).map_or("?", |s| s.name.as_str()));
+            let d = &c.designator;
+            let unit = if c.part_count > 1 { format!(" unit {}", c.part) } else { String::new() };
+            let prefix = d.trim_end_matches(|x: char| !x.is_ascii_alphabetic());
+            return Err(Error::Refused(format!("two parts are called {d}{unit}: {} and {}. The board can have only one {d}, so give one of them a name of its own with sch.set_param {{\"sheet\": {}, \"id\": {}, \"name\": \"Designator\", \"value\": \"{prefix}?\"}} and then number it with sch.tools.annotate {{}}", on(si, other), on(inst.sheet, c), inst.sheet, item.id.0)));
+        }
+    }
+    Ok(())
+}
+
 /// A link without the channel numbers, which `Repeat(X, 1, 2)` renamed to plain `X` loses.
 fn symbols_of(link: &str) -> String {
     let Some((path, item)) = link.rsplit_once('/') else { return link.to_string() };
@@ -43,11 +61,14 @@ fn symbols_of(link: &str) -> String {
 }
 
 /// Give the board's parts the names and links of the channels they belong to, before parts are
-/// added and removed. A part is found by its link, then by designator; a part of a sheet that was
+/// added and removed. A part is found by its link, by the schematic part it was put there for
+/// (`keys`, so one renamed on the sheet is renamed where it stands), then by designator; a part of a sheet that was
 /// used once becomes its first channel's, and the other way round, keeping its place. Returns the
 /// renames, and the parts of channels that are gone (another part may have their name now).
-pub(super) fn follow(b: &mut pcb::Board, wanted: &[Want]) -> (Vec<(String, String)>, Vec<Id>) {
-    if !wanted.iter().any(|w| w.channel) && !b.components.iter().any(|c| linked_item(&c.unique_id).is_some()) {
+pub(super) fn follow(b: &mut pcb::Board, wanted: &[Want], keys: &BTreeMap<String, String>) -> (Vec<(String, String)>, Vec<Id>) {
+    // The usual board: every part has the name of the schematic part it is.
+    let named = |c: &pcb::Component| c.part.is_empty() || keys.get(&c.designator) == Some(&c.part);
+    if !wanted.iter().any(|w| w.channel) && b.components.iter().all(|c| linked_item(&c.unique_id).is_none() && named(c)) {
         return Default::default();
     }
     let mut is: Vec<Option<usize>> = vec![None; b.components.len()]; // the wanted part each one is
@@ -60,9 +81,14 @@ pub(super) fn follow(b: &mut pcb::Board, wanted: &[Want]) -> (Vec<(String, Strin
         }
     };
     claim(&|c, w| c.unique_id == w.link);
+    let is_part = |c: &pcb::Component, w: &Want| !c.part.is_empty() && keys.get(&w.part.designator) == Some(&c.part);
+    claim(&|c, w| is_part(c, w) && c.designator == w.part.designator);
+    claim(&is_part);
     claim(&|c, w| c.designator == w.part.designator);
     claim(&|c, w| linked_item(&c.unique_id).is_some() && symbols_of(&c.unique_id) == symbols_of(&w.link));
     claim(&|c, w| w.channel && c.designator == w.drawn && linked_item(&c.unique_id).is_none());
+    // Names that go to a part called something else now: a part left with one of them gives it up.
+    let taken: HashSet<String> = is.iter().enumerate().filter_map(|(k, w)| Some(&wanted[(*w)?].part.designator).filter(|d| **d != b.components[k].designator).cloned()).collect();
     let (mut renames, mut gone) = (vec![], vec![]);
     for (k, w) in is.iter().enumerate() {
         let c = &b.components[k];
@@ -78,7 +104,8 @@ pub(super) fn follow(b: &mut pcb::Board, wanted: &[Want]) -> (Vec<(String, Strin
                     b.components[k].unique_id = link;
                 }
             }
-            None if linked || wanted.iter().any(|w| w.channel && w.part.designator == c.designator) => gone.push(c.id),
+            // Its name went to a channel's part, or to a part renamed to it.
+            None if linked || wanted.iter().any(|w| w.channel && w.part.designator == c.designator) || taken.contains(&c.designator) => gone.push(c.id),
             None => {}
         }
     }
