@@ -97,6 +97,31 @@ fn pictures_left_out(project: &Project) -> Vec<String> {
     project.sheets.iter().map(|sh| (&sh.name, count(sh))).filter(|(_, n)| *n > 0).map(|(name, n)| format!("sheet {name}: {n} picture(s) are left out; place them again in KiCad's schematic editor")).collect()
 }
 
+/// Each board's rules file, and for each board after the first a project of its own to carry its
+/// net classes and rules.
+fn board_rules(project: &Project, dir: &Path, stems: &[String], files: &mut Files) -> Result<(), Error> {
+    let write = |p: &Path, text: &str| std::fs::write(p, text).map_err(|source| Error::Io { path: p.to_path_buf(), source });
+    for (bi, b) in project.boards.iter().enumerate() {
+        let (bstem, d) = (&stems[bi], dru::build(b));
+        let rules = (d.text.lines().count() > 1).then(|| dir.join(format!("{bstem}.kicad_dru")));
+        if let Some(p) = &rules {
+            write(p, &d.text)?;
+        }
+        if bi == 0 {
+            (files.rules, files.unmapped_rules) = (rules, d.unmapped);
+            continue;
+        }
+        let who = if b.name.is_empty() { format!("board {}", bi + 1) } else { format!("board {}", b.name) };
+        files.unmapped_rules.extend(d.unmapped.iter().map(|r| format!("{who}: {r}")));
+        let p = dir.join(format!("{bstem}.kicad_pro"));
+        write(&p, &(serde_json::to_string_pretty(&pro::project_json(project, bi, &format!("{bstem}.kicad_pro")))? + "\n"))?;
+        files.board_projects.push(p);
+        files.board_projects.extend(rules);
+        files.warnings.push(format!("{who} is written as {bstem}.kicad_pcb with a project of its own, {bstem}.kicad_pro, for its net classes and rules (KiCad has one board to a project): open that project to work on it; it has no schematic"));
+    }
+    Ok(())
+}
+
 /// Write `project` into `dir` (created if needed) as `<name>.kicad_pro` and friends.
 pub fn write_project(project: &Project, dir: &Path, name: &str) -> Result<Files, Error> {
     let io = |p: &Path, source| Error::Io { path: p.to_path_buf(), source };
@@ -201,25 +226,7 @@ pub fn write_project(project: &Project, dir: &Path, name: &str) -> Result<Files,
         write(path, &text)?;
     }
 
-    // Rules, and for each further board a project of its own to carry its classes and rules.
-    for (bi, b) in project.boards.iter().enumerate() {
-        let (bstem, d) = (&board_stems[bi], dru::build(b));
-        let rules = (d.text.lines().count() > 1).then(|| dir.join(format!("{bstem}.kicad_dru")));
-        if let Some(p) = &rules {
-            write(p, &d.text)?;
-        }
-        if bi == 0 {
-            (files.rules, files.unmapped_rules) = (rules, d.unmapped);
-            continue;
-        }
-        let who = if b.name.is_empty() { format!("board {}", bi + 1) } else { format!("board {}", b.name) };
-        files.unmapped_rules.extend(d.unmapped.iter().map(|r| format!("{who}: {r}")));
-        let p = dir.join(format!("{bstem}.kicad_pro"));
-        write(&p, &(serde_json::to_string_pretty(&pro::project_json(project, bi, &format!("{bstem}.kicad_pro")))? + "\n"))?;
-        files.board_projects.push(p);
-        files.board_projects.extend(rules);
-        files.warnings.push(format!("{who} is written as {bstem}.kicad_pcb with a project of its own, {bstem}.kicad_pro, for its net classes and rules (KiCad has one board to a project): open that project to work on it; it has no schematic"));
-    }
+    board_rules(project, dir, &board_stems, &mut files)?;
 
     // The sheet template as KiCad's drawing sheet (one per project: the first sheet's).
     let wks_name = format!("{stem}.kicad_wks");

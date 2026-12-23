@@ -474,9 +474,9 @@ fn footprint_cutouts_and_keepouts_reach_kicad() {
         let place = b.components[part].placement.xf();
         let layer = if part == 0 { Layer::Copper(0) } else { Layer::Copper(1) };
         let track = |x: f64| free_track(1, layer, place.apply(pt(mm(x + 0.3), mm(-3.5))), place.apply(pt(mm(x + 0.7), mm(-3.5))));
-        for (x, hits) in [(3.0, true), (5.0, false), (1.0, false)] {
+        for (tracks, hits) in [(vec![3.0], true), (vec![5.0, 1.0], false)] {
             let mut q = p.clone();
-            q.boards[0].items.push(track(x).into());
+            q.boards[0].items.extend(tracks.iter().map(|x| track(*x).into()));
             let files = coppercraft_kicad::write_project(&q, &dir, "demo").unwrap();
             assert!(!files.warnings.iter().any(|w| w.contains("cutout") || w.contains("keepout")), "{:?}", files.warnings);
             let text = std::fs::read_to_string(&files.boards[0]).unwrap();
@@ -485,7 +485,7 @@ fn footprint_cutouts_and_keepouts_reach_kicad() {
             assert_eq!((lib.matches("(keepout").count(), lib.matches("\"Edge.Cuts\"").count()), (2, 1));
             let Some(cli) = kicad_cli() else { continue };
             let types = drc_types(&cli, &files.boards[0], &dir);
-            assert_eq!(types.iter().any(|t| t == "items_not_allowed"), hits, "part {part}, track at {x}: {types:?}");
+            assert_eq!(types.iter().any(|t| t == "items_not_allowed"), hits, "part {part}, tracks at {tracks:?}: {types:?}");
             assert!(!types.iter().any(|t| t == "invalid_outline" || t == "lib_footprint_mismatch"), "part {part}: {types:?}");
         }
     }
