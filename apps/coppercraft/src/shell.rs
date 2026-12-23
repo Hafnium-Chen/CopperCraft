@@ -9,6 +9,9 @@ mod erc_tabs;
 mod component_links;
 mod stack_doc;
 mod back_annotate;
+mod background;
+mod board_open;
+mod project_open;
 mod param_manager;
 mod autopanel;
 mod dev;
@@ -239,7 +242,9 @@ pub struct Shell {
     board_pick_cache: std::cell::RefCell<view::BoardPickCache>,
     sheet_cache: view::SheetCache,
     /// The last board the ratsnest was worked out for, and its connections.
-    rats: Option<(pcb::Board, Vec<coppercraft_drc::Rat>)>,
+    rats: board_open::Rats,
+    board_open: board_open::BoardOpen,
+    project_open: project_open::ProjectOpen,
     /// Violation markers from the last Design Rule Check, by board.
     drc: Option<(usize, Vec<checks::DrcMarker>)>,
     check_reports: Vec<drc_doc::Report>,
@@ -340,6 +345,8 @@ impl Shell {
             board_pick_cache: Default::default(),
             sheet_cache: view::SheetCache::default(),
             rats: None,
+            board_open: Default::default(),
+            project_open: Default::default(),
             drc: None,
             check_reports: vec![],
             pn: Default::default(),
@@ -492,46 +499,8 @@ impl Shell {
             }
             return self.pe_open(json!({"path": path, "part": parts[0].id}));
         }
-        let result = if path.extension().is_some_and(|e| e == "json") {
-            std::fs::read_to_string(path).map_err(|e| e.to_string()).and_then(|t| serde_json::from_str::<serde_json::Value>(&t).map_err(|e| e.to_string())).and_then(|script| {
-                let mut s = coppercraft_engine::session();
-                s.run_script(&script).map_err(|e| e.to_string())?;
-                s.reset_history();
-                Ok((s, serde_json::Value::Null))
-            })
-        } else {
-            // An Altium project or document is imported; File > Save Project As keeps it.
-            let altium = path.extension().and_then(|e| e.to_str()).is_some_and(|e| ["prjpcb", "schdoc", "pcbdoc"].contains(&e.to_ascii_lowercase().as_str()));
-            let mut s = coppercraft_engine::session();
-            s.run(if altium { "project.import_altium" } else { "project.open" }, json!({"path": path})).map(|v| (s, v)).map_err(|e| e.to_string())
-        };
-        match result {
-            Ok((s, opened)) => {
-                self.replace_project_session(s);
-                // The document name, as the tab shows it: the .ccprj file, or the project a script builds.
-                let name = self.session.path.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| self.session.project.name.clone());
-                // A script that leaves parts open in the part editor names them too.
-                let parts: Vec<&str> = self.session.editing.iter().map(|p| p.id.as_str()).collect();
-                self.messages.push(if parts.is_empty() { format!("opened {name}") } else { format!("opened {name} with {} in the part editor", parts.join(", ")) });
-                self.pn_opened();
-                self.offer_recovery(Some(path));
-                // A folder opens its .ccprj; Recent lists the file.
-                self.home_opened(&coppercraft_model::file::locate(path).unwrap_or_else(|_| path.to_path_buf()));
-                // project.open answers with `recovery`; an import does not.
-                let (done, source) = if opened.get("recovery").is_some() { ("Opened", "Open Project") } else { ("Imported", "Import Altium Project") };
-                self.transfer_warnings(done, source, &opened);
-            }
-            Err(e) => {
-                self.messages.push(format!("could not open {}: {e}", path.display()));
-                if self.docs.is_empty() {
-                    self.new_project();
-                }
-                // Opening an Altium design is an import.
-                if path.extension().and_then(|e| e.to_str()).is_some_and(|e| ["prjpcb", "schdoc", "pcbdoc"].contains(&e.to_ascii_lowercase().as_str())) {
-                    self.transfer_failed("Import Altium Project", &e);
-                }
-            }
-        }
+        let read = project_open::read(path);
+        self.project_read(path, read);
     }
 
     /// One document tab per sheet and per board.
@@ -630,6 +599,10 @@ impl Shell {
     /// Every menu item, tool and shortcut ends here. Shell-level commands run now; the rest are
     /// logged until the engine (day 8) owns them.
     pub fn dispatch(&mut self, command: &str) {
+        // The project on screen is about to be replaced: a menu or shortcut must not change it.
+        if self.project_open.busy() && command != "app.exit" {
+            return;
+        }
         self.messages.source = self.label_of(command).unwrap_or_else(|| keys::humanize(command));
         self.messages.doc = self.docs.get(self.active).map(|d| d.name.clone()).unwrap_or_default();
         // Esc while a Net box's eyedropper waits stops the picker and nothing else.
@@ -699,7 +672,7 @@ impl Shell {
             "help.check_for_updates" => return self.check_for_updates(),
             "app.open" | "app.open_project" => {
                 if let Some(path) = crate::shell::dialog::FileDialog::new().add_filter("CopperCraft project", &["ccprj", "ccsch", "ccpcb"]).add_filter("CopperCraft library", &["cclib"]).add_filter("Command script", &["json"]).pick_file() {
-                    self.open(&path);
+                    self.open_reporting(&path);
                 }
                 return;
             }
@@ -1098,7 +1071,11 @@ impl Shell {
                         (self.drag_view.as_ref().map(|v| (v.0.x, v.0.y)), s.kinds, view::SHOW_SPECIAL.load(std::sync::atomic::Ordering::Relaxed)).hash(&mut h);
                         h.finish()
                     };
-                    if self.board_cache.update(key, &shown) {
+                    let ready = self.board_open.ready(&mut self.board_cache, self.pn.show.rats.then_some(&mut self.rats), ui.ctx(), key, board, &shown);
+                    if ready.is_none() {
+                        return board_open::notice(ui, rect, &board.name);
+                    }
+                    if ready == Some(true) {
                         sync_layers(&mut self.layers, &mut self.active_layer, view::board_layers(board, &self.board_cache.used_layers()), board.stack.copper_count());
                     }
                     let looks = panels::layer_looks(&self.layers, self.active_layer, &self.pn.show);
@@ -1360,7 +1337,7 @@ impl eframe::App for Shell {
         self.agents_frame(&ctx);
         self.cross_frame();
         self.auto_panels();
-        if !self.home.active && self.annotation.is_none() {
+        if !self.home.active && self.annotation.is_none() && !self.project_open.busy() {
             self.handle_keys(&ctx);
         }
         self.sync_recent_menus();
@@ -1424,6 +1401,7 @@ impl eframe::App for Shell {
         self.find_window(&ctx);
         self.file_menu_ui(&ctx);
         self.recovery(&ctx);
+        self.project_open_frame(&ctx);
         self.edit_windows(&ctx);
         self.reports_windows(&ctx);
         self.jump_window(&ctx);
