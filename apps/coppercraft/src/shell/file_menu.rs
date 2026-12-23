@@ -1,5 +1,5 @@
 //! File and Edit menu commands about the project as a whole: Open (a .ccprj or a project folder),
-//! Save As (copies the folder, `project.save_as`), Recent Projects, Close (asking about unsaved
+//! Save As (the project with its libraries and job files, `project.save_as`), Recent Projects, Close (asking about unsaved
 //! changes first, see `recovery`), and the Undo History window (`edit.history`, `edit.undo`).
 
 use super::recovery::After;
@@ -67,6 +67,18 @@ fn set_recent(nodes: &mut [outline::Node], recent: &[PathBuf]) {
             set_recent(&mut n.children, recent);
         }
     }
+}
+
+/// What Save As and Save Copy As say about the files that stayed in the old folder, if any did.
+pub(super) fn left_behind_note(result: &serde_json::Value) -> Option<String> {
+    let names: Vec<&str> = result["left_behind"].as_array()?.iter().filter_map(|n| n.as_str()).collect();
+    let count = result["left_behind_count"].as_u64().unwrap_or(names.len() as u64) as usize;
+    if count == 0 {
+        return None;
+    }
+    let shown = names.iter().take(8).copied().collect::<Vec<_>>().join(", ");
+    let more = if count > names.len().min(8) { format!(" and {} more", count - names.len().min(8)) } else { String::new() };
+    Some(format!("{count} other {} in the old folder {} not copied (only the project, its libraries and job files are): {shown}{more}. Copy by hand any you want with the new project", if count == 1 { "item" } else { "items" }, if count == 1 { "was" } else { "were" }))
 }
 
 impl Shell {
@@ -146,7 +158,7 @@ impl Shell {
             }
             "app.save_as" | "app.save_project_as" => {
                 let name = self.session.path.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| format!("{}.ccprj", self.session.project.name));
-                if let Some(path) = crate::shell::dialog::FileDialog::new().set_title("Save the project as (its folder's other files are copied along)").add_filter("CopperCraft project", &["ccprj"]).set_file_name(name).save_file() {
+                if let Some(path) = crate::shell::dialog::FileDialog::new().set_title("Save the project as (its libraries and job files come along)").add_filter("CopperCraft project", &["ccprj"]).set_file_name(name).save_file() {
                     self.save_as(path);
                 }
             }
@@ -238,5 +250,22 @@ impl Shell {
         if let Some((id, steps)) = go {
             self.engine(id, json!({"steps": steps}));
         }
+    }
+}
+
+#[cfg(test)]
+mod left_behind_tests {
+    use super::left_behind_note;
+    use serde_json::json;
+
+    #[test]
+    fn save_as_says_what_stayed_in_the_old_folder() {
+        assert_eq!(left_behind_note(&json!({"left_behind": [], "left_behind_count": 0})), None);
+        assert_eq!(left_behind_note(&json!({"path": "x"})), None);
+        let one = left_behind_note(&json!({"left_behind": ["notes/"], "left_behind_count": 1})).unwrap();
+        assert!(one.starts_with("1 other item in the old folder was not copied") && one.contains(": notes/."), "{one}");
+        let names: Vec<String> = (0..100).map(|n| format!("f{n}")).collect();
+        let many = left_behind_note(&json!({"left_behind": names, "left_behind_count": 300})).unwrap();
+        assert!(many.starts_with("300 other items") && many.contains("f7 and 292 more") && !many.contains("f8"), "{many}");
     }
 }

@@ -516,3 +516,23 @@ fn a_lone_document_that_would_lose_project_data_is_refused() {
     own.libraries.push(crate::LibraryPin { name: "project".into(), url: String::new(), rev: String::new(), path: "s.cclib".into() });
     save(&own, &file).unwrap();
 }
+
+/// Two unrelated projects share ids, so a plain save over another project's file would write
+/// this project's sheet under the other one's file name; replacing takes none of its names.
+#[test]
+fn replacing_another_project_takes_none_of_its_file_names() {
+    let dir = scratch("replacing");
+    let project = |sheet: &str| {
+        let mut p = Project::new("Demo");
+        let mut s = (*sample().sheets[0]).clone();
+        (s.id, s.name) = (p.new_id(), sheet.into());
+        p.sheets.push(s.into());
+        p
+    };
+    let file = save(&project("Theirs"), &dir.join("demo.ccprj")).unwrap();
+    save_replacing(&project("Mine"), &file).unwrap();
+    let mut names: Vec<String> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+    names.sort();
+    assert_eq!(names, ["Mine.ccsch", "demo.ccprj"]);
+    assert_eq!(open(&file).unwrap().sheets[0].name, "Mine");
+}

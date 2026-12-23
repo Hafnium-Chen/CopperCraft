@@ -752,7 +752,8 @@ fn write_project(project: &Project, path: &Path, keep_names: bool) -> Result<Pat
     };
     let dir = dir_of(&header);
     let prev = std::fs::read(&header).ok().map(|b| previous(&String::from_utf8_lossy(&b))).unwrap_or_default();
-    let rendered = render(project, if keep_names { &prev } else { &Previous::default() })?;
+    let fresh = Previous::default();
+    let rendered = render(project, if keep_names { &prev } else { &fresh })?;
     // Where names ignore case (macOS, Windows), `Main` and `main` are one file: rename it to the
     // new spelling first, and never remove it below as a document the project no longer has.
     let kept: BTreeSet<String> = rendered.files.keys().map(|k| k.to_lowercase()).collect();
