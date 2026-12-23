@@ -538,6 +538,9 @@ impl Shell {
         let previous_replacement = self.session.project_replacement();
         let result = self.session.run(id, params);
         self.refresh_project_references(previous_generation, previous_replacement);
+        if id.starts_with("part.") || id.starts_with("library.") {
+            self.pn_library_changed();
+        }
         // These have no dialog or tab of their own that says why they were refused.
         let transfer = id.starts_with("export.") || id.starts_with("library.import.") || ["rules.import", "rules.export", "reports.export_csv", "reports.export_xlsx", "reports.test_point_report"].contains(&id);
         let save = ["project.save", "project.save_as", "project.save_copy"].contains(&id);

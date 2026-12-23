@@ -73,6 +73,29 @@ fn sch_prop(key: &str) -> Option<&'static str> {
 }
 
 
+/// A pad shape drop-down. Gives the picked shape's command name, or "" for `none`, the entry
+/// that means the pad has no shape of its own here.
+pub(super) fn shape_combo(ui: &mut Ui, salt: &str, now: Option<pcb::PadShape>, none: Option<&str>) -> Option<&'static str> {
+    let names = [(pcb::PadShape::Round, "round", "Round"), (pcb::PadShape::Rect, "rect", "Rectangular"), (pcb::PadShape::Octagon, "octagon", "Octagonal"), (pcb::PadShape::RoundRect(25), "roundrect", "Rounded Rectangle")];
+    let is = |s: pcb::PadShape| now.is_some_and(|n| std::mem::discriminant(&s) == std::mem::discriminant(&n));
+    let shown = names.iter().find(|n| is(n.0)).map_or(none.unwrap_or_default(), |n| n.2);
+    let mut picked = None;
+    egui::ComboBox::from_id_salt(salt).selected_text(shown).show_ui(ui, |ui| {
+        if let Some(label) = none
+            && ui.selectable_label(now.is_none(), label).clicked()
+            && now.is_some()
+        {
+            picked = Some("");
+        }
+        for (s, key, label) in names {
+            if ui.selectable_label(is(s), label).clicked() && !is(s) {
+                picked = Some(key);
+            }
+        }
+    });
+    picked
+}
+
 impl Shell {
     /// Properties of one free track, arc, via or pad, editable. False when the selection is not one.
     pub(in crate::shell) fn pn_object_props(&mut self, ui: &mut Ui) -> bool {
@@ -207,16 +230,9 @@ impl Shell {
             }
             if let Some(now) = pad_shape {
                 ui.label("Shape");
-                let names = [(pcb::PadShape::Round, "round", "Round"), (pcb::PadShape::Rect, "rect", "Rectangular"), (pcb::PadShape::Octagon, "octagon", "Octagonal"), (pcb::PadShape::RoundRect(25), "roundrect", "Rounded Rectangle")];
-                let is = |s: pcb::PadShape| std::mem::discriminant(&s) == std::mem::discriminant(&now);
-                let shown = names.iter().find(|n| is(n.0)).map_or("", |n| n.2);
-                egui::ComboBox::from_id_salt("pn_object_shape").selected_text(shown).show_ui(ui, |ui| {
-                    for (s, key, label) in names {
-                        if ui.selectable_label(is(s), label).clicked() && !is(s) {
-                            set = Some(json!({"shape": key}));
-                        }
-                    }
-                });
+                if let Some(k) = shape_combo(ui, "pn_object_shape", Some(now), None) {
+                    set = Some(json!({"shape": k}));
+                }
                 ui.end_row();
             }
             if let Some(mut p) = plated {
