@@ -4,6 +4,8 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 description = "Coppercraft's session: every change is a named command with JSON params, undoable"
+# The integration tests are one program, tests/engine.rs, with each other file as a module of it.
+autotests = false
 
 [dependencies]
 coppercraft-model = { path = "../coppercraft-model" }
@@ -30,6 +32,15 @@ i_overlay = "9.3"
 coppercraft-altium = { path = "../coppercraft-altium" }
 coppercraft-render = { path = "../coppercraft-render" }
 zip.workspace = true
+
+[[test]]
+name = "engine"
+path = "tests/engine.rs"
+
+# Changes the working folder, so it has a process to itself.
+[[test]]
+name = "release"
+path = "tests/release.rs"
 
 [lints]
 workspace = true

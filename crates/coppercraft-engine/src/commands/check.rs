@@ -313,8 +313,10 @@ pub fn erc(p: &Project) -> Vec<ErcViolation> {
         if w.starts_with("sheet entry ") && w.contains(" has no port ") {
             continue;
         }
-        let short = w.starts_with("net ") && w.contains(" also named ");
-        out.push(ErcViolation { kind: if short { "net_short" } else { "netlist" }, severity: if short { "error" } else { "warning" }, message: w.clone(), fix: "give each net one name".into(), at: None, items: vec![] });
+        let split = w.starts_with("pin ") && w.contains(" but it is one pin ");
+        let short = split || w.starts_with("net ") && w.contains(" also named ");
+        let fix = if split { "wire the pin the same on every unit (sch.connect)" } else { "give each net one name" };
+        out.push(ErcViolation { kind: if short { "net_short" } else { "netlist" }, severity: if short { "error" } else { "warning" }, message: w.clone(), fix: fix.into(), at: None, items: vec![] });
     }
     // Error levels from Project Options: a level set for a kind replaces the built-in one.
     out.retain_mut(|v| match opts.levels.get(v.kind) {
