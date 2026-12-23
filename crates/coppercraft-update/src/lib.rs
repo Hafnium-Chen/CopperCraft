@@ -1,4 +1,12 @@
-//! Which builds an installed copy updates to, and the way into Sparkle in the packaged Mac app.
+//! Which builds an installed copy updates to, and how: through Sparkle in the packaged Mac app, and
+//! with [`fetch`] on Windows. On Linux the system's own updater installs the package.
+
+#[cfg(any(windows, test))]
+mod feed;
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+pub use windows::{Installer, fetch, installed};
 
 /// The builds a copy updates to. Each has its own signed feed in the public downloads repository.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -42,6 +50,11 @@ pub fn channel(chosen: Option<Channel>) -> Option<Channel> {
     Channel::built().map(|built| chosen.unwrap_or(built))
 }
 
+/// This copy's build number, which the feeds compare; None for a development build.
+pub fn build() -> Option<&'static str> {
+    option_env!("COPPERCRAFT_BUILD_NUMBER")
+}
+
 #[cfg(target_os = "macos")]
 mod mac {
     use std::ffi::{CString, c_char};
@@ -81,6 +94,6 @@ mod tests {
 
     #[test]
     fn a_development_build_never_updates() {
-        assert_eq!((Channel::built(), channel(Some(Channel::Main))), (None, None));
+        assert_eq!((Channel::built(), channel(Some(Channel::Main)), build()), (None, None, None));
     }
 }

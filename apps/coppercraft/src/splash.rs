@@ -477,6 +477,13 @@ impl eframe::App for Boot {
         }
     }
 
+    #[cfg(target_os = "windows")]
+    fn on_exit(&mut self) {
+        if let Some(shell) = &mut self.shell {
+            shell.install_update();
+        }
+    }
+
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
         // The shell runs behind the splash card: clicks and keys there are not for it.
         if matches!(self.phase, Phase::Splash | Phase::Growing(..)) {

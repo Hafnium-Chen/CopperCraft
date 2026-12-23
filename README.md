@@ -171,7 +171,7 @@ Start with [CONTRIBUTING.md](CONTRIBUTING.md) and [AGENTS.md](AGENTS.md), which 
 | `coppercraft-mcp` | MCP server for agents |
 | `coppercraft-agent` | The Agents panel's connection to the installed agent, and what it may do |
 | `coppercraft-keymap` | Shortcut chords |
-| `coppercraft-update` | Update channels, and updates for the packaged Mac app |
+| `coppercraft-update` | Update channels, and updates for the packaged Mac and Windows apps |
 
 </details>
 
