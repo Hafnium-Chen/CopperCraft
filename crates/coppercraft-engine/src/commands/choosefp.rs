@@ -138,6 +138,17 @@ pub(super) fn rename(c: &mut sch::Component, old: &str, to: &str) -> bool {
     hit
 }
 
+/// Follow a library part's new id on a placed component: as its part, and as the part whose
+/// footprint it was given. Whether it named the old one.
+pub(super) fn rename_part(c: &mut sch::Component, old: &str, to: &str) -> bool {
+    let chosen = chosen_id(c).is_some_and(|id| id.eq_ignore_ascii_case(old));
+    if chosen { set_param(&mut c.params, CHOICE, to) }
+    let placed = c.lib_ref.eq_ignore_ascii_case(old);
+    if placed { c.lib_ref = to.to_string() }
+    if c.attrs.design_item_id.eq_ignore_ascii_case(old) { c.attrs.design_item_id = to.to_string() }
+    chosen || placed
+}
+
 /// Forget a chosen footprint, as when the component is changed to another part.
 pub(super) fn forget(c: &mut sch::Component) {
     c.params.retain(|p| p.name != CHOICE && p.name != CHOICE_NAME);

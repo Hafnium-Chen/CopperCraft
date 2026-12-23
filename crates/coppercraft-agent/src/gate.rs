@@ -62,10 +62,10 @@ const READS: &[&str] = &[
     "edit.select.*", "footprint.list", "inspect.list", "inspect.pins", "library.footprints", "library.import_pins", "library.search", "library.where_used", "part.footprint.users", "part.get", "pcb.board.regions",
     "pcb.component_links", "pcb.drc", "pcb.impedance", "pcb.jump.component", "pcb.pour.list", "pcb.select.*", "pcb.select_connected", "pcb.stackup.presets", "pcb.table.list",
     "pcb.tools.net_length_report", "pcb.tools.select_net_by_layer", "project.navigator", "project.summary", "project.variant.list", "reports.bill_of_materials", "reports.board_information",
-    "reports.component_cross_reference", "reports.measure_distance", "reports.measure_selected_objects", "reports.net_status_list", "reports.pick_place", "reports.report_duplicate_net_names",
+    "reports.component_cross_reference", "reports.measure_distance", "reports.measure_selected_objects", "reports.net_connectivity", "reports.net_status_list", "reports.pick_place", "reports.report_duplicate_net_names",
     "reports.report_project_hierarchy", "reports.report_project_statistics", "reports.report_single_pin_nets", "reports.routing_status", "rules.list", "sch.design.sheet_sync.preview", "sch.erc",
-    "sch.erc.options", "sch.navigator.net", "sch.parameters.table", "sch.select.query", "sch.sheet.frame", "sch.sheet.template.list", "sch.tools.component_rule_check", "sch.tools.find_component",
-    "sch.tools.footprint_manager", "sch.tools.footprint_manager.candidates", "vcs.diff", "vcs.log", "vcs.releases", "vcs.status",
+    "sch.erc.options", "sch.navigator.net", "sch.parameters.table", "sch.select.query", "sch.sheet.frame", "sch.sheet.template.list", "sch.tools.component_management", "sch.tools.component_rule_check", "sch.tools.find_component",
+    "sch.tools.footprint_manager", "sch.tools.footprint_manager.candidates", "sch.tools.generate_footprint_report", "vcs.diff", "vcs.log", "vcs.releases", "vcs.status",
 ];
 
 /// Commands that write or read files, use the network, or swap the project, whatever their

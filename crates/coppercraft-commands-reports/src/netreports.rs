@@ -1,16 +1,16 @@
 //! Board and schematic reports that return numbers for agents: Board Information, Net Status
 //! List, Routing Status, Measure Selected Objects, Report Single Pin Nets, Report Duplicate Net
-//! Names and Report Project Statistics. None of them changes the design.
+//! Names Net Connectivity and Report Project Statistics. None of them changes the design.
 
 use coppercraft_engine_core::{Command, Error, Result, Sel, Session, params};
 use coppercraft_model::geom::{Point, Rect};
 use coppercraft_model::{pcb, sch};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub fn all() -> Vec<&'static Command> {
-    vec![&BOARD_INFO, &NET_STATUS, &ROUTING_STATUS, &MEASURE_SELECTED, &SINGLE_PIN, &DUPLICATE_NETS, &STATISTICS]
+    vec![&BOARD_INFO, &NET_STATUS, &ROUTING_STATUS, &MEASURE_SELECTED, &SINGLE_PIN, &DUPLICATE_NETS, &CONNECTIVITY, &STATISTICS]
 }
 
 fn board(s: &Session, i: usize) -> Result<&pcb::Board> {
@@ -170,6 +170,41 @@ cmd!(DUPLICATE_NETS, "reports.report_duplicate_net_names", "Report Duplicate Net
         }
         let dup: Vec<Value> = by.into_iter().filter(|(_, v)| v.len() > 1).map(|(n, v)| json!({"net": n, "separate_nets": v.len(), "pins": v})).collect();
         Ok(json!({"count": dup.len(), "duplicates": dup}))
+    });
+
+cmd!(CONNECTIVITY, "reports.net_connectivity", "Net Connectivity", "What every schematic net joins: its pins, the sheets it is drawn on and the net labels, power ports and ports that name it. `net` keeps one net; `count` is how many are listed. Use it to check that two parts meant to be connected really are.", edits: false,
+    example: json!({}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        struct A { net: Option<String> }
+        let a: A = params("reports.net_connectivity", v)?;
+        let nl = coppercraft_connect::netlist(&s.project);
+        let mut on: BTreeMap<&str, (BTreeSet<usize>, BTreeSet<String>)> = BTreeMap::new();
+        for ((sheet, id), net) in &nl.items {
+            let Some(sh) = s.project.sheets.get(*sheet) else { continue };
+            let e = on.entry(net).or_default();
+            e.0.insert(*sheet);
+            let named = sh.items.iter().find(|i| i.id == *id).and_then(|i| match &i.kind {
+                sch::Kind::NetLabel(l) => Some(format!("net label {}", l.text)),
+                sch::Kind::PowerPort(p) => Some(format!("power port {}", p.net)),
+                sch::Kind::Port(p) => Some(format!("port {}", p.name)),
+                _ => None,
+            });
+            e.1.extend(named);
+        }
+        let nets: Vec<Value> = nl.nets.iter().filter(|n| a.net.as_deref().is_none_or(|w| w.eq_ignore_ascii_case(&n.name))).map(|n| {
+            let (sheets, names) = on.get(n.name.as_str()).cloned().unwrap_or_default();
+            json!({
+                "net": n.name,
+                "pins": n.pins.iter().map(|p| format!("{}.{}", p.designator, p.pin)).collect::<Vec<_>>(),
+                "sheets": sheets.iter().map(|i| &s.project.sheets[*i].name).collect::<Vec<_>>(),
+                "named_by": names,
+            })
+        }).collect();
+        if let (Some(w), true) = (&a.net, nets.is_empty()) {
+            return Err(Error::Refused(format!("no net {w} on the schematic (reports.net_connectivity without `net` lists them all)")));
+        }
+        Ok(json!({"count": nets.len(), "nets": nets}))
     });
 
 cmd!(STATISTICS, "reports.report_project_statistics", "Report Project Statistics", "Counts for the whole project: sheets, boards, components, pins, nets, wires, net labels, ports, power ports and sheet symbols, plus parts on boards and total board objects.", edits: false,

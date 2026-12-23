@@ -189,12 +189,12 @@ fn file_of(e: &Entry) -> Result<PathBuf> {
     e.file.clone().ok_or_else(|| Error::Refused("save the project first (project.save {\"path\": \"design.ccprj\"}); its footprints are kept in <project>.cclib beside it".into()))
 }
 
-fn read(path: &Path) -> Result<cclib::Contents> {
+pub(super) fn read(path: &Path) -> Result<cclib::Contents> {
     if !path.exists() { return Ok(Default::default()) }
     cclib::read(path).map_err(|e| Error::Refused(format!("cannot read {}: {e}", path.display())))
 }
 
-fn write(path: &Path, c: &cclib::Contents) -> Result<()> {
+pub(super) fn write(path: &Path, c: &cclib::Contents) -> Result<()> {
     cclib::write(path, &c.parts, &c.footprints).map_err(|e| Error::Refused(format!("cannot write {}: {e}", path.display())))
 }
 
@@ -255,7 +255,7 @@ pub(super) fn check_link(s: &Session, id: &str, footprint: &pcb::Footprint) -> R
 }
 
 /// Load what was just written to library `path`: `changed` are its parts that differ now.
-fn reload(s: &mut Session, path: &Path, changed: &[Part]) {
+pub(super) fn reload(s: &mut Session, path: &Path, changed: &[Part]) {
     if s.project_lib_path().is_some_and(|own| same_file(&own, path)) {
         for p in changed.iter().filter(|p| s.project_parts.contains(&p.id)).cloned().collect::<Vec<_>>() {
             s.add_project_part(p);
@@ -267,7 +267,7 @@ fn reload(s: &mut Session, path: &Path, changed: &[Part]) {
 }
 
 /// The open parts and footprints that save to library `path`, by place in `editing`.
-fn open_from(s: &Session, path: &Path) -> Vec<usize> {
+pub(super) fn open_from(s: &Session, path: &Path) -> Vec<usize> {
     (0..s.editing.len()).filter(|&i| super::part_fp::save_path(s, &s.editing[i].id).is_some_and(|p| same_file(&p, path))).collect()
 }
 
