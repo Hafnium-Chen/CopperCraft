@@ -105,8 +105,11 @@ fn folder_of(source: &Path) -> &Path {
     source.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."))
 }
 
+/// The files an export writes, each with its name, and what it reports.
+pub type Rendered = (Vec<(String, Vec<u8>)>, Report);
+
 /// [`export`] in memory: each file's path relative to the output folder and its bytes.
-pub fn render(project: &Project, source: &Path) -> Result<(Vec<(String, Vec<u8>)>, Report), Error> {
+pub fn render(project: &Project, source: &Path) -> Result<Rendered, Error> {
     let src_dir = folder_of(source).to_path_buf();
     let mut rel: Vec<PathBuf> = vec![];
     let mut changed_params = None;
