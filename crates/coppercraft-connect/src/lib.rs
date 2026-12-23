@@ -827,6 +827,35 @@ mod tests {
     }
 
     #[test]
+    fn a_shared_pin_wired_differently_on_two_units_is_a_warning() {
+        let mut p = Project::new("t");
+        let mut s = sch::Sheet::default();
+        // Two units of U1; the pin on the right belongs to both.
+        for (unit, y) in [(1, 1000.0), (2, 2000.0)] {
+            place(&mut s, "RES-0603", "U1", (1500.0, y), 0.0); // (1300,y) (1700,y)
+            let item = std::sync::Arc::make_mut(s.items.last_mut().unwrap());
+            let Kind::Component(c) = &mut item.kind else { unreachable!() };
+            (c.part, c.part_count) = (unit, 2);
+            let mut left = c.symbol.pins[0].clone();
+            (left.part, left.number) = (2, "3".into());
+            c.symbol.pins[0].part = 1;
+            c.symbol.pins[1].part = 0;
+            c.symbol.pins.push(left);
+            wire(&mut s, &[(1700.0, y), (1800.0, y)]);
+        }
+        power(&mut s, "VCC", (1800.0, 1000.0));
+        power(&mut s, "VCC", (1800.0, 2000.0));
+        p.sheets.push(s.clone().into());
+        assert_eq!(netlist(&p).warnings, Vec::<String>::new(), "the same net on both units is fine");
+        let item = std::sync::Arc::make_mut(s.items.last_mut().unwrap());
+        let Kind::PowerPort(port) = &mut item.kind else { unreachable!() };
+        port.net = "GND".into();
+        p.sheets = vec![s.into()];
+        let w = netlist(&p).warnings;
+        assert!(w.iter().any(|w| w.starts_with("pin U1.2 ") && w.contains("GND") && w.contains("VCC")), "{w:?}");
+    }
+
+    #[test]
     fn crossing_wires_need_a_junction() {
         let mut p = Project::new("t");
         let mut s = sch::Sheet::default();

@@ -284,3 +284,16 @@ fn run(mut args: Vec<String>) -> Result<(), String> {
         other => Err(format!("unknown command `{other}`\n\n{HELP}")),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_option_with_no_value_is_refused() {
+        for args in [&["do", "x", "--save"][..], &["do", "x", "--save", "--json"], &["do", "x", "--open"]] {
+            let e = run(args.iter().map(|a| a.to_string()).collect()).unwrap_err();
+            assert!(e.contains("needs a value"), "{args:?}: {e}");
+        }
+    }
+}
