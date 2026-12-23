@@ -406,6 +406,8 @@ struct Ctx<'a> {
     owners: usize,
     /// Centre and angle of each pad, by owner: where its thermal spokes point.
     pad_frames: HashMap<usize, (Point, f64)>,
+    /// Owners of pads whose hole is not plated: their layers are not joined.
+    unplated: HashSet<usize>,
     /// [`Board::stripped`] by object, looked up once per via and pad.
     stripped: HashMap<(Id, Option<&'a str>), &'a [Layer]>,
 }
@@ -549,7 +551,7 @@ impl<'a> Ctx<'a> {
 
     /// Every copper primitive of the board, checking sizes against `rules` on the way.
     fn flatten(board: &'a Board, rules: &'a [Rule]) -> Ctx<'a> {
-        let mut cx = Ctx { board, rules, profile_widths: HashMap::new(), infos: vec![], layers: copper_layers(board), objs: vec![], out: vec![], owners: 0, pad_frames: HashMap::new(), stripped: board.stripped.iter().map(|s| ((s.id, s.pad.as_deref()), &s.layers[..])).collect() };
+        let mut cx = Ctx { board, rules, profile_widths: HashMap::new(), infos: vec![], layers: copper_layers(board), objs: vec![], out: vec![], owners: 0, pad_frames: HashMap::new(), unplated: HashSet::new(), stripped: board.stripped.iter().map(|s| ((s.id, s.pad.as_deref()), &s.layers[..])).collect() };
         for item in &board.items {
             cx.item(item, Xf(None), None);
         }
@@ -829,17 +831,39 @@ impl<'a> Ctx<'a> {
         let angle = xf.angle(pad.angle);
         self.pad_frames.insert(owner, (at, angle));
         let net = pad.net.or(item.net);
+        if pad.hole.as_ref().is_some_and(|h| !h.plated) {
+            self.unplated.insert(owner);
+        }
         let positions: Vec<usize> = match pad.layer {
             Layer::MultiLayer => (0..n).collect(),
             l => self.cu_pos(l).into_iter().collect(),
         };
-        for p in positions {
+        // A drill goes through every layer, whether or not the pad has copper there.
+        let slot_len = pad.hole.as_ref().map_or(0, |h| h.slot.map_or(h.diameter, |s| s.max(h.diameter)));
+        for p in 0..n {
+            let has_pad = positions.contains(&p);
+            if !has_pad && pad.hole.is_none() {
+                continue;
+            }
             let (shape, size) = if p + 1 == n && n > 1 { pad.bottom.unwrap_or((pad.shape, pad.size)) } else { (pad.shape, pad.size) };
             let wp = if xf.mirror() { n - 1 - p } else { p };
             let owned = comp.and_then(|c| self.stripped.get(&(c, Some(pad.name.as_str())))).or_else(|| self.stripped.get(&(item.id, None)));
             let barrel = pad.hole.as_ref().filter(|h| h.plated && owned.is_some_and(|l| l.contains(&self.layers[wp])));
-            if let Some(g) = barrel.map(|h| hole_geo(at, angle, h)).or_else(|| pad_geo(at, angle, shape, size)) {
+            if let Some(h) = barrel {
+                self.add(wp, net, hole_geo(at, angle, h), owner, key, true);
+                continue;
+            }
+            // As the Gerber has it: a non-plated pad no bigger than its hole has no copper.
+            let bare = pad.hole.as_ref().is_some_and(|h| !h.plated && size.x <= slot_len && size.y <= h.diameter);
+            if has_pad && !bare && let Some(g) = pad_geo(at, angle, shape, size) {
                 self.add(wp, net, g, owner, key, true);
+            }
+            // Where the pad does not cover the drill, the hole itself is in the way: a plated
+            // one is copper of the pad's net, any other keeps all copper out.
+            if let Some(h) = &pad.hole
+                && (bare || !has_pad || size.x < slot_len || size.y < h.diameter)
+            {
+                self.add(wp, net.filter(|_| h.plated), hole_geo(at, angle, h), owner, key, true);
             }
         }
         if let Some(h) = &pad.hole {
@@ -854,7 +878,7 @@ impl<'a> Ctx<'a> {
         let mut uf = Uf::new(self.objs.len());
         let mut first = HashMap::new();
         for (i, o) in self.objs.iter().enumerate() {
-            if self.infos[o.info].kind == ObjectKind::Polygon {
+            if self.infos[o.info].kind == ObjectKind::Polygon || self.unplated.contains(&o.owner) {
                 continue;
             }
             if let Some(&j) = first.get(&o.owner) {
@@ -864,6 +888,28 @@ impl<'a> Ctx<'a> {
             }
         }
         uf
+    }
+
+    /// One object for each island of each netted pad, pads in order. A non-plated pad has a
+    /// side on each layer: the sides with nothing joined to them are left out when another has,
+    /// and count as one when none has.
+    fn pad_islands(&self, uf: &mut Uf) -> Vec<(usize, usize)> {
+        let mut size: HashMap<usize, usize> = HashMap::new();
+        for i in 0..self.objs.len() {
+            *size.entry(uf.find(i)).or_default() += 1;
+        }
+        let pads: Vec<usize> = (0..self.objs.len()).filter(|&i| self.objs[i].is_pad && self.objs[i].net.is_some()).collect();
+        let mut out = vec![];
+        for sides in pads.chunk_by(|&a, &b| self.objs[a].owner == self.objs[b].owner) {
+            let mut roots: Vec<(usize, usize)> = sides.iter().map(|&i| (uf.find(i), i)).collect();
+            if self.unplated.contains(&self.objs[sides[0]].owner) && roots.iter().any(|(r, _)| size[r] > 1) {
+                roots.retain(|(r, _)| size[r] > 1);
+            } else {
+                roots.truncate(1);
+            }
+            out.extend(roots);
+        }
+        out
     }
 
     /// Clearance, shorts and connectivity, from one sweep over each layer.
@@ -948,9 +994,17 @@ impl<'a> Ctx<'a> {
 
     fn unrouted(&mut self, board: &Board, uf: &mut Uf) {
         let mut islands: HashMap<NetId, Vec<(usize, usize)>> = HashMap::new();
-        for (i, o) in self.objs.iter().enumerate() {
-            let (true, Some(net)) = (o.is_pad, o.net) else { continue };
-            let root = uf.find(i);
+        let pads = self.pad_islands(uf);
+        // The islands each non-plated pad has a side on.
+        let mut split: HashMap<usize, (usize, Vec<usize>)> = HashMap::new();
+        for &(root, i) in &pads {
+            let o = &self.objs[i];
+            if self.unplated.contains(&o.owner) {
+                split.entry(o.owner).or_insert((i, vec![])).1.push(root);
+            }
+        }
+        for (root, i) in pads {
+            let Some(net) = self.objs[i].net else { continue };
             let list = islands.entry(net).or_default();
             if !list.iter().any(|(r, _)| *r == root) {
                 list.push((root, i));
@@ -963,10 +1017,18 @@ impl<'a> Ctx<'a> {
             let (_, head) = list[0];
             let Some(rule) = applicable(self.rules, &RuleKind::UnRoutedNet, &self.infos[self.objs[head].info], None) else { continue };
             let tag = label(rule, "");
-            for &(_, i) in &list[1..] {
+            for &(root, i) in &list[1..] {
                 let o = &self.objs[i];
                 let at = o.geo.bbox.centre();
-                self.out.push(Violation { kind: Kind::Unrouted, message: format!("{tag}: net {name}: {} is not connected to {}", o.key, self.objs[head].key), at, items: vec![self.objs[head].key.clone(), o.key.clone()] });
+                let to = &self.objs[head].key;
+                // A pad with a side on each island is where the net is broken.
+                let through = split.values().filter(|(_, roots)| roots.contains(&list[0].0) && roots.contains(&root)).map(|&(i, _)| i).min();
+                let message = if let Some(p) = through {
+                    format!("{tag}: net {name}: the two sides of {} are not connected (its hole is not plated): join them with a via, or plate the pad", self.objs[p].key)
+                } else {
+                    format!("{tag}: net {name}: {} is not connected to {to}", o.key)
+                };
+                self.out.push(Violation { kind: Kind::Unrouted, message, at, items: vec![self.objs[head].key.clone(), o.key.clone()] });
             }
         }
     }
