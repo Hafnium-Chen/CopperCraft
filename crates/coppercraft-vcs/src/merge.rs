@@ -270,7 +270,10 @@ pub fn merge(base: &str, ours: &str, theirs: &str) -> Merged {
 /// A file each side added on its own is not merged, whatever is preferred: it can hold two
 /// different sheets that only share a file name, and mixing them or dropping one loses work.
 pub fn merge_prefer(base: &str, ours: &str, theirs: &str, prefer: Option<&str>) -> Merged {
-    if base.trim().is_empty() && ours != theirs {
+    if ours == theirs {
+        return Merged { text: ours.to_string(), conflicts: vec![] };
+    }
+    if base.trim().is_empty() {
         return Merged { text: ours.to_string(), conflicts: vec!["both sides added a file of this name with different contents: on one branch rename its file (`git mv`) and the path to it in the .ccprj, commit that, then merge again".into()] };
     }
     match nets::share(base, ours, theirs, prefer) {
