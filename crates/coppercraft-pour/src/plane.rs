@@ -52,11 +52,12 @@ fn first<'a>(rules: &[&'a Rule], scope: Option<&ThermalScope>) -> Option<&'a Rul
 /// A pour on the plane's layer: its outline's area, the outline, its net and its item index.
 pub(crate) type Split = (f64, Polygon, Option<NetId>, usize);
 
-/// The pours on plane layer `layer`, smallest first: Altium splits a plane with polygons on its
-/// layer, and a hole belongs to the net of the smallest one around it.
-pub(crate) fn splits(board: &Board, layer: Layer) -> Vec<Split> {
+/// The pours on the plane at copper position `pos`, smallest first: Altium splits a plane with
+/// polygons on its layer, and a hole belongs to the net of the smallest one around it. A pour can
+/// name the plane itself or its place in the stack (`Copper(2)`).
+pub(crate) fn splits(board: &Board, layers: &Copper, pos: usize) -> Vec<Split> {
     let mut splits: Vec<Split> = board.items.iter().enumerate().filter_map(|(i, it)| match &it.kind {
-        Kind::Pour(q) if q.layer == layer => Some((coppercraft_geom::ring_area(&q.outline).abs(), Polygon::new(q.outline.clone()), q.net.or(it.net), i)),
+        Kind::Pour(q) if layers.pos(q.layer) == Some(pos) => Some((coppercraft_geom::ring_area(&q.outline).abs(), Polygon::new(q.outline.clone()), q.net.or(it.net), i)),
         _ => None,
     }).collect();
     splits.sort_by(|a, b| a.0.total_cmp(&b.0));

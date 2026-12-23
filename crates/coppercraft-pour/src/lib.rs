@@ -580,19 +580,19 @@ fn stamp(board: &Board, idx: usize, fill: &[Polygon], s: &Settings, cu: &[Cu]) -
     }
     // A plane fills from its own rules, hole by hole, and the other pours on it split it: their
     // outlines and nets decide its holes' joins.
-    let plane = matches!(p.layer, Layer::Plane(_));
+    let plane = matches!(layers.0[layer], Layer::Plane(_));
     if plane {
         for kind in [RuleKind::PlaneClearance, RuleKind::PlaneConnect] {
             format!("{:?}", of_kind(&board.rules, &kind)).hash(&mut h);
         }
         for it in &board.items {
-            if let Kind::Pour(q) = &it.kind && q.layer == p.layer {
+            if let Kind::Pour(q) = &it.kind && layers.pos(q.layer) == Some(layer) {
                 q.outline.hash(&mut h);
                 q.net.or(it.net).hash(&mut h);
             }
         }
         // Marks a fill that leaves its smaller splits free; one saved before it did is out of date.
-        let splits = plane::splits(board, p.layer);
+        let splits = plane::splits(board, &layers, layer);
         let on = plane::On { layers: layers.count(), net: p.net.or(item.net), splits: &splits, idx };
         for split in plane::taken(&splits, idx, on.net) {
             split.2.hash(&mut h);
@@ -656,8 +656,8 @@ fn fill_of(board: &Board, idx: usize, layer: usize, s: &Settings, cu: &[Cu]) -> 
         allowed = geo::op(&allowed, &board_area(board, s.edge_clearance, tol), OverlayRule::Intersect);
     }
 
-    if matches!(p.layer, Layer::Plane(_)) {
-        let splits = plane::splits(board, p.layer);
+    if matches!(layers.0[layer], Layer::Plane(_)) {
+        let splits = plane::splits(board, &layers, layer);
         let here: Vec<&Cu> = cu.iter().filter(|c| c.layer == layer && c.item.is_none_or(|i| !later(i))).collect();
         let fill = plane::fill(board, &here, &plane::On { layers: layers.count(), net, splits: &splits, idx }, s, &p.settings, &allowed, tolf);
         return fill.into_iter().filter(|sh| geo::area(sh) > 0.0).map(to_polygon).collect();
