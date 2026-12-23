@@ -1288,7 +1288,6 @@ dependencies = [
  "solidcraft-panel-layout",
  "solidcraft-theme",
  "solidcraft-ui-kit",
- "solidcraft-ui-text",
  "toml 0.8.23",
  "winit",
 ]
@@ -1345,7 +1344,6 @@ dependencies = [
  "coppercraft-connect",
  "coppercraft-engine",
  "coppercraft-mcp",
- "coppercraft-model",
  "serde_json",
  "zip",
 ]
@@ -1455,7 +1453,6 @@ dependencies = [
  "coppercraft-model",
  "coppercraft-parts",
  "coppercraft-pour",
- "serde",
  "serde_json",
  "thiserror 2.0.21",
 ]
@@ -1560,7 +1557,6 @@ name = "coppercraft-render"
 version = "0.1.0"
 dependencies = [
  "coppercraft-connect",
- "coppercraft-geom",
  "coppercraft-gerber",
  "coppercraft-model",
  "flate2",

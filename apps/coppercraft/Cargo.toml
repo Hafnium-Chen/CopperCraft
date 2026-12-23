@@ -14,7 +14,6 @@ eframe = { workspace = true }
 solidcraft-theme = { workspace = true }
 solidcraft-ui-kit = { workspace = true }
 solidcraft-panel-layout = { workspace = true }
-solidcraft-ui-text = { workspace = true }
 coppercraft-keymap = { path = "../../crates/coppercraft-keymap" }
 coppercraft-model = { path = "../../crates/coppercraft-model" }
 coppercraft-connect = { path = "../../crates/coppercraft-connect" }

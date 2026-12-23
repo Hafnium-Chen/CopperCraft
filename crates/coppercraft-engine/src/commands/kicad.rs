@@ -36,7 +36,7 @@ cmd!(EXPORT_KICAD, "export.kicad", "KiCad Project", "Write the project into `dir
             boards.dedup();
             f.warnings.push(format!("panel `{}` is written without the boards on it ({}): order the panel from export.gerbers or outjob.run instead", b.name, boards.join(", ")));
         }
-        f.warnings.extend(super::padvia::full_pads_warning(&s.project));
+        f.warnings.extend(super::padvia::kicad_pads_warning(&s.project));
         let base = |p: &std::path::Path| p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         Ok(json!({
             "dir": dir,
