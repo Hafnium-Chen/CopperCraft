@@ -241,6 +241,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn numbers_of_vertical_pins_100_mil_apart_stay_between_their_own_lines() {
+        for tip in [-300, 300] {
+            let mil = |x: i64, y: i64| Point { x: x * 25_400, y: y * 25_400 };
+            let n = pin_number(mil(100, 0), mil(100, tip));
+            // Turned along the pin, so only its height, not its digits, goes towards the next pin.
+            assert_eq!(n.angle, 90.0);
+            assert!(n.at.x < mil(100, 0).x && n.at.x - PIN_NUMBER_H > mil(0, 0).x, "clear of both lines");
+        }
+    }
+
+    #[test]
     fn pin_numbers_sit_above_or_beside_the_pin() {
         let mil = |x: i64, y: i64| Point { x: x * 25_400, y: y * 25_400 };
         assert_eq!(pin_number(mil(0, 0), mil(200, 0)), PinNumber { at: mil(80, 10), angle: 0.0, anchor: (0.0, 0.0) });
