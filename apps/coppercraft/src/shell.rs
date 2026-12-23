@@ -1062,6 +1062,7 @@ impl Shell {
                     self.sheet_cache.update(key, project, doc.index, committed);
                     view::load_pictures(p.ctx(), &project.images);
                     view::sheet_cached(&p, &xf, &self.sheet_cache, sheet);
+                    sch_snap::draw_guides(&p, &xf, rect, sheet);
                     if let Some((_, ids)) = self.pn.sch_mask.as_ref().filter(|(s, _)| *s == doc.index) {
                         view::sheet_mask(&p, &xf, &self.sheet_cache, sheet, ids);
                     }

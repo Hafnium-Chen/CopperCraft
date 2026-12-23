@@ -1240,7 +1240,8 @@ fn text_frame(v: &mut View, f: &sch::TextFrame) {
         v.fill(&[&ring], if f.note { NOTE_FILL } else { f.style.fill_color.unwrap_or(DRAWING_FILL) }, 255);
     }
     if f.note || f.border {
-        v.polyline(&ring, thin, if f.note { NOTE_LINE } else { f.style.border_color.unwrap_or(DRAWING) }, 255, true);
+        let border = f.style.border_width.map_or(thin, |w| v.len(w.nm()).max(v.px(1.0)));
+        v.polyline(&ring, border, if f.note { NOTE_LINE } else { f.style.border_color.unwrap_or(DRAWING) }, 255, true);
     }
     if f.note {
         v.polyline(&[pt(hi.x - fold, lo.y), pt(hi.x - fold, lo.y + fold), pt(hi.x, lo.y + fold)], thin, NOTE_LINE, 255, false);

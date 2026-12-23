@@ -777,7 +777,7 @@ fn text_frame(p: &egui::Painter, xf: &Xf, f: &sch::TextFrame) {
         p.add(Shape::convex_polygon(ring.clone(), paper, Stroke::NONE));
     }
     if f.note || f.border {
-        p.add(Shape::closed_line(ring, Stroke::new(1.0, ink)));
+        p.add(Shape::closed_line(ring, f.style.border_width.map_or(Stroke::new(1.0, ink), |w| xf.stroke(w.nm(), 1.0, ink))));
     }
     if f.note {
         p.add(Shape::line([pt(hi.x - fold, lo.y), pt(hi.x - fold, lo.y + fold), pt(hi.x, lo.y + fold)].map(|q| xf.p(q)).to_vec(), Stroke::new(1.0, ink)));
