@@ -190,11 +190,30 @@ cmd!(SCH_UPDATE_FROM_PCB, "sch.update_from_pcb", "Update Schematics in Project",
         }
         let first = |c: &pcb::Component| names.get(&c.designator).is_none_or(|d| channels[d][0].id == c.id);
 
-        // 2. Footprints swapped on the board.
+        // 2. Footprints swapped on the board. The sheet names one, and records the library part
+        // it is from: others can have the same name and different pads.
+        let names: std::collections::HashSet<String> = b.components.iter().map(|c| c.footprint.name.to_lowercase()).collect();
+        let library: HashMap<String, Vec<coppercraft_parts::Part>> = super::footprint::by_name(s, |n| names.contains(n)).into_iter().map(|(n, v)| (n, v.into_iter().cloned().collect())).collect();
         for c in b.components.iter().filter(|c| first(c)) {
             let drawn = drawn(&c.designator);
             if let Some(other) = channels.get(&drawn).and_then(|all| all.iter().find(|o| o.footprint.name != c.footprint.name)) {
                 warnings.push(format!("{} has footprint {} on the board but {} has {}: they are channels of one part, {drawn}, so give them the same footprint first", c.designator, c.footprint.name, other.designator, other.footprint.name));
+                continue;
+            }
+            let all: Vec<&pcb::Component> = channels.get(&drawn).cloned().unwrap_or_else(|| vec![c]);
+            let fits = |p: &coppercraft_parts::Part| all.iter().all(|c| !super::libsync::pads_differ(&b, c, p));
+            let Some(sc) = s.project.sch_components().map(|(_, sc)| sc).find(|sc| sc.designator == drawn).cloned() else { continue };
+            let own = s.library.get(&sc.lib_ref).cloned();
+            let named = library.get(&c.footprint.name.to_lowercase()).map_or(&[][..], Vec::as_slice);
+            let from = named.iter().find(|p| own.as_ref().is_some_and(|o| o.id == p.id) && fits(p)).or_else(|| named.iter().rev().find(|p| fits(p)));
+            if sc.footprints.first() == Some(&c.footprint.name) {
+                let Some(land) = super::choosefp::land(s, &sc).filter(|p| !fits(p)).cloned() else { continue };
+                if let Some(from) = from {
+                    edit_sch_parts(s, |sc| sc.designator == drawn, |sc| super::choosefp::record(sc, from, own.as_ref()));
+                    changes.push(change("Change Footprint", drawn, format!("{0} of {1} to {0} of {2}, which has other pads", c.footprint.name, land.id, from.id)));
+                } else if super::footprint::by_pads(&named.iter().collect::<Vec<_>>()).len() > 1 {
+                    warnings.push(format!("{} has footprint {} on the board, but with the pads of no library part (they were edited there, or its channels differ), so the schematic keeps the one of {}: pcb.tools.update_footprint_from_library {{\"board\": {}, \"designators\": [\"{}\"]}} gives the board that one", c.designator, c.footprint.name, land.id, a.board, c.designator));
+                }
                 continue;
             }
             let mut was = None;
@@ -202,6 +221,7 @@ cmd!(SCH_UPDATE_FROM_PCB, "sch.update_from_pcb", "Update Schematics in Project",
                 was = was.take().or(sc.footprints.first().cloned());
                 sc.footprints.retain(|f| *f != c.footprint.name);
                 sc.footprints.insert(0, c.footprint.name.clone());
+                if let Some(from) = from { super::choosefp::record(sc, from, own.as_ref()) }
             });
             if let Some(w) = was {
                 changes.push(change("Change Footprint", drawn, format!("{w} to {}", c.footprint.name)));
