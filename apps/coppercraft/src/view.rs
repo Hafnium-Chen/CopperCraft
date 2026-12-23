@@ -639,7 +639,9 @@ fn sheet_items(
                 p.extend(Shape::dashed_line(&ring, Stroke::new(w, c), dash, dash));
                 if let Some(l) = look::blanket(bl) {
                     p.add(Shape::closed_line(l.triangle.iter().map(|q| xf.p(*q)).collect(), Stroke::new(1.0, c.gamma_multiply(0.8))));
-                    if bl.is_diff_pair() {
+                    if bl.name.is_empty() && bl.tag.is_none() {
+                        // Its directives are objects of their own.
+                    } else if bl.is_diff_pair() {
                         for line in look::diff_pair(l.stem[0], bl.tag.map_or(90.0, |t| t.1)) {
                             p.add(Shape::line(line.iter().map(|q| xf.p(*q)).collect(), Stroke::new(1.5 + glow_px(), c)));
                         }
