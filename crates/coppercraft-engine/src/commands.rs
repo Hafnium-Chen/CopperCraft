@@ -65,6 +65,7 @@ mod planning;
 mod routeclean;
 pub mod libupdate;
 pub mod choosefp;
+mod contribute;
 pub mod needs;
 mod stdlib;
 mod fanout_more;
@@ -234,6 +235,7 @@ pub fn all() -> Vec<&'static Command> {
     v.extend(kicad::all());
     v.extend(library::all());
     v.extend(libs::all());
+    v.extend(contribute::all());
     v.extend(supplier::all());
     v.extend(bom::all());
     v.extend(labels::all());

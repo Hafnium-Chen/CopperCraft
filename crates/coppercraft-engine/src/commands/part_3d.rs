@@ -167,9 +167,13 @@ cmd!(PART_BODY_REMOVE, "part.body.remove", "Remove 3D Body", "Remove a 3D body o
         Ok(out)
     });
 
-/// The folder the library holds an open part's models in: beside the file `part.save` writes.
+/// The folder a part's models are in: beside the listed library file it comes from, or, once it is
+/// the project's own or open with changes, beside the file `part.save` writes.
 pub(super) fn library_dir(s: &Session, id: &str) -> Option<PathBuf> {
-    super::part_fp::save_path(s, id).and_then(|f| f.parent().map(Path::to_path_buf))
+    let changed = s.editing.iter().any(|p| p.id == id && s.library.get(id) != Some(p));
+    let listed = s.pinned.get(id).filter(|_| !changed && !s.part_files.contains_key(id) && !s.project_parts.iter().any(|p| p == id));
+    let file = listed.map(|(_, f)| f.clone()).or_else(|| super::part_fp::save_path(s, id))?;
+    file.parent().map(Path::to_path_buf)
 }
 
 /// Where a part's model file is: `${VAR}` paths expand, relative ones sit beside the library.
@@ -229,7 +233,7 @@ cmd!(PART_MODEL_SET, "part.model.set", "3D Model", "Attach a STEP model to an op
             out["model"] = json!("");
             return Ok(out);
         }
-        let dir = library_dir(s, &a.part);
+        let dir = super::part_fp::save_path(s, &a.part).and_then(|f| f.parent().map(Path::to_path_buf));
         let Some(file) = resolve(dir.as_deref(), path) else {
             return Err(Error::Refused(if path.starts_with("${") { format!("{path} names a folder variable that is not set; set it, or give a path to the file") } else { "save the project first (project.save), so the library folder is known, or give an absolute `path`".into() }));
         };
@@ -326,7 +330,7 @@ fn embed(project: &mut Project, dir: Option<&Path>, path: &str) -> Result<copper
 }
 
 /// A model file's bytes and name.
-fn read_model(dir: Option<&Path>, path: &str) -> Result<(Vec<u8>, String)> {
+pub(super) fn read_model(dir: Option<&Path>, path: &str) -> Result<(Vec<u8>, String)> {
     let file = resolve(dir, path).ok_or_else(|| Error::Refused(if path.starts_with("${") { "its folder variable is not set" } else { "it is relative to the library folder, which is not known here (save the project first)" }.into()))?;
     Ok((check_step(&file)?, file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()))
 }

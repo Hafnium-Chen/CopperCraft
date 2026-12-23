@@ -20,6 +20,7 @@ mod body_clearance;
 mod channels;
 mod choose_footprint;
 mod component_classes;
+mod contribute;
 mod copper_text;
 mod diff_pair;
 mod drawing;
