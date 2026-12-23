@@ -378,12 +378,11 @@ fn text(p: &egui::Painter, xf: &Xf, at: Point, s: &str, size: Coord, anchor: Ali
 
 /// One letter of a TrueType face as triangles, made once: cutting an outline into triangles is the
 /// slow part of drawing text, and a sheet's thousands of labels share a few dozen letters.
-fn letter(c: char, family: &str, bold: bool, italic: bool) -> std::rc::Rc<Tess> {
+fn letter(face: &coppercraft_gerber::ttf::Face, c: char, family: &str, bold: bool, italic: bool) -> std::rc::Rc<Tess> {
     use coppercraft_gerber::ttf;
     thread_local! {
         static LETTERS: std::cell::RefCell<std::collections::HashMap<(&'static str, bool, char), std::rc::Rc<Tess>>> = Default::default();
     }
-    let face = ttf::face(family, bold, italic);
     LETTERS.with(|l| l.borrow_mut().entry((face.ps_name, face.synth_italic, c)).or_insert_with(|| std::rc::Rc::new(Tess::polygons(&ttf::letter(c, family, bold, italic)))).clone())
 }
 
@@ -419,7 +418,8 @@ fn text_in(p: &egui::Painter, xf: &Xf, font: &coppercraft_model::pcb::TextFont, 
         }
         c.entry(key).or_insert_with(|| {
             let mut tess = Tess::default();
-            coppercraft_gerber::ttf::placed_letters(s, family, *bold, *italic, size, angle, an, |c, to| tess.add_moved(&letter(c, family, *bold, *italic), to));
+            let face = coppercraft_gerber::ttf::face(family, *bold, *italic);
+            coppercraft_gerber::ttf::placed_letters(s, family, *bold, *italic, size, angle, an, |c, to| tess.add_moved(&letter(&face, c, family, *bold, *italic), to));
             let bounds = tess.pts.iter().copied().collect();
             std::rc::Rc::new((tess, bounds))
         }).clone()

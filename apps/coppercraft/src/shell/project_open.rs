@@ -262,6 +262,28 @@ mod tests {
     }
 
     #[test]
+    fn esc_keeps_the_open_project_and_a_click_beside_the_popup_does_nothing() {
+        let (ctx, mut shell) = shell();
+        let before = shell.session.project.name.clone();
+        let _go = held(&mut shell, "Unwanted");
+        let screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 800.0)));
+        let mut frame = |shell: &mut Shell, events: Vec<egui::Event>| {
+            ctx.run_ui(egui::RawInput { screen_rect, events, ..Default::default() }, |ui| shell.project_open_frame(ui.ctx())).textures_delta.clear();
+        };
+        let pos = egui::pos2(5.0, 5.0);
+        let press = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        frame(&mut shell, vec![]);
+        frame(&mut shell, vec![egui::Event::PointerMoved(pos), press(true)]);
+        frame(&mut shell, vec![press(false)]);
+        frame(&mut shell, vec![]);
+        assert!(shell.project_open.busy(), "a click beside the popup is not Cancel");
+        let esc = egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() };
+        frame(&mut shell, vec![esc]);
+        assert!(!shell.project_open.busy());
+        assert_eq!(shell.session.project.name, before);
+    }
+
+    #[test]
     fn a_file_that_is_not_there_is_refused_and_the_project_stays() {
         let (ctx, mut shell) = shell();
         let before = shell.session.project.name.clone();
