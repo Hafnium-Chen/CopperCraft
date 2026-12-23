@@ -199,31 +199,226 @@ fn kicad_reads_the_examples_netlists() {
     assert!(wrong.is_empty(), "{wrong}");
 }
 
+/// A sheet symbol at (150, y + 10) whose entries are on its left, 10 mm apart from y down.
+fn symbol(d: &mut Draw, name: &str, sheet: &str, y: f64, entries: &[&str]) {
+    let entries = entries.iter().enumerate().map(|(k, n)| sch::SheetEntry { name: n.to_string(), side: sch::Side::Left, offset: mm(10.0 + 10.0 * k as f64), io: PortIo::Bidirectional, ..Default::default() }).collect();
+    let symbol = sch::SheetSymbol { at: pt(mm(150.0), mm(y + 10.0)), size: pt(mm(30.0), mm(30.0)), name: name.into(), file: format!("{sheet}.SchDoc"), entries, ..Default::default() };
+    d.add(item(d.next(), Kind::SheetSymbol(symbol)));
+}
+
+/// A sheet with R10 on port SIG and R11 on port EN, and a net LOC of its own.
+fn channel(id: u64, name: &str) -> Draw {
+    let mut d = Draw::new(id, name);
+    d.r("R10", 100.0, 100.0).wire(&[(70.0, 100.0), (94.92, 100.0)]).port(60.0, 100.0, "SIG");
+    d.r("R11", 100.0, 80.0).wire(&[(70.0, 80.0), (94.92, 80.0)]).port(60.0, 80.0, "EN");
+    d.wire(&[(105.08, 100.0), (120.0, 100.0)]).label(120.0, 100.0, "LOC").wire(&[(105.08, 80.0), (120.0, 80.0)]).label(120.0, 80.0, "LOC");
+    d
+}
+
+/// One sheet under two sheet symbols: its parts are R10.1 and R10.2.
+fn twice() -> Project {
+    let mut top = Draw::new(1, "Top");
+    top.r("R1", 100.0, 100.0).wire(&[(105.08, 100.0), (150.0, 100.0)]).r("R2", 100.0, 90.0).wire(&[(105.08, 90.0), (150.0, 90.0)]);
+    symbol(&mut top, "Left", "Ch", 100.0, &["SIG", "EN"]);
+    top.r("R3", 100.0, 40.0).wire(&[(105.08, 40.0), (150.0, 40.0)]);
+    symbol(&mut top, "Right", "Ch", 40.0, &["SIG"]);
+    project(vec![top, channel(2, "Ch")])
+}
+
+/// `Repeat(Amp, 1, 3)`: SIG of each channel on its own member of a bus, EN shared by all three.
+fn repeated() -> Project {
+    let mut top = Draw::new(1, "Top");
+    symbol(&mut top, "Repeat(Amp, 1, 3)", "Amp", 100.0, &["Repeat(SIG)", "EN"]);
+    top.wire(&[(130.0, 100.0), (150.0, 100.0)]).label(130.0, 120.0, "SIG[1..3]");
+    top.add(item(top.next(), Kind::Bus { points: vec![pt(mm(130.0), mm(130.0)), pt(mm(130.0), mm(95.0))], style: Default::default() }));
+    top.r("R7", 100.0, 90.0).wire(&[(105.08, 90.0), (150.0, 90.0)]);
+    for (k, name) in ["R1", "R2", "R3"].iter().enumerate() {
+        let y = 60.0 - 10.0 * k as f64;
+        top.r(name, 100.0, y).wire(&[(105.08, y), (120.0, y)]).label(120.0, y, &format!("SIG{}", k + 1));
+    }
+    project(vec![top, channel(2, "Amp")])
+}
+
+/// A sheet repeated inside a sheet that is used twice: R10.1.2 is channel 1 inside channel 2.
+fn nested() -> Project {
+    let mut top = Draw::new(1, "Top");
+    for (k, name) in ["A", "B"].iter().enumerate() {
+        let y = 100.0 - 60.0 * k as f64;
+        top.r(&format!("R{}", k + 1), 100.0, y).wire(&[(105.08, y), (150.0, y)]);
+        symbol(&mut top, name, "Mid", y, &["EN"]);
+    }
+    let mut mid = Draw::new(2, "Mid");
+    mid.port(60.0, 90.0, "EN").wire(&[(70.0, 90.0), (150.0, 90.0)]).r("R5", 100.0, 60.0).wire(&[(94.92, 60.0), (80.0, 60.0), (80.0, 90.0)]);
+    symbol(&mut mid, "Repeat(Amp, 1, 2)", "Amp", 100.0, &["Repeat(SIG)", "EN"]);
+    mid.wire(&[(130.0, 100.0), (150.0, 100.0)]).label(130.0, 120.0, "SIG[1..2]");
+    mid.add(item(mid.next(), Kind::Bus { points: vec![pt(mm(130.0), mm(130.0)), pt(mm(130.0), mm(95.0))], style: Default::default() }));
+    mid.r("R6", 100.0, 120.0).wire(&[(105.08, 120.0), (115.0, 120.0)]).label(115.0, 120.0, "SIG2");
+    project(vec![top, mid, channel(3, "Amp")])
+}
+
 #[test]
-fn what_kicad_cannot_say_is_warned_about() {
-    let mut p = flat();
+fn kicad_reads_repeated_sheets_with_their_channel_names() {
+    let designs = [("twice", twice()), ("repeat", repeated()), ("nested", nested()), ("repeat-global", scoped(repeated(), "Global"))];
+    for (tag, p) in &designs {
+        // The designs are what they are meant to be: every channel has parts of its own.
+        let nl = coppercraft_connect::netlist(p);
+        // In Global scope the port SIG is one net in every channel, which joins the bus members.
+        let joined: &[&str] = if *tag == "repeat-global" { &["net SIG1 also named SIG2, SIG3"] } else { &[] };
+        assert_eq!(nl.warnings, joined, "{tag}");
+        let want = match *tag {
+            "twice" => ("R10.2", "1", "R3"),
+            "nested" => ("R11.2.1", "1", "R2"),
+            _ => ("R10.3", "1", "R3"),
+        };
+        let net = nl.net_of(want.0, want.1).unwrap_or_else(|| panic!("{tag}: no {}", want.0));
+        assert!(nl.get(net).unwrap().pins.iter().any(|x| x.designator == want.2), "{tag}: {net}");
+        let dir = temp_dir(tag);
+        let files = coppercraft_kicad::write_project(p, &dir, "demo").unwrap();
+        std::fs::remove_dir_all(&dir).ok();
+        assert!(files.warnings.is_empty(), "{tag}: {:?}", files.warnings);
+    }
+    let Some(cli) = kicad_cli() else {
+        eprintln!("kicad-cli not found, skipping");
+        return;
+    };
+    let wrong: String = designs.iter().filter_map(|(tag, p)| differences(&cli, p, tag)).collect();
+    assert!(wrong.is_empty(), "{wrong}");
+}
+
+/// The symbols of a written sheet by reference: (dnp, on_board, the references of its instances).
+fn symbols(dir: &Path, file: &str) -> Vec<(String, String, Vec<String>)> {
+    let root = coppercraft_kicad::sexpr::parse(&std::fs::read_to_string(dir.join(file)).unwrap()).unwrap();
+    let word = |n: &coppercraft_kicad::sexpr::Node, k: &str| n.find(k).and_then(|x| x.arg(0)).unwrap_or("").to_string();
+    root.find_all("symbol")
+        .map(|s| {
+            let paths = s.find("instances").and_then(|i| i.find("project")).map(|p| p.find_all("path").map(|x| word(x, "reference")).collect()).unwrap_or_default();
+            (word(s, "dnp"), word(s, "on_board"), paths)
+        })
+        .filter(|s: &(String, String, Vec<String>)| !s.2.iter().any(|r| r.starts_with('#')))
+        .collect()
+}
+
+#[test]
+fn a_repeated_sheet_is_one_file_with_a_reference_for_each_channel() {
+    let dir = temp_dir("refs");
+    let files = coppercraft_kicad::write_project(&repeated(), &dir, "demo").unwrap();
+    assert_eq!(files.schematics.len(), 2, "{:?}", files.schematics);
+    let mut refs: Vec<Vec<String>> = symbols(&dir, "Amp.kicad_sch").into_iter().map(|s| s.2).collect();
+    refs.sort();
+    assert_eq!(refs, [["R10.1", "R10.2", "R10.3"], ["R11.1", "R11.2", "R11.3"]]);
+    // Three sheets on the parent, each with a pin SIG, on pages of their own.
+    let top = std::fs::read_to_string(dir.join("demo.kicad_sch")).unwrap();
+    std::fs::remove_dir_all(&dir).ok();
+    for want in ["\"Amp1\"", "\"Amp2\"", "\"Amp3\"", "(page \"2\")", "(page \"3\")", "(page \"4\")", "(label \"SIG2\"", "(label \"Amp_EN\""] {
+        assert!(top.contains(want), "no {want}");
+    }
+    assert_eq!(top.matches("(pin \"SIG\"").count(), 3);
+    assert!(!top.contains("Repeat("), "KiCad has no Repeat");
+}
+
+#[test]
+fn the_board_part_of_a_channel_points_at_its_own_sheet_instance() {
+    let mut p = repeated();
+    let part = |d: &str| -> coppercraft_model::pcb::Component {
+        serde_json::from_value(json!({"id": 0, "designator": d, "placement": {"at": {"x": 0, "y": 0}, "rotation": 0.0, "mirror": false}, "footprint": {"name": "F", "description": "", "items": []}, "params": [], "unique_id": "", "locked": false})).unwrap()
+    };
+    p.boards.push(coppercraft_model::pcb::Board { components: ["R10.2", "R10.3", "R7"].map(|d| part(d).into()).into(), ..Default::default() }.into());
+    let dir = temp_dir("board");
+    coppercraft_kicad::write_project(&p, &dir, "demo").unwrap();
+    let board = coppercraft_kicad::sexpr::parse(&std::fs::read_to_string(dir.join("demo.kicad_pcb")).unwrap()).unwrap();
+    std::fs::remove_dir_all(&dir).ok();
+    let paths: Vec<&str> = board.find_all("footprint").map(|f| f.find("path").and_then(|x| x.arg(0)).expect("a path")).collect();
+    // /root/sheet symbol of the channel/part for the channels, /root/part for R7.
+    assert_eq!(paths.iter().map(|x| x.matches('/').count()).collect::<Vec<_>>(), [3, 3, 2], "{paths:?}");
+    assert_ne!(paths[0], paths[1]);
+    assert_eq!(paths[0].rsplit_once('/').unwrap().1, paths[1].rsplit_once('/').unwrap().1, "one symbol, two instances");
+}
+
+/// U1 has two units and a pin 8 that belongs to both; only the second unit's is wired.
+fn shared_pin() -> Project {
+    let mut a = Draw::new(1, "A");
+    for unit in [1, 2] {
+        let mut u = resistor("U1", "dual", pt(mm(100.0), mm(120.0 - 40.0 * unit as f64)), "uid-U1");
+        (u.part, u.part_count) = (unit, 2);
+        u.symbol.pins[0].part = 1;
+        u.symbol.pins[1].part = 2;
+        u.symbol.pins.push(pin("8", pt(0, mm(-2.54)), 270.0));
+        a.add(item(a.next(), Kind::Component(u)));
+    }
+    a.r("R1", 130.0, 34.92).wire(&[(100.0, 34.92), (124.92, 34.92)]);
+    a.r("R2", 70.0, 80.0).wire(&[(75.08, 80.0), (94.92, 80.0)]).r("R3", 130.0, 40.0).wire(&[(105.08, 40.0), (124.92, 40.0)]);
+    project(vec![a])
+}
+
+/// R2 and its wire to R3 are under a compile mask; R1 is not fitted in the active variant.
+fn masked_and_not_fitted() -> Project {
+    let mut a = Draw::new(1, "A");
+    a.r("R1", 100.0, 100.0).r("R2", 100.0, 80.0).r("R3", 140.0, 80.0).r("R4", 140.0, 100.0);
+    a.wire(&[(105.08, 100.0), (134.92, 100.0)]).wire(&[(105.08, 80.0), (107.0, 80.0)]).wire(&[(107.0, 80.0), (134.92, 80.0)]).wire(&[(120.0, 80.0), (120.0, 100.0)]);
+    a.add(item(90, Kind::CompileMask { a: pt(mm(90.0), mm(75.0)), b: pt(mm(110.0), mm(85.0)) }));
+    let mut p = project(vec![a]);
     p.variants.push(coppercraft_model::Variant { name: "Lite".into(), active: true, not_fitted: vec!["R1".into()], ..Default::default() }.into());
     coppercraft_connect::variants::load(&mut p);
-    let mut a = Draw::new(1, "A");
-    std::mem::swap(&mut a.0, &mut p.sheets[0]);
-    // R2 is under a compile mask; U1 has a supply pin that belongs to both of its units.
-    a.add(item(90, Kind::CompileMask { a: pt(mm(90.0), mm(75.0)), b: pt(mm(110.0), mm(85.0)) }));
-    let mut unit = resistor("U1", "dual", pt(mm(200.0), mm(100.0)), "uid-U1");
-    unit.part_count = 2;
-    unit.symbol.pins[1].part = 0;
-    unit.symbol.pins[0].part = 1;
-    a.add(item(91, Kind::Component(unit)));
-    // Two symbols of one sheet, and a repeated one.
-    a.child("B", pt(mm(150.0), mm(60.0))).child("B", pt(mm(200.0), mm(60.0))).child("Repeat(C, 1, 4)", pt(mm(250.0), mm(60.0)));
-    p.sheets[0] = a.0.into();
-    let dir = temp_dir("unsaid");
+    p
+}
+
+#[test]
+fn kicad_reads_shared_pins_and_leaves_masked_parts_out() {
+    let (shared, masked) = (shared_pin(), masked_and_not_fitted());
+    let nl = coppercraft_connect::netlist(&shared);
+    assert_eq!(nl.net_of("U1", "8"), nl.net_of("R1", "1"), "{:?}", nl.nets);
+    let nl = coppercraft_connect::netlist(&masked);
+    assert!(nl.net_of("R2", "2").is_none() && nl.net_of("R3", "1") == nl.net_of("R1", "2"), "{:?}", nl.nets);
+    for (tag, p) in [("shared", &shared), ("masked", &masked)] {
+        let dir = temp_dir(tag);
+        let files = coppercraft_kicad::write_project(p, &dir, "demo").unwrap();
+        assert!(files.warnings.is_empty(), "{tag}: {:?}", files.warnings);
+        if tag == "masked" {
+            // Still drawn, but not a part of the board or the bill of materials; R1 is not fitted.
+            let mut marks: Vec<(String, String, String)> = symbols(&dir, "demo.kicad_sch").into_iter().map(|s| (s.2[0].clone(), s.0, s.1)).collect();
+            marks.sort();
+            let want = [("R1", "yes", "yes"), ("R2", "no", "no"), ("R3", "no", "yes"), ("R4", "no", "yes")].map(|(r, dnp, on)| (r.to_string(), dnp.to_string(), on.to_string()));
+            assert_eq!(marks, want);
+        }
+        std::fs::remove_dir_all(&dir).ok();
+    }
+    let Some(cli) = kicad_cli() else {
+        eprintln!("kicad-cli not found, skipping");
+        return;
+    };
+    let wrong: String = [("shared", &shared), ("masked", &masked)].iter().filter_map(|(tag, p)| differences(&cli, p, tag)).collect();
+    assert!(wrong.is_empty(), "{wrong}");
+}
+
+#[test]
+fn a_part_not_fitted_in_only_some_channels_is_warned_about() {
+    let variant = |off: &[&str]| {
+        let mut p = repeated();
+        p.variants.push(coppercraft_model::Variant { name: "Lite".into(), active: true, not_fitted: off.iter().map(|s| s.to_string()).collect(), ..Default::default() }.into());
+        coppercraft_connect::variants::load(&mut p);
+        let dir = temp_dir("fit");
+        let files = coppercraft_kicad::write_project(&p, &dir, "demo").unwrap();
+        let dnp: Vec<String> = symbols(&dir, "Amp.kicad_sch").into_iter().filter(|s| s.0 == "yes").map(|s| s.2[0].clone()).collect();
+        std::fs::remove_dir_all(&dir).ok();
+        (dnp, files.warnings)
+    };
+    // Every channel: the one symbol is Do Not Populate. One channel: KiCad's symbol cannot say it.
+    let (dnp, warnings) = variant(&["R10.1", "R10.2", "R10.3"]);
+    assert!(dnp == ["R10.1"] && warnings.is_empty(), "{dnp:?} {warnings:?}");
+    let (dnp, warnings) = variant(&["R11.2"]);
+    assert!(dnp.is_empty() && warnings.len() == 1 && warnings[0].starts_with("R11.2: not fitted"), "{dnp:?} {warnings:?}");
+}
+
+#[test]
+fn a_sheet_symbol_that_cannot_be_repeated_is_warned_about() {
+    let mut p = repeated();
+    if let Kind::SheetSymbol(s) = &mut p.sheets[0].items[0].kind {
+        s.name = "Repeat(Amp, 3, 1)".into();
+    }
+    let dir = temp_dir("bad");
     let files = coppercraft_kicad::write_project(&p, &dir, "demo").unwrap();
     std::fs::remove_dir_all(&dir).ok();
-    let all = files.warnings.join("\n");
-    for (what, who) in [("not fitted", "R1"), ("compile mask", "R2"), ("every unit", "U1"), ("more than once", "B"), ("Repeat", "Repeat(C, 1, 4)")] {
-        let w = files.warnings.iter().find(|w| w.contains(what)).unwrap_or_else(|| panic!("no warning for {what}: {all}"));
-        assert!(w.contains(who), "{w}");
-    }
+    assert!(files.warnings.iter().any(|w| w.contains("Repeat(Amp, 3, 1)") && w.contains("first channel 3 is after the last 1")), "{:?}", files.warnings);
     let dir = temp_dir("plain");
     let files = coppercraft_kicad::write_project(&flat(), &dir, "demo").unwrap();
     std::fs::remove_dir_all(&dir).ok();
@@ -283,7 +478,8 @@ fn renamed() -> Vec<(&'static str, Project, Vec<&'static str>)> {
     vec![
         ("harness", harness(false), vec!["signal harness", "R1.2 to R3.1", "R2.2 to R4.1"]),
         ("harness-labelled", harness(true), vec![]),
-        ("strict", scoped(powers(), "Strict Hierarchical"), vec!["Strict Hierarchical", "VCC (on A, B)"]),
+        // Power ports that stay on their sheets are written as net labels, which do too.
+        ("strict", scoped(powers(), "Strict Hierarchical"), vec![]),
         ("not-strict", scoped(powers(), "Hierarchical"), vec![]),
         ("same-hier", scoped(same(), "Hierarchical"), vec!["more than one net", "SIG (on A)"]),
         ("same-flat", scoped(same(), "Flat"), vec!["more than one net", "SIG (on A)"]),

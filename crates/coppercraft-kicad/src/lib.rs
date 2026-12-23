@@ -48,6 +48,9 @@ pub struct Files {
     pub fp_lib_table: PathBuf,
     /// The `.kicad_dru` custom rules file, when any rule needed one.
     pub rules: Option<PathBuf>,
+    /// For each board after the first, a project file of its own (KiCad has one board to a
+    /// project, and keeps the net classes there) and its rules file when it needs one.
+    pub board_projects: Vec<PathBuf>,
     /// Design rules with no KiCad equivalent, each with the reason. Not exported.
     pub unmapped_rules: Vec<String>,
     /// The `.kicad_wks` drawing sheet made from the first sheet's template.
@@ -61,6 +64,7 @@ impl Files {
         let mut v: Vec<&Path> = vec![&self.project, &self.symbol_lib, &self.sym_lib_table, &self.fp_lib_table];
         v.extend(self.rules.as_deref());
         v.extend(self.worksheet.as_deref());
+        v.extend(self.board_projects.iter().map(PathBuf::as_path));
         v.extend(self.schematics.iter().map(PathBuf::as_path));
         v.extend(self.boards.iter().map(PathBuf::as_path));
         v.extend(self.footprints.iter().map(PathBuf::as_path));
@@ -85,6 +89,37 @@ fn fp_key(fp: &Footprint) -> String {
         })
         .collect();
     format!("{}|{}|{:?}", fp.name, fp.description, items)
+}
+
+/// The pictures on each sheet, which the schematic export does not write.
+fn pictures_left_out(project: &Project) -> Vec<String> {
+    let count = |sh: &coppercraft_model::sch::Sheet| sh.items.iter().filter(|i| matches!(i.kind, coppercraft_model::sch::Kind::Image(_))).count();
+    project.sheets.iter().map(|sh| (&sh.name, count(sh))).filter(|(_, n)| *n > 0).map(|(name, n)| format!("sheet {name}: {n} picture(s) are left out; place them again in KiCad's schematic editor")).collect()
+}
+
+/// Each board's rules file, and for each board after the first a project of its own to carry its
+/// net classes and rules.
+fn board_rules(project: &Project, dir: &Path, stems: &[String], files: &mut Files) -> Result<(), Error> {
+    let write = |p: &Path, text: &str| std::fs::write(p, text).map_err(|source| Error::Io { path: p.to_path_buf(), source });
+    for (bi, b) in project.boards.iter().enumerate() {
+        let (bstem, d) = (&stems[bi], dru::build(b));
+        let rules = (d.text.lines().count() > 1).then(|| dir.join(format!("{bstem}.kicad_dru")));
+        if let Some(p) = &rules {
+            write(p, &d.text)?;
+        }
+        if bi == 0 {
+            (files.rules, files.unmapped_rules) = (rules, d.unmapped);
+            continue;
+        }
+        let who = if b.name.is_empty() { format!("board {}", bi + 1) } else { format!("board {}", b.name) };
+        files.unmapped_rules.extend(d.unmapped.iter().map(|r| format!("{who}: {r}")));
+        let p = dir.join(format!("{bstem}.kicad_pro"));
+        write(&p, &(serde_json::to_string_pretty(&pro::project_json(project, bi, &format!("{bstem}.kicad_pro")))? + "\n"))?;
+        files.board_projects.push(p);
+        files.board_projects.extend(rules);
+        files.warnings.push(format!("{who} is written as {bstem}.kicad_pcb with a project of its own, {bstem}.kicad_pro, for its net classes and rules (KiCad has one board to a project): open that project to work on it; it has no schematic"));
+    }
+    Ok(())
 }
 
 /// Write `project` into `dir` (created if needed) as `<name>.kicad_pro` and friends.
@@ -123,8 +158,8 @@ pub fn write_project(project: &Project, dir: &Path, name: &str) -> Result<Files,
     // Schematics.
     let plan = sch::plan(project, name);
     let mut symlib = symbols::SymLib::default();
-    let (mut pwr, mut page) = (0u32, 0u32);
-    let mut paths: HashMap<String, String> = HashMap::new();
+    let mut pwr = 0u32;
+    let (mut paths, mut refs): (HashMap<String, String>, HashMap<String, String>) = Default::default();
     let mut outputs: Vec<(String, String)> = vec![];
     {
         let mut ctx = sch::Ctx {
@@ -136,8 +171,8 @@ pub fn write_project(project: &Project, dir: &Path, name: &str) -> Result<Files,
             fp_names: &fp_by_name,
             plan: &plan,
             pwr_count: &mut pwr,
-            page_no: &mut page,
             paths: &mut paths,
+            refs: &mut refs,
         };
         if plan.root_sheet.is_none() {
             outputs.push((plan.root_file.clone(), sch::render_root(&mut ctx).text));
@@ -153,21 +188,23 @@ pub fn write_project(project: &Project, dir: &Path, name: &str) -> Result<Files,
         files.schematics.push(p);
     }
     files.root_sheet = dir.join(&plan.root_file);
-    files.warnings = sch::unwritten(project);
+    files.warnings = sch::unwritten(&plan, project);
     files.warnings.extend(netdiff::warnings(project));
+    files.warnings.extend(pictures_left_out(project));
 
     // Boards.
+    let mut stems = Unique::default();
+    let board_stems: Vec<String> = project.boards.iter().enumerate().map(|(bi, b)| match &b.name {
+        _ if bi == 0 => stems.take(&stem),
+        n if n.is_empty() => stems.take(&format!("{stem}_board{}", bi + 1)),
+        n => stems.take(&format!("{stem}_{}", sanitize(n))),
+    }).collect();
     for (bi, b) in project.boards.iter().enumerate() {
-        let file = if bi == 0 {
-            format!("{stem}.kicad_pcb")
-        } else {
-            let base = if b.name.is_empty() { format!("board{}", bi + 1) } else { sanitize(&b.name) };
-            format!("{stem}_{base}.kicad_pcb")
-        };
+        let file = format!("{}.kicad_pcb", board_stems[bi]);
         let lib_name = |c: &coppercraft_model::pcb::Component| {
             fp_by_key.get(&fp_key(&c.footprint)).cloned().unwrap_or_else(|| sanitize(&c.footprint.name))
         };
-        let fpn = pcb::FpNames { nick: &fp_nick, lib_name: &lib_name, paths: &paths };
+        let fpn = pcb::FpNames { nick: &fp_nick, lib_name: &lib_name, paths: &paths, refs: &refs };
         let p = dir.join(file);
         write(&p, &pcb::board_file(b, bi, &fpn).to_text())?;
         files.boards.push(p);
@@ -180,18 +217,16 @@ pub fn write_project(project: &Project, dir: &Path, name: &str) -> Result<Files,
     files.footprint_lib = pretty;
     files.sym_lib_table = dir.join("sym-lib-table");
     files.fp_lib_table = dir.join("fp-lib-table");
-    write(&files.sym_lib_table, &pro::lib_table("sym_lib_table", &nick, &format!("{stem}.kicad_sym")))?;
-    write(&files.fp_lib_table, &pro::lib_table("fp_lib_table", &fp_nick, &format!("{stem}.pretty")))?;
-
-    if let Some(b) = project.boards.first() {
-        let d = dru::build(b);
-        files.unmapped_rules = d.unmapped;
-        if d.text.lines().count() > 1 {
-            let p = dir.join(format!("{stem}.kicad_dru"));
-            write(&p, &d.text)?;
-            files.rules = Some(p);
+    for (path, kind, nick, lib) in [(&files.sym_lib_table, "sym_lib_table", &nick, format!("{stem}.kicad_sym")), (&files.fp_lib_table, "fp_lib_table", &fp_nick, format!("{stem}.pretty"))] {
+        // A KiCad project already in the folder keeps the libraries its table lists.
+        let (text, lost) = pro::lib_table(kind, nick, &lib, std::fs::read_to_string(path).ok().as_deref());
+        if let Some(lost) = lost {
+            files.warnings.push(format!("{} in the folder {lost} in KiCad (Preferences > Manage Symbol or Footprint Libraries)", path.file_name().unwrap_or_default().to_string_lossy()));
         }
+        write(path, &text)?;
     }
+
+    board_rules(project, dir, &board_stems, &mut files)?;
 
     // The sheet template as KiCad's drawing sheet (one per project: the first sheet's).
     let wks_name = format!("{stem}.kicad_wks");
@@ -206,7 +241,7 @@ pub fn write_project(project: &Project, dir: &Path, name: &str) -> Result<Files,
     }
 
     files.project = dir.join(format!("{stem}.kicad_pro"));
-    let mut json = pro::project_json(project, &format!("{stem}.kicad_pro"));
+    let mut json = pro::project_json(project, 0, &format!("{stem}.kicad_pro"));
     if files.worksheet.is_some() {
         json["schematic"] = serde_json::json!({"page_layout_descr_file": wks_name});
         json["text_variables"] = serde_json::Value::Object(vars);

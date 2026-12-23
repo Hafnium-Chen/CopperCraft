@@ -95,7 +95,7 @@ impl ObjectInfo for Obj<'_> {
     }
 }
 
-cmd!(SCH_SELECT_QUERY, "sch.select.query", "SCH Filter", "Select the schematic objects a query matches, such as IsComponent and Comment = '10k', ObjectKind = 'Net Label', Net = 'GND' or IsWire. Searches schematic `sheet`, or every sheet when it is left out. `select: false` only counts; `add: true` keeps the current selection. Returns the matches with their sheet and id.", edits: false,
+cmd!(SCH_SELECT_QUERY, "sch.select.query", "SCH Filter", "Select the schematic objects a query matches, such as IsComponent and Comment = '10k', ObjectKind = 'Net Label', Net = 'GND' or IsWire. Searches schematic `sheet`, or every sheet when it is left out. `select: false` only counts; `add: true` keeps the current selection. Returns the matches with their sheet and id.", edits: false, effect: Selects,
     example: json!({"sheet": 0, "query": "IsComponent and Comment = '10k'"}),
     run: |s, v| {
         #[derive(Deserialize)]

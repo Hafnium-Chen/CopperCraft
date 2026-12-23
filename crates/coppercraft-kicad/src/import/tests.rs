@@ -391,3 +391,53 @@ fn a_filled_circle_is_a_disc() {
     assert_eq!(discs, [(Layer::TopPaste, mm(1.0)), (Layer::TopSolder, mm(1.2))]);
     assert_eq!(f.items.iter().filter(|i| matches!(i.kind, Kind::Arc { .. })).count(), 1);
 }
+
+/// The footprint's own mask and paste margins reach the pads that set none; what has no
+/// equivalent is said.
+#[test]
+fn footprint_margins_reach_its_pads() {
+    let text = r#"(footprint "MARGINS" (solder_mask_margin 0.1) (solder_paste_margin -0.05) (solder_paste_margin_ratio -0.1) (clearance 0.3)
+      (pad "1" smd rect (at -1 0) (size 1 1) (layers "F.Cu" "F.Mask" "F.Paste"))
+      (pad "2" smd rect (at 1 0) (size 1 1) (layers "F.Cu" "F.Mask" "F.Paste") (solder_mask_margin 0.2) (solder_paste_margin_ratio -0.2)))"#;
+    let p = parse_footprint(text).unwrap();
+    let got: Vec<(Option<i64>, Option<i64>)> = pads(&p.footprint).iter().map(|p| (p.expansion.mask, p.expansion.paste)).collect();
+    assert_eq!(got, [(Some(mm(0.1)), Some(mm(-0.05))), (Some(mm(0.2)), Some(mm(-0.05)))]);
+    for what in ["footprint's paste margin as a ratio (-10%)", "footprint's own clearance (0.3 mm)", "pad 2 has a paste margin as a ratio"] {
+        assert!(p.warnings.iter().any(|w| w.contains(what)), "nothing said about {what}: {:?}", p.warnings);
+    }
+    // A footprint with no margins says nothing and leaves its pads to the board's rules.
+    let p = parse_footprint(r#"(footprint "PLAIN" (pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu" "F.Mask" "F.Paste")))"#).unwrap();
+    assert!(pads(&p.footprint)[0].expansion.is_empty() && p.warnings.is_empty(), "{:?}", p.warnings);
+}
+
+/// Rule areas become keepouts and pour cutouts; the ones that cannot be kept are named.
+#[test]
+fn footprint_rule_areas_become_keepouts_and_cutouts() {
+    let zone = |layers: &str, tracks: &str, vias: &str, pour: &str| {
+        format!(r#"(zone (net 0) (net_name "") {layers} (hatch edge 0.5)
+          (keepout (tracks {tracks}) (vias {vias}) (pads {vias}) (copperpour {pour}) (footprints allowed))
+          (polygon (pts (xy 0 0) (xy 2 0) (xy 2 1) (xy 0 1))))"#)
+    };
+    let text = format!(
+        "(footprint \"AREAS\" {} {} {} {} {} (zone (net 1) (net_name \"GND\") (layer \"F.Cu\") (polygon (pts (xy 0 0) (xy 1 0) (xy 1 1)))))",
+        zone(r#"(layers "*.Cu")"#, "not_allowed", "not_allowed", "not_allowed"),
+        zone(r#"(layer "F.Cu")"#, "allowed", "allowed", "not_allowed"),
+        zone(r#"(layers "F.Cu" "B.Cu")"#, "not_allowed", "allowed", "allowed"),
+        zone(r#"(layer "B.Cu")"#, "not_allowed", "not_allowed", "not_allowed"),
+        zone(r#"(layer "F.Cu")"#, "allowed", "not_allowed", "allowed"),
+    );
+    let p = parse_footprint(&text).unwrap();
+    let areas: Vec<(Layer, RegionKind)> = p.footprint.items.iter().filter_map(|i| match &i.kind {
+        Kind::Region { layer, kind, polygon } => {
+            // KiCad is Y down.
+            assert!(polygon.outline.contains(&pt(mm(2.0), mm(-1.0))), "{:?}", polygon.outline);
+            Some((*layer, *kind))
+        }
+        _ => None,
+    }).collect();
+    assert_eq!(areas, [(Layer::KeepOut, RegionKind::KeepOut), (Layer::Copper(0), RegionKind::Cutout), (Layer::KeepOut, RegionKind::KeepOut)]);
+    for what in ["keeps out tracks was imported as a keepout for all copper", "not on the front copper was dropped", "keeps out only vias, pads or footprints was dropped", "a copper zone in the footprint was dropped"] {
+        assert_eq!(p.warnings.iter().filter(|w| w.contains(what)).count(), 1, "{what}: {:?}", p.warnings);
+    }
+    assert_eq!(p.warnings.len(), 4, "{:?}", p.warnings);
+}

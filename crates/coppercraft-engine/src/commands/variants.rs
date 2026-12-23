@@ -212,7 +212,7 @@ fn new_name(p: &Project, name: &str, except: Option<usize>) -> Result<String> {
     Ok(name.to_string())
 }
 
-cmd!(LIST, "project.variant.list", "Variants", "List the project's variants: each one's name, whether it is the active one, and the designators it does not fit. A variant is one build of the design with some parts left off (DNP, do not populate), such as a cheaper version without a USB port. `components` lists every designator. `entries` are what the variant holds: each names a part itself (`part`, a key that stays the same when the part is renamed), with its `designator` now, the names boards that are behind call it (`boards`) and `dormant` when the part is gone.", edits: false,
+cmd!(LIST, "project.variant.list", "Variants", "List the project's variants: each one's name, whether it is the active one, and the designators it does not fit. A variant is one build of the design with some parts left off (DNP, do not populate), such as a cheaper version without a USB port. `components` lists every designator. `entries` are what the variant holds: each names a part itself (`part`, a key that stays the same when the part is renamed), with its `designator` now, the names boards that are behind call it (`boards`) and `dormant` when the part is gone.", edits: false, effect: Reads,
     example: json!({}),
     run: |s, _v| {
         let p = &s.project;
@@ -454,7 +454,7 @@ cmd!(ALTERNATE, "project.variant.alternate", "Alternate Part", "Fit library part
         Ok(r)
     });
 
-cmd!(CROSS_REFERENCE, "reports.component_cross_reference", "Component Cross Reference", "A table of every component in the schematic: designator, value, footprint, the sheet it is on, its library part, whether it is on a board yet and whether the active variant fits it, as `columns` and `rows` sorted by sheet then designator.", edits: false,
+cmd!(CROSS_REFERENCE, "reports.component_cross_reference", "Component Cross Reference", "A table of every component in the schematic: designator, value, footprint, the sheet it is on, its library part, whether it is on a board yet and whether the active variant fits it, as `columns` and `rows` sorted by sheet then designator.", edits: false, effect: Reads,
     example: json!({}),
     run: |s, _v| {
         let p = &s.project;
@@ -486,7 +486,7 @@ cmd!(CROSS_REFERENCE, "reports.component_cross_reference", "Component Cross Refe
         Ok(json!({"columns": ["Designator", "Value", "Footprint", "Sheet", "Library Part", "On Board", "Fitted"], "rows": rows, "variant": p.active_variant().map(|v| v.name.clone())}))
     });
 
-cmd!(HIERARCHY, "reports.report_project_hierarchy", "Report Project Hierarchy", "The sheet tree: top sheets (no sheet symbol stands for them) with the sheets their sheet symbols stand for under them, as `tree` (each node has `sheet`, `name`, `symbol` and `children`) and as indented `text`. A sheet nothing reaches is listed at the top level.", edits: false,
+cmd!(HIERARCHY, "reports.report_project_hierarchy", "Report Project Hierarchy", "The sheet tree: top sheets (no sheet symbol stands for them) with the sheets their sheet symbols stand for under them, as `tree` (each node has `sheet`, `name`, `symbol` and `children`) and as indented `text`. A sheet nothing reaches is listed at the top level.", edits: false, effect: Reads,
     example: json!({}),
     run: |s, _v| {
         let p = &s.project;
@@ -512,7 +512,7 @@ cmd!(HIERARCHY, "reports.report_project_hierarchy", "Report Project Hierarchy", 
         Ok(json!({"tree": tree, "text": text, "sheets": p.sheets.len()}))
     });
 
-cmd!(MEASURE, "reports.measure_distance", "Measure Distance", "The distance from point `a` to point `b` (on a board or a sheet): straight line, X and Y, each in mm and mil. It changes nothing.", edits: false,
+cmd!(MEASURE, "reports.measure_distance", "Measure Distance", "The distance from point `a` to point `b` (on a board or a sheet): straight line, X and Y, each in mm and mil. It changes nothing.", edits: false, effect: Reads,
     example: json!({"a": [0, 0], "b": ["3mm", "4mm"]}),
     run: |_s, v| {
         #[derive(Deserialize)]
@@ -527,7 +527,7 @@ cmd!(MEASURE, "reports.measure_distance", "Measure Distance", "The distance from
     });
 
 
-cmd!(EXPORT_CSV, "reports.export_csv", "Export Report to CSV", "Write a report table to a CSV file that a spreadsheet opens: `report` is \"bill_of_materials\" (the default), \"pick_place\" or \"component_cross_reference\". The other params go to that report, so the BOM follows the active variant unless `variant` names another (\"\" for the base design). A relative `path` is taken from the project's folder (or the working folder when unsaved). Returns the path and the row count.", edits: false,
+cmd!(EXPORT_CSV, "reports.export_csv", "Export Report to CSV", "Write a report table to a CSV file that a spreadsheet opens: `report` is \"bill_of_materials\" (the default), \"pick_place\" or \"component_cross_reference\". The other params go to that report, so the BOM follows the active variant unless `variant` names another (\"\" for the base design). A relative `path` is taken from the project's folder (or the working folder when unsaved). Returns the path and the row count.", edits: false, effect: Files,
     example: json!({"report": "bill_of_materials", "path": "bom.csv", "board": 0}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -560,7 +560,7 @@ cmd!(EXPORT_CSV, "reports.export_csv", "Export Report to CSV", "Write a report t
         Ok(json!({"path": path, "rows": rows.len(), "variant": t["variant"]}))
     });
 
-cmd!(OUTJOB_VARIANT, "outjob.set_variant", "Output Variant", "Choose the variant an Output Job builds, as the Variant choice in the Output Job editor. With `output` (\"Container/Output\" or a unique output name) only that output builds it, for example a BOM per variant; without, the whole job does. An empty `variant` goes back to the job's variant (for an output) or the active one (for the job).", edits: false,
+cmd!(OUTJOB_VARIANT, "outjob.set_variant", "Output Variant", "Choose the variant an Output Job builds, as the Variant choice in the Output Job editor. With `output` (\"Container/Output\" or a unique output name) only that output builds it, for example a BOM per variant; without, the whole job does. An empty `variant` goes back to the job's variant (for an output) or the active one (for the job).", edits: false, effect: Files,
     example: json!({"job": "JLCPCB.ccoutjob", "output": "Assembly/BOM", "variant": "Lite"}),
     run: |s, v| {
         #[derive(Deserialize)]

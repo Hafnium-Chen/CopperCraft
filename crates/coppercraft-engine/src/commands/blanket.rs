@@ -101,13 +101,9 @@ pub fn nets_in(project: &Project, netlist: &coppercraft_connect::Netlist, sheet:
     out
 }
 
-/// True when `at` lies on the outline of a blanket on `sheet` (a Parameter Set there belongs to it).
+/// True when a Parameter Set at `at` belongs to a blanket on `sheet` (its tip is on the outline, or a hair off it).
 pub(super) fn on_blanket_edge(project: &Project, sheet: usize, at: Point) -> bool {
-    let Some(sh) = project.sheets.get(sheet) else { return false };
-    sh.items.iter().any(|i| match &i.kind {
-        sch::Kind::Blanket(bl) => on_edge(bl, at),
-        _ => false,
-    })
+    project.sheets.get(sheet).is_some_and(|sh| coppercraft_connect::directives::sets_a_blanket(sh, at))
 }
 
 pub(super) fn on_edge(blanket: &sch::Blanket, at: Point) -> bool {
@@ -151,7 +147,7 @@ pub fn plan_blankets(project: &Project, netlist: &coppercraft_connect::Netlist) 
             let enabled = |value: &str| matches!(value.trim().to_ascii_lowercase().as_str(), "true" | "yes" | "1");
             for other in &sheet.items {
                 if let sch::Kind::ParameterSet(ps) = &other.kind
-                    && on_edge(bl, ps.at)
+                    && coppercraft_connect::directives::sets_blanket(sheet, bl, ps.at)
                 {
                     edge_pairs |= asks(&ps.params) || coppercraft_model::param(&ps.params, "DifferentialPairs").is_some_and(enabled);
                     all.extend(ps.params.iter().filter(|q| !bl.params.iter().any(|b| b.name.eq_ignore_ascii_case(&q.name))).cloned());

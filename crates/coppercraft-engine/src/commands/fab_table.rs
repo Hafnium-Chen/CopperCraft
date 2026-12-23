@@ -97,7 +97,7 @@ fn kind_name(k: TableKind) -> &'static str {
     }
 }
 
-cmd!(PCB_TABLE_LIST, "pcb.table.list", "List Tables", "List the drill and layer stack tables on a board: each one's `id`, `kind`, `layer`, top left corner `at` and the `rows` it shows now.", edits: false,
+cmd!(PCB_TABLE_LIST, "pcb.table.list", "List Tables", "List the drill and layer stack tables on a board: each one's `id`, `kind`, `layer`, top left corner `at` and the `rows` it shows now.", edits: false, effect: Reads,
     example: json!({"board": 0}),
     run: |s, v| {
         #[derive(Deserialize)]

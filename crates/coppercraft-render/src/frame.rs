@@ -11,6 +11,10 @@ use coppercraft_model::geom::{Coord, Point, Rect, pt};
 /// font and with the logo picture); otherwise text is drawn in the stroke font, shrunk to fit its
 /// cell, and the logo slot shows the company name.
 pub fn draw_frame(v: &mut View, project: &Project, sheet: usize, native_text: bool) {
+    // A sheet with its own Sheet Color has its paper painted first; the usual paper is the page.
+    if let Some((s, rgb)) = project.sheets.get(sheet).and_then(|s| Some((s, s.frame.sheet_color?))) {
+        draw_prims(v, &[Prim::Rect { min: Point::ZERO, max: s.size, width: 0, rgb, fill: Some(rgb) }], native_text);
+    }
     draw_prims(v, &frame::draw(project, sheet), native_text);
 }
 

@@ -100,11 +100,12 @@ fn net(n: Option<u16>) -> Option<NetId> {
     n.map(|n| NetId(u32::from(n)))
 }
 
-fn shape(code: u8, raw: &[u8]) -> PadShape {
+/// The shape on `slot` of the per-layer block: 0 top, 1 the first inner layer.
+fn shape(code: u8, raw: &[u8], slot: usize) -> PadShape {
     // Altium 18+ keeps round-rect pads as round in the main record with an alternative shape
     // and corner radius (percent) in the size-and-shape block.
-    if raw.len() >= 596 && raw[532] == 9 {
-        return PadShape::RoundRect(raw[564]);
+    if raw.len() >= 596 && raw[532 + slot] == 9 {
+        return PadShape::RoundRect(raw[564 + slot]);
     }
     match code {
         2 => PadShape::Rect,
@@ -121,8 +122,11 @@ fn pad(cx: &Ctx, a: &ap::Pad) -> Pad {
     // A slot along the pad's Y: the pad turned a quarter, its sizes swapped, has it along X.
     let turned = a.slot_along_y();
     let size = |x: i32, y: i32| if turned { p(y, x) } else { p(x, y) };
-    let top = (shape(a.top_shape(), raw), size(a.top_size_x(), a.top_size_y()));
-    let bot = (shape(a.bottom_shape(), &[]), size(a.bottom_size_x(), a.bottom_size_y()));
+    let top = (shape(a.top_shape(), raw, 0), size(a.top_size_x(), a.top_size_y()));
+    let bot = (shape(a.bottom_shape(), &[], 0), size(a.bottom_size_x(), a.bottom_size_y()));
+    // The inner layers' own size counts only in a top, middle, bottom stack; elsewhere it is stale.
+    let mid = (shape(a.mid_shape(), raw, 1), size(a.mid_size_x(), a.mid_size_y()));
+    let own_mid = a.stack_mode() == 1 && mid.1.x > 0 && mid.1.y > 0 && mid != top;
     let layer = cx.layer(a.layer());
     let i32_at = |o: usize| main.get(o..o + 4).map(|b| i32::from_le_bytes([b[0], b[1], b[2], b[3]]));
     // Expansion modes (offsets 101, 102): 2 is a manual value (paste at 86, mask at 90).
@@ -139,7 +143,8 @@ fn pad(cx: &Ctx, a: &ap::Pad) -> Pad {
         layer,
         shape: top.0,
         size: top.1,
-        bottom: (layer == Layer::MultiLayer && bot != (shape(a.top_shape(), &[]), top.1)).then_some(bot),
+        bottom: (layer == Layer::MultiLayer && bot != (shape(a.top_shape(), &[], 0), top.1)).then_some(bot),
+        mid: (layer == Layer::MultiLayer && own_mid).then_some(mid),
         expansion: Expansion { mask: manual(102, 90), paste: manual(101, 86) },
         hole,
         net: net(a.net()),
@@ -206,8 +211,15 @@ fn region_polygon(r: &ap::Region) -> Polygon {
 }
 
 /// The import revision boards are stamped with: 2 reads the whole stack (mask, plies, types), and
-/// rules and stack are written back; 3 reads a slot along its pad's Y as the pad turned a quarter.
-pub(crate) const BOARD_REV: u32 = 3;
+/// rules and stack are written back; 3 reads a slot along its pad's Y as the pad turned a quarter;
+/// 4 reads component classes; 5 reads a pad's own size on the inner layers.
+pub(crate) const BOARD_REV: u32 = 5;
+/// The [`BOARD_REV`] from which a pad's own size on the inner layers is read.
+pub(crate) const MID_REV: u32 = 5;
+/// The [`BOARD_REV`] from which component classes are read.
+pub(crate) const CLASS_REV: u32 = 4;
+/// The [`BOARD_REV`] from which slotted holes that run across their pads are read turned.
+pub(crate) const SLOT_REV: u32 = 3;
 /// The first revision that read the whole stack.
 pub(crate) const STACK_REV: u32 = 2;
 
@@ -389,11 +401,13 @@ pub fn board(project: &mut Project, d: &PcbDoc, file: &str, warnings: &mut Vec<S
         warnings.push(format!("{file}: the board has no outline"));
     }
     b.nets = d.nets().iter().map(|n| Net { name: n.get("NAME").unwrap_or_default() }).collect();
-    for c in d.classes() {
-        // Superclasses (All Nets) are Altium's own, not a class of the design.
-        if c.get_i64("KIND") == Some(0) && c.get_bool("SUPERCLASS") != Some(true) {
-            let nets = c.pairs().into_iter().filter(|(k, _)| k.strip_prefix('M').is_some_and(|r| !r.is_empty() && r.bytes().all(|c| c.is_ascii_digit()))).map(|(_, v)| v).collect();
-            b.classes.push(NetClass { name: c.get("NAME").unwrap_or_default(), nets });
+    for c in d.classes().iter().filter(|c| c.get_bool("SUPERCLASS") != Some(true)) {
+        // Superclasses (All Nets, All Components) are Altium's own, not classes of the design.
+        let members = || c.pairs().into_iter().filter(|(k, _)| k.strip_prefix('M').is_some_and(|r| !r.is_empty() && r.bytes().all(|c| c.is_ascii_digit()))).map(|(k, v)| c.get(&k).unwrap_or(v)).collect();
+        match c.get_i64("KIND") {
+            Some(0) => b.classes.push(NetClass { name: c.get("NAME").unwrap_or_default(), nets: members() }),
+            Some(1) => b.component_classes.push(ComponentClass { name: c.get("NAME").unwrap_or_default(), components: members() }),
+            _ => {}
         }
     }
     b.pairs = d
@@ -496,11 +510,8 @@ pub fn board(project: &mut Project, d: &PcbDoc, file: &str, warnings: &mut Vec<S
             pd.angle = frames[c].angle(pd.angle);
             pd.layer = side(comp, pd.layer);
             // Altium's top and bottom stacks are board sides; the model's are footprint sides.
-            if frames[c].pl.mirror
-                && let Some((shape, size)) = &mut pd.bottom
-            {
-                std::mem::swap(&mut pd.shape, shape);
-                std::mem::swap(&mut pd.size, size);
+            if frames[c].pl.mirror {
+                pd.swap_sides();
             }
         }
         let netid = pd.net;
@@ -605,10 +616,11 @@ pub fn board(project: &mut Project, d: &PcbDoc, file: &str, warnings: &mut Vec<S
             net: netid,
             order: pr.get_i64("POURINDEX").and_then(|v| u32::try_from(v).ok()).unwrap_or(i as u32),
             remove_islands: pr.get_bool("REMOVEDEAD").unwrap_or(true),
-            settings: Default::default(),
+            settings: pour_settings(pr),
             fill: if shelved { Default::default() } else { fill.into() },
             poured: 0,
         };
+        warnings.extend(pour_not_kept(pr).map(|w| format!("{file}: polygon {} {w}", pour.name)));
         put(&mut b, project, None, "Polygons6", i, netid, Kind::Pour(pour));
         if shelved && let Some(it) = b.items.pop() {
             b.shelved.push(it);
@@ -802,6 +814,33 @@ fn add_plane(b: &mut Board, project: &mut Project, file: &str, layer: Layer, nam
     pid
 }
 
+/// A polygon's own pour settings. Its neck width is the pour's minimum width: copper narrower
+/// than it is removed, and with necks kept nothing is.
+fn pour_settings(pr: &PropRecord) -> PourSettings {
+    let min_width = match pr.get_bool("REMOVENECKS") {
+        Some(false) => Some(0),
+        _ => len(pr.get("NECKWIDTHTHRESHOLD")).filter(|w| *w >= 0),
+    };
+    PourSettings { min_width, ..Default::default() }
+}
+
+/// What a polygon is set to do that a repour here does differently, so its stored copper is
+/// right only until then: a hatched or outline-only fill, and not pouring over its own net.
+fn pour_not_kept(pr: &PropRecord) -> impl Iterator<Item = String> {
+    let hatch = pr.get("HATCHSTYLE").filter(|h| !h.eq_ignore_ascii_case("Solid")).map(|h| {
+        let how = if h.eq_ignore_ascii_case("None") { "outline only, with no fill".to_string() } else { format!("hatched ({h})") };
+        format!("is {how} in Altium, which is not imported: its copper came in as separate tracks and arcs, and repouring it here (pcb.pour.repour) fills it solid, so leave it as imported or check the copper after a repour")
+    });
+    // POUROVERSTYLE: 0 pours over nothing of its net, 1 over everything, 2 over polygons only.
+    // Older files have only POUROVER (TRUE is 1).
+    let style = pr.get_i64("POUROVERSTYLE").or_else(|| pr.get_bool("POUROVER").map(i64::from));
+    let over = style.filter(|s| *s != 1).map(|s| {
+        let what = if s == 2 { "only polygons of its own net, not tracks or pads" } else { "nothing of its own net" };
+        format!("pours over {what} in Altium, which is not imported: a repour here (pcb.pour.repour) joins everything on its net, so the copper around same-net tracks changes; check it after a repour")
+    });
+    hatch.into_iter().chain(over)
+}
+
 /// An Altium plane keeps every neck of copper between its anti-pads, so its pour has no minimum
 /// width, on import and on every repour (the pass was also most of a large board's import time).
 /// Polygon pours keep the minimum width from their rules.
@@ -843,7 +882,7 @@ mod tests {
         b.nets = vec![Net { name: "GND".into() }, Net { name: "SIG".into() }];
         let mut project = Project::default();
         for (at, n) in [(pt(mm(5.0), mm(5.0)), 0), (pt(mm(15.0), mm(15.0)), 1)] {
-            let pad = Pad { name: "1".into(), at, angle: 0.0, layer: Layer::MultiLayer, shape: PadShape::Round, size: pt(mm(1.6), mm(1.6)), bottom: None, expansion: Default::default(), hole: Some(Hole { diameter: mm(0.8), slot: None, plated: true }), net: Some(NetId(n)) };
+            let pad = Pad { name: "1".into(), at, angle: 0.0, layer: Layer::MultiLayer, shape: PadShape::Round, size: pt(mm(1.6), mm(1.6)), bottom: None, mid: None, expansion: Default::default(), hole: Some(Hole { diameter: mm(0.8), slot: None, plated: true }), net: Some(NetId(n)) };
             b.items.push(Item { id: id(&mut project), origin: None, net: Some(NetId(n)), kind: Kind::Pad(pad) }.into());
         }
         // A split line across the plane at y = 10mm.
@@ -886,7 +925,7 @@ mod tests {
             // Two SIG pads whose 0.2 mm clearances leave an 0.08 mm neck of plane between them (the
             // hole is the pad's size, so the anti-pad is the same whether it follows the pad or the hole).
             for y in [mm(8.0), mm(8.0) + mm(2.08)] {
-                let pad = Pad { name: "1".into(), at: pt(mm(10.0), y), angle: 0.0, layer: Layer::MultiLayer, shape: PadShape::Round, size: pt(mm(1.6), mm(1.6)), bottom: None, expansion: Default::default(), hole: Some(Hole { diameter: mm(1.6), slot: None, plated: true }), net: Some(NetId(1)) };
+                let pad = Pad { name: "1".into(), at: pt(mm(10.0), y), angle: 0.0, layer: Layer::MultiLayer, shape: PadShape::Round, size: pt(mm(1.6), mm(1.6)), bottom: None, mid: None, expansion: Default::default(), hole: Some(Hole { diameter: mm(1.6), slot: None, plated: true }), net: Some(NetId(1)) };
                 b.items.push(Item { id: id(&mut project), origin: None, net: Some(NetId(1)), kind: Kind::Pad(pad) }.into());
             }
             let settings = PourSettings { clearance: Some(mm(0.2)), edge_clearance: Some(mm(0.5)), min_width, ..Default::default() };
@@ -962,5 +1001,34 @@ mod font_tests {
         assert_eq!(super::font_of(Some(("Inter".into(), false, false))), tt("Inter", false, false));
         assert_eq!(super::font_of(Some(("Courier New".into(), false, true))), tt("JetBrains Mono", false, true));
         assert_eq!(super::font_of(Some(("Consolas".into(), false, false))), tt("JetBrains Mono", false, false));
+    }
+
+    /// A polygon's neck width is its pour's minimum width, so a repour removes what Altium did.
+    #[test]
+    fn a_polygons_neck_width_is_its_minimum_width() {
+        let width = |pairs: &[(&str, &str)]| super::pour_settings(&super::PropRecord::from_pairs(pairs)).min_width;
+        assert_eq!(width(&[("REMOVENECKS", "TRUE"), ("NECKWIDTHTHRESHOLD", "5mil")]), Some(127_000));
+        assert_eq!(width(&[("NECKWIDTHTHRESHOLD", "3.937mil")]).map(|w| (w as f64 / 100.0).round()), Some(1000.0));
+        assert_eq!(width(&[("REMOVENECKS", "FALSE"), ("NECKWIDTHTHRESHOLD", "5mil")]), Some(0), "necks are kept");
+        assert_eq!(width(&[]), None, "nothing said: the board's rules decide");
+    }
+
+    /// Hatching and the pour-over mode are not imported, and each is said by name with what a
+    /// repour will do. A solid polygon that pours over its net has nothing to say.
+    #[test]
+    fn hatching_and_pour_over_modes_are_warned_about() {
+        let said = |pairs: &[(&str, &str)]| super::pour_not_kept(&super::PropRecord::from_pairs(pairs)).collect::<Vec<_>>();
+        assert!(said(&[("HATCHSTYLE", "Solid"), ("POUROVER", "TRUE"), ("POUROVERSTYLE", "1")]).is_empty());
+        assert!(said(&[("HATCHSTYLE", "Solid"), ("POUROVER", "TRUE")]).is_empty(), "older files have no style");
+        assert!(said(&[]).is_empty());
+        let w = said(&[("HATCHSTYLE", "45Degree"), ("POUROVERSTYLE", "1")]);
+        assert!(w.len() == 1 && w[0].contains("hatched (45Degree)") && w[0].contains("fills it solid"), "{w:?}");
+        let w = said(&[("HATCHSTYLE", "None")]);
+        assert!(w.len() == 1 && w[0].contains("outline only"), "{w:?}");
+        let w = said(&[("HATCHSTYLE", "Solid"), ("POUROVER", "FALSE"), ("POUROVERSTYLE", "2")]);
+        assert!(w.len() == 1 && w[0].contains("only polygons of its own net") && w[0].contains("repour"), "{w:?}");
+        let w = said(&[("POUROVER", "FALSE")]);
+        assert!(w.len() == 1 && w[0].contains("nothing of its own net"), "{w:?}");
+        assert_eq!(said(&[("HATCHSTYLE", "90Degree"), ("POUROVERSTYLE", "0")]).len(), 2);
     }
 }

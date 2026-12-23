@@ -148,6 +148,7 @@ impl Repo {
         if self.repo.git_dir().join("MERGE_HEAD").exists() {
             return Err(msg("a git merge is already in progress in this repository; finish it (`git commit`) or drop it (`git merge --abort`) before pulling"));
         }
+        self.install_driver_here()?;
         self.git("pull (fetch)", &["fetch", REMOTE])?;
         let theirs = format!("refs/remotes/{REMOTE}/{branch}");
         let up_to_date = |fast_forward| Pulled { remote: REMOTE.into(), branch: branch.clone(), up_to_date: true, fast_forward, revisions: 0, files: vec![], conflicts: vec![] };

@@ -7,14 +7,17 @@ use std::process::ExitCode;
 
 const HELP: &str = "coppercraft-cli <command>
 
-  run <script.json> [--open <project>] [--save <project>] [--timing]
-        run a command script (a JSON array of {command, params}); --timing prints the time
-        to open, to run each step and to save to stderr
-  do <command> [params-json] [--open <project>] [--save <project>]
+  run <script.json> [--open <project>] [--save <project>] [--overwrite] [--strict] [--timing]
+        run a command script (a JSON array of {command, params}). After `N steps ok` comes one
+        line for each sch.erc, pcb.drc or design.check step that found errors or warnings.
+        --strict exits 1 when such a step found errors or design.check is not ready (the
+        project is still saved); --timing prints the time to open, to run each step and to
+        save to stderr
+  do <command> [params-json] [--open <project>] [--save <project>] [--overwrite]
         run one command
   commands [--json]          list every command (with example params as JSON)
   netlist <project>          the schematic's nets
-  convert <x.PrjPcb|x.SchDoc|x.PcbDoc> <out-dir>
+  convert <x.PrjPcb|x.SchDoc|x.PcbDoc> <out-dir> [--overwrite]
         import an Altium design and write it as a .ccprj project in <out-dir>
   lib import-kicad <symbols.kicad_sym> <footprints.pretty>... [--out <library.cclib>] [--only <name>]... [--footprint <name>]
         convert a KiCad symbol library and its footprint folders into one unverified .cclib file
@@ -37,7 +40,8 @@ const HELP: &str = "coppercraft-cli <command>
         each command land and can undo it there (--port picks the window, default the last one)
 
 A <project> is a .ccprj (its .ccsch/.ccpcb documents sit beside it); --save also takes a
-folder. --open also reads a lone .ccsch/.ccpcb.
+folder. --open also reads a lone .ccsch/.ccpcb. --save and convert replace an existing
+project that was not the one opened only with --overwrite.
 ";
 
 fn main() -> ExitCode {
@@ -80,10 +84,10 @@ fn timing(what: &str, since: std::time::Instant) {
     }
 }
 
-fn finish(s: &mut Session, save: Option<String>) -> Result<(), String> {
+fn finish(s: &mut Session, save: Option<String>, overwrite: bool) -> Result<(), String> {
     if let Some(p) = save {
         let t = std::time::Instant::now();
-        let out = s.run("project.save", json!({"path": p})).map_err(|e| e.to_string())?;
+        let out = s.run("project.save", json!({"path": p, "overwrite": overwrite})).map_err(|e| format!("{e}{}", if overwrite { "" } else { " (--overwrite from the command line)" }))?;
         timing("save", t);
         eprintln!("saved {}", out["path"].as_str().unwrap_or(&p));
     }
@@ -93,9 +97,11 @@ fn finish(s: &mut Session, save: Option<String>) -> Result<(), String> {
 fn run(mut args: Vec<String>) -> Result<(), String> {
     let open = flag(&mut args, "--open")?;
     let save = flag(&mut args, "--save")?;
+    let overwrite = args.iter().any(|a| a == "--overwrite");
     let json_out = args.iter().any(|a| a == "--json");
     TIMING.store(args.iter().any(|a| a == "--timing"), std::sync::atomic::Ordering::Relaxed);
-    args.retain(|a| a != "--json" && a != "--timing");
+    let strict = args.iter().any(|a| a == "--strict");
+    args.retain(|a| a != "--json" && a != "--timing" && a != "--strict" && a != "--overwrite");
     let Some(cmd) = args.first().cloned() else {
         print!("{HELP}");
         return Ok(());
@@ -119,10 +125,19 @@ fn run(mut args: Vec<String>) -> Result<(), String> {
                 s.run_script(&script).map_err(|e| e.to_string())?
             };
             eprintln!("{} steps ok", out.len());
+            let checks = coppercraft_engine::script_checks(&script, &out);
+            for c in &checks {
+                eprintln!("{}", coppercraft_engine::check_line(c));
+            }
             if json_out {
                 println!("{}", serde_json::to_string_pretty(&out).unwrap());
             }
-            finish(&mut s, save)
+            finish(&mut s, save, overwrite)?;
+            let failed: Vec<String> = checks.iter().filter(|c| coppercraft_engine::check_fails(c)).map(|c| format!("step {} ({})", c["step"], c["command"].as_str().unwrap_or_default())).collect();
+            if strict && !failed.is_empty() {
+                return Err(format!("--strict: {} found errors; fix what the step reports (run it with `do` for the list), or leave --strict out", failed.join(", ")));
+            }
+            Ok(())
         }
         "do" => {
             let id = args.get(1).ok_or("do needs a command id")?;
@@ -133,7 +148,7 @@ fn run(mut args: Vec<String>) -> Result<(), String> {
             let mut s = session(open)?;
             let out = s.run(id, params).map_err(|e| e.to_string())?;
             println!("{}", serde_json::to_string_pretty(&out).unwrap());
-            finish(&mut s, save)
+            finish(&mut s, save, overwrite)
         }
         "compare" => {
             let mut tol = coppercraft_outjob::compare::Tolerance::default();
@@ -187,7 +202,12 @@ fn run(mut args: Vec<String>) -> Result<(), String> {
             timing("import", t);
             std::fs::create_dir_all(out).map_err(|e| format!("{out}: {e}"))?;
             let t = std::time::Instant::now();
-            let written = coppercraft_model::file::save(&s.project, std::path::Path::new(out)).map_err(|e| format!("{out}: {e}"))?;
+            let to = coppercraft_model::file::destination(&s.project, std::path::Path::new(out)).map_err(|e| format!("{out}: {e}"))?;
+            if to.is_file() && !overwrite {
+                return Err(format!("{} already exists: choose another folder, or add --overwrite to replace that project", to.display()));
+            }
+            let save = if to.is_file() { coppercraft_model::file::save_replacing } else { coppercraft_model::file::save };
+            let written = save(&s.project, std::path::Path::new(out)).map_err(|e| format!("{out}: {e}"))?;
             timing("save", t);
             for w in r["warnings"].as_array().into_iter().flatten() {
                 eprintln!("warning: {}", w.as_str().unwrap_or_default());
@@ -250,7 +270,7 @@ fn run(mut args: Vec<String>) -> Result<(), String> {
             let mut s = coppercraft_engine::session();
             let r = s.run("library.import.kicad", params).map_err(|e| e.to_string())?;
             for w in r["warnings"].as_array().into_iter().flatten() {
-                eprintln!("warning: {}", w);
+                eprintln!("warning: {}", w.as_str().unwrap_or_default());
             }
             eprintln!("{} parts imported, {} skipped", r["imported"], r["skipped_count"]);
             for k in r["skipped"].as_array().into_iter().flatten() {
@@ -266,7 +286,9 @@ fn run(mut args: Vec<String>) -> Result<(), String> {
             if conflicts.is_empty() {
                 return Ok(());
             }
-            Err(format!("{} conflict(s): {}. Edit the file, keep one side between the <<<<<<< and >>>>>>> markers, then save.", conflicts.len(), conflicts.join("; ")))
+            let marked = std::fs::read_to_string(&ours).is_ok_and(|t| t.contains("<<<<<<< "));
+            let fix = if marked { " Unless it says how, edit the file, keep one side between the <<<<<<< and >>>>>>> markers, then save." } else { "" };
+            Err(format!("{} conflict(s): {}.{fix}", conflicts.len(), conflicts.join("; ")))
         }
         "mcp" => {
             let project = flag(&mut args, "--project")?.map(PathBuf::from);

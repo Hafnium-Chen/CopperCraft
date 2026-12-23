@@ -510,6 +510,30 @@ fn netlist_formats_list_every_part_and_net() {
     assert_eq!(by_ext, ["NET", "asc", "net", "tel", "txt"]);
 }
 
+/// PADS and Telesis end the designator at the dot, so R1.1.2 would be read as pin "1.2" of R1.
+#[test]
+fn pads_and_telesis_netlists_write_channel_parts_without_a_dot() {
+    let mut p = led_project();
+    let mut names = p.sheets.iter_mut().flat_map(|s| &mut s.items).filter_map(|i| if let coppercraft_model::sch::Kind::Component(c) = &mut i.kind { Some(&mut c.designator) } else { None });
+    // R1_1 is taken by another part, so channel R1.1 needs a different name.
+    *names.next().unwrap() = "R1.1".into();
+    *names.next().unwrap() = "R1_1".into();
+    for f in [NetlistFormat::Pads, NetlistFormat::Telesis] {
+        let mut w = vec![];
+        let s = outputs::netlist(&p, &NetlistSettings { format: f, ..Default::default() }, &mut w);
+        assert!(!s.contains("R1.1."), "{s}");
+        // Each has its own row and its own pins.
+        for d in ["R1_1", "R1_1_"] {
+            assert!(s.lines().any(|l| l.starts_with(&format!("{d} ")) || l.ends_with(&format!("; {d}"))), "no part {d} in {s}");
+            assert!(s.contains(&format!("{d}.1")), "no pin of {d} in {s}");
+        }
+        assert!(w.iter().any(|w| w.contains("R1.1 is R1_1_")), "{w:?}");
+    }
+    let mut w = vec![];
+    let s = outputs::netlist(&p, &NetlistSettings { format: NetlistFormat::KiCad, ..Default::default() }, &mut w);
+    assert!(s.contains("(node (ref \"R1.1\")") && w.iter().all(|w| !w.contains("R1.1 is")), "{s}");
+}
+
 /// A project with no board yet still gets its bill of materials and netlist from the schematic,
 /// and its board outputs say they need a board instead of failing the run.
 #[test]
@@ -673,6 +697,30 @@ fn ipc(p: &coppercraft_model::Project) -> (String, Vec<String>) {
 
 fn add<T: From<coppercraft_model::pcb::Item>>(items: &mut Vec<T>, kind: coppercraft_model::pcb::Kind) {
     items.push(coppercraft_model::pcb::Item { id: coppercraft_model::Id(u64::MAX - items.len() as u64), origin: None, net: None, kind }.into());
+}
+
+/// A cutout held by a footprint is cut from the board on the fabrication and assembly drawings,
+/// as one drawn on the board is.
+#[test]
+fn a_footprint_cutout_is_drawn_on_the_fab_and_assembly_pdfs() {
+    use coppercraft_geom::{Polygon, mm, pt};
+    use coppercraft_model::pcb::{Edge, Kind, Layer, RegionKind};
+    let plain = led_project();
+    let local = vec![pt(mm(-0.2), mm(-0.2)), pt(mm(0.2), mm(-0.2)), pt(mm(0.2), mm(0.2)), pt(mm(-0.2), mm(0.2))];
+    let xf = plain.boards[0].components[0].placement.xf();
+    let placed: Vec<_> = local.iter().map(|q| xf.apply(*q)).collect();
+    let mut in_part = plain.clone();
+    add(&mut in_part.boards[0].components[0].footprint.items, Kind::Region { layer: Layer::MultiLayer, polygon: Polygon::new(local), kind: RegionKind::BoardCutout });
+    let mut on_board = plain.clone();
+    on_board.boards[0].cutouts.push((0..4).map(|i| Edge::Line { a: placed[i], b: placed[(i + 1) % 4] }).collect());
+    let fab = |p: &coppercraft_model::Project| crate::pdfs::fab_drawing(p, 0, "2026-12-23").unwrap();
+    let assembly = |p: &coppercraft_model::Project| crate::pdfs::assembly(p, 0, None, "2026-12-23", &mut vec![]).unwrap();
+    let strokes = |pdf: &[u8]| coppercraft_render::pdf::text(pdf).matches(" S Q\n").count();
+    for (name, draw) in [("fab drawing", &fab as &dyn Fn(&coppercraft_model::Project) -> Vec<u8>), ("assembly drawing", &assembly)] {
+        let (none, part, board) = (strokes(&draw(&plain)), strokes(&draw(&in_part)), strokes(&draw(&on_board)));
+        assert!(part > none, "{name}: the footprint's cutout is not drawn ({part} strokes, {none} without it)");
+        assert_eq!(part, board, "{name}: drawn as a cutout on the board is");
+    }
 }
 
 #[test]

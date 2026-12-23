@@ -39,7 +39,7 @@ pub fn listing(b: &pcb::Board) -> Vec<Value> {
     on.chain(b.shelved.iter().filter_map(|it| row(it, "shelved"))).collect()
 }
 
-cmd!(PCB_POUR_LIST, "pcb.pour.list", "Polygon Pours", "List the board's polygon pours in pour order (lower pours are poured first, and later ones keep clear of their copper), each with `id`, `name`, `net`, `layer`, `order`, `state` (\"poured\", \"out of date\", \"empty\" or \"shelved\"), `islands` and `area_mm2`. Shelved pours come last.", edits: false,
+cmd!(PCB_POUR_LIST, "pcb.pour.list", "Polygon Pours", "List the board's polygon pours in pour order (lower pours are poured first, and later ones keep clear of their copper), each with `id`, `name`, `net`, `layer`, `order`, `state` (\"poured\", \"out of date\", \"empty\" or \"shelved\"), `islands` and `area_mm2`. Shelved pours come last.", edits: false, effect: Reads,
     example: json!({"board": 0}),
     run: |s, v| {
         #[derive(Deserialize)]
