@@ -83,6 +83,77 @@ fn bad_query_is_refused_with_its_position() {
 }
 
 #[test]
+fn a_rule_that_would_check_nothing_is_refused() {
+    let mut s = session();
+    s.run("rules.set", json!({"name": "Clearance", "values": {"gap": "0.5mm"}})).unwrap();
+    assert_eq!(clearances(&mut s).len(), 2);
+    let mut refused = |v: Value| {
+        let e = s.run("rules.set", v).unwrap_err().to_string();
+        assert_eq!(clearances(&mut s).len(), 2, "{e}");
+        e
+    };
+    let scoped = |values: Value| json!({"name": "Power", "kind": "Clearance", "scope1": "InNetClass('Power')", "values": values});
+    let e = refused(scoped(json!({"GAPP": "0.4mm"})));
+    assert!(e.contains("`GAPP`") && e.contains("GENERICCLEARANCE"), "{e}");
+    let e = refused(scoped(json!({})));
+    assert!(e.contains("needs GAP"), "{e}");
+    let e = refused(scoped(json!({"GAP": "0.4"})));
+    assert!(e.contains("no unit"), "{e}");
+    let e = refused(scoped(json!({"GAP": 0.4})));
+    assert!(e.contains("too small"), "{e}");
+    let e = refused(scoped(json!({"GAP": "wide"})));
+    assert!(e.contains("not a length"), "{e}");
+    let e = refused(json!({"name": "Clearance", "values": {"NAME": "x"}}));
+    assert!(e.contains("`NAME`"), "{e}");
+    let e = refused(json!({"name": "Width", "values": {"TOPLYER_PREFWIDTH": "0.2mm"}}));
+    assert!(e.contains("_PREFWIDTH"), "{e}");
+}
+
+#[test]
+fn rule_keys_that_are_allowed() {
+    let mut s = session();
+    let mut ok = |v: Value| s.run("rules.set", v).unwrap();
+    ok(json!({"name": "Width", "values": {"TOPLAYER_PREFWIDTH": "0.2mm", "midlayer1_minwidth": 150_000}}));
+    ok(json!({"name": "RoutingLayers", "values": {"TOP LAYER_V5": false}}));
+    // A count, not a length, though its key is LIMIT.
+    let r = ok(json!({"name": "Vias", "kind": "MaximumViaCount", "values": {"LIMIT": 4}}));
+    assert_eq!(r["rule"]["values"]["LIMIT"], "4");
+    // Small values go in with their unit; the refusal of a bare number says how.
+    for v in ["0.005mm", "5um"] {
+        let r = ok(json!({"name": "SolderMaskExpansion", "values": {"EXPANSION": v}}));
+        assert_eq!(r["rule"]["values"]["EXPANSION"], "0.1969mil", "{v}");
+    }
+    // Zero needs no unit.
+    ok(json!({"name": "PasteMaskExpansion", "values": {"EXPANSION": 0}}));
+    ok(json!({"name": "PasteMaskExpansion", "values": {"EXPANSION": "0"}}));
+    ok(json!({"name": "Direct", "kind": "PolygonConnect", "values": {"CONNECTSTYLE": "Direct"}}));
+    let e = s.run("rules.set", json!({"name": "SolderMaskExpansion", "values": {"EXPANSION": 5000}})).unwrap_err().to_string();
+    assert!(e.contains("\"5um\""), "{e}");
+    // A key an imported design brought with it can still be changed.
+    s.project.boards[0].rules.iter_mut().find(|r| r.name() == "Clearance").unwrap().set("SOMETHINGNEW", "1");
+    s.run("rules.set", json!({"name": "Clearance", "values": {"SOMETHINGNEW": "2"}})).unwrap();
+}
+
+/// Every rule of both presets can be given its own values again.
+#[test]
+fn preset_values_are_accepted() {
+    for preset in ["starter", "altium"] {
+        let mut s = session();
+        s.run("rules.reset", json!({"preset": preset})).unwrap();
+        let list = s.run("rules.list", json!({})).unwrap();
+        for r in list["rules"].as_array().unwrap() {
+            s.run("rules.set", json!({"name": r["name"], "values": r["values"]})).unwrap();
+            let mut new = r.clone();
+            new["name"] = json!(format!("{} copy", r["name"].as_str().unwrap()));
+            // Rules Altium ships with no values are exempt.
+            if r["values"].as_object().is_some_and(|v| !v.is_empty()) {
+                s.run("rules.set", new).unwrap();
+            }
+        }
+    }
+}
+
+#[test]
 fn rul_import_then_drc() {
     let dir = scratch("rul");
     let path = dir.join("wide.RUL");

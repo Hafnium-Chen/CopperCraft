@@ -7,7 +7,7 @@ pub mod gerber;
 pub mod pdf;
 mod pdffont;
 
-use coppercraft_model::geom::{Coord, Point, Rect, pt};
+use coppercraft_model::geom::{Coord, Point, Polygon, Rect, pt};
 use coppercraft_model::{pcb, sch};
 use tiny_skia::{Color, FillRule, LineCap, LineJoin, Paint, PathBuilder, Pixmap, Stroke, Transform};
 
@@ -639,6 +639,53 @@ pub fn draw_board(v: &mut View, b: &pcb::Board, layers: Option<&[pcb::Layer]>) {
     }
 }
 
+/// Whether a region is copper, drawn solid. Cutouts and keepouts are outlined and hatched.
+pub fn is_copper_region(kind: pcb::RegionKind) -> bool {
+    matches!(kind, pcb::RegionKind::Copper | pcb::RegionKind::Teardrop)
+}
+
+/// How opaque the hatch lines of a cutout or keepout are.
+pub const HATCH_ALPHA: u8 = 110;
+
+/// The distance between hatch lines: a quarter of the region's narrower side, kept between
+/// 0.25 mm and 1 mm, so a small cutout still shows some and a large one is not crowded.
+pub fn hatch_pitch(polygon: &Polygon) -> i64 {
+    let r: Rect = polygon.outline.iter().copied().collect();
+    if r.is_empty() { 250_000 } else { ((r.max.x - r.min.x).min(r.max.y - r.min.y) / 4).clamp(250_000, 1_000_000) }
+}
+
+/// The 45 degree hatch of a region, as pairs of end points, clipped to its outline and holes.
+pub fn hatch(polygon: &Polygon) -> Vec<Point> {
+    // Lines of constant x - y; `step` apart is `hatch_pitch` measured square to them.
+    let step = hatch_pitch(polygon) as f64 * std::f64::consts::SQRT_2;
+    let mut crossings: std::collections::BTreeMap<i64, Vec<f64>> = Default::default();
+    for ring in std::iter::once(&polygon.outline).chain(&polygon.holes).filter(|r| r.len() > 2) {
+        for (i, a) in ring.iter().enumerate() {
+            let b = ring[(i + 1) % ring.len()];
+            let (va, vb) = ((a.x - a.y) as f64, (b.x - b.y) as f64);
+            let (ua, ub) = ((a.x + a.y) as f64, (b.x + b.y) as f64);
+            // Half open, so a corner on a line counts once.
+            let (lo, hi) = (va.min(vb), va.max(vb));
+            let mut k = (lo / step).ceil() as i64;
+            while (k as f64 * step) < hi {
+                let t = (k as f64 * step - va) / (vb - va);
+                crossings.entry(k).or_default().push(ua + (ub - ua) * t);
+                k += 1;
+            }
+        }
+    }
+    let mut out = vec![];
+    for (k, mut u) in crossings {
+        u.sort_by(f64::total_cmp);
+        let v = k as f64 * step;
+        let at = |u: f64| pt(((u + v) / 2.0).round() as i64, ((u - v) / 2.0).round() as i64);
+        for pair in u.chunks_exact(2) {
+            out.extend([at(pair[0]), at(pair[1])]);
+        }
+    }
+    out
+}
+
 pub fn draw_board_prim(v: &mut View, k: &pcb::Kind, col: u32, alpha: u8) {
     match k {
         pcb::Kind::Track { a, b, width, .. } => {
@@ -662,10 +709,21 @@ pub fn draw_board_prim(v: &mut View, k: &pcb::Kind, col: u32, alpha: u8) {
             v.fill(&[&ring], col, alpha);
         }
         pcb::Kind::Region { polygon, kind, .. } => {
-            let a = if matches!(kind, pcb::RegionKind::Copper | pcb::RegionKind::Teardrop) { alpha } else { 90 };
             let mut rings: Vec<&[Point]> = vec![&polygon.outline];
             rings.extend(polygon.holes.iter().map(Vec::as_slice));
-            v.fill(&rings, col, a);
+            if is_copper_region(*kind) {
+                v.fill(&rings, col, alpha);
+            } else {
+                // A cutout or keepout is an area without copper: its edge and a light hatch, so
+                // what lies under it still shows.
+                let w = v.canvas.hairline();
+                for ring in rings {
+                    v.polyline(ring, w, col, alpha, true);
+                }
+                for line in hatch(polygon).chunks_exact(2) {
+                    v.polyline(line, w, col, alpha.min(HATCH_ALPHA), false);
+                }
+            }
         }
         pcb::Kind::Pour(p) => {
             if p.fill.is_empty() {
@@ -1091,9 +1149,11 @@ fn component(v: &mut View, c: &sch::Component, labels: (sch::LabelPlace, Option<
     }
     let (d, val) = labels;
     // The designator, value and parameters are set in the sheet's system font, as Altium prints them.
-    label(v, &pins.face, &d, thin, DESIGNATOR);
+    // A font chosen for one text wins over the sheet's.
+    let face = |name| Some(coppercraft_model::part_text::get(c, name).font).filter(|f| !f.is_default()).unwrap_or_else(|| pins.face.clone());
+    label(v, &face(coppercraft_model::part_text::DESIGNATOR_TEXT), &d, thin, DESIGNATOR);
     if let Some(val) = val {
-        label(v, &pins.face, &val, thin, PARAMETER);
+        label(v, &face(coppercraft_model::part_text::COMMENT_TEXT), &val, thin, PARAMETER);
     }
     // Visible parameters, each its own text as in Altium.
     for (_, l) in coppercraft_model::params::component_params(c) {
@@ -1398,5 +1458,30 @@ mod line_tests {
             // Written at 180 the block runs upwards from the point; A is still on top.
             assert_eq!(draw(180.0), [row("A", 700), row("B", 600), row("C", 500)], "{font:?}");
         }
+    }
+}
+
+#[cfg(test)]
+mod hatch_tests {
+    use super::*;
+
+    #[test]
+    fn the_hatch_stays_inside_the_outline_and_out_of_the_holes() {
+        let square = |a: i64, b: i64| vec![pt(a, a), pt(b, a), pt(b, b), pt(a, b)];
+        let mut polygon = Polygon::new(square(0, 8_000_000));
+        polygon.holes.push(square(2_000_000, 6_000_000));
+        let lines = hatch(&polygon);
+        assert!(lines.len() > 20 && lines.len() % 2 == 0, "{}", lines.len());
+        for line in lines.chunks_exact(2) {
+            let (a, b) = (line[0], line[1]);
+            for t in 1..10 {
+                let q = pt(a.x + (b.x - a.x) * t / 10, a.y + (b.y - a.y) * t / 10);
+                let within = |lo: i64, hi: i64| q.x > lo && q.x < hi && q.y > lo && q.y < hi;
+                assert!(within(-2, 8_000_002) && !within(2_000_002, 5_999_998), "{a:?} {b:?}");
+            }
+        }
+        // A small cutout still shows lines, and a huge one is not crowded.
+        assert_eq!(hatch_pitch(&Polygon::new(square(0, 400_000))), 250_000);
+        assert_eq!(hatch_pitch(&Polygon::new(square(0, 40_000_000))), 1_000_000);
     }
 }

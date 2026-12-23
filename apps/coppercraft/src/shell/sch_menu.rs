@@ -50,6 +50,9 @@ impl Shell {
                 Line,
             ]);
         }
+        if matches!(kind, Some(sch::Kind::Component(_))) {
+            rows.extend([Item("Update Symbol From Library...", "sch.tools.update_from_libraries", true), Line]);
+        }
         if matches!(kind, Some(sch::Kind::Wire { .. } | sch::Kind::Bus { .. })) {
             rows.extend([Item("Break Wire", "edit.break_wire", true), Line]);
         }
@@ -61,6 +64,9 @@ impl Shell {
             ("Distribute Horizontally", "edit.align.distribute_horizontally"),
             ("Distribute Vertically", "edit.align.distribute_vertically"),
         ];
+        if matches!(kind, Some(sch::Kind::Component(_))) {
+            rows.extend([Item("Replace Component...", "sch.component.replace", true), Line]);
+        }
         rows.extend([
             Item("Cut", "edit.cut", true), Item("Copy", "edit.copy", true), Item("Paste", "edit.paste", true),
             Item("Delete", "edit.delete", true), Line,

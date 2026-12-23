@@ -56,7 +56,7 @@ fn io(path: &Path) -> impl Fn(std::io::Error) -> Error + '_ {
 /// `.PrjPcb` with its documents, or one `.PcbDoc`/`.SchDoc`). Files whose design was not edited
 /// are copied unchanged byte for byte. Refuses to write over `source`.
 pub fn export(project: &Project, source: &Path, dir: &Path) -> Result<Report, Error> {
-    let src_dir = source.parent().unwrap_or(Path::new("."));
+    let src_dir = folder_of(source);
     if std::fs::canonicalize(dir).ok().is_some_and(|d| std::fs::canonicalize(src_dir).ok() == Some(d)) {
         return Err(Error::Read { path: dir.display().to_string(), msg: "is the folder the Altium originals are in; choose another folder so the originals are kept".into() });
     }
@@ -71,12 +71,27 @@ pub fn export(project: &Project, source: &Path, dir: &Path) -> Result<Report, Er
     Ok(report)
 }
 
+/// The folder `source` is in: "." for a bare file name, whose `parent` is empty.
+fn folder_of(source: &Path) -> &Path {
+    source.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."))
+}
+
+/// Refuse when a net of the Altium file (Nets6 record `k`, model net `k`) is no longer net `k` of
+/// the board: the file's records are kept by position, so copper would be written on other nets.
+/// Nets appended after them are fine.
+fn check_nets(board: &Board, doc: &PcbDoc, file: &str) -> Result<(), Error> {
+    let was = crate::pcb::board(&mut Project::new("reference"), doc, file, &mut vec![]).nets;
+    let Some((k, net)) = was.iter().enumerate().find(|(k, n)| board.nets.get(*k).is_none_or(|b| b.name != n.name)) else { return Ok(()) };
+    Err(Error::Read { path: file.into(), msg: format!("board {}: nets that were in the Altium file were deleted, renamed or reordered here (the first is net {} \"{}\"), and writing back would put copper on the wrong nets (nothing was written); undo that change, or make it in Altium and import the project again", board.name, k + 1, net.name) })
+}
+
 /// [`export`] in memory: each file's path relative to the output folder and its bytes.
 pub fn render(project: &Project, source: &Path) -> Result<(Vec<(String, Vec<u8>)>, Report), Error> {
-    let src_dir = source.parent().unwrap_or(Path::new(".")).to_path_buf();
+    let src_dir = folder_of(source).to_path_buf();
     let mut rel: Vec<PathBuf> = vec![];
     let mut changed_params = None;
     let mut changed_variants = None;
+    let mut outside = Vec::new();
     match ext(source).as_str() {
         "prjpcb" => {
             let text = std::fs::read(source).map_err(io(source))?;
@@ -94,7 +109,18 @@ pub fn render(project: &Project, source: &Path) -> Result<(Vec<(String, Vec<u8>)
                 changed_variants = Some(format!("{}: changed variants (parts not fitted, alternate parts and variant parameters) are not written back to the .PrjPcb yet: change them in Altium under Project > Variants", file_name(source)));
             }
             for d in prj.documents() {
-                let r = PathBuf::from(d.replace('\\', "/"));
+                let slashed = d.replace('\\', "/");
+                if slashed.starts_with('/') || slashed.as_bytes().get(1) == Some(&b':') || slashed.split('/').any(|c| c == "..") {
+                    if src_dir.join(&slashed).is_file() {
+                        let lower = slashed.to_ascii_lowercase();
+                        if lower.ends_with(".schdoc") || lower.ends_with(".pcbdoc") {
+                            return Err(Error::Read { path: file_name(source), msg: format!("document {d} is outside the project's folder (an absolute path, a drive letter or `..`), so writing it back could overwrite the original (nothing was written); move it into the project's folder in Altium and import the project again") });
+                        }
+                        outside.push(format!("{d} is outside the project's folder, so it was not copied; the original is untouched"));
+                    }
+                    continue;
+                }
+                let r = PathBuf::from(slashed);
                 if src_dir.join(&r).is_file() {
                     rel.push(r);
                 }
@@ -133,6 +159,7 @@ pub fn render(project: &Project, source: &Path) -> Result<(Vec<(String, Vec<u8>)
         {
             let from = src_dir.join(r);
             let doc = PcbDoc::from_bytes(&std::fs::read(&from).map_err(io(&from))?).map_err(|e| Error::Read { path: name.clone(), msg: e.to_string() })?;
+            check_nets(b, &doc, &name)?;
             let (now, was) = (b.stack.copper_count(), doc.copper_layers().len());
             if now != was {
                 return Err(Error::LayerCount { board: b.name.clone(), now, file: name, was });
@@ -142,6 +169,7 @@ pub fn render(project: &Project, source: &Path) -> Result<(Vec<(String, Vec<u8>)
     let mut report = Report::default();
     report.warnings.extend(changed_params);
     report.warnings.extend(changed_variants);
+    report.warnings.append(&mut outside);
     report.warnings.extend(documents_left_out(project, source, &rel));
     let mut files = vec![];
     // The sheets as the import read them, for the part parameters it gave each board.
@@ -1050,6 +1078,7 @@ fn write_board(board: &Board, sheets: &[Shared<Sheet>], doc: &mut PcbDoc, file: 
 
     let cur = by_origin(board, file);
     let old = by_origin(&reference, file);
+    warn_pad_flags(board, &reference, &cur, &old, file, report);
     let seen = |i: u32| cur.contains_key(&("Texts6".to_string(), i));
 
     // Components first: their records, then their primitives follow through the comparison below
@@ -1281,6 +1310,60 @@ fn delete(doc: &mut PcbDoc, stream: &str, idx: &[usize]) {
     }
 }
 
+/// Via records keep the removed-pad flags they were imported with: they are not rewritten yet, so
+/// say where the written file differs, either way. `cur` and `old` are the board's and the
+/// original's items by record.
+fn warn_pad_flags(board: &Board, reference: &Board, cur: &BTreeMap<(String, u32), (&Item, Option<Placement>)>, old: &BTreeMap<(String, u32), (&Item, Option<Placement>)>, file: &str, report: &mut Report) {
+    let spot = |p: coppercraft_model::geom::Point| format!("({:.3}, {:.3}) mm", p.x as f64 / 1e6, p.y as f64 / 1e6);
+    let list = |v: &[String]| {
+        let more = if v.len() > 5 { format!(" and {} more", v.len() - 5) } else { String::new() };
+        format!("{}{more}", v[..v.len().min(5)].join(", "))
+    };
+    let back: Vec<String> = old
+        .iter()
+        .filter_map(|(k, (was, _))| {
+            let (i, pl) = cur.get(k)?;
+            let Kind::Via(v) = &i.kind else { return None };
+            let removed = board.stripped_layers(i.id, None);
+            reference.stripped_layers(was.id, None).iter().any(|l| !removed.contains(l)).then(|| spot(pl.map_or(v.at, |p| p.apply(v.at))))
+        })
+        .collect();
+    if !back.is_empty() {
+        report.warnings.push(format!("{file}: inner pads have come back on {} vias, which the written file still marks as removed (not written back yet): restore those pads in Altium before making outputs: vias at {}", back.len(), list(&back)));
+    }
+
+    // The flags each via still on the board came with, and so has in the written file.
+    let kept: std::collections::HashMap<_, _> = cur.iter().filter(|(_, (i, _))| matches!(i.kind, Kind::Via(_))).filter_map(|(k, (i, _))| Some((i.id, reference.stripped_layers(old.get(k)?.0.id, None)))).collect();
+    let items: std::collections::HashMap<_, _> = board.items.iter().map(|i| (i.id, (&**i, None))).chain(board.components.iter().flat_map(|c| c.footprint.items.iter().map(|i| (i.id, (i, Some(c.placement.xf())))))).collect();
+    let mut full = vec![];
+    for s in &board.stripped {
+        if let Some(name) = &s.pad {
+            let Some(c) = board.components.iter().find(|c| c.id == s.id) else { continue };
+            for i in &c.footprint.items {
+                if let Kind::Pad(p) = &i.kind
+                    && p.name == *name
+                    && !s.layers.is_empty()
+                {
+                    full.push(spot(c.placement.xf().apply(p.at)));
+                }
+            }
+        } else if let Some((i, pl)) = items.get(&s.id) {
+            let at = match &i.kind {
+                Kind::Via(v) => v.at,
+                Kind::Pad(p) => p.at,
+                _ => continue,
+            };
+            let was = kept.get(&s.id).copied().unwrap_or_default();
+            if s.layers.iter().any(|l| !was.contains(l)) {
+                full.push(spot(pl.map_or(at, |p| p.apply(at))));
+            }
+        }
+    }
+    if !full.is_empty() {
+        report.warnings.push(format!("{file}: {} vias or through-hole pads have inner pads removed that the written file still has full (not written back yet), so they can short to copper placed near them: do Remove Unused Pad Shapes in Altium and run its DRC before making outputs: at {}", full.len(), list(&full)));
+    }
+}
+
 /// Append the nets of `board` that the file does not have yet (model net `k` is Nets6 record `k`).
 fn add_nets(board: &Board, doc: &mut PcbDoc, report: &mut Report) {
     for n in board.nets.iter().skip(doc.nets().len()) {
@@ -1457,7 +1540,11 @@ fn add_item(doc: &mut PcbDoc, cv: &Conv, it: &Item, owner: Option<Owner>, file: 
             doc.arcs().len() - 1
         }
         Kind::Via(_) => {
-            let t = doc.vias().iter().find(|t| owner.is_none() && free(t.prim())).cloned().unwrap_or_else(build::via);
+            let mut t = doc.vias().iter().find(|t| owner.is_none() && free(t.prim())).cloned().unwrap_or_else(build::via);
+            // The copy must not bring the other via's removed pads with it.
+            if !t.unused_layer_ids().is_empty() {
+                t.patch(210, &[0; 30]);
+            }
             doc.vias_mut().push(t);
             doc.vias().len() - 1
         }

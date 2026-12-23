@@ -9,9 +9,11 @@ mod files;
 mod impedance;
 mod library;
 mod navigator;
+mod netprops;
 pub(super) use library::{PartDrag, footprint_preview};
 mod objects;
 mod params;
+pub(in crate::shell) mod part_text;
 mod query;
 mod schfilter;
 mod schprops;
@@ -97,7 +99,7 @@ pub struct State {
     filter: String,
     pub show: Show,
     /// The last Run DRC here: the board and edit count it checked, and what it found.
-    drc: Option<((usize, u64), Vec<Found>)>,
+    drc: Option<((usize, u64), Vec<Found>, usize)>,
     explorer: Option<(std::path::PathBuf, Vec<files::Entry>)>,
     git: Option<files::Git>,
     /// Text of the table cell being edited, by cell key.
@@ -142,6 +144,8 @@ pub struct State {
     sup_out: Option<Result<String, String>>,
     /// Tools > Footprint Manager, while it is open.
     pub fpm: Option<super::fp_manager::FpManager>,
+    /// Tools > Update Symbols From Libraries, while it is open.
+    pub usym: Option<super::update_symbols::UpdateSymbols>,
     /// The last Components search: (query, library size, indices into `library.parts` in display order).
     lib_hits: Option<(String, usize, Vec<usize>)>,
     /// The Components panel filters, and the MPNs two parts share (with the library size it was made for).

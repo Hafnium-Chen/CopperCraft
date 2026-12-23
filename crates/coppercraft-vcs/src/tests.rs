@@ -12,6 +12,188 @@ fn status(r: &Repo) -> Vec<(String, FileStatus)> {
 }
 
 #[test]
+fn discard_stays_in_the_project_folder() {
+    let d = scratch("shared");
+    let mut r = init(&d).unwrap();
+    let files = ["firmware/main.c", "hw/board/a.ccsch", "hw/board/gone.ccpcb", "hw/board2/a.ccsch"];
+    for f in files {
+        std::fs::create_dir_all(d.join(f).parent().unwrap()).unwrap();
+        std::fs::write(d.join(f), "one\n").unwrap();
+    }
+    r.commit_all("first").unwrap();
+    for f in files {
+        std::fs::write(d.join(f), "two\n").unwrap();
+    }
+    std::fs::remove_file(d.join("hw/board/gone.ccpcb")).unwrap();
+    let restored: Vec<String> = open(&d.join("hw/board")).unwrap().discard().unwrap().into_iter().map(|c| c.path).collect();
+    assert_eq!(restored, ["hw/board/a.ccsch", "hw/board/gone.ccpcb"]);
+    let read = |f: &str| std::fs::read(d.join(f)).unwrap();
+    assert_eq!((read(files[1]), read(files[2])), (b"one\n".to_vec(), b"one\n".to_vec()));
+    assert_eq!((read(files[0]), read(files[3])), (b"two\n".to_vec(), b"two\n".to_vec()));
+    // A project at the root still restores everything.
+    assert_eq!(r.discard().unwrap().len(), 2);
+    assert!(status(&r).is_empty());
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// Run the real `git`, so the tests check what it sees.
+fn git_cli(dir: &Path, args: &[&str]) -> String {
+    let out = std::process::Command::new("git").args(["-c", "user.name=t", "-c", "user.email=t@t", "-C"]).arg(dir).args(args).output().unwrap();
+    assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    String::from_utf8_lossy(&out.stdout).trim_end().to_string()
+}
+
+fn write(d: &Path, file: &str, text: &str) {
+    std::fs::create_dir_all(d.join(file).parent().unwrap()).unwrap();
+    std::fs::write(d.join(file), text).unwrap();
+}
+
+/// A repository with other work in it and the project in `hw/board`.
+fn shared(tag: &str) -> (PathBuf, Repo) {
+    let d = scratch(tag);
+    let mut r = init(&d).unwrap();
+    for f in ["firmware/main.c", "firmware/old.c", "hw/board/a.ccsch"] {
+        write(&d, f, "one\n");
+    }
+    r.commit_all("first").unwrap();
+    let board = open(&d.join("hw/board")).unwrap();
+    (d, board)
+}
+
+#[test]
+fn commit_leaves_files_outside_the_project_alone() {
+    let (d, mut r) = shared("outside");
+    write(&d, "firmware/main.c", "staged\n");
+    write(&d, "firmware/new.c", "staged\n");
+    git_cli(&d, &["add", "firmware"]);
+    git_cli(&d, &["rm", "-q", "firmware/old.c"]);
+    write(&d, "firmware/main.c", "unstaged\n");
+    write(&d, "notes.txt", "untracked\n");
+    let outside = git_cli(&d, &["status", "--porcelain"]);
+    write(&d, "hw/board/a.ccsch", "two\n");
+    write(&d, "hw/board/b.ccpcb", "b\n");
+    assert_eq!(status(&r), vec![("hw/board/a.ccsch".into(), FileStatus::Modified), ("hw/board/b.ccpcb".into(), FileStatus::Added)]);
+    let c = r.commit_all("board").unwrap();
+    assert_eq!(c.files.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(), ["hw/board/a.ccsch", "hw/board/b.ccpcb"]);
+    assert_eq!(r.read_at("HEAD", "firmware/main.c").unwrap(), b"one\n");
+    assert_eq!(r.read_at("HEAD", "firmware/old.c").unwrap(), b"one\n");
+    assert_eq!(git_cli(&d, &["status", "--porcelain"]), outside, "staged, unstaged and untracked work is as it was");
+    assert!(status(&r).is_empty());
+    assert!(r.commit_all("again").unwrap_err().to_string().contains("nothing changed"));
+    git_cli(&d, &["fsck", "--strict"]);
+    // Emptying a folder drops it from the revision.
+    std::fs::remove_file(d.join("hw/board/b.ccpcb")).unwrap();
+    std::fs::remove_file(d.join("hw/board/a.ccsch")).unwrap();
+    r.commit_all("empty").unwrap();
+    assert_eq!(git_cli(&d, &["ls-tree", "-r", "-t", "--name-only", "HEAD", "hw"]), "");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[cfg(unix)]
+#[test]
+fn commit_keeps_executables() {
+    use std::os::unix::fs::PermissionsExt;
+    let (d, mut r) = shared("exec");
+    let mode = |f: &str, m: u32| std::fs::set_permissions(d.join(f), std::fs::Permissions::from_mode(m)).unwrap();
+    write(&d, "firmware/flash.sh", "#!/bin/sh\n");
+    write(&d, "hw/board/build.sh", "#!/bin/sh\n");
+    mode("firmware/flash.sh", 0o755);
+    mode("hw/board/build.sh", 0o755);
+    git_cli(&d, &["add", "firmware"]);
+    git_cli(&d, &["commit", "-qm", "flash"]);
+    r.commit_all("script").unwrap();
+    let listed = |f: &str| git_cli(&d, &["ls-tree", "HEAD", f])[..6].to_string();
+    assert_eq!((listed("firmware/flash.sh"), listed("hw/board/build.sh")), ("100755".into(), "100755".into()));
+    assert_eq!(git_cli(&d, &["status", "--porcelain"]), "");
+    // A change of mode alone is a change, and discard puts it back.
+    mode("hw/board/build.sh", 0o644);
+    assert_eq!(status(&r), vec![("hw/board/build.sh".into(), FileStatus::Modified)]);
+    r.discard().unwrap();
+    assert!(status(&r).is_empty());
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[cfg(unix)]
+#[test]
+fn commit_keeps_symlinks() {
+    use std::os::unix::fs::symlink;
+    let (d, mut r) = shared("links");
+    symlink("main.c", d.join("firmware/link.c")).unwrap();
+    git_cli(&d, &["add", "firmware"]);
+    git_cli(&d, &["commit", "-qm", "link"]);
+    symlink("../../firmware", d.join("hw/board/fw")).unwrap();
+    assert_eq!(status(&r), vec![("hw/board/fw".into(), FileStatus::Added)], "the link, not what it points at");
+    r.commit_all("link").unwrap();
+    let listed = |f: &str| git_cli(&d, &["ls-tree", "HEAD", f])[..6].to_string();
+    assert_eq!((listed("firmware/link.c"), listed("hw/board/fw")), ("120000".into(), "120000".into()));
+    assert_eq!(git_cli(&d, &["status", "--porcelain"]), "");
+    // A file that became a link is put back without writing through the link.
+    std::fs::remove_file(d.join("hw/board/a.ccsch")).unwrap();
+    symlink("../../firmware/main.c", d.join("hw/board/a.ccsch")).unwrap();
+    std::fs::remove_file(d.join("hw/board/fw")).unwrap();
+    assert_eq!(r.discard().unwrap().len(), 2);
+    assert!(!d.join("hw/board/a.ccsch").is_symlink() && d.join("hw/board/fw").is_symlink());
+    assert_eq!(std::fs::read_to_string(d.join("firmware/main.c")).unwrap(), "one\n");
+    assert!(status(&r).is_empty());
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn commit_leaves_submodules_and_nested_repositories_alone() {
+    let (d, mut r) = shared("modules");
+    // A checked-out submodule, one that was never fetched, and a plain clone.
+    for sub in ["hw/board/lib", "hw/board/clone"] {
+        write(&d.join(sub), "part.txt", "p\n");
+        git_cli(&d.join(sub), &["init", "-q"]);
+        git_cli(&d.join(sub), &["add", "part.txt"]);
+        git_cli(&d.join(sub), &["commit", "-qm", "part"]);
+    }
+    let pinned = git_cli(&d.join("hw/board/lib"), &["rev-parse", "HEAD"]);
+    for sub in ["hw/board/lib", "hw/board/absent"] {
+        git_cli(&d, &["update-index", "--add", "--cacheinfo", &format!("160000,{pinned},{sub}")]);
+    }
+    std::fs::create_dir_all(d.join("hw/board/absent")).unwrap();
+    git_cli(&d, &["commit", "-qm", "submodules"]);
+    write(&d, "hw/board/lib/part.txt", "changed\n");
+    write(&d, "hw/board/absent/stray.txt", "s\n");
+    assert!(status(&r).is_empty(), "{:?}", status(&r));
+    write(&d, "hw/board/a.ccsch", "two\n");
+    let c = r.commit_all("board").unwrap();
+    assert_eq!(c.files.len(), 1);
+    for sub in ["hw/board/lib", "hw/board/absent"] {
+        assert_eq!(git_cli(&d, &["ls-tree", "HEAD", sub]), format!("160000 commit {pinned}\t{sub}"));
+        assert!(git_cli(&d, &["ls-files", "-s", sub]).starts_with("160000"));
+    }
+    assert_eq!(git_cli(&d, &["ls-tree", "HEAD", "hw/board/clone"]), "");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn a_project_at_the_root_commits_everything() {
+    let (d, _) = shared("root");
+    let mut r = open(&d).unwrap();
+    write(&d, "firmware/main.c", "two\n");
+    write(&d, "hw/board/a.ccsch", "two\n");
+    git_cli(&d, &["rm", "-q", "firmware/old.c"]);
+    assert_eq!(r.commit_all("all").unwrap().files.len(), 3);
+    assert_eq!(git_cli(&d, &["status", "--porcelain"]), "");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn pull_leaves_a_merge_someone_left_open() {
+    let (d, r) = shared("merging");
+    r.set_remote(d.to_str().unwrap()).unwrap();
+    // Opened again to read the remote just added.
+    let r = open(&d.join("hw/board")).unwrap();
+    write(&d, ".git/MERGE_HEAD", "0000000000000000000000000000000000000000\n");
+    let e = r.pull(None).unwrap_err().to_string();
+    assert!(e.contains("already in progress"), "{e}");
+    assert!(d.join(".git/MERGE_HEAD").exists());
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
 fn init_commit_status_log_read_discard_tag() {
     let d = scratch("ops");
     let mut r = init(&d).unwrap();

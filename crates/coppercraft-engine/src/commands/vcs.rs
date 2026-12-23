@@ -51,14 +51,14 @@ cmd!(VCS_INIT, "vcs.init", "Start Version Control", "Make the project's folder (
         Ok(json!({"root": r.root()}))
     });
 
-cmd!(VCS_STATUS, "vcs.status", "Changes", "List the files that differ from the last revision (added, modified, deleted). `unsaved` is true when there are edits not yet saved to disk.", edits: false,
+cmd!(VCS_STATUS, "vcs.status", "Changes", "List the files in the project's folder that differ from the last revision (added, modified, deleted): what vcs.commit would record. Other files in the same git repository are left out. `unsaved` is true when there are edits not yet saved to disk.", edits: false,
     example: json!({}),
     run: |s, _| {
         let r = repo(s)?;
         Ok(json!({"root": r.root(), "branch": r.branch(), "files": r.status().map_err(refused)?, "unsaved": s.dirty}))
     });
 
-cmd!(VCS_COMMIT, "vcs.commit", "Save Revision", "Save the project, then record every file in its folder as a new revision with `message` saying what changed. The author is git's user.name and user.email, or \"CopperCraft user\".", edits: false,
+cmd!(VCS_COMMIT, "vcs.commit", "Save Revision", "Save the project, then record every file in its folder as a new revision with `message` saying what changed. The rest of a larger git repository, submodules and other repositories inside the folder are left as they are. The author is git's user.name and user.email, or \"CopperCraft user\".", edits: false,
     example: json!({"message": "Move R1 next to the LED"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -118,7 +118,7 @@ fn sel(p: &Project, c: &coppercraft_vcs::Change) -> Option<Value> {
     }
 }
 
-cmd!(VCS_DISCARD, "vcs.discard", "Discard Changes", "Throw away every change since the last revision: modified and deleted files are put back as they were and the project is reopened. New files are left alone. This cannot be undone.", edits: false,
+cmd!(VCS_DISCARD, "vcs.discard", "Discard Changes", "Throw away every change since the last revision: modified and deleted files are put back as they were and the project is reopened. New files are left alone. Only files in the project's folder; other files in the same git repository are left alone. This cannot be undone.", edits: false,
     example: json!({}),
     run: |s, _| {
         let (r, file) = (repo(s)?, project_file(s)?);

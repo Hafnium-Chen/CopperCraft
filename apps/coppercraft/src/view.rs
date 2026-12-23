@@ -959,9 +959,10 @@ fn component(p: &egui::Painter, xf: &Xf, c: &sch::Component, labels: (sch::Label
         }
     }
     let (d, v) = labels;
-    text(p, xf, d.at, &d.text, d.size, align(d.anchor), d.angle, rgb(DESIGNATOR));
+    use coppercraft_model::part_text::{self, COMMENT_TEXT, DESIGNATOR_TEXT};
+    text_in(p, xf, &part_text::get(c, DESIGNATOR_TEXT).font, d.at, &d.text, d.size, align(d.anchor), d.angle, rgb(DESIGNATOR));
     if let Some(v) = v {
-        text(p, xf, v.at, &v.text, v.size, align(v.anchor), v.angle, rgb(PARAMETER));
+        text_in(p, xf, &part_text::get(c, COMMENT_TEXT).font, v.at, &v.text, v.size, align(v.anchor), v.angle, rgb(PARAMETER));
     }
     // Visible parameters, each its own text as in Altium.
     for (_, l) in coppercraft_model::params::component_params(c) {
@@ -1342,7 +1343,9 @@ impl BoardCache {
             .iter()
             .map(|(_, k, _)| match k {
                 pcb::Kind::Arc { arc, .. } => Some(Tess { pts: arc.flatten(2_540), tris: vec![] }),
-                pcb::Kind::Region { polygon, .. } => Some(Tess::polygons([polygon])),
+                pcb::Kind::Region { polygon, kind, .. } if coppercraft_render::is_copper_region(*kind) => Some(Tess::polygons([polygon])),
+                // A cutout or keepout keeps its hatch lines here, as pairs of points.
+                pcb::Kind::Region { polygon, .. } => Some(Tess { pts: coppercraft_render::hatch(polygon), tris: vec![] }),
                 pcb::Kind::Pour(p) => Some(Tess::polygons(&p.fill)),
                 pcb::Kind::Text(t) if t.font.is_stroke() => Some(Tess {
                     pts: coppercraft_gerber::font::board_text(t).into_iter().flat_map(|(a, b)| [a, b]).collect(),
@@ -1672,8 +1675,31 @@ fn prim(p: &egui::Painter, xf: &Xf, k: &pcb::Kind, tess: Option<&Tess>, c: Color
                 p.add(Shape::convex_polygon(ring.into_iter().map(|q| xf.p(q)).collect(), c, Stroke::NONE));
             }
         }
-        pcb::Kind::Region { polygon, .. } => {
+        pcb::Kind::Region { polygon, kind, .. } if coppercraft_render::is_copper_region(*kind) => {
             p.add(tess.map_or_else(|| Tess::polygons([polygon]).mesh(xf, c), |t| t.mesh(xf, c)));
+        }
+        // No copper here: the edge and a light hatch, so copper, pads and names under it show.
+        pcb::Kind::Region { polygon, .. } => {
+            for ring in std::iter::once(&polygon.outline).chain(&polygon.holes) {
+                p.add(Shape::closed_line(ring.iter().map(|q| xf.p(*q)).collect(), Stroke::new(1.0, c)));
+            }
+            // Zoomed far out the lines would run together into a fill: the edge is enough.
+            if xf.len(coppercraft_render::hatch_pitch(polygon)) >= 4.0 {
+                let own;
+                let pts = match tess {
+                    Some(t) => &t.pts,
+                    None => {
+                        own = coppercraft_render::hatch(polygon);
+                        &own
+                    }
+                };
+                let stroke = Stroke::new(1.0, c.gamma_multiply(f32::from(coppercraft_render::HATCH_ALPHA) / 255.0));
+                let clip = p.clip_rect();
+                p.extend(pts.chunks_exact(2).filter_map(|l| {
+                    let (a, b) = (xf.p(l[0]), xf.p(l[1]));
+                    clip.intersects(egui::Rect::from_two_pos(a, b)).then(|| Shape::line_segment([a, b], stroke))
+                }));
+            }
         }
         // TrueType text fills the outlines the Gerber plots as regions.
         pcb::Kind::Text(t) if !t.font.is_stroke() && xf.len(t.height) >= 2.0 => {

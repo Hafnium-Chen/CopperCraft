@@ -17,7 +17,7 @@ pub fn ratsnest(board: &Board) -> Vec<Rat> {
     if layers.is_empty() {
         layers = vec![Layer::Copper(0), Layer::Copper(1)];
     }
-    let mut cx = Ctx { board, rules: &[], profile_widths: Default::default(), infos: vec![], layers, objs: vec![], out: vec![], pad_frames: Default::default(), owners: 0 };
+    let mut cx = Ctx { board, rules: &[], profile_widths: Default::default(), infos: vec![], layers, objs: vec![], out: vec![], stripped: board.stripped.iter().map(|s| ((s.id, s.pad.as_deref()), &s.layers[..])).collect(), pad_frames: Default::default(), owners: 0 };
     for item in &board.items {
         cx.item(item, Xf(None), None);
     }

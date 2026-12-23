@@ -176,6 +176,9 @@ impl Shell {
         if self.oj_is(self.active) {
             return None;
         }
+        if self.has_picked_text() {
+            return None;
+        }
         if self.selected_sheet_entry().is_some() {
             return Some("sch.sheet_entry");
         }

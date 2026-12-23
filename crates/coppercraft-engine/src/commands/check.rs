@@ -2,7 +2,7 @@
 
 use super::{P, push_sch};
 use crate::{Command, Error, params};
-use coppercraft_connect::erc_options::{ErcOptions, Level, SLOTS, slot};
+use coppercraft_connect::erc_options::{ErcOptions, KINDS, Level, SLOTS, slot};
 use coppercraft_model::geom::{Point, Rect, RectGrid, distance_to_segment, ring_contains, to_mm};
 use coppercraft_model::sch::PinType;
 use coppercraft_model::{Project, param, pcb, sch};
@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 pub fn all() -> Vec<&'static Command> {
-    vec![&SCH_ERC, &SCH_NO_ERC, &SCH_ERC_OPTIONS, &SCH_ERC_SET_LEVEL, &SCH_ERC_SET_MATRIX, &DESIGN_CHECK]
+    vec![&SCH_ERC, &SCH_NO_ERC, &SCH_ERC_OPTIONS, &SCH_ERC_SET_LEVEL, &SCH_ERC_SET_MATRIX, &SCH_ERC_RESET, &DESIGN_CHECK]
 }
 
 /// A schematic item a violation points at.
@@ -362,27 +362,40 @@ cmd!(SCH_ERC, "sch.erc", "Electrical Rules Check", "Check the schematic: unnumbe
     example: json!({}),
     run: |s, _| Ok(erc_json(&s.project, &erc(&s.project))));
 
-cmd!(SCH_ERC_OPTIONS, "sch.erc.options", "ERC Options", "Show the ERC options: the pin connection matrix (pairs of pin types that are reported, as `W` warning, `E` error, `F` fatal, `N` no report) and the level set for each kind of violation.", edits: false,
+cmd!(SCH_ERC_OPTIONS, "sch.erc.options", "ERC Options", "Show the ERC options: the pin connection matrix (pairs of pin types that are reported, as `W` warning, `E` error, `F` fatal, `N` no report) and the level set for each kind of violation. `kinds` lists every kind with its name, its default level (`From matrix` for the pin conflicts) and the level in force.", edits: false,
     example: json!({}),
     run: |s, _| {
         let o = ErcOptions::from_params(&s.project.params);
         let pins = ["Input", "IO", "Output", "Open Collector", "Passive", "HiZ", "Open Emitter", "Power", "Power Output"];
         let shown = [0, 1, 2, 3, 4, 5, 6, 7, slot(PinType::PowerOutput)];
         let rows: Vec<String> = shown.iter().map(|&a| shown.iter().map(|&b| o.matrix[a][b].name().chars().next().unwrap_or('N')).collect()).collect();
-        Ok(json!({"pin_types": pins, "matrix": rows, "levels": o.levels.iter().map(|(k, l)| (k.clone(), l.name())).collect::<BTreeMap<_, _>>()}))
+        let kinds: Vec<Value> = KINDS.iter().map(|&(kind, label, default)| {
+            let default = default.map_or("From matrix", Level::name);
+            json!({"kind": kind, "label": label, "default": default, "level": o.levels.get(kind).map_or(default, |l| l.name())})
+        }).collect();
+        Ok(json!({"pin_types": pins, "matrix": rows, "levels": o.levels.iter().map(|(k, l)| (k.clone(), l.name())).collect::<BTreeMap<_, _>>(), "kinds": kinds}))
     });
 
-cmd!(SCH_ERC_SET_LEVEL, "sch.erc.set_level", "Set ERC Level", "Choose how a kind of ERC violation is reported (`kind` as in sch.erc output, `level`: No Report, Warning, Error or Fatal Error). No Report hides it.", edits: true,
+cmd!(SCH_ERC_SET_LEVEL, "sch.erc.set_level", "Set ERC Level", "Choose how a kind of ERC violation is reported (`kind` as in sch.erc output, `level`: No Report, Warning, Error or Fatal Error, or Default to go back to the built-in one). No Report hides it.", edits: true,
     example: json!({"kind": "single_pin_net", "level": "Warning"}),
     run: |s, v| {
         #[derive(Deserialize)]
         struct A { kind: String, level: String }
         let a: A = params("sch.erc.set_level", v)?;
-        let level = Level::parse(&a.level).ok_or_else(|| Error::Refused(format!("`{}` is not a level (No Report, Warning, Error or Fatal Error)", a.level)))?;
+        if !KINDS.iter().any(|k| k.0 == a.kind) {
+            return Err(Error::Refused(format!("`{}` is not a kind of violation (sch.erc.options lists them under `kinds`)", a.kind)));
+        }
+        let level = match a.level.trim().eq_ignore_ascii_case("default") {
+            true => None,
+            false => Some(Level::parse(&a.level).ok_or_else(|| Error::Refused(format!("`{}` is not a level (No Report, Warning, Error, Fatal Error or Default)", a.level)))?),
+        };
         let mut o = ErcOptions::from_params(&s.project.params);
-        o.levels.insert(a.kind.clone(), level);
+        match level {
+            Some(l) => o.levels.insert(a.kind.clone(), l),
+            None => o.levels.remove(&a.kind),
+        };
         o.store(&mut s.project.params);
-        Ok(json!({"kind": a.kind, "level": level.name()}))
+        Ok(json!({"kind": a.kind, "level": level.map_or("Default", Level::name)}))
     });
 
 cmd!(SCH_ERC_SET_MATRIX, "sch.erc.set_matrix", "Set ERC Connection Matrix Cell", "Choose how two pin types sharing a net are reported (`a`, `b`: Input, IO, Output, Open Collector, Passive, HiZ, Open Emitter, Power (a supply input) or Power Output (a supply's output); `level`: No Report, Warning, Error or Fatal Error).", edits: true,
@@ -410,6 +423,25 @@ cmd!(SCH_ERC_SET_MATRIX, "sch.erc.set_matrix", "Set ERC Connection Matrix Cell",
         o.set_pins(pin(&a.a)?, pin(&a.b)?, level);
         o.store(&mut s.project.params);
         Ok(json!({"a": a.a, "b": a.b, "level": level.name()}))
+    });
+
+cmd!(SCH_ERC_RESET, "sch.erc.reset", "Set ERC Options To Defaults", "Put the ERC options back to their defaults: `section` is `error_reporting` (the level of each kind of violation), `connection_matrix` (the pin pairs), or left out for both.", edits: true,
+    example: json!({"section": "connection_matrix"}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        struct A { section: Option<String> }
+        let a: A = params("sch.erc.reset", v)?;
+        let (levels, matrix) = match a.section.as_deref() {
+            None => (true, true),
+            Some("error_reporting") => (true, false),
+            Some("connection_matrix") => (false, true),
+            Some(x) => return Err(Error::Refused(format!("`{x}` is not a section (error_reporting or connection_matrix, or none for both)"))),
+        };
+        let mut o = ErcOptions::from_params(&s.project.params);
+        if levels { o.levels.clear() }
+        if matrix { o.matrix = ErcOptions::default().matrix }
+        o.store(&mut s.project.params);
+        Ok(json!({"error_reporting": levels, "connection_matrix": matrix}))
     });
 
 /// Electrical violations that can be scoped to a pin, sheet entry or blanket edge.
@@ -530,7 +562,7 @@ fn check(name: &'static str, blocking: bool, details: Vec<Value>, fix: &str) -> 
     Check { name, ok: details.is_empty(), blocking, count: details.len(), details: details.into_iter().take(50).collect(), fix: if fix.is_empty() { String::new() } else { fix.into() } }
 }
 
-cmd!(DESIGN_CHECK, "design.check", "Check Design for Fabrication", "One verdict on whether a board can be ordered: outline, ERC, DRC, unrouted connections, parts without an MPN, unnumbered designators, board out of step with the schematic (parts, pad nets, and a value, order number or DNP changed there since the last Update PCB), parts off the board, copper in keepouts, and net lengths against MatchedLengths rules, for net classes and differential pairs (`diff_pairs` lists each routed pair's lengths); it warns when a pair's width or gap differs from the DiffPairsRouting rule or it changes layer without a via pair. `ready` is true when every blocking check passes; each failing check says how to fix it. The part number, value and datasheet checks cover the active variant's alternate parts in place of the parts they replace. As in its BOM, a part number or value the variant gives counts, a Comment stands in for a missing Value, and a part that is not fitted (by the variant or a `DNP` parameter) needs none.", edits: false,
+cmd!(DESIGN_CHECK, "design.check", "Check Design for Fabrication", "One verdict on whether a board can be ordered: outline, ERC, DRC, unrouted connections, parts without an MPN, unnumbered designators, two parts sharing one designator, board out of step with the schematic (parts, pad nets, and a value, order number or DNP changed there since the last Update PCB), parts off the board, copper in keepouts, and net lengths against MatchedLengths rules, for net classes and differential pairs (`diff_pairs` lists each routed pair's lengths); it warns when a pair's width or gap differs from the DiffPairsRouting rule or it changes layer without a via pair. `ready` is true when every blocking check passes; each failing check says how to fix it. The part number, value and datasheet checks cover the active variant's alternate parts in place of the parts they replace. As in its BOM, a part number or value the variant gives counts, a Comment stands in for a missing Value, and a part that is not fitted (by the variant or a `DNP` parameter) needs none.", edits: false,
     example: json!({"board": 0}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -610,6 +642,16 @@ cmd!(DESIGN_CHECK, "design.check", "Check Design for Fabrication", "One verdict 
         checks.push(check("lcsc", false, no_lcsc.iter().map(|c| json!(format!("{}: no LCSC number", named(c, "LCSC")))).collect(), &fix(&no_lcsc, "LCSC", "set the supplier number from jlcpcb.com/parts: sch.set_param {\"name\": \"LCSC\", \"value\": \"C98220\"} on the schematic part, then pcb.update_from_schematic; starter parts get one when placed if a confirmed number is known")));
         checks.push(check("value", false, b.components.iter().filter(|c| ordered(c) && !filled(&built(c), "Value") && !c.designator.starts_with("FID")).map(|c| json!(format!("{}: no Value or Comment, so its BOM line has nothing to check against", c.designator))).collect(), "sch.set_param {\"name\": \"Value\", \"value\": \"10k\"} (or the part name) on the schematic part, then pcb.update_from_schematic"));
         checks.push(check("annotated", true, unann, "sch.tools.annotate {}, then pcb.update_from_schematic"));
+        // Outputs and assemblers tell parts apart by designator. `?` ones are the check above.
+        let mut by_name: BTreeMap<&str, Vec<&pcb::Component>> = BTreeMap::new();
+        for c in b.components.iter().map(|c| &**c).filter(|c| !c.designator.is_empty() && !c.designator.ends_with('?')) {
+            by_name.entry(&c.designator).or_default().push(c);
+        }
+        let shared = by_name.iter().filter(|(_, parts)| parts.len() > 1).map(|(d, parts)| {
+            let each: Vec<String> = parts.iter().map(|c| format!("id {} at ({:.3}, {:.3}) mm on the {}", c.id.0, to_mm(c.placement.at.x), to_mm(c.placement.at.y), if c.bottom() { "bottom" } else { "top" })).collect();
+            json!(format!("{d} is used by {} parts: {}", parts.len(), each.join("; ")))
+        });
+        checks.push(check("unique_designators", true, shared.collect(), "delete the extra copy: edit.delete {\"items\": [{\"id\": <id>, \"in\": \"board\", \"board\": <board>}]}; if a second part is wanted, add it to the schematic with its own designator and run pcb.update_from_schematic"));
 
         // Board against schematic: every part present, every pad on the schematic's net, and the
         // value, order fields and DNP the outputs take from the board not left over from before an edit.
@@ -1081,6 +1123,21 @@ mod tests {
             assert!(failing.contains(&want), "{want} not in {failing:?}");
         }
         assert!(!failing.contains(&"outline"));
+    }
+
+    #[test]
+    fn design_check_names_both_parts_that_share_a_designator() {
+        let mut s = Session::default();
+        s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+        s.run("pcb.outline.rect", json!({"a": [0, 0], "b": ["40mm", "20mm"]})).unwrap();
+        let id = s.run("pcb.place.footprint", json!({"part": "RES-0603", "at": ["8mm", "10mm"], "designator": "R1"})).unwrap()["id"].clone();
+        let unique = |s: &mut Session| s.run("design.check", json!({})).unwrap()["checks"].as_array().unwrap().iter().find(|c| c["name"] == "unique_designators").unwrap().clone();
+        assert_eq!(unique(&mut s)["ok"], true);
+        let copy = s.run("edit.copy", json!({"items": [{"id": id, "in": "board", "board": 0}]})).unwrap();
+        s.run("edit.paste_special", json!({"at": ["28mm", "10mm"], "board": 0, "clipboard": copy["clipboard"], "keep_designators": true})).unwrap();
+        let c = unique(&mut s);
+        let said = c["details"][0].as_str().unwrap();
+        assert!(c["blocking"] == true && c["count"] == 1 && said.starts_with("R1 is used by 2 parts") && said.contains("(8.000, 10.000) mm") && said.contains("(28.000, 10.000) mm"), "{c}");
     }
 
     #[test]

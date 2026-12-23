@@ -130,6 +130,9 @@ macro_rules! values {
         pub struct $name { $(#[doc = concat!("`", $key, "`")] pub $f: Option<$t>,)* }
 
         impl $name {
+            /// Each key with the name of its value's type.
+            const KEYS: &[(&str, &str)] = &[$(($key, stringify!($t))),*];
+
             pub fn read(r: &Rule) -> Self {
                 $name { $($f: read(r, $key),)* }
             }
@@ -422,6 +425,52 @@ pub enum RuleValues {
 }
 
 impl RuleValues {
+    /// The keys a kind of rule has typed values for, each with whether it is a length. Empty for
+    /// kinds without typed values. Per layer keys (`{LAYER}_MINWIDTH`, `{LAYER}_V5`) are not listed.
+    pub fn keys(kind: &crate::kind::RuleKind) -> Vec<(&'static str, bool)> {
+        use crate::kind::RuleKind as K;
+        let list: &[(&str, &str)] = match kind {
+            K::Clearance => Clearance::KEYS,
+            K::ShortCircuit => ShortCircuit::KEYS,
+            K::ModifiedPolygon => ModifiedPolygon::KEYS,
+            K::Width => WidthLimits::KEYS,
+            K::RoutingTopology => RoutingTopology::KEYS,
+            K::RoutingPriority => RoutingPriority::KEYS,
+            K::RoutingCorners => RoutingCorners::KEYS,
+            K::RoutingVias => RoutingVias::KEYS,
+            K::FanoutControl => FanoutControl::KEYS,
+            K::DiffPairsRouting => DiffPairGaps::KEYS,
+            K::SmdToCorner | K::SmdToPlane => SmdDistance::KEYS,
+            K::SmdNeckDown => SmdNeckDown::KEYS,
+            K::SolderMaskExpansion | K::PasteMaskExpansion => Expansion::KEYS,
+            K::PlaneConnect => PlaneConnect::KEYS,
+            K::PlaneClearance => PlaneClearance::KEYS,
+            K::PolygonConnect => PolygonConnect::KEYS,
+            K::FabricationTestpoint | K::AssemblyTestpoint => Testpoint::KEYS,
+            K::FabricationTestPointUsage | K::AssemblyTestPointUsage => TestPointUsage::KEYS,
+            K::MinimumAnnularRing => MinimumAnnularRing::KEYS,
+            K::AcuteAngle => AcuteAngle::KEYS,
+            K::HoleSize => HoleSize::KEYS,
+            K::LayerPairs => LayerPairs::KEYS,
+            K::HoleToHoleClearance => HoleToHoleClearance::KEYS,
+            K::MinimumSolderMaskSliver => MinimumSolderMaskSliver::KEYS,
+            K::SilkToSolderMaskClearance => SilkToSolderMaskClearance::KEYS,
+            K::SilkToSilkClearance => SilkToSilkClearance::KEYS,
+            K::NetAntennae => NetAntennae::KEYS,
+            K::SilkToBoardRegionClearance | K::BoardOutlineClearance => OutlineClearance::KEYS,
+            K::ParallelSegment => ParallelSegment::KEYS,
+            K::Length => LengthLimits::KEYS,
+            K::MatchedLengths => MatchedLengths::KEYS,
+            K::DaisyChainStubLength => StubLength::KEYS,
+            K::ViasUnderSmd => ViasUnderSmd::KEYS,
+            K::MaximumViaCount => MaximumViaCount::KEYS,
+            K::ComponentClearance => ComponentClearance::KEYS,
+            K::Height => Height::KEYS,
+            _ => &[],
+        };
+        list.iter().map(|&(k, t)| (k, t == "Length")).collect()
+    }
+
     pub fn read(r: &Rule) -> RuleValues {
         use crate::kind::RuleKind as K;
         match r.kind() {
