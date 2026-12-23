@@ -81,7 +81,9 @@ fn a_public_altium_library_imports_exports_and_reimports_the_same_parts() {
     let symbol_only = a.iter().filter(|p| p.symbol_only()).count();
     let with_model = a.iter().filter(|p| !p.model3d.is_empty()).count();
     eprintln!("parts {} (symbol-only {symbol_only}, with a 3D model {with_model}), skipped {}, models {} out and {} back", a.len(), first["skipped_count"], out["models"], second["models"]);
-    assert!(a.len() > 300 && symbol_only > 20 && with_model > 50, "the library is the one expected");
+    // Its SchLib holds 165 symbols; the skipped ones name a footprint the PcbLib lacks or that has no pad for their pins.
+    assert_eq!(a.len() as u64 + first["skipped_count"].as_u64().unwrap(), 165, "every symbol is a part or a named skip");
+    assert!(a.len() > 150 && symbol_only > 20 && with_model > 50, "the library is the one expected");
     assert_eq!(second["skipped_count"], 0, "{}", second["skipped"]);
     assert_eq!(a.iter().map(|p| &p.id).collect::<Vec<_>>(), b.iter().map(|p| &p.id).collect::<Vec<_>>(), "the same part ids come back");
     assert_eq!(out["models"], first["models"], "every model read is written");

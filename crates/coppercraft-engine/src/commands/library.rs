@@ -47,11 +47,22 @@ struct CreatePart {
     /// A pasted pin table (see library.import_pins), used when `pins` is empty.
     #[serde(default)]
     pins_csv: Option<String>,
-    footprint: FootprintArg,
+    #[serde(default)]
+    footprint: Option<FootprintArg>,
+}
+
+/// The names of `pins` or `pins_csv` are missing: a symbol of bare numbers cannot be wired safely.
+pub(super) fn unnamed(part: &coppercraft_parts::Part) -> Option<Error> {
+    coppercraft_parts::supplier::needs_pin_names(part).then(|| Error::Refused(format!("the pins of {} have numbers but no names, so nobody could tell which is which; give each its name from the datasheet: `pins_csv` as \"1, GND, power_in\\n2, VOUT, power_out\"", part.id)))
 }
 
 /// Build (but do not store) the part a wizard form describes.
 pub fn build_part(s: &Session, a: &Value) -> Result<(coppercraft_parts::Part, Vec<String>)> {
+    build_part_on(s, a, None)
+}
+
+/// [`build_part`] on a footprint already `drawn`, for a caller that knows the package.
+pub(super) fn build_part_on(s: &Session, a: &Value, drawn: Option<coppercraft_model::pcb::Footprint>) -> Result<(coppercraft_parts::Part, Vec<String>)> {
     let a: CreatePart = params("library.create_part", a.clone())?;
     let mut guessed = vec![];
     let mut pins = if !a.pins.is_empty() {
@@ -65,9 +76,10 @@ pub fn build_part(s: &Session, a: &Value) -> Result<(coppercraft_parts::Part, Ve
     };
     let mut source = None;
     let footprint = match a.footprint {
-        FootprintArg::Part(id) => s.library.get(&id).map(|p| p.footprint.clone()).ok_or_else(|| Error::Refused(format!("no library part `{id}` to take a footprint from (try library.search, or send {{\"generator\": \"soic\", \"pins\": 8}})")))?,
+        None => drawn.ok_or_else(|| Error::Refused("give `footprint`: {\"generator\": \"soic\", \"pins\": 8}, {\"ipc\": \"qfn\", \"dims\": {...}} or the id of a library part to copy it from".into()))?,
+        Some(FootprintArg::Part(id)) => s.library.get(&id).map(|p| p.footprint.clone()).ok_or_else(|| Error::Refused(format!("no library part `{id}` to take a footprint from (try library.search, or send {{\"generator\": \"soic\", \"pins\": 8}})")))?,
         // Datasheet numbers through the IPC-7351B equations, as part.footprint.generate.
-        FootprintArg::Gen(v) if v.get("ipc").is_some() => {
+        Some(FootprintArg::Gen(v)) if v.get("ipc").is_some() => {
             let kind = v["ipc"].as_str().ok_or_else(|| Error::Refused(format!("`ipc` is a package kind: {}", coppercraft_parts::ipc::KINDS.iter().map(|k| k.0).collect::<Vec<_>>().join(", "))))?;
             let density = coppercraft_parts::ipc::Density::parse(v.get("density").and_then(Value::as_str).unwrap_or("")).map_err(Error::Refused)?;
             let (fp, record) = coppercraft_parts::ipc::generate_at(kind, v.get("dims").unwrap_or(&Value::Null), density).map_err(Error::Refused)?;
@@ -81,7 +93,7 @@ pub fn build_part(s: &Session, a: &Value) -> Result<(coppercraft_parts::Part, Ve
             super::part_3d::add_estimated_body(&mut fp);
             fp
         }
-        FootprintArg::Gen(v) => {
+        Some(FootprintArg::Gen(v)) => {
             let g = v.get("generator").and_then(Value::as_str).ok_or_else(|| Error::Refused(format!("`footprint` is {{\"generator\": name, ...params}} or a library part id; generators: {}", coppercraft_parts::generate::GENERATORS.iter().map(|g| g.0).collect::<Vec<_>>().join(", "))))?;
             let mut fp = coppercraft_parts::generate::footprint_for(g, &v).map_err(Error::Refused)?;
             super::part_3d::add_estimated_body(&mut fp);

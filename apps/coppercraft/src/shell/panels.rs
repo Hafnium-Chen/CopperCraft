@@ -136,6 +136,8 @@ pub struct State {
     lib_open: bool,
     /// The Manufacturer Part Search panel: query, last answer, picked row and last action result.
     sup_query: String,
+    /// The pin table pasted for the picked result.
+    sup_pins: String,
     sup_result: Option<Result<serde_json::Value, String>>,
     sup_pick: Option<usize>,
     /// The running background search (its answer arrives here) and the query it was started for.
