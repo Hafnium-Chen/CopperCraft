@@ -50,6 +50,16 @@ fn write(ui: &Ui, rect: Rect, left: f32, text: &str, size: f32, colour: Color32,
 
 /// What the panel is about, a line under it, and an optional button. True when the button was clicked.
 pub fn header(ui: &mut Ui, title: &str, under: &str, action: Option<(&str, &str)>) -> bool {
+    header_with(ui, title, under, NARROW, action.map(|(text, tip)| move |ui: &mut Ui| button(ui, text, 13.0).on_hover_text(tip).clicked()))
+}
+
+/// A [`header`] with a bin at its right that deletes what the panel is about. True when clicked.
+pub fn header_delete(ui: &mut Ui, title: &str, under: &str, tip: &str) -> bool {
+    header_with(ui, title, under, 0.0, Some(|ui: &mut Ui| bin(ui, tip)))
+}
+
+/// The action goes beside the title, or under it when the panel is narrower than `beside`.
+fn header_with(ui: &mut Ui, title: &str, under: &str, beside: f32, action: Option<impl FnOnce(&mut Ui) -> bool>) -> bool {
     ui.add_space(12.0);
     let words = |ui: &mut Ui| {
         ui.vertical(|ui| {
@@ -58,13 +68,12 @@ pub fn header(ui: &mut Ui, title: &str, under: &str, action: Option<(&str, &str)
             ui.add(egui::Label::new(dim(under, 13.0)).truncate());
         });
     };
-    let press = |ui: &mut Ui, (text, tip): (&str, &str)| button(ui, text, 13.0).on_hover_text(tip).clicked();
     let mut clicked = false;
     match action {
-        Some(action) if ui.available_width() >= NARROW => {
+        Some(action) if ui.available_width() >= beside => {
             ui.horizontal(|ui| {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    clicked = press(ui, action);
+                    clicked = action(ui);
                     ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), words);
                 });
             });
@@ -73,12 +82,31 @@ pub fn header(ui: &mut Ui, title: &str, under: &str, action: Option<(&str, &str)
             words(ui);
             if let Some(action) = action {
                 ui.add_space(GAP);
-                clicked = press(ui, action);
+                clicked = action(ui);
             }
         }
     }
     ui.add_space(14.0);
     clicked
+}
+
+/// A bin in an edged square.
+fn bin(ui: &mut Ui, tip: &str) -> bool {
+    let t = Tokens::get();
+    let (rect, r) = ui.allocate_exact_size(vec2(32.0, 32.0), Sense::click());
+    r.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, tip));
+    let lit = r.hovered() || r.has_focus();
+    let c = if lit { t.error } else { t.text };
+    ui.painter().rect_stroke(rect, 6.0, Stroke::new(1.0, if lit { t.error } else { t.control_border }), StrokeKind::Inside);
+    let line = |points: &[(f32, f32)]| {
+        ui.painter().line(points.iter().map(|(x, y)| rect.center() + vec2(*x, *y)).collect(), Stroke::new(1.4, c));
+    };
+    line(&[(-6.5, -4.5), (6.5, -4.5)]);
+    line(&[(-2.5, -4.5), (-2.5, -7.0), (2.5, -7.0), (2.5, -4.5)]);
+    line(&[(-5.0, -4.5), (-4.2, 7.0), (4.2, 7.0), (5.0, -4.5)]);
+    line(&[(-1.6, -1.5), (-1.6, 4.0)]);
+    line(&[(1.6, -1.5), (1.6, 4.0)]);
+    r.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(tip).clicked()
 }
 
 /// An edged button as high as the row's other controls (32 with small text).
@@ -109,6 +137,11 @@ fn rows(ui: &mut Ui, above: f32, below: f32, gap: f32, add: impl FnOnce(&mut Ui)
         add(ui);
     });
     ui.add_space(below);
+}
+
+/// A few words under a row, wrapped.
+pub fn note(ui: &mut Ui, text: &str) {
+    ui.add(egui::Label::new(dim(text, 13.0)).wrap());
 }
 
 /// A small heading inside a section.
@@ -145,6 +178,11 @@ pub fn chevron(ui: &Ui, at: egui::Pos2, open: bool, colour: Color32) {
 
 /// A line of the panel that opens and closes, with a summary at the right while it is closed.
 pub fn fold(ui: &mut Ui, title: &str, summary: &str, open: bool) -> Response {
+    fold_in(ui, title, (summary, Tokens::get().text_dim), open)
+}
+
+/// A [`fold`] whose summary has a colour of its own, such as a warning's.
+pub fn fold_in(ui: &mut Ui, title: &str, (summary, colour): (&str, Color32), open: bool) -> Response {
     let t = Tokens::get();
     rule(ui);
     let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), FOLD), Sense::click());
@@ -158,8 +196,8 @@ pub fn fold(ui: &mut Ui, title: &str, summary: &str, open: bool) -> Response {
     let end = left + name.size().x + GAP;
     ui.painter().galley(pos2(left, rect.center().y - name.size().y / 2.0), name, t.text);
     if !open && rect.right() - end > 24.0 {
-        let galley = elided(ui, summary, 13.0, t.text_dim, rect.right() - end);
-        ui.painter().galley(pos2(rect.right() - galley.size().x, rect.center().y - galley.size().y / 2.0), galley, t.text_dim);
+        let galley = elided(ui, summary, 13.0, colour, rect.right() - end);
+        ui.painter().galley(pos2(rect.right() - galley.size().x, rect.center().y - galley.size().y / 2.0), galley, colour);
     }
     r.on_hover_cursor(CursorIcon::PointingHand)
 }
@@ -193,6 +231,11 @@ pub struct Shown<'a> {
     pub unit: &'a str,
 }
 
+/// Put the keyboard in the [`field`] called `id`.
+pub fn focus_field(ui: &Ui, id: impl std::hash::Hash + std::fmt::Debug) {
+    ui.memory_mut(|m| m.request_focus(Id::unique(("prop-field", id)).with("edit")));
+}
+
 /// A one-line box `width` wide that returns the new text once typing ends with a change.
 pub fn field(ui: &mut Ui, id: impl std::hash::Hash + std::fmt::Debug, width: f32, shown: Shown) -> Option<String> {
     let id = Id::unique(("prop-field", id));
@@ -212,11 +255,24 @@ pub fn field(ui: &mut Ui, id: impl std::hash::Hash + std::fmt::Debug, width: f32
         ui.data_mut(|d| d.remove::<String>(id));
         return (text != shown.value).then_some(text);
     }
+    if !r.has_focus() {
+        // Left while it was not on screen: what was half typed then is not its value.
+        ui.data_mut(|d| d.remove::<String>(id));
+    }
     None
 }
 
 /// A box that opens a menu of choices.
 pub fn dropdown(ui: &mut Ui, width: f32, now: &str, menu: impl FnOnce(&mut Ui)) {
+    let r = opener(ui, width, now);
+    egui::Popup::menu(&r).show(|ui| {
+        ui.set_min_width(width);
+        menu(ui);
+    });
+}
+
+/// The box of a [`dropdown`], for a choice made in a window of its own.
+pub fn opener(ui: &mut Ui, width: f32, now: &str) -> Response {
     let t = Tokens::get();
     let (rect, r) = ui.allocate_exact_size(vec2(width, CONTROL), Sense::click());
     r.widget_info(|| WidgetInfo::labeled(WidgetType::ComboBox, true, now));
@@ -224,13 +280,22 @@ pub fn dropdown(ui: &mut Ui, width: f32, now: &str, menu: impl FnOnce(&mut Ui)) 
     ui.painter().rect(rect, 6.0, t.control_fill, Stroke::new(1.0, edge), StrokeKind::Inside);
     write(ui, rect, rect.left() + 11.0, now, 14.0, t.text, width - 36.0);
     chevron(ui, pos2(rect.right() - 16.0, rect.center().y), true, t.text);
-    egui::Popup::menu(&r.on_hover_cursor(CursorIcon::PointingHand)).show(|ui| {
-        ui.set_min_width(width);
-        menu(ui);
-    });
+    r.on_hover_cursor(CursorIcon::PointingHand)
 }
 
-/// Either/or in one box, the chosen one filled. Each choice is its value, name and hover text.
+/// The way an arrow points. The fonts have no arrows, so they are drawn.
+fn arrow(name: &str) -> Option<egui::Vec2> {
+    Some(match name {
+        "\u{2190}" => vec2(-1.0, 0.0),
+        "\u{2192}" => vec2(1.0, 0.0),
+        "\u{2191}" => vec2(0.0, -1.0),
+        "\u{2193}" => vec2(0.0, 1.0),
+        _ => return None,
+    })
+}
+
+/// Either/or in one box, the chosen one filled. Each choice is its value, name and hover text. A
+/// name that is one arrow is drawn as one.
 pub fn segmented<T: PartialEq + Copy>(ui: &mut Ui, width: f32, now: T, choices: &[(T, &str, &str)]) -> Option<T> {
     let t = Tokens::get();
     let (rect, base) = ui.allocate_exact_size(vec2(width, CONTROL), Sense::hover());
@@ -242,7 +307,7 @@ pub fn segmented<T: PartialEq + Copy>(ui: &mut Ui, width: f32, now: T, choices: 
         let at = Rect::from_min_size(inner.min + vec2(i as f32 * (each + 2.0), 0.0), vec2(each, inner.height()));
         let r = ui.interact(at, base.id.with(i), Sense::click()).on_hover_cursor(CursorIcon::PointingHand).on_hover_text(*tip);
         let on = *value == now;
-        r.widget_info(|| WidgetInfo::selected(WidgetType::RadioButton, true, on, *name));
+        r.widget_info(|| WidgetInfo::selected(WidgetType::RadioButton, true, on, if name.is_ascii() { *name } else { *tip }));
         if on {
             ui.painter().rect_filled(at, 4.0, t.accent_soft);
         }
@@ -250,7 +315,16 @@ pub fn segmented<T: PartialEq + Copy>(ui: &mut Ui, width: f32, now: T, choices: 
             ui.painter().rect_stroke(at, 4.0, Stroke::new(1.0, t.accent), StrokeKind::Inside);
         }
         let c = if on || r.hovered() { t.text } else { t.text.lerp_to_gamma(t.text_dim, 0.4) };
-        ui.painter().text(at.center(), Align2::CENTER_CENTER, name, FontId::proportional(14.0), c);
+        match arrow(name) {
+            Some(to) => {
+                let (tip, side) = (at.center() + to * 5.5, to.rot90() * 4.0);
+                ui.painter().line_segment([at.center() - to * 5.5, tip], Stroke::new(1.5, c));
+                ui.painter().line(vec![tip - to * 4.0 + side, tip, tip - to * 4.0 - side], Stroke::new(1.5, c));
+            }
+            None => {
+                ui.painter().text(at.center(), Align2::CENTER_CENTER, name, FontId::proportional(14.0), c);
+            }
+        }
         if r.clicked() && !on {
             out = Some(*value);
         }
@@ -258,18 +332,28 @@ pub fn segmented<T: PartialEq + Copy>(ui: &mut Ui, width: f32, now: T, choices: 
     out
 }
 
-/// A switch across the row. The whole row takes the click, and it returns the new state.
-pub fn toggle(ui: &mut Ui, label: &str, tip: &str, on: bool) -> Option<bool> {
+/// A switch across the row. The whole row takes the click, and it returns the new state. With
+/// None it says Mixed and sits in the middle, and a click turns it on.
+pub fn toggle(ui: &mut Ui, label: &str, tip: &str, on: impl Into<Option<bool>>) -> Option<bool> {
     let t = Tokens::get();
+    let state = on.into();
+    let on = state == Some(true);
     let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::click());
     r.widget_info(|| WidgetInfo::selected(WidgetType::CheckBox, true, on, label));
-    write(ui, rect, rect.left(), label, 14.0, t.text, rect.width() - 46.0);
+    let mixed = if state.is_none() { "Mixed" } else { "" };
+    let mixed = elided(ui, mixed, 13.0, t.text_dim, 60.0);
+    write(ui, rect, rect.left(), label, 14.0, t.text, rect.width() - 46.0 - mixed.size().x);
+    ui.painter().galley(pos2(rect.right() - 46.0 - mixed.size().x, rect.center().y - mixed.size().y / 2.0), mixed, t.text_dim);
     let track = Rect::from_center_size(pos2(rect.right() - 18.0, rect.center().y), vec2(36.0, 20.0));
     ui.painter().rect_filled(track, 10.0, if on { t.accent } else { t.text_dim.gamma_multiply(0.5) });
     if r.has_focus() || r.hovered() {
         ui.painter().rect_stroke(track, 10.0, Stroke::new(1.0, t.accent), StrokeKind::Outside);
     }
-    let x = if on { track.right() - 10.0 } else { track.left() + 10.0 };
+    let x = match state {
+        Some(true) => track.right() - 10.0,
+        Some(false) => track.left() + 10.0,
+        None => track.center().x,
+    };
     ui.painter().circle_filled(pos2(x, track.center().y), 8.0, Color32::WHITE);
     r.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(tip).clicked().then_some(!on)
 }

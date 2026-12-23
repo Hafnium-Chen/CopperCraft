@@ -1,11 +1,13 @@
 //! Properties for the pad selected in the footprint editor, with its stack: mask and paste
 //! expansion, slot and plating, and its own size inside the board and on the bottom.
 
-use super::super::objects::shape_combo;
+use super::super::objects::{shape_choices, shape_name};
 use super::super::schprops::{Ed, Field};
 use super::super::with_unit;
+use super::props::{pair, text, unit_of};
 use super::{PeSel, mm_num};
 use crate::shell::Shell;
+use crate::shell::prop_rows as rows;
 use coppercraft_model::pcb::{Pad, PadShape};
 use egui::Ui;
 use serde_json::{Value, json};
@@ -87,63 +89,70 @@ pub(super) fn change(pad: &Pad, key: &str, v: &str) -> Value {
 
 impl Shell {
     pub(super) fn pe_pad_props(&mut self, ui: &mut Ui, n: &str, pad: &Pad) {
-        ui.strong(format!("Pad {n}"));
-        let mut set = None;
-        egui::Grid::new("pe_pad").num_columns(2).show(ui, |ui| {
-            self.pe_pad_fields(ui, n, pad, fields(pad), &mut set);
-            ui.label("Shape");
-            if let Some(k) = shape_combo(ui, "pe_pad_shape", Some(pad.shape), None) {
-                set = Some(json!({"shape": k}));
-            }
-            ui.end_row();
-        });
-        ui.add_space(4.0);
-        ui.strong("Stack");
-        egui::Grid::new("pe_pad_stack").num_columns(2).show(ui, |ui| {
-            self.pe_pad_fields(ui, n, pad, stack_fields(pad), &mut set);
-            let Some(hole) = &pad.hole else { return };
-            let mut plated = hole.plated;
-            ui.label("Plated");
-            if ui.checkbox(&mut plated, "").on_hover_text("Copper lines the hole and joins the layers").changed() {
-                set = Some(json!({"plated": plated}));
-            }
-            ui.end_row();
-            for (label, side, [w, h, size, shape]) in [("Inner layers", pad.mid, ["mid_w", "mid_h", "mid_size", "mid_shape"]), ("Bottom side", pad.bottom, ["bottom_w", "bottom_h", "bottom_size", "bottom_shape"])] {
-                ui.label(label);
-                if let Some(k) = shape_combo(ui, shape, side.map(|s| s.0), Some("Same as top")) {
-                    set = Some(if k.is_empty() { json!({size: [0, 0]}) } else { json!({shape: k}) });
-                }
-                ui.end_row();
-                if let Some((_, z)) = side {
-                    self.pe_pad_fields(ui, n, pad, vec![("  Width (mm)", w, mm_num(z.x), ""), ("  Height (mm)", h, mm_num(z.y), "")], &mut set);
-                }
-            }
-        });
-        if let Some(mut p) = set {
-            p["pad"] = json!(n);
-            let new = p["name"].as_str().map(str::to_string);
-            if self.pe_run("part.pad.set", p).is_some()
-                && let Some(m) = new
-            {
-                self.pn.pe.sel = vec![PeSel::Pad(m)];
-            }
-        }
-        if ui.button("Delete pad").clicked() {
+        let hole = if pad.hole.is_some() { "through-hole" } else { "surface" };
+        if rows::header_delete(ui, &format!("Pad {n}"), &format!("{} x {} mm, {hole}", mm_num(pad.size.x), mm_num(pad.size.y)), "Delete pad") {
             self.pe_command("edit.delete");
+            return;
+        }
+        let id = format!("pad.{n}");
+        let own = fields(pad);
+        let mut set = None;
+        rows::section(ui, |ui| {
+            line(ui, &id, pad, &own[0], &mut set);
+            shape(ui, "Shape", (Some(pad.shape), None), |k| set = Some(json!({"shape": k})));
+        });
+        rows::section(ui, |ui| {
+            for (label, tip, a, b) in [("Position", "The middle of the pad from the footprint's origin, in mm", (&own[1], "X"), (&own[2], "Y")), ("Size", "In mm", (&own[3], "W"), (&own[4], "H"))] {
+                if let Some((key, v)) = pair(ui, (label, tip), &id, [(a.0.1, &a.0.2, a.1), (b.0.1, &b.0.2, b.1)]) {
+                    set = Some(change(pad, key, &v));
+                }
+            }
+            line(ui, &id, pad, &own[6], &mut set);
+            line(ui, &id, pad, &own[5], &mut set);
+        });
+        rows::section(ui, |ui| {
+            rows::heading(ui, "Stack");
+            stack_fields(pad).iter().for_each(|f| line(ui, &id, pad, f, &mut set));
+            let Some(hole) = &pad.hole else { return };
+            if let Some(on) = rows::toggle(ui, "Plated", "Copper lines the hole and joins the layers", hole.plated) {
+                set = Some(json!({"plated": on}));
+            }
+            for (label, side, [w, h, size, key]) in [("Inner layers", pad.mid, ["mid_w", "mid_h", "mid_size", "mid_shape"]), ("Bottom side", pad.bottom, ["bottom_w", "bottom_h", "bottom_size", "bottom_shape"])] {
+                shape(ui, label, (side.map(|s| s.0), Some("Same as top")), |k| set = Some(if k.is_empty() { json!({size: [0, 0]}) } else { json!({key: k}) }));
+                if let Some((_, z)) = side
+                    && let Some((key, v)) = pair(ui, ("Size", "In mm"), &id, [(w, &mm_num(z.x), "W"), (h, &mm_num(z.y), "H")])
+                {
+                    set = Some(change(pad, key, &v));
+                }
+            }
+        });
+        let Some(mut p) = set else { return };
+        p["pad"] = json!(n);
+        let new = p["name"].as_str().map(str::to_string);
+        if self.pe_run("part.pad.set", p).is_some()
+            && let Some(m) = new
+        {
+            self.pn.pe.sel = vec![PeSel::Pad(m)];
         }
     }
+}
 
-    fn pe_pad_fields(&mut self, ui: &mut Ui, n: &str, pad: &Pad, fields: Vec<(&str, &str, String, &str)>, set: &mut Option<Value>) {
-        for (label, key, now, hint) in fields {
-            let r = ui.label(label);
-            if !hint.is_empty() {
-                r.on_hover_text(hint);
-            }
-            if let Some(v) = self.pe_field(ui, &format!("pad.{n}.{key}"), &now) {
-                *set = Some(change(pad, key, &v));
-            }
-            ui.end_row();
-        }
+/// One text field of a pad.
+fn line(ui: &mut Ui, id: &str, pad: &Pad, (label, key, now, hint): &(&str, &str, String, &str), set: &mut Option<Value>) {
+    let (label, unit) = unit_of(label);
+    if let Some(v) = rows::row(ui, label, hint, |ui| text(ui, &format!("{id}.{key}"), ui.available_width(), now, unit)) {
+        *set = Some(change(pad, key, &v));
+    }
+}
+
+/// A pad shape's row: the shape now, or `none` for a pad with none of its own there.
+fn shape(ui: &mut Ui, label: &str, (now, none): (Option<PadShape>, Option<&str>), picked: impl FnOnce(&'static str)) {
+    let mut out = None;
+    rows::row(ui, label, "", |ui| {
+        rows::dropdown(ui, ui.available_width(), now.map_or(none.unwrap_or_default(), |s| shape_name(s)), |ui| out = shape_choices(ui, now, none));
+    });
+    if let Some(k) = out {
+        picked(k);
     }
 }
 

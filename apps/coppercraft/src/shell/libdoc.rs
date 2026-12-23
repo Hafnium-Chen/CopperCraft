@@ -8,10 +8,11 @@
 //! a footprint tab (P,P pad, P,L line, P,A arc, E,F,C / E,F,1 / E,F,L Set Reference), Tab while
 //! placing, the shared-footprint warning and Update From Library for placed copies after a save.
 
-use super::{DocKind, Fit, Shell, panels::PART_DOC, tools::Tool};
+use super::{DocKind, Fit, Shell, panels::PART_DOC, prop_rows as rows, tools::Tool};
 use coppercraft_engine::commands::{libupdate::{part_to_edit, saved_users}, part_fp};
 use coppercraft_model::geom::{Coord, Point, pt};
 use egui::{Color32, RichText, Ui, vec2};
+use solidcraft_theme::Tokens;
 use serde_json::json;
 use std::sync::Mutex;
 
@@ -373,26 +374,20 @@ impl Shell {
     pub(super) fn lib_fp_info(&mut self, ui: &mut Ui, part: &coppercraft_parts::Part) {
         let shared = self.lib_shared(part);
         let placed = part_fp::placed(&self.session, &part.footprint.name);
-        egui::Grid::new("lib_fp_info").num_columns(2).show(ui, |ui| {
-            ui.label("Shared with");
-            if shared.is_empty() {
-                ui.weak("no other part");
-            } else {
-                ui.label(RichText::new(shared.join(", ")).color(Color32::from_rgb(0xE8, 0xA0, 0x30))).on_hover_text("Parts in the same library naming this footprint: saving changes them too. Rename the footprint to change this part only.");
-            }
-            ui.end_row();
-            ui.label("Placed");
-            ui.label(if placed.is_empty() { "on no board".to_string() } else { placed.iter().map(|p| p.1.as_str()).collect::<Vec<_>>().join(", ") });
-            ui.end_row();
+        rows::row(ui, "Shared with", "Parts in the same library naming this footprint: saving changes them too. Rename the footprint to change this part only.", |ui| {
+            let colour = if shared.is_empty() { Tokens::get().text } else { Tokens::get().warning };
+            ui.add(egui::Label::new(RichText::new(if shared.is_empty() { "No other part".into() } else { shared.join(", ") }).color(colour)).wrap());
         });
-        ui.horizontal(|ui| {
-            ui.label("Set Reference");
-            for (label, c) in [("Pin 1", SET_REFERENCE[0]), ("Center", SET_REFERENCE[1]), ("Location", SET_REFERENCE[2])] {
-                if ui.small_button(label).clicked() {
-                    self.lib_command(c);
-                }
-            }
+        rows::row(ui, "Placed", "The board components that use this footprint", |ui| {
+            ui.add(egui::Label::new(if placed.is_empty() { "On no board".to_string() } else { placed.iter().map(|p| p.1.as_str()).collect::<Vec<_>>().join(", ") }).wrap());
         });
+        let to = rows::row(ui, "Reference", "Set Reference: move the footprint's origin", |ui| {
+            let choices = [("Pin 1", "The origin goes to pin 1"), ("Centre", "The origin goes to the middle of the pads"), ("Pick", "Click the point that becomes the origin (Location)")];
+            rows::segmented(ui, ui.available_width(), usize::MAX, &[0, 1, 2].map(|i| (i, choices[i].0, choices[i].1)))
+        });
+        if let Some(i) = to {
+            self.lib_command(SET_REFERENCE[i]);
+        }
     }
 
     /// Right-click on a board component with the select tool: Edit Footprint, as Altium's

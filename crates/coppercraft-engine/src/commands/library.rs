@@ -448,8 +448,8 @@ fn project_part(s: &Session, id: &str) -> Result<coppercraft_parts::Part> {
 
 /// Save a changed project part and refresh the `Verified` parameter of every placed instance of it.
 fn store_trust(s: &mut Session, part: coppercraft_parts::Part) -> Result<Value> {
-    let lib = project_lib(s)?;
-    coppercraft_parts::cclib::merge_into(&lib, [part.clone()]).map_err(|e| Error::Refused(e.to_string()))?;
+    coppercraft_parts::cclib::merge_into(&project_lib(s)?, [part.clone()]).map_err(|e| Error::Refused(e.to_string()))?;
+    super::choosefp::trust_open(s, &part);
     let label = part.trust().label();
     let set = |ps: &mut Vec<Param>| match ps.iter_mut().find(|p| p.name.eq_ignore_ascii_case("Verified")) {
         Some(p) => p.value = label.into(),

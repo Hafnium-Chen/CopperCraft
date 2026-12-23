@@ -14,6 +14,7 @@ use std::sync::OnceLock;
 pub const KINDS: &[&str] = &[
     "sch.document", "sch.component", "sch.wire", "sch.net_label", "sch.port", "sch.power_port", "sch.sheet_symbol", "sch.sheet_entry", "sch.text",
     "pcb.board", "pcb.component", "pcb.track", "pcb.arc", "pcb.via", "pcb.pad", "pcb.polygon", "pcb.region", "pcb.text",
+    "part.symbol", "part.footprint", "part.pin", "part.pad", "part.graphic",
     "panel.projects", "panel.messages", "panel.navigator", "panel.components", "panel.pcb", "panel.pcb_filter", "panel.sch_filter", "panel.layer_stack_manager",
     "prefs.general", "prefs.autosave", "prefs.keys", "prefs.pcb",
     "prefs.schematic.general", "prefs.schematic.graphical_editing", "prefs.schematic.compiler", "prefs.schematic.autofocus",
