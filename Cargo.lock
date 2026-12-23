@@ -782,6 +782,7 @@ dependencies = [
  "bytemuck",
  "coppercraft-3d",
  "coppercraft-agent",
+ "coppercraft-cli",
  "coppercraft-connect",
  "coppercraft-drc",
  "coppercraft-engine",
