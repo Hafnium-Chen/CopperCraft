@@ -194,10 +194,13 @@ pub fn schematic_variant(project: &Project, date: &str, settings: crate::Schemat
     let design = coppercraft_connect::channels::parts(project);
     let mut off: std::collections::BTreeSet<String> = crate::outputs::not_fitted_on_sheets(project, variant).into_iter().collect();
     if let Some(b) = project.boards.first() {
+        // By part, not name: a board not yet updated may call a part something else.
+        let index = coppercraft_connect::variants::Index::new(&design);
+        let here = |d: &str| b.components.iter().find(|c| c.designator == d).and_then(|c| index.name_of(&c.part)).unwrap_or(d).to_string();
         for c in &b.components {
-            off.remove(&c.designator);
+            off.remove(&here(&c.designator));
         }
-        off.extend(crate::not_fitted(project, b, variant));
+        off.extend(crate::not_fitted(project, b, variant).iter().map(|d| here(d)));
     }
     // A repeated sheet is drawn once: cross a part out when every channel leaves it off, else name those that do.
     let mut unfitted = std::collections::BTreeSet::new();
