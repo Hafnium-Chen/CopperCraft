@@ -151,7 +151,7 @@ fn erc_marked(p: &Project, honour_markers: bool) -> Vec<ErcViolation> {
     for (si, sheet) in drawing.sheets.iter().enumerate() {
         let r = |id: coppercraft_model::Id| SchRef { sheet: si, id: id.0, pin: None };
         for (t, hit, other) in sch::text_overlaps(sheet) {
-            let fix = if t.label != 0 { "sch.labels.tidy {} moves part text to a clear spot, or sch.label.move one by hand; if neither finds room, move the part, port or wire (edit.move)" } else { "move the text, port or wire so they no longer cross (edit.move), or shorten the text" };
+            let fix = if t.label != 0 { "sch.labels.tidy {} moves part text to a clear spot (text placed by hand only when `designators` names its part), or sch.label.move one by hand; if neither finds room, move the part, port or wire (edit.move)" } else { "move the text, port or wire so they no longer cross (edit.move), or shorten the text" };
             out.push(ErcViolation { kind: "overlapping_text", severity: "warning", message: format!("{} overlaps {hit} on sheet {}", t.what, sheet.name), fix: fix.into(), at: Some(t.rect.centre()), items: vec![r(t.item), r(other)] });
         }
         for c in sch::symbol_overlaps(sheet) {
@@ -786,7 +786,7 @@ cmd!(DESIGN_CHECK, "design.check", "Check Design for Fabrication", "One verdict 
         let unverified_parts: Vec<Value> = gone.into_iter().chain(by_part.into_iter().map(|((id, status), ds)| json!(format!("{} ({id}) is {}: check its pins and footprint against the manufacturer datasheet",
             ds.join(", "), if status == "reference-checked" { "reference-checked only (compared with KiCad's library, not the datasheet)" } else { "unverified" })))).collect();
         checks.push(check("unverified_parts", false, unverified_parts, "read the datasheet, then library.verify {part, by, notes} on a project part (library.create_part makes one from a built-in); parts with no datasheet URL need `datasheet` first"));
-        checks.push(check("designators", false, super::designators::crowded(b), "pcb.designators.tidy {} moves each designator to a clear spot beside its part, or pcb.text.move one by hand"));
+        checks.push(check("designators", false, super::designators::crowded(b), "pcb.designators.tidy {} moves each designator to a clear spot beside its part (one placed by hand only when `designators` names it), or pcb.text.move one by hand"));
         checks.push(check("edge_connectors", false, if panel.is_null() { edge_connectors(b) } else { vec![] }, "pcb.component.place the connector so the front of its body (its courtyard) meets the board outline; rotate it so the mouth faces out"));
         checks.push(check("unverified_footprints", false, unverified, "compare the land pattern with the manufacturer datasheet"));
         if b.components.is_empty() {

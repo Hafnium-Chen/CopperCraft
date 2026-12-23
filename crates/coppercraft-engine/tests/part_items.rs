@@ -104,3 +104,38 @@ fn texts_of_parts_and_free_strings_are_set_together() {
         }
     }
 }
+
+#[test]
+fn a_text_placed_by_hand_stays_until_it_is_reset() {
+    for bottom in [false, true] {
+        let mut s = board(bottom);
+        let t = item(&s, |k| matches!(k, pcb::Kind::Text(_)));
+        run(&mut s, "pcb.designators.tidy", json!({}));
+        let auto = text(&s);
+        for (id, p) in [
+            ("pcb.text.move", json!({"designator": "U1", "rotation": 270, "dx": "3mm"})),
+            ("pcb.text.set", json!({"items": [t], "rotation": 270, "x": "3mm"})),
+            ("edit.rotate", json!({"items": [t], "angle": 90})),
+            ("edit.move", json!({"items": [t], "dx": "3mm", "dy": 0})),
+        ] {
+            run(&mut s, id, p);
+            let placed = text(&s);
+            assert_ne!(placed, auto, "{id}");
+            assert_eq!(run(&mut s, "pcb.designators.tidy", json!({}))["by_hand"], json!(["U1"]), "{id}");
+            assert!(run(&mut s, "edit.align.position_component_text", json!({"designator": "left"}))["skipped"][0].as_str().unwrap().contains("by hand"));
+            assert_eq!(text(&s), placed, "{id}, bottom {bottom}");
+            run(&mut s, "pcb.text.move", json!({"designator": "U1", "reset": true}));
+            assert_eq!(text(&s), auto, "{id}, bottom {bottom}");
+            assert_eq!(run(&mut s, "pcb.designators.tidy", json!({}))["by_hand"], json!([]));
+        }
+        // Its size and font are not its place.
+        run(&mut s, "pcb.text.set", json!({"items": [t], "height": "2mm"}));
+        assert_eq!(run(&mut s, "pcb.designators.tidy", json!({}))["by_hand"], json!([]));
+        run(&mut s, "pcb.text.set", json!({"items": [t], "autoposition": false}));
+        assert_eq!(run(&mut s, "pcb.designators.tidy", json!({}))["by_hand"], json!(["U1"]));
+        let e = s.run("pcb.text.set", json!({"items": [t], "autoposition": true, "x": 0})).unwrap_err().to_string();
+        assert!(e.contains("leave out"), "{e}");
+        run(&mut s, "pcb.text.set", json!({"items": [t], "autoposition": true}));
+        assert_eq!(run(&mut s, "pcb.designators.tidy", json!({}))["by_hand"], json!([]));
+    }
+}

@@ -1827,8 +1827,10 @@ fn text_rect(text: &str, at: Point, anchor: (f64, f64), h: i64, angle: f64) -> c
     let (x0, y0) = (at.x - (anchor.0 * w as f64) as i64, at.y - (anchor.1 * h as f64) as i64);
     let turned = (angle.rem_euclid(180.0) - 90.0).abs() < 1.0;
     if turned {
-        // Text turned a quarter: the box stands on its anchor corner.
-        let (x0, y0) = (at.x - (anchor.1 * h as f64) as i64, at.y - (anchor.0 * w as f64) as i64);
+        // Turned a quarter about its anchor: at 90 degrees the letters' tops point left and it
+        // reads upwards; at 270 they point right and it reads downwards.
+        let (x, y) = if angle.rem_euclid(360.0) < 180.0 { (1.0 - anchor.1, anchor.0) } else { (anchor.1, 1.0 - anchor.0) };
+        let (x0, y0) = (at.x - (x * h as f64) as i64, at.y - (y * w as f64) as i64);
         return coppercraft_geom::Rect::new(Point { x: x0, y: y0 }, Point { x: x0 + h, y: y0 + w });
     }
     coppercraft_geom::Rect::new(Point { x: x0, y: y0 }, Point { x: x0 + w, y: y0 + h })

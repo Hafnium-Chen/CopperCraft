@@ -4,6 +4,7 @@
 use super::board::{LayerArg, default_stroke, font_arg, layer, move_text};
 use super::{Len, Targets, board_mut, convert, targets};
 use crate::{Command, Error, Sel, Session, params};
+use coppercraft_model::part_text::{board_text, set_by_hand};
 use coppercraft_model::{Id, pcb};
 use coppercraft_model::geom::{Placement, pt};
 use serde::Deserialize;
@@ -39,6 +40,38 @@ pub(crate) fn owned(c: &pcb::Component, k: &pcb::Kind) -> Error {
     Error::Refused(format!("{what} belongs to its footprint: select {d} itself, or change the footprint in its library and update the PCB"))
 }
 
+/// Change one text of a placed part with `f`, which gets where the part lies and says whether it
+/// placed the text: a designator or comment placed by hand stays there until it is reset.
+pub(crate) fn edit(s: &mut Session, board: usize, id: u64, item: u64, f: impl FnOnce(&mut pcb::Text, &Placement) -> crate::Result<bool>) -> crate::Result<()> {
+    let (c, i) = part_item(s, board, id, item)?;
+    let pcb::Kind::Text(t) = &i.kind else { return Err(owned(c, &i.kind)) };
+    let (which, mut t) = (board_text(c, t), t.clone());
+    let placed = f(&mut t, &c.placement.xf())?;
+    let c = board_mut(s, board)?.components.iter_mut().find(|c| c.id == Id(id)).expect("found above");
+    if let Some(i) = c.footprint.items.iter_mut().find(|i| i.id == Id(item)) {
+        i.kind = pcb::Kind::Text(t);
+    }
+    if let Some(comment) = which.filter(|_| placed) {
+        set_by_hand(c, comment, true);
+    }
+    Ok(())
+}
+
+/// Hand the designator (or comment) of part `id` back to automatic placement: the designator goes
+/// to the nearest clear spot beside its part, or above it when there is none, the comment below.
+pub(super) fn reset(b: &mut pcb::Board, id: Id, comment: bool) -> crate::Result<()> {
+    let c = b.components.iter_mut().find(|c| c.id == id).ok_or_else(|| Error::Refused(format!("no component {} on the board", id.0)))?;
+    let d = c.designator.clone();
+    set_by_hand(c, comment, false);
+    if !super::align::place_text(c, comment, (0, if comment { -1 } else { 1 }), 150_000) {
+        return Err(Error::Refused(format!("{d} has no {} text on its silkscreen to place", if comment { "comment" } else { "designator" })));
+    }
+    if !comment {
+        super::designators::tidy(b, Some(&[d]));
+    }
+    Ok(())
+}
+
 /// What `pcb.text.set` changes.
 struct Change {
     height: Option<Len>,
@@ -53,6 +86,10 @@ struct Change {
 }
 
 impl Change {
+    fn places(&self) -> bool {
+        self.x.is_some() || self.y.is_some() || self.rotation.is_some()
+    }
+
     /// Apply it to `t`, which lies on the board through `pl` (the identity for a free string).
     /// `last` is the bottom copper layer.
     fn apply(&self, t: &mut pcb::Text, pl: &Placement, last: u8) -> crate::Result<()> {
@@ -78,36 +115,44 @@ impl Change {
     }
 }
 
-cmd!(PCB_TEXT_SET, "pcb.text.set", "Edit Strings", "Change the properties of `items`, or the selection, together: free board strings and the designators and comments of parts (`{\"in\": \"part\", ...}`). Give any of `height` (the stroke follows it), `stroke`, `layer`, `rotation` in degrees as seen on the board, `x`, `y`, and `font` (`stroke` or a TrueType family) with `bold` and `italic`; what is left out stays as it is.", edits: true,
+cmd!(PCB_TEXT_SET, "pcb.text.set", "Edit Strings", "Change the properties of `items`, or the selection, together: free board strings and the designators and comments of parts (`{\"in\": \"part\", ...}`). Give any of `height` (the stroke follows it), `stroke`, `layer`, `rotation` in degrees as seen on the board, `x`, `y`, and `font` (`stroke` or a TrueType family) with `bold` and `italic`; what is left out stays as it is. Placing or turning a part's text turns its `autoposition` off, so automatic placement leaves it alone; `autoposition: true` puts it back beside its part.", edits: true,
     example: json!({"items": [{"in": "part", "board": 0, "id": 12, "item": 3}, {"in": "board", "board": 0, "id": 40}], "height": "1mm", "stroke": "0.15mm", "layer": "top_silk", "rotation": 90}),
     run: |s, v| {
         #[derive(Deserialize)]
         #[serde(deny_unknown_fields)]
-        struct A { items: Option<Vec<Sel>>, height: Option<Len>, stroke: Option<Len>, layer: Option<LayerArg>, rotation: Option<f64>, x: Option<Len>, y: Option<Len>, font: Option<String>, bold: Option<bool>, italic: Option<bool> }
+        struct A { items: Option<Vec<Sel>>, height: Option<Len>, stroke: Option<Len>, layer: Option<LayerArg>, rotation: Option<f64>, x: Option<Len>, y: Option<Len>, font: Option<String>, bold: Option<bool>, italic: Option<bool>, autoposition: Option<bool> }
         let a: A = params("pcb.text.set", v)?;
         if let Some((name, _)) = [("height", a.height), ("stroke", a.stroke)].iter().find(|x| x.1.is_some_and(|l| l.0 <= 0)) {
             return Err(Error::Refused(format!("the text {name} must be more than 0 (1mm high with a 0.15mm stroke prints well)")));
         }
         let mut c = Change { height: a.height, stroke: a.stroke, layer: None, rotation: a.rotation, x: a.x, y: a.y, font: a.font, bold: a.bold, italic: a.italic };
+        if a.autoposition == Some(true) && c.places() {
+            return Err(Error::Refused("Autoposition chooses the place and rotation: leave out `autoposition`, or `x`, `y` and `rotation`".into()));
+        }
         let items = targets(s, Targets { items: a.items })?;
         for sel in &items {
             let board = sel.board().ok_or_else(|| Error::Refused("pcb.text.set changes text on a board: use sch.label.set for a schematic part's text".into()))?;
-            if let Sel::Part { id, item, .. } = *sel {
-                let (part, i) = part_item(s, board, id, item)?;
-                if !matches!(i.kind, pcb::Kind::Text(_)) {
-                    return Err(owned(part, &i.kind));
-                }
-            }
             let b = board_mut(s, board)?;
             c.layer = a.layer.as_ref().map(|l| layer(b, l)).transpose()?;
             let last = b.stack.copper_count().max(2) as u8 - 1;
-            let (pl, i) = match *sel {
-                Sel::Part { id, item, .. } => b.components.iter_mut().find(|c| c.id == Id(id)).and_then(|c| Some((c.placement.xf(), c.footprint.items.iter_mut().find(|i| i.id == Id(item))?))),
-                Sel::Board { id, .. } => b.items.iter_mut().find(|i| i.id == Id(id)).map(|i| (Placement::default(), &mut **i)),
-                Sel::Sheet { .. } => None,
-            }.ok_or_else(|| Error::Refused("a whole part, or nothing on the board, is in the list: select its designator or comment instead".into()))?;
+            if let Sel::Part { id, item, .. } = *sel {
+                edit(s, board, id, item, |t, pl| c.apply(t, pl, last).map(|()| c.places() || a.autoposition == Some(false)))?;
+                let (part, i) = part_item(s, board, id, item)?;
+                if a.autoposition == Some(true)
+                    && let pcb::Kind::Text(t) = &i.kind
+                    && let Some(comment) = board_text(part, t)
+                {
+                    reset(board_mut(s, board)?, Id(id), comment)?;
+                }
+                continue;
+            }
+            let i = b.items.iter_mut().find(|i| matches!(*sel, Sel::Board { id, .. } if i.id == Id(id)))
+                .ok_or_else(|| Error::Refused("a whole part, or nothing on the board, is in the list: select its designator or comment instead".into()))?;
+            if a.autoposition.is_some() {
+                return Err(Error::Refused(format!("item {} belongs to no part, so it has no Autoposition: select only designators and comments", i.id.0)));
+            }
             let pcb::Kind::Text(t) = &mut i.kind else { return Err(Error::Refused(format!("item {} is not text", i.id.0))) };
-            c.apply(t, &pl, last)?;
+            c.apply(t, &Placement::default(), last)?;
         }
         Ok(json!({"changed": items.len()}))
     });
