@@ -7,7 +7,7 @@ use super::sel_filter::{self, on};
 use super::{Shell, panel_fields, soon};
 use crate::view;
 use coppercraft_model::geom::{Coord, Point};
-use coppercraft_model::pcb;
+use coppercraft_model::{Id, pcb};
 use serde_json::json;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU16, AtomicU32, Ordering::Relaxed};
 
@@ -92,16 +92,25 @@ impl Snap {
     /// The pad, via or track end `raw` snaps onto: within its half size, the pick tolerance or the
     /// snap distance, nearest first. None with Snap To Objects off.
     pub fn object(&self, b: &pcb::Board, raw: Point, tol: Coord) -> Option<(Point, Option<pcb::NetId>)> {
+        self.object_but(b, raw, tol, &[])
+    }
+
+    /// As [`Snap::object`], never onto the items and parts `moving` being dragged, nor onto the
+    /// ends of tracks plugged into them, which come along.
+    pub fn object_but(&self, b: &pcb::Board, raw: Point, tol: Coord, moving: &[Id]) -> Option<(Point, Option<pcb::NetId>)> {
         if !self.objects {
             return None;
         }
         // Pads, vias and track ends, less the kinds turned off.
         let kind = |i: usize| on(self.kinds, i);
-        let mut all = if kind(0) { view::pads(b) } else { vec![] };
-        for i in &b.items {
+        let still = |id: Id| !moving.contains(&id);
+        let held = if moving.is_empty() { vec![] } else { view::anchors(b, &|id| !still(id)) };
+        let loose = |p: Point, net| !held.iter().any(|(c, half, n)| *n == net && c.distance(p) <= *half as f64);
+        let mut all = if kind(0) { view::pads(b, &still) } else { vec![] };
+        for i in b.items.iter().filter(|i| still(i.id)) {
             match &i.kind {
                 pcb::Kind::Via(v) if kind(1) => all.push((v.at, v.diameter / 2, i.net)),
-                pcb::Kind::Track { a, b, width, .. } if kind(2) => all.extend([(*a, width / 2, i.net), (*b, width / 2, i.net)]),
+                pcb::Kind::Track { a, b, width, .. } if kind(2) => all.extend([*a, *b].into_iter().filter(|p| loose(*p, i.net)).map(|p| (p, width / 2, i.net))),
                 _ => {}
             }
         }
@@ -113,7 +122,7 @@ impl Snap {
     pub fn free(&self, b: Option<&pcb::Board>, raw: Point, grid: Coord) -> Point {
         let mut p = if self.grids { super::tools::snap(raw, grid) } else { raw };
         if let Some(b) = b.filter(|_| self.axes) {
-            let a = view::anchors(b);
+            let a = view::anchors(b, &|_| true);
             let near = |v: fn(&Point) -> Coord| a.iter().map(|(c, _, _)| v(c)).filter(|x| (x - v(&raw)).abs() <= self.axis_range).min_by_key(|x| (x - v(&raw)).abs());
             if let Some(x) = near(|p| p.x) {
                 p.x = x;
