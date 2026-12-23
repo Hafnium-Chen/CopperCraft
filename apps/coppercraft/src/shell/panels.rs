@@ -6,6 +6,7 @@ mod board;
 mod dimprops;
 pub(super) use board::layer_looks;
 mod files;
+mod fp_wizard;
 mod impedance;
 mod libfilter;
 mod library;
