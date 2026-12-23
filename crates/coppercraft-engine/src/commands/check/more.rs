@@ -42,7 +42,7 @@ pub const NO_ERC_RULES: &[(&str, &str)] = &[
     ("power_without_source", "Power without a source"),
     ("output_conflict", "Conflicting outputs"),
     ("pin_conflict", "Incompatible pin types"),
-    ("wire_through_pin", "Wire through a pin"),
+    ("wire_through_pin", "Wire across a part"),
     ("sheet_entry_no_port", "Sheet entry without a port"),
     ("bus_width_mismatch", "Bus width mismatch"),
     ("connections", "All connection violations"),
