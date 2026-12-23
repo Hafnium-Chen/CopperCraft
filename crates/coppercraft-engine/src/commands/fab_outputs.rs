@@ -47,19 +47,19 @@ fn one(project: &Project, board: usize, dir: PathBuf, name: &str, kind: coppercr
     Ok(json!({"dir": dir, "files": files, "warnings": warnings}))
 }
 
-cmd!(EXPORT_NC_DRILL, "export.nc_drill", "NC Drill Files", "Write the NC drill files of board `board` (Excellon, plated and non-plated holes in separate files, slots as routed slots) into `dir`, relative to the project's folder; default `Project Outputs`. The same files the Output Job puts in the fabrication zip.", edits: false, effect: Files,
+cmd!(EXPORT_NC_DRILL, "export.nc_drill", "NC Drill Files", "Write the NC drill files of board `board` (Excellon, plated and non-plated holes in separate files, slots as routed slots) into `dir`, relative to the project's folder; default `Project Outputs`. Coordinates are relative to the board's user origin; `absolute: true` writes them from the board's absolute zero. The same files the Output Job puts in the fabrication zip.", edits: false, effect: Files,
     example: json!({"board": 0, "dir": "Project Outputs"}),
     run: |s, v| {
         let a: A = params("export.nc_drill", v)?;
         let p = document_project(s);
-        one(&p, a.board, out_dir(s, a.dir), "NC Drill", coppercraft_outjob::Kind::NcDrill(Default::default()))
+        one(&p, a.board, out_dir(s, a.dir), "NC Drill", coppercraft_outjob::Kind::NcDrill(coppercraft_outjob::GerberSettings { absolute: a.absolute, ..Default::default() }))
     });
 
-cmd!(EXPORT_PICK_AND_PLACE, "export.pick_and_place", "Pick and Place Files", "Write the pick and place file of board `board` (CSV, one line per fitted part: designator, comment, layer, footprint, centre X and Y from the board's user origin as the Gerbers are, rotation, description) for the assembler's machines into `dir`, relative to the project's folder; default `Project Outputs`. `units` is mm (default) or mil. Fab specific layouts (JLCPCB) come from Output Job templates.", edits: false, effect: Files,
+cmd!(EXPORT_PICK_AND_PLACE, "export.pick_and_place", "Pick and Place Files", "Write the pick and place file of board `board` (CSV, one line per fitted part: designator, comment, layer, footprint, centre X and Y from the board's user origin as the Gerbers are, rotation, description) for the assembler's machines into `dir`, relative to the project's folder; default `Project Outputs`. `units` is mm (default) or mil. `absolute: true` measures from the board's absolute zero, for Gerbers written that way. Fab specific layouts (JLCPCB) come from Output Job templates.", edits: false, effect: Files,
     example: json!({"board": 0, "dir": "Project Outputs", "units": "mm"}),
     run: |s, v| {
         let a: A = params("export.pick_and_place", v)?;
-        let mut set = coppercraft_outjob::PnpSettings::default();
+        let mut set = coppercraft_outjob::PnpSettings { absolute: a.absolute, ..Default::default() };
         set.units = match a.units.as_deref().map(str::to_ascii_lowercase).as_deref() {
             None | Some("mm") => coppercraft_outjob::Units::Mm,
             Some("mil") | Some("mils") => coppercraft_outjob::Units::Mil,
@@ -322,6 +322,33 @@ mod tests {
             let text = std::fs::read_to_string(r["path"].as_str().unwrap()).unwrap();
             assert!(text.lines().nth(1).unwrap().contains(at), "{text}");
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Absolute Gerbers say which files are measured elsewhere, and those can be written to match.
+    #[test]
+    fn absolute_gerbers_name_the_files_that_need_absolute_too() {
+        let dir = std::env::temp_dir().join(format!("coppercraft-abs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut s = crate::session();
+        s.run_script(&serde_json::from_str(include_str!("../../../../examples/led-board/design.json")).unwrap()).unwrap();
+        s.run("project.save", json!({"path": dir.join("led.ccprj")})).unwrap();
+        let warned = |s: &mut crate::Session, absolute: bool| {
+            let r = s.run("export.gerbers", json!({"dir": "gerbers", "absolute": absolute})).unwrap();
+            r["warnings"].as_array().unwrap().iter().any(|w| w.as_str().unwrap().contains("export.pick_and_place"))
+        };
+        let table = |s: &mut crate::Session, absolute: bool| s.run("reports.pick_place", json!({"absolute": absolute})).unwrap()["rows"].clone();
+        let file = |s: &mut crate::Session, absolute: bool| {
+            let r = s.run("export.pick_and_place", json!({"absolute": absolute})).unwrap();
+            let text = std::fs::read_to_string(r["files"][0].as_str().unwrap()).unwrap();
+            text.lines().filter(|l| !l.contains("Date:") && !l.contains("Time:")).collect::<Vec<_>>().join("\n")
+        };
+        assert!(!warned(&mut s, true), "the user origin is absolute zero");
+        let zero = (table(&mut s, false), file(&mut s, false));
+        s.run("pcb.board.options", json!({"origin": ["2mm", "1mm"]})).unwrap();
+        assert!(warned(&mut s, true) && !warned(&mut s, false));
+        assert_eq!((table(&mut s, true), file(&mut s, true)), zero);
+        assert!(table(&mut s, false) != zero.0 && file(&mut s, false) != zero.1);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

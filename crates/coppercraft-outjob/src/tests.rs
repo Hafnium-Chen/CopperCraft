@@ -931,3 +931,42 @@ fn pick_and_place_is_measured_from_the_user_origin_like_the_gerbers() {
     p.boards[0].options.get_or_insert_with(Default::default).origin = coppercraft_model::geom::Point { x: 5_000_000, y: 2_000_000 };
     assert!((before - x(&p) - 5.0).abs() < 1e-6, "{before} {}", x(&p));
 }
+
+/// One job's Gerbers and pick and place file share an origin: absolute Gerbers take the pick and
+/// place file with them, and a job that cannot agree says so.
+#[test]
+fn pick_and_place_follows_the_jobs_gerbers_to_absolute_zero() {
+    let mut p = led_project();
+    let root = scratch("pnporigin");
+    // The first part's X column, and the pick and place output's warnings about origins.
+    let mut go = |origin: i64, gerbers: &[bool], own: bool| {
+        p.boards[0].options.get_or_insert_with(Default::default).origin = coppercraft_model::geom::Point { x: origin, y: 0 };
+        let mut outputs: Vec<Output> = gerbers.iter().enumerate().map(|(i, &absolute)| Output::new(&format!("G{i}"), Kind::Gerber(GerberSettings { absolute, stem: format!("g{i}"), ..Default::default() }))).collect();
+        outputs.push(Output::new("P", Kind::PickAndPlace(PnpSettings { columns: vec!["X".into()], file: "pnp.csv".into(), absolute: own, ..Default::default() })));
+        let mut job = OutJob::new("t");
+        job.containers.push(Container { name: "A".into(), folder: "a".into(), zip: false, outputs, extra: Default::default() });
+        // Running the one output alone gives the same file.
+        run(&job, &p, 0, &root, Some("P")).unwrap();
+        let alone = std::fs::read_to_string(root.join("a/pnp.csv")).unwrap();
+        let rep = run(&job, &p, 0, &root, None).unwrap();
+        let text = std::fs::read_to_string(root.join("a/pnp.csv")).unwrap();
+        assert_eq!(alone, text);
+        let warned: Vec<String> = rep.outputs.last().unwrap().warnings.iter().filter(|w| w.contains("origin")).cloned().collect();
+        (text.lines().nth(1).unwrap().parse::<f64>().unwrap(), warned)
+    };
+    let zero = go(0, &[false], false).0;
+    let near = |a: f64, b: f64| (a - b).abs() < 1e-6;
+    let five = 5_000_000;
+    let (x, warned) = go(five, &[false], false);
+    assert!(near(x, zero - 5.0) && warned.is_empty(), "{x} {warned:?}");
+    let (x, warned) = go(five, &[true], false);
+    assert!(near(x, zero) && warned.is_empty(), "absolute Gerbers: {x}, not {zero} {warned:?}");
+    let (x, warned) = go(five, &[], true);
+    assert!(near(x, zero) && warned.is_empty(), "{x} {warned:?}");
+    for (gerbers, own) in [(&[true, false][..], false), (&[false][..], true)] {
+        let (_, warned) = go(five, gerbers, own);
+        assert!(warned.len() == 1 && warned[0].contains("(5.000, 0.000) mm") && warned[0].contains("absolute"), "{warned:?}");
+        assert!(go(0, gerbers, own).1.is_empty(), "the two origins are the same point");
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}

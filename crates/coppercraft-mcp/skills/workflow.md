@@ -425,7 +425,9 @@ A project imported by an older version keeps the pin's own name: import it again
     `pcb.pour.repour {"board": 0}` (Tools > Polygon Pours > Repour All) fixes it.
     Coordinates are relative to the board's user origin (Edit > Origin > Set, imported from Altium),
     so they line up with Altium's own Gerbers; `{"absolute": true}` (or `absolute` in an outjob) writes them from absolute zero.
-    Pick and place files are measured from the same user origin, so they match the Gerbers. IPC-2581 keeps absolute
+    Pick and place files are measured from the same user origin, so they match the Gerbers; in an outjob they follow its
+    Gerber and drill outputs to absolute zero, and warn when those differ. With `export.gerbers {"absolute": true}` pass
+    `"absolute": true` to `export.nc_drill`, `export.pick_and_place`, `reports.pick_place` and `reports.test_point_report` too. IPC-2581 keeps absolute
     coordinates: it is one self-contained file with its own outline, not a set that has to line up.
     Say what the fab builds first: `pcb.stackup {"board": 0, "thickness": "1.6mm", "copper": "1oz", "finish": "ENIG", "mask": "green", "silk": "white"}`
     (`pcb.stackup {"board": 0}` alone shows it; the default is 1.6 mm, 1 oz, lead-free HASL, green, white).
