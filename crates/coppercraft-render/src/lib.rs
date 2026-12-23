@@ -512,7 +512,7 @@ pub fn placed(c: &pcb::Component, copper: usize) -> Vec<pcb::Kind> {
                 pad.at = pl.apply(pad.at);
                 pad.angle = pl.angle(pad.angle);
             }
-            pcb::Kind::Via(v) => v.at = pl.apply(v.at),
+            pcb::Kind::Via(v) => *v = pcb::Via { at: pl.apply(v.at), ..if pl.mirror { v.flipped(side) } else { v.clone() } },
             pcb::Kind::Text(t) => *t = pcb::Text { layer: side(t.layer), ..coppercraft_shapes::font::placed_text(t, &pl) },
             pcb::Kind::Region { layer, polygon, .. } => {
                 *layer = side(*layer);

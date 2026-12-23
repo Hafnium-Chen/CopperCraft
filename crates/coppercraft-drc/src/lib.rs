@@ -640,7 +640,7 @@ impl<'a> Ctx<'a> {
         let at = xf.p(v.at);
         self.hole(owner, v.hole, Some((v.diameter, None)), key, at);
         self.via_size(owner, v, key, at);
-        let Some((a, b)) = self.copper.via(v) else { return };
+        let Some((a, b)) = self.copper.via(v, xf) else { return };
         let bare = self.removed.item(item.id);
         for p in a..=b {
             // Without a pad on a layer, only the barrel is there; an internal plane never has pads.
