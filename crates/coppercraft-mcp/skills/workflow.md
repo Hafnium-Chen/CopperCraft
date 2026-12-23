@@ -170,7 +170,8 @@ It also names parts with a special Altium type (such as No BOM), which come in a
    Mounting holes are board items, not parts: `pcb.place.hole {"board": 0, "at": ["3.5mm", "3.5mm"], "diameter": "3.2mm"}`
    (non-plated, in the NPTH drill file; `"plated": true, "net": "GND"` for a grounded one).
    Silkscreen text: `pcb.place.text {"board": 0, "at": [...], "text": "REV A", "height": "1mm"}` (`"layer": "bottom_silk"`
-   is mirrored so it reads from below, and `at` is still its lower left corner as seen from the top; the stroke defaults to 15% of the height and at least 0.15 mm, which fabs print; `"top"`/`"bottom"` put it in copper); `pcb.set_text {"board": 0, "id": .., "text": ..}`.
+   is mirrored so it reads from below, and `at` is still its lower left corner as seen from the top; the stroke defaults to 15% of the height and at least 0.15 mm, which fabs print; `"top"`/`"bottom"` put it in copper, where it carries no net: pcb.drc checks its plotted shapes like any other copper
+   and pours keep clear of its box); `pcb.set_text {"board": 0, "id": .., "text": ..}`.
    Text is the single-line stroke font unless you give `"font": "Inter"`, `"JetBrains Mono"` or `"Liberation Sans"` (filled TrueType; Liberation Sans has Arial's widths,
    with `"bold"` / `"italic"`; its height is the whole letter cell, so capitals come out about 60% of it).
    `pcb.board.options {"text_font": "Inter"}` makes a font the board's default for new text.

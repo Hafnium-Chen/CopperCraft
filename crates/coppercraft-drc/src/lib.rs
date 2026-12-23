@@ -26,6 +26,7 @@ pub use rats::{Rat, ratsnest};
 pub use select::query;
 
 use coppercraft_geom::{Arc, Coord, Placement, Point, Polygon, Rect, mm, pt, to_mm};
+use coppercraft_gerber::font;
 use coppercraft_model::Id;
 use coppercraft_model::pcb::{self, *};
 use coppercraft_model::rules::values::{NetScope, RuleValues};
@@ -690,7 +691,45 @@ impl<'a> Ctx<'a> {
                     }
                 }
             }
+            pcb::Kind::Text(t) if t.layer.is_copper() => self.text(t, xf, item.net, owner, &key),
+            // One owner for all it draws, so its own lines and text never clash.
+            pcb::Kind::Dimension(d) if d.layer.is_copper() => {
+                for kind in d.shapes() {
+                    match kind {
+                        pcb::Kind::Track { layer, a, b, width } => {
+                            for t in self.targets(layer, xf.mirror()) {
+                                self.add(t, item.net, Geo::capsule(xf.p(a), xf.p(b), width), owner, &key, false);
+                            }
+                        }
+                        pcb::Kind::Arc { layer, arc, width } => {
+                            let pts = xf.arc(&arc).flatten(ARC_TOLERANCE);
+                            for t in self.targets(layer, xf.mirror()) {
+                                for w in pts.windows(2) {
+                                    self.add(t, item.net, Geo::capsule(w[0], w[1], width), owner, &key, false);
+                                }
+                            }
+                        }
+                        pcb::Kind::Text(text) => self.text(&text, xf, item.net, owner, &key),
+                        _ => {}
+                    }
+                }
+            }
             _ => {}
+        }
+    }
+
+    /// Copper text as the Gerber plots it: its strokes, or its filled TrueType outlines.
+    fn text(&mut self, t: &Text, xf: Xf, net: Option<NetId>, owner: usize, key: &ItemRef) {
+        let placed = xf.0.map_or_else(|| t.clone(), |pl| font::placed_text(t, &pl));
+        let geos: Vec<Geo> = if placed.font.is_stroke() {
+            font::board_text(&placed).into_iter().map(|(a, b)| Geo::capsule(a, b, t.stroke)).collect()
+        } else {
+            font::board_outline(&placed).into_iter().map(|g| Geo::polygon(std::iter::once(g.outline).chain(g.holes).collect())).collect()
+        };
+        for p in self.targets(t.layer, xf.mirror()) {
+            for geo in &geos {
+                self.add(p, net, geo.clone(), owner, key, false);
+            }
         }
     }
 
