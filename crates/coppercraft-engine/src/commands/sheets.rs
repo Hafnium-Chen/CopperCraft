@@ -40,6 +40,14 @@ pub(crate) struct SheetFields {
     pub margin: Option<Len>,
     /// The border colour as #RRGGBB, or null for the template's.
     pub border_color: Option<Value>,
+    /// The paper's colour as #RRGGBB (Altium's Sheet Color), or null for the usual cream.
+    #[serde(alias = "sheet_colour")]
+    pub sheet_color: Option<Value>,
+    /// Draw the border lines (default true).
+    pub show_border: Option<bool>,
+    /// Draw the zone numbers and letters around the border (default true).
+    #[serde(alias = "show_reference_zones")]
+    pub show_zones: Option<bool>,
     /// The document font pin names and numbers are drawn in: "stroke" or a bundled family.
     pub font: Option<String>,
     /// The document font's height.
@@ -55,6 +63,9 @@ pub(crate) struct SheetFields {
     /// Any other title block or sheet parameters.
     #[serde(default)]
     pub params: Vec<Param>,
+    /// Names of sheet parameters to take away.
+    #[serde(default)]
+    pub remove_params: Vec<String>,
 }
 
 pub(crate) fn apply_sheet_fields(templates: &[coppercraft_model::frame::Template], sheet: &mut sch::Sheet, f: SheetFields) -> Result<()> {
@@ -102,6 +113,7 @@ pub(crate) fn apply_sheet_fields(templates: &[coppercraft_model::frame::Template
     if let Some(c) = &f.border_color {
         sheet.frame.border_color = colour(c)?;
     }
+    super::frames::set_display(sheet, f.sheet_color.as_ref(), f.show_border, f.show_zones, &f.remove_params)?;
     for (name, value) in [("Title", f.title), ("Rev", f.rev), ("DrawnBy", f.drawn_by), ("CheckedBy", f.checked_by), ("DocumentNumber", f.number), ("Date", f.date), ("Company", f.company)] {
         if let Some(v) = value {
             set_param(&mut sheet.params, name, v);
@@ -113,7 +125,7 @@ pub(crate) fn apply_sheet_fields(templates: &[coppercraft_model::frame::Template
     Ok(())
 }
 
-cmd!(SCH_SHEET_SET, "sch.sheet.set", "Sheet Options", "Set a sheet's name, paper (`size`: A4 A3 A2 A1 A0 or ANSI A B C D E, also Letter and Tabloid; or `width` and `height`), `orientation` (landscape or portrait), `x_zones`, `y_zones` and `margin` (the zone count across, down and the zone strip width; 0 keeps the template's) `border_color` (#RRGGBB), the document font (`font`: stroke or a bundled family, `font_size`), `template` (the border and title block, see sch.sheet.template.list) and title block parameters (`title`, `number`, `rev`, `drawn_by`, `checked_by`, `date`, `company`, or any `params`). A sheet parameter wins over the project parameter of the same name; leave Revision and Date unset to get them from version control and the last save.", edits: true,
+cmd!(SCH_SHEET_SET, "sch.sheet.set", "Sheet Options", "Set a sheet's name, paper (`size`: A4 A3 A2 A1 A0 or ANSI A B C D E, also Letter and Tabloid; or `width` and `height`), `orientation` (landscape or portrait), `x_zones`, `y_zones` and `margin` (the zone count across, down and the zone strip width; 0 keeps the template's), `border_color` and `sheet_color` (the border's and the paper's colour, #RRGGBB or null for the usual one), `show_border` and `show_zones` (false leaves out the border lines or the zone numbers and letters), `params` ([{name, value}] sets any other sheet parameter) and `remove_params` ([names] takes parameters away), the document font (`font`: stroke or a bundled family, `font_size`), `template` (the border and title block, see sch.sheet.template.list) and title block parameters (`title`, `number`, `rev`, `drawn_by`, `checked_by`, `date`, `company`, or any `params`). A sheet parameter wins over the project parameter of the same name; leave Revision and Date unset to get them from version control and the last save.", edits: true,
     example: json!({"sheet": 0, "size": "A3", "orientation": "landscape", "template": "Standard", "title": "Power", "drawn_by": "TH"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -516,7 +528,7 @@ pub(super) fn line_style(width: &Option<Value>, color: &Option<Value>) -> Result
 }
 
 /// A colour as `#RRGGBB` (or `RRGGBB`), or null/empty for the sheet's own colour.
-fn colour(v: &Value) -> Result<Option<u32>> {
+pub(super) fn colour(v: &Value) -> Result<Option<u32>> {
     let t = match v {
         Value::Null => return Ok(None),
         Value::String(t) => t.trim().trim_start_matches('#').to_string(),
@@ -542,7 +554,7 @@ fn val<T: serde::de::DeserializeOwned>(name: &str, v: &Value) -> Result<T> {
     serde_json::from_value(v.clone()).map_err(|e| Error::Refused(format!("`{name}`: {e}")))
 }
 
-cmd!(SCH_SET_PROPERTY, "sch.set_property", "Set Property", "Change one property of the item `id` on `sheet`. Net label: text, angle, at, font, bold, italic. Power port: net, style, angle, show_net, at. Port: name, io, width, height, vertical, at. Sheet symbol: name, file, width, height, at. Text: text, size, angle, at, justify, font, bold, italic. Text frame: text, size, border, fill, note, author, align (left, centre, right), word_wrap, border_color and fill_color (#RRGGBB), x1, y1, x2, y2 (its corners), font, bold, italic. Harness connector: type, side, width, height, at, rename_entry ([from, to]). Signal harness: name, at. Junction and no-ERC marker: at. Component: designator, footprint, description, type (Standard, Mechanical, Graphical, Net Tie, Standard (No BOM), Jumper), locked, at, rotation, mirror, or any parameter name (Value, MPN, Manufacturer...). Any item: x, y move it so its Location lands there. Several items at once: `ids` instead of `id`, or `items` of form {in: \"sheet\", sheet, id} across sheets; several properties at once: `props` ({name: value}) instead of `name` and `value`. Either way it is one undo step, and nothing changes when any item refuses.", edits: true,
+cmd!(SCH_SET_PROPERTY, "sch.set_property", "Set Property", "Change one property of the item `id` on `sheet`. Net label: text, angle, at, colour, font, bold, italic. Power port: net, style, angle, show_net, at, colour, font, font_size, bold, italic. Port: name, io, width, height, vertical, style, align, at, border_colour, fill_colour, text_colour, font, font_size, bold, italic (a colour is #RRGGBB, or null for the usual one). Sheet symbol: name, file, width, height, at. Text: text, size, angle, at, justify, font, bold, italic. Text frame: text, size, border, fill, note, author, align (left, centre, right), word_wrap, border_color and fill_color (#RRGGBB), x1, y1, x2, y2 (its corners), font, bold, italic. Harness connector: type, side, width, height, at, rename_entry ([from, to]). Signal harness: name, at. Junction and no-ERC marker: at. Component: designator, footprint, description, type (Standard, Mechanical, Graphical, Net Tie, Standard (No BOM), Jumper), locked, at, rotation, mirror, or any parameter name (Value, MPN, Manufacturer...). Any item: x, y move it so its Location lands there. Several items at once: `ids` instead of `id`, or `items` of form {in: \"sheet\", sheet, id} across sheets; several properties at once: `props` ({name: value}) instead of `name` and `value`. Either way it is one undo step, and nothing changes when any item refuses.", edits: true,
     example: json!({"sheet": 0, "id": 12, "name": "text", "value": "SDA"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -610,8 +622,9 @@ fn set_one(item: &mut sch::Item, name: &str, val_: &Value) -> Result<()> {
                 "text" | "name" => l.text = val("text", val_)?,
                 "angle" => l.angle = val("angle", val_)?,
                 "at" => l.at = at_of(val_)?,
+                "colour" | "color" => item.style.color = colour(val_)?,
                 k if set_font(&mut l.font, k, val_)? => {}
-                _ => return Err(unknown("net label", "text, angle, at, font, bold, italic")),
+                _ => return Err(unknown("net label", "text, angle, at, colour, font, bold, italic")),
             },
             sch::Kind::PowerPort(p) => match key.as_str() {
                 "net" | "name" | "text" => p.net = val("net", val_)?,
@@ -619,7 +632,10 @@ fn set_one(item: &mut sch::Item, name: &str, val_: &Value) -> Result<()> {
                 "angle" => p.angle = val("angle", val_)?,
                 "show_net" => p.show_net = val("show_net", val_)?,
                 "at" => p.at = at_of(val_)?,
-                _ => return Err(unknown("power port", "net, style, angle, show_net, at")),
+                "colour" | "color" => item.style.color = colour(val_)?,
+                "font_size" => p.font.size = val::<Len>("font_size", val_)?.0.max(0),
+                k if set_font(&mut p.font.face, k, val_)? => {}
+                _ => return Err(unknown("power port", "net, style, angle, show_net, at, colour, font, font_size, bold, italic")),
             },
             sch::Kind::Port(p) => match key.as_str() {
                 "name" | "text" => p.name = val("name", val_)?,
@@ -630,7 +646,12 @@ fn set_one(item: &mut sch::Item, name: &str, val_: &Value) -> Result<()> {
                 "style" => p.style = val("style", val_)?,
                 "align" | "alignment" => p.align = val("align", val_)?,
                 "at" => p.at = at_of(val_)?,
-                _ => return Err(unknown("port", "name, io, width, height, vertical, style, align, at")),
+                "border_colour" | "border_color" | "colour" | "color" => item.style.color = colour(val_)?,
+                "fill_colour" | "fill_color" => item.style.fill = colour(val_)?,
+                "text_colour" | "text_color" => p.text_color = colour(val_)?,
+                "font_size" => p.font.size = val::<Len>("font_size", val_)?.0.max(0),
+                k if set_font(&mut p.font.face, k, val_)? => {}
+                _ => return Err(unknown("port", "name, io, width, height, vertical, style, align, at, border_colour, fill_colour, text_colour, font, font_size, bold, italic")),
             },
             sch::Kind::SheetSymbol(x) => match key.as_str() {
                 "name" => x.name = val("name", val_)?,

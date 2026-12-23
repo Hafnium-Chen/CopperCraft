@@ -30,6 +30,7 @@ mod footprint_cutout;
 mod footprints;
 mod hierarchy;
 mod hole_keepout;
+mod missing_buttons;
 mod no_footprint;
 mod npth_connect;
 mod part_create_warnings;

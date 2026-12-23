@@ -778,7 +778,7 @@ const BLANKET_LINE: u32 = 0x1F5FA8;
 const MASK: u32 = 0xB0B0B0;
 const MASK_LINE: u32 = 0x808080;
 /// The paper colour of a sheet picture.
-pub const SHEET_BG: u32 = 0xFFFCF8;
+pub const SHEET_BG: u32 = coppercraft_model::frame::PAPER;
 /// Sheet names, and the smaller name text of harnesses and directives.
 const LABEL_H: Coord = look::SHEET_NAME_H;
 const NAME_H: Coord = look::SHEET_FILE_H;
@@ -855,7 +855,7 @@ pub fn sheet_png(project: &coppercraft_model::Project, i: usize, size: u32) -> R
         return Err(format!("sheet `{}` is empty: place parts first (sch.place.part)", sheet.name));
     }
     let extent = extent.inflate(5_080_000);
-    let mut pm = png_view(extent, size, SHEET_BG).ok_or("picture too large")?;
+    let mut pm = png_view(extent, size, coppercraft_model::frame::paper_color(sheet)).ok_or("picture too large")?;
     let (w, h) = (pm.width() as f32, pm.height() as f32);
     let mut v = View::fit(&mut pm, extent, (MARGIN_PX, MARGIN_PX, w - 2.0 * MARGIN_PX, h - 2.0 * MARGIN_PX), true, false).with_images(images);
     draw_sheet(&mut v, sheet);
@@ -968,7 +968,7 @@ pub fn draw_sheet(v: &mut View, sheet: &sch::Sheet) {
                 let (at, angle, anchor) = p.text_place(look::TEXT_GAP);
                 // The item's colour is the outline's.
                 v.tint.color = None;
-                v.text_in(&p.font.face, &p.name, at, p.font.height(look::PORT_TEXT_H), angle, (anchor, 0.5), thin, PORT_TEXT);
+                v.text_in(&p.font.face, &p.name, at, p.font.height(look::PORT_TEXT_H), angle, (anchor, 0.5), thin, p.text_color.unwrap_or(PORT_TEXT));
             }
             sch::Kind::SheetSymbol(s) => {
                 let r = [s.at, s.at + pt(s.size.x, 0), s.at + pt(s.size.x, -s.size.y), s.at - pt(0, s.size.y)];

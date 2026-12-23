@@ -264,7 +264,7 @@ fn sheet_frame(head: Option<&Record>) -> coppercraft_model::sch::SheetFrame {
         x_zones: int(h, "CUSTOMXZONES").clamp(0, 99) as u32,
         y_zones: int(h, "CUSTOMYZONES").clamp(0, 99) as u32,
         margin: mil(int(h, "CUSTOMMARGINWIDTH").max(0) as f64 * 10.0),
-        border_color: None,
+        ..Default::default()
     }
 }
 
@@ -304,6 +304,7 @@ fn regular_port(r: &Record, fonts: &Fonts) -> Port {
         font: fonts.nth(r.get_i64("TEXTFONTID").or_else(|| r.get_i64("FONTID")).unwrap_or(0)),
         style: [PortStyle::None, PortStyle::Left, PortStyle::Right, PortStyle::LeftRight][(int(r, "STYLE").rem_euclid(4)) as usize],
         align: PortAlign::from_code(int(r, "ALIGNMENT")),
+        text_color: None,
     }
 }
 

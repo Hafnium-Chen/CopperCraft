@@ -62,6 +62,15 @@ pub struct SheetFrame {
     /// 0xRRGGBB.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub border_color: Option<u32>,
+    /// The paper's colour, 0xRRGGBB (Altium's Sheet Color); `None` is the usual cream.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sheet_color: Option<u32>,
+    /// Leave out the border lines (Altium's Show Border, off).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hide_border: bool,
+    /// Leave out the zone ticks, numbers and letters (Altium's Show Reference Zones, off).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hide_zones: bool,
 }
 
 fn is_zero_u32(v: &u32) -> bool { *v == 0 }
@@ -983,6 +992,10 @@ pub struct Port {
     /// Where the name sits inside the box.
     #[serde(default, skip_serializing_if = "PortAlign::is_center")]
     pub align: PortAlign,
+    /// The name's colour, 0xRRGGBB; `None` is the usual one. The border and fill colours are the
+    /// item's [`Style`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text_color: Option<u32>,
 }
 
 /// The ends of a port or off sheet connector that are drawn as arrow points (Altium's port Style).
