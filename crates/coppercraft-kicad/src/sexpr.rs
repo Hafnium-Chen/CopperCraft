@@ -57,13 +57,6 @@ impl Node {
         self.items().extend(cs);
         self
     }
-    /// Add `c` when it is present.
-    pub fn child_opt(self, c: Option<Node>) -> Node {
-        match c {
-            Some(c) => self.child(c),
-            None => self,
-        }
-    }
     /// The head atom of a list.
     pub fn head(&self) -> Option<&str> {
         match self {

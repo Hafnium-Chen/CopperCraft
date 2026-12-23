@@ -118,6 +118,16 @@ impl Trust {
 }
 
 impl Part {
+    /// The files of its 3D models: its own, then each further one its footprint's bodies name.
+    pub fn models(&self) -> impl Iterator<Item = &str> {
+        std::iter::once(&self.model3d).chain(self.footprint.bodies.iter().map(|b| &b.file)).map(String::as_str).filter(|m| !m.is_empty())
+    }
+
+    /// [`Part::models`], to change.
+    pub fn models_mut(&mut self) -> impl Iterator<Item = &mut String> {
+        std::iter::once(&mut self.model3d).chain(self.footprint.bodies.iter_mut().map(|b| &mut b.file)).filter(|m| !m.is_empty())
+    }
+
     /// How many units a placed instance is split into (1 for an ordinary part).
     pub fn unit_count(&self) -> u32 {
         self.units.len().max(1) as u32

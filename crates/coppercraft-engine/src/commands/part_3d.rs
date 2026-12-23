@@ -87,7 +87,7 @@ impl Shape {
 fn bodies_json(p: &Part) -> Value {
     json!(p.footprint.bodies.iter().enumerate().map(|(i, b)| json!({
         "body": i + 1, "layer": format!("{:?}", b.layer), "height": b.height, "standoff": b.standoff,
-        "points": b.outline.len(), "model": b.model.is_some(), "placement": b.placement,
+        "points": b.outline.len(), "model": b.has_model(), "file": b.file, "placement": b.placement,
     })).collect::<Vec<_>>())
 }
 
@@ -112,20 +112,23 @@ cmd!(PART_BODY_ADD, "part.body.add", "Place 3D Body", "Add an extruded 3D body t
         let layer = a.layer.as_deref().map(fp_layer).transpose()?.unwrap_or(pcb::Layer::Mechanical(13));
         let p = super::part::draw(s, &a.part)?;
         let outline = a.shape.resolve(p)?;
-        p.footprint.bodies.push(pcb::Body { model: None, layer, outline, standoff: a.standoff.map_or(0, |l| l.0), height: a.height.0, params: vec![], placement: None, origin: None });
+        p.footprint.bodies.push(pcb::Body { layer, outline, standoff: a.standoff.map_or(0, |l| l.0), height: a.height.0, ..pcb::Body::for_model(vec![], None) });
         let mut out = summary(p);
         out["bodies"] = bodies_json(p);
         Ok(out)
     });
 
-cmd!(PART_BODY_SET, "part.body.set", "3D Body Properties", "Change a 3D body of an open part (`body`, numbered from 1, default 1): `height`, `standoff`, `layer`, the outline (`rect`, `outline` or `from`, as part.body.add), and where its STEP model sits: `offset` ([x, y] of the model origin), `angle` (degrees about Z), `rotation` ([x, y, z] degrees about the model's own axes) and `dz` (height of the model origin above the body's layer). Only the fields you give change. The part turns Unverified.", edits: true,
+cmd!(PART_BODY_SET, "part.body.set", "3D Body Properties", "Change a 3D body of an open part (`body`, numbered from 1, default 1): `height`, `standoff`, `layer`, the outline (`rect`, `outline` or `from`, as part.body.add), and where its STEP model sits: `offset` ([x, y] of the model origin), `angle` (degrees about Z), `rotation` ([x, y, z] degrees about the model's own axes), `dz` (height of the model origin above the body's layer) and `scale` ([x, y, z] along the model's own axes, 1 for its real size; negative mirrors it). Only the fields you give change. The part turns Unverified.", edits: true,
     example: json!({"part": "RES-0603-WIDE", "body": 1, "height": "0.5mm", "dz": "0mm"}),
     run: |s, v| {
         #[derive(Deserialize)]
-        struct A { part: String, body: Option<usize>, height: Option<Len>, standoff: Option<Len>, layer: Option<String>, offset: Option<P>, angle: Option<f64>, rotation: Option<[f64; 3]>, dz: Option<Len>, #[serde(flatten)] shape: Shape }
+        struct A { part: String, body: Option<usize>, height: Option<Len>, standoff: Option<Len>, layer: Option<String>, offset: Option<P>, angle: Option<f64>, rotation: Option<[f64; 3]>, dz: Option<Len>, scale: Option<[f64; 3]>, #[serde(flatten)] shape: Shape }
         let a: A = params("part.body.set", v)?;
         if a.height.is_some_and(|h| h.0 <= 0) {
             return Err(Error::Refused("`height` is more than 0".into()));
+        }
+        if a.scale.is_some_and(|k| k.contains(&0.0)) {
+            return Err(Error::Refused("`scale` has no 0 in it: [1, 1, 1] is the model's real size".into()));
         }
         let layer = a.layer.as_deref().map(fp_layer).transpose()?;
         let p = edit(s, &a.part)?;
@@ -136,12 +139,13 @@ cmd!(PART_BODY_SET, "part.body.set", "3D Body Properties", "Change a 3D body of 
         if let Some(h) = a.standoff { b.standoff = h.0 }
         if let Some(l) = layer { b.layer = l }
         if let Some(o) = outline { b.outline = o }
-        if a.offset.is_some() || a.angle.is_some() || a.rotation.is_some() || a.dz.is_some() {
-            let mut m = b.placement.unwrap_or_default();
+        if a.offset.is_some() || a.angle.is_some() || a.rotation.is_some() || a.dz.is_some() || a.scale.is_some() {
+            let mut m = b.model_place();
             if let Some(o) = a.offset { m.offset = o.pt() }
             if let Some(x) = a.angle { m.angle = x }
             if let Some(x) = a.rotation { m.rotation = x }
             if let Some(x) = a.dz { m.dz = x.0 }
+            if let Some(x) = a.scale { m.scale = x }
             b.placement = Some(m);
         }
         let mut out = summary(p);
@@ -170,11 +174,17 @@ pub(super) fn library_dir(s: &Session, id: &str) -> Option<PathBuf> {
 
 /// Where a part's model file is: `${VAR}` paths expand, relative ones sit beside the library.
 fn resolve(dir: Option<&Path>, model: &str) -> Option<PathBuf> {
-    if model.starts_with("${") {
-        return coppercraft_models::expand(model);
-    }
     let p = Path::new(model);
-    if p.is_absolute() { Some(p.to_path_buf()) } else { dir.map(|d| d.join(p)) }
+    let file = if model.starts_with("${") { coppercraft_models::expand(model) } else if p.is_absolute() { Some(p.to_path_buf()) } else { dir.map(|d| d.join(p)) };
+    file.map(coppercraft_models::step_file)
+}
+
+/// Make `part`'s model paths whole, for use away from its library.
+pub(super) fn whole_model_paths(s: &Session, part: &mut Part) {
+    let Some(dir) = library_dir(s, &part.id) else { return };
+    for m in part.models_mut().filter(|m| !m.starts_with("${") && Path::new(m.as_str()).is_relative()) {
+        *m = dir.join(&*m).to_string_lossy().into_owned();
+    }
 }
 
 fn check_step(path: &Path) -> Result<Vec<u8>> {
@@ -189,19 +199,32 @@ fn check_step(path: &Path) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-cmd!(PART_MODEL_SET, "part.model.set", "3D Model", "Attach a STEP model to an open part, or remove it (`path` empty). `path` is a .step or .stp file, absolute or relative to the library folder. A file outside the library folder is copied into `<library folder>/models/` (unless `copy` is false), so the model travels with the .cclib in git; the part keeps the path relative to the library. Save the project first so the library folder is known. A `${VAR}` path (a KiCad model folder) is kept as given. Update PCB embeds the model in the board, shown in the 3D view and STEP export; place it with part.body.set (`offset`, `rotation`, `dz`) once the part has a body (part.body.add). The part turns Unverified.", edits: true, effect: Files,
+cmd!(PART_MODEL_SET, "part.model.set", "3D Model", "Attach a STEP model to an open part, or remove it (`path` empty). `path` is a .step or .stp file, absolute or relative to the library folder. A file outside the library folder is copied into `<library folder>/models/` (unless `copy` is false), so the model travels with the .cclib in git; the part keeps the path relative to the library. Save the project first so the library folder is known. A `${VAR}` path (a KiCad model folder) is kept as given. Update PCB embeds the model in the board, shown in the 3D view and STEP export; place it with part.body.set (`offset`, `rotation`, `dz`, `scale`) once the part has a body (part.body.add). A part can have more models: give the `body` (numbered from 1, see part.body.set) that places each further one, and an empty `path` with a `body` takes it off again. The part turns Unverified.", edits: true, effect: Files,
     example: json!({"part": "RES-0603-WIDE", "path": "models/R_0603.step"}),
     run: |s, v| {
         #[derive(Deserialize)]
-        struct A { part: String, path: String, #[serde(default = "yes")] copy: bool }
+        struct A { part: String, path: String, body: Option<usize>, #[serde(default = "yes")] copy: bool }
         fn yes() -> bool { true }
         let a: A = params("part.model.set", v)?;
         super::footprint::needs_part(&a.part)?;
-        open_part(s, &a.part)?;
+        let p = open_part(s, &a.part)?;
+        let body = a.body.map(|n| body_index(p, Some(n))).transpose()?;
+        if let Some(i) = body && p.model3d.is_empty() && !a.path.trim().is_empty() {
+            return Err(Error::Refused(format!("`{}` has no model yet: attach the first one without `body`, then a further one to body {}", p.id, i + 1)));
+        }
+        // The part's own model needs a body too, before others take them all.
+        let own = body.map(|_| p.footprint.clone().carrier(|_| vec![]));
+        if body.is_some() && own == body && !a.path.trim().is_empty() {
+            return Err(Error::Refused(format!("body {} places the part's own model: leave `body` out to change that one, or add a body for this one (part.body.add)", a.body.unwrap_or(1))));
+        }
+        let set = |p: &mut Part, path: &str| match body {
+            Some(i) => p.footprint.bodies[i].file = path.to_string(),
+            None => p.model3d = path.to_string(),
+        };
         let path = a.path.trim();
         if path.is_empty() {
             let p = edit(s, &a.part)?;
-            p.model3d.clear();
+            set(p, "");
             let mut out = summary(p);
             out["model"] = json!("");
             return Ok(out);
@@ -234,7 +257,7 @@ cmd!(PART_MODEL_SET, "part.model.set", "3D Model", "Attach a STEP model to an op
             }
         }
         let p = edit(s, &a.part)?;
-        p.model3d = stored.clone();
+        set(p, &stored);
         let mut out = summary(p);
         out["model"] = json!(stored);
         out["bytes"] = json!(bytes.len());
@@ -244,9 +267,9 @@ cmd!(PART_MODEL_SET, "part.model.set", "3D Model", "Attach a STEP model to an op
         Ok(out)
     });
 
-/// A part's footprint for a board: the library copy, with the part's STEP model embedded in the
-/// project and linked from its first body (one is added around the pads when there is none).
-/// Returns a warning when the model cannot be read; the board then shows a generated body.
+/// A part's footprint for a board: the library copy, with the part's STEP models embedded in the
+/// project and linked from the bodies that place them (one is added around the pads when there is
+/// none). Returns a warning when a model cannot be read; with none the board shows a generated body.
 pub fn footprint_with_model(s: &mut Session, part: &Part) -> (pcb::Footprint, Option<String>) {
     let dir = library_dir(s, &part.id);
     embed_model(&mut s.project, dir.as_deref(), part)
@@ -264,47 +287,91 @@ pub fn preview_footprint(s: &Session, part: &Part) -> (pcb::Footprint, Project) 
 
 fn embed_model(project: &mut Project, dir: Option<&Path>, part: &Part) -> (pcb::Footprint, Option<String>) {
     let mut fp = part.footprint.clone();
-    if part.model3d.is_empty() || part.model3d.starts_with("${") || fp.bodies.iter().any(|b| b.model.is_some()) {
+    if fp.bodies.iter().any(|b| b.model.is_some()) {
         return (fp, None);
     }
-    let Some(path) = resolve(dir, &part.model3d) else {
-        return (fp, Some(format!("{}: 3D model {} is relative to the library folder, which is not known here; the board shows a generated body", part.id, part.model3d)));
-    };
-    let bytes = match check_step(&path) {
-        Ok(b) => b,
-        Err(e) => return (fp, Some(format!("{}: 3D model not used ({e}); the board shows a generated body", part.id))),
-    };
-    let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-    let id = match project.models.iter().find(|m| m.name == name && m.step == bytes) {
-        Some(m) => m.id,
-        None => {
-            let id = project.new_id();
-            project.models.push(Model::new(id, name, bytes));
-            id
+    let mut why = vec![];
+    let own = part.model3d.as_str();
+    if own.starts_with("${") {
+        // Read where it is. A footprint that says nothing about models shows KiCad's stock ones.
+        if fp.bodies.iter().any(|b| b.placement.is_some() || !b.file.is_empty()) {
+            let at = carrier(&mut fp);
+            fp.bodies[at].file = own.into();
         }
-    };
-    link_model(&mut fp, id);
-    (fp, None)
+    } else if !own.is_empty() {
+        match embed(project, dir, own) {
+            Ok(id) => link_model(&mut fp, id),
+            Err(e) => why.push(format!("{}: 3D model {own} not used ({e}); the board shows a generated body", part.id)),
+        }
+    }
+    for b in fp.bodies.iter_mut().filter(|b| !b.file.is_empty() && !b.file.starts_with("${")) {
+        let file = std::mem::take(&mut b.file);
+        match embed(project, dir, &file) {
+            Ok(id) => b.model = Some(id),
+            Err(e) => why.push(format!("{}: further 3D model {file} of footprint {} not used ({e}); the board goes without it", part.id, part.footprint.name)),
+        }
+    }
+    (fp, (!why.is_empty()).then(|| why.join("; ")))
 }
 
-/// STEP models by the footprint name that uses them: the model's name and its bytes.
-pub type Models = std::collections::BTreeMap<String, (String, Vec<u8>)>;
+/// The STEP file at `path` as a model of `project`, added unless it has it.
+fn embed(project: &mut Project, dir: Option<&Path>, path: &str) -> Result<coppercraft_model::Id> {
+    let (bytes, name) = read_model(dir, path)?;
+    if let Some(m) = project.models.iter().find(|m| m.name == name && m.step == bytes) {
+        return Ok(m.id);
+    }
+    let id = project.new_id();
+    project.models.push(Model::new(id, name, bytes));
+    Ok(id)
+}
 
-/// The STEP files of `parts` by footprint name, as (file name, bytes), for a library export, and a
-/// warning for each model that could not be read. `library` is the .cclib the parts came from
-/// (its folder holds their `models/`); without it each part's own library folder is used.
-pub fn models_by_footprint(s: &Session, library: Option<&Path>, parts: &[Part]) -> (Models, Vec<String>) {
-    let (mut out, mut warnings) = (std::collections::BTreeMap::new(), vec![]);
-    for p in parts.iter().filter(|p| !p.model3d.is_empty() && !p.symbol_only()) {
-        if out.contains_key(&p.footprint.name) {
-            continue;
-        }
-        let dir = library.and_then(Path::parent).map(Path::to_path_buf).or_else(|| library_dir(s, &p.id));
-        match resolve(dir.as_deref(), &p.model3d).ok_or_else(|| Error::Refused("it is relative to the library folder, which is not known here (save the project first)".into())).and_then(|f| Ok((check_step(&f)?, f))) {
-            Ok((bytes, f)) => {
-                out.insert(p.footprint.name.clone(), (f.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), bytes));
+/// A model file's bytes and name.
+fn read_model(dir: Option<&Path>, path: &str) -> Result<(Vec<u8>, String)> {
+    let file = resolve(dir, path).ok_or_else(|| Error::Refused(if path.starts_with("${") { "its folder variable is not set" } else { "it is relative to the library folder, which is not known here (save the project first)" }.into()))?;
+    Ok((check_step(&file)?, file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()))
+}
+
+/// Embed the models that `project`'s boards name by a `${VAR}` path, for a file format that holds
+/// only the models themselves. The ones that cannot be read stay as they are.
+pub(super) fn embed_named(project: &mut Project) {
+    let mut done = std::collections::HashMap::new();
+    for bi in 0..project.boards.len() {
+        for ci in 0..project.boards[bi].components.len() {
+            for i in 0..project.boards[bi].components[ci].footprint.bodies.len() {
+                let b = &project.boards[bi].components[ci].footprint.bodies[i];
+                if b.model.is_some() || b.file.is_empty() {
+                    continue;
+                }
+                let file = b.file.clone();
+                let id = *done.entry(file.clone()).or_insert_with(|| embed(project, None, &file).ok());
+                if id.is_some() {
+                    let b = &mut project.boards[bi].components[ci].footprint.bodies[i];
+                    (b.model, b.file) = (id, String::new());
+                }
             }
-            Err(e) => warnings.push(format!("{}: 3D model {} left out: {e}", p.id, p.model3d)),
+        }
+    }
+}
+
+/// STEP models by the footprint name that uses them and their path: the model's name and its bytes.
+pub type Models = std::collections::BTreeMap<(String, String), (String, Vec<u8>)>;
+
+/// The STEP files of `parts` by footprint name and path, as (file name, bytes), for a library
+/// export, and a warning for each model that could not be read. `library` is the .cclib the parts
+/// came from (its folder holds their `models/`); without it each part's own library folder is used.
+pub fn models_by_footprint(s: &Session, library: Option<&Path>, parts: &[Part]) -> (Models, Vec<String>) {
+    let (mut out, mut warnings) = (Models::new(), vec![]);
+    for p in parts.iter().filter(|p| !p.symbol_only()) {
+        let dir = library.and_then(Path::parent).map(Path::to_path_buf).or_else(|| library_dir(s, &p.id));
+        for model in p.models() {
+            let key = (p.footprint.name.clone(), model.to_string());
+            if out.contains_key(&key) {
+                continue;
+            }
+            match read_model(dir.as_deref(), model) {
+                Ok((bytes, name)) => drop(out.insert(key, (name, bytes))),
+                Err(e) => warnings.push(format!("{}: 3D model {model} of footprint {} left out: {e}", p.id, p.footprint.name)),
+            }
         }
     }
     // A library of parts that link models this machine does not have says so once.
@@ -314,16 +381,29 @@ pub fn models_by_footprint(s: &Session, library: Option<&Path>, parts: &[Part]) 
     (out, warnings)
 }
 
-/// Link model `id` from the body that carries it: the one holding a model placement (an imported
-/// body keeps it without the model), else the first, else one added around the pads.
-pub fn link_model(fp: &mut pcb::Footprint, id: coppercraft_model::Id) {
-    let at = fp.bodies.iter().position(|b| b.placement.is_some()).unwrap_or(0);
-    if fp.bodies.is_empty() {
-        let r = pad_box(fp);
-        let outline = if r.is_empty() { vec![] } else { corners(r) };
-        fp.bodies.push(pcb::Body { model: None, layer: pcb::Layer::Mechanical(13), outline, standoff: 0, height: 0, params: vec![], placement: None, origin: None });
+/// Give `fp` the models `old`, a copy of it, has: the first on the carrier, each further one on the
+/// body with its number.
+pub(super) fn keep_models(fp: &mut pcb::Footprint, old: &pcb::Footprint) {
+    let mut had = old.bodies.iter().enumerate().filter_map(|(i, b)| b.model.map(|id| (i, id)));
+    if let Some((_, id)) = had.next() {
+        link_model(fp, id);
     }
+    for (i, id) in had {
+        if let Some(b) = fp.bodies.get_mut(i).filter(|b| !b.has_model()) {
+            b.model = Some(id);
+        }
+    }
+}
+
+/// Link model `id` from the body that carries the part's model.
+pub fn link_model(fp: &mut pcb::Footprint, id: coppercraft_model::Id) {
+    let at = carrier(fp);
     fp.bodies[at].model = Some(id);
+}
+
+/// The body that carries a part's own model, added around the pads when there is none.
+pub(super) fn carrier(fp: &mut pcb::Footprint) -> usize {
+    fp.carrier(|fp| Some(pad_box(fp)).filter(|r| !r.is_empty()).map(corners).unwrap_or_default())
 }
 
 /// Give a freshly generated footprint a body, as Altium's footprint wizards do: the outline of
@@ -342,9 +422,9 @@ pub fn add_estimated_body(fp: &mut pcb::Footprint) {
     };
     let height = coppercraft_3d::bodies::default_height(&c);
     fp.bodies.push(pcb::Body {
-        model: None, layer: pcb::Layer::Mechanical(13), outline: corners(r), standoff: 0, height: mm(height),
+        height: mm(height),
         params: vec![Param { name: "Source".into(), value: "estimated from the package name; set the datasheet height with part.body.set".into() }],
-        placement: None, origin: None,
+        ..pcb::Body::for_model(corners(r), None)
     });
 }
 

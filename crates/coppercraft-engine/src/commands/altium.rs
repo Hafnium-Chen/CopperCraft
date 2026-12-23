@@ -66,7 +66,7 @@ cmd!(EXPORT_ALTIUM, "export.altium", "Altium Project", "Write the design back as
         let r = match a.source.or_else(|| s.altium_source.clone()) {
             Some(source) => coppercraft_altium_import::writeback::export(&s.project, &source, &dir),
             None if s.project.sheets.is_empty() && s.project.boards.is_empty() => return Err(Error::Refused("the project has no sheets and no boards to write; add a sheet (sch.sheet.add) or a board (pcb.board.add), or give `source`, an Altium .PrjPcb or .PcbDoc this design came from".into())),
-            None => coppercraft_altium_import::writeback::export_new(&s.project, &dir).map(|mut r| {
+            None => coppercraft_altium_import::writeback::export_new(&with_models(&s.project), &dir).map(|mut r| {
                 if s.came_from_altium() {
                     r.warnings.insert(0, "this design came from Altium, but with no `source` new files were written from scratch: give `source`, the original .PrjPcb, to keep what Altium had".into());
                 }
@@ -77,6 +77,16 @@ cmd!(EXPORT_ALTIUM, "export.altium", "Altium Project", "Write the design back as
         Ok(json!({ "dir": dir, "files": r.files, "changed": r.changed, "added": r.added, "deleted": r.deleted, "warnings": r.warnings,
             "unwritten": r.unwritten.iter().map(|u| json!({"file": u.file, "object": u.object, "what": u.what})).collect::<Vec<_>>() }))
     });
+
+/// The project with every 3D model it can read in it, as Altium holds them.
+fn with_models(p: &coppercraft_model::Project) -> std::borrow::Cow<'_, coppercraft_model::Project> {
+    if p.boards.iter().flat_map(|b| &b.components).all(|c| c.footprint.bodies.iter().all(|b| b.file.is_empty())) {
+        return std::borrow::Cow::Borrowed(p);
+    }
+    let mut p = p.clone();
+    super::part_3d::embed_named(&mut p);
+    std::borrow::Cow::Owned(p)
+}
 
 /// The parts library.export.altium writes: every part of the .cclib `file`, the library parts named in `ids`, or the project's own.
 fn parts_to_export(s: &crate::Session, file: Option<&std::path::Path>, ids: &[String]) -> crate::Result<Vec<coppercraft_parts::Part>> {
@@ -121,7 +131,7 @@ cmd!(LIB_EXPORT_ALTIUM, "library.export.altium", "Export Altium Library", "Write
         let ids: Vec<&str> = parts.iter().map(|p| p.id.as_str()).collect();
         let unverified: Vec<&str> = parts.iter().filter(|p| p.trust() != coppercraft_parts::Trust::Verified).map(|p| p.id.as_str()).collect();
         unread.extend(r.warnings);
-        Ok(json!({"dir": dir, "files": r.files, "parts": ids, "unverified": unverified, "models": models.len(), "warnings": unread,
+        Ok(json!({"dir": dir, "files": r.files, "parts": ids, "unverified": unverified, "models": models.keys().map(|(f, _)| f).collect::<std::collections::BTreeSet<_>>().len(), "warnings": unread,
             "next": "library.import.altium {\"files\": [the SchLib, the PcbLib]} reads them back, to check the same pins and pads return; open them in Altium as a library pair"}))
     });
 

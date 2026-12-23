@@ -131,7 +131,7 @@ enum Stand {
     No,
     /// No pieces are drawn while the model is loading.
     Loading,
-    /// Its model cannot be read.
+    /// A model of its cannot be read: it shows the others it has, or a generated body.
     Missing,
     /// The model would take the view past its limits.
     Capped,
@@ -161,7 +161,8 @@ pub struct Board3d {
     pub thickness: f64,
     /// Parts with no visible body yet because their model is loading.
     pub loading: usize,
-    /// Parts with a model that show their generated body because the model could not be read.
+    /// Parts with a model that could not be read: they show their other models, or their
+    /// generated body.
     pub missing: usize,
     /// Parts with a model that show their generated body because the view's limits were reached.
     pub capped: usize,
@@ -171,7 +172,7 @@ impl Board3d {
     /// Takes out the bodies guessed from pads or a courtyard, for parts of `b` that have no model
     /// (or one that cannot be read) and no body drawn in their footprint.
     pub fn drop_guessed_bodies(&mut self, b: &pcb::Board) {
-        let guessed = |i: usize| matches!(self.bodies[i].source, Source::Generated { .. }) && b.components[i].footprint.bodies.is_empty();
+        let guessed = |i: usize| matches!(self.bodies[i].source, Source::Generated { .. }) && !b.components[i].footprint.bodies.iter().any(|b| b.outline.len() > 2);
         self.pieces.retain(|p| !matches!(p.what, What::Body(i) if guessed(i)));
     }
 }
@@ -183,6 +184,8 @@ pub struct BodyInfo {
     pub source: Source,
     pub height: f64,
     pub bottom: bool,
+    /// How many of the part's models could not be read.
+    pub unread: usize,
 }
 
 /// The board in 3D: the bare board and a body for every component.
@@ -218,7 +221,7 @@ fn build_scene(b: &pcb::Board, models: &dyn Models, cache: &mut BodyCache, displ
         (was == *b && was_display == display).then_some(pieces)
     });
     let fresh = |c: &pcb::Component| !cache.parts.get(&c.id).is_some_and(|e| e.0 == *c && e.1 == t);
-    let wanted: Vec<ModelRef> = b.components.iter().filter(|c| fresh(c)).filter_map(|c| bodies::model_of(c).map(|(r, _)| r)).collect();
+    let wanted: Vec<ModelRef> = b.components.iter().filter(|c| fresh(c)).flat_map(|c| bodies::models_of(c)).map(|(r, _)| r).collect();
     let build_board = || {
         let look = Look::of(b);
         let meshes = if display { board::display_meshes(b, t) } else { board::meshes(&board::Flat::of(b), t) };
@@ -296,7 +299,7 @@ fn build_scene(b: &pcb::Board, models: &dyn Models, cache: &mut BodyCache, displ
 fn generated_part(c: &pcb::Component, t: f64, stand: Stand) -> Part {
     let frame = bodies::Frame::new(c, t + board::COPPER, -board::COPPER);
     let body = bodies::generated(c, &frame);
-    let info = BodyInfo { designator: body.designator, source: body.source, height: body.height, bottom: body.bottom };
+    let info = BodyInfo { designator: body.designator, source: body.source, height: body.height, bottom: body.bottom, unread: 0 };
     (c.clone(), t, info, body.pieces.into_iter().map(|(col, m)| (col, Arc::new(m), None)).collect(), stand)
 }
 
@@ -306,21 +309,30 @@ fn part_entries(b: &pcb::Board, t: f64, models: &dyn Models, cache: &mut BodyCac
         Some(e) if e.0 == **c && e.1 == t => e,
         _ => {
             let frame = bodies::Frame::new(c, t + board::COPPER, -board::COPPER);
-            let Some((model, body)) = bodies::model_of(c) else { return generated_part(c, t, Stand::No) };
-            match models.status(&model) {
-                ModelStatus::Ready(mesh) => {
-                    let pl = bodies::place(c, &frame, model, body, mesh);
-                    let info = BodyInfo { designator: c.designator.clone(), source: Source::Model(pl.model), height: pl.height, bottom: frame.flips() };
-                    let (_, painted) = cache.painted.entry(Arc::as_ptr(&pl.mesh) as usize).or_insert_with(|| (pl.mesh.clone(), paint::split(&pl.mesh)));
-                    let pieces = painted.iter().map(|(col, m)| (col.unwrap_or(pl.colour), m.clone(), Some(pl.xf))).collect();
-                    ((**c).clone(), t, info, pieces, Stand::No)
+            let (mut placed, mut pending, mut unread) = (vec![], false, 0);
+            for (model, body) in bodies::models_of(c) {
+                match models.status(&model) {
+                    ModelStatus::Ready(mesh) => placed.push(bodies::place(c, &frame, model, body, mesh)),
+                    ModelStatus::Pending => pending = true,
+                    ModelStatus::Unavailable => unread += 1,
                 }
-                ModelStatus::Pending => {
-                    let info = BodyInfo { designator: c.designator.clone(), source: Source::Loading, height: 0.0, bottom: frame.flips() };
-                    ((**c).clone(), t, info, vec![], Stand::Loading)
-                }
-                ModelStatus::Unavailable => generated_part(c, t, Stand::Missing),
             }
+            let stand = if unread > 0 { Stand::Missing } else { Stand::No };
+            let info = |source, height| BodyInfo { designator: c.designator.clone(), source, height, bottom: frame.flips(), unread };
+            if pending {
+                return ((**c).clone(), t, info(Source::Loading, 0.0), vec![], Stand::Loading);
+            }
+            let Some(first) = placed.first() else {
+                let mut part = generated_part(c, t, stand);
+                part.2.unread = unread;
+                return part;
+            };
+            let info = info(Source::Model(first.model.clone()), bodies::tallest(&placed));
+            let pieces = placed.iter().flat_map(|pl| {
+                let (_, painted) = cache.painted.entry(Arc::as_ptr(&pl.mesh) as usize).or_insert_with(|| (pl.mesh.clone(), paint::split(&pl.mesh)));
+                painted.iter().map(|(col, m)| (col.unwrap_or(pl.colour), m.clone(), Some(pl.xf))).collect::<Vec<_>>()
+            }).collect();
+            ((**c).clone(), t, info, pieces, stand)
         }
     }).collect()
 }

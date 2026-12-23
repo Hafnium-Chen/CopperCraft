@@ -4,6 +4,7 @@ use crate::layers::{FIXED_LAYERS, LayerMap};
 use crate::sexpr::{Node, node};
 use crate::util::*;
 use coppercraft_model::geom::{Arc, Coord, Placement, Point};
+use crate::models::Written;
 use coppercraft_model::param;
 use coppercraft_model::pcb::{
     Board, Component, Edge, Expansion, Footprint, Item, Kind, Layer, NetId, Pad, PadShape, Pour, RegionKind, RuleKind,
@@ -326,7 +327,7 @@ fn field(name: &str, value: &str, layer: &str, hide: bool, seed: &str, mirror: b
 }
 
 /// A `.kicad_mod` file's content for a unique footprint.
-pub fn footprint_file(lm: &LayerMap, fp: &Footprint, name: &str) -> Node {
+pub fn footprint_file(lm: &LayerMap, fp: &Footprint, name: &str, models: &Written) -> Node {
     let frame = Frame::library();
     let (items, has_hole) = footprint_items(lm, &frame, None, &fp.items, &format!("fp/{name}"), &|_| vec![]);
     node("footprint")
@@ -340,7 +341,7 @@ pub fn footprint_file(lm: &LayerMap, fp: &Footprint, name: &str) -> Node {
         .child(field("Value", name, "F.Fab", false, &format!("fp/{name}/val"), false))
         .child(node("attr").atom(if has_hole { "through_hole" } else { "smd" }))
         .children(items)
-        .child_opt(crate::models::model_node(&fp.name))
+        .children(models.nodes(fp))
         .child(node("embedded_fonts").atom("no"))
 }
 
@@ -353,6 +354,7 @@ fn component_node(
     path: Option<&str>,
     seed: &str,
     b: &Board,
+    models: &Written,
 ) -> Node {
     let frame = Frame::placed(c.placement.xf());
     let (items, has_hole) = footprint_items(lm, &frame, Some(nets), &c.footprint.items, seed, &|p| removed_pads(lm, b, c.id, Some(p)));
@@ -380,7 +382,7 @@ fn component_node(
     }
     n.child(node("attr").atom(if has_hole { "through_hole" } else { "smd" }))
         .children(items)
-        .child_opt(crate::models::model_node(&c.footprint.name))
+        .children(models.nodes(&c.footprint))
         .child(node("embedded_fonts").atom("no"))
 }
 
@@ -594,6 +596,7 @@ pub struct FpNames<'a> {
     /// The same by designator: a part of a repeated sheet is R1.2 on the board and in its sheet's
     /// second instance.
     pub refs: &'a HashMap<String, String>,
+    pub models: &'a Written,
 }
 
 pub fn board_file(b: &Board, bi: usize, fpn: &FpNames) -> Node {
@@ -639,7 +642,7 @@ pub fn board_file(b: &Board, bi: usize, fpn: &FpNames) -> Node {
     for (ci, c) in b.components.iter().enumerate() {
         let path = fpn.paths.get(&c.unique_id).or_else(|| fpn.refs.get(&c.designator)).map(String::as_str);
         let name = (fpn.lib_name)(c);
-        n = n.child(component_node(&lm, &nets, c, &name, fpn.nick, path, &format!("pcb/{bi}/c/{ci}"), b));
+        n = n.child(component_node(&lm, &nets, c, &name, fpn.nick, path, &format!("pcb/{bi}/c/{ci}"), b, fpn.models));
     }
     n = n.children(edge_nodes(&b.outline, &format!("pcb/{bi}/edge")));
     for (k, cut) in b.cutouts.iter().enumerate() {
