@@ -275,7 +275,7 @@ impl Shell {
             self.open_find(true);
             self.findbox.with = t.to_string();
         } else if let Some(path) = c.strip_prefix("save:") {
-            self.engine("project.save", serde_json::json!({"path": path.trim()}));
+            self.engine("project.save", serde_json::json!({"path": path.trim(), "overwrite": true}));
         } else if let Some(id) = c.strip_prefix("part:") {
             self.pn_place(id.trim().to_string());
         } else if let Some(n) = c.strip_prefix("doc:") {

@@ -558,11 +558,15 @@ every copper neck as Altium does (also on repour). `info` in the result lists no
     .ccoutjob, `job`, or the default set) into `Project Outputs/v1.0/`, commits those files (later revisions keep
     them) and tags the revision `release/v1.0`. `vcs.releases {}` lists them with their folders. In the app:
     Project > Version Control > Release, or Storage Manager > Releases.
-    `project.save_as {"path": "copy/Copy.ccprj"}` copies the whole project folder (notes, datasheets, everything but
-    git history and outputs) and starts a fresh repository there; the session then works on the copy.
+    `project.save_as {"path": "copy/Copy.ccprj"}` saves the project to a new place with its own files only (sheets,
+    boards, 3D models, .cclib libraries and their models, Output Job and rules files, sheet templates) and starts a fresh repository
+    there; the session then works on the copy. Notes, datasheets, outputs and git history stay in the old folder:
+    `left_behind` in the result names them (first 100; `left_behind_count` is the total), so copy what you need.
     `project.save_copy {"path": "snapshot/Snap.ccprj"}` writes the same copy but keeps the session on the original.
     Give every project its own folder: two in one folder would share sheet and board files, so `project.save`,
     `save_as` and `save_copy` refuse a new place beside another project and name a folder that works.
+    All three also refuse an existing file the session was not opened from, unless `overwrite: true`
+    (that replaces the project there, sheets and boards included; `--overwrite` on the command line).
     `project.add_existing_to_project {"path": "../other/Power.ccsch"}` copies the sheets and boards of another .ccsch, .ccpcb or .ccprj into this project; ids and names already in use are renumbered or renamed (Power becomes Power 2), and the result lists the new sheet and board indices.
     Undo is per step: `edit.history {}` lists the undo and redo titles, and `edit.undo {"steps": 3}` or
     `edit.redo {"steps": 1}` move several at once (results list the titles undone or redone).
