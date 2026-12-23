@@ -225,7 +225,12 @@ pub fn modal(id: egui::Id) -> egui::Modal {
 
 #[cfg(test)]
 mod size_tests {
-    /// Every dialog in the app declares a size class: none builds an egui::Window by hand.
+    /// The only dialogs that may be modals, which shrink to their content: short prompts and
+    /// forms, and About. Anything holding a list is a [`super::window`] with a size class.
+    const MODALS: [&str; 3] = ["shell/recovery.rs", "shell/new_project.rs", "src/splash.rs"];
+
+    /// Every dialog in the app declares a size class: none builds an egui::Window by hand, and
+    /// only those in [`MODALS`] are modals.
     #[test]
     fn every_dialog_declares_a_size_class() {
         fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
@@ -242,6 +247,7 @@ mod size_tests {
         walk(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut files);
         let needle = ["Window", "::new("].concat();
         let modal = ["Modal", "::new("].concat();
+        let ours = ["dialog::", "modal("].concat();
         let (mut bare, mut sized) = (vec![], 0);
         for f in &files {
             let text = std::fs::read_to_string(f).unwrap();
@@ -252,6 +258,9 @@ mod size_tests {
             for (i, line) in text.lines().enumerate() {
                 if line.contains(&modal) && !line.trim_start().starts_with("//") {
                     bare.push(format!("{}:{} (use dialog::modal)", f.display(), i + 1));
+                }
+                if line.contains(&ours) && !line.trim_start().starts_with("//") && !MODALS.iter().any(|m| f.ends_with(m)) {
+                    bare.push(format!("{}:{} (use dialog::window, or add it to MODALS)", f.display(), i + 1));
                 }
                 if line.contains(&needle) && !line.trim_start().starts_with("//") {
                     bare.push(format!("{}:{}", f.display(), i + 1));

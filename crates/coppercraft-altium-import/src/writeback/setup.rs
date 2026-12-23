@@ -82,7 +82,8 @@ fn pair_rules(now: &[Rule], file: &[Rule]) -> Vec<Option<usize>> {
     out
 }
 
-pub(super) fn write_rules(board: &Board, reference: &Board, doc: &mut PcbDoc, file: &str, report: &mut Report) {
+/// `reference` is the file with its nets already renamed, `renamed` what that does to a scope.
+pub(super) fn write_rules(board: &Board, reference: &Board, renamed: impl Fn(&str) -> String, doc: &mut PcbDoc, file: &str, report: &mut Report) {
     // The reference has the file's rules first, in order.
     let n = doc.rules().len();
     let (was, fillers) = reference.rules.split_at(n.min(reference.rules.len()));
@@ -92,6 +93,17 @@ pub(super) fn write_rules(board: &Board, reference: &Board, doc: &mut PcbDoc, fi
     let first_import = board.imported < BOARD_REV;
     let mut unwritten: Vec<(String, String)> = vec![];
     let pairs = pair_rules(&board.rules, was);
+    let mut rules = board.rules.clone();
+    for (r, old) in rules.iter_mut().zip(&pairs).filter_map(|(r, k)| Some((r, &was[(*k)?]))) {
+        for (key, now, then) in [("SCOPE1EXPRESSION", r.scope1().to_string(), old.scope1()), ("SCOPE2EXPRESSION", r.scope2().to_string(), old.scope2())] {
+            // Still under the old name of a net that is gone: not an edit, so the new name stays.
+            if now != then && nets_named(&now).iter().any(|n| !has_net(board, n)) && renamed(&now) == then {
+                for key in [key.to_string(), format!("%UTF8%{key}")] {
+                    old.get(&key).into_iter().for_each(|v| r.set(&key, v));
+                }
+            }
+        }
+    }
     // Altium's keys for the profile rule `r` follows.
     let follow = |r: &mut Rule, unwritten: &mut Vec<(String, String)>| match r.get("IMPEDANCEPROFILE").map(str::to_string) {
         Some(name) => match profiles.iter().find(|(_, p)| p.name.eq_ignore_ascii_case(&name)) {
@@ -106,7 +118,7 @@ pub(super) fn write_rules(board: &Board, reference: &Board, doc: &mut PcbDoc, fi
         None => {}
     };
     let mut changed = 0;
-    for (r, k) in board.rules.iter().zip(&pairs).filter_map(|(r, k)| Some((r, (*k)?))) {
+    for (r, k) in rules.iter().zip(&pairs).filter_map(|(r, k)| Some((r, (*k)?))) {
         let old = &was[k];
         if r == old {
             continue;
@@ -149,7 +161,7 @@ pub(super) fn write_rules(board: &Board, reference: &Board, doc: &mut PcbDoc, fi
     }
     let mut ids: BTreeSet<String> = doc.rules().iter().filter_map(|r| r.get("UNIQUEID")).collect();
     let mut added = 0;
-    for (i, r) in board.rules.iter().enumerate().filter(|(i, r)| pairs[*i].is_none() && !filler(r, fillers)) {
+    for (i, r) in rules.iter().enumerate().filter(|(i, r)| pairs[*i].is_none() && !filler(r, fillers)) {
         let Some(code) = r.kind().rules6_code() else {
             unwritten.push((r.name().into(), format!("the new rule: its kind {} has no Altium rule number", r.kind().name())));
             continue;
@@ -193,11 +205,14 @@ pub(super) fn write_rules(board: &Board, reference: &Board, doc: &mut PcbDoc, fi
     missing_nets(doc, board, reference, file, report);
 }
 
+fn has_net(b: &Board, net: &str) -> bool {
+    b.nets.iter().any(|n| n.name.trim().eq_ignore_ascii_case(net))
+}
+
 /// Warn of each rule whose scope, as written to `doc`, names a net the board does not have: in a
 /// scope that is new or edited, or a net the original had. What was already astray in the
 /// original (`reference`) is no news.
 pub(super) fn missing_nets(doc: &PcbDoc, board: &Board, reference: &Board, file: &str, report: &mut Report) {
-    let has = |b: &Board, net: &str| b.nets.iter().any(|n| n.name.trim().eq_ignore_ascii_case(net));
     let was: BTreeSet<(&str, &str)> = reference.rules.iter().flat_map(|r| [(r.unique_id(), r.scope1()), (r.unique_id(), r.scope2())]).collect();
     for r in doc.rules() {
         let get = |k: &str| r.get(&format!("%UTF8%{k}")).or_else(|| r.get(k)).unwrap_or_default();
@@ -205,7 +220,7 @@ pub(super) fn missing_nets(doc: &PcbDoc, board: &Board, reference: &Board, file:
         let mut nets = BTreeSet::new();
         for scope in [get("SCOPE1EXPRESSION"), get("SCOPE2EXPRESSION")] {
             let same = was.contains(&(id.as_str(), scope.trim_end_matches('\r')));
-            nets.extend(nets_named(&scope).into_iter().filter(|n| !n.is_empty() && !has(board, n) && (!same || has(reference, n))));
+            nets.extend(nets_named(&scope).into_iter().filter(|n| !n.is_empty() && !has_net(board, n) && (!same || has_net(reference, n))));
         }
         for net in nets {
             report.warnings.push(format!("{file}: rule {} is for net {net}, which is not on the board: edit the rule's scope (Design > Rules)", get("NAME")));

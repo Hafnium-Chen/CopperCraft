@@ -199,3 +199,29 @@ fn a_rule_that_followed_a_renamed_net_is_not_warned_of() {
     assert!(astray(&r).is_empty(), "{:?}", r.warnings);
     assert_eq!(rule(&mut import(&file).unwrap(), "Width").scope1(), "InNet('3V3')");
 }
+
+#[test]
+fn a_rule_left_under_the_old_name_of_a_renamed_net_follows_it() {
+    let d = Dir::new("left-behind");
+    let mut doc = PcbDoc::read(&d.source()).unwrap();
+    ["VCC", "GND"].iter().for_each(|n| doc.nets_mut().push(PropRecord::from_pairs(&[("NAME", *n)])));
+    doc.rules_mut()[0].set("SCOPE1EXPRESSION", "InNet('VCC')");
+    doc.rules_mut()[1].set("SCOPE1EXPRESSION", "InNet('VCC')");
+    doc.to_compound().write(&d.source()).unwrap();
+    let mut imp = import(&d.source()).unwrap();
+    imp.project.boards[0].nets.iter_mut().find(|n| n.name == "VCC").unwrap().name = "3V3".into();
+    // Another edit of the rule does not bring the old name back; a scope edited by hand is kept.
+    rule(&mut imp, "Clearance").set("GAP", "9mil");
+    rule(&mut imp, "Width").set_scope1("InNet('GND')");
+    let (r, file) = d.export(&imp, "out");
+    assert!(astray(&r).is_empty(), "{:?}", r.warnings);
+    let mut back = import(&file).unwrap();
+    assert_eq!(rule(&mut back, "Clearance").scope1(), "InNet('3V3')");
+    assert_eq!(rule(&mut back, "Clearance").get("GAP"), Some("9mil"));
+    assert_eq!(rule(&mut back, "Width").scope1(), "InNet('GND')");
+    // Edited by hand to name the net that is gone: written as it is, and told.
+    rule(&mut imp, "Width").set_scope1("InNet('VCC') and IsVia");
+    let (r, file) = d.export(&imp, "typed");
+    assert!(astray(&r).len() == 1 && astray(&r)[0].contains("Width") && astray(&r)[0].contains("VCC"), "{:?}", r.warnings);
+    assert_eq!(rule(&mut import(&file).unwrap(), "Width").scope1(), "InNet('VCC') and IsVia");
+}
