@@ -24,7 +24,7 @@ fn a_turned_parts_fills_match_the_gerber_regions() {
             fill(pt(mm(-3.0), mm(0.0)), pt(mm(-1.0), mm(0.5)), 0.0),
             fill(pt(mm(0.0), mm(-2.0)), pt(mm(2.0), mm(-1.5)), 20.0),
         ];
-        let part = pcb::Component {
+        let part = pcb::Component { part: Default::default(),
             id: Id(1),
             origin: None,
             designator: "U1".into(),
