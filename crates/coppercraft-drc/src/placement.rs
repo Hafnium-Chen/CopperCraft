@@ -2,9 +2,11 @@
 //! its room) and PermittedLayers (parts may sit only on the sides the rule allows).
 
 use super::*;
+use coppercraft_model::rules::{Expr, Func, query::Literal};
 
 impl Ctx<'_> {
     pub(crate) fn placement(&mut self, board: &Board) {
+        self.unchecked_scopes();
         let rooms = of_kind(self.rules, &RuleKind::RoomDefinition);
         let sides = of_kind(self.rules, &RuleKind::PermittedLayers);
         if rooms.is_empty() && sides.is_empty() {
@@ -41,7 +43,7 @@ impl Ctx<'_> {
                 };
                 let banned = keys.into_iter().find_map(|key| rule.get(key).and_then(coppercraft_rules::rule::parse_bool)) == Some(false);
                 if banned {
-                    let message = format!("{}: {} is on the {side} side, which the rule does not permit; move it to the other side (pcb.component.flip)", label(rule, ""), c.designator);
+                    let message = format!("{}: {} is on the {side} side, which the rule does not permit; move it to the other side (pcb.component.place with \"bottom\": {})", label(rule, ""), c.designator, !bottom);
                     found.push(Violation { kind: Kind::PermittedLayer, message, at, items: vec![ItemRef::Part { designator: c.designator.clone(), id: Id(0) }] });
                 }
             }
@@ -50,32 +52,71 @@ impl Ctx<'_> {
                 if !rule.enabled() || rule.get("DRCCHECK") == Some("FALSE") || !rule.applies(&info, None) {
                     continue;
                 }
-                let layer = rule.get("LAYER").unwrap_or("").to_ascii_uppercase();
-                let same = rule.get("LAYERKIND").is_none_or(|k| k.eq_ignore_ascii_case("SameLayer"));
-                if same && ((layer == "TOP" && bottom) || (layer == "BOTTOM" && !bottom)) {
-                    continue;
-                }
                 let ring = coppercraft_model::rooms::ring(rule);
                 if ring.len() < 3 {
                     continue;
                 }
-                let corners = [ext.min, pt(ext.max.x, ext.min.y), ext.max, pt(ext.min.x, ext.max.y)];
-                let inside = corners.iter().filter(|p| coppercraft_geom::ring_contains(&ring, **p)).count();
                 let confine_out = rule.get("CONFINEMENTSTYLE").is_some_and(|s| s.to_ascii_lowercase().contains("out"));
-                let (bad, what) = if confine_out {
+                // A room is on one side of the board: a part on the other side is not in it.
+                let layer = rule.get("LAYER").unwrap_or("").to_ascii_uppercase();
+                let same = rule.get("LAYERKIND").is_none_or(|k| k.eq_ignore_ascii_case("SameLayer"));
+                let other_side = same && ((layer == "TOP" && bottom) || (layer == "BOTTOM" && !bottom));
+                let room = rule.name();
+                let corners = [ext.min, pt(ext.max.x, ext.min.y), ext.max, pt(ext.min.x, ext.max.y)];
+                let why = if other_side {
+                    let (part_side, room_side) = if bottom { ("bottom", "top") } else { ("top", "bottom") };
+                    (!confine_out).then(|| format!("is on the {part_side} side but room {room} is on the {room_side}; move it to that side (pcb.component.place with \"bottom\": {}) or take it out of the rule's scope (rules.set)", !bottom))
+                } else if confine_out {
                     let room_geo = Geo::polygon(vec![ring]);
                     let extent_geo = Geo::polygon(vec![corners.to_vec()]);
-                    (geom::distance(&room_geo, &extent_geo).0 <= 0.0, "overlaps the keep-out room")
+                    (geom::distance(&room_geo, &extent_geo).0 <= 0.0).then(|| format!("overlaps room {room}, which keeps its parts outside; move it clear (pcb.component.place) or change the room"))
                 } else {
-                    (inside < 4, "is not inside its room")
+                    let inside = corners.iter().all(|p| coppercraft_geom::ring_contains(&ring, *p));
+                    (!inside).then(|| format!("is not inside room {room}; move it in (pcb.component.place), or make the room bigger or take the part out of the rule's scope (rules.set)"))
                 };
-                if bad {
-                    let message = format!("{}: {} {what}; move it (pcb.component.place) or change the room", label(rule, ""), c.designator);
+                if let Some(why) = why {
+                    let message = format!("{}: {} {why}", label(rule, ""), c.designator);
                     found.push(Violation { kind: Kind::Room, message, at, items: vec![ItemRef::Part { designator: c.designator.clone(), id: Id(0) }] });
                 }
             }
         }
         self.out.extend(found);
+    }
+
+    /// One warning for each checked rule whose scope names a component class. A board keeps no
+    /// component classes, so that part of the scope matches no part and the rule checks less
+    /// than it says (a room made by pcb.place.room without `parts` checks nothing).
+    fn unchecked_scopes(&mut self) {
+        for rule in self.rules.iter().filter(|r| r.enabled() && checks(&r.kind())) {
+            let (a, b) = rule.queries();
+            let mut classes = vec![];
+            component_classes(&a.expr, &mut classes);
+            component_classes(&b.expr, &mut classes);
+            if classes.is_empty() {
+                continue;
+            }
+            classes.dedup();
+            let at = coppercraft_model::rooms::ring(rule).first().copied().unwrap_or(pt(0, 0));
+            let message = format!(
+                "{}: the scope names component class {}, and a board keeps no component classes yet, so it matches no part and this rule does not check those parts; name the parts instead (rules.set {{\"name\": \"{}\", \"scope1\": \"InComponent('U1') or InComponent('C1')\"}})",
+                label(rule, ""), classes.join(", "), rule.name()
+            );
+            self.out.push(Violation { kind: Kind::UncheckedScope, message, at, items: vec![] });
+        }
+    }
+}
+
+/// The component classes a scope names, other than Altium's own `All Components`.
+fn component_classes(e: &Expr, out: &mut Vec<String>) {
+    match e {
+        Expr::Call(Func::InComponentClass, args) => out.extend(args.first().filter(|a| !a.eq_ignore_ascii_case("All Components")).cloned()),
+        Expr::Cmp(property, _, Literal::Str(class)) if property.eq_ignore_ascii_case("ComponentClass") => out.push(class.clone()),
+        Expr::Not(a) => component_classes(a, out),
+        Expr::And(a, b) | Expr::Or(a, b) | Expr::Xor(a, b) => {
+            component_classes(a, out);
+            component_classes(b, out);
+        }
+        _ => {}
     }
 }
 
@@ -117,11 +158,55 @@ mod tests {
         b.components[0].placement.at = pt(mm(20.0), mm(5.0));
         let v = found(&b, Kind::Room);
         assert_eq!(v.len(), 1, "{v:?}");
-        assert!(v[0].contains("R1 is not inside its room"), "{}", v[0]);
+        assert!(v[0].starts_with("RoomDefinition (Room): R1 is not inside room Room; move it in (pcb.component.place)"), "{}", v[0]);
         b.rules = vec![room("ConfineOut")];
         assert!(found(&b, Kind::Room).is_empty());
         b.components[0].placement.at = pt(mm(5.0), mm(5.0));
-        assert!(found(&b, Kind::Room)[0].contains("overlaps the keep-out room"));
+        assert!(found(&b, Kind::Room)[0].contains("R1 overlaps room Room, which keeps its parts outside"));
+    }
+
+    #[test]
+    fn a_room_is_on_one_side_and_holds_only_the_parts_in_its_scope() {
+        // Inside the outline but on the bottom: not in a top room, and no trouble for a keep-out.
+        let mut b = board(vec![room("ConfineIn")]);
+        b.components[0].placement.mirror = true;
+        let v = found(&b, Kind::Room);
+        assert_eq!(v.len(), 1, "{v:?}");
+        assert!(v[0].contains("R1 is on the bottom side but room Room is on the top; move it to that side (pcb.component.place with \"bottom\": false)"), "{}", v[0]);
+        b.rules = vec![room("ConfineOut")];
+        assert!(found(&b, Kind::Room).is_empty());
+        // A part the scope does not name is not the room's, wherever it is.
+        let mut other = room("ConfineIn");
+        other.set_scope1("InComponent('U9')");
+        let mut b = board(vec![other]);
+        b.components[0].placement.at = pt(mm(20.0), mm(5.0));
+        assert!(found(&b, Kind::Room).is_empty());
+        assert!(found(&b, Kind::UncheckedScope).is_empty());
+    }
+
+    #[test]
+    fn a_scope_that_names_a_component_class_is_reported_as_unchecked() {
+        // The room pcb.place.room makes without parts: outside it, yet nothing to check it against.
+        let mut class_room = room("ConfineIn");
+        class_room.set_scope1("InComponentClass('Room')");
+        let mut gap = Rule::new(RuleKind::Clearance, "Tight", 1);
+        gap.set_scope1("IsPad and not ComponentClass = 'Analog'");
+        gap.set("GAP", "0.3mm");
+        let mut everything = Rule::new(RuleKind::Height, "Tall", 1);
+        everything.set_scope1("InComponentClass('All Components')");
+        let mut off = room("ConfineIn");
+        off.set("NAME", "Off");
+        off.set_scope1("InComponentClass('Off')");
+        off.set_enabled(false);
+        let mut b = board(vec![class_room, gap, everything, off]);
+        b.components[0].placement.at = pt(mm(20.0), mm(5.0));
+        assert!(found(&b, Kind::Room).is_empty());
+        let v = found(&b, Kind::UncheckedScope);
+        assert_eq!(v.len(), 2, "{v:?}");
+        assert!(v[0].starts_with("Clearance (Tight): the scope names component class Analog") || v[1].starts_with("Clearance (Tight): the scope names component class Analog"), "{v:?}");
+        let room = v.iter().find(|m| m.starts_with("RoomDefinition (Room)")).expect("the room's warning");
+        assert!(room.contains("component class Room") && room.contains("rules.set {\"name\": \"Room\", \"scope1\": \"InComponent('U1') or InComponent('C1')\"}"), "{room}");
+        assert_eq!(Kind::UncheckedScope.severity(), "warning");
     }
 
     #[test]

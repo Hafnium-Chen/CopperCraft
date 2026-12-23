@@ -266,11 +266,11 @@ cmd!(TEXT_FRAME, "pcb.place.text_frame", "Text Frame", "Place `text` inside the 
 
 // ---- room
 
-cmd!(PLACE_ROOM, "pcb.place.room", "Room", "Place a placement room: a named area on the top or bottom side, a rectangle from `a` to `b` or a polygon through `points`. The room is stored as a RoomDefinition design rule of that name (see it with rules.list), scoped to the component class of the same name, and its corners are kept in the rule's 0.0001 mil steps, rounded outward. The room name defaults to Room1, Room2 and so on.", edits: true,
-    example: json!({"board": 0, "name": "Power", "a": ["2mm", "2mm"], "b": ["20mm", "15mm"], "side": "top"}),
+cmd!(PLACE_ROOM, "pcb.place.room", "Room", "Place a placement room: a named area on the top or bottom side, a rectangle from `a` to `b` or a polygon through `points`. `parts` lists the designators the room holds: pcb.drc then reports a `room` violation for each one that is not wholly inside it on that side. The room is stored as a RoomDefinition design rule of that name (see it with rules.list; change its parts later with rules.set `scope1`), and its corners are kept in the rule's 0.0001 mil steps, rounded outward. Without `parts` the rule is scoped to the component class of the same name, as in Altium; boards keep no component classes yet, so such a room is only drawn and pcb.drc warns that it checks nothing. The room name defaults to Room1, Room2 and so on.", edits: true,
+    example: json!({"board": 0, "name": "Power", "a": ["2mm", "2mm"], "b": ["20mm", "15mm"], "side": "top", "parts": []}),
     run: |s, v| {
         #[derive(Deserialize)]
-        struct A { #[serde(default)] board: usize, name: Option<String>, a: Option<P>, b: Option<P>, #[serde(default)] points: Vec<P>, side: Option<String> }
+        struct A { #[serde(default)] board: usize, name: Option<String>, a: Option<P>, b: Option<P>, #[serde(default)] points: Vec<P>, side: Option<String>, #[serde(default)] parts: Vec<String> }
         let a: A = params("pcb.place.room", v)?;
         let ring: Vec<Point> = match (a.a, a.b) {
             (Some(p), Some(q)) => Polygon::rect(Rect::new(p.pt(), q.pt())).outline,
@@ -286,8 +286,17 @@ cmd!(PLACE_ROOM, "pcb.place.room", "Room", "Place a placement room: a named area
         };
         let b = board_mut(s, a.board)?;
         let name = a.name.unwrap_or_else(|| format!("Room{}", rooms::rooms(b).len() + 1));
+        // The designators as the board spells them, so the scope reads like the board.
+        let mut parts = vec![];
+        for d in &a.parts {
+            let c = b.components.iter().find(|c| c.designator.eq_ignore_ascii_case(d)).ok_or_else(|| Error::Refused(format!("no component {d} on the board for room {name} (update the PCB first, or leave it out of `parts`)")))?;
+            parts.push(c.designator.clone());
+        }
         rooms::add(b, &name, bottom, &ring).map_err(Error::Refused)?;
-        Ok(json!({"name": name}))
+        if let (false, Some(rule)) = (parts.is_empty(), b.rules.last_mut()) {
+            rule.set_scope1(&rooms::scope_of(&parts));
+        }
+        Ok(json!({"name": name, "scope": b.rules.last().map(|r| r.scope1().to_string())}))
     });
 
 // ---- convert selected primitives
