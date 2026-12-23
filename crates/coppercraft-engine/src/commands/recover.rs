@@ -32,7 +32,10 @@ cmd!(PROJECT_RECOVER, "project.recover", "Recover Autosave", "Get back unsaved w
 fn recover(s: &mut Session, autosave: &std::path::Path, path: Option<PathBuf>) -> crate::Result<()> {
     let p = coppercraft_model::file::open(autosave).map_err(|e| Error::Refused(format!("the autosave {} cannot be read ({e}); discard it with {{\"discard\": true}}", autosave.display())))?;
     let saved = if s.document_baseline.is_some() {
-        path.as_deref().and_then(|file| coppercraft_model::file::open(file).ok())
+        path.as_deref().and_then(|file| coppercraft_model::file::open(file).ok()).map(|mut p| {
+            coppercraft_connect::variants::load(&mut p);
+            p
+        })
     } else {
         None
     };
