@@ -786,7 +786,11 @@ impl Shell {
             return;
         }
         if self.opts.paused {
-            ui.colored_label(ui.visuals().warn_fg_color, "Paused: Enter or the button on the drawing carries on");
+            ui.colored_label(ui.visuals().warn_fg_color, "Paused: Enter, Esc or the button on the drawing carries on");
+        } else {
+            // The fields below keep their ids without the line, so one being edited still sees its
+            // edit end, and keeps it, when a key carries on.
+            ui.skip_ahead_auto_ids(1);
         }
         let Some(doc) = self.docs.get(self.active) else {
             ui.weak("No document is open. Open a sheet or board from the Projects panel.");

@@ -386,7 +386,7 @@ impl Shell {
 
     /// One click on the canvas at a raw document point.
     pub(super) fn tool_click(&mut self, raw: Point, click: Click, tol: Coord) {
-        // Paused by Tab: only the overlay's button carries on.
+        // Paused by Tab: of the clicks, only one on the overlay's button carries on.
         if self.opts.paused {
             return;
         }
