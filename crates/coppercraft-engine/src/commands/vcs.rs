@@ -26,11 +26,19 @@ fn repo(s: &Session) -> Result<coppercraft_vcs::Repo> {
     coppercraft_vcs::open(&project_file(s)?).map_err(refused)
 }
 
+/// A later save, perhaps in a clone or by a project older than the merge driver: set the driver up
+/// in the repository's own git folder, so no file changes. Best effort: the save itself went
+/// through, and vcs.commit and vcs.pull do this again and report what is wrong.
+pub(super) fn keep_driver(file: &Path) {
+    let _ = coppercraft_vcs::open(file).and_then(|r| r.install_driver_here());
+}
+
 /// After the first save of a new project: make a repository in its folder unless it is
-/// already inside one. Returns the folder when one was made.
+/// already inside one, which is set up to merge its files. Returns the folder when one was made.
 pub(super) fn ensure_repo(file: &Path) -> Result<Option<PathBuf>> {
     let dir = file.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
-    if coppercraft_vcs::is_repo(dir) {
+    if let Ok(r) = coppercraft_vcs::open(dir) {
+        r.install_merge_driver().map_err(|e| Error::Refused(format!("saved, but could not set up merging in the git repository {}: {e}", r.root().display())))?;
         return Ok(None);
     }
     coppercraft_vcs::init(dir).map_err(|e| Error::Refused(format!("saved, but could not make a git repository in {}: {e}", dir.display())))?;
@@ -68,7 +76,9 @@ cmd!(VCS_COMMIT, "vcs.commit", "Save Revision", "Save the project, then record e
             return Err(Error::Refused("vcs.commit needs a `message` saying what changed".into()));
         }
         s.run("project.save", json!({}))?;
-        let c = repo(s)?.commit_all(&a.message).map_err(refused)?;
+        let mut r = repo(s)?;
+        r.install_merge_driver().map_err(refused)?;
+        let c = r.commit_all(&a.message).map_err(refused)?;
         s.refresh_stamp();
         Ok(serde_json::to_value(c).unwrap_or_default())
     });

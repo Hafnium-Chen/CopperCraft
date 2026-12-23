@@ -335,7 +335,12 @@ cmd!(PROJECT_SAVE, "project.save", "Save Project", "Save as text files for git: 
         let path = coppercraft_model::file::save(&s.project, &path).map_err(|e| Error::Refused(e.to_string()))?;
         s.path = Some(path.clone());
         save_project_lib(s, &path)?;
-        let repo = if first { vcs::ensure_repo(&path)? } else { None };
+        let repo = if first {
+            vcs::ensure_repo(&path)?
+        } else {
+            vcs::keep_driver(&path);
+            None
+        };
         s.dirty = false;
         crate::autosave::saved(s, old.as_deref());
         s.refresh_stamp();
