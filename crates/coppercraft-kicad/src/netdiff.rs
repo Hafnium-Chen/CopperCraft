@@ -26,7 +26,9 @@ fn pin_name(p: &PinRef) -> String {
 /// One warning per kind of difference, naming the nets, pins and sheets.
 pub fn warnings(project: &Project) -> Vec<String> {
     let has = |f: &dyn Fn(&Kind) -> bool| project.sheets.iter().any(|s| s.items.iter().any(|i| f(&i.kind)));
-    let by_name = |p: &coppercraft_model::sch::Pin| p.hidden && p.electrical != PinType::Power;
+    // A hidden pin that connects to a net other than its own name (Altium's Connect To).
+    let elsewhere = |p: &coppercraft_model::sch::Pin| p.power_net().is_some_and(|n| n != p.name);
+    let by_name = |p: &coppercraft_model::sch::Pin| p.hidden && p.electrical != PinType::Power && !elsewhere(p);
     let design = expand(project);
     let ours = netlist_of(&design);
     let mut out = vec![];
@@ -59,6 +61,12 @@ pub fn warnings(project: &Project) -> Vec<String> {
     let (powers, names) = same_names(&design, &ours);
     say(powers, "power ports kept to their own sheets by Strict Hierarchical scope, but KiCad joins them; rename them or join them here");
     say(names, "the name of more than one net (a net label, port or power port on each), which KiCad joins into one; rename one of them");
+
+    let away: BTreeSet<String> = (project.sheets.iter().flat_map(|s| &s.items))
+        .filter_map(|i| if let Kind::Component(c) = &i.kind { Some(c) } else { None })
+        .flat_map(|c| c.symbol.pins.iter().filter(|p| elsewhere(p) && (p.part == 0 || p.part == c.part)).map(move |p| format!("{}.{} ({})", c.designator, p.number, p.power_net().unwrap_or_default())))
+        .collect();
+    say(away.into_iter().collect(), "hidden pins connected to a net that is not their own name, which KiCad cannot do; show and wire them in KiCad");
 
     if has(&|k| matches!(k, Kind::Component(c) if c.symbol.pins.iter().any(by_name))) {
         let shown = edited(&design, |s| {
