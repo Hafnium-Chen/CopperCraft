@@ -793,6 +793,7 @@ dependencies = [
  "coppercraft-models",
  "coppercraft-outjob",
  "coppercraft-parts",
+ "coppercraft-pour",
  "coppercraft-render",
  "coppercraft-route",
  "coppercraft-vcs",

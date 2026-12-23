@@ -161,7 +161,7 @@ impl Shell {
             if let Some(r) = self.opts.arc_radius {
                 p["arc_radius"] = json!(r);
             }
-            self.engine("pcb.route.interactive", p);
+            self.engine_start("pcb.route.interactive", p);
         }
         self.tool = Tool::Route { points: vec![], net: None, layer: 0 };
     }

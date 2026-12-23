@@ -294,7 +294,7 @@ impl Shell {
             m.insert("size".into(), json!([x, y]));
         }
         p["items"] = json!([{"in": "board", "board": board, "id": id}]);
-        self.engine("pcb.items.set", p);
+        self.engine_start("pcb.items.set", p);
         true
     }
 
@@ -529,7 +529,7 @@ impl Shell {
             _ => json!(text.trim()),
         };
         if matches!(item, Sel::Board { .. }) {
-            self.engine("pcb.items.set", json!({ "items": items, key: value }));
+            self.engine_job("pcb.items.set", json!({ "items": items, key: value }), |shell, _| shell.pn_similar_read());
         } else {
             let props = match (key, sch_prop(key)) {
                 ("font", _) => Value::Object(crate::shell::font_pick::params(&coppercraft_model::pcb::TextFont::from_label(text), "")),
@@ -548,8 +548,12 @@ impl Shell {
             if items.as_array().is_some_and(|items| !items.is_empty()) {
                 self.engine("sch.set_property", json!({"items": items, "props": props}));
             }
+            self.pn_similar_read();
         }
-        // Read the reference object's properties again so the window shows the new values.
+    }
+
+    /// Read the reference object's properties again so the window shows the new values.
+    fn pn_similar_read(&mut self) {
         if let Some(p) = self.pn_similar_params(false)
             && let Ok(v) = self.session.run("edit.find_similar", p)
             && let Some(s) = &mut self.pn.similar
@@ -671,7 +675,7 @@ impl Shell {
         if export_xlsx
             && let Some(path) = crate::shell::dialog::FileDialog::new().add_filter("Excel", &["xlsx"]).set_file_name(format!("{}-BOM.xlsx", self.session.project.name)).save_file()
         {
-            self.engine("reports.export_xlsx", json!({"path": path, "board": board, "group": !self.pn.bom_flat, "columns": self.pn.bom_cols, "group_by": self.pn.bom_group_by}));
+            self.engine_start("reports.export_xlsx", json!({"path": path, "board": board, "group": !self.pn.bom_flat, "columns": self.pn.bom_cols, "group_by": self.pn.bom_group_by}));
         }
         if export {
             let (report, extra) = if self.pn.bom_pnp { ("pick_place", json!({"board": board, "units": if self.units_mm { "mm" } else { "mil" }})) } else { ("bill_of_materials", json!({"board": board, "group": !self.pn.bom_flat, "columns": self.pn.bom_cols, "group_by": self.pn.bom_group_by})) };

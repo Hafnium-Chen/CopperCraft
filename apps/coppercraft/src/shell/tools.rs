@@ -279,13 +279,13 @@ impl Shell {
             "pcb.place.via" if board => Tool::Via,
             "edit.rotate" => {
                 if !self.session.selection.is_empty() {
-                    self.engine("edit.rotate", json!({}));
+                    self.engine_start("edit.rotate", json!({}));
                 }
                 return true;
             }
             "edit.delete" => {
                 if !self.session.selection.is_empty() {
-                    self.engine("edit.delete", json!({}));
+                    self.engine_start("edit.delete", json!({}));
                 }
                 return true;
             }
@@ -500,7 +500,7 @@ impl Shell {
             // On a board the part's footprint goes on alone (designator R? and so on).
             Tool::PlacePart { part, rotation } if self.board_index().is_some() => {
                 let at = self.board_part_origin(&part, rotation, at);
-                self.engine("pcb.place.footprint", json!({"board": board, "part": part, "at": [at.x, at.y], "rotation": rotation, "bottom": self.opts.bottom}));
+                self.engine_start("pcb.place.footprint", json!({"board": board, "part": part, "at": [at.x, at.y], "rotation": rotation, "bottom": self.opts.bottom}));
             }
             Tool::PlacePart { part, rotation } => {
                 // The pins, not the origin, land on the grid; X and Y mirror in place.
@@ -810,7 +810,8 @@ impl Shell {
         if self.pe_drag_end(end) {
             return;
         }
-        let good = self.drag_view.take().map(|v| v.0);
+        let view = self.drag_view.take();
+        let good = view.as_ref().map(|v| v.0);
         if let Some(b) = self.opts.boxsel.take() {
             self.box_end(b, end);
             return;
@@ -823,7 +824,9 @@ impl Shell {
         }
         if d != Point::ZERO {
             let (cmd, params) = self.drag_command(d);
-            self.engine(cmd, params);
+            // What was dragged stays where it was dropped until the design has it there (`job_poll`).
+            self.drag_view = view.filter(|v| v.0 == d);
+            self.engine_start(cmd, params);
         }
         self.opts.drag_text = None;
         self.opts.plain_move = false;
@@ -1274,10 +1277,10 @@ impl Shell {
         let pour = title == "Polygon Pour";
         if let Some(net) = pick.filter(|n| *n != now) {
             if pour {
-                self.engine("pcb.pour.set", json!({"board": board, "id": id, "net": net}));
+                self.engine_start("pcb.pour.set", json!({"board": board, "id": id, "net": net}));
                 return;
             }
-            self.engine("pcb.set_net", json!({"items": [{"in": "board", "board": board, "id": id}], "net": net}));
+            self.engine_start("pcb.set_net", json!({"items": [{"in": "board", "board": board, "id": id}], "net": net}));
         }
     }
 }

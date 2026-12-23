@@ -180,7 +180,7 @@ impl Shell {
             },
             _ => v,
         };
-        self.engine("pcb.component.set", json!({"board": board, "designator": designator, key: v}));
+        self.engine_start("pcb.component.set", json!({"board": board, "designator": designator, key: v}));
     }
 }
 

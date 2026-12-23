@@ -147,7 +147,7 @@ impl Shell {
             self.keys.to_system = Some(clip.to_string());
         }
         if cut {
-            self.engine("edit.delete", json!({}));
+            self.engine_start("edit.delete", json!({}));
         }
     }
 
@@ -171,13 +171,13 @@ impl Shell {
                 opts["clipboard"] = clip;
                 opts["at"] = json!([at.x, at.y]);
                 opts["board"] = json!(board);
-                self.engine("edit.paste_special", opts);
+                self.engine_start("edit.paste_special", opts);
             }
             None if keep => {
-                self.engine("edit.paste_special", json!({"clipboard": clip, "at": [at.x, at.y], "sheet": sheet, "keep_designators": true}));
+                self.engine_start("edit.paste_special", json!({"clipboard": clip, "at": [at.x, at.y], "sheet": sheet, "keep_designators": true}));
             }
             None => {
-                self.engine("edit.paste", json!({"clipboard": clip, "at": [at.x, at.y], "sheet": sheet, "board": board}));
+                self.engine_start("edit.paste", json!({"clipboard": clip, "at": [at.x, at.y], "sheet": sheet, "board": board}));
             }
         }
     }
@@ -206,7 +206,7 @@ impl Shell {
                     }
                     None => p["step"] = json!([b.dx, b.dy]),
                 }
-                self.engine("edit.paste_array", p);
+                self.engine_start("edit.paste_array", p);
                 self.tool = Tool::Select;
             }
             _ => return false,
