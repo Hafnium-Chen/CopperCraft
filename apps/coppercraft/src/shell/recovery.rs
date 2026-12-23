@@ -156,9 +156,34 @@ impl Shell {
         self.finish_guard_if_ready(ctx);
         if self.rec.closing.is_some() {
             ctx.send_viewport_cmd(ViewportCommand::Visible(true));
-            ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
-            ctx.send_viewport_cmd(ViewportCommand::Focus);
-            ctx.request_repaint();
+            super::doc_windows::bring_up(ctx, egui::ViewportId::ROOT);
+        }
+    }
+
+    /// The main window is asked to close with unsaved work: keep it, and bring it up to ask.
+    fn hold_close(&mut self, ctx: &egui::Context) {
+        if ctx.input(|i| i.viewport().close_requested()) && !self.rec.may_close && self.unsaved() {
+            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+            self.guard(After::Window);
+            super::doc_windows::bring_up(ctx, egui::ViewportId::ROOT);
+        }
+    }
+
+    /// What must go on while no window can be seen, when no frame is drawn: autosave, and not
+    /// closing on unsaved work.
+    pub(crate) fn background(&mut self, ctx: &egui::Context) {
+        if automated() {
+            return;
+        }
+        self.rec.timer.every = super::prefs::autosave_every();
+        if let Some(Err(e)) = self.rec.timer.tick(&self.session) {
+            self.messages.push(e);
+        }
+        if self.session.dirty {
+            ctx.request_repaint_after(self.rec.timer.every);
+        }
+        if ctx.input(|i| i.viewport().visible()) == Some(false) {
+            self.hold_close(ctx);
         }
     }
 
@@ -174,18 +199,9 @@ impl Shell {
                 self.offer_recovery(None);
             }
         }
-        self.rec.timer.every = super::prefs::autosave_every();
-        if let Some(Err(e)) = self.rec.timer.tick(&self.session) {
-            self.messages.push(e);
-        }
-        if self.session.dirty {
-            ctx.request_repaint_after(self.rec.timer.every);
-        }
         self.title(ctx);
-
-        if ctx.input(|i| i.viewport().close_requested()) && !self.rec.may_close && self.unsaved() && !super::native_menu::close_swallowed() {
-            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
-            self.guard(After::Window);
+        if !super::native_menu::close_swallowed() {
+            self.hold_close(ctx);
         }
         let choice = if let Some(after) = &self.rec.closing {
             let name = self.display_name();

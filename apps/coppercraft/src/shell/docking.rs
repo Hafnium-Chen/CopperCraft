@@ -1030,6 +1030,11 @@ pub(super) fn uncovered() -> Option<egui::Rect> {
     FREE.get()
 }
 
+/// Say that `area` is all free, for a window with no panels; returns what was free before.
+pub(super) fn set_uncovered(area: Option<egui::Rect>) -> Option<egui::Rect> {
+    FREE.replace(area)
+}
+
 /// The biggest rectangle of `area` left after cutting each panel off at the side that keeps the
 /// most room.
 fn free_area(area: egui::Rect, panels: impl Iterator<Item = egui::Rect>) -> egui::Rect {

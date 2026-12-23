@@ -16,6 +16,7 @@ mod param_manager;
 mod autopanel;
 mod dev;
 mod doc_tabs;
+mod doc_windows;
 mod docking;
 mod icons;
 mod key_toast;
@@ -154,6 +155,32 @@ impl Doc {
         let fit = if kind == DocKind::Pcb { Fit::Board } else { Fit::Objects };
         Self { key, name, kind, index, zoom: 0.12, fit: Some(fit), centre: pos2(5500.0, 4250.0) }
     }
+
+    fn xf(&self, canvas: Rect) -> view::Xf {
+        view::Xf { screen: canvas.center(), centre: self.centre, zoom: self.zoom }
+    }
+
+    fn to_screen(&self, canvas: Rect, w: Pos2) -> Pos2 {
+        canvas.center() + vec2(w.x - self.centre.x, self.centre.y - w.y) * self.zoom
+    }
+
+    fn to_world(&self, canvas: Rect, s: Pos2) -> Pos2 {
+        self.centre + vec2(s.x - canvas.center().x, canvas.center().y - s.y) / self.zoom
+    }
+
+    /// Right-drag pans, the wheel zooms about the cursor (Altium's defaults).
+    fn navigate(&mut self, resp: &egui::Response, wheel: bool) {
+        if resp.dragged_by(egui::PointerButton::Secondary) {
+            self.centre -= vec2(resp.drag_delta().x, -resp.drag_delta().y) / self.zoom;
+        }
+        let scroll = if wheel { resp.ctx.input(|i| i.smooth_scroll_delta.y) } else { 0.0 };
+        if scroll != 0.0 && let Some(hover) = resp.hover_pos() {
+            let before = self.to_world(resp.rect, hover);
+            self.zoom = (self.zoom * (1.0 + scroll * 0.002)).clamp(0.005, 50.0);
+            let after = self.to_world(resp.rect, hover);
+            self.centre += before - after;
+        }
+    }
 }
 
 pub struct Layer {
@@ -247,6 +274,7 @@ pub struct Shell {
     board_pick_cache: std::cell::RefCell<view::BoardPickCache>,
     sheet_cache: view::SheetCache,
     tiles: tiles::Tiles,
+    windows: doc_windows::Windows,
     /// The last board the ratsnest was worked out for, and its connections.
     rats: board_open::Rats,
     board_open: board_open::BoardOpen,
@@ -352,6 +380,7 @@ impl Shell {
             board_pick_cache: Default::default(),
             sheet_cache: view::SheetCache::default(),
             tiles: tiles::Tiles::default(),
+            windows: Default::default(),
             rats: None,
             board_open: Default::default(),
             drc: None,
@@ -426,6 +455,7 @@ impl Shell {
         session.track_document_saves();
         self.session = session;
         self.v3_reset();
+        self.windows = Default::default();
         self.param_manager = None;
         // The last project's import and export notice (its Messages rows go with the clear below).
         self.notice.clear();
@@ -449,6 +479,7 @@ impl Shell {
         self.replace_forget();
         self.sheet_cache = Default::default();
         self.board_cache = Default::default();
+        self.tiles.forget();
         self.board_pick_cache = Default::default();
         self.cross.netlist = None;
         // These are kept by edit count, which another project may have too.
@@ -953,7 +984,7 @@ impl Shell {
         let kind = self.kind();
         let (rect, resp) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
         // Net colours and the boxes on unconnected net labels need the netlist (kept until the next edit).
-        let net_colours = [&view::SHOW_NET_COLORS, &view::NET_OVERRIDE].iter().any(|f| f.load(std::sync::atomic::Ordering::Relaxed));
+        let net_colours = view::net_colours();
         let labels = |d: &Doc| self.session.project.sheets.get(d.index).is_some_and(|s| s.items.iter().any(|i| matches!(i.kind, coppercraft_model::sch::Kind::NetLabel(_))));
         if self.drag_view.is_none() && self.docs.get(self.active).is_some_and(|d| d.kind == DocKind::Schematic && (net_colours || labels(d))) {
             self.sheet_netlist();
@@ -969,42 +1000,16 @@ impl Shell {
         if let (Some(how), Some(free)) = (doc.fit, free) {
             tiles::fit(doc, project, rect, free, how);
         }
-        // Right-drag pans, the wheel zooms about the cursor (Altium's defaults).
-        if resp.dragged_by(egui::PointerButton::Secondary) {
-            doc.centre -= vec2(resp.drag_delta().x, -resp.drag_delta().y) / doc.zoom;
-        }
-        let to_screen = |doc: &Doc, w: Pos2| rect.center() + vec2(w.x - doc.centre.x, doc.centre.y - w.y) * doc.zoom;
-        let to_world = |doc: &Doc, s: Pos2| doc.centre + vec2(s.x - rect.center().x, rect.center().y - s.y) / doc.zoom;
         // Ctrl+Shift+wheel while routing changes layer (and drops a via) instead of zooming.
         let layer_wheel = !over_panel && resp.hovered() && matches!(self.tool, tools::Tool::Route { .. })
             && ui.input(|i| i.modifiers.shift && (i.modifiers.ctrl || i.modifiers.command) && i.events.iter().any(|e| matches!(e, egui::Event::MouseWheel { .. })));
-        if let Some(hover) = resp.hover_pos() {
-            let scroll = if over_panel || layer_wheel { 0.0 } else { ui.input(|i| i.smooth_scroll_delta.y) };
-            if scroll != 0.0 {
-                let before = to_world(doc, hover);
-                doc.zoom = (doc.zoom * (1.0 + scroll * 0.002)).clamp(0.005, 50.0);
-                let after = to_world(doc, hover);
-                doc.centre += before - after;
-            }
-            self.cursor_mils = Some(to_world(doc, hover));
-        } else {
-            self.cursor_mils = None;
-        }
+        doc.navigate(&resp, !over_panel && !layer_wheel);
+        self.cursor_mils = resp.hover_pos().map(|hover| doc.to_world(rect, hover));
         let p = ui.painter_at(rect);
-        let xf = view::Xf { screen: rect.center(), centre: doc.centre, zoom: doc.zoom };
+        let xf = doc.xf(rect);
         match kind {
             DocKind::Schematic => {
-                p.rect_filled(rect, 0.0, Color32::from_gray(0xD8));
-                // The paper, then the grid, the frame and the drawing.
-                let size = project.sheets.get(doc.index).map(|s| s.size).unwrap_or_default();
-                let sheet = Rect::from_two_pos(to_screen(doc, pos2(0.0, 0.0)), to_screen(doc, pos2(size.x as f32 / view::NM_PER_MIL, size.y as f32 / view::NM_PER_MIL)));
-                p.rect_filled(sheet, 0.0, view::rgb(project.sheets.get(doc.index).map_or(coppercraft_model::frame::PAPER, |s| coppercraft_model::frame::paper_color(s))));
-                if prefs::sheet_grid_visible() {
-                    let step = prefs::sheet_grid() as f32 / view::NM_PER_MIL;
-                    grid(&p, rect, doc, step, Color32::from_gray(0xE4), &to_screen);
-                }
-                // The border and title block from the sheet's template, as the PDF draws them.
-                sheet_frame::paint(&p, &xf, project, doc.index);
+                sheet_ground(&p, rect, doc, project);
                 if let Some(sheet) = project.sheets.get(doc.index) {
                     let preview = self.drag_view.as_ref().map(|(delta, _)| (*delta, self.opts.preview_plain));
                     let key = Self::sheet_cache_key(self.session.edits, doc.index, sheet, preview);
@@ -1021,14 +1026,7 @@ impl Shell {
                 }
             }
             DocKind::Pcb => {
-                p.rect_filled(rect, 0.0, Color32::from_gray(0x1C));
-                // The Grid Manager's fine and coarse lines (board_props).
-                let (fine, coarse) = board_props::visible();
-                for (step, grey) in [(fine, 0x26), (coarse, 0x32)] {
-                    if let Some(step) = step {
-                        grid(&p, rect, doc, step, Color32::from_gray(grey), &to_screen);
-                    }
-                }
+                board_ground(&p, rect, doc);
                 if let Some(board) = project.boards.get(doc.index).filter(|_| planning::is_on(doc.index)) {
                     planning::draw(&p, &xf, doc.index, board);
                 } else if let Some(board) = project.boards.get(doc.index) {
@@ -1037,14 +1035,7 @@ impl Shell {
                     let refused = flat.as_ref().and_then(|f| f.as_ref().err());
                     let board = flat.as_ref().and_then(|f| f.as_ref().ok()).unwrap_or(board);
                     let shown = self.pn.board_view(board);
-                    let key = {
-                        use std::hash::{Hash, Hasher};
-                        let mut h = std::collections::hash_map::DefaultHasher::new();
-                        let s = &self.pn.show;
-                        (self.session.edits, doc.index, board.id.0, board.items.len(), board.components.len()).hash(&mut h);
-                        (self.drag_view.as_ref().map(|v| (v.0.x, v.0.y)), s.kinds, view::SHOW_SPECIAL.load(std::sync::atomic::Ordering::Relaxed)).hash(&mut h);
-                        h.finish()
-                    };
+                    let key = board_key(self.session.edits, doc.index, board, self.drag_view.as_ref().map(|v| v.0), &self.pn.show);
                     let ready = self.board_open.ready(&mut self.board_cache, self.pn.show.rats.then_some(&mut self.rats), ui.ctx(), key, board, &shown);
                     if ready.is_none() {
                         return board_open::notice(ui, rect, &board.name);
@@ -1224,7 +1215,41 @@ mod active_bar_tests {
     }
 }
 
-fn grid(p: &egui::Painter, rect: Rect, doc: &Doc, step: f32, color: Color32, to_screen: &dyn Fn(&Doc, Pos2) -> Pos2) {
+/// What a board's drawing was made from: anything that changes when the drawing does.
+fn board_key(edits: u64, index: usize, board: &pcb::Board, drag: Option<coppercraft_model::geom::Point>, show: &panels::Show) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    (edits, index, board.id.0, board.items.len(), board.components.len()).hash(&mut h);
+    (drag.map(|d| (d.x, d.y)), show.kinds, view::SHOW_SPECIAL.load(std::sync::atomic::Ordering::Relaxed)).hash(&mut h);
+    h.finish()
+}
+
+/// Under a sheet's drawing: the paper, the grid, then the border and title block from the sheet's
+/// template, as the PDF draws them.
+fn sheet_ground(p: &egui::Painter, rect: Rect, doc: &Doc, project: &coppercraft_model::Project) {
+    p.rect_filled(rect, 0.0, Color32::from_gray(0xD8));
+    let sheet = project.sheets.get(doc.index);
+    let size = sheet.map(|s| s.size).unwrap_or_default();
+    let paper = Rect::from_two_pos(doc.to_screen(rect, pos2(0.0, 0.0)), doc.to_screen(rect, pos2(size.x as f32 / view::NM_PER_MIL, size.y as f32 / view::NM_PER_MIL)));
+    p.rect_filled(paper, 0.0, view::rgb(sheet.map_or(coppercraft_model::frame::PAPER, |s| coppercraft_model::frame::paper_color(s))));
+    if prefs::sheet_grid_visible() {
+        grid(p, rect, doc, prefs::sheet_grid() as f32 / view::NM_PER_MIL, Color32::from_gray(0xE4));
+    }
+    sheet_frame::paint(p, &doc.xf(rect), project, doc.index);
+}
+
+/// Under a board's drawing: black, with the Grid Manager's fine and coarse lines (board_props).
+fn board_ground(p: &egui::Painter, rect: Rect, doc: &Doc) {
+    p.rect_filled(rect, 0.0, Color32::from_gray(0x1C));
+    let (fine, coarse) = board_props::visible();
+    for (step, grey) in [(fine, 0x26), (coarse, 0x32)] {
+        if let Some(step) = step {
+            grid(p, rect, doc, step, Color32::from_gray(grey));
+        }
+    }
+}
+
+fn grid(p: &egui::Painter, rect: Rect, doc: &Doc, step: f32, color: Color32) {
     let px = step * doc.zoom;
     if px < 6.0 {
         return;
@@ -1233,13 +1258,13 @@ fn grid(p: &egui::Painter, rect: Rect, doc: &Doc, step: f32, color: Color32, to_
     let br = doc.centre + vec2(rect.width() / 2.0, -rect.height() / 2.0) / doc.zoom;
     let mut x = (tl.x / step).floor() * step;
     while x <= br.x {
-        let s = to_screen(doc, pos2(x, 0.0));
+        let s = doc.to_screen(rect, pos2(x, 0.0));
         p.vline(s.x, rect.y_range(), Stroke::new(1.0, color));
         x += step;
     }
     let mut y = (br.y / step).floor() * step;
     while y <= tl.y {
-        let s = to_screen(doc, pos2(0.0, y));
+        let s = doc.to_screen(rect, pos2(0.0, y));
         p.hline(rect.x_range(), s.y, Stroke::new(1.0, color));
         y += step;
     }
@@ -1291,7 +1316,7 @@ impl eframe::App for Shell {
         self.dock_raw_input(raw);
         self.dev_raw_input(raw);
         self.dock_intercept(raw);
-        self.pcb_tab_raw_input(ctx, raw);
+        self.pcb_tab_events(ctx, &mut raw.events);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
@@ -1312,6 +1337,7 @@ impl eframe::App for Shell {
         self.cross_frame();
         self.auto_panels();
         self.jobs_frame(&ctx);
+        self.windows_frame(&ctx);
         if !self.home.active && self.annotation.is_none() && !self.job_running() {
             self.handle_keys(&ctx);
         }
@@ -1328,6 +1354,7 @@ impl eframe::App for Shell {
         self.back_annotate_dialog(&ctx);
         self.param_manager_dialog(&ctx);
         if self.home_page(ui) {
+            self.windows_show(&ctx);
             self.finish_key_save(&ctx);
             return;
         }
@@ -1335,8 +1362,8 @@ impl eframe::App for Shell {
         // over the canvas between them.
         self.doc_tab_strip(ui);
         let none = self.pn_none_open();
-        if self.kind() == DocKind::Pcb && !none && !self.dr_is(self.active) && !self.st_is(self.active) {
-            egui::Panel::bottom("layer_tabs").show(ui, |ui| self.layer_tabs(ui));
+        if let Some(i) = self.main_doc().filter(|&i| !none && self.docs[i].kind == DocKind::Pcb && !self.dr_is(i) && !self.st_is(i)) {
+            self.layer_strip(ui, i);
         }
         self.docks(ui, |this, ui, documents, over_panel| {
             ui.scope_builder(egui::UiBuilder::new().max_rect(documents), |ui| {
@@ -1387,6 +1414,7 @@ impl eframe::App for Shell {
         self.fpm_window(&ctx);
         self.usym_window(&ctx);
         self.view_windows(&ctx);
+        self.windows_show(&ctx);
         self.finish_key_save(&ctx);
     }
 }

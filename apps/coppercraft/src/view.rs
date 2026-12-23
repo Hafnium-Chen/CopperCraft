@@ -35,6 +35,11 @@ pub fn sch_shown(kind: &sch::Kind) -> bool {
 /// View > Show Hidden Pins: also draw the pins a symbol hides (power pins joined by name).
 pub static SHOW_HIDDEN_PINS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// Whether sheets are drawn in their nets' colours, for which they need the netlist.
+pub fn net_colours() -> bool {
+    [&SHOW_NET_COLORS, &NET_OVERRIDE].iter().any(|f| f.load(std::sync::atomic::Ordering::Relaxed))
+}
+
 /// View > Show Hidden Fields: also write a component's other parameters under it.
 pub static SHOW_HIDDEN_FIELDS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// View > Show Net Colors: draw each wired net in its own colour.
@@ -2054,9 +2059,32 @@ pub fn sheet_item_box(item: &sch::Item) -> coppercraft_model::geom::Rect {
     }
 }
 
-pub use coppercraft_model::outline::capsule;
 use coppercraft_model::outline as shape;
 use coppercraft_model::geom::pt;
+
+/// The selection's outline on the board object `id`: around its shape, else its box.
+pub fn board_selected(p: &egui::Painter, xf: &Xf, b: &pcb::Board, id: u64) {
+    let blue = |a| Color32::from_rgba_unmultiplied(0x00, 0xB4, 0xFF, a);
+    let stroke = Stroke::new(1.5, blue(255));
+    if let Some(rings) = board_item_outline(b, id, (2.0 / xf.zoom * NM_PER_MIL) as Coord) {
+        for r in rings {
+            let pts: Vec<Pos2> = r.iter().map(|q| xf.p(*q)).collect();
+            let n = pts.len();
+            let turns = (0..n).map(|i| {
+                let (a, b) = (pts[(i + 1) % n] - pts[i], pts[(i + 2) % n] - pts[(i + 1) % n]);
+                a.x * b.y - a.y * b.x
+            });
+            let (left, right) = turns.fold((false, false), |(l, r), c| (l || c < -1e-3, r || c > 1e-3));
+            if !(left && right) {
+                p.add(egui::Shape::convex_polygon(pts.clone(), blue(40), Stroke::NONE));
+            }
+            p.add(egui::Shape::closed_line(pts, stroke));
+        }
+    } else if let Some(r) = board_item_box(b, id).filter(|r| !r.is_empty()) {
+        let r = r.inflate((3.0 / xf.zoom * NM_PER_MIL) as Coord);
+        p.rect_stroke(egui::Rect::from_two_pos(xf.p(r.min), xf.p(r.max)), 2.0, stroke, egui::StrokeKind::Outside);
+    }
+}
 
 /// The rings a selected board object is outlined with: its own shape, in nm. A part is the outlines
 /// of its pads, silk and body turned with it; text is its turned box. `min_r` is the least
@@ -2085,17 +2113,6 @@ pub fn text_ring(t: &pcb::Text) -> Vec<Point> {
             t.at + pt(if t.mirror { -d.x } else { d.x }, d.y).rotated(t.angle)
         })
         .collect()
-}
-
-/// The rings a selected sheet object is outlined with when it is a line: each wire segment as a capsule.
-pub fn sheet_item_outline(item: &sch::Item, min_r: Coord) -> Option<Vec<Vec<Point>>> {
-    let r = 127_000.max(min_r);
-    match &item.kind {
-        sch::Kind::Wire { points, .. } | sch::Kind::Bus { points, .. } | sch::Kind::SignalHarness { points, .. } => Some(points.windows(2).map(|w| capsule(w[0], w[1], r)).collect()),
-        sch::Kind::BusEntry { a, b } => Some(vec![capsule(*a, *b, r)]),
-        sch::Kind::Shape(sch::Shape::Line { a, b, .. }) => Some(vec![capsule(*a, *b, r)]),
-        _ => None,
-    }
 }
 
 /// A boxed marker identifies a waiver scoped to one electrical rule.
