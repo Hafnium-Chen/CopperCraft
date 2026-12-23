@@ -15,13 +15,15 @@ pub const MAX_BAND: f32 = 84.0;
 /// A row with no thickness (paste, silkscreen at 0) is a line this thick.
 pub const LINE: f32 = 2.0;
 /// The drawing hides when it would be narrower than this.
-pub const MIN_WIDTH: f32 = 300.0;
+pub const MIN_WIDTH: f32 = 250.0;
 const PAD: f32 = 8.0;
 const LEADER: f32 = 18.0;
 const DIM: f32 = 30.0;
 const NOTE: f32 = 22.0;
 const VIA_PITCH: f32 = 26.0;
-const MIN_BODY: f32 = 110.0;
+const MIN_BODY: f32 = 80.0;
+/// Bands narrower than this give up the details on the right, which the table shows too.
+const DETAILED_BODY: f32 = 110.0;
 const MAX_BODY: f32 = 340.0;
 
 /// One stack row in the drawing.
@@ -60,6 +62,8 @@ pub struct Layout {
     /// The right edge of the names and the left edge of the details.
     pub names: f32,
     pub details: f32,
+    /// Whether the details are drawn: a narrow drawing leaves them to the table.
+    pub detailed: bool,
     /// The dimension line's x.
     pub dim: f32,
 }
@@ -144,7 +148,10 @@ fn spread(want: &[f32], line: f32, lo: f32, hi: f32) -> Vec<f32> {
 pub fn layout(stack: &[StackLayer], spans: &[(u8, u8)], size: Vec2, line: f32, name_w: f32, detail_w: f32) -> Option<Layout> {
     let names = PAD + name_w;
     let left = names + LEADER;
-    let width = (size.x - left - LEADER - detail_w - DIM - PAD).min(MAX_BODY);
+    let body_width = |detail_w: f32| (size.x - left - LEADER - detail_w - DIM - PAD).min(MAX_BODY);
+    let detailed = body_width(detail_w) >= DETAILED_BODY;
+    let detail_w = if detailed { detail_w } else { 0.0 };
+    let width = body_width(detail_w);
     let height = size.y - 2.0 * PAD - NOTE;
     if stack.is_empty() || size.x < MIN_WIDTH || width < MIN_BODY || height < 60.0 {
         return None;
@@ -183,7 +190,7 @@ pub fn layout(stack: &[StackLayer], spans: &[(u8, u8)], size: Vec2, line: f32, n
             vias.push(ViaCol { x: body.1 - VIA_PITCH * (k as f32 + 2.0), rows: (copper[s.0 as usize], copper[s.1 as usize]), span: Some(s) });
         }
     }
-    Some(Layout { size, bands, body, board, vias, hidden_spans, line, names, details: body.1 + LEADER, dim: body.1 + LEADER + detail_w + DIM / 2.0 })
+    Some(Layout { size, bands, body, board, vias, hidden_spans, line, names, details: body.1 + LEADER, detailed, dim: body.1 + LEADER + detail_w + DIM / 2.0 })
 }
 
 impl Layout {
@@ -313,7 +320,7 @@ fn paint_labels(p: &Painter, o: Vec2, lay: &Layout, stack: &[StackLayer], c: &Co
         p.galley(pos2(o.x + lay.names - name.size().x, y - name.size().y / 2.0), name, c.ink);
         p.line(vec![pos2(o.x + lay.names + 3.0, y), pos2(o.x + lay.body.0 - 9.0, y), pos2(o.x + lay.body.0 - 2.0, mid)], leader);
         let text = detail(&stack[i], mm);
-        if !text.is_empty() {
+        if lay.detailed && !text.is_empty() {
             p.text(pos2(o.x + lay.details, y), Align2::LEFT_CENTER, text, font.clone(), lit(i).unwrap_or(c.dim));
             p.line(vec![pos2(o.x + lay.body.1 + 2.0, mid), pos2(o.x + lay.body.1 + 9.0, y), pos2(o.x + lay.details - 3.0, y)], leader);
         }
@@ -367,7 +374,9 @@ pub fn paint(p: &Painter, origin: Pos2, lay: &Layout, stack: &[StackLayer], c: &
         p.rect_stroke(r.expand(1.0), 0.0, Stroke::new(2.0, c.accent), egui::StrokeKind::Outside);
     }
     paint_dimension(p, o, lay, c, &font, finished);
-    p.text(pos2(o.x + lay.body.0, o.y + lay.size.y - PAD - NOTE / 2.0 + 4.0), Align2::LEFT_CENTER, note(lay), font, c.dim);
+    let x = if lay.detailed { lay.body.0 } else { PAD };
+    let g = galley(p, &note(lay), font, c.dim, lay.size.x - x);
+    p.galley(pos2(o.x + x, o.y + lay.size.y - PAD - NOTE / 2.0 + 4.0 - g.size().y / 2.0), g, c.dim);
 }
 
 #[cfg(test)]
@@ -473,9 +482,11 @@ mod tests {
     fn the_drawing_hides_when_there_is_no_room() {
         let b = board(4);
         let at = |w: f32, h: f32| layout(&b.stack.layers, &[], vec2(w, h), 14.0, 90.0, 110.0);
-        assert!(at(560.0, 400.0).is_some());
+        assert!(at(560.0, 400.0).is_some_and(|l| l.detailed));
+        // A 1440 px window with the side panels open leaves about this much.
+        assert!(at(312.0, 400.0).is_some_and(|l| !l.detailed && l.body.1 < l.dim && l.dim < 312.0), "narrow: the bands stay and the details go");
         assert!(at(MIN_WIDTH - 1.0, 400.0).is_none());
-        assert!(at(330.0, 400.0).is_none(), "the bands would be too narrow beside these labels");
+        assert!(layout(&b.stack.layers, &[], vec2(260.0, 400.0), 14.0, 150.0, 110.0).is_none(), "the bands would be too narrow beside these names");
         assert!(at(560.0, 70.0).is_none());
         assert!(layout(&[], &[], vec2(560.0, 400.0), 14.0, 90.0, 110.0).is_none());
     }
