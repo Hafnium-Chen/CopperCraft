@@ -167,6 +167,12 @@ impl Model {
         Model { id, name, step, hash: StepHash::default() }
     }
 
+    /// Opened without its file, which was not there: its parts are drawn with a plain body, and
+    /// saving keeps the project's word on it, so it is back once the file is.
+    pub fn missing(&self) -> bool {
+        self.step.is_empty()
+    }
+
     /// The SHA-256 of the STEP bytes in hex, which names the model's file. Worked out once per
     /// model (copies of the project keep it), so saving does not hash unchanged models again.
     pub fn sha256(&self) -> &str {

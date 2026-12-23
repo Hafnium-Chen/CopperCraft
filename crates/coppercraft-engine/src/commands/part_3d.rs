@@ -494,6 +494,21 @@ mod tests {
     }
 
     #[test]
+    fn a_project_without_its_model_files_opens_and_names_them() {
+        let (mut s, dir) = project("model-gone");
+        s.project.models.push(coppercraft_model::Model::new(coppercraft_model::Id(900), "tall-box".into(), STEP.to_vec()));
+        let path = dir.join("Gone/Gone.ccprj");
+        s.run("project.save", json!({"path": path})).unwrap();
+        let file = path.with_file_name("models").join(format!("{}.step", s.project.models[0].sha256()));
+        std::fs::remove_file(&file).unwrap();
+        let r = s.run("project.open", json!({"path": path})).unwrap();
+        let said = r["warnings"][0].as_str().unwrap();
+        assert!(said.contains("tall-box") && said.contains(&*file.file_name().unwrap().to_string_lossy()), "{r}");
+        std::fs::write(&file, STEP).unwrap();
+        assert_eq!(s.run("project.open", json!({"path": path})).unwrap()["warnings"], json!([]));
+    }
+
+    #[test]
     fn a_models_placement_survives_altium_export_and_library_import() {
         let (mut s, dir) = project("part-altium-model");
         part(&mut s);

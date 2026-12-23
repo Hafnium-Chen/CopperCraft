@@ -220,6 +220,33 @@ fn deleting_a_sheet_removes_only_its_file() {
     assert_eq!(open(&header).unwrap(), p);
 }
 
+/// A project opens without the file of a 3D model, and a save neither forgets the model nor
+/// removes its file once it is back (#851).
+#[test]
+fn a_missing_model_file_leaves_the_project_open_and_the_model_listed() {
+    let dir = scratch("missing-model");
+    let p = sample();
+    let header = save(&p, &dir).unwrap();
+    let file = dir.join(format!("models/{}.step", p.models[0].sha256()));
+    std::fs::remove_file(&file).unwrap();
+    let open_bare = || open(&header).unwrap();
+    let mut bare = open_bare();
+    assert!(bare.models[0].missing() && !p.models[0].missing());
+    assert_eq!((&bare.models[0].name, bare.models[0].sha256()), (&p.models[0].name, p.models[0].sha256()));
+    bare.sheets[0].name = "Renamed".into();
+    save(&bare, &header).unwrap();
+    assert!(!file.exists(), "an empty file would hide that it is missing");
+    let bare = open_bare();
+    assert_eq!(bare.models[0].sha256(), p.models[0].sha256());
+    std::fs::write(&file, &p.models[0].step).unwrap();
+    save(&bare, &header).unwrap();
+    assert_eq!(open_bare().models, p.models);
+    // Any other document it names is still needed.
+    let sheet = tree(&dir).into_keys().find(|f| f.ends_with(".ccsch")).unwrap();
+    std::fs::remove_file(dir.join(&sheet)).unwrap();
+    assert!(open(&header).unwrap_err().to_string().contains(&sheet));
+}
+
 #[test]
 fn a_hand_edited_project_cannot_make_save_delete_other_files() {
     let dir = scratch("guard");

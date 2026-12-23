@@ -618,6 +618,8 @@ A project imported by an older version keeps the pin's own name: import it again
     The other project's variants, project parameters, logo, libraries and sheet templates do not come along: `warnings` in the result names each one left out and the command that sets it here.
     Undo is per step: `edit.history {}` lists the undo and redo titles, and `edit.undo {"steps": 3}` or
     `edit.redo {"steps": 1}` move several at once (results list the titles undone or redone).
+    `project.open` opens a design whose 3D model files are gone (`models/<hash>.step`): `warnings` names each one, its parts get a plain body,
+    and saving keeps the model listed until its file is back.
 13. **Recover after a crash.** The app autosaves to `.coppercraft/autosave/` (ignored by git). When `project.open`
     returns a `recovery` entry, `project.recover {}` restores the unsaved work, or `project.recover {"discard": true}`
     throws it away. Symbols and footprints that were open with unsaved edits come back too: `parts` lists them, and
