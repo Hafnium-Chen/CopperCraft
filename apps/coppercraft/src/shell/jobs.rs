@@ -274,7 +274,7 @@ impl Shell {
     /// the error if it failed or panicked. `can_cancel` offers Cancel, which throws the result
     /// away without calling `then`, so only work that changes nothing until `then` may allow it.
     /// False, with a line in Messages, when another task is still running.
-    fn start_job<T: Send + 'static>(
+    pub(super) fn start_job<T: Send + 'static>(
         &mut self, title: &str, can_cancel: bool, work: impl FnOnce(&Worker<T>) -> T + Send + 'static, then: impl FnOnce(&mut Shell, Result<T, String>) + 'static,
     ) -> bool {
         if let Some(busy) = &self.jobs.running {
@@ -472,7 +472,12 @@ mod tests {
         assert!(shell.start_job("Opening the LED Board example", true, move |_| wait.recv().is_ok(), |_, _| panic!("a cancelled task must not deliver")));
         let Some(running) = &mut shell.jobs.running else { panic!("the task is running") };
         running.view.started = Instant::now().checked_sub(Duration::from_secs(1)).expect("the clock is past its first second");
-        frame(&ctx, vec![], |ctx| shell.jobs_frame(ctx));
+        // A click beside the popup is not Cancel.
+        let pos = egui::pos2(5.0, 5.0);
+        let press = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+        for events in [vec![], vec![egui::Event::PointerMoved(pos), press(true)], vec![press(false)], vec![]] {
+            frame(&ctx, events, |ctx| shell.jobs_frame(ctx));
+        }
         assert!(shell.job_running());
         let esc = egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
         frame(&ctx, vec![esc], |ctx| shell.jobs_frame(ctx));

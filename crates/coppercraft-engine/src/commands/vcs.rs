@@ -26,18 +26,26 @@ fn repo(s: &Session) -> Result<coppercraft_vcs::Repo> {
     coppercraft_vcs::open(&project_file(s)?).map_err(refused)
 }
 
+/// A later save, perhaps in a clone or by a project older than the merge driver: set the driver up
+/// in the repository's own git folder, so no file changes. Best effort: the save itself went
+/// through, and vcs.commit and vcs.pull do this again and report what is wrong.
+pub(super) fn keep_driver(file: &Path) {
+    let _ = coppercraft_vcs::open(file).and_then(|r| r.install_driver_here());
+}
+
 /// After the first save of a new project: make a repository in its folder unless it is
-/// already inside one. Returns the folder when one was made.
+/// already inside one, which is set up to merge its files. Returns the folder when one was made.
 pub(super) fn ensure_repo(file: &Path) -> Result<Option<PathBuf>> {
     let dir = file.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
-    if coppercraft_vcs::is_repo(dir) {
+    if let Ok(r) = coppercraft_vcs::open(dir) {
+        r.install_merge_driver().map_err(|e| Error::Refused(format!("saved, but could not set up merging in the git repository {}: {e}", r.root().display())))?;
         return Ok(None);
     }
     coppercraft_vcs::init(dir).map_err(|e| Error::Refused(format!("saved, but could not make a git repository in {}: {e}", dir.display())))?;
     Ok(Some(dir.to_path_buf()))
 }
 
-cmd!(VCS_INIT, "vcs.init", "Start Version Control", "Make the project's folder (or `path`) a git repository so every saved revision can be kept, compared and restored. Adds a .gitignore that skips Project Outputs/. Doing it twice is harmless.", edits: false,
+cmd!(VCS_INIT, "vcs.init", "Start Version Control", "Make the project's folder (or `path`) a git repository so every saved revision can be kept, compared and restored. Adds a .gitignore that skips Project Outputs/. Doing it twice is harmless.", edits: false, effect: Files,
     example: json!({}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -51,14 +59,14 @@ cmd!(VCS_INIT, "vcs.init", "Start Version Control", "Make the project's folder (
         Ok(json!({"root": r.root()}))
     });
 
-cmd!(VCS_STATUS, "vcs.status", "Changes", "List the files in the project's folder that differ from the last revision (added, modified, deleted): what vcs.commit would record. Other files in the same git repository are left out. `unsaved` is true when there are edits not yet saved to disk.", edits: false,
+cmd!(VCS_STATUS, "vcs.status", "Changes", "List the files in the project's folder that differ from the last revision (added, modified, deleted): what vcs.commit would record. Other files in the same git repository are left out. `unsaved` is true when there are edits not yet saved to disk.", edits: false, effect: Reads,
     example: json!({}),
     run: |s, _| {
         let r = repo(s)?;
         Ok(json!({"root": r.root(), "branch": r.branch(), "files": r.status().map_err(refused)?, "unsaved": s.dirty}))
     });
 
-cmd!(VCS_COMMIT, "vcs.commit", "Save Revision", "Save the project, then record every file in its folder as a new revision with `message` saying what changed. The rest of a larger git repository, submodules and other repositories inside the folder are left as they are. The author is git's user.name and user.email, or \"CopperCraft user\".", edits: false,
+cmd!(VCS_COMMIT, "vcs.commit", "Save Revision", "Save the project, then record every file in its folder as a new revision with `message` saying what changed. The rest of a larger git repository, submodules and other repositories inside the folder are left as they are. The author is git's user.name and user.email, or \"CopperCraft user\".", edits: false, effect: Files,
     example: json!({"message": "Move R1 next to the LED"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -68,12 +76,14 @@ cmd!(VCS_COMMIT, "vcs.commit", "Save Revision", "Save the project, then record e
             return Err(Error::Refused("vcs.commit needs a `message` saying what changed".into()));
         }
         s.run("project.save", json!({}))?;
-        let c = repo(s)?.commit_all(&a.message).map_err(refused)?;
+        let mut r = repo(s)?;
+        r.install_merge_driver().map_err(refused)?;
+        let c = r.commit_all(&a.message).map_err(refused)?;
         s.refresh_stamp();
         Ok(serde_json::to_value(c).unwrap_or_default())
     });
 
-cmd!(VCS_LOG, "vcs.log", "History", "The newest `limit` revisions (default 20), newest first, each with its id, message, author, date and the files it changed.", edits: false,
+cmd!(VCS_LOG, "vcs.log", "History", "The newest `limit` revisions (default 20), newest first, each with its id, message, author, date and the files it changed.", edits: false, effect: Reads,
     example: json!({"limit": 10}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -82,7 +92,7 @@ cmd!(VCS_LOG, "vcs.log", "History", "The newest `limit` revisions (default 20), 
         Ok(json!({"commits": repo(s)?.log(a.limit.unwrap_or(20)).map_err(refused)?}))
     });
 
-cmd!(VCS_DIFF, "vcs.diff", "Compare Revisions", "What changed between two revisions, object by object: components, tracks, vias, wires, labels, pours and nets added, removed or changed, each with a one-line summary such as \"R1 moved 2.0 mm\" and a `sel` to highlight it. `from` defaults to the last revision (HEAD), `to` to the design as it is now, saved or not. Revisions are ids from vcs.log, tags, or HEAD~1.", edits: false,
+cmd!(VCS_DIFF, "vcs.diff", "Compare Revisions", "What changed between two revisions, object by object: components, tracks, vias, wires, labels, pours and nets added, removed or changed, each with a one-line summary such as \"R1 moved 2.0 mm\" and a `sel` to highlight it. `from` defaults to the last revision (HEAD), `to` to the design as it is now, saved or not. Revisions are ids from vcs.log, tags, or HEAD~1.", edits: false, effect: Reads,
     example: json!({"from": "HEAD"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -118,17 +128,19 @@ fn sel(p: &Project, c: &coppercraft_vcs::Change) -> Option<Value> {
     }
 }
 
-cmd!(VCS_DISCARD, "vcs.discard", "Discard Changes", "Throw away every change since the last revision: modified and deleted files are put back as they were and the project is reopened. New files are left alone. Only files in the project's folder; other files in the same git repository are left alone. This cannot be undone.", edits: false,
+cmd!(VCS_DISCARD, "vcs.discard", "Discard Changes", "Throw away every change since the last revision: modified and deleted files are put back as they were and the project is reopened. New files are left alone. Only files in the project's folder; other files in the same git repository are left alone. This cannot be undone. An agent attached to the open window is refused while there is unsaved work, unless it adds `\"discard_unsaved\": true`.", edits: false, effect: Files,
     example: json!({}),
     run: |s, _| {
         let (r, file) = (repo(s)?, project_file(s)?);
         let restored = r.discard().map_err(refused)?;
         let p = coppercraft_model::file::open(&file).map_err(refused)?;
-        s.replace(p, Some(file));
+        s.replace(p, Some(file.clone()));
+        // The dropped edits are not to be offered back.
+        crate::autosave::saved(s, Some(&file));
         Ok(json!({"restored": restored}))
     });
 
-cmd!(VCS_TAG, "vcs.tag", "Tag Revision", "Give the last revision (or `rev`) a name such as \"v1.0\" or \"sent-to-fab\", so it can be found and compared later.", edits: false,
+cmd!(VCS_TAG, "vcs.tag", "Tag Revision", "Give the last revision (or `rev`) a name such as \"v1.0\" or \"sent-to-fab\", so it can be found and compared later.", edits: false, effect: Files,
     example: json!({"name": "v1.0"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -138,7 +150,7 @@ cmd!(VCS_TAG, "vcs.tag", "Tag Revision", "Give the last revision (or `rev`) a na
         Ok(json!({"name": a.name, "id": id}))
     });
 
-cmd!(VCS_REMOTE_SET, "vcs.remote.set", "Set Remote", "Say where the shared copy of the project lives, so vcs.push and vcs.pull can exchange revisions with it: an SSH address (git@server:team/board.git), an https address, or a folder. An empty `url` removes it; no `url` just shows the current one. Logins come from your SSH agent or git's credential helper; CopperCraft never asks for a password.", edits: false,
+cmd!(VCS_REMOTE_SET, "vcs.remote.set", "Set Remote", "Say where the shared copy of the project lives, so vcs.push and vcs.pull can exchange revisions with it: an SSH address (git@server:team/board.git), an https address, or a folder. An empty `url` removes it; no `url` just shows the current one. Logins come from your SSH agent or git's credential helper; CopperCraft never asks for a password.", edits: false, effect: Files,
     example: json!({"url": "git@git.example.com:team/led-board.git"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -152,14 +164,14 @@ cmd!(VCS_REMOTE_SET, "vcs.remote.set", "Set Remote", "Say where the shared copy 
         Ok(json!({"remote": coppercraft_vcs::REMOTE, "url": url}))
     });
 
-cmd!(VCS_PUSH, "vcs.push", "Push", "Send this branch's revisions to the remote (vcs.remote.set) so others can pull them. Only committed revisions go; `uncommitted` counts the changed files that stay here until vcs.commit. Refused, with the fix, when the remote has revisions you have not pulled yet.", edits: false,
+cmd!(VCS_PUSH, "vcs.push", "Push", "Send this branch's revisions to the remote (vcs.remote.set) so others can pull them. Only committed revisions go; `uncommitted` counts the changed files that stay here until vcs.commit. Refused, with the fix, when the remote has revisions you have not pulled yet.", edits: false, effect: Files,
     example: json!({}),
     run: |s, _| {
         let p = repo(s)?.push().map_err(refused)?;
         Ok(serde_json::to_value(p).unwrap_or_default())
     });
 
-cmd!(VCS_PULL, "vcs.pull", "Pull", "Fetch the remote's new revisions and merge them into yours. Schematics and boards merge object by object, so edits to different parts, tracks or wires never conflict. When the same object was changed on both sides nothing changes and `conflicts` lists each one per file; pull again with `prefer`: \"ours\" or \"theirs\" to settle them all that way. Needs every change committed first. The project is reopened after a merge.", edits: false,
+cmd!(VCS_PULL, "vcs.pull", "Pull", "Fetch the remote's new revisions and merge them into yours. Schematics and boards merge object by object, so edits to different parts, tracks or wires never conflict. When the same object was changed on both sides nothing changes and `conflicts` lists each one per file; pull again with `prefer`: \"ours\" or \"theirs\" to settle them all that way. Needs every change committed first. The project is reopened after a merge.", edits: false, effect: Files,
     example: json!({}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -198,7 +210,7 @@ fn release_job(s: &Session, job: Option<PathBuf>) -> Result<Option<PathBuf>> {
     }
 }
 
-cmd!(VCS_RELEASE, "vcs.release", "Release", "Make a numbered release for the fab: checks that every edit is saved and committed and that design.check says ready, runs the project's output job (its only .ccoutjob, `job`, or the default fab set) into Project Outputs/<name>/, saves those outputs as a revision and tags it release/<name>. `notes` go in the revision message. A refused release changes nothing.", edits: false,
+cmd!(VCS_RELEASE, "vcs.release", "Release", "Make a numbered release for the fab: checks that every edit is saved and committed and that design.check says ready, runs the project's output job (its only .ccoutjob, `job`, or the default fab set) into Project Outputs/<name>/, saves those outputs as a revision and tags it release/<name>. `notes` go in the revision message. A refused release changes nothing.", edits: false, effect: Files,
     example: json!({"name": "v1.0", "notes": "First boards for JLCPCB"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -244,7 +256,7 @@ cmd!(VCS_RELEASE, "vcs.release", "Release", "Make a numbered release for the fab
         Ok(json!({"name": name, "tag": tag, "id": c.id, "short": c.short, "dir": dir, "job": job, "files": c.files.len(), "warnings": ran["warnings"]}))
     });
 
-cmd!(VCS_RELEASES, "vcs.releases", "Releases", "Every release made with vcs.release, newest first: its name, tag, revision, date, notes and the folder its outputs are in (`exists` is false when that folder was deleted; its files are still in the tagged revision).", edits: false,
+cmd!(VCS_RELEASES, "vcs.releases", "Releases", "Every release made with vcs.release, newest first: its name, tag, revision, date, notes and the folder its outputs are in (`exists` is false when that folder was deleted; its files are still in the tagged revision).", edits: false, effect: Reads,
     example: json!({}),
     run: |s, _| {
         let r = repo(s)?;

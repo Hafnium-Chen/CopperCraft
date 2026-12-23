@@ -7,8 +7,11 @@ mod agents;
 mod annotation;
 mod erc_tabs;
 mod component_links;
+mod component_mgmt;
 mod stack_doc;
 mod back_annotate;
+mod board_open;
+mod project_open;
 mod param_manager;
 mod autopanel;
 mod dev;
@@ -39,6 +42,7 @@ mod rules_editor;
 mod replace_part;
 mod sch_menu;
 mod sch_tools;
+mod schlib_tools;
 mod sch_snap;
 mod wire_grips;
 mod sheet_frame;
@@ -50,6 +54,7 @@ mod net_pick;
 mod panel_fields;
 mod boardtools;
 mod pair_tools;
+mod tiles;
 mod tune_tool;
 mod checks;
 mod smart_pdf;
@@ -79,6 +84,7 @@ mod panelize;
 mod outputs;
 mod cross;
 mod live_route;
+mod help;
 mod home;
 mod jobs;
 mod release_notes;
@@ -101,7 +107,7 @@ use coppercraft_model::pcb;
 use egui::{Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, pos2, vec2};
 use serde_json::json;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum DocKind {
     Schematic,
     Pcb,
@@ -117,7 +123,7 @@ pub enum Fit {
     Board,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum DocKey {
     Design(DocKind, u64),
     Part(DocKind, String),
@@ -239,8 +245,10 @@ pub struct Shell {
     board_cache: view::BoardCache,
     board_pick_cache: std::cell::RefCell<view::BoardPickCache>,
     sheet_cache: view::SheetCache,
+    tiles: tiles::Tiles,
     /// The last board the ratsnest was worked out for, and its connections.
-    rats: Option<(pcb::Board, Vec<coppercraft_drc::Rat>)>,
+    rats: board_open::Rats,
+    board_open: board_open::BoardOpen,
     /// Violation markers from the last Design Rule Check, by board.
     drc: Option<(usize, Vec<checks::DrcMarker>)>,
     check_reports: Vec<drc_doc::Report>,
@@ -342,7 +350,9 @@ impl Shell {
             board_cache: view::BoardCache::default(),
             board_pick_cache: Default::default(),
             sheet_cache: view::SheetCache::default(),
+            tiles: tiles::Tiles::default(),
             rats: None,
+            board_open: Default::default(),
             drc: None,
             check_reports: vec![],
             pn: Default::default(),
@@ -496,46 +506,8 @@ impl Shell {
             }
             return self.pe_open(json!({"path": path, "part": parts[0].id}));
         }
-        let result = if path.extension().is_some_and(|e| e == "json") {
-            std::fs::read_to_string(path).map_err(|e| e.to_string()).and_then(|t| serde_json::from_str::<serde_json::Value>(&t).map_err(|e| e.to_string())).and_then(|script| {
-                let mut s = coppercraft_engine::session();
-                s.run_script(&script).map_err(|e| e.to_string())?;
-                s.reset_history();
-                Ok((s, serde_json::Value::Null))
-            })
-        } else {
-            // An Altium project or document is imported; File > Save Project As keeps it.
-            let altium = path.extension().and_then(|e| e.to_str()).is_some_and(|e| ["prjpcb", "schdoc", "pcbdoc"].contains(&e.to_ascii_lowercase().as_str()));
-            let mut s = coppercraft_engine::session();
-            s.run(if altium { "project.import_altium" } else { "project.open" }, json!({"path": path})).map(|v| (s, v)).map_err(|e| e.to_string())
-        };
-        match result {
-            Ok((s, opened)) => {
-                self.replace_project_session(s);
-                // The document name, as the tab shows it: the .ccprj file, or the project a script builds.
-                let name = self.session.path.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| self.session.project.name.clone());
-                // A script that leaves parts open in the part editor names them too.
-                let parts: Vec<&str> = self.session.editing.iter().map(|p| p.id.as_str()).collect();
-                self.messages.push(if parts.is_empty() { format!("opened {name}") } else { format!("opened {name} with {} in the part editor", parts.join(", ")) });
-                self.pn_opened();
-                self.offer_recovery(Some(path));
-                // A folder opens its .ccprj; Recent lists the file.
-                self.home_opened(&coppercraft_model::file::locate(path).unwrap_or_else(|_| path.to_path_buf()));
-                // project.open answers with `recovery`; an import does not.
-                let (done, source) = if opened.get("recovery").is_some() { ("Opened", "Open Project") } else { ("Imported", "Import Altium Project") };
-                self.transfer_warnings(done, source, &opened);
-            }
-            Err(e) => {
-                self.messages.push(format!("could not open {}: {e}", path.display()));
-                if self.docs.is_empty() {
-                    self.new_project();
-                }
-                // Opening an Altium design is an import.
-                if path.extension().and_then(|e| e.to_str()).is_some_and(|e| ["prjpcb", "schdoc", "pcbdoc"].contains(&e.to_ascii_lowercase().as_str())) {
-                    self.transfer_failed("Import Altium Project", &e);
-                }
-            }
-        }
+        let read = project_open::read(path);
+        self.project_read(path, read);
     }
 
     /// One document tab per sheet and per board.
@@ -584,6 +556,11 @@ impl Shell {
                 match id {
                     "export.altium" | "export.kicad" | "export.gerbers" => self.transfer_warnings("Exported", title, &v),
                     "library.import.kicad" | "library.import.altium" => self.transfer_warnings("Imported", title, &v),
+                    "project.save_as" | "project.save_copy" => {
+                        if let Some(w) = file_menu::left_behind_note(&v) {
+                            self.messages.note(msgs::Sev::Warning, msgs::Kind::General, "", w).source = title.to_string();
+                        }
+                    }
                     "pcb.tools.update_from_pcb_libraries" | "pcb.tools.update_footprint_from_library" => {
                         for w in v["warnings"].as_array().into_iter().flatten().filter_map(|w| w.as_str()) {
                             self.messages.note(msgs::Sev::Warning, msgs::Kind::General, "", w.to_string()).source = title.to_string();
@@ -629,6 +606,10 @@ impl Shell {
     /// Every menu item, tool and shortcut ends here. Shell-level commands run now; the rest are
     /// logged until the engine (day 8) owns them.
     pub fn dispatch(&mut self, command: &str) {
+        // The project on screen is about to be replaced: a menu or shortcut must not change it.
+        if self.job_running() && command != "app.exit" {
+            return;
+        }
         self.messages.source = self.label_of(command).unwrap_or_else(|| keys::humanize(command));
         self.messages.doc = self.docs.get(self.active).map(|d| d.name.clone()).unwrap_or_default();
         // Esc while a Net box's eyedropper waits stops the picker and nothing else.
@@ -652,7 +633,7 @@ impl Shell {
         if self.snap_command(command) || self.tool_key(command) || self.board_clip_command(command) || self.clip_command(command) {
             return;
         }
-        if self.jump_command(command) || self.reports_command(command) || self.sch_tool_command(command) || self.fpm_command(command) || self.usym_command(command) || self.sx_command(command) || self.pn_command(command) {
+        if self.jump_command(command) || self.reports_command(command) || self.sch_tool_command(command) || self.fpm_command(command) || self.usym_command(command) || self.sx_command(command) || self.component_command(command) || self.schlib_command(command) || self.help_command(command) || self.tiles_command(command) || self.pn_command(command) {
             return;
         }
         if self.plan_command(command) || self.tool_command(command) || self.view_cmd(command) || self.v3_command(command) {
@@ -698,7 +679,7 @@ impl Shell {
             "help.check_for_updates" => return self.check_for_updates(),
             "app.open" | "app.open_project" => {
                 if let Some(path) = crate::shell::dialog::FileDialog::new().add_filter("CopperCraft project", &["ccprj", "ccsch", "ccpcb"]).add_filter("CopperCraft library", &["cclib"]).add_filter("Command script", &["json"]).pick_file() {
-                    self.open(&path);
+                    self.open_reporting(&path);
                 }
                 return;
             }
@@ -982,6 +963,7 @@ impl Shell {
         if self.drag_view.is_none() && self.docs.get(self.active).is_some_and(|d| d.kind == DocKind::Schematic && (net_colours || labels(d))) {
             self.sheet_netlist();
         }
+        let nav_lit = self.docs.get(self.active).filter(|d| d.kind == DocKind::Schematic).map(|d| self.nav_lit(d.index)).unwrap_or_default();
         let Some(doc) = self.docs.get_mut(self.active) else { return };
         let project = self.drag_view.as_ref().map_or(&self.session.project, |v| &v.1);
         // The first frame has no panel layout yet: fit on the next one, clear of the panels.
@@ -990,37 +972,7 @@ impl Shell {
             ui.ctx().request_repaint();
         }
         if let (Some(how), Some(free)) = (doc.fit, free) {
-            let mil = |c: i64| c as f32 / view::NM_PER_MIL;
-            let (min, max) = match kind {
-                DocKind::Schematic => {
-                    let size = project.sheets.get(doc.index).map(|s| s.size).unwrap_or(coppercraft_model::geom::pt(279_400_000, 215_900_000));
-                    let objects = project.sheets.get(doc.index).map(|s| view::sheet_extent(s)).filter(|r| !r.is_empty() && how == Fit::Objects);
-                    match objects {
-                        Some(r) => {
-                            let r = r.inflate(12_700_000);
-                            (pos2(mil(r.min.x), mil(r.min.y)), pos2(mil(r.max.x), mil(r.max.y)))
-                        }
-                        None => (pos2(0.0, 0.0), pos2(mil(size.x), mil(size.y))),
-                    }
-                }
-                DocKind::Pcb => {
-                    let outline = |b: &pcb::Board| -> coppercraft_model::geom::Rect { view::outline_points(b).into_iter().collect() };
-                    let board = project.boards.get(doc.index).map(|b| &**b);
-                    let shape = board.map(outline).filter(|r| how == Fit::Board && !r.is_empty());
-                    let r = shape.or_else(|| board.map(view::board_extent)).filter(|r| !r.is_empty()).map(|r| r.inflate(2_540_000));
-                    match r {
-                        Some(r) => (pos2(mil(r.min.x), mil(r.min.y)), pos2(mil(r.max.x), mil(r.max.y))),
-                        None => (pos2(0.0, 0.0), pos2(4000.0, 3000.0)),
-                    }
-                }
-            };
-            // Fit into the part of the canvas no panel covers, and centre it there.
-            let free = Some(free).filter(|f| f.width() > 100.0 && f.height() > 100.0).unwrap_or(rect);
-            let extent = max - min;
-            doc.zoom = (free.width() / extent.x).min(free.height() / extent.y) * 0.94;
-            let off = (free.center() - rect.center()) / doc.zoom;
-            doc.centre = min + extent / 2.0 + vec2(-off.x, off.y);
-            doc.fit = None;
+            tiles::fit(doc, project, rect, free, how);
         }
         // Right-drag pans, the wheel zooms about the cursor (Altium's defaults).
         if resp.dragged_by(egui::PointerButton::Secondary) {
@@ -1051,7 +1003,7 @@ impl Shell {
                 // The paper, then the grid, the frame and the drawing.
                 let size = project.sheets.get(doc.index).map(|s| s.size).unwrap_or_default();
                 let sheet = Rect::from_two_pos(to_screen(doc, pos2(0.0, 0.0)), to_screen(doc, pos2(size.x as f32 / view::NM_PER_MIL, size.y as f32 / view::NM_PER_MIL)));
-                p.rect_filled(sheet, 0.0, Color32::from_rgb(0xFF, 0xFC, 0xF8));
+                p.rect_filled(sheet, 0.0, view::rgb(project.sheets.get(doc.index).map_or(coppercraft_model::frame::PAPER, |s| coppercraft_model::frame::paper_color(s))));
                 if prefs::sheet_grid_visible() {
                     let step = prefs::sheet_grid() as f32 / view::NM_PER_MIL;
                     grid(&p, rect, doc, step, Color32::from_gray(0xE4), &to_screen);
@@ -1070,6 +1022,7 @@ impl Shell {
                     if let Some((_, ids)) = self.pn.sch_mask.as_ref().filter(|(s, _)| *s == doc.index) {
                         view::sheet_mask(&p, &xf, &self.sheet_cache, sheet, ids);
                     }
+                    view::sheet_glow(&p, &xf, &self.sheet_cache, sheet, &nav_lit, Color32::from_rgba_unmultiplied(0xFF, 0x9A, 0x00, 110), 3.0);
                 }
             }
             DocKind::Pcb => {
@@ -1097,7 +1050,11 @@ impl Shell {
                         (self.drag_view.as_ref().map(|v| (v.0.x, v.0.y)), s.kinds, view::SHOW_SPECIAL.load(std::sync::atomic::Ordering::Relaxed)).hash(&mut h);
                         h.finish()
                     };
-                    if self.board_cache.update(key, &shown) {
+                    let ready = self.board_open.ready(&mut self.board_cache, self.pn.show.rats.then_some(&mut self.rats), ui.ctx(), key, board, &shown);
+                    if ready.is_none() {
+                        return board_open::notice(ui, rect, &board.name);
+                    }
+                    if ready == Some(true) {
                         sync_layers(&mut self.layers, &mut self.active_layer, view::board_layers(board, &self.board_cache.used_layers()), board.stack.copper_count());
                     }
                     let looks = panels::layer_looks(&self.layers, self.active_layer, &self.pn.show);
@@ -1393,7 +1350,7 @@ impl eframe::App for Shell {
                         return this.dt_empty(ui);
                     }
                     let t = std::time::Instant::now();
-                    this.canvas(ui, over_panel);
+                    this.documents(ui, over_panel);
                     if this.dev.frame > 5 && !this.v3_benchmark_waiting()
                         && let Some(f) = this.dev.fps.as_mut()
                     {
@@ -1411,6 +1368,9 @@ impl eframe::App for Shell {
         self.oj_config_window(&ctx);
         self.oj_name_window(&ctx);
         self.component_links(&ctx);
+        self.component_table(&ctx);
+        self.schlib_prompt(&ctx);
+        self.close_documents_window(&ctx);
         self.bom_window(&ctx);
         self.class_window(&ctx);
         self.libs_window(&ctx);

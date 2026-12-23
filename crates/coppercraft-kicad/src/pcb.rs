@@ -259,14 +259,23 @@ pub fn footprint_items(
                 let pts_: Vec<_> = fill_corners(*a, *b, *angle).iter().map(|&p| frame.pt(p)).collect();
                 out.push(poly_node("fp_poly", &pts_, &lm.name(*layer, fl), true, 0, &s));
             }
-            Kind::Region { layer, polygon, kind } => {
-                // A filled polygon would put copper where these forbid it; `unwritten` warns.
-                if matches!(kind, RegionKind::Cutout | RegionKind::BoardCutout | RegionKind::KeepOut) {
-                    continue;
+            Kind::Region { layer, polygon, kind } => match kind {
+                // A hole through the board: KiCad cuts along a footprint's Edge.Cuts graphics.
+                RegionKind::BoardCutout => {
+                    let pts_: Vec<_> = polygon.outline.iter().map(|&p| frame.pt(p)).collect();
+                    out.push(poly_node("fp_poly", &pts_, "Edge.Cuts", false, 50_000, &s));
                 }
-                let pts_: Vec<_> = bridged(polygon).iter().map(|&p| frame.pt(p)).collect();
-                out.push(poly_node("fp_poly", &pts_, &lm.name(*layer, fl), true, 0, &s));
-            }
+                // The footprint's own rule areas, which move with it. KiCad keeps their corners in
+                // board coordinates, unlike the footprint's graphics and pads.
+                RegionKind::Cutout | RegionKind::KeepOut => {
+                    let o: Vec<Point> = polygon.outline.iter().map(|&p| frame.place.apply(p)).collect();
+                    out.push(keepout_zone(lm, *layer, fl, &o, *kind == RegionKind::Cutout, &s));
+                }
+                RegionKind::Copper | RegionKind::Teardrop => {
+                    let pts_: Vec<_> = bridged(polygon).iter().map(|&p| frame.pt(p)).collect();
+                    out.push(poly_node("fp_poly", &pts_, &lm.name(*layer, fl), true, 0, &s));
+                }
+            },
             Kind::Text(t) => {
                 let l = lm.name(t.layer, fl);
                 // Placed as the Gerbers place it: a part on the bottom mirrors its text and
@@ -366,28 +375,24 @@ fn component_node(
 
 /// What `board_file` cannot write of `b`'s copper and mask: one warning per kind, naming the parts.
 pub fn unwritten(b: &Board) -> Vec<String> {
-    const KINDS: [&str; 5] = [
-        "a pad with a different shape on the bottom side is written with its top shape on both sides; fix the pad in KiCad",
+    const KINDS: [&str; 3] = [
+        "a pad with a different shape on the inner layers or the bottom side is written with its top shape on every layer; fix the pad in KiCad",
         "a via inside the footprint is left out; add it on the board in KiCad",
         "a pour inside the footprint is left out; draw it as a zone in KiCad",
-        "a cutout inside the footprint is left out, so copper may fill it; add a zone keepout in KiCad",
-        "a keepout inside the footprint is left out; add a rule area in KiCad",
     ];
-    let mut named: [Vec<String>; 5] = Default::default();
+    let mut named: [Vec<String>; 3] = Default::default();
     let mut note = |k: usize, who: &str| {
         if !named[k].iter().any(|n| n == who) {
             named[k].push(who.into());
         }
     };
-    let two_shapes = |p: &Pad| p.layer == Layer::MultiLayer && p.bottom.is_some_and(|x| x != (p.shape, p.size));
+    let two_shapes = |p: &Pad| p.layer == Layer::MultiLayer && [p.mid, p.bottom].into_iter().flatten().any(|x| x != (p.shape, p.size));
     for c in &b.components {
         for it in &c.footprint.items {
             match &it.kind {
                 Kind::Pad(p) if two_shapes(p) => note(0, &c.designator),
                 Kind::Via(_) => note(1, &c.designator),
                 Kind::Pour(_) => note(2, &c.designator),
-                Kind::Region { kind: RegionKind::Cutout | RegionKind::BoardCutout, .. } => note(3, &c.designator),
-                Kind::Region { kind: RegionKind::KeepOut, .. } => note(4, &c.designator),
                 _ => {}
             }
         }
@@ -494,12 +499,14 @@ fn frame_pt(p: Point) -> (f64, f64) {
     (mm(p.x), -mm(p.y))
 }
 
-fn keepout_zone(lm: &LayerMap, layer: Layer, outline: &[Point], copper_only: bool, seed: &str) -> Node {
+/// A rule area over `outline` (board points) on `layer`, or on the other side when `flip`: `pour_only`
+/// keeps out pours and nothing else (a polygon cutout), as the rules here do.
+fn keepout_zone(lm: &LayerMap, layer: Layer, flip: bool, outline: &[Point], pour_only: bool, seed: &str) -> Node {
     let o: Vec<_> = outline.iter().map(|&p| frame_pt(p)).collect();
-    let (l, layers_all) = (lm.name(layer, false), !layer.is_copper());
+    let (l, layers_all) = (lm.name(layer, flip), !layer.is_copper() || layer == Layer::MultiLayer);
     let allow = |a: &str, v: &str| node(a).atom(v);
-    let (tracks, vias, pads, pour, fps) = if copper_only {
-        ("not_allowed", "allowed", "allowed", "not_allowed", "allowed")
+    let (tracks, vias, pads, pour, fps) = if pour_only {
+        ("allowed", "allowed", "allowed", "not_allowed", "allowed")
     } else {
         ("not_allowed", "not_allowed", "not_allowed", "not_allowed", "not_allowed")
     };
@@ -573,6 +580,9 @@ pub struct FpNames<'a> {
     pub lib_name: &'a dyn Fn(&Component) -> String,
     /// Schematic instance path by component unique id.
     pub paths: &'a HashMap<String, String>,
+    /// The same by designator: a part of a repeated sheet is R1.2 on the board and in its sheet's
+    /// second instance.
+    pub refs: &'a HashMap<String, String>,
 }
 
 pub fn board_file(b: &Board, bi: usize, fpn: &FpNames) -> Node {
@@ -610,7 +620,7 @@ pub fn board_file(b: &Board, bi: usize, fpn: &FpNames) -> Node {
         n = n.child(node("net").int(i as i64 + 1).str(&net.name));
     }
     for (ci, c) in b.components.iter().enumerate() {
-        let path = fpn.paths.get(&c.unique_id).map(String::as_str);
+        let path = fpn.paths.get(&c.unique_id).or_else(|| fpn.refs.get(&c.designator)).map(String::as_str);
         let name = (fpn.lib_name)(c);
         n = n.child(component_node(&lm, &nets, c, &name, fpn.nick, path, &format!("pcb/{bi}/c/{ci}"), b));
     }
@@ -690,8 +700,8 @@ pub fn board_file(b: &Board, bi: usize, fpn: &FpNames) -> Node {
                         let p: Vec<_> = bridged(polygon).iter().map(|&q| frame_pt(q)).collect();
                         n = n.child(poly_node("gr_poly", &p, &lm.name(*layer, false), true, 0, &s));
                     }
-                    RegionKind::Cutout => n = n.child(keepout_zone(&lm, *layer, &polygon.outline, true, &s)),
-                    RegionKind::KeepOut => n = n.child(keepout_zone(&lm, *layer, &polygon.outline, false, &s)),
+                    RegionKind::Cutout => n = n.child(keepout_zone(&lm, *layer, false, &polygon.outline, true, &s)),
+                    RegionKind::KeepOut => n = n.child(keepout_zone(&lm, *layer, false, &polygon.outline, false, &s)),
                     RegionKind::BoardCutout => {
                         let mut closed = p.clone();
                         if let Some(&f) = p.first() {

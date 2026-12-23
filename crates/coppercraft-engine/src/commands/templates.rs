@@ -89,7 +89,7 @@ fn merge(board: &mut Vec<Rule>, rules: Vec<Rule>) -> (usize, usize) {
     (added, replaced)
 }
 
-cmd!(PROJECT_ADD_TEMPLATE, "project.add_template", "Add Template", "Add a built-in fab template to the project. `kind: \"outjob\"` copies an output job (JLCPCB or PCBWay: the BOM and pick-and-place columns, file names and zip layout that fab asks for) into the project folder as <name>.ccoutjob, for outjob.run `job`; save the project first. `kind: \"rules\"` imports design rules at a fab's minimums (\"JLCPCB 2-layer\", \"PCBWay 2-layer\") into board `board`, replacing rules of the same name, refills the pours the new clearances made out of date, and records the template so design.check reports against it, silkscreen limits included. Each template names the page its numbers come from and the date they were checked.", edits: true,
+cmd!(PROJECT_ADD_TEMPLATE, "project.add_template", "Add Template", "Add a built-in fab template to the project. `kind: \"outjob\"` copies an output job (JLCPCB or PCBWay: the BOM and pick-and-place columns, file names and zip layout that fab asks for) into the project folder as <name>.ccoutjob, for outjob.run `job`; save the project first. `kind: \"rules\"` imports design rules at a fab's minimums (\"JLCPCB 2-layer\", \"PCBWay 2-layer\") into board `board`, replacing rules of the same name, refills the pours the new clearances made out of date, and records the template so design.check reports against it, silkscreen limits included. Each template names the page its numbers come from and the date they were checked.", edits: true, effect: Files,
     example: json!({"kind": "rules", "name": "JLCPCB 2-layer", "board": 0}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -127,7 +127,7 @@ cmd!(PROJECT_ADD_TEMPLATE, "project.add_template", "Add Template", "Add a built-
             "silk_min_width": format!("{}mm", to_mm(info.silk_min_width)), "silk_min_text_height": format!("{}mm", to_mm(info.silk_min_text_height))}))
     });
 
-cmd!(TEMPLATE_OUTJOB_CUSTOM, "template.outjob.custom", "Custom Output Job", "Add an output job that is not tied to a fab, for a manufacturer other than JLCPCB and PCBWay: zipped Gerbers and drill files, a generic BOM and pick and place, and the drawings. `name` is what you want to call it (default Custom); it becomes <name>.ccoutjob in the project folder, numbered if that file exists, so no job is ever overwritten. Change, remove or add outputs with the outjob.output commands, then make the files with outjob.run `job`. Save the project first.", edits: false,
+cmd!(TEMPLATE_OUTJOB_CUSTOM, "template.outjob.custom", "Custom Output Job", "Add an output job that is not tied to a fab, for a manufacturer other than JLCPCB and PCBWay: zipped Gerbers and drill files, a generic BOM and pick and place, and the drawings. `name` is what you want to call it (default Custom); it becomes <name>.ccoutjob in the project folder, numbered if that file exists, so no job is ever overwritten. Change, remove or add outputs with the outjob.output commands, then make the files with outjob.run `job`. Save the project first.", edits: false, effect: Files,
     example: json!({"name": "My fab"}),
     run: |s, v| {
         #[derive(Deserialize)]

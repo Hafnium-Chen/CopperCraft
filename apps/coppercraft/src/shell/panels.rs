@@ -17,6 +17,7 @@ pub(in crate::shell) mod part_text;
 mod query;
 mod schfilter;
 mod schprops;
+pub(super) use schprops::justify_pick;
 mod partedit;
 pub(super) use partedit::{PART_DOC, PeTool};
 mod project;
@@ -136,11 +137,11 @@ pub struct State {
     lib_out: Option<Result<String, String>>,
     lib_open: bool,
     /// The Manufacturer Part Search panel: query, last answer, picked row and last action result.
-    sup_query: String,
+    pub(super) sup_query: String,
     sup_result: Option<Result<serde_json::Value, String>>,
     sup_pick: Option<usize>,
     /// The running background search (its answer arrives here) and the query it was started for.
-    sup_job: Option<supplier::SupplierJob>,
+    pub(super) sup_job: Option<supplier::SupplierJob>,
     sup_asked: String,
     sup_out: Option<Result<String, String>>,
     /// Tools > Footprint Manager, while it is open.
@@ -183,6 +184,9 @@ pub struct State {
     class_kind: usize,
     /// Component Links: the board it shows while open, and the schematic part picked for each unlinked part.
     pub(in crate::shell) links_board: Option<usize>,
+    /// Component Management, while it is open.
+    pub(in crate::shell) part_prompt: Option<super::schlib_tools::Prompt>,
+    pub components: Option<super::component_mgmt::ComponentTable>,
     pub(in crate::shell) links_pick: std::collections::HashMap<String, String>,
     /// The boards (by id) whose Layer Stack Manager tab is open.
     pub(in crate::shell) stacks: Vec<u64>,
@@ -417,8 +421,13 @@ impl Shell {
 /// An editable table cell. Returns the new text when the user commits a change (Enter or
 /// clicking away); while not being edited it always shows the model's value.
 fn cell(ui: &mut Ui, cells: &mut HashMap<String, String>, key: String, now: &str, width: f32) -> Option<String> {
+    let size = vec2(width, ui.spacing().interact_size.y);
+    cell_as(ui, cells, key, now, |buf| egui::TextEdit::singleline(buf).min_size(size).desired_width(width))
+}
+
+fn cell_as(ui: &mut Ui, cells: &mut HashMap<String, String>, key: String, now: &str, edit: impl Fn(&mut String) -> egui::TextEdit<'_>) -> Option<String> {
     let buf = cells.entry(key.clone()).or_insert_with(|| now.to_string());
-    let r = ui.add_sized([width, ui.spacing().interact_size.y], egui::TextEdit::singleline(buf));
+    let r = ui.add(edit(buf));
     if r.lost_focus() {
         let out = (buf.as_str() != now).then(|| buf.clone());
         cells.remove(&key);
@@ -428,6 +437,11 @@ fn cell(ui: &mut Ui, cells: &mut HashMap<String, String>, key: String, now: &str
         cells.remove(&key);
     }
     None
+}
+
+/// [`cell`] for text of several lines: Enter starts a new line, and clicking away commits.
+fn cell_lines(ui: &mut Ui, cells: &mut HashMap<String, String>, key: String, now: &str, width: f32) -> Option<String> {
+    cell_as(ui, cells, key, now, |buf| egui::TextEdit::multiline(buf).desired_rows(3).desired_width(width))
 }
 
 /// A small coloured square, as the layer swatches.

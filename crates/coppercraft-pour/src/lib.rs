@@ -169,6 +169,7 @@ struct ThermalScope<'a> {
     component: Option<&'a Component>,
     net: Option<&'a str>,
     classes: Vec<String>,
+    part_classes: Vec<String>,
     /// Altium's built-in `All Pads` class holds every pad.
     pad_classes: Vec<String>,
     layer: String,
@@ -181,6 +182,7 @@ impl ObjectInfo for ThermalScope<'_> {
 
     fn net(&self) -> Option<&str> { self.net }
     fn net_classes(&self) -> &[String] { &self.classes }
+    fn component_classes(&self) -> &[String] { &self.part_classes }
     fn pad_classes(&self) -> &[String] { &self.pad_classes }
     fn component(&self) -> Option<&str> { self.component.map(|component| component.designator.as_str()) }
     fn footprint(&self) -> Option<&str> { self.component.map(|component| component.footprint.name.as_str()) }
@@ -229,7 +231,8 @@ fn thermal_scope<'a>(board: &'a Board, c: &Cu, layers: usize) -> Option<ThermalS
         _ if c.layer + 1 == layers => "Bottom Layer".into(),
         _ => format!("Mid-Layer {}", c.layer),
     };
-    Some(ThermalScope { source, component, net, classes, pad_classes, layer })
+    let part_classes = component.map_or_else(Vec::new, |part| board.component_classes_of(&part.designator));
+    Some(ThermalScope { source, component, net, classes, part_classes, pad_classes, layer })
 }
 
 fn connection_for(board: &Board, c: &Cu, layers: usize, settings: &Settings, overrides: &PourSettings, rules: &[&Rule]) -> Connect {

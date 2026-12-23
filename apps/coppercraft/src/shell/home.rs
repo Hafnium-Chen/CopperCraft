@@ -61,7 +61,7 @@ pub struct State {
     pictures: Vec<Option<TextureHandle>>,
     /// What's new lists every release instead of the running one.
     all_notes: bool,
-    error: Option<String>,
+    pub(super) error: Option<String>,
 }
 
 impl State {
@@ -190,25 +190,6 @@ impl Shell {
         }
     }
 
-    pub(super) fn home_import_now(&mut self, path: &Path) {
-        let mut s = coppercraft_engine::session();
-        match s.run("project.import_altium", serde_json::json!({"path": path})) {
-            Ok(v) => {
-                self.np_use(s, format!("imported {} (File > Save Project As to keep it)", path.display()));
-                self.transfer_warnings("Imported", "Import Altium Project", &v);
-            }
-            Err(e) => self.home.error = Some(format!("Could not import {}: {e}", path.display())),
-        }
-    }
-
-    /// Open, saying a failure on the Home page too.
-    pub(super) fn open_reporting(&mut self, path: &std::path::Path) {
-        self.open(path);
-        if self.home.active {
-            self.home.error = self.messages.last().filter(|m| m.starts_with("could not open")).cloned();
-        }
-    }
-
     /// Called when a project opened: remember it and show the editor.
     pub(super) fn home_opened(&mut self, path: &Path) {
         self.home.remember(path);
@@ -242,7 +223,8 @@ impl Shell {
             return false;
         }
         self.doc_tab_strip(ui);
-        self.recovery(&ui.ctx().clone());
+        let ctx = ui.ctx().clone();
+        self.recovery(&ctx);
         let t = solidcraft_theme::Tokens::get();
         let mut act = None;
         egui::CentralPanel::default().frame(egui::Frame::NONE.fill(t.file_background)).show(ui, |ui| {

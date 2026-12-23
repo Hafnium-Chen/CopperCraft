@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 
 pub mod impedance;
 pub mod library;
+mod part_type;
 mod pcb;
 mod pictures;
 pub mod writeback;
@@ -36,6 +37,8 @@ pub enum Error {
     ReimportBoard(String),
     #[error("board {0} was imported by an older CopperCraft, which read its slotted holes that run across their pads a quarter turn out, and writing it back would turn those pads in the Altium file; import it again first (nothing was written)")]
     ReimportSlots(String),
+    #[error("board {0} was imported by an older CopperCraft, which did not read the Altium file's component classes, so writing back the component classes made here would delete the file's own; import it again first, or delete the ones made here (pcb.component_class.delete) to keep the file's as they are (nothing was written)")]
+    ReimportClasses(String),
     #[error("board {board} has {now} copper layers and {file} has {was}: writing back keeps the original's copper layers, so copper would land on the wrong layers (nothing was written); set the board back to {was} copper layers (pcb.stackup), or to keep {now} write new Altium files instead: save the project (project.save), open it again (project.open) and run export.altium without `source`")]
     LayerCount { board: String, now: usize, file: String, was: usize },
 }
@@ -125,7 +128,7 @@ pub fn import(path: &Path) -> Result<Imported, Error> {
     special.dedup();
     if !special.is_empty() {
         let more = if special.len() > 10 { format!(" and {} more", special.len() - 10) } else { String::new() };
-        out.warnings.push(format!("{}{more}: Altium gives these parts a special type (such as No BOM or Net Tie), which CopperCraft does not read yet. They were imported as Standard, so they will be in the BOM; check them in Altium and set each one's Type in Properties", special[..special.len().min(10)].join(", ")));
+        out.warnings.push(format!("{}{more}: Altium gives these parts a special type whose number CopperCraft does not know. They were imported as Standard, so they will be in the BOM; check them in Altium and set each one's Type in Properties", special[..special.len().min(10)].join(", ")));
     }
     let unsure: Vec<String> = out.project.boards.iter_mut().flat_map(|b| params_from_schematic(&out.project.sheets, b)).collect();
     // Each board part says which schematic part it is, as Update PCB would have it.
@@ -184,6 +187,11 @@ pub(crate) fn params_from_schematic(sheets: &[Shared<Sheet>], board: &mut Board)
             if !p.name.starts_with('_') && !names.iter().any(|n| n.eq_ignore_ascii_case(&p.name)) {
                 names.push(&p.name);
             }
+        }
+        // The board part has its schematic part's Type too, where the PcbDoc does not say it.
+        let kind = found[0].attrs.kind;
+        if kind != Default::default() && c.kind().is_none() && found.iter().all(|f| f.attrs.kind == kind) {
+            c.params.push(Param { name: coppercraft_model::pcb::COMPONENT_KIND.into(), value: kind.label().into() });
         }
         let mut differ = vec![];
         for name in names {

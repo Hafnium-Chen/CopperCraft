@@ -4,7 +4,10 @@
 
 use serde::{Deserialize, Serialize};
 
+pub mod copper;
+pub mod date;
 pub mod dimension;
+pub mod expansion;
 pub mod file;
 pub mod frame;
 pub mod impedance;

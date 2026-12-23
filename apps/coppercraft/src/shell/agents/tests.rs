@@ -57,6 +57,21 @@ fn every_command_is_sorted_for_agents() {
     assert!(missing.is_empty(), "add these to READS or OUTSIDE in crates/coppercraft-agent/src/gate.rs (an agent is asked about them until then): {missing:?}");
 }
 
+/// The panel's own list and the commands' definitions agree on what only looks or selects.
+#[test]
+fn what_runs_without_asking_is_what_says_it_reads() {
+    use coppercraft_engine::Effect;
+    let s = coppercraft_engine::session();
+    for c in s.commands() {
+        // These two read files or set a folder list, so the panel asks.
+        if gate::reach(c.id, c.edits, &json!({})) == Reach::Read || matches!(c.id, "reports.fab_files" | "preferences.device_sheets") {
+            assert!(matches!(c.effect(), Effect::Reads | Effect::Selects), "{}: {:?}", c.id, c.effect());
+        } else {
+            assert!(!matches!(c.effect(), Effect::Reads | Effect::Selects), "{}: {:?}", c.id, c.effect());
+        }
+    }
+}
+
 #[test]
 fn allowed_changes_land_and_undo_as_one_step() {
     let (mut s, ctx) = shell(Setting::Allow);

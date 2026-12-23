@@ -1,20 +1,13 @@
 use crate::Place;
 use coppercraft_geom::Point;
 use coppercraft_model::Id;
-use coppercraft_model::pcb::{Board, Layer, Pad, PadShape, StackKind, Via};
+use coppercraft_model::copper;
+use coppercraft_model::pcb::{Board, Layer, Pad, PadShape, Via};
 use std::collections::HashMap;
 
 /// A board's copper layers, top to bottom. A layer's place in the list is its position.
 #[derive(Debug, Clone)]
 pub struct Copper(pub Vec<Layer>);
-
-/// [`Copper::pos`] for a plain list of a board's copper layers.
-pub fn layer_pos(layers: &[Layer], l: Layer) -> Option<usize> {
-    layers.iter().position(|x| *x == l).or(match l {
-        Layer::Copper(i) if (i as usize) < layers.len() => Some(i as usize),
-        _ => None,
-    })
-}
 
 /// What a pad has at one copper position.
 pub struct PadOn {
@@ -29,8 +22,7 @@ pub struct PadOn {
 
 impl Copper {
     pub fn of(board: &Board) -> Copper {
-        let layers: Vec<Layer> = board.stack.layers.iter().filter(|l| matches!(l.kind, StackKind::Signal | StackKind::Plane)).filter_map(|l| l.layer).collect();
-        Copper(if layers.is_empty() { vec![Layer::Copper(0), Layer::Copper(1)] } else { layers })
+        Copper(copper::layers(board))
     }
 
     /// How many copper layers there are, never 0.
@@ -41,12 +33,18 @@ impl Copper {
     /// The position of `l`: where the stack lists it, else by its number (a stack that lists an
     /// internal plane as `Plane` still has copper layer `i` in position `i`).
     pub fn pos(&self, l: Layer) -> Option<usize> {
-        layer_pos(&self.0, l)
+        copper::position(&self.0, l)
     }
 
     /// The position an object at `pos` lands on: on a bottom-side part, counted from the bottom.
     pub fn flip(&self, pos: usize, mirror: bool) -> usize {
         if mirror { self.count() - 1 - pos } else { pos }
+    }
+
+    /// The name rule scopes know layer `l` by (`OnLayer('Top Layer')`), for an object on a
+    /// bottom-side part when `mirror`: none when `l` is not copper.
+    pub fn name(&self, l: Layer, mirror: bool) -> Option<String> {
+        copper::name(&self.0, l, mirror)
     }
 
     /// The positions an object on layer `l` lands on: none when `l` is not copper.
@@ -85,9 +83,10 @@ impl Copper {
     /// A pad on every copper position, in the footprint's own layer order.
     pub fn pad(&self, pad: &Pad, place: Place) -> impl Iterator<Item = PadOn> + use<> {
         let (n, on) = (self.count(), self.targets(pad.layer, false));
-        let (top, bottom, mirror) = ((pad.shape, pad.size), pad.bottom.unwrap_or((pad.shape, pad.size)), place.mirror());
+        let top = (pad.shape, pad.size);
+        let (mid, bottom, mirror) = (pad.mid.unwrap_or(top), pad.bottom.unwrap_or(top), place.mirror());
         (0..n).map(move |p| {
-            let (shape, size) = if p + 1 == n && n > 1 { bottom } else { top };
+            let (shape, size) = if p + 1 == n && n > 1 { bottom } else if p > 0 { mid } else { top };
             PadOn { at: if mirror { n - 1 - p } else { p }, shape, size, here: on.contains(&p) }
         })
     }

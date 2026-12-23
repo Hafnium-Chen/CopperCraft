@@ -12,7 +12,7 @@ use serde::Deserialize;
 use serde_json::json;
 
 pub fn all() -> Vec<&'static Command> {
-    vec![&SCH_COMPONENT_SET_PARAM, &SCH_COMPONENT_REMOVE_PARAM, &SCH_PLACE_PARAMETER, &SCH_PARAMS_ADD_COLUMN, &SCH_PARAMS_REMOVE_COLUMN, &SCH_PARAMS_RENAME_COLUMN]
+    vec![&SCH_COMPONENT_SET_PARAM, &SCH_COMPONENT_SET_PIN, &SCH_COMPONENT_REMOVE_PARAM, &SCH_PLACE_PARAMETER, &SCH_PARAMS_ADD_COLUMN, &SCH_PARAMS_REMOVE_COLUMN, &SCH_PARAMS_RENAME_COLUMN]
 }
 
 /// The sheet and item index of the part named by `sheet` and `id`, or by `designator`.
@@ -185,6 +185,9 @@ cmd!(SCH_COMPONENT_SET_PARAM, "sch.component.set_param", "Set Component Paramete
             name = new;
         }
         let places = a.show_name.is_some() || a.at.is_some() || a.by.is_some() || a.size.is_some() || a.angle.is_some() || a.justify.is_some();
+        if a.at.is_some() || a.by.is_some() || a.angle.is_some() || a.justify.is_some() {
+            super::labels::refuse_text_locked(c, &name)?;
+        }
         if a.visible.is_some() || places {
             make_explicit(c, drawn);
             let shown_now = c.shown.as_ref().is_some_and(|l| l.iter().any(|t| t.name.eq_ignore_ascii_case(&name)));
@@ -225,6 +228,26 @@ cmd!(SCH_COMPONENT_SET_PARAM, "sch.component.set_param", "Set Component Paramete
             None => name == "Designator" || name == "Comment",
         };
         Ok(json!({"sheet": si, "id": id.0, "designator": c.designator, "name": name, "value": coppercraft_model::params::value_of(c, &name), "visible": visible}))
+    });
+
+cmd!(SCH_COMPONENT_SET_PIN, "sch.component.set_pin", "Show Or Hide Pin", "Hide or show one pin of a placed schematic part, as the eye in the Pins list of its Properties does. Name the part by `sheet` and `id` or by `designator`, and the pin by its number `pin`. A hidden pin is not drawn but stays in the netlist; only this placed part changes, not its library part.", edits: true,
+    example: json!({"designator": "U1", "pin": "8", "hidden": true}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        struct A { sheet: Option<usize>, id: Option<u64>, designator: Option<String>, pin: String, hidden: bool }
+        let a: A = params("sch.component.set_pin", v)?;
+        let (si, ii) = find(s, a.sheet, a.id, a.designator.as_deref())?;
+        let item = &mut s.project.sheets[si].items[ii];
+        let id = item.id.0;
+        let sch::Kind::Component(c) = &mut item.kind else { unreachable!() };
+        let (unit, designator) = (c.part, c.designator.clone());
+        let mut pins: Vec<&mut sch::Pin> = c.symbol.pins.iter_mut().filter(|p| p.number == a.pin && (p.part == 0 || p.part == unit)).collect();
+        if pins.is_empty() {
+            let have: Vec<&str> = c.symbol.pins.iter().filter(|p| p.part == 0 || p.part == unit).map(|p| p.number.as_str()).collect();
+            return Err(Error::Refused(format!("{designator} has no pin `{}` (its pins are {})", a.pin, have.join(", "))));
+        }
+        pins.iter_mut().for_each(|p| p.hidden = a.hidden);
+        Ok(json!({"sheet": si, "id": id, "designator": designator, "pin": a.pin, "hidden": a.hidden}))
     });
 
 cmd!(SCH_COMPONENT_REMOVE_PARAM, "sch.component.remove_param", "Remove Component Parameter", "Delete a parameter from a schematic part (and its text from the sheet). Name the part by `sheet` and `id` or by `designator`. Designator, Description and LibReference cannot be removed; hide them with sch.component.set_param {visible: false}.", edits: true,
@@ -361,6 +384,22 @@ cmd!(SCH_PARAMS_RENAME_COLUMN, "sch.parameters.rename_column", "Rename Parameter
 mod tests {
     use crate::Session;
     use serde_json::json;
+
+    #[test]
+    fn a_placed_parts_pin_hides_and_shows() {
+        let mut s = crate::session();
+        s.run("sch.sheet.add", json!({"name": "A"})).unwrap();
+        s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["1000mil", "1000mil"], "designator": "R1"})).unwrap();
+        let hidden = |s: &Session| s.project.sch_components().flat_map(|(_, c)| c.symbol.pins.iter().map(|p| p.hidden).collect::<Vec<_>>()).collect::<Vec<_>>();
+        let r = s.run("sch.component.set_pin", json!({"designator": "R1", "pin": "2", "hidden": true})).unwrap();
+        assert_eq!((r["pin"].as_str(), r["hidden"].as_bool()), (Some("2"), Some(true)));
+        assert_eq!(hidden(&s), [false, true]);
+        assert!(s.library.get("RES-0603").unwrap().symbol.pins.iter().all(|p| !p.hidden), "the library part is untouched");
+        s.run("sch.component.set_pin", json!({"designator": "R1", "pin": "2", "hidden": false})).unwrap();
+        assert_eq!(hidden(&s), [false, false]);
+        let e = s.run("sch.component.set_pin", json!({"designator": "R1", "pin": "9", "hidden": true})).unwrap_err().to_string();
+        assert!(e.contains("R1 has no pin `9`") && e.contains("1, 2"), "{e}");
+    }
 
     #[test]
     fn automatic_labels_keep_clear_of_wires_and_neighbours() {

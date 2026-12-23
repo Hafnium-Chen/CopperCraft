@@ -490,7 +490,7 @@ impl Shell {
         {
             return;
         }
-        self.pn.place_des = next_designator(&self.pn.place_des);
+        self.pn.place_des = next_designator(&self.pn.place_des, crate::shell::prefs::auto_increment().0);
     }
 
     /// The unit of `part` the next click puts down (1 for an ordinary part), as sch.place.part picks it.
@@ -565,13 +565,10 @@ impl Shell {
     }
 }
 
-/// The designator after `d`: its trailing number plus one (R10 to R11); one with no number stays.
-fn next_designator(d: &str) -> String {
-    let head = d.trim_end_matches(|c: char| c.is_ascii_digit());
-    match d[head.len()..].parse::<u64>() {
-        Ok(n) => format!("{head}{}", n + 1),
-        Err(_) => d.to_string(),
-    }
+/// The designator after `d`, `step` further on (Preferences, Auto-Increment, Primary): R10 to R11.
+/// One with no number stays as it is.
+fn next_designator(d: &str, step: i64) -> String {
+    if d.ends_with(|c: char| c.is_ascii_digit()) { crate::shell::sch_tools::next_name_by(d, step) } else { d.to_string() }
 }
 
 #[cfg(test)]
@@ -702,8 +699,10 @@ mod tests {
         assert_eq!(d.len(), before + 2);
         assert!(d.contains(&"R10".to_string()) && d.contains(&"R11".to_string()), "{d:?}");
         assert_eq!(ghost(&s).0, "R12", "the next one is shown before it goes down");
-        assert_eq!(next_designator("C9"), "C10");
-        assert_eq!(next_designator("R?"), "R?");
+        assert_eq!(next_designator("C9", 1), "C10");
+        assert_eq!(next_designator("C9", 10), "C19", "the Primary increment");
+        assert_eq!(next_designator("C9", -2), "C7");
+        assert_eq!((next_designator("R?", 1), next_designator("", 1)), ("R?".into(), String::new()));
     }
 
     #[test]

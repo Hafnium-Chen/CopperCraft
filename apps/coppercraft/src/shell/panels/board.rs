@@ -387,7 +387,7 @@ impl Shell {
 
     /// View Configuration on a schematic: show or hide what is on the sheet.
     fn vc_sheet(&mut self, ui: &mut Ui) {
-        use crate::view::{SHOW_DIRECTIVES, SHOW_HIDDEN_FIELDS, SHOW_HIDDEN_PINS, SHOW_NET_COLORS, SHOW_NO_ERC, SHOW_PIN_NAMES, SHOW_PIN_NUMBERS};
+        use crate::view::{SHOW_COMPILE_MASKS, SHOW_DIFF_PAIRS, SHOW_DIRECTIVES, SHOW_HIDDEN_FIELDS, SHOW_HIDDEN_PINS, SHOW_NET_COLORS, SHOW_NO_ERC, SHOW_PARAMETERS, SHOW_PIN_NAMES, SHOW_PIN_NUMBERS};
         use std::sync::atomic::Ordering::Relaxed;
         ui.strong("View Options");
         let mut grid = crate::shell::prefs::sheet_grid_visible();
@@ -400,9 +400,12 @@ impl Shell {
             ("Pin Numbers", &SHOW_PIN_NUMBERS, "The number beside each pin"),
             ("Pin Names", &SHOW_PIN_NAMES, "The name inside the part body"),
             ("Hidden Pins", &SHOW_HIDDEN_PINS, "Pins a part normally does not draw, such as some power pins"),
+            ("Parameters", &SHOW_PARAMETERS, "The parameters written beside parts and directives (designators and comments stay)"),
             ("Hidden Parameters", &SHOW_HIDDEN_FIELDS, "Every parameter of each part, under it"),
             ("No ERC Markers", &SHOW_NO_ERC, "The crosses that silence the electrical rules check"),
             ("Directives", &SHOW_DIRECTIVES, "Parameter sets, blankets and compile masks"),
+            ("Compile Masks", &SHOW_COMPILE_MASKS, "The boxes that keep part of a sheet out of the netlist, with Directives on"),
+            ("Differential Pairs", &SHOW_DIFF_PAIRS, "The marks that make two nets a differential pair, with Directives on"),
             ("Net Colors", &SHOW_NET_COLORS, "Colour each net's wires"),
         ] {
             let mut on = flag.load(Relaxed);

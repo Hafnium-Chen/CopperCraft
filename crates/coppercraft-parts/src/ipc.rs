@@ -620,6 +620,7 @@ fn exposed_pad(it: &mut Items, ep: (f64, f64), coverage: f64, name: &str) {
         shape: PadShape::Rect,
         size: mms(ep.0, ep.1),
         bottom: None,
+        mid: None,
         expansion: Expansion { mask: None, paste: Some(-nm(ep.0.max(ep.1))) },
         hole: None,
         net: None,

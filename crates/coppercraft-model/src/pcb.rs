@@ -2,7 +2,9 @@
 
 use crate::{Id, Origin, Param};
 use coppercraft_geom::{Arc, BoardPlacement, Coord, Point, Polygon};
+use coppercraft_rules::query::rename_nets;
 use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
 
 /// A board layer. Copper layers are numbered from the top: `Copper(0)` is the top layer and
 /// `Copper(n - 1)` the bottom, so stacks of any depth need no renumbering.
@@ -142,6 +144,14 @@ pub struct NetClass {
     pub nets: Vec<String>,
 }
 
+/// A component class (Design > Classes): parts by designator, for rule scopes such as
+/// `InComponentClass('Power')` and for the room of the same name.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ComponentClass {
+    pub name: String,
+    pub components: Vec<String>,
+}
+
 /// A differential pair: two nets routed side by side (Design > Differential Pairs Editor).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DiffPair {
@@ -245,11 +255,27 @@ pub struct Pad {
     /// Different shape or size on the bottom side, when the pad has one.
     #[serde(default)]
     pub bottom: Option<(PadShape, Point)>,
+    /// Different shape or size on the inner copper layers of a through-hole pad (Altium's
+    /// Top-Middle-Bottom stack), when the pad has one; unset is the same as the top.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mid: Option<(PadShape, Point)>,
     /// Manual solder mask and paste expansions; unset follows the board rules.
     #[serde(default, skip_serializing_if = "Expansion::is_empty")]
     pub expansion: Expansion,
     pub hole: Option<Hole>,
     pub net: Option<NetId>,
+}
+
+impl Pad {
+    /// Swap the top and bottom sides, as when the board's sides become a bottom part's own. The
+    /// inner layers keep their copper.
+    pub fn swap_sides(&mut self) {
+        let Some(bottom) = &mut self.bottom else { return };
+        let mid = self.mid.unwrap_or((self.shape, self.size));
+        std::mem::swap(&mut self.shape, &mut bottom.0);
+        std::mem::swap(&mut self.size, &mut bottom.1);
+        self.mid = (mid != (self.shape, self.size)).then_some(mid);
+    }
 }
 
 /// A pad's own mask and paste expansions (negative paste shrinks the stencil opening).
@@ -527,9 +553,23 @@ pub struct Component {
     pub part: String,
 }
 
+/// The board-part parameter that holds its schematic part's Type when it is not Standard
+/// (`Net Tie`, `Jumper`, ...). Update PCB writes it.
+pub const COMPONENT_KIND: &str = "ComponentKind";
+
 impl Component {
     pub fn bottom(&self) -> bool {
         self.placement.mirror
+    }
+
+    /// A net tie joins the nets on its pads on purpose, so copper inside it may touch across them.
+    pub fn is_net_tie(&self) -> bool {
+        self.kind().is_some_and(crate::sch::PartType::is_net_tie)
+    }
+
+    /// Its schematic part's Type, when that is not Standard.
+    pub fn kind(&self) -> Option<crate::sch::PartType> {
+        crate::param(&self.params, COMPONENT_KIND).and_then(crate::sch::PartType::named)
     }
 }
 
@@ -545,6 +585,8 @@ pub struct Board {
     pub nets: Vec<Net>,
     #[serde(default)]
     pub classes: Vec<NetClass>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub component_classes: Vec<ComponentClass>,
     /// Pairs defined in the Differential Pairs Editor; nets named like a pair (_P/_N) count too.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pairs: Vec<DiffPair>,
@@ -676,7 +718,84 @@ impl Default for FabSpec {
     }
 }
 
+impl Item {
+    /// Every net number of the object: its own, and a pad's or pour's.
+    pub fn each_net(&mut self, mut f: impl FnMut(&mut Option<NetId>)) {
+        f(&mut self.net);
+        match &mut self.kind {
+            Kind::Pad(p) => f(&mut p.net),
+            Kind::Pour(p) => f(&mut p.net),
+            _ => {}
+        }
+    }
+}
+
 impl Board {
+    /// Every net number on the board: free items, shelved pours and footprint primitives.
+    pub fn each_net(&mut self, mut f: impl FnMut(&mut Option<NetId>)) {
+        let items = self.items.iter_mut().chain(self.shelved.iter_mut()).map(|i| &mut **i).chain(self.components.iter_mut().flat_map(|c| c.footprint.items.iter_mut()));
+        items.for_each(|i| i.each_net(&mut f));
+    }
+
+    /// Give nets their new names (old to new) in classes, differential pairs and rule scopes. All
+    /// change at once, so two may swap.
+    pub fn rename_constraints(&mut self, to: &BTreeMap<String, String>) {
+        for c in self.classes.iter_mut().chain(self.schematic_constraints.members.iter_mut()).filter(|c| c.nets.iter().any(|n| to.contains_key(n))) {
+            let mut seen = BTreeSet::new();
+            c.nets = c.nets.iter().map(|n| to.get(n).unwrap_or(n).clone()).filter(|n| seen.insert(n.clone())).collect();
+        }
+        for n in self.pairs.iter_mut().chain(self.schematic_constraints.pairs.iter_mut()).flat_map(|p| [&mut p.positive, &mut p.negative]) {
+            if let Some(new) = to.get(n) { *n = new.clone() }
+        }
+        // Queries ignore case; an exact match comes first.
+        let new = |n: &str| to.get(n).or_else(|| to.iter().find(|(o, _)| o.eq_ignore_ascii_case(n)).map(|(_, m)| m)).cloned();
+        for r in &mut self.rules {
+            if let Some(q) = rename_nets(r.scope1(), new) { r.set_scope1(&q) }
+            if let Some(q) = rename_nets(r.scope2(), new) { r.set_scope2(&q) }
+        }
+    }
+
+    /// The component classes that hold the part `designator`. Names compare without case, as
+    /// rule scopes do.
+    pub fn component_classes_of(&self, designator: &str) -> Vec<String> {
+        self.component_classes.iter().filter(|c| c.components.iter().any(|m| m.eq_ignore_ascii_case(designator))).map(|c| c.name.clone()).collect()
+    }
+
+    /// Keep the component classes on their parts across an edit: `before` is this board as it
+    /// was. A part given a new designator keeps its classes (all renames at once, so two parts
+    /// may swap), and a part that is gone leaves them unless another part now has its designator.
+    /// When two parts shared a designator (a copy pasted with its designators kept) and one is
+    /// renamed, the member stays with the one that still has it. Only classes that held such a
+    /// part change, and their members keep their order.
+    pub fn follow_components(&mut self, before: &Board) {
+        if self.component_classes.is_empty() {
+            return;
+        }
+        let now: std::collections::HashMap<Id, &str> = self.components.iter().map(|c| (c.id, c.designator.as_str())).collect();
+        let stayed: std::collections::HashSet<String> = before.components.iter().filter(|c| now.get(&c.id) == Some(&c.designator.as_str())).map(|c| c.designator.to_lowercase()).collect();
+        let mut renamed: std::collections::HashMap<String, Option<String>> = Default::default();
+        for c in before.components.iter().filter(|c| !stayed.contains(&c.designator.to_lowercase())) {
+            match now.get(&c.id) {
+                Some(d) => drop(renamed.insert(c.designator.to_lowercase(), Some((*d).to_string()))),
+                None if !now.values().any(|d| d.eq_ignore_ascii_case(&c.designator)) => drop(renamed.insert(c.designator.to_lowercase(), None)),
+                None => {}
+            }
+        }
+        let mut classes = std::mem::take(&mut self.component_classes);
+        for class in classes.iter_mut().filter(|c| c.components.iter().any(|m| renamed.contains_key(&m.to_lowercase()))) {
+            let mut kept: Vec<String> = vec![];
+            for m in class.components.drain(..) {
+                let m = match renamed.get(&m.to_lowercase()) {
+                    Some(to) => to.clone(),
+                    None => Some(m),
+                };
+                kept.extend(m.filter(|m| !kept.contains(m)));
+            }
+            class.components = kept;
+        }
+        self.component_classes = classes;
+    }
+
     pub fn net(&self, name: &str) -> Option<NetId> {
         self.nets.iter().position(|n| n.name == name).map(|i| NetId(i as u32))
     }

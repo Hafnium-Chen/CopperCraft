@@ -1,13 +1,16 @@
 //! A three-way merge of Coppercraft text files that works on objects, not lines: every line is
 //! one object with a stable key (its Id, its name, or its place among objects of its kind), so
 //! two people editing neighbouring objects merge cleanly. It conflicts only when one object was
-//! changed differently on both sides, or changed on one and deleted on the other.
+//! changed differently on both sides, or changed on one and deleted on the other. The nets of a
+//! board, which are known by their place in the file, are matched by name first.
 //!
 //! Git runs it as a merge driver (`coppercraft-cli merge-driver %O %A %B`, set up by [`init`]).
 //!
 //! [`init`]: crate::init
 
-use std::collections::{BTreeMap, BTreeSet};
+use super::nets;
+use coppercraft_model::StoredVariant;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 /// The result of a merge: the text, and what conflicted (empty when clean). A conflicted text
 /// carries git-style markers around each disputed line.
@@ -20,6 +23,8 @@ pub struct Merged {
 enum Key {
     Header,
     Id(String, u64),
+    /// The object `u64`'s pad: a part has one `stripped` line for each.
+    Pad(String, u64, Option<String>),
     Name(String, String),
     Nth(String, usize),
 }
@@ -29,6 +34,8 @@ impl std::fmt::Display for Key {
         match self {
             Key::Header => write!(f, "the header"),
             Key::Id(k, id) => write!(f, "{k} {id}"),
+            Key::Pad(k, id, None) => write!(f, "{k} {id}"),
+            Key::Pad(k, id, Some(p)) => write!(f, "{k} {id} pad {p}"),
             Key::Name(k, n) => write!(f, "{k} {n}"),
             Key::Nth(k, i) => write!(f, "{k} #{}", i + 1),
         }
@@ -48,13 +55,14 @@ fn keyed(text: &str) -> Vec<(Key, String)> {
             Ok(serde_json::Value::Object(m)) if m.len() == 1 => {
                 let (kind, v) = m.into_iter().next().unwrap_or_default();
                 let named = |v: &serde_json::Value| match v {
-                    serde_json::Value::Object(o) => o.get("name").and_then(|n| n.as_str()).map(str::to_string),
+                    serde_json::Value::Object(o) => o.get("name").or_else(|| o.get("path")).and_then(|n| n.as_str()).map(str::to_string),
                     serde_json::Value::Array(a) => a.iter().filter_map(|s| s.as_str()).find_map(|s| s.strip_prefix("NAME=")).map(str::to_string),
                     _ => None,
                 };
                 match (v.get("id").and_then(|i| i.as_u64()), named(&v)) {
-                    // Nets are numbered by their place: keep them positional.
+                    (Some(id), _) if kind == "stripped" => Key::Pad(kind, id, v.get("pad").and_then(|p| p.as_str()).map(str::to_string)),
                     (Some(id), _) => Key::Id(kind, id),
+                    // Nets are numbered by their place (see [`nets`]): keep them positional.
                     (None, Some(n)) if kind != "net" => Key::Name(kind, n),
                     _ => {
                         let n = nth.entry(kind.clone()).or_default();
@@ -74,21 +82,24 @@ fn keyed(text: &str) -> Vec<(Key, String)> {
     out
 }
 
-/// Merge order: the base's order, with each side's new lines placed after the line they
-/// follow in that side. The caller re-sorts canonically when the file allows it.
+/// Merge order: the base's order, with our new lines and then theirs after the base line they
+/// follow. The caller re-sorts canonically when the file allows it.
 fn order(o: &[(Key, String)], a: &[(Key, String)], b: &[(Key, String)]) -> Vec<Key> {
-    let mut out: Vec<Key> = o.iter().map(|(k, _)| k.clone()).collect();
+    let old: HashSet<&Key> = o.iter().map(|(k, _)| k).collect();
+    let mut seen = HashSet::new();
+    let mut new: HashMap<Option<&Key>, Vec<&Key>> = HashMap::new();
     for side in [a, b] {
-        let mut prev: Option<Key> = None;
+        let mut after = None;
         for (k, _) in side {
-            if !out.contains(k) {
-                let at = prev.as_ref().and_then(|p| out.iter().position(|x| x == p)).map(|i| i + 1).unwrap_or(0);
-                out.insert(at, k.clone());
+            if old.contains(k) {
+                after = Some(k);
+            } else if seen.insert(k) {
+                new.entry(after).or_default().push(k);
             }
-            prev = Some(k.clone());
         }
     }
-    out
+    let places = std::iter::once(None).chain(o.iter().map(|(k, _)| Some(k)));
+    places.flat_map(|k| k.into_iter().chain(new.remove(&k).unwrap_or_default())).cloned().collect()
 }
 
 /// The `next_id` of a project header, and the header without it, for comparing.
@@ -118,39 +129,217 @@ fn merge_header(o: Option<&String>, a: &str, b: &str) -> Option<String> {
     Some(winner.replacen(&format!("\"next_id\":{wn}"), &format!("\"next_id\":{}", na.max(nb)), 1))
 }
 
+/// Kinds that share one set of ids in a file: a union or a stripped pad names any of the first
+/// lot by id alone. A new 3D model is left out, because a merge of the project file cannot tell
+/// the boards that use it: two with one id conflict, whichever side is preferred.
+fn ids_of(kind: &str) -> Option<u8> {
+    match kind {
+        "item" | "component" | "array" | "room" | "union" | "table" | "shelved" => Some(0),
+        "sheet" | "board" => Some(1),
+        _ => None,
+    }
+}
+
+/// `line` with another id. Every line we write has the id first.
+fn with_id(kind: &str, id: u64, fresh: u64, line: &str) -> String {
+    if let Some(rest) = line.strip_prefix(&format!("{{\"{kind}\":{{\"id\":{id}")).filter(|r| !r.starts_with(|c: char| c.is_ascii_digit())) {
+        return format!("{{\"{kind}\":{{\"id\":{fresh}{rest}");
+    }
+    let mut v: serde_json::Value = serde_json::from_str(line).unwrap_or_default();
+    v[kind]["id"] = fresh.into();
+    v.to_string()
+}
+
+/// A sheet item's line that also says which id it had: a board part linked to it may be in a file
+/// this merge does not see, and opening the project looks that link up again.
+fn with_was(id: u64, line: &str) -> String {
+    let (head, mut was) = match line.rsplit_once(",\"was\":[") {
+        Some((head, was)) => (head, was.trim_end_matches(['}', ']']).to_string() + ","),
+        None => (line.strip_suffix("}}").unwrap_or(line), String::new()),
+    };
+    was.push_str(&id.to_string());
+    format!("{head},\"was\":[{was}]}}}}")
+}
+
+/// Objects both sides added under one id: theirs get new ids, and so does what refers to them,
+/// so both are kept.
+fn renumber(o: &[(Key, String)], a: &[(Key, String)], b: Vec<(Key, String)>) -> Vec<(Key, String)> {
+    let id_of = |k: &Key| if let Key::Id(kind, id) = k { ids_of(kind).map(|s| (s, *id)) } else { None };
+    let old: BTreeSet<(u8, u64)> = o.iter().filter_map(|(k, _)| id_of(k)).collect();
+    let new: BTreeMap<(u8, u64), &(Key, String)> = a.iter().filter_map(|l| Some((id_of(&l.0).filter(|i| !old.contains(i))?, l))).collect();
+    let next = [o, a, &b].iter().filter_map(|v| split_next_id(&v.first()?.1).0).max().unwrap_or(0);
+    let last = [o, a, &b].iter().flat_map(|v| v.iter()).filter_map(|(k, _)| if let Key::Id(_, i) = k { Some(*i) } else { None }).max().unwrap_or(0);
+    // A new sheet or board stays clear of the ids in the other files too: the project counts them.
+    let mut fresh = [last + 1, next.max(last + 1)];
+    let mut to: BTreeMap<(u8, u64), u64> = BTreeMap::new();
+    for l in &b {
+        if let Some(i) = id_of(&l.0) && new.get(&i).is_some_and(|x| *x != l) {
+            let free = &mut fresh[usize::from(i.0)];
+            to.insert(i, *free);
+            *free += 1;
+        }
+    }
+    // A channel's part links to a drawn part's id: where both sides have the same link, theirs is
+    // not known, and the part is found by its designator.
+    let sheet = a.first().is_some_and(|(_, l)| l.contains("\"format\":\"ccsch "));
+    let link = |l: &str| l.split_once("\"unique_id\":\"channel:").and_then(|(_, r)| r.split('"').next()).map(str::to_string);
+    let is_part = |k: &Key| matches!(k, Key::Id(kind, _) if kind == "component");
+    let taken: BTreeMap<String, &String> = new.values().filter(|l| is_part(&l.0)).filter_map(|l| Some((link(&l.1)?, &l.1))).collect();
+    b.into_iter().map(|(k, mut line)| {
+        if is_part(&k) && id_of(&k).is_some_and(|i| !old.contains(&i))
+            && let Some(t) = link(&line)
+            && taken.get(&t).is_some_and(|l| **l != line)
+        {
+            line = line.replacen(&format!("\"unique_id\":\"channel:{t}\""), "\"unique_id\":\"\"", 1);
+        }
+        match k {
+            Key::Pad(kind, id, pad) if to.contains_key(&(0, id)) => {
+                let fresh = to[&(0, id)];
+                let line = with_id(&kind, id, fresh, &line);
+                (Key::Pad(kind, fresh, pad), line)
+            }
+            Key::Id(kind, id) => {
+                if kind == "union" && !to.is_empty() {
+                    line = with_members(&line, |m| to.get(&(0, m)).copied());
+                }
+                match ids_of(&kind).and_then(|s| to.get(&(s, id))) {
+                    Some(fresh) => {
+                        let line = with_id(&kind, id, *fresh, &line);
+                        let line = if sheet { with_was(id, &line) } else { line };
+                        (Key::Id(kind, *fresh), line)
+                    }
+                    None => (Key::Id(kind, id), line),
+                }
+            }
+            Key::Header if !to.is_empty() => (Key::Header, with_held(line, |i| to.get(&(0, i)).copied())),
+            k => (k, line),
+        }
+    }).collect()
+}
+
+/// New board parts without the schematic part they say they are. That is an item id on a sheet,
+/// which is merged on its own and may give the id to another part; opening the project finds the
+/// part by its designator instead.
+fn unlink_new_parts(o: &[(Key, String)], side: &mut [(Key, String)]) {
+    let old: BTreeSet<&Key> = o.iter().map(|(k, _)| k).collect();
+    for (_, line) in side.iter_mut().filter(|(k, _)| matches!(k, Key::Id(kind, _) if kind == "component") && !old.contains(k)) {
+        // The last field of a component's line.
+        if let Some(at) = line.rfind(",\"part\":\"").filter(|at| line[at + 9..].trim_end_matches('}').matches('"').count() == 1) {
+            line.replace_range(at.., "}}");
+        }
+    }
+}
+
+/// Variant entries about parts drawn since the base go by name: both sides handed out the ids from
+/// the base's next one, so one can be another part once the sheets are merged.
+fn name_new_variant_parts(o: &[(Key, String)], a: &mut [(Key, String)], b: &mut [(Key, String)]) {
+    let next = |v: &[(Key, String)]| v.first().and_then(|l| split_next_id(&l.1).0);
+    let (Some(from), Some(na), Some(nb)) = (next(o), next(a), next(b)) else { return };
+    let both = from..na.min(nb);
+    for (_, line) in a.iter_mut().chain(b).filter(|(k, _)| matches!(k, Key::Name(kind, _) if kind == "variant")) {
+        let Ok(mut m) = serde_json::from_str::<BTreeMap<String, StoredVariant>>(line) else { continue };
+        let was = m.clone();
+        m.values_mut().for_each(|v| v.by_name(|id| both.contains(&id)));
+        if m != was && let Ok(new) = serde_json::to_string(&m) {
+            *line = new;
+        }
+    }
+}
+
+/// A union's line with new ids for its members; the same line when none of them has one.
+fn with_members(line: &str, to: impl Fn(u64) -> Option<u64>) -> String {
+    let mut v: serde_json::Value = serde_json::from_str(line).unwrap_or_default();
+    let mut any = false;
+    for m in v["union"]["members"].as_array_mut().into_iter().flatten() {
+        if let Some(new) = m.as_u64().and_then(&to) {
+            (*m, any) = (new.into(), true);
+        }
+    }
+    if any { v.to_string() } else { line.to_string() }
+}
+
+/// A sheet's header with new ids for the objects it has from a device sheet's file; the same line
+/// when none of them has one.
+fn with_held(line: String, to: impl Fn(u64) -> Option<u64>) -> String {
+    let mut v: serde_json::Value = serde_json::from_str(&line).unwrap_or_default();
+    let Some(held) = v.get_mut("device_items").and_then(|h| h.as_object_mut()) else { return line };
+    let fresh = |k: &String| to(k.parse().ok()?).map(|n| n.to_string());
+    if !held.keys().any(|k| fresh(k).is_some()) {
+        return line;
+    }
+    *held = std::mem::take(held).into_iter().map(|(k, d)| (fresh(&k).unwrap_or(k), d)).collect();
+    v.to_string()
+}
+
+/// Sheets and boards both sides added at one path are one file: they meet in one line, whatever
+/// ids they were given.
+fn by_path(o: &[(Key, String)], a: &[(Key, String)], b: &mut [(Key, String)]) {
+    let path = |k: &Key, l: &str| match k {
+        Key::Id(kind, _) if ids_of(kind) == Some(1) => serde_json::from_str::<serde_json::Value>(l).ok()?[kind]["path"].as_str().map(|p| (kind.clone(), p.to_string())),
+        _ => None,
+    };
+    let old: BTreeSet<&Key> = o.iter().map(|(k, _)| k).collect();
+    let ours: BTreeMap<_, &Key> = a.iter().filter(|(k, _)| !old.contains(k)).filter_map(|(k, l)| Some((path(k, l)?, k))).collect();
+    for (k, l) in b.iter_mut().filter(|(k, _)| !old.contains(k)) {
+        if let Some(same) = path(k, l).and_then(|p| ours.get(&p)) {
+            *k = (*same).clone();
+        }
+    }
+}
+
 /// Merge `ours` and `theirs`, both changed from `base`.
 pub fn merge(base: &str, ours: &str, theirs: &str) -> Merged {
     merge_prefer(base, ours, theirs, None)
 }
 
 /// [`merge`], settling every conflict with one side when `prefer` is "ours" or "theirs".
+///
+/// A file each side added on its own is not merged, whatever is preferred: it can hold two
+/// different sheets that only share a file name, and mixing them or dropping one loses work.
 pub fn merge_prefer(base: &str, ours: &str, theirs: &str, prefer: Option<&str>) -> Merged {
-    let (o, a, b) = (keyed(base), keyed(ours), keyed(theirs));
-    let map = |v: &[(Key, String)]| v.iter().cloned().collect::<BTreeMap<Key, String>>();
-    let (mo, ma) = (map(&o), map(&a));
-    // Objects both sides added under one Id: theirs gets a fresh Id so both are kept.
-    let mut taken: BTreeSet<u64> = [&o, &a, &b].iter().flat_map(|v| v.iter()).filter_map(|(k, _)| if let Key::Id(_, i) = k { Some(*i) } else { None }).collect();
-    let mut renumbered: BTreeMap<Key, (Key, String)> = BTreeMap::new();
-    for (k, lb) in &b {
-        if let (Key::Id(kind, id), None, Some(la)) = (k, mo.get(k), ma.get(k)) {
-            let prefix = format!("{{\"{kind}\":{{\"id\":{id},");
-            if la != lb && (kind == "item" || kind == "component") && lb.starts_with(&prefix) {
-                let fresh = taken.iter().next_back().copied().unwrap_or(0) + 1;
-                taken.insert(fresh);
-                let line = format!("{{\"{kind}\":{{\"id\":{fresh},{}", &lb[prefix.len()..]);
-                renumbered.insert(k.clone(), (Key::Id(kind.clone(), fresh), line));
+    if ours == theirs {
+        return Merged { text: ours.to_string(), conflicts: vec![] };
+    }
+    if base.trim().is_empty() {
+        return Merged { text: ours.to_string(), conflicts: vec!["both sides added a file of this name with different contents: on one branch rename its file (`git mv`) and the path to it in the .ccprj, commit that, then merge again".into()] };
+    }
+    match nets::share(base, ours, theirs, prefer) {
+        Ok(Some(s)) => {
+            let mut m = merge_lines(&s.base, &s.ours, &s.theirs, prefer, &s.lines);
+            m.conflicts.splice(0..0, s.conflicts.iter().cloned());
+            if m.conflicts.is_empty() {
+                m.text = s.settle(m.text);
             }
+            m
+        }
+        Ok(None) => merge_lines(base, ours, theirs, prefer, ""),
+        // Guessing which net a number means would join the wrong copper.
+        Err(e) => {
+            let end = |t: &str| if t.is_empty() || t.ends_with('\n') { t.to_string() } else { format!("{t}\n") };
+            Merged { text: format!("<<<<<<< ours\n{}=======\n{}>>>>>>> theirs\n", end(ours), end(theirs)), conflicts: vec![format!("the board's nets were changed and the file cannot be read to match them by name ({e})")] }
         }
     }
-    let b: Vec<(Key, String)> = b.into_iter().flat_map(|(k, l)| match renumbered.get(&k) {
-        Some(r) => vec![r.clone()],
-        None => vec![(k, l)],
-    }).collect();
+}
+
+/// Merge line by line; `after_header` goes in as it is after the first line.
+fn merge_lines(base: &str, ours: &str, theirs: &str, prefer: Option<&str>, after_header: &str) -> Merged {
+    let (o, mut a, mut b) = (keyed(base), keyed(ours), keyed(theirs));
+    unlink_new_parts(&o, &mut a);
+    unlink_new_parts(&o, &mut b);
+    name_new_variant_parts(&o, &mut a, &mut b);
+    let map = |v: &[(Key, String)]| v.iter().cloned().collect::<BTreeMap<Key, String>>();
+    let (mo, ma) = (map(&o), map(&a));
+    let mut b = renumber(&o, &a, b);
+    by_path(&o, &a, &mut b);
     let mb = map(&b);
 
     let mut text = String::new();
     let mut conflicts = vec![];
+    let mut after_header = Some(after_header);
     for k in order(&o, &a, &b) {
+        if k != Key::Header {
+            text.push_str(after_header.take().unwrap_or_default());
+        }
         let (lo, la, lb) = (mo.get(&k), ma.get(&k), mb.get(&k));
         let pick = if la == lb {
             la
@@ -171,6 +360,12 @@ pub fn merge_prefer(base: &str, ours: &str, theirs: &str, prefer: Option<&str>) 
             }
             conflict(&k, la, lb, &mut text, &mut conflicts);
             continue;
+        } else if let (Key::Id(kind, id), Some(x), Some(y)) = (&k, la, lb) && kind == "model" {
+            mark(la, lb, &mut text);
+            let name = |l: &str| serde_json::from_str::<serde_json::Value>(l).ok().and_then(|v| v["model"]["name"].as_str().map(str::to_string)).unwrap_or_default();
+            // Boards name a model by id alone: keeping one side's would put it on the other's parts.
+            conflicts.push(format!("the 3D models {} (ours) and {} (theirs) both have id {id}, and keeping one would show it on the other's parts: on one branch change that id to an unused number in the .ccprj and in each \"model\":{id} of its .ccpcb, commit that, then merge again", name(x), name(y)));
+            continue;
         } else if let Some(p) = prefer {
             if p == "theirs" { lb } else { la }
         } else {
@@ -182,6 +377,7 @@ pub fn merge_prefer(base: &str, ours: &str, theirs: &str, prefer: Option<&str>) 
             text.push('\n');
         }
     }
+    text.push_str(after_header.take().unwrap_or_default());
     Merged { text, conflicts }
 }
 
@@ -197,6 +393,11 @@ fn conflict(k: &Key, a: Option<&String>, b: Option<&String>, text: &mut String, 
         Some(d) => format!("{k} ({d}) was {what}"),
         None => format!("{k} was {what}"),
     });
+    mark(a, b, text);
+}
+
+/// Both sides' lines between conflict markers.
+fn mark(a: Option<&String>, b: Option<&String>, text: &mut String) {
     text.push_str("<<<<<<< ours\n");
     if let Some(a) = a {
         text.push_str(a);

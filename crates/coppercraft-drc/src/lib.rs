@@ -8,9 +8,11 @@ mod connect;
 mod fab;
 mod geom;
 mod hispeed;
+mod material;
 mod mfg;
 pub mod names;
 mod rats;
+mod scopes;
 mod parallel;
 mod placement;
 mod routing;
@@ -24,6 +26,7 @@ pub use hispeed::{LengthGroup, Pair, diff_pairs, length_groups, within_pair};
 pub use routing::acute_angles;
 pub use rats::{Rat, ratsnest};
 pub use select::query;
+pub use world::Info;
 
 use coppercraft_geom::{Coord, Point, Polygon, Rect, mm, pt, to_mm};
 use coppercraft_model::Id;
@@ -212,56 +215,6 @@ fn label(r: &Rule, value: &str) -> String {
     if value.is_empty() { format!("{} ({})", r.kind(), r.name()) } else { format!("{} ({}) {value}", r.kind(), r.name()) }
 }
 
-/// What a scope expression sees of one board primitive.
-#[derive(Debug, Clone)]
-pub struct Info {
-    kind: ObjectKind,
-    net: Option<String>,
-    classes: Vec<String>,
-    component: Option<String>,
-    footprint: Option<String>,
-    layer: Option<String>,
-    polygon: Option<String>,
-    name: Option<String>,
-    hole: Option<Coord>,
-}
-
-impl ObjectInfo for Info {
-    fn kind(&self) -> ObjectKind {
-        self.kind
-    }
-    fn net(&self) -> Option<&str> {
-        self.net.as_deref()
-    }
-    fn net_classes(&self) -> &[String] {
-        &self.classes
-    }
-    fn component(&self) -> Option<&str> {
-        self.component.as_deref()
-    }
-    fn footprint(&self) -> Option<&str> {
-        self.footprint.as_deref()
-    }
-    fn layer(&self) -> Option<&str> {
-        self.layer.as_deref()
-    }
-    fn polygon(&self) -> Option<&str> {
-        self.polygon.as_deref()
-    }
-    fn name(&self) -> Option<&str> {
-        self.name.as_deref()
-    }
-    fn has_hole(&self) -> bool {
-        self.hole.is_some()
-    }
-    fn number(&self, property: &str) -> Option<f64> {
-        match property.to_ascii_lowercase().as_str() {
-            "holediameter" | "holesize" => self.hole.map(|h| h as f64),
-            _ => None,
-        }
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Kind {
@@ -325,7 +278,8 @@ pub enum Kind {
     /// A component's courtyard outside or overhanging the board outline. A warning: Altium has
     /// no such rule, and edge connectors often overhang on purpose.
     ComponentOffBoard,
-    /// A rule whose scope names a component class: boards keep none, so it checks no part. A warning.
+    /// A rule whose scope names a component class the board does not have, so it checks no part. A warning.
+    /// Also a rule whose scope uses a function or property that cannot be evaluated.
     UncheckedScope,
 }
 
@@ -410,6 +364,9 @@ struct Ctx<'a> {
     pad_frames: HashMap<usize, (Point, f64)>,
     /// Owners of pads whose hole is not plated: their layers are not joined.
     unplated: HashSet<usize>,
+    /// Owners that are copper of a net tie part, with that part: inside one net tie, copper of
+    /// different nets may touch.
+    ties: HashMap<usize, Id>,
     removed: Removed<'a>,
 }
 
@@ -427,6 +384,7 @@ pub fn check(board: &Board) -> Vec<Violation> {
 /// Run every check with exactly `rules` (no fallbacks).
 pub fn check_rules(board: &Board, rules: &[Rule]) -> Vec<Violation> {
     let mut cx = Ctx::flatten(board, rules);
+    cx.unsupported_scopes();
     cx.pairs(board);
     cx.edges(board);
     cx.fab(board);
@@ -439,22 +397,6 @@ pub fn check_rules(board: &Board, rules: &[Rule]) -> Vec<Violation> {
     cx.hispeed(board);
     names::rewrite(board, &mut cx.out);
     cx.out
-}
-
-/// The board outline and cutouts as straight segments.
-fn edge_segs(board: &Board) -> Vec<(Point, Point)> {
-    let mut segs: Vec<(Point, Point)> = vec![];
-    for e in board.outline.iter().chain(board.cutouts.iter().flatten()) {
-        match e {
-            Edge::Line { a, b } => segs.push((*a, *b)),
-            Edge::Arc { arc } => segs.extend(arc.flatten(2000).windows(2).map(|w| (w[0], w[1]))),
-        }
-    }
-    // Board cutout regions, placed in the editor or held by a footprint, are edges too.
-    for o in shapes::cutouts(board) {
-        segs.extend((0..o.len()).map(|k| (o[k], o[(k + 1) % o.len()])));
-    }
-    segs
 }
 
 /// A pad's shape, drawn from inside: see [`Corners`].
@@ -492,7 +434,7 @@ impl<'a> Ctx<'a> {
 
     /// A board with nothing on it yet.
     fn new(board: &'a Board, rules: &'a [Rule]) -> Ctx<'a> {
-        Ctx { board, rules, profile_widths: HashMap::new(), infos: vec![], copper: Copper::of(board), objs: vec![], out: vec![], owners: 0, pad_frames: HashMap::new(), unplated: HashSet::new(), removed: Removed::of(board) }
+        Ctx { board, rules, profile_widths: HashMap::new(), infos: vec![], copper: Copper::of(board), objs: vec![], out: vec![], owners: 0, pad_frames: HashMap::new(), unplated: HashSet::new(), ties: HashMap::new(), removed: Removed::of(board) }
     }
 
     /// Every copper primitive of the board, checking sizes against `rules` on the way.
@@ -515,21 +457,7 @@ impl<'a> Ctx<'a> {
 
     /// Altium's name for a layer as seen from the world (after a bottom-side flip).
     fn layer_name(&self, l: Layer, mirror: bool) -> Option<String> {
-        match l {
-            Layer::MultiLayer => Some("MultiLayer".into()),
-            Layer::Copper(_) => {
-                let p = *self.copper.targets(l, mirror).first()?;
-                Some(if p == 0 {
-                    "Top Layer".into()
-                } else if p + 1 == self.copper.count() {
-                    "Bottom Layer".into()
-                } else {
-                    format!("Mid-Layer {p}")
-                })
-            }
-            Layer::Plane(i) => Some(format!("Internal Plane {i}")),
-            _ => None,
-        }
+        self.copper.name(l, mirror)
     }
 
     fn info(&self, item: &Item, xf: Place, comp: Option<&Component>) -> Info {
@@ -550,6 +478,7 @@ impl<'a> Ctx<'a> {
             kind,
             net,
             classes,
+            part_classes: comp.map_or_else(Vec::new, |c| self.board.component_classes_of(&c.designator)),
             component: comp.map(|c| c.designator.clone()),
             footprint: comp.map(|c| c.footprint.name.clone()),
             layer: layer.and_then(|l| self.layer_name(l, xf.mirror())),
@@ -564,6 +493,9 @@ impl<'a> Ctx<'a> {
         self.owners += 1;
         let info = self.info(item, xf, comp);
         self.infos.push(info);
+        if let Some(c) = comp.filter(|c| c.is_net_tie()) {
+            self.ties.insert(owner, c.id);
+        }
         let designator = comp.map(|c| c.designator.as_str());
         let key = match (&item.kind, designator) {
             (pcb::Kind::Pad(p), Some(d)) => ItemRef::Pad { designator: d.to_string(), pad: p.name.clone() },
@@ -830,6 +762,10 @@ impl<'a> Ctx<'a> {
                     if !same && (oi.owner == oj.owner || (oi.net.is_none() && oj.net.is_none())) || same && uf.find(i) == uf.find(j) {
                         continue;
                     }
+                    // A net tie joins its nets on purpose.
+                    if !same && self.ties.get(&oi.owner).is_some_and(|t| self.ties.get(&oj.owner) == Some(t)) {
+                        continue;
+                    }
                     // Nothing at `margin` or beyond can short or break a clearance.
                     let Some((d, at)) = distance_within(&oi.geo, &oj.geo, (margin as f64).max(TOUCH) + 1.0) else { continue };
                     if same {
@@ -920,13 +856,15 @@ impl<'a> Ctx<'a> {
         }
     }
 
-    /// Copper too close to the board edge or a cutout.
+    /// Copper too close to the board edge or a cutout, or off the board altogether.
     fn edges(&mut self, board: &Board) {
-        let segs = edge_segs(board);
+        let material = material::Material::of(board);
+        let segs = material.edges();
         if segs.is_empty() {
             return;
         }
         let edge: Vec<Geo> = segs.iter().map(|(a, b)| Geo::capsule(*a, *b, 0)).collect();
+        let off = material.off();
         let mut seen: HashSet<ItemRef> = HashSet::new();
         let mut found = vec![];
         for o in &self.objs {
@@ -949,6 +887,11 @@ impl<'a> Ctx<'a> {
             if let Some((d, at)) = best {
                 seen.insert(o.key.clone());
                 let message = format!("{}: {} is {:.3} mm from the board edge", label(rule, &mm_str(limit)), o.key, to_mm(d.max(0.0).round() as Coord));
+                found.push(Violation { kind: Kind::EdgeClearance, message, at, items: vec![o.key.clone()] });
+            } else if let Some(&(at, _)) = o.geo.segs.first().filter(|(p, _)| off(*p)) {
+                // Clear of every edge, so wholly on one side of them: one point tells which.
+                seen.insert(o.key.clone());
+                let message = format!("{}: {} is off the board (outside the outline or inside a cutout); move it onto the board or delete it", label(rule, &mm_str(limit)), o.key);
                 found.push(Violation { kind: Kind::EdgeClearance, message, at, items: vec![o.key.clone()] });
             }
         }

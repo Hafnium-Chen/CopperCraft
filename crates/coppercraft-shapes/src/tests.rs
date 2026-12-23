@@ -6,7 +6,7 @@ use coppercraft_model::pcb::*;
 const FOUR: [Layer; 4] = [Layer::Copper(0), Layer::Copper(1), Layer::Copper(2), Layer::Copper(3)];
 
 fn pad(name: &str, layer: Layer, size: Point, hole: Option<Hole>) -> Pad {
-    Pad { name: name.into(), at: pt(1_000_000, 2_000_000), angle: 30.0, layer, shape: PadShape::Rect, size, bottom: None, expansion: Default::default(), hole, net: None }
+    Pad { name: name.into(), at: pt(1_000_000, 2_000_000), angle: 30.0, layer, shape: PadShape::Rect, size, bottom: None, mid: None, expansion: Default::default(), hole, net: None }
 }
 
 fn item(id: u64, kind: Kind) -> Item {
@@ -64,6 +64,21 @@ fn a_bottom_side_part_flips_its_layers() {
     assert_eq!(here, [3]);
     assert_eq!(copper.targets(Layer::Copper(1), true), [2]);
     assert_eq!(copper.targets(Layer::TopOverlay, false), [0usize; 0]);
+}
+
+#[test]
+fn inner_layers_take_the_pads_middle_size() {
+    let copper = Copper(FOUR.to_vec());
+    let mut p = pad("1", Layer::MultiLayer, pt(900_000, 500_000), None);
+    p.mid = Some((PadShape::Round, pt(600_000, 600_000)));
+    let sizes = |p: &Pad, place| copper.pad(p, place).map(|o| (o.at, o.shape, o.size.x)).collect::<Vec<_>>();
+    // No bottom of its own: the bottom side is the top's shape, the two inner layers the middle's.
+    assert_eq!(sizes(&p, Place(None)), [(0, PadShape::Rect, 900_000), (1, PadShape::Round, 600_000), (2, PadShape::Round, 600_000), (3, PadShape::Rect, 900_000)]);
+    p.bottom = Some((PadShape::Octagon, pt(700_000, 700_000)));
+    assert_eq!(sizes(&p, Place::of(&bottom_part(vec![]))), [(3, PadShape::Rect, 900_000), (2, PadShape::Round, 600_000), (1, PadShape::Round, 600_000), (0, PadShape::Octagon, 700_000)]);
+    // On a two layer board there is no inner layer to use it.
+    let two = Copper(FOUR[..2].to_vec());
+    assert!(two.pad(&p, Place(None)).all(|o| o.shape != PadShape::Round));
 }
 
 #[test]
