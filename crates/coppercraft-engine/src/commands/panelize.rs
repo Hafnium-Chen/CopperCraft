@@ -1083,4 +1083,28 @@ mod tests {
         assert!(t.contains("C,1.840000") && !s.project.boards[pi].items.iter().any(|i| matches!(&i.kind, Kind::Pad(p) if p.size.x == 1_500_000)), "{t}");
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    /// A rule for some of the board's pads names its parts and nets, which the copies rename.
+    #[test]
+    fn a_boards_scoped_mask_and_paste_rules_reach_its_panel() {
+        let mut s = rect_board();
+        for (x, net) in [("10mm", "A"), ("20mm", "B")] {
+            s.run("pcb.place.pad", json!({"board": 0, "at": [x, "10mm"], "size": ["1.5mm", "1.5mm"], "layer": "top", "shape": "round", "net": net})).unwrap();
+        }
+        for (name, kind, v) in [("AMask", "SolderMaskExpansion", "0.17mm"), ("APaste", "PasteMaskExpansion", "-0.1mm")] {
+            s.run("rules.set", json!({"name": name, "kind": kind, "scope1": "InNet('A')", "values": {"EXPANSION": v}})).unwrap();
+        }
+        let pi = s.run("pcb.panel.new", json!({"board": 0, "cols": 2})).unwrap()["board"].as_u64().unwrap() as usize;
+        let dir = std::env::temp_dir().join(format!("coppercraft-panel-scopedmask-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let g = s.run("export.gerbers", json!({"board": pi, "dir": dir})).unwrap();
+        let read = |what: &str| {
+            let f = g["files"].as_array().unwrap().iter().map(|f| f.as_str().unwrap()).find(|f| f.contains(what)).unwrap();
+            std::fs::read_to_string(dir.join(f)).unwrap()
+        };
+        let (mask, paste) = (read("F_Mask"), read("F_Paste"));
+        assert!(mask.contains("C,1.840000"), "A's pads: {mask}");
+        assert!(paste.contains("C,1.300000") && paste.contains("C,1.500000"), "A's pads, and B's: {paste}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

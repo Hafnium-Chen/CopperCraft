@@ -361,6 +361,17 @@ A project imported by an older version keeps the pin's own name: import it again
     design.check lists the rest under the non-blocking `courtyards_on_board`). pcb.drc does not report acute corners;
     design.check warns (`acute_angles`, not blocking) where two tracks of one net meet at less than 90 degrees, an acid
     trap a fab may over-etch: reroute the corner as two 45-degree bends.
+    `edge_clearance` (BoardOutlineClearance) is copper too near the board edge or a cutout, and also copper that is
+    off the board altogether, wholly outside the outline or inside a cutout (`... is off the board`): move it onto the
+    board or delete it. An outline or cutout with a gap in it has no inside, so nothing is judged against it.
+    `unchecked_scope` is also given for an enabled rule whose scope uses something CopperCraft cannot evaluate (an
+    Altium function or property it does not have such as `IsBGA`, `InPadClass` or `InRoom`, or a scope that does not
+    parse): that part counts as false, so the rule may match nothing, or with `not` everything. Rewrite the scope with
+    nets, net classes, parts, layers or object kinds (`rules.set {"name": "...", "scope1": "InNet('GND')"}`).
+    SolderMaskExpansion and PasteMaskExpansion rules are applied pad by pad, in `export.gerbers` and in `mask_sliver`:
+    a pad's own expansion first, else the best priority rule whose scope matches the pad
+    (`rules.set {"name": "U1Mask", "kind": "SolderMaskExpansion", "scope1": "InComponent('U1')", "values": {"EXPANSION": "0.02mm"}}`),
+    else the export's default (mask 0.05 mm, paste 0).
     `export.gerbers` also clears silk off exposed copper the way a fab would and lists each spot in `warnings`. Look at `screenshot {"doc": "board:0"}` and
     `screenshot {"doc": "sheet:0"}`. `screenshot {"doc": "board:0", "view3d": "iso"}` draws the board in 3D (mask, finish,
     silk and a body per component sized by package; `"top"`, `"front"`, `"30,45"` for yaw and pitch in degrees, and
@@ -533,6 +544,10 @@ A project imported by an older version keeps the pin's own name: import it again
     get new ids). Two different sheets added under one file name conflict: rename one file (`git mv`) and its path in
     the .ccprj, commit, merge again. The first save or `vcs.commit` sets this up in an existing repository as well, with a
     `.gitattributes` in the project's folder; commit that file so clones use it too.
+    Opening the merged project links each board part to its schematic part again where ids clashed. If both branches
+    gave a new part the same designator, a board part of that name is linked to neither: `design.check` names them;
+    rename one, then update the PCB. Two different 3D models added under one id always conflict (`prefer` does not
+    settle it): the message says which id to change.
     After a merge run `pcb.update_from_schematic`, `design.check` and `pcb.drc`: each side was only checked on its own.
     Sharing with a team (needs the `git` program; it uses your SSH agent or git credential helper and never
     prompts): `vcs.remote.set {"url": "git@server:team/board.git"}` once (no url shows it, "" removes it), then
