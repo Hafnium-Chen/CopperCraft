@@ -72,6 +72,8 @@ pub enum Sel {
 
 mod document_changes;
 pub use document_changes::DocumentChanges;
+mod script_checks;
+pub use script_checks::{check_fails, check_line, script_checks, script_reply};
 pub use turn::{Step, Turn};
 
 // Each entry owns a project snapshot until document-level undo is available.

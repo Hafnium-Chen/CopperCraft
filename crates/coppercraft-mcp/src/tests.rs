@@ -75,6 +75,27 @@ fn errors_are_results_that_say_what_to_do() {
     assert_eq!(r["isError"], true);
 }
 
+/// A script runs on past a check step that finds problems, so the reply lists what each found.
+#[test]
+fn a_script_reply_lists_what_its_check_steps_found() {
+    let mut s = server(None, false).unwrap();
+    let steps = json!([
+        {"command": "pcb.board.add", "params": {"name": "B"}},
+        {"command": "pcb.outline.rect", "params": {"board": 0, "a": [0, 0], "b": ["30mm", "20mm"]}},
+        {"command": "pcb.drc", "params": {"board": 0}},
+        {"command": "pcb.place.line", "params": {"board": 0, "layer": 0, "net": "A", "points": [["5mm", "5mm"], ["15mm", "5mm"]], "width": "0.2mm"}},
+        {"command": "pcb.place.line", "params": {"board": 0, "layer": 0, "net": "B", "points": [["10mm", "2mm"], ["10mm", "8mm"]], "width": "0.2mm"}},
+        {"command": "pcb.drc", "params": {"board": 0}},
+    ]);
+    let r = rpc(&mut s, 1, "tools/call", json!({"name": "run_script", "arguments": {"steps": steps}}));
+    assert_ne!(r["isError"], true, "{r}");
+    let reply: Value = serde_json::from_str(text(&r).as_str().unwrap()).unwrap();
+    let checks = reply["checks"].as_array().unwrap();
+    assert_eq!(checks.len(), 1, "{checks:?}");
+    assert_eq!((&checks[0]["step"], &checks[0]["command"]), (&json!(6), &json!("pcb.drc")), "{checks:?}");
+    assert!(checks[0]["errors"].as_u64().unwrap() > 0, "{checks:?}");
+}
+
 /// A panel that cannot be drawn with its boards says why, instead of a picture without them.
 #[test]
 fn a_screenshot_of_a_panel_with_the_wrong_layers_says_so() {

@@ -24,6 +24,7 @@ mod drc_report;
 mod edit_builtin_footprint;
 mod erc_options;
 mod example_sheets;
+mod examples_ready;
 mod footprint_bottom;
 mod footprint_cutout;
 mod footprints;
