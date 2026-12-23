@@ -7,6 +7,7 @@ mod dimprops;
 pub(super) use board::layer_looks;
 mod files;
 mod impedance;
+mod libfilter;
 mod library;
 mod navigator;
 mod netprops;
@@ -151,6 +152,8 @@ pub struct State {
     /// The Components panel filters, and the MPNs two parts share (with the library size it was made for).
     lib_filter: coppercraft_parts::Filter,
     lib_dups: Option<(usize, std::collections::HashSet<String>)>,
+    /// The parameter names the library's parts have, for the parameter filter (with that size too).
+    lib_params: Option<(usize, Vec<String>)>,
     /// Components panel: list parts under Source / Kind folders; `lib_closed` holds the folded ones.
     lib_tree: bool,
     lib_closed: std::collections::HashSet<String>,
@@ -417,7 +420,11 @@ impl Shell {
 /// clicking away); while not being edited it always shows the model's value.
 fn cell(ui: &mut Ui, cells: &mut HashMap<String, String>, key: String, now: &str, width: f32) -> Option<String> {
     let buf = cells.entry(key.clone()).or_insert_with(|| now.to_string());
-    let r = ui.add_sized([width, ui.spacing().interact_size.y], egui::TextEdit::singleline(buf));
+    let long = now.chars().count() as f32 * 6.0 > width;
+    let mut r = ui.add_sized([width, ui.spacing().interact_size.y], egui::TextEdit::singleline(buf));
+    if long {
+        r = r.on_hover_text(now);
+    }
     if r.lost_focus() {
         let out = (buf.as_str() != now).then(|| buf.clone());
         cells.remove(&key);

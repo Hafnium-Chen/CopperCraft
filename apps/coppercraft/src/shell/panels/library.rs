@@ -2,6 +2,7 @@
 //! a sheet or double-click it to place, and the value a passive is placed with.
 
 use super::super::{Shell, tools::Tool};
+use super::libfilter::{folders, repeats_mpn};
 use crate::view;
 use coppercraft_model::geom::{Placement, Point, Rect as GRect};
 use coppercraft_model::{pcb, sch};
@@ -39,9 +40,13 @@ pub(super) fn symbol_extent(s: &sch::Symbol) -> GRect {
         r.add(pin.hot());
     }
     for sh in &s.shapes {
-        if let sch::Shape::Rect { a, b, .. } | sch::Shape::Line { a, b, .. } | sch::Shape::RoundRect { a, b, .. } = sh {
-            r.add(*a);
-            r.add(*b);
+        match sh {
+            sch::Shape::Rect { a, b, .. } | sch::Shape::Line { a, b, .. } | sch::Shape::RoundRect { a, b, .. } => r = r.union(GRect::new(*a, *b)),
+            sch::Shape::Polyline { points, .. } | sch::Shape::Polygon { points, .. } | sch::Shape::Bezier { points, .. } => r = r.union(points.iter().copied().collect()),
+            sch::Shape::Arc { arc, .. } => r = r.union(arc.bbox()),
+            sch::Shape::Ellipse { centre, radius, .. } => r = r.union(GRect::new(*centre - *radius, *centre + *radius)),
+            // The preview leaves the designator and value texts out.
+            sch::Shape::Text(_) => {}
         }
     }
     r.inflate(1_270_000)
@@ -56,6 +61,9 @@ pub(super) fn footprint_extent(f: &pcb::Footprint) -> GRect {
                 r.add(*a);
                 r.add(*b);
             }
+            pcb::Kind::Arc { arc, .. } => r = r.union(arc.bbox()),
+            pcb::Kind::Fill { a, b, angle, .. } => r = r.union(coppercraft_model::outline::fill_ring(*a, *b, *angle).into_iter().collect()),
+            pcb::Kind::Region { polygon, .. } => r = r.union(polygon.outline.iter().copied().collect()),
             _ => {}
         }
     }
@@ -136,12 +144,12 @@ impl Shell {
         let scope = self.pn.lib_scope.clone();
         let in_scope: Vec<usize> = hits.iter().copied().filter(|&i| scope.is_empty() || self.session.part_source(&lib.parts[i].id) == scope).collect();
         let total = in_scope.len();
-        let mut found: Vec<coppercraft_parts::Part> = in_scope.iter().take(SHOWN).map(|&i| lib.parts[i].clone()).collect();
-        let folder = |s: &coppercraft_engine::Session, p: &coppercraft_parts::Part| format!("{} / {}", s.part_source(&p.id), p.category());
-        if self.pn.lib_tree {
-            let sess = &self.session;
-            found.sort_by_cached_key(|p| folder(sess, p));
-        }
+        let found: Vec<coppercraft_parts::Part> = in_scope.iter().take(SHOWN).map(|&i| lib.parts[i].clone()).collect();
+        // One unnamed folder holds the lot when the list is not in folders.
+        let tree = self.pn.lib_tree;
+        let first = found.first().map(|p| p.id.clone());
+        let listed: std::collections::HashSet<String> = found.iter().map(|p| p.id.clone()).collect();
+        let found = folders(found, |p| if tree { format!("{} / {}", self.session.part_source(&p.id), p.category()) } else { String::new() });
         let more = if total > SHOWN { format!(" Showing the first {SHOWN}; type more to narrow.") } else { String::new() };
         let mut sources: Vec<String> = vec!["Built-in".into(), "Project".into()];
         sources.extend(self.session.pinned.values().map(|(l, _)| l.clone()));
@@ -157,74 +165,70 @@ impl Shell {
             });
         });
         ui.weak(format!("{total} of {} parts.{more} Double-click or drag onto the sheet to place.", lib.parts.len()));
-        if self.pn.lib_pick.as_ref().is_none_or(|id| !found.iter().any(|p| &p.id == id)) {
-            self.pn.lib_pick = found.first().map(|p| p.id.clone());
+        if self.pn.lib_pick.as_ref().is_none_or(|id| !listed.contains(id)) {
+            self.pn.lib_pick = first;
         }
         let (mut place, mut dragging, mut edit_fp, mut similar) = (None, None, None, None);
         let list_h = (ui.available_height() - 330.0).max(220.0);
         egui::ScrollArea::vertical().id_salt("lib_list").max_height(list_h).auto_shrink([false, true]).show(ui, |ui| {
-            let mut group = String::new();
-            for part in &found {
-                if self.pn.lib_tree {
-                    let f = folder(&self.session, part);
-                    if f != group {
-                        let n = found.iter().filter(|q| folder(&self.session, q) == f).count();
-                        let shut = self.pn.lib_closed.contains(&f);
-                        if ui.selectable_label(false, RichText::new(format!("{} {f} ({n})", if shut { "\u{25b6}" } else { "\u{25bc}" })).strong()).clicked() && !self.pn.lib_closed.remove(&f) {
-                            self.pn.lib_closed.insert(f.clone());
-                        }
-                        group = f;
+            for (folder, parts) in &found {
+                if tree {
+                    let shut = self.pn.lib_closed.contains(folder);
+                    if ui.selectable_label(false, RichText::new(format!("{} {folder} ({})", if shut { "\u{25b6}" } else { "\u{25bc}" }, parts.len())).strong()).clicked() && !self.pn.lib_closed.remove(folder) {
+                        self.pn.lib_closed.insert(folder.clone());
                     }
-                    if self.pn.lib_closed.contains(&group) {
+                    if self.pn.lib_closed.contains(folder) {
                         continue;
                     }
                 }
-                let (badge, colour, why) = trust(part);
-                let on = self.pn.lib_pick.as_deref() == Some(part.id.as_str()) || placing.as_deref() == Some(part.id.as_str());
-                let r = ui
-                    .horizontal(|ui| {
-                        let r = ui.selectable_label(on, RichText::new(&part.id).strong());
-                        let (dot, resp) = ui.allocate_exact_size(vec2(10.0, 10.0), Sense::hover());
-                        ui.painter().circle_filled(dot.center(), 4.0, colour);
-                        resp.on_hover_text(format!("{badge}: {why}"));
-                        if ui.add(egui::Label::new(RichText::new(&part.footprint.name).weak()).sense(Sense::click())).on_hover_text("Double-click to edit this footprint").double_clicked() {
-                            edit_fp = Some(part.id.clone());
+                for part in parts {
+                    let (badge, colour, why) = trust(part);
+                    let on = self.pn.lib_pick.as_deref() == Some(part.id.as_str()) || placing.as_deref() == Some(part.id.as_str());
+                    let r = ui
+                        .horizontal(|ui| {
+                            let r = ui.selectable_label(on, RichText::new(&part.id).strong());
+                            let (dot, resp) = ui.allocate_exact_size(vec2(10.0, 10.0), Sense::hover());
+                            ui.painter().circle_filled(dot.center(), 4.0, colour);
+                            resp.on_hover_text(format!("{badge}: {why}"));
+                            if ui.add(egui::Label::new(RichText::new(&part.footprint.name).weak()).sense(Sense::click())).on_hover_text("Double-click to edit this footprint").double_clicked() {
+                                edit_fp = Some(part.id.clone());
+                            }
+                            if self.pn.lib_dups.as_ref().is_some_and(|d| repeats_mpn(part, &d.1)) {
+                                ui.label(RichText::new("dup MPN").small().color(Color32::from_rgb(0xe0, 0x90, 0x30))).on_hover_text("Another part with a different id has this MPN");
+                            }
+                            let src = self.session.part_source(&part.id);
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                ui.label(RichText::new(src).small().weak());
+                            });
+                            r
+                        })
+                        .inner
+                        .on_hover_text(&part.description);
+                    ui.add(egui::Label::new(RichText::new(&part.description).small().weak()).truncate());
+                    let r = r.interact(Sense::click_and_drag());
+                    r.context_menu(|ui| {
+                        if ui.button("Place").clicked() {
+                            place = Some(part.id.clone());
+                            ui.close();
                         }
-                        if !part.mpn.trim().is_empty() && self.pn.lib_dups.as_ref().is_some_and(|d| d.1.contains(&part.mpn.trim().to_lowercase())) {
-                            ui.label(RichText::new("dup MPN").small().color(Color32::from_rgb(0xe0, 0x90, 0x30))).on_hover_text("Another part with a different id has this MPN");
+                        if ui.button("Find Similar").on_hover_text("List the parts of the same kind in the same package").clicked() {
+                            similar = Some(part.id.clone());
+                            ui.close();
                         }
-                        let src = self.session.part_source(&part.id);
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.label(RichText::new(src).small().weak());
-                        });
-                        r
-                    })
-                    .inner
-                    .on_hover_text(&part.description);
-                ui.add(egui::Label::new(RichText::new(&part.description).small().weak()).truncate());
-                let r = r.interact(Sense::click_and_drag());
-                r.context_menu(|ui| {
-                    if ui.button("Place").clicked() {
+                    });
+                    if r.clicked() || r.secondary_clicked() {
+                        self.pn.lib_pick = Some(part.id.clone());
+                    }
+                    if r.double_clicked() {
                         place = Some(part.id.clone());
-                        ui.close();
                     }
-                    if ui.button("Find Similar").on_hover_text("List the parts of the same kind in the same package").clicked() {
-                        similar = Some(part.id.clone());
-                        ui.close();
+                    if r.drag_started() {
+                        egui::DragAndDrop::set_payload(ui.ctx(), PartDrag(part.id.clone()));
+                        place = Some(part.id.clone());
                     }
-                });
-                if r.clicked() || r.secondary_clicked() {
-                    self.pn.lib_pick = Some(part.id.clone());
-                }
-                if r.double_clicked() {
-                    place = Some(part.id.clone());
-                }
-                if r.drag_started() {
-                    egui::DragAndDrop::set_payload(ui.ctx(), PartDrag(part.id.clone()));
-                    place = Some(part.id.clone());
-                }
-                if r.dragged() {
-                    dragging = Some(part.id.clone());
+                    if r.dragged() {
+                        dragging = Some(part.id.clone());
+                    }
                 }
             }
         });
@@ -261,43 +265,6 @@ impl Shell {
         self.pn.lib_scope.clear();
         self.opts.search.clear();
         self.pn.lib_pick = Some(id.to_string());
-    }
-
-    /// Category, package, trust and MPN filters under the search box.
-    fn pn_filters(&mut self, ui: &mut Ui) {
-        use coppercraft_parts::Trust;
-        const CATS: [&str; 11] = ["Resistor", "Capacitor", "Inductor", "Ferrite", "Diode", "Transistor", "IC", "Crystal", "Connector", "Switch", "Fuse"];
-        let f = &mut self.pn.lib_filter;
-        ui.horizontal_wrapped(|ui| {
-            let cat = if f.category.is_empty() { "Any kind".to_string() } else { f.category.clone() };
-            egui::ComboBox::from_id_salt("lib-filter-cat").selected_text(cat).show_ui(ui, |ui| {
-                ui.selectable_value(&mut f.category, String::new(), "Any kind");
-                for c in CATS {
-                    ui.selectable_value(&mut f.category, c.to_string(), c);
-                }
-            });
-            ui.add(egui::TextEdit::singleline(&mut f.package).hint_text("Package").desired_width(70.0)).on_hover_text("A word of the footprint name: 0603, SOIC, QFN");
-            let t = match f.trust {
-                None => "Any status",
-                Some(Trust::Verified) => "Verified",
-                Some(Trust::ReferenceChecked) => "Reference-checked",
-                Some(Trust::Unverified) => "Unverified",
-            };
-            egui::ComboBox::from_id_salt("lib-filter-trust").selected_text(t).show_ui(ui, |ui| {
-                ui.selectable_value(&mut f.trust, None, "Any status");
-                ui.selectable_value(&mut f.trust, Some(Trust::Verified), "Verified");
-                ui.selectable_value(&mut f.trust, Some(Trust::ReferenceChecked), "Reference-checked");
-                ui.selectable_value(&mut f.trust, Some(Trust::Unverified), "Unverified");
-            });
-            let mut m = f.has_mpn == Some(true);
-            if ui.checkbox(&mut m, "Has MPN").changed() {
-                f.has_mpn = m.then_some(true);
-            }
-            ui.checkbox(&mut self.pn.lib_tree, "Folders").on_hover_text("Group the list into Source / Kind folders");
-            if !f.is_empty() && ui.small_button("Clear").clicked() {
-                *f = Default::default();
-            }
-        });
     }
 
     /// The Libraries section: pinned git libraries, with Add, Update (shows the change first, then Apply) and Remove.
@@ -586,6 +553,22 @@ mod tests {
         assert!(passive(&r.prefix));
         assert_eq!(trust(r).0, if r.verified.is_some() { "Verified" } else if r.checked_against.is_empty() { "Unverified" } else { "Reference-checked" });
         assert!(symbol_extent(&r.symbol).width() > 0 && footprint_extent(&r.footprint).width() > 1_000_000);
+    }
+
+    #[test]
+    fn a_preview_fits_round_and_curved_shapes_not_only_boxes() {
+        use coppercraft_model::geom::{Arc, pt};
+        let has = |shape: sch::Shape, x: i64| {
+            let e = symbol_extent(&sch::Symbol { shapes: vec![shape], ..Default::default() });
+            assert!(e.max.x >= x, "{} does not reach {x}", e.max.x);
+        };
+        const X: i64 = 9_000_000;
+        has(sch::Shape::Ellipse { centre: pt(0, 0), radius: pt(X, X), width: 0, filled: false }, X);
+        has(sch::Shape::Arc { arc: Arc::from_angles(pt(0, 0), X, 0.0, 360.0), width: 0 }, X);
+        has(sch::Shape::Polygon { points: vec![pt(0, 0), pt(X, 0), pt(0, X)], width: 0, filled: true }, X);
+        let region = pcb::Kind::Arc { layer: pcb::Layer::TopOverlay, arc: Arc::from_angles(pt(0, 0), X, 0.0, 360.0), width: 0 };
+        let f = pcb::Footprint { items: vec![pcb::Item { id: coppercraft_model::Id(1), origin: None, net: None, kind: region }], ..Default::default() };
+        assert!(footprint_extent(&f).max.x >= X);
     }
 
     #[test]

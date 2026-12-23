@@ -951,8 +951,7 @@ fn component(p: &egui::Painter, xf: &Xf, c: &sch::Component, labels: (sch::Label
         let (a, b) = (f(pin.at), f(pin.hot()));
         p.line_segment([xf.p(a), xf.p(b)], xf.stroke(look::LINE_W, 1.0, rgb(PIN)));
         if !pin.hide_number && SHOW_PIN_NUMBERS.load(std::sync::atomic::Ordering::Relaxed) {
-            let n = look::pin_number(a, b);
-            text_in(p, xf, &pins.face, n.at, &pin.number, if pin.number_size > 0 { pin.number_size } else { pins.height(look::PIN_NUMBER_H) }, align(n.anchor), n.angle, rgb(PIN));
+            pin_number(p, xf, pin, a, b, pins);
         }
         if SHOW_PIN_NAMES.load(std::sync::atomic::Ordering::Relaxed) {
             pin_name(p, xf, &c.symbol, pin, &c.placement, pins);
@@ -2173,6 +2172,12 @@ pub fn inside(pts: &[Point], q: Point) -> bool {
         }
     }
     odd
+}
+
+/// A pin's number beside its line from `a` (body end) to `b`, as a sheet and the symbol editor show it.
+pub fn pin_number(p: &egui::Painter, xf: &Xf, pin: &sch::Pin, a: Point, b: Point, font: &sch::Font) {
+    let n = look::pin_number(a, b);
+    text_in(p, xf, &font.face, n.at, &pin.number, if pin.number_size > 0 { pin.number_size } else { font.height(look::PIN_NUMBER_H) }, align(n.anchor), n.angle, rgb(PIN));
 }
 
 /// A pin's name inside the body with overbars (`~RESET`), as Altium draws it.

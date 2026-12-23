@@ -3,8 +3,12 @@
 //! index is [`PART_DOC`] plus the part's place in `Session::editing`, so nothing that reads sheets
 //! or boards by index finds them. Every change runs a `part.*` command.
 
+mod pad;
+mod pins;
+
 use super::super::{Doc, DocKind, Shell, grid};
 use super::library::{footprint_extent, symbol_extent};
+use super::with_unit;
 use crate::view;
 use coppercraft_model::geom::{Arc, Coord, Placement, Point, pt};
 use coppercraft_model::{pcb, sch};
@@ -135,6 +139,8 @@ pub(in crate::shell) struct PeState {
     pub pin_table: Option<String>,
     /// The Component Pin Editor window is open.
     pub pin_editor: bool,
+    /// The rows ticked in it, by unit and place in the unit, and the part they belong to.
+    ticked: (String, std::collections::BTreeSet<(u32, usize)>),
     /// Draw the datasheet land pattern over the footprint (part.compare_land_pattern).
     pub land: bool,
     /// The unit (from 1) of a multi-unit part shown in the symbol tab, as Altium's Part A, Part B.
@@ -215,6 +221,7 @@ impl Default for PeState {
             wizard: None,
             pin_table: None,
             pin_editor: false,
+            ticked: Default::default(),
             land: false,
             unit: 1,
             text: "Text".into(),
@@ -231,11 +238,12 @@ fn mils(c: Coord) -> String {
 fn mms(c: Coord) -> String {
     format!("{}mm", (c as f64 / 1e4).round() / 100.0)
 }
+/// Exact to the nanometre, so a pad set to 0.975 mm reads 0.975.
 fn mm_num(c: Coord) -> String {
-    format!("{}", (c as f64 / 1e4).round() / 100.0)
+    format!("{}", c as f64 / 1e6)
 }
 fn mil_num(c: Coord) -> String {
-    format!("{}", (c as f64 / MIL as f64 * 100.0).round() / 100.0)
+    format!("{}", (c as f64 / MIL as f64 * 1e4).round() / 1e4)
 }
 
 /// Distance from `q` to the segment ab.
@@ -767,11 +775,8 @@ impl Shell {
                 if pin.hidden {
                     p.line_segment([xf.p(pin.at), xf.p(pin.hot())], Stroke::new(1.0, Color32::from_gray(0xB0)));
                 }
-                // The number above the middle of the pin line, and a mark on the electrical end.
-                let mid = xf.p(Point { x: (pin.at.x + pin.hot().x) / 2, y: (pin.at.y + pin.hot().y) / 2 });
-                // The same size and place as on a sheet: 60 mil, above a horizontal pin, left of a vertical one.
-                let (off, align) = if (pin.angle - 90.0).abs() % 180.0 < 1.0 { (vec2(-xf.len(20 * MIL), 0.0), Align2::RIGHT_CENTER) } else { (vec2(0.0, 0.0), Align2::CENTER_BOTTOM) };
-                p.text(mid + off, align, &pin.number, FontId::proportional(xf.len(60 * MIL).max(6.0)), Color32::from_gray(0x20));
+                // The number as on a sheet: along the pin, so numbers on neighbouring pins stay apart.
+                view::pin_number(&p, &xf, pin, pin.at, pin.hot(), &sch::Font::default());
                 let h = xf.p(pin.hot());
                 p.circle_stroke(h, 3.0, Stroke::new(1.0, Color32::from_rgb(0x00, 0x60, 0xC0)));
                 if matches!(&sel, Some(PeSel::Pin { part: owner, unit, index: selected, number }) if *owner == part.id && *unit == self.pn.pe.unit && *selected == index && *number == pin.number) {
@@ -855,106 +860,6 @@ impl Shell {
         }
         self.lib_overlay(ui, rect, &part, symbol);
         true
-    }
-
-    /// The Component Pin Editor: every pin of every unit in one table, as Altium's. A cell
-    /// applies on Enter or when it loses focus (part.pin.set), so each change is one undo step.
-    fn pe_pin_editor(&mut self, ctx: &egui::Context, part: &coppercraft_parts::Part) {
-        if !self.pn.pe.pin_editor {
-            return;
-        }
-        let mut open = true;
-        let (mut set, mut remove, mut add, mut pick) = (None, None, false, None);
-        crate::shell::dialog::window(ctx, "Component Pin Editor", crate::shell::dialog::Size::Medium).open(&mut open).show(ctx, |ui| {
-            let units = part.unit_count();
-            let pins: Vec<_> = (1..=units).flat_map(|u| unit_symbol(part, u).pins.iter().enumerate().map(move |(index, pin)| (u, index, pin))).collect();
-            egui::ScrollArea::vertical().max_height(420.0).auto_shrink([false, true]).show(ui, |ui| {
-                egui::Grid::new("pe_pin_editor").striped(true).num_columns(9).show(ui, |ui| {
-                    for h in ["Designator", "Name", "Type", "Owner", "Show", "Length (mil)", "Points", "Pad", ""] {
-                        ui.weak(h);
-                    }
-                    ui.end_row();
-                    for (u, index, pin) in &pins {
-                        let n = &pin.number;
-                        for (key, now, w) in [("number", n.clone(), 60.0), ("name", pin.name.clone(), 110.0)] {
-                            if let Some(v) = super::cell(ui, &mut self.pn.pe.cells, format!("pins.{u}.{index}.{key}"), &now, w) {
-                                set = Some((*u, *index, n.clone(), json!({key: v})));
-                            }
-                        }
-                        let now = coppercraft_parts::pin_type_name(pin.electrical);
-                        egui::ComboBox::from_id_salt(("pe_pins_type", u, index)).width(90.0).selected_text(now).show_ui(ui, |ui| {
-                            for t in PIN_TYPES {
-                                if ui.selectable_label(now == t, t).clicked() {
-                                    set = Some((*u, *index, n.clone(), json!({"type": t})));
-                                }
-                            }
-                        });
-                        ui.label(if units > 1 { unit_letter(*u).to_string() } else { String::new() });
-                        let mut show = !pin.hidden;
-                        if ui.checkbox(&mut show, "").changed() {
-                            set = Some((*u, *index, n.clone(), json!({"hidden": !show})));
-                        }
-                        if let Some(v) = super::cell(ui, &mut self.pn.pe.cells, format!("pins.{u}.{index}.length"), &mil_num(pin.length), 50.0) {
-                            set = Some((*u, *index, n.clone(), json!({"length": format!("{v}mil")})));
-                        }
-                        egui::ComboBox::from_id_salt(("pe_pins_side", u, index)).width(60.0).selected_text(side(pin.angle)).show_ui(ui, |ui| {
-                            for a in [0.0, 90.0, 180.0, 270.0] {
-                                if ui.selectable_label(pin.angle == a, side(a)).clicked() {
-                                    set = Some((*u, *index, n.clone(), json!({"angle": a})));
-                                }
-                            }
-                        });
-                        // The footprint pad this pin lands on, by name, as Altium's pin-to-pad map.
-                        if pad(part, n).is_some() { ui.label("yes") } else { ui.colored_label(solidcraft_theme::Tokens::get().error, "none") }.on_hover_text("A pad of the same name in the footprint");
-                        ui.horizontal(|ui| {
-                            if ui.small_button("Select").on_hover_text("Select it on the symbol").clicked() {
-                                pick = Some((*u, *index, n.clone()));
-                            }
-                            if ui.small_button("Remove").clicked() {
-                                remove = Some((*u, *index, n.clone()));
-                            }
-                        });
-                        ui.end_row();
-                    }
-                });
-            });
-            ui.horizontal(|ui| {
-                if ui.button("Add").on_hover_text("A new pin on the shown part, below the lowest left pin (part.pin.add)").clicked() {
-                    add = true;
-                }
-                ui.weak(format!("{} pins. Each change applies at once and undoes with Ctrl+Z.", pins.len()));
-            });
-        });
-        self.pn.pe.pin_editor = open;
-        if let Some((u, index, n, mut p)) = set {
-            p["pin"] = json!(n);
-            p["unit"] = json!(u);
-            p["index"] = json!(index);
-            let new = p["number"].as_str().map(str::to_string);
-            if self.pe_run("part.pin.set", p).is_some()
-                && let Some(m) = new
-                && self.pn.pe.sel == Some(PeSel::Pin { part: part.id.clone(), unit: u, index, number: n })
-            {
-                self.pn.pe.sel = Some(PeSel::Pin { part: part.id.clone(), unit: u, index, number: m });
-            }
-        }
-        if let Some((u, index, n)) = remove
-            && self.pe_run("part.pin.remove", json!({"pin": n, "unit": u, "index": index})).is_some()
-            && let Some(PeSel::Pin { part: owner, unit, index: selected, .. }) = &mut self.pn.pe.sel
-            && *owner == part.id && *unit == u
-        {
-            match (*selected).cmp(&index) {
-                std::cmp::Ordering::Equal => self.pn.pe.sel = None,
-                std::cmp::Ordering::Greater => *selected -= 1,
-                std::cmp::Ordering::Less => {}
-            }
-        }
-        if add {
-            self.pe_command("part.pin_editor.add");
-        }
-        if let Some((unit, index, number)) = pick {
-            self.pe_select_pin_row(&part.id, unit, index, number);
-        }
     }
 
     fn pe_select_pin_row(&mut self, part: &str, unit: u32, index: usize, number: String) {
@@ -1264,9 +1169,10 @@ impl Shell {
         }
     }
 
-    /// A text field that gives the new text on Enter or when it loses focus (panels::cell).
+    /// A text field as wide as the panel leaves that gives the new text on Enter or when it loses focus (panels::cell).
     fn pe_field(&mut self, ui: &mut Ui, key: &str, now: &str) -> Option<String> {
-        super::cell(ui, &mut self.pn.pe.cells, key.to_string(), now, 110.0)
+        let width = ui.available_width().max(110.0);
+        super::cell(ui, &mut self.pn.pe.cells, key.to_string(), now, width)
     }
 
     /// Properties for the part editor: the selected pin, shape or pad, else the part and the tool.
@@ -1301,9 +1207,9 @@ impl Shell {
                         ui.label(label);
                         if let Some(v) = self.pe_field(ui, &format!("pin.{unit}.{index}.{key}"), &now) {
                             set = Some(match key {
-                                "x" => json!({"at": [format!("{v}mil"), mils(hot.y)]}),
-                                "y" => json!({"at": [mils(hot.x), format!("{v}mil")]}),
-                                "length" => json!({"length": format!("{v}mil")}),
+                                "x" => json!({"at": [with_unit(&v, false), hot.y]}),
+                                "y" => json!({"at": [hot.x, with_unit(&v, false)]}),
+                                "length" => json!({"length": with_unit(&v, false)}),
                                 k => json!({k: v}),
                             });
                         }
@@ -1350,55 +1256,7 @@ impl Shell {
                     self.pe_command("edit.delete");
                 }
             }
-            Some(PeSel::Pad(n)) if let Some(pad) = super::super::panels::partedit::pad(&part, &n) => {
-                ui.strong(format!("Pad {n}"));
-                let mut set = None;
-                egui::Grid::new("pe_pad").num_columns(2).show(ui, |ui| {
-                    let hole = pad.hole.as_ref().map_or("0".to_string(), |h| mm_num(h.diameter));
-                    for (label, key, now) in [("Name", "name", pad.name.clone()), ("X (mm)", "x", mm_num(pad.at.x)), ("Y (mm)", "y", mm_num(pad.at.y)), ("Width (mm)", "w", mm_num(pad.size.x)), ("Height (mm)", "h", mm_num(pad.size.y)), ("Hole (mm, 0 = SMD)", "hole", hole), ("Angle", "angle", format!("{}", pad.angle))] {
-                        ui.label(label);
-                        if let Some(v) = self.pe_field(ui, &format!("pad.{n}.{key}"), &now) {
-                            set = Some(match key {
-                                "x" => json!({"at": [format!("{v}mm"), mms(pad.at.y)]}),
-                                "y" => json!({"at": [mms(pad.at.x), format!("{v}mm")]}),
-                                "w" => json!({"size": [format!("{v}mm"), mms(pad.size.y)]}),
-                                "h" => json!({"size": [mms(pad.size.x), format!("{v}mm")]}),
-                                "hole" => json!({"hole": format!("{v}mm")}),
-                                "angle" => json!({"angle": v.trim().parse::<f64>().unwrap_or(0.0)}),
-                                k => json!({k: v}),
-                            });
-                        }
-                        ui.end_row();
-                    }
-                    ui.label("Shape");
-                    let now = match pad.shape {
-                        pcb::PadShape::Rect => "rect",
-                        pcb::PadShape::Round => "round",
-                        pcb::PadShape::Octagon => "octagon",
-                        pcb::PadShape::RoundRect(_) => "roundrect",
-                    };
-                    egui::ComboBox::from_id_salt("pe_pad_shape").selected_text(now).show_ui(ui, |ui| {
-                        for t in ["rect", "round", "roundrect", "octagon"] {
-                            if ui.selectable_label(now == t, t).clicked() {
-                                set = Some(json!({"shape": t}));
-                            }
-                        }
-                    });
-                    ui.end_row();
-                });
-                if let Some(mut p) = set {
-                    p["pad"] = json!(n);
-                    let new = p["name"].as_str().map(str::to_string);
-                    if self.pe_run("part.pad.set", p).is_some()
-                        && let Some(m) = new
-                    {
-                        self.pn.pe.sel = Some(PeSel::Pad(m));
-                    }
-                }
-                if ui.button("Delete pad").clicked() {
-                    self.pe_command("edit.delete");
-                }
-            }
+            Some(PeSel::Pad(n)) if let Some(pad) = pad(&part, &n) => self.pe_pad_props(ui, &n, pad),
             Some(sel @ (PeSel::Shape(_) | PeSel::Item(_))) => {
                 ui.strong(match sel {
                     PeSel::Shape(i) => format!("Symbol graphic {i}"),
@@ -1610,6 +1468,10 @@ fn tool_button(ui: &mut Ui, t: PeTool, on: bool) -> egui::Response {
 /// A symbol's text string, anchored by its justification and turned by its angle.
 fn sym_text(p: &egui::Painter, xf: &view::Xf, t: &sch::Text, colour: Color32) {
     use sch::Justify::*;
+    // Too small to read: a larger minimum would run into its neighbours when zoomed out.
+    if xf.len(t.size) < 3.0 {
+        return;
+    }
     let align = match t.justify {
         BottomLeft => Align2::LEFT_BOTTOM,
         BottomCentre => Align2::CENTER_BOTTOM,
@@ -1621,7 +1483,7 @@ fn sym_text(p: &egui::Painter, xf: &view::Xf, t: &sch::Text, colour: Color32) {
         TopCentre => Align2::CENTER_TOP,
         TopRight => Align2::RIGHT_TOP,
     };
-    let galley = p.layout_no_wrap(t.text.clone(), FontId::proportional(xf.len(t.size).max(6.0)), colour);
+    let galley = p.layout_no_wrap(t.text.clone(), FontId::proportional(xf.len(t.size)), colour);
     let anchor = xf.p(t.at);
     let d = align.anchor_size(anchor, galley.size()).min - anchor;
     // Screen Y points down, so a counter-clockwise turn on the sheet is a negative angle here.
