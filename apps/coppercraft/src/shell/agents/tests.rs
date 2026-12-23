@@ -220,7 +220,7 @@ fn a_new_address_cannot_be_approved_around_the_question() {
     for setting in [Setting::Ask, Setting::Allow] {
         let (mut s, ctx) = shell(setting);
         s.session = bench.s.session.clone();
-        let mut ask = |s: &mut Shell, params: Value| send(s, &ctx, &format!("tool call_command {}", json!({"id": "library.contribute.check", "params": params})));
+        let ask = |s: &mut Shell, params: Value| send(s, &ctx, &format!("tool call_command {}", json!({"id": "library.contribute.check", "params": params})));
         ask(&mut s, json!([["AMP"], "team", null, null, false, false, at]));
         until(&mut s, &ctx, "answer", |s| tools(s).last().is_some_and(|t| t.state != ToolState::Running) || !s.agents.held.is_empty());
         assert!(!known(&s), "approved with no question");
