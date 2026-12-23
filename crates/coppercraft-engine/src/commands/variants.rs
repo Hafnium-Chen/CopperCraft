@@ -423,10 +423,13 @@ cmd!(ALTERNATE, "project.variant.alternate", "Alternate Part", "Fit library part
         let own = channels::parts(&s.project).project.sch_components().map(|(_, c)| c).find(|c| c.designator == designator).cloned();
         // A part only on the board has no library part to compare footprints with.
         let trust = own.as_ref().map_or(coppercraft_parts::Trust::Unverified, |c| super::choosefp::alternate_trust(s, c, &lib));
+        let other_pads = own.as_ref().and_then(|c| super::choosefp::land(s, c)).is_some_and(|p| !super::choosefp::same_pads(&p.footprint, &lib.footprint));
         let own = own.map(|c| c.footprints.first().cloned().unwrap_or_default());
         let mut warnings = vec![];
         if let Some(fp) = own.filter(|fp| !fp.is_empty() && *fp != lib.footprint.name) {
             warnings.push(format!("{part} has footprint {} but {designator} has {fp}: the board keeps {fp}, so check the alternate fits", lib.footprint.name));
+        } else if other_pads {
+            warnings.push(format!("{part} and {designator} both have a footprint named {}, but with different pads: the board keeps {designator}'s, so check the alternate fits", lib.footprint.name));
         }
         // With no value the BOM shows a Comment typed for it, or its library reference.
         let value = lib.param("Value").unwrap_or_default().trim().to_string();

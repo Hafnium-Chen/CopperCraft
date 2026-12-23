@@ -13,6 +13,7 @@ use coppercraft_model::{pcb, sch};
 use coppercraft_parts::{Part, cclib};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 pub fn all() -> Vec<&'static Command> {
@@ -75,7 +76,7 @@ fn same_file(a: &Path, b: &Path) -> bool {
 impl Session {
     /// The library part with this id, or for `footprint:NAME` a part holding that footprint: a
     /// stand-in, or once parts link to it one of them. The project's own library comes first.
-    pub(crate) fn footprint_source(&self, id: &str) -> Option<&Part> {
+    pub fn footprint_source(&self, id: &str) -> Option<&Part> {
         self.library.get(id).or_else(|| {
             let name = is_footprint(id).then(|| bare(id))?;
             let named = |p: &&Part| p.footprint.name.eq_ignore_ascii_case(name);
@@ -129,7 +130,7 @@ impl Entry {
 pub fn entries(s: &Session, want: impl Fn(&str) -> bool) -> Vec<Entry> {
     let own = s.project_lib_path();
     let mut out: Vec<Entry> = vec![];
-    let mut at: std::collections::HashMap<(String, String), Vec<usize>> = Default::default();
+    let mut at: HashMap<(String, String), Vec<usize>> = Default::default();
     let base = s.library.base.min(s.library.parts.len());
     let parts = s.library.parts.iter().enumerate().map(|(i, p)| {
         let (library, file) = match s.pinned.get(&p.id) {
@@ -157,8 +158,66 @@ pub fn entries(s: &Session, want: impl Fn(&str) -> bool) -> Vec<Entry> {
     out
 }
 
+/// The parts that a footprint can be taken from, by its name in lower case: those that link to
+/// it, after stand-ins for footprints on their own. Only names (lower case) that `want` accepts.
+pub(super) fn by_name(s: &Session, want: impl Fn(&str) -> bool) -> HashMap<String, Vec<&Part>> {
+    let mut out: HashMap<String, Vec<&Part>> = HashMap::new();
+    let mut ids = HashSet::new();
+    // The last part with an id is the one the id means.
+    for p in s.library.parts.iter().rev().filter(|p| ids.insert(p.id.to_lowercase())) {
+        let name = p.footprint.name.to_lowercase();
+        if !name.is_empty() && want(&name) { out.entry(name).or_default().push(p) }
+    }
+    for p in s.footprints.iter().map(|f| &f.part) {
+        let name = p.footprint.name.to_lowercase();
+        if want(&name) && s.footprint_source(&p.id).is_some_and(|q| std::ptr::eq(p, q)) { out.entry(name).or_default().push(p) }
+    }
+    out.values_mut().for_each(|v| v.reverse());
+    out
+}
+
+/// `parts` in groups that have the same pads.
+pub(super) fn by_pads<'a>(parts: &[&'a Part]) -> Vec<Vec<&'a Part>> {
+    let mut out: Vec<Vec<&Part>> = vec![];
+    for p in parts {
+        match out.iter_mut().find(|g| choosefp::same_pads(&g[0].footprint, &p.footprint)) {
+            Some(g) => g.push(p),
+            None => out.push(vec![p]),
+        }
+    }
+    out
+}
+
+/// What `name` means: a library part's id, or a footprint's name.
+pub(super) enum Named<'a> {
+    None,
+    One(&'a Part),
+    /// Several footprints have the name, with different pads: a part for each.
+    Several(Vec<String>),
+}
+
+pub(super) fn named<'a>(s: &'a Session, name: &str) -> Named<'a> {
+    if let Some(p) = s.footprint_source(name) { return Named::One(p) }
+    let key = name.to_lowercase();
+    let found = by_name(s, |n| n == key).remove(&key).unwrap_or_default();
+    match (by_pads(&found), found.last()) {
+        (g, _) if g.len() > 1 => Named::Several(g.iter().map(|g| g[g.len() - 1].id.clone()).collect()),
+        (_, Some(p)) => Named::One(p),
+        _ => Named::None,
+    }
+}
+
+/// The footprint `name` means, refused when that could be several with different pads.
+pub(super) fn one<'a>(s: &'a Session, name: &str) -> Result<Option<&'a Part>> {
+    match named(s, name) {
+        Named::None => Ok(None),
+        Named::One(p) => Ok(Some(p)),
+        Named::Several(ids) => Err(Error::Refused(format!("{} footprints named {name} have different pads: give the id of a part that has the one you want, instead of the name ({})", ids.len(), few(&ids)))),
+    }
+}
+
 /// Up to six names, then how many more.
-fn few(names: &[String]) -> String {
+pub(super) fn few(names: &[String]) -> String {
     let more = names.len().saturating_sub(6);
     format!("{}{}", names[..names.len() - more].join(", "), if more > 0 { format!(" and {more} more") } else { String::new() })
 }
