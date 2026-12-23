@@ -303,6 +303,13 @@ pub(crate) enum Piece {
 pub(crate) fn fillet(f: &Field, p: &[Point], radius: Coord) -> Vec<Piece> {
     let mut out = vec![];
     let mut from = p[0];
+    // No arc fits a corner: keep it, or the track would cut across it unchecked.
+    let sharp = |out: &mut Vec<Piece>, from: &mut Point, c: Point| {
+        if *from != c {
+            out.push(Piece::Line(*from, c));
+        }
+        *from = c;
+    };
     for i in 1..p.len().saturating_sub(1) {
         let (a, c, b) = (p[i - 1], p[i], p[i + 1]);
         let unit = |v: Point| {
@@ -316,6 +323,7 @@ pub(crate) fn fillet(f: &Field, p: &[Point], radius: Coord) -> Vec<Piece> {
         let room = (c.distance(a).min(c.distance(b)) / 2.0).min(c.distance(from));
         let mut t = radius as f64 * half;
         if !(1e-3..=3.0).contains(&turn) || t < 1.0 {
+            sharp(&mut out, &mut from, c);
             continue;
         }
         t = t.min(room);
@@ -330,6 +338,7 @@ pub(crate) fn fillet(f: &Field, p: &[Point], radius: Coord) -> Vec<Piece> {
         let pts = arc.flatten(1000);
         let mut junk = vec![];
         if r < 1000.0 || !path_clear(f, &pts, &mut junk) || !f.clear(from, t1) {
+            sharp(&mut out, &mut from, c);
             continue;
         }
         if from != t1 {
