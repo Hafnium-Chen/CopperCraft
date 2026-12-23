@@ -1260,10 +1260,14 @@ fn text_frame(v: &mut View, f: &sch::TextFrame) {
 fn blanket(v: &mut View, bl: &sch::Blanket, thin: f32, font: &sch::Font) {
     let tint = v.tint;
     let colour = tint.color.unwrap_or(BLANKET_LINE);
-    v.polyline(&bl.points, thin, colour, 255, true);
+    let edge = v.len(look::BLANKET_W).max(v.px(1.0));
+    let dash = v.len(look::BLANKET_DASH).max(2.0 * edge);
+    let ring: Vec<Xy> = bl.points.iter().map(|q| v.xy(*q)).collect();
+    let dashes = dash_path(&ring, true, &[dash, dash]);
+    v.canvas.stroke(&dashes.iter().map(|d| &d[..]).collect::<Vec<_>>(), false, edge, colour, 255);
     let Some(l) = look::blanket(bl) else { return };
     v.tint = sch::Style { dash: sch::Dash::Solid, ..tint };
-    v.polyline(&l.triangle, thin, colour, 120, true);
+    v.polyline(&l.triangle, edge, colour, 204, true);
     if bl.name.is_empty() && bl.tag.is_none() {
         return;
     }
@@ -1427,6 +1431,42 @@ mod line_tests {
             // Written at 180 the block runs upwards from the point; A is still on top.
             assert_eq!(draw(180.0), [row("A", 700), row("B", 600), row("C", 500)], "{font:?}");
         }
+    }
+}
+
+#[cfg(test)]
+mod blanket_tests {
+    use super::*;
+
+    /// Each stroke call: its number of paths, width, colour and opacity.
+    #[derive(Default)]
+    struct Strokes(Vec<(usize, f32, u32, u8)>);
+    impl Canvas for Strokes {
+        fn stroke(&mut self, p: &[&[Xy]], _: bool, w: f32, rgb: u32, alpha: u8) {
+            self.0.push((p.len(), w, rgb, alpha));
+        }
+        fn fill(&mut self, _: &[&[Xy]], _: u32, _: u8) {}
+        fn disc(&mut self, _: Xy, _: f32, _: u32, _: u8) {}
+        fn ring(&mut self, _: Xy, _: f32, _: f32, _: u32) {}
+        fn hairline(&self) -> f32 {
+            0.1
+        }
+    }
+
+    #[test]
+    fn a_blanket_edge_is_altiums_fine_dashed_line_not_the_width_of_a_wire() {
+        const MIL: i64 = 25_400;
+        let points = vec![pt(0, 0), pt(1400 * MIL, 0), pt(1400 * MIL, 1400 * MIL), pt(0, 1400 * MIL)];
+        let bl = sch::Blanket { points, name: String::new(), params: vec![], tag: None, hidden: vec![] };
+        let mut out = Strokes::default();
+        // One canvas unit to the mil.
+        let mut v = View::fit(&mut out, Rect::new(pt(0, 0), pt(1400 * MIL, 1400 * MIL)), (0.0, 0.0, 1400.0, 1400.0), false, false);
+        v.tint.color = Some(0xFF_0000);
+        blanket(&mut v, &bl, 10.0, &sch::Font::default());
+        let (dashes, width, rgb, alpha) = out.0[0];
+        assert!((195..=205).contains(&dashes), "14 mil on, 14 off along 5600: {dashes}");
+        assert!((width - 1.0).abs() < 1e-3 && (rgb, alpha) == (0xFF_0000, 255), "{width} {rgb:x}");
+        assert!((out.0[1].1 - 1.0).abs() < 1e-3, "the triangle is as fine");
     }
 }
 
