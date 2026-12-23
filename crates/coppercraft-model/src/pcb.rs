@@ -285,7 +285,7 @@ pub struct Text {
 
 /// How a board text is drawn, as Altium's Text Properties: the single-line Stroke font, whose
 /// line width is the text's `stroke`, or a TrueType font, filled as outlines on the canvas, in
-/// Gerber, PDF and 3D. Families are the bundled ones (`coppercraft_gerber::font::FAMILIES`); an unknown
+/// Gerber, PDF and 3D. Families are the bundled ones (`coppercraft_shapes::ttf::FAMILIES`); an unknown
 /// name draws in the first.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]

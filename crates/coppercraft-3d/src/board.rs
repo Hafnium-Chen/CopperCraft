@@ -150,9 +150,9 @@ fn contours(k: &Kind, bottom_pad: bool, grow: Coord, out: &mut Vec<Contour>) {
         }
         Kind::Region { polygon, .. } => geo::polygon(&polygon.outline, &polygon.holes, out),
         Kind::Pour(p) => p.fill.iter().for_each(|f| geo::polygon(&f.outline, &f.holes, out)),
-        Kind::Text(t) if !t.font.is_stroke() => coppercraft_gerber::font::board_outline(t).iter().for_each(|f| geo::polygon(&f.outline, &f.holes, out)),
+        Kind::Text(t) if !t.font.is_stroke() => coppercraft_shapes::font::board_outline(t).iter().for_each(|f| geo::polygon(&f.outline, &f.holes, out)),
         Kind::Text(t) => {
-            for (a, b) in coppercraft_gerber::font::board_text(t) {
+            for (a, b) in coppercraft_shapes::font::board_text(t) {
                 geo::capsule(a, b, t.stroke as f64 / 2.0 + g, out);
             }
         }
@@ -162,18 +162,13 @@ fn contours(k: &Kind, bottom_pad: bool, grow: Coord, out: &mut Vec<Contour>) {
 
 /// A drilled hole's outline: a circle, or a slot `slot` long along the pad's angle.
 fn hole(at: Point, angle: f64, h: &pcb::Hole) -> Contour {
-    let r = h.diameter as f64 / 2.0;
-    match h.slot.filter(|s| *s > h.diameter) {
-        Some(s) => {
-            let half = (s - h.diameter) as f64 / 2.0;
-            let (sn, cs) = angle.to_radians().sin_cos();
-            let d = pt((half * cs).round() as Coord, (half * sn).round() as Coord);
-            let mut out = vec![];
-            geo::capsule(pt(at.x - d.x, at.y - d.y), pt(at.x + d.x, at.y + d.y), r, &mut out);
-            out.pop().unwrap_or_default()
-        }
-        None => geo::circle((at.x as f64, at.y as f64), r),
+    let (r, (a, b)) = (h.diameter as f64 / 2.0, coppercraft_shapes::hole_ends(at, angle, h));
+    if a == b {
+        return geo::circle((at.x as f64, at.y as f64), r);
     }
+    let mut out = vec![];
+    geo::capsule(a, b, r, &mut out);
+    out.pop().unwrap_or_default()
 }
 
 /// On a large board the top and bottom have independent clipping and triangulation work.

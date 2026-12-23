@@ -13,22 +13,18 @@ pub struct Rat {
 
 /// The connections still to route on a board, shortest first within each net.
 pub fn ratsnest(board: &Board) -> Vec<Rat> {
-    let mut layers: Vec<Layer> = board.stack.layers.iter().filter(|l| matches!(l.kind, StackKind::Signal | StackKind::Plane)).filter_map(|l| l.layer).collect();
-    if layers.is_empty() {
-        layers = vec![Layer::Copper(0), Layer::Copper(1)];
-    }
-    let mut cx = Ctx { board, rules: &[], profile_widths: Default::default(), infos: vec![], layers, objs: vec![], out: vec![], stripped: board.stripped.iter().map(|s| ((s.id, s.pad.as_deref()), &s.layers[..])).collect(), pad_frames: Default::default(), unplated: Default::default(), owners: 0 };
+    let mut cx = Ctx::new(board, &[]);
     for item in &board.items {
-        cx.item(item, Xf(None), None);
+        cx.item(item, Place::FREE, None);
     }
     for comp in &board.components {
         for item in &comp.footprint.items {
-            cx.item(item, Xf(Some(comp.placement.xf())), Some(comp));
+            cx.item(item, Place::of(comp), Some(comp));
         }
     }
     let objs = &cx.objs;
     let mut uf = cx.copper_islands();
-    for layer in 0..cx.layers.len() {
+    for layer in 0..cx.copper.count() {
         let mut idx: Vec<usize> = (0..objs.len()).filter(|&i| objs[i].layer == layer && objs[i].net.is_some()).collect();
         idx.sort_by_key(|&i| objs[i].geo.bbox.min.x);
         for (k, &i) in idx.iter().enumerate() {

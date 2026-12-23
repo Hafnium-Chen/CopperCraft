@@ -9,7 +9,8 @@ mod geo;
 
 use coppercraft_geom::{Coord, Point, Polygon, mil, mm};
 use coppercraft_model::{Id, Project};
-use coppercraft_model::pcb::{Board, Component, Edge, Item, Kind, Layer, PourConnect, PourSettings, RegionKind, Rule, RuleKind};
+use coppercraft_model::pcb::{Board, Component, Edge, Item, Kind, Layer, PourConnect, PourSettings, Rule, RuleKind};
+use coppercraft_shapes::Copper;
 use coppercraft_model::rules::{ObjectInfo, ObjectKind, of_kind, values::{ConnectStyle, RuleValues}};
 use flat::{Cu, Role};
 use geo::{Contour, Shapes};
@@ -204,7 +205,7 @@ impl ObjectInfo for ThermalScope<'_> {
     }
 }
 
-fn connection_for(board: &Board, c: &Cu, layers: &[Layer], settings: &Settings, overrides: &PourSettings, rules: &[&Rule]) -> Connect {
+fn connection_for(board: &Board, c: &Cu, layers: usize, settings: &Settings, overrides: &PourSettings, rules: &[&Rule]) -> Connect {
     let via = match c.role {
         Role::Pad => false,
         Role::Via => true,
@@ -228,7 +229,7 @@ fn connection_for(board: &Board, c: &Cu, layers: &[Layer], settings: &Settings, 
                 Kind::Via(_) | Kind::Pad(coppercraft_model::pcb::Pad { layer: Layer::MultiLayer, .. }) => "MultiLayer".into(),
                 Kind::Pad(coppercraft_model::pcb::Pad { layer: Layer::Plane(id), .. }) => format!("Internal Plane {id}"),
                 _ if c.layer == 0 => "Top Layer".into(),
-                _ if c.layer + 1 == layers.len() => "Bottom Layer".into(),
+                _ if c.layer + 1 == layers => "Bottom Layer".into(),
                 _ => format!("Mid-Layer {}", c.layer),
             };
             let scope = ThermalScope { source, component, net, classes, layer };
@@ -383,7 +384,7 @@ fn find(board: &Board, id: Id) -> Result<(usize, u32, usize), Error> {
     let (idx, item) = board.items.iter().enumerate().find(|(_, it)| it.id == id).ok_or(Error::NoPour(id))?;
     let Kind::Pour(p) = &item.kind else { return Err(Error::NoPour(id)) };
     let layer = match p.layer {
-        Layer::Copper(_) | Layer::Plane(_) => flat::cu_pos(&flat::copper_layers(board), p.layer).ok_or(Error::NotCopper(id))?,
+        Layer::Copper(_) | Layer::Plane(_) => Copper::of(board).pos(p.layer).ok_or(Error::NotCopper(id))?,
         _ => return Err(Error::NotCopper(id)),
     };
     Ok((idx, p.order, layer))
@@ -519,9 +520,9 @@ fn stamp(board: &Board, idx: usize, fill: &[Polygon], s: &Settings, cu: &[Cu]) -
     let item = &board.items[idx];
     let Kind::Pour(p) = &item.kind else { return None };
     let s = s.with_pour(&p.settings);
-    let layers = flat::copper_layers(board);
+    let layers = Copper::of(board);
     let layer = match p.layer {
-        Layer::Copper(_) | Layer::Plane(_) => flat::cu_pos(&layers, p.layer)?,
+        Layer::Copper(_) | Layer::Plane(_) => layers.pos(p.layer)?,
         _ => return None,
     };
     let tol = s.tolerance.max(100);
@@ -544,7 +545,7 @@ fn stamp(board: &Board, idx: usize, fill: &[Polygon], s: &Settings, cu: &[Cu]) -
         }
         c.hash_into(&mut h);
         if c.net.is_some() && c.net == p.net.or(item.net) && matches!(c.role, Role::Pad | Role::Via) {
-            let connection = connection_for(board, c, &layers, &s, &p.settings, &rules);
+            let connection = connection_for(board, c, layers.count(), &s, &p.settings, &rules);
             let baseline = if c.role == Role::Pad { s.pads } else { s.vias };
             if connection != baseline {
                 format!("{connection:?}").hash(&mut h);
@@ -570,7 +571,7 @@ fn fill_of(board: &Board, idx: usize, layer: usize, s: &Settings, cu: &[Cu]) -> 
     let Kind::Pour(p) = &item.kind else { return vec![] };
     let s = &s.with_pour(&p.settings);
     let net = p.net.or(item.net);
-    let layers = flat::copper_layers(board);
+    let layers = Copper::of(board);
     let tol = s.tolerance.max(100);
     let tolf = tol as f64;
     // Pours later in the order, and this one, do not count as copper here.
@@ -592,7 +593,7 @@ fn fill_of(board: &Board, idx: usize, layer: usize, s: &Settings, cu: &[Cu]) -> 
     let mut reliefs: Vec<(&Cu, Connect)> = vec![];
     let mut own: Vec<Contour> = vec![];
     for c in cu.iter().filter(|c| c.layer == layer && c.item.is_none_or(|i| !later(i)) && near.holds(&c.geo)) {
-        let connect = if same(c) { connection_for(board, c, &layers, s, &p.settings, &rules) } else { Connect::Direct };
+        let connect = if same(c) { connection_for(board, c, layers.count(), s, &p.settings, &rules) } else { Connect::Direct };
         match c.role {
             Role::Cutout => c.geo.grown(0.0, tolf, &mut obstacles),
             Role::KeepOut => c.geo.grown(clear, tolf, &mut obstacles),
@@ -721,21 +722,8 @@ fn board_area(board: &Board, edge: Coord, tol: Coord) -> Shapes {
 /// The board's cutouts as closed loops: its own, cutout regions and those in footprints.
 fn cutouts(board: &Board, tol: Coord) -> Vec<Vec<Point>> {
     let mut cutouts: Vec<Vec<Point>> = board.cutouts.iter().flat_map(|c| loops(c, tol)).collect();
-    cutouts.extend(cutout_regions(board));
+    cutouts.extend(coppercraft_shapes::cutouts(board));
     cutouts
-}
-
-/// Board cutout regions, placed on the board and in footprints, as their outlines.
-pub fn cutout_regions(board: &Board) -> Vec<Vec<Point>> {
-    let outline = |kind: &Kind| match kind {
-        Kind::Region { polygon, kind: RegionKind::BoardCutout, .. } => Some(polygon.outline.clone()),
-        _ => None,
-    };
-    let placed = board.items.iter().filter_map(|it| outline(&it.kind));
-    let in_footprints = board.components.iter().flat_map(|comp| {
-        comp.footprint.items.iter().filter_map(move |it| Some(outline(&it.kind)?.iter().map(|q| comp.placement.apply(*q)).collect()))
-    });
-    placed.chain(in_footprints).collect()
 }
 
 #[cfg(test)]

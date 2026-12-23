@@ -112,7 +112,7 @@ impl Ctx<'_> {
         for item in &board.items {
             let pcb::Kind::Pour(p) = &item.kind else { continue };
             let (Some(net), false) = (p.net.or(item.net), p.fill.is_empty()) else { continue };
-            let Some(pos) = self.cu_pos(p.layer) else { continue };
+            let Some(pos) = self.copper.pos(p.layer) else { continue };
             let s = base.with_pour(&p.settings);
             let outline = Polygon::new(p.outline.clone());
             let bounds = p.fill.iter().fold(Rect::EMPTY, |r, f| r.union(f.bbox()));
