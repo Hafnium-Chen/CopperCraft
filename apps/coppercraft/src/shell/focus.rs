@@ -191,4 +191,60 @@ pub(super) mod tests {
         }
         r.assert_shortcuts_work("after Tab");
     }
+
+    /// A track on the board, selected by a click with Components in front of Properties.
+    fn board_with_a_selection() -> Rig {
+        let mut r = Rig::new(DocKind::Pcb);
+        r.s.session.run("pcb.place.line", serde_json::json!({"board": 0, "layer": 0, "points": [["20mm", "20mm"], ["40mm", "20mm"]], "width": "0.25mm"})).unwrap();
+        let id = r.s.session.project.boards[0].items.last().unwrap().id.0;
+        r.s.session.selection.clear();
+        r.s.show_panel("view.panel.components");
+        r.frame(vec![]);
+        r.frame(vec![]);
+        assert_eq!(r.s.dock_tab[1].as_deref(), Some("view.panel.components"));
+        r.s.session.selection = vec![Sel::Board { board: 0, id }];
+        r.frame(vec![]);
+        r.frame(vec![]);
+        assert_eq!(r.s.dock_tab[1].as_deref(), Some("view.panel.properties"), "a selection shows its Properties");
+        r
+    }
+
+    /// #798: Components came back when the reference point was clicked, as if Copy had covered it.
+    #[test]
+    fn copying_on_a_board_leaves_the_panels_and_the_keyboard_alone() {
+        let mut r = board_with_a_selection();
+        r.s.dispatch("edit.copy");
+        r.frame(vec![]);
+        r.click(r.empty_canvas());
+        assert_eq!(r.s.tool, Tool::Select, "the reference point is taken");
+        r.frame(vec![]);
+        assert_eq!(r.s.dock_tab[1].as_deref(), Some("view.panel.properties"));
+        r.assert_shortcuts_work("after copying");
+        assert!(r.s.opts.search.is_empty());
+        // With Components in front, Copy leaves it there and shows nothing over it.
+        let mut r = board_with_a_selection();
+        r.s.show_panel("view.panel.components");
+        r.frame(vec![]);
+        r.s.dispatch("edit.copy");
+        for _ in 0..3 {
+            r.frame(vec![]);
+            assert_eq!(r.s.dock_tab[1].as_deref(), Some("view.panel.components"));
+        }
+        assert!(!r.ctx.egui_wants_keyboard_input());
+    }
+
+    #[test]
+    fn a_click_on_the_components_tab_puts_the_keyboard_in_its_search() {
+        let mut r = board_with_a_selection();
+        let (right, before) = (docking::uncovered().unwrap().right(), r.s.dock_tab[1].clone());
+        for (x, y) in (10..60).step_by(10).flat_map(|y| (20..220).step_by(40).map(move |x| (x, y))) {
+            r.click(pos2(right + x as f32, y as f32));
+            if r.s.dock_tab[1] != before {
+                break;
+            }
+        }
+        assert_eq!(r.s.dock_tab[1].as_deref(), Some("view.panel.components"), "the tab was clicked");
+        r.frame(vec![Event::Text("RES".into())]);
+        assert_eq!(r.s.opts.search, "RES");
+    }
 }
