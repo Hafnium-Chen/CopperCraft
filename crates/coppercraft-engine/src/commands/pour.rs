@@ -464,6 +464,21 @@ mod tests {
         }
     }
 
+    /// A track cut through one layer's pour refills that pour once, and no other.
+    #[test]
+    fn with_follow_pours_an_edit_refills_only_the_pours_it_changes() {
+        let mut s = led();
+        s.follow_pours = true;
+        let square = json!([[0, 0], ["25mm", 0], ["25mm", "15mm"], [0, "15mm"]]);
+        for layer in ["top", "bottom"] {
+            s.run("pcb.pour.add", json!({"board": 0, "net": "GND", "layer": layer, "points": square, "settings": {"remove_islands": false}})).unwrap();
+        }
+        let before = coppercraft_pour::fills_poured();
+        s.run("pcb.route", json!({"board": 0, "from": "R1.2", "to": "D1.2", "layer": "top"})).unwrap();
+        assert_eq!(coppercraft_pour::fills_poured() - before, 1);
+        assert!(coppercraft_pour::stale(&s.project.boards[0]).is_empty());
+    }
+
     /// pcb.drc compares the hashes stored on the pours and never pours: a part moved under a
     /// pour makes that pour stale (one violation), silk text does not, and the hash survives a
     /// save and load.

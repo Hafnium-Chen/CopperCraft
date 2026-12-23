@@ -360,3 +360,130 @@ fn the_island_check_agrees_with_a_full_overlap() {
         assert_eq!(geo::overlaps(&shape, &all), want, "{what}, in full");
     }
 }
+
+/// Every kind of edit that can change a fill, copper on the pour's layer or not: refilling only
+/// what changed gives the fills and hashes of refilling everything.
+#[test]
+fn every_edit_that_changes_a_fill_refills_it() {
+    use coppercraft_geom::BoardPlacement;
+    use coppercraft_model::pcb::{Footprint, NetClass, Pad, PadShape};
+    let (mut b, ids) = busy();
+    let c = [pt(0, 0), pt(mm(42.0), 0), pt(mm(42.0), mm(38.0)), pt(0, mm(38.0))];
+    let ring = |c: [Point; 4]| (0..4).map(|i| Edge::Line { a: c[i], b: c[(i + 1) % 4] }).collect::<Vec<_>>();
+    b.outline = ring(c);
+    let square = |x: f64, y: f64| [pt(mm(x), mm(y)), pt(mm(x + 2.0), mm(y)), pt(mm(x + 2.0), mm(y + 2.0)), pt(mm(x), mm(y + 2.0))];
+    let through = |net| Kind::Pad(Pad { name: "1".into(), at: pt(0, 0), angle: 0.0, layer: Layer::MultiLayer, shape: PadShape::Round, size: pt(mm(1.6), mm(1.6)), bottom: None, expansion: Default::default(), hole: Some(coppercraft_model::pcb::Hole { diameter: mm(0.8), slot: None, plated: true }), net: Some(net) });
+    let id = next_id(&b);
+    // On GND inside the GND pours, so it has thermal reliefs.
+    let footprint = Footprint { name: "F".into(), description: String::new(), items: vec![Item { id: Id(1), origin: None, net: Some(NetId(0)), kind: through(NetId(0)) }], bodies: vec![] };
+    b.components.push(Component { id, origin: None, designator: "J1".into(), placement: BoardPlacement { at: pt(mm(9.0), mm(20.0)), rotation: 0.0, mirror: false }, footprint, params: vec![], unique_id: "u".into(), locked: false }.into());
+    b.classes = vec![NetClass { name: "Power".into(), nets: vec!["VIN".into()] }];
+    let mut r = Rule::new(RuleKind::PolygonConnect, "Power joins directly", 1);
+    r.set_scope1("InNetClass('Power')");
+    r.set("CONNECTSTYLE", "Direct");
+    b.rules.push(r);
+    repour_all(&mut b).unwrap();
+    assert_eq!(stale(&b), []);
+
+    fn pour_mut(b: &mut Board, id: Id) -> &mut Pour {
+        match &mut b.items.iter_mut().find(|i| i.id == id).unwrap().kind { Kind::Pour(p) => p, _ => unreachable!() }
+    }
+    fn via(b: &mut Board) -> &mut Item {
+        b.items.iter_mut().find(|i| matches!(i.kind, Kind::Via(_))).unwrap()
+    }
+    let first = ids[0];
+    let edits: Vec<(&str, Box<dyn Fn(&mut Board)>)> = vec![
+        ("clearance rule", Box::new(|b| {
+            let mut r = Rule::new(RuleKind::Clearance, "Wide", 1);
+            r.set("GAP", "0.5mm");
+            b.rules.push(r);
+        })),
+        ("connect rule", Box::new(|b| b.rules[0].set("CONNECTSTYLE", "NoConnect"))),
+        ("connect rule's scope", Box::new(|b| b.rules[0].set_scope1("InComponent('J1')"))),
+        ("net class", Box::new(|b| b.classes[0].nets.push("GND".into()))),
+        ("net of a via", Box::new(|b| { let it = via(b); it.net = Some(NetId((it.net.unwrap().0 + 1) % 3)); })),
+        ("net of a pour", Box::new(move |b| pour_mut(b, first).net = Some(NetId(2)))),
+        ("via moved", Box::new(|b| if let Kind::Via(v) = &mut via(b).kind { v.at.y -= mm(3.0) })),
+        ("through pad moved with its part", Box::new(|b| b.components[0].placement.at.y += mm(2.0))),
+        ("pad on another net", Box::new(|b| {
+            let it = &mut b.components[0].footprint.items[0];
+            it.net = Some(NetId(1));
+            if let Kind::Pad(p) = &mut it.kind { p.net = Some(NetId(1)) }
+        })),
+        ("board outline", Box::new(move |b| b.outline = ring([pt(mm(3.0), mm(3.0)), c[1], c[2], c[3]]))),
+        ("board cutout", Box::new(move |b| b.cutouts.push(ring(square(5.0, 10.0))))),
+        ("cutout in a footprint", Box::new(move |b| {
+            let kind = Kind::Region { layer: Layer::Copper(0), polygon: Polygon { outline: square(2.0, 3.0).into(), holes: vec![] }, kind: RegionKind::BoardCutout };
+            b.components[0].footprint.items.push(Item { id: Id(2), origin: None, net: None, kind });
+        })),
+        ("pour priority", Box::new(move |b| pour_mut(b, first).order = 0)),
+        ("pour clearance", Box::new(move |b| pour_mut(b, first).settings.clearance = Some(mm(0.6)))),
+        ("pour edge clearance", Box::new(move |b| pour_mut(b, first).settings.edge_clearance = Some(mm(2.0)))),
+        ("pour minimum width", Box::new(move |b| pour_mut(b, first).settings.min_width = Some(mm(2.0)))),
+        ("pour pads", Box::new(move |b| pour_mut(b, first).settings.pads = Some(PourConnect::None))),
+        ("pour vias", Box::new(move |b| pour_mut(b, first).settings.vias = Some(PourConnect::None))),
+        ("pour islands", Box::new(move |b| pour_mut(b, first).remove_islands = false)),
+        ("pour outline", Box::new(move |b| pour_mut(b, first).outline[0].x += mm(1.0))),
+    ];
+    for (what, edit) in edits {
+        let mut some = b.clone();
+        edit(&mut some);
+        let mut all = some.clone();
+        repour_all(&mut all).unwrap();
+        let s = Settings::from_board(&some);
+        let done = repour_changed(&mut some, &ids, &s).unwrap();
+        assert!(!done.is_empty(), "{what}: nothing was refilled");
+        assert!(poured(&some) == poured(&all), "{what}: an old fill is left");
+        assert_eq!(stale(&some), [], "{what}");
+    }
+}
+
+/// A pour that refills takes the pours after it on its layer along, when its new fill is near them.
+#[test]
+fn a_refilled_pour_refills_the_lower_ones_beside_it() {
+    let mut b = plain();
+    let wide = add_pour(&mut b, Layer::Copper(0), Some(NetId(0)), pt(0, 0), pt(mm(20.0), mm(20.0)));
+    let island = add_pour(&mut b, Layer::Copper(0), Some(NetId(1)), pt(mm(5.0), mm(5.0)), pt(mm(15.0), mm(15.0)));
+    for (id, order) in [(wide, 1), (island, 0)] {
+        if let Kind::Pour(p) = &mut b.items.iter_mut().find(|i| i.id == id).unwrap().kind {
+            (p.order, p.remove_islands) = (order, false);
+        }
+    }
+    repour_all(&mut b).unwrap();
+    assert!(!inside(stored(&b, wide), pt(mm(6.0), mm(10.0))));
+    // Only the upper pour's own outline changes; the lower one must fill the room it leaves.
+    if let Kind::Pour(p) = &mut b.items.iter_mut().find(|i| i.id == island).unwrap().kind {
+        p.outline[0].x = mm(10.0);
+        p.outline[3].x = mm(10.0);
+    }
+    let s = Settings::from_board(&b);
+    assert_eq!(repour_changed(&mut b, &[wide, island], &s).unwrap(), [island, wide]);
+    assert!(inside(stored(&b, wide), pt(mm(6.0), mm(10.0))));
+    assert_eq!(stale(&b), []);
+}
+
+/// A fill that came with the design stays as drawn while nothing near it changes, and DRC
+/// reports it as soon as new copper runs into it.
+#[test]
+fn an_imported_fill_is_kept_until_copper_runs_into_it() {
+    let mut b = plain();
+    b.rules.push(Rule::new(RuleKind::ModifiedPolygon, "Unpoured", 1));
+    let ids: Vec<Id> = (0..2).map(|l| add_pour(&mut b, Layer::Copper(l), Some(NetId(0)), pt(0, 0), pt(mm(20.0), mm(20.0)))).collect();
+    // Drawn elsewhere: not what this crate would pour.
+    let drawn = Polygon { outline: vec![pt(mm(1.0), mm(1.0)), pt(mm(19.0), mm(1.0)), pt(mm(10.0), mm(19.0))], holes: vec![] };
+    for it in &mut b.items {
+        if let Kind::Pour(p) = &mut it.kind { p.fill = vec![drawn.clone()].into() }
+    }
+    adopt(&mut b);
+    let s = Settings::from_board(&b);
+    assert_eq!(repour_changed(&mut b, &ids, &s).unwrap(), []);
+    track(&mut b, Layer::Copper(0), Some(NetId(1)), pt(mm(5.0), mm(5.0)), pt(mm(15.0), mm(5.0)), mm(0.3));
+    let told: Vec<_> = coppercraft_drc::check(&b).into_iter().filter(|v| v.kind == coppercraft_drc::Kind::UnpouredPolygon).collect();
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert_eq!(stale(&b), [ids[0]]);
+    assert_eq!(repour_changed(&mut b, &ids, &s).unwrap(), [ids[0]]);
+    assert!(*stored(&b, ids[1]) == [drawn.clone()], "the other layer's fill stays as drawn");
+    // Repour All does refill it.
+    repour_all(&mut b).unwrap();
+    assert!(*stored(&b, ids[1]) != [drawn]);
+}
