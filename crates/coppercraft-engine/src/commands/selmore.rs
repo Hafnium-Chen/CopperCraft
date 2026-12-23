@@ -54,7 +54,7 @@ fn board_of(s: &Session, a: &A) -> Result<usize> {
 }
 
 /// The copper layers an object is on: `None` for every copper layer (vias, through-hole pads).
-fn item_layer(k: &pcb::Kind) -> Option<pcb::Layer> {
+pub(super) fn item_layer(k: &pcb::Kind) -> Option<pcb::Layer> {
     match k {
         pcb::Kind::Track { layer, .. } | pcb::Kind::Arc { layer, .. } | pcb::Kind::Fill { layer, .. } | pcb::Kind::Region { layer, .. } => Some(*layer),
         pcb::Kind::Pad(p) => Some(p.layer),

@@ -8,6 +8,7 @@
 //! a footprint tab (P,P pad, P,L line, P,A arc, E,F,C / E,F,1 / E,F,L Set Reference), Tab while
 //! placing, and Update From Library for placed copies after a save.
 
+use super::footprint_tools::save::Then;
 use super::{DocKind, Fit, Shell, panels::PART_DOC, prop_rows as rows, tools::Tool};
 use coppercraft_engine::commands::{footprint, libupdate::{part_to_edit, saved_users}, part_fp};
 use coppercraft_model::geom::{Coord, Point, pt};
@@ -157,9 +158,14 @@ impl Shell {
                 return;
             }
         }
-        if let Some(v) = self.engine("part.save", json!({"part": id})) {
-            self.lib_saved(id, &v);
+        if !self.fp_ask_first([&id.to_string()], Then::Save) {
+            self.lib_save_now(id);
         }
+    }
+
+    /// Save it with no question. False when it is refused.
+    pub(super) fn lib_save_now(&mut self, id: &str) -> bool {
+        self.engine("part.save", json!({"part": id})).inspect(|v| self.lib_saved(id, v)).is_some()
     }
 
     /// After part `id` was saved: say which others took its footprint too, and offer it to the

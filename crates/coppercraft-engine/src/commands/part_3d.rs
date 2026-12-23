@@ -29,7 +29,7 @@ pub fn pad_box(fp: &pcb::Footprint) -> Rect {
 }
 
 /// The bounding box of the tracks on `layers`.
-fn track_box(fp: &pcb::Footprint, layers: &[pcb::Layer]) -> Rect {
+pub(super) fn track_box(fp: &pcb::Footprint, layers: &[pcb::Layer]) -> Rect {
     let mut r = Rect::EMPTY;
     for i in &fp.items {
         if let pcb::Kind::Track { layer, a, b, .. } = &i.kind

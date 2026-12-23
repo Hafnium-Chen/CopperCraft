@@ -130,6 +130,9 @@ pub struct State {
     pub(in crate::shell) fp_ask: Option<super::footprint_tools::Ask>,
     /// Open footprints (by id) that were opened from a part, and which.
     pub(in crate::shell) fp_from: HashMap<String, String>,
+    /// The question before a save that changes several parts, and what it was answered for since it was opened.
+    pub(in crate::shell) fp_save: Option<super::footprint_tools::save::Question>,
+    pub(in crate::shell) fp_asked: std::collections::HashSet<String>,
     /// File names, keyed by the save path and each document's id and name.
     names: Option<NamesKey>,
     /// The Find Similar Objects window.
@@ -229,6 +232,8 @@ impl State {
         self.find.clear();
         (self.libs, self.fp_ask) = Default::default();
         self.fp_from.clear();
+        self.fp_save = None;
+        self.fp_asked.clear();
     }
 
     /// The board as the canvas should draw it, without the object kinds hidden in View Configuration.

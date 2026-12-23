@@ -132,6 +132,7 @@ pub use paste::{PASTE_ARRAY_LIMIT, paste_array_copies, paste_array_position};
 pub mod part;
 pub mod footprint;
 pub mod part_fp;
+pub mod fp_saving;
 pub mod part_clip;
 pub mod part_items;
 mod part_lib;

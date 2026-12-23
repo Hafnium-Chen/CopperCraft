@@ -337,6 +337,7 @@ fn a_copy_for_one_part_can_take_the_edits_of_the_open_footprint() {
     run(&mut b.s, "part.pad.add", json!({"part": "footprint:LAND", "at": [0, "2mm"], "size": ["1mm", "1mm"]}));
     let copy = run(&mut b.s, "part.footprint.copy", json!({"part": "A", "edits": true}));
     assert_eq!((&copy["footprint"], &copy["pads"]), (&json!("LAND-A"), &json!(3)), "{copy}");
+    assert_eq!(b.s.editing.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), ["A"], "the shared one is closed: its edits are in the copy");
     run(&mut b.s, "part.save", json!({"part": "A"}));
     assert_eq!((pads(&b.s.library.get("A").unwrap().footprint), pads(&b.s.library.get("B").unwrap().footprint)), (3, 2));
 }
@@ -382,4 +383,72 @@ fn the_library_says_which_of_two_with_one_name_is_meant() {
     run(&mut b.s, "sch.tools.footprint_manager.set", json!({"designators": ["U1"], "footprint": "LAND", "library": "Project"}));
     run(&mut b.s, "part.footprint.use", json!({"part": "A", "from": "LAND", "library": "Project"}));
     assert_eq!(pads(&b.s.library.get("A").unwrap().footprint), 2);
+}
+
+#[test]
+fn a_copy_with_the_edits_opens_the_part_and_is_one_undo_step() {
+    let mut b = Bench::new("copy-one-step");
+    b.footprint("LAND");
+    b.part("A", "LAND");
+    b.part("B", "LAND");
+    run(&mut b.s, "footprint.open", json!({"footprint": "LAND"}));
+    run(&mut b.s, "part.pad.add", json!({"part": "footprint:LAND", "at": [0, "2mm"], "size": ["1mm", "1mm"]}));
+    let open = |s: &Session| s.editing.iter().map(|p| (p.id.clone(), pads(&p.footprint))).collect::<Vec<_>>();
+    run(&mut b.s, "part.footprint.copy", json!({"part": "a", "edits": true}));
+    assert_eq!(open(&b.s), [("A".to_string(), 3)]);
+    assert_eq!(b.s.undo().as_deref(), Some("Make a Copy for This Part Only"));
+    assert_eq!(open(&b.s), [("footprint:LAND".to_string(), 3)], "the shared one is back with its edits");
+    b.s.redo();
+    assert_eq!(open(&b.s), [("A".to_string(), 3)]);
+    // A built-in part has nothing to change.
+    has(&refused(&mut b.s, "part.footprint.copy", json!({"part": "RES-0603"})), &["RES-0603", "not open"]);
+}
+
+#[test]
+fn users_says_which_parts_a_save_would_change_and_what_is_different() {
+    let mut b = Bench::new("saving");
+    run(&mut b.s, "footprint.new", json!({"name": "LAND"}));
+    for x in ["-1mm", "0mm", "1mm"] {
+        run(&mut b.s, "part.pad.add", json!({"part": "footprint:LAND", "at": [x, 0], "size": ["0.6mm", "1.95mm"]}));
+    }
+    run(&mut b.s, "part.courtyard.fit", json!({"part": "footprint:LAND"}));
+    run(&mut b.s, "footprint.save", json!({"footprint": "LAND"}));
+    run(&mut b.s, "part.close", json!({"part": "footprint:LAND"}));
+    b.part("A", "LAND");
+    b.part("B", "LAND");
+    b.part("OTHER", "RES-0603");
+    run(&mut b.s, "library.verify", json!({"part": "A", "by": "Sam", "datasheet": "https://example.com/a.pdf"}));
+    b.place("A", "U1", "1000mil");
+    b.place("A", "U2", "2000mil");
+    run(&mut b.s, "pcb.update_from_schematic", json!({}));
+    let users = |s: &mut Session, part: &str| run(s, "part.footprint.users", json!({"part": part}));
+    // Opened alone, unchanged: a save would change nothing.
+    run(&mut b.s, "footprint.open", json!({"footprint": "LAND"}));
+    let v = users(&mut b.s, "footprint:LAND");
+    assert_eq!((&v["shared_with"], &v["saving_changes"], &v["changes"]), (&json!(["A", "B"]), &json!([]), &json!([])));
+    run(&mut b.s, "part.pads.set", json!({"part": "footprint:LAND", "pads": ["1", "2", "3"], "size": ["0.6mm", "1.75mm"]}));
+    run(&mut b.s, "part.pad.set", json!({"part": "footprint:LAND", "pad": "3", "at": ["1.1mm", 0]}));
+    run(&mut b.s, "part.pad.add", json!({"part": "footprint:LAND", "at": ["3mm", 0], "size": ["0.6mm", "1.75mm"]}));
+    let v = users(&mut b.s, "footprint:LAND");
+    assert_eq!(v["saving_changes"], json!([
+        {"part": "A", "verified": "yes", "placed": [{"board": 0, "designator": "U1"}, {"board": 0, "designator": "U2"}]},
+        {"part": "B", "verified": "no", "placed": []},
+    ]));
+    assert_eq!(v["changes"], json!([
+        {"what": "Pads 1 to 3, length", "was": "1.95 mm", "now": "1.75 mm"},
+        {"what": "Pad 3, position", "was": null, "now": "moved 0.10 mm right"},
+        {"what": "Pad 4", "was": null, "now": "added"},
+    ]));
+    // From a part's own tab, the part is named first.
+    run(&mut b.s, "part.close", json!({"part": "footprint:LAND"}));
+    run(&mut b.s, "part.open", json!({"part": "B"}));
+    assert_eq!(users(&mut b.s, "B")["saving_changes"], json!([]));
+    run(&mut b.s, "part.pad.remove", json!({"part": "B", "pad": "2"}));
+    run(&mut b.s, "part.courtyard.fit", json!({"part": "B", "margin": "0.5mm"}));
+    let v = users(&mut b.s, "B");
+    assert_eq!(v["saving_changes"].as_array().unwrap().iter().map(|u| u["part"].as_str().unwrap()).collect::<Vec<_>>(), ["B", "A"]);
+    assert_eq!(v["changes"], json!([
+        {"what": "Pad 2", "was": null, "now": "removed"},
+        {"what": "Courtyard", "was": "3.10 × 2.46 mm", "now": "3.60 × 2.96 mm"},
+    ]));
 }

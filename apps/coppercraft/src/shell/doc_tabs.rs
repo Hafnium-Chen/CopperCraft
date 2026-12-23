@@ -3,6 +3,7 @@
 //! tabs no longer fit, the ones of each document type fold into one tab with a count and a list,
 //! and only the active document keeps a tab of its own.
 
+use super::footprint_tools::save::Then;
 use super::{Doc, DocKey, DocKind, Shell, icons, panels::PART_DOC, tools};
 use egui::{Color32, Response, Sense, Ui, Vec2};
 use serde_json::json;
@@ -185,6 +186,7 @@ impl Shell {
         if self.document_change_revision != Some(revision) {
             self.document_changes = self.session.document_changes();
             self.document_change_revision = Some(revision);
+            self.fp_forget_closed();
         }
     }
 
@@ -375,6 +377,9 @@ impl Shell {
                 DocKey::Part(_, id) => { parts.insert(id.clone()); }
                 _ => {}
             }
+        }
+        if self.fp_ask_first(&parts, Then::Close) {
+            return;
         }
         // A new part's library is beside the project file, so an unsaved project is saved first.
         save_project |= self.session.path.is_none() && parts.iter().any(|p| !self.session.part_files.contains_key(p));

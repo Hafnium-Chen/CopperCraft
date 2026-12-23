@@ -5,5 +5,5 @@
 - **Match the land pattern.** Pad positions and sizes follow the manufacturer's recommended land pattern, or the package drawing and IPC-7351B if there is none.
 - **Match the symbol.** Pad numbers are the symbol's pin numbers: read `pins_without_pads` and `pads_without_pins`.
 - **Mark pin 1 and give it a courtyard** (`part.courtyard.fit`).
-- **Look who shares it.** `part.save` gives the change to every part that names this footprint: see `part.footprint.users`, and `part.footprint.copy` for a copy of its own.
+- **Look who shares it.** `part.save` gives the change to every part that names this footprint, with no question. Read `saving_changes` and `changes` from `part.footprint.users` before saving, and use `part.footprint.copy {part, edits: true}` to keep the change in a copy for one part.
 - **Every edit leaves the part unverified.** Do not mark it verified unless it was checked against the manufacturer datasheet named in the part. A match with another library is not verification.

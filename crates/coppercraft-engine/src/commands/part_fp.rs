@@ -30,10 +30,14 @@ pub fn sharing(path: &std::path::Path, id: &str, name: &str) -> Vec<Part> {
     if name.is_empty() || !path.exists() {
         return vec![];
     }
-    let all = coppercraft_parts::cclib::load(path).unwrap_or_default();
+    shared_in(&coppercraft_parts::cclib::load(path).unwrap_or_default(), id, name).into_iter().cloned().collect()
+}
+
+/// As [`sharing`], from the parts of a library file already read.
+pub(super) fn shared_in<'a>(all: &'a [Part], id: &str, name: &str) -> Vec<&'a Part> {
     // Of several footprints with that name in the file, the one `id` has there is the shared one.
-    let had = super::footprint::linked(&all, id, name).cloned();
-    all.into_iter().filter(|p| had.as_ref().is_none_or(|h| p.footprint == *h) && !p.id.eq_ignore_ascii_case(id) && p.footprint.name.eq_ignore_ascii_case(name) && !coppercraft_parts::starter().contains(p)).collect()
+    let had = super::footprint::linked(all, id, name);
+    all.iter().filter(|p| !name.is_empty() && had.is_none_or(|h| p.footprint == *h) && !p.id.eq_ignore_ascii_case(id) && p.footprint.name.eq_ignore_ascii_case(name) && !coppercraft_parts::starter().contains(p)).collect()
 }
 
 /// Board components with the footprint `name` (none for a blank one): (board, designator), by board then designator.
@@ -99,7 +103,7 @@ cmd!(PART_FOOTPRINT_ORIGIN, "part.footprint.origin", "Set Reference", "Move an o
         Ok(json!({"part": p.id, "moved_by": [-o.x, -o.y]}))
     });
 
-cmd!(PART_FOOTPRINT_USERS, "part.footprint.users", "Footprint Users", "What else uses an open part's footprint: `shared_with`, the other parts in the library it saves to that name the same footprint (part.save gives them this copy too, and they turn Unverified; part.footprint.copy first changes this part only), and `placed`, the board components with that footprint (pcb.tools.update_footprint_from_library brings them up to date after saving).", edits: false, effect: Reads,
+cmd!(PART_FOOTPRINT_USERS, "part.footprint.users", "Footprint Users", "What else uses an open part's footprint: `shared_with`, the other parts in the library it saves to that name the same footprint (part.save gives them this copy too, and they turn Unverified; part.footprint.copy first changes this part only), and `placed`, the board components with that footprint (pcb.tools.update_footprint_from_library brings them up to date after saving). `saving_changes` lists the parts whose footprint a save would change now, each with how it is `verified` and the components `placed` from it (empty when the footprint is as it was saved), and `changes` what is different from the saved copy: `what`, `was` (null when there is no value to give) and `now`. Read both before saving a footprint that several parts use.", edits: false, effect: Reads,
     example: json!({"part": "RES-0603-WIDE"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -109,7 +113,8 @@ cmd!(PART_FOOTPRINT_USERS, "part.footprint.users", "Footprint Users", "What else
         let path = save_path(s, &p.id);
         let shared: Vec<String> = path.as_deref().map(|f| sharing(f, &p.id, &p.footprint.name)).unwrap_or_default().into_iter().map(|q| q.id).collect();
         let placed: Vec<Value> = placed(s, &p.footprint.name).into_iter().map(|(b, d)| json!({"board": b, "designator": d})).collect();
-        Ok(json!({"part": p.id, "footprint": p.footprint.name, "library": path, "shared_with": shared, "placed": placed}))
+        let (saving_changes, changes) = super::fp_saving::saving(s, &p).json();
+        Ok(json!({"part": p.id, "footprint": p.footprint.name, "library": path, "shared_with": shared, "placed": placed, "saving_changes": saving_changes, "changes": changes}))
     });
 
 #[cfg(test)]

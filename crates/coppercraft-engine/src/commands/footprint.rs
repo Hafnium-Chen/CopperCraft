@@ -651,13 +651,18 @@ cmd!(FOOTPRINT_DELETE, "footprint.delete", "Delete Footprint", "Delete a footpri
         Ok(json!({"deleted": name, "library": e.library, "path": path}))
     });
 
-cmd!(PART_FOOTPRINT_COPY, "part.footprint.copy", "Make a Copy for This Part Only", "Give an open part its own copy of the footprint it links to, named `name` (default the footprint's name with the part's id after it), so that edits to it change no other part. The pads stay as they are, so the part's verification does too. The footprint it had stays in the library. `edits: true` takes the shared footprint as it is drawn now in its own editor (footprint.open), not saved: the way to keep those edits for this part alone. Save with part.save.", edits: true,
+cmd!(PART_FOOTPRINT_COPY, "part.footprint.copy", "Make a Copy for This Part Only", "Give a part its own copy of the footprint it links to, named `name` (default the footprint's name with the part's id after it), so that edits to it change no other part. The pads stay as they are, so the part's verification does too. A part that is not open is opened. The footprint it had stays in the library. `edits: true` takes the shared footprint as it is drawn now in its own editor (footprint.open), not saved, and closes that one: the way to keep those edits for this part alone. Save with part.save.", edits: true,
     example: json!({"part": "RES-0603-WIDE", "name": "R_0603-WIDE", "edits": false}),
     run: |s, v| {
         #[derive(Deserialize)]
         struct A { part: String, name: Option<String>, #[serde(default)] edits: bool }
         let a: A = params("part.footprint.copy", v)?;
         needs_part(&a.part)?;
+        if !s.editing.iter().any(|p| p.id.eq_ignore_ascii_case(&a.part))
+            && let Some(id) = s.library.get(&a.part).map(|p| p.id.clone()).filter(|id| s.project_parts.contains(id) || s.pinned.contains_key(id))
+        {
+            s.run_within("part.open", json!({"part": id}))?;
+        }
         let p = super::part::open_part(s, &a.part)?;
         if p.symbol_only() {
             return Err(Error::Refused(format!("`{}` has no footprint to copy; choose one with part.footprint.use", p.id)));
@@ -686,6 +691,10 @@ cmd!(PART_FOOTPRINT_COPY, "part.footprint.copy", "Make a Copy for This Part Only
         }
         p.footprint.name = name;
         let mut out = super::part::summary(p);
+        if a.edits {
+            s.editing.retain(|q| !q.id.eq_ignore_ascii_case(&id_of(&old)));
+            crate::autosave::parts_changed(s);
+        }
         out["copy_of"] = json!(old);
         Ok(out)
     });

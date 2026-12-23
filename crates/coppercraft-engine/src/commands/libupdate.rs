@@ -108,6 +108,22 @@ fn named(c: &sch::Component, p: &Part) -> bool {
     [super::choosefp::chosen_id(c), Some(&c.lib_ref)].into_iter().flatten().any(|id| id.eq_ignore_ascii_case(&p.id))
 }
 
+/// The components with the footprint `name` by the id of the part they were placed from, where
+/// the sheet says which: (board, designator).
+pub(super) fn placed_from(s: &Session, name: &str) -> HashMap<String, Vec<(usize, String)>> {
+    let sheet = sheet_parts(s);
+    let mut out: HashMap<String, Vec<(usize, String)>> = HashMap::new();
+    for (board, d) in super::part_fp::placed(s, name) {
+        if let Some(c) = sheet.get(&d)
+            && let Ok(Some(p)) = source(s, Some(c), name)
+            && named(c, p)
+        {
+            out.entry(p.id.clone()).or_default().push((board, d));
+        }
+    }
+    out
+}
+
 /// The built-in part that `id` is an editable copy of (see part.open).
 fn copied_from<'a>(s: &'a Session, id: &str) -> Option<&'a Part> {
     let builtin = |b: &str| s.library.get(b).filter(|p| coppercraft_parts::starter().contains(p));

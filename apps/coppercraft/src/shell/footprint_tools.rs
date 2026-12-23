@@ -9,6 +9,8 @@ use egui::{RichText, Ui};
 use serde_json::{Value, json};
 use solidcraft_theme::Tokens;
 
+pub(super) mod save;
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum What {
     Rename,
@@ -83,6 +85,7 @@ impl Shell {
     /// Open a library footprint in its own tab. `from`: the part it was opened from, which its
     /// tab then offers a copy for.
     pub(super) fn fp_open(&mut self, which: Value, from: Option<&str>) {
+        self.fp_forget_closed();
         let Some(v) = self.engine("footprint.open", which) else { return };
         let id = v["part"].as_str().unwrap_or_default().to_string();
         self.pn.fp_from.remove(&id);
@@ -146,21 +149,17 @@ impl Shell {
     /// there, and show that. The shared one goes back to how it is saved.
     pub(super) fn fp_copy_for(&mut self, part: &str) {
         let Some((shown, _)) = self.pe_active() else { return };
-        self.update_document_changes();
-        let shared = footprint::is_footprint(&shown.id);
-        let index = self.docs.get(self.active).map_or(0, |d| d.index);
-        let edits = shared && self.document_changed(DocKind::Pcb, index);
-        if !self.session.editing.iter().any(|p| p.id == part) && self.engine("part.open", json!({"part": part})).is_none() {
-            return;
-        }
-        let Some(v) = self.engine("part.footprint.copy", json!({"part": part, "edits": edits})) else { return };
-        if shared {
-            self.pn.fp_from.remove(&shown.id);
-            self.engine("part.close", json!({"part": shown.id}));
-        }
-        self.closed_part_tabs.retain(|(id, _)| id != part);
+        let Some(copy) = self.fp_take_copy(part, &shown.id) else { return };
         self.lib_show(part, DocKind::Pcb);
-        self.messages.push(format!("{part} has its own footprint now, {}; Save puts it in the library, and {} stays as it was for the other parts", v["footprint"].as_str().unwrap_or_default(), shown.footprint.name));
+        self.messages.push(format!("{part} has its own footprint now, {copy}; Save puts it in the library, and {} stays as it was for the other parts", shown.footprint.name));
+    }
+
+    /// Give `part` a copy of the footprint open as `shown`, with the edits made to it there, in
+    /// one undo step. One open on its own closes. Returns the copy's name.
+    fn fp_take_copy(&mut self, part: &str, shown: &str) -> Option<String> {
+        let v = self.engine("part.footprint.copy", json!({"part": part, "edits": footprint::is_footprint(shown)}))?;
+        self.closed_part_tabs.retain(|(id, _)| id != part);
+        Some(v["footprint"].as_str().unwrap_or_default().to_string())
     }
 
     /// Select the components with this footprint on the first board that has any, and zoom to them.
@@ -182,8 +181,9 @@ impl Shell {
         self.messages.push(format!("{name}: {} selected{}", names(&placed.iter().filter(|p| p.0 == board).map(|p| p.1.clone()).collect::<Vec<_>>()), if more > 0 { format!("; {more} more on other boards") } else { String::new() }));
     }
 
-    /// The Rename, Copy, Delete and In Use windows.
+    /// The Rename, Copy, Delete and In Use windows, and the question before a save.
     pub(super) fn fp_prompt(&mut self, ctx: &egui::Context) {
+        self.fp_save_window(ctx);
         let Some(mut a) = self.pn.fp_ask.take() else { return };
         let (title, action) = a.words();
         let (mut go, mut cancel) = (false, false);
@@ -243,6 +243,9 @@ impl Shell {
                 if let Some(from) = self.pn.fp_from.remove(&id) {
                     self.pn.fp_from.insert(new.clone(), from);
                 }
+                if self.pn.fp_asked.remove(&id) {
+                    self.pn.fp_asked.insert(new.clone());
+                }
                 // The tab goes by the name, so the active one has to be found again.
                 let shown = self.docs.get(self.active).is_some_and(|d| matches!(&d.key, super::DocKey::Part(_, p) if p.eq_ignore_ascii_case(&id)));
                 if shown && !self.home.active { self.lib_show(&new, DocKind::Pcb) } else { self.rebuild_docs() }
@@ -292,7 +295,7 @@ mod tests {
     use coppercraft_model::pcb;
 
     /// A saved project whose parts A and B link to LAND, with C linking to nothing.
-    fn bench(name: &str) -> (Shell, std::path::PathBuf) {
+    pub(super) fn bench(name: &str) -> (Shell, std::path::PathBuf) {
         let dir = std::env::temp_dir().join(format!("coppercraft-fptools-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -316,7 +319,7 @@ mod tests {
         (s, dir)
     }
 
-    fn pads(f: &pcb::Footprint) -> usize {
+    pub(super) fn pads(f: &pcb::Footprint) -> usize {
         f.items.iter().filter(|i| matches!(i.kind, pcb::Kind::Pad(_))).count()
     }
 
