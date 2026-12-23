@@ -172,25 +172,6 @@ impl Shell {
             self.pe_run("part.item.remove", params);
         }
     }
-
-    /// Properties with several things selected: what they are, and Delete for all of them.
-    pub(super) fn pe_several_props(&mut self, ui: &mut Ui) {
-        let sel = &self.pn.pe.sel;
-        ui.strong(format!("{} objects selected", sel.len()));
-        let count = |f: fn(&PeSel) -> bool| sel.iter().filter(|s| f(s)).count();
-        let rows = [("Pins", count(|s| matches!(s, PeSel::Pin { .. }))), ("Pads", count(|s| matches!(s, PeSel::Pad(_)))), ("Graphics", count(|s| matches!(s, PeSel::Shape(_) | PeSel::Item(_))))];
-        egui::Grid::new("pe_several").num_columns(2).show(ui, |ui| {
-            for (label, n) in rows.into_iter().filter(|r| r.1 > 0) {
-                ui.label(label);
-                ui.label(n.to_string());
-                ui.end_row();
-            }
-        });
-        ui.weak("Drag one to move them all.");
-        if ui.button("Delete all").clicked() {
-            self.pe_command("edit.delete");
-        }
-    }
 }
 
 #[cfg(test)]
