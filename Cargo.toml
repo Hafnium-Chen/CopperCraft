@@ -46,6 +46,11 @@ strip = true
 lto = "fat"
 codegen-units = 1
 
+# In one piece this crate takes 10 GB to compile, and the package jobs have 14 GB for everything: in
+# 16 it takes under 8 GB and a third of the time. The link step still optimises across all of it.
+[profile.release.package.solidcore-kernel]
+codegen-units = 16
+
 # Keep target/ small: many agents build here at once and full debug info filled the disk.
 [profile.dev]
 debug = "line-tables-only"
