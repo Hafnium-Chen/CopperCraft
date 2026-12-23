@@ -643,6 +643,10 @@ impl W {
     fn font(&mut self, size: i64) -> i64 {
         self.font_in(size, &coppercraft_model::pcb::TextFont::Stroke)
     }
+    /// `r` with its own FONTID, when `font` is not the usual one for its kind (text `usual` high).
+    fn label_font(&mut self, r: R, font: &coppercraft_model::sch::Font, usual: i64) -> R {
+        if *font == coppercraft_model::sch::Font::default() { r } else { r.s("FONTID", self.font_in(font.height(usual), &font.face)) }
+    }
     /// [`W::font`] in `font`: a bundled family under the name Altium knows it by.
     fn font_in(&mut self, size: i64, font: &coppercraft_model::pcb::TextFont) -> i64 {
         let pts = ((size as f64 / 254_000.0).round() as i64).max(1);
@@ -811,6 +815,11 @@ impl W {
     }
 }
 
+/// An object's own colour as Altium numbers it, else `usual`.
+fn ink(own: Option<u32>, usual: impl Into<i64>) -> i64 {
+    own.map_or(usual.into(), |c| i64::from(crate::sch::rgb(c.into())))
+}
+
 const IO: [PortIo; 4] = [PortIo::Unspecified, PortIo::Output, PortIo::Input, PortIo::Bidirectional];
 
 fn io_type(io: PortIo) -> i64 {
@@ -860,21 +869,22 @@ fn sheet_doc(sheet: &Sheet, images: &BTreeMap<String, Vec<u8>>, file: &str, rena
             Kind::NoErc { at, violation: None } => R::new(T::NoErc).s("COLOR", LINE).at(*at),
             Kind::NetLabel(l) => {
                 let font = w.font_in(l.height(), &l.font);
-                R::new(T::NetLabel).s("COLOR", LINE).s("FONTID", font).at(l.at).int("ORIENTATION", quarter(l.angle)).text("TEXT", &l.text)
+                R::new(T::NetLabel).int("COLOR", ink(it.style.color, LINE)).s("FONTID", font).at(l.at).int("ORIENTATION", quarter(l.angle)).text("TEXT", &l.text)
             }
             Kind::PowerPort(p) => {
                 let style = PowerStyle::ALL.iter().position(|&s| s == p.style).unwrap_or(2);
-                R::new(T::PowerPort).s("COLOR", LINE).int("STYLE", style as i64).at(p.at).int("ORIENTATION", quarter(p.angle)).s("SHOWNETNAME", if p.show_net { "T" } else { "F" }).text("TEXT", &p.net)
+                let r = w.label_font(R::new(T::PowerPort), &p.font, coppercraft_model::sch_look::POWER_TEXT_H);
+                r.int("COLOR", ink(it.style.color, LINE)).int("STYLE", style as i64).at(p.at).int("ORIENTATION", quarter(p.angle)).s("SHOWNETNAME", if p.show_net { "T" } else { "F" }).text("TEXT", &p.net)
             }
-            Kind::Port(p) => R::new(T::Port)
+            Kind::Port(p) => w.label_font(R::new(T::Port), &p.font, coppercraft_model::sch_look::PORT_TEXT_H)
                 .int("STYLE", p.style_code())
                 .int("IOTYPE", io_type(p.io))
                 .int("ALIGNMENT", p.align.code())
                 .c("WIDTH", p.width)
                 .c("HEIGHT", p.height)
-                .s("AREACOLOR", BODY)
-                .s("COLOR", LINE)
-                .s("TEXTCOLOR", LINE)
+                .int("AREACOLOR", ink(it.style.fill, BODY))
+                .int("COLOR", ink(it.style.color, LINE))
+                .int("TEXTCOLOR", ink(p.text_color, LINE))
                 .at(p.at)
                 .text("NAME", &p.name),
             Kind::SheetSymbol(s) => {
@@ -951,11 +961,11 @@ fn sheet_doc(sheet: &Sheet, images: &BTreeMap<String, Vec<u8>>, file: &str, rena
         .s("HOTSPOTGRIDON", "T")
         .s("HOTSPOTGRIDSIZE", 4)
         .s("SYSTEMFONT", 1)
-        .flag("BORDERON", sheet.template != "None")
+        .flag("BORDERON", sheet.template != "None" && !sheet.frame.hide_border)
         // Templates with a title block; Border, Edge Border and None have none.
         .flag("TITLEBLOCKON", matches!(sheet.template.as_str(), "" | "Standard" | "CopperCraft" | "Compact"))
         .s("SHEETNUMBERSPACESIZE", 4)
-        .s("AREACOLOR", 16_317_695)
+        .int("AREACOLOR", ink(sheet.frame.sheet_color, 16_317_695))
         .s("SNAPGRIDON", "T")
         .s("SNAPGRIDSIZE", 10)
         .s("VISIBLEGRIDON", "T")
@@ -1225,6 +1235,26 @@ mod tests {
         locked.attrs.locked = true;
         let e = super::super::sch::write_item(&mut doc, &kids, at, &was, &Kind::Component(locked)).unwrap_err();
         assert!(e.contains("Type and lock"), "{e}");
+    }
+
+    #[test]
+    fn label_colours_and_the_paper_are_written() {
+        let label = |k: Kind, color, fill| coppercraft_model::sch::Item { style: coppercraft_model::sch::Style { color, fill, ..Default::default() }, id: Default::default(), origin: None, kind: k };
+        let mut sheet = one_sheet(vec![]);
+        let port = coppercraft_model::sch::Port { name: "TX".into(), text_color: Some(0x0000FF), ..Default::default() };
+        sheet.items = [
+            label(Kind::NetLabel(serde_json::from_value(serde_json::json!({"at": [0, 0], "text": "SDA", "angle": 0.0})).unwrap()), Some(0x0000FF), None),
+            label(Kind::Port(port), Some(0x0000FF), Some(0x00FF00)),
+        ].map(Into::into).into();
+        (sheet.frame.sheet_color, sheet.frame.hide_border) = (Some(0x0000FF), true);
+        let bytes = sheet_doc(&sheet, &BTreeMap::new(), "Main.SchDoc", &BTreeMap::new(), &mut BTreeMap::new(), &mut Report::default()).unwrap();
+        let doc = coppercraft_altium::sch::SchDoc::from_compound(coppercraft_altium::ole::Compound::from_bytes(&bytes).unwrap()).unwrap();
+        let get = |t: T, k: &str| doc.objects().iter().find(|r| r.kind() == Some(t)).unwrap().get_i64(k);
+        // Altium numbers colours blue first.
+        let blue = Some(0xFF_0000);
+        assert_eq!([get(T::NetLabel, "COLOR"), get(T::Port, "COLOR"), get(T::Port, "TEXTCOLOR"), get(T::Sheet, "AREACOLOR")], [blue; 4]);
+        assert_eq!(get(T::Port, "AREACOLOR"), Some(0xFF00));
+        assert_ne!(doc.objects()[0].get_bool("BORDERON"), Some(true));
     }
 
     #[test]

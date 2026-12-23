@@ -949,7 +949,8 @@ pub(super) fn write_sheet(project: &Project, imported: &Project, sheet: &Sheet, 
         let Some(was) = old.get(&k) else { continue };
         seen.insert(k.clone());
         // An object's own colour, fill and dash are not written to an existing record yet.
-        if was.style != it.style {
+        let inked = |k: &Kind| if let Kind::Port(p) = k { p.text_color } else { None };
+        if was.style != it.style || inked(&was.kind) != inked(&it.kind) {
             *stuck.entry("colour, fill and line style changes on existing objects").or_default() += 1;
         }
         if was.kind == it.kind {

@@ -39,9 +39,10 @@ pub(crate) struct SheetFields {
     /// The zone strip width (Altium's Margin Width); 0 for the template's.
     pub margin: Option<Len>,
     /// The border colour as #RRGGBB, or null for the template's.
+    #[serde(default, deserialize_with = "given")]
     pub border_color: Option<Value>,
     /// The paper's colour as #RRGGBB (Altium's Sheet Color), or null for the usual cream.
-    #[serde(alias = "sheet_colour")]
+    #[serde(default, alias = "sheet_colour", deserialize_with = "given")]
     pub sheet_color: Option<Value>,
     /// Draw the border lines (default true).
     pub show_border: Option<bool>,
@@ -66,6 +67,11 @@ pub(crate) struct SheetFields {
     /// Names of sheet parameters to take away.
     #[serde(default)]
     pub remove_params: Vec<String>,
+}
+
+/// A value that was given, where `null` is one too: it clears, and only a missing key means unchanged.
+fn given<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Option<Value>, D::Error> {
+    Value::deserialize(d).map(Some)
 }
 
 pub(crate) fn apply_sheet_fields(templates: &[coppercraft_model::frame::Template], sheet: &mut sch::Sheet, f: SheetFields) -> Result<()> {
