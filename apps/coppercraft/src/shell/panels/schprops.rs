@@ -149,6 +149,8 @@ fn fields(item: &sch::Item, mm: bool) -> Vec<Field> {
             f(g, "Vertical", "vertical", Ed::Check, p.vertical.to_string());
             f(g, "Style", "style", Ed::Pick(PORT_STYLE), lit(json!(p.style)));
             f(g, "Alignment", "align", Ed::Pick(PORT_ALIGN), lit(json!(p.align)));
+            f(g, "Border Colour", "border_color", Ed::Text, item.style.color.map_or(String::new(), |c| format!("#{c:06X}")));
+            f(g, "Fill Colour", "fill_color", Ed::Text, item.style.fill.map_or(String::new(), |c| format!("#{c:06X}")));
         }
         sch::Kind::SheetSymbol(x) => {
             f(g, "Designator", "name", Ed::Text, x.name.clone());

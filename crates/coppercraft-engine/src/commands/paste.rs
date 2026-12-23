@@ -97,7 +97,7 @@ cmd!(SMART_PASTE, "edit.smart_paste", "Smart Paste", "Paste names as a column of
             let r = match kind.as_str() {
                 "net_labels" | "net_label" | "labels" => s.run("sch.place.net_label", json!({"sheet": a.sheet, "at": xy, "text": name})),
                 "ports" | "port" => {
-                    let width = ((name.chars().count() as Coord * 70 + 299) / 100 * 100).max(400) * 25_400;
+                    let width = sch::Port::fit_width(&name);
                     s.run("sch.place.port", json!({"sheet": a.sheet, "at": xy, "name": name, "io": a.io.as_deref().unwrap_or("unspecified"), "width": width}))
                 }
                 "power_ports" | "power_port" => s.run("sch.place.power_port", json!({"sheet": a.sheet, "at": xy, "net": name, "style": "bar"})),

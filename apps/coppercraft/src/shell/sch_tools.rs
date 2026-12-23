@@ -175,12 +175,6 @@ impl Default for State {
     }
 }
 
-/// A port just long enough for its name (about 70 mil a character at the 100 mil text size, plus
-/// the ends), at least 400 mil, rounded up to 100 mil so its far end lands on the grid.
-fn port_width(name: &str) -> Coord {
-    ((name.chars().count() as Coord * 70 + 299) / 100 * 100).max(400) * MIL
-}
-
 /// "SIG1" -> "SIG2", "D" -> "D1": the next name after one is placed, as Altium increments them.
 #[cfg(test)]
 pub(super) fn next_name(s: &str) -> String {
@@ -491,7 +485,7 @@ impl Shell {
         }
         match tool {
             Tool::Port => {
-                let p = json!({"sheet": sheet, "at": [at.x, at.y], "name": self.st.port, "io": IOS[self.st.port_io], "width": port_width(&self.st.port)});
+                let p = json!({"sheet": sheet, "at": [at.x, at.y], "name": self.st.port, "io": IOS[self.st.port_io], "width": sch::Port::fit_width(&self.st.port)});
                 if self.engine("sch.place.port", p).is_some() {
                     self.st.port = next_name_by(&self.st.port, super::prefs::auto_increment().0);
                 }
@@ -741,7 +735,7 @@ impl Shell {
         let font = FontId::proportional(xf.len(100 * MIL).max(9.0));
         match tool {
             Tool::Port => {
-                let (w, h) = (xf.len(port_width(&self.st.port)), xf.len(100 * MIL));
+                let (w, h) = (xf.len(sch::Port::fit_width(&self.st.port)), xf.len(100 * MIL));
                 let pts = vec![c + vec2(0.0, -h / 2.0), c + vec2(w - h / 2.0, -h / 2.0), c + vec2(w, 0.0), c + vec2(w - h / 2.0, h / 2.0), c + vec2(0.0, h / 2.0)];
                 p.add(Shape::convex_polygon(pts, Color32::from_rgb(0xFF, 0xFF, 0xB0), thin));
                 p.text(c + vec2(h / 2.0, 0.0), Align2::LEFT_CENTER, &self.st.port, font, navy);
@@ -1439,14 +1433,6 @@ mod tests {
             shell.any_click(coppercraft_model::geom::pt(10 * MIL, 10 * MIL), Click::Left, MIL);
             assert_eq!(shell.session.project.sheets[si].items.len(), before + 1, "{command}");
         }
-    }
-
-    #[test]
-    fn ports_fit_their_names() {
-        use super::{MIL, port_width};
-        assert_eq!(port_width("A"), 400 * MIL);
-        assert_eq!(port_width("Port1"), 600 * MIL);
-        assert_eq!(port_width("SPI_CLOCK_OUT"), 1200 * MIL);
     }
 
     #[test]

@@ -12,7 +12,7 @@ pub fn all() -> Vec<&'static Command> {
     vec![&OFF_SHEET_CONNECTOR, &ELLIPTICAL_ARC, &DIFF_PAIR_DIRECTIVE]
 }
 
-cmd!(OFF_SHEET_CONNECTOR, "sch.place.off_sheet_connector", "Off Sheet Connector", "Place an off sheet connector named `name`. Every connector with the same name, on any sheet, is the same net, even in a hierarchical design where plain ports only join through sheet symbols. A horizontal one connects at its left end `at` (`width` default 600mil); `vertical` stands it up.", edits: true,
+cmd!(OFF_SHEET_CONNECTOR, "sch.place.off_sheet_connector", "Off Sheet Connector", "Place an off sheet connector named `name`. Every connector with the same name, on any sheet, is the same net, even in a hierarchical design where plain ports only join through sheet symbols. A horizontal one connects at its left end `at` (`width` defaults to fit the name, at least 600mil); `vertical` stands it up.", edits: true,
     example: json!({"sheet": 0, "at": ["500mil", "1000mil"], "name": "SIG"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -21,7 +21,7 @@ cmd!(OFF_SHEET_CONNECTOR, "sch.place.off_sheet_connector", "Off Sheet Connector"
         if a.name.trim().is_empty() {
             return Err(Error::Refused("an off sheet connector needs a `name`; connectors with the same name join".into()));
         }
-        let width = a.width.map_or(mil(600.0), |l| l.0);
+        let width = a.width.map_or_else(|| sch::Port::fit_width(&a.name).max(mil(600.0)), |l| l.0);
         push_sch(s, a.sheet, sch::Kind::Port(sch::Port { at: a.at.pt(), name: a.name, io: sch::PortIo::OffSheet, width, height: mil(100.0), vertical: a.vertical, ..Default::default() }))
     });
 

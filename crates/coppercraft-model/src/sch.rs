@@ -1040,6 +1040,12 @@ impl PortAlign {
 }
 
 impl Port {
+    /// A port just long enough for its name (about 70 mil a character at the 100 mil text size, plus
+    /// the ends), at least 400 mil, rounded up to 100 mil so its far end lands on the grid.
+    pub fn fit_width(name: &str) -> i64 {
+        ((name.chars().count() as i64 * 70 + 299) / 100 * 100).max(400) * 25_400
+    }
+
     /// Altium's port STYLE value: 0 none, 1 point left, 2 point right, 3 both, plus 4 for a vertical port.
     pub fn style_code(&self) -> i64 {
         let (l, r) = self.points();
@@ -2179,5 +2185,18 @@ mod tests {
                 assert_eq!(b.any_candidate(q, |id, bounds| id != skip && rects_meet(q, bounds)), full, "{q:?} skipping {skip}");
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod port_width_tests {
+    use super::Port;
+
+    #[test]
+    fn a_port_is_as_long_as_its_name_needs() {
+        const MIL: i64 = 25_400;
+        assert_eq!(Port::fit_width("A"), 400 * MIL);
+        assert_eq!(Port::fit_width("Port1"), 600 * MIL);
+        assert_eq!(Port::fit_width("SPI_CLOCK_OUT"), 1200 * MIL);
     }
 }

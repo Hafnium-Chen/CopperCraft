@@ -569,7 +569,7 @@ fn sheet_items(
             sch::Kind::PowerPort(pp) => power_port(p, xf, pp),
             sch::Kind::Port(port) => {
                 let outline: Vec<Pos2> = port.shape().iter().map(|q| xf.p(*q)).collect();
-                p.add(Shape::convex_polygon(outline, fill_rgb(PORT_FILL), Stroke::new(1.0 + glow_px(), rgb(PORT_LINE))));
+                p.add(Shape::convex_polygon(outline, fill_rgb(item.style.fill.unwrap_or(PORT_FILL)), Stroke::new(1.0 + glow_px(), rgb(item.style.color.unwrap_or(PORT_LINE)))));
                 let (at, angle, anchor) = port.text_place(look::TEXT_GAP);
                 let align = [Align2::LEFT_CENTER, Align2::CENTER_CENTER, Align2::RIGHT_CENTER][if anchor < 0.25 { 0 } else if anchor < 0.75 { 1 } else { 2 }];
                 text_in(p, xf, &port.font.face, at, &port.name, port.font.height(look::PORT_TEXT_H), align, angle, rgb(PORT_TEXT));

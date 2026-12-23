@@ -356,7 +356,7 @@ fn apply(s: &mut Session, sheet: usize, id: u64, child: usize, a: &Action) -> Re
             }
             not_shared(s, sheet, id, child, entry, "add")?;
             let at = free_port_spot(s, child)?;
-            push_sch(s, child, sch::Kind::Port(sch::Port { at, name: entry.into(), io, width: mil(600.0), height: mil(100.0), vertical: false, ..Default::default() }))?;
+            push_sch(s, child, sch::Kind::Port(sch::Port { at, name: entry.into(), io, width: sch::Port::fit_width(entry).max(mil(600.0)), height: mil(100.0), vertical: false, ..Default::default() }))?;
         }
         Action::EntryIoFromPort { entry, port } => {
             let io = port_io(s, child, port)?;

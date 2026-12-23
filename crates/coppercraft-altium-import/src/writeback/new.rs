@@ -866,17 +866,20 @@ fn sheet_doc(sheet: &Sheet, images: &BTreeMap<String, Vec<u8>>, file: &str, rena
                 let style = PowerStyle::ALL.iter().position(|&s| s == p.style).unwrap_or(2);
                 R::new(T::PowerPort).s("COLOR", LINE).int("STYLE", style as i64).at(p.at).int("ORIENTATION", quarter(p.angle)).s("SHOWNETNAME", if p.show_net { "T" } else { "F" }).text("TEXT", &p.net)
             }
-            Kind::Port(p) => R::new(T::Port)
+            Kind::Port(p) => {
+                let r = R::new(T::Port)
                 .int("STYLE", p.style_code())
                 .int("IOTYPE", io_type(p.io))
                 .int("ALIGNMENT", p.align.code())
                 .c("WIDTH", p.width)
                 .c("HEIGHT", p.height)
-                .s("AREACOLOR", BODY)
-                .s("COLOR", LINE)
+                .s("AREACOLOR", it.style.fill.map_or(BODY, |c| i64::from(crate::sch::rgb(c.into()))))
+                .s("COLOR", it.style.color.map_or(LINE, |c| i64::from(crate::sch::rgb(c.into()))))
                 .s("TEXTCOLOR", LINE)
                 .at(p.at)
-                .text("NAME", &p.name),
+                .text("NAME", &p.name);
+                if it.style.fill.is_some() { r.flag("ISSOLID", true) } else { r }
+            }
             Kind::SheetSymbol(s) => {
                 let me = w.recs.len() - 1;
                 let unique = w.unique("", &seed);
@@ -1327,6 +1330,18 @@ mod tests {
         let back = crate::sch::sheet(&mut p, &doc, "Main.SchDoc", &mut vec![]);
         let got: Vec<(PortStyle, PortAlign, bool)> = back.items.iter().filter_map(|i| match &i.kind { Kind::Port(q) => Some((q.style, q.align, q.vertical)), _ => None }).collect();
         assert_eq!(got, want);
+    }
+
+    #[test]
+    fn a_new_ports_colours_are_written() {
+        let port = Port { at: pt(0, 0), name: "SIG".into(), io: PortIo::Input, width: 15_240_000, height: 2_540_000, vertical: false, ..Default::default() };
+        let mut sheet = one_sheet(vec![Kind::Port(port)]);
+        (sheet.items[0].style.color, sheet.items[0].style.fill) = (Some(0xFF_0000), Some(0x00_FF00));
+        let bytes = sheet_doc(&sheet, &BTreeMap::new(), "Main.SchDoc", &BTreeMap::new(), &mut BTreeMap::new(), &mut Report::default()).unwrap();
+        let doc = coppercraft_altium::sch::SchDoc::from_compound(coppercraft_altium::ole::Compound::from_bytes(&bytes).unwrap()).unwrap();
+        let mut p = Project::new("scratch");
+        let back = crate::sch::sheet(&mut p, &doc, "Main.SchDoc", &mut vec![]);
+        assert_eq!((back.items[0].style.color, back.items[0].style.fill), (Some(0xFF_0000), Some(0x00_FF00)));
     }
 
     #[test]

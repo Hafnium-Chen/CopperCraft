@@ -130,7 +130,7 @@ cmd!(SCH_SHEET_SET, "sch.sheet.set", "Sheet Options", "Set a sheet's name, paper
 
 // ---- ports and sheet symbols
 
-cmd!(SCH_PORT, "sch.place.port", "Port", "Place a port named `name`. `io` is unspecified, input, output or bidirectional. A horizontal port connects at its left end `at` and its right end (`width` further); a vertical one at `at` and `width` above it. Ports join the sheet entry of the same name on the sheet above, and with scope Global they join by name everywhere.", edits: true,
+cmd!(SCH_PORT, "sch.place.port", "Port", "Place a port named `name`. `io` is unspecified, input, output or bidirectional. A horizontal port connects at its left end `at` and its right end (`width` further); a vertical one at `at` and `width` above it. `width` defaults to fit the name (at least 400mil, in 100mil steps). Ports join the sheet entry of the same name on the sheet above, and with scope Global they join by name everywhere.", edits: true,
     example: json!({"sheet": 1, "at": ["500mil", "1000mil"], "name": "SIG", "io": "bidirectional"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -139,7 +139,7 @@ cmd!(SCH_PORT, "sch.place.port", "Port", "Place a port named `name`. `io` is uns
         if a.name.trim().is_empty() {
             return Err(Error::Refused("a port needs a name".into()));
         }
-        let (width, height) = (a.width.map_or(mil(1000.0), |l| l.0), a.height.map_or(mil(100.0), |l| l.0));
+        let (width, height) = (a.width.map_or_else(|| sch::Port::fit_width(&a.name), |l| l.0), a.height.map_or(mil(100.0), |l| l.0));
         push_sch(s, a.sheet, sch::Kind::Port(sch::Port { at: a.at.pt(), name: a.name, io: a.io, width, height, vertical: a.vertical, ..Default::default() }))
     });
 
@@ -237,7 +237,7 @@ cmd!(SCH_SHEET_FROM_SYMBOL, "sch.design.create_sheet_from_symbol", "Create Sheet
             let slot = if out { &mut r } else { &mut l };
             *slot += 1;
             let at = pt(mil(if out { 3000.0 } else { 1000.0 }), mil(4000.0 - 200.0 * *slot as f64));
-            push_sch(s, child, sch::Kind::Port(sch::Port { at, name: coppercraft_connect::channels::port_name(&e.name).into(), io: e.io, width: mil(600.0), height: mil(100.0), vertical: false, ..Default::default() }))?;
+            push_sch(s, child, sch::Kind::Port(sch::Port { at, name: coppercraft_connect::channels::port_name(&e.name).into(), io: e.io, width: sch::Port::fit_width(coppercraft_connect::channels::port_name(&e.name)).max(mil(600.0)), height: mil(100.0), vertical: false, ..Default::default() }))?;
         }
         Ok(json!({"sheet": child, "ports": ss.entries.len()}))
     });
@@ -366,7 +366,7 @@ cmd!(SCH_SYNC_ENTRIES, "sch.design.synchronize_sheet_entries_and_ports", "Synchr
                 // New ports go in a column at the left, below the ports already there.
                 for (k, e) in missing.into_iter().enumerate() {
                     let at = pt(mil(1000.0), (low - mil(200.0) * (k as i64 + 1)).max(mil(200.0)));
-                    let r = push_sch(s, ci, sch::Kind::Port(sch::Port { at, name: coppercraft_connect::channels::port_name(&e.name).into(), io: e.io, width: mil(600.0), height: mil(100.0), vertical: false, ..Default::default() }))?;
+                    let r = push_sch(s, ci, sch::Kind::Port(sch::Port { at, name: coppercraft_connect::channels::port_name(&e.name).into(), io: e.io, width: sch::Port::fit_width(coppercraft_connect::channels::port_name(&e.name)).max(mil(600.0)), height: mil(100.0), vertical: false, ..Default::default() }))?;
                     ports_added.push(json!({"sheet": ci, "id": r["id"], "name": coppercraft_connect::channels::port_name(&e.name)}));
                 }
             }
@@ -542,7 +542,7 @@ fn val<T: serde::de::DeserializeOwned>(name: &str, v: &Value) -> Result<T> {
     serde_json::from_value(v.clone()).map_err(|e| Error::Refused(format!("`{name}`: {e}")))
 }
 
-cmd!(SCH_SET_PROPERTY, "sch.set_property", "Set Property", "Change one property of the item `id` on `sheet`. Net label: text, angle, at, font, bold, italic. Power port: net, style, angle, show_net, at. Port: name, io, width, height, vertical, at. Sheet symbol: name, file, width, height, at. Text: text, size, angle, at, justify, font, bold, italic. Text frame: text, size, border, fill, note, author, align (left, centre, right), word_wrap, border_color and fill_color (#RRGGBB), x1, y1, x2, y2 (its corners), font, bold, italic. Harness connector: type, side, width, height, at, rename_entry ([from, to]). Signal harness: name, at. Junction and no-ERC marker: at. Component: designator, footprint, description, type (Standard, Mechanical, Graphical, Net Tie, Standard (No BOM), Jumper), locked, at, rotation, mirror, or any parameter name (Value, MPN, Manufacturer...). Any item: x, y move it so its Location lands there. Several items at once: `ids` instead of `id`, or `items` of form {in: \"sheet\", sheet, id} across sheets; several properties at once: `props` ({name: value}) instead of `name` and `value`. Either way it is one undo step, and nothing changes when any item refuses.", edits: true,
+cmd!(SCH_SET_PROPERTY, "sch.set_property", "Set Property", "Change one property of the item `id` on `sheet`. Net label: text, angle, at, font, bold, italic. Power port: net, style, angle, show_net, at. Port: name, io, width, height, vertical, style, align, border_color and fill_color (#RRGGBB, empty for the usual colour), at. Sheet symbol: name, file, width, height, at. Text: text, size, angle, at, justify, font, bold, italic. Text frame: text, size, border, fill, note, author, align (left, centre, right), word_wrap, border_color and fill_color (#RRGGBB), x1, y1, x2, y2 (its corners), font, bold, italic. Harness connector: type, side, width, height, at, rename_entry ([from, to]). Signal harness: name, at. Junction and no-ERC marker: at. Component: designator, footprint, description, type (Standard, Mechanical, Graphical, Net Tie, Standard (No BOM), Jumper), locked, at, rotation, mirror, or any parameter name (Value, MPN, Manufacturer...). Any item: x, y move it so its Location lands there. Several items at once: `ids` instead of `id`, or `items` of form {in: \"sheet\", sheet, id} across sheets; several properties at once: `props` ({name: value}) instead of `name` and `value`. Either way it is one undo step, and nothing changes when any item refuses.", edits: true,
     example: json!({"sheet": 0, "id": 12, "name": "text", "value": "SDA"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -629,8 +629,10 @@ fn set_one(item: &mut sch::Item, name: &str, val_: &Value) -> Result<()> {
                 "vertical" => p.vertical = val("vertical", val_)?,
                 "style" => p.style = val("style", val_)?,
                 "align" | "alignment" => p.align = val("align", val_)?,
+                "border_color" | "border_colour" => item.style.color = colour(val_)?,
+                "fill_color" | "fill_colour" => item.style.fill = colour(val_)?,
                 "at" => p.at = at_of(val_)?,
-                _ => return Err(unknown("port", "name, io, width, height, vertical, style, align, at")),
+                _ => return Err(unknown("port", "name, io, width, height, vertical, style, align, border_color, fill_color, at")),
             },
             sch::Kind::SheetSymbol(x) => match key.as_str() {
                 "name" => x.name = val("name", val_)?,
@@ -833,6 +835,19 @@ mod tests {
         s.run("sch.place.wire", json!({"sheet": 0, "points": [["1200mil", "1000mil"], ["1200mil", "1200mil"], ["1600mil", "1200mil"]]})).unwrap();
         s.run("sch.tools.annotate", json!({})).unwrap();
         s
+    }
+
+    #[test]
+    fn a_port_without_a_width_fits_its_name_and_takes_colours() {
+        let mut s = Session::default();
+        s.run("sch.sheet.add", json!({"name": "A"})).unwrap();
+        let id = s.run("sch.place.port", json!({"sheet": 0, "at": ["1000mil", "1000mil"], "name": "SPI_CLOCK_OUT"})).unwrap()["id"].clone();
+        s.run("sch.set_property", json!({"items": [{"sheet": 0, "id": id}], "name": "fill_color", "value": "#00FF00"})).unwrap();
+        s.run("sch.set_property", json!({"items": [{"sheet": 0, "id": id}], "name": "border_color", "value": "#0000FF"})).unwrap();
+        let item = s.project.sheets[0].items.iter().find(|i| Some(i.id.0) == id.as_u64()).unwrap();
+        let coppercraft_model::sch::Kind::Port(p) = &item.kind else { panic!("expected the port") };
+        assert_eq!(p.width, 1200 * 25_400);
+        assert_eq!((item.style.color, item.style.fill), (Some(0x00_00FF), Some(0x00_FF00)));
     }
 
     #[test]
