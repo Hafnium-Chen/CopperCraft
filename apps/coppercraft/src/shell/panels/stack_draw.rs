@@ -69,14 +69,17 @@ fn is_copper(l: &StackLayer) -> bool {
 }
 
 /// The band heights for `height` pixels: rows with a thickness share it in proportion, each kept
-/// between [`MIN_BAND`] and [`MAX_BAND`]; when even the least does not fit, they share it evenly.
+/// between [`MIN_BAND`] and its own ceiling, [`MAX_BAND`] for the thickest row down to 0.3 of that
+/// for a very thin one, so copper stays plainly thinner than the core in a tall window. When even
+/// the least does not fit, they share it evenly.
 fn heights(stack: &[StackLayer], height: f32) -> Vec<f32> {
     let thick: Vec<f32> = stack.iter().map(|l| l.thickness.max(0) as f32).collect();
     let n = thick.iter().filter(|t| **t > 0.0).count();
     let lines = (stack.len() - n) as f32 * LINE;
     let room = (height - lines).max(n as f32);
     let floor = MIN_BAND.min(room / n.max(1) as f32);
-    let fit = |k: f32| thick.iter().map(|t| if *t > 0.0 { (t * k).clamp(floor, MAX_BAND.max(floor)) } else { LINE }).collect::<Vec<f32>>();
+    let thickest = thick.iter().copied().fold(1.0, f32::max);
+    let fit = |k: f32| thick.iter().map(|t| if *t > 0.0 { (t * k).clamp(floor, MAX_BAND * (0.3 + 0.7 * t / thickest)) } else { LINE }).collect::<Vec<f32>>();
     let thinnest = thick.iter().copied().filter(|t| *t > 0.0).fold(f32::INFINITY, f32::min);
     let (mut lo, mut hi) = (0.0, if thinnest.is_finite() { MAX_BAND / thinnest } else { 0.0 });
     for _ in 0..40 {
@@ -374,6 +377,10 @@ mod tests {
     fn session(n: usize) -> Session {
         let mut s = coppercraft_engine::session();
         s.run("pcb.board.add", json!({"name": "Board"})).unwrap();
+        if n > 16 {
+            // The standard 1.6 mm is too thin for this many.
+            s.run("pcb.stackup", json!({"board": 0, "thickness": "3.2mm"})).unwrap();
+        }
         s.run("pcb.stackup", json!({"board": 0, "layers": n})).unwrap();
         s
     }
