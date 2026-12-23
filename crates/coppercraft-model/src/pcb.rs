@@ -2,7 +2,9 @@
 
 use crate::{Id, Origin, Param};
 use coppercraft_geom::{Arc, BoardPlacement, Coord, Point, Polygon};
+use coppercraft_rules::query::rename_nets;
 use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
 
 /// A board layer. Copper layers are numbered from the top: `Copper(0)` is the top layer and
 /// `Copper(n - 1)` the bottom, so stacks of any depth need no renumbering.
@@ -686,7 +688,43 @@ impl Default for FabSpec {
     }
 }
 
+impl Item {
+    /// Every net number of the object: its own, and a pad's or pour's.
+    pub fn each_net(&mut self, mut f: impl FnMut(&mut Option<NetId>)) {
+        f(&mut self.net);
+        match &mut self.kind {
+            Kind::Pad(p) => f(&mut p.net),
+            Kind::Pour(p) => f(&mut p.net),
+            _ => {}
+        }
+    }
+}
+
 impl Board {
+    /// Every net number on the board: free items, shelved pours and footprint primitives.
+    pub fn each_net(&mut self, mut f: impl FnMut(&mut Option<NetId>)) {
+        let items = self.items.iter_mut().chain(self.shelved.iter_mut()).map(|i| &mut **i).chain(self.components.iter_mut().flat_map(|c| c.footprint.items.iter_mut()));
+        items.for_each(|i| i.each_net(&mut f));
+    }
+
+    /// Give nets their new names (old to new) in classes, differential pairs and rule scopes. All
+    /// change at once, so two may swap.
+    pub fn rename_constraints(&mut self, to: &BTreeMap<String, String>) {
+        for c in self.classes.iter_mut().chain(self.schematic_constraints.members.iter_mut()).filter(|c| c.nets.iter().any(|n| to.contains_key(n))) {
+            let mut seen = BTreeSet::new();
+            c.nets = c.nets.iter().map(|n| to.get(n).unwrap_or(n).clone()).filter(|n| seen.insert(n.clone())).collect();
+        }
+        for n in self.pairs.iter_mut().chain(self.schematic_constraints.pairs.iter_mut()).flat_map(|p| [&mut p.positive, &mut p.negative]) {
+            if let Some(new) = to.get(n) { *n = new.clone() }
+        }
+        // Queries ignore case; an exact match comes first.
+        let new = |n: &str| to.get(n).or_else(|| to.iter().find(|(o, _)| o.eq_ignore_ascii_case(n)).map(|(_, m)| m)).cloned();
+        for r in &mut self.rules {
+            if let Some(q) = rename_nets(r.scope1(), new) { r.set_scope1(&q) }
+            if let Some(q) = rename_nets(r.scope2(), new) { r.set_scope2(&q) }
+        }
+    }
+
     /// The component classes that hold the part `designator`. Names compare without case, as
     /// rule scopes do.
     pub fn component_classes_of(&self, designator: &str) -> Vec<String> {

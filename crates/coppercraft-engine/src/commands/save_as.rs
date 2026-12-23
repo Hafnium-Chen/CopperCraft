@@ -91,7 +91,7 @@ fn check_libs(s: &mut crate::Session, to: &Path, old_dir: Option<&Path>, old_lib
 
 /// Save the project to the new place in `v` and move the session there; the result, and where
 /// the session was before. The autosaves are left to the caller.
-fn save_to(s: &mut crate::Session, v: serde_json::Value) -> crate::Result<(serde_json::Value, Option<PathBuf>)> {
+fn save_elsewhere(s: &mut crate::Session, v: serde_json::Value) -> crate::Result<(serde_json::Value, Option<PathBuf>)> {
     #[derive(Deserialize)]
     struct A { path: PathBuf }
     let a: A = params("project.save_as", v)?;
@@ -138,7 +138,7 @@ fn save_to(s: &mut crate::Session, v: serde_json::Value) -> crate::Result<(serde
 cmd!(PROJECT_SAVE_AS, "project.save_as", "Save Project As", "Save the project under a new name or in a new folder (`path`: a .ccprj, or a folder for <name>.ccprj) and carry on working there. A folder holds one project, so a folder that already has another is refused. Everything else in the old project folder (libraries, notes, output job settings) is copied along, except its git history, autosaves and Project Outputs; files already at the new place are kept. A new folder outside any git repository becomes one.", edits: false, effect: Files,
     example: json!({"path": "/path/to/copy/design.ccprj"}),
     run: |s, v| {
-        let (out, old) = save_to(s, v)?;
+        let (out, old) = save_elsewhere(s, v)?;
         s.dirty = false;
         crate::autosave::saved(s, old.as_deref());
         s.refresh_stamp();
@@ -149,7 +149,7 @@ cmd!(PROJECT_SAVE_COPY, "project.save_copy", "Save Copy As", "Write a copy of th
     example: json!({"path": "/path/to/snapshot/design.ccprj"}),
     run: |s, v| {
         let (project, path, dirty) = (s.project.clone(), s.path.clone(), s.dirty);
-        let copy = save_to(s, v);
+        let copy = save_elsewhere(s, v);
         // The copy's files are new; the original's unsaved work, and its autosave, are as they were.
         if let Some(copy) = s.path.as_deref().filter(|p| copy.is_ok() && Some(*p) != path.as_deref()) {
             crate::autosave::discard(copy);
