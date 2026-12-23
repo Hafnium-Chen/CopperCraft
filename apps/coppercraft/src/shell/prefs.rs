@@ -1069,6 +1069,7 @@ mod tests {
         // A missing file is the defaults.
         assert!(load_from(&f) == Prefs::default());
         let p = Prefs {
+            agent_setting: "allow".into(),
             units_mm: false,
             sheet_grid: 1_270_000,
             board_grid: 127_000,

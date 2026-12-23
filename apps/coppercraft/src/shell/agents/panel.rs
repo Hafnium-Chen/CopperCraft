@@ -236,7 +236,7 @@ fn starters(ui: &mut Ui, act: &mut Option<Act>) {
                 ui.add(Label::new(RichText::new(s.about).size(t.font_small).color(t.form_dim)).selectable(false).wrap());
             });
         });
-        let r = ui.interact(card.response.rect, ui.id().with(s.title), egui::Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+        let r = ui.interact(card.response.rect, ui.scope_id().with(s.title), egui::Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
         r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, s.title));
         if r.hovered() || r.has_focus() {
             ui.painter().rect_stroke(r.rect, t.radius_lg, egui::Stroke::new(1.0, t.form_primary), egui::StrokeKind::Inside);
@@ -269,7 +269,7 @@ fn tool_rows(ui: &mut Ui, tools: &[Tool], open: &mut std::collections::HashSet<u
             kit::assistant_tool_status(ui, mark(all));
             ui.add(Label::new(RichText::new(&text).size(t.font_small).color(t.form_ink)).selectable(false).truncate());
         });
-        let r = ui.interact(row.response.rect, ui.id().with("fold"), egui::Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+        let r = ui.interact(row.response.rect, ui.scope_id().with("fold"), egui::Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
         r.widget_info(|| egui::WidgetInfo::selected(egui::Role::DisclosureTriangle, true, is_open, &text));
         if r.clicked() && !open.remove(&i) {
             open.insert(i);
@@ -321,10 +321,10 @@ fn question(ui: &mut Ui, h: &Held, waiting: usize, act: &mut Option<Act>) {
             if kit::primary_button(ui, "Allow").clicked() {
                 *act = Some(Act::Answer { yes: true, all: false });
             }
-            if h.reach == Reach::Design && kit::button(ui, "Allow for This Request", kit::Button::default()).on_hover_text("Do not ask again about design changes until the agent has finished this request").clicked() {
+            if h.reach == Reach::Design && kit::button(ui, "Allow for This Request", kit::Button::Normal).on_hover_text("Do not ask again about design changes until the agent has finished this request").clicked() {
                 *act = Some(Act::Answer { yes: true, all: true });
             }
-            if kit::button(ui, "Do Not Allow", kit::Button::default()).clicked() {
+            if kit::button(ui, "Do Not Allow", kit::Button::Normal).clicked() {
                 *act = Some(Act::Answer { yes: false, all: false });
             }
         });
