@@ -163,7 +163,8 @@ fn draw(s: &mut Shell, ctx: &egui::Context, events: Vec<egui::Event>) -> String 
     let mut text = String::new();
     for events in [vec![], events] {
         let screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(340.0, 700.0)));
-        let out = ctx.run_ui(egui::RawInput { screen_rect, events, ..Default::default() }, |ui| s.agents_panel(ui));
+        let mut out = ctx.run_ui(egui::RawInput { screen_rect, events, ..Default::default() }, |ui| s.agents_panel(ui));
+        out.textures_delta.clear();
         text = out.shapes.iter().map(|c| texts(&c.shape)).collect();
     }
     text
