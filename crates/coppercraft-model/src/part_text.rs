@@ -69,6 +69,12 @@ pub fn board_text(c: &pcb::Component, t: &pcb::Text) -> Option<bool> {
     }
 }
 
+/// [`board_text`] for the copy on the silkscreen, the one automatic placement moves and the
+/// placed-by-hand mark is about. `None` for a copy on a fab or other layer.
+pub fn silk_text(c: &pcb::Component, t: &pcb::Text) -> Option<bool> {
+    board_text(c, t).filter(|_| matches!(t.layer, pcb::Layer::TopOverlay | pcb::Layer::BottomOverlay))
+}
+
 pub fn by_hand(c: &pcb::Component, comment: bool) -> bool {
     crate::param(&c.params, BY_HAND[usize::from(comment)]).is_some()
 }

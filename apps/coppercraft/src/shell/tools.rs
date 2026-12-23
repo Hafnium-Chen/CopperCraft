@@ -389,7 +389,7 @@ impl Shell {
     /// One click on the canvas at a raw document point.
     pub(super) fn tool_click(&mut self, raw: Point, click: Click, tol: Coord) {
         let list = self.opts.pick_list.take();
-        // Paused by Tab: only the overlay's button carries on.
+        // Paused by Tab: of the clicks, only one on the overlay's button carries on.
         if self.opts.paused {
             return;
         }
@@ -570,8 +570,8 @@ impl Shell {
         ctrl
     }
 
-    /// A drag with the select tool, on a sheet, a board or a part: it moves what is under the
-    /// press, or draws a selection box from empty canvas.
+    /// A drag on a sheet, a board or a part: the select tool moves what is under the press, or draws
+    /// a selection box from empty canvas; a two-point tool places its shape.
     pub(super) fn canvas_drag(&mut self, resp: &egui::Response, xf: &view::Xf, raw: Option<Point>, tol: Coord) {
         if self.opts.carry != 0 {
             return;
@@ -588,9 +588,11 @@ impl Shell {
                     (self.drag, self.drag_view, self.opts.boxsel) = (None, None, None);
                     (self.opts.drag_text, self.opts.drag_refused) = (None, None);
                     self.pn.pe.drop_drag();
+                    self.two_drop();
                 }
             }
         }
+        self.drag_right_press(&resp.ctx);
     }
 
     /// Canvas input and the tool overlay, after the document is drawn.
@@ -600,17 +602,22 @@ impl Shell {
         let raw = self.pointer(resp, &xf);
         // Read before the click: the right click that ends a tool must not also open the menu.
         let busy = self.tool != Tool::Select || self.opts.carry != 0;
+        let two = self.two_points();
+        if two {
+            self.canvas_drag(resp, &xf, raw, tol);
+        }
+        let right = self.right_clicked(resp);
         if let Some(raw) = raw {
             let ctrl = self.read_modifiers(resp);
             if resp.double_clicked() {
                 self.tool_click(raw, Click::Double, tol);
             } else if resp.clicked() {
                 self.tool_click(raw, if ctrl && self.tool == Tool::Select { Click::Ctrl } else { Click::Left }, tol);
-            } else if resp.secondary_clicked() {
+            } else if right {
                 self.tool_click(raw, Click::Right, tol);
             }
         }
-        if self.tool == Tool::Select {
+        if self.tool == Tool::Select && !two {
             self.canvas_drag(resp, &xf, raw, tol);
         }
         // The net under the cursor, for the status bar.
@@ -745,7 +752,7 @@ impl Shell {
 
     /// Press on an object to drag it (and the rest of the selection, if it was selected).
     pub(super) fn drag_begin(&mut self, start: Point, tol: Coord) {
-        if self.plan_on() || self.pe_drag_begin(start, tol) {
+        if self.pe_drag_begin(start, tol) || self.two_begin(start, tol) || self.plan_on() {
             return;
         }
         self.st.selected_entry = None;
@@ -832,7 +839,7 @@ impl Shell {
 
     /// Release: one undoable drag that keeps wires and tracks connected.
     pub(super) fn drag_end(&mut self, end: Point) {
-        if self.pe_drag_end(end) {
+        if self.pe_drag_end(end) || self.two_end(end) {
             return;
         }
         let view = self.drag_view.take();

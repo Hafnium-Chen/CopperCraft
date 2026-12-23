@@ -3,17 +3,8 @@
 //! the second.
 
 use super::*;
+use crate::shell::two_points::Press;
 use coppercraft_parts::Part;
-
-/// A two-point shape being placed by a drag.
-#[derive(Clone, Copy)]
-pub(super) struct Draw {
-    /// Where it was pressed, in document nm, and how far from there still counts as a click.
-    start: Point,
-    tol: Coord,
-    /// The first point was there before the press: a click's, or the end of the last line.
-    second: bool,
-}
 
 impl PeTool {
     pub(super) fn two_points(self) -> bool {
@@ -32,14 +23,14 @@ impl Shell {
         if !second {
             self.pe_click(start, true, tol);
         }
-        self.pn.pe.draw = Some(Draw { start, tol, second });
+        self.pn.pe.draw = Some(Press::new(start, tol, second));
     }
 
     /// Release: the second point. A press let go where it was made is only the first click.
-    pub(super) fn pe_draw_end(&mut self, d: Draw, end: Point, symbol: bool) {
+    pub(super) fn pe_draw_end(&mut self, d: Press, end: Point, symbol: bool) {
         let st = &self.pn.pe;
         let Some(&first) = st.points.first().filter(|_| st.tool.two_points()) else { return };
-        if !d.second && (d.start.distance(end) <= d.tol as f64 || snap(end, step(symbol)) == first) {
+        if d.is_click(end, snap(end, step(symbol)) == first) {
             return;
         }
         self.pe_click(end, true, d.tol);
@@ -47,6 +38,11 @@ impl Shell {
         if !d.second && self.pn.pe.tool.line() {
             self.pn.pe.points.clear();
         }
+    }
+
+    /// Let go of a shape being dragged. True when there was one.
+    pub(in crate::shell) fn pe_drop_draw(&mut self) -> bool {
+        self.pn.pe.draw.is_some() && self.pn.pe.drop_drag()
     }
 
     /// A point of a two-point shape, already on the grid.

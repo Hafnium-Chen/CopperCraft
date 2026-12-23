@@ -139,3 +139,45 @@ fn a_text_placed_by_hand_stays_until_it_is_reset() {
         assert_eq!(run(&mut s, "pcb.designators.tidy", json!({}))["by_hand"], json!([]));
     }
 }
+
+#[test]
+fn a_fab_copy_of_a_designator_leaves_the_silkscreen_one_to_automatic_placement() {
+    for bottom in [false, true] {
+        let mut s = board(bottom);
+        run(&mut s, "pcb.designators.tidy", json!({}));
+        // A copy on a fab layer, first in the footprint.
+        let c = &mut s.project.boards[0].components[0];
+        let mut copy = c.footprint.items.iter().find(|i| matches!(i.kind, pcb::Kind::Text(_))).unwrap().clone();
+        copy.id = coppercraft_model::Id(90_000);
+        if let pcb::Kind::Text(t) = &mut copy.kind {
+            t.layer = pcb::Layer::Mechanical(1);
+        }
+        c.footprint.items.insert(0, copy);
+        let on = |l: pcb::Layer| move |k: &pcb::Kind| matches!(k, pcb::Kind::Text(t) if t.layer == l);
+        let at = |s: &Session, l: pcb::Layer| s.project.boards[0].components[0].footprint.items.iter().find_map(|i| if let pcb::Kind::Text(t) = &i.kind { (t.layer == l).then_some((t.at, t.angle)) } else { None }).unwrap();
+        let (silk, fab) = (pcb::Layer::TopOverlay, pcb::Layer::Mechanical(1));
+        let copy = item(&s, on(fab));
+        let auto = at(&s, silk);
+        for (id, p) in [
+            ("pcb.text.set", json!({"items": [copy], "rotation": 270, "x": "3mm"})),
+            ("edit.rotate", json!({"items": [copy], "angle": 90})),
+            ("edit.move", json!({"items": [copy], "dx": "3mm", "dy": 0})),
+        ] {
+            let was = at(&s, fab);
+            run(&mut s, id, p);
+            assert_ne!(at(&s, fab), was, "{id}");
+            assert_eq!(run(&mut s, "pcb.designators.tidy", json!({}))["by_hand"], json!([]), "{id}, bottom {bottom}");
+            assert_eq!(at(&s, silk), auto, "{id}, bottom {bottom}");
+        }
+        for on in [true, false] {
+            let e = s.run("pcb.text.set", json!({"items": [copy], "autoposition": on})).unwrap_err().to_string();
+            assert!(e.contains("silkscreen"), "{e}");
+        }
+        // Moved by name, it is the silkscreen one that goes and is marked.
+        let was = at(&s, fab);
+        run(&mut s, "pcb.text.move", json!({"designator": "U1", "dx": "3mm"}));
+        assert_eq!(at(&s, fab), was);
+        assert_ne!(at(&s, silk), auto);
+        assert_eq!(run(&mut s, "pcb.designators.tidy", json!({}))["by_hand"], json!(["U1"]));
+    }
+}
