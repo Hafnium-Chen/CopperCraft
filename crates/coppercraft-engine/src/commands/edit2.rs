@@ -34,19 +34,9 @@ pub(super) struct Clip {
     pub last_copper: Option<u8>,
 }
 
-/// Every net number of a board object: the item's own, and a pad's or pour's.
-pub(super) fn each_net(i: &mut pcb::Item, f: &mut impl FnMut(&mut Option<pcb::NetId>)) {
-    f(&mut i.net);
-    match &mut i.kind {
-        pcb::Kind::Pad(p) => f(&mut p.net),
-        pcb::Kind::Pour(p) => f(&mut p.net),
-        _ => {}
-    }
-}
-
 /// Renumber the nets of a copy from board `b` into `names`.
 fn name_nets(i: &mut pcb::Item, b: &pcb::Board, names: &mut Vec<String>) {
-    each_net(i, &mut |net| {
+    i.each_net(|net| {
         *net = net.and_then(|n| b.net_name(n)).map(|name| {
             let at = names.iter().position(|x| x == name).unwrap_or_else(|| {
                 names.push(name.to_string());
@@ -61,7 +51,7 @@ fn name_nets(i: &mut pcb::Item, b: &pcb::Board, names: &mut Vec<String>) {
 /// number had no name, so that object is left on no net.
 fn bind_nets(i: &mut pcb::Item, names: &[String], b: &mut pcb::Board) -> bool {
     let mut all = true;
-    each_net(i, &mut |net| {
+    i.each_net(|net| {
         let Some(n) = *net else { return };
         let Some(name) = names.get(n.0 as usize) else {
             (*net, all) = (None, false);
