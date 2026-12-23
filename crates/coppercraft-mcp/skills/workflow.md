@@ -377,8 +377,8 @@ every copper neck as Altium does (also on repour). `info` in the result lists no
     `export.gerbers`, `export.ipc2581`, `export.kicad` and an output job's Gerber or IPC-2581 outputs are refused, writing nothing, while a
     polygon pour is out of date (something moved or was added near it since it was poured): the error names the pours, and
     `pcb.pour.repour {"board": 0}` (Tools > Polygon Pours > Repour All) fixes it.
-    Coordinates are relative to the board's user origin (Edit > Origin > Set, imported from Altium), as Altium writes
-    them, so they line up with Altium's own Gerbers; `{"absolute": true}` (or `absolute` in an outjob) writes them from absolute zero.
+    Coordinates are relative to the board's user origin (Edit > Origin > Set, imported from Altium),
+    so they line up with Altium's own Gerbers; `{"absolute": true}` (or `absolute` in an outjob) writes them from absolute zero.
     Pick and place files are measured from the same user origin, so they match the Gerbers. IPC-2581 keeps absolute
     coordinates: it is one self-contained file with its own outline, not a set that has to line up.
     Say what the fab builds first: `pcb.stackup {"board": 0, "thickness": "1.6mm", "copper": "1oz", "finish": "ENIG", "mask": "green", "silk": "white"}`
