@@ -70,7 +70,7 @@ impl Shell {
                     result
                 }
                 // Something else changed the design meanwhile, and that is not thrown away.
-                Ok((_, Ok(_))) if command.edits => Err(Error::Refused("the design changed while this ran, so its result was left out: run it again".into())),
+                Ok((_, Ok(_))) if command.effect() == Effect::Edits || command.edits => Err(Error::Refused("the design changed while this ran, so its result was left out: run it again".into())),
                 Ok((_, result)) => result,
             };
             let value = shell.engine_done(command.id, (seen.generation, seen.replacement), result);
@@ -263,6 +263,26 @@ mod tests {
         finish(&ctx, &mut shell);
         assert_eq!(bytes(&shell), changed);
         assert!(shell.messages.last().is_some_and(|m| m.contains("run it again")));
+    }
+
+    #[test]
+    fn undo_and_redo_are_refused_when_the_design_changed_meanwhile() {
+        let ctx = egui::Context::default();
+        let mut shell = board(&ctx);
+        let via = |shell: &mut Shell, x: &str| shell.session.run("pcb.place.via", json!({"board": 0, "at": [x, "10mm"], "diameter": "0.6mm", "hole": "0.3mm", "net": "VCC"})).unwrap();
+        via(&mut shell, "20mm");
+        for id in ["edit.undo", "edit.redo"] {
+            if id == "edit.redo" {
+                shell.session.run("edit.undo", json!({})).unwrap();
+            }
+            shell.jobs.wait_not_at_all();
+            shell.engine_job(id, json!({}), |_, done| assert!(done.is_none(), "it did not happen"));
+            via(&mut shell, "25mm");
+            let changed = bytes(&shell);
+            finish(&ctx, &mut shell);
+            assert_eq!(bytes(&shell), changed, "{id}");
+            assert!(shell.messages.last().is_some_and(|m| m.contains("run it again")), "{id}: {:?}", shell.messages.last());
+        }
     }
 
     /// Space, and the click that puts a copy down: the pour around it is not the window's to wait for.
