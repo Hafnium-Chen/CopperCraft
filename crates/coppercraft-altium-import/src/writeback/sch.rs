@@ -476,6 +476,20 @@ fn sheet_symbol(doc: &mut SchDoc, kids: &[Vec<usize>], i: usize, a: &SheetSymbol
     Ok(())
 }
 
+/// Write the border and fill colours of a port that differ from those its record has.
+fn port_colours(r: &mut Record, was: &coppercraft_model::sch::Style, now: &coppercraft_model::sch::Style) {
+    for (key, usual, was, now) in [("COLOR", super::PORT_LINE, was.color, now.color), ("AREACOLOR", super::PORT_FILL, was.fill, now.fill)] {
+        if was != now {
+            set_int(r, key, now.map_or(usual, |c| i64::from(crate::sch::rgb(c.into()))));
+        }
+    }
+}
+
+/// The record colour of a port's name.
+pub(super) fn port_text(p: &coppercraft_model::sch::Port) -> i64 {
+    p.text_color.map_or(super::PORT_LINE, |c| i64::from(crate::sch::rgb(c.into())))
+}
+
 /// Whether an edit changed a font that [`write_item`] does not write.
 fn font_changed(was: &Kind, now: &Kind) -> bool {
     match (was, now) {
@@ -556,6 +570,9 @@ pub(super) fn write_item(doc: &mut SchDoc, kids: &[Vec<usize>], i: usize, was: &
             set_text(r, "NAME", &a.name, &b.name)?;
             if a.io != b.io {
                 set_int(r, "IOTYPE", index_of(&IO, &b.io));
+            }
+            if a.text_color != b.text_color {
+                set_int(r, "TEXTCOLOR", port_text(b));
             }
         }
         (Kind::Text(a), Kind::Text(b)) if r.kind() == Some(T::Label) => {
@@ -828,6 +845,7 @@ fn add(doc: &mut SchDoc, kids: &[Vec<usize>], refs: &[(usize, &Item)], it: &Kind
             set_int(&mut r, "IOTYPE", index_of(&IO, &p.io));
             set_int(&mut r, "STYLE", p.style_code());
             set_int(&mut r, "ALIGNMENT", p.align.code());
+            set_int(&mut r, "TEXTCOLOR", port_text(p));
             set_coord(&mut r, "WIDTH", e5(p.width));
             set_coord(&mut r, "HEIGHT", e5(p.height));
         }
@@ -950,8 +968,14 @@ pub(super) fn write_sheet(project: &Project, imported: &Project, sheet: &Sheet, 
                 match add(doc, &kids, &refs, &it.kind, &mut ids, &format!("{file}/new/{n}"), &project.images, &mut pics) {
                     Ok(()) => {
                         added += doc.header.records.len() - snapshot;
-                        if let Kind::Component(c) = &it.kind {
-                            report.warnings.extend(left_out(file, c, &unwritten(None, c)));
+                        match (&it.kind, doc.header.records.last_mut()) {
+                            (Kind::Component(c), _) => report.warnings.extend(left_out(file, c, &unwritten(None, c))),
+                            // The port it is a copy of may have colours of its own.
+                            (Kind::Port(_), Some(r)) => {
+                                let copied = crate::sch::port_style(r);
+                                port_colours(r, &copied, &it.style);
+                            }
+                            _ => {}
                         }
                     }
                     Err(what) => {
@@ -967,8 +991,10 @@ pub(super) fn write_sheet(project: &Project, imported: &Project, sheet: &Sheet, 
         };
         let Some(was) = old.get(&k) else { continue };
         seen.insert(k.clone());
-        // An object's own colour, fill and dash are not written to an existing record yet.
-        if was.style != it.style {
+        // An object's own colour, fill and dash are not written to an existing record yet, but a port's colours are.
+        if matches!(it.kind, Kind::Port(_)) && k.0 == "FileHeader" && (was.style.dash, was.style.hollow) == (it.style.dash, it.style.hollow) {
+            port_colours(&mut doc.objects_mut()[k.1], &was.style, &it.style);
+        } else if was.style != it.style {
             *stuck.entry("colour, fill and line style changes on existing objects").or_default() += 1;
         }
         if was.kind == it.kind {

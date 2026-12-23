@@ -295,6 +295,9 @@ fn sch_changed(a: &sch::Kind, b: &sch::Kind) -> String {
             if x.text != y.text {
                 return format!("net label {} renamed to {}", x.text, y.text);
             }
+            if x.justify != y.justify {
+                parts.push("justification changed".into());
+            }
             points(&[x.at], &[y.at], &mut parts);
         }
         (PowerPort(x), PowerPort(y)) => {
@@ -306,6 +309,9 @@ fn sch_changed(a: &sch::Kind, b: &sch::Kind) -> String {
         (Port(x), Port(y)) => {
             if x.name != y.name {
                 parts.push(format!("renamed to {}", y.name));
+            }
+            if x.text_color != y.text_color {
+                parts.push("text colour changed".into());
             }
             points(&[x.at], &[y.at], &mut parts);
         }

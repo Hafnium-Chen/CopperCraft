@@ -1056,6 +1056,9 @@ pub struct Port {
     /// Where the name sits inside the box.
     #[serde(default, skip_serializing_if = "PortAlign::is_center")]
     pub align: PortAlign,
+    /// The colour of its name, 0xRRGGBB. None is the usual port colour.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text_color: Option<u32>,
 }
 
 /// The ends of a port or off sheet connector that are drawn as arrow points (Altium's port Style).

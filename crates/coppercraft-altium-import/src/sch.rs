@@ -300,6 +300,16 @@ fn text_frame(r: &Record, fonts: &Fonts) -> Text {
     Text { at: pt(a.x.min(b.x), a.y.max(b.y)), text: text(r, "TEXT").replace("~1", "\n"), size: fonts.size(r), angle: 0.0, justify: Justify::TopLeft, font: fonts.font(r) }
 }
 
+/// The colour a record names under `key`, unless it is the `usual` one.
+fn own_colour(r: &Record, key: &str, usual: i64) -> Option<u32> {
+    r.get_i64(key).filter(|&n| n != usual).map(rgb)
+}
+
+/// A port's border and fill. Altium fills every port, and writes no ISSOLID on one.
+pub(crate) fn port_style(r: &Record) -> Style {
+    Style { fill: own_colour(r, "AREACOLOR", crate::writeback::PORT_FILL), ..style_of(r, false) }
+}
+
 fn regular_port(r: &Record, fonts: &Fonts) -> Port {
     Port {
         at: at(r),
@@ -311,6 +321,7 @@ fn regular_port(r: &Record, fonts: &Fonts) -> Port {
         font: fonts.nth(r.get_i64("TEXTFONTID").or_else(|| r.get_i64("FONTID")).unwrap_or(0)),
         style: [PortStyle::None, PortStyle::Left, PortStyle::Right, PortStyle::LeftRight][(int(r, "STYLE").rem_euclid(4)) as usize],
         align: PortAlign::from_code(int(r, "ALIGNMENT")),
+        text_color: own_colour(r, "TEXTCOLOR", crate::writeback::PORT_LINE),
     }
 }
 
@@ -440,6 +451,7 @@ pub fn sheet(project: &mut Project, d: &SchDoc, file: &str, warnings: &mut Vec<S
         }
         let mut kind = kind;
         match &mut kind {
+            Kind::Port(_) => style = port_style(r),
             // A wire's colour is part of its own line style, so that editing it shows.
             Kind::Wire { .. } | Kind::Bus { .. } => style.color = None,
             // So are a text frame's and a note's box colours.

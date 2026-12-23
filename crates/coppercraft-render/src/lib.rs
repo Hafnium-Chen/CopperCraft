@@ -969,7 +969,7 @@ pub fn draw_sheet(v: &mut View, sheet: &sch::Sheet) {
                 let (at, angle, anchor) = p.text_place(look::TEXT_GAP);
                 // The item's colour is the outline's.
                 v.tint.color = None;
-                v.text_in(&p.font.face, &p.name, at, p.font.height(look::PORT_TEXT_H), angle, (anchor, 0.5), thin, PORT_TEXT);
+                v.text_in(&p.font.face, &p.name, at, p.font.height(look::PORT_TEXT_H), angle, (anchor, 0.5), thin, p.text_color.unwrap_or(PORT_TEXT));
             }
             sch::Kind::SheetSymbol(s) => {
                 let r = [s.at, s.at + pt(s.size.x, 0), s.at + pt(s.size.x, -s.size.y), s.at - pt(0, s.size.y)];

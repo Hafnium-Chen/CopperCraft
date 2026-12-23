@@ -572,7 +572,7 @@ fn sheet_items(
                 p.add(Shape::convex_polygon(outline, fill_rgb(item.style.fill.unwrap_or(PORT_FILL)), Stroke::new(1.0 + glow_px(), rgb(item.style.color.unwrap_or(PORT_LINE)))));
                 let (at, angle, anchor) = port.text_place(look::TEXT_GAP);
                 let align = [Align2::LEFT_CENTER, Align2::CENTER_CENTER, Align2::RIGHT_CENTER][if anchor < 0.25 { 0 } else if anchor < 0.75 { 1 } else { 2 }];
-                text_in(p, xf, &port.font.face, at, &port.name, port.font.height(look::PORT_TEXT_H), align, angle, rgb(PORT_TEXT));
+                text_in(p, xf, &port.font.face, at, &port.name, port.font.height(look::PORT_TEXT_H), align, angle, rgb(port.text_color.unwrap_or(PORT_TEXT)));
             }
             sch::Kind::SheetSymbol(s) => {
                 let r = egui::Rect::from_two_pos(xf.p(s.at), xf.p(s.at + coppercraft_model::geom::pt(s.size.x, -s.size.y)));

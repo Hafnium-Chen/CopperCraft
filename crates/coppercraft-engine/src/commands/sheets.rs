@@ -542,7 +542,7 @@ fn val<T: serde::de::DeserializeOwned>(name: &str, v: &Value) -> Result<T> {
     serde_json::from_value(v.clone()).map_err(|e| Error::Refused(format!("`{name}`: {e}")))
 }
 
-cmd!(SCH_SET_PROPERTY, "sch.set_property", "Set Property", "Change one property of the item `id` on `sheet`. Net label: text, angle, at, justify (bottom_left, middle_centre, top_right...), font, bold, italic. Power port: net, style, angle, show_net, at. Port: name, io, width, height, vertical, style, align, border_color and fill_color (#RRGGBB, empty for the usual colour), at. Sheet symbol: name, file, width, height, at. Text: text, size, angle, at, justify, font, bold, italic. Text frame: text, size, border, fill, note, author, align (left, centre, right), word_wrap, border_color and fill_color (#RRGGBB), x1, y1, x2, y2 (its corners), border_width, clip, font, bold, italic, underline; `collapsed` folds a note away to a small marker. Harness connector: type, side, width, height, at, rename_entry ([from, to]). Signal harness: name, at. Junction and no-ERC marker: at. Component: designator, footprint, description, type (Standard, Mechanical, Graphical, Net Tie, Net Tie (in BOM), Standard (No BOM), Jumper), locked, at, rotation, mirror, or any parameter name (Value, MPN, Manufacturer...). Any item: x, y move it so its Location lands there. Several items at once: `ids` instead of `id`, or `items` of form {in: \"sheet\", sheet, id} across sheets; several properties at once: `props` ({name: value}) instead of `name` and `value`. Either way it is one undo step, and nothing changes when any item refuses.", edits: true,
+cmd!(SCH_SET_PROPERTY, "sch.set_property", "Set Property", "Change one property of the item `id` on `sheet`. Net label: text, angle, at, justify (bottom_left, middle_centre, top_right...), font, bold, italic. Power port: net, style, angle, show_net, at. Port: name, io, width, height, vertical, style, align, border_color, fill_color and text_color (#RRGGBB, empty for the usual colour), at. Sheet symbol: name, file, width, height, at. Text: text, size, angle, at, justify, font, bold, italic. Text frame: text, size, border, fill, note, author, align (left, centre, right), word_wrap, border_color and fill_color (#RRGGBB), x1, y1, x2, y2 (its corners), border_width, clip, font, bold, italic, underline; `collapsed` folds a note away to a small marker. Harness connector: type, side, width, height, at, rename_entry ([from, to]). Signal harness: name, at. Junction and no-ERC marker: at. Component: designator, footprint, description, type (Standard, Mechanical, Graphical, Net Tie, Net Tie (in BOM), Standard (No BOM), Jumper), locked, at, rotation, mirror, or any parameter name (Value, MPN, Manufacturer...). Any item: x, y move it so its Location lands there. Several items at once: `ids` instead of `id`, or `items` of form {in: \"sheet\", sheet, id} across sheets; several properties at once: `props` ({name: value}) instead of `name` and `value`. Either way it is one undo step, and nothing changes when any item refuses.", edits: true,
     example: json!({"sheet": 0, "id": 12, "name": "text", "value": "SDA"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -638,8 +638,9 @@ fn set_one(item: &mut sch::Item, name: &str, val_: &Value) -> Result<()> {
                 "align" | "alignment" => p.align = val("align", val_)?,
                 "border_color" | "border_colour" => item.style.color = colour(val_)?,
                 "fill_color" | "fill_colour" => item.style.fill = colour(val_)?,
+                "text_color" | "text_colour" => p.text_color = colour(val_)?,
                 "at" => p.at = at_of(val_)?,
-                _ => return Err(unknown("port", "name, io, width, height, vertical, style, align, border_color, fill_color, at")),
+                _ => return Err(unknown("port", "name, io, width, height, vertical, style, align, border_color, fill_color, text_color, at")),
             },
             sch::Kind::SheetSymbol(x) => match key.as_str() {
                 "name" => x.name = val("name", val_)?,
@@ -846,15 +847,40 @@ mod tests {
     }
 
     #[test]
+    fn rotation_and_mirrored_in_properties_act_as_the_edit_commands_do() {
+        let part = |cmds: &[(&str, Value)]| {
+            let mut s = crate::session();
+            s.run("sch.sheet.add", json!({"name": "S"})).unwrap();
+            let id = s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["1000mil", "2000mil"], "designator": "R1"})).unwrap()["id"].as_u64().unwrap();
+            for (cmd, v) in cmds {
+                let mut v = v.clone();
+                match *cmd {
+                    "sch.set_property" => (v["sheet"], v["id"]) = (json!(0), json!(id)),
+                    _ => v["items"] = json!([crate::Sel::Sheet { sheet: 0, id }]),
+                }
+                s.run(cmd, v).unwrap();
+            }
+            s.project.sheets[0].items.iter().find(|i| i.id.0 == id).unwrap().kind.clone()
+        };
+        let turned = part(&[("edit.rotate", json!({"angle": 90}))]);
+        assert_eq!(part(&[("sch.set_property", json!({"name": "rotation", "value": 90}))]), turned);
+        let flipped = part(&[("edit.mirror", json!({"axis": "x", "about": ["1000mil", "2000mil"]}))]);
+        assert_eq!(part(&[("sch.set_property", json!({"name": "mirrored", "value": true}))]), flipped);
+        assert_ne!(turned, flipped);
+    }
+
+    #[test]
     fn a_port_without_a_width_fits_its_name_and_takes_colours() {
         let mut s = crate::session();
         s.run("sch.sheet.add", json!({"name": "A"})).unwrap();
         let id = s.run("sch.place.port", json!({"sheet": 0, "at": ["1000mil", "1000mil"], "name": "SPI_CLOCK_OUT"})).unwrap()["id"].clone();
         s.run("sch.set_property", json!({"sheet": 0, "id": id, "name": "fill_color", "value": "#00FF00"})).unwrap();
         s.run("sch.set_property", json!({"sheet": 0, "id": id, "name": "border_color", "value": "#0000FF"})).unwrap();
+        s.run("sch.set_property", json!({"sheet": 0, "id": id, "name": "text_color", "value": "#112233"})).unwrap();
         let item = s.project.sheets[0].items.iter().find(|i| Some(i.id.0) == id.as_u64()).unwrap();
         let coppercraft_model::sch::Kind::Port(p) = &item.kind else { panic!("expected the port") };
         assert_eq!(p.width, 1200 * 25_400);
+        assert_eq!(p.text_color, Some(0x11_2233));
         assert_eq!((item.style.color, item.style.fill), (Some(0x00_00FF), Some(0x00_FF00)));
     }
 

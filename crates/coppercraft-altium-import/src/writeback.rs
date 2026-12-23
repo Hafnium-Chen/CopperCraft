@@ -577,6 +577,9 @@ fn put(doc: &mut PcbDoc, stream: &str, i: usize, k: usize, v: f64) {
     }
 }
 
+/// Altium's usual colours of a port's border and name, and of its inside.
+pub(crate) const PORT_LINE: i64 = 128;
+pub(crate) const PORT_FILL: i64 = 8_454_143;
 const STREAMS: [&str; 6] = ["Tracks6", "Arcs6", "Vias6", "Pads6", "Texts6", "Fills6"];
 
 /// Altium's float format in property records (` 9.00000000000000E+0001`), or plain digits when

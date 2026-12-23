@@ -876,18 +876,17 @@ fn sheet_doc(sheet: &Sheet, images: &BTreeMap<String, Vec<u8>>, file: &str, rena
                 R::new(T::PowerPort).s("COLOR", LINE).int("STYLE", style as i64).at(p.at).int("ORIENTATION", quarter(p.angle)).s("SHOWNETNAME", if p.show_net { "T" } else { "F" }).text("TEXT", &p.net)
             }
             Kind::Port(p) => {
-                let r = R::new(T::Port)
+                R::new(T::Port)
                 .int("STYLE", p.style_code())
                 .int("IOTYPE", io_type(p.io))
                 .int("ALIGNMENT", p.align.code())
                 .c("WIDTH", p.width)
                 .c("HEIGHT", p.height)
-                .s("AREACOLOR", it.style.fill.map_or(BODY, |c| i64::from(crate::sch::rgb(c.into()))))
+                .s("AREACOLOR", it.style.fill.map_or(super::PORT_FILL, |c| i64::from(crate::sch::rgb(c.into()))))
                 .s("COLOR", it.style.color.map_or(LINE, |c| i64::from(crate::sch::rgb(c.into()))))
-                .s("TEXTCOLOR", LINE)
+                .int("TEXTCOLOR", super::sch::port_text(p))
                 .at(p.at)
-                .text("NAME", &p.name);
-                if it.style.fill.is_some() { r.flag("ISSOLID", true) } else { r }
+                .text("NAME", &p.name)
             }
             Kind::SheetSymbol(s) => {
                 let me = w.recs.len() - 1;
@@ -1343,7 +1342,7 @@ mod tests {
 
     #[test]
     fn a_new_ports_colours_are_written() {
-        let port = Port { at: pt(0, 0), name: "SIG".into(), io: PortIo::Input, width: 15_240_000, height: 2_540_000, vertical: false, ..Default::default() };
+        let port = Port { at: pt(0, 0), name: "SIG".into(), io: PortIo::Input, width: 15_240_000, height: 2_540_000, vertical: false, text_color: Some(0x11_2233), ..Default::default() };
         let mut sheet = one_sheet(vec![Kind::Port(port)]);
         (sheet.items[0].style.color, sheet.items[0].style.fill) = (Some(0xFF_0000), Some(0x00_FF00));
         let bytes = sheet_doc(&sheet, &BTreeMap::new(), "Main.SchDoc", &BTreeMap::new(), &mut BTreeMap::new(), &mut Report::default()).unwrap();
@@ -1351,6 +1350,43 @@ mod tests {
         let mut p = Project::new("scratch");
         let back = crate::sch::sheet(&mut p, &doc, "Main.SchDoc", &mut vec![]);
         assert_eq!((back.items[0].style.color, back.items[0].style.fill), (Some(0xFF_0000), Some(0x00_FF00)));
+        assert!(matches!(&back.items[0].kind, Kind::Port(p) if p.text_color == Some(0x11_2233)));
+        // The same colours changed on the imported port go back to its record.
+        let (mut doc, mut edited) = (doc, back);
+        (edited.items[0].style.color, edited.items[0].style.fill) = (Some(0x00_00FF), None);
+        let Kind::Port(q) = &mut edited.items[0].kind else { panic!("a port") };
+        q.text_color = Some(0x33_2211);
+        let mut report = Report::default();
+        crate::writeback::sch::write_sheet(&p, &p, &edited, &mut doc, &mut report);
+        assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+        let again = crate::sch::sheet(&mut p, &doc, "Main.SchDoc", &mut vec![]);
+        assert_eq!((&again.items[0].kind, again.items[0].style.color, again.items[0].style.fill), (&edited.items[0].kind, Some(0x00_00FF), None));
+    }
+
+    #[test]
+    fn gost_power_ports_and_label_and_note_options_survive_a_round_trip() {
+        use coppercraft_model::sch::{FrameStyle, TextFrame};
+        // A power port's text is written in the sheet's own font.
+        let sheet_font = coppercraft_model::sch::Font { size: 2_540_000, face: coppercraft_model::pcb::TextFont::TrueType { family: "Times New Roman".into(), bold: false, italic: false } };
+        let mut kinds: Vec<Kind> = [PowerStyle::GostArrow, PowerStyle::GostPowerGround, PowerStyle::GostEarth, PowerStyle::GostBar]
+            .iter()
+            .enumerate()
+            .map(|(i, &style)| Kind::PowerPort(PowerPort { at: pt(i as i64 * 5_080_000, 0), net: format!("G{i}"), style, angle: 90.0, show_net: true, label: Default::default(), font: sheet_font.clone() }))
+            .collect();
+        let font = coppercraft_model::pcb::TextFont::TrueType { family: "Arial".into(), bold: true, italic: false };
+        kinds.push(Kind::NetLabel(Label { at: pt(0, 25_400_000), text: "SDA".into(), angle: 0.0, size: 2_540_000, justify: Justify::TopRight, font: font.clone() }));
+        kinds.push(Kind::TextFrame(TextFrame {
+            a: pt(0, 60_960_000), b: pt(30_480_000, 40_640_000), text: "Check".into(), size: 2_540_000, border: true, fill: true, note: true, author: "TH".into(), font, color: Some(0x11_2233),
+            style: FrameStyle { underline: true, collapsed: true, border_color: Some(0x44_5566), fill_color: Some(0x77_8899), ..Default::default() },
+        }));
+        let mut report = Report::default();
+        let bytes = sheet_doc(&one_sheet(kinds.clone()), &BTreeMap::new(), "Main.SchDoc", &BTreeMap::new(), &mut BTreeMap::new(), &mut report).unwrap();
+        assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+        let doc = coppercraft_altium::sch::SchDoc::from_compound(coppercraft_altium::ole::Compound::from_bytes(&bytes).unwrap()).unwrap();
+        let codes: Vec<_> = doc.objects().iter().filter(|r| r.kind() == Some(T::PowerPort)).map(|r| r.get_i64("STYLE")).collect();
+        assert_eq!(codes, [Some(7), Some(8), Some(9), Some(10)]);
+        let back = crate::sch::sheet(&mut Project::new("back"), &doc, "Main.SchDoc", &mut vec![]);
+        assert_eq!(back.items.iter().map(|i| i.kind.clone()).collect::<Vec<_>>(), kinds);
     }
 
     #[test]

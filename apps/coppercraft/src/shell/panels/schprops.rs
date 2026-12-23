@@ -167,6 +167,7 @@ fn fields(item: &sch::Item, mm: bool) -> Vec<Field> {
             f(g, "Alignment", "align", Ed::Pick(PORT_ALIGN), lit(json!(p.align)));
             f(g, "Border Colour", "border_color", Ed::Text, item.style.color.map_or(String::new(), |c| format!("#{c:06X}")));
             f(g, "Fill Colour", "fill_color", Ed::Text, item.style.fill.map_or(String::new(), |c| format!("#{c:06X}")));
+            f(g, "Text Colour", "text_color", Ed::Text, p.text_color.map_or(String::new(), |c| format!("#{c:06X}")));
         }
         sch::Kind::SheetSymbol(x) => {
             f(g, "Designator", "name", Ed::Text, x.name.clone());
@@ -492,5 +493,23 @@ mod tests {
         assert_eq!(get("X"), MIXED);
         assert_eq!(get("Y"), "100mil");
         assert_eq!(get("Rotation"), "0");
+    }
+
+    #[test]
+    fn a_part_placed_at_2700mil_says_2700mil_and_new_rows_show_their_values() {
+        let mut s = coppercraft_engine::session();
+        s.run("sch.sheet.add", json!({"name": "S"})).unwrap();
+        s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["2700mil", "1300mil"], "designator": "R1"})).unwrap();
+        let port = s.run("sch.place.port", json!({"sheet": 0, "at": ["1000mil", "1000mil"], "name": "A"})).unwrap()["id"].clone();
+        s.run("sch.set_property", json!({"sheet": 0, "id": port, "name": "text_color", "value": "#112233"})).unwrap();
+        let get = |i: &sch::Item, l: &str| shared(&[i], false).iter().find(|r| r.label == l).unwrap_or_else(|| panic!("no {l} row")).now.clone();
+        let items = &s.project.sheets[0].items;
+        assert_eq!((get(&items[0], "X"), get(&items[0], "Y")), ("2700mil".into(), "1300mil".into()));
+        assert_eq!(get(&items[1], "Text Colour"), "#112233");
+        let mut l = label(1, 0.0, "SDA");
+        if let sch::Kind::NetLabel(l) = &mut l.kind {
+            l.justify = sch::Justify::TopRight;
+        }
+        assert_eq!(get(&l, "Justification"), "\"top_right\"");
     }
 }
