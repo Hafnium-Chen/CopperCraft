@@ -50,7 +50,7 @@ fn net_named(b: &pcb::Board, name: &str) -> Result<pcb::NetId> {
     })
 }
 
-cmd!(SELECT_ALL, "pcb.select.all", "Select All", "Select every free object and component on the board, or only the free objects on `layer` (top, bottom, top_silk, ...).", edits: false,
+cmd!(SELECT_ALL, "pcb.select.all", "Select All", "Select every free object and component on the board, or only the free objects on `layer` (top, bottom, top_silk, ...).", edits: false, effect: Selects,
     example: json!({"board": 0}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -66,7 +66,7 @@ cmd!(SELECT_ALL, "pcb.select.all", "Select All", "Select every free object and c
         Ok(json!({"selected": sel.len()}))
     });
 
-cmd!(SELECT_NET, "pcb.select.net", "Select Net", "Select every track, arc, via, pad, fill and pour on `net`, and list the component pads on it.", edits: false,
+cmd!(SELECT_NET, "pcb.select.net", "Select Net", "Select every track, arc, via, pad, fill and pour on `net`, and list the component pads on it.", edits: false, effect: Selects,
     example: json!({"board": 0, "net": "GND"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -84,7 +84,7 @@ cmd!(SELECT_NET, "pcb.select.net", "Select Net", "Select every track, arc, via, 
         Ok(json!({"net": name, "selected": sel.len(), "pads": pads}))
     });
 
-cmd!(JUMP_COMPONENT, "pcb.jump.component", "Jump to Component", "Find a component by designator and select it; the result gives where it is so the view can go there.", edits: false,
+cmd!(JUMP_COMPONENT, "pcb.jump.component", "Jump to Component", "Find a component by designator and select it; the result gives where it is so the view can go there.", edits: false, effect: Selects,
     example: json!({"board": 0, "designator": "U1"}),
     run: |s, v| {
         #[derive(Deserialize)]

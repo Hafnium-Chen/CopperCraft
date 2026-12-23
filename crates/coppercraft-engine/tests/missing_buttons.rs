@@ -60,7 +60,7 @@ fn labels_and_ports_take_colours_and_fonts() {
     let item = |s: &Session, id: &serde_json::Value| s.project.sheets[0].items.iter().find(|i| json!(i.id.0) == *id).unwrap().clone();
     s.run("sch.set_property", json!({"sheet": 0, "id": label, "name": "colour", "value": "#0055AA"})).unwrap();
     assert_eq!(item(&s, &label).style.color, Some(0x0055AA));
-    s.run("sch.set_property", json!({"sheet": 0, "id": power, "props": {"color": "#AA0000", "font_size": "100mil", "bold": true}})).unwrap();
+    s.run("sch.set_property", json!({"sheet": 0, "id": power, "props": {"color": "#AA0000", "font_size": "100mil", "font": "Inter", "bold": true}})).unwrap();
     let p = item(&s, &power);
     let sch::Kind::PowerPort(pp) = &p.kind else { panic!() };
     assert_eq!((p.style.color, pp.font.size), (Some(0xAA0000), 2_540_000));

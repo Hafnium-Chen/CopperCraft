@@ -15,6 +15,9 @@ To work in the user's open CopperCraft window instead, use `coppercraft-cli mcp 
 every command runs in the app, so the user watches it land and can undo it there, and `screenshot` shows the
 window's design. The app listens on 127.0.0.1 (port 27879, or the next free one) with a token file in its data
 folder; `--port <port>` picks another. Without `--attach` the server works headless on its own copy.
+In the window, `project.new`, `project.open`, `project.import_altium`, `project.recover` and `vcs.discard` are refused while the
+project or an open part has unsaved changes: save them (`project.save`, `part.save`), or, when the user says they can go, add
+`"discard_unsaved": true`.
 
 In the app's own Agents panel (View > Panels > Agents) this connection is already made. There the window decides what runs:
 reading and checks run at once, design changes follow the user's setting (ask before each by default), and saving, exporting,
@@ -582,7 +585,8 @@ every copper neck as Altium does (also on repour). `info` in the result lists no
     `edit.redo {"steps": 1}` move several at once (results list the titles undone or redone).
 13. **Recover after a crash.** The app autosaves to `.coppercraft/autosave/` (ignored by git). When `project.open`
     returns a `recovery` entry, `project.recover {}` restores the unsaved work, or `project.recover {"discard": true}`
-    throws it away.
+    throws it away. Symbols and footprints that were open with unsaved edits come back too: `parts` lists them, and
+    `part.save` keeps each.
 - To change which library part a placed component is (other pins, other package), use
   `sch.component.replace {"designators": ["R1"], "part": "RES-0805"}`. Read its `warnings`, `pins_off_wire`,
   `pins_new_contacts`, `pins_added` and `pins_removed`, fix the wires, then run `pcb.update_from_schematic`,

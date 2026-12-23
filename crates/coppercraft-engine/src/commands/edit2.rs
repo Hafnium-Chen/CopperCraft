@@ -242,7 +242,7 @@ fn index_of(sels: &[Sel]) -> usize {
     }
 }
 
-cmd!(EDIT_COPY, "edit.copy", "Copy", "Copy `items` (or the selection) and return the clipboard JSON. Nothing in the design changes.", edits: false,
+cmd!(EDIT_COPY, "edit.copy", "Copy", "Copy `items` (or the selection) and return the clipboard JSON. Nothing in the design changes.", edits: false, effect: Reads,
     example: json!({"items": [{"in": "sheet", "sheet": 0, "id": 12}]}),
     run: |s, v| {
         let items = targets(s, params("edit.copy", v)?)?;
@@ -457,7 +457,7 @@ cmd!(EDIT_MIRROR, "edit.mirror", "Mirror", "Flip `items` (or the selection) abou
         Ok(json!({"mirrored": items.len()}))
     });
 
-cmd!(PCB_SELECT_CONNECTED, "pcb.select_connected", "Select Connected Copper", "Select every track, arc, via, pad and pour on the same net as `item` (or the one selected object). The object must have a net.", edits: false,
+cmd!(PCB_SELECT_CONNECTED, "pcb.select_connected", "Select Connected Copper", "Select every track, arc, via, pad and pour on the same net as `item` (or the one selected object). The object must have a net.", edits: false, effect: Selects,
     example: json!({"item": {"in": "board", "board": 0, "id": 40}}),
     run: |s, v| {
         #[derive(Deserialize)]

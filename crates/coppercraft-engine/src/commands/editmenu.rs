@@ -40,7 +40,7 @@ fn words(s: &Session, sel: Sel) -> Option<String> {
     }
 }
 
-cmd!(EDIT_CHANGE, "edit.change", "Change", "Edit > Change: pick the object under the point `at` on `sheet` (or `board`), or `item`, to edit it in Properties. It becomes the only selection; returns its `item`, `kind` and `text`.", edits: false,
+cmd!(EDIT_CHANGE, "edit.change", "Change", "Edit > Change: pick the object under the point `at` on `sheet` (or `board`), or `item`, to edit it in Properties. It becomes the only selection; returns its `item`, `kind` and `text`.", edits: false, effect: Selects,
     example: json!({"sheet": 0, "at": ["1000mil", "1000mil"]}),
     run: |s, v| {
         let sel = super::select::object_at(s, "edit.change", &v)?;
@@ -52,7 +52,7 @@ cmd!(EDIT_CHANGE, "edit.change", "Change", "Edit > Change: pick the object under
         Ok(json!({"item": sel, "kind": kind, "text": words(s, sel)}))
     });
 
-cmd!(EDIT_COPY_AS_TEXT, "edit.copy_as_text", "Copy as Text", "Copy the words of `items` (or the selection) as plain text, one per line: part designators, net label, port and power port names, and texts. Returns `text`; the app puts it on the clipboard.", edits: false,
+cmd!(EDIT_COPY_AS_TEXT, "edit.copy_as_text", "Copy as Text", "Copy the words of `items` (or the selection) as plain text, one per line: part designators, net label, port and power port names, and texts. Returns `text`; the app puts it on the clipboard.", edits: false, effect: Reads,
     example: json!({"items": [{"in": "sheet", "sheet": 0, "id": 12}]}),
     run: |s, v| {
         let t: super::Targets = params("edit.copy_as_text", v)?;
@@ -64,7 +64,7 @@ cmd!(EDIT_COPY_AS_TEXT, "edit.copy_as_text", "Copy as Text", "Copy the words of 
         Ok(json!({"text": lines.join("\n"), "lines": lines.len()}))
     });
 
-cmd!(SEL_NET_LABELS, "edit.select.selected_net_labels", "Selected Net Labels", "Select every net label, on every sheet, named like a selected net label or on the net of a selected wire, port or pin owner. Adds them to the selection; returns how many are selected.", edits: false,
+cmd!(SEL_NET_LABELS, "edit.select.selected_net_labels", "Selected Net Labels", "Select every net label, on every sheet, named like a selected net label or on the net of a selected wire, port or pin owner. Adds them to the selection; returns how many are selected.", edits: false, effect: Selects,
     example: json!({}),
     run: |s, _v| {
         let nl = coppercraft_connect::netlist(&s.project);
@@ -120,11 +120,11 @@ fn deselect(s: &mut Session, id: &str, v: Value) -> Result<Value> {
     Ok(json!({"deselected": before - s.selection.len(), "selected": s.selection.len()}))
 }
 
-cmd!(DESEL_DOC, "edit.deselect.all_on_current_document", "All on Current Document", "Deselect everything on one document, schematic `sheet` or `board`, and keep what is selected on the others.", edits: false,
+cmd!(DESEL_DOC, "edit.deselect.all_on_current_document", "All on Current Document", "Deselect everything on one document, schematic `sheet` or `board`, and keep what is selected on the others.", edits: false, effect: Selects,
     example: json!({"sheet": 0}),
     run: |s, v| deselect(s, "edit.deselect.all_on_current_document", v));
 
-cmd!(DESEL_OPEN, "edit.deselect.all_open_documents", "All Open Documents", "Deselect everything on the open documents: the schematic `sheets` and `boards` listed.", edits: false,
+cmd!(DESEL_OPEN, "edit.deselect.all_open_documents", "All Open Documents", "Deselect everything on the open documents: the schematic `sheets` and `boards` listed.", edits: false, effect: Selects,
     example: json!({"sheets": [0], "boards": [0]}),
     run: |s, v| deselect(s, "edit.deselect.all_open_documents", v));
 

@@ -87,7 +87,7 @@ cmd!(PART_FOOTPRINT_ORIGIN, "part.footprint.origin", "Set Reference", "Move an o
         Ok(json!({"part": p.id, "moved_by": [-o.x, -o.y]}))
     });
 
-cmd!(PART_FOOTPRINT_USERS, "part.footprint.users", "Footprint Users", "What else uses an open part's footprint: `shared_with`, the other parts in the library it saves to that name the same footprint (part.save gives them this copy too, and they turn Unverified; part.footprint.copy first changes this part only), and `placed`, the board components with that footprint (pcb.tools.update_footprint_from_library brings them up to date after saving).", edits: false,
+cmd!(PART_FOOTPRINT_USERS, "part.footprint.users", "Footprint Users", "What else uses an open part's footprint: `shared_with`, the other parts in the library it saves to that name the same footprint (part.save gives them this copy too, and they turn Unverified; part.footprint.copy first changes this part only), and `placed`, the board components with that footprint (pcb.tools.update_footprint_from_library brings them up to date after saving).", edits: false, effect: Reads,
     example: json!({"part": "RES-0603-WIDE"}),
     run: |s, v| {
         #[derive(Deserialize)]

@@ -175,64 +175,74 @@ fn check_libs(s: &mut crate::Session, to: &Path, old_dir: Option<&Path>, old_lib
     Ok(())
 }
 
-cmd!(PROJECT_SAVE_AS, "project.save_as", "Save Project As", "Save the project under a new name or in a new folder (`path`: a .ccprj, or a folder for <name>.ccprj) and carry on working there. A folder holds one project, so a folder that already has another is refused, and so is a file that already exists unless `overwrite` is true. Only the project's own files come along from the old folder: its sheets, boards and 3D models, part libraries (.cclib) with the 3D models their parts name, Output Job and rules files, sheet templates and git's ignore list. Notes, datasheets, git history, autosaves, Project Outputs and anything else there stay where they are: `left_behind` names them (the first 100, folders ending in `/`; `left_behind_count` is how many), so copy by hand what you still want. Files already at the new place are kept. A new folder outside any git repository becomes one.", edits: false,
+/// Save the project to the new place in `v` and move the session there; the result, and where
+/// the session was before. The autosaves are left to the caller.
+fn save_elsewhere(s: &mut crate::Session, v: serde_json::Value) -> crate::Result<(serde_json::Value, Option<PathBuf>)> {
+    #[derive(Deserialize)]
+    struct A { path: PathBuf, #[serde(default)] overwrite: bool }
+    let a: A = params("project.save_as", v)?;
+    let old_dir = s.path.as_deref().and_then(|p| coppercraft_model::file::locate(p).ok()).and_then(|f| f.parent().map(Path::to_path_buf)).and_then(|d| d.canonicalize().ok());
+    let old = s.path.clone();
+    let old_lib = s.project_lib_path();
+    check_libs(s, &a.path, old_dir.as_deref(), old_lib.as_deref(), a.overwrite)?;
+    s.project.libraries.retain(|l| !(l.name == "project" && l.url.is_empty()));
+    if let Some(dir) = a.path.parent().filter(|d| !d.as_os_str().is_empty() && a.path.extension().is_some()) {
+        std::fs::create_dir_all(dir).map_err(|e| Error::Refused(format!("could not make the folder {}: {e}", dir.display())))?;
+    } else if a.path.extension().is_none() {
+        std::fs::create_dir_all(&a.path).map_err(|e| Error::Refused(format!("could not make the folder {}: {e}", a.path.display())))?;
+    }
+    super::name_from_path(s, &a.path);
+    let path = save_to(s, &a.path)?;
+    let new_dir = path.parent().unwrap_or(Path::new(".")).canonicalize().unwrap_or_else(|_| path.parent().unwrap_or(Path::new(".")).to_path_buf());
+    // The old project's own library is rewritten under the new name below, not carried.
+    let own_lib = old_lib.as_deref().map(|l| l.canonicalize().unwrap_or_else(|_| l.to_path_buf()));
+    let (mut copied, mut left) = (vec![], vec![]);
+    if let Some(old_dir) = old_dir.filter(|d| *d != new_dir) {
+        let carried = carried(s, &old_dir, own_lib.as_deref());
+        copied = copy_carried(&old_dir, &new_dir, &carried)
+            .map_err(|e| Error::Refused(format!("saved to {}, but copying the project's other files from {} stopped: {e}", path.display(), old_dir.display())))?;
+        let old_file = current(s);
+        let renamed: Vec<&Path> = [old_file.as_deref(), own_lib.as_deref()].into_iter().flatten().collect();
+        left = left_behind(&old_dir, &new_dir, &carried, &renamed);
+    }
+    s.path = Some(path.clone());
+    super::save_project_lib(s, &path)?;
+    // The library's footprints that no part names come along too.
+    if let (Some(old), Some(new)) = (&old_lib, s.project_lib_path())
+        && *old != new
+    {
+        let alone = coppercraft_parts::cclib::read(old).unwrap_or_default().footprints;
+        super::footprint::add_to(&new, alone)?;
+    }
+    s.load_project_parts();
+    let repo = vcs::ensure_repo(&path)?;
+    let count = left.len();
+    left.truncate(LEFT_LISTED);
+    Ok((json!({"path": path, "copied": copied, "left_behind": left, "left_behind_count": count, "new_repository": repo}), old))
+}
+
+cmd!(PROJECT_SAVE_AS, "project.save_as", "Save Project As", "Save the project under a new name or in a new folder (`path`: a .ccprj, or a folder for <name>.ccprj) and carry on working there. A folder holds one project, so a folder that already has another is refused, and so is a file that already exists unless `overwrite` is true. Only the project's own files come along from the old folder: its sheets, boards and 3D models, part libraries (.cclib) with the 3D models their parts name, Output Job and rules files, sheet templates and git's ignore list. Notes, datasheets, git history, autosaves, Project Outputs and anything else there stay where they are: `left_behind` names them (the first 100, folders ending in `/`; `left_behind_count` is how many), so copy by hand what you still want. Files already at the new place are kept. A new folder outside any git repository becomes one.", edits: false, effect: Files,
     example: json!({"path": "/path/to/copy/design.ccprj"}),
     run: |s, v| {
-        #[derive(Deserialize)]
-        struct A { path: PathBuf, #[serde(default)] overwrite: bool }
-        let a: A = params("project.save_as", v)?;
-        let old_dir = s.path.as_deref().and_then(|p| coppercraft_model::file::locate(p).ok()).and_then(|f| f.parent().map(Path::to_path_buf)).and_then(|d| d.canonicalize().ok());
-        let old = s.path.clone();
-        let old_lib = s.project_lib_path();
-        check_libs(s, &a.path, old_dir.as_deref(), old_lib.as_deref(), a.overwrite)?;
-        s.project.libraries.retain(|l| !(l.name == "project" && l.url.is_empty()));
-        if let Some(dir) = a.path.parent().filter(|d| !d.as_os_str().is_empty() && a.path.extension().is_some()) {
-            std::fs::create_dir_all(dir).map_err(|e| Error::Refused(format!("could not make the folder {}: {e}", dir.display())))?;
-        } else if a.path.extension().is_none() {
-            std::fs::create_dir_all(&a.path).map_err(|e| Error::Refused(format!("could not make the folder {}: {e}", a.path.display())))?;
-        }
-        super::name_from_path(s, &a.path);
-        let path = save_to(s, &a.path)?;
-        let new_dir = path.parent().unwrap_or(Path::new(".")).canonicalize().unwrap_or_else(|_| path.parent().unwrap_or(Path::new(".")).to_path_buf());
-        // The old project's own library is rewritten under the new name below, not carried.
-        let own_lib = old_lib.as_deref().map(|l| l.canonicalize().unwrap_or_else(|_| l.to_path_buf()));
-        let (mut copied, mut left) = (vec![], vec![]);
-        if let Some(old_dir) = old_dir.filter(|d| *d != new_dir) {
-            let carried = carried(s, &old_dir, own_lib.as_deref());
-            copied = copy_carried(&old_dir, &new_dir, &carried)
-                .map_err(|e| Error::Refused(format!("saved to {}, but copying the project's other files from {} stopped: {e}", path.display(), old_dir.display())))?;
-            let old_file = current(s);
-            let renamed: Vec<&Path> = [old_file.as_deref(), own_lib.as_deref()].into_iter().flatten().collect();
-            left = left_behind(&old_dir, &new_dir, &carried, &renamed);
-        }
-        s.path = Some(path.clone());
-        super::save_project_lib(s, &path)?;
-        // The library's footprints that no part names come along too.
-        if let (Some(old), Some(new)) = (&old_lib, s.project_lib_path())
-            && *old != new
-        {
-            let alone = coppercraft_parts::cclib::read(old).unwrap_or_default().footprints;
-            super::footprint::add_to(&new, alone)?;
-        }
-        s.load_project_parts();
-        let repo = vcs::ensure_repo(&path)?;
-        crate::autosave::clear(old.as_deref());
-        crate::autosave::clear(Some(&path));
+        let (out, old) = save_elsewhere(s, v)?;
         s.dirty = false;
+        crate::autosave::saved(s, old.as_deref());
         s.refresh_stamp();
-        let count = left.len();
-        left.truncate(LEFT_LISTED);
-        Ok(json!({"path": path, "copied": copied, "left_behind": left, "left_behind_count": count, "new_repository": repo}))
+        Ok(out)
     });
 
-cmd!(PROJECT_SAVE_COPY, "project.save_copy", "Save Copy As", "Write a copy of the project to `path` (a .ccprj, or a folder for <name>.ccprj), with its libraries, Output Job and rules files as project.save_as copies them and the same `left_behind` list of what stayed (in a folder of its own: beside another project it is refused), and keep working on the original: the open project, where it saves and its unsaved changes stay as they were. Use it for a snapshot to send or to try something in.", edits: false,
+cmd!(PROJECT_SAVE_COPY, "project.save_copy", "Save Copy As", "Write a copy of the project to `path` (a .ccprj, or a folder for <name>.ccprj), with its libraries, Output Job and rules files as project.save_as copies them and the same `left_behind` list of what stayed (in a folder of its own: beside another project it is refused), and keep working on the original: the open project, where it saves and its unsaved changes stay as they were. Use it for a snapshot to send or to try something in.", edits: false, effect: Files,
     example: json!({"path": "/path/to/snapshot/design.ccprj"}),
     run: |s, v| {
         let (project, path, dirty) = (s.project.clone(), s.path.clone(), s.dirty);
-        let copy = (PROJECT_SAVE_AS.run)(s, v);
+        let copy = save_elsewhere(s, v);
+        // The copy's files are new; the original's unsaved work, and its autosave, are as they were.
+        if let Some(copy) = s.path.as_deref().filter(|p| copy.is_ok() && Some(*p) != path.as_deref()) {
+            crate::autosave::discard(copy);
+        }
         (s.project, s.path, s.dirty) = (project, path, dirty);
         s.load_project_parts();
-        copy
+        copy.map(|(out, _)| out)
     });
 
 #[cfg(test)]

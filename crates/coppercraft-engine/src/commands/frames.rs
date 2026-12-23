@@ -106,7 +106,7 @@ cmd!(SCH_SHEET_TEMPLATE_APPLY, "sch.sheet.template.apply", "Apply Sheet Template
         Ok(json!({"sheets": s.project.sheets.iter().map(|x| sheet_json(x)).collect::<Vec<_>>()}))
     });
 
-cmd!(SCH_SHEET_TEMPLATE_LIST, "sch.sheet.template.list", "Sheet Templates", "The sheet templates this project can use (its own `templates/*.ccsheet` first, then the built-in ones) and the paper sizes sheets can be.", edits: false,
+cmd!(SCH_SHEET_TEMPLATE_LIST, "sch.sheet.template.list", "Sheet Templates", "The sheet templates this project can use (its own `templates/*.ccsheet` first, then the built-in ones) and the paper sizes sheets can be.", edits: false, effect: Reads,
     example: json!({}),
     run: |s, _| {
         let own: Vec<&str> = s.project.templates.iter().map(|t| t.name.as_str()).collect();
@@ -115,7 +115,7 @@ cmd!(SCH_SHEET_TEMPLATE_LIST, "sch.sheet.template.list", "Sheet Templates", "The
         Ok(json!({"templates": templates, "papers": papers, "default": frame::DEFAULT}))
     });
 
-cmd!(SCH_SHEET_FRAME, "sch.sheet.frame", "Sheet Frame", "What sheet `sheet`'s border and title block show: its paper and template, every title block field as filled in (from the sheet's parameters, then the project's, then version control and the last save), and the drawing area inside the border, in mm.", edits: false,
+cmd!(SCH_SHEET_FRAME, "sch.sheet.frame", "Sheet Frame", "What sheet `sheet`'s border and title block show: its paper and template, every title block field as filled in (from the sheet's parameters, then the project's, then version control and the last save), and the drawing area inside the border, in mm.", edits: false, effect: Reads,
     example: json!({"sheet": 0}),
     run: |s, v| {
         #[derive(Deserialize)]

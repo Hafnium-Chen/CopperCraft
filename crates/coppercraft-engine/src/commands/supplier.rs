@@ -145,7 +145,7 @@ pub fn warm(dir: PathBuf, fixture: Option<PathBuf>, query: &str, limit: usize) -
     lookup_in(&dir, fixture.as_deref(), query.trim(), limit.clamp(1, 100), false, false).map(|_| ()).map_err(|e| e.to_string())
 }
 
-cmd!(PART_SEARCH_SUPPLIER, "part.search.supplier", "Manufacturer Part Search", "Search the JLCPCB / LCSC parts library by manufacturer part number or keywords (`AMS1117`, `RC0603FR-0710KL`, `10k 0603`). Each result has MPN, manufacturer, description, package, LCSC number, stock, basic or extended library, datasheet, price breaks in USD, `in_library` (the id of a library part with that MPN, else null) and `can_create` (a footprint generator fits the package). Only the query text is sent. Answers are saved on disk for a day; without a network an older saved answer is used, and with none the command refuses.", edits: false,
+cmd!(PART_SEARCH_SUPPLIER, "part.search.supplier", "Manufacturer Part Search", "Search the JLCPCB / LCSC parts library by manufacturer part number or keywords (`AMS1117`, `RC0603FR-0710KL`, `10k 0603`). Each result has MPN, manufacturer, description, package, LCSC number, stock, basic or extended library, datasheet, price breaks in USD, `in_library` (the id of a library part with that MPN, else null) and `can_create` (a footprint generator fits the package). Only the query text is sent. Answers are saved on disk for a day; without a network an older saved answer is used, and with none the command refuses.", edits: false, effect: Files,
     example: json!({"query": "AMS1117", "limit": 10}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -179,7 +179,7 @@ cmd!(PART_SEARCH_SUPPLIER, "part.search.supplier", "Manufacturer Part Search", "
         Ok(json!({"query": q, "source": source, "fetched": fetched, "count": results.len(), "results": results}))
     });
 
-cmd!(PART_SUPPLIER_ATTACH, "part.supplier.attach", "Use Supplier Part", "Put a supplier search result's MPN, LCSC number and manufacturer on a placed schematic component (then pcb.update_from_schematic carries them to the board). The component keeps its symbol and footprint; check that the footprint fits the package.", edits: true,
+cmd!(PART_SUPPLIER_ATTACH, "part.supplier.attach", "Use Supplier Part", "Put a supplier search result's MPN, LCSC number and manufacturer on a placed schematic component (then pcb.update_from_schematic carries them to the board). The component keeps its symbol and footprint; check that the footprint fits the package.", edits: true, effect: Files,
     example: json!({"sheet": 0, "id": 12, "mpn": "AMS1117-3.3", "lcsc": "C6186", "manufacturer": "Advanced Monolithic Systems"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -210,7 +210,7 @@ cmd!(PART_SUPPLIER_ATTACH, "part.supplier.attach", "Use Supplier Part", "Put a s
         Ok(json!({"designator": c.designator, "set": names}))
     });
 
-cmd!(PART_SUPPLIER_CREATE, "part.supplier.create", "Create Part from Supplier Result", "Make a library part from a supplier search result when a footprint generator fits its package (0402 to 1206 resistors, capacitors and LEDs, SOT-23-3/5/6, SOT-223, SOIC-8/14/16, TSSOP-14/20/28). The part is added to `out` (a .cclib; default the project's library) with the MPN, manufacturer, LCSC number and datasheet link, a plain numbered symbol (the listing gives no pinout) and comes in Unverified: check pins and land pattern against the datasheet before ordering boards. For any other package (a QFN, a QFP, a connector), or to name the pins, add the datasheet's pin table and package the way library.create_part takes them: `pins` or `pins_csv`, and `footprint` (`{\"ipc\": \"qfn\", \"dims\": {...}}` or `{\"generator\": ...}`). The listing still gives the MPN, manufacturer, LCSC number, description and datasheet.", edits: false,
+cmd!(PART_SUPPLIER_CREATE, "part.supplier.create", "Create Part from Supplier Result", "Make a library part from a supplier search result when a footprint generator fits its package (0402 to 1206 resistors, capacitors and LEDs, SOT-23-3/5/6, SOT-223, SOIC-8/14/16, TSSOP-14/20/28). The part is added to `out` (a .cclib; default the project's library) with the MPN, manufacturer, LCSC number and datasheet link, a plain numbered symbol (the listing gives no pinout) and comes in Unverified: check pins and land pattern against the datasheet before ordering boards. For any other package (a QFN, a QFP, a connector), or to name the pins, add the datasheet's pin table and package the way library.create_part takes them: `pins` or `pins_csv`, and `footprint` (`{\"ipc\": \"qfn\", \"dims\": {...}}` or `{\"generator\": ...}`). The listing still gives the MPN, manufacturer, LCSC number, description and datasheet.", edits: false, effect: Files,
     example: json!({"mpn": "AMS1117-3.3", "manufacturer": "Advanced Monolithic Systems", "package": "SOT-223", "category": "Voltage Regulators - Linear, Low Drop Out (LDO) Regulators", "lcsc": "C6186", "datasheet": "https://www.lcsc.com/datasheet/lcsc_datasheet_2410121508_Advanced-Monolithic-Systems-AMS1117-3-3_C6186.pdf"}),
     run: |s, v| {
         #[derive(Deserialize)]

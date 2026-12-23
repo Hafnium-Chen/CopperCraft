@@ -160,3 +160,34 @@ fn a_sheet_picture_keeps_lower_case() {
         assert!(picture(lower) != picture(upper), "{lower:?} draws as {upper:?}");
     }
 }
+
+/// Every tool marked read-only, and so safe to repeat. Some clients run these without asking, so
+/// add one here only after checking that it changes nothing: not the design, the selection, a file
+/// or a server.
+const READ_ONLY: &[&str] = &[
+    "design_check", "design_netlist", "edit_copy", "edit_copy_as_text", "edit_history", "find_commands", "footprint_list", "inspect_list",
+    "inspect_pins", "library_footprints", "library_import_pins", "library_search", "library_where_used", "part_footprint_users", "part_get",
+    "pcb_board_regions", "pcb_component_links", "pcb_drc", "pcb_impedance", "pcb_pour_list", "pcb_stackup_presets", "pcb_table_list",
+    "pcb_tools_net_length_report", "project_navigator", "project_summary", "project_variant_list", "reports_bill_of_materials",
+    "reports_board_information", "reports_component_cross_reference", "reports_fab_files", "reports_measure_distance",
+    "reports_measure_selected_objects", "reports_net_status_list", "reports_pick_place", "reports_report_duplicate_net_names",
+    "reports_report_project_hierarchy", "reports_report_project_statistics", "reports_report_single_pin_nets", "reports_routing_status",
+    "rules_list", "sch_design_sheet_sync_preview", "sch_erc", "sch_erc_options", "sch_navigator_net", "sch_parameters_table", "sch_sheet_frame",
+    "sch_sheet_template_list", "sch_tools_component_rule_check", "sch_tools_footprint_manager", "sch_tools_footprint_manager_candidates",
+    "screenshot", "skill_reference", "vcs_diff", "vcs_log", "vcs_releases", "vcs_status",
+];
+
+/// #683 point 2: the read-only mark is only on tools that change nothing.
+#[test]
+fn only_the_listed_tools_are_marked_read_only() {
+    let mut t = CoppercraftTools::new(coppercraft_engine::session());
+    let tools = t.list();
+    let hints = |name: &str| tools.iter().find(|t| t["name"] == name).unwrap_or_else(|| panic!("no tool {name}"))["annotations"].clone();
+    let mut marked: Vec<&str> = tools.iter().filter(|t| t["annotations"]["readOnlyHint"] == true).filter_map(|t| t["name"].as_str()).collect();
+    marked.sort_unstable();
+    assert_eq!(marked, READ_ONLY);
+    for name in ["vcs_discard", "vcs_pull", "project_recover", "project_save_as", "project_save_copy", "part_save", "library_import_kicad", "library_import_altium", "export_step", "library_remove"] {
+        let h = hints(name);
+        assert_eq!((&h["readOnlyHint"], &h["destructiveHint"], &h["idempotentHint"]), (&json!(false), &json!(true), &json!(false)), "{name}");
+    }
+}

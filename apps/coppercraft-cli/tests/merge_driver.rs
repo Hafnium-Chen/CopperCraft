@@ -401,8 +401,9 @@ fn a_placed_part_whose_designator_both_branches_used_is_linked_to_neither() {
         assert_eq!(links(&s)["R1"], "R1");
         let erc = s.run("sch.erc", json!({})).unwrap().to_string();
         assert!(erc.contains("R10"), "the check names the parts: {erc}");
-        // Updating the board does not guess either, nor does a variant entry by that name.
-        s.run("pcb.update_from_schematic", json!({})).unwrap();
+        // Updating the board refuses instead of guessing, and a variant entry by that name is left out.
+        let e = s.run("pcb.update_from_schematic", json!({})).unwrap_err().to_string();
+        assert!(e.contains("two parts are called R10"), "{e}");
         assert_eq!(links(&s)["R10"], "");
         s.project.variants.push(serde_json::from_value(json!({"name": "Lite", "not_fitted": ["R10"], "overrides": []})).unwrap());
         assert_eq!(coppercraft_connect::variants::load(&mut s.project), [("Lite".to_string(), "R10".to_string())]);
