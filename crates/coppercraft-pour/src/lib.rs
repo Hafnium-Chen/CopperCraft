@@ -307,6 +307,9 @@ fn threads() -> usize {
 /// A pour's item index with its new fill and hash.
 type Poured = (usize, Vec<Polygon>, u64);
 
+/// One layer's work: its position, the pours to fill (order and item index) and its copper.
+type Job = (usize, Vec<(u32, usize)>, Vec<Cu>);
+
 fn repour_on(board: &mut Board, ids: &[Id], s: &Settings, changed: bool, threads: usize) -> Result<Vec<Id>, Error> {
     // A pour is only shaped by copper on its own layer, earlier pours' fills included, so each
     // layer is one job, poured in order.
@@ -324,7 +327,7 @@ fn repour_on(board: &mut Board, ids: &[Id], s: &Settings, changed: bool, threads
             copper.entry(c.layer).or_default().push(c);
         }
     }
-    let jobs: Vec<(usize, Vec<(u32, usize)>, Vec<Cu>)> = layers.into_iter().map(|(layer, mut pours)| {
+    let jobs: Vec<Job> = layers.into_iter().map(|(layer, mut pours)| {
         pours.sort_unstable();
         pours.dedup();
         (layer, pours, copper.remove(&layer).unwrap_or_default())
