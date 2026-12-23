@@ -160,6 +160,7 @@ pub fn snap(p: Point, grid: Coord) -> Point {
 }
 
 /// The points after `a` of a wire to `b`: horizontal first, then vertical.
+#[cfg(test)]
 pub fn l_path(a: Point, b: Point) -> Vec<Point> {
     if a.x == b.x || a.y == b.y { vec![b] } else { vec![pt(b.x, a.y), b] }
 }

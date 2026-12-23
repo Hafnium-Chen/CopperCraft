@@ -11,7 +11,7 @@ use crate::view;
 use coppercraft_engine::Sel;
 use coppercraft_model::geom::{Coord, Point, pt};
 use coppercraft_model::{pcb, sch};
-use egui::{Align2, Color32, Stroke};
+use egui::{Color32, Stroke};
 use serde_json::{Value, json};
 use std::sync::atomic::{AtomicI64, Ordering};
 
