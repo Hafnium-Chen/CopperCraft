@@ -17,7 +17,7 @@ pub fn ratsnest(board: &Board) -> Vec<Rat> {
     if layers.is_empty() {
         layers = vec![Layer::Copper(0), Layer::Copper(1)];
     }
-    let mut cx = Ctx { board, rules: &[], profile_widths: Default::default(), infos: vec![], layers, objs: vec![], out: vec![], stripped: board.stripped.iter().map(|s| ((s.id, s.pad.as_deref()), &s.layers[..])).collect(), pad_frames: Default::default(), owners: 0 };
+    let mut cx = Ctx { board, rules: &[], profile_widths: Default::default(), infos: vec![], layers, objs: vec![], out: vec![], stripped: board.stripped.iter().map(|s| ((s.id, s.pad.as_deref()), &s.layers[..])).collect(), pad_frames: Default::default(), unplated: Default::default(), owners: 0 };
     for item in &board.items {
         cx.item(item, Xf(None), None);
     }
@@ -49,13 +49,9 @@ pub fn ratsnest(board: &Board) -> Vec<Rat> {
     }
     // Per net, the pad centres of each island.
     let mut nets: HashMap<NetId, Vec<(usize, Vec<Point>)>> = HashMap::new();
-    let mut seen: HashSet<usize> = HashSet::new();
-    for (i, o) in objs.iter().enumerate() {
-        let (true, Some(net)) = (o.is_pad, o.net) else { continue };
-        if !seen.insert(o.owner) {
-            continue;
-        }
-        let root = uf.find(i);
+    for (root, i) in cx.pad_islands(&mut uf) {
+        let o = &objs[i];
+        let Some(net) = o.net else { continue };
         let list = nets.entry(net).or_default();
         let at = o.geo.bbox.centre();
         match list.iter_mut().find(|(r, _)| *r == root) {

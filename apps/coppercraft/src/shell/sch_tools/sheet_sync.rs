@@ -172,89 +172,91 @@ impl Shell {
         let mut switch_to = None;
         let mut apply = false;
         let mut close = false;
-        let modal = crate::shell::dialog::modal(egui::Id::unique("sheet_sync")).show(ctx, |ui| {
-            ui.set_width((ctx.content_rect().width() * 0.85).min(760.0));
-            ui.heading("Synchronize Sheet Entries and Ports");
-            ui.horizontal(|ui| {
-                ui.label("Sheet symbol");
-                let current = all.iter().find(|s| s.0 == d.sheet && s.1 == d.id).map_or(String::new(), |s| s.2.clone());
-                egui::ComboBox::from_id_salt("sheet_sync_symbol").selected_text(current).width(280.0).show_ui(ui, |ui| {
-                    for s in &all {
-                        if ui.selectable_label(s.0 == d.sheet && s.1 == d.id, &s.2).clicked() {
-                            switch_to = Some((s.0, s.1));
-                        }
-                    }
+        let mut open = true;
+        // Esc closes, unless it is closing a drop-down. Read before the drop-down handles it.
+        let esc = !egui::Popup::is_any_open(ctx) && ctx.input(|i| i.key_pressed(egui::Key::Escape));
+        use crate::shell::dialog::{window, Size};
+        window(ctx, "Synchronize Sheet Entries and Ports", Size::Large).max_size(Size::Large.of(ctx)).id(egui::Id::unique("sheet_sync_window")).open(&mut open).show(ctx, |ui| {
+            // The buttons sit in a bottom panel and the rows fill the rest, as in the ECO.
+            egui::Panel::bottom("sheet_sync_foot").frame(egui::Frame::NONE).show(ui, |ui| {
+                ui.separator();
+                let n = d.actions().len();
+                ui.horizontal(|ui| {
+                    close = ui.button("Close").clicked();
+                    apply = ui.add_enabled(n > 0, egui::Button::new(format!("Apply {n} update{}", if n == 1 { "" } else { "s" }))).clicked();
+                    ui.weak("Renames and direction changes keep the wiring. One undo reverts the lot.");
                 });
             });
-            ui.horizontal(|ui| {
-                ui.label("Update");
-                let before = d.way;
-                ui.radio_value(&mut d.way, Way::Both, "Both ways");
-                ui.radio_value(&mut d.way, Way::SymbolFromSheet, "Sheet symbol from sheet");
-                ui.radio_value(&mut d.way, Way::SheetFromSymbol, "Sheet from sheet symbol");
-                if before != d.way {
-                    d.picks = d.rows.iter().map(|r| default_pick(r, d.way)).collect();
-                }
-            });
-            ui.separator();
-            if d.rows.is_empty() {
-                ui.label("The symbol has no entries and its sheet has no ports.");
-            }
-            let height = (ctx.content_rect().height() * 0.55).min(420.0);
-            egui::ScrollArea::vertical().max_height(height).show(ui, |ui| {
-                egui::Grid::new("sheet_sync_rows").num_columns(6).striped(true).spacing([14.0, 6.0]).show(ui, |ui| {
-                    for h in ["Sheet entry", "Direction", "Port", "Direction", "Status", "Update"] {
-                        ui.strong(h);
-                    }
-                    ui.end_row();
-                    for (k, r) in d.rows.iter().enumerate() {
-                        ui.monospace(r.entry.as_deref().unwrap_or("-"));
-                        ui.label(io_text(r.entry_io));
-                        ui.monospace(match (&r.port, r.ports) {
-                            (Some(n), c) if c > 1 => format!("{n} (x{c})"),
-                            (Some(n), _) => n.clone(),
-                            (None, _) => "-".into(),
-                        });
-                        ui.label(io_text(r.port_io));
-                        let (text, colour) = status_text(r);
-                        let status = ui.colored_label(colour, text);
-                        if !r.shared.is_empty() {
-                            status.on_hover_text(format!("Also used by {}: the port keeps its name", r.shared.join(", ")));
+            egui::CentralPanel::default().show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label("Sheet symbol");
+                    let current = all.iter().find(|s| s.0 == d.sheet && s.1 == d.id).map_or(String::new(), |s| s.2.clone());
+                    egui::ComboBox::from_id_salt("sheet_sync_symbol").selected_text(current).width(280.0).show_ui(ui, |ui| {
+                        for s in &all {
+                            if ui.selectable_label(s.0 == d.sheet && s.1 == d.id, &s.2).clicked() {
+                                switch_to = Some((s.0, s.1));
+                            }
                         }
-                        let options = choices(r);
-                        if options.is_empty() {
-                            ui.weak("Nothing to do");
-                        } else {
-                            let shown = options.iter().find(|o| Some(&o.1) == d.picks[k].as_ref()).map_or("No change", |o| o.0);
-                            egui::ComboBox::from_id_salt(("sheet_sync_pick", k)).selected_text(shown).width(190.0).show_ui(ui, |ui| {
-                                if ui.selectable_label(d.picks[k].is_none(), "No change").clicked() {
-                                    d.picks[k] = None;
-                                }
-                                for (label, action) in options {
-                                    let on = d.picks[k].as_ref() == Some(&action);
-                                    if ui.selectable_label(on, label).clicked() {
-                                        d.picks[k] = Some(action);
-                                    }
-                                }
-                            });
+                    });
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Update");
+                    let before = d.way;
+                    ui.radio_value(&mut d.way, Way::Both, "Both ways");
+                    ui.radio_value(&mut d.way, Way::SymbolFromSheet, "Sheet symbol from sheet");
+                    ui.radio_value(&mut d.way, Way::SheetFromSymbol, "Sheet from sheet symbol");
+                    if before != d.way {
+                        d.picks = d.rows.iter().map(|r| default_pick(r, d.way)).collect();
+                    }
+                });
+                ui.separator();
+                if d.rows.is_empty() {
+                    ui.label("The symbol has no entries and its sheet has no ports.");
+                }
+                egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                    egui::Grid::new("sheet_sync_rows").num_columns(6).striped(true).spacing([14.0, 6.0]).show(ui, |ui| {
+                        for h in ["Sheet entry", "Direction", "Port", "Direction", "Status", "Update"] {
+                            ui.strong(h);
                         }
                         ui.end_row();
-                    }
+                        for (k, r) in d.rows.iter().enumerate() {
+                            ui.monospace(r.entry.as_deref().unwrap_or("-"));
+                            ui.label(io_text(r.entry_io));
+                            ui.monospace(match (&r.port, r.ports) {
+                                (Some(n), c) if c > 1 => format!("{n} (x{c})"),
+                                (Some(n), _) => n.clone(),
+                                (None, _) => "-".into(),
+                            });
+                            ui.label(io_text(r.port_io));
+                            let (text, colour) = status_text(r);
+                            let status = ui.colored_label(colour, text);
+                            if !r.shared.is_empty() {
+                                status.on_hover_text(format!("Also used by {}: the port keeps its name", r.shared.join(", ")));
+                            }
+                            let options = choices(r);
+                            if options.is_empty() {
+                                ui.weak("Nothing to do");
+                            } else {
+                                let shown = options.iter().find(|o| Some(&o.1) == d.picks[k].as_ref()).map_or("No change", |o| o.0);
+                                egui::ComboBox::from_id_salt(("sheet_sync_pick", k)).selected_text(shown).width(190.0).show_ui(ui, |ui| {
+                                    if ui.selectable_label(d.picks[k].is_none(), "No change").clicked() {
+                                        d.picks[k] = None;
+                                    }
+                                    for (label, action) in options {
+                                        let on = d.picks[k].as_ref() == Some(&action);
+                                        if ui.selectable_label(on, label).clicked() {
+                                            d.picks[k] = Some(action);
+                                        }
+                                    }
+                                });
+                            }
+                            ui.end_row();
+                        }
+                    });
                 });
             });
-            ui.separator();
-            let n = d.actions().len();
-            ui.horizontal(|ui| {
-                if ui.button("Close").clicked() {
-                    close = true;
-                }
-                if ui.add_enabled(n > 0, egui::Button::new(format!("Apply {n} update{}", if n == 1 { "" } else { "s" }))).clicked() {
-                    apply = true;
-                }
-                ui.weak("Renames and direction changes keep the wiring. One undo reverts the lot.");
-            });
         });
-        if close || modal.should_close() {
+        if close || !open || esc {
             return;
         }
         if let Some((sheet, id)) = switch_to {
