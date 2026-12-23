@@ -1,0 +1,51 @@
+{
+ "about": "5 parallel track(s) between pads, pushed up towards a mounting hole and let go",
+ "start": [
+  "400mil",
+  "300mil"
+ ],
+ "path": [
+  [
+   "1000mil",
+   "480mil"
+  ],
+  {
+   "to": [
+    "1000mil",
+    "720mil"
+   ],
+   "steps": 30
+  },
+  {
+   "to": [
+    "1000mil",
+    "480mil"
+   ],
+   "steps": 30
+  }
+ ],
+ "home": 0,
+ "board": [
+  {"command": "project.new", "params": {"name": "Routing scene"}},
+  {"command": "pcb.board.add", "params": {"name": "Main"}},
+  {"command": "pcb.outline.rect", "params": {"a": [0, 0], "b": ["2000mil", "1200mil"], "board": 0}},
+  {"command": "pcb.place.pad", "params": {"at": ["180mil", "468.0mil"], "name": "A1", "net": "D0", "shape": "round", "size": ["45mil", "45mil"], "hole": "24mil", "board": 0}},
+  {"command": "pcb.place.pad", "params": {"at": ["1820mil", "468.0mil"], "name": "B1", "net": "D0", "shape": "round", "size": ["45mil", "45mil"], "hole": "24mil", "board": 0}},
+  {"command": "pcb.place.line", "params": {"layer": 0, "net": "D0", "points": [["180mil", "468.0mil"], ["338.0mil", "468.0mil"], ["430mil", "560mil"], ["1570mil", "560mil"], ["1662.0mil", "468.0mil"], ["1820mil", "468.0mil"]], "width": "8mil", "board": 0}},
+  {"command": "pcb.place.pad", "params": {"at": ["180mil", "538.0mil"], "name": "A2", "net": "D1", "shape": "round", "size": ["45mil", "45mil"], "hole": "24mil", "board": 0}},
+  {"command": "pcb.place.pad", "params": {"at": ["1820mil", "538.0mil"], "name": "B2", "net": "D1", "shape": "round", "size": ["45mil", "45mil"], "hole": "24mil", "board": 0}},
+  {"command": "pcb.place.line", "params": {"layer": 0, "net": "D1", "points": [["180mil", "538.0mil"], ["384.0mil", "538.0mil"], ["430mil", "584mil"], ["1570mil", "584mil"], ["1616.0mil", "538.0mil"], ["1820mil", "538.0mil"]], "width": "8mil", "board": 0}},
+  {"command": "pcb.place.pad", "params": {"at": ["180mil", "608.0mil"], "name": "A3", "net": "D2", "shape": "round", "size": ["45mil", "45mil"], "hole": "24mil", "board": 0}},
+  {"command": "pcb.place.pad", "params": {"at": ["1820mil", "608.0mil"], "name": "B3", "net": "D2", "shape": "round", "size": ["45mil", "45mil"], "hole": "24mil", "board": 0}},
+  {"command": "pcb.place.line", "params": {"layer": 0, "net": "D2", "points": [["180mil", "608.0mil"], ["430.0mil", "608.0mil"], ["430mil", "608mil"], ["1570mil", "608mil"], ["1570.0mil", "608.0mil"], ["1820mil", "608.0mil"]], "width": "8mil", "board": 0}},
+  {"command": "pcb.place.pad", "params": {"at": ["180mil", "678.0mil"], "name": "A4", "net": "D3", "shape": "round", "size": ["45mil", "45mil"], "hole": "24mil", "board": 0}},
+  {"command": "pcb.place.pad", "params": {"at": ["1820mil", "678.0mil"], "name": "B4", "net": "D3", "shape": "round", "size": ["45mil", "45mil"], "hole": "24mil", "board": 0}},
+  {"command": "pcb.place.line", "params": {"layer": 0, "net": "D3", "points": [["180mil", "678.0mil"], ["384.0mil", "678.0mil"], ["430mil", "632mil"], ["1570mil", "632mil"], ["1616.0mil", "678.0mil"], ["1820mil", "678.0mil"]], "width": "8mil", "board": 0}},
+  {"command": "pcb.place.pad", "params": {"at": ["180mil", "748.0mil"], "name": "A5", "net": "D4", "shape": "round", "size": ["45mil", "45mil"], "hole": "24mil", "board": 0}},
+  {"command": "pcb.place.pad", "params": {"at": ["1820mil", "748.0mil"], "name": "B5", "net": "D4", "shape": "round", "size": ["45mil", "45mil"], "hole": "24mil", "board": 0}},
+  {"command": "pcb.place.line", "params": {"layer": 0, "net": "D4", "points": [["180mil", "748.0mil"], ["338.0mil", "748.0mil"], ["430mil", "656mil"], ["1570mil", "656mil"], ["1662.0mil", "748.0mil"], ["1820mil", "748.0mil"]], "width": "8mil", "board": 0}},
+  {"command": "pcb.place.pad", "params": {"at": ["1000mil", "900mil"], "name": "MH", "net": "GND", "shape": "round", "size": ["90mil", "90mil"], "hole": "50mil", "board": 0}},
+  {"command": "pcb.place.pad", "params": {"at": ["400mil", "300mil"], "name": "S1", "net": "CLK", "shape": "round", "size": ["50mil", "50mil"], "hole": "28mil", "board": 0}},
+  {"command": "pcb.place.pad", "params": {"at": ["1600mil", "300mil"], "name": "S2", "net": "CLK", "shape": "round", "size": ["50mil", "50mil"], "hole": "28mil", "board": 0}}
+ ]
+}

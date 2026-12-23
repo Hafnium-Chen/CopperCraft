@@ -1,0 +1,49 @@
+{
+ "about": "a bundle at 45 degrees between pads, met head on by a track coming across",
+ "start": [
+  "32mm",
+  "12mm"
+ ],
+ "path": [
+  [
+   "24mm",
+   "20mm"
+  ],
+  {
+   "to": [
+    "17mm",
+    "27mm"
+   ],
+   "steps": 28
+  },
+  {
+   "to": [
+    "24mm",
+    "20mm"
+   ],
+   "steps": 14
+  }
+ ],
+ "home": 0,
+ "board": [
+  {"command": "project.new", "params": {"name": "Routing scene"}},
+  {"command": "pcb.board.add", "params": {"name": "Main"}},
+  {"command": "pcb.outline.rect", "params": {"a": [0, 0], "b": ["40mm", "40mm"], "board": 0}},
+  {"command": "pcb.place.pad", "params": {"at": ["10.0mm", "14.0mm"], "name": "A0", "net": "N0", "shape": "round", "size": ["0.35mm", "0.35mm"], "layer": "top", "board": 0}},
+  {"command": "pcb.place.pad", "params": {"at": ["26.0mm", "30.0mm"], "name": "B0", "net": "N0", "shape": "round", "size": ["0.35mm", "0.35mm"], "layer": "top", "board": 0}},
+  {"command": "pcb.place.line", "params": {"layer": 0, "net": "N0", "points": [["10.0mm", "14.0mm"], ["26.0mm", "30.0mm"]], "width": "0.2mm", "board": 0}},
+  {"command": "pcb.place.pad", "params": {"at": ["10.6mm", "13.4mm"], "name": "A1", "net": "N1", "shape": "round", "size": ["0.35mm", "0.35mm"], "layer": "top", "board": 0}},
+  {"command": "pcb.place.pad", "params": {"at": ["26.6mm", "29.4mm"], "name": "B1", "net": "N1", "shape": "round", "size": ["0.35mm", "0.35mm"], "layer": "top", "board": 0}},
+  {"command": "pcb.place.line", "params": {"layer": 0, "net": "N1", "points": [["10.6mm", "13.4mm"], ["26.6mm", "29.4mm"]], "width": "0.2mm", "board": 0}},
+  {"command": "pcb.place.pad", "params": {"at": ["11.2mm", "12.8mm"], "name": "A2", "net": "N2", "shape": "round", "size": ["0.35mm", "0.35mm"], "layer": "top", "board": 0}},
+  {"command": "pcb.place.pad", "params": {"at": ["27.2mm", "28.8mm"], "name": "B2", "net": "N2", "shape": "round", "size": ["0.35mm", "0.35mm"], "layer": "top", "board": 0}},
+  {"command": "pcb.place.line", "params": {"layer": 0, "net": "N2", "points": [["11.2mm", "12.8mm"], ["27.2mm", "28.8mm"]], "width": "0.2mm", "board": 0}},
+  {"command": "pcb.place.pad", "params": {"at": ["11.8mm", "12.2mm"], "name": "A3", "net": "N3", "shape": "round", "size": ["0.35mm", "0.35mm"], "layer": "top", "board": 0}},
+  {"command": "pcb.place.pad", "params": {"at": ["27.8mm", "28.2mm"], "name": "B3", "net": "N3", "shape": "round", "size": ["0.35mm", "0.35mm"], "layer": "top", "board": 0}},
+  {"command": "pcb.place.line", "params": {"layer": 0, "net": "N3", "points": [["11.8mm", "12.2mm"], ["27.8mm", "28.2mm"]], "width": "0.2mm", "board": 0}},
+  {"command": "pcb.place.pad", "params": {"at": ["12.4mm", "11.6mm"], "name": "A4", "net": "N4", "shape": "round", "size": ["0.35mm", "0.35mm"], "layer": "top", "board": 0}},
+  {"command": "pcb.place.pad", "params": {"at": ["28.4mm", "27.6mm"], "name": "B4", "net": "N4", "shape": "round", "size": ["0.35mm", "0.35mm"], "layer": "top", "board": 0}},
+  {"command": "pcb.place.line", "params": {"layer": 0, "net": "N4", "points": [["12.4mm", "11.6mm"], ["28.4mm", "27.6mm"]], "width": "0.2mm", "board": 0}},
+  {"command": "pcb.place.pad", "params": {"at": ["32mm", "12mm"], "name": "S1", "net": "SIG", "shape": "round", "size": ["1mm", "1mm"], "layer": "top", "board": 0}}
+ ]
+}
