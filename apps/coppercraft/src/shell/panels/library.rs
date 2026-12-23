@@ -94,8 +94,8 @@ impl Shell {
         let mut ask_supplier = false;
         ui.horizontal(|ui| {
             let r = ui.add(egui::TextEdit::singleline(&mut self.opts.search).hint_text("Search library; Enter also searches suppliers").desired_width(ui.available_width() - 70.0));
-            // Only P,P and Replace Part put the keyboard here: the panel also comes forward by
-            // itself, and shortcuts would then be typed into the search.
+            // Only P,P, Replace Part and a click on the tab put the keyboard here: the panel also
+            // comes forward by itself, and shortcuts would then be typed into the search.
             if std::mem::take(&mut self.opts.search_focus) {
                 r.request_focus();
             }

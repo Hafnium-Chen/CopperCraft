@@ -140,8 +140,8 @@ pub(super) struct Docking {
     dark: bool,
     /// A panel a tool brought to the front of its tabs, and the tab it covered: that tab comes
     /// back when the tool ends (placing from Components shows Properties, then Components again).
-    /// The flag says a tool has been running since (a panel shown without a tool stays).
-    restore: Option<(InstanceId, InstanceId, bool)>,
+    /// A panel shown without a tool stays.
+    restore: Option<(InstanceId, InstanceId)>,
     /// The Altium-style right-click menu on a panel's title bar or tab: where it was opened and for which panel.
     menu: Option<(egui::Pos2, InstanceId)>,
     menu_id: egui::Id,
@@ -410,13 +410,13 @@ impl Docking {
                     self.open_panel(models, &panel)?;
                 } else {
                     if let Some(covered) = self.front_of(&id).filter(|f| *f != id) {
-                        self.restore = Some((id.clone(), covered, false));
+                        self.restore = Some((id.clone(), covered));
                     }
                     self.apply(models, vec![Mutation::Activate { instance: id }]).map_err(err)?;
                 }
             }
             Request::Restore => {
-                if let Some((shown, covered, _)) = self.restore.take() {
+                if let Some((shown, covered)) = self.restore.take() {
                     // Only while the panel the tool showed is still in front: not after a tab click.
                     if self.front_of(&shown).as_ref() == Some(&shown) {
                         self.apply(models, vec![Mutation::Activate { instance: covered }]).map_err(err)?;
@@ -716,17 +716,18 @@ impl Shell {
             d.dark = solidcraft_theme::is_dark();
             d.host.invalidate_context();
         }
-        if let Some((_, _, ran)) = &mut d.restore {
-            if self.tool != super::tools::Tool::Select {
-                *ran = true;
-            } else if *ran {
-                self.dock_requests.push(Request::Restore);
-            }
+        let idle = self.tool == super::tools::Tool::Select;
+        if idle && d.restore.is_some() {
+            self.dock_requests.push(Request::Restore);
         }
         for r in std::mem::take(&mut self.dock_requests) {
             if let Err(e) = d.handle(&models, r) {
                 self.messages.push(format!("panels: {e}"));
             }
+        }
+        if idle {
+            // Shown by a selection, say: the next tool to end did not cover anything here.
+            d.restore = None;
         }
         // Size the bottom dock to the panel that came to its front (BOM lines, messages).
         self.open_panels = d.open();
@@ -820,7 +821,12 @@ impl Shell {
             self.dev.frame = self.dev.frame.min(8);
         }
         self.open_panels = d.open();
-        self.dock_tab = d.fronts();
+        let was = std::mem::replace(&mut self.dock_tab, d.fronts());
+        // Only a click on its tab brings Components forward while drawing: that opens it to search.
+        let search = Some("view.panel.components");
+        if ui.input(|i| i.pointer.any_click()) && self.dock_tab.iter().zip(&was).any(|(now, was)| now.as_deref() == search && now != was) {
+            self.opts.search_focus = true;
+        }
         d.save_if_changed();
         self.docking = Some(d);
     }
