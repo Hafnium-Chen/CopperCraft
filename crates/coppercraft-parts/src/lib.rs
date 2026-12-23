@@ -928,7 +928,8 @@ mod tests {
         let hit = |a: &Box_, b: &Box_| a.0 < b.2 && b.0 < a.2 && a.1 < b.3 && b.1 < a.3;
         let lib = Library::default();
         // The sizes the labels are drawn at.
-        let (number_h, name_h) = (coppercraft_model::sch_look::PIN_NUMBER_H as f64 / 1e6, coppercraft_model::sch_look::PIN_NAME_H as f64 / 1e6);
+        let number_h = coppercraft_model::sch_look::TEXT_H as f64 / 1e6;
+        let name_h = number_h;
         for (p, sym) in lib.parts.iter().flat_map(|p| if p.units.is_empty() { vec![(p, &p.symbol)] } else { p.units.iter().map(|u| (p, u)).collect() }) {
             let (mut numbers, mut names): (Labels, Labels) = (vec![], vec![]);
             for pin in &sym.pins {

@@ -6,7 +6,8 @@ use coppercraft_model::Param;
 use crate::tidy::{MASK_EXPANSION, SILK_TO_MASK, crosses, pad_rect};
 use coppercraft_model::geom::{Point, Polygon, Rect, mil, mm, pt};
 use coppercraft_model::pcb::{self, Footprint, Hole, Item, Layer, Pad, PadShape, RegionKind};
-use coppercraft_model::sch::{Justify, Shape, Symbol, Text};
+use coppercraft_model::sch::{self, Justify, Shape, Symbol, Text};
+use coppercraft_model::sch_look::TEXT_H;
 
 /// Which edge of an IC symbol a pin sits on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -51,7 +52,7 @@ pub(crate) fn part(id: &str, prefix: &str, description: &str, value: &str, symbo
 }
 
 pub(crate) fn label(s: &mut Symbol, y_mil: f64) {
-    s.shapes.push(Shape::Text(Text { at: mils(0.0, y_mil), text: ".Designator".into(), size: mil(60.0), angle: 0.0, justify: Justify::BottomCentre, font: Default::default() }));
+    s.shapes.push(Shape::Text(Text { at: mils(0.0, y_mil), text: ".Designator".into(), size: TEXT_H, angle: 0.0, justify: Justify::BottomCentre, font: Default::default() }));
 }
 
 pub(crate) fn line(a: (f64, f64), b: (f64, f64)) -> Shape {
@@ -94,11 +95,27 @@ pub fn ic_symbol(pins: &[(&str, &str, Side)]) -> Symbol {
     // Left and right names run inward from the walls, so the body must be wide enough that they never meet.
     let longest = |list: &[&(&str, &str, Side)]| list.iter().filter(|p| p.0 != p.1).map(|p| p.0.chars().count()).max().unwrap_or(0) as i64;
     let inward = ((longest(&l) + longest(&r)) * 30 + 150 + 199) / 200 * 100;
-    let w = ((((cols + 3) / 2) * 100).max(300)).max(reach(t.len(), tp)).max(reach(b.len(), bp)).max(inward);
+    // How far a name reaches in from its edge as drawn (0 for none), and half its height, in mils.
+    const CHAR: i64 = TEXT_H * 6 / 10 / 25_400 + 1;
+    const HALF: i64 = TEXT_H / 2 / 25_400 + 1;
+    let depth = |p: Option<&&(&str, &str, Side)>| p.filter(|p| p.0 != p.1 && !p.1.is_empty()).map_or(0, |p| 70 + sch::parse_overbar(p.0).0.chars().count() as i64 * CHAR);
+    let round = |v: i64| (v + 99) / 100 * 100;
+    // Two names on one row keep a character apart.
+    let facing = (0..rows as usize).map(|i| (depth(l.get(i)), depth(r.get(i)))).filter(|d| d.0 > 0 && d.1 > 0).map(|d| round((d.0 + d.1 + CHAR + 1) / 2)).max().unwrap_or(0);
+    let w = ((((cols + 3) / 2) * 100).max(300)).max(reach(t.len(), tp)).max(reach(b.len(), bp)).max(inward).max(facing);
     let y0 = 100 * (rows / 2);
     // Top and bottom names run vertically into the body; keep them clear of the first and last pin rows.
     let margin = |list: &[&(&str, &str, Side)]| (((longest(list) * 30 + 60) + 99) / 100 * 100).max(100);
-    let (top, bottom) = (y0 + margin(&t), y0 - 100 * (rows - 1) - margin(&b));
+    // The room a vertical name needs past the last row whose name crosses its column.
+    let crosses = |x: i64, row: i64| depth(l.get(row as usize)) - w > x - HALF || w - depth(r.get(row as usize)) < x + HALF;
+    let clear = |list: &[&(&str, &str, Side)], pitch: i64, from_top: bool| {
+        let names = list.iter().enumerate().map(|(i, p)| (pitch * i as i64 - offset(list.len(), pitch), depth(Some(p)))).filter(|n| n.1 > 0);
+        names.filter_map(|(x, d)| {
+            let row = if from_top { (0..rows).find(|&i| crosses(x, i)) } else { (0..rows).find(|i| crosses(x, rows - 1 - i)) };
+            row.map(|i| round(d + HALF - 100 * i))
+        }).max().unwrap_or(0)
+    };
+    let (top, bottom) = (y0 + margin(&t).max(clear(&t, tp, true)), y0 - 100 * (rows - 1) - margin(&b).max(clear(&b, bp, false)));
     let len = mil(200.0);
     let mut out = vec![];
     let mut put = |list: &[&(&str, &str, Side)], f: &dyn Fn(i64, i64) -> (Point, f64)| {
@@ -157,7 +174,7 @@ pub(crate) fn transistor_symbol(control: (&str, &str), upper: (&str, &str), lowe
             pin(lower.1, lower.0, mils(100.0, -100.0), 270.0, mil(100.0)),
         ],
         shapes, styles: vec![] };
-    s.shapes.push(Shape::Text(Text { at: mils(160.0, 0.0), text: ".Designator".into(), size: mil(60.0), angle: 0.0, justify: Justify::BottomLeft, font: Default::default() }));
+    s.shapes.push(Shape::Text(Text { at: mils(160.0, 0.0), text: ".Designator".into(), size: TEXT_H, angle: 0.0, justify: Justify::BottomLeft, font: Default::default() }));
     s
 }
 

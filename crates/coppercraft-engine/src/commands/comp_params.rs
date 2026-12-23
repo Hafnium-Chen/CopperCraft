@@ -7,7 +7,8 @@ use super::{Len, P, push_sch, sheet_mut};
 use crate::{Command, Error, Result, Session, params};
 use coppercraft_model::geom::Point;
 use coppercraft_model::params::ParamText;
-use coppercraft_model::sch::{self, Justify, LABEL_H, LabelPlace};
+use coppercraft_model::sch::{self, Justify, LabelPlace};
+use coppercraft_model::sch_look::TEXT_H;
 use serde::Deserialize;
 use serde_json::json;
 
@@ -82,7 +83,7 @@ fn next_place(room: &sch::LabelRoom, c: &sch::Component, name: &str) -> ParamTex
     let right = own.iter().map(|b| b.max.x).fold(r.max.x, i64::max) + 600_000;
     let left = own.iter().map(|b| b.min.x).fold(r.min.x, i64::min) - 600_000;
     let text = coppercraft_model::param(&c.params, name).filter(|v| !v.is_empty()).unwrap_or(name).to_string();
-    let at = |x, y, anchor| LabelPlace { text: text.clone(), at: Point { x, y }, anchor, size: LABEL_H, angle: 0.0, flipped: false };
+    let at = |x, y, anchor| LabelPlace { text: text.clone(), at: Point { x, y }, anchor, size: TEXT_H, angle: 0.0, flipped: false };
     let tries = [at(r.min.x, low, (0.0, 1.0)), at(r.min.x, high, (0.0, 0.0)), at(right, r.max.y, (0.0, 1.0)), at(left, r.max.y, (1.0, 1.0))];
     let fits = |l: &LabelPlace| {
         // With a margin: the drawn font runs a little wider than the estimate.
@@ -292,7 +293,7 @@ cmd!(SCH_PLACE_PARAMETER, "sch.place.parameter", "Parameter", "Place a free para
             }
             None => {}
         }
-        let size = a.size.map_or(LABEL_H, |z| z.0).max(1);
+        let size = a.size.map_or(TEXT_H, |z| z.0).max(1);
         let r = push_sch(s, a.sheet, sch::Kind::Text(sch::Text { at: a.at.pt(), text: format!("={name}"), size, angle: 0.0, justify: Justify::BottomLeft, font: Default::default() }))?;
         Ok(json!({"id": r["id"], "name": name}))
     });

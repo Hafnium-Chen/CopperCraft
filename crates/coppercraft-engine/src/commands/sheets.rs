@@ -496,14 +496,14 @@ cmd!(SCH_BUS_ENTRY, "sch.place.bus_entry", "Bus Entry", "Place a 45 degree bus e
 
 // ---- text, directives, properties
 
-cmd!(SCH_TEXT, "sch.place.text", "Text", "Place a text string. `font` is \"stroke\" (the schematic default) or a bundled family (Inter, JetBrains Mono, Liberation Sans), with `bold` and `italic`.", edits: true,
-    example: json!({"sheet": 0, "at": ["1000mil", "2000mil"], "text": "Power input", "size": "100mil", "font": "Liberation Sans"}),
+cmd!(SCH_TEXT, "sch.place.text", "Text", "Place a text string. `size` is its height (default 1.8mm, as all schematic text). `font` is \"stroke\" (the schematic default) or a bundled family (Inter, JetBrains Mono, Liberation Sans), with `bold` and `italic`.", edits: true,
+    example: json!({"sheet": 0, "at": ["1000mil", "2000mil"], "text": "Power input", "size": "1.8mm", "font": "Liberation Sans"}),
     run: |s, v| {
         #[derive(Deserialize)]
         struct A { sheet: usize, at: P, text: String, size: Option<Len>, #[serde(default)] angle: f64, font: Option<String>, bold: Option<bool>, italic: Option<bool> }
         let a: A = params("sch.place.text", v)?;
         let font = super::board::font_arg(&Default::default(), a.font.as_deref(), a.bold, a.italic)?;
-        push_sch(s, a.sheet, sch::Kind::Text(sch::Text { at: a.at.pt(), text: a.text, size: a.size.map_or(mil(100.0), |l| l.0), angle: a.angle, justify: sch::Justify::BottomLeft, font }))
+        push_sch(s, a.sheet, sch::Kind::Text(sch::Text { at: a.at.pt(), text: a.text, size: a.size.map_or(coppercraft_model::sch_look::TEXT_H, |l| l.0), angle: a.angle, justify: sch::Justify::BottomLeft, font }))
     });
 
 /// Sets `key` (font, bold or italic) of a schematic text's font; false for any other key.

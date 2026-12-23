@@ -846,7 +846,7 @@ impl Shell {
                 _ => {}
             },
             PeTool::Text => {
-                let t = sch::Text { at, text: st.text.clone(), size: if symbol { 50 * MIL } else { 1_000_000 }, angle: (st.pin_angle + 180.0) % 180.0, justify: sch::Justify::BottomLeft, font: Default::default() };
+                let t = sch::Text { at, text: st.text.clone(), size: if symbol { coppercraft_model::sch_look::TEXT_H } else { 1_000_000 }, angle: (st.pin_angle + 180.0) % 180.0, justify: sch::Justify::BottomLeft, font: Default::default() };
                 sym_text(p, xf, &t, ink);
             }
             PeTool::Pad | PeTool::ThPad => {

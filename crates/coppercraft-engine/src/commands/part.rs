@@ -888,7 +888,7 @@ cmd!(PART_SHAPE_ADD, "part.shape.add", "Place Symbol Graphic", "Draw on an open 
                 if a.text.trim().is_empty() {
                     return Err(Error::Refused("give the `text` to draw, such as \"VCC\"".into()));
                 }
-                let size = a.size.map_or(mm(1.27), |l| l.0);
+                let size = a.size.map_or(coppercraft_model::sch_look::TEXT_H, |l| l.0);
                 if size <= 0 {
                     return Err(Error::Refused("text `size` must be more than 0, such as \"50mil\"".into()));
                 }

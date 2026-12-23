@@ -807,9 +807,6 @@ const MASK: u32 = 0xB0B0B0;
 const MASK_LINE: u32 = 0x808080;
 /// The paper colour of a sheet picture.
 pub const SHEET_BG: u32 = coppercraft_model::frame::PAPER;
-/// Sheet names, and the smaller name text of harnesses and directives.
-const LABEL_H: Coord = look::SHEET_NAME_H;
-const NAME_H: Coord = look::SHEET_FILE_H;
 /// The thinnest schematic line drawn.
 const THIN: Coord = look::LINE_W;
 
@@ -898,7 +895,7 @@ pub fn sheet_png(project: &coppercraft_model::Project, i: usize, size: u32) -> R
 pub fn draw_port_xrefs(v: &mut View, project: &coppercraft_model::Project, i: usize) {
     let thin = v.len(THIN).max(v.px(1.0));
     for x in coppercraft_connect::xref::port_xrefs(project, i) {
-        v.text(&x.text, x.at, look::PORT_TEXT_H, 0.0, false, anchor(x.justify), thin, PORT_TEXT);
+        v.text(&x.text, x.at, look::TEXT_H, 0.0, false, anchor(x.justify), thin, PORT_TEXT);
     }
 }
 
@@ -953,7 +950,7 @@ pub fn draw_sheet(v: &mut View, sheet: &sch::Sheet) {
             sch::Kind::SignalHarness { points, name } => {
                 v.polyline(points, v.len(look::HARNESS_W).max(v.px(4.0)), HARNESS, 255, false);
                 if let Some(q) = points.first() {
-                    v.text(name, *q + pt(0, 254_000), NAME_H, 0.0, false, (0.0, 0.0), thin, HARNESS);
+                    v.text(name, *q + pt(0, 254_000), look::TEXT_H, 0.0, false, (0.0, 0.0), thin, HARNESS);
                 }
             }
             sch::Kind::HarnessConnector(c) => {
@@ -961,7 +958,7 @@ pub fn draw_sheet(v: &mut View, sheet: &sch::Sheet) {
                 let r = [c.at, c.at + pt(c.size.x, 0), c.at + pt(c.size.x, -c.size.y), c.at - pt(0, c.size.y)];
                 v.fill(&[&r], HARNESS_FILL, 255);
                 v.polyline(&r, thin, HARNESS, 255, true);
-                v.text(&c.type_name, c.at + pt(0, 254_000), LABEL_H, 0.0, false, (0.0, 0.0), thin, HARNESS);
+                v.text(&c.type_name, c.at + pt(0, 254_000), look::TEXT_H, 0.0, false, (0.0, 0.0), thin, HARNESS);
                 let (inward, anchor) = match entry_side(c) {
                     sch::Side::Left => (pt(1_524_000, 0), (0.0, 0.5)),
                     sch::Side::Right => (pt(-1_524_000, 0), (1.0, 0.5)),
@@ -971,7 +968,7 @@ pub fn draw_sheet(v: &mut View, sheet: &sch::Sheet) {
                 for e in &c.entries {
                     let at = entry_point(c, e);
                     v.disc(at, 508_000, v.px(3.0), HARNESS, 255);
-                    v.text(&e.name, at + inward, NAME_H, 0.0, false, anchor, thin, HARNESS);
+                    v.text(&e.name, at + inward, look::TEXT_H, 0.0, false, anchor, thin, HARNESS);
                 }
                 v.disc(exit_point(c), 762_000, v.px(4.0), HARNESS, 255);
             }
@@ -999,24 +996,24 @@ pub fn draw_sheet(v: &mut View, sheet: &sch::Sheet) {
                 let (at, angle, anchor) = p.text_place(look::TEXT_GAP);
                 // The item's colour is the outline's.
                 v.tint.color = None;
-                v.name_in(&p.font.face, sch::LabelPlace { text: p.name.clone(), at, anchor: (anchor, 0.5), size: p.font.height(look::PORT_TEXT_H), angle, flipped: false }, thin, p.text_color.unwrap_or(PORT_TEXT));
+                v.name_in(&p.font.face, sch::LabelPlace { text: p.name.clone(), at, anchor: (anchor, 0.5), size: p.font.height(), angle, flipped: false }, thin, p.text_color.unwrap_or(PORT_TEXT));
             }
             sch::Kind::SheetSymbol(s) => {
                 let r = [s.at, s.at + pt(s.size.x, 0), s.at + pt(s.size.x, -s.size.y), s.at - pt(0, s.size.y)];
                 v.fill(&[&r], SHEET_FILL, 255);
                 v.polyline(&r, thin, SHEET_LINE, 255, true);
                 v.tint.color = None;
-                v.text_in(&s.name_font.face, &s.name, s.at + pt(0, look::TEXT_GAP), s.name_font.height(look::SHEET_NAME_H), 0.0, (0.0, 0.0), thin, SHEET_TEXT);
-                v.text_in(&s.file_font.face, &s.file, s.at - pt(0, s.size.y + look::TEXT_GAP), s.file_font.height(look::SHEET_FILE_H), 0.0, (0.0, 1.0), thin, SHEET_TEXT);
+                v.text_in(&s.name_font.face, &s.name, s.at + pt(0, look::TEXT_GAP), s.name_font.height(), 0.0, (0.0, 0.0), thin, SHEET_TEXT);
+                v.text_in(&s.file_font.face, &s.file, s.at - pt(0, s.size.y + look::TEXT_GAP), s.file_font.height(), 0.0, (0.0, 1.0), thin, SHEET_TEXT);
                 for e in &s.entries {
-                    let h = e.font.height(look::ENTRY_TEXT_H);
+                    let h = e.font.height();
                     let el = sch::entry_look(s, e, h);
                     v.fill(&[el.outline()], ENTRY_FILL, 255);
                     v.polyline(el.outline(), thin, ENTRY_LINE, 255, true);
                     v.name_in(&e.font.face, sch::LabelPlace { text: e.name.clone(), at: el.text_at, anchor: el.anchor, size: h, angle: el.angle, flipped: false }, thin, ENTRY_LINE);
                 }
             }
-            sch::Kind::Text(t) => v.text_in(&t.font, &coppercraft_model::params::special(&t.text, &[&sheet.params]), t.at, t.size.max(look::TEXT_MIN_H), t.angle, anchor(t.justify), thin, DESIGNATOR),
+            sch::Kind::Text(t) => v.text_in(&t.font, &coppercraft_model::params::special(&t.text, &[&sheet.params]), t.at, look::text_height(t.size), t.angle, anchor(t.justify), thin, DESIGNATOR),
             sch::Kind::ParameterSet(p) => parameter_set(v, p, thin, &sheet.system_font),
             sch::Kind::Component(_) | sch::Kind::Shape(_) | sch::Kind::TextFrame(_) | sch::Kind::CompileMask { .. } | sch::Kind::Blanket(_) | sch::Kind::Image(_) => {}
         }
@@ -1097,11 +1094,6 @@ fn label(v: &mut View, font: &coppercraft_model::pcb::TextFont, l: &sch::LabelPl
     v.as_is = false;
 }
 
-/// A pin text's height: its own, else the sheet's system font.
-fn size_or(own: i64, pins: &sch::Font, default: i64) -> i64 {
-    if own > 0 { own } else { pins.height(default) }
-}
-
 /// `pins` is the sheet's system font, which pin names and numbers are drawn in.
 fn component(v: &mut View, c: &sch::Component, labels: (sch::LabelPlace, Option<sch::LabelPlace>), pins: &sch::Font) {
     let f = |q: Point| c.placement.apply(q);
@@ -1111,7 +1103,7 @@ fn component(v: &mut View, c: &sch::Component, labels: (sch::LabelPlace, Option<
         match s {
             // The designator and comment are placed by `sch::component_labels`, clear of the pins.
             sch::Shape::Text(t) if t.text.contains(".Designator") => {}
-            sch::Shape::Text(t) => v.text_in(&t.font, &t.text, f(t.at), t.size.max(look::TEXT_MIN_H), t.angle + c.placement.rotation, anchor(t.justify), thin, DESIGNATOR),
+            sch::Shape::Text(t) => v.text_in(&t.font, &t.text, f(t.at), look::text_height(t.size), t.angle + c.placement.rotation, anchor(t.justify), thin, DESIGNATOR),
             _ => shape(v, s, &f),
         }
     }
@@ -1119,12 +1111,13 @@ fn component(v: &mut View, c: &sch::Component, labels: (sch::LabelPlace, Option<
     for pin in c.symbol.pins.iter().filter(|p| !p.hidden && (p.part == 0 || p.part == c.part)) {
         let (a, b) = (f(pin.at), f(pin.hot()));
         v.polyline(&[a, b], thin, PIN, 255, false);
-        let n = look::pin_number(a, b);
+        let number_h = pin.number_height(pins);
+        let n = look::pin_number(a, b, pin.number.chars().count(), number_h);
         if !pin.hide_number {
-            v.text_in(&pins.face, &pin.number, n.at, size_or(pin.number_size, pins, look::PIN_NUMBER_H), n.angle, n.anchor, thin * 0.8, PIN);
+            v.text_in(&pins.face, &pin.number, n.at, number_h, n.angle, n.anchor, thin * 0.8, PIN);
         }
         if let Some(l) = sch::pin_label(&c.symbol, pin, &c.placement) {
-            let h = size_or(pin.name_size, pins, look::PIN_NAME_H);
+            let h = pin.name_height(pins);
             v.name_in(&pins.face, sch::LabelPlace { text: pin.name.clone(), at: l.at, anchor: l.anchor, size: h, angle: l.angle, flipped: false }, thin * 0.8, PIN);
         }
     }
@@ -1212,7 +1205,7 @@ fn sheet_shape(v: &mut View, s: &sch::Shape, params: &[coppercraft_model::Param]
         sch::Shape::Polyline { points, width } => return v.polyline(points, w(v, *width), DRAWING, 255, false),
         sch::Shape::Bezier { points, width } => return v.polyline(&sch::bezier(points), w(v, *width), DRAWING, 255, false),
         sch::Shape::Arc { arc, width } => return v.polyline(&arc.flatten(25_400), w(v, *width), DRAWING, 255, false),
-        sch::Shape::Text(t) => return v.text_in(&t.font, &coppercraft_model::params::special(&t.text, &[params]), t.at, t.size.max(look::TEXT_MIN_H), t.angle, anchor(t.justify), v.len(THIN).max(v.px(1.0)), DESIGNATOR),
+        sch::Shape::Text(t) => return v.text_in(&t.font, &coppercraft_model::params::special(&t.text, &[params]), t.at, look::text_height(t.size), t.angle, anchor(t.justify), v.len(THIN).max(v.px(1.0)), DESIGNATOR),
     };
     if filled || v.tint.fill.is_some() {
         v.fill(&[&ring], DRAWING_FILL, 255);
@@ -1296,9 +1289,9 @@ fn blanket(v: &mut View, bl: &sch::Blanket, thin: f32, font: &sch::Font) {
     }
     v.polyline(&l.stem, w, colour, 255, false);
     v.ring(l.circle.0, l.circle.1, w, colour);
-    v.text_in(&font.face, "i", l.circle.0, font.height(look::LABEL_H), 0.0, (0.5, 0.5), thin, colour);
+    v.text_in(&font.face, "i", l.circle.0, font.height(), 0.0, (0.5, 0.5), thin, colour);
     if !bl.name.is_empty() {
-        v.text_in(&font.face, &bl.name, l.label, font.height(look::LABEL_H), 0.0, l.anchor, thin, colour);
+        v.text_in(&font.face, &bl.name, l.label, font.height(), 0.0, l.anchor, thin, colour);
     }
     v.tint = tint;
 }
@@ -1315,7 +1308,7 @@ fn parameter_set(v: &mut View, p: &sch::ParameterSet, thin: f32, font: &sch::Fon
         return;
     }
     let l = look::directive(p.at, p.angle);
-    let h = font.height(look::LABEL_H);
+    let h = font.height();
     v.polyline(&l.stem, w, DIRECTIVE, 255, false);
     v.ring(l.circle.0, l.circle.1, w, DIRECTIVE);
     v.text_in(&font.face, "i", l.circle.0, h, 0.0, (0.5, 0.5), thin, DIRECTIVE);
@@ -1339,7 +1332,7 @@ fn power_port(v: &mut View, pp: &sch::PowerPort, thin: f32) {
         // In the stroke font the look places the baseline itself, so the name is not lifted by its descent.
         let lifted = v.box_bottom;
         v.box_bottom &= !pp.font.face.is_stroke();
-        v.name_in(&pp.font.face, sch::LabelPlace { text: pp.net.clone(), at: l.label, anchor: l.anchor, size: pp.font.height(look::POWER_TEXT_H), angle: 0.0, flipped: false }, thin, POWER);
+        v.name_in(&pp.font.face, sch::LabelPlace { text: pp.net.clone(), at: l.label, anchor: l.anchor, size: pp.font.height(), angle: 0.0, flipped: false }, thin, POWER);
         v.box_bottom = lifted;
     }
 }
@@ -1378,7 +1371,7 @@ mod text_gap_tests {
             assert_eq!(look::power_label(&port("VBUS", angle)).0, at, "{angle}");
         }
         // Above the symbol an underscore hangs below the baseline, so the baseline sits higher.
-        assert!(look::power_label(&port("USB_D-", 90.0)).0.y > 135 * MIL);
+        assert!(look::power_label(&port("USB_D-", 90.0)).0.y > 130 * MIL);
         // An imported (TrueType) name stays where Altium puts it.
         let mut p = port("VBUS", 90.0);
         p.font.face = coppercraft_model::pcb::TextFont::TrueType { family: "Times New Roman".into(), bold: false, italic: false };
