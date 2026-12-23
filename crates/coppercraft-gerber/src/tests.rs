@@ -670,3 +670,24 @@ fn scoped_mask_and_paste_rules_reach_their_pads() {
     let f = files(&b);
     assert!(f["s-F_Mask.gbr"].contains("R,1.600000X1.600000") && f["s-F_Mask.gbr"].contains("R,1.100000X1.100000"), "{}", f["s-F_Mask.gbr"]);
 }
+
+#[test]
+fn a_scoped_paste_rule_counts_whatever_the_mask_rules_are() {
+    let mut b = Board { name: "s".into(), ..Default::default() };
+    b.components.push(comp("U1", Placement { at: pt(mm(10.0), mm(10.0)), rotation: 0.0, mirror: false }, vec![pad("1", pt(0, 0), Layer::Copper(0), PadShape::Rect, pt(mm(1.0), mm(1.0)), None)]).into());
+    let rule = |kind: RuleKind, name: &str, priority: i64, scope: &str, expansion: &str| {
+        let mut r = Rule::new(kind, name, priority);
+        r.set_scope1(scope);
+        r.set("EXPANSION", expansion);
+        r
+    };
+    let scoped = rule(RuleKind::PasteMaskExpansion, "less", 1, "InComponent('U1')", "-0.1mm");
+    let mask = rule(RuleKind::SolderMaskExpansion, "mask", 1, "All", "0.1mm");
+    let paste = rule(RuleKind::PasteMaskExpansion, "paste", 2, "All", "0mm");
+    for (case, rules) in [("no mask rule", vec![scoped.clone()]), ("a board-wide mask rule", vec![scoped.clone(), mask.clone()]), ("board-wide mask and paste rules", vec![scoped, mask, paste])] {
+        b.rules = rules;
+        let files: HashMap<String, String> = render(&b, &Options::default()).into_iter().collect();
+        let sizes: Vec<&str> = files["s-F_Paste.gbr"].lines().filter(|l| l.contains("%ADD")).collect();
+        assert!(sizes.iter().any(|l| l.contains("0.800000X0.800000")), "{case}: {sizes:?}");
+    }
+}
