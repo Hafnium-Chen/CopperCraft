@@ -371,6 +371,35 @@ fn pads_keep_their_own_mask_and_paste_margins() {
     assert!(files.warnings.is_empty(), "{:?}", files.warnings);
 }
 
+/// KiCad has no rule for a pad's margins: the board-wide ones go to the setup, and only the pads a
+/// scoped rule makes different carry their own.
+#[test]
+fn scoped_mask_and_paste_rules_are_written_on_their_pads() {
+    let mut p = project();
+    let b = &mut p.boards[0];
+    b.rules.retain(|r| !matches!(r.kind(), pcb::RuleKind::SolderMaskExpansion | pcb::RuleKind::PasteMaskExpansion));
+    let on = |scope: &'static str, by: &'static str, priority| {
+        move |kind: pcb::RuleKind, name: &str| {
+            let mut r = pcb::Rule::new(kind, name, priority);
+            [("SCOPE1EXPRESSION", scope), ("SCOPE2EXPRESSION", "All"), ("EXPANSION", by)].iter().for_each(|(k, v)| r.set(k, *v));
+            r
+        }
+    };
+    let (r1, all) = (on("InComponent('R1')", "0.2mm", 1), on("All", "0.05mm", 2));
+    b.rules.extend([r1(pcb::RuleKind::SolderMaskExpansion, "MaskR1"), all(pcb::RuleKind::SolderMaskExpansion, "Mask")]);
+    b.rules.extend([r1(pcb::RuleKind::PasteMaskExpansion, "PasteR1"), all(pcb::RuleKind::PasteMaskExpansion, "Paste")]);
+    let pads = b.components[0].footprint.items.iter().filter(|i| matches!(i.kind, pcb::Kind::Pad(_))).count();
+    let dir = temp_dir("scoped-margins");
+    let files = coppercraft_kicad::write_project(&p, &dir, "demo").unwrap();
+    let board = std::fs::read_to_string(&files.boards[0]).unwrap();
+    assert!(board.contains("(pad_to_mask_clearance 0.05)") && board.contains("(pad_to_paste_clearance 0.05)"));
+    for head in ["solder_mask_margin", "solder_paste_margin"] {
+        assert_eq!(board.matches(&format!("({head} 0.2)")).count(), pads, "every pad of R1: {head}");
+        assert_eq!(board.matches(&format!("({head} ")).count(), pads, "and no other: {head}");
+    }
+    assert!(!files.unmapped_rules.iter().any(|r| r.contains("Mask") || r.contains("Paste")), "{:?}", files.unmapped_rules);
+}
+
 #[test]
 fn what_cannot_be_written_is_warned_about_by_part() {
     let mut p = project();
