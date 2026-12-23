@@ -74,3 +74,33 @@ fn a_part_text_moves_and_turns_alone_on_both_sides() {
         assert_eq!(text(&s), (at + pt(1_000_000, 0), angle), "bottom {bottom}");
     }
 }
+
+#[test]
+fn texts_of_parts_and_free_strings_are_set_together() {
+    for bottom in [false, true] {
+        let mut s = board(bottom);
+        let t = item(&s, |k| matches!(k, pcb::Kind::Text(_)));
+        let free = run(&mut s, "pcb.place.text", json!({"board": 0, "at": ["2mm", "2mm"], "text": "REV A"}))["id"].clone();
+        let items = json!([t, {"in": "board", "board": 0, "id": free}]);
+        run(&mut s, "pcb.text.set", json!({"items": items, "height": "2mm", "stroke": "0.3mm", "rotation": 90, "x": "5mm", "font": "Inter"}));
+        let b = &s.project.boards[0];
+        let texts = b.components[0].footprint.items.iter().chain(b.items.iter().map(|i| &**i)).filter_map(|i| if let pcb::Kind::Text(t) = &i.kind { Some(t) } else { None });
+        let texts: Vec<_> = texts.filter(|t| t.text != "REV A" || t.at.x == 5_000_000).collect();
+        assert!(texts.iter().filter(|t| t.height == 2_000_000 && t.stroke == 300_000 && !t.font.is_stroke()).count() == 2);
+        let (at, angle) = text(&s);
+        assert_eq!((at.x, angle), (5_000_000, 90.0), "bottom {bottom}");
+        run(&mut s, "edit.undo", json!({}));
+        assert_ne!(text(&s).0.x, 5_000_000);
+        // A layer is the board's own, whichever side the part is on.
+        run(&mut s, "pcb.text.set", json!({"items": [t], "layer": "bottom_silk"}));
+        let c = &s.project.boards[0].components[0];
+        let local = c.footprint.items.iter().find_map(|i| if let pcb::Kind::Text(t) = &i.kind { Some((t.layer, t.mirror)) } else { None }).unwrap();
+        assert_eq!(local, if bottom { (pcb::Layer::TopOverlay, false) } else { (pcb::Layer::BottomOverlay, true) });
+        let pad = item(&s, |k| matches!(k, pcb::Kind::Pad(_)));
+        let whole = part(&s);
+        for (bad, say) in [(json!({"items": [pad], "height": "1mm"}), "belongs to its footprint"), (json!({"items": [whole], "height": "1mm"}), "select its designator"), (json!({"items": [t], "height": 0}), "more than 0")] {
+            let e = s.run("pcb.text.set", bad).unwrap_err().to_string();
+            assert!(e.contains(say), "{e}");
+        }
+    }
+}

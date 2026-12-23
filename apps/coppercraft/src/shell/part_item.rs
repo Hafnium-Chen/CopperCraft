@@ -8,15 +8,18 @@ use coppercraft_model::pcb;
 use serde_json::json;
 
 impl Shell {
-    /// Whether `u` is a text of a part (its designator, comment and others).
-    pub(super) fn part_text(&self, board: usize, u: &view::Under) -> bool {
-        let part = || view::part_item(self.session.project.boards.get(board)?, u.id, u.item?);
-        matches!(part(), Some((_, pcb::Kind::Text(_))))
+    /// Whether `s` is a text of a part: its designator, comment and others.
+    pub(super) fn part_text(&self, s: &Sel) -> bool {
+        let Sel::Part { board, id, item } = *s else { return false };
+        matches!(self.session.project.boards.get(board).and_then(|b| view::part_item(b, id, item)), Some((_, pcb::Kind::Text(_))))
     }
 
-    /// A pad or line picked inside a part drags the whole part, as in Altium.
+    /// A pad or line picked inside a part drags the whole part, as in Altium; its texts go alone.
     pub(super) fn grab_parts(&mut self) {
-        let whole = |s: &Sel| if let Sel::Part { board, id, .. } = *s { Sel::Board { board, id } } else { *s };
+        let whole = |s: &Sel| match *s {
+            Sel::Part { board, id, .. } if !self.part_text(s) => Sel::Board { board, id },
+            s => s,
+        };
         let mut items: Vec<Sel> = vec![];
         for s in self.session.selection.iter().map(whole) {
             if !items.contains(&s) {
@@ -67,10 +70,6 @@ impl Shell {
                 rows.extend([("Diameter", len(v.diameter)), ("Hole Size", len(v.hole))]);
                 "Via"
             }
-            pcb::Kind::Text(t) => {
-                rows.extend([("Text", t.text.clone()), ("Layer", layer(t.layer)), ("Height", len(t.height))]);
-                "Text"
-            }
             k => {
                 rows.push(("Layer", layer(view::layer_of(k))));
                 "Footprint Shape"
@@ -97,7 +96,7 @@ impl Shell {
 pub mod tests {
     use super::super::{DocKind, tools::Click};
     use super::*;
-    use coppercraft_model::geom::pt;
+    use coppercraft_model::geom::{Point, pt};
 
     /// A board with U1 at 10, 10 mm, its designator printed over its middle.
     pub fn board_with_covered_designator() -> (Shell, usize, Sel) {
@@ -116,7 +115,7 @@ pub mod tests {
         let (mut s, board, part) = board_with_covered_designator();
         let Sel::Board { id, .. } = part else { unreachable!() };
         let b = &s.session.project.boards[board];
-        let pads: Vec<(Sel, coppercraft_model::geom::Point)> = b.components[0].footprint.items.iter().filter_map(|i| {
+        let pads: Vec<(Sel, Point)> = b.components[0].footprint.items.iter().filter_map(|i| {
             let (_, pcb::Kind::Pad(p)) = view::part_item(b, id, i.id.0)? else { return None };
             Some((Sel::Part { board, id, item: i.id.0 }, p.at))
         }).collect();
@@ -141,5 +140,54 @@ pub mod tests {
         assert_eq!(s.session.selection, [part]);
         s.drag_end(pads[0].1 + pt(1_000_000, 0));
         assert_eq!(s.session.project.boards[board].components[0].placement.at, pt(11_000_000, 10_000_000));
+    }
+
+    /// Component `n`'s board, id and the item id of its designator.
+    pub fn designator(s: &Shell, n: usize) -> (usize, u64, u64) {
+        let board = s.board_index().unwrap();
+        let c = &s.session.project.boards[board].components[n];
+        let i = c.footprint.items.iter().find(|i| matches!(&i.kind, pcb::Kind::Text(t) if t.text == c.designator || t.text == ".Designator"));
+        (board, c.id.0, i.unwrap().id.0)
+    }
+
+    #[test]
+    fn designators_are_picked_boxed_moved_and_set_together() {
+        let (mut s, board, _) = board_with_covered_designator();
+        for (d, x) in [("R1", "20mm"), ("R2", "30mm")] {
+            s.session.run("pcb.place.footprint", json!({"board": board, "part": "RES-0603", "at": [x, "10mm"], "designator": d})).unwrap();
+            s.session.run("pcb.text.move", json!({"board": board, "designator": d, "at": [x, "13mm"]})).unwrap();
+        }
+        s.session.run("edit.select", json!({"items": []})).unwrap();
+        let text = |n| { let (board, id, item) = designator(&s, n); Sel::Part { board, id, item } };
+        let (r1, r2) = (text(1), text(2));
+        let on = |x: i64| pt(x * 1_000_000 + 300_000, 13_500_000);
+        s.tool_click(on(20), Click::Left, 200_000);
+        assert_eq!(s.session.selection, [r1]);
+        s.opts.shift = true;
+        s.tool_click(on(30), Click::Left, 200_000);
+        s.opts.shift = false;
+        assert_eq!(s.session.selection, [r1, r2]);
+        // A box round both texts takes them; one round the parts too takes the parts, whose texts follow.
+        let mut boxed = |a: Point, b: Point| {
+            s.session.run("edit.select", json!({"items": []})).unwrap();
+            s.drag_begin(a, 50_000);
+            s.drag_end(b);
+            s.session.selection.clone()
+        };
+        let whole = [r1, r2].map(|t| if let Sel::Part { board, id, .. } = t { Sel::Board { board, id } } else { t });
+        assert_eq!(boxed(pt(17_000_000, 5_000_000), pt(35_000_000, 16_000_000)), whole);
+        assert_eq!(boxed(pt(17_000_000, 12_500_000), pt(35_000_000, 16_000_000)), [r1, r2]);
+        // One drag moves both, in one undo step, and one change of Properties sets both.
+        let at = |s: &Shell| s.board_texts().unwrap().iter().map(|t| t.at).collect::<Vec<_>>();
+        let (before, d) = (at(&s), pt(0, 2_000_000));
+        s.drag_begin(on(20), 200_000);
+        s.drag_end(on(20) + d);
+        assert_eq!(at(&s), before.iter().map(|p| *p + d).collect::<Vec<_>>());
+        s.dispatch("edit.undo");
+        assert_eq!(at(&s), before);
+        s.set_board_texts("height", "1.5mm");
+        s.set_board_texts("rotation", "90");
+        assert!(s.board_texts().unwrap().iter().all(|t| t.height == 1_500_000 && t.angle == 90.0));
+        assert_eq!(s.session.project.boards[board].components[1].placement.at, pt(20_000_000, 10_000_000));
     }
 }

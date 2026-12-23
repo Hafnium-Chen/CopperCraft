@@ -205,7 +205,7 @@ cmd!(PCB_PLACE_HOLE, "pcb.place.hole", "Mounting Hole", "Place a mounting hole. 
 // ---- text
 
 /// 15% of the height, and never under 0.15 mm (the thinnest line fabs promise to print).
-fn default_stroke(height: Coord) -> Coord {
+pub(super) fn default_stroke(height: Coord) -> Coord {
     (height * 3 / 20).max(mm(0.15))
 }
 

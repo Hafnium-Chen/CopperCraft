@@ -112,6 +112,9 @@ impl Shell {
         if self.tool != tools::Tool::Select {
             return false;
         }
+        if self.pn_board_text_props(ui) {
+            return true;
+        }
         let [Sel::Board { board, id }] = self.session.selection.as_slice() else { return false };
         let (board, id) = (*board, *id);
         let Some(b) = self.session.project.boards.get(board) else { return false };

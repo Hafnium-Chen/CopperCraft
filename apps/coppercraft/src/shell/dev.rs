@@ -293,7 +293,7 @@ impl Shell {
                 "off" => false,
                 _ => return bad(&format!("use {key}:on or {key}:off")),
             };
-            if key == "shift" { self.dev.shift = on } else { self.dev.ctrl = on }
+            if key == "shift" { (self.dev.shift, self.opts.shift) = (on, on) } else { self.dev.ctrl = on }
         } else if let Some(k) = c.strip_prefix("k:") {
             self.press_run(k);
         } else if self.dev_word(&c) || self.dock_dev(&c) || self.bpaste_dev(&c) || self.page_dev(&c) || self.stitch_dev(&c) || self.pad_array_dev(&c) || self.dim_dev(&c) || self.align_dev(&c) || self.panelize_dev(&c) {

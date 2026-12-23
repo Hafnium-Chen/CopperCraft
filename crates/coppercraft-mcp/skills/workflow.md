@@ -216,6 +216,9 @@ A project imported by an older version keeps the pin's own name: import it again
    `pcb.board.options {"text_font": "Inter"}` makes a font the board's default for new text.
    One pad, line or text inside a placed part is `{"in": "part", "board": 0, "id": <the part's id>, "item": <its id in the footprint>}`
    in a selection. A pad or line there belongs to the footprint: change it in the library, then update the PCB.
+   Its designator and comment move on their own (`edit.move`, `edit.rotate`), and `pcb.text.set {"items": [{"in": "part", "board": 0, "id": 12, "item": 3}],
+   "height": "1mm", "stroke": "0.15mm", "layer": "top_silk", "rotation": 90}` changes many of them, and free strings, in one step
+   (also `x`, `y`, `font`, `bold`, `italic`).
    After placing, `pcb.designators.tidy {"board": 0}` moves every designator to the nearest clear spot outside its courtyard
    (above, right, below, left, then the corners and along each side, up to 3 mm out, reading upwards where only that fits),
    off other parts' courtyards and pads, routing, other designators and the edge; `no_room` lists any it could not place

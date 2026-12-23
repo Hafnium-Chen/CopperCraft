@@ -685,7 +685,7 @@ impl Shell {
         }
         match (self.sheet_index(), self.board_index()) {
             (Some(sheet), _) => self.session.project.sheets.get(sheet).and_then(|s| super::sch_filter::pick(s, raw, tol, super::sch_filter::filter())).map(|id| Sel::Sheet { sheet, id }).into_iter().collect(),
-            (_, Some(board)) => self.board_under(raw, tol, super::board_props::filter()).into_iter().filter(|u| !self.part_text(board, u)).map(|u| match u.item {
+            (_, Some(board)) => self.board_under(raw, tol, super::board_props::filter()).into_iter().map(|u| match u.item {
                 Some(item) => Sel::Part { board, id: u.id, item },
                 None => Sel::Board { board, id: u.id },
             }).collect(),
@@ -728,13 +728,9 @@ impl Shell {
         }
         self.st.selected_entry = None;
         self.opts.drag_refused = None;
-        // What is selected under the press drags; otherwise the first thing there, and a
-        // component's designator drags on its own, as in Altium.
-        self.opts.drag_text = if self.selected_under(start, tol).is_some() { None } else { self.designator_under(start, tol) };
+        // What is selected under the press drags (`press_hit`); otherwise the first thing there.
         // A selected wire's vertex grip drags that vertex alone.
-        if self.opts.drag_text.is_none() {
-            self.opts.drag_text = self.grip_at(start, tol).or_else(|| self.segment_at(start, tol));
-        }
+        self.opts.drag_text = self.grip_at(start, tol).or_else(|| self.segment_at(start, tol));
         if self.opts.drag_text.is_none() && let Some(sh) = self.sheet_index().and_then(|i| self.session.project.sheets.get(i)) {
             self.opts.drag_text = view::sch_label_at(sh, start, tol);
         }
@@ -764,13 +760,6 @@ impl Shell {
         matches!(sel, Sel::Board { board, id } if self.session.project.boards.get(board).is_some_and(|b| super::boxsel::pour_inside(b, id, q, tol)))
     }
 
-    /// The part whose designator is the first thing under a press.
-    fn designator_under(&self, raw: Point, tol: Coord) -> Option<String> {
-        let first = self.board_under(raw, tol, super::board_props::filter()).into_iter().next()?;
-        let c = self.session.project.boards.get(self.board_index()?)?.components.iter().find(|c| c.id.0 == first.id)?;
-        view::is_designator(c, first.item?).then(|| c.designator.clone())
-    }
-
     /// The command and params that move what is being dragged by `d`.
     fn drag_command(&self, d: Point) -> (&'static str, Value) {
         if let Some((id, index)) = self.held_grip() {
@@ -784,11 +773,10 @@ impl Shell {
                 let (id, name) = l[2..].split_once('|').unwrap_or_default();
                 ("sch.component.set_param", json!({"sheet": self.sheet_index().unwrap_or(0), "id": id.parse::<u64>().unwrap_or(0), "name": name, "by": [d.x, d.y]}))
             },
-            Some(l) if self.kind() == DocKind::Schematic => {
+            Some(l) => {
                 let (des, unit) = l[2..].split_once('#').map_or((&l[2..], None), |(a, b)| (a, b.parse::<u32>().ok()));
                 ("sch.label.move", json!({"designator": des, "unit": unit, "which": if l.starts_with('C') { "comment" } else { "designator" }, "dx": d.x, "dy": d.y}))
             },
-            Some(des) => ("pcb.text.move", json!({"board": self.board_index().unwrap_or(0), "designator": des, "dx": d.x, "dy": d.y})),
             // A plain move leaves the wires behind; Ctrl+drag and Move > Drag keep them on.
             None if self.kind() == DocKind::Schematic && !self.ssnap.keep => ("edit.move", json!({"dx": d.x, "dy": d.y})),
             None if self.kind() == DocKind::Schematic => ("sch.drag", json!({"dx": d.x, "dy": d.y})),
@@ -1232,28 +1220,6 @@ impl Shell {
             return;
         }
         let Some(item) = b.items.iter().find(|i| i.id.0 == id) else { return };
-        if let pcb::Kind::Text(t) = &item.kind {
-            ui.strong("Text");
-            let mut pick = None;
-            egui::Grid::new("board_text_props").num_columns(2).show(ui, |ui| {
-                for (name, v) in [("Text", t.text.clone()), ("Layer", layer(t.layer)), ("Height", mm(t.height)), ("Rotation", format!("{:.1}", t.angle))] {
-                    ui.label(name);
-                    ui.label(v);
-                    ui.end_row();
-                }
-            });
-            ui.add_space(4.0);
-            if let Some(f) = super::font_pick::picker(ui, "board_text_font", &t.font) {
-                pick = Some(f);
-            }
-            if let Some(f) = pick {
-                let mut p = super::font_pick::params(&f, "");
-                p.insert("board".into(), board.into());
-                p.insert("id".into(), id.into());
-                self.engine("pcb.set_text", serde_json::Value::Object(p));
-            }
-            return;
-        }
         let net = match &item.kind {
             pcb::Kind::Pad(p) => p.net.or(item.net),
             _ => item.net,
@@ -1354,7 +1320,7 @@ fn track_under(b: &pcb::Board, q: Point, tol: Coord) -> Option<(Point, pcb::Laye
 
 #[cfg(test)]
 mod tests {
-    use super::super::part_item::tests::board_with_covered_designator;
+    use super::super::part_item::tests::{board_with_covered_designator, designator};
     use super::*;
 
     #[test]
@@ -1474,16 +1440,23 @@ mod tests {
 
     #[test]
     fn a_designator_over_its_part_drags_alone_until_the_part_is_selected() {
-        let (mut s, _, part) = board_with_covered_designator();
+        let (mut s, board, part) = board_with_covered_designator();
         let on_text = pt(10_000_000, 9_900_000);
+        let places = |s: &Shell| {
+            let c = &s.session.project.boards[board].components[0];
+            (c.placement.at, view::part_item(&s.session.project.boards[board], c.id.0, designator(s, 0).2).map(|k| if let pcb::Kind::Text(t) = k.1 { t.at } else { unreachable!() }).unwrap())
+        };
+        let (at, text) = places(&s);
+        let d = pt(2_000_000, 0);
         s.drag_begin(on_text, 50_000);
-        assert_eq!(s.opts.drag_text.as_deref(), Some("U1"));
-        s.drag_end(on_text);
-        s.tool_click(on_text, Click::Left, 50_000);
-        assert_eq!(s.session.selection, [part]);
+        assert!(s.part_text(&s.session.selection[0]));
+        s.drag_end(on_text + d);
+        assert_eq!(places(&s), (at, text + d));
+        s.dispatch("edit.undo");
+        s.session.run("edit.select", json!({"items": [part]})).unwrap();
         s.drag_begin(on_text, 50_000);
-        assert_eq!(s.opts.drag_text, None, "a selected part is what drags");
-        assert!(s.drag.is_some());
+        s.drag_end(on_text + d);
+        assert_eq!(places(&s), (at + d, text + d), "a selected part is what drags");
     }
 
     #[test]
@@ -1492,8 +1465,10 @@ mod tests {
         let track = s.session.run("pcb.place.line", json!({"board": board, "layer": 0, "points": [["8mm", "10mm"], ["12mm", "10mm"]], "width": "0.25mm"})).unwrap()["ids"][0].as_u64().unwrap();
         let track = Sel::Board { board, id: track };
         let q = pt(10_000_000, 10_000_000);
-        assert_eq!(s.picks_at(q, 50_000), [track, part]);
-        for want in [track, part, track] {
+        let (_, id, item) = designator(&s, 0);
+        let text = Sel::Part { board, id, item };
+        assert_eq!(s.picks_at(q, 50_000), [track, text, part]);
+        for want in [track, text, part, track] {
             s.tool_click(q, Click::Left, 50_000);
             assert_eq!(s.session.selection, [want]);
         }
@@ -1505,7 +1480,7 @@ mod tests {
         // Hidden things are never picked.
         let top = s.layers.iter().position(|l| l.id == pcb::Layer::Copper(0)).unwrap();
         s.layers[top].visible = false;
-        assert_eq!(s.picks_at(q, 50_000), [part]);
+        assert_eq!(s.picks_at(q, 50_000), [text, part]);
     }
 
     #[test]
