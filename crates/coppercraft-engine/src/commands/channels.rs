@@ -168,11 +168,20 @@ pub(super) fn sound(design: &channels::Design) -> Result<(), Error> {
     }
 }
 
+/// A channel part's name without the channel: `R1` for `R1.2` and for the nested `R1.2.1`.
+pub(super) fn without_channel(designator: &str) -> &str {
+    match designator.rsplit_once('.') {
+        Some((d, n)) if !d.is_empty() && !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) => without_channel(d),
+        _ => designator,
+    }
+}
+
 /// What a change of `from` to `to` on the board means for the drawn part, or why it means nothing.
 /// `None` when the board only needs Update PCB.
 pub(super) fn drawn_rename(names: &BTreeMap<String, String>, from: &str, to: &str) -> Option<Result<(String, String), String>> {
     let Some(d) = names.get(from) else { return Some(Ok((from.into(), to.into()))) };
-    if to == d {
+    // R1, or R1.3 for what is now R1.2: the number is the channel's, which Update PCB brings in line.
+    if without_channel(to) == d {
         return None;
     }
     Some(match to.strip_suffix(&from[d.len()..]).filter(|t| !t.is_empty()) {

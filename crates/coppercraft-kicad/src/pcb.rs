@@ -573,6 +573,9 @@ pub struct FpNames<'a> {
     pub lib_name: &'a dyn Fn(&Component) -> String,
     /// Schematic instance path by component unique id.
     pub paths: &'a HashMap<String, String>,
+    /// The same by designator: a part of a repeated sheet is R1.2 on the board and in its sheet's
+    /// second instance.
+    pub refs: &'a HashMap<String, String>,
 }
 
 pub fn board_file(b: &Board, bi: usize, fpn: &FpNames) -> Node {
@@ -610,7 +613,7 @@ pub fn board_file(b: &Board, bi: usize, fpn: &FpNames) -> Node {
         n = n.child(node("net").int(i as i64 + 1).str(&net.name));
     }
     for (ci, c) in b.components.iter().enumerate() {
-        let path = fpn.paths.get(&c.unique_id).map(String::as_str);
+        let path = fpn.paths.get(&c.unique_id).or_else(|| fpn.refs.get(&c.designator)).map(String::as_str);
         let name = (fpn.lib_name)(c);
         n = n.child(component_node(&lm, &nets, c, &name, fpn.nick, path, &format!("pcb/{bi}/c/{ci}"), b));
     }

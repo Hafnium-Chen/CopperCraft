@@ -510,6 +510,30 @@ fn netlist_formats_list_every_part_and_net() {
     assert_eq!(by_ext, ["NET", "asc", "net", "tel", "txt"]);
 }
 
+/// PADS and Telesis end the designator at the dot, so R1.1.2 would be read as pin "1.2" of R1.
+#[test]
+fn pads_and_telesis_netlists_write_channel_parts_without_a_dot() {
+    let mut p = led_project();
+    let mut names = p.sheets.iter_mut().flat_map(|s| &mut s.items).filter_map(|i| if let coppercraft_model::sch::Kind::Component(c) = &mut i.kind { Some(&mut c.designator) } else { None });
+    // R1_1 is taken by another part, so channel R1.1 needs a different name.
+    *names.next().unwrap() = "R1.1".into();
+    *names.next().unwrap() = "R1_1".into();
+    for f in [NetlistFormat::Pads, NetlistFormat::Telesis] {
+        let mut w = vec![];
+        let s = outputs::netlist(&p, &NetlistSettings { format: f, ..Default::default() }, &mut w);
+        assert!(!s.contains("R1.1."), "{s}");
+        // Each has its own row and its own pins.
+        for d in ["R1_1", "R1_1_"] {
+            assert!(s.lines().any(|l| l.starts_with(&format!("{d} ")) || l.ends_with(&format!("; {d}"))), "no part {d} in {s}");
+            assert!(s.contains(&format!("{d}.1")), "no pin of {d} in {s}");
+        }
+        assert!(w.iter().any(|w| w.contains("R1.1 is R1_1_")), "{w:?}");
+    }
+    let mut w = vec![];
+    let s = outputs::netlist(&p, &NetlistSettings { format: NetlistFormat::KiCad, ..Default::default() }, &mut w);
+    assert!(s.contains("(node (ref \"R1.1\")") && w.iter().all(|w| !w.contains("R1.1 is")), "{s}");
+}
+
 /// A project with no board yet still gets its bill of materials and netlist from the schematic,
 /// and its board outputs say they need a board instead of failing the run.
 #[test]

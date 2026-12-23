@@ -273,6 +273,53 @@ fn board_changes_go_back_only_when_every_channel_agrees() {
 }
 
 #[test]
+fn a_channels_old_name_is_not_carried_back_to_the_drawn_part() {
+    // R3 is between VCC and GND, so its nets are the same in every channel and in none.
+    let three = || {
+        let mut s = channel();
+        res(&mut s, 1, "R3", 3000, 1000);
+        s.run("sch.place.power_port", json!({"sheet": 1, "at": ["2800mil", "1000mil"], "net": "VCC"})).unwrap();
+        power(&mut s, 1, 3200, 1000);
+        let ids = [use_channel(&mut s, "R10", 7000), use_channel(&mut s, "R11", 5000), use_channel(&mut s, "R12", 3000)];
+        update(&mut s);
+        (s, ids)
+    };
+    let (mut s, ids) = three();
+    // Two symbols left: R3.1 and R3.2 on the sheet, and the board's R3.2 and R3.3 are no new names
+    // for them. One left: plain R3 on the sheet, still R3.1 to R3.3 on the board.
+    for gone in [&ids[..1], &ids[1..2]] {
+        delete(&mut s, gone);
+        let before = s.project.sheets.clone();
+        let r = s.run("sch.update_from_pcb", json!({})).unwrap();
+        assert_eq!(r["changes"], json!([]), "{r}");
+        let r = s.run("sch.back_annotate", json!({})).unwrap();
+        assert_eq!((&r["renamed"], &r["warnings"]), (&json!(0), &Value::Null), "{r}");
+        assert!(before == s.project.sheets, "the drawing changed");
+    }
+    // The board follows the sheet, not the other way round.
+    update(&mut s);
+    assert_eq!(on_board(&s), ["R1", "R10", "R11", "R12", "R2", "R3"]);
+    // A channel part renamed on the board before its last sibling went is still a rename.
+    let (mut s, ids) = three();
+    for c in &mut s.project.boards[0].components {
+        c.designator = c.designator.replace("R3.", "R7.");
+    }
+    delete(&mut s, &ids[1..]);
+    let r = s.run("sch.update_from_pcb", json!({})).unwrap();
+    assert_eq!(r["changes"], json!([{"action": "Change Designator", "object": "R3", "detail": "R3 to R7"}]), "{r}");
+}
+
+#[test]
+fn update_symbols_says_which_part_a_channel_is() {
+    let (mut s, _) = two_copies();
+    let e = refusal(&mut s, "library.update_symbols", json!({"designators": ["R1.1"]}));
+    assert!(e.contains("R1.1 is one channel of R1, which is drawn once for all of them: change R1"), "{e}");
+    let e = refusal(&mut s, "library.update_symbols", json!({"designators": ["R99"]}));
+    assert!(e.contains("no component R99 in the schematic"), "{e}");
+    s.run("library.update_symbols", json!({"designators": ["R1"]})).unwrap();
+}
+
+#[test]
 fn renaming_the_drawn_part_renames_every_channel() {
     let (mut s, _) = two_copies();
     update(&mut s);

@@ -519,10 +519,13 @@ every copper neck as Altium does (also on repour). `info` in the result lists no
     For KiCad users: `export.kicad {"dir": "kicad"}` writes a KiCad 10 project (schematics, board with filled pours, `.kicad_dru` rules,
     stock 3D models). Its `unmapped_rules` lists the rules KiCad has no equivalent for, and `warnings`
     lists what it could not write (panels, which go without the boards on them; a pad's bottom shape; vias, pours, cutouts and keepouts inside
-    a footprint; parts not fitted or under a compile mask; pins shared by every unit; repeated
-    sheets and Repeat symbols), naming the parts to fix in KiCad. It also names the nets KiCad reads differently: joined
+    a footprint; a part not fitted in only some channels of a repeated sheet), naming the parts to fix in KiCad. A sheet
+    used more than once, or by a Repeat symbol, is one KiCad sheet file with an instance and references (R1.1, R1.2) for
+    each channel. Parts not fitted in the active variant are Do Not Populate; parts under a compile mask are drawn but
+    left out of KiCad's netlist, board and BOM. It also names the nets KiCad reads differently: joined
     only by a signal harness, or by a hidden pin that is not of type Power (KiCad leaves them apart), and one name on two
-    nets, such as a net label and a port, or power ports under Strict Hierarchical scope (KiCad joins them).
+    nets, such as a net label and a port (KiCad joins them). Under Strict Hierarchical scope a power port is written as
+    its picture with a net label, so it stays on its sheet.
     For Altium users, a design made here: `export.altium {"dir": "altium"}` writes a new Altium project. Plane layers are
     written as signal layers with their pours (Altium's internal planes cannot hold pours); Repour All in Altium.
     Importing from Altium, each internal plane becomes one pour, and the lines, fills and regions Altium drew on the plane
