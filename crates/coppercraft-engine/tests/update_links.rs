@@ -443,3 +443,14 @@ fn a_device_sheet_added_with_its_project_still_follows_its_file() {
     assert_eq!((r["updated"][0]["added"].clone(), r["updated"][0]["removed"].clone()), (json!([]), json!([])), "{r}");
     assert_eq!(t.project.sheets[sheet].items, items);
 }
+
+/// A component class names its parts, so it follows them when Update PCB renames them.
+#[test]
+fn a_component_class_follows_a_renamed_part() {
+    let (mut s, a, b) = placed();
+    run(&mut s, "pcb.component_class.set", json!({"name": "Power", "components": ["R1"]}));
+    rename(&mut s, 0, a, "R7");
+    rename(&mut s, 0, b, "R1");
+    update(&mut s);
+    assert_eq!(s.project.boards[0].component_classes[0].components, ["R7"]);
+}

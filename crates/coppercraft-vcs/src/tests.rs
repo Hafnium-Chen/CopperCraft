@@ -623,3 +623,21 @@ fn a_fill_that_only_turned_says_so() {
     let changes = diff(&a, &b);
     assert!(changes.len() == 1 && changes[0].summary.contains("rotated"), "{:?}", changes.iter().map(|c| &c.summary).collect::<Vec<_>>());
 }
+
+/// A sheet's header says which of its objects came from a device sheet's file. An object that gets
+/// a new id in the merge keeps its entry, and ours with the old id does not take it over.
+#[test]
+fn what_a_device_sheet_had_follows_an_object_to_its_new_id() {
+    let sheet = |held: &str, item: &str| format!("{{\"format\":\"s\",\"id\":1,\"device_items\":{{{held}}}}}\n{{\"item\":{{\"id\":3}}}}\n{item}");
+    let base = sheet("\"3\":{\"id\":9}", "");
+    let ours = sheet("\"3\":{\"id\":9}", "{\"item\":{\"id\":4,\"text\":\"ours\"}}\n");
+    let theirs = sheet("\"3\":{\"id\":9},\"4\":{\"id\":12}", "{\"item\":{\"id\":4,\"text\":\"theirs\"}}\n");
+    let m = crate::merge::merge(&base, &ours, &theirs);
+    assert!(m.conflicts.is_empty(), "{:?}", m.conflicts);
+    let lines: Vec<serde_json::Value> = m.text.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    let id = |text: &str| lines.iter().find(|l| l["item"]["text"] == text).unwrap()["item"]["id"].to_string();
+    assert_ne!(id("ours"), id("theirs"));
+    let held = &lines[0]["device_items"];
+    assert_eq!((&held["3"]["id"], &held[id("theirs")]["id"]), (&9.into(), &12.into()), "{held}");
+    assert!(held.get(id("ours")).is_none(), "{held}");
+}
