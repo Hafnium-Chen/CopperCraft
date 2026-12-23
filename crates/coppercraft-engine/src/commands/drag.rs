@@ -923,6 +923,137 @@ mod follow_tests {
         s
     }
 
+    /// The pin ends of a part, by pin order.
+    fn pins(s: &Session, id: u64) -> Vec<Point> {
+        let item = s.project.sheets[0].items.iter().find(|i| i.id.0 == id).unwrap();
+        let sch::Kind::Component(c) = &item.kind else { unreachable!() };
+        c.symbol.pins.iter().map(|p| c.placement.apply(p.hot())).collect()
+    }
+
+    fn part(s: &mut Session, designator: &str, x: i64, y: i64) -> (u64, Vec<Point>) {
+        let id = place(s, "sch.place.part", json!({"part": "RES-0603", "at": [x * G, y * G], "designator": designator}));
+        (id, pins(s, id))
+    }
+
+    fn nets(s: &Session) -> Vec<(String, Vec<String>)> {
+        let mut out: Vec<_> = coppercraft_connect::netlist(&s.project).nets.into_iter().map(|n| {
+            let mut pins: Vec<_> = n.pins.iter().map(|p| format!("{}.{}", p.designator, p.pin)).collect();
+            pins.sort();
+            (n.name, pins)
+        }).collect();
+        out.sort();
+        out
+    }
+
+    fn wires(s: &Session) -> Vec<Vec<Point>> {
+        s.project.sheets[0].items.iter().filter_map(|i| if let sch::Kind::Wire { points, .. } = &i.kind { Some(points.clone()) } else { None }).collect()
+    }
+
+    fn wire(s: &mut Session, a: Point, b: Point) -> u64 {
+        place(s, "sch.place.wire", json!({"points": [[a.x, a.y], [b.x, b.y]]}))
+    }
+
+    /// Sideways, along, and both, each way.
+    fn drags() -> [Point; 6] {
+        [pt(0, 3 * G), pt(0, -3 * G), pt(3 * G, 0), pt(-3 * G, 0), pt(2 * G, 3 * G), pt(-2 * G, -3 * G)]
+    }
+
+    /// Drag `id` by each of `drags`, and check the net list and that wires stay square.
+    fn keeps_nets(build: impl Fn(&mut Session) -> u64) {
+        for d in drags() {
+            let mut s = session();
+            let id = build(&mut s);
+            let before = nets(&s);
+            drag(&mut s, id, json!({"dx": d.x, "dy": d.y}));
+            assert_eq!(nets(&s), before, "drag by {d:?}: {:?}", wires(&s));
+            assert!(wires(&s).iter().all(|w| w.windows(2).all(|g| g[0] != g[1] && (g[0].x == g[1].x || g[0].y == g[1].y))), "drag by {d:?}: {:?}", wires(&s));
+        }
+    }
+
+    #[test]
+    fn a_wire_dragged_off_a_pin_stays_connected() {
+        keeps_nets(|s| {
+            let (_, p) = part(s, "R1", 10, 10);
+            let (_, q) = part(s, "R2", 30, 10);
+            let w = wire(s, p[1], p[1] + pt(4 * G, 0));
+            wire(s, p[1] + pt(4 * G, 0), q[0]);
+            w
+        });
+    }
+
+    #[test]
+    fn a_wire_between_two_pins_stays_connected() {
+        keeps_nets(|s| {
+            let (_, p) = part(s, "R1", 10, 10);
+            let (_, q) = part(s, "R2", 30, 10);
+            wire(s, p[1], q[0])
+        });
+    }
+
+    #[test]
+    fn a_marker_dragged_off_a_pin_stays_on_its_net() {
+        for (cmd, params) in [
+            ("sch.place.net_label", json!({"text": "A"})),
+            ("sch.place.power_port", json!({"net": "GND"})),
+            ("sch.place.port", json!({"name": "OUT"})),
+            ("sch.place.no_erc", json!({})),
+            ("sch.place.directives.parameter_set", json!({"params": {"ClassName": "Power"}})),
+        ] {
+            for d in drags() {
+                let mut s = session();
+                let (_, p) = part(&mut s, "R1", 10, 10);
+                let mut params = params.clone();
+                params["at"] = json!([p[1].x, p[1].y]);
+                let id = place(&mut s, cmd, params);
+                let before = nets(&s);
+                drag(&mut s, id, json!({"dx": d.x, "dy": d.y}));
+                assert_eq!(nets(&s), before, "{cmd} by {d:?}");
+                let w = wires(&s);
+                assert!(w.len() == 1 && w[0].first() == Some(&p[1]) && w[0].last() == Some(&(p[1] + d)), "{cmd} by {d:?}: {w:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_dragged_part_stays_connected_to_what_sits_on_its_pins() {
+        for (cmd, params) in [
+            ("sch.place.net_label", json!({"text": "A"})),
+            ("sch.place.power_port", json!({"net": "GND"})),
+            ("sch.place.port", json!({"name": "OUT"})),
+        ] {
+            keeps_nets(|s| {
+                let (r, p) = part(s, "R1", 10, 10);
+                let mut params = params.clone();
+                params["at"] = json!([p[1].x, p[1].y]);
+                place(s, cmd, params);
+                r
+            });
+        }
+    }
+
+    #[test]
+    fn parts_joined_pin_to_pin_stay_connected() {
+        keeps_nets(|s| {
+            let (r, p) = part(s, "R1", 10, 10);
+            let q = part(s, "R2", 30, 10).0;
+            let d = p[1] - pins(s, q)[0];
+            drag(s, q, json!({"dx": d.x, "dy": d.y}));
+            assert!(wires(s).is_empty());
+            r
+        });
+    }
+
+    #[test]
+    fn dropping_back_and_a_plain_move_add_nothing() {
+        let mut s = session();
+        let (_, p) = part(&mut s, "R1", 10, 10);
+        let id = place(&mut s, "sch.place.net_label", json!({"text": "A", "at": [p[1].x, p[1].y]}));
+        drag(&mut s, id, json!({"dx": 0, "dy": 0}));
+        assert!(wires(&s).is_empty());
+        s.run("edit.move", json!({"items": [{"in": "sheet", "sheet": 0, "id": id}], "dx": G, "dy": G})).unwrap();
+        assert!(wires(&s).is_empty());
+    }
+
     #[test]
     fn markers_on_a_moved_pin_follow_moves_turns_and_flips() {
         for (params, f) in [
