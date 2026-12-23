@@ -1,0 +1,78 @@
+//! A part's designator or comment text set by hand: where it is, which way it reads, and its font
+//! and size. Kept as a hidden parameter of the part, and only when something differs from the
+//! default, so other files are unchanged.
+
+use crate::geom::Point;
+use crate::params::ParamText;
+use crate::pcb::TextFont;
+use crate::sch::{Component, Justify, LabelPlace};
+use serde::{Deserialize, Serialize};
+
+pub const DESIGNATOR_TEXT: &str = "_DesignatorText";
+pub const COMMENT_TEXT: &str = "_CommentText";
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct PartText {
+    /// The anchor in the symbol's frame, so the text moves, turns and mirrors with the part.
+    /// `None` is Altium's Autoposition.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<Point>,
+    /// Degrees in the symbol's frame (with `at`).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub angle: f64,
+    #[serde(default, skip_serializing_if = "is_bottom_left")]
+    pub justify: Justify,
+    /// Autoposition turned on for a part that came with fixed text places (an Altium import).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub auto: bool,
+    /// Text height in nanometres; 0 is the default.
+    #[serde(default, skip_serializing_if = "is_default_size")]
+    pub size: i64,
+    #[serde(default, skip_serializing_if = "TextFont::is_default")]
+    pub font: TextFont,
+}
+
+fn is_zero(a: &f64) -> bool {
+    *a == 0.0
+}
+
+fn is_default_size(s: &i64) -> bool {
+    *s == 0
+}
+
+fn is_bottom_left(j: &Justify) -> bool {
+    *j == Justify::BottomLeft
+}
+
+pub fn get(c: &Component, name: &str) -> PartText {
+    crate::param(&c.params, name).and_then(|v| serde_json::from_str(v).ok()).unwrap_or_default()
+}
+
+pub fn set(c: &mut Component, name: &str, t: &PartText) {
+    c.params.retain(|p| !p.name.eq_ignore_ascii_case(name));
+    if *t != PartText::default() {
+        c.params.push(crate::Param { name: name.into(), value: serde_json::to_string(t).unwrap_or_default() });
+    }
+}
+
+/// `drawn` (the automatic or imported place) with what was set by hand laid over it.
+pub(crate) fn styled(c: &Component, name: &str, drawn: LabelPlace, auto: impl FnOnce() -> Option<LabelPlace>) -> LabelPlace {
+    let t = get(c, name);
+    let mut l = drawn;
+    if t.auto && t.at.is_none() && c.shown.is_some()
+        && let Some(a) = auto()
+    {
+        l = a;
+    }
+    if t.size > 0 {
+        l.size = t.size;
+    }
+    if let Some(at) = t.at {
+        let p = ParamText { name: String::new(), at, size: l.size, angle: t.angle, justify: t.justify, show_name: false };
+        // The words are the label's own; only the place comes from the stored text.
+        if let Some(s) = crate::params::text_place(c, &p, l.text.clone()) {
+            l = s;
+        }
+    }
+    l
+}

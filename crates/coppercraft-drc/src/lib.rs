@@ -26,6 +26,7 @@ pub use rats::{Rat, ratsnest};
 pub use select::query;
 
 use coppercraft_geom::{Arc, Coord, Placement, Point, Polygon, Rect, mm, pt, to_mm};
+use coppercraft_gerber::font;
 use coppercraft_model::Id;
 use coppercraft_model::pcb::{self, *};
 use coppercraft_model::rules::values::{NetScope, RuleValues};
@@ -42,6 +43,9 @@ const TOUCH: f64 = 1.0;
 /// and rounded corners are flattened, so a gap drawn exactly at the rule can measure a hair
 /// short. Nothing a fab could see.
 const SLACK: f64 = 1000.0;
+
+/// How far a flattened arc may stray from the true one, in nanometres.
+const ARC_TOLERANCE: Coord = 400;
 
 /// Fallback limits, used for any rule kind a board has no rule of at all (so a board with only
 /// some rules, or none, is still checked for everything).
@@ -402,6 +406,8 @@ struct Ctx<'a> {
     owners: usize,
     /// Centre and angle of each pad, by owner: where its thermal spokes point.
     pad_frames: HashMap<usize, (Point, f64)>,
+    /// [`Board::stripped`] by object, looked up once per via and pad.
+    stripped: HashMap<(Id, Option<&'a str>), &'a [Layer]>,
 }
 
 /// Footprint frame to world.
@@ -469,12 +475,9 @@ fn edge_segs(board: &Board) -> Vec<(Point, Point)> {
             Edge::Arc { arc } => segs.extend(arc.flatten(2000).windows(2).map(|w| (w[0], w[1]))),
         }
     }
-    // Board cutout regions placed in the editor are edges too.
-    for i in &board.items {
-        if let pcb::Kind::Region { polygon, kind: RegionKind::BoardCutout, .. } = &i.kind {
-            let o = &polygon.outline;
-            segs.extend((0..o.len()).map(|k| (o[k], o[(k + 1) % o.len()])));
-        }
+    // Board cutout regions, placed in the editor or held by a footprint, are edges too.
+    for o in coppercraft_pour::cutout_regions(board) {
+        segs.extend((0..o.len()).map(|k| (o[k], o[(k + 1) % o.len()])));
     }
     segs
 }
@@ -528,6 +531,12 @@ fn pad_geo(at: Point, angle: f64, shape: PadShape, size: Point) -> Option<Geo> {
     })
 }
 
+/// The plated barrel of a hole or slot: what is left of a pad on a layer it has no pad on.
+fn hole_geo(at: Point, angle: f64, h: &Hole) -> Geo {
+    let half = h.slot.filter(|s| *s > h.diameter).map_or(Point::ZERO, |len| pt((len - h.diameter) / 2, 0).rotated(angle));
+    Geo::capsule(at - half, at + half, h.diameter)
+}
+
 impl<'a> Ctx<'a> {
     /// The objects `keep` picks, bucketed for [`Near::at`].
     fn near(&self, keep: impl Fn(&Obj) -> bool) -> Near {
@@ -540,7 +549,7 @@ impl<'a> Ctx<'a> {
 
     /// Every copper primitive of the board, checking sizes against `rules` on the way.
     fn flatten(board: &'a Board, rules: &'a [Rule]) -> Ctx<'a> {
-        let mut cx = Ctx { board, rules, profile_widths: HashMap::new(), infos: vec![], layers: copper_layers(board), objs: vec![], out: vec![], owners: 0, pad_frames: HashMap::new() };
+        let mut cx = Ctx { board, rules, profile_widths: HashMap::new(), infos: vec![], layers: copper_layers(board), objs: vec![], out: vec![], owners: 0, pad_frames: HashMap::new(), stripped: board.stripped.iter().map(|s| ((s.id, s.pad.as_deref()), &s.layers[..])).collect() };
         for item in &board.items {
             cx.item(item, Xf(None), None);
         }
@@ -644,7 +653,8 @@ impl<'a> Ctx<'a> {
             }
             pcb::Kind::Arc { layer, arc, width } => {
                 let arc = xf.arc(arc);
-                let pts = arc.flatten(2000);
+                // Finer than [`SLACK`], so a chord's sagitta cannot fail a gap drawn at the rule.
+                let pts = arc.flatten(ARC_TOLERANCE);
                 if layer.is_copper() {
                     self.width(owner, (*layer, xf.mirror()), *width, &key, arc.start_point());
                 }
@@ -655,7 +665,7 @@ impl<'a> Ctx<'a> {
                 }
             }
             pcb::Kind::Via(v) => self.via(item, v, xf, owner, &key),
-            pcb::Kind::Pad(p) => self.pad(item, p, xf, owner, &key),
+            pcb::Kind::Pad(p) => self.pad(item, p, comp.map(|c| c.id), xf, owner, &key),
             pcb::Kind::Fill { layer, a, b, angle } => {
                 let c = pt((a.x + b.x) / 2, (a.y + b.y) / 2);
                 let (hw, hh) = ((b.x - a.x).abs() / 2, (b.y - a.y).abs() / 2);
@@ -678,7 +688,45 @@ impl<'a> Ctx<'a> {
                     }
                 }
             }
+            pcb::Kind::Text(t) if t.layer.is_copper() => self.text(t, xf, item.net, owner, &key),
+            // One owner for all it draws, so its own lines and text never clash.
+            pcb::Kind::Dimension(d) if d.layer.is_copper() => {
+                for kind in d.shapes() {
+                    match kind {
+                        pcb::Kind::Track { layer, a, b, width } => {
+                            for t in self.targets(layer, xf.mirror()) {
+                                self.add(t, item.net, Geo::capsule(xf.p(a), xf.p(b), width), owner, &key, false);
+                            }
+                        }
+                        pcb::Kind::Arc { layer, arc, width } => {
+                            let pts = xf.arc(&arc).flatten(ARC_TOLERANCE);
+                            for t in self.targets(layer, xf.mirror()) {
+                                for w in pts.windows(2) {
+                                    self.add(t, item.net, Geo::capsule(w[0], w[1], width), owner, &key, false);
+                                }
+                            }
+                        }
+                        pcb::Kind::Text(text) => self.text(&text, xf, item.net, owner, &key),
+                        _ => {}
+                    }
+                }
+            }
             _ => {}
+        }
+    }
+
+    /// Copper text as the Gerber plots it: its strokes, or its filled TrueType outlines.
+    fn text(&mut self, t: &Text, xf: Xf, net: Option<NetId>, owner: usize, key: &ItemRef) {
+        let placed = xf.0.map_or_else(|| t.clone(), |pl| font::placed_text(t, &pl));
+        let geos: Vec<Geo> = if placed.font.is_stroke() {
+            font::board_text(&placed).into_iter().map(|(a, b)| Geo::capsule(a, b, t.stroke)).collect()
+        } else {
+            font::board_outline(&placed).into_iter().map(|g| Geo::polygon(std::iter::once(g.outline).chain(g.holes).collect())).collect()
+        };
+        for p in self.targets(t.layer, xf.mirror()) {
+            for geo in &geos {
+                self.add(p, net, geo.clone(), owner, key, false);
+            }
         }
     }
 
@@ -749,8 +797,11 @@ impl<'a> Ctx<'a> {
         let (Some(a), Some(b)) = (self.cu_pos(v.from), self.cu_pos(v.to)) else {
             return;
         };
+        let bare = self.stripped.get(&(item.id, None)).copied().unwrap_or_default();
         for p in a.min(b)..=a.max(b) {
-            self.add(p, item.net, Geo::capsule(at, at, v.diameter), owner, key, false);
+            // Without a pad on a layer, only the barrel is there.
+            let size = if bare.contains(&self.layers[p]) { v.hole } else { v.diameter };
+            self.add(p, item.net, Geo::capsule(at, at, size), owner, key, false);
         }
     }
 
@@ -772,7 +823,7 @@ impl<'a> Ctx<'a> {
         }
     }
 
-    fn pad(&mut self, item: &Item, pad: &Pad, xf: Xf, owner: usize, key: &ItemRef) {
+    fn pad(&mut self, item: &Item, pad: &Pad, comp: Option<Id>, xf: Xf, owner: usize, key: &ItemRef) {
         let n = self.n();
         let at = xf.p(pad.at);
         let angle = xf.angle(pad.angle);
@@ -785,7 +836,9 @@ impl<'a> Ctx<'a> {
         for p in positions {
             let (shape, size) = if p + 1 == n && n > 1 { pad.bottom.unwrap_or((pad.shape, pad.size)) } else { (pad.shape, pad.size) };
             let wp = if xf.mirror() { n - 1 - p } else { p };
-            if let Some(g) = pad_geo(at, angle, shape, size) {
+            let owned = comp.and_then(|c| self.stripped.get(&(c, Some(pad.name.as_str())))).or_else(|| self.stripped.get(&(item.id, None)));
+            let barrel = pad.hole.as_ref().filter(|h| h.plated && owned.is_some_and(|l| l.contains(&self.layers[wp])));
+            if let Some(g) = barrel.map(|h| hole_geo(at, angle, h)).or_else(|| pad_geo(at, angle, shape, size)) {
                 self.add(wp, net, g, owner, key, true);
             }
         }

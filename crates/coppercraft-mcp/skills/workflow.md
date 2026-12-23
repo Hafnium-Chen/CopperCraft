@@ -67,6 +67,9 @@ It also names parts with a special Altium type (such as No BOM), which come in a
    lines and text too thin or small to print. Change a rule by name, or add a scoped one that wins over the default:
    `rules.set {"name": "Width", "values": {"MAXLIMIT": "1mm"}}`,
    `rules.set {"name": "Power", "kind": "Clearance", "scope1": "InNetClass('Power')", "scope2": "All", "values": {"GAP": "0.3mm"}}`.
+   Give every length a unit (`"0.3mm"`, `"12mil"`; a bare JSON number is nanometres). A new rule must be given its
+   limit (Clearance `GAP`, Width `MINLIMIT` or `MAXLIMIT`), and a key the kind does not have is refused with the
+   list of those it has.
    `rules.import` / `rules.export` read and write Altium `.RUL` and native `.ccrules` files. DRC messages name
    the rule that failed, e.g. `Clearance (Power) 0.3mm: ...`.
    Net classes group nets for such rules: `pcb.class.set {"board": 0, "name": "Power", "nets": ["GND", "VCC"]}`
@@ -172,7 +175,8 @@ It also names parts with a special Altium type (such as No BOM), which come in a
    Mounting holes are board items, not parts: `pcb.place.hole {"board": 0, "at": ["3.5mm", "3.5mm"], "diameter": "3.2mm"}`
    (non-plated, in the NPTH drill file; `"plated": true, "net": "GND"` for a grounded one).
    Silkscreen text: `pcb.place.text {"board": 0, "at": [...], "text": "REV A", "height": "1mm"}` (`"layer": "bottom_silk"`
-   is mirrored so it reads from below, and `at` is still its lower left corner as seen from the top; the stroke defaults to 15% of the height and at least 0.15 mm, which fabs print; `"top"`/`"bottom"` put it in copper); `pcb.set_text {"board": 0, "id": .., "text": ..}`.
+   is mirrored so it reads from below, and `at` is still its lower left corner as seen from the top; the stroke defaults to 15% of the height and at least 0.15 mm, which fabs print; `"top"`/`"bottom"` put it in copper, where it carries no net: pcb.drc checks its plotted shapes like any other copper
+   and pours keep clear of its box); `pcb.set_text {"board": 0, "id": .., "text": ..}`.
    Text is the single-line stroke font unless you give `"font": "Inter"`, `"JetBrains Mono"` or `"Liberation Sans"` (filled TrueType; Liberation Sans has Arial's widths,
    with `"bold"` / `"italic"`; its height is the whole letter cell, so capitals come out about 60% of it).
    `pcb.board.options {"text_font": "Inter"}` makes a font the board's default for new text.
@@ -320,7 +324,7 @@ It also names parts with a special Altium type (such as No BOM), which come in a
    `pcb.table.list {"board": 0}` gives each table's `id`, `kind`, `at` and current `rows`; `pcb.table.move {"board": 0, "id": 120,
    "at": ["50mm", "30mm"]}` (or `dx`/`dy`, or a non-copper `layer`) moves one and `pcb.table.delete {"board": 0, "id": 120}` removes it.
    Tables on Mechanical 1 are drawn on the fab drawing PDF too.
-10. **Check.** (`pcb.drc.report {"board": 0}` writes the same result as an Altium-style HTML report, `Project Outputs/<project>-DRC.html`: a per-rule summary, then each violation with objects and location.) `pcb.drc {"board": 0}` must return `errors: 0` (each violation has a `severity`). Besides clearance and widths it reports
+10. **Check.** (`pcb.drc.report {"board": 0}` writes the same result as an Altium-style HTML report, `Project Outputs/<project>-DRC.html`: a per-rule summary, then each violation with objects and location.) `pcb.drc {"board": 0}` must return `errors: 0` (each violation has a `severity`). `count` and `errors` are true totals, but only the first 500 violations are listed (shared between the kinds): when `capped` is true the list is not complete, so pass `"limit": 0` for all, or read `kinds` for the count of each. `pcb.board.options {"max_violations": 1000}` changes the limit for a board. Besides clearance and widths it reports
     `component_clearance` (courtyards of two parts on the same side overlap, or the 3D bodies the 3D view shows, STEP
     models where a part has one, touch: also a through-hole part's leads under the board against a bottom part;
     ComponentClearance rule, default gap 0, vertical gap 0),
@@ -346,12 +350,12 @@ It also names parts with a special Altium type (such as No BOM), which come in a
     `"flip iso"` for the underside): check that parts are on the side you meant and nothing tall sits where it should not.
     In the app, 3 (View > 3D Layout Mode) shows the same, 2 goes back, 0 looks straight down and V,B flips the board.
     Fix and re-run until clean. Before ordering run `design.check {"board": 0}`:
-    `ready: true` means outline, ERC, DRC, routing, MPNs, annotation, schematic sync, placement and keepouts all pass;
+    `ready: true` means outline, ERC, DRC, routing, MPNs, annotation, one designator per part, schematic sync, placement and keepouts all pass;
     each failing check carries a `fix`. Schematic sync covers the value (or the Comment standing in for it), order numbers and DNP: after `sch.set_param` on a
     part that is on the board, run `pcb.update_from_schematic` again. `examples/usb_led_board.json` is a complete USB-C, LDO, LED and button board
     built this way (pours, holes, text, design.check, outjob.run).
 11. **Save and output.** `project.save {"path": "led.ccprj"}`, then `export.gerbers {"board": 0, "dir": "gerbers"}` or
-    `outjob.run {"board": 0}` (Gerbers, drill, BOM and pick-and-place zipped; `dir` defaults to the saved project's Project Outputs folder).
+    `outjob.run {"board": 0}` (Gerbers, drill, BOM and pick-and-place zipped; `dir` defaults to the saved project's Project Outputs folder). With more than one board or panel in the project, each output folder and zip gets the board's name added.
     Blind and buried vias are drilled from their own files (`<board>-L1-L2.drl`, IPC-2581 layer `Drill_L1-L2`), never in
     the PTH file. They cost more and not every fab offers them: use through vias unless the design needs them.
     A via on a layer the stack does not have refuses the Gerber, drill, IPC-2581 and KiCad exports and names the via:
@@ -496,7 +500,8 @@ It also names parts with a special Altium type (such as No BOM), which come in a
     Copy, paste and align: `edit.copy`, `edit.paste`, `edit.duplicate`, `edit.align`, `edit.mirror`, `pcb.select_connected`. `edit.mirror` refuses a placed board part (use `pcb.flip` or `edit.rotate`).
     Smart Paste: `edit.smart_paste {sheet, at, text | clipboard, as?, step?, direction?, io?}` turns a list of names (pasted text split on lines, tabs and commas, or the names in a clipboard from `edit.copy`: labels, ports, power ports, text and a part's named pins) into `net_labels` (default), `ports`, `power_ports` or `text`, one under the other. A clipboard of net labels pastes as ports. Paste Array: `edit.paste_array {clipboard, at, count, step?, columns?, column_step?, increment?, direction?}` (`direction`: `vertical_first`, the default, counts names down each column first; `horizontal_first` counts along each row; `none` keeps every name) pastes `count` copies `step` apart (default 100 mil down), repeats that column `columns` times `column_step` apart (default 100 mil right), and counts trailing numbers down each column first, up to 500 total copies (`D0`, `D1`...); give a part a step bigger than its body and labels (about 400 mil for a resistor) or the copies overlap; parts come out `R?` (annotate after). One undo takes the whole paste away. On a board, give `center` for a circular array (vias round a mounting hole, LEDs in a ring): copy k goes round it by k times `angle` (default 360 / count) and turns with it unless `rotate: false`. The clipboard's `at` is its reference point (the middle of what was copied); set it to paste by another point, such as a pad centre. Paste Special: `edit.paste_special {clipboard, at, keep_nets?, keep_designators?, layer?}` pastes with copper on no net (`keep_nets: false`), the copied designators kept (`keep_designators: true`, duplicates to fix) or every single-layer object moved to `layer`.
 12. **Keep revisions.** The first save makes the folder a git repository. `vcs.commit {"message": "what changed"}`
-    saves and records a revision; `vcs.diff {}` lists what changed since then object by object ("R1 moved 2.0 mm");
+    saves and records a revision of the project's folder only (`vcs.status {}` lists what would go in; the rest of a
+    larger repository, and submodules, are left alone); `vcs.diff {}` lists what changed since then object by object ("R1 moved 2.0 mm");
     `vcs.log`, `vcs.tag {"name": "sent-to-fab"}` and `vcs.discard` (back to the last revision) do the rest.
     Branches merge object by object: `coppercraft-cli merge-driver` is registered for .ccprj/.ccsch/.ccpcb, so
     edits to different objects merge cleanly and only the same object changed twice conflicts.
@@ -515,12 +520,21 @@ It also names parts with a special Altium type (such as No BOM), which come in a
     `project.save_as {"path": "copy/Copy.ccprj"}` copies the whole project folder (notes, datasheets, everything but
     git history and outputs) and starts a fresh repository there; the session then works on the copy.
     `project.save_copy {"path": "snapshot/Snap.ccprj"}` writes the same copy but keeps the session on the original.
+    Give every project its own folder: two in one folder would share sheet and board files, so `project.save`,
+    `save_as` and `save_copy` refuse a new place beside another project and name a folder that works.
     `project.add_existing_to_project {"path": "../other/Power.ccsch"}` copies the sheets and boards of another .ccsch, .ccpcb or .ccprj into this project; ids and names already in use are renumbered or renamed (Power becomes Power 2), and the result lists the new sheet and board indices.
     Undo is per step: `edit.history {}` lists the undo and redo titles, and `edit.undo {"steps": 3}` or
     `edit.redo {"steps": 1}` move several at once (results list the titles undone or redone).
 13. **Recover after a crash.** The app autosaves to `.coppercraft/autosave/` (ignored by git). When `project.open`
     returns a `recovery` entry, `project.recover {}` restores the unsaved work, or `project.recover {"discard": true}`
     throws it away.
+- To change which library part a placed component is (other pins, other package), use
+  `sch.component.replace {"designators": ["R1"], "part": "RES-0805"}`. Read its `warnings`, `pins_off_wire`,
+  `pins_new_contacts`, `pins_added` and `pins_removed`, fix the wires, then run `pcb.update_from_schematic`,
+  which swaps the footprint (`swapped_footprints`). Your own parameters stay; order numbers and datasheet are
+  the new part's. The swap goes by footprint name, so also read Update PCB's `warnings`: if it says a replaced
+  part's pads differ from its library footprint, run the `pcb.component.set` it names before making fab files.
+  `sch.tools.swap_parts` is the narrower one for parts with the same pins.
 
 ## Worked example: a powered LED
 
@@ -617,6 +631,7 @@ Then save and make fab files:
 - Find Component: `sch.tools.find_component {query, select?}` matches designator, library part, value, MPN and description (case does not matter, `*` is a wildcard) and selects the matches; `focus` is where to look.
 - Number sheets: `sch.tools.annotation.number_schematic_sheets {order?: project|name, start?}` sets the `SheetNumber` and `SheetTotal` sheet parameters. `sch.tools.reset_unique_identifiers {}` gives every part a new unique id and keeps board parts linked.
 - Footprints: `sch.tools.footprint_manager {}` is the table (designator, part, value, footprint, `in_library`, `on_board`); `sch.tools.footprint_manager.candidates {designators, query?}` lists the library footprints whose named pads are exactly those components' pin numbers (current one first; `query` narrows it like the library search); `sch.tools.footprint_manager.set {designators, footprint}` changes them, also on a board. `sch.tools.swap_parts {designators, part}` swaps in a different library part with the same pin numbers (it is not the way to pick up edits to the same part: use `library.update_symbols` for that). `sch.tools.component_rule_check {}` lists missing footprints, missing MPNs, unverified parts and footprints other than the one a verified part was checked with, each with its fix. `footprint` may be a footprint name or a library part id. It changes the sheet and any board that already has the part; a footprint other than the part's own marks the component Unverified.
+- One net's class or parameters: `sch.tools.set_net_parameter {net, name, value}` (or `{sheet, item, name, value}` with the id of a wire, net label, port or power port on the net). `name` "ClassName" is the net class. It changes the net's existing directive or places one; running it again never adds a second; an empty `value` removes the parameter and then the empty directive. Blanket values are shared with other nets and are left alone.
 - Net classes and pairs: `sch.tools.set_net_class {net, class, sheet?}` places the ClassName directive for you; `sch.tools.mark_differential_pair_nets {}` marks nets named like USB_D+ / USB_D-, CLK_P / CLK_N, RX_DP / RX_DN. Both take effect on `pcb.update_from_schematic`.
 - Blanket: `sch.place.directives.blanket {sheet, a, b (or points), name?, class?, differential_pairs?, impedance?, params?}` draws a dashed tinted area; every net with a wire or label inside gets its settings. `class` is the PCB net class, `differential_pairs` true pairs nets named `X_P`/`X_N` (also `+`/`-`, `_DP`/`_DN`), `impedance` is a target like `"90R diff"` or `"50R"`. `pcb.update_from_schematic` then makes the net class, the diff pairs, an impedance profile named like the target, and rules `<class> width` (Width) and `<class> diff pair` (DiffPairsRouting) scoped to `InNetClass('<class>')` with an IMPEDANCEPROFILE key. The result lists the `nets` found inside; an empty list means the blanket does not cover any wire yet. A standalone `sch.place.directives.parameter_set` whose tip sits on the blanket edge adds its parameters too (inline params win on a name clash). Change one with `sch.set_property` (name, or any parameter name).
 - Netlist text: `sch.design.generate_netlist {format: json|protel|kicad, sheet?, path?}` returns the text. `sch.design.make_schematic_library {}` copies every part on the sheets into the project's own .cclib (the project must be saved); parts not in a library arrive unverified.
@@ -651,7 +666,8 @@ Then save and make fab files:
 
 ## Labels and junction dots (schematic)
 
-- `sch.label.move {designator, which?: "designator"|"comment", dx?, dy?, reset?}` nudges a part's designator or value text without moving the part. Offsets are stored as the `_DesignatorOffset` and `_CommentOffset` params.
+- `sch.label.move {designator, which?: "designator"|"comment", dx?, dy?, reset?}` nudges a part's designator or value text without moving the part. That turns the text's Autoposition off; `reset: true` turns it on again.
+- `sch.label.set {designator, which?, at?: [x, y], rotation?: 0|90|180|270, font?, bold?, italic?, size?, autoposition?}` sets one of those two texts: its place on the sheet, which way it reads, its font and height. The text follows the part when it moves, rotates or mirrors. Saved as the `_DesignatorText` and `_CommentText` params, only when something is set. Altium export: a new SchDoc keeps place, rotation and size but not a chosen font, and writing back into an imported SchDoc keeps none of them; both say so in the warnings. Other visible parameters take a place, size and angle with `sch.component.set_param`, but no font.
 - Junction dots are drawn automatically wherever three or more connections meet (a wire ending on another wire's side, a three-way corner). They appear and vanish as wires change. Crossing wires still join only through `sch.place.manual_junction`. A pin joins a wire only where the wire ends or turns on the pin's end (or under a junction): a wire drawn straight across a pin end leaves it unconnected, and ERC warns `wire_through_pin`.
 
 ## Multi-unit parts (schematic)
@@ -664,7 +680,7 @@ A part with several units (library id `OPAMP-DUAL-SOIC8`, a dual op-amp) is plac
 
 ## Text overlap and placement helpers
 
-- `sch.labels.tidy {sheet?, designators?}` resets designator and value text to the clearest spot (clear of other text, part bodies and wires). New and moved parts tidy their own text automatically. Power-port and net-label text is not moved by it; the ERC warning `overlapping_text` reports every text that sits on another text, a part body, a pin name, a wire, a no-connect mark or a power or sheet port symbol, and a designator touching its own value, with the fix. `overlapping_objects` reports drawn things on top of each other (a wire through a part body, pin or port, two symbols or bodies overlapping, pin names that cross each other or the body outline). Run `sch.erc` (or `design.check`) after drawing and fix every `overlapping_` finding: each has the sheet in `message`, a point `at`, the two `items` and a `fix`.
+- `sch.labels.tidy {sheet?, designators?}` resets designator and value text to the clearest spot (clear of other text, part bodies and wires). New and moved parts tidy their own text automatically. Power-port and net-label text is not moved by it; the ERC warning `overlapping_text` reports every text that sits on another text, a part body, a pin name, a wire, a no-connect mark or a power or sheet port symbol, and a designator touching its own value, with the fix. `overlapping_objects` reports drawn things on top of each other (a wire through a part body, pin or port, two symbols or bodies overlapping, pin names that cross each other or the body outline). Run `sch.erc` (or `design.check`) after drawing and fix every `overlapping_` finding: each has the sheet in `message`, a point `at`, the two `items` and a `fix`. It also turns Autoposition back on for text placed by hand (font and size stay); automatic tidying after a place or move leaves such text where it was put.
 - Draw so a person can read it: parts hang directly off the node they connect to (short stubs), real wires between neighbours and net labels only where a wire would be messy, signal flow left to right with supplies up and grounds down, no four-way junctions, and a one-line `sch.place.text` note beside any block whose job is not obvious. Leave room above and below a part for its designator and value: bring its supply and ground pins out sideways if they would run through them.
 - A multi-unit part is one BOM line per package (U1A and U1B count once).
 - Schematic drag: `sch.drag {items?, dx, dy}` moves parts, ports and wires with the wires attached to them stretching square (Ctrl+drag in the app); `edit.move` leaves the wires behind. `sch.drag {items?, angle: 90, about: [x, y]}` or `{mirror: "x"|"y", about}` turns or flips them in place with the wires still following (Space, X and Y in the middle of a Ctrl+drag).

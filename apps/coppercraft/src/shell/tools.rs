@@ -309,6 +309,7 @@ impl Shell {
     /// the next leaves the tool. With the select tool Esc clears the selection.
     pub(super) fn cancel(&mut self) {
         self.st.selected_entry = None;
+        self.st.part_text = None;
         use super::board_edit::Edit;
         self.opts.resume();
         if self.opts.carry != 0 {
@@ -453,7 +454,7 @@ impl Shell {
                     }
                     return;
                 }
-                if self.select_sheet_entry(raw, tol) {
+                if self.select_part_text(raw, tol) || self.select_sheet_entry(raw, tol) {
                     return;
                 }
                 let hit = self.pick_at(raw, tol);
@@ -819,6 +820,12 @@ impl Shell {
             {
                 view::sheet_entry(p, xf, symbol, entry, true);
             }
+            if self.tool == Tool::Select
+                && let Some(r) = self.picked_text_rect()
+            {
+                let r = egui::Rect::from_two_pos(xf.p(r.min), xf.p(r.max)).expand(2.0);
+                p.rect_stroke(r, 0.0, egui::Stroke::new(1.5, Color32::from_rgb(0x00, 0xB4, 0xFF)), egui::StrokeKind::Outside);
+            }
             view::sheet_glow(p, xf, &self.sheet_cache, sh, &ids, Color32::from_rgba_unmultiplied(0x00, 0xB4, 0xFF, 130), 2.5);
             for q in view::label_marks(sh, s, self.cross.netlist.as_ref().map(|(_, n)| n), &ids) {
                 view::label_mark(p, xf, q);
@@ -966,6 +973,9 @@ impl Shell {
 
     /// Start placing library part `id` (the Components panel, or `part:<id>` in dev clicks).
     pub(super) fn pick_part(&mut self, id: String) {
+        if self.replace_take(&id) {
+            return;
+        }
         self.opts.resume();
         self.st.tool = None;
         {

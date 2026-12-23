@@ -75,6 +75,7 @@ mod fanout_more;
 mod nettools;
 mod convert;
 mod padvia;
+pub(crate) use padvia::restore_joined_pads;
 mod netedit;
 mod reroute;
 pub mod via_net;
@@ -86,6 +87,7 @@ mod board;
 mod channels;
 mod check;
 pub use check::NO_ERC_RULES;
+pub use netparams::{NetInfo, NetValue, net_info};
 mod classes;
 mod schquery;
 mod editmenu;
@@ -107,9 +109,11 @@ mod drag;
 mod drag_push;
 mod drawing;
 mod blanket;
+mod replace;
 mod sch_audit;
 mod sch_design;
 mod sch_more;
+mod netparams;
 mod edit2;
 pub use edit2::unannotated;
 mod kicad;
@@ -213,8 +217,10 @@ pub fn all() -> Vec<&'static Command> {
     v.extend(drawing::all());
     v.extend(sch_more::all());
     v.extend(blanket::all());
+    v.extend(replace::all());
     v.extend(sch_audit::all());
     v.extend(sch_design::all());
+    v.extend(netparams::all());
     v.extend(edit2::all());
     v.extend(kicad::all());
     v.extend(library::all());
@@ -306,18 +312,24 @@ cmd!(PROJECT_OPEN, "project.open", "Open Project", "Open a .ccprj project, or a 
         Ok(out)
     });
 
-cmd!(PROJECT_SAVE, "project.save", "Save Project", "Save as text files for git: the .ccprj and its .ccsch/.ccpcb documents beside it, to `path` (a .ccprj, or a folder for <name>.ccprj) or where it was opened from. An Untitled project takes its name from the file (or folder) it is first saved to. The first save of a new project outside any git repository makes one there (see vcs.commit).", edits: false,
+cmd!(PROJECT_SAVE, "project.save", "Save Project", "Save as text files for git: the .ccprj and its .ccsch/.ccpcb documents beside it, to `path` (a .ccprj, or a folder for <name>.ccprj) or where it was opened from. An Untitled project takes its name from the file (or folder) it is first saved to. Each project needs a folder of its own: a `path` to a new place in a folder that holds another project is refused. The first save of a new project outside any git repository makes one there (see vcs.commit).", edits: false,
     example: json!({"path": "/path/to/design.ccprj"}),
     run: |s, v| {
         #[derive(Deserialize)]
         struct A { path: Option<std::path::PathBuf> }
         let a: A = params("project.save", v)?;
         let (first, old) = (s.path.is_none(), s.path.clone());
+        let new_place = a.path.is_some();
         let path = a.path.or(s.path.clone()).ok_or_else(|| Error::Refused("no path to save to".into()))?;
         // The library is checked before any file is written, so a refusal changes nothing.
         let name = s.project.name.clone();
         name_from_path(s, &path);
-        let checked = coppercraft_model::file::destination(&s.project, &path).map_err(|e| Error::Refused(e.to_string())).and_then(|to| s.project_lib_parts(&to.with_extension(coppercraft_parts::cclib::EXT)));
+        let checked = coppercraft_model::file::destination(&s.project, &path).map_err(|e| Error::Refused(e.to_string())).and_then(|to| {
+            if new_place {
+                save_as::check_folder(s, &to)?;
+            }
+            s.project_lib_parts(&to.with_extension(coppercraft_parts::cclib::EXT))
+        });
         if let Err(e) = checked {
             s.project.name = name;
             return Err(e);

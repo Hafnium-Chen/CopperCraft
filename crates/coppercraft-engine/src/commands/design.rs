@@ -312,7 +312,7 @@ pub(super) fn follow_params(sheet: &[Param], board: &mut Vec<Param>) -> usize {
     changed
 }
 
-cmd!(PCB_UPDATE, "pcb.update_from_schematic", "Update PCB Document", "Bring the board in line with the schematic: add missing footprints (packed in rows to the right of the board, one block per sheet), remove ones no longer in the schematic, and set every pad's net. When all of a net's pads go to one other net (a renamed net), its tracks, vias and pours go too (`copper_moved`), and so do the board's own net classes, differential pairs and InNet rule scopes that name it (`constraints_renamed`); what it cannot place, when pads split between nets or join a net in use, is named in `warnings`, and so are classes, pairs and rules that miss another net after a rename: the old name when other parts are on it, or a new channel's, and so are placed parts whose footprint is not the schematic's, and symbol pins with no pad of the same number on the board, which stay unconnected. A sheet that several sheet symbols open, or a `Repeat(Name, First, Last)` symbol repeats, gives one set of parts for each use, called R1.1, R1.2 and so on; `renamed` lists parts that changed name when a sheet symbol was added or removed (they keep their place). Parts with no footprint (symbol-only) are not added and are listed in `no_footprint`; one that is on the board already is kept, with a warning.", edits: true,
+cmd!(PCB_UPDATE, "pcb.update_from_schematic", "Update PCB Document", "Bring the board in line with the schematic: give parts replaced with sch.component.replace their new footprint where they stand (`swapped_footprints`), add missing footprints (packed in rows to the right of the board, one block per sheet), remove ones no longer in the schematic, and set every pad's net. When all of a net's pads go to one other net (a renamed net), its tracks, vias and pours go too (`copper_moved`), and so do the board's own net classes, differential pairs and InNet rule scopes that name it (`constraints_renamed`); what it cannot place, when pads split between nets or join a net in use, is named in `warnings`, and so are classes, pairs and rules that miss another net after a rename: the old name when other parts are on it, or a new channel's, and so are placed parts whose footprint is not the schematic's, and symbol pins with no pad of the same number on the board, which stay unconnected. A sheet that several sheet symbols open, or a `Repeat(Name, First, Last)` symbol repeats, gives one set of parts for each use, called R1.1, R1.2 and so on; `renamed` lists parts that changed name when a sheet symbol was added or removed (they keep their place). Parts with no footprint (symbol-only) are not added and are listed in `no_footprint`; one that is on the board already is kept, with a warning.", edits: true,
     example: json!({"board": 0}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -322,6 +322,8 @@ cmd!(PCB_UPDATE, "pcb.update_from_schematic", "Update PCB Document", "Bring the 
         if !unannotated.is_empty() {
             return Err(Error::Refused(format!("annotate first: {} not numbered", unannotated.join(", "))));
         }
+        // Parts replaced on the schematic (sch.component.replace) take their new footprint where they stand.
+        let swapped = super::replace::swap_footprints(s, a.board)?;
         // One of each part for each channel its sheet is used in, in sheet then designator order.
         let design = coppercraft_connect::channels::expand(&s.project);
         super::channels::sound(&design)?;
@@ -381,6 +383,12 @@ cmd!(PCB_UPDATE, "pcb.update_from_schematic", "Update PCB Document", "Bring the 
             let on = &c.footprint.name;
             if !on.is_empty() && *on != fp.name && !w.footprints.contains(on) {
                 more_warnings.push(format!("{} has footprint {on} on the board but {} in the schematic, and the update leaves placed footprints alone: use pcb.component.set {{\"designator\": \"{}\", \"footprint\": \"{}\"}} to change the board, or sch.update_from_pcb to keep the board's", w.designator, fp.name, w.designator, part.id));
+            }
+            // A replaced part is only swapped by footprint name (replace::swap_footprints), so old pads
+            // can stay under the new part's name. Said on every run, as long as they differ.
+            if *on == fp.name && coppercraft_model::param(&w.params, super::replace::REPLACED).is_some() && super::libsync::footprint_changes(b, c, part).is_some_and(|d| ["pads_added", "pads_removed", "pads_changed"].iter().any(|k| d[*k].as_array().is_some_and(|a| !a.is_empty()))) {
+                let board = if a.board == 0 { String::new() } else { format!("\"board\": {}, ", a.board) };
+                more_warnings.push(format!("{}: its pads on the board differ from the footprint of library part {} (it was replaced, and the footprint name alone does not show which pads the board has, or they were edited on the board): to take the library's pads, losing any board edits to them, use pcb.component.set {{{board}\"designator\": \"{}\", \"footprint\": \"{}\"}}", w.designator, part.id, w.designator, part.id));
             }
         }
         let kept: Vec<&str> = no_footprint.iter().map(String::as_str).filter(|d| b.components.iter().any(|c| c.designator == *d)).collect();
@@ -488,6 +496,9 @@ cmd!(PCB_UPDATE, "pcb.update_from_schematic", "Update PCB Document", "Bring the 
         more_warnings.extend(super::libupdate::chosen_changed(s, a.board));
         more_warnings.extend(super::libupdate::copies_not_given(s, a.board, None));
         let mut out = json!({"added": added, "removed": removed, "pads_changed": changed, "params_changed": params_changed, "nets": netlist.nets.len(), "warnings": netlist.warnings, "no_footprint": no_footprint});
+        if !swapped.is_empty() {
+            out["swapped_footprints"] = json!(swapped);
+        }
         if !renames.is_empty() {
             out["renamed"] = json!(renames.iter().map(|(from, to)| json!({"from": from, "to": to})).collect::<Vec<_>>());
         }
@@ -570,6 +581,38 @@ cmd!(EXPORT_GERBERS, "export.gerbers", "Gerber Files", "Write Gerber X2 layers, 
         Ok(json!({"dir": dir, "files": files.iter().filter_map(|f| f.file_name()).map(|f| f.to_string_lossy().into_owned()).collect::<Vec<_>>(), "warnings": warnings}))
     });
 
+/// Keeps at most `limit` of the violations (0 keeps all), in their order. Each kind gets an equal
+/// share, errors first, and what a small kind does not use goes to the others, so hundreds of one
+/// kind cannot hide the rest.
+fn cap(found: &mut Vec<Value>, limit: usize) {
+    if limit == 0 || found.len() <= limit {
+        return;
+    }
+    let mut kinds: Vec<(bool, &Value, Vec<usize>)> = vec![];
+    for (i, v) in found.iter().enumerate() {
+        match kinds.iter_mut().find(|k| *k.1 == v["kind"]) {
+            Some(k) => k.2.push(i),
+            None => kinds.push((v["severity"] == "warning", &v["kind"], vec![i])),
+        }
+    }
+    kinds.sort_by_key(|k| k.0);
+    let mut keep = vec![false; found.len()];
+    let mut left = limit;
+    for round in 0.. {
+        for k in &kinds {
+            if left > 0 && let Some(&i) = k.2.get(round) {
+                keep[i] = true;
+                left -= 1;
+            }
+        }
+        if left == 0 {
+            break;
+        }
+    }
+    let mut keep = keep.into_iter();
+    found.retain(|_| keep.next() == Some(true));
+}
+
 /// Every DRC check of `b` (a board of `p`, or its flattened panel), with Altium's Component
 /// Clearance in 3D: the bodies the 3D view shows (STEP models where a part has one) against each
 /// other and the board edge.
@@ -581,11 +624,11 @@ pub(crate) fn drc(p: &coppercraft_model::Project, b: &coppercraft_model::pcb::Bo
     found
 }
 
-cmd!(PCB_DRC, "pcb.drc", "Design Rule Check", "Check a board for clearance, shorts, width, hole, annular ring, board edge clearance, component clearance (courtyards, and the 3D bodies against each other and the board edge) and unrouted nets. Returns the violations, among them one `pour_out_of_date` warning per pour whose fill no longer matches the copper around it (DRC never repours; `stale_pours` lists their ids for pcb.pour.repour).", edits: false,
+cmd!(PCB_DRC, "pcb.drc", "Design Rule Check", "Check a board for clearance, shorts, width, hole, annular ring, board edge clearance, component clearance (courtyards, and the 3D bodies against each other and the board edge) and unrouted nets. `count` and `errors` are always the true totals and `kinds` counts each kind. Only `limit` violations are listed (default: the board's Board Options, 500; 0 lists all): then `capped` is true, `shown` says how many are listed and `message` says so. Returns the violations, among them one `pour_out_of_date` warning per pour whose fill no longer matches the copper around it (DRC never repours; `stale_pours` lists their ids for pcb.pour.repour).", edits: false,
     example: json!({"board": 0}),
     run: |s, v| {
         #[derive(Deserialize)]
-        struct A { #[serde(default)] board: usize }
+        struct A { #[serde(default)] board: usize, limit: Option<usize> }
         let a: A = params("pcb.drc", v)?;
         s.project.boards.get(a.board).map(|x| &**x).ok_or_else(|| Error::Refused(format!("no board {}", a.board)))?;
         // On a panel: every copy, against its neighbours and the rails.
@@ -608,7 +651,20 @@ cmd!(PCB_DRC, "pcb.drc", "Design Rule Check", "Check a board for clearance, shor
         // The rules this run checked (defaults stand in for kinds the board has no rule of), so a
         // pass can say what it passed.
         let rules: Vec<Value> = coppercraft_drc::evaluated_rules(b).iter().map(|(k, name)| json!({"name": name, "kind": coppercraft_drc::violation_kind(k).map_or_else(|| json!(k.name()), |v| json!(v))})).collect();
-        Ok(json!({"count": violations.len(), "errors": errors, "violations": violations, "stale_pours": stale, "rules": rules}))
+        let count = violations.len();
+        let mut kinds = serde_json::Map::new();
+        for x in &violations {
+            let n = kinds.entry(x["kind"].as_str().unwrap_or("?")).or_insert(json!(0));
+            *n = json!(n.as_u64().unwrap_or(0) + 1);
+        }
+        let limit = a.limit.unwrap_or_else(|| s.project.boards[a.board].options.as_ref().and_then(|o| o.max_violations).unwrap_or(coppercraft_model::pcb::DEFAULT_MAX_VIOLATIONS));
+        cap(&mut violations, limit);
+        let shown = violations.len();
+        let mut out = json!({"count": count, "errors": errors, "shown": shown, "capped": shown < count, "kinds": kinds, "violations": violations, "stale_pours": stale, "rules": rules});
+        if shown < count {
+            out["message"] = json!(format!("showing {shown} of {count} violations; this list is not complete: pass \"limit\": 0 for all"));
+        }
+        Ok(out)
     });
 
 cmd!(OUTJOB_RUN, "outjob.run", "Run Output Job", "Run an Output Job (`job`: a .ccoutjob or Altium .OutJob file; default: Gerbers, drill, job file, readme and fab drawing PDF zipped; BOM, pick-and-place and assembly drawing PDF; schematic PDF) for a board into `dir` (default: the project's Project Outputs folder, as Altium does). `only` runs one container or output by name. A relative path is taken from the project's folder.", edits: false,
@@ -874,4 +930,43 @@ mod tests {
 
 fn a_has_datasheet(part: &coppercraft_parts::Part) -> bool {
     part.params.iter().any(|p| p.name.eq_ignore_ascii_case("Datasheet") && !p.value.is_empty())
+}
+
+#[cfg(test)]
+mod cap_tests {
+    use super::*;
+
+    #[test]
+    fn a_capped_list_keeps_every_kind_and_the_true_totals() {
+        let v = |kind: &str, severity: &str| json!({"kind": kind, "severity": severity});
+        let mut found: Vec<Value> = (0..20).map(|_| v("short", "error")).collect();
+        found.extend([v("silk_to_silk", "warning"), v("width", "error"), v("width", "error")]);
+        let mut all = found.clone();
+        cap(&mut all, 0);
+        assert_eq!(all.len(), 23);
+        cap(&mut found, 6);
+        let n = |k: &str| found.iter().filter(|x| x["kind"] == k).count();
+        assert_eq!((n("short"), n("width"), n("silk_to_silk")), (3, 2, 1));
+
+        let mut s = crate::Session::default();
+        s.run("project.new", json!({"name": "t"})).unwrap();
+        s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+        s.run("pcb.outline.rect", json!({"a": [0, 0], "b": ["20mm", "20mm"]})).unwrap();
+        for y in ["2mm", "4mm", "6mm"] {
+            s.run("pcb.place.line", json!({"board": 0, "layer": 0, "points": [["2mm", y], ["8mm", y]], "width": "0.01mm"})).unwrap();
+        }
+        let full = s.run("pcb.drc", json!({"limit": 0})).unwrap();
+        let count = full["count"].as_u64().unwrap();
+        assert!(count >= 3 && full["capped"] == false && !full["message"].as_str().unwrap().contains("showing"), "{full}");
+        s.run("pcb.board.options", json!({"max_violations": 2})).unwrap();
+        let cut = s.run("pcb.drc", json!({})).unwrap();
+        assert_eq!((cut["count"].as_u64(), &cut["errors"], cut["shown"].as_u64(), &cut["capped"]), (Some(count), &full["errors"], Some(2), &json!(true)));
+        assert_eq!(cut["violations"].as_array().unwrap().len(), 2);
+        assert_eq!(cut["kinds"], full["kinds"]);
+        assert!(cut["message"].as_str().unwrap().contains(&format!("showing 2 of {count}")));
+        let report = s.run("pcb.drc.report", json!({"path": std::env::temp_dir().join(format!("cc-cap-{}.html", std::process::id()))})).unwrap();
+        assert_eq!(report["count"].as_u64(), Some(count));
+        assert_eq!(report["rules"].as_array().unwrap().iter().map(|r| r["count"].as_u64().unwrap()).sum::<u64>(), count);
+        std::fs::remove_file(report["path"].as_str().unwrap()).ok();
+    }
 }

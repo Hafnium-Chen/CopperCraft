@@ -823,3 +823,25 @@ fn a_part_with_only_a_comment_shows_it_with_and_without_a_board() {
     assert_eq!(text, "Designator,Value\nR1,10k\nR2,OWN\nR3,\nR4,\n");
     assert!(warnings.iter().any(|w| w.starts_with("no Comment for R3; R4:")), "{warnings:?}");
 }
+
+#[test]
+fn each_board_of_a_project_gets_its_own_output_folders() {
+    let mut p = led_project();
+    let mut job = OutJob::new("t");
+    job.containers.push(Container { name: "A".into(), folder: "Fab/{project}".into(), zip: false, outputs: vec![Output::new("Notes", Kind::FabNotes(Default::default()))], extra: Default::default() });
+    let dir = scratch("board-folders");
+    let folder = |p: &coppercraft_model::Project, i| run(&job, p, i, &dir, None).unwrap().outputs[0].path.strip_prefix(&dir).unwrap().to_string_lossy().into_owned();
+    let alone = folder(&p, 0);
+    let mut second = (*p.boards[0]).clone();
+    second.name = "Second".into();
+    p.boards.push(second.into());
+    let (a, b) = (folder(&p, 0), folder(&p, 1));
+    assert_eq!(a, format!("{alone}-{}", clean_name(&p.boards[0].name)));
+    assert_eq!(b, format!("{alone}-Second"));
+    p.boards[1].name = p.boards[0].name.clone();
+    assert_ne!(folder(&p, 0), folder(&p, 1));
+}
+
+fn clean_name(s: &str) -> String {
+    s.chars().map(|c| if c.is_alphanumeric() || "-_.".contains(c) { c } else { '_' }).collect()
+}

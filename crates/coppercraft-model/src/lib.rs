@@ -11,6 +11,7 @@ pub mod impedance;
 pub mod outline;
 pub mod panel;
 pub mod params;
+pub mod part_text;
 pub mod pcb;
 pub mod planning;
 pub mod sch;
