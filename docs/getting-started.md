@@ -34,6 +34,13 @@ From an empty project to files a board house can make. The same steps are in the
 `Ctrl+Z` undoes any step, and Edit > Undo History lists them. `Ctrl+S` saves. On a Mac, Cmd
 works wherever Ctrl is shown.
 
+## Ask an agent for help
+
+View > Panels > Agents opens a panel that works with you on the open design, using the Claude Code installed and signed in on
+your computer (the panel says how to set it up). It can draft a part from a datasheet, review a footprint, schematic or board, or explain
+a message from the checks. It asks before it changes the design, and `Ctrl+Z` undoes a whole request at once. Parts it makes
+stay unverified until you check them against the datasheet.
+
 ## The same board from the command line
 
 Every step above is a command, so a script can build a board too. See

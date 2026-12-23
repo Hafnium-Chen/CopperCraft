@@ -61,6 +61,8 @@ pub struct Prefs {
     /// Folders Device Sheet Symbol looks in (Data Management > Device Sheets), besides the
     /// `Device Sheets` folder beside the project.
     pub device_sheets: Vec<String>,
+    /// What the Agents panel's agent may do without asking (a `coppercraft_agent::gate::Setting` id).
+    pub agent_setting: String,
 }
 
 impl Default for Prefs {
@@ -89,6 +91,7 @@ impl Default for Prefs {
             auto_secondary: 1,
             page: Default::default(),
             device_sheets: vec![],
+            agent_setting: "ask".into(),
         }
     }
 }
@@ -170,6 +173,13 @@ pub fn set_page(page: coppercraft_outjob::SchematicPdfSettings) -> Result<(), St
 pub fn auto_increment() -> (i64, i64) {
     let p = get();
     (p.auto_primary, p.auto_secondary)
+}
+
+/// Remember what the Agents panel's agent may do without asking.
+pub fn set_agent_setting(id: &str) -> Result<(), String> {
+    let mut p = get();
+    p.agent_setting = id.into();
+    store(&p)
 }
 
 /// How far the schematic electrical grid reaches, or 0 when it is off.
@@ -310,6 +320,7 @@ fn from_json(v: &serde_json::Value) -> Prefs {
         auto_secondary: v["auto_increment_secondary"].as_i64().unwrap_or(d.auto_secondary),
         page: serde_json::from_value(v["page_setup"].clone()).unwrap_or_default(),
         device_sheets: v["device_sheet_folders"].as_array().map(|a| a.iter().filter_map(|f| f.as_str()).map(str::trim).filter(|f| !f.is_empty()).map(str::to_string).collect()).unwrap_or_default(),
+        agent_setting: text("agent_setting", d.agent_setting),
     }
 }
 
@@ -317,6 +328,7 @@ fn to_json(p: &Prefs) -> serde_json::Value {
     let colors: serde_json::Map<String, serde_json::Value> = p.layer_colors.iter().map(|(k, c)| (k.clone(), json!(format!("#{c:06X}")))).collect();
     json!({
         "units": if p.units_mm { "mm" } else { "mil" },
+        "agent_setting": p.agent_setting,
         "sheet_grid_nm": p.sheet_grid,
         "board_grid_nm": p.board_grid,
         "sheet_grid_visible": p.sheet_grid_visible,
@@ -1057,6 +1069,7 @@ mod tests {
         // A missing file is the defaults.
         assert!(load_from(&f) == Prefs::default());
         let p = Prefs {
+            agent_setting: "allow".into(),
             units_mm: false,
             sheet_grid: 1_270_000,
             board_grid: 127_000,

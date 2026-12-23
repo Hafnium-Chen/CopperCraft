@@ -94,6 +94,11 @@ struct Bodies<'a>(&'a mut Shell);
 impl FramePanelContent for Bodies<'_> {
     fn render(&mut self, slot: ContentSlot, ui: &mut egui::Ui, context: &PanelContext, _content: &mut dyn PanelController, _services: &mut ContentServices<'_>) -> PanelResult<()> {
         if matches!(slot, ContentSlot::Body | ContentSlot::Inline) {
+            // Its message box stays at the bottom; it scrolls the conversation itself.
+            if context.instance.0 == "view.panel.agents" {
+                self.0.agents_panel(ui);
+                return Ok(());
+            }
             egui::Frame::NONE.inner_margin(egui::Margin { left: 8, right: 4, top: 4, bottom: 4 }).show(ui, |ui| {
                 egui::ScrollArea::vertical().id_salt(("panel", &context.instance.0)).auto_shrink([false, false]).show(ui, |ui| self.0.panel_content(ui, &context.instance.0));
             });
@@ -648,6 +653,7 @@ impl Shell {
             "view.panel.projects" => self.projects(ui),
             "view.panel.properties" => self.properties(ui),
             "view.panel.messages" => self.messages_panel(ui),
+            "view.panel.agents" => self.agents_panel(ui),
             "view.panel.log" => self.log_panel(ui),
             "view.panel.components" => self.pn_components(ui),
             "view.panel.manufacturer_part_search" => self.pn_supplier(ui),
