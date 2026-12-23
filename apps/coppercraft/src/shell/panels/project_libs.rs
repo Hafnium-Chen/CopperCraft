@@ -254,8 +254,9 @@ impl Section<'_> {
     }
 
     /// A row that can be selected; a click selects it alone.
-    fn pick(&mut self, ui: &mut Ui, key: &str, active: bool, row: Row) -> egui::Response {
-        let r = Row { selected: active || self.tree.selected.iter().any(|k| k == key), ..row }.show(ui);
+    fn pick(&mut self, ui: &mut Ui, key: &str, active: bool, mut row: Row) -> egui::Response {
+        row.selected = active || self.tree.selected.iter().any(|k| k == key);
+        let r = row.show(ui);
         if self.tree.reveal && self.tree.selected.first().is_some_and(|k| k == key) {
             r.scroll_to_me(Some(Align::Center));
             self.tree.reveal = false;
@@ -370,7 +371,7 @@ impl Shell {
                 self.engine("library.remove", json!({"name": name}));
             }
             LibDo::Command(id) => self.dispatch(id),
-            LibDo::NewFootprint(library) => self.fp_new(library),
+            LibDo::NewFootprint(library) => self.fp_new(library.as_deref()),
             LibDo::OpenFootprint(which) => self.fp_open(which, None),
             LibDo::Ask(ask) => self.pn.fp_ask = Some(ask),
             LibDo::ShowParts(library, parts) => self.pn_show_parts(&library, &parts),

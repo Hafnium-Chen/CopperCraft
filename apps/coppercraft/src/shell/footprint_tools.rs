@@ -69,7 +69,7 @@ pub(super) fn parts_text(parts: &[String], one: &str, several: &str) -> String {
 impl Shell {
     /// Start a footprint of its own in `library` (None: the project's), named PCBComponent_1
     /// (then _2...) as Altium names a new library footprint.
-    pub(super) fn fp_new(&mut self, library: Option<String>) {
+    pub(super) fn fp_new(&mut self, library: Option<&str>) {
         let s = &self.session;
         let taken = |n: &str| s.editing.iter().any(|p| p.footprint.name.eq_ignore_ascii_case(n)) || !footprint::listed(s, None, true, |have| have.eq_ignore_ascii_case(n)).is_empty();
         let name = (1..).map(|n| format!("PCBComponent_{n}")).find(|n| !taken(n)).expect("a free name");
