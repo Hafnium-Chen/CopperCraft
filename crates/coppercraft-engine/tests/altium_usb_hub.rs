@@ -20,7 +20,7 @@ fn usb_hub_goes_to_altium_and_back() {
     for c in steps.iter_mut().filter(|c| c["command"] == "project.save") {
         c["params"]["path"] = json!(root.join("usb-hub.ccprj"));
     }
-    let mut s = Session::default();
+    let mut s = coppercraft_engine::session();
     s.run_script(&Value::Array(steps)).unwrap();
 
     let r = s.run("export.altium", json!({"dir": dir})).unwrap();
@@ -29,7 +29,7 @@ fn usb_hub_goes_to_altium_and_back() {
     let warnings: Vec<&str> = r["warnings"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
     eprintln!("export warnings: {}", warnings.len());
     let prj = files.iter().find(|f| f.ends_with(".PrjPcb")).unwrap();
-    let mut back = Session::default();
+    let mut back = coppercraft_engine::session();
     let imported = back.run("project.import_altium", json!({"path": dir.join(prj)})).unwrap();
     // Its own part is not in the library after the import: the result says so, and the command it
     // names brings the part in under the id the schematic uses.

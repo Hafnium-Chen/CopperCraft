@@ -157,12 +157,11 @@ cmd!(EDIT_REPLACE_TEXT, "edit.replace_text", "Replace Text", "Replace `find` wit
 
 #[cfg(test)]
 mod tests {
-    use crate::Session;
     use serde_json::json;
 
     #[test]
     fn find_and_replace_across_sheets() {
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("sch.sheet.add", json!({"name": "A"})).unwrap();
         s.run("sch.sheet.add", json!({"name": "B"})).unwrap();
         s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["1000mil", "1000mil"], "designator": "R1", "value": "10k"})).unwrap();

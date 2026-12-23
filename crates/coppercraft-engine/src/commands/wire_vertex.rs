@@ -161,7 +161,7 @@ mod tests {
 
     #[test]
     fn a_wire_vertex_moves_splits_and_goes_without_moving_the_rest() {
-        let mut s = Session::new(coppercraft_model::Project::default());
+        let mut s = crate::session_with(coppercraft_model::Project::default());
         s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
         let id = s.run("sch.place.wire", json!({"sheet": 0, "points": [["1000mil", "1000mil"], ["2000mil", "1000mil"]]})).unwrap()["id"].as_u64().unwrap();
         let pts = |s: &Session| s.project.sheets[0].items.iter().find_map(|i| match &i.kind { coppercraft_model::sch::Kind::Wire { points, .. } if i.id.0 == id => Some(points.clone()), _ => None }).unwrap();
@@ -180,7 +180,7 @@ mod tests {
 
     #[test]
     fn a_segment_drag_keeps_a_branched_net_connected_when_refused() {
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
         for (designator, x, y) in [("R1", "1000mil", "1000mil"), ("R2", "3000mil", "1000mil"), ("R3", "2000mil", "2000mil")] {
             s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": [x, y], "designator": designator})).unwrap();
@@ -200,7 +200,7 @@ mod tests {
 
     #[test]
     fn a_segment_drag_does_not_join_a_separate_wire() {
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
         let trunk = s.run("sch.place.wire", json!({"sheet": 0, "points": [["800mil", "1000mil"], ["2800mil", "1000mil"]]})).unwrap();
         s.run("sch.place.wire", json!({"sheet": 0, "points": [["1800mil", "1500mil"], ["1800mil", "2000mil"]]})).unwrap();
@@ -212,7 +212,7 @@ mod tests {
 
     #[test]
     fn a_segment_drag_keeps_bus_endpoints_and_wire_directives_attached() {
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
         let bus = s.run("sch.place.bus", json!({"sheet": 0, "points": [["500mil", "3000mil"], ["2500mil", "3000mil"]]})).unwrap();
         s.run("sch.place.bus", json!({"sheet": 0, "points": [["1500mil", "3000mil"], ["1500mil", "3500mil"]]})).unwrap();
@@ -228,7 +228,7 @@ mod tests {
 
     #[test]
     fn a_wire_segment_moves_square_to_itself_and_its_ends_stay_put() {
-        let mut s = Session::new(coppercraft_model::Project::default());
+        let mut s = crate::session_with(coppercraft_model::Project::default());
         s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
         let m = |x: f64, y: f64| pt(mil(x), mil(y));
         let id = s.run("sch.place.wire", json!({"sheet": 0, "points": [["0mil", "0mil"], ["1000mil", "0mil"], ["1000mil", "1000mil"], ["2000mil", "1000mil"]]})).unwrap()["id"].as_u64().unwrap();

@@ -98,16 +98,16 @@ fn a_screenshot_of_a_panel_with_the_wrong_layers_says_so() {
 
 #[test]
 fn every_command_example_passes_its_own_schema() {
-    let mut t = CoppercraftTools::new(Session::default());
+    let mut t = CoppercraftTools::new(coppercraft_engine::session());
     let defs = t.list();
-    for c in Session::default().commands() {
+    for c in coppercraft_engine::session().commands() {
         solidcraft_mcp_server::check_arguments(&defs, &tool_name(c.id), &(c.example)()).unwrap();
     }
 }
 
 #[test]
 fn core_mode_lists_five_tools_and_skills_load() {
-    let mut t = CoppercraftTools::new(Session::default());
+    let mut t = CoppercraftTools::new(coppercraft_engine::session());
     t.core_only = true;
     assert_eq!(t.list().len(), CORE_TOOLS.len());
     assert!(text(&t.call("skill_reference", &json!({"topic": "units"}))).as_str().unwrap().contains("nanometres"));

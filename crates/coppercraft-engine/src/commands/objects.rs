@@ -441,7 +441,7 @@ mod tests {
     use serde_json::{Value, json};
 
     fn board() -> Session {
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("pcb.board.add", json!({"name": "PCB1"})).unwrap();
         s
     }
@@ -527,7 +527,7 @@ mod tests {
 
     #[test]
     fn find_similar_matches_schematic_fonts_and_styles_across_sheets() {
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("sch.sheet.add", json!({"name": "A"})).unwrap();
         s.run("sch.sheet.add", json!({"name": "B"})).unwrap();
         let mut ids = vec![];
@@ -557,7 +557,7 @@ mod tests {
 
     #[test]
     fn the_bom_and_pick_place_list_the_board_parts() {
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
         for d in ["R1", "R2"] {
             let r = s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["1000mil", "1000mil"], "designator": d})).unwrap();
@@ -580,7 +580,7 @@ mod tests {
 
     #[test]
     fn a_value_given_when_placing_shows_in_the_bom() {
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
         s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["1000mil", "1000mil"], "designator": "R1", "value": "4k7"})).unwrap();
         s.run("pcb.board.add", json!({"name": "PCB1"})).unwrap();
@@ -591,7 +591,7 @@ mod tests {
 
     #[test]
     fn a_multi_unit_part_is_one_bom_line_per_package() {
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
         for i in 0..4 {
             s.run("sch.place.part", json!({"sheet": 0, "part": "OPAMP-DUAL-SOIC8", "at": [format!("{}mil", 1000 + 1500 * i), "2000mil"]})).unwrap();

@@ -1,6 +1,6 @@
 //! The SCH Filter: select schematic objects with a query (`IsComponent and Comment = '10k'`).
 
-use crate::{Command, Error, Sel, params};
+use coppercraft_engine_core::{Command, Error, Sel, params};
 use coppercraft_model::rules::{ObjectInfo, ObjectKind, Query};
 use coppercraft_model::{param, sch};
 use serde::Deserialize;
@@ -132,12 +132,11 @@ cmd!(SCH_SELECT_QUERY, "sch.select.query", "SCH Filter", "Select the schematic o
 
 #[cfg(test)]
 mod tests {
-    use crate::Session;
     use serde_json::json;
 
     #[test]
     fn the_sch_filter_selects_by_value_kind_and_net() {
-        let mut s = Session::default();
+        let mut s = coppercraft_engine::session();
         s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
         let r1 = s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["1000mil", "1000mil"], "designator": "R1", "value": "10k"})).unwrap();
         let pin = &r1["pins"][0]["at"];

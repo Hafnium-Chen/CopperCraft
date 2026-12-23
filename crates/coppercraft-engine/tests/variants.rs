@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 
 fn led() -> Session {
     let golden: Value = serde_json::from_str(include_str!("../../../bench/specs/led/golden.json")).unwrap();
-    let mut s = Session::default();
+    let mut s = coppercraft_engine::session();
     s.run_script(&golden).unwrap();
     s
 }
@@ -78,7 +78,7 @@ fn the_active_variant_drives_bom_and_pick_and_place() {
 
 #[test]
 fn hierarchy_and_measure() {
-    let mut s = Session::default();
+    let mut s = coppercraft_engine::session();
     s.run("sch.sheet.add", json!({"name": "Top"})).unwrap();
     s.run("sch.sheet.add", json!({"name": "Power"})).unwrap();
     s.run("sch.sheet.add", json!({"name": "Notes"})).unwrap();
@@ -106,7 +106,7 @@ fn excluded_parts_are_fitted_in_every_variant() {
 
 #[test]
 fn renaming_parts_on_the_board_takes_their_variant_entries_along() {
-    let mut s = Session::default();
+    let mut s = coppercraft_engine::session();
     s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
     for (d, x) in [("R1", "2000mil"), ("R2", "3000mil")] {
         s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": [x, "2000mil"], "designator": d, "value": "10k"})).unwrap();
@@ -127,7 +127,7 @@ fn renaming_parts_on_the_board_takes_their_variant_entries_along() {
 
 /// R1, an RES-0603 with its order numbers, on a sheet and a board, and the active variant Lite.
 fn ordered() -> Session {
-    let mut s = Session::default();
+    let mut s = coppercraft_engine::session();
     s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
     s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["2000mil", "2000mil"], "designator": "R1", "value": "10k"})).unwrap();
     for (n, v) in [("MPN", "RC0603FR-0710KL"), ("Manufacturer", "Yageo"), ("LCSC", "C98220"), ("Supplier", "LCSC"), ("Supplier PN", "C98220")] {
@@ -175,7 +175,7 @@ fn an_alternate_part_never_keeps_the_originals_order_numbers() {
     let path = dir.join("a.ccprj");
     std::fs::create_dir_all(&dir).unwrap();
     s.run("project.save", json!({"path": path})).unwrap();
-    let mut back = Session::default();
+    let mut back = coppercraft_engine::session();
     back.run("project.open", json!({"path": path})).unwrap();
     let _ = std::fs::remove_dir_all(&dir);
     assert_eq!(r1(&mut back), empty);
@@ -353,7 +353,7 @@ fn an_alternate_shows_the_comment_typed_for_it_until_another_is_chosen() {
 fn a_board_is_not_ready_while_an_alternate_part_has_no_order_number() {
     let script: Value = serde_json::from_str(include_str!("../../../examples/usb_led_board.json")).unwrap();
     let steps = script.as_array().unwrap();
-    let mut s = Session::default();
+    let mut s = coppercraft_engine::session();
     s.run_script(&Value::Array(steps.iter().take_while(|c| c["command"] != "project.save").cloned().collect())).unwrap();
     let base = s.run("design.check", json!({})).unwrap();
     assert_eq!(base["ready"], true, "{base:#}");
@@ -421,7 +421,7 @@ fn a_comment_an_altium_variant_changes_reaches_its_bom() {
     ];
     // What the base design shows: the part's Value, else its Comment. R10's leads nowhere.
     let own = |d: &str, value: &'static str| match d { "R6" | "R11" => "10k", "R9" => "OWN", _ => value };
-    let mut s = Session::default();
+    let mut s = coppercraft_engine::session();
     s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
     for (i, (d, value, comment, _, _)) in CASES.iter().enumerate() {
         s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": [format!("{}mil", 1000 * (i + 1)), "2000mil"], "designator": d, "value": "10k", "mpn": "OWN"})).unwrap();
@@ -445,7 +445,7 @@ fn a_comment_an_altium_variant_changes_reaches_its_bom() {
     let given: String = CASES.iter().flat_map(|(d, _, _, g, _)| g.iter().map(move |(n, v)| (d, n, v))).enumerate().map(|(i, (d, n, v))| format!("ParamVariation{0}=ParameterName={n}|VariantValue={v}\r\nParamDesignator{0}={d}\r\n", i + 1)).collect();
     let text = std::fs::read(&prj).unwrap();
     std::fs::write(&prj, [&text[..], format!("\r\n[ProjectVariant1]\r\nDescription=Lite\r\nVariationCount=0\r\n{given}").as_bytes()].concat()).unwrap();
-    let mut s = Session::default();
+    let mut s = coppercraft_engine::session();
     s.run("project.import_altium", json!({"path": prj})).unwrap();
     let _ = std::fs::remove_dir_all(&dir);
 
@@ -478,7 +478,7 @@ fn a_comment_an_altium_variant_changes_reaches_its_bom() {
 /// The LED board, which is ready to order, with R1's own order numbers emptied.
 fn nearly_ready() -> Session {
     let script: Value = serde_json::from_str(include_str!("../../../examples/usb_led_board.json")).unwrap();
-    let mut s = Session::default();
+    let mut s = coppercraft_engine::session();
     s.run_script(&Value::Array(script.as_array().unwrap().iter().take_while(|c| c["command"] != "project.save").cloned().collect())).unwrap();
     for n in ["MPN", "LCSC", "Value"] {
         s.run("sch.set_param", json!({"designator": "R1", "name": n, "value": ""})).unwrap();

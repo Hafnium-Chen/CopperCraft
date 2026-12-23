@@ -1,7 +1,6 @@
 //! A design made here, written as new Altium files and read back: the same parts, pads, nets and
 //! copper come across.
 
-use coppercraft_engine::Session;
 use coppercraft_model::pcb::Kind;
 use coppercraft_model::sch;
 use serde_json::{Value, json};
@@ -35,7 +34,7 @@ fn count(p: &coppercraft_model::Project, f: fn(&Kind) -> bool) -> usize {
 fn usb_led_board_goes_to_altium_and_back() {
     let script: Value = serde_json::from_str(include_str!("../../../examples/usb_led_board.json")).unwrap();
     let steps: Vec<Value> = script.as_array().unwrap().iter().filter(|s| !matches!(s["command"].as_str(), Some("project.save" | "project.add_template" | "outjob.run"))).cloned().collect();
-    let mut s = Session::default();
+    let mut s = coppercraft_engine::session();
     s.run_script(&Value::Array(steps)).unwrap();
     s.run("pcb.class.set", json!({"board": 0, "name": "Power", "nets": ["GND", "VBUS"]})).unwrap();
     // A differential pair on two of the board's nets.
@@ -88,7 +87,7 @@ fn usb_led_board_goes_to_altium_and_back() {
     assert_eq!(files.len(), 3, "{files:?}");
     let prj = files.iter().find(|f| f.ends_with(".PrjPcb")).unwrap();
 
-    let mut back = Session::default();
+    let mut back = coppercraft_engine::session();
     back.run("project.import_altium", json!({"path": dir.join(prj)})).unwrap();
     let (a, b) = (&s.project, &back.project);
     assert_eq!(b.sheets.len(), 1);

@@ -141,12 +141,11 @@ pub(super) fn png_size(b: &[u8]) -> Option<(u32, u32)> {
 
 #[cfg(test)]
 mod tests {
-    use crate::Session;
     use serde_json::json;
 
     #[test]
     fn sizes_templates_and_fields() {
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
         s.run("sch.sheet.add", json!({"name": "Power", "size": "B", "orientation": "portrait"})).unwrap();
         let sh = &s.project.sheets;
@@ -176,7 +175,7 @@ mod tests {
 
     #[test]
     fn erc_warns_off_the_sheet_and_under_the_title_block() {
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
         s.run("sch.place.net_label", json!({"sheet": 0, "at": ["3000mil", "3000mil"], "text": "OK"})).unwrap();
         s.run("sch.place.net_label", json!({"sheet": 0, "at": ["-200mil", "3000mil"], "text": "OFF"})).unwrap();
@@ -204,7 +203,7 @@ mod tests {
             let steps: Vec<serde_json::Value> = script.as_array().unwrap().iter()
                 .take_while(|c| c["command"].as_str().is_some_and(|id| !id.starts_with("pcb.") && id != "project.save" && id != "outjob.run"))
                 .cloned().collect();
-            let mut s = Session::default();
+            let mut s = crate::session();
             s.run_script(&serde_json::Value::Array(steps)).unwrap();
             let off: Vec<String> = super::super::check::erc(&s.project).iter()
                 .filter(|e| e.kind == "outside_sheet" || e.kind == "under_title_block").map(|e| e.message.clone()).collect();

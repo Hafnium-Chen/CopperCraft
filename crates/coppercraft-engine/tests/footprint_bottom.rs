@@ -7,7 +7,7 @@ use serde_json::json;
 
 #[test]
 fn a_library_footprints_bottom_lands_on_the_boards_bottom() {
-    let mut s = Session::default();
+    let mut s = coppercraft_engine::session();
     let mut part = s.library.get("RES-0603").unwrap().clone();
     part.id = "TWO-SIDED".into();
     part.footprint.name = "TWO-SIDED".into();

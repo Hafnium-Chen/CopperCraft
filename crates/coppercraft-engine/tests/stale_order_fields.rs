@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 
 /// R1, a 10k 0603 with its own MPN and LCSC number, on a sheet and a board.
 fn placed() -> Session {
-    let mut s = Session::default();
+    let mut s = coppercraft_engine::session();
     s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
     s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["1000mil", "1000mil"], "designator": "R1", "value": "10k", "mpn": "RC0603FR-0710KL"})).unwrap();
     s.run("sch.set_param", json!({"designator": "R1", "name": "LCSC", "value": "C98220"})).unwrap();
@@ -98,7 +98,7 @@ fn a_field_changed_on_the_schematic_fails_the_check_until_the_pcb_is_updated() {
 
 #[test]
 fn every_copy_on_a_panel_is_compared_with_its_part() {
-    let mut s = Session::default();
+    let mut s = coppercraft_engine::session();
     s.run_script(&serde_json::from_str(include_str!("../../../examples/led-board/design.json")).unwrap()).unwrap();
     let panel = s.run("pcb.panel.new", json!({"board": 0, "rows": 1, "cols": 2})).unwrap()["board"].as_u64().unwrap();
     assert_eq!(out_of_step(&mut s, panel), Vec::<String>::new());
@@ -113,11 +113,11 @@ fn every_copy_on_a_panel_is_compared_with_its_part() {
 #[test]
 fn an_imported_altium_project_is_in_step() {
     let dir = std::env::temp_dir().join(format!("coppercraft-r143-{}", std::process::id()));
-    let mut from = Session::default();
+    let mut from = coppercraft_engine::session();
     from.run_script(&serde_json::from_str(include_str!("../../../examples/led-board/design.json")).unwrap()).unwrap();
     from.run("export.altium", json!({"dir": dir})).unwrap();
     let prj = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.path()).find(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("prjpcb"))).unwrap();
-    let mut s = Session::default();
+    let mut s = coppercraft_engine::session();
     s.run("project.import_altium", json!({"path": prj})).unwrap();
     assert_eq!(out_of_step(&mut s, 0), Vec::<String>::new());
     set(&mut s, "R1", "Value", "12k");

@@ -1,6 +1,8 @@
 //! Choosing an existing footprint for a part open in the editor, or for a placed component.
 //! The footprint is always copied from a library part or a `.kicad_mod` file, never drawn here.
 
+pub(crate) use coppercraft_engine_core::footprints::chosen_id;
+use coppercraft_engine_core::footprints::{CHOICE, CHOICE_NAME};
 use crate::{Command, Error, Result, Session, params};
 use coppercraft_model::{Param, pcb, sch};
 use coppercraft_parts::{Part, Trust};
@@ -12,10 +14,6 @@ pub fn all() -> Vec<&'static Command> {
     vec![&PART_FOOTPRINT_USE]
 }
 
-/// The hidden component parameter naming the library part whose footprint was chosen for it.
-const CHOICE: &str = "_Footprint";
-/// The footprint name the choice gave, so it lapses when the sheet names another one.
-const CHOICE_NAME: &str = "_FootprintName";
 
 /// Pin numbers with no pad of that name, and pad names with no pin. Unnamed pads are
 /// mechanical and need none.
@@ -63,14 +61,6 @@ pub(super) fn pins_off_board(s: &Session, board: usize, c: &sch::Component, part
         "choose a footprint with the same numbers (sch.tools.footprint_manager), or correct the pin numbers in the library part (part.open)".into()
     };
     Some(format!("{d} has pins with no pad on the board, so they are not connected there: {}; {fix}", off.join(", ")))
-}
-
-/// The id of the library part a placed component's footprint was chosen from, while the choice
-/// still stands: naming another footprint on the sheet, or back-annotating one, replaces it.
-pub(crate) fn chosen_id(c: &sch::Component) -> Option<&str> {
-    let name = coppercraft_model::param(&c.params, CHOICE_NAME)?;
-    c.footprints.first().filter(|f| *f == name)?;
-    coppercraft_model::param(&c.params, CHOICE)
 }
 
 /// The part whose footprint was chosen, or a stand-in for a footprint no part names; None when there is no choice or the part is missing.
@@ -231,7 +221,7 @@ mod tests {
     /// A design saved before the starter USB-C part was numbered by contact (#501): the sheet has
     /// the old symbol, with signal names for pin numbers.
     fn old_usb_c() -> Session {
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("sch.sheet.add", json!({"name": "S"})).unwrap();
         s.run("sch.place.part", json!({"sheet": 0, "part": "USB-C-16P", "at": ["2000mil", "3000mil"], "designator": "J1"})).unwrap();
         s.run("pcb.board.add", json!({"name": "B"})).unwrap();

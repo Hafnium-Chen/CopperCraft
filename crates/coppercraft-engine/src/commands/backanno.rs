@@ -350,7 +350,7 @@ mod tests {
     use serde_json::json;
 
     fn session() -> Session {
-        let mut s = Session::new(Project::new("t"));
+        let mut s = crate::session_with(Project::new("t"));
         s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
         for (d, x) in [("R1", 1000), ("R2", 2000)] {
             s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": [format!("{x}mil"), "1000mil"], "designator": d})).unwrap();

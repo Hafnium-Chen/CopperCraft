@@ -62,7 +62,7 @@ fn id_of(s: &Session, sheet: usize, des: &str) -> u64 {
 
 /// R1 and R2 on a board at 10 and 20 mm, with Lite leaving off R1.
 fn flat() -> Session {
-    let mut s = Session::default();
+    let mut s = coppercraft_engine::session();
     run(&mut s, "sch.sheet.add", json!({"name": "Main"}));
     place(&mut s, 0, "R1", 2000);
     place(&mut s, 0, "R2", 3000);
@@ -81,7 +81,7 @@ fn add_channel(s: &mut Session, y: &str) -> u64 {
 /// Sheet Channel with R1 and R2 used three times, R1 of channel n at 10n mm, R2 at 100 + 10n,
 /// and Lite leaving off R1.2. Returns the sheet symbols' ids.
 fn three() -> (Session, Vec<u64>) {
-    let mut s = Session::default();
+    let mut s = coppercraft_engine::session();
     run(&mut s, "sch.sheet.add", json!({"name": "Main"}));
     run(&mut s, "sch.sheet.add", json!({"name": "Channel"}));
     place(&mut s, 1, "R1", 2000);
@@ -290,7 +290,7 @@ fn save(s: &mut Session, dir: &std::path::Path) -> std::collections::BTreeMap<St
 }
 
 fn open(dir: &std::path::Path) -> (Session, Value) {
-    let mut s = Session::default();
+    let mut s = coppercraft_engine::session();
     let r = run(&mut s, "project.open", json!({"path": dir.join("a.ccprj")}));
     (s, r)
 }

@@ -12,7 +12,7 @@ fn run(s: &mut Session, id: &str, v: Value) -> Value {
 /// R1 is a NARROW on the sheet and the board. WIDE, added later, has a footprint with NARROW's
 /// name and a wider pad 1.
 fn design() -> Session {
-    let mut s = Session::default();
+    let mut s = coppercraft_engine::session();
     let base = s.library.get("RES-0603").unwrap().clone();
     for (id, more) in [("NARROW", 0), ("WIDE", 400_000)] {
         let mut p = base.clone();

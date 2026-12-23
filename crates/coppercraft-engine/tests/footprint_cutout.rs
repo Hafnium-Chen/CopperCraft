@@ -7,7 +7,7 @@ use serde_json::json;
 
 #[test]
 fn copper_near_a_footprints_cutout_is_an_edge_violation() {
-    let mut s = Session::default();
+    let mut s = coppercraft_engine::session();
     s.run("pcb.board.add", json!({"name": "T"})).unwrap();
     s.run("pcb.outline.rect", json!({"board": 0, "a": [0, 0], "b": ["30mm", "20mm"]})).unwrap();
     s.run("pcb.place.footprint", json!({"part": "RES-0603", "at": ["5mm", "10mm"], "designator": "U1"})).unwrap();

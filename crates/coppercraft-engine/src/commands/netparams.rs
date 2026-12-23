@@ -247,7 +247,7 @@ mod tests {
     }
 
     fn session() -> (Session, u64, u64) {
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("project.new", json!({"name": "T"})).unwrap();
         s.run("sch.sheet.add", json!({"name": "Top"})).unwrap();
         for (x, d) in [("1300mil", "R1"), ("2000mil", "R2")] {

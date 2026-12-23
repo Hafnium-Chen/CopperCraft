@@ -67,7 +67,7 @@ fn templates_after_save(text: &str) -> Vec<Value> {
 
 /// Run a script into a fresh session with no undo history and nothing unsaved.
 pub(super) fn session_from(script: &Value) -> Result<Session, String> {
-    let mut s = Session::default();
+    let mut s = coppercraft_engine::session();
     s.run_script(script).map_err(|e| e.to_string())?;
     s.reset_history();
     s.dirty = false;

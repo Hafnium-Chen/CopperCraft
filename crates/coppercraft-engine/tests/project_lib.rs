@@ -12,7 +12,7 @@ fn folder(name: &str) -> PathBuf {
 }
 
 fn design() -> Session {
-    let mut s = Session::default();
+    let mut s = coppercraft_engine::session();
     s.run("sch.sheet.add", json!({"name": "Top"})).unwrap();
     s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["10mm", "10mm"]})).unwrap();
     s
@@ -37,7 +37,7 @@ fn a_library_that_does_not_load_is_never_overwritten() {
     design().run("project.save", json!({"path": path})).unwrap();
     let lib = dir.join("foo.cclib");
     std::fs::write(&lib, format!("<<<<<<< HEAD\n{}", std::fs::read_to_string(&lib).unwrap())).unwrap();
-    let mut s = Session::default();
+    let mut s = coppercraft_engine::session();
     let r = s.run("project.open", json!({"path": path})).unwrap();
     assert!(r["warnings"][0].as_str().unwrap().contains("foo.cclib"), "{r}");
     s.run("sch.sheet.add", json!({"name": "More"})).unwrap();
@@ -81,7 +81,7 @@ fn a_first_save_beside_another_library_keeps_its_parts() {
     assert_eq!(files(&dir2), [("foo.cclib".to_string(), other.into_bytes())]);
 
     // A part this session had and dropped stays dropped.
-    let mut s = Session::default();
+    let mut s = coppercraft_engine::session();
     s.run("project.open", json!({"path": path})).unwrap();
     s.library.parts.retain(|p| p.id != "THEIRS");
     s.project_parts.retain(|p| p != "THEIRS");
@@ -99,7 +99,7 @@ fn a_footprint_edit_of_a_built_in_saves_and_stays_in_the_library() {
         let mut s = design();
         s.run("project.save", json!({"path": path})).unwrap();
         if reopen {
-            s = Session::default();
+            s = coppercraft_engine::session();
             s.run("project.open", json!({"path": path})).unwrap();
         }
         s.run("part.open", json!({"part": "RES-0603"})).unwrap();

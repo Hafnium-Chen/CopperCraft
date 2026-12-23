@@ -18,7 +18,7 @@ fn param(s: &Session, des: &str, name: &str) -> Option<String> {
 
 #[test]
 fn place_part_takes_mpn_manufacturer_and_params_over_the_library() {
-    let mut s = Session::default();
+    let mut s = coppercraft_engine::session();
     s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
     s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["1000mil", "1000mil"], "designator": "R1", "value": "12k 1%", "mpn": "RC0603FR-0712KL", "manufacturer": "Yageo", "params": [{"name": "Tolerance", "value": "1%"}]})).unwrap();
     assert_eq!(param(&s, "R1", "MPN").as_deref(), Some("RC0603FR-0712KL"));
@@ -31,7 +31,7 @@ fn place_part_takes_mpn_manufacturer_and_params_over_the_library() {
 
 #[test]
 fn set_param_finds_the_component_by_designator() {
-    let mut s = Session::default();
+    let mut s = coppercraft_engine::session();
     s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
     s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["1000mil", "1000mil"], "designator": "R1"})).unwrap();
     s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["2000mil", "1000mil"], "designator": "R2"})).unwrap();
@@ -49,7 +49,7 @@ fn set_param_finds_the_component_by_designator() {
 
 #[test]
 fn net_label_help_and_example_give_the_angle() {
-    let s = Session::default();
+    let s = coppercraft_engine::session();
     let c = s.command("sch.place.net_label").unwrap();
     assert!(c.help.contains("`angle`") && c.help.contains("180"), "{}", c.help);
     assert!((c.example)().get("angle").is_some());

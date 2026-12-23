@@ -12,7 +12,7 @@ fn temp(name: &str) -> std::path::PathBuf {
 
 fn led() -> Session {
     let script: Value = serde_json::from_str(include_str!("../../../examples/led-board/design.json")).unwrap();
-    let mut s = Session::default();
+    let mut s = coppercraft_engine::session();
     s.run_script(&script).unwrap();
     s
 }
@@ -50,7 +50,7 @@ fn save_as_copies_the_folder_but_not_its_history_or_outputs() {
 
 #[test]
 fn history_lists_changes_and_undo_takes_steps() {
-    let mut s = Session::default();
+    let mut s = coppercraft_engine::session();
     s.run("project.new", json!({"name": "H"})).unwrap();
     s.run("pcb.board.add", json!({"name": "PCB1"})).unwrap();
     for x in 0..3 {
@@ -76,7 +76,7 @@ fn history_lists_changes_and_undo_takes_steps() {
 #[test]
 fn untitled_project_is_named_by_its_first_save() {
     let dir = temp("untitled");
-    let mut s = Session::default();
+    let mut s = coppercraft_engine::session();
     assert_eq!(s.project.name, "Untitled");
     s.run("project.save", json!({"path": dir.join("a").join("rt.ccprj")})).unwrap();
     assert_eq!(s.project.name, "rt");
@@ -84,12 +84,12 @@ fn untitled_project_is_named_by_its_first_save() {
     s.run("project.save_as", json!({"path": dir.join("b").join("other.ccprj")})).unwrap();
     assert_eq!(s.project.name, "rt");
 
-    let mut s = Session::default();
+    let mut s = coppercraft_engine::session();
     let r = s.run("project.save", json!({"path": dir.join("Blinky")})).unwrap();
     assert_eq!(s.project.name, "Blinky");
     assert!(r["path"].as_str().unwrap().ends_with("Blinky.ccprj"), "{r}");
 
-    let mut s = Session::default();
+    let mut s = coppercraft_engine::session();
     s.run("project.save_as", json!({"path": dir.join("c").join("fresh.ccprj")})).unwrap();
     assert_eq!(s.project.name, "fresh");
     std::fs::remove_dir_all(&dir).ok();

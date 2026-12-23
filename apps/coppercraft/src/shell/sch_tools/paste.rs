@@ -83,13 +83,13 @@ impl Shell {
 mod tests {
     use super::*;
     use crate::shell::tools::Click;
-    use coppercraft_engine::{Sel, Session};
+    use coppercraft_engine::Sel;
     use coppercraft_model::geom::mil;
     use serde_json::json;
 
     /// A part, a wire from its pin and a net label on sheet 0 of two, all selected.
     fn shell() -> Shell {
-        let mut s = Session::default();
+        let mut s = coppercraft_engine::session();
         for name in ["Main", "Other"] {
             s.run("sch.sheet.add", json!({"name": name})).unwrap();
         }

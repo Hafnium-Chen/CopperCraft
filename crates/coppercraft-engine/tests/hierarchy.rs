@@ -14,7 +14,7 @@ fn net_of(s: &mut Session, pin: &str) -> Vec<String> {
 
 /// Main holds R2, the Child sheet holds R1 wired to a port SIG.
 fn two_sheets() -> Session {
-    let mut s = Session::default();
+    let mut s = coppercraft_engine::session();
     s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
     s.run("sch.sheet.add", json!({"name": "Child"})).unwrap();
     s.run("sch.place.part", json!({"sheet": 1, "part": "RES-0603", "at": ["2000mil", "2000mil"], "designator": "R1"})).unwrap();
@@ -62,7 +62,7 @@ fn synchronize_adds_missing_entries_and_ports() {
 
 #[test]
 fn synchronize_updates_every_symbol_for_a_shared_child_in_one_run() {
-    let mut s = Session::default();
+    let mut s = coppercraft_engine::session();
     for name in ["Main", "Child"] {
         s.run("sch.sheet.add", json!({"name": name})).unwrap();
     }
@@ -88,7 +88,7 @@ fn synchronize_updates_every_symbol_for_a_shared_child_in_one_run() {
 
 #[test]
 fn break_wire_cuts_a_net_in_two() {
-    let mut s = Session::default();
+    let mut s = coppercraft_engine::session();
     s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
     s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["1000mil", "2000mil"], "designator": "R1"})).unwrap();
     s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["3000mil", "2000mil"], "designator": "R2"})).unwrap();
@@ -107,7 +107,7 @@ fn break_wire_cuts_a_net_in_two() {
 
 #[test]
 fn bring_to_front_and_send_to_back_reorder_the_sheet() {
-    let mut s = Session::default();
+    let mut s = coppercraft_engine::session();
     s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
     let a = s.run("sch.place.text", json!({"sheet": 0, "at": ["1000mil", "1000mil"], "text": "A"})).unwrap()["id"].as_u64().unwrap();
     let b = s.run("sch.place.text", json!({"sheet": 0, "at": ["1000mil", "1200mil"], "text": "B"})).unwrap()["id"].as_u64().unwrap();

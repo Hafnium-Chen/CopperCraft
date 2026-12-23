@@ -540,7 +540,7 @@ mod tests {
     use serde_json::json;
 
     fn board() -> Session {
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("pcb.board.add", json!({"name": "B"})).unwrap();
         s.run("pcb.outline.rect", json!({"a": [0, 0], "b": ["40mm", "30mm"]})).unwrap();
         s
@@ -719,11 +719,11 @@ mod tests {
 
     #[test]
     fn commands_read_a_turned_fill_as_turned() {
-        use crate::{Sel, Session};
+        use crate::Sel;
         use coppercraft_model::geom::{Rect, mm};
         use coppercraft_model::pcb;
         use serde_json::json;
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("pcb.board.add", json!({"name": "B"})).unwrap();
         let id = s.run("pcb.place.fill", json!({"board": 0, "a": ["3mm", "2.9mm"], "b": ["7mm", "3.1mm"]})).unwrap()["id"].as_u64().unwrap();
         for i in s.project.boards[0].items.iter_mut() {

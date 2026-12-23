@@ -20,25 +20,8 @@ pub fn all() -> Vec<&'static Command> {
     vec![&FOOTPRINT_LIST, &FOOTPRINT_NEW, &FOOTPRINT_OPEN, &FOOTPRINT_SAVE, &FOOTPRINT_RENAME, &FOOTPRINT_DELETE, &PART_FOOTPRINT_COPY]
 }
 
-const PREFIX: &str = "footprint:";
-
-/// The id an open footprint, or one chosen for a placed component, goes by.
-pub fn id_of(name: &str) -> String {
-    format!("{PREFIX}{name}")
-}
-
-/// Is `id` a footprint on its own, not a part?
-pub fn is_footprint(id: &str) -> bool {
-    bare(id).len() != id.len()
-}
-
-/// A footprint's name, given that or its id.
-fn bare(id: &str) -> &str {
-    match id.get(..PREFIX.len()) {
-        Some(p) if p.eq_ignore_ascii_case(PREFIX) => &id[PREFIX.len()..],
-        _ => id,
-    }
-}
+pub use coppercraft_engine_core::footprints::{Alone, id_of, is_footprint};
+use coppercraft_engine_core::footprints::{bare, same_file, stand_in};
 
 /// Refuse a command about pins, symbols or part fields on a footprint open on its own.
 pub(super) fn needs_part(id: &str) -> Result<()> {
@@ -46,64 +29,6 @@ pub(super) fn needs_part(id: &str) -> Result<()> {
         return Err(Error::Refused(format!("`{id}` is a footprint open on its own, with no symbol, pins or part fields; do this on a part that uses it (footprint.list names them), or rename the footprint with footprint.rename")));
     }
     Ok(())
-}
-
-/// A footprint of a loaded library that no part names, as a stand-in part with no symbol.
-#[derive(Debug, Clone)]
-pub struct Alone {
-    /// "Project", or the library's name in the project.
-    pub library: String,
-    /// None in a project with no folder yet.
-    pub file: Option<PathBuf>,
-    pub part: Part,
-}
-
-impl Alone {
-    pub(crate) fn new(library: &str, file: Option<PathBuf>, footprint: pcb::Footprint) -> Alone {
-        Alone { library: library.into(), file, part: stand_in(footprint) }
-    }
-}
-
-fn stand_in(footprint: pcb::Footprint) -> Part {
-    Part { id: id_of(&footprint.name), footprint, ..Default::default() }
-}
-
-fn same_file(a: &Path, b: &Path) -> bool {
-    let real = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
-    real(a) == real(b)
-}
-
-impl Session {
-    /// The library part with this id, or for `footprint:NAME` a part holding that footprint: a
-    /// stand-in, or once parts link to it one of them. The project's own library comes first.
-    pub fn footprint_source(&self, id: &str) -> Option<&Part> {
-        self.library.get(id).or_else(|| {
-            let name = is_footprint(id).then(|| bare(id))?;
-            let named = |p: &&Part| p.footprint.name.eq_ignore_ascii_case(name);
-            let alone = |own: bool| self.footprints.iter().filter(move |f| (f.library == "Project") == own).map(|f| &f.part).find(named);
-            alone(true).or_else(|| self.library.parts.iter().rev().filter(|p| self.project_parts.contains(&p.id)).find(named)).or_else(|| alone(false)).or_else(|| self.library.parts.iter().rev().find(named))
-        })
-    }
-
-    /// Read again which footprints of the project's own library no part names, if `path` is that library.
-    pub(crate) fn set_project_footprints(&mut self, path: &Path) {
-        if self.project_lib_path().is_none_or(|own| !same_file(&own, path)) { return }
-        self.footprints.retain(|f| f.library != "Project");
-        self.footprints.extend(cclib::read(path).unwrap_or_default().footprints.into_iter().map(|f| Alone::new("Project", Some(path.to_path_buf()), f)));
-    }
-
-    /// The footprints placed components were given on their own, not from a part.
-    pub(crate) fn chosen_footprints(&self) -> Vec<pcb::Footprint> {
-        let mut out: Vec<pcb::Footprint> = vec![];
-        for (_, c) in self.project.sch_components() {
-            if let Some(p) = choosefp::chosen_id(c).filter(|id| is_footprint(id)).and_then(|id| self.footprint_source(id))
-                && !out.iter().any(|f| f.name.eq_ignore_ascii_case(&p.footprint.name))
-            {
-                out.push(p.footprint.clone());
-            }
-        }
-        out
-    }
 }
 
 /// One footprint of a loaded library, and the parts that link to it.

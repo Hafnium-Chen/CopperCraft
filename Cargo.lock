@@ -894,6 +894,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "coppercraft-commands-reports"
+version = "0.1.0"
+dependencies = [
+ "coppercraft-connect",
+ "coppercraft-drc",
+ "coppercraft-engine",
+ "coppercraft-engine-core",
+ "coppercraft-model",
+ "coppercraft-outjob",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "coppercraft-connect"
 version = "0.1.0"
 dependencies = [
@@ -922,8 +936,10 @@ dependencies = [
  "coppercraft-3d",
  "coppercraft-altium",
  "coppercraft-altium-import",
+ "coppercraft-commands-reports",
  "coppercraft-connect",
  "coppercraft-drc",
+ "coppercraft-engine-core",
  "coppercraft-gerber",
  "coppercraft-kicad",
  "coppercraft-model",
@@ -941,6 +957,18 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "zip",
+]
+
+[[package]]
+name = "coppercraft-engine-core"
+version = "0.1.0"
+dependencies = [
+ "coppercraft-connect",
+ "coppercraft-model",
+ "coppercraft-parts",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

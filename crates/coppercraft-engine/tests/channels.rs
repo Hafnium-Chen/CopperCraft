@@ -22,7 +22,7 @@ fn power(s: &mut Session, sheet: usize, x: i64, y: i64) {
 
 /// Sheet 1, Channel: port SIG - R1 - net MID - R2 - GND. Sheet 0, Main, is empty.
 fn channel() -> Session {
-    let mut s = Session::default();
+    let mut s = coppercraft_engine::session();
     s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
     s.run("sch.sheet.add", json!({"name": "Channel"})).unwrap();
     res(&mut s, 1, "R1", 2000, 2000);
@@ -322,7 +322,7 @@ fn lists_and_netlists_have_every_channel() {
 
 #[test]
 fn a_repeat_entry_is_its_port_when_sheets_are_synchronized() {
-    let mut s = Session::default();
+    let mut s = coppercraft_engine::session();
     s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
     let id = s.run("sch.place.sheet_symbol", json!({"sheet": 0, "at": ["4000mil", "5000mil"], "name": "Repeat(Channel, 1, 2)", "file": "", "entries": [{"name": "Repeat(SIG)", "side": "left", "offset": "200mil", "io": "input"}]})).unwrap()["id"].clone();
     s.run("sch.design.create_sheet_from_symbol", json!({"sheet": 0, "id": id})).unwrap();
@@ -513,7 +513,7 @@ fn copper_nets(s: &Session, ids: &[u64]) -> Vec<String> {
 /// R1 to R4 in a row on one sheet: R1.2 to R2.1 on net A, R3.2 to R4.1 on net B. Returns the
 /// wires and labels of A, then B.
 fn two_nets() -> (Session, [Vec<u64>; 2]) {
-    let mut s = Session::default();
+    let mut s = coppercraft_engine::session();
     s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
     let mut row = |a: &str, b: &str, y: i64, net: &str| {
         res(&mut s, 0, a, 2000, y);

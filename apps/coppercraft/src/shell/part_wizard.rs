@@ -696,7 +696,7 @@ mod tests {
         let p = w.params();
         assert_eq!(p["footprint"]["ipc"], "qfn");
         assert_eq!(p["footprint"]["dims"]["lead_w"], json!([0.18, 0.3]));
-        let (part, _) = coppercraft_engine::commands::library::build_part(&coppercraft_engine::Session::default(), &p).unwrap();
+        let (part, _) = coppercraft_engine::commands::library::build_part(&coppercraft_engine::session(), &p).unwrap();
         assert_eq!(part.footprint.items.iter().filter(|i| matches!(i.kind, pcb::Kind::Pad(_))).count(), 37);
         assert_eq!(part.param("LCSC"), Some("C220679"));
         // The form reads its own params back.

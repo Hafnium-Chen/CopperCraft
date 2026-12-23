@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 fn led() -> Session {
     let script: Value = serde_json::from_str(include_str!("../../../examples/led-board/design.json")).unwrap();
-    let mut s = Session::default();
+    let mut s = coppercraft_engine::session();
     s.run_script(&script).unwrap();
     s
 }
@@ -49,7 +49,7 @@ fn led_board_round_trips_through_text_files() {
     assert_eq!(coppercraft_model::file::open(&header).unwrap(), s.project);
 
     let first = read_all(&dir);
-    let mut again = Session::default();
+    let mut again = coppercraft_engine::session();
     again.run("project.open", json!({"path": header})).unwrap();
     again.run("project.save", json!({})).unwrap();
     assert_eq!(read_all(&dir), first, "a second save is byte-identical");

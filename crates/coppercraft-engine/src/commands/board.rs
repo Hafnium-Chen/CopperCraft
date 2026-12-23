@@ -403,7 +403,7 @@ mod tests {
     use serde_json::json;
 
     fn board() -> Session {
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("pcb.board.add", json!({"name": "B"})).unwrap();
         s
     }
@@ -411,7 +411,7 @@ mod tests {
     #[test]
     fn a_bottom_designator_moved_reads_the_way_asked() {
         for part in [0.0, 45.0, 90.0] {
-            let mut s = crate::Session::default();
+            let mut s = crate::session();
             s.run("pcb.board.add", serde_json::json!({"name": "Main"})).unwrap();
             s.run("pcb.place.footprint", serde_json::json!({"board": 0, "part": "RES-0603", "at": ["10mm", "10mm"], "designator": "R1", "bottom": true, "rotation": part})).unwrap();
             for command in ["pcb.text.move", "edit.align.position_component_text"] {

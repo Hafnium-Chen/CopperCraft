@@ -493,7 +493,7 @@ mod tests {
 
     #[test]
     fn stackup_sets_thickness_copper_finish_and_colours() {
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("pcb.board.add", json!({"name": "B"})).unwrap();
         let r = s.run("pcb.stackup", json!({"board": 0})).unwrap();
         assert_eq!((r["thickness_mm"].as_f64(), r["outer_copper"].as_str(), r["finish"].as_str()), (Some(1.6), Some("1oz"), Some("HASL lead-free")));
@@ -509,7 +509,7 @@ mod tests {
 
     #[test]
     fn stackup_layers_make_a_four_layer_board_and_move_the_bottom_copper() {
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("pcb.board.add", json!({"name": "B"})).unwrap();
         s.run("pcb.place.line", json!({"board": 0, "layer": 1, "width": "0.2mm", "points": [["1mm", "1mm"], ["5mm", "1mm"]]})).unwrap();
         let r = s.run("pcb.stackup", json!({"board": 0, "layers": ["Top Layer", {"name": "GND", "kind": "plane"}, {"name": "PWR", "kind": "plane"}, "Bottom Layer"]})).unwrap();
@@ -532,7 +532,7 @@ mod tests {
     #[test]
     fn impedance_layer_overrides_follow_the_stack() {
         use coppercraft_model::pcb::Layer::Copper;
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("pcb.board.add", json!({"name": "B"})).unwrap();
         s.run("pcb.stackup", json!({"board": 0, "layers": 4})).unwrap();
         s.run("pcb.impedance.profile", json!({"board": 0, "name": "50R", "target": 50, "layer": "bottom", "top_ref": "Mid-Layer 1"})).unwrap();
@@ -553,7 +553,7 @@ mod tests {
 
     /// A board with a GND pour on `layer`, shelved.
     fn shelved_pour(layers: usize, layer: u8) -> Session {
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("pcb.board.add", json!({"name": "B"})).unwrap();
         s.run("pcb.outline.rect", json!({"board": 0, "a": [0, 0], "b": ["20mm", "20mm"]})).unwrap();
         s.run("pcb.stackup", json!({"board": 0, "layers": layers})).unwrap();
@@ -585,7 +585,7 @@ mod tests {
 
     #[test]
     fn a_default_four_layer_stack_is_thin_prepreg_outside_a_core() {
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("pcb.board.add", json!({"name": "B"})).unwrap();
         let r = s.run("pcb.stackup", json!({"board": 0, "layers": 4})).unwrap();
         assert_eq!(r["thickness_mm"].as_f64(), Some(1.6), "{r}");
@@ -603,7 +603,7 @@ mod tests {
 
     #[test]
     fn presets_put_the_fabs_published_stackup_on_the_board() {
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("pcb.board.add", json!({"name": "B"})).unwrap();
         s.run("pcb.place.line", json!({"board": 0, "layer": 1, "width": "0.2mm", "points": [["1mm", "1mm"], ["5mm", "1mm"]]})).unwrap();
         let list = s.run("pcb.stackup.presets", json!({})).unwrap();

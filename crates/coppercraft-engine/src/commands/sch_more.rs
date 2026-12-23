@@ -134,7 +134,7 @@ mod tests {
     use serde_json::json;
 
     fn session() -> Session {
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("project.new", json!({"name": "T"})).unwrap();
         s.run("sch.sheet.add", json!({"name": "Top"})).unwrap();
         s

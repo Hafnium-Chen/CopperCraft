@@ -12,7 +12,7 @@ fn p(x: f64, y: f64) -> Point {
 
 /// A 30 x 20 mm board with a GND plane poured on the bottom and U1, a two-pad SIG part, on top.
 fn session() -> Session {
-    let mut s = Session::default();
+    let mut s = coppercraft_engine::session();
     s.run("pcb.board.add", json!({"name": "T"})).unwrap();
     let b = &mut s.project.boards[0];
     let c = [p(0.0, 0.0), p(30.0, 0.0), p(30.0, 20.0), p(0.0, 20.0)];

@@ -16,7 +16,7 @@ fn placed(name: &str) -> (Session, std::path::PathBuf, Value) {
     let dir = std::env::temp_dir().join(format!("coppercraft-nofp-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    let mut s = Session::default();
+    let mut s = coppercraft_engine::session();
     run(&mut s, "sch.sheet.add", json!({"name": "Main"}));
     run(&mut s, "pcb.board.add", json!({"name": "PCB1"}));
     run(&mut s, "project.save", json!({"path": dir.join("t.ccprj")}));

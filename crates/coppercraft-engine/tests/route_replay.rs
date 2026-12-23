@@ -12,7 +12,6 @@
 //! side on one computer.
 
 use coppercraft_drc::{Kind, check, ratsnest};
-use coppercraft_engine::Session;
 use coppercraft_model::geom::{Point, pt};
 use coppercraft_model::pcb::{self, Board, Layer, NetId};
 use coppercraft_model::Id;
@@ -185,7 +184,7 @@ fn load(name: &str) -> Scene {
 }
 
 fn build(name: &str, sc: &Scene) -> Board {
-    let mut s = Session::default();
+    let mut s = coppercraft_engine::session();
     s.run_script(&Value::Array(sc.board.clone())).unwrap_or_else(|e| panic!("{name}: {e}"));
     let b: Board = (*s.project.boards[0]).clone();
     assert_eq!(breaks(&b), BTreeMap::new(), "the scene {name} breaks rules before anything is routed");
@@ -309,7 +308,7 @@ fn scenes_route_no_worse_than_the_baseline() {
 fn example(name: &str) -> Board {
     let script: Vec<Value> = serde_json::from_slice(&std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../examples/{name}/design.json"))).unwrap()).unwrap();
     let tmp = tempfile::tempdir().unwrap();
-    let mut s = Session::default();
+    let mut s = coppercraft_engine::session();
     for mut c in script {
         match c["command"].as_str().unwrap() {
             "outjob.run" => continue,

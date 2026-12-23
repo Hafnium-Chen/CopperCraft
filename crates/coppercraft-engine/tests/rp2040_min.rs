@@ -3,7 +3,6 @@
 //! clean, no check blocks the release and the fab zip opens. The crystal and its load caps are the
 //! ones Raspberry Pi's "Hardware design with RP2040" uses (ABM8-272-T3 with 15 pF and 1k).
 
-use coppercraft_engine::Session;
 use serde_json::{Value, json};
 
 #[test]
@@ -16,7 +15,7 @@ fn rp2040_min_example_is_clean_and_exports() {
         c["params"]["path"] = json!(dir.join("rp2040-min.ccprj"));
     }
     let at = steps.iter().position(|c| c["command"] == "project.save").unwrap();
-    let mut s = Session::default();
+    let mut s = coppercraft_engine::session();
     s.run_script(&Value::Array(steps[..at].to_vec())).unwrap();
 
     let st = s.run("pcb.stackup", json!({"board": 0})).unwrap();

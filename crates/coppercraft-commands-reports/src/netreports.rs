@@ -2,7 +2,7 @@
 //! List, Routing Status, Measure Selected Objects, Report Single Pin Nets, Report Duplicate Net
 //! Names and Report Project Statistics. None of them changes the design.
 
-use crate::{Command, Error, Result, Sel, Session, params};
+use coppercraft_engine_core::{Command, Error, Result, Sel, Session, params};
 use coppercraft_model::geom::{Point, Rect};
 use coppercraft_model::{pcb, sch};
 use serde::Deserialize;
@@ -201,12 +201,11 @@ cmd!(STATISTICS, "reports.report_project_statistics", "Report Project Statistics
 
 #[cfg(test)]
 mod tests {
-    use crate::Session;
     use serde_json::json;
 
     #[test]
     fn reports_run_on_an_empty_project() {
-        let mut s = Session::default();
+        let mut s = coppercraft_engine::session();
         s.run("project.new", json!({"name": "T"})).unwrap();
         s.run("pcb.board.add", json!({"name": "B"})).unwrap();
         let i = s.run("reports.board_information", json!({})).unwrap();

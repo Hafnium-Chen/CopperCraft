@@ -252,13 +252,12 @@ cmd!(COMPILE_MASK, "sch.place.directives.compile_mask", "Compile Mask", "Draw a 
 
 #[cfg(test)]
 mod frame_tests {
-    use crate::Session;
     use coppercraft_model::sch;
     use serde_json::json;
 
     #[test]
     fn text_frame_style_and_corners_are_properties() {
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("sch.sheet.add", json!({"name": "A"})).unwrap();
         let r = s.run("sch.place.drawing_tools.text_frame", json!({"sheet": 0, "a": ["1000mil", "1000mil"], "b": ["2000mil", "1500mil"], "text": "one two three four five six seven eight nine ten"})).unwrap();
         let id = r["id"].clone();

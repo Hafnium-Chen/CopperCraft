@@ -764,7 +764,7 @@ pub(super) fn project_dir(p: &std::path::Path) -> std::path::PathBuf {
 mod tests {
     #[test]
     fn placing_a_locked_part_is_refused() {
-        let mut s = crate::Session::default();
+        let mut s = crate::session();
         s.run("pcb.board.add", serde_json::json!({"name": "B"})).unwrap();
         s.run("sch.sheet.add", serde_json::json!({"name": "Main"})).unwrap();
         s.run("sch.place.part", serde_json::json!({"sheet": 0, "part": "RES-0603", "at": ["1000mil", "1000mil"], "designator": "R1"})).unwrap();
@@ -788,7 +788,7 @@ mod tests {
     #[test]
     fn usb_c_pins_go_by_contact_number_and_every_vbus_pin_connects() {
         use serde_json::json;
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("sch.sheet.add", json!({"name": "S"})).unwrap();
         s.run("sch.place.part", json!({"sheet": 0, "part": "USB-C-16P", "at": ["3000mil", "3000mil"], "designator": "J1"})).unwrap();
         let e = s.run("sch.connect", json!({"from": "J1.VBUS", "to": ["1000mil", "3000mil"]})).unwrap_err().to_string();
@@ -808,7 +808,7 @@ mod tests {
     #[test]
     fn a_placed_unit_switches_to_the_next_and_swaps_with_its_twin() {
         use serde_json::json;
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("sch.sheet.add", json!({"name": "A"})).unwrap();
         let a = s.run("sch.place.part", json!({"sheet": 0, "part": "OPAMP-DUAL-SOIC8", "at": ["1000mil", "1000mil"], "designator": "U1"})).unwrap();
         assert_eq!(a["unit"], 1);
@@ -840,7 +840,7 @@ mod tests {
     #[test]
     fn requires_annotation_to_swap_ambiguous_unnumbered_twins() {
         use serde_json::json;
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("sch.sheet.add", json!({"name": "A"})).unwrap();
         let place = |s: &mut Session, x| s.run("sch.place.part", json!({"sheet": 0, "part": "OPAMP-DUAL-SOIC8", "at": [x, "1000mil"]})).unwrap();
         let first = place(&mut s, "1000mil");
@@ -856,7 +856,7 @@ mod tests {
     #[test]
     fn outputs_of_an_untitled_project_use_its_file_name() {
         let dir = std::env::temp_dir().join(format!("coppercraft-untitled-{}", std::process::id()));
-        let mut s = Session::default();
+        let mut s = crate::session();
         assert_eq!(s.project.name, "Untitled");
         s.run("pcb.board.add", serde_json::json!({"name": "Main"})).unwrap();
         s.run("pcb.outline.rect", serde_json::json!({"a": [0, 0], "b": ["20mm", "10mm"]})).unwrap();
@@ -873,7 +873,7 @@ mod tests {
     #[test]
     fn outputs_default_to_the_project_outputs_folder() {
         let dir = std::env::temp_dir().join(format!("coppercraft-podefault-{}", std::process::id()));
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("pcb.board.add", serde_json::json!({"name": "Main"})).unwrap();
         s.run("pcb.outline.rect", serde_json::json!({"a": [0, 0], "b": ["20mm", "10mm"]})).unwrap();
         let e = s.run("outjob.run", serde_json::json!({})).unwrap_err().to_string();
@@ -890,7 +890,7 @@ mod tests {
     #[test]
     fn new_parts_pack_beside_the_board_by_sheet() {
         use serde_json::json;
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("sch.sheet.add", json!({"name": "A"})).unwrap();
         s.run("sch.sheet.add", json!({"name": "B"})).unwrap();
         for i in 0..12 {
@@ -928,7 +928,7 @@ mod tests {
     #[test]
     fn led_board_from_scratch() {
         let script: serde_json::Value = serde_json::from_str(include_str!("../../../../examples/led-board/design.json")).unwrap();
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run_script(&script).unwrap();
         let n = coppercraft_connect::netlist(&s.project);
         let names: Vec<&str> = n.nets.iter().map(|n| n.name.as_str()).collect();
@@ -977,7 +977,7 @@ mod cap_tests {
         let n = |k: &str| found.iter().filter(|x| x["kind"] == k).count();
         assert_eq!((n("short"), n("width"), n("silk_to_silk")), (3, 2, 1));
 
-        let mut s = crate::Session::default();
+        let mut s = crate::session();
         s.run("project.new", json!({"name": "t"})).unwrap();
         s.run("pcb.board.add", json!({"name": "B"})).unwrap();
         s.run("pcb.outline.rect", json!({"a": [0, 0], "b": ["20mm", "20mm"]})).unwrap();

@@ -384,7 +384,7 @@ mod tests {
     use serde_json::json;
 
     fn board() -> Session {
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("pcb.board.add", json!({"name": "B"})).unwrap();
         s.run("pcb.outline.rect", json!({"a": [0, 0], "b": ["50mm", "50mm"]})).unwrap();
         for (d, x, y) in [("R5", 30, 40), ("R2", 10, 40), ("R9", 20, 10), ("C3", 40, 10)] {
@@ -430,7 +430,7 @@ mod tests {
 
     #[test]
     fn update_reloads_from_the_chosen_part_then_the_own_one() {
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
         for (d, x) in [("R1", "0mil"), ("R2", "1000mil")] {
             s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": [x, 0], "designator": d})).unwrap();

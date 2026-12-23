@@ -498,7 +498,7 @@ mod tests {
     use serde_json::{Value, json};
 
     fn sheet() -> (Session, Vec<Sel>) {
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("sch.sheet.add", json!({"name": "S"})).unwrap();
         let mut ids = vec![];
         for (x, y) in [(1000, 1000), (1400, 2000), (2200, 1500)] {
@@ -518,7 +518,7 @@ mod tests {
     }
 
     fn board_with(parts: &[(&str, i64, i64)]) -> Session {
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("pcb.board.add", json!({"name": "B"})).unwrap();
         for (d, x, y) in parts {
             s.run("pcb.place.footprint", json!({"part": "RES-0603", "at": [format!("{x}mm"), format!("{y}mm")], "designator": d})).unwrap();
@@ -533,7 +533,7 @@ mod tests {
 
     #[test]
     fn arrange_by_sheet_groups_parts_into_one_room_per_sheet() {
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("sch.sheet.add", json!({"name": "Power"})).unwrap();
         s.run("sch.sheet.add", json!({"name": "Logic"})).unwrap();
         for i in 0..4 {
@@ -623,7 +623,7 @@ mod tests {
 
     #[test]
     fn pasted_parts_lose_their_designator_and_link() {
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("pcb.board.add", json!({"name": "B"})).unwrap();
         let r = s.run("pcb.place.footprint", json!({"part": "RES-0603", "at": [0, 0], "designator": "R7"})).unwrap();
         let sel = Sel::Board { board: 0, id: r["id"].as_u64().unwrap() };
@@ -686,7 +686,7 @@ mod tests {
     fn mirror_reflects_board_angles_and_twice_gives_the_original() {
         use coppercraft_model::geom::{Point, pt};
         for axis in ["x", "y"] {
-            let mut s = Session::default();
+            let mut s = crate::session();
             s.run("pcb.board.add", json!({"name": "B"})).unwrap();
             s.run("pcb.place.arc", json!({"board": 0, "layer": "top", "centre": ["10mm", "10mm"], "radius": "2mm", "start": 20, "end": 110, "width": "0.2mm"})).unwrap();
             let ends = |s: &Session| {
@@ -762,7 +762,7 @@ mod tests {
     #[test]
     fn mirror_reflects_sheet_arcs() {
         use coppercraft_model::sch::Shape;
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("sch.sheet.add", json!({"name": "S"})).unwrap();
         s.run("sch.place.drawing_tools.arc", json!({"sheet": 0, "centre": ["1000mil", "1000mil"], "radius": "100mil", "start": 20, "end": 110})).unwrap();
         let start = |s: &Session| s.project.sheets[0].items.iter().find_map(|i| match &i.kind { sch::Kind::Shape(Shape::Arc { arc, .. }) => Some(arc.start), _ => None }).unwrap();
@@ -775,7 +775,7 @@ mod tests {
 
     #[test]
     fn select_connected_follows_the_net() {
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("pcb.board.add", json!({"name": "B"})).unwrap();
         s.run("pcb.place.line", json!({"board": 0, "layer": 0, "points": [["1mm", "1mm"], ["5mm", "1mm"]], "width": "0.2mm", "net": "GND"})).unwrap();
         s.run("pcb.place.via", json!({"board": 0, "at": ["5mm", "1mm"], "diameter": "0.6mm", "hole": "0.3mm", "net": "GND"})).unwrap();
@@ -793,7 +793,7 @@ mod tests {
     /// Two boards whose net lists are in a different order, with GND copper of every sort on the
     /// first: a track, a via, a pour, a free pad and a part. Returns the clipboard of all of it.
     fn gnd_on_two_boards() -> (Session, Value) {
-        let mut s = Session::new(coppercraft_model::Project::new("t"));
+        let mut s = crate::session_with(coppercraft_model::Project::new("t"));
         for (i, nets) in [["GND", "VBUS"], ["VBUS", "GND"]].iter().enumerate() {
             s.run("pcb.board.add", json!({"name": format!("B{i}")})).unwrap();
             for (k, net) in nets.iter().enumerate() {
