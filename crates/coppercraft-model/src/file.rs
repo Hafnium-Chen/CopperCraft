@@ -775,8 +775,8 @@ fn write_project(project: &Project, path: &Path, keep_names: bool) -> Result<Pat
     let ours = |p: &str| has_ext(Path::new(p), SHEET_EXT) || has_ext(Path::new(p), BOARD_EXT) || (p.starts_with("models/") && has_ext(Path::new(p), "step")) || p == LOGO_FILE || (p.starts_with("images/") && has_ext(Path::new(p), "png"));
     let gone: Vec<String> = prev.files.into_iter().filter(|old| ours(old) && !rendered.files.contains_key(old)).collect();
     if !gone.is_empty() {
-        // An old name can still be a file just written, on a disk that ignores case or accents'
-        // encoding: compare the files themselves, not their names.
+        // An old name can still be a file just written, on a disk that ignores case or how
+        // Unicode spells a letter: compare the files themselves, not their names.
         let written: BTreeSet<PathBuf> = rendered.files.keys().filter_map(|k| dir.join(relative(k).ok()?).canonicalize().ok()).collect();
         for old in gone {
             let path = dir.join(relative(&old)?);
