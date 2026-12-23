@@ -6,6 +6,9 @@ Results are JSON; most also carry a `message` sentence saying what happened ("De
 no problems"), which is what the app's Messages panel shows. Read the other fields for ids and counts.
 A person following along in the desktop app gets the same steps, with menus and keys, from Help > Getting Started.
 
+Short rules for each kind of document are guides of their own: read `schematic`, `board`, `symbol`, `footprint` or `library`
+(`skill_reference {"topic": "symbol"}`) before working on one.
+
 ## Connect
 
 Claude Code: `claude mcp add coppercraft -s project -- <path>/coppercraft-cli mcp --project design.ccprj`
@@ -22,7 +25,8 @@ project or an open part has unsaved changes: save them (`project.save`, `part.sa
 In the app's own Agents panel (View > Panels > Agents) this connection is already made. There the window decides what runs:
 reading and checks run at once, design changes follow the user's setting (ask before each by default), and saving, exporting,
 importing or anything else that touches files always asks. A refusal is the user's answer: say what you wanted to do instead of
-trying another command. All changes for one request undo as one step; `edit.undo` alone takes back your own last change.
+trying another command. Each request names the `editor` in front, and the guide of that name comes with it when the user has changed
+editor. All changes for one request undo as one step; `edit.undo` alone takes back your own last change.
 
 Starting from an Altium design: `project.import_altium {"path": "design.PrjPcb"}` (or one .SchDoc/.PcbDoc) loads it
 as the open project, then `project.save`. From a shell: `coppercraft-cli convert design.PrjPcb out/`. Board parts take their
@@ -771,7 +775,7 @@ A part with several units (library id `OPAMP-DUAL-SOIC8`, a dual op-amp) is plac
 ## Text overlap and placement helpers
 
 - `sch.labels.tidy {sheet?, designators?}` resets designator and value text to the clearest spot (clear of other text, part bodies and wires). New and moved parts tidy their own text automatically. Power-port and net-label text is not moved by it; the ERC warning `overlapping_text` reports every text that sits on another text, a part body, a pin name, a wire, a no-connect mark or a power or sheet port symbol, and a designator touching its own value, with the fix. `overlapping_objects` reports drawn things on top of each other (a wire through a part body, pin or port, two symbols or bodies overlapping, pin names that cross each other or the body outline). Run `sch.erc` (or `design.check`) after drawing and fix every `overlapping_` finding: each has the sheet in `message`, a point `at`, the two `items` and a `fix`. It also turns Autoposition back on for text placed by hand (font and size stay); automatic tidying after a place or move leaves such text where it was put.
-- Draw so a person can read it: parts hang directly off the node they connect to (short stubs), real wires between neighbours and net labels only where a wire would be messy, signal flow left to right with supplies up and grounds down, no four-way junctions, and a one-line `sch.place.text` note beside any block whose job is not obvious. Leave room above and below a part for its designator and value: bring its supply and ground pins out sideways if they would run through them.
+- How to draw a sheet a person can read: the `schematic` guide.
 - A multi-unit part is one BOM line per package (U1A and U1B count once).
 - Schematic drag: `sch.drag {items?, dx, dy}` moves parts, ports and wires with the wires attached to them stretching square (Ctrl+drag in the app); `edit.move` leaves the wires behind. `sch.drag {items?, angle: 90, about: [x, y]}` or `{mirror: "x"|"y", about}` turns or flips them in place with the wires still following (Space, X and Y in the middle of a Ctrl+drag).
 - Wire vertices: `sch.wire.vertex {sheet, id}` lists a wire, bus or harness's vertices; add `index` (or `at`, the nearest) with `to` or `by` to move one, `delete: true` to remove it, or `split: true` with `to` to add one after `index`. Only that vertex moves (in the app: select the wire, then drag a vertex square). `segment: true` with `index` (or `at`) and `by` moves a whole segment square to itself, its neighbours stretching; an end segment gets a new corner so the wire's end stays on its pin (in the app: select the one wire, then drag the segment).

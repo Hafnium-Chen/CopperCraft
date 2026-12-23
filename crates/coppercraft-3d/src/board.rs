@@ -26,7 +26,7 @@ pub enum Material {
     Silk,
 }
 
-/// The board's colours from its fab spec.
+/// The board's colours from its fab spec. Bare copper is gold whatever the finish.
 #[derive(Debug, Clone, Copy)]
 pub struct Look {
     pub core: Rgb,
@@ -53,17 +53,12 @@ impl Look {
             let f = |v: u8| (f64::from(v) + (255.0 - f64::from(v)) * k).round() as u8;
             Rgb(f(c.0), f(c.1), f(c.2))
         };
-        let finish = match fab.finish.to_ascii_lowercase() {
-            f if f.contains("enig") || f.contains("gold") => Rgb(226, 186, 92),
-            f if f.contains("osp") || f.contains("bare") => Rgb(206, 126, 76),
-            _ => Rgb(206, 208, 212),
-        };
         let silk = match fab.silk.to_ascii_lowercase() {
             s if s.contains("black") => Rgb(24, 24, 24),
             s if s.contains("yellow") => Rgb(230, 210, 60),
             _ => Rgb(246, 246, 242),
         };
-        Look { core: Rgb(196, 178, 128), mask, covered: lighter(mask, 0.34), finish, silk }
+        Look { core: Rgb(196, 178, 128), mask, covered: lighter(mask, 0.34), finish: Rgb(226, 186, 92), silk }
     }
 
     pub fn colour(&self, m: Material) -> Rgb {

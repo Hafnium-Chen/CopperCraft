@@ -39,10 +39,10 @@ impl Shell {
                 return true;
             }
             "pcb.tools.polygon_pours.restore_selected" => {
-                // Shelved pours are not drawn, so they cannot be selected: restore them all, or list them.
+                // Shelved pours are not drawn, so they cannot be selected: unshelve them all, or list them.
                 let n = self.session.project.boards.get(board).map_or(0, |b| b.shelved.len());
                 match n {
-                    0 => self.messages.push("Restore Selected: no polygon pours are shelved".into()),
+                    0 => self.messages.push("Unshelve Selected: no polygon pours are shelved".into()),
                     _ => {
                         let ids: Vec<u64> = self.session.project.boards[board].shelved.iter().map(|i| i.id.0).collect();
                         self.engine_start("pcb.tools.polygon_pours.restore_selected", json!({"board": board, "ids": ids}));

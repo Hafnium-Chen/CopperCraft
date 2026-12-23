@@ -48,7 +48,7 @@ impl Ctx<'_> {
                 continue;
             }
             let name = if p.name.is_empty() { item.id.0.to_string() } else { format!("{:?}", p.name) };
-            let message = format!("{}: pour {name} is shelved; restore it (pcb.tools.polygon_pours.restore_selected) or allow shelved polygons in the rule", label(rule, ""));
+            let message = format!("{}: pour {name} is shelved; unshelve it (pcb.tools.polygon_pours.restore_selected) or allow shelved polygons in the rule", label(rule, ""));
             let at = p.outline.first().copied().unwrap_or_default();
             self.out.push(Violation { kind: Kind::UnpouredPolygon, message, at, items: vec![ItemRef::Item(item.id)] });
         }

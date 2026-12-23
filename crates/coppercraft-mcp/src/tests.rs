@@ -133,6 +133,10 @@ fn core_mode_lists_five_tools_and_skills_load() {
     assert_eq!(t.list().len(), CORE_TOOLS.len());
     assert!(text(&t.call("skill_reference", &json!({"topic": "units"}))).as_str().unwrap().contains("nanometres"));
     assert!(text(&t.call("skill_reference", &json!({}))).as_str().unwrap().contains("workflow"));
+    // The rules the Agents panel sends are the ones any other agent reads.
+    for (topic, rule) in [("symbol", "always filled"), ("symbol", "100 mil grid"), ("footprint", "from memory"), ("library", "verified"), ("schematic", "sch.erc"), ("board", "pcb.drc")] {
+        assert!(text(&t.call("skill_reference", &json!({"topic": topic}))).as_str().unwrap().contains(rule), "{topic}: {rule}");
+    }
 }
 
 #[test]

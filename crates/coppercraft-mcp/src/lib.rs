@@ -19,11 +19,25 @@ pub use coppercraft_render as render;
 #[cfg(test)]
 mod tests;
 
-/// The bundled guides, by topic.
-pub const SKILLS: &[(&str, &str)] = &[("workflow", include_str!("../skills/workflow.md")), ("units", include_str!("../skills/units.md"))];
+/// The bundled guides, by topic. The Agents panel sends the one for the editor in front.
+pub const SKILLS: &[(&str, &str)] = &[
+    ("workflow", include_str!("../skills/workflow.md")),
+    ("units", include_str!("../skills/units.md")),
+    ("schematic", include_str!("../skills/schematic.md")),
+    ("board", include_str!("../skills/board.md")),
+    ("symbol", include_str!("../skills/symbol.md")),
+    ("footprint", include_str!("../skills/footprint.md")),
+    ("library", include_str!("../skills/library.md")),
+];
+
+/// The guide on `topic`.
+pub fn guide(topic: &str) -> Option<&'static str> {
+    SKILLS.iter().find(|(name, _)| *name == topic).map(|(_, body)| *body)
+}
 
 const INSTRUCTIONS: &str = "CopperCraft is a PCB design tool (schematic, board, fab output) that agents drive through commands. \
-Start with `skill_reference {\"topic\": \"workflow\"}`: the order of steps and a complete worked board. Lengths are nanometres or \
+Start with `skill_reference {\"topic\": \"workflow\"}`: the order of steps and a complete worked board. \
+Before drawing a schematic, board, symbol, footprint or library part read the short guide of that name. Lengths are nanometres or \
 strings with units (\"0.25mm\", \"10mil\"), points are [x, y] with Y up, pins are \"R1.2\". Every engine command is a tool \
 (`pcb.route` is `pcb_route`); `find_commands {query}` finds commands and their example params and `call_command {id, params}` runs \
 one. `run_script {steps}` runs many in order. Check your work: `pcb_drc` returns violations as JSON, `screenshot {doc: \"board:0\"}` \
@@ -242,8 +256,8 @@ fn skill(a: &Value) -> Value {
             let list: Vec<String> = SKILLS.iter().map(|(t, body)| format!("- {t}: {}", body.lines().next().unwrap_or("").trim_start_matches("# "))).collect();
             text_result(format!("Topics (skill_reference {{\"topic\": name}}):\n{}\n\n{}", list.join("\n"), SKILLS[0].1), false)
         }
-        Some(t) => match SKILLS.iter().find(|(name, _)| *name == t.trim_end_matches(".md")) {
-            Some((_, body)) => text_result(*body, false),
+        Some(t) => match guide(t.trim_end_matches(".md")) {
+            Some(body) => text_result(body, false),
             None => text_result(format!("no topic `{t}`; topics: {}", SKILLS.iter().map(|(n, _)| *n).collect::<Vec<_>>().join(", ")), true),
         },
     }
@@ -264,8 +278,8 @@ impl Tools for CoppercraftTools {
                 object(json!({"steps": {"type": "array", "description": "[{\"command\": \"pcb.route\", \"params\": {...}}, ...]"}}), &["steps"]), Effect::Files),
             tool("screenshot", "Screenshot", "A PNG of a schematic sheet or a board, drawn from the design without a window (Y up; the reply also lists component positions).",
                 object(json!({"doc": string("\"sheet:0\" or \"board:0\""), "layers": {"type": "array", "description": "Board layers to draw, e.g. [\"top\", \"silk\"] or [{\"copper\": 1}]; default all but mask and paste"}, "size": {"type": "integer", "description": "Longest side in pixels (default 1200)"}, "view3d": string("Boards only: draw the board in 3D with component bodies instead of layers. \"iso\", \"top\", \"bottom\", \"front\", \"back\", \"left\", \"right\", \"yaw,pitch\" in degrees, or any of them after \"flip \" to see the underside")}), &["doc"]), Effect::ReadOnly),
-            tool("skill_reference", "Skill Reference", "Guides for designing boards with Coppercraft: `workflow` (the steps and a worked example), `units` (lengths, points, pins). No topic lists them.",
-                object(json!({"topic": string("\"workflow\" or \"units\"")}), &[]), Effect::ReadOnly),
+            tool("skill_reference", "Skill Reference", "Guides for designing boards with Coppercraft: `workflow` (the steps and a worked example), `units` (lengths, points, pins), and the rules for a `schematic`, `board`, `symbol`, `footprint` or `library`. No topic lists them.",
+                object(json!({"topic": string("\"workflow\", \"units\", \"schematic\", \"board\", \"symbol\", \"footprint\" or \"library\"")}), &[]), Effect::ReadOnly),
         ];
         if !self.core_only {
             tools.extend(self.session.commands().iter().map(|c| tool(&tool_name(c.id), c.title, &describe(c), schema_from_example(&(c.example)()), effect(c))));
