@@ -58,6 +58,10 @@ fn extent_of(s: &Session, sel: Sel) -> Option<Extent> {
             let kind = &b.items.iter().find(|i| i.id == Id(id))?.kind;
             Some((kind_box(kind), vec![], if let pcb::Kind::Region { polygon, .. } = kind { *polygon.outline.first()? } else { at }))
         }
+        Sel::Part { board, id, item } => {
+            let r = kind_box(&super::part_kind(s, board, id, item).ok()?);
+            Some((r, vec![], anchor(s, sel).unwrap_or(r.min)))
+        }
     }
 }
 

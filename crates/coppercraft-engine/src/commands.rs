@@ -533,7 +533,7 @@ cmd!(EDIT_ROTATE, "edit.rotate", "Rotate", "Rotate `items` (or the selection) co
         drag::refuse_locked(s, &items)?;
         let doc = |sel: &Sel| match *sel {
             Sel::Sheet { sheet, .. } => (true, sheet),
-            Sel::Board { board, .. } => (false, board),
+            Sel::Board { board, .. } | Sel::Part { board, .. } => (false, board),
         };
         let mut about = std::collections::BTreeMap::new();
         for d in items.iter().map(doc).collect::<std::collections::BTreeSet<_>>() {
