@@ -168,7 +168,7 @@ fn set<const P: usize>(r: &mut PropRec<P>, key: &str, value: &str) {
 }
 
 /// The `M0`, `M1`, ... members of a class record, in order.
-fn members(r: &PropRecord) -> Vec<(u32, String)> {
+pub(super) fn members(r: &PropRecord) -> Vec<(u32, String)> {
     let mut out: Vec<(u32, String)> = r.pairs().into_iter().filter_map(|(k, _)| k.strip_prefix('M').and_then(|n| n.parse().ok())).filter_map(|n: u32| Some((n, r.get(&format!("M{n}"))?))).collect();
     out.sort_by_key(|m| m.0);
     out
