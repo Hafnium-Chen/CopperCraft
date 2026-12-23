@@ -565,8 +565,14 @@ impl Shape {
     /// Move every point through `f` and turn angled parts by `turn` degrees (a quarter turn swaps
     /// an ellipse's radii).
     pub fn map(&mut self, f: &dyn Fn(Point) -> Point, turn: f64) {
+        let across = (turn.rem_euclid(180.0) - 90.0).abs() < 1e-9;
+        let swap = |r: &mut Point| if across { *r = coppercraft_geom::pt(r.y, r.x) };
         match self {
-            Shape::Line { a, b, .. } | Shape::Rect { a, b, .. } | Shape::RoundRect { a, b, .. } => (*a, *b) = (f(*a), f(*b)),
+            Shape::Line { a, b, .. } | Shape::Rect { a, b, .. } => (*a, *b) = (f(*a), f(*b)),
+            Shape::RoundRect { a, b, radius, .. } => {
+                (*a, *b) = (f(*a), f(*b));
+                swap(radius);
+            }
             Shape::Polyline { points, .. } | Shape::Polygon { points, .. } | Shape::Bezier { points, .. } => points.iter_mut().for_each(|p| *p = f(*p)),
             Shape::Arc { arc, .. } => {
                 arc.centre = f(arc.centre);
@@ -574,9 +580,7 @@ impl Shape {
             }
             Shape::Ellipse { centre, radius, .. } => {
                 *centre = f(*centre);
-                if (turn.rem_euclid(180.0) - 90.0).abs() < 1e-9 {
-                    *radius = coppercraft_geom::pt(radius.y, radius.x);
-                }
+                swap(radius);
             }
             Shape::Text(t) => (t.at, t.angle) = (f(t.at), (t.angle + turn).rem_euclid(360.0)),
         }

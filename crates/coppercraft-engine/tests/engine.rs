@@ -63,6 +63,7 @@ mod stitch_area;
 mod symbol_editor;
 mod tune_interactive;
 mod tune_joints;
+mod turn_symbols;
 mod update_links;
 mod usb_4layer;
 mod usb_hub;

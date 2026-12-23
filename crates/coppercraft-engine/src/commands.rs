@@ -502,7 +502,7 @@ fn ninety() -> f64 {
     90.0
 }
 
-cmd!(EDIT_ROTATE, "edit.rotate", "Rotate", "Rotate `items` (or the selection) counter-clockwise about `about`, or as one group about the middle of their bodies and pins or pads (on a sheet, the point nearest it that keeps pins on the 25 mil grid). To turn several parts each in place, rotate them one at a time. A locked schematic part refuses to turn (untick Locked in its Properties first).", edits: true,
+cmd!(EDIT_ROTATE, "edit.rotate", "Rotate", "Rotate `items` (or the selection) counter-clockwise about `about`, or as one group about the middle of their bodies and pins or pads (on a sheet, the point nearest it that keeps pins on the 25 mil grid). A sheet symbol or harness connector turns whole: its entries go to the matching edges. Wires that are not in `items` stay behind (sch.drag with `angle` takes them along). To turn several parts each in place, rotate them one at a time. A locked schematic part refuses to turn (untick Locked in its Properties first).", edits: true,
     example: json!({"angle": 90}),
     run: |s, v| {
         let a: RotateArgs = params("edit.rotate", v)?;
@@ -596,15 +596,18 @@ pub(crate) fn transform(s: &mut Session, sel: Sel, f: &dyn Fn(Point) -> Point, t
                 sch::Kind::Junction { at } | sch::Kind::NoErc { at, .. } => *at = f(*at),
                 sch::Kind::NetLabel(l) => (l.at, l.angle) = (f(l.at), (l.angle + turn).rem_euclid(360.0)),
                 sch::Kind::PowerPort(p) => (p.at, p.angle) = (f(p.at), (p.angle + turn).rem_euclid(360.0)),
-                sch::Kind::Port(p) => p.at = f(p.at),
-                sch::Kind::SheetSymbol(x) => x.at = f(x.at),
-                sch::Kind::HarnessConnector(x) => x.at = f(x.at),
+                sch::Kind::Port(p) => turn::map_port(p, f),
+                sch::Kind::SheetSymbol(x) => turn::map_symbol(x, f),
+                sch::Kind::HarnessConnector(x) => turn::map_connector(x, f),
                 sch::Kind::SignalHarness { points, .. } => points.iter_mut().for_each(|p| *p = f(*p)),
                 sch::Kind::Text(t) => (t.at, t.angle) = (f(t.at), (t.angle + turn).rem_euclid(360.0)),
                 sch::Kind::Shape(sh) => sh.map(f, turn),
                 sch::Kind::ParameterSet(p) => (p.at, p.angle) = (f(p.at), (p.angle + turn).rem_euclid(360.0)),
                 sch::Kind::TextFrame(sch::TextFrame { a, b, .. }) | sch::Kind::Image(sch::Image { a, b, .. }) | sch::Kind::CompileMask { a, b } => (*a, *b) = (f(*a), f(*b)),
-                sch::Kind::Blanket(b) => b.points.iter_mut().for_each(|q| *q = f(*q)),
+                sch::Kind::Blanket(b) => {
+                    b.points.iter_mut().for_each(|q| *q = f(*q));
+                    b.tag = b.tag.map(|(at, angle)| (f(at), (angle + turn).rem_euclid(360.0)));
+                }
             }
         }
         Sel::Board { board, id } => {
@@ -666,7 +669,8 @@ pub(crate) fn transform(s: &mut Session, sel: Sel, f: &dyn Fn(Point) -> Point, t
 }
 
 /// Mirror one object: `f` moves its points, `swap_x` says left to right (else top to bottom).
-/// Angles that describe geometry are reflected; text keeps its angle, so it stays readable.
+/// Angles that describe geometry are reflected; text keeps its angle, so it stays readable, and
+/// is justified on its other side instead.
 fn reflect(s: &mut Session, sel: Sel, f: &dyn Fn(Point) -> Point, swap_x: bool) -> Result<()> {
     // A direction at `a` degrees points at `half_turn - a` once mirrored.
     let half_turn = if swap_x { 180.0 } else { 0.0 };
@@ -697,6 +701,15 @@ fn reflect(s: &mut Session, sel: Sel, f: &dyn Fn(Point) -> Point, swap_x: bool) 
                 c.placement.mirror = !c.placement.mirror;
             }
             Some(sch::Kind::Shape(sch::Shape::Arc { arc, .. })) => flip_arc(arc),
+            Some(sch::Kind::NetLabel(l)) => l.angle = flip(l.angle),
+            Some(sch::Kind::PowerPort(p)) => p.angle = flip(p.angle),
+            Some(sch::Kind::ParameterSet(p)) => p.angle = flip(p.angle),
+            Some(sch::Kind::Blanket(b)) => b.tag = b.tag.map(|(at, angle)| (at, flip(angle))),
+            Some(sch::Kind::Text(t) | sch::Kind::Shape(sch::Shape::Text(t))) => {
+                let (x, y) = sch::justify_anchor(t.justify);
+                let upright = (t.angle.rem_euclid(180.0) - 90.0).abs() < 45.0;
+                t.justify = comp_params::justify_of(if swap_x != upright { (1.0 - x, y) } else { (x, 1.0 - y) });
+            }
             _ => {}
         },
         Sel::Board { board, id } => match board_mut(s, board)?.items.iter_mut().find(|i| i.id == Id(id)).map(|i| &mut i.kind) {
