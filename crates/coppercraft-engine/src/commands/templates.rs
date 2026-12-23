@@ -122,9 +122,7 @@ cmd!(PROJECT_ADD_TEMPLATE, "project.add_template", "Add Template", "Add a built-
         // already stale stay as the designer left them.
         let set = coppercraft_pour::Settings::from_board(b);
         let repoured: Vec<_> = coppercraft_pour::stale(b).into_iter().filter(|id| !was_stale.contains(id)).collect();
-        for &id in &repoured {
-            coppercraft_pour::repour(b, id, &set).map_err(|e| Error::Refused(e.to_string()))?;
-        }
+        coppercraft_pour::repour_many(b, &repoured, &set).map_err(|e| Error::Refused(e.to_string()))?;
         let repoured: Vec<u64> = repoured.iter().map(|id| id.0).collect();
         let limits: Vec<Value> = b.rules.iter().filter(|r| r.props().iter().any(|(k, v)| k.eq_ignore_ascii_case("COMMENT") && v.contains(&info.source))).map(|r| json!(r.name())).collect();
         Ok(json!({"kind": "rules", "name": t.name, "source": info.source, "checked": info.checked, "added": added, "replaced": replaced, "rules": limits, "repoured": repoured,

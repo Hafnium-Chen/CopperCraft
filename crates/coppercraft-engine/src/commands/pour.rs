@@ -181,9 +181,7 @@ cmd!(PCB_POUR_REPOUR, "pcb.pour.repour", "Repour", "Recompute the fill of pour `
                     pour_mut(b, *id)?;
                 }
                 let ordered: Vec<Id> = coppercraft_pour::pour_ids(b).into_iter().filter(|i| want.contains(&i.0)).collect();
-                for id in &ordered {
-                    coppercraft_pour::repour(b, *id, &set).map_err(|e| Error::Refused(e.to_string()))?;
-                }
+                coppercraft_pour::repour_many(b, &ordered, &set).map_err(|e| Error::Refused(e.to_string()))?;
                 ordered
             }
             Some(id) => {
@@ -369,12 +367,10 @@ pub(crate) fn follow(before: &coppercraft_model::Project, project: &mut coppercr
         // Clearances reach past the copper itself.
         let area = area.inflate(coppercraft_model::geom::mm(2.0));
         let set = coppercraft_pour::Settings::from_board(b);
-        for id in coppercraft_pour::pour_ids(b) {
-            let near = b.items.iter().any(|i| i.id == id && matches!(&i.kind, pcb::Kind::Pour(p) if !p.fill.is_empty() && p.outline.iter().copied().collect::<Rect>().intersects(&area)));
-            if near {
-                coppercraft_pour::repour(b, id, &set).map_err(|e| Error::Refused(format!("could not repour pour {} after the change: {e}", id.0)))?;
-            }
-        }
+        let mut near = coppercraft_pour::pour_ids(b);
+        near.retain(|id| b.items.iter().any(|i| i.id == *id && matches!(&i.kind, pcb::Kind::Pour(p) if !p.fill.is_empty() && p.outline.iter().copied().collect::<Rect>().intersects(&area))));
+        // Of those, only the ones whose copper changed: an edit on one layer leaves the others' fills alone.
+        coppercraft_pour::repour_changed(b, &near, &set).map_err(|e| Error::Refused(format!("could not repour the pours near the change: {e}")))?;
     }
     Ok(())
 }

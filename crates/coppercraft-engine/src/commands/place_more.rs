@@ -438,9 +438,7 @@ cmd!(REPOUR_MODIFIED, "pcb.tools.polygon_pours.repour_modified", "Repour Modifie
         let set = coppercraft_pour::Settings::from_board(b);
         // In pour order, since earlier pours are obstacles to later ones.
         let ordered: Vec<Id> = pour_item_ids(b).into_iter().filter(|id| stale.contains(id)).collect();
-        for id in &ordered {
-            coppercraft_pour::repour(b, *id, &set).map_err(|e| Error::Refused(e.to_string()))?;
-        }
+        coppercraft_pour::repour_many(b, &ordered, &set).map_err(|e| Error::Refused(e.to_string()))?;
         Ok(json!({"repoured": ordered.iter().map(|i| i.0).collect::<Vec<_>>()}))
     });
 
@@ -507,9 +505,7 @@ fn restore(b: &mut pcb::Board, only: Option<&[u64]>) -> Result<Vec<u64>> {
     let ids: Vec<Id> = back.iter().map(|i| i.id).collect();
     b.items.extend(back);
     let set = coppercraft_pour::Settings::from_board(b);
-    for id in pour_item_ids(b).into_iter().filter(|i| ids.contains(i)) {
-        coppercraft_pour::repour(b, id, &set).map_err(|e| Error::Refused(e.to_string()))?;
-    }
+    coppercraft_pour::repour_many(b, &ids, &set).map_err(|e| Error::Refused(e.to_string()))?;
     Ok(ids.iter().map(|i| i.0).collect())
 }
 

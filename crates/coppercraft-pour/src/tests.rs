@@ -25,7 +25,7 @@ fn track(b: &mut Board, layer: Layer, net: Option<NetId>, a: Point, c: Point, wi
     b.items.push(Item { id, origin: None, net, kind: Kind::Track { layer, a, b: c, width } }.into());
 }
 
-fn fill_of(b: &Board, id: Id) -> &[Polygon] {
+fn stored(b: &Board, id: Id) -> &[Polygon] {
     match &b.items.iter().find(|i| i.id == id).unwrap().kind {
         Kind::Pour(p) => &p.fill,
         _ => unreachable!(),
@@ -92,7 +92,7 @@ fn gnd_pour_on_led_board() {
 
     let s = Settings::from_board(&b);
     repour_all_with(&mut b, &s).unwrap();
-    let fill = fill_of(&b, id).to_vec();
+    let fill = stored(&b, id).to_vec();
     assert!(!fill.is_empty());
     assert!(!inside(&fill, island), "the fenced-in island is removed");
 
@@ -153,7 +153,7 @@ fn gnd_pour_on_led_board() {
     let mut b2 = b.clone();
     let keep = Settings { remove_islands: false, ..s.clone() };
     repour(&mut b2, id, &keep).unwrap();
-    assert!(inside(fill_of(&b2, id), island));
+    assert!(inside(stored(&b2, id), island));
 }
 
 fn to_mm2(nm2: f64) -> f64 {
@@ -194,7 +194,7 @@ fn earlier_pour_is_an_obstacle_and_errors_name_the_fix() {
         p.remove_islands = false;
     }
     repour_all(&mut b).unwrap();
-    let (f1, f2) = (fill_of(&b, first).to_vec(), fill_of(&b, second).to_vec());
+    let (f1, f2) = (stored(&b, first).to_vec(), stored(&b, second).to_vec());
     assert!(inside(&f1, pt(mm(2.0), mm(2.0))) && !inside(&f2, pt(mm(2.0), mm(2.0))));
     assert!(inside(&f2, pt(mm(8.0), mm(8.0))));
     assert!(!inside(&f2, pt(mm(5.1), mm(2.0))), "clearance around the first pour");
@@ -213,7 +213,7 @@ fn svg_dump() {
     let cu = flat::flatten(&b, 5000);
     let y = |v: Coord| (mm(15.0) - v) as f64 / 1e4;
     let mut svg = String::from("<svg xmlns='http://www.w3.org/2000/svg' viewBox='-10 -10 2520 1520' width='1260' height='760'><rect x='-10' y='-10' width='2520' height='1520' fill='#111'/>");
-    for g in fill_of(&b, id) {
+    for g in stored(&b, id) {
         svg += "<path fill='#3a6' fill-rule='evenodd' d='";
         for r in std::iter::once(&g.outline).chain(&g.holes) {
             for (i, p) in r.iter().enumerate() {
@@ -251,5 +251,112 @@ fn the_box_round_outline_text_on_copper_covers_what_is_drawn() {
         for p in drawn.iter().flat_map(|g| &g.outline) {
             assert!(p.x >= lo.x && p.x <= hi.x && p.y >= lo.y && p.y <= hi.y, "{text}: {p:?} is outside {lo:?} {hi:?}");
         }
+    }
+}
+
+/// Two copper layers of tracks, vias and pads, with four overlapping pours on each.
+fn busy() -> (Board, Vec<Id>) {
+    let mut b = plain();
+    b.nets = ["GND", "VIN", "SIG"].map(|n| coppercraft_model::pcb::Net { name: n.into() }).into();
+    let net = |i: i64| Some(NetId((i % 3) as u32));
+    for i in 0..12 {
+        for layer in [Layer::Copper(0), Layer::Copper(1)] {
+            track(&mut b, layer, net(i), pt(mm(3.0) + mm(3.0) * i, mm(4.0)), pt(mm(5.0) + mm(2.0) * i, mm(30.0)), mm(0.3));
+        }
+        let id = next_id(&b);
+        b.items.push(Item { id, origin: None, net: net(i + 1), kind: Kind::Via(coppercraft_model::pcb::Via { at: pt(mm(4.0) + mm(3.0) * i, mm(33.0)), diameter: mm(0.8), hole: mm(0.4), from: Layer::Copper(0), to: Layer::Copper(1) }) }.into());
+    }
+    let mut ids = vec![];
+    for n in 0..8i64 {
+        let x = mm(8.0) * (n / 2);
+        let id = add_pour(&mut b, Layer::Copper((n % 2) as u8), net(n / 2), pt(mm(1.0) + x, mm(1.0)), pt(mm(14.0) + x, mm(36.0)));
+        if let Kind::Pour(p) = &mut b.items.iter_mut().find(|i| i.id == id).unwrap().kind {
+            // Not the item order, so pouring in the wrong order would show.
+            p.order = 7 - n as u32;
+        }
+        ids.push(id);
+    }
+    (b, ids)
+}
+
+/// Every pour's hash and fill.
+fn poured(b: &Board) -> Vec<(Id, u64, Vec<Polygon>)> {
+    b.items.iter().filter_map(|i| match &i.kind { Kind::Pour(p) => Some((i.id, p.poured, p.fill.to_vec())), _ => None }).collect()
+}
+
+#[test]
+fn pouring_together_gives_what_pouring_one_at_a_time_gives_at_any_thread_count() {
+    let (b, _) = busy();
+    let s = Settings::from_board(&b);
+    let mut one = b.clone();
+    for id in pour_ids(&b) {
+        // By the slow way round: a fresh fill, stored, then hashed from the whole board.
+        let fill = pour(&one, id, &s).unwrap();
+        assert!(!fill.is_empty());
+        if let Kind::Pour(p) = &mut one.items.iter_mut().find(|i| i.id == id).unwrap().kind {
+            p.fill = fill.into();
+        }
+        restamp(&mut one, &[id]);
+    }
+    for threads in [1, 2, 7] {
+        let mut many = b.clone();
+        assert_eq!(repour_on(&mut many, &pour_ids(&b), &s, false, threads).unwrap(), pour_ids(&b));
+        assert!(poured(&many) == poured(&one), "{threads} threads gave other fills");
+        assert_eq!(stale(&many), []);
+        // Over fills that are already there, too.
+        repour_on(&mut many, &pour_ids(&b), &s, false, threads).unwrap();
+        assert!(poured(&many) == poured(&one), "{threads} threads gave other fills the second time");
+    }
+}
+
+#[test]
+fn repouring_what_changed_gives_what_repouring_all_gives() {
+    let (mut b, ids) = busy();
+    let s = Settings::from_board(&b);
+    repour_all(&mut b).unwrap();
+    assert_eq!(repour_changed(&mut b, &ids, &s).unwrap(), []);
+    track(&mut b, Layer::Copper(0), Some(NetId(2)), pt(mm(2.0), mm(15.0)), pt(mm(20.0), mm(15.0)), mm(0.5));
+    let mut all = b.clone();
+    repour_all(&mut all).unwrap();
+    let done = repour_changed(&mut b, &ids, &s).unwrap();
+    assert!(!done.is_empty() && done.iter().all(|id| ids.iter().position(|i| i == id).unwrap() % 2 == 0), "only the edited layer's pours: {done:?}");
+    assert!(poured(&b) == poured(&all));
+}
+
+#[test]
+fn a_repour_that_fails_changes_nothing() {
+    let (mut b, ids) = busy();
+    let s = Settings::from_board(&b);
+    let was = b.clone();
+    assert_eq!(repour_many(&mut b, &[ids[0], Id(9999)], &s), Err(Error::NoPour(Id(9999))));
+    assert!(poured(&b) == poured(&was));
+}
+
+#[test]
+fn the_island_check_agrees_with_a_full_overlap() {
+    use i_overlay::i_float::int::point::IntPoint;
+    let sq = |x: i64, y: i64, r: i64, ccw: bool| {
+        let mut c: Contour = [(-r, -r), (r, -r), (r, r), (-r, r)].map(|(a, b)| IntPoint::new(x + a, y + b)).into();
+        if !ccw {
+            c.reverse();
+        }
+        c
+    };
+    // A frame, a square on its own, and one that only touches; the frame's middle is its hole.
+    let own = vec![sq(0, 0, 1000, true), sq(0, 0, 800, false), sq(5000, 0, 100, true)];
+    let all = geo::union(&own);
+    let pieces = geo::Pieces::new(own);
+    for (what, shape, want) in [
+        ("in the hole", vec![sq(0, 0, 300, true)], false),
+        ("across the frame", vec![sq(900, 0, 300, true)], true),
+        ("inside the frame's copper", vec![sq(900, 0, 50, true)], true),
+        ("round the square", vec![sq(5000, 0, 500, true)], true),
+        ("round the square, with a hole for it", vec![sq(5000, 0, 500, true), sq(5000, 0, 200, false)], false),
+        ("touching the square's edge", vec![sq(5200, 0, 100, true)], false),
+        ("inside the square", vec![sq(5010, 10, 20, true)], true),
+        ("far away", vec![sq(9000, 9000, 100, true)], false),
+    ] {
+        assert_eq!(pieces.overlap(&shape), want, "{what}");
+        assert_eq!(geo::overlaps(&shape, &all), want, "{what}, in full");
     }
 }
