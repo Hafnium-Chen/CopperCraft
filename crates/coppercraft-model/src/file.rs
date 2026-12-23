@@ -128,6 +128,8 @@ struct SheetHeader {
     port_xrefs: bool,
     #[serde(default, skip_serializing_if = "is_zero")]
     imported: u32,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    guides: Vec<sch::Guide>,
 }
 
 #[derive(Deserialize)]
@@ -168,6 +170,14 @@ fn layers(ids: &[Id]) -> Vec<Option<i64>> {
     layers.into_iter().map(|layer| (layer != longest.0).then_some(layer - longest.0)).collect()
 }
 
+/// A `room` line of boards saved before rooms became RoomDefinition rules: read, never written.
+#[derive(Deserialize)]
+struct OldRoom {
+    name: String,
+    bottom: bool,
+    outline: Vec<crate::geom::Point>,
+}
+
 #[derive(Serialize, Deserialize)]
 struct BoardHeader {
     format: String,
@@ -195,7 +205,7 @@ enum BoardLine {
     Component(pcb::Component),
     Item(pcb::Item),
     Array(pcb::EmbeddedBoard),
-    Room(pcb::Room),
+    Room(OldRoom),
     Union(pcb::Union),
     Stripped(pcb::Stripped),
     Shelved(pcb::Item),
@@ -236,7 +246,7 @@ impl Doc {
 
 fn sheet_text(sheet: &sch::Sheet) -> Result<String, Error> {
     let mut doc = Doc::default();
-    doc.header(&SheetHeader { format: SHEET_FORMAT.into(), id: sheet.id, name: sheet.name.clone(), file: sheet.file.clone(), size: sheet.size, params: sheet.params.clone(), template: sheet.template.clone(), system_font: sheet.system_font.clone(), frame: sheet.frame, port_xrefs: sheet.port_xrefs, imported: sheet.imported })?;
+    doc.header(&SheetHeader { format: SHEET_FORMAT.into(), id: sheet.id, name: sheet.name.clone(), file: sheet.file.clone(), size: sheet.size, params: sheet.params.clone(), template: sheet.template.clone(), system_font: sheet.system_font.clone(), frame: sheet.frame, port_xrefs: sheet.port_xrefs, imported: sheet.imported, guides: sheet.guides.clone() })?;
     let z = layers(&sheet.items.iter().map(|i| i.id).collect::<Vec<_>>());
     let mut items: Vec<Stacked<&sch::Item>> = sheet.items.iter().zip(z).map(|(item, z)| Stacked { item: &**item, z }).collect();
     items.sort_by_key(|i| i.item.id);
@@ -290,9 +300,6 @@ fn board_text(board: &pcb::Board) -> Result<String, Error> {
     arrays.sort_by_key(|a| a.id);
     for a in arrays {
         doc.line("array", a)?;
-    }
-    for r in &board.rooms {
-        doc.line("room", r)?;
     }
     let mut unions: Vec<&pcb::Union> = board.unions.iter().collect();
     unions.sort_by_key(|u| u.id);
@@ -547,12 +554,13 @@ fn parse_sheet(text: &str, path: &str) -> Result<sch::Sheet, Error> {
         items.sort_by_key(|item| (item.z.unwrap_or(0), item.item.id));
     }
     let items = items.into_iter().map(|i| i.item.into()).collect();
-    Ok(sch::Sheet { id: h.id, name: h.name, file: h.file, size: h.size, items, params: h.params, template: h.template, system_font: h.system_font, frame: h.frame, port_xrefs: h.port_xrefs, imported: h.imported })
+    Ok(sch::Sheet { id: h.id, name: h.name, file: h.file, size: h.size, items, params: h.params, template: h.template, system_font: h.system_font, frame: h.frame, port_xrefs: h.port_xrefs, imported: h.imported, guides: h.guides })
 }
 
 fn parse_board(text: &str, path: &str) -> Result<pcb::Board, Error> {
     let (h, lines): (BoardHeader, Vec<BoardLine>) = parse_doc(text, BOARD_FORMAT, path)?;
     let mut b = pcb::Board { id: h.id, name: h.name, file: h.file, schematic_constraints: h.schematic_constraints, imported: h.imported, ..Default::default() };
+    let mut old_rooms = vec![];
     for l in lines {
         match l {
             BoardLine::Stack(v) => b.stack.layers.push(v),
@@ -567,13 +575,18 @@ fn parse_board(text: &str, path: &str) -> Result<pcb::Board, Error> {
             BoardLine::Component(v) => b.components.push(v.into()),
             BoardLine::Item(v) => b.items.push(v.into()),
             BoardLine::Array(v) => b.arrays.push(v),
-            BoardLine::Room(v) => b.rooms.push(v),
+            BoardLine::Room(v) => old_rooms.push(v),
             BoardLine::Union(v) => b.unions.push(v),
             BoardLine::Stripped(v) => b.stripped.push(v),
             BoardLine::Shelved(v) => b.shelved.push(v.into()),
             BoardLine::Table(v) => b.tables.push(v),
             BoardLine::Impedance(v) => b.impedance.push(v),
         }
+    }
+    // Rooms are RoomDefinition rules: older versions kept them on lines of their own.
+    // One whose name a rule already has is left out, so the board still opens.
+    for r in old_rooms {
+        crate::rooms::add(&mut b, &r.name, r.bottom, &r.outline).ok();
     }
     // The outer layers always have their pads: older versions could leave a flag there.
     if !b.stripped.is_empty() {

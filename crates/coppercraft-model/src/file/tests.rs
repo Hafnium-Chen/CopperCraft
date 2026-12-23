@@ -70,6 +70,7 @@ fn sample() -> Project {
             // Round-trips the header flag that shows port cross references.
             port_xrefs: name == "Power",
             imported: u32::from(name == "Power"),
+            guides: if name == "Power" { vec![sch::Guide { vertical: false, at: mil(-50.0) }, sch::Guide { vertical: true, at: mil(300.0) }] } else { vec![] },
         }.into());
     }
     let bid = p.new_id();
@@ -311,6 +312,43 @@ fn schematic_text_fonts_round_trip_and_the_default_writes_none() {
 }
 
 #[test]
+fn guides_frame_border_and_design_item_id_round_trip_and_files_without_them_still_load() {
+    const KEYS: [&str; 4] = ["\"guides\"", "\"border_width\"", "\"clip\"", "\"design_item_id\""];
+    let frame = sch::TextFrame { a: pt(0, 0), b: pt(mil(500.0), mil(300.0)), text: "Frame".into(), size: 1_270_000, border: true, fill: false, note: false, author: String::new(), font: Default::default(), color: None, style: sch::FrameStyle { no_wrap: true, ..Default::default() } };
+    let part = sch::Component {
+        designator: "R1".into(), part: 1, part_count: 1, placement: Default::default(), symbol: Default::default(), lib_ref: "RES".into(), description: String::new(), params: vec![], footprints: vec![],
+        unique_id: String::new(), shown: None, attrs: sch::PartAttrs { locked: true, ..Default::default() },
+    };
+    let mut old = sch::Sheet { id: Id(1), name: "Main".into(), file: "Main.SchDoc".into(), ..Default::default() };
+    for (n, kind) in [sch::Kind::TextFrame(frame), sch::Kind::Component(part)].into_iter().enumerate() {
+        old.items.push(sch::Item { id: Id(10 + n as u64), origin: None, style: Default::default(), kind }.into());
+    }
+    // A sheet that sets none of them is written exactly as before they existed.
+    let before = sheet_text(&old).unwrap();
+    assert!(KEYS.iter().all(|k| !before.contains(k)), "{before}");
+
+    let mut new = old.clone();
+    new.guides = vec![sch::Guide { vertical: false, at: mil(200.0) }, sch::Guide { vertical: true, at: mil(100.0) }];
+    for item in &mut new.items {
+        match &mut item.kind {
+            sch::Kind::TextFrame(f) => (f.style.border_width, f.style.clip) = (Some(sch::LineWidth::Large), true),
+            sch::Kind::Component(c) => c.attrs.design_item_id = "RES-0603-1K".into(),
+            _ => unreachable!(),
+        }
+    }
+    let after = sheet_text(&new).unwrap();
+    assert!(KEYS.iter().all(|k| after.matches(k).count() == 1), "{after}");
+    let back = parse_sheet(&after, "").unwrap();
+    assert_eq!(back, new);
+    assert_eq!(sheet_text(&back).unwrap(), after, "saving twice gives the same bytes");
+    // New keys come last in their object, so the older keys keep their places.
+    assert!(after.contains(r#""no_wrap":true,"border_width":"large","clip":true}"#) && after.contains(r#""locked":true,"design_item_id":"RES-0603-1K"}"#) && after.lines().next().unwrap().ends_with(r#""guides":[{"vertical":false,"at":5080000},{"vertical":true,"at":2540000}]}"#), "{after}");
+    // A file written before the change opens, and saves back byte for byte.
+    assert_eq!(parse_sheet(&before, "").unwrap(), old);
+    assert_eq!(after.lines().zip(before.lines()).filter(|(a, b)| a != b).count(), 3, "the header and the two edited objects");
+}
+
+#[test]
 fn drawing_order_round_trips_and_restacking_one_item_changes_its_line_only() {
     let mut p = sample();
     for n in 0..4 {
@@ -388,6 +426,19 @@ fn pcb_round_trips_schematic_constraint_ownership() {
     };
     let text = board_text(&board).unwrap();
     assert_eq!(parse_board(&text, "board.ccpcb").unwrap().schematic_constraints, board.schematic_constraints);
+}
+
+/// A board saved when rooms had lines of their own opens with each as a RoomDefinition rule, and
+/// saves back as rules only.
+#[test]
+fn an_old_room_line_is_read_as_a_room_rule() {
+    let old = board_text(&pcb::Board::default()).unwrap() + r#"{"room":{"id":7,"name":"Power","bottom":true,"outline":[{"x":0,"y":0},{"x":5080000,"y":0},{"x":5080000,"y":2540000},{"x":0,"y":2540000}]}}"# + "\n";
+    let board = parse_board(&old, "old.ccpcb").unwrap();
+    assert_eq!(crate::rooms::rooms(&board), [("Power".to_string(), vec![pt(0, 0), pt(5_080_000, 0), pt(5_080_000, 2_540_000), pt(0, 2_540_000)])]);
+    assert_eq!(board.rules[0].get("LAYER"), Some("BOTTOM"));
+    let text = board_text(&board).unwrap();
+    assert!(!text.contains("\"room\"") && text.contains("RoomDefinition"), "{text}");
+    assert_eq!(crate::rooms::rooms(&parse_board(&text, "new.ccpcb").unwrap()), crate::rooms::rooms(&board));
 }
 
 /// A model's file is named by the SHA-256 of its bytes. The hash is worked out once and kept

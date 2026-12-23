@@ -433,7 +433,19 @@ pub fn advance_styled(text: &str, family: &str, bold: bool, italic: bool, height
 /// font, or by an average letter for the schematic default.
 pub fn frame_lines(f: &coppercraft_model::sch::TextFrame, width: Coord) -> Vec<String> {
     if f.style.no_wrap {
-        return f.text.lines().map(str::to_string).collect();
+        let lines = f.text.lines().map(str::to_string);
+        if !f.style.clip {
+            return lines.collect();
+        }
+        // Clip To Area: each line keeps the letters that fit before the right edge.
+        let measure = |s: &str| match &f.font {
+            coppercraft_model::pcb::TextFont::TrueType { family, bold, italic } => advance_styled(s, family, *bold, *italic, f.size),
+            coppercraft_model::pcb::TextFont::Stroke | coppercraft_model::pcb::TextFont::StrokeAltium => (s.chars().count() as f64 * f.size as f64 * 0.6) as Coord,
+        };
+        return lines.map(|l| {
+            let fits = l.char_indices().map(|(i, c)| i + c.len_utf8()).take_while(|&end| measure(&l[..end]) <= width).last().unwrap_or(0);
+            l[..fits].to_string()
+        }).collect();
     }
     match &f.font {
         coppercraft_model::pcb::TextFont::TrueType { family, bold, italic } => coppercraft_model::sch::wrap_by(&f.text, width, |s| advance_styled(s, family, *bold, *italic, f.size)),
@@ -623,5 +635,18 @@ mod tests {
         assert!(v.height() > v.width() && v.min.y >= at.y - 5_000 && v.max.x <= at.x + 5_000, "{v:?}");
         // Arial's metrics: a 10 point line of capitals is as wide in Liberation Sans as in Arial.
         assert!((advance("HELLO", "Liberation Sans", false, 1_117_000) - 3_279_000).abs() < 30_000, "{}", advance("HELLO", "Liberation Sans", false, 1_117_000));
+    }
+
+    /// The canvas keeps one outline per string at the origin and moves it to each copy.
+    #[test]
+    fn placed_text_is_the_same_outline_moved_to_its_point() {
+        let at = pt(12_345_677, -7_654_321);
+        for (angle, anchor) in [(0.0, (0.0, 0.0)), (37.5, (0.5, 0.5)), (90.0, (1.0, 1.0)), (200.0, (0.0, 1.0))] {
+            let moved: Vec<Polygon> = placed("Rg 4k7", "Liberation Sans", true, false, 1_270_001, pt(0, 0), angle, anchor)
+                .iter()
+                .map(|p| Polygon { outline: p.outline.iter().map(|&q| q + at).collect(), holes: p.holes.iter().map(|h| h.iter().map(|&q| q + at).collect()).collect() })
+                .collect();
+            assert_eq!(moved, placed("Rg 4k7", "Liberation Sans", true, false, 1_270_001, at, angle, anchor), "angle {angle}");
+        }
     }
 }

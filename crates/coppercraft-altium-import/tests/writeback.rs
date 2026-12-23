@@ -1415,6 +1415,40 @@ fn parts_with_a_special_altium_type_are_named_on_import_and_keep_it_on_write_bac
     assert!(changed == 1 || changed == 2, "only R1's own records change: {changed}");
 }
 
+#[test]
+fn a_design_item_id_is_read_and_only_one_set_on_the_part_is_written_back() {
+    use coppercraft_altium::sch::SchDoc;
+    use coppercraft_model::sch::{Component, Kind};
+    let path = scratch("design-item-id").join("Main.SchDoc");
+    typed_parts(&path, 2, "|DESIGNITEMID=PN-100");
+    let imported = coppercraft_altium_import::import(&path).unwrap().project;
+    let part = |p: &mut coppercraft_model::Project, d: &str| -> Component { p.sheets[0].items.iter().find_map(|i| match &i.kind { Kind::Component(c) if c.designator == d => Some(c.clone()), _ => None }).unwrap() };
+    let set = |p: &mut coppercraft_model::Project, d: &str, id: &str| p.sheets[0].items.iter_mut().for_each(|i| if let Kind::Component(c) = &mut i.kind && c.designator == d { c.attrs.design_item_id = id.into() });
+    let mut p = imported.clone();
+    assert_eq!((part(&mut p, "R1").design_item_id().to_string(), part(&mut p, "R1").lib_ref), ("PN-100".into(), "X".into()));
+    assert!(part(&mut p, "C1").attrs.design_item_id.is_empty(), "a part without the key shows its library reference");
+    let ids = |bytes: &[u8]| SchDoc::from_compound(Compound::from_bytes(bytes).unwrap()).unwrap().objects().iter().filter_map(|r| r.get_str("DESIGNITEMID")).collect::<Vec<_>>();
+    assert_eq!(ids(&std::fs::read(&path).unwrap()), ["PN-100", "PN-100"]);
+    let before = std::fs::read(&path).unwrap();
+
+    // A sheet imported before the ID was read has none on its parts: Altium's own stay.
+    set(&mut p, "R1", "");
+    set(&mut p, "R2", "");
+    let (files, report) = coppercraft_altium_import::writeback::render(&p, &path).unwrap();
+    assert!(report.warnings.iter().all(|w| !w.contains("not written back")), "{:?}", report.warnings);
+    let records = |bytes: &[u8]| SchDoc::from_compound(Compound::from_bytes(bytes).unwrap()).unwrap().objects().to_vec();
+    assert!(files.iter().all(|f| records(&f.1) == records(&before)), "no record changes");
+
+    // One changed in CopperCraft is written, on that part only.
+    let mut p = imported;
+    set(&mut p, "R2", "PN-200");
+    let (files, report) = coppercraft_altium_import::writeback::render(&p, &path).unwrap();
+    assert!(report.warnings.iter().all(|w| !w.contains("not written back")), "{:?}", report.warnings);
+    assert_eq!(ids(&files[0].1), ["PN-100", "PN-200"]);
+    let (was, now) = (SchDoc::read(&path).unwrap(), SchDoc::from_compound(Compound::from_bytes(&files[0].1).unwrap()).unwrap());
+    assert_eq!(was.objects().iter().zip(now.objects()).filter(|(a, b)| a != b).count(), 1, "only R2's record changes");
+}
+
 /// An internal plane's position in the stack has no Altium signal layer, and the plane itself is
 /// negative: new copper on either was written to an unused Mid-Layer, or would cut the plane.
 #[test]

@@ -38,6 +38,7 @@ mod part_text;
 mod pin_table;
 mod project_files;
 mod project_lib;
+mod props_leftovers;
 mod recover;
 mod route;
 mod route_replay;
