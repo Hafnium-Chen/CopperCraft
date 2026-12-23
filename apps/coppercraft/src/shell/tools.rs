@@ -712,13 +712,13 @@ impl Shell {
     }
 
     /// What a press at `raw` takes hold of: what is selected there, otherwise the first thing.
-    /// Inside a pour, away from its edge, is open canvas for a box (as for a click on empty space).
+    /// Inside a pour or region, away from its edge, is open canvas for a box (as for a click on empty space).
     pub(super) fn press_hit(&self, raw: Point, tol: Coord) -> Option<Sel> {
-        self.selected_under(raw, tol).or_else(|| self.pick_at(raw, tol).filter(|h| !self.in_pour(*h, raw, tol)))
+        self.selected_under(raw, tol).or_else(|| self.pick_at(raw, tol).filter(|h| !self.in_area(*h, raw, tol)))
     }
 
     fn selected_under(&self, raw: Point, tol: Coord) -> Option<Sel> {
-        self.picks_at(raw, tol).into_iter().find(|s| self.session.selection.contains(s) && !self.in_pour(*s, raw, tol))
+        self.picks_at(raw, tol).into_iter().find(|s| self.session.selection.contains(s) && !self.in_area(*s, raw, tol))
     }
 
     /// The first thing under a raw point.
@@ -775,8 +775,8 @@ impl Shell {
         self.ssnap.keep = self.opts.ctrl || self.dev.ctrl;
     }
 
-    fn in_pour(&self, sel: Sel, q: Point, tol: Coord) -> bool {
-        matches!(sel, Sel::Board { board, id } if self.session.project.boards.get(board).is_some_and(|b| super::boxsel::pour_inside(b, id, q, tol)))
+    fn in_area(&self, sel: Sel, q: Point, tol: Coord) -> bool {
+        matches!(sel, Sel::Board { board, id } if self.session.project.boards.get(board).is_some_and(|b| super::boxsel::area_inside(b, id, q, tol)))
     }
 
     /// The command and params that move what is being dragged by `d`.

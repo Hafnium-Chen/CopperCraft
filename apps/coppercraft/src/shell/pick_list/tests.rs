@@ -45,15 +45,21 @@ impl Bench {
         let (board, track, text, part, via) = furnish(&mut r.s);
         let d = &mut r.s.docs[r.s.active];
         (d.fit, d.centre, d.zoom) = (None, pos2(800.0, 400.0), 0.5);
+        let mut b = Self { r, board, track, text, part, via };
+        b.settle();
+        b
+    }
+
+    /// Frames until the board is ready to draw.
+    fn settle(&mut self) {
         for _ in 0..200 {
-            r.frame(vec![]);
-            if !r.s.board_open.busy() {
+            self.r.frame(vec![]);
+            if !self.r.s.board_open.busy() {
                 break;
             }
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
-        r.frame(vec![]);
-        Self { r, board, track, text, part, via }
+        self.r.frame(vec![]);
     }
 
     /// Where a board point is on the screen.
@@ -125,6 +131,42 @@ fn a_via_on_a_track_offers_both() {
     let at = b.row(1);
     b.r.click(at);
     assert_eq!(b.selected(), [track]);
+}
+
+#[test]
+fn a_region_is_offered_last_and_a_box_can_start_inside_it() {
+    let mut b = Bench::new();
+    for (id, kind, layer, half) in [(9001, pcb::RegionKind::Copper, Layer::Copper(0), 6_000_000), (9002, pcb::RegionKind::KeepOut, Layer::KeepOut, 5_000_000)] {
+        let outline = [(-1, -1), (1, -1), (1, 1), (-1, 1)].map(|(x, y)| VIA + pt(x * half, y * half)).to_vec();
+        let kind = Kind::Region { layer, kind, polygon: coppercraft_model::geom::Polygon { outline, holes: vec![] } };
+        b.r.s.session.project.boards[b.board].items.push(pcb::Item { id: coppercraft_model::Id(id), origin: None, net: None, kind }.into());
+    }
+    b.r.s.session.edits += 1;
+    b.settle();
+    let region = |id| Sel::Board { board: b.board, id };
+    let (copper, keepout) = (region(9001), region(9002));
+    b.click(VIA);
+    assert_eq!(b.selected(), [b.via], "what lies on a region is taken first");
+    let l = b.r.s.opts.pick_list.as_ref().unwrap();
+    assert_eq!([l.rows[2].sel, l.rows[3].sel], [keepout, copper]);
+    let words: Vec<_> = l.rows[2..].iter().map(|r| (r.title.as_str(), r.detail.as_str(), r.picture.is_empty())).collect();
+    assert_eq!(words, [("Keepout", "Keep-Out Layer", false), ("Region", "No Net, Top Layer", false)]);
+    // On its own it is picked by a click, moved by its edge, and gives a box from inside.
+    b.r.press(Key::Escape);
+    let inside = VIA + pt(0, 5_500_000);
+    let p = b.click(inside);
+    assert_eq!((b.selected(), b.list()), (&[copper][..], None));
+    b.r.button(p, true);
+    for i in 1..4 {
+        b.r.frame(vec![Event::PointerMoved(p + vec2(10.0 * i as f32, 0.0))]);
+    }
+    assert!(b.r.s.opts.boxsel.is_some() && b.r.s.drag.is_none());
+    b.r.button(p + vec2(30.0, 0.0), false);
+    b.r.s.drag_begin(VIA + pt(6_000_000, 3_000_000), 100_000);
+    assert_eq!(b.selected(), [copper]);
+    b.r.s.drag_end(VIA + pt(8_000_000, 3_000_000));
+    let moved = b.r.s.session.project.boards[b.board].items.iter().find(|i| i.id.0 == 9001).map(|i| view::kind_outline(&i.kind, 0));
+    assert_eq!(moved.flatten().unwrap()[0][0], VIA + pt(-4_000_000, -6_000_000));
 }
 
 #[test]

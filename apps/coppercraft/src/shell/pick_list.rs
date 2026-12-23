@@ -8,7 +8,7 @@ use super::{Shell, tools::Tool};
 use crate::view;
 use coppercraft_engine::Sel;
 use coppercraft_model::geom::{Coord, Point};
-use coppercraft_model::pcb::{self, Kind, Layer};
+use coppercraft_model::pcb::{self, Kind, Layer, RegionKind};
 use egui::{Color32, Pos2, Rect, Shape, pos2, vec2};
 use serde_json::json;
 
@@ -160,11 +160,17 @@ impl Shell {
                 of("Via")
             }
             Kind::Fill { .. } => of("Fill"),
-            Kind::Region { .. } => of("Region"),
+            Kind::Region { kind, .. } => of(match kind {
+                RegionKind::Copper => "Region",
+                RegionKind::Cutout => "Cutout",
+                RegionKind::BoardCutout => "Board Cutout",
+                RegionKind::KeepOut => "Keepout",
+                RegionKind::Teardrop => "Teardrop",
+            }),
             Kind::Pour(_) => "Polygon Pour".into(),
             Kind::Dimension(_) => "Dimension".into(),
         };
-        if copper && !matches!(kind, Kind::Text(_) | Kind::Dimension(_)) {
+        if copper && !matches!(kind, Kind::Text(_) | Kind::Dimension(_) | Kind::Region { kind: RegionKind::Cutout | RegionKind::BoardCutout | RegionKind::KeepOut, .. }) {
             let net = if let Kind::Pad(p) = &kind { p.net.or(net) } else { net };
             detail.insert(0, net.and_then(|n| b.net_name(n)).unwrap_or("No Net").to_string());
         }
