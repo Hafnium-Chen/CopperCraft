@@ -3,7 +3,7 @@
 
 use super::{Ctx, Info, ItemRef};
 use coppercraft_model::pcb::Board;
-use coppercraft_model::rules::{ObjectKind, Query};
+use coppercraft_model::rules::Query;
 
 /// Free items, component pads and primitives, and whole components (`IsComponent`) that `q`
 /// matches, in board order.
@@ -17,17 +17,7 @@ pub fn query(board: &Board, q: &Query) -> Vec<ItemRef> {
         }
     }
     for c in &board.components {
-        let me = Info {
-            kind: ObjectKind::Component,
-            net: None,
-            classes: vec![],
-            component: Some(c.designator.clone()),
-            footprint: Some(c.footprint.name.clone()),
-            layer: Some(if c.bottom() { "Bottom Layer" } else { "Top Layer" }.into()),
-            polygon: None,
-            name: Some(c.designator.clone()),
-            hole: None,
-        };
+        let me = Info { name: Some(c.designator.clone()), ..Info::part(board, c) };
         if q.matches(&me) {
             out.push(ItemRef::Part { designator: c.designator.clone(), id: c.id });
         }

@@ -16,7 +16,7 @@ pub mod sch_snap;
 #[cfg(test)]
 mod session_tests;
 
-const HOOKS: Hooks = Hooks { restore_joined_pads: commands::restore_joined_pads, follow_pours: commands::follow_pours, after_edit: commands::variants::after_edit, stamp: commands::frame_stamp };
+const HOOKS: Hooks = Hooks { restore_joined_pads: commands::restore_joined_pads, follow_pours: commands::follow_pours, after_edit: commands::classes::after_edit, stamp: commands::frame_stamp };
 
 /// A session on a new, empty project, with every command.
 pub fn session() -> Session {
