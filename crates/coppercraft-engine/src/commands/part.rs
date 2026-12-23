@@ -123,7 +123,7 @@ pub(super) fn fp_layer(l: &str) -> Result<pcb::Layer> {
     })
 }
 
-fn next_item_id(f: &pcb::Footprint) -> u64 {
+pub(super) fn next_item_id(f: &pcb::Footprint) -> u64 {
     f.items.iter().map(|i| i.id.0).max().unwrap_or(0) + 1
 }
 
@@ -148,12 +148,12 @@ fn pin_pad_mismatch(p: &Part) -> (Vec<String>, Vec<String>, Option<String>) {
     (no_pad, no_pin, warning)
 }
 
-fn pads(f: &pcb::Footprint) -> impl Iterator<Item = &pcb::Pad> {
+pub(super) fn pads(f: &pcb::Footprint) -> impl Iterator<Item = &pcb::Pad> {
     f.items.iter().filter_map(|i| if let pcb::Kind::Pad(p) = &i.kind { Some(p) } else { None })
 }
 
 /// The next number after the highest numeric one (pins or pads), as Altium's auto-increment.
-fn next_number<'a>(names: impl Iterator<Item = &'a str>) -> String {
+pub(super) fn next_number<'a>(names: impl Iterator<Item = &'a str>) -> String {
     next_number_by(names, 1)
 }
 
