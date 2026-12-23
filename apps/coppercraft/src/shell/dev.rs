@@ -98,6 +98,20 @@ fn key(k: &str) -> Option<(egui::Key, egui::Modifiers)> {
     Some((egui::Key::from_name(name)?, egui::Modifiers { ctrl: has("ctrl"), shift: has("shift"), alt: has("alt"), mac_cmd: has("cmd"), command }))
 }
 
+/// The raw input a `ui:`, `dbl:`, `rui:`, `type:` or `press:` step plays, None for any other step
+/// and for one of these that cannot be read.
+fn raw_step(c: &str) -> Option<Raw> {
+    if let Some((how, q)) = c.split_once(':').filter(|(h, _)| ["ui", "dbl", "rui"].contains(h)) {
+        let (x, y) = q.split_once(',')?;
+        let p = egui::pos2(num(x)? as f32, num(y)? as f32);
+        Some(if how == "rui" { Raw::RightClick(p) } else { Raw::Click(p, how == "dbl") })
+    } else if let Some(t) = c.strip_prefix("type:") {
+        Some(Raw::Text(t.to_string()))
+    } else {
+        c.strip_prefix("press:").and_then(key).map(|(k, m)| Raw::Key(k, m))
+    }
+}
+
 /// Check the shape of a step before any step runs, so a run with a bad step in it does nothing
 /// at all. Steps whose meaning depends on the open project (`doc:N`) are checked when they run.
 fn lint(c: &str) -> Result<(), String> {
@@ -199,6 +213,20 @@ impl Shell {
         (self.dev.refused, self.dev.clicks, self.dev.raw) = (Some(why), vec![], None);
     }
 
+    /// The steps that are one fixed word. False when `c` is not one of them.
+    fn dev_word(&mut self, c: &str) -> bool {
+        match c {
+            "wizard:create" => drop(self.wizard_create()),
+            "find:go" => self.find_go(),
+            "replace:go" => self.replace_go(),
+            "eco:validate" => self.eco_validate(),
+            "eco:execute" => self.eco_execute(),
+            "eco:close" => self.eco.open = false,
+            _ => return false,
+        }
+        true
+    }
+
     /// One `COPPERCRAFT_CLICKS` step. A step it cannot read is refused with the fix, so a typo
     /// never passes silently as a step that did nothing.
     fn dev_step(&mut self, c: &str, steps: &mut std::vec::IntoIter<String>, tol: coppercraft_model::geom::Coord) -> Result<(), String> {
@@ -209,17 +237,7 @@ impl Shell {
             return Ok(());
         }
         let at = self.dev.cursor.unwrap_or_default();
-        let raw = if let Some((how, q)) = c.split_once(':').filter(|(h, _)| ["ui", "dbl", "rui"].contains(h)) {
-            q.split_once(',').and_then(|(x, y)| {
-                let p = egui::pos2(num(x)? as f32, num(y)? as f32);
-                Some(if how == "rui" { Raw::RightClick(p) } else { Raw::Click(p, how == "dbl") })
-            })
-        } else if let Some(t) = c.strip_prefix("type:") {
-            Some(Raw::Text(t.to_string()))
-        } else {
-            c.strip_prefix("press:").and_then(key).map(|(k, m)| Raw::Key(k, m))
-        };
-        if let Some(raw) = raw {
+        if let Some(raw) = raw_step(&c) {
             // Played over the next frames by dev_raw_input; the rest wait for it.
             self.dev.raw = Some((raw, 0));
             self.dev.clicks = steps.collect();
@@ -235,11 +253,9 @@ impl Shell {
                 _ => return bad(&format!("use {key}:on or {key}:off")),
             };
             if key == "shift" { self.dev.shift = on } else { self.dev.ctrl = on }
-        } else if c == "wizard:create" {
-            self.wizard_create();
         } else if let Some(k) = c.strip_prefix("k:") {
             self.press_run(k);
-        } else if self.dock_dev(&c) || self.bpaste_dev(&c) || self.page_dev(&c) || self.stitch_dev(&c) || self.pad_array_dev(&c) || self.dim_dev(&c) || self.align_dev(&c) || self.panelize_dev(&c) {
+        } else if self.dev_word(&c) || self.dock_dev(&c) || self.bpaste_dev(&c) || self.page_dev(&c) || self.stitch_dev(&c) || self.pad_array_dev(&c) || self.dim_dev(&c) || self.align_dev(&c) || self.panelize_dev(&c) {
         } else if let Some((how, rest)) = c.split_once(':').filter(|(h, _)| *h == "drag" || *h == "hold") {
             let Some((a, b)) = rest.split_once('>').and_then(|(a, b)| Some((point(a)?, point(b)?))) else { return bad(&format!("give two points in mils, as {how}:1000,2000>1500,2000")) };
             self.drag_begin(a, tol);
@@ -251,22 +267,12 @@ impl Shell {
             }
         } else if c == "r" || c == "d" {
             self.any_click(at, if c == "r" { Click::Right } else { Click::Double }, tol);
-        } else if c == "find:go" {
-            self.find_go();
-        } else if c == "replace:go" {
-            self.replace_go();
         } else if let Some(t) = c.strip_prefix("find:") {
             self.findbox.open = true;
             self.findbox.text = t.to_string();
         } else if let Some(t) = c.strip_prefix("replace:") {
             self.open_find(true);
             self.findbox.with = t.to_string();
-        } else if c == "eco:validate" {
-            self.eco_validate();
-        } else if c == "eco:execute" {
-            self.eco_execute();
-        } else if c == "eco:close" {
-            self.eco.open = false;
         } else if let Some(path) = c.strip_prefix("save:") {
             self.engine("project.save", serde_json::json!({"path": path.trim()}));
         } else if let Some(id) = c.strip_prefix("part:") {

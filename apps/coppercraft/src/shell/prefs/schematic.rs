@@ -56,7 +56,7 @@ fn named<T: Copy>(v: &Value, key: &str, names: &[(T, &str)], default: T) -> T {
     v[key].as_str().and_then(|s| names.iter().find(|n| n.1 == s)).map_or(default, |n| n.0)
 }
 
-fn name_of<T: PartialEq>(value: T, names: &[(T, &'static str)]) -> &'static str {
+fn name_of<T: PartialEq + Copy>(value: T, names: &[(T, &'static str)]) -> &'static str {
     names.iter().find(|n| n.0 == value).map_or("", |n| n.1)
 }
 
