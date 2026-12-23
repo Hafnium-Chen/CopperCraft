@@ -3,8 +3,9 @@
 
 use super::{LINE, Part, chip as chip_footprint, designator, item, mils, mms, pin, silk, smd, tht, two_pin_symbol};
 use coppercraft_model::Param;
-use coppercraft_model::geom::{Point, mil, mm, pt};
-use coppercraft_model::pcb::{self, Footprint, Hole, Item, Layer, Pad, PadShape};
+use crate::tidy::{MASK_EXPANSION, SILK_TO_MASK, crosses, pad_rect};
+use coppercraft_model::geom::{Point, Polygon, Rect, mil, mm, pt};
+use coppercraft_model::pcb::{self, Footprint, Hole, Item, Layer, Pad, PadShape, RegionKind};
 use coppercraft_model::sch::{Justify, Shape, Symbol, Text};
 
 /// Which edge of an IC symbol a pin sits on.
@@ -253,9 +254,65 @@ pub fn chip(prefix: &str, size_code: &str) -> Option<Part> {
 
 // ---- SMD packages
 
-pub(crate) fn pin1_marker(it: &mut Items, outer_x: f64, y: f64) {
-    let dir = if outer_x < 0.0 { -1.0 } else { 1.0 };
-    it.line((outer_x + dir * 0.3, y), (outer_x + dir * 0.8, y));
+/// The pin 1 arrow, length and base width, and the radius of the dot used where it does not fit (mm).
+const ARROW: (f64, f64) = (0.275, 0.45);
+const DOT_RADIUS: f64 = 0.2;
+
+/// Mark pin 1 (the first pad named `1` or `A1`) with a small filled silk triangle pointing at
+/// it, or with a dot where the triangle does not fit. Never a line: a dash reads as part of the
+/// outline. The mark stays off every pad's mask clearance, off the other silk, and outside
+/// `body` `(x0, y0, x1, y1)` so it still shows once the part is soldered. Call it after the pads
+/// and silk lines are in.
+pub(crate) fn pin1_marker(it: &mut Items, body: (f64, f64, f64, f64)) {
+    let pads: Vec<&Pad> = it.0.iter().filter_map(|i| if let pcb::Kind::Pad(p) = &i.kind { Some(p) } else { None }).collect();
+    let Some(one) = pads.iter().find(|p| p.name == "1" || p.name == "A1") else { return };
+    let one = pad_rect(one);
+    let body = Rect { min: mms(body.0.min(body.2), body.1.min(body.3)), max: mms(body.0.max(body.2), body.1.max(body.3)) };
+    let overlap = |a: Rect, b: Rect| a.min.x < b.max.x && b.min.x < a.max.x && a.min.y < b.max.y && b.min.y < a.max.y;
+    let free = |mark: &[Point]| {
+        let r: Rect = mark.iter().copied().collect();
+        !overlap(r.inflate(mm(0.1)), body)
+            && pads.iter().all(|p| !overlap(r.inflate(MASK_EXPANSION + SILK_TO_MASK + mm(0.01)), pad_rect(p)))
+            && it.0.iter().all(|i| match &i.kind {
+                pcb::Kind::Track { layer: Layer::TopOverlay, a, b, width } => !crosses(r.inflate(width / 2 + mm(0.15)), *a, *b),
+                _ => true,
+            })
+    };
+    // Work in the quadrant pad 1 is in: `u` runs outward in x, `v` outward in y.
+    let mid = |a: i64, b: i64| (a + b) as f64 / 2e6;
+    let (cx, cy) = (mid(one.min.x, one.max.x), mid(one.min.y, one.max.y));
+    let (sx, sy) = (if cx <= 0.0 { -1.0 } else { 1.0 }, if cy >= 0.0 { 1.0 } else { -1.0 });
+    let far = |s: f64, lo: i64, hi: i64| (s * lo as f64).max(s * hi as f64) / 1e6;
+    let (pu, pv) = (far(sx, one.min.x, one.max.x), far(sy, one.min.y, one.max.y));
+    let (bu, bv) = (far(sx, body.min.x, body.max.x), far(sy, body.min.y, body.max.y));
+    let (u, v) = (sx * cx, sy * cy);
+    let at = |u: f64, v: f64| mms(sx * u, sy * v);
+    let (len, half) = (ARROW.0, ARROW.1 / 2.0);
+    let gap = 0.215;
+    // Above (or below) pad 1, past the side of the body.
+    let beside_body = u.max(bu + half + 0.15);
+    let steps = || (0..30).map(|k| f64::from(k) * 0.05);
+    let above = |cu: f64, tip: f64| vec![at(cu, tip), at(cu + half, tip + len), at(cu - half, tip + len)];
+    let outside = |tip: f64| vec![at(tip, v), at(tip + len, v + half), at(tip + len, v - half)];
+    let arrows = steps()
+        .take(7)
+        .filter(|_| beside_body <= pu)
+        .map(|k| above(beside_body, pv + gap + k))
+        .chain(steps().take(13).map(|k| outside((pu + gap).max(bu + 0.15) + k)))
+        .chain(steps().take(13).map(|k| above(u, (pv + gap).max(bv + 0.15) + k)));
+    let circle = |cu: f64, cv: f64| (0..16).map(|k| f64::from(k) * std::f64::consts::TAU / 16.0).map(|a| at(cu + DOT_RADIUS * a.cos(), cv + DOT_RADIUS * a.sin())).collect::<Vec<_>>();
+    let r = DOT_RADIUS;
+    let dots = steps().flat_map(|k| {
+        [circle((pu + gap).max(bu + 0.15) + r + k, v), circle(u, (pv + gap).max(bv + 0.15) + r + k), circle((pu + gap).max(bu + 0.15) + r + k, (pv + gap).max(bv + 0.15) + r + k)]
+    });
+    let mark = arrows.chain(dots).find(|m| free(m));
+    if let Some(mut outline) = mark {
+        // Counter-clockwise, whichever quadrant it was mirrored into.
+        if sx * sy < 0.0 {
+            outline.reverse();
+        }
+        it.add(pcb::Kind::Region { layer: Layer::TopOverlay, polygon: Polygon::new(outline), kind: RegionKind::Copper });
+    }
 }
 
 /// SOT-23-3, -5 or -6 (0.95 mm pitch). Pin 1 top left, counting down the left side then up the right.
@@ -283,7 +340,7 @@ pub(crate) fn dual_row(name: &str, description: &str, n: usize, pitch: f64, x: f
     let ty = body.1 / 2.0 + 0.1;
     it.line((-body.0 / 2.0, ty), (body.0 / 2.0, ty));
     it.line((-body.0 / 2.0, -ty), (body.0 / 2.0, -ty));
-    pin1_marker(&mut it, -x - pad.0 / 2.0, y0);
+    pin1_marker(&mut it, (-body.0 / 2.0, -body.1 / 2.0, body.0 / 2.0, body.1 / 2.0));
     it.finish(name, description, ty + 0.9)
 }
 
@@ -382,7 +439,7 @@ pub fn tactile_switch_6mm() -> Part {
         it.add(tht(n, mms(x, y), mm(2.0), mm(1.1), false));
     }
     it.rect(-3.0, 3.0, 3.0, -3.0);
-    it.line((-3.55, 3.55), (-2.55, 3.55));
+    pin1_marker(&mut it, (-3.0, -3.0, 3.0, 3.0));
     part("SW-TACT-6MM", "SW", "Tactile switch, 6 x 6 mm, through hole, 4 pins", "", switch_symbol(), it.finish("SW_Push_6mm", "", 4.0))
 }
 
@@ -394,7 +451,7 @@ pub fn crystal_3225() -> Part {
     }
     it.line((-1.7, 1.8), (1.7, 1.8));
     it.line((-1.7, -1.8), (1.7, -1.8));
-    it.line((-2.2, -1.5), (-2.2, -1.9));
+    pin1_marker(&mut it, (-1.6, -1.25, 1.6, 1.25));
     part("XTAL-3225", "Y", "Crystal, 3.2 x 2.5 mm, 4 pad SMD", "16M", crystal_symbol(), it.finish("Crystal_SMD_3225-4Pin_3.2x2.5mm", "", 2.7))
 }
 

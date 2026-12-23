@@ -2,7 +2,7 @@
 //! Dimensions come from the manufacturers' drawings as far as the footprint generators know them,
 //! and were compared with KiCad's stock footprints; none of these parts is marked verified.
 
-use super::generate::{Items, Side, ic_symbol, label, line, part};
+use super::generate::{Items, Side, ic_symbol, label, line, part, pin1_marker};
 use super::{LINE, Part, mms, smd, two_pin_symbol};
 use coppercraft_model::Param;
 use coppercraft_model::sch::{Shape, Symbol};
@@ -39,7 +39,7 @@ pub fn hc49_smd() -> Part {
     }
     it.line((-5.96, 2.61), (5.96, 2.61));
     it.line((-5.96, -2.61), (5.96, -2.61));
-    it.line((-6.76, -2.61), (-6.76, 2.61));
+    pin1_marker(&mut it, (-5.7, -2.35, 5.7, 2.35));
     part("XTAL-HC49-SMD", "Y", "Crystal, HC-49/SMD, 2 pads", "16M", crystal2_symbol(), it.finish("Crystal_SMD_HC49-SD", "", 3.4))
 }
 
