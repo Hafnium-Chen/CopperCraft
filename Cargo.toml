@@ -40,6 +40,12 @@ winit = { git = "https://github.com/tangency-labs/solidcraft", rev = "feb7a6ceaa
 [workspace.lints.rust]
 unsafe_code = "forbid"
 
+# What people download: no symbol tables, and optimised as one program so unused code drops out.
+[profile.release]
+strip = true
+lto = "fat"
+codegen-units = 1
+
 # Keep target/ small: many agents build here at once and full debug info filled the disk.
 [profile.dev]
 debug = "line-tables-only"

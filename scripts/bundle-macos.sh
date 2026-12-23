@@ -59,7 +59,7 @@ if [ -n "${BETA_FEED_URL:-}" ]; then
 fi
 
 target="${CARGO_TARGET_DIR:-$root/target}"
-build=(cargo build --locked --release -p coppercraft -p coppercraft-cli)
+build=(cargo build --locked --release -p coppercraft)
 if [ "${UNIVERSAL:-0}" = 1 ]; then
   case "$(uname -m)" in
     x86_64) other=aarch64-apple-darwin ;;
@@ -75,19 +75,18 @@ brand="$root/apps/coppercraft/assets/brand"
 
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources/brand/png"
-for executable in coppercraft coppercraft-cli; do
-  if [ "${UNIVERSAL:-0}" = 1 ]; then
-    lipo -create "$target/release/$executable" "$target/$other/release/$executable" \
-      -output "$app/Contents/MacOS/$executable"
-    archs=" $(lipo -archs "$app/Contents/MacOS/$executable") "
-    if [[ "$archs" != *" arm64 "* || "$archs" != *" x86_64 "* ]]; then
-      echo "macOS binary must contain arm64 and x86_64. Found:$archs" >&2
-      exit 1
-    fi
-  else
-    cp "$target/release/$executable" "$app/Contents/MacOS/"
+executable="$app/Contents/MacOS/coppercraft"
+if [ "${UNIVERSAL:-0}" = 1 ]; then
+  lipo -create "$target/release/coppercraft" "$target/$other/release/coppercraft" -output "$executable"
+  archs=" $(lipo -archs "$executable") "
+  if [[ "$archs" != *" arm64 "* || "$archs" != *" x86_64 "* ]]; then
+    echo "macOS binary must contain arm64 and x86_64. Found:$archs" >&2
+    exit 1
   fi
-done
+else
+  cp "$target/release/coppercraft" "$executable"
+fi
+ln -s coppercraft "$app/Contents/MacOS/coppercraft-cli" # the app is the command line by this name
 # Dev builds stamp the build date and time on the app icon so installed
 # copies can be told apart; releases use the committed icon as is.
 stamped=""
@@ -198,7 +197,6 @@ if [ -n "${BETA_FEED_URL:-}" ]; then
 fi
 plutil -lint "$app/Contents/Info.plist" >/dev/null
 
-codesign --force --sign - "$app/Contents/MacOS/coppercraft-cli"
 codesign --force --sign - "$app"
 codesign --verify --strict "$app"
 echo "built $app ($version)"
