@@ -118,8 +118,11 @@ fn pad(cx: &Ctx, a: &ap::Pad) -> Pad {
     let main = a.prim().sub(4);
     let raw = a.prim().sub(5);
     let ss = a.size_and_shape();
-    let top = (shape(a.top_shape(), raw), p(a.top_size_x(), a.top_size_y()));
-    let bot = (shape(a.bottom_shape(), &[]), p(a.bottom_size_x(), a.bottom_size_y()));
+    // A slot along the pad's Y: the pad turned a quarter, its sizes swapped, has it along X.
+    let turned = a.slot_along_y();
+    let size = |x: i32, y: i32| if turned { p(y, x) } else { p(x, y) };
+    let top = (shape(a.top_shape(), raw), size(a.top_size_x(), a.top_size_y()));
+    let bot = (shape(a.bottom_shape(), &[]), size(a.bottom_size_x(), a.bottom_size_y()));
     let layer = cx.layer(a.layer());
     let i32_at = |o: usize| main.get(o..o + 4).map(|b| i32::from_le_bytes([b[0], b[1], b[2], b[3]]));
     // Expansion modes (offsets 101, 102): 2 is a manual value (paste at 86, mask at 90).
@@ -132,7 +135,7 @@ fn pad(cx: &Ctx, a: &ap::Pad) -> Pad {
     Pad {
         name: a.name(),
         at: p(a.x(), a.y()),
-        angle: norm(a.rotation()),
+        angle: norm(a.rotation() + if turned { 90.0 } else { 0.0 }),
         layer,
         shape: top.0,
         size: top.1,
@@ -203,8 +206,10 @@ fn region_polygon(r: &ap::Region) -> Polygon {
 }
 
 /// The import revision boards are stamped with: 2 reads the whole stack (mask, plies, types), and
-/// rules and stack are written back.
-pub(crate) const BOARD_REV: u32 = 2;
+/// rules and stack are written back; 3 reads a slot along its pad's Y as the pad turned a quarter.
+pub(crate) const BOARD_REV: u32 = 3;
+/// The first revision that read the whole stack.
+pub(crate) const STACK_REV: u32 = 2;
 
 /// A board's stack and the file row behind each of its layers.
 pub(crate) struct StackRead {
@@ -478,6 +483,10 @@ pub fn board(project: &mut Project, d: &PcbDoc, file: &str, warnings: &mut Vec<S
         if !layers.is_empty() {
             b.stripped.push(Stripped { id: new, pad: None, layers });
         }
+    }
+    let askew = d.pads().iter().filter(|a| a.slot_angle().is_some_and(|r| r != 0.0 && r != 90.0)).count();
+    if askew > 0 {
+        warnings.push(format!("{file}: {askew} slotted hole(s) are turned to an angle other than 0 or 90 degrees inside their pad, which is not imported: they were read as running along the pad, so check those slots before making drill files"));
     }
     for (i, a) in d.pads().iter().enumerate() {
         let comp = owner(a.component(), n);
