@@ -739,7 +739,7 @@ impl W {
             .text("DESIGNITEMID", c.design_item_id())
             .s("UNIQUEID", uid);
         self.push(r.done());
-        self.unit(me, &c.symbol, c.part.max(1), &f, true);
+        self.unit(me, &c.symbol, c.part.max(1), &f);
         // Designator and parameters: exactly the shown ones visible, as the importer reads them;
         // with no list, Coppercraft's automatic places (designator above, comment below). The
         // comment drawn there is the Comment parameter, else the Value.
@@ -884,6 +884,10 @@ fn sheet_doc(sheet: &Sheet, images: &BTreeMap<String, Vec<u8>>, file: &str, rena
                 }
                 continue;
             }
+            Kind::CompileMask { a, b } => {
+                w.push(mask_record(*a, *b));
+                continue;
+            }
             // A blanket is a dashed polygon; its parameters ride on a Parameter Set directive
             // touching its first corner, as Altium attaches them.
             Kind::Blanket(b) => {
@@ -967,6 +971,11 @@ fn sheet_doc(sheet: &Sheet, images: &BTreeMap<String, Vec<u8>>, file: &str, rena
     c.to_bytes()
 }
 
+/// A compile mask's record, with the fields AltiumSharp names for it.
+pub(super) fn mask_record(a: Point, b: Point) -> Record {
+    R::new(T::CompileMask).s("OWNERPARTID", -1).at(a).corner(b).s("COLOR", LINE).s("AREACOLOR", BODY).done()
+}
+
 mod libs;
 pub use libs::{export_library, render_library};
 
@@ -974,7 +983,6 @@ fn kind_name(k: &Kind) -> &'static str {
     match k {
         Kind::HarnessConnector(_) => "harness connectors",
         Kind::SignalHarness { .. } => "signal harnesses",
-        Kind::CompileMask { .. } => "compile masks",
         Kind::NoErc { violation: Some(_), .. } => "specific ERC waivers",
         _ => "objects of other kinds",
     }
@@ -1316,6 +1324,23 @@ mod tests {
         let back = crate::sch::sheet(&mut p, &doc, "Main.SchDoc", &mut vec![]);
         let got: Vec<(PortStyle, PortAlign, bool)> = back.items.iter().filter_map(|i| match &i.kind { Kind::Port(q) => Some((q.style, q.align, q.vertical)), _ => None }).collect();
         assert_eq!(got, want);
+    }
+
+    #[test]
+    fn a_hidden_pin_net_and_a_compile_mask_survive_a_fresh_export() {
+        let mut c = part();
+        c.symbol.pins[0].hidden = true;
+        c.symbol.pins[0].hidden_net = Some("+3V3".into());
+        let mask = Kind::CompileMask { a: pt(0, 0), b: pt(12_700_000, 7_620_000) };
+        let sheet = one_sheet(vec![Kind::Component(c), mask.clone()]);
+        let mut report = Report::default();
+        let bytes = sheet_doc(&sheet, &BTreeMap::new(), "Main.SchDoc", &BTreeMap::new(), &mut BTreeMap::new(), &mut report).unwrap();
+        assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+        let doc = coppercraft_altium::sch::SchDoc::from_compound(coppercraft_altium::ole::Compound::from_bytes(&bytes).unwrap()).unwrap();
+        let back = crate::sch::sheet(&mut Project::new("scratch"), &doc, "Main.SchDoc", &mut vec![]);
+        let pins = back.items.iter().find_map(|i| if let Kind::Component(c) = &i.kind { Some(&c.symbol.pins) } else { None }).unwrap();
+        assert_eq!((pins[0].hidden_net.as_deref(), pins[1].hidden_net.as_deref()), (Some("+3V3"), None));
+        assert!(back.items.iter().any(|i| i.kind == mask));
     }
 
     #[test]

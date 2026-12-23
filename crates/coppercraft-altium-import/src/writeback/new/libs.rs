@@ -19,9 +19,8 @@ use std::path::Path;
 
 impl W {
     /// The pins and graphics of one part (`unit`) of component record `me`.
-    /// `nets` also writes each pin's Connect To net, as the parameter a sheet keeps under the pin
-    /// (a library's binary pins have not been seen with one, so a library leaves it out).
-    pub(super) fn unit(&mut self, me: usize, symbol: &Symbol, unit: u32, f: &Frame, nets: bool) {
+    /// A pin's Connect To net is the parameter a sheet keeps under the pin.
+    pub(super) fn unit(&mut self, me: usize, symbol: &Symbol, unit: u32, f: &Frame) {
         for p in &symbol.pins {
             let electrical = [PinType::Input, PinType::Io, PinType::Output, PinType::OpenCollector, PinType::Passive, PinType::HiZ, PinType::OpenEmitter, PinType::Power].iter().position(|&t| t == if p.electrical == PinType::PowerOutput { PinType::Power } else { p.electrical }).unwrap_or(4); // Altium has no Power Output
             let conglom = quarter(f.angle(p.angle)) | if p.hidden { 4 } else { 0 } | if p.hide_name { 0 } else { 8 } | if p.hide_number { 0 } else { 16 };
@@ -33,8 +32,9 @@ impl W {
                     r = r.int(conglom, 16).int(id, font);
                 }
             }
-            let pin = self.push(r.done());
-            if let Some(net) = p.hidden_net.as_ref().filter(|_| nets) {
+            // OWNERINDEX counts objects, which start after the header record.
+            let pin = self.push(r.done()) - 1;
+            if let Some(net) = &p.hidden_net {
                 self.push(R::new(T::Parameter).s("OWNERINDEX", pin).s("OWNERPARTID", -1).s("COLOR", 8_388_608).s("FONTID", 1).text("TEXT", net).text("NAME", crate::sch::HIDDEN_NET).done());
             }
         }
@@ -179,18 +179,24 @@ fn schlib(parts: &[Part], file: &str, report: &mut Report) -> coppercraft_altium
     let room = LabelRoom::new(&Default::default());
     let mut c = Compound::default();
     let mut taken: BTreeSet<String> = ["FILEHEADER", "SECTIONKEYS", "STORAGE"].map(String::from).into();
-    let (mut keys, mut off_grid, mut weight, mut sized, mut power_out) = (vec![], 0, 0, 0, 0);
+    let (mut keys, mut off_grid, mut weight, mut sized, mut power_out, mut nets) = (vec![], 0, 0, 0, 0, 0);
     let mut head: Vec<(String, Vec<u8>)> = vec![];
     for (i, p) in parts.iter().enumerate() {
         // A stand-in header record at 0 so the component is object 0, as in a SchLib stream.
         w.recs = vec![R(vec![]).done()];
         let units = p.unit_count();
+        // A library's pins have not been seen with a Connect To net, so none is written.
+        let symbol = |u: u32| {
+            let mut s = p.unit(u);
+            s.pins.iter_mut().for_each(|pin| pin.hidden_net = None);
+            s
+        };
         let comp = Component {
             designator: format!("{}?", if p.prefix.is_empty() { "U" } else { &p.prefix }),
             part: 1,
             part_count: units,
             placement: Placement::default(),
-            symbol: p.unit(1),
+            symbol: symbol(1),
             lib_ref: p.id.clone(),
             description: p.description.clone(),
             params: symbol_params(p),
@@ -201,11 +207,12 @@ fn schlib(parts: &[Part], file: &str, report: &mut Report) -> coppercraft_altium
         };
         w.component(&comp, &room, &format!("{file}/{}", p.id));
         for u in 2..=units {
-            w.unit(0, &p.unit(u), u, &SHEET_FRAME, false);
+            w.unit(0, &symbol(u), u, &SHEET_FRAME);
         }
         for pin in (1..=units).flat_map(|u| p.unit(u).pins) {
             sized += usize::from(pin.number_size > 0 || pin.name_size > 0);
             power_out += usize::from(pin.electrical == PinType::PowerOutput);
+            nets += usize::from(pin.hidden && pin.hidden_net.is_some_and(|n| n != pin.name));
         }
         let mut recs: Vec<Record> = w.recs.drain(1..).collect();
         for r in recs.iter_mut().skip(1) {
@@ -235,6 +242,7 @@ fn schlib(parts: &[Part], file: &str, report: &mut Report) -> coppercraft_altium
     for (n, what) in [
         (off_grid, "pins off the 10 mil grid were written as text records, which Altium may not read in a library"),
         (sized, "pins lose the text size set for their name or number (a library pin record has no place for it)"),
+        (nets, "hidden pins lose the net they connect to and join the net of their own name instead: set Connect To in Altium"),
         (power_out, "power output pins are written as power pins (Altium has no power output type)"),
     ] {
         if n > 0 {
