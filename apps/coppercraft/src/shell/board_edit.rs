@@ -688,7 +688,7 @@ impl Shell {
     }
 
     /// Find the designator in the jump field on the board (or a sheet), select it and go there.
-    fn be_jump(&mut self) {
+    pub(super) fn be_jump(&mut self) {
         let want = self.be.jump.trim().to_string();
         if let Some(b) = self.board_index() {
             match self.session.run("pcb.jump.component", json!({"board": b, "designator": want})) {

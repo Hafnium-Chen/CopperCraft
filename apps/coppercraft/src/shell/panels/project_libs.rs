@@ -1,5 +1,5 @@
-//! The Libraries section of the Projects panel: the project's own library (with parts not yet
-//! saved), every library added to the project, and under each part its symbol and footprint.
+//! The libraries of the Projects panel: the project's own (with parts not yet saved), whose parts
+//! the panel lists itself, and every library added to the project, with its parts under it.
 //! Also the Design > Add/Remove Library window.
 
 use crate::shell::{DocKind, Shell, icons};
@@ -10,18 +10,20 @@ use serde_json::json;
 const SHOWN: usize = 200;
 
 pub(super) struct Lib {
-    title: String,
+    pub title: String,
     /// The name `library.remove` takes; None for the project's own library.
     remove: Option<String>,
-    parts: Vec<PartRow>,
-    more: usize,
+    pub parts: Vec<PartRow>,
+    pub more: usize,
 }
 
-struct PartRow {
-    id: String,
-    footprint: String,
+pub(super) struct PartRow {
+    pub id: String,
+    pub footprint: String,
+    /// It names no footprint and has no pads.
+    pub symbol_only: bool,
     /// Has changes (or is new) and is not saved.
-    dirty: bool,
+    pub dirty: bool,
     /// Not in any library yet, so it cannot be placed.
     unsaved: bool,
 }
@@ -34,8 +36,8 @@ pub(super) enum LibDo {
     Command(&'static str),
 }
 
-/// The right-click entries shared by the Libraries header and each library.
-fn library_menu(ui: &mut Ui, todo: &mut Option<LibDo>) {
+/// The right-click entries shared by the parts heading and each library.
+pub(super) fn library_menu(ui: &mut Ui, todo: &mut Option<LibDo>) {
     for (label, id) in [("New Component", "app.new.library.schematic_library"), ("New Footprint", "app.new.library.pcb_library"), ("Add Existing Library...", "app.library.add_existing")] {
         if ui.button(label).clicked() {
             *todo = Some(LibDo::Command(id));
@@ -53,7 +55,7 @@ impl Shell {
             let part = at.map(|i| &s.editing[i]).or_else(|| s.library.get(id));
             let unsaved = s.library.get(id).is_none();
             let changed = at.and_then(|i| self.document_changes.parts.get(i)).is_some_and(|&(symbol, footprint)| symbol || footprint);
-            PartRow { id: id.to_string(), footprint: part.map(|p| p.footprint.name.clone()).unwrap_or_default(), dirty: changed || unsaved, unsaved }
+            PartRow { id: id.to_string(), footprint: part.map(|p| p.footprint.name.clone()).unwrap_or_default(), symbol_only: part.is_some_and(coppercraft_parts::Part::symbol_only), dirty: changed || unsaved, unsaved }
         };
         let list = |title: String, remove: Option<String>, mut ids: Vec<&str>| {
             ids.sort_unstable();
@@ -75,35 +77,44 @@ impl Shell {
     }
 }
 
-/// Draw the section; returns what was asked.
-pub(super) fn tree(ui: &mut Ui, libs: &[Lib]) -> Option<LibDo> {
-    let mut todo = None;
-    let head = egui::CollapsingHeader::new("Libraries").id_salt("pn_libraries").default_open(true).show(ui, |ui| {
-        for lib in libs {
-            let h = egui::CollapsingHeader::new(&lib.title).id_salt(("pn_lib", &lib.remove)).default_open(true).show(ui, |ui| {
-                if lib.parts.is_empty() {
-                    ui.weak(if lib.remove.is_none() { "No parts yet (right-click > New Component)" } else { "No parts (the library file is missing or empty)" });
-                }
-                for part in &lib.parts {
-                    part_row(ui, lib, part, &mut todo);
-                }
-                if lib.more > 0 {
-                    ui.weak(format!("{} more: search them in the Components panel", lib.more));
-                }
-            });
-            h.header_response.context_menu(|ui| {
-                library_menu(ui, &mut todo);
-                if let Some(name) = &lib.remove
-                    && ui.button("Remove from Project").on_hover_text("The library file is left as it is").clicked()
-                {
-                    todo = Some(LibDo::Remove(name.clone()));
-                    ui.close();
-                }
-            });
+/// Draw the libraries added to the project; returns what was asked.
+pub(super) fn tree(ui: &mut Ui, libs: &[Lib], todo: &mut Option<LibDo>) {
+    for lib in libs {
+        let h = egui::CollapsingHeader::new(&lib.title).id_salt(("pn_lib", &lib.remove)).default_open(libs.len() == 1).show(ui, |ui| {
+            if lib.parts.is_empty() {
+                ui.weak("No parts (the library file is missing or empty)");
+            }
+            for part in &lib.parts {
+                part_row(ui, lib, part, todo);
+            }
+            if lib.more > 0 {
+                ui.weak(format!("{} more: search them in the Components panel", lib.more));
+            }
+        });
+        h.header_response.context_menu(|ui| {
+            library_menu(ui, todo);
+            if let Some(name) = &lib.remove
+                && ui.button("Remove from Project").on_hover_text("The library file is left as it is").clicked()
+            {
+                *todo = Some(LibDo::Remove(name.clone()));
+                ui.close();
+            }
+        });
+    }
+}
+
+/// A part's right-click menu.
+pub(super) fn part_menu(ui: &mut Ui, part: &PartRow, todo: &mut Option<LibDo>) {
+    for (label, kind) in [("Edit Symbol", DocKind::Schematic), ("Edit Footprint", DocKind::Pcb)] {
+        if ui.button(label).clicked() {
+            *todo = Some(LibDo::Open(part.id.clone(), kind));
+            ui.close();
         }
-    });
-    head.header_response.context_menu(|ui| library_menu(ui, &mut todo));
-    todo
+    }
+    if ui.add_enabled(!part.unsaved, egui::Button::new("Place")).on_disabled_hover_text("Save the part first").clicked() {
+        *todo = Some(LibDo::Place(part.id.clone()));
+        ui.close();
+    }
 }
 
 fn part_row(ui: &mut Ui, lib: &Lib, part: &PartRow, todo: &mut Option<LibDo>) {
@@ -118,18 +129,7 @@ fn part_row(ui: &mut Ui, lib: &Lib, part: &PartRow, todo: &mut Option<LibDo>) {
             if r.double_clicked() {
                 *todo = Some(LibDo::Open(part.id.clone(), DocKind::Schematic));
             }
-            r.context_menu(|ui| {
-                for (label, kind) in [("Edit Symbol", DocKind::Schematic), ("Edit Footprint", DocKind::Pcb)] {
-                    if ui.button(label).clicked() {
-                        *todo = Some(LibDo::Open(part.id.clone(), kind));
-                        ui.close();
-                    }
-                }
-                if ui.add_enabled(!part.unsaved, egui::Button::new("Place")).on_disabled_hover_text("Save the part first").clicked() {
-                    *todo = Some(LibDo::Place(part.id.clone()));
-                    ui.close();
-                }
-            });
+            r.context_menu(|ui| part_menu(ui, part, todo));
         })
         .body(|ui| {
             let footprint = if part.footprint.is_empty() { "Footprint".to_string() } else { format!("Footprint {}", part.footprint) };

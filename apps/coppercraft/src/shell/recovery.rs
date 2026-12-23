@@ -104,7 +104,7 @@ impl Shell {
     }
 
     /// Save the parts and the project before the session goes. False leaves it unsaved.
-    fn save_all(&mut self) -> bool {
+    pub(super) fn save_all(&mut self) -> bool {
         if self.session.path.is_none() && !self.save_design(false) {
             return false;
         }
