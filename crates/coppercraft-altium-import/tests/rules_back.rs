@@ -191,11 +191,8 @@ fn a_rule_that_followed_a_renamed_net_is_not_warned_of() {
     doc.rules_mut()[1].set("SCOPE1EXPRESSION", "InNet('VCC')");
     doc.to_compound().write(&d.source()).unwrap();
     let mut imp = import(&d.source()).unwrap();
-    imp.project.boards[0].nets.iter_mut().find(|n| n.name == "VCC").unwrap().name = "3V3".into();
-    // A rename that left the rule behind is told.
-    let (r, _) = d.export(&imp, "behind");
-    assert!(astray(&r).len() == 1 && astray(&r)[0].contains("VCC"), "{:?}", r.warnings);
-    // Update PCB renames the net in the rules too.
+    // Update PCB gives the pads the new net and renames it in the rules; the file keeps the old one.
+    imp.project.boards[0].nets.push(Net { name: "3V3".into() });
     let scope = rename_nets(rule(&mut imp, "Width").scope1(), |n| (n == "VCC").then(|| "3V3".into())).unwrap();
     rule(&mut imp, "Width").set_scope1(&scope);
     let (r, file) = d.export(&imp, "out");

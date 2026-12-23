@@ -353,3 +353,25 @@ pub(super) fn mask_keys(board: &Board, rec: &mut coppercraft_altium::pcb::PropRe
         set_text(rec, &format!("{p}MATERIAL"), &l.material);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use coppercraft_model::pcb::Net;
+    use coppercraft_model::rules::RuleKind;
+
+    #[test]
+    fn a_net_gone_from_the_board_is_told_unless_the_original_lacked_it_too() {
+        let mut rules: Vec<Rule> = ["Was", "Never", "Here"].iter().map(|n| Rule::new(RuleKind::Clearance, n, 1)).collect();
+        for (i, r) in rules.iter_mut().enumerate() {
+            r.set_unique_id(&format!("AAAAAAA{i}"));
+            r.set_scope1(&format!("InNet('{}')", r.name().to_uppercase()));
+        }
+        let mut doc = PcbDoc::from_compound(Default::default());
+        rules.iter().for_each(|r| doc.rules_mut().push(rule_record(0, r)));
+        let board = |nets: &[&str]| Board { nets: nets.iter().map(|n| Net { name: n.to_string() }).collect(), rules: rules.clone(), ..Default::default() };
+        let mut report = Report::default();
+        missing_nets(&doc, &board(&["Here"]), &board(&["Was", "Here"]), "B.PcbDoc", &mut report);
+        assert!(report.warnings.len() == 1 && report.warnings[0].contains("rule Was is for net WAS"), "{:?}", report.warnings);
+    }
+}
