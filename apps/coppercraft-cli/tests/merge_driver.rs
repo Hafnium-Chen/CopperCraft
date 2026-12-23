@@ -1,5 +1,6 @@
 //! git with Coppercraft's merge driver: two branches moving neighbouring components (one line
-//! apart in the .ccpcb, which plain git calls a conflict) merge cleanly.
+//! apart in the .ccpcb, which plain git calls a conflict) merge cleanly, and what each branch
+//! adds keeps its nets and its sheets.
 
 use coppercraft_engine::Session;
 use coppercraft_model::pcb;
@@ -306,5 +307,44 @@ fn neighbouring_components_merge_with_the_driver() {
     assert!(!m.status.success());
     let text = std::fs::read_to_string(dir.join("LED Board.ccpcb")).unwrap();
     assert_eq!(text.matches("<<<<<<< ours").count(), 1, "one marked conflict, the rest merged");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Issue 679: both branches add a sheet and put its part on the board. The parts have the same
+/// ids on both sides; each board part stays the one on its own sheet, and so do variant entries.
+#[test]
+fn a_part_added_on_a_new_sheet_of_each_branch_keeps_its_place_on_the_board() {
+    let Some((dir, file, base, mut s)) = led_repo("sheet-parts") else { return };
+    s.run("project.variant.add", json!({"name": "Lite"})).unwrap();
+    s.run("vcs.commit", json!({"message": "Variant"})).unwrap();
+    let side = |branch: &str, sheet: &str, part: &str| {
+        checkout(&dir, &["-B", branch, &base]);
+        let mut s = open(&file);
+        add_sheet(&mut s, sheet, part);
+        s.run("pcb.update_from_schematic", json!({})).unwrap();
+        s.run("vcs.commit", json!({"message": sheet})).unwrap();
+        s
+    };
+    let mut a = side("a", "Power", "R10");
+    a.run("project.variant.fit", json!({"variant": "Lite", "designators": ["R10"], "fitted": false})).unwrap();
+    a.run("vcs.commit", json!({"message": "Lite has no R10"})).unwrap();
+    let b = side("b", "Sensor", "R20");
+    let m = merge(&dir, "a", None);
+    assert!(m.status.success(), "merge: {}", said(&m));
+    let mut merged = open(&file);
+    let mut want = copper(&b);
+    want.extend(copper(&a));
+    assert_eq!(copper(&merged), want);
+    // Every board part names the schematic part of its own designator.
+    let drawn: BTreeMap<String, String> = merged.project.sch_components().map(|(_, c)| c.designator.clone()).zip(merged.project.sheets.iter().flat_map(|s| s.items.iter()).filter(|i| matches!(i.kind, coppercraft_model::sch::Kind::Component(_))).map(|i| i.id.0.to_string())).collect();
+    for c in merged.project.boards[0].components.iter() {
+        assert_eq!(c.part, drawn[&c.designator], "{}", c.designator);
+    }
+    let lite = coppercraft_connect::variants::view(&merged.project, Some("Lite"), None).unwrap();
+    assert_eq!(lite.not_fitted, ["R10"]);
+    // The board already matches the schematic, and saving keeps it so.
+    merged.run("pcb.update_from_schematic", json!({})).unwrap();
+    merged.run("project.save", json!({})).unwrap();
+    assert_eq!(copper(&open(&file)), want);
     let _ = std::fs::remove_dir_all(&dir);
 }

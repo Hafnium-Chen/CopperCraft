@@ -229,6 +229,43 @@ fn a_hand_edited_project_cannot_make_save_delete_other_files() {
     assert!(open(&dir.join("y.ccprj")).is_err());
 }
 
+/// What merging two branches that each added a sheet leaves: the project gives the second a new
+/// id, which its own file does not have yet.
+#[test]
+fn a_document_the_merge_gave_a_new_id_opens_and_saves_with_it() {
+    let dir = scratch("merged-ids");
+    let mut p = sample();
+    let mut twin = (*p.sheets[0]).clone();
+    twin.name = "Twin".into();
+    p.sheets.push(twin.into());
+    let own = p.sheets[0].id;
+    p.sheets.last_mut().unwrap().id = Id(2000);
+    let header = save(&p, &dir).unwrap();
+    let twin = dir.join("Twin.ccsch");
+    let text = std::fs::read_to_string(&twin).unwrap();
+    std::fs::write(&twin, text.replacen("\"id\":2000", &format!("\"id\":{}", own.0), 1)).unwrap();
+    let back = open(&header).unwrap();
+    assert_eq!((back.sheets[0].id, back.sheets.last().unwrap().id), (own, Id(2000)));
+    assert!(back.next_id > 2000);
+    save(&back, &header).unwrap();
+    assert_eq!(std::fs::read_to_string(&twin).unwrap(), text);
+
+    // Merged by hand, both may be listed with one id: neither is saved over the other.
+    let listed = std::fs::read_to_string(&header).unwrap();
+    std::fs::write(&header, listed.replacen("\"id\":2000", &format!("\"id\":{}", own.0), 1)).unwrap();
+    std::fs::write(&twin, text.replacen("\"id\":2000", &format!("\"id\":{}", own.0), 1)).unwrap();
+    let back = open(&header).unwrap();
+    assert_ne!(back.sheets.last().unwrap().id, own);
+    save(&back, &header).unwrap();
+    let again = open(&header).unwrap();
+    assert_eq!(again, back);
+    assert_eq!(again.sheets.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), p.sheets.iter().map(|s| s.name.as_str()).collect::<Vec<_>>());
+
+    // Any other id is another file.
+    std::fs::write(&twin, text.replacen("\"id\":2000", "\"id\":77", 1)).unwrap();
+    assert!(open(&header).unwrap_err().to_string().contains("sheet id 77 but the project lists"));
+}
+
 #[test]
 fn lone_documents_open_and_save_back() {
     let dir = scratch("lone");
