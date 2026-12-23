@@ -91,6 +91,12 @@ impl Session {
         self.editing.iter().filter(|part| base.parts.get(&part.id) != Some(part)).collect()
     }
 
+    /// Did `was`, the open parts of before, get an edit no library file has? Opening a part
+    /// or a footprint and closing it again are none.
+    pub(crate) fn part_edited_since(&self, was: &[Part]) -> bool {
+        self.editing != was && if self.tracks_document_saves() { self.edited_parts().into_iter().any(|p| !was.contains(p)) } else { true }
+    }
+
     /// Stable until a model edit, successful save, or replacement changes a marker.
     pub fn document_change_revision(&self) -> (u64, u64) {
         (self.edits, self.document_baseline.as_ref().map_or(0, |base| base.revision))

@@ -520,9 +520,9 @@ impl Session {
                     (self.hooks.after_edit)(&before, &mut self.project, &mut v);
                 }
                 if self.project != before || self.editing != parts {
+                    self.dirty |= self.project != before || self.part_edited_since(&parts);
                     self.push_undo((cmd.title.to_string(), before, parts, self.turn.running));
                     self.redo.clear();
-                    self.dirty = true;
                     self.edits += 1;
                 }
                 Ok(said(v))
@@ -582,8 +582,8 @@ impl Session {
         if self.project.libraries != now.0.libraries {
             self.load_project_parts();
         }
+        self.dirty |= self.project != now.0 || self.part_edited_since(&now.1);
         self.redo.push((title.clone(), now.0, now.1, own));
-        self.dirty = true;
         self.edits += 1;
         Some(title)
     }
@@ -596,8 +596,8 @@ impl Session {
         if self.project.libraries != now.0.libraries {
             self.load_project_parts();
         }
+        self.dirty |= self.project != now.0 || self.part_edited_since(&now.1);
         self.undo.push_back((title.clone(), now.0, now.1, own));
-        self.dirty = true;
         self.edits += 1;
         Some(title)
     }
