@@ -77,6 +77,7 @@ pub mod via_net;
 mod dim_object;
 mod paste_special;
 mod backanno;
+pub mod eco;
 mod back_annotate;
 mod board;
 mod channels;

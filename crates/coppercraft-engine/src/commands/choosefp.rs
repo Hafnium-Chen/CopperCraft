@@ -72,6 +72,20 @@ pub(super) fn pins_off_board(s: &Session, board: usize, c: &sch::Component, part
     Some(format!("{d} has pins with no pad on the board, so they are not connected there: {}; {fix}", off.join(", ")))
 }
 
+/// Say in the change order which new footprints do not fit their symbols.
+pub(super) fn swapped_pins(s: &Session, board: usize, swapped: &[String], pins: &HashMap<String, BTreeSet<String>>, gate: &mut super::eco::Gate) {
+    let Some(b) = s.project.boards.get(board).filter(|_| gate.listing()) else { return };
+    for d in swapped {
+        let (Some(c), Some(pins)) = (b.components.iter().find(|c| c.designator == *d), pins.get(d)) else { continue };
+        let fp = &c.footprint;
+        let (off, _) = pairing(pins.iter().map(String::as_str), fp);
+        if off.is_empty() { continue }
+        let pads = fp.items.iter().filter_map(|i| if let pcb::Kind::Pad(p) = &i.kind { Some(p.name.as_str()) } else { None }).filter(|n| !n.is_empty()).collect::<BTreeSet<_>>().len();
+        let why = if pads < pins.len() { format!("{} has {pads} pads but the symbol has {} pins", fp.name, pins.len()) } else { format!("{} has no pad for pin{} {}", fp.name, if off.len() == 1 { "" } else { "s" }, off.join(", ")) };
+        gate.problem(super::eco::Kind::ChangeFootprint, d, None, why);
+    }
+}
+
 /// The part whose footprint was chosen, or a stand-in for a footprint no part names; None when there is no choice or the part is missing.
 pub(super) fn chosen<'a>(s: &'a Session, c: &sch::Component) -> Option<&'a Part> {
     s.footprint_source(chosen_id(c)?)
