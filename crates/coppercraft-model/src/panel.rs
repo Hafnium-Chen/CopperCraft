@@ -4,7 +4,7 @@
 //! suffixed by copy number (`R1_1`, `R1_2`...), counted row by row from the bottom-left, and so
 //! do their nets (`GND_1`).
 
-use crate::pcb::{Board, Edge, EmbeddedBoard, Expansion, Item, Kind, NetId, RuleKind, Stripped};
+use crate::pcb::{Board, Edge, EmbeddedBoard, Item, Kind, NetId, Stripped};
 use crate::{Id, PartRef, Project};
 use coppercraft_geom::{Arc, Placement, Polygon, Rect, pt};
 
@@ -130,23 +130,10 @@ fn renet(k: &Kind, net: &impl Fn(NetId) -> NetId) -> Kind {
     k
 }
 
-/// The mask and paste expansion a board's rules give its pads.
-fn expansion(b: &Board) -> Expansion {
-    let rule = |k| crate::rules::board_wide(&b.rules, &k).and_then(|r| r.length("EXPANSION")).map(|l| l.0);
-    Expansion { mask: rule(RuleKind::SolderMaskExpansion), paste: rule(RuleKind::PasteMaskExpansion) }
-}
-
-/// Gives a pad the expansions it does not set itself.
-fn expand(k: &mut Kind, e: Expansion) {
-    if let Kind::Pad(p) = k {
-        p.expansion = Expansion { mask: p.expansion.mask.or(e.mask), paste: p.expansion.paste.or(e.paste) };
-    }
-}
-
 /// Board `bi` with its embedded board arrays stamped in: the copies' components, primitives and
 /// cutouts join the panel's own (rails, fiducials, tooling holes, breakaway features). A board
 /// with no arrays comes back unchanged. The panel's rules stay its own, so each copied pad carries
-/// the mask and paste expansion its board's rules give it. A panel whose layer count is not its boards' is refused
+/// the mask and paste expansion its board's rules give it ([`crate::expansion::applied`]). A panel whose layer count is not its boards' is refused
 /// ([`check_layers`]).
 pub fn flatten(project: &Project, bi: usize) -> Result<Board, String> {
     let panel = project.boards.get(bi).map(|x| &**x).ok_or_else(|| format!("no board {bi} in the project (it has {})", project.boards.len()))?;
@@ -170,7 +157,7 @@ pub fn flatten(project: &Project, bi: usize) -> Result<Board, String> {
             return Err(format!("embedded board `{}` is mirrored, and bottom-side copies are not built yet: set mirror false", a.child));
         }
         check_layers(panel, child)?;
-        let own = expansion(child);
+        let child = &crate::expansion::applied(child);
         for xf in copies(a) {
             n += 1;
             // Each copy has its own nets, named like its designators (`GND_2`), so checks see
@@ -206,7 +193,6 @@ pub fn flatten(project: &Project, bi: usize) -> Result<Board, String> {
                         it.id = new;
                     }
                     it.kind = renet(&it.kind, &net);
-                    expand(&mut it.kind, own);
                     it.net = it.net.map(net);
                 }
                 out.components.push(c);
@@ -214,8 +200,7 @@ pub fn flatten(project: &Project, bi: usize) -> Result<Board, String> {
             for it in &child.items {
                 let new = id();
                 ids.insert(it.id, new);
-                let mut kind = kind(&it.kind, &xf, &net);
-                expand(&mut kind, own);
+                let kind = kind(&it.kind, &xf, &net);
                 out.items.push(Item { id: new, origin: it.origin.clone(), net: it.net.map(net), kind }.into());
             }
             // Inner pads removed on the board stay removed on its copies.

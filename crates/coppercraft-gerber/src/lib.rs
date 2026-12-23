@@ -37,9 +37,9 @@ pub const NOT_FAB: [u8; 4] = [13, 14, 15, 16];
 pub struct Options {
     /// File name stem; empty means the board name.
     pub stem: String,
-    /// Solder mask opening growth per side. A board `SolderMaskExpansion` rule overrides it.
+    /// Solder mask opening growth per side, for a pad no `SolderMaskExpansion` rule's scope matches.
     pub mask_expansion: Coord,
-    /// Paste opening growth per side. A board `PasteMaskExpansion` rule overrides it.
+    /// Paste opening growth per side, for a pad no `PasteMaskExpansion` rule's scope matches.
     pub paste_expansion: Coord,
     /// Line width of the board profile.
     pub profile_width: Coord,
