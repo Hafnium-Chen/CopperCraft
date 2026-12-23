@@ -211,7 +211,7 @@ cmd!(UPDATE_SYMBOLS, "library.update_symbols", "Update Symbols From Libraries", 
             }
         }
         if let Some(d) = a.designators.as_ref().and_then(|d| d.iter().find(|d| !s.project.sheets.iter().flat_map(|sh| &sh.items).any(|i| matches!(&i.kind, sch::Kind::Component(c) if c.designator == **d)))) {
-            return Err(Error::Refused(format!("no component {d} in the schematic")));
+            return Err(super::channels::no_component(&s.project, d, &format!("no component {d} in the schematic")));
         }
         let applied = a.apply && !todo.is_empty();
         if a.apply && !blocked.is_empty() && !a.allow_pin_changes {

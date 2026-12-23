@@ -57,7 +57,7 @@ pub fn warnings(project: &Project) -> Vec<String> {
     }
 
     let (powers, names) = same_names(&design, &ours);
-    say(powers, "power ports kept to their own sheets by Strict Hierarchical scope, but KiCad joins them; rename them or join them here");
+    say(powers, "power names (hidden power pins) kept to their own sheets by Strict Hierarchical scope, but KiCad joins them; rename them or join them here");
     say(names, "the name of more than one net (a net label, port or power port on each), which KiCad joins into one; rename one of them");
 
     if has(&|k| matches!(k, Kind::Component(c) if c.symbol.pins.iter().any(by_name))) {

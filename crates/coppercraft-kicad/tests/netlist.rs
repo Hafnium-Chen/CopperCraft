@@ -262,7 +262,9 @@ fn kicad_reads_repeated_sheets_with_their_channel_names() {
     for (tag, p) in &designs {
         // The designs are what they are meant to be: every channel has parts of its own.
         let nl = coppercraft_connect::netlist(p);
-        assert!(nl.warnings.is_empty(), "{tag}: {:?}", nl.warnings);
+        // In Global scope the port SIG is one net in every channel, which joins the bus members.
+        let joined: &[&str] = if *tag == "repeat-global" { &["net SIG1 also named SIG2, SIG3"] } else { &[] };
+        assert_eq!(nl.warnings, joined, "{tag}");
         let want = match *tag {
             "twice" => ("R10.2", "1", "R3"),
             "nested" => ("R11.2.1", "1", "R2"),
