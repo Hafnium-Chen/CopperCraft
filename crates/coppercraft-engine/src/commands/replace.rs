@@ -92,8 +92,11 @@ fn contacts(sheet: &sch::Sheet, at: Point, own: &[u64]) -> BTreeSet<(u64, String
 fn variant_notes(s: &Session, designator: &str) -> Vec<String> {
     let mut names = coppercraft_connect::channels::names(&s.project, designator);
     names.push(designator.to_string());
+    let index = coppercraft_connect::variants::Index::new(&coppercraft_connect::channels::parts(&s.project));
     let mut out = vec![];
-    for v in &s.project.variants {
+    for def in &s.project.variants {
+        // Entries are stored by part: read them by the names the sheets give those parts now.
+        let v = index.view(&s.project, def, None);
         for d in names.iter().collect::<BTreeSet<_>>() {
             if v.not_fitted.contains(d) {
                 out.push(format!("variant {}: {d} is not fitted", v.name));

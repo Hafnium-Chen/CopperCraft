@@ -9,6 +9,7 @@
 pub mod channels;
 pub mod erc_options;
 pub mod harness;
+pub mod variants;
 pub mod xref;
 
 use coppercraft_model::Project;
@@ -660,6 +661,17 @@ pub fn netlist_of(design: &channels::Design) -> Netlist {
         out.push(Net { name: unique, pins });
     }
     out.sort_by(|a, b| a.name.cmp(&b.name));
+    // One pin number is one piece of metal: a pin shared by every unit of a part can only be on one net.
+    let mut on: BTreeMap<&PinRef, BTreeSet<&str>> = BTreeMap::new();
+    for net in &out {
+        for pin in &net.pins {
+            on.entry(pin).or_default().insert(&net.name);
+        }
+    }
+    for (pin, nets) in on.into_iter().filter(|(_, n)| n.len() > 1) {
+        let (d, p) = (&pin.designator, &pin.pin);
+        warnings.push(format!("pin {d}.{p} is on {} nets, {}, but it is one pin and the board gives it only one of them; wire it the same on every unit of {d} (if two different parts are both called {d}, rename one)", nets.len(), nets.into_iter().collect::<Vec<_>>().join(" and ")));
+    }
     let port_groups = port_nodes.iter().map(|&(si, id, n)| ((si, id), uf.find(n))).collect();
     let items = item_nodes.into_iter().chain(port_nodes).filter_map(|(si, id, n)| Some(((si, id), root_name.get(&uf.find(n))?.clone()))).collect();
     let mut params: BTreeMap<String, Vec<coppercraft_model::Param>> = BTreeMap::new();
@@ -824,6 +836,35 @@ mod tests {
         assert_eq!(n.net_of("R1", "2"), Some("NetD1_2"));
         assert_eq!(n.nets.len(), 3, "{:#?}", n.nets);
         assert!(n.warnings.is_empty());
+    }
+
+    #[test]
+    fn a_shared_pin_wired_differently_on_two_units_is_a_warning() {
+        let mut p = Project::new("t");
+        let mut s = sch::Sheet::default();
+        // Two units of U1; the pin on the right belongs to both.
+        for (unit, y) in [(1, 1000.0), (2, 2000.0)] {
+            place(&mut s, "RES-0603", "U1", (1500.0, y), 0.0); // (1300,y) (1700,y)
+            let item = s.items.last_mut().unwrap();
+            let Kind::Component(c) = &mut item.kind else { unreachable!() };
+            (c.part, c.part_count) = (unit, 2);
+            let mut left = c.symbol.pins[0].clone();
+            (left.part, left.number) = (2, "3".into());
+            c.symbol.pins[0].part = 1;
+            c.symbol.pins[1].part = 0;
+            c.symbol.pins.push(left);
+            wire(&mut s, &[(1700.0, y), (1800.0, y)]);
+        }
+        power(&mut s, "VCC", (1800.0, 1000.0));
+        power(&mut s, "VCC", (1800.0, 2000.0));
+        p.sheets.push(s.clone().into());
+        assert_eq!(netlist(&p).warnings, Vec::<String>::new(), "the same net on both units is fine");
+        let item = s.items.last_mut().unwrap();
+        let Kind::PowerPort(port) = &mut item.kind else { unreachable!() };
+        port.net = "GND".into();
+        p.sheets = vec![s.into()];
+        let w = netlist(&p).warnings;
+        assert!(w.iter().any(|w| w.starts_with("pin U1.2 ") && w.contains("GND") && w.contains("VCC")), "{w:?}");
     }
 
     #[test]

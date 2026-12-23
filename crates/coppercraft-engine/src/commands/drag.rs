@@ -2,7 +2,7 @@
 //! track ends follow pads, vias and tracks on a board; one track dragged on its own slides
 //! square to itself and its neighbours stretch along their own lines so corners keep their angle.
 
-use super::{Len, P, Targets, board_mut, reflect, sheet_mut, targets, transform};
+use super::{Len, P, Targets, board_mut, push_sch, reflect, sheet_mut, targets, transform};
 use crate::{Command, Error, Result, Sel, Session, params};
 use coppercraft_model::geom::{Point, pt};
 use coppercraft_model::{Id, pcb, sch};
@@ -124,7 +124,7 @@ pub(super) fn refuse_locked(s: &Session, items: &[Sel]) -> Result<()> {
     Ok(())
 }
 
-cmd!(SCH_DRAG, "sch.drag", "Drag", "Move `items` (or the selection) by dx, dy, dragging the ends of wires attached to moved pins and ports, and of wires teed onto a moved wire, so the wires stay square. Net labels, No ERC markers, parameter set directives and junctions on a moved pin, or on a wire that moves or stretches, stay on it, except that a net label or junction also on a wire that stays is left there. With `angle` (degrees counter-clockwise) or `mirror` (\"x\" swaps left and right, \"y\" top and bottom) about `about` it turns or flips them instead, the wires still following, as Space, X and Y do in the middle of an Altium drag.", edits: true,
+cmd!(SCH_DRAG, "sch.drag", "Drag", "Move `items` (or the selection) by dx, dy, dragging the ends of wires attached to moved pins and ports, and of wires teed onto a moved wire, so the wires stay square. Where a part, wire, net label, power port, port, No ERC or directive sat straight on a pin, power port or port with no wire to stretch, a new wire is added so it stays connected. Net labels, No ERC markers, parameter set directives and junctions on a moved pin, or on a wire that moves or stretches, stay on it, except that a net label or junction also on a wire that stays is left there. With `angle` (degrees counter-clockwise) or `mirror` (\"x\" swaps left and right, \"y\" top and bottom) about `about` it turns or flips them instead, the wires still following, as Space, X and Y do in the middle of an Altium drag.", edits: true,
     example: json!({"dx": "100mil", "dy": 0}),
     run: |s, v| {
         let a: SchDragArgs = params("sch.drag", v)?;
@@ -168,6 +168,7 @@ cmd!(SCH_DRAG, "sch.drag", "Drag", "Move `items` (or the selection) by dx, dy, d
                 _ => {}
             }
         }
+        let links = pin_links(s, &items, &ends, &segs, &f);
         for sel in &items {
             if let Some(swap_x) = horiz {
                 reflect(s, *sel, &f, swap_x)?;
@@ -175,7 +176,7 @@ cmd!(SCH_DRAG, "sch.drag", "Drag", "Move `items` (or the selection) by dx, dy, d
                 transform(s, *sel, &f, angle)?;
             }
         }
-        let (mut stretched, mut followed) = (0, 0);
+        let (mut stretched, mut followed, mut added) = (0, 0, 0);
         let sheets: std::collections::BTreeSet<usize> = ends.iter().map(|e| e.0).collect();
         for si in sheets {
             let here: Vec<Point> = ends.iter().filter(|e| e.0 == si).map(|e| e.1).collect();
@@ -241,11 +242,13 @@ cmd!(SCH_DRAG, "sch.drag", "Drag", "Move `items` (or the selection) by dx, dy, d
             let marks: Vec<(Id, Point)> = s.project.sheets[si].items.iter().filter_map(|item| {
                 // A net label or junction also on a wire that stays belongs to that wire.
                 let stays = |at: Point| staying.iter().any(|&g| on_segment(at, g));
+                // What sits on a pin, power port or port that does not move stays on it.
+                let fixed = |at: Point| links.iter().any(|l| l.sheet == si && l.from == at);
                 let at = match &item.kind {
-                    sch::Kind::NetLabel(l) if !stays(l.at) => l.at,
-                    sch::Kind::Junction { at } if !stays(*at) => *at,
-                    sch::Kind::NoErc { at, .. } => *at,
-                    sch::Kind::ParameterSet(p) => p.at,
+                    sch::Kind::NetLabel(l) if !stays(l.at) && !fixed(l.at) => l.at,
+                    sch::Kind::Junction { at } if !stays(*at) && !fixed(*at) => *at,
+                    sch::Kind::NoErc { at, .. } if !fixed(*at) => *at,
+                    sch::Kind::ParameterSet(p) if !fixed(p.at) => p.at,
                     _ => return None,
                 };
                 (!items.contains(&Sel::Sheet { sheet: si, id: item.id.0 })).then_some((item.id, at))
@@ -265,6 +268,10 @@ cmd!(SCH_DRAG, "sch.drag", "Drag", "Move `items` (or the selection) by dx, dy, d
                 }
             }
         }
+        for l in &links {
+            push_sch(s, l.sheet, sch::Kind::Wire { points: l.points(), style: Default::default() })?;
+            added += 1;
+        }
         // Part text follows the part and steps clear of anything it now sits on.
         for sel in &items {
             let Sel::Sheet { sheet, id } = *sel else { continue };
@@ -272,8 +279,79 @@ cmd!(SCH_DRAG, "sch.drag", "Drag", "Move `items` (or the selection) by dx, dy, d
                 super::labels::tidy_sheet(sh, Some(&[Id(id)]), false, &mut vec![], &mut vec![]);
             }
         }
-        Ok(json!({"moved": items.len(), "wires_stretched": stretched, "followed": followed}))
+        Ok(json!({"moved": items.len(), "wires_stretched": stretched, "wires_added": added, "followed": followed}))
     });
+
+/// A wire to add from something that stays put to where the thing that sat on it went.
+struct Link {
+    sheet: usize,
+    from: Point,
+    to: Point,
+    /// The way a pin points out from its part, to leave it that way.
+    out: Point,
+    /// Points the corner keeps clear of: a corner on a pin would connect to it.
+    taken: Vec<Point>,
+}
+
+impl Link {
+    fn points(&self) -> Vec<Point> {
+        let (a, b) = (self.from, self.to);
+        if a.x == b.x || a.y == b.y {
+            return vec![a, b];
+        }
+        let (flat, upright) = (pt(b.x, a.y), pt(a.x, b.y));
+        // Carry on out of the pin when the far end is ahead of it, else turn off at once.
+        let along = if self.out.x.abs() >= self.out.y.abs() {
+            if (b.x - a.x).signum() == -self.out.x.signum() { [upright, flat] } else { [flat, upright] }
+        } else if (b.y - a.y).signum() == -self.out.y.signum() {
+            [flat, upright]
+        } else {
+            [upright, flat]
+        };
+        let corner = along.into_iter().find(|c| !self.taken.contains(c)).unwrap_or(along[0]);
+        vec![a, corner, b]
+    }
+}
+
+/// The wires a drag has to add: one from each pin, power port and port that stays put and had
+/// something moving sat straight on it. `ends` and `segs` are what moves, before it moves.
+fn pin_links(s: &Session, items: &[Sel], ends: &[(usize, Point)], segs: &[(usize, Point, Point)], f: &impl Fn(Point) -> Point) -> Vec<Link> {
+    let mut links: Vec<Link> = vec![];
+    for (si, sheet) in s.project.sheets.iter().enumerate() {
+        let selected = |id: Id| items.contains(&Sel::Sheet { sheet: si, id: id.0 });
+        let mut moved: Vec<Point> = ends.iter().filter(|e| e.0 == si).map(|e| e.1).collect();
+        moved.extend(sheet.items.iter().filter(|i| selected(i.id)).filter_map(|i| match &i.kind {
+            sch::Kind::NoErc { at, .. } => Some(*at),
+            sch::Kind::ParameterSet(p) => Some(p.at),
+            _ => None,
+        }));
+        if moved.is_empty() {
+            continue;
+        }
+        let mut fixed: Vec<(Point, Point, bool)> = vec![];
+        for item in sheet.items.iter().filter(|i| !selected(i.id)) {
+            match &item.kind {
+                sch::Kind::Component(c) => fixed.extend(c.symbol.pins.iter().filter(|p| p.part == 0 || p.part == c.part).map(|p| {
+                    let hot = c.placement.apply(p.hot());
+                    (hot, hot - c.placement.apply(p.at), true)
+                })),
+                sch::Kind::PowerPort(p) => fixed.push((p.at, Point::ZERO, false)),
+                sch::Kind::Port(p) => fixed.extend(coppercraft_connect::port_ends(p).map(|q| (q, Point::ZERO, false))),
+                _ => {}
+            }
+        }
+        let taken: Vec<Point> = fixed.iter().map(|p| p.0).collect();
+        for (from, out, pin) in fixed {
+            // A power port or port also takes a wire that passes through it; a pin only an end.
+            let touched = moved.contains(&from) || !pin && segs.iter().any(|g| g.0 == si && on_segment(from, (g.1, g.2)));
+            let to = f(from);
+            if touched && to != from && !links.iter().any(|l| l.sheet == si && l.from == from) {
+                links.push(Link { sheet: si, from, to, out, taken: taken.clone() });
+            }
+        }
+    }
+    links
+}
 
 /// Where the lines a+t*r and c+u*q cross, or None when parallel.
 fn cross_point(a: Point, r: Point, c: Point, q: Point) -> Option<Point> {
@@ -921,6 +999,137 @@ mod follow_tests {
         let mut s = Session::default();
         s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
         s
+    }
+
+    /// The pin ends of a part, by pin order.
+    fn pins(s: &Session, id: u64) -> Vec<Point> {
+        let item = s.project.sheets[0].items.iter().find(|i| i.id.0 == id).unwrap();
+        let sch::Kind::Component(c) = &item.kind else { unreachable!() };
+        c.symbol.pins.iter().map(|p| c.placement.apply(p.hot())).collect()
+    }
+
+    fn part(s: &mut Session, designator: &str, x: i64, y: i64) -> (u64, Vec<Point>) {
+        let id = place(s, "sch.place.part", json!({"part": "RES-0603", "at": [x * G, y * G], "designator": designator}));
+        (id, pins(s, id))
+    }
+
+    fn nets(s: &Session) -> Vec<(String, Vec<String>)> {
+        let mut out: Vec<_> = coppercraft_connect::netlist(&s.project).nets.into_iter().map(|n| {
+            let mut pins: Vec<_> = n.pins.iter().map(|p| format!("{}.{}", p.designator, p.pin)).collect();
+            pins.sort();
+            (n.name, pins)
+        }).collect();
+        out.sort();
+        out
+    }
+
+    fn wires(s: &Session) -> Vec<Vec<Point>> {
+        s.project.sheets[0].items.iter().filter_map(|i| if let sch::Kind::Wire { points, .. } = &i.kind { Some(points.clone()) } else { None }).collect()
+    }
+
+    fn wire(s: &mut Session, a: Point, b: Point) -> u64 {
+        place(s, "sch.place.wire", json!({"points": [[a.x, a.y], [b.x, b.y]]}))
+    }
+
+    /// Sideways, along, and both, each way.
+    fn drags() -> [Point; 6] {
+        [pt(0, 3 * G), pt(0, -3 * G), pt(3 * G, 0), pt(-3 * G, 0), pt(2 * G, 3 * G), pt(-2 * G, -3 * G)]
+    }
+
+    /// Drag `id` by each of `drags`, and check the net list and that wires stay square.
+    fn keeps_nets(build: impl Fn(&mut Session) -> u64) {
+        for d in drags() {
+            let mut s = session();
+            let id = build(&mut s);
+            let before = nets(&s);
+            drag(&mut s, id, json!({"dx": d.x, "dy": d.y}));
+            assert_eq!(nets(&s), before, "drag by {d:?}: {:?}", wires(&s));
+            assert!(wires(&s).iter().all(|w| w.windows(2).all(|g| g[0] != g[1] && (g[0].x == g[1].x || g[0].y == g[1].y))), "drag by {d:?}: {:?}", wires(&s));
+        }
+    }
+
+    #[test]
+    fn a_wire_dragged_off_a_pin_stays_connected() {
+        keeps_nets(|s| {
+            let (_, p) = part(s, "R1", 10, 10);
+            let (_, q) = part(s, "R2", 30, 10);
+            let w = wire(s, p[1], p[1] + pt(4 * G, 0));
+            wire(s, p[1] + pt(4 * G, 0), q[0]);
+            w
+        });
+    }
+
+    #[test]
+    fn a_wire_between_two_pins_stays_connected() {
+        keeps_nets(|s| {
+            let (_, p) = part(s, "R1", 10, 10);
+            let (_, q) = part(s, "R2", 30, 10);
+            wire(s, p[1], q[0])
+        });
+    }
+
+    #[test]
+    fn a_marker_dragged_off_a_pin_stays_on_its_net() {
+        for (cmd, params) in [
+            ("sch.place.net_label", json!({"text": "A"})),
+            ("sch.place.power_port", json!({"net": "GND"})),
+            ("sch.place.port", json!({"name": "OUT"})),
+            ("sch.place.no_erc", json!({})),
+            ("sch.place.directives.parameter_set", json!({"params": {"ClassName": "Power"}})),
+        ] {
+            for d in drags() {
+                let mut s = session();
+                let (_, p) = part(&mut s, "R1", 10, 10);
+                let mut params = params.clone();
+                params["at"] = json!([p[1].x, p[1].y]);
+                let id = place(&mut s, cmd, params);
+                let before = nets(&s);
+                drag(&mut s, id, json!({"dx": d.x, "dy": d.y}));
+                assert_eq!(nets(&s), before, "{cmd} by {d:?}");
+                let w = wires(&s);
+                assert!(w.len() == 1 && w[0].first() == Some(&p[1]) && w[0].last() == Some(&(p[1] + d)), "{cmd} by {d:?}: {w:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_dragged_part_stays_connected_to_what_sits_on_its_pins() {
+        for (cmd, params) in [
+            ("sch.place.net_label", json!({"text": "A"})),
+            ("sch.place.power_port", json!({"net": "GND"})),
+            ("sch.place.port", json!({"name": "OUT"})),
+        ] {
+            keeps_nets(|s| {
+                let (r, p) = part(s, "R1", 10, 10);
+                let mut params = params.clone();
+                params["at"] = json!([p[1].x, p[1].y]);
+                place(s, cmd, params);
+                r
+            });
+        }
+    }
+
+    #[test]
+    fn parts_joined_pin_to_pin_stay_connected() {
+        keeps_nets(|s| {
+            let (r, p) = part(s, "R1", 10, 10);
+            let q = part(s, "R2", 30, 10).0;
+            let d = p[1] - pins(s, q)[0];
+            drag(s, q, json!({"dx": d.x, "dy": d.y}));
+            assert!(wires(s).is_empty());
+            r
+        });
+    }
+
+    #[test]
+    fn dropping_back_and_a_plain_move_add_nothing() {
+        let mut s = session();
+        let (_, p) = part(&mut s, "R1", 10, 10);
+        let id = place(&mut s, "sch.place.net_label", json!({"text": "A", "at": [p[1].x, p[1].y]}));
+        drag(&mut s, id, json!({"dx": 0, "dy": 0}));
+        assert!(wires(&s).is_empty());
+        s.run("edit.move", json!({"items": [{"in": "sheet", "sheet": 0, "id": id}], "dx": G, "dy": G})).unwrap();
+        assert!(wires(&s).is_empty());
     }
 
     #[test]

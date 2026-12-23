@@ -5,7 +5,7 @@
 //! do their nets (`GND_1`).
 
 use crate::pcb::{Board, Edge, EmbeddedBoard, Expansion, Item, Kind, NetId, RuleKind, Stripped};
-use crate::{Id, Project};
+use crate::{Id, PartRef, Project};
 use coppercraft_geom::{Arc, Placement, Polygon, Rect, pt};
 
 /// The board's outline extent (empty when it has none).
@@ -230,8 +230,9 @@ fn max_id(project: &Project) -> u64 {
     b.max().unwrap_or(0)
 }
 
-/// The project with board `bi` flattened, and every variant's fitting and overrides copied to
-/// each copy's designators, so outputs that take a project work on a panel unchanged.
+/// The project with board `bi` flattened, so outputs that take a project work on a panel. A copy
+/// keeps its board part's key, so variants apply to it; entries for parts only on a board are
+/// copied to their copies.
 pub fn flatten_project(project: &Project, bi: usize) -> Result<Project, String> {
     let mut p = project.clone();
     if project.boards.get(bi).is_none_or(|b| b.arrays.is_empty()) {
@@ -239,9 +240,13 @@ pub fn flatten_project(project: &Project, bi: usize) -> Result<Project, String> 
     }
     let flat = flatten(project, bi)?;
     for v in &mut p.variants {
-        let by_base = |d: &str| -> Vec<String> { flat.components.iter().filter(|c| base_designator(&c.designator) == Some(d)).map(|c| c.designator.clone()).collect() };
-        v.not_fitted = v.not_fitted.iter().flat_map(|d| std::iter::once(d.clone()).chain(by_base(d))).collect();
-        v.overrides = v.overrides.iter().flat_map(|(d, q)| std::iter::once((d.clone(), q.clone())).chain(by_base(d).into_iter().map(|e| (e, q.clone())))).collect();
+        let copies = |r: &PartRef| -> Vec<PartRef> {
+            let PartRef::BoardPart { board_part, was } = r else { return vec![] };
+            let Some(d) = project.boards.iter().flat_map(|b| &b.components).find(|c| c.id == *board_part).map(|c| &c.designator) else { return vec![] };
+            flat.components.iter().filter(|c| base_designator(&c.designator) == Some(d)).map(|c| PartRef::BoardPart { board_part: c.id, was: was.clone() }).collect()
+        };
+        v.not_fitted = v.not_fitted.iter().flat_map(|r| std::iter::once(r.clone()).chain(copies(r))).collect();
+        v.overrides = v.overrides.iter().flat_map(|(r, q)| std::iter::once((r.clone(), q.clone())).chain(copies(r).into_iter().map(|c| (c, q.clone())))).collect();
     }
     p.boards[bi] = flat.into();
     Ok(p)
@@ -285,7 +290,7 @@ mod tests {
         assert_eq!(base_designator("R1_6"), Some("R1"));
         assert_eq!(base_designator("R1"), None);
         // A variant's not-fitted parts are not fitted on any copy.
-        p.variants.push(crate::Variant { name: "Lite".into(), not_fitted: vec!["R1".into()], ..Default::default() });
+        p.variants.push(crate::StoredVariant { name: "Lite".into(), not_fitted: vec![PartRef::BoardPart { board_part: Id(2), was: "R1".into() }], ..Default::default() });
         let fp = flatten_project(&p, 1).unwrap();
         assert_eq!(fp.variants[0].not_fitted.len(), 7);
         // Errors name the fix.

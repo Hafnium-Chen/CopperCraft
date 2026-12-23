@@ -139,7 +139,8 @@ impl Session {
     }
 
     /// Swap in another project, keeping the library; history and selection start over.
-    pub fn replace(&mut self, project: Project, path: Option<std::path::PathBuf>) {
+    pub fn replace(&mut self, mut project: Project, path: Option<std::path::PathBuf>) {
+        coppercraft_connect::variants::load(&mut project);
         self.project = project;
         self.project_replacement = self.project_replacement.wrapping_add(1);
         self.project_generation = self.project_generation.wrapping_add(1);
@@ -381,7 +382,10 @@ impl Session {
             if self.follow_pours && !id.starts_with("pcb.pour.") { commands::follow_pours(&before, &mut self.project).map(|()| v) } else { Ok(v) }
         });
         match ran {
-            Ok(v) => {
+            Ok(mut v) => {
+                if self.project_replacement == replacement {
+                    commands::variants::after_edit(&before, &mut self.project, &mut v);
+                }
                 if self.project != before || self.editing != parts {
                     self.push_undo((cmd.title.to_string(), before, parts, self.turn.running));
                     self.redo.clear();
