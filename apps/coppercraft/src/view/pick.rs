@@ -161,9 +161,10 @@ impl Scan<'_> {
             if matches!(k, Kind::Text(_)) && text.is_none() {
                 continue;
             }
-            // Pads and texts stand on their own; the lines drawn round a part are the part first.
+            // Pads and texts under the pointer stand on their own; a near miss inside the part, and
+            // the lines drawn round it, are the part first.
             out.extend(self.see(c.id.0, Some(*id), k, text).map(|u| match k {
-                Kind::Pad(_) | Kind::Text(_) | Kind::Via(_) => u,
+                Kind::Pad(_) | Kind::Text(_) | Kind::Via(_) if whole.miss || !u.miss => u,
                 _ => Under { size: whole.size + 1.0, item: u.item, ..whole },
             }));
         }
@@ -254,6 +255,15 @@ mod tests {
         let silk = at_origin(&b, Layer::Copper(0), &|l| l == Layer::TopOverlay);
         assert_eq!(silk, [(9, Some(2)), (9, None), (9, Some(3))]);
         assert_eq!(at_origin(&b, Layer::Copper(0), &|l| l == Layer::Copper(1)), [(21, None)], "a part with every layer hidden is not there");
+    }
+
+    #[test]
+    fn a_pad_only_near_the_pointer_comes_after_the_part_it_is_in() {
+        let (b, mut cache) = (board(), BoardPickCache::default());
+        cache.update(0, 0, &b);
+        let list = under(&b, pt(MM, MM), 2 * MM, &Look { cache: &cache, active: Some(Layer::Copper(0)), shown: &|_| true, on: &|_| true });
+        let at = |item| list.iter().position(|u| u.id == 9 && u.item == item).unwrap();
+        assert!(at(None) < at(Some(1)), "{list:?}");
     }
 
     #[test]

@@ -632,6 +632,7 @@ impl Shell {
                 if let Some(h) = hit.filter(|h| !self.session.selection.contains(h)) {
                     let _ = self.session.run("edit.select", json!({"items": [h]}));
                 }
+                self.grab_parts();
                 if !self.session.selection.is_empty() {
                     (self.drag, self.drag_view, self.opts.carry) = (Some(raw), None, 2);
                 }
@@ -654,7 +655,7 @@ impl Shell {
                 Sel::Board { board, id } => self.session.project.boards.get(board)
                     .and_then(|b| b.unions.iter().find(|u| u.members.iter().any(|m| m.0 == id)))
                     .map(|u| (board, &u.members)),
-                Sel::Sheet { .. } => None,
+                Sel::Sheet { .. } | Sel::Part { .. } => None,
             };
             items.retain(|sel| *sel != picked && !matches!(
                 (union, sel),
@@ -673,7 +674,10 @@ impl Shell {
         }
         match (self.sheet_index(), self.board_index()) {
             (Some(sheet), _) => self.session.project.sheets.get(sheet).and_then(|s| super::sch_filter::pick(s, raw, tol, super::sch_filter::filter())).map(|id| Sel::Sheet { sheet, id }).into_iter().collect(),
-            (_, Some(board)) => self.board_under(raw, tol, super::board_props::filter()).into_iter().filter(|u| u.item.is_none()).map(|u| Sel::Board { board, id: u.id }).collect(),
+            (_, Some(board)) => self.board_under(raw, tol, super::board_props::filter()).into_iter().filter(|u| !self.part_text(board, u)).map(|u| match u.item {
+                Some(item) => Sel::Part { board, id: u.id, item },
+                None => Sel::Board { board, id: u.id },
+            }).collect(),
             _ => vec![],
         }
     }
@@ -731,6 +735,7 @@ impl Shell {
         if hit.is_none_or(|h| !self.session.selection.contains(&h)) {
             let _ = self.session.run("edit.select", json!({"items": hit.into_iter().collect::<Vec<_>>()}));
         }
+        self.grab_parts();
         self.drag = (!self.session.selection.is_empty()).then_some(start);
         self.drag_view = None;
         // Ctrl+drag keeps a part's wires on its pins; a plain drag moves it alone, as in Altium.
@@ -877,6 +882,7 @@ impl Shell {
             let rings = match *sel {
                 Sel::Sheet { sheet: s, id } if Some(s) == sheet => project.sheets.get(s).and_then(|sh| sh.items.iter().find(|i| i.id.0 == id)).and_then(|i| view::sheet_item_outline(i, min_r)),
                 Sel::Board { board: b, id } if Some(b) == board => project.boards.get(b).and_then(|bd| view::board_item_outline(bd, id, min_r)),
+                Sel::Part { board: b, id, item } if Some(b) == board => project.boards.get(b).and_then(|bd| view::kind_outline(&view::part_item(bd, id, item)?.1, min_r)),
                 _ => None,
             };
             if let Some(rings) = rings {
@@ -1145,6 +1151,9 @@ impl Shell {
             }
             return;
         }
+        if self.part_item_props(ui) {
+            return;
+        }
         if let [Sel::Board { board, id }] = self.session.selection.as_slice() {
             let (board, id) = (*board, *id);
             self.board_properties(ui, board, id);
@@ -1305,6 +1314,7 @@ fn track_under(b: &pcb::Board, q: Point, tol: Coord) -> Option<(Point, pcb::Laye
 
 #[cfg(test)]
 mod tests {
+    use super::super::part_item::tests::board_with_covered_designator;
     use super::*;
 
     #[test]
@@ -1378,18 +1388,6 @@ mod tests {
         let b = &s.session.project.boards[board];
         assert!(b.items.iter().any(|i| i.id.0 == via && matches!(&i.kind, pcb::Kind::Via(v) if v.at == start + delta)));
         assert!(b.items.iter().any(|i| i.id.0 == track && matches!(i.kind, pcb::Kind::Track { a, .. } if a == start + delta)));
-    }
-
-    /// A board with U1 at 10, 10 mm, its designator printed over its middle.
-    fn board_with_covered_designator() -> (Shell, usize, Sel) {
-        let mut s = Shell::new(&egui::Context::default(), None);
-        s.active = s.docs.iter().position(|doc| doc.kind == DocKind::Pcb).unwrap();
-        let board = s.board_index().unwrap();
-        s.session.run("pcb.place.footprint", json!({"board": board, "part": "SOIC-8", "at": ["10mm", "10mm"], "designator": "U1"})).unwrap();
-        s.session.run("pcb.text.move", json!({"board": board, "designator": "U1", "at": ["9.5mm", "9.5mm"]})).unwrap();
-        s.session.run("edit.select", json!({"items": []})).unwrap();
-        let id = s.session.project.boards[board].components[0].id.0;
-        (s, board, Sel::Board { board, id })
     }
 
     #[test]

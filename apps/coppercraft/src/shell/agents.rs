@@ -228,7 +228,7 @@ impl Shell {
         if !sel.is_empty() {
             let of = |board: bool| sel.iter().filter_map(|s| match s {
                 Sel::Sheet { id, .. } if !board => Some(*id),
-                Sel::Board { id, .. } if board => Some(*id),
+                Sel::Board { id, .. } | Sel::Part { id, .. } if board => Some(*id),
                 _ => None,
             }).take(MOST).collect::<Vec<u64>>();
             c["selected"] = json!({"count": sel.len(), "designators": self.selected_designators().into_iter().take(MOST).collect::<Vec<_>>(), "schematic_ids": of(false), "board_ids": of(true)});

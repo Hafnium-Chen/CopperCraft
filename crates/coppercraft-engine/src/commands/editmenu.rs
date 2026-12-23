@@ -37,6 +37,11 @@ fn words(s: &Session, sel: Sel) -> Option<String> {
                 _ => None,
             }
         }
+        Sel::Part { board, id, item } => match super::part_kind(s, board, id, item).ok()? {
+            pcb::Kind::Text(t) => Some(t.text),
+            pcb::Kind::Pad(p) => Some(p.name),
+            _ => None,
+        },
     }
 }
 
@@ -48,6 +53,7 @@ cmd!(EDIT_CHANGE, "edit.change", "Change", "Edit > Change: pick the object under
         let kind = match sel {
             Sel::Sheet { sheet, id } => s.project.sheets[sheet].items.iter().find(|i| i.id.0 == id).map(|i| i.kind.title()),
             Sel::Board { board, id } => s.project.boards[board].components.iter().any(|c| c.id.0 == id).then_some("Component").or(Some("Object")),
+            Sel::Part { .. } => Some("Object"),
         };
         Ok(json!({"item": sel, "kind": kind, "text": words(s, sel)}))
     });
@@ -76,7 +82,7 @@ cmd!(SEL_NET_LABELS, "edit.select.selected_net_labels", "Selected Net Labels", "
                     _ => nl.items.get(&(sheet, item.id)).cloned(),
                 }
             }
-            Sel::Board { .. } => None,
+            Sel::Board { .. } | Sel::Part { .. } => None,
         }).collect();
         if names.is_empty() {
             return Err(Error::Refused("select a net label (or a wire on a named net) first".into()));
@@ -115,7 +121,7 @@ fn deselect(s: &mut Session, id: &str, v: Value) -> Result<Value> {
     let before = s.selection.len();
     s.selection.retain(|x| match *x {
         Sel::Sheet { sheet, .. } => !sheets.contains(&sheet),
-        Sel::Board { board, .. } => !boards.contains(&board),
+        Sel::Board { board, .. } | Sel::Part { board, .. } => !boards.contains(&board),
     });
     Ok(json!({"deselected": before - s.selection.len(), "selected": s.selection.len()}))
 }
