@@ -367,8 +367,17 @@ pub(crate) fn follow(before: &coppercraft_model::Project, project: &mut coppercr
         // Clearances reach past the copper itself.
         let area = area.inflate(coppercraft_model::geom::mm(2.0));
         let set = coppercraft_pour::Settings::from_board(b);
-        let mut near = coppercraft_pour::pour_ids(b);
-        near.retain(|id| b.items.iter().any(|i| i.id == *id && matches!(&i.kind, pcb::Kind::Pour(p) if !p.fill.is_empty() && p.outline.iter().copied().collect::<Rect>().intersects(&area))));
+        // The poured pours the edit comes near and, as a new fill is new copper, the later ones beside those.
+        let mut near: Vec<(Id, pcb::Layer, Rect)> = vec![];
+        for id in coppercraft_pour::pour_ids(b) {
+            let Some(pcb::Kind::Pour(p)) = b.items.iter().find(|i| i.id == id).map(|i| &i.kind) else { continue };
+            let on = p.outline.iter().copied().collect::<Rect>();
+            let beside = || near.iter().any(|(_, layer, r)| *layer == p.layer && r.inflate(coppercraft_model::geom::mm(2.0)).intersects(&on));
+            if !p.fill.is_empty() && (on.intersects(&area) || beside()) {
+                near.push((id, p.layer, on));
+            }
+        }
+        let near: Vec<Id> = near.into_iter().map(|n| n.0).collect();
         // Of those, only the ones whose copper changed: an edit on one layer leaves the others' fills alone.
         coppercraft_pour::repour_changed(b, &near, &set).map_err(|e| Error::Refused(format!("could not repour the pours near the change: {e}")))?;
     }
@@ -476,6 +485,21 @@ mod tests {
         let before = coppercraft_pour::fills_poured();
         s.run("pcb.route", json!({"board": 0, "from": "R1.2", "to": "D1.2", "layer": "top"})).unwrap();
         assert_eq!(coppercraft_pour::fills_poured() - before, 1);
+        assert!(coppercraft_pour::stale(&s.project.boards[0]).is_empty());
+    }
+
+    /// A refilled pour is new copper for the pours after it, even those the edit itself is far from.
+    #[test]
+    fn with_follow_pours_the_pour_beside_a_refilled_one_is_refilled_too() {
+        let mut s = led();
+        s.follow_pours = true;
+        for (net, a, b) in [("GND", "0mm", "14mm"), ("VIN", "14mm", "25mm")] {
+            s.run("pcb.pour.add", json!({"board": 0, "net": net, "layer": "bottom", "points": [[a, 0], [b, 0], [b, "15mm"], [a, "15mm"]], "settings": {"remove_islands": false}})).unwrap();
+        }
+        s.run("pcb.pour.repour", json!({"board": 0})).unwrap();
+        let before = coppercraft_pour::fills_poured();
+        s.run("pcb.place.line", json!({"board": 0, "layer": 1, "points": [["3mm", "7mm"], ["5mm", "7mm"]], "width": "0.3mm", "net": "VIN"})).unwrap();
+        assert_eq!(coppercraft_pour::fills_poured() - before, 2);
         assert!(coppercraft_pour::stale(&s.project.boards[0]).is_empty());
     }
 
