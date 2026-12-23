@@ -56,6 +56,7 @@ mod panel_fields;
 mod boardtools;
 mod pair_tools;
 mod tiles;
+mod pointer;
 mod tune_tool;
 mod checks;
 mod smart_pdf;
@@ -231,7 +232,7 @@ pub struct Shell {
     native: native_menu::Native,
     dev: dev::Dev,
     ui: outline::Ui,
-    /// Open panels by command id, and the shown tab of each dock.
+    /// The panels on screen, which the Panels list ticks.
     open_panels: Vec<String>,
     dock_tab: [Option<String>; 3],
     /// The dockable panel layout (shell/docking.rs), and layout changes waiting for the next frame.
@@ -461,7 +462,7 @@ impl Shell {
         self.st.hierarchy_parents.clear();
         self.st.menu = None;
         self.st.selected_entry = None;
-        self.pn.pe.sel = None;
+        self.pn.pe.sel.clear();
         self.messages.clear(msgs::Dest::Messages);
         self.msg_view.sel = None;
         self.check_reports.clear();
@@ -799,15 +800,6 @@ impl Shell {
         self.menus_of(self.menu_set())
     }
 
-    /// 0 left, 1 right, 2 bottom.
-    fn panel_dock(&self, command: &str) -> usize {
-        match self.ui.panels.iter().find(|p| p.command.as_deref() == Some(command)).and_then(|p| p.attr("dock")) {
-            Some("left") => 0,
-            Some("bottom") => 2,
-            _ => 1,
-        }
-    }
-
     fn menu_bar(&mut self, ui: &mut egui::Ui) {
         let mut chosen = None;
         let (keys, context) = (&self.keys, self.menu_set().context());
@@ -958,7 +950,7 @@ impl Shell {
 
     fn canvas(&mut self, ui: &mut egui::Ui, over_panel: bool) {
         if self.dr_canvas(ui) || self.st_canvas(ui) || self.gv_canvas(ui, over_panel) || self.pe_canvas(ui, over_panel) || self.oj_canvas(ui) || self.v3_canvas(ui, over_panel) {
-            return;
+            return pointer::refuse_part(ui.ctx(), ui.clip_rect(), over_panel);
         }
         let kind = self.kind();
         let (rect, resp) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
@@ -1096,6 +1088,7 @@ impl Shell {
         if !self.net_pick_frame(&resp, &p, xf) && !self.view_frame(&resp, &p, xf) && !self.measure_frame(&resp, &p, xf) && !self.sch_tool_frame(&resp, &p, xf) {
             self.tool_frame(&resp, &p, xf);
         }
+        self.canvas_pointer(&resp, over_panel, &xf);
         self.active_bar_overlay(ui, rect);
         self.chord_hint(ui.ctx(), rect.min + vec2(12.0, 44.0));
         self.key_toast(ui.ctx(), rect);
@@ -1395,7 +1388,6 @@ impl eframe::App for Shell {
         self.sx_windows(&ctx);
         self.replace_window(&ctx);
         self.fpm_window(&ctx);
-        self.usym_window(&ctx);
         self.view_windows(&ctx);
         self.finish_key_save(&ctx);
     }

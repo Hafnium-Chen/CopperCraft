@@ -335,7 +335,7 @@ pub(super) fn renumber(b: &mut pcb::Board, m: usize) -> Result<()> {
     }
     if let Some(i) = gone.iter().min() {
         let name = b.stack.layers.iter().find(|s| s.layer == Some(pcb::Layer::Copper(*i as u8))).map(|s| s.name.clone()).unwrap_or_else(|| format!("copper layer {i}"));
-        return Err(Error::Refused(format!("{} items (tracks, vias, pours) use {name}, which a {m}-layer stack drops: delete or move them first (restore shelved pours to reach them)", gone.len())));
+        return Err(Error::Refused(format!("{} items (tracks, vias, pours) use {name}, which a {m}-layer stack drops: delete or move them first (unshelve shelved pours to reach them)", gone.len())));
     }
     // Removed pad shapes are on inner layers. One whose layer is dropped, or becomes the new
     // bottom, is forgotten: the pad there is a full one.
@@ -575,7 +575,7 @@ mod tests {
     fn a_layer_used_by_a_shelved_pour_is_not_dropped() {
         let mut s = shelved_pour(4, 2);
         let e = s.run("pcb.stackup", json!({"board": 0, "layers": 2})).unwrap_err().to_string();
-        assert!(e.contains("pours") && e.contains("restore"), "{e}");
+        assert!(e.contains("pours") && e.contains("unshelve"), "{e}");
         assert_eq!(s.project.boards[0].stack.copper_count(), 4);
     }
 

@@ -163,7 +163,7 @@ fn fields(item: &sch::Item, mm: bool) -> Vec<Field> {
             f(g, "Net", "net", Ed::Text, p.net.clone());
             f(g, "Style", "style", Ed::Pick(POWER_STYLES), lit(json!(p.style)));
             f(g, "Show Net Name", "show_net", Ed::Check, p.show_net.to_string());
-            f(g, "Font Size", "font_size", Ed::Len, len(p.font.height(coppercraft_model::sch_look::POWER_TEXT_H)));
+            f(g, "Font Size", "font_size", Ed::Len, len(p.font.height()));
             f(g, "Colour", "colour", Ed::Text, hex(item.style.color));
             turn = Some((angle(p.angle), "angle"));
         }
@@ -175,7 +175,7 @@ fn fields(item: &sch::Item, mm: bool) -> Vec<Field> {
             f(g, "Vertical", "vertical", Ed::Check, p.vertical.to_string());
             f(g, "Style", "style", Ed::Pick(PORT_STYLE), lit(json!(p.style)));
             f(g, "Alignment", "align", Ed::Pick(PORT_ALIGN), lit(json!(p.align)));
-            f(g, "Font Size", "font_size", Ed::Len, len(p.font.height(coppercraft_model::sch_look::PORT_TEXT_H)));
+            f(g, "Font Size", "font_size", Ed::Len, len(p.font.height()));
             f(g, "Border Colour", "border_colour", Ed::Text, hex(item.style.color));
             f(g, "Fill Colour", "fill_colour", Ed::Text, hex(item.style.fill));
             f(g, "Text Colour", "text_colour", Ed::Text, hex(p.text_color));

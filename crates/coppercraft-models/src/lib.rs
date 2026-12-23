@@ -13,7 +13,7 @@ pub mod background;
 pub mod disk;
 
 use cad_mesh::Mesh;
-use coppercraft_3d::{ModelRef, Models};
+use coppercraft_3d::{ModelRef, Models, paint};
 use coppercraft_model::Project;
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -71,7 +71,8 @@ pub fn expand(path: &str) -> Option<PathBuf> {
     Some(PathBuf::from(out))
 }
 
-/// A STEP file's visible bodies as one mesh in millimetres, in the file's own frame.
+/// A STEP file's visible bodies as one mesh in millimetres, in the file's own frame. Each
+/// triangle's `tri_face` is its colour in the file ([`coppercraft_3d::paint`]).
 pub fn mesh_of_step(bytes: &[u8]) -> Option<Mesh> {
     mesh_step(bytes, false)
 }
@@ -102,7 +103,15 @@ fn mesh_step(bytes: &[u8], display: bool) -> Option<Mesh> {
         out.positions.extend_from_slice(&m.positions);
         out.normals.extend_from_slice(&m.normals);
         out.triangles.extend(m.triangles.iter().map(|t| t.map(|k| k + base)));
-        out.tri_face.extend(std::iter::repeat_n(0, m.triangles.len()));
+        // A face's own colour, else its body's.
+        let mut colours = vec![paint::pack(b.color); b.body.face_count()];
+        for f in b.body.paint().iter().flat_map(|p| &p.faces) {
+            if let Some(c) = colours.get_mut(f.face) {
+                *c = paint::pack(Some(f.color));
+            }
+        }
+        let whole = paint::pack(b.color);
+        out.tri_face.extend((0..m.triangles.len()).map(|i| m.tri_face.get(i).and_then(|f| colours.get(*f as usize)).copied().unwrap_or(whole)));
     }
     (!out.triangles.is_empty() && out.normals.len() == out.positions.len()).then_some(out)
 }
@@ -218,6 +227,30 @@ mod tests {
         assert!(!covers_faces(&mesh, 2));
         mesh.tri_face[1] = 1;
         assert!(covers_faces(&mesh, 2));
+    }
+
+    /// The box with a colour on the solid and another on one face keeps both.
+    #[test]
+    fn a_step_file_keeps_its_colours() {
+        let step = include_str!("../tests/box.step");
+        let find = |what: &str| step.lines().find_map(|l| l.contains(what).then(|| l.split('=').next().unwrap().trim().to_string())).unwrap();
+        let styled = |n: u32, item: &str, rgb: &str| {
+            let id = |k: u32| format!("#{}", n + k);
+            format!(
+                "{}=COLOUR_RGB('',{rgb});\n{}=FILL_AREA_STYLE_COLOUR('',{});\n{}=FILL_AREA_STYLE('',({}));\n{}=SURFACE_STYLE_FILL_AREA({});\n{}=SURFACE_SIDE_STYLE('',({}));\n{}=SURFACE_STYLE_USAGE(.BOTH.,{});\n{}=PRESENTATION_STYLE_ASSIGNMENT(({}));\n{}=STYLED_ITEM('',({}),{item});\n",
+                id(0), id(1), id(0), id(2), id(1), id(3), id(2), id(4), id(3), id(5), id(4), id(6), id(5), id(7), id(6)
+            )
+        };
+        let plain = step.lines().filter(|l| !l.contains("STYLED_ITEM") && !l.contains("PRESENTATION_REPRESENTATION")).collect::<Vec<_>>().join("\n");
+        let extra = styled(90_000, &find("MANIFOLD_SOLID_BREP("), "1.,0.,0.") + &styled(91_000, &find("ADVANCED_FACE("), "0.,0.,1.");
+        let at = plain.rfind("ENDSEC;").unwrap();
+        let text = format!("{}{extra}{}", &plain[..at], &plain[at..]);
+        for display in [false, true] {
+            let m = mesh_step(text.as_bytes(), display).expect("the box reads");
+            let count = |c: [f32; 3]| m.tri_face.iter().filter(|f| **f == paint::pack(Some(c))).count();
+            let (red, blue) = (count([1.0, 0.0, 0.0]), count([0.0, 0.0, 1.0]));
+            assert!(blue > 0 && red > blue && red + blue == m.triangles.len(), "{red} red and {blue} blue of {}", m.triangles.len());
+        }
     }
 
     /// A box written as STEP by CopperCraft's own exporter reads back as a mesh 10 x 4 x 2 mm.

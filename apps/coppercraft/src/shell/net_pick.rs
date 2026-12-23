@@ -177,9 +177,6 @@ impl Shell {
             let board = self.board_index();
             with(|s| (s.hover, s.at) = (net.map(|n| (board, n)), Some(q)));
         }
-        if resp.hovered() {
-            ctx.set_cursor_icon(egui::CursorIcon::Crosshair);
-        }
         if let Some(q) = raw {
             let c = xf.p(q);
             let ink = Color32::from_rgb(0xFF, 0xE0, 0x40);

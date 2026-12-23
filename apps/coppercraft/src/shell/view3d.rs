@@ -10,13 +10,17 @@ use std::time::Instant;
 
 use coppercraft_3d::{Board3d, BodyCache, Camera};
 use coppercraft_model::{Project, pcb};
-use egui::{Align2, Color32, FontId, Rect, Sense, TextureHandle, TextureOptions, Ui, pos2};
+use egui::{Align2, Color32, FontId, Rect, Sense, Ui, pos2};
 
 use super::jobs::{Job, Update};
 use super::{DocKind, Shell, panels::PART_DOC};
 use coppercraft_engine::Sel;
 
 mod gpu;
+mod inset;
+mod picture;
+pub(super) use inset::Inset;
+use picture::{Draw, Picture, mouse, ray};
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 mod space_mouse;
 
@@ -60,25 +64,29 @@ impl PendingScene {
     /// Build the board's scene as a background job: a quick preview first when asked, then
     /// the whole scene.
     fn start(
-        view: View, key: BuildKey, Source { board, project, bare }: Source, mut cache: BodyCache,
+        view: View, key: BuildKey, Source { board, project, bare }: Source, cache: BodyCache,
         ctx: &egui::Context, preview_started: Option<Instant>, timing_note: &'static str,
     ) -> Self {
         let job = Job::start("Building the 3D view", ctx, move |worker| {
             if let Some(started) = preview_started {
                 worker.part(SceneBuild::Preview(coppercraft_3d::preview(&board), started));
             }
-            let t = Instant::now();
-            cache.limits = Some(coppercraft_3d::Limits::VIEW);
-            // Parts with a STEP model appear once it has been read in the background.
-            let mut scene = coppercraft_3d::build_display_cached(&board, &models().models(&project), &mut cache);
-            if bare {
-                scene.drop_guessed_bodies(&board);
-            }
-            let elapsed_ms = t.elapsed().as_secs_f64() * 1000.0;
-            SceneBuild::Complete { scene, cache, elapsed_ms }
+            complete(Source { board, project, bare }, cache)
         });
         Self { view, key, job, timing_note, discard: false }
     }
+}
+
+/// The whole scene: copper, drills, silk and bodies. For a worker thread.
+fn complete(Source { board, project, bare }: Source, mut cache: BodyCache) -> SceneBuild {
+    let t = Instant::now();
+    cache.limits = Some(coppercraft_3d::Limits::VIEW);
+    // Parts with a STEP model appear once it has been read in the background.
+    let mut scene = coppercraft_3d::build_display_cached(&board, &models().models(&project), &mut cache);
+    if bare {
+        scene.drop_guessed_bodies(&board);
+    }
+    SceneBuild::Complete { scene, cache, elapsed_ms: t.elapsed().as_secs_f64() * 1000.0 }
 }
 
 #[derive(Default)]
@@ -94,17 +102,11 @@ struct Board {
     rev: u64,
     /// The bodies of the last build: an edit builds only the parts it changed.
     cache: BodyCache,
-    /// The scene as drawn, with the selection lit, and the edits and selection it shows.
-    shown: Option<(u64, Arc<Board3d>)>,
-    tex: Option<TextureHandle>,
-    /// What the texture shows: camera, size and edit count; a change draws again.
-    drawn: Option<(String, bool)>,
+    picture: Picture,
     /// The orbit pivot of the drag in progress.
     pivot: Option<coppercraft_3d::Vec3>,
     /// Flip or top-view commands that came before the first frame made the camera.
     queued: Vec<&'static str>,
-    /// The board's meshes on the GPU, when eframe draws with wgpu.
-    gpu: Option<gpu::Gpu>,
     /// The models' generation the last build saw, and when it was made: models read since
     /// build the board again, at most once a second while more are coming.
     models_seen: u64,
@@ -432,12 +434,6 @@ impl Shell {
         if timing && !comps.is_empty() {
             lit = vec![fake_sel % comps.len()];
         }
-        let scene = {
-            use std::hash::{Hash, Hasher};
-            let mut h = std::collections::hash_map::DefaultHasher::new();
-            (v.rev, &lit).hash(&mut h);
-            h.finish()
-        };
         // Fit to the part of the canvas no panel covers, centred there.
         let free = super::docking::uncovered().map(|f| f.intersect(rect)).filter(|f| f.width() > 80.0 && f.height() > 80.0).unwrap_or(rect);
         set_aspect(free.width() / free.height().max(1.0));
@@ -455,41 +451,18 @@ impl Shell {
         if let Some((axes, seconds)) = motion {
             space_mouse::navigate(cam, axes, seconds, h);
         }
-        // Altium's 3D mouse: Shift+right-drag orbits, Ctrl+right-drag zooms, right-drag pans.
-        let (shift, ctrl) = ui.input(|i| (i.modifiers.shift, i.modifiers.ctrl || i.modifiers.command));
-        let anchor = |cam: &Camera, at: egui::Pos2| -> coppercraft_3d::Vec3 {
-            let (o, d) = cam.ray(f64::from(at.x - rect.min.x), f64::from(at.y - rect.min.y), f64::from(rect.width()), h);
-            let z = b3.thickness;
-            if d.z.abs() > 1e-9 {
-                let t = (z - o.z) / d.z;
-                if t.is_finite() {
-                    return o + d * t;
-                }
-            }
-            coppercraft_3d::centre(&b3)
-        };
-        if resp.drag_started_by(egui::PointerButton::Secondary) {
-            v.pivot = resp.interact_pointer_pos().map(|p| anchor(cam, p));
-        }
-        let moving = resp.dragged_by(egui::PointerButton::Secondary);
-        if moving {
-            let d = resp.drag_delta();
-            if shift {
-                let pivot = v.pivot.unwrap_or_else(|| coppercraft_3d::centre(&b3));
-                cam.orbit_about(f64::from(d.x), f64::from(d.y), pivot);
-            } else if ctrl {
-                cam.zoom_at((1.0 + f64::from(d.y) * 0.01).clamp(0.5, 2.0), v.pivot);
-            } else {
-                cam.pan(f64::from(d.x), f64::from(d.y), h);
-            }
-        }
+        // Some 3DxWare profiles also send wheel events for the same cap motion.
+        let wheel = !device_moving && !wheel_over_panel;
+        let moving = mouse(ui, &resp, cam, &mut v.pivot, &b3, wheel, false);
+        super::pointer::show(&resp, wheel_over_panel, if moving { super::pointer::Action::Panning } else { super::pointer::Action::Idle });
         // A click picks the part under the cursor, as in 2D: Shift or Ctrl adds or removes it,
         // a click on nothing clears. The selection is the board's, so 2D and the schematic follow.
         let mut select: Option<Vec<Sel>> = None;
         if matches!(view, View::Board(_)) && resp.clicked_by(egui::PointerButton::Primary)
             && let Some(at) = resp.interact_pointer_pos()
         {
-            let (o, d) = cam.ray(f64::from(at.x - rect.min.x), f64::from(at.y - rect.min.y), f64::from(rect.width()), h);
+            let (shift, ctrl) = ui.input(|i| (i.modifiers.shift, i.modifiers.ctrl || i.modifiers.command));
+            let (o, d) = ray(cam, rect, at);
             let hit = coppercraft_3d::pick(&b3, o, d).and_then(|i| comps.get(i)).map(|c| Sel::Board { board: bi, id: c.id.0 });
             let mut sel: Vec<Sel> = if shift || ctrl { self.session.selection.clone() } else { vec![] };
             match hit {
@@ -501,17 +474,9 @@ impl Shell {
         }
         if reselect {
             let t = std::time::Instant::now();
-            let (o, d) = cam.ray(f64::from(rect.width() / 2.0), f64::from(rect.height() / 2.0), f64::from(rect.width()), h);
+            let (o, d) = ray(cam, rect, rect.center());
             let hit = coppercraft_3d::pick(&b3, o, d);
             eprintln!("3d-timing pick {:.2} ms ({})", t.elapsed().as_secs_f64() * 1000.0, if hit.is_some() { "hit" } else { "miss" });
-        }
-        // Some 3DxWare profiles also send wheel events for the same cap motion.
-        if !device_moving && !wheel_over_panel && let Some(hover) = resp.hover_pos() {
-            let scroll = ui.input(|i| i.smooth_scroll_delta.y);
-            if scroll != 0.0 {
-                let a = anchor(cam, hover);
-                cam.zoom_at((1.0 - f64::from(scroll) * 0.002).clamp(0.5, 2.0), Some(a));
-            }
         }
         // COPPERCRAFT_3D_TIMING: turn the board a little every frame and log what drawing costs.
         if timing {
@@ -520,58 +485,12 @@ impl Shell {
         }
         let started = std::time::Instant::now();
         let p = ui.painter_at(rect);
-        let ppp = ui.ctx().pixels_per_point();
-        let key = format!("{:?} {:?} {scene}", (cam.target, cam.yaw, cam.pitch, cam.roll, cam.distance), rect.size());
         let rs = s.rs.clone();
         let Some(v) = s.on.get_mut(&view) else { return false };
         let Some(cam) = v.cam.as_ref() else { return false };
-        let (path, new_scene) = if let Some(rs) = rs {
-            // On the GPU: the meshes go up once per build; a new camera or selection only redraws.
-            let t = std::time::Instant::now();
-            let fresh = v.gpu.as_ref().is_none_or(|g| g.scene != v.rev);
-            let g = v.gpu.get_or_insert_with(|| gpu::Gpu::new(&rs, &b3, v.rev));
-            g.set_scene(&b3, v.rev);
-            if timing && fresh {
-                eprintln!("3d-timing upload {:.2} ms", t.elapsed().as_secs_f64() * 1000.0);
-            }
-            let t = std::time::Instant::now();
-            g.set_lit(&lit);
-            if timing && reselect {
-                eprintln!("3d-timing highlight {:.3} ms", t.elapsed().as_secs_f64() * 1000.0);
-            }
-            let (w, hh) = ((rect.width() * ppp).round() as u32, (rect.height() * ppp).round() as u32);
-            backdrop(&p, rect);
-            // Drawn every frame: the texture is the GPU's own and a redraw costs microseconds.
-            let id = g.draw(&b3, cam, w, hh, timing || (timing_enabled && fresh && preview_started.is_some()));
-            p.image(id, rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
-            ("gpu", fresh)
-        } else {
-            // Without wgpu, the CPU picture: at half resolution while it moves, sharp once it stops.
-            let rough = moving || device_moving || (!wheel_over_panel && ui.input(|i| i.smooth_scroll_delta != egui::Vec2::ZERO));
-            let scale = if rough { 0.5 } else { ppp.min(2.0) };
-            let (w, hh) = ((rect.width() * scale).round().max(1.0) as usize, (rect.height() * scale).round().max(1.0) as usize);
-            let fresh = v.shown.as_ref().is_none_or(|(k, _)| *k != scene);
-            if v.drawn.as_ref().is_none_or(|(k, r)| *k != key || (*r && !rough)) || v.tex.is_none() {
-                if fresh {
-                    v.shown = Some((scene, if lit.is_empty() { b3.clone() } else { Arc::new(coppercraft_3d::highlighted(&b3, &lit)) }));
-                }
-                let Some((_, shown)) = &v.shown else { return false };
-                let canvas = coppercraft_3d::render(shown, cam, w, hh);
-                let img = egui::ColorImage::from_rgba_unmultiplied([canvas.w, canvas.h], &canvas.rgba);
-                match v.tex.as_mut() {
-                    Some(t) => t.set(img, TextureOptions::LINEAR),
-                    None => v.tex = Some(ui.ctx().load_texture("board-3d", img, TextureOptions::LINEAR)),
-                }
-                v.drawn = Some((key, rough));
-                if rough {
-                    ui.ctx().request_repaint();
-                }
-            }
-            if let Some(t) = &v.tex {
-                p.image(t.id(), rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
-            }
-            ("cpu", fresh)
-        };
+        let rough = moving || device_moving || (!wheel_over_panel && ui.input(|i| i.smooth_scroll_delta != egui::Vec2::ZERO));
+        let draw = Draw { b3: &b3, cam, rev: v.rev, lit: &lit, rough, wait: timing, wait_new: timing_enabled && preview_started.is_some(), time: timing, reselect };
+        let (path, new_scene) = v.picture.paint(ui, rect, rs, &draw);
         if let Some(started) = preview_started {
             // Detect a disconnected worker even when the preview is idle.
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
@@ -589,7 +508,7 @@ impl Shell {
         if timing {
             let ms = started.elapsed().as_secs_f64() * 1000.0;
             let n = b3.pieces.iter().map(|p| p.mesh.triangles.len()).sum::<usize>();
-            let gpu = s.on.get(&view).and_then(|v| v.gpu.as_ref()).map_or(0, |g| g.bytes() >> 20);
+            let gpu = s.on.get(&view).map_or(0, |v| v.picture.gpu_bytes() >> 20);
             if let Some(v) = s.on.get_mut(&view).filter(|v| !v.framed) {
                 v.framed = true;
                 eprintln!("3d-timing first frame {:.2} ms after the view opened", v.opened.map_or(0.0, |o| o.elapsed().as_secs_f64() * 1000.0));

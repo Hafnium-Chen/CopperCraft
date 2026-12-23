@@ -703,6 +703,11 @@ keys = "T,G,M"
 command = "pcb.tools.polygon_pours.polygon_manager"
 context = "pcb"
 
+[[bind]]
+keys = "T,G,E"
+command = "pcb.tools.polygon_pours.restore_all_polygons"
+context = "pcb"
+
 # Altium applies bare X, Y and L only while an object is being dragged or placed (when = "active").
 # With nothing in hand X starts the X chords, so X,A works.
 [[bind]]

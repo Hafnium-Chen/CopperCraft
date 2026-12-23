@@ -1,7 +1,7 @@
 //! Drawing the Agents panel: header, conversation, the question that waits for an answer, and the
 //! message box.
 
-use super::super::{DocKind, Shell, prefs};
+use super::super::{Shell, prefs};
 use super::{Setting, State, prose, setting};
 use coppercraft_agent::client::State as Run;
 use coppercraft_agent::conversation::{Item, Tool, ToolState, summary};
@@ -93,15 +93,6 @@ impl Shell {
         });
         if let Some(act) = act {
             self.agents_act(act, &ui.ctx().clone());
-        }
-    }
-
-    /// `Board: Main, 2 selected`: what the agent is told about the window.
-    fn agents_context_line(&self) -> String {
-        let doc = self.docs.get(self.active).map_or("No document open".into(), |d| format!("{}: {}", if d.kind == DocKind::Pcb { "PCB" } else { "Schematic" }, d.name));
-        match self.session.selection.len() {
-            0 => doc,
-            n => format!("{doc}, {n} selected"),
         }
     }
 
@@ -379,7 +370,7 @@ fn foot(ui: &mut Ui, a: &mut State, context: &str, act: &mut Option<Act>) {
         // Nothing can be sent while a question waits, so it gets this row's height.
         if a.held.is_empty() {
             ui.horizontal_wrapped(|ui| {
-                dim_chip(ui, context, "The agent is told what you have open and selected");
+                dim_chip(ui, context, "With each message the agent is told what you have open and selected, and gets the rules for that editor");
                 for (i, f) in a.files.iter().enumerate() {
                     let name = f.file_name().unwrap_or_default().to_string_lossy();
                     if ui.small_button(format!("{name}  x")).on_hover_text("Remove this file").clicked() {

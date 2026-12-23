@@ -370,7 +370,7 @@ fn draw_symbol(ui: &mut Ui, sym: &sch::Symbol, size: egui::Vec2) {
     p.rect_filled(r, 4.0, Color32::from_rgb(0xfb, 0xf6, 0xe6));
     let (lo, hi) = bounds(sym.pins.iter().flat_map(|q| [mils(q.at), mils(q.hot())]).chain(sym.shapes.iter().filter_map(|s| if let sch::Shape::Rect { a, b, .. } = s { Some([mils(*a), mils(*b)]) } else { None }).flatten()));
     let xf = fit(r, lo, hi);
-    view::symbol_ghost(&p, &xf, sym, &Placement::default());
+    view::symbol_ghost(&p, &xf, sym, &Placement::default(), false);
     let font = egui::FontId::proportional((xf.zoom * 50.0).clamp(8.0, 13.0));
     for q in &sym.pins {
         let (dir, anchor) = match q.angle as i32 {

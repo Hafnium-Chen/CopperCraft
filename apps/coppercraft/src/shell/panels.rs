@@ -6,6 +6,7 @@ mod board;
 mod dimprops;
 pub(super) use board::layer_looks;
 mod files;
+mod fp_wizard;
 mod impedance;
 mod libfilter;
 mod library;
@@ -151,8 +152,6 @@ pub struct State {
     sup_out: Option<Result<String, String>>,
     /// Tools > Footprint Manager, while it is open.
     pub fpm: Option<super::fp_manager::FpManager>,
-    /// Tools > Update Symbols From Libraries, while it is open.
-    pub usym: Option<super::update_symbols::UpdateSymbols>,
     /// The last Components search: (query, library size, indices into `library.parts` in display order).
     lib_hits: Option<(String, usize, Vec<usize>)>,
     /// The Components panel filters, and the MPNs two parts share (with the library size it was made for).
@@ -286,7 +285,7 @@ impl Shell {
             .ui
             .panels
             .iter()
-            .filter(|p| p.attr("editors").is_none_or(|e| e.split(',').any(|x| x == ed)))
+            .filter(|p| super::docking::panel_works_in(p, ed))
             .filter_map(|p| Some((p.command.clone()?, p.label.clone())))
             .collect();
         let mut chosen = None;
@@ -374,10 +373,7 @@ impl Shell {
     /// The height to open the bottom dock at, for the one frame a panel comes to its front: enough
     /// for the panel's content (BOM lines, messages), within limits. None keeps the size the user set.
     pub(in crate::shell) fn pn_bottom_size(&mut self) -> Option<f32> {
-        let shown = match &self.dock_tab[2] {
-            Some(t) if self.open_panels.contains(t) => Some(t.clone()),
-            _ => self.open_panels.iter().find(|p| self.panel_dock(p) == 2).cloned(),
-        };
+        let shown = self.dock_tab[2].clone();
         if shown == self.pn.bottom_last {
             return None;
         }

@@ -113,7 +113,7 @@ impl Shell {
                 self.engine(id, json!({"board": board}));
                 return true;
             }
-            "pcb.route.glossing.gloss_selected" | "pcb.route.glossing.gloss_all" | "pcb.route.retrace_selected" | "pcb.route.remove_loops" | "pcb.tools.update_footprint_from_library" | "pcb.tools.update_from_pcb_libraries" | "pcb.tools.reannotate.re_annotate" | "pcb.route.fanout.fan_out_selected_components" | "pcb.design.netlist.create_netlist_from_connected_copper" => {
+            "pcb.route.glossing.gloss_selected" | "pcb.route.glossing.gloss_all" | "pcb.route.retrace_selected" | "pcb.route.remove_loops" | "pcb.tools.reannotate.re_annotate" | "pcb.route.fanout.fan_out_selected_components" | "pcb.design.netlist.create_netlist_from_connected_copper" => {
                 let Some(board) = self.board_index() else { return false };
                 self.engine(command, json!({"board": board}));
                 return true;

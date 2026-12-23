@@ -10,14 +10,16 @@ use coppercraft_model::sch::{PinType, Shape, Symbol};
 /// also carries the supply pins, on the top and bottom edges.
 fn opamp_unit(inp: &str, inm: &str, out: &str, supply: Option<(&str, &str)>) -> Symbol {
     let mut s = Symbol::default();
-    let tri = [(-300.0, 300.0), (-300.0, -300.0), (300.0, 0.0), (-300.0, 300.0)];
-    s.shapes.push(Shape::Polyline { points: tri.iter().map(|p| mils(p.0, p.1)).collect(), width: LINE });
+    let tri = [(-300.0, 300.0), (-300.0, -300.0), (300.0, 0.0)];
+    s.shapes.push(Shape::Polygon { points: tri.iter().map(|p| mils(p.0, p.1)).collect(), width: LINE, filled: false });
     s.shapes.push(line((-260.0, 100.0), (-200.0, 100.0)));
     s.shapes.push(line((-230.0, 130.0), (-230.0, 70.0)));
     s.shapes.push(line((-260.0, -100.0), (-200.0, -100.0)));
     let mut add = |num: &str, name: &str, at: (f64, f64), angle: f64, t: PinType| {
         let mut p = pin(num, name, mils(at.0, at.1), angle, mil(200.0));
         p.electrical = t;
+        // The + and - drawn in the body already name the inputs.
+        p.hide_name = t == PinType::Input;
         s.pins.push(p);
     };
     add(inp, "IN+", (-300.0, 100.0), 180.0, PinType::Input);
@@ -39,4 +41,19 @@ pub fn dual_opamp() -> Part {
     let mut p = part("OPAMP-DUAL-SOIC8", "U", "Generic dual op-amp, SOIC-8 (LM358 pinout): units A (1 OUT, 2 IN-, 3 IN+, 8 V+, 4 V-) and B (7 OUT, 6 IN-, 5 IN+)", "", a.clone(), crate::generate::soic(8, 1.27));
     p.units = vec![a, b];
     p
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_opamp_marks_each_input_once_and_has_a_filled_body() {
+        for unit in dual_opamp().units {
+            assert!(unit.shapes.iter().any(|s| matches!(s, Shape::Polygon { .. })), "a closed body is a polygon, so it fills");
+            for p in &unit.pins {
+                assert_eq!(p.hide_name, p.name.starts_with("IN"), "{}", p.name);
+            }
+        }
+    }
 }
