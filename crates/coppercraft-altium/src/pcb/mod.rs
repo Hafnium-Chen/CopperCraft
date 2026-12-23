@@ -24,6 +24,7 @@ pub mod prim;
 pub mod props;
 pub mod record;
 pub mod regions;
+pub mod stack;
 pub mod texts;
 pub mod tracks;
 pub mod units;
@@ -336,17 +337,20 @@ impl PcbDoc {
             .collect()
     }
 
-    /// Copper layers of the stack in order, top to bottom, from the Board6 `LAYERnNEXT` chain.
+    /// The layer stack of the Board6 record, empty when it gives none.
+    pub fn stack(&self) -> stack::Stack {
+        self.board().map(stack::Stack::read).unwrap_or_default()
+    }
+
+    /// Copper layers of the [`stack`](Self::stack) in order, top to bottom. Just the top layer
+    /// for a board record with no stack.
     pub fn copper_layers(&self) -> Vec<StackLayer> {
-        let Some(b) = self.board() else { return vec![] };
-        let mut out = vec![];
-        let mut id = 1i64;
-        while id != 0 && out.len() < 64 {
-            let name = b.get(&format!("LAYER{id}NAME")).unwrap_or_else(|| Layer::from_id(id as u8).name());
-            out.push(StackLayer { id: id as u8, name });
-            id = b.get_i64(&format!("LAYER{id}NEXT")).unwrap_or(0);
+        if self.board().is_none() {
+            return vec![];
         }
-        out
+        let named = |l: Layer, name: Option<String>| Some(StackLayer { id: l.id()?, name: name.unwrap_or_else(|| l.name()) });
+        let out: Vec<StackLayer> = self.stack().copper().filter_map(|(l, r)| named(l, r.name.value.clone())).collect();
+        if out.is_empty() { named(Layer::Top, None).into_iter().collect() } else { out }
     }
 
     /// Every layer of the V9 layer stack (copper, dielectric-less board layers such as paste and
