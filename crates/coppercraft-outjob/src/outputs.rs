@@ -510,7 +510,7 @@ mod order_number_tests {
         let at = |x| coppercraft_model::pcb::Component {
             id: coppercraft_model::Id(1), origin: None, designator: "R1".into(),
             placement: coppercraft_geom::BoardPlacement::from_xf(coppercraft_geom::Placement { at: coppercraft_geom::pt(x, 0), rotation: 0.0, mirror: false }),
-            footprint: Default::default(), params: vec![], unique_id: String::new(), locked: false,
+            footprint: Default::default(), params: vec![], unique_id: String::new(), locked: false, part: String::new(),
         };
         let board = Board { components: vec![at(1_000_000).into(), at(2_000_000).into()], ..Default::default() };
         let s = PnpSettings { columns: vec!["X".into()], ..Default::default() };
