@@ -9,6 +9,7 @@ mod erc_tabs;
 mod component_links;
 mod stack_doc;
 mod back_annotate;
+mod board_open;
 mod param_manager;
 mod autopanel;
 mod dev;
@@ -239,7 +240,8 @@ pub struct Shell {
     board_pick_cache: std::cell::RefCell<view::BoardPickCache>,
     sheet_cache: view::SheetCache,
     /// The last board the ratsnest was worked out for, and its connections.
-    rats: Option<(pcb::Board, Vec<coppercraft_drc::Rat>)>,
+    rats: board_open::Rats,
+    board_open: board_open::BoardOpen,
     /// Violation markers from the last Design Rule Check, by board.
     drc: Option<(usize, Vec<checks::DrcMarker>)>,
     check_reports: Vec<drc_doc::Report>,
@@ -340,6 +342,7 @@ impl Shell {
             board_pick_cache: Default::default(),
             sheet_cache: view::SheetCache::default(),
             rats: None,
+            board_open: Default::default(),
             drc: None,
             check_reports: vec![],
             pn: Default::default(),
@@ -1093,7 +1096,11 @@ impl Shell {
                         (self.drag_view.as_ref().map(|v| (v.0.x, v.0.y)), s.kinds, view::SHOW_SPECIAL.load(std::sync::atomic::Ordering::Relaxed)).hash(&mut h);
                         h.finish()
                     };
-                    if self.board_cache.update(key, &shown) {
+                    let ready = self.board_open.ready(&mut self.board_cache, self.pn.show.rats.then_some(&mut self.rats), ui.ctx(), key, board, &shown);
+                    if ready.is_none() {
+                        return board_open::notice(ui, rect, &board.name);
+                    }
+                    if ready == Some(true) {
                         sync_layers(&mut self.layers, &mut self.active_layer, view::board_layers(board, &self.board_cache.used_layers()), board.stack.copper_count());
                     }
                     let looks = panels::layer_looks(&self.layers, self.active_layer, &self.pn.show);

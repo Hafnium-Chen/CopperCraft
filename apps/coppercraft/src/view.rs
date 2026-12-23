@@ -1,6 +1,8 @@
 //! Drawing the model: schematic sheets and boards, with egui's painter. Colours follow the
 //! conventions Altium users read at a glance (navy wires, red top copper, blue bottom).
 
+mod par;
+
 use coppercraft_model::geom::{Coord, Point};
 use coppercraft_model::{pcb, sch};
 use egui::{Align2, Color32, FontId, Pos2, Shape, Stroke, vec2};
@@ -370,6 +372,17 @@ fn text(p: &egui::Painter, xf: &Xf, at: Point, s: &str, size: Coord, anchor: Ali
     }
 }
 
+/// One letter of a TrueType face as triangles, made once: cutting an outline into triangles is the
+/// slow part of drawing text, and a sheet's thousands of labels share a few dozen letters.
+fn letter(c: char, family: &str, bold: bool, italic: bool) -> std::rc::Rc<Tess> {
+    use coppercraft_gerber::ttf;
+    thread_local! {
+        static LETTERS: std::cell::RefCell<std::collections::HashMap<(&'static str, bool, char), std::rc::Rc<Tess>>> = Default::default();
+    }
+    let face = ttf::face(family, bold, italic);
+    LETTERS.with(|l| l.borrow_mut().entry((face.ps_name, face.synth_italic, c)).or_insert_with(|| std::rc::Rc::new(Tess::polygons(&ttf::letter(c, family, bold, italic)))).clone())
+}
+
 /// [`text`] in `font`: a TrueType family fills its glyph outlines, `Stroke` is the schematic's
 /// default font. Outlines are tessellated once per text and placement and kept.
 #[allow(clippy::too_many_arguments)]
@@ -401,7 +414,8 @@ fn text_in(p: &egui::Painter, xf: &Xf, font: &coppercraft_model::pcb::TextFont, 
             c.clear();
         }
         c.entry(key).or_insert_with(|| {
-            let tess = Tess::polygons(&coppercraft_gerber::ttf::placed(s, family, *bold, *italic, size, pt(0, 0), angle, an));
+            let mut tess = Tess::default();
+            coppercraft_gerber::ttf::placed_letters(s, family, *bold, *italic, size, angle, an, |c, to| tess.add_moved(&letter(c, family, *bold, *italic), to));
             let bounds = tess.pts.iter().copied().collect();
             std::rc::Rc::new((tess, bounds))
         }).clone()
@@ -1281,6 +1295,13 @@ impl Tess {
         self.tris.extend(earcutr::earcut(&flat, &starts, 2).unwrap_or_default().into_iter().map(|i| base + i as u32));
     }
 
+    /// Add `other` with each of its points moved by `to`.
+    fn add_moved(&mut self, other: &Tess, to: &dyn Fn(Point) -> Point) {
+        let base = self.pts.len() as u32;
+        self.pts.extend(other.pts.iter().map(|q| to(*q)));
+        self.tris.extend(other.tris.iter().map(|i| base + i));
+    }
+
     fn mesh(&self, xf: &Xf, c: Color32) -> Shape {
         self.mesh_at(xf, c, pt(0, 0))
     }
@@ -1298,6 +1319,8 @@ impl Tess {
 #[derive(Default)]
 pub struct BoardCache {
     key: Option<u64>,
+    /// The id of the board this was built from.
+    board: Option<u64>,
     prims: Vec<Prim>,
     tess: Vec<Option<Tess>>,
     tree: rstar::RTree<Entry>,
@@ -1336,12 +1359,30 @@ impl BoardCache {
         if self.key == Some(key) {
             return false;
         }
-        self.key = Some(key);
-        self.prims = primitives(b);
-        self.tess = self
-            .prims
-            .iter()
-            .map(|(_, k, _)| match k {
+        *self = Self::build(key, b);
+        true
+    }
+
+    /// Whether this was built with `key`.
+    pub fn is_for(&self, key: u64) -> bool {
+        self.key == Some(key)
+    }
+
+    /// Whether this was built from the board `b` is, as it was then.
+    pub fn shows(&self, b: &pcb::Board) -> bool {
+        self.board == Some(b.id.0)
+    }
+
+    /// The cache of `b`. Cutting its copper into triangles is most of the work and is spread
+    /// over the cores; nothing here touches the window, so it can run on any thread.
+    pub fn build(key: u64, b: &pcb::Board) -> Self {
+        let mut cache = Self { key: Some(key), board: Some(b.id.0), prims: primitives(b), ..Self::default() };
+        cache.fill(b);
+        cache
+    }
+
+    fn fill(&mut self, b: &pcb::Board) {
+        self.tess = par::map(&self.prims, |(_, k, _)| match k {
                 pcb::Kind::Arc { arc, .. } => Some(Tess { pts: arc.flatten(2_540), tris: vec![] }),
                 pcb::Kind::Region { polygon, kind, .. } if coppercraft_render::is_copper_region(*kind) => Some(Tess::polygons([polygon])),
                 // A cutout or keepout keeps its hatch lines here, as pairs of points.
@@ -1353,8 +1394,7 @@ impl BoardCache {
                 }),
                 pcb::Kind::Text(t) => Some(Tess::polygons(&coppercraft_gerber::font::board_outline(t))),
                 _ => None,
-            })
-            .collect();
+            });
         let entries: Vec<Entry> = self
             .prims
             .iter()
@@ -1390,7 +1430,6 @@ impl BoardCache {
         if self.outline.tris.is_empty() {
             self.outline.pts.clear();
         }
-        true
     }
 }
 

@@ -19,6 +19,8 @@
 //! button in a dialog) with real pointer events, `dbl:x,y` double-clicks there, `rui:x,y` right-clicks
 //! there (a context menu), `type:text` types into the focused field and
 //! `press:Enter` presses a key the same way; the steps after one wait until it has landed.
+//! `COPPERCRAFT_SLOW_FRAME_MS=50` makes a shot run name each step with its frame and every frame
+//! that took longer than that, which is how to find what a click costs.
 //! A step the runner cannot read (`ctrl:1`, a misspelt step) is refused with the fix on stderr:
 //! the steps after it do not run and the shot run exits with status 2.
 //! The control channel replaces this later.
@@ -62,6 +64,17 @@ pub struct Dev {
 /// screenshot never lands, so an automated run never hangs.
 fn shot_deadline() -> f32 {
     std::env::var("COPPERCRAFT_SHOT_DEADLINE").ok().and_then(|s| s.parse().ok()).unwrap_or(30.0)
+}
+
+/// A shot run names every frame that comes more than this many seconds after the one before:
+/// 2 s, or `COPPERCRAFT_SLOW_FRAME_MS` to find what a click costs (each step is then named with
+/// its frame too).
+fn slow_frame() -> f32 {
+    slow_frame_ms().map_or(2.0, |ms| ms / 1000.0)
+}
+
+fn slow_frame_ms() -> Option<f32> {
+    std::env::var("COPPERCRAFT_SLOW_FRAME_MS").ok().and_then(|s| s.parse().ok())
 }
 
 enum Raw {
@@ -199,6 +212,9 @@ impl Shell {
         }
         let mut steps = std::mem::take(&mut self.dev.clicks).into_iter();
         while let Some(c) = steps.next() {
+            if slow_frame_ms().is_some() {
+                eprintln!("COPPERCRAFT_SHOT: frame {} runs step {c}, {:.3} s into the run", self.dev.frame, self.dev.start.map_or(0.0, |s| s.elapsed().as_secs_f32()));
+            }
             if let Err(why) = self.dev_step(c.trim(), &mut steps, tol) {
                 return self.dev_refuse(why);
             }
@@ -363,7 +379,7 @@ impl Shell {
             return;
         }
         // A 3D timing run counts its frames once the models are in.
-        if self.dev.frame < 5 || super::view3d::loading() {
+        if self.dev.frame < 5 || super::view3d::loading() || self.board_open.busy() {
             return;
         }
         let now = std::time::Instant::now();
@@ -468,8 +484,9 @@ impl Shell {
         ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaintWhileHidden);
         let now = std::time::Instant::now();
         // A gap this long is a frozen ui (a slow command in the frame) or a hidden window: name it.
-        if let Some(gap) = self.dev.last_ui.map(|t| now - t).filter(|g| g.as_secs_f32() > 2.0) {
-            eprintln!("COPPERCRAFT_SHOT: frame {} came {:.1} s after the one before", self.dev.frame, gap.as_secs_f32());
+        if let Some(gap) = self.dev.last_ui.map(|t| now - t).filter(|g| g.as_secs_f32() > slow_frame()) {
+            let at = self.dev.start.map_or(0.0, |s| s.elapsed().as_secs_f32());
+            eprintln!("COPPERCRAFT_SHOT: frame {} came {:.3} s after the one before, {at:.3} s into the run", self.dev.frame, gap.as_secs_f32());
         }
         self.dev.last_ui = Some(now);
         let start = *self.dev.start.get_or_insert_with(|| {
@@ -508,7 +525,7 @@ impl Shell {
             );
         }
         // A shot of the 3D view waits for its models, which arrive in the background.
-        if (late || (self.dev.frame >= 10.max(self.dev.quiet + 5) && !super::view3d::loading()))
+        if (late || (self.dev.frame >= 10.max(self.dev.quiet + 5) && !super::view3d::loading() && !self.board_open.busy()))
             && let Some(path) = self.dev.shot.take()
         {
             shoot(ctx, path);
