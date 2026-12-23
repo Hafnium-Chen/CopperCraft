@@ -7,7 +7,7 @@ use crate::pcb::{BOARD_REV, Ctx, checked_kinds, stack_rev1, stack_rows};
 use coppercraft_altium::pcb::stack::{CORE, PREPREG};
 use coppercraft_altium::pcb::{PcbDoc, PropRec, Record, RuleRecord, build::mil, nm_to_units, units};
 use coppercraft_model::pcb::{Board, Layer, Ply, StackKind, StackLayer};
-use coppercraft_model::rules::Rule;
+use coppercraft_model::rules::{Rule, query::nets_named};
 use std::collections::BTreeSet;
 
 fn ascii(v: &str) -> bool {
@@ -190,6 +190,27 @@ pub(super) fn write_rules(board: &Board, reference: &Board, doc: &mut PcbDoc, fi
         }
     }
     report.lost(file, "the design rules", unwritten);
+    missing_nets(doc, board, reference, file, report);
+}
+
+/// Warn of each rule whose scope, as written to `doc`, names a net the board does not have: in a
+/// scope that is new or edited, or a net the original had. What was already astray in the
+/// original (`reference`) is no news.
+pub(super) fn missing_nets(doc: &PcbDoc, board: &Board, reference: &Board, file: &str, report: &mut Report) {
+    let has = |b: &Board, net: &str| b.nets.iter().any(|n| n.name.trim().eq_ignore_ascii_case(net));
+    let was: BTreeSet<(&str, &str)> = reference.rules.iter().flat_map(|r| [(r.unique_id(), r.scope1()), (r.unique_id(), r.scope2())]).collect();
+    for r in doc.rules() {
+        let get = |k: &str| r.get(&format!("%UTF8%{k}")).or_else(|| r.get(k)).unwrap_or_default();
+        let id = get("UNIQUEID");
+        let mut nets = BTreeSet::new();
+        for scope in [get("SCOPE1EXPRESSION"), get("SCOPE2EXPRESSION")] {
+            let same = was.contains(&(id.as_str(), scope.trim_end_matches('\r')));
+            nets.extend(nets_named(&scope).into_iter().filter(|n| !n.is_empty() && !has(board, n) && (!same || has(reference, n))));
+        }
+        for net in nets {
+            report.warnings.push(format!("{file}: rule {} is for net {net}, which is not on the board: edit the rule's scope (Design > Rules)", get("NAME")));
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------------------------

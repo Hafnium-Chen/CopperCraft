@@ -4,7 +4,8 @@ use coppercraft_altium::ole::{Compound, Stream};
 use coppercraft_altium::pcb::{PcbDoc, PropRecord, Record, RuleRecord};
 use coppercraft_altium_import::writeback::{Report, export, export_new};
 use coppercraft_altium_import::{Imported, import};
-use coppercraft_model::rules::{Rule, RuleKind};
+use coppercraft_model::pcb::Net;
+use coppercraft_model::rules::{Rule, RuleKind, query::rename_nets};
 use std::path::PathBuf;
 
 const FILE: &str = "Board.PcbDoc";
@@ -155,4 +156,49 @@ fn a_component_boundary_check_is_reported_and_not_written() {
     let doc = PcbDoc::read(&pcb).unwrap();
     assert!(doc.rules().iter().any(|r| r.get("NAME").as_deref() == Some("Parts")));
     assert!(doc.rules().iter().all(|r| r.get("CC_BOUNDARYCHECK").is_none()));
+}
+
+/// The warnings about nets that are not on the board.
+fn astray(r: &Report) -> Vec<&String> {
+    r.warnings.iter().filter(|w| w.contains("not on the board")).collect()
+}
+
+#[test]
+fn a_rule_for_a_net_the_board_does_not_have_is_warned_of() {
+    let d = Dir::new("missing-net");
+    let mut imp = import(&d.source()).unwrap();
+    imp.project.boards[0].nets.push(Net { name: "VCC".into() });
+    rule(&mut imp, "Width").set_scope1("InNet('vcc') or InNet('Gone')");
+    let mut r = Rule::new(RuleKind::Clearance, "HV", 2);
+    r.set_scope2("InNet('Mains')");
+    rules(&mut imp).push(r);
+    let (r, file) = d.export(&imp, "out");
+    let w = astray(&r);
+    assert!(w.len() == 2 && w[0].contains("Width") && w[0].contains("Gone") && w[1].contains("HV") && w[1].contains("Mains"), "{:?}", r.warnings);
+    // The scope is written as the user left it.
+    let mut back = import(&file).unwrap();
+    assert_eq!(rule(&mut back, "Width").scope1(), "InNet('vcc') or InNet('Gone')");
+    // Once in the original, an unedited scope is not news.
+    let again = export(&back.project, &file, &d.0.join("again")).unwrap();
+    assert!(again.warnings.is_empty(), "{:?}", again.warnings);
+}
+
+#[test]
+fn a_rule_that_followed_a_renamed_net_is_not_warned_of() {
+    let d = Dir::new("renamed-net");
+    let mut doc = PcbDoc::read(&d.source()).unwrap();
+    doc.nets_mut().push(PropRecord::from_pairs(&[("NAME", "VCC")]));
+    doc.rules_mut()[1].set("SCOPE1EXPRESSION", "InNet('VCC')");
+    doc.to_compound().write(&d.source()).unwrap();
+    let mut imp = import(&d.source()).unwrap();
+    imp.project.boards[0].nets.iter_mut().find(|n| n.name == "VCC").unwrap().name = "3V3".into();
+    // A rename that left the rule behind is told.
+    let (r, _) = d.export(&imp, "behind");
+    assert!(astray(&r).len() == 1 && astray(&r)[0].contains("VCC"), "{:?}", r.warnings);
+    // Update PCB renames the net in the rules too.
+    let scope = rename_nets(rule(&mut imp, "Width").scope1(), |n| (n == "VCC").then(|| "3V3".into())).unwrap();
+    rule(&mut imp, "Width").set_scope1(&scope);
+    let (r, file) = d.export(&imp, "out");
+    assert!(astray(&r).is_empty(), "{:?}", r.warnings);
+    assert_eq!(rule(&mut import(&file).unwrap(), "Width").scope1(), "InNet('3V3')");
 }

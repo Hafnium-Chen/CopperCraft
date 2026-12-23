@@ -457,6 +457,7 @@ fn rules(b: &Board, doc: &mut PcbDoc, file: &str, report: &mut Report) {
         doc.rules_mut().push(super::setup::rule_record(code, &r));
     }
     report.lost(file, "the design rules", unwritten);
+    super::setup::missing_nets(doc, b, &Board::default(), file, report);
     if !skipped.is_empty() {
         let kinds: Vec<String> = skipped.into_iter().collect();
         report.warnings.push(format!("{file}: rules of kind {} have no Altium rule number and are not written", kinds.join(", ")));
