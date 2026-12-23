@@ -77,7 +77,7 @@ impl Shell {
         }
         if !pads.is_empty() {
             let fields = merged(pads.iter().map(|q| pad::shared_fields(&q.1)));
-            let id = format!("pads:{}:{}:{}", pads[0].1.name, pads[0].0, pads.len());
+            let id = format!("pads:{}:{:?}", part.id, pads.iter().map(|q| q.0).collect::<Vec<_>>());
             let mut set = vec![];
             rows::section(ui, |ui| {
                 if kinds.len() > 1 {
@@ -99,7 +99,7 @@ impl Shell {
     fn pe_pins_rows(&mut self, ui: &mut Ui, part: &Part, pins: &[Picked], mixed: bool) {
         let fields = merged(pins.iter().map(|(_, _, p)| pin_fields(p)));
         let some = |props: &[&str]| -> Vec<Field> { props.iter().filter_map(|p| fields.iter().find(|f| f.prop == *p).cloned()).collect() };
-        let id = format!("pins:{}:{}:{}", part.id, pins[0].1, pins.len());
+        let id = format!("pins:{}:{:?}", part.id, pins.iter().map(|q| (q.0, q.1)).collect::<Vec<_>>());
         let mut set = vec![];
         rows::section(ui, |ui| {
             if mixed {

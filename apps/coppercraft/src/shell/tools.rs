@@ -798,13 +798,16 @@ impl Shell {
         let free = || match self.board_index().filter(|_| self.opts.drag_text.is_none()).and_then(|i| Some((i, self.session.project.boards.get(i)?))) {
             Some((i, b)) => {
                 let ids: Vec<Id> = self.session.selection.iter().filter_map(|s| if let Sel::Board { board, id } = *s { (board == i).then_some(Id(id)) } else { None }).collect();
-                let onto = super::board_props::snap().object_but(b, now, 0, &ids).map(|o| o.0);
+                let under = |p| super::board_props::snap().object_but(b, p, 0, &ids).map(|o| o.0);
+                // What was under the press already does not pull.
+                let onto = under(now).filter(|to| under(start) != Some(*to));
                 let held = onto.and_then(|to| Some(to - hot_spot(b, &ids, start)?));
                 held.unwrap_or_else(|| drag_offset(b, &ids, start, now, self.grid()))
             }
             None => snap(now - start, self.grid()),
         };
-        self.sch_drag_delta(start, now).unwrap_or_else(free)
+        // A press and release without a move is a click, which moves nothing.
+        if start == now { Point::ZERO } else { self.sch_drag_delta(start, now).unwrap_or_else(free) }
     }
 
     /// Release: one undoable drag that keeps wires and tracks connected.
@@ -1539,6 +1542,18 @@ mod tests {
         s.drag_begin(held + pt(40_000, 30_000), 1_000);
         s.drag_end(fixed + off);
         assert_eq!(pad_at(&s.session.project.boards[0]), fixed);
+        // Pressed where it lies over a via, a part does not jump onto that via.
+        let origin = |s: &Shell| s.session.project.boards[0].components.iter().find(|c| c.id.0 == part).unwrap().placement.at;
+        let before = origin(&s);
+        let over = before + pt(300_000, 0);
+        s.session.run("pcb.place.via", json!({"board": 0, "at": [over.x, over.y], "diameter": "0.4mm", "hole": "0.2mm"})).unwrap();
+        s.session.run("edit.select", json!({"items": [Sel::Board { board: 0, id: part }]})).unwrap();
+        for nudge in [Point::ZERO, pt(1, 0)] {
+            s.drag_begin(over, 1_000);
+            s.drag_end(over + nudge);
+            assert_ne!(origin(&s), over, "{nudge:?}");
+            assert!(nudge != Point::ZERO || origin(&s) == before);
+        }
         // Away from any object, the grid as before.
         let c = s.session.project.boards[0].components[0].placement.at;
         s.drag_begin(c, 1_000);
