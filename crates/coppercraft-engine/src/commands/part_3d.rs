@@ -272,10 +272,13 @@ pub fn footprint_with_model(s: &mut Session, part: &Part) -> (pcb::Footprint, Op
     (fp, None)
 }
 
+/// STEP models by the footprint name that uses them: the model's name and its bytes.
+pub type Models = std::collections::BTreeMap<String, (String, Vec<u8>)>;
+
 /// The STEP files of `parts` by footprint name, as (file name, bytes), for a library export, and a
 /// warning for each model that could not be read. `library` is the .cclib the parts came from
 /// (its folder holds their `models/`); without it each part's own library folder is used.
-pub fn models_by_footprint(s: &Session, library: Option<&Path>, parts: &[Part]) -> (std::collections::BTreeMap<String, (String, Vec<u8>)>, Vec<String>) {
+pub fn models_by_footprint(s: &Session, library: Option<&Path>, parts: &[Part]) -> (Models, Vec<String>) {
     let (mut out, mut warnings) = (std::collections::BTreeMap::new(), vec![]);
     for p in parts.iter().filter(|p| !p.model3d.is_empty() && !p.symbol_only()) {
         if out.contains_key(&p.footprint.name) {

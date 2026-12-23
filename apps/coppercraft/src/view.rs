@@ -388,8 +388,9 @@ fn text(p: &egui::Painter, xf: &Xf, at: Point, s: &str, size: Coord, anchor: Ali
 /// slow part of drawing text, and a sheet's thousands of labels share a few dozen letters.
 fn letter(face: &coppercraft_gerber::ttf::Face, c: char, family: &str, bold: bool, italic: bool) -> std::rc::Rc<Tess> {
     use coppercraft_gerber::ttf;
+    type Letters = std::collections::HashMap<(&'static str, bool, char), std::rc::Rc<Tess>>;
     thread_local! {
-        static LETTERS: std::cell::RefCell<std::collections::HashMap<(&'static str, bool, char), std::rc::Rc<Tess>>> = Default::default();
+        static LETTERS: std::cell::RefCell<Letters> = Default::default();
     }
     LETTERS.with(|l| l.borrow_mut().entry((face.ps_name, face.synth_italic, c)).or_insert_with(|| std::rc::Rc::new(Tess::polygons(&ttf::letter(c, family, bold, italic)))).clone())
 }

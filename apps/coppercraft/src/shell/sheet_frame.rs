@@ -279,7 +279,7 @@ fn parameter_rows(ui: &mut egui::Ui, index: usize, params: &[coppercraft_model::
             ui.end_row();
         }
     });
-    let id = egui::Id::new(("sheet-param-new", index));
+    let id = egui::Id::unique(("sheet-param-new", index));
     let mut name = ui.data_mut(|d| d.get_temp::<String>(id)).unwrap_or_default();
     ui.horizontal(|ui| {
         ui.add(egui::TextEdit::singleline(&mut name).hint_text("New parameter name").desired_width(150.0));

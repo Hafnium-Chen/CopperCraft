@@ -301,7 +301,10 @@ fn galley(p: &Painter, text: &str, font: FontId, color: Color32, width: f32) -> 
     p.layout_job(job)
 }
 
-fn paint_labels(p: &Painter, o: Vec2, lay: &Layout, stack: &[StackLayer], c: &Colors, font: &FontId, mm: bool, lit: impl Fn(usize) -> Option<Color32>) {
+/// `lit` is the row whose labels take the accent colour.
+fn paint_labels(p: &Painter, o: Vec2, lay: &Layout, stack: &[StackLayer], c: &Colors, mm: bool, lit: Option<usize>) {
+    let font = FontId::proportional(lay.line - 3.0);
+    let lit = |i: usize| (Some(i) == lit).then_some(c.accent);
     for (i, b) in lay.bands.iter().enumerate() {
         let Some(y) = b.label else { continue };
         let (mid, y) = (o.y + b.top + b.height / 2.0, o.y + y);
@@ -356,7 +359,7 @@ pub fn paint(p: &Painter, origin: Pos2, lay: &Layout, stack: &[StackLayer], c: &
             p.rect_filled(r, 3.0, fill);
         }
     }
-    paint_labels(p, o, lay, stack, c, &font, mm, |i| (Some(i) == pick).then_some(c.accent));
+    paint_labels(p, o, lay, stack, c, mm, pick);
     if let Some(r) = hover.filter(|h| Some(*h) != pick).and_then(band_rect) {
         p.rect_stroke(r.expand(1.0), 0.0, Stroke::new(1.5, c.ink), egui::StrokeKind::Outside);
     }
