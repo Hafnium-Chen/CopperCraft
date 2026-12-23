@@ -16,7 +16,7 @@ cargo build                       # whole workspace
 cargo test --workspace            # all tests
 cargo clippy --workspace --all-targets
 ./target/debug/coppercraft-cli commands --json   # every command, with example params
-./target/debug/coppercraft-cli run examples/led-board/design.json
+./target/debug/coppercraft-cli run examples/led-board/design.json --strict   # exit 1 if its ERC, DRC or design.check steps find errors
 ```
 
 - Rust 2024, `unsafe_code = "forbid"`, workspace lints. Keep code compact and match the style around it.
