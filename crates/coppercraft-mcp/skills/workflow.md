@@ -535,7 +535,7 @@ A project imported by an older version keeps the pin's own name: import it again
     Panels (many boards on one sheet for the fab and the assembler): the panel is its own board document
     (`<name>.ccpcb`, listed in the project) holding Embedded Board Arrays of a board, drawn live from it, so edit the
     single board, never the copies. `pcb.panel.new {"board": 0, "rows": 2, "cols": 3, "preset": "JLCPCB"}` makes
-    `<board> Panel` (`name` to choose) and lays it out as `pcb.panel.auto` does; `"auto": false` gives one copy and no
+    `<board>-x<copies>`, here `<board>-x6` (`name` to choose) and lays it out as `pcb.panel.auto` does; `"auto": false` gives one copy and no
     outline to arrange by hand. `pcb.panel.auto {"board": <panel>, rows, cols, ...}` lays a panel out (again): one array
     of its board (`child` if it has none), the outline, rails (`rails: {width, sides: "top_bottom" | "left_right" |
     "all" | "none"}`), 3 fiducials and tooling holes on the rails, and the breakaway: `separation` "mousebite" (default:

@@ -153,6 +153,7 @@ mod ipc2581;
 mod step;
 mod fab_outputs;
 mod panelize;
+pub use panelize::panel_name;
 mod pdf;
 mod sch_route;
 mod rules;
