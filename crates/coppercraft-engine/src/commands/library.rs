@@ -865,6 +865,7 @@ mod tests {
         assert_eq!(verified(&s), "no");
         let r = s.run("library.verify", json!({"part": "ATTINY85-20SU", "by": "sam", "notes": "checked", "datasheet_rev": "G"})).unwrap();
         assert_eq!(r["status"], "yes");
+        assert_eq!(r["verified"]["date"], coppercraft_outjob::today(), "the local day, as on reports");
         assert_eq!(verified(&s), "yes");
         let text = std::fs::read_to_string(d.join("v.cclib")).unwrap();
         assert!(text.contains("\"verified\"") && text.contains("rev G"), "saved with the record");

@@ -605,10 +605,11 @@ pub fn board(project: &mut Project, d: &PcbDoc, file: &str, warnings: &mut Vec<S
             net: netid,
             order: pr.get_i64("POURINDEX").and_then(|v| u32::try_from(v).ok()).unwrap_or(i as u32),
             remove_islands: pr.get_bool("REMOVEDEAD").unwrap_or(true),
-            settings: Default::default(),
+            settings: pour_settings(pr),
             fill: if shelved { Default::default() } else { fill.into() },
             poured: 0,
         };
+        warnings.extend(pour_not_kept(pr).map(|w| format!("{file}: polygon {} {w}", pour.name)));
         put(&mut b, project, None, "Polygons6", i, netid, Kind::Pour(pour));
         if shelved && let Some(it) = b.items.pop() {
             b.shelved.push(it);
@@ -802,6 +803,33 @@ fn add_plane(b: &mut Board, project: &mut Project, file: &str, layer: Layer, nam
     pid
 }
 
+/// A polygon's own pour settings. Its neck width is the pour's minimum width: copper narrower
+/// than it is removed, and with necks kept nothing is.
+fn pour_settings(pr: &PropRecord) -> PourSettings {
+    let min_width = match pr.get_bool("REMOVENECKS") {
+        Some(false) => Some(0),
+        _ => len(pr.get("NECKWIDTHTHRESHOLD")).filter(|w| *w >= 0),
+    };
+    PourSettings { min_width, ..Default::default() }
+}
+
+/// What a polygon is set to do that a repour here does differently, so its stored copper is
+/// right only until then: a hatched or outline-only fill, and not pouring over its own net.
+fn pour_not_kept(pr: &PropRecord) -> impl Iterator<Item = String> {
+    let hatch = pr.get("HATCHSTYLE").filter(|h| !h.eq_ignore_ascii_case("Solid")).map(|h| {
+        let how = if h.eq_ignore_ascii_case("None") { "outline only, with no fill".to_string() } else { format!("hatched ({h})") };
+        format!("is {how} in Altium, which is not imported: its copper came in as separate tracks and arcs, and repouring it here (pcb.pour.repour) fills it solid, so leave it as imported or check the copper after a repour")
+    });
+    // POUROVERSTYLE: 0 pours over nothing of its net, 1 over everything, 2 over polygons only.
+    // Older files have only POUROVER (TRUE is 1).
+    let style = pr.get_i64("POUROVERSTYLE").or_else(|| pr.get_bool("POUROVER").map(i64::from));
+    let over = style.filter(|s| *s != 1).map(|s| {
+        let what = if s == 2 { "only polygons of its own net, not tracks or pads" } else { "nothing of its own net" };
+        format!("pours over {what} in Altium, which is not imported: a repour here (pcb.pour.repour) joins everything on its net, so the copper around same-net tracks changes; check it after a repour")
+    });
+    hatch.into_iter().chain(over)
+}
+
 /// An Altium plane keeps every neck of copper between its anti-pads, so its pour has no minimum
 /// width, on import and on every repour (the pass was also most of a large board's import time).
 /// Polygon pours keep the minimum width from their rules.
@@ -962,5 +990,34 @@ mod font_tests {
         assert_eq!(super::font_of(Some(("Inter".into(), false, false))), tt("Inter", false, false));
         assert_eq!(super::font_of(Some(("Courier New".into(), false, true))), tt("JetBrains Mono", false, true));
         assert_eq!(super::font_of(Some(("Consolas".into(), false, false))), tt("JetBrains Mono", false, false));
+    }
+
+    /// A polygon's neck width is its pour's minimum width, so a repour removes what Altium did.
+    #[test]
+    fn a_polygons_neck_width_is_its_minimum_width() {
+        let width = |pairs: &[(&str, &str)]| super::pour_settings(&super::PropRecord::from_pairs(pairs)).min_width;
+        assert_eq!(width(&[("REMOVENECKS", "TRUE"), ("NECKWIDTHTHRESHOLD", "5mil")]), Some(127_000));
+        assert_eq!(width(&[("NECKWIDTHTHRESHOLD", "3.937mil")]).map(|w| (w as f64 / 100.0).round()), Some(1000.0));
+        assert_eq!(width(&[("REMOVENECKS", "FALSE"), ("NECKWIDTHTHRESHOLD", "5mil")]), Some(0), "necks are kept");
+        assert_eq!(width(&[]), None, "nothing said: the board's rules decide");
+    }
+
+    /// Hatching and the pour-over mode are not imported, and each is said by name with what a
+    /// repour will do. A solid polygon that pours over its net has nothing to say.
+    #[test]
+    fn hatching_and_pour_over_modes_are_warned_about() {
+        let said = |pairs: &[(&str, &str)]| super::pour_not_kept(&super::PropRecord::from_pairs(pairs)).collect::<Vec<_>>();
+        assert!(said(&[("HATCHSTYLE", "Solid"), ("POUROVER", "TRUE"), ("POUROVERSTYLE", "1")]).is_empty());
+        assert!(said(&[("HATCHSTYLE", "Solid"), ("POUROVER", "TRUE")]).is_empty(), "older files have no style");
+        assert!(said(&[]).is_empty());
+        let w = said(&[("HATCHSTYLE", "45Degree"), ("POUROVERSTYLE", "1")]);
+        assert!(w.len() == 1 && w[0].contains("hatched (45Degree)") && w[0].contains("fills it solid"), "{w:?}");
+        let w = said(&[("HATCHSTYLE", "None")]);
+        assert!(w.len() == 1 && w[0].contains("outline only"), "{w:?}");
+        let w = said(&[("HATCHSTYLE", "Solid"), ("POUROVER", "FALSE"), ("POUROVERSTYLE", "2")]);
+        assert!(w.len() == 1 && w[0].contains("only polygons of its own net") && w[0].contains("repour"), "{w:?}");
+        let w = said(&[("POUROVER", "FALSE")]);
+        assert!(w.len() == 1 && w[0].contains("nothing of its own net"), "{w:?}");
+        assert_eq!(said(&[("HATCHSTYLE", "90Degree"), ("POUROVERSTYLE", "0")]).len(), 2);
     }
 }

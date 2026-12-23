@@ -5,10 +5,23 @@ use coppercraft_model::Project;
 use coppercraft_model::pcb::{Board, RuleKind};
 use serde_json::{Value, json};
 
-pub fn lib_table(kind: &str, nick: &str, uri: &str) -> String {
-    format!(
-        "({kind}\n\t(version 7)\n\t(lib (name \"{nick}\")(type \"KiCad\")(uri \"${{KIPRJMOD}}/{uri}\")(options \"\")(descr \"CopperCraft export\"))\n)\n"
-    )
+/// A library table that lists our library. `existing` is the table already in the folder: its
+/// other libraries are kept, and an entry of ours from an earlier export is replaced. The flag
+/// says that `existing` was not a table of this kind, so nothing of it could be kept.
+pub fn lib_table(kind: &str, nick: &str, uri: &str, existing: Option<&str>) -> (String, bool) {
+    use crate::sexpr::{Node, node, parse};
+    let uri = format!("${{KIPRJMOD}}/{uri}");
+    let fresh = format!("({kind}\n\t(version 7)\n\t(lib (name \"{nick}\")(type \"KiCad\")(uri \"{uri}\")(options \"\")(descr \"CopperCraft export\"))\n)\n");
+    let Some(text) = existing.filter(|t| !t.trim().is_empty()) else { return (fresh, false) };
+    match parse(text) {
+        Ok(Node::List(mut v)) if v.first().and_then(Node::text) == Some(kind) => {
+            v.retain(|c| !(c.head() == Some("lib") && c.find("name").and_then(|n| n.arg(0)) == Some(nick)));
+            let lib = |k: &str, val: &str| node(k).str(val);
+            v.push(node("lib").child(lib("name", nick)).child(lib("type", "KiCad")).child(lib("uri", &uri)).child(lib("options", "")).child(lib("descr", "CopperCraft export")));
+            (Node::List(v).to_text(), false)
+        }
+        _ => (fresh, true),
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -75,8 +88,9 @@ fn class_rule(b: &Board, class: &str, kind: RuleKind, key: &str) -> Option<f64> 
     coppercraft_model::rules::of_kind(&b.rules, &kind).into_iter().filter(|r| names(r.scope1()) || names(r.scope2())).find_map(|r| r.length(key)).map(|l| mm(l.0))
 }
 
-pub fn project_json(project: &Project, filename: &str) -> Value {
-    let b = project.boards.first().map(|b| &**b);
+/// The project file for board `bi`: KiCad keeps a board's net classes and minimums in its project.
+pub fn project_json(project: &Project, bi: usize, filename: &str) -> Value {
+    let b = project.boards.get(bi).map(|b| &**b);
     let d = defaults(b);
     let mut classes = vec![class("Default", &d, d.clearance, d.track)];
     let mut patterns = vec![];

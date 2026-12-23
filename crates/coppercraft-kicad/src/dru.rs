@@ -86,7 +86,11 @@ fn quote(s: &str) -> String {
 pub fn build(b: &Board) -> Dru {
     let mut text = String::from("(version 1)\n");
     let mut unmapped = vec![];
-    for r in b.rules.iter().filter(|r| r.enabled()) {
+    // KiCad checks the last rule in the file first and stops at the first that matches, so the
+    // rule that wins here (priority 1) goes last.
+    let mut rules: Vec<&Rule> = b.rules.iter().filter(|r| r.enabled()).collect();
+    rules.sort_by_key(|r| std::cmp::Reverse(r.priority()));
+    for r in rules {
         let kind = r.kind();
         if carried_elsewhere(&kind) {
             continue;

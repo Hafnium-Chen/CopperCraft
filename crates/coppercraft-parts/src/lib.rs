@@ -820,7 +820,8 @@ mod tests {
         assert_eq!(lib.get("RP2040").unwrap().trust(), Trust::ReferenceChecked);
         assert_eq!(lib.get("IND-4x4").unwrap().trust(), Trust::Unverified);
         assert!(lib.get("RP2040").unwrap().datasheet.starts_with("https://datasheets.raspberrypi.com"));
-        assert_eq!(trust::today().len(), 10);
+        // One clock for every date: a verification is stamped with the local day, as reports are.
+        assert_eq!(trust::today(), coppercraft_model::date::today());
         // An older file without the new fields still reads.
         let mut v: serde_json::Value = serde_json::to_value(lib.get("RP2040").unwrap()).unwrap();
         for k in ["datasheet", "model3d", "checked_against"] {
