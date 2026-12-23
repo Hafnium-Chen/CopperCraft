@@ -54,6 +54,12 @@ pub(crate) struct SheetFields {
     /// The document font's height.
     pub font_size: Option<Len>,
     pub title: Option<String>,
+    /// A line or two under the title.
+    pub subtitle: Option<String>,
+    /// The numbered drawing notes; a new list replaces the old one.
+    pub notes: Option<Vec<String>>,
+    /// The revision history, oldest first; a new list replaces the old one.
+    pub revisions: Option<Vec<super::frames::Revision>>,
     pub rev: Option<String>,
     pub drawn_by: Option<String>,
     pub checked_by: Option<String>,
@@ -125,13 +131,14 @@ pub(crate) fn apply_sheet_fields(templates: &[coppercraft_model::frame::Template
             set_param(&mut sheet.params, name, v);
         }
     }
+    super::frames::set_lists(&mut sheet.params, f.subtitle, f.notes, f.revisions);
     for p in f.params {
         set_param(&mut sheet.params, &p.name, p.value);
     }
     Ok(())
 }
 
-cmd!(SCH_SHEET_SET, "sch.sheet.set", "Sheet Options", "Set a sheet's name, paper (`size`: A4 A3 A2 A1 A0 or ANSI A B C D E, also Letter and Tabloid; or `width` and `height`), `orientation` (landscape or portrait), `x_zones`, `y_zones` and `margin` (the zone count across, down and the zone strip width; 0 keeps the template's), `border_color` and `sheet_color` (the border's and the paper's colour, #RRGGBB or null for the usual one), `show_border` and `show_zones` (false leaves out the border lines or the zone numbers and letters), `params` ([{name, value}] sets any other sheet parameter) and `remove_params` ([names] takes parameters away), the document font (`font`: stroke or a bundled family, `font_size`), `template` (the border and title block, see sch.sheet.template.list) and title block parameters (`title`, `number`, `rev`, `drawn_by`, `checked_by`, `date`, `company`, or any `params`). A sheet parameter wins over the project parameter of the same name; leave Revision and Date unset to get them from version control and the last save.", edits: true,
+cmd!(SCH_SHEET_SET, "sch.sheet.set", "Sheet Options", "Set a sheet's name, paper (`size`: A4 A3 A2 A1 A0 or ANSI A B C D E, also Letter and Tabloid; or `width` and `height`), `orientation` (landscape or portrait), `x_zones`, `y_zones` and `margin` (the zone count across, down and the zone strip width; 0 keeps the template's), `border_color` and `sheet_color` (the border's and the paper's colour, #RRGGBB or null for the usual one), `show_border` and `show_zones` (false leaves out the border lines or the zone numbers and letters), `params` ([{name, value}] sets any other sheet parameter) and `remove_params` ([names] takes parameters away), the document font (`font`: stroke or a bundled family, `font_size`), `template` (the border and title block, see sch.sheet.template.list) and title block parameters (`title`, `subtitle`, `number`, `rev`, `drawn_by`, `checked_by`, `date`, `company`, or any `params`), `notes` ([\"text\", ...], numbered in order) and `revisions` ([{rev, date, note, by}], oldest first); a new list replaces the old one and [] clears it. A sheet parameter wins over the project parameter of the same name; leave Revision and Date unset to get them from version control and the last save.", edits: true,
     example: json!({"sheet": 0, "size": "A3", "orientation": "landscape", "template": "Standard", "title": "Power", "drawn_by": "TH"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -246,8 +253,9 @@ cmd!(SCH_SHEET_FROM_SYMBOL, "sch.design.create_sheet_from_symbol", "Create Sheet
         let name = coppercraft_connect::channels::symbol_name(&ss.name).to_string();
         let id = s.project.new_id();
         let file = if ss.file.is_empty() { format!("{name}.SchDoc") } else { ss.file.clone() };
-        let size = s.project.sheets[a.sheet].size;
-        s.project.sheets.push(sch::Sheet { id, name, file, size, ..Default::default() }.into());
+        // The child looks like its parent: the same paper and title block.
+        let (size, template) = (s.project.sheets[a.sheet].size, s.project.sheets[a.sheet].template.clone());
+        s.project.sheets.push(sch::Sheet { id, name, file, size, template, ..Default::default() }.into());
         let child = s.project.sheets.len() - 1;
         let (mut l, mut r) = (0, 0);
         for e in &ss.entries {

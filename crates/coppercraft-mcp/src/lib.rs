@@ -205,7 +205,9 @@ impl CoppercraftTools {
                         _ => None,
                     })
                     .collect();
-                render::sheet_png(p, index, size).map(|png| (png, format!("Sheet {index} `{}`, Y up. Components: {}", s.name, comps.join("; "))))
+                let page = a["page"].as_bool() == Some(true);
+                let picture = if page { render::frame::page_png(p, index, size) } else { render::sheet_png(p, index, size) };
+                picture.map(|png| (png, format!("Sheet {index} `{}`, Y up. Components: {}", s.name, comps.join("; "))))
             }
             _ => return text_result(format!("`doc` is \"sheet:N\" or \"board:N\", not `{doc}`"), true),
         };
@@ -277,7 +279,7 @@ impl Tools for CoppercraftTools {
             tool("run_script", "Run Script", "Run several commands in order: steps is an array of {command, params}. Stops at the first failure and names the step; earlier steps stay applied. `checks` in the reply lists each sch.erc, pcb.drc or design.check step that found errors or warnings.",
                 object(json!({"steps": {"type": "array", "description": "[{\"command\": \"pcb.route\", \"params\": {...}}, ...]"}}), &["steps"]), Effect::Files),
             tool("screenshot", "Screenshot", "A PNG of a schematic sheet or a board, drawn from the design without a window (Y up; the reply also lists component positions).",
-                object(json!({"doc": string("\"sheet:0\" or \"board:0\""), "layers": {"type": "array", "description": "Board layers to draw, e.g. [\"top\", \"silk\"] or [{\"copper\": 1}]; default all but mask and paste"}, "size": {"type": "integer", "description": "Longest side in pixels (default 1200)"}, "view3d": string("Boards only: draw the board in 3D with component bodies instead of layers. \"iso\", \"top\", \"bottom\", \"front\", \"back\", \"left\", \"right\", \"yaw,pitch\" in degrees, or any of them after \"flip \" to see the underside")}), &["doc"]), Effect::ReadOnly),
+                object(json!({"doc": string("\"sheet:0\" or \"board:0\""), "layers": {"type": "array", "description": "Board layers to draw, e.g. [\"top\", \"silk\"] or [{\"copper\": 1}]; default all but mask and paste"}, "size": {"type": "integer", "description": "Longest side in pixels (default 1200)"}, "page": {"type": "boolean", "description": "Sheets only: true draws the whole page with its title block, as the PDF prints it; default is just the circuit"}, "view3d": string("Boards only: draw the board in 3D with component bodies instead of layers. \"iso\", \"top\", \"bottom\", \"front\", \"back\", \"left\", \"right\", \"yaw,pitch\" in degrees, or any of them after \"flip \" to see the underside")}), &["doc"]), Effect::ReadOnly),
             tool("skill_reference", "Skill Reference", "Guides for designing boards with Coppercraft: `workflow` (the steps and a worked example), `units` (lengths, points, pins), and the rules for a `schematic`, `board`, `symbol`, `footprint` or `library`. No topic lists them.",
                 object(json!({"topic": string("\"workflow\", \"units\", \"schematic\", \"board\", \"symbol\", \"footprint\" or \"library\"")}), &[]), Effect::ReadOnly),
         ];

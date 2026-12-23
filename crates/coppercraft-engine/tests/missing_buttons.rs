@@ -15,6 +15,8 @@ fn sheet() -> Session {
 #[test]
 fn sheet_colour_border_and_zones_are_document_options() {
     let mut s = sheet();
+    // A template with border lines, and with no lone number in its title block.
+    s.run("sch.sheet.set", json!({"sheet": 0, "template": "Standard"})).unwrap();
     let prims = |s: &Session| frame::draw(&s.project, 0);
     let numbers = |p: &[Prim]| p.iter().filter(|p| matches!(p, Prim::Text { text, .. } if text.len() < 3 && text.parse::<u32>().is_ok())).count();
     let rects = |p: &[Prim]| p.iter().filter(|p| matches!(p, Prim::Rect { .. })).count();

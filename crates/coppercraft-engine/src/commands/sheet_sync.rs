@@ -310,7 +310,8 @@ fn free_port_spot(s: &Session, child: usize) -> Result<Point> {
     let sh = &s.project.sheets[child];
     let taken: Vec<_> = ports(sh).map(|p| (p.at, p.width.max(w))).collect();
     // Inside the drawing area: 500 mil in from its right and top edges, at most 4200 mil up.
-    let right = if sh.size.x > 0 { sh.size.x - mil(500.0) } else { mil(17_000.0) };
+    let edge = coppercraft_model::frame::drawing_area(&s.project, sh).map_or(sh.size.x, |(area, block)| if block.min.x >= area.max.x { area.max.x } else { sh.size.x });
+    let right = if sh.size.x > 0 { edge - mil(500.0) } else { mil(17_000.0) };
     let top = if sh.size.y > 0 { (sh.size.y - mil(500.0)).min(mil(4200.0)) } else { mil(4200.0) };
     let mut x = mil(1000.0).min(right - w).max(mil(500.0));
     while x + w <= right {
