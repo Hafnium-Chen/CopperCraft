@@ -3,6 +3,7 @@
 //! edits designators, values, net labels, port names and text on every sheet.
 //! Dev: `find:<text>` and `replace:<text>` fill the fields, `find:go` and `replace:go` press the buttons.
 
+use super::dialog::{Part, Popup, Size, button, main_button};
 use super::Shell;
 use serde_json::json;
 
@@ -49,37 +50,37 @@ impl Shell {
         if !self.findbox.open {
             return;
         }
-        let (mut open, mut find, mut replace) = (true, false, false);
+        let (mut find, mut replace, mut close) = (false, false, false);
         let title = if self.findbox.replace { "Find and Replace Text" } else { "Find Text" };
         let f = &mut self.findbox;
-        super::dialog::window(ctx, title, super::dialog::Size::Small).id(egui::Id::new("findbox")).open(&mut open).show(ctx, |ui| {
-            egui::Grid::new("findbox_grid").num_columns(2).show(ui, |ui| {
-                ui.label("Text to find");
-                let r = ui.add(egui::TextEdit::singleline(&mut f.text).desired_width(260.0));
-                if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                    find = true;
-                }
-                ui.end_row();
-                if f.replace {
-                    ui.label("Replace with");
-                    ui.add(egui::TextEdit::singleline(&mut f.with).desired_width(260.0));
+        let shown = Popup { id: "findbox", title, subtitle: "", size: Size::Small }.show(ctx, |ui, part| match part {
+            Part::Body => {
+                egui::Grid::new("findbox_grid").num_columns(2).show(ui, |ui| {
+                    ui.label("Text to find");
+                    ui.add(egui::TextEdit::singleline(&mut f.text).desired_width(260.0));
                     ui.end_row();
-                }
-            });
-            ui.checkbox(&mut f.case, "Case sensitive");
-            ui.checkbox(&mut f.word, "Whole word");
-            ui.horizontal(|ui| {
-                find |= ui.button("Find").clicked();
+                    if f.replace {
+                        ui.label("Replace with");
+                        ui.add(egui::TextEdit::singleline(&mut f.with).desired_width(260.0));
+                        ui.end_row();
+                    }
+                });
+                ui.checkbox(&mut f.case, "Case sensitive");
+                ui.checkbox(&mut f.word, "Whole word");
+            }
+            Part::Buttons => {
+                find |= main_button(ui, "Find", true).clicked();
                 if f.replace {
-                    replace |= ui.button("Replace All").clicked();
+                    replace |= button(ui, "Replace All").clicked();
                 }
-            });
-            if !f.status.is_empty() {
-                ui.label(&f.status);
+                close |= button(ui, "Close").clicked();
+            }
+            Part::Status => {
+                ui.add(egui::Label::new(&f.status).truncate());
             }
         });
-        self.findbox.open = open;
-        if find {
+        self.findbox.open = !shown.close && !close;
+        if find || shown.enter {
             self.find_go();
         }
         if replace {

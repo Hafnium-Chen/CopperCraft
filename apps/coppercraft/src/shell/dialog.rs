@@ -1,9 +1,8 @@
-//! Native file and message dialogs, and opening a file in another program, with a stand-in for
+//! Native file dialogs, and opening a file in another program, with a stand-in for
 //! automated runs. Tests and headless runs (`recovery::automated`) must never pop a window or
 //! launch a program, so there:
 //! - a folder or save dialog answers with a fresh folder under the system temp folder,
 //! - an open dialog answers the file in COPPERCRAFT_PICK, else "cancelled" (there is no file to pick),
-//! - a question answers No, the safe choice,
 //! - opening a file in another program is skipped,
 //!
 //! and each one is noted in a per-thread log (`take_log`) so tests can see what a command asked.
@@ -13,8 +12,6 @@ use super::popout;
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
-
-pub use rfd::{MessageButtons, MessageDialogResult};
 
 thread_local! {
     static LOG: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
@@ -130,41 +127,6 @@ impl FileDialog {
             return Some(path);
         }
         self.inner.save_file()
-    }
-}
-
-pub struct MessageDialog {
-    inner: rfd::MessageDialog,
-    title: String,
-}
-
-impl MessageDialog {
-    pub fn new() -> Self {
-        Self { inner: rfd::MessageDialog::new(), title: String::new() }
-    }
-
-    pub fn set_title(mut self, title: impl Into<String>) -> Self {
-        self.title = title.into();
-        self.inner = self.inner.set_title(self.title.clone());
-        self
-    }
-
-    pub fn set_description(mut self, text: impl Into<String>) -> Self {
-        self.inner = self.inner.set_description(text);
-        self
-    }
-
-    pub fn set_buttons(mut self, buttons: MessageButtons) -> Self {
-        self.inner = self.inner.set_buttons(buttons);
-        self
-    }
-
-    pub fn show(self) -> MessageDialogResult {
-        if automated() {
-            note(format!("question answered No: {}", self.title));
-            return MessageDialogResult::No;
-        }
-        self.inner.show()
     }
 }
 
@@ -326,6 +288,22 @@ fn modal(id: egui::Id) -> egui::Modal {
 /// and its popup is not due yet.
 pub fn block_input(ctx: &egui::Context, id: &str) {
     modal(egui::Id::unique(("block", id))).backdrop_color(egui::Color32::TRANSPARENT).frame(egui::Frame::NONE).show(ctx, |_| {});
+}
+
+/// What a popup lists, worked out again only when its key changes, not on every frame.
+pub struct Kept<K, T>(Option<(K, T)>);
+
+impl<K, T> Default for Kept<K, T> {
+    fn default() -> Self {
+        Self(None)
+    }
+}
+
+impl<K: PartialEq, T> Kept<K, T> {
+    pub fn get(&mut self, key: K, make: impl FnOnce() -> T) -> &T {
+        let old = self.0.take().filter(|(k, _)| *k == key);
+        &self.0.insert(old.unwrap_or_else(|| (key, make()))).1
+    }
 }
 
 const HEADER: f32 = 44.0;
@@ -513,6 +491,12 @@ pub fn has_keys(ctx: &egui::Context, id: &str) -> bool {
     ctx.viewport_id() != egui::ViewportId::ROOT || ctx.data(|d| d.get_temp::<Option<egui::LayerId>>(front_key())).flatten() == Some(layer)
 }
 
+/// Whether Esc and Enter belong to a popup in the main window now, not to the board.
+pub fn takes_keys(ctx: &egui::Context) -> bool {
+    let front = ctx.data(|d| d.get_temp::<Option<egui::LayerId>>(front_key())).flatten();
+    ctx.memory(|m| m.top_modal_layer().is_some() || front.is_some_and(|l| m.areas().is_visible(&l)))
+}
+
 /// Whether the keys go to the popup on `layer`, while others and the board can be used beside it:
 /// it has just opened, or it was the last thing pressed. A menu opened from a popup is still that
 /// popup's.
@@ -598,8 +582,13 @@ fn styled_button(ui: &mut egui::Ui, button: egui::Button<'_>, enabled: bool) -> 
 
 /// A popup's ordinary button.
 pub fn button(ui: &mut egui::Ui, text: &str) -> egui::Response {
+    button_when(ui, text, true)
+}
+
+/// [`button`], greyed unless `enabled`.
+pub fn button_when(ui: &mut egui::Ui, text: &str, enabled: bool) -> egui::Response {
     let edge = egui::Stroke::new(1.0, solidcraft_theme::Tokens::get().control_border);
-    styled_button(ui, egui::Button::new(text).stroke(edge), true)
+    styled_button(ui, egui::Button::new(text).stroke(edge), enabled)
 }
 
 /// The popup's main action, filled with the accent colour. Say what it will do ("Place 10 Pads").
@@ -616,6 +605,24 @@ pub fn field(ui: &mut egui::Ui, text: &mut String, width: f32) -> egui::Response
         ui.add(egui::TextEdit::singleline(text).desired_width(width).margin(egui::Margin::symmetric(8, 5)))
     })
     .inner
+}
+
+/// Keep the cursor in a prompt's field while nothing else has it.
+pub fn keep_focus(ui: &egui::Ui, field: &egui::Response) {
+    if !field.lost_focus() && ui.memory(|m| m.focused().is_none()) {
+        field.request_focus();
+    }
+}
+
+/// Whether Enter ended the line in `field`, a box with its own button beside it. The key goes to
+/// that button, not to the popup's main action.
+pub fn take_enter(ui: &egui::Ui, field: &egui::Response) -> bool {
+    field.lost_focus() && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter))
+}
+
+/// What stops the main action, for the footer. Hover shows all of a long one.
+pub fn problem(ui: &mut egui::Ui, text: &str) {
+    ui.add(egui::Label::new(egui::RichText::new(text).color(solidcraft_theme::Tokens::get().error)).truncate());
 }
 
 /// Either/or: the choices side by side, the chosen one filled. True when it changed.

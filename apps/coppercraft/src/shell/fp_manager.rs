@@ -4,9 +4,10 @@
 //! The data comes from sch.tools.footprint_manager and .candidates; the change is
 //! sch.tools.footprint_manager.set, which also updates parts already on a board.
 
+use super::dialog::{Part, Popup, Size, button, main_button};
 use super::Shell;
 use super::panels::footprint_preview;
-use egui::{RichText, vec2};
+use egui::vec2;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
@@ -150,7 +151,7 @@ impl Shell {
         let rows = self.fpm_rows();
         let cands = self.fpm_cands();
         let err = solidcraft_theme::Tokens::get().error;
-        let (mut open, mut apply) = (true, false);
+        let (mut apply, mut can, mut close) = (false, false, false);
         let session = &self.session;
         let m = self.pn.fpm.as_mut().expect("open");
         let selection = m.sel.clone();
@@ -158,108 +159,112 @@ impl Shell {
         if m.pick.as_ref().is_none_or(|p| !cands.as_ref().is_ok_and(|c| c.iter().any(|c| &c.part == p))) {
             m.pick = cands.as_ref().ok().and_then(|c| c.first()).map(|c| c.part.clone());
         }
-        super::dialog::window(ctx, "Footprint Manager", super::dialog::Size::Large).id(egui::Id::unique("footprint_manager")).open(&mut open).show(ctx, |ui| {
-            let w = ui.available_width();
-            ui.horizontal_top(|ui| {
-                // Component List.
-                ui.vertical(|ui| {
-                    ui.set_width(w * 0.6);
-                    ui.horizontal(|ui| {
-                        ui.strong("Component List");
-                        let missing = rows.iter().filter(|r| r.footprint.is_empty() || !r.in_library).count();
-                        ui.weak(format!("{} components, {} selected{}", rows.len(), m.sel.len(), if missing > 0 { format!(", {missing} need a footprint") } else { String::new() }));
-                    });
-                    ui.horizontal(|ui| {
-                        if ui.small_button("Select All").clicked() {
-                            m.sel = rows.iter().map(|r| r.designator.clone()).collect();
-                        }
-                        let same: Vec<String> = rows.iter().filter(|r| m.sel.contains(&r.designator)).map(|r| r.footprint.clone()).collect();
-                        if ui.add_enabled(!same.is_empty(), egui::Button::new("Select Same Footprint").small()).on_hover_text("Add every component with a footprint already selected").clicked() {
-                            m.sel.extend(rows.iter().filter(|r| same.contains(&r.footprint)).map(|r| r.designator.clone()));
-                        }
-                        ui.weak("Click, Ctrl click or Shift click to select several.");
-                    });
-                    egui::ScrollArea::vertical().id_salt("fpm_rows").max_height(ui.available_height() - 8.0).auto_shrink([false, false]).show(ui, |ui| {
-                        egui::Grid::new("fpm_grid").striped(true).num_columns(6).spacing(vec2(12.0, 3.0)).show(ui, |ui| {
-                            for h in ["Designator", "Comment", "Part", "Current Footprint", "Sheet", "Status"] {
-                                ui.strong(h);
-                            }
-                            ui.end_row();
-                            let mods = ui.input(|i| i.modifiers);
-                            for (i, r) in rows.iter().enumerate() {
-                                let on = m.sel.contains(&r.designator);
-                                let mut hit = false;
-                                for t in [&r.designator, &r.value, &r.part, &r.footprint, &r.sheet] {
-                                    hit |= ui.selectable_label(on, t.as_str()).clicked();
-                                }
-                                let (status, bad) = match (r.footprint.is_empty(), r.in_library) {
-                                    (true, _) => ("no footprint".to_string(), true),
-                                    (false, false) => ("not in a library".to_string(), true),
-                                    _ => (if r.on_board { "OK, on board" } else { "OK" }.to_string(), false),
-                                };
-                                if bad { ui.colored_label(err, status) } else { ui.label(status) };
-                                ui.end_row();
-                                if hit {
-                                    if mods.shift && let Some(a) = m.anchor.as_ref().and_then(|anchor| rows.iter().position(|row| &row.designator == anchor)) {
-                                        let (lo, hi) = (a.min(i), a.max(i));
-                                        m.sel.extend(rows[lo..=hi].iter().map(|r| r.designator.clone()));
-                                    } else if mods.command || mods.ctrl {
-                                        if !m.sel.remove(&r.designator) {
-                                            m.sel.insert(r.designator.clone());
-                                        }
-                                        m.anchor = Some(r.designator.clone());
-                                    } else {
-                                        m.sel = [r.designator.clone()].into();
-                                        m.anchor = Some(r.designator.clone());
-                                    }
-                                }
-                            }
+        let shown = Popup { id: "footprint_manager", title: "Footprint Manager", subtitle: "", size: Size::Large }.show(ctx, |ui, part| match part {
+            Part::Body => {
+                let w = ui.available_width();
+                ui.horizontal_top(|ui| {
+                    // Component List.
+                    ui.vertical(|ui| {
+                        ui.set_width(w * 0.6);
+                        ui.horizontal(|ui| {
+                            ui.strong("Component List");
+                            let missing = rows.iter().filter(|r| r.footprint.is_empty() || !r.in_library).count();
+                            ui.weak(format!("{} components, {} selected{}", rows.len(), m.sel.len(), if missing > 0 { format!(", {missing} need a footprint") } else { String::new() }));
                         });
-                    });
-                });
-                ui.separator();
-                // Footprints that fit the selection.
-                ui.vertical(|ui| {
-                    ui.strong("Footprints that fit");
-                    ui.add(egui::TextEdit::singleline(&mut m.query).hint_text("Search footprints (0805, soic, header)").desired_width(f32::INFINITY));
-                    match &cands {
-                        _ if m.sel.is_empty() => drop(ui.weak("Select components on the left.")),
-                        Err(e) => drop(ui.colored_label(err, e)),
-                        Ok(c) if c.is_empty() => drop(ui.weak("No library footprint has pads for exactly these pins. Make one with Tools > Make Part, or select fewer components.")),
-                        Ok(c) => {
-                            egui::ScrollArea::vertical().id_salt("fpm_cands").max_height(220.0).auto_shrink([false, true]).show(ui, |ui| {
-                                for f in c {
-                                    let label = format!("{}{}  ({} pads, from {})", f.footprint, if f.current { " (current)" } else { "" }, f.pads, f.part);
-                                    if ui.selectable_label(m.pick.as_deref() == Some(f.part.as_str()), label).clicked() {
-                                        m.pick = Some(f.part.clone());
+                        ui.horizontal(|ui| {
+                            if ui.small_button("Select All").clicked() {
+                                m.sel = rows.iter().map(|r| r.designator.clone()).collect();
+                            }
+                            let same: Vec<String> = rows.iter().filter(|r| m.sel.contains(&r.designator)).map(|r| r.footprint.clone()).collect();
+                            if ui.add_enabled(!same.is_empty(), egui::Button::new("Select Same Footprint").small()).on_hover_text("Add every component with a footprint already selected").clicked() {
+                                m.sel.extend(rows.iter().filter(|r| same.contains(&r.footprint)).map(|r| r.designator.clone()));
+                            }
+                            ui.weak("Click, Ctrl click or Shift click to select several.");
+                        });
+                        egui::ScrollArea::vertical().id_salt("fpm_rows").max_height(ui.available_height() - 8.0).auto_shrink([false, false]).show(ui, |ui| {
+                            egui::Grid::new("fpm_grid").striped(true).num_columns(6).spacing(vec2(12.0, 3.0)).show(ui, |ui| {
+                                for h in ["Designator", "Comment", "Part", "Current Footprint", "Sheet", "Status"] {
+                                    ui.strong(h);
+                                }
+                                ui.end_row();
+                                let mods = ui.input(|i| i.modifiers);
+                                for (i, r) in rows.iter().enumerate() {
+                                    let on = m.sel.contains(&r.designator);
+                                    let mut hit = false;
+                                    for t in [&r.designator, &r.value, &r.part, &r.footprint, &r.sheet] {
+                                        hit |= ui.selectable_label(on, t.as_str()).clicked();
+                                    }
+                                    let (status, bad) = match (r.footprint.is_empty(), r.in_library) {
+                                        (true, _) => ("no footprint".to_string(), true),
+                                        (false, false) => ("not in a library".to_string(), true),
+                                        _ => (if r.on_board { "OK, on board" } else { "OK" }.to_string(), false),
+                                    };
+                                    if bad { ui.colored_label(err, status) } else { ui.label(status) };
+                                    ui.end_row();
+                                    if hit {
+                                        if mods.shift && let Some(a) = m.anchor.as_ref().and_then(|anchor| rows.iter().position(|row| &row.designator == anchor)) {
+                                            let (lo, hi) = (a.min(i), a.max(i));
+                                            m.sel.extend(rows[lo..=hi].iter().map(|r| r.designator.clone()));
+                                        } else if mods.command || mods.ctrl {
+                                            if !m.sel.remove(&r.designator) {
+                                                m.sel.insert(r.designator.clone());
+                                            }
+                                            m.anchor = Some(r.designator.clone());
+                                        } else {
+                                            m.sel = [r.designator.clone()].into();
+                                            m.anchor = Some(r.designator.clone());
+                                        }
                                     }
                                 }
                             });
+                        });
+                    });
+                    ui.separator();
+                    // Footprints that fit the selection.
+                    ui.vertical(|ui| {
+                        ui.strong("Footprints that fit");
+                        ui.add(egui::TextEdit::singleline(&mut m.query).hint_text("Search footprints (0805, soic, header)").desired_width(f32::INFINITY));
+                        match &cands {
+                            _ if m.sel.is_empty() => drop(ui.weak("Select components on the left.")),
+                            Err(e) => drop(ui.colored_label(err, e)),
+                            Ok(c) if c.is_empty() => drop(ui.weak("No library footprint has pads for exactly these pins. Make one with Tools > Make Part, or select fewer components.")),
+                            Ok(c) => {
+                                egui::ScrollArea::vertical().id_salt("fpm_cands").max_height(220.0).auto_shrink([false, true]).show(ui, |ui| {
+                                    for f in c {
+                                        let label = format!("{}{}  ({} pads, from {})", f.footprint, if f.current { " (current)" } else { "" }, f.pads, f.part);
+                                        if ui.selectable_label(m.pick.as_deref() == Some(f.part.as_str()), label).clicked() {
+                                            m.pick = Some(f.part.clone());
+                                        }
+                                    }
+                                });
+                            }
                         }
-                    }
-                    ui.add_space(6.0);
-                    let picked = cands.as_ref().ok().and_then(|c| c.iter().find(|c| Some(&c.part) == m.pick.as_ref()));
-                    let part = picked.and_then(|c| session.footprint_source(&c.part));
-                    match part {
-                        Some(p) => drop(footprint_preview(ui, &p.footprint, vec2(ui.available_width(), 200.0))),
-                        None => drop(footprint_preview(ui, &Default::default(), vec2(ui.available_width(), 200.0))),
-                    }
-                    ui.add_space(6.0);
-                    let can = !m.sel.is_empty() && m.pick.is_some() && m.sel == selection && m.query == query;
-                    let tip = match (picked, m.sel.len()) {
-                        (Some(f), n) if n > 0 => format!("Give the {n} selected component(s) {}; any already on a board change there too", f.footprint),
-                        _ => "Select components and a footprint first".into(),
-                    };
-                    if ui.add_enabled(can, egui::Button::new(RichText::new("Set as Current").strong())).on_hover_text(tip).clicked() {
-                        apply = true;
-                    }
+                        ui.add_space(6.0);
+                        let picked = cands.as_ref().ok().and_then(|c| c.iter().find(|c| Some(&c.part) == m.pick.as_ref()));
+                        let part = picked.and_then(|c| session.footprint_source(&c.part));
+                        match part {
+                            Some(p) => drop(footprint_preview(ui, &p.footprint, vec2(ui.available_width(), 200.0))),
+                            None => drop(footprint_preview(ui, &Default::default(), vec2(ui.available_width(), 200.0))),
+                        }
+                    });
                 });
-            });
+            }
+            Part::Buttons => {
+                can = !m.sel.is_empty() && m.pick.is_some() && m.sel == selection && m.query == query;
+                let picked = cands.as_ref().ok().and_then(|c| c.iter().find(|c| Some(&c.part) == m.pick.as_ref()));
+                let tip = match (picked, m.sel.len()) {
+                    (Some(f), n) if n > 0 => format!("Give the {n} selected component(s) {}; any already on a board change there too", f.footprint),
+                    _ => "Select components and a footprint first".into(),
+                };
+                apply |= main_button(ui, "Set as Current", can).on_hover_text(tip).clicked();
+                close |= button(ui, "Close").clicked();
+            }
+            Part::Status => {}
         });
-        if apply {
+        if apply || shown.enter && can {
             self.fpm_apply();
         }
-        if !open {
+        if shown.close || close {
             self.pn.fpm = None;
         }
     }

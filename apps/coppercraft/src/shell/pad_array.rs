@@ -14,7 +14,7 @@ use crate::view;
 use coppercraft_engine::commands::pad_array::{layout, next_number};
 use coppercraft_model::geom::Point;
 use coppercraft_model::{outline, pcb};
-use egui::{Align, Align2, Color32, FontId, Layout, Rect, Sense, Shape, Stroke, Ui, vec2};
+use egui::{Align, Align2, Color32, FontId, Layout, Sense, Shape, Stroke, Ui, vec2};
 use serde_json::{Value, json};
 use solidcraft_theme::Tokens;
 

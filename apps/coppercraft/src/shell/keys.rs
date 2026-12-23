@@ -325,6 +325,11 @@ impl Shell {
         if self.prefs_capturing() {
             return;
         }
+        // Esc gives up picking a net from the canvas; the popup that asked stays open.
+        if super::net_pick::active() && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+            super::net_pick::cancel();
+            return;
+        }
         // Esc only closes the move dialog: it must not also run Cancel and drop the selection.
         if ctx.input(|i| i.key_pressed(egui::Key::Escape)) && self.close_move_dialog() {
             return;
@@ -380,8 +385,13 @@ impl Shell {
         }
         let (context, active) = (self.context(), self.tool_active());
         let symbol = self.pe_symbol_active();
+        let popup = super::dialog::takes_keys(ctx);
         for s in strokes {
             let label = s.to_string();
+            // They answer the popup in front, and must not also cancel or finish on the board.
+            if popup && self.keys.pending.is_none() && matches!(label.as_str(), "Esc" | "Enter") {
+                continue;
+            }
             // 1-4 set a tuning tool's amplitude and gap, not the 3D view.
             if self.keys.pending.is_none() && self.tune_key(&label) {
                 continue;

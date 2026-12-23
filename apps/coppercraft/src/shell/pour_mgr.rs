@@ -3,6 +3,7 @@
 //! repour, shelve, unshelve or select them; drag a row by its handle (or Move Up / Move Down) to
 //! change the pour order, which repours the board in one undo step.
 
+use super::dialog::{Part, Popup, Size, button};
 use super::Shell;
 use crate::view;
 use coppercraft_model::pcb;
@@ -133,109 +134,118 @@ impl Shell {
         let poured = rows.iter().filter(|r| r.state != "shelved").count();
         let mut st = std::mem::take(&mut self.align.pours);
         st.checked.retain(|id| rows.iter().any(|r| r.id == *id));
-        let (mut open, mut act, mut mv): (bool, Option<&str>, Option<(usize, usize)>) = (true, None, None);
-        super::dialog::window(ctx, "Polygon Pour Manager", super::dialog::Size::Large).id(egui::Id::unique("pour_manager")).open(&mut open).show(ctx, |ui| {
-            if rows.is_empty() {
-                ui.label("No polygon pours on this board. Place one with Place > Polygon Pour.");
-                return;
-            }
-            ui.weak("Pours fill from the top of the list down: where two overlap, the higher one takes the copper. Drag a row by its handle to change the order.");
-            ui.add_space(4.0);
-            let mut handles: Vec<egui::Rect> = vec![];
-            let grid = egui::Grid::new("pour_grid").striped(true).num_columns(9).spacing(vec2(12.0, 4.0)).show(ui, |ui| {
-                for h in ["", "", "Order", "Name", "Net", "Layer", "State", "Islands", "Area"] {
-                    ui.strong(h);
+        let (mut close, mut act, mut mv): (bool, Option<&str>, Option<(usize, usize)>) = (false, None, None);
+        let shown = Popup { id: "pour_manager", title: "Polygon Pour Manager", subtitle: "", size: Size::Large }.show(ctx, |ui, part| match part {
+            Part::Body => {
+                if rows.is_empty() {
+                    ui.label("No polygon pours on this board. Place one with Place > Polygon Pour.");
+                    return;
                 }
-                ui.end_row();
-                for (i, r) in rows.iter().enumerate() {
-                    let mut on = st.checked.contains(&r.id);
-                    let tick = ui.checkbox(&mut on, "");
-                    if tick.changed() {
-                        if on { st.checked.insert(r.id) } else { st.checked.remove(&r.id) };
+                ui.weak("Pours fill from the top of the list down: where two overlap, the higher one takes the copper. Drag a row by its handle to change the order.");
+                ui.add_space(4.0);
+                let mut handles: Vec<egui::Rect> = vec![];
+                let grid = egui::Grid::new("pour_grid").striped(true).num_columns(9).spacing(vec2(12.0, 4.0)).show(ui, |ui| {
+                    for h in ["", "", "Order", "Name", "Net", "Layer", "State", "Islands", "Area"] {
+                        ui.strong(h);
                     }
-                    // The theme's box matches the row stripes: outline it so it shows on every row.
-                    let w = ui.spacing().icon_width;
-                    let bx = egui::Rect::from_center_size(egui::pos2(tick.rect.left() + w / 2.0, tick.rect.center().y), vec2(w, w));
-                    ui.painter().rect_stroke(bx, 2.0, Stroke::new(1.0, ui.visuals().weak_text_color()), egui::StrokeKind::Inside);
-                    if i < poured {
-                        let (rect, h) = ui.allocate_exact_size(vec2(14.0, 16.0), Sense::drag());
-                        let c = if h.hovered() || st.drag.is_some_and(|d| d.0 == i) { ui.visuals().strong_text_color() } else { ui.visuals().weak_text_color() };
-                        for k in 0..3 {
-                            let y = rect.center().y + (k as f32 - 1.0) * 4.0;
-                            ui.painter().hline(rect.x_range().shrink(2.0), y, Stroke::new(1.5, c));
-                        }
-                        if h.drag_started() {
-                            st.drag = Some((i, i));
-                        }
-                        h.on_hover_cursor(egui::CursorIcon::Grab);
-                        handles.push(rect);
-                        ui.label((i + 1).to_string());
-                    } else {
-                        ui.label("");
-                        ui.label("-");
-                    }
-                    ui.label(&r.name);
-                    ui.horizontal(|ui| {
-                        let (sw, _) = ui.allocate_exact_size(vec2(10.0, 10.0), Sense::hover());
-                        match &r.net {
-                            Some(n) => ui.painter().rect_filled(sw, 2.0, super::via_pick::net_colour(n)),
-                            None => ui.painter().rect_stroke(sw, 2.0, Stroke::new(1.0, Color32::GRAY), egui::StrokeKind::Inside),
-                        };
-                        ui.label(r.net.as_deref().unwrap_or("No Net"));
-                    });
-                    ui.label(&r.layer);
-                    let colour = match r.state.as_str() {
-                        "out of date" => ui.visuals().warn_fg_color,
-                        "empty" => ui.visuals().error_fg_color,
-                        "shelved" => ui.visuals().weak_text_color(),
-                        _ => ui.visuals().text_color(),
-                    };
-                    ui.colored_label(colour, &r.state);
-                    ui.label(r.islands.to_string());
-                    ui.label(format!("{:.1} mm²", r.area));
                     ui.end_row();
-                }
-            });
-            // A drag shows where the row would land; letting go moves it there.
-            if st.drag.is_some_and(|d| d.0 >= handles.len()) {
-                st.drag = None;
-            }
-            if let Some((from, _)) = st.drag {
-                let y = ui.input(|i| i.pointer.interact_pos()).map_or(handles[from].center().y, |p| p.y);
-                let to = (0..handles.len()).min_by(|a, b| (handles[*a].center().y - y).abs().total_cmp(&(handles[*b].center().y - y).abs())).unwrap_or(from);
-                st.drag = Some((from, to));
-                if to != from {
-                    let r = handles[to];
-                    let line = if to > from { r.bottom() + 3.0 } else { r.top() - 3.0 };
-                    ui.painter().hline(grid.response.rect.x_range(), line, Stroke::new(2.0, ui.visuals().selection.stroke.color));
-                }
-                if !ui.input(|i| i.pointer.any_down()) {
-                    mv = Some((from, to));
+                    for (i, r) in rows.iter().enumerate() {
+                        let mut on = st.checked.contains(&r.id);
+                        let tick = ui.checkbox(&mut on, "");
+                        if tick.changed() {
+                            if on { st.checked.insert(r.id) } else { st.checked.remove(&r.id) };
+                        }
+                        // The theme's box matches the row stripes: outline it so it shows on every row.
+                        let w = ui.spacing().icon_width;
+                        let bx = egui::Rect::from_center_size(egui::pos2(tick.rect.left() + w / 2.0, tick.rect.center().y), vec2(w, w));
+                        ui.painter().rect_stroke(bx, 2.0, Stroke::new(1.0, ui.visuals().weak_text_color()), egui::StrokeKind::Inside);
+                        if i < poured {
+                            let (rect, h) = ui.allocate_exact_size(vec2(14.0, 16.0), Sense::drag());
+                            let c = if h.hovered() || st.drag.is_some_and(|d| d.0 == i) { ui.visuals().strong_text_color() } else { ui.visuals().weak_text_color() };
+                            for k in 0..3 {
+                                let y = rect.center().y + (k as f32 - 1.0) * 4.0;
+                                ui.painter().hline(rect.x_range().shrink(2.0), y, Stroke::new(1.5, c));
+                            }
+                            if h.drag_started() {
+                                st.drag = Some((i, i));
+                            }
+                            h.on_hover_cursor(egui::CursorIcon::Grab);
+                            handles.push(rect);
+                            ui.label((i + 1).to_string());
+                        } else {
+                            ui.label("");
+                            ui.label("-");
+                        }
+                        ui.label(&r.name);
+                        ui.horizontal(|ui| {
+                            let (sw, _) = ui.allocate_exact_size(vec2(10.0, 10.0), Sense::hover());
+                            match &r.net {
+                                Some(n) => ui.painter().rect_filled(sw, 2.0, super::via_pick::net_colour(n)),
+                                None => ui.painter().rect_stroke(sw, 2.0, Stroke::new(1.0, Color32::GRAY), egui::StrokeKind::Inside),
+                            };
+                            ui.label(r.net.as_deref().unwrap_or("No Net"));
+                        });
+                        ui.label(&r.layer);
+                        let colour = match r.state.as_str() {
+                            "out of date" => ui.visuals().warn_fg_color,
+                            "empty" => ui.visuals().error_fg_color,
+                            "shelved" => ui.visuals().weak_text_color(),
+                            _ => ui.visuals().text_color(),
+                        };
+                        ui.colored_label(colour, &r.state);
+                        ui.label(r.islands.to_string());
+                        ui.label(format!("{:.1} mm²", r.area));
+                        ui.end_row();
+                    }
+                });
+                // A drag shows where the row would land; letting go moves it there.
+                if st.drag.is_some_and(|d| d.0 >= handles.len()) {
                     st.drag = None;
                 }
-            }
-            ui.separator();
-            let (on, off) = rows.iter().filter(|r| st.checked.contains(&r.id)).fold((0, 0), |(a, b), r| if r.state == "shelved" { (a, b + 1) } else { (a + 1, b) });
-            let stale = rows.iter().filter(|r| r.state == "out of date").count();
-            ui.horizontal_wrapped(|ui| {
-                for (label, what, enabled) in [
-                    ("Move Up", "up", on == 1 && off == 0),
-                    ("Move Down", "down", on == 1 && off == 0),
-                    ("Repour Selected", "repour", on > 0),
-                    ("Repour All", "repour_all", poured > 0),
-                    ("Shelve Selected", "shelve", on > 0),
-                    ("Unshelve Selected", "restore", off > 0),
-                    ("Select on Board", "select", on > 0),
-                ] {
-                    if ui.add_enabled(enabled, egui::Button::new(label)).clicked() {
-                        act = Some(what);
+                if let Some((from, _)) = st.drag {
+                    let y = ui.input(|i| i.pointer.interact_pos()).map_or(handles[from].center().y, |p| p.y);
+                    let to = (0..handles.len()).min_by(|a, b| (handles[*a].center().y - y).abs().total_cmp(&(handles[*b].center().y - y).abs())).unwrap_or(from);
+                    st.drag = Some((from, to));
+                    if to != from {
+                        let r = handles[to];
+                        let line = if to > from { r.bottom() + 3.0 } else { r.top() - 3.0 };
+                        ui.painter().hline(grid.response.rect.x_range(), line, Stroke::new(2.0, ui.visuals().selection.stroke.color));
+                    }
+                    if !ui.input(|i| i.pointer.any_down()) {
+                        mv = Some((from, to));
+                        st.drag = None;
                     }
                 }
-            });
-            ui.weak(format!("{} pours, {} out of date, {} shelved", rows.len(), stale, rows.len() - poured));
+                ui.separator();
+                let (on, off) = rows.iter().filter(|r| st.checked.contains(&r.id)).fold((0, 0), |(a, b), r| if r.state == "shelved" { (a, b + 1) } else { (a + 1, b) });
+                ui.horizontal_wrapped(|ui| {
+                    for (label, what, enabled) in [
+                        ("Move Up", "up", on == 1 && off == 0),
+                        ("Move Down", "down", on == 1 && off == 0),
+                        ("Repour Selected", "repour", on > 0),
+                        ("Repour All", "repour_all", poured > 0),
+                        ("Shelve Selected", "shelve", on > 0),
+                        ("Unshelve Selected", "restore", off > 0),
+                        ("Select on Board", "select", on > 0),
+                    ] {
+                        if ui.add_enabled(enabled, egui::Button::new(label)).clicked() {
+                            act = Some(what);
+                        }
+                    }
+                });
+            }
+            Part::Buttons => {
+                close = button(ui, "Close").clicked();
+            }
+            Part::Status => {
+                if !rows.is_empty() {
+                    let stale = rows.iter().filter(|r| r.state == "out of date").count();
+                    ui.label(format!("{} pours, {} out of date, {} shelved", rows.len(), stale, rows.len() - poured));
+                }
+            }
         });
         self.align.pours = st;
-        self.areas.manager = open;
+        self.areas.manager = !shown.close && !close;
         if let Some((from, to)) = mv {
             self.pour_move(board, from, to);
         }

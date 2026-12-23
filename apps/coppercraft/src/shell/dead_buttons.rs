@@ -64,7 +64,7 @@ fn every_built_command_does_something() {
                     let new: Vec<&str> = s.messages.items.iter().skip(before).map(|m| m.text.as_str()).collect();
                     let fell = new.iter().any(|m| *m == format!("command: {id}"));
                     live |= !fell;
-                    traced |= !fell && (!new.is_empty() || !dialog::take_log().is_empty() || s.quitting() || s.docs.len() != docs);
+                    traced |= !fell && (!new.is_empty() || !dialog::take_log().is_empty() || s.quitting() || s.asking().is_some() || s.docs.len() != docs);
                 }
             }
         }

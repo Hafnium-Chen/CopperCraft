@@ -2,6 +2,7 @@
 //! (part.footprint.use) or for a placed component (sch.tools.footprint_manager.set). Pins and pads
 //! are compared before OK.
 
+use super::dialog::{Part, Popup, Size, button, main_button};
 use super::Shell;
 use coppercraft_engine::commands::choosefp::{mismatch_text, pairing};
 use coppercraft_model::pcb;
@@ -99,60 +100,61 @@ impl Shell {
             Target::Part(id) => format!("Choose Footprint: {id}"),
             Target::Component(d) => format!("Choose Footprint: {d}"),
         };
-        let (mut open, mut ok, mut cancel, mut file) = (true, std::mem::take(&mut c.ok), false, None);
+        let (mut ok, mut cancel, mut file) = (std::mem::take(&mut c.ok), false, None);
         // A part being made may be unfinished; a placed component must match to stay wired.
         let fits = c.sel.as_deref().and_then(|id| self.session.library.get(id)).is_some_and(|p| matches!(c.target, Target::Part(_)) || mismatch_text_of(&pins, &p.footprint).is_none());
         let words: Vec<String> = c.search.split_whitespace().map(str::to_lowercase).collect();
-        super::dialog::window(ctx, title, super::dialog::Size::Large).id(egui::Id::unique("fp_choose")).open(&mut open).show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                ui.label("Search");
-                ui.add(egui::TextEdit::singleline(&mut c.search).hint_text("name or package, such as 0805 or SOT-23").desired_width(280.0));
-            });
-            ui.horizontal_top(|ui| {
-                // The separator would otherwise take the whole screen and push OK off it.
-                ui.set_max_height(350.0);
-                ui.vertical(|ui| {
-                    ui.set_width(440.0);
-                    let found: Vec<&Row> = c.rows.iter().filter(|r| words.iter().all(|w| r.text.contains(w))).collect();
-                    egui::ScrollArea::vertical().max_height(320.0).auto_shrink([false, false]).show(ui, |ui| {
-                        egui::Grid::new("fp_choose_rows").striped(true).num_columns(3).show(ui, |ui| {
-                            for r in found.iter().take(ROWS) {
-                                if ui.selectable_label(c.sel.as_ref() == Some(&r.part), &r.name).on_hover_text(format!("From {}", r.part)).clicked() {
-                                    c.sel = Some(r.part.clone());
+        let shown = Popup { id: "fp_choose", title: &title, subtitle: "", size: Size::Large }.show(ctx, |ui, part| match part {
+            Part::Body => {
+                ui.horizontal(|ui| {
+                    ui.label("Search");
+                    ui.add(egui::TextEdit::singleline(&mut c.search).hint_text("name or package, such as 0805 or SOT-23").desired_width(280.0));
+                });
+                ui.horizontal_top(|ui| {
+                    ui.vertical(|ui| {
+                        ui.set_width(440.0);
+                        let found: Vec<&Row> = c.rows.iter().filter(|r| words.iter().all(|w| r.text.contains(w))).collect();
+                        egui::ScrollArea::vertical().max_height((ui.available_height() - 28.0).max(80.0)).auto_shrink([false, false]).show(ui, |ui| {
+                            egui::Grid::new("fp_choose_rows").striped(true).num_columns(3).show(ui, |ui| {
+                                for r in found.iter().take(ROWS) {
+                                    if ui.selectable_label(c.sel.as_ref() == Some(&r.part), &r.name).on_hover_text(format!("From {}", r.part)).clicked() {
+                                        c.sel = Some(r.part.clone());
+                                    }
+                                    ui.weak(format!("{} pads", r.pads));
+                                    ui.weak(r.trust);
+                                    ui.end_row();
                                 }
-                                ui.weak(format!("{} pads", r.pads));
-                                ui.weak(r.trust);
-                                ui.end_row();
-                            }
+                            });
                         });
+                        ui.weak(if found.len() > ROWS { format!("{} footprints, the first {ROWS} shown: search to narrow", found.len()) } else { format!("{} footprints", found.len()) });
                     });
-                    ui.weak(if found.len() > ROWS { format!("{} footprints, the first {ROWS} shown: search to narrow", found.len()) } else { format!("{} footprints", found.len()) });
+                    ui.separator();
+                    ui.vertical(|ui| {
+                        ui.set_width(260.0);
+                        let Some(part) = c.sel.as_deref().and_then(|id| self.session.library.get(id)) else {
+                            ui.weak("Pick a footprint to see it.");
+                            return;
+                        };
+                        super::panels::footprint_preview(ui, &part.footprint, egui::vec2(260.0, 180.0));
+                        ui.strong(&part.footprint.name);
+                        ui.label(format!("{} pads, {}, from {}", pads(&part.footprint).count(), trust_name(part.trust()), part.id));
+                        match mismatch_text_of(&pins, &part.footprint) {
+                            Some(w) => ui.colored_label(solidcraft_theme::Tokens::get().error, format!("Does not match: {w}")),
+                            None => ui.label("Every pin has a pad and every pad a pin. Check the numbering against the datasheet."),
+                        };
+                    });
                 });
-                ui.separator();
-                ui.vertical(|ui| {
-                    ui.set_width(260.0);
-                    let Some(part) = c.sel.as_deref().and_then(|id| self.session.library.get(id)) else {
-                        ui.weak("Pick a footprint to see it.");
-                        return;
-                    };
-                    super::panels::footprint_preview(ui, &part.footprint, egui::vec2(260.0, 180.0));
-                    ui.strong(&part.footprint.name);
-                    ui.label(format!("{} pads, {}, from {}", pads(&part.footprint).count(), trust_name(part.trust()), part.id));
-                    match mismatch_text_of(&pins, &part.footprint) {
-                        Some(w) => ui.colored_label(solidcraft_theme::Tokens::get().error, format!("Does not match: {w}")),
-                        None => ui.label("Every pin has a pad and every pad a pin. Check the numbering against the datasheet."),
-                    };
-                });
-            });
-            ui.separator();
-            ui.horizontal(|ui| {
-                ok |= ui.add_enabled(fits, egui::Button::new("OK")).clicked();
-                cancel = ui.button("Cancel").clicked();
-                if matches!(c.target, Target::Part(_)) && ui.button("From a .kicad_mod file...").clicked() {
+            }
+            Part::Buttons => {
+                ok |= main_button(ui, "OK", fits).clicked();
+                cancel |= button(ui, "Cancel").clicked();
+                if matches!(c.target, Target::Part(_)) && button(ui, "From a .kicad_mod file...").clicked() {
                     file = super::dialog::FileDialog::new().set_title("Choose a footprint").add_filter("KiCad footprint", &["kicad_mod"]).pick_file();
                 }
-            });
+            }
+            Part::Status => {}
         });
+        ok |= shown.enter && fits;
         let from = file.map(|f| f.to_string_lossy().into_owned()).or_else(|| c.sel.clone().filter(|_| ok));
         if let Some(from) = from {
             let done = match &c.target {
@@ -166,7 +168,7 @@ impl Shell {
                 return;
             }
         }
-        if open && !cancel {
+        if !shown.close && !cancel {
             self.align.footprint = Some(c);
         }
     }

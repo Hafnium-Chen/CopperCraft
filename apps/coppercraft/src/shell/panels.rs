@@ -203,6 +203,8 @@ pub struct State {
     /// Component Management, while it is open.
     pub(in crate::shell) part_prompt: Option<super::schlib_tools::Prompt>,
     pub components: Option<super::component_mgmt::ComponentTable>,
+    /// What the Component Links window lists, by edits, project and board.
+    pub(in crate::shell) links: crate::shell::dialog::Kept<(u64, u64, usize), Result<serde_json::Value, String>>,
     pub(in crate::shell) links_pick: std::collections::HashMap<String, String>,
     /// The boards (by id) whose Layer Stack Manager tab is open.
     pub(in crate::shell) stacks: Vec<u64>,
