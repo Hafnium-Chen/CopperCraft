@@ -211,9 +211,7 @@ impl Shell {
 
     /// The track under `raw`, if any: its id and ends.
     fn track_at(&self, raw: Point, tol: Coord) -> Option<(u64, Point, Point)> {
-        let b = self.session.project.boards.get(self.board_index()?)?;
-        let id = view::pick_board(b, raw, tol)?;
-        b.items.iter().find(|i| i.id.0 == id).and_then(|i| if let pcb::Kind::Track { a, b, .. } = &i.kind { Some((id, *a, *b)) } else { None })
+        self.board_find(raw, tol, |b, id| b.items.iter().find(|i| i.id.0 == id).and_then(|i| if let pcb::Kind::Track { a, b, .. } = &i.kind { Some((id, *a, *b)) } else { None }))
     }
 
     /// A click with one of these tools. False when the tool is not one.
@@ -226,8 +224,7 @@ impl Shell {
         let pt2 = |q: Point| json!([q.x, q.y]);
         match (op, from) {
             (Op::Component, _) => {
-                let b = &self.session.project.boards[board];
-                let hit = view::pick_board(b, raw, tol).filter(|id| b.components.iter().any(|c| c.id.0 == *id));
+                let hit = self.board_find(raw, tol, |b, id| b.components.iter().any(|c| c.id.0 == id).then_some(id));
                 let Some(id) = hit else {
                     self.messages.push("Move Component: click on a part".into());
                     return true;
