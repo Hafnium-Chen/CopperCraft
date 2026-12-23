@@ -13,6 +13,7 @@ use serde_json::json;
 
 mod array;
 mod break_wire;
+mod graphic;
 mod nav;
 pub(super) mod paste;
 pub(super) mod sheet_sync;
@@ -42,6 +43,8 @@ pub enum Tool {
     PasteArray,
     /// Add Sheet From File or Device Sheet Symbol: the file is chosen, the click places its symbol.
     SheetFrom { device: bool, path: String },
+    /// A picture from a file: click two opposite corners.
+    Graphic { path: String, first: Option<Point> },
 }
 
 const ENTRY_MARGIN: Coord = 100 * MIL;
@@ -247,6 +250,7 @@ impl Tool {
             Tool::PasteArray => "Paste Array",
             Tool::SheetFrom { device: false, .. } => "Add Sheet From File",
             Tool::SheetFrom { device: true, .. } => "Device Sheet Symbol",
+            Tool::Graphic { .. } => "Graphic",
         }
     }
 }
@@ -298,6 +302,10 @@ impl Shell {
                     None => return true,
                 }
             }
+            "sch.place.drawing_tools.graphic" if sheet => match self.graphic_pick() {
+                Some(t) => t,
+                None => return true,
+            },
             "sch.design.update_schematics_in_sheet" | "reports.port_cross_reference.add_to_sheet" | "reports.port_cross_reference.remove_from_sheet" if sheet => {
                 self.sheet_file_command(command);
                 return true;
@@ -587,6 +595,7 @@ impl Shell {
                     self.st.tool = None;
                 }
             }
+            Tool::Graphic { path, first } => self.graphic_click(sheet, at, path, first),
             Tool::BreakWire => self.break_wire_click(sheet, raw),
             Tool::Draw { kind, mut points } => {
                 points.push(at);
@@ -824,6 +833,12 @@ impl Shell {
                     }
                 }
             }
+            Tool::Graphic { first, .. } => {
+                cross();
+                if let Some(a) = first {
+                    p.rect_stroke(egui::Rect::from_two_pos(xf.p(*a), c), 0.0, Stroke::new(1.0, navy), StrokeKind::Middle);
+                }
+            }
             Tool::BreakWire => self.break_wire_preview(p, xf, raw),
             Tool::Draw { kind, points } => {
                 cross();
@@ -1008,6 +1023,9 @@ impl Shell {
                         (_, false) => "Click the first corner of the box",
                         (_, true) => "Click the opposite corner",
                     });
+                }
+                Tool::Graphic { first, .. } => {
+                    ui.weak(if first.is_none() { "Click one corner of the picture" } else { "Click the opposite corner" });
                 }
                 Tool::BreakWire => {
                     ui.weak(break_wire::hint());

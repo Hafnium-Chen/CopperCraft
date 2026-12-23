@@ -7,6 +7,7 @@ mod agents;
 mod annotation;
 mod erc_tabs;
 mod component_links;
+mod component_mgmt;
 mod stack_doc;
 mod back_annotate;
 mod param_manager;
@@ -39,6 +40,7 @@ mod rules_editor;
 mod replace_part;
 mod sch_menu;
 mod sch_tools;
+mod schlib_tools;
 mod sch_snap;
 mod wire_grips;
 mod sheet_frame;
@@ -50,6 +52,7 @@ mod net_pick;
 mod panel_fields;
 mod boardtools;
 mod pair_tools;
+mod tiles;
 mod tune_tool;
 mod checks;
 mod smart_pdf;
@@ -79,6 +82,7 @@ mod panelize;
 mod outputs;
 mod cross;
 mod live_route;
+mod help;
 mod home;
 mod release_notes;
 mod new_project;
@@ -100,7 +104,7 @@ use coppercraft_model::pcb;
 use egui::{Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, pos2, vec2};
 use serde_json::json;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum DocKind {
     Schematic,
     Pcb,
@@ -116,7 +120,7 @@ pub enum Fit {
     Board,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum DocKey {
     Design(DocKind, u64),
     Part(DocKind, String),
@@ -238,6 +242,7 @@ pub struct Shell {
     board_cache: view::BoardCache,
     board_pick_cache: std::cell::RefCell<view::BoardPickCache>,
     sheet_cache: view::SheetCache,
+    tiles: tiles::Tiles,
     /// The last board the ratsnest was worked out for, and its connections.
     rats: Option<(pcb::Board, Vec<coppercraft_drc::Rat>)>,
     /// Violation markers from the last Design Rule Check, by board.
@@ -339,6 +344,7 @@ impl Shell {
             board_cache: view::BoardCache::default(),
             board_pick_cache: Default::default(),
             sheet_cache: view::SheetCache::default(),
+            tiles: tiles::Tiles::default(),
             rats: None,
             drc: None,
             check_reports: vec![],
@@ -648,7 +654,7 @@ impl Shell {
         if self.snap_command(command) || self.tool_key(command) || self.board_clip_command(command) || self.clip_command(command) {
             return;
         }
-        if self.jump_command(command) || self.reports_command(command) || self.sch_tool_command(command) || self.fpm_command(command) || self.usym_command(command) || self.sx_command(command) || self.pn_command(command) {
+        if self.jump_command(command) || self.reports_command(command) || self.sch_tool_command(command) || self.fpm_command(command) || self.usym_command(command) || self.sx_command(command) || self.component_command(command) || self.schlib_command(command) || self.help_command(command) || self.tiles_command(command) || self.pn_command(command) {
             return;
         }
         if self.plan_command(command) || self.tool_command(command) || self.view_cmd(command) || self.v3_command(command) {
@@ -986,37 +992,7 @@ impl Shell {
             ui.ctx().request_repaint();
         }
         if let (Some(how), Some(free)) = (doc.fit, free) {
-            let mil = |c: i64| c as f32 / view::NM_PER_MIL;
-            let (min, max) = match kind {
-                DocKind::Schematic => {
-                    let size = project.sheets.get(doc.index).map(|s| s.size).unwrap_or(coppercraft_model::geom::pt(279_400_000, 215_900_000));
-                    let objects = project.sheets.get(doc.index).map(|s| view::sheet_extent(s)).filter(|r| !r.is_empty() && how == Fit::Objects);
-                    match objects {
-                        Some(r) => {
-                            let r = r.inflate(12_700_000);
-                            (pos2(mil(r.min.x), mil(r.min.y)), pos2(mil(r.max.x), mil(r.max.y)))
-                        }
-                        None => (pos2(0.0, 0.0), pos2(mil(size.x), mil(size.y))),
-                    }
-                }
-                DocKind::Pcb => {
-                    let outline = |b: &pcb::Board| -> coppercraft_model::geom::Rect { view::outline_points(b).into_iter().collect() };
-                    let board = project.boards.get(doc.index).map(|b| &**b);
-                    let shape = board.map(outline).filter(|r| how == Fit::Board && !r.is_empty());
-                    let r = shape.or_else(|| board.map(view::board_extent)).filter(|r| !r.is_empty()).map(|r| r.inflate(2_540_000));
-                    match r {
-                        Some(r) => (pos2(mil(r.min.x), mil(r.min.y)), pos2(mil(r.max.x), mil(r.max.y))),
-                        None => (pos2(0.0, 0.0), pos2(4000.0, 3000.0)),
-                    }
-                }
-            };
-            // Fit into the part of the canvas no panel covers, and centre it there.
-            let free = Some(free).filter(|f| f.width() > 100.0 && f.height() > 100.0).unwrap_or(rect);
-            let extent = max - min;
-            doc.zoom = (free.width() / extent.x).min(free.height() / extent.y) * 0.94;
-            let off = (free.center() - rect.center()) / doc.zoom;
-            doc.centre = min + extent / 2.0 + vec2(-off.x, off.y);
-            doc.fit = None;
+            tiles::fit(doc, project, rect, free, how);
         }
         // Right-drag pans, the wheel zooms about the cursor (Altium's defaults).
         if resp.dragged_by(egui::PointerButton::Secondary) {
@@ -1047,7 +1023,7 @@ impl Shell {
                 // The paper, then the grid, the frame and the drawing.
                 let size = project.sheets.get(doc.index).map(|s| s.size).unwrap_or_default();
                 let sheet = Rect::from_two_pos(to_screen(doc, pos2(0.0, 0.0)), to_screen(doc, pos2(size.x as f32 / view::NM_PER_MIL, size.y as f32 / view::NM_PER_MIL)));
-                p.rect_filled(sheet, 0.0, view::rgb(project.sheets.get(doc.index).map_or(coppercraft_model::frame::PAPER, coppercraft_model::frame::paper_color)));
+                p.rect_filled(sheet, 0.0, view::rgb(project.sheets.get(doc.index).map_or(coppercraft_model::frame::PAPER, |s| coppercraft_model::frame::paper_color(s))));
                 if prefs::sheet_grid_visible() {
                     let step = prefs::sheet_grid() as f32 / view::NM_PER_MIL;
                     grid(&p, rect, doc, step, Color32::from_gray(0xE4), &to_screen);
@@ -1388,7 +1364,7 @@ impl eframe::App for Shell {
                         return this.dt_empty(ui);
                     }
                     let t = std::time::Instant::now();
-                    this.canvas(ui, over_panel);
+                    this.documents(ui, over_panel);
                     if this.dev.frame > 5 && !this.v3_benchmark_waiting()
                         && let Some(f) = this.dev.fps.as_mut()
                     {
@@ -1406,6 +1382,9 @@ impl eframe::App for Shell {
         self.oj_config_window(&ctx);
         self.oj_name_window(&ctx);
         self.component_links(&ctx);
+        self.component_table(&ctx);
+        self.schlib_prompt(&ctx);
+        self.close_documents_window(&ctx);
         self.bom_window(&ctx);
         self.class_window(&ctx);
         self.libs_window(&ctx);
