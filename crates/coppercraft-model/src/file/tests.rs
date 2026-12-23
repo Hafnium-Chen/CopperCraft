@@ -467,11 +467,13 @@ fn component_classes_are_one_stable_line_each() {
     assert_eq!(edited.replace(r#","U2"]"#, "]"), text);
 }
 
+/// A board part with nothing but its id and designator.
+fn part(id: u64, d: &str) -> crate::Shared<pcb::Component> { pcb::Component { part: Default::default(), id: Id(id), origin: None, designator: d.into(), placement: Default::default(), footprint: pcb::Footprint { name: "X".into(), description: String::new(), items: vec![], bodies: vec![] }, params: vec![], unique_id: String::new(), locked: false }.into() }
+
 /// Classes stay on their parts when designators change (two may swap) and leave a part that is
 /// deleted, unless another part took its designator in the same edit.
 #[test]
 fn component_classes_follow_renamed_and_deleted_parts() {
-    let part = |id: u64, d: &str| -> crate::Shared<pcb::Component> { pcb::Component { part: Default::default(), id: Id(id), origin: None, designator: d.into(), placement: Default::default(), footprint: pcb::Footprint { name: "X".into(), description: String::new(), items: vec![], bodies: vec![] }, params: vec![], unique_id: String::new(), locked: false }.into() };
     let before = pcb::Board {
         components: vec![part(1, "R1"), part(2, "R2"), part(3, "C1"), part(4, "C2")],
         component_classes: vec![pcb::ComponentClass { name: "A".into(), components: vec!["C1".into(), "C2".into(), "R1".into(), "X9".into()] }, pcb::ComponentClass { name: "B".into(), components: vec!["r2".into()] }],
@@ -484,6 +486,34 @@ fn component_classes_follow_renamed_and_deleted_parts() {
     assert_eq!(after.component_classes[0].components, ["C2", "R2", "X9"]);
     assert_eq!(after.component_classes[1].components, ["R1"]);
     assert_eq!(after.component_classes_of("r1"), ["B"]);
+}
+
+/// A class in the order Altium wrote it stays as it is when a part outside it is renamed, and
+/// keeps its order when one of its own is.
+#[test]
+fn component_classes_keep_their_order_and_follow_the_part_not_its_copy() {
+    let class = |name: &str, parts: &[&str]| pcb::ComponentClass { name: name.into(), components: parts.iter().map(|p| p.to_string()).collect() };
+    let before = pcb::Board {
+        components: vec![part(1, "C1"), part(2, "C2"), part(3, "C10"), part(4, "R1"), part(5, "R1")],
+        component_classes: vec![class("Caps", &["C1", "C2", "C10", "C10"]), class("Mixed", &["R1", "C10", "C1"])],
+        ..Default::default()
+    };
+    // The pasted copy of R1 gets its own designator: the member stays with the R1 that is left.
+    let mut after = before.clone();
+    after.components = vec![part(1, "C1"), part(2, "C2"), part(3, "C10"), part(4, "R1"), part(5, "R7")];
+    after.follow_components(&before);
+    assert_eq!(after.component_classes, before.component_classes);
+    // C10 becomes C3: both classes follow in place, and Caps, untidy as it was, loses only the
+    // repeat the rename would write twice.
+    let was = after.clone();
+    after.components = vec![part(1, "C1"), part(2, "C2"), part(3, "C3"), part(4, "R1"), part(5, "R7")];
+    after.follow_components(&was);
+    assert_eq!(after.component_classes, [class("Caps", &["C1", "C2", "C3"]), class("Mixed", &["R1", "C3", "C1"])]);
+    // The copy is deleted while both are still R1: nothing leaves the class.
+    let mut cut = before.clone();
+    cut.components.pop();
+    cut.follow_components(&before);
+    assert_eq!(cut.component_classes, before.component_classes);
 }
 
 /// A model's file is named by the SHA-256 of its bytes. The hash is worked out once and kept

@@ -6,7 +6,7 @@ use crate::{Command, Error, Sel, params};
 use coppercraft_model::{Project, Shared};
 use coppercraft_drc::ItemRef;
 use coppercraft_model::pcb;
-use coppercraft_model::rules::Query;
+use coppercraft_model::rules::{Query, RuleKind};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -29,9 +29,7 @@ cmd!(PCB_CLASS_SET, "pcb.class.set", "Net Class", "Create net class `name` or ch
         if name.is_empty() {
             return Err(Error::Refused("a net class needs a name, such as \"Power\"".into()));
         }
-        if name.eq_ignore_ascii_case("All Nets") {
-            return Err(Error::Refused("\"All Nets\" is built in and always holds every net; pick another name".into()));
-        }
+        not_built_in(&name, &ALL_NETS)?;
         for n in a.nets.iter().flatten().chain(&a.add) {
             if b.net(n).is_none() {
                 return Err(Error::Refused(format!("the board has no net {n} (Design > Update PCB brings the schematic's nets across)")));
@@ -47,10 +45,11 @@ cmd!(PCB_CLASS_SET, "pcb.class.set", "Net Class", "Create net class `name` or ch
         let original_name = b.classes[i].name.clone();
         let replace = a.nets.is_some() || a.rename.is_some();
         if let Some(r) = a.rename.map(|r| r.trim().to_string()) {
-            b.classes[i].name = new_name(&name, r, b.classes.iter().enumerate().filter(|(j, _)| *j != i).map(|(_, c)| c.name.as_str()))?;
+            b.classes[i].name = new_name(&name, r, &ALL_NETS, b.classes.iter().enumerate().filter(|(j, _)| *j != i).map(|(_, c)| c.name.as_str()))?;
         }
         let c = &mut b.classes[i];
         change(&mut c.nets, a.nets, &a.add, &a.remove);
+        c.nets.sort(); // net classes stay sorted, as they always were
         if let Some(owned) = b.schematic_constraints.members.iter_mut().find(|owned| owned.name == original_name) {
             owned.nets.retain(|n| !replace && !a.add.contains(n) && !a.remove.contains(n));
         }
@@ -70,8 +69,23 @@ cmd!(PCB_CLASS_DELETE, "pcb.class.delete", "Delete Net Class", "Delete net class
         Ok(describe(b))
     });
 
-/// The name `rename` asks for class `name`, refused when it is empty or one of `others` has it.
-fn new_name<'a>(name: &str, rename: String, mut others: impl Iterator<Item = &'a str>) -> Result<String, Error> {
+/// The classes Altium keeps itself: every net, and every part, by side and by whether it is
+/// inside the board shape. Its files hold the last four as classes with members.
+const ALL_NETS: [&str; 1] = ["All Nets"];
+const ALTIUMS_OWN: [&str; 5] = ["All Components", "Top Side Components", "Bottom Side Components", "Inside Board Components", "Outside Board Components"];
+
+/// Refuse `name` for a class made or renamed here when it is one of the `built_in` ones.
+fn not_built_in(name: &str, built_in: &[&str]) -> Result<(), Error> {
+    match built_in.iter().find(|b| b.eq_ignore_ascii_case(name)) {
+        Some(b) => Err(Error::Refused(format!("\"{b}\" is built in: its members are worked out, not set (Altium keeps this class itself); pick another name"))),
+        None => Ok(()),
+    }
+}
+
+/// The name `rename` asks for class `name`, refused when it is empty, built in or one of
+/// `others` has it.
+fn new_name<'a>(name: &str, rename: String, built_in: &[&str], mut others: impl Iterator<Item = &'a str>) -> Result<String, Error> {
+    not_built_in(&rename, built_in)?;
     if rename.is_empty() || others.any(|o| o.eq_ignore_ascii_case(&rename)) {
         return Err(Error::Refused(format!("cannot rename {name} to \"{rename}\": the name is empty or another class has it")));
     }
@@ -89,16 +103,16 @@ fn remove_class<T>(classes: &mut Vec<T>, name: &str, what: &str, name_of: impl F
     Ok(())
 }
 
-/// Change a class's members: `all` replaces them, then `add` and `remove` change some. They
-/// are kept sorted, each once.
+/// Change a class's members: `all` replaces them, then `add` and `remove` change some. The
+/// members that stay keep their order and new ones go on the end, each once, so a class from an
+/// Altium file is written back changed as little as can be.
 fn change(members: &mut Vec<String>, all: Option<Vec<String>>, add: &[String], remove: &[String]) {
-    if let Some(all) = all {
-        *members = all;
+    let had = std::mem::take(members);
+    for m in all.unwrap_or(had).into_iter().chain(add.iter().cloned()) {
+        if !remove.contains(&m) && !members.contains(&m) {
+            members.push(m);
+        }
     }
-    members.extend(add.iter().cloned());
-    members.retain(|m| !remove.contains(m));
-    members.sort();
-    members.dedup();
 }
 
 fn describe_parts(b: &pcb::Board) -> Value {
@@ -143,21 +157,32 @@ pub(crate) fn room_name(b: &pcb::Board, sheet: String, free: &[Sel], locked: &[S
 /// Arrange By Sheet: make each sheet's component class hold that sheet's parts on the board
 /// (`groups` is the room name with its free and its locked parts), as Altium's class for a
 /// sheet does, so the room of the same name checks them. Returns the classes made or changed.
-pub(crate) fn hold_sheets(b: &mut pcb::Board, groups: &[(String, Vec<Sel>, Vec<Sel>)]) -> Vec<String> {
+/// A class of that name with other parts is only changed when a room is scoped to it (it came
+/// from arranging before); one made by hand is refused, as are two sheets that would share one.
+pub(crate) fn hold_sheets(b: &mut pcb::Board, groups: &[(String, Vec<Sel>, Vec<Sel>)]) -> Result<Vec<String>, Error> {
     let mut set = vec![];
-    for (name, free, locked) in groups {
+    for (i, (name, free, locked)) in groups.iter().enumerate() {
+        let rename = format!("pcb.component_class.set {{\"name\": \"{name}\", \"rename\": \"{name} parts\"}}");
+        if groups[..i].iter().any(|g| g.0.eq_ignore_ascii_case(name)) {
+            return Err(Error::Refused(format!("two sheets would share the room and component class {name}: one sheet is called {name}, and component class {name} already holds exactly another sheet's parts; rename the class ({rename}), then run this again")));
+        }
         let parts = designators(b, free, locked);
+        let scope = format!("InComponentClass('{}')", name.replace('\'', "''"));
+        let has_room = b.rules.iter().any(|r| r.kind() == RuleKind::RoomDefinition && r.scope1().eq_ignore_ascii_case(&scope));
         match b.component_classes.iter_mut().find(|c| c.name.eq_ignore_ascii_case(name)) {
             Some(c) if sorted(&c.components) == parts => continue,
-            Some(c) => c.components = parts,
+            Some(c) if has_room => c.components = parts,
+            Some(c) => {
+                return Err(Error::Refused(format!("component class {} holds other parts than sheet {name} does, and the room for that sheet would use it; rename the class ({rename}) or delete it (pcb.component_class.delete {{\"name\": \"{name}\"}}), then run this again", c.name)));
+            }
             None => b.component_classes.push(pcb::ComponentClass { name: name.clone(), components: parts }),
         }
         set.push(name.clone());
     }
-    set
+    Ok(set)
 }
 
-cmd!(PCB_COMPONENT_CLASS_SET, "pcb.component_class.set", "Component Class", "Create component class `name` or change it: `components` replaces its parts (designators), `add` and `remove` change some, `rename` gives it a new name. Rules use a class with InComponentClass('Power'), so a clearance, a height limit or a room can cover every part in it. Parts must be on the board (Update PCB first). A part that is renamed stays in its classes and a deleted one leaves them. With only `board`, lists the classes.", edits: true,
+cmd!(PCB_COMPONENT_CLASS_SET, "pcb.component_class.set", "Component Class", "Create component class `name` or change it: `components` replaces its parts (designators), `add` and `remove` change some, `rename` gives it a new name. Rules use a class with InComponentClass('Power'), so a clearance, a height limit or a room can cover every part in it. Parts must be on the board (Update PCB first). Members keep their order and new ones go on the end. A part that is renamed stays in its classes and a deleted one leaves them. Altium's own class names (All Components, Top Side Components and the like) are refused. With only `board`, lists the classes.", edits: true,
     example: json!({"board": 0, "name": "Power", "components": []}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -168,9 +193,7 @@ cmd!(PCB_COMPONENT_CLASS_SET, "pcb.component_class.set", "Component Class", "Cre
         if name.is_empty() {
             return Err(Error::Refused("a component class needs a name, such as \"Power\"".into()));
         }
-        if name.eq_ignore_ascii_case("All Components") {
-            return Err(Error::Refused("\"All Components\" is built in and always holds every part; pick another name".into()));
-        }
+        not_built_in(&name, &ALTIUMS_OWN)?;
         // Members are kept as the board spells the designator.
         let spelt = |d: &str| b.components.iter().find(|c| c.designator.eq_ignore_ascii_case(d.trim())).map(|c| c.designator.clone());
         for d in a.components.iter_mut().flatten().chain(&mut a.add) {
@@ -187,7 +210,7 @@ cmd!(PCB_COMPONENT_CLASS_SET, "pcb.component_class.set", "Component Class", "Cre
             }
         };
         if let Some(r) = a.rename.map(|r| r.trim().to_string()) {
-            b.component_classes[i].name = new_name(&name, r, b.component_classes.iter().enumerate().filter(|(j, _)| *j != i).map(|(_, c)| c.name.as_str()))?;
+            b.component_classes[i].name = new_name(&name, r, &ALTIUMS_OWN, b.component_classes.iter().enumerate().filter(|(j, _)| *j != i).map(|(_, c)| c.name.as_str()))?;
         }
         let c = &mut b.component_classes[i];
         change(&mut c.components, a.components, &a.add, &a.remove);

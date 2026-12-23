@@ -394,7 +394,7 @@ pub fn board(project: &mut Project, d: &PcbDoc, file: &str, warnings: &mut Vec<S
     b.nets = d.nets().iter().map(|n| Net { name: n.get("NAME").unwrap_or_default() }).collect();
     for c in d.classes().iter().filter(|c| c.get_bool("SUPERCLASS") != Some(true)) {
         // Superclasses (All Nets, All Components) are Altium's own, not classes of the design.
-        let members = || c.pairs().into_iter().filter(|(k, _)| k.strip_prefix('M').is_some_and(|r| !r.is_empty() && r.bytes().all(|c| c.is_ascii_digit()))).map(|(_, v)| v).collect();
+        let members = || c.pairs().into_iter().filter(|(k, _)| k.strip_prefix('M').is_some_and(|r| !r.is_empty() && r.bytes().all(|c| c.is_ascii_digit()))).map(|(k, v)| c.get(&k).unwrap_or(v)).collect();
         match c.get_i64("KIND") {
             Some(0) => b.classes.push(NetClass { name: c.get("NAME").unwrap_or_default(), nets: members() }),
             Some(1) => b.component_classes.push(ComponentClass { name: c.get("NAME").unwrap_or_default(), components: members() }),

@@ -696,27 +696,34 @@ impl Board {
     /// Keep the component classes on their parts across an edit: `before` is this board as it
     /// was. A part given a new designator keeps its classes (all renames at once, so two parts
     /// may swap), and a part that is gone leaves them unless another part now has its designator.
+    /// When two parts shared a designator (a copy pasted with its designators kept) and one is
+    /// renamed, the member stays with the one that still has it. Only classes that held such a
+    /// part change, and their members keep their order.
     pub fn follow_components(&mut self, before: &Board) {
         if self.component_classes.is_empty() {
             return;
         }
         let now: std::collections::HashMap<Id, &str> = self.components.iter().map(|c| (c.id, c.designator.as_str())).collect();
+        let stayed: std::collections::HashSet<String> = before.components.iter().filter(|c| now.get(&c.id) == Some(&c.designator.as_str())).map(|c| c.designator.to_lowercase()).collect();
         let mut renamed: std::collections::HashMap<String, Option<String>> = Default::default();
-        for c in &before.components {
+        for c in before.components.iter().filter(|c| !stayed.contains(&c.designator.to_lowercase())) {
             match now.get(&c.id) {
-                Some(d) if *d != c.designator => drop(renamed.insert(c.designator.to_lowercase(), Some((*d).to_string()))),
+                Some(d) => drop(renamed.insert(c.designator.to_lowercase(), Some((*d).to_string()))),
                 None if !now.values().any(|d| d.eq_ignore_ascii_case(&c.designator)) => drop(renamed.insert(c.designator.to_lowercase(), None)),
-                _ => {}
+                None => {}
             }
         }
-        if renamed.is_empty() {
-            return;
-        }
         let mut classes = std::mem::take(&mut self.component_classes);
-        for class in &mut classes {
-            class.components = class.components.drain(..).filter_map(|m| match renamed.get(&m.to_lowercase()) { Some(to) => to.clone(), None => Some(m) }).collect();
-            class.components.sort();
-            class.components.dedup();
+        for class in classes.iter_mut().filter(|c| c.components.iter().any(|m| renamed.contains_key(&m.to_lowercase()))) {
+            let mut kept: Vec<String> = vec![];
+            for m in class.components.drain(..) {
+                let m = match renamed.get(&m.to_lowercase()) {
+                    Some(to) => to.clone(),
+                    None => Some(m),
+                };
+                kept.extend(m.filter(|m| !kept.contains(m)));
+            }
+            class.components = kept;
         }
         self.component_classes = classes;
     }

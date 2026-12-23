@@ -193,7 +193,7 @@ pub fn render(project: &Project, source: &Path) -> Result<Rendered, Error> {
             if b.imported < crate::pcb::SLOT_REV && doc.pads().iter().any(|p| p.slot_along_y()) {
                 return Err(Error::ReimportSlots(b.name.clone()));
             }
-            if !b.component_classes.is_empty() && !classes::reads_component_classes(b) && doc.classes().iter().any(|r| classes::own(r, classes::COMPONENT)) {
+            if !b.component_classes.is_empty() && classes::unread(b, &doc) {
                 return Err(Error::ReimportClasses(b.name.clone()));
             }
             let reference = crate::pcb::board(&mut Project::new("reference"), &doc, &b.file, &mut vec![]);

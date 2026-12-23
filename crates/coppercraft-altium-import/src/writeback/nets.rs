@@ -158,12 +158,22 @@ fn renumber<T: Primitive>(r: &mut Records<T>, copper: &[Option<usize>]) {
     }
 }
 
-/// Set `key`, and its `%UTF8%` twin when there is one (which is the one read back).
+/// Set `key`, and its `%UTF8%` twin (the one read back) when there is one or the text is not
+/// plain ASCII.
 fn set<const P: usize>(r: &mut PropRec<P>, key: &str, value: &str) {
-    r.set(key, value);
-    let wide = format!("%UTF8%{key}");
-    if r.contains(&wide) {
-        r.set(&wide, value);
+    if !super::setup::set_text(r, key, value) {
+        r.set(key, value);
+    }
+}
+
+/// Give a class record these members in place of its own, as `M0`, `M1`, ...
+pub(super) fn set_members<'a>(r: &mut PropRecord, now: impl Iterator<Item = &'a String>) {
+    for (n, _) in members(r) {
+        r.remove(&format!("M{n}"));
+        r.remove(&format!("%UTF8%M{n}"));
+    }
+    for (n, m) in now.enumerate() {
+        set(r, &format!("M{n}"), m);
     }
 }
 
@@ -283,14 +293,8 @@ pub(super) fn apply(plan: &Plan, board: &Board, doc: &mut PcbDoc, file: &str, re
             if !had.iter().any(|(_, m)| new_name(m).is_some()) {
                 continue;
             }
-            for (n, _) in &had {
-                c.remove(&format!("M{n}"));
-                c.remove(&format!("%UTF8%M{n}"));
-            }
-            let kept = had.iter().filter_map(|(_, m)| new_name(m).map_or_else(|| Some(m.clone()), Clone::clone));
-            for (n, m) in kept.enumerate() {
-                c.set(&format!("M{n}"), &m);
-            }
+            let kept: Vec<String> = had.iter().filter_map(|(_, m)| new_name(m).map_or_else(|| Some(m.clone()), Clone::clone)).collect();
+            set_members(c, kept.iter());
         }
     }
     if !doc.rules().is_empty() {

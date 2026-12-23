@@ -106,6 +106,48 @@ fn an_older_import_keeps_the_files_component_classes_or_is_refused() {
     q.boards[0].component_classes = vec![class("Sensors", &["U5"])];
     let err = coppercraft_altium_import::writeback::render(&q, &src).err().map(|e| e.to_string()).unwrap_or_default();
     assert!(err.contains("component classes") && err.contains("import it again first") && err.contains("pcb.component_class.delete"), "{err}");
+    // With no component class of its own in the file, that board's class is written, and the
+    // file can be written again: file and board agree.
+    let bare = dir.join("bare").join("Board.PcbDoc");
+    std::fs::create_dir_all(bare.parent().unwrap()).unwrap();
+    let mut doc = PcbDoc::read(&src).unwrap();
+    doc.classes_mut().retain(|r| r.get_i64("KIND") != Some(1) || r.get_bool("SUPERCLASS") == Some(true));
+    doc.to_compound().write(&bare).unwrap();
+    let first = render(&q, &bare);
+    std::fs::write(&bare, &first).unwrap();
+    assert!(render(&q, &bare) == first, "the second export changed the file");
+    assert_eq!(coppercraft_altium_import::import(&bare).unwrap().project.boards[0].component_classes, q.boards[0].component_classes);
+    // And an edit to it then goes out.
+    q.boards[0].component_classes[0].components.push("U6".into());
+    std::fs::write(&bare, render(&q, &bare)).unwrap();
+    assert_eq!(coppercraft_altium_import::import(&bare).unwrap().project.boards[0].component_classes, q.boards[0].component_classes);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// Text that is not plain ASCII goes out with its `%UTF8%` twin, as Altium writes it, in a
+/// changed class and a new one.
+#[test]
+fn names_that_are_not_ascii_get_their_utf8_twin() {
+    let dir = scratch("utf8");
+    let (src, _) = hand_made(&dir);
+    let mut q = coppercraft_altium_import::import(&src).unwrap().project;
+    q.boards[0].component_classes = vec![class("Supply", &["U1", "\u{b5}C_RST"]), class("Radio", &["U2"]), class("\u{3a9} parts", &["R\u{e9}1"])];
+    let out = dir.join("out.PcbDoc");
+    std::fs::write(&out, render(&q, &src)).unwrap();
+    let now = PcbDoc::read(&out).unwrap();
+    let raw = |r: &PropRecord, k: &str| r.pairs().into_iter().find(|p| p.0 == k).map(|p| p.1);
+    let supply = now.classes().iter().find(|r| r.get("NAME").as_deref() == Some("Supply")).unwrap();
+    assert_eq!((raw(supply, "M1").as_deref(), raw(supply, "%UTF8%M1").as_deref(), raw(supply, "%UTF8%M0")), (Some("?C_RST"), Some("\u{b5}C_RST"), None));
+    let made = now.classes().iter().find(|r| r.get("NAME").as_deref() == Some("\u{3a9} parts")).unwrap();
+    assert_eq!((raw(made, "NAME").as_deref(), raw(made, "M0").as_deref(), raw(made, "%UTF8%M0").as_deref()), (Some("? parts"), Some("R?1"), Some("R\u{e9}1")));
+    let back = coppercraft_altium_import::import(&out).unwrap().project;
+    assert_eq!(back.boards[0].component_classes, q.boards[0].component_classes);
+    assert!(render(&back, &out) == std::fs::read(&out).unwrap(), "the written file does not round trip");
+    // Back to plain text: the twin goes or follows, so the two never disagree.
+    let mut plain = back.clone();
+    plain.boards[0].component_classes[0].components[1] = "C1".into();
+    std::fs::write(&out, render(&plain, &out)).unwrap();
+    assert_eq!(coppercraft_altium_import::import(&out).unwrap().project.boards[0].component_classes, plain.boards[0].component_classes);
     std::fs::remove_dir_all(&dir).ok();
 }
 
