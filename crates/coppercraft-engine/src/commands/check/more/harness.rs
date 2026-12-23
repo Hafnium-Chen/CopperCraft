@@ -15,7 +15,7 @@ pub(super) fn issues(c: &Ctx, out: &mut Vec<ErcViolation>) {
             TypeMismatch => ("harness_type_mismatch", "use one harness type on every connector of the harness (sch.set_property {\"name\": \"type\"}), and keep entries to the type's signals (sch.harness.type)"),
             Dangling => ("harness_dangling", "draw the signal harness between two harness connectors (sch.place.signal_harness), ending on the middle of each connector's exit edge"),
         };
-        out.push(ErcViolation { kind, severity: "warning", message: i.message, fix: fix.into(), at: Some(i.at), items: vec![SchRef { sheet: i.sheet, id: i.id.0, pin: None }] });
+        out.push(ErcViolation { kind, message: i.message, fix: fix.into(), at: Some(i.at), items: vec![SchRef { sheet: i.sheet, id: i.id.0, pin: None }], ..Default::default() });
     }
 }
 
@@ -25,7 +25,7 @@ pub(super) fn types(c: &Ctx, out: &mut Vec<ErcViolation>) {
     for (i, t) in types.iter().enumerate() {
         if let Some(first) = types[..i].iter().find(|o| o.name == t.name && o.signals != t.signals) {
             let message = format!("harness type {} is defined twice, with signals {} and with {}", t.name, first.signals.join(", "), t.signals.join(", "));
-            out.push(ErcViolation { kind: "harness_conflicting_definition", severity: "warning", message, fix: format!("define it once more with the signals it should have: sch.harness.type {{\"name\": \"{}\", \"signals\": [...]}}", t.name), at: None, items: vec![] });
+            out.push(ErcViolation { kind: "harness_conflicting_definition", message, fix: format!("define it once more with the signals it should have: sch.harness.type {{\"name\": \"{}\", \"signals\": [...]}}", t.name), at: None, items: vec![], ..Default::default() });
         }
     }
 }
@@ -64,6 +64,9 @@ fn connector(c: &Ctx, v: &View, item: &sch::Item, hc: &sch::HarnessConnector, ou
         report(out, "harness_missing_type", spot, format!("a harness connector {on} has no harness type"), set_type);
     } else if !c.drawing.harness_types.iter().any(|t| t.name == hc.type_name) {
         report(out, "harness_unknown_type", spot, format!("harness connector {} {on} has a type the project does not define", hc.type_name), format!("define it with sch.harness.type {{\"name\": \"{}\", \"signals\": [...]}}, or {set_type}", hc.type_name));
+    }
+    if let Some(bad) = hc.type_name.chars().find(|c| "[]{}.:".contains(*c)) {
+        report(out, "harness_type_syntax", spot, format!("harness connector {} {on} has `{bad}` in its type name, which a harness type cannot have", hc.type_name), "rename the type with letters, digits and underscores only: sch.harness.type to define it, then sch.set_property {\"name\": \"type\"} on each connector");
     }
     let exit = coppercraft_connect::harness::exit_point(hc);
     if v.wires.hit(exit) {

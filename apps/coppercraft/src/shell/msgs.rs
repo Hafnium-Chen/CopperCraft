@@ -40,11 +40,6 @@ pub fn route(kind: Kind) -> Dest {
     }
 }
 
-/// Whether a No ERC marker that names no kind silences a violation of `kind`.
-pub(super) fn generic_waives(kind: &str) -> bool {
-    matches!(kind, "unconnected_pin" | "single_pin_net")
-}
-
 #[derive(Clone, Debug)]
 pub struct Msg {
     pub no: u32,
@@ -564,9 +559,8 @@ impl Shell {
                     }
                     if let (Some((sheet, at)), Some((kind, place))) = (m.sch, &m.waive) {
                         let specific = ("Place Specific No ERC for this violation", Some(kind), format!("Marks {place} only, for this kind of violation. Any other pin in the violation is still reported."));
-                        // ERC honours a generic marker for these kinds only.
-                        let generic = generic_waives(kind).then(|| ("Place Generic No ERC for this violation", None, format!("Marks {place} only, as deliberately left unconnected.")));
-                        for (label, violation, hover) in std::iter::once(specific).chain(generic) {
+                        let generic = ("Place Generic No ERC for this violation", None, format!("Marks {place} only, for every kind of violation."));
+                        for (label, violation, hover) in [specific, generic] {
                             if ui.button(label).on_hover_text(hover).clicked() {
                                 waive = Some((sheet, at, violation.cloned()));
                                 ui.close();

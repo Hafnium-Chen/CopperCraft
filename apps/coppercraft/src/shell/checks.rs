@@ -402,6 +402,7 @@ mod tests {
         let mut shell = Shell::new(&egui::Context::default(), None);
         shell.engine("sch.sheet.add", json!({"name": "Main"})).unwrap();
         shell.engine("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["2000mil", "3000mil"], "designator": "R1"})).unwrap();
+        shell.engine("sch.erc.set_level", json!({"kind": "unconnected_pin", "level": "Warning"})).unwrap();
         let unconnected = |s: &mut Shell| s.engine("sch.erc", json!({})).unwrap()["violations"].as_array().unwrap().iter().filter(|v| v["kind"] == "unconnected_pin").count();
         for specific in [true, false] {
             let before = unconnected(&mut shell);
@@ -416,13 +417,14 @@ mod tests {
     }
 
     #[test]
-    fn every_kind_offered_a_generic_no_erc_is_silenced_by_one() {
-        let offered: Vec<_> = NO_ERC_RULES.iter().map(|(rule, _)| *rule).filter(|k| super::super::msgs::generic_waives(k)).collect();
-        assert_eq!(offered, ["unconnected_pin", "single_pin_net"]);
-        for kind in offered {
+    fn a_generic_no_erc_silences_whatever_kind_the_row_is() {
+        for kind in ["unconnected_pin", "single_pin_net"] {
             let mut shell = Shell::new(&egui::Context::default(), None);
             shell.engine("sch.sheet.add", json!({"name": "Main"})).unwrap();
             shell.engine("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["2000mil", "3000mil"], "designator": "R1"})).unwrap();
+            for k in ["unconnected_pin", "single_pin_net"] {
+                shell.engine("sch.erc.set_level", json!({"kind": k, "level": "Warning"})).unwrap();
+            }
             if kind == "single_pin_net" {
                 let erc = shell.engine("sch.erc", json!({})).unwrap();
                 let pin = erc["violations"].as_array().unwrap().iter().find(|v| v["items"][0]["pin"] == "R1.1").unwrap();

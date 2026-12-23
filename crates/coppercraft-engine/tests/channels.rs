@@ -361,6 +361,7 @@ fn lists_and_netlists_have_every_channel() {
     assert_eq!(r["rows"].as_array().unwrap().len(), 6, "{r}");
     // Drawing faults are said once, electrical ones for each channel.
     res(&mut s, 1, "R3", 2000, 1000);
+    s.run("sch.erc.set_level", json!({"kind": "unconnected_pin", "level": "Error"})).unwrap();
     let erc = s.run("sch.erc", json!({})).unwrap();
     let pins: Vec<&str> = erc["violations"].as_array().unwrap().iter().filter(|v| v["kind"] == "unconnected_pin").map(|v| v["items"][0]["pin"].as_str().unwrap()).collect();
     assert_eq!(pins, ["R3.1.1", "R3.1.2", "R3.2.1", "R3.2.2"], "{erc:#}");

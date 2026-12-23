@@ -3,7 +3,7 @@
 
 use super::{Ctx, Spot, View, directives, loc, report};
 use crate::commands::check::ErcViolation;
-use coppercraft_model::geom::Point;
+use coppercraft_model::geom::{Point, to_mm};
 use coppercraft_model::sch;
 use std::collections::{BTreeMap, HashSet};
 
@@ -13,7 +13,9 @@ pub(super) fn check(c: &Ctx, v: &View, out: &mut Vec<ErcViolation>) {
         match &item.kind {
             // The compiler decides what a label names; one on a signal harness names the harness.
             sch::Kind::NetLabel(l) if c.netlist.loose_labels.contains(&(v.si, item.id)) && !v.harnesses.hit(l.at) => {
-                report(out, "floating_net_label", v.spot(item, l.at), format!("{} names nothing: it is not on a wire, a bus or a pin end", on(format!("net label {}", l.text), l.at)), "move it onto the wire or pin end it names (edit.move), or delete it (edit.delete)");
+                // Close enough to look joined on the sheet: say so.
+                let near = v.wires.gap(l.at, 2_540_000.0).map(|d| format!("; the nearest wire is {:.2} mm away", to_mm(d.round() as i64))).unwrap_or_default();
+                report(out, "floating_net_label", v.spot(item, l.at), format!("{} names nothing: it is not on a wire, a bus or a pin end{near}", on(format!("net label {}", l.text), l.at)), "move it onto the wire or pin end it names (edit.move), or delete it (edit.delete)");
             }
             sch::Kind::PowerPort(x) if !v.wires.hit(x.at) && v.anchors.at(x.at).next().is_none() => {
                 report(out, "floating_power_object", v.spot(item, x.at), format!("{} connects nothing: it is not on a wire or a pin end", on(format!("power port {}", x.net), x.at)), "move it onto the wire or pin end it powers (edit.move), or delete it (edit.delete)");

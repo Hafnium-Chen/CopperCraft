@@ -1,0 +1,117 @@
+//! What the netlist compiler says about whole nets, and the nets hidden pins join by name.
+
+use super::{Ctx, Spot, loc};
+use crate::commands::check::{ErcViolation, SchRef};
+use coppercraft_connect::NetIssue;
+use coppercraft_model::geom::Point;
+use coppercraft_model::sch;
+use std::collections::{BTreeMap, HashSet};
+
+pub(super) fn check(c: &Ctx, out: &mut Vec<ErcViolation>) {
+    warnings(c, out);
+    hidden_pins(c, out);
+}
+
+/// The placed pins `designator.number`: one for each unit that has it.
+fn placed<'a>(c: &'a Ctx, designator: &'a str, number: &'a str) -> impl Iterator<Item = (Spot, &'a sch::Pin)> {
+    c.p.sheets.iter().enumerate().flat_map(move |(si, sheet)| sheet.items.iter().filter_map(move |i| if let sch::Kind::Component(x) = &i.kind { Some((si, i, x)) } else { None }))
+        .filter(move |(_, _, x)| x.designator == designator)
+        .flat_map(move |(si, i, x)| x.symbol.pins.iter().filter(move |pin| pin.number == number && (pin.part == 0 || pin.part == x.part)).map(move |pin| (Spot { sheet: si, id: i.id.0, at: x.placement.apply(pin.hot()) }, pin)))
+}
+
+/// Where a net's names are written, one place for each name.
+fn names(c: &Ctx, net: &str) -> Vec<(Point, SchRef)> {
+    let mut said = HashSet::new();
+    let mut out = vec![];
+    for (si, sheet) in c.p.sheets.iter().enumerate() {
+        for i in &sheet.items {
+            let (at, name) = match &i.kind {
+                sch::Kind::NetLabel(l) => (l.at, &l.text),
+                sch::Kind::PowerPort(x) => (x.at, &x.net),
+                sch::Kind::Port(x) => (x.at, &x.name),
+                _ => continue,
+            };
+            if c.netlist.items.get(&(si, i.id)).is_some_and(|n| n == net) && said.insert(name) {
+                out.push((at, SchRef { sheet: si, id: i.id.0, pin: None }));
+            }
+        }
+    }
+    out
+}
+
+/// What the netlist compiler warns about. A sheet entry without its port, a sheet symbol without its
+/// sheet, a directive on no net and a sheet set up to repeat wrongly are found by the checks that know
+/// where they are.
+fn warnings(c: &Ctx, out: &mut Vec<ErcViolation>) {
+    const LOCATED: [(&str, &str); 3] = [("sheet entry ", " has no port "), ("sheet symbol ", ": no sheet to open"), ("a parameter set (", " touches no net")];
+    for w in c.netlist.warnings.iter().filter(|w| !c.design.issues.iter().any(|i| i.message == **w)) {
+        if LOCATED.iter().any(|(start, part)| w.starts_with(start) && w.contains(part)) {
+            continue;
+        }
+        let mut v = ErcViolation { kind: "netlist", message: w.clone(), fix: "give each net one name".into(), ..Default::default() };
+        if let Some((issue, net)) = c.netlist.about.get(w) {
+            let found = match issue {
+                NetIssue::Names => {
+                    v.kind = "net_short";
+                    v.fix = "keep one name: rename the others to match (sch.set_property) or delete them; if the two are different nets, find the wire that joins them and split it. When it is meant, put sch.place.no_erc with \"violation\": \"net_short\" on a wire of the net".into();
+                    names(c, net)
+                }
+                NetIssue::Duplicate => {
+                    v.kind = "duplicate_nets";
+                    v.fix = "give both the same net label, power port or port if they are one net; if not, rename one (sch.set_property)".into();
+                    names(c, net)
+                }
+                NetIssue::SplitPin => {
+                    let pin = w.strip_prefix("pin ").and_then(|w| w.split_once(" is on ")).and_then(|(pin, _)| pin.rsplit_once('.'));
+                    let units: Vec<_> = pin.map(|(d, n)| placed(c, d, n).collect()).unwrap_or_default();
+                    v.kind = if units.iter().any(|(_, pin)| pin.hidden) { "hidden_pin_mismatch" } else { "pin_on_two_nets" };
+                    v.fix = "wire the pin the same on every unit (sch.connect); a hidden pin joins the net it is named for (`hidden_net` in the symbol)".into();
+                    units.into_iter().map(|(s, pin_)| (s.at, SchRef { pin: pin.map(|(d, _)| format!("{d}.{}", pin_.number)), ..s.item() })).collect()
+                }
+            };
+            v.net = Some(net.clone());
+            let pin = || c.netlist.get(net).and_then(|n| n.pins.iter().find_map(|r| {
+                let pi = c.pins.get(&(r.designator.clone(), r.pin.clone()))?;
+                Some((pi.at, SchRef { sheet: pi.sheet, id: pi.id, pin: Some(format!("{}.{}", r.designator, r.pin)) }))
+            }));
+            let found = if found.is_empty() { pin().into_iter().collect() } else { found };
+            v.at = found.first().map(|f| f.0);
+            v.items = found.into_iter().map(|f| f.1).collect();
+        }
+        out.push(v);
+    }
+}
+
+/// Pins nobody can see on the sheet that join a net by name: said once for each part and net.
+fn hidden_pins(c: &Ctx, out: &mut Vec<ErcViolation>) {
+    /// The pins of one part on one net, and where the part is.
+    type Hidden<'a> = (Vec<&'a str>, Spot);
+    let mut hidden: BTreeMap<(&str, &str), Hidden> = BTreeMap::new();
+    let mut all: HashSet<(&str, &str)> = HashSet::new();
+    for (si, sheet) in c.p.sheets.iter().enumerate() {
+        for item in &sheet.items {
+            let sch::Kind::Component(x) = &item.kind else { continue };
+            for pin in x.symbol.pins.iter().filter(|pin| pin.part == 0 || pin.part == x.part) {
+                if pin.power_net().is_some() && let Some(net) = c.netlist.net_of(&x.designator, &pin.number) && all.insert((&x.designator, &pin.number)) {
+                    let spot = Spot { sheet: si, id: item.id.0, at: x.placement.at };
+                    hidden.entry((&x.designator, net)).or_insert_with(|| (vec![], spot)).0.push(&pin.number);
+                }
+            }
+        }
+    }
+    if hidden.is_empty() {
+        return;
+    }
+    let drawn: HashSet<&str> = c.netlist.items.values().map(String::as_str)
+        .chain(c.netlist.nets.iter().filter(|n| n.pins.iter().any(|r| !all.contains(&(r.designator.as_str(), r.pin.as_str())))).map(|n| n.name.as_str())).collect();
+    for ((d, net), (pins, spot)) in hidden {
+        let sheet = &c.p.sheets[spot.sheet].name;
+        let which = format!("hidden pin{} {}", if pins.len() == 1 { "" } else { "s" }, pins.iter().map(|n| format!("{d}.{n}")).collect::<Vec<_>>().join(", "));
+        let (kind, message) = if drawn.contains(net) {
+            ("hidden_pin_joined", format!("{which} on {sheet} at {} joined net {net} by name, which the sheet does not show", loc(spot.at)))
+        } else {
+            ("hidden_net_added", format!("{which} on {sheet} at {} made net {net}, and nothing drawn is on it", loc(spot.at)))
+        };
+        super::report(out, kind, spot, message, format!("check that {d} should be on {net}. To see and wire the pins, show them in the symbol (part.open, then part.save); to put {net} on the sheet, place a power port of that name (sch.place.power_port); when it is meant, mark {d} with sch.place.no_erc {{\"sheet\": {}, \"at\": [{}, {}], \"violation\": \"{kind}\"}}", spot.sheet, spot.at.x, spot.at.y));
+    }
+}

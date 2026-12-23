@@ -13,6 +13,8 @@ pub(super) enum Bus<'a> {
     Range { prefix: &'a str, first: i64, last: i64, suffix: &'a str },
     /// An index is negative: `A[-1..3]`.
     Negative,
+    /// An end of the range is a name, as in `A[0..n]`: a bus of any width.
+    Generic(&'a str),
     /// Anything else with brackets: `A[0.1]`, `A[..1]`, `A[0,1]`.
     Syntax,
 }
@@ -27,6 +29,7 @@ pub(super) fn bus(name: &str) -> Bus<'_> {
     match (a.trim().parse::<i64>(), b.trim().parse::<i64>()) {
         (Ok(x), Ok(y)) if x < 0 || y < 0 => Bus::Negative,
         (Ok(first), Ok(last)) => Bus::Range { prefix, first, last, suffix },
+        _ if [a, b].iter().all(|x| !x.trim().is_empty() && x.trim().chars().all(|c| c.is_ascii_alphanumeric())) => Bus::Generic(prefix),
         _ => Bus::Syntax,
     }
 }
@@ -65,19 +68,33 @@ fn names<'a>(v: &View<'a>) -> Vec<(&'a str, Spot)> {
 }
 
 pub(super) fn check(v: &View, out: &mut Vec<ErcViolation>) {
-    let mut ranges = vec![];
+    let (mut ranges, mut generic) = (vec![], vec![]);
+    let syntax = |on: &str, name: &str| (format!("{on} is not a bus range, so it names one net called {name}"), "write a bus as Name[Low..High] or Name[High..Low], like A[0..7] (sch.set_property); a name that is not a bus needs no brackets");
     for (name, spot) in names(v) {
         let on = format!("{name} on {} at {}", v.sheet.name, loc(spot.at));
         match bus(name) {
             Bus::Plain => {}
-            Bus::Syntax => report(out, "bus_range_syntax", spot, format!("{on} is not a bus range, so it names one net called {name}"), "write a bus as Name[Low..High] or Name[High..Low], like A[0..7] (sch.set_property); a name that is not a bus needs no brackets"),
+            Bus::Syntax => {
+                let (message, fix) = syntax(&on, name);
+                report(out, "bus_range_syntax", spot, message, fix);
+            }
+            Bus::Generic(prefix) => generic.push((prefix, name, on, spot)),
             Bus::Negative => report(out, "bus_illegal_range", spot, format!("{on} has a negative bus index"), "bus indices are zero or more: rename it so neither end of the range is negative (sch.set_property)"),
             Bus::Range { prefix, first, last, suffix } => ranges.push(Range { name, prefix, suffix, first, last, spot }),
         }
     }
+    for (prefix, name, on, spot) in generic {
+        match ranges.iter().find(|r| r.prefix == prefix) {
+            Some(r) => report(out, "bus_mixed_labels", spot, format!("{on} gives its range with letters, but {} on the same sheet gives it with numbers, so the two do not join", r.name), format!("write both with numbers: rename {name} to {} (sch.set_property)", r.name)),
+            None => {
+                let (message, fix) = syntax(&on, name);
+                report(out, "bus_range_syntax", spot, message, fix);
+            }
+        }
+    }
     ordering(v, &ranges, out);
     indices(v, &ranges, out);
-    wire_ends(v, out);
+    wire_ends(v, &ranges, out);
 }
 
 /// One bus written low to high in one place and high to low in another. A range one wide has no
@@ -116,12 +133,17 @@ fn indices(v: &View, ranges: &[Range], out: &mut Vec<ErcViolation>) {
 }
 
 /// A wire that ends on a bus with no bus entry there. The two do not join: a wire is one net of
-/// the bus by its net label.
-fn wire_ends(v: &View, out: &mut Vec<ErcViolation>) {
+/// the bus by its net label. And a bus's name on a wire, which carries one net.
+fn wire_ends(v: &View, ranges: &[Range], out: &mut Vec<ErcViolation>) {
     // The wire from a `Repeat(...)` sheet entry ends on the bus that carries its channels.
     let repeats: HashSet<u64> = v.sheet.items.iter().filter_map(|i| if let sch::Kind::SheetSymbol(ss) = &i.kind { Some(ss) } else { None })
         .flat_map(|ss| ss.entries.iter().filter(|e| coppercraft_connect::channels::repeat_port(&e.name).is_some()).map(move |e| coppercraft_connect::entry_point(ss, e)))
         .flat_map(|at| v.wires.through(at)).collect();
+    for r in ranges.iter().filter(|r| r.first != r.last && !v.buses.hit(r.spot.at)) {
+        if v.wires.through(r.spot.at).any(|w| !repeats.contains(&w)) {
+            report(out, "bus_wire_mismatch", r.spot, format!("{} on {} at {} is a bus, but it is on a wire, which carries one net", r.name, v.sheet.name, loc(r.spot.at)), "draw a bus there in place of the wire (sch.place.bus), or give the wire the name of one net (sch.set_property)");
+        }
+    }
     for item in &v.sheet.items {
         let sch::Kind::Wire { points, .. } = &item.kind else { continue };
         if repeats.contains(&item.id.0) {

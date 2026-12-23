@@ -8,6 +8,7 @@
 
 pub mod channels;
 pub mod directives;
+pub mod erc_kinds;
 pub mod erc_options;
 pub mod harness;
 pub mod variants;
@@ -31,10 +32,24 @@ pub struct Net {
     pub pins: Vec<PinRef>,
 }
 
+/// What a warning about one net is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NetIssue {
+    /// One net with several names.
+    Names,
+    /// Two separate nets with one name.
+    Duplicate,
+    /// One pin on several nets.
+    SplitPin,
+}
+
 #[derive(Debug, Clone, PartialEq, Default, Serialize)]
 pub struct Netlist {
     pub nets: Vec<Net>,
     pub warnings: Vec<String>,
+    /// The warnings that are about one net, by their text: what each is and the net.
+    #[serde(skip)]
+    pub about: HashMap<String, (NetIssue, String)>,
     /// The net each wire, net label, power port and port is on, by (sheet, item id), for
     /// highlighting a net on the sheets.
     #[serde(skip)]
@@ -45,6 +60,10 @@ pub struct Netlist {
     /// Ports in the same compiled connection share a group, even without component pins.
     #[serde(skip)]
     pub port_groups: BTreeMap<(usize, coppercraft_model::Id), usize>,
+    /// The same groups for sheet entries, by (sheet, sheet symbol, place in its list of entries),
+    /// with the net the entry is on when that has pins.
+    #[serde(skip)]
+    pub entries: BTreeMap<(usize, coppercraft_model::Id, usize), (usize, Option<String>)>,
     /// Parameters given to nets by parameter set directives, by net name (`ClassName` puts a
     /// net in that PCB net class).
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -330,6 +349,7 @@ pub fn netlist_of(design: &channels::Design) -> Netlist {
     let mut loose_labels = std::collections::BTreeSet::new();
     let mut item_nodes: Vec<(usize, coppercraft_model::Id, usize)> = vec![];
     let mut port_nodes = Vec::new();
+    let mut entry_nodes = Vec::new();
 
     // With global net labels a power port's name counts from any sheet, otherwise from its own.
     let every_power: HashSet<&str> = if local_labels { HashSet::new() } else {
@@ -437,13 +457,14 @@ pub fn netlist_of(design: &channels::Design) -> Netlist {
                     let child = child_sheet(project, ss).filter(|&c| c != si);
                     symbol_notes.push((si, ss.name.clone(), child));
                     let repeat = design.repeats.get(&(si, ii)).copied();
-                    for e in &ss.entries {
+                    for (k, e) in ss.entries.iter().enumerate() {
                         if let (Some(r), Some(c), Some(port)) = (repeat, child, channels::repeat_port(&e.name)) {
                             fans.push((si, c, port.to_string(), fan_bus(sheet, entry_point(ss, e), port), r));
                             continue;
                         }
                         let n = uf.add();
                         names.push((n, Strength::Entry, e.name.clone(), si));
+                        entry_nodes.push(((si, item.id, k), n));
                         let at = entry_point(ss, e);
                         points.push((n, at));
                         if let Some(c) = child {
@@ -636,6 +657,7 @@ pub fn netlist_of(design: &channels::Design) -> Netlist {
     }
     // (name, sheet the name came from, pins)
     let mut nets: Vec<(String, usize, Vec<PinRef>, usize)> = vec![];
+    let (mut named_twice, mut about) = (vec![], HashMap::new());
     for (root, (pins, mut nm)) in groups {
         if pins.is_empty() {
             continue;
@@ -651,6 +673,7 @@ pub fn netlist_of(design: &channels::Design) -> Netlist {
                 let others: BTreeSet<&str> = nm.iter().filter(|x| x.0 > Strength::Entry && x.1 != *n && !(x.0 == Strength::Port && !suffix_of(x.2).is_empty())).map(|x| x.1.as_str()).collect();
                 if !others.is_empty() {
                     warnings.push(format!("net {n} also named {}", others.into_iter().collect::<Vec<_>>().join(", ")));
+                    named_twice.push((warnings[warnings.len() - 1].clone(), root));
                 }
                 (channels::net_name(n, &suffix), *si)
             }
@@ -681,6 +704,7 @@ pub fn netlist_of(design: &channels::Design) -> Netlist {
             // Sheet-local names repeat normally; with global names it means two nets that look like one.
             if !local_labels {
                 warnings.push(format!("two separate nets are named {name}: the one on sheet {} is called {unique}. If they are one net, name both the same way (net label, power port or port); if not, rename one", project.sheets.get(sheet).map_or("", |s| s.name.as_str())));
+                about.insert(warnings[warnings.len() - 1].clone(), (NetIssue::Duplicate, unique.clone()));
             }
         }
         seen.insert(unique.clone());
@@ -696,9 +720,16 @@ pub fn netlist_of(design: &channels::Design) -> Netlist {
         }
     }
     for (pin, nets) in on.into_iter().filter(|(_, n)| n.len() > 1) {
+        let first = nets.first().unwrap_or(&"").to_string();
         let (d, p) = (&pin.designator, &pin.pin);
         warnings.push(format!("pin {d}.{p} is on {} nets, {}, but it is one pin and the board gives it only one of them; wire it the same on every unit of {d} (if two different parts are both called {d}, rename one)", nets.len(), nets.into_iter().collect::<Vec<_>>().join(" and ")));
+        about.insert(warnings[warnings.len() - 1].clone(), (NetIssue::SplitPin, first));
     }
+    about.extend(named_twice.into_iter().filter_map(|(w, root)| Some((w, (NetIssue::Names, root_name.get(&root)?.clone())))));
+    let entries = entry_nodes.into_iter().map(|(key, n)| {
+        let root = uf.find(n);
+        (key, (root, root_name.get(&root).cloned()))
+    }).collect();
     let port_groups = port_nodes.iter().map(|&(si, id, n)| ((si, id), uf.find(n))).collect();
     let items = item_nodes.into_iter().chain(port_nodes).filter_map(|(si, id, n)| Some(((si, id), root_name.get(&uf.find(n))?.clone()))).collect();
     let mut params: BTreeMap<String, Vec<coppercraft_model::Param>> = BTreeMap::new();
@@ -724,7 +755,7 @@ pub fn netlist_of(design: &channels::Design) -> Netlist {
             }
         }
     }
-    Netlist { nets: out, warnings, items, loose_labels, port_groups, params, directives, drawn: design.instances.iter().map(|i| i.sheet).collect(), first_channel, drawn_names: design.drawn_names() }
+    Netlist { nets: out, warnings, about, items, loose_labels, port_groups, entries, params, directives, drawn: design.instances.iter().map(|i| i.sheet).collect(), first_channel, drawn_names: design.drawn_names() }
 }
 
 /// The member of `bus` that channel `ch` of a Repeat takes. Channel 3 takes member 3; when the bus

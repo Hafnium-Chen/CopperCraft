@@ -67,8 +67,9 @@ fn reporting(ui: &mut egui::Ui, options: &ErcOptions, out: &mut Commands) {
             ui.strong("Violation");
             ui.strong("Report Mode");
             ui.end_row();
-            for &(kind, label, default) in KINDS {
-                ui.label(label);
+            for k in KINDS {
+                let (kind, default) = (k.id, k.level);
+                ui.label(k.name).on_hover_text(k.plain);
                 let set = options.levels.get(kind).copied();
                 let shown = set.or(default);
                 ui.horizontal(|ui| {

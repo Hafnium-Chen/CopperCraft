@@ -329,6 +329,7 @@ mod tests {
     fn tidy_clears_overlapping_part_text_and_erc_warns_before() {
         let mut s = crate::session();
         s.run("sch.sheet.add", json!({"name": "A"})).unwrap();
+        s.run("sch.erc.set_level", json!({"kind": "overlapping_text", "level": "Warning"})).unwrap();
         // R3 sits close under R1: the automatic text keeps clear of it, but R1's value dragged
         // down lands on R3.
         s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["1000mil", "1000mil"], "designator": "R1", "value": "5.1k"})).unwrap();
@@ -386,6 +387,7 @@ mod tests {
         let mut s = crate::session();
         s.run("sch.sheet.add", json!({"name": "A"})).unwrap();
         s.run("sch.place.power_port", json!({"sheet": 0, "at": ["1000mil", "1000mil"], "net": "VBUS", "angle": 90})).unwrap();
+        s.run("sch.erc.set_level", json!({"kind": "overlapping_text", "level": "Warning"})).unwrap();
         // A wire running through where the name is drawn.
         s.run("sch.place.wire", json!({"sheet": 0, "points": [["600mil", "1150mil"], ["1400mil", "1150mil"]]})).unwrap();
         assert!(s.run("sch.erc", json!({})).unwrap().to_string().contains("overlapping_text"));

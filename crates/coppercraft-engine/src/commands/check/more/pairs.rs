@@ -2,7 +2,7 @@
 
 use super::{Ctx, Directive, directives, report};
 use crate::commands::check::ErcViolation;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// One directive, read as a side of a pair.
 struct Side<'a> {
@@ -46,21 +46,35 @@ fn missing(pair: &str, sides: &[&Side], out: &mut Vec<ErcViolation>) {
 }
 
 /// The positive net on a part's negative pin and the negative net on its positive pin, going by
-/// the pin names (D+ and D-, TX_P and TX_N).
+/// the pin names (D+ and D-, TX_P and TX_N), or a part where only one of the two nets is on its pin.
 fn inverted(c: &Ctx, pair: &str, sides: &[&Side], out: &mut Vec<ErcViolation>) {
+    let side_of = |d: &str, n: &str| crate::commands::blanket::pair_side(&c.pins.get(&(d.to_string(), n.to_string()))?.name);
     let pins_of = |net: &str| -> Vec<(&str, String, bool)> {
         c.netlist.get(net).into_iter().flat_map(|n| n.pins.iter()).filter_map(|r| {
-            let (stem, positive) = crate::commands::blanket::pair_side(&c.pins.get(&(r.designator.clone(), r.pin.clone()))?.name)?;
+            let (stem, positive) = side_of(&r.designator, &r.pin)?;
             Some((r.designator.as_str(), stem, positive))
         }).collect()
     };
+    let (mut said, mut half) = (false, vec![]);
     for pos in sides.iter().filter(|s| s.positive) {
         for neg in sides.iter().filter(|s| !s.positive) {
             let (on_pos, on_neg) = (pins_of(pos.of.net), pins_of(neg.of.net));
             let crossed = on_pos.iter().filter(|a| !a.2).find(|a| on_neg.iter().any(|b| b.2 && a.0 == b.0 && a.1 == b.1));
             if let Some((part, stem, _)) = crossed {
+                said = true;
                 report(out, "diff_pair_polarity_inverted", pos.of.spot, format!("differential pair {pair}: positive net {} is on the negative {stem} pin of {part}, and negative net {} on its positive one", pos.of.net, neg.of.net), format!("swap the two wires at {part}, or swap the polarity of the pair's two directives if {part} is right"));
             }
+            for (have, lack, on, other) in [(&pos.of, &neg.of, &on_pos, &on_neg), (&neg.of, &pos.of, &on_neg, &on_pos)] {
+                half.extend(on.iter().filter(|a| !other.iter().any(|b| a.0 == b.0 && a.1 == b.1)).map(|a| (a.clone(), have.spot, have.net, lack.net)));
+            }
         }
+    }
+    // A pair with several directives for one side says it once.
+    let mut told = BTreeSet::new();
+    for ((part, stem, positive), spot, have, lack) in half {
+        let partner = c.pins.range((part.to_string(), String::new())..).take_while(|((d, _), _)| d == part).find(|((d, n), _)| side_of(d, n).is_some_and(|(s, p)| s == stem && p != positive));
+        let Some(((_, n), pi)) = partner.filter(|_| !said && told.insert((part, stem.clone()))) else { continue };
+        let now = c.netlist.net_of(part, n).map_or("connected to nothing".to_string(), |x| format!("on {x}"));
+        report(out, "diff_pair_unconnected_pin", spot, format!("differential pair {pair}: net {have} reaches {part}, but net {lack} is not on {part}.{n} ({}), which is {now}", pi.name), format!("wire {part}.{n} to {lack} (sch.connect), or take {have} off {part}"));
     }
 }

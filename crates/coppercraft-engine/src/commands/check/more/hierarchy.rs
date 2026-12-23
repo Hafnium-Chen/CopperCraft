@@ -31,9 +31,9 @@ pub(super) fn entries(c: &Ctx, out: &mut Vec<ErcViolation>) {
                 let items = vec![SchRef { sheet: si, id: item.id.0, pin: None }];
                 let width = coppercraft_connect::expand(name).len();
                 if width > 1 && let Some(other) = ports.iter().find(|n| base(n) == base(name) && coppercraft_connect::expand(n).len() != width) {
-                    out.push(ErcViolation { kind: "bus_width_mismatch", severity: "error", message: format!("sheet entry {} on {} is {width} wide but port {other} on {} is {} wide", e.name, sheet.name, child.name, coppercraft_connect::expand(other).len()), fix: format!("make both the same range: rename the entry or the port (sch.set_property {{\"name\": \"name\"}}) so they read alike, for example {}", e.name), at: Some(at), items });
+                    out.push(ErcViolation { kind: "bus_width_mismatch", message: format!("sheet entry {} on {} is {width} wide but port {other} on {} is {} wide", e.name, sheet.name, child.name, coppercraft_connect::expand(other).len()), fix: format!("make both the same range: rename the entry or the port (sch.set_property {{\"name\": \"name\"}}) so they read alike, for example {}", e.name), at: Some(at), items, ..Default::default() });
                 } else {
-                    out.push(ErcViolation { kind: "sheet_entry_no_port", severity: "warning", message: format!("sheet entry {} on {} has no port {name} on sheet {}", e.name, sheet.name, child.name), fix: format!("place a port named {name} on sheet {} (sch.place.port), or remove the entry", child.name), at: Some(at), items });
+                    out.push(ErcViolation { kind: "sheet_entry_no_port", message: format!("sheet entry {} on {} has no port {name} on sheet {}", e.name, sheet.name, child.name), fix: format!("place a port named {name} on sheet {} (sch.place.port), or remove the entry", child.name), at: Some(at), items, ..Default::default() });
                 }
             }
         }
@@ -105,6 +105,7 @@ pub(super) fn documents(c: &Ctx, out: &mut Vec<ErcViolation>) {
             }
         }
     }
+    circular(c, out);
     // Off-sheet connectors join by name everywhere, as every port does when the scope makes ports global.
     if coppercraft_connect::hierarchical(p) && coppercraft_connect::net_scope(p) != coppercraft_connect::NetScope::Flat {
         unlinked_ports(c, &parents, out);
@@ -112,7 +113,38 @@ pub(super) fn documents(c: &Ctx, out: &mut Vec<ErcViolation>) {
     }
     for (i, sheet) in p.sheets.iter().enumerate() {
         if !sheet.file.is_empty() && let Some(first) = p.sheets[..i].iter().find(|o| o.file.eq_ignore_ascii_case(&sheet.file)) {
-            out.push(ErcViolation { kind: "duplicate_project_files", severity: "warning", message: format!("sheets {} and {} are both stored as {}, so saving one overwrites the other", first.name, sheet.name, sheet.file), fix: format!("rename {} so each sheet has a file of its own (sch.sheet.set {{\"sheet\": {i}, \"name\": ...}})", sheet.name), at: None, items: sheet.items.first().map(|it| SchRef { sheet: i, id: it.id.0, pin: None }).into_iter().collect() });
+            out.push(ErcViolation { kind: "duplicate_project_files", message: format!("sheets {} and {} are both stored as {}, so saving one overwrites the other", first.name, sheet.name, sheet.file), fix: format!("rename {} so each sheet has a file of its own (sch.sheet.set {{\"sheet\": {i}, \"name\": ...}})", sheet.name), at: None, items: sheet.items.first().map(|it| SchRef { sheet: i, id: it.id.0, pin: None }).into_iter().collect(), ..Default::default() });
+        }
+    }
+}
+
+/// A sheet that opens itself, straight or through the sheets below it. Each loop is said once, at
+/// the sheet symbol that closes it.
+fn circular(c: &Ctx, out: &mut Vec<ErcViolation>) {
+    let sheets = &c.drawing.sheets;
+    let below: Vec<Vec<(usize, Spot)>> = sheets.iter().enumerate().map(|(si, sheet)| sheet.items.iter().filter_map(|item| {
+        let sch::Kind::SheetSymbol(ss) = &item.kind else { return None };
+        // A symbol named like its own sheet is a slip in the name unless its file says so too.
+        let child = coppercraft_connect::child_sheet(c.drawing, ss).filter(|&x| x != si || !ss.file.is_empty() && ss.file.eq_ignore_ascii_case(&sheet.file))?;
+        Some((child, Spot { sheet: si, id: item.id.0, at: ss.at }))
+    }).collect()).collect();
+    // Walk down from every sheet, keeping the way there.
+    let mut done = vec![false; sheets.len()];
+    for top in 0..sheets.len() {
+        let mut way: Vec<(usize, usize)> = if done[top] { vec![] } else { vec![(top, 0)] };
+        while let Some((at, next)) = way.last_mut() {
+            let Some(&(child, spot)) = below[*at].get(*next) else {
+                done[*at] = true;
+                way.pop();
+                continue;
+            };
+            *next += 1;
+            if let Some(start) = way.iter().position(|w| w.0 == child) {
+                let names: Vec<&str> = way[start..].iter().map(|w| w.0).chain([child]).map(|i| sheets[i].name.as_str()).collect();
+                report(out, "circular_sheets", spot, format!("sheet {} contains itself: {}", sheets[child].name, names.join(" > ")), "a sheet cannot be below itself: delete this sheet symbol (edit.delete), or point it at another sheet (sch.set_property {\"name\": \"file\"})");
+            } else if !done[child] {
+                way.push((child, 0));
+            }
         }
     }
 }
@@ -145,5 +177,5 @@ fn top_sheets(c: &Ctx, parents: &BTreeMap<usize, Vec<Parent>>, out: &mut Vec<Erc
     }
     let names: Vec<&str> = tops.iter().map(|&i| p.sheets[i].name.as_str()).collect();
     let items = tops.iter().filter_map(|&i| p.sheets[i].items.first().map(|it| SchRef { sheet: i, id: it.id.0, pin: None })).collect();
-    out.push(ErcViolation { kind: "multiple_top_level", severity: "warning", message: format!("{} sheets have no sheet symbol above them: {}. Only one can be the top of the design, and the ports of the others join nothing", tops.len(), names.join(", ")), fix: "place a sheet symbol for each of the others on the sheet above it (sch.place.sheet_symbol {\"child_sheet\": ...}), or remove a sheet that is not part of the design (sch.sheet.remove)".into(), at: None, items });
+    out.push(ErcViolation { kind: "multiple_top_level", message: format!("{} sheets have no sheet symbol above them: {}. Only one can be the top of the design, and the ports of the others join nothing", tops.len(), names.join(", ")), fix: "place a sheet symbol for each of the others on the sheet above it (sch.place.sheet_symbol {\"child_sheet\": ...}), or remove a sheet that is not part of the design (sch.sheet.remove)".into(), at: None, items, ..Default::default() });
 }

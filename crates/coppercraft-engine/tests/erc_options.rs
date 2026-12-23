@@ -18,34 +18,34 @@ fn level(s: &mut Session, kind: &str) -> Value {
 fn a_level_changes_the_next_check_is_saved_and_goes_back_to_its_default() {
     let mut s = coppercraft_engine::session();
     s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
-    s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["1000mil", "1000mil"], "designator": "R1"})).unwrap();
-    assert_eq!(severities(&mut s, "unconnected_pin"), ["error", "error"]);
+    s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["1000mil", "1000mil"]})).unwrap();
+    assert_eq!(severities(&mut s, "unannotated"), ["warning"]);
     let plain = s.project.params.clone();
 
-    s.run("sch.erc.set_level", json!({"kind": "unconnected_pin", "level": "Warning"})).unwrap();
-    assert_eq!(severities(&mut s, "unconnected_pin"), ["warning", "warning"]);
+    s.run("sch.erc.set_level", json!({"kind": "unannotated", "level": "Error"})).unwrap();
+    assert_eq!(severities(&mut s, "unannotated"), ["error"]);
     s.run("sch.erc.set_matrix", json!({"a": "Passive", "b": "Passive", "level": "Error"})).unwrap();
     let dir = std::env::temp_dir().join(format!("coppercraft-erc-options-{}", std::process::id()));
     s.run("project.save", json!({"path": dir.join("e.ccprj")})).unwrap();
     let mut again = coppercraft_engine::session();
     again.run("project.open", json!({"path": dir.join("e.ccprj")})).unwrap();
-    assert_eq!(level(&mut again, "unconnected_pin"), "Warning");
+    assert_eq!(level(&mut again, "unannotated"), "Error");
     assert_eq!(again.run("sch.erc.options", json!({})).unwrap()["matrix"][4].as_str().unwrap().chars().nth(4), Some('E'));
     std::fs::remove_dir_all(dir).ok();
 
     // One section at a time, and each reset is one undo step.
     s.run("sch.erc.reset", json!({"section": "error_reporting"})).unwrap();
-    assert_eq!(severities(&mut s, "unconnected_pin"), ["error", "error"]);
+    assert_eq!(severities(&mut s, "unannotated"), ["warning"]);
     assert_eq!(s.run("sch.erc.options", json!({})).unwrap()["matrix"][4].as_str().unwrap().chars().nth(4), Some('E'));
     s.undo();
-    assert_eq!(level(&mut s, "unconnected_pin"), "Warning");
+    assert_eq!(level(&mut s, "unannotated"), "Error");
     s.run("sch.erc.reset", json!({})).unwrap();
     assert_eq!(s.project.params, plain);
 
     // Default stores nothing.
-    s.run("sch.erc.set_level", json!({"kind": "unconnected_pin", "level": "No Report"})).unwrap();
-    assert!(severities(&mut s, "unconnected_pin").is_empty());
-    s.run("sch.erc.set_level", json!({"kind": "unconnected_pin", "level": "Default"})).unwrap();
+    s.run("sch.erc.set_level", json!({"kind": "unannotated", "level": "No Report"})).unwrap();
+    assert!(severities(&mut s, "unannotated").is_empty());
+    s.run("sch.erc.set_level", json!({"kind": "unannotated", "level": "Default"})).unwrap();
     assert_eq!(s.project.params, plain);
 }
 
