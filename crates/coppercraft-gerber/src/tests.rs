@@ -630,3 +630,42 @@ fn coordinates_are_relative_to_the_user_origin_unless_absolute() {
     let f: HashMap<_, _> = render(&b, &Options { absolute: true, ..Options::default() }).into_iter().collect();
     assert!(f["demo-NPTH.drl"].contains("X3.0Y3.0"));
 }
+
+#[test]
+fn scoped_mask_and_paste_rules_reach_their_pads() {
+    // Two 1 mm pads: U1.1 on net A, and a free pad on no net.
+    let mut b = Board { name: "s".into(), nets: vec![Net { name: "A".into() }], classes: vec![NetClass { name: "Power".into(), nets: vec!["A".into()] }], ..Default::default() };
+    let one = pt(mm(1.0), mm(1.0));
+    let mut in_part = pad("1", pt(0, 0), Layer::Copper(0), PadShape::Rect, one, None);
+    in_part.net = Some(NetId(0));
+    b.components.push(comp("U1", Placement { at: pt(mm(10.0), mm(10.0)), rotation: 0.0, mirror: false }, vec![in_part]).into());
+    b.items.push(pad("9", pt(mm(20.0), mm(10.0)), Layer::Copper(0), PadShape::Rect, one, None).into());
+    let rule = |kind: RuleKind, name: &str, priority: i64, scope: &str, expansion: &str| {
+        let mut r = Rule::new(kind, name, priority);
+        r.set_scope1(scope);
+        r.set("EXPANSION", expansion);
+        r
+    };
+    let files = |b: &Board| -> HashMap<String, String> { render(b, &Options::default()).into_iter().collect() };
+    for scope in ["InComponent('U1')", "InNetClass('Power')", "InNet('A') and IsPad and OnLayer('Top Layer')", "HasFootprint('U1') and Name = '1'"] {
+        b.rules = vec![
+            rule(RuleKind::SolderMaskExpansion, "wide", 1, scope, "0.2mm"),
+            rule(RuleKind::SolderMaskExpansion, "all", 2, "All", "0.1mm"),
+            rule(RuleKind::PasteMaskExpansion, "less", 1, scope, "-0.1mm"),
+        ];
+        let f = files(&b);
+        let (mask, paste) = (parse(&f["s-F_Mask.gbr"]), parse(&f["s-F_Paste.gbr"]));
+        let size = |p: &Parsed, x: i64| p.ev.iter().find_map(|e| match e { Ev::Flash { ap, x: at, .. } if *at == x => Some(p.defs[ap].clone()), _ => None }).expect("a flash");
+        assert_eq!(size(&mask, 10_000_000), "R,1.400000X1.400000", "{scope}: the scoped rule");
+        assert_eq!(size(&mask, 20_000_000), "R,1.200000X1.200000", "{scope}: the board-wide rule");
+        assert_eq!(size(&paste, 10_000_000), "R,0.800000X0.800000", "{scope}: the scoped paste rule");
+        assert_eq!(size(&paste, 20_000_000), "R,1.000000X1.000000", "{scope}: no paste rule matches, so the default");
+    }
+    // A scoped rule alone leaves the other pads on the default (0.05 mm), and a pad's own wins.
+    b.rules.remove(1);
+    if let Kind::Pad(p) = &mut b.components[0].footprint.items[0].kind {
+        p.expansion.mask = Some(mm(0.3));
+    }
+    let f = files(&b);
+    assert!(f["s-F_Mask.gbr"].contains("R,1.600000X1.600000") && f["s-F_Mask.gbr"].contains("R,1.100000X1.100000"), "{}", f["s-F_Mask.gbr"]);
+}

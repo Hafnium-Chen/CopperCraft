@@ -49,6 +49,26 @@ impl Copper {
         if mirror { self.count() - 1 - pos } else { pos }
     }
 
+    /// The name rule scopes know layer `l` by (`OnLayer('Top Layer')`), for an object on a
+    /// bottom-side part when `mirror`: none when `l` is not copper.
+    pub fn name(&self, l: Layer, mirror: bool) -> Option<String> {
+        match l {
+            Layer::MultiLayer => Some("MultiLayer".into()),
+            Layer::Copper(_) => {
+                let p = *self.targets(l, mirror).first()?;
+                Some(if p == 0 {
+                    "Top Layer".into()
+                } else if p + 1 == self.count() {
+                    "Bottom Layer".into()
+                } else {
+                    format!("Mid-Layer {p}")
+                })
+            }
+            Layer::Plane(i) => Some(format!("Internal Plane {i}")),
+            _ => None,
+        }
+    }
+
     /// The positions an object on layer `l` lands on: none when `l` is not copper.
     pub fn targets(&self, l: Layer, mirror: bool) -> Vec<usize> {
         match l {

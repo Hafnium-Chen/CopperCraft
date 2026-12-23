@@ -5,7 +5,7 @@ use crate::gbr::{Ap, Attr, Prim};
 use coppercraft_geom::{Coord, Point, Polygon, pt};
 use coppercraft_model::outline::oriented_box;
 use coppercraft_model::pcb::*;
-use coppercraft_shapes::{Copper, Corners, Drill, Place, Removed, Shape, corner_radius, covers, font, octagon, rounded_rect, slot_length, span_name};
+use coppercraft_shapes::{Copper, Corners, Drill, Expansions, Place, Removed, Shape, corner_radius, covers, font, octagon, rounded_rect, slot_length, span_name};
 
 pub struct Collected {
     /// Copper primitives with their X2 attributes (aperture function, net, pad, component).
@@ -61,6 +61,8 @@ enum Target {
 
 struct Ctx<'a> {
     copper: Copper,
+    /// The mask and paste growth of the pad being collected: its own, else its rule's, else the
+    /// options'.
     mask_exp: Coord,
     paste_exp: Coord,
     out: Collected,
@@ -145,21 +147,13 @@ pub fn blind_warning(board: &Board) -> Option<String> {
 
 pub fn collect(board: &Board, opts: &Options) -> Collected {
     let copper = Copper::of(board);
-    let mut mask_exp = opts.mask_expansion;
-    let mut paste_exp = opts.paste_expansion;
-    let wide = |k: RuleKind| coppercraft_model::rules::board_wide(&board.rules, &k).and_then(|r| r.length("EXPANSION"));
-    if let Some(e) = wide(RuleKind::SolderMaskExpansion) {
-        mask_exp = e.0;
-    }
-    if let Some(e) = wide(RuleKind::PasteMaskExpansion) {
-        paste_exp = e.0;
-    }
+    let expansions = Expansions::of(board);
     let n = copper.count();
     let removed = Removed::of(board);
     let mut cx = Ctx {
         copper,
-        mask_exp,
-        paste_exp,
+        mask_exp: opts.mask_expansion,
+        paste_exp: opts.paste_expansion,
         out: Collected { copper: vec![vec![]; n], silk: Default::default(), mask: Default::default(), paste: Default::default(), edge: vec![], mech: Default::default(), free_mech: Default::default(), drills: coppercraft_shapes::drills(board) },
         net: None,
         comp: None,
@@ -176,6 +170,7 @@ pub fn collect(board: &Board, opts: &Options) -> Collected {
     for item in &board.items {
         cx.net = net_name(item);
         cx.bare = removed.item(item.id);
+        cx.expand(opts, expansions.of_pad(item, None));
         cx.item(item, Place::FREE);
     }
     for comp in &board.components {
@@ -187,11 +182,13 @@ pub fn collect(board: &Board, opts: &Options) -> Collected {
                 Kind::Via(_) => removed.item(item.id),
                 _ => &[],
             };
+            cx.expand(opts, expansions.of_pad(item, Some(comp)));
             cx.item(item, Place::of(comp));
         }
     }
     // Fab drawing tables, counting the same drills.
     (cx.net, cx.comp, cx.bare) = (None, None, &[]);
+    cx.expand(opts, Expansion::default());
     for kind in coppercraft_shapes::table::board_kinds(board) {
         cx.item(&Item { id: Default::default(), origin: None, net: None, kind }, Place::FREE);
     }
@@ -359,6 +356,10 @@ impl Ctx<'_> {
         }
     }
 
+    fn expand(&mut self, opts: &Options, e: Expansion) {
+        (self.mask_exp, self.paste_exp) = (e.mask.unwrap_or(opts.mask_expansion), e.paste.unwrap_or(opts.paste_expansion));
+    }
+
     fn via(&mut self, v: &Via, xf: Place) {
         let Some((a, b)) = self.copper.via(v) else { return };
         for p in a..=b {
@@ -397,12 +398,12 @@ impl Ctx<'_> {
             if let Some(side) = self.copper.side(on.at) {
                 // The opening of a bare slot covers the whole slot.
                 let open = bare.map_or(on.size, |h| pt(on.size.x.max(slot_length(h)), on.size.y.max(h.diameter)));
-                let m = pad_prims(at, angle, on.shape, open, pad.expansion.mask.unwrap_or(self.mask_exp));
+                let m = pad_prims(at, angle, on.shape, open, self.mask_exp);
                 self.out.mask[side].extend(m);
                 // A paste expansion that shrinks the pad to nothing (fiducials) means no stencil opening.
-                let no_paste = pad.expansion.paste.is_some_and(|e| 2 * e <= -on.size.x.min(on.size.y));
+                let no_paste = 2 * self.paste_exp <= -on.size.x.min(on.size.y);
                 if pad.hole.is_none() && !no_paste {
-                    let pp = pad_prims(at, angle, on.shape, on.size, pad.expansion.paste.unwrap_or(self.paste_exp));
+                    let pp = pad_prims(at, angle, on.shape, on.size, self.paste_exp);
                     self.out.paste[side].extend(pp);
                 }
             }
