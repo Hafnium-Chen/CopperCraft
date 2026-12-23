@@ -54,9 +54,13 @@ impl PeState {
         self.on = (part.into(), symbol);
     }
 
-    /// Let go of a box or a move without doing it. True when there was one.
+    /// Let go of a box, a move or a shape being drawn without doing it. True when there was one.
     pub(in crate::shell) fn drop_drag(&mut self) -> bool {
-        self.boxsel.take().is_some() | self.grab.take().is_some()
+        let drawing = self.draw.take().is_some();
+        if drawing {
+            self.points.clear();
+        }
+        drawing | self.boxsel.take().is_some() | self.grab.take().is_some()
     }
 }
 
@@ -76,6 +80,10 @@ impl Shell {
         let Some((part, symbol)) = self.pe_active() else { return false };
         let (shift, ctrl) = (self.opts.shift || self.dev.shift, self.opts.ctrl || self.dev.ctrl);
         let st = &mut self.pn.pe;
+        if st.tool.two_points() {
+            self.pe_draw_begin(start, tol);
+            return true;
+        }
         if st.tool != PeTool::Select {
             return true;
         }
@@ -95,7 +103,9 @@ impl Shell {
     /// Release: the box selects, or the selection moves in one undo step.
     pub(in crate::shell) fn pe_drag_end(&mut self, end: Point) -> bool {
         let Some((part, symbol)) = self.pe_active() else { return false };
-        if let Some(b) = self.pn.pe.boxsel.take() {
+        if let Some(d) = self.pn.pe.draw.take() {
+            self.pe_draw_end(d, end, symbol);
+        } else if let Some(b) = self.pn.pe.boxsel.take() {
             self.pn.pe.sel = self.pe_box_result(&b, &part, symbol, end);
         } else if let Some(start) = self.pn.pe.grab.take()
             && let by = snap(end - start, step(symbol))

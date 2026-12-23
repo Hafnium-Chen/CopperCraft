@@ -3,6 +3,7 @@
 //! index is [`PART_DOC`] plus the part's place in `Session::editing`, so nothing that reads sheets
 //! or boards by index finds them. Every change runs a `part.*` command.
 
+mod draw;
 mod pad;
 mod pick;
 mod pins;
@@ -130,6 +131,10 @@ pub(in crate::shell) struct PeState {
     boxsel: Option<BoxSel<PeSel>>,
     /// Where a drag that moves the selection was pressed.
     grab: Option<Point>,
+    /// The two-point shape being drawn by a drag.
+    draw: Option<draw::Draw>,
+    /// A right click ended a drag: the click it makes on release does nothing more.
+    cancelled: bool,
     /// The part and side (symbol or not) `sel` was made on: another tab starts with none.
     on: (String, bool),
     /// Direction new pins point out of the body (Space turns it).
@@ -222,6 +227,8 @@ impl Default for PeState {
             sel: vec![],
             boxsel: None,
             grab: None,
+            draw: None,
+            cancelled: false,
             on: Default::default(),
             pin_angle: 180.0,
             pin_type: "passive".into(),
@@ -453,7 +460,8 @@ impl Shell {
                 }
             }
             "app.cancel" => {
-                if self.pn.pe.points.is_empty() && !self.pn.pe.drop_drag() {
+                let dragging = self.pn.pe.drop_drag();
+                if self.pn.pe.points.is_empty() && !dragging {
                     self.pn.pe.tool = PeTool::Select;
                     self.pn.pe.sel.clear();
                 }
@@ -575,57 +583,8 @@ impl Shell {
                     self.pn.pe.sel = PeSel::added_pin(&part.id, &v).into_iter().collect();
                 }
             }
-            PeTool::Line | PeTool::Rect | PeTool::Silk | PeTool::Courtyard => {
-                st.points.push(at);
-                if st.points.len() == 2 {
-                    let (a, b) = (st.points[0], st.points[1]);
-                    st.points.clear();
-                    if a != b {
-                        let shape = if st.tool == PeTool::Rect { "rect" } else { "line" };
-                        let (ab, cmd) = if symbol { (json!([[mils(a.x), mils(a.y)], [mils(b.x), mils(b.y)]]), "part.shape.add") } else { (json!([[mms(a.x), mms(a.y)], [mms(b.x), mms(b.y)]]), "part.graphic.add") };
-                        let mut p = json!({"shape": shape, "a": ab[0], "b": ab[1]});
-                        if !symbol {
-                            p["layer"] = json!(if st.tool == PeTool::Courtyard { "courtyard" } else { "silk" });
-                        }
-                        let line = st.tool == PeTool::Line || !symbol;
-                        let p = if symbol { self.pe_unit(&part, p) } else { p };
-                        self.pe_run(cmd, p);
-                        // Lines chain on from where the last one ended, as Altium's do.
-                        if line {
-                            self.pn.pe.points.push(b);
-                        }
-                    }
-                }
-            }
+            tool if tool.two_points() => self.pe_two_points(&part, symbol, at),
             PeTool::Polygon | PeTool::Bezier | PeTool::Region | PeTool::Keepout => st.points.push(at),
-            PeTool::Fill => {
-                st.points.push(at);
-                if let [a, b] = st.points[..] {
-                    st.points.clear();
-                    if a.x != b.x && a.y != b.y
-                        && let Some(v) = self.pe_run("part.graphic.add", json!({"shape": "fill", "a": [mms(a.x), mms(a.y)], "b": [mms(b.x), mms(b.y)]}))
-                    {
-                        self.pn.pe.sel = v["ids"][0].as_u64().map(PeSel::Item).into_iter().collect();
-                    }
-                }
-            }
-            PeTool::RoundRect | PeTool::Ellipse => {
-                st.points.push(at);
-                if let [a, b] = st.points[..] {
-                    st.points.clear();
-                    let p = if st.tool == PeTool::Ellipse {
-                        json!({"shape": "ellipse", "centre": [mils(a.x), mils(a.y)], "radius": [mils((b.x - a.x).abs().max(MIL)), mils((b.y - a.y).abs().max(MIL))]})
-                    } else {
-                        json!({"shape": "round_rect", "a": [mils(a.x), mils(a.y)], "b": [mils(b.x), mils(b.y)]})
-                    };
-                    if a != b {
-                        let p = self.pe_unit(&part, p);
-                        if let Some(v) = self.pe_run("part.shape.add", p) {
-                            self.pn.pe.sel = v["index"].as_u64().map(|i| PeSel::Shape(i as usize)).into_iter().collect();
-                        }
-                    }
-                }
-            }
             PeTool::Arc => {
                 st.points.push(at);
                 if st.points.len() == 3 {
@@ -678,6 +637,7 @@ impl Shell {
                     self.pn.pe.sel = v["pad"].as_str().map(|n| PeSel::Pad(n.into())).into_iter().collect();
                 }
             }
+            _ => {}
         }
         true
     }
@@ -739,7 +699,7 @@ impl Shell {
                     sym_text(&p, &xf, t, Color32::from_rgb(0x00, 0x00, 0x80));
                 }
             }
-            for (index, pin) in sym.pins.iter().enumerate() {
+            for pin in &sym.pins {
                 // Hidden pins are drawn faintly so they can still be picked and edited.
                 if pin.hidden {
                     p.line_segment([xf.p(pin.at), xf.p(pin.hot())], Stroke::new(1.0, Color32::from_gray(0xB0)));
@@ -770,6 +730,9 @@ impl Shell {
         let tol = (6.0 / xf.zoom * view::NM_PER_MIL) as Coord;
         self.read_modifiers(&resp);
         self.canvas_drag(&resp, &xf, hover, tol);
+        if ui.input(|i| i.pointer.button_pressed(egui::PointerButton::Secondary)) && self.pn.pe.draw.is_some() {
+            self.pn.pe.cancelled = self.pn.pe.drop_drag();
+        }
         if let Some(h) = hover {
             self.pe_box_frame(&p, &xf, &part, symbol, h);
         }
@@ -786,9 +749,12 @@ impl Shell {
         if let Some(h) = resp.interact_pointer_pos().map(|s| xf.world(s)) {
             if resp.clicked() {
                 self.pe_click(h, true, tol);
-            } else if resp.secondary_clicked() {
+            } else if resp.secondary_clicked() && !self.pn.pe.cancelled {
                 self.pe_click(h, false, tol);
             }
+        }
+        if !ui.input(|i| i.pointer.any_down()) {
+            self.pn.pe.cancelled = false;
         }
         if let Some(h) = hover {
             self.pe_preview(&p, &xf, symbol, snap(h, step(symbol)));
@@ -1319,15 +1285,15 @@ impl Shell {
                 ui.end_row();
             }
             PeTool::Ellipse => {
-                ui.weak("Click the centre, then a corner of the box it fits.");
+                ui.weak("Click the centre, then a corner of the box it fits, or drag from one to the other.");
                 ui.end_row();
             }
             PeTool::RoundRect => {
-                ui.weak("Click two corners; the corners round by 20 mil.");
+                ui.weak("Click two corners, or drag; the corners round by 20 mil.");
                 ui.end_row();
             }
             PeTool::Fill => {
-                ui.weak("Click two corners of a solid copper rectangle.");
+                ui.weak("Click two corners of a solid copper rectangle, or drag.");
                 ui.end_row();
             }
             PeTool::Polygon | PeTool::Bezier | PeTool::Region | PeTool::Keepout => {
@@ -1342,7 +1308,7 @@ impl Shell {
                 ui.end_row();
             }
             _ => {
-                ui.weak("Click the start, then the end. Right click stops.");
+                ui.weak("Click the start, then the end, or drag from one to the other. Right click stops.");
                 ui.end_row();
             }
         });

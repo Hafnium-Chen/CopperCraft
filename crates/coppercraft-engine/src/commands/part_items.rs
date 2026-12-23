@@ -2,7 +2,7 @@
 //! editors: move them together, or delete them together, in one undo step.
 
 use super::{P, part, part_fp};
-use crate::{Command, Error, Result, Session, params};
+use crate::{Command, Error, Result, params};
 use coppercraft_model::geom::Point;
 use coppercraft_model::pcb;
 use coppercraft_parts::Part;
@@ -153,6 +153,7 @@ cmd!(PART_ITEM_REMOVE, "part.item.remove", "Delete Part Items", "Remove several 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Session;
 
     fn open() -> (Session, Part) {
         let mut s = crate::session();
