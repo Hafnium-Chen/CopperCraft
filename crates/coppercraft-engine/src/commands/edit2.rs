@@ -34,19 +34,9 @@ pub(super) struct Clip {
     pub last_copper: Option<u8>,
 }
 
-/// Every net number of a board object: the item's own, and a pad's or pour's.
-pub(super) fn each_net(i: &mut pcb::Item, f: &mut impl FnMut(&mut Option<pcb::NetId>)) {
-    f(&mut i.net);
-    match &mut i.kind {
-        pcb::Kind::Pad(p) => f(&mut p.net),
-        pcb::Kind::Pour(p) => f(&mut p.net),
-        _ => {}
-    }
-}
-
 /// Renumber the nets of a copy from board `b` into `names`.
 fn name_nets(i: &mut pcb::Item, b: &pcb::Board, names: &mut Vec<String>) {
-    each_net(i, &mut |net| {
+    i.each_net(|net| {
         *net = net.and_then(|n| b.net_name(n)).map(|name| {
             let at = names.iter().position(|x| x == name).unwrap_or_else(|| {
                 names.push(name.to_string());
@@ -61,7 +51,7 @@ fn name_nets(i: &mut pcb::Item, b: &pcb::Board, names: &mut Vec<String>) {
 /// number had no name, so that object is left on no net.
 fn bind_nets(i: &mut pcb::Item, names: &[String], b: &mut pcb::Board) -> bool {
     let mut all = true;
-    each_net(i, &mut |net| {
+    i.each_net(|net| {
         let Some(n) = *net else { return };
         let Some(name) = names.get(n.0 as usize) else {
             (*net, all) = (None, false);
@@ -942,7 +932,7 @@ fn pack_rows(boxes: &[(Sel, Rect)], x0: i64, y0: i64, w: i64, h: i64, gap: i64) 
     Ok(moves)
 }
 
-cmd!(PCB_ARRANGE_SHEET, "pcb.arrange.by_sheet", "Arrange By Sheet", "Tools > Component Placement > Arrange Within Room, one room per schematic sheet: group the board's parts by the sheet they are drawn on. Each sheet gets a room named after it, and a sheet used several times gets one for each channel, such as `Amp.2` (an existing room of that name is reused and its bounding box filled; otherwise a new room is made, sized to fit and laid in a row to the right of the board, `gap` apart, default 2mm). The parts are packed into their room, largest first. Locked parts stay put. Refuses when parts do not fit an existing room. Parts not on any sheet are left alone.", edits: true,
+cmd!(PCB_ARRANGE_SHEET, "pcb.arrange.by_sheet", "Arrange By Sheet", "Tools > Component Placement > Arrange Within Room, one room per schematic sheet: group the board's parts by the sheet they are drawn on. Each sheet gets a room named after it (or after the component class that already holds exactly its parts, as a board from Altium has), and a sheet used several times gets one for each channel, such as `Amp.2` (an existing room of that name is reused and its bounding box filled; otherwise a new room is made, sized to fit and laid in a row to the right of the board, `gap` apart, default 2mm). The parts are packed into their room, largest first, and the component class of the room's name is set to the sheet's parts, so pcb.drc checks they stay inside (refused, with the fix, when a class of that name made by hand holds other parts). Locked parts stay put (and are reported by pcb.drc when that leaves them outside their room). Refuses when parts do not fit an existing room. Parts not on any sheet are left alone.", edits: true,
     example: json!({"board": 0, "gap": "2mm"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -968,7 +958,7 @@ cmd!(PCB_ARRANGE_SHEET, "pcb.arrange.by_sheet", "Arrange By Sheet", "Tools > Com
                 }
             }
             if !free.is_empty() {
-                groups.push((format!("{}{}", sheet.name, inst.suffix), free, locked));
+                groups.push((super::classes::room_name(&s.project.boards[a.board], format!("{}{}", sheet.name, inst.suffix), &free, &locked), free, locked));
             }
         }
         drop(design);
@@ -1011,8 +1001,8 @@ cmd!(PCB_ARRANGE_SHEET, "pcb.arrange.by_sheet", "Arrange By Sheet", "Tools > Com
             plans.push((name.clone(), Rect::new(pt(next_x, top - h), pt(next_x + w, top)), true, moves));
             next_x += w + 5_000_000;
         }
-        let (mut moved, mut made) = (0, vec![]);
-        let mut placed_ids: Vec<u64> = vec![];
+        let (mut moved, mut made, mut placed_ids) = (0, vec![], Vec::<u64>::new());
+        let classes = super::classes::hold_sheets(board_mut(s, a.board)?, &groups)?;
         for (name, rect, new_room, moves) in plans {
             for (sel, d) in &moves {
                 transform(s, *sel, &|p| p + *d, 0.0)?;
@@ -1036,7 +1026,7 @@ cmd!(PCB_ARRANGE_SHEET, "pcb.arrange.by_sheet", "Arrange By Sheet", "Tools > Com
             let shown: Vec<&str> = left.iter().take(6).map(String::as_str).collect();
             message += &format!("; {} part(s) left where they were (locked, or not on any sheet): {}{}", left.len(), shown.join(", "), if left.len() > 6 { ", ..." } else { "" });
         }
-        Ok(json!({"moved": moved, "rooms_made": made, "sheets": groups.len(), "left": left, "message": message}))
+        Ok(json!({"moved": moved, "rooms_made": made, "classes_set": classes, "sheets": groups.len(), "left": left, "message": message}))
     });
 
 cmd!(PCB_ARRANGE_RECTANGLE, "pcb.arrange.within_rectangle", "Arrange Within Rectangle", "Tools > Component Placement > Arrange Within Rectangle: pack parts (`designators`, or the selection) into rows inside a rectangle (`x`, `y` is the bottom left corner, `width`, `height`), largest first, with `gap` between them (default 2mm, room for the designators). With no rectangle, the area the parts cover now is used. Locked parts stay put and are skipped. Refuses when the parts do not fit.", edits: true,

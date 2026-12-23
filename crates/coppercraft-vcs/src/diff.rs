@@ -396,6 +396,9 @@ fn board(a: &Board, b: &Board, out: &mut Vec<Change>) {
     for (name, c) in by_name(&a.classes, &b.classes, |c| c.name.clone()) {
         out.push(on(c, "class", None, format!("net class {name} {}", verb(c))));
     }
+    for (name, c) in by_name(&a.component_classes, &b.component_classes, |c| c.name.clone()) {
+        out.push(on(c, "class", None, format!("component class {name} {}", verb(c))));
+    }
     for (name, c) in by_name(&a.rules, &b.rules, |r| r.name().to_string()) {
         out.push(on(c, "rule", None, format!("rule {name} {}", verb(c))));
     }
