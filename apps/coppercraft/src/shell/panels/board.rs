@@ -726,6 +726,7 @@ impl Shell {
                     at: f.get("at").and_then(|a| serde_json::from_value::<Point>(a.clone()).ok()).unwrap_or_default(),
                 })
                 .collect(),
+            v["count"].as_u64().unwrap_or(found.len() as u64) as usize,
         ));
         // The same markers Tools > Design Rule Check leaves on the board.
         self.drc = Some((board, super::super::checks::drc_markers(&v)));
@@ -800,7 +801,7 @@ impl Shell {
             });
             ui.separator();
             ui.horizontal(|ui| {
-                heading(ui, "Violations", self.pn.drc.as_ref().filter(|(of, _)| *of == (bi, edits)).map(|(_, v)| v.len()));
+                heading(ui, "Violations", self.pn.drc.as_ref().filter(|(of, ..)| *of == (bi, edits)).map(|(_, _, n)| *n));
                 if ui.button("Run DRC").clicked() {
                     run = true;
                 }
@@ -812,13 +813,16 @@ impl Shell {
                 None => {
                     ui.weak("Run DRC to list violations");
                 }
-                Some((of, _)) if *of != (bi, edits) => {
+                Some((of, ..)) if *of != (bi, edits) => {
                     ui.label("The board has changed since this check: run DRC again");
                 }
-                Some((_, v)) if v.is_empty() => {
+                Some((_, v, _)) if v.is_empty() => {
                     ui.label("No violations");
                 }
-                Some((_, v)) => {
+                Some((_, v, n)) => {
+                    if v.len() < *n {
+                        ui.label(format!("Stopped listing early: showing {} of {n} (Board Options sets the limit)", v.len()));
+                    }
                     for f in v {
                         if ui.selectable_label(false, format!("[{}] {}", f.kind, f.message)).on_hover_text("Zoom to it").clicked() {
                             zoom = Some(GRect::new(f.at, f.at).inflate(1_000_000));

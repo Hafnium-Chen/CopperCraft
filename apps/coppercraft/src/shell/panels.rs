@@ -99,7 +99,7 @@ pub struct State {
     filter: String,
     pub show: Show,
     /// The last Run DRC here: the board and edit count it checked, and what it found.
-    drc: Option<((usize, u64), Vec<Found>)>,
+    drc: Option<((usize, u64), Vec<Found>, usize)>,
     explorer: Option<(std::path::PathBuf, Vec<files::Entry>)>,
     git: Option<files::Git>,
     /// Text of the table cell being edited, by cell key.
