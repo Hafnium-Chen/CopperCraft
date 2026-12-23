@@ -127,12 +127,13 @@ fn symbol_lines(e: &Value) -> (Vec<Line>, bool) {
         out.push(line("Undo Pin Swap", d, format!("pins {} go back to their places in the library", swapped.join(", "))));
         wiring = true;
     }
-    for (key, what) in [("graphics_changed", "symbol drawing"), ("description_changed", "description"), ("units_changed", "number of units")] {
-        if e[key] == true {
-            out.push(line("Change Symbol", d, what));
-        }
-    }
+    out.extend(flagged(e, "Change Symbol", d, &[("graphics_changed", "symbol drawing"), ("description_changed", "description"), ("units_changed", "number of units")]));
     (out, wiring)
+}
+
+/// A line for each of `kinds` whose key is true in `e`.
+fn flagged<'a>(e: &'a Value, action: &'a str, d: &'a str, kinds: &'a [(&str, &str)]) -> impl Iterator<Item = Line> + 'a {
+    kinds.iter().filter(|(key, _)| e[*key] == true).map(move |(_, what)| line(action, d, *what))
 }
 
 /// The lines for one entry of the footprint update; `d` names the board part.
@@ -147,11 +148,7 @@ fn footprint_lines(e: &Value, d: &str) -> Vec<Line> {
     for p in e["pads_changed"].as_array().into_iter().flatten() {
         out.push(line("Change Pad", format!("{d}.{}", text(&p["pad"])), list(p, "changes").collect::<Vec<_>>().join(", ")));
     }
-    for (key, what) in [("graphics_changed", "silkscreen or other drawing"), ("bodies_changed", "3D body"), ("model_added", "3D model")] {
-        if e[key] == true {
-            out.push(line("Change Footprint", d, what));
-        }
-    }
+    out.extend(flagged(e, "Change Footprint", d, &[("graphics_changed", "silkscreen or other drawing"), ("bodies_changed", "3D body"), ("model_added", "3D model")]));
     let new = e["new_footprint"].as_str();
     if out.len() > before || new.is_some() || before == 0 {
         let update = match new {

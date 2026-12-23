@@ -195,7 +195,7 @@ fn table(e: &mut Eco, ui: &mut Ui) {
                 match *entry {
                     Entry::Group { group, rows, on } => {
                         let mut all = on == rows;
-                        if group_row(ui, rect, &mut e.list, group, rows, on, &mut all, !e.done) {
+                        if group_row(ui, rect, &mut e.list, group, (rows, on), &mut all, !e.done) {
                             // A click on a mixed group ticks all of it.
                             tick = Some((e.list.rows_of(group, e.show, &e.name), on < rows));
                         }
@@ -247,8 +247,7 @@ fn cell(ui: &Ui, rect: Rect, x: f32, width: f32, text: RichText) -> f32 {
     size.x
 }
 
-#[allow(clippy::too_many_arguments, reason = "one row's own state")]
-fn group_row(ui: &mut Ui, rect: Rect, list: &mut List, group: usize, rows: usize, on: usize, all: &mut bool, live: bool) -> bool {
+fn group_row(ui: &mut Ui, rect: Rect, list: &mut List, group: usize, (rows, on): (usize, usize), all: &mut bool, live: bool) -> bool {
     let t = Tokens::get();
     ui.painter().rect_filled(rect, 0, t.panel_header);
     let g = &mut list.groups[group];
