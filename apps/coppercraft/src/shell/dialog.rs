@@ -2,7 +2,7 @@
 //! automated runs. Tests and headless runs (`recovery::automated`) must never pop a window or
 //! launch a program, so there:
 //! - a folder or save dialog answers with a fresh folder under the system temp folder,
-//! - an open dialog answers "cancelled" (there is no file to pick),
+//! - an open dialog answers the file in COPPERCRAFT_PICK, else "cancelled" (there is no file to pick),
 //! - a question answers No, the safe choice,
 //! - opening a file in another program is skipped,
 //!
@@ -84,18 +84,26 @@ impl FileDialog {
         if self.title.is_empty() { "a file" } else { &self.title }
     }
 
+    /// The file a headless run named for its open dialogs.
+    fn automated_pick(&self) -> Option<PathBuf> {
+        let file = std::env::var_os("COPPERCRAFT_PICK").map(PathBuf::from);
+        note(match &file {
+            Some(f) => format!("open: {} -> {}", self.what(), f.display()),
+            None => format!("open dialog cancelled: {}", self.what()),
+        });
+        file
+    }
+
     pub fn pick_file(self) -> Option<PathBuf> {
         if automated() {
-            note(format!("open dialog cancelled: {}", self.what()));
-            return None;
+            return self.automated_pick();
         }
         self.inner.pick_file()
     }
 
     pub fn pick_files(self) -> Option<Vec<PathBuf>> {
         if automated() {
-            note(format!("open dialog cancelled: {}", self.what()));
-            return None;
+            return self.automated_pick().map(|p| vec![p]);
         }
         self.inner.pick_files()
     }

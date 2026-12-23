@@ -135,11 +135,11 @@ pub struct State {
     lib_out: Option<Result<String, String>>,
     lib_open: bool,
     /// The Manufacturer Part Search panel: query, last answer, picked row and last action result.
-    sup_query: String,
+    pub(super) sup_query: String,
     sup_result: Option<Result<serde_json::Value, String>>,
     sup_pick: Option<usize>,
     /// The running background search (its answer arrives here) and the query it was started for.
-    sup_job: Option<std::sync::mpsc::Receiver<Result<(), String>>>,
+    pub(super) sup_job: Option<std::sync::mpsc::Receiver<Result<(), String>>>,
     sup_asked: String,
     sup_out: Option<Result<String, String>>,
     /// Tools > Footprint Manager, while it is open.
@@ -182,6 +182,9 @@ pub struct State {
     class_kind: usize,
     /// Component Links: the board it shows while open, and the schematic part picked for each unlinked part.
     pub(in crate::shell) links_board: Option<usize>,
+    /// Component Management, while it is open.
+    pub(in crate::shell) part_prompt: Option<super::schlib_tools::Prompt>,
+    pub components: Option<super::component_mgmt::ComponentTable>,
     pub(in crate::shell) links_pick: std::collections::HashMap<String, String>,
     /// The boards (by id) whose Layer Stack Manager tab is open.
     pub(in crate::shell) stacks: Vec<u64>,

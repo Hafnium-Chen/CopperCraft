@@ -11,6 +11,12 @@ use egui::{Align2, Color32, FontId, Pos2, Shape, Stroke, vec2};
 pub static SHOW_NO_ERC: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 /// Parameter sets (differential pair and rule directives), blankets and compile masks.
 pub static SHOW_DIRECTIVES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+/// View > Compile Mask and Show Differential Pair Identifiers, with the directives shown.
+pub static SHOW_COMPILE_MASKS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+pub static SHOW_DIFF_PAIRS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+/// View > Show Parameters: the parameters written beside parts and directives. Designators and
+/// comments stay.
+pub static SHOW_PARAMETERS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 pub static SHOW_PIN_NUMBERS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 pub static SHOW_PIN_NAMES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 /// Whether View Configuration shows items of this kind. A hidden item is not drawn and cannot be
@@ -19,7 +25,9 @@ pub fn sch_shown(kind: &sch::Kind) -> bool {
     use std::sync::atomic::Ordering::Relaxed;
     match kind {
         sch::Kind::NoErc { .. } => SHOW_NO_ERC.load(Relaxed),
-        sch::Kind::ParameterSet(_) | sch::Kind::Blanket(_) | sch::Kind::CompileMask { .. } => SHOW_DIRECTIVES.load(Relaxed),
+        sch::Kind::ParameterSet(p) if p.is_diff_pair() => SHOW_DIRECTIVES.load(Relaxed) && SHOW_DIFF_PAIRS.load(Relaxed),
+        sch::Kind::CompileMask { .. } => SHOW_DIRECTIVES.load(Relaxed) && SHOW_COMPILE_MASKS.load(Relaxed),
+        sch::Kind::ParameterSet(_) | sch::Kind::Blanket(_) => SHOW_DIRECTIVES.load(Relaxed),
         _ => true,
     }
 }
@@ -826,7 +834,7 @@ fn parameter_set(p: &egui::Painter, xf: &Xf, ps: &sch::ParameterSet, font: &sch:
     p.line_segment(l.stem.map(|q| xf.p(q)), s);
     p.circle_stroke(xf.p(l.circle.0), xf.len(l.circle.1), s);
     text_in(p, xf, &font.face, l.circle.0, "i", h, Align2::CENTER_CENTER, 0.0, rgb(DIRECTIVE));
-    let shown = ps.params.iter().filter(|q| !ps.hidden.contains(&q.name)).map(|q| format!("{}={}", q.name, q.value));
+    let shown = ps.params.iter().filter(|q| SHOW_PARAMETERS.load(std::sync::atomic::Ordering::Relaxed) && !ps.hidden.contains(&q.name)).map(|q| format!("{}={}", q.name, q.value));
     let mut at = l.label;
     for line in std::iter::once(ps.name.clone()).filter(|n| !n.is_empty()).chain(shown) {
         text_in(p, xf, &font.face, at, &line, h, align(l.anchor), 0.0, rgb(DIRECTIVE));
@@ -988,7 +996,8 @@ fn component(p: &egui::Painter, xf: &Xf, c: &sch::Component, labels: (sch::Label
         text_in(p, xf, &part_text::get(c, COMMENT_TEXT).font, v.at, &v.text, v.size, align(v.anchor), v.angle, rgb(PARAMETER));
     }
     // Visible parameters, each its own text as in Altium.
-    for (_, l) in coppercraft_model::params::component_params(c) {
+    let params = if SHOW_PARAMETERS.load(std::sync::atomic::Ordering::Relaxed) { coppercraft_model::params::component_params(c) } else { vec![] };
+    for (_, l) in params {
         text(p, xf, l.at, &l.text, l.size, align(l.anchor), l.angle, rgb(PARAMETER));
     }
     if SHOW_HIDDEN_FIELDS.load(std::sync::atomic::Ordering::Relaxed) {
@@ -2707,6 +2716,12 @@ mod tests {
         let shown = vec![coppercraft_model::params::ParamText { name: "Mfr".into(), at: pt(0, 0), size: 1_270_000, angle: 0.0, justify: Default::default(), show_name: false }];
         let c = part(Some(shown));
         assert_eq!(texts(&c, true), texts(&c, false) + 1, "only Tol is added");
+        // View > Show Parameters off: Mfr goes, the designator and comment stay.
+        let shown = texts(&c, false);
+        SHOW_PARAMETERS.store(false, std::sync::atomic::Ordering::Relaxed);
+        let hidden = texts(&c, false);
+        SHOW_PARAMETERS.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(hidden, shown - 1);
     }
 
     #[test]
