@@ -1476,8 +1476,8 @@ fn removed_via_pads_are_written_into_the_via_records() {
     let mut doc = PcbDoc::from_compound(Compound::default());
     doc.board_records_mut().push(PropRecord::from_pairs(&[("LAYER1NEXT", "2"), ("LAYER2NEXT", "3"), ("LAYER3NEXT", "32"), ("LAYER32NEXT", "0")]));
     // The first via came with its layer 2 pad removed, the others with all pads and no flag
-    // header. The last holds something else where the flags go.
-    for k in 0..4 {
+    // header. The fourth holds something else where the flags go. The last is a short record.
+    for k in 0..5 {
         let mut v = build::via();
         v.set_x(10_000_000 * (k + 1));
         v.set_diameter(500_000);
@@ -1490,13 +1490,16 @@ fn removed_via_pads_are_written_into_the_via_records() {
         if k == 3 {
             v.patch(203, &[9]);
         }
+        if k < 4 {
+            v.patch(299, &[0; 9]);
+        }
         doc.vias_mut().push(v);
     }
     doc.to_compound().write(&src).unwrap();
     let original = std::fs::read(&src).unwrap();
     let p = coppercraft_altium_import::import(&src).unwrap().project;
     let (l1, l2) = (Layer::Copper(1), Layer::Copper(2));
-    assert_eq!(removed(&p.boards[0]), [vec![l1], vec![], vec![], vec![]]);
+    assert_eq!(removed(&p.boards[0]), [vec![l1], vec![], vec![], vec![], vec![]]);
     let render = |q: &coppercraft_model::Project| {
         let (files, report) = coppercraft_altium_import::writeback::render(q, &src).unwrap();
         (files.into_iter().find(|f| f.0.ends_with(".PcbDoc")).unwrap().1, report)
@@ -1522,12 +1525,17 @@ fn removed_via_pads_are_written_into_the_via_records() {
     std::fs::write(&out, &bytes).unwrap();
     let (was, now) = (PcbDoc::read(&src).unwrap(), PcbDoc::read(&out).unwrap());
     let flags: Vec<Vec<u8>> = now.vias().iter().map(|v| v.unused_layer_ids()).collect();
-    assert_eq!(flags, [vec![], vec![2, 3], vec![], vec![], vec![3]]);
-    assert!(was.vias()[2..] == now.vias()[2..4], "untouched via records changed");
+    assert_eq!(flags, [vec![], vec![2, 3], vec![], vec![], vec![], vec![3]]);
+    assert!(was.vias()[2..] == now.vias()[2..5], "untouched via records changed");
     let back = coppercraft_altium_import::import(&out).unwrap().project;
     assert_eq!(removed(&back.boards[0]), removed(&q.boards[0]));
 
-    // A record that cannot hold flags keeps its bytes and is named, and so is a through-hole pad.
+    // A record that cannot hold flags (something else there, or the short form) keeps its bytes
+    // and is named, and so is a through-hole pad.
+    let mut q = p.clone();
+    q.boards[0].stripped.push(Stripped { id: ids[4], pad: None, layers: vec![l1] });
+    let (bytes, report) = render(&q);
+    assert!(bytes == original && pads(&report.warnings).len() == 1, "{report:?}");
     let mut q = p.clone();
     q.boards[0].stripped.push(Stripped { id: ids[3], pad: None, layers: vec![l1] });
     let (bytes, report) = render(&q);
@@ -1543,16 +1551,17 @@ fn removed_via_pads_are_written_into_the_via_records() {
     let w = pads(&render(&q).1.warnings);
     assert!(w.len() == 1 && w[0].contains("2 vias or through-hole pads"), "{w:?}");
 
-    // New files, written from scratch.
+    // New files, written from scratch, have short records: both vias are named, none flagged.
     let mut q = p.clone();
     q.boards[0].stripped.push(Stripped { id: ids[1], pad: None, layers: vec![l2] });
     let fresh = dir.join("new");
     let report = coppercraft_altium_import::writeback::export_new(&q, &fresh).unwrap();
-    assert!(pads(&report.warnings).is_empty(), "{report:?}");
+    let w = pads(&report.warnings);
+    assert!(w.len() == 1 && w[0].contains("2 vias or through-hole pads"), "{w:?}");
     let pcb = report.files.iter().map(PathBuf::from).find(|f| f.extension().is_some_and(|e| e.eq_ignore_ascii_case("PcbDoc"))).unwrap();
     let pcb = if pcb.is_absolute() { pcb } else { fresh.join(pcb) };
     let back = coppercraft_altium_import::import(&pcb).unwrap().project;
-    assert_eq!(removed(&back.boards[0]), [vec![l1], vec![l2], vec![], vec![]]);
+    assert_eq!(removed(&back.boards[0]), vec![Vec::<Layer>::new(); 5]);
 }
 
 /// A new via's record is copied from one already there, which must not bring its removed pads.

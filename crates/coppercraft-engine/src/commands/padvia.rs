@@ -594,11 +594,10 @@ mod tests {
         let mut t = s.project.clone();
         t.boards[0].stripped[0].layers.truncate(1);
         assert!(super::kicad_pads_warning(&t).is_some());
-        // Altium takes the vias' flags; only through-hole pads are left to warn about.
-        let pads = s.project.boards[0].stripped.iter().filter(|x| x.pad.is_some() && !x.layers.is_empty()).count();
+        // A new Altium file's via records are the short form, so vias and pads are all named.
+        let n = s.project.boards[0].stripped_count();
         let r = s.run("export.altium", json!({"dir": dir.join("altium")})).unwrap();
-        let w = r["warnings"].to_string();
-        assert!(if pads == 0 { !w.contains("inner pads") } else { w.contains(&format!("{pads} vias or through-hole pads")) }, "{pads}: {r}");
+        assert!(r["warnings"].to_string().contains(&format!("{n} vias or through-hole pads")), "{n}: {r}");
         // Layer 2 of 4 becomes the bottom of 2: no pad there may stay removed.
         s.run("pcb.stackup", json!({"board": 0, "layers": 2})).unwrap();
         assert!(s.project.boards[0].stripped.is_empty());
