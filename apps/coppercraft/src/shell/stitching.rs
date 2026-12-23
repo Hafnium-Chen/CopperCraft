@@ -163,7 +163,7 @@ impl Shell {
                 *net = n;
             }
         };
-        super::dialog::window(ctx, title, super::dialog::Size::Medium).id(egui::Id::unique("stitching")).open(&mut open).fade_in(false).show(ctx, |ui| {
+        super::dialog::window(ctx, title, super::dialog::Size::Medium).id(egui::Id::unique("stitching")).open(&mut open).show(ctx, |ui| {
             match win {
                 Win::Teardrops => {
                     ui.horizontal(|ui| {

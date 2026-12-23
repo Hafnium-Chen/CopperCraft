@@ -212,17 +212,59 @@ impl Size {
 /// A dialog window of a standard size class. Every dialog is built with this (a test checks), so
 /// size, centring and resizing are the same everywhere. Dialogs sit on the Foreground layer, so the
 /// canvas's floating Active Bar (also Foreground, but older) never paints over one.
-pub fn window<'a>(ctx: &egui::Context, title: impl Into<egui::WidgetText>, size: Size) -> egui::Window<'a> {
+pub fn window<'a>(ctx: &egui::Context, title: impl Into<String>, size: Size) -> Window<'a> {
+    let title = title.into();
     let s = size.of(ctx);
-    egui::Window::new(title)
+    let id = egui::Id::unique(title.as_str());
+    let window = egui::Window::new(title)
         .order(egui::Order::Foreground)
         .fade_in(false)
         .collapsible(false)
         .resizable(true)
         .default_size(s)
         .min_size(s * 0.5)
-        .pivot(egui::Align2::CENTER_CENTER)
-        .default_pos(ctx.content_rect().center())
+        .pivot(egui::Align2::CENTER_CENTER);
+    Window { id, window }
+}
+
+/// The builder [`window`] gives: egui's window, placed by [`centred`].
+#[must_use = "nothing is drawn until show"]
+pub struct Window<'a> {
+    id: egui::Id,
+    window: egui::Window<'a>,
+}
+
+impl<'a> Window<'a> {
+    pub fn id(mut self, id: egui::Id) -> Self {
+        self.id = id;
+        self
+    }
+
+    /// Give it a close button, which clears `open`.
+    pub fn open(self, open: &'a mut bool) -> Self {
+        self.with(|w| w.open(open))
+    }
+
+    /// Set anything else on egui's window.
+    pub fn with(mut self, set: impl FnOnce(egui::Window<'a>) -> egui::Window<'a>) -> Self {
+        self.window = set(self.window);
+        self
+    }
+
+    pub fn show<R>(self, ctx: &egui::Context, content: impl FnOnce(&mut egui::Ui) -> R) -> Option<egui::InnerResponse<Option<R>>> {
+        centred(ctx, self.id, self.window.id(self.id)).show(ctx, content)
+    }
+}
+
+/// Put a dialog that is opening in the middle of the main window; it grows about its middle after
+/// that. egui by itself opens it where it last was, also in an earlier session or on a larger
+/// screen, so a dialog once left in a corner kept opening there.
+fn centred<'a>(ctx: &egui::Context, id: egui::Id, window: egui::Window<'a>) -> egui::Window<'a> {
+    if ctx.memory(|m| m.areas().visible_last_frame(&egui::LayerId::new(egui::Order::Foreground, id))) {
+        return window;
+    }
+    // A window that only its title bar moves would ignore the position it is given here.
+    window.drag_area(egui::WindowDrag::Anywhere).current_pos(ctx.content_rect().center())
 }
 
 /// A modal (backdrop and centred frame). Like [`window`] it appears at full opacity from its
@@ -284,15 +326,14 @@ impl Popup<'_> {
             .fade_in(false)
             .title_bar(false)
             .frame(frame())
-            .pivot(egui::Align2::CENTER_CENTER)
-            .default_pos(ctx.content_rect().center());
+            .pivot(egui::Align2::CENTER_CENTER);
         window = match self.size {
             Size::Small => window.resizable(false),
             _ => window.resizable(true).default_size(s).min_size(s * 0.5).max_size(ctx.content_rect().size()),
         };
         // Read before the body: a drop-down it holds takes Esc for itself.
         let keys = Keys::read(ctx);
-        let Some(r) = window.show(ctx, |ui| self.contents(ui, s, content)) else { return UNSHOWN };
+        let Some(r) = centred(ctx, id, window).show(ctx, |ui| self.contents(ui, s, content)) else { return UNSHOWN };
         let mut shown = Shown { close: r.inner.unwrap_or(false), enter: false, rect: r.response.rect };
         if ctx.memory(|m| m.allows_interaction(r.response.layer_id)) {
             keys.apply(ctx, &mut shown);
@@ -583,6 +624,58 @@ mod size_tests {
         let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0))), ..Default::default() }, |_| {});
         out.textures_delta.clear();
         assert_eq!(Size::Large.of(&ctx), egui::vec2(720.0, 540.0));
+    }
+
+    /// A dialog opens in the middle each time: not where an earlier session left it, and still in
+    /// the middle when its content makes it grow. Once pressed it stays where the user puts it.
+    #[test]
+    fn dialogs_open_centred_whatever_egui_remembers() {
+        use egui::{Event, Pos2, Rect, pos2, vec2};
+        const SCREEN: Rect = Rect::from_min_max(Pos2::ZERO, pos2(1600.0, 1000.0));
+        let id = egui::Id::unique("centre_test");
+        let frame = |ctx: &egui::Context, body: egui::Vec2, events: Vec<Event>| {
+            let mut rect = Rect::NOTHING;
+            let input = egui::RawInput { screen_rect: Some(SCREEN), events, ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| {
+                let r = super::window(ui.ctx(), "Rules", super::Size::Large).id(id).show(ui.ctx(), |ui| ui.set_min_size(body));
+                rect = r.unwrap().response.rect;
+            });
+            out.textures_delta.clear();
+            rect
+        };
+        let middle = |r: Rect| (r.center() - SCREEN.center()).length() < 2.0;
+        let small = vec2(300.0, 200.0);
+        let ctx = egui::Context::default();
+        // What a restart restores: a place, and no size.
+        let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(SCREEN), ..Default::default() }, |ui| {
+            let old = egui::Window::new("old").id(id).order(egui::Order::Foreground).current_pos(pos2(20.0, 20.0));
+            old.show(ui.ctx(), |ui| ui.label("x"));
+        });
+        out.textures_delta.clear();
+        let mut out = ctx.run_ui(egui::RawInput::default(), |_| {});
+        out.textures_delta.clear();
+        for _ in 0..3 {
+            let r = frame(&ctx, small, vec![]);
+            assert!(middle(r), "opened at {r:?}");
+        }
+        let grown = vec2(1200.0, 800.0);
+        let r = (0..3).map(|_| frame(&ctx, grown, vec![])).last().unwrap();
+        assert!(middle(r) && r.width() >= 1200.0, "grew to {r:?}");
+
+        let button = |pos, pressed| Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+        let title = r.center_top() + vec2(0.0, 12.0);
+        frame(&ctx, grown, vec![Event::PointerMoved(title)]);
+        frame(&ctx, grown, vec![button(title, true)]);
+        let to = title + vec2(-150.0, 60.0);
+        frame(&ctx, grown, vec![Event::PointerMoved(to)]);
+        frame(&ctx, grown, vec![button(to, false)]);
+        let moved = frame(&ctx, grown, vec![]);
+        assert!((moved.min - r.min - vec2(-150.0, 60.0)).length() < 2.0, "dragged from {r:?} to {moved:?}");
+        // Closed and opened again: the middle.
+        let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(SCREEN), ..Default::default() }, |_| {});
+        out.textures_delta.clear();
+        let r = (0..3).map(|_| frame(&ctx, grown, vec![])).last().unwrap();
+        assert!(middle(r), "opened again at {r:?}");
     }
 
     fn frame_with(ctx: &egui::Context, events: Vec<egui::Event>, popup: &super::Popup, modal: bool) -> (super::Shown, Vec<super::Part>) {

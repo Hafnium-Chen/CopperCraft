@@ -103,7 +103,7 @@ impl Shell {
         // A part being made may be unfinished; a placed component must match to stay wired.
         let fits = c.sel.as_deref().and_then(|id| self.session.library.get(id)).is_some_and(|p| matches!(c.target, Target::Part(_)) || mismatch_text_of(&pins, &p.footprint).is_none());
         let words: Vec<String> = c.search.split_whitespace().map(str::to_lowercase).collect();
-        super::dialog::window(ctx, title, super::dialog::Size::Large).id(egui::Id::unique("fp_choose")).open(&mut open).fade_in(false).show(ctx, |ui| {
+        super::dialog::window(ctx, title, super::dialog::Size::Large).id(egui::Id::unique("fp_choose")).open(&mut open).show(ctx, |ui| {
             ui.horizontal(|ui| {
                 ui.label("Search");
                 ui.add(egui::TextEdit::singleline(&mut c.search).hint_text("name or package, such as 0805 or SOT-23").desired_width(280.0));
