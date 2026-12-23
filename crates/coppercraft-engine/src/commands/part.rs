@@ -34,6 +34,19 @@ pub(super) fn edit<'a>(s: &'a mut Session, id: &str) -> Result<&'a mut Part> {
     Ok(p)
 }
 
+/// The open part, to draw its footprint. A part with none yet starts its own here, named after the
+/// part, with a number added when another footprint has that name: sharing it would change that one.
+pub(super) fn draw<'a>(s: &'a mut Session, id: &str) -> Result<&'a mut Part> {
+    let p = open_part(s, id)?;
+    if p.footprint.name.trim().is_empty() {
+        let id = p.id.clone();
+        let taken = |n: &str| s.library.parts.iter().chain(s.editing.iter().filter(|q| q.id != id)).any(|q| q.footprint.name.eq_ignore_ascii_case(n));
+        let name = std::iter::once(id.clone()).chain((2..).map(|k| format!("{id}-{k}"))).find(|n| !taken(n)).expect("a free name");
+        open_part(s, &id)?.footprint.name = name;
+    }
+    edit(s, id)
+}
+
 /// Every pin of every unit (the one symbol of an ordinary part).
 
 /// Run `f` on unit `unit` (from 1; 1 for an ordinary part) of an open part's symbol. `symbol` is
@@ -281,7 +294,7 @@ pub(super) fn summary(p: &Part) -> Value {
     json!({"part": p.id, "pins": p.pins().count(), "units": p.unit_count(), "shapes": p.symbol.shapes.len(), "pads": pads(&p.footprint).count(), "footprint": p.footprint.name, "verified": p.trust().label()})
 }
 
-cmd!(PART_NEW, "part.new", "New Component", "Start a new, empty part in the symbol and footprint editor. Add pins (part.pin.add), body graphics (part.shape.add), pads (part.pad.add, part.pad.array) and silk, then part.save.", edits: true,
+cmd!(PART_NEW, "part.new", "New Component", "Start a new, empty part in the symbol and footprint editor. It has no footprint. Add pins (part.pin.add) and body graphics (part.shape.add), then choose a footprint from the library (part.footprint.use), generate one from the datasheet (part.footprint.generate) or draw one (part.pad.add, part.pad.array), then part.save. It can be saved and placed without one; Update PCB leaves it off the board until it has one.", edits: true,
     example: json!({"id": "MY-SENSOR", "prefix": "U", "description": "Humidity sensor"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -299,7 +312,6 @@ cmd!(PART_NEW, "part.new", "New Component", "Start a new, empty part in the symb
             mpn: a.mpn,
             prefix: a.prefix.unwrap_or_else(|| "U".into()),
             description: a.description,
-            footprint: pcb::Footprint { name: id.clone(), ..Default::default() },
             ..Default::default()
         };
         let out = summary(&part);
@@ -394,6 +406,15 @@ cmd!(PART_SET, "part.set", "Component Properties", "Change an open part's fields
             && (s.library.get(id).is_some() || s.editing.iter().any(|p| p.id.eq_ignore_ascii_case(id)))
         {
             return Err(Error::Refused(format!("a part `{id}` already exists; choose another id")));
+        }
+        if let Some(name) = &a.footprint {
+            let p = open_part(s, &a.part)?;
+            if p.symbol_only() {
+                return Err(Error::Refused(format!("`{}` has no footprint to rename: choose one with part.footprint.use {{\"part\": \"{}\", \"from\": a footprint or part from library.search}}, generate one with part.footprint.generate, or draw one with part.pad.add", p.id, p.id)));
+            }
+            if name.trim().is_empty() {
+                return Err(Error::Refused(format!("give `{}`'s footprint a name; it is {} now", p.id, p.footprint.name)));
+            }
         }
         let p = edit(s, &a.part)?;
         for (f, v) in [(&mut p.prefix, a.prefix), (&mut p.mpn, a.mpn), (&mut p.manufacturer, a.manufacturer), (&mut p.description, a.description), (&mut p.datasheet, a.datasheet), (&mut p.footprint.name, a.footprint)] {
@@ -556,7 +577,9 @@ cmd!(PART_SAVE, "part.save", "Save Component", "Save an open part into a .cclib 
         if !elsewhere.is_empty() {
             out["duplicate_mpn"] = json!(format!("MPN {} is also the MPN of {} in the library; search for it (library.search) before placing, so one component is not two parts", part.mpn, elsewhere.join(", ")));
         }
-        if let Some(w) = mismatch {
+        if part.symbol_only() {
+            out["warning"] = json!(format!("{} has no footprint, so Update PCB leaves it off the board; choose one with part.footprint.use {{\"part\": \"{}\", \"from\": a footprint or part from library.search}}, generate one with part.footprint.generate, or draw one with part.pad.add, then save again", part.id, part.id));
+        } else if let Some(w) = mismatch {
             out["warning"] = json!(w);
         } else if !missing.is_empty() {
             out["warning"] = json!(format!("pins with no pad: {} (add pads, or the board will have nothing to route them to)", missing.join(", ")));
@@ -871,7 +894,7 @@ cmd!(PART_PAD_ADD, "part.pad.add", "Place Pad", "Add a pad to an open part's foo
         #[derive(Deserialize)]
         struct A { part: String, at: P, size: P, name: Option<String>, shape: Option<String>, hole: Option<Len>, #[serde(default)] angle: f64, #[serde(flatten)] stack: Stack }
         let a: A = params("part.pad.add", v)?;
-        let p = edit(s, &a.part)?;
+        let p = draw(s, &a.part)?;
         let name = a.name.unwrap_or_else(|| next_number(pads(&p.footprint).map(|p| p.name.as_str())));
         let mut pad = make_pad(name.clone(), a.at.pt(), a.size.pt(), a.shape.as_deref(), a.hole.map(|h| h.0), a.angle)?;
         a.stack.apply(&mut pad, a.shape.as_deref())?;
@@ -895,7 +918,7 @@ cmd!(PART_PAD_ARRAY, "part.pad.array", "Place Pad Array", "Add a row (or grid) o
         if a.rows > 1 && a.row_pitch.is_none() {
             return Err(Error::Refused("several `rows` need a `row_pitch` [dx, dy] between them".into()));
         }
-        let p = edit(s, &a.part)?;
+        let p = draw(s, &a.part)?;
         let first = a.start.unwrap_or_else(|| next_number(pads(&p.footprint).map(|p| p.name.as_str())).parse().unwrap_or(1));
         let (step, row) = (a.pitch.pt(), a.row_pitch.map_or(pt(0, 0), P::pt));
         let mut id = next_item_id(&p.footprint);
@@ -1051,7 +1074,7 @@ cmd!(PART_GRAPHIC_ADD, "part.graphic.add", "Place Footprint Graphic", "Draw on a
             }
             k => return Err(Error::Refused(format!("`{k}` is not a footprint graphic (use line, rect, arc, text, fill, region or keepout)"))),
         };
-        let p = edit(s, &a.part)?;
+        let p = draw(s, &a.part)?;
         let mut ids = vec![];
         for kind in kinds {
             let id = next_item_id(&p.footprint);
