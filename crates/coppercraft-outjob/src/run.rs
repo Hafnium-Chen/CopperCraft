@@ -113,7 +113,7 @@ fn file_name(template: &str, default: &str, ctx: &Ctx) -> String {
 }
 
 fn gerber_files(board: &coppercraft_model::pcb::Board, s: &crate::GerberSettings, ext: &[&str], filter_layers: bool) -> Vec<(String, Vec<u8>)> {
-    let opts = Options { stem: s.stem.clone(), mask_expansion: mm(s.mask_expansion_mm), paste_expansion: mm(s.paste_expansion_mm), profile_width: mm(s.profile_width_mm), mechanical: s.mechanical.clone() };
+    let opts = Options { stem: s.stem.clone(), mask_expansion: mm(s.mask_expansion_mm), paste_expansion: mm(s.paste_expansion_mm), profile_width: mm(s.profile_width_mm), mechanical: s.mechanical.clone(), absolute: s.absolute };
     coppercraft_gerber::render(board, &opts)
         .into_iter()
         .filter(|(name, _)| ext.iter().any(|e| name.ends_with(e)))
