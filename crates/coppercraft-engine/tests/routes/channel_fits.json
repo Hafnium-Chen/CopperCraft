@@ -1,5 +1,5 @@
 {
- "about": "ten tracks spread across a channel with room for exactly eleven: all must close up",
+ "about": "ten tracks spread across a channel with room for eleven and no more: all must close up",
  "start": [
   "10mm",
   "9mm"
@@ -12,7 +12,7 @@
   {
    "to": [
     "12mm",
-    "13.1mm"
+    "13.05mm"
    ],
    "steps": 8
   },
@@ -20,7 +20,7 @@
   {
    "to": [
     "47mm",
-    "13.1mm"
+    "13.05mm"
    ],
    "steps": 24
   }
@@ -29,45 +29,45 @@
   {"command": "project.new", "params": {"name": "Routing scene"}},
   {"command": "pcb.board.add", "params": {"name": "Main"}},
   {"command": "pcb.outline.rect", "params": {"a": [0, 0], "b": ["60mm", "30mm"], "board": 0}},
-  {"command": "pcb.place.pad", "params": {"at": ["15.0mm", "17.9mm"], "name": "T0", "net": "T0", "shape": "rect", "size": ["1.2mm", "1.2mm"], "layer": "top", "board": 0}},
+  {"command": "pcb.place.pad", "params": {"at": ["15.0mm", "18.0mm"], "name": "T0", "net": "T0", "shape": "rect", "size": ["1.2mm", "1.2mm"], "layer": "top", "board": 0}},
   {"command": "pcb.place.pad", "params": {"at": ["15.0mm", "12.1mm"], "name": "L0", "net": "L0", "shape": "rect", "size": ["1.2mm", "1.2mm"], "layer": "top", "board": 0}},
-  {"command": "pcb.place.pad", "params": {"at": ["16.5mm", "17.9mm"], "name": "T1", "net": "T1", "shape": "rect", "size": ["1.2mm", "1.2mm"], "layer": "top", "board": 0}},
+  {"command": "pcb.place.pad", "params": {"at": ["16.5mm", "18.0mm"], "name": "T1", "net": "T1", "shape": "rect", "size": ["1.2mm", "1.2mm"], "layer": "top", "board": 0}},
   {"command": "pcb.place.pad", "params": {"at": ["16.5mm", "12.1mm"], "name": "L1", "net": "L1", "shape": "rect", "size": ["1.2mm", "1.2mm"], "layer": "top", "board": 0}},
-  {"command": "pcb.place.pad", "params": {"at": ["18.0mm", "17.9mm"], "name": "T2", "net": "T2", "shape": "rect", "size": ["1.2mm", "1.2mm"], "layer": "top", "board": 0}},
+  {"command": "pcb.place.pad", "params": {"at": ["18.0mm", "18.0mm"], "name": "T2", "net": "T2", "shape": "rect", "size": ["1.2mm", "1.2mm"], "layer": "top", "board": 0}},
   {"command": "pcb.place.pad", "params": {"at": ["18.0mm", "12.1mm"], "name": "L2", "net": "L2", "shape": "rect", "size": ["1.2mm", "1.2mm"], "layer": "top", "board": 0}},
-  {"command": "pcb.place.pad", "params": {"at": ["19.5mm", "17.9mm"], "name": "T3", "net": "T3", "shape": "rect", "size": ["1.2mm", "1.2mm"], "layer": "top", "board": 0}},
+  {"command": "pcb.place.pad", "params": {"at": ["19.5mm", "18.0mm"], "name": "T3", "net": "T3", "shape": "rect", "size": ["1.2mm", "1.2mm"], "layer": "top", "board": 0}},
   {"command": "pcb.place.pad", "params": {"at": ["19.5mm", "12.1mm"], "name": "L3", "net": "L3", "shape": "rect", "size": ["1.2mm", "1.2mm"], "layer": "top", "board": 0}},
-  {"command": "pcb.place.pad", "params": {"at": ["21.0mm", "17.9mm"], "name": "T4", "net": "T4", "shape": "rect", "size": ["1.2mm", "1.2mm"], "layer": "top", "board": 0}},
+  {"command": "pcb.place.pad", "params": {"at": ["21.0mm", "18.0mm"], "name": "T4", "net": "T4", "shape": "rect", "size": ["1.2mm", "1.2mm"], "layer": "top", "board": 0}},
   {"command": "pcb.place.pad", "params": {"at": ["21.0mm", "12.1mm"], "name": "L4", "net": "L4", "shape": "rect", "size": ["1.2mm", "1.2mm"], "layer": "top", "board": 0}},
-  {"command": "pcb.place.pad", "params": {"at": ["22.5mm", "17.9mm"], "name": "T5", "net": "T5", "shape": "rect", "size": ["1.2mm", "1.2mm"], "layer": "top", "board": 0}},
+  {"command": "pcb.place.pad", "params": {"at": ["22.5mm", "18.0mm"], "name": "T5", "net": "T5", "shape": "rect", "size": ["1.2mm", "1.2mm"], "layer": "top", "board": 0}},
   {"command": "pcb.place.pad", "params": {"at": ["22.5mm", "12.1mm"], "name": "L5", "net": "L5", "shape": "rect", "size": ["1.2mm", "1.2mm"], "layer": "top", "board": 0}},
-  {"command": "pcb.place.pad", "params": {"at": ["24.0mm", "17.9mm"], "name": "T6", "net": "T6", "shape": "rect", "size": ["1.2mm", "1.2mm"], "layer": "top", "board": 0}},
+  {"command": "pcb.place.pad", "params": {"at": ["24.0mm", "18.0mm"], "name": "T6", "net": "T6", "shape": "rect", "size": ["1.2mm", "1.2mm"], "layer": "top", "board": 0}},
   {"command": "pcb.place.pad", "params": {"at": ["24.0mm", "12.1mm"], "name": "L6", "net": "L6", "shape": "rect", "size": ["1.2mm", "1.2mm"], "layer": "top", "board": 0}},
-  {"command": "pcb.place.pad", "params": {"at": ["25.5mm", "17.9mm"], "name": "T7", "net": "T7", "shape": "rect", "size": ["1.2mm", "1.2mm"], "layer": "top", "board": 0}},
+  {"command": "pcb.place.pad", "params": {"at": ["25.5mm", "18.0mm"], "name": "T7", "net": "T7", "shape": "rect", "size": ["1.2mm", "1.2mm"], "layer": "top", "board": 0}},
   {"command": "pcb.place.pad", "params": {"at": ["25.5mm", "12.1mm"], "name": "L7", "net": "L7", "shape": "rect", "size": ["1.2mm", "1.2mm"], "layer": "top", "board": 0}},
-  {"command": "pcb.place.pad", "params": {"at": ["27.0mm", "17.9mm"], "name": "T8", "net": "T8", "shape": "rect", "size": ["1.2mm", "1.2mm"], "layer": "top", "board": 0}},
+  {"command": "pcb.place.pad", "params": {"at": ["27.0mm", "18.0mm"], "name": "T8", "net": "T8", "shape": "rect", "size": ["1.2mm", "1.2mm"], "layer": "top", "board": 0}},
   {"command": "pcb.place.pad", "params": {"at": ["27.0mm", "12.1mm"], "name": "L8", "net": "L8", "shape": "rect", "size": ["1.2mm", "1.2mm"], "layer": "top", "board": 0}},
-  {"command": "pcb.place.pad", "params": {"at": ["28.5mm", "17.9mm"], "name": "T9", "net": "T9", "shape": "rect", "size": ["1.2mm", "1.2mm"], "layer": "top", "board": 0}},
+  {"command": "pcb.place.pad", "params": {"at": ["28.5mm", "18.0mm"], "name": "T9", "net": "T9", "shape": "rect", "size": ["1.2mm", "1.2mm"], "layer": "top", "board": 0}},
   {"command": "pcb.place.pad", "params": {"at": ["28.5mm", "12.1mm"], "name": "L9", "net": "L9", "shape": "rect", "size": ["1.2mm", "1.2mm"], "layer": "top", "board": 0}},
-  {"command": "pcb.place.pad", "params": {"at": ["30.0mm", "17.9mm"], "name": "T10", "net": "T10", "shape": "rect", "size": ["1.2mm", "1.2mm"], "layer": "top", "board": 0}},
+  {"command": "pcb.place.pad", "params": {"at": ["30.0mm", "18.0mm"], "name": "T10", "net": "T10", "shape": "rect", "size": ["1.2mm", "1.2mm"], "layer": "top", "board": 0}},
   {"command": "pcb.place.pad", "params": {"at": ["30.0mm", "12.1mm"], "name": "L10", "net": "L10", "shape": "rect", "size": ["1.2mm", "1.2mm"], "layer": "top", "board": 0}},
-  {"command": "pcb.place.pad", "params": {"at": ["31.5mm", "17.9mm"], "name": "T11", "net": "T11", "shape": "rect", "size": ["1.2mm", "1.2mm"], "layer": "top", "board": 0}},
+  {"command": "pcb.place.pad", "params": {"at": ["31.5mm", "18.0mm"], "name": "T11", "net": "T11", "shape": "rect", "size": ["1.2mm", "1.2mm"], "layer": "top", "board": 0}},
   {"command": "pcb.place.pad", "params": {"at": ["31.5mm", "12.1mm"], "name": "L11", "net": "L11", "shape": "rect", "size": ["1.2mm", "1.2mm"], "layer": "top", "board": 0}},
-  {"command": "pcb.place.pad", "params": {"at": ["33.0mm", "17.9mm"], "name": "T12", "net": "T12", "shape": "rect", "size": ["1.2mm", "1.2mm"], "layer": "top", "board": 0}},
+  {"command": "pcb.place.pad", "params": {"at": ["33.0mm", "18.0mm"], "name": "T12", "net": "T12", "shape": "rect", "size": ["1.2mm", "1.2mm"], "layer": "top", "board": 0}},
   {"command": "pcb.place.pad", "params": {"at": ["33.0mm", "12.1mm"], "name": "L12", "net": "L12", "shape": "rect", "size": ["1.2mm", "1.2mm"], "layer": "top", "board": 0}},
-  {"command": "pcb.place.pad", "params": {"at": ["34.5mm", "17.9mm"], "name": "T13", "net": "T13", "shape": "rect", "size": ["1.2mm", "1.2mm"], "layer": "top", "board": 0}},
+  {"command": "pcb.place.pad", "params": {"at": ["34.5mm", "18.0mm"], "name": "T13", "net": "T13", "shape": "rect", "size": ["1.2mm", "1.2mm"], "layer": "top", "board": 0}},
   {"command": "pcb.place.pad", "params": {"at": ["34.5mm", "12.1mm"], "name": "L13", "net": "L13", "shape": "rect", "size": ["1.2mm", "1.2mm"], "layer": "top", "board": 0}},
-  {"command": "pcb.place.pad", "params": {"at": ["36.0mm", "17.9mm"], "name": "T14", "net": "T14", "shape": "rect", "size": ["1.2mm", "1.2mm"], "layer": "top", "board": 0}},
+  {"command": "pcb.place.pad", "params": {"at": ["36.0mm", "18.0mm"], "name": "T14", "net": "T14", "shape": "rect", "size": ["1.2mm", "1.2mm"], "layer": "top", "board": 0}},
   {"command": "pcb.place.pad", "params": {"at": ["36.0mm", "12.1mm"], "name": "L14", "net": "L14", "shape": "rect", "size": ["1.2mm", "1.2mm"], "layer": "top", "board": 0}},
-  {"command": "pcb.place.pad", "params": {"at": ["37.5mm", "17.9mm"], "name": "T15", "net": "T15", "shape": "rect", "size": ["1.2mm", "1.2mm"], "layer": "top", "board": 0}},
+  {"command": "pcb.place.pad", "params": {"at": ["37.5mm", "18.0mm"], "name": "T15", "net": "T15", "shape": "rect", "size": ["1.2mm", "1.2mm"], "layer": "top", "board": 0}},
   {"command": "pcb.place.pad", "params": {"at": ["37.5mm", "12.1mm"], "name": "L15", "net": "L15", "shape": "rect", "size": ["1.2mm", "1.2mm"], "layer": "top", "board": 0}},
-  {"command": "pcb.place.pad", "params": {"at": ["39.0mm", "17.9mm"], "name": "T16", "net": "T16", "shape": "rect", "size": ["1.2mm", "1.2mm"], "layer": "top", "board": 0}},
+  {"command": "pcb.place.pad", "params": {"at": ["39.0mm", "18.0mm"], "name": "T16", "net": "T16", "shape": "rect", "size": ["1.2mm", "1.2mm"], "layer": "top", "board": 0}},
   {"command": "pcb.place.pad", "params": {"at": ["39.0mm", "12.1mm"], "name": "L16", "net": "L16", "shape": "rect", "size": ["1.2mm", "1.2mm"], "layer": "top", "board": 0}},
-  {"command": "pcb.place.pad", "params": {"at": ["40.5mm", "17.9mm"], "name": "T17", "net": "T17", "shape": "rect", "size": ["1.2mm", "1.2mm"], "layer": "top", "board": 0}},
+  {"command": "pcb.place.pad", "params": {"at": ["40.5mm", "18.0mm"], "name": "T17", "net": "T17", "shape": "rect", "size": ["1.2mm", "1.2mm"], "layer": "top", "board": 0}},
   {"command": "pcb.place.pad", "params": {"at": ["40.5mm", "12.1mm"], "name": "L17", "net": "L17", "shape": "rect", "size": ["1.2mm", "1.2mm"], "layer": "top", "board": 0}},
-  {"command": "pcb.place.pad", "params": {"at": ["42.0mm", "17.9mm"], "name": "T18", "net": "T18", "shape": "rect", "size": ["1.2mm", "1.2mm"], "layer": "top", "board": 0}},
+  {"command": "pcb.place.pad", "params": {"at": ["42.0mm", "18.0mm"], "name": "T18", "net": "T18", "shape": "rect", "size": ["1.2mm", "1.2mm"], "layer": "top", "board": 0}},
   {"command": "pcb.place.pad", "params": {"at": ["42.0mm", "12.1mm"], "name": "L18", "net": "L18", "shape": "rect", "size": ["1.2mm", "1.2mm"], "layer": "top", "board": 0}},
-  {"command": "pcb.place.pad", "params": {"at": ["43.5mm", "17.9mm"], "name": "T19", "net": "T19", "shape": "rect", "size": ["1.2mm", "1.2mm"], "layer": "top", "board": 0}},
+  {"command": "pcb.place.pad", "params": {"at": ["43.5mm", "18.0mm"], "name": "T19", "net": "T19", "shape": "rect", "size": ["1.2mm", "1.2mm"], "layer": "top", "board": 0}},
   {"command": "pcb.place.pad", "params": {"at": ["43.5mm", "12.1mm"], "name": "L19", "net": "L19", "shape": "rect", "size": ["1.2mm", "1.2mm"], "layer": "top", "board": 0}},
   {"command": "pcb.place.pad", "params": {"at": ["4.0mm", "13.0mm"], "name": "A0", "net": "N0", "shape": "round", "size": ["0.3mm", "0.3mm"], "layer": "top", "board": 0}},
   {"command": "pcb.place.pad", "params": {"at": ["56.0mm", "13.0mm"], "name": "B0", "net": "N0", "shape": "round", "size": ["0.3mm", "0.3mm"], "layer": "top", "board": 0}},

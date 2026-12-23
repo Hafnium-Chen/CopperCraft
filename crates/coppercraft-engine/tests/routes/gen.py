@@ -126,12 +126,12 @@ for i in range(3):
 s.pad("S1", "SIG", (8, 8), 1)
 s.write("arcs", (8, 8), [(18, 18), to(23, 23, 30), to(18, 18, 15)], 0)
 
-# Two rows of pads with a channel between them. Eleven tracks at 0.2/0.2 fit in 4.6 mm of copper-free
-# space (0.2 + 11 x 0.4), and the ones there are spread out, so all must close up.
-for name, n, about in (("channel_fits", 10, "ten tracks spread across a channel with room for exactly eleven: all must close up"), ("channel_full", 11, "a channel already holding all it can: the route must refuse or go round, never squeeze")):
+# Two rows of pads with a channel between them. Eleven tracks at 0.2/0.2 fit in 4.7 mm of copper-free
+# space (0.2 + 11 x 0.4) with 0.1 mm to spare, and the ones there are spread out, so all must close up.
+for name, n, about in (("channel_fits", 10, "ten tracks spread across a channel with room for eleven and no more: all must close up"), ("channel_full", 11, "a channel already holding all it can: the route must refuse or go round, never squeeze")):
     s = Scene(about, "mm", (60, 30))
     for i in range(20):
-        s.pad(f"T{i}", f"T{i}", (15 + i * 1.5, 17.3 + 0.6), (1.2, 1.2), shape="rect")
+        s.pad(f"T{i}", f"T{i}", (15 + i * 1.5, 17.4 + 0.6), (1.2, 1.2), shape="rect")
         s.pad(f"L{i}", f"L{i}", (15 + i * 1.5, 12.7 - 0.6), (1.2, 1.2), shape="rect")
     for i in range(n):
         y = 13.0 + 0.4 * (i if n == 11 else i * 10 / 9)
@@ -139,7 +139,7 @@ for name, n, about in (("channel_fits", 10, "ten tracks spread across a channel 
         s.pad(f"B{i}", f"N{i}", (56 + (i % 2) * 1.5, y), 0.3)
         s.line(f"N{i}", [(4 - (i % 2) * 1.5, y), (56 + (i % 2) * 1.5, y)], W)
     s.pad("S1", "SIG", (10, 9), 1)
-    s.write(name, (10, 9), [(12, 11), to(12, 13.1, 8), "click", to(47, 13.1, 24)])
+    s.write(name, (10, 9), [(12, 11), to(12, 13.05, 8), "click", to(47, 13.05, 24)])
 
 # A 10 x 10 ball grid at 1 mm: the 0.6 mm between balls takes two 0.1 mm tracks, if they are not in the middle.
 s = Scene("a 10 x 10 ball grid with a track in the middle of most gaps; route a ball out through a gap that must be shared", "mm", (40, 40))

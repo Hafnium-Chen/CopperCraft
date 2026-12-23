@@ -432,6 +432,17 @@ fn arc90_rounds_square_corners() {
 }
 
 #[test]
+fn a_corner_with_no_room_for_its_arc_stays_a_corner() {
+    let mut b = board();
+    // In the inside of the bend: clear of the corner, but not of its arc.
+    pad(&mut b, 1, p(14.2, 10.8), 0.5);
+    let mut r = InteractiveRoute::start(&b, Start::Point(p(5.0, 10.0)), None, Options { corner: Corner::Arc90, arc_radius: Some(mm(3.0)), ..Default::default() }).unwrap();
+    let prop = r.move_to(p(15.0, 14.0));
+    assert!(prop.reached && prop.arcs.is_empty(), "{prop:?}");
+    assert!(prop.tracks.len() == 2 && prop.tracks.iter().all(|t| t.a.x == t.b.x || t.a.y == t.b.y), "{:?}", prop.tracks);
+}
+
+#[test]
 fn a_via_that_holds_more_than_its_line_ends_is_not_shoved() {
     let bottom = |b: &mut Board, kind: Kind| {
         let id = Id(next_id(b));
