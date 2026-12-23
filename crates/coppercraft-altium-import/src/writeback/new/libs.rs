@@ -311,6 +311,26 @@ fn label(t: &coppercraft_altium::pcb::Text) -> bool {
     m.get(40).is_some_and(|&b| b != 0) || m.get(41).is_some_and(|&b| b != 0)
 }
 
+/// A `.Designator` drawn on a mechanical layer (an assembly drawing's) is an ordinary string of the
+/// footprint, beside the label each placed part gets: write it back as the footprint spells it.
+fn keep_mechanical_labels(doc: &mut PcbDoc, fps: &[coppercraft_model::pcb::Footprint]) {
+    use coppercraft_model::pcb::{Kind, Layer};
+    let mut spelt: Vec<_> = fps
+        .iter()
+        .map(|f| f.items.iter().filter_map(|it| if let Kind::Text(t) = &it.kind { t.text.eq_ignore_ascii_case(".Designator").then_some(t) } else { None }))
+        .collect();
+    for i in 0..doc.texts().len() {
+        let t = &doc.texts()[i];
+        // The board holds a footprint's labels in the order the footprint does.
+        let Some(own) = t.component().filter(|_| t.main().get(41) == Some(&1)) else { continue };
+        let Some(was) = spelt.get_mut(usize::from(own)).and_then(Iterator::next) else { continue };
+        if matches!(was.layer, Layer::Mechanical(_)) {
+            doc.texts_mut()[i].prim_mut().sub_mut(0)[41] = 0;
+            super::super::set_text_string(doc, i, &was.text);
+        }
+    }
+}
+
 /// The primitives of `list` that belong to component `own` and pass `keep`, with no component,
 /// onto `data`.
 fn cut<P: Primitive + coppercraft_altium::pcb::record::Record + Clone>(list: &[P], own: Option<u16>, keep: impl Fn(&P) -> bool, data: &mut Vec<u8>, count: &mut u32) {
@@ -382,7 +402,8 @@ fn pcblib(parts: &[Part], models: &Models, file: &str, report: &mut Report) -> R
     if !dropped.is_empty() {
         report.warnings.push(format!("{file}: {} 3D models were left out because their STEP files were not read (body outlines and heights are kept)", dropped.len()));
     }
-    let doc = PcbDoc::from_bytes(&board_doc(&b, &steps, file, &BTreeMap::new(), report)?).map_err(|e| e.to_string())?;
+    let mut doc = PcbDoc::from_bytes(&board_doc(&b, &steps, file, &BTreeMap::new(), report)?).map_err(|e| e.to_string())?;
+    keep_mechanical_labels(&mut doc, &fps);
     // A library keeps its models under /Library/Models, shared by every footprint.
     let shared: Vec<Stream> = doc.compound.streams.iter().filter_map(|s| s.path.strip_prefix("/Models/").map(|rest| stream(format!("/Library/Models/{rest}"), s.data.clone()))).collect();
     let mut c = Compound::default();
