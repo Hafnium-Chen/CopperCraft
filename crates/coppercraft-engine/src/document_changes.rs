@@ -63,6 +63,17 @@ impl Session {
         }
     }
 
+    /// Change the saved copy an open part is compared with, as when another save changed its footprint.
+    pub(crate) fn update_saved_part(&mut self, id: &str, change: impl FnOnce(&mut Part)) {
+        if let Some(base) = &mut self.document_baseline
+            && let Some(mut part) = base.parts.remove(id)
+        {
+            change(&mut part);
+            base.parts.insert(part.id.clone(), part);
+            base.revision = base.revision.wrapping_add(1);
+        }
+    }
+
     /// Stable until a model edit, successful save, or replacement changes a marker.
     pub fn document_change_revision(&self) -> (u64, u64) {
         (self.edits, self.document_baseline.as_ref().map_or(0, |base| base.revision))

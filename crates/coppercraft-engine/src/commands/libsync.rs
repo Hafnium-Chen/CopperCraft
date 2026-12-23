@@ -241,7 +241,7 @@ cmd!(WHERE_USED, "library.where_used", "Where Used", "List where a library part 
             _ => None,
         };
         let fp_name = a.footprint.clone().or_else(|| part.as_ref().map(|p| p.footprint.name.clone())).unwrap_or_default();
-        let lib_part = part.as_ref().or_else(|| s.library.parts.iter().rev().find(|p| p.footprint.name.eq_ignore_ascii_case(&fp_name)));
+        let lib_part = part.as_ref().or_else(|| s.library.parts.iter().rev().find(|p| p.footprint.name.eq_ignore_ascii_case(&fp_name)).or_else(|| super::docs::footprint_part(s, &fp_name)));
         let mut sheets = vec![];
         let mut designators = vec![];
         for sh in &s.project.sheets {

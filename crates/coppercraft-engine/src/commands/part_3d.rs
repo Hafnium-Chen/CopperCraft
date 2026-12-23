@@ -195,6 +195,7 @@ cmd!(PART_MODEL_SET, "part.model.set", "3D Model", "Attach a STEP model to an op
         struct A { part: String, path: String, #[serde(default = "yes")] copy: bool }
         fn yes() -> bool { true }
         let a: A = params("part.model.set", v)?;
+        super::footprint::needs_part(&a.part)?;
         open_part(s, &a.part)?;
         let path = a.path.trim();
         if path.is_empty() {
