@@ -11,6 +11,8 @@
 //! pours (net, name, order, island removal, a moved or reshaped outline; the fill stays as Altium
 //! poured it, so the report asks for a repour), deleted primitives, and new objects with fresh unique ids: tracks, arcs, vias, pads, fills, texts,
 //! pours, nets, and components with their footprint primitives.
+//! Nets are matched by name: deleted, renamed and reordered ones renumber or rename every
+//! reference in the file (see `nets`).
 //! In a SchDoc: moved components with everything they own, designators and parameter values,
 //! wires, buses, junctions, net labels, power ports, ports and free texts (see `sch`).
 //! Everything else that was edited is listed in [`Report::warnings`], never dropped silently.
@@ -27,6 +29,7 @@ use coppercraft_model::{Origin, Project, Shared};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+mod nets;
 mod new;
 mod sch;
 
@@ -76,15 +79,6 @@ fn folder_of(source: &Path) -> &Path {
     source.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."))
 }
 
-/// Refuse when a net of the Altium file (Nets6 record `k`, model net `k`) is no longer net `k` of
-/// the board: the file's records are kept by position, so copper would be written on other nets.
-/// Nets appended after them are fine.
-fn check_nets(board: &Board, doc: &PcbDoc, file: &str) -> Result<(), Error> {
-    let was = crate::pcb::board(&mut Project::new("reference"), doc, file, &mut vec![]).nets;
-    let Some((k, net)) = was.iter().enumerate().find(|(k, n)| board.nets.get(*k).is_none_or(|b| b.name != n.name)) else { return Ok(()) };
-    Err(Error::Read { path: file.into(), msg: format!("board {}: nets that were in the Altium file were deleted, renamed or reordered here (the first is net {} \"{}\"), and writing back would put copper on the wrong nets (nothing was written); undo that change, or make it in Altium and import the project again", board.name, k + 1, net.name) })
-}
-
 /// [`export`] in memory: each file's path relative to the output folder and its bytes.
 pub fn render(project: &Project, source: &Path) -> Result<(Vec<(String, Vec<u8>)>, Report), Error> {
     let src_dir = folder_of(source).to_path_buf();
@@ -104,8 +98,15 @@ pub fn render(project: &Project, source: &Path) -> Result<(Vec<(String, Vec<u8>)
                 changed_params = Some(format!("{}: changed project parameters (the Net Identifier Scope and ERC settings are among them) are not written back to the .PrjPcb yet: change them in Altium under Project Options", file_name(source)));
             }
             // Which variant is active is ours alone.
-            let built = |p: &Project| p.variants.iter().map(|v| coppercraft_model::Variant { active: false, ..v.clone() }).collect::<Vec<_>>();
-            if built(&was) != built(project) {
+            // By what they apply to now: the file names parts, the project says which.
+            let mut read = project.clone();
+            read.variants = std::mem::take(&mut was.variants);
+            coppercraft_connect::variants::resolve(&mut read, &prj.unique_ids());
+            let built = |p: &Project| {
+                let index = coppercraft_connect::variants::Index::new(&coppercraft_connect::channels::parts(p));
+                p.variants.iter().map(|v| coppercraft_model::Variant { active: false, ..index.view(p, v, None) }).collect::<Vec<_>>()
+            };
+            if built(&read) != built(project) {
                 changed_variants = Some(format!("{}: changed variants (parts not fitted, alternate parts and variant parameters) are not written back to the .PrjPcb yet: change them in Altium under Project > Variants", file_name(source)));
             }
             for d in prj.documents() {
@@ -159,7 +160,8 @@ pub fn render(project: &Project, source: &Path) -> Result<(Vec<(String, Vec<u8>)
         {
             let from = src_dir.join(r);
             let doc = PcbDoc::from_bytes(&std::fs::read(&from).map_err(io(&from))?).map_err(|e| Error::Read { path: name.clone(), msg: e.to_string() })?;
-            check_nets(b, &doc, &name)?;
+            let reference = crate::pcb::board(&mut Project::new("reference"), &doc, &b.file, &mut vec![]);
+            nets::check(&nets::plan(b, &reference, &b.file), &doc, &name)?;
             let (now, was) = (b.stack.copper_count(), doc.copper_layers().len());
             if now != was {
                 return Err(Error::LayerCount { board: b.name.clone(), now, file: name, was });
@@ -1070,8 +1072,12 @@ fn voids<'a>(b: &'a Board, file: &str) -> BTreeMap<(&'a str, u32), Vec<(Layer, &
 fn write_board(board: &Board, sheets: &[Shared<Sheet>], doc: &mut PcbDoc, file: &str, report: &mut Report) {
     let mut scratch = Project::new("reference");
     let mut reference = crate::pcb::board(&mut scratch, doc, file, &mut vec![]);
+    // Renumber first, so what follows compares like with like.
+    let plan = nets::plan(board, &reference, file);
+    nets::apply(&plan, board, doc, file, report);
+    scratch = Project::new("reference");
+    reference = crate::pcb::board(&mut scratch, doc, file, &mut vec![]);
     crate::params_from_schematic(sheets, &mut reference);
-    add_nets(board, doc, report);
     sync_pairs(board, doc, file, report);
     let cv = Conv { cx: Ctx { file, copper: doc.copper_layers().iter().map(|l| l.id).collect() }, nets: doc.nets().len() };
     let warn = |report: &mut Report, msg: String| report.warnings.push(format!("{file}: {msg}"));
@@ -1361,14 +1367,6 @@ fn warn_pad_flags(board: &Board, reference: &Board, cur: &BTreeMap<(String, u32)
     }
     if !full.is_empty() {
         report.warnings.push(format!("{file}: {} vias or through-hole pads have inner pads removed that the written file still has full (not written back yet), so they can short to copper placed near them: do Remove Unused Pad Shapes in Altium and run its DRC before making outputs: at {}", full.len(), list(&full)));
-    }
-}
-
-/// Append the nets of `board` that the file does not have yet (model net `k` is Nets6 record `k`).
-fn add_nets(board: &Board, doc: &mut PcbDoc, report: &mut Report) {
-    for n in board.nets.iter().skip(doc.nets().len()) {
-        doc.nets_mut().push(PropRecord::from_pairs(&[("SELECTION", "FALSE"), ("LAYER", "TOP"), ("LOCKED", "FALSE"), ("POLYGONOUTLINE", "FALSE"), ("USERROUTED", "TRUE"), ("KEEPOUT", "FALSE"), ("UNIONINDEX", "0"), ("NAME", n.name.as_str()), ("VISIBLE", "TRUE")]));
-        *report.added.entry("Nets6".into()).or_default() += 1;
     }
 }
 

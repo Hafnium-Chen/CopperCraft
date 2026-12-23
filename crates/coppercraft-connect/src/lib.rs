@@ -9,6 +9,7 @@
 pub mod channels;
 pub mod erc_options;
 pub mod harness;
+pub mod variants;
 pub mod xref;
 
 use coppercraft_model::Project;

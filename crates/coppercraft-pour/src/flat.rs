@@ -2,7 +2,7 @@
 //! coppercraft-drc place footprints (mirrored components land on the opposite copper layers).
 
 use crate::geo::{self, Contour};
-use coppercraft_geom::{Arc, Coord, Placement, Point, pt};
+use coppercraft_geom::{Arc, Coord, Placement, Point, Polygon, pt};
 use coppercraft_model::pcb::*;
 
 #[derive(Clone)]
@@ -170,6 +170,15 @@ pub fn flatten(board: &Board, tol: Coord) -> Vec<Cu> {
         }
     }
     f.out
+}
+
+/// The copper [`flatten`] makes of board pour `item` on copper layer `layer`, if it held `fill`.
+pub fn fill(item: &Item, idx: Option<usize>, layer: usize, fill: &[Polygon]) -> Vec<Cu> {
+    let Kind::Pour(p) = &item.kind else { return vec![] };
+    fill.iter().map(|g| {
+        let rings = std::iter::once(&g.outline).chain(&g.holes).cloned().collect();
+        Cu { layer, net: p.net.or(item.net), geo: Geo::Poly(rings), role: Role::Copper, at: Point::ZERO, angle: 0.0, item: idx, footprint_item: None }
+    }).collect()
 }
 
 fn rect(c: Point, w: Coord, h: Coord, angle: f64) -> Vec<Point> {

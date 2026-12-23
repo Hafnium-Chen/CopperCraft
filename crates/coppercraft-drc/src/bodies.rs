@@ -119,7 +119,7 @@ mod tests {
         for i in 0..n {
             let footprint = Footprint { name: "X".into(), description: String::new(), items: vec![], bodies: vec![] };
             let placement = coppercraft_model::geom::BoardPlacement { at: pt(0, 0), rotation: 0.0, mirror: false };
-            b.components.push(Component { id: Id(0), origin: None, designator: format!("U{}", i + 1), placement, footprint, params: vec![], unique_id: String::new(), locked: false }.into());
+            b.components.push(Component { part: Default::default(), id: Id(0), origin: None, designator: format!("U{}", i + 1), placement, footprint, params: vec![], unique_id: String::new(), locked: false }.into());
         }
         b
     }

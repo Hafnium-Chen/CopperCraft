@@ -438,9 +438,7 @@ cmd!(REPOUR_MODIFIED, "pcb.tools.polygon_pours.repour_modified", "Repour Modifie
         let set = coppercraft_pour::Settings::from_board(b);
         // In pour order, since earlier pours are obstacles to later ones.
         let ordered: Vec<Id> = pour_item_ids(b).into_iter().filter(|id| stale.contains(id)).collect();
-        for id in &ordered {
-            coppercraft_pour::repour(b, *id, &set).map_err(|e| Error::Refused(e.to_string()))?;
-        }
+        coppercraft_pour::repour_many(b, &ordered, &set).map_err(|e| Error::Refused(e.to_string()))?;
         Ok(json!({"repoured": ordered.iter().map(|i| i.0).collect::<Vec<_>>()}))
     });
 
@@ -507,9 +505,7 @@ fn restore(b: &mut pcb::Board, only: Option<&[u64]>) -> Result<Vec<u64>> {
     let ids: Vec<Id> = back.iter().map(|i| i.id).collect();
     b.items.extend(back);
     let set = coppercraft_pour::Settings::from_board(b);
-    for id in pour_item_ids(b).into_iter().filter(|i| ids.contains(i)) {
-        coppercraft_pour::repour(b, id, &set).map_err(|e| Error::Refused(e.to_string()))?;
-    }
+    coppercraft_pour::repour_many(b, &ids, &set).map_err(|e| Error::Refused(e.to_string()))?;
     Ok(ids.iter().map(|i| i.0).collect())
 }
 
@@ -744,7 +740,7 @@ mod tests {
         s.selection = vec![sel];
         let m = s.run("reports.measure_selected_objects", json!({"board": 0})).unwrap();
         assert!((m["width_mm"].as_f64().unwrap() - 2.97).abs() < 0.01, "{m}");
-        let part = pcb::Component {
+        let part = pcb::Component { part: Default::default(),
             id: coppercraft_model::Id(999), origin: None, designator: "U1".into(), placement: Default::default(),
             footprint: pcb::Footprint { items: vec![pcb::Item { id: coppercraft_model::Id(1), origin: None, net: None, kind: s.project.boards[0].items[0].kind.clone() }], ..Default::default() },
             params: vec![], unique_id: String::new(), locked: false,
