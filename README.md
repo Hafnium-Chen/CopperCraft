@@ -74,7 +74,7 @@ Then describe the board you want. The agent gets:
 - **`screenshot`**: a picture of any sheet or board, in 2D or 3D.
 - **Checks as data**: ERC and DRC results as JSON.
 - **Errors that name the problem**, such as `R1.1 is on VIN and D1.1 is on GND`. A failed command changes nothing.
-- **`skill_reference`**: guides to the workflow and units, with a worked example.
+- **`skill_reference`**: guides to the workflow and units, with a worked example, and the rules for schematics, boards, symbols, footprints and libraries.
 
 To watch the agent work in the open app, and undo what it does, use `mcp --attach`.
 
