@@ -131,7 +131,7 @@ fn merge_header(o: Option<&String>, a: &str, b: &str) -> Option<String> {
 
 /// Kinds that share one set of ids in a file: a union or a stripped pad names any of the first
 /// lot by id alone. A new 3D model is left out, because a merge of the project file cannot tell
-/// the boards that use it: two with one id conflict.
+/// the boards that use it: two with one id conflict, whichever side is preferred.
 fn ids_of(kind: &str) -> Option<u8> {
     match kind {
         "item" | "component" | "array" | "room" | "union" | "table" | "shelved" => Some(0),
@@ -148,6 +148,17 @@ fn with_id(kind: &str, id: u64, fresh: u64, line: &str) -> String {
     let mut v: serde_json::Value = serde_json::from_str(line).unwrap_or_default();
     v[kind]["id"] = fresh.into();
     v.to_string()
+}
+
+/// A sheet item's line that also says which id it had: a board part linked to it may be in a file
+/// this merge does not see, and opening the project looks that link up again.
+fn with_was(id: u64, line: &str) -> String {
+    let (head, mut was) = match line.rsplit_once(",\"was\":[") {
+        Some((head, was)) => (head, was.trim_end_matches(['}', ']']).to_string() + ","),
+        None => (line.strip_suffix("}}").unwrap_or(line), String::new()),
+    };
+    was.push_str(&id.to_string());
+    format!("{head},\"was\":[{was}]}}}}")
 }
 
 /// Objects both sides added under one id: theirs get new ids, and so does what refers to them,
@@ -170,6 +181,7 @@ fn renumber(o: &[(Key, String)], a: &[(Key, String)], b: Vec<(Key, String)>) -> 
     }
     // A channel's part links to a drawn part's id: where both sides have the same link, theirs is
     // not known, and the part is found by its designator.
+    let sheet = a.first().is_some_and(|(_, l)| l.contains("\"format\":\"ccsch "));
     let link = |l: &str| l.split_once("\"unique_id\":\"channel:").and_then(|(_, r)| r.split('"').next()).map(str::to_string);
     let is_part = |k: &Key| matches!(k, Key::Id(kind, _) if kind == "component");
     let taken: BTreeMap<String, &String> = new.values().filter(|l| is_part(&l.0)).filter_map(|l| Some((link(&l.1)?, &l.1))).collect();
@@ -193,6 +205,7 @@ fn renumber(o: &[(Key, String)], a: &[(Key, String)], b: Vec<(Key, String)>) -> 
                 match ids_of(&kind).and_then(|s| to.get(&(s, id))) {
                     Some(fresh) => {
                         let line = with_id(&kind, id, *fresh, &line);
+                        let line = if sheet { with_was(id, &line) } else { line };
                         (Key::Id(kind, *fresh), line)
                     }
                     None => (Key::Id(kind, id), line),
@@ -333,6 +346,12 @@ fn merge_lines(base: &str, ours: &str, theirs: &str, prefer: Option<&str>, after
             }
             conflict(&k, la, lb, &mut text, &mut conflicts);
             continue;
+        } else if let (Key::Id(kind, id), Some(x), Some(y)) = (&k, la, lb) && kind == "model" {
+            mark(la, lb, &mut text);
+            let name = |l: &str| serde_json::from_str::<serde_json::Value>(l).ok().and_then(|v| v["model"]["name"].as_str().map(str::to_string)).unwrap_or_default();
+            // Boards name a model by id alone: keeping one side's would put it on the other's parts.
+            conflicts.push(format!("the 3D models {} (ours) and {} (theirs) both have id {id}, and keeping one would show it on the other's parts: on one branch change that id to an unused number in the .ccprj and in each \"model\":{id} of its .ccpcb, commit that, then merge again", name(x), name(y)));
+            continue;
         } else if let Some(p) = prefer {
             if p == "theirs" { lb } else { la }
         } else {
@@ -360,6 +379,11 @@ fn conflict(k: &Key, a: Option<&String>, b: Option<&String>, text: &mut String, 
         Some(d) => format!("{k} ({d}) was {what}"),
         None => format!("{k} was {what}"),
     });
+    mark(a, b, text);
+}
+
+/// Both sides' lines between conflict markers.
+fn mark(a: Option<&String>, b: Option<&String>, text: &mut String) {
     text.push_str("<<<<<<< ours\n");
     if let Some(a) = a {
         text.push_str(a);

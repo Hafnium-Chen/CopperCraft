@@ -73,12 +73,12 @@ impl Ctx<'_> {
         self.out.extend(found);
     }
 
-    /// One warning for each checked rule whose scope names a component class the board does not
+    /// One warning for each checked or applied rule whose scope names a component class the board does not
     /// have: that part of the scope matches no part, so the rule checks less than it says (a
     /// room made by pcb.place.room without `parts` checks nothing until its class exists).
     fn unchecked_scopes(&mut self) {
         let has = |class: &String| self.board.component_classes.iter().any(|c| c.name.eq_ignore_ascii_case(class));
-        for rule in self.rules.iter().filter(|r| r.enabled() && checks(&r.kind())) {
+        for rule in self.rules.iter().filter(|r| scopes::used(r)) {
             let (a, b) = rule.queries();
             let mut classes = vec![];
             component_classes(&a.expr, &mut classes);

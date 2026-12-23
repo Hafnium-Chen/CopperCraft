@@ -229,3 +229,67 @@ fn a_via_without_a_pad_on_a_layer_is_only_its_barrel_there() {
     // 0.05 mm from the barrel.
     assert_eq!(run_at(0.3, true), vec![Kind::Clearance]);
 }
+
+fn square(lo: f64, hi: f64) -> Vec<Edge> {
+    let c = [pt(mm(lo), mm(lo)), pt(mm(hi), mm(lo)), pt(mm(hi), mm(hi)), pt(mm(lo), mm(hi))];
+    (0..4).map(|i| Edge::Line { a: c[i], b: c[(i + 1) % 4] }).collect()
+}
+
+#[test]
+fn copper_off_the_board_or_inside_a_cutout_is_reported() {
+    let mut b = board();
+    b.outline = square(0.0, 20.0);
+    b.cutouts = vec![square(8.0, 12.0)];
+    // On the board, far outside the outline, and in the middle of the cutout: none near an edge.
+    b.items = vec![track(1, n(0), (2.0, 3.0), (6.0, 3.0), 0.2), track(2, n(0), (30.0, 5.0), (35.0, 5.0), 0.2), track(3, n(0), (9.5, 10.0), (10.5, 10.0), 0.2)].into_iter().map(Into::into).collect();
+    let v: Vec<Violation> = run(&b).into_iter().filter(|v| v.kind == Kind::EdgeClearance).collect();
+    assert_eq!(v.iter().map(|v| v.items.clone()).collect::<Vec<_>>(), [[ItemRef::Item(Id(2))], [ItemRef::Item(Id(3))]]);
+    assert!(v.iter().all(|v| v.message.contains("is off the board (outside the outline or inside a cutout)")), "{v:?}");
+    assert_eq!(v[0].at, pt(mm(30.0), mm(5.0)));
+    // A cutout region placed in the editor counts as well as one kept as edges.
+    b.cutouts.clear();
+    assert!(run(&b).iter().all(|v| v.items != [ItemRef::Item(Id(3))]));
+    let hole = Polygon { outline: vec![pt(mm(8.0), mm(8.0)), pt(mm(12.0), mm(8.0)), pt(mm(12.0), mm(12.0)), pt(mm(8.0), mm(12.0))], holes: vec![] };
+    b.items.push(Item { id: Id(4), origin: None, net: None, kind: pcb::Kind::Region { layer: Layer::Copper(0), polygon: hole, kind: RegionKind::BoardCutout } }.into());
+    assert!(run(&b).iter().any(|v| v.kind == Kind::EdgeClearance && v.items == [ItemRef::Item(Id(3))]));
+    // An outline that is not closed has no inside, so nothing is called outside it. The cutout still has one.
+    b.outline.pop();
+    let v: Vec<Violation> = run(&b).into_iter().filter(|v| v.kind == Kind::EdgeClearance).collect();
+    assert_eq!(v.iter().map(|v| v.items.clone()).collect::<Vec<_>>(), [[ItemRef::Item(Id(3))]], "{v:?}");
+}
+
+#[test]
+fn off_the_board_is_judged_against_an_outline_with_arcs_and_rounded_joins() {
+    // Three sides of a 20 mm square, closed by a half circle bulging left of x = 0; one join is
+    // 3 nm off, as the ends of a flattened arc can be.
+    let mut b = board();
+    let line = |a: (f64, f64), b: (f64, f64)| Edge::Line { a: pt(mm(a.0), mm(a.1)), b: pt(mm(b.0), mm(b.1)) };
+    b.outline = vec![
+        line((0.0, 0.0), (20.0, 0.0)),
+        line((20.0, 0.0), (20.0, 20.0)),
+        Edge::Line { a: pt(mm(20.0), mm(20.0)), b: pt(3, mm(20.0)) },
+        Edge::Arc { arc: coppercraft_geom::Arc { centre: pt(0, mm(10.0)), radius: mm(10.0), start: 90.0, sweep: 180.0 } },
+    ];
+    // In the bulge (on the board), in the square, and left of the bulge (off it).
+    b.items = vec![track(1, n(0), (-6.0, 10.0), (-4.0, 10.0), 0.2), track(2, n(0), (5.0, 10.0), (8.0, 10.0), 0.2), track(3, n(0), (-15.0, 10.0), (-13.0, 10.0), 0.2)].into_iter().map(Into::into).collect();
+    let v = run(&b);
+    assert_eq!(kinds(&v), vec![Kind::EdgeClearance], "{v:?}");
+    assert_eq!(v[0].items, vec![ItemRef::Item(Id(3))]);
+}
+
+#[test]
+fn doubled_or_overlapping_edges_do_not_confuse_what_is_off_the_board() {
+    let off = |b: &Board| -> Vec<Vec<ItemRef>> { run(b).into_iter().filter(|v| v.message.contains("is off the board")).map(|v| v.items).collect() };
+    let mut b = board();
+    b.items = vec![track(1, n(0), (3.0, 3.0), (6.0, 3.0), 0.2), track(2, n(0), (9.5, 10.0), (10.5, 10.0), 0.2)].into_iter().map(Into::into).collect();
+    // A cutout and no outline: only the copper in the cutout is known to be off the board.
+    b.cutouts = vec![square(8.0, 12.0)];
+    assert_eq!(off(&b), [[ItemRef::Item(Id(2))]]);
+    // The same outline drawn twice, the second time backwards, is still one outline.
+    b.outline = square(0.0, 20.0);
+    b.outline.extend(square(0.0, 20.0).into_iter().map(|e| if let Edge::Line { a, b } = e { Edge::Line { a: b, b: a } } else { e }));
+    assert_eq!(off(&b), [[ItemRef::Item(Id(2))]]);
+    // Copper where two cutouts overlap is in a cutout.
+    b.cutouts.push(square(7.0, 13.0));
+    assert_eq!(off(&b), [[ItemRef::Item(Id(2))]]);
+}
