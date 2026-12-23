@@ -5,38 +5,55 @@ use crate::commands::check::{ErcViolation, SchRef};
 use coppercraft_connect::NetIssue;
 use coppercraft_model::geom::Point;
 use coppercraft_model::sch;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 pub(super) fn check(c: &Ctx, out: &mut Vec<ErcViolation>) {
     warnings(c, out);
     hidden_pins(c, out);
 }
 
-/// The placed pins `designator.number`: one for each unit that has it.
-fn placed<'a>(c: &'a Ctx, designator: &'a str, number: &'a str) -> impl Iterator<Item = (Spot, &'a sch::Pin)> {
-    c.p.sheets.iter().enumerate().flat_map(move |(si, sheet)| sheet.items.iter().filter_map(move |i| if let sch::Kind::Component(x) = &i.kind { Some((si, i, x)) } else { None }))
-        .filter(move |(_, _, x)| x.designator == designator)
-        .flat_map(move |(si, i, x)| x.symbol.pins.iter().filter(move |pin| pin.number == number && (pin.part == 0 || pin.part == x.part)).map(move |pin| (Spot { sheet: si, id: i.id.0, at: x.placement.apply(pin.hot()) }, pin)))
+/// Where things are on the sheets, gathered once for all the nets reported.
+struct Places<'a> {
+    /// Where each net's names are written, one place for each name.
+    names: HashMap<&'a str, Vec<(Point, SchRef)>>,
+    /// The placed units of each part.
+    units: HashMap<&'a str, Vec<(usize, u64, &'a sch::Component)>>,
 }
 
-/// Where a net's names are written, one place for each name.
-fn names(c: &Ctx, net: &str) -> Vec<(Point, SchRef)> {
-    let mut said = HashSet::new();
-    let mut out = vec![];
-    for (si, sheet) in c.p.sheets.iter().enumerate() {
-        for i in &sheet.items {
-            let (at, name) = match &i.kind {
-                sch::Kind::NetLabel(l) => (l.at, &l.text),
-                sch::Kind::PowerPort(x) => (x.at, &x.net),
-                sch::Kind::Port(x) => (x.at, &x.name),
-                _ => continue,
-            };
-            if c.netlist.items.get(&(si, i.id)).is_some_and(|n| n == net) && said.insert(name) {
-                out.push((at, SchRef { sheet: si, id: i.id.0, pin: None }));
+impl<'a> Places<'a> {
+    fn new(c: &'a Ctx) -> Places<'a> {
+        let (mut names, mut units) = (HashMap::<_, Vec<_>>::new(), HashMap::<_, Vec<_>>::new());
+        let mut said = HashSet::new();
+        for (si, sheet) in c.p.sheets.iter().enumerate() {
+            for i in &sheet.items {
+                let (at, name) = match &i.kind {
+                    sch::Kind::NetLabel(l) => (l.at, &l.text),
+                    sch::Kind::PowerPort(x) => (x.at, &x.net),
+                    sch::Kind::Port(x) => (x.at, &x.name),
+                    sch::Kind::Component(x) => {
+                        units.entry(x.designator.as_str()).or_default().push((si, i.id.0, x));
+                        continue;
+                    }
+                    _ => continue,
+                };
+                if let Some(net) = c.netlist.items.get(&(si, i.id)).map(String::as_str) && said.insert((net, name)) {
+                    names.entry(net).or_default().push((at, SchRef { sheet: si, id: i.id.0, pin: None }));
+                }
             }
         }
+        Places { names, units }
     }
-    out
+
+    fn names(&self, net: &str) -> Vec<(Point, SchRef)> {
+        self.names.get(net).cloned().unwrap_or_default()
+    }
+
+    /// The placed pins `designator.number`: one for each unit that has it.
+    fn pins(&self, designator: &str, number: &str) -> Vec<(Spot, &'a sch::Pin)> {
+        self.units.get(designator).into_iter().flatten()
+            .flat_map(|(sheet, id, x)| x.symbol.pins.iter().filter(|pin| pin.number == number && (pin.part == 0 || pin.part == x.part)).map(|pin| (Spot { sheet: *sheet, id: *id, at: x.placement.apply(pin.hot()) }, pin)))
+            .collect()
+    }
 }
 
 /// What the netlist compiler warns about. A sheet entry without its port, a sheet symbol without its
@@ -44,6 +61,10 @@ fn names(c: &Ctx, net: &str) -> Vec<(Point, SchRef)> {
 /// where they are.
 fn warnings(c: &Ctx, out: &mut Vec<ErcViolation>) {
     const LOCATED: [(&str, &str); 3] = [("sheet entry ", " has no port "), ("sheet symbol ", ": no sheet to open"), ("a parameter set (", " touches no net")];
+    if c.netlist.warnings.is_empty() {
+        return;
+    }
+    let places = Places::new(c);
     for w in c.netlist.warnings.iter().filter(|w| !c.design.issues.iter().any(|i| i.message == **w)) {
         if LOCATED.iter().any(|(start, part)| w.starts_with(start) && w.contains(part)) {
             continue;
@@ -54,16 +75,16 @@ fn warnings(c: &Ctx, out: &mut Vec<ErcViolation>) {
                 NetIssue::Names => {
                     v.kind = "net_short";
                     v.fix = "keep one name: rename the others to match (sch.set_property) or delete them; if the two are different nets, find the wire that joins them and split it. When it is meant, put sch.place.no_erc with \"violation\": \"net_short\" on a wire of the net".into();
-                    names(c, net)
+                    places.names(net)
                 }
                 NetIssue::Duplicate => {
                     v.kind = "duplicate_nets";
                     v.fix = "give both the same net label, power port or port if they are one net; if not, rename one (sch.set_property)".into();
-                    names(c, net)
+                    places.names(net)
                 }
                 NetIssue::SplitPin => {
                     let pin = w.strip_prefix("pin ").and_then(|w| w.split_once(" is on ")).and_then(|(pin, _)| pin.rsplit_once('.'));
-                    let units: Vec<_> = pin.map(|(d, n)| placed(c, d, n).collect()).unwrap_or_default();
+                    let units: Vec<_> = pin.map(|(d, n)| places.pins(d, n)).unwrap_or_default();
                     v.kind = if units.iter().any(|(_, pin)| pin.hidden) { "hidden_pin_mismatch" } else { "pin_on_two_nets" };
                     v.fix = "wire the pin the same on every unit (sch.connect); a hidden pin joins the net it is named for (`hidden_net` in the symbol)".into();
                     units.into_iter().map(|(s, pin_)| (s.at, SchRef { pin: pin.map(|(d, _)| format!("{d}.{}", pin_.number)), ..s.item() })).collect()
