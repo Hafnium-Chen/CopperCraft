@@ -145,6 +145,8 @@ mod sch_route;
 mod rules;
 mod harness;
 mod sheets;
+mod break_wire;
+pub use break_wire::{WireCut, cut_contacts, cut_ends, cut_pieces, wire_cut, wire_point};
 pub mod sheet_sync;
 mod select;
 mod frames;
@@ -252,6 +254,7 @@ pub fn all() -> Vec<&'static Command> {
     v.extend(add_existing::all());
     v.extend(sheets::all());
     v.extend(guides::all());
+    v.extend(break_wire::all());
     v.extend(sheet_sync::all());
     v.extend(select::all());
     v.extend(schquery::all());
@@ -871,7 +874,7 @@ cmd!(PCB_VIA, "pcb.place.via", "Via", "Place a through via. Without a net it tak
         Ok(json!({"id": id.0, "net": net.and_then(|n| b.net_name(n)), "repoured": stale.iter().map(|p| p.0).collect::<Vec<_>>()}))
     });
 
-cmd!(PCB_MOVE_COMPONENT, "pcb.component.place", "Place Component", "Move a component by designator to `at`, with optional rotation and side. Rotation is Altium's number on either side: a bottom part (`bottom: true`) is flipped top to bottom in its own frame, then turned by `rotation`. A locked part is refused: unlock it first.", edits: true,
+cmd!(PCB_MOVE_COMPONENT, "pcb.component.place", "Place Component", "Move a component by designator to `at`, with optional rotation and side. Rotation is the same number on either side: a bottom part (`bottom: true`) is flipped top to bottom in its own frame, then turned by `rotation`. A locked part is refused: unlock it first.", edits: true,
     example: json!({"board": 0, "designator": "R1", "at": ["2000mil", "1500mil"], "rotation": 90, "bottom": false}),
     run: |s, v| {
         #[derive(Deserialize)]

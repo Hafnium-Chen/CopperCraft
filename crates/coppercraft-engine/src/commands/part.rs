@@ -457,7 +457,7 @@ fn params_json(p: &Part) -> Value {
     json!(p.params.iter().map(|q| json!({"name": q.name, "value": q.value})).collect::<Vec<_>>())
 }
 
-cmd!(PART_PARAM_SET, "part.param.set", "Component Parameter", "Set a parameter on an open part, as Altium's component Parameters list: `name` and `value` (\"Tolerance\": \"1%\", \"Voltage\": \"50V\", \"Package\": \"0603\"), or `params` as an object of several. Placed copies of the part carry its parameters. A name that is a field of the part (MPN, Manufacturer) sets that field, so the part keeps one MPN; changing one of those turns the part Unverified. An existing name (any case) changes in place; an empty `value` is allowed and keeps the name. part.get lists them, part.param.remove removes one.", edits: true,
+cmd!(PART_PARAM_SET, "part.param.set", "Component Parameter", "Set a parameter on an open part, as the component Parameters list does: `name` and `value` (\"Tolerance\": \"1%\", \"Voltage\": \"50V\", \"Package\": \"0603\"), or `params` as an object of several. Placed copies of the part carry its parameters. A name that is a field of the part (MPN, Manufacturer) sets that field, so the part keeps one MPN; changing one of those turns the part Unverified. An existing name (any case) changes in place; an empty `value` is allowed and keeps the name. part.get lists them, part.param.remove removes one.", edits: true,
     example: json!({"part": "RES-0603-WIDE", "name": "Tolerance", "value": "1%"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -864,7 +864,7 @@ cmd!(PART_SHAPE_REMOVE, "part.shape.remove", "Delete Symbol Graphic", "Remove a 
         Ok(json!({"shapes": left}))
     });
 
-cmd!(PART_UNIT_ADD, "part.unit.add", "Add Part", "Add a unit to an open part, as Altium's Tools > New Part: a dual op-amp is two units placed apart (U1A, U1B) that share one footprint. The new unit is empty, or a copy of unit `copy` without its pins. Draw on it with `unit` in part.pin.add and part.shape.add. Returns the new unit's number.", edits: true,
+cmd!(PART_UNIT_ADD, "part.unit.add", "Add Part", "Add a unit to an open part, as Tools > New Part does: a dual op-amp is two units placed apart (U1A, U1B) that share one footprint. The new unit is empty, or a copy of unit `copy` without its pins. Draw on it with `unit` in part.pin.add and part.shape.add. Returns the new unit's number.", edits: true,
     example: json!({"part": "RES-0603-WIDE", "copy": 1}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -1167,7 +1167,7 @@ cmd!(PART_FOOTPRINT_GENERATE, "part.footprint.generate", "Footprint Wizard", "Re
         Ok(out)
     });
 
-cmd!(PART_SYMBOL_FROM_PINS, "part.symbol.from_pins", "Symbol From Pin Table", "Replace an open part's symbol with a box laid out from its pin table, Altium sized (300 mil pins on the 100 mil grid): supply pins on top, ground pins (GND, VSS, V-) at the bottom, inputs on the left, outputs on the right, the rest filling the shorter side. Each side is grouped by type (inputs, outputs, open collector and tristate, bidirectional, passive) with an empty pitch between groups, in table order within a group. Give `pins` as [{number, name, type, side}] (type in, out, bidir, power, passive, open_collector, hiz; side left, right, top or bottom overrides the layout), or `table` as CSV or TSV pasted from a datasheet or spreadsheet, one pin a line: number, name, type, side (a header row and quotes are fine). If the footprint already has pads, `warning` names pins with no pad and pads with no pin.", edits: true,
+cmd!(PART_SYMBOL_FROM_PINS, "part.symbol.from_pins", "Symbol From Pin Table", "Replace an open part's symbol with a box laid out from its pin table, at the usual size (300 mil pins on the 100 mil grid): supply pins on top, ground pins (GND, VSS, V-) at the bottom, inputs on the left, outputs on the right, the rest filling the shorter side. Each side is grouped by type (inputs, outputs, open collector and tristate, bidirectional, passive) with an empty pitch between groups, in table order within a group. Give `pins` as [{number, name, type, side}] (type in, out, bidir, power, passive, open_collector, hiz; side left, right, top or bottom overrides the layout), or `table` as CSV or TSV pasted from a datasheet or spreadsheet, one pin a line: number, name, type, side (a header row and quotes are fine). If the footprint already has pads, `warning` names pins with no pad and pads with no pin.", edits: true,
     example: json!({"part": "RES-0603-WIDE", "pins": [{"number": "1", "name": "OUT", "type": "out"}, {"number": "2", "name": "V-", "type": "power"}, {"number": "3", "name": "IN+", "type": "in"}, {"number": "4", "name": "IN-", "type": "in"}, {"number": "5", "name": "V+", "type": "power"}]}),
     run: |s, v| {
         #[derive(Deserialize)]
