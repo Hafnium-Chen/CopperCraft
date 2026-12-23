@@ -192,8 +192,11 @@ fn only_the_listed_fields_reach_the_library_byte_for_byte() {
     assert_eq!((w.state().1, w.state().2, w.state().4), (state.1, state.2, state.4));
 }
 
+/// Pins, pads with their places, and the 3D model.
+type Placed = (Vec<String>, Vec<(String, i64, i64)>, Option<String>);
+
 /// The pins, pads and 3D model of U1 on a fresh board with `part` placed.
-fn on_board(s: &mut Session, part: &str) -> (Vec<String>, Vec<(String, i64, i64)>, Option<String>) {
+fn on_board(s: &mut Session, part: &str) -> Placed {
     s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
     s.run("sch.place.part", json!({"sheet": 0, "part": part, "at": ["1000mil", "1000mil"], "designator": "U1"})).unwrap();
     s.run("pcb.board.add", json!({"name": "B", "outline": [["0mm", "0mm"], ["50mm", "0mm"], ["50mm", "50mm"], ["0mm", "50mm"]]})).unwrap();

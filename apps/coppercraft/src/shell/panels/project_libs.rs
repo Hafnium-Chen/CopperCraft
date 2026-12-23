@@ -573,14 +573,14 @@ mod tests {
         // Adding a library reads them all again.
         coppercraft_parts::cclib::merge_into(&dir.join("other.cclib"), [part]).unwrap();
         s.session.run("library.add", json!({"path": dir.join("other.cclib")})).unwrap();
-        let mut frame = |s: &mut Shell, modifiers, mut events: Vec<Event>| {
+        let frame = |s: &mut Shell, modifiers, mut events: Vec<Event>| {
             events.insert(0, Event::ModifiersChanged(modifiers));
             let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(400.0, 900.0))), events, focused: true, ..Default::default() };
             let mut out = ctx.run_ui(input, |ui| s.pn_projects(ui));
             out.textures_delta.clear();
             out.shapes.iter().filter_map(|x| if let Shape::Text(t) = &x.shape { Some((t.galley.job.text.clone(), t.pos)) } else { None }).collect::<Vec<_>>()
         };
-        let mut click = |s: &mut Shell, id: &str, button, modifiers| {
+        let click = |s: &mut Shell, id: &str, button, modifiers| {
             for _ in 0..2 { frame(s, modifiers, vec![]); }
             let shown = frame(s, modifiers, vec![]);
             let at = shown.iter().find(|(t, _)| t == id).unwrap_or_else(|| panic!("no {id} in {shown:?}")).1 + egui::vec2(4.0, 4.0);
