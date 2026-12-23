@@ -530,6 +530,10 @@ every copper neck as Altium does (also on repour). `info` in the result lists no
     get new ids). Two different sheets added under one file name conflict: rename one file (`git mv`) and its path in
     the .ccprj, commit, merge again. The first save or `vcs.commit` sets this up in an existing repository as well, with a
     `.gitattributes` in the project's folder; commit that file so clones use it too.
+    Opening the merged project links each board part to its schematic part again where ids clashed. If both branches
+    gave a new part the same designator, a board part of that name is linked to neither: `design.check` names them;
+    rename one, then update the PCB. Two different 3D models added under one id always conflict (`prefer` does not
+    settle it): the message says which id to change.
     After a merge run `pcb.update_from_schematic`, `design.check` and `pcb.drc`: each side was only checked on its own.
     Sharing with a team (needs the `git` program; it uses your SSH agent or git credential helper and never
     prompts): `vcs.remote.set {"url": "git@server:team/board.git"}` once (no url shows it, "" removes it), then

@@ -418,6 +418,22 @@ mod merging {
         assert!(m.text.contains("\"not_fitted\":[{\"part\":\"4\",\"was\":\"R1\"},\"R20\"]"), "{}", m.text);
     }
 
+    /// A sheet item given a new id keeps the ones it had, through a second merge as well, until the
+    /// project is opened: a board can still name the first.
+    #[test]
+    fn a_sheet_item_with_a_new_id_says_which_ids_it_had() {
+        let sheet = |items: &[(u64, &str)]| {
+            let line = |(id, text): &(u64, &str)| format!("{{\"item\":{{\"id\":{id},\"kind\":\"{text}\"}}}}\n");
+            format!("{{\"format\":\"ccsch 1\",\"id\":1}}\n{}", items.iter().map(line).collect::<String>())
+        };
+        let base = sheet(&[(2, "x")]);
+        let once = merge(&base, &sheet(&[(2, "x"), (3, "ours")]), &sheet(&[(2, "x"), (3, "theirs")])).text;
+        assert!(once.contains("{\"item\":{\"id\":4,\"kind\":\"theirs\",\"was\":[3]}}"), "{once}");
+        let twice = merge(&base, &sheet(&[(2, "x"), (3, "ours"), (4, "third")]), &once);
+        assert!(twice.conflicts.is_empty(), "{:?}", twice.conflicts);
+        assert!(twice.text.contains("{\"item\":{\"id\":5,\"kind\":\"theirs\",\"was\":[3,4]}}"), "{}", twice.text);
+    }
+
     /// Deleting a net moves the number of every net after it.
     #[test]
     fn a_deleted_net_does_not_move_the_other_sides_copper() {
