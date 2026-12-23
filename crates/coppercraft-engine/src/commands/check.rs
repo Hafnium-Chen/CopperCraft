@@ -2,8 +2,8 @@
 
 use super::{P, push_sch};
 use crate::{Command, Error, Session, params};
-use coppercraft_connect::directives::WIRE_REACH;
 use coppercraft_connect::erc_options::{ErcOptions, KINDS, Level, SLOTS, slot};
+use coppercraft_model::contact::{CONTACT_REACH, ROUNDING};
 use coppercraft_model::geom::{Point, Rect, RectGrid, distance_to_segment, ring_contains, to_mm};
 use coppercraft_model::sch::PinType;
 use coppercraft_model::{Project, param, pcb, sch};
@@ -275,15 +275,21 @@ fn erc_marked(p: &Project, honour_markers: bool) -> Vec<ErcViolation> {
             let sch::Kind::Wire { points, .. } = &item.kind else { continue };
             let mut near = vec![];
             for w in points.windows(2) {
-                grid.any_candidate(Rect::new(w[0], w[1]).inflate(WIRE_REACH as i64), |i, _| {
+                grid.any_candidate(Rect::new(w[0], w[1]).inflate(CONTACT_REACH as i64), |i, _| {
                     near.push(i);
                     false
                 });
             }
             near.sort_unstable();
             near.dedup();
-            near.retain(|&i| points.windows(2).any(|w| distance_to_segment(here[i].1.at, w[0], w[1]) < 1.0));
-            let ends = |i: usize| points.iter().any(|v| v.distance(here[i].1.at) <= WIRE_REACH);
+            // A pin a little off this wire may be on another one instead; then it has that one's net.
+            let net = netlist.items.get(&(si, item.id)).map(String::as_str);
+            near.retain(|&i| {
+                let ((d, n), pin) = here[i];
+                let off = points.windows(2).map(|w| distance_to_segment(pin.at, w[0], w[1])).fold(f64::INFINITY, f64::min);
+                off <= ROUNDING || off <= CONTACT_REACH && netlist.net_of(d, n) == net
+            });
+            let ends = |i: usize| points.iter().any(|v| v.distance(here[i].1.at) <= CONTACT_REACH);
             // A bigger part's pins the wire runs past join its net too. Pins it ends on, and pins that
             // share a name (a row of GND), are meant.
             for part in near.chunk_by(|&x, &y| here[x].0.0 == here[y].0.0) {

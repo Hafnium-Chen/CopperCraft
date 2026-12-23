@@ -271,6 +271,10 @@ fn waivable() -> Vec<(&'static str, Fixture)> {
         ("wire_over_pin", |s| {
             header(s, 0);
         }),
+        ("corner_on_wire", |s| {
+            wire(s, (1000, 1000), (3000, 1000));
+            s.run("sch.place.wire", json!({"sheet": 0, "points": [["1500mil", "2000mil"], ["2000mil", "1000mil"], ["2500mil", "2000mil"]]})).unwrap();
+        }),
     ]
 }
 
@@ -441,6 +445,25 @@ fn a_marker_on_a_pin_end_stays_on_that_pin() {
     assert_eq!(violations(&mut s, "unconnected_wire").len(), 1);
     s.run("sch.place.no_erc", json!({"pin": "R1.1"})).unwrap();
     assert_eq!(violations(&mut s, "unconnected_wire").len(), 1, "the marker on the pin does not cover the far end of its wire");
+}
+
+#[test]
+fn a_wire_that_joins_two_names_is_an_error_with_a_place_until_its_level_changes() {
+    let mut s = top();
+    pin_wire(&mut s);
+    let p = pin(&s, "1");
+    // Out of the side of N1 to a wire named DP, 1.5 mil short of it: Altium joins that too.
+    s.run("sch.place.wire", json!({"sheet": 0, "points": [[p.0 - 1000 * MIL, p.1], [p.0 - 1000 * MIL, p.1 + 1000 * MIL - 38_100]]})).unwrap();
+    s.run("sch.place.wire", json!({"sheet": 0, "points": [[p.0 - 2000 * MIL, p.1 + 1000 * MIL], [p.0, p.1 + 1000 * MIL]]})).unwrap();
+    s.run("sch.place.net_label", json!({"sheet": 0, "at": [p.0 - 1500 * MIL, p.1 + 1000 * MIL], "text": "DP"})).unwrap();
+    let v = violations(&mut s, "net_short");
+    assert_eq!(v.len(), 1, "{:?}", kinds(&mut s));
+    let message = v[0]["message"].as_str().unwrap();
+    assert!(message.starts_with("Wire joins DP and N1 at (") && message.ends_with(" on Top"), "{message}");
+    assert!(v[0]["severity"] == "error" && v[0]["at"]["x"] == p.0 - 1000 * MIL && v[0]["items"].as_array().unwrap().len() == 2, "{}", v[0]);
+    assert_eq!(violations(&mut s, "unconnected_wire").len(), 0, "an end 1.5 mil off a wire is on it");
+    s.project.params.push(coppercraft_model::Param { name: "ErcLevel.net_short".into(), value: "Warning".into() });
+    assert_eq!(violations(&mut s, "net_short")[0]["severity"], "warning");
 }
 
 #[test]

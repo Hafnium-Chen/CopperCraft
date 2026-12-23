@@ -130,6 +130,7 @@ pub const KINDS: &[(&str, &str, Option<Level>)] = &[
     ("wire_through_pin", "Wire running across both ends of a part", Some(Level::Warning)),
     ("wire_over_pin", "Wire running over a pin without ending on it", Some(Level::Warning)),
     ("net_short", "One net with two names", Some(Level::Error)),
+    ("corner_on_wire", "Wire corner on the side of another wire", Some(Level::Warning)),
     ("netlist", "Other net naming problems", Some(Level::Warning)),
     ("bus_width_mismatch", "Bus widths differ between sheet entry and port", Some(Level::Error)),
     ("sheet_entry_no_port", "Sheet entry with no matching port", Some(Level::Warning)),
