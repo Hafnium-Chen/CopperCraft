@@ -2,7 +2,8 @@
 //! track ends follow pads, vias and tracks on a board; one track dragged on its own slides
 //! square to itself and its neighbours stretch along their own lines so corners keep their angle.
 
-use super::{Len, P, Targets, board_mut, push_sch, reflect, sheet_mut, targets, transform};
+use super::follow::Held;
+use super::{Len, P, Targets, board_mut, reflect, targets, transform};
 use crate::{Command, Error, Result, Sel, Session, params};
 use coppercraft_model::geom::{Point, pt};
 use coppercraft_model::{Id, pcb, sch};
@@ -42,50 +43,12 @@ pub fn tidy(points: &[Point]) -> Vec<Point> {
     out
 }
 
-/// A wire whose end moved by `d` stays square: when its first leg is followed by a square
-/// corner that leg slides with the end, otherwise a corner goes on the first leg's line.
-/// Returns how far a slid leg moved sideways (zero when nothing slid).
-fn stretch(points: &mut Vec<Point>, first: bool, d: Point) -> Point {
-    if !first {
-        points.reverse();
-    }
-    let (e, n, e2) = (points[0], points[1], points[0] + d);
-    let next = points.get(2).copied();
-    let mut slid = Point::ZERO;
-    if e.y == n.y && d.y != 0 && next.is_some_and(|q| q.x == n.x) {
-        points[1].y += d.y;
-        points[0] = e2;
-        slid = pt(0, d.y);
-    } else if e.x == n.x && d.x != 0 && next.is_some_and(|q| q.y == n.y) {
-        points[1].x += d.x;
-        points[0] = e2;
-        slid = pt(d.x, 0);
-    } else {
-        let corner = if e.y == n.y { pt(e2.x, e.y) } else if e.x == n.x { pt(e.x, e2.y) } else { e2 };
-        points[0] = corner;
-        points.insert(0, e2);
-    }
-    *points = tidy(points);
-    if !first {
-        points.reverse();
-    }
-    slid
-}
-
-/// A wire that was stretched: how it ran before and after, and the leg that slid sideways.
-struct Stretched {
-    before: Vec<Point>,
-    after: Vec<Point>,
-    leg: (Point, Point),
-    slid: Point,
-}
-
 pub(super) fn on_segment(q: Point, (a, b): (Point, Point)) -> bool {
     coppercraft_model::geom::distance_to_segment(q, a, b) < 1.0
 }
 
 /// The point of the path `points` closest to `q`.
-fn nearest_on(points: &[Point], q: Point) -> Point {
+pub(super) fn nearest_on(points: &[Point], q: Point) -> Point {
     let on = points.windows(2).map(|w| {
         let (a, ab) = (w[0], w[1] - w[0]);
         let len = ab.dot(ab) as f64;
@@ -131,7 +94,7 @@ pub(super) fn locked_part(s: &Session, sel: Sel) -> Option<String> {
     }
 }
 
-cmd!(SCH_DRAG, "sch.drag", "Drag", "Move `items` (or the selection) by dx, dy, dragging the ends of wires attached to moved pins and ports, and of wires teed onto a moved wire, so the wires stay square. Where a part, wire, net label, power port, port, No ERC or directive sat straight on a pin, power port or port with no wire to stretch, a new wire is added so it stays connected. Net labels, No ERC markers, parameter set directives and junctions on a moved pin, or on a wire that moves or stretches, stay on it, except that a net label or junction also on a wire that stays is left there. With `angle` (degrees counter-clockwise) or `mirror` (\"x\" swaps left and right, \"y\" top and bottom) about `about` it turns or flips them instead, the wires still following, as Space, X and Y do in the middle of a drag.", edits: true,
+cmd!(SCH_DRAG, "sch.drag", "Drag", "Move `items` (or the selection) by dx, dy, dragging the ends of wires, buses and signal harnesses attached to moved pins, ports, sheet entries and harness connectors, and of wires teed onto a moved wire, so they stay square. Where a part, wire, net label, power port, port, No ERC or directive sat straight on a pin, power port, port or entry with no wire to stretch, a new wire is added so it stays connected. Net labels, No ERC markers, parameter set directives and junctions on a moved pin, or on a wire that moves or stretches, stay on it, except that a net label or junction also on a wire that stays is left there. With `angle` (degrees counter-clockwise) or `mirror` (\"x\" swaps left and right, \"y\" top and bottom) about `about` it turns or flips them instead, the wires still following, as Space, X and Y do in the middle of a drag.", edits: true,
     example: json!({"dx": "100mil", "dy": 0}),
     run: |s, v| {
         let a: SchDragArgs = params("sch.drag", v)?;
@@ -154,28 +117,8 @@ cmd!(SCH_DRAG, "sch.drag", "Drag", "Move `items` (or the selection) by dx, dy, d
         };
         let items = targets(s, a.t)?;
         refuse_locked(s, &items)?;
-        // Every connection point of what moves, before it moves.
-        let mut ends: Vec<(usize, Point)> = vec![];
-        let mut segs: Vec<(usize, Point, Point)> = vec![];
-        for sel in &items {
-            let Sel::Sheet { sheet, id } = *sel else { continue };
-            let Some(item) = s.project.sheets.get(sheet).and_then(|sh| sh.items.iter().find(|i| i.id == Id(id))) else { continue };
-            match &item.kind {
-                sch::Kind::Component(c) => ends.extend(c.symbol.pins.iter().filter(|p| p.part == 0 || p.part == c.part).map(|p| (sheet, c.placement.apply(p.hot())))),
-                sch::Kind::PowerPort(p) => ends.push((sheet, p.at)),
-                sch::Kind::NetLabel(l) => ends.push((sheet, l.at)),
-                sch::Kind::Port(p) => ends.push((sheet, p.at)),
-                sch::Kind::Junction { at } => ends.push((sheet, *at)),
-                sch::Kind::Wire { points, .. } => {
-                    if let Some((&first, &last)) = points.first().zip(points.last()) {
-                        ends.extend([(sheet, first), (sheet, last)]);
-                    }
-                    segs.extend(points.windows(2).map(|w| (sheet, w[0], w[1])));
-                }
-                _ => {}
-            }
-        }
-        let links = pin_links(s, &items, &ends, &segs, &f);
+        let held = Held::of(s, &items);
+        let links = held.links(s, &f);
         for sel in &items {
             if let Some(swap_x) = horiz {
                 reflect(s, *sel, &f, swap_x)?;
@@ -183,102 +126,7 @@ cmd!(SCH_DRAG, "sch.drag", "Drag", "Move `items` (or the selection) by dx, dy, d
                 transform(s, *sel, &f, angle)?;
             }
         }
-        let (mut stretched, mut followed, mut added) = (0, 0, 0);
-        let sheets: std::collections::BTreeSet<usize> = ends.iter().map(|e| e.0).collect();
-        for si in sheets {
-            let here: Vec<Point> = ends.iter().filter(|e| e.0 == si).map(|e| e.1).collect();
-            // A wire teed onto the side of a moved wire follows it too (its end was on the old side).
-            let mut sides: Vec<(Point, Point)> = segs.iter().filter(|e| e.0 == si).map(|e| (e.1, e.2)).collect();
-            let held = |q: Point, sides: &[(Point, Point)]| here.contains(&q) || sides.iter().any(|(a, b)| coppercraft_model::geom::distance_to_segment(q, *a, *b) < 1.0);
-            let wires: Vec<_> = s.project.sheets[si].items.iter().filter_map(|item| match &item.kind {
-                sch::Kind::Wire { points, .. } if points.len() >= 2 && !items.contains(&Sel::Sheet { sheet: si, id: item.id.0 }) => Some((item.id, points)),
-                _ => None,
-            }).collect();
-            let mut moving_wires = std::collections::HashSet::new();
-            // A wire with both ends held moves as a whole. Add its original sides before
-            // editing any wires so a branch attached to that wire follows it too.
-            loop {
-                let before = moving_wires.len();
-                for &(id, points) in &wires {
-                    if !moving_wires.contains(&id) && held(points[0], &sides) && held(points[points.len() - 1], &sides) {
-                        moving_wires.insert(id);
-                        sides.extend(points.windows(2).map(|w| (w[0], w[1])));
-                    }
-                }
-                if moving_wires.len() == before {
-                    break;
-                }
-            }
-            let mut changed: Vec<Stretched> = vec![];
-            // The legs of wires that neither move nor stretch.
-            let mut staying: Vec<(Point, Point)> = vec![];
-            for item in &mut sheet_mut(s, si)?.items {
-                let id = item.id;
-                if items.contains(&Sel::Sheet { sheet: si, id: id.0 }) {
-                    continue;
-                }
-                // Decide on the shared copy first so only the wires that change are copied.
-                let sch::Kind::Wire { points, .. } = &item.kind else { continue };
-                let n = points.len();
-                if n < 2 {
-                    continue;
-                }
-                let (first, last) = (held(points[0], &sides), held(points[n - 1], &sides));
-                let moving = moving_wires.contains(&id);
-                if !moving && !first && !last {
-                    staying.extend(points.windows(2).map(|w| (w[0], w[1])));
-                    continue;
-                }
-                let sch::Kind::Wire { points, .. } = &mut item.kind else { continue };
-                if moving {
-                    points.iter_mut().for_each(|p| *p = f(*p));
-                } else {
-                    let end = if first { points[0] } else { points[n - 1] };
-                    let leg = if first { (points[0], points[1]) } else { (points[n - 2], points[n - 1]) };
-                    let before = points.clone();
-                    let slid = stretch(points, first, f(end) - end);
-                    if points.len() < 2 {
-                        return Err(Error::Refused(format!("drag would leave wire {} with no length", id.0)));
-                    }
-                    changed.push(Stretched { before, after: points.clone(), leg, slid });
-                }
-                stretched += 1;
-            }
-            // What is pinned to a moved pin or wire goes with it (turning with it); what sits
-            // on a stretched wire stays on the wire.
-            let marks: Vec<(Id, Point)> = s.project.sheets[si].items.iter().filter_map(|item| {
-                // A net label or junction also on a wire that stays belongs to that wire.
-                let stays = |at: Point| staying.iter().any(|&g| on_segment(at, g));
-                // What sits on a pin, power port or port that does not move stays on it.
-                let fixed = |at: Point| links.iter().any(|l| l.sheet == si && l.from == at);
-                let at = match &item.kind {
-                    sch::Kind::NetLabel(l) if !stays(l.at) && !fixed(l.at) => l.at,
-                    sch::Kind::Junction { at } if !stays(*at) && !fixed(*at) => *at,
-                    sch::Kind::NoErc { at, .. } if !fixed(*at) => *at,
-                    sch::Kind::ParameterSet(p) if !fixed(p.at) => p.at,
-                    _ => return None,
-                };
-                (!items.contains(&Sel::Sheet { sheet: si, id: item.id.0 })).then_some((item.id, at))
-            }).collect();
-            for (id, at) in marks {
-                let sel = Sel::Sheet { sheet: si, id: id.0 };
-                if held(at, &sides) {
-                    transform(s, sel, &f, angle)?;
-                    followed += 1;
-                } else if let Some(w) = changed.iter().find(|w| w.before.windows(2).any(|g| on_segment(at, (g[0], g[1])))) {
-                    let shift = if on_segment(at, w.leg) { w.slid } else { Point::ZERO };
-                    let to = nearest_on(&w.after, at + shift);
-                    if to != at {
-                        transform(s, sel, &|_| to, 0.0)?;
-                        followed += 1;
-                    }
-                }
-            }
-        }
-        for l in &links {
-            push_sch(s, l.sheet, sch::Kind::Wire { points: l.points(), style: Default::default() })?;
-            added += 1;
-        }
+        let (stretched, followed) = held.follow(s, &links, &f, angle)?;
         // Part text follows the part and steps clear of anything it now sits on.
         for sel in &items {
             let Sel::Sheet { sheet, id } = *sel else { continue };
@@ -286,79 +134,8 @@ cmd!(SCH_DRAG, "sch.drag", "Drag", "Move `items` (or the selection) by dx, dy, d
                 super::labels::tidy_sheet(sh, Some(&[Id(id)]), false, &mut vec![], &mut vec![]);
             }
         }
-        Ok(json!({"moved": items.len(), "wires_stretched": stretched, "wires_added": added, "followed": followed}))
+        Ok(json!({"moved": items.len(), "wires_stretched": stretched, "wires_added": links.len(), "followed": followed}))
     });
-
-/// A wire to add from something that stays put to where the thing that sat on it went.
-struct Link {
-    sheet: usize,
-    from: Point,
-    to: Point,
-    /// The way a pin points out from its part, to leave it that way.
-    out: Point,
-    /// Points the corner keeps clear of: a corner on a pin would connect to it.
-    taken: Vec<Point>,
-}
-
-impl Link {
-    fn points(&self) -> Vec<Point> {
-        let (a, b) = (self.from, self.to);
-        if a.x == b.x || a.y == b.y {
-            return vec![a, b];
-        }
-        let (flat, upright) = (pt(b.x, a.y), pt(a.x, b.y));
-        // Carry on out of the pin when the far end is ahead of it, else turn off at once.
-        let along = if self.out.x.abs() >= self.out.y.abs() {
-            if (b.x - a.x).signum() == -self.out.x.signum() { [upright, flat] } else { [flat, upright] }
-        } else if (b.y - a.y).signum() == -self.out.y.signum() {
-            [flat, upright]
-        } else {
-            [upright, flat]
-        };
-        let corner = along.into_iter().find(|c| !self.taken.contains(c)).unwrap_or(along[0]);
-        vec![a, corner, b]
-    }
-}
-
-/// The wires a drag has to add: one from each pin, power port and port that stays put and had
-/// something moving sat straight on it. `ends` and `segs` are what moves, before it moves.
-fn pin_links(s: &Session, items: &[Sel], ends: &[(usize, Point)], segs: &[(usize, Point, Point)], f: &impl Fn(Point) -> Point) -> Vec<Link> {
-    let mut links: Vec<Link> = vec![];
-    for (si, sheet) in s.project.sheets.iter().enumerate() {
-        let selected = |id: Id| items.contains(&Sel::Sheet { sheet: si, id: id.0 });
-        let mut moved: Vec<Point> = ends.iter().filter(|e| e.0 == si).map(|e| e.1).collect();
-        moved.extend(sheet.items.iter().filter(|i| selected(i.id)).filter_map(|i| match &i.kind {
-            sch::Kind::NoErc { at, .. } => Some(*at),
-            sch::Kind::ParameterSet(p) => Some(p.at),
-            _ => None,
-        }));
-        if moved.is_empty() {
-            continue;
-        }
-        let mut fixed: Vec<(Point, Point, bool)> = vec![];
-        for item in sheet.items.iter().filter(|i| !selected(i.id)) {
-            match &item.kind {
-                sch::Kind::Component(c) => fixed.extend(c.symbol.pins.iter().filter(|p| p.part == 0 || p.part == c.part).map(|p| {
-                    let hot = c.placement.apply(p.hot());
-                    (hot, hot - c.placement.apply(p.at), true)
-                })),
-                sch::Kind::PowerPort(p) => fixed.push((p.at, Point::ZERO, false)),
-                sch::Kind::Port(p) => fixed.extend(coppercraft_connect::port_ends(p).map(|q| (q, Point::ZERO, false))),
-                _ => {}
-            }
-        }
-        let taken: Vec<Point> = fixed.iter().map(|p| p.0).collect();
-        for (from, out, pin) in fixed {
-            // A power port or port also takes a wire that passes through it; a pin only an end.
-            let touched = moved.contains(&from) || !pin && segs.iter().any(|g| g.0 == si && on_segment(from, (g.1, g.2)));
-            let to = f(from);
-            if touched && to != from && !links.iter().any(|l| l.sheet == si && l.from == from) {
-                links.push(Link { sheet: si, from, to, out, taken: taken.clone() });
-            }
-        }
-    }
-    links
-}
 
 /// Where the lines a+t*r and c+u*q cross, or None when parallel.
 pub(super) fn cross_point(a: Point, r: Point, c: Point, q: Point) -> Option<Point> {

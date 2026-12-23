@@ -8,6 +8,7 @@ mod thumb;
 pub use pick::{BoardPickCache, Look, Under, under};
 pub use thumb::{SIZE as THUMB, thumb};
 
+use coppercraft_engine::commands::{self, Handle};
 use coppercraft_model::geom::{Coord, Point};
 use coppercraft_model::{Id, pcb, sch};
 use egui::{Align2, Color32, FontId, Pos2, Shape, Stroke, vec2};
@@ -263,7 +264,8 @@ fn glow_px() -> f32 {
     GLOW.get().map_or(0.0, |g| g.1)
 }
 
-/// A grip on a selected wire, bus or signal harness: vertex `index` of item `id`, at `at`.
+/// A grip on a selected item `id`, at `at`: vertex `index` of a wire, bus or signal harness, or
+/// edge or corner `index` (in [`Handle::ALL`]) of a box such as a sheet symbol.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Grip {
     pub id: u64,
@@ -271,12 +273,17 @@ pub struct Grip {
     pub at: Point,
 }
 
-/// The grips of the items `ids` on `sheet`: one at each vertex of a wire, bus or signal harness.
+/// The grips of the items `ids` on `sheet`: one at each vertex of a wire, bus or signal harness,
+/// and on the corners and edges of a box, but not on top of an entry.
 pub fn sheet_grips(sheet: &sch::Sheet, ids: &[u64]) -> Vec<Grip> {
     let mut out = vec![];
     for i in sheet.items.iter().filter(|i| ids.contains(&i.id.0)) {
         if let sch::Kind::Wire { points, .. } | sch::Kind::Bus { points, .. } | sch::Kind::SignalHarness { points, .. } = &i.kind {
             out.extend(points.iter().enumerate().map(|(index, at)| Grip { id: i.id.0, index, at: *at }));
+        } else if let Some(r) = commands::frame(&i.kind) {
+            let on = commands::edge_points(&i.kind);
+            let spots = Handle::ALL.iter().enumerate().map(|(index, h)| Grip { id: i.id.0, index, at: h.0.at(r) });
+            out.extend(spots.filter(|g| on.iter().all(|p| p.0 != g.at)));
         }
     }
     out
@@ -2639,6 +2646,48 @@ mod tests {
             assert_eq!(words, bare, "{what}: the text sits where it does without markup");
             assert_eq!(n, m + 1, "{what}: one bar more");
         }
+    }
+
+    /// Names on pins 100 mil apart: what is drawn for one (tails, bar and all) stays off its own pin
+    /// line and the next one, with clear space on both sides.
+    #[test]
+    fn text_on_pins_100_mil_apart_fits_between_them() {
+        let mil = 25_400;
+        let xf = Xf { screen: Pos2::new(1000.0, 1000.0), centre: Pos2::new(0.0, 0.0), zoom: 1.0 };
+        // The lowest and highest ink of `kind`'s text, in mil above the origin.
+        let ink = |kind: sch::Kind, kept: &dyn Fn(egui::Rect) -> bool| {
+            let sheet = sheet_of(vec![sch::Item { id: coppercraft_model::Id(1), origin: None, style: Default::default(), kind }]);
+            let project = coppercraft_model::Project { sheets: vec![sheet.clone().into()], ..Default::default() };
+            let mut cache = SheetCache::default();
+            cache.update(0, &project, 0, None);
+            let r = scene(|p| sheet_cached(p, &xf, &cache, &sheet)).iter().filter_map(|s| match s {
+                Shape::Text(t) => Some(t.galley.mesh_bounds.translate(t.pos.to_vec2())),
+                s => Some(s.visual_bounding_rect()).filter(|r| kept(*r)),
+            }).fold(egui::Rect::NOTHING, |a, b| a.union(b));
+            (1000.0 - r.max.y, 1000.0 - r.min.y)
+        };
+        let name = "/N/g/p/y/Q_j";
+        // Half a wire is 5 mil: at least 5 mil more is clear above and below a net label's text.
+        for angle in [0.0, 180.0] {
+            let mut l = label(1, Point::ZERO, name).kind;
+            if let sch::Kind::NetLabel(l) = &mut l {
+                l.angle = angle;
+            }
+            let (low, high) = ink(l, &|_| true);
+            assert!(low >= 5.0 && high > 60.0 && high <= 90.0, "net label at {angle}: {low} to {high} mil");
+        }
+        // Text centred on its pin's line: it and the same text a pin away keep 10 mil between them.
+        let port = sch::Kind::Port(sch::Port { at: Point::ZERO, name: name.into(), width: 1000 * mil, height: 100 * mil, ..Default::default() });
+        let power = |angle| sch::Kind::PowerPort(sch::PowerPort { at: Point::ZERO, net: name.into(), show_net: true, angle, ..Default::default() });
+        let set = |angle| sch::Kind::ParameterSet(sch::ParameterSet { at: Point::ZERO, name: "Agpyj_".into(), angle, params: vec![], hidden: vec![] });
+        for (what, kind) in [("port", port), ("power port", power(0.0)), ("power port", power(180.0)), ("directive", set(0.0)), ("directive", set(180.0))] {
+            // Of the lines, only the bar over the name counts: it is flat and off the pin's line.
+            let (low, high) = ink(kind, &|r| r.height() < 8.0 && r.center().y < 990.0 && r.width() < 400.0 && r.width() > 100.0);
+            assert!(low < 0.0 && high > 0.0 && high - low <= 90.0, "{what}: {low} to {high} mil");
+        }
+        // A No ERC cross has no text; the cross itself stays in its own half of the gap.
+        let cross = sch::no_erc_box(Point::ZERO);
+        assert!(cross.max.y < 50 * mil && cross.min.y > -50 * mil);
     }
 
     #[test]

@@ -19,7 +19,7 @@ pub fn all() -> Vec<&'static Command> {
     vec![&SCH_WIRE_VERTEX]
 }
 
-cmd!(SCH_WIRE_VERTEX, "sch.wire.vertex", "Edit Wire Vertex", "Edit one vertex of wire, bus or harness `id` on `sheet`: move vertex `index` (or the vertex nearest `at`) `to` a point or `by` an offset, `delete` it, `split` segment `index` (from vertex `index` to the next) with a new vertex at `to`, or with `segment` move segment `index` (or the one nearest `at`) `by` an offset, square to it when it is level or upright, its neighbours stretching to follow and a new corner keeping an end that moves off where it was. With nothing to do it lists the vertices. Segment edits keep existing connections or refuse the move.", edits: true,
+cmd!(SCH_WIRE_VERTEX, "sch.wire.vertex", "Edit Wire Vertex", "Edit one vertex of wire, bus or harness `id` on `sheet`: move vertex `index` (or the vertex nearest `at`) `to` a point or `by` an offset, `delete` it, `split` segment `index` (from vertex `index` to the next, or the segment nearest `at`) with a new vertex at `to`, or with `segment` move segment `index` (or the one nearest `at`) `by` an offset, square to it when it is level or upright, its neighbours stretching to follow and a new corner keeping an end that moves off where it was. With nothing to do it lists the vertices. Segment edits keep existing connections or refuse the move.", edits: true,
     example: json!({"sheet": 0, "id": 7, "index": 1, "to": ["1500mil", "1200mil"]}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -42,18 +42,19 @@ cmd!(SCH_WIRE_VERTEX, "sch.wire.vertex", "Edit Wire Vertex", "Edit one vertex of
             return Err(Error::Refused(format!("#{} has fewer than two vertices; replace it before editing", a.id)));
         }
         let list = |p: &[Point]| json!({"id": a.id, "points": p.iter().map(|q| [q.x, q.y]).collect::<Vec<_>>()});
+        // The segment `index` names, or the one nearest `at`.
+        let segment = || match (a.index, a.at) {
+            (Some(i), _) if i < n - 1 => Ok(i),
+            (Some(i), _) => Err(Error::Refused(format!("#{} has segments 0 to {}, not {i}", a.id, n - 2))),
+            (None, Some(p)) => {
+                let away = |i: usize| distance_to_segment(p.pt(), points[i], points[i + 1]);
+                Ok((0..n - 1).min_by(|&x, &y| away(x).total_cmp(&away(y))).unwrap_or(0))
+            }
+            (None, None) => Err(Error::Refused(format!("say which segment of #{}: `index` 0 to {} (from that vertex to the next) or `at` a point on it", a.id, n - 2))),
+        };
         if a.segment {
             let by = a.by.ok_or_else(|| Error::Refused("say how far the segment goes: `by` an offset".into()))?.pt();
-            let segs = n - 1;
-            let i = match (a.index, a.at) {
-                (Some(i), _) if i < segs => i,
-                (Some(i), _) => return Err(Error::Refused(format!("#{} has segments 0 to {}, not {i}", a.id, segs.saturating_sub(1)))),
-                (None, Some(p)) => {
-                    let p = p.pt();
-                    (0..segs).min_by(|&x, &y| coppercraft_model::geom::distance_to_segment(p, points[x], points[x + 1]).total_cmp(&coppercraft_model::geom::distance_to_segment(p, points[y], points[y + 1]))).unwrap_or(0)
-                }
-                (None, None) => return Err(Error::Refused("say which segment: `index` (from vertex index to the next) or `at` a point on it".into())),
-            };
+            let i = segment()?;
             let mut moved = points.clone();
             move_segment(&mut moved, i, by);
             moved.dedup();
@@ -64,6 +65,7 @@ cmd!(SCH_WIRE_VERTEX, "sch.wire.vertex", "Edit Wire Vertex", "Edit one vertex of
             return Ok(list(points));
         }
         let i = match (a.index, a.at) {
+            _ if a.split && !a.delete => segment()?,
             (Some(i), _) if i < n => i,
             (Some(i), _) => return Err(Error::Refused(format!("#{} has vertices 0 to {}, not {i}", a.id, n.saturating_sub(1)))),
             (None, Some(p)) => {
@@ -79,9 +81,6 @@ cmd!(SCH_WIRE_VERTEX, "sch.wire.vertex", "Edit Wire Vertex", "Edit one vertex of
             points.remove(i);
         } else if a.split {
             let to = a.to.ok_or_else(|| Error::Refused("split needs `to`: where the new vertex goes".into()))?.pt();
-            if i + 1 >= n {
-                return Err(Error::Refused(format!("#{} has segments 0 to {}, not {i}", a.id, n - 2)));
-            }
             points.insert(i + 1, to);
         } else {
             let to = match (a.to, a.by) {
@@ -176,6 +175,12 @@ mod tests {
         let e = s.run("sch.wire.vertex", json!({"sheet": 0, "id": id, "index": 0, "to": ["2000mil", "1500mil"]})).unwrap_err().to_string();
         assert!(e.contains("no length"), "{e}");
         assert_eq!(pts(&s).len(), 2, "a refused edit changes nothing");
+        // A split has to say which segment (#820): by its index, or by a point near it.
+        let e = s.run("sch.wire.vertex", json!({"sheet": 0, "id": id, "split": true, "to": ["1500mil", "1000mil"]})).unwrap_err().to_string();
+        assert!(e.contains("`index`") && e.contains("`at`"), "{e}");
+        s.run("sch.wire.vertex", json!({"sheet": 0, "id": id, "split": true, "at": ["1900mil", "1450mil"], "to": ["2000mil", "1000mil"]})).unwrap();
+        assert_eq!(pts(&s), vec![pt(mil(1000.0), mil(1000.0)), pt(mil(2000.0), mil(1000.0)), pt(mil(2000.0), mil(1500.0))], "`at` near the last vertex still splits the segment it is on");
+        assert_eq!(s.run("sch.wire.vertex", json!({"sheet": 0, "id": id})).unwrap()["points"].as_array().unwrap().len(), 3, "with nothing to do it lists the vertices");
     }
 
     #[test]

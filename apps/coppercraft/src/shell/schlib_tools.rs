@@ -259,7 +259,7 @@ mod tests {
         shell.session.run("part.set", json!({"part": "B", "description": "another"})).unwrap();
         shell.dispatch("schlib.tools.update_schematics");
         assert_eq!(shell.session.library.get("B").unwrap().description, "another");
-        assert!(shell.eco.open && shell.eco.changes.iter().all(|c| c.1 == "R1"), "{:?}", shell.eco.changes);
+        assert!(shell.eco.open && shell.eco.list.rows.iter().all(|r| r.line.object == "R1"), "{:?}", shell.eco.list.rows);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -16,8 +16,20 @@ title = "Choose between things on top of each other"
 about = "Click the same spot again on the board and a list with small pictures shows everything under the pointer."
 
 [[release.item]]
+title = "See what an update will change"
+about = "The Engineering Change Order window groups changes by type as in Altium. Untick what you do not want, and it says why a change cannot be made."
+
+[[release.item]]
 title = "Drag your way"
 about = "Two-click tools also draw by dragging. Hold Ctrl (Cmd on a Mac) while you drag on a board or footprint to leave the grid."
+
+[[release.item]]
+title = "Resize and turn on the sheet"
+about = "Drag the edges and corners of sheet symbols, boxes, notes and images, and connected wires follow. Parts and sheet symbols now turn and flip about their middle."
+
+[[release.item]]
+title = "An icon for every tool"
+about = "Each tool in the bar has its own icon, and the button shows the tool it will start."
 
 [[release.item]]
 title = "A proper test point symbol"
