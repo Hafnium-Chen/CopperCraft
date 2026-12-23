@@ -939,7 +939,16 @@ impl<'a> Ctx<'a> {
 
     fn unrouted(&mut self, board: &Board, uf: &mut Uf) {
         let mut islands: HashMap<NetId, Vec<(usize, usize)>> = HashMap::new();
-        for (root, i) in self.pad_islands(uf) {
+        let pads = self.pad_islands(uf);
+        // The islands each non-plated pad has a side on.
+        let mut split: HashMap<usize, (usize, Vec<usize>)> = HashMap::new();
+        for &(root, i) in &pads {
+            let o = &self.objs[i];
+            if self.unplated.contains(&o.owner) {
+                split.entry(o.owner).or_insert((i, vec![])).1.push(root);
+            }
+        }
+        for (root, i) in pads {
             let Some(net) = self.objs[i].net else { continue };
             let list = islands.entry(net).or_default();
             if !list.iter().any(|(r, _)| *r == root) {
@@ -953,12 +962,14 @@ impl<'a> Ctx<'a> {
             let (_, head) = list[0];
             let Some(rule) = applicable(self.rules, &RuleKind::UnRoutedNet, &self.infos[self.objs[head].info], None) else { continue };
             let tag = label(rule, "");
-            for &(_, i) in &list[1..] {
+            for &(root, i) in &list[1..] {
                 let o = &self.objs[i];
                 let at = o.geo.bbox.centre();
                 let to = &self.objs[head].key;
-                let message = if o.key == *to {
-                    format!("{tag}: net {name}: the two sides of {to} are not connected (its hole is not plated): join them with a via, or plate the pad")
+                // A pad with a side on each island is where the net is broken.
+                let through = split.values().filter(|(_, roots)| roots.contains(&list[0].0) && roots.contains(&root)).map(|&(i, _)| i).min();
+                let message = if let Some(p) = through {
+                    format!("{tag}: net {name}: the two sides of {} are not connected (its hole is not plated): join them with a via, or plate the pad", self.objs[p].key)
                 } else {
                     format!("{tag}: net {name}: {} is not connected to {to}", o.key)
                 };
