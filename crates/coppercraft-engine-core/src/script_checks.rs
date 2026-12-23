@@ -52,8 +52,8 @@ pub fn check_line(entry: &Value) -> String {
 
 /// The reply of a script run for an agent: how many steps ran, each step's result, and what the
 /// check steps found (`checks`, empty when they found nothing).
-pub fn script_reply(script: &Value, results: Vec<Value>) -> Value {
-    let checks = script_checks(script, &results);
+pub fn script_reply(script: &Value, results: &[Value]) -> Value {
+    let checks = script_checks(script, results);
     json!({"steps": results.len(), "results": results, "checks": checks})
 }
 
@@ -76,6 +76,6 @@ mod tests {
         let lines: Vec<String> = found.iter().map(check_line).collect();
         assert_eq!(lines, ["step 1 sch.erc: 0 errors, 2 warnings", "step 3 pcb.drc: 3 errors, 1 warnings", "step 5 design.check: 2 errors, 1 warnings, ready: false (failing: drc, mpn)"]);
         assert_eq!(found.iter().map(check_fails).collect::<Vec<_>>(), [false, true, true]);
-        assert_eq!(script_reply(&script, results.to_vec())["checks"], json!(found));
+        assert_eq!(script_reply(&script, &results)["checks"], json!(found));
     }
 }

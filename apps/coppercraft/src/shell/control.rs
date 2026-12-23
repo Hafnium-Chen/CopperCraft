@@ -153,7 +153,7 @@ impl Shell {
                 match r {
                     Ok(out) => {
                         self.messages.push(format!("Agent: ran {} steps", out.len()));
-                        Ok(coppercraft_engine::script_reply(&p["steps"], out))
+                        Ok(coppercraft_engine::script_reply(&p["steps"], &out))
                     }
                     Err(e) => {
                         self.messages.push(format!("Agent: script stopped: {e}"));

@@ -138,7 +138,7 @@ impl CoppercraftTools {
             };
         }
         match self.session.run_script(&a["steps"]) {
-            Ok(out) => text_result(coppercraft_engine::script_reply(&a["steps"], out).to_string(), false),
+            Ok(out) => text_result(coppercraft_engine::script_reply(&a["steps"], &out).to_string(), false),
             Err(e) => text_result(format!("{e} (earlier steps stay applied; edit_undo {{\"steps\": n}} takes back the last n)"), true),
         }
     }
