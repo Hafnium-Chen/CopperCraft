@@ -845,3 +845,27 @@ fn each_board_of_a_project_gets_its_own_output_folders() {
 fn clean_name(s: &str) -> String {
     s.chars().map(|c| if c.is_alphanumeric() || "-_.".contains(c) { c } else { '_' }).collect()
 }
+
+#[test]
+fn gerber_settings_keep_absolute_through_a_save() {
+    let g = GerberSettings { absolute: true, ..Default::default() };
+    let text = serde_json::to_string(&g).unwrap();
+    assert!(serde_json::from_str::<GerberSettings>(&text).unwrap().absolute, "{text}");
+    // The default (the user origin) writes nothing, so older jobs read back unchanged.
+    let text = serde_json::to_string(&GerberSettings::default()).unwrap();
+    assert!(!text.contains("absolute") && !serde_json::from_str::<GerberSettings>(&text).unwrap().absolute);
+}
+
+#[test]
+fn pick_and_place_is_measured_from_the_user_origin_like_the_gerbers() {
+    let mut p = led_project();
+    let s = PnpSettings::default();
+    let x = |p: &coppercraft_model::Project| {
+        let (head, rows) = crate::outputs::pnp_table(p, &p.boards[0], None, &s, &mut vec![]);
+        let i = head.iter().position(|h| h.to_ascii_lowercase().contains('x')).expect("an X column");
+        rows[0][i].trim_end_matches(char::is_alphabetic).parse::<f64>().unwrap()
+    };
+    let before = x(&p);
+    p.boards[0].options.get_or_insert_with(Default::default).origin = coppercraft_model::geom::Point { x: 5_000_000, y: 2_000_000 };
+    assert!((before - x(&p) - 5.0).abs() < 1e-6, "{before} {}", x(&p));
+}
