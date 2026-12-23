@@ -262,11 +262,14 @@ impl Shell {
             Verdict::Ask if reach == Reach::Design && turn.allow => Verdict::Run,
             v => v,
         };
+        let scripted = request.method == "command.script" && control::steps(&request).any(|(id, _)| control::contributes(id));
         match verdict {
-            Verdict::Run => self.agents_run(&request),
+            Verdict::Run => self.agents_run(request),
             Verdict::Refuse(why) => refuse(&request, &why),
+            // It says why it does not run, or that the address is a new one: nothing to ask yet.
+            Verdict::Ask if scripted || asks(&request, CHECK).is_some_and(|p| !approves(&self.session, p)) => self.agents_run(request),
             // A send can only be judged by what it sends, which the check of its digest has.
-            Verdict::Ask if sends(&request).any(|p| self.checked(p).is_none()) => refuse(&request, UNCHECKED),
+            Verdict::Ask if asks(&request, "library.contribute").is_some_and(|p| self.checked(p).is_none()) => refuse(&request, UNCHECKED),
             Verdict::Ask => {
                 if self.agents.held.is_empty() {
                     self.show_panel(PANEL);
@@ -282,15 +285,15 @@ impl Shell {
         turn.project != self.session.project_replacement()
     }
 
-    fn agents_run(&mut self, request: &ControlRequest) {
-        let got = self.control_request(&request.method, &request.params, true);
-        if let Ok(v) = &got {
-            let found = v["results"].as_array().map_or_else(|| std::slice::from_ref(v), Vec::as_slice);
-            let steps = steps(request).zip(found).filter(|((id, _), v)| *id == "library.contribute.check" && v["digest"].is_string());
-            self.agents.checked.extend(steps.map(|(_, v)| v.clone()));
-            while self.agents.checked.len() > 20 { self.agents.checked.pop_front(); }
+    fn agents_run(&mut self, request: ControlRequest) {
+        if control::steps(&request).any(|(id, _)| control::contributes(id)) {
+            return self.control_contribute(request, |shell, got| {
+                let checked = &mut shell.agents.checked;
+                checked.extend(got.iter().filter(|v| v["digest"].is_string()).cloned());
+                while checked.len() > 20 { checked.pop_front(); }
+            });
         }
-        control::answer(request, got);
+        control::answer(&request, self.control_request(&request.method, &request.params, true));
         // The agent itself may have opened a project, with leave.
         if let Some(turn) = &mut self.agents.turn {
             turn.project = self.session.project_replacement();
@@ -333,16 +336,16 @@ impl Shell {
     /// The title and the details the person decides on.
     fn agents_describe(&self, r: &ControlRequest) -> (String, String) {
         let title = |id: &Value| id.as_str().and_then(|id| self.session.command(id)).map_or("Unknown command", |c| c.title);
-        // Of a send, what is sent: its parameters say nothing about that.
-        let sent: Vec<String> = sends(r).filter_map(|p| self.checked(p)).map(super::contribute::described).collect();
-        if r.method == "command.run" && let [sent] = &sent[..] {
-            return (title(&r.params["id"]).to_string(), sent.clone());
+        // Of a send, what is sent, and of a check, where git goes: their parameters do not say.
+        let check = asks(r, CHECK).and_then(|p| super::contribute::going(&self.session, p["library"].as_str()?));
+        if let Some(about) = check.or_else(|| asks(r, "library.contribute").and_then(|p| self.checked(p)).map(super::contribute::described)) {
+            return (title(&r.params["id"]).to_string(), about);
         }
         let line = |v: &Value| if v.is_null() { "{}".into() } else { v.to_string() };
         match r.params["steps"].as_array() {
             Some(steps) if r.method == "command.script" => {
                 let all: Vec<String> = steps.iter().map(|s| format!("{} ({}) {}", title(&s["command"]), s["command"].as_str().unwrap_or("?"), line(&s["params"]))).collect();
-                (format!("Run {} steps", steps.len()), [all, sent].concat().join("\n"))
+                (format!("Run {} steps", steps.len()), all.join("\n"))
             }
             _ => {
                 // Short parameters stay on one line, so a small panel shows them whole.
@@ -371,7 +374,7 @@ impl Shell {
                 None => refuse(&h.request, STOPPED),
                 _ if !yes => refuse(&h.request, "the user did not allow this. Do not try it another way: ask what they want instead"),
                 Some(true) => refuse(&h.request, OTHER_PROJECT),
-                Some(false) => self.agents_run(&h.request),
+                Some(false) => self.agents_run(h.request),
             }
         }
     }
@@ -419,19 +422,20 @@ impl Shell {
 
 const OTHER_PROJECT: &str = "the user opened another project after sending this request, so nothing was changed. Stop, and say what was done and what was not";
 
-const UNCHECKED: &str = "nothing was sent: run library.contribute.check in this conversation first, show the user what it returns, and pass its `digest`, so that the user can be asked about exactly that";
+const CHECK: &str = "library.contribute.check";
 
-/// The commands of a request, with their parameters.
-fn steps(r: &ControlRequest) -> impl Iterator<Item = (&str, &Value)> {
-    let p = &r.params;
-    let one = (r.method == "command.run").then(|| (p["id"].as_str().unwrap_or(""), &p["params"]));
-    let all = p["steps"].as_array().filter(|_| r.method == "command.script");
-    one.into_iter().chain(all.into_iter().flatten().map(|s| (s["command"].as_str().unwrap_or(""), &s["params"])))
+/// Whether a check with these parameters may go to the library's address once the person says yes:
+/// they agreed to it before, or the agent names it, so that the question is about just that one.
+fn approves(s: &coppercraft_engine::Session, p: &Value) -> bool {
+    let address = p["library"].as_str().map(|l| coppercraft_engine::commands::contribute::address(s, l));
+    matches!(address, Some(Ok((at, known))) if known || p["approve_address"] == at.as_str())
 }
 
-/// The parameters of its sends to a shared library.
-fn sends(r: &ControlRequest) -> impl Iterator<Item = &Value> {
-    steps(r).filter(|(id, _)| *id == "library.contribute").map(|(_, p)| p)
+const UNCHECKED: &str = "nothing was sent: run library.contribute.check in this conversation first, show the user what it returns, and pass its `digest`, so that the user can be asked about exactly that";
+
+/// The parameters of a request that is command `id`.
+fn asks<'a>(r: &'a ControlRequest, id: &str) -> Option<&'a Value> {
+    (r.method == "command.run" && r.params["id"] == id).then(|| &r.params["params"])
 }
 
 fn refuse(request: &ControlRequest, why: &str) {

@@ -62,6 +62,49 @@ pub fn redact(text: &str) -> String {
     out + rest
 }
 
+/// Where the sign-in of an address ends, in what follows its `://`: 0 when it has none. A password
+/// can hold a `/`, so an `@` after one counts too, unless it starts a folder as in `/@scope`.
+fn sign_in_end(rest: &str) -> usize {
+    let host = &rest[..rest.find(['/', '?', '#']).unwrap_or(rest.len())];
+    host.rfind('@').or_else(|| rest.match_indices('@').map(|(i, _)| i).rfind(|&i| !rest[..i].ends_with('/'))).map_or(0, |i| i + 1)
+}
+
+/// One address as it may be shown: what it is made of, without its sign-in and query. For text
+/// that only may have an address in it there is [`redact`].
+pub fn shown(address: &str) -> String {
+    let Some((scheme, rest)) = address.split_once("://").filter(|(s, _)| !s.eq_ignore_ascii_case("file")) else { return address.to_string() };
+    let open = &rest[sign_in_end(rest)..];
+    format!("{scheme}://{}", &open[..open.find(['?', '#', ';']).unwrap_or(open.len())])
+}
+
+/// `%2F` as `/`, for a secret that git prints decoded.
+fn decoded(text: &str) -> String {
+    let (mut out, mut rest) = (vec![], text.as_bytes());
+    while let Some((&c, after)) = rest.split_first() {
+        let byte = after.get(..2).filter(|_| c == b'%').and_then(|h| std::str::from_utf8(h).ok()).and_then(|h| u8::from_str_radix(h, 16).ok());
+        out.push(byte.unwrap_or(c));
+        rest = if byte.is_some() { &after[2..] } else { after };
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// `text` that a program wrote about `address`, without the secrets of that address.
+pub fn hide(text: &str, address: &str) -> String {
+    let Some((_, rest)) = address.split_once("://") else { return text.to_string() };
+    let (sign_in, open) = rest.split_at(sign_in_end(rest));
+    let tail = &open[open.find(['?', '#', ';']).unwrap_or(open.len())..];
+    let mut out = text.replace(address, &shown(address));
+    if !sign_in.is_empty() { out = out.replace(sign_in, "") }
+    if tail.len() > 1 { out = out.replace(tail, "") }
+    let user = sign_in.trim_end_matches('@');
+    let pass = user.split_once(':').map_or(user, |(_, p)| p);
+    // A short one would be found in ordinary words.
+    let mut secrets: Vec<String> = std::iter::once(pass).chain(tail.split(['?', '#', ';', '&']).map(|v| v.split_once('=').map_or(v, |(_, v)| v))).flat_map(|s| [s.to_string(), decoded(s)]).filter(|s| s.len() > 3).collect();
+    secrets.sort_by_key(|s| std::cmp::Reverse(s.len()));
+    for s in secrets { out = out.replace(&s, "***") }
+    out
+}
+
 /// Explain a failed `git` run in plain words.
 fn explain(what: &str, stderr: &str) -> String {
     let e = stderr.to_lowercase();
@@ -96,7 +139,9 @@ impl Repo {
         if out.status.success() {
             Ok(String::from_utf8_lossy(&out.stdout).into_owned())
         } else {
-            Err(msg(explain(what, &String::from_utf8_lossy(&out.stderr))))
+            let said = String::from_utf8_lossy(&out.stderr).into_owned();
+            let remote = self.remote_url();
+            Err(msg(explain(what, &args.iter().copied().chain(remote.as_deref()).fold(said, |s, a| hide(&s, a)))))
         }
     }
 
@@ -235,7 +280,34 @@ impl Repo {
 
 #[cfg(test)]
 mod tests {
-    use super::redact;
+    use super::{hide, redact, shown};
+
+    const HARD: &[(&str, &str)] = &[
+        ("https://sam:p'w9x@h.example/a.git", "p'w9x"), ("https://sam:p\"w9x@h.example/a.git", "p\"w9x"), ("https://sam:p<w9x@h.example/a.git", "p<w9x"), ("https://sam:p w9x@h.example/a.git", "p w9x"), ("https://sam:12/w9x@h.example/a.git", "12/w9x"),
+        ("https://tok/w9x@h.example/a.git", "tok/w9x"), ("https://h.example/a.git;token=w9x9", "w9x9"), ("https://h.example/a.git?k=w9x9&b=2", "w9x9"), ("https://sam:p%2Fw9x@h.example/a.git", "p/w9x"), ("https://w9x9TOKEN@h.example/a.git", "w9x9TOKEN"),
+    ];
+
+    #[test]
+    fn a_known_address_is_shown_from_its_parts() {
+        for (address, _) in HARD {
+            assert_eq!(shown(address), "https://h.example/a.git", "{address}");
+        }
+        for same in ["https://h.example:8443/@scope/a", "git@h.example:team/a.git", "/srv/a@b.git", "file:///srv/a@b.git", "C:\\parts\\a.git"] {
+            assert_eq!(shown(same), same);
+        }
+    }
+
+    #[test]
+    fn what_git_says_of_an_address_has_none_of_its_secrets() {
+        for (address, secret) in HARD {
+            for said in [format!("fatal: unable to access '{address}/': no"), format!("fatal: bad password {secret} for sam")] {
+                let out = redact(&hide(&said, address));
+                assert!(!out.contains("w9x") && out.starts_with("fatal: "), "{address}: {out}");
+            }
+        }
+        assert_eq!(hide("push to git failed", "ssh://git@h.example/a"), "push to git failed");
+        assert_eq!(hide("no address", "https://h.example/a"), "no address");
+    }
 
     #[test]
     fn an_address_is_shown_without_its_sign_in_and_query() {

@@ -9,7 +9,7 @@ use super::library::part_diff;
 use crate::{Command, Error, Result, Session, params};
 use coppercraft_model::LibraryPin;
 use git::{branch_tip, commit_tree, default_branch, push};
-pub(super) use git::{git, git_bytes, git_env, git_output, identity, into_working_folder, redact};
+pub(super) use git::{git, git_bytes, git_env, git_output, git_within, hide, identity, into_working_folder, shown, too_long};
 use serde::Deserialize;
 use serde_json::json;
 use std::collections::BTreeSet;
@@ -53,10 +53,10 @@ pub(super) fn ensure_checkout(cache: &Path, name: &str, url: &str) -> Result<Pat
     let dir = cache.join(name);
     if dir.join(".git").exists() {
         verify_checkout(&dir, name, url)?;
-        git(Some(&dir), &["fetch", "-q", "--tags", "origin"]).map_err(|e| refuse(format!("cannot fetch {}: {e}; check the url and your access", redact(url))))?;
+        git(Some(&dir), &["fetch", "-q", "--tags", "origin"]).map_err(|e| refuse(format!("cannot fetch {}: {}; check the url and your access", shown(url), hide(&e, url))))?;
     } else {
         std::fs::create_dir_all(cache).map_err(|e| refuse(format!("cannot make {}: {e}", cache.display())))?;
-        git(None, &["clone", "-q", "--", url, &dir.to_string_lossy()]).map_err(|e| refuse(format!("cannot clone {}: {e}; check the url (a git address or a local path) and your access", redact(url))))?;
+        git(None, &["clone", "-q", "--", url, &dir.to_string_lossy()]).map_err(|e| refuse(format!("cannot clone {}: {e}; check the url (a git address or a local path) and your access", shown(url))))?;
     }
     Ok(dir)
 }
@@ -239,7 +239,9 @@ cmd!(LIB_ADD, "library.add", "Add Library", "Add a parts library to the project,
             check_clashes(s, &parts, &a.name)?;
         }
         checkout(&dir, &rev)?;
-        s.project.libraries.push(LibraryPin { name: a.name.clone(), url: a.url, rev: rev.clone(), path: a.path });
+        let pin = LibraryPin { name: a.name.clone(), url: a.url, rev: rev.clone(), path: a.path };
+        super::contribute::added(s, &pin);
+        s.project.libraries.push(pin);
         s.load_project_parts();
         Ok(json!({"name": a.name, "rev": rev, "parts": parts.len(), "checkout": dir, "next": "library.search finds its parts; sch.place.part places them"}))
     });
@@ -423,13 +425,13 @@ cmd!(LIB_COMMIT, "library.commit", "Commit Library", "Share the parts you made o
         let removed: Vec<String> = old.iter().filter(|o| !new.iter().any(|n| n.id == o.id)).map(|o| o.id.clone()).collect();
         let branch = match a.branch.filter(|b| !b.is_empty()) {
             Some(b) => b,
-            None => default_branch(&dir).map_err(|_| refuse(format!("cannot tell the default branch of {}; give its branch name", redact(&pin.url))))?,
+            None => default_branch(&dir).map_err(|_| refuse(format!("cannot tell the default branch of {}; give its branch name", shown(&pin.url))))?,
         };
         let head = git(Some(&dir), &["rev-parse", "HEAD"]).map_err(refuse)?;
         if let Some(tip) = branch_tip(&dir, &branch)
             && tip != head
         {
-            return Err(refuse(format!("{} has newer commits on {branch} than the checkout ({} is at {}); run library.update with apply first, then commit again", redact(&pin.url), pin.name, &head[..head.len().min(10)])));
+            return Err(refuse(format!("{} has newer commits on {branch} than the checkout ({} is at {}); run library.update with apply first, then commit again", shown(&pin.url), pin.name, &head[..head.len().min(10)])));
         }
         let temp = tempfile::tempdir().map_err(|e| refuse(format!("cannot create a temporary Git index: {e}")))?;
         let index = temp.path().join("index");
@@ -454,7 +456,7 @@ cmd!(LIB_COMMIT, "library.commit", "Commit Library", "Share the parts you made o
         git(Some(&dir), &["update-ref", "-m", &message, "HEAD", &rev, &head])
             .map_err(|e| refuse(format!("checkout changed while preparing library commit; retry after checking its current revision: {e}")))?;
         if let Err(e) = push(&dir, &pin.url, &rev, &branch) {
-            let reason = format!("cannot push to {} ({e}); check your access, or for a local folder commit or discard its own edits and check out {branch} there. Your edits stay in {}", redact(&pin.url), dir.display());
+            let reason = format!("cannot push to {} ({}); check your access, or for a local folder commit or discard its own edits and check out {branch} there. Your edits stay in {}", shown(&pin.url), hide(&e, &pin.url), dir.display());
             let restored = git(Some(&dir), &["update-ref", "HEAD", &head, &rev]);
             return Err(refuse(match restored {
                 Ok(_) => reason,

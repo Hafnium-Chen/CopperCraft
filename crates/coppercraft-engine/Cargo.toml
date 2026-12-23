@@ -30,6 +30,9 @@ jiff = "1"
 i_overlay = "9.3"
 unicode-normalization = "0.1"
 
+[target.'cfg(unix)'.dependencies]
+nix = { version = "0.30", default-features = false, features = ["signal", "process"] }
+
 [dev-dependencies]
 coppercraft-altium = { path = "../coppercraft-altium" }
 coppercraft-render = { path = "../coppercraft-render" }

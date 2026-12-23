@@ -17,7 +17,8 @@ const BOX: &str = include_str!("../../coppercraft-models/tests/box.step");
 const SECRET: &str = "Kestrel";
 
 fn sh(dir: &Path, args: &[&str]) -> String {
-    let out = Command::new("git").args(["-c", "user.name=t", "-c", "user.email=t@example.com", "-C"]).arg(dir).args(args).output().unwrap();
+    // Settings a test gives CopperCraft's git are not for this one.
+    let out = Command::new("git").env("GIT_CONFIG_GLOBAL", "").args(["-c", "user.name=t", "-c", "user.email=t@example.com", "-C"]).arg(dir).args(args).output().unwrap();
     assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
     String::from_utf8(out.stdout).unwrap().trim_end().to_string()
 }

@@ -56,7 +56,7 @@ fn links_file_locations_and_prices_are_stopped_in_every_text() {
         // Places.
         "(\\\\nas\\clients)", "\\\\nas\\clients", "/srv/", "from /data/zz", "(/srv/parts)", "%USERPROFILE%\\zz", "$HOME/zz", "${HOME}/zz", "../../clients/", "..\\clients\\zz", "Clients\\Acme\\zz.pdf", "file:a", "path=/home/sam", "C:\\zz", "\u{ff0f}Users\u{ff0f}sam", "//nas/clients",
         // Prices.
-        "0.12USD", "USD0.12", "$.12", "1.20 usd", "CAD 1.20", "Price: 0.45", "price 0.45 each", "cost=2", "12 cents", "0,12 \u{20ac}", "eur 3", "CHF 1.10",
+        "0.12USD", "USD0.12", "$.12", "1.20 usd", "CAD 1.20", "Price: 0.45", "price 0.45 each", "cost=2", "12 cents", "0,12 \u{20ac}", "CHF 1.10", "USD 1.20 each", "EUR5", "1.1 uSD, 1.20 USD",
         // What a reader of the list would not see.
         "a\u{200b}b", "a\u{202e}b", "a\u{0}b", "a\u{e0041}b",
     ];
@@ -71,9 +71,25 @@ fn ordinary_part_text_is_not_refused() {
         "", "0.12 A", "1/4 W", "USB", "and/or", "10%/\u{b0}C", "\u{b1}1%/\u{b5}s", "IN+/OUT-", "/RESET", "/CS", "/WR/RD", "/DATA/CLK", "ADDR/DATA/CTRL", "SDA/MOSI", "R\\E\\S\\E\\T\\", "US$", "EUROPE", "1:1 transformer", "A//B", "(R1//R2)", "0402/0603",
         "Op-amp, rail to rail (https://example.com/home/a.pdf)", "See https://www.ti.com/lit/ds/symlink/tlv9061.pdf.", "600R@100MHz ferrite", "5V @ 2A", "1.5A@2.5V", "3D CAD 2020 model", "GBP206 bridge", "INR 18650 cell", "INR18650-25R", "AUD0603", "Low cost 2.4 GHz radio", "Low price 1.8V op amp",
         "100 mA, 3.3 V LDO, SOT-23-5", "50 % duty", "VCC/2", "1.27mm pitch 2x5", "N.C.", "D+/D-", "I\u{b2}C/SPI", "Try 2 of 3", "Caf\u{e9} \u{3a9} \u{3bc}F",
+        "uSD 8 contacts", "Socket for uSD, 1.1 mm pitch", "Try 3.3 V", "AUD 1 / AUD 2", "Fixed/var/adj", "10k //5k", "1A@Vin.max",
     ];
     let refused: Vec<(&str, Vec<String>)> = good.iter().zip(w.judged(&good)).filter(|(_, k)| !k.is_empty()).map(|(t, k)| (*t, k)).collect();
     assert_eq!(refused, vec![]);
+}
+
+/// What only may be a price or a place is sent, with a word about it beside the text.
+#[test]
+fn a_text_that_may_be_a_price_or_a_place_is_pointed_out() {
+    let mut w = World::new("doubt");
+    for (id, text, why) in [("W1", "AUD 1 / AUD 2", "price"), ("W2", "Fixed/var/adj", "folder"), ("W3", "1A@Vin.max", "email"), ("W4", "EUR 3 net", "price")] {
+        w.put(id, |p| p.description = text.into());
+        let c = w.check(&[id]);
+        let d = &c["doubtful"][0];
+        assert!(c["ready"] == true && d["part"] == id && d["what"] == "description" && d["text"] == text && d["why"].as_str().unwrap().contains(why), "{c}");
+        assert!(c["warnings"].to_string().contains(why) && c["warnings"].to_string().contains(text), "{c}");
+    }
+    w.put("W5", |p| p.description = "uSD 8 contacts, 10k //5k, Try 3.3 V".into());
+    assert_eq!(w.check(&["W5"])["doubtful"], json!([]));
 }
 
 #[test]
@@ -284,6 +300,101 @@ fn a_branch_that_is_gone_is_not_brought_back() {
     assert_eq!(sh(&w.bare, &["for-each-ref", "--format=%(refname:short)"]), "review\ntrunk");
 }
 
+/// A server on this computer that takes connections and never says a word, and how many came.
+fn listener() -> (u16, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+    let server = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let (port, count) = (server.local_addr().unwrap().port(), std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)));
+    let seen = count.clone();
+    std::thread::spawn(move || {
+        for c in server.incoming() {
+            seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            drop(c); // hangs up
+        }
+    });
+    (port, count)
+}
+
+/// A project from someone else can name any address: nothing goes there before a yes.
+#[test]
+fn an_address_nobody_here_approved_is_not_contacted() {
+    let mut w = World::new("stranger");
+    w.put("OURS", |_| {});
+    let (port, count) = listener();
+    let came = || count.load(std::sync::atomic::Ordering::SeqCst);
+    for url in [format!("http://sam:hunter2@127.0.0.1:{port}/team.git"), format!("ssh://git@127.0.0.1:{port}/team.git"), format!("git://127.0.0.1:{port}/team.git")] {
+        w.s.project.libraries[0].url = url.clone();
+        let shown = url.replace("sam:hunter2@", "").replace("git@", "");
+        let ask = |more: Value| { let mut p = json!({"parts": ["OURS"], "library": "team"}); p.as_object_mut().unwrap().extend(more.as_object().unwrap().clone()); p };
+        let near = [json!({}), json!({"approve_address": "http://127.0.0.1/team.git"}), json!({"approve_address": shown.replace("team.git", "other.git")}), json!({"approve_address": shown.replace("127.0.0.1", "localhost")})];
+        for more in near {
+            let e = w.run("library.contribute.check", ask(more)).unwrap_err();
+            assert!(e.contains(&shown) && e.contains("approve_address") && !e.contains("hunter2"), "{e}");
+        }
+        // A send never approves: it goes by a check, which did.
+        let e = w.run("library.contribute", ask(json!({"approve_address": shown, "digest": "x"}))).unwrap_err();
+        assert!(e.contains("nothing was sent") && e.contains(&shown) && e.contains("library.contribute.check"), "{e}");
+        assert_eq!(came(), 0, "{url} was contacted");
+    }
+    w.s.project.libraries[0].url = format!("http://127.0.0.1:{port}/team.git");
+    let yes = json!({"parts": ["OURS"], "library": "team", "approve_address": format!("http://127.0.0.1:{port}/team.git")});
+    assert_eq!(w.run("library.contribute.check", yes).unwrap()["problems"][0]["kind"], "unreachable");
+    let before = came();
+    assert!(before > 0);
+    // It is remembered here, and not in the project.
+    assert_eq!(w.check(&["OURS"])["problems"][0]["kind"], "unreachable");
+    assert!(came() > before && !serde_json::to_string(&w.s.project).unwrap().contains("approve"));
+}
+
+/// Where what is shown and where git goes could be told apart, or not read by a person.
+#[test]
+fn an_address_that_can_be_misread_is_refused() {
+    let mut w = World::new("misread");
+    w.put("OURS", |_| {});
+    for url in ["https://sam:12/34@example.com/a.git", "https://a@evil.example@example.com/a.git", "https://evil.example\\@example.com/a.git", "https://exam\u{200b}ple.com/a.git", "ext::sh -c x", "-x", "https:///a.git"] {
+        w.s.project.libraries[0].url = url.into();
+        let e = w.run("library.contribute.check", json!({"parts": ["OURS"], "library": "team"})).unwrap_err();
+        assert!(e.contains("library.add") && !e.contains("34") && !e.contains("approve_address"), "{url}: {e}");
+    }
+}
+
+/// Run this one test again in a program of its own, whose git reads `config` as the user's.
+fn with_git_config(test: &str, config: &str) -> bool {
+    if std::env::var_os("CONTRIBUTE_INNER").is_some() {
+        return true;
+    }
+    let file = std::env::temp_dir().join(format!("coppercraft-contribute-{test}-{}.gitconfig", std::process::id()));
+    std::fs::write(&file, config).unwrap();
+    let out = Command::new(std::env::current_exe().unwrap()).args([&format!("contribute::private::{test}"), "--exact"]).env("CONTRIBUTE_INNER", "1").env("GIT_CONFIG_GLOBAL", &file).output().unwrap();
+    let _ = std::fs::remove_file(&file);
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success() && said.contains("1 passed"), "{said}{}", String::from_utf8_lossy(&out.stderr));
+    false
+}
+
+#[test]
+fn a_push_address_in_the_users_settings_does_not_change_where_it_goes() {
+    if !with_git_config("a_push_address_in_the_users_settings_does_not_change_where_it_goes", "[remote \"origin\"]\n\tpushurl = /nowhere/else.git\n[user]\n\tname = t\n\temail = t@example.com\n") { return }
+    let mut w = World::new("pushurl");
+    w.put("STAYS", |_| {});
+    let url = w.check(&["STAYS"])["url"].clone();
+    assert_eq!(url, w.bare.display().to_string());
+    w.send(&["STAYS"]).unwrap();
+    assert!(sh(&w.bare, &["log", "--format=%s", "main"]).contains("Add STAYS"));
+}
+
+/// Git's own rewriting counts: what is approved is where git goes.
+#[test]
+fn an_address_git_rewrites_is_shown_and_approved_as_git_goes_there() {
+    if !with_git_config("an_address_git_rewrites_is_shown_and_approved_as_git_goes_there", "[url \"http://127.0.0.1:1/\"]\n\tinsteadOf = https://example.com/\n[url \"http://127.0.0.1:2/\"]\n\tpushInsteadOf = https://example.org/\n") { return }
+    let mut w = World::new("rewrite");
+    w.put("OURS", |_| {});
+    for (url, shown) in [("https://example.com/a.git", "http://127.0.0.1:1/a.git"), ("https://example.org/a.git", "https://example.org/a.git, sending to http://127.0.0.1:2/a.git")] {
+        w.s.project.libraries[0].url = url.into();
+        let e = w.run("library.contribute.check", json!({"parts": ["OURS"], "library": "team", "approve_address": url})).unwrap_err();
+        assert!(e.contains(&format!("\"{shown}\"")), "{e}");
+    }
+}
+
 /// The address never answers: port 1 of this computer.
 #[test]
 fn no_error_shows_the_sign_in_of_an_address() {
@@ -293,6 +404,8 @@ fn no_error_shows_the_sign_in_of_an_address() {
     let mut said = vec![w.run("library.add", json!({"name": "far", "url": url, "path": "parts.cclib"})).unwrap_err()];
     sh(&w.checkout(), &["remote", "set-url", "origin", url]);
     w.s.project.libraries[0].url = url.into();
+    said.push(w.send(&["SHOWN"]).unwrap_err());
+    w.run("library.contribute.check", json!({"parts": ["SHOWN"], "library": "team", "approve_address": "http://127.0.0.1:1/team.git"})).unwrap();
     said.push(w.run("library.update", json!({"name": "team"})).unwrap_err());
     said.push(w.run("library.commit", json!({"name": "team", "message": "x"})).unwrap_err());
     said.push(w.send(&["SHOWN"]).unwrap_err());

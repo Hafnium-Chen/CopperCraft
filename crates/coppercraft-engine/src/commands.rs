@@ -65,7 +65,7 @@ mod planning;
 mod routeclean;
 pub mod libupdate;
 pub mod choosefp;
-mod contribute;
+pub mod contribute;
 pub mod needs;
 mod stdlib;
 mod fanout_more;

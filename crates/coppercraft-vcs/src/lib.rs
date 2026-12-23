@@ -20,7 +20,7 @@ pub mod merge;
 mod nets;
 mod remote;
 pub use diff::{Change, ChangeKind, diff};
-pub use remote::{FileConflict, Pulled, Pushed, REMOTE, redact};
+pub use remote::{FileConflict, Pulled, Pushed, REMOTE, hide, redact, shown};
 
 /// The author used when git has no `user.name` / `user.email` configured.
 pub const DEFAULT_NAME: &str = "CopperCraft user";

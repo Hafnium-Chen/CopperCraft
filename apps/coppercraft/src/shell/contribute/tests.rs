@@ -101,6 +101,16 @@ impl Bench {
         self.settle()
     }
 
+    /// Point `team` at a place nobody on this computer agreed to, which a project can do: it has
+    /// what the library had.
+    pub(in crate::shell) fn move_library(&mut self) -> String {
+        let to = self.dir.join("elsewhere.git");
+        std::fs::rename(self.dir.join("team.git"), &to).unwrap();
+        let at = to.to_string_lossy().into_owned();
+        self.s.session.project.libraries[0].url.clone_from(&at);
+        at
+    }
+
     pub(in crate::shell) fn log(&self) -> String {
         sh(&self.dir.join("team.git"), &["log", "--format=%an <%ae> %s", "main"])
     }
@@ -199,4 +209,28 @@ fn a_project_with_no_git_library_offers_to_add_one() {
     says(&texts, "no shared git library yet");
     says(&texts, "Add Git Library...");
     assert!(!b.ready());
+}
+
+/// The project names the address, so the first check of a new one waits for a yes.
+#[test]
+fn a_new_address_is_asked_about_in_the_window_before_anything_goes_there() {
+    let mut b = Bench::new("address", true);
+    let at = b.move_library();
+    let texts = b.open(&["AMP"]);
+    for what in ["Is this address right?", "Use This Address", at.as_str()] { says(&texts, what) }
+    assert!(!b.ready() && !texts.iter().any(|t| t == "Preview" || t == "What is sent" || t == "Ready to share?"), "{texts:?}");
+    b.enter();
+    assert!(b.s.align.contribute.is_some(), "Enter does not say yes");
+    says(&b.act(Act::Approve(at)), "Ready to share?");
+    assert!(b.ready());
+    // It is not asked again on this computer.
+    says(&b.open(&["AMP"]), "Ready to share?");
+}
+
+#[test]
+fn a_text_that_may_be_a_price_has_a_note_beside_it() {
+    let mut b = Bench::new("doubt", true);
+    b.s.session.library.parts.iter_mut().find(|p| p.id == "AMP").unwrap().description = "AUD 1 / AUD 2".into();
+    says(&b.open(&["AMP"]), "\"AUD 1 / AUD 2\" may hold a price");
+    assert!(b.ready());
 }

@@ -4,6 +4,7 @@
 //! A check works out the whole send and gives it a digest; a send does the same again and goes
 //! on only when it comes to the digest that was shown.
 
+mod address;
 mod clean;
 mod remote;
 mod step;
@@ -13,6 +14,7 @@ use super::choosefp::pairing;
 use super::libs::{self, git, is_folder, refuse};
 use super::library::part_diff;
 use crate::{Command, Result, Session, params};
+use address::Address;
 use clean::{Clean, Pool, Source, clean};
 use coppercraft_model::file::sha256_hex;
 use coppercraft_model::{LibraryPin, pcb};
@@ -40,6 +42,9 @@ struct Ask {
     project_name_ok: bool,
     #[serde(default)]
     lines: bool,
+    /// The address of the library, for a check, when the user said yes to it.
+    #[serde(default)]
+    approve_address: String,
     /// Of the check that was shown, for a send.
     #[serde(default)]
     digest: Option<String>,
@@ -69,6 +74,8 @@ struct Plan {
     file: String,
     problems: Vec<Problem>,
     warnings: Vec<String>,
+    /// Texts a person has to look at: part (empty for a branch or file name), what, text, why.
+    doubtful: Vec<[String; 4]>,
     rows: Vec<Value>,
     left_out: Vec<String>,
     sent: Vec<String>,
@@ -108,6 +115,7 @@ impl Plan {
         if let Some(why) = clean::problem(what, text) {
             self.stop(part, "private", format!("its {what} {why} (\"{shown}\"); change it, then send it again"));
         }
+        self.doubt(part, what, text);
         if let Some(n) = names.look.iter().find(|n| n.is_in(text)) {
             if names.ok {
                 self.warnings.push(format!("{part}: this project's name \"{}\" is sent in its {what} (\"{shown}\")", n.shown));
@@ -115,6 +123,15 @@ impl Plan {
             } else {
                 self.stop(part, "project_name", format!("its {what} holds this project's name \"{}\" (\"{shown}\"); change it, or if the user says it is an ordinary word there, check again with `project_name_ok: true`", n.shown));
             }
+        }
+    }
+
+    /// Point out what may be a price or a place, where only a person can tell.
+    fn doubt(&mut self, part: &str, what: &str, text: &str) {
+        if words::private(text).is_some() { return }
+        if let Some(why) = words::doubt(text) {
+            self.warnings.push(format!("{}its {what} {why} (\"{text}\"); it is sent as it is", if part.is_empty() { String::new() } else { format!("{part}: ") }));
+            self.doubtful.push([part.into(), what.into(), text.into(), why.into()]);
         }
     }
 
@@ -218,6 +235,7 @@ impl Names {
         if let Some(why) = words::private(text) {
             return Err(refuse(format!("the {what} name \"{text}\" {why}; give another `{what}`")));
         }
+        out.doubt("", what, text);
         if let Some(n) = self.look.iter().find(|n| n.is_in(text)) {
             if !self.ok {
                 return Err(refuse(format!("the {what} name \"{text}\" holds this project's name \"{}\"; give another `{what}`, or if the user says it is an ordinary word there, check again with `project_name_ok: true`", n.shown)));
@@ -249,11 +267,11 @@ fn clean_mine(s: &Session, p: &Part, pool: &mut Pool) -> Clean {
 }
 
 /// Look at the parts and work out the send. `theirs` is None when the library cannot be reached.
-fn plan(s: &Session, a: &Ask, pin: &LibraryPin, theirs: Option<&Theirs>) -> Result<Plan> {
-    let mut out = Plan { url: libs::redact(&pin.url), ..Default::default() };
+fn plan(s: &Session, a: &Ask, pin: &LibraryPin, url: &str, theirs: Option<&Theirs>) -> Result<Plan> {
+    let mut out = Plan { url: url.into(), ..Default::default() };
     if let Some(Theirs { remote: r, .. }) = theirs {
         (out.author, out.signed) = r.author();
-        (out.url, out.branch, out.head) = (r.shown.clone(), r.branch.clone(), r.head.clone());
+        (out.branch, out.head) = (r.branch.clone(), r.head.clone());
     }
     let mut pool = Pool::default();
     let names = Names::of(s, a.project_name_ok, &mut out.warnings);
@@ -441,16 +459,40 @@ fn branch_of(asked: Option<&str>) -> Result<Option<&str>> {
     Ok(Some(b))
 }
 
+/// Where a library of the project is, as it may be shown, and whether the user agreed on this
+/// computer that it may be used. This contacts nobody.
+pub fn address(s: &Session, library: &str) -> Result<(String, bool)> {
+    let at = Address::of(&libs::pin_of(s, library)?)?;
+    let known = at.known(s);
+    Ok((at.shown, known))
+}
+
+/// The user gave this address to library.add, so it may be used from now on.
+pub(super) fn added(s: &Session, pin: &LibraryPin) {
+    // One that cannot be read or noted is asked about by the first check.
+    let _ = Address::of(pin).and_then(|at| at.approve(s));
+}
+
+/// The address of `pin` once the user agreed to it: a project can name any.
+fn agreed(s: &Session, pin: &LibraryPin, approve: Option<&str>) -> Result<Address> {
+    let at = Address::of(pin)?;
+    if approve == Some(&at.shown) { at.approve(s)? }
+    if at.known(s) { return Ok(at) }
+    let how = if approve.is_some() { "check again" } else { "run library.contribute.check first" };
+    Err(refuse(format!("library {} is at \"{}\", which nobody has agreed to use on this computer. Nothing was contacted: the address came with the project, and git may give that server a saved sign-in. Show the user the address, and if they know it and say yes, {how} with `approve_address` set to exactly that text", pin.name, at.shown)))
+}
+
 /// The library as it is now and what a send would do to it. Without the library, a plan that says
 /// it cannot be reached.
-fn survey(s: &Session, a: &Ask, pin: &LibraryPin) -> Result<(Plan, Option<Theirs>)> {
-    match Remote::open(&pin.url, branch_of(a.branch.as_deref())?, &s.cache.join(&pin.name)) {
+fn survey(s: &Session, a: &Ask, pin: &LibraryPin, at: Address) -> Result<(Plan, Option<Theirs>)> {
+    let url = at.shown.clone();
+    match Remote::open(at, branch_of(a.branch.as_deref())?, &s.cache.join(&pin.name), remote::LIMIT) {
         Ok(remote) => {
             let theirs = Theirs::read(remote, pin)?;
-            Ok((plan(s, a, pin, Some(&theirs))?, Some(theirs)))
+            Ok((plan(s, a, pin, &url, Some(&theirs))?, Some(theirs)))
         }
         Err(Trouble::Unreachable(why)) => {
-            let mut p = plan(s, a, pin, None)?;
+            let mut p = plan(s, a, pin, &url, None)?;
             p.stop("", "unreachable", format!("library {} at {why}, then check again", pin.name));
             Ok((p, None))
         }
@@ -465,18 +507,20 @@ fn library_of(s: &Session, a: &Ask) -> Result<LibraryPin> {
     Ok(pin)
 }
 
-cmd!(CHECK, "library.contribute.check", "Check Parts to Contribute", "Look at library parts before sharing them with library.contribute. It reads the library from its repository and changes nothing, here or there. `parts` are library part ids and `library` the name of a git library the project lists. `ready` says whether they can be sent; `problems` lists what stops them (no footprint, a pin with no pad, unsaved changes, a 3D model that cannot be read or cleaned, a text with a private link, a file location, a price or this project's name, a different part or footprint of the same name in the library, a library that cannot be reached), each with the fix. `parts` has a row for each: pins, pads, datasheet link as it is sent (it is not opened), `verified` (whether it was checked here: it is always sent as not verified), whether the library has it, and in `sent` every text that would leave this computer, exactly as it goes out. `left_out` names what stays here, `files` what the commit would write, `commit` its message, author and branch, `url` where it goes, `project_name_in` where this project's name is sent because `project_name_ok` was given. `digest` stands for all of that: show the user the result, and give the digest to library.contribute when they agree. `lines: true` adds the exact lines that go into the library file.", edits: false, effect: Reads,
-    example: json!({"parts": ["TLV9061IDBVR"], "library": "team-parts"}),
+cmd!(CHECK, "library.contribute.check", "Check Parts to Contribute", "Look at library parts before sharing them with library.contribute. It reads the library from its repository with git and changes nothing in the project or the library. The repository's address comes from the project, so an address that was not added or agreed to on this computer is refused before anything is contacted: show it to the user, and when they say yes give exactly that address as `approve_address`. It is then remembered on this computer. Each answer of the repository may take 30 seconds. `parts` are library part ids and `library` the name of a git library the project lists. `ready` says whether they can be sent; `problems` lists what stops them (no footprint, a pin with no pad, unsaved changes, a 3D model that cannot be read or cleaned, a text with a private link, a file location, a price or this project's name, a different part or footprint of the same name in the library, a library that cannot be reached), each with the fix. `parts` has a row for each: pins, pads, datasheet link as it is sent (it is not opened), `verified` (whether it was checked here: it is always sent as not verified), whether the library has it, and in `sent` every text that would leave this computer, exactly as it goes out. `left_out` names what stays here, `files` what the commit would write, `commit` its message, author and branch, `url` where it goes, `project_name_in` where this project's name is sent because `project_name_ok` was given, `doubtful` the texts that may hold a price, an email address or a folder and need a look. `digest` stands for all of that: show the user the result, and give the digest to library.contribute when they agree. `lines: true` adds the exact lines that go into the library file.", edits: false, effect: Files,
+    example: json!({"parts": ["TLV9061IDBVR"], "library": "team-parts", "approve_address": "https://git.example.com/team/parts.git"}),
     run: |s, v| {
         let a: Ask = params("library.contribute.check", v)?;
         let pin = library_of(s, &a)?;
-        let (p, _) = survey(s, &a, &pin)?;
+        let at = agreed(s, &pin, Some(&a.approve_address))?;
+        let (p, _) = survey(s, &a, &pin, at)?;
         let mut out = json!({
             "ready": p.ready(), "library": pin.name, "url": p.url, "file": p.file, "parts": p.rows, "already_there": p.already, "warnings": p.warnings, "left_out": p.left_out,
             "problems": p.problems.iter().map(|x| json!({"part": x.part, "kind": x.kind, "text": x.text})).collect::<Vec<_>>(),
             "files": p.write.iter().map(|(f, b)| json!({"path": f, "bytes": b.len()})).collect::<Vec<_>>(),
             "commit": {"message": p.message(), "author": p.author, "branch": p.branch, "signed": p.signed},
             "project_name_in": p.named.iter().map(|[part, what, text]| json!({"part": part, "what": what, "text": text})).collect::<Vec<_>>(),
+            "doubtful": p.doubtful.iter().map(|[part, what, text, why]| json!({"part": part, "what": what, "text": text, "why": why})).collect::<Vec<_>>(),
             "digest": p.ready().then(|| p.digest(&pin.name, a.project_name_ok)),
         });
         if a.lines { out["lines"] = json!(p.lines) }
@@ -497,7 +541,7 @@ cmd!(SEND, "library.contribute", "Contribute Part", "Send finished library parts
 
 fn send(s: &Session, a: &Ask, pin: &LibraryPin) -> Result<(Plan, String)> {
     let none = |e: String| refuse(format!("nothing was sent: {}", e.trim_start_matches("refused: ")));
-    let (p, theirs) = survey(s, a, pin).map_err(|e| none(e.to_string()))?;
+    let (p, theirs) = agreed(s, pin, None).and_then(|at| survey(s, a, pin, at)).map_err(|e| none(e.to_string()))?;
     if !p.problems.is_empty() {
         return Err(none(p.problems.iter().map(|x| if x.part.is_empty() { x.text.clone() } else { format!("{}: {}", x.part, x.text) }).collect::<Vec<_>>().join("; ")));
     }
@@ -517,6 +561,6 @@ fn send(s: &Session, a: &Ask, pin: &LibraryPin) -> Result<(Plan, String)> {
         Ok(()) => Ok((p, rev)),
         Err(Pushed::Moved) => Err(none(format!("someone else added to library {} at the same moment; check again (library.contribute.check) and look at what is sent now", pin.name))),
         Err(Pushed::Refused(e)) => Err(none(format!("cannot push to {} on {} ({e}); check that you may write to it, or give `branch` a new name if that branch only takes reviewed changes", p.branch, pin.name))),
-        Err(Pushed::Unknown(e)) => Err(refuse(format!("library {} stopped answering while the parts were sent ({e}), so it cannot be told whether they arrived; check again when it answers (library.contribute.check says whether it has them)", pin.name))),
+        Err(Pushed::Unknown(e)) => Err(refuse(format!("library {} stopped answering while the parts were sent ({e}). It cannot be told whether they arrived; check again when it answers (library.contribute.check says whether it has them)", pin.name))),
     }
 }

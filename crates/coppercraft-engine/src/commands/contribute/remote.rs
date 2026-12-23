@@ -2,8 +2,10 @@
 //! or send and removed after it. Nothing is read from or written to a server through the clone in
 //! the library cache, so no branch, tag or setting there can add to what is sent or redirect it.
 
-use super::super::libs::{git, git_bytes, git_env, git_output, identity, into_working_folder, redact};
+use super::super::libs::{git, git_bytes, git_env, git_output, git_within, identity, into_working_folder, too_long};
+use super::address::Address;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 type Out<T> = Result<T, String>;
 
@@ -11,9 +13,8 @@ pub struct Remote {
     /// Removed with everything in it when this is dropped.
     _temp: tempfile::TempDir,
     pub dir: PathBuf,
-    url: String,
-    /// Where git pushes to for this address, as it may be shown.
-    pub shown: String,
+    at: Address,
+    limit: Duration,
     pub branch: String,
     /// The branch's newest commit; empty for a branch the repository does not have.
     pub head: String,
@@ -29,18 +30,33 @@ pub enum Trouble {
     Refused(String),
 }
 
+/// How long the server may take for one answer.
+pub const LIMIT: Duration = Duration::from_secs(30);
+
+/// Starts the names of our folders in the temporary folder.
+const OURS: &str = "coppercraft-send-";
+
+/// Remove what sends that were killed left behind in `dir`.
+fn sweep(dir: &Path, age: Duration) {
+    for f in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        // Of the entry itself, so that a link to a folder is not one.
+        let old = f.metadata().is_ok_and(|m| m.is_dir() && m.modified().is_ok_and(|t| t.elapsed().is_ok_and(|e| e > age)));
+        if old && f.file_name().to_string_lossy().starts_with(OURS) { let _ = std::fs::remove_dir_all(f.path()); }
+    }
+}
+
 const FETCHED: &str = "refs/coppercraft/base";
 
 impl Remote {
-    /// Fetch `branch` of `url` (its default branch when none is given; a new one starts there).
+    /// Fetch `branch` of `at` (its default branch when none is given; a new one starts there).
     /// `clone` lends the commits it has, to fetch less, and git settings of its own.
-    pub fn open(url: &str, branch: Option<&str>, clone: &Path) -> Result<Remote, Trouble> {
+    pub fn open(at: Address, branch: Option<&str>, clone: &Path, limit: Duration) -> Result<Remote, Trouble> {
         let refused = |e: &str| Trouble::Refused(e.to_string());
-        let temp = tempfile::tempdir().map_err(|e| Trouble::Refused(format!("cannot make a temporary folder: {e}")))?;
-        // A path is from where the program runs, not from the temporary folder.
-        let url = if Path::new(url).exists() { std::path::absolute(url).map_or_else(|_| url.to_string(), |p| p.to_string_lossy().into_owned()) } else { url.to_string() };
-        let away = |e: String| Trouble::Unreachable(format!("{} cannot be reached ({e}); check the address, the network and your access", redact(&url)));
-        let heads = git(Some(temp.path()), &["ls-remote", "--symref", "--", &url, "HEAD", "refs/heads/*"]).map_err(away)?;
+        sweep(&std::env::temp_dir(), Duration::from_secs(24 * 3600));
+        let temp = tempfile::Builder::new().prefix(OURS).tempdir().map_err(|e| Trouble::Refused(format!("cannot make a temporary folder: {e}")))?;
+        let place = at.shown.clone();
+        let away = |e: String| Trouble::Unreachable(format!("{place} cannot be reached ({e}); check the address, the network and your access"));
+        let heads = git_within(Some(temp.path()), &["ls-remote", "--symref", "--", &at.url, "HEAD", "refs/heads/*"], &at.all(), limit).map_err(away)?;
         let tip = |branch: &str| {
             let name = format!("refs/heads/{branch}");
             heads.lines().filter_map(|l| l.split_once('\t')).find(|(id, n)| *n == name && !id.starts_with("ref: ")).map(|(id, _)| id.to_string())
@@ -51,11 +67,11 @@ impl Remote {
         let long = tip(from).is_some_and(|id| id.len() > 40);
 
         let dir = temp.path().join("send.git");
-        let at = dir.to_string_lossy().into_owned();
+        let bare = dir.to_string_lossy().into_owned();
         let failed = |e: String| Trouble::Refused(format!("cannot make a temporary repository: {e}"));
-        git(None, &["init", "-q", "--bare", "--template=", if long { "--object-format=sha256" } else { "--object-format=sha1" }, "--", &at]).map_err(failed)?;
+        git(None, &["init", "-q", "--bare", "--template=", if long { "--object-format=sha256" } else { "--object-format=sha1" }, "--", &bare]).map_err(failed)?;
         // Its own housekeeping would go on after the folder is gone.
-        for (key, value) in [("gc.auto", "0"), ("maintenance.auto", "false"), ("remote.origin.url", url.as_str())] {
+        for (key, value) in [("gc.auto", "0"), ("maintenance.auto", "false")] {
             git(Some(&dir), &["config", key, value]).map_err(failed)?;
         }
         let objects = clone.join(".git").join("objects");
@@ -63,9 +79,8 @@ impl Remote {
         if objects.is_dir() && !line.contains(['\n', '"']) {
             std::fs::write(dir.join("objects/info/alternates"), line + "\n").map_err(|e| failed(e.to_string()))?;
         }
-        let shown = git(Some(&dir), &["remote", "get-url", "--push", "origin"]).map_err(failed)?;
-        let mut out = Remote { dir, shown: redact(&shown), url, head: String::new(), base: String::new(), branch: branch.clone(), who: PathBuf::new(), _temp: temp };
-        out.base = out.fetch(from).map_err(|e| Trouble::Unreachable(format!("{} cannot be reached ({e}); check the address, the network and your access", redact(&out.url))))?;
+        let mut out = Remote { dir, at, limit, head: String::new(), base: String::new(), branch: branch.clone(), who: PathBuf::new(), _temp: temp };
+        out.base = out.fetch(from).map_err(away)?;
         if from == branch { out.head = out.base.clone() }
         out.who = if clone.join(".git").exists() { clone.to_path_buf() } else { out.dir.clone() };
         Ok(out)
@@ -73,8 +88,13 @@ impl Remote {
 
     /// Fetch one branch and nothing beside it: the commit it is at.
     fn fetch(&self, branch: &str) -> Out<String> {
-        git(Some(&self.dir), &["fetch", "-q", "--no-tags", "--no-recurse-submodules", "--", &self.url, &format!("+refs/heads/{branch}:{FETCHED}")])?;
+        self.ask(&["fetch", "-q", "--no-tags", "--no-recurse-submodules", "--", &self.at.url, &format!("+refs/heads/{branch}:{FETCHED}")])?;
         git(Some(&self.dir), &["rev-parse", "--verify", &format!("{FETCHED}^{{commit}}")])
+    }
+
+    /// Git that goes to the server.
+    fn ask(&self, args: &[&str]) -> Out<String> {
+        git_within(Some(&self.dir), args, &self.at.all(), self.limit)
     }
 
     pub fn list(&self) -> Out<String> {
@@ -113,18 +133,22 @@ impl Remote {
         git_env(&self.who, &args, &env)
     }
 
-    /// Send that one commit to the one branch. Whether it arrived is looked up when git says it
-    /// did not: an answer can be lost, and others can have added to it since.
+    /// Send that one commit to the one branch, at the literal address: a named remote can have
+    /// another in the user's settings. Whether it arrived is looked up when git says it did not: an
+    /// answer can be lost, and others can have added to it since.
     pub fn push(&self, rev: &str) -> Result<(), Pushed> {
         let to = format!("{rev}:refs/heads/{}", self.branch);
-        let sent = git(Some(&self.dir), &["-c", "push.pushOption=", "push", "-q", "--no-follow-tags", "--recurse-submodules=no", "--", &self.url, &to]);
-        let Err(e) = sent.or_else(|e| if into_working_folder(&self.dir, &self.url, rev, &self.branch) { Ok(String::new()) } else { Err(e) }) else { return Ok(()) };
+        let Err(e) = self.ask(&["-c", "push.pushOption=", "push", "-q", "--no-follow-tags", "--recurse-submodules=no", "--", &self.at.url, &to]) else { return Ok(()) };
+        let stopped = too_long(&e);
+        if !stopped && self.at.fetch == self.at.push && into_working_folder(&self.dir, &self.at.fetch, rev, &self.branch) { return Ok(()) }
         match self.fetch(&self.branch) {
             Ok(now) if git(Some(&self.dir), &["merge-base", "--is-ancestor", rev, &now]).is_ok() => Ok(()),
+            // The server can still be at work on what it was given.
+            _ if stopped => Err(Pushed::Unknown(e)),
             Ok(now) if now != self.head => Err(Pushed::Moved),
             Ok(_) => Err(Pushed::Refused(e)),
             // A branch that is still not there did not take it.
-            Err(_) if git(Some(&self.dir), &["ls-remote", "--", &self.url, "HEAD"]).is_ok() => Err(Pushed::Refused(e)),
+            Err(f) if !too_long(&f) && self.ask(&["ls-remote", "--", &self.at.url, "HEAD"]).is_ok() => Err(Pushed::Refused(e)),
             Err(_) => Err(Pushed::Unknown(e)),
         }
     }
@@ -136,4 +160,57 @@ pub enum Pushed {
     Refused(String),
     /// Nobody can tell whether it arrived.
     Unknown(String),
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    /// A bare repository with one commit on main, whose `hook` runs `script`.
+    fn shared(dir: &Path, hook: &str, script: &str) -> Remote {
+        let bare = dir.join("team.git");
+        let g = |args: &[&str]| git(Some(&bare), args).unwrap();
+        git(None, &["init", "-q", "--bare", "-b", "main", "--template=", &bare.to_string_lossy()]).unwrap();
+        let tree = g(&["mktree"]);
+        let first = g(&["-c", "user.name=t", "-c", "user.email=t@example.com", "commit-tree", &tree, "-m", "first"]);
+        g(&["update-ref", "refs/heads/main", &first]);
+        std::fs::create_dir_all(bare.join("hooks")).unwrap();
+        std::fs::write(bare.join("hooks").join(hook), format!("#!/bin/sh\n{script}\n")).unwrap();
+        std::fs::set_permissions(bare.join("hooks").join(hook), std::fs::Permissions::from_mode(0o755)).unwrap();
+        let url = bare.to_string_lossy().into_owned();
+        let at = Address { fetch: url.clone(), push: url.clone(), shown: url.clone(), url };
+        let Ok(r) = Remote::open(at, None, Path::new("/nowhere"), Duration::from_secs(3)) else { panic!("cannot open") };
+        r
+    }
+
+    /// A server that takes the parts and does not answer may have them, or have them later.
+    #[test]
+    fn a_push_that_ran_out_of_time_is_unknown_or_found() {
+        let temp = tempfile::tempdir().unwrap();
+        for (hook, found) in [("pre-receive", false), ("post-receive", true)] {
+            let dir = temp.path().join(hook);
+            std::fs::create_dir(&dir).unwrap();
+            let r = shared(&dir, hook, "sleep 40");
+            let rev = r.commit(&[("a.cclib".into(), b"x".to_vec())], |_| "100644".into(), "Add A", "t <t@example.com>").unwrap();
+            match r.push(&rev) {
+                Ok(()) => assert!(found),
+                Err(Pushed::Unknown(e)) => assert!(!found && too_long(&e), "{e}"),
+                Err(_) => panic!("{hook}: said to be refused"),
+            }
+        }
+    }
+
+    #[test]
+    fn only_our_own_old_folders_are_removed() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = |n: &str| { let d = temp.path().join(n); std::fs::create_dir(&d).unwrap(); d };
+        let (old, new, other) = (dir("coppercraft-send-a"), dir("coppercraft-send-b"), dir("theirs"));
+        std::os::unix::fs::symlink(&other, temp.path().join("coppercraft-send-c")).unwrap();
+        for d in [&old, &other] {
+            std::fs::File::open(d).unwrap().set_modified(std::time::SystemTime::now() - Duration::from_secs(48 * 3600)).unwrap();
+        }
+        sweep(temp.path(), Duration::from_secs(24 * 3600));
+        assert!(!old.exists() && new.exists() && other.exists() && temp.path().join("coppercraft-send-c").exists());
+    }
 }

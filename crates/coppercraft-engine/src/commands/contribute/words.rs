@@ -2,6 +2,7 @@
 //! cannot be seen, and the project's name. They cannot find everything. What a person sees before
 //! sending is the main protection; these stop what is easy to overlook.
 
+use Sure::{Maybe, No, Yes};
 use unicode_normalization::UnicodeNormalization;
 
 /// Last words of a host name that is on someone's own network.
@@ -41,8 +42,20 @@ pub fn datasheet(link: &str) -> String {
 }
 
 /// Characters that take no room, so that a reader does not see what is there.
-fn unseen(c: char) -> bool {
+pub fn unseen(c: char) -> bool {
     matches!(u32::from(c), 0xad | 0x34f | 0x61c | 0x115f..=0x1160 | 0x17b4..=0x17b5 | 0x180b..=0x180f | 0x200b..=0x200f | 0x2028..=0x202e | 0x2060..=0x206f | 0x3164 | 0xe000..=0xf8ff | 0xfe00..=0xfe0f | 0xfeff | 0xffa0 | 0xfff0..=0xfffb | 0x1d173..=0x1d17a | 0xe0000..)
+}
+
+/// How sure a rule is that a text holds what it looks for.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Sure {
+    No,
+    Maybe,
+    Yes,
+}
+
+fn yes(it: bool) -> Sure {
+    if it { Yes } else { No }
 }
 
 /// Why `text` may not be sent.
@@ -50,49 +63,73 @@ pub fn private(text: &str) -> Option<&'static str> {
     if text.chars().any(|c| unseen(c) || c.is_control() && !matches!(c, '\n' | '\t' | '\r')) {
         return Some("holds characters that cannot be seen");
     }
+    let (price, link, place) = judge(text);
+    if price == Yes {
+        Some("holds a price")
+    } else if link == Yes {
+        Some("holds a link that is private or has a sign-in, a key or a query in it")
+    } else {
+        (place == Yes).then_some("names a file or folder")
+    }
+}
+
+/// What a text that may be sent could still hold: a person has to say.
+pub fn doubt(text: &str) -> Option<&'static str> {
+    let (price, link, place) = judge(text);
+    if price == Maybe {
+        Some("may hold a price")
+    } else if link == Maybe {
+        Some("may hold an email address")
+    } else {
+        (place == Maybe).then_some("may name a folder")
+    }
+}
+
+/// How sure it is that `text` holds a price, a private link and a place.
+fn judge(text: &str) -> (Sure, Sure, Sure) {
     // Full-width letters and the like are read as the ordinary ones.
     let text: String = text.nfkc().collect();
-    if money(&text) {
-        return Some("holds a price");
-    }
-    let mut rest = String::new();
+    let (mut rest, mut worst) = (String::new(), No);
     for word in text.split_whitespace() {
         let bare = word.trim_matches(|c: char| "()[]<>,;:.\"'".contains(c));
         if public_link(bare) { continue } // it may have /home/ in it
-        if link(bare) {
-            return Some("holds a link that is private or has a sign-in, a key or a query in it");
-        }
+        worst = worst.max(link(bare));
         rest += word;
         rest.push(' ');
     }
-    place(&rest).then_some("names a file or folder")
+    (money(&text), worst, place(&rest))
 }
 
 /// A link that is not one of the public ones, an email address, or a computer on a private network.
-fn link(word: &str) -> bool {
+fn link(word: &str) -> Sure {
     if word.to_ascii_lowercase().starts_with("file:") {
-        return false; // a place
+        return No; // a place
     }
-    let after_at = word.match_indices('@').any(|(i, _)| {
+    let after_at = word.match_indices('@').map(|(i, _)| {
         let host: Vec<&str> = word[i + 1..].split(|c: char| !c.is_ascii_alphanumeric() && c != '.' && c != '-').next().unwrap_or("").split('.').collect();
-        i > 0 && host.len() > 1 && host.iter().all(|l| !l.is_empty()) && host.last().is_some_and(|l| l.len() > 1 && l.bytes().all(|c| c.is_ascii_alphabetic()))
+        let last = host.last().map_or("", |l| *l);
+        let named = i > 0 && host.len() > 1 && host.iter().all(|l| !l.is_empty()) && last.len() > 1 && last.bytes().all(|c| c.is_ascii_alphabetic());
+        // `1A@Vin.max` is a condition.
+        if named && ["max", "min", "typ", "nom", "rms"].contains(&last.to_ascii_lowercase().as_str()) { Maybe } else { yes(named) }
     });
     let host = word.split(['/', ':', '?', '#']).next().unwrap_or("").to_ascii_lowercase();
     let labels: Vec<&str> = host.split('.').collect();
     let private = labels.len() > 1 && labels.iter().all(|l| l.len() > 1) && PRIVATE_HOSTS.contains(labels.last().unwrap_or(&"")) && (labels.len() > 2 || host.len() < word.len());
     let query = word.split_once('?').is_some_and(|(_, q)| q.contains('='));
-    word.contains("://") || after_at || private || query
+    yes(word.contains("://") || private || query).max(after_at.max().unwrap_or(No))
 }
 
-/// Folders at the top of a disk. The first are never part of an ordinary text.
-const ROOTS: &[&str] = &["users", "home", "volumes", "private", "mnt", "media", "root", "tmp", "var", "opt"];
+/// Folders at the top of a disk. The first are never part of an ordinary text, the second only
+/// inside a word, as in `Fixed/var/adj`.
+const SURE_ROOTS: &[&str] = &["users", "home", "volumes"];
+const ROOTS: &[&str] = &["private", "mnt", "media", "root", "tmp", "var", "opt"];
 const MORE_ROOTS: &[&str] = &["srv", "data", "net", "nfs", "smb", "share", "shares", "export", "etc", "usr", "work", "workspace", "workspaces", "projects", "project", "clients", "customers", "app", "storage", "backup", "nas", "cygdrive", "scratch", "documents", "documentos", "library", "applications", "run"];
 
-fn place(text: &str) -> bool {
+fn place(text: &str) -> Sure {
     let word = |c: char| c.is_alphanumeric() || "_-.".contains(c);
     // `\\computer\folder` before the slashes are made one kind.
     if text.match_indices("\\\\").any(|(i, _)| text[i + 2..].starts_with(char::is_alphanumeric)) {
-        return true;
+        return Yes;
     }
     // `Clients\Acme\x`, `clients\x.pdf`; not `and\or`, nor the overbar of `R\E\S\E\T\`.
     let steps = |w: &str| {
@@ -100,24 +137,31 @@ fn place(text: &str) -> bool {
         s.len() > 2 || s.len() == 2 && s[1].rsplit_once('.').is_some_and(|(n, e)| !n.is_empty() && (2..=8).contains(&e.len()))
     };
     if text.split(' ').any(steps) {
-        return true;
+        return Yes;
     }
     let exact = text.replace('\\', "/");
     let lower = exact.to_lowercase();
     let home = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")).unwrap_or_default().to_lowercase().replace('\\', "/");
     if home.len() > 3 && lower.contains(&home) || ["file:", "~/", "smb:", "afp:", "nfs:", ".ccprj", ".prjpcb", ".kicad_pro"].iter().any(|r| lower.contains(r)) {
-        return true;
+        return Yes;
     }
     let before = |i: usize| lower[..i].chars().next_back();
     let apart = |i: usize| before(i).is_none_or(|c| !word(c));
     // A folder of the disk: `/srv/`, `(/home/sam`. In capitals `/DATA/CLK` is two signals.
-    let rooted = lower.match_indices('/').any(|(i, _)| {
+    let rooted = lower.match_indices('/').map(|(i, _)| {
         let name = lower[i + 1..].split('/').next().unwrap_or("");
         let whole = lower[i + 1..].len() > name.len() && !name.contains(' ');
         let small = exact.get(i + 1..i + 1 + name.len()).is_some_and(|n| n.chars().any(char::is_lowercase));
-        whole && (ROOTS.contains(&name) || apart(i) && small && MORE_ROOTS.contains(&name))
-    });
-    let share = lower.match_indices("//").any(|(i, _)| apart(i) && before(i) != Some('/') && lower[i + 2..].starts_with(char::is_alphanumeric) && before(i) != Some(':'));
+        let sure = SURE_ROOTS.contains(&name) || apart(i) && (ROOTS.contains(&name) || small && MORE_ROOTS.contains(&name));
+        if whole && !sure && ROOTS.contains(&name) { Maybe } else { yes(whole && sure) }
+    }).max().unwrap_or(No);
+    // `//nas/clients`; `10k //5k` is two resistors, and `//nas` can be either.
+    let share = lower.match_indices("//").filter(|&(i, _)| apart(i) && !matches!(before(i), Some('/' | ':'))).map(|(i, _)| {
+        let name = lower[i + 2..].split(|c| !word(c)).next().unwrap_or("");
+        let further = lower[i + 2 + name.len()..].strip_prefix('/').is_some_and(|r| r.starts_with(char::is_alphanumeric));
+        let letter = name.starts_with(char::is_alphabetic);
+        if further && (letter || name.contains('.')) { Yes } else if letter { Maybe } else { No }
+    }).max().unwrap_or(No);
     let drive = lower.match_indices(":/").any(|(i, _)| {
         let mut back = lower[..i].chars().rev();
         back.next().is_some_and(|c| c.is_ascii_lowercase()) && back.next().is_none_or(|c| !c.is_alphanumeric())
@@ -132,7 +176,7 @@ fn place(text: &str) -> bool {
     });
     let percent = lower.split('%').collect::<Vec<_>>();
     let percent = percent.len() > 2 && percent[1..percent.len() - 1].iter().any(|n| n.len() > 1 && n.starts_with(|c: char| c.is_ascii_lowercase()) && n.bytes().all(|c| c.is_ascii_alphanumeric() || b"_()".contains(&c)));
-    rooted || share || drive || up || dollar || percent
+    rooted.max(share).max(yes(drive || up || dollar || percent))
 }
 
 /// Codes that are a price beside any number, and those that are also a word or the start of a part
@@ -140,40 +184,47 @@ fn place(text: &str) -> bool {
 const CODES: &[&str] = &["usd", "eur", "aud", "cny", "rmb", "jpy", "gbp", "chf", "nzd", "hkd", "twd", "ntd", "krw"];
 const DECIMAL_CODES: &[&str] = &["cad", "inr", "sgd", "sek", "nok", "dkk", "pln", "czk", "huf", "brl", "mxn", "zar", "thb", "try", "ils"];
 
+/// Words that come after a price, where another, as in `Try 3.3 V`, makes it something else.
+const AFTER_PRICE: &[&str] = &["each", "ea", "per", "at", "pcs", "for", "net", "plus", "incl", "excl", "vat", "gst"];
+
 /// A currency sign, code or word, or the word price, beside a number.
-fn money(text: &str) -> bool {
+fn money(text: &str) -> Sure {
     let c: Vec<char> = text.chars().filter(|c| !c.is_whitespace()).collect();
     let number = |i: usize| c.get(i).is_some_and(char::is_ascii_digit) || c.get(i).is_some_and(|c| ".,".contains(*c)) && c.get(i + 1).is_some_and(char::is_ascii_digit);
     if c.iter().enumerate().any(|(i, ch)| "$€£¥₹¢₩₽₺₫₪฿₴₱".contains(*ch) && (number(i + 1) || i > 0 && c[i - 1].is_ascii_digit())) {
-        return true;
+        return Yes;
     }
-    let t = tokens(text);
+    // Written so, it is the memory card.
+    let t = tokens(&text.replace("uSD", "microSD"));
     let text_at = |i: usize| t.get(i).map_or("", |t| t.text.as_str());
-    let digits = |i: usize| text_at(i).starts_with(|c: char| c.is_ascii_digit() || ".,".contains(c));
+    let digits = |i: usize| text_at(i).trim_start_matches(['.', ',']).starts_with(|c: char| c.is_ascii_digit());
     let decimal = |i: usize| digits(i) && text_at(i).contains(['.', ',']);
-    (0..t.len()).any(|i| {
+    let alone = |after: usize| !text_at(after).starts_with(char::is_alphabetic) || AFTER_PRICE.contains(&text_at(after));
+    (0..t.len()).map(|i| {
         let w = text_at(i);
         // Both neighbours: the token, and whether it touches this one.
-        let mut near = [(i + 1, t.get(i + 1).is_some_and(|n| n.touches)), (i.wrapping_sub(1), t[i].touches)].into_iter();
+        let near = [(i + 1, t.get(i + 1).is_some_and(|n| n.touches)), (i.wrapping_sub(1), t[i].touches)];
+        let ends = |n: usize| alone(if n > i { n + 1 } else { i + 1 });
         if CODES.contains(&w) {
-            // `USD5`, `GBP 5` and `GBP5.00`, but GBP206 is a bridge rectifier.
-            return near.any(|(n, touches)| decimal(n) || digits(n) && (!touches || ["usd", "eur"].contains(&w)));
+            // `USD5` and `GBP5.00`, but `GBP 5` can be a pin and GBP206 is a bridge rectifier.
+            return near.into_iter().map(|(n, touches)| {
+                let close = touches && ["usd", "eur"].contains(&w);
+                if decimal(n) && ends(n) || digits(n) && close { Yes } else if decimal(n) || digits(n) && !touches { Maybe } else { No }
+            }).max().unwrap_or(No);
         }
-        if DECIMAL_CODES.contains(&w) {
-            return near.any(|(n, _)| decimal(n));
-        }
-        if ["dollar", "dollars", "euro", "euros", "cent", "cents", "pence", "yen", "yuan", "rupees"].contains(&w) {
-            return i > 0 && digits(i - 1);
-        }
-        if ["price", "prices", "cost", "costs", "msrp"].contains(&w) {
+        yes(if DECIMAL_CODES.contains(&w) {
+            near.into_iter().any(|(n, _)| decimal(n) && ends(n))
+        } else if ["dollar", "dollars", "euro", "euros", "cent", "cents", "pence", "yen", "yuan", "rupees"].contains(&w) {
+            i > 0 && digits(i - 1)
+        } else if ["price", "prices", "cost", "costs", "msrp"].contains(&w) {
             let sign = [":", "="].contains(&text_at(i + 1));
             let at = i + 1 + usize::from(sign);
             // `low price 1.8V op amp` is about the volts.
-            let alone = t.get(at + 1).is_none_or(|n| !n.text.starts_with(char::is_alphabetic) || ["each", "ea", "per", "at", "pcs", "for"].contains(&n.text.as_str()));
-            return digits(at) && (sign || alone && w != "cost" && w != "costs");
-        }
-        false
-    })
+            digits(at) && (sign || alone(at + 1) && w != "cost" && w != "costs")
+        } else {
+            false
+        })
+    }).max().unwrap_or(No)
 }
 
 /// A run of letters, a number, or one other character, in lower case.
