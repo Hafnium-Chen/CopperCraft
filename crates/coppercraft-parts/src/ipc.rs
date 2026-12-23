@@ -327,9 +327,19 @@ fn courtyard(fp: &mut Footprint, body: (f64, f64, f64, f64), excess: f64) {
             (x0, y0, x1, y1) = (x0.min(f(r.min.x)), y0.min(f(r.min.y)), x1.max(f(r.max.x)), y1.max(f(r.max.y)));
         }
     }
+    // The pin 1 mark may sit further out than the lands: the courtyard grows to hold it.
+    let mark = crate::tidy::silk_regions(fp).inflate(crate::tidy::MARK_MARGIN);
     let g = COURTYARD_GRID;
     let (lo, hi) = (|v: f64| ((v - excess) / g + 1e-6).floor() * g, |v: f64| ((v + excess) / g - 1e-6).ceil() * g);
-    let c = [pt(nm(lo(x0)), nm(lo(y0))), pt(nm(hi(x1)), nm(lo(y0))), pt(nm(hi(x1)), nm(hi(y1))), pt(nm(lo(x0)), nm(hi(y1)))];
+    let (mut lo_x, mut lo_y, mut hi_x, mut hi_y) = (lo(x0), lo(y0), hi(x1), hi(y1));
+    if !mark.is_empty() {
+        let f = |c: i64| c as f64 / 1e6;
+        lo_x = lo_x.min((f(mark.min.x) / g + 1e-6).floor() * g);
+        lo_y = lo_y.min((f(mark.min.y) / g + 1e-6).floor() * g);
+        hi_x = hi_x.max((f(mark.max.x) / g - 1e-6).ceil() * g);
+        hi_y = hi_y.max((f(mark.max.y) / g - 1e-6).ceil() * g);
+    }
+    let c = [pt(nm(lo_x), nm(lo_y)), pt(nm(hi_x), nm(lo_y)), pt(nm(hi_x), nm(hi_y)), pt(nm(lo_x), nm(hi_y))];
     let first = fp.items.iter().map(|i| i.id.0).max().unwrap_or(0) + 1;
     for k in 0..4 {
         fp.items.push(pcb::Item { id: coppercraft_model::Id(first + k as u64), origin: None, net: None, kind: pcb::Kind::Track { layer: Layer::COURTYARD, a: c[k], b: c[(k + 1) % 4], width: crate::tidy::COURTYARD_LINE } });
@@ -442,7 +452,7 @@ fn dual_gull(d: &mut Dims) -> Result<Footprint, String> {
     let ty = body_l.max / 2.0 + 0.1;
     it.line((-body_w.nom() / 2.0, ty), (body_w.nom() / 2.0, ty));
     it.line((-body_w.nom() / 2.0, -ty), (body_w.nom() / 2.0, -ty));
-    pin1_marker(&mut it, -c - len / 2.0, y0);
+    pin1_marker(&mut it, d.body.map_or_else(Default::default, |b| b.0));
     let up = kind.to_uppercase();
     Ok(it.finish(&format!("{up}-{pins}_{}x{}mm_P{pitch}mm", body_w.nom(), body_l.nom()), &format!("{up}, {pins} pins, {pitch} mm pitch, {}", d.density.standard()), ty + 0.9))
 }
@@ -479,7 +489,7 @@ fn sot23(d: &mut Dims) -> Result<Footprint, String> {
     let bx = body_w.nom() / 2.0;
     it.line((-bx, ty), (bx, ty));
     it.line((-bx, -ty), (bx, -ty));
-    pin1_marker(&mut it, -c - len / 2.0, p);
+    pin1_marker(&mut it, d.body.map_or_else(Default::default, |b| b.0));
     Ok(it.finish(&format!("SOT-23-{pins}_P{pitch}mm"), &format!("SOT-23, {pins} pins, {}", d.density.standard()), ty + 0.9))
 }
 
@@ -507,7 +517,7 @@ fn sot223(d: &mut Dims) -> Result<Footprint, String> {
     let bx = body_w.nom() / 2.0;
     it.line((-bx, ty), (bx, ty));
     it.line((-bx, -ty), (bx, -ty));
-    pin1_marker(&mut it, -c - len / 2.0, pitch);
+    pin1_marker(&mut it, d.body.map_or_else(Default::default, |b| b.0));
     Ok(it.finish("SOT-223-3_TabPin4", &format!("SOT-223, 3 leads and tab (pad 4), {}", d.density.standard()), ty + 0.9))
 }
 
@@ -640,12 +650,12 @@ fn no_lead(d: &mut Dims) -> Result<Footprint, String> {
         let ty = (body_l.max / 2.0 + 0.1).max(y0 + x / 2.0 + 0.3);
         it.line((-body_w.nom() / 2.0, ty), (body_w.nom() / 2.0, ty));
         it.line((-body_w.nom() / 2.0, -ty), (body_w.nom() / 2.0, -ty));
-        pin1_marker(&mut it, -c - len / 2.0, y0);
+        pin1_marker(&mut it, d.body.map_or_else(Default::default, |b| b.0));
     } else {
         quad_pads(&mut it, pins / 4, pitch, c, len, x);
         let h = body_w.max / 2.0 + 0.1;
         corners(&mut it, h, h);
-        pin1_marker(&mut it, -c - len / 2.0, (pins / 4 - 1) as f64 * pitch / 2.0);
+        pin1_marker(&mut it, d.body.map_or_else(Default::default, |b| b.0));
     }
     if let Some(e) = ep {
         exposed_pad(&mut it, e, coverage, &ep_name);
@@ -675,7 +685,7 @@ fn qfp(d: &mut Dims) -> Result<Footprint, String> {
     quad_pads(&mut it, n, pitch, c, len, x);
     let h = body.max / 2.0 + 0.1;
     corners(&mut it, h, h);
-    pin1_marker(&mut it, -c - len / 2.0, (n - 1) as f64 * pitch / 2.0);
+    pin1_marker(&mut it, d.body.map_or_else(Default::default, |b| b.0));
     Ok(it.finish(&format!("QFP-{pins}_{0}x{0}mm_P{pitch}mm", body.nom()), &format!("QFP, {pins} pins, {pitch} mm pitch, {}", d.density.standard()), c + len / 2.0 + 0.9))
 }
 
@@ -744,8 +754,7 @@ fn bga(d: &mut Dims) -> Result<Footprint, String> {
     let h = body.max / 2.0 + 0.1;
     it.rect(-h, h, h, -h);
     d.body = Some(((-body.max / 2.0, -body.max / 2.0, body.max / 2.0, body.max / 2.0), d.density.pick(2.0, 1.0, 0.5)));
-    // A1 corner mark.
-    it.line((-h - 0.4, h), (-h - 0.4, h - 1.0));
+    pin1_marker(&mut it, (-body.max / 2.0, -body.max / 2.0, body.max / 2.0, body.max / 2.0));
     Ok(it.finish(&format!("BGA-{}_{rows}x{cols}_{1}x{1}mm_P{pitch}mm", rows * cols, body.nom()), &format!("BGA, {rows} x {cols} balls, {pitch} mm pitch, {}", d.density.standard()), h + 0.9))
 }
 
@@ -990,7 +999,9 @@ mod against_datasheets {
             let y = 1.905;
             check(&format!("SOIC-8 {}", dn.letter()), &fp, &[("1", -c, y, len, w), ("4", -c, -y, len, w), ("5", c, -y, len, w), ("8", c, y, len, w)]);
             let r = courtyard(&fp);
-            assert!((r.0 + cx).abs() < 1e-4 && (r.2 - cx).abs() < 1e-4 && (r.1 + cy).abs() < 1e-4 && (r.3 - cy).abs() < 1e-4, "{}: courtyard {r:?}, want {cx} x {cy}", dn.letter());
+            // At density C the pin 1 arrow reaches past the IPC courtyard, which grows to hold it.
+            let top = if dn == Density::Least { cy + 0.15 } else { cy };
+            assert!((r.0 + cx).abs() < 1e-4 && (r.2 - cx).abs() < 1e-4 && (r.1 + cy).abs() < 1e-4 && (r.3 - top).abs() < 1e-4, "{}: courtyard {r:?}, want {cx} x {cy}", dn.letter());
             assert_eq!(rec["density"], dn.letter());
         }
     }

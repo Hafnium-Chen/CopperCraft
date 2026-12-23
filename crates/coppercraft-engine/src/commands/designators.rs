@@ -128,6 +128,14 @@ fn silk(b: &Board) -> Vec<(usize, coppercraft_model::geom::Point, coppercraft_mo
             {
                 out.push((ci, pl.apply(*a), pl.apply(*b), width / 2, (*layer == Layer::TopOverlay) != pl.mirror));
             }
+            // The filled pin 1 mark: its edges, so a designator keeps off it too.
+            if let pcb::Kind::Region { layer, polygon, .. } = &i.kind
+                && matches!(*layer, Layer::TopOverlay | Layer::BottomOverlay)
+            {
+                let top = (*layer == Layer::TopOverlay) != pl.mirror;
+                let next = polygon.outline.iter().cycle().skip(1);
+                out.extend(polygon.outline.iter().zip(next).map(|(a, b)| (ci, pl.apply(*a), pl.apply(*b), 0, top)));
+            }
         }
     }
     out

@@ -3,7 +3,7 @@
 //! stack, the nets and the routing, and the schematic's blanket all come across.
 
 use coppercraft_engine::Session;
-use coppercraft_model::pcb::{Kind, StackKind};
+use coppercraft_model::pcb::{Kind, Layer, StackKind};
 use coppercraft_model::sch;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
@@ -96,6 +96,11 @@ fn usb_hub_goes_to_altium_and_back() {
     }
     assert!(count(a, |k| matches!(k, Kind::Track { .. })) > 0 && count(a, |k| matches!(k, Kind::Via(_))) > 0);
 
+    // Every part keeps its filled silk pin 1 mark.
+    let marks = |b: &coppercraft_model::pcb::Board| b.components.iter().map(|c| (c.designator.clone(), c.footprint.items.iter().filter(|i| matches!(&i.kind, Kind::Region { layer, .. } if matches!(layer, Layer::TopOverlay | Layer::BottomOverlay))).count())).collect::<BTreeSet<_>>();
+    assert!(marks(a).iter().any(|m| m.1 > 0));
+    assert_eq!(marks(b), marks(a));
+
     // Every part on the board keeps its parameters (they come in from the schematic).
     let params = |b: &coppercraft_model::pcb::Board| {
         b.components.iter().flat_map(|c| c.params.iter().filter(|p| !p.name.starts_with('_')).map(|p| (c.designator.clone(), p.name.clone(), p.value.clone()))).collect::<BTreeSet<_>>()
@@ -112,7 +117,7 @@ fn usb_hub_goes_to_altium_and_back() {
         let r = s.run("pcb.drc", json!({"board": 0})).unwrap();
         // Silk text comes back in Altium's stroke font, whose glyphs differ from ours, so the
         // silk clearances may differ: everything electrical and mechanical must not.
-        r["violations"].as_array().unwrap().iter().filter(|v| v["severity"] == "error" && !v["message"].as_str().is_some_and(|m| m.starts_with("SilkToSolderMaskClearance"))).map(|v| v["message"].to_string()).collect::<Vec<_>>()
+        r["violations"].as_array().unwrap().iter().filter(|v| v["severity"] == "error" && !v["message"].as_str().is_some_and(|m| m.starts_with("SilkToSolderMaskClearance") || (m.starts_with("SilkToSilkClearance") && m.matches(" Text ").count() == 2))).map(|v| v["message"].to_string()).collect::<Vec<_>>()
     };
     assert_eq!(errors(&mut s), Vec::<String>::new());
     back.run("pcb.pour.repour", json!({})).unwrap();

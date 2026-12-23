@@ -2,7 +2,7 @@
 //! screw terminal. Pin tables and land patterns are from the documents named in each part; none
 //! is marked verified (that needs a person).
 
-use super::generate::{Items, Side, part, typed_symbol};
+use super::generate::{Items, Side, part, pin1_marker, typed_symbol};
 use super::{Part, mms, smd};
 use coppercraft_model::geom::{mm, pt};
 use coppercraft_model::pcb::{self, Hole, Layer, Pad, PadShape};
@@ -31,7 +31,7 @@ pub fn tps62160() -> Part {
     // Silk clear of the pads, and a pin 1 mark beside the first pad.
     it.line((-0.5, 1.15), (0.5, 1.15));
     it.line((-0.5, -1.15), (0.5, -1.15));
-    it.line((-1.65, 0.75), (-1.45, 0.75));
+    pin1_marker(&mut it, (-1.0, -1.0, 1.0, 1.0));
     let mut p = part("TPS62160DSG", "U", "TPS62160 3 to 17 V 1 A step-down converter with DCS-Control, adjustable output, WSON-8 2 x 2 mm (EP is AGND)", "TPS62160", sym, it.finish("WSON-8-1EP_2x2mm_P0.5mm_EP0.9x1.6mm", "", 1.5));
     p.mpn = "TPS62160DSG".into();
     p.manufacturer = "Texas Instruments".into();

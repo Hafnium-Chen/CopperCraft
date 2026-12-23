@@ -1457,6 +1457,13 @@ fn add_new(board: &Board, doc: &mut PcbDoc, cv: &Conv, report: &mut Report, file
         *report.added.entry("Components6".into()).or_default() += 1;
         let owner = Owner { index: ci as u16, c };
         for it in &c.footprint.items {
+            // A filled silk shape of a footprint is its pin 1 mark: it goes with the part.
+            if let Kind::Region { layer: layer @ (Layer::TopOverlay | Layer::BottomOverlay), polygon, kind: RegionKind::Copper } = &it.kind
+                && add_silk_region(doc, owner, *layer, polygon, file)
+            {
+                *report.added.entry("Regions6".into()).or_default() += 1;
+                continue;
+            }
             if matches!(it.kind, Kind::Region { .. } | Kind::Pour(_)) {
                 regions += 1;
                 continue;
@@ -1470,6 +1477,30 @@ fn add_new(board: &Board, doc: &mut PcbDoc, cv: &Conv, report: &mut Report, file
     if regions > 0 {
         report.warnings.push(format!("{file}: {regions} new regions were not written (new regions are not written yet; draw them in Altium)"));
     }
+}
+
+/// Write a filled silk shape of a new component, both ways Altium keeps regions (Regions6 points,
+/// ShapeBasedRegions6 vertices). `false` when the file has no such layer.
+fn add_silk_region(doc: &mut PcbDoc, owner: Owner, layer: Layer, polygon: &Polygon, file: &str) -> bool {
+    let pl = owner.c.placement.xf();
+    let Some((id, v7)) = footprint_layer(doc, file, pl, layer) else { return false };
+    let verts: Vec<ap::OutlineVertex> = polygon.outline.iter().map(|&p| pl.apply(p)).map(|p| ap::OutlineVertex { x: ap::nm_to_units(p.x), y: ap::nm_to_units(p.y), arc: None }).collect();
+    for shape in [false, true] {
+        let props = PropRecord::from_pairs(&[
+            ("V7_LAYER", v7.as_str()),
+            ("NAME", " "),
+            ("KIND", "0"),
+            ("SUBPOLYINDEX", "-1"),
+            ("UNIONINDEX", "0"),
+            ("ARCRESOLUTION", "0.5mil"),
+            ("ISSHAPEBASED", if shape { "TRUE" } else { "FALSE" }),
+            ("CAVITYHEIGHT", "0mil"),
+        ]);
+        let mut region = ap::build::region(id, &props, &verts, shape);
+        region.set_component(Some(owner.index));
+        if shape { doc.shape_regions_mut() } else { doc.regions_mut() }.push(region);
+    }
+    true
 }
 
 /// A new component that footprint primitives are being written for.
