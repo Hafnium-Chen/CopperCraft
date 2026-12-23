@@ -267,7 +267,8 @@ fn usb_4layer_step() {
 #[test]
 fn step_output_runs_in_a_job_and_follows_the_variant() {
     let mut p = design(include_str!("../../../examples/led-board/design.json"));
-    p.variants.push(coppercraft_model::Variant { name: "NoLed".into(), not_fitted: vec!["D1".into()], overrides: vec![], active: false });
+    p.variants.push(coppercraft_model::Variant { name: "NoLed".into(), not_fitted: vec!["D1".into()], overrides: vec![], active: false }.into());
+    coppercraft_connect::variants::load(&mut p);
     let root = std::env::temp_dir().join(format!("coppercraft-outjob-step-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     let mut job = OutJob::new("t");

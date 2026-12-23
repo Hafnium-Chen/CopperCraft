@@ -18,7 +18,7 @@ fn part(s: &mut Session, des: &str, at: Point, net: u32, size: f64, through: boo
     let (layer, hole) = if through { (Layer::MultiLayer, Some(Hole { diameter: mm(size / 2.0), slot: None, plated: true })) } else { (Layer::Copper(0), None) };
     let pad = Pad { name: "1".into(), at: pt(0, 0), angle: 0.0, layer, shape: PadShape::Round, size: p(size, size), bottom: None, expansion: Default::default(), hole, net: Some(NetId(net)) };
     let footprint = Footprint { name: "PAD".into(), description: String::new(), items: vec![Item { id: pid, origin: None, net: Some(NetId(net)), kind: Kind::Pad(pad) }], bodies: vec![] };
-    let c = Component { id: cid, origin: None, designator: des.into(), placement: BoardPlacement { at, rotation: 0.0, mirror: false }, footprint, params: vec![], unique_id: String::new(), locked: false };
+    let c = Component { part: Default::default(), id: cid, origin: None, designator: des.into(), placement: BoardPlacement { at, rotation: 0.0, mirror: false }, footprint, params: vec![], unique_id: String::new(), locked: false };
     s.project.boards[0].components.push(c.into());
 }
 
@@ -144,7 +144,7 @@ fn soic(s: &mut Session) {
         items.push(Item { id: s.project.new_id(), origin: None, net: Some(NetId(net)), kind: Kind::Pad(pad) });
     }
     let footprint = Footprint { name: "SOIC".into(), description: String::new(), items, bodies: vec![] };
-    s.project.boards[0].components.push(Component { id: cid, origin: None, designator: "U1".into(), placement: BoardPlacement { at: p(15.0, 10.0), rotation: 0.0, mirror: false }, footprint, params: vec![], unique_id: String::new(), locked: false }.into());
+    s.project.boards[0].components.push(Component { part: Default::default(), id: cid, origin: None, designator: "U1".into(), placement: BoardPlacement { at: p(15.0, 10.0), rotation: 0.0, mirror: false }, footprint, params: vec![], unique_id: String::new(), locked: false }.into());
 }
 
 #[test]

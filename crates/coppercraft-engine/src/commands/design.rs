@@ -330,6 +330,7 @@ cmd!(PCB_UPDATE, "pcb.update_from_schematic", "Update PCB Document", "Bring the 
         let netlist = coppercraft_connect::netlist_of(&design);
         let blankets = super::blanket::plan_blankets(&design.project, &netlist);
         let wants = super::channels::wanted(&design);
+        let keys = coppercraft_connect::channels::part_keys(&design);
         let pins = super::choosefp::pin_numbers(&design.project);
         drop(design);
         // A symbol-only part (a net tie, a drawing symbol, an imported part with no footprint)
@@ -352,11 +353,9 @@ cmd!(PCB_UPDATE, "pcb.update_from_schematic", "Update PCB Document", "Bring the 
         let ids: Vec<coppercraft_model::Id> = wanted.iter().map(|_| s.project.new_id()).collect();
         let sheet_ids = super::channels::sheet_ids(&s.project);
         let b = board_mut(s, a.board)?;
-        let was = super::channels::linked(b);
         let (renames, gone) = super::channels::follow(b, &wants);
         super::channels::known(b, &wants, &gone, &sheet_ids)?;
         let pads_were = super::netedit::pad_nets(b);
-        let gone_names: Vec<String> = b.components.iter().filter(|c| gone.contains(&c.id)).map(|c| c.designator.clone()).collect();
         let mut removed = vec![];
         b.components.retain(|c| {
             let keep = !gone.contains(&c.id) && wanted.iter().any(|w| w.designator == c.designator);
@@ -422,8 +421,15 @@ cmd!(PCB_UPDATE, "pcb.update_from_schematic", "Update PCB Document", "Bring the 
             x += bb.width() + mm(2.0);
             row_h = row_h.max(bb.height());
             let params = c.params.clone();
-            b.components.push(pcb::Component { id, origin: None, designator: c.designator.clone(), placement: coppercraft_model::geom::BoardPlacement { at, rotation: 0.0, mirror: false }, footprint: fp, params, unique_id: if want.channel { want.link.clone() } else { String::new() }, locked: false }.into());
+            b.components.push(pcb::Component { part: Default::default(), id, origin: None, designator: c.designator.clone(), placement: coppercraft_model::geom::BoardPlacement { at, rotation: 0.0, mirror: false }, footprint: fp, params, unique_id: if want.channel { want.link.clone() } else { String::new() }, locked: false }.into());
             added.push(c.designator.clone());
+        }
+        // Each part says which schematic part it is, whatever either is called later.
+        for k in 0..b.components.len() {
+            let c = &b.components[k];
+            if let Some(key) = keys.get(&c.designator).filter(|key| **key != c.part) {
+                b.components[k].part = key.clone();
+            }
         }
         // Parameters follow the schematic part (as Altium's ECO does); ones set only on the PCB stay.
         let mut params_changed = 0;
@@ -486,7 +492,6 @@ cmd!(PCB_UPDATE, "pcb.update_from_schematic", "Update PCB Document", "Bring the 
         let more: Vec<_> = more.into_values().filter(|(before, after)| before.len() > 1 && !after.is_empty()).collect();
         more_warnings.extend(super::netedit::left_out(b, &pads_were, &followed, &same, &more));
         let super::netedit::Followed { copper_moved, constraints_renamed, .. } = followed;
-        more_warnings.extend(super::channels::follow_variants(&mut s.project, a.board, &was, &renames, &gone_names, &wants));
         more_warnings.extend(wanted.iter().zip(&parts).filter(|(w, _)| !no_footprint.contains(&w.designator)).filter_map(|(w, part)| super::choosefp::pins_off_board(s, a.board, w, part, pins.get(&w.designator)?)));
         more_warnings.extend(super::libupdate::chosen_changed(s, a.board));
         more_warnings.extend(super::libupdate::copies_not_given(s, a.board, None));
@@ -748,6 +753,26 @@ pub(super) fn project_dir(p: &std::path::Path) -> std::path::PathBuf {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn placing_a_locked_part_is_refused() {
+        let mut s = crate::Session::default();
+        s.run("pcb.board.add", serde_json::json!({"name": "B"})).unwrap();
+        s.run("sch.sheet.add", serde_json::json!({"name": "Main"})).unwrap();
+        s.run("sch.place.part", serde_json::json!({"sheet": 0, "part": "RES-0603", "at": ["1000mil", "1000mil"], "designator": "R1"})).unwrap();
+        s.run("pcb.update_from_schematic", serde_json::json!({})).unwrap();
+        let at = serde_json::json!({"board": 0, "designator": "R1", "at": ["5mm", "5mm"]});
+        s.run("pcb.component.place", at.clone()).unwrap();
+        s.run("pcb.component.set", serde_json::json!({"board": 0, "designator": "R1", "locked": true})).unwrap();
+        // Where it already is is no move, so a script can run again.
+        s.run("pcb.component.place", at).unwrap();
+        for p in [serde_json::json!({"at": ["6mm", "5mm"]}), serde_json::json!({"at": ["5mm", "5mm"], "rotation": 90}), serde_json::json!({"at": ["5mm", "5mm"], "bottom": true})] {
+            let mut q = serde_json::json!({"board": 0, "designator": "R1"});
+            q.as_object_mut().unwrap().extend(p.as_object().unwrap().clone());
+            let e = s.run("pcb.component.place", q).unwrap_err().to_string();
+            assert!(e.contains("R1 is locked") && e.contains("pcb.unlock"), "{e}");
+        }
+    }
+
     use crate::Session;
     use coppercraft_model::pcb;
 

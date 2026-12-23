@@ -210,7 +210,7 @@ mod tests {
     fn scoped_component_thermal_overrides_board_wide_direct_connect() {
         let mut b = board();
         let pad = b.items.pop().unwrap();
-        b.components.push(pcb::Component {
+        b.components.push(pcb::Component { part: Default::default(),
             id: Id(20), origin: None, designator: "R1".into(),
             placement: Default::default(),
             footprint: pcb::Footprint { name: "Custom".into(), items: vec![pad.into_inner()], ..Default::default() },
@@ -270,7 +270,7 @@ mod tests {
             let pad = Pad { name: (k + 2).to_string(), at, angle: 0.0, layer: Layer::Copper(0), shape: PadShape::Rect, size: pt(mm(1.0), mm(1.0)), bottom: None, expansion: Default::default(), hole: None, net: Some(NetId(1)) };
             items.push(Item { id: Id(3 + k as u64), origin: None, net: Some(NetId(1)), kind: pcb::Kind::Pad(pad) });
         }
-        b.components.push(pcb::Component {
+        b.components.push(pcb::Component { part: Default::default(),
             id: Id(20), origin: None, designator: "U1".into(),
             placement: Default::default(),
             footprint: pcb::Footprint { name: "Custom".into(), items, ..Default::default() },
