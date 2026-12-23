@@ -43,6 +43,7 @@ pub const NO_ERC_RULES: &[(&str, &str)] = &[
     ("output_conflict", "Conflicting outputs"),
     ("pin_conflict", "Incompatible pin types"),
     ("wire_through_pin", "Wire across a part"),
+    ("wire_over_pin", "Wire over a pin it does not end on"),
     ("sheet_entry_no_port", "Sheet entry without a port"),
     ("bus_width_mismatch", "Bus width mismatch"),
     ("connections", "All connection violations"),
@@ -84,7 +85,7 @@ pub const NO_ERC_RULES: &[(&str, &str)] = &[
 ];
 
 /// What a `connections` marker covers: the pin and wiring violations.
-pub(super) const CONNECTION_KINDS: &[&str] = &["unconnected_pin", "single_pin_net", "undriven_input", "power_without_source", "output_conflict", "pin_conflict", "bus_width_mismatch", "wire_through_pin", "unconnected_wire"];
+pub(super) const CONNECTION_KINDS: &[&str] = &["unconnected_pin", "single_pin_net", "undriven_input", "power_without_source", "output_conflict", "pin_conflict", "bus_width_mismatch", "wire_through_pin", "wire_over_pin", "unconnected_wire"];
 
 /// The name of a kind of violation in plain words, as Project Options lists it.
 pub fn title(kind: &str) -> &str {

@@ -105,6 +105,18 @@ fn no_pad_2(s: &mut Session) {
     part.footprint.items.retain(|i| !matches!(&i.kind, coppercraft_model::pcb::Kind::Pad(p) if p.name == "2"));
 }
 
+/// A 4-pin header J1 with a wire named VBUS straight down its first pins: past all but the last,
+/// which it ends on, when `stop` is 0. Otherwise it starts and ends on pins 1 and 2.
+fn header(s: &mut Session, stop: i64) -> Vec<(i64, i64)> {
+    s.run("sch.place.part", json!({"sheet": 0, "at": ["5000mil", "3000mil"], "part": "HDR-1x04-2.54", "designator": "J1"})).unwrap();
+    let pins = super::super::pins(&s.project);
+    let ends: Vec<(i64, i64)> = ["1", "2", "3", "4"].map(|n| pins[&("J1".to_string(), n.to_string())].at).iter().map(|p| (p.x, p.y)).collect();
+    let (first, last) = if stop == 0 { ((ends[0].0, ends[0].1 + 300 * MIL), ends[3]) } else { (ends[0], ends[1]) };
+    s.run("sch.place.wire", json!({"sheet": 0, "points": [[first.0, first.1], [last.0, last.1]]})).unwrap();
+    s.run("sch.place.net_label", json!({"sheet": 0, "at": [first.0, first.1], "text": "VBUS"})).unwrap();
+    ends
+}
+
 type Fixture = fn(&mut Session);
 
 /// One sheet per kind a No ERC marker can waive.
@@ -256,6 +268,9 @@ fn waivable() -> Vec<(&'static str, Fixture)> {
         ("unconnected_object", |s| port(s, 3000, "input", "LONE")),
         ("connection_problem", two_ports),
         ("invalid_pin_mapping", no_pad_2),
+        ("wire_over_pin", |s| {
+            header(s, 0);
+        }),
     ]
 }
 
@@ -556,4 +571,23 @@ fn a_pin_with_no_pad_is_reported_once_for_the_footprint_the_part_goes_on_the_boa
     // A part in no library has no footprint to read here, so nothing is said about its pads.
     components(&mut s, |_, c| c.lib_ref = "NOT-IN-A-LIBRARY".into());
     assert!(violations(&mut s, "invalid_pin_mapping").is_empty());
+}
+
+/// A wire drawn past the pins of a part with three or more joins them all, so ERC names the part,
+/// the pins and the net. Pins a wire ends on, and pins that share a name, are meant.
+#[test]
+fn a_wire_over_the_pins_of_a_bigger_part_is_named() {
+    let mut s = top();
+    header(&mut s, 0);
+    let v = violations(&mut s, "wire_over_pin");
+    assert_eq!(v.len(), 1, "{:?}", kinds(&mut s));
+    let message = v[0]["message"].as_str().unwrap();
+    assert!(message.contains("J1.1, J1.2, J1.3") && message.contains("VBUS") && !message.contains("J1.4"), "{message}");
+    assert!(v[0]["fix"].as_str().unwrap().contains("J1.1") && v[0]["severity"] == "warning", "{}", v[0]);
+    components(&mut s, |_, c| c.symbol.pins.iter_mut().for_each(|p| p.name = "GND".into()));
+    assert!(violations(&mut s, "wire_over_pin").is_empty(), "pins of one name are joined on purpose");
+
+    let mut s = top();
+    header(&mut s, 1);
+    assert!(violations(&mut s, "wire_over_pin").is_empty(), "the wire ends on both pins");
 }
