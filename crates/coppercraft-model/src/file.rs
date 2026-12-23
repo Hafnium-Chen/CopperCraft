@@ -781,6 +781,16 @@ pub fn open(path: &Path) -> Result<Project, Error> {
     Ok(p)
 }
 
+/// The files that hold the project at `path` (as [`open`] takes it): the `.ccprj` and the sheets
+/// and boards it lists, or the lone document. Other projects' files in the same folder are not among them.
+pub fn own_files(path: &Path) -> Vec<PathBuf> {
+    let Ok(file) = locate(path) else { return vec![] };
+    let dir = dir_of(&file);
+    let prev = std::fs::read(&file).ok().map(|b| previous(&String::from_utf8_lossy(&b))).unwrap_or_default();
+    let docs: Vec<PathBuf> = prev.sheets.values().chain(prev.boards.values()).filter_map(|rel| Some(dir.join(relative(rel).ok()?))).collect();
+    std::iter::once(file).chain(docs).collect()
+}
+
 /// The file `open` reads for `path`: `path` itself, or a folder's single .ccprj.
 pub fn locate(path: &Path) -> Result<PathBuf, Error> {
     Ok(if path.is_dir() {

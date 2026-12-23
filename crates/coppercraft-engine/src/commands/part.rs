@@ -383,6 +383,7 @@ cmd!(PART_CLOSE, "part.close", "Close Component", "Close a part in the editor wi
         let a: A = params("part.close", v)?;
         let id = open_part(s, &a.part)?.id.clone();
         s.editing.retain(|p| p.id != id);
+        crate::autosave::parts_changed(s);
         Ok(json!({"closed": id}))
     });
 
@@ -607,6 +608,7 @@ cmd!(PART_SAVE, "part.save", "Save Component", "Save an open part into a .cclib 
                 }
             }
         }
+        crate::autosave::parts_changed(s);
         Ok(out)
     });
 

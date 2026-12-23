@@ -1,41 +1,139 @@
-//! Autosave for crash recovery. Unsaved work is written now and then, in the normal text
-//! format, to `.coppercraft/autosave/<project>/` beside the project (git ignores it), or to the
-//! app's data folder for a project never saved. Saving the project clears it; opening a project
-//! whose autosave is newer than its files offers it back (`project.recover`).
+//! Autosave for crash recovery. Unsaved work is written now and then to
+//! `.coppercraft/autosave/<project>/` beside the project (git ignores it), or, for a project never
+//! saved, to a folder of the session's own in the app's data folder. The project goes there in the
+//! normal text format (`autosave.ccprj`), and the symbols and footprints open with unsaved edits
+//! in `parts.json`. Saving the project clears its copy, saving a part takes it out of
+//! `parts.json`; opening a project whose autosave is newer than its own files, or has parts,
+//! offers it back (`project.recover`).
 
 use crate::Session;
+use coppercraft_parts::Part;
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-/// Where Coppercraft keeps its own files: `~/Library/Application Support/Coppercraft` on macOS,
-/// `%APPDATA%\Coppercraft` on Windows, `$XDG_DATA_HOME/coppercraft` (or `~/.local/share`) elsewhere.
-pub fn app_data() -> PathBuf {
-    let env = |k| std::env::var_os(k).map(PathBuf::from);
-    let home = env("HOME").or_else(|| env("USERPROFILE")).unwrap_or_else(std::env::temp_dir);
-    if cfg!(target_os = "macos") {
-        home.join("Library/Application Support/Coppercraft")
-    } else if cfg!(windows) {
-        env("APPDATA").unwrap_or(home).join("Coppercraft")
-    } else {
-        env("XDG_DATA_HOME").unwrap_or_else(|| home.join(".local/share")).join("coppercraft")
-    }
+pub use coppercraft_engine_core::app_data;
+
+const PROJECT: &str = "autosave.ccprj";
+const PARTS: &str = "parts.json";
+/// Held, in a never-saved session's folder, for as long as the program that wrote it runs.
+const LOCK: &str = "lock";
+
+/// The autosave folder for the project saved at `path`.
+pub fn dir_for(path: &Path) -> PathBuf {
+    let file = coppercraft_model::file::locate(path).unwrap_or_else(|_| path.to_path_buf());
+    let stem = file.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "project".into());
+    file.parent().unwrap_or(Path::new(".")).join(".coppercraft").join("autosave").join(stem)
 }
 
-/// The autosave folder for the project saved at `path`, or for unsaved work when `None`.
-pub fn dir_for(path: Option<&Path>) -> PathBuf {
-    match path.and_then(|p| coppercraft_model::file::locate(p).ok()) {
-        Some(file) => {
-            let stem = file.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "project".into());
-            file.parent().unwrap_or(Path::new(".")).join(".coppercraft").join("autosave").join(stem)
+/// The session's autosave folder: its project's, or its own while the project has no file.
+pub fn dir_of(s: &Session) -> PathBuf {
+    s.path.as_deref().map_or_else(|| s.unsaved_autosave.clone(), dir_for)
+}
+
+/// The lock files of this program's never-saved sessions. The system lets go of them when the
+/// program ends, however it ends, which is how the next one tells a crash from a session still running.
+fn locks() -> std::sync::MutexGuard<'static, Vec<(PathBuf, std::fs::File)>> {
+    static HELD: std::sync::Mutex<Vec<(PathBuf, std::fs::File)>> = std::sync::Mutex::new(Vec::new());
+    HELD.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+fn locked(dir: &Path) -> bool {
+    locks().iter().any(|(d, _)| d == dir)
+}
+
+/// The open parts with unsaved edits and what the session knows about each, as `parts.json` holds them.
+#[derive(Default, Serialize, Deserialize)]
+struct Parts {
+    parts: Vec<Part>,
+    /// The copy each part is compared with to mark it unsaved, by id.
+    #[serde(default)]
+    saved: HashMap<String, Part>,
+    /// The .cclib file part.save writes each back to, by id.
+    #[serde(default)]
+    files: HashMap<String, PathBuf>,
+    #[serde(default)]
+    footprint_base: HashMap<String, Option<coppercraft_model::pcb::Footprint>>,
+    #[serde(default)]
+    copied_from: HashMap<String, String>,
+}
+
+fn failed(dir: &Path) -> impl Fn(std::io::Error) -> String + '_ {
+    move |e| format!("autosave to {}: {e}", dir.display())
+}
+
+/// Write `parts.json` in `dir` for the open parts with unsaved edits, or remove it when there are none.
+fn write_parts(s: &Session, dir: &Path) -> Result<(), String> {
+    let edited = s.edited_parts();
+    let file = dir.join(PARTS);
+    if edited.is_empty() {
+        return match std::fs::remove_file(&file) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(failed(dir)(e)),
+            _ => Ok(()),
+        };
+    }
+    let of = |id: &String| edited.iter().any(|p| p.id == *id);
+    let parts = Parts {
+        parts: edited.iter().map(|p| (*p).clone()).collect(),
+        saved: edited.iter().filter_map(|p| Some((p.id.clone(), s.saved_part(&p.id)?.clone()))).collect(),
+        files: s.part_files.iter().filter(|(id, _)| of(id)).map(|(id, f)| (id.clone(), f.clone())).collect(),
+        footprint_base: s.footprint_base.iter().filter(|(id, _)| of(id)).map(|(id, f)| (id.clone(), f.clone())).collect(),
+        copied_from: s.copied_from.iter().filter(|(id, _)| of(id)).map(|(id, f)| (id.clone(), f.clone())).collect(),
+    };
+    let text = serde_json::to_string(&parts).map_err(|e| format!("autosave to {}: {e}", dir.display()))?;
+    std::fs::create_dir_all(dir).map_err(failed(dir))?;
+    // Whole or not at all: a crash while writing must not cost the last good one.
+    let scratch = dir.join(format!("{PARTS}.new"));
+    std::fs::write(&scratch, text).and_then(|()| std::fs::rename(&scratch, &file)).map_err(failed(dir))
+}
+
+/// The ids of the parts in `dir`'s `parts.json`.
+fn part_ids(dir: &Path) -> Vec<String> {
+    read_parts(dir).map(|p| p.parts.into_iter().map(|p| p.id).collect()).unwrap_or_default()
+}
+
+fn read_parts(dir: &Path) -> Option<Parts> {
+    serde_json::from_slice(&std::fs::read(dir.join(PARTS)).ok()?).ok()
+}
+
+/// Open the parts autosaved in `dir` again, with their edits, each still unsaved; returns their ids.
+pub fn restore_parts(s: &mut Session, dir: &Path) -> Vec<String> {
+    let Some(mut found) = read_parts(dir) else { return vec![] };
+    let ids: Vec<String> = found.parts.iter().map(|p| p.id.clone()).collect();
+    for part in found.parts {
+        s.editing.retain(|p| p.id != part.id);
+        if let Some(saved) = found.saved.remove(&part.id) {
+            s.record_saved_part(&saved);
         }
-        None => app_data().join("autosave").join("unsaved"),
+        s.editing.push(part);
+    }
+    s.part_files.extend(found.files);
+    s.footprint_base.extend(found.footprint_base);
+    s.copied_from.extend(found.copied_from);
+    if !ids.is_empty() {
+        s.dirty = true;
+        s.edits += 1;
+    }
+    ids
+}
+
+/// Remove the autosaved project from `dir`, leaving the parts.
+fn remove_project(dir: &Path) {
+    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let (p, name) = (e.path(), e.file_name());
+        if name == PARTS || name == LOCK {
+            continue;
+        }
+        let _ = if p.is_dir() { std::fs::remove_dir_all(&p) } else { std::fs::remove_file(&p) };
     }
 }
 
-/// Write the session's project to its autosave folder. Returns the autosave's .ccprj.
+/// Autosave the session: its project if that has unsaved changes, and its open parts that have.
+/// Returns the autosave's .ccprj.
 pub fn write(s: &Session) -> Result<PathBuf, String> {
-    let dir = dir_for(s.path.as_deref());
-    std::fs::create_dir_all(&dir).map_err(|e| format!("autosave to {}: {e}", dir.display()))?;
+    let dir = dir_of(s);
+    std::fs::create_dir_all(&dir).map_err(failed(&dir))?;
     // The folder ignores itself, so git never sees it even without our .gitignore line.
     if let Some(top) = dir.ancestors().find(|a| a.file_name().is_some_and(|n| n == ".coppercraft")) {
         let ignore = top.join(".gitignore");
@@ -43,46 +141,137 @@ pub fn write(s: &Session) -> Result<PathBuf, String> {
             let _ = std::fs::write(ignore, "*\n");
         }
     }
-    coppercraft_model::file::save(&s.project, &dir.join("autosave.ccprj")).map_err(|e| format!("autosave to {}: {e}", dir.display()))
+    if s.path.is_none() {
+        if !locked(&dir) {
+            let lock = std::fs::File::create(dir.join(LOCK)).map_err(failed(&dir))?;
+            // Without a lock the folder only looks abandoned to the next session, which then offers it.
+            let _ = lock.try_lock();
+            locks().push((dir.clone(), lock));
+        }
+    }
+    if s.dirty {
+        coppercraft_model::file::save(&s.project, &dir.join(PROJECT)).map_err(|e| format!("autosave to {}: {e}", dir.display()))?;
+    } else {
+        remove_project(&dir);
+    }
+    write_parts(s, &dir)?;
+    Ok(dir.join(PROJECT))
 }
 
-/// Remove the autosave for `path` (after a save, or when the user discards it).
-pub fn clear(path: Option<&Path>) {
-    let _ = std::fs::remove_dir_all(dir_for(path));
+/// Remove an autosave folder (and let go of its lock first, or Windows keeps the folder).
+fn remove(dir: &Path) {
+    locks().retain(|(d, _)| d != dir);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Remove the session's autosave: the user chose to drop its unsaved work.
+pub fn clear(s: &Session) {
+    remove(&dir_of(s));
+}
+
+/// Throw away the autosave of the project at `path`.
+pub fn discard(path: &Path) {
+    remove(&dir_for(path));
+}
+
+/// After the project is saved to `s.path`: its autosave, and that of where it was before (`old`:
+/// another file, or nowhere), have nothing the files lack, except parts still open with unsaved
+/// edits, which stay autosaved.
+pub fn saved(s: &Session, old: Option<&Path>) {
+    remove(&old.map_or_else(|| s.unsaved_autosave.clone(), dir_for));
+    let dir = dir_of(s);
+    remove(&dir);
+    // Only a session that knows which parts are saved: any other would keep every open part.
+    if s.tracks_document_saves() {
+        let _ = write_parts(s, &dir);
+    }
+}
+
+/// After a part is saved or closed: take it out of the autosave, if there is one.
+pub fn parts_changed(s: &Session) {
+    let dir = dir_of(s);
+    if dir.join(PARTS).exists() {
+        let _ = write_parts(s, &dir);
+        // A folder left with nothing in it is no autosave.
+        let _ = std::fs::remove_dir(&dir);
+    }
 }
 
 /// An autosave waiting to be recovered.
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct Pending {
+    /// The autosaved project, or the folder when only parts were autosaved.
     pub autosave: PathBuf,
     /// Seconds since the Unix epoch.
     pub saved_at: u64,
+    /// The parts that were open with unsaved edits.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub parts: Vec<String>,
 }
 
 fn modified(p: &Path) -> Option<SystemTime> {
     std::fs::metadata(p).and_then(|m| m.modified()).ok()
 }
 
-/// The autosave for `path` if there is one newer than the project's own files.
-pub fn pending(path: Option<&Path>) -> Option<Pending> {
-    let file = dir_for(path).join("autosave.ccprj");
-    let dir = file.parent()?;
-    let saved = std::fs::read_dir(dir).ok()?.filter_map(|e| modified(&e.ok()?.path())).max()?;
-    if let Some(project) = path.and_then(|p| coppercraft_model::file::locate(p).ok()) {
-        let folder = project.parent().unwrap_or(Path::new("."));
-        let newest = std::fs::read_dir(folder).ok()?.filter_map(|e| {
-            let p = e.ok()?.path();
-            p.extension().is_some_and(|x| x == "ccprj" || x == "ccsch" || x == "ccpcb").then(|| modified(&p)).flatten()
-        }).max();
-        if newest.is_some_and(|n| n >= saved) {
-            return None;
+/// What `dir` holds to recover. `newer_than`: the project's own files, whose later save makes
+/// the autosaved project stale (never the parts, which a project save does not write).
+fn pending_in(dir: &Path, newer_than: Option<SystemTime>) -> Option<Pending> {
+    let project = dir.join(PROJECT);
+    let written = std::fs::read_dir(dir).ok()?.flatten().filter(|e| e.file_name() != PARTS && e.file_name() != LOCK).filter_map(|e| modified(&e.path())).max();
+    let project = written.filter(|w| project.exists() && newer_than.is_none_or(|n| n < *w)).map(|w| (project, w));
+    let parts = part_ids(dir);
+    let parts_at = modified(&dir.join(PARTS)).filter(|_| !parts.is_empty());
+    let saved = project.as_ref().map(|p| p.1).max(parts_at)?;
+    Some(Pending { autosave: project.map_or_else(|| dir.to_path_buf(), |p| p.0), saved_at: saved.duration_since(SystemTime::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0), parts })
+}
+
+/// The autosave folder of a never-saved session that ended without saving or discarding it
+/// (the newest, when there are several), and what it holds. Never `s`'s own, nor that of a
+/// session still running, here or in another window.
+fn abandoned(s: &Session) -> Option<(PathBuf, Pending)> {
+    let root = s.unsaved_autosave.parent()?;
+    let live = |dir: &Path| {
+        locked(dir) || std::fs::File::open(dir.join(LOCK)).is_ok_and(|f| matches!(f.try_lock(), Err(std::fs::TryLockError::WouldBlock)))
+    };
+    // Before each session had a folder, the autosave lay in the shared one itself.
+    let folders = std::fs::read_dir(root).ok()?.flatten().map(|e| e.path()).filter(|p| p.is_dir() && *p != s.unsaved_autosave && !live(p));
+    std::iter::once(root.to_path_buf()).chain(folders).filter_map(|dir| Some((pending_in(&dir, None)?, dir))).max_by_key(|(p, _)| p.saved_at).map(|(p, dir)| (dir, p))
+}
+
+/// The autosave to offer back: for the project at `path`, one newer than the project's own
+/// files or holding parts; with no `path`, what a never-saved session left when it crashed.
+pub fn pending(s: &Session, path: Option<&Path>) -> Option<Pending> {
+    match path {
+        Some(path) => {
+            let newest = coppercraft_model::file::own_files(path).iter().filter_map(|f| modified(f)).max();
+            pending_in(&dir_for(path), Some(newest.unwrap_or(SystemTime::UNIX_EPOCH)))
         }
+        None => abandoned(s).map(|(_, p)| p),
     }
-    file.exists().then(|| Pending { autosave: file, saved_at: saved.duration_since(SystemTime::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0) })
+}
+
+/// The folder [`pending`] found its autosave in.
+pub fn pending_dir(s: &Session, path: Option<&Path>) -> Option<PathBuf> {
+    match path {
+        Some(path) => Some(dir_for(path)).filter(|d| d.join(PROJECT).exists() || !part_ids(d).is_empty()),
+        None => abandoned(s).map(|(dir, _)| dir),
+    }
+}
+
+/// Remove an autosave another session left (found by [`pending_dir`]): the shared folder of
+/// older versions loses only its own files, never the sessions' folders in it.
+pub fn remove_abandoned(s: &Session, dir: &Path) {
+    if s.unsaved_autosave.parent() == Some(dir) {
+        for e in std::fs::read_dir(dir).into_iter().flatten().flatten().filter(|e| !e.path().is_dir()) {
+            let _ = std::fs::remove_file(e.path());
+        }
+    } else {
+        remove(dir);
+    }
 }
 
 /// When to autosave: every `every` or every `commands` changes, whichever comes first, and
-/// only while there are unsaved changes.
+/// only while the project or an open part has unsaved changes.
 pub struct Timer {
     last: std::time::Instant,
     edits: u64,
@@ -110,7 +299,12 @@ impl Timer {
         }
         let changed = s.edits != self.edits;
         let due = changed && (self.last.elapsed() >= self.every || s.edits >= self.edits + self.commands);
-        if !s.dirty || !due {
+        if !due {
+            return None;
+        }
+        // A saved project can still have a part open with edits that no file has.
+        if !s.dirty && s.edited_parts().is_empty() {
+            self.reset(s);
             return None;
         }
         self.last = std::time::Instant::now();

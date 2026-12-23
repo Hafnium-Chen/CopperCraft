@@ -37,14 +37,46 @@ pub struct Command {
     pub example: fn() -> Value,
     /// Whether it changes the project (and so makes an undo step).
     pub edits: bool,
+    /// What running it can touch, as said in its definition (see [`Command::effect`]).
+    pub stated: Option<Effect>,
     pub run: fn(&mut Session, Value) -> Result<Value>,
 }
 
+/// What running a command can touch. Clients that approve harmless tools by themselves go by
+/// it, so a command says `Reads` only when it changes nothing at all.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Effect {
+    /// Only looks: nothing in the session, on disk or anywhere else changes.
+    Reads,
+    /// Changes what is selected, never the design.
+    Selects,
+    /// Changes the design or the open parts in memory; undo takes it back.
+    Edits,
+    /// Swaps the open project for another, so unsaved work in the old one is lost.
+    Replaces,
+    /// Writes, overwrites or deletes files, or talks to a remote.
+    Files,
+}
+
+impl Command {
+    /// What running it can touch: what its definition says, `Edits` for a command that edits,
+    /// and `Files`, the most careful answer, for one that says nothing.
+    pub fn effect(&self) -> Effect {
+        self.stated.unwrap_or(if self.edits { Effect::Edits } else { Effect::Files })
+    }
+}
+
 /// Define a command as a static: `cmd!(NAME, "id", "Title", "help", edits: bool, example: json, run: |s, v| ...)`.
+/// A command that does not edit the design says what it does instead, after `edits: false`:
+/// `effect: Reads` (or `Selects`, `Edits`, `Replaces`, `Files`, see [`Effect`]). One that says
+/// nothing is taken to write files.
 #[macro_export]
 macro_rules! cmd {
     ($name:ident, $id:literal, $title:literal, $help:literal, edits: $edits:literal, example: $ex:expr, run: $run:expr) => {
-        static $name: $crate::Command = $crate::Command { id: $id, title: $title, help: $help, example: || $ex, edits: $edits, run: $run };
+        static $name: $crate::Command = $crate::Command { id: $id, title: $title, help: $help, example: || $ex, edits: $edits, stated: None, run: $run };
+    };
+    ($name:ident, $id:literal, $title:literal, $help:literal, edits: $edits:literal, effect: $effect:ident, example: $ex:expr, run: $run:expr) => {
+        static $name: $crate::Command = $crate::Command { id: $id, title: $title, help: $help, example: || $ex, edits: $edits, stated: Some($crate::Effect::$effect), run: $run };
     };
 }
 
@@ -135,6 +167,30 @@ pub struct Session {
     /// Folders searched for device sheets besides `Device Sheets` beside the project (Altium's
     /// Device Sheets preference; `preferences.device_sheets` sets it, the app from its preferences).
     pub device_sheet_folders: Vec<std::path::PathBuf>,
+    /// Where this session's autosave goes while its project has never been saved: a folder of
+    /// its own under `<app data>/autosave/unsaved` (tests point it elsewhere).
+    pub unsaved_autosave: std::path::PathBuf,
+}
+
+/// Where Coppercraft keeps its own files: `~/Library/Application Support/Coppercraft` on macOS,
+/// `%APPDATA%\Coppercraft` on Windows, `$XDG_DATA_HOME/coppercraft` (or `~/.local/share`) elsewhere.
+pub fn app_data() -> std::path::PathBuf {
+    let env = |k| std::env::var_os(k).map(std::path::PathBuf::from);
+    let home = env("HOME").or_else(|| env("USERPROFILE")).unwrap_or_else(std::env::temp_dir);
+    if cfg!(target_os = "macos") {
+        home.join("Library/Application Support/Coppercraft")
+    } else if cfg!(windows) {
+        env("APPDATA").unwrap_or(home).join("Coppercraft")
+    } else {
+        env("XDG_DATA_HOME").unwrap_or_else(|| home.join(".local/share")).join("coppercraft")
+    }
+}
+
+/// A folder name no other session has: this process, the time, and a count within the process.
+fn session_key() -> String {
+    static COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+    format!("{}-{now}-{}", std::process::id(), COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
 }
 
 /// Where pinned libraries are checked out, shared by every project: `COPPERCRAFT_LIBRARIES`, else
@@ -151,7 +207,7 @@ impl Session {
     /// A session on `project` that runs the commands of `registry`. coppercraft-engine's `session()`
     /// and `session_with(project)` give one with every command.
     pub fn with(project: Project, registry: Vec<&'static Command>, hooks: Hooks) -> Session {
-        let mut s = Session { project, document_baseline: None, project_generation: 0, project_replacement: 0, path: None, selection: vec![], undo: VecDeque::new(), redo: vec![], turn: Default::default(), dirty: false, edits: 0, registry, hooks, library: coppercraft_parts::Library::default(), project_parts: vec![], seen_parts: Default::default(), editing: vec![], part_files: Default::default(), footprints: vec![], footprint_base: Default::default(), copied_from: Default::default(), pinned: Default::default(), cache: library_cache(), supplier_cache: library_cache().with_file_name("supplier-search"), supplier_fixture: None, altium_source: None, follow_pours: false, device_sheet_folders: vec![] };
+        let mut s = Session { project, document_baseline: None, project_generation: 0, project_replacement: 0, path: None, selection: vec![], undo: VecDeque::new(), redo: vec![], turn: Default::default(), dirty: false, edits: 0, registry, hooks, library: coppercraft_parts::Library::default(), project_parts: vec![], seen_parts: Default::default(), editing: vec![], part_files: Default::default(), footprints: vec![], footprint_base: Default::default(), copied_from: Default::default(), pinned: Default::default(), cache: library_cache(), supplier_cache: library_cache().with_file_name("supplier-search"), supplier_fixture: None, altium_source: None, follow_pours: false, device_sheet_folders: vec![], unsaved_autosave: app_data().join("autosave").join("unsaved").join(session_key()) };
         s.refresh_stamp();
         s
     }
@@ -486,12 +542,19 @@ impl Session {
     /// failure and says which step it was; earlier steps stay applied. The most recent steps
     /// can be undone one by one.
     pub fn run_script(&mut self, script: &Value) -> Result<Vec<Value>> {
+        self.run_script_checked(script, |_, _, _| Ok(()))
+    }
+
+    /// Run a script, asking `check` before each step: it sees the session as the step finds it
+    /// and may change the step's params, and its refusal stops the script there like the
+    /// step's own would.
+    pub fn run_script_checked(&mut self, script: &Value, mut check: impl FnMut(&Session, &str, &mut Value) -> Result<()>) -> Result<Vec<Value>> {
         let steps = script.as_array().ok_or_else(|| Error::Refused("a script is a JSON array of steps".into()))?;
         let mut out = vec![];
         for (i, step) in steps.iter().enumerate() {
             let id = step.get("command").and_then(Value::as_str).ok_or_else(|| Error::Refused(format!("step {}: no `command`", i + 1)))?;
-            let params = step.get("params").cloned().unwrap_or(json!({}));
-            out.push(self.run(id, params).map_err(|e| Error::Refused(format!("step {} ({id}): {e}", i + 1)))?);
+            let mut params = step.get("params").cloned().unwrap_or(json!({}));
+            out.push(check(self, id, &mut params).and_then(|()| self.run(id, params)).map_err(|e| Error::Refused(format!("step {} ({id}): {e}", i + 1)))?);
         }
         Ok(out)
     }

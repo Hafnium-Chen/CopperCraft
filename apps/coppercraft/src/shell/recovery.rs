@@ -69,7 +69,7 @@ impl Shell {
         if automated() {
             return;
         }
-        self.rec.offer = autosave::pending(path).map(|p| (path.map(Path::to_path_buf), p));
+        self.rec.offer = autosave::pending(&self.session, path).map(|p| (path.map(Path::to_path_buf), p));
     }
 
     /// Close the project, open another, or quit: first asking about unsaved changes (not in automated runs).
@@ -232,7 +232,7 @@ impl Shell {
             Some(Choice::DontSave) => {
                 if let Some(after) = self.rec.closing.take() {
                     if !matches!(after, After::Tabs(_)) {
-                        autosave::clear(self.session.path.as_deref());
+                        autosave::clear(&self.session);
                     }
                     self.carry_out(ctx, after);
                 }

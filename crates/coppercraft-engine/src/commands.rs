@@ -274,7 +274,7 @@ pub fn all() -> Vec<&'static Command> {
 /// Close the parts open in the editor, returning their ids: one left open would be saved into the
 /// next project, over its part of the same id. Not in `Session::replace`, which recovery and
 /// version control use on the same project.
-fn close_parts(s: &mut Session) -> Vec<String> {
+pub(crate) fn close_parts(s: &mut Session) -> Vec<String> {
     s.editing.drain(..).map(|p| p.id).collect()
 }
 
@@ -289,7 +289,7 @@ cmd!(PROJECT_NEW, "project.new", "New Project", "Start an empty project (the cur
         Ok(if closed.is_empty() { json!({}) } else { json!({"parts_closed": closed}) })
     });
 
-cmd!(PROJECT_OPEN, "project.open", "Open Project", "Open a .ccprj project, or a lone .ccsch or .ccpcb. If an autosave newer than the files is waiting (after a crash), the result has `recovery`; run project.recover to get it back. Parts open in the editor are closed without saving; `parts_closed` lists them.", edits: false,
+cmd!(PROJECT_OPEN, "project.open", "Open Project", "Open a .ccprj project, or a lone .ccsch or .ccpcb. If an autosave newer than the project's files is waiting (after a crash), or one of parts that were open with unsaved edits, the result has `recovery`; run project.recover to get it back. Parts open in the editor are closed without saving; `parts_closed` lists them.", edits: false,
     example: json!({"path": "/path/to/design.ccprj"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -297,7 +297,7 @@ cmd!(PROJECT_OPEN, "project.open", "Open Project", "Open a .ccprj project, or a 
         let a: A = params("project.open", v)?;
         let mut p = coppercraft_model::file::open(&a.path).map_err(|e| Error::Refused(e.to_string()))?;
         let unmatched = coppercraft_connect::variants::load(&mut p);
-        let recovery = crate::autosave::pending(Some(&a.path));
+        let recovery = crate::autosave::pending(s, Some(&a.path));
         let closed = close_parts(s);
         s.replace(p, Some(a.path));
         let warnings: Vec<String> = s.project_lib_path().filter(|f| f.is_file()).and_then(|f| coppercraft_parts::cclib::load(&f).err().map(|e| format!("cannot read {}: {e}. Its parts are not loaded, and saving is refused while the design uses parts: mend the file or move it elsewhere", f.display()))).into_iter()
@@ -336,9 +336,8 @@ cmd!(PROJECT_SAVE, "project.save", "Save Project", "Save as text files for git: 
         s.path = Some(path.clone());
         save_project_lib(s, &path)?;
         let repo = if first { vcs::ensure_repo(&path)? } else { None };
-        crate::autosave::clear(old.as_deref());
-        crate::autosave::clear(Some(&path));
         s.dirty = false;
+        crate::autosave::saved(s, old.as_deref());
         s.refresh_stamp();
         Ok(json!({"path": path, "new_repository": repo}))
     });

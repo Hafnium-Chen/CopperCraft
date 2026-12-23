@@ -9,7 +9,7 @@ pub fn all() -> Vec<&'static Command> {
     vec![&PROJECT_IMPORT_ALTIUM, &EXPORT_ALTIUM, &LIB_EXPORT_ALTIUM]
 }
 
-cmd!(PROJECT_IMPORT_ALTIUM, "project.import_altium", "Import Altium Project", "Replace the open project with an Altium design: a .PrjPcb (all its schematics and boards, parameters and variants) or a single .SchDoc or .PcbDoc. Components, footprints, pads, copper, polygons (kept as pours with their stored fill), text, nets, classes and rules come across; every object records the Altium file, stream and record it came from. Internal planes have no stored fill, so they are filled here from the plane rules, keeping every copper neck as Altium does. Save it with project.save. `warnings` lists anything that was not imported; `info` lists notes that need no action.", edits: false,
+cmd!(PROJECT_IMPORT_ALTIUM, "project.import_altium", "Import Altium Project", "Replace the open project with an Altium design: a .PrjPcb (all its schematics and boards, parameters and variants) or a single .SchDoc or .PcbDoc. Components, footprints, pads, copper, polygons (kept as pours with their stored fill), text, nets, classes and rules come across; every object records the Altium file, stream and record it came from. Internal planes have no stored fill, so they are filled here from the plane rules, keeping every copper neck as Altium does. Save it with project.save. Parts open in the editor are closed without saving; `parts_closed` lists them. `warnings` lists anything that was not imported; `info` lists notes that need no action.", edits: false,
     example: json!({"path": "/path/to/design.PrjPcb"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -33,6 +33,11 @@ cmd!(PROJECT_IMPORT_ALTIUM, "project.import_altium", "Import Altium Project", "R
             "warnings": imp.warnings,
             "info": imp.info,
         });
+        // As project.new and project.open: a part left open would be saved into this project's library.
+        let closed = super::close_parts(s);
+        if !closed.is_empty() {
+            out["parts_closed"] = json!(closed);
+        }
         s.replace(imp.project, None);
         s.altium_source = Some(a.path.clone());
         s.dirty = true;

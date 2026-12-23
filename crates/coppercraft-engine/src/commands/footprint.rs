@@ -481,6 +481,7 @@ pub(super) fn save(s: &mut Session, id: &str, replace: bool) -> Result<Value> {
     }
     s.footprint_base.insert(part.id.clone(), Some(new.clone()));
     s.record_saved_part(&part);
+    crate::autosave::parts_changed(s);
     let placed: Vec<Value> = super::part_fp::placed(s, &new.name).into_iter().map(|(b, d)| json!({"board": b, "designator": d})).collect();
     let mut out = summary(&part);
     out["path"] = json!(path);
