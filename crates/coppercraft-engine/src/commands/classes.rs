@@ -65,12 +65,7 @@ cmd!(PCB_CLASS_DELETE, "pcb.class.delete", "Delete Net Class", "Delete net class
         struct A { #[serde(default)] board: usize, name: String }
         let a: A = params("pcb.class.delete", v)?;
         let b = board_mut(s, a.board)?;
-        let before = b.classes.len();
-        b.classes.retain(|c| !c.name.eq_ignore_ascii_case(&a.name));
-        if b.classes.len() == before {
-            let have: Vec<_> = b.classes.iter().map(|c| c.name.as_str()).collect();
-            return Err(Error::Refused(format!("no net class {} (the board has: {})", a.name, if have.is_empty() { "none".into() } else { have.join(", ") })));
-        }
+        remove_class(&mut b.classes, &a.name, "net", |c| &c.name)?;
         b.schematic_constraints.members.retain(|c| !c.name.eq_ignore_ascii_case(&a.name));
         Ok(describe(b))
     });
@@ -81,6 +76,17 @@ fn new_name<'a>(name: &str, rename: String, mut others: impl Iterator<Item = &'a
         return Err(Error::Refused(format!("cannot rename {name} to \"{rename}\": the name is empty or another class has it")));
     }
     Ok(rename)
+}
+
+/// Drop the class called `name` (a "net" or "component" class), or refuse naming the ones there are.
+fn remove_class<T>(classes: &mut Vec<T>, name: &str, what: &str, name_of: impl Fn(&T) -> &String) -> Result<(), Error> {
+    let before = classes.len();
+    classes.retain(|c| !name_of(c).eq_ignore_ascii_case(name));
+    if classes.len() == before {
+        let have: Vec<&str> = classes.iter().map(|c| name_of(c).as_str()).collect();
+        return Err(Error::Refused(format!("no {what} class {name} (the board has: {})", if have.is_empty() { "none".into() } else { have.join(", ") })));
+    }
+    Ok(())
 }
 
 /// Change a class's members: `all` replaces them, then `add` and `remove` change some. They
@@ -195,12 +201,7 @@ cmd!(PCB_COMPONENT_CLASS_DELETE, "pcb.component_class.delete", "Delete Component
         struct A { #[serde(default)] board: usize, name: String }
         let a: A = params("pcb.component_class.delete", v)?;
         let b = board_mut(s, a.board)?;
-        let before = b.component_classes.len();
-        b.component_classes.retain(|c| !c.name.eq_ignore_ascii_case(&a.name));
-        if b.component_classes.len() == before {
-            let have: Vec<_> = b.component_classes.iter().map(|c| c.name.as_str()).collect();
-            return Err(Error::Refused(format!("no component class {} (the board has: {})", a.name, if have.is_empty() { "none".into() } else { have.join(", ") })));
-        }
+        remove_class(&mut b.component_classes, &a.name, "component", |c| &c.name)?;
         Ok(describe_parts(b))
     });
 
