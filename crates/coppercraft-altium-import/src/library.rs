@@ -173,6 +173,7 @@ impl Found {
         let mut p = Project::new("harvest");
         let mut w = vec![];
         let b = board(&mut p, doc, file, &mut w);
+        self.warnings.extend(crate::pcb::uneven_pads(doc, file, |c| b.components[c].footprint.name.clone()));
         for c in b.components.into_iter().map(|c| c.into_inner()) {
             let step = c.footprint.bodies.iter().find_map(|bd| bd.model).and_then(|id| p.models.iter().find(|m| m.id == id)).filter(|m| !m.step.is_empty());
             if let Some(m) = step {

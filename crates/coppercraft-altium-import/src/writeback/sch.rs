@@ -10,7 +10,7 @@
 //! kind already on the sheet (a new part copies a part with the same symbol) with fresh unique
 //! ids; deleted objects go with everything they own, and OWNERINDEX is renumbered.
 
-use super::{Report, fmt_float, letters};
+use super::{Report, fmt_float, letters, older};
 use coppercraft_altium::sch::{Record, RecordType as T, SchDoc};
 use coppercraft_model::geom::Point;
 use coppercraft_model::sch::{Component, Item, Kind, PortIo, PowerStyle, SheetSymbol, Side, Sheet};
@@ -593,7 +593,9 @@ pub(super) fn write_item(doc: &mut SchDoc, kids: &[Vec<usize>], i: usize, was: &
             move_at(r, b.at - a.at);
             set_text(r, "TEXT", &a.text, &b.text)?;
             set_orientation(r, a.angle, b.angle)?;
-            set_int(r, "JUSTIFICATION", super::new::justification(b.justify));
+            if a.justify != b.justify {
+                set_int(r, "JUSTIFICATION", super::new::justification(b.justify));
+            }
         }
         (Kind::PowerPort(a), Kind::PowerPort(b)) => {
             if a.label != b.label {
@@ -955,7 +957,7 @@ pub(super) fn write_sheet(project: &Project, imported: &Project, sheet: &Sheet, 
     let settings: Vec<&str> = [
         ("sheet parameters", reference.params != sheet.params),
         ("paper size", reference.size != sheet.size),
-        ("template", reference.template != sheet.template),
+        ("template", older::template_changed(&reference.template, sheet)),
         ("sheet frame", reference.frame != sheet.frame),
         ("system font", reference.system_font != sheet.system_font),
     ].into_iter().filter(|s| s.1).map(|s| s.0).collect();
@@ -981,6 +983,7 @@ pub(super) fn write_sheet(project: &Project, imported: &Project, sheet: &Sheet, 
     let before = doc.header.records.clone();
     let mut seen = BTreeSet::new();
     let mut stuck: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut kept = BTreeSet::new();
     let mut ids = unique_ids(doc);
     let mut added = 0;
     let mut pics = Pictures::default();
@@ -1012,8 +1015,15 @@ pub(super) fn write_sheet(project: &Project, imported: &Project, sheet: &Sheet, 
             }
             continue;
         };
-        let Some(was) = old.get(&k) else { continue };
+        let Some(&was) = old.get(&k) else { continue };
         seen.insert(k.clone());
+        let as_read;
+        let was = if sheet.imported < crate::sch::LOOKS_REV && k.0 == "FileHeader" {
+            as_read = older::as_read(was, it, &doc.objects()[k.1], &mut kept);
+            &as_read
+        } else {
+            was
+        };
         // An object's own colour, fill and dash are not written to an existing record yet, but a port's colours are.
         if matches!(it.kind, Kind::Port(_)) && k.0 == "FileHeader" && (was.style.dash, was.style.hollow) == (it.style.dash, it.style.hollow) {
             port_colours(&mut doc.objects_mut()[k.1], &was.style, &it.style);
@@ -1085,6 +1095,7 @@ pub(super) fn write_sheet(project: &Project, imported: &Project, sheet: &Sheet, 
             *map.entry("FileHeader".into()).or_default() += n;
         }
     }
+    report.warnings.extend(older::warning(file, &kept));
     if fonts > 0 {
         report.warnings.push(format!("{file}: changed fonts of power ports, ports, sheet symbols and sheet entries are not written back to the SchDoc yet ({fonts} objects; their other edits were not affected)"));
     }

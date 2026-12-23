@@ -73,11 +73,15 @@ impl<'a> Expansions<'a> {
         let Kind::Pad(pad) = &item.kind else { return Expansion::default() };
         let mut scope = None;
         let mut rule = |rules: &[&Rule]| {
-            // Most boards have one rule for every pad: no need to describe the pad for it.
-            let all = |r: &Rule| r.queries().0.is_all();
-            let scope = scope.get_or_insert_with(|| (!rules.iter().all(|r| all(r))).then(|| self.scope(item, pad, part)));
-            let found = rules.iter().find(|r| scope.as_ref().map_or_else(|| all(r), |s| r.applies(s, None)))?;
-            found.length("EXPANSION").map(|l| l.0)
+            // Most boards have one rule for every pad: no need to describe the pad for it. Asked of
+            // each kind's rules: the paste rules can name parts where the mask's do not.
+            let found = if rules.iter().all(|r| r.queries().0.is_all()) {
+                rules.first()
+            } else {
+                let scope = scope.get_or_insert_with(|| self.scope(item, pad, part));
+                rules.iter().find(|r| r.applies(scope, None))
+            };
+            found?.length("EXPANSION").map(|l| l.0)
         };
         Expansion { mask: pad.expansion.mask.or_else(|| rule(&self.mask)), paste: pad.expansion.paste.or_else(|| rule(&self.paste)) }
     }

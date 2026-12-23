@@ -610,9 +610,15 @@ fn parse_board(text: &str, path: &str) -> Result<pcb::Board, Error> {
         }
     }
     // Rooms are RoomDefinition rules: older versions kept them on lines of their own.
-    // One whose name a rule already has is left out, so the board still opens.
-    for r in old_rooms {
-        crate::rooms::add(&mut b, &r.name, r.bottom, &r.outline).ok();
+    // Rule names are unique, so one whose name is taken gets a free one, and keeps its own class.
+    for r in &old_rooms {
+        let used = |b: &pcb::Board, n: &str| b.rules.iter().any(|r| r.name() == n);
+        let free = used(&b, &r.name).then(|| (2..).map(|k| format!("{} {k}", r.name)).find(|n| !used(&b, n) && old_rooms.iter().all(|o| o.name != *n))).flatten();
+        crate::rooms::add(&mut b, free.as_ref().unwrap_or(&r.name), r.bottom, &r.outline).ok();
+        if let (Some(_), Some(rule)) = (free, b.rules.last_mut()) {
+            rule.set_scope1(&format!("InComponentClass('{}')", r.name.replace('\'', "''")));
+            rule.set("COMMENT", format!("This room was called {} until rooms became rules: another rule has that name.", r.name));
+        }
     }
     // The outer layers always have their pads: older versions could leave a flag there.
     if !b.stripped.is_empty() {
