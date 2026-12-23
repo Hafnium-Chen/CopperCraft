@@ -122,7 +122,7 @@ fn inductor_symbol() -> Symbol {
 
 fn fiducial_symbol() -> Symbol {
     // The placed component designator already labels this circle.
-    Symbol { pins: vec![], shapes: vec![Shape::Ellipse { centre: mils(0.0, 0.0), radius: mils(40.0, 40.0), width: LINE, filled: false }], styles: vec![] }
+    Symbol { pins: vec![], shapes: vec![Shape::Ellipse { centre: mils(0.0, 0.0), radius: mils(40.0, 40.0), width: LINE, filled: true }], styles: vec![] }
 }
 
 fn symmetrical(n: usize) -> Symbol {

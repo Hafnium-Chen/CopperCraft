@@ -75,13 +75,6 @@ const LIT: Color32 = Color32::from_rgb(0x3F, 0x8F, 0x4E);
 const EDGE: Color32 = Color32::from_rgb(0xE8, 0xD4, 0x4D);
 const SPLIT: Color32 = Color32::from_rgb(0xFF, 0x9A, 0x3C);
 
-fn fill(p: &egui::Painter, xf: &view::Xf, ring: &[Point], c: Color32) {
-    let flat: Vec<f64> = ring.iter().flat_map(|q| [q.x as f64, q.y as f64]).collect();
-    let tris = earcutr::earcut(&flat, &[], 2).unwrap_or_default();
-    let vertices = ring.iter().map(|q| egui::epaint::Vertex { pos: xf.p(*q), uv: egui::epaint::WHITE_UV, color: c }).collect();
-    p.add(Shape::mesh(egui::Mesh { indices: tris.into_iter().map(|i| i as u32).collect(), vertices, ..Default::default() }));
-}
-
 fn ring_line(p: &egui::Painter, xf: &view::Xf, ring: &[Point], s: Stroke) {
     p.add(Shape::closed_line(ring.iter().map(|q| xf.p(*q)).collect(), s));
 }
@@ -97,7 +90,7 @@ pub(super) fn draw(p: &egui::Painter, xf: &view::Xf, bi: usize, b: &pcb::Board) 
     }
     let lit = selected.and_then(|q| planning::region_at(&regions, q));
     for (i, r) in regions.iter().enumerate() {
-        fill(p, xf, r, if Some(i) == lit { LIT } else { BOARD });
+        view::fill_ring(p, xf, r, if Some(i) == lit { LIT } else { BOARD });
     }
     for c in &b.cutouts {
         let ring: Vec<Point> = c.iter().flat_map(|e| match e {
@@ -109,7 +102,7 @@ pub(super) fn draw(p: &egui::Painter, xf: &view::Xf, bi: usize, b: &pcb::Board) 
             }
         }).collect();
         if ring.len() >= 3 {
-            fill(p, xf, &ring, Color32::from_gray(0x1C));
+            view::fill_ring(p, xf, &ring, Color32::from_gray(0x1C));
             ring_line(p, xf, &ring, Stroke::new(1.5, EDGE));
         }
     }

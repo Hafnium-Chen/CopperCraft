@@ -523,7 +523,7 @@ impl Shell {
                 self.engine("sch.place.bus_entry", json!({"sheet": sheet, "at": [at.x, at.y], "dir": DIRS[self.st.dir]}));
             }
             Tool::Text => {
-                self.engine("sch.place.text", json!({"sheet": sheet, "at": [at.x, at.y], "text": self.st.text, "size": "100mil"}));
+                self.engine("sch.place.text", json!({"sheet": sheet, "at": [at.x, at.y], "text": self.st.text}));
             }
             Tool::Parameter => {
                 let (name, value) = self.st.text.split_once('=').unwrap_or((self.st.text.as_str(), ""));
