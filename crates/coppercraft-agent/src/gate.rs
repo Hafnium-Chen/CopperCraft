@@ -59,7 +59,7 @@ pub enum Verdict {
 /// Commands that change nothing. A command that is neither here nor an edit asks first.
 const READS: &[&str] = &[
     "design.check", "design.netlist", "edit.change", "edit.copy", "edit.copy_as_text", "edit.deselect.*", "edit.find_similar", "edit.find_text", "edit.history", "edit.select",
-    "edit.select.*", "inspect.list", "inspect.pins", "library.footprints", "library.import_pins", "library.search", "library.where_used", "part.footprint.users", "part.get", "pcb.board.regions",
+    "edit.select.*", "footprint.list", "inspect.list", "inspect.pins", "library.footprints", "library.import_pins", "library.search", "library.where_used", "part.footprint.users", "part.get", "pcb.board.regions",
     "pcb.component_links", "pcb.drc", "pcb.impedance", "pcb.jump.component", "pcb.pour.list", "pcb.select.*", "pcb.select_connected", "pcb.stackup.presets", "pcb.table.list",
     "pcb.tools.net_length_report", "pcb.tools.select_net_by_layer", "project.navigator", "project.summary", "project.variant.list", "reports.bill_of_materials", "reports.board_information",
     "reports.component_cross_reference", "reports.measure_distance", "reports.measure_selected_objects", "reports.net_status_list", "reports.pick_place", "reports.report_duplicate_net_names",
@@ -71,7 +71,7 @@ const READS: &[&str] = &[
 /// Commands that write or read files, use the network, or swap the project, whatever their
 /// `edits` flag says. `edit.undo` and `edit.redo` are here for steps the agent did not make.
 const OUTSIDE: &[&str] = &[
-    "edit.redo", "edit.undo", "export.*", "library.add", "library.commit", "library.create_part", "library.generate.standard", "library.import.*", "library.remove", "library.unverify", "library.update",
+    "edit.redo", "edit.undo", "export.*", "footprint.delete", "footprint.save", "library.add", "library.commit", "library.create_part", "library.generate.standard", "library.import.*", "library.remove", "library.unverify", "library.update",
     "library.update_from", "outjob.*", "part.create", "part.save", "part.search.supplier", "part.supplier.*", "pcb.drc.report",
     "preferences.*", "project.add_existing_to_project", "project.add_template", "project.import_altium", "project.logo", "project.new", "project.open", "project.recover", "project.save",
     "project.save_as", "project.save_copy", "reports.export_csv", "reports.export_xlsx", "reports.fab_files", "reports.test_point_report", "rules.export", "rules.import", "rules.replace",
