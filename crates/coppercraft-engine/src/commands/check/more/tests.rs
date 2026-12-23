@@ -578,7 +578,7 @@ fn a_pin_with_no_pad_is_reported_once_for_the_footprint_the_part_goes_on_the_boa
 #[test]
 fn a_wire_over_the_pins_of_a_bigger_part_is_named() {
     let mut s = top();
-    header(&mut s, 0);
+    let ends = header(&mut s, 0);
     let v = violations(&mut s, "wire_over_pin");
     assert_eq!(v.len(), 1, "{:?}", kinds(&mut s));
     let message = v[0]["message"].as_str().unwrap();
@@ -590,4 +590,13 @@ fn a_wire_over_the_pins_of_a_bigger_part_is_named() {
     let mut s = top();
     header(&mut s, 1);
     assert!(violations(&mut s, "wire_over_pin").is_empty(), "the wire ends on both pins");
+
+    // The command the fix names: a corner on each pin crossed.
+    let mut s = top();
+    header(&mut s, 0);
+    let wire = v[0]["items"][0]["id"].as_u64().unwrap();
+    for (i, end) in ends[..3].iter().enumerate() {
+        s.run("sch.wire.vertex", json!({"sheet": 0, "id": wire, "index": i, "split": true, "to": [end.0, end.1]})).unwrap();
+    }
+    assert!(violations(&mut s, "wire_over_pin").is_empty(), "the wire has a corner on every pin");
 }

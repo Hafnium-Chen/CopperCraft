@@ -297,7 +297,7 @@ fn erc_marked(p: &Project, honour_markers: bool) -> Vec<ErcViolation> {
                 let (names, first) = (names.join(", "), over[0]);
                 let net = netlist.net_of(d, &first.0.1).unwrap_or("its net");
                 let items = std::iter::once(SchRef { sheet: si, id: item.id.0, pin: None }).chain(over.iter().map(|((_, n), pi)| pref(d, n, pi))).collect();
-                out.push(ErcViolation { kind: "wire_over_pin", severity: "warning", message: format!("a wire runs over {names} without ending there, which joins {} to net {net}", if over.len() == 1 { "it" } else { "them" }), fix: format!("move the wire clear of {names} (sch.connect detours on its own), or end a wire on each pin that belongs on {net}"), at: Some(first.1.at), items });
+                out.push(ErcViolation { kind: "wire_over_pin", severity: "warning", message: format!("a wire runs over {names} without ending there, which joins {} to net {net}", if over.len() == 1 { "it" } else { "them" }), fix: format!("move the wire clear of {names} (sch.connect detours on its own), or give it a corner on each pin that belongs on {net} (sch.wire.vertex with split: true)"), at: Some(first.1.at), items });
             }
             for (i, &x) in near.iter().enumerate() {
                 let ((d, a), pa) = here[x];
