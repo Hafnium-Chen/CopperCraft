@@ -286,7 +286,7 @@ impl Shell {
             .ui
             .panels
             .iter()
-            .filter(|p| p.attr("editors").is_none_or(|e| e.split(',').any(|x| x == ed)))
+            .filter(|p| super::docking::panel_works_in(p, ed))
             .filter_map(|p| Some((p.command.clone()?, p.label.clone())))
             .collect();
         let mut chosen = None;
@@ -374,10 +374,7 @@ impl Shell {
     /// The height to open the bottom dock at, for the one frame a panel comes to its front: enough
     /// for the panel's content (BOM lines, messages), within limits. None keeps the size the user set.
     pub(in crate::shell) fn pn_bottom_size(&mut self) -> Option<f32> {
-        let shown = match &self.dock_tab[2] {
-            Some(t) if self.open_panels.contains(t) => Some(t.clone()),
-            _ => self.open_panels.iter().find(|p| self.panel_dock(p) == 2).cloned(),
-        };
+        let shown = self.dock_tab[2].clone();
         if shown == self.pn.bottom_last {
             return None;
         }

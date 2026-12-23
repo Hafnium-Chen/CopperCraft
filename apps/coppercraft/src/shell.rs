@@ -230,7 +230,7 @@ pub struct Shell {
     native: native_menu::Native,
     dev: dev::Dev,
     ui: outline::Ui,
-    /// Open panels by command id, and the shown tab of each dock.
+    /// The panels on screen, which the Panels list ticks.
     open_panels: Vec<String>,
     dock_tab: [Option<String>; 3],
     /// The dockable panel layout (shell/docking.rs), and layout changes waiting for the next frame.
@@ -796,15 +796,6 @@ impl Shell {
 
     fn menus(&self) -> &[outline::Node] {
         self.menus_of(self.menu_set())
-    }
-
-    /// 0 left, 1 right, 2 bottom.
-    fn panel_dock(&self, command: &str) -> usize {
-        match self.ui.panels.iter().find(|p| p.command.as_deref() == Some(command)).and_then(|p| p.attr("dock")) {
-            Some("left") => 0,
-            Some("bottom") => 2,
-            _ => 1,
-        }
     }
 
     fn menu_bar(&mut self, ui: &mut egui::Ui) {
