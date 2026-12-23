@@ -277,8 +277,12 @@ fn sheet_frame(head: Option<&Record>) -> coppercraft_model::sch::SheetFrame {
 
 /// Bumped when the importer starts keeping something write-back would otherwise remove or move
 /// (1: a sheet's pictures, `=CurrentDate` and `=CurrentTime`; a board's courtyards on Mechanical
-/// 15 and 16, which change places when a part is on the bottom).
-pub(crate) const IMPORT_REV: u32 = 1;
+/// 15 and 16, which change places when a part is on the bottom; 2: see [`LOOKS_REV`]).
+pub(crate) const IMPORT_REV: u32 = 2;
+/// The [`IMPORT_REV`] from which a net label's justification, a port's fill and name colour, a
+/// text frame's underline, and whether a note is collapsed are read, and a note's box colours are
+/// in its frame style. An older sheet still writes back: see `writeback::older`.
+pub(crate) const LOOKS_REV: u32 = 2;
 
 /// Altium's special strings: a text that is `=Name` shows the sheet's parameter Name, else the
 /// project's (names in any case), or `*` when there is none, as Altium does.

@@ -33,6 +33,7 @@ use std::path::{Path, PathBuf};
 mod classes;
 mod nets;
 mod new;
+mod older;
 mod sch;
 mod setup;
 
@@ -172,7 +173,7 @@ pub fn render(project: &Project, source: &Path) -> Result<Rendered, Error> {
         let name = file_name(r);
         if ext(r) == "schdoc"
             && let Some(s) = project.sheets.iter().find(|s| s.file.eq_ignore_ascii_case(&name))
-            && s.imported < crate::sch::IMPORT_REV
+            && s.imported < 1
         {
             return Err(Error::Reimport(s.name.clone()));
         }
