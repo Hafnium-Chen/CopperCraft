@@ -1,7 +1,7 @@
 //! Navigator, PCB, View Configuration and Layers, Layer Stack Manager, Net Classes, and PCB Rules
 //! and Violations.
 
-use super::{Found, PcbMode, heading, swatch};
+use super::{Found, PcbMode, heading};
 use crate::shell::{DocKind, Shell};
 use crate::view;
 use coppercraft_engine::Sel;
@@ -534,130 +534,6 @@ impl Shell {
         }
     }
 
-
-    /// The Layer Stack Manager: the copper count, finished thickness and copper weights for the
-    /// whole board, and each layer's name, kind, material, thickness and Dk, all as commands.
-    pub(in crate::shell) fn pn_stack(&mut self, ui: &mut Ui, bi: usize) {
-        // Altium's two tabs: the stack itself, and impedance profiles solved from it.
-        let tab = egui::Id::unique("layer_stack_tab");
-        let mut impedance: bool = ui.data(|d| d.get_temp(tab)).unwrap_or(false);
-        ui.horizontal(|ui| {
-            ui.selectable_value(&mut impedance, false, "Stackup");
-            ui.selectable_value(&mut impedance, true, "Impedance");
-        });
-        ui.data_mut(|d| d.insert_temp(tab, impedance));
-        ui.separator();
-        if impedance {
-            return self.pn_impedance(ui, bi);
-        }
-        let Some(b) = self.session.project.boards.get(bi) else { return };
-        let mm = self.units_mm;
-        // A bare number typed into a length cell is in the current units.
-        let len = move |t: String| if t.trim().parse::<f64>().is_ok() { format!("{}{}", t.trim(), if mm { "mm" } else { "mil" }) } else { t };
-        let oz = |t: Coord| format!("{}oz", ((t as f64 / 35_000.0) * 100.0).round() / 100.0);
-        let stack = &b.stack.layers;
-        let cu = b.stack.copper_count();
-        let mut ops: Vec<(&'static str, Value)> = vec![];
-        let cells = &mut self.pn.cells;
-        ui.horizontal(|ui| {
-            heading(ui, "Layer Stack", Some(stack.len()));
-            ui.separator();
-            ui.weak("Copper layers");
-            for n in [2usize, 4, 6, 8] {
-                if ui.selectable_label(cu == n, n.to_string()).on_hover_text(format!("Rebuild the stack with {n} copper layers, keeping the finished thickness")).clicked() && cu != n {
-                    ops.push(("pcb.stackup", json!({"board": bi, "layers": n})));
-                }
-            }
-            // A fab's published stackup, ply by ply (pcb.stackup.presets).
-            ui.menu_button("Preset", |ui| {
-                for (name, note) in coppercraft_engine::commands::stackup::presets() {
-                    if ui.button(name).on_hover_text(note).clicked() {
-                        ops.push(("pcb.stackup", json!({"board": bi, "preset": name})));
-                        ui.close();
-                    }
-                }
-            });
-            ui.separator();
-            ui.weak("Finished");
-            if let Some(t) = super::cell(ui, cells, "stack:total".into(), &super::len_text(b.thickness(), mm), 70.0) {
-                ops.push(("pcb.stackup", json!({"board": bi, "thickness": len(t)})));
-            }
-            ui.weak("Outer copper");
-            let outer = stack.iter().find(|l| matches!(l.kind, pcb::StackKind::Signal | pcb::StackKind::Plane)).map_or(35_000, |l| l.thickness);
-            if let Some(t) = super::cell(ui, cells, "stack:outer".into(), &oz(outer), 50.0) {
-                ops.push(("pcb.stackup", json!({"board": bi, "copper": t})));
-            }
-            if cu > 2 {
-                ui.weak("Inner");
-                let inner = stack.iter().filter(|l| matches!(l.kind, pcb::StackKind::Signal | pcb::StackKind::Plane)).nth(1).map_or(35_000, |l| l.thickness);
-                if let Some(t) = super::cell(ui, cells, "stack:inner".into(), &oz(inner), 50.0) {
-                    ops.push(("pcb.stackup", json!({"board": bi, "inner_copper": t})));
-                }
-            }
-        });
-        if stack.is_empty() {
-            ui.weak("This board has no stack yet: pick a copper layer count above");
-        }
-        egui::ScrollArea::both().show(ui, |ui| {
-            egui::Grid::new("stack").striped(true).num_columns(6).spacing(vec2(14.0, 3.0)).show(ui, |ui| {
-                for h in ["#", "Name", "Type", "Material", "Thickness", "Dk"] {
-                    ui.strong(h);
-                }
-                ui.end_row();
-                for (i, l) in stack.iter().enumerate() {
-                    let set = |k: &str, v: Value| ("pcb.stackup.layer", json!({"board": bi, "layer": i, k: v}));
-                    let copper = matches!(l.kind, pcb::StackKind::Signal | pcb::StackKind::Plane);
-                    ui.weak(i.to_string());
-                    ui.horizontal(|ui| {
-                        let color = l.layer.map(|x| view::layer_color(x, cu)).unwrap_or(egui::Color32::from_gray(0x70));
-                        swatch(ui, color);
-                        if let Some(t) = super::cell(ui, cells, format!("stack:{i}:name"), &l.name, 110.0) {
-                            ops.push(set("name", t.into()));
-                        }
-                    });
-                    if copper {
-                        let mut plane = l.kind == pcb::StackKind::Plane;
-                        egui::ComboBox::from_id_salt(("stack_kind", i)).selected_text(if plane { "Plane" } else { "Signal" }).width(70.0).show_ui(ui, |ui| {
-                            ui.selectable_value(&mut plane, false, "Signal");
-                            ui.selectable_value(&mut plane, true, "Plane");
-                        });
-                        if plane != (l.kind == pcb::StackKind::Plane) {
-                            ops.push(set("kind", (if plane { "plane" } else { "signal" }).into()));
-                        }
-                    } else {
-                        ui.label(match l.kind {
-                            pcb::StackKind::Dielectric => "Dielectric",
-                            pcb::StackKind::SolderMask => "Solder mask",
-                            pcb::StackKind::Overlay => "Silkscreen",
-                            pcb::StackKind::Paste => "Paste",
-                            _ => "",
-                        });
-                    }
-                    if let Some(t) = super::cell(ui, cells, format!("stack:{i}:mat"), &l.material, 100.0) {
-                        ops.push(set("material", t.into()));
-                    }
-                    let shown = if copper { oz(l.thickness) } else { super::len_text(l.thickness, mm) };
-                    if let Some(t) = super::cell(ui, cells, format!("stack:{i}:t"), &shown, 70.0) {
-                        ops.push(set("thickness", (if copper && t.trim().parse::<f64>().is_ok() { format!("{}oz", t.trim()) } else { len(t) }).into()));
-                    }
-                    if l.kind == pcb::StackKind::Dielectric {
-                        if let Some(t) = super::cell(ui, cells, format!("stack:{i}:dk"), &l.dielectric_constant.map(|d| format!("{d:.2}")).unwrap_or_default(), 44.0) {
-                            match t.trim().parse::<f64>() {
-                                Ok(d) => ops.push(set("dk", d.into())),
-                                Err(_) => ops.push(set("dk", t.into())),
-                            }
-                        }
-                    } else {
-                        ui.label("");
-                    }
-                    ui.end_row();
-                }
-            });
-        });
-        for (c, p) in ops {
-            self.engine(c, p);
-        }
-    }
 
     /// PCB Filter: select board objects with a rule query and zoom to them.
     pub(super) fn pn_filter(&mut self, ui: &mut Ui) {
