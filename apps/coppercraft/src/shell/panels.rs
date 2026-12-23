@@ -152,8 +152,6 @@ pub struct State {
     sup_out: Option<Result<String, String>>,
     /// Tools > Footprint Manager, while it is open.
     pub fpm: Option<super::fp_manager::FpManager>,
-    /// Tools > Update Symbols From Libraries, while it is open.
-    pub usym: Option<super::update_symbols::UpdateSymbols>,
     /// The last Components search: (query, library size, indices into `library.parts` in display order).
     lib_hits: Option<(String, usize, Vec<usize>)>,
     /// The Components panel filters, and the MPNs two parts share (with the library size it was made for).

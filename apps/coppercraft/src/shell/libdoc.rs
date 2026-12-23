@@ -161,28 +161,11 @@ impl Shell {
         state(|s| s.prompt = prompt);
     }
 
-    /// Update From Library for the parts the last save offered: they take the saved part's footprint.
+    /// Update From Library for the parts the last save offered: the change order that gives them
+    /// the saved part's footprint.
     fn lib_update_placed(&mut self) {
         let Some(p) = state(|s| s.prompt.take()) else { return };
-        let placed: Vec<_> = p.placed.iter().map(|(board, d)| json!({"board": board, "designator": d})).collect();
-        match self.session.run("pcb.tools.update_footprint_from_library", json!({"part": p.part, "placed": placed})) {
-            Ok(v) => {
-                self.transfer_succeeded();
-                let done: Vec<&str> = v["updated"].as_array().into_iter().flatten().filter_map(|x| x.as_str()).collect();
-                self.messages.push(if done.is_empty() {
-                    format!("Placed {} footprints were already up to date", p.footprint)
-                } else {
-                    format!("Updated {} to the footprint of {} ({}); their pads keep their nets", done.join(", "), p.part, p.scope())
-                });
-                for w in v["warnings"].as_array().into_iter().flatten().filter_map(|w| w.as_str()) {
-                    self.messages.push(w.to_string());
-                }
-            }
-            Err(e) => {
-                self.transfer_failed("Update From Library", &e.to_string());
-                state(|s| s.prompt = Some(p));
-            }
-        }
+        self.open_eco_library(super::update_symbols::Job::Footprints { part: Some(p.part), placed: p.placed });
     }
 
     /// The library editor's commands, run before the part editor's own (pe_command). True when handled.
@@ -373,7 +356,7 @@ impl Shell {
                 false => format!("{}. The updated pads keep their nets.", p.scope()),
             });
             ui.horizontal(|ui| {
-                if ui.button("Update").on_hover_text("pcb.tools.update_footprint_from_library").clicked() {
+                if ui.button("Update...").on_hover_text("List the changes first (pcb.tools.update_footprint_from_library)").clicked() {
                     choice = Some("part.update_placed");
                 }
                 if ui.button("Not Now").clicked() {
@@ -649,9 +632,11 @@ mod tests {
         assert!(["R1, R2 still use", "RES-0603-EDIT"].iter().all(|w| s.messages.last().unwrap().contains(w)), "{:?}", s.messages.last());
         s.active = part_tab;
         s.dispatch("part.update_placed");
+        assert_eq!(widths(&s), old, "the change order lists it first");
+        let listed: Vec<_> = s.eco.changes.iter().map(|c| (c.0.as_str(), c.1.as_str())).collect();
+        assert!([("Set Footprint", "R1 on the schematic"), ("Change Pad", "R1.1"), ("Change Pad", "R2.1")].iter().all(|w| listed.contains(w)), "{listed:?}");
+        s.eco_execute();
         assert_eq!(widths(&s), [1_700_000, 1_700_000]);
-        let said = s.messages.last().unwrap();
-        assert!(["R1", "R2", "RES-0603-EDIT", "every part"].iter().all(|w| said.contains(w)), "{said}");
         // The built-in itself, opened again: the saved copy, not a fresh one.
         s.session.editing.clear();
         s.lib_edit_footprint("RES-0603");
