@@ -183,6 +183,7 @@ impl Shell {
                 });
             } else {
                 let resp = ui.interact(body, ui.scope_id().with(("tile", i)), Sense::click_and_drag());
+                super::focus::take_keyboard(&resp);
                 self.tile_picture(ui, body, i);
                 if !over_panel && (head.clicked() || resp.is_pointer_button_down_on()) {
                     show = Some(i);
@@ -216,7 +217,8 @@ impl Shell {
                 pane.sheet.update(Self::sheet_cache_key(self.session.edits, index, sheet, None), project, index, committed);
                 view::load_pictures(p.ctx(), &project.images);
                 view::sheet_cached(&p, &xf, &pane.sheet, sheet);
-                view::sheet_glow(&p, &xf, &pane.sheet, sheet, &marked, Color32::from_rgba_unmultiplied(0x00, 0xB4, 0xFF, 130), 2.5);
+                let ids: Vec<u64> = marked.iter().filter_map(|s| if let Sel::Sheet { id, .. } = *s { Some(id) } else { None }).collect();
+                view::sheet_glow(&p, &xf, &pane.sheet, sheet, &ids, Color32::from_rgba_unmultiplied(0x00, 0xB4, 0xFF, 130), 2.5);
                 view::port_xrefs(&p, &xf, project, index);
                 self.cross_draw_sheet(&p, &xf, index);
             }
@@ -251,8 +253,8 @@ impl Shell {
                 if let Some((_, marks)) = self.drc.as_ref().filter(|d| d.0 == index) {
                     checks::draw_marks(&p, &xf, index, marks, None);
                 }
-                for id in marked {
-                    view::board_selected(&p, &xf, board, id);
+                for sel in &marked {
+                    view::board_selected(&p, &xf, index, board, sel, egui::Stroke::new(1.5, view::SELECTED), 40);
                 }
             }
             // Reports, part editors and the like draw themselves only while they are worked in.
@@ -268,11 +270,9 @@ impl Shell {
 
     /// The objects lit up on document `i`: those selected there, and the same parts as those
     /// selected in the other kind of document.
-    pub(super) fn marked_on(&self, i: usize) -> Vec<u64> {
+    pub(super) fn marked_on(&self, i: usize) -> Vec<Sel> {
         let crossed: &[Sel] = if super::prefs::get().cross_select { &self.cross.sel } else { &[] };
-        self.session.selection.iter().chain(crossed).filter(|s| self.on_doc(i, s)).map(|s| match *s {
-            Sel::Sheet { id, .. } | Sel::Board { id, .. } => id,
-        }).collect()
+        self.session.selection.iter().chain(crossed).filter(|s| self.on_doc(i, s)).copied().collect()
     }
 
     /// Swap the editor's board cache and layers with those of the active document's own window or

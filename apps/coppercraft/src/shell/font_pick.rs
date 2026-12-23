@@ -4,10 +4,12 @@
 
 use coppercraft_model::pcb::TextFont;
 
+pub(super) const STROKE_HOVER: &str = "Single-line vector font: thin, fast to plot, the fab default";
+
 /// Draw the picker for `now` (one Font row, then Bold and Italic for TrueType). Returns the
 /// font the user picked when it differs from `now`.
 pub fn picker(ui: &mut egui::Ui, id: &str, now: &TextFont) -> Option<TextFont> {
-    picker_as(ui, id, now, "Stroke", "Single-line vector font: thin, fast to plot, the fab default")
+    picker_as(ui, id, now, "Stroke", STROKE_HOVER)
 }
 
 /// [`picker`] with its own name and hover for [`TextFont::Stroke`]: a schematic calls it

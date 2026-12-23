@@ -62,7 +62,7 @@ impl Shell {
             egui::ComboBox::from_id_salt("pn_dimension_layer").selected_text(&layer_name).show_ui(ui, |ui| {
                 for (l, name) in &layers {
                     if ui.selectable_label(*l == d.layer, name).clicked() && *l != d.layer {
-                        set = Some(json!({"layer": crate::shell::areas::layer_arg(*l)}));
+                        set = Some(json!({"layer": crate::shell::areas::layer_arg(*l, &[])}));
                     }
                 }
             });

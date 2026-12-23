@@ -65,6 +65,16 @@ pub fn button(ui: &mut Ui, id: Id, rect: Rect, out: bool) -> bool {
     r.clicked()
 }
 
+fn busy(ctx: &Context) -> bool {
+    ctx.data(|d| d.get_temp(Id::unique("popout_busy"))).unwrap_or(false)
+}
+
+/// Whether a task holds the design: its popup covers only the main window, so the others take no
+/// input meanwhile.
+pub fn set_busy(ctx: &Context, busy: bool) {
+    ctx.data_mut(|d| d.insert_temp(Id::unique("popout_busy"), busy));
+}
+
 /// A window of its own for `content`; true when the user closed it with the system's button. With
 /// `above` it stays above the main window, as a dialog must.
 pub fn window(ctx: &Context, id: Id, title: &str, out: Out, above: bool, mut content: impl FnMut(&mut Ui)) -> bool {
@@ -77,6 +87,9 @@ pub fn window(ctx: &Context, id: Id, title: &str, out: Out, above: bool, mut con
     }
     let mut closed = false;
     ctx.show_viewport_immediate(ViewportId::from_hash_of(id), builder, |ui, _| {
+        if busy(ui.ctx()) {
+            ui.disable();
+        }
         content(ui);
         closed |= ui.input(|i| i.viewport().close_requested());
     });
@@ -247,6 +260,14 @@ mod tests {
         assert!(own[0].rect.unwrap().expand(1.0).contains(desktop), "opens where it was let go: {:?}", own[0].rect);
         // The button at its top right puts it back, in the middle.
         let back = pos2(own[0].rect.unwrap().width() - 20.0, 18.0);
+        set_busy(&ctx, true);
+        for events in fake::click(back) {
+            fake::send(events, false);
+            dialog(&ctx, &mut open, vec![]);
+        }
+        fake::send(vec![], false);
+        assert_eq!(dialog(&ctx, &mut open, vec![]).1.len(), 1, "it takes no click while a task runs");
+        set_busy(&ctx, false);
         for events in fake::click(back) {
             fake::send(events, false);
             dialog(&ctx, &mut open, vec![]);
@@ -321,8 +342,8 @@ mod tests {
         for out in [false, true] {
             let ctx = fake::context();
             let mut shell = Shell::new(&ctx, None);
-            shell.engine("pcb.outline.rect", json!({"a": [0, 0], "b": ["100mm", "80mm"]})).expect("a board");
-            shell.engine("pcb.place.fill", json!({"layer": "Top Layer", "a": ["2mm", "2mm"], "b": ["98mm", "78mm"]})).expect("a fill");
+            shell.engine("pcb.outline.rect", json!({"a": [0, 0], "b": ["100mm", "100mm"]})).expect("a board");
+            shell.engine("pcb.place.fill", json!({"layer": "Top Layer", "a": ["2mm", "2mm"], "b": ["98mm", "98mm"]})).expect("a fill");
             shell.rebuild_docs();
             shell.active = shell.docs.iter().position(|d| d.kind == super::super::DocKind::Pcb).unwrap();
             shell.open_rules_editor(0);
@@ -336,20 +357,21 @@ mod tests {
                 frame(&mut shell, vec![]);
                 std::thread::sleep(std::time::Duration::from_millis(2));
             }
-            let id = Id::unique("pcb_rules_editor");
+            let id = Id::unique(("popup", "pcb_rules_editor"));
             if out {
                 keep(&ctx, id, Some(Out::over(&ctx, fake::MAIN.shrink(200.0))));
             }
             assert_eq!(frame(&mut shell, vec![]).1.len(), usize::from(out));
             let free = super::super::docking::uncovered().unwrap();
-            let on = if out { free.center() } else { free.center() - vec2(0.0, free.height() * 0.35) };
+            // The window is 800 tall in the middle of 1000: the board shows under it.
+            let on = if out { free.center() } else { egui::pos2(free.center().x, 930.0) };
             let (zoom, centre) = (shell.docs[shell.active].zoom, shell.docs[shell.active].centre);
             for events in fake::click(on) {
                 frame(&mut shell, events);
             }
             assert!(!shell.session.selection.is_empty(), "out {out}: a click selects");
             use egui::PointerButton::Secondary;
-            for events in [vec![fake::button(on, Secondary, true)], vec![Event::PointerMoved(on + vec2(0.0, 60.0))], vec![fake::button(on + vec2(0.0, 60.0), Secondary, false)]] {
+            for events in [vec![fake::button(on, Secondary, true)], vec![Event::PointerMoved(on + vec2(60.0, 0.0))], vec![fake::button(on + vec2(60.0, 0.0), Secondary, false)]] {
                 frame(&mut shell, events);
             }
             assert_ne!(shell.docs[shell.active].centre, centre, "out {out}: a right drag pans");

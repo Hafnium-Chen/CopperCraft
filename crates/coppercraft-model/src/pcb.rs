@@ -302,6 +302,14 @@ pub struct Via {
     pub to: Layer,
 }
 
+impl Via {
+    /// The via seen from the other side of the board, `side` giving each layer's opposite: the ends
+    /// swap too, so `from` stays above `to`.
+    pub fn flipped(&self, side: impl Fn(Layer) -> Layer) -> Via {
+        Via { from: side(self.to), to: side(self.from), ..self.clone() }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RegionKind {
@@ -628,6 +636,10 @@ pub struct Board {
     #[serde(default, skip_serializing_if = "crate::file::is_zero")]
     pub imported: u32,
 }
+
+/// The [`Board::imported`] revision from which a via in a bottom-side part has its footprint's
+/// layers, like the part's other copper. Before, it had the board's.
+pub const VIA_REV: u32 = 7;
 
 /// A table on a fab drawing layer that fills itself from the board.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

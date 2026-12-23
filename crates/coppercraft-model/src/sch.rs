@@ -2,6 +2,7 @@
 
 use crate::{Id, Origin, Param};
 use coppercraft_geom::{Arc, Point, Placement};
+use crate::sch_look::{TEXT_H, text_height};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
@@ -118,9 +119,9 @@ impl Font {
         *self == Font::default()
     }
 
-    /// The text height: the recorded size, else `default`.
-    pub fn height(&self, default: i64) -> i64 {
-        if self.size > 0 { self.size } else { default }
+    /// The text height: the recorded size, else the default.
+    pub fn height(&self) -> i64 {
+        if self.size > 0 { self.size } else { TEXT_H }
     }
 }
 
@@ -564,8 +565,14 @@ impl Shape {
     /// Move every point through `f` and turn angled parts by `turn` degrees (a quarter turn swaps
     /// an ellipse's radii).
     pub fn map(&mut self, f: &dyn Fn(Point) -> Point, turn: f64) {
+        let across = (turn.rem_euclid(180.0) - 90.0).abs() < 1e-9;
+        let swap = |r: &mut Point| if across { *r = coppercraft_geom::pt(r.y, r.x) };
         match self {
-            Shape::Line { a, b, .. } | Shape::Rect { a, b, .. } | Shape::RoundRect { a, b, .. } => (*a, *b) = (f(*a), f(*b)),
+            Shape::Line { a, b, .. } | Shape::Rect { a, b, .. } => (*a, *b) = (f(*a), f(*b)),
+            Shape::RoundRect { a, b, radius, .. } => {
+                (*a, *b) = (f(*a), f(*b));
+                swap(radius);
+            }
             Shape::Polyline { points, .. } | Shape::Polygon { points, .. } | Shape::Bezier { points, .. } => points.iter_mut().for_each(|p| *p = f(*p)),
             Shape::Arc { arc, .. } => {
                 arc.centre = f(arc.centre);
@@ -573,9 +580,7 @@ impl Shape {
             }
             Shape::Ellipse { centre, radius, .. } => {
                 *centre = f(*centre);
-                if (turn.rem_euclid(180.0) - 90.0).abs() < 1e-9 {
-                    *radius = coppercraft_geom::pt(radius.y, radius.x);
-                }
+                swap(radius);
             }
             Shape::Text(t) => (t.at, t.angle) = (f(t.at), (t.angle + turn).rem_euclid(360.0)),
         }
@@ -877,6 +882,14 @@ impl Pin {
         }
         Some(self.hidden_net.as_deref().unwrap_or(&self.name)).filter(|n| !n.is_empty())
     }
+    /// How high its name is drawn: its own size, else that of `font`, the sheet's system font.
+    pub fn name_height(&self, font: &Font) -> i64 {
+        if self.name_size > 0 { self.name_size } else { font.height() }
+    }
+    /// How high its number is drawn, as [`Self::name_height`].
+    pub fn number_height(&self, font: &Font) -> i64 {
+        if self.number_size > 0 { self.number_size } else { font.height() }
+    }
     /// The connection point, in the symbol frame.
     pub fn hot(&self) -> Point {
         Point::polar(self.at, self.length, self.angle)
@@ -904,7 +917,7 @@ pub struct Label {
     pub at: Point,
     pub text: String,
     pub angle: f64,
-    /// Text height; 0 is the default ([`NET_LABEL_H`]).
+    /// Text height; 0 is the default ([`TEXT_H`]).
     #[serde(default, skip_serializing_if = "is_zero")]
     pub size: i64,
     /// The font: `Stroke` is the schematic's default look, or a bundled TrueType family.
@@ -919,13 +932,10 @@ pub(crate) fn is_bottom_left(j: &Justify) -> bool {
     *j == Justify::BottomLeft
 }
 
-/// Default height of net label text.
-pub const NET_LABEL_H: i64 = 2_540_000;
-
 impl Label {
     /// The height the label's text is drawn at.
     pub fn height(&self) -> i64 {
-        if self.size > 0 { self.size } else { NET_LABEL_H }
+        if self.size > 0 { self.size } else { TEXT_H }
     }
 
     /// How the text is drawn so it always reads left to right or bottom to top, as in Altium:
@@ -970,7 +980,7 @@ impl Label {
     /// The box the label's text covers, down to its connection point.
     pub fn rect(&self) -> coppercraft_geom::Rect {
         let (angle, anchor) = self.readable();
-        let mut r = text_rect(&self.text, self.baseline(), anchor, self.height(), angle);
+        let mut r = text_rect(&parse_overbar(&self.text).0, self.baseline(), anchor, self.height(), angle);
         r.add(self.at);
         r
     }
@@ -1166,7 +1176,7 @@ impl Port {
     /// A port just long enough for its name (about 70 mil a character at the 100 mil text size, plus
     /// the ends), at least 400 mil, rounded up to 100 mil so its far end lands on the grid.
     pub fn fit_width(name: &str) -> i64 {
-        ((name.chars().count() as i64 * 70 + 299) / 100 * 100).max(400) * 25_400
+        ((parse_overbar(name).0.chars().count() as i64 * 70 + 299) / 100 * 100).max(400) * 25_400
     }
 
     /// Altium's port STYLE value: 0 none, 1 point left, 2 point right, 3 both, plus 4 for a vertical port.
@@ -1312,13 +1322,24 @@ pub struct PinLabel {
     pub bars: Vec<(f64, f64)>,
 }
 
-/// Split a pin name into plain text and overbar ranges. A leading `~` overbars the whole name
-/// (`~RESET`), `~{WR}` overbars a part (`A~{B}C`).
+/// Split a net or pin name into plain text and overbar ranges, as fractions of its letters. A
+/// leading `~` overbars the whole name (`~RESET`), `~{WR}` a part (`A~{B}C`). Altium's forms bar a
+/// letter at a time: a backslash after each (`E\N\`), or a slash before each from the start of the
+/// name (`/E/N`, at least two, so `/RESET`, `I/O` and `A/B/C` are plain names).
 pub fn parse_overbar(name: &str) -> (String, Vec<(f64, f64)>) {
     let mut text = String::new();
     let mut ranges: Vec<(usize, usize)> = vec![];
+    if !name.starts_with('/') && !name.contains(['~', '\\']) {
+        return (name.into(), vec![]);
+    }
     let cs: Vec<char> = name.chars().collect();
+    let slashed = cs.chunks_exact(2).take_while(|p| p[0] == '/' && !p[1].is_whitespace() && !matches!(p[1], '/' | '\\' | '~')).count();
     let mut i = 0;
+    if slashed >= 2 {
+        text.extend(cs[..slashed * 2].iter().skip(1).step_by(2));
+        ranges.push((0, slashed));
+        i = slashed * 2;
+    }
     while i < cs.len() {
         if cs[i] == '~' && cs.get(i + 1) == Some(&'{') && let Some(end) = cs[i + 2..].iter().position(|c| *c == '}') {
             let start = text.chars().count();
@@ -1387,10 +1408,12 @@ pub fn has_body(symbol: &Symbol) -> bool {
 /// The label for `pin` placed with `pl`, or None when the name adds nothing (empty, the same as
 /// the number) or the symbol has no body to put it in.
 pub fn pin_label(symbol: &Symbol, pin: &Pin, pl: &crate::geom::Placement) -> Option<PinLabel> {
+    pin_name_label(pin, pl).filter(|_| has_body(symbol))
+}
+
+/// [`pin_label`] whether or not the symbol has a body yet, as the symbol editor shows it.
+pub fn pin_name_label(pin: &Pin, pl: &crate::geom::Placement) -> Option<PinLabel> {
     if pin.hidden || pin.hide_name || pin.name.is_empty() || (pin.name == pin.number && !pin.hide_number) || pin.name == "~" || pin.name == "*" {
-        return None;
-    }
-    if !has_body(symbol) {
         return None;
     }
     let (body, hot) = (pl.apply(pin.at), pl.apply(pin.hot()));
@@ -1405,6 +1428,34 @@ pub fn pin_label(symbol: &Symbol, pin: &Pin, pl: &crate::geom::Placement) -> Opt
         let s = dy.signum();
         PinLabel { text, at: Point { x: body.x, y: body.y + s * gap }, angle: 90.0, anchor: (if s > 0 { 0.0 } else { 1.0 }, 0.5), bars }
     })
+}
+
+#[cfg(test)]
+mod overbar_tests {
+    use super::*;
+
+    #[test]
+    fn a_slash_or_backslash_with_each_letter_overbars_it() {
+        let fault = ("FAULT_NOTFAULT".to_string(), vec![(0.0, 5.0 / 14.0)]);
+        for name in ["/F/A/U/L/T_NOTFAULT", "F\\A\\U\\L\\T\\_NOTFAULT", "~{FAULT}_NOTFAULT"] {
+            assert_eq!(parse_overbar(name), fault, "{name}");
+        }
+        assert_eq!(parse_overbar("/C/S"), ("CS".into(), vec![(0.0, 1.0)]));
+        for name in ["I/O", "R/W", "PA5/SPI1_SCK", "/RESET", "A/B/C", "/", "//", "", "~", "/CPU/SDA"] {
+            assert_eq!(parse_overbar(name), (name.to_string(), vec![]), "{name}");
+        }
+    }
+
+    #[test]
+    fn overbar_markup_takes_no_room() {
+        let label = |text: &str| Label { at: Point::ZERO, text: text.into(), angle: 0.0, size: 0, justify: Justify::BottomLeft, font: Default::default() };
+        let power = |net: &str| Sheet { items: vec![Item { id: Id(1), origin: None, style: Default::default(), kind: Kind::PowerPort(PowerPort { net: net.into(), show_net: true, ..Default::default() }) }.into()], ..Default::default() };
+        for name in ["/F/A/U/L/T", "F\\A\\U\\L\\T\\", "~{FAULT}", "~FAULT"] {
+            assert_eq!(label(name).rect(), label("FAULT").rect(), "{name}");
+            assert_eq!(sheet_texts(&power(name))[0].rect, sheet_texts(&power("FAULT"))[0].rect, "{name}");
+            assert_eq!(Port::fit_width(name), Port::fit_width("FAULT"), "{name}");
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1448,8 +1499,10 @@ mod pin_label_tests {
         let l = pin_label(&s, &pin, &crate::geom::Placement::default()).expect("op-amp triangle of lines is a body");
         assert_eq!(l.text, "IN+");
         assert!(l.at.x > pin.at.x, "inside the body");
-        // An open pair of lines is not a body, nor is a small filled arrow.
+        // An open pair of lines is not a body, nor is a small filled arrow. The symbol editor
+        // shows the name all the same.
         s.shapes.pop();
+        assert_eq!(pin_name_label(&pin, &crate::geom::Placement::default()), Some(l));
         assert!(pin_label(&s, &pin, &crate::geom::Placement::default()).is_none());
         s.shapes = vec![Shape::Polygon { points: vec![mil(0, 0), mil(40, 20), mil(0, 40)], width: 0, filled: true }];
         assert!(!has_body(&s));
@@ -1459,6 +1512,7 @@ mod pin_label_tests {
         // A pin whose name Altium keeps off the page gets no label.
         s.shapes = vec![line(mil(-200, 300), mil(-200, -300)), line(mil(-200, -300), mil(300, 0)), line(mil(300, 0), mil(-200, 300))];
         let quiet = Pin { hide_name: true, ..pin.clone() };
+        assert!(pin_name_label(&quiet, &crate::geom::Placement::default()).is_none());
         assert!(pin_label(&s, &quiet, &crate::geom::Placement::default()).is_none());
     }
 }
@@ -1504,9 +1558,19 @@ pub fn component_extent(c: &Component) -> coppercraft_geom::Rect {
         r.add(a);
         r.add(h);
         if a.y == h.y {
-            r.add(Point { x: h.x, y: h.y + 1_900_000 });
+            r.add(Point { x: h.x, y: h.y + PIN_NUMBER_ROOM });
         }
     }
+    r = r.union(body_box(c));
+    if r.is_empty() { coppercraft_geom::Rect::new(c.placement.at, c.placement.at) } else { r }
+}
+
+/// Room for the pin number drawn beside a pin.
+const PIN_NUMBER_ROOM: i64 = 1_900_000;
+
+/// The box of a placed component's body: its drawn shapes, without the pins.
+fn body_box(c: &Component) -> coppercraft_geom::Rect {
+    let mut r = coppercraft_geom::Rect::EMPTY;
     for s in &c.symbol.shapes {
         let pts: Vec<Point> = match s {
             Shape::Line { a, b, .. } | Shape::Rect { a, b, .. } | Shape::RoundRect { a, b, .. } => vec![*a, *b],
@@ -1516,10 +1580,30 @@ pub fn component_extent(c: &Component) -> coppercraft_geom::Rect {
             Shape::Text(_) => continue,
         };
         for q in pts {
-            r.add(f(q));
+            r.add(c.placement.apply(q));
         }
     }
-    if r.is_empty() { coppercraft_geom::Rect::new(c.placement.at, c.placement.at) } else { r }
+    r
+}
+
+/// What a placed component covers, piece by piece: its body, and each pin with its number. The
+/// empty corners beside the pins of a chip are in none of them, so its name can stand there.
+fn component_boxes(c: &Component) -> Vec<coppercraft_geom::Rect> {
+    let extent = component_extent(c);
+    let pins = c.symbol.pins.iter().filter(|p| !p.hidden && (p.part == 0 || p.part == c.part)).map(|p| {
+        let (a, h) = (c.placement.apply(p.at), c.placement.apply(p.hot()));
+        let mut r = coppercraft_geom::Rect::new(a, h);
+        // Numbers stand above level pins and to the left of upright ones.
+        r.add(if a.y == h.y { Point { x: h.x, y: h.y + PIN_NUMBER_ROOM } } else { Point { x: (h.x - PIN_NUMBER_ROOM).max(extent.min.x), y: h.y } });
+        r
+    });
+    let boxes: Vec<_> = std::iter::once(body_box(c)).filter(|b| !b.is_empty()).chain(pins).collect();
+    if boxes.is_empty() { vec![extent] } else { boxes }
+}
+
+/// Whether text covering `mine` lands on the body or a pin of `c`.
+fn meets_component(c: &Component, mine: coppercraft_geom::Rect) -> bool {
+    rects_meet(mine, shrink(component_extent(c), 100_000)) && component_boxes(c).into_iter().any(|b| rects_meet(mine, shrink(b, 100_000)))
 }
 
 /// Draw a connector on the symbol edge and position its name just inside the symbol,
@@ -1592,7 +1676,7 @@ fn plain_labels(c: &Component) -> (LabelPlace, Option<LabelPlace>) {
             l.at = l.at + off;
             l
         });
-        let designator = find("Designator", d).unwrap_or(LabelPlace { text: String::new(), at: c.placement.at, anchor: (0.0, 0.0), size: LABEL_H, angle: 0.0, flipped: false });
+        let designator = find("Designator", d).unwrap_or(LabelPlace { text: String::new(), at: c.placement.at, anchor: (0.0, 0.0), size: TEXT_H, angle: 0.0, flipped: false });
         return (designator, find("Comment", label_offset(c, COMMENT_OFFSET)));
     }
     let r = component_extent(c);
@@ -1605,8 +1689,8 @@ fn plain_labels(c: &Component) -> (LabelPlace, Option<LabelPlace>) {
         (Point { x: r.centre().x, y: r.max.y + gap }, (0.5, 0.0), Point { x: r.centre().x, y: r.min.y - gap }, (0.5, 1.0))
     };
     let k = label_offset(c, COMMENT_OFFSET);
-    let designator = LabelPlace { text: part_designator(c), at: dpos + d, anchor: danchor, size: LABEL_H, angle: 0.0, flipped: false };
-    let comment = crate::params::comment(c).filter(|v| !v.is_empty()).map(|v| LabelPlace { text: v, at: cpos + k, anchor: canchor, size: LABEL_H, angle: 0.0, flipped: false });
+    let designator = LabelPlace { text: part_designator(c), at: dpos + d, anchor: danchor, size: TEXT_H, angle: 0.0, flipped: false };
+    let comment = crate::params::comment(c).filter(|v| !v.is_empty()).map(|v| LabelPlace { text: v, at: cpos + k, anchor: canchor, size: TEXT_H, angle: 0.0, flipped: false });
     (designator, comment)
 }
 
@@ -1643,12 +1727,12 @@ impl LabelRoom {
                     let (at, anchor) = crate::sch_look::power_label(pp);
                     boxes.push((0, power_box(pp)));
                     if pp.show_net {
-                        boxes.push((0, text_rect(&pp.net, at, anchor, pp.font.height(crate::sch_look::POWER_TEXT_H), 0.0)));
+                        boxes.push((0, text_rect(&parse_overbar(&pp.net).0, at, anchor, pp.font.height(), 0.0)));
                     }
                 }
                 Kind::Port(p) => boxes.push((0, port_box(p))),
                 Kind::NoErc { at, .. } => boxes.push((0, no_erc_box(*at))),
-                Kind::Text(x) => boxes.push((0, text_rect(&x.text, x.at, justify_anchor(x.justify), x.size.max(1_270_000), x.angle))),
+                Kind::Text(x) => boxes.push((0, text_rect(&x.text, x.at, justify_anchor(x.justify), text_height(x.size), x.angle))),
                 _ => {}
             }
         }
@@ -1665,7 +1749,8 @@ impl LabelRoom {
     /// [`component_labels`] for a part of this sheet: automatic text (no `shown` list) that would
     /// land on a wire, another part or another text goes to the first clear side instead, as
     /// Altium's autoposition does: designator above and comment below, else both above, both
-    /// below, both right, both left. Dragged offsets apply to the side chosen.
+    /// below, both at a corner of a chip's body beside its upright pins, both right, both left.
+    /// Dragged offsets apply to the side chosen.
     pub fn labels(&self, c: &Component) -> (LabelPlace, Option<LabelPlace>) {
         styled_labels(c, self.automatic(c), || {
             let bare = Component { shown: None, ..c.clone() };
@@ -1686,18 +1771,28 @@ impl LabelRoom {
             return base;
         }
         let r = component_extent(c);
-        let (gap, line) = (600_000, (CAP * EM * LABEL_H as f64) as i64 + 2 * SIDE_GAP.y);
+        let (gap, line) = (600_000, (CAP * EM * TEXT_H as f64) as i64 + 2 * SIDE_GAP.y);
         let mid = r.centre();
         let (top, bottom) = (Point { x: mid.x, y: r.max.y + gap }, Point { x: mid.x, y: r.min.y - gap });
         let (right, left) = (Point { x: r.max.x + 1_270_000, y: mid.y }, Point { x: r.min.x - 1_270_000, y: mid.y });
         let up = Point { x: 0, y: if base.1.is_some() { line } else { 0 } };
         // (designator at, anchor, comment at, anchor) for each side, in the order tried.
+        let down = Point { x: 0, y: line };
+        let body = if c.symbol.pins.len() > 3 { body_box(c) } else { coppercraft_geom::Rect::EMPTY };
+        let corners = [(body.min.x, 0.0), (body.max.x, 1.0)].into_iter().filter(|_| !body.is_empty()).flat_map(|(x, side)| {
+            let (above, below) = (Point { x, y: body.max.y + gap }, Point { x, y: body.min.y - gap });
+            [(above + up, (side, 0.0), above, (side, 0.0)), (below, (side, 1.0), below - down, (side, 1.0))]
+        }).filter(|&(da, dn, ka, kn)| {
+            let own = |l: LabelPlace| meets_component(c, label_rect(&l).inflate(NAME_GAP));
+            !own(LabelPlace { at: da, anchor: dn, ..base.0.clone() }) && !base.1.clone().is_some_and(|k| own(LabelPlace { at: ka, anchor: kn, ..k }))
+        });
         let sides = [
             (top + up, (0.5, 0.0), top, (0.5, 0.0)),
-            (bottom, (0.5, 1.0), bottom - Point { x: 0, y: line }, (0.5, 1.0)),
+            (bottom, (0.5, 1.0), bottom - down, (0.5, 1.0)),
+        ].into_iter().chain(corners).chain([
             (right + SIDE_GAP, (0.0, 0.0), right - SIDE_GAP, (0.0, 1.0)),
             (left + SIDE_GAP, (1.0, 0.0), left - SIDE_GAP, (1.0, 1.0)),
-        ];
+        ]);
         for (da, dn, ka, kn) in sides {
             let d = LabelPlace { at: da, anchor: dn, ..base.0.clone() };
             let k = base.1.clone().map(|v| LabelPlace { at: ka, anchor: kn, ..v });
@@ -1725,8 +1820,8 @@ pub fn component_labels_in(sheet: &Sheet, c: &Component) -> (LabelPlace, Option<
 }
 
 /// Where junction dots go on a sheet without anyone placing them: a point where three or more
-/// connections meet (a wire end on the side of another wire, three wires at a corner, a pin
-/// where wires meet). Drawn from the geometry, so they appear and vanish as wires are added and
+/// connections meet (a wire end on the side of another wire, three wires at a corner, a wire
+/// crossing the end of a pin). Drawn from the geometry, so they appear and vanish as wires are added and
 /// removed. Dots someone placed by hand are separate items.
 pub fn junction_points(sheet: &Sheet) -> Vec<Point> {
     let mut segs: Vec<(Point, Point)> = vec![];
@@ -1754,11 +1849,6 @@ pub fn junction_points(sheet: &Sheet) -> Vec<Point> {
     let mut out = vec![];
     for q in cands {
         let mine = || near.candidates_at(q).map(|i| segs[i]);
-        // A pin end only joins a wire that ends or turns on it, so a wire passing a lone pin end
-        // makes no dot (coppercraft-connect follows the same rule).
-        if !mine().any(|(a, b)| a == q || b == q) {
-            continue;
-        }
         let mut arms = pins.get(&q).copied().unwrap_or(0);
         for (a, b) in mine() {
             if a == q || b == q {
@@ -1789,9 +1879,6 @@ const SIDE_GAP: Point = Point { x: 0, y: 300_000 };
 /// How far text keeps from a no-connect mark's middle: the cross is 762 um each way, and text
 /// beside it needs more room than text above or below, as pins sit 2.54 mm apart.
 pub const NO_ERC_REACH: Point = Point { x: 1_524_000, y: 762_000 };
-
-/// Height of a part's designator and value text.
-pub const LABEL_H: i64 = 2_032_000;
 
 /// The box a placed label covers, from the stroke font's average advance.
 pub fn label_rect(l: &LabelPlace) -> coppercraft_geom::Rect {
@@ -1827,8 +1914,10 @@ fn text_rect(text: &str, at: Point, anchor: (f64, f64), h: i64, angle: f64) -> c
     let (x0, y0) = (at.x - (anchor.0 * w as f64) as i64, at.y - (anchor.1 * h as f64) as i64);
     let turned = (angle.rem_euclid(180.0) - 90.0).abs() < 1.0;
     if turned {
-        // Text turned a quarter: the box stands on its anchor corner.
-        let (x0, y0) = (at.x - (anchor.1 * h as f64) as i64, at.y - (anchor.0 * w as f64) as i64);
+        // Turned a quarter about its anchor: at 90 degrees the letters' tops point left and it
+        // reads upwards; at 270 they point right and it reads downwards.
+        let (x, y) = if angle.rem_euclid(360.0) < 180.0 { (1.0 - anchor.1, anchor.0) } else { (anchor.1, 1.0 - anchor.0) };
+        let (x0, y0) = (at.x - (x * h as f64) as i64, at.y - (y * w as f64) as i64);
         return coppercraft_geom::Rect::new(Point { x: x0, y: y0 }, Point { x: x0 + h, y: y0 + w });
     }
     coppercraft_geom::Rect::new(Point { x: x0, y: y0 }, Point { x: x0 + w, y: y0 + h })
@@ -1872,7 +1961,7 @@ pub fn sheet_texts(sheet: &Sheet) -> Vec<SheetText> {
                 let placed = c.shown.is_some();
                 for t in c.symbol.shapes.iter().filter_map(|s| if let Shape::Text(t) = s { Some(t) } else { None }).filter(|t| placed && !t.text.contains(".Designator") && !t.text.is_empty()) {
                     let (angle, anchor) = upright(t.angle + c.placement.rotation, justify_anchor(t.justify));
-                    out.push(SheetText { what: format!("{} text {}", part_designator(c), t.text), rect: text_rect(&t.text, c.placement.apply(t.at), anchor, t.size.max(1_270_000), angle), item: i.id, label: 0 });
+                    out.push(SheetText { what: format!("{} text {}", part_designator(c), t.text), rect: text_rect(&t.text, c.placement.apply(t.at), anchor, text_height(t.size), angle), item: i.id, label: 0 });
                 }
                 if let Some(v) = v {
                     out.push(SheetText { what: format!("{} value {}", part_designator(c), v.text), rect: label_rect(&v), item: i.id, label: 2 });
@@ -1884,9 +1973,9 @@ pub fn sheet_texts(sheet: &Sheet) -> Vec<SheetText> {
             Kind::NetLabel(l) => out.push(SheetText { what: format!("net label {}", l.text), rect: l.rect(), item: i.id, label: 0 }),
             Kind::PowerPort(p) if p.show_net => {
                 let (at, anchor) = crate::sch_look::power_label(p);
-                out.push(SheetText { what: format!("power port {}", p.net), rect: text_rect(&p.net, at, anchor, p.font.height(crate::sch_look::POWER_TEXT_H), 0.0), item: i.id, label: 3 });
+                out.push(SheetText { what: format!("power port {}", p.net), rect: text_rect(&parse_overbar(&p.net).0, at, anchor, p.font.height(), 0.0), item: i.id, label: 3 });
             }
-            Kind::Text(t) => out.push(SheetText { what: format!("text {}", t.text), rect: text_rect(&t.text, t.at, justify_anchor(t.justify), t.size.max(1_270_000), t.angle), item: i.id, label: 0 }),
+            Kind::Text(t) => out.push(SheetText { what: format!("text {}", t.text), rect: text_rect(&t.text, t.at, justify_anchor(t.justify), text_height(t.size), t.angle), item: i.id, label: 0 }),
             _ => {}
         }
     }
@@ -1922,7 +2011,7 @@ pub fn text_hits(sheet: &Sheet, texts: &[SheetText], t: &SheetText) -> Vec<Strin
     for i in &sheet.items {
         match &i.kind {
             Kind::Component(c) => {
-                if rects_meet(mine, shrink(component_extent(c), 100_000)) {
+                if meets_component(c, mine) {
                     out.push(format!("the body of {}", part_designator(c)));
                 }
                 out.extend(pin_names(sheet, c).into_iter().filter(|(_, r)| rects_meet(mine, shrink(*r, 100_000))).map(|(name, _)| format!("pin name {name} of {}", part_designator(c))));
@@ -1935,6 +2024,22 @@ pub fn text_hits(sheet: &Sheet, texts: &[SheetText], t: &SheetText) -> Vec<Strin
         }
     }
     out
+}
+
+/// How far a name at a corner of a chip keeps from the numbers of the pins beside it.
+const NAME_GAP: i64 = 500_000;
+
+/// The furthest a part's name may stand from it when it is moved out of the way (400 mil).
+const NAME_REACH: i64 = 10_160_000;
+
+/// Whether the part text `t` reads as its own part's: close to it, and no closer to another part.
+pub fn beside_own_part(sheet: &Sheet, t: &SheetText) -> bool {
+    let gap = |r: coppercraft_geom::Rect| {
+        let (dx, dy) = ((r.min.x - t.rect.max.x).max(t.rect.min.x - r.max.x).max(0), (r.min.y - t.rect.max.y).max(t.rect.min.y - r.max.y).max(0));
+        dx.max(dy)
+    };
+    let gaps = |own: bool| sheet.items.iter().filter(move |i| (i.id == t.item) == own).filter_map(move |i| if let Kind::Component(c) = &i.kind { Some(gap(component_extent(c))) } else { None }).min();
+    gaps(true).is_none_or(|own| own <= NAME_REACH && gaps(false).is_none_or(|other| own <= other))
 }
 
 /// Whether two texts collide. A part's own designator and value must also keep a visible gap.
@@ -1951,10 +2056,9 @@ pub fn no_erc_box(at: Point) -> coppercraft_geom::Rect {
 
 /// The names drawn inside a part's body, each with the box it covers.
 fn pin_names(sheet: &Sheet, c: &Component) -> Vec<(String, coppercraft_geom::Rect)> {
-    let size = sheet.system_font.height(crate::sch_look::PIN_NAME_H);
     let pins = c.symbol.pins.iter().filter(|p| !p.hidden && (p.part == 0 || p.part == c.part));
     let labels = pins.filter_map(|p| Some((p, pin_label(&c.symbol, p, &c.placement)?)));
-    labels.map(|(p, l)| (l.text.clone(), label_rect(&LabelPlace { text: l.text, at: l.at, anchor: l.anchor, size: if p.name_size > 0 { p.name_size } else { size }, angle: l.angle, flipped: false }))).collect()
+    labels.map(|(p, l)| (l.text.clone(), label_rect(&LabelPlace { text: l.text, at: l.at, anchor: l.anchor, size: p.name_height(&sheet.system_font), angle: l.angle, flipped: false }))).collect()
 }
 
 /// The box a power port's symbol (stem and ground bars, arrow and so on) covers.
@@ -1995,7 +2099,7 @@ pub fn text_overlaps(sheet: &Sheet) -> Vec<(SheetText, String, Id)> {
     for (i, item) in sheet.items.iter().enumerate() {
         match &item.kind {
             Kind::Component(c) => {
-                item_boxes.push((i, shrink(component_extent(c), 100_000)));
+                item_boxes.extend(component_boxes(c).into_iter().map(|r| (i, shrink(r, 100_000))));
                 item_boxes.extend(pin_names(sheet, c).into_iter().map(|(_, r)| (i, shrink(r, 100_000))));
             }
             Kind::NoErc { at, .. } => item_boxes.push((i, no_erc_box(*at))),
@@ -2027,8 +2131,8 @@ pub fn text_overlaps(sheet: &Sheet) -> Vec<(SheetText, String, Id)> {
         let item_hits = meeting(&item_boxes, mine).into_iter().flat_map(|i| {
             let item = &sheet.items[i];
             if let Kind::Component(c) = &item.kind {
-                // The grid holds the body and each pin name of a part: say which were hit.
-                let body = rects_meet(mine, shrink(component_extent(c), 100_000)).then(|| format!("the body of {}", part_designator(c)));
+                // The grid holds the body, pins and pin names of a part: say which were hit.
+                let body = meets_component(c, mine).then(|| format!("the body of {}", part_designator(c)));
                 let names = pin_names(sheet, c).into_iter().filter(|(_, r)| rects_meet(mine, shrink(*r, 100_000))).map(|(name, _)| format!("pin name {name} of {}", part_designator(c)));
                 return body.into_iter().chain(names).map(|what| (what, item.id)).collect::<Vec<_>>();
             }
@@ -2251,9 +2355,32 @@ mod tests {
         assert!(text_overlaps(&sheet).is_empty());
     }
 
+    /// A chip with pins on every side, all wired: its name goes to the corner beside the top or
+    /// bottom pins, touching nothing, rather than among the nets on its right (#809).
+    #[test]
+    fn a_crowded_chips_name_stands_at_a_corner_of_its_body() {
+        let mil = |x: i64, y: i64| pt(x * 25_400, y * 25_400);
+        let pin = |n: usize, at, angle| Pin { number: n.to_string(), name: String::new(), at, length: 200 * 25_400, angle, electrical: PinType::Passive, hidden: false, hide_number: false, hide_name: false, part: 0, number_size: 0, name_size: 0, hidden_net: None };
+        let pins = vec![pin(1, mil(0, 500), 90.0), pin(2, mil(100, 500), 90.0), pin(3, mil(0, -500), 270.0), pin(4, mil(600, 0), 0.0), pin(5, mil(-600, 0), 180.0)];
+        let ends: Vec<Point> = pins.iter().map(Pin::hot).collect();
+        let symbol = Symbol { pins, shapes: vec![Shape::Rect { a: mil(-600, 500), b: mil(600, -500), width: 254_000, filled: false }], ..Default::default() };
+        let c = Component { designator: "U1".into(), part: 1, part_count: 1, placement: Default::default(), symbol, lib_ref: "HUB".into(), description: String::new(), params: vec![Param { name: "Comment".into(), value: "USB2514B".into() }], footprints: vec![], unique_id: String::new(), shown: None, attrs: Default::default() };
+        // Upright wires from the top and bottom pins, and long level ones either side.
+        let mut sheet = wires(&[(ends[0], ends[0] + mil(0, 400)), (ends[1], ends[1] + mil(0, 400)), (ends[2], ends[2] - mil(0, 400)), (ends[3], ends[3] + mil(2000, 0)), (ends[4], ends[4] - mil(2000, 0))]);
+        sheet.items.push(Item { id: Id(99), origin: None, style: Default::default(), kind: Kind::Component(c.clone()) }.into());
+        let Some(Kind::Component(on_sheet)) = sheet.items.last().map(|i| &i.kind) else { unreachable!() };
+        let (d, k) = component_labels_in(&sheet, on_sheet);
+        let (d, k, body) = (label_rect(&d), label_rect(&k.expect("a comment")), body_box(&c));
+        for r in [d, k] {
+            assert!(r.min.x >= body.min.x && r.max.x <= body.max.x, "over or under the body: {r:?}");
+            assert!((0..200 * 25_400).contains(&(r.min.y - body.max.y).max(body.min.y - r.max.y)), "close to it: {r:?}");
+        }
+        assert!(text_overlaps(&sheet).is_empty(), "{:?}", text_overlaps(&sheet));
+    }
+
     #[test]
     fn indexed_text_overlaps_match_the_single_query_scan() {
-        let label = |text: &str, x| Label { at: pt(x, 0), text: text.into(), angle: 0.0, size: NET_LABEL_H, justify: Default::default(), font: Default::default() };
+        let label = |text: &str, x| Label { at: pt(x, 0), text: text.into(), angle: 0.0, size: TEXT_H, justify: Default::default(), font: Default::default() };
         let a = label("A", -150_000);
         let row = a.rect().centre().y;
         let mut sheet = wires(&[(pt(-300_000_000, row), pt(300_000_000, row)), (pt(-500_000, row), pt(500_000, row))]);

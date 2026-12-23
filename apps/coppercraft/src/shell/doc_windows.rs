@@ -402,14 +402,14 @@ mod tests {
         rig.click(true, at, Modifiers::NONE);
         assert_eq!(rig.shell.active, rig.board, "the first click turns to that window");
         assert_eq!(rig.shell.session.selection, [Sel::Board { board: 0, id: board_r1 }], "and selects");
-        assert_eq!(rig.shell.marked_on(rig.sheet), [sheet_r1]);
+        assert_eq!(rig.shell.marked_on(rig.sheet), [Sel::Sheet { sheet: 0, id: sheet_r1 }]);
 
         let ((sheet_c1, at), (board_c1, _)) = (rig.sheet_part("C1"), rig.board_part("C1").unwrap());
         let before = rig.own[0].shapes;
         rig.click(false, at, Modifiers::NONE);
         assert_eq!((rig.shell.active, rig.shell.main_doc()), (rig.sheet, Some(rig.sheet)));
         assert!(rig.shell.session.selection.contains(&Sel::Sheet { sheet: 0, id: sheet_c1 }), "{:?}", rig.shell.session.selection);
-        assert_eq!(rig.shell.marked_on(rig.board), [board_c1]);
+        assert_eq!(rig.shell.marked_on(rig.board), [Sel::Board { board: 0, id: board_c1 }]);
         assert!(before > 20 && rig.own[0].shapes > 20, "the board stays drawn: {before}, {}", rig.own[0].shapes);
 
         // Ctrl+click on the track between J1 and C1, then on the ground wire under J1.

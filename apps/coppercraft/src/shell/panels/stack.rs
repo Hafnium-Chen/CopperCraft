@@ -228,8 +228,6 @@ impl Shell {
             draw::paint(&ui.painter_at(rect), rect.min, lay, stack, &colors(b), mm, &len_text(b.thickness(), mm), link.over, link.pick);
         });
         (self.pn.stack_hover, self.pn.stack_pick) = (link.over, link.pick);
-        for (c, p) in ops {
-            self.engine(c, p);
-        }
+        self.engine_each(ops);
     }
 }

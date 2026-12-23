@@ -100,8 +100,8 @@ impl Shell {
         doc.index.checked_sub(super::panels::PART_DOC).and_then(|i| self.session.editing.get(i)).map(|p| p.id.as_str())
     }
 
-    /// Update Schematics: save the open part if it has changes, then offer the components placed
-    /// from it that differ, with only those ticked.
+    /// Update Schematics: save the open part if it has changes, then list what changes on the
+    /// components placed from it in the change order.
     fn schlib_update(&mut self, id: &str) {
         self.update_document_changes();
         let index = self.docs.get(self.active).map_or(0, |d| d.index);
@@ -114,8 +114,8 @@ impl Shell {
         }
         if !self.session.uses_part(id) {
             self.messages.push(format!("No component on the schematic is placed from {id}; place it from the Components panel"));
-        } else if !self.usym_for_part(id) {
-            self.messages.push(format!("Every component placed from {id} already matches it"));
+        } else {
+            self.usym_for_part(id);
         }
     }
 
@@ -249,17 +249,17 @@ mod tests {
     }
 
     #[test]
-    fn update_schematics_saves_and_ticks_only_the_components_of_this_part() {
+    fn update_schematics_saves_and_lists_only_the_components_of_this_part() {
         let (mut shell, dir) = bench("update");
         for (part, des, x) in [("B", "R1", "1000mil"), ("C", "R2", "2000mil")] {
             shell.session.run("sch.place.part", json!({"sheet": 0, "part": part, "at": [x, "2000mil"], "designator": des})).unwrap();
         }
         shell.dispatch("schlib.tools.update_schematics");
-        assert!(shell.pn.usym.is_none() && shell.messages.items.last().unwrap().text.contains("already matches"));
+        assert!(!shell.eco.open && shell.messages.items.last().unwrap().text.contains("already match"));
         shell.session.run("part.set", json!({"part": "B", "description": "another"})).unwrap();
         shell.dispatch("schlib.tools.update_schematics");
         assert_eq!(shell.session.library.get("B").unwrap().description, "another");
-        assert!(shell.pn.usym.is_some());
+        assert!(shell.eco.open && shell.eco.list.rows.iter().all(|r| r.line.object == "R1"), "{:?}", shell.eco.list.rows);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

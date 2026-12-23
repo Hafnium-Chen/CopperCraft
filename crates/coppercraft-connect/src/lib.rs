@@ -342,7 +342,6 @@ pub fn netlist_of(design: &channels::Design) -> Netlist {
         let mut ends: Vec<(usize, Point)> = vec![]; // wire ends
         let mut label_nodes: HashMap<usize, coppercraft_model::Id> = HashMap::new();
         let mut points: Vec<(usize, Point)> = vec![]; // pin ends, labels, ports, power ports
-        let mut pin_nodes: HashSet<usize> = HashSet::new();
         let mut junctions = vec![];
         let mut bsegs: Vec<(usize, Point, Point)> = vec![];
         let mut bends: Vec<(usize, Point)> = vec![];
@@ -401,7 +400,6 @@ pub fn netlist_of(design: &channels::Design) -> Netlist {
                             names.push((n, Strength::Power, net.to_string(), si));
                         }
                         pins.push((n, PinRef { designator: c.designator.clone(), pin: pin.number.clone() }));
-                        pin_nodes.insert(n);
                         points.push((n, at));
                     }
                 }
@@ -503,13 +501,11 @@ pub fn netlist_of(design: &channels::Design) -> Netlist {
                 }
             }
         }
-        // Pins, labels and ports onto wires, and onto each other. A pin needs a wire end or corner
-        // (or a junction) where it sits; labels and ports name any wire they touch.
-        let junction_at: HashSet<Point> = junctions.iter().copied().collect();
+        // Pins, labels and ports onto any wire they touch, and onto each other. A wire crossing the
+        // end of a pin joins it, as in Altium.
         for &(n, p) in &points {
-            let pin = pin_nodes.contains(&n) && !junction_at.contains(&p);
             for (m, a, b) in wires.near(p) {
-                if if pin { a.distance(p).min(b.distance(p)) <= directives::WIRE_REACH } else { reaches(p, a, b) } {
+                if reaches(p, a, b) {
                     uf.join(n, m);
                 }
             }
@@ -1002,22 +998,20 @@ mod tests {
         assert_eq!(n.net_of("R1", "2"), Some("GND"), "{:#?}", n.nets);
     }
 
-    /// A wire drawn across a pin end joins it only where the wire ends, turns or has a junction.
+    /// A wire drawn across a pin end joins it and gets a dot; one stopping short of the pin does not.
     #[test]
-    fn a_wire_across_a_pin_does_not_join_it() {
+    fn a_wire_across_a_pin_joins_it() {
         let mut p = Project::new("t");
         let mut s = sch::Sheet::default();
         place(&mut s, "RES-0603", "R1", (1000.0, 1000.0), 0.0); // ends (800,1000) (1200,1000)
         place(&mut s, "RES-0603", "R2", (1000.0, 2000.0), 0.0); // ends (800,2000) (1200,2000)
         wire(&mut s, &[(700.0, 1000.0), (700.0, 2000.0), (800.0, 2000.0)]); // ends on R2.1 only
-        wire(&mut s, &[(600.0, 1000.0), (900.0, 1000.0)]); // runs across R1.1's end
+        wire(&mut s, &[(600.0, 1500.0), (700.0, 1500.0)]);
         p.sheets.push(s.clone().into());
-        let n = netlist(&p);
-        assert_eq!(n.net_of("R1", "1"), None, "{:#?}", n.nets);
-        assert!(!sch::junction_points(&p.sheets[0]).contains(&pt(mil(800.0), mil(1000.0))), "no dot on a pin the wire only passes");
-        s.items.push(sch::Item { id: Id(99), origin: None, style: Default::default(), kind: Kind::Junction { at: pt(mil(800.0), mil(1000.0)) } }.into());
-        wire(&mut s, &[(600.0, 1000.0), (600.0, 1500.0), (700.0, 1500.0)]);
+        assert_eq!(netlist(&p).net_of("R1", "1"), None);
+        wire(&mut s, &[(800.0, 900.0), (800.0, 1100.0), (600.0, 1100.0), (600.0, 1500.0)]); // crosses R1.1's end
         p.sheets[0] = s.into();
+        assert!(sch::junction_points(&p.sheets[0]).contains(&pt(mil(800.0), mil(1000.0))), "a dot where the wire crosses the pin");
         let n = netlist(&p);
         assert_eq!(n.net_of("R1", "1"), n.net_of("R2", "1"));
         assert!(n.net_of("R1", "1").is_some());

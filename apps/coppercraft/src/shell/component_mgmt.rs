@@ -90,19 +90,19 @@ impl Shell {
     }
 
     pub(super) fn import_altium(&mut self, files: &[PathBuf]) {
-        if let Some(v) = self.engine("library.import.altium", json!({"files": files})) {
+        self.engine_job("library.import.altium", json!({"files": files}), |shell, v| if let Some(v) = v {
             let n = |k: &str| v[k].as_u64().unwrap_or(0);
-            self.messages.push(format!("imported {} Altium parts as Unverified ({} skipped); find them in the Components panel", n("imported"), n("skipped_count")));
-        }
+            shell.messages.push(format!("imported {} Altium parts as Unverified ({} skipped); find them in the Components panel", n("imported"), n("skipped_count")));
+        });
     }
 
     pub(super) fn import_kicad(&mut self, symbols: &std::path::Path, folders: &[PathBuf]) {
         self.messages.push(format!("importing KiCad libraries from {} ...", symbols.display()));
         let t = std::time::Instant::now();
-        if let Some(v) = self.engine("library.import.kicad", json!({"symbols": symbols, "footprints": folders})) {
+        self.engine_job("library.import.kicad", json!({"symbols": symbols, "footprints": folders}), move |shell, v| if let Some(v) = v {
             let n = |k: &str| v[k].as_u64().unwrap_or(0);
-            self.messages.push(format!("imported {} KiCad parts from {} libraries as Unverified ({} skipped) in {:.1} s; find them in the Components panel", n("imported"), n("libraries"), n("skipped_count"), t.elapsed().as_secs_f32()));
-        }
+            shell.messages.push(format!("imported {} KiCad parts from {} libraries as Unverified ({} skipped) in {:.1} s; find them in the Components panel", n("imported"), n("libraries"), n("skipped_count"), t.elapsed().as_secs_f32()));
+        });
     }
 
     pub(super) fn component_table(&mut self, ctx: &egui::Context) {

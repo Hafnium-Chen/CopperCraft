@@ -47,6 +47,8 @@ mod schlib_tools;
 mod sch_snap;
 mod wire_grips;
 mod sheet_frame;
+mod sheet_panel;
+mod prop_rows;
 mod soon;
 #[cfg(test)]
 mod dead_buttons;
@@ -54,19 +56,24 @@ pub(crate) mod dialog;
 mod popout;
 mod net_pick;
 mod panel_fields;
+mod pause;
 mod boardtools;
 mod pair_tools;
 mod tiles;
+mod pointer;
 mod tune_tool;
 mod checks;
 mod smart_pdf;
 mod page_setup;
 mod eco;
+mod engine_run;
 mod findbox;
+mod focus;
 mod font_pick;
 mod areas;
 mod board_edit;
 mod board_props;
+mod part_item;
 mod boxsel;
 mod sch_filter;
 mod sel_filter;
@@ -80,8 +87,10 @@ mod aligndlg;
 mod netdlg;
 mod fp_choose;
 mod via_pick;
+mod size_pick;
 mod pour_mgr;
 mod pair_offer;
+mod pick_list;
 mod panelize;
 mod outputs;
 mod cross;
@@ -94,6 +103,8 @@ mod new_project;
 pub(crate) mod prefs;
 mod presets;
 mod tools;
+mod turn;
+mod two_points;
 mod summary;
 mod outjob_doc;
 mod drc_doc;
@@ -287,6 +298,8 @@ pub struct Shell {
     /// Schematic placing tools beyond the basic ones (ports, sheet symbols, buses, text).
     st: sch_tools::State,
     ssnap: sch_snap::State,
+    /// The press of a two-point tool's drag (shell/two_points.rs).
+    two: two_points::State,
     /// The net highlighted with Ctrl+click: (board, net), until Esc or a click on nothing.
     net_hl: Option<(usize, pcb::NetId)>,
     /// The net of the copper under the cursor ("No Net" for copper on none).
@@ -388,6 +401,7 @@ impl Shell {
             pn: Default::default(),
             st: Default::default(),
             ssnap: Default::default(),
+            two: Default::default(),
             net_hl: None,
             hover_net: None,
             rules_ed: Default::default(),
@@ -491,7 +505,7 @@ impl Shell {
         self.st.hierarchy_parents.clear();
         self.st.menu = None;
         self.st.selected_entry = None;
-        self.pn.pe.sel = None;
+        self.pn.pe.sel.clear();
         self.messages.clear(msgs::Dest::Messages);
         self.msg_view.sel = None;
         self.check_reports.clear();
@@ -564,64 +578,6 @@ impl Shell {
         self.active = active.unwrap_or(self.active.min(self.docs.len().saturating_sub(1)));
     }
 
-    /// Run an engine command and report the outcome in Messages.
-    fn engine(&mut self, id: &str, params: serde_json::Value) -> Option<serde_json::Value> {
-        let previous_generation = self.session.project_generation();
-        let previous_replacement = self.session.project_replacement();
-        let result = self.session.run(id, params);
-        self.refresh_project_references(previous_generation, previous_replacement);
-        if id.starts_with("part.") || id.starts_with("library.") {
-            self.pn_library_changed();
-        }
-        // These have no dialog or tab of their own that says why they were refused.
-        let transfer = id.starts_with("export.") || id.starts_with("library.import.") || ["rules.import", "rules.export", "reports.export_csv", "reports.export_xlsx", "reports.test_point_report"].contains(&id);
-        let save = ["project.save", "project.save_as", "project.save_copy"].contains(&id);
-        match result {
-            Ok(v) => {
-                if save {
-                    self.save_succeeded();
-                }
-                if transfer || id == "outjob.run" {
-                    self.transfer_succeeded();
-                }
-                let title = self.session.command(id).map(|c| c.title).unwrap_or(id);
-                let m = self.messages.note(msgs::Sev::Info, msgs::Kind::General, "", short(&v));
-                m.source = title.to_string();
-                self.rebuild_docs();
-                match id {
-                    "export.altium" | "export.kicad" | "export.gerbers" => self.transfer_warnings("Exported", title, &v),
-                    "library.import.kicad" | "library.import.altium" => self.transfer_warnings("Imported", title, &v),
-                    "project.save_as" | "project.save_copy" => {
-                        if let Some(w) = file_menu::left_behind_note(&v) {
-                            self.messages.note(msgs::Sev::Warning, msgs::Kind::General, "", w).source = title.to_string();
-                        }
-                    }
-                    "pcb.tools.update_from_pcb_libraries" | "pcb.tools.update_footprint_from_library" => {
-                        for w in v["warnings"].as_array().into_iter().flatten().filter_map(|w| w.as_str()) {
-                            self.messages.note(msgs::Sev::Warning, msgs::Kind::General, "", w.to_string()).source = title.to_string();
-                        }
-                    }
-                    _ => {}
-                }
-                Some(v)
-            }
-            Err(e) => {
-                let title = self.session.command(id).map(|c| c.title).unwrap_or(id);
-                let m = self.messages.note(msgs::Sev::Error, msgs::Kind::General, "", e.to_string());
-                m.source = title.to_string();
-                if save {
-                    self.transfer_failed(msgs::SAVE, &e.to_string());
-                } else if transfer {
-                    // Named as the menu item that was picked; a panel's button has only the command.
-                    let menu = !self.messages.source.is_empty() && !id.starts_with("reports.export");
-                    let name = if menu { self.messages.source.clone() } else { title.to_string() };
-                    self.transfer_failed(&name, &e.to_string());
-                }
-                None
-            }
-        }
-    }
-
     fn kind(&self) -> DocKind {
         self.docs.get(self.active).map(|d| d.kind).unwrap_or(DocKind::Schematic)
     }
@@ -645,11 +601,16 @@ impl Shell {
         if self.job_running() && command != "app.exit" {
             return;
         }
+        self.opts.pick_list = None;
         self.messages.source = self.label_of(command).unwrap_or_else(|| keys::humanize(command));
         self.messages.doc = self.docs.get(self.active).map(|d| d.name.clone()).unwrap_or_default();
         // Esc while a Net box's eyedropper waits stops the picker and nothing else.
         if command == "app.cancel" && net_pick::active() {
             return net_pick::cancel();
+        }
+        // Esc with the button down on a shape drops the shape and keeps the tool.
+        if command == "app.cancel" && self.two_drop() {
+            return;
         }
         if command.starts_with("view.panel.") {
             return self.dock_toggle(command);
@@ -665,7 +626,7 @@ impl Shell {
             self.messages.push(format!("{}: not available in Board Planning Mode (press 2 for 2D layout)", self.messages.source));
             return;
         }
-        if self.snap_command(command) || self.tool_key(command) || self.board_clip_command(command) || self.clip_command(command) {
+        if self.turn_held(command) || self.snap_command(command) || self.tool_key(command) || self.board_clip_command(command) || self.clip_command(command) {
             return;
         }
         if self.jump_command(command) || self.reports_command(command) || self.sch_tool_command(command) || self.fpm_command(command) || self.usym_command(command) || self.sx_command(command) || self.component_command(command) || self.schlib_command(command) || self.help_command(command) || self.tiles_command(command) || self.pn_command(command) {
@@ -687,7 +648,7 @@ impl Shell {
             "sch.tools.annotation.back_annotate_schematics" => return self.show_back_annotate(false),
             "sch.tools.annotation.import_component_designators" => return self.show_back_annotate(true),
             "sch.tools.annotate_schematic_quietly" => {
-                self.engine("sch.tools.annotate", json!({}));
+                self.engine_start("sch.tools.annotate", json!({}));
                 return;
             }
             "sch.design.update_pcb" | "pcb.design.import_changes" => {
@@ -754,7 +715,7 @@ impl Shell {
             "app.smart_pdf" => return self.smart_pdf(board),
             "app.export.gerber_files" | "pcb.fabrication.gerber_files" => {
                 if let Some(dir) = crate::shell::dialog::FileDialog::new().set_title("Folder for Gerber and drill files").pick_folder() {
-                    self.engine("export.gerbers", json!({"board": board, "dir": dir}));
+                    self.engine_start("export.gerbers", json!({"board": board, "dir": dir}));
                 }
                 return;
             }
@@ -774,7 +735,7 @@ impl Shell {
                     if let Some(source) = source {
                         params["source"] = json!(source);
                     }
-                    self.engine("export.altium", params);
+                    self.engine_start("export.altium", params);
                 }
                 return;
             }
@@ -849,10 +810,6 @@ impl Shell {
         }
     }
 
-    fn projects(&mut self, ui: &mut egui::Ui) {
-        self.pn_projects(ui);
-    }
-
     fn properties(&mut self, ui: &mut egui::Ui) {
         // Board Planning Mode shows its regions, not the copper options.
         if self.plan_props(ui) {
@@ -870,12 +827,21 @@ impl Shell {
             return;
         }
         if self.opts.paused {
-            ui.colored_label(ui.visuals().warn_fg_color, "Paused: Enter or a click on the canvas carries on");
+            ui.colored_label(ui.visuals().warn_fg_color, "Paused: Enter, Esc or the button on the drawing carries on");
+        } else {
+            // The fields below keep their ids without the line, so one being edited still sees its
+            // edit end, and keeps it, when a key carries on.
+            ui.skip_ahead_auto_ids(1);
         }
         let Some(doc) = self.docs.get(self.active) else {
             ui.weak("No document is open. Open a sheet or board from the Projects panel.");
             return;
         };
+        // The sheet's options only with no tool in hand: they would push the tool's fields out of sight.
+        if self.sheet_idle() {
+            self.sheet_panel(ui);
+            return;
+        }
         ui.label(if doc.kind == DocKind::Schematic { "Document Options" } else { "Board" });
         egui::Grid::new("props").num_columns(2).show(ui, |ui| {
             ui.label("Units");
@@ -901,13 +867,6 @@ impl Shell {
         ui.add_space(8.0);
         if !self.tool_active() && self.st.tool.is_none() && (self.pn_sheet_entry_props(ui) || self.pn_part_text_props(ui)) {
             return;
-        }
-        // The sheet's options only with no tool in hand: they would push the tool's fields out of sight.
-        if self.docs[self.active].kind == DocKind::Schematic && self.session.selection.is_empty() && !self.tool_active() && self.st.tool.is_none() {
-            self.sch_doc_props(ui);
-            ui.add_space(8.0);
-            self.sheet_props(ui);
-            ui.add_space(8.0);
         }
         if !self.sch_tool_props(ui) && !self.pn_object_props(ui) {
             self.pn_component_props(ui);
@@ -978,11 +937,19 @@ impl Shell {
     }
 
     fn canvas(&mut self, ui: &mut egui::Ui, over_panel: bool) {
-        if self.dr_canvas(ui) || self.st_canvas(ui) || self.gv_canvas(ui, over_panel) || self.pe_canvas(ui, over_panel) || self.oj_canvas(ui) || self.v3_canvas(ui, over_panel) {
-            return;
+        let whole = ui.available_rect_before_wrap();
+        if self.pe_canvas(ui, over_panel) {
+            self.pause_overlay(ui, whole);
+            return pointer::refuse_part(ui.ctx(), ui.clip_rect(), over_panel);
+        }
+        if self.dr_canvas(ui) || self.st_canvas(ui) || self.gv_canvas(ui, over_panel) || self.oj_canvas(ui) || self.v3_canvas(ui, over_panel) {
+            // Nothing here shows a pause, so none is left on.
+            self.opts.resume();
+            return pointer::refuse_part(ui.ctx(), ui.clip_rect(), over_panel);
         }
         let kind = self.kind();
         let (rect, resp) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
+        focus::take_keyboard(&resp);
         // Net colours and the boxes on unconnected net labels need the netlist (kept until the next edit).
         let net_colours = view::net_colours();
         let labels = |d: &Doc| self.session.project.sheets.get(d.index).is_some_and(|s| s.items.iter().any(|i| matches!(i.kind, coppercraft_model::sch::Kind::NetLabel(_))));
@@ -1001,7 +968,7 @@ impl Shell {
             tiles::fit(doc, project, rect, free, how);
         }
         // Ctrl+Shift+wheel while routing changes layer (and drops a via) instead of zooming.
-        let layer_wheel = !over_panel && resp.hovered() && matches!(self.tool, tools::Tool::Route { .. })
+        let layer_wheel = !over_panel && !self.opts.paused && resp.hovered() && matches!(self.tool, tools::Tool::Route { .. })
             && ui.input(|i| i.modifiers.shift && (i.modifiers.ctrl || i.modifiers.command) && i.events.iter().any(|e| matches!(e, egui::Event::MouseWheel { .. })));
         doc.navigate(&resp, !over_panel && !layer_wheel);
         self.cursor_mils = resp.hover_pos().map(|hover| doc.to_world(rect, hover));
@@ -1077,6 +1044,10 @@ impl Shell {
         if !self.net_pick_frame(&resp, &p, xf) && !self.view_frame(&resp, &p, xf) && !self.measure_frame(&resp, &p, xf) && !self.sch_tool_frame(&resp, &p, xf) {
             self.tool_frame(&resp, &p, xf);
         }
+        if !self.opts.paused {
+            self.canvas_pointer(&resp, over_panel, &xf);
+        }
+        self.pause_overlay(ui, rect);
         self.active_bar_overlay(ui, rect);
         self.chord_hint(ui.ctx(), rect.min + vec2(12.0, 44.0));
         self.key_toast(ui.ctx(), rect);
@@ -1412,7 +1383,6 @@ impl eframe::App for Shell {
         self.sx_windows(&ctx);
         self.replace_window(&ctx);
         self.fpm_window(&ctx);
-        self.usym_window(&ctx);
         self.view_windows(&ctx);
         self.windows_show(&ctx);
         self.finish_key_save(&ctx);

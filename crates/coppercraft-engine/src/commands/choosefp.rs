@@ -35,6 +35,15 @@ pub fn mismatch_text(pins_without_pad: &[String], pads_without_pin: &[String]) -
     (!out.is_empty()).then(|| out.join("; "))
 }
 
+/// Give the copy of `part` open in the editor the same trust, unless it has been edited since.
+pub(super) fn trust_open(s: &mut Session, part: &coppercraft_parts::Part) {
+    for p in s.editing.iter_mut().filter(|p| p.id == part.id && p.symbol == part.symbol && p.units == part.units && p.footprint == part.footprint) {
+        p.verified.clone_from(&part.verified);
+        p.datasheet.clone_from(&part.datasheet);
+        p.datasheet_rev.clone_from(&part.datasheet_rev);
+    }
+}
+
 /// The pin numbers of every component on the sheets, by designator, with all units of a part together.
 pub(super) fn pin_numbers(p: &coppercraft_model::Project) -> HashMap<String, BTreeSet<String>> {
     let mut out: HashMap<String, BTreeSet<String>> = HashMap::new();
@@ -61,6 +70,20 @@ pub(super) fn pins_off_board(s: &Session, board: usize, c: &sch::Component, part
         "choose a footprint with the same numbers (sch.tools.footprint_manager), or correct the pin numbers in the library part (part.open)".into()
     };
     Some(format!("{d} has pins with no pad on the board, so they are not connected there: {}; {fix}", off.join(", ")))
+}
+
+/// Say in the change order which new footprints do not fit their symbols.
+pub(super) fn swapped_pins(s: &Session, board: usize, swapped: &[String], pins: &HashMap<String, BTreeSet<String>>, gate: &mut super::eco::Gate) {
+    let Some(b) = s.project.boards.get(board).filter(|_| gate.listing()) else { return };
+    for d in swapped {
+        let (Some(c), Some(pins)) = (b.components.iter().find(|c| c.designator == *d), pins.get(d)) else { continue };
+        let fp = &c.footprint;
+        let (off, _) = pairing(pins.iter().map(String::as_str), fp);
+        if off.is_empty() { continue }
+        let pads = fp.items.iter().filter_map(|i| if let pcb::Kind::Pad(p) = &i.kind { Some(p.name.as_str()) } else { None }).filter(|n| !n.is_empty()).collect::<BTreeSet<_>>().len();
+        let why = if pads < pins.len() { format!("{} has {pads} pads but the symbol has {} pins", fp.name, pins.len()) } else { format!("{} has no pad for pin{} {}", fp.name, if off.len() == 1 { "" } else { "s" }, off.join(", ")) };
+        gate.problem(super::eco::Kind::ChangeFootprint, d, None, why);
+    }
 }
 
 /// The part whose footprint was chosen, or a stand-in for a footprint no part names; None when there is no choice or the part is missing.
@@ -256,11 +279,11 @@ mod tests {
     }
 
     /// The new symbol's VBUS pins, wired by hand: its pins are further out than the old ones, so
-    /// the old wires do not reach them.
+    /// the old VBUS wire does not touch them.
     fn update_and_wire(s: &mut Session) {
         s.run("library.update_symbols", json!({"designators": ["J1"], "apply": true, "allow_pin_changes": true})).unwrap();
         s.run("pcb.update_from_schematic", json!({})).unwrap();
-        assert_eq!((pad_net(s, "A4B9"), pad_net(s, "A5")), (None, None));
+        assert_eq!(pad_net(s, "A4B9"), None);
         for y in ["3300mil", "3200mil"] {
             s.run("sch.place.power_port", json!({"sheet": 0, "at": ["1400mil", y], "net": "VBUS"})).unwrap();
         }

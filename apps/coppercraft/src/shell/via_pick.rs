@@ -22,6 +22,23 @@ pub fn net_colour(name: &str) -> Color32 {
     egui::ecolor::Hsva::new((h % 360) as f32 / 360.0, 0.7, 0.95, 1.0).into()
 }
 
+/// This frame's keys for a small list at the cursor, taken from the canvas: Up, Down, Enter, Esc
+/// and the list's own `extra` letters.
+pub(super) fn list_keys(ctx: &egui::Context, extra: &[(egui::Key, &'static str)]) -> Vec<&'static str> {
+    let own = [(egui::Key::ArrowUp, "Up"), (egui::Key::ArrowDown, "Down"), (egui::Key::Enter, "Enter"), (egui::Key::Escape, "Esc")];
+    own.iter().chain(extra).filter(|(k, _)| ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, *k))).map(|(_, name)| *name).collect()
+}
+
+/// The frame of a small list beside `at` on the canvas.
+pub(super) fn list_popup(ctx: &egui::Context, id: &str, at: egui::Pos2, min_width: f32, rows: impl FnOnce(&mut egui::Ui)) {
+    egui::Area::new(egui::Id::unique(id)).fixed_pos(at + egui::vec2(14.0, 10.0)).constrain(true).order(egui::Order::Foreground).fade_in(false).show(ctx, |ui| {
+        egui::Frame::popup(ui.style()).show(ui, |ui| {
+            ui.set_min_width(min_width);
+            rows(ui);
+        });
+    });
+}
+
 impl Shell {
     /// A Place > Via click at `at`: one net or none under it places at once, more asks.
     pub(super) fn via_place(&mut self, board: usize, at: Point) {
@@ -39,7 +56,7 @@ impl Shell {
 
     fn via_put(&mut self, board: usize, at: Point, net: String) {
         let p = json!({"board": board, "at": [at.x, at.y], "diameter": self.opts.via_diameter, "hole": self.opts.via_hole, "net": net});
-        self.engine("pcb.place.via", p);
+        self.engine_start("pcb.place.via", p);
     }
 
     /// The rows the list shows: the nets, then No Net.
@@ -77,10 +94,8 @@ impl Shell {
         if self.align.via.is_none() {
             return false;
         }
-        for (k, name) in [(egui::Key::ArrowUp, "Up"), (egui::Key::ArrowDown, "Down"), (egui::Key::Enter, "Enter"), (egui::Key::Escape, "Esc")] {
-            if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, k)) {
-                self.via_pick_key(name);
-            }
+        for name in list_keys(ctx, &[]) {
+            self.via_pick_key(name);
         }
         true
     }
@@ -92,24 +107,21 @@ impl Shell {
         let d = super::tools::len(&self.opts.via_diameter).unwrap_or(600_000);
         p.circle_stroke(c, xf.len(d / 2).max(3.0), egui::Stroke::new(1.5, Color32::WHITE));
         let mut chosen = None;
-        egui::Area::new(egui::Id::unique("via_pick")).fixed_pos(c + egui::vec2(14.0, 10.0)).order(egui::Order::Foreground).fade_in(false).show(ctx, |ui| {
-            egui::Frame::popup(ui.style()).show(ui, |ui| {
-                ui.set_min_width(140.0);
-                ui.weak("Choose the via's net");
-                for (i, name) in rows.iter().enumerate() {
-                    ui.horizontal(|ui| {
-                        let (r, _) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
-                        if i + 1 < rows.len() {
-                            ui.painter().rect_filled(r, 2.0, net_colour(name));
-                        } else {
-                            ui.painter().rect_stroke(r, 2.0, egui::Stroke::new(1.0, Color32::GRAY), egui::StrokeKind::Inside);
-                        }
-                        if ui.selectable_label(i == sel, name).clicked() {
-                            chosen = Some(i);
-                        }
-                    });
-                }
-            });
+        list_popup(ctx, "via_pick", c, 140.0, |ui| {
+            ui.weak("Choose the via's net");
+            for (i, name) in rows.iter().enumerate() {
+                ui.horizontal(|ui| {
+                    let (r, _) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
+                    if i + 1 < rows.len() {
+                        ui.painter().rect_filled(r, 2.0, net_colour(name));
+                    } else {
+                        ui.painter().rect_stroke(r, 2.0, egui::Stroke::new(1.0, Color32::GRAY), egui::StrokeKind::Inside);
+                    }
+                    if ui.selectable_label(i == sel, name).clicked() {
+                        chosen = Some(i);
+                    }
+                });
+            }
         });
         if let Some(i) = chosen {
             self.via_pick_done(Some(i));

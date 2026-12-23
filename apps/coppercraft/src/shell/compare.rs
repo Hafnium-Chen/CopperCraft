@@ -282,7 +282,7 @@ impl Shell {
                         let pts: Vec<_> = points.iter().map(|q| xf.p(*q)).collect();
                         p.add(Shape::line(pts, Stroke::new(2.0, ghost)));
                     }
-                    sch::Kind::Component(comp) => view::symbol_ghost(p, xf, &comp.symbol, &comp.placement),
+                    sch::Kind::Component(comp) => view::symbol_ghost(p, xf, &comp.symbol, &comp.placement, false),
                     _ => {}
                 }
             }

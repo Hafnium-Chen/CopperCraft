@@ -94,12 +94,24 @@ pub struct Hooks {
     pub stamp: fn(Option<&std::path::Path>, bool) -> coppercraft_model::frame::Stamp,
 }
 
-/// A selected object: a schematic item or board item / component, by id.
+/// A selected object: a schematic item, a board item or component by id, or one thing inside a
+/// placed component (`id`), such as a pad or its designator, by its footprint `item` id.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(tag = "in", rename_all = "snake_case")]
 pub enum Sel {
     Sheet { sheet: usize, id: u64 },
     Board { board: usize, id: u64 },
+    Part { board: usize, id: u64, item: u64 },
+}
+
+impl Sel {
+    /// The board it is on, if it is on one.
+    pub fn board(&self) -> Option<usize> {
+        match *self {
+            Sel::Sheet { .. } => None,
+            Sel::Board { board, .. } | Sel::Part { board, .. } => Some(board),
+        }
+    }
 }
 
 mod document_changes;
@@ -112,8 +124,11 @@ pub use turn::{Step, Turn};
 pub const UNDO_LIMIT: usize = 64;
 
 /// The commands [`Session::preview`] runs: drags and placements that change only the project.
-pub const PREVIEWS: &[&str] = &["edit.move", "pcb.drag", "pcb.text.move", "sch.component.set_param", "sch.drag", "sch.label.move", "sch.wire.vertex", "sch.place.wire"];
+pub const PREVIEWS: &[&str] = &["edit.move", "pcb.drag", "pcb.text.move", "sch.component.set_param", "sch.drag", "sch.label.move", "sch.resize", "sch.wire.vertex", "sch.place.wire"];
 
+/// A copy is cheap (documents are shared until one changes): a slow command can run on a copy, off
+/// the window's thread, and the copy takes the session's place when it is done.
+#[derive(Clone)]
 pub struct Session {
     pub project: Project,
     document_baseline: Option<document_changes::Baseline>,

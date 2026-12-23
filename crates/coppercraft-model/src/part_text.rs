@@ -4,7 +4,7 @@
 
 use crate::geom::Point;
 use crate::params::ParamText;
-use crate::pcb::TextFont;
+use crate::pcb::{self, TextFont};
 use crate::sch::{Component, Justify, LabelPlace};
 use serde::{Deserialize, Serialize};
 
@@ -51,6 +51,39 @@ pub fn set(c: &mut Component, name: &str, t: &PartText) {
     c.params.retain(|p| !p.name.eq_ignore_ascii_case(name));
     if *t != PartText::default() {
         c.params.push(crate::Param { name: name.into(), value: serde_json::to_string(t).unwrap_or_default() });
+    }
+}
+
+/// Marks a board part whose designator (or comment) was placed by hand: automatic placement leaves
+/// it alone until it is reset.
+const BY_HAND: [&str; 2] = ["_DesignatorByHand", "_CommentByHand"];
+
+/// Which of a board part's own texts `t` is: `Some(false)` its designator, `Some(true)` its
+/// comment (the value), `None` any other text of the footprint.
+pub fn board_text(c: &pcb::Component, t: &pcb::Text) -> Option<bool> {
+    let is = |name| crate::param(&c.params, name).is_some_and(|v| !v.is_empty() && v == t.text);
+    if t.text == c.designator || t.text == ".Designator" {
+        Some(false)
+    } else {
+        (t.text == ".Comment" || is("Value") || is("Comment")).then_some(true)
+    }
+}
+
+/// [`board_text`] for the copy on the silkscreen, the one automatic placement moves and the
+/// placed-by-hand mark is about. `None` for a copy on a fab or other layer.
+pub fn silk_text(c: &pcb::Component, t: &pcb::Text) -> Option<bool> {
+    board_text(c, t).filter(|_| matches!(t.layer, pcb::Layer::TopOverlay | pcb::Layer::BottomOverlay))
+}
+
+pub fn by_hand(c: &pcb::Component, comment: bool) -> bool {
+    crate::param(&c.params, BY_HAND[usize::from(comment)]).is_some()
+}
+
+pub fn set_by_hand(c: &mut pcb::Component, comment: bool, on: bool) {
+    let name = BY_HAND[usize::from(comment)];
+    c.params.retain(|p| p.name != name);
+    if on {
+        c.params.push(crate::Param { name: name.into(), value: "true".into() });
     }
 }
 

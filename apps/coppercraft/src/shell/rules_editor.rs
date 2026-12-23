@@ -1,15 +1,24 @@
-//! Design > Rules (D,R): the PCB Rules and Constraints Editor. A tree of categories, rule kinds
-//! and rules on the left; the selected rule's name, scope queries (checked as you type) and
-//! constraints on the right; priorities below. The dialog edits a copy; Apply and OK send it to
-//! the board with `rules.replace` (one undo step), and Import / Export use `rules.import` /
-//! `rules.export`.
+//! Design > Rules (D,R): the PCB Rules and Constraints Editor, laid out as Altium's. A tree of
+//! folders, kinds and rules on the left (`tree`); on the right the selected rule's name, scopes
+//! and constraints, or a kind's rules in the order they win (`pane`, `scope`, `kinds`). The window
+//! edits a copy; Apply and OK send it to the board with `rules.replace` (one undo step), and
+//! Import / Export use `rules.import` / `rules.export`.
+
+mod kinds;
+mod pane;
+mod scope;
+#[cfg(test)]
+mod tests;
+mod tree;
 
 use super::Shell;
-use coppercraft_model::pcb::{Rule, RuleKind};
-use coppercraft_model::rules::{Category, Query, RuleSet, SiKind, format_length, parse_length};
-use egui::{Color32, RichText, Ui, vec2};
+use super::dialog::{self, Part, Popup, Size};
+use coppercraft_model::pcb::{Board, Rule, RuleKind};
+use coppercraft_model::rules::{RuleSet, parse_length};
+use egui::{Rect, RichText, Ui, UiBuilder, vec2};
 use serde_json::json;
-use std::collections::HashMap;
+use solidcraft_theme::Tokens;
+use std::collections::{BTreeSet, HashMap};
 
 #[derive(Default)]
 pub struct RulesEditor {
@@ -20,12 +29,22 @@ pub struct RulesEditor {
     /// The copy being edited.
     draft: Vec<Rule>,
     sel: Sel,
-    /// Text typed into the length fields of the selected rule, by key.
+    /// The row picked in a kind's list.
+    row: Option<usize>,
+    /// Text in the length boxes of the selected rule that is being typed or cannot be read, by key.
     bufs: HashMap<String, String>,
+    /// Which scopes of the selected rule are typed as a query.
+    custom: [bool; 2],
+    /// The search box over the tree.
+    find: String,
+    /// The folders and kinds that are open.
+    folds: BTreeSet<String>,
+    /// The net eyedropper was waiting for a click last frame, so an Esc is its own.
+    picking: bool,
     status: Option<(bool, String)>,
 }
 
-#[derive(Default, Clone, PartialEq)]
+#[derive(Default, Clone, PartialEq, Debug)]
 enum Sel {
     #[default]
     None,
@@ -38,89 +57,6 @@ enum Action {
     Cancel,
     Import,
     Export,
-}
-
-const CATEGORIES: &[(Category, &str)] = &[
-    (Category::Electrical, "Electrical"),
-    (Category::Routing, "Routing"),
-    (Category::Smt, "SMT"),
-    (Category::Mask, "Mask"),
-    (Category::Plane, "Plane"),
-    (Category::Testpoint, "Testpoint"),
-    (Category::Manufacturing, "Manufacturing"),
-    (Category::HighSpeed, "High Speed"),
-    (Category::Placement, "Placement"),
-    (Category::SignalIntegrity, "Signal Integrity"),
-    (Category::Other, "Other"),
-];
-
-/// One constraint field.
-enum F {
-    Len(&'static str, &'static str),
-    Choice(&'static str, &'static str, &'static [&'static str]),
-    Bool(&'static str, &'static str),
-}
-
-/// The constraint editor for the kinds that have one; the rest get the key/value grid.
-fn fields(k: &RuleKind) -> Option<Vec<F>> {
-    use F::*;
-    use RuleKind as K;
-    Some(match k {
-        K::Clearance => vec![Choice("NETSCOPE", "Applies to", &["DifferentNets", "SameNet", "AnyNet"]), Len("GAP", "Minimum clearance")],
-        K::ShortCircuit => vec![Bool("ALLOWED", "Allow short circuit")],
-        K::ModifiedPolygon => vec![Bool("ALLOWMODIFIED", "Allow modified polygons"), Bool("ALLOWSHELVED", "Allow shelved polygons")],
-        K::Width => vec![Len("MINLIMIT", "Min width"), Len("PREFEREDWIDTH", "Preferred width"), Len("MAXLIMIT", "Max width")],
-        K::RoutingVias => vec![
-            Len("MINWIDTH", "Via diameter min"),
-            Len("WIDTH", "Via diameter preferred"),
-            Len("MAXWIDTH", "Via diameter max"),
-            Len("MINHOLEWIDTH", "Via hole min"),
-            Len("HOLEWIDTH", "Via hole preferred"),
-            Len("MAXHOLEWIDTH", "Via hole max"),
-        ],
-        K::HoleSize => vec![Len("MINLIMIT", "Min hole size"), Len("MAXLIMIT", "Max hole size")],
-        K::MinimumAnnularRing => vec![Len("MINIMUMRING", "Minimum annular ring (x - y)")],
-        K::BoardOutlineClearance => vec![Len("GAP", "Clearance to the board outline")],
-        K::PolygonConnect => vec![
-            Choice("CONNECTSTYLE", "Connect style", &["Relief", "Direct", "NoConnect"]),
-            Choice("RELIEFENTRIES", "Conductors", &["2", "4"]),
-            Len("RELIEFCONDUCTORWIDTH", "Conductor width"),
-            Len("AIRGAPWIDTH", "Air gap width"),
-        ],
-        K::SolderMaskExpansion => vec![Len("EXPANSION", "Solder mask expansion")],
-        K::PasteMaskExpansion => vec![Len("EXPANSION", "Paste mask expansion")],
-        K::PlaneClearance => vec![Len("CLEARANCE", "Plane clearance")],
-        K::SilkToSolderMaskClearance => vec![Len("MINSILKSCREENTOMASKGAP", "Silkscreen to mask opening clearance")],
-        K::SilkToSilkClearance => vec![Len("SILKTOSILKCLEARANCE", "Silk to silk clearance")],
-        K::MinimumSolderMaskSliver => vec![Len("MINSOLDERMASKWIDTH", "Minimum solder mask sliver")],
-        K::HoleToHoleClearance => vec![Len("GAP", "Hole to hole clearance")],
-        K::NetAntennae => vec![Len("NETANTENNAETOLERANCE", "Net antennae tolerance")],
-        K::ComponentClearance => vec![Len("GAP", "Minimum horizontal clearance")],
-        K::MatchedLengths => vec![Len("TOLERANCE", "Tolerance"), Bool("CHECKNETSINDIFFPAIR", "Within each differential pair (intra-pair skew)")],
-        K::Height => vec![Len("MINHEIGHT", "Min height"), Len("PREFHEIGHT", "Preferred height"), Len("MAXHEIGHT", "Max height")],
-        _ => return None,
-    })
-}
-
-/// Whether anything reads rules of `kind`: DRC, or the router, pours and Gerbers. The rest are
-/// kept and written back to Altium but show a Soon pill.
-fn built(k: &RuleKind) -> bool {
-    use RuleKind as K;
-    coppercraft_drc::checks(k) || matches!(k, K::SolderMaskExpansion | K::PasteMaskExpansion | K::PolygonConnect | K::DiffPairsRouting | K::MatchedLengths)
-}
-
-fn kinds_of(cat: Category, draft: &[Rule]) -> Vec<RuleKind> {
-    let mut v: Vec<RuleKind> = match cat {
-        Category::SignalIntegrity => SiKind::ALL.iter().map(|s| RuleKind::SignalIntegrity(*s)).collect(),
-        _ => RuleKind::ALL.iter().filter(|k| k.category() == cat).cloned().collect(),
-    };
-    for r in draft {
-        let k = r.kind();
-        if k.category() == cat && !v.contains(&k) {
-            v.push(k);
-        }
-    }
-    v
 }
 
 /// A length in the dialog's units, trimmed.
@@ -167,42 +103,26 @@ fn free_name(rules: &[Rule], base: &str) -> String {
     (1..).map(|i| format!("{base}_{i}")).find(|n| !taken(n)).unwrap_or_default()
 }
 
-/// A scope query field, checked as you type: the error and where it is, or what it matches.
-fn query_field(ui: &mut Ui, id: &str, text: &mut String) -> bool {
-    let mut changed = ui.add(egui::TextEdit::multiline(text).id_salt(id).desired_rows(2).desired_width(f32::INFINITY).code_editor().hint_text("All, InNet('GND'), InNetClass('Power'), OnLayer('Top Layer') ...")).changed();
-    ui.horizontal(|ui| {
-        if let Some(n) = super::net_pick::button(ui, ("rule_scope", id)) {
-            super::net_pick::add_in_net(text, &n);
-            changed = true;
-        }
-        ui.weak("Pick a net from the board to add InNet(...)");
-    });
-    match Query::parse(text) {
-        Ok(q) if q.warnings.is_empty() => {
-            ui.label(RichText::new(if q.is_all() { "Matches every object" } else { "Query OK" }).small().color(Color32::from_rgb(0x6c, 0xc0, 0x6c)));
-        }
-        Ok(q) => {
-            ui.label(RichText::new(format!("Query OK; not checked yet: {}", q.warnings.join("; "))).small().color(Color32::from_rgb(0xd8, 0xb0, 0x50)));
-        }
-        Err(e) => {
-            let pos = e.pos.min(text.len());
-            let caret = format!("{}^", " ".repeat(text[..pos].chars().count()));
-            ui.label(RichText::new(format!("Error at character {}: {}", e.pos + 1, e.message)).small().color(Color32::from_rgb(0xf0, 0x60, 0x60)));
-            ui.label(RichText::new(format!("{text}\n{caret}")).monospace().small().color(Color32::from_rgb(0xf0, 0x60, 0x60)));
-        }
-    }
-    changed
-}
-
 impl RulesEditor {
     fn dirty(&self) -> bool {
         self.draft != self.base
     }
 
+    /// Show `s`, with the tree open down to it.
     fn select(&mut self, s: Sel) {
-        if self.sel != s {
-            self.sel = s;
-            self.bufs.clear();
+        if self.sel == s {
+            return;
+        }
+        self.sel = s;
+        self.row = None;
+        self.custom = [false; 2];
+        self.bufs.clear();
+        self.status = None;
+        if let Some(k) = self.sel_kind() {
+            self.folds.insert(kinds::folder(k.category()).into());
+            if matches!(self.sel, Sel::Rule(_)) {
+                self.folds.insert(tree::fold_of(&k));
+            }
         }
     }
 
@@ -221,15 +141,12 @@ impl RulesEditor {
         v
     }
 
-    /// Move rule `i` up (`-1`) or down (`1`) among its kind, numbering them 1, 2, ...
-    fn shift(&mut self, i: usize, by: isize) {
+    /// Put rule `i` at place `at` (0 wins) among its kind, numbering them 1, 2, ...
+    fn move_to(&mut self, i: usize, at: usize) {
         let mut order = self.ranked(&self.draft[i].kind());
-        let Some(at) = order.iter().position(|&j| j == i) else { return };
-        let to = at as isize + by;
-        if to < 0 || to as usize >= order.len() {
-            return;
-        }
-        order.swap(at, to as usize);
+        let Some(from) = order.iter().position(|&j| j == i).filter(|from| *from != at) else { return };
+        order.remove(from);
+        order.insert(at.min(order.len()), i);
         for (p, j) in order.into_iter().enumerate() {
             self.draft[j].set_priority(p as i64 + 1);
         }
@@ -237,7 +154,7 @@ impl RulesEditor {
 
     fn new_rule(&mut self) {
         let Some(kind) = self.sel_kind() else {
-            self.status = Some((false, "Pick a rule kind in the tree first".into()));
+            self.status = Some((false, "Pick a kind of rule in the tree first".into()));
             return;
         };
         // Start from the lowest-priority rule of the kind, or the starter rule, as Altium copies defaults.
@@ -255,293 +172,83 @@ impl RulesEditor {
         self.select(Sel::Rule(self.draft.len() - 1));
     }
 
+    /// Delete rule `i` and show what is left of its kind.
+    fn remove(&mut self, i: usize) {
+        let kind = self.draft.remove(i).kind();
+        self.row = None;
+        self.select(Sel::Kind(kind));
+    }
+
     fn delete(&mut self) {
         if let Sel::Rule(i) = self.sel
             && i < self.draft.len()
         {
-            let kind = self.draft[i].kind();
-            self.draft.remove(i);
+            self.remove(i);
+        }
+    }
+
+    /// The tree, a line down the window, and the selected rule or kind.
+    fn body(&mut self, ui: &mut Ui, mm: bool, board: &Board) -> Option<Action> {
+        let body = ui.available_rect_before_wrap();
+        let left = 304.0_f32.min(body.width() * 0.4);
+        let x = body.left() + left + 9.0;
+        let line = ui.ctx().layer_painter(ui.layer_id()).with_clip_rect(body.expand(16.0));
+        line.vline(x, body.y_range().expand(16.0), egui::Stroke::new(1.0, Tokens::get().dialog_rule));
+        let act = self.tree(&mut ui.new_child(UiBuilder::new().max_rect(body.with_max_x(body.left() + left))), mm);
+        let mut pane = body.with_min_x(x + 24.0);
+        // What went wrong goes under the pane, so nothing in it moves.
+        if let Some((false, why)) = &self.status {
+            let text = ui.painter().layout(why.clone(), egui::FontId::proportional(14.0), Tokens::get().error, pane.width());
+            pane.max.y -= text.size().y + 8.0;
+            let r = ui.put(Rect::from_min_max(egui::pos2(pane.left(), pane.bottom() + 8.0), body.max), egui::Label::new(text));
+            r.on_hover_text(why);
+        }
+        let right = &mut ui.new_child(UiBuilder::new().max_rect(pane));
+        egui::ScrollArea::vertical().id_salt(("rules_ed_right", format!("{:?}", self.sel))).auto_shrink(false).show(right, |ui| {
+            ui.set_width(ui.available_width() - 8.0);
+            self.right_pane(ui, mm, board);
+        });
+        ui.advance_cursor_after_rect(body);
+        act
+    }
+
+    /// OK, Cancel and Apply, in Altium's order (the footer is laid out from its right end).
+    fn buttons(&self, ui: &mut Ui) -> Option<Action> {
+        let mut act = None;
+        if ui.add_enabled_ui(self.dirty(), |ui| dialog::button(ui, "Apply")).inner.clicked() {
+            act = Some(Action::Apply { close: false });
+        }
+        if dialog::button(ui, "Cancel").clicked() {
+            act = Some(Action::Cancel);
+        }
+        if dialog::main_button(ui, "OK", true).clicked() {
+            act = Some(Action::Apply { close: true });
+        }
+        act
+    }
+
+    /// The left of the footer.
+    fn tools(&mut self, ui: &mut Ui) -> Option<Action> {
+        let mut act = None;
+        ui.visuals_mut().override_text_color = None;
+        ui.add_enabled_ui(false, |ui| dialog::button(ui, "Rule Wizard")).inner.on_disabled_hover_text("Coming soon: answer a few questions to make a rule");
+        let (r, _) = ui.allocate_exact_size(vec2(36.0, 16.0), egui::Sense::hover());
+        super::soon::pill(ui, r.right(), r.center().y);
+        let kind = self.sel_kind();
+        if ui.add_enabled_ui(kind.is_some(), |ui| dialog::button(ui, "Priorities")).inner.on_hover_text("List the rules of this kind in the order they win").clicked()
+            && let Some(kind) = kind
+        {
             self.select(Sel::Kind(kind));
         }
-    }
-
-    fn tree(&mut self, ui: &mut Ui) {
-        egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-            ui.label(RichText::new("Design Rules").strong());
-            for (cat, label) in CATEGORIES {
-                let kinds = kinds_of(*cat, &self.draft);
-                if kinds.is_empty() {
-                    continue;
-                }
-                let n = self.draft.iter().filter(|r| r.kind().category() == *cat).count();
-                let open = matches!(cat, Category::Electrical | Category::Routing | Category::Manufacturing);
-                egui::CollapsingHeader::new(format!("{label} ({n})")).id_salt(("rcat", *label)).default_open(open).show(ui, |ui| {
-                    for k in kinds {
-                        let rules = self.ranked(&k);
-                        let id = ui.make_persistent_id(("rkind", k.name().to_string()));
-                        let st = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, !rules.is_empty() && open);
-                        st.show_header(ui, |ui| {
-                            let text = if rules.is_empty() { RichText::new(k.name()).weak() } else { RichText::new(format!("{} ({})", k.name(), rules.len())) };
-                            if ui.selectable_label(self.sel == Sel::Kind(k.clone()), text).clicked() {
-                                self.select(Sel::Kind(k.clone()));
-                            }
-                            if !built(&k) {
-                                let (r, resp) = ui.allocate_exact_size(vec2(40.0, 16.0), egui::Sense::hover());
-                                super::soon::pill(ui, r.right(), r.center().y);
-                                resp.on_hover_text("Coming soon: kept and exported, but not checked or used yet");
-                            }
-                        })
-                        .body(|ui| {
-                            for i in rules {
-                                let r = &self.draft[i];
-                                let mut t = RichText::new(format!("{}  {}", r.priority(), r.name()));
-                                if !r.enabled() {
-                                    t = t.weak().strikethrough();
-                                }
-                                if ui.selectable_label(self.sel == Sel::Rule(i), t).clicked() {
-                                    self.select(Sel::Rule(i));
-                                }
-                            }
-                        });
-                    }
-                });
-            }
-        });
-    }
-
-    fn len_field(&mut self, ui: &mut Ui, i: usize, key: &str, label: &str, mm: bool) {
-        let shown = self.draft[i].length(key).map(|l| show_len(l.0, mm)).unwrap_or_default();
-        let mut buf = self.bufs.remove(key).unwrap_or(shown);
-        let ok = buf.trim().is_empty() || read_len(&buf, mm).is_some();
-        ui.label(label);
-        let resp = ui
-            .horizontal(|ui| {
-                let mut te = egui::TextEdit::singleline(&mut buf).id_salt(("rlen", key.to_string())).desired_width(90.0);
-                if !ok {
-                    te = te.text_color(Color32::from_rgb(0xf0, 0x60, 0x60));
-                }
-                let resp = ui.add(te);
-                ui.weak(if mm { "mm" } else { "mil" });
-                resp
-            })
-            .inner;
-        if resp.changed()
-            && let Some(nm) = read_len(&buf, mm)
-        {
-            set_value(&mut self.draft[i], key, format_length(nm));
+        if dialog::button(ui, "Import").on_hover_text("Apply the changes, then read rules from a .RUL or .ccrules file").clicked() {
+            act = Some(Action::Import);
         }
-        // Keep what is being typed; show the stored value again once the field is left.
-        if !resp.lost_focus() && resp.has_focus() {
-            self.bufs.insert(key.to_string(), buf);
+        if dialog::button(ui, "Export").on_hover_text("Apply the changes, then write the rules to a .RUL or .ccrules file").clicked() {
+            act = Some(Action::Export);
         }
-        ui.end_row();
-    }
-
-    fn constraints(&mut self, ui: &mut Ui, i: usize, mm: bool) {
-        let kind = self.draft[i].kind();
-        ui.label(RichText::new("Constraints").strong());
-        match fields(&kind) {
-            Some(fs) => {
-                egui::Grid::new("rule_constraints").num_columns(2).spacing(vec2(16.0, 6.0)).show(ui, |ui| {
-                    for f in fs {
-                        match f {
-                            F::Len(key, label) => self.len_field(ui, i, key, label, mm),
-                            F::Choice(key, label, opts) => {
-                                ui.label(label);
-                                let now = self.draft[i].get(key).unwrap_or("").to_string();
-                                egui::ComboBox::from_id_salt(("rchoice", key)).selected_text(&now).show_ui(ui, |ui| {
-                                    for o in opts {
-                                        if ui.selectable_label(now == *o, *o).clicked() {
-                                            set_value(&mut self.draft[i], key, o.to_string());
-                                        }
-                                    }
-                                });
-                                ui.end_row();
-                            }
-                            F::Bool(key, label) => {
-                                let mut b = self.draft[i].get(key).and_then(coppercraft_model::rules::rule::parse_bool).unwrap_or(false);
-                                ui.label(label);
-                                if ui.checkbox(&mut b, "").changed() {
-                                    set_value(&mut self.draft[i], key, coppercraft_model::rules::rule::fmt_bool(b).into());
-                                }
-                                ui.end_row();
-                            }
-                        }
-                    }
-                });
-            }
-            None => {
-                ui.weak("Values in Altium's keys (lengths take units, such as 10mil or 0.25mm):");
-                let common = coppercraft_model::rules::rule::COMMON_KEYS;
-                let keys: Vec<(String, String)> = self.draft[i].props().iter().filter(|(k, _)| !common.contains(&k.as_str())).cloned().collect();
-                if keys.is_empty() {
-                    ui.weak("This kind has no values.");
-                }
-                egui::ScrollArea::vertical().id_salt("rule_kv").max_height(220.0).show(ui, |ui| {
-                    egui::Grid::new("rule_kv_grid").num_columns(2).striped(true).spacing(vec2(16.0, 3.0)).show(ui, |ui| {
-                        for (k, v) in keys {
-                            ui.monospace(&k);
-                            let mut t = v.clone();
-                            if ui.add(egui::TextEdit::singleline(&mut t).id_salt(("rkv", k.clone())).desired_width(200.0)).changed() {
-                                self.draft[i].set(&k, t);
-                            }
-                            ui.end_row();
-                        }
-                    });
-                });
-            }
+        if let Some((true, said)) = self.status.as_ref().filter(|_| !self.dirty()) {
+            ui.add(egui::Label::new(RichText::new(said).size(13.0).color(Tokens::get().form_success)).truncate());
         }
-    }
-
-    fn priorities(&mut self, ui: &mut Ui, kind: &RuleKind) {
-        ui.horizontal(|ui| {
-            ui.label(RichText::new(format!("Priorities: {kind}")).strong());
-            ui.weak("1 wins when several rules match");
-        });
-        let order = self.ranked(kind);
-        if order.is_empty() {
-            ui.weak("No rules of this kind: New Rule adds one.");
-            return;
-        }
-        let mut shift = None;
-        egui::Grid::new("rule_priorities").num_columns(5).striped(true).spacing(vec2(12.0, 2.0)).show(ui, |ui| {
-            for h in ["Priority", "Enabled", "Name", "Scope", ""] {
-                ui.weak(h);
-            }
-            ui.end_row();
-            for (n, &i) in order.iter().enumerate() {
-                let r = &self.draft[i];
-                ui.label(r.priority().to_string());
-                let mut on = r.enabled();
-                let flip = ui.checkbox(&mut on, "").changed();
-                let picked = ui.selectable_label(self.sel == Sel::Rule(i), r.name()).clicked();
-                let scope = if kind.is_binary() { format!("{}  /  {}", r.scope1(), r.scope2()) } else { r.scope1().to_string() };
-                ui.label(RichText::new(scope).monospace().small());
-                ui.horizontal(|ui| {
-                    if ui.add_enabled(n > 0, egui::Button::new("Up").small()).clicked() {
-                        shift = Some((i, -1));
-                    }
-                    if ui.add_enabled(n + 1 < order.len(), egui::Button::new("Down").small()).clicked() {
-                        shift = Some((i, 1));
-                    }
-                });
-                ui.end_row();
-                if flip {
-                    self.draft[i].set_enabled(on);
-                }
-                if picked {
-                    self.select(Sel::Rule(i));
-                }
-            }
-        });
-        if let Some((i, by)) = shift {
-            self.shift(i, by);
-        }
-    }
-
-    fn rule_pane(&mut self, ui: &mut Ui, i: usize, mm: bool) {
-        let kind = self.draft[i].kind();
-        egui::Grid::new("rule_head").num_columns(2).spacing(vec2(12.0, 4.0)).show(ui, |ui| {
-            ui.label("Name");
-            let mut name = self.draft[i].name().to_string();
-            if ui.add(egui::TextEdit::singleline(&mut name).id_salt("rname").desired_width(260.0)).changed() {
-                self.draft[i].set_name(&name);
-            }
-            ui.end_row();
-            ui.label("Comment");
-            let mut c = self.draft[i].comment().to_string();
-            if ui.add(egui::TextEdit::singleline(&mut c).id_salt("rcomment").desired_width(f32::INFINITY)).changed() {
-                self.draft[i].set_comment(&c);
-            }
-            ui.end_row();
-            ui.label("Kind");
-            ui.horizontal(|ui| {
-                ui.label(kind.name());
-                ui.weak(format!("Unique ID {}", self.draft[i].unique_id()));
-                let mut on = self.draft[i].enabled();
-                if ui.checkbox(&mut on, "Enabled").changed() {
-                    self.draft[i].set_enabled(on);
-                }
-            });
-            ui.end_row();
-        });
-        if self.draft.iter().filter(|r| r.name().eq_ignore_ascii_case(self.draft[i].name())).count() > 1 || self.draft[i].name().trim().is_empty() {
-            ui.colored_label(Color32::from_rgb(0xf0, 0x60, 0x60), "Each rule needs its own name");
-        }
-        ui.separator();
-        ui.label(RichText::new("Where The First Object Matches").strong());
-        let mut q1 = self.draft[i].scope1().to_string();
-        if query_field(ui, "rq1", &mut q1) {
-            self.draft[i].set_scope1(&q1);
-        }
-        if kind.is_binary() {
-            ui.add_space(4.0);
-            ui.label(RichText::new("Where The Second Object Matches").strong());
-            let mut q2 = self.draft[i].scope2().to_string();
-            if query_field(ui, "rq2", &mut q2) {
-                self.draft[i].set_scope2(&q2);
-            }
-        }
-        ui.separator();
-        self.constraints(ui, i, mm);
-    }
-
-    fn body(&mut self, ui: &mut Ui, mm: bool) -> Option<Action> {
-        let mut act = None;
-        ui.set_min_size(vec2(900.0, 580.0));
-        egui::Panel::bottom("rules_ed_buttons").show(ui, |ui| {
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                if ui.button("New Rule...").clicked() {
-                    self.new_rule();
-                }
-                if ui.add_enabled(matches!(self.sel, Sel::Rule(_)), egui::Button::new("Delete Rule")).clicked() {
-                    self.delete();
-                }
-                ui.separator();
-                if ui.button("Import Rules...").clicked() {
-                    act = Some(Action::Import);
-                }
-                if ui.button("Export Rules...").clicked() {
-                    act = Some(Action::Export);
-                }
-                if let Some((ok, s)) = &self.status {
-                    ui.colored_label(if *ok { Color32::from_rgb(0x6c, 0xc0, 0x6c) } else { Color32::from_rgb(0xf0, 0x60, 0x60) }, s);
-                }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.add_enabled(self.dirty(), egui::Button::new("Apply")).clicked() {
-                        act = Some(Action::Apply { close: false });
-                    }
-                    if ui.button("Cancel").clicked() {
-                        act = Some(Action::Cancel);
-                    }
-                    if ui.button("OK").clicked() {
-                        act = Some(Action::Apply { close: true });
-                    }
-                });
-            });
-            ui.add_space(2.0);
-        });
-        egui::Panel::left("rules_ed_tree").resizable(true).default_size(250.0).show(ui, |ui| self.tree(ui));
-        egui::ScrollArea::vertical().id_salt("rules_ed_right").auto_shrink(false).show(ui, |ui| {
-            ui.add_space(4.0);
-            match self.sel.clone() {
-                Sel::Rule(i) if i < self.draft.len() => {
-                    self.rule_pane(ui, i, mm);
-                    ui.separator();
-                    self.priorities(ui, &self.draft[i].kind());
-                }
-                Sel::Kind(k) => {
-                    ui.heading(k.name());
-                    ui.weak(format!("{} rules. Pick one in the tree to edit it, or New Rule to add one.", self.ranked(&k).len()));
-                    ui.separator();
-                    self.priorities(ui, &k);
-                }
-                _ => {
-                    ui.weak("Pick a rule kind or a rule in the tree.");
-                }
-            }
-        });
         act
     }
 }
@@ -552,15 +259,21 @@ impl Shell {
         let Some(b) = self.session.project.boards.get(board) else { return };
         let rules = b.rules.clone();
         let first = rules.iter().position(|r| r.kind() == RuleKind::Clearance).map(Sel::Rule).unwrap_or(Sel::Kind(RuleKind::Clearance));
-        self.rules_ed = RulesEditor { open: true, board, base: rules.clone(), draft: rules, sel: first, bufs: HashMap::new(), status: None };
+        let folds = ["Electrical", "Routing"].map(String::from).into();
+        self.rules_ed = RulesEditor { open: true, board, base: rules.clone(), draft: rules, folds, ..Default::default() };
+        self.rules_ed.select(first);
     }
 
     /// Send the dialog's copy to the board (one undo step). False if it was refused.
     fn rules_apply(&mut self) -> bool {
-        if !self.rules_ed.dirty() {
+        let ed = &mut self.rules_ed;
+        if let Some(text) = ed.bufs.values().find(|t| !t.trim().is_empty() && read_len(t, self.units_mm).is_none()) {
+            ed.status = Some((false, format!("`{text}` is not a length: type a number, or one with a unit such as 10mil or 0.25mm")));
+            return false;
+        }
+        if !ed.dirty() {
             return true;
         }
-        let ed = &self.rules_ed;
         let rules: Vec<serde_json::Value> = ed.draft.iter().map(|r| serde_json::to_value(r).unwrap_or_default()).collect();
         match self.session.run("rules.replace", json!({"board": ed.board, "rules": rules})) {
             Ok(_) => {
@@ -582,17 +295,39 @@ impl Shell {
             return;
         }
         let mm = self.units_mm;
-        let mut open = true;
         let title = format!("PCB Rules and Constraints Editor [{}]", if mm { "mm" } else { "mil" });
-        let mut act = None;
-        super::dialog::window(ctx, title, super::dialog::Size::Large)
-            .id(egui::Id::unique("pcb_rules_editor"))
-            .open(&mut open)
-            .show(ctx, |ui| act = act.take().or(self.rules_ed.body(ui, mm)));
-        if !open {
-            self.rules_ed.open = false;
+        let ed = &mut self.rules_ed;
+        let board = ed.board;
+        let Some(b) = self.session.project.boards.get(board) else {
+            ed.open = false;
+            return;
+        };
+        let (mut act, mut esc, mut typing) = (None, false, false);
+        let shown = Popup { id: "pcb_rules_editor", title: &title, subtitle: "", size: Size::Wide(800) }.show(ctx, |ui, part| {
+            let done = match part {
+                Part::Body => {
+                    (esc, typing) = (ui.input(|i| i.key_pressed(egui::Key::Escape)), ui.ctx().text_edit_focused());
+                    ed.body(ui, mm, b)
+                }
+                Part::Buttons => ed.buttons(ui),
+                Part::Status => ed.tools(ui),
+            };
+            act = act.take().or(done);
+        });
+        // The board stays usable behind the window, so a key pressed over the board is the board's.
+        let here = !shown.rect.is_positive() || ctx.pointer_hover_pos().is_some_and(|p| shown.rect.contains(p));
+        let picking = std::mem::replace(&mut ed.picking, super::net_pick::active());
+        if shown.close && !esc {
+            act = Some(Action::Cancel);
+        } else if shown.close && here && !typing && !picking {
+            if ed.dirty() {
+                ed.status = Some((false, "There are changes that are not applied. OK keeps them, Cancel drops them.".into()));
+            } else {
+                act = Some(Action::Cancel);
+            }
+        } else if shown.enter && here && !typing {
+            act = Some(Action::Apply { close: true });
         }
-        let board = self.rules_ed.board;
         match act {
             Some(Action::Apply { close }) => {
                 if self.rules_apply() && close {

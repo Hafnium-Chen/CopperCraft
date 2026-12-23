@@ -54,6 +54,12 @@ pub(crate) struct SheetFields {
     /// The document font's height.
     pub font_size: Option<Len>,
     pub title: Option<String>,
+    /// A line or two under the title.
+    pub subtitle: Option<String>,
+    /// The numbered drawing notes; a new list replaces the old one.
+    pub notes: Option<Vec<String>>,
+    /// The revision history, oldest first; a new list replaces the old one.
+    pub revisions: Option<Vec<super::frames::Revision>>,
     pub rev: Option<String>,
     pub drawn_by: Option<String>,
     pub checked_by: Option<String>,
@@ -125,13 +131,14 @@ pub(crate) fn apply_sheet_fields(templates: &[coppercraft_model::frame::Template
             set_param(&mut sheet.params, name, v);
         }
     }
+    super::frames::set_lists(&mut sheet.params, f.subtitle, f.notes, f.revisions);
     for p in f.params {
         set_param(&mut sheet.params, &p.name, p.value);
     }
     Ok(())
 }
 
-cmd!(SCH_SHEET_SET, "sch.sheet.set", "Sheet Options", "Set a sheet's name, paper (`size`: A4 A3 A2 A1 A0 or ANSI A B C D E, also Letter and Tabloid; or `width` and `height`), `orientation` (landscape or portrait), `x_zones`, `y_zones` and `margin` (the zone count across, down and the zone strip width; 0 keeps the template's), `border_color` and `sheet_color` (the border's and the paper's colour, #RRGGBB or null for the usual one), `show_border` and `show_zones` (false leaves out the border lines or the zone numbers and letters), `params` ([{name, value}] sets any other sheet parameter) and `remove_params` ([names] takes parameters away), the document font (`font`: stroke or a bundled family, `font_size`), `template` (the border and title block, see sch.sheet.template.list) and title block parameters (`title`, `number`, `rev`, `drawn_by`, `checked_by`, `date`, `company`, or any `params`). A sheet parameter wins over the project parameter of the same name; leave Revision and Date unset to get them from version control and the last save.", edits: true,
+cmd!(SCH_SHEET_SET, "sch.sheet.set", "Sheet Options", "Set a sheet's name, paper (`size`: A4 A3 A2 A1 A0 or ANSI A B C D E, also Letter and Tabloid; or `width` and `height`), `orientation` (landscape or portrait), `x_zones`, `y_zones` and `margin` (the zone count across, down and the zone strip width; 0 keeps the template's), `border_color` and `sheet_color` (the border's and the paper's colour, #RRGGBB or null for the usual one), `show_border` and `show_zones` (false leaves out the border lines or the zone numbers and letters), `params` ([{name, value}] sets any other sheet parameter) and `remove_params` ([names] takes parameters away), the document font (`font`: stroke or a bundled family, `font_size`), `template` (the border and title block, see sch.sheet.template.list) and title block parameters (`title`, `subtitle`, `number`, `rev`, `drawn_by`, `checked_by`, `date`, `company`, or any `params`), `notes` ([\"text\", ...], numbered in order) and `revisions` ([{rev, date, note, by}], oldest first); a new list replaces the old one and [] clears it. A sheet parameter wins over the project parameter of the same name; leave Revision and Date unset to get them from version control and the last save.", edits: true,
     example: json!({"sheet": 0, "size": "A3", "orientation": "landscape", "template": "Standard", "title": "Power", "drawn_by": "TH"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -148,7 +155,7 @@ cmd!(SCH_SHEET_SET, "sch.sheet.set", "Sheet Options", "Set a sheet's name, paper
 
 // ---- ports and sheet symbols
 
-cmd!(SCH_PORT, "sch.place.port", "Port", "Place a port named `name`. `io` is unspecified, input, output or bidirectional. A horizontal port connects at its left end `at` and its right end (`width` further); a vertical one at `at` and `width` above it. `width` defaults to fit the name (at least 400mil, in 100mil steps). Ports join the sheet entry of the same name on the sheet above, and with scope Global they join by name everywhere.", edits: true,
+cmd!(SCH_PORT, "sch.place.port", "Port", "Place a port named `name`. `io` is unspecified, input, output or bidirectional. A horizontal port connects at its left end `at` and its right end (`width` further); a vertical one at `at` and `width` above it. `width` defaults to fit the name (at least 400mil, in 100mil steps). Ports join the sheet entry of the same name on the sheet above, and with scope Global they join by name everywhere. An overbar (active low) is written `~{FAULT}`, `~FAULT` for the whole name, or Altium's `F\\A\\U\\L\\T\\` or `/F/A/U/L/T`.", edits: true,
     example: json!({"sheet": 1, "at": ["500mil", "1000mil"], "name": "SIG", "io": "bidirectional"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -246,8 +253,9 @@ cmd!(SCH_SHEET_FROM_SYMBOL, "sch.design.create_sheet_from_symbol", "Create Sheet
         let name = coppercraft_connect::channels::symbol_name(&ss.name).to_string();
         let id = s.project.new_id();
         let file = if ss.file.is_empty() { format!("{name}.SchDoc") } else { ss.file.clone() };
-        let size = s.project.sheets[a.sheet].size;
-        s.project.sheets.push(sch::Sheet { id, name, file, size, ..Default::default() }.into());
+        // The child looks like its parent: the same paper and title block.
+        let (size, template) = (s.project.sheets[a.sheet].size, s.project.sheets[a.sheet].template.clone());
+        s.project.sheets.push(sch::Sheet { id, name, file, size, template, ..Default::default() }.into());
         let child = s.project.sheets.len() - 1;
         let (mut l, mut r) = (0, 0);
         for e in &ss.entries {
@@ -282,7 +290,7 @@ impl EntryArgs {
     }
 }
 
-cmd!(SCH_SHEET_ENTRY, "sch.place.sheet_entry", "Sheet Entry", "Add an entry to the sheet symbol `id` on `sheet`. `offset` runs down the left or right side from the symbol's top, or along the top or bottom from its left edge.", edits: true,
+cmd!(SCH_SHEET_ENTRY, "sch.place.sheet_entry", "Sheet Entry", "Add an entry to the sheet symbol `id` on `sheet`. `offset` runs down the left or right side from the symbol's top, or along the top or bottom from its left edge. An overbar (active low) is written `~{FAULT}`, `~FAULT` for the whole name, or Altium's `F\\A\\U\\L\\T\\` or `/F/A/U/L/T`.", edits: true,
     example: json!({"sheet": 0, "id": 12, "name": "SIG", "side": "left", "offset": "200mil", "io": "input"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -496,14 +504,14 @@ cmd!(SCH_BUS_ENTRY, "sch.place.bus_entry", "Bus Entry", "Place a 45 degree bus e
 
 // ---- text, directives, properties
 
-cmd!(SCH_TEXT, "sch.place.text", "Text", "Place a text string. `font` is \"stroke\" (the schematic default) or a bundled family (Inter, JetBrains Mono, Liberation Sans), with `bold` and `italic`.", edits: true,
-    example: json!({"sheet": 0, "at": ["1000mil", "2000mil"], "text": "Power input", "size": "100mil", "font": "Liberation Sans"}),
+cmd!(SCH_TEXT, "sch.place.text", "Text", "Place a text string. `size` is its height (default 1.8mm, as all schematic text). `font` is \"stroke\" (the schematic default) or a bundled family (Inter, JetBrains Mono, Liberation Sans), with `bold` and `italic`.", edits: true,
+    example: json!({"sheet": 0, "at": ["1000mil", "2000mil"], "text": "Power input", "size": "1.8mm", "font": "Liberation Sans"}),
     run: |s, v| {
         #[derive(Deserialize)]
         struct A { sheet: usize, at: P, text: String, size: Option<Len>, #[serde(default)] angle: f64, font: Option<String>, bold: Option<bool>, italic: Option<bool> }
         let a: A = params("sch.place.text", v)?;
         let font = super::board::font_arg(&Default::default(), a.font.as_deref(), a.bold, a.italic)?;
-        push_sch(s, a.sheet, sch::Kind::Text(sch::Text { at: a.at.pt(), text: a.text, size: a.size.map_or(mil(100.0), |l| l.0), angle: a.angle, justify: sch::Justify::BottomLeft, font }))
+        push_sch(s, a.sheet, sch::Kind::Text(sch::Text { at: a.at.pt(), text: a.text, size: a.size.map_or(coppercraft_model::sch_look::TEXT_H, |l| l.0), angle: a.angle, justify: sch::Justify::BottomLeft, font }))
     });
 
 /// Sets `key` (font, bold or italic) of a schematic text's font; false for any other key.
@@ -613,6 +621,9 @@ cmd!(SCH_SET_PROPERTY, "sch.set_property", "Set Property", "Change one property 
                     let now = super::sch_anchor(item);
                     let d = if axis == "x" { pt(to - now.x, 0) } else { pt(0, to - now.y) };
                     super::transform(s, target, &|p| p + d, 0.0)?;
+                } else if let ("width" | "height", sch::Kind::SheetSymbol(_) | sch::Kind::HarnessConnector(_)) = (axis.as_str(), &item.kind) {
+                    let len = Some(val::<Len>(&axis, value)?.0);
+                    super::resize::to_size(s, (sheet, id), Default::default(), if axis == "width" { (len, None) } else { (None, len) })?;
                 } else if axis == "designator" && matches!(&item.kind, sch::Kind::Component(_)) {
                     let name = value.as_str().map_or_else(|| value.to_string(), str::to_string);
                     super::rename_sch_component(s, sheet, id, &name)?;
@@ -669,16 +680,12 @@ fn set_one(item: &mut sch::Item, name: &str, val_: &Value) -> Result<()> {
             sch::Kind::SheetSymbol(x) => match key.as_str() {
                 "name" => x.name = val("name", val_)?,
                 "file" => x.file = val("file", val_)?,
-                "width" => x.size.x = val::<Len>("width", val_)?.0,
-                "height" => x.size.y = val::<Len>("height", val_)?.0,
                 "at" => x.at = at_of(val_)?,
                 _ => return Err(unknown("sheet symbol", "name, file, width, height, at")),
             },
             sch::Kind::HarnessConnector(c) => match key.as_str() {
                 "type" | "name" | "type_name" | "text" => c.type_name = val("type", val_)?,
                 "side" => c.side = val("side", val_)?,
-                "width" => c.size.x = val::<Len>("width", val_)?.0,
-                "height" => c.size.y = val::<Len>("height", val_)?.0,
                 "at" => c.at = at_of(val_)?,
                 "rename_entry" => {
                     let (from, to): (String, String) = val("rename_entry", val_)?;

@@ -1,30 +1,16 @@
-//! The Projects panel tree, with the file names the project saves to, its right-click menus, and
-//! the footprint section of the Properties panel.
+//! The project's documents: the file names they save to and which have a tab open; and the
+//! footprint section of the Properties panel.
 
 use super::cell;
-use crate::shell::{DocKind, Shell, icons};
+use crate::shell::{DocKind, Shell};
 use coppercraft_engine::Sel;
 use coppercraft_model::file::{DocNames, doc_names};
-use egui::{Sense, Ui, Vec2, vec2};
+use egui::{Ui, vec2};
 use serde_json::{Value, json};
-
-/// What a right-click asked the tree to do, run after the tree is drawn.
-enum Do {
-    Open(DocKind, usize),
-    Rename(DocKind, usize, String),
-    Close(DocKind, usize),
-    Remove(DocKind, usize),
-    Add(DocKind),
-    Save,
-    OutJob(std::path::PathBuf),
-    Command(&'static str),
-    /// Make a variant active (None: the base design, every part fitted).
-    Variant(Option<String>),
-}
 
 impl Shell {
     /// The project's file names, cached until a document or the save path changes.
-    fn pn_names(&mut self) -> DocNames {
+    pub(in crate::shell) fn pn_names(&mut self) -> DocNames {
         let p = &self.session.project;
         let key: Vec<(u64, String)> = p.sheets.iter().map(|s| (s.id.0, s.name.clone())).chain(p.boards.iter().map(|b| (b.id.0, b.name.clone()))).collect();
         let key = (self.session.path.clone(), key);
@@ -99,207 +85,6 @@ impl Shell {
         match kind {
             DocKind::Schematic => p.sheets.get(i).map(|s| s.id.0),
             DocKind::Pcb => p.boards.get(i).map(|b| b.id.0),
-        }
-    }
-
-    pub(in crate::shell) fn pn_projects(&mut self, ui: &mut Ui) {
-        let names = self.pn_names();
-        let p = &self.session.project;
-        let docs: Vec<(String, DocKind, usize, String, &str)> = p
-            .sheets
-            .iter()
-            .enumerate()
-            .map(|(i, s)| (names.sheets.get(i).cloned().unwrap_or_default(), DocKind::Schematic, i, s.name.clone(), "schematic"))
-            .chain(p.boards.iter().enumerate().map(|(i, b)| (names.boards.get(i).cloned().unwrap_or_default(), DocKind::Pcb, i, b.name.clone(), if b.arrays.is_empty() { "pcb" } else { "panel" })))
-            .collect();
-        let closed = |kind, i: usize| match kind {
-            DocKind::Schematic => p.sheets.get(i).map(|s| s.id.0),
-            DocKind::Pcb => p.boards.get(i).map(|b| b.id.0),
-        }
-        .is_none_or(|id| self.pn.closed.contains(&id));
-        let open = |kind, i| self.docs.iter().position(|d| d.kind == kind && d.index == i).filter(|_| !closed(kind, i));
-        let mut todo = None;
-        let jobs = crate::shell::outjob_doc::list(crate::shell::outjob_doc::project_dir(self.session.path.as_deref()).as_deref());
-        let title = format!("{}{}", names.project, if self.session.dirty { " *" } else { "" });
-        let variants: Vec<(String, bool, usize)> = p.variants.iter().map(|v| (v.name.clone(), v.active, v.not_fitted.len())).collect();
-        let libs = self.pn_libs();
-        let mut lib_todo = None;
-        let changed = &self.document_changes;
-        let rename = &mut self.pn.renaming;
-        let head = egui::CollapsingHeader::new(title).id_salt("pn_project").default_open(true).show(ui, |ui| {
-            egui::CollapsingHeader::new("Source Documents").default_open(true).show(ui, |ui| {
-                for (file, kind, i, name, icon) in &docs {
-                    let (kind, i) = (*kind, *i);
-                    let at = open(kind, i);
-                    ui.horizontal(|ui| {
-                        let (r, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
-                        icons::doc(ui.painter(), r, icon);
-                        if let Some((k, j, buf)) = rename.as_mut().filter(|(k, j, _)| *k == kind && *j == i) {
-                            let _ = (k, j);
-                            let r = ui.add(egui::TextEdit::singleline(buf).desired_width(160.0));
-                            r.request_focus();
-                            if r.lost_focus() {
-                                if ui.input(|i| i.key_pressed(egui::Key::Enter)) && buf.trim() != name {
-                                    todo = Some(Do::Rename(kind, i, buf.trim().to_string()));
-                                }
-                                *rename = None;
-                            }
-                            return;
-                        }
-                        let dirty = match kind {
-                            DocKind::Schematic => changed.sheets.get(i),
-                            DocKind::Pcb => changed.boards.get(i),
-                        }.copied().unwrap_or(false);
-                        let label = if dirty { format!("{file} *") } else { file.clone() };
-                        let text = if at.is_some() { egui::RichText::new(label) } else { egui::RichText::new(label).weak() };
-                        let r = ui.selectable_label(at == Some(self.active), text).on_hover_text(format!("{name}{}", if at.is_none() { " (closed: click to open)" } else { "" }));
-                        if r.clicked() {
-                            todo = Some(Do::Open(kind, i));
-                        }
-                        r.context_menu(|ui| {
-                            if ui.button("Rename").clicked() {
-                                *rename = Some((kind, i, name.clone()));
-                                ui.close();
-                            }
-                            if ui.add_enabled(at.is_some(), egui::Button::new("Close")).clicked() {
-                                todo = Some(Do::Close(kind, i));
-                                ui.close();
-                            }
-                            if ui.add_enabled(docs.len() > 1, egui::Button::new("Remove from Project")).on_disabled_hover_text("A project keeps at least one document").clicked() {
-                                todo = Some(Do::Remove(kind, i));
-                                ui.close();
-                            }
-                        });
-                    });
-                }
-            });
-            // Output Job files, under Settings as in Altium: a click opens one in Output Jobs.
-            if !jobs.is_empty() {
-                egui::CollapsingHeader::new("Settings").default_open(true).show(ui, |ui| {
-                    egui::CollapsingHeader::new("Output Job Files").default_open(true).show(ui, |ui| {
-                        for j in &jobs {
-                            ui.horizontal(|ui| {
-                                let (r, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
-                                icons::doc(ui.painter(), r, "outjob");
-                                let name = j.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-                                if ui.selectable_label(false, name).on_hover_text("Open in its own tab, where Run All writes the fab files").clicked() {
-                                    todo = Some(Do::OutJob(j.clone()));
-                                }
-                            });
-                        }
-                    });
-                });
-            }
-            // Variants, as Altium lists them under the project: the active one is bold, a click
-            // makes another active, and the right-click menu opens Variant Management.
-            let vh = egui::CollapsingHeader::new(format!("Variants ({})", variants.len())).id_salt("pn_variants").default_open(true).show(ui, |ui| {
-                let none_active = !variants.iter().any(|v| v.1);
-                let base = egui::RichText::new("[No Variations]");
-                if ui.selectable_label(none_active, if none_active { base.strong() } else { base }).on_hover_text("The base design: every part fitted").clicked() && !none_active {
-                    todo = Some(Do::Variant(None));
-                }
-                for (name, active, dnp) in &variants {
-                    let t = egui::RichText::new(name);
-                    let r = ui.selectable_label(*active, if *active { t.strong() } else { t }).on_hover_text(format!("{dnp} parts not fitted{}", if *active { " (active)" } else { ": click to make active" }));
-                    if r.clicked() && !*active {
-                        todo = Some(Do::Variant(Some(name.clone())));
-                    }
-                }
-            });
-            vh.header_response.context_menu(|ui| {
-                if ui.button("Variant Management...").clicked() {
-                    todo = Some(Do::Command("project.variants"));
-                    ui.close();
-                }
-            });
-            lib_todo = super::project_libs::tree(ui, &libs);
-        });
-        head.header_response.context_menu(|ui| {
-            if ui.button("Compile PCB Project").clicked() {
-                todo = Some(Do::Command("project.compile_pcb_project"));
-                ui.close();
-            }
-            ui.menu_button("Add New to Project", |ui| {
-                if ui.button("Schematic").clicked() {
-                    todo = Some(Do::Add(DocKind::Schematic));
-                    ui.close();
-                }
-                if ui.button("PCB").clicked() {
-                    todo = Some(Do::Add(DocKind::Pcb));
-                    ui.close();
-                }
-                if ui.button("Schematic Library").on_hover_text("A new part in the project's library, opened in the symbol editor").clicked() {
-                    todo = Some(Do::Command("project.add_new_to_project.schematic_library"));
-                    ui.close();
-                }
-                if ui.button("PCB Library").on_hover_text("A new part in the project's library, opened at its footprint").clicked() {
-                    todo = Some(Do::Command("project.add_new_to_project.pcb_library"));
-                    ui.close();
-                }
-                ui.menu_button("Output Job File", |ui| {
-                    for (label, id) in [("JLCPCB", "template.outjob.jlcpcb"), ("PCBWay", "template.outjob.pcbway"), ("Custom...", "template.outjob.custom")] {
-                        if ui.button(label).clicked() {
-                            todo = Some(Do::Command(id));
-                            ui.close();
-                        }
-                    }
-                });
-            });
-            if ui.button("Add Existing to Project...").on_hover_text("A sheet, a board or a .cclib library from disk").clicked() {
-                todo = Some(Do::Command("project.add_existing_to_project"));
-                ui.close();
-            }
-            if ui.button("Save Project").clicked() {
-                todo = Some(Do::Save);
-                ui.close();
-            }
-            if ui.button("Project Options...").clicked() {
-                todo = Some(Do::Command("project.project_options"));
-                ui.close();
-            }
-            // What is not built yet sits below the built actions, so the top of the menu always works.
-            let soon = crate::shell::panel_fields::soon_entries("panel.projects", "Project Tree");
-            if !soon.is_empty() {
-                ui.separator();
-            }
-            let w = soon.iter().map(|l| crate::shell::soon::row_width(ui, l, None, false)).fold(180.0, f32::max);
-            for l in &soon {
-                crate::shell::soon::menu_row(ui, w, None, l, None, None, false);
-            }
-        });
-        match todo {
-            None => {}
-            Some(Do::Open(kind, i)) => self.pn_open_doc(kind, i),
-            Some(Do::Rename(DocKind::Schematic, i, name)) => {
-                self.engine("sch.sheet.set", json!({"sheet": i, "name": name}));
-            }
-            Some(Do::Rename(DocKind::Pcb, i, name)) => {
-                self.engine("pcb.board.set", json!({"board": i, "name": name}));
-            }
-            Some(Do::Close(kind, i)) => {
-                if let Some(tab) = self.docs.iter().position(|d| d.kind == kind && d.index == i) {
-                    self.dt_request_single_close(tab);
-                }
-                if self.pn_none_open() {
-                    self.home_show();
-                }
-            }
-            Some(Do::Remove(DocKind::Schematic, i)) => {
-                self.engine("sch.sheet.remove", json!({"sheet": i}));
-            }
-            Some(Do::Remove(DocKind::Pcb, i)) => {
-                self.engine("pcb.board.remove", json!({"board": i}));
-            }
-            Some(Do::Add(kind)) => self.dispatch(if kind == DocKind::Schematic { "app.new.schematic" } else { "app.new.pcb" }),
-            Some(Do::Save) => self.dispatch("app.save_project"),
-            Some(Do::OutJob(job)) => self.open_outjob(job),
-            Some(Do::Command(id)) => self.dispatch(id),
-            Some(Do::Variant(v)) => {
-                self.engine("project.variant.set_active", json!({"variant": v}));
-            }
-        }
-        if let Some(what) = lib_todo {
-            self.pn_lib_do(what);
         }
     }
 
@@ -395,7 +180,7 @@ impl Shell {
             },
             _ => v,
         };
-        self.engine("pcb.component.set", json!({"board": board, "designator": designator, key: v}));
+        self.engine_start("pcb.component.set", json!({"board": board, "designator": designator, key: v}));
     }
 }
 

@@ -7,7 +7,8 @@ use coppercraft_model::{Param, Project, Variant, panel, param, params, sch};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write;
 
-pub(crate) fn csv_field(s: &str) -> String {
+/// One CSV cell, in quotes when it needs them.
+pub fn csv_field(s: &str) -> String {
     if s.contains([',', '"', '\n', '\r']) { format!("\"{}\"", s.replace('"', "\"\"")) } else { s.to_string() }
 }
 
@@ -431,7 +432,7 @@ pub fn pnp_table(project: &Project, board: &Board, variant: Option<&str>, s: &Pn
     let columns = if s.columns.is_empty() { PnpSettings::generic_columns() } else { s.columns.clone() };
     let altium = s.is_altium();
     let suffix = if altium { if s.units == Units::Mm { "mm" } else { "mil" } } else { "" };
-    let origin = board.options.as_ref().map(|o| o.origin).unwrap_or_default();
+    let origin = board.options.as_ref().map(|o| o.origin).filter(|_| !s.absolute).unwrap_or_default();
     let mut rows = vec![];
     for l in &all {
         let c = &board.components[l.index];

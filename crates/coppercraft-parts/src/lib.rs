@@ -20,6 +20,7 @@ pub mod mpn;
 pub mod lcsc;
 pub mod supplier;
 pub mod tidy;
+pub mod label;
 pub mod packages;
 pub mod devices;
 pub mod extra;
@@ -393,9 +394,10 @@ fn silk(a: Point, b: Point) -> pcb::Kind {
     pcb::Kind::Track { layer: Layer::TopOverlay, a, b, width: SILK }
 }
 
-/// The designator text on silk. `.Designator` is replaced with the real one when placed.
-fn designator(at: Point) -> pcb::Kind {
-    pcb::Kind::Text(pcb::Text { layer: Layer::TopOverlay, at, text: ".Designator".into(), height: mm(1.0), stroke: SILK, angle: 0.0, mirror: false, font: Default::default() })
+/// The designator text on silk. `.Designator` is replaced with the real one when placed, and
+/// [`label::centre_designator`] puts it above the courtyard.
+fn designator() -> pcb::Kind {
+    pcb::Kind::Text(pcb::Text { layer: Layer::TopOverlay, at: Point::ZERO, text: ".Designator".into(), height: mm(1.0), stroke: SILK, angle: 0.0, mirror: false, font: Default::default() })
 }
 
 fn smd(name: &str, at: Point, size: Point) -> pcb::Kind {
@@ -432,16 +434,19 @@ fn chip(name: &str, pitch: f64, pad: (f64, f64), _body: (f64, f64), polarised: b
         // A bar beside pad 1 (the cathode) joining the two lines, outside the pad's mask clearance.
         items.push(item(5, silk(mms(x0, by), mms(x0, -by))));
     }
-    items.push(item(6, designator(mms(0.0, by + 0.75))));
+    items.push(item(6, designator()));
     let mut f = Footprint { name: name.into(), description: String::new(), items, bodies: vec![] };
     tidy::courtyard_from_pads(&mut f);
     tidy::finish_footprint(&mut f);
+    label::centre_designator(&mut f);
     f
 }
 
 fn two_pin_symbol(shapes: Vec<Shape>, names: [&str; 2], numbers: [&str; 2], half: f64) -> Symbol {
     let len = mil(200.0 - half);
-    Symbol { pins: vec![pin(numbers[0], names[0], mils(-half, 0.0), 180.0, len), pin(numbers[1], names[1], mils(half, 0.0), 0.0, len)], shapes, styles: vec![] }
+    // Numbers on a resistor or capacitor are clutter; a name is kept when it says more (A, K).
+    let end = |i: usize, x: f64, angle| Pin { hide_number: true, hide_name: names[i] == numbers[i], ..pin(numbers[i], names[i], mils(x, 0.0), angle, len) };
+    Symbol { pins: vec![end(0, -half, 180.0), end(1, half, 0.0)], shapes, styles: vec![] }
 }
 
 /// The starter parts: chip resistors, capacitors and LEDs, transistors, regulators, ICs in
@@ -534,6 +539,14 @@ mod tests {
         assert!(nf, "values are never matched loosely");
     }
 
+
+    #[test]
+    fn two_pin_parts_draw_no_pin_numbers() {
+        for id in ["RES-0603", "CAP-0402", "LED-0603", "IND-4x4"] {
+            let Some(p) = builtin().into_iter().find(|p| p.id == id) else { panic!("no {id}") };
+            assert!(p.symbol.pins.iter().all(|p| p.hide_number && (p.hide_name || p.name != p.number)), "{id}");
+        }
+    }
 
     #[test]
     fn builtins_round_trip_and_line_up() {
@@ -768,6 +781,11 @@ mod tests {
         close("TERM-2-5.00", "2", (5.0, 0.0, 2.6, 2.6));
         close("TP-1.5", "1", (0.0, 0.0, 1.5, 1.5));
         close("TP-2", "1", (0.0, 0.0, 2.0, 2.0));
+        for id in ["TP-1.5", "TP-2"] {
+            let s = &lib.get(id).unwrap().symbol;
+            assert!(matches!(s.shapes[..], [Shape::Ellipse { filled: true, .. }]), "{id} is a circle, not a chip body");
+            assert!(matches!(s.pins[..], [ref p] if p.hide_name && p.hide_number), "{id} shows no pin text");
+        }
         let fid = lib.get("FIDUCIAL-1MM").unwrap();
         assert!(matches!(fid.symbol.shapes.as_slice(), [Shape::Ellipse { .. }]));
         let fp = fid.footprint.items.iter().find_map(|i| if let pcb::Kind::Pad(p) = &i.kind { Some(p) } else { None }).unwrap();
@@ -915,7 +933,8 @@ mod tests {
         let hit = |a: &Box_, b: &Box_| a.0 < b.2 && b.0 < a.2 && a.1 < b.3 && b.1 < a.3;
         let lib = Library::default();
         // The sizes the labels are drawn at.
-        let (number_h, name_h) = (coppercraft_model::sch_look::PIN_NUMBER_H as f64 / 1e6, coppercraft_model::sch_look::PIN_NAME_H as f64 / 1e6);
+        let number_h = coppercraft_model::sch_look::TEXT_H as f64 / 1e6;
+        let name_h = number_h;
         for (p, sym) in lib.parts.iter().flat_map(|p| if p.units.is_empty() { vec![(p, &p.symbol)] } else { p.units.iter().map(|u| (p, u)).collect() }) {
             let (mut numbers, mut names): (Labels, Labels) = (vec![], vec![]);
             for pin in &sym.pins {

@@ -209,28 +209,30 @@ fn replace_footprint(c: &mut pcb::Component, mut fp: pcb::Footprint) {
                 continue;
             }
             let mut item = item.clone();
-            // `.Designator` is filled in below; a comment keeps the board's own string.
+            // Named here, so it stays where it is; a comment keeps the board's own string.
             if let pcb::Kind::Text(t) = &mut item.kind
                 && is_designator(&old.text)
             {
-                t.text = ".Designator".into();
+                t.text = c.designator.clone();
             }
             fp.items.push(item);
+        }
+    } else {
+        // Another footprint brings its texts at its own places, so none is placed by hand now.
+        for comment in [false, true] {
+            coppercraft_model::part_text::set_by_hand(c, comment, false);
         }
     }
     let nets: Vec<(String, Option<pcb::NetId>)> = c.footprint.items.iter().filter_map(|i| if let pcb::Kind::Pad(p) = &i.kind { Some((p.name.clone(), p.net.or(i.net))) } else { None }).collect();
     for item in &mut fp.items {
-        match &mut item.kind {
-            pcb::Kind::Pad(p) => {
-                if let Some((_, n)) = nets.iter().find(|(name, _)| *name == p.name) {
-                    p.net = *n;
-                    item.net = *n;
-                }
-            }
-            pcb::Kind::Text(t) => t.text = t.text.replace(".Designator", &c.designator),
-            _ => {}
+        if let pcb::Kind::Pad(p) = &mut item.kind
+            && let Some((_, n)) = nets.iter().find(|(name, _)| *name == p.name)
+        {
+            p.net = *n;
+            item.net = *n;
         }
     }
+    coppercraft_parts::label::name_texts(&mut fp, &c.designator, &c.placement.xf());
     c.footprint = fp;
 }
 
@@ -245,6 +247,19 @@ fn set_param(ps: &mut Vec<Param>, name: &str, value: &str) {
 mod tests {
     use crate::Session;
     use serde_json::json;
+
+    /// Text turned by hand goes with the footprint it was on: automatic placement takes over the
+    /// next one's, and a reload of the same one leaves it alone.
+    #[test]
+    fn another_footprint_forgets_text_placed_by_hand() {
+        let mut s = linked();
+        let by_hand = |s: &Session| coppercraft_model::part_text::by_hand(&s.project.boards[0].components[0], false);
+        s.run("pcb.text.move", json!({"board": 0, "designator": "R1", "rotation": 270, "dx": "3mm"})).unwrap();
+        for (footprint, kept) in [("RES-0603", true), ("RES-0805", false)] {
+            s.run("pcb.component.set", json!({"board": 0, "designator": "R1", "footprint": footprint})).unwrap();
+            assert_eq!(by_hand(&s), kept, "{footprint}");
+        }
+    }
 
     fn linked() -> Session {
         let mut s = crate::session();

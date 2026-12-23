@@ -316,3 +316,55 @@ fn doubled_or_overlapping_edges_do_not_confuse_what_is_off_the_board() {
     b.cutouts.push(square(7.0, 13.0));
     assert_eq!(off(&b), [[ItemRef::Item(Id(2))]]);
 }
+
+/// The annular ring is the thinnest one on any layer the pad is on: an inner or bottom size counts,
+/// but not on a layer the board lacks, one the pad was removed from, or a plane.
+#[test]
+fn the_annular_ring_is_the_smallest_on_any_layer_of_the_pad() {
+    use coppercraft_model::pcb::{Hole, LayerStack, StackKind, StackLayer, Stripped};
+    let sl = |layer, kind| StackLayer { layer: Some(layer), name: String::new(), kind, thickness: 35_000, material: String::new(), dielectric_constant: None, ply: None };
+    let rings = |inner: Option<Layer>, mid: f64, bottom: f64, strip: Option<Layer>| {
+        let mut b = board();
+        let layers = std::iter::once(Layer::Copper(0)).chain(inner).chain([Layer::Copper(9)]);
+        b.stack = LayerStack { layers: layers.map(|l| sl(l, if matches!(l, Layer::Plane(_)) { StackKind::Plane } else { StackKind::Signal })).collect() };
+        let mut item = pad(1, "1", n(0), (0.0, 0.0));
+        let pcb::Kind::Pad(p) = &mut item.kind else { unreachable!() };
+        let size = |d: f64| Some((PadShape::Round, pt(mm(d), mm(d))));
+        (p.layer, p.size, p.mid, p.bottom) = (Layer::MultiLayer, pt(mm(1.6), mm(1.6)), size(mid), size(bottom));
+        p.hole = Some(Hole { diameter: mm(0.8), slot: None, plated: true });
+        b.items = vec![item.into()];
+        b.stripped = strip.map(|l| Stripped { id: Id(1), pad: None, layers: vec![l] }).into_iter().collect();
+        run(&b).into_iter().filter(|v| v.kind == Kind::AnnularRing).map(|v| v.message).collect::<Vec<_>>()
+    };
+    let inner = Some(Layer::Copper(1));
+    assert!(rings(inner, 1.6, 1.6, None).is_empty());
+    let mid = rings(inner, 0.9, 1.6, None);
+    assert!(mid.len() == 1 && mid[0].contains("ring 0.050 mm on Mid-Layer 1"), "{mid:?}");
+    let bottom = rings(inner, 1.6, 0.9, None);
+    assert!(bottom.len() == 1 && bottom[0].contains("on Bottom Layer"), "{bottom:?}");
+    assert!(rings(None, 0.9, 1.6, None).is_empty(), "no inner layer");
+    assert!(rings(inner, 0.9, 1.6, inner).is_empty(), "the inner pad is removed");
+    assert!(rings(Some(Layer::Plane(0)), 0.9, 1.6, None).is_empty(), "planes have no pads");
+    assert!(rings(inner, 0.0, 1.6, None).is_empty(), "size 0 is no pad on that layer");
+}
+
+/// A blind via from a bottom-side part's own top runs from the board's bottom: it touches a track
+/// there and not one on the top.
+#[test]
+fn a_blind_via_in_a_bottom_part_is_checked_on_the_layers_it_joins() {
+    let on = |layer: u8| {
+        let mut b = board();
+        b.stack.layers = (0..4).map(|i| pcb::StackLayer { layer: Some(Layer::Copper(i)), name: format!("L{i}"), kind: pcb::StackKind::Signal, thickness: 35_000, material: String::new(), dielectric_constant: None, ply: None }).collect();
+        let via = pcb::Via { at: pt(0, 0), diameter: mm(0.6), hole: mm(0.3), from: Layer::Copper(0), to: Layer::Copper(1) };
+        let placement = coppercraft_geom::BoardPlacement { at: pt(0, 0), rotation: 0.0, mirror: true };
+        let items = vec![Item { id: Id(5), origin: None, net: n(1), kind: pcb::Kind::Via(via) }];
+        b.components = vec![Component { id: Id(9), origin: None, designator: "U1".into(), placement, footprint: pcb::Footprint { items, ..Default::default() }, params: vec![], unique_id: String::new(), locked: false, part: String::new() }.into()];
+        let mut t = track(1, n(0), (-2.0, 0.0), (2.0, 0.0), 0.2);
+        if let pcb::Kind::Track { layer: l, .. } = &mut t.kind {
+            *l = Layer::Copper(layer);
+        }
+        b.items = vec![t.into()];
+        kinds(&run(&b)).contains(&Kind::Short)
+    };
+    assert_eq!([0, 1, 2, 3].map(on), [false, false, true, true]);
+}

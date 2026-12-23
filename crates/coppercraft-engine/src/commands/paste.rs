@@ -126,7 +126,7 @@ fn place_name(s: &mut Session, kind: &str, sheet: usize, at: Point, name: &str, 
         "net_labels" | "net_label" | "labels" => s.run("sch.place.net_label", json!({"sheet": sheet, "at": xy, "text": name})),
         "ports" | "port" => s.run("sch.place.port", json!({"sheet": sheet, "at": xy, "name": name, "io": io.unwrap_or("unspecified"), "width": sch::Port::fit_width(name)})),
         "power_ports" | "power_port" => s.run("sch.place.power_port", json!({"sheet": sheet, "at": xy, "net": name, "style": "bar"})),
-        "text" => s.run("sch.place.text", json!({"sheet": sheet, "at": xy, "text": name, "size": "100mil"})),
+        "text" => s.run("sch.place.text", json!({"sheet": sheet, "at": xy, "text": name})),
         other => return Err(Error::Refused(format!("`as` is net_labels, ports, power_ports or text, not `{other}`"))),
     }?;
     Ok(r["id"].as_u64().unwrap_or(0))

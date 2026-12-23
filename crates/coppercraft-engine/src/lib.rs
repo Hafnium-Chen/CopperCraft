@@ -12,6 +12,7 @@ use coppercraft_model::Project;
 
 pub mod autosave;
 pub mod commands;
+pub mod pcb_snap;
 pub mod sch_snap;
 #[cfg(test)]
 mod session_tests;

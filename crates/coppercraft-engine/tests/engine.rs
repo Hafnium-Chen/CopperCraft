@@ -8,6 +8,7 @@
 //! A test that must own the whole process (it changes the working folder, say) gets its own
 //! `[[test]]` in Cargo.toml instead, as `release` has.
 
+mod add_existing;
 mod altium_free_pads;
 mod altium_from_scratch;
 mod altium_public_library;
@@ -37,6 +38,7 @@ mod missing_buttons;
 mod no_footprint;
 mod npth_connect;
 mod part_create_warnings;
+mod part_items;
 mod part_keys;
 mod part_params;
 mod part_text;
@@ -45,6 +47,7 @@ mod project_files;
 mod project_lib;
 mod props_leftovers;
 mod recover;
+mod resize;
 mod route;
 mod route_replay;
 mod rp2040_min;
@@ -61,6 +64,7 @@ mod stitch_area;
 mod symbol_editor;
 mod tune_interactive;
 mod tune_joints;
+mod turn_symbols;
 mod update_links;
 mod usb_4layer;
 mod usb_hub;

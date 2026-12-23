@@ -489,6 +489,19 @@ fn setting<'a>(text: &'a str, family: &str, bold: bool, italic: bool, height: Co
     Setting { sin, cos, lines: text.lines().enumerate().map(line).collect() }
 }
 
+/// The bars over a schematic name set in `font` with [`placed`]'s anchor (see
+/// [`coppercraft_model::sch_look::overbars`]). The schematic default measures as Arial.
+pub fn overbars(font: &coppercraft_model::pcb::TextFont, l: &coppercraft_model::sch::LabelPlace, bars: &[(f64, f64)]) -> Vec<[Point; 2]> {
+    use coppercraft_model::{sch, sch_look};
+    let h = l.size as f64;
+    if let coppercraft_model::pcb::TextFont::TrueType { family, bold, italic } = font {
+        let m = metrics(&face(family, *bold, *italic));
+        let cap = m.cap * h / (m.ascender - m.descender).max(1.0);
+        return sch_look::overbars(l, bars, (1.0 - l.anchor.1) * cap, |s| advance_styled(s, family, *bold, *italic, l.size) as f64);
+    }
+    sch_look::overbars(l, bars, (1.0 - l.anchor.1) * sch::CAP * sch::EM * h, |s| sch::text_ems(s) * sch::EM * h)
+}
+
 /// The underline of text frame line `line` drawn at `at`, with `ax` of its width left of it.
 pub fn underline(f: &coppercraft_model::sch::TextFrame, line: &str, at: Point, ax: f64) -> [Point; 2] {
     let place = coppercraft_model::sch::LabelPlace { text: line.into(), at, anchor: (ax, 1.0), size: f.size, angle: 0.0, flipped: false };

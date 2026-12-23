@@ -7,6 +7,7 @@ use super::Shell;
 use crate::view;
 use coppercraft_engine::Sel;
 use coppercraft_model::geom::{Coord, Point, Rect, pt};
+use coppercraft_model::outline::at_edge;
 use coppercraft_model::{pcb, sch};
 use egui::{Color32, Stroke};
 use serde_json::json;
@@ -20,18 +21,18 @@ pub enum How {
 
 /// The box being dragged: where it started, how it combines, and what it would select now.
 #[derive(Clone, Debug)]
-pub struct BoxSel {
+pub struct BoxSel<T = Sel> {
     pub start: Point,
     pub how: How,
     /// The view is mirrored left to right (board seen from the bottom), so screen left is world right.
     pub mirrored: bool,
     /// The live result and the corner it was worked out for.
-    pub live: Vec<Sel>,
+    pub live: Vec<T>,
     last: Option<Point>,
 }
 
-impl BoxSel {
-    pub fn new(start: Point, shift: bool, ctrl: bool) -> BoxSel {
+impl<T> BoxSel<T> {
+    pub fn new(start: Point, shift: bool, ctrl: bool) -> Self {
         let how = if ctrl { How::Toggle } else if shift { How::Add } else { How::Replace };
         BoxSel { start, how, mirrored: false, live: vec![], last: None }
     }
@@ -40,14 +41,29 @@ impl BoxSel {
     pub fn window(&self, cur: Point) -> bool {
         (cur.x >= self.start.x) != self.mirrored
     }
+
+    /// Each frame while the box is out: work out the live result when the corner moves, and draw.
+    pub fn frame(&mut self, p: &egui::Painter, xf: &view::Xf, cur: Point, result: impl FnOnce(&Self) -> Vec<T>) {
+        self.mirrored = xf.p(pt(1_000_000, 0)).x < xf.p(Point::ZERO).x;
+        if self.last != Some(cur) {
+            self.live = result(self);
+            self.last = Some(cur);
+        }
+        draw(p, xf, self.start, cur, self.window(cur));
+    }
+
+    /// The live result, once there is one.
+    pub fn shown(&self) -> Option<&[T]> {
+        self.last.is_some().then_some(&self.live[..])
+    }
 }
 
 /// The selection after a box: `hits` replace, add to or toggle against `base`.
-pub fn combine(base: &[Sel], hits: Vec<Sel>, how: How) -> Vec<Sel> {
+pub fn combine<T: Clone + PartialEq>(base: &[T], hits: Vec<T>, how: How) -> Vec<T> {
     match how {
         How::Replace => hits,
-        How::Add => base.iter().copied().chain(hits.into_iter().filter(|h| !base.contains(h))).collect(),
-        How::Toggle => base.iter().copied().filter(|s| !hits.contains(s)).chain(hits.iter().copied().filter(|h| !base.contains(h))).collect(),
+        How::Add => base.iter().cloned().chain(hits.into_iter().filter(|h| !base.contains(h))).collect(),
+        How::Toggle => base.iter().filter(|s| !hits.contains(s)).cloned().chain(hits.iter().filter(|h| !base.contains(h)).cloned()).collect(),
     }
 }
 
@@ -80,11 +96,11 @@ fn ring_hits(ring: &[Point], r: Rect, solid: bool) -> bool {
     !ring.is_empty() && ((0..ring.len()).any(|i| seg_hits(ring[i], ring[(i + 1) % ring.len()], r)) || (solid && view::inside(ring, r.centre())))
 }
 
-/// The layer an item is drawn on; vias answer for both ends.
+/// The layer an item is drawn on, vias on Multi-Layer: what can be seen can be boxed.
 fn layers(k: &pcb::Kind) -> Vec<pcb::Layer> {
     match k {
         pcb::Kind::Track { layer, .. } | pcb::Kind::Arc { layer, .. } | pcb::Kind::Fill { layer, .. } | pcb::Kind::Region { layer, .. } => vec![*layer],
-        pcb::Kind::Via(v) => vec![v.from, v.to],
+        pcb::Kind::Via(_) => vec![pcb::Layer::MultiLayer],
         pcb::Kind::Pad(p) => vec![p.layer],
         pcb::Kind::Text(t) => vec![t.layer],
         pcb::Kind::Pour(p) => vec![p.layer],
@@ -110,10 +126,27 @@ pub fn board_hits(b: &pcb::Board, r: Rect, window: bool, f: u16, shown: &dyn Fn(
         _ => view::board_item_outline(b, id, 0).is_some_and(|rings| rings.iter().any(|g| ring_hits(g, r, true))),
     };
     let take = |id: u64, k: Option<&pcb::Kind>| if window { view::board_item_box(b, id).is_some_and(within) } else { touches(id, k) };
-    let items = b.items.iter().filter(|i| on(super::board_props::object_of(&i.kind)) && layers(&i.kind).into_iter().any(|l| l == pcb::Layer::MultiLayer || shown(l)));
+    let items = b.items.iter().filter(|i| on(super::board_props::object_of(&i.kind)) && layers(&i.kind).into_iter().any(shown));
     let items = items.filter(|i| take(i.id.0, Some(&i.kind))).map(|i| i.id.0);
     let parts = b.components.iter().filter(|c| on(0) && shown(if c.bottom() { bottom } else { pcb::Layer::Copper(0) }));
     items.chain(parts.filter(|c| take(c.id.0, None)).map(|c| c.id.0)).collect()
+}
+
+/// The designators, comments and other texts of parts a box `r` selects, as (part, text): not those
+/// of the parts in `whole`, which come with their part.
+pub fn text_hits(b: &pcb::Board, r: Rect, window: bool, f: u16, shown: &dyn Fn(pcb::Layer) -> bool, whole: &[u64]) -> Vec<(u64, u64)> {
+    let mut out = vec![];
+    for c in b.components.iter().filter(|c| !whole.contains(&c.id.0)) {
+        for i in c.footprint.items.iter().filter(|i| matches!(i.kind, pcb::Kind::Text(_)) && super::board_props::lets(f, Some(&i.kind))) {
+            let Some((_, k @ pcb::Kind::Text(_))) = view::part_item(b, c.id.0, i.id.0) else { continue };
+            let rings = view::kind_outline(&k, 0).filter(|_| layers(&k).into_iter().all(shown)).unwrap_or_default();
+            let all: Rect = rings.iter().flatten().copied().collect();
+            if !all.is_empty() && if window { r.contains(all.min) && r.contains(all.max) } else { rings.iter().any(|g| ring_hits(g, r, true)) } {
+                out.push((c.id.0, i.id.0));
+            }
+        }
+    }
+    out
 }
 
 /// The sheet items a box `r` selects: parts, wires, labels, ports, junctions, text and the rest.
@@ -159,23 +192,21 @@ impl Shell {
             let shown = |l: pcb::Layer| self.layers.iter().find(|x| x.id == l).is_none_or(|x| x.visible);
             let n = self.layers.iter().filter_map(|l| if let pcb::Layer::Copper(n) = l.id { Some(n) } else { None }).max().unwrap_or(1);
             let f = super::board_props::filter();
-            self.session.project.boards.get(board).map(|bd| board_hits(bd, r, window, f, &shown, pcb::Layer::Copper(n)).into_iter().map(|id| Sel::Board { board, id }).collect()).unwrap_or_default()
+            self.session.project.boards.get(board).map(|bd| {
+                let ids = board_hits(bd, r, window, f, &shown, pcb::Layer::Copper(n));
+                let texts = text_hits(bd, r, window, f, &shown, &ids).into_iter().map(|(id, item)| Sel::Part { board, id, item });
+                ids.iter().map(|&id| Sel::Board { board, id }).chain(texts).collect()
+            }).unwrap_or_default()
         } else {
             vec![]
         };
-        let base = if b.how == How::Replace { &[][..] } else { &self.session.selection[..] };
-        combine(base, hits, b.how)
+        combine(&self.session.selection, hits, b.how)
     }
 
-    /// Each frame while the box is out: work out the live result when the corner moves, and draw.
+    /// Each frame while the box is out.
     pub(super) fn box_frame(&mut self, p: &egui::Painter, xf: &view::Xf, cur: Point) {
         let Some(mut b) = self.opts.boxsel.take() else { return };
-        b.mirrored = xf.p(pt(1_000_000, 0)).x < xf.p(Point::ZERO).x;
-        if b.last != Some(cur) {
-            b.live = self.box_result(&b, cur);
-            b.last = Some(cur);
-        }
-        draw(p, xf, b.start, cur, b.window(cur));
+        b.frame(p, xf, cur, |b| self.box_result(b, cur));
         self.opts.boxsel = Some(b);
     }
 
@@ -187,14 +218,15 @@ impl Shell {
 
     /// The live result, outlined as the selection would be while the box is out.
     pub(super) fn box_live(&self) -> Option<&[Sel]> {
-        self.opts.boxsel.as_ref().filter(|b| b.last.is_some()).map(|b| &b.live[..])
+        self.opts.boxsel.as_ref()?.shown()
     }
 }
 
-/// A press inside a pour, away from its edge, starts a box rather than dragging the pour.
-pub fn pour_inside(b: &pcb::Board, id: u64, q: Point, tol: Coord) -> bool {
+/// A press inside a pour or a region, away from its edges, starts a box rather than dragging it.
+pub fn area_inside(b: &pcb::Board, id: u64, q: Point, tol: Coord) -> bool {
     b.items.iter().find(|i| i.id.0 == id).is_some_and(|i| match &i.kind {
-        pcb::Kind::Pour(p) => !p.outline.is_empty() && (0..p.outline.len()).all(|k| view::seg_dist(q, p.outline[k], p.outline[(k + 1) % p.outline.len()]) > tol as f64),
+        pcb::Kind::Pour(p) => !at_edge(&p.outline, q, tol),
+        pcb::Kind::Region { polygon, .. } => !polygon.holes.iter().chain([&polygon.outline]).any(|r| at_edge(r, q, tol)),
         _ => false,
     })
 }
@@ -276,8 +308,13 @@ mod tests {
         let all = |_: pcb::Layer| true;
         assert!(board_hits(&b, Rect::new(mm(5.0, 5.0), mm(8.0, 8.0)), false, ALL, &all, pcb::Layer::Copper(1)).is_empty());
         assert_eq!(board_hits(&b, Rect::new(mm(15.0, 5.0), mm(25.0, 8.0)), false, ALL, &all, pcb::Layer::Copper(1)), vec![9]);
-        assert!(pour_inside(&b, 9, mm(5.0, 5.0), 100_000));
-        assert!(!pour_inside(&b, 9, mm(0.05, 5.0), 100_000), "on the edge the pour is picked");
+        assert!(area_inside(&b, 9, mm(5.0, 5.0), 100_000));
+        assert!(!area_inside(&b, 9, mm(0.05, 5.0), 100_000), "on the edge the pour is picked");
+        let hole = vec![mm(8.0, 8.0), mm(12.0, 8.0), mm(12.0, 12.0), mm(8.0, 12.0)];
+        let polygon = coppercraft_model::geom::Polygon { outline: vec![mm(0.0, 0.0), mm(20.0, 0.0), mm(20.0, 20.0), mm(0.0, 20.0)], holes: vec![hole] };
+        b.items.push(item(10, pcb::Kind::Region { layer: pcb::Layer::Copper(0), kind: pcb::RegionKind::Copper, polygon }).into());
+        assert!(area_inside(&b, 10, mm(5.0, 5.0), 100_000), "a region is the same");
+        assert!(!area_inside(&b, 10, mm(0.05, 5.0), 100_000) && !area_inside(&b, 10, mm(7.95, 10.0), 100_000));
     }
 
     #[test]

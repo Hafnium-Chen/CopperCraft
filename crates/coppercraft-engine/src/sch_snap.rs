@@ -3,7 +3,7 @@
 //! where a part's origin goes so its pin ends land on the grid, the wire corner modes, and the
 //! offset of a drag whose grabbed point lands on the grid. Pure geometry: nothing here edits.
 
-use coppercraft_model::geom::{Coord, Placement, Point, pt};
+use coppercraft_model::geom::{Coord, Placement, Point, Rect, pt};
 use coppercraft_model::{Id, sch};
 
 /// What the cursor jumped to on the electrical grid.
@@ -46,6 +46,11 @@ pub fn snap(p: Point, grid: Coord) -> Point {
     }
     let r = |v: Coord| (v as f64 / grid as f64).round() as Coord * grid;
     pt(r(p.x), r(p.y))
+}
+
+/// The offset that takes `held` onto the grid point nearest where a move by `by` would put it.
+pub fn land(held: Point, by: Point, grid: Coord) -> Point {
+    snap(held + by, grid) - held
 }
 
 /// Whether `p` is on the grid.
@@ -147,13 +152,28 @@ fn first_pin(symbol: &sch::Symbol, unit: u32, rotation: f64, mirror: bool) -> Op
     symbol.pins.iter().find(|p| !p.hidden && (p.part == 0 || p.part == unit.max(1))).map(|p| pl.apply(p.hot()))
 }
 
+/// The box of a symbol's body and visible pins (of unit `unit`) as placed. Its texts do not count.
+pub fn symbol_box(symbol: &sch::Symbol, unit: u32, pl: &Placement) -> Rect {
+    let pins = symbol.pins.iter().filter(|p| !p.hidden && (p.part == 0 || p.part == unit.max(1))).flat_map(|p| [p.at, p.hot()]);
+    let body = symbol.shapes.iter().filter(|s| !matches!(s, sch::Shape::Text(_))).map(sch::Shape::bbox).filter(|r| !r.is_empty());
+    let r: Rect = pins.chain(body.flat_map(|r| [r.min, r.max])).map(|p| pl.apply(p)).collect();
+    if r.is_empty() { Rect::new(pl.at, pl.at) } else { r }
+}
+
 /// The origin that puts a part's pin ends on the grid with its body at `cursor` (a grid point):
 /// a symbol drawn with its origin off the pin grid is shifted by that offset, so it is the pins,
-/// not the origin, that land on the grid, as Altium holds a part by its pins.
+/// not the origin, that land on the grid, as Altium holds a part by its pins. Turned or mirrored,
+/// the middle of the part stays where it was, to the nearest grid step.
 pub fn part_origin(symbol: &sch::Symbol, unit: u32, rotation: f64, mirror: bool, cursor: Point, grid: Coord) -> Point {
+    let mid = |rotation, mirror| {
+        let r = symbol_box(symbol, unit, &Placement { at: Point::ZERO, rotation, mirror });
+        r.min + r.max
+    };
+    let d = mid(0.0, false) - mid(rotation, mirror);
+    let at = cursor + pt(d.x / 2, d.y / 2);
     match first_pin(symbol, unit, rotation, mirror) {
-        Some(hot) if grid > 1 => cursor - (hot - snap(hot, grid)),
-        _ => cursor,
+        Some(hot) if grid > 1 => snap(at + hot, grid) - hot,
+        _ => at,
     }
 }
 
@@ -252,33 +272,7 @@ fn anchor(i: &sch::Item) -> Option<Point> {
 pub fn drag_offset(sheet: &sch::Sheet, ids: &[Id], press: Point, now: Point, grid: Coord, range: Coord, hot: bool) -> Point {
     let held = grab_point(sheet, ids, press, hot);
     let want = held + (now - press);
-    let to = electrical(sheet, want, range, grid, ids).map_or_else(|| snap(want, grid), |h| h.0);
-    to - held
-}
-
-/// The point a rotation or mirror of `ids` turns about: the grid point nearest the middle of
-/// their electrical points, so pins on the grid stay on it (a quarter turn about a grid point
-/// maps the grid onto itself). With no grid, the middle itself.
-pub fn turn_point(sheet: &sch::Sheet, ids: &[Id], grid: Coord) -> Option<Point> {
-    let moved: Vec<&sch::Item> = sheet.items.iter().filter(|i| ids.contains(&i.id)).map(|i| &**i).collect();
-    let mut pts: Vec<Point> = moved.iter().flat_map(|i| item_points(i)).map(|p| p.0).collect();
-    if pts.is_empty() {
-        pts = moved.iter().filter_map(|i| anchor(i)).collect();
-    }
-    let n = pts.len() as i64;
-    if n == 0 {
-        return None;
-    }
-    let sum = pts.iter().fold(pt(0, 0), |a, p| pt(a.x + p.x, a.y + p.y));
-    let mid = pt(sum.x / n, sum.y / n);
-    // A lone part turns about its pin end nearest the middle, which is on its pin grid even when
-    // that grid is offset from the sheet's.
-    if let [one] = moved.as_slice()
-        && let sch::Kind::Component(c) = &one.kind
-    {
-        return pin_ends(c).min_by(|a, b| a.distance(mid).total_cmp(&b.distance(mid))).or(Some(snap(mid, grid)));
-    }
-    Some(snap(mid, grid))
+    electrical(sheet, want, range, grid, ids).map_or_else(|| land(held, now - press, grid), |h| h.0 - held)
 }
 
 /// Parts with a pin end off the grid, by designator, with the first such pin end.
@@ -339,8 +333,10 @@ mod tests {
                 for p in &sym.pins {
                     assert!(on_grid(pl.apply(p.hot()), G), "rotation {rot} mirror {mirror}: pin {} at {:?}", p.number, pl.apply(p.hot()));
                 }
-                // The body stays within a grid step of the cursor.
-                assert!(at.distance(pt(10 * G, 5 * G)) < G as f64);
+                // The middle of the part stays within a grid step of where it is unturned.
+                let mid = |pl: &Placement| symbol_box(&sym, 1, pl).centre();
+                let unturned = Placement { at: part_origin(&sym, 1, 0.0, false, pt(10 * G, 5 * G), G), rotation: 0.0, mirror: false };
+                assert!(mid(&pl).distance(mid(&unturned)) < G as f64);
             }
         }
     }
@@ -438,6 +434,23 @@ mod tests {
     }
 
     #[test]
+    fn a_part_turned_or_flipped_on_the_cursor_does_not_jump_away() {
+        let s = session();
+        for p in s.library.parts.iter().filter(|p| !p.symbol.pins.is_empty()) {
+            let middle = |rotation, mirror| {
+                let at = part_origin(&p.symbol, 1, rotation, mirror, pt(5 * G, 5 * G), G);
+                let r = symbol_box(&p.symbol, 1, &Placement { at, rotation, mirror });
+                r.min + r.max
+            };
+            for (rotation, mirror) in [(90.0, false), (180.0, false), (270.0, false), (0.0, true), (90.0, true), (180.0, true), (270.0, true)] {
+                // Twice the middle, and both places are rounded to the grid.
+                let d = middle(rotation, mirror) - middle(0.0, false);
+                assert!(d.x.abs() <= 2 * G && d.y.abs() <= 2 * G, "{} at {rotation} {mirror}: {d:?}", p.id);
+            }
+        }
+    }
+
+    #[test]
     fn rotating_about_the_turn_point_keeps_pins_on_the_grid() {
         let mut s = session();
         let mut ids = vec![];
@@ -447,8 +460,8 @@ mod tests {
         }
         for one in [vec![ids[0]], ids.clone()] {
             for _ in 0..4 {
-                let c = turn_point(&s.project.sheets[0], &one, G).unwrap();
-                let items: Vec<_> = one.iter().map(|i| json!({"in": "sheet", "sheet": 0, "id": i.0})).collect();
+                let items: Vec<_> = one.iter().map(|i| crate::Sel::Sheet { sheet: 0, id: i.0 }).collect();
+                let c = crate::commands::turn_point(&s, &items, G, false).unwrap();
                 s.run("edit.rotate", json!({"items": items, "about": [c.x, c.y]})).unwrap();
                 assert!(off_grid_pins(&s.project.sheets[0], G).is_empty(), "after a rotation about {c:?}");
                 s.run("edit.mirror", json!({"items": items, "axis": "x", "about": [c.x, c.y]})).unwrap();

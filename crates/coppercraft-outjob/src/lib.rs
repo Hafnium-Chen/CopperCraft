@@ -21,7 +21,7 @@ mod preview_tests;
 mod step_tests;
 
 pub use altium::import_altium;
-pub use outputs::{bom_table, bom_text, bom_xlsx, built_params, is_dnp, not_fitted, pnp_table, schematic_part, schematic_parts, xml_escape};
+pub use outputs::{bom_table, bom_text, bom_xlsx, built_params, csv_field, is_dnp, not_fitted, pnp_table, schematic_part, schematic_parts, xml_escape};
 
 /// A one-sheet Excel workbook of a table (header row in bold, Quantity and Item # as numbers).
 pub fn xlsx_workbook(sheet: &str, header: &[String], rows: &[Vec<String>]) -> Result<Vec<u8>> {
@@ -257,11 +257,15 @@ pub struct PnpSettings {
     /// per-package offsets in [`jlc`] and bottom-side parts are turned the way JLCPCB reads them.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub jlcpcb: bool,
+    /// Positions from the board's absolute zero instead of its user origin. A job whose Gerbers
+    /// are all absolute does this by itself.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub absolute: bool,
 }
 
 impl Default for PnpSettings {
     fn default() -> Self {
-        PnpSettings { units: Units::Mm, columns: Self::generic_columns(), file: String::new(), jlcpcb: false }
+        PnpSettings { units: Units::Mm, columns: Self::generic_columns(), file: String::new(), jlcpcb: false, absolute: false }
     }
 }
 

@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 
 /// The mesher and its settings: part of every key. Change it with the SolidCraft rev or the
 /// mesh quality, or when `mesh_of_step` changes what it keeps.
-const MESHER: &str = "solidcraft feb7a6c standard v1";
+const MESHER: &str = "solidcraft feb7a6c standard v2";
 const MAGIC: &[u8; 8] = b"CCMESH\x01\x00";
 
 /// The cache folder, or none when the cache is off or there is no home folder.
@@ -69,7 +69,7 @@ fn key(step: &[u8]) -> String {
 }
 
 /// Magic, vertex and triangle counts, then positions and normals (f64 x, y, z), triangles
-/// (three u32) and each triangle's face (u32), all little-endian. No counts: no mesh.
+/// (three u32) and each triangle's colour (u32, see `coppercraft_3d::paint`), all little-endian. No counts: no mesh.
 fn encode(m: Option<&Mesh>) -> Vec<u8> {
     let mut out = MAGIC.to_vec();
     let Some(m) = m else { return out };

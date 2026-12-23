@@ -136,7 +136,10 @@ impl Shell {
     /// Double-click on an object: a linked sheet symbol opens its sheet, anything else opens the
     /// Properties panel, showing it if it is closed.
     pub(super) fn sch_double_click(&mut self, hit: Sel) {
-        let Sel::Sheet { sheet, id } = hit else { return };
+        let Sel::Sheet { sheet, id } = hit else {
+            self.sch_select(hit);
+            return self.dispatch("edit.properties");
+        };
         let project = &self.session.project;
         let linked = project.sheets.get(sheet)
             .and_then(|s| s.items.iter().find(|item| item.id.0 == id))

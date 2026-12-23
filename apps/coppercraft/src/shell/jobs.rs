@@ -19,6 +19,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use super::{Shell, dialog};
+use coppercraft_model::progress;
 
 /// Work quicker than this never shows the popup, so it does not flash.
 const DELAY: Duration = Duration::from_millis(300);
@@ -38,6 +39,13 @@ struct Shared {
     ctx: egui::Context,
 }
 
+impl Shared {
+    fn update(&self, change: impl FnOnce(&mut Progress)) {
+        change(&mut self.progress.lock().unwrap_or_else(|e| e.into_inner()));
+        self.ctx.request_repaint();
+    }
+}
+
 /// What a job has sent since the last poll.
 pub enum Update<T> {
     /// An early result; more follows.
@@ -53,25 +61,29 @@ pub struct Worker<T> {
 }
 
 impl<T> Worker<T> {
-    fn update(&self, change: impl FnOnce(&mut Progress)) {
-        change(&mut self.shared.progress.lock().unwrap_or_else(|e| e.into_inner()));
-        self.shared.ctx.request_repaint();
-    }
-
     /// Say what is being done now, in the user's words: "Pouring GND on Layer 3".
     pub fn step(&self, text: impl Into<String>) {
         let text = text.into();
-        self.update(|p| p.step = text);
+        self.shared.update(|p| p.step = text);
     }
 
     /// `done` of `total` pieces are finished; the popup's bar and percentage follow.
     pub fn progress(&self, done: usize, total: usize) {
-        self.update(|p| (p.done, p.total) = (done, total));
+        self.shared.update(|p| (p.done, p.total) = (done, total));
     }
 
     /// True once the result is no longer wanted (Cancel, or the owner went away): stop early.
     pub fn cancelled(&self) -> bool {
         self.shared.cancel.load(Ordering::Relaxed)
+    }
+
+    /// Run `work` with what the engine says of its progress shown as this job's.
+    pub fn watch<R>(&self, work: impl FnOnce() -> R) -> R {
+        let shared = self.shared.clone();
+        progress::watch(Arc::new(move |step, done, total| {
+            shared.update(|p| *p = Progress { step: step.to_string(), done, total });
+            !shared.cancel.load(Ordering::Relaxed)
+        }), work)
     }
 
     fn send(&self, update: Update<T>) -> bool {
@@ -195,6 +207,7 @@ impl View {
     /// Esc), which only a task that says it `can_cancel` offers.
     pub fn popup(&self, ctx: &egui::Context, can_cancel: bool) -> bool {
         let waited = self.started.elapsed();
+        ctx.set_cursor_icon(super::pointer::shape(super::pointer::Action::Waiting(can_cancel)));
         if waited < DELAY {
             dialog::block_input(ctx, "job");
             ctx.request_repaint_after(DELAY - waited);
@@ -248,6 +261,8 @@ type Then = Box<dyn FnOnce(&mut Shell)>;
 struct Running {
     view: View,
     can_cancel: bool,
+    /// It writes files: the window stays open until it is done.
+    writes: bool,
     /// What to do with the result, once there is one.
     poll: Box<dyn FnMut() -> Option<Then>>,
 }
@@ -256,11 +271,20 @@ struct Running {
 pub struct Jobs {
     ctx: egui::Context,
     running: Option<Running>,
+    /// How long a task may hold the window before it goes on in the background: what is over by
+    /// then feels like any click. Tests wait for the result, so they can look at it straight away.
+    patience: Duration,
 }
 
 impl Jobs {
     pub fn new(ctx: &egui::Context) -> Self {
-        Self { ctx: ctx.clone(), running: None }
+        Self { ctx: ctx.clone(), running: None, patience: if cfg!(test) { Duration::MAX } else { Duration::from_millis(40) } }
+    }
+
+    /// Leave every task to later frames, as a slow one is outside the tests.
+    #[cfg(test)]
+    pub(super) fn wait_not_at_all(&mut self) {
+        self.patience = Duration::ZERO;
     }
 }
 
@@ -289,19 +313,44 @@ impl Shell {
             let then = then.take()?;
             Some(Box::new(move |shell: &mut Shell| then(shell, result)) as Then)
         };
-        self.jobs.running = Some(Running { view, can_cancel, poll: Box::new(poll) });
+        self.jobs.running = Some(Running { view, can_cancel, writes: false, poll: Box::new(poll) });
         true
     }
 
-    /// [`Shell::start_job`] for callers. Tests wait for the result here, so they can look at it
-    /// straight away.
+    /// [`Shell::start_job`] for callers: a quick task is over before this returns.
     pub(super) fn run_job<T: Send + 'static>(
         &mut self, title: &str, can_cancel: bool, work: impl FnOnce(&Worker<T>) -> T + Send + 'static, then: impl FnOnce(&mut Shell, Result<T, String>) + 'static,
     ) {
-        if self.start_job(title, can_cancel, work, then) && cfg!(test) {
-            while !self.job_poll() {
-                std::thread::sleep(Duration::from_millis(1));
+        if self.start_job(title, can_cancel, work, then) {
+            self.job_wait();
+        }
+    }
+
+    /// [`Shell::run_job`] for an engine command: one that `writes` files cannot be cancelled, and
+    /// the window does not close under it.
+    pub(super) fn run_job_writing<T: Send + 'static>(
+        &mut self, title: &str, writes: bool, work: impl FnOnce(&Worker<T>) -> T + Send + 'static, then: impl FnOnce(&mut Shell, Result<T, String>) + 'static,
+    ) {
+        if self.start_job(title, !writes, work, then) {
+            if let Some(running) = &mut self.jobs.running {
+                running.writes = writes;
             }
+            self.job_wait();
+        }
+    }
+
+    /// Whether the running task writes files.
+    pub(super) fn job_writing(&self) -> bool {
+        self.jobs.running.as_ref().is_some_and(|r| r.writes)
+    }
+
+    fn job_wait(&mut self) {
+        if self.jobs.patience.is_zero() {
+            return; // Not even one look: a task that was over at once would be handed over here.
+        }
+        let began = Instant::now();
+        while !self.job_poll() && began.elapsed() < self.jobs.patience {
+            std::thread::sleep(Duration::from_millis(1));
         }
     }
 
@@ -310,6 +359,7 @@ impl Shell {
         let Some(then) = self.jobs.running.as_mut().map(|r| (r.poll)()) else { return true };
         let Some(then) = then else { return false };
         self.jobs.running = None;
+        self.drag_view = None;
         then(self);
         true
     }
@@ -317,14 +367,22 @@ impl Shell {
     /// Each frame: finish the running task, or keep the window closed to input and show the
     /// progress popup. Cancel drops the task, and what it was building with it.
     pub(super) fn jobs_frame(&mut self, ctx: &egui::Context) {
-        if self.job_poll() {
+        let over = self.job_poll();
+        super::popout::set_busy(ctx, !over);
+        if over {
             return;
         }
         let Some(running) = &self.jobs.running else { return };
         if running.view.popup(ctx, running.can_cancel) {
-            let note = format!("{}: cancelled, nothing was changed", running.view.title());
-            self.jobs.running = None;
-            self.messages.push(note);
+            self.job_cancel();
+        }
+    }
+
+    /// Drop the running task. Nothing has changed yet: that is what `then` would have done.
+    pub(super) fn job_cancel(&mut self) {
+        if let Some(running) = self.jobs.running.take() {
+            self.drag_view = None;
+            self.messages.push(format!("{}: cancelled, nothing was changed", running.view.title()));
         }
     }
 

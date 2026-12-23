@@ -110,7 +110,7 @@ cmd!(ARCS_TO_TRACKS, "pcb.tools.convert.convert_selected_arcs_to_tracks", "Conve
     });
 
 /// The same layer on the other side of the board, for a part flipped to the bottom.
-fn other_side(l: pcb::Layer, last: u8) -> pcb::Layer {
+pub(super) fn other_side(l: pcb::Layer, last: u8) -> pcb::Layer {
     use pcb::Layer as L;
     match l {
         L::Copper(n) => L::Copper(last.saturating_sub(n)),
@@ -133,7 +133,7 @@ pub(super) fn placed(k: &pcb::Kind, pl: &Placement, last: u8, designator: &str) 
     match &mut k {
         pcb::Kind::Track { layer, a, b, .. } => (*layer, *a, *b) = (side(*layer), pl.apply(*a), pl.apply(*b)),
         pcb::Kind::Arc { layer, arc: x, .. } => (*layer, *x) = (side(*layer), arc(x)),
-        pcb::Kind::Via(v) => v.at = pl.apply(v.at),
+        pcb::Kind::Via(v) => *v = pcb::Via { at: pl.apply(v.at), ..if pl.mirror { v.flipped(side) } else { v.clone() } },
         pcb::Kind::Pad(p) => {
             p.at = pl.apply(p.at);
             p.angle = pl.angle(p.angle).rem_euclid(360.0);

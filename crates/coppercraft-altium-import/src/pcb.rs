@@ -76,6 +76,18 @@ impl Ctx<'_> {
             l => l.paired_mechanical(),
         }
     }
+
+    /// The place of copper layer `l` in the stack, as [`coppercraft_model::copper::position`].
+    pub(crate) fn place(&self, l: Layer) -> Option<usize> {
+        let layers: Vec<Layer> = self.copper.iter().map(|&id| self.layer(AL::from_id(id))).collect();
+        coppercraft_model::copper::position(&layers, l)
+    }
+
+    /// Where a via of a bottom-side part ends, counted from the other side: always by its place
+    /// in the stack, as the place across from an internal plane may be a signal layer.
+    pub(crate) fn flip_via(&self, l: Layer) -> Layer {
+        self.flip(self.place(l).map_or(l, |p| Layer::Copper(p as u8)))
+    }
 }
 
 /// Maps board-space geometry into a footprint's frame (the inverse of its placement).
@@ -115,6 +127,40 @@ fn shape(code: u8, raw: &[u8], slot: usize) -> PadShape {
     }
 }
 
+/// The size and shape the pad has on every inner layer, where its stack gives them their own
+/// (mode 1, or 2 with a size for each layer). The error is a stack [`Pad::mid`] cannot hold: the
+/// inner layers differ, or the file does not give them all.
+pub(crate) fn inner(a: &ap::Pad) -> Result<Option<(PadShape, Point)>, ()> {
+    let raw = a.prim().sub(5);
+    let size = |x: i32, y: i32| if a.slot_along_y() { p(y, x) } else { p(x, y) };
+    let real = |s: &(PadShape, Point)| s.1.x > 0 && s.1.y > 0;
+    match a.stack_mode() {
+        1 => Ok(Some((shape(a.mid_shape(), raw, 1), size(a.mid_size_x(), a.mid_size_y()))).filter(real)),
+        2 => {
+            // Which entry is which layer is not documented, so only all alike is sure to be right.
+            let s = a.size_and_shape().ok_or(())?;
+            let at = |k: usize| (shape(s.shape(k), raw, k + 1), size(s.size_x(k), s.size_y(k)));
+            let first = at(0);
+            if real(&first) && (1..29).all(|k| at(k) == first) { Ok(Some(first)) } else { Err(()) }
+        }
+        _ => Ok(None),
+    }
+}
+
+/// Says which through-hole pads have inner layers [`inner`] cannot give; `part` names component `c`.
+pub(crate) fn uneven_pads(d: &PcbDoc, file: &str, part: impl Fn(usize) -> String) -> Option<String> {
+    let copper = d.copper_layers();
+    // Nothing is lost on a board known to have no inner signal layer.
+    if copper.len() > 1 && !copper.iter().any(|l| (2..=31).contains(&l.id)) {
+        return None;
+    }
+    let n = d.components().len();
+    let name = |a: &ap::Pad| owner(a.component(), n).map_or_else(|| format!("free pad {}", a.name()), |c| format!("{}.{}", part(c), a.name()));
+    let mut names: Vec<String> = d.pads().iter().filter(|a| a.layer() == AL::MultiLayer && inner(a).is_err()).map(name).collect();
+    names.dedup();
+    (!names.is_empty()).then(|| format!("{file}: the inner layers of these pads differ in size or shape, or the file does not give them all, which is not imported: {}. They are drawn with the top's size there, so check the copper around them on the inner layers against Altium", names.join(", ")))
+}
+
 fn pad(cx: &Ctx, a: &ap::Pad) -> Pad {
     let main = a.prim().sub(4);
     let raw = a.prim().sub(5);
@@ -124,9 +170,6 @@ fn pad(cx: &Ctx, a: &ap::Pad) -> Pad {
     let size = |x: i32, y: i32| if turned { p(y, x) } else { p(x, y) };
     let top = (shape(a.top_shape(), raw, 0), size(a.top_size_x(), a.top_size_y()));
     let bot = (shape(a.bottom_shape(), &[], 0), size(a.bottom_size_x(), a.bottom_size_y()));
-    // The inner layers' own size counts only in a top, middle, bottom stack; elsewhere it is stale.
-    let mid = (shape(a.mid_shape(), raw, 1), size(a.mid_size_x(), a.mid_size_y()));
-    let own_mid = a.stack_mode() == 1 && mid.1.x > 0 && mid.1.y > 0 && mid != top;
     let layer = cx.layer(a.layer());
     let i32_at = |o: usize| main.get(o..o + 4).map(|b| i32::from_le_bytes([b[0], b[1], b[2], b[3]]));
     // Expansion modes (offsets 101, 102): 2 is a manual value (paste at 86, mask at 90).
@@ -144,7 +187,7 @@ fn pad(cx: &Ctx, a: &ap::Pad) -> Pad {
         shape: top.0,
         size: top.1,
         bottom: (layer == Layer::MultiLayer && bot != (shape(a.top_shape(), &[], 0), top.1)).then_some(bot),
-        mid: (layer == Layer::MultiLayer && own_mid).then_some(mid),
+        mid: inner(a).ok().flatten().filter(|m| layer == Layer::MultiLayer && *m != top),
         expansion: Expansion { mask: manual(102, 90), paste: manual(101, 86) },
         hole,
         net: net(a.net()),
@@ -212,8 +255,12 @@ fn region_polygon(r: &ap::Region) -> Polygon {
 
 /// The import revision boards are stamped with: 2 reads the whole stack (mask, plies, types), and
 /// rules and stack are written back; 3 reads a slot along its pad's Y as the pad turned a quarter;
-/// 4 reads component classes; 5 reads a pad's own size on the inner layers.
-pub(crate) const BOARD_REV: u32 = 5;
+/// 4 reads component classes; 5 reads a pad's own size on the inner layers; 6 reads it from a pad
+/// with a size for each layer too; 7 has the layers of a via in a bottom-side part seen from that
+/// part's side ([`VIA_REV`]).
+pub(crate) const BOARD_REV: u32 = VIA_REV;
+/// The [`BOARD_REV`] from which a size for each layer is read.
+pub(crate) const LAYERS_REV: u32 = 6;
 /// The [`BOARD_REV`] from which a pad's own size on the inner layers is read.
 pub(crate) const MID_REV: u32 = 5;
 /// The [`BOARD_REV`] from which component classes are read.
@@ -497,6 +544,7 @@ pub fn board(project: &mut Project, d: &PcbDoc, file: &str, warnings: &mut Vec<S
         let at = p(v.x(), v.y());
         let at = comp.map_or(at, |c| frames[c].p(at));
         let via = Via { at, diameter: nm(v.diameter()), hole: nm(v.hole()), from: cx.layer(v.from_layer()), to: cx.layer(v.to_layer()) };
+        let via = if comp.is_some_and(|c| frames[c].pl.mirror) { via.flipped(|l| cx.flip_via(l)) } else { via };
         let new = put(&mut b, project, comp, "Vias6", i, net(v.net()), Kind::Via(via));
         let layers: Vec<Layer> = v.unused_layer_ids().into_iter().filter(|l| cx.copper.contains(l)).map(|l| cx.layer(AL::from_id(l))).collect();
         if !layers.is_empty() {
@@ -507,6 +555,7 @@ pub fn board(project: &mut Project, d: &PcbDoc, file: &str, warnings: &mut Vec<S
     if askew > 0 {
         warnings.push(format!("{file}: {askew} slotted hole(s) are turned to an angle other than 0 or 90 degrees inside their pad, which is not imported: they were read as running along the pad, so check those slots before making drill files"));
     }
+    warnings.extend(uneven_pads(d, file, |c| b.components[c].designator.clone()));
     for (i, a) in d.pads().iter().enumerate() {
         let comp = owner(a.component(), n);
         let mut pd = pad(&cx, a);

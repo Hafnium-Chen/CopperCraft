@@ -16,7 +16,7 @@ use gbr::Gerber;
 pub use collect::{Collected, collect};
 pub use collect::{blind_warning, check_vias, via_span};
 /// Board text, fab drawing tables and drills live in coppercraft-shapes, shared with the views and checks.
-pub use coppercraft_shapes::{Drill, font, span_name, table, ttf};
+pub use coppercraft_shapes::{Drill, drills, font, span_name, table, ttf};
 pub use gbr::{Ap, Attr, Prim};
 pub use silkclip::silk_warnings;
 use std::path::{Path, PathBuf};
@@ -205,7 +205,7 @@ fn job_file(board: &Board, stem: &str, files: &[(String, String, String, String)
         list.push(serde_json::json!({"Path": format!("{stem}-{suffix}.drl"), "FileFunction": format!("{function},Drill")}));
     }
     let v = serde_json::json!({
-        "Header": {"GenerationSoftware": {"Vendor": "CopperCraft", "Application": "CopperCraft", "Version": "0.1.0"}},
+        "Header": {"GenerationSoftware": {"Vendor": "CopperCraft", "Application": "CopperCraft", "Version": env!("CARGO_PKG_VERSION")}},
         "GeneralSpecs": {
             "ProjectId": {"Name": stem},
             "Size": {"X": w, "Y": h},

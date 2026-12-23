@@ -321,8 +321,10 @@ impl Shell {
             Win::Shield => ("pcb.via_shield", json!({"board": board, "net": s.net, "nets": s.shielded, "pitch": s.pitch.trim(), "diameter": opt_len(&s.diameter), "hole": opt_len(&s.hole)})),
             Win::Remove => ("pcb.via_stitch.remove", json!({"board": board, "net": s.remove_net})),
         };
-        if self.engine(id, p).is_some() {
-            self.stitch.win = None;
-        }
+        self.engine_job(id, p, |shell, done| {
+            if done.is_some() {
+                shell.stitch.win = None;
+            }
+        });
     }
 }

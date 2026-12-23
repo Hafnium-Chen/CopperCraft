@@ -107,9 +107,11 @@ impl Shell {
             }
             Click::Left => {
                 let p = self.pad_array.params(b, at, self.units_mm);
-                if self.engine("pcb.place.pad_array", p).is_some() {
-                    self.tool = Tool::Select;
-                }
+                self.engine_job("pcb.place.pad_array", p, |shell, placed| {
+                    if placed.is_some() {
+                        shell.tool = Tool::Select;
+                    }
+                });
             }
             _ => {}
         }

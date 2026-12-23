@@ -5,7 +5,7 @@
 use super::Shell;
 use super::tools::{Tool, len};
 use crate::view;
-use coppercraft_model::geom::Point;
+use coppercraft_model::geom::{Coord, Point};
 use coppercraft_model::pcb;
 use coppercraft_route::{Corner, InteractiveRoute, Mode, Moved, Options, Proposal, Start};
 use egui::{Color32, Stroke};
@@ -25,28 +25,66 @@ pub struct Live {
     from: Point,
     /// The copper layer it started on.
     layer: u8,
+    /// The width and via (diameter, hole) chosen before it started; None follows the rules.
+    width0: Option<Coord>,
+    via0: Option<(Coord, Coord)>,
+    /// Choose Width or Choose Via Size is open (size_pick.rs).
+    pub(super) pick: Option<super::size_pick::SizePick>,
     /// It started with the corner flipped (Space before the first click).
     flip0: bool,
-    /// Each kept click ([x, y]) or layer change ("via:<n>"), replayed by the engine on finish.
+    /// Each kept click ([x, y]), layer change ("via:<n>"), flip or new size ("width:..."), replayed
+    /// by the engine on finish.
     stops: Vec<Value>,
     prop: Proposal,
     cursor: Option<Point>,
 }
 
-impl Shell {
-    fn route_options(&self) -> Options {
-        let width = if self.opts.width_set { len(&self.opts.width) } else { None };
-        Options { mode: MODES[self.opts.route_mode as usize].0, corner: CORNER_IDS[self.opts.corner as usize % CORNER_IDS.len()].0, width, arc_radius: self.opts.arc_radius, ..Default::default() }
+/// A stop that changes a size and adds no copper.
+fn is_size(s: &Value) -> bool {
+    s.as_str().is_some_and(|s| s.starts_with("width:") || s.starts_with("via_size:"))
+}
+
+impl Live {
+    pub(super) fn route(&self) -> &InteractiveRoute {
+        &self.r
     }
 
-    fn live_begin(&mut self, board: usize, from: Point, layer: u8) -> Option<Live> {
+    /// Where the head ends.
+    pub(super) fn end(&self) -> Point {
+        self.prop.end
+    }
+
+    /// Carry on from the last click with a new size ("width:0.3mm", "via_size:0.6mm/0.3mm").
+    pub(super) fn set_size(&mut self, stop: &str) -> Result<(), String> {
+        coppercraft_engine::commands::pcb_route::size_stop(&mut self.r, stop)?;
+        // Of several choices of one size at the same click only the last counts.
+        let kind = stop.split_once(':').map_or("", |(k, _)| k).to_string();
+        let tail = self.stops.iter().rposition(|s| !is_size(s)).map_or(0, |i| i + 1);
+        if let Some(i) = (tail..self.stops.len()).find(|i| self.stops[*i].as_str().is_some_and(|s| s.split_once(':').is_some_and(|(k, _)| k == kind))) {
+            self.stops.remove(i);
+        }
+        self.stops.push(json!(stop));
+        self.prop = match self.cursor {
+            Some(at) => self.r.move_to(at),
+            None => self.r.proposal(),
+        };
+        Ok(())
+    }
+}
+
+impl Shell {
+    fn route_options(&self, width: Option<Coord>, via: Option<(Coord, Coord)>) -> Options {
+        Options { via, mode: MODES[self.opts.route_mode as usize].0, corner: CORNER_IDS[self.opts.corner as usize % CORNER_IDS.len()].0, width, arc_radius: self.opts.arc_radius, ..Default::default() }
+    }
+
+    fn live_begin(&mut self, board: usize, from: Point, layer: u8, width0: Option<Coord>, via0: Option<(Coord, Coord)>) -> Option<Live> {
         let b = self.session.project.boards.get(board)?;
-        match InteractiveRoute::start(b, Start::Point(from), Some(pcb::Layer::Copper(layer)), self.route_options()) {
+        match InteractiveRoute::start(b, Start::Point(from), Some(pcb::Layer::Copper(layer)), self.route_options(width0, via0)) {
             Ok(mut r) => {
                 if self.opts.route_flip {
                     r.flip_corner();
                 }
-                Some(Live { prop: r.proposal(), r, board, from, layer, flip0: self.opts.route_flip, stops: vec![], cursor: None })
+                Some(Live { prop: r.proposal(), r, board, from, layer, width0, via0, pick: None, flip0: self.opts.route_flip, stops: vec![], cursor: None })
             }
             Err(e) => {
                 self.messages.push(e);
@@ -60,16 +98,40 @@ impl Shell {
         matches!(self.tool, Tool::Route { .. }).then(|| MODES[self.opts.route_mode as usize].2)
     }
 
+    /// The copper layer a new track starts on: the current one. An internal plane is negative and
+    /// cannot be routed on, so there it is the nearest signal layer (the upper of two as near),
+    /// which becomes the current layer, and a message says so.
+    fn route_start_layer(&mut self, board: usize) -> u8 {
+        let now = &self.layers[self.active_layer];
+        let plane = match now.id {
+            pcb::Layer::Copper(n) => return n,
+            l @ pcb::Layer::Plane(_) => l,
+            _ => return 0,
+        };
+        let copper = coppercraft_model::copper::layers(&self.session.project.boards[board]);
+        let here = copper.iter().position(|l| *l == plane).unwrap_or(0);
+        let near = copper.iter().enumerate().filter_map(|(i, l)| if let pcb::Layer::Copper(n) = l { Some((i.abs_diff(here), *n)) } else { None });
+        let n = near.min_by_key(|(far, _)| *far).map_or(0, |(_, n)| n);
+        let from = now.name;
+        if let Some(i) = self.layers.iter().position(|l| l.id == pcb::Layer::Copper(n)) {
+            self.active_layer = i;
+            self.messages.push(format!("{from} is an internal plane, which cannot be routed on: routing on {}, the nearest signal layer", self.layers[i].name));
+        }
+        n
+    }
+
     /// A left click with the route tool at a snapped point; `copper` is the net of the pad, via
     /// or track end under it (Some(None) for copper on no net).
     pub(super) fn live_click(&mut self, at: Point, copper: Option<Option<String>>) {
         let Some(board) = self.board_index() else { return };
+        // A click beside the open size list only closes it.
+        if self.live.as_mut().is_some_and(|l| l.pick.take().is_some()) {
+            return;
+        }
         let Some(l) = &mut self.live else {
-            let layer = match self.layers[self.active_layer].id {
-                pcb::Layer::Copper(n) => n,
-                _ => 0,
-            };
-            self.live = self.live_begin(board, at, layer);
+            let layer = self.route_start_layer(board);
+            let width = len(&self.opts.width).filter(|_| self.opts.width_set);
+            self.live = self.live_begin(board, at, layer, width, self.opts.route_via);
             if let Some(l) = &self.live {
                 // The width follows the Width rule (or the last width typed in).
                 if !self.opts.width_set {
@@ -96,7 +158,7 @@ impl Shell {
 
     /// Follow the cursor (call every frame before drawing).
     pub(super) fn live_move(&mut self, at: Point) {
-        if let Some(l) = &mut self.live && l.cursor != Some(at) {
+        if let Some(l) = &mut self.live && l.pick.is_none() && l.cursor != Some(at) {
             l.cursor = Some(at);
             l.prop = l.r.move_to(at);
         }
@@ -104,18 +166,21 @@ impl Shell {
 
     /// Commit what was kept as one engine command and wait for the next start.
     pub(super) fn live_finish(&mut self) {
-        if let Some(l) = self.live.take() && l.stops.iter().any(|s| s != "flip") {
+        if let Some(l) = self.live.take() && l.stops.iter().any(|s| s != "flip" && !is_size(s)) {
             let mut p = json!({"board": l.board, "from": [l.from.x, l.from.y], "layer": l.layer, "to_points": l.stops, "mode": MODES[self.opts.route_mode as usize].1, "corner": CORNER_IDS[self.opts.corner as usize % CORNER_IDS.len()].1, "partial": true});
             if l.flip0 {
                 p["to_points"].as_array_mut().expect("stops").insert(0, json!("flip"));
             }
-            if self.opts.width_set {
-                p["width"] = json!(self.opts.width);
+            if let Some((d, h)) = l.via0 {
+                p["to_points"].as_array_mut().expect("stops").insert(0, json!(super::size_pick::via_stop(d, h)));
+            }
+            if let Some(w) = l.width0 {
+                p["width"] = json!(w);
             }
             if let Some(r) = self.opts.arc_radius {
                 p["arc_radius"] = json!(r);
             }
-            self.engine("pcb.route.interactive", p);
+            self.engine_start("pcb.route.interactive", p);
         }
         self.tool = Tool::Route { points: vec![], net: None, layer: 0 };
     }
@@ -133,7 +198,7 @@ impl Shell {
     }
 
     /// Keep the track to the cursor, drop a via and carry on on copper layer `to(now)`.
-    fn route_layer_to(&mut self, to: impl Fn(u8) -> u8) {
+    pub(super) fn route_layer_to(&mut self, to: impl Fn(u8) -> u8) {
         let Some(l) = &mut self.live else { return };
         let (end, anchor) = (l.prop.end, l.r.anchor());
         if end != anchor {
@@ -159,7 +224,7 @@ impl Shell {
     /// Rebuild the route from its start with `stops` (Backspace, or a new mode or corner style).
     fn live_replay(&mut self, stops: Vec<Value>) {
         let Some(old) = self.live.take() else { return };
-        let Some(mut l) = self.live_begin(old.board, old.from, old.layer) else { return };
+        let Some(mut l) = self.live_begin(old.board, old.from, old.layer, old.width0, old.via0) else { return };
         if l.flip0 != old.flip0 {
             l.r.flip_corner();
             l.flip0 = old.flip0;
@@ -167,6 +232,9 @@ impl Shell {
         for s in stops {
             match s.as_str().and_then(|v| v.strip_prefix("via:")).and_then(|n| n.parse::<u8>().ok()) {
                 _ if s == "flip" => l.r.flip_corner(),
+                _ if is_size(&s) => {
+                    let _ = coppercraft_engine::commands::pcb_route::size_stop(&mut l.r, s.as_str().unwrap_or_default());
+                }
                 Some(n) => {
                     if l.r.switch_to(pcb::Layer::Copper(n)).is_err() {
                         break;
@@ -195,15 +263,16 @@ impl Shell {
         self.live = Some(l);
     }
 
-    /// Backspace while routing: take back the last click (or via).
+    /// Backspace while routing: take back the last click (or via). A size chosen since stays.
     pub(super) fn live_back(&mut self) {
         let Some(l) = &self.live else { return };
         let mut stops = l.stops.clone();
-        if stops.pop().is_none() {
+        let Some(last) = stops.iter().rposition(|s| !is_size(s)) else {
             self.live = None;
             self.tool = Tool::Route { points: vec![], net: None, layer: 0 };
             return;
-        }
+        };
+        stops.remove(last);
         self.live_replay(stops);
     }
 
@@ -263,7 +332,7 @@ impl Shell {
         self.live_restyle();
     }
 
-    /// The mode, corner style or width changed: route again from the start with the new options.
+    /// The mode or corner style changed: route again from the start with the new options.
     pub(super) fn live_restyle(&mut self) {
         if let Some(l) = &self.live {
             let stops = l.stops.clone();
@@ -420,5 +489,31 @@ mod tests {
         s.live_finish();
         let tracks: Vec<_> = items(&s).into_iter().filter(|k| matches!(k, pcb::Kind::Track { .. })).collect();
         assert_eq!(tracks.len(), 1, "{tracks:?}");
+    }
+
+    /// An internal plane cannot be routed on: the track starts on the signal layer nearest to it
+    /// in the stack, whose tab comes forward, and a message says so (#812).
+    #[test]
+    fn a_route_started_on_an_internal_plane_goes_to_the_nearest_signal_layer() {
+        use pcb::{Layer, LayerStack, StackKind, StackLayer};
+        let sl = |layer| StackLayer { layer: Some(layer), name: format!("{layer:?}"), kind: if matches!(layer, Layer::Plane(_)) { StackKind::Plane } else { StackKind::Signal }, thickness: 35_000, material: String::new(), dielectric_constant: None, ply: None };
+        let copper = [Layer::Copper(0), Layer::Plane(0), Layer::Plane(1), Layer::Copper(3), Layer::Plane(2), Layer::Copper(5)];
+        // Plane 3 has a signal layer on each side: the upper one, as from the top down.
+        for (plane, to) in [(0, 0), (1, 3), (2, 3)] {
+            let mut s = shell();
+            s.session.project.boards[0].stack = LayerStack { layers: copper.map(sl).into() };
+            let tabs = crate::view::board_layers(&s.session.project.boards[0], &[]);
+            super::super::sync_layers(&mut s.layers, &mut s.active_layer, tabs, copper.len());
+            s.active_layer = s.layers.iter().position(|l| l.id == Layer::Plane(plane)).unwrap();
+            s.live_click(p(20.0, 20.0), None);
+            assert_eq!(s.live.as_ref().map(|l| l.r.layer()), Some(Layer::Copper(to)), "from plane {plane}");
+            assert_eq!(s.layers[s.active_layer].id, Layer::Copper(to), "from plane {plane}");
+            let said = s.messages.last().map(|m| m.to_string()).unwrap_or_default();
+            assert!(said.contains(&format!("Plane({plane}) is an internal plane")) && said.contains(&format!("routing on Copper({to})")), "{said}");
+            s.live_move(p(30.0, 20.0));
+            s.live_click(p(30.0, 20.0), None);
+            s.live_finish();
+            assert!(items(&s).iter().any(|k| matches!(k, pcb::Kind::Track { layer, .. } if *layer == Layer::Copper(to))), "from plane {plane}: {:?}", items(&s));
+        }
     }
 }

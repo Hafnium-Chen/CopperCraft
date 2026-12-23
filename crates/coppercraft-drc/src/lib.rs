@@ -383,17 +383,26 @@ pub fn check(board: &Board) -> Vec<Violation> {
 
 /// Run every check with exactly `rules` (no fallbacks).
 pub fn check_rules(board: &Board, rules: &[Rule]) -> Vec<Violation> {
+    let step = |n, what| _ = coppercraft_model::progress::report(what, n, 8);
+    step(0, "Checking sizes");
     let mut cx = Ctx::flatten(board, rules);
     cx.unsupported_scopes();
+    step(1, "Checking clearances");
     cx.pairs(board);
+    step(2, "Checking the board edge");
     cx.edges(board);
+    step(3, "Checking what the fab can make");
     cx.fab(board);
     cx.mfg(board);
+    step(4, "Checking for open connections");
     cx.routing(board);
     cx.vias();
+    step(5, "Checking part placement");
     cx.placement(board);
+    step(6, "Checking parallel tracks and pad entries");
     cx.parallel();
     cx.smd_entry();
+    step(7, "Checking high-speed nets");
     cx.hispeed(board);
     names::rewrite(board, &mut cx.out);
     cx.out
@@ -593,7 +602,9 @@ impl<'a> Ctx<'a> {
         self.out.push(Violation { kind: Kind::Width, message: format!("{}: {key}: width {:.3} mm is {msg}", label(r, &range), to_mm(width)), at, items: vec![key.clone()] });
     }
 
-    fn hole(&mut self, owner: usize, dia: Coord, ring: Option<Coord>, key: &ItemRef, at: Point) {
+    /// Checks a drill of `dia`. `ring` is the narrowest copper around it, and the layer that is on
+    /// when it is narrower than elsewhere.
+    fn hole(&mut self, owner: usize, dia: Coord, ring: Option<(Coord, Option<Layer>)>, key: &ItemRef, at: Point) {
         let info = &self.infos[owner];
         if let Some(r) = applicable(self.rules, &RuleKind::HoleSize, info, None)
             && let RuleValues::HoleSize(h) = r.values()
@@ -612,13 +623,14 @@ impl<'a> Ctx<'a> {
                 self.out.push(Violation { kind: Kind::Hole, message: m, at, items: vec![key.clone()] });
             }
         }
-        if let Some(copper) = ring
+        if let Some((copper, layer)) = ring
             && let Some(r) = applicable(self.rules, &RuleKind::MinimumAnnularRing, &self.infos[owner], None)
             && let Some(min) = r.length("MINIMUMRING")
         {
             let ring = (copper - dia) / 2;
             if ring < min.0 {
-                let m = format!("{}: {key}: annular ring {:.3} mm is under the minimum", label(r, &mm_str(min.0)), to_mm(ring));
+                let on = layer.and_then(|l| self.copper.name(l, false)).map_or(String::new(), |n| format!(" on {n}"));
+                let m = format!("{}: {key}: annular ring {:.3} mm{on} is under the minimum", label(r, &mm_str(min.0)), to_mm(ring));
                 self.out.push(Violation { kind: Kind::AnnularRing, message: m, at, items: vec![key.clone()] });
             }
         }
@@ -626,9 +638,9 @@ impl<'a> Ctx<'a> {
 
     fn via(&mut self, item: &Item, v: &Via, xf: Place, owner: usize, key: &ItemRef) {
         let at = xf.p(v.at);
-        self.hole(owner, v.hole, Some(v.diameter), key, at);
+        self.hole(owner, v.hole, Some((v.diameter, None)), key, at);
         self.via_size(owner, v, key, at);
-        let Some((a, b)) = self.copper.via(v) else { return };
+        let Some((a, b)) = self.copper.via(v, xf) else { return };
         let bare = self.removed.item(item.id);
         for p in a..=b {
             // Without a pad on a layer, only the barrel is there; an internal plane never has pads.
@@ -664,6 +676,9 @@ impl<'a> Ctx<'a> {
             self.unplated.insert(owner);
         }
         let removed = self.removed.pad(item.id, comp, &pad.name);
+        // The narrowest the pad gets on the layers it has copper on.
+        let across = pad.size.x.min(pad.size.y);
+        let mut narrow: Option<(Coord, Layer)> = None;
         // A drill goes through every layer, whether or not the pad has copper there.
         for on in self.copper.pad(pad, xf).filter(|on| on.here || pad.hole.is_some()) {
             // Planes have no pads: a hole there is only its barrel, connecting to the plane or not.
@@ -671,6 +686,10 @@ impl<'a> Ctx<'a> {
             if let Some(h) = pad.hole.as_ref().filter(|h| h.plated && (plane || removed.contains(&self.copper.0[on.at]))) {
                 self.add(on.at, net, hole_geo(at, angle, h), owner, key, true);
                 continue;
+            }
+            let width = on.size.x.min(on.size.y);
+            if on.here && !plane && width > 0 && narrow.is_none_or(|n| width < n.0) {
+                narrow = Some((width, self.copper.0[on.at]));
             }
             // As the Gerber has it: a non-plated pad no bigger than its hole has no copper.
             let bare = pad.hole.as_ref().is_some_and(|h| !h.plated && covers(h, on.size));
@@ -686,7 +705,7 @@ impl<'a> Ctx<'a> {
             }
         }
         if let Some(h) = &pad.hole {
-            let ring = (h.plated && h.slot.is_none()).then(|| pad.size.x.min(pad.size.y));
+            let ring = (h.plated && h.slot.is_none()).then(|| narrow.map_or((across, None), |(w, l)| (w, (w != across).then_some(l))));
             self.hole(owner, h.diameter, ring, key, at);
         }
     }

@@ -104,7 +104,7 @@ impl Shell {
     }
 
     /// Save the parts and the project before the session goes. False leaves it unsaved.
-    fn save_all(&mut self) -> bool {
+    pub(super) fn save_all(&mut self) -> bool {
         if self.session.path.is_none() && !self.save_design(false) {
             return false;
         }
@@ -142,6 +142,10 @@ impl Shell {
     }
 
     fn finish_guard_if_ready(&mut self, ctx: &egui::Context) {
+        // Files half written are worth nothing: close once they are done.
+        if self.job_writing() {
+            return;
+        }
         let Some(after) = self.rec.closing.clone() else { return };
         let needs_save = self.needs_save(&after);
         if (!needs_save || automated()) && let Some(after) = self.rec.closing.take() {
@@ -160,9 +164,9 @@ impl Shell {
         }
     }
 
-    /// The main window is asked to close with unsaved work: keep it, and bring it up to ask.
+    /// The main window is asked to close with unsaved work, or while files are being written: keep it, and bring it up.
     fn hold_close(&mut self, ctx: &egui::Context) {
-        if ctx.input(|i| i.viewport().close_requested()) && !self.rec.may_close && self.unsaved() {
+        if ctx.input(|i| i.viewport().close_requested()) && !self.rec.may_close && (self.job_writing() || self.unsaved()) {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
             self.guard(After::Window);
             super::doc_windows::bring_up(ctx, egui::ViewportId::ROOT);
@@ -202,6 +206,9 @@ impl Shell {
         self.title(ctx);
         if !super::native_menu::close_swallowed() {
             self.hold_close(ctx);
+        }
+        if self.job_writing() {
+            return;
         }
         let choice = if let Some(after) = &self.rec.closing {
             let name = self.display_name();

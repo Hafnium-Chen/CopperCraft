@@ -3,9 +3,11 @@
 //! project; anything that changes the design runs an engine command.
 
 mod board;
+mod board_text;
 mod dimprops;
 pub(super) use board::layer_looks;
 mod files;
+mod fp_wizard;
 mod impedance;
 mod libfilter;
 mod library;
@@ -18,13 +20,16 @@ pub(in crate::shell) mod part_text;
 mod query;
 mod schfilter;
 mod schprops;
+pub(super) use objects::shape_name;
 pub(super) use schprops::justify_pick;
 mod stack;
 mod stack_draw;
 mod partedit;
-pub(super) use partedit::{PART_DOC, PeTool};
+pub(super) use partedit::{PART_DOC, PeTool, footprint_source};
 mod project;
+mod project_find;
 mod project_libs;
+mod project_tree;
 mod supplier;
 pub(super) use supplier::SupplierJob;
 mod tables;
@@ -113,6 +118,12 @@ pub struct State {
     closed: std::collections::HashSet<u64>,
     /// The document being renamed in the Projects tree, and the name typed so far.
     renaming: Option<(DocKind, usize, String)>,
+    /// The Projects panel: the search text and what it found, each sheet's place in the hierarchy
+    /// (per edit count), and which of Variants, Other libraries and Output files are unfolded.
+    find: String,
+    found: Option<((u64, String), Vec<project_find::Hit>)>,
+    sheet_tree: Option<(u64, Vec<(usize, usize)>)>,
+    folds: [bool; 3],
     /// File names, keyed by the save path and each document's id and name.
     names: Option<NamesKey>,
     /// The Find Similar Objects window.
@@ -151,8 +162,6 @@ pub struct State {
     sup_out: Option<Result<String, String>>,
     /// Tools > Footprint Manager, while it is open.
     pub fpm: Option<super::fp_manager::FpManager>,
-    /// Tools > Update Symbols From Libraries, while it is open.
-    pub usym: Option<super::update_symbols::UpdateSymbols>,
     /// The last Components search: (query, library size, indices into `library.parts` in display order).
     lib_hits: Option<(String, usize, Vec<usize>)>,
     /// The Components panel filters, and the MPNs two parts share (with the library size it was made for).
@@ -210,6 +219,8 @@ impl State {
     /// Drop what was worked out from the project as it was.
     pub(super) fn forget(&mut self) {
         (self.nav_cache, self.net_cache, self.bom_table, self.drc) = (None, None, None, None);
+        (self.found, self.sheet_tree) = (None, None);
+        self.find.clear();
     }
 
     /// The board as the canvas should draw it, without the object kinds hidden in View Configuration.
@@ -405,7 +416,7 @@ impl Shell {
     }
 
     /// A typed length: a bare number is in the current units.
-    fn pn_parse(&self, s: &str) -> Option<Coord> {
+    pub(super) fn pn_parse(&self, s: &str) -> Option<Coord> {
         let s = s.trim();
         let s = if s.parse::<f64>().is_ok() { format!("{s}{}", if self.units_mm { "mm" } else { "mil" }) } else { s.to_string() };
         serde_json::from_value::<coppercraft_engine::commands::Len>(json!(s)).ok().map(|l| l.0)

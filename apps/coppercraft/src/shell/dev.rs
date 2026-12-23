@@ -21,7 +21,8 @@
 //! `press:Enter` presses a key the same way; the steps after one wait until it has landed.
 //! `open:<path>` opens a project as Home's Recent list does, and `edit:<part>` a library part as
 //! the Projects panel does. A project or board that opens in the
-//! background is waited for; `COPPERCRAFT_SHOT_OPENING=1` pictures its "Opening" notice instead.
+//! background is waited for; `COPPERCRAFT_SHOT_OPENING=1` pictures its "Opening" notice
+//! instead, and `=task` waits for that but pictures the progress of the last step's command.
 //! `COPPERCRAFT_SLOW_FRAME_MS=50` makes a shot run name each step with its frame and every frame
 //! that took longer than that, which is how to find what a click costs.
 //! A step the runner cannot read (`ctrl:1`, a misspelt step) is refused with the fix on stderr:
@@ -237,7 +238,12 @@ impl Shell {
     /// A project or board is being opened in the background, and the run shows it, not the notice
     /// (`COPPERCRAFT_SHOT_OPENING=1` takes the picture of the notice).
     fn dev_opening(&self) -> bool {
-        (self.job_running() || self.board_open.busy()) && std::env::var_os("COPPERCRAFT_SHOT_OPENING").is_none()
+        let task = self.job_running() || super::outjob_doc::checking();
+        match std::env::var("COPPERCRAFT_SHOT_OPENING").as_deref() {
+            Ok("task") => self.board_open.busy() || (task && !self.dev.clicks.is_empty()),
+            Ok(_) => false,
+            Err(_) => task || self.board_open.busy(),
+        }
     }
 
     fn dev_refuse(&mut self, why: String) {
@@ -287,7 +293,7 @@ impl Shell {
                 "off" => false,
                 _ => return bad(&format!("use {key}:on or {key}:off")),
             };
-            if key == "shift" { self.dev.shift = on } else { self.dev.ctrl = on }
+            if key == "shift" { (self.dev.shift, self.opts.shift) = (on, on) } else { self.dev.ctrl = on }
         } else if let Some(k) = c.strip_prefix("k:") {
             self.press_run(k);
         } else if self.dev_word(&c) || self.dock_dev(&c) || self.bpaste_dev(&c) || self.page_dev(&c) || self.stitch_dev(&c) || self.pad_array_dev(&c) || self.dim_dev(&c) || self.align_dev(&c) || self.panelize_dev(&c) {

@@ -40,7 +40,7 @@ def noerc(des, number):
     cmd("sch.place.no_erc", pin=f"{des}.{number}")
 
 def note(x, y, text):
-    cmd("sch.place.text", sheet=0, at=pos(x, y), size="100mil", text=text)
+    cmd("sch.place.text", sheet=0, at=pos(x, y), text=text)
 
 # ---------------------------------------------------------------- project and the hub part
 cmd("project.new", name="USB Hub")
@@ -167,7 +167,7 @@ for x in (-200, -100, 0, 100, 200, 300):
     wire((UX + x, UY + 1700), (UX + x, UY + 1900))
 rail(UY + 1900, *[UX + x for x in (-200, -100, 0, 100, 200, 300, 500)])
 power("+3V3", UX + 500, UY + 1900)
-wire((UX, UY - 1600), (UX, UY - 1800))
+wire((UX, UY - 1500), (UX, UY - 1800))
 gnd(UX, UY - 1800)
 # Right pins: a short stub to the name of the circuit drawn further right.
 for dy, name in ((1100, "XI"), (1000, "RESET_N"), (900, "VBUS_DET"), (700, "CFG_SEL0"), (100, "XO"), (-500, "NON_REM1"),
@@ -253,9 +253,6 @@ for x, name in ((10000, "CRFILT"), (11200, "PLLFILT"), (12400, "RBIAS")):
 note(9700, 3400, "Each name matches a hub pin. R12 sets the USB bias current.")
 note(600, 500, "J1 5.1k to GND: upstream (device). J2-J5 56k to VBUS: downstream (host).")
 cmd("sch.labels.tidy", sheet=0)
-# The hub's name goes under its lower left corner, clear of the pins and their nets.
-cmd("sch.label.move", designator="U1", dx="600mil", dy="-1850mil")
-cmd("sch.label.move", designator="U1", which="comment", dx="600mil", dy="-1850mil")
 # Part numbers by designator (no item ids): the MPN where the library's default is not the one
 # wanted, and the LCSC number for each, read from the JLC/LCSC catalogue. LCSC fills itself in
 # from the MPN only at placement, so a part whose MPN changes afterwards gets it here too.

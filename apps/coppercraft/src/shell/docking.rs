@@ -99,6 +99,11 @@ impl FramePanelContent for Bodies<'_> {
                 self.0.agents_panel(ui);
                 return Ok(());
             }
+            // Its header and its Variants, libraries and output rows stay put around the scrolled list.
+            if context.instance.0 == "view.panel.projects" {
+                self.0.pn_projects(ui);
+                return Ok(());
+            }
             egui::Frame::NONE.inner_margin(egui::Margin { left: 8, right: 4, top: 4, bottom: 4 }).show(ui, |ui| {
                 egui::ScrollArea::vertical().id_salt(("panel", &context.instance.0)).auto_shrink([false, false]).show(ui, |ui| self.0.panel_content(ui, &context.instance.0));
             });
@@ -140,8 +145,8 @@ pub(super) struct Docking {
     dark: bool,
     /// A panel a tool brought to the front of its tabs, and the tab it covered: that tab comes
     /// back when the tool ends (placing from Components shows Properties, then Components again).
-    /// The flag says a tool has been running since (a panel shown without a tool stays).
-    restore: Option<(InstanceId, InstanceId, bool)>,
+    /// A panel shown without a tool stays.
+    restore: Option<(InstanceId, InstanceId)>,
     away: Away,
     /// The Altium-style right-click menu on a panel's title bar or tab: where it was opened and for which panel.
     menu: Option<(egui::Pos2, InstanceId)>,
@@ -211,7 +216,8 @@ fn registry_allowing(panels: &[super::outline::Node], allow: &std::collections::
             default_zone,
             min_size: Size { width: 180.0, height: 120.0 },
             default_size: Size { width: 280.0, height: 260.0 },
-            max_size: Size { width: 1600.0, height: 1200.0 },
+            // No limit on height: a docked panel fills its column however tall the window is.
+            max_size: Size { width: 1600.0, height: MAX_LOGICAL },
             edge_rule: EdgeRule::None,
             surface: PanelSurface::Translucent,
             features: PanelFeatures { closable: true, collapsible: true, popout: false, tabbable: true, multi_instance: false, ..PanelFeatures::default() },
@@ -302,7 +308,7 @@ pub(super) fn default_layout(registry: &PanelRegistry) -> PanelResult<Layout> {
                 "bottom" => Zone::Bottom,
                 _ => Zone::Right,
             };
-            let size = if zone == Zone::Bottom { Size { width: 600.0, height: 200.0 } } else { Size { width: if zone == Zone::Left { 240.0 } else { 280.0 }, height: 400.0 } };
+            let size = if zone == Zone::Bottom { Size { width: 600.0, height: 200.0 } } else { Size { width: 280.0, height: 400.0 } };
             Destination::NewSection { section: section(sec), index: 0, location: SectionLocation::Dock { zone }, size }
         };
         mutations.push(Mutation::Open { kind, instance: InstanceId::new(id)?, destination: Some(destination) });
@@ -353,7 +359,10 @@ impl Docking {
         let (layout, away) = load_bytes(saved.as_deref(), &registry).or_else(|_| load_bytes(None, &registry))?;
         let runtime = build_runtime(panels, &registry, layout)?;
         // As SolidCraft's own panels: cards that let the canvas show through their edges.
-        let mut options = HostOptions::default();
+        // The tab row is the only header and there is no footer: without these zeros the host keeps
+        // an empty band above and below every panel's body.
+        let mut options = HostOptions { content_header_height: 0.0, ..Default::default() };
+        options.metrics.footer_height = 0.0;
         options.geometry.default_opaque = false;
         // Tabs keep their whole title: a tab narrower than its title would be cut to "Mess…", so
         // the tabs that do not fit go into the strip's overflow menu instead (the host's limit).
@@ -478,13 +487,13 @@ impl Docking {
                     self.open_panel(models, &panel)?;
                 } else {
                     if let Some(covered) = self.front_of(&id).filter(|f| *f != id) {
-                        self.restore = Some((id.clone(), covered, false));
+                        self.restore = Some((id.clone(), covered));
                     }
                     self.apply(models, vec![Mutation::Activate { instance: id }]).map_err(err)?;
                 }
             }
             Request::Restore => {
-                if let Some((shown, covered, _)) = self.restore.take() {
+                if let Some((shown, covered)) = self.restore.take() {
                     // Only while the panel the tool showed is still in front: not after a tab click.
                     if self.front_of(&shown).as_ref() == Some(&shown) && self.front_of(&covered).is_some() {
                         self.apply(models, vec![Mutation::Activate { instance: covered }]).map_err(err)?;
@@ -662,6 +671,31 @@ impl Docking {
         !self.script.events.is_empty()
     }
 
+    /// A side column always reaches the bottom of its dock. Heights the user set (a dragged splitter
+    /// or card edge, maybe in a smaller window) can add up to less than that, so the largest open
+    /// card of such a column gives up its set height and takes the rest. True if the layout changed.
+    fn fill_side_columns(&mut self, models: &Models) -> PanelResult<bool> {
+        let Some(frame) = self.host.frame().filter(|_| !self.host.interaction().is_captured()) else { return Ok(false) };
+        let (layout, shown) = (self.runtime.layout().layout(), &frame.layout);
+        let gap = shown.metrics.gap;
+        let bottom = shown.sections.iter().filter(|s| s.zone == Zone::Bottom).map(|s| s.outer.size.height + gap).fold(0.0, f32::max);
+        let room = shown.capacity.size.height - bottom;
+        let mut resets = vec![];
+        for column in &layout.columns {
+            let cards: Vec<_> = layout.sections.iter().filter(|s| s.column.as_ref() == Some(&column.id)).filter_map(|s| Some((s, shown.sections.iter().find(|h| h.section == s.id && !h.peek)?))).collect();
+            let used: f32 = cards.iter().map(|(_, h)| h.outer.size.height + gap).sum::<f32>() - gap;
+            if used < room - 1.0 {
+                let largest = cards.iter().map(|(s, _)| s).filter(|s| !s.collapsed && s.preferred_extent.is_some()).max_by(|a, b| a.weight.total_cmp(&b.weight));
+                resets.extend(largest.map(|s| Mutation::ResetSideHeight { section: s.id.clone() }));
+            }
+        }
+        let changed = !resets.is_empty();
+        if changed {
+            self.apply(models, resets)?;
+        }
+        Ok(changed)
+    }
+
     fn save_if_changed(&mut self) {
         let state = self.runtime.layout().inspect();
         if !self.save || state.revision == self.saved_revision || self.host.interaction().is_captured() {
@@ -719,7 +753,6 @@ impl Shell {
     pub(super) fn panel_content(&mut self, ui: &mut egui::Ui, id: &str) {
         self.soon_fields(ui, id, true);
         match id {
-            "view.panel.projects" => self.projects(ui),
             "view.panel.properties" => self.properties(ui),
             "view.panel.messages" => self.messages_panel(ui),
             "view.panel.agents" => self.agents_panel(ui),
@@ -759,12 +792,9 @@ impl Shell {
             d.dark = solidcraft_theme::is_dark();
             d.host.invalidate_context();
         }
-        if let Some((_, _, ran)) = &mut d.restore {
-            if self.tool != super::tools::Tool::Select {
-                *ran = true;
-            } else if *ran {
-                self.dock_requests.push(Request::Restore);
-            }
+        let idle = self.tool == super::tools::Tool::Select;
+        if idle && d.restore.is_some() {
+            self.dock_requests.push(Request::Restore);
         }
         for r in std::mem::take(&mut self.dock_requests) {
             if let Err(e) = d.handle(&models, r) {
@@ -773,6 +803,10 @@ impl Shell {
         }
         if let Err(e) = d.follow_editor(&models) {
             self.messages.push(format!("panels: {e}"));
+        }
+        if idle {
+            // Shown by a selection, say: the next tool to end did not cover anything here.
+            d.restore = None;
         }
         // Size the bottom dock to the panel that came to its front (BOM lines, messages).
         self.dock_tab = d.fronts();
@@ -796,14 +830,20 @@ impl Shell {
             let mut services = ContentServices { models: &models, commands: &mut commands, local: &mut local };
             let _ = d.runtime.update(&mut services);
             d.host.note_egui_context(ui.ctx(), true);
-            d.host.capture_metrics(&d.runtime, &models)?;
-            d.host.capture_reservations(&d.runtime, &d.store)?;
             // Cards keep a gap from the window edges and each other, as SolidCraft's do.
             let gap = solidcraft_ui_kit::Container::new(ui.ctx(), solidcraft_ui_kit::Surface::Panel).gap();
-            d.host.set_gap(gap)?;
-            d.host.set_wide_grab(true);
             let room = capacity.shrink(gap.min(capacity.width().min(capacity.height()) / 4.0));
-            d.host.prepare_in_domain(&d.runtime, logical_rect(capacity), logical_rect(room), &[])?;
+            // Lay out again, from new measurements, if a side column had to be made to fill its height.
+            for pass in 0..2 {
+                d.host.capture_metrics(&d.runtime, &models)?;
+                d.host.capture_reservations(&d.runtime, &d.store)?;
+                d.host.set_gap(gap)?;
+                d.host.set_wide_grab(true);
+                d.host.prepare_in_domain(&d.runtime, logical_rect(capacity), logical_rect(room), &[])?;
+                if pass > 0 || !d.fill_side_columns(&models)? {
+                    break;
+                }
+            }
             // Until the open panels have been laid out there is nothing to fit around yet.
             let laid_out = d.host.frame().filter(|f| !f.layout.sections.is_empty() || d.open().is_empty());
             FREE.set(laid_out.map(|f| free_area(capacity, f.layout.sections.iter().map(|s| egui_rect(s.outer)))));
@@ -859,7 +899,12 @@ impl Shell {
             self.dev.frame = self.dev.frame.min(8);
         }
         self.open_panels = d.on_screen();
-        self.dock_tab = d.fronts();
+        let was = std::mem::replace(&mut self.dock_tab, d.fronts());
+        // Only a click on its tab brings Components forward while drawing: that opens it to search.
+        let search = Some("view.panel.components");
+        if ui.input(|i| i.pointer.any_click()) && self.dock_tab.iter().zip(&was).any(|(now, was)| now.as_deref() == search && now != was) {
+            self.opts.search_focus = true;
+        }
         d.save_if_changed();
         self.docking = Some(d);
     }
@@ -1295,5 +1340,83 @@ mod tests {
         assert!(layout.instance(&list).unwrap().requested_open);
         assert_eq!(layout.containing(&list).unwrap().location.zone(), Zone::Bottom);
     }
-}
 
+    /// Draw a frame `height` points tall. Gives the gap left under each side column, and the height
+    /// of the card in `section_name`.
+    fn gaps_and_height(shell: &mut Shell, ctx: &egui::Context, height: f32, section_name: &str) -> (Vec<f32>, f32) {
+        let screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, height)));
+        ctx.run_ui(egui::RawInput { screen_rect, ..Default::default() }, |ui| shell.docks(ui, |shell, ui, _, blocked| shell.canvas(ui, blocked))).textures_delta.clear();
+        let layout = &shell.docking.as_ref().unwrap().host.frame().unwrap().layout;
+        let floor = |zone| layout.sections.iter().filter(|s| s.zone == zone).map(|s| egui_rect(s.outer).bottom()).fold(0.0, f32::max);
+        let gaps = [Zone::Left, Zone::Right].map(|z| egui_rect(layout.capacity).bottom() - floor(z)).to_vec();
+        (gaps, layout.sections.iter().find(|s| s.section == section(section_name)).unwrap().outer.size.height)
+    }
+
+    fn filled(gaps: &[f32]) -> bool {
+        gaps.iter().all(|g| g.abs() < 1.0)
+    }
+
+    #[test]
+    fn side_columns_fill_a_tall_window() {
+        let ctx = egui::Context::default();
+        let mut shell = Shell::new(&ctx, None);
+        // Messages moved up into the tabs above it leaves one card in each side column.
+        gaps_and_height(&mut shell, &ctx, 800.0, "right");
+        let join = Mutation::Move { instance: InstanceId::new("view.panel.messages").unwrap(), destination: Destination::JoinTab { section: section("right"), index: 0 } };
+        shell.docking.as_mut().unwrap().apply(&Models("sch"), vec![join]).unwrap();
+        for height in [500.0, 800.0, 1500.0, 2400.0] {
+            let (gaps, _) = gaps_and_height(&mut shell, &ctx, height, "right");
+            assert!(filled(&gaps), "window {height}: gaps {gaps:?}");
+        }
+    }
+
+    #[test]
+    fn a_saved_short_height_does_not_leave_a_side_column_short() {
+        let ctx = egui::Context::default();
+        let mut shell = Shell::new(&ctx, None);
+        gaps_and_height(&mut shell, &ctx, 800.0, "right");
+        let nodes = panels();
+        let registry = registry(&nodes);
+        // As layout.json keeps heights the user dragged: every side card has one.
+        let mut saved = default_layout(&registry).unwrap();
+        for s in &mut saved.sections {
+            (s.preferred_extent, s.extent_priority) = (Some(if s.id == section("right.below") { 300.0 } else { 350.0 }), 1);
+        }
+        let (layout, _) = load_bytes(Some(&save_bytes(&saved, &Away::new(), &registry).unwrap()), &registry).unwrap();
+        assert!(layout.sections.iter().all(|s| s.preferred_extent.is_some()));
+        let d = shell.docking.as_mut().unwrap();
+        d.runtime = build_runtime(&nodes, &registry, layout).unwrap();
+        d.host.invalidate_context();
+        // One card takes the spare height; the other keeps the height it was given.
+        let (gaps, above) = gaps_and_height(&mut shell, &ctx, 1000.0, "right");
+        assert!(filled(&gaps) && (above - 350.0).abs() < 1.0, "gaps {gaps:?}, above {above}");
+        // A collapsed card keeps to its header and the open one takes the rest.
+        let collapse = Mutation::Collapse { section: section("right.below"), collapsed: true };
+        shell.docking.as_mut().unwrap().apply(&Models("sch"), vec![collapse]).unwrap();
+        let (gaps, below) = gaps_and_height(&mut shell, &ctx, 1000.0, "right.below");
+        assert!(filled(&gaps) && below < 60.0, "gaps {gaps:?}, below {below}");
+    }
+
+    /// The host's own header and footer bands stay off: with them Sheet Properties starts with a
+    /// blank band, and the last row of a text's Properties (Autoposition) is cut off.
+    #[test]
+    fn a_docked_panels_body_starts_under_its_tabs() {
+        let ctx = egui::Context::default();
+        let mut shell = Shell::new(&ctx, None);
+        shell.active = shell.docs.iter().position(|d| d.kind == DocKind::Schematic).unwrap();
+        let mut drawn = vec![];
+        for _ in 0..3 {
+            let screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 1000.0)));
+            let mut out = ctx.run_ui(egui::RawInput { screen_rect, ..Default::default() }, |ui| shell.docks(ui, |_, _, _, _| {}));
+            out.textures_delta.clear();
+            drawn = out.shapes;
+        }
+        let words = super::super::popout::fake::text(&drawn);
+        let first = words.iter().find(|w| w.0 == "Nothing selected").expect("Sheet Properties is on screen").1;
+        let frame = shell.docking.as_ref().unwrap().host.frame().unwrap();
+        let card = frame.layout.sections.iter().find(|s| egui_rect(s.outer).contains(first.center())).unwrap();
+        let gap = first.top() - egui_rect(card.header).bottom();
+        // The sheet's name stands above this line, with 16 points over it.
+        assert!((20.0..50.0).contains(&gap), "gap {gap}");
+    }
+}
