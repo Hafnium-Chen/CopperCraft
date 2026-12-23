@@ -277,6 +277,12 @@ impl Shell {
         }
     }
 
+    /// Tab opens Properties for the selection when the pointer is over the sheet or board. Over a
+    /// dialog or a panel it moves between fields as usual.
+    fn tab_is_the_drawings(&self) -> bool {
+        self.cursor_mils.is_some() && !self.in_part_tab() && !self.session.selection.is_empty()
+    }
+
     /// An editor-owned Tab still goes through the keymap and egui's repeat detection. Give it
     /// the synthetic command-only modifier so egui does not treat it as widget focus navigation.
     /// Native key events always accompany `command` with the physical Ctrl or Cmd flag.
@@ -284,8 +290,8 @@ impl Shell {
         let tab = |event: &egui::Event| matches!(event, egui::Event::Key { key: egui::Key::Tab, modifiers, .. } if !modifiers.any());
         if !raw.events.iter().any(tab) || self.home.active || self.annotation.is_some()
             || ctx.egui_wants_keyboard_input() || self.prefs_capturing() || !self.keys.typed.is_empty()
-            || self.pcb_tab_seed().is_none()
-            || !matches!(ChordState::default().press_in(&self.keys.map, Stroke::new("Tab"), Context::Pcb, false),
+            || !(self.pcb_tab_seed().is_some() || self.tab_is_the_drawings())
+            || !matches!(ChordState::default().press_in(&self.keys.map, Stroke::new("Tab"), self.context(), false),
                 Outcome::Command(command) if command == "edit.properties")
         {
             return;

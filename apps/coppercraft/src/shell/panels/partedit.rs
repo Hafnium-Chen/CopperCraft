@@ -719,6 +719,7 @@ impl Shell {
     pub(in crate::shell) fn pe_canvas(&mut self, ui: &mut Ui, wheel_over_panel: bool) -> bool {
         let Some((part, symbol)) = self.pe_active() else { return false };
         let (rect, resp) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
+        crate::shell::focus::take_keyboard(&resp);
         let doc = &mut self.docs[self.active];
         if doc.fit.take().is_some() {
             let sym = unit_symbol(&part, self.pn.pe.unit);

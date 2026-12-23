@@ -61,6 +61,7 @@ mod smart_pdf;
 mod page_setup;
 mod eco;
 mod findbox;
+mod focus;
 mod font_pick;
 mod areas;
 mod board_edit;
@@ -961,6 +962,7 @@ impl Shell {
         }
         let kind = self.kind();
         let (rect, resp) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
+        focus::take_keyboard(&resp);
         // Net colours and the boxes on unconnected net labels need the netlist (kept until the next edit).
         let net_colours = [&view::SHOW_NET_COLORS, &view::NET_OVERRIDE].iter().any(|f| f.load(std::sync::atomic::Ordering::Relaxed));
         let labels = |d: &Doc| self.session.project.sheets.get(d.index).is_some_and(|s| s.items.iter().any(|i| matches!(i.kind, coppercraft_model::sch::Kind::NetLabel(_))));
