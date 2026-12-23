@@ -817,6 +817,7 @@ impl Shell {
     /// The offset of a drag from `start` to `now`: the grabbed pin end or part origin lands on the
     /// grid, or on a board with a pad, via or track end under the pointer, the grabbed centre, pad
     /// or track end lands on that (pointer size does not count, so preview and drop agree); a dragged designator moves by whole grid steps.
+    /// With Ctrl held it goes exactly as far as the pointer (`drag_unsnapped`).
     fn drag_delta(&self, start: Point, now: Point) -> Point {
         use coppercraft_engine::pcb_snap::{drag_offset, hot_spot};
         let free = || match self.board_index().filter(|_| self.opts.drag_text.is_none()).and_then(|i| Some((i, self.session.project.boards.get(i)?))) {
@@ -834,7 +835,14 @@ impl Shell {
             None => snap(now - start, self.grid()),
         };
         // A press and release without a move is a click, which moves nothing.
-        if start == now { Point::ZERO } else { self.sch_drag_delta(start, now).unwrap_or_else(free) }
+        if start == now { Point::ZERO } else if self.drag_unsnapped() { now - start } else { self.sch_drag_delta(start, now).unwrap_or_else(free) }
+    }
+
+    /// Whether Ctrl is held in a drag that may leave the grid: anything on a board, and text on a
+    /// sheet. A sheet's pins and wires only connect on the grid, and Ctrl keeps their wires on.
+    fn drag_unsnapped(&self) -> bool {
+        let on_wire = self.held_grip().is_some() || self.held_segment().is_some();
+        (self.opts.ctrl || self.dev.ctrl) && !on_wire && (self.board_index().is_some() || self.opts.drag_text.is_some())
     }
 
     /// Release: one undoable drag that keeps wires and tracks connected.
