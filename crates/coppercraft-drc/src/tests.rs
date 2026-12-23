@@ -144,7 +144,7 @@ fn through_pad_joins_layers() {
 
 #[test]
 fn led_example_is_clean() {
-    let mut s = coppercraft_engine::Session::default();
+    let mut s = coppercraft_engine::session();
     s.run_script(&serde_json::from_str(include_str!("../../../examples/led-board/design.json")).unwrap()).unwrap();
     let b = &s.project.boards[0];
     assert!(b.components.len() >= 4 && !b.items.is_empty(), "board should be populated");
@@ -172,7 +172,7 @@ fn ratsnest_is_a_spanning_tree_of_islands() {
 
 #[test]
 fn led_example_has_no_ratsnest() {
-    let mut s = coppercraft_engine::Session::default();
+    let mut s = coppercraft_engine::session();
     s.run_script(&serde_json::from_str(include_str!("../../../examples/led-board/design.json")).unwrap()).unwrap();
     assert!(ratsnest(&s.project.boards[0]).is_empty());
 }

@@ -52,7 +52,7 @@ const SCRIPT: &str = r#"tool run_script {"steps": [{"command": "pcb.board.add", 
 
 #[test]
 fn every_command_is_sorted_for_agents() {
-    let s = coppercraft_engine::Session::default();
+    let s = coppercraft_engine::session();
     let missing: Vec<&str> = s.commands().iter().filter(|c| !gate::is_sorted(c.id, c.edits)).map(|c| c.id).collect();
     assert!(missing.is_empty(), "add these to READS or OUTSIDE in crates/coppercraft-agent/src/gate.rs (an agent is asked about them until then): {missing:?}");
 }

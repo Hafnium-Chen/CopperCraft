@@ -11,7 +11,7 @@ fn git(dir: &Path, args: &[&str]) -> bool {
 }
 
 fn open(file: &Path) -> Session {
-    let mut s = Session::default();
+    let mut s = coppercraft_engine::session();
     s.run("project.open", json!({"path": file})).unwrap();
     s
 }
@@ -50,7 +50,7 @@ fn two_clones_push_pull_and_merge() {
     // Alice makes the project, sets the remote and pushes.
     let a: PathBuf = dir.join("alice").join("LED Board.ccprj");
     let script: Value = serde_json::from_str(include_str!("../../../examples/led-board/design.json")).unwrap();
-    let mut s = Session::default();
+    let mut s = coppercraft_engine::session();
     s.run_script(&script).unwrap();
     s.run("project.save", json!({"path": a})).unwrap();
     assert!(git(a.parent().unwrap(), &["checkout", "-q", "-B", "main"]));

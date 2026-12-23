@@ -97,12 +97,11 @@ cmd!(PCB_STACKUP_LAYER, "pcb.stackup.layer", "Edit Stack Layer", "Change one lay
 
 #[cfg(test)]
 mod tests {
-    use crate::Session;
     use serde_json::json;
 
     #[test]
     fn a_dielectric_gets_thickness_and_dk_and_copper_a_weight() {
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("pcb.board.add", json!({"name": "B"})).unwrap();
         let rows = s.run("pcb.stackup.layer", json!({"board": 0})).unwrap();
         let rows = rows["layers"].as_array().unwrap();

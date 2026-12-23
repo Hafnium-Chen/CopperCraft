@@ -229,12 +229,11 @@ cmd!(PCB_VIA_STITCH_REMOVE, "pcb.via_stitch.remove", "Remove Stitching Vias", "R
 
 #[cfg(test)]
 mod tests {
-    use crate::Session;
     use serde_json::json;
 
     #[test]
     fn remove_stitching_keeps_vias_in_their_pads_and_under_their_tracks() {
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("pcb.board.add", json!({"name": "B"})).unwrap();
         s.run("pcb.place.pad", json!({"board": 0, "at": ["10mm", "10mm"], "size": ["3mm", "3mm"], "shape": "rect", "name": "EP", "net": "GND"})).unwrap();
         s.run("pcb.place.line", json!({"board": 0, "layer": 0, "points": [["20mm", "10mm"], ["30mm", "10mm"]], "width": "0.3mm", "net": "GND"})).unwrap();

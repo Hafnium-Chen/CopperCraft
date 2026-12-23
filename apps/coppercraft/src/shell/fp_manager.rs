@@ -37,7 +37,8 @@ pub struct FpManager {
     /// Selected rows, by designator, and the row a Shift click extends from.
     sel: BTreeSet<String>,
     anchor: Option<String>,
-    /// Words narrowing the footprints, and the footprint picked among them.
+    /// Words narrowing the footprints, and the footprint picked among them, by
+    /// the part it is from: two footprints can have one name.
     query: String,
     pick: Option<String>,
     /// Rows for Session::edits, and footprints for (edits, selection, query, library size).
@@ -133,6 +134,7 @@ impl Shell {
         let Some(fp) = m.pick.clone() else { return };
         let ds: Vec<String> = m.sel.iter().cloned().collect();
         if let Some(v) = self.engine("sch.tools.footprint_manager.set", json!({"designators": ds, "footprint": fp})) {
+            let fp = v["footprint"].as_str().unwrap_or_default();
             let board = v["on_board"].as_array().map_or(0, Vec::len);
             self.messages.push(format!("Footprint Manager: {} now use {fp}{}", ds.join(", "), if board > 0 { format!(" ({board} on the board too)") } else { String::new() }));
         }
@@ -149,12 +151,12 @@ impl Shell {
         let cands = self.fpm_cands();
         let err = solidcraft_theme::Tokens::get().error;
         let (mut open, mut apply) = (true, false);
-        let lib = &self.session.library;
+        let session = &self.session;
         let m = self.pn.fpm.as_mut().expect("open");
         let selection = m.sel.clone();
         let query = m.query.clone();
-        if m.pick.as_ref().is_none_or(|p| !cands.as_ref().is_ok_and(|c| c.iter().any(|c| &c.footprint == p))) {
-            m.pick = cands.as_ref().ok().and_then(|c| c.first()).map(|c| c.footprint.clone());
+        if m.pick.as_ref().is_none_or(|p| !cands.as_ref().is_ok_and(|c| c.iter().any(|c| &c.part == p))) {
+            m.pick = cands.as_ref().ok().and_then(|c| c.first()).map(|c| c.part.clone());
         }
         super::dialog::window(ctx, "Footprint Manager", super::dialog::Size::Large).id(egui::Id::unique("footprint_manager")).open(&mut open).fade_in(false).show(ctx, |ui| {
             let w = ui.available_width();
@@ -228,23 +230,24 @@ impl Shell {
                             egui::ScrollArea::vertical().id_salt("fpm_cands").max_height(220.0).auto_shrink([false, true]).show(ui, |ui| {
                                 for f in c {
                                     let label = format!("{}{}  ({} pads, from {})", f.footprint, if f.current { " (current)" } else { "" }, f.pads, f.part);
-                                    if ui.selectable_label(m.pick.as_deref() == Some(f.footprint.as_str()), label).clicked() {
-                                        m.pick = Some(f.footprint.clone());
+                                    if ui.selectable_label(m.pick.as_deref() == Some(f.part.as_str()), label).clicked() {
+                                        m.pick = Some(f.part.clone());
                                     }
                                 }
                             });
                         }
                     }
                     ui.add_space(6.0);
-                    let part = cands.as_ref().ok().and_then(|c| c.iter().find(|c| Some(&c.footprint) == m.pick.as_ref())).and_then(|c| lib.get(&c.part));
+                    let picked = cands.as_ref().ok().and_then(|c| c.iter().find(|c| Some(&c.part) == m.pick.as_ref()));
+                    let part = picked.and_then(|c| session.footprint_source(&c.part));
                     match part {
                         Some(p) => drop(footprint_preview(ui, &p.footprint, vec2(ui.available_width(), 200.0))),
                         None => drop(footprint_preview(ui, &Default::default(), vec2(ui.available_width(), 200.0))),
                     }
                     ui.add_space(6.0);
                     let can = !m.sel.is_empty() && m.pick.is_some() && m.sel == selection && m.query == query;
-                    let tip = match (&m.pick, m.sel.len()) {
-                        (Some(f), n) if n > 0 => format!("Give the {n} selected component(s) {f}; any already on a board change there too"),
+                    let tip = match (picked, m.sel.len()) {
+                        (Some(f), n) if n > 0 => format!("Give the {n} selected component(s) {}; any already on a board change there too", f.footprint),
                         _ => "Select components and a footprint first".into(),
                     };
                     if ui.add_enabled(can, egui::Button::new(RichText::new("Set as Current").strong())).on_hover_text(tip).clicked() {
@@ -282,7 +285,7 @@ mod tests {
         let cands = s.fpm_cands().unwrap();
         assert!(cands.iter().any(|c| c.footprint == wide), "the 0805 footprint fits a resistor");
         assert!(cands[0].current, "the current footprint comes first");
-        s.pn.fpm.as_mut().unwrap().pick = Some(wide.clone());
+        s.pn.fpm.as_mut().unwrap().pick = Some(cands.iter().find(|c| c.footprint == wide).unwrap().part.clone());
         s.fpm_apply();
         let rows = s.fpm_rows();
         assert!(rows.iter().filter(|r| r.designator.starts_with('R')).all(|r| r.footprint == wide), "both changed, and the rows follow the edit");
@@ -292,5 +295,30 @@ mod tests {
         s.session.run("project.new", json!({"name": "New project"})).unwrap();
         s.fpm_apply();
         assert!(s.pn.fpm.is_none());
+    }
+
+    /// #564: a footprint is picked by its part, so one of two with the same name can be.
+    #[test]
+    fn either_of_two_footprints_with_one_name_can_be_set() {
+        let mut s = Shell::new(&egui::Context::default(), None);
+        for (id, more) in [("NARROW", 0), ("WIDE", 400_000)] {
+            let mut p = s.session.library.get("RES-0603").unwrap().clone();
+            (p.id, p.footprint.name) = (id.into(), "LAND".into());
+            for i in &mut p.footprint.items {
+                if let coppercraft_model::pcb::Kind::Pad(pad) = &mut i.kind { pad.size.x += more }
+            }
+            s.session.library.parts.push(p);
+        }
+        s.session.run("sch.place.part", json!({"sheet": 0, "part": "NARROW", "at": [0, 0], "designator": "R1"})).unwrap();
+        s.dispatch("sch.tools.footprint_manager");
+        for part in ["WIDE", "NARROW"] {
+            s.pn.fpm.as_mut().unwrap().sel = ["R1".to_string()].into();
+            let cands = s.fpm_cands().unwrap();
+            assert_eq!(cands.iter().filter(|c| c.footprint == "LAND").count(), 2);
+            s.pn.fpm.as_mut().unwrap().pick = Some(part.into());
+            s.fpm_apply();
+            let now = s.fpm_cands().unwrap();
+            assert!(now[0].current && now[0].part == part && !now[1].current, "{part}");
+        }
     }
 }

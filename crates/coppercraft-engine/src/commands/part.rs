@@ -598,7 +598,7 @@ cmd!(PART_SAVE, "part.save", "Save Component", "Save an open part into a .cclib 
             out["warning"] = json!(format!("pins with no pad: {} (add pads, or the board will have nothing to route them to)", missing.join(", ")));
         }
         s.record_saved_part(&part);
-        if s.document_baseline.is_some() && !shared.is_empty() {
+        if s.tracks_document_saves() && !shared.is_empty() {
             let saved_file = path.canonicalize().unwrap_or(path);
             for affected in &shared {
                 let source = s.part_files.get(&affected.id).cloned().or_else(|| s.project_lib_path());
@@ -1206,7 +1206,7 @@ mod tests {
 
     #[test]
     fn pad_stacks_take_expansions_slots_corners_and_a_bottom_side() {
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("part.new", json!({"id": "STACK"})).unwrap();
         s.run("part.pad.add", json!({"part": "STACK", "at": [0, 0], "size": ["1mm", "0.6mm"], "corner": 50, "mask": "0.05mm", "paste": "-0.02mm"})).unwrap();
         s.run("part.pad.add", json!({"part": "STACK", "at": ["3mm", 0], "size": ["3mm", "1.6mm"], "hole": "0.8mm", "slot": "2mm", "bottom_size": ["2mm", "1.6mm"], "bottom_shape": "rect"})).unwrap();
@@ -1254,7 +1254,7 @@ mod tests {
 
     #[test]
     fn footprint_text_fills_regions_and_keepouts_are_drawn() {
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("part.new", json!({"id": "FP"})).unwrap();
         let add = |s: &mut Session, v: Value| s.run("part.graphic.add", v);
         add(&mut s, json!({"part": "FP", "shape": "text", "at": [0, "2mm"], "text": "+"})).unwrap();
@@ -1279,7 +1279,7 @@ mod tests {
 
     #[test]
     fn symbol_polygons_ellipses_beziers_and_rounded_rectangles_are_drawn() {
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("part.new", json!({"id": "SHAPES"})).unwrap();
         let add = |s: &mut Session, v: Value| s.run("part.shape.add", v).map(|r| r["index"].as_u64().unwrap());
         assert_eq!(add(&mut s, json!({"part": "SHAPES", "shape": "polygon", "points": [[0, 0], ["100mil", 0], [0, "100mil"]], "filled": true})).unwrap(), 0);
@@ -1303,7 +1303,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("coppercraft-part-edit-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
         s.run("project.save", json!({"path": dir.join("t.ccprj")})).unwrap();
         s.run("part.new", json!({"id": "HDR4", "prefix": "J", "description": "4 pin header"})).unwrap();
@@ -1339,7 +1339,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("coppercraft-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
         s.run("project.save", json!({"path": dir.join("t.ccprj")})).unwrap();
         (s, dir)
@@ -1405,7 +1405,7 @@ mod tests {
 
     #[test]
     fn shared_pin_numbers_can_be_edited_and_removed_by_unit_and_row() {
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("part.new", json!({"id": "SHARED", "prefix": "U"})).unwrap();
         s.run("part.pin.add", json!({"part": "SHARED", "at": [0, 0], "number": "1", "name": "Common"})).unwrap();
         s.run("part.unit.add", json!({"part": "SHARED"})).unwrap();
@@ -1426,7 +1426,7 @@ mod tests {
 
     #[test]
     fn a_footprint_is_generated_from_datasheet_numbers_and_kept_for_review() {
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("part.new", json!({"id": "OPA", "prefix": "U"})).unwrap();
         let r = s.run("part.footprint.generate", json!({"part": "OPA", "kind": "soic", "dims": {"pins": 8, "span": [5.8, 6.2]}})).unwrap();
         assert_eq!(r["pads"], 8);
@@ -1444,7 +1444,7 @@ mod tests {
 
     #[test]
     fn the_footprint_wizard_takes_a_density_level() {
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("part.new", json!({"id": "OPA", "prefix": "U"})).unwrap();
         let dims = json!({"pins": 8, "span": [5.8, 6.2], "lead_len": [0.4, 1.27], "lead_w": [0.31, 0.51]});
         let pad1 = |s: &mut Session| open_part(s, "OPA").unwrap().footprint.items.iter().find_map(|i| match &i.kind { pcb::Kind::Pad(p) if p.name == "1" => Some(p.size.x), _ => None }).unwrap();
@@ -1461,7 +1461,7 @@ mod tests {
 
     #[test]
     fn a_symbol_is_laid_out_from_a_pasted_pin_table() {
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("part.new", json!({"id": "AMP", "prefix": "U"})).unwrap();
         let r = s.run("part.symbol.from_pins", json!({"part": "AMP", "table": "1\tOUT\tout\n2\tV-\tpower\n3\tIN+\tin\n4\tIN-\tin\n5\tV+\tpower"})).unwrap();
         assert_eq!((r["left"].as_u64(), r["right"].as_u64(), r["top"].as_u64(), r["bottom"].as_u64()), (Some(2), Some(1), Some(1), Some(1)));
@@ -1477,7 +1477,7 @@ mod tests {
     /// caught by both from_pins and the generator, naming the pin and the pad.
     #[test]
     fn a_pin_with_no_pad_and_a_pad_with_no_pin_are_named() {
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("part.new", json!({"id": "HUB", "prefix": "U"})).unwrap();
         let dims = json!({"pins": 16, "pitch": 0.5, "body": [2.9, 3.1], "lead_len": [0.3, 0.5], "lead_w": [0.18, 0.3], "ep": [1.68, 1.68]});
         // No pins yet: nothing to compare against.
@@ -1507,7 +1507,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("coppercraft-part-copy-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
         s.run("project.save", json!({"path": dir.join("t.ccprj")})).unwrap();
         let o = s.run("part.open", json!({"part": "RES-0603"})).unwrap();

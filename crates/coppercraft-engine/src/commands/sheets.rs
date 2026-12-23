@@ -871,7 +871,7 @@ mod tests {
 
     /// R1 on Top drives pin SIG of sheet symbol Child, whose port SIG feeds R2.
     fn two_sheet_design() -> Session {
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("project.new", json!({"name": "T"})).unwrap();
         s.run("sch.sheet.add", json!({"name": "Top", "size": "A3", "title": "Main", "rev": "B"})).unwrap();
         s.run("sch.sheet.add", json!({"name": "Child"})).unwrap();
@@ -945,7 +945,7 @@ mod tests {
 
     #[test]
     fn wires_and_buses_take_a_width_and_colour_that_default_to_nothing() {
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("sch.sheet.add", json!({"name": "A"})).unwrap();
         let line = |s: &Session, i: usize| match &s.project.sheets[0].items[i].kind {
             sch::Kind::Wire { style, .. } | sch::Kind::Bus { style, .. } => *style,
@@ -1037,7 +1037,7 @@ mod tests {
 
     #[test]
     fn sheets_made_from_symbols_and_erc_for_entries() {
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("sch.sheet.add", json!({"name": "Top"})).unwrap();
         let sym = s.run("sch.place.sheet_symbol", json!({"sheet": 0, "at": ["1000mil", "3000mil"], "name": "Power", "file": "Power.SchDoc", "entries": [
             {"name": "VIN", "side": "left", "offset": "200mil", "io": "input"},

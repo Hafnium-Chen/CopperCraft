@@ -49,7 +49,7 @@ fn tag(params: &[coppercraft_model::Param]) -> String {
 
 impl Design {
     fn new() -> Self {
-        let mut d = Design { s: Session::default(), boards: vec![], off: Default::default(), changed: Default::default(), placed: 0, log: vec![] };
+        let mut d = Design { s: coppercraft_engine::session(), boards: vec![], off: Default::default(), changed: Default::default(), placed: 0, log: vec![] };
         run(&mut d.s, "sch.sheet.add", json!({"name": "Main"}));
         run(&mut d.s, "sch.sheet.add", json!({"name": "Channel"}));
         for (sheet, name) in [(0, "R1"), (0, "R2"), (0, "R3"), (1, "R11"), (1, "R12"), (1, "R13")] {

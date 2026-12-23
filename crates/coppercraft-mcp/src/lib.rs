@@ -304,7 +304,7 @@ impl Tools for CoppercraftTools {
 /// A server over a session, with `project` opened if it exists (or remembered as where
 /// `project.save` writes when it does not yet).
 pub fn server(project: Option<&Path>, core_only: bool) -> Result<Server<CoppercraftTools>, String> {
-    let mut session = Session::default();
+    let mut session = coppercraft_engine::session();
     if let Some(p) = project {
         if p.exists() {
             let proj = coppercraft_model::file::open(p).map_err(|e| format!("{}: {e}", p.display()))?;
@@ -322,7 +322,7 @@ pub fn server(project: Option<&Path>, core_only: bool) -> Result<Server<Coppercr
 /// A server whose tools drive the open window (see [`attach`]); `port` and `token` as
 /// [`attach::Attached::new`].
 pub fn server_attached(port: Option<u16>, token: Option<&str>, core_only: bool) -> Result<Server<CoppercraftTools>, String> {
-    let mut tools = CoppercraftTools::new(Session::default());
+    let mut tools = CoppercraftTools::new(coppercraft_engine::session());
     tools.attached = Some(attach::Attached::new(port, token)?);
     tools.core_only = core_only;
     let info = Info { name: "coppercraft", title: "CopperCraft", version: match option_env!("COPPERCRAFT_VERSION") { Some(v) => v, None => env!("CARGO_PKG_VERSION") }, max_line: 32 << 20 };

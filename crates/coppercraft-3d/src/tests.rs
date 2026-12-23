@@ -5,7 +5,7 @@ fn usb_board() -> pcb::Board {
     let script: serde_json::Value = serde_json::from_str(include_str!("../../../examples/usb_led_board.json")).unwrap();
     let steps = script.as_array().unwrap();
     let at = steps.iter().position(|c| c["command"] == "project.save").unwrap_or(steps.len());
-    let mut s = coppercraft_engine::Session::default();
+    let mut s = coppercraft_engine::session();
     s.run_script(&serde_json::Value::Array(steps[..at].to_vec())).unwrap();
     (*s.project.boards[0]).clone()
 }
@@ -122,7 +122,7 @@ fn generated_bodies_stand_at_their_package_heights() {
 
 /// The USB hub board's packages, placed from the library on a bare board.
 fn hub_parts() -> pcb::Board {
-    let mut s = coppercraft_engine::Session::default();
+    let mut s = coppercraft_engine::session();
     let steps = serde_json::json!([
         {"command": "project.new", "params": {"name": "Hub parts"}},
         {"command": "pcb.board.add", "params": {"name": "Hub parts"}},

@@ -113,7 +113,6 @@ cmd!(SCH_SIGNAL_HARNESS, "sch.place.signal_harness", "Signal Harness", "Draw a s
 
 #[cfg(test)]
 mod tests {
-    use crate::Session;
     use serde_json::json;
 
     fn kinds(v: &serde_json::Value) -> Vec<String> {
@@ -122,7 +121,7 @@ mod tests {
 
     #[test]
     fn harness_commands_build_a_checked_harness() {
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("sch.sheet.add", json!({"name": "A"})).unwrap();
         s.run("sch.harness.type", json!({"name": "SPI", "signals": ["SCK", "MOSI"]})).unwrap();
         let a = s.run("sch.place.harness_connector", json!({"sheet": 0, "at": ["1000mil", "2000mil"], "type": "SPI"})).unwrap();

@@ -2,7 +2,6 @@
 //! `part.symbol.from_pins` gives an Altium-sized symbol grouped by side and type, which undo
 //! takes back, with every pin on the 100 mil grid.
 
-use coppercraft_engine::Session;
 use serde_json::json;
 
 const MIL: i64 = 25_400;
@@ -25,7 +24,7 @@ const TABLE: &str = "Pin,Name,Type,Side
 
 #[test]
 fn a_pasted_csv_makes_a_grouped_altium_sized_symbol() {
-    let mut s = Session::default();
+    let mut s = coppercraft_engine::session();
     s.run("project.new", json!({"name": "Pins"})).unwrap();
     s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
     s.run("part.new", json!({"id": "MCU11", "prefix": "U", "description": "Eleven pin micro"})).unwrap();

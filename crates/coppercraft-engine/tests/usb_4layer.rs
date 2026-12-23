@@ -1,7 +1,6 @@
 //! The M4 exit check: examples/usb-4layer builds a 4-layer board (Sig/GND/PWR/Sig) with a USB-C
 //! to MCU pair routed by pcb.route.diff_pair and tuned, and it is ready to order.
 
-use coppercraft_engine::Session;
 use serde_json::{Value, json};
 
 #[test]
@@ -14,7 +13,7 @@ fn usb_4layer_example_is_ready_and_matched() {
         c["params"]["path"] = json!(dir.join("usb-4layer.ccprj"));
     }
     let at = steps.iter().position(|c| c["command"] == "project.save").unwrap();
-    let mut s = Session::default();
+    let mut s = coppercraft_engine::session();
     s.run_script(&Value::Array(steps[..at].to_vec())).unwrap();
 
     let st = s.run("pcb.stackup", json!({"board": 0})).unwrap();

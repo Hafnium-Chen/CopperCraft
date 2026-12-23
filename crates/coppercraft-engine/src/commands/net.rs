@@ -53,12 +53,11 @@ fn set_net(s: &mut Session, t: Targets, net: Option<String>) -> Result<serde_jso
 
 #[cfg(test)]
 mod tests {
-    use crate::Session;
     use serde_json::json;
 
     #[test]
     fn a_via_and_track_change_net_and_undo() {
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("pcb.board.add", json!({"name": "PCB1"})).unwrap();
         let via = s.run("pcb.place.via", json!({"board": 0, "at": [0, 0], "diameter": "0.6mm", "hole": "0.3mm"})).unwrap();
         let tr = s.run("pcb.place.line", json!({"board": 0, "layer": 0, "points": [[0, 0], ["2mm", 0]], "width": "0.25mm"})).unwrap();

@@ -16,7 +16,7 @@ fn the_usb_4layer_pair_tuned_track_by_track_is_drc_clean() {
     // The whole board up to its checks, but with the pair left untuned.
     let end = steps.iter().position(|c| c["command"] == "pcb.drc").unwrap();
     let board: Vec<Value> = steps[..end].iter().filter(|c| c["command"] != "pcb.route.tune_length").cloned().collect();
-    let mut s = Session::default();
+    let mut s = coppercraft_engine::session();
     s.run_script(&Value::Array(board)).unwrap();
     // Routed but not tuned: the 0.1 mm MatchedLengths rule catches the corner's extra length.
     assert_eq!(matched(&s), 1, "the routed pair should start out of tolerance");
@@ -60,7 +60,7 @@ fn the_usb_4layer_pair_lengthened_together_keeps_its_skew_then_skew_tuning_evens
     let steps = script.as_array().unwrap();
     let end = steps.iter().position(|c| c["command"] == "pcb.drc").unwrap();
     let board: Vec<Value> = steps[..end].iter().filter(|c| c["command"] != "pcb.route.tune_length").cloned().collect();
-    let mut s = Session::default();
+    let mut s = coppercraft_engine::session();
     s.run_script(&Value::Array(board)).unwrap();
     let before: Vec<String> = coppercraft_drc::check(&s.project.boards[0]).into_iter().map(|v| v.message).collect();
     let b = &s.project.boards[0];
@@ -106,7 +106,7 @@ fn the_usb_4layer_pair_lengthened_together_keeps_its_skew_then_skew_tuning_evens
 #[test]
 fn four_pairs_tune_up_to_the_longest_net_in_the_group() {
     use coppercraft_model::geom::{mm, pt};
-    let mut s = Session::default();
+    let mut s = coppercraft_engine::session();
     s.run("pcb.board.add", json!({"name": "Four downstream pairs"})).unwrap();
     let corners = [pt(0, 0), pt(mm(40.0), 0), pt(mm(40.0), mm(30.0)), pt(0, mm(30.0))];
     s.project.boards[0].outline = (0..4).map(|i| pcb::Edge::Line { a: corners[i], b: corners[(i + 1) % 4] }).collect();

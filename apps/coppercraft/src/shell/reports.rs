@@ -618,7 +618,7 @@ mod tests {
     fn another_project_does_not_keep_the_marks_of_the_last() {
         let mut shell = crate::shell::Shell::new(&egui::Context::default(), None);
         shell.rep.marks = (shell.session.edits, [(None, Default::default())].into());
-        shell.replace_project_session(coppercraft_engine::Session::default());
+        shell.replace_project_session(coppercraft_engine::session());
         assert!(shell.rep.marks.1.is_empty());
     }
 

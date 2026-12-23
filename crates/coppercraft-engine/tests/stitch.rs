@@ -8,7 +8,7 @@ fn board() -> Session {
     let script: Value = serde_json::from_str(include_str!("../../../examples/usb-4layer/design.json")).unwrap();
     let steps = script.as_array().unwrap();
     let at = steps.iter().position(|c| c["command"] == "project.save").unwrap();
-    let mut s = Session::default();
+    let mut s = coppercraft_engine::session();
     s.run_script(&Value::Array(steps[..at].to_vec())).unwrap();
     s
 }

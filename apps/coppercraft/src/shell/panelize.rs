@@ -137,7 +137,7 @@ impl Shell {
         if self.panel_dlg.preview.as_ref().is_some_and(|(k, _)| *k == p) {
             return;
         }
-        let mut s = coppercraft_engine::Session::default();
+        let mut s = coppercraft_engine::session();
         s.project = self.session.project.clone();
         let made = s.run(self.panel_dlg.command(), p.clone()).map_err(|e| e.to_string()).and_then(|r| {
             let pi = r["board"].as_u64().unwrap_or(0) as usize;

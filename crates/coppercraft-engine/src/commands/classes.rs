@@ -112,12 +112,11 @@ cmd!(PCB_SELECT_QUERY, "pcb.select.query", "PCB Filter", "Select the board objec
 
 #[cfg(test)]
 mod tests {
-    use crate::Session;
     use serde_json::json;
 
     #[test]
     fn classes_are_made_renamed_and_deleted_and_the_filter_selects_by_class() {
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("pcb.board.add", json!({"name": "B"})).unwrap();
         let via = s.run("pcb.place.via", json!({"board": 0, "at": [0, 0], "diameter": "0.6mm", "hole": "0.3mm"})).unwrap();
         s.run("pcb.place.via", json!({"board": 0, "at": ["2mm", 0], "diameter": "0.6mm", "hole": "0.3mm"})).unwrap();

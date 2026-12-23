@@ -8,9 +8,9 @@ description = "Part 3D models: STEP files read and tessellated with SolidCraft's
 [dependencies]
 coppercraft-3d = { path = "../coppercraft-3d" }
 coppercraft-model = { path = "../coppercraft-model" }
-# SolidCraft's STEP reader and mesher, and the mesh type, at the same pinned rev as the UI crates.
-solidcraft-io = { git = "https://github.com/tangency-labs/solidcraft", rev = "feb7a6ceaafe7c436fd439ac3932cfeb60b3b636" }
-solidcraft-kernel = { default-features = false, git = "https://github.com/tangency-labs/solidcraft", rev = "feb7a6ceaafe7c436fd439ac3932cfeb60b3b636" }
+# SolidCraft's kernel (its STEP reader and mesher) and the mesh type, at the same pinned rev as the UI
+# crates. Not solidcraft-io: it wraps the same two calls and brings in every other file format.
+solidcraft-kernel = { default-features = false, features = ["solidcore"], git = "https://github.com/tangency-labs/solidcraft", rev = "feb7a6ceaafe7c436fd439ac3932cfeb60b3b636" }
 cad-mesh = { git = "https://github.com/tangency-labs/solidcraft", rev = "feb7a6ceaafe7c436fd439ac3932cfeb60b3b636" }
 cad-values = { git = "https://github.com/tangency-labs/solidcraft", rev = "feb7a6ceaafe7c436fd439ac3932cfeb60b3b636" }
 # Keys the on-disk mesh cache; bump `disk::MESHER` in src/disk.rs when the rev above changes.

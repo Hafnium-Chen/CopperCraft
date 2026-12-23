@@ -92,7 +92,7 @@ mod tests {
 
     /// Two pours on the top layer that overlap in the middle: GND poured first, then VIN.
     fn overlapping() -> (Session, u64, u64) {
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("pcb.board.add", json!({"name": "B"})).unwrap();
         s.run("pcb.outline.rect", json!({"a": [0, 0], "b": ["30mm", "20mm"]})).unwrap();
         let mut pour = |net: &str, x0: &str, x1: &str| s.run("pcb.pour.add", json!({"board": 0, "net": net, "layer": "top", "points": [[x0, "2mm"], [x1, "2mm"], [x1, "18mm"], [x0, "18mm"]], "settings": {"remove_islands": false}})).unwrap()["id"].as_u64().unwrap();

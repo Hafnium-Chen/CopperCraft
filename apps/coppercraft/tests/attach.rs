@@ -28,7 +28,7 @@ fn a_tool_call_lands_in_the_open_window() {
     std::fs::create_dir_all(dir.join("home")).unwrap();
     let file = dir.join("board").join("LED Board.ccprj");
     let script: Value = serde_json::from_str(include_str!("../../../examples/led-board/design.json")).unwrap();
-    let mut s = coppercraft_engine::Session::default();
+    let mut s = coppercraft_engine::session();
     s.run_script(&script).unwrap();
     s.run("project.save", json!({"path": file})).unwrap();
 
@@ -47,7 +47,7 @@ fn a_tool_call_lands_in_the_open_window() {
         .unwrap();
     let mut app = Kill(app);
 
-    let mut tools = coppercraft_mcp::CoppercraftTools::new(coppercraft_engine::Session::default());
+    let mut tools = coppercraft_mcp::CoppercraftTools::new(coppercraft_engine::session());
     tools.attached = Some(coppercraft_mcp::attach::Attached::new(Some(port), Some(&token)).unwrap());
     // Wait for the window to listen (it may not open at all on a machine with no display).
     let start = Instant::now();

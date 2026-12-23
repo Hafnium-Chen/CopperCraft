@@ -13,31 +13,15 @@ use coppercraft_model::{pcb, sch};
 use coppercraft_parts::{Part, cclib};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 pub fn all() -> Vec<&'static Command> {
     vec![&FOOTPRINT_LIST, &FOOTPRINT_NEW, &FOOTPRINT_OPEN, &FOOTPRINT_SAVE, &FOOTPRINT_RENAME, &FOOTPRINT_DELETE, &PART_FOOTPRINT_COPY]
 }
 
-const PREFIX: &str = "footprint:";
-
-/// The id an open footprint, or one chosen for a placed component, goes by.
-pub fn id_of(name: &str) -> String {
-    format!("{PREFIX}{name}")
-}
-
-/// Is `id` a footprint on its own, not a part?
-pub fn is_footprint(id: &str) -> bool {
-    bare(id).len() != id.len()
-}
-
-/// A footprint's name, given that or its id.
-fn bare(id: &str) -> &str {
-    match id.get(..PREFIX.len()) {
-        Some(p) if p.eq_ignore_ascii_case(PREFIX) => &id[PREFIX.len()..],
-        _ => id,
-    }
-}
+pub use coppercraft_engine_core::footprints::{Alone, id_of, is_footprint};
+use coppercraft_engine_core::footprints::{bare, same_file, stand_in};
 
 /// Refuse a command about pins, symbols or part fields on a footprint open on its own.
 pub(super) fn needs_part(id: &str) -> Result<()> {
@@ -45,64 +29,6 @@ pub(super) fn needs_part(id: &str) -> Result<()> {
         return Err(Error::Refused(format!("`{id}` is a footprint open on its own, with no symbol, pins or part fields; do this on a part that uses it (footprint.list names them), or rename the footprint with footprint.rename")));
     }
     Ok(())
-}
-
-/// A footprint of a loaded library that no part names, as a stand-in part with no symbol.
-#[derive(Debug, Clone)]
-pub struct Alone {
-    /// "Project", or the library's name in the project.
-    pub library: String,
-    /// None in a project with no folder yet.
-    pub file: Option<PathBuf>,
-    pub part: Part,
-}
-
-impl Alone {
-    pub(crate) fn new(library: &str, file: Option<PathBuf>, footprint: pcb::Footprint) -> Alone {
-        Alone { library: library.into(), file, part: stand_in(footprint) }
-    }
-}
-
-fn stand_in(footprint: pcb::Footprint) -> Part {
-    Part { id: id_of(&footprint.name), footprint, ..Default::default() }
-}
-
-fn same_file(a: &Path, b: &Path) -> bool {
-    let real = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
-    real(a) == real(b)
-}
-
-impl Session {
-    /// The library part with this id, or for `footprint:NAME` a part holding that footprint: a
-    /// stand-in, or once parts link to it one of them. The project's own library comes first.
-    pub(crate) fn footprint_source(&self, id: &str) -> Option<&Part> {
-        self.library.get(id).or_else(|| {
-            let name = is_footprint(id).then(|| bare(id))?;
-            let named = |p: &&Part| p.footprint.name.eq_ignore_ascii_case(name);
-            let alone = |own: bool| self.footprints.iter().filter(move |f| (f.library == "Project") == own).map(|f| &f.part).find(named);
-            alone(true).or_else(|| self.library.parts.iter().rev().filter(|p| self.project_parts.contains(&p.id)).find(named)).or_else(|| alone(false)).or_else(|| self.library.parts.iter().rev().find(named))
-        })
-    }
-
-    /// Read again which footprints of the project's own library no part names, if `path` is that library.
-    pub(crate) fn set_project_footprints(&mut self, path: &Path) {
-        if self.project_lib_path().is_none_or(|own| !same_file(&own, path)) { return }
-        self.footprints.retain(|f| f.library != "Project");
-        self.footprints.extend(cclib::read(path).unwrap_or_default().footprints.into_iter().map(|f| Alone::new("Project", Some(path.to_path_buf()), f)));
-    }
-
-    /// The footprints placed components were given on their own, not from a part.
-    pub(crate) fn chosen_footprints(&self) -> Vec<pcb::Footprint> {
-        let mut out: Vec<pcb::Footprint> = vec![];
-        for (_, c) in self.project.sch_components() {
-            if let Some(p) = choosefp::chosen_id(c).filter(|id| is_footprint(id)).and_then(|id| self.footprint_source(id))
-                && !out.iter().any(|f| f.name.eq_ignore_ascii_case(&p.footprint.name))
-            {
-                out.push(p.footprint.clone());
-            }
-        }
-        out
-    }
 }
 
 /// One footprint of a loaded library, and the parts that link to it.
@@ -129,7 +55,7 @@ impl Entry {
 pub fn entries(s: &Session, want: impl Fn(&str) -> bool) -> Vec<Entry> {
     let own = s.project_lib_path();
     let mut out: Vec<Entry> = vec![];
-    let mut at: std::collections::HashMap<(String, String), Vec<usize>> = Default::default();
+    let mut at: HashMap<(String, String), Vec<usize>> = Default::default();
     let base = s.library.base.min(s.library.parts.len());
     let parts = s.library.parts.iter().enumerate().map(|(i, p)| {
         let (library, file) = match s.pinned.get(&p.id) {
@@ -157,8 +83,66 @@ pub fn entries(s: &Session, want: impl Fn(&str) -> bool) -> Vec<Entry> {
     out
 }
 
+/// The parts that a footprint can be taken from, by its name in lower case: those that link to
+/// it, after stand-ins for footprints on their own. Only names (lower case) that `want` accepts.
+pub(super) fn by_name(s: &Session, want: impl Fn(&str) -> bool) -> HashMap<String, Vec<&Part>> {
+    let mut out: HashMap<String, Vec<&Part>> = HashMap::new();
+    let mut ids = HashSet::new();
+    // The last part with an id is the one the id means.
+    for p in s.library.parts.iter().rev().filter(|p| ids.insert(p.id.to_lowercase())) {
+        let name = p.footprint.name.to_lowercase();
+        if !name.is_empty() && want(&name) { out.entry(name).or_default().push(p) }
+    }
+    for p in s.footprints.iter().map(|f| &f.part) {
+        let name = p.footprint.name.to_lowercase();
+        if want(&name) && s.footprint_source(&p.id).is_some_and(|q| std::ptr::eq(p, q)) { out.entry(name).or_default().push(p) }
+    }
+    out.values_mut().for_each(|v| v.reverse());
+    out
+}
+
+/// `parts` in groups that have the same pads.
+pub(super) fn by_pads<'a>(parts: &[&'a Part]) -> Vec<Vec<&'a Part>> {
+    let mut out: Vec<Vec<&Part>> = vec![];
+    for p in parts {
+        match out.iter_mut().find(|g| choosefp::same_pads(&g[0].footprint, &p.footprint)) {
+            Some(g) => g.push(p),
+            None => out.push(vec![p]),
+        }
+    }
+    out
+}
+
+/// What `name` means: a library part's id, or a footprint's name.
+pub(super) enum Named<'a> {
+    None,
+    One(&'a Part),
+    /// Several footprints have the name, with different pads: a part for each.
+    Several(Vec<String>),
+}
+
+pub(super) fn named<'a>(s: &'a Session, name: &str) -> Named<'a> {
+    if let Some(p) = s.footprint_source(name) { return Named::One(p) }
+    let key = name.to_lowercase();
+    let found = by_name(s, |n| n == key).remove(&key).unwrap_or_default();
+    match (by_pads(&found), found.last()) {
+        (g, _) if g.len() > 1 => Named::Several(g.iter().map(|g| g[g.len() - 1].id.clone()).collect()),
+        (_, Some(p)) => Named::One(p),
+        _ => Named::None,
+    }
+}
+
+/// The footprint `name` means, refused when that could be several with different pads.
+pub(super) fn one<'a>(s: &'a Session, name: &str) -> Result<Option<&'a Part>> {
+    match named(s, name) {
+        Named::None => Ok(None),
+        Named::One(p) => Ok(Some(p)),
+        Named::Several(ids) => Err(Error::Refused(format!("{} footprints named {name} have different pads: give the id of a part that has the one you want, instead of the name ({})", ids.len(), few(&ids)))),
+    }
+}
+
 /// Up to six names, then how many more.
-fn few(names: &[String]) -> String {
+pub(super) fn few(names: &[String]) -> String {
     let more = names.len().saturating_sub(6);
     format!("{}{}", names[..names.len() - more].join(", "), if more > 0 { format!(" and {more} more") } else { String::new() })
 }

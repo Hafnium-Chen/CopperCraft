@@ -22,7 +22,7 @@ impl BackAnnotate {
     }
 
     fn refresh(&mut self, s: &Session) {
-        let mut copy = Session::new(s.project.clone());
+        let mut copy = coppercraft_engine::session_with(s.project.clone());
         copy.library = s.library.clone();
         self.changes = copy.run("sch.back_annotate", self.params(true)).map_err(|e| e.to_string()).map(|r| {
             let field = |c: &Value, k: &str| c[k].as_str().unwrap_or_default().to_string();

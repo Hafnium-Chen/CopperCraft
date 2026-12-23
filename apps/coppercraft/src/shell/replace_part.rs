@@ -125,7 +125,7 @@ mod tests {
         let mut shell = Shell::new(&egui::Context::default(), None);
         let ask = || set(Some(Pending { project: 0, sheet: 0, ids: vec![1], names: "R1".into() }));
         ask();
-        shell.replace_project_session(coppercraft_engine::Session::new(coppercraft_model::Project::new("Other")));
+        shell.replace_project_session(coppercraft_engine::session_with(coppercraft_model::Project::new("Other")));
         assert!(pending().is_none(), "a new session");
         ask();
         shell.session.replace(coppercraft_model::Project::new("Third"), None);

@@ -240,7 +240,7 @@ mod tests {
     fn usb_led() -> Session {
         let script: Vec<Value> = serde_json::from_str(include_str!("../../../../examples/usb_led_board.json")).unwrap();
         let upto = script.iter().position(|x| x["command"] == "pcb.place.text").unwrap();
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run_script(&json!(script[..upto])).unwrap();
         s
     }

@@ -127,7 +127,7 @@ mod tests {
 
     #[test]
     fn set_reference_moves_the_footprint_and_refuses_what_it_cannot_do() {
-        let mut s = Session::default();
+        let mut s = crate::session();
         draw(&mut s, "MY-FET", "MY_SOT23");
         let before = pads(&s, "MY-FET");
         // Refusals change nothing.
@@ -156,7 +156,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("coppercraft-fpshare-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("project.save", json!({"path": dir.join("d.ccprj")})).unwrap();
         draw(&mut s, "FET-A", "MY_SOT23");
         draw(&mut s, "FET-B", "MY_SOT23");

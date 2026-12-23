@@ -2,7 +2,6 @@
 
 mod common;
 use common::*;
-use coppercraft_engine::Session;
 use coppercraft_model::geom::{Point, mm, pt};
 use coppercraft_model::sch::{self, Kind, PortIo, Sheet};
 use coppercraft_model::{Id, Param, Project};
@@ -192,7 +191,7 @@ fn kicad_reads_the_examples_netlists() {
         for c in steps.iter_mut().filter(|c| c["command"] == "project.save") {
             c["params"]["path"] = json!(dir.join(format!("{name}.ccprj")));
         }
-        let mut s = Session::default();
+        let mut s = coppercraft_engine::session();
         s.run_script(&json!(steps)).unwrap_or_else(|e| panic!("{name}: {e}"));
         wrong += &differences(&cli, &s.project, name).unwrap_or_default();
         std::fs::remove_dir_all(&dir).ok();

@@ -1,6 +1,7 @@
 //! The built-in commands. Lengths in params are numbers of nanometres or strings with a unit
 //! ("100mil", "2.54mm", "0.1in"); points are `[x, y]` pairs of lengths.
 
+use coppercraft_commands_reports::{bom, navigator, netreports, schquery};
 use crate::{Command, Error, Result, Sel, Session, params};
 use coppercraft_model::geom::{BoardPlacement, Coord, Point, pt};
 use coppercraft_model::{Id, pcb, sch};
@@ -51,12 +52,6 @@ impl P {
     }
 }
 
-macro_rules! cmd {
-    ($name:ident, $id:literal, $title:literal, $help:literal, edits: $edits:literal, example: $ex:expr, run: $run:expr) => {
-        static $name: Command = Command { id: $id, title: $title, help: $help, example: || $ex, edits: $edits, run: $run };
-    };
-}
-
 mod altium;
 mod dimension_more;
 mod fab_table;
@@ -89,7 +84,6 @@ mod check;
 pub use check::NO_ERC_RULES;
 pub use netparams::{NetInfo, NetValue, net_info};
 mod classes;
-mod schquery;
 mod editmenu;
 mod sheetfiles;
 mod comp_params;
@@ -100,7 +94,6 @@ mod templates;
 mod outjob_edit;
 mod designators;
 mod annotate;
-mod navigator;
 mod parameter_table;
 mod reset_designators;
 mod place_more;
@@ -122,11 +115,9 @@ mod labels;
 mod wire_vertex;
 pub mod libs;
 pub mod supplier;
-mod bom;
 pub mod library;
 mod net;
 mod objects;
-mod netreports;
 pub(crate) mod variants;
 mod paste;
 pub use paste::{PASTE_ARRAY_LIMIT, paste_array_copies, paste_array_position};
@@ -925,7 +916,7 @@ mod tests {
 
     #[test]
     fn script_edits_and_undo() {
-        let mut s = Session::default();
+        let mut s = crate::session();
         let out = s
             .run_script(&json!([
                 {"command": "sch.sheet.add", "params": {"name": "Main"}},
@@ -954,7 +945,7 @@ mod tests {
 
     #[test]
     fn annotate_numbers_question_marks() {
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("sch.sheet.add", json!({"name": "A"})).unwrap();
         let comp = |d: &str, y: i64| sch::Kind::Component(sch::Component {
             designator: d.into(), part: 1, part_count: 1, placement: coppercraft_model::geom::Placement { at: pt(0, y), ..Default::default() }, symbol: Default::default(),
@@ -970,7 +961,7 @@ mod tests {
 
     #[test]
     fn every_command_has_unique_id_and_parsable_example() {
-        let s = Session::default();
+        let s = crate::session();
         let mut ids: Vec<&str> = s.commands().iter().map(|c| c.id).collect();
         ids.sort();
         ids.dedup();

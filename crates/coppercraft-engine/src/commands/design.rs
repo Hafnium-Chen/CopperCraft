@@ -350,6 +350,9 @@ cmd!(PCB_UPDATE, "pcb.update_from_schematic", "Update PCB Document", "Bring the 
             };
             parts.push(part.clone());
         }
+        // Footprint names that several footprints with different pads have.
+        let names: std::collections::HashSet<String> = parts.iter().map(|p: &coppercraft_parts::Part| p.footprint.name.to_lowercase()).collect();
+        let twins: std::collections::HashSet<String> = super::footprint::by_name(s, |n| names.contains(n)).into_iter().filter(|(_, v)| super::footprint::by_pads(v).len() > 1).map(|(n, _)| n).collect();
         let ids: Vec<coppercraft_model::Id> = wanted.iter().map(|_| s.project.new_id()).collect();
         let sheet_ids = super::channels::sheet_ids(&s.project);
         let b = board_mut(s, a.board)?;
@@ -386,9 +389,12 @@ cmd!(PCB_UPDATE, "pcb.update_from_schematic", "Update PCB Document", "Bring the 
             }
             // A replaced part is only swapped by footprint name (replace::swap_footprints), so old pads
             // can stay under the new part's name. Said on every run, as long as they differ.
-            if *on == fp.name && coppercraft_model::param(&w.params, super::replace::REPLACED).is_some() && super::libsync::footprint_changes(b, c, part).is_some_and(|d| ["pads_added", "pads_removed", "pads_changed"].iter().any(|k| d[*k].as_array().is_some_and(|a| !a.is_empty()))) {
+            if *on == fp.name && coppercraft_model::param(&w.params, super::replace::REPLACED).is_some() && super::libsync::pads_differ(b, c, part) {
                 let board = if a.board == 0 { String::new() } else { format!("\"board\": {}, ", a.board) };
                 more_warnings.push(format!("{}: its pads on the board differ from the footprint of library part {} (it was replaced, and the footprint name alone does not show which pads the board has, or they were edited on the board): to take the library's pads, losing any board edits to them, use pcb.component.set {{{board}\"designator\": \"{}\", \"footprint\": \"{}\"}}", w.designator, part.id, w.designator, part.id));
+            } else if twins.contains(&fp.name.to_lowercase()) && on.eq_ignore_ascii_case(&fp.name) && super::libsync::pads_differ(b, c, part) {
+                let board = if a.board == 0 { String::new() } else { format!("\"board\": {}, ", a.board) };
+                more_warnings.push(format!("{0} has footprint {on} on the board, but not with the pads that library part {1} has under that name, and the update leaves placed footprints alone: use pcb.component.set {{{board}\"designator\": \"{0}\", \"footprint\": \"{1}\"}} to change the board, or sch.update_from_pcb to keep the board's", w.designator, part.id));
             }
         }
         let kept: Vec<&str> = no_footprint.iter().map(String::as_str).filter(|d| b.components.iter().any(|c| c.designator == *d)).collect();
@@ -758,7 +764,7 @@ pub(super) fn project_dir(p: &std::path::Path) -> std::path::PathBuf {
 mod tests {
     #[test]
     fn placing_a_locked_part_is_refused() {
-        let mut s = crate::Session::default();
+        let mut s = crate::session();
         s.run("pcb.board.add", serde_json::json!({"name": "B"})).unwrap();
         s.run("sch.sheet.add", serde_json::json!({"name": "Main"})).unwrap();
         s.run("sch.place.part", serde_json::json!({"sheet": 0, "part": "RES-0603", "at": ["1000mil", "1000mil"], "designator": "R1"})).unwrap();
@@ -782,7 +788,7 @@ mod tests {
     #[test]
     fn usb_c_pins_go_by_contact_number_and_every_vbus_pin_connects() {
         use serde_json::json;
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("sch.sheet.add", json!({"name": "S"})).unwrap();
         s.run("sch.place.part", json!({"sheet": 0, "part": "USB-C-16P", "at": ["3000mil", "3000mil"], "designator": "J1"})).unwrap();
         let e = s.run("sch.connect", json!({"from": "J1.VBUS", "to": ["1000mil", "3000mil"]})).unwrap_err().to_string();
@@ -802,7 +808,7 @@ mod tests {
     #[test]
     fn a_placed_unit_switches_to_the_next_and_swaps_with_its_twin() {
         use serde_json::json;
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("sch.sheet.add", json!({"name": "A"})).unwrap();
         let a = s.run("sch.place.part", json!({"sheet": 0, "part": "OPAMP-DUAL-SOIC8", "at": ["1000mil", "1000mil"], "designator": "U1"})).unwrap();
         assert_eq!(a["unit"], 1);
@@ -834,7 +840,7 @@ mod tests {
     #[test]
     fn requires_annotation_to_swap_ambiguous_unnumbered_twins() {
         use serde_json::json;
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("sch.sheet.add", json!({"name": "A"})).unwrap();
         let place = |s: &mut Session, x| s.run("sch.place.part", json!({"sheet": 0, "part": "OPAMP-DUAL-SOIC8", "at": [x, "1000mil"]})).unwrap();
         let first = place(&mut s, "1000mil");
@@ -850,7 +856,7 @@ mod tests {
     #[test]
     fn outputs_of_an_untitled_project_use_its_file_name() {
         let dir = std::env::temp_dir().join(format!("coppercraft-untitled-{}", std::process::id()));
-        let mut s = Session::default();
+        let mut s = crate::session();
         assert_eq!(s.project.name, "Untitled");
         s.run("pcb.board.add", serde_json::json!({"name": "Main"})).unwrap();
         s.run("pcb.outline.rect", serde_json::json!({"a": [0, 0], "b": ["20mm", "10mm"]})).unwrap();
@@ -867,7 +873,7 @@ mod tests {
     #[test]
     fn outputs_default_to_the_project_outputs_folder() {
         let dir = std::env::temp_dir().join(format!("coppercraft-podefault-{}", std::process::id()));
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("pcb.board.add", serde_json::json!({"name": "Main"})).unwrap();
         s.run("pcb.outline.rect", serde_json::json!({"a": [0, 0], "b": ["20mm", "10mm"]})).unwrap();
         let e = s.run("outjob.run", serde_json::json!({})).unwrap_err().to_string();
@@ -884,7 +890,7 @@ mod tests {
     #[test]
     fn new_parts_pack_beside_the_board_by_sheet() {
         use serde_json::json;
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("sch.sheet.add", json!({"name": "A"})).unwrap();
         s.run("sch.sheet.add", json!({"name": "B"})).unwrap();
         for i in 0..12 {
@@ -922,7 +928,7 @@ mod tests {
     #[test]
     fn led_board_from_scratch() {
         let script: serde_json::Value = serde_json::from_str(include_str!("../../../../examples/led-board/design.json")).unwrap();
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run_script(&script).unwrap();
         let n = coppercraft_connect::netlist(&s.project);
         let names: Vec<&str> = n.nets.iter().map(|n| n.name.as_str()).collect();
@@ -971,7 +977,7 @@ mod cap_tests {
         let n = |k: &str| found.iter().filter(|x| x["kind"] == k).count();
         assert_eq!((n("short"), n("width"), n("silk_to_silk")), (3, 2, 1));
 
-        let mut s = crate::Session::default();
+        let mut s = crate::session();
         s.run("project.new", json!({"name": "t"})).unwrap();
         s.run("pcb.board.add", json!({"name": "B"})).unwrap();
         s.run("pcb.outline.rect", json!({"a": [0, 0], "b": ["20mm", "20mm"]})).unwrap();

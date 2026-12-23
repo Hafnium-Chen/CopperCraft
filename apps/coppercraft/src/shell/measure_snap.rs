@@ -245,7 +245,7 @@ mod tests {
 
     /// A 20 mm board with a via at (5,5), a track from (8,2) to (12,2) and R1 at (10,10).
     fn board() -> pcb::Board {
-        let mut s = coppercraft_engine::Session::default();
+        let mut s = coppercraft_engine::session();
         s.run("pcb.board.add", json!({"name": "B"})).unwrap();
         s.run("pcb.outline.rect", json!({"a": [0, 0], "b": [20 * MM, 20 * MM]})).unwrap();
         s.run("pcb.place.via", json!({"board": 0, "at": [5 * MM, 5 * MM], "diameter": "1mm", "hole": "0.5mm"})).unwrap();

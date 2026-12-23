@@ -105,7 +105,7 @@ fn footprint_now<'a>(s: &'a Session, c: &'a sch::Component) -> &'a str {
 cmd!(FOOTPRINT_MANAGER, "sch.tools.footprint_manager", "Footprint Manager", "The table of every schematic component and its footprint: designator, library part, value, footprint, sheet, whether the part is on a board yet and whether the footprint is a known one (`in_library`). Change one with sch.tools.footprint_manager.set. Returns `rows` and the count with no footprint.", edits: false,
     example: json!({}),
     run: |s, _| {
-        let known: Vec<String> = s.library.parts.iter().map(|p| p.footprint.name.to_lowercase()).collect();
+        let known: Vec<String> = s.library.parts.iter().chain(s.footprints.iter().map(|f| &f.part)).map(|p| p.footprint.name.to_lowercase()).collect();
         let on_board = |d: &str| s.project.boards.iter().any(|b| b.components.iter().any(|c| c.designator == d));
         let mut rows: Vec<Value> = comps(s).into_iter().map(|(si, id, c)| json!({
             "sheet": si, "id": id, "designator": c.designator, "part": c.lib_ref,
@@ -149,7 +149,7 @@ fn footprint_pads(fp: &pcb::Footprint) -> BTreeSet<&str> {
     }).collect()
 }
 
-cmd!(FOOTPRINT_CANDIDATES, "sch.tools.footprint_manager.candidates", "Footprints That Fit", "The library footprints that could go on the components named in `designators`: its named pads are exactly their pin numbers (every unit of a multi-unit part; unnamed mounting pads do not count), so a resistor is offered two-pad footprints, never an IC. The current footprint comes first. `query` narrows them with library.search words, best match first. Returns `footprints` [{footprint, part (a library part that uses it), pads, current}]; give one to sch.tools.footprint_manager.set.", edits: false,
+cmd!(FOOTPRINT_CANDIDATES, "sch.tools.footprint_manager.candidates", "Footprints That Fit", "The library footprints that could go on the components named in `designators`: its named pads are exactly their pin numbers (every unit of a multi-unit part; unnamed mounting pads do not count), so a resistor is offered two-pad footprints, never an IC. The current footprint comes first. `query` narrows them with library.search words, best match first. Returns `footprints` [{footprint, part (a library part that uses it), pads, current}]; give its `part` to sch.tools.footprint_manager.set, as two footprints with different pads can have one name.", edits: false,
     example: json!({"designators": ["R1"], "query": "0805"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -157,20 +157,26 @@ cmd!(FOOTPRINT_CANDIDATES, "sch.tools.footprint_manager.candidates", "Footprints
         let a: A = params("sch.tools.footprint_manager.candidates", v)?;
         let selected = selected_footprint_parts(s, &a.designators)?;
         let pins = selected.first().map_or(0, |(_, pins)| pins.len());
+        // One entry for each footprint: parts share one, but a name can have several, with
+        // different pads.
+        let all: std::collections::HashMap<String, Vec<Vec<&coppercraft_parts::Part>>> = super::footprint::by_name(s, |_| true).into_iter().map(|(n, v)| (n, super::footprint::by_pads(&v))).collect();
         let mut seen = std::collections::HashSet::new();
         let mut out: Vec<Value> = vec![];
-        for i in s.library.hits(&a.query) {
-            let part = &s.library.parts[i];
-            let fp = &part.footprint;
-            if fp.name.is_empty() || !seen.insert(fp.name.to_lowercase()) {
+        let hits = s.library.hits(&a.query).into_iter().map(|i| &s.library.parts[i]);
+        for part in hits.chain(s.footprints.iter().map(|f| &f.part).filter(|p| p.score(&a.query).is_some())) {
+            let name = part.footprint.name.to_lowercase();
+            // None for a part that another with its id stands before.
+            let Some((g, group)) = all.get(&name).and_then(|v| v.iter().enumerate().find(|(_, g)| g.iter().any(|p| std::ptr::eq(*p, part)))) else { continue };
+            if !seen.insert((name, g)) {
                 continue;
             }
-            let Some(applied) = super::docs::footprint_part(s, &fp.name) else { continue };
-            let pads = footprint_pads(&applied.footprint);
+            let applied = group[group.len() - 1];
+            let fp = &applied.footprint;
+            let pads = footprint_pads(fp);
             if selected.iter().any(|(_, needed)| *needed != pads) {
                 continue;
             }
-            let current = selected.iter().any(|(c, _)| footprint_now(s, c).eq_ignore_ascii_case(&fp.name));
+            let current = selected.iter().any(|(c, _)| footprint_now(s, c).eq_ignore_ascii_case(&fp.name) && super::choosefp::land(s, c).is_none_or(|p| super::choosefp::same_pads(&p.footprint, fp)));
             out.push(json!({"footprint": fp.name, "part": applied.id, "pads": pads.len(), "current": current}));
         }
         // The current footprint first; a stable sort keeps the search's order after it.
@@ -179,14 +185,14 @@ cmd!(FOOTPRINT_CANDIDATES, "sch.tools.footprint_manager.candidates", "Footprints
         Ok(json!({"count": footprints.len(), "pins": pins, "footprints": footprints}))
     });
 
-cmd!(FOOTPRINT_SET, "sch.tools.footprint_manager.set", "Set Footprint", "Give components a footprint from the library: `footprint` is a footprint name some library part uses, or a library part id (library.search finds both), for the parts named in `designators` (every unit of each). Parts already on a board take the new footprint there too. Refuses a footprint with different pad numbers from the pins of any selected component, naming them. A footprint other than the part's own marks the component Unverified.", edits: true,
+cmd!(FOOTPRINT_SET, "sch.tools.footprint_manager.set", "Set Footprint", "Give components a footprint from the library: `footprint` is a library part id or a footprint name (library.search finds both; a name is refused, naming the parts, when footprints with different pads have it), for the parts named in `designators` (every unit of each). Parts already on a board take the new footprint there too. Refuses a footprint with different pad numbers from the pins of any selected component, naming them. A footprint other than the part's own marks the component Unverified.", edits: true,
     example: json!({"designators": ["R1"], "footprint": "RES-0603"}),
     run: |s, v| {
         #[derive(Deserialize)]
         struct A { designators: Vec<String>, footprint: String }
         let a: A = params("sch.tools.footprint_manager.set", v)?;
         let want = a.footprint.trim();
-        let part = super::docs::footprint_part(s, want).filter(|p| !p.symbol_only()).cloned()
+        let part = super::footprint::one(s, want)?.filter(|p| !p.symbol_only()).cloned()
             .ok_or_else(|| Error::Refused(format!("no library has a footprint `{want}`; find one with library.search or make it with library.create_part")))?;
         let name = part.footprint.name.clone();
         let pads = footprint_pads(&part.footprint);
@@ -235,7 +241,7 @@ cmd!(FOOTPRINT_SET, "sch.tools.footprint_manager.set", "Set Footprint", "Give co
 cmd!(RULE_CHECK, "sch.tools.component_rule_check", "Component Rule Check", "Check every schematic component for what a build needs: no footprint, no footprint in any library, no MPN (a part number to order), and a library part nobody checked against its datasheet, or a footprint other than the one it was checked with (`unverified`). Each finding names the component and the fix. Nothing changes; `ok` is true when there are no findings.", edits: false,
     example: json!({}),
     run: |s, _| {
-        let known: Vec<String> = s.library.parts.iter().map(|p| p.footprint.name.to_lowercase()).collect();
+        let known: Vec<String> = s.library.parts.iter().chain(s.footprints.iter().map(|f| &f.part)).map(|p| p.footprint.name.to_lowercase()).collect();
         let mut findings: Vec<Value> = vec![];
         for (si, id, c) in comps(s) {
             let mut add = |rule: &str, msg: String, fix: &str| findings.push(json!({"rule": rule, "sheet": si, "id": id, "designator": c.designator, "message": msg, "fix": fix}));
@@ -375,7 +381,7 @@ mod tests {
     use serde_json::json;
 
     fn two_resistors() -> Session {
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("project.new", json!({"name": "T"})).unwrap();
         s.run("sch.sheet.add", json!({"name": "Top"})).unwrap();
         s.run("sch.sheet.add", json!({"name": "Alpha"})).unwrap();

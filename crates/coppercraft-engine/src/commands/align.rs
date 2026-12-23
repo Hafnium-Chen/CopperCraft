@@ -237,7 +237,7 @@ mod tests {
     use serde_json::json;
 
     fn board() -> Session {
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
         s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["600mil", "2100mil"], "designator": "R1"})).unwrap();
         s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["600mil", "1800mil"], "designator": "R2"})).unwrap();
@@ -251,7 +251,7 @@ mod tests {
 
     #[test]
     fn schematic_parts_snap_to_the_sheet_grid() {
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
         let r = s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["630mil", "2080mil"], "designator": "R1"})).unwrap();
         let sel = json!({"in": "sheet", "sheet": 0, "id": r["id"]});

@@ -423,10 +423,13 @@ cmd!(ALTERNATE, "project.variant.alternate", "Alternate Part", "Fit library part
         let own = channels::parts(&s.project).project.sch_components().map(|(_, c)| c).find(|c| c.designator == designator).cloned();
         // A part only on the board has no library part to compare footprints with.
         let trust = own.as_ref().map_or(coppercraft_parts::Trust::Unverified, |c| super::choosefp::alternate_trust(s, c, &lib));
+        let other_pads = own.as_ref().and_then(|c| super::choosefp::land(s, c)).is_some_and(|p| !super::choosefp::same_pads(&p.footprint, &lib.footprint));
         let own = own.map(|c| c.footprints.first().cloned().unwrap_or_default());
         let mut warnings = vec![];
         if let Some(fp) = own.filter(|fp| !fp.is_empty() && *fp != lib.footprint.name) {
             warnings.push(format!("{part} has footprint {} but {designator} has {fp}: the board keeps {fp}, so check the alternate fits", lib.footprint.name));
+        } else if other_pads {
+            warnings.push(format!("{part} and {designator} both have a footprint named {}, but with different pads: the board keeps {designator}'s, so check the alternate fits", lib.footprint.name));
         }
         // With no value the BOM shows a Comment typed for it, or its library reference.
         let value = lib.param("Value").unwrap_or_default().trim().to_string();
@@ -685,7 +688,6 @@ pub(crate) fn after_edit(before: &Project, after: &mut Project, result: &mut Val
 
 #[cfg(test)]
 mod tests {
-    use crate::Session;
     use serde_json::json;
 
     #[test]
@@ -693,7 +695,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("coppercraft-outjob-variant-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("pcb.board.add", json!({"name": "b"})).unwrap();
         s.run("project.variant.add", json!({"name": "Lite"})).unwrap();
         s.run("project.save", json!({"path": dir.join("t.ccprj")})).unwrap();
@@ -716,7 +718,7 @@ mod tests {
 
     #[test]
     fn variant_parameters_and_alternates_reach_the_bom_values() {
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
         s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["1000mil", "1000mil"], "designator": "R1", "value": "10k"})).unwrap();
         s.run("project.variant.add", json!({"name": "Lite", "active": true})).unwrap();
@@ -745,7 +747,7 @@ mod tests {
 
     #[test]
     fn measure_gives_mm_and_mil() {
-        let mut s = Session::default();
+        let mut s = crate::session();
         let r = s.run("reports.measure_distance", json!({"a": [0, 0], "b": ["3mm", "4mm"]})).unwrap();
         assert_eq!((r["distance_mm"].as_f64(), r["dx_mil"].as_f64()), (Some(5.0), Some(118.11)));
     }

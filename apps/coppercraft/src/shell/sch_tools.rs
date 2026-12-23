@@ -1233,7 +1233,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("coppercraft-app-sheetfile-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let mut other = coppercraft_engine::Session::default();
+        let mut other = coppercraft_engine::session();
         other.run("project.new", json!({"name": "P"})).unwrap();
         other.run("sch.sheet.add", json!({"name": "Power"})).unwrap();
         other.run("sch.place.port", json!({"sheet": 0, "at": ["1000mil", "3000mil"], "name": "VIN", "io": "input"})).unwrap();

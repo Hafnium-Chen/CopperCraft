@@ -1,6 +1,8 @@
 //! Choosing an existing footprint for a part open in the editor, or for a placed component.
 //! The footprint is always copied from a library part or a `.kicad_mod` file, never drawn here.
 
+pub(crate) use coppercraft_engine_core::footprints::chosen_id;
+use coppercraft_engine_core::footprints::{CHOICE, CHOICE_NAME};
 use crate::{Command, Error, Result, Session, params};
 use coppercraft_model::{Param, pcb, sch};
 use coppercraft_parts::{Part, Trust};
@@ -12,10 +14,6 @@ pub fn all() -> Vec<&'static Command> {
     vec![&PART_FOOTPRINT_USE]
 }
 
-/// The hidden component parameter naming the library part whose footprint was chosen for it.
-const CHOICE: &str = "_Footprint";
-/// The footprint name the choice gave, so it lapses when the sheet names another one.
-const CHOICE_NAME: &str = "_FootprintName";
 
 /// Pin numbers with no pad of that name, and pad names with no pin. Unnamed pads are
 /// mechanical and need none.
@@ -65,14 +63,6 @@ pub(super) fn pins_off_board(s: &Session, board: usize, c: &sch::Component, part
     Some(format!("{d} has pins with no pad on the board, so they are not connected there: {}; {fix}", off.join(", ")))
 }
 
-/// The id of the library part a placed component's footprint was chosen from, while the choice
-/// still stands: naming another footprint on the sheet, or back-annotating one, replaces it.
-pub(crate) fn chosen_id(c: &sch::Component) -> Option<&str> {
-    let name = coppercraft_model::param(&c.params, CHOICE_NAME)?;
-    c.footprints.first().filter(|f| *f == name)?;
-    coppercraft_model::param(&c.params, CHOICE)
-}
-
 /// The part whose footprint was chosen, or a stand-in for a footprint no part names; None when there is no choice or the part is missing.
 pub(super) fn chosen<'a>(s: &'a Session, c: &sch::Component) -> Option<&'a Part> {
     s.footprint_source(chosen_id(c)?)
@@ -94,8 +84,21 @@ pub(super) fn alternate_trust(s: &Session, c: &sch::Component, alt: &Part) -> Tr
 }
 
 fn same_land(a: &pcb::Footprint, b: &pcb::Footprint) -> bool {
+    a.name == b.name && same_pads(a, b)
+}
+
+/// Have the two the same pads, whatever nets those are on?
+pub(super) fn same_pads(a: &pcb::Footprint, b: &pcb::Footprint) -> bool {
     let pads = |f: &pcb::Footprint| f.items.iter().filter_map(|i| if let pcb::Kind::Pad(p) = &i.kind { let mut p = p.clone(); p.net = None; Some(p) } else { None }).collect::<Vec<_>>();
-    a.name == b.name && pads(a) == pads(b)
+    pads(a) == pads(b)
+}
+
+/// The part whose footprint a placed component has: the one chosen for it, else its own. None
+/// when the sheet names another footprint than its part has, or the part is in no library.
+pub(super) fn land<'a>(s: &'a Session, c: &sch::Component) -> Option<&'a Part> {
+    if chosen_id(c).is_some() { return chosen(s, c) }
+    let named = c.footprints.first().map_or("", |f| f.trim());
+    s.library.get(&c.lib_ref).filter(|p| !p.symbol_only() && (named.is_empty() || p.footprint.name.eq_ignore_ascii_case(named)))
 }
 
 /// Has this placed component no footprint to put on a board? None was chosen for it, and its
@@ -161,14 +164,14 @@ pub(super) fn record(c: &mut sch::Component, new: &Part, own: Option<&Part>) {
 
 /// The library part to take a footprint from: a part id, or a footprint name.
 fn source(s: &Session, from: &str) -> Result<Part> {
-    let part = super::docs::footprint_part(s, from).ok_or_else(|| Error::Refused(format!("no footprint or part `{from}` in the library (library.search finds parts and shows each one's footprint)")))?;
+    let part = super::footprint::one(s, from)?.ok_or_else(|| Error::Refused(format!("no footprint or part `{from}` in the library (library.search finds parts and shows each one's footprint)")))?;
     if part.symbol_only() {
         return Err(Error::Refused(format!("`{}` has no footprint to copy; choose another part", part.id)));
     }
     Ok(part.clone())
 }
 
-cmd!(PART_FOOTPRINT_USE, "part.footprint.use", "Choose Footprint", "Give a part open in the editor an existing footprint: `from` is a library part id, a footprint name, or a `.kicad_mod` file. Its real pads and drawing are copied. The answer names pins with no pad and pads with no pin. The part becomes Unverified; save it with part.save.", edits: true,
+cmd!(PART_FOOTPRINT_USE, "part.footprint.use", "Choose Footprint", "Give a part open in the editor an existing footprint: `from` is a library part id, a footprint name (refused, naming the parts, when footprints with different pads have it), or a `.kicad_mod` file. Its real pads and drawing are copied. The answer names pins with no pad and pads with no pin. The part becomes Unverified; save it with part.save.", edits: true,
     example: json!({"part": "RES-0603-WIDE", "from": "RES-0805"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -218,7 +221,7 @@ mod tests {
     /// A design saved before the starter USB-C part was numbered by contact (#501): the sheet has
     /// the old symbol, with signal names for pin numbers.
     fn old_usb_c() -> Session {
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("sch.sheet.add", json!({"name": "S"})).unwrap();
         s.run("sch.place.part", json!({"sheet": 0, "part": "USB-C-16P", "at": ["2000mil", "3000mil"], "designator": "J1"})).unwrap();
         s.run("pcb.board.add", json!({"name": "B"})).unwrap();

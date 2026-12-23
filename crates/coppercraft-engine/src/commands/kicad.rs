@@ -51,12 +51,11 @@ cmd!(EXPORT_KICAD, "export.kicad", "KiCad Project", "Write the project into `dir
 
 #[cfg(test)]
 mod tests {
-    use crate::Session;
     use serde_json::json;
 
     #[test]
     fn exports_a_board_and_reports_the_files() {
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("pcb.board.add", json!({"name": "B"})).unwrap();
         let dir = std::env::temp_dir().join(format!("coppercraft-export-kicad-{}", std::process::id()));
         let r = s.run("export.kicad", json!({"dir": dir, "name": "Demo"})).unwrap();

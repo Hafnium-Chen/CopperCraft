@@ -31,7 +31,7 @@ fn map(of: &[(&str, String)]) -> BTreeMap<String, String> {
 
 /// R1 on the top sheet and R2 on a sheet used twice; the ids of R1, R2 and the two symbols.
 fn repeated() -> (Session, u64, u64, [u64; 2]) {
-    let mut s = Session::default();
+    let mut s = coppercraft_engine::session();
     run(&mut s, "sch.sheet.add", json!({"name": "Main"}));
     run(&mut s, "sch.sheet.add", json!({"name": "Channel"}));
     let r1 = place(&mut s, 0, "R1", 1000);
@@ -66,7 +66,7 @@ fn update_pcb_keys_every_part_by_its_sheet_symbols_and_id() {
 
 #[test]
 fn a_board_part_without_a_key_gets_one_and_a_relink_changes_it() {
-    let mut s = Session::default();
+    let mut s = coppercraft_engine::session();
     run(&mut s, "sch.sheet.add", json!({"name": "Main"}));
     let (r1, r2) = (place(&mut s, 0, "R1", 1000), place(&mut s, 0, "R2", 2000));
     update(&mut s);
@@ -83,7 +83,7 @@ fn a_board_part_without_a_key_gets_one_and_a_relink_changes_it() {
 /// A pasted footprint is not the part it was copied from.
 #[test]
 fn a_pasted_board_part_has_no_key() {
-    let mut s = Session::default();
+    let mut s = coppercraft_engine::session();
     run(&mut s, "sch.sheet.add", json!({"name": "Main"}));
     place(&mut s, 0, "R1", 1000);
     update(&mut s);
@@ -97,7 +97,7 @@ fn a_pasted_board_part_has_no_key() {
 /// The units of a part are one part, known by its first unit, and keys survive saving.
 #[test]
 fn units_share_a_key_and_keys_are_saved() {
-    let mut s = Session::default();
+    let mut s = coppercraft_engine::session();
     run(&mut s, "sch.sheet.add", json!({"name": "Main"}));
     for x in ["3000mil", "1000mil"] {
         run(&mut s, "sch.place.part", json!({"sheet": 0, "part": "OPAMP-DUAL-SOIC8", "at": [x, "2000mil"], "designator": "U1"}));
@@ -113,7 +113,7 @@ fn units_share_a_key_and_keys_are_saved() {
     let path = dir.join("p.ccprj");
     std::fs::create_dir_all(&dir).unwrap();
     run(&mut s, "project.save", json!({"path": path}));
-    let mut t = Session::default();
+    let mut t = coppercraft_engine::session();
     run(&mut t, "project.open", json!({"path": path}));
     let _ = std::fs::remove_dir_all(&dir);
     assert_eq!(keys(&t), map(&[("U1", first)]));

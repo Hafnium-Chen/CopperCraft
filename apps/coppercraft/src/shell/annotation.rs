@@ -1,7 +1,6 @@
 //! Preview the same engine annotation command that Apply runs on the live project.
 
 use super::Shell;
-use coppercraft_engine::Session;
 use coppercraft_model::{Project, sch};
 use serde_json::json;
 use std::collections::BTreeSet;
@@ -52,7 +51,7 @@ impl Options {
 }
 
 fn preview(project: &Project, scope: Scope, options: &Options) -> Result<Vec<Change>, String> {
-    let mut draft = Session::default();
+    let mut draft = coppercraft_engine::session();
     draft.project = project.clone();
     if options.skipped.len() >= project.sheets.len() && !project.sheets.is_empty() {
         return Ok(vec![]);

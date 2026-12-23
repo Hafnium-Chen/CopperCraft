@@ -56,10 +56,7 @@ fn check_path(path: &str) -> Result<()> {
     Ok(())
 }
 
-/// Whether a pin's `path` names a folder of libraries rather than one .cclib file.
-pub fn is_folder(path: &str) -> bool {
-    Path::new(path).extension().is_none_or(|e| e != coppercraft_parts::cclib::EXT)
-}
+pub use coppercraft_engine_core::footprints::is_folder;
 
 fn verify_checkout(dir: &Path, name: &str, url: &str) -> Result<()> {
     let origin = git(Some(dir), &["remote", "get-url", "origin"]).map_err(refuse)?;
@@ -518,7 +515,6 @@ cmd!(LIB_COMMIT, "library.commit", "Commit Library", "Share the parts you made o
 
 #[cfg(test)]
 mod tests {
-    use crate::Session;
     use serde_json::json;
     use std::path::Path;
 
@@ -565,7 +561,7 @@ mod tests {
         let own = root.join("proj/p.cclib");
         coppercraft_parts::cclib::save(&own, &[part("MINE")]).unwrap();
 
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("project.save", json!({"path": file})).unwrap();
         s.load_project_parts();
         assert_eq!(s.library.get("Component_1").unwrap().mpn, "MINE");
@@ -597,7 +593,7 @@ mod tests {
             let lib = root.join(name).join("libs/team.cclib");
             coppercraft_parts::cclib::save(&lib, std::slice::from_ref(&part)).unwrap();
             let file = root.join(name).join(format!("{name}.ccprj"));
-            let mut s = Session::default();
+            let mut s = crate::session();
             if saved_first {
                 s.run("project.save", json!({"path": file})).unwrap();
             }
@@ -611,7 +607,7 @@ mod tests {
             assert_eq!(r["kept_in_project"], json!(["TEAM-R1"]));
             s.run("project.save", json!({"path": file})).unwrap();
 
-            let mut again = Session::default();
+            let mut again = crate::session();
             again.run("project.open", json!({"path": file})).unwrap();
             assert_eq!(again.part_source("TEAM-R1"), "Project");
             again.run("pcb.board.add", json!({"name": "PCB1"})).unwrap();
@@ -624,7 +620,7 @@ mod tests {
     #[test]
     fn an_update_that_brings_a_project_parts_id_is_refused() {
         let (root, work) = remote("update-clash");
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.cache = root.join("cache");
         let url = root.join("team.git").to_string_lossy().to_string();
         s.run("library.add", json!({"name": "team", "url": url, "path": "parts.cclib"})).unwrap();
@@ -656,7 +652,7 @@ mod tests {
             (p.id, p.mpn) = ("Component_1".into(), mpn.into());
             p
         };
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.add_project_part(part("FIRST"));
         s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
         s.run("sch.place.part", json!({"sheet": 0, "part": "Component_1", "at": ["1000mil", "1000mil"]})).unwrap();
@@ -682,7 +678,7 @@ mod tests {
         let lib = root.join("team.cclib");
         coppercraft_parts::cclib::save(&lib, &[part]).unwrap();
 
-        let mut s = Session::default();
+        let mut s = crate::session();
         // Before the first save: listed and usable at once.
         let r = s.run("project.add_existing_to_project", json!({"path": lib})).unwrap();
         assert_eq!((r["name"].as_str(), r["parts"].as_u64()), (Some("team"), Some(1)));
@@ -698,7 +694,7 @@ mod tests {
 
         let file = root.join("proj/p.ccprj");
         s.run("project.save", json!({"path": file})).unwrap();
-        let mut again = Session::default();
+        let mut again = crate::session();
         again.run("project.open", json!({"path": file})).unwrap();
         assert_eq!(again.part_source("TEAM-R1"), "team");
         // Editing one of its parts saves back into the library's file.
@@ -718,7 +714,7 @@ mod tests {
         let url = root.join("team.git").to_string_lossy().to_string();
         let proj = root.join("proj");
         std::fs::create_dir_all(&proj).unwrap();
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.cache = root.join("cache");
         s.run("project.save", json!({"path": proj.join("p.ccprj")})).unwrap();
 
@@ -753,7 +749,7 @@ mod tests {
         s.run("project.save", json!({})).unwrap();
         let hdr = std::fs::read_to_string(proj.join("p.ccprj")).unwrap();
         assert!(hdr.contains(&rev1) && hdr.contains("parts.cclib"), "the pin is in the project file: {hdr}");
-        let mut t = Session::default();
+        let mut t = crate::session();
         t.cache = root.join("no-cache-here");
         t.run("project.open", json!({"path": proj.join("p.ccprj")})).unwrap();
         assert!(t.library.get("TEAM-R1").is_some() && t.library.get("TEAM-R2").is_none(), "only the used part, with no cache");
@@ -825,7 +821,7 @@ mod tests {
         let url = root.join("team.git").to_string_lossy().to_string();
         let proj = root.join("proj");
         std::fs::create_dir_all(&proj).unwrap();
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.cache = root.join("cache");
         s.run("project.save", json!({"path": proj.join("p.ccprj")})).unwrap();
         s.run("library.add", json!({"name": "team", "url": url, "path": "parts.cclib"})).unwrap();
@@ -883,7 +879,7 @@ mod tests {
         sh(&work, &["commit", "-q", "-m", "add readme"]);
         sh(&work, &["push", "-q", "origin", "HEAD:main"]);
 
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.cache = root.join("cache");
         s.run("library.add", json!({"name": "team", "url": url, "path": "."})).unwrap();
         let checkout = s.cache.join("team");
@@ -938,7 +934,7 @@ mod tests {
         sh(&work, &["commit", "-q", "-m", "move library into scope"]);
         sh(&work, &["push", "-q", "origin", "HEAD:main"]);
 
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.cache = root.join("cache");
         s.run("library.add", json!({"name": "team", "url": root.join("team.git"), "path": "scope"})).unwrap();
         let checkout = s.cache.join("team");
@@ -959,7 +955,7 @@ mod tests {
         let url = work.to_string_lossy().to_string();
         let proj = root.join("proj");
         std::fs::create_dir_all(&proj).unwrap();
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.cache = root.join("cache");
         s.run("project.save", json!({"path": proj.join("p.ccprj")})).unwrap();
         s.run("library.add", json!({"name": "mine", "url": url, "path": "parts.cclib"})).unwrap();
@@ -985,7 +981,7 @@ mod tests {
         let url = root.join("team.git").to_string_lossy().to_string();
         let proj = root.join("proj");
         std::fs::create_dir_all(&proj).unwrap();
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.cache = root.join("cache");
         s.run("project.save", json!({"path": proj.join("p.ccprj")})).unwrap();
         let r = s.run("library.add", json!({"name": "all", "url": url, "path": "."})).unwrap();

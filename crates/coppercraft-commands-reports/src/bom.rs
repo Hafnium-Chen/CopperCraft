@@ -1,6 +1,6 @@
 //! Bill of Materials export to an Excel workbook; the table itself is `reports.bill_of_materials`.
 
-use crate::{Command, Error, params};
+use coppercraft_engine_core::{Command, Error, params};
 use serde::Deserialize;
 use serde_json::json;
 
@@ -45,11 +45,11 @@ cmd!(EXPORT_XLSX, "reports.export_xlsx", "Export Bill of Materials to Excel", "W
 
 #[cfg(test)]
 mod tests {
-    use crate::Session;
+    use coppercraft_engine_core::Session;
     use serde_json::json;
 
     fn board(dnp: bool) -> Session {
-        let mut s = Session::default();
+        let mut s = coppercraft_engine::session();
         s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
         for (d, v, mpn) in [("R1", "10k", "RC0603FR-0710KL"), ("R2", "10k", "RC0603FR-0710KL"), ("R3", "10k", "ERJ-3EKF1002V"), ("R4", "1k", "")] {
             let r = s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["1000mil", "1000mil"], "designator": d, "value": v})).unwrap();
