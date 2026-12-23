@@ -181,9 +181,7 @@ cmd!(PCB_POUR_REPOUR, "pcb.pour.repour", "Repour", "Recompute the fill of pour `
                     pour_mut(b, *id)?;
                 }
                 let ordered: Vec<Id> = coppercraft_pour::pour_ids(b).into_iter().filter(|i| want.contains(&i.0)).collect();
-                for id in &ordered {
-                    coppercraft_pour::repour(b, *id, &set).map_err(|e| Error::Refused(e.to_string()))?;
-                }
+                coppercraft_pour::repour_many(b, &ordered, &set).map_err(|e| Error::Refused(e.to_string()))?;
                 ordered
             }
             Some(id) => {
@@ -369,12 +367,19 @@ pub(crate) fn follow(before: &coppercraft_model::Project, project: &mut coppercr
         // Clearances reach past the copper itself.
         let area = area.inflate(coppercraft_model::geom::mm(2.0));
         let set = coppercraft_pour::Settings::from_board(b);
+        // The poured pours the edit comes near and, as a new fill is new copper, the later ones beside those.
+        let mut near: Vec<(Id, pcb::Layer, Rect)> = vec![];
         for id in coppercraft_pour::pour_ids(b) {
-            let near = b.items.iter().any(|i| i.id == id && matches!(&i.kind, pcb::Kind::Pour(p) if !p.fill.is_empty() && p.outline.iter().copied().collect::<Rect>().intersects(&area)));
-            if near {
-                coppercraft_pour::repour(b, id, &set).map_err(|e| Error::Refused(format!("could not repour pour {} after the change: {e}", id.0)))?;
+            let Some(pcb::Kind::Pour(p)) = b.items.iter().find(|i| i.id == id).map(|i| &i.kind) else { continue };
+            let on = p.outline.iter().copied().collect::<Rect>();
+            let beside = || near.iter().any(|(_, layer, r)| *layer == p.layer && r.inflate(coppercraft_model::geom::mm(2.0)).intersects(&on));
+            if !p.fill.is_empty() && (on.intersects(&area) || beside()) {
+                near.push((id, p.layer, on));
             }
         }
+        let near: Vec<Id> = near.into_iter().map(|n| n.0).collect();
+        // Of those, only the ones whose copper changed: an edit on one layer leaves the others' fills alone.
+        coppercraft_pour::repour_changed(b, &near, &set).map_err(|e| Error::Refused(format!("could not repour the pours near the change: {e}")))?;
     }
     Ok(())
 }
@@ -466,6 +471,36 @@ mod tests {
                 assert_eq!(s.run("pcb.drc", json!({"board": 0})).unwrap()["stale_pours"], json!([]));
             }
         }
+    }
+
+    /// A track cut through one layer's pour refills that pour once, and no other.
+    #[test]
+    fn with_follow_pours_an_edit_refills_only_the_pours_it_changes() {
+        let mut s = led();
+        s.follow_pours = true;
+        let square = json!([[0, 0], ["25mm", 0], ["25mm", "15mm"], [0, "15mm"]]);
+        for layer in ["top", "bottom"] {
+            s.run("pcb.pour.add", json!({"board": 0, "net": "GND", "layer": layer, "points": square, "settings": {"remove_islands": false}})).unwrap();
+        }
+        let before = coppercraft_pour::fills_poured();
+        s.run("pcb.route", json!({"board": 0, "from": "R1.2", "to": "D1.2", "layer": "top"})).unwrap();
+        assert_eq!(coppercraft_pour::fills_poured() - before, 1);
+        assert!(coppercraft_pour::stale(&s.project.boards[0]).is_empty());
+    }
+
+    /// A refilled pour is new copper for the pours after it, even those the edit itself is far from.
+    #[test]
+    fn with_follow_pours_the_pour_beside_a_refilled_one_is_refilled_too() {
+        let mut s = led();
+        s.follow_pours = true;
+        for (net, a, b) in [("GND", "0mm", "14mm"), ("VIN", "14mm", "25mm")] {
+            s.run("pcb.pour.add", json!({"board": 0, "net": net, "layer": "bottom", "points": [[a, 0], [b, 0], [b, "15mm"], [a, "15mm"]], "settings": {"remove_islands": false}})).unwrap();
+        }
+        s.run("pcb.pour.repour", json!({"board": 0})).unwrap();
+        let before = coppercraft_pour::fills_poured();
+        s.run("pcb.place.line", json!({"board": 0, "layer": 1, "points": [["3mm", "7mm"], ["5mm", "7mm"]], "width": "0.3mm", "net": "VIN"})).unwrap();
+        assert_eq!(coppercraft_pour::fills_poured() - before, 2);
+        assert!(coppercraft_pour::stale(&s.project.boards[0]).is_empty());
     }
 
     /// pcb.drc compares the hashes stored on the pours and never pours: a part moved under a

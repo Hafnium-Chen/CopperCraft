@@ -346,10 +346,9 @@ pub fn write(project: &Project, bi: usize, variant: Option<&str>, when: &str, wa
     }
     coppercraft_gerber::check_vias(board)?;
     warnings.extend(coppercraft_gerber::blind_warning(board).filter(|w| !warnings.contains(w)));
-    let var = variant.and_then(|v| project.variants.iter().find(|x| x.name == v));
-    if let (Some(v), None) = (variant, var) {
-        warnings.push(format!("variant `{v}` is not in the project: building the base design"));
-    }
+    let design = coppercraft_connect::channels::parts(project);
+    let view = crate::outputs::variant_for(&design, Some(board), variant, warnings);
+    let var = view.as_ref();
     let step = qname(if board.name.trim().is_empty() { &project.name } else { &board.name });
     let (layers, copper, [ts, tp, tm, bm, bp, bs]) = layer_defs(board);
     let top = layers[copper[0]].name.clone();
@@ -380,8 +379,7 @@ pub fn write(project: &Project, bi: usize, variant: Option<&str>, when: &str, wa
     let mut lines: Vec<BomLine> = vec![];
     let mut index: BTreeMap<(String, String, String), usize> = BTreeMap::new();
     let mut part_of: BTreeMap<String, String> = BTreeMap::new();
-    let parts = coppercraft_connect::channels::parts(project).project;
-    let sch = crate::schematic_parts(&parts);
+    let sch = crate::schematic_parts(&design.project);
     for comp in &board.components {
         let params = crate::built_params(&comp.designator, &comp.params, crate::schematic_part(&sch, &comp.designator), var);
         let get = |n: &str| param(&params, n).unwrap_or("").trim().to_string();
@@ -416,7 +414,7 @@ pub fn write(project: &Project, bi: usize, variant: Option<&str>, when: &str, wa
         }
     }
     // A part whose Type keeps it out of the BOM stays on the board, with its part name.
-    let listed: std::collections::HashMap<&str, bool> = parts.sch_components().map(|(_, k)| (k.designator.as_str(), k.attrs.kind.in_bom())).collect();
+    let listed: std::collections::HashMap<&str, bool> = design.project.sch_components().map(|(_, k)| (k.designator.as_str(), k.attrs.kind.in_bom())).collect();
     for l in &mut lines {
         l.refs.retain(|(d, _, _)| listed.get(d.as_str()).or_else(|| listed.get(coppercraft_model::panel::base_designator(d)?)).copied().unwrap_or(true));
     }

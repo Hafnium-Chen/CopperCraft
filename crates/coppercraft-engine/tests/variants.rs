@@ -14,6 +14,10 @@ fn designators(r: &Value) -> Vec<String> {
     r["rows"].as_array().unwrap().iter().flat_map(|row| row[0].as_str().unwrap().split(',').map(|d| d.trim().to_string()).collect::<Vec<_>>()).collect()
 }
 
+fn fitted(s: &Session, designator: &str) -> bool {
+    coppercraft_connect::variants::view(&s.project, None, None).is_none_or(|v| !v.not_fitted.iter().any(|d| d == designator))
+}
+
 #[test]
 fn the_active_variant_drives_bom_and_pick_and_place() {
     let mut s = led();
@@ -41,7 +45,7 @@ fn the_active_variant_drives_bom_and_pick_and_place() {
     assert!(s.run("reports.export_csv", json!({"report": "nope", "path": path})).unwrap_err().to_string().contains("bill_of_materials"));
     // "" asks for the base design whatever is active.
     assert!(designators(&s.run("reports.bill_of_materials", json!({"variant": ""})).unwrap()).contains(&"D1".to_string()));
-    assert!(!s.project.fitted("D1") && s.project.fitted("R1"));
+    assert!(!fitted(&s, "D1") && fitted(&s, "R1"));
 
     let x = s.run("reports.component_cross_reference", json!({})).unwrap();
     let d1 = x["rows"].as_array().unwrap().iter().find(|r| r[0] == "D1").unwrap().clone();
@@ -49,7 +53,7 @@ fn the_active_variant_drives_bom_and_pick_and_place() {
 
     // Copy, rename, refuse, remove, undo.
     s.run("project.variant.add", json!({"name": "Lite", "from": "No LED"})).unwrap();
-    assert_eq!(s.project.variants[1].not_fitted, ["D1"]);
+    assert_eq!(s.project.variants[1].as_written().not_fitted, ["D1"]);
     assert!(!s.project.variants[1].active, "a copy is not active");
     s.run("project.variant.rename", json!({"variant": 1, "name": "Basic"})).unwrap();
     for (cmd, p, want) in [
@@ -95,8 +99,8 @@ fn excluded_parts_are_fitted_in_every_variant() {
     s.run("project.variant.add", json!({"name": "B", "from": "A"})).unwrap();
     let r = s.run("project.variant.exclude", json!({"designators": ["D1"]})).unwrap();
     assert_eq!(r["changed"], json!(["A", "B"]));
-    assert!(s.project.fitted("D1") && !s.project.fitted("R1"));
-    assert!(s.project.variants.iter().all(|v| v.not_fitted == ["R1"]));
+    assert!(fitted(&s, "D1") && !fitted(&s, "R1"));
+    assert!(s.project.variants.iter().all(|v| v.as_written().not_fitted == ["R1"]));
     assert!(s.run("project.variant.exclude", json!({"designators": ["Q9"]})).unwrap_err().to_string().contains("no component Q9"));
 }
 
@@ -117,7 +121,7 @@ fn renaming_parts_on_the_board_takes_their_variant_entries_along() {
     s.run("project.variant.set_param", json!({"designator": "R2", "name": "Value", "value": "4k7"})).unwrap();
     // R2 is on the left, so the two swap names.
     s.run("pcb.tools.reannotate.re_annotate", json!({})).unwrap();
-    let v = &s.project.variants[0];
+    let v = coppercraft_connect::variants::view(&s.project, Some(&s.project.variants[0].name), None).unwrap();
     assert_eq!((v.not_fitted.clone(), v.overrides[0].0.as_str()), (vec!["R2".to_string()], "R1"));
 }
 
@@ -291,7 +295,8 @@ fn an_alternate_part_has_its_own_verified_status() {
     assert!(unverified(&mut s).contains("R1 (CAP-0603, the alternate in variant Lite) is unverified"));
 
     // One known only by name, as from an Altium project, is unverified.
-    s.project.variants[0].overrides = vec![("R1".into(), coppercraft_model::Param { name: "LibReference".into(), value: "ELSEWHERE".into() })];
+    s.project.variants[0].overrides = vec![(coppercraft_model::PartRef::Legacy("R1".into()), coppercraft_model::Param { name: "LibReference".into(), value: "ELSEWHERE".into() })];
+    coppercraft_connect::variants::load(&mut s.project);
     s.run("sch.set_param", json!({"designator": "R1", "name": "Verified", "value": "yes"})).unwrap();
     s.run("pcb.update_from_schematic", json!({})).unwrap();
     assert_eq!(cell(&mut s, "Lite", "Verified"), "no");
@@ -323,7 +328,7 @@ fn verifying_an_alternate_part_later_reaches_the_variant() {
     assert_eq!(cell(&mut s, "Lite", "Verified"), "yes");
     s.run("project.variant.fit", json!({"designators": ["R1"], "fitted": false})).unwrap();
     s.run("library.unverify", json!({"part": "ALT"})).unwrap();
-    assert_eq!((s.project.variants[0].not_fitted.clone(), s.project.variants[0].value("R1", "Verified")), (vec!["R1".to_string()], Some("no")));
+    assert_eq!((s.project.variants[0].as_written().not_fitted, s.project.variants[0].as_written().value("R1", "Verified")), (vec!["R1".to_string()], Some("no")));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -511,7 +516,8 @@ fn design_check_asks_for_the_order_numbers_the_active_variants_bom_needs() {
 
     // A number the variant empties, as an Altium project can, is set in the variant.
     s.run("project.variant.fit", json!({"variant": "Lite", "designators": "R1", "fitted": false})).unwrap();
-    s.project.variants[0].overrides = vec![("R2".into(), coppercraft_model::Param { name: "MPN".into(), value: String::new() })];
+    s.project.variants[0].overrides = vec![(coppercraft_model::PartRef::Legacy("R2".into()), coppercraft_model::Param { name: "MPN".into(), value: String::new() })];
+    coppercraft_connect::variants::load(&mut s.project);
     s.run("project.variant.set_active", json!({"variant": "Lite"})).unwrap();
     let r = s.run("design.check", json!({})).unwrap();
     let mpn = r["checks"].as_array().unwrap().iter().find(|c| c["name"] == "mpn").unwrap();
@@ -544,7 +550,8 @@ fn design_check_asks_nothing_of_a_part_the_bom_drops_and_takes_a_comment_for_a_v
     // A variant can fit it again, or leave another part out.
     s.run("project.variant.add", json!({"name": "Lite", "active": true})).unwrap();
     assert_eq!(order_checks(&mut s), ready);
-    s.project.variants[0].overrides = vec![("R1".into(), coppercraft_model::Param { name: "DNP".into(), value: "no".into() })];
+    s.project.variants[0].overrides = vec![(coppercraft_model::PartRef::Legacy("R1".into()), coppercraft_model::Param { name: "DNP".into(), value: "no".into() })];
+    coppercraft_connect::variants::load(&mut s.project);
     assert!(rows(&mut s, "reports.bill_of_materials", "Lite", &["Value"]).contains_key("R1"));
     assert_eq!(order_checks(&mut s).0, false);
 }

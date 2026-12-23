@@ -127,7 +127,7 @@ pub mod library;
 mod net;
 mod objects;
 mod netreports;
-mod variants;
+pub(crate) mod variants;
 mod paste;
 pub use paste::{PASTE_ARRAY_LIMIT, paste_array_copies, paste_array_position};
 pub mod part;
@@ -297,11 +297,14 @@ cmd!(PROJECT_OPEN, "project.open", "Open Project", "Open a .ccprj project, or a 
         #[derive(Deserialize)]
         struct A { path: std::path::PathBuf }
         let a: A = params("project.open", v)?;
-        let p = coppercraft_model::file::open(&a.path).map_err(|e| Error::Refused(e.to_string()))?;
+        let mut p = coppercraft_model::file::open(&a.path).map_err(|e| Error::Refused(e.to_string()))?;
+        let unmatched = coppercraft_connect::variants::load(&mut p);
         let recovery = crate::autosave::pending(Some(&a.path));
         let closed = close_parts(s);
         s.replace(p, Some(a.path));
-        let warnings: Vec<String> = s.project_lib_path().filter(|f| f.is_file()).and_then(|f| coppercraft_parts::cclib::load(&f).err().map(|e| format!("cannot read {}: {e}. Its parts are not loaded, and saving is refused while the design uses parts: mend the file or move it elsewhere", f.display()))).into_iter().collect();
+        let warnings: Vec<String> = s.project_lib_path().filter(|f| f.is_file()).and_then(|f| coppercraft_parts::cclib::load(&f).err().map(|e| format!("cannot read {}: {e}. Its parts are not loaded, and saving is refused while the design uses parts: mend the file or move it elsewhere", f.display()))).into_iter()
+            .chain(unmatched.into_iter().map(|(v, n)| format!("variant {v} names {n}, which is no part of the design: that entry applies to nothing (design.check lists it)")))
+            .collect();
         let mut out = json!({"recovery": recovery, "warnings": warnings});
         if !closed.is_empty() {
             out["parts_closed"] = json!(closed);
@@ -867,13 +870,11 @@ cmd!(PCB_VIA, "pcb.place.via", "Via", "Place a through via. Without a net it tak
         b.items.push(pcb::Item { id, origin: None, net, kind: pcb::Kind::Via(pcb::Via { at, diameter: a.diameter.0, hole: a.hole.0, from: pcb::Layer::Copper(0), to: bottom }) }.into());
         let set = coppercraft_pour::Settings::from_board(b);
         let stale = coppercraft_pour::stale(b);
-        for &p in &stale {
-            coppercraft_pour::repour(b, p, &set).map_err(|e| Error::Refused(format!("could not repour pour {} around the via: {e}", p.0)))?;
-        }
+        coppercraft_pour::repour_many(b, &stale, &set).map_err(|e| Error::Refused(format!("could not repour the pours around the via: {e}")))?;
         Ok(json!({"id": id.0, "net": net.and_then(|n| b.net_name(n)), "repoured": stale.iter().map(|p| p.0).collect::<Vec<_>>()}))
     });
 
-cmd!(PCB_MOVE_COMPONENT, "pcb.component.place", "Place Component", "Move a component by designator to `at`, with optional rotation and side. Rotation is Altium's number on either side: a bottom part (`bottom: true`) is flipped top to bottom in its own frame, then turned by `rotation`.", edits: true,
+cmd!(PCB_MOVE_COMPONENT, "pcb.component.place", "Place Component", "Move a component by designator to `at`, with optional rotation and side. Rotation is Altium's number on either side: a bottom part (`bottom: true`) is flipped top to bottom in its own frame, then turned by `rotation`. A locked part is refused: unlock it first.", edits: true,
     example: json!({"board": 0, "designator": "R1", "at": ["2000mil", "1500mil"], "rotation": 90, "bottom": false}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -881,7 +882,11 @@ cmd!(PCB_MOVE_COMPONENT, "pcb.component.place", "Place Component", "Move a compo
         let a: A = params("pcb.component.place", v)?;
         let b = board_mut(s, a.board)?;
         let c = b.components.iter_mut().find(|c| c.designator == a.designator).ok_or_else(|| Error::Refused(format!("no component {}", a.designator)))?;
-        c.placement = BoardPlacement { at: a.at.pt(), rotation: a.rotation.unwrap_or(c.placement.rotation), mirror: a.bottom.unwrap_or(c.placement.mirror) };
+        let to = BoardPlacement { at: a.at.pt(), rotation: a.rotation.unwrap_or(c.placement.rotation), mirror: a.bottom.unwrap_or(c.placement.mirror) };
+        if c.locked && to != c.placement {
+            return Err(Error::Refused(format!("{0} is locked; unlock it first with pcb.unlock {{\"designators\": [\"{0}\"]}}", c.designator)));
+        }
+        c.placement = to;
         Ok(json!({"id": c.id.0}))
     });
 

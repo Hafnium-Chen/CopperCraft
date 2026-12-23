@@ -116,19 +116,13 @@ fn apply_tuned(s: &mut Session, board: usize, t: &coppercraft_route::Tuned) -> R
 }
 
 fn repour_crossed(b: &mut pcb::Board, area: coppercraft_model::geom::Rect) -> Result<Vec<u64>> {
-    let mut repoured = vec![];
+    let area = area.inflate(nm_of_mm(1.0));
     let stale = coppercraft_pour::stale(b);
-    if !stale.is_empty() {
-        let set = coppercraft_pour::Settings::from_board(b);
-        let crossed = |b: &pcb::Board, id: Id| b.items.iter().any(|i| i.id == id && matches!(&i.kind, pcb::Kind::Pour(p) if p.outline.iter().fold(coppercraft_model::geom::Rect::EMPTY, |mut r, q| { r.add(*q); r }).intersects(&area.inflate(nm_of_mm(1.0)))));
-        for id in coppercraft_pour::pour_ids(b) {
-            if stale.contains(&id) && crossed(b, id) {
-                coppercraft_pour::repour(b, id, &set).map_err(|e| Error::Refused(format!("could not repour pour {} around the route: {e}", id.0)))?;
-                repoured.push(id.0);
-            }
-        }
-    }
-    Ok(repoured)
+    let mut ids = coppercraft_pour::pour_ids(b);
+    ids.retain(|id| stale.contains(id) && b.items.iter().any(|i| i.id == *id && matches!(&i.kind, pcb::Kind::Pour(p) if p.outline.iter().copied().collect::<coppercraft_model::geom::Rect>().intersects(&area))));
+    let set = coppercraft_pour::Settings::from_board(b);
+    coppercraft_pour::repour_many(b, &ids, &set).map_err(|e| Error::Refused(format!("could not repour the pours around the route: {e}")))?;
+    Ok(ids.iter().map(|id| id.0).collect())
 }
 
 fn options(mode: Option<Mode>, corner: Option<Corner>, width: Option<Len>) -> Options {

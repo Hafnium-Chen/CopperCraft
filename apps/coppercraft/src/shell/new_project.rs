@@ -172,72 +172,70 @@ impl Shell {
         let (mut go, mut cancel) = (false, false);
         let t = solidcraft_theme::Tokens::get();
         let d = &mut self.np;
-        let modal = crate::shell::dialog::modal(egui::Id::unique("new-project")).show(ctx, |ui| {
-            ui.set_width(520.0);
-            ui.label(RichText::new("New Project").size(t.font_heading).strong());
-            ui.add_space(10.0);
-            egui::Grid::new("np-grid").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
-                ui.label("Name");
-                let r = ui.add(egui::TextEdit::singleline(&mut d.name).desired_width(380.0));
-                if d.focus {
-                    r.request_focus();
-                    d.focus = false;
-                }
-                ui.end_row();
-                ui.label("Location");
+        use crate::shell::dialog::{button, field, main_button, Part, Popup, Size};
+        let shown = Popup { id: "new-project", title: "New Project", subtitle: "", size: Size::Medium }.show_modal(ctx, |ui, part| match part {
+            Part::Body => {
+                egui::Grid::new("np-grid").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
+                    ui.label("Name");
+                    let r = field(ui, &mut d.name, 420.0);
+                    if d.focus {
+                        r.request_focus();
+                        d.focus = false;
+                    }
+                    ui.end_row();
+                    ui.label("Location");
+                    ui.horizontal(|ui| {
+                        field(ui, &mut d.parent, 330.0);
+                        if ui.button("Browse...").clicked()
+                            && let Some(dir) = crate::shell::dialog::FileDialog::new().set_title("Folder for the new project").set_directory(&d.parent).pick_folder()
+                        {
+                            d.parent = dir.display().to_string();
+                        }
+                    });
+                    ui.end_row();
+                    ui.label("");
+                    ui.label(RichText::new(format!("Creates {}", Path::new(&d.parent).join(d.name.trim()).display())).color(t.form_dim).small());
+                    ui.end_row();
+                });
+                ui.add_space(10.0);
+                ui.label("Start from");
+                ui.radio_value(&mut d.template, false, "An empty project: one schematic sheet and a two-layer board (draw its shape once the parts are on it)");
+                ui.radio_value(&mut d.template, true, "A template: USB-C 5 V input, 3.3 V LDO and an LED, placed and routed");
+                ui.add_space(10.0);
                 ui.horizontal(|ui| {
-                    ui.add(egui::TextEdit::singleline(&mut d.parent).desired_width(300.0));
-                    if ui.button("Browse...").clicked()
-                        && let Some(dir) = crate::shell::dialog::FileDialog::new().set_title("Folder for the new project").set_directory(&d.parent).pick_folder()
-                    {
-                        d.parent = dir.display().to_string();
-                    }
+                    use coppercraft_model::frame::{self, PAPERS};
+                    ui.label("Sheets");
+                    let label = |n: &str| PAPERS.iter().find(|p| p.name == n).map_or(n.to_string(), |p| p.label.to_string());
+                    egui::ComboBox::from_id_salt("np-paper").selected_text(label(d.sheet.paper)).width(170.0).show_ui(ui, |ui| {
+                        for p in &PAPERS {
+                            ui.selectable_value(&mut d.sheet.paper, p.name, p.label);
+                        }
+                    });
+                    egui::ComboBox::from_id_salt("np-orient").selected_text(if d.sheet.portrait { "Portrait" } else { "Landscape" }).width(100.0).show_ui(ui, |ui| {
+                        ui.selectable_value(&mut d.sheet.portrait, false, "Landscape");
+                        ui.selectable_value(&mut d.sheet.portrait, true, "Portrait");
+                    });
+                    egui::ComboBox::from_id_salt("np-template").selected_text(d.sheet.template.clone()).width(110.0).show_ui(ui, |ui| {
+                        for t in frame::templates(&Default::default()) {
+                            ui.selectable_value(&mut d.sheet.template, t.name.clone(), t.name);
+                        }
+                    });
                 });
-                ui.end_row();
-                ui.label("");
-                ui.label(RichText::new(format!("Creates {}", Path::new(&d.parent).join(d.name.trim()).display())).color(t.form_dim).small());
-                ui.end_row();
-            });
-            ui.add_space(10.0);
-            ui.label("Start from");
-            ui.radio_value(&mut d.template, false, "An empty project: one schematic sheet and a two-layer board (draw its shape once the parts are on it)");
-            ui.radio_value(&mut d.template, true, "A template: USB-C 5 V input, 3.3 V LDO and an LED, placed and routed");
-            ui.add_space(10.0);
-            ui.horizontal(|ui| {
-                use coppercraft_model::frame::{self, PAPERS};
-                ui.label("Sheets");
-                let label = |n: &str| PAPERS.iter().find(|p| p.name == n).map_or(n.to_string(), |p| p.label.to_string());
-                egui::ComboBox::from_id_salt("np-paper").selected_text(label(d.sheet.paper)).width(170.0).show_ui(ui, |ui| {
-                    for p in &PAPERS {
-                        ui.selectable_value(&mut d.sheet.paper, p.name, p.label);
-                    }
-                });
-                egui::ComboBox::from_id_salt("np-orient").selected_text(if d.sheet.portrait { "Portrait" } else { "Landscape" }).width(100.0).show_ui(ui, |ui| {
-                    ui.selectable_value(&mut d.sheet.portrait, false, "Landscape");
-                    ui.selectable_value(&mut d.sheet.portrait, true, "Portrait");
-                });
-                egui::ComboBox::from_id_salt("np-template").selected_text(d.sheet.template.clone()).width(110.0).show_ui(ui, |ui| {
-                    for t in frame::templates(&Default::default()) {
-                        ui.selectable_value(&mut d.sheet.template, t.name.clone(), t.name);
-                    }
-                });
-            });
-            ui.add_space(6.0);
-            ui.label(RichText::new("The folder becomes a git repository, so every saved revision can be compared and restored.").color(t.form_dim).small());
-            if let Some(e) = &d.error {
                 ui.add_space(6.0);
-                ui.label(RichText::new(e).color(solidcraft_theme::Tokens::get().error));
+                ui.label(RichText::new("The folder becomes a git repository, so every saved revision can be compared and restored.").color(t.form_dim).small());
             }
-            ui.add_space(12.0);
-            ui.horizontal(|ui| {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    go |= ui.add(egui::Button::new(RichText::new("Create").strong()).fill(t.accent)).clicked();
-                    cancel |= ui.button("Cancel").clicked();
-                });
-            });
-            go |= ui.input(|i| i.key_pressed(egui::Key::Enter));
+            Part::Buttons => {
+                go |= main_button(ui, "Create", true).clicked();
+                cancel |= button(ui, "Cancel").clicked();
+            }
+            Part::Status => {
+                if let Some(e) = &d.error {
+                    ui.label(RichText::new(e).color(t.error));
+                }
+            }
         });
-        if cancel || modal.should_close() {
+        go |= shown.enter;
+        if cancel || shown.close {
             self.np.open = false;
             return;
         }
