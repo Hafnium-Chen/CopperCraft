@@ -165,6 +165,7 @@ View
     Projects                                    view.panel.projects
     Properties                                  view.panel.properties
     Messages                                    view.panel.messages
+    Agents                                      view.panel.agents
     Log                                         view.panel.log
     Components                                  view.panel.components
     Navigator                                   view.panel.navigator

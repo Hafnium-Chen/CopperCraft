@@ -1,6 +1,6 @@
 //! A scripted agent for tests, so that no test calls a real model. It speaks the same protocol
 //! and does what the request's words ask:
-//! `say X` streams X in two pieces; `tool T {json}` asks to use our tool T; `read PATH` asks to
+//! `say X` streams X in two pieces (`\n` is a new line); `tool T {json}` asks to use our tool T; `read PATH` asks to
 //! read a file; `wait` works until it is stopped; `hang` ignores being stopped; `die` ends.
 //! Started with `signed-out` it wants a login.
 
@@ -29,6 +29,7 @@ pub fn serve(input: impl BufRead, mut out: impl Write, signed_out: bool, mut run
                     let call = format!("call-{id}-{n}");
                     match word {
                         "say" => {
+                            let rest = rest.replace("\\n", "\n");
                             let (a, b) = rest.split_at(rest.len() / 2);
                             for t in [a, b] {
                                 send(update(json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": t}})));

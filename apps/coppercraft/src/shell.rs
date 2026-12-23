@@ -3,6 +3,7 @@
 //! document, the layer tabs along the bottom. Drawn with our own glyphs, not Altium's artwork.
 
 mod accel;
+mod agents;
 mod annotation;
 mod erc_tabs;
 mod component_links;
@@ -296,6 +297,8 @@ pub struct Shell {
     be: board_edit::State,
     /// The Reports menu dialogs, Project > Variants and Measure Distance (shell/reports.rs).
     rep: reports::State,
+    /// The Agents panel (shell/agents.rs).
+    agents: agents::State,
 }
 
 impl Shell {
@@ -369,6 +372,7 @@ impl Shell {
             prefs_ui: Default::default(),
             be: Default::default(),
             rep: Default::default(),
+            agents: Default::default(),
         };
         match open {
             Some(path) => shell.open(&path),
@@ -1347,6 +1351,7 @@ impl eframe::App for Shell {
         self.cmd_w_guard(&ctx);
         self.dev_frame(&ctx);
         self.control_frame(&ctx);
+        self.agents_frame(&ctx);
         self.cross_frame();
         self.auto_panels();
         if !self.home.active && self.annotation.is_none() {
