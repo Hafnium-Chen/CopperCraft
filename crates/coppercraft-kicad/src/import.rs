@@ -601,7 +601,8 @@ fn pad(c: &Node, footprint: pcb::Expansion, ids: &mut Ids, items: &mut Vec<Item>
     // Shrinking a pad to nothing is how an opening is left off.
     let none = Some(-(size.x.min(size.y) + 1) / 2);
     // Where the pad's custom shapes go.
-    let mut on_layers = vec![Layer::Copper(0)];
+    let front_only = layer != Layer::MultiLayer || front && !back && !layers.is_empty();
+    let mut on_layers = vec![if front_only { Layer::Copper(0) } else { Layer::MultiLayer }];
     if layer != Layer::MultiLayer && !front {
         // No copper: a mask or paste opening of its own.
         on_layers.clear();
@@ -630,6 +631,9 @@ fn pad(c: &Node, footprint: pcb::Expansion, ids: &mut Ids, items: &mut Vec<Item>
     // A custom pad is its anchor plus drawn shapes, which come in the pad's own frame.
     if let Some(prims) = c.find("primitives") {
         let local = |p: (f64, f64)| origin + pt(mm(p.0), mm(-p.1)).rotated(norm(at.2));
+        if on_layers == [Layer::MultiLayer] && !layers.is_empty() && !layers.contains(&"*.Cu") {
+            warnings.push(format!("custom {who} is not on all copper layers in KiCad; its added shapes were put on every copper layer"));
+        }
         let mut shapes = 0;
         let mut dropped: Vec<&str> = vec![];
         let Node::List(v) = prims else { return };

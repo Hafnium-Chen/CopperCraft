@@ -237,8 +237,10 @@ impl Flat {
                 Kind::Region { kind: RegionKind::BoardCutout | RegionKind::Cutout | RegionKind::KeepOut, .. } => {}
                 _ => {
                     let l = coppercraft_render::layer_of(k);
-                    if let Some(s) = side_of(l) {
-                        contours(k, false, 0, &mut cu[s]);
+                    for (s, cu) in cu.iter_mut().enumerate() {
+                        if l == Layer::MultiLayer || side_of(l) == Some(s) {
+                            contours(k, false, 0, cu);
+                        }
                     }
                     match l {
                         Layer::TopSolder => contours(k, false, 0, &mut open[0]),
