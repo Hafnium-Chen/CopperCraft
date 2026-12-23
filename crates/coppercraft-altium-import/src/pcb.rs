@@ -417,7 +417,7 @@ pub fn board(project: &mut Project, d: &PcbDoc, file: &str, warnings: &mut Vec<S
         if let Some(v) = c.get("SOURCEDESCRIPTION").filter(|v| !v.is_empty()) {
             params.push(Param { name: "Description".into(), value: v });
         }
-        b.components.push(Component {
+        b.components.push(Component { part: Default::default(),
             id: id(project),
             origin: origin(file, "Components6", i),
             designator: d.designator(i).unwrap_or_else(|| format!("U?{i}")),

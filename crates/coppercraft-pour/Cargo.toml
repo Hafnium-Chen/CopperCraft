@@ -9,7 +9,8 @@ description = "Polygon pour (copper fill) for a Coppercraft board"
 coppercraft-geom = { path = "../coppercraft-geom" }
 coppercraft-gerber = { path = "../coppercraft-gerber" }
 coppercraft-model = { path = "../coppercraft-model" }
-i_overlay = "9.3"
+# Threads only split up its sorting and its search for crossings; the result is the same.
+i_overlay = { version = "9.3", features = ["allow_multithreading"] }
 
 [dev-dependencies]
 coppercraft-drc = { path = "../coppercraft-drc" }

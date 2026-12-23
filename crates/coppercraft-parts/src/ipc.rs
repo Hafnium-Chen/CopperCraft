@@ -849,7 +849,7 @@ mod tests {
             let (lo, hi) = (pt(nm(0.0), nm(0.0)), pt(nm(100.0), nm(100.0)));
             let c = [lo, pt(hi.x, lo.y), hi, pt(lo.x, hi.y)];
             b.outline = (0..4).map(|i| pcb::Edge::Line { a: c[i], b: c[(i + 1) % 4] }).collect();
-            b.components.push(pcb::Component { id: coppercraft_model::Id(1), origin: None, designator: "U1".into(), placement: BoardPlacement { at: pt(nm(50.0), nm(50.0)), rotation: 0.0, mirror: false }, footprint: fp, params: vec![], unique_id: String::new(), locked: false }.into());
+            b.components.push(pcb::Component { part: Default::default(), id: coppercraft_model::Id(1), origin: None, designator: "U1".into(), placement: BoardPlacement { at: pt(nm(50.0), nm(50.0)), rotation: 0.0, mirror: false }, footprint: fp, params: vec![], unique_id: String::new(), locked: false }.into());
             for v in coppercraft_drc::check(&b).into_iter().filter(|v| v.kind != coppercraft_drc::Kind::MaskSliver) {
                 failures.push(format!("{what}: {}", v.message));
             }

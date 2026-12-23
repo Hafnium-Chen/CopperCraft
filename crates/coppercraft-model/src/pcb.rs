@@ -520,6 +520,11 @@ pub struct Component {
     pub params: Vec<Param>,
     pub unique_id: String,
     pub locked: bool,
+    /// Which schematic part this is: the sheet symbols that lead to its sheet and its item id
+    /// (`12/40:3/17`, or `17` on a top sheet). Update PCB and import set it; it is empty on a
+    /// part that is only on the board. Unlike the designator it never changes under a renumber.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub part: String,
 }
 
 impl Component {
