@@ -16,6 +16,11 @@ every command runs in the app, so the user watches it land and can undo it there
 window's design. The app listens on 127.0.0.1 (port 27879, or the next free one) with a token file in its data
 folder; `--port <port>` picks another. Without `--attach` the server works headless on its own copy.
 
+In the app's own Agents panel (View > Panels > Agents) this connection is already made. There the window decides what runs:
+reading and checks run at once, design changes follow the user's setting (ask before each by default), and saving, exporting,
+importing or anything else that touches files always asks. A refusal is the user's answer: say what you wanted to do instead of
+trying another command. All changes for one request undo as one step; `edit.undo` alone takes back your own last change.
+
 Starting from an Altium design: `project.import_altium {"path": "design.PrjPcb"}` (or one .SchDoc/.PcbDoc) loads it
 as the open project, then `project.save`. From a shell: `coppercraft-cli convert design.PrjPcb out/`. Board parts take their
 parameters from the schematic part with the same designator (a PcbDoc holds only the comment and description). The import fills no library: its

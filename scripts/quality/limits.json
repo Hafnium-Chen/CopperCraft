@@ -59,6 +59,7 @@
   },
   "crate_dependencies": [
     "coppercraft -> coppercraft-3d",
+    "coppercraft -> coppercraft-agent",
     "coppercraft -> coppercraft-connect",
     "coppercraft -> coppercraft-drc",
     "coppercraft -> coppercraft-engine",
