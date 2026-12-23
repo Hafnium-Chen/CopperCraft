@@ -304,10 +304,15 @@ pub fn template(project: &Project, name: &str) -> Option<Template> {
     find(&templates(project), name).cloned()
 }
 
-/// The template called `name` in `list` (any case; empty means [`DEFAULT`]).
+/// Built-in templates that were renamed: the name saved sheets may still carry, and today's name.
+const RENAMED: [(&str, &str); 1] = [("Altium Border", "Edge Border")];
+
+/// The template called `name` in `list` (any case; empty means [`DEFAULT`]; a renamed built-in
+/// template is still found by its old name, unless the list has one of that name).
 pub fn find<'a>(list: &'a [Template], name: &str) -> Option<&'a Template> {
     let name = if name.trim().is_empty() { DEFAULT } else { name.trim() };
-    list.iter().find(|t| t.name.eq_ignore_ascii_case(name))
+    let named = |n: &str| list.iter().find(|t| t.name.eq_ignore_ascii_case(n));
+    named(name).or_else(|| RENAMED.iter().find(|(old, _)| old.eq_ignore_ascii_case(name)).and_then(|(_, new)| named(new)))
 }
 
 /// The templates in a project folder's `templates/` (a broken one is skipped with its error).
@@ -761,9 +766,20 @@ mod tests {
     }
 
     #[test]
+    fn a_renamed_template_is_found_by_its_old_name() {
+        let list = built_in();
+        assert_eq!(find(&list, "Altium Border").map(|t| t.name.as_str()), Some("Edge Border"), "a sheet saved before the rename keeps its border");
+        assert_eq!(find(&list, "altium border").map(|t| t.name.as_str()), Some("Edge Border"));
+        let mut own = list.clone();
+        own.insert(0, Template { name: "Altium Border".into(), margin: 1, ..list[0].clone() });
+        assert_eq!(find(&own, "Altium Border").map(|t| t.margin), Some(1), "a project's own template of that name wins");
+        assert!(find(&list, "No Such Border").is_none());
+    }
+
+    #[test]
     fn altium_border_is_black_with_altium_zone_counts() {
         let mut p = Project::new("Lamp");
-        p.sheets.push(Sheet { name: "A".into(), file: "A.ccsch".into(), size: pt(mm(420.0), mm(297.0)), template: "Altium Border".into(), ..Default::default() }.into());
+        p.sheets.push(Sheet { name: "A".into(), file: "A.ccsch".into(), size: pt(mm(420.0), mm(297.0)), template: "Edge Border".into(), ..Default::default() }.into());
         let prims = draw(&p, 0);
         let digits = prims.iter().filter(|q| matches!(q, Prim::Text { text, serif: true, .. } if text.parse::<u32>().is_ok())).count();
         assert_eq!(digits, 16, "A3 has 8 zones across, on the top and bottom");

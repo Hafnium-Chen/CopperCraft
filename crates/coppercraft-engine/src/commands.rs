@@ -100,6 +100,7 @@ mod place_more;
 mod docs;
 mod drag;
 mod drag_push;
+mod guides;
 mod drawing;
 mod blanket;
 mod replace;
@@ -144,6 +145,8 @@ mod sch_route;
 mod rules;
 mod harness;
 mod sheets;
+mod break_wire;
+pub use break_wire::{WireCut, cut_contacts, cut_ends, cut_pieces, wire_cut, wire_point};
 pub mod sheet_sync;
 mod select;
 mod frames;
@@ -250,6 +253,8 @@ pub fn all() -> Vec<&'static Command> {
     v.extend(save_as::all());
     v.extend(add_existing::all());
     v.extend(sheets::all());
+    v.extend(guides::all());
+    v.extend(break_wire::all());
     v.extend(sheet_sync::all());
     v.extend(select::all());
     v.extend(schquery::all());
@@ -448,12 +453,14 @@ struct MoveArgs {
     dy: Len,
 }
 
-cmd!(EDIT_MOVE, "edit.move", "Move", "Move `items` (or the selection) by dx, dy.", edits: true,
+cmd!(EDIT_MOVE, "edit.move", "Move", "Move `items` (or the selection) by dx, dy. A locked schematic part refuses to move (untick Locked in its Properties first).", edits: true,
     example: json!({"dx": "100mil", "dy": 0}),
     run: |s, v| {
         let a: MoveArgs = params("edit.move", v)?;
         let d = pt(a.dx.0, a.dy.0);
-        for sel in targets(s, a.t)? {
+        let items = targets(s, a.t)?;
+        drag::refuse_locked(s, &items)?;
+        for sel in items {
             transform(s, sel, &|p| p + d, 0.0)?;
         }
         Ok(json!({}))
@@ -867,7 +874,7 @@ cmd!(PCB_VIA, "pcb.place.via", "Via", "Place a through via. Without a net it tak
         Ok(json!({"id": id.0, "net": net.and_then(|n| b.net_name(n)), "repoured": stale.iter().map(|p| p.0).collect::<Vec<_>>()}))
     });
 
-cmd!(PCB_MOVE_COMPONENT, "pcb.component.place", "Place Component", "Move a component by designator to `at`, with optional rotation and side. Rotation is Altium's number on either side: a bottom part (`bottom: true`) is flipped top to bottom in its own frame, then turned by `rotation`. A locked part is refused: unlock it first.", edits: true,
+cmd!(PCB_MOVE_COMPONENT, "pcb.component.place", "Place Component", "Move a component by designator to `at`, with optional rotation and side. Rotation is the same number on either side: a bottom part (`bottom: true`) is flipped top to bottom in its own frame, then turned by `rotation`. A locked part is refused: unlock it first.", edits: true,
     example: json!({"board": 0, "designator": "R1", "at": ["2000mil", "1500mil"], "rotation": 90, "bottom": false}),
     run: |s, v| {
         #[derive(Deserialize)]

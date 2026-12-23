@@ -6,10 +6,10 @@ use serde::Deserialize;
 use serde_json::json;
 
 pub fn all() -> Vec<&'static Command> {
-    vec![&PROJECT_IMPORT_ALTIUM, &EXPORT_ALTIUM]
+    vec![&PROJECT_IMPORT_ALTIUM, &EXPORT_ALTIUM, &LIB_EXPORT_ALTIUM]
 }
 
-cmd!(PROJECT_IMPORT_ALTIUM, "project.import_altium", "Import Altium Project", "Replace the open project with an Altium design: a .PrjPcb (all its schematics and boards, parameters and variants) or a single .SchDoc or .PcbDoc. Components, footprints, pads, copper, polygons (kept as pours with their stored fill), text, nets, classes and rules come across; every object records the Altium file, stream and record it came from. Save it with project.save. `warnings` lists anything that was not imported.", edits: false,
+cmd!(PROJECT_IMPORT_ALTIUM, "project.import_altium", "Import Altium Project", "Replace the open project with an Altium design: a .PrjPcb (all its schematics and boards, parameters and variants) or a single .SchDoc or .PcbDoc. Components, footprints, pads, copper, polygons (kept as pours with their stored fill), text, nets, classes and rules come across; every object records the Altium file, stream and record it came from. Internal planes have no stored fill, so they are filled here from the plane rules, keeping every copper neck as Altium does. Save it with project.save. `warnings` lists anything that was not imported; `info` lists notes that need no action.", edits: false,
     example: json!({"path": "/path/to/design.PrjPcb"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -31,6 +31,7 @@ cmd!(PROJECT_IMPORT_ALTIUM, "project.import_altium", "Import Altium Project", "R
             "rules": p.boards.iter().map(|b| b.rules.len()).sum::<usize>(),
             "copper_layers": p.boards.iter().map(|b| b.stack.copper_count()).collect::<Vec<_>>(),
             "warnings": imp.warnings,
+            "info": imp.info,
         });
         s.replace(imp.project, None);
         s.altium_source = Some(a.path.clone());
@@ -72,10 +73,99 @@ cmd!(EXPORT_ALTIUM, "export.altium", "Altium Project", "Write the design back as
             "unwritten": r.unwritten.iter().map(|u| json!({"file": u.file, "object": u.object, "what": u.what})).collect::<Vec<_>>() }))
     });
 
+/// The parts library.export.altium writes: every part of the .cclib `file`, the library parts named in `ids`, or the project's own.
+fn parts_to_export(s: &crate::Session, file: Option<&std::path::Path>, ids: &[String]) -> crate::Result<Vec<coppercraft_parts::Part>> {
+    let Some(f) = file else {
+        let missing: Vec<&str> = ids.iter().filter(|id| s.library.get(id).is_none()).map(String::as_str).collect();
+        if !missing.is_empty() {
+            return Err(Error::Refused(format!("no part {} in the library (library.search finds ids)", missing.join(", "))));
+        }
+        let ids = if ids.is_empty() { &s.project_parts } else { ids };
+        return Ok(ids.iter().filter_map(|id| s.library.get(id).cloned()).collect());
+    };
+    let all = coppercraft_parts::cclib::load(f).map_err(|e| Error::Refused(format!("cannot read the library {}: {e} (give the path of a .cclib)", f.display())))?;
+    let missing: Vec<&str> = ids.iter().filter(|id| !all.iter().any(|p| &p.id == *id)).map(String::as_str).collect();
+    if !missing.is_empty() {
+        return Err(Error::Refused(format!("no part {} in the library {} (list its part ids, or leave `parts` out to write them all)", missing.join(", "), f.display())));
+    }
+    Ok(all.into_iter().filter(|p| ids.is_empty() || ids.contains(&p.id)).collect())
+}
+
+cmd!(LIB_EXPORT_ALTIUM, "library.export.altium", "Export Altium Library", "Write parts as an Altium library pair into the folder `dir`: `<name>.SchLib` with one symbol per part (every unit of a multi-part symbol, its pins, graphics, parameters, Manufacturer, Manufacturer Part Number and Datasheet, and a link to its footprint) and `<name>.PcbLib` with one footprint per footprint name (pads, copper, silk and other layers, texts, regions and 3D body outlines with their heights; 3D models are left out). The parts are the project's own library by default, or `parts` (ids that library.search finds), or every part of the .cclib file `library`. `name` defaults to the project's name. Existing files of that name are replaced, both or neither. An Altium library has no place for a part's verification, so an unverified part is still unverified after the export: `unverified` lists them, and library.import.altium reads every part back as Unverified. `warnings` says what the files could not hold. A relative `dir` is taken from the project's folder.", edits: false,
+    example: json!({"dir": "altium-lib", "parts": ["ATTINY85-20SU"]}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        struct A {
+            dir: std::path::PathBuf,
+            #[serde(default)]
+            parts: Vec<String>,
+            #[serde(default)]
+            library: Option<std::path::PathBuf>,
+            #[serde(default)]
+            name: Option<String>,
+        }
+        let a: A = params("library.export.altium", v)?;
+        let parts = parts_to_export(s, a.library.as_deref(), &a.parts)?;
+        if parts.is_empty() {
+            return Err(Error::Refused("no parts to write: the project's library is empty and no `parts` or `library` was given (make one with library.create_part, or list ids that library.search finds in `parts`)".into()));
+        }
+        let dir = if a.dir.is_relative() { s.path.as_deref().map(super::design::project_dir).unwrap_or_default().join(&a.dir) } else { a.dir.clone() };
+        let name = a.name.or_else(|| a.library.as_ref().and_then(|f| f.file_stem()).map(|n| n.to_string_lossy().into_owned())).unwrap_or_else(|| if s.project.name.is_empty() { "Parts".into() } else { s.project.name.clone() });
+        let r = coppercraft_altium_import::writeback::export_library(&parts, &name, &dir).map_err(|e| Error::Refused(format!("could not write the Altium library: {e}")))?;
+        let ids: Vec<&str> = parts.iter().map(|p| p.id.as_str()).collect();
+        let unverified: Vec<&str> = parts.iter().filter(|p| p.trust() != coppercraft_parts::Trust::Verified).map(|p| p.id.as_str()).collect();
+        Ok(json!({"dir": dir, "files": r.files, "parts": ids, "unverified": unverified, "warnings": r.warnings,
+            "next": "library.import.altium {\"files\": [the SchLib, the PcbLib]} reads them back, to check the same pins and pads return; open them in Altium as a library pair"}))
+    });
+
 #[cfg(test)]
 mod tests {
     use crate::Session;
     use serde_json::json;
+
+    /// A part made from a pin table goes out as a SchLib and PcbLib and comes back the same.
+    #[test]
+    fn a_made_part_exports_to_altium_and_imports_back() {
+        let d = std::env::temp_dir().join(format!("coppercraft-lib-export-altium-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let mut s = crate::session();
+        s.run("project.new", json!({"name": "Ex"})).unwrap();
+        let e = s.run("library.export.altium", json!({"dir": d.join("out")})).unwrap_err().to_string();
+        assert!(e.contains("library.create_part"), "{e}");
+        s.run("project.save", json!({"path": d.join("ex.ccprj")})).unwrap();
+        let attiny = crate::commands::all().into_iter().find(|c| c.id == "library.create_part").map(|c| (c.example)()).unwrap();
+        s.run("library.create_part", attiny).unwrap();
+        let r = s.run("library.export.altium", json!({"dir": "out"})).unwrap();
+        assert_eq!(r["files"], json!(["Ex.SchLib", "Ex.PcbLib"]), "{r}");
+        // A part made from a pin table is unverified, and the export says so.
+        assert_eq!(r["unverified"], json!(["ATTINY85-20SU"]), "{r}");
+        let files = [d.join("out/Ex.SchLib"), d.join("out/Ex.PcbLib")];
+        let back = s.run("library.import.altium", json!({"files": files, "out": d.join("back.cclib")})).unwrap();
+        assert_eq!(back["ids"], json!(["ATTINY85-20SU"]), "{back}");
+        let a = s.library.get("ATTINY85-20SU").cloned().unwrap();
+        let b = coppercraft_parts::cclib::load(&d.join("back.cclib")).unwrap().remove(0);
+        assert_eq!(b.trust().label(), "no");
+        let pins = |p: &coppercraft_parts::Part| p.symbol.pins.iter().map(|q| (q.number.clone(), q.name.clone(), q.at)).collect::<Vec<_>>();
+        assert_eq!(pins(&b), pins(&a));
+        assert_eq!((b.mpn.as_str(), b.footprint.name.as_str()), (a.mpn.as_str(), a.footprint.name.as_str()));
+        let pads = |p: &coppercraft_parts::Part| {
+            let mut v: Vec<_> = p.footprint.items.iter().filter_map(|i| if let coppercraft_model::pcb::Kind::Pad(d) = &i.kind { Some((d.name.clone(), d.at, d.size)) } else { None }).collect();
+            v.sort_by(|x, y| x.0.cmp(&y.0));
+            v
+        };
+        let (pa, pb) = (pads(&a), pads(&b));
+        assert_eq!(pa.len(), pb.len());
+        let near = |m: coppercraft_model::geom::Point, n: coppercraft_model::geom::Point| (m.x - n.x).abs() <= 1000 && (m.y - n.y).abs() <= 1000;
+        assert!(pa.iter().zip(&pb).all(|(x, y)| x.0 == y.0 && near(x.1, y.1) && near(x.2, y.2)), "{pa:?} {pb:?}");
+        let e = s.run("library.export.altium", json!({"dir": "out", "parts": ["NO-SUCH"]})).unwrap_err().to_string();
+        assert!(e.contains("NO-SUCH"), "{e}");
+        // With a .cclib `library` and `parts`, one real id and one missing id: refused, nothing written.
+        let e = s.run("library.export.altium", json!({"dir": "out2", "library": d.join("back.cclib"), "parts": ["ATTINY85-20SU", "NO-SUCH"]})).unwrap_err().to_string();
+        assert!(e.contains("NO-SUCH") && !e.contains("ATTINY85-20SU,"), "{e}");
+        assert!(!d.join("out2").exists());
+        std::fs::remove_dir_all(d).ok();
+    }
 
     #[test]
     fn a_missing_file_is_refused_with_the_path() {

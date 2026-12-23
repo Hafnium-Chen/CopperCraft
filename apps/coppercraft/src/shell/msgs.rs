@@ -346,6 +346,10 @@ impl Shell {
     /// opens, with one status line such as "Imported with 7 warnings: see Messages". With
     /// none, only the last one's status line goes.
     pub(super) fn transfer_warnings(&mut self, done: &str, source: &str, result: &serde_json::Value) {
+        // Notes that need no action (`info`) are listed without a status line or opening the panel.
+        for i in result["info"].as_array().into_iter().flatten().filter_map(serde_json::Value::as_str) {
+            self.messages.note(Sev::Info, Kind::Transfer, "", i.to_string()).source = source.into();
+        }
         let list: Vec<&str> = result["warnings"].as_array().into_iter().flatten().filter_map(serde_json::Value::as_str).collect();
         if list.is_empty() {
             self.notice.clear();
@@ -760,6 +764,11 @@ mod tests {
         // A later clean one does not leave the last one's line in the status bar.
         shell.transfer_warnings("Exported", "Export", &serde_json::json!({}));
         assert!(shell.notice.is_empty() && shell.messages.design_len() == rows + 2);
+        // Info notes are listed as Info, with no status line of their own.
+        let log_items = shell.messages.items.len();
+        shell.transfer_warnings("Imported", "Import", &serde_json::json!({"info": ["one plane was filled"]}));
+        assert!(shell.notice.is_empty() && shell.messages.items.len() == log_items + 1);
+        assert_eq!(shell.messages.items.last().unwrap().class(), "Info");
     }
 
     #[test]

@@ -35,7 +35,7 @@ mod new;
 mod sch;
 mod setup;
 
-pub use new::{export_new, render_new};
+pub use new::{export_library, export_new, render_library, render_new};
 
 /// What [`export`] wrote.
 #[derive(Debug, Clone, Default)]
@@ -189,6 +189,9 @@ pub fn render(project: &Project, source: &Path) -> Result<Rendered, Error> {
         {
             let from = src_dir.join(r);
             let doc = PcbDoc::from_bytes(&std::fs::read(&from).map_err(io(&from))?).map_err(|e| Error::Read { path: name.clone(), msg: e.to_string() })?;
+            if b.imported < crate::pcb::BOARD_REV && doc.pads().iter().any(|p| p.slot_along_y()) {
+                return Err(Error::ReimportSlots(b.name.clone()));
+            }
             let reference = crate::pcb::board(&mut Project::new("reference"), &doc, &b.file, &mut vec![]);
             nets::check(&nets::plan(b, &reference, &b.file), &doc, &name)?;
             let (now, was) = (b.stack.copper_count(), doc.copper_layers().len());
@@ -494,10 +497,17 @@ fn put(doc: &mut PcbDoc, stream: &str, i: usize, k: usize, v: f64) {
             // The main record keeps rounded rectangles as round; the per-layer block (32 slots:
             // top, 30 inner, bottom) has the real shape at 532 and corner radius at 564.
             let main = |v: f64| if v == 9.0 { 1 } else { v as u8 };
+            // A slot along the pad's Y was read as the pad turned a quarter with its sizes swapped.
+            let turned = t.slot_along_y();
+            let k = match k {
+                5 | 9 if turned => k + 1,
+                6 | 10 if turned => k - 1,
+                k => k,
+            };
             match k {
                 0 => t.set_x(iv),
                 1 => t.set_y(iv),
-                2 => t.set_rotation(v),
+                2 => t.set_rotation(if turned { (v - 90.0).rem_euclid(360.0) } else { v }),
                 3 => set_net(t, v),
                 4 => t.set_layer_id(v as u8),
                 5 => {

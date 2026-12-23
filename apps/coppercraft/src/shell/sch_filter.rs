@@ -97,6 +97,8 @@ impl Shell {
                     }
                 });
             });
+            ui.checkbox(&mut self.ssnap.guides, "Guides").on_hover_text("Jump onto the sheet's guide lines (add one with sch.guide.add)");
+            ui.checkbox(&mut self.ssnap.axes, "Axes").on_hover_text("Line up with a nearby pin end, wire end or port along x or y");
         });
     }
 }

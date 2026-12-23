@@ -232,12 +232,12 @@ const SHEETS: [(i64, i64); 18] = [
 /// leaves out a flag that is off) just Altium's border, or plain paper when BORDERON is off too, as
 /// the sheet's own template graphics are imported as items.
 fn template(head: Option<&Record>) -> String {
-    let Some(h) = head else { return "Altium Border".into() };
+    let Some(h) = head else { return "Edge Border".into() };
     let on = |k| h.get_bool(k) == Some(true);
     if on("TITLEBLOCKON") {
         "Standard".into()
     } else if on("BORDERON") {
-        "Altium Border".into()
+        "Edge Border".into()
     } else {
         "None".into()
     }
@@ -320,7 +320,7 @@ pub fn sheet(project: &mut Project, d: &SchDoc, file: &str, warnings: &mut Vec<S
     let size = sheet_size(head);
     let name = file.trim_end_matches(".SchDoc").trim_end_matches(".schdoc").to_string();
     let system_font = fonts.nth(0);
-    let mut sh = Sheet { id: id(project), name, file: file.into(), size, items: vec![], params: vec![], template: template(head), system_font, frame: sheet_frame(head), port_xrefs: false, imported: IMPORT_REV };
+    let mut sh = Sheet { id: id(project), name, file: file.into(), size, items: vec![], params: vec![], template: template(head), system_font, frame: sheet_frame(head), port_xrefs: false, imported: IMPORT_REV, guides: vec![] };
     let mut skipped = 0;
     let mut linked = 0;
     let pictures = d.compound.stream("/Storage").map(pictures::storage).unwrap_or_default();
@@ -694,7 +694,7 @@ mod tests {
         assert_eq!(sheet_size(Some(&rec("|RECORD=31|USECUSTOMSHEET=T|CUSTOMX=1000|CUSTOMY=800|"))), pt(mil(10_000.0), mil(8_000.0)));
         assert_eq!(template(Some(&rec("|RECORD=31|TITLEBLOCKON=T|"))), "Standard");
         // Altium leaves out a false TITLEBLOCKON.
-        assert_eq!(template(Some(&rec("|RECORD=31|BORDERON=T|"))), "Altium Border");
+        assert_eq!(template(Some(&rec("|RECORD=31|BORDERON=T|"))), "Edge Border");
         assert_eq!(template(Some(&rec("|RECORD=31|"))), "None");
     }
 
@@ -928,6 +928,8 @@ pub(crate) fn component(objs: &[Record], children: &[Vec<usize>], i: usize, font
         footprints: footprints.into_iter().map(|(_, n)| n).collect(),
         unique_id: text(r, "UNIQUEID"),
         // Exactly the texts Altium shows, each where and as Altium draws it.
-        shown: Some(shown), attrs: Default::default(),
+        shown: Some(shown),
+        // The Design Item ID is kept only where it is not the library reference.
+        attrs: coppercraft_model::sch::PartAttrs { design_item_id: Some(text(r, "DESIGNITEMID")).filter(|id| *id != text(r, "LIBREFERENCE")).unwrap_or_default(), ..Default::default() },
     }
 }
