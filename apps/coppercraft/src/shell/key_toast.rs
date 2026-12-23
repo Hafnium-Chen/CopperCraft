@@ -56,7 +56,7 @@ impl Shell {
             return;
         }
         let new = || self.messages.items.iter().rev().take_while(|m| m.no > before);
-        let error = new().find(|m| m.sev == Sev::Error).map(|m| m.text.clone());
+        let error = new().find(|m| m.sev == Sev::Error && !m.suppressed).map(|m| m.text.clone());
         let summary = new().find(|m| m.sev == Sev::Info).map(|m| m.text.clone()).filter(|t| t != "done" && t.chars().count() <= SHORT);
         let icon = self.ui.all().find_map(|n| find_icon(n, command));
         let title = self.label_of(command).or_else(|| self.session.command(command).map(|c| c.title.to_string())).unwrap_or_else(|| super::keys::humanize(command));

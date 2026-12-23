@@ -1,0 +1,66 @@
+//! Differential pair directives that do not make a pair.
+
+use super::{Ctx, Directive, directives, report};
+use crate::commands::check::ErcViolation;
+use std::collections::BTreeMap;
+
+/// One directive, read as a side of a pair.
+struct Side<'a> {
+    pair: String,
+    positive: bool,
+    of: Directive<'a>,
+}
+
+pub(super) fn check(c: &Ctx, out: &mut Vec<ErcViolation>) {
+    let sides: Vec<Side> = directives(c).into_iter().filter_map(|of| {
+        let (pair, positive) = crate::commands::sch_more::pair_of(of.net, &of.set.params)?;
+        Some(Side { pair, positive, of })
+    }).collect();
+    let mut by_pair: BTreeMap<&str, Vec<&Side>> = BTreeMap::new();
+    for s in &sides {
+        by_pair.entry(&s.pair).or_default().push(s);
+    }
+    for (pair, sides) in &by_pair {
+        missing(pair, sides, out);
+        inverted(c, pair, sides, out);
+    }
+    // One net in two pairs: the board can route it with only one partner.
+    for (i, s) in sides.iter().enumerate() {
+        if let Some(first) = sides[..i].iter().find(|o| o.of.net == s.of.net && o.pair != s.pair) {
+            report(out, "diff_pair_multiple", s.of.spot, format!("net {} is in two differential pairs, {} and {}", s.of.net, first.pair, s.pair), "a net is one side of one pair: delete one of its two directives (edit.delete)");
+            if let Some(v) = out.last_mut() {
+                v.items.push(first.of.spot.item());
+            }
+        }
+    }
+}
+
+/// A pair needs both sides: with one, Update PCB makes no pair at all.
+fn missing(pair: &str, sides: &[&Side], out: &mut Vec<ErcViolation>) {
+    let first = sides[0];
+    for (want, kind, side) in [(true, "diff_pair_missing_positive", "positive"), (false, "diff_pair_missing_negative", "negative")] {
+        if !sides.iter().any(|s| s.positive == want) {
+            report(out, kind, first.of.spot, format!("differential pair {pair} has no {side} net: only {} is marked, so no pair is made on the board", first.of.net), format!("mark the other net of the pair: sch.place.directives.differential_pair {{\"name\": \"{pair}\", \"polarity\": \"{side}\", ...}} with its tip on a wire of that net; or delete this directive (edit.delete)"));
+        }
+    }
+}
+
+/// The positive net on a part's negative pin and the negative net on its positive pin, going by
+/// the pin names (D+ and D-, TX_P and TX_N).
+fn inverted(c: &Ctx, pair: &str, sides: &[&Side], out: &mut Vec<ErcViolation>) {
+    let pins_of = |net: &str| -> Vec<(&str, String, bool)> {
+        c.netlist.get(net).into_iter().flat_map(|n| n.pins.iter()).filter_map(|r| {
+            let (stem, positive) = crate::commands::blanket::pair_side(&c.pins.get(&(r.designator.clone(), r.pin.clone()))?.name)?;
+            Some((r.designator.as_str(), stem, positive))
+        }).collect()
+    };
+    for pos in sides.iter().filter(|s| s.positive) {
+        for neg in sides.iter().filter(|s| !s.positive) {
+            let (on_pos, on_neg) = (pins_of(pos.of.net), pins_of(neg.of.net));
+            let crossed = on_pos.iter().filter(|a| !a.2).find(|a| on_neg.iter().any(|b| b.2 && a.0 == b.0 && a.1 == b.1));
+            if let Some((part, stem, _)) = crossed {
+                report(out, "diff_pair_polarity_inverted", pos.of.spot, format!("differential pair {pair}: positive net {} is on the negative {stem} pin of {part}, and negative net {} on its positive one", pos.of.net, neg.of.net), format!("swap the two wires at {part}, or swap the polarity of the pair's two directives if {part} is right"));
+            }
+        }
+    }
+}

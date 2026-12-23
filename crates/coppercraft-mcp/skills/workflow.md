@@ -602,6 +602,14 @@ Then save and make fab files:
 ## Electrical rule waivers
 
 - Use `sch.place.no_erc {pin: "J1.A8"}` to waive the unconnected or single-pin check at a pin. Add `violation: "pin_conflict"` or another electrical kind reported by `sch.erc` to waive only that kind. A marker at `{sheet, at}` on a blanket edge applies the same rule inside the blanket. Rule-specific waivers are stored in the native project and omitted from Altium and KiCad exports.
+- Every `sch.erc` violation has `kind`, `title` (the kind in words), `message`, `fix`, `at` (nanometres), `items` and `objects`. Besides pins and nets it checks, each at the object's own place:
+  - labels and wires: `floating_net_label`, `floating_power_object` (on no wire or pin end), `unconnected_wire` (a wire end on nothing; a wire with a net label, power port or port is a named stub and is fine);
+  - buses: `bus_range_syntax` (`D[0.7]`; write `D[0..7]`), `bus_illegal_range` (negative index), `bus_ordering` (`A[0..7]` and `A[7..0]` on one sheet), `bus_index_out_of_range` (label `D9` on a wire entering bus `D[0..7]`), `bus_wire_mismatch` (a wire ending on a bus with no bus entry);
+  - directives: `floating_directive` (tip on no net and no blanket edge), `net_parameter_no_name`, `net_parameter_no_value`, `parameter_value_conflict` (two directives give one net two values), `diff_pair_missing_positive` / `diff_pair_missing_negative` (errors: one side only makes no pair), `diff_pair_polarity_inverted` (positive net on a pin named like `D-`), `diff_pair_multiple` (error);
+  - hierarchy: `missing_child_sheet` (error), `ambiguous_sheet_path`, `sheet_name_clash`, `sheet_symbol_duplicate_entry`, `port_not_linked` (a port on a child sheet with no sheet entry above; not for off-sheet connectors or when the net scope makes ports global), `multiple_top_level`, `duplicate_project_files`; `duplicate_ports` is off until `sch.erc.set_level {"kind": "duplicate_ports", "level": "Warning"}`;
+  - harnesses: `harness_missing_type`, `harness_unknown_type`, `harness_conflicting_definition`, `harness_on_wire`, `bus_on_harness`, `harness_on_bus`, `harness_invalid_connection` (a wire on a connector's exit), `harness_unconnected_entry` (wire or label every entry, or waive it);
+  - symbols: `component_duplicate_pins`, `pin_visibility_mismatch`, and `duplicate_sub_parts` (error: one unit of a multi-unit part placed twice).
+- To waive one of these, place the marker at the violation's own `at` with its kind: `sch.place.no_erc {"sheet": 0, "at": [x, y], "violation": "floating_net_label"}`. A marker with no `violation` waives only `unconnected_pin` and `single_pin_net`. `violation: "connections"` waives all the pin and wiring kinds at that point. A marker on a wire or bus away from a pin end covers the whole wire or bus. `sch.erc {"show_suppressed": true}` adds a `suppressed` array with what the markers waive; those are not in `violations` or the counts.
 
 ## Hierarchy, buses and sheet properties
 

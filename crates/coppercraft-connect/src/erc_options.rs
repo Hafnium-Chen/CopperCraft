@@ -114,7 +114,8 @@ pub fn slot(t: PinType) -> usize {
 }
 
 /// Every kind of violation the check reports: its id, its name in plain words and the level it has
-/// unless one is set for it. `None`: the level comes from the connection matrix.
+/// unless one is set for it. `None`: the level comes from the connection matrix. A kind whose own
+/// level is No Report is not checked until a level is set for it.
 pub const KINDS: &[(&str, &str, Option<Level>)] = &[
     ("unannotated", "Part not numbered", Some(Level::Error)),
     ("duplicate_designator", "Two parts with the same designator", Some(Level::Error)),
@@ -139,6 +140,41 @@ pub const KINDS: &[(&str, &str, Option<Level>)] = &[
     ("overlapping_objects", "Objects overlapping", Some(Level::Warning)),
     ("outside_sheet", "Object outside the sheet border", Some(Level::Warning)),
     ("under_title_block", "Object under the title block", Some(Level::Warning)),
+    ("duplicate_sub_parts", "One unit of a part placed twice", Some(Level::Error)),
+    ("unconnected_wire", "Wire end on nothing", Some(Level::Warning)),
+    ("floating_net_label", "Net label on nothing", Some(Level::Warning)),
+    ("floating_power_object", "Power port on nothing", Some(Level::Warning)),
+    ("floating_directive", "Directive on no net", Some(Level::Warning)),
+    ("net_parameter_no_name", "Net parameter with no name", Some(Level::Warning)),
+    ("net_parameter_no_value", "Net parameter with no value", Some(Level::Warning)),
+    ("parameter_value_conflict", "Net parameter with two values", Some(Level::Warning)),
+    ("diff_pair_missing_positive", "Differential pair with no positive net", Some(Level::Error)),
+    ("diff_pair_missing_negative", "Differential pair with no negative net", Some(Level::Error)),
+    ("diff_pair_polarity_inverted", "Differential pair wired the wrong way round", Some(Level::Warning)),
+    ("diff_pair_multiple", "Net in two differential pairs", Some(Level::Error)),
+    ("bus_range_syntax", "Bus range written wrongly", Some(Level::Warning)),
+    ("bus_illegal_range", "Bus range with a negative index", Some(Level::Warning)),
+    ("bus_ordering", "Bus ranges running opposite ways", Some(Level::Warning)),
+    ("bus_index_out_of_range", "Bus index outside the bus range", Some(Level::Warning)),
+    ("bus_wire_mismatch", "Wire ending on a bus", Some(Level::Warning)),
+    ("missing_child_sheet", "Sheet symbol with no sheet", Some(Level::Error)),
+    ("ambiguous_sheet_path", "Sheet symbol file fitting several sheets", Some(Level::Warning)),
+    ("sheet_name_clash", "Sheet symbols with one name", Some(Level::Warning)),
+    ("sheet_symbol_duplicate_entry", "Sheet entry repeated", Some(Level::Warning)),
+    ("port_not_linked", "Port with no sheet entry above", Some(Level::Warning)),
+    ("duplicate_ports", "Port repeated on a sheet", Some(Level::NoReport)),
+    ("multiple_top_level", "More than one top sheet", Some(Level::Warning)),
+    ("duplicate_project_files", "Two sheets stored as one file", Some(Level::Warning)),
+    ("component_duplicate_pins", "Symbol with a pin number twice", Some(Level::Warning)),
+    ("pin_visibility_mismatch", "Pin hidden on one unit only", Some(Level::Warning)),
+    ("harness_missing_type", "Harness connector with no type", Some(Level::Warning)),
+    ("harness_unknown_type", "Harness connector of an unknown type", Some(Level::Warning)),
+    ("harness_conflicting_definition", "Harness type defined twice", Some(Level::Warning)),
+    ("harness_on_wire", "Wire ending on a signal harness", Some(Level::Warning)),
+    ("bus_on_harness", "Bus ending on a signal harness", Some(Level::Warning)),
+    ("harness_on_bus", "Signal harness ending on a bus", Some(Level::Warning)),
+    ("harness_invalid_connection", "Wire on a harness connector's exit", Some(Level::Warning)),
+    ("harness_unconnected_entry", "Harness entry connected to nothing", Some(Level::Warning)),
 ];
 
 pub const MATRIX_PARAM: &str = "ErcMatrix";

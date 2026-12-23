@@ -66,6 +66,8 @@ pub struct Msg {
     /// The ERC kind a No ERC marker at `sch` would waive and what the marker would sit on,
     /// when the row is at a pin or an edge.
     pub waive: Option<(String, String)>,
+    /// An ERC row a No ERC marker waives: hidden unless the Suppressed chip is on, drawn grey.
+    pub suppressed: bool,
 }
 
 impl Msg {
@@ -120,7 +122,7 @@ impl Msgs {
             Some(p) => (p.kind, p.source.clone(), p.doc.clone()),
             None => (Kind::General, self.source.clone(), self.doc.clone()),
         };
-        self.add(Msg { no: 0, sev, kind, rule: String::new(), doc, source, text, detail: String::new(), secs: 0, at: None, sch: None, waive: None });
+        self.add(Msg { no: 0, sev, kind, rule: String::new(), doc, source, text, detail: String::new(), secs: 0, at: None, sch: None, waive: None, suppressed: false });
     }
 
     pub fn extend(&mut self, lines: impl IntoIterator<Item = String>) {
@@ -146,7 +148,7 @@ impl Msgs {
     /// A message of `sev` and `kind` from the running command.
     pub fn note(&mut self, sev: Sev, kind: Kind, rule: &str, text: String) -> &mut Msg {
         let text = if rule.is_empty() { text } else { drop_rule_prefix(text) };
-        self.add(Msg { no: 0, sev, kind, rule: rule.into(), doc: String::new(), source: String::new(), text, detail: String::new(), secs: 0, at: None, sch: None, waive: None });
+        self.add(Msg { no: 0, sev, kind, rule: rule.into(), doc: String::new(), source: String::new(), text, detail: String::new(), secs: 0, at: None, sch: None, waive: None, suppressed: false });
         self.items.last_mut().unwrap()
     }
 
@@ -243,15 +245,33 @@ pub struct View {
     pub sel: Option<u32>,
     /// The row to scroll to when the panel is next drawn: a failure must not land out of sight.
     pub reveal: Option<u32>,
+    /// Show the ERC rows that No ERC markers waive, greyed.
+    pub show_suppressed: bool,
 }
 
 impl Default for View {
     fn default() -> Self {
-        View { on: [true; 5], filter: String::new(), sort: (6, true), widths: [26.0, 72.0, 84.0, 0.0, 62.0, DATE_WIDTH, 36.0], sel: None, reveal: None }
+        View { on: [true; 5], filter: String::new(), sort: (6, true), widths: [26.0, 72.0, 84.0, 0.0, 62.0, DATE_WIDTH, 36.0], sel: None, reveal: None, show_suppressed: false }
     }
 }
 
 impl View {
+    /// The chips with their counts, and one for the rows No ERC markers waive when there are any.
+    fn chips(&mut self, ui: &mut egui::Ui, narrow: bool, counts: &[usize], waived: usize) {
+        const SHORT: [&str; 5] = ["Err", "Warn", "Info", "DRC", "ERC"];
+        for (i, name) in CHIPS.iter().enumerate() {
+            let label = format!("{} {}", if narrow { SHORT[i] } else { *name }, counts[i]);
+            let r = ui.selectable_label(self.on[i], egui::RichText::new(label).size(11.0));
+            if r.on_hover_text(*name).clicked() {
+                self.on[i] = !self.on[i];
+            }
+        }
+        let label = format!("{} {waived}", if narrow { "Sup" } else { "Suppressed" });
+        if waived > 0 && ui.selectable_label(self.show_suppressed, egui::RichText::new(label).size(11.0)).on_hover_text("Show the ERC violations that No ERC markers waive, greyed").clicked() {
+            self.show_suppressed = !self.show_suppressed;
+        }
+    }
+
     /// Whether `m` shows: its severity chip is on, and so is its DRC/ERC/Output chip, and it
     /// contains the filter text in any column.
     pub fn shows(&self, m: &Msg) -> bool {
@@ -263,7 +283,7 @@ impl View {
             Kind::Output | Kind::Transfer => true,
         };
         let f = self.filter.trim().to_lowercase();
-        m.dest() == Dest::Messages && sev && kind && (f.is_empty() || [m.class(), m.doc.clone(), m.source.clone(), m.text.clone(), m.detail.clone()].iter().any(|s| s.to_lowercase().contains(&f)))
+        m.dest() == Dest::Messages && sev && kind && (!m.suppressed || self.show_suppressed) && (f.is_empty() || [m.class(), m.doc.clone(), m.source.clone(), m.text.clone(), m.detail.clone()].iter().any(|s| s.to_lowercase().contains(&f)))
     }
 
     /// Indexes into `items` of the rows to show, in the chosen order.
@@ -366,33 +386,24 @@ impl Shell {
 
     pub(super) fn messages_panel(&mut self, ui: &mut egui::Ui) {
         // Chips with counts, the text filter and Clear.
-        let counts: Vec<usize> = (0..5).map(|c| self.messages.items.iter().filter(|m| m.dest() == Dest::Messages && in_chip(m, c) && !(matches!(c, 3 | 4) && m.sev == Sev::Info)).count()).collect();
+        let counts: Vec<usize> = (0..5).map(|c| self.messages.items.iter().filter(|m| m.dest() == Dest::Messages && !m.suppressed && in_chip(m, c) && !(matches!(c, 3 | 4) && m.sev == Sev::Info)).count()).collect();
+        let waived = self.messages.items.iter().filter(|m| m.dest() == Dest::Messages && m.suppressed).count();
         // Taken before the toolbar, which would widen the panel's contents if it did not fit.
         let total = ui.available_width();
         let narrow = total < 460.0;
-        let chips = |ui: &mut egui::Ui, view: &mut View| {
-            const SHORT: [&str; 5] = ["Err", "Warn", "Info", "DRC", "ERC"];
-            for (i, name) in CHIPS.iter().enumerate() {
-                let label = format!("{} {}", if narrow { SHORT[i] } else { *name }, counts[i]);
-                let r = ui.selectable_label(view.on[i], egui::RichText::new(label).size(11.0));
-                if r.on_hover_text(*name).clicked() {
-                    view.on[i] = !view.on[i];
-                }
-            }
-        };
         // A narrow panel has no room for the filter and Clear beside the chips: they go below.
         if narrow {
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 3.0;
                 ui.spacing_mut().button_padding.x = 3.0;
-                chips(ui, &mut self.msg_view);
+                self.msg_view.chips(ui, narrow, &counts, waived);
             });
         }
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 3.0;
             ui.spacing_mut().button_padding.x = 3.0;
             if !narrow {
-                chips(ui, &mut self.msg_view);
+                self.msg_view.chips(ui, narrow, &counts, waived);
             }
             let w = (ui.available_width() - 44.0).max(40.0);
             ui.add(egui::TextEdit::singleline(&mut self.msg_view.filter).hint_text("Filter").desired_width(w));
@@ -485,7 +496,7 @@ impl Shell {
                 ui.painter().rect_filled(r, 0.0, bg);
                 let p = ui.painter().with_clip_rect(r);
                 icon(&p, pos2(r.left() + 11.0, r.center().y), m.sev);
-                let txt = ui.visuals().text_color();
+                let txt = if m.suppressed { ui.visuals().weak_text_color() } else { ui.visuals().text_color() };
                 let cell = |col: usize, s: &str, extra: f32| {
                     let c = Rect::from_min_size(r.min + vec2(xs[col], 0.0), vec2(widths[col] - 4.0, ROW));
                     ui.painter().with_clip_rect(c).text(c.left_center() + vec2(extra, 0.0), Align2::LEFT_CENTER, s, FontId::proportional(12.0), txt);

@@ -1,0 +1,149 @@
+//! The sheet hierarchy: sheet symbols and the sheets below them, entries and ports, and sheets
+//! nothing refers to.
+
+use super::{Ctx, Spot, View, loc, report};
+use crate::commands::check::{ErcViolation, SchRef};
+use coppercraft_connect::channels::port_name;
+use coppercraft_model::sch;
+use std::collections::{BTreeMap, HashSet};
+
+/// A bus name without its range, so `D[0..7]` and `D[0..3]` are the same signal.
+fn base(name: &str) -> &str {
+    name.split('[').next().unwrap_or(name)
+}
+
+/// Every sheet entry needs the port of the same name below it, and the same bus width.
+pub(super) fn entries(c: &Ctx, out: &mut Vec<ErcViolation>) {
+    let p = c.p;
+    for (si, sheet) in p.sheets.iter().enumerate() {
+        for item in &sheet.items {
+            let sch::Kind::SheetSymbol(ss) = &item.kind else { continue };
+            let Some(ci) = coppercraft_connect::child_sheet(p, ss).filter(|&c| c != si) else { continue };
+            let child = &p.sheets[ci];
+            let ports: Vec<&str> = child.items.iter().filter_map(|i| if let sch::Kind::Port(x) = &i.kind { Some(x.name.as_str()) } else { None }).collect();
+            for e in &ss.entries {
+                // `Repeat(SIG)` is port SIG of each channel.
+                let name = port_name(&e.name);
+                if ports.contains(&name) {
+                    continue;
+                }
+                let at = coppercraft_connect::entry_point(ss, e);
+                let items = vec![SchRef { sheet: si, id: item.id.0, pin: None }];
+                let width = coppercraft_connect::expand(name).len();
+                if width > 1 && let Some(other) = ports.iter().find(|n| base(n) == base(name) && coppercraft_connect::expand(n).len() != width) {
+                    out.push(ErcViolation { kind: "bus_width_mismatch", severity: "error", message: format!("sheet entry {} on {} is {width} wide but port {other} on {} is {} wide", e.name, sheet.name, child.name, coppercraft_connect::expand(other).len()), fix: format!("make both the same range: rename the entry or the port (sch.set_property {{\"name\": \"name\"}}) so they read alike, for example {}", e.name), at: Some(at), items });
+                } else {
+                    out.push(ErcViolation { kind: "sheet_entry_no_port", severity: "warning", message: format!("sheet entry {} on {} has no port {name} on sheet {}", e.name, sheet.name, child.name), fix: format!("place a port named {name} on sheet {} (sch.place.port), or remove the entry", child.name), at: Some(at), items });
+                }
+            }
+        }
+    }
+}
+
+/// The sheet symbols and ports of one drawn sheet.
+pub(super) fn symbols(c: &Ctx, v: &View, out: &mut Vec<ErcViolation>) {
+    let mut names: HashSet<String> = HashSet::new();
+    let mut ports: HashSet<&str> = HashSet::new();
+    for item in &v.sheet.items {
+        match &item.kind {
+            sch::Kind::SheetSymbol(ss) => {
+                let spot = v.spot(item, ss.at);
+                files(c, v, ss, spot, out);
+                if !ss.name.is_empty() && !names.insert(ss.name.to_lowercase()) {
+                    report(out, "sheet_name_clash", spot, format!("two sheet symbols on {} are both named {}", v.sheet.name, ss.name), "give each sheet symbol on a sheet its own name (sch.set_property {\"name\": \"name\"}); to use one sheet several times, name one symbol Repeat(Name, 1, 4)");
+                }
+                let mut seen: HashSet<&str> = HashSet::new();
+                for (i, e) in ss.entries.iter().enumerate().filter(|(_, e)| !seen.insert(e.name.as_str())) {
+                    let at = coppercraft_connect::entry_point(ss, e);
+                    report(out, "sheet_symbol_duplicate_entry", v.spot(item, at), format!("sheet symbol {} on {} has two entries named {}; both are port {} of the sheet below, so they are one net", ss.name, v.sheet.name, e.name, port_name(&e.name)), format!("rename one: sch.sheet_entry.set {{\"sheet\": {}, \"id\": {}, \"entry\": {i}, \"name\": ...}}, or delete it", v.si, item.id.0));
+                }
+            }
+            sch::Kind::Port(x) if !x.name.is_empty() && !ports.insert(x.name.as_str()) => {
+                report(out, "duplicate_ports", v.spot(item, x.at), format!("sheet {} has port {} more than once at {}; ports of one name on a sheet are one net", v.sheet.name, x.name, loc(x.at)), "nothing to do when that is meant; otherwise rename one (sch.set_property {\"name\": \"name\"}) or delete it");
+            }
+            _ => {}
+        }
+    }
+}
+
+/// A sheet symbol with nothing below it, or with a file name that several sheets fit.
+fn files(c: &Ctx, v: &View, ss: &sch::SheetSymbol, spot: Spot, out: &mut Vec<ErcViolation>) {
+    let sheets = &c.drawing.sheets;
+    if coppercraft_connect::child_sheet(c.drawing, ss).is_none() {
+        let file = if ss.file.is_empty() { "it names no file".to_string() } else { format!("no sheet is stored as {} or named {}", ss.file, ss.name) };
+        report(out, "missing_child_sheet", spot, format!("sheet symbol {} on {} has no sheet to open: {file}", ss.name, v.sheet.name), format!("make its sheet with sch.design.create_sheet_from_symbol {{\"sheet\": {}, \"id\": {}}}, or point it at a sheet of the project (sch.set_property {{\"name\": \"file\"}})", v.si, spot.id));
+        return;
+    }
+    let low = |s: &str| s.to_lowercase();
+    let stem = |s: &str| low(s.rsplit_once('.').map_or(s, |x| x.0));
+    if ss.file.is_empty() || sheets.iter().any(|s| low(&s.file) == low(&ss.file)) {
+        return;
+    }
+    let fits: Vec<&str> = sheets.iter().filter(|s| stem(&s.file) == stem(&ss.file)).map(|s| s.name.as_str()).collect();
+    if fits.len() > 1 {
+        report(out, "ambiguous_sheet_path", spot, format!("sheet symbol {} on {}: file {} fits {} sheets ({}), and the first one is used", ss.name, v.sheet.name, ss.file, fits.len(), fits.join(", ")), "write the file name in full, as the sheet you mean has it (sch.set_property {\"name\": \"file\"})");
+    }
+}
+
+/// A sheet symbol and where it is.
+struct Parent<'a> {
+    sheet: usize,
+    id: u64,
+    symbol: &'a sch::SheetSymbol,
+}
+
+/// What the whole project gets wrong: ports no entry answers, several top sheets, one file twice.
+pub(super) fn documents(c: &Ctx, out: &mut Vec<ErcViolation>) {
+    let p = c.drawing;
+    let mut parents: BTreeMap<usize, Vec<Parent>> = BTreeMap::new();
+    for (si, sheet) in p.sheets.iter().enumerate() {
+        for item in &sheet.items {
+            if let sch::Kind::SheetSymbol(symbol) = &item.kind
+                && let Some(child) = coppercraft_connect::child_sheet(p, symbol).filter(|&child| child != si)
+            {
+                parents.entry(child).or_default().push(Parent { sheet: si, id: item.id.0, symbol });
+            }
+        }
+    }
+    // Off-sheet connectors join by name everywhere, as every port does when the scope makes ports global.
+    if coppercraft_connect::hierarchical(p) && coppercraft_connect::net_scope(p) != coppercraft_connect::NetScope::Flat {
+        unlinked_ports(c, &parents, out);
+        top_sheets(c, &parents, out);
+    }
+    for (i, sheet) in p.sheets.iter().enumerate() {
+        if !sheet.file.is_empty() && let Some(first) = p.sheets[..i].iter().find(|o| o.file.eq_ignore_ascii_case(&sheet.file)) {
+            out.push(ErcViolation { kind: "duplicate_project_files", severity: "warning", message: format!("sheets {} and {} are both stored as {}, so saving one overwrites the other", first.name, sheet.name, sheet.file), fix: format!("rename {} so each sheet has a file of its own (sch.sheet.set {{\"sheet\": {i}, \"name\": ...}})", sheet.name), at: None, items: sheet.items.first().map(|it| SchRef { sheet: i, id: it.id.0, pin: None }).into_iter().collect() });
+        }
+    }
+}
+
+/// A port on a child sheet that no sheet entry above names: it reaches nothing outside its sheet.
+fn unlinked_ports(c: &Ctx, parents: &BTreeMap<usize, Vec<Parent>>, out: &mut Vec<ErcViolation>) {
+    let p = c.drawing;
+    for (&ci, ups) in parents {
+        let named: HashSet<&str> = ups.iter().flat_map(|up| up.symbol.entries.iter().map(|e| base(port_name(&e.name)))).collect();
+        let up = &ups[0];
+        for item in &p.sheets[ci].items {
+            let sch::Kind::Port(port) = &item.kind else { continue };
+            if port.io == sch::PortIo::OffSheet || named.contains(base(&port.name)) {
+                continue;
+            }
+            let spot = Spot { sheet: ci, id: item.id.0, at: port.at };
+            report(out, "port_not_linked", spot, format!("port {} on {} has no sheet entry on sheet symbol {} ({}), so it connects to nothing above", port.name, p.sheets[ci].name, up.symbol.name, p.sheets[up.sheet].name), format!("add the entry: sch.place.sheet_entry {{\"sheet\": {}, \"id\": {}, \"name\": \"{}\"}}, or delete the port (edit.delete)", up.sheet, up.id, port.name));
+        }
+    }
+}
+
+/// More than one sheet with a circuit on it that no sheet symbol refers to, in a design that has
+/// a hierarchy: only one can be the top.
+fn top_sheets(c: &Ctx, parents: &BTreeMap<usize, Vec<Parent>>, out: &mut Vec<ErcViolation>) {
+    let p = c.drawing;
+    let circuit = |s: &sch::Sheet| s.items.iter().any(|i| matches!(i.kind, sch::Kind::Component(_) | sch::Kind::Port(_) | sch::Kind::SheetSymbol(_)));
+    let tops: Vec<usize> = (0..p.sheets.len()).filter(|i| !parents.contains_key(i) && circuit(&p.sheets[*i])).collect();
+    if parents.is_empty() || tops.len() < 2 {
+        return;
+    }
+    let names: Vec<&str> = tops.iter().map(|&i| p.sheets[i].name.as_str()).collect();
+    let items = tops.iter().filter_map(|&i| p.sheets[i].items.first().map(|it| SchRef { sheet: i, id: it.id.0, pin: None })).collect();
+    out.push(ErcViolation { kind: "multiple_top_level", severity: "warning", message: format!("{} sheets have no sheet symbol above them: {}. Only one can be the top of the design, and the ports of the others join nothing", tops.len(), names.join(", ")), fix: "place a sheet symbol for each of the others on the sheet above it (sch.place.sheet_symbol {\"child_sheet\": ...}), or remove a sheet that is not part of the design (sch.sheet.remove)".into(), at: None, items });
+}
