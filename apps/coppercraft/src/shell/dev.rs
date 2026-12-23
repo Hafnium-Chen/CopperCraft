@@ -319,6 +319,23 @@ impl Shell {
         Ok(())
     }
 
+    /// Frame `k` of a `tabs` run: every 10th frame switch to the next schematic tab, and note the
+    /// time of the frame after each switch.
+    fn fps_tabs(&mut self, k: u32) {
+        if k % 10 == 1
+            && let Some(f) = self.dev.fps.as_mut()
+            && let Some(&last) = f.frames.last()
+        {
+            f.op.push(last);
+        }
+        let n = self.docs.len();
+        if k % 10 == 0
+            && let Some(i) = (1..=n).map(|d| (self.active + d) % n).find(|&i| self.docs[i].kind == super::DocKind::Schematic)
+        {
+            self.active = i;
+        }
+    }
+
     /// One frame of a COPPERCRAFT_FPS run: from frame 5, pan in a circle while zooming in and out
     /// about the fitted view, or click or drag in it (COPPERCRAFT_FPS_MODE).
     fn fps_frame(&mut self, ctx: &egui::Context) {
@@ -374,20 +391,7 @@ impl Shell {
         };
         match mode.as_str() {
             // Every 10th frame, switch to the next schematic tab; `op` times the frame after each switch.
-            "tabs" => {
-                if k % 10 == 1
-                    && let Some(f) = self.dev.fps.as_mut()
-                    && let Some(&last) = f.frames.last()
-                {
-                    f.op.push(last);
-                }
-                let n = self.docs.len();
-                if k % 10 == 0
-                    && let Some(i) = (1..=n).map(|d| (self.active + d) % n).find(|&i| self.docs[i].kind == super::DocKind::Schematic)
-                {
-                    self.active = i;
-                }
-            }
+            "tabs" => self.fps_tabs(k),
             // Click a 10 by 10 spread of points over the middle of the view, one a frame.
             "select" => {
                 let q = c + egui::vec2((k % 10) as f32 - 4.5, (k / 10 % 10) as f32 - 4.5) * 50.0 / z;
