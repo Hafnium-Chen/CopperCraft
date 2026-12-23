@@ -1,71 +1,174 @@
 //! Properties with several things selected in the symbol and footprint editor: the fields the pins
-//! share, or the pads, as a sheet shows them for several objects of one kind (see schprops.rs).
+//! or the pads share, where a new value goes to every one, then what only pins have: lining them up,
+//! their spacing, and each one's own number and name.
 
-use super::super::schprops::{Ed, Field, MIXED, field_grid, merged};
+use super::super::schprops::{Ed, Field, MIXED, merged};
+use super::props::{KINDS, field_row, kind, pair, points, text};
 use super::*;
+use crate::shell::prop_rows as rows;
 use coppercraft_parts::Part;
 
-const SIDES: &[(&str, &str)] = &[("Right", "0"), ("Up", "90"), ("Left", "180"), ("Down", "270")];
-const PIN_KINDS: &[(&str, &str)] = &[
-    ("in", "\"in\""), ("out", "\"out\""), ("bidir", "\"bidir\""), ("power", "\"power\""), ("power_out", "\"power_out\""), ("passive", "\"passive\""),
-    ("open_collector", "\"open_collector\""), ("open_emitter", "\"open_emitter\""), ("hiz", "\"hiz\""),
-];
+/// A selected pin: its unit, its place there, and the pin.
+type Picked = (u32, usize, sch::Pin);
 
-/// The rows one pin has. Its number is not among them: two pins cannot share one.
-fn pin_fields(p: &sch::Pin) -> Vec<Field> {
+/// The rows one pin has that several can share.
+pub(super) fn pin_fields(p: &sch::Pin) -> Vec<Field> {
     let f = |label: &str, prop: &str, ed: Ed, now: String| Field { section: "Pins", label: label.into(), prop: prop.into(), ed, now };
-    let hot = p.hot();
     vec![
         f("Name", "name", Ed::Text, p.name.clone()),
-        f("X (mil)", "x", Ed::Len, mil_num(hot.x)),
-        f("Y (mil)", "y", Ed::Len, mil_num(hot.y)),
         f("Length (mil)", "length", Ed::Len, mil_num(p.length)),
-        f("Type", "type", Ed::Pick(PIN_KINDS), json!(coppercraft_parts::pin_type_name(p.electrical)).to_string()),
-        f("Points", "angle", Ed::Pick(SIDES), (p.angle.rem_euclid(360.0) as i64).to_string()),
+        f("Type", "type", Ed::Pick(KINDS), kind(p.electrical).into()),
+        f("Points", "angle", Ed::Info, (p.angle.rem_euclid(360.0) as i64).to_string()),
         f("Show name", "show_name", Ed::Check, (!p.hide_name).to_string()),
         f("Show number", "show_number", Ed::Check, (!p.hide_number).to_string()),
-        f("Hidden", "hidden", Ed::Check, p.hidden.to_string()),
+        f("Hide pin", "hidden", Ed::Check, p.hidden.to_string()),
     ]
+}
+
+/// The pins from the first to the last along the line they are on: down when they are spread
+/// more that way, else across. True for down.
+fn in_line(pins: &[Picked]) -> (bool, Vec<&Picked>) {
+    let spread = |v: fn(Point) -> Coord| {
+        let each = pins.iter().map(|p| v(p.2.hot()));
+        each.clone().max().unwrap_or(0) - each.min().unwrap_or(0)
+    };
+    let down = spread(|p| p.y) >= spread(|p| p.x);
+    let mut line: Vec<&Picked> = pins.iter().collect();
+    line.sort_by_key(|p| if down { -p.2.hot().y } else { p.2.hot().x });
+    (down, line)
+}
+
+/// The step from each pin to the next, or None when it is not the same all along.
+fn spacing(pins: &[Picked]) -> Option<Coord> {
+    let (down, line) = in_line(pins);
+    let step = |a: Point, b: Point| if down { a.y - b.y } else { b.x - a.x };
+    let mut steps = line.windows(2).map(|w| step(w[0].2.hot(), w[1].2.hot()));
+    let first = steps.next()?;
+    steps.all(|s| s == first).then_some(first)
+}
+
+/// "4 pins", "1 pad".
+fn count(n: usize, one: &str) -> String {
+    format!("{n} {one}{}", if n == 1 { "" } else { "s" })
+}
+
+/// A small number in words, as in "applies to all four".
+fn word(n: usize) -> String {
+    ["two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"].get(n.wrapping_sub(2)).map_or(n.to_string(), |w| w.to_string())
 }
 
 impl Shell {
     pub(super) fn pe_several_props(&mut self, ui: &mut Ui, part: &Part) {
-        let sel = &self.pn.pe.sel;
-        let graphics = sel.iter().filter(|s| matches!(s, PeSel::Shape(_) | PeSel::Item(_))).count();
-        ui.strong(format!("{} objects selected", sel.len()));
-        if graphics > 0 {
-            ui.label(format!("Graphics: {graphics}"));
+        let (pins, pads) = (self.pe_selected_pins(part), self.pe_selected_pads(part));
+        let all = self.pn.pe.sel.len();
+        let graphics = all - pins.len() - pads.len();
+        let kinds: Vec<String> = [(pins.len(), "pin"), (pads.len(), "pad"), (graphics, "graphic")].into_iter().filter(|k| k.0 > 0).map(|(n, one)| count(n, one)).collect();
+        let (title, under) = match kinds.as_slice() {
+            [one] if graphics == 0 => (one.clone(), format!("A change here applies to all {}", word(all))),
+            [one] => (one.clone(), "Drag one to move them all".into()),
+            _ => (count(all, "object"), kinds.join(", ")),
+        };
+        if rows::header_delete(ui, &title, &under, &format!("Delete {title}")) {
+            self.pe_command("edit.delete");
+            return;
         }
-        let pins = self.pe_selected_pins(part);
         if !pins.is_empty() {
-            let rows = merged(pins.iter().map(|(_, _, p)| pin_fields(p)));
-            let set = self.pe_shared(ui, format!("pins:{}:{}", pins[0].1, pins.len()), format!("Pins ({})", pins.len()), &rows);
-            self.pe_set_pins(part, set);
+            self.pe_pins_rows(ui, part, &pins, kinds.len() > 1);
         }
-        let pads = self.pe_selected_pads(part);
         if !pads.is_empty() {
-            let rows = merged(pads.iter().map(|p| pad::shared_fields(p)));
-            let set = self.pe_shared(ui, format!("pads:{}:{}", pads[0].name, pads.len()), format!("Pads ({})", pads.len()), &rows);
+            let fields = merged(pads.iter().map(pad::shared_fields));
+            let id = format!("pads:{}:{}", pads[0].name, pads.len());
+            let mut set = vec![];
+            rows::section(ui, |ui| {
+                if kinds.len() > 1 {
+                    rows::heading(ui, "Pads");
+                }
+                let (places, rest): (Vec<Field>, Vec<Field>) = fields.into_iter().partition(|f| matches!(f.prop.as_str(), "x" | "y" | "w" | "h"));
+                if let [x, y, w, h] = places.as_slice() {
+                    let at = pair(ui, ("Position", "The middle of each pad, in mm. A new X or Y lines them up."), &id, [("x", &x.now, "X"), ("y", &y.now, "Y")]);
+                    let size = pair(ui, ("Size", "In mm"), &id, [("w", &w.now, "W"), ("h", &h.now, "H")]);
+                    set.extend(at.into_iter().chain(size).map(|(key, v)| (key.to_string(), json!(v))));
+                }
+                shared(ui, &id, &rest, &mut set);
+            });
             self.pe_set_pads(part, set);
         }
-        ui.add_space(4.0);
-        ui.weak("Drag one to move them all.");
-        if ui.button("Delete all").clicked() {
-            self.pe_command("edit.delete");
+    }
+
+    /// What the selected pins share, then how they line up, then each one's number and name.
+    fn pe_pins_rows(&mut self, ui: &mut Ui, part: &Part, pins: &[Picked], mixed: bool) {
+        let fields = merged(pins.iter().map(|(_, _, p)| pin_fields(p)));
+        let some = |props: &[&str]| -> Vec<Field> { props.iter().filter_map(|p| fields.iter().find(|f| f.prop == *p).cloned()).collect() };
+        let id = format!("pins:{}:{}:{}", part.id, pins[0].1, pins.len());
+        let mut set = vec![];
+        rows::section(ui, |ui| {
+            if mixed {
+                rows::heading(ui, "Pins");
+            }
+            shared(ui, &id, &some(&["type", "length"]), &mut set);
+            let now = some(&["angle"]).first().and_then(|f| f.now.parse().ok());
+            if let Some(a) = points(ui, now) {
+                set.push(("angle".into(), json!(a)));
+            }
+        });
+        if pins.len() > 1 {
+            rows::section(ui, |ui| self.pe_line_rows(ui, part, pins, &mut set));
+        }
+        rows::section(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 4.0;
+            shared(ui, &id, &some(&["show_name", "show_number", "hidden"]), &mut set);
+        });
+        self.pe_set_pins(part, set);
+        rows::section(ui, |ui| {
+            rows::heading(ui, "Names and numbers");
+            for (unit, index, pin) in pins {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    let id = format!("pin.{}.{unit}.{index}", part.id);
+                    let number = text(ui, &format!("{id}.number"), 56.0, &pin.number, "").map(|v| json!({"number": v}));
+                    let name = text(ui, &format!("{id}.name"), ui.available_width(), &pin.name, "").map(|v| json!({"name": v}));
+                    if let Some(change) = number.or(name) {
+                        self.pe_set_pin((*unit, *index), &pin.number, change);
+                    }
+                });
+            }
+        });
+    }
+
+    /// Line up the pins on the first one's X or Y, and set the step between them.
+    fn pe_line_rows(&mut self, ui: &mut Ui, part: &Part, pins: &[Picked], set: &mut Vec<(String, Value)>) {
+        let first = pins[0].2.hot();
+        let same = |v: fn(Point) -> Coord| pins.iter().all(|p| v(p.2.hot()) == v(first));
+        let now = if same(|p| p.x) { Some("x") } else { same(|p| p.y).then_some("y") };
+        let choices = [(Some("x"), "X", "Same X: the pins stand in a column"), (Some("y"), "Y", "Same Y: the pins stand in a row")];
+        if let Some(Some(axis)) = rows::row(ui, "Line up", "Every pin takes the first one's place across or down", |ui| rows::segmented(ui, ui.available_width(), now, &choices)) {
+            set.push((axis.into(), json!(if axis == "x" { first.x } else { first.y })));
+        }
+        let step = spacing(pins).map_or(MIXED.to_string(), mil_num);
+        let typed = rows::row(ui, "Spacing", "From each pin to the next. The first one stays where it is.", |ui| text(ui, &format!("pins:{}:{}:step", part.id, pins.len()), ui.available_width(), &step, "mil"));
+        if let Some(typed) = typed {
+            self.pe_space_pins(part, &typed);
         }
     }
 
-    fn pe_shared(&mut self, ui: &mut Ui, key: String, title: String, rows: &[Field]) -> Vec<(String, Value)> {
-        ui.add_space(4.0);
-        ui.strong(title);
-        if rows.iter().any(|r| r.now == MIXED) {
-            ui.weak("* they differ; a new value goes to every one");
-        }
-        field_grid(ui, &mut self.pn.pe.cells, &key, &key, false, rows)
+    /// Put the selected pins `typed` apart along their line, in one undo step.
+    fn pe_space_pins(&mut self, part: &Part, typed: &str) {
+        let step = serde_json::from_value::<coppercraft_engine::commands::Len>(json!(with_unit(typed, false))).ok().map(|l| l.0).filter(|l| *l > 0);
+        let Some(step) = step else {
+            self.messages.push(format!("Spacing: \"{typed}\" is not a length above 0. Type one such as 100 or 2.54mm."));
+            return;
+        };
+        let pins = self.pe_selected_pins(part);
+        let (down, line) = in_line(&pins);
+        let Some(first) = line.first().map(|p| p.2.hot()) else { return };
+        let rows: Vec<Value> = line.iter().zip(0..).map(|((unit, index, pin), n)| {
+            let at = if down { [pin.hot().x, first.y - n * step] } else { [first.x + n * step, pin.hot().y] };
+            json!({"pin": pin.number, "unit": unit, "index": index, "at": at})
+        }).collect();
+        self.pe_run("part.pins.set", json!({"pins": rows}));
     }
 
-    /// The selected pins of `part`: unit, place in it, and the pin.
-    fn pe_selected_pins(&self, part: &Part) -> Vec<(u32, usize, sch::Pin)> {
+    fn pe_selected_pins(&self, part: &Part) -> Vec<Picked> {
         self.pn.pe.sel.iter().filter_map(|s| match s {
             PeSel::Pin { part: owner, unit, index, number } if *owner == part.id => {
                 unit_symbol(part, *unit).pins.get(*index).filter(|p| p.number == *number).map(|p| (*unit, *index, p.clone()))
@@ -114,6 +217,15 @@ impl Shell {
             row
         }).collect();
         self.pe_run("part.pads.set", json!({"pads": pads}));
+    }
+}
+
+/// Rows for `fields`, adding what was set.
+fn shared(ui: &mut Ui, id: &str, fields: &[Field], set: &mut Vec<(String, Value)>) {
+    for f in fields {
+        if let Some(v) = field_row(ui, id, f, "") {
+            set.push((f.prop.clone(), v));
+        }
     }
 }
 
@@ -179,6 +291,46 @@ mod tests {
         s.dispatch("edit.undo");
         s.dispatch("edit.undo");
         assert_eq!(part(&s).footprint, p.footprint);
+    }
+
+    #[test]
+    fn spacing_moves_pins_along_their_line_in_one_undo_step() {
+        let mut s = Shell::new(&egui::Context::default(), None);
+        s.dispatch("app.new.library.schematic_library");
+        for _ in 0..3 {
+            s.dispatch("part.pin_editor.add");
+        }
+        s.dispatch("edit.select.all");
+        let p = part(&s);
+        assert_eq!(spacing(&s.pe_selected_pins(&p)), Some(100 * MIL));
+        s.pe_space_pins(&p, "200");
+        let hots = |s: &Shell| part(s).symbol.pins.iter().map(sch::Pin::hot).collect::<Vec<_>>();
+        assert_eq!(hots(&s), [0, -200, -400].map(|y| pt(-400 * MIL, y * MIL)));
+        s.pe_space_pins(&p, "-5");
+        s.pe_space_pins(&p, "wide");
+        assert_eq!(spacing(&s.pe_selected_pins(&part(&s))), Some(200 * MIL), "refused, and nothing moved");
+        s.dispatch("edit.undo");
+        assert_eq!(hots(&s), p.symbol.pins.iter().map(sch::Pin::hot).collect::<Vec<_>>());
+        // On a row they go across.
+        s.dispatch("edit.select.all");
+        s.pe_set_pins(&p, set("y", json!(0)));
+        s.pe_run("part.pins.set", json!({"pins": [{"pin": "2", "at": ["-300mil", 0]}, {"pin": "3", "at": ["0mil", 0]}]})).unwrap();
+        assert_eq!(spacing(&s.pe_selected_pins(&part(&s))), None);
+        s.pe_space_pins(&part(&s), "50mil");
+        assert_eq!(hots(&s), [-400, -350, -300].map(|x| pt(x * MIL, 0)));
+    }
+
+    #[test]
+    fn a_pin_given_a_new_number_stays_selected() {
+        let mut s = Shell::new(&egui::Context::default(), None);
+        s.dispatch("app.new.library.schematic_library");
+        s.dispatch("part.pin_editor.add");
+        s.dispatch("part.pin_editor.add");
+        s.dispatch("edit.select.all");
+        s.pe_set_pin((1, 1), "2", json!({"number": "B7"}));
+        s.pe_set_pin((1, 0), "1", json!({"number": "B7"}));
+        let numbers = s.pe_selected_pins(&part(&s)).into_iter().map(|p| p.2.number).collect::<Vec<_>>();
+        assert_eq!(numbers, ["1", "B7"], "a number already used is refused");
     }
 
     /// The Properties panel itself, drawn: a click on Show number sets both pins.

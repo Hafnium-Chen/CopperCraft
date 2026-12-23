@@ -3,12 +3,14 @@
 //! index is [`PART_DOC`] plus the part's place in `Session::editing`, so nothing that reads sheets
 //! or boards by index finds them. Every change runs a `part.*` command.
 
+mod check;
 mod clip;
 mod draw;
 mod pad;
 mod pick;
 mod pins;
 mod preview3d;
+mod props;
 mod select;
 mod several;
 
@@ -163,6 +165,8 @@ pub(in crate::shell) struct PeState {
     pub pin_editor: bool,
     /// The rows ticked in it, by unit and place in the unit, and the part they belong to.
     ticked: (String, std::collections::BTreeSet<(u32, usize)>),
+    /// Check the Part's window, while it is open.
+    check: Option<check::Check>,
     /// Draw the datasheet land pattern over the footprint (part.compare_land_pattern).
     pub land: bool,
     /// The unit (from 1) of a multi-unit part shown in the symbol tab, as Altium's Part A, Part B.
@@ -195,6 +199,7 @@ impl Default for PeState {
             pin_table: None,
             pin_editor: false,
             ticked: Default::default(),
+            check: None,
             land: false,
             unit: 1,
             text: "Text".into(),
@@ -717,6 +722,7 @@ impl Shell {
             self.pe_preview(&p, &xf, symbol, snap(h, step(symbol)));
         }
         self.pe_toolbar(ui, rect, symbol, &whole);
+        self.pe_check(ui.ctx(), &whole);
         if symbol {
             self.pe_pin_table(ui.ctx(), rect);
             self.pe_pin_editor(ui.ctx(), &whole);
@@ -955,244 +961,6 @@ impl Shell {
         if let Some(c) = chosen {
             self.pe_command(c);
         }
-    }
-
-    /// A text field as wide as the panel leaves that gives the new text on Enter or when it loses focus (panels::cell).
-    fn pe_field(&mut self, ui: &mut Ui, key: &str, now: &str) -> Option<String> {
-        let width = ui.available_width().max(110.0);
-        super::cell(ui, &mut self.pn.pe.cells, key.to_string(), now, width)
-    }
-
-    /// Properties for the part editor: the selected pin, shape or pad, else the part and the tool.
-    pub(in crate::shell) fn pe_props(&mut self, ui: &mut Ui) -> bool {
-        let Some((part, symbol)) = self.pe_active() else { return false };
-        // The part being edited heads the panel in both its tabs, in place of the sheet or board.
-        ui.label(format!("Part ({})", if symbol { "symbol" } else { "footprint" }));
-        egui::Grid::new("pe_head").num_columns(2).show(ui, |ui| {
-            ui.label("ID");
-            ui.strong(&part.id);
-            ui.end_row();
-            ui.label("MPN");
-            ui.label(if part.mpn.is_empty() { "none" } else { &part.mpn });
-            ui.end_row();
-            let (badge, colour, why) = super::project::trust_badge(Some(part.trust().label()));
-            ui.label("Status");
-            ui.label(egui::RichText::new(badge).color(colour).strong()).on_hover_text(why);
-            ui.end_row();
-            ui.label("Snap Grid");
-            ui.label(if symbol { "50mil" } else { "0.05mm" });
-            ui.end_row();
-        });
-        ui.add_space(8.0);
-        if self.pn.pe.sel.len() > 1 {
-            self.pe_several_props(ui, &part);
-            return true;
-        }
-        match self.pn.pe.sel.first().cloned() {
-            Some(PeSel::Pin { part: owner, unit, index, number: n })
-                if owner == part.id && let Some(pin) = unit_symbol(&part, unit).pins.get(index).filter(|pin| pin.number == n) => {
-                ui.strong(format!("Pin {n}"));
-                let mut set = None;
-                let hot = pin.hot();
-                egui::Grid::new("pe_pin").num_columns(2).show(ui, |ui| {
-                    for (label, key, now) in [("Number", "number", pin.number.clone()), ("Name", "name", pin.name.clone()), ("X (mil)", "x", mil_num(hot.x)), ("Y (mil)", "y", mil_num(hot.y)), ("Length (mil)", "length", mil_num(pin.length))] {
-                        ui.label(label);
-                        if let Some(v) = self.pe_field(ui, &format!("pin.{unit}.{index}.{key}"), &now) {
-                            set = Some(match key {
-                                "x" => json!({"at": [with_unit(&v, false), hot.y]}),
-                                "y" => json!({"at": [hot.x, with_unit(&v, false)]}),
-                                "length" => json!({"length": with_unit(&v, false)}),
-                                k => json!({k: v}),
-                            });
-                        }
-                        ui.end_row();
-                    }
-                    ui.label("Type");
-                    let now = coppercraft_parts::pin_type_name(pin.electrical);
-                    egui::ComboBox::from_id_salt("pe_pin_type").selected_text(now).show_ui(ui, |ui| {
-                        for t in PIN_TYPES {
-                            if ui.selectable_label(now == t, t).clicked() {
-                                set = Some(json!({"type": t}));
-                            }
-                        }
-                    });
-                    ui.end_row();
-                    ui.label("Points");
-                    egui::ComboBox::from_id_salt("pe_pin_angle").selected_text(side(pin.angle)).show_ui(ui, |ui| {
-                        for a in [0.0, 90.0, 180.0, 270.0] {
-                            if ui.selectable_label(pin.angle == a, side(a)).clicked() {
-                                set = Some(json!({"angle": a}));
-                            }
-                        }
-                    });
-                    ui.end_row();
-                    for (label, key, mut on) in [("Show name", "show_name", !pin.hide_name), ("Show number", "show_number", !pin.hide_number), ("Hidden", "hidden", pin.hidden)] {
-                        ui.label(label);
-                        if ui.checkbox(&mut on, "").changed() {
-                            set = Some(json!({key: on}));
-                        }
-                        ui.end_row();
-                    }
-                });
-                if let Some(mut p) = set {
-                    p["pin"] = json!(n);
-                    let new = p["number"].as_str().map(str::to_string);
-                    p["unit"] = json!(unit);
-                    p["index"] = json!(index);
-                    if self.pe_run("part.pin.set", p).is_some()
-                        && let Some(number) = new
-                    {
-                        self.pn.pe.sel = vec![PeSel::Pin { part: owner, unit, index, number }];
-                    }
-                }
-                if ui.button("Delete pin").clicked() {
-                    self.pe_command("edit.delete");
-                }
-            }
-            Some(PeSel::Pad(n)) if let Some(pad) = pad(&part, &n) => self.pe_pad_props(ui, &n, pad),
-            Some(sel @ (PeSel::Shape(_) | PeSel::Item(_))) => {
-                ui.strong(match sel {
-                    PeSel::Shape(i) => format!("Symbol graphic {i}"),
-                    _ => "Footprint graphic".into(),
-                });
-                ui.weak("Delete removes it.");
-                if ui.button("Delete").clicked() {
-                    self.pe_command("edit.delete");
-                }
-            }
-            _ => self.pe_part_props(ui, &part, symbol),
-        }
-        true
-    }
-
-    /// The part's own fields, its trust, the active tool's options and Save.
-    fn pe_part_props(&mut self, ui: &mut Ui, part: &coppercraft_parts::Part, symbol: bool) {
-        ui.strong("Component");
-        let value = coppercraft_model::param(&part.params, "Value").unwrap_or_default().to_string();
-        let mut set = None;
-        egui::Grid::new("pe_part").num_columns(2).show(ui, |ui| {
-            for (label, key, now) in [("ID", "id", part.id.clone()), ("Designator", "prefix", part.prefix.clone()), ("Value", "value", value), ("Description", "description", part.description.clone()), ("MPN", "mpn", part.mpn.clone()), ("Manufacturer", "manufacturer", part.manufacturer.clone()), ("Datasheet", "datasheet", part.datasheet.clone())] {
-                ui.label(label);
-                if let Some(v) = self.pe_field(ui, &format!("part.{key}"), &now) {
-                    set = Some(json!({key: v}));
-                }
-                ui.end_row();
-            }
-            ui.label("Footprint");
-            ui.horizontal(|ui| {
-                if ui.button("Choose...").on_hover_text("Use an existing footprint from the library or a .kicad_mod file (part.footprint.use)").clicked() {
-                    self.choose_footprint(crate::shell::fp_choose::Target::Part(part.id.clone()));
-                }
-                if part.symbol_only() {
-                    ui.weak("None").on_hover_text("Choose one, or draw one on the footprint tab. Update PCB leaves a part with no footprint off the board.");
-                } else {
-                    ui.label(&part.footprint.name);
-                }
-            });
-            ui.end_row();
-            if !part.symbol_only() {
-                ui.label("Rename footprint").on_hover_text("Changes this footprint's name only, not its pads");
-                if let Some(v) = self.pe_field(ui, "part.footprint", &part.footprint.name) {
-                    set = Some(json!({"footprint": v}));
-                }
-                ui.end_row();
-            }
-            ui.label("Contents");
-            let pins = part.pins().count();
-            ui.label(format!("{} pins in {} part{}, {} pads", pins, part.unit_count(), if part.unit_count() == 1 { "" } else { "s" }, part.footprint.items.iter().filter(|i| matches!(i.kind, pcb::Kind::Pad(_))).count()));
-            ui.end_row();
-        });
-        if let Some(p) = set {
-            self.pe_run("part.set", p);
-        }
-        ui.horizontal(|ui| {
-            if ui.button("Save").clicked() {
-                self.pe_command("part.save");
-            }
-            if ui.button("Close").on_hover_text("Close without saving").clicked() {
-                self.pe_command("part.close");
-            }
-        });
-        if !symbol {
-            self.lib_fp_info(ui, part);
-        }
-        ui.add_space(8.0);
-        // Tab while placing puts the keyboard in the tool's first field.
-        let focus = self.lib_take_focus();
-        let st = &mut self.pn.pe;
-        ui.strong(format!("Tool: {}", st.tool.name()));
-        egui::Grid::new("pe_tool").num_columns(2).show(ui, |ui| match st.tool {
-            PeTool::Pin => {
-                ui.label("Points");
-                ui.label(format!("{} (Space turns)", side(st.pin_angle)));
-                ui.end_row();
-                ui.label("Type");
-                egui::ComboBox::from_id_salt("pe_new_pin_type").selected_text(st.pin_type.clone()).show_ui(ui, |ui| {
-                    for t in PIN_TYPES {
-                        ui.selectable_value(&mut st.pin_type, t.to_string(), t);
-                    }
-                });
-                ui.end_row();
-            }
-            PeTool::Pad | PeTool::ThPad => {
-                for (label, v) in [("Width (mm)", &mut st.pad_w), ("Height (mm)", &mut st.pad_h)] {
-                    ui.label(label);
-                    let r = ui.add(egui::TextEdit::singleline(v).desired_width(80.0));
-                    if focus && label.starts_with("Width") {
-                        r.request_focus();
-                    }
-                    ui.end_row();
-                }
-                if st.tool == PeTool::ThPad {
-                    ui.label("Hole (mm)");
-                    ui.add(egui::TextEdit::singleline(&mut st.hole).desired_width(80.0));
-                    ui.end_row();
-                }
-                ui.label("Pads per click");
-                ui.add(egui::TextEdit::singleline(&mut st.count).desired_width(80.0));
-                ui.end_row();
-                ui.label("Pitch X (mm)");
-                ui.add(egui::TextEdit::singleline(&mut st.pitch).desired_width(80.0));
-                ui.end_row();
-            }
-            PeTool::Select => {
-                ui.weak(if symbol { "Click a pin or graphic to edit it." } else { "Click a pad or graphic to edit it." });
-                ui.end_row();
-                ui.weak("Drag a box to select several.");
-                ui.end_row();
-            }
-            PeTool::Arc => {
-                ui.weak("Click the centre, the start, then the end.");
-                ui.end_row();
-            }
-            PeTool::Ellipse => {
-                ui.weak("Click the centre, then a corner of the box it fits, or drag from one to the other.");
-                ui.end_row();
-            }
-            PeTool::RoundRect => {
-                ui.weak("Click two corners, or drag; the corners round by 20 mil.");
-                ui.end_row();
-            }
-            PeTool::Fill => {
-                ui.weak("Click two corners of a solid copper rectangle, or drag.");
-                ui.end_row();
-            }
-            PeTool::Polygon | PeTool::Bezier | PeTool::Region | PeTool::Keepout => {
-                ui.weak(if st.tool != PeTool::Bezier { "Click the corners, then right click to close it." } else { "Click a start, then two control points and an end for each curve; right click to finish." });
-                ui.end_row();
-            }
-            PeTool::Text => {
-                ui.label("Text");
-                ui.add(egui::TextEdit::singleline(&mut st.text).desired_width(110.0));
-                ui.end_row();
-                ui.weak("Click to place it; Space turns it.");
-                ui.end_row();
-            }
-            _ => {
-                ui.weak("Click the start, then the end, or drag from one to the other. Right click stops.");
-                ui.end_row();
-            }
-        });
     }
 }
 

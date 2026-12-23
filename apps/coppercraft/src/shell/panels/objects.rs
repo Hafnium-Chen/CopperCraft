@@ -84,22 +84,25 @@ pub(in crate::shell) fn shape_name(now: pcb::PadShape) -> &'static str {
 /// A pad shape drop-down. Gives the picked shape's command name, or "" for `none`, the entry
 /// that means the pad has no shape of its own here.
 pub(super) fn shape_combo(ui: &mut Ui, salt: &str, now: Option<pcb::PadShape>, none: Option<&str>) -> Option<&'static str> {
+    let shown = now.map_or(none.unwrap_or_default(), |s| shape_name(s));
+    egui::ComboBox::from_id_salt(salt).selected_text(shown).show_ui(ui, |ui| shape_choices(ui, now, none)).inner.flatten()
+}
+
+/// The entries of [`shape_combo`]'s list.
+pub(super) fn shape_choices(ui: &mut Ui, now: Option<pcb::PadShape>, none: Option<&str>) -> Option<&'static str> {
     let is = |s: pcb::PadShape| now.is_some_and(|n| std::mem::discriminant(&s) == std::mem::discriminant(&n));
-    let shown = SHAPES.iter().find(|n| is(n.0)).map_or(none.unwrap_or_default(), |n| n.2);
     let mut picked = None;
-    egui::ComboBox::from_id_salt(salt).selected_text(shown).show_ui(ui, |ui| {
-        if let Some(label) = none
-            && ui.selectable_label(now.is_none(), label).clicked()
-            && now.is_some()
-        {
-            picked = Some("");
+    if let Some(label) = none
+        && ui.selectable_label(now.is_none(), label).clicked()
+        && now.is_some()
+    {
+        picked = Some("");
+    }
+    for (s, key, label) in SHAPES {
+        if ui.selectable_label(is(s), label).clicked() && !is(s) {
+            picked = Some(key);
         }
-        for (s, key, label) in SHAPES {
-            if ui.selectable_label(is(s), label).clicked() && !is(s) {
-                picked = Some(key);
-            }
-        }
-    });
+    }
     picked
 }
 
