@@ -1293,7 +1293,7 @@ mod tests {
                 p.at = pt(0, 0);
             }
             fp.items = (0..4).map(|i| Item { id: coppercraft_model::Id(i as u64 + 1), origin: None, net: None, kind: Kind::Track { layer, a: q[i], b: q[(i + 1) % 4], width: 50_000 } }).chain([pad]).collect();
-            let comp = Component { id: coppercraft_model::Id(9), origin: None, designator: "J1".into(), placement: BoardPlacement { at: pt(mm(5.0), mm(15.0)), rotation: 0.0, mirror: false }, footprint: fp, params: vec![], unique_id: String::new(), locked: false };
+            let comp = Component { part: Default::default(), id: coppercraft_model::Id(9), origin: None, designator: "J1".into(), placement: BoardPlacement { at: pt(mm(5.0), mm(15.0)), rotation: 0.0, mirror: false }, footprint: fp, params: vec![], unique_id: String::new(), locked: false };
             let mut b = Board { outline: outline.clone(), components: vec![comp.into()], ..Default::default() };
             assert_eq!(super::edge_connectors(&b), Vec::<serde_json::Value>::new(), "{layer:?}");
             // Moved in, it is still reported.
@@ -1313,7 +1313,7 @@ mod tests {
         let outline: Vec<Edge> = (0..4).map(|i| Edge::Line { a: c[i], b: c[(i + 1) % 4] }).collect();
         let mut bad = vec![];
         for part in coppercraft_parts::builtin() {
-            let comp = Component { id: coppercraft_model::Id(1), origin: None, designator: "U1".into(), placement: BoardPlacement { at: pt(mm(30.0), mm(30.0)), rotation: 0.0, mirror: false }, footprint: part.footprint.clone(), params: vec![], unique_id: String::new(), locked: false };
+            let comp = Component { part: Default::default(), id: coppercraft_model::Id(1), origin: None, designator: "U1".into(), placement: BoardPlacement { at: pt(mm(30.0), mm(30.0)), rotation: 0.0, mirror: false }, footprint: part.footprint.clone(), params: vec![], unique_id: String::new(), locked: false };
             let b = Board { outline: outline.clone(), components: vec![comp.into()], rules: coppercraft_model::rules::RuleSet::starter().rules, ..Default::default() };
             for v in coppercraft_drc::check_rules(&b, &b.rules) {
                 bad.push(format!("{}: {:?} {}", part.id, v.kind, v.message));

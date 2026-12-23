@@ -24,7 +24,7 @@ fn session() -> Session {
         Item { id: s.project.new_id(), origin: None, net: Some(NetId(1)), kind: Kind::Pad(pad) }
     }).collect());
     let footprint = Footprint { name: "TWO".into(), description: String::new(), items, bodies: vec![] };
-    s.project.boards[0].components.push(Component { id: cid, origin: None, designator: "U1".into(), placement: BoardPlacement { at: p(15.0, 10.0), rotation: 0.0, mirror: false }, footprint, params: vec![], unique_id: String::new(), locked: false }.into());
+    s.project.boards[0].components.push(Component { part: Default::default(), id: cid, origin: None, designator: "U1".into(), placement: BoardPlacement { at: p(15.0, 10.0), rotation: 0.0, mirror: false }, footprint, params: vec![], unique_id: String::new(), locked: false }.into());
     s.run("pcb.pour.add", json!({"net": "GND", "layer": "bottom", "name": "GND plane", "points": [["1mm", "1mm"], ["29mm", "1mm"], ["29mm", "19mm"], ["1mm", "19mm"]]})).unwrap();
     s
 }

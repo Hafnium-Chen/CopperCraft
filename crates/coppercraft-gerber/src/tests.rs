@@ -13,7 +13,7 @@ fn pad(name: &str, at: Point, layer: Layer, shape: PadShape, size: Point, hole: 
 }
 
 fn comp(des: &str, placement: Placement, items: Vec<Item>) -> Component {
-    Component {
+    Component { part: Default::default(),
         id: Id(0),
         origin: None,
         designator: des.into(),
