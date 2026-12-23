@@ -259,7 +259,7 @@ impl<'a> Ctx<'a> {
 
     fn run_info(&self, board: &Board, r: &Run) -> Info {
         let item = board.items.iter().find(|i| i.id == r.id).expect("run comes from the board");
-        self.info(item, Xf(None), None)
+        self.info(item, Place::FREE, None)
     }
 
     /// Assign layers to the rule that routes them. A rule may cover multiple layers and

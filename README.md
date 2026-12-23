@@ -157,6 +157,7 @@ Start with [CONTRIBUTING.md](CONTRIBUTING.md) and [AGENTS.md](AGENTS.md), which 
 | `coppercraft-render` | PNG and PDF drawings without a window |
 | `coppercraft-3d` | 3D board view |
 | `coppercraft-models` | STEP models for parts |
+| `coppercraft-shapes` | Board objects as exact copper shapes, board text and fonts: what the Gerbers, DRC, pours and views share |
 | `coppercraft-gerber` | Gerber X2 and Excellon drill |
 | `coppercraft-outjob` | Output jobs, BOM, pick-and-place |
 | `coppercraft-altium` | Altium file reading and writing |
