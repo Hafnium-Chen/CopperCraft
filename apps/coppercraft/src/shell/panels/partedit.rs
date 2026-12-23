@@ -282,7 +282,7 @@ impl Shell {
         self.session.editing.iter().enumerate().flat_map(|(i, p)| {
             let alone = coppercraft_engine::commands::footprint::is_footprint(&p.id);
             [(DocKind::Schematic, "Symbol"), (DocKind::Pcb, "Footprint")].into_iter()
-                .filter(move |(kind, _)| !(alone && *kind == DocKind::Schematic) && !self.closed_part_tabs.iter().any(|(id, k)| id == &p.id && k == kind))
+                .filter(move |(kind, _)| (!alone || *kind == DocKind::Pcb) && !self.closed_part_tabs.iter().any(|(id, k)| id == &p.id && k == kind))
                 .map(move |(kind, suffix)| (format!("{} {suffix}", if alone { &p.footprint.name } else { &p.id }), kind, PART_DOC + i))
         }).collect()
     }

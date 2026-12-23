@@ -11,7 +11,7 @@
 use super::{DocKind, Fit, Shell, panels::PART_DOC, prop_rows as rows, tools::Tool};
 use coppercraft_engine::commands::{footprint, libupdate::{part_to_edit, saved_users}, part_fp};
 use coppercraft_model::geom::{Coord, Point, pt};
-use egui::{Color32, RichText, Ui, vec2};
+use egui::{RichText, Ui, vec2};
 use solidcraft_theme::Tokens;
 use serde_json::json;
 use std::sync::Mutex;
@@ -167,7 +167,7 @@ impl Shell {
         // Each component then takes it from its own part, so parts from another library keep theirs.
         let placed = if part.is_some() { saved_users(&self.session, id) } else { part_fp::placed(&self.session, &fp) };
         let others = part_fp::placed(&self.session, &fp).into_iter().filter(|p| !placed.contains(p)).map(|p| p.1).collect();
-        let prompt = (!placed.is_empty()).then(|| Prompt { part, footprint: fp, placed, others });
+        let prompt = (!placed.is_empty()).then_some(Prompt { part, footprint: fp, placed, others });
         if let Some(p) = &prompt {
             self.messages.push(format!("Update From Library gives {} the saved {} ({})", p.placed.iter().map(|p| p.1.as_str()).collect::<Vec<_>>().join(", "), p.saved(), p.scope()));
         }
