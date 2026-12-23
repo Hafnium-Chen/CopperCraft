@@ -345,6 +345,9 @@ impl Shell {
     }
 
     fn job_wait(&mut self) {
+        if self.jobs.patience.is_zero() {
+            return; // Not even one look: a task that was over at once would be handed over here.
+        }
         let began = Instant::now();
         while !self.job_poll() && began.elapsed() < self.jobs.patience {
             std::thread::sleep(Duration::from_millis(1));
