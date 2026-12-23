@@ -194,7 +194,7 @@ fn symbol_pin(n: &Node) -> Pin {
         hide_name: false,
         part: 0,
         number_size: 0,
-        name_size: 0,
+        name_size: 0, hidden_net: None,
     }
 }
 

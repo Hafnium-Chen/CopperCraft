@@ -770,9 +770,22 @@ pub struct Pin {
     pub number_size: i64,
     #[serde(default, skip_serializing_if = "is_zero")]
     pub name_size: i64,
+    /// Altium's "Connect To" net of a hidden pin (its HiddenNetName parameter). None is no such
+    /// setting, and the pin's own name is used. Altium keeps the text on a shown pin too, where it
+    /// does nothing, so it is kept for export whatever `hidden` says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hidden_net: Option<String>,
 }
 
 impl Pin {
+    /// The net a hidden pin joins by name: its Connect To net, else its own name. None for a
+    /// shown pin and for a hidden pin with neither, which connects to nothing.
+    pub fn power_net(&self) -> Option<&str> {
+        if !self.hidden {
+            return None;
+        }
+        Some(self.hidden_net.as_deref().unwrap_or(&self.name)).filter(|n| !n.is_empty())
+    }
     /// The connection point, in the symbol frame.
     pub fn hot(&self) -> Point {
         Point::polar(self.at, self.length, self.angle)
@@ -1295,7 +1308,7 @@ mod pin_label_tests {
 
     #[test]
     fn a_name_equal_to_a_hidden_number_is_still_printed() {
-        let pin = Pin { number: "2".into(), name: "2".into(), at: Point::ZERO, length: 2_540_000, angle: 180.0, electrical: PinType::Passive, hidden: false, hide_number: true, hide_name: false, part: 0, number_size: 0, name_size: 0 };
+        let pin = Pin { number: "2".into(), name: "2".into(), at: Point::ZERO, length: 2_540_000, angle: 180.0, electrical: PinType::Passive, hidden: false, hide_number: true, hide_name: false, part: 0, number_size: 0, name_size: 0, hidden_net: None };
         let s = Symbol { pins: vec![pin.clone()], shapes: vec![Shape::Rect { a: Point::ZERO, b: Point { x: 7_620_000, y: 7_620_000 }, width: 0, filled: false }], ..Default::default() };
         let pl = crate::geom::Placement::default();
         assert_eq!(pin_label(&s, &pin, &pl).map(|l| l.text), Some("2".into()));
@@ -1313,7 +1326,7 @@ mod pin_label_tests {
     fn a_triangle_body_gets_pin_names_but_small_arrows_do_not() {
         let mil = |x: i64, y: i64| Point { x: x * 25_400, y: y * 25_400 };
         let line = |a, b| Shape::Line { a, b, width: 254_000 };
-        let pin = Pin { number: "3".into(), name: "IN+".into(), at: mil(-200, 100), length: 200 * 25_400, angle: 180.0, electrical: PinType::Input, hidden: false, hide_number: false, hide_name: false, part: 0, number_size: 0, name_size: 0 };
+        let pin = Pin { number: "3".into(), name: "IN+".into(), at: mil(-200, 100), length: 200 * 25_400, angle: 180.0, electrical: PinType::Input, hidden: false, hide_number: false, hide_name: false, part: 0, number_size: 0, name_size: 0, hidden_net: None };
         let mut s = Symbol { pins: vec![pin.clone()], ..Default::default() };
         s.shapes = vec![line(mil(-200, 300), mil(-200, -300)), line(mil(-200, -300), mil(300, 0)), line(mil(300, 0), mil(-200, 300))];
         let l = pin_label(&s, &pin, &crate::geom::Placement::default()).expect("op-amp triangle of lines is a body");
@@ -2110,7 +2123,7 @@ mod tests {
     #[test]
     fn a_side_labelled_parts_designator_and_value_keep_a_gap() {
         let mil = |x: i64, y: i64| pt(x * 25_400, y * 25_400);
-        let pin = |n: &str, at, angle| Pin { number: n.into(), name: n.into(), at, length: 100 * 25_400, angle, electrical: PinType::Passive, hidden: false, hide_number: false, hide_name: false, part: 0, number_size: 0, name_size: 0 };
+        let pin = |n: &str, at, angle| Pin { number: n.into(), name: n.into(), at, length: 100 * 25_400, angle, electrical: PinType::Passive, hidden: false, hide_number: false, hide_name: false, part: 0, number_size: 0, name_size: 0, hidden_net: None };
         let symbol = Symbol { pins: vec![pin("1", mil(-100, 0), 180.0), pin("2", mil(100, 0), 0.0)], shapes: vec![Shape::Rect { a: mil(-100, 40), b: mil(100, -40), width: 254_000, filled: false }], ..Default::default() };
         let mut c = Component { designator: "C10".into(), part: 1, part_count: 1, placement: Default::default(), symbol, lib_ref: "CAP".into(), description: String::new(), params: vec![Param { name: "Comment".into(), value: "100n".into() }], footprints: vec![], unique_id: String::new(), shown: None, attrs: Default::default() };
         c.placement.rotation = 90.0;

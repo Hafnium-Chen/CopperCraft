@@ -349,21 +349,18 @@ pub fn netlist_of(design: &channels::Design) -> Netlist {
                         }
                         let n = uf.add();
                         let at = c.placement.apply(pin.hot());
-                        // A hidden pin with no name is not connected to anything.
-                        if pin.hidden && pin.name.is_empty() {
+                        // A hidden pin with no net to join is not connected to anything.
+                        if pin.hidden && pin.power_net().is_none() {
                             pins.push((n, PinRef { designator: c.designator.clone(), pin: pin.number.clone() }));
                             continue;
                         }
-                        if pin.hidden {
-                            // Hidden power pins join the net named after them, as in Altium.
-                            let key = if scope == NetScope::StrictHierarchical {
-                                (Strength::Power, format!("/{}", pin.name))
-                            } else {
-                                (Strength::Power, pin.name.clone())
-                            };
+                        if let Some(net) = pin.power_net() {
+                            // Hidden power pins join their Connect To net, or the net named
+                            // after them, as in Altium.
+                            let key = if scope == NetScope::StrictHierarchical { (Strength::Power, format!("/{net}")) } else { (Strength::Power, net.to_string()) };
                             let g = group(&mut uf, &mut global, key);
                             uf.join(n, g);
-                            names.push((n, Strength::Power, pin.name.clone(), si));
+                            names.push((n, Strength::Power, net.to_string(), si));
                         }
                         pins.push((n, PinRef { designator: c.designator.clone(), pin: pin.number.clone() }));
                         pin_nodes.insert(n);

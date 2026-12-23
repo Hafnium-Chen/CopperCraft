@@ -19,7 +19,9 @@ use std::path::Path;
 
 impl W {
     /// The pins and graphics of one part (`unit`) of component record `me`.
-    pub(super) fn unit(&mut self, me: usize, symbol: &Symbol, unit: u32, f: &Frame) {
+    /// `nets` also writes each pin's Connect To net, as the parameter a sheet keeps under the pin
+    /// (a library's binary pins have not been seen with one, so a library leaves it out).
+    pub(super) fn unit(&mut self, me: usize, symbol: &Symbol, unit: u32, f: &Frame, nets: bool) {
         for p in &symbol.pins {
             let electrical = [PinType::Input, PinType::Io, PinType::Output, PinType::OpenCollector, PinType::Passive, PinType::HiZ, PinType::OpenEmitter, PinType::Power].iter().position(|&t| t == if p.electrical == PinType::PowerOutput { PinType::Power } else { p.electrical }).unwrap_or(4); // Altium has no Power Output
             let conglom = quarter(f.angle(p.angle)) | if p.hidden { 4 } else { 0 } | if p.hide_name { 0 } else { 8 } | if p.hide_number { 0 } else { 16 };
@@ -31,7 +33,10 @@ impl W {
                     r = r.int(conglom, 16).int(id, font);
                 }
             }
-            self.push(r.done());
+            let pin = self.push(r.done());
+            if let Some(net) = p.hidden_net.as_ref().filter(|_| nets) {
+                self.push(R::new(T::Parameter).s("OWNERINDEX", pin).s("OWNERPARTID", -1).s("COLOR", 8_388_608).s("FONTID", 1).text("TEXT", net).text("NAME", crate::sch::HIDDEN_NET).done());
+            }
         }
         for s in &symbol.shapes {
             self.shape(s, f, Some((me, unit)));
@@ -196,7 +201,7 @@ fn schlib(parts: &[Part], file: &str, report: &mut Report) -> coppercraft_altium
         };
         w.component(&comp, &room, &format!("{file}/{}", p.id));
         for u in 2..=units {
-            w.unit(0, &p.unit(u), u, &SHEET_FRAME);
+            w.unit(0, &p.unit(u), u, &SHEET_FRAME, false);
         }
         for pin in (1..=units).flat_map(|u| p.unit(u).pins) {
             sized += usize::from(pin.number_size > 0 || pin.name_size > 0);

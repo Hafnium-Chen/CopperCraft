@@ -39,7 +39,7 @@ pub fn pin(number: &str, at: Point, angle: f64) -> Pin {
         hide_name: false,
         part: 0,
         number_size: 0,
-        name_size: 0,
+        name_size: 0, hidden_net: None,
     }
 }
 

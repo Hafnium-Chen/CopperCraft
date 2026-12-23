@@ -750,7 +750,7 @@ impl W {
             .text("DESIGNITEMID", c.design_item_id())
             .s("UNIQUEID", uid);
         self.push(r.done());
-        self.unit(me, &c.symbol, c.part.max(1), &f);
+        self.unit(me, &c.symbol, c.part.max(1), &f, true);
         // Designator and parameters: exactly the shown ones visible, as the importer reads them;
         // with no list, Coppercraft's automatic places (designator above, comment below). The
         // comment drawn there is the Comment parameter, else the Value.
@@ -1005,8 +1005,8 @@ mod tests {
             placement: Placement { at: pt(25_400_000, 25_400_000), rotation: 90.0, mirror: false },
             symbol: Symbol {
                 pins: vec![
-                    Pin { number: "1".into(), name: "A".into(), at: pt(-2_540_000, 0), length: 2_540_000, angle: 180.0, electrical: PinType::Passive, hidden: false, hide_number: false, hide_name: false, part: 0, number_size: 0, name_size: 0 },
-                    Pin { number: "2".into(), name: "B".into(), at: pt(2_540_000, 0), length: 2_540_000, angle: 0.0, electrical: PinType::Passive, hidden: false, hide_number: false, hide_name: false, part: 0, number_size: 0, name_size: 0 },
+                    Pin { number: "1".into(), name: "A".into(), at: pt(-2_540_000, 0), length: 2_540_000, angle: 180.0, electrical: PinType::Passive, hidden: false, hide_number: false, hide_name: false, part: 0, number_size: 0, name_size: 0, hidden_net: None },
+                    Pin { number: "2".into(), name: "B".into(), at: pt(2_540_000, 0), length: 2_540_000, angle: 0.0, electrical: PinType::Passive, hidden: false, hide_number: false, hide_name: false, part: 0, number_size: 0, name_size: 0, hidden_net: None },
                 ],
                 shapes: vec![Shape::Rect { a: pt(-2_540_000, -1_016_000), b: pt(2_540_000, 1_016_000), width: 254_000, filled: false }],
                 styles: vec![],

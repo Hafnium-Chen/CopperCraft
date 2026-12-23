@@ -835,6 +835,9 @@ fn pin_font(r: &Record, fonts: &Fonts, conglom: &str, id: &str) -> i64 {
     if int(r, conglom) & 16 == 0 { 0 } else { fonts.nth(int(r, id)).size }
 }
 
+/// The name of the parameter a pin owns for its Connect To net (used only while the pin is hidden).
+pub(crate) const HIDDEN_NET: &str = "HiddenNetName";
+
 /// Component record `i` with its children, drawing part `part` (default: the one placed).
 pub(crate) fn component(objs: &[Record], children: &[Vec<usize>], i: usize, fonts: &Fonts, part: Option<i64>) -> Component {
     let r = &objs[i];
@@ -875,6 +878,8 @@ pub(crate) fn component(objs: &[Record], children: &[Vec<usize>], i: usize, font
                     part: owner_part.max(0) as u32,
                     number_size: pin_font(o, fonts, "PINDESIGNATOR_POSITIONCONGLOMERATE", "DESIGNATOR_CUSTOMFONTID"),
                     name_size: pin_font(o, fonts, "PINNAME_POSITIONCONGLOMERATE", "NAME_CUSTOMFONTID"),
+                    // The Connect To net is a parameter owned by the pin, not a field of it.
+                    hidden_net: children[k].iter().map(|&m| &objs[m]).find(|p| p.kind() == Some(T::Parameter) && text(p, "NAME").eq_ignore_ascii_case(HIDDEN_NET)).map(|p| text(p, "TEXT")),
                 });
             }
             Some(T::Designator) => {
