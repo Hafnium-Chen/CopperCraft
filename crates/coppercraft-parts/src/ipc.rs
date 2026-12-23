@@ -23,6 +23,7 @@ use coppercraft_model::pcb::{self, Expansion, Footprint, Hole, Layer, Pad, PadSh
 use serde_json::{Map, Value, json};
 
 mod drawn;
+mod mixed;
 use drawn::{Drawn, drawn_land, usbc};
 
 /// Fabrication and placement tolerances, mm.
@@ -702,42 +703,13 @@ fn no_lead(d: &mut Dims) -> Result<Footprint, String> {
     let x = fit_width(x, pitch);
     // Leads that differ from the rest (wider ground leads, say): each group's numbers go through
     // the same equations.
-    let mut differ: std::collections::BTreeMap<usize, (f64, f64, f64)> = Default::default();
-    let given = d.given;
-    if let Some(v) = given.get("lead_overrides").filter(|v| !v.is_null()) {
-        let shape = "`lead_overrides` is a list of {\"pins\": [3, 8], \"lead_w\": [min, max], \"lead_len\": [min, max]} for leads that differ from the rest";
-        for o in v.as_array().ok_or(shape)? {
-            let nums: Vec<usize> = o.get("pins").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_u64).map(|n| n as usize).collect()).unwrap_or_default();
-            if nums.is_empty() || nums.iter().any(|n| !(1..=pins).contains(n)) {
-                return Err(format!("{shape}; each `pins` holds lead numbers from 1 to {pins}"));
-            }
-            let dim = |k: &str, rest: Dim| match o.get(k).filter(|v| !v.is_null()) {
-                None => Ok(rest),
-                Some(v) => Dims::parse(v).filter(|x| x.min >= 0.0).ok_or_else(|| format!("`lead_overrides` `{k}` must be mm as [min, max] or a number; got {v}")),
-            };
-            let l = land(dim("lead_len", lead)?, dim("lead_w", lead_w)?)?;
-            for n in nums {
-                if differ.insert(n, l).is_some() {
-                    return Err(format!("lead {n} is in more than one `lead_overrides` group"));
-                }
-            }
-        }
+    let overrides = d.given.get("lead_overrides").filter(|v| !v.is_null());
+    let differ = match overrides {
+        Some(v) => mixed::lead_overrides(v, pins, if dual { pins / 2 } else { pins / 4 }, pitch, x, (lead, lead_w), &land)?,
+        None => Default::default(),
+    };
+    if let Some(v) = overrides {
         d.note("lead_overrides", v.clone());
-    }
-    // A wider lead beside ordinary ones is trimmed to keep the least copper gap, as
-    // `fit_width` trims every lead to the pitch.
-    let side = if dual { pins / 2 } else { pins / 4 };
-    let same_side = |a: usize, b: usize| (a - 1) / side == (b - 1) / side;
-    // Two wide leads side by side each keep to the pitch.
-    let given_widths = differ.clone();
-    for (n, l) in differ.iter_mut() {
-        for m in [n.saturating_sub(1), n + 1] {
-            if (1..=pins).contains(&m) && same_side(*n, m) {
-                let room = if given_widths.contains_key(&m) { pitch - PAD_GAP } else { 2.0 * (pitch - PAD_GAP) - x };
-                // A trimmed width rounds down, so the 0.01 mm grid never eats into the gap.
-                l.2 = if l.2 > room { (room * 100.0 + 1e-9).floor() / 100.0 } else { round(l.2) };
-            }
-        }
     }
     let pad = |n: usize| differ.get(&n).copied().unwrap_or((c, len, x));
     let mut it = Items::default();
