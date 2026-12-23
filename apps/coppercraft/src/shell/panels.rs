@@ -22,7 +22,7 @@ pub(super) use schprops::justify_pick;
 mod stack;
 mod stack_draw;
 mod partedit;
-pub(super) use partedit::{PART_DOC, PeTool};
+pub(super) use partedit::{PART_DOC, PeTool, footprint_source};
 mod project;
 mod project_libs;
 mod supplier;
