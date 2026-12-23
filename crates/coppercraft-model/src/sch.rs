@@ -666,18 +666,33 @@ pub enum PartType {
     Standard,
     Mechanical,
     Graphical,
+    /// A net tie that is also a line in the BOM (Altium: Net Tie (in BOM)).
+    NetTieInBom,
     NetTie,
     StandardNoBom,
     Jumper,
 }
 
 impl PartType {
-    pub const ALL: [PartType; 6] = [PartType::Standard, PartType::Mechanical, PartType::Graphical, PartType::NetTie, PartType::StandardNoBom, PartType::Jumper];
+    pub const ALL: [PartType; 7] = [PartType::Standard, PartType::Mechanical, PartType::Graphical, PartType::NetTieInBom, PartType::NetTie, PartType::StandardNoBom, PartType::Jumper];
 
     /// Is a part of this type listed in the BOM? Altium leaves out Graphical, Net Tie and
-    /// Standard (No BOM) parts.
+    /// Standard (No BOM) parts, and lists Mechanical ones (a heatsink is bought, though it has
+    /// no pads).
     pub fn in_bom(self) -> bool {
         !matches!(self, PartType::Graphical | PartType::NetTie | PartType::StandardNoBom)
+    }
+
+    /// Does the part join the nets on its pads on purpose? The board check then lets the copper
+    /// inside its footprint touch across those nets.
+    pub fn is_net_tie(self) -> bool {
+        matches!(self, PartType::NetTie | PartType::NetTieInBom)
+    }
+
+    /// The type whose name is `text`, as the Properties panel spells it (case and spacing free).
+    pub fn named(text: &str) -> Option<PartType> {
+        let plain = |t: &str| t.chars().filter(char::is_ascii_alphanumeric).collect::<String>().to_ascii_lowercase();
+        PartType::ALL.into_iter().find(|t| plain(t.label()) == plain(text))
     }
 
     pub fn label(self) -> &'static str {
@@ -685,6 +700,7 @@ impl PartType {
             PartType::Standard => "Standard",
             PartType::Mechanical => "Mechanical",
             PartType::Graphical => "Graphical",
+            PartType::NetTieInBom => "Net Tie (in BOM)",
             PartType::NetTie => "Net Tie",
             PartType::StandardNoBom => "Standard (No BOM)",
             PartType::Jumper => "Jumper",

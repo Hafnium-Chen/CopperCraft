@@ -229,3 +229,26 @@ fn a_via_without_a_pad_on_a_layer_is_only_its_barrel_there() {
     // 0.05 mm from the barrel.
     assert_eq!(run_at(0.3, true), vec![Kind::Clearance]);
 }
+
+/// A two-pad part whose pads are on nets A and B and joined by copper of the footprint.
+fn tie_part(kind: Option<&str>) -> Board {
+    let mut b = board();
+    let bridge = track(3, n(0), (0.0, 0.0), (2.0, 0.0), 0.3);
+    let footprint = pcb::Footprint { items: vec![pad(1, "1", n(0), (0.0, 0.0)), pad(2, "2", n(1), (2.0, 0.0)), bridge], ..Default::default() };
+    let params = kind.map(|k| coppercraft_model::Param { name: pcb::COMPONENT_KIND.into(), value: k.into() }).into_iter().collect();
+    b.components = vec![Component { id: Id(10), origin: None, designator: "NT1".into(), placement: Default::default(), footprint, params, unique_id: String::new(), locked: false, part: String::new() }].into_iter().map(Into::into).collect();
+    b
+}
+
+#[test]
+fn copper_inside_a_net_tie_may_join_its_nets() {
+    assert!(kinds(&run(&tie_part(None))).contains(&Kind::Short), "an ordinary part shorting its pads is a short");
+    for kind in ["Net Tie", "Net Tie (in BOM)"] {
+        let v = run(&tie_part(Some(kind)));
+        assert!(!kinds(&v).contains(&Kind::Short) && !kinds(&v).contains(&Kind::Clearance), "{kind}: {v:?}");
+    }
+    // Copper outside the net tie still may not touch it.
+    let mut b = tie_part(Some("Net Tie"));
+    b.items = vec![track(20, n(1), (0.0, -1.0), (0.0, 1.0), 0.2)].into_iter().map(Into::into).collect();
+    assert!(kinds(&run(&b)).contains(&Kind::Short));
+}

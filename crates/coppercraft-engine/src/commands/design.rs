@@ -312,7 +312,23 @@ pub(super) fn follow_params(sheet: &[Param], board: &mut Vec<Param>) -> usize {
     changed
 }
 
-cmd!(PCB_UPDATE, "pcb.update_from_schematic", "Update PCB Document", "Bring the board in line with the schematic: give parts replaced with sch.component.replace their new footprint where they stand (`swapped_footprints`), add missing footprints (packed in rows to the right of the board, one block per sheet), remove ones no longer in the schematic, and set every pad's net. When all of a net's pads go to one other net (a renamed net), its tracks, vias and pours go too (`copper_moved`), and so do the board's own net classes, differential pairs and InNet rule scopes that name it (`constraints_renamed`); what it cannot place, when pads split between nets or join a net in use, is named in `warnings`, and so are classes, pairs and rules that miss another net after a rename: the old name when other parts are on it, or a new channel's, and so are placed parts whose footprint is not the schematic's, and symbol pins with no pad of the same number on the board, which stay unconnected. A sheet that several sheet symbols open, or a `Repeat(Name, First, Last)` symbol repeats, gives one set of parts for each use, called R1.1, R1.2 and so on; `renamed` lists parts that changed name when a sheet symbol was added or removed (they keep their place). Parts with no footprint (symbol-only) are not added and are listed in `no_footprint`, and `no_footprint_fix` says how to choose one; one that is on the board already is kept, with a warning.", edits: true,
+/// Give a footprint its schematic part's Type (Net Tie, Jumper, ...), kept as the `ComponentKind`
+/// parameter and dropped for a Standard part; returns 1 when it changed. The board check reads it
+/// to let the copper inside a net tie join its nets.
+fn follow_kind(kind: sch::PartType, board: &mut Vec<Param>) -> usize {
+    let name = coppercraft_model::pcb::COMPONENT_KIND;
+    let want = (kind != sch::PartType::Standard).then(|| kind.label());
+    if coppercraft_model::param(board, name) == want {
+        return 0;
+    }
+    board.retain(|p| !p.name.eq_ignore_ascii_case(name));
+    if let Some(v) = want {
+        board.push(Param { name: name.into(), value: v.into() });
+    }
+    1
+}
+
+cmd!(PCB_UPDATE, "pcb.update_from_schematic", "Update PCB Document", "Bring the board in line with the schematic: give parts replaced with sch.component.replace their new footprint where they stand (`swapped_footprints`), add missing footprints (packed in rows to the right of the board, one block per sheet), remove ones no longer in the schematic, and set every pad's net. When all of a net's pads go to one other net (a renamed net), its tracks, vias and pours go too (`copper_moved`), and so do the board's own net classes, differential pairs and InNet rule scopes that name it (`constraints_renamed`); what it cannot place, when pads split between nets or join a net in use, is named in `warnings`, and so are classes, pairs and rules that miss another net after a rename: the old name when other parts are on it, or a new channel's, and so are placed parts whose footprint is not the schematic's, and symbol pins with no pad of the same number on the board, which stay unconnected. A sheet that several sheet symbols open, or a `Repeat(Name, First, Last)` symbol repeats, gives one set of parts for each use, called R1.1, R1.2 and so on; `renamed` lists parts that changed name when a sheet symbol was added or removed (they keep their place). Parts with no footprint (symbol-only) are not added and are listed in `no_footprint`, and `no_footprint_fix` says how to choose one; one that is on the board already is kept, with a warning. A part whose Type is not Standard gives its footprint a `ComponentKind` parameter (Net Tie, Jumper, ...); pcb.drc lets the copper inside a Net Tie footprint join the nets on its pads.", edits: true,
     example: json!({"board": 0}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -441,7 +457,7 @@ cmd!(PCB_UPDATE, "pcb.update_from_schematic", "Update PCB Document", "Bring the 
         let mut params_changed = 0;
         for comp in &mut b.components {
             let Some(w) = wanted.iter().find(|w| w.designator == comp.designator) else { continue };
-            params_changed += follow_params(&w.params, &mut comp.params);
+            params_changed += follow_params(&w.params, &mut comp.params) + follow_kind(w.attrs.kind, &mut comp.params);
         }
         // What only the board says about ordering and fitting is kept (an imported board may have
         // its own), but the BOM uses it, so say so: it may be left from a part since replaced.
@@ -803,6 +819,23 @@ mod tests {
         let net = |n: &str| super::board_pad(b, &format!("J1.{n}")).unwrap().2;
         assert!(net("A4B9").is_some());
         assert_eq!(net("A4B9"), net("B4A9"));
+    }
+
+    #[test]
+    fn update_pcb_carries_a_net_tie_to_the_board() {
+        let mut s = crate::session();
+        s.run("sch.sheet.add", serde_json::json!({"name": "S"})).unwrap();
+        let id = s.run("sch.place.part", serde_json::json!({"sheet": 0, "part": "RES-0603", "at": ["1000mil", "1000mil"], "designator": "NT1"})).unwrap()["id"].clone();
+        s.run("pcb.board.add", serde_json::json!({"name": "B"})).unwrap();
+        s.run("pcb.outline.rect", serde_json::json!({"a": [0, 0], "b": ["50mm", "50mm"]})).unwrap();
+        let tie = |s: &Session| s.project.boards[0].components[0].is_net_tie();
+        for (kind, want) in [("Net Tie", true), ("Net Tie (in BOM)", true), ("Jumper", false), ("Standard", false)] {
+            s.run("sch.set_property", serde_json::json!({"sheet": 0, "id": id, "name": "type", "value": kind})).unwrap();
+            s.run("pcb.update_from_schematic", serde_json::json!({})).unwrap();
+            assert_eq!(tie(&s), want, "{kind}");
+            let stored = coppercraft_model::param(&s.project.boards[0].components[0].params, pcb::COMPONENT_KIND);
+            assert_eq!(stored, (kind != "Standard").then_some(kind));
+        }
     }
 
     #[test]

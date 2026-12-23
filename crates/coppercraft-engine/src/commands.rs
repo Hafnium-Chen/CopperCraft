@@ -478,11 +478,13 @@ fn ninety() -> f64 {
     90.0
 }
 
-cmd!(EDIT_ROTATE, "edit.rotate", "Rotate", "Rotate `items` (or the selection) counter-clockwise about `about`, or each about itself.", edits: true,
+cmd!(EDIT_ROTATE, "edit.rotate", "Rotate", "Rotate `items` (or the selection) counter-clockwise about `about`, or each about itself. A locked schematic part refuses to turn (untick Locked in its Properties first).", edits: true,
     example: json!({"angle": 90}),
     run: |s, v| {
         let a: RotateArgs = params("edit.rotate", v)?;
-        for sel in targets(s, a.t)? {
+        let items = targets(s, a.t)?;
+        drag::refuse_locked(s, &items)?;
+        for sel in items {
             let c = a.about.map(P::pt).unwrap_or_else(|| anchor(s, sel).unwrap_or_default());
             let ang = a.angle;
             transform(s, sel, &|p| (p - c).rotated(ang) + c, ang)?;

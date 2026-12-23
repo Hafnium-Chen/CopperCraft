@@ -196,7 +196,7 @@ mod tests {
 
     #[test]
     fn a_locked_designator_survives_reannotating() {
-        let mut session = coppercraft_engine::Session::default();
+        let mut session = coppercraft_engine::session();
         session.run("sch.sheet.add", json!({"name": "A"})).unwrap();
         let id = session.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["1000mil", "1000mil"], "designator": "R7"})).unwrap()["id"].as_u64().unwrap();
         session.run("sch.set_param", lock_designator(0, id, true)).unwrap();

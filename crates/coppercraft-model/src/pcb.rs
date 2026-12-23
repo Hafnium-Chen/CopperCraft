@@ -527,9 +527,18 @@ pub struct Component {
     pub part: String,
 }
 
+/// The board-part parameter that holds its schematic part's Type when it is not Standard
+/// (`Net Tie`, `Jumper`, ...). Update PCB writes it.
+pub const COMPONENT_KIND: &str = "ComponentKind";
+
 impl Component {
     pub fn bottom(&self) -> bool {
         self.placement.mirror
+    }
+
+    /// A net tie joins the nets on its pads on purpose, so copper inside it may touch across them.
+    pub fn is_net_tie(&self) -> bool {
+        crate::param(&self.params, COMPONENT_KIND).and_then(crate::sch::PartType::named).is_some_and(crate::sch::PartType::is_net_tie)
     }
 }
 

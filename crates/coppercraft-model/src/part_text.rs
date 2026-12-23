@@ -30,6 +30,9 @@ pub struct PartText {
     pub size: i64,
     #[serde(default, skip_serializing_if = "TextFont::is_default")]
     pub font: TextFont,
+    /// The text keeps its place: it cannot be moved or turned by hand, and tidying leaves it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub locked: bool,
 }
 
 fn is_zero(a: &f64) -> bool {

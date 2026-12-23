@@ -584,6 +584,12 @@ cmd!(SCH_SET_PROPERTY, "sch.set_property", "Set Property", "Change one property 
                 let item = sheet_mut(s, sheet)?.items.iter_mut().find(|i| i.id == Id(id)).ok_or_else(|| Error::Refused(format!("no item {id} on sheet {sheet}")))?;
                 // `x` and `y` move any item so its Location (the point it turns about) lands there.
                 let axis = name.to_ascii_lowercase();
+                if let sch::Kind::Component(c) = &item.kind
+                    && c.attrs.locked
+                    && matches!(axis.as_str(), "x" | "y" | "at" | "angle" | "rotation" | "mirror" | "mirrored")
+                {
+                    return Err(super::drag::locked_error(&c.designator));
+                }
                 if axis == "x" || axis == "y" {
                     let to = val::<Len>(&axis, value)?.0;
                     let now = super::sch_anchor(item);
@@ -690,8 +696,7 @@ fn set_one(item: &mut sch::Item, name: &str, val_: &Value) -> Result<()> {
                     "mirror" | "mirrored" => c.placement.mirror = val("mirror", val_)?,
                     "description" => c.description = text,
                     "type" | "part_type" => {
-                        c.attrs.kind = coppercraft_model::sch::PartType::ALL.into_iter().find(|t| t.label().eq_ignore_ascii_case(&text) || format!("{t:?}").eq_ignore_ascii_case(&text.replace([' ', '(', ')'], "")))
-                            .ok_or_else(|| Error::Refused(format!("unknown part type '{text}'; use Standard, Mechanical, Graphical, Net Tie, Standard (No BOM) or Jumper")))?
+                        c.attrs.kind = sch::PartType::named(&text).ok_or_else(|| Error::Refused(format!("unknown part type '{text}'; use Standard, Mechanical, Graphical, Net Tie (in BOM), Net Tie, Standard (No BOM) or Jumper")))?;
                     }
                     "locked" | "lock" => c.attrs.locked = val("locked", val_)?,
                     "design_item_id" => c.attrs.design_item_id = text,
@@ -839,11 +844,11 @@ mod tests {
 
     #[test]
     fn a_port_without_a_width_fits_its_name_and_takes_colours() {
-        let mut s = Session::default();
+        let mut s = crate::session();
         s.run("sch.sheet.add", json!({"name": "A"})).unwrap();
         let id = s.run("sch.place.port", json!({"sheet": 0, "at": ["1000mil", "1000mil"], "name": "SPI_CLOCK_OUT"})).unwrap()["id"].clone();
-        s.run("sch.set_property", json!({"items": [{"sheet": 0, "id": id}], "name": "fill_color", "value": "#00FF00"})).unwrap();
-        s.run("sch.set_property", json!({"items": [{"sheet": 0, "id": id}], "name": "border_color", "value": "#0000FF"})).unwrap();
+        s.run("sch.set_property", json!({"sheet": 0, "id": id, "name": "fill_color", "value": "#00FF00"})).unwrap();
+        s.run("sch.set_property", json!({"sheet": 0, "id": id, "name": "border_color", "value": "#0000FF"})).unwrap();
         let item = s.project.sheets[0].items.iter().find(|i| Some(i.id.0) == id.as_u64()).unwrap();
         let coppercraft_model::sch::Kind::Port(p) = &item.kind else { panic!("expected the port") };
         assert_eq!(p.width, 1200 * 25_400);

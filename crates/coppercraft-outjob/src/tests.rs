@@ -259,7 +259,7 @@ fn a_no_bom_part_is_left_out_of_the_bom_and_stays_in_pick_and_place() {
     let settings = BomSettings { format: BomFormat::Csv, columns: vec!["Designator".into(), "Quantity".into()], include_not_fitted: true, ..Default::default() };
     for kind in PartType::ALL {
         s.run("sch.set_property", json!({"sheet": 0, "id": id, "name": "type", "value": kind.label()})).unwrap();
-        let listed = matches!(kind, PartType::Standard | PartType::Mechanical | PartType::Jumper);
+        let listed = matches!(kind, PartType::Standard | PartType::Mechanical | PartType::NetTieInBom | PartType::Jumper);
         let board = &*s.project.boards[0];
         for from in [None, Some(board)] {
             let csv = String::from_utf8(crate::outputs::bom(&s.project, from, None, &settings, &mut vec![]).unwrap()).unwrap();

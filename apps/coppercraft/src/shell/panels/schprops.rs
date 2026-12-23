@@ -55,6 +55,7 @@ const PART_TYPES: &[(&str, &str)] = &[
     ("Standard", "\"Standard\""),
     ("Mechanical", "\"Mechanical\""),
     ("Graphical", "\"Graphical\""),
+    ("Net Tie (in BOM)", "\"Net Tie (in BOM)\""),
     ("Net Tie", "\"Net Tie\""),
     ("Standard (No BOM)", "\"Standard (No BOM)\""),
     ("Jumper", "\"Jumper\""),
