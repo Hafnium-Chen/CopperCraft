@@ -12,6 +12,7 @@ use i_overlay::core::overlay_rule::OverlayRule;
 use i_overlay::i_float::int::point::IntPoint;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
+use std::rc::Rc;
 
 /// The bundled families, in the order the font picker lists them. An unknown family draws in
 /// the first. Liberation Sans and Liberation Serif have Arial's and Times New Roman's metrics, so
@@ -268,7 +269,6 @@ pub fn font_file(family: &str, bold: bool) -> &'static [u8] {
 }
 
 /// One glyph in font units: closed contours, and the advance to the next glyph.
-#[derive(Clone)]
 struct Glyph {
     contours: Vec<Vec<(f64, f64)>>,
     advance: f64,
@@ -326,15 +326,20 @@ impl ttf_parser::OutlineBuilder for Flatten {
 }
 
 thread_local! {
-    static GLYPHS: RefCell<HashMap<(&'static str, char), Glyph>> = RefCell::new(HashMap::new());
+    static GLYPHS: RefCell<HashMap<(&'static str, char), Rc<Glyph>>> = RefCell::new(HashMap::new());
+    static METRICS: RefCell<HashMap<&'static str, Metrics>> = RefCell::new(HashMap::new());
 }
 
 /// The one reading of a face's vertical metrics (hhea ascender and descender, OS/2 capital
-/// height), in font units. The canvas ([`placed`]) and the PDF writer both place text from it.
+/// height), in font units, kept per face. The canvas ([`placed`]) and the PDF writer both place
+/// text from it.
 fn metrics(f: &Face) -> Metrics {
-    let face = ttf_parser::Face::parse(f.data, 0).expect("bundled font parses");
-    let ascender = face.ascender() as f64;
-    Metrics { ascender, descender: face.descender() as f64, cap: face.capital_height().map_or(ascender * 0.7, f64::from) }
+    let read = || {
+        let face = ttf_parser::Face::parse(f.data, 0).expect("bundled font parses");
+        let ascender = face.ascender() as f64;
+        Metrics { ascender, descender: face.descender() as f64, cap: face.capital_height().map_or(ascender * 0.7, f64::from) }
+    };
+    METRICS.with(|m| *m.borrow_mut().entry(f.ps_name).or_insert_with(read))
 }
 
 /// A face's ascender, descender (negative) and capital height as fractions of its em, for
@@ -352,7 +357,7 @@ pub fn em_metrics(f: &Face) -> EmMetrics {
     EmMetrics { ascender: m.ascender / upm, descender: m.descender / upm, cap: m.cap / upm }
 }
 
-fn glyph(f: &Face, c: char) -> Glyph {
+fn glyph(f: &Face, c: char) -> Rc<Glyph> {
     let key = (f.ps_name, c);
     GLYPHS.with(|g| {
         g.borrow_mut()
@@ -363,7 +368,7 @@ fn glyph(f: &Face, c: char) -> Glyph {
                 let mut f = Flatten { contours: Vec::new(), at: (0.0, 0.0) };
                 face.outline_glyph(id, &mut f);
                 f.contours.retain(|c| c.len() >= 3);
-                Glyph { contours: f.contours, advance: face.glyph_hor_advance(id).unwrap_or(0) as f64 }
+                Rc::new(Glyph { contours: f.contours, advance: face.glyph_hor_advance(id).unwrap_or(0) as f64 })
             })
             .clone()
     })

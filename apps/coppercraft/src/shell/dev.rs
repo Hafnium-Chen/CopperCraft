@@ -19,7 +19,8 @@
 //! button in a dialog) with real pointer events, `dbl:x,y` double-clicks there, `rui:x,y` right-clicks
 //! there (a context menu), `type:text` types into the focused field and
 //! `press:Enter` presses a key the same way; the steps after one wait until it has landed.
-//! `open:<path>` opens a project as Home's Recent list does. A project or board that opens in the
+//! `open:<path>` opens a project as Home's Recent list does, and `edit:<part>` a library part as
+//! the Projects panel does. A project or board that opens in the
 //! background is waited for; `COPPERCRAFT_SHOT_OPENING=1` pictures its "Opening" notice instead.
 //! `COPPERCRAFT_SLOW_FRAME_MS=50` makes a shot run name each step with its frame and every frame
 //! that took longer than that, which is how to find what a click costs.
@@ -307,6 +308,8 @@ impl Shell {
             self.engine("project.save", serde_json::json!({"path": path.trim()}));
         } else if let Some(path) = c.strip_prefix("open:") {
             self.open_or_ask(path.trim().into());
+        } else if let Some(id) = c.strip_prefix("edit:") {
+            self.lib_open_part(id.trim(), super::DocKind::Schematic);
         } else if let Some(id) = c.strip_prefix("part:") {
             self.pn_place(id.trim().to_string());
         } else if let Some(n) = c.strip_prefix("doc:") {
