@@ -26,6 +26,8 @@ as the open project, then `project.save`. From a shell: `coppercraft-cli convert
 parameters from the schematic part with the same designator (a PcbDoc holds only the comment and description). The import fills no library: its
 `warnings` names the parts missing, and after `project.save`, `library.import.altium {"files": "design.PrjPcb"}` adds them (in the app: File > Import > Altium Library...).
 It also names parts with a special Altium type (such as No BOM), which come in as Standard: set each one with `sch.set_property` (`type`).
+Polygon pours keep Altium's stored fill. Internal planes have none, so they are filled from the plane rules, keeping
+every copper neck as Altium does (also on repour). `info` in the result lists notes that need no action, such as how many planes were filled.
 
 ## Steps
 
@@ -375,6 +377,10 @@ It also names parts with a special Altium type (such as No BOM), which come in a
     `export.gerbers`, `export.ipc2581`, `export.kicad` and an output job's Gerber or IPC-2581 outputs are refused, writing nothing, while a
     polygon pour is out of date (something moved or was added near it since it was poured): the error names the pours, and
     `pcb.pour.repour {"board": 0}` (Tools > Polygon Pours > Repour All) fixes it.
+    Coordinates are relative to the board's user origin (Edit > Origin > Set, imported from Altium), as Altium writes
+    them, so they line up with Altium's own Gerbers; `{"absolute": true}` (or `absolute` in an outjob) writes them from absolute zero.
+    Pick and place files are measured from the same user origin, so they match the Gerbers. IPC-2581 keeps absolute
+    coordinates: it is one self-contained file with its own outline, not a set that has to line up.
     Say what the fab builds first: `pcb.stackup {"board": 0, "thickness": "1.6mm", "copper": "1oz", "finish": "ENIG", "mask": "green", "silk": "white"}`
     (`pcb.stackup {"board": 0}` alone shows it; the default is 1.6 mm, 1 oz, lead-free HASL, green, white).
     More copper layers: `pcb.stackup {"board": 0, "layers": ["Top Layer", {"name": "GND", "kind": "plane"}, {"name": "PWR", "kind": "plane"}, "Bottom Layer"]}`
