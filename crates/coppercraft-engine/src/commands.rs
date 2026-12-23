@@ -83,7 +83,7 @@ mod channels;
 mod check;
 pub use check::NO_ERC_RULES;
 pub use netparams::{NetInfo, NetValue, net_info};
-mod classes;
+pub(crate) mod classes;
 mod editmenu;
 mod sheetfiles;
 mod comp_params;
