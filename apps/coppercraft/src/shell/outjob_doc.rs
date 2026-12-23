@@ -70,6 +70,8 @@ struct Config {
 /// The open Output Job tabs, by file, and what the last run wrote.
 struct State {
     open: Vec<PathBuf>,
+    /// The name being typed for a new Custom output job.
+    naming: Option<String>,
     board: usize,
     log: Vec<String>,
     done: Option<Done>,
@@ -91,7 +93,7 @@ struct State {
     layers: Option<((u64, usize), Vec<String>)>,
 }
 
-static STATE: Mutex<State> = Mutex::new(State { open: vec![], board: 0, log: vec![], done: None, ready: None, config: None, selected: None, rename: None, layers: None, focus: None, hot: None, runs: vec![] });
+static STATE: Mutex<State> = Mutex::new(State { open: vec![], board: 0, log: vec![], done: None, ready: None, config: None, naming: None, selected: None, rename: None, layers: None, focus: None, hot: None, runs: vec![] });
 
 fn state<R>(f: impl FnOnce(&mut State) -> R) -> R {
     f(&mut STATE.lock().unwrap_or_else(|e| e.into_inner()))
@@ -682,6 +684,48 @@ impl Shell {
                 self.messages.push(format!("  {name} added to the project: press Generate All to write the files to Project Outputs"));
             }
             Err(e) => self.messages.push(format!("could not write the Output Job in {}: {e}", dir.display())),
+        }
+    }
+
+    /// Output Job from Template > Custom: ask what to call it.
+    pub(super) fn oj_ask_name(&mut self) {
+        if project_dir(self.session.path.as_deref()).is_none() {
+            self.messages.push("Save the project first: an Output Job is a file in the project folder".into());
+            return;
+        }
+        state(|s| s.naming = Some("Custom".into()));
+    }
+
+    pub(super) fn oj_name_window(&mut self, ctx: &egui::Context) {
+        let Some(mut name) = state(|s| s.naming.clone()) else { return };
+        let t = solidcraft_theme::Tokens::get();
+        let (mut ok, mut cancel) = (false, false);
+        let mut open = true;
+        super::dialog::window(ctx, "Custom Output Job", super::dialog::Size::Small).open(&mut open).show(ctx, |ui| {
+            ui.label("Name");
+            let mut field = egui::TextEdit::singleline(&mut name).desired_width(f32::INFINITY).show(ui);
+            if field.response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                ok = true;
+            } else if !field.response.has_focus() && !field.response.lost_focus() {
+                field.response.request_focus();
+            }
+            // The offered name is selected, so typing replaces it.
+            if field.response.gained_focus() {
+                let all = egui::text::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(name.chars().count()));
+                field.state.cursor.set_char_range(Some(all));
+                field.state.store(ui.ctx(), field.response.id);
+            }
+            ui.label(RichText::new("A job for any fab: Gerbers, drill, BOM, pick and place and drawings. Change its outputs afterwards.").color(t.text_dim).size(t.font_small));
+            ui.add_space(t.space_8);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ok |= primary(ui, "Create", vec2(80.0, 0.0)).clicked();
+                cancel = ui.button("Cancel").clicked();
+            });
+        });
+        cancel |= ctx.input(|i| i.key_pressed(egui::Key::Escape));
+        state(|s| s.naming = (!ok && !cancel && open).then(|| name.clone()));
+        if ok && let Some(v) = self.engine("template.outjob.custom", json!({"name": name})) {
+            self.opened_template(&v);
         }
     }
 
