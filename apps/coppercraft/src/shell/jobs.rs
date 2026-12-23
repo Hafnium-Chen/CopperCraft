@@ -368,7 +368,9 @@ mod tests {
 
     fn frame(ctx: &egui::Context, events: Vec<egui::Event>, mut draw: impl FnMut(&egui::Context)) -> Vec<String> {
         let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 800.0))), events, ..Default::default() };
-        texts(&ctx.run_ui(input, |ui| draw(ui.ctx())).shapes)
+        let mut out = ctx.run_ui(input, |ui| draw(ui.ctx()));
+        out.textures_delta.clear();
+        texts(&out.shapes)
     }
 
     #[test]
@@ -440,6 +442,8 @@ mod tests {
         let quick = old_view(&worker, &job, Duration::ZERO);
         assert_eq!(frame(&ctx, vec![], |ctx| _ = quick.popup(ctx, true)), Vec::<String>::new(), "quick work must not flash a popup");
         let slow = old_view(&worker, &job, Duration::from_secs(8));
+        // egui only measures a new popup in its first frame.
+        frame(&ctx, vec![], |ctx| _ = slow.popup(ctx, true));
         let seen = frame(&ctx, vec![], |ctx| _ = slow.popup(ctx, true));
         for text in ["Checking Design Rules", "Clearance, Top Layer", "75%", "8 seconds", "Cancel"] {
             assert!(seen.iter().any(|s| s == text), "{text} is missing from {seen:?}");
