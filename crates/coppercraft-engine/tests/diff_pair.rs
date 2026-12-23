@@ -366,3 +366,44 @@ fn diff_pairs_all_routes_each_pair_and_names_the_one_that_cannot_fit() {
     let e = s.run("pcb.route.diff_pairs_all", json!({"routes": []})).unwrap_err().to_string();
     assert!(e.contains("routes"), "{e}");
 }
+
+/// Every part turned over with its SMD pads on its own bottom copper, and no silk: the pads stay where they
+/// were, on top of the board.
+fn turn_over(s: &mut Session) {
+    for k in 0..s.project.boards[0].components.len() {
+        let mut c = (*s.project.boards[0].components[k]).clone();
+        c.placement.mirror = true;
+        c.footprint.items.retain(|i| matches!(i.kind, Kind::Pad(_)));
+        for i in &mut c.footprint.items {
+            if let Kind::Pad(p) = &mut i.kind {
+                p.at.y = -p.at.y;
+                if p.layer == Layer::Copper(0) { p.layer = Layer::Copper(1) }
+            }
+        }
+        s.project.boards[0].components[k] = c.into();
+    }
+}
+
+#[test]
+fn a_bottom_parts_own_bottom_pads_are_routed_on_top() {
+    let on_top = |s: &Session| s.project.boards[0].items.iter().all(|i| !matches!(&i.kind, Kind::Track { layer, .. } if *layer != Layer::Copper(0)));
+    let mut s = session();
+    turn_over(&mut s);
+    let r = s.run("pcb.route", json!({"from": "J1.4", "to": "U1.4"})).unwrap();
+    assert!(on_top(&s) && !track_widths(&s).is_empty(), "{r}");
+    assert_clean(&s);
+
+    let mut s = session();
+    turn_over(&mut s);
+    let r = s.run("pcb.route.diff_pair", json!({"from": "J1", "to": "U1"})).unwrap();
+    assert!(on_top(&s) && routed(&s, "D+") && routed(&s, "D-"), "{r}");
+    assert_clean(&s);
+
+    // The connector's second D+ and D- pads are found on that side too.
+    let mut s = usb_c_session();
+    turn_over(&mut s);
+    let r = s.run("pcb.route.diff_pair", json!({"from": "J1", "to": "U2"})).unwrap();
+    assert_eq!(r["ties"].as_array().map(Vec::len), Some(2), "{r}");
+    assert!(routed(&s, "D+") && routed(&s, "D-"), "{r}");
+    assert_clean(&s);
+}

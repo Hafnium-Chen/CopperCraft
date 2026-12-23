@@ -1246,7 +1246,7 @@ fn primitives(b: &pcb::Board, special: bool) -> Vec<(pcb::Layer, pcb::Kind, Opti
 fn placed_kind(c: &pcb::Component, k: &pcb::Kind, copper: usize, special: bool) -> pcb::Kind {
     let pl = c.placement.xf();
     let mut k = k.clone();
-    let side = |l: pcb::Layer| if pl.mirror { coppercraft_render::swap_side(l, copper) } else { l };
+    let side = |l: pcb::Layer| if pl.mirror { l.other_side(copper) } else { l };
     match &mut k {
         pcb::Kind::Track { layer, a, b, .. } => (*layer, *a, *b) = (side(*layer), pl.apply(*a), pl.apply(*b)),
         pcb::Kind::Arc { layer, arc, .. } => {
@@ -1693,7 +1693,7 @@ pub fn board_cached(p: &egui::Painter, xf: &Xf, cache: &mut BoardCache, b: &pcb:
         for c in &b.components {
             let pl = c.placement.xf();
             for body in c.footprint.bodies.iter().filter(|x| x.outline.len() > 2) {
-                let l = if pl.mirror { coppercraft_render::swap_side(body.layer, copper) } else { body.layer };
+                let l = if pl.mirror { body.layer.other_side(copper) } else { body.layer };
                 if visible(l) {
                     p.add(Shape::closed_line(body.outline.iter().map(|q| xf.p(pl.apply(*q))).collect(), Stroke::new(1.0, color(l))));
                 }
