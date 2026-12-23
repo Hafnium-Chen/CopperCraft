@@ -412,3 +412,15 @@ fn a_footprint_cutout_is_cut_from_the_3d_board() {
     let lost = top_area(&build(&plain, &NoModels), core) - top_area(&build(&cut, &NoModels), core);
     assert!((lost - 0.16).abs() < 1e-6, "full view: {lost} mm2 cut, 0.16 expected");
 }
+
+/// Copper drawn on every layer (a through-hole pad's added shape) shows on both faces.
+#[test]
+fn multi_layer_copper_is_on_both_faces() {
+    use coppercraft_model::geom::{Polygon, mm, pt};
+    let c = [pt(0, 0), pt(mm(6.0), 0), pt(mm(6.0), mm(6.0)), pt(0, mm(6.0))];
+    let mut b = pcb::Board { outline: (0..4).map(|i| pcb::Edge::Line { a: c[i], b: c[(i + 1) % 4] }).collect(), ..Default::default() };
+    let ring = vec![pt(mm(2.0), mm(2.0)), pt(mm(4.0), mm(2.0)), pt(mm(4.0), mm(4.0)), pt(mm(2.0), mm(4.0))];
+    b.items.push(pcb::Item { id: coppercraft_model::Id(1), origin: None, net: None, kind: pcb::Kind::Region { layer: pcb::Layer::MultiLayer, polygon: Polygon::new(ring), kind: pcb::RegionKind::Copper } }.into());
+    let flat = board::Flat::of(&b);
+    assert!(flat.copper.iter().all(|c| !c.is_empty()));
+}

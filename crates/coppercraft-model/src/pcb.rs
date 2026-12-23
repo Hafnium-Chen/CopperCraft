@@ -45,6 +45,22 @@ impl Layer {
     /// the V-score lines and "V-CUT" text JLCPCB asks for there; Mechanical 10.
     pub const OUTLINE_MARKS: Layer = Layer::Mechanical(10);
 
+    /// The same layer seen from the other side of a board with `copper` copper layers. Whatever
+    /// flips with a part goes through this: both outer copper layers swap, and the inner ones.
+    pub fn other_side(self, copper: usize) -> Layer {
+        let last = copper.max(2) as u8 - 1;
+        match self {
+            Layer::Copper(n) => Layer::Copper(last - n.min(last)),
+            Layer::TopOverlay => Layer::BottomOverlay,
+            Layer::BottomOverlay => Layer::TopOverlay,
+            Layer::TopPaste => Layer::BottomPaste,
+            Layer::BottomPaste => Layer::TopPaste,
+            Layer::TopSolder => Layer::BottomSolder,
+            Layer::BottomSolder => Layer::TopSolder,
+            l => l.paired_mechanical(),
+        }
+    }
+
     /// Altium's component layer pairs for mechanical layers: the courtyards. Any other layer is
     /// returned as is. Every place that flips a part to the other side applies this.
     pub fn paired_mechanical(self) -> Layer {
@@ -560,6 +576,12 @@ pub const COMPONENT_KIND: &str = "ComponentKind";
 impl Component {
     pub fn bottom(&self) -> bool {
         self.placement.mirror
+    }
+
+    /// The board layer that `layer` of this part's footprint is on, on a board with `copper` copper
+    /// layers.
+    pub fn board_layer(&self, layer: Layer, copper: usize) -> Layer {
+        if self.bottom() { layer.other_side(copper) } else { layer }
     }
 
     /// A net tie joins the nets on its pads on purpose, so copper inside it may touch across them.

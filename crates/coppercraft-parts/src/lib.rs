@@ -653,6 +653,9 @@ mod tests {
         let lib = Library::default();
         let part = lib.get("USB-C-16P").unwrap();
         assert_eq!(part.mpn, "TYPE-C-31-M-12");
+        // The part says which drawing each number came from, and stays unverified.
+        let note = part.footprint_source.as_ref().unwrap()["note"].as_str().unwrap();
+        assert!(["Recommend P.C.B Layout", "2020.12.08", "5.79", "unverified"].iter().all(|w| note.contains(w)) && !note.contains("KiCad"), "{note}");
         let got = pads("USB-C-16P");
         let contacts: Vec<_> = got.iter().take(12).collect();
         // The Recommend PCB Layout: GND 6.40 and VBUS 4.80 apart, 0.5 mm signal pitch, 1.14 mm long pads.

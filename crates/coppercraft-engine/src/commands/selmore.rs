@@ -125,7 +125,6 @@ fn routing_piece(i: &pcb::Item, board: usize) -> Option<Piece> {
 /// Board routing (tracks, arcs, vias) and every pad, on board and in parts. Pads carry the
 /// designator of their part (empty for free pads).
 pub(super) fn pieces(b: &pcb::Board, board: usize) -> Vec<(Piece, String)> {
-    let last = pcb::Layer::Copper(b.stack.copper_count().max(2).saturating_sub(1) as u8);
     let mut out = vec![];
     for i in &b.items {
         let piece = match &i.kind {
@@ -140,10 +139,7 @@ pub(super) fn pieces(b: &pcb::Board, board: usize) -> Vec<(Piece, String)> {
     for c in &b.components {
         for i in &c.footprint.items {
             if let pcb::Kind::Pad(p) = &i.kind {
-                let layer = match p.layer {
-                    pcb::Layer::Copper(0) if c.bottom() => last,
-                    l => l,
-                };
+                let layer = c.board_layer(p.layer, b.stack.copper_count());
                 out.push((Piece { sel: None, layer: Some(layer), segs: vec![], half: 0, pad: Some(world_rect(&c.placement.xf(), coppercraft_parts::tidy::pad_rect(p))) }, c.designator.clone()));
             }
         }

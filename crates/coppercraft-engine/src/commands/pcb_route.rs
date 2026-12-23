@@ -368,7 +368,7 @@ cmd!(PCB_FANOUT, "pcb.fanout", "Fan Out", "Fan out the SMD pads of one net (for 
                     let along = (o - long).to_radians().cos();
                     out = Some(if along >= 0.0 { long } else { long + 180.0 });
                 }
-                let layer = super::board_edit::side(pad.layer, c.bottom(), copper - 1);
+                let layer = c.board_layer(pad.layer, copper as usize);
                 list.push(FanPad { name, at, layer, out, size: pad.size, angle });
             }
         }

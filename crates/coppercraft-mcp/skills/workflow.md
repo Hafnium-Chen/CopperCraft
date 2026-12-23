@@ -241,9 +241,10 @@ A project imported by an older version keeps the pin's own name: import it again
    top_overlay, top_paste, top_solder, mechanical1..32, keepout, multilayer (and the bottom_ ones).
    Every built-in footprint has a courtyard (pads and body plus 0.25 mm, on Mechanical 15, KiCad's CrtYd; a bottom-side part's shows on Mechanical 16) and silk
    that stays 0.15 mm clear of each pad's mask opening (the starter SilkToSolderMaskClearance) (LEDs keep a cathode bar beside pad 1). Place connectors a cable plugs into (USB, barrel jack, RJ45, card edge) with the
-   front of the body on the outline: the HRO USB-C body front is 3.65 mm from its origin, away from its pads, so a
-   part at y = 3.65 mm, rotation 0 sits flush with a y = 0 edge; design.check warns (`edge_connectors`) when one is
-   more than 1 mm inside.
+   footprint's board edge mark (Mechanical 14) on the outline, or the front of the body when it has no mark. The HRO
+   USB-C mark, from HRO's drawing, is 3.185 mm from the origin, away from the contact pads: at y = 3.185 mm,
+   rotation 0 it is right for a y = 0 edge, and the shell overhangs the edge by 0.49 mm. design.check warns
+   (`edge_connectors`) when a connector is more than 1 mm inside.
 9. **Route.** `pcb.route {"from": "J1.1", "to": "R1.1"}` routes pad to pad on one layer with 45 degree corners,
    going around other copper at the clearance rules, through any `through` points. `width` defaults to the Width
    rule's preferred width (give `"width": "0.4mm"` for power). `"mode": "shove"` pushes other nets' tracks and vias

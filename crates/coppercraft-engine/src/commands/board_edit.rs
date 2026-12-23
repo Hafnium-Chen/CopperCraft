@@ -107,31 +107,19 @@ cmd!(JUMP_COMPONENT, "pcb.jump.component", "Jump to Component", "Find a componen
         Ok(json!({"designator": des, "id": id.0, "at": [at.x, at.y], "rotation": rotation, "bottom": bottom}))
     });
 
-/// A footprint pad's layer once its part is on the bottom side.
-pub(super) fn side(l: pcb::Layer, bottom: bool, last: u8) -> pcb::Layer {
-    match l {
-        pcb::Layer::Copper(n) if bottom => pcb::Layer::Copper(last - n.min(last)),
-        l => l,
-    }
-}
-
 /// Where pads are on the board: (layer, centre, reach) with reach the larger half side.
 fn pad_spots(b: &pcb::Board) -> Vec<(pcb::Layer, Point, i64)> {
     let mut out = vec![];
-    let last = b.stack.copper_count().max(2) as u8 - 1;
-    let mut add = |p: &pcb::Pad, at: Point, mirror: bool| {
-        let l = side(p.layer, mirror, last);
-        out.push((l, at, p.size.x.max(p.size.y) / 2));
-    };
+    let mut add = |p: &pcb::Pad, at: Point, layer: pcb::Layer| out.push((layer, at, p.size.x.max(p.size.y) / 2));
     for i in &b.items {
         if let pcb::Kind::Pad(p) = &i.kind {
-            add(p, p.at, false);
+            add(p, p.at, p.layer);
         }
     }
     for c in &b.components {
         for i in &c.footprint.items {
             if let pcb::Kind::Pad(p) = &i.kind {
-                add(p, c.placement.apply(p.at), c.placement.mirror);
+                add(p, c.placement.apply(p.at), c.board_layer(p.layer, b.stack.copper_count()));
             }
         }
     }
@@ -186,9 +174,8 @@ cmd!(UNROUTE, "pcb.route.unroute", "Unroute", "Remove routing (tracks, arcs and 
             }
         } else if let Some(d) = &a.component {
             let c = b.components.iter().find(|c| c.designator.eq_ignore_ascii_case(d)).ok_or_else(|| Error::Refused(format!("no component {d} on the board")))?;
-            let last = b.stack.copper_count().max(2) as u8 - 1;
             let spots: Vec<(pcb::Layer, Point, i64)> = c.footprint.items.iter().filter_map(|i| match &i.kind {
-                pcb::Kind::Pad(p) => Some((side(p.layer, c.placement.mirror, last), c.placement.apply(p.at), p.size.x.max(p.size.y) / 2)),
+                pcb::Kind::Pad(p) => Some((c.board_layer(p.layer, b.stack.copper_count()), c.placement.apply(p.at), p.size.x.max(p.size.y) / 2)),
                 _ => None,
             }).collect();
             let mut out = vec![];

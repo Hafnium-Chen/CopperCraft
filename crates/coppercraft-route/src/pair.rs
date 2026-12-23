@@ -281,11 +281,7 @@ fn pad_at(board: &Board, layers: &[Layer], r: &str) -> Result<PadAt, String> {
             _ => None,
         })
         .ok_or_else(|| format!("{des} has no pad {num}"))?;
-    let layer = match pad.layer {
-        Layer::Copper(0) if c.bottom() => layers.last().copied(),
-        Layer::MultiLayer => None,
-        l => Some(l),
-    };
+    let layer = Some(c.board_layer(pad.layer, layers.len())).filter(|l| *l != Layer::MultiLayer);
     Ok(PadAt { at: c.placement.apply(pad.at), layer, net: pad.net.or(item.net), centre: c.placement.at, reach: pad.size.x.max(pad.size.y) as f64 / 2.0 })
 }
 
