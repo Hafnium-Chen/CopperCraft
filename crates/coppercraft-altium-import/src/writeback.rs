@@ -30,6 +30,7 @@ use coppercraft_model::{Origin, Project, Shared};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+mod classes;
 mod nets;
 mod new;
 mod sch;
@@ -189,8 +190,11 @@ pub fn render(project: &Project, source: &Path) -> Result<Rendered, Error> {
         {
             let from = src_dir.join(r);
             let doc = PcbDoc::from_bytes(&std::fs::read(&from).map_err(io(&from))?).map_err(|e| Error::Read { path: name.clone(), msg: e.to_string() })?;
-            if b.imported < crate::pcb::BOARD_REV && doc.pads().iter().any(|p| p.slot_along_y()) {
+            if b.imported < crate::pcb::SLOT_REV && doc.pads().iter().any(|p| p.slot_along_y()) {
                 return Err(Error::ReimportSlots(b.name.clone()));
+            }
+            if !b.component_classes.is_empty() && classes::unread(b, &doc) {
+                return Err(Error::ReimportClasses(b.name.clone()));
             }
             let reference = crate::pcb::board(&mut Project::new("reference"), &doc, &b.file, &mut vec![]);
             nets::check(&nets::plan(b, &reference, &b.file), &doc, &name)?;
@@ -1118,6 +1122,7 @@ fn write_board(board: &Board, sheets: &[Shared<Sheet>], doc: &mut PcbDoc, file: 
     scratch = Project::new("reference");
     reference = crate::pcb::board(&mut scratch, doc, file, &mut vec![]);
     crate::params_from_schematic(sheets, &mut reference);
+    classes::sync(board, &reference, doc, file, report);
     sync_pairs(board, doc, file, report);
     let cv = Conv { cx: Ctx { file, copper: doc.copper_layers().iter().map(|l| l.id).collect() }, nets: doc.nets().len() };
     let warn = |report: &mut Report, msg: String| report.warnings.push(format!("{file}: {msg}"));

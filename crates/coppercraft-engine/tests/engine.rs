@@ -17,6 +17,7 @@ mod board_planning;
 mod body_clearance;
 mod channels;
 mod choose_footprint;
+mod component_classes;
 mod copper_text;
 mod diff_pair;
 mod drawing;
