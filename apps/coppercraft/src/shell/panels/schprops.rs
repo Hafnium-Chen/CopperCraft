@@ -78,6 +78,8 @@ const JUSTIFY: &[(&str, &str)] = &[
 fn font_of(k: &sch::Kind) -> Option<&TextFont> {
     match k {
         sch::Kind::NetLabel(l) => Some(&l.font),
+        sch::Kind::PowerPort(p) => Some(&p.font.face),
+        sch::Kind::Port(p) => Some(&p.font.face),
         sch::Kind::Text(t) => Some(&t.font),
         sch::Kind::TextFrame(f) => Some(&f.font),
         _ => None,
@@ -92,6 +94,11 @@ fn angle(a: f64) -> String {
 /// A JSON literal for a serde enum value (`"input"`).
 fn lit(v: Value) -> String {
     v.to_string()
+}
+
+/// A colour as the panel shows it: #RRGGBB, or empty for the usual one.
+fn hex(c: Option<u32>) -> String {
+    c.map_or(String::new(), |c| format!("#{c:06X}"))
 }
 
 /// The rows for one item, in Altium's order.
@@ -125,7 +132,7 @@ fn fields(item: &sch::Item, mm: bool) -> Vec<Field> {
             if let sch::Kind::Wire { style, .. } | sch::Kind::Bus { style, .. } = &item.kind {
                 let default = if matches!(item.kind, sch::Kind::Bus { .. }) { sch::LineWidth::Large } else { sch::LineWidth::Small };
                 f(g, "Width", "width", Ed::Pick(LINE_WIDTHS), lit(json!(style.width.unwrap_or(default).label())));
-                f(g, "Colour", "colour", Ed::Text, style.color.map_or(String::new(), |c| format!("#{c:06X}")));
+                f(g, "Colour", "colour", Ed::Text, hex(style.color));
             }
             let length: f64 = points.windows(2).map(|w| w[0].distance(w[1])).sum();
             f(g, "Vertices", "", Ed::Info, points.len().to_string());
@@ -133,12 +140,15 @@ fn fields(item: &sch::Item, mm: bool) -> Vec<Field> {
         }
         sch::Kind::NetLabel(l) => {
             f(g, "Net Name", "text", Ed::Text, l.text.clone());
+            f(g, "Colour", "colour", Ed::Text, hex(item.style.color));
             turn = Some((angle(l.angle), "angle"));
         }
         sch::Kind::PowerPort(p) => {
             f(g, "Net", "net", Ed::Text, p.net.clone());
             f(g, "Style", "style", Ed::Pick(POWER_STYLES), lit(json!(p.style)));
             f(g, "Show Net Name", "show_net", Ed::Check, p.show_net.to_string());
+            f(g, "Font Size", "font_size", Ed::Len, len(p.font.height(coppercraft_model::sch_look::POWER_TEXT_H)));
+            f(g, "Colour", "colour", Ed::Text, hex(item.style.color));
             turn = Some((angle(p.angle), "angle"));
         }
         sch::Kind::Port(p) => {
@@ -149,6 +159,10 @@ fn fields(item: &sch::Item, mm: bool) -> Vec<Field> {
             f(g, "Vertical", "vertical", Ed::Check, p.vertical.to_string());
             f(g, "Style", "style", Ed::Pick(PORT_STYLE), lit(json!(p.style)));
             f(g, "Alignment", "align", Ed::Pick(PORT_ALIGN), lit(json!(p.align)));
+            f(g, "Font Size", "font_size", Ed::Len, len(p.font.height(coppercraft_model::sch_look::PORT_TEXT_H)));
+            f(g, "Border Colour", "border_colour", Ed::Text, hex(item.style.color));
+            f(g, "Fill Colour", "fill_colour", Ed::Text, hex(item.style.fill));
+            f(g, "Text Colour", "text_colour", Ed::Text, hex(p.text_color));
         }
         sch::Kind::SheetSymbol(x) => {
             f(g, "Designator", "name", Ed::Text, x.name.clone());

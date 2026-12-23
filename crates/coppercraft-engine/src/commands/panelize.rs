@@ -153,13 +153,13 @@ fn ring_edges(c: &Contour) -> Vec<Edge> {
 
 /// A hole with no copper: tooling holes and mouse bites.
 fn npth(at: Point, dia: Coord, name: &str) -> Kind {
-    Kind::Pad(Pad { name: name.into(), at, angle: 0.0, layer: Layer::MultiLayer, shape: PadShape::Round, size: pt(dia, dia), bottom: None, expansion: Default::default(), hole: Some(Hole { diameter: dia, slot: None, plated: false }), net: None })
+    Kind::Pad(Pad { name: name.into(), at, angle: 0.0, layer: Layer::MultiLayer, shape: PadShape::Round, size: pt(dia, dia), bottom: None, mid: None, expansion: Default::default(), hole: Some(Hole { diameter: dia, slot: None, plated: false }), net: None })
 }
 
 /// A fiducial: a bare copper dot with a wider mask opening and no paste.
 fn fiducial(at: Point, layer: Layer, dia: Coord, mask: Coord) -> Kind {
     let expansion = pcb::Expansion { mask: Some((mask - dia) / 2), paste: Some(-dia) };
-    Kind::Pad(Pad { name: "Fiducial".into(), at, angle: 0.0, layer, shape: PadShape::Round, size: pt(dia, dia), bottom: None, expansion, hole: None, net: None })
+    Kind::Pad(Pad { name: "Fiducial".into(), at, angle: 0.0, layer, shape: PadShape::Round, size: pt(dia, dia), bottom: None, mid: None, expansion, hole: None, net: None })
 }
 
 /// Whether the child's outline is one axis-aligned rectangle (what a V-score can separate).
@@ -941,7 +941,7 @@ mod tests {
             id: coppercraft_model::Id(id),
             origin: None,
             net: None,
-            kind: Kind::Pad(Pad { name: "1".into(), at: pt(mm(10.0), mm(10.0)), angle: 0.0, layer: Layer::Copper(0), shape: PadShape::Round, size: pt(mm(dia), mm(dia)), bottom: None, expansion, hole: None, net: None }),
+            kind: Kind::Pad(Pad { name: "1".into(), at: pt(mm(10.0), mm(10.0)), angle: 0.0, layer: Layer::Copper(0), shape: PadShape::Round, size: pt(mm(dia), mm(dia)), bottom: None, mid: None, expansion, hole: None, net: None }),
         };
         let rules = |b: &mut Board, mask: &str, paste: &str| {
             for (kind, v) in [(RuleKind::SolderMaskExpansion, mask), (RuleKind::PasteMaskExpansion, paste)] {
@@ -1081,6 +1081,30 @@ mod tests {
         let f = g["files"].as_array().unwrap().iter().map(|f| f.as_str().unwrap()).find(|f| f.contains("F_Mask")).unwrap();
         let t = std::fs::read_to_string(dir.join(f)).unwrap();
         assert!(t.contains("C,1.840000") && !s.project.boards[pi].items.iter().any(|i| matches!(&i.kind, Kind::Pad(p) if p.size.x == 1_500_000)), "{t}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A rule for some of the board's pads names its parts and nets, which the copies rename.
+    #[test]
+    fn a_boards_scoped_mask_and_paste_rules_reach_its_panel() {
+        let mut s = rect_board();
+        for (x, net) in [("10mm", "A"), ("20mm", "B")] {
+            s.run("pcb.place.pad", json!({"board": 0, "at": [x, "10mm"], "size": ["1.5mm", "1.5mm"], "layer": "top", "shape": "round", "net": net})).unwrap();
+        }
+        for (name, kind, v) in [("AMask", "SolderMaskExpansion", "0.17mm"), ("APaste", "PasteMaskExpansion", "-0.1mm")] {
+            s.run("rules.set", json!({"name": name, "kind": kind, "scope1": "InNet('A')", "values": {"EXPANSION": v}})).unwrap();
+        }
+        let pi = s.run("pcb.panel.new", json!({"board": 0, "cols": 2})).unwrap()["board"].as_u64().unwrap() as usize;
+        let dir = std::env::temp_dir().join(format!("coppercraft-panel-scopedmask-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let g = s.run("export.gerbers", json!({"board": pi, "dir": dir})).unwrap();
+        let read = |what: &str| {
+            let f = g["files"].as_array().unwrap().iter().map(|f| f.as_str().unwrap()).find(|f| f.contains(what)).unwrap();
+            std::fs::read_to_string(dir.join(f)).unwrap()
+        };
+        let (mask, paste) = (read("F_Mask"), read("F_Paste"));
+        assert!(mask.contains("C,1.840000"), "A's pads: {mask}");
+        assert!(paste.contains("C,1.300000") && paste.contains("C,1.500000"), "A's pads, and B's: {paste}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

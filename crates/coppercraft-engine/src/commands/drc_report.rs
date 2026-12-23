@@ -202,7 +202,7 @@ pub fn html(title: &str, board: &str, date: &str, drc: &Value) -> (String, Vec<(
     (h, rules)
 }
 
-cmd!(PCB_DRC_REPORT, "pcb.drc.report", "Design Rule Check Report", "Run the design rule check on board `board` and write the report as an HTML file (the report Tools > Design Rule Check writes): a summary table of rules with their violation counts, then every violation with its message, objects and location. `path` is a .html file or a folder, relative to the project's folder; default `Project Outputs/<project>-DRC.html`. Returns the path and the same count and per-rule counts as pcb.drc.", edits: false,
+cmd!(PCB_DRC_REPORT, "pcb.drc.report", "Design Rule Check Report", "Run the design rule check on board `board` and write the report as an HTML file (the report Tools > Design Rule Check writes): a summary table of rules with their violation counts, then every violation with its message, objects and location. `path` is a .html file or a folder, relative to the project's folder; default `Project Outputs/<project>-DRC.html`. Returns the path and the same count and per-rule counts as pcb.drc.", edits: false, effect: Files,
     example: json!({"board": 0}),
     run: |s, v| {
         #[derive(Deserialize)]

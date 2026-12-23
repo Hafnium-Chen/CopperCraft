@@ -35,7 +35,7 @@ struct B {
     board: usize,
 }
 
-cmd!(BOARD_INFO, "reports.board_information", "Board Information", "Facts about a board: size of the outline, how many layers, components, pads, nets, tracks, vias, holes and pours it has, the routed copper length, and how many connections are still unrouted.", edits: false,
+cmd!(BOARD_INFO, "reports.board_information", "Board Information", "Facts about a board: size of the outline, how many layers, components, pads, nets, tracks, vias, holes and pours it has, the routed copper length, and how many connections are still unrouted.", edits: false, effect: Reads,
     example: json!({"board": 0}),
     run: |s, v| {
         let a: B = params("reports.board_information", v)?;
@@ -95,7 +95,7 @@ fn net_rows(b: &pcb::Board) -> Vec<Value> {
     }).collect()
 }
 
-cmd!(NET_STATUS, "reports.net_status_list", "Net Status List", "Every net of a board with its pad count, routed length, vias and connections still to route; `status` is routed, unrouted or single pin.", edits: false,
+cmd!(NET_STATUS, "reports.net_status_list", "Net Status List", "Every net of a board with its pad count, routed length, vias and connections still to route; `status` is routed, unrouted or single pin.", edits: false, effect: Reads,
     example: json!({"board": 0}),
     run: |s, v| {
         let a: B = params("reports.net_status_list", v)?;
@@ -103,7 +103,7 @@ cmd!(NET_STATUS, "reports.net_status_list", "Net Status List", "Every net of a b
         Ok(json!({"board": a.board, "nets": rows}))
     });
 
-cmd!(ROUTING_STATUS, "reports.routing_status", "Routing Status", "How much of a board is routed: connections in total, routed and unrouted, the percentage complete, and the nets that still have connections to route.", edits: false,
+cmd!(ROUTING_STATUS, "reports.routing_status", "Routing Status", "How much of a board is routed: connections in total, routed and unrouted, the percentage complete, and the nets that still have connections to route.", edits: false, effect: Reads,
     example: json!({"board": 0}),
     run: |s, v| {
         let a: B = params("reports.routing_status", v)?;
@@ -117,7 +117,7 @@ cmd!(ROUTING_STATUS, "reports.routing_status", "Routing Status", "How much of a 
         Ok(json!({"board": a.board, "connections": total, "routed": routed, "unrouted": open, "percent_routed": pct, "nets_to_route": todo}))
     });
 
-cmd!(MEASURE_SELECTED, "reports.measure_selected_objects", "Measure Selected Objects", "The size of what is selected on a board: how many objects, the box around them (width and height in mm) and, with exactly two selected, the distance between their reference points (track ends, via and pad centres, component origins). Select with pcb.select.* first.", edits: false,
+cmd!(MEASURE_SELECTED, "reports.measure_selected_objects", "Measure Selected Objects", "The size of what is selected on a board: how many objects, the box around them (width and height in mm) and, with exactly two selected, the distance between their reference points (track ends, via and pad centres, component origins). Select with pcb.select.* first.", edits: false, effect: Reads,
     example: json!({"board": 0}),
     run: |s, v| {
         let a: B = params("reports.measure_selected_objects", v)?;
@@ -152,7 +152,7 @@ cmd!(MEASURE_SELECTED, "reports.measure_selected_objects", "Measure Selected Obj
         Ok(json!({"objects": pts.len(), "width_mm": mm(r.width()), "height_mm": mm(r.height()), "between_two": between}))
     });
 
-cmd!(SINGLE_PIN, "reports.report_single_pin_nets", "Report Single Pin Nets", "Schematic nets that touch only one pin: usually a wire that goes nowhere or a pin left unconnected under a label.", edits: false,
+cmd!(SINGLE_PIN, "reports.report_single_pin_nets", "Report Single Pin Nets", "Schematic nets that touch only one pin: usually a wire that goes nowhere or a pin left unconnected under a label.", edits: false, effect: Reads,
     example: json!({}),
     run: |s, _v| {
         let nl = coppercraft_connect::netlist(&s.project);
@@ -160,7 +160,7 @@ cmd!(SINGLE_PIN, "reports.report_single_pin_nets", "Report Single Pin Nets", "Sc
         Ok(json!({"count": nets.len(), "nets": nets}))
     });
 
-cmd!(DUPLICATE_NETS, "reports.report_duplicate_net_names", "Report Duplicate Net Names", "Net names that more than one separate net carries (for example the same net label on two sheets that are not joined, or two automatically named nets that clash), with the pins on each.", edits: false,
+cmd!(DUPLICATE_NETS, "reports.report_duplicate_net_names", "Report Duplicate Net Names", "Net names that more than one separate net carries (for example the same net label on two sheets that are not joined, or two automatically named nets that clash), with the pins on each.", edits: false, effect: Reads,
     example: json!({}),
     run: |s, _v| {
         let nl = coppercraft_connect::netlist(&s.project);
@@ -172,7 +172,7 @@ cmd!(DUPLICATE_NETS, "reports.report_duplicate_net_names", "Report Duplicate Net
         Ok(json!({"count": dup.len(), "duplicates": dup}))
     });
 
-cmd!(STATISTICS, "reports.report_project_statistics", "Report Project Statistics", "Counts for the whole project: sheets, boards, components, pins, nets, wires, net labels, ports, power ports and sheet symbols, plus parts on boards and total board objects.", edits: false,
+cmd!(STATISTICS, "reports.report_project_statistics", "Report Project Statistics", "Counts for the whole project: sheets, boards, components, pins, nets, wires, net labels, ports, power ports and sheet symbols, plus parts on boards and total board objects.", edits: false, effect: Reads,
     example: json!({}),
     run: |s, _v| {
         let p = &s.project;

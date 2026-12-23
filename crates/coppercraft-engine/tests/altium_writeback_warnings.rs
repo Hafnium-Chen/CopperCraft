@@ -118,3 +118,19 @@ fn what_is_not_written_back_is_warned_about() {
     assert!(!new.came_from_altium());
     std::fs::remove_dir_all(&root).ok();
 }
+
+/// #584: a part left open from the old project is closed by the import, as project.new and
+/// project.open close it, so it cannot be saved into the imported project's library.
+#[test]
+fn importing_closes_the_parts_left_open() {
+    let root = std::env::temp_dir().join(format!("cc-import-closes-parts-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let prj = original(&root.join("in"));
+    let mut s = coppercraft_engine::session();
+    s.run("part.open", json!({"part": "RES-0603", "as": "MINE"})).unwrap();
+    let out = s.run("project.import_altium", json!({"path": prj})).unwrap();
+    assert_eq!(out["parts_closed"], json!(["MINE"]), "{out}");
+    assert!(s.editing.is_empty());
+    assert!(s.run("part.save", json!({"part": "MINE"})).is_err(), "nothing of the old project is left to save into this one");
+    let _ = std::fs::remove_dir_all(&root);
+}

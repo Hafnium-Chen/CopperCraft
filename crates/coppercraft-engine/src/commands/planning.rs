@@ -129,7 +129,7 @@ cmd!(REGION_SET, "pcb.board.region.set", "Region Properties", "Name the board re
         Ok(region_json(b, &regions, i))
     });
 
-cmd!(REGIONS, "pcb.board.regions", "Board Regions", "List the board's regions (the board shape cut by its split lines) with their names, areas, corner points and layer stacks.", edits: false,
+cmd!(REGIONS, "pcb.board.regions", "Board Regions", "List the board's regions (the board shape cut by its split lines) with their names, areas, corner points and layer stacks.", edits: false, effect: Reads,
     example: json!({"board": 0}),
     run: |s, v| {
         #[derive(Deserialize)]

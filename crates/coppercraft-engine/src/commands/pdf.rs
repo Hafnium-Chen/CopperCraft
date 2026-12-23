@@ -65,7 +65,7 @@ struct A {
     variant: Option<String>,
 }
 
-cmd!(EXPORT_PDF_SCHEMATIC, "export.pdf.schematic", "Schematic PDF", "Write every schematic sheet to one vector PDF, a page per sheet, each with a title block (project, sheet, page, revision, date). The revision is the project's Revision parameter, else the last commit's short id (with + when there are unsaved-to-git changes). `path` is a .pdf file or a folder, relative to the project's folder; default `Project Outputs/<project>-Schematic.pdf`. Options: `include_hover_notes` embeds component parameters and net connections; `include_bookmarks` (default true) writes the sheet, part and net bookmarks; `variant` crosses out the parts that variant leaves off (default the active variant). Every kind of object is its own PDF layer a reader can hide. Page Setup: `paper` (as_sheet, the default, keeps each sheet's size; or a4, a3, a2, a1, a0, letter, legal, tabloid), `orientation` (auto, landscape or portrait), `scale_mode` (fit, the default, or percent with `scale_percent`, default 100), `margin_mm` (blank border on every side, default 0) and `colour_set` (colour, gray or mono, which prints everything but near-white black).", edits: false,
+cmd!(EXPORT_PDF_SCHEMATIC, "export.pdf.schematic", "Schematic PDF", "Write every schematic sheet to one vector PDF, a page per sheet, each with a title block (project, sheet, page, revision, date). The revision is the project's Revision parameter, else the last commit's short id (with + when there are unsaved-to-git changes). `path` is a .pdf file or a folder, relative to the project's folder; default `Project Outputs/<project>-Schematic.pdf`. Options: `include_hover_notes` embeds component parameters and net connections; `include_bookmarks` (default true) writes the sheet, part and net bookmarks; `variant` crosses out the parts that variant leaves off (default the active variant). Every kind of object is its own PDF layer a reader can hide. Page Setup: `paper` (as_sheet, the default, keeps each sheet's size; or a4, a3, a2, a1, a0, letter, legal, tabloid), `orientation` (auto, landscape or portrait), `scale_mode` (fit, the default, or percent with `scale_percent`, default 100), `margin_mm` (blank border on every side, default 0) and `colour_set` (colour, gray or mono, which prints everything but near-white black).", edits: false, effect: Files,
     example: json!({"path": "Project Outputs"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -81,7 +81,7 @@ cmd!(EXPORT_PDF_SCHEMATIC, "export.pdf.schematic", "Schematic PDF", "Write every
         write(&target(s, a.path, &format!("{}-Schematic.pdf", p.name)), &bytes, vec![])
     });
 
-cmd!(EXPORT_PDF_ASSEMBLY, "export.pdf.assembly", "Assembly Drawing PDF", "Write the assembly drawing of board `board` to a PDF: the top side, the bottom side seen from below (when parts are on it), each with courtyards, pads, designators and a red pin-1 dot, then the bill of materials (for `variant` if given; not-fitted parts are marked DNP). `path` is a .pdf file or a folder, relative to the project's folder; default `Project Outputs/<project>-Assembly.pdf`.", edits: false,
+cmd!(EXPORT_PDF_ASSEMBLY, "export.pdf.assembly", "Assembly Drawing PDF", "Write the assembly drawing of board `board` to a PDF: the top side, the bottom side seen from below (when parts are on it), each with courtyards, pads, designators and a red pin-1 dot, then the bill of materials (for `variant` if given; not-fitted parts are marked DNP). `path` is a .pdf file or a folder, relative to the project's folder; default `Project Outputs/<project>-Assembly.pdf`.", edits: false, effect: Files,
     example: json!({"board": 0, "path": "Project Outputs"}),
     run: |s, v| {
         let a: A = params("export.pdf.assembly", v)?;
@@ -91,7 +91,7 @@ cmd!(EXPORT_PDF_ASSEMBLY, "export.pdf.assembly", "Assembly Drawing PDF", "Write 
         write(&target(s, a.path, &format!("{}-Assembly.pdf", p.name)), &bytes, warnings)
     });
 
-cmd!(EXPORT_PDF_FAB_DRAWING, "export.pdf.fab_drawing", "Fabrication Drawing PDF", "Write the fabrication drawing of board `board` to a PDF: the outline with its overall dimensions and a symbol on every hole, the drill table, the layer stackup, and notes (material, finish, mask and silk colours, the fab rules template in force and its minimums). `path` is a .pdf file or a folder, relative to the project's folder; default `Project Outputs/<project>-Fab-Drawing.pdf`.", edits: false,
+cmd!(EXPORT_PDF_FAB_DRAWING, "export.pdf.fab_drawing", "Fabrication Drawing PDF", "Write the fabrication drawing of board `board` to a PDF: the outline with its overall dimensions and a symbol on every hole, the drill table, the layer stackup, and notes (material, finish, mask and silk colours, the fab rules template in force and its minimums). `path` is a .pdf file or a folder, relative to the project's folder; default `Project Outputs/<project>-Fab-Drawing.pdf`.", edits: false, effect: Files,
     example: json!({"board": 0, "path": "Project Outputs"}),
     run: |s, v| {
         let a: A = params("export.pdf.fab_drawing", v)?;

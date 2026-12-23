@@ -5,6 +5,7 @@
 //! Recent projects live in the app data folder (recent.txt, one `unix seconds<TAB>path` per line). Dev runs
 //! (`COPPERCRAFT_SHOT`) start in the editor unless `COPPERCRAFT_HOME=1`, and never touch Recent.
 
+use super::background::{Job, Poll};
 use super::{Shell, new_project, release_notes};
 use egui::{Align2, Color32, FontId, Rect, RichText, Sense, Stroke, StrokeKind, TextureHandle, Vec2, pos2, vec2};
 use std::collections::HashMap;
@@ -61,9 +62,9 @@ pub struct State {
     pictures: Vec<Option<TextureHandle>>,
     /// What's new lists every release instead of the running one.
     all_notes: bool,
-    error: Option<String>,
+    pub(super) error: Option<String>,
     /// An example being built on another thread (the big ones take a while): its name and result.
-    building: Option<(&'static str, std::sync::mpsc::Receiver<Result<coppercraft_engine::Session, String>>)>,
+    building: Option<(&'static str, Job<Result<coppercraft_engine::Session, String>>)>,
 }
 
 impl State {
@@ -192,25 +193,6 @@ impl Shell {
         }
     }
 
-    pub(super) fn home_import_now(&mut self, path: &Path) {
-        let mut s = coppercraft_engine::session();
-        match s.run("project.import_altium", serde_json::json!({"path": path})) {
-            Ok(v) => {
-                self.np_use(s, format!("imported {} (File > Save Project As to keep it)", path.display()));
-                self.transfer_warnings("Imported", "Import Altium Project", &v);
-            }
-            Err(e) => self.home.error = Some(format!("Could not import {}: {e}", path.display())),
-        }
-    }
-
-    /// Open, saying a failure on the Home page too.
-    pub(super) fn open_reporting(&mut self, path: &std::path::Path) {
-        self.open(path);
-        if self.home.active {
-            self.home.error = self.messages.last().filter(|m| m.starts_with("could not open")).cloned();
-        }
-    }
-
     /// Called when a project opened: remember it and show the editor.
     pub(super) fn home_opened(&mut self, path: &Path) {
         self.home.remember(path);
@@ -245,7 +227,9 @@ impl Shell {
             return false;
         }
         self.doc_tab_strip(ui);
-        self.recovery(&ui.ctx().clone());
+        let ctx = ui.ctx().clone();
+        self.recovery(&ctx);
+        self.project_open_frame(&ctx);
         let t = solidcraft_theme::Tokens::get();
         let mut act = None;
         egui::CentralPanel::default().frame(egui::Frame::NONE.fill(t.file_background)).show(ui, |ui| {
@@ -289,28 +273,24 @@ impl Shell {
             let built = new_project::session_from(&new_project::script(source)).map_err(|e| e.to_string());
             return self.home_example_built(name, built);
         }
-        let (tx, rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            let _ = tx.send(new_project::session_from(&new_project::script(source)).map_err(|e| e.to_string()));
-        });
-        self.home.building = Some((name, rx));
+        let job = Job::start("example", move || new_project::session_from(&new_project::script(source)).map_err(|e| e.to_string()));
+        match job {
+            Ok(job) => self.home.building = Some((name, job)),
+            Err(e) => self.home.error = Some(format!("The {name} example did not build: {e}")),
+        }
     }
 
     /// Open the example once its thread has built it.
     fn home_poll_example(&mut self, ctx: &egui::Context) {
-        let Some((name, rx)) = &self.home.building else { return };
+        let Some((name, job)) = &self.home.building else { return };
         let name = *name;
-        match rx.try_recv() {
-            Ok(built) => {
-                self.home.building = None;
-                self.home_example_built(name, built);
-            }
-            Err(std::sync::mpsc::TryRecvError::Empty) => ctx.request_repaint_after(std::time::Duration::from_millis(100)),
-            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                self.home.building = None;
-                self.home.error = Some(format!("The {name} example did not build"));
-            }
-        }
+        let built = match job.poll(ctx) {
+            Poll::Running => return,
+            Poll::Done(built) => built,
+            Poll::Died => Err("it stopped unexpectedly".into()),
+        };
+        self.home.building = None;
+        self.home_example_built(name, built);
     }
 
     fn home_example_built(&mut self, name: &str, built: Result<coppercraft_engine::Session, String>) {

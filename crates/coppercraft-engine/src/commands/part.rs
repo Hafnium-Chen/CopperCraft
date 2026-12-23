@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 
 pub fn all() -> Vec<&'static Command> {
     vec![
-        &PART_NEW, &PART_OPEN, &PART_CLOSE, &PART_GET, &PART_SET, &PART_SAVE, &PART_PIN_ADD, &PART_PIN_SET, &PART_PIN_REMOVE, &PART_SHAPE_ADD, &PART_SHAPE_REMOVE,
+        &PART_NEW, &PART_OPEN, &PART_CLOSE, &PART_GET, &PART_SET, &PART_SAVE, &PART_PIN_ADD, &PART_PIN_SET, &PART_PINS_SET, &PART_PIN_REMOVE, &PART_SHAPE_ADD, &PART_SHAPE_REMOVE,
         &PART_PAD_ADD, &PART_PAD_ARRAY, &PART_PAD_SET, &PART_PAD_REMOVE, &PART_GRAPHIC_ADD, &PART_ITEM_REMOVE, &PART_COURTYARD_FIT, &PART_FOOTPRINT_GENERATE, &PART_SYMBOL_FROM_PINS, &PART_COMPARE_LAND_PATTERN,
         &PART_UNIT_ADD, &PART_UNIT_REMOVE, &PART_PARAM_SET, &PART_PARAM_REMOVE,
     ]
@@ -186,6 +186,7 @@ fn make_pad(name: String, at: Point, size: Point, shape: Option<&str>, hole: Opt
         shape,
         size,
         bottom: None,
+        mid: None,
         expansion: Default::default(),
         hole: hole.map(|d| pcb::Hole { diameter: d, slot: None, plated: true }),
         net: None,
@@ -193,9 +194,10 @@ fn make_pad(name: String, at: Point, size: Point, shape: Option<&str>, hole: Opt
 }
 
 /// A pad's stack beyond its size and hole, as Altium's Pad properties: mask and paste
-/// expansions, a slot, the rounded rectangle's corner, plating and a different bottom side.
+/// expansions, a slot, the rounded rectangle's corner, plating and a different size on the inner
+/// layers and the bottom side (Altium's Top-Middle-Bottom stack).
 #[derive(Deserialize, Default)]
-struct Stack { mask: Option<Exp>, paste: Option<Exp>, slot: Option<Len>, corner: Option<u8>, plated: Option<bool>, bottom_size: Option<P>, bottom_shape: Option<String> }
+struct Stack { mask: Option<Exp>, paste: Option<Exp>, slot: Option<Len>, corner: Option<u8>, plated: Option<bool>, mid_size: Option<P>, mid_shape: Option<String>, bottom_size: Option<P>, bottom_shape: Option<String> }
 
 /// An expansion: a length (negative shrinks), or "rule" to follow the board's rules.
 #[derive(Deserialize, Clone)]
@@ -246,13 +248,18 @@ impl Stack {
                 l => Some(l),
             };
         }
-        if self.bottom_size.is_some() || self.bottom_shape.is_some() {
-            if pad.hole.is_none() {
-                return Err(th("bottom side"));
+        // The inner layers and the bottom side: their own size and shape, or [0, 0] for the top's.
+        let top = (pad.shape, pad.size);
+        for (what, size, shape, side) in [("inner layers", self.mid_size, &self.mid_shape, &mut pad.mid), ("bottom side", self.bottom_size, &self.bottom_shape, &mut pad.bottom)] {
+            if size.is_none() && shape.is_none() {
+                continue;
             }
-            let (shape, size) = pad.bottom.unwrap_or((pad.shape, pad.size));
-            let size = self.bottom_size.map_or(size, P::pt);
-            pad.bottom = if size.x == 0 && size.y == 0 { None } else { Some((self.bottom_shape.as_deref().map_or(Ok(shape), pad_shape)?, size)) };
+            if pad.hole.is_none() {
+                return Err(th(what));
+            }
+            let (now, z) = side.unwrap_or(top);
+            let z = size.map_or(z, P::pt);
+            *side = if z.x == 0 && z.y == 0 { None } else { Some((shape.as_deref().map_or(Ok(now), pad_shape)?, z)) };
         }
         if let Some(h) = &pad.hole {
             // A non-plated slot may be the whole pad; a plated one needs copper around its ends.
@@ -260,8 +267,10 @@ impl Stack {
             if let Some(l) = h.slot.filter(|l| *l > long || (h.plated && *l == long)) {
                 return Err(Error::Refused(format!("a {:.2} mm slot does not fit in pad {name}; make the pad longer or the slot shorter", l as f64 / 1e6)));
             }
-            if pad.bottom.is_some_and(|(_, z)| h.diameter >= z.x.min(z.y)) {
-                return Err(Error::Refused(format!("pad {name}'s bottom side must be bigger than its {:.2} mm hole both ways; give a larger `bottom_size`, or [0, 0] for the same as the top", h.diameter as f64 / 1e6)));
+            for (what, key, side) in [("inner layers", "mid_size", pad.mid), ("bottom side", "bottom_size", pad.bottom)] {
+                if side.is_some_and(|(_, z)| h.diameter >= z.x.min(z.y)) {
+                    return Err(Error::Refused(format!("pad {name}'s {what} must be bigger than its {:.2} mm hole both ways; give a larger `{key}`, or [0, 0] for the same as the top", h.diameter as f64 / 1e6)));
+                }
             }
         }
         Ok(())
@@ -383,10 +392,11 @@ cmd!(PART_CLOSE, "part.close", "Close Component", "Close a part in the editor wi
         let a: A = params("part.close", v)?;
         let id = open_part(s, &a.part)?.id.clone();
         s.editing.retain(|p| p.id != id);
+        crate::autosave::parts_changed(s);
         Ok(json!({"closed": id}))
     });
 
-cmd!(PART_GET, "part.get", "Component Details", "An open part as JSON: its pins, symbol shapes, pads and footprint items with their ids, to refer to in part.pin.set, part.pad.set and part.item.remove.", edits: false,
+cmd!(PART_GET, "part.get", "Component Details", "An open part as JSON: its pins, symbol shapes, pads and footprint items with their ids, to refer to in part.pin.set, part.pad.set and part.item.remove.", edits: false, effect: Reads,
     example: json!({"part": "RES-0603-WIDE"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -517,7 +527,7 @@ cmd!(PART_PARAM_REMOVE, "part.param.remove", "Remove Component Parameter", "Remo
         Ok(out)
     });
 
-cmd!(PART_SAVE, "part.save", "Save Component", "Save an open part into a .cclib library: the file it was opened from, `path` if given, or the project's own library (<project>.cclib). The library then holds the saved version, so the next sch.place.part uses it. Edited parts are saved Unverified. Other parts in that library naming the same footprint share it, so they take the saved footprint too and turn Unverified (`shared_updated`; part.footprint.users lists them first, and part.footprint.copy keeps the change to this part). A footprint this part no longer uses stays in the library for other parts (`left_in_library`; footprint.delete removes it). Components already placed keep their copy until pcb.tools.update_footprint_from_library. Refuses when saving would give that file a second part with the same MPN (the library would hold one component twice; `allow_duplicate_mpn: true` saves anyway, for variants such as two packages under one MPN). Re-saving a part that already shared its MPN there, and a match in another library, only warn (`duplicate_mpn`).", edits: false,
+cmd!(PART_SAVE, "part.save", "Save Component", "Save an open part into a .cclib library: the file it was opened from, `path` if given, or the project's own library (<project>.cclib). The library then holds the saved version, so the next sch.place.part uses it. Edited parts are saved Unverified. Other parts in that library naming the same footprint share it, so they take the saved footprint too and turn Unverified (`shared_updated`; part.footprint.users lists them first, and part.footprint.copy keeps the change to this part). A footprint this part no longer uses stays in the library for other parts (`left_in_library`; footprint.delete removes it). Components already placed keep their copy until pcb.tools.update_footprint_from_library. Refuses when saving would give that file a second part with the same MPN (the library would hold one component twice; `allow_duplicate_mpn: true` saves anyway, for variants such as two packages under one MPN). Re-saving a part that already shared its MPN there, and a match in another library, only warn (`duplicate_mpn`).", edits: false, effect: Files,
     example: json!({"part": "RES-0603-WIDE"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -607,6 +617,7 @@ cmd!(PART_SAVE, "part.save", "Save Component", "Save an open part into a .cclib 
                 }
             }
         }
+        crate::autosave::parts_changed(s);
         Ok(out)
     });
 
@@ -680,7 +691,7 @@ cmd!(PART_PIN_ADD, "part.pin.add", "Place Pin", "Add a pin to an open part's sym
         // The pin is stored by its body end, `length` back from the electrical end.
         let at = Point::polar(hot, length, angle + 180.0);
         let name = if a.name.is_empty() { number.clone() } else { a.name };
-        let pin = sch::Pin { number: number.clone(), name, at, length, angle: angle.rem_euclid(360.0), electrical, hidden: a.hidden, hide_number: false, hide_name: false, part: 0, number_size: 0, name_size: 0 };
+        let pin = sch::Pin { number: number.clone(), name, at, length, angle: angle.rem_euclid(360.0), electrical, hidden: a.hidden, hide_number: false, hide_name: false, part: 0, number_size: 0, name_size: 0, hidden_net: None };
         let index = on_unit(p, a.unit, |u| {
             let index = u.pins.len();
             u.pins.push(pin);
@@ -697,57 +708,105 @@ fn pin_row(symbol: &sch::Symbol, number: &str, index: Option<usize>) -> Option<u
     }
 }
 
-cmd!(PART_PIN_SET, "part.pin.set", "Pin Properties", "Change one pin of an open part, found by its number (`pin`) on any unit: `number`, `name`, `type`, `at` (the electrical end), `side` (left, right, top, bottom) or `angle`, `length`, `hidden`. Supply a 1-based unit and optional 0-based index to address a specific pin row. Only the fields you give change.", edits: true,
+/// The fields part.pin.set and part.pins.set change on one pin; unset ones stay as they are.
+#[derive(Deserialize, Default, Clone)]
+struct PinChange { number: Option<String>, name: Option<String>, #[serde(rename = "type")] kind: Option<String>, at: Option<P>, angle: Option<f64>, side: Option<String>, length: Option<Len>, hidden: Option<bool> }
+
+impl PinChange {
+    /// The fields `row` gives, over these.
+    fn over(&self, row: PinChange) -> PinChange {
+        let s = self.clone();
+        PinChange { number: row.number.or(s.number), name: row.name.or(s.name), kind: row.kind.or(s.kind), at: row.at.or(s.at), angle: row.angle.or(s.angle), side: row.side.or(s.side), length: row.length.or(s.length), hidden: row.hidden.or(s.hidden) }
+    }
+}
+
+/// Change pin `pin` of `p` (on `unit`, at row `index` when given); the pin's number afterwards.
+fn set_pin(p: &mut Part, pin: &str, unit: Option<u32>, index: Option<usize>, mut a: PinChange) -> Result<String> {
+    let electrical = a.kind.as_deref().map(pin_type).transpose()?;
+    if let Some(angle) = a.side.as_deref().map(side_angle).transpose()? {
+        a.angle = Some(angle);
+    }
+    if let Some(n) = &a.number
+        && n != pin
+        && p.pins().any(|q| q.number == *n)
+    {
+        return Err(Error::Refused(format!("`{}` already has pin {n}", p.id)));
+    }
+    if a.length.is_some_and(|l| l.0 <= 0) {
+        return Err(Error::Refused(format!("pin {pin}'s `length` must be more than 0, such as \"200mil\"")));
+    }
+    let id = p.id.clone();
+    if index.is_some() && unit.is_none() {
+        return Err(Error::Refused("give a unit when selecting a pin by index".into()));
+    }
+    let unit = unit.unwrap_or_else(|| p.units.iter().position(|unit| pin_row(unit, pin, None).is_some()).map_or(1, |i| i as u32 + 1));
+    on_unit(p, Some(unit), |symbol| {
+        let index = pin_row(symbol, pin, index).ok_or_else(|| Error::Refused(format!("{id} has no matching pin {pin} on unit {unit}")))?;
+        let pin = &mut symbol.pins[index];
+        // Keep the electrical end still unless `at` moves it.
+        let hot = a.at.map_or(pin.hot(), P::pt);
+        let out = a.angle.unwrap_or(pin.angle);
+        if let Some(l) = a.length {
+            pin.length = l.0;
+        }
+        if a.at.is_some() || a.angle.is_some() || a.length.is_some() {
+            pin.angle = out.rem_euclid(360.0);
+            pin.at = Point::polar(hot, pin.length, out + 180.0);
+        }
+        if let Some(n) = a.number {
+            pin.number = n;
+        }
+        if let Some(n) = a.name {
+            pin.name = n;
+        }
+        if let Some(e) = electrical {
+            pin.electrical = e;
+        }
+        if let Some(h) = a.hidden {
+            pin.hidden = h;
+        }
+        Ok(pin.number.clone())
+    })
+}
+
+cmd!(PART_PIN_SET, "part.pin.set", "Pin Properties", "Change one pin of an open part, found by its number (`pin`) on any unit: `number`, `name`, `type`, `at` (the electrical end), `side` (left, right, top, bottom) or `angle`, `length`, `hidden`. Supply a 1-based unit and optional 0-based index to address a specific pin row. Only the fields you give change. part.pins.set changes several pins in one step.", edits: true,
     example: json!({"part": "RES-0603-WIDE", "pin": "1", "name": "A", "type": "passive"}),
     run: |s, v| {
         #[derive(Deserialize)]
-        struct A { part: String, pin: String, number: Option<String>, name: Option<String>, #[serde(rename = "type")] kind: Option<String>, at: Option<P>, angle: Option<f64>, side: Option<String>, length: Option<Len>, hidden: Option<bool>, unit: Option<u32>, index: Option<usize> }
-        let mut a: A = params("part.pin.set", v)?;
+        struct A { part: String, pin: String, unit: Option<u32>, index: Option<usize>, #[serde(flatten)] change: PinChange }
+        let a: A = params("part.pin.set", v)?;
         super::footprint::needs_part(&a.part)?;
-        let electrical = a.kind.as_deref().map(pin_type).transpose()?;
-        if let Some(angle) = a.side.as_deref().map(side_angle).transpose()? {
-            a.angle = Some(angle);
+        let p = edit(s, &a.part)?;
+        let number = set_pin(p, &a.pin, a.unit, a.index, a.change)?;
+        Ok(json!({"pin": number}))
+    });
+
+cmd!(PART_PINS_SET, "part.pins.set", "Edit Pins", "Change several pins of an open part in one step, as editing many rows of a pin table at once. `pins` lists them: a pin number (\"3\"), or an object {\"pin\": \"3\"} with that pin's own new fields and, for one row of a multi-unit part, `unit` and `index`. Fields given beside `pins` (`name`, `type`, `side` or `angle`, `length`, `hidden`) go to every pin listed, and a pin's own fields win. A pin's `number` is changed in its own object only, since two pins cannot share one. If any pin is refused, nothing changes.", edits: true,
+    example: json!({"part": "RES-0603-WIDE", "pins": ["1", {"pin": "2", "name": "B"}], "type": "passive", "length": "200mil"}),
+    run: |s, v| {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Row { Number(String), One { pin: String, unit: Option<u32>, index: Option<usize>, #[serde(flatten)] change: PinChange } }
+        #[derive(Deserialize)]
+        struct A { part: String, pins: Vec<Row>, #[serde(flatten)] all: PinChange }
+        let a: A = params("part.pins.set", v)?;
+        super::footprint::needs_part(&a.part)?;
+        if a.pins.is_empty() {
+            return Err(Error::Refused("`pins` is empty: list the pins to change, such as [\"1\", \"2\"] (part.get shows them)".into()));
+        }
+        if a.all.number.is_some() || a.all.at.is_some() {
+            return Err(Error::Refused(format!("`{}` beside `pins` would give every pin the same one: put it in that pin's own object, such as {{\"pin\": \"1\", \"number\": \"A1\"}}", if a.all.number.is_some() { "number" } else { "at" })));
         }
         let p = edit(s, &a.part)?;
-        if let Some(n) = &a.number
-            && *n != a.pin
-            && p.pins().any(|q| q.number == *n)
-        {
-            return Err(Error::Refused(format!("`{}` already has pin {n}", p.id)));
+        let mut done = vec![];
+        for row in a.pins {
+            let (pin, unit, index, change) = match row {
+                Row::Number(pin) => (pin, None, None, a.all.clone()),
+                Row::One { pin, unit, index, change } => (pin, unit, index, a.all.over(change)),
+            };
+            done.push(set_pin(p, &pin, unit, index, change)?);
         }
-        let id = p.id.clone();
-        if a.index.is_some() && a.unit.is_none() {
-            return Err(Error::Refused("give a unit when selecting a pin by index".into()));
-        }
-        let unit = a.unit.unwrap_or_else(|| p.units.iter().position(|unit| pin_row(unit, &a.pin, None).is_some()).map_or(1, |i| i as u32 + 1));
-        let number = on_unit(p, Some(unit), |symbol| {
-            let index = pin_row(symbol, &a.pin, a.index).ok_or_else(|| Error::Refused(format!("{id} has no matching pin {} on unit {unit}", a.pin)))?;
-            let pin = &mut symbol.pins[index];
-            // Keep the electrical end still unless `at` moves it.
-            let hot = a.at.map_or(pin.hot(), P::pt);
-            let out = a.angle.unwrap_or(pin.angle);
-            if let Some(l) = a.length {
-                pin.length = l.0;
-            }
-            if a.at.is_some() || a.angle.is_some() || a.length.is_some() {
-                pin.angle = out.rem_euclid(360.0);
-                pin.at = Point::polar(hot, pin.length, out + 180.0);
-            }
-            if let Some(n) = a.number {
-                pin.number = n;
-            }
-            if let Some(n) = a.name {
-                pin.name = n;
-            }
-            if let Some(e) = electrical {
-                pin.electrical = e;
-            }
-            if let Some(h) = a.hidden {
-                pin.hidden = h;
-            }
-            Ok(pin.number.clone())
-        })?;
-        Ok(json!({"pin": number}))
+        Ok(json!({"pins": done}))
     });
 
 cmd!(PART_PIN_REMOVE, "part.pin.remove", "Delete Pin", "Remove a pin from an open part. Give the pin number and a 1-based unit and optional 0-based index for a specific row. Without a unit, remove that pin number from all units.", edits: true,
@@ -908,7 +967,7 @@ cmd!(PART_UNIT_REMOVE, "part.unit.remove", "Remove Part", "Remove unit `unit` (f
 
 // ---- footprint
 
-cmd!(PART_PAD_ADD, "part.pad.add", "Place Pad", "Add a pad to an open part's footprint. SMD by default; give `hole` (drill diameter) for a plated through-hole pad. `name` (matching a pin number) defaults to the next free number; `shape` is rect, round, roundrect (SMD default) or octagon. The stack: `mask` and `paste` expansions (a length, negative shrinks; \"rule\" follows the board rules), `corner` (a rounded rectangle's corner, 0 to 100 percent), `slot` (a through-hole's slot length, longer than the hole), `plated` (default true) and, for a through-hole pad, `bottom_size` and `bottom_shape` when the bottom side differs.", edits: true,
+cmd!(PART_PAD_ADD, "part.pad.add", "Place Pad", "Add a pad to an open part's footprint. SMD by default; give `hole` (drill diameter) for a plated through-hole pad. `name` (matching a pin number) defaults to the next free number; `shape` is rect, round, roundrect (SMD default) or octagon. The stack: `mask` and `paste` expansions (a length, negative shrinks; \"rule\" follows the board rules), `corner` (a rounded rectangle's corner, 0 to 100 percent), `slot` (a through-hole's slot length, longer than the hole), `plated` (default true) and, for a through-hole pad, `mid_size` and `mid_shape` when the inner copper layers differ from the top, and `bottom_size` and `bottom_shape` when the bottom side does ([0, 0] is the same as the top again).", edits: true,
     example: json!({"part": "RES-0603-WIDE", "at": ["-0.8mm", "0mm"], "size": ["0.9mm", "1mm"]}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -960,7 +1019,7 @@ cmd!(PART_PAD_ARRAY, "part.pad.array", "Place Pad Array", "Add a row (or grid) o
         Ok(json!({"pads": names}))
     });
 
-cmd!(PART_PAD_SET, "part.pad.set", "Pad Properties", "Change one pad of an open part, found by name (`pad`): `name`, `at`, `size`, `shape`, `hole` (a drill for through-hole, or 0 to make it SMD), `angle`, and the stack fields of part.pad.add (`mask`, `paste`, `corner`, `slot`, `plated`, `bottom_size`, `bottom_shape`). Only the fields you give change.", edits: true,
+cmd!(PART_PAD_SET, "part.pad.set", "Pad Properties", "Change one pad of an open part, found by name (`pad`): `name`, `at`, `size`, `shape`, `hole` (a drill for through-hole, or 0 to make it SMD), `angle`, and the stack fields of part.pad.add (`mask`, `paste`, `corner`, `slot`, `plated`, `mid_size`, `mid_shape`, `bottom_size`, `bottom_shape`). Only the fields you give change.", edits: true,
     example: json!({"part": "RES-0603-WIDE", "pad": "1", "size": ["1.1mm", "1mm"]}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -998,7 +1057,7 @@ cmd!(PART_PAD_SET, "part.pad.set", "Pad Properties", "Change one pad of an open 
             (h.slot, h.plated) = (old.slot.filter(|l| *l > h.diameter), old.plated);
         }
         new.expansion = pad.expansion;
-        new.bottom = if new.hole.is_some() { pad.bottom } else { None };
+        (new.mid, new.bottom) = if new.hole.is_some() { (pad.mid, pad.bottom) } else { (None, None) };
         new.net = pad.net;
         // A surface pad stays on its side of the board.
         if new.hole.is_none() && pad.hole.is_none() {
@@ -1235,6 +1294,8 @@ mod tests {
             (json!({"pad": "2", "bottom_size": ["0.5mm", "1.6mm"]}), "bottom side must be bigger"),
             (json!({"pad": "2", "hole": "1.6mm", "size": ["3mm", "2mm"]}), "bottom side must be bigger"),
             (json!({"pad": "2", "bottom_shape": "star"}), "not a pad shape"),
+            (json!({"pad": "1", "mid_size": ["1mm", "1mm"]}), "pad 1 has no hole, so it has no inner layers"),
+            (json!({"pad": "2", "mid_size": ["0.5mm", "1.6mm"]}), "inner layers must be bigger"),
             (json!({"pad": "1", "corner": 150}), "from 0 (square) to 100"),
             (json!({"pad": "1", "corner": 50, "shape": "round"}), "roundrect"),
             (json!({"pad": "1", "mask": "lots"}), "\"rule\""),
@@ -1246,10 +1307,52 @@ mod tests {
             assert!(e.contains(says), "{change}: {e}");
             assert_eq!(s.editing[0].footprint, before, "{change} changed the footprint");
         }
+        // The inner layers take their own size; moving the pad keeps it and [0, 0] drops it.
+        s.run("part.pad.set", json!({"part": "STACK", "pad": "2", "mid_size": ["1.4mm", "1.4mm"], "mid_shape": "round"})).unwrap();
+        s.run("part.pad.set", json!({"part": "STACK", "pad": "2", "at": ["3mm", 0]})).unwrap();
+        assert_eq!((pad(&s, "2").mid, pad(&s, "2").bottom.is_some()), (Some((pcb::PadShape::Round, pt(mm(1.4), mm(1.4)))), true));
+        assert!(s.run("part.get", json!({"part": "STACK"})).unwrap().to_string().contains("\"mid\":["), "part.get shows the inner size");
+        s.run("part.pad.set", json!({"part": "STACK", "pad": "2", "mid_size": [0, 0]})).unwrap();
+        assert_eq!(pad(&s, "2").mid, None);
         // A non-plated slot may fill its pad, and arrays take the stack too.
         s.run("part.pad.set", json!({"part": "STACK", "pad": "2", "slot": "3mm"})).unwrap();
         s.run("part.pad.array", json!({"part": "STACK", "at": [0, "5mm"], "count": 2, "pitch": ["3mm", 0], "size": ["2mm", "1mm"], "start": 3, "mask": "0.1mm"})).unwrap();
         assert_eq!((pad(&s, "3").expansion.mask, pad(&s, "4").expansion.mask), (Some(mm(0.1)), Some(mm(0.1))));
+    }
+
+    #[test]
+    fn several_pins_change_in_one_step_or_not_at_all() {
+        let mut s = crate::session();
+        s.run("part.new", json!({"id": "BULK"})).unwrap();
+        for n in 1..=4 {
+            s.run("part.pin.add", json!({"part": "BULK", "at": ["-300mil", format!("{}mil", -100 * n)], "side": "left"})).unwrap();
+        }
+        let edits = s.edits;
+        let out = s.run("part.pins.set", json!({"part": "BULK", "pins": ["1", "2", {"pin": "3", "name": "EN", "type": "in"}, {"pin": "4", "number": "9"}], "type": "power", "length": "100mil", "hidden": true})).unwrap();
+        assert_eq!(out["pins"], json!(["1", "2", "3", "9"]));
+        assert_eq!(s.edits, edits + 1, "one undo step");
+        let pins = |s: &Session| s.editing[0].symbol.pins.iter().map(|p| (p.number.clone(), p.name.clone(), coppercraft_parts::pin_type_name(p.electrical), p.length, p.hidden, p.hot())).collect::<Vec<_>>();
+        let got = pins(&s);
+        assert!(got.iter().all(|p| p.3 == mm(2.54) && p.4), "{got:?}");
+        assert_eq!(got.iter().map(|p| p.2).collect::<Vec<_>>(), ["power", "power", "in", "power"], "a pin's own type wins");
+        assert_eq!((got[2].1.as_str(), got[3].0.as_str()), ("EN", "9"));
+        assert_eq!(got[0].5, pt(-mm(7.62), -mm(2.54)), "the electrical end stays where it was");
+        // One bad pin leaves every pin as it was, and the refusal names the fix.
+        for (change, says) in [
+            (json!({"pins": ["1", "7"], "type": "in"}), "no matching pin 7"),
+            (json!({"pins": ["1", {"pin": "2", "number": "9"}], "type": "in"}), "already has pin 9"),
+            (json!({"pins": ["1", "2"], "number": "5"}), "put it in that pin's own object"),
+            (json!({"pins": ["1", "2"], "length": 0}), "more than 0"),
+            (json!({"pins": [], "type": "in"}), "`pins` is empty"),
+        ] {
+            let mut p = change.clone();
+            p["part"] = json!("BULK");
+            let e = s.run("part.pins.set", p).unwrap_err().to_string();
+            assert!(e.contains(says), "{change}: {e}");
+            assert_eq!(pins(&s), got, "{change} changed a pin");
+        }
+        s.run("edit.undo", json!({})).unwrap();
+        assert!(pins(&s).iter().all(|p| p.2 == "passive" && !p.4), "undo takes every pin back");
     }
 
     #[test]

@@ -58,11 +58,13 @@ pub fn schema_from_example(example: &Value) -> Value {
 }
 
 fn effect(c: &Command) -> Effect {
-    match c.id {
-        "project.new" | "project.open" => Effect::Replaces,
-        "project.save" | "export.gerbers" | "outjob.run" => Effect::Files,
-        _ if c.edits || c.id.starts_with("edit.") => Effect::Edits,
-        _ => Effect::ReadOnly,
+    use coppercraft_engine::Effect as Of;
+    match c.effect() {
+        Of::Reads => Effect::ReadOnly,
+        // Not read-only: a later command without `items` works on the selection.
+        Of::Selects | Of::Edits => Effect::Edits,
+        Of::Replaces => Effect::Replaces,
+        Of::Files => Effect::Files,
     }
 }
 

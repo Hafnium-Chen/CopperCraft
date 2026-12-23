@@ -190,7 +190,7 @@ fn value_text(kind: &RuleKind, key: &str, v: &Value) -> Result<String> {
     })
 }
 
-cmd!(RULES_LIST, "rules.list", "Rules", "List a board's design rules: name, kind, priority (1 wins), scope queries and values. The checker uses the highest-priority enabled rule whose scope matches the objects.", edits: false,
+cmd!(RULES_LIST, "rules.list", "Rules", "List a board's design rules: name, kind, priority (1 wins), scope queries and values. The checker uses the highest-priority enabled rule whose scope matches the objects.", edits: false, effect: Reads,
     example: json!({"board": 0}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -415,7 +415,7 @@ cmd!(RULES_IMPORT, "rules.import", "Import Rules", "Load design rules from an Al
         Ok(json!({"added": added, "replaced": replaced, "rules": b.rules.len(), "warnings": warnings}))
     });
 
-cmd!(RULES_EXPORT, "rules.export", "Export Rules", "Write a board's design rules to an Altium .RUL file or a .ccrules file (one rule per line), chosen by the extension. In a .RUL, rules that follow an impedance profile also get Altium's profile keys.", edits: false,
+cmd!(RULES_EXPORT, "rules.export", "Export Rules", "Write a board's design rules to an Altium .RUL file or a .ccrules file (one rule per line), chosen by the extension. In a .RUL, rules that follow an impedance profile also get Altium's profile keys.", edits: false, effect: Files,
     example: json!({"board": 0, "path": "rules.ccrules"}),
     run: |s, v| {
         #[derive(Deserialize)]

@@ -14,6 +14,28 @@ pub fn all() -> Vec<&'static Command> {
     vec![&SCH_SHEET_TEMPLATE_APPLY, &SCH_SHEET_TEMPLATE_LIST, &SCH_SHEET_FRAME, &PROJECT_LOGO]
 }
 
+/// The display options of `sch.sheet.set`: the paper's colour, whether the border and its zones are
+/// drawn, and the parameters to take away. A parameter the sheet does not have is refused by name.
+pub(crate) fn set_display(sheet: &mut sch::Sheet, color: Option<&Value>, border: Option<bool>, zones: Option<bool>, remove: &[String]) -> crate::Result<()> {
+    if let Some(c) = color {
+        sheet.frame.sheet_color = super::sheets::colour(c)?;
+    }
+    if let Some(on) = border {
+        sheet.frame.hide_border = !on;
+    }
+    if let Some(on) = zones {
+        sheet.frame.hide_zones = !on;
+    }
+    for name in remove {
+        let at = sheet.params.iter().position(|p| p.name.eq_ignore_ascii_case(name)).ok_or_else(|| {
+            let have: Vec<&str> = sheet.params.iter().map(|p| p.name.as_str()).collect();
+            Error::Refused(format!("sheet {} has no parameter `{name}` (it has {})", sheet.name, if have.is_empty() { "none".to_string() } else { have.join(", ") }))
+        })?;
+        sheet.params.remove(at);
+    }
+    Ok(())
+}
+
 /// A sheet's paper, orientation, template and parameters, as commands report them.
 pub(crate) fn sheet_json(sh: &sch::Sheet) -> Value {
     json!({
@@ -25,6 +47,9 @@ pub(crate) fn sheet_json(sh: &sch::Sheet) -> Value {
         "y_zones": sh.frame.y_zones,
         "margin": sh.frame.margin,
         "border_color": sh.frame.border_color.map(|c| format!("#{c:06X}")),
+        "sheet_color": sh.frame.sheet_color.map(|c| format!("#{c:06X}")),
+        "show_border": !sh.frame.hide_border,
+        "show_zones": !sh.frame.hide_zones,
         "template": if sh.template.is_empty() { frame::DEFAULT } else { &sh.template },
         "params": sh.params.iter().map(|p| json!({p.name.clone(): p.value.clone()})).collect::<Vec<_>>(),
     })
@@ -81,7 +106,7 @@ cmd!(SCH_SHEET_TEMPLATE_APPLY, "sch.sheet.template.apply", "Apply Sheet Template
         Ok(json!({"sheets": s.project.sheets.iter().map(|x| sheet_json(x)).collect::<Vec<_>>()}))
     });
 
-cmd!(SCH_SHEET_TEMPLATE_LIST, "sch.sheet.template.list", "Sheet Templates", "The sheet templates this project can use (its own `templates/*.ccsheet` first, then the built-in ones) and the paper sizes sheets can be.", edits: false,
+cmd!(SCH_SHEET_TEMPLATE_LIST, "sch.sheet.template.list", "Sheet Templates", "The sheet templates this project can use (its own `templates/*.ccsheet` first, then the built-in ones) and the paper sizes sheets can be.", edits: false, effect: Reads,
     example: json!({}),
     run: |s, _| {
         let own: Vec<&str> = s.project.templates.iter().map(|t| t.name.as_str()).collect();
@@ -90,7 +115,7 @@ cmd!(SCH_SHEET_TEMPLATE_LIST, "sch.sheet.template.list", "Sheet Templates", "The
         Ok(json!({"templates": templates, "papers": papers, "default": frame::DEFAULT}))
     });
 
-cmd!(SCH_SHEET_FRAME, "sch.sheet.frame", "Sheet Frame", "What sheet `sheet`'s border and title block show: its paper and template, every title block field as filled in (from the sheet's parameters, then the project's, then version control and the last save), and the drawing area inside the border, in mm.", edits: false,
+cmd!(SCH_SHEET_FRAME, "sch.sheet.frame", "Sheet Frame", "What sheet `sheet`'s border and title block show: its paper and template, every title block field as filled in (from the sheet's parameters, then the project's, then version control and the last save), and the drawing area inside the border, in mm.", edits: false, effect: Reads,
     example: json!({"sheet": 0}),
     run: |s, v| {
         #[derive(Deserialize)]

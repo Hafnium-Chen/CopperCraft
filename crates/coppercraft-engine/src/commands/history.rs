@@ -23,7 +23,7 @@ pub(super) fn steps(command: &str, v: Value, available: usize) -> Result<usize> 
     Ok(n)
 }
 
-cmd!(EDIT_HISTORY, "edit.history", "Undo History", "List the changes that can be undone (oldest first, the last one is undone first) and those that can be redone (next first). `edit.undo {\"steps\": 3}` goes back three.", edits: false,
+cmd!(EDIT_HISTORY, "edit.history", "Undo History", "List the changes that can be undone (oldest first, the last one is undone first) and those that can be redone (next first). `edit.undo {\"steps\": 3}` goes back three.", edits: false, effect: Reads,
     example: json!({}),
     run: |s, _| {
         let (undo, redo) = s.history();
