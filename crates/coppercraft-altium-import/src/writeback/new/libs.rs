@@ -91,7 +91,7 @@ fn check_pin_text(parts: &[Part]) -> Result<(), Error> {
 }
 
 /// The SchLib and PcbLib bytes for `parts`, named `<name>.SchLib` and `<name>.PcbLib`.
-pub fn render_library(parts: &[Part], name: &str) -> Result<(Vec<(String, Vec<u8>)>, Report), Error> {
+pub fn render_library(parts: &[Part], name: &str) -> Result<super::Rendered, Error> {
     let mut report = Report::default();
     check_pin_text(parts)?;
     let base = super::safe(name, "Library");

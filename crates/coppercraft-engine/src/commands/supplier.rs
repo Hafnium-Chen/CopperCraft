@@ -245,7 +245,7 @@ cmd!(PART_SUPPLIER_CREATE, "part.supplier.create", "Create Part from Supplier Re
             if v.get("footprint").is_none() {
                 return Err(Error::Refused(format!("with `pins` or `pins_csv`, give `footprint` too: {{\"ipc\": \"qfn\", \"dims\": {{...}}}} with the package numbers of {}'s datasheet, or {{\"generator\": \"soic\", \"pins\": 8}}", a.mpn)));
             }
-            let mut b = v.clone();
+            let mut b = v;
             b["id"] = json!(id);
             if a.description.is_empty() {
                 b["description"] = json!(a.category);
