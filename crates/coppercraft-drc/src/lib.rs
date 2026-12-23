@@ -585,7 +585,7 @@ impl<'a> Ctx<'a> {
             pcb::Kind::Pour(p) => {
                 for g in &p.fill {
                     let geo = Geo::polygon(shapes::rings(xf.polygon(g)));
-                    self.put(p.layer, xf, p.net.or(item.net), vec![geo], owner, &key);
+                    self.put(p.layer, xf, p.net.or(item.net), &[geo], owner, &key);
                 }
             }
             pcb::Kind::Text(t) if t.layer.is_copper() => self.text(t, xf, item.net, owner, &key),
@@ -603,9 +603,9 @@ impl<'a> Ctx<'a> {
     }
 
     /// `geos` on every copper layer that `layer` lands on.
-    fn put(&mut self, layer: Layer, xf: Place, net: Option<NetId>, geos: Vec<Geo>, owner: usize, key: &ItemRef) {
+    fn put(&mut self, layer: Layer, xf: Place, net: Option<NetId>, geos: &[Geo], owner: usize, key: &ItemRef) {
         for p in self.copper.targets(layer, xf.mirror()) {
-            for geo in &geos {
+            for geo in geos {
                 self.add(p, net, geo.clone(), owner, key, false);
             }
         }
@@ -615,7 +615,7 @@ impl<'a> Ctx<'a> {
     /// fail a gap drawn at the rule.
     fn shape(&mut self, kind: &pcb::Kind, xf: Place, net: Option<NetId>, owner: usize, key: &ItemRef) {
         if let Some((layer, shape)) = shapes::Shape::of(kind, xf).filter(|(layer, _)| !self.copper.targets(*layer, false).is_empty()) {
-            self.put(layer, xf, net, geos(shape, ARC_TOLERANCE), owner, key);
+            self.put(layer, xf, net, &geos(shape, ARC_TOLERANCE), owner, key);
         }
     }
 
@@ -627,7 +627,7 @@ impl<'a> Ctx<'a> {
         } else {
             font::board_outline(&placed).into_iter().map(|g| Geo::polygon(shapes::rings(g))).collect()
         };
-        self.put(t.layer, xf, net, geos, owner, key);
+        self.put(t.layer, xf, net, &geos, owner, key);
     }
 
     fn width(&mut self, owner: usize, (layer, mirror): (Layer, bool), width: Coord, key: &ItemRef, at: Point) {
