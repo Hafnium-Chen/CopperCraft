@@ -523,7 +523,11 @@ impl Shell {
                 if let Some(t) = self.pn.pe.pin_table.clone()
                     && self.pe_run("part.symbol.from_pins", json!({"table": t})).is_some()
                 {
-                    self.pn.pe.pin_table = None;
+                    // The new symbol is there to edit: a Pin tool left on, as a new part starts with,
+                    // would put another pin at every click. No old selection or unit is left.
+                    let st = &mut self.pn.pe;
+                    (st.pin_table, st.tool, st.sel, st.unit) = (None, PeTool::Select, None, 1);
+                    st.points.clear();
                     if let Some(d) = self.docs.get_mut(self.active) {
                         d.fit = Some(super::super::Fit::Objects);
                     }
@@ -1562,6 +1566,25 @@ mod tests {
         let with = canvas(&mut s, &ctx, vec![]).len();
         s.session.editing.last_mut().unwrap().symbol.pins[0].hide_name = true;
         assert!(canvas(&mut s, &ctx, vec![]).len() < with, "a name that is not hidden is drawn");
+    }
+
+    #[test]
+    fn a_symbol_made_from_pins_can_be_edited_at_once() {
+        let mut s = Shell::new(&egui::Context::default(), None);
+        s.dispatch("app.new.library.schematic_library");
+        s.dispatch("part.unit.add");
+        s.dispatch("part.pins.text:1,OUT,out|2,IN,in");
+        s.dispatch("part.pins.apply");
+        let sym = |s: &Shell| s.pe_active().unwrap().0.symbol;
+        let made = sym(&s);
+        let hot = made.pins[0].hot();
+        s.pe_click(hot, true, 10 * MIL);
+        assert_eq!(sym(&s), made, "a click adds nothing");
+        assert!(matches!(&s.pn.pe.sel, Some(PeSel::Pin { unit: 1, index: 0, .. })), "it selects the pin");
+        s.dispatch("edit.delete");
+        assert_eq!(sym(&s).pins, made.pins[1..]);
+        s.dispatch("edit.undo");
+        assert_eq!(sym(&s), made);
     }
 
     #[test]
