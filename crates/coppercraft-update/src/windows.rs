@@ -69,8 +69,9 @@ impl Installer {
         &self.package.title
     }
 
-    /// Start it in place of this copy, without questions. Call it last: it replaces this program.
-    pub fn run(&self) -> Result<(), String> {
+    /// Start it in place of this copy, without questions; `reopen` opens CopperCraft when it is done.
+    /// Call it last: it replaces this program.
+    pub fn run(&self, reopen: bool) -> Result<(), String> {
         let refused = || format!("the installer of {} was changed after its download, so it was not run", self.package.title);
         // Others may read the file but not write, rename or delete it while this handle is open. The
         // installer inherits the handle, so the file that was checked is the one that runs, to its end.
@@ -88,7 +89,7 @@ impl Installer {
         // NSIS takes the rest of the line after /D= as the folder, without quotes.
         let mut to = OsString::from("/D=");
         to.push(folder);
-        let started = std::process::Command::new(&self.path).arg("/S").raw_arg(to).current_dir(self.path.parent().unwrap_or(Path::new("."))).spawn();
+        let started = std::process::Command::new(&self.path).arg("/S").args(reopen.then_some("/REOPEN")).raw_arg(to).current_dir(self.path.parent().unwrap_or(Path::new("."))).spawn();
         started.map(drop).map_err(|e| format!("could not start the installer: {e}"))
     }
 }

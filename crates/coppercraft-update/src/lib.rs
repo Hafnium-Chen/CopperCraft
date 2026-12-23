@@ -1,8 +1,11 @@
 //! Which builds an installed copy updates to, and how: through Sparkle in the packaged Mac app, and
-//! with [`fetch`] on Windows. On Linux the system's own updater installs the package.
+//! with [`fetch`] on Windows. On Linux the system's own updater installs the package, and [`apt`] reads
+//! what it knows.
 
 #[cfg(any(windows, test))]
 mod feed;
+#[cfg(any(target_os = "linux", test))]
+pub mod apt;
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
@@ -45,6 +48,22 @@ impl Channel {
     }
 }
 
+/// What is known about newer versions.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum State {
+    #[default]
+    Unchecked,
+    Checking,
+    /// Nothing newer is out.
+    Current,
+    /// This version is here, checked, and installs when the app quits.
+    Ready(String),
+    /// This version is out, but not here yet.
+    Offered(String),
+    /// Why the last check failed.
+    Failed(String),
+}
+
 /// The channel this copy follows, given the one chosen in Preferences; None when it does not update.
 pub fn channel(chosen: Option<Channel>) -> Option<Channel> {
     Channel::built().map(|built| chosen.unwrap_or(built))
@@ -57,11 +76,16 @@ pub fn build() -> Option<&'static str> {
 
 #[cfg(target_os = "macos")]
 mod mac {
-    use std::ffi::{CString, c_char};
+    use super::State;
+    use std::ffi::{CStr, CString, c_char, c_int};
+    use std::time::{Duration, SystemTime};
 
     unsafe extern "C" {
         fn coppercraft_update_start(feed: *const c_char) -> bool;
         fn coppercraft_update_check();
+        fn coppercraft_update_look();
+        fn coppercraft_update_state(checked: *mut f64, text: *mut c_char, size: usize) -> c_int;
+        fn coppercraft_update_restart() -> bool;
     }
 
     /// Follow `channel`: check now, then every hour. False when this app carries no updater.
@@ -75,9 +99,41 @@ mod mac {
         // The bridge ignores calls off the main thread or before startup.
         unsafe { coppercraft_update_check() }
     }
+
+    /// Check now without a window; [`status`] tells what came of it.
+    pub fn look() {
+        // As for `check`.
+        unsafe { coppercraft_update_look() }
+    }
+
+    /// What Sparkle found, and when it last reached the feed.
+    pub fn status() -> (State, Option<SystemTime>) {
+        let (mut checked, mut text) = (0.0, [0 as c_char; 512]);
+        // The bridge writes at most the size given, and always the zero at the end.
+        let (state, text) = unsafe {
+            let state = coppercraft_update_state(&raw mut checked, text.as_mut_ptr(), text.len());
+            (state, CStr::from_ptr(text.as_ptr()).to_string_lossy().into_owned())
+        };
+        let state = match state {
+            1 => State::Checking,
+            2 => State::Current,
+            3 => State::Ready(text),
+            4 => State::Offered(text),
+            5 => State::Failed(text),
+            _ => State::Unchecked,
+        };
+        (state, (checked > 0.0).then(|| SystemTime::UNIX_EPOCH + Duration::from_secs_f64(checked)))
+    }
+
+    /// Quit, install the update that is ready and open the new version. The app is asked to quit in the
+    /// usual way and may refuse, after which this can be called again. False when no update is ready.
+    pub fn restart() -> bool {
+        // As for `check`.
+        unsafe { coppercraft_update_restart() }
+    }
 }
 #[cfg(target_os = "macos")]
-pub use mac::{check, start};
+pub use mac::{check, look, restart, start, status};
 
 #[cfg(test)]
 mod tests {

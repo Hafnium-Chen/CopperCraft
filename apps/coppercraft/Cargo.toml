@@ -29,6 +29,7 @@ coppercraft-models = { path = "../../crates/coppercraft-models" }
 bytemuck = "1"
 coppercraft-route = { path = "../../crates/coppercraft-route" }
 coppercraft-outjob = { path = "../../crates/coppercraft-outjob" }
+jiff = "1"
 coppercraft-update = { path = "../../crates/coppercraft-update" }
 coppercraft-vcs = { path = "../../crates/coppercraft-vcs" }
 coppercraft-mcp = { path = "../../crates/coppercraft-mcp" }

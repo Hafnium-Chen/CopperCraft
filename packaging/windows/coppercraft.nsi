@@ -3,6 +3,7 @@ SetCompressor /SOLID lzma
 SetCompressorDictSize 64
 !include "LogicLib.nsh"
 !include "x64.nsh"
+!include "FileFunc.nsh"
 
 Name "${NAME}"
 Icon "${ICON}"
@@ -17,6 +18,24 @@ Function .onInit
     Abort
   ${EndIf}
   SetRegView 64
+FunctionEnd
+
+; "Restart to Update" passes /REOPEN. The old program is still there after a failure, so open that.
+!macro Reopen
+  ${GetParameters} $0
+  ClearErrors
+  ${GetOptions} $0 "/REOPEN" $1
+  ${IfNot} ${Errors}
+    Exec '"$INSTDIR\coppercraft.exe"'
+  ${EndIf}
+!macroend
+
+Function .onInstSuccess
+  !insertmacro Reopen
+FunctionEnd
+
+Function .onInstFailed
+  !insertmacro Reopen
 FunctionEnd
 
 Page directory

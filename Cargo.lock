@@ -813,6 +813,7 @@ dependencies = [
  "fmv-macos-events",
  "hidapi",
  "image",
+ "jiff",
  "muda",
  "rfd",
  "rstar",

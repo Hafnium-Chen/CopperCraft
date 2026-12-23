@@ -9,6 +9,7 @@
 //! `COPPERCRAFT_THEME=light` starts in the light theme; dev runs never write the file.
 
 mod schematic;
+mod updates;
 pub use schematic::{Show, break_gap, break_show, reset_designators};
 #[cfg(test)]
 pub use schematic::{Cut, set_break_wire, set_reset_designators};
@@ -539,11 +540,15 @@ impl Shell {
             self.prefs_ui.map_dirty = false;
         }
         self.units_mm = p.units_mm;
+        let switched = p.update_channel != get().update_channel;
         solidcraft_theme::set_dark(p.dark);
         if let Err(e) = self.session.run("preferences.device_sheets", json!({"folders": p.device_sheets})) {
             self.messages.push(e.to_string());
         }
         self.prefs_ui.error = store(&p).err();
+        if switched {
+            self.update_channel_changed();
+        }
     }
 
     pub(super) fn prefs_dialog(&mut self, ctx: &egui::Context) {
@@ -628,7 +633,7 @@ impl Shell {
         match self.prefs_ui.page {
             Page::General => {
                 title(ui, "General", "How CopperCraft looks and which units it starts in.");
-                egui::Grid::new("prefs-general").num_columns(2).spacing([16.0, 10.0]).show(ui, |ui| {
+                egui::Grid::new("prefs-general").num_columns(2).min_col_width(updates::LABELS).spacing([16.0, 10.0]).show(ui, |ui| {
                     ui.label("Units");
                     ui.horizontal(|ui| {
                         ui.radio_value(&mut p.units_mm, false, "Imperial (mil)");
@@ -648,6 +653,7 @@ impl Shell {
                     ui.label(RichText::new("The panels and menus; sheets stay white paper and boards stay black.").color(t.form_dim).small());
                     ui.end_row();
                 });
+                self.updates_section(ui, p);
             }
             Page::Autosave => {
                 title(ui, "Autosave", "Unsaved work is copied aside so it can be recovered if CopperCraft closes unexpectedly. Your files change only when you save.");

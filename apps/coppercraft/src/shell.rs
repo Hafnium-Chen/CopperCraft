@@ -112,7 +112,6 @@ mod libdoc;
 mod viewcmds;
 mod view3d;
 mod planning;
-#[cfg(target_os = "windows")]
 mod updates;
 
 use crate::view;
@@ -313,7 +312,6 @@ pub struct Shell {
     home: home::State,
     /// The one task the window waits for, and its progress popup.
     jobs: jobs::Jobs,
-    #[cfg(target_os = "windows")]
     updates: updates::Updates,
     np: new_project::Dialog,
     /// Schematic annotation preview.
@@ -398,7 +396,6 @@ impl Shell {
             fm: Default::default(),
             home: home::State::new(home::at_start(open.is_some())),
             jobs: jobs::Jobs::new(ctx),
-            #[cfg(target_os = "windows")]
             updates: Default::default(),
             np: Default::default(),
             annotation: None,
@@ -1291,7 +1288,6 @@ impl eframe::App for Shell {
         self.cross_frame();
         self.auto_panels();
         self.jobs_frame(&ctx);
-        #[cfg(target_os = "windows")]
         self.updates_frame(&ctx);
         if !self.home.active && self.annotation.is_none() && !self.job_running() {
             self.handle_keys(&ctx);
