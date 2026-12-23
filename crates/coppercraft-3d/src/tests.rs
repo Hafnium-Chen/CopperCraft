@@ -391,3 +391,24 @@ fn a_footprint_cutout_is_cut_from_the_3d_board() {
     let lost = top_area(&build(&plain, &NoModels), core) - top_area(&build(&cut, &NoModels), core);
     assert!((lost - 0.16).abs() < 1e-6, "full view: {lost} mm2 cut, 0.16 expected");
 }
+
+#[test]
+fn a_scoped_mask_rule_opens_the_mask_over_its_pads() {
+    let mut b = usb_board();
+    b.rules.retain(|r| r.kind() != pcb::RuleKind::SolderMaskExpansion);
+    // The widest opening over R1's pads, which are kept to one part so nothing else is near.
+    b.components.retain(|c| c.designator == "R1");
+    b.items.clear();
+    let width = |b: &pcb::Board| {
+        let f = board::Flat::of(b);
+        f.openings.iter().flatten().flatten().map(|c| c.iter().map(|p| p.x).max().unwrap() - c.iter().map(|p| p.x).min().unwrap()).max().unwrap()
+    };
+    let before = width(&b);
+    let mut rule = pcb::Rule::new(pcb::RuleKind::SolderMaskExpansion, "R1Mask", 1);
+    rule.set("EXPANSION", "0.05mm");
+    rule.set_scope1("InComponent('R2')");
+    b.rules.push(rule);
+    assert_eq!(width(&b), before, "a rule for another part");
+    b.rules.last_mut().unwrap().set_scope1("InComponent('R1')");
+    assert!((width(&b) - before - 100_000).abs() <= 2, "{} then {}", before, width(&b));
+}

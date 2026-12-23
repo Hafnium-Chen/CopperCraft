@@ -245,6 +245,25 @@ pub enum Expr {
     Xor(Box<Expr>, Box<Expr>),
 }
 
+impl Expr {
+    /// Calls `f` on this expression and on every one inside it.
+    pub fn each(&self, f: &mut dyn FnMut(&Expr)) {
+        f(self);
+        match self {
+            Expr::Not(a) => a.each(f),
+            Expr::And(a, b) | Expr::Or(a, b) | Expr::Xor(a, b) => {
+                a.each(f);
+                b.each(f);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// The properties a comparison with a text value answers from [`ObjectInfo`]'s own methods
+/// (`Net = 'GND'`), in lower case. Any other property is left to [`ObjectInfo::text`].
+pub const TEXT_PROPERTIES: [&str; 13] = ["objectkind", "net", "netclass", "component", "designator", "componentclass", "layer", "footprint", "polygon", "polygonname", "differentialpair", "padclass", "name"];
+
 /// A compiled query plus the warnings parsing produced.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Query {
@@ -799,6 +818,7 @@ fn compare(prop: &str, op: CmpOp, lit: &Literal, o: &dyn ObjectInfo) -> bool {
         "differentialpair" => o.diff_pair().is_some_and(cmp_str),
         "padclass" => list(o.pad_classes()),
         "name" => o.name().is_some_and(cmp_str),
+        // A property added above goes in [`TEXT_PROPERTIES`] too.
         _ => o.text(prop).is_some_and(|v| cmp_str(&v)),
     }
 }
@@ -806,6 +826,28 @@ fn compare(prop: &str, op: CmpOp, lit: &Literal, o: &dyn ObjectInfo) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_listed_text_properties_are_the_ones_compared_without_asking_for_text() {
+        struct Asked(std::cell::Cell<bool>);
+        impl ObjectInfo for Asked {
+            fn kind(&self) -> ObjectKind {
+                ObjectKind::Pad
+            }
+            fn text(&self, _: &str) -> Option<String> {
+                self.0.set(true);
+                None
+            }
+        }
+        for prop in TEXT_PROPERTIES.iter().copied().chain(["Colour"]) {
+            let o = Asked(Default::default());
+            Query::parse(&format!("{prop} = 'x'")).unwrap().matches(&o);
+            assert_eq!(o.0.get(), prop == "Colour", "{prop}");
+        }
+        let mut seen = vec![];
+        Query::parse("not (IsVia and Foo) or Net = 'A'").unwrap().expr.each(&mut |e| seen.push(matches!(e, Expr::Unsupported(_) | Expr::Cmp(..))));
+        assert_eq!(seen.iter().filter(|s| **s).count(), 2);
+    }
 
     #[test]
     fn wildcards() {
