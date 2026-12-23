@@ -134,7 +134,7 @@ impl Shell {
         let mut st = std::mem::take(&mut self.align.pours);
         st.checked.retain(|id| rows.iter().any(|r| r.id == *id));
         let (mut open, mut act, mut mv): (bool, Option<&str>, Option<(usize, usize)>) = (true, None, None);
-        super::dialog::window(ctx, "Polygon Pour Manager", super::dialog::Size::Large).id(egui::Id::unique("pour_manager")).open(&mut open).fade_in(false).show(ctx, |ui| {
+        super::dialog::window(ctx, "Polygon Pour Manager", super::dialog::Size::Large).id(egui::Id::unique("pour_manager")).open(&mut open).show(ctx, |ui| {
             if rows.is_empty() {
                 ui.label("No polygon pours on this board. Place one with Place > Polygon Pour.");
                 return;

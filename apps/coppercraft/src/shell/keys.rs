@@ -439,7 +439,7 @@ impl Shell {
                 if self.session.selection.is_empty() {
                     self.messages.push("Rotate Selection Clockwise: select something first".into());
                 } else {
-                    self.engine("edit.rotate", json!({"angle": 270}));
+                    self.engine_start("edit.rotate", json!({"angle": 270}));
                 }
             }
             "edit.move.bring_to_front" | "edit.move.send_to_back" => {

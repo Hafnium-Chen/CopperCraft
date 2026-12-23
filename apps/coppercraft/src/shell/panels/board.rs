@@ -292,7 +292,7 @@ impl Shell {
             return;
         }
         let mut open = true;
-        crate::shell::dialog::window(ctx, "Object Class Explorer", crate::shell::dialog::Size::Large).id(egui::Id::unique("class_window")).open(&mut open).fade_in(false).show(ctx, |ui| {
+        crate::shell::dialog::window(ctx, "Object Class Explorer", crate::shell::dialog::Size::Large).id(egui::Id::unique("class_window")).open(&mut open).show(ctx, |ui| {
             let kinds = ["Net Classes", "Differential Pair Classes", "Component Classes", "Design Channel Classes", "From-To Classes", "Layer Classes", "Pad Classes", "Polygon Classes", "Structure Classes"];
             // The model has net classes and differential pairs; the rest are listed as Soon.
             let built = 2;

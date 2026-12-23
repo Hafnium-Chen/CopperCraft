@@ -91,7 +91,7 @@ impl Shell {
         let (mut open, mut go) = (true, false);
         let a = &mut self.align;
         let title = if win == Win::Align { "Align Objects" } else { "Position Component Text" };
-        super::dialog::window(ctx, title, super::dialog::Size::Medium).id(egui::Id::unique("align_dlg")).open(&mut open).fade_in(false).show(ctx, |ui| {
+        super::dialog::window(ctx, title, super::dialog::Size::Medium).id(egui::Id::unique("align_dlg")).open(&mut open).show(ctx, |ui| {
             match win {
                 Win::Align => {
                     ui.columns(2, |cols| {

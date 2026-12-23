@@ -2,7 +2,7 @@
 //! grid (shown or not), electrical tools jump to a pin end, wire or port within the electrical
 //! grid's range (Shift+E toggles it) and show a hot-spot marker there, parts are held so their
 //! pin ends land on the grid, wires and buses follow the corner mode Shift+Space cycles, a drag
-//! lands the grabbed pin on the grid, and Space, X and Y turn what is held about a grid point.
+//! lands the grabbed pin on the grid, and Space, X and Y turn what is held about its middle.
 //! The geometry is `coppercraft_engine::sch_snap`; this is the app side of it.
 
 use super::sch_tools::Tool as SchTool;
@@ -10,6 +10,7 @@ use super::tools::Tool;
 use super::{DocKind, Shell, prefs, viewcmds};
 use crate::view;
 use coppercraft_engine::Sel;
+use coppercraft_engine::commands::turn_point;
 use coppercraft_engine::sch_snap::{self, CORNERS, Hot};
 use coppercraft_model::Id;
 use coppercraft_model::geom::{Placement, Point};
@@ -192,15 +193,9 @@ impl Shell {
                 let _ = prefs::set_elec_grid(on);
                 self.messages.push(format!("Electrical grid {}", if on { "on" } else { "off" }));
             }
-            "edit.rotate" if matches!(self.tool, Tool::Power { .. } | Tool::Label { .. }) && self.st.tool.is_none() => self.ssnap.turn = (self.ssnap.turn + 90.0) % 360.0,
-            // Held or selected objects turn about a grid point (the grabbed pin while dragging),
-            // so pins on the grid stay on it.
+            // Held or selected objects turn about their middle, at a point that keeps pins on the grid.
             "edit.rotate" | "edit.move.rotate_selection_clockwise" | "edit.mirror_x" | "edit.mirror_y" if (held || (self.tool == Tool::Select && self.st.tool.is_none())) && !ids.is_empty() => {
-                let sheet = self.snap_sheet().expect("on a sheet");
-                let about = match self.drag {
-                    Some(start) if held => sch_snap::grab_point(sheet, &ids, start, prefs::hot_spot()),
-                    _ => sch_snap::turn_point(sheet, &ids, viewcmds::sheet_step()).unwrap_or_default(),
-                };
+                let about = turn_point(&self.session, &self.session.selection, viewcmds::sheet_step(), command.starts_with("edit.mirror")).unwrap_or_default();
                 let about = json!([about.x, about.y]);
                 // In a drag that keeps connections (Ctrl+drag) the wires follow the turn too.
                 let keep = held && self.ssnap.keep;
@@ -395,16 +390,19 @@ mod tests {
     }
 
     #[test]
-    fn space_while_dragging_turns_about_the_held_pin() {
+    fn space_while_dragging_turns_about_the_middle() {
         let mut s = shell();
         let id = odd_resistor(&mut s);
         let body = mid(&part(&s, id));
-        s.drag_begin(body, TOL);
-        s.drag_preview(body + pt(G, 0));
+        // Held by one end, it still turns about its middle.
+        let held = sch_snap::pin_ends(&part(&s, id)).next().unwrap() + pt(10 * MIL, 0);
+        s.drag_begin(held, TOL);
+        s.drag_preview(held + pt(G, 0));
         s.dispatch("edit.rotate");
-        s.drag_end(body + pt(G + 10 * MIL, -7 * MIL));
+        s.drag_end(held + pt(G + 10 * MIL, -7 * MIL));
         let c = part(&s, id);
         assert_eq!(c.placement.rotation, 90.0);
+        assert!(mid(&c).distance(body + pt(G, 0)) <= 2.0 * super::super::prefs::sheet_grid() as f64, "{:?} from {body:?}", mid(&c));
         assert!(sch_snap::pin_ends(&c).all(|p| sch_snap::on_grid(p, super::super::prefs::sheet_grid())), "pins on the grid after turning while dragging");
     }
 

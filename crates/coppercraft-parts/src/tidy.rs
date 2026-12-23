@@ -47,7 +47,8 @@ pub fn courtyard_rect(fp: &Footprint) -> Rect {
     let mut r = Rect::EMPTY;
     for i in &fp.items {
         match &i.kind {
-            pcb::Kind::Pad(p) => r = r.union(pad_rect(p)),
+            // A fiducial's mask opening is wider than the courtyard excess.
+            pcb::Kind::Pad(p) => r = r.union(pad_rect(p).inflate((p.expansion.mask.unwrap_or(0) - COURTYARD_EXCESS).max(0))),
             pcb::Kind::Track { layer: Layer::TopOverlay | Layer::BottomOverlay, a, b, .. } => {
                 r.add(*a);
                 r.add(*b);
@@ -199,10 +200,10 @@ mod tests {
         }
     }
 
-    /// Across the whole library: pin 1 is marked with a filled arrow (or dot), never a dash, and
-    /// the mark keeps off the pads' mask clearance and the other silk, inside the courtyard.
+    /// Across the whole library: pin 1 is marked with a filled round dot, never an arrow or a dash,
+    /// and the dot keeps off the pads' mask clearance and the other silk, inside the courtyard.
     #[test]
-    fn pin1_is_an_arrow_or_a_dot_never_a_line() {
+    fn pin1_is_a_round_dot() {
         const MARKED: [&str; 14] = ["SOIC", "TSSOP", "MSOP", "SSOP", "SOT", "TO-252", "QFN", "DFN", "WSON", "QFP", "LED_PLCC4", "Crystal_SMD", "SW_Push", "BGA"];
         let all = crate::starter();
         let mut marked = 0;
@@ -231,8 +232,11 @@ mod tests {
             }
             for m in marks {
                 marked += 1;
-                assert!(m.len() >= 3, "{}", p.id);
                 let r: Rect = m.iter().copied().collect();
+                // Round, and wide enough to print: 0.3 to 0.5 mm across.
+                let (c, d) = (pt((r.min.x + r.max.x) / 2, (r.min.y + r.max.y) / 2), r.width());
+                assert!(m.len() >= 24 && m.iter().all(|q| (((q.x - c.x) as f64).hypot((q.y - c.y) as f64) - d as f64 / 2.0).abs() < 2_000.0), "{} ({}): the pin 1 mark is not a round dot", p.id, fp.name);
+                assert!((mm(0.3)..=mm(0.5)).contains(&d), "{}: a {d} nm dot", p.id);
                 for q in &pads {
                     let c = r.inflate(MASK_EXPANSION + SILK_TO_MASK);
                     let o = pad_rect(q);
@@ -256,6 +260,29 @@ mod tests {
             }
         }
         assert!(marked > 30, "only {marked} parts have a mark");
+    }
+
+    /// Every generated footprint has its designator in the same place: centred above the courtyard,
+    /// just clear of it, one size, reading left to right.
+    #[test]
+    fn designators_are_centred_above_the_courtyard() {
+        let library = crate::starter().iter().cloned().chain(crate::builtin()).map(|p| (p.id, p.footprint));
+        let mut wrong = vec![];
+        let mut seen = 0;
+        for (what, fp) in library.chain(crate::ipc::tests::examples()) {
+            let cy: Rect = fp.items.iter().filter_map(|i| if let pcb::Kind::Track { layer, a, .. } = i.kind { (layer == Layer::COURTYARD).then_some(a) } else { None }).collect();
+            let texts: Vec<&pcb::Text> = fp.items.iter().filter_map(|i| if let pcb::Kind::Text(t) = &i.kind { (t.text == ".Designator").then_some(t) } else { None }).collect();
+            let [t] = texts[..] else { continue };
+            seen += 1;
+            let ink: Rect = coppercraft_model::stroke_font::strokes_spaced("U1", t.height, false, false).into_iter().flat_map(|(a, b)| [t.at + a, t.at + b]).collect::<Rect>().inflate(t.stroke / 2);
+            let off = (ink.min.x + ink.max.x) / 2 - (cy.min.x + cy.max.x) / 2;
+            let gap = ink.min.y - cy.max.y;
+            if off.abs() > 2 || (gap - mm(0.25)).abs() > 2 || t.height != mm(1.0) || t.angle != 0.0 {
+                wrong.push(format!("{what} ({}): {off} nm off centre, {gap} nm above, {} high", fp.name, t.height));
+            }
+        }
+        assert!(seen > 100, "only {seen} footprints have a designator");
+        assert!(wrong.is_empty(), "{} of {seen}:\n{}", wrong.len(), wrong.iter().take(20).cloned().collect::<Vec<_>>().join("\n"));
     }
 
     #[test]

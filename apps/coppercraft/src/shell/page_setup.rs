@@ -94,7 +94,7 @@ impl Shell {
         if self.page.setup_open {
             let (mut open, mut preview, mut close) = (true, false, false);
             let s = &mut self.page.settings;
-            super::dialog::window(ctx, "Page Setup", super::dialog::Size::Small).id(egui::Id::new("page_setup")).open(&mut open).fade_in(false).show(ctx, |ui| {
+            super::dialog::window(ctx, "Page Setup", super::dialog::Size::Small).id(egui::Id::new("page_setup")).open(&mut open).show(ctx, |ui| {
                 egui::Grid::new("page_setup_grid").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
                     ui.label("Paper");
                     egui::ComboBox::from_id_salt("page_paper").selected_text(s.paper.label()).show_ui(ui, |ui| {

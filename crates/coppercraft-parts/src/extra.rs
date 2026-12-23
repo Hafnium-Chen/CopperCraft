@@ -40,7 +40,7 @@ pub fn hc49_smd() -> Part {
     it.line((-5.96, 2.61), (5.96, 2.61));
     it.line((-5.96, -2.61), (5.96, -2.61));
     pin1_marker(&mut it, (-5.7, -2.35, 5.7, 2.35));
-    part("XTAL-HC49-SMD", "Y", "Crystal, HC-49/SMD, 2 pads", "16M", crystal2_symbol(), it.finish("Crystal_SMD_HC49-SD", "", 3.4))
+    part("XTAL-HC49-SMD", "Y", "Crystal, HC-49/SMD, 2 pads", "16M", crystal2_symbol(), it.finish("Crystal_SMD_HC49-SD", ""))
 }
 
 /// JST SH 1.0 mm connector, side entry, surface mount (SM02B-SRSS-TB to SM06B-SRSS-TB), with the two mounting tabs as pin M1 (named MP).
@@ -66,7 +66,7 @@ pub fn jst_sh(pins: usize) -> Option<Part> {
         &format!("JST SH, {pins} pins, 1.0 mm pitch, SMD side entry, SM{pins:02}B-SRSS-TB (M1 are the mounting tabs)"),
         "",
         ic_symbol(&list),
-        it.finish(&format!("JST_SH_SM{pins:02}B-SRSS-TB_1x{pins:02}-1MP_P1.00mm_Horizontal"), "", 4.2),
+        it.finish(&format!("JST_SH_SM{pins:02}B-SRSS-TB_1x{pins:02}-1MP_P1.00mm_Horizontal"), ""),
     );
     p.mpn = format!("SM{pins:02}B-SRSS-TB");
     p.manufacturer = "JST".into();

@@ -80,7 +80,7 @@ struct Stretched {
     slid: Point,
 }
 
-fn on_segment(q: Point, (a, b): (Point, Point)) -> bool {
+pub(super) fn on_segment(q: Point, (a, b): (Point, Point)) -> bool {
     coppercraft_model::geom::distance_to_segment(q, a, b) < 1.0
 }
 
@@ -143,7 +143,7 @@ cmd!(SCH_DRAG, "sch.drag", "Drag", "Move `items` (or the selection) by dx, dy, d
             Some(other) => return Err(Error::Refused(format!("mirror `{other}` is not x or y (x swaps left and right)"))),
         };
         if (a.angle.is_some() || horiz.is_some()) && a.about.is_none() {
-            return Err(Error::Refused("a turn or flip needs `about`, the point it turns about (the grabbed pin end)".into()));
+            return Err(Error::Refused("a turn or flip needs `about`, the point it turns about (for example the middle of the part)".into()));
         }
         let d = pt(a.dx.map_or(0, |l| l.0), a.dy.map_or(0, |l| l.0));
         let f = move |p: Point| match horiz {
@@ -361,7 +361,7 @@ fn pin_links(s: &Session, items: &[Sel], ends: &[(usize, Point)], segs: &[(usize
 }
 
 /// Where the lines a+t*r and c+u*q cross, or None when parallel.
-fn cross_point(a: Point, r: Point, c: Point, q: Point) -> Option<Point> {
+pub(super) fn cross_point(a: Point, r: Point, c: Point, q: Point) -> Option<Point> {
     let den = r.cross(q) as f64;
     if den == 0.0 {
         return None;
@@ -371,8 +371,8 @@ fn cross_point(a: Point, r: Point, c: Point, q: Point) -> Option<Point> {
 }
 
 /// Copper that track and arc ends can be plugged into: a pad, a via or the end of a line.
-struct Port {
-    at: Point,
+pub(super) struct Port {
+    pub(super) at: Point,
     net: Option<pcb::NetId>,
     from: pcb::Layer,
     to: pcb::Layer,
@@ -382,9 +382,9 @@ struct Port {
 }
 
 /// Rounding between an arc's end and the track that meets it.
-const TOUCH: i64 = 2;
+pub(super) const TOUCH: i64 = 2;
 
-fn same_net(a: Option<pcb::NetId>, b: Option<pcb::NetId>) -> bool {
+pub(super) fn same_net(a: Option<pcb::NetId>, b: Option<pcb::NetId>) -> bool {
     a.is_none() || b.is_none() || a == b
 }
 
@@ -415,7 +415,7 @@ impl Port {
     }
 
     /// Whether an end at `q` on `layer` of `net` is plugged into this.
-    fn holds(&self, layer: pcb::Layer, net: Option<pcb::NetId>, q: Point) -> bool {
+    pub(super) fn holds(&self, layer: pcb::Layer, net: Option<pcb::NetId>, q: Point) -> bool {
         let off = q - self.at;
         if off.x.abs() > self.reach || off.y.abs() > self.reach || !self.on(layer) || !same_net(self.net, net) {
             return false;
@@ -458,7 +458,7 @@ fn in_shape(p: &pcb::Pad, (shape, size): (pcb::PadShape, Point), q: Point) -> bo
 }
 
 /// The pads and vias of the board, footprints' included, leaving out the items `but`.
-fn ports(b: &pcb::Board, but: &[u64]) -> Vec<Port> {
+pub(super) fn ports(b: &pcb::Board, but: &[u64]) -> Vec<Port> {
     let mut out: Vec<Port> = b.items.iter().filter(|i| !but.contains(&i.id.0)).filter_map(|i| Port::of(&i.kind, i.net)).collect();
     for c in b.components.iter().filter(|c| !but.contains(&c.id.0)) {
         out.extend(part_ports(b, c));
@@ -480,7 +480,7 @@ fn on_arc(arc: &coppercraft_model::geom::Arc, q: Point) -> bool {
 
 /// Whether shortening or turning the neighbour `far`-`end` to `far`-`x` would leave behind
 /// something of its net that is joined to it: the track or arc ending on it, a via or a pad.
-fn cuts_off(b: &pcb::Board, lands: &[Port], but: [usize; 2], (layer, net): (pcb::Layer, Option<pcb::NetId>), (far, end): (Point, Point), x: Point) -> bool {
+pub(super) fn cuts_off(b: &pcb::Board, lands: &[Port], but: [usize; 2], (layer, net): (pcb::Layer, Option<pcb::NetId>), (far, end): (Point, Point), x: Point) -> bool {
     let lost = |q: Point| q != end && on_segment(q, (far, end)) && !on_segment(q, (far, x));
     let ends = b.items.iter().enumerate().filter(|(j, item)| !but.contains(j) && same_net(item.net, net)).any(|(_, item)| match &item.kind {
         pcb::Kind::Track { layer: l, a, b, .. } => *l == layer && (lost(*a) || lost(*b)),
@@ -504,17 +504,12 @@ fn drag_track(s: &mut Session, board: usize, id: u64, d: Point) -> Result<serde_
     if nn == 0.0 {
         return Ok(json!({"moved": 0}));
     }
-    let k = d.dot(n) as f64 / nn;
-    let off = pt((n.x as f64 * k).round() as i64, (n.y as f64 * k).round() as i64);
-    if off == Point::ZERO {
-        return Ok(json!({"moved": 0}));
-    }
-    let (start, lands) = (a + off, ports(b, &[]));
+    let lands = ports(b, &[]);
     let mut new_ends = [a, e];
     let mut joins = vec![];
     // Only copper is wired: a drawing line meeting an arc or another line's middle joins nothing.
     let wired = layer.is_copper();
-    for (slot, end) in [a, e].into_iter().enumerate() {
+    let met = [a, e].map(|end| {
         let neighbours: Vec<usize> = (0..b.items.len()).filter(|&j| j != i && matches!(b.items[j].kind, pcb::Kind::Track { layer: l, a: p, b: q, .. } if l == layer && (p == end || q == end))).collect();
         // In a pad or via, or on an arc: none of those stretches, so a new piece joins them.
         let fixed = lands.iter().any(|p| p.holds(layer, net, end)) || wired && b.items.iter().any(|i| matches!(&i.kind, pcb::Kind::Arc { layer: l, arc, .. } if *l == layer && same_net(i.net, net) && on_arc(arc, end)));
@@ -523,14 +518,34 @@ fn drag_track(s: &mut Session, board: usize, id: u64, d: Point) -> Result<serde_
             pcb::Kind::Track { layer: l, a: p, b: q, .. } if wired && j != i && l == layer && same_net(item.net, net) && p != end && q != end && on_segment(end, (p, q)) => Some((p, q)),
             _ => None,
         }).collect();
-        let slide = match neighbours.as_slice() {
-            [j] if !fixed && trunks.is_empty() => {
-                let pcb::Kind::Track { a: p, b: q, .. } = b.items[*j].kind else { unreachable!() };
-                let far = if p == end { q } else { p };
-                cross_point(p, q - p, start, dir).filter(|&x| !cuts_off(b, &lands, [i, *j], (layer, net), (far, end), x)).map(|x| (*j, x))
-            }
+        // The one neighbour that may be stretched along its own line, with its far end.
+        let line = match neighbours.as_slice() {
+            [j] if !fixed && trunks.is_empty() => match b.items[*j].kind {
+                pcb::Kind::Track { a: p, b: q, .. } => Some((*j, if p == end { q } else { p })),
+                _ => None,
+            },
             _ => None,
         };
+        (neighbours, fixed, trunks, line)
+    });
+    // Where the two neighbours meet, the track has shrunk to nothing: past that it would turn
+    // inside out and they would cross, so it stops there and they join.
+    let mut k = d.dot(n) as f64 / nn;
+    if let [(.., Some((_, p))), (.., Some((_, q)))] = &met
+        && let Some(apex) = cross_point(a, *p - a, e, *q - e)
+    {
+        let top = (apex - a).dot(n) as f64 / nn;
+        if top * k > 0.0 && top.abs() < k.abs() {
+            k = top;
+        }
+    }
+    let off = pt((n.x as f64 * k).round() as i64, (n.y as f64 * k).round() as i64);
+    if off == Point::ZERO {
+        return Ok(json!({"moved": 0}));
+    }
+    let start = a + off;
+    for (slot, (end, (neighbours, fixed, trunks, line))) in [a, e].into_iter().zip(met).enumerate() {
+        let slide = line.and_then(|(j, far)| cross_point(far, end - far, start, dir).filter(|&x| !cuts_off(b, &lands, [i, j], (layer, net), (far, end), x)).map(|x| (j, x)));
         match slide {
             Some((j, x)) => {
                 if let pcb::Kind::Track { a: p, b: q, .. } = &mut b.items[j].kind {
@@ -566,7 +581,18 @@ fn drag_track(s: &mut Session, board: usize, id: u64, d: Point) -> Result<serde_
     tees.sort_by_key(|p| (p.x, p.y));
     tees.dedup();
     joins.extend(tees.into_iter().map(|q| (q, nearest_on(&new_ends, q + off))).filter(|(p, q)| p != q));
-    if let pcb::Kind::Track { a: p, b: q, .. } = &mut b.items[i].kind {
+    if new_ends[0].distance(new_ends[1]) <= TOUCH as f64 {
+        // Shrunk to nothing: its neighbours meet in one corner.
+        for item in &mut b.items {
+            let on = item.net;
+            if let pcb::Kind::Track { layer: l, a: p, b: q, .. } = &mut item.kind && *l == layer && same_net(on, net) {
+                for end in [p, q] {
+                    if *end == new_ends[1] { *end = new_ends[0] }
+                }
+            }
+        }
+        b.items.remove(i);
+    } else if let pcb::Kind::Track { a: p, b: q, .. } = &mut b.items[i].kind {
         (*p, *q) = (new_ends[0], new_ends[1]);
     }
     let added = joins.len();
@@ -619,6 +645,7 @@ fn drag_board(s: &mut Session, items: &[Sel], d: Point) -> Result<serde_json::Va
         }
     }
     let selected = |board: usize, id: Id| items.contains(&Sel::Board { board, id: id.0 });
+    let one_via = super::drag_via::Before::of(s, items);
     // A via in a moved pad of its own net goes with it, and so does what ends on the via.
     let mut carried: Vec<(usize, Id)> = vec![];
     let boards: std::collections::BTreeSet<usize> = moving.iter().map(|e| e.0).collect();
@@ -754,6 +781,9 @@ fn drag_board(s: &mut Session, items: &[Sel], d: Point) -> Result<serde_json::Va
             }
         }
     }
+    if let Some(before) = one_via {
+        added += before.square_up(s, d)?;
+    }
     Ok(json!({"moved": items.len(), "tracks_followed": followed, "tracks_added": added}))
 }
 
@@ -794,6 +824,29 @@ mod tests {
     }
 
     #[test]
+    fn a_dragged_track_stops_where_its_neighbours_meet() {
+        // A flat top between two 45 degree sides, which meet 1000 above it.
+        for (dy, len) in [(400, Some(1200)), (1000, None), (5000, None), (-300, Some(2600))] {
+            let mut s = crate::session();
+            s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+            let t = ids(&s.run("pcb.place.line", json!({"board": 0, "layer": 0, "points": [[0, 0], [2000, 2000], [4000, 2000], [6000, 0]], "width": 100})).unwrap());
+            s.run("pcb.drag", json!({"items": [{"in": "board", "board": 0, "id": t[1]}], "dx": 0, "dy": dy})).unwrap();
+            let (left, right) = (track(&s, t[0]), track(&s, t[2]));
+            assert_eq!((left.0, right.1), (pt(0, 0), pt(6000, 0)), "{dy}");
+            match len {
+                Some(len) => {
+                    assert_eq!(track(&s, t[1]), (left.1, right.0), "{dy}");
+                    assert_eq!(right.0.x - left.1.x, len, "{dy}");
+                }
+                None => {
+                    assert_eq!((left.1, right.0), (pt(3000, 3000), pt(3000, 3000)), "{dy}");
+                    assert_eq!(s.project.boards[0].items.len(), 2, "{dy}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn a_track_from_a_via_gets_a_joining_segment() {
         let mut s = crate::session();
         s.run("pcb.board.add", json!({"name": "B"})).unwrap();
@@ -815,7 +868,9 @@ mod tests {
         let t = ids(&s.run("pcb.place.line", json!({"board": 0, "layer": 0, "points": [[0, 0], [1000, 0]], "width": 100})).unwrap());
         let r = s.run("pcb.drag", json!({"items": [{"in": "board", "board": 0, "id": via}], "dx": 0, "dy": 400})).unwrap();
         assert_eq!(r["tracks_followed"], 1);
-        assert_eq!(track(&s, t[0]), (pt(0, 0), pt(1000, 400)));
+        // It leaves its far end as it did, and bends at 45 degrees into the via.
+        assert_eq!(track(&s, t[0]), (pt(0, 0), pt(600, 0)));
+        assert_eq!(r["tracks_added"], 1);
     }
 
     #[test]
@@ -1394,8 +1449,9 @@ mod board_tests {
         line(&mut s, 0, (0, 0), (10 * MM, 0), "A");
         let via = s.run("pcb.place.via", json!({"board": 0, "at": [5 * MM, 0], "diameter": "0.6mm", "hole": "0.3mm", "net": "A"})).unwrap()["id"].as_u64().unwrap();
         drag(&mut s, via, MM);
-        assert!(joined(&s, pt(0, 0), pt(5 * MM, MM)));
-        assert!(joined(&s, pt(5 * MM, MM), pt(10 * MM, 0)));
+        // The track stays level and a 45 degree piece on each side reaches the via.
+        let path = [pt(0, 0), pt(4 * MM, 0), pt(5 * MM, MM), pt(6 * MM, 0), pt(10 * MM, 0)];
+        assert!(path.windows(2).all(|w| joined(&s, w[0], w[1])));
     }
 
     #[test]

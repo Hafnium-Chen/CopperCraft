@@ -569,7 +569,7 @@ impl Shell {
             return;
         }
         let mut open = true;
-        crate::shell::dialog::window(ctx, "Bill of Materials", crate::shell::dialog::Size::Large).id(egui::Id::unique("bom_window")).open(&mut open).fade_in(false).show(ctx, |ui| self.pn_bom(ui));
+        crate::shell::dialog::window(ctx, "Bill of Materials", crate::shell::dialog::Size::Large).id(egui::Id::unique("bom_window")).open(&mut open).show(ctx, |ui| self.pn_bom(ui));
         self.pn.bom_open = open;
     }
 

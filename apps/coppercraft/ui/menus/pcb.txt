@@ -460,7 +460,7 @@ Tools
     Remove Stitching Vias                       pcb.tools.via_stitching_shielding.remove_stitching_vias
   Convert Via Style                             pcb.tools.convert_via_style
   Update From PCB Libraries...                  pcb.tools.update_from_pcb_libraries
-  Update Footprint From Library                 pcb.tools.update_footprint_from_library
+  Update Footprint From Library...              pcb.tools.update_footprint_from_library
   Edit Footprint                                pcb.edit_footprint
   Footprint Wizard...                           part.wizard
   Component Footprint Mismatch                  pcb.tools.component_footprint_mismatch

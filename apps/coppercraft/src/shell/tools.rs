@@ -280,10 +280,8 @@ impl Shell {
             "pcb.route.interactive" | "pcb.place.interactive_routing" | "pcb.place.line" if board => Tool::Route { points: vec![], net: None, layer: 0 },
             "pcb.place.via" if board => Tool::Via,
             "edit.rotate" => {
-                if let Tool::PlacePart { rotation, .. } = &mut self.tool {
-                    *rotation = (*rotation + 90.0) % 360.0;
-                } else if !self.session.selection.is_empty() {
-                    self.engine("edit.rotate", json!({}));
+                if !self.session.selection.is_empty() {
+                    self.engine_start("edit.rotate", json!({}));
                 }
                 return true;
             }
@@ -502,6 +500,7 @@ impl Shell {
             }
             // On a board the part's footprint goes on alone (designator R? and so on).
             Tool::PlacePart { part, rotation } if self.board_index().is_some() => {
+                let at = self.board_part_origin(&part, rotation, at);
                 self.engine_start("pcb.place.footprint", json!({"board": board, "part": part, "at": [at.x, at.y], "rotation": rotation, "bottom": self.opts.bottom}));
             }
             Tool::PlacePart { part, rotation } => {
@@ -544,6 +543,37 @@ impl Shell {
         }
     }
 
+    /// Keep Shift and Ctrl (Cmd on a Mac) as held over a canvas. Returns whether the real Ctrl is.
+    pub(super) fn read_modifiers(&mut self, resp: &egui::Response) -> bool {
+        let held = resp.ctx.input(|i| i.modifiers);
+        let ctrl = held.command || held.ctrl;
+        (self.opts.shift, self.opts.ctrl) = (held.shift || self.dev.shift, ctrl || self.dev.ctrl);
+        ctrl
+    }
+
+    /// A drag with the select tool, on a sheet, a board or a part: it moves what is under the
+    /// press, or draws a selection box from empty canvas.
+    pub(super) fn canvas_drag(&mut self, resp: &egui::Response, xf: &view::Xf, raw: Option<Point>, tol: Coord) {
+        if self.opts.carry != 0 {
+            return;
+        }
+        if resp.drag_started_by(egui::PointerButton::Primary)
+            && let Some(start) = resp.ctx.input(|i| i.pointer.press_origin()).map(|s| xf.world(s))
+        {
+            self.drag_begin(start, tol);
+        }
+        if resp.drag_stopped_by(egui::PointerButton::Primary) {
+            match raw {
+                Some(end) => self.drag_end(end),
+                None => {
+                    (self.drag, self.drag_view, self.opts.boxsel) = (None, None, None);
+                    (self.opts.drag_text, self.opts.drag_refused) = (None, None);
+                    self.pn.pe.drop_drag();
+                }
+            }
+        }
+    }
+
     /// Canvas input and the tool overlay, after the document is drawn.
     pub(super) fn tool_frame(&mut self, resp: &egui::Response, p: &egui::Painter, xf: view::Xf) {
         self.plan_guard();
@@ -552,9 +582,7 @@ impl Shell {
         // Read before the click: the right click that ends a tool must not also open the menu.
         let busy = self.tool != Tool::Select || self.opts.carry != 0;
         if let Some(raw) = raw {
-            let ctrl = resp.ctx.input(|i| i.modifiers.command || i.modifiers.ctrl);
-            self.opts.shift = resp.ctx.input(|i| i.modifiers.shift) || self.dev.shift;
-            self.opts.ctrl = ctrl || self.dev.ctrl;
+            let ctrl = self.read_modifiers(resp);
             if resp.double_clicked() {
                 self.tool_click(raw, Click::Double, tol);
             } else if resp.clicked() {
@@ -563,23 +591,8 @@ impl Shell {
                 self.tool_click(raw, Click::Right, tol);
             }
         }
-        // Drag with the select tool moves what is under the cursor, keeping connections.
         if self.tool == Tool::Select {
-            if resp.drag_started_by(egui::PointerButton::Primary)
-                && self.opts.carry == 0
-                && let Some(start) = resp.ctx.input(|i| i.pointer.press_origin()).map(|s| xf.world(s))
-            {
-                self.drag_begin(start, tol);
-            }
-            if resp.drag_stopped_by(egui::PointerButton::Primary) && self.opts.carry == 0 {
-                match raw {
-                    Some(end) => self.drag_end(end),
-                    None => {
-                        (self.drag, self.drag_view, self.opts.boxsel) = (None, None, None);
-                        (self.opts.drag_text, self.opts.drag_refused) = (None, None);
-                    }
-                }
-            }
+            self.canvas_drag(resp, &xf, raw, tol);
         }
         // The net under the cursor, for the status bar.
         self.lib_board_menu(resp, raw, tol);
@@ -605,6 +618,7 @@ impl Shell {
             self.live_move(self.tool_point(raw, tol));
         }
         self.paste_ghost_sync();
+        self.board_ghost_sync();
         if let Some(raw) = raw {
             if self.tool != Tool::Select {
                 self.draw_tool(p, &xf, self.tool_point(raw, tol));
@@ -681,9 +695,16 @@ impl Shell {
         }
     }
 
+    /// What a press at `raw` takes hold of. Inside a pour, away from its edge, is open canvas for
+    /// a box (as for a click on empty space).
+    pub(super) fn press_hit(&self, raw: Point, tol: Coord) -> Option<Sel> {
+        self.pick_at(raw, tol).filter(|hit| !matches!(*hit, Sel::Board { board, id }
+            if self.session.project.boards.get(board).is_some_and(|b| super::boxsel::pour_inside(b, id, raw, tol))))
+    }
+
     /// Press on an object to drag it (and the rest of the selection, if it was selected).
     pub(super) fn drag_begin(&mut self, start: Point, tol: Coord) {
-        if self.plan_on() {
+        if self.plan_on() || self.pe_drag_begin(start, tol) {
             return;
         }
         self.st.selected_entry = None;
@@ -704,11 +725,7 @@ impl Shell {
         if self.select_sheet_entry(start, tol) {
             return;
         }
-        let mut hit = self.pick_at(start, tol);
-        // Inside a pour, away from its edge, is open canvas for a box (as for a click on empty space).
-        if let Some(Sel::Board { board, id }) = hit && self.session.project.boards.get(board).is_some_and(|b| super::boxsel::pour_inside(b, id, start, tol)) {
-            hit = None;
-        }
+        let hit = self.press_hit(start, tol);
         if hit.is_none() {
             self.box_begin(start);
             return;
@@ -750,6 +767,9 @@ impl Shell {
 
     /// Release: one undoable drag that keeps wires and tracks connected.
     pub(super) fn drag_end(&mut self, end: Point) {
+        if self.pe_drag_end(end) {
+            return;
+        }
         let view = self.drag_view.take();
         let good = view.as_ref().map(|v| v.0);
         if let Some(b) = self.opts.boxsel.take() {
@@ -932,9 +952,8 @@ impl Shell {
                 cross(Color32::WHITE);
             }
             Tool::PlacePart { part: id, rotation } => {
-                let pl = Placement { at, rotation: *rotation, mirror: false };
                 match self.session.library.get(id) {
-                    Some(part) if self.board_index().is_some() => view::footprint_ghost(p, xf, &part.footprint, &Placement { mirror: self.opts.bottom, ..pl }, &format!("{}?", part.prefix)),
+                    Some(part) if self.board_index().is_some() => view::footprint_ghost(p, xf, &part.footprint, &Placement { at: self.board_part_origin(id, *rotation, at), rotation: *rotation, mirror: self.opts.bottom }, &format!("{}?", part.prefix)),
                     Some(part) => {
                         if let Some(ghost) = self.pn_place_ghost(part, self.sch_part_placement(id, *rotation, at)) {
                             let fallback = sch::Font::default();
@@ -958,7 +977,9 @@ impl Shell {
                 view::label_mark(p, xf, at);
             }
             Tool::Paste { clip } => {
-                self.paste_ghost_draw(p, xf, clip, at);
+                if !self.paste_ghost_draw(p, xf, clip, at) {
+                    self.board_ghost_draw(p, xf, clip, at);
+                }
                 cross(navy);
                 let n = ["sheet_items", "board_items", "components"].iter().filter_map(|k| clip[k].as_array()).map(Vec::len).sum::<usize>();
                 p.text(c + egui::vec2(8.0, 8.0), Align2::LEFT_TOP, format!("Paste {n}"), FontId::proportional(11.0), navy);
@@ -1353,7 +1374,9 @@ mod tests {
 
         let b = &s.session.project.boards[board];
         assert!(b.items.iter().any(|i| i.id.0 == via && matches!(&i.kind, pcb::Kind::Via(v) if v.at == start + delta)));
-        assert!(b.items.iter().any(|i| i.id.0 == track && matches!(i.kind, pcb::Kind::Track { a, .. } if a == start + delta)));
+        // The track stays level, and a short piece joins it to the via's new centre.
+        assert!(b.items.iter().any(|i| i.id.0 == track && matches!(i.kind, pcb::Kind::Track { a, b, .. } if a.y == start.y && b.y == start.y)));
+        assert!(b.items.iter().any(|i| matches!(i.kind, pcb::Kind::Track { a, b, .. } if a == start + delta || b == start + delta)));
     }
 
     #[test]

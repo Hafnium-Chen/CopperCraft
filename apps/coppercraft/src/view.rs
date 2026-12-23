@@ -212,6 +212,10 @@ impl Xf {
         let (x, y) = (q.x as f32 / NM_PER_MIL, q.y as f32 / NM_PER_MIL);
         self.screen + vec2(x - self.centre.x, self.centre.y - y) * self.zoom
     }
+    /// The view that draws everything moved by `delta`.
+    fn shifted(&self, delta: Point) -> Xf {
+        Xf { centre: self.centre - vec2(delta.x as f32 / NM_PER_MIL, delta.y as f32 / NM_PER_MIL), ..*self }
+    }
     /// A length in nm to pixels.
     pub fn len(&self, l: Coord) -> f32 {
         l as f32 / NM_PER_MIL * self.zoom
@@ -443,6 +447,29 @@ fn text_in(p: &egui::Painter, xf: &Xf, font: &coppercraft_model::pcb::TextFont, 
     }
 }
 
+/// The net or pin name `l` in `font`, its overbar markup drawn as bars over the text.
+fn name_in(p: &egui::Painter, xf: &Xf, font: &coppercraft_model::pcb::TextFont, mut l: sch::LabelPlace, color: Color32) {
+    let (text, bars) = sch::parse_overbar(&l.text);
+    text_in(p, xf, font, l.at, &text, l.size, align(l.anchor), l.angle, color);
+    let px = xf.len(l.size);
+    if px < 3.0 || bars.is_empty() {
+        return;
+    }
+    l.text = text;
+    let lines = if font.is_stroke() {
+        // The default font is egui's here, its capitals 0.15 of the height below the top of the line.
+        let h = l.size as f64;
+        let size = |s: &str| laid_out(p, s, px, color).size() / px;
+        let top = (1.0 - l.anchor.1) * f64::from(size(&l.text).y) - 0.15;
+        look::overbars(&l, &bars, top * h, |s| f64::from(size(s).x) * h)
+    } else {
+        coppercraft_gerber::ttf::overbars(font, &l, &bars)
+    };
+    for line in lines {
+        p.line_segment(line.map(|q| xf.p(q)), xf.stroke(look::overbar_w(l.size), 1.0, color));
+    }
+}
+
 // ---- schematic
 
 use coppercraft_render::sch_palette::*;
@@ -456,7 +483,8 @@ pub struct SheetCache {
     key: Option<u64>,
     labels: Vec<Option<(sch::LabelPlace, Option<sch::LabelPlace>)>>,
     junctions: Vec<Point>,
-    pin_ends: std::collections::HashSet<Point>,
+    /// Where a wire end meets a pin or another wire's end, so its corner is drawn filled.
+    wire_joints: std::collections::HashSet<Point>,
     colors: Option<Vec<Option<Color32>>>,
     junction_colours: std::collections::HashMap<Point, Color32>,
     /// Where each item draws, or `None` for one that is always drawn.
@@ -494,7 +522,7 @@ impl SheetCache {
         let room = sch::LabelRoom::new(sheet);
         self.labels = sheet.items.iter().map(|i| if let sch::Kind::Component(c) = &i.kind { Some(room.labels(c)) } else { None }).collect();
         self.junctions = sch::junction_points(sheet);
-        self.pin_ends = pin_ends(sheet).into_iter().collect();
+        self.wire_joints = wire_joints(sheet);
         self.colors = (auto || over_on).then(|| {
             let preview;
             let compiled = match compiled {
@@ -522,10 +550,9 @@ pub fn net_label(p: &egui::Painter, xf: &Xf, l: &sch::Label) {
 /// A net label in colour `ink` (its own Color, when it has one).
 fn net_label_in(p: &egui::Painter, xf: &Xf, l: &sch::Label, ink: Color32) {
     let (angle, anchor) = l.readable();
-    let align = align(anchor);
     // The stroke font's galley stands on its bottom, a TrueType face on its baseline.
     let at = if l.font.is_stroke() { l.box_bottom() } else { l.baseline() };
-    text_in(p, xf, &l.font, at, &l.text, l.height(), align, angle, ink);
+    name_in(p, xf, &l.font, sch::LabelPlace { text: l.text.clone(), at, anchor, size: l.height(), angle, flipped: false }, ink);
 }
 
 /// The connection points to mark on the canvas: those of net labels that are selected (`ids`) or
@@ -575,16 +602,24 @@ fn sheet_items(
             sch::Kind::Wire { points, style } => {
                 let w = colors.as_ref().and_then(|c| c[idx]).map_or(w, |c| xf.stroke(254_000, 1.0, c));
                 let w = if style.is_default() { w } else { xf.stroke(style.width_nm(254_000), 1.0, style.color.map_or(w.color, rgb)) };
-                p.add(Shape::line(points.iter().map(|q| xf.p(*q)).collect(), w));
-                if w.width >= 2.0 {
-                    for end in [points.first(), points.last()].into_iter().flatten() {
-                        if cache.pin_ends.contains(end) {
-                            // Round just the connection tip. A perpendicular pin stroke otherwise
-                            // leaves a square notch even though the two centerlines meet.
-                            p.circle_filled(xf.p(*end), w.width * 0.5, w.color);
+                let mut line: Vec<Pos2> = points.iter().map(|q| xf.p(*q)).collect();
+                if w.width >= 2.0 && line.len() > 1 {
+                    // Strokes end flat, which leaves a notch where one meets a pin or another wire
+                    // at a corner: run a straight one on by half its width, and round a slanted one.
+                    let last = points.len() - 1;
+                    for (end, next) in [(0, 1), (last, last - 1)] {
+                        if !cache.wire_joints.contains(&points[end]) {
+                            continue;
+                        }
+                        let d = xf.p(points[end]) - xf.p(points[next]);
+                        if points[end].x == points[next].x || points[end].y == points[next].y {
+                            line[end] += d.normalized() * w.width * 0.5;
+                        } else {
+                            p.circle_filled(line[end], w.width * 0.5, w.color);
                         }
                     }
                 }
+                p.add(Shape::line(line, w));
             }
             sch::Kind::Bus { points, style } => {
                 p.add(Shape::line(points.iter().map(|q| xf.p(*q)).collect(), xf.stroke(style.width_nm(look::BUS_W), 2.0, style.color.map_or(rgb(WIRE), rgb))));
@@ -603,14 +638,13 @@ fn sheet_items(
                 let outline: Vec<Pos2> = port.shape().iter().map(|q| xf.p(*q)).collect();
                 p.add(Shape::convex_polygon(outline, fill_rgb(item.style.fill.unwrap_or(PORT_FILL)), Stroke::new(1.0 + glow_px(), rgb(item.style.color.unwrap_or(PORT_LINE)))));
                 let (at, angle, anchor) = port.text_place(look::TEXT_GAP);
-                let align = [Align2::LEFT_CENTER, Align2::CENTER_CENTER, Align2::RIGHT_CENTER][if anchor < 0.25 { 0 } else if anchor < 0.75 { 1 } else { 2 }];
-                text_in(p, xf, &port.font.face, at, &port.name, port.font.height(look::PORT_TEXT_H), align, angle, rgb(port.text_color.unwrap_or(PORT_TEXT)));
+                name_in(p, xf, &port.font.face, sch::LabelPlace { text: port.name.clone(), at, anchor: (anchor, 0.5), size: port.font.height(), angle, flipped: false }, rgb(port.text_color.unwrap_or(PORT_TEXT)));
             }
             sch::Kind::SheetSymbol(s) => {
                 let r = egui::Rect::from_two_pos(xf.p(s.at), xf.p(s.at + coppercraft_model::geom::pt(s.size.x, -s.size.y)));
                 p.rect(r, 0.0, fill_rgb(SHEET_FILL), Stroke::new(1.0 + glow_px(), rgb(SHEET_LINE)), egui::StrokeKind::Middle);
-                text_in(p, xf, &s.name_font.face, s.at + coppercraft_model::geom::pt(0, look::TEXT_GAP), &s.name, s.name_font.height(look::SHEET_NAME_H), Align2::LEFT_BOTTOM, 0.0, rgb(SHEET_TEXT));
-                text_in(p, xf, &s.file_font.face, s.at - coppercraft_model::geom::pt(0, s.size.y + look::TEXT_GAP), &s.file, s.file_font.height(look::SHEET_FILE_H), Align2::LEFT_TOP, 0.0, rgb(SHEET_TEXT));
+                text_in(p, xf, &s.name_font.face, s.at + coppercraft_model::geom::pt(0, look::TEXT_GAP), &s.name, s.name_font.height(), Align2::LEFT_BOTTOM, 0.0, rgb(SHEET_TEXT));
+                text_in(p, xf, &s.file_font.face, s.at - coppercraft_model::geom::pt(0, s.size.y + look::TEXT_GAP), &s.file, s.file_font.height(), Align2::LEFT_TOP, 0.0, rgb(SHEET_TEXT));
                 for e in &s.entries {
                     sheet_entry(p, xf, s, e, false);
                 }
@@ -618,11 +652,11 @@ fn sheet_items(
             sch::Kind::SignalHarness { points, name } => {
                 p.add(Shape::line(points.iter().map(|q| xf.p(*q)).collect(), xf.stroke(look::HARNESS_W, 3.5, rgb(HARNESS))));
                 if let Some(q) = points.first() {
-                    text(p, xf, *q, name, 2_032_000, Align2::LEFT_BOTTOM, 0.0, rgb(HARNESS));
+                    text(p, xf, *q, name, look::TEXT_H, Align2::LEFT_BOTTOM, 0.0, rgb(HARNESS));
                 }
             }
             sch::Kind::HarnessConnector(c) => harness_connector(p, xf, c),
-            sch::Kind::Text(t) => text_in(p, xf, &t.font, t.at, &coppercraft_model::params::special(&t.text, &[&sheet.params]), t.size.max(look::TEXT_MIN_H), anchor(t.justify), t.angle, rgb(item.style.color.unwrap_or(DESIGNATOR))),
+            sch::Kind::Text(t) => text_in(p, xf, &t.font, t.at, &coppercraft_model::params::special(&t.text, &[&sheet.params]), look::text_height(t.size), anchor(t.justify), t.angle, rgb(item.style.color.unwrap_or(DESIGNATOR))),
             sch::Kind::Shape(s) => sheet_shape(p, xf, s),
             sch::Kind::Component(c) => component(p, xf, c, cache.labels.get(idx).cloned().flatten().unwrap_or_else(|| sch::component_labels(c)), &sheet.system_font),
             sch::Kind::TextFrame(f) => text_frame(p, xf, f),
@@ -648,8 +682,8 @@ fn sheet_items(
                     } else {
                         p.line_segment([xf.p(l.stem[0]), xf.p(l.stem[1])], Stroke::new(1.5 + glow_px(), c));
                         p.circle_stroke(xf.p(l.circle.0), xf.len(l.circle.1), Stroke::new(1.5 + glow_px(), c));
-                        text(p, xf, l.circle.0, "i", look::LABEL_H, Align2::CENTER_CENTER, 0.0, c);
-                        text(p, xf, l.label, &bl.name, look::LABEL_H, align(l.anchor), 0.0, c);
+                        text(p, xf, l.circle.0, "i", look::TEXT_H, Align2::CENTER_CENTER, 0.0, c);
+                        text(p, xf, l.label, &bl.name, look::TEXT_H, align(l.anchor), 0.0, c);
                     }
                 }
             }
@@ -676,7 +710,7 @@ impl SheetGhost {
         let cache = SheetCache {
             labels: sheet.items.iter().map(|i| if let sch::Kind::Component(c) = &i.kind { Some(room.labels(c)) } else { None }).collect(),
             junctions: sch::junction_points(&sheet),
-            pin_ends: pin_ends(&sheet).into_iter().collect(),
+            wire_joints: wire_joints(&sheet),
             boxes: vec![None; sheet.items.len()],
             ..Default::default()
         };
@@ -700,7 +734,7 @@ impl SheetGhost {
 
     /// Draw faintly, every object moved by `delta`: the view is shifted rather than the objects.
     pub fn draw(&self, p: &egui::Painter, xf: &Xf, delta: Point) {
-        let xf = Xf { centre: xf.centre - vec2(delta.x as f32 / NM_PER_MIL, delta.y as f32 / NM_PER_MIL), ..*xf };
+        let xf = xf.shifted(delta);
         let mut p = p.clone();
         p.multiply_opacity(0.6);
         sheet_cached(&p, &xf, &self.cache, &self.sheet);
@@ -765,7 +799,7 @@ fn sheet_shape(p: &egui::Painter, xf: &Xf, s: &sch::Shape) {
             let t = f64::from(i) / 48.0 * std::f64::consts::TAU;
             *centre + coppercraft_model::geom::pt((radius.x as f64 * t.cos()) as Coord, (radius.y as f64 * t.sin()) as Coord)
         }).collect(), *width, *filled),
-        sch::Shape::Text(_) => shape(p, xf, s, &|q| q, 0.0, ""),
+        sch::Shape::Text(_) => shape(p, xf, s, sch::Style::default(), &|q| q, 0.0, ""),
     }
 }
 
@@ -857,7 +891,7 @@ fn parameter_set(p: &egui::Painter, xf: &Xf, ps: &sch::ParameterSet, font: &sch:
         return;
     }
     let l = look::directive(ps.at, ps.angle);
-    let h = font.height(look::LABEL_H);
+    let h = font.height();
     let s = Stroke::new(1.0 + glow_px(), rgb(DIRECTIVE));
     p.line_segment(l.stem.map(|q| xf.p(q)), s);
     p.circle_stroke(xf.p(l.circle.0), xf.len(l.circle.1), s);
@@ -877,7 +911,7 @@ fn harness_connector(p: &egui::Painter, xf: &Xf, c: &sch::HarnessConnector) {
     let line = Stroke::new(1.0 + glow_px(), rgb(HARNESS));
     let r = egui::Rect::from_two_pos(xf.p(c.at), xf.p(c.at + coppercraft_model::geom::pt(c.size.x, -c.size.y)));
     p.rect(r, 0.0, fill_rgb(HARNESS_FILL), line, egui::StrokeKind::Middle);
-    text(p, xf, c.at, &c.type_name, 2_540_000, Align2::LEFT_BOTTOM, 0.0, rgb(HARNESS));
+    text(p, xf, c.at, &c.type_name, look::TEXT_H, Align2::LEFT_BOTTOM, 0.0, rgb(HARNESS));
     let inward = match entry_side(c) {
         sch::Side::Left => (1.0, 0.0),
         sch::Side::Right => (-1.0, 0.0),
@@ -896,7 +930,7 @@ fn harness_connector(p: &egui::Painter, xf: &Xf, c: &sch::HarnessConnector) {
             sch::Side::Top => Align2::CENTER_TOP,
             sch::Side::Bottom => Align2::CENTER_BOTTOM,
         };
-        text(p, xf, at + coppercraft_model::geom::pt((inward.0 * 1_524_000.0) as Coord, (inward.1 * 1_524_000.0) as Coord), &e.name, 2_032_000, anchor, 0.0, rgb(HARNESS));
+        text(p, xf, at + coppercraft_model::geom::pt((inward.0 * 1_524_000.0) as Coord, (inward.1 * 1_524_000.0) as Coord), &e.name, look::TEXT_H, anchor, 0.0, rgb(HARNESS));
     }
     let ex = xf.p(exit_point(c));
     let s = xf.len(1_270_000).max(3.0);
@@ -906,7 +940,7 @@ fn harness_connector(p: &egui::Painter, xf: &Xf, c: &sch::HarnessConnector) {
 /// The port cross references of sheet `si`, worked out from the design when the sheet shows them.
 pub fn port_xrefs(p: &egui::Painter, xf: &Xf, project: &coppercraft_model::Project, si: usize) {
     for x in coppercraft_connect::xref::port_xrefs(project, si) {
-        text(p, xf, x.at, &x.text, look::PORT_TEXT_H, anchor(x.justify), 0.0, rgb(PORT_TEXT));
+        text(p, xf, x.at, &x.text, look::TEXT_H, anchor(x.justify), 0.0, rgb(PORT_TEXT));
     }
 }
 
@@ -925,12 +959,19 @@ fn anchor(j: sch::Justify) -> Align2 {
     }
 }
 
+/// Fill `ring`, which may be concave.
+pub fn fill_ring(p: &egui::Painter, xf: &Xf, ring: &[Point], c: Color32) {
+    let flat: Vec<f64> = ring.iter().flat_map(|q| [q.x as f64, q.y as f64]).collect();
+    let tris = earcutr::earcut(&flat, &[], 2).unwrap_or_default();
+    let vertices = ring.iter().map(|q| egui::epaint::Vertex { pos: xf.p(*q), uv: egui::epaint::WHITE_UV, color: c }).collect();
+    p.add(Shape::mesh(egui::Mesh { indices: tris.into_iter().map(|i| i as u32).collect(), vertices, ..Default::default() }));
+}
+
 /// `rot` turns symbol text with its part (texts are stored in the symbol's frame).
-fn shape(p: &egui::Painter, xf: &Xf, s: &sch::Shape, f: &dyn Fn(Point) -> Point, rot: f64, designator: &str) {
+fn shape(p: &egui::Painter, xf: &Xf, s: &sch::Shape, style: sch::Style, f: &dyn Fn(Point) -> Point, rot: f64, designator: &str) {
     // Lines, arcs and polygons are blue; rectangles keep the dark red body colours.
     let line = |w: Coord| xf.stroke(w, 1.0, rgb(SYMBOL_LINE));
     let edge = |w: Coord| xf.stroke(w, 1.0, rgb(BODY_LINE));
-    let fill = |filled: bool| if filled { rgb(SYMBOL_LINE) } else { Color32::TRANSPARENT };
     match s {
         sch::Shape::Line { a, b, width } => {
             p.line_segment([xf.p(f(*a)), xf.p(f(*b))], line(*width));
@@ -939,7 +980,11 @@ fn shape(p: &egui::Painter, xf: &Xf, s: &sch::Shape, f: &dyn Fn(Point) -> Point,
             p.add(Shape::line(points.iter().map(|q| xf.p(f(*q))).collect(), line(*width)));
         }
         sch::Shape::Polygon { points, width, filled } => {
-            p.add(Shape::convex_polygon(points.iter().map(|q| xf.p(f(*q))).collect(), fill(*filled), line(*width)));
+            let ring: Vec<Point> = points.iter().map(|q| f(*q)).collect();
+            if !style.hollow {
+                fill_ring(p, xf, &ring, if *filled { rgb(SYMBOL_LINE) } else { fill_rgb(style.fill.unwrap_or(BODY_FILL)) });
+            }
+            p.add(Shape::closed_line(ring.iter().map(|q| xf.p(*q)).collect(), line(*width)));
         }
         sch::Shape::Rect { a, b, width, filled } | sch::Shape::RoundRect { a, b, width, filled, .. } => {
             let pts = [*a, coppercraft_model::geom::pt(b.x, a.y), *b, coppercraft_model::geom::pt(a.x, b.y)].map(|q| xf.p(f(q)));
@@ -961,7 +1006,7 @@ fn shape(p: &egui::Painter, xf: &Xf, s: &sch::Shape, f: &dyn Fn(Point) -> Point,
             // Text that would read upside down turns half a turn and keeps its anchor corner, as in Altium.
             let a = (t.angle + rot).rem_euclid(360.0);
             let (a, al) = if a > 90.5 && a <= 270.5 { (a - 180.0, anchor(t.justify).flipped_x().flipped_y()) } else { (a, anchor(t.justify)) };
-            text_in(p, xf, &t.font, f(t.at), &s, t.size.max(look::TEXT_MIN_H), al, a, rgb(DESIGNATOR));
+            text_in(p, xf, &t.font, f(t.at), &s, look::text_height(t.size), al, a, rgb(DESIGNATOR));
         }
     }
 }
@@ -993,10 +1038,10 @@ fn symbol_stroke_joins(symbol: &sch::Symbol) -> Vec<(Point, Coord)> {
 /// `pins` is the sheet's system font, which pin names and numbers are drawn in.
 fn component(p: &egui::Painter, xf: &Xf, c: &sch::Component, labels: (sch::LabelPlace, Option<sch::LabelPlace>), pins: &sch::Font) {
     let f = |q: Point| c.placement.apply(q);
-    for s in &c.symbol.shapes {
+    for (i, s) in c.symbol.shapes.iter().enumerate() {
         // The designator and comment are placed by `sch::component_labels`, clear of the pins.
         if !matches!(s, sch::Shape::Text(t) if t.text.contains(".Designator")) {
-            shape(p, xf, s, &f, c.placement.rotation, &c.designator);
+            shape(p, xf, s, c.symbol.style(i), &f, c.placement.rotation, &c.designator);
         }
     }
     if xf.len(look::LINE_W) >= 2.0 {
@@ -1013,7 +1058,7 @@ fn component(p: &egui::Painter, xf: &Xf, c: &sch::Component, labels: (sch::Label
             pin_number(p, xf, pin, a, b, pins);
         }
         if SHOW_PIN_NAMES.load(std::sync::atomic::Ordering::Relaxed) {
-            pin_name(p, xf, &c.symbol, pin, &c.placement, pins);
+            pin_name(p, xf, sch::pin_label(&c.symbol, pin, &c.placement), pin, pins);
         }
     }
     let (d, v) = labels;
@@ -1030,7 +1075,7 @@ fn component(p: &egui::Painter, xf: &Xf, c: &sch::Component, labels: (sch::Label
     if SHOW_HIDDEN_FIELDS.load(std::sync::atomic::Ordering::Relaxed) {
         // The parameters the part does not already draw, in grey under it.
         let bx = Some(component_box(c)).filter(|r| !r.is_empty()).unwrap_or_else(|| coppercraft_model::geom::Rect::new(c.placement.at, c.placement.at));
-        let size = 1_270_000;
+        let size = look::TEXT_H;
         let mut y = bx.min.y - size * 2;
         for q in c.params.iter().filter(|q| !q.value.is_empty() && !["designator", "comment"].contains(&q.name.to_ascii_lowercase().as_str()) && !c.shown.iter().flatten().any(|t| t.name.eq_ignore_ascii_case(&q.name))) {
             text(p, xf, coppercraft_model::geom::pt(bx.min.x, y), &format!("{}={}", q.name, q.value), size, Align2::LEFT_CENTER, 0.0, rgb(0x808080));
@@ -1054,7 +1099,7 @@ fn power_port_in(p: &egui::Painter, xf: &Xf, pp: &sch::PowerPort, ink: Color32) 
         p.circle_stroke(xf.p(c), xf.len(r), s);
     }
     if pp.show_net {
-        let h = pp.font.height(look::POWER_TEXT_H);
+        let h = pp.font.height();
         // The stroke font's galley is its whole line: move it so the letters themselves stand
         // where the look puts them, above a descent and below the room over the capitals.
         let shift = match l.anchor.1 {
@@ -1064,7 +1109,7 @@ fn power_port_in(p: &egui::Painter, xf: &Xf, pp: &sch::PowerPort, ink: Color32) 
             _ => 0.0,
         };
         let at = l.label + pt(0, (h as f64 * shift).round() as Coord);
-        text_in(p, xf, &pp.font.face, at, &pp.net, h, align(l.anchor), 0.0, ink);
+        name_in(p, xf, &pp.font.face, sch::LabelPlace { text: pp.net.clone(), at, anchor: l.anchor, size: h, angle: 0.0, flipped: false }, ink);
     }
 }
 
@@ -2110,12 +2155,12 @@ pub fn no_erc(p: &egui::Painter, c: Pos2, r: f32, specific: bool, width: f32) {
 
 /// Shared canvas rendering for a placed entry and its placement ghost.
 pub fn sheet_entry(p: &egui::Painter, xf: &Xf, symbol: &sch::SheetSymbol, entry: &sch::SheetEntry, highlighted: bool) {
-    let h = entry.font.height(look::ENTRY_TEXT_H);
+    let h = entry.font.height();
     let layout = sch::entry_look(symbol, entry, h);
     let ink = if highlighted { solidcraft_theme::Tokens::get().accent } else { rgb(ENTRY_LINE) };
     p.add(Shape::convex_polygon(layout.outline().iter().map(|q| xf.p(*q)).collect(),
         fill_rgb(ENTRY_FILL), Stroke::new(if highlighted { 2.0 } else { 1.0 + glow_px() }, ink)));
-    text_in(p, xf, &entry.font.face, layout.text_at, &entry.name, h, align(layout.anchor), layout.angle, ink);
+    name_in(p, xf, &entry.font.face, sch::LabelPlace { text: entry.name.clone(), at: layout.text_at, anchor: layout.anchor, size: h, angle: layout.angle, flipped: false }, ink);
 }
 
 pub fn sheet_entry_ref(sheet: &sch::Sheet, id: u64, index: usize) -> Option<(&sch::SheetSymbol, &sch::SheetEntry)> {
@@ -2131,11 +2176,11 @@ pub fn pick_sheet_entry(sheet: &sch::Sheet, q: Point, tol: Coord) -> Option<(u64
     for item in sheet.items.iter().rev() {
         let sch::Kind::SheetSymbol(symbol) = &item.kind else { continue };
         for (index, entry) in symbol.entries.iter().enumerate().rev() {
-            let size = entry.font.height(look::ENTRY_TEXT_H);
+            let size = entry.font.height();
             let layout = sch::entry_look(symbol, entry, size);
             let body: Rect = layout.outline().iter().copied().collect();
             let label = sch::label_rect(&sch::LabelPlace {
-                text: entry.name.clone(), at: layout.text_at, anchor: layout.anchor, size, angle: layout.angle, flipped: false,
+                text: sch::parse_overbar(&entry.name).0, at: layout.text_at, anchor: layout.anchor, size, angle: layout.angle, flipped: false,
             });
             if !body.inflate(tol).contains(q) && !label.inflate(tol).contains(q) {
                 continue;
@@ -2175,15 +2220,17 @@ pub fn pick_sheet_where(sheet: &sch::Sheet, q: Point, tol: Coord, allow: &dyn Fn
     sheet.items.iter().rev().filter(|i| sch_shown(&i.kind) && allow(i) && hit(i)).min_by_key(|i| rank(&i.kind)).map(|i| i.id.0)
 }
 
-/// Every pin's wire end on a sheet, where a wire may finish.
-pub fn pin_ends(sheet: &sch::Sheet) -> Vec<Point> {
-    let mut out = vec![];
+/// Where a wire's end meets a pin's or another wire's.
+fn wire_joints(sheet: &sch::Sheet) -> std::collections::HashSet<Point> {
+    let (mut joints, mut ends) = (std::collections::HashSet::new(), std::collections::HashSet::new());
     for i in &sheet.items {
-        if let sch::Kind::Component(c) = &i.kind {
-            out.extend(c.symbol.pins.iter().filter(|pin| !pin.hidden && (pin.part == 0 || pin.part == c.part)).map(|pin| c.placement.apply(pin.hot())));
+        match &i.kind {
+            sch::Kind::Component(c) => joints.extend(c.symbol.pins.iter().filter(|pin| !pin.hidden && (pin.part == 0 || pin.part == c.part)).map(|pin| c.placement.apply(pin.hot()))),
+            sch::Kind::Wire { points, .. } => joints.extend([points.first(), points.last()].into_iter().flatten().filter(|q| !ends.insert(**q))),
+            _ => {}
         }
     }
-    out
+    joints
 }
 
 /// Every pad on a board: centre, half its larger side, and net.
@@ -2425,45 +2472,31 @@ pub fn inside(pts: &[Point], q: Point) -> bool {
 
 /// A pin's number beside its line from `a` (body end) to `b`, as a sheet and the symbol editor show it.
 pub fn pin_number(p: &egui::Painter, xf: &Xf, pin: &sch::Pin, a: Point, b: Point, font: &sch::Font) {
-    let n = look::pin_number(a, b);
-    text_in(p, xf, &font.face, n.at, &pin.number, if pin.number_size > 0 { pin.number_size } else { font.height(look::PIN_NUMBER_H) }, align(n.anchor), n.angle, rgb(PIN));
+    let h = pin.number_height(font);
+    let n = look::pin_number(a, b, pin.number.chars().count(), h);
+    text_in(p, xf, &font.face, n.at, &pin.number, h, align(n.anchor), n.angle, rgb(PIN));
 }
 
 /// A pin's name inside the body with overbars (`~RESET`), as Altium draws it.
-fn pin_name(p: &egui::Painter, xf: &Xf, symbol: &sch::Symbol, pin: &sch::Pin, pl: &coppercraft_model::geom::Placement, font: &sch::Font) {
-    let Some(l) = sch::pin_label(symbol, pin, pl) else { return };
-    let size = if pin.name_size > 0 { pin.name_size } else { font.height(look::PIN_NAME_H) };
-    let px = xf.len(size);
-    if px < 3.0 {
-        return;
-    }
-    let anchor = if l.anchor.0 == 0.0 { Align2::LEFT_CENTER } else { Align2::RIGHT_CENTER };
-    text_in(p, xf, &font.face, l.at, &l.text, size, anchor, l.angle, rgb(PIN));
-    if l.bars.is_empty() {
-        return;
-    }
-    let w = match &font.face {
-        coppercraft_model::pcb::TextFont::TrueType { family, bold, italic } => xf.len(coppercraft_gerber::ttf::advance_styled(&l.text, family, *bold, *italic, size)),
-        coppercraft_model::pcb::TextFont::Stroke | coppercraft_model::pcb::TextFont::StrokeAltium => p.layout_no_wrap(l.text.clone(), FontId::proportional(px), rgb(PIN)).size().x,
-    };
-    let (u, n) = if l.angle == 0.0 { (egui::vec2(1.0, 0.0), egui::vec2(0.0, -1.0)) } else { (egui::vec2(0.0, -1.0), egui::vec2(-1.0, 0.0)) };
-    let start = xf.p(l.at) - u * (l.anchor.0 as f32 * w) + n * (px * 0.55);
-    for (a, b) in &l.bars {
-        p.line_segment([start + u * (*a as f32 * w), start + u * (*b as f32 * w)], egui::Stroke::new(1.0 + glow_px(), rgb(PIN)));
-    }
+fn pin_name(p: &egui::Painter, xf: &Xf, label: Option<sch::PinLabel>, pin: &sch::Pin, font: &sch::Font) {
+    let Some(l) = label else { return };
+    let size = pin.name_height(font);
+    name_in(p, xf, &font.face, sch::LabelPlace { text: pin.name.clone(), at: l.at, anchor: l.anchor, size, angle: l.angle, flipped: false }, rgb(PIN));
 }
 
-/// A symbol drawn faintly where it would be placed, for the part tool.
-pub fn symbol_ghost(p: &egui::Painter, xf: &Xf, symbol: &sch::Symbol, pl: &coppercraft_model::geom::Placement) {
+/// A symbol drawn faintly where it would be placed, for the part tool. `editing` it, pin names show
+/// before there is a body to put them in, which on a sheet they do not.
+pub fn symbol_ghost(p: &egui::Painter, xf: &Xf, symbol: &sch::Symbol, pl: &coppercraft_model::geom::Placement, editing: bool) {
     let f = |q: Point| pl.apply(q);
-    for s in &symbol.shapes {
+    for (i, s) in symbol.shapes.iter().enumerate() {
         if !matches!(s, sch::Shape::Text(_)) {
-            shape(p, xf, s, &f, pl.rotation, "");
+            shape(p, xf, s, symbol.style(i), &f, pl.rotation, "");
         }
     }
     for pin in symbol.pins.iter().filter(|pin| !pin.hidden && pin.part <= 1) {
         p.line_segment([xf.p(f(pin.at)), xf.p(f(pin.hot()))], xf.stroke(254_000, 1.0, rgb(PIN)));
-        pin_name(p, xf, symbol, pin, pl, &sch::Font::default());
+        let label = if editing { sch::pin_name_label(pin, pl) } else { sch::pin_label(symbol, pin, pl) };
+        pin_name(p, xf, label, pin, &sch::Font::default());
     }
 }
 
@@ -2474,16 +2507,34 @@ pub fn component_ghost(p: &egui::Painter, xf: &Xf, c: &sch::Component, pins: &sc
 
 /// A footprint at `pl`, drawn faintly, for the place tool.
 pub fn footprint_ghost(p: &egui::Painter, xf: &Xf, fp: &pcb::Footprint, pl: &coppercraft_model::geom::Placement, designator: &str) {
-    let c = pcb::Component { part: Default::default(), id: coppercraft_model::Id(0), origin: None, designator: String::new(), placement: coppercraft_model::geom::BoardPlacement { at: pl.at, rotation: pl.rotation, mirror: pl.mirror }, footprint: fp.clone(), params: vec![], unique_id: String::new(), locked: false };
+    let placement = coppercraft_model::geom::BoardPlacement { at: pl.at, rotation: pl.rotation, mirror: pl.mirror };
+    let mut fp = fp.clone();
+    coppercraft_parts::label::name_texts(&mut fp, designator, &placement.xf());
+    let c = pcb::Component { part: Default::default(), id: coppercraft_model::Id(0), origin: None, designator: String::new(), placement, footprint: fp, params: vec![], unique_id: String::new(), locked: false };
     let b = pcb::Board { components: vec![c].into_iter().map(Into::into).collect(), ..Default::default() };
-    let mut sink = Sink::new(p);
-    for (l, mut k, _) in primitives(&b, show_special()) {
-        if let pcb::Kind::Text(t) = &mut k {
-            t.text = t.text.replace(".Designator", designator);
-        }
-        prim(&mut sink, xf, &k, None, layer_color(l, 2), 0.6);
+    BoardGhost::new(&b).draw(p, xf, Point::ZERO);
+}
+
+/// Copied board objects drawn as they will land, for the paste tool: built once per clipboard.
+pub struct BoardGhost {
+    prims: Vec<(pcb::Layer, pcb::Kind)>,
+    copper: usize,
+}
+
+impl BoardGhost {
+    pub fn new(b: &pcb::Board) -> Self {
+        Self { prims: primitives(b, show_special()).into_iter().map(|(l, k, _)| (l, k)).collect(), copper: b.stack.copper_count().max(2) }
     }
-    sink.flush(p);
+
+    /// Draw faintly, every object moved by `delta`: the view is shifted rather than the objects.
+    pub fn draw(&self, p: &egui::Painter, xf: &Xf, delta: Point) {
+        let xf = xf.shifted(delta);
+        let mut sink = Sink::new(p);
+        for (l, k) in &self.prims {
+            prim(&mut sink, &xf, k, None, layer_color(*l, self.copper), 0.6);
+        }
+        sink.flush(p);
+    }
 }
 
 #[cfg(test)]
@@ -2630,13 +2681,41 @@ mod tests {
     fn symbol_ellipse_uses_the_body_outline_color() {
         let xf = Xf { screen: Pos2::new(200.0, 200.0), centre: Pos2::new(0.0, 0.0), zoom: 1.0 };
         let ellipse = sch::Shape::Ellipse { centre: pt(0, 0), radius: pt(2_540_000, 1_270_000), width: 254_000, filled: true };
-        let shapes = scene(|p| shape(p, &xf, &ellipse, &|q| q, 0.0, ""));
+        let shapes = scene(|p| shape(p, &xf, &ellipse, sch::Style::default(), &|q| q, 0.0, ""));
         let path = shapes.iter().find_map(|s| match s {
             Shape::Path(path) => Some(path),
             _ => None,
         }).expect("symbol ellipse path");
         assert!(matches!(&path.stroke.color, egui::epaint::ColorMode::Solid(c) if *c == rgb(BODY_LINE)));
         assert_eq!(path.fill, fill_rgb(BODY_FILL));
+    }
+
+    #[test]
+    fn every_net_name_on_a_sheet_draws_its_overbar() {
+        let xf = Xf { screen: Pos2::new(400.0, 400.0), centre: Pos2::new(400.0, 400.0), zoom: 1.0 };
+        let at = pt(5_080_000, 5_080_000);
+        // The words drawn, and how many shapes went with them.
+        let drawn = |kind: sch::Kind| {
+            let sheet = sheet_of(vec![sch::Item { id: coppercraft_model::Id(1), origin: None, style: Default::default(), kind }]);
+            let project = coppercraft_model::Project { sheets: vec![sheet.clone().into()], ..Default::default() };
+            let mut cache = SheetCache::default();
+            cache.update(0, &project, 0, None);
+            let shapes = scene(|p| sheet_cached(p, &xf, &cache, &sheet));
+            let words: Vec<(String, Pos2)> = shapes.iter().filter_map(|s| if let Shape::Text(t) = s { Some((t.galley.text().to_string(), t.pos)) } else { None }).collect();
+            (words, shapes.len())
+        };
+        let kinds = |name: &str| [
+            label(1, at, name).kind,
+            sch::Kind::PowerPort(sch::PowerPort { at, net: name.into(), show_net: true, ..Default::default() }),
+            sch::Kind::Port(sch::Port { at, name: name.into(), width: 20_320_000, height: 2_540_000, ..Default::default() }),
+            sch::Kind::SheetSymbol(sch::SheetSymbol { at, size: pt(20_320_000, 10_160_000), entries: vec![sch::SheetEntry { name: name.into(), offset: 5_080_000, ..Default::default() }], ..Default::default() }),
+        ];
+        for (barred, plain) in kinds("/F/A/U/L/T_NOTFAULT").into_iter().zip(kinds("FAULT_NOTFAULT")) {
+            let what = format!("{barred:?}");
+            let ((words, n), (bare, m)) = (drawn(barred), drawn(plain));
+            assert_eq!(words, bare, "{what}: the text sits where it does without markup");
+            assert_eq!(n, m + 1, "{what}: one bar more");
+        }
     }
 
     #[test]

@@ -207,6 +207,7 @@ impl View {
     /// Esc), which only a task that says it `can_cancel` offers.
     pub fn popup(&self, ctx: &egui::Context, can_cancel: bool) -> bool {
         let waited = self.started.elapsed();
+        ctx.set_cursor_icon(super::pointer::shape(super::pointer::Action::Waiting(can_cancel)));
         if waited < DELAY {
             dialog::block_input(ctx, "job");
             ctx.request_repaint_after(DELAY - waited);
@@ -363,7 +364,9 @@ impl Shell {
     /// Each frame: finish the running task, or keep the window closed to input and show the
     /// progress popup. Cancel drops the task, and what it was building with it.
     pub(super) fn jobs_frame(&mut self, ctx: &egui::Context) {
-        if self.job_poll() {
+        let over = self.job_poll();
+        super::popout::set_busy(ctx, !over);
+        if over {
             return;
         }
         let Some(running) = &self.jobs.running else { return };

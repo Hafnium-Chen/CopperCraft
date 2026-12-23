@@ -152,7 +152,10 @@ impl Shell {
 
 #[cfg(test)]
 mod tests {
+    use super::super::tools::{Click, Tool};
     use super::super::{DocKind, Shell};
+    use coppercraft_engine::Sel;
+    use coppercraft_model::geom::{mm, pt};
     use serde_json::json;
     use std::time::Duration;
 
@@ -260,6 +263,39 @@ mod tests {
         finish(&ctx, &mut shell);
         assert_eq!(bytes(&shell), changed);
         assert!(shell.messages.last().is_some_and(|m| m.contains("run it again")));
+    }
+
+    /// Space, and the click that puts a copy down: the pour around it is not the window's to wait for.
+    #[test]
+    fn turning_and_pasting_repour_off_the_windows_thread_and_leave_the_parts_selected() {
+        let ctx = egui::Context::default();
+        let mut shell = board(&ctx);
+        let id = shell.session.run("pcb.place.footprint", json!({"board": 0, "part": "RES-0603", "at": ["20mm", "15mm"], "designator": "R1"})).unwrap()["id"].clone();
+        shell.session.run("pcb.pour.repour", json!({"board": 0})).unwrap();
+        shell.session.run("edit.select", json!({"items": [{"in": "board", "board": 0, "id": id}]})).unwrap();
+        let clip = shell.session.run("edit.copy", json!({})).unwrap()["clipboard"].clone();
+        shell.jobs.wait_not_at_all();
+        let paste = |shell: &mut Shell| {
+            shell.tool = Tool::Paste { clip: clip.clone() };
+            shell.tool_click(pt(mm(28.0), mm(15.0)), Click::Left, 1000);
+        };
+        for (parts, act) in [(1, &(|shell: &mut Shell| shell.dispatch("edit.rotate")) as &dyn Fn(&mut Shell)), (2, &paste)] {
+            let (before, poured) = (bytes(&shell), coppercraft_pour::fills_poured());
+            act(&mut shell);
+            assert!(shell.job_running());
+            finish(&ctx, &mut shell);
+            assert_eq!(coppercraft_pour::fills_poured(), poured, "nothing is poured on the window's thread");
+            let (after, components) = (bytes(&shell), &shell.session.project.boards[0].components);
+            assert_eq!(components.len(), parts);
+            let last = components.last().unwrap().id.0;
+            assert_eq!(shell.session.selection, [Sel::Board { board: 0, id: last }], "what was turned or pasted is selected");
+            shell.dispatch("edit.undo");
+            assert_eq!(bytes(&shell), before, "one undo takes it back");
+            shell.dispatch("edit.redo");
+            finish(&ctx, &mut shell);
+            assert_eq!(bytes(&shell), after);
+            shell.session.run("edit.select", json!({"items": [{"in": "board", "board": 0, "id": last}]})).unwrap();
+        }
     }
 
     #[test]

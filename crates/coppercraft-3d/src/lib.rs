@@ -6,6 +6,7 @@ pub mod bodies;
 pub mod board;
 pub mod clearance;
 pub mod geo;
+pub mod paint;
 pub mod simplify;
 
 use std::collections::HashMap;
@@ -111,6 +112,8 @@ pub struct BodyCache {
     /// copper, mask, silk and core pieces.
     board: Option<(pcb::Board, bool, Vec<Piece>)>,
     parts: HashMap<coppercraft_model::Id, Part>,
+    /// The models in use by the address of their mesh, each with its meshes by colour, so parts that share one share them.
+    painted: HashMap<usize, (Arc<Mesh>, Vec<(Option<Rgb>, Arc<Mesh>)>)>,
     /// No limits unless set: exports and checks see every model.
     pub limits: Option<Limits>,
 }
@@ -159,6 +162,15 @@ pub struct Board3d {
     pub missing: usize,
     /// Parts with a model that show their generated body because the view's limits were reached.
     pub capped: usize,
+}
+
+impl Board3d {
+    /// Takes out the bodies guessed from pads or a courtyard, for parts of `b` that have no model
+    /// (or one that cannot be read) and no body drawn in their footprint.
+    pub fn drop_guessed_bodies(&mut self, b: &pcb::Board) {
+        let guessed = |i: usize| matches!(self.bodies[i].source, Source::Generated { .. }) && b.components[i].footprint.bodies.is_empty();
+        self.pieces.retain(|p| !matches!(p.what, What::Body(i) if guessed(i)));
+    }
 }
 
 /// A component's body: where it came from and how tall it stands.
@@ -241,10 +253,10 @@ fn build_scene(b: &pcb::Board, models: &dyn Models, cache: &mut BodyCache, displ
     let limits = cache.limits;
     for (i, (c, mut entry)) in b.components.iter().zip(parts).enumerate() {
         if let Some(lim) = limits
-            && let Some((_, m, Some(_))) = entry.3.first()
+            && matches!(entry.3.first(), Some((_, _, Some(_))))
         {
-            let more = if seen.contains_key(&Arc::as_ptr(m)) { 0 } else { gpu_bytes(m) };
-            if bytes + more > lim.bytes || tris + m.triangles.len() > lim.triangles {
+            let more: usize = entry.3.iter().filter(|(_, m, _)| !seen.contains_key(&Arc::as_ptr(m))).map(|(_, m, _)| gpu_bytes(m)).sum();
+            if bytes + more > lim.bytes || tris + entry.3.iter().map(|(_, m, _)| m.triangles.len()).sum::<usize>() > lim.triangles {
                 entry = generated_part(c, t, Stand::Capped);
             }
         }
@@ -271,6 +283,9 @@ fn build_scene(b: &pcb::Board, models: &dyn Models, cache: &mut BodyCache, displ
         kept.insert(c.id, entry);
     }
     cache.parts = kept;
+    // Models no part uses any more are let go.
+    let used: std::collections::HashSet<*const Mesh> = cache.parts.values().flat_map(|p| p.3.iter().map(|(_, m, _)| Arc::as_ptr(m))).collect();
+    cache.painted.retain(|_, (_, by)| by.iter().any(|(_, m)| used.contains(&Arc::as_ptr(m))));
     assembled(pieces, infos, t, loading, missing, capped)
 }
 
@@ -293,7 +308,9 @@ fn part_entries(b: &pcb::Board, t: f64, models: &dyn Models, cache: &mut BodyCac
                 ModelStatus::Ready(mesh) => {
                     let pl = bodies::place(c, &frame, model, body, mesh);
                     let info = BodyInfo { designator: c.designator.clone(), source: Source::Model(pl.model), height: pl.height, bottom: frame.flips() };
-                    ((**c).clone(), t, info, vec![(pl.colour, pl.mesh, Some(pl.xf))], Stand::No)
+                    let (_, painted) = cache.painted.entry(Arc::as_ptr(&pl.mesh) as usize).or_insert_with(|| (pl.mesh.clone(), paint::split(&pl.mesh)));
+                    let pieces = painted.iter().map(|(col, m)| (col.unwrap_or(pl.colour), m.clone(), Some(pl.xf))).collect();
+                    ((**c).clone(), t, info, pieces, Stand::No)
                 }
                 ModelStatus::Pending => {
                     let info = BodyInfo { designator: c.designator.clone(), source: Source::Loading, height: 0.0, bottom: frame.flips() };
