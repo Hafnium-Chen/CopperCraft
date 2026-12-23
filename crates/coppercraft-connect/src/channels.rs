@@ -9,7 +9,7 @@
 
 use crate::{child_sheet, compiled};
 use coppercraft_model::sch::{Kind, SheetSymbol};
-use coppercraft_model::{pcb, Id, Project, Variant};
+use coppercraft_model::{pcb, Id, Project};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -101,16 +101,7 @@ impl Design<'_> {
 /// The key of every part of a compiled design, by designator: what [`pcb::Component::part`]
 /// holds. The units of a part are one part: it is known by the lowest.
 pub fn part_keys(d: &Design) -> BTreeMap<String, String> {
-    let mut lowest: BTreeMap<&str, (u32, u64, &str)> = BTreeMap::new();
-    for (sheet, i) in d.project.sheets.iter().zip(&d.instances) {
-        for item in &sheet.items {
-            if let Kind::Component(c) = &item.kind {
-                let new = (c.part, item.id.0, i.path.as_str());
-                lowest.entry(&c.designator).and_modify(|old| *old = (*old).min(new)).or_insert(new);
-            }
-        }
-    }
-    lowest.into_iter().map(|(d, (_, id, path))| (d.to_string(), if path.is_empty() { id.to_string() } else { format!("{path}/{id}") })).collect()
+    crate::variants::Index::new(d).parts().map(|(d, k)| (d.to_string(), k.to_string())).collect()
 }
 
 /// Give each part of `board` that has no key the one of its schematic part: the one its unique id
@@ -154,41 +145,13 @@ pub fn linked_item(unique_id: &str) -> Option<Id> {
 }
 
 /// The project with every channel's parts, for bills of materials and netlists. It is the
-/// project itself, masked parts included, when no sheet is repeated. A variant entry for a drawn
-/// part (R1, from before its sheet was repeated) counts for each channel too; R1 itself stays, as
-/// a board that has not been updated still has it.
+/// project itself, masked parts included, when no sheet is repeated.
 pub fn parts(project: &Project) -> Design<'_> {
-    let mut d = expand(project);
+    let d = expand(project);
     if !d.repeated() {
         return Design { project: Cow::Borrowed(project), ..d };
     }
-    if project.variants.iter().any(|v| !v.not_fitted.is_empty() || !v.overrides.is_empty()) {
-        let of = d.channels_of();
-        for v in &mut d.project.to_mut().variants {
-            spread(v, &of, true);
-        }
-    }
     d
-}
-
-/// Give each channel the variant entries of its drawn part, unless it has its own; `keep` leaves
-/// the drawn part's entry in place as well. `of` is [`Design::channels_of`].
-pub fn spread(v: &mut Variant, of: &BTreeMap<String, Vec<String>>, keep: bool) {
-    for d in std::mem::take(&mut v.not_fitted) {
-        let names = of.get(&d).map_or(&[][..], Vec::as_slice);
-        for n in names.iter().chain((keep || names.is_empty()).then_some(&d)) {
-            if !v.not_fitted.contains(n) { v.not_fitted.push(n.clone()) }
-        }
-    }
-    v.not_fitted.sort_by_cached_key(|d| coppercraft_model::designator_key(d));
-    let old = std::mem::take(&mut v.overrides);
-    for (d, q) in &old {
-        let names = of.get(d).map_or(&[][..], Vec::as_slice);
-        for n in names.iter().filter(|n| !old.iter().any(|(x, o)| x == *n && o.name.eq_ignore_ascii_case(&q.name))).chain((keep || names.is_empty()).then_some(d)) {
-            v.overrides.push((n.clone(), q.clone()));
-        }
-    }
-    v.overrides.sort_by_cached_key(|(d, _)| coppercraft_model::designator_key(d));
 }
 
 /// How a part that is drawn once is marked for the channels a build leaves out.

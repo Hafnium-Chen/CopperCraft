@@ -7,10 +7,12 @@ use std::collections::BTreeSet;
 /// The whole-file OpenType checksum after setting `head.checkSumAdjustment`.
 const SFNT_CHECKSUM: u32 = 0xB1B0AFBA;
 
+#[cfg(test)]
 fn u16_at(b: &[u8], at: usize) -> usize {
     usize::from(u16::from_be_bytes([b[at], b[at + 1]]))
 }
 
+#[cfg(test)]
 fn u32_at(b: &[u8], at: usize) -> usize {
     u32::from_be_bytes([b[at], b[at + 1], b[at + 2], b[at + 3]]) as usize
 }

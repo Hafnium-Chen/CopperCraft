@@ -6,7 +6,6 @@ use super::generate::{Side, capacitor_symbol, crystal_symbol, ic, ic_symbol, lab
 use super::packages as pk;
 use super::{LINE, Part, mils, two_pin_symbol};
 use coppercraft_model::Param;
-use coppercraft_model::geom::mil;
 use coppercraft_model::pcb::Footprint;
 use coppercraft_model::sch::{PinType, Shape, Symbol};
 
