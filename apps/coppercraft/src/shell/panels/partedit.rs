@@ -9,6 +9,7 @@ mod pad;
 mod pick;
 mod pins;
 mod select;
+mod several;
 
 use super::super::boxsel::BoxSel;
 use super::super::{Doc, DocKind, Shell, grid};
@@ -1112,7 +1113,7 @@ impl Shell {
         });
         ui.add_space(8.0);
         if self.pn.pe.sel.len() > 1 {
-            self.pe_several_props(ui);
+            self.pe_several_props(ui, &part);
             return true;
         }
         match self.pn.pe.sel.first().cloned() {
@@ -1153,12 +1154,13 @@ impl Shell {
                         }
                     });
                     ui.end_row();
-                    let mut hidden = pin.hidden;
-                    ui.label("Hidden");
-                    if ui.checkbox(&mut hidden, "").changed() {
-                        set = Some(json!({"hidden": hidden}));
+                    for (label, key, mut on) in [("Show name", "show_name", !pin.hide_name), ("Show number", "show_number", !pin.hide_number), ("Hidden", "hidden", pin.hidden)] {
+                        ui.label(label);
+                        if ui.checkbox(&mut on, "").changed() {
+                            set = Some(json!({key: on}));
+                        }
+                        ui.end_row();
                     }
-                    ui.end_row();
                 });
                 if let Some(mut p) = set {
                     p["pin"] = json!(n);
