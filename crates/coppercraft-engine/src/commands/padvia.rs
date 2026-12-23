@@ -392,12 +392,6 @@ cmd!(REMOVE_UNUSED, "pcb.tools.remove_unused_pad_shapes", "Remove Unused Pad Sha
         Ok(json!({"objects": objects, "pad_shapes_removed": removed}))
     });
 
-/// For an export that writes every pad shape: what it says when some were removed.
-pub(super) fn full_pads_warning(p: &coppercraft_model::Project) -> Option<String> {
-    let n: usize = p.boards.iter().map(|b| b.stripped_count()).sum();
-    (n > 0).then(|| format!("{n} vias or pads have unused pad shapes removed, which this export does not write: they come back as full pads on inner layers and can short, so check the inner layers there (DRC) before making fab files"))
-}
-
 /// KiCad removes unused pads itself, keeping a layer only where something connects, so it gives
 /// a different answer where a kept layer has nothing on it or a removed one does.
 pub(super) fn kicad_pads_warning(p: &coppercraft_model::Project) -> Option<String> {
@@ -600,10 +594,10 @@ mod tests {
         let mut t = s.project.clone();
         t.boards[0].stripped[0].layers.truncate(1);
         assert!(super::kicad_pads_warning(&t).is_some());
-        for id in ["export.altium"] {
-            let r = s.run(id, json!({"dir": dir.join(id)})).unwrap();
-            assert!(r["warnings"].to_string().contains(&format!("{n} vias or pads")), "{id}: {r}");
-        }
+        // A new Altium file's via records are the short form, so vias and pads are all named.
+        let n = s.project.boards[0].stripped_count();
+        let r = s.run("export.altium", json!({"dir": dir.join("altium")})).unwrap();
+        assert!(r["warnings"].to_string().contains(&format!("{n} vias or through-hole pads")), "{n}: {r}");
         // Layer 2 of 4 becomes the bottom of 2: no pad there may stay removed.
         s.run("pcb.stackup", json!({"board": 0, "layers": 2})).unwrap();
         assert!(s.project.boards[0].stripped.is_empty());
