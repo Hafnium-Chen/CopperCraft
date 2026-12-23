@@ -177,6 +177,42 @@ pub(crate) fn on(p: Point, a: Point, b: Point) -> bool {
     distance_to_segment(p, a, b) < 1.0
 }
 
+/// Whether `p` is on the segment, or off it by no more than Altium rounds its coordinates.
+pub(crate) fn reaches(p: Point, a: Point, b: Point) -> bool {
+    distance_to_segment(p, a, b) <= directives::WIRE_REACH
+}
+
+/// Points to look up by where they are, a rounding error of Altium's coordinates apart or less.
+pub struct Meeting<T>(HashMap<(i64, i64), Vec<(T, Point)>>);
+
+/// The cell of the lookup `p` is in.
+fn meeting_cell(p: Point) -> (i64, i64) {
+    let cell = directives::WIRE_REACH as i64 + 1;
+    (p.x.div_euclid(cell), p.y.div_euclid(cell))
+}
+
+impl<T: Copy> Meeting<T> {
+    pub fn at(&self, p: Point) -> impl Iterator<Item = T> + '_ {
+        let (x, y) = meeting_cell(p);
+        let cells = (x - 1..=x + 1).flat_map(move |x| (y - 1..=y + 1).map(move |y| (x, y)));
+        cells.filter_map(|c| self.0.get(&c)).flatten().filter(move |(_, q)| q.distance(p) <= directives::WIRE_REACH).map(|(t, _)| *t)
+    }
+}
+
+impl<T> FromIterator<(T, Point)> for Meeting<T> {
+    /// Of several things on one point, the first stands for them all.
+    fn from_iter<I: IntoIterator<Item = (T, Point)>>(points: I) -> Self {
+        let mut cells: HashMap<(i64, i64), Vec<(T, Point)>> = HashMap::new();
+        for (t, p) in points {
+            let here = cells.entry(meeting_cell(p)).or_default();
+            if !here.iter().any(|(_, q)| *q == p) {
+                here.push((t, p));
+            }
+        }
+        Meeting(cells)
+    }
+}
+
 /// The wire (or bus) segments of one sheet in a grid, so a point is tested against the segments
 /// near it instead of every segment on the sheet.
 struct Segs<'a> {
@@ -448,13 +484,13 @@ pub fn netlist_of(design: &channels::Design) -> Netlist {
         let buses = Segs::new(&bsegs);
         for &(n, e) in &ends {
             for (m, a, b) in wires.near(e) {
-                if n != m && distance_to_segment(e, a, b) <= directives::WIRE_REACH {
+                if n != m && reaches(e, a, b) {
                     uf.join(n, m);
                 }
             }
         }
         for &j in &junctions {
-            let hit: Vec<usize> = wires.near(j).into_iter().filter(|(_, a, b)| on(j, *a, *b)).map(|s| s.0).collect();
+            let hit: Vec<usize> = wires.near(j).into_iter().filter(|(_, a, b)| reaches(j, *a, *b)).map(|s| s.0).collect();
             for w in hit.windows(2) {
                 uf.join(w[0], w[1]);
             }
@@ -462,7 +498,7 @@ pub fn netlist_of(design: &channels::Design) -> Netlist {
         // Buses join the same way, apart from wires.
         for &(n, e) in &bends {
             for (m, a, b) in buses.near(e) {
-                if n != m && on(e, a, b) {
+                if n != m && reaches(e, a, b) {
                     uf.join(n, m);
                 }
             }
@@ -473,19 +509,14 @@ pub fn netlist_of(design: &channels::Design) -> Netlist {
         for &(n, p) in &points {
             let pin = pin_nodes.contains(&n) && !junction_at.contains(&p);
             for (m, a, b) in wires.near(p) {
-                if if pin { a.distance(p) < 1.0 || b.distance(p) < 1.0 } else { on(p, a, b) } {
+                if if pin { a.distance(p).min(b.distance(p)) <= directives::WIRE_REACH } else { reaches(p, a, b) } {
                     uf.join(n, m);
                 }
             }
         }
-        let mut by_point: HashMap<Point, usize> = HashMap::new();
+        let meeting: Meeting<usize> = points.iter().copied().collect();
         for &(n, p) in &points {
-            match by_point.get(&p) {
-                Some(&m) => uf.join(n, m),
-                None => {
-                    by_point.insert(p, n);
-                }
-            }
+            meeting.at(p).for_each(|m| uf.join(n, m));
         }
         directives::join_near_wires(&tips, &points, &wires, |n, m| uf.join(n, m));
         // A label on bare sheet, or only on another label or a parameter set, names nothing here.
@@ -503,7 +534,7 @@ pub fn netlist_of(design: &channels::Design) -> Netlist {
                 loose_labels.insert((si, id));
             }
         }
-        let on_bus = |pts: &[Point]| pts.iter().any(|p| buses.near(*p).iter().any(|(_, a, b)| on(*p, *a, *b)));
+        let on_bus = |pts: &[Point]| pts.iter().any(|p| buses.near(*p).iter().any(|(_, a, b)| reaches(*p, *a, *b)));
         for (n, name, pts) in sheet_ports {
             ports.push((si, name, n, on_bus(&pts)));
         }
@@ -788,6 +819,36 @@ mod tests {
         let points = pts.iter().map(|p| pt(mil(p.0), mil(p.1))).collect();
         sheet.items.push(sch::Item { id: Id(sheet.items.len() as u64 + 1), origin: None, style: Default::default(), kind: Kind::Wire { points, style: Default::default() } }.into());
     }
+    /// Altium's coordinates round to a few nanometres, up to 275 nm on LimeSDR-USB 1v4, so what
+    /// meets on its sheet can be that far apart here. A real gap stays a gap.
+    #[test]
+    fn a_rounding_error_apart_still_connects_and_a_gap_does_not() {
+        let nets = |off: i64| {
+            let mut p = Project::new("t");
+            let mut s = sch::Sheet { name: "a".into(), ..Default::default() };
+            place(&mut s, "RES-0603", "R1", (1000.0, 1000.0), 0.0);
+            place(&mut s, "RES-0603", "R2", (3000.0, 1000.0), 0.0);
+            let end = |s: &sch::Sheet, i: usize, pin: usize| match &s.items[i].kind { Kind::Component(c) => c.placement.apply(c.symbol.pins[pin].hot()), _ => unreachable!() };
+            let (a, b) = (end(&s, 0, 1), end(&s, 1, 0));
+            let far = end(&s, 1, 1);
+            wire(&mut s, &[(0.0, 0.0), (1.0, 0.0)]);
+            let Kind::Wire { points, .. } = &mut s.items.last_mut().unwrap().kind else { unreachable!() };
+            points.copy_from_slice(&[pt(a.x + off, a.y), pt(b.x, b.y - off)]);
+            power(&mut s, "VCC", (0.0, 0.0));
+            let Kind::PowerPort(port) = &mut s.items.last_mut().unwrap().kind else { unreachable!() };
+            port.at = pt(far.x, far.y + off);
+            p.sheets.push(s.into());
+            let n = netlist(&p);
+            let joined = |a: &str, b: &str| n.nets.iter().any(|n| [a, b].iter().all(|q| n.pins.iter().any(|r| format!("{}.{}", r.designator, r.pin) == *q)));
+            let vcc = n.nets.iter().any(|n| n.name == "VCC" && n.pins.len() == 1);
+            (joined("R1.2", "R2.1"), vcc)
+        };
+        for off in [0, 1, 3, 99, 275, -99] {
+            assert_eq!(nets(off), (true, true), "{off} nm apart");
+        }
+        assert_eq!(nets(2_540), (false, false), "0.1 mil is a gap");
+    }
+
     fn power(sheet: &mut sch::Sheet, net: &str, at: (f64, f64)) {
         sheet.items.push(sch::Item {
             id: Id(sheet.items.len() as u64 + 1),

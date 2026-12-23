@@ -15,7 +15,7 @@ pub(super) fn check(c: &Ctx, v: &View, out: &mut Vec<ErcViolation>) {
             sch::Kind::NetLabel(l) if c.netlist.loose_labels.contains(&(v.si, item.id)) && !v.harnesses.hit(l.at) => {
                 report(out, "floating_net_label", v.spot(item, l.at), format!("{} names nothing: it is not on a wire, a bus or a pin end", on(format!("net label {}", l.text), l.at)), "move it onto the wire or pin end it names (edit.move), or delete it (edit.delete)");
             }
-            sch::Kind::PowerPort(x) if !v.wires.hit(x.at) && !v.anchors.contains(&x.at) => {
+            sch::Kind::PowerPort(x) if !v.wires.hit(x.at) && v.anchors.at(x.at).next().is_none() => {
                 report(out, "floating_power_object", v.spot(item, x.at), format!("{} connects nothing: it is not on a wire or a pin end", on(format!("power port {}", x.net), x.at)), "move it onto the wire or pin end it powers (edit.move), or delete it (edit.delete)");
             }
             sch::Kind::Wire { points, .. } => wire_ends(v, item, points, out),
@@ -33,7 +33,7 @@ fn wire_ends(v: &View, item: &sch::Item, points: &[Point], out: &mut Vec<ErcViol
     }
     for end in [points[0], points[points.len() - 1]] {
         // Its own end segment is one line through the end; a second is another wire or a loop.
-        let joined = v.wires.reached(end).count() > 1 || v.anchors.contains(&end) || v.bus_entries.contains(&end);
+        let joined = v.wires.through(end).count() > 1 || v.anchors.at(end).next().is_some() || v.bus_entries.contains(&end);
         // Ending on a bus or a signal harness is reported as that mistake.
         if !joined && !v.buses.hit(end) && !v.harnesses.hit(end) {
             report(out, "unconnected_wire", v.spot(item, end), format!("a wire on {} ends on nothing at {}", v.sheet.name, loc(end)), "end it on a pin, another wire, a port or a sheet entry, name it with a net label (sch.place.net_label), or delete it (edit.delete)");

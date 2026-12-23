@@ -2,6 +2,7 @@
 
 use super::{P, push_sch};
 use crate::{Command, Error, Session, params};
+use coppercraft_connect::directives::WIRE_REACH;
 use coppercraft_connect::erc_options::{ErcOptions, KINDS, Level, SLOTS, slot};
 use coppercraft_model::geom::{Point, Rect, RectGrid, distance_to_segment, ring_contains, to_mm};
 use coppercraft_model::sch::PinType;
@@ -272,7 +273,7 @@ fn erc_marked(p: &Project, honour_markers: bool) -> Vec<ErcViolation> {
             let sch::Kind::Wire { points, .. } = &item.kind else { continue };
             let mut near = vec![];
             for w in points.windows(2) {
-                grid.any_candidate(Rect::new(w[0], w[1]).inflate(1), |i, _| {
+                grid.any_candidate(Rect::new(w[0], w[1]).inflate(WIRE_REACH as i64), |i, _| {
                     near.push(i);
                     false
                 });
@@ -280,7 +281,7 @@ fn erc_marked(p: &Project, honour_markers: bool) -> Vec<ErcViolation> {
             near.sort_unstable();
             near.dedup();
             for ((d, n), pi) in near.into_iter().map(|i| here[i]) {
-                let hit = points.windows(2).any(|w| distance_to_segment(pi.at, w[0], w[1]) < 1.0) && !points.iter().any(|v| v.distance(pi.at) < 1.0);
+                let hit = points.windows(2).any(|w| distance_to_segment(pi.at, w[0], w[1]) < 1.0) && !points.iter().any(|v| v.distance(pi.at) <= WIRE_REACH);
                 if hit && !waived_pin(pi, "wire_through_pin") {
                     out.push(ErcViolation { kind: "wire_through_pin", severity: "warning", message: format!("a wire runs over the end of {d}.{n} ({}) without stopping at it, so {d}.{n} is not connected to it", pi.name), fix: format!("to connect {d}.{n}, end the wire on it or place a junction there (sch.place.manual_junction); otherwise route the wire clear of the pin (sch.connect detours on its own)"), at: Some(pi.at), items: vec![SchRef { sheet: si, id: item.id.0, pin: None }, pref(d, n, pi)] });
                 }
