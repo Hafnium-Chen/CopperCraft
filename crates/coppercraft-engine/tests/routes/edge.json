@@ -1,0 +1,43 @@
+{
+ "about": "three tracks near the board edge: pushed until they are against it, then no further",
+ "start": [
+  "5mm",
+  "8mm"
+ ],
+ "path": [
+  [
+   "20mm",
+   "16mm"
+  ],
+  {
+   "to": [
+    "20mm",
+    "19.4mm"
+   ],
+   "steps": 34
+  },
+  {
+   "to": [
+    "20mm",
+    "16mm"
+   ],
+   "steps": 17
+  }
+ ],
+ "home": 0,
+ "board": [
+  {"command": "project.new", "params": {"name": "Routing scene"}},
+  {"command": "pcb.board.add", "params": {"name": "Main"}},
+  {"command": "pcb.outline.rect", "params": {"a": [0, 0], "b": ["40mm", "20mm"], "board": 0}},
+  {"command": "pcb.place.line", "params": {"layer": 0, "net": "N1", "points": [["6mm", "17.6mm"], ["34mm", "17.6mm"]], "width": "0.2mm", "board": 0}},
+  {"command": "pcb.place.line", "params": {"layer": 0, "net": "N2", "points": [["6mm", "18.0mm"], ["34mm", "18.0mm"]], "width": "0.2mm", "board": 0}},
+  {"command": "pcb.place.line", "params": {"layer": 0, "net": "N3", "points": [["6mm", "18.4mm"], ["34mm", "18.4mm"]], "width": "0.2mm", "board": 0}},
+  {"command": "pcb.place.pad", "params": {"at": ["6mm", "17.6mm"], "name": "A0", "net": "N1", "shape": "round", "size": ["0.2mm", "0.2mm"], "layer": "top", "board": 0}},
+  {"command": "pcb.place.pad", "params": {"at": ["34mm", "17.6mm"], "name": "B0", "net": "N1", "shape": "round", "size": ["0.2mm", "0.2mm"], "layer": "top", "board": 0}},
+  {"command": "pcb.place.pad", "params": {"at": ["6mm", "18.0mm"], "name": "A1", "net": "N2", "shape": "round", "size": ["0.2mm", "0.2mm"], "layer": "top", "board": 0}},
+  {"command": "pcb.place.pad", "params": {"at": ["34mm", "18.0mm"], "name": "B1", "net": "N2", "shape": "round", "size": ["0.2mm", "0.2mm"], "layer": "top", "board": 0}},
+  {"command": "pcb.place.pad", "params": {"at": ["6mm", "18.4mm"], "name": "A2", "net": "N3", "shape": "round", "size": ["0.2mm", "0.2mm"], "layer": "top", "board": 0}},
+  {"command": "pcb.place.pad", "params": {"at": ["34mm", "18.4mm"], "name": "B2", "net": "N3", "shape": "round", "size": ["0.2mm", "0.2mm"], "layer": "top", "board": 0}},
+  {"command": "pcb.place.pad", "params": {"at": ["5mm", "8mm"], "name": "S1", "net": "SIG", "shape": "round", "size": ["1mm", "1mm"], "layer": "top", "board": 0}}
+ ]
+}

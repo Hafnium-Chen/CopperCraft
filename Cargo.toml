@@ -58,6 +58,22 @@ opt-level = 3
 [profile.dev.package.i_overlay]
 opt-level = 3
 
+# The router plans, and the rule check measures, on every mouse move: unoptimised, the route replay takes 527 s on CI instead of 86 s.
+[profile.dev.package.coppercraft-route]
+opt-level = 3
+
+[profile.dev.package.coppercraft-drc]
+opt-level = 3
+
+[profile.dev.package.coppercraft-geom]
+opt-level = 3
+
+[profile.dev.package.coppercraft-rules]
+opt-level = 3
+
+[profile.dev.package.coppercraft-model]
+opt-level = 3
+
 [profile.dev.package.i_key_sort]
 opt-level = 3
 
