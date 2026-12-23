@@ -33,7 +33,7 @@ about = "Opening projects, repouring and other slow work run behind a progress p
 
 [[release.item]]
 title = "Planes and imports closer to Altium"
-about = "Internal planes fill the way Altium images them, and more of an Altium or KiCad file is kept or named when it cannot be."
+about = "Internal planes fill the way Altium images them, and more of an Altium or KiCad file is kept or named when it cannot be. Some imported planes with splits or special rules read as out of date once: run Repour All before exporting."
 
 [[release]]
 version = "0.1.0"
