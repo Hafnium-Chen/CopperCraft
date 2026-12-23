@@ -25,7 +25,7 @@ pub fn sch_shown(kind: &sch::Kind) -> bool {
     use std::sync::atomic::Ordering::Relaxed;
     match kind {
         sch::Kind::NoErc { .. } => SHOW_NO_ERC.load(Relaxed),
-        sch::Kind::ParameterSet(p) if p.is_diff_pair() => SHOW_DIRECTIVES.load(Relaxed) && SHOW_DIFF_PAIRS.load(Relaxed),
+        sch::Kind::ParameterSet(p) if p.is_diff_pair() || coppercraft_model::param(&p.params, "DifferentialPair").is_some() => SHOW_DIRECTIVES.load(Relaxed) && SHOW_DIFF_PAIRS.load(Relaxed),
         sch::Kind::CompileMask { .. } => SHOW_DIRECTIVES.load(Relaxed) && SHOW_COMPILE_MASKS.load(Relaxed),
         sch::Kind::ParameterSet(_) | sch::Kind::Blanket(_) => SHOW_DIRECTIVES.load(Relaxed),
         _ => true,
@@ -2898,6 +2898,14 @@ mod tests {
         let hidden = texts(&c, false);
         SHOW_PARAMETERS.store(true, std::sync::atomic::Ordering::Relaxed);
         assert_eq!(hidden, shown - 1);
+        // Show Differential Pair Identifiers off hides the directive CopperCraft places (it has no name).
+        let q = coppercraft_model::Param { name: "DifferentialPair".into(), value: "USB".into() };
+        let pair = sch::Kind::ParameterSet(sch::ParameterSet { at: Point { x: 0, y: 0 }, angle: 0.0, name: String::new(), params: vec![q], hidden: vec![] });
+        let set = |on| SHOW_DIFF_PAIRS.store(on, std::sync::atomic::Ordering::Relaxed);
+        set(false);
+        let off = sch_shown(&pair);
+        set(true);
+        assert!(!off && sch_shown(&pair));
     }
 
     #[test]

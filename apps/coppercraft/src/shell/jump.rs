@@ -73,6 +73,7 @@ impl Shell {
                 }
                 Err(e) => self.messages.push(format!("{r}: {e}")),
             }
+            self.show_panel("view.panel.log");
             return true;
         }
         let Some(kind) = command.strip_prefix("edit.jump.") else { return false };
