@@ -428,6 +428,19 @@ fn pcb_round_trips_schematic_constraint_ownership() {
     assert_eq!(parse_board(&text, "board.ccpcb").unwrap().schematic_constraints, board.schematic_constraints);
 }
 
+/// A board saved when rooms had lines of their own opens with each as a RoomDefinition rule, and
+/// saves back as rules only.
+#[test]
+fn an_old_room_line_is_read_as_a_room_rule() {
+    let old = board_text(&pcb::Board::default()).unwrap() + r#"{"room":{"id":7,"name":"Power","bottom":true,"outline":[{"x":0,"y":0},{"x":5080000,"y":0},{"x":5080000,"y":2540000},{"x":0,"y":2540000}]}}"# + "\n";
+    let board = parse_board(&old, "old.ccpcb").unwrap();
+    assert_eq!(crate::rooms::rooms(&board), [("Power".to_string(), vec![pt(0, 0), pt(5_080_000, 0), pt(5_080_000, 2_540_000), pt(0, 2_540_000)])]);
+    assert_eq!(board.rules[0].get("LAYER"), Some("BOTTOM"));
+    let text = board_text(&board).unwrap();
+    assert!(!text.contains("\"room\"") && text.contains("RoomDefinition"), "{text}");
+    assert_eq!(crate::rooms::rooms(&parse_board(&text, "new.ccpcb").unwrap()), crate::rooms::rooms(&board));
+}
+
 /// A model's file is named by the SHA-256 of its bytes. The hash is worked out once and kept
 /// by copies; a project opened from disk takes it from the file name, so the next save names the
 /// file the same without hashing it again.

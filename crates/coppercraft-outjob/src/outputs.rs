@@ -403,12 +403,15 @@ pub fn pnp_table(project: &Project, board: &Board, variant: Option<&str>, s: &Pn
     let columns = if s.columns.is_empty() { PnpSettings::generic_columns() } else { s.columns.clone() };
     let altium = s.is_altium();
     let suffix = if altium { if s.units == Units::Mm { "mm" } else { "mil" } } else { "" };
+    let origin = board.options.as_ref().map(|o| o.origin).unwrap_or_default();
     let mut rows = vec![];
     for l in &all {
         let c = &board.components[l.index];
         let rot = if s.jlcpcb { crate::jlc::cpl_rotation(c) } else { c.placement.rotation.rem_euclid(360.0) };
         let rot = if rot.abs() < 1e-9 { 0.0 } else { rot };
         let at = if s.jlcpcb { crate::jlc::centroid(c) } else { c.placement.at };
+        // From the board's user origin, as the Gerbers and drill files are, so the files line up.
+        let at = coppercraft_model::geom::Point { x: at.x - origin.x, y: at.y - origin.y };
         let p = |name: &str| param(&l.params, name).unwrap_or("").to_string();
         rows.push(columns.iter().map(|col| match split_column(col).1.to_ascii_lowercase().as_str() {
             "designator" | "ref" | "refdes" => l.designator.clone(),
