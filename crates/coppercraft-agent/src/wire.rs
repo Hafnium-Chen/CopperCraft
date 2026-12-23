@@ -16,7 +16,7 @@ pub struct Bridge {
     pub args: Vec<String>,
 }
 
-pub fn request(id: u64, method: &str, params: Value) -> Value {
+pub fn request(id: u64, method: &str, params: &Value) -> Value {
     json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params})
 }
 
@@ -164,9 +164,9 @@ pub fn unsupported(id: &Value) -> Value {
 mod tests {
     use super::*;
 
-    fn question(call: Value) -> Question {
+    fn question(call: &Value) -> Question {
         let options = json!([{"optionId": "y", "kind": "allow_once"}, {"optionId": "always", "kind": "allow_always"}, {"optionId": "n", "kind": "reject_once"}]);
-        match parse(&request(7, "session/request_permission", json!({"toolCall": call, "options": options})).to_string()) {
+        match parse(&request(7, "session/request_permission", &json!({"toolCall": call, "options": options})).to_string()) {
             Some(Incoming::Question(q)) => q,
             other => panic!("{other:?}"),
         }
@@ -174,15 +174,15 @@ mod tests {
 
     #[test]
     fn only_our_own_server_counts_as_ours() {
-        assert!(question(json!({"title": "mcp__coppercraft-app__call_command"})).ours);
+        assert!(question(&json!({"title": "mcp__coppercraft-app__call_command"})).ours);
         for title in ["mcp__coppercraft__call_command", "mcp__coppercraft-app2__x", "mcp__coppercraft-app__x; rm", "Bash"] {
-            assert!(!question(json!({"title": title})).ours, "{title}");
+            assert!(!question(&json!({"title": title})).ours, "{title}");
         }
     }
 
     #[test]
     fn a_read_names_its_file_and_answers_pick_the_single_use_options() {
-        let q = question(json!({"title": "Read a.pdf", "kind": "read", "rawInput": {"file_path": if cfg!(windows) { "C:\\d\\a.pdf" } else { "/d/a.pdf" }}}));
+        let q = question(&json!({"title": "Read a.pdf", "kind": "read", "rawInput": {"file_path": if cfg!(windows) { "C:\\d\\a.pdf" } else { "/d/a.pdf" }}}));
         assert!(q.read.as_ref().is_some_and(|p| p.ends_with("a.pdf")));
         assert_eq!(q.answer(true)["result"]["outcome"]["optionId"], "y");
         assert_eq!(q.answer(false)["result"]["outcome"]["optionId"], "n");

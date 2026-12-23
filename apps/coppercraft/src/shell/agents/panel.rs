@@ -12,6 +12,7 @@ use solidcraft_ui_kit as kit;
 use solidcraft_ui_kit::{AssistantTone as Tone, AssistantToolState as Mark};
 
 /// What the person did in the panel this frame.
+#[derive(Clone, Copy)]
 enum Act {
     Send,
     Stop,

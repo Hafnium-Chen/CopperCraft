@@ -59,7 +59,7 @@ fn real(p: &Path) -> PathBuf {
 
 impl Client {
     pub fn new(link: Link, setup: Setup) -> Client {
-        link.send(&wire::request(INIT, "initialize", wire::initialize(&setup.version)));
+        link.send(&wire::request(INIT, "initialize", &wire::initialize(&setup.version)));
         Client { link, setup, state: State::Starting, session: None, init: Value::Null, next: SESSION + 1, turn: None, waiting: None, since: Instant::now(), readable: vec![], conversation: Conversation::default() }
     }
 
@@ -85,7 +85,7 @@ impl Client {
         match &self.session {
             Some(session) => {
                 let params = json!({"sessionId": session, "prompt": [{"type": "text", "text": prompt}]});
-                self.link.send(&wire::request(self.next, "session/prompt", params));
+                self.link.send(&wire::request(self.next, "session/prompt", &params));
                 self.turn = Some(self.next);
                 self.next += 1;
                 self.state = State::Working;
@@ -165,7 +165,7 @@ impl Client {
             Incoming::Reply { result: Err((code, _)), .. } if code == wire::SIGN_IN_FIRST => self.sign_in(),
             Incoming::Reply { id: INIT, result: Ok(init) } => {
                 let s = &self.setup;
-                self.link.send(&wire::request(SESSION, "session/new", wire::session_new(&s.cwd, &s.note, &s.bridge, &init)));
+                self.link.send(&wire::request(SESSION, "session/new", &wire::session_new(&s.cwd, &s.note, &s.bridge, &init)));
                 self.init = init;
             }
             Incoming::Reply { id: SESSION, result: Ok(r) } => match r["sessionId"].as_str() {
