@@ -166,7 +166,7 @@ impl Shell {
 
     /// Where a measuring point goes for a raw cursor point, and what it snapped to: an object
     /// (Snap To Objects), else the grid and axes as the placement tools have them.
-    fn measure_snap(&self, raw: Point, tol: Coord) -> (Point, Option<String>) {
+    pub(super) fn measure_snap(&self, raw: Point, tol: Coord) -> (Point, Option<String>) {
         let Some(b) = self.board_index().and_then(|i| self.session.project.boards.get(i)) else { return (raw, None) };
         let o = super::board_props::snap();
         let seen = |l| self.layers.iter().find(|x| x.id == l).is_none_or(|x| x.visible);
@@ -191,11 +191,12 @@ impl Shell {
             return false;
         }
         let raw = self.dev.cursor.or_else(|| resp.hover_pos().map(|s| xf.world(s)));
-        if resp.secondary_clicked() {
+        let tol = (super::tools::PICK_PX / xf.zoom * view::NM_PER_MIL) as Coord;
+        self.canvas_drag(resp, &xf, raw, tol);
+        if self.right_clicked(resp) {
             self.rep.measure = None;
             return true;
         }
-        let tol = (super::tools::PICK_PX / xf.zoom * view::NM_PER_MIL) as Coord;
         if resp.clicked()
             && let Some(raw) = raw
         {

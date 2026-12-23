@@ -1,0 +1,257 @@
+//! What the editor knows about each kind of rule: Altium's name for it, its constraints, and the
+//! one value that sums a rule up in the tree and the list.
+
+use coppercraft_model::pcb::{Rule, RuleKind};
+use coppercraft_model::rules::rule::{COMMON_KEYS, parse_bool};
+use coppercraft_model::rules::{Category, SiKind, parse_length};
+
+/// Altium's folders, in its order.
+pub const CATEGORIES: &[(Category, &str)] = &[
+    (Category::Electrical, "Electrical"),
+    (Category::Routing, "Routing"),
+    (Category::Smt, "SMT"),
+    (Category::Mask, "Mask"),
+    (Category::Plane, "Plane"),
+    (Category::Testpoint, "Testpoint"),
+    (Category::Manufacturing, "Manufacturing"),
+    (Category::HighSpeed, "High Speed"),
+    (Category::Placement, "Placement"),
+    (Category::SignalIntegrity, "Signal Integrity"),
+    (Category::Other, "Other"),
+];
+
+/// The folder `cat` is drawn as.
+pub fn folder(cat: Category) -> &'static str {
+    CATEGORIES.iter().find(|c| c.0 == cat).map_or("Other", |c| c.1)
+}
+
+/// The kind as Altium's tree names it.
+pub fn label(k: &RuleKind) -> &str {
+    use RuleKind as K;
+    use SiKind as S;
+    match k {
+        K::ShortCircuit => "Short-Circuit",
+        K::UnRoutedNet => "Un-Routed Net",
+        K::UnConnectedPin => "Un-Connected Pin",
+        K::ModifiedPolygon => "Modified Polygon",
+        K::Creepage => "Creepage Distance",
+        K::RoutingTopology => "Routing Topology",
+        K::RoutingPriority => "Routing Priority",
+        K::RoutingLayers => "Routing Layers",
+        K::RoutingCorners => "Routing Corners",
+        K::RoutingVias => "Routing Via Style",
+        K::FanoutControl => "Fanout Control",
+        K::DiffPairsRouting => "Differential Pairs Routing",
+        K::SmdToCorner => "SMD To Corner",
+        K::SmdToPlane => "SMD To Plane",
+        K::SmdNeckDown => "SMD Neck-Down",
+        K::SmdEntry => "SMD Entry",
+        K::SolderMaskExpansion => "Solder Mask Expansion",
+        K::PasteMaskExpansion => "Paste Mask Expansion",
+        K::PlaneConnect => "Power Plane Connect Style",
+        K::PlaneClearance => "Power Plane Clearance",
+        K::PolygonConnect => "Polygon Connect Style",
+        K::FabricationTestpoint => "Fabrication Testpoint Style",
+        K::FabricationTestPointUsage => "Fabrication Testpoint Usage",
+        K::AssemblyTestpoint => "Assembly Testpoint Style",
+        K::AssemblyTestPointUsage => "Assembly Testpoint Usage",
+        K::MinimumAnnularRing => "Minimum Annular Ring",
+        K::AcuteAngle => "Acute Angle",
+        K::HoleSize => "Hole Size",
+        K::LayerPairs => "Layer Pairs",
+        K::HoleToHoleClearance => "Hole To Hole Clearance",
+        K::MinimumSolderMaskSliver => "Minimum Solder Mask Sliver",
+        K::SilkToSolderMaskClearance => "Silk To Solder Mask Clearance",
+        K::SilkToSilkClearance => "Silk To Silk Clearance",
+        K::NetAntennae => "Net Antennae",
+        K::SilkToBoardRegionClearance => "Silk To Board Region Clearance",
+        K::BoardOutlineClearance => "Board Outline Clearance",
+        K::ParallelSegment => "Parallel Segment",
+        K::MatchedLengths => "Matched Lengths",
+        K::DaisyChainStubLength => "Daisy Chain Stub Length",
+        K::ViasUnderSmd => "Vias Under SMD",
+        K::MaximumViaCount => "Maximum Via Count",
+        K::MaxViaStubLength => "Max Via Stub Length",
+        K::ReturnPath => "Return Path",
+        K::RoomDefinition => "Room Definition",
+        K::ComponentClearance => "Component Clearance",
+        K::ComponentOrientations => "Component Orientations",
+        K::PermittedLayers => "Permitted Layers",
+        K::NetsToIgnore => "Nets To Ignore",
+        K::SignalIntegrity(s) => match s {
+            S::SignalStimulus => "Signal Stimulus",
+            S::OvershootFalling => "Overshoot - Falling Edge",
+            S::OvershootRising => "Overshoot - Rising Edge",
+            S::UndershootFalling => "Undershoot - Falling Edge",
+            S::UndershootRising => "Undershoot - Rising Edge",
+            S::MaxMinImpedance => "Impedance",
+            S::SignalTopValue => "Signal Top Value",
+            S::SignalBaseValue => "Signal Base Value",
+            S::FlightTimeRising => "Flight Time - Rising Edge",
+            S::FlightTimeFalling => "Flight Time - Falling Edge",
+            S::SlopeRising => "Slope - Rising Edge",
+            S::SlopeFalling => "Slope - Falling Edge",
+            S::SupplyNets => "Supply Nets",
+        },
+        _ => k.name(),
+    }
+}
+
+/// One constraint: its key and label, and for a choice each value with the words for it.
+pub enum F {
+    Len(&'static str, &'static str),
+    Choice(&'static str, &'static str, &'static [(&'static str, &'static str)]),
+    Bool(&'static str, &'static str),
+}
+
+const STYLES: &[(&str, &str)] = &[("Relief", "Relief Connect"), ("Direct", "Direct Connect"), ("NoConnect", "No Connect")];
+const ENTRIES: &[(&str, &str)] = &[("2", "2"), ("4", "4")];
+
+/// The constraints of the kinds that have a form; the rest show their values by Altium key.
+pub fn fields(k: &RuleKind) -> Vec<F> {
+    use F::*;
+    use RuleKind as K;
+    match k {
+        K::Clearance => vec![
+            Choice("NETSCOPE", "Applies to", &[("DifferentNets", "Different Nets Only"), ("SameNet", "Same Net Only"), ("AnyNet", "Any Net")]),
+            Len("GAP", "Minimum Clearance"),
+        ],
+        K::ShortCircuit => vec![Bool("ALLOWED", "Allow Short Circuit")],
+        K::ModifiedPolygon => vec![Bool("ALLOWMODIFIED", "Allow Modified"), Bool("ALLOWSHELVED", "Allow Shelved")],
+        K::Width => vec![Len("MINLIMIT", "Min Width"), Len("PREFEREDWIDTH", "Preferred Width"), Len("MAXLIMIT", "Max Width")],
+        K::RoutingVias => vec![
+            Len("MINWIDTH", "Via Diameter Minimum"),
+            Len("WIDTH", "Via Diameter Preferred"),
+            Len("MAXWIDTH", "Via Diameter Maximum"),
+            Len("MINHOLEWIDTH", "Via Hole Minimum"),
+            Len("HOLEWIDTH", "Via Hole Preferred"),
+            Len("MAXHOLEWIDTH", "Via Hole Maximum"),
+        ],
+        K::DiffPairsRouting => vec![Len("MINLIMIT", "Min Gap"), Len("MOSTFREQGAP", "Preferred Gap"), Len("MAXLIMIT", "Max Gap"), Len("MAXUNCOUPLEDLENGTH", "Max Uncoupled Length")],
+        K::HoleSize => vec![Len("MINLIMIT", "Minimum"), Len("MAXLIMIT", "Maximum")],
+        K::MinimumAnnularRing => vec![Len("MINIMUMRING", "Minimum Annular Ring (x - y)")],
+        K::BoardOutlineClearance => vec![Len("GAP", "Minimum Clearance")],
+        K::PolygonConnect => vec![
+            Choice("CONNECTSTYLE", "Connect Style", STYLES),
+            Choice("RELIEFENTRIES", "Conductors", ENTRIES),
+            Len("RELIEFCONDUCTORWIDTH", "Conductor Width"),
+            Len("AIRGAPWIDTH", "Air Gap Width"),
+        ],
+        K::PlaneConnect => vec![
+            Choice("PLANECONNECTSTYLE", "Connect Style", STYLES),
+            Choice("RELIEFENTRIES", "Conductors", ENTRIES),
+            Len("RELIEFCONDUCTORWIDTH", "Conductor Width"),
+            Len("RELIEFAIRGAP", "Air Gap"),
+            Len("RELIEFEXPANSION", "Expansion"),
+        ],
+        K::SolderMaskExpansion | K::PasteMaskExpansion => vec![Len("EXPANSION", "Expansion")],
+        K::PlaneClearance => vec![Len("CLEARANCE", "Clearance")],
+        K::SilkToSolderMaskClearance => vec![Len("MINSILKSCREENTOMASKGAP", "Silkscreen To Mask Opening")],
+        K::SilkToSilkClearance => vec![Len("SILKTOSILKCLEARANCE", "Silk To Silk Clearance")],
+        K::MinimumSolderMaskSliver => vec![Len("MINSOLDERMASKWIDTH", "Minimum Solder Mask Sliver")],
+        K::HoleToHoleClearance => vec![Len("GAP", "Hole To Hole Clearance")],
+        K::NetAntennae => vec![Len("NETANTENNAETOLERANCE", "Net Antennae Tolerance")],
+        K::ComponentClearance => vec![Len("GAP", "Minimum Horizontal Clearance")],
+        K::MatchedLengths => vec![Len("TOLERANCE", "Tolerance"), Bool("CHECKNETSINDIFFPAIR", "Within each differential pair (intra-pair skew)")],
+        K::Height => vec![Len("MINHEIGHT", "Minimum"), Len("PREFHEIGHT", "Preferred"), Len("MAXHEIGHT", "Maximum")],
+        _ => vec![],
+    }
+}
+
+/// The values shown by their Altium key: all of them for a kind with no form, and a differential
+/// pair's widths, which are per layer.
+pub fn raw(r: &Rule) -> Vec<(String, String)> {
+    let kind = r.kind();
+    let form = fields(&kind);
+    if !form.is_empty() && kind != RuleKind::DiffPairsRouting {
+        return vec![];
+    }
+    let shown = |k: &str| form.iter().any(|f| matches!(f, F::Len(key, _) | F::Choice(key, ..) | F::Bool(key, _) if *key == k));
+    r.props().iter().filter(|(k, _)| !COMMON_KEYS.contains(&k.as_str()) && !shown(k)).cloned().collect()
+}
+
+/// Whether anything reads rules of `kind`: DRC, or the router, pours, planes and Gerbers. The rest
+/// are kept and written back to Altium but say Soon.
+pub fn built(k: &RuleKind) -> bool {
+    use RuleKind as K;
+    coppercraft_drc::checks(k) || matches!(k, K::SolderMaskExpansion | K::PasteMaskExpansion | K::PlaneConnect | K::PlaneClearance)
+}
+
+pub fn kinds_of(cat: Category, draft: &[Rule]) -> Vec<RuleKind> {
+    let mut v: Vec<RuleKind> = match cat {
+        Category::SignalIntegrity => SiKind::ALL.iter().map(|s| RuleKind::SignalIntegrity(*s)).collect(),
+        _ => RuleKind::ALL.iter().filter(|k| k.category() == cat).cloned().collect(),
+    };
+    for r in draft {
+        let k = r.kind();
+        if k.category() == cat && !v.contains(&k) {
+            v.push(k);
+        }
+    }
+    v
+}
+
+/// What the last column of a kind's list holds: the heading for [`summary`].
+pub fn measure(k: &RuleKind) -> &'static str {
+    use RuleKind as K;
+    match k {
+        K::Clearance | K::PlaneClearance | K::BoardOutlineClearance | K::HoleToHoleClearance | K::ComponentClearance | K::SilkToSilkClearance | K::SilkToSolderMaskClearance => "Clearance",
+        K::Width => "Preferred width",
+        K::RoutingVias => "Diameter / hole",
+        K::DiffPairsRouting => "Width / gap",
+        K::HoleSize | K::Length => "Min to max",
+        K::RoutingLayers => "Layers",
+        K::PolygonConnect | K::PlaneConnect => "Connect style",
+        K::SolderMaskExpansion | K::PasteMaskExpansion => "Expansion",
+        K::MatchedLengths => "Tolerance",
+        K::Height => "Max height",
+        _ => "Constraint",
+    }
+}
+
+/// A rule in a few words, such as `0.15 mm` or `Not allowed`.
+pub fn summary(r: &Rule, mm: bool) -> String {
+    use RuleKind as K;
+    if !r.enabled() {
+        return "Off".into();
+    }
+    let number = |key: &str| r.length(key).map(|l| super::show_len(l.0, mm));
+    let unit = if mm { "mm" } else { "mil" };
+    let one = |key: &str| number(key).map(|n| format!("{n} {unit}"));
+    let both = |a: Option<String>, b: Option<String>, sep: &str| Some(format!("{}{sep}{}", a?, b?));
+    let allowed = |keys: &[&str]| Some(if keys.iter().any(|k| r.get(k).and_then(parse_bool) == Some(true)) { "Allowed" } else { "Not allowed" }.to_string());
+    let kind = r.kind();
+    let text = match &kind {
+        K::Clearance => one("GAP"),
+        K::ShortCircuit | K::ViasUnderSmd => allowed(&["ALLOWED"]),
+        K::ModifiedPolygon => allowed(&["ALLOWMODIFIED", "ALLOWSHELVED"]),
+        K::Width => one("PREFEREDWIDTH").or_else(|| one("MINLIMIT")),
+        K::RoutingVias => both(number("WIDTH"), number("HOLEWIDTH"), " / "),
+        K::DiffPairsRouting => {
+            let width = r.props().iter().find(|(k, _)| k.ends_with("_PREFWIDTH")).and_then(|(_, v)| parse_length(v)).map(|nm| super::show_len(nm, mm));
+            both(width, number("MOSTFREQGAP"), " / ").or_else(|| one("MOSTFREQGAP"))
+        }
+        K::HoleSize | K::Length => both(number("MINLIMIT"), number("MAXLIMIT"), " to "),
+        K::RoutingLayers => {
+            let on: Vec<bool> = r.props().iter().filter(|(k, _)| k.ends_with("_V5")).filter_map(|(_, v)| parse_bool(v)).collect();
+            let n = on.iter().filter(|v| **v).count();
+            Some(if n == on.len() { "All".into() } else { format!("{n} of {}", on.len()) })
+        }
+        K::Height => one("MAXHEIGHT"),
+        K::ParallelSegment => both(number("PARALLELGAP"), number("PARALLELLIMIT"), " / "),
+        K::MaximumViaCount => r.get("LIMIT").map(str::to_string),
+        K::SmdNeckDown => r.get("PERCENT").map(|p| format!("{p}%")),
+        K::SmdToCorner => one("DISTANCE"),
+        _ => fields(&kind).iter().find_map(|f| match f {
+            F::Len(key, _) => one(key),
+            F::Choice(key, _, choices) => r.get(key).map(|v| worded(choices, v).trim_end_matches(" Connect").to_string()),
+            F::Bool(..) => None,
+        }),
+    };
+    text.unwrap_or_else(|| "On".into())
+}
+
+/// The words for value `v` of a choice; a value it does not know is shown as it is.
+pub fn worded<'a>(choices: &[(&'a str, &'a str)], v: &'a str) -> &'a str {
+    choices.iter().find(|c| c.0.eq_ignore_ascii_case(v)).map_or(v, |c| c.1)
+}

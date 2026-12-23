@@ -39,11 +39,12 @@ impl Shell {
         }
     }
 
-    /// Enter, or Tab outside a field, carries on. True when it did.
+    /// Enter or Esc, or Tab outside a field, carries on. True when it did. Esc does no more than
+    /// that, so what is under way stays; with a list open it closes the list, as anywhere.
     pub(super) fn pause_keys(&mut self, ctx: &egui::Context) -> bool {
-        let typing = ctx.text_edit_focused();
+        let (typing, list) = (ctx.text_edit_focused(), egui::Popup::is_any_open(ctx));
         let go = |e: &egui::Event| matches!(e, egui::Event::Key { key, pressed: true, repeat: false, modifiers, .. }
-            if *key == egui::Key::Enter || (*key == egui::Key::Tab && !typing && (!modifiers.any() || *modifiers == egui::Modifiers::COMMAND)));
+            if *key == egui::Key::Enter || (*key == egui::Key::Escape && !list) || (*key == egui::Key::Tab && !typing && (!modifiers.any() || *modifiers == egui::Modifiers::COMMAND)));
         if !self.opts.paused || !ctx.input(|i| i.events.iter().any(go)) {
             return false;
         }
@@ -84,7 +85,7 @@ impl Shell {
         for x in [-9.0, 9.0] {
             p.rect_filled(Rect::from_center_size(c + vec2(x, 0.0), vec2(8.0, 28.0)), 2.0, t.text);
         }
-        p.text(c + vec2(0.0, RADIUS + 12.0), Align2::CENTER_TOP, "Paused. Click to carry on.", FontId::proportional(15.0), Color32::WHITE);
+        p.text(c + vec2(0.0, RADIUS + 12.0), Align2::CENTER_TOP, "Paused. Click or press Esc to carry on.", FontId::proportional(15.0), Color32::WHITE);
         if r.clicked() {
             self.resume_tool();
         }
@@ -118,7 +119,7 @@ mod tests {
         (r.s.live.as_ref().expect("still routing").end(), r.s.session.edits as usize)
     }
 
-    /// Move, click, right-click and drag over the paused drawing, and press Esc and Space.
+    /// Move, click, right-click and drag over the paused drawing, and press Space.
     fn fidget(r: &mut Rig) {
         for d in [vec2(-150.0, 90.0), vec2(170.0, -120.0)] {
             r.click(button() + d);
@@ -126,9 +127,8 @@ mod tests {
         r.button(button() + vec2(-120.0, 80.0), true);
         r.frame(vec![Event::PointerMoved(button() + vec2(90.0, 120.0))]);
         r.button(button() + vec2(90.0, 120.0), false);
-        r.press(Key::Escape);
         r.press(Key::Space);
-        assert!(r.s.opts.paused, "only the button, Enter and Tab carry on");
+        assert!(r.s.opts.paused, "only the button, Enter, Esc and Tab carry on");
     }
 
     #[test]
@@ -145,11 +145,30 @@ mod tests {
         r.frame(vec![Event::PointerMoved(button() + vec2(-100.0, 40.0))]);
         r.frame(vec![]);
         assert_ne!(shown(&r).0, was.0, "it follows the pointer again");
-        for key in [Key::Enter, Key::Tab] {
+        for key in [Key::Enter, Key::Tab, Key::Escape] {
             r.press(Key::Tab);
             assert!(r.s.opts.paused);
+            let was = shown(&r);
             r.press(key);
             assert!(!r.s.opts.paused && r.s.live.is_some(), "{key:?} carries on");
+            assert_eq!(shown(&r), was, "{key:?} leaves the track as it was");
+        }
+        // Not paused any more, Esc ends the track as always.
+        r.press(Key::Escape);
+        assert!(r.s.live.is_none());
+    }
+
+    #[test]
+    fn a_key_that_carries_on_keeps_the_width_being_typed() {
+        for key in [Key::Enter, Key::Escape] {
+            let mut r = routing();
+            r.press(Key::Tab);
+            r.edit("");
+            let all = Event::Key { key: Key::A, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::COMMAND };
+            r.frame(vec![all, Event::Text("0.5mm".into())]);
+            r.press(key);
+            assert!(!r.s.opts.paused);
+            assert_eq!(r.s.live.as_ref().expect("still routing").route().width(), mm(0.5), "{key:?}");
         }
     }
 
@@ -185,6 +204,9 @@ mod tests {
             r.click(button());
             assert!(!r.s.opts.paused && r.s.can_pause(), "{command} is still in hand");
             assert_eq!(r.s.session.edits, was.1, "{command}: the click on the button places nothing");
+            r.press(Key::Tab);
+            r.press(Key::Escape);
+            assert!(!r.s.opts.paused && r.s.can_pause(), "{command}: Esc carries on with it in hand");
         }
     }
 }

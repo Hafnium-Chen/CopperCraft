@@ -13,21 +13,21 @@ impl Shell {
     /// The Edit menu's clipboard and selection commands on the open part. False for others.
     pub(super) fn pe_clip_command(&mut self, command: &str, part: &Part, symbol: bool) -> bool {
         match command {
-            "edit.copy" => drop(self.pe_copy(part)),
+            "edit.copy" => drop(self.pe_copy(part, false)),
             "edit.cut" => {
-                if self.pe_copy(part) {
+                if self.pe_copy(part, true) {
                     self.pe_delete(part);
                 }
             }
             "edit.rubber_stamp" => {
-                if self.pe_copy(part) {
+                if self.pe_copy(part, false) {
                     self.pe_paste_tool(symbol);
                 }
             }
             "edit.paste" => self.pe_paste_tool(symbol),
             "edit.duplicate" => {
                 let by = if symbol { 100 * MIL } else { 1_000_000 };
-                if let Some(v) = self.pe_copied(part, "Duplicate") {
+                if let Some(v) = self.pe_copied(part, "Duplicate", false) {
                     self.pe_paste(part, json!({"clipboard": v["clipboard"], "offset": [by, -by]}));
                 }
             }
@@ -43,16 +43,17 @@ impl Shell {
     }
 
     /// The selection as `part.item.copy` returns it, or a message saying what to do.
-    fn pe_copied(&mut self, part: &Part, verb: &str) -> Option<Value> {
-        let Some(params) = self.pe_picked(part) else {
+    fn pe_copied(&mut self, part: &Part, verb: &str, cut: bool) -> Option<Value> {
+        let Some(mut params) = self.pe_picked(part) else {
             self.messages.push(format!("{verb}: select pins, pads or graphics first"));
             return None;
         };
+        params["cut"] = json!(cut);
         self.pe_run("part.item.copy", params)
     }
 
-    fn pe_copy(&mut self, part: &Part) -> bool {
-        let Some(v) = self.pe_copied(part, "Copy") else { return false };
+    fn pe_copy(&mut self, part: &Part, cut: bool) -> bool {
+        let Some(v) = self.pe_copied(part, if cut { "Cut" } else { "Copy" }, cut) else { return false };
         self.keys.to_system = Some(v["clipboard"].to_string());
         self.keys.clip = Some(v["clipboard"].clone());
         self.messages.push(format!("Copy: {} object{}", v["count"], if v["count"] == 1 { "" } else { "s" }));
@@ -100,7 +101,8 @@ impl Shell {
         let list = |k: &str| v[k].as_array().cloned().unwrap_or_default();
         let pins = list("pins").into_iter().filter_map(|q| Some(PeSel::Pin { part: part.id.clone(), unit, index: q["index"].as_u64()? as usize, number: q["pin"].as_str()?.into() }));
         let shapes = list("shapes").into_iter().filter_map(|i| Some(PeSel::Shape(i.as_u64()? as usize)));
-        // Pasted pads get names nothing else had, so each name is all of theirs.
+        // `pads` are names nothing else had, so each is all of theirs; a cut pad back under a
+        // shared name is in `ids`.
         let (names, ids) = (list("pads"), list("ids"));
         let now = self.pe_active().map_or_else(|| part.clone(), |p| p.0);
         let made = now.footprint.items.iter().filter(|i| ids.contains(&json!(i.id.0)) || matches!(&i.kind, pcb::Kind::Pad(q) if names.contains(&json!(q.name)))).map(|i| PeSel::on_footprint(&now, i.id.0));
@@ -198,6 +200,25 @@ mod tests {
         assert!(part(&s).symbol.pins.is_empty() && s.pn.pe.sel.is_empty());
         s.dispatch("edit.undo");
         assert_eq!(part(&s).symbol, before);
+    }
+
+    #[test]
+    fn a_cut_pad_comes_back_with_the_name_it_shares() {
+        let mut s = shell();
+        s.dispatch("app.new.library.pcb_library");
+        for x in 0..3 {
+            s.pe_run("part.pad.add", json!({"name": "17", "at": [x * 2_000_000, 0], "size": ["1mm", "1mm"]})).unwrap();
+        }
+        let names = |s: &Shell| part(s).footprint.items.iter().filter_map(|i| if let pcb::Kind::Pad(p) = &i.kind { Some(p.name.clone()) } else { None }).collect::<Vec<_>>();
+        let f = part(&s).footprint;
+        s.pn.pe.sel = vec![PeSel::on_footprint(&part(&s), f.items[2].id.0)];
+        s.dispatch("edit.cut");
+        assert_eq!(names(&s), ["17", "17"]);
+        for all in [vec!["17"; 3], vec!["17", "17", "17", "18"]] {
+            s.dispatch("edit.paste");
+            s.pe_click(pt(0, 5_000_000), true, 0);
+            assert_eq!((names(&s), s.pn.pe.sel.len()), (all.iter().map(ToString::to_string).collect(), 1), "only the pasted one is selected");
+        }
     }
 
     #[test]

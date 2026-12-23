@@ -150,7 +150,12 @@ pub fn contains(ring: &[Point], q: Point) -> bool {
 
 /// Whether the ring comes within `tol` of `q`: inside it, or near its edge.
 pub fn near(ring: &[Point], q: Point, tol: Coord) -> bool {
-    contains(ring, q) || ring.iter().enumerate().any(|(i, a)| coppercraft_geom::distance_to_segment(q, *a, ring[(i + 1) % ring.len()]) <= tol as f64)
+    contains(ring, q) || at_edge(ring, q, tol)
+}
+
+/// Whether `q` is within `tol` of the ring's edge, on either side of it.
+pub fn at_edge(ring: &[Point], q: Point, tol: Coord) -> bool {
+    ring.iter().enumerate().any(|(i, a)| coppercraft_geom::distance_to_segment(q, *a, ring[(i + 1) % ring.len()]) <= tol as f64)
 }
 
 /// Whether the closed rings of a part, or the hull between them, are near `q`.

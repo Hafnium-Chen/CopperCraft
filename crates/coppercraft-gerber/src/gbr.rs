@@ -196,8 +196,9 @@ impl Gerber {
     pub fn add_clear(&mut self, prim: &Prim) {
         match prim {
             Prim::Region(poly) if poly.outline.len() >= 3 => {
+                // Its holes joined by cut-ins, so what is drawn inside them stays.
                 self.polarity(true);
-                self.contour(&poly.outline);
+                self.contour(&bridged(poly).0);
             }
             Prim::Region(_) => {}
             other => {

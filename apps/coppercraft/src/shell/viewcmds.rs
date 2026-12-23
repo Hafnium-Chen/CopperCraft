@@ -74,6 +74,17 @@ fn vw() -> MutexGuard<'static, View> {
     VIEW.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// Whether the waiting command, if it takes two points, has its first.
+pub fn two_point() -> Option<bool> {
+    let v = vw();
+    matches!(v.pick, Some(Pick::Area | Pick::AroundPoint)).then_some(v.first.is_some())
+}
+
+/// Back to waiting for the first point.
+pub fn drop_first() {
+    vw().first = None;
+}
+
 /// Whether Zoom Area, Pan, Highlight Nets and the like wait for a click on the canvas.
 pub fn picking() -> bool {
     vw().pick.is_some()
@@ -121,7 +132,7 @@ impl Shell {
                     (d.zoom, d.fit) = (0.096 * pct / 100.0, None);
                 }
             }
-            "view.area" => start(Pick::Area, &mut self.messages, "Zoom Area: click two corners"),
+            "view.area" => start(Pick::Area, &mut self.messages, "Zoom Area: click two corners, or drag from one to the other"),
             "view.around_point" => start(Pick::AroundPoint, &mut self.messages, "Zoom Around Point: click the centre, then a corner"),
             "view.pan" => match self.cursor_mils {
                 // From a shortcut over the canvas, centre on the cursor at once, as Altium does.
@@ -327,18 +338,26 @@ impl Shell {
 
     /// While a view pick is running, it takes the canvas clicks. False when none is.
     pub(super) fn view_frame(&mut self, resp: &egui::Response, p: &egui::Painter, xf: view::Xf) -> bool {
-        let (pick, first) = {
-            let mut v = vw();
-            v.canvas = Some(resp.rect);
-            (v.pick, v.first)
-        };
-        let Some(pick) = pick else { return false };
-        if resp.secondary_clicked() {
+        vw().canvas = Some(resp.rect);
+        if !picking() {
+            return false;
+        }
+        let raw = self.dev.cursor.or_else(|| resp.hover_pos().map(|s| xf.world(s)));
+        let tol = (6.0 / xf.zoom * view::NM_PER_MIL) as Coord;
+        if self.two_points() {
+            self.canvas_drag(resp, &xf, raw, tol);
+        }
+        if self.right_clicked(resp) {
             let mut v = vw();
             (v.pick, v.first) = (None, None);
             return true;
         }
-        let raw = self.dev.cursor.or_else(|| resp.hover_pos().map(|s| xf.world(s)));
+        let (pick, first) = {
+            let v = vw();
+            (v.pick, v.first)
+        };
+        // A drag just ended the command.
+        let Some(pick) = pick else { return true };
         let ink = Color32::from_rgb(0xFF, 0xE0, 0x40);
         if let (Some(a), Some(b)) = (first, raw) {
             let (lo, hi) = match pick {
@@ -355,8 +374,19 @@ impl Shell {
             p.line_segment([c - vec2(8.0, 0.0), c + vec2(8.0, 0.0)], Stroke::new(1.0, ink));
             p.line_segment([c - vec2(0.0, 8.0), c + vec2(0.0, 8.0)], Stroke::new(1.0, ink));
         }
-        let Some(q) = raw.filter(|_| resp.clicked()) else { return true };
-        let tol = (6.0 / xf.zoom * view::NM_PER_MIL) as Coord;
+        if let Some(q) = raw.filter(|_| resp.clicked()) {
+            self.view_click(q, tol);
+        }
+        true
+    }
+
+    /// A click for the view command that waits for one.
+    pub(super) fn view_click(&mut self, q: Point, tol: Coord) {
+        let (pick, first) = {
+            let v = vw();
+            (v.pick, v.first)
+        };
+        let Some(pick) = pick else { return };
         let done = |first: Option<Point>| {
             let mut v = vw();
             (v.pick, v.first) = (None, first);
@@ -385,7 +415,7 @@ impl Shell {
                 None => self.messages.push("no net there".into()),
             },
             (Pick::Component(show), _) => {
-                let Some(b) = self.board_index().and_then(|i| self.session.project.boards.get(i)) else { return true };
+                let Some(b) = self.board_index().and_then(|i| self.session.project.boards.get(i)) else { return };
                 match b.components.iter().rev().find(|c| coppercraft_model::outline::component_near(c, q, tol)) {
                     Some(c) => {
                         let nets: BTreeSet<String> = c.footprint.items.iter().filter_map(|i| i.net.and_then(|n| b.net_name(n))).map(str::to_string).collect();
@@ -395,7 +425,6 @@ impl Shell {
                 }
             }
         }
-        true
     }
 
     fn vw_show_nets(&mut self, nets: impl IntoIterator<Item = String>, show: bool) {

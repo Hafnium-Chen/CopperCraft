@@ -1,7 +1,9 @@
 //! PolygonConnect: a pad or via on a pour's net must join the poured copper the way the rule
 //! says. The check reads the stored fill, so it never pours. A relief connect asks for its
 //! entries (thermal spokes) of at least the conductor width across the air gap; a pad whose
-//! fill has fewer is thermally starved or hard to solder, and Altium reports it.
+//! fill has fewer is thermally starved or hard to solder, and Altium reports it. A hole on an
+//! internal plane is measured against its PlaneConnect rule instead, whose relief starts further
+//! out, and is starved when less than half its spokes are left, as Altium's planes are.
 
 use super::*;
 use coppercraft_pour::Connect;
@@ -115,45 +117,62 @@ impl Ctx<'_> {
             let Some(pos) = self.copper.pos(p.layer) else { continue };
             let s = base.with_pour(&p.settings);
             let outline = Polygon::new(p.outline.clone());
+            // A hole belongs to the smallest split of a plane around it: `closer` ones take it.
+            let plane = matches!(self.copper.0[pos], Layer::Plane(_));
+            let area = outline.area();
+            let closer: Vec<Polygon> = board.items.iter().filter_map(|i| match &i.kind {
+                pcb::Kind::Pour(q) if plane && i.id != item.id && self.copper.pos(q.layer) == Some(pos) && q.net.or(i.net) != Some(net) => Some(Polygon::new(q.outline.clone())),
+                _ => None,
+            }).filter(|q| q.area() < area).collect();
             let bounds = p.fill.iter().fold(Rect::EMPTY, |r, f| r.union(f.bbox()));
             for o in &self.objs {
                 let info = &self.infos[o.info];
                 if o.layer != pos || o.net != Some(net) || !(o.is_pad || info.kind == ObjectKind::Via) {
                     continue;
                 }
-                let Some(rule) = applicable(self.rules, &RuleKind::PolygonConnect, info, None) else { continue };
-                let connect = coppercraft_pour::polygon_connection(&s, &p.settings, Some(rule), info.kind == ObjectKind::Via);
+                let via = info.kind == ObjectKind::Via;
+                let rule = applicable(self.rules, if plane { &RuleKind::PlaneConnect } else { &RuleKind::PolygonConnect }, info, None);
+                // The air gap starts at the pad's edge, or this far from the hole's on a plane.
+                let (connect, start) = if plane {
+                    let Some(relief) = coppercraft_pour::plane_relief(&p.settings, rule, via) else { continue };
+                    relief
+                } else {
+                    let Some(rule) = rule else { continue };
+                    (coppercraft_pour::polygon_connection(&s, &p.settings, Some(rule), via), 0)
+                };
                 let Connect::Relief { spokes, angle, conductor_width, air_gap } = connect else { continue };
-                if spokes == 0 || !seen.insert((o.owner, item.id)) || !bounds.inflate(air_gap + conductor_width).intersects(&o.geo.bbox) {
+                let c = o.geo.core;
+                let at = pt((c.min.x + c.max.x) / 2, (c.min.y + c.max.y) / 2);
+                if spokes == 0 || closer.iter().any(|q| q.contains(at)) || !seen.insert((o.owner, item.id)) || !bounds.inflate(start + air_gap + conductor_width).intersects(&o.geo.bbox) {
                     continue;
                 }
                 let step = (conductor_width as f64 / PER_SPOKE as f64).max(1.0);
-                let (ring, step) = ring_points(&o.geo, air_gap / 2, step);
+                let (ring, step) = ring_points(&o.geo, start + air_gap / 2, step);
                 // Next to the pour's edge there is no room for the spokes: not this rule's finding.
                 if ring.is_empty() || ring.iter().any(|q| !outline.contains(*q)) {
                     continue;
                 }
                 let inside: Vec<bool> = ring.iter().map(|q| p.fill.iter().any(|f| f.contains(*q))).collect();
                 let good = spokes_at_least(&inside, step, conductor_width);
-                if good >= spokes as usize {
+                if good >= spokes as usize || plane && 2 * good >= spokes as usize {
                     continue;
                 }
                 // A spoke the pad's own footprint is in the way of cannot be had; anything else
                 // can be moved. One spoke at least is always asked for.
-                let blocked = self.spokes_blocked_by_footprint(o, spokes, angle, conductor_width, air_gap, s.clearance);
+                let blocked = if plane { 0 } else { self.spokes_blocked_by_footprint(o, spokes, angle, conductor_width, air_gap, s.clearance) };
                 if good >= (spokes as usize).saturating_sub(blocked).max(1) {
                     continue;
                 }
                 let net_name = info.net.clone().unwrap_or_default();
                 let pour_name = if p.name.is_empty() { item.id.0.to_string() } else { format!("{:?}", p.name) };
+                let rule = rule.map_or("PlaneConnect (Altium's default)".to_string(), |r| label(r, ""));
                 let message = if inside.iter().all(|&b| b) {
-                    format!("{}: {} on {net_name} joins pour {pour_name} directly; the rule asks for {spokes} thermal spokes", label(rule, ""), o.key)
+                    format!("{rule}: {} on {net_name} joins pour {pour_name} directly; the rule asks for {spokes} thermal spokes", o.key)
                 } else {
-                    format!("{}: {} on {net_name} joins pour {pour_name} with {good} thermal spoke(s) of at least {}, the rule asks for {spokes}; clear room around the pad, or relax the rule's entries",
-                        label(rule, ""), o.key, mm_str(conductor_width))
+                    format!("{rule}: {} on {net_name} joins pour {pour_name} with {good} thermal spoke(s) of at least {}, the rule asks for {spokes}; clear room around the pad, or relax the rule's entries",
+                        o.key, mm_str(conductor_width))
                 };
-                let c = o.geo.core;
-                found.push(Violation { kind: Kind::PolygonConnect, message, at: pt((c.min.x + c.max.x) / 2, (c.min.y + c.max.y) / 2), items: vec![o.key.clone(), ItemRef::Item(item.id)] });
+                found.push(Violation { kind: Kind::PolygonConnect, message, at, items: vec![o.key.clone(), ItemRef::Item(item.id)] });
             }
         }
         self.out.extend(found);
@@ -308,5 +327,81 @@ mod tests {
         let v = connects(&b);
         assert_eq!(v.len(), 1, "{v:?}");
         assert!(v[0].message.contains("0 thermal spoke(s)"), "{}", v[0].message);
+    }
+
+    /// The 20 mm board with an internal plane on net A in place of the pour, and the pad a plated
+    /// through hole of 1 mm.
+    fn plane() -> Board {
+        use coppercraft_model::pcb::{Hole, LayerStack, StackKind, StackLayer};
+        let sl = |layer, kind| StackLayer { layer: Some(layer), name: format!("{layer:?}"), kind, thickness: 35_000, material: String::new(), dielectric_constant: None, ply: None };
+        let mut b = board();
+        b.stack = LayerStack { layers: vec![sl(Layer::Copper(0), StackKind::Signal), sl(Layer::Plane(0), StackKind::Plane), sl(Layer::Copper(2), StackKind::Signal)] };
+        let pcb::Kind::Pour(p) = &mut b.items[0].kind else { unreachable!() };
+        p.layer = Layer::Plane(0);
+        let pcb::Kind::Pad(p) = &mut b.items[1].kind else { unreachable!() };
+        (p.layer, p.size, p.hole) = (Layer::MultiLayer, pt(mm(1.8), mm(1.8)), Some(Hole { diameter: mm(1.0), slot: None, plated: true }));
+        b
+    }
+
+    fn via(b: &mut Board, id: u64, net: u32, x: f64, y: f64) {
+        let v = Via { at: pt(mm(x), mm(y)), diameter: mm(0.6), hole: mm(0.3), from: Layer::Copper(0), to: Layer::Copper(2) };
+        b.items.push(Item { id: Id(id), origin: None, net: Some(NetId(net)), kind: pcb::Kind::Via(v) }.into());
+    }
+
+    /// An internal plane's relief starts 20 mil from the hole (PlaneConnect), not at the pad's
+    /// edge where a polygon's does (#817).
+    #[test]
+    fn a_hole_relieved_on_an_internal_plane_passes() {
+        for (layer, expansion) in [(Layer::Plane(0), None), (Layer::Copper(1), None), (Layer::Plane(0), Some("10mil"))] {
+            let mut b = plane();
+            let pcb::Kind::Pour(p) = &mut b.items[0].kind else { unreachable!() };
+            p.layer = layer;
+            via(&mut b, 3, 0, 5.0, 5.0);
+            if let Some(e) = expansion {
+                let mut r = Rule::new(RuleKind::PlaneConnect, "Tight", 1);
+                r.set("PLANECONNECTSTYLE", "Relief");
+                r.set("RELIEFEXPANSION", e);
+                b.rules.push(r);
+            }
+            coppercraft_pour::repour_all(&mut b).unwrap();
+            assert!(connects(&b).is_empty(), "{layer:?} {expansion:?}: {:?}", connects(&b));
+        }
+    }
+
+    /// Antipads of another net on a relief's spokes starve it. Like Altium, a plane is reported
+    /// when less than half of what the rule asks is left.
+    #[test]
+    fn a_starved_relief_on_a_plane_is_reported() {
+        for (cut, told) in [(2, None), (3, Some("1 thermal spoke(s)")), (4, Some("0 thermal spoke(s)"))] {
+            let mut b = plane();
+            for (k, (x, y)) in [(1.0, 1.0), (-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0)].into_iter().take(cut).enumerate() {
+                via(&mut b, 3 + k as u64, 1, 10.0 + x, 10.0 + y);
+            }
+            coppercraft_pour::repour_all(&mut b).unwrap();
+            let v = connects(&b);
+            assert_eq!(v.len(), usize::from(told.is_some()), "{cut} cut: {v:?}");
+            assert!(told.is_none_or(|t| v[0].message.contains(t)), "{cut} cut: {v:?}");
+            // Joined directly, there are no spokes to ask for.
+            let mut r = Rule::new(RuleKind::PlaneConnect, "Direct", 1);
+            r.set("PLANECONNECTSTYLE", "Direct");
+            b.rules.push(r);
+            coppercraft_pour::repour_all(&mut b).unwrap();
+            assert!(connects(&b).is_empty(), "{cut} cut, direct: {:?}", connects(&b));
+        }
+    }
+
+    /// A hole inside a split of another net does not join the plane around the split, so nothing
+    /// is asked of a relief there.
+    #[test]
+    fn a_hole_in_a_split_of_another_net_is_not_a_starved_relief() {
+        let mut b = plane();
+        let mut split = (*b.items[0]).clone();
+        split.id = Id(9);
+        let pcb::Kind::Pour(p) = &mut split.kind else { unreachable!() };
+        (p.net, p.outline) = (Some(NetId(1)), vec![pt(mm(6.0), mm(6.0)), pt(mm(14.0), mm(6.0)), pt(mm(14.0), mm(14.0)), pt(mm(6.0), mm(14.0))]);
+        split.net = Some(NetId(1));
+        b.items.push(split.into());
+        coppercraft_pour::repour_all(&mut b).unwrap();
+        assert!(connects(&b).is_empty(), "{:?}", connects(&b));
     }
 }

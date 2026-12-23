@@ -34,14 +34,14 @@ impl Shell {
     }
 
     /// Whether automatic placement still has all the selected texts. None when one of them is not a
-    /// part's designator or comment.
+    /// part's designator or comment on the silkscreen.
     pub(in crate::shell) fn texts_autoposition(&self) -> Option<bool> {
         let auto = |s: &Sel| {
             let Sel::Part { board, id, item } = *s else { return None };
             let c = self.session.project.boards.get(board)?.components.iter().find(|c| c.id.0 == id)?;
             let i = c.footprint.items.iter().find(|i| i.id.0 == item)?;
             let pcb::Kind::Text(t) = &i.kind else { return None };
-            Some(!part_text::by_hand(c, part_text::board_text(c, t)?))
+            Some(!part_text::by_hand(c, part_text::silk_text(c, t)?))
         };
         let all: Vec<bool> = self.session.selection.iter().map(auto).collect::<Option<_>>()?;
         (!all.is_empty()).then(|| all.iter().all(|a| *a))

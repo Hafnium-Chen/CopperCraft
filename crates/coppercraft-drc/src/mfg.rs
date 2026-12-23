@@ -263,7 +263,7 @@ impl Ctx<'_> {
             };
             let (geo, span) = match &item.kind {
                 pcb::Kind::Via(v) => {
-                    let Some(span) = cx.copper.via(v) else { return };
+                    let Some(span) = cx.copper.via(v, xf) else { return };
                     (Geo::capsule(xf.p(v.at), xf.p(v.at), v.hole), span)
                 }
                 pcb::Kind::Pad(p) => {

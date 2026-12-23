@@ -27,6 +27,23 @@ struct Clip {
     shapes: Vec<sch::Shape>,
     #[serde(default)]
     items: Vec<pcb::Item>,
+    cut: Option<Cut>,
+}
+
+/// What `part.item.copy` with `cut` notes: the part, and how many of its pins or pads had each
+/// number copied. Pasting back keeps a number that is short of them.
+#[derive(Deserialize)]
+struct Cut {
+    part: String,
+    had: HashMap<String, usize>,
+}
+
+/// How many times each number comes up.
+fn tally<'a>(numbers: impl Iterator<Item = &'a str>) -> HashMap<String, usize> {
+    numbers.fold(HashMap::new(), |mut out, n| {
+        *out.entry(n.to_string()).or_default() += 1;
+        out
+    })
 }
 
 /// The middle of what is copied, on the editor's own grid (50 mil on a symbol, 0.05 mm on a
@@ -47,18 +64,21 @@ fn middle(pins: &[sch::Pin], shapes: &[sch::Shape], items: &[pcb::Item]) -> Poin
 }
 
 /// New numbers for pasted pins or pads. One that is free stays; a taken one becomes the next free
-/// number, and everything pasted with the same number gets the same new one.
-fn renumber<'a>(taken: impl Iterator<Item = &'a str>, clip: impl Iterator<Item = &'a str>) -> HashMap<String, String> {
-    let taken: Vec<String> = taken.map(str::to_string).collect();
-    let mut used = taken.clone();
+/// number, and everything pasted with the same number gets the same new one. A number that was
+/// `cut` from here goes back as it was, beside the others that share it.
+fn renumber<'a>(taken: impl Iterator<Item = &'a str>, clip: impl Iterator<Item = &'a str>, cut: Option<&Cut>) -> HashMap<String, String> {
+    let taken = tally(taken);
+    let mut used: Vec<String> = taken.keys().cloned().collect();
     let mut clip: Vec<&str> = clip.filter(|n| !n.is_empty()).collect();
+    let new = tally(clip.iter().copied());
+    let back = |n: &str| cut.and_then(|c| c.had.get(n)).is_some_and(|had| taken[n] + new[n] <= *had);
     // Lowest first, whatever order they were drawn in: 1, 2, 3 become 4, 5, 6.
     clip.sort_by_key(|n| n.parse::<u64>().unwrap_or(u64::MAX));
     used.extend(clip.iter().map(|n| n.to_string()));
     let mut out = HashMap::new();
     for n in clip {
         if !out.contains_key(n) {
-            let new = if taken.iter().any(|t| t == n) { next_number(used.iter().map(String::as_str)) } else { n.to_string() };
+            let new = if taken.contains_key(n) && !back(n) { next_number(used.iter().map(String::as_str)) } else { n.to_string() };
             used.push(new.clone());
             out.insert(n.to_string(), new);
         }
@@ -66,11 +86,16 @@ fn renumber<'a>(taken: impl Iterator<Item = &'a str>, clip: impl Iterator<Item =
     out
 }
 
+fn pad_names(items: &[pcb::Item]) -> impl Iterator<Item = &str> {
+    items.iter().filter_map(|i| if let pcb::Kind::Pad(q) = &i.kind { Some(q.name.as_str()) } else { None })
+}
+
 /// Put `clip` on `p` with its middle at `at`; what was made, by the names part.item.move takes.
 fn insert(p: &mut Part, clip: Clip, at: Point, unit: Option<u32>) -> Result<Value> {
     let by = at - clip.at.pt();
+    let cut = clip.cut.as_ref().filter(|c| c.part == p.id);
     if clip.kind == "symbol" {
-        let numbers = renumber(p.pins().map(|q| q.number.as_str()), clip.pins.iter().map(|q| q.number.as_str()));
+        let numbers = renumber(p.pins().map(|q| q.number.as_str()), clip.pins.iter().map(|q| q.number.as_str()), cut);
         return part::on_unit(p, unit, |u| {
             let (mut pins, first) = (vec![], u.shapes.len());
             for mut q in clip.pins {
@@ -90,7 +115,8 @@ fn insert(p: &mut Part, clip: Clip, at: Point, unit: Option<u32>) -> Result<Valu
             Ok(json!({"unit": unit.unwrap_or(1), "pins": pins, "shapes": (first..u.shapes.len()).collect::<Vec<_>>()}))
         });
     }
-    let numbers = renumber(pads(&p.footprint).map(|q| q.name.as_str()), clip.items.iter().filter_map(|i| if let pcb::Kind::Pad(q) = &i.kind { Some(q.name.as_str()) } else { None }));
+    let there = tally(pads(&p.footprint).map(|q| q.name.as_str()));
+    let numbers = renumber(there.keys().flat_map(|n| std::iter::repeat_n(n.as_str(), there[n])), pad_names(&clip.items), cut);
     let (mut names, mut ids) = (vec![], vec![]);
     for mut i in clip.items {
         part_fp::shift_item(&mut i.kind, &|q| q + by);
@@ -98,7 +124,10 @@ fn insert(p: &mut Part, clip: Clip, at: Point, unit: Option<u32>) -> Result<Valu
         match &mut i.kind {
             pcb::Kind::Pad(q) if !q.name.is_empty() => {
                 q.name = numbers.get(&q.name).cloned().unwrap_or_default();
-                if !names.contains(&q.name) {
+                // A name shared with pads already there would stand for those too.
+                if there.contains_key(&q.name) {
+                    ids.push(i.id.0);
+                } else if !names.contains(&q.name) {
                     names.push(q.name.clone());
                 }
             }
@@ -126,11 +155,11 @@ pub fn pasted(mut p: Part, clipboard: &Value, at: Point, unit: u32) -> Part {
     p
 }
 
-cmd!(PART_ITEM_COPY, "part.item.copy", "Copy Part Items", "Copy several things of an open part and return them as a `clipboard` for part.item.paste, on this part or another open one. From the symbol: `pins` (numbers, or {\"pin\": \"1\", \"index\": 0} for one row) and `shapes` (indexes) of unit `unit` (from 1, default 1). Or from the footprint: `pads` (names) and `ids` (any footprint items). part.get lists them all. Nothing in the part changes.", edits: false, effect: Reads,
+cmd!(PART_ITEM_COPY, "part.item.copy", "Copy Part Items", "Copy several things of an open part and return them as a `clipboard` for part.item.paste, on this part or another open one. From the symbol: `pins` (numbers, or {\"pin\": \"1\", \"index\": 0} for one row) and `shapes` (indexes) of unit `unit` (from 1, default 1). Or from the footprint: `pads` (names) and `ids` (any footprint items). part.get lists them all. Nothing in the part changes. To cut, add `cut: true` and take them away with part.item.remove: pasted back on the same part, a pin or pad that shares its number with others keeps it.", edits: false, effect: Reads,
     example: json!({"part": "RES-0603-WIDE", "pads": ["1"]}),
     run: |s, v| {
         #[derive(Deserialize)]
-        struct A { part: String, #[serde(flatten)] items: Items }
+        struct A { part: String, #[serde(default)] cut: bool, #[serde(flatten)] items: Items }
         let a: A = params("part.item.copy", v)?;
         let mut p = part::open_part(s, &a.part)?.clone();
         let found = a.items.find(&mut p)?;
@@ -145,11 +174,16 @@ cmd!(PART_ITEM_COPY, "part.item.copy", "Copy Part Items", "Copy several things o
         let items: Vec<_> = p.footprint.items.iter().filter(|i| found.ids.contains(&i.id.0)).cloned().collect();
         let at = middle(&pins, &shapes, &items);
         let count = pins.len() + shapes.len() + items.len();
-        let clip = if a.items.symbol() { json!({"kind": "symbol", "at": [at.x, at.y], "pins": pins, "shapes": shapes}) } else { json!({"kind": "footprint", "at": [at.x, at.y], "items": items}) };
+        let mut clip = if a.items.symbol() { json!({"kind": "symbol", "at": [at.x, at.y], "pins": pins, "shapes": shapes}) } else { json!({"kind": "footprint", "at": [at.x, at.y], "items": items}) };
+        if a.cut {
+            let mut had = if a.items.symbol() { tally(p.pins().map(|q| q.number.as_str())) } else { tally(pads(&p.footprint).map(|q| q.name.as_str())) };
+            had.retain(|n, _| pins.iter().any(|q| q.number == *n) || pad_names(&items).any(|q| q == n));
+            clip["cut"] = json!({"part": p.id, "had": had});
+        }
         Ok(json!({"count": count, "clipboard": clip}))
     });
 
-cmd!(PART_ITEM_PASTE, "part.item.paste", "Paste Part Items", "Paste a `clipboard` from part.item.copy on an open part, in one step: on its symbol (unit `unit`, from 1, default 1) or on its footprint, wherever it was copied from. Its middle lands on `at`; or give `offset` [dx, dy] to put it that far from where it was copied. A pin or pad number the part already has becomes the next free number, and a free one is kept. The result names what was made, as part.item.move takes it: `pins` and `shapes`, or `pads` and `ids`.", edits: true,
+cmd!(PART_ITEM_PASTE, "part.item.paste", "Paste Part Items", "Paste a `clipboard` from part.item.copy on an open part, in one step: on its symbol (unit `unit`, from 1, default 1) or on its footprint, wherever it was copied from. Its middle lands on `at`; or give `offset` [dx, dy] to put it that far from where it was copied. A pin or pad number the part already has becomes the next free number, and a free one is kept, as is one that was cut from this part (`cut` in part.item.copy). The result names what was made, as part.item.move takes it: `pins` and `shapes`, or `pads` and `ids`.", edits: true,
     example: json!({"part": "RES-0603-WIDE", "clipboard": {"kind": "symbol", "at": [0, 0], "shapes": []}, "at": ["400mil", 0]}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -216,7 +250,7 @@ mod tests {
 
     #[test]
     fn new_numbers_follow_the_old_ones_not_the_drawing_order() {
-        let new = renumber(["3", "1", "2"].into_iter(), ["3", "1", "2", "A1"].into_iter());
+        let new = renumber(["3", "1", "2"].into_iter(), ["3", "1", "2", "A1"].into_iter(), None);
         assert_eq!(["1", "2", "3", "A1"].map(|n| new[n].as_str()), ["4", "5", "6", "A1"]);
     }
 
@@ -232,6 +266,40 @@ mod tests {
         assert_eq!(now.len(), before.items.len() + 3);
         let ids: std::collections::HashSet<_> = now.iter().map(|i| i.id.0).collect();
         assert_eq!(ids.len(), now.len(), "every item has an id of its own");
+    }
+
+    #[test]
+    fn a_cut_pad_or_pin_goes_back_under_the_number_it_shared() {
+        let mut s = open();
+        for x in 0..3 {
+            s.run("part.pad.add", json!({"part": "A", "name": "17", "at": [format!("{x}mm"), "5mm"], "size": ["0.5mm", "0.5mm"]})).unwrap();
+        }
+        let named = |s: &Session, part: usize| pads(&s.editing[part].footprint).filter(|p| p.name == "17").count();
+        let id = s.editing[0].footprint.items.last().unwrap().id.0;
+        let copy = |s: &mut Session, cut: bool| s.run("part.item.copy", json!({"part": "A", "ids": [id], "cut": cut})).unwrap();
+        let paste = |s: &mut Session, part: &str, clip: &Value| s.run("part.item.paste", json!({"part": part, "clipboard": clip, "at": [0, "8mm"]})).unwrap();
+        let (copied, cut) = (copy(&mut s, false), copy(&mut s, true));
+        // Still there, it is a duplicate, whatever the clipboard says.
+        assert_eq!(paste(&mut s, "A", &cut)["pads"], json!(["18"]));
+        s.run("edit.undo", json!({})).unwrap();
+        s.run("part.item.remove", json!({"part": "A", "ids": [id]})).unwrap();
+        assert_eq!(paste(&mut s, "A", &copied)["pads"], json!(["18"]));
+        s.run("edit.undo", json!({})).unwrap();
+        let r = paste(&mut s, "A", &cut);
+        assert_eq!((named(&s, 0), &r["pads"], r["ids"].as_array().unwrap().len()), (3, &json!([]), 1), "{r}");
+        // A second paste of it, and one on a part with a 17 of its own, are duplicates.
+        assert_eq!(paste(&mut s, "A", &cut)["pads"], json!(["18"]));
+        s.run("part.pad.add", json!({"part": "B", "name": "17", "at": [0, "5mm"], "size": ["0.5mm", "0.5mm"]})).unwrap();
+        assert_eq!(paste(&mut s, "B", &cut)["pads"], json!(["18"]));
+        assert_eq!(named(&s, 1), 1);
+
+        s.editing[0].symbol.pins[1].number = "1".into();
+        let cut = s.run("part.item.copy", json!({"part": "A", "pins": [{"pin": "1", "index": 1}], "cut": true})).unwrap();
+        s.run("part.item.remove", json!({"part": "A", "pins": [{"pin": "1", "index": 1}]})).unwrap();
+        for new in ["1", "2"] {
+            let r = s.run("part.item.paste", json!({"part": "A", "clipboard": cut, "offset": [0, 0]})).unwrap();
+            assert_eq!(r["pins"][0]["pin"], new);
+        }
     }
 
     #[test]
