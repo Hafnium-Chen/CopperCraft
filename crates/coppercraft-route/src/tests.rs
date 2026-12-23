@@ -188,20 +188,21 @@ fn switch_layer_places_a_via_and_continues_on_bottom() {
 
 #[test]
 fn each_layer_keeps_the_width_its_rule_gives() {
-    use coppercraft_model::rules::{LayerWidths, Length, Rule, RuleKind, RuleValues, Width};
+    use coppercraft_model::rules::values::{LayerWidths, RuleValues, Width, WidthLimits};
+    use coppercraft_model::rules::{Length, Rule, RuleKind};
     let mut b = board();
     if let Kind::Pad(pd) = &mut b.items[1].kind {
         pd.layer = Layer::MultiLayer;
         pd.hole = Some(pcb::Hole { diameter: mm(0.5), slot: None, plated: true });
     }
-    for r in b.rules.iter_mut().filter(|r| r.kind == RuleKind::Width) {
+    for r in b.rules.iter_mut().filter(|r| r.is_kind(&RuleKind::Width)) {
         r.set_scope1("OnLayer('Top Layer')");
     }
     let mut bottom = Rule::new(RuleKind::Width, "Bottom width", 2);
     bottom.set_scope1("OnLayer('Bottom Layer')");
     let w = Some(Length(mm(0.5)));
     let limits = LayerWidths { min: w, preferred: w, max: w };
-    bottom.set_values(&RuleValues::Width(Width { limits: coppercraft_model::rules::WidthLimits { min: w, preferred: w, max: w, ..Default::default() }, layers: vec![("BOTTOMLAYER".into(), limits)] }));
+    bottom.set_values(&RuleValues::Width(Width { limits: WidthLimits { min: w, preferred: w, max: w, ..Default::default() }, layers: vec![("BOTTOMLAYER".into(), limits)] }));
     b.rules.push(bottom);
     let mut r = route(&b, Mode::Walkaround);
     r.move_to(p(12.0, 10.0));
