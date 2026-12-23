@@ -20,7 +20,9 @@ impl Dir {
         std::fs::create_dir_all(d.join("in")).unwrap();
         let mut c = Compound::default();
         c.storages.push("/Design Rule Checker Options6".into());
-        c.streams.push(Stream { path: "/Design Rule Checker Options6/Data".into(), data: b"|RULESETTOCHECK=0,2\0".to_vec() });
+        let batch = b"|RULESETTOCHECK=0,2\0";
+        let data = [&(batch.len() as u32).to_le_bytes(), &batch[..]].concat();
+        c.streams.push(Stream { path: "/Design Rule Checker Options6/Data".into(), data });
         let mut doc = PcbDoc::from_compound(c);
         doc.board_records_mut().push(PropRecord::from_pairs(&[("LAYER1NAME", "Top Layer"), ("LAYER1NEXT", "32"), ("LAYER32NAME", "Bottom Layer"), ("LAYER32NEXT", "0")]));
         let common = [("SCOPE1EXPRESSION", "All"), ("SCOPE2EXPRESSION", "All"), ("ENABLED", "TRUE"), ("PRIORITY", "1")];
