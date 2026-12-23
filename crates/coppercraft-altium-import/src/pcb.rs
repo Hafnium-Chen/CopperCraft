@@ -702,7 +702,7 @@ fn bodies(project: &mut Project, d: &PcbDoc, cx: &Ctx, frames: &[Frame], b: &mut
         let placement = model.map(|_| {
             let (rx, ry, rz) = bd.model_rotation().unwrap_or_default();
             let at = pt(len(props.get("MODEL.2D.X")).unwrap_or(0), len(props.get("MODEL.2D.Y")).unwrap_or(0));
-            ModelPlacement { offset: fr.p(at), angle: fr.angle(num(props.get("MODEL.2D.ROTATION"))), rotation: [rx, ry, rz], dz: len(props.get("MODEL.3D.DZ")).unwrap_or(standoff) }
+            ModelPlacement { offset: fr.p(at), angle: fr.angle(num(props.get("MODEL.2D.ROTATION"))), rotation: [rx, ry, rz], dz: len(props.get("MODEL.3D.DZ")).unwrap_or(standoff), ..Default::default() }
         });
         let layer = cx.layer(bd.v7_layer().unwrap_or(bd.layer()));
         let layer = if fr.pl.mirror { cx.flip(layer) } else { layer };
@@ -716,6 +716,7 @@ fn bodies(project: &mut Project, d: &PcbDoc, cx: &Ctx, frames: &[Frame], b: &mut
             height: bd.overall_height().map(nm).unwrap_or(0),
             params,
             placement,
+            file: String::new(),
             origin: origin(cx.file, "ComponentBodies6", i),
         });
     }

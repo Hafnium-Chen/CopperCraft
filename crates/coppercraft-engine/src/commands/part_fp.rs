@@ -66,8 +66,8 @@ fn shift(p: &mut Part, o: Point) {
     fp.items.iter_mut().for_each(|i| shift_item(&mut i.kind, &f));
     for (i, b) in fp.bodies.iter_mut().enumerate() {
         b.outline.iter_mut().for_each(|p| *p = f(*p));
-        if b.placement.is_none() && (b.model.is_some() || carrier == Some(i)) {
-            b.placement = Some(pcb::ModelPlacement { dz: b.standoff, ..Default::default() });
+        if b.placement.is_none() && (b.has_model() || carrier == Some(i)) {
+            b.placement = Some(b.model_place());
         }
         if let Some(m) = &mut b.placement {
             m.offset = f(m.offset);

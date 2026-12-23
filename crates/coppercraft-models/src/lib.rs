@@ -71,6 +71,15 @@ pub fn expand(path: &str) -> Option<PathBuf> {
     Some(PathBuf::from(out))
 }
 
+/// The file to read for a model named `path`: for a VRML one (`.wrl`), which only KiCad shows, the
+/// STEP file of the same name KiCad's libraries keep beside it.
+pub fn step_file(path: PathBuf) -> PathBuf {
+    if !path.extension().is_some_and(|e| e.eq_ignore_ascii_case("wrl")) {
+        return path;
+    }
+    ["step", "stp", "STEP", "STP"].iter().map(|e| path.with_extension(e)).find(|p| p.is_file()).unwrap_or(path)
+}
+
 /// A STEP file's visible bodies as one mesh in millimetres, in the file's own frame. Each
 /// triangle's `tri_face` is its colour in the file ([`coppercraft_3d::paint`]).
 pub fn mesh_of_step(bytes: &[u8]) -> Option<Mesh> {
@@ -153,7 +162,7 @@ impl StepModels<'_> {
                 Some((hash_of("embedded", &m.step, self.display), Source::Bytes(&m.step)))
             }
             ModelRef::Path(p) => {
-                let path = expand(p)?;
+                let path = step_file(expand(p)?);
                 Some((hash_of("path", path.to_string_lossy().as_bytes(), self.display), Source::File(path)))
             }
         }

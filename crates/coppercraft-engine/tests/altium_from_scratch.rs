@@ -76,7 +76,8 @@ fn usb_led_board_goes_to_altium_and_back() {
                 standoff: 101_600,
                 height: 899_160,
                 params: vec![],
-                placement: with_model.then_some(ModelPlacement { offset: pt(250_000, -125_000), angle: 30.0, rotation: [90.0, 0.0, 180.0], dz: 50_800 }),
+                placement: with_model.then_some(ModelPlacement { offset: pt(250_000, -125_000), angle: 30.0, rotation: [90.0, 0.0, 180.0], dz: 50_800, ..Default::default() }),
+                file: String::new(),
                 origin: None,
             }];
         }

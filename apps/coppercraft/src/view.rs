@@ -2843,7 +2843,7 @@ mod tests {
 
     /// A part with one 3D body, a 2 mm square on Mechanical 13, and a Comment of 10k.
     fn bodied() -> pcb::Board {
-        let body = pcb::Body { model: None, layer: pcb::Layer::Mechanical(13), outline: vec![pt(0, 0), pt(2_000_000, 0), pt(2_000_000, 2_000_000), pt(0, 2_000_000)], standoff: 0, height: 1_000_000, params: vec![], placement: None, origin: None };
+        let body = pcb::Body { model: None, layer: pcb::Layer::Mechanical(13), outline: vec![pt(0, 0), pt(2_000_000, 0), pt(2_000_000, 2_000_000), pt(0, 2_000_000)], standoff: 0, height: 1_000_000, params: vec![], placement: None, file: String::new(), origin: None };
         let c = pcb::Component { part: Default::default(),
             id: coppercraft_model::Id(1),
             origin: None,

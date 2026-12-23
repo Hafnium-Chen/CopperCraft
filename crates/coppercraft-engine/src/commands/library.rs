@@ -197,46 +197,58 @@ fn import_file(s: &mut Session, out: Option<&str>) -> Result<(std::path::PathBuf
     })
 }
 
-/// Name a STEP file in `dir` for each part whose footprint has a model, and link it. A name that
-/// holds different bytes, on disk or for another footprint of this import, is left alone and the
-/// next of `name-2.step`, `name-3.step`... is used. Returns the files to write and what was renamed.
-fn model_files(dir: &std::path::Path, parts: &mut [coppercraft_parts::Part], models: &std::collections::BTreeMap<String, (String, Vec<u8>)>) -> (Vec<(String, Vec<u8>)>, Vec<String>) {
+/// Name a STEP file in `dir` for each model of the parts (a body's `file` is its index in
+/// `models`), and link it. A name that holds different bytes, on disk or for another model of this
+/// import, is left alone and the next of `name-2.step`, `name-3.step`... is used. Returns the files
+/// to write and what was renamed.
+fn model_files(dir: &std::path::Path, parts: &mut [coppercraft_parts::Part], models: &[(String, Vec<u8>)]) -> (Vec<(String, Vec<u8>)>, Vec<String>) {
     let (mut write, mut renamed): (Vec<(String, Vec<u8>)>, Vec<String>) = (vec![], vec![]);
     let mut chosen: Vec<(String, &[u8])> = vec![];
     for p in parts {
-        let Some((_, step)) = models.get(&p.footprint.name) else { continue };
         let stem: String = p.footprint.name.chars().map(|c| if c.is_ascii_alphanumeric() || "-_.+".contains(c) { c } else { '_' }).collect();
-        let mut k = 1;
-        let file = loop {
-            let file = if k == 1 { format!("{stem}.step") } else { format!("{stem}-{k}.step") };
-            k += 1;
-            // Some file systems ignore case.
-            if let Some((n, b)) = chosen.iter().find(|(n, _)| n.eq_ignore_ascii_case(&file)) {
-                if *b == step.as_slice() {
-                    break n.clone();
-                }
+        for body in p.footprint.bodies.iter_mut().filter(|b| !b.file.is_empty()) {
+            let Some((_, step)) = std::mem::take(&mut body.file).parse().ok().and_then(|i: usize| models.get(i)) else { continue };
+            let file = model_file(dir, &stem, step, &mut chosen, &mut write);
+            if !p.model3d.is_empty() {
+                body.file = format!("models/{file}");
                 continue;
             }
-            let dest = dir.join(&file);
-            if dest.exists() {
-                if std::fs::read(&dest).ok().as_deref() != Some(step.as_slice()) {
-                    continue;
+            if file != format!("{stem}.step") {
+                let why = format!("the model of footprint {} is models/{file}: models/{stem}.step holds a different one", p.footprint.name);
+                if !renamed.contains(&why) {
+                    renamed.push(why);
                 }
-            } else {
-                write.push((file.clone(), step.clone()));
             }
-            chosen.push((file.clone(), step));
-            break file;
-        };
-        if file != format!("{stem}.step") {
-            let why = format!("the model of footprint {} is models/{file}: models/{stem}.step holds a different one", p.footprint.name);
-            if !renamed.contains(&why) {
-                renamed.push(why);
-            }
+            p.model3d = format!("models/{file}");
         }
-        p.model3d = format!("models/{file}");
     }
     (write, renamed)
+}
+
+/// The file `step` goes in: `<stem>.step`, or the next number when that holds a different model.
+fn model_file<'a>(dir: &std::path::Path, stem: &str, step: &'a [u8], chosen: &mut Vec<(String, &'a [u8])>, write: &mut Vec<(String, Vec<u8>)>) -> String {
+    let mut k = 1;
+    loop {
+        let file = if k == 1 { format!("{stem}.step") } else { format!("{stem}-{k}.step") };
+        k += 1;
+        // Some file systems ignore case.
+        if let Some((n, b)) = chosen.iter().find(|(n, _)| n.eq_ignore_ascii_case(&file)) {
+            if *b == step {
+                return n.clone();
+            }
+            continue;
+        }
+        let dest = dir.join(&file);
+        if dest.exists() {
+            if std::fs::read(&dest).ok().as_deref() != Some(step) {
+                continue;
+            }
+        } else {
+            write.push((file.clone(), step.to_vec()));
+        }
+        chosen.push((file.clone(), step));
+        return file;
+    }
 }
 
 /// A path, or a list of them.
@@ -350,7 +362,7 @@ cmd!(LIB_IMPORT_ALTIUM, "library.import.altium", "Import Altium Library", "Turn 
                 std::fs::write(dir.join(n), b).map_err(|e| Error::Refused(format!("cannot write {}: {e}", dir.join(n).display())))?;
             }
         }
-        let model_count = h.parts.iter().filter(|p| h.models.contains_key(&p.footprint.name)).map(|p| p.model3d.as_str()).collect::<std::collections::BTreeSet<_>>().len();
+        let model_count = h.parts.iter().flat_map(|p| p.models()).collect::<std::collections::BTreeSet<_>>().len();
         let file = store_import(s, a.out.as_deref(), h.parts.clone())?;
         Ok(json!({"imported": ids.len(), "ids": ids, "out": file, "models": model_count, "files": files.len(), "footprints": h.footprint_names, "skipped": skipped, "skipped_count": h.skipped.len(), "warnings": h.warnings,
             "next": "library.search {\"query\": ...} finds them; sch.place.part {\"part\": id}. They are Unverified until library.verify."}))
@@ -397,13 +409,14 @@ cmd!(PART_CREATE, "part.create", "Pair Symbol and Footprint", "Bind one KiCad sy
                 };
                 match &fp_file {
                     Some(m) => {
-                        let p = coppercraft_kicad::import::parse_footprint(&std::fs::read_to_string(m).map_err(|e| Error::Refused(format!("{}: {e}", m.display())))?).map_err(Error::Refused)?;
+                        let p = coppercraft_kicad::import::read_footprint(m).map_err(Error::Refused)?;
                         part.footprint = p.footprint;
                         part.model3d = p.model3d;
                         warnings.extend(p.warnings);
                     }
                     None => {
-                        let other = from(&a.footprint, "footprint")?;
+                        let mut other = from(&a.footprint, "footprint")?;
+                        super::part_3d::whole_model_paths(s, &mut other);
                         (part.footprint, part.model3d) = (other.footprint, other.model3d);
                     }
                 }
@@ -593,9 +606,12 @@ mod tests {
         let mut parts: Vec<coppercraft_parts::Part> = ["A/B", "A:B", "A/B"].iter().map(|n| {
             let mut p = base.clone();
             p.footprint.name = n.to_string();
+            p.model3d.clear();
+            p.footprint.bodies.truncate(1);
+            p.footprint.bodies[0].file = u8::from(*n == "A:B").to_string();
             p
         }).collect();
-        let models = [("A/B", "one"), ("A:B", "two")].into_iter().map(|(n, b)| (n.to_string(), (n.to_string(), b.as_bytes().to_vec()))).collect();
+        let models = ["one", "two"].map(|b| (b.to_string(), b.as_bytes().to_vec()));
         let dir = std::env::temp_dir().join(format!("coppercraft-no-models-{}", std::process::id()));
         let (write, renamed) = super::model_files(&dir, &mut parts, &models);
         assert_eq!(write, [("A_B.step".to_string(), b"one".to_vec()), ("A_B-2.step".to_string(), b"two".to_vec())]);

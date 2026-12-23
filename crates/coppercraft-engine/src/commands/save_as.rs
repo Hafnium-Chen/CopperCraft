@@ -32,7 +32,7 @@ fn stays_inside(p: &Path) -> bool {
 /// The 3D model files the parts of `lib` name beside it.
 fn library_models(lib: &Path) -> Vec<PathBuf> {
     let parts = coppercraft_parts::cclib::load(lib).unwrap_or_default();
-    parts.iter().map(|p| p.model3d.as_str()).filter(|m| !m.is_empty() && !m.starts_with("${") && stays_inside(Path::new(m))).map(|m| lib.with_file_name(m)).collect()
+    parts.iter().flat_map(|p| p.models()).filter(|m| !m.starts_with("${") && stays_inside(Path::new(m))).map(|m| lib.with_file_name(m)).collect()
 }
 
 /// The files of the old project folder that Save As brings along, as paths inside it: part
