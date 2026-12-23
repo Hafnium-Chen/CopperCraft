@@ -3,6 +3,7 @@
 //! index is [`PART_DOC`] plus the part's place in `Session::editing`, so nothing that reads sheets
 //! or boards by index finds them. Every change runs a `part.*` command.
 
+mod clip;
 mod draw;
 mod pad;
 mod pick;
@@ -133,6 +134,8 @@ pub(in crate::shell) struct PeState {
     boxsel: Option<BoxSel<PeSel>>,
     /// Where a drag that moves the selection was pressed.
     grab: Option<Point>,
+    /// The clipboard follows the cursor until a click puts it down.
+    paste: bool,
     /// The two-point shape being drawn by a drag.
     draw: Option<draw::Draw>,
     /// A right click ended a drag: the click it makes on release does nothing more.
@@ -174,6 +177,7 @@ impl Default for PeState {
             sel: vec![],
             boxsel: None,
             grab: None,
+            paste: false,
             draw: None,
             cancelled: false,
             on: Default::default(),
@@ -380,6 +384,7 @@ impl Shell {
                 _ => {}
             }
             st.tool = *t;
+            st.paste = false;
             st.points.clear();
             return true;
         }
@@ -467,10 +472,7 @@ impl Shell {
                 self.pe_run("part.close", json!({}));
                 self.active = self.docs.iter().position(|d| d.index < PART_DOC).unwrap_or(0);
             }
-            _ => {
-                let _ = symbol;
-                return false;
-            }
+            c => return self.pe_clip_command(c, &part, symbol),
         }
         true
     }
@@ -481,6 +483,10 @@ impl Shell {
             return true;
         }
         let Some((part, symbol)) = self.pe_active() else { return false };
+        if self.pn.pe.paste {
+            self.pe_paste_click(&part, symbol, raw, left);
+            return true;
+        }
         if !left {
             // Right click ends the shape being drawn (a polygon or bezier is made from its points), then the tool.
             if let Some(least) = self.pn.pe.tool.open_points()
@@ -636,8 +642,9 @@ impl Shell {
         p.line_segment([o - vec2(10.0, 0.0), o + vec2(10.0, 0.0)], Stroke::new(1.0, oc));
         p.line_segment([o - vec2(0.0, 10.0), o + vec2(0.0, 10.0)], Stroke::new(1.0, oc));
         let hover = self.dev.cursor.or_else(|| resp.hover_pos().map(|s| xf.world(s)));
-        // While the selection is dragged, the part is drawn as letting go would leave it.
-        let part = self.pe_dragged(part, symbol, hover);
+        // While the selection is dragged or a copy pasted, the part is drawn as letting go would leave it.
+        let whole = part.clone();
+        let part = self.pe_pasting(self.pe_dragged(part, symbol, hover), symbol, hover);
         if symbol {
             let sym = unit_symbol(&part, self.pn.pe.unit);
             view::symbol_ghost(&p, &xf, sym, &Placement::default(), true);
@@ -685,7 +692,7 @@ impl Shell {
         }
         // The selection, and more faintly what a click here would select.
         let (st, hl) = (&self.pn.pe, Color32::from_rgb(0x30, 0xA0, 0xFF));
-        if st.tool == PeTool::Select && st.boxsel.is_none() && st.grab.is_none()
+        if st.tool == PeTool::Select && !st.paste && st.boxsel.is_none() && st.grab.is_none()
             && let Some(h) = hover.filter(|_| !resp.is_pointer_button_down_on()).and_then(|h| hit(&part, symbol, h, tol, st.unit))
         {
             mark(&p, &xf, &part, symbol, st.unit, &h.sel, Stroke::new(2.0, hl.gamma_multiply(0.45)));
@@ -706,14 +713,14 @@ impl Shell {
         if let Some(h) = hover {
             self.pe_preview(&p, &xf, symbol, snap(h, step(symbol)));
         }
-        self.pe_toolbar(ui, rect, symbol, &part);
+        self.pe_toolbar(ui, rect, symbol, &whole);
         if symbol {
             self.pe_pin_table(ui.ctx(), rect);
-            self.pe_pin_editor(ui.ctx(), &part);
+            self.pe_pin_editor(ui.ctx(), &whole);
         } else {
             self.fp_wizard(ui.ctx());
         }
-        self.lib_overlay(ui, rect, &part, symbol);
+        self.lib_overlay(ui, rect, &whole, symbol);
         true
     }
 
