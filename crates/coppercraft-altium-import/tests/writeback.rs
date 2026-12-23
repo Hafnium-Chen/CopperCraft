@@ -325,6 +325,62 @@ fn owned(doc: &PcbDoc) -> Vec<(&'static str, Vec<(Option<u16>, Vec<u8>)>)> {
     ]
 }
 
+/// A real board with a net deleted, one renamed and the rest in another order: every track, arc,
+/// via, pad and fill record of the written file is on the net it should be, by name. In memory.
+#[test]
+fn corpus_net_edits_round_trip() {
+    use coppercraft_altium::pcb::Primitive;
+    use coppercraft_model::pcb::NetId;
+    let Some(prj) = coppercraft_altium::corpus_files(&["PrjPcb"]).into_iter().next() else { return };
+    let mut p = coppercraft_altium_import::import(&prj).unwrap().project;
+    let Some(bi) = p.boards.iter().position(|b| b.nets.len() > 2) else { return };
+    let b = &mut p.boards[bi];
+    let file = b.file.clone();
+    let was: Vec<String> = b.nets.iter().map(|n| n.name.clone()).collect();
+    // Net 0 goes, net 1 gets a new name, the order is reversed.
+    let n = was.len() as u32;
+    let to = |k: NetId| (k.0 > 0).then(|| NetId(n - 1 - k.0));
+    b.nets.remove(0);
+    b.nets[0].name = "CC_RENAMED".into();
+    b.nets.reverse();
+    let renet = |i: &mut Item| {
+        i.net = i.net.and_then(to);
+        if let Kind::Pad(pad) = &mut i.kind {
+            pad.net = pad.net.and_then(to);
+        }
+    };
+    b.items.iter_mut().for_each(|i| renet(i));
+    for c in &mut b.components {
+        c.footprint.items.iter_mut().for_each(&renet);
+    }
+    let (files, r) = coppercraft_altium_import::writeback::render(&p, &prj).unwrap();
+    let bytes = &files.iter().find(|(f, _)| f.rsplit('/').next() == Some(file.as_str())).expect("the board").1;
+    let now = PcbDoc::from_bytes(bytes).unwrap();
+    let src = std::fs::read(prj.parent().unwrap().join(&files.iter().find(|(f, _)| f.rsplit('/').next() == Some(file.as_str())).unwrap().0)).unwrap();
+    let orig = PcbDoc::from_bytes(&src).unwrap();
+    let names = |d: &PcbDoc| d.nets().iter().map(|n| n.get("NAME").unwrap_or_default()).collect::<Vec<_>>();
+    let (a, z) = (names(&orig), names(&now));
+    assert!(z.len() == a.len() - 1, "one net fewer");
+    let want = |k: Option<u16>| match k.map(usize::from) {
+        None | Some(0) => None,
+        Some(1) => Some("CC_RENAMED".to_string()),
+        Some(k) => a.get(k).cloned(),
+    };
+    let got = |k: Option<u16>| k.and_then(|k| z.get(usize::from(k)).cloned());
+    let mut checked = 0;
+    macro_rules! same {
+        ($($f:ident)*) => {$(
+            assert!(orig.$f().len() == now.$f().len(), "record count");
+            for (x, y) in orig.$f().iter().zip(now.$f()) {
+                assert!(want(x.net()) == got(y.net()), "a record is on the wrong net");
+                checked += 1;
+            }
+        )*};
+    }
+    same!(tracks arcs vias pads fills texts regions shape_regions);
+    println!("net edits: {} nets, {checked} records on the right net, {} warnings", z.len(), r.warnings.len());
+}
+
 /// Move one component of the local board by 10 mil: its Components6 record and every record
 /// it owns (pads, regions, 3D bodies, hidden designator and comment texts) follow, nothing else
 /// changes, and re-importing the result gives the moved component with the same footprint.
@@ -1416,21 +1472,6 @@ fn exports_that_would_damage_files_are_refused() {
     let p = coppercraft_altium_import::import(&src).unwrap().project;
     let out = dir.join("out");
 
-    for rename in [false, true] {
-        let mut q = p.clone();
-        if rename {
-            q.boards[0].nets[0].name = "AGND".into();
-        } else {
-            q.boards[0].nets.remove(0);
-        }
-        let e = export(&q, &src, &out).expect_err("refused").to_string();
-        assert!(e.contains("board Board") && e.contains("net 1 \"GND\""), "{e}");
-        assert!(!out.exists(), "nothing was written");
-    }
-    let mut q = p.clone();
-    q.boards[0].nets.push(coppercraft_model::pcb::Net { name: "NEW".into() });
-    export(&q, &src, &dir.join("appended")).unwrap();
-
     // From scratch never writes over a file that is there.
     let e = export_new(&p, src.parent().unwrap()).expect_err("refused").to_string();
     assert!(e.contains("Board.PcbDoc") && e.contains("already exists"), "{e}");
@@ -1477,7 +1518,7 @@ fn removed_pads_the_written_file_does_not_have_are_warned() {
         v.set_x(10_000_000 * (k + 1));
         v.set_diameter(500_000);
         v.set_hole(250_000);
-        v.set_layers(1, 32);
+        v.set_layers(1, 1);
         if k == 0 {
             v.patch(203, &[0x0f, 0, 3, 1]);
             v.patch(210, &[1]);
@@ -1520,4 +1561,80 @@ fn removed_pads_the_written_file_does_not_have_are_warned() {
     q.boards[0].components.push(c.into());
     q.boards[0].stripped.push(Stripped { id: cid, pad: Some("1".into()), layers });
     one(&q, "1 vias or through-hole pads have inner pads removed");
+}
+
+/// Deleted, renamed and reordered nets are written back by name: every reference follows.
+#[test]
+fn edited_nets_round_trip_by_name() {
+    use coppercraft_altium::pcb::{Primitive, build};
+    use coppercraft_model::pcb::{Net, NetId};
+    let dir = scratch("nets");
+    let src = dir.join("in").join("Board.PcbDoc");
+    std::fs::create_dir_all(src.parent().unwrap()).unwrap();
+    synthetic(&src);
+    let mut doc = PcbDoc::read(&src).unwrap();
+    doc.nets_mut().push(PropRecord::from_pairs(&[("NAME", "SIG")]));
+    doc.tracks_mut().push(track(2, 3_000_000, 2_000_000));
+    doc.classes_mut().push(PropRecord::from_pairs(&[("NAME", "Power"), ("KIND", "0"), ("M0", "GND"), ("M1", "VCC")]));
+    doc.diff_pairs_mut().push(PropRecord::from_pairs(&[("NAME", "D"), ("POSITIVENETNAME", "VCC"), ("NEGATIVENETNAME", "SIG")]));
+    for net in 0..3u16 {
+        let mut v = build::via();
+        v.set_net(Some(net));
+        v.set_layers(1, 1);
+        v.set_x(1_000_000 * i32::from(net));
+        doc.vias_mut().push(v);
+    }
+    let mut odd = build::fill();
+    odd.set_net(Some(1));
+    odd.set_layer_id(1);
+    doc.fills_mut().push(odd);
+    doc.polygons_mut().push(PropRecord::from_pairs(&[("NET", "1"), ("LAYER", "TOP"), ("NAME", "P1")]));
+    doc.write(&src).unwrap();
+    let p = coppercraft_altium_import::import(&src).unwrap().project;
+    // Each track's net by name, in file order.
+    let by_name = |p: &coppercraft_model::Project| {
+        let b = &p.boards[0];
+        b.items.iter().filter(|i| matches!(i.kind, Kind::Track { .. } | Kind::Via(_) | Kind::Fill { .. } | Kind::Pour(_))).map(|i| i.net.map(|n| b.nets[n.0 as usize].name.clone())).collect::<Vec<_>>()
+    };
+    // The new table, as (old net, name): delete, rename, reorder, swap two names.
+    let cases: [&[(u32, &str)]; 4] = [&[(1, "VCC"), (2, "SIG")], &[(0, "AGND"), (1, "VCC"), (2, "SIG")], &[(2, "SIG"), (0, "GND"), (1, "VCC")], &[(0, "VCC"), (1, "GND"), (2, "SIG")]];
+    for (n, table) in cases.into_iter().enumerate() {
+        let mut q = p.clone();
+        let b = &mut q.boards[0];
+        for item in &mut b.items {
+            item.net = item.net.and_then(|o| table.iter().position(|t| t.0 == o.0)).map(|k| NetId(k as u32));
+        }
+        let renamed: Vec<(String, Option<String>)> = b.nets.iter().enumerate().map(|(o, net)| (net.name.clone(), table.iter().find(|t| t.0 as usize == o).map(|t| t.1.to_string()))).collect();
+        b.nets = table.iter().map(|t| Net { name: t.1.into() }).collect();
+        let now = |m: &str| renamed.iter().find(|r| r.0 == m).and_then(|r| r.1.clone());
+        for d in &mut b.pairs {
+            (d.positive, d.negative) = (now(&d.positive).unwrap_or_default(), now(&d.negative).unwrap_or_default());
+        }
+        for c in &mut b.classes {
+            c.nets = c.nets.iter().filter_map(|m| renamed.iter().find(|r| &r.0 == m).and_then(|r| r.1.clone())).collect();
+        }
+        let out = dir.join(format!("out{n}"));
+        coppercraft_altium_import::writeback::export(&q, &src, &out).unwrap();
+        let back = coppercraft_altium_import::import(&out.join("Board.PcbDoc")).unwrap().project;
+        let (w, g) = (&q.boards[0], &back.boards[0]);
+        assert_eq!(g.nets.iter().map(|n| &n.name).collect::<Vec<_>>(), w.nets.iter().map(|n| &n.name).collect::<Vec<_>>(), "case {n}");
+        assert_eq!(by_name(&back), by_name(&q), "case {n}");
+        assert_eq!(g.classes, w.classes, "case {n}");
+        assert_eq!(g.pairs, w.pairs, "case {n}");
+    }
+    // Data that may hold net numbers and cannot be rewritten refuses, but only for such an edit.
+    let mut c = PcbDoc::read(&src).unwrap().to_compound();
+    c.storages.push("/Connections6".into());
+    c.streams.push(coppercraft_altium::ole::Stream { path: "/Connections6/Data".into(), data: vec![1, 2, 3] });
+    c.write(&src).unwrap();
+    let mut q = coppercraft_altium_import::import(&src).unwrap().project;
+    coppercraft_altium_import::writeback::export(&q, &src, &dir.join("untouched")).unwrap();
+    assert!(std::fs::read(dir.join("untouched/Board.PcbDoc")).unwrap() == std::fs::read(&src).unwrap());
+    q.boards[0].nets.remove(0);
+    for item in &mut q.boards[0].items {
+        item.net = item.net.and_then(|n| n.0.checked_sub(1)).map(NetId);
+    }
+    let e = coppercraft_altium_import::writeback::export(&q, &src, &dir.join("refused")).unwrap_err().to_string();
+    assert!(e.contains("Connections6") && !dir.join("refused").exists(), "{e}");
+    std::fs::remove_dir_all(dir).ok();
 }
