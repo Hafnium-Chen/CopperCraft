@@ -554,7 +554,12 @@ every copper neck as Altium does (also on repour). `info` in the result lists no
 
 Two-pin header J1 (VIN, GND), decoupling cap C1, resistor R1 and LED D1. Send this as `run_script {"steps": [...]}`;
 afterwards `pcb.drc`, `sch.erc` and `design.check` all pass. From a shell, save the array as `steps.json` and run
-`coppercraft-cli run steps.json --save led/LED.ccprj` (then `coppercraft-cli do pcb.drc --open led/LED.ccprj`).
+`coppercraft-cli run steps.json --save led/LED.ccprj --strict` (then `coppercraft-cli do pcb.drc --open led/LED.ccprj`).
+A script does not stop when a check step finds problems, so read what the run says about them: `run_script` replies with
+`checks`, one entry for each `sch.erc`, `pcb.drc` or `design.check` step that found anything (`step`, `command`, `errors`,
+`warnings`, and for design.check `ready` and `failing`); an empty list means they were clean or the script has none.
+The CLI prints the same after "N steps ok" (`step 12 pcb.drc: 2 errors, 0 warnings`) and, with `--strict`, exits 1 when
+a step found errors or design.check is not ready.
 
 ```json
 [
