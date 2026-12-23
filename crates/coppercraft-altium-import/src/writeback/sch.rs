@@ -399,6 +399,15 @@ fn part_texts(doc: &mut SchDoc, i: usize, a: &Component, b: &Component) -> Resul
     Ok(())
 }
 
+/// Write a part's Type. A sheet imported before the Type was read has Standard for every part, so
+/// going back to Standard is refused: it would wipe a type set in Altium.
+fn put_part_type(r: &mut Record, kind: coppercraft_model::sch::PartType) -> Result<(), &'static str> {
+    let (key, n) = crate::part_type::field(kind)?.ok_or("part Types set back to Standard (set the Type the part has in Altium, or make it Standard there)")?;
+    crate::part_type::FIELDS.iter().for_each(|f| r.remove(f));
+    r.set(key, n.to_string().into_bytes());
+    Ok(())
+}
+
 fn component(doc: &mut SchDoc, kids: &[Vec<usize>], i: usize, a: &Component, b: &Component) -> Result<(), &'static str> {
     // A Design Item ID set on the part is written. An empty one leaves the record's own alone:
     // a sheet imported before the ID was read has none, and must not wipe Altium's.
@@ -407,11 +416,15 @@ fn component(doc: &mut SchDoc, kids: &[Vec<usize>], i: usize, a: &Component, b: 
     if let Some(id) = id {
         put_text(&mut doc.objects_mut()[i], "DESIGNITEMID", id)?;
     }
+    if a.attrs.kind != b.attrs.kind {
+        put_part_type(&mut doc.objects_mut()[i], b.attrs.kind)?;
+    }
+    let a = &Component { attrs: coppercraft_model::sch::PartAttrs { kind: b.attrs.kind, ..a.attrs.clone() }, ..a.clone() };
     if without_unread_nets(a, b) == *b {
         return Ok(());
     }
     if a.attrs != b.attrs {
-        return Err("part Type and lock (set them back, or edit the SchDoc in Altium)");
+        return Err("part locks (unlock them, or edit the SchDoc in Altium)");
     }
     if !same_part(a, b) {
         return Err("part symbols, footprints and parameter lists");
@@ -476,6 +489,20 @@ fn sheet_symbol(doc: &mut SchDoc, kids: &[Vec<usize>], i: usize, a: &SheetSymbol
     Ok(())
 }
 
+/// Write the border and fill colours of a port that differ from those its record has.
+fn port_colours(r: &mut Record, was: &coppercraft_model::sch::Style, now: &coppercraft_model::sch::Style) {
+    for (key, usual, was, now) in [("COLOR", super::PORT_LINE, was.color, now.color), ("AREACOLOR", super::PORT_FILL, was.fill, now.fill)] {
+        if was != now {
+            set_int(r, key, now.map_or(usual, |c| i64::from(crate::sch::rgb(c.into()))));
+        }
+    }
+}
+
+/// The record colour of a port's name.
+pub(super) fn port_text(p: &coppercraft_model::sch::Port) -> i64 {
+    p.text_color.map_or(super::PORT_LINE, |c| i64::from(crate::sch::rgb(c.into())))
+}
+
 /// Whether an edit changed a font that [`write_item`] does not write.
 fn font_changed(was: &Kind, now: &Kind) -> bool {
     match (was, now) {
@@ -532,6 +559,7 @@ pub(super) fn write_item(doc: &mut SchDoc, kids: &[Vec<usize>], i: usize, was: &
             move_at(r, b.at - a.at);
             set_text(r, "TEXT", &a.text, &b.text)?;
             set_orientation(r, a.angle, b.angle)?;
+            set_int(r, "JUSTIFICATION", super::new::justification(b.justify));
         }
         (Kind::PowerPort(a), Kind::PowerPort(b)) => {
             if a.label != b.label {
@@ -556,6 +584,9 @@ pub(super) fn write_item(doc: &mut SchDoc, kids: &[Vec<usize>], i: usize, was: &
             if a.io != b.io {
                 set_int(r, "IOTYPE", index_of(&IO, &b.io));
             }
+            if a.text_color != b.text_color {
+                set_int(r, "TEXTCOLOR", port_text(b));
+            }
         }
         (Kind::Text(a), Kind::Text(b)) if r.kind() == Some(T::Label) => {
             if (a.size, a.justify) != (b.size, b.justify) {
@@ -573,8 +604,11 @@ pub(super) fn write_item(doc: &mut SchDoc, kids: &[Vec<usize>], i: usize, was: &
         }
         (Kind::Text(_), Kind::Text(_)) => return Err("text frame edits other than moves"),
         (Kind::TextFrame(a), Kind::TextFrame(b)) => {
-            if (a.size, a.note, &a.font) != (b.size, b.note, &b.font) {
+            if (a.size, a.note, &a.font, a.style.underline) != (b.size, b.note, &b.font, b.style.underline) {
                 return Err("text frame sizes, fonts and note status");
+            }
+            if a.style.collapsed != b.style.collapsed {
+                set_flag(r, "COLLAPSED", b.style.collapsed);
             }
             move_at(r, b.a - a.a);
             move_pair(r, "CORNER.X", "CORNER.Y", b.b - a.b);
@@ -712,7 +746,7 @@ fn pattern(t: &Kind, k: &Kind) -> bool {
         (Kind::PowerPort(a), Kind::PowerPort(b)) => a.style == b.style,
         (Kind::Port(a), Kind::Port(b)) => a.vertical == b.vertical,
         (Kind::Text(a), Kind::Text(b)) => (a.size, a.justify) == (b.size, b.justify),
-        (Kind::TextFrame(a), Kind::TextFrame(b)) => (a.size, a.note) == (b.size, b.note),
+        (Kind::TextFrame(a), Kind::TextFrame(b)) => (a.size, a.note, a.style.underline) == (b.size, b.note, b.style.underline),
         _ => std::mem::discriminant(t) == std::mem::discriminant(k),
     }
 }
@@ -813,6 +847,7 @@ fn add(doc: &mut SchDoc, kids: &[Vec<usize>], refs: &[(usize, &Item)], it: &Kind
             set_at(&mut r, l.at);
             put_text(&mut r, "TEXT", &l.text)?;
             set_int(&mut r, "ORIENTATION", quarter(l.angle)?);
+            set_int(&mut r, "JUSTIFICATION", super::new::justification(l.justify));
         }
         Kind::PowerPort(p) => {
             if p.label != Point::default() {
@@ -829,6 +864,7 @@ fn add(doc: &mut SchDoc, kids: &[Vec<usize>], refs: &[(usize, &Item)], it: &Kind
             set_int(&mut r, "IOTYPE", index_of(&IO, &p.io));
             set_int(&mut r, "STYLE", p.style_code());
             set_int(&mut r, "ALIGNMENT", p.align.code());
+            set_int(&mut r, "TEXTCOLOR", port_text(p));
             set_coord(&mut r, "WIDTH", e5(p.width));
             set_coord(&mut r, "HEIGHT", e5(p.height));
         }
@@ -861,6 +897,7 @@ fn add(doc: &mut SchDoc, kids: &[Vec<usize>], refs: &[(usize, &Item)], it: &Kind
             if f.style.no_wrap {
                 set_flag(&mut r, "WORDWRAP", false);
             }
+            set_flag(&mut r, "COLLAPSED", f.is_collapsed());
         }
         _ => return Err("new objects of this kind"),
     }
@@ -950,8 +987,14 @@ pub(super) fn write_sheet(project: &Project, imported: &Project, sheet: &Sheet, 
                 match add(doc, &kids, &refs, &it.kind, &mut ids, &format!("{file}/new/{n}"), &project.images, &mut pics) {
                     Ok(()) => {
                         added += doc.header.records.len() - snapshot;
-                        if let Kind::Component(c) = &it.kind {
-                            report.warnings.extend(left_out(file, c, &unwritten(None, c)));
+                        match (&it.kind, doc.header.records.last_mut()) {
+                            (Kind::Component(c), _) => report.warnings.extend(left_out(file, c, &unwritten(None, c))),
+                            // The port it is a copy of may have colours of its own.
+                            (Kind::Port(_), Some(r)) => {
+                                let copied = crate::sch::port_style(r);
+                                port_colours(r, &copied, &it.style);
+                            }
+                            _ => {}
                         }
                     }
                     Err(what) => {
@@ -967,9 +1010,10 @@ pub(super) fn write_sheet(project: &Project, imported: &Project, sheet: &Sheet, 
         };
         let Some(was) = old.get(&k) else { continue };
         seen.insert(k.clone());
-        // An object's own colour, fill and dash are not written to an existing record yet.
-        let inked = |k: &Kind| if let Kind::Port(p) = k { p.text_color } else { None };
-        if was.style != it.style || inked(&was.kind) != inked(&it.kind) {
+        // An object's own colour, fill and dash are not written to an existing record yet, but a port's colours are.
+        if matches!(it.kind, Kind::Port(_)) && k.0 == "FileHeader" && (was.style.dash, was.style.hollow) == (it.style.dash, it.style.hollow) {
+            port_colours(&mut doc.objects_mut()[k.1], &was.style, &it.style);
+        } else if was.style != it.style {
             *stuck.entry("colour, fill and line style changes on existing objects").or_default() += 1;
         }
         if was.kind == it.kind {

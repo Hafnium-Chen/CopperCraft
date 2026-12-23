@@ -37,7 +37,7 @@ fn param(c: &sch::Component, names: &[&str]) -> String {
     names.iter().find_map(|n| c.params.iter().find(|p| p.name.eq_ignore_ascii_case(n) && !p.value.is_empty())).map_or(String::new(), |p| p.value.clone())
 }
 
-cmd!(MANAGEMENT, "sch.tools.component_management", "Component Management", "The table of every component on the schematic and where it stands: library part, the `library` it comes from, value, manufacturer part number, supplier number, footprint, whether the part was `verified` against its datasheet, and `state`: current, out of date (its symbol differs from the library's) or not in a library. `state` as a parameter keeps the rows in that state. Update the ones out of date with library.update_symbols.", edits: false,
+cmd!(MANAGEMENT, "sch.tools.component_management", "Component Management", "The table of every component on the schematic and where it stands: library part, the `library` it comes from, value, manufacturer part number, supplier number, footprint, whether the part was `verified` against its datasheet, and `state`: current, out of date (its symbol differs from the library's) or not in a library. `state` as a parameter keeps the rows in that state. Update the ones out of date with library.update_symbols.", edits: false, effect: Reads,
     example: json!({"state": "out of date"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -71,7 +71,7 @@ cmd!(MANAGEMENT, "sch.tools.component_management", "Component Management", "The 
         Ok(json!({"count": rows.len(), "current": counts["current"], "out_of_date": counts["out of date"], "not_in_library": counts["not in a library"], "rows": rows}))
     });
 
-cmd!(FOOTPRINT_REPORT, "sch.tools.generate_footprint_report", "Generate Footprint Report", "Every footprint the schematic's components use, with how many parts have it, their designators, its pad count and whether a loaded library has it. `none` lists the components with no footprint, which cannot go on a board. Use it to see which footprints to check before a board is made; sch.tools.footprint_manager.set changes them.", edits: false,
+cmd!(FOOTPRINT_REPORT, "sch.tools.generate_footprint_report", "Generate Footprint Report", "Every footprint the schematic's components use, with how many parts have it, their designators, its pad count and whether a loaded library has it. `none` lists the components with no footprint, which cannot go on a board. Use it to see which footprints to check before a board is made; sch.tools.footprint_manager.set changes them.", edits: false, effect: Reads,
     example: json!({}),
     run: |s, _v| {
         let mut by: BTreeMap<String, (String, BTreeSet<&str>)> = BTreeMap::new();

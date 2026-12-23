@@ -17,6 +17,10 @@ pub(super) struct ParamManager {
     symbols: bool,
     selected_only: bool,
     exclude_system: bool,
+    /// Only the sheet that was open when the manager opened; else all sheets.
+    this_sheet: bool,
+    /// The sheet open when the manager opened, if a schematic was in front.
+    sheet: Option<usize>,
     /// The objects selected when the manager opened, for Selected Objects Only.
     selection: Vec<(usize, u64)>,
     /// Edited cells not yet accepted, by (sheet, id, parameter).
@@ -42,6 +46,8 @@ enum Action {
     Remove(String),
     /// Move a column left (-1) or right (1).
     Move(String, i32),
+    /// A column header was dragged onto another: (dragged, onto).
+    Drop(String, String),
 }
 
 struct Cache {
@@ -71,7 +77,8 @@ impl Shell {
 
     pub(super) fn show_param_manager(&mut self) {
         let selection = self.session.selection.iter().filter_map(|s| if let Sel::Sheet { sheet, id } = s { Some((*sheet, *id)) } else { None }).collect();
-        self.param_manager = Some(ParamManager { options: true, parts: true, ports: false, symbols: false, selected_only: false, exclude_system: true, selection, pending: BTreeMap::new(), review: None, filter: String::new(), new_column: String::new(), rename: None, sort: None, cache: None });
+        let sheet = self.docs.get(self.active).filter(|d| d.kind == super::DocKind::Schematic).map(|d| d.index);
+        self.param_manager = Some(ParamManager { options: true, parts: true, ports: false, symbols: false, selected_only: false, exclude_system: true, this_sheet: false, sheet, selection, pending: BTreeMap::new(), review: None, filter: String::new(), new_column: String::new(), rename: None, sort: None, cache: None });
     }
 
     pub(super) fn param_manager_dialog(&mut self, ctx: &egui::Context) {
@@ -84,6 +91,10 @@ impl Shell {
                 ui.checkbox(&mut pm.parts, "Parts");
                 ui.checkbox(&mut pm.ports, "Ports");
                 ui.checkbox(&mut pm.symbols, "Sheet Symbols");
+                ui.separator();
+                ui.strong("Scope");
+                ui.radio_value(&mut pm.this_sheet, false, "All sheets");
+                ui.add_enabled_ui(pm.sheet.is_some(), |ui| ui.radio_value(&mut pm.this_sheet, true, "This sheet only").on_disabled_hover_text("Open a schematic sheet first"));
                 ui.separator();
                 ui.checkbox(&mut pm.selected_only, "Selected Objects Only").on_hover_text("List only the objects selected when the manager was opened");
                 ui.checkbox(&mut pm.exclude_system, "Exclude System Parameters");
@@ -105,6 +116,9 @@ impl Shell {
 
     fn param_table_window(&mut self, ctx: &egui::Context, pm: &mut ParamManager, open: &mut bool) {
         let mut args = json!({"include": {"parts": pm.parts, "ports": pm.ports, "sheet_symbols": pm.symbols}, "exclude_system": pm.exclude_system});
+        if let Some(sheet) = pm.sheet.filter(|_| pm.this_sheet) {
+            args["sheet"] = json!(sheet);
+        }
         if pm.selected_only {
             args["only"] = pm.selection.iter().map(|(s, i)| json!({"sheet": s, "id": i})).collect();
         }
@@ -206,7 +220,13 @@ impl Shell {
                             Some((s, up)) if s == c => if up { " ^" } else { " v" },
                             _ => "",
                         };
-                        let r = ui.add_sized([if c == 0 { 90.0 } else { 120.0 }, ui.spacing().interact_size.y], egui::Button::new(RichText::new(format!("{h}{arrow}")).strong()).frame(false));
+                        let r = ui.add_sized([if c == 0 { 90.0 } else { 120.0 }, ui.spacing().interact_size.y], egui::Button::new(RichText::new(format!("{h}{arrow}")).strong()).frame(false).sense(if c > 0 { egui::Sense::click_and_drag() } else { egui::Sense::click() }));
+                        if c > 0 {
+                            r.dnd_set_drag_payload(h.to_string());
+                            if let Some(from) = r.dnd_release_payload::<String>() {
+                                column_op = Some(Action::Drop((*from).clone(), h.to_string()));
+                            }
+                        }
                         if r.clicked() {
                             pm.sort = match pm.sort {
                                 Some((s, true)) if s == c => Some((c, false)),
@@ -343,6 +363,11 @@ impl Shell {
                     self.engine("sch.parameters.set_columns", json!({"columns": order}));
                 }
             }
+            Some(Action::Drop(name, onto)) => {
+                if let Some(order) = dragged(columns, &name, &onto) {
+                    self.engine("sch.parameters.set_columns", json!({"columns": order}));
+                }
+            }
             Some(Action::Rename(name, to)) => {
                 pm.pending.retain(|k, _| k.2 != name);
                 self.engine("sch.parameters.rename_column", json!({"name": name, "to": to}));
@@ -356,9 +381,46 @@ impl Shell {
     }
 }
 
+/// The column order after `name` is dropped on `onto`: it takes that place and the columns between
+/// move over. None when nothing moves.
+fn dragged(columns: &[String], name: &str, onto: &str) -> Option<Vec<String>> {
+    let from = columns.iter().position(|c| c == name)?;
+    let to = columns.iter().position(|c| c == onto)?;
+    let mut order = columns.to_vec();
+    let moved = order.remove(from);
+    order.insert(to, moved);
+    (from != to).then_some(order)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_dragged_column_takes_the_place_it_is_dropped_on() {
+        let c: Vec<String> = ["A", "B", "C", "D"].map(String::from).to_vec();
+        assert_eq!(dragged(&c, "A", "C").unwrap(), ["B", "C", "A", "D"]);
+        assert_eq!(dragged(&c, "D", "B").unwrap(), ["A", "D", "B", "C"]);
+        assert_eq!(dragged(&c, "B", "B"), None);
+        assert_eq!(dragged(&c, "Z", "B"), None);
+    }
+
+    #[test]
+    fn this_sheet_scope_lists_only_its_parts() {
+        let ctx = egui::Context::default();
+        let mut shell = Shell::new(&ctx, None);
+        shell.session.run("sch.sheet.add", json!({"name": "Two"})).unwrap();
+        for (sheet, d) in [(0, "R1"), (1, "R2")] {
+            shell.session.run("sch.place.part", json!({"sheet": sheet, "part": "RES-0603", "at": ["1000mil", "1000mil"], "designator": d})).unwrap();
+        }
+        shell.show_param_manager();
+        let pm = shell.param_manager.as_mut().unwrap();
+        (pm.options, pm.sheet, pm.this_sheet) = (false, Some(1), true);
+        frame(&mut shell, &ctx);
+        let cache = shell.param_manager.as_ref().unwrap().cache.as_ref().unwrap();
+        assert_eq!(cache.rows.len(), 1);
+        assert_eq!(cache.rows[0]["designator"], "R2");
+    }
 
     fn frame(shell: &mut Shell, ctx: &egui::Context) {
         let mut out = ctx.run_ui(egui::RawInput::default(), |ui| shell.param_manager_dialog(&ui.ctx().clone()));

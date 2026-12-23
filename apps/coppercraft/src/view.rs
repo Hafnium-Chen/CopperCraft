@@ -521,7 +521,7 @@ pub fn net_label(p: &egui::Painter, xf: &Xf, l: &sch::Label) {
 /// A net label in colour `ink` (its own Color, when it has one).
 fn net_label_in(p: &egui::Painter, xf: &Xf, l: &sch::Label, ink: Color32) {
     let (angle, anchor) = l.readable();
-    let align = if anchor.0 > 0.5 { Align2::RIGHT_BOTTOM } else { Align2::LEFT_BOTTOM };
+    let align = align(anchor);
     // The stroke font's galley stands on its bottom, a TrueType face on its baseline.
     let at = if l.font.is_stroke() { l.box_bottom() } else { l.baseline() };
     text_in(p, xf, &l.font, at, &l.text, l.height(), align, angle, ink);
@@ -690,6 +690,11 @@ impl SheetGhost {
         self.sheet.items.iter().filter_map(|i| if let sch::Kind::Component(c) = &i.kind { Some(c.designator.clone()) } else { None }).collect()
     }
 
+    #[cfg(test)]
+    pub fn items(&self) -> impl Iterator<Item = &sch::Item> {
+        self.sheet.items.iter().map(|i| &**i)
+    }
+
     /// Draw faintly, every object moved by `delta`: the view is shifted rather than the objects.
     pub fn draw(&self, p: &egui::Painter, xf: &Xf, delta: Point) {
         let xf = Xf { centre: xf.centre - vec2(delta.x as f32 / NM_PER_MIL, delta.y as f32 / NM_PER_MIL), ..*xf };
@@ -720,7 +725,11 @@ pub fn sheet_extent(sheet: &sch::Sheet) -> coppercraft_model::geom::Rect {
             sch::Kind::SheetSymbol(s) => r.add(s.at),
             sch::Kind::Text(t) => r.add(t.at),
             sch::Kind::Shape(s) => r = r.union(s.bbox()),
-            sch::Kind::TextFrame(sch::TextFrame { a, b, .. }) | sch::Kind::Image(sch::Image { a, b, .. }) | sch::Kind::CompileMask { a, b } => r = r.union(coppercraft_model::geom::Rect::new(*a, *b)),
+            sch::Kind::TextFrame(f) => {
+                let (lo, hi) = f.shown_box();
+                r = r.union(coppercraft_model::geom::Rect::new(lo, hi));
+            }
+            sch::Kind::Image(sch::Image { a, b, .. }) | sch::Kind::CompileMask { a, b } => r = r.union(coppercraft_model::geom::Rect::new(*a, *b)),
             sch::Kind::ParameterSet(p) => r.add(p.at),
             sch::Kind::Blanket(b) => r = r.union(b.bbox()),
             _ => {}
@@ -800,23 +809,26 @@ fn picture(p: &egui::Painter, xf: &Xf, m: &sch::Image) {
 
 /// A text frame (word-wrapped text in a box) or a note (yellow paper, folded corner, author).
 fn text_frame(p: &egui::Painter, xf: &Xf, f: &sch::TextFrame) {
-    use coppercraft_model::geom::pt;
-    let (lo, hi) = (pt(f.a.x.min(f.b.x), f.a.y.min(f.b.y)), pt(f.a.x.max(f.b.x), f.a.y.max(f.b.y)));
-    let fold = (hi.x - lo.x).min(hi.y - lo.y).min(2_540_000) / 2;
-    let ring: Vec<Pos2> = if f.note { vec![lo, pt(hi.x - fold, lo.y), pt(hi.x, lo.y + fold), hi, pt(lo.x, hi.y)] } else { vec![lo, pt(hi.x, lo.y), hi, pt(lo.x, hi.y)] }.into_iter().map(|q| xf.p(q)).collect();
-    let (paper, ink) = if f.note { (rgb(0xFFF5A8), rgb(0x8A7A00)) } else { (rgb(f.style.fill_color.unwrap_or(DRAWING_FILL)), rgb(f.style.border_color.unwrap_or(DRAWING))) };
+    let (lo, hi) = f.corners();
+    let (ring, fold) = f.outline();
+    let ring: Vec<Pos2> = ring.into_iter().map(|q| xf.p(q)).collect();
+    let (paper, ink) = f.box_colours((DRAWING_FILL, DRAWING));
+    let (paper, ink) = (rgb(paper), rgb(ink));
     if f.note || f.fill {
         p.add(Shape::convex_polygon(ring.clone(), paper, Stroke::NONE));
     }
     if f.note || f.border {
         p.add(Shape::closed_line(ring, f.style.border_width.map_or(Stroke::new(1.0, ink), |w| xf.stroke(w.nm(), 1.0, ink))));
     }
-    if f.note {
-        p.add(Shape::line([pt(hi.x - fold, lo.y), pt(hi.x - fold, lo.y + fold), pt(hi.x, lo.y + fold)].map(|q| xf.p(q)).to_vec(), Stroke::new(1.0, ink)));
+    if let Some(fold) = fold {
+        p.add(Shape::line(fold.map(|q| xf.p(q)).to_vec(), Stroke::new(1.0, ink)));
     }
     let lines = coppercraft_gerber::ttf::frame_lines(f, hi.x - lo.x - 2 * f.margin().0);
     for (line, (at, ax)) in lines.iter().zip(f.line_places(lines.len())) {
         text_in(p, xf, &f.font, at, line, f.size, align((ax, 1.0)), 0.0, rgb(f.color.unwrap_or(DESIGNATOR)));
+        if f.style.underline {
+            p.line_segment(coppercraft_gerber::ttf::underline(f, line, at, ax).map(|q| xf.p(q)), xf.stroke(look::LINE_W, 1.0, rgb(f.color.unwrap_or(DESIGNATOR))));
+        }
     }
     // Altium keeps a note's author off the sheet (it is in the note's properties), so it is not drawn here.
 }
@@ -1859,7 +1871,11 @@ pub fn sheet_item_box(item: &sch::Item) -> coppercraft_model::geom::Rect {
         sch::Kind::SheetSymbol(s) => coppercraft_model::geom::Rect::new(s.at, s.at + coppercraft_model::geom::pt(s.size.x, -s.size.y)),
         sch::Kind::Text(t) => at(t.at, 1_270_000),
         sch::Kind::Shape(s) => s.bbox(),
-        sch::Kind::TextFrame(sch::TextFrame { a, b, .. }) | sch::Kind::Image(sch::Image { a, b, .. }) | sch::Kind::CompileMask { a, b } => coppercraft_model::geom::Rect::new(*a, *b),
+        sch::Kind::TextFrame(f) => {
+            let (lo, hi) = f.shown_box();
+            coppercraft_model::geom::Rect::new(lo, hi)
+        },
+        sch::Kind::Image(sch::Image { a, b, .. }) | sch::Kind::CompileMask { a, b } => coppercraft_model::geom::Rect::new(*a, *b),
         sch::Kind::Blanket(b) => b.bbox(),
         sch::Kind::ParameterSet(p) => {
             let tip = Point::polar(p.at, 2_540_000, p.angle + 90.0);
@@ -2410,7 +2426,7 @@ mod tests {
     }
 
     fn label(id: u64, at: Point, t: &str) -> sch::Item {
-        sch::Item { id: coppercraft_model::Id(id), origin: None, style: Default::default(), kind: sch::Kind::NetLabel(sch::Label { at, text: t.into(), angle: 0.0, size: 0, font: Default::default() }) }
+        sch::Item { id: coppercraft_model::Id(id), origin: None, style: Default::default(), kind: sch::Kind::NetLabel(sch::Label { at, text: t.into(), angle: 0.0, size: 0, justify: Default::default(), font: Default::default() }) }
     }
 
     fn net_pin(id: u64, at: Point, designator: &str) -> sch::Item {

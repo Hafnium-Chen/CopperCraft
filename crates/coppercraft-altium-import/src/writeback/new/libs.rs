@@ -28,7 +28,7 @@ impl W {
             let mut r = R::new(T::Pin).owner(Some((me, part))).int("ELECTRICAL", electrical as i64).s("PINCONGLOMERATE", conglom).c("PINLENGTH", p.length).at(f.p(p.at)).text("NAME", &p.name).text("DESIGNATOR", &p.number);
             for (size, conglom, id) in [(p.number_size, "PINDESIGNATOR_POSITIONCONGLOMERATE", "DESIGNATOR_CUSTOMFONTID"), (p.name_size, "PINNAME_POSITIONCONGLOMERATE", "NAME_CUSTOMFONTID")] {
                 if size > 0 {
-                    let font = self.font_in(size, &coppercraft_model::pcb::TextFont::Stroke);
+                    let font = self.font(size);
                     r = r.int(conglom, 16).int(id, font);
                 }
             }
@@ -175,7 +175,7 @@ fn binary_pin(r: &Record) -> Option<Record> {
 }
 
 fn schlib(parts: &[Part], file: &str, report: &mut Report) -> coppercraft_altium::Result<Vec<u8>> {
-    let mut w = W { recs: vec![], fonts: vec![(10, "Times New Roman".into(), false, false)], ids: BTreeSet::new(), skipped: BTreeMap::new(), links: BTreeMap::new(), pictures: vec![], named: BTreeMap::new() };
+    let mut w = W { recs: vec![], fonts: vec![(10, "Times New Roman".into(), false, false, false)], ids: BTreeSet::new(), skipped: BTreeMap::new(), links: BTreeMap::new(), pictures: vec![], named: BTreeMap::new() };
     let room = LabelRoom::new(&Default::default());
     let mut c = Compound::default();
     let mut taken: BTreeSet<String> = ["FILEHEADER", "SECTIONKEYS", "STORAGE"].map(String::from).into();
@@ -257,8 +257,8 @@ fn schlib(parts: &[Part], file: &str, report: &mut Report) -> coppercraft_altium
         .s("MINORVERSION", 9)
         .s("UNIQUEID", super::letters(file, 0))
         .s("FONTIDCOUNT", w.fonts.len());
-    for (i, (pts, name, bold, italic)) in w.fonts.iter().enumerate() {
-        h = h.s(&format!("SIZE{}", i + 1), pts).s(&format!("FONTNAME{}", i + 1), name).flag(&format!("BOLD{}", i + 1), *bold).flag(&format!("ITALIC{}", i + 1), *italic);
+    for (i, (pts, name, bold, italic, underline)) in w.fonts.iter().enumerate() {
+        h = h.s(&format!("SIZE{}", i + 1), pts).s(&format!("FONTNAME{}", i + 1), name).flag(&format!("BOLD{}", i + 1), *bold).flag(&format!("ITALIC{}", i + 1), *italic).flag(&format!("UNDERLINE{}", i + 1), *underline);
     }
     let mut h = h
         .s("USEMBCS", "T")

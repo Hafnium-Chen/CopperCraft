@@ -591,6 +591,9 @@ fn put(doc: &mut PcbDoc, stream: &str, i: usize, k: usize, v: f64) {
     }
 }
 
+/// Altium's usual colours of a port's border and name, and of its inside.
+pub(crate) const PORT_LINE: i64 = 128;
+pub(crate) const PORT_FILL: i64 = 8_454_143;
 const STREAMS: [&str; 6] = ["Tracks6", "Arcs6", "Vias6", "Pads6", "Texts6", "Fills6"];
 
 /// Altium's float format in property records (` 9.00000000000000E+0001`), or plain digits when
@@ -692,14 +695,34 @@ fn put_component_props(doc: &mut PcbDoc, i: usize, c: &coppercraft_model::pcb::C
         set_bool(&mut doc.components_mut()[i], "LOCKED", c.locked);
         any = true;
     }
-    let other = |c: &coppercraft_model::pcb::Component| c.params.iter().filter(|p| !["Comment", "Description"].iter().any(|n| p.name.eq_ignore_ascii_case(n))).map(|p| (p.name.clone(), p.value.clone())).collect::<Vec<_>>();
+    let other = |c: &coppercraft_model::pcb::Component| c.params.iter().filter(|p| !["Comment", "Description", coppercraft_model::pcb::COMPONENT_KIND].iter().any(|n| p.name.eq_ignore_ascii_case(n))).map(|p| (p.name.clone(), p.value.clone())).collect::<Vec<_>>();
     if other(c) != other(was) || (param(c, "Comment").is_none() && param(was, "Comment").is_some()) {
         report.warnings.push(format!("{file}: parameters of {} other than Comment and Description are not written back to the PcbDoc yet (they live on the schematic: change them there)", c.designator));
     }
+    any |= put_part_type(&mut doc.components_mut()[i], c, was, file, report);
     if c.footprint.name != was.footprint.name {
         report.warnings.push(format!("{file}: {} has a new footprint name, which is not written back yet (swapping a footprint means replacing its pads)", c.designator));
     }
     any
+}
+
+/// Write a board part's Type when it changed. A project imported before the Type was read has
+/// none on its parts, so losing it is reported and Altium's stays.
+fn put_part_type(rec: &mut PropRecord, c: &coppercraft_model::pcb::Component, was: &coppercraft_model::pcb::Component, file: &str, report: &mut Report) -> bool {
+    if c.kind() == was.kind() {
+        return false;
+    }
+    match c.kind().map(crate::part_type::field) {
+        Some(Ok(Some((k, n)))) => {
+            crate::part_type::FIELDS.iter().for_each(|f| _ = rec.remove(f));
+            rec.set(k, &n.to_string());
+            true
+        }
+        _ => {
+            report.warnings.push(format!("{file}: the Type of {} is not written back, and stays as Altium has it: change it there", c.designator));
+            false
+        }
+    }
 }
 
 /// Move a Components6 record to `pl`, flipping it to the other side when its mirror changed.
@@ -1749,7 +1772,7 @@ fn component_record(doc: &PcbDoc, c: &coppercraft_model::pcb::Component, file: &
     let tf = |b: bool| if b { "TRUE" } else { "FALSE" };
     let pl = c.placement;
     let source = if c.unique_id.is_empty() { String::new() } else { format!("\\{}", altium_id(&c.unique_id)) };
-    let kv: Vec<(&str, String)> = vec![
+    let mut kv: Vec<(&str, String)> = vec![
         ("SELECTION", "FALSE".into()),
         ("LAYER", if pl.mirror { "BOTTOM" } else { "TOP" }.into()),
         ("LOCKED", tf(c.locked).into()),
@@ -1776,6 +1799,9 @@ fn component_record(doc: &PcbDoc, c: &coppercraft_model::pcb::Component, file: &
         ("SOURCEDESCRIPTION", param(c, "Description").unwrap_or_default().into()),
         ("FOOTPRINTDESCRIPTION", c.footprint.description.clone()),
     ];
+    if let Some(Ok(Some((k, n)))) = c.kind().map(crate::part_type::field) {
+        kv.push((k, n.to_string()));
+    }
     PropRecord::from_pairs(&kv)
 }
 

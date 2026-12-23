@@ -64,8 +64,8 @@ pub fn render_new(project: &Project) -> Result<Rendered, Error> {
         if sheet.frame.border_color.is_some() {
             return Err(Error::Read { path: file.clone(), msg: format!("sheet {} has a border colour, which Altium export cannot write yet (clear it with sch.sheet.set border_color \"\" or export to a KiCad project)", sheet.name) });
         }
-        if let Some(c) = sheet.items.iter().find_map(|i| match &i.kind { Kind::Component(c) if c.attrs.locked || c.attrs.kind != Default::default() => Some(c), _ => None }) {
-            return Err(Error::Read { path: file.clone(), msg: format!("part {} has a Type or lock set, which Altium export cannot write yet (set Type back to Standard and unlock it with sch.set_property)", c.designator) });
+        if let Some(c) = sheet.items.iter().find_map(|i| match &i.kind { Kind::Component(c) if c.attrs.locked || crate::part_type::field(c.attrs.kind).is_err() => Some(c), _ => None }) {
+            return Err(Error::Read { path: file.clone(), msg: format!("part {} is locked or has the Type Jumper, which Altium export cannot write yet (unlock it, or set another Type, with sch.set_property)", c.designator) });
         }
         let bytes = sheet_doc(sheet, &project.images, file, &renamed, &mut links, &mut report).map_err(|e| Error::Read { path: file.clone(), msg: e.to_string() })?;
         report.warnings.extend(super::sch::off_sheet_warning(file, sheet));
@@ -102,6 +102,11 @@ pub fn render_new(project: &Project) -> Result<Rendered, Error> {
 
 // ---------------------------------------------------------------------------------------------
 // PcbDoc
+
+/// `c` (0xRRGGBB) as Altium stores it, or its own number `usual` for no choice.
+fn colour(c: Option<u32>, usual: i64) -> i64 {
+    c.map_or(usual, |c| i64::from(crate::sch::rgb(c.into())))
+}
 
 /// The copper layers of `b`'s stack as Altium layers: the first is Top (1), the last signal layer
 /// Bottom (32), signal layers between them Mid-Layer 1, 2, ... and planes Internal Plane 1, 2, ...
@@ -575,7 +580,7 @@ fn quarter(a: f64) -> i64 {
     (norm(a) / 90.0).round() as i64 % 4
 }
 
-fn justification(j: Justify) -> i64 {
+pub(super) fn justification(j: Justify) -> i64 {
     use Justify::*;
     [BottomLeft, BottomCentre, BottomRight, MiddleLeft, MiddleCentre, MiddleRight, TopLeft, TopCentre, TopRight].iter().position(|&x| x == j).unwrap_or(0) as i64
 }
@@ -616,7 +621,7 @@ const SHEET_FRAME: Frame = Frame(Placement { at: Point::ZERO, rotation: 0.0, mir
 struct W {
     recs: Vec<Record>,
     /// Size in points, name, bold, italic.
-    fonts: Vec<(i64, String, bool, bool)>,
+    fonts: Vec<(i64, String, bool, bool, bool)>,
     ids: BTreeSet<String>,
     skipped: BTreeMap<&'static str, usize>,
     /// Designator to unique id of the parts written so far, on any sheet.
@@ -630,18 +635,18 @@ impl W {
     /// Font id (from 1) for text `size` nanometres high in the schematic default (Times New
     /// Roman): Altium sizes are points of 10 mil.
     fn font(&mut self, size: i64) -> i64 {
-        self.font_in(size, &coppercraft_model::pcb::TextFont::Stroke)
+        self.font_in(size, &coppercraft_model::pcb::TextFont::Stroke, false)
     }
     /// `r` with its own FONTID, when `font` is not the usual one for its kind (text `usual` high).
     fn label_font(&mut self, r: R, font: &coppercraft_model::sch::Font, usual: i64) -> R {
-        if *font == coppercraft_model::sch::Font::default() { r } else { r.s("FONTID", self.font_in(font.height(usual), &font.face)) }
+        if *font == coppercraft_model::sch::Font::default() { r } else { r.s("FONTID", self.font_in(font.height(usual), &font.face, false)) }
     }
     /// [`W::font`] in `font`: a bundled family under the name Altium knows it by.
-    fn font_in(&mut self, size: i64, font: &coppercraft_model::pcb::TextFont) -> i64 {
+    fn font_in(&mut self, size: i64, font: &coppercraft_model::pcb::TextFont, underline: bool) -> i64 {
         let pts = ((size as f64 / 254_000.0).round() as i64).max(1);
         let want = match font {
-            coppercraft_model::pcb::TextFont::Stroke | coppercraft_model::pcb::TextFont::StrokeAltium => (pts, "Times New Roman".to_string(), false, false),
-            coppercraft_model::pcb::TextFont::TrueType { family, bold, italic } => (pts, super::sch::altium_family(family).to_string(), *bold, *italic),
+            coppercraft_model::pcb::TextFont::Stroke | coppercraft_model::pcb::TextFont::StrokeAltium => (pts, "Times New Roman".to_string(), false, false, underline),
+            coppercraft_model::pcb::TextFont::TrueType { family, bold, italic } => (pts, super::sch::altium_family(family).to_string(), *bold, *italic, underline),
         };
         let i = self.fonts.iter().position(|f| *f == want).unwrap_or_else(|| {
             self.fonts.push(want);
@@ -710,7 +715,7 @@ impl W {
                 solid(R::new(T::Ellipse).owner(owner).at(f.p(*centre)).c("RADIUS", rad.x).c("SECONDARYRADIUS", rad.y).int("LINEWIDTH", line_width(*width)).s("COLOR", LINE), *filled, false)
             }
             Shape::Text(t) => {
-                let font = self.font_in(t.size, &t.font);
+                let font = self.font_in(t.size, &t.font, false);
                 R::new(T::Label).owner(owner).at(f.p(t.at)).int("ORIENTATION", quarter(f.text_angle(t.angle))).int("JUSTIFICATION", justification(t.justify)).s("FONTID", font).s("COLOR", LINE).text("TEXT", &t.text)
             }
         };
@@ -740,8 +745,12 @@ impl W {
             .at(pl.at)
             .s("COLOR", LINE)
             .s("AREACOLOR", BODY)
-            .text("DESIGNITEMID", c.design_item_id())
-            .s("UNIQUEID", uid);
+            .text("DESIGNITEMID", c.design_item_id());
+        let r = match crate::part_type::field(c.attrs.kind) {
+            Ok(Some((k, n))) => r.s(k, n),
+            _ => r,
+        };
+        let r = r.s("UNIQUEID", uid);
         self.push(r.done());
         self.unit(me, &c.symbol, c.part.max(1), &f);
         // Designator and parameters: exactly the shown ones visible, as the importer reads them;
@@ -816,7 +825,7 @@ fn io_type(io: PortIo) -> i64 {
 }
 
 fn sheet_doc(sheet: &Sheet, images: &BTreeMap<String, Vec<u8>>, file: &str, renamed: &BTreeMap<String, String>, links: &mut BTreeMap<String, String>, report: &mut Report) -> coppercraft_altium::Result<Vec<u8>> {
-    let mut w = W { recs: vec![], fonts: vec![(10, "Times New Roman".into(), false, false)], ids: BTreeSet::new(), skipped: BTreeMap::new(), links: std::mem::take(links), pictures: vec![], named: BTreeMap::new() };
+    let mut w = W { recs: vec![], fonts: vec![(10, "Times New Roman".into(), false, false, false)], ids: BTreeSet::new(), skipped: BTreeMap::new(), links: std::mem::take(links), pictures: vec![], named: BTreeMap::new() };
     // The header record, then the sheet record (object 0), filled in once the fonts are known.
     w.push(R(vec![]).done());
     w.push(R::new(T::Sheet).done());
@@ -837,8 +846,8 @@ fn sheet_doc(sheet: &Sheet, images: &BTreeMap<String, Vec<u8>>, file: &str, rena
                 continue;
             }
             Kind::TextFrame(f) => {
-                let font = w.font_in(f.size, &f.font);
-                let r = R::new(if f.note { T::Note } else { T::TextFrame }).s("OWNERPARTID", -1).at(f.a).corner(f.b).s("FONTID", font).s("COLOR", f.style.border_color.map_or(LINE, |c| i64::from(crate::sch::rgb(c.into())))).s("AREACOLOR", if f.note { 0x00A8_F5FF } else { f.style.fill_color.map_or(BODY, |c| i64::from(crate::sch::rgb(c.into()))) }).flag("SHOWBORDER", f.border).flag("ISSOLID", f.fill).flag("WORDWRAP", !f.style.no_wrap).flag("CLIPTORECT", true).int("ALIGNMENT", crate::sch::align_code(f.style.align)).text("TEXT", &f.text.replace("\r\n", "\n").replace('\n', "~1"));
+                let font = w.font_in(f.size, &f.font, f.style.underline);
+                let r = R::new(if f.note { T::Note } else { T::TextFrame }).s("OWNERPARTID", -1).at(f.a).corner(f.b).s("FONTID", font).s("COLOR", colour(f.style.border_color, LINE)).s("AREACOLOR", colour(f.style.fill_color, if f.note { 0x00A8_F5FF } else { BODY })).flag("COLLAPSED", f.is_collapsed()).flag("SHOWBORDER", f.border).flag("ISSOLID", f.fill).flag("WORDWRAP", !f.style.no_wrap).flag("CLIPTORECT", true).int("ALIGNMENT", crate::sch::align_code(f.style.align)).text("TEXT", &f.text.replace("\r\n", "\n").replace('\n', "~1"));
                 let r = match f.color {
                     Some(c) => r.int("TEXTCOLOR", i64::from(crate::sch::rgb(c.into()))),
                     None => r,
@@ -857,25 +866,27 @@ fn sheet_doc(sheet: &Sheet, images: &BTreeMap<String, Vec<u8>>, file: &str, rena
             Kind::Junction { at } => R::new(T::Junction).s("COLOR", BLUE).at(*at),
             Kind::NoErc { at, violation: None } => R::new(T::NoErc).s("COLOR", LINE).at(*at),
             Kind::NetLabel(l) => {
-                let font = w.font_in(l.height(), &l.font);
-                R::new(T::NetLabel).int("COLOR", ink(it.style.color, LINE)).s("FONTID", font).at(l.at).int("ORIENTATION", quarter(l.angle)).text("TEXT", &l.text)
+                let font = w.font_in(l.height(), &l.font, false);
+                R::new(T::NetLabel).int("COLOR", ink(it.style.color, LINE)).s("FONTID", font).at(l.at).int("ORIENTATION", quarter(l.angle)).int("JUSTIFICATION", justification(l.justify)).text("TEXT", &l.text)
             }
             Kind::PowerPort(p) => {
                 let style = PowerStyle::ALL.iter().position(|&s| s == p.style).unwrap_or(2);
                 let r = w.label_font(R::new(T::PowerPort), &p.font, coppercraft_model::sch_look::POWER_TEXT_H);
                 r.int("COLOR", ink(it.style.color, LINE)).int("STYLE", style as i64).at(p.at).int("ORIENTATION", quarter(p.angle)).s("SHOWNETNAME", if p.show_net { "T" } else { "F" }).text("TEXT", &p.net)
             }
-            Kind::Port(p) => w.label_font(R::new(T::Port), &p.font, coppercraft_model::sch_look::PORT_TEXT_H)
+            Kind::Port(p) => {
+                w.label_font(R::new(T::Port), &p.font, coppercraft_model::sch_look::PORT_TEXT_H)
                 .int("STYLE", p.style_code())
                 .int("IOTYPE", io_type(p.io))
                 .int("ALIGNMENT", p.align.code())
                 .c("WIDTH", p.width)
                 .c("HEIGHT", p.height)
-                .int("AREACOLOR", ink(it.style.fill, BODY))
+                .int("AREACOLOR", ink(it.style.fill, super::PORT_FILL))
                 .int("COLOR", ink(it.style.color, LINE))
                 .int("TEXTCOLOR", ink(p.text_color, LINE))
                 .at(p.at)
-                .text("NAME", &p.name),
+                .text("NAME", &p.name)
+            }
             Kind::SheetSymbol(s) => {
                 let me = w.recs.len() - 1;
                 let unique = w.unique("", &seed);
@@ -939,9 +950,9 @@ fn sheet_doc(sheet: &Sheet, images: &BTreeMap<String, Vec<u8>>, file: &str, rena
     }
     // The sheet record: a custom sheet of the drawing's size and the font table.
     let mut sh = R::new(T::Sheet).s("FONTIDCOUNT", w.fonts.len());
-    for (i, (pts, name, bold, italic)) in w.fonts.iter().enumerate() {
+    for (i, (pts, name, bold, italic, underline)) in w.fonts.iter().enumerate() {
         sh = sh.s(&format!("SIZE{}", i + 1), pts).s(&format!("FONTNAME{}", i + 1), name);
-        for (k, on) in [("BOLD", bold), ("ITALIC", italic)] {
+        for (k, on) in [("BOLD", bold), ("ITALIC", italic), ("UNDERLINE", underline)] {
             if *on {
                 sh = sh.s(&format!("{k}{}", i + 1), "T");
             }
@@ -1158,7 +1169,7 @@ mod tests {
         let items = vec![
             Kind::Component(part()),
             Kind::Wire { points: vec![pt(0, 0), pt(25_400_000, 0), pt(25_400_000, 12_700_000)], style: Default::default() },
-            Kind::NetLabel(Label { at: pt(5_080_000, 0), text: "VIN".into(), angle: 0.0, size: 0, font: Default::default() }),
+            Kind::NetLabel(Label { at: pt(5_080_000, 0), text: "VIN".into(), angle: 0.0, size: 0, justify: Default::default(), font: Default::default() }),
             Kind::PowerPort(PowerPort { at: pt(0, 0), net: "GND".into(), style: PowerStyle::PowerGround, angle: 270.0, show_net: true, label: Point::ZERO, ..Default::default() }),
             Kind::Junction { at: pt(25_400_000, 0) },
         ];
@@ -1227,11 +1238,11 @@ mod tests {
         let mut moved = part();
         moved.placement = Placement { at: moved.placement.at + pt(2_540_000, 0), ..moved.placement };
         super::super::sch::write_item(&mut doc, &kids, at, &was, &Kind::Component(moved)).unwrap();
-        // Type or lock changed by the user: refused, naming what could not be written.
+        // Lock changed by the user: refused, naming what could not be written.
         let mut locked = part();
         locked.attrs.locked = true;
         let e = super::super::sch::write_item(&mut doc, &kids, at, &was, &Kind::Component(locked)).unwrap_err();
-        assert!(e.contains("Type and lock"), "{e}");
+        assert!(e.contains("lock"), "{e}");
     }
 
     #[test]
@@ -1284,9 +1295,9 @@ mod tests {
         let tt = |family: &str, bold, italic| TextFont::TrueType { family: family.into(), bold, italic };
         let mut p = Project::new("scratch");
         let items = vec![
-            Kind::NetLabel(Label { at: pt(5_080_000, 0), text: "VIN".into(), angle: 0.0, size: 0, font: tt("Inter", true, false) }),
+            Kind::NetLabel(Label { at: pt(5_080_000, 0), text: "VIN".into(), angle: 0.0, size: 0, justify: Default::default(), font: tt("Inter", true, false) }),
             Kind::Text(coppercraft_model::sch::Text { at: pt(0, 5_080_000), text: "Note".into(), size: 2_540_000, angle: 0.0, justify: Justify::BottomLeft, font: tt("Liberation Sans", false, true) }),
-            Kind::NetLabel(Label { at: pt(0, 0), text: "GND".into(), angle: 0.0, size: 0, font: tt("JetBrains Mono", false, false) }),
+            Kind::NetLabel(Label { at: pt(0, 0), text: "GND".into(), angle: 0.0, size: 0, justify: Default::default(), font: tt("JetBrains Mono", false, false) }),
         ];
         let sheet = Sheet { name: "Main".into(), file: "Main.SchDoc".into(), size: pt(279_400_000, 215_900_000), items: items.into_iter().map(|kind| Item { id: Default::default(), origin: None, style: Default::default(), kind }.into()).collect(), ..Default::default() };
         let mut report = Report::default();
@@ -1371,6 +1382,55 @@ mod tests {
         let pins = back.items.iter().find_map(|i| if let Kind::Component(c) = &i.kind { Some(&c.symbol.pins) } else { None }).unwrap();
         assert_eq!((pins[0].hidden_net.as_deref(), pins[1].hidden_net.as_deref()), (Some("+3V3"), None));
         assert!(back.items.iter().any(|i| i.kind == mask));
+    }
+
+    #[test]
+    fn a_new_ports_colours_are_written() {
+        let port = Port { at: pt(0, 0), name: "SIG".into(), io: PortIo::Input, width: 15_240_000, height: 2_540_000, vertical: false, text_color: Some(0x11_2233), ..Default::default() };
+        let mut sheet = one_sheet(vec![Kind::Port(port)]);
+        (sheet.items[0].style.color, sheet.items[0].style.fill) = (Some(0xFF_0000), Some(0x00_FF00));
+        let bytes = sheet_doc(&sheet, &BTreeMap::new(), "Main.SchDoc", &BTreeMap::new(), &mut BTreeMap::new(), &mut Report::default()).unwrap();
+        let doc = coppercraft_altium::sch::SchDoc::from_compound(coppercraft_altium::ole::Compound::from_bytes(&bytes).unwrap()).unwrap();
+        let mut p = Project::new("scratch");
+        let back = crate::sch::sheet(&mut p, &doc, "Main.SchDoc", &mut vec![]);
+        assert_eq!((back.items[0].style.color, back.items[0].style.fill), (Some(0xFF_0000), Some(0x00_FF00)));
+        assert!(matches!(&back.items[0].kind, Kind::Port(p) if p.text_color == Some(0x11_2233)));
+        // The same colours changed on the imported port go back to its record.
+        let (mut doc, mut edited) = (doc, back);
+        (edited.items[0].style.color, edited.items[0].style.fill) = (Some(0x00_00FF), None);
+        let Kind::Port(q) = &mut edited.items[0].kind else { panic!("a port") };
+        q.text_color = Some(0x33_2211);
+        let mut report = Report::default();
+        crate::writeback::sch::write_sheet(&p, &p, &edited, &mut doc, &mut report);
+        assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+        let again = crate::sch::sheet(&mut p, &doc, "Main.SchDoc", &mut vec![]);
+        assert_eq!((&again.items[0].kind, again.items[0].style.color, again.items[0].style.fill), (&edited.items[0].kind, Some(0x00_00FF), None));
+    }
+
+    #[test]
+    fn gost_power_ports_and_label_and_note_options_survive_a_round_trip() {
+        use coppercraft_model::sch::{FrameStyle, TextFrame};
+        // A power port's text is written in the sheet's own font.
+        let sheet_font = coppercraft_model::sch::Font { size: 2_540_000, face: coppercraft_model::pcb::TextFont::TrueType { family: "Times New Roman".into(), bold: false, italic: false } };
+        let mut kinds: Vec<Kind> = [PowerStyle::GostArrow, PowerStyle::GostPowerGround, PowerStyle::GostEarth, PowerStyle::GostBar]
+            .iter()
+            .enumerate()
+            .map(|(i, &style)| Kind::PowerPort(PowerPort { at: pt(i as i64 * 5_080_000, 0), net: format!("G{i}"), style, angle: 90.0, show_net: true, label: Default::default(), font: sheet_font.clone() }))
+            .collect();
+        let font = coppercraft_model::pcb::TextFont::TrueType { family: "Arial".into(), bold: true, italic: false };
+        kinds.push(Kind::NetLabel(Label { at: pt(0, 25_400_000), text: "SDA".into(), angle: 0.0, size: 2_540_000, justify: Justify::TopRight, font: font.clone() }));
+        kinds.push(Kind::TextFrame(TextFrame {
+            a: pt(0, 60_960_000), b: pt(30_480_000, 40_640_000), text: "Check".into(), size: 2_540_000, border: true, fill: true, note: true, author: "TH".into(), font, color: Some(0x11_2233),
+            style: FrameStyle { underline: true, collapsed: true, border_color: Some(0x44_5566), fill_color: Some(0x77_8899), ..Default::default() },
+        }));
+        let mut report = Report::default();
+        let bytes = sheet_doc(&one_sheet(kinds.clone()), &BTreeMap::new(), "Main.SchDoc", &BTreeMap::new(), &mut BTreeMap::new(), &mut report).unwrap();
+        assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+        let doc = coppercraft_altium::sch::SchDoc::from_compound(coppercraft_altium::ole::Compound::from_bytes(&bytes).unwrap()).unwrap();
+        let codes: Vec<_> = doc.objects().iter().filter(|r| r.kind() == Some(T::PowerPort)).map(|r| r.get_i64("STYLE")).collect();
+        assert_eq!(codes, [Some(7), Some(8), Some(9), Some(10)]);
+        let back = crate::sch::sheet(&mut Project::new("back"), &doc, "Main.SchDoc", &mut vec![]);
+        assert_eq!(back.items.iter().map(|i| i.kind.clone()).collect::<Vec<_>>(), kinds);
     }
 
     #[test]

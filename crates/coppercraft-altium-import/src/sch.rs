@@ -94,6 +94,8 @@ impl Frame {
 
 pub(crate) struct Fonts {
     table: Vec<(i64, TextFont)>,
+    /// Which entries are underlined.
+    underlined: Vec<bool>,
     system: i64,
 }
 
@@ -102,6 +104,7 @@ pub(crate) struct Fonts {
 pub(crate) fn fonts(head: Option<&Record>) -> Fonts {
     Fonts {
         system: head.map_or(1, |h| int(h, "SYSTEMFONT").max(1)),
+        underlined: head.map(|h| (1..=int(h, "FONTIDCOUNT")).map(|i| h.get_bool(&format!("UNDERLINE{i}")).unwrap_or(false)).collect()).unwrap_or_default(),
         table: head.map(|h| {
             (1..=int(h, "FONTIDCOUNT"))
                 .map(|i| {
@@ -118,6 +121,10 @@ pub(crate) fn fonts(head: Option<&Record>) -> Fonts {
 impl Fonts {
     fn entry(&self, r: &Record) -> Option<&(i64, TextFont)> {
         self.table.get(int(r, "FONTID").max(1) as usize - 1)
+    }
+
+    fn underlined(&self, r: &Record) -> bool {
+        self.underlined.get(int(r, "FONTID").max(1) as usize - 1).copied().unwrap_or(false)
     }
 
     /// Text height for font `FONTID`: Altium sizes are points at 10 mil a unit, about 10 mil a point.
@@ -293,6 +300,16 @@ fn text_frame(r: &Record, fonts: &Fonts) -> Text {
     Text { at: pt(a.x.min(b.x), a.y.max(b.y)), text: text(r, "TEXT").replace("~1", "\n"), size: fonts.size(r), angle: 0.0, justify: Justify::TopLeft, font: fonts.font(r) }
 }
 
+/// The colour a record names under `key`, unless it is the `usual` one.
+fn own_colour(r: &Record, key: &str, usual: i64) -> Option<u32> {
+    r.get_i64(key).filter(|&n| n != usual).map(rgb)
+}
+
+/// A port's border and fill. Altium fills every port, and writes no ISSOLID on one.
+pub(crate) fn port_style(r: &Record) -> Style {
+    Style { fill: own_colour(r, "AREACOLOR", crate::writeback::PORT_FILL), ..style_of(r, false) }
+}
+
 fn regular_port(r: &Record, fonts: &Fonts) -> Port {
     Port {
         at: at(r),
@@ -304,7 +321,7 @@ fn regular_port(r: &Record, fonts: &Fonts) -> Port {
         font: fonts.nth(r.get_i64("TEXTFONTID").or_else(|| r.get_i64("FONTID")).unwrap_or(0)),
         style: [PortStyle::None, PortStyle::Left, PortStyle::Right, PortStyle::LeftRight][(int(r, "STYLE").rem_euclid(4)) as usize],
         align: PortAlign::from_code(int(r, "ALIGNMENT")),
-        text_color: None,
+        text_color: own_colour(r, "TEXTCOLOR", crate::writeback::PORT_LINE),
     }
 }
 
@@ -344,7 +361,7 @@ pub fn sheet(project: &mut Project, d: &SchDoc, file: &str, warnings: &mut Vec<S
             Some(T::BusEntry) => Kind::BusEntry { a: at(r), b: corner(r) },
             Some(T::Junction) => Kind::Junction { at: at(r) },
             Some(T::NoErc) => Kind::NoErc { at: at(r), violation: None },
-            Some(T::NetLabel) => Kind::NetLabel(Label { at: at(r), text: text(r, "TEXT"), angle: int(r, "ORIENTATION") as f64 * 90.0, size: fonts.size(r), font: fonts.font(r) }),
+            Some(T::NetLabel) => Kind::NetLabel(Label { at: at(r), text: text(r, "TEXT"), angle: int(r, "ORIENTATION") as f64 * 90.0, size: fonts.size(r), justify: justify(int(r, "JUSTIFICATION")), font: fonts.font(r) }),
             Some(T::PowerPort) => Kind::PowerPort(PowerPort {
                 at: at(r),
                 net: text(r, "TEXT"),
@@ -391,7 +408,7 @@ pub fn sheet(project: &mut Project, d: &SchDoc, file: &str, warnings: &mut Vec<S
                     author: if note { text(r, "AUTHOR") } else { String::new() },
                     font: fonts.font(r),
                     color: Some(rgb(int(r, "TEXTCOLOR"))),
-                    style: coppercraft_model::sch::FrameStyle { align: frame_align(int(r, "ALIGNMENT")), ..Default::default() },
+                    style: coppercraft_model::sch::FrameStyle { align: frame_align(int(r, "ALIGNMENT")), underline: fonts.underlined(r), collapsed: note && flag(r, "COLLAPSED"), ..Default::default() },
                 })
             }
             Some(T::Parameter) => {
@@ -441,10 +458,11 @@ pub fn sheet(project: &mut Project, d: &SchDoc, file: &str, warnings: &mut Vec<S
         }
         let mut kind = kind;
         match &mut kind {
+            Kind::Port(_) => style = port_style(r),
             // A wire's colour is part of its own line style, so that editing it shows.
             Kind::Wire { .. } | Kind::Bus { .. } => style.color = None,
-            // So are a text frame's box colours; a note keeps its item colours.
-            Kind::TextFrame(f) if !f.note => {
+            // So are a text frame's and a note's box colours.
+            Kind::TextFrame(f) => {
                 (f.style.border_color, f.style.fill_color) = (style.color.take(), style.fill.take());
             }
             _ => {}
@@ -548,14 +566,13 @@ fn mask_warnings(file: &str, sh: &Sheet, off: usize) -> Vec<String> {
     out
 }
 
-/// The parts whose record gives them another type than Standard. Which number is which type is not
-/// documented, so it is not read; ordinary parts have no such field, or 0.
+/// The parts whose record gives a type number that is not a known one: they are read as Standard.
 pub(crate) fn special_types(d: &SchDoc, sh: &Sheet) -> Vec<String> {
     let objs = d.objects();
     sh.items.iter().filter_map(|it| {
         let Kind::Component(c) = &it.kind else { return None };
         let r = objs.get(it.origin.as_ref()?.index as usize)?;
-        ["COMPONENTKIND", "COMPONENTKINDVERSION2", "COMPONENTKINDVERSION3"].iter().any(|k| r.get_i64(k).is_some_and(|v| v != 0)).then(|| c.designator.clone())
+        crate::part_type::read(|k| r.get_i64(k)).is_err().then(|| c.designator.clone())
     }).collect()
 }
 
@@ -1017,6 +1034,6 @@ pub(crate) fn component(objs: &[Record], children: &[Vec<usize>], i: usize, font
         // Exactly the texts Altium shows, each where and as Altium draws it.
         shown: Some(shown),
         // The Design Item ID is kept only where it is not the library reference.
-        attrs: coppercraft_model::sch::PartAttrs { design_item_id: Some(text(r, "DESIGNITEMID")).filter(|id| *id != text(r, "LIBREFERENCE")).unwrap_or_default(), ..Default::default() },
+        attrs: coppercraft_model::sch::PartAttrs { kind: crate::part_type::read(|k| r.get_i64(k)).unwrap_or_default(), design_item_id: Some(text(r, "DESIGNITEMID")).filter(|id| *id != text(r, "LIBREFERENCE")).unwrap_or_default(), ..Default::default() },
     }
 }

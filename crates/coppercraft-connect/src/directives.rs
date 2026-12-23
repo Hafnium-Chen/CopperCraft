@@ -99,7 +99,7 @@ mod tests {
     fn a_directive_a_rounding_error_off_a_wire_is_on_its_net() {
         let on = |dy: i64| {
             let mut s = sheet(vec![wire(0)]);
-            let label = coppercraft_model::sch::Label { at: pt(-300 * MIL, 0), text: "RF".into(), angle: 0.0, size: 0, font: Default::default() };
+            let label = coppercraft_model::sch::Label { at: pt(-300 * MIL, 0), text: "RF".into(), angle: 0.0, size: 0, justify: Default::default(), font: Default::default() };
             let set = ParameterSet { at: pt(-200 * MIL, dy), angle: 0.0, name: String::new(), params: vec![Param { name: "ClassName".into(), value: "RF".into() }], hidden: vec![] };
             // A resistor pin at the wire's end, so the net has a pin.
             let part = coppercraft_parts::Library::default().get("RES-0603").unwrap().clone();

@@ -437,6 +437,9 @@ pub fn advance_styled(text: &str, family: &str, bold: bool, italic: bool, height
 /// The lines schematic text frame `f` shows in `width`: wrapped by the widths of its TrueType
 /// font, or by an average letter for the schematic default.
 pub fn frame_lines(f: &coppercraft_model::sch::TextFrame, width: Coord) -> Vec<String> {
+    if f.is_collapsed() {
+        return vec![];
+    }
     if f.style.no_wrap {
         let lines = f.text.lines().map(str::to_string);
         if !f.style.clip {
@@ -484,6 +487,21 @@ fn setting<'a>(text: &'a str, family: &str, bold: bool, italic: bool, height: Co
         (line, -anchor.0 * w, -(base + anchor.1 * cap) - k as f64 * height as f64)
     };
     Setting { sin, cos, lines: text.lines().enumerate().map(line).collect() }
+}
+
+/// The underline of text frame line `line` drawn at `at`, with `ax` of its width left of it.
+pub fn underline(f: &coppercraft_model::sch::TextFrame, line: &str, at: Point, ax: f64) -> [Point; 2] {
+    let place = coppercraft_model::sch::LabelPlace { text: line.into(), at, anchor: (ax, 1.0), size: f.size, angle: 0.0, flipped: false };
+    let r = coppercraft_model::sch::label_rect(&place);
+    let (x, width) = match &f.font {
+        coppercraft_model::pcb::TextFont::TrueType { family, bold, italic } => {
+            let width = advance_styled(line, family, *bold, *italic, f.size);
+            (at.x - (ax * width as f64) as Coord, width)
+        }
+        coppercraft_model::pcb::TextFont::Stroke | coppercraft_model::pcb::TextFont::StrokeAltium => (r.min.x, r.width()),
+    };
+    let y = r.min.y - f.size / 10;
+    [pt(x, y), pt(x + width, y)]
 }
 
 /// Outlines of `text` set as schematic text is: `height` the cell, `anchor` the fraction of the

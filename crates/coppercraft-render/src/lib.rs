@@ -772,8 +772,6 @@ pub mod sch_palette {
 }
 use sch_palette::*;
 use coppercraft_model::sch_look as look;
-const NOTE_FILL: u32 = 0xFFF5A8;
-const NOTE_LINE: u32 = 0x8A7A00;
 const BLANKET_LINE: u32 = 0x1F5FA8;
 const MASK: u32 = 0xB0B0B0;
 const MASK_LINE: u32 = 0x808080;
@@ -831,7 +829,10 @@ pub fn sheet_extent(sheet: &sch::Sheet) -> Rect {
                 r.add(*b);
             }
             sch::Kind::Shape(s) => r = r.union(s.bbox()),
-            sch::Kind::TextFrame(f) => r = r.union(Rect::new(f.a, f.b)),
+            sch::Kind::TextFrame(f) => {
+                let (lo, hi) = f.shown_box();
+                r = r.union(Rect::new(lo, hi));
+            }
             sch::Kind::Image(m) => r = r.union(Rect::new(m.a, m.b)),
             sch::Kind::ParameterSet(p) => r.add(p.at),
             sch::Kind::CompileMask { a, b } => r = r.union(Rect::new(*a, *b)),
@@ -1233,24 +1234,27 @@ fn image(v: &mut View, m: &sch::Image, thin: f32) {
 
 fn text_frame(v: &mut View, f: &sch::TextFrame) {
     let thin = v.len(THIN).max(v.px(1.0));
-    let (lo, hi) = (pt(f.a.x.min(f.b.x), f.a.y.min(f.b.y)), pt(f.a.x.max(f.b.x), f.a.y.max(f.b.y)));
-    let fold = (hi.x - lo.x).min(hi.y - lo.y).min(2_540_000) / 2;
-    let ring: Vec<Point> = if f.note { vec![lo, pt(hi.x - fold, lo.y), pt(hi.x, lo.y + fold), hi, pt(lo.x, hi.y)] } else { vec![lo, pt(hi.x, lo.y), hi, pt(lo.x, hi.y)] };
+    let (lo, hi) = f.corners();
+    let (ring, fold) = f.outline();
+    let (paper, ink) = f.box_colours((DRAWING_FILL, DRAWING));
     if f.note || f.fill {
-        v.fill(&[&ring], if f.note { NOTE_FILL } else { f.style.fill_color.unwrap_or(DRAWING_FILL) }, 255);
+        v.fill(&[&ring], paper, 255);
     }
     if f.note || f.border {
         let border = f.style.border_width.map_or(thin, |w| v.len(w.nm()).max(v.px(1.0)));
-        v.polyline(&ring, border, if f.note { NOTE_LINE } else { f.style.border_color.unwrap_or(DRAWING) }, 255, true);
+        v.polyline(&ring, border, ink, 255, true);
     }
-    if f.note {
-        v.polyline(&[pt(hi.x - fold, lo.y), pt(hi.x - fold, lo.y + fold), pt(hi.x, lo.y + fold)], thin, NOTE_LINE, 255, false);
+    if let Some(fold) = fold {
+        v.polyline(&fold, thin, ink, 255, false);
     }
     // The item's colour is the box's; the text has its own.
     v.tint.color = None;
     let lines = coppercraft_shapes::ttf::frame_lines(f, hi.x - lo.x - 2 * f.margin().0);
     for (line, (at, ax)) in lines.iter().zip(f.line_places(lines.len())) {
         v.text_in(&f.font, line, at, f.size, 0.0, (ax, 1.0), thin, f.color.unwrap_or(DESIGNATOR));
+        if f.style.underline {
+            v.polyline(&coppercraft_shapes::ttf::underline(f, line, at, ax), thin, f.color.unwrap_or(DESIGNATOR), 255, false);
+        }
     }
     // Altium keeps the author of a note off the printed page, so only the note text is drawn.
 }
@@ -1339,7 +1343,7 @@ mod text_gap_tests {
     #[test]
     fn net_label_text_clears_its_wire_in_every_rotation() {
         for angle in [0.0, 90.0, 180.0, 270.0] {
-            let mut l = sch::Label { at: pt(100 * MIL, 100 * MIL), text: "USB_D-".into(), angle, size: 0, font: TextFont::Stroke };
+            let mut l = sch::Label { at: pt(100 * MIL, 100 * MIL), text: "USB_D-".into(), angle, size: 0, justify: Default::default(), font: TextFont::Stroke };
             let (drawn, anchor) = l.readable();
             // How far `p` is off the wire, on the side the text is read from above.
             let above = |l: &sch::Label, p: Point| if drawn == 0.0 { p.y - l.at.y } else { l.at.x - p.x };

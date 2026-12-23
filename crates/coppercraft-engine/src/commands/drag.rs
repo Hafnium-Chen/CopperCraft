@@ -112,16 +112,23 @@ struct SchDragArgs {
 
 /// A component whose Properties Locked box is ticked stays where it is until it is unticked.
 pub(super) fn refuse_locked(s: &Session, items: &[Sel]) -> Result<()> {
-    for sel in items {
-        let Sel::Sheet { sheet, id } = *sel else { continue };
-        let Some(item) = s.project.sheets.get(sheet).and_then(|sh| sh.items.iter().find(|i| i.id == Id(id))) else { continue };
-        if let sch::Kind::Component(c) = &item.kind
-            && c.attrs.locked
-        {
-            return Err(Error::Refused(format!("{} is locked (untick Locked in its Properties to move it)", c.designator)));
-        }
+    match items.iter().find_map(|sel| locked_part(s, *sel)) {
+        Some(name) => Err(locked_error(&name)),
+        None => Ok(()),
     }
-    Ok(())
+}
+
+pub(super) fn locked_error(designator: &str) -> Error {
+    Error::Refused(format!("{designator} is locked (untick Locked in its Properties, or sch.set_property locked false, to move, rotate or mirror it)"))
+}
+
+/// The designator of the schematic part `sel` when its Locked box is ticked.
+pub(super) fn locked_part(s: &Session, sel: Sel) -> Option<String> {
+    let Sel::Sheet { sheet, id } = sel else { return None };
+    match &s.project.sheets.get(sheet)?.items.iter().find(|i| i.id == Id(id))?.kind {
+        sch::Kind::Component(c) if c.attrs.locked => Some(c.designator.clone()),
+        _ => None,
+    }
 }
 
 cmd!(SCH_DRAG, "sch.drag", "Drag", "Move `items` (or the selection) by dx, dy, dragging the ends of wires attached to moved pins and ports, and of wires teed onto a moved wire, so the wires stay square. Where a part, wire, net label, power port, port, No ERC or directive sat straight on a pin, power port or port with no wire to stretch, a new wire is added so it stays connected. Net labels, No ERC markers, parameter set directives and junctions on a moved pin, or on a wire that moves or stretches, stay on it, except that a net label or junction also on a wire that stays is left there. With `angle` (degrees counter-clockwise) or `mirror` (\"x\" swaps left and right, \"y\" top and bottom) about `about` it turns or flips them instead, the wires still following, as Space, X and Y do in the middle of a drag.", edits: true,
@@ -841,7 +848,30 @@ mod tests {
         assert!(moved.unwrap_err().to_string().contains("locked"));
         let moved = s.run("edit.move", json!({"items": [{"in": "sheet", "sheet": 0, "id": id}], "dx": "100mil", "dy": 0}));
         assert!(moved.unwrap_err().to_string().contains("locked"), "edit.move refuses a locked part too");
+        let sel = json!([{"in": "sheet", "sheet": 0, "id": id}]);
+        let placed = |s: &Session| match &s.project.sheets[0].items[0].kind {
+            sch::Kind::Component(c) => c.placement,
+            _ => unreachable!(),
+        };
+        let before = placed(&s);
+        for (cmd, p) in [
+            ("edit.rotate", json!({"items": sel, "angle": 90})),
+            ("edit.mirror", json!({"items": sel, "axis": "x"})),
+            ("sch.drag", json!({"items": sel, "angle": 90, "about": ["1000mil", "1000mil"]})),
+            ("sch.drag", json!({"items": sel, "mirror": "x", "about": ["1000mil", "1000mil"]})),
+            ("sch.set_property", json!({"sheet": 0, "id": id, "name": "rotation", "value": 90})),
+            ("sch.set_property", json!({"sheet": 0, "id": id, "name": "mirror", "value": true})),
+            ("sch.set_property", json!({"sheet": 0, "id": id, "name": "x", "value": "500mil"})),
+        ] {
+            let e = s.run(cmd, p).unwrap_err().to_string();
+            assert!(e.contains("is locked") && e.contains("untick Locked"), "{cmd}: {e}");
+            assert_eq!(placed(&s), before, "{cmd} left the part alone");
+        }
+        let r = s.run("edit.align.align_to_grid", json!({"items": sel, "grid": "70mil"})).unwrap();
+        assert_eq!((r["moved"].as_u64(), r["locked"].as_array().map(Vec::len)), (Some(0), Some(1)), "{r}");
         s.run("sch.set_property", json!({"sheet": 0, "id": id, "name": "locked", "value": false})).unwrap();
+        s.run("edit.rotate", json!({"items": sel, "angle": 90})).unwrap();
+        s.run("edit.mirror", json!({"items": sel, "axis": "x"})).unwrap();
         s.run("sch.drag", json!({"items": [{"in": "sheet", "sheet": 0, "id": id}], "dx": "100mil", "dy": 0})).unwrap();
     }
 
