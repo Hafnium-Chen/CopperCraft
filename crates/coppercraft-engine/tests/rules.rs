@@ -193,3 +193,43 @@ fn rules_save_with_the_board() {
     let _: Value = t.run("rules.list", json!({})).unwrap();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A room holds the parts its scope names: pcb.drc reports the one outside with where it is, a
+/// room scoped to a component class (no `parts`) is a warning that it checks nothing, and a part
+/// in no room is never reported.
+#[test]
+fn a_room_checks_the_parts_it_names() {
+    let script: Value = serde_json::from_str(include_str!("../../../examples/led-board/design.json")).unwrap();
+    let mut s = coppercraft_engine::session();
+    s.run_script(&script).unwrap();
+    let of = |s: &mut Session, kind: &str| -> Vec<Value> {
+        let v = s.run("pcb.drc", json!({"board": 0, "limit": 0})).unwrap();
+        v["violations"].as_array().unwrap().iter().filter(|v| v["kind"] == kind).cloned().collect()
+    };
+    let before = s.run("pcb.drc", json!({"limit": 0})).unwrap();
+    let (name, at) = { let c = &s.project.boards[0].components[0]; (c.designator.clone(), c.placement.at) };
+    let far = mm(500.0);
+    // A room well around the part: nothing to report.
+    let r = s.run("pcb.place.room", json!({"name": "Home", "a": [at.x - mm(20.0), at.y - mm(20.0)], "b": [at.x + mm(20.0), at.y + mm(20.0)], "parts": [name.to_lowercase()]})).unwrap();
+    assert_eq!(r["scope"], format!("InComponent('{name}')"));
+    assert!(of(&mut s, "room").is_empty() && of(&mut s, "unchecked_scope").is_empty());
+    // The same part cannot also be in a room far away.
+    s.run("pcb.place.room", json!({"name": "Away", "a": [far, far], "b": [far + mm(5.0), far + mm(5.0)], "parts": [name]})).unwrap();
+    let v = of(&mut s, "room");
+    assert_eq!(v.len(), 1, "{v:?}");
+    assert!(v[0]["message"].as_str().unwrap().starts_with(&format!("RoomDefinition (Away): {name} is not inside room Away; move it in (pcb.component.place)")), "{}", v[0]);
+    assert_eq!((v[0]["severity"].as_str(), v[0]["at"]["x"].as_i64(), v[0]["at"]["y"].as_i64()), (Some("error"), Some(at.x), Some(at.y)), "{}", v[0]);
+    assert!(v[0]["objects"][0].as_str().is_some_and(|o| o.contains(&name)), "{}", v[0]);
+    // Keeping it out of that far room instead is satisfied.
+    s.run("rules.set", json!({"name": "Away", "values": {"CONFINEMENTSTYLE": "ConfineOut"}})).unwrap();
+    assert!(of(&mut s, "room").is_empty());
+    // No parts: Altium's component class scope, which nothing can be checked against yet.
+    s.run("pcb.place.room", json!({"name": "Empty", "a": [far, far], "b": [far + mm(5.0), far + mm(5.0)]})).unwrap();
+    let w = of(&mut s, "unchecked_scope");
+    assert_eq!(w.len(), 1, "{w:?}");
+    assert!(w[0]["message"].as_str().unwrap().contains("RoomDefinition (Empty): the scope names component class Empty") && w[0]["severity"] == "warning", "{}", w[0]);
+    let after = s.run("pcb.drc", json!({"limit": 0})).unwrap();
+    assert_eq!(after["errors"], before["errors"], "rooms that hold their parts add no errors");
+    let e = s.run("pcb.place.room", json!({"name": "X", "a": [0, 0], "b": ["5mm", "5mm"], "parts": ["ZZ9"]})).unwrap_err().to_string();
+    assert!(e.contains("no component ZZ9 on the board for room X"), "{e}");
+}

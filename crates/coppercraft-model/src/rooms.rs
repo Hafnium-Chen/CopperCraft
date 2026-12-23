@@ -26,6 +26,11 @@ pub fn rooms(b: &Board) -> Vec<(String, Vec<Point>)> {
     b.rules.iter().filter(|r| r.kind() == RuleKind::RoomDefinition).map(|r| (r.name().to_string(), ring(r))).collect()
 }
 
+/// The scope that matches exactly these parts, by designator: `InComponent('U1') or InComponent('C1')`.
+pub fn scope_of(parts: &[String]) -> String {
+    parts.iter().map(|d| format!("InComponent('{}')", d.replace('\'', "''"))).collect::<Vec<_>>().join(" or ")
+}
+
 /// A rule stores lengths in steps of 0.0001 mil (2.54 nm). Round a corner coordinate away from the
 /// room's centre (down on the low side, up on the high side) so the stored room contains the area
 /// it was made from, and parts inside that area stay inside.
@@ -36,8 +41,8 @@ fn outward(nm: i64, low_side: bool) -> i64 {
 }
 
 /// Add a room as a RoomDefinition rule that keeps its parts inside. Its scope is the component
-/// class named after it, so it holds no parts until that class has some. The error says what to
-/// change.
+/// class named after it, as Altium's is. A board keeps no component classes, so until the scope
+/// names parts ([`scope_of`]) the room holds none and DRC says so. The error says what to change.
 pub fn add(b: &mut Board, name: &str, bottom: bool, corners: &[Point]) -> Result<(), String> {
     // Rule names are unique on a board, whatever the kind.
     match b.rules.iter().find(|r| r.name() == name).map(Rule::kind) {
@@ -81,6 +86,7 @@ mod tests {
         assert!(add(&mut b, "Bob's", false, &got).unwrap_err().contains("already a room called Bob's"));
         add(&mut b, "Other", false, &got).unwrap();
         assert_eq!(b.rules[1].priority(), 2);
+        assert_eq!(scope_of(&["U1".into(), "C'1".into()]), "InComponent('U1') or InComponent('C''1')");
         b.rules.push(Rule::new(RuleKind::Clearance, "Gap", 1));
         assert!(add(&mut b, "Gap", false, &got).unwrap_err().contains("already a Clearance rule called Gap"));
     }

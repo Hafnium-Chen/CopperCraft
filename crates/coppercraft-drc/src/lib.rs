@@ -325,12 +325,14 @@ pub enum Kind {
     /// A component's courtyard outside or overhanging the board outline. A warning: Altium has
     /// no such rule, and edge connectors often overhang on purpose.
     ComponentOffBoard,
+    /// A rule whose scope names a component class: boards keep none, so it checks no part. A warning.
+    UncheckedScope,
 }
 
 impl Kind {
     /// "error", or "warning" for findings that do not stop a board being made.
     pub fn severity(self) -> &'static str {
-        if matches!(self, Kind::ComponentOffBoard | Kind::AcuteAngle) { "warning" } else { "error" }
+        if matches!(self, Kind::ComponentOffBoard | Kind::AcuteAngle | Kind::UncheckedScope) { "warning" } else { "error" }
     }
 }
 
