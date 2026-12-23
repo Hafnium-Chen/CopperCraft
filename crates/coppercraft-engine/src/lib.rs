@@ -13,6 +13,7 @@ mod messages;
 pub mod autosave;
 pub mod commands;
 pub mod sch_snap;
+mod turn;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -64,8 +65,9 @@ pub struct Session {
     project_replacement: u64,
     pub path: Option<std::path::PathBuf>,
     pub selection: Vec<Sel>,
-    undo: VecDeque<(String, Project, Vec<coppercraft_parts::Part>)>,
-    redo: Vec<(String, Project, Vec<coppercraft_parts::Part>)>,
+    undo: VecDeque<turn::Step>,
+    redo: Vec<turn::Step>,
+    turn: turn::Turn,
     /// Changes since the last save.
     pub dirty: bool,
     /// Counts every change to the project (commands, undo, redo), for autosave.
@@ -123,7 +125,7 @@ impl Default for Session {
 
 impl Session {
     pub fn new(project: Project) -> Session {
-        let mut s = Session { project, document_baseline: None, project_generation: 0, project_replacement: 0, path: None, selection: vec![], undo: VecDeque::new(), redo: vec![], dirty: false, edits: 0, registry: commands::all(), library: coppercraft_parts::Library::default(), project_parts: vec![], seen_parts: Default::default(), editing: vec![], part_files: Default::default(), copied_from: Default::default(), pinned: Default::default(), cache: library_cache(), supplier_cache: library_cache().with_file_name("supplier-search"), supplier_fixture: None, altium_source: None, follow_pours: false, device_sheet_folders: vec![] };
+        let mut s = Session { project, document_baseline: None, project_generation: 0, project_replacement: 0, path: None, selection: vec![], undo: VecDeque::new(), redo: vec![], turn: Default::default(), dirty: false, edits: 0, registry: commands::all(), library: coppercraft_parts::Library::default(), project_parts: vec![], seen_parts: Default::default(), editing: vec![], part_files: Default::default(), copied_from: Default::default(), pinned: Default::default(), cache: library_cache(), supplier_cache: library_cache().with_file_name("supplier-search"), supplier_fixture: None, altium_source: None, follow_pours: false, device_sheet_folders: vec![] };
         s.refresh_stamp();
         s
     }
@@ -381,10 +383,7 @@ impl Session {
         match ran {
             Ok(v) => {
                 if self.project != before || self.editing != parts {
-                    if self.undo.len() == UNDO_LIMIT {
-                        self.undo.pop_front();
-                    }
-                    self.undo.push_back((cmd.title.to_string(), before, parts));
+                    self.push_undo((cmd.title.to_string(), before, parts, self.turn.running));
                     self.redo.clear();
                     self.dirty = true;
                     self.edits += 1;
@@ -432,28 +431,28 @@ impl Session {
     }
 
     pub fn undo(&mut self) -> Option<String> {
-        let (title, mut before, parts) = self.undo.pop_back()?;
+        let (title, mut before, parts, own) = self.undo.pop_back()?;
         (before.stamp, before.templates) = (self.project.stamp.clone(), self.project.templates.clone());
         let now = (std::mem::replace(&mut self.project, before), std::mem::replace(&mut self.editing, parts));
         self.project_generation = self.project_generation.wrapping_add(1);
         if self.project.libraries != now.0.libraries {
             self.load_project_parts();
         }
-        self.redo.push((title.clone(), now.0, now.1));
+        self.redo.push((title.clone(), now.0, now.1, own));
         self.dirty = true;
         self.edits += 1;
         Some(title)
     }
 
     pub fn redo(&mut self) -> Option<String> {
-        let (title, mut after, parts) = self.redo.pop()?;
+        let (title, mut after, parts, own) = self.redo.pop()?;
         (after.stamp, after.templates) = (self.project.stamp.clone(), self.project.templates.clone());
         let now = (std::mem::replace(&mut self.project, after), std::mem::replace(&mut self.editing, parts));
         self.project_generation = self.project_generation.wrapping_add(1);
         if self.project.libraries != now.0.libraries {
             self.load_project_parts();
         }
-        self.undo.push_back((title.clone(), now.0, now.1));
+        self.undo.push_back((title.clone(), now.0, now.1, own));
         self.dirty = true;
         self.edits += 1;
         Some(title)
