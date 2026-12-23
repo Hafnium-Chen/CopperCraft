@@ -34,6 +34,17 @@ pub struct Sheet {
     /// writes.
     #[serde(default, skip_serializing_if = "is_zero_u32")]
     pub imported: u32,
+    /// Guide lines the cursor can snap to (Altium's Snap Guides), kept sorted.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub guides: Vec<Guide>,
+}
+
+/// A guide line across a sheet: a vertical line at x or a horizontal line at y.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct Guide {
+    /// True for a vertical line (at `at` on x), false for a horizontal one (at `at` on y).
+    pub vertical: bool,
+    pub at: crate::geom::Coord,
 }
 
 /// Per-sheet overrides of the frame the template draws (Altium's Page Options: X Region
@@ -399,6 +410,13 @@ pub struct FrameStyle {
     pub border_color: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fill_color: Option<u32>,
+    /// The border line (Altium's Border Width). None is Small (10 mil).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub border_width: Option<LineWidth>,
+    /// Clip To Area: with word wrap off, a line wider than the frame is cut at the right edge
+    /// instead of running past it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub clip: bool,
 }
 
 impl FrameStyle {
@@ -674,14 +692,25 @@ impl PartType {
     }
 }
 
-/// The Properties-panel attributes of a placed component that do not draw: its Type and whether
-/// its position is locked against moves.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+/// The Properties-panel attributes of a placed component that do not draw: its Type, whether
+/// its position is locked against moves, and its Design Item ID.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct PartAttrs {
     #[serde(default)]
     pub kind: PartType,
     #[serde(default)]
     pub locked: bool,
+    /// Altium's Design Item ID: the part's id in its source library. Empty means it is the
+    /// library reference.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub design_item_id: String,
+}
+
+impl Component {
+    /// The Design Item ID: the one set on the part, else its library reference.
+    pub fn design_item_id(&self) -> &str {
+        if self.attrs.design_item_id.is_empty() { &self.lib_ref } else { &self.attrs.design_item_id }
+    }
 }
 
 impl PartAttrs {

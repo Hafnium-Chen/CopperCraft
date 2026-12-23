@@ -268,7 +268,7 @@ fn usb_c_session() -> Session {
         ["pcb.board.add", {"name": "USB"}],
         ["pcb.outline.polygon", {"board": 0, "points": [[0, 0], ["40mm", 0], ["40mm", "30mm"], [0, "30mm"]]}],
         ["pcb.update_from_schematic", {}],
-        ["pcb.component.place", {"board": 0, "designator": "J1", "at": ["14mm", "3.65mm"]}],
+        ["pcb.component.place", {"board": 0, "designator": "J1", "at": ["14mm", "3.185mm"]}],
         ["pcb.component.place", {"board": 0, "designator": "U2", "at": ["30mm", "22mm"]}],
         ["rules.set", {"name": "Clearance", "values": {"GAP": "0.15mm", "GENERICCLEARANCE": "0.15mm"}}],
         ["rules.set", {"name": "DiffPairsRouting", "values": {"MINLIMIT": "0.15mm", "MOSTFREQGAP": "0.15mm", "MAXLIMIT": "0.15mm"}}],
@@ -308,7 +308,7 @@ fn usb_c_pair_keeps_clear_of_the_duplicate_pads() {
 fn usb_c_duplicates_go_through_vias_when_the_back_is_blocked() {
     let mut s = usb_c_session();
     let id = s.project.new_id();
-    s.project.boards[0].items.push(Item { id, origin: None, net: None, kind: Kind::Track { layer: Layer::Copper(0), a: p(13.75, 1.0), b: p(13.75, 6.5), width: mm(0.3) } }.into());
+    s.project.boards[0].items.push(Item { id, origin: None, net: None, kind: Kind::Track { layer: Layer::Copper(0), a: p(13.75, 1.0), b: p(13.75, 5.8), width: mm(0.3) } }.into());
     let off = s.run("pcb.route.diff_pair", json!({"from": "J1", "to": "U2", "join_duplicates": false})).unwrap();
     assert_eq!(off["ties"], json!([]), "{off}");
     assert!(!routed(&s, "D+"), "{off}");

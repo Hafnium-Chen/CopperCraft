@@ -409,7 +409,7 @@ Help
   Getting Started...                            help.getting_started
   Release Notes                                 help.release_notes
   ---
-  Altium Help                                   help.altium_help
+  CopperCraft Help                              help.altium_help
   Shortcut Keys                                 help.shortcut_keys
   Keyboard Shortcuts...                         help.keyboard_shortcuts
   Online Documentation                          help.online_documentation

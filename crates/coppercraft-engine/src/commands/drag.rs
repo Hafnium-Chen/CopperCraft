@@ -124,7 +124,7 @@ pub(super) fn refuse_locked(s: &Session, items: &[Sel]) -> Result<()> {
     Ok(())
 }
 
-cmd!(SCH_DRAG, "sch.drag", "Drag", "Move `items` (or the selection) by dx, dy, dragging the ends of wires attached to moved pins and ports, and of wires teed onto a moved wire, so the wires stay square. Where a part, wire, net label, power port, port, No ERC or directive sat straight on a pin, power port or port with no wire to stretch, a new wire is added so it stays connected. Net labels, No ERC markers, parameter set directives and junctions on a moved pin, or on a wire that moves or stretches, stay on it, except that a net label or junction also on a wire that stays is left there. With `angle` (degrees counter-clockwise) or `mirror` (\"x\" swaps left and right, \"y\" top and bottom) about `about` it turns or flips them instead, the wires still following, as Space, X and Y do in the middle of an Altium drag.", edits: true,
+cmd!(SCH_DRAG, "sch.drag", "Drag", "Move `items` (or the selection) by dx, dy, dragging the ends of wires attached to moved pins and ports, and of wires teed onto a moved wire, so the wires stay square. Where a part, wire, net label, power port, port, No ERC or directive sat straight on a pin, power port or port with no wire to stretch, a new wire is added so it stays connected. Net labels, No ERC markers, parameter set directives and junctions on a moved pin, or on a wire that moves or stretches, stay on it, except that a net label or junction also on a wire that stays is left there. With `angle` (degrees counter-clockwise) or `mirror` (\"x\" swaps left and right, \"y\" top and bottom) about `about` it turns or flips them instead, the wires still following, as Space, X and Y do in the middle of a drag.", edits: true,
     example: json!({"dx": "100mil", "dy": 0}),
     run: |s, v| {
         let a: SchDragArgs = params("sch.drag", v)?;
@@ -826,12 +826,14 @@ mod tests {
         let id = part["id"].clone();
         s.run("sch.set_property", json!({"sheet": 0, "id": id, "props": {"locked": true, "type": "Net Tie"}})).unwrap();
         let item = |s: &Session| match &s.project.sheets[0].items[0].kind {
-            sch::Kind::Component(c) => c.attrs,
+            sch::Kind::Component(c) => c.attrs.clone(),
             _ => unreachable!(),
         };
         assert!(item(&s).locked && item(&s).kind == sch::PartType::NetTie);
         let moved = s.run("sch.drag", json!({"items": [{"in": "sheet", "sheet": 0, "id": id}], "dx": "100mil", "dy": 0}));
         assert!(moved.unwrap_err().to_string().contains("locked"));
+        let moved = s.run("edit.move", json!({"items": [{"in": "sheet", "sheet": 0, "id": id}], "dx": "100mil", "dy": 0}));
+        assert!(moved.unwrap_err().to_string().contains("locked"), "edit.move refuses a locked part too");
         s.run("sch.set_property", json!({"sheet": 0, "id": id, "name": "locked", "value": false})).unwrap();
         s.run("sch.drag", json!({"items": [{"in": "sheet", "sheet": 0, "id": id}], "dx": "100mil", "dy": 0})).unwrap();
     }

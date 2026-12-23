@@ -30,6 +30,19 @@ pub struct State {
     pub keep: bool,
     /// Quarter turns given with Space to the power port or net label being placed.
     pub turn: f64,
+    /// Snap Options > Guides: the cursor jumps onto the sheet's guide lines.
+    pub guides: bool,
+    /// Snap Options > Axes: the cursor lines up with nearby pin ends, wire ends and ports.
+    pub axes: bool,
+}
+
+/// The sheet's guide lines, across the whole canvas.
+pub(super) fn draw_guides(p: &egui::Painter, xf: &crate::view::Xf, rect: egui::Rect, sheet: &coppercraft_model::sch::Sheet) {
+    for g in &sheet.guides {
+        let at = xf.p(coppercraft_model::geom::pt(g.at, g.at));
+        let ends = if g.vertical { [egui::pos2(at.x, rect.top()), egui::pos2(at.x, rect.bottom())] } else { [egui::pos2(rect.left(), at.y), egui::pos2(rect.right(), at.y)] };
+        p.line_segment(ends, Stroke::new(1.0, Color32::from_rgb(0x2E, 0x8B, 0xD8)));
+    }
 }
 
 impl Shell {
@@ -56,6 +69,12 @@ impl Shell {
             && (hot.is_none() || edge.distance(raw) < at.distance(raw))
         {
             return edge;
+        }
+        // Off a hot spot, a guide line in range wins over lining up with other objects.
+        if let (None, Some(sheet)) = (hot, sheet) {
+            let range = prefs::elec_range_setting();
+            let on_guide = if self.ssnap.guides { sch_snap::guides(sheet, at, range) } else { at };
+            return if on_guide == at && self.ssnap.axes { sch_snap::axes(sheet, at, range) } else { on_guide };
         }
         at
     }

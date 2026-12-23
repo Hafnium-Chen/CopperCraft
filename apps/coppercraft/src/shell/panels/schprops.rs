@@ -113,6 +113,7 @@ fn fields(item: &sch::Item, mm: bool) -> Vec<Field> {
                 f(g, "Part", "", Ed::Info, format!("{} of {}", c.part, c.part_count));
             }
             f(g, "Library Reference", "", Ed::Info, c.lib_ref.clone());
+            f(g, "Design Item ID", "design_item_id", Ed::Text, c.design_item_id().to_string());
             f(g, "Type", "type", Ed::Pick(PART_TYPES), lit(json!(c.attrs.kind.label())));
             f(g, "Locked", "locked", Ed::Check, c.attrs.locked.to_string());
             turn = Some((angle(c.placement.rotation), "rotation"));
@@ -178,6 +179,8 @@ fn fields(item: &sch::Item, mm: bool) -> Vec<Field> {
             f(g, "Alignment", "align", Ed::Pick(FRAME_ALIGN), lit(json!(t.style.align)));
             f(g, "Word Wrap", "word_wrap", Ed::Check, (!t.style.no_wrap).to_string());
             f("Text Frame", "Show Border", "border", Ed::Check, t.border.to_string());
+            f("Text Frame", "Border Width", "border_width", Ed::Pick(LINE_WIDTHS), lit(json!(t.style.border_width.unwrap_or(sch::LineWidth::Small).label())));
+            f("Text Frame", "Clip To Area", "clip", Ed::Check, t.style.clip.to_string());
             f("Text Frame", "Border Colour", "border_color", Ed::Text, t.style.border_color.map_or(String::new(), |c| format!("#{c:06X}")));
             f("Text Frame", "Fill", "fill", Ed::Check, t.fill.to_string());
             f("Text Frame", "Fill Colour", "fill_color", Ed::Text, t.style.fill_color.map_or(String::new(), |c| format!("#{c:06X}")));

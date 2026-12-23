@@ -64,7 +64,7 @@ pub fn render_new(project: &Project) -> Result<Rendered, Error> {
         if sheet.frame.border_color.is_some() {
             return Err(Error::Read { path: file.clone(), msg: format!("sheet {} has a border colour, which Altium export cannot write yet (clear it with sch.sheet.set border_color \"\" or export to a KiCad project)", sheet.name) });
         }
-        if let Some(c) = sheet.items.iter().find_map(|i| match &i.kind { Kind::Component(c) if !c.attrs.is_default() => Some(c), _ => None }) {
+        if let Some(c) = sheet.items.iter().find_map(|i| match &i.kind { Kind::Component(c) if c.attrs.locked || c.attrs.kind != Default::default() => Some(c), _ => None }) {
             return Err(Error::Read { path: file.clone(), msg: format!("part {} has a Type or lock set, which Altium export cannot write yet (set Type back to Standard and unlock it with sch.set_property)", c.designator) });
         }
         let bytes = sheet_doc(sheet, &project.images, file, &renamed, &mut links, &mut report).map_err(|e| Error::Read { path: file.clone(), msg: e.to_string() })?;
@@ -747,27 +747,10 @@ impl W {
             .at(pl.at)
             .s("COLOR", LINE)
             .s("AREACOLOR", BODY)
-            .text("DESIGNITEMID", &c.lib_ref)
+            .text("DESIGNITEMID", c.design_item_id())
             .s("UNIQUEID", uid);
         self.push(r.done());
-        let own = Some((me, c.part.max(1)));
-        for p in &c.symbol.pins {
-            let electrical = [PinType::Input, PinType::Io, PinType::Output, PinType::OpenCollector, PinType::Passive, PinType::HiZ, PinType::OpenEmitter, PinType::Power].iter().position(|&t| t == if p.electrical == PinType::PowerOutput { PinType::Power } else { p.electrical }).unwrap_or(4); // Altium has no Power Output
-            let conglom = quarter(f.angle(p.angle)) | if p.hidden { 4 } else { 0 } | if p.hide_name { 0 } else { 8 } | if p.hide_number { 0 } else { 16 };
-            let part = if p.part == 0 { c.part.max(1) } else { p.part };
-            let r = R::new(T::Pin).owner(Some((me, part))).int("ELECTRICAL", electrical as i64).s("PINCONGLOMERATE", conglom).c("PINLENGTH", p.length).at(f.p(p.at)).text("NAME", &p.name).text("DESIGNATOR", &p.number);
-            let mut r = r;
-            for (size, conglom, id) in [(p.number_size, "PINDESIGNATOR_POSITIONCONGLOMERATE", "DESIGNATOR_CUSTOMFONTID"), (p.name_size, "PINNAME_POSITIONCONGLOMERATE", "NAME_CUSTOMFONTID")] {
-                if size > 0 {
-                    let font = self.font_in(size, &coppercraft_model::pcb::TextFont::Stroke);
-                    r = r.int(conglom, 16).int(id, font);
-                }
-            }
-            self.push(r.done());
-        }
-        for s in &c.symbol.shapes {
-            self.shape(s, &f, own);
-        }
+        self.unit(me, &c.symbol, c.part.max(1), &f);
         // Designator and parameters: exactly the shown ones visible, as the importer reads them;
         // with no list, Coppercraft's automatic places (designator above, comment below). The
         // comment drawn there is the Comment parameter, else the Value.
@@ -969,7 +952,7 @@ fn sheet_doc(sheet: &Sheet, images: &BTreeMap<String, Vec<u8>>, file: &str, rena
         .s("HOTSPOTGRIDSIZE", 4)
         .s("SYSTEMFONT", 1)
         .flag("BORDERON", sheet.template != "None")
-        // Templates with a title block; Border, Altium Border and None have none.
+        // Templates with a title block; Border, Edge Border and None have none.
         .flag("TITLEBLOCKON", matches!(sheet.template.as_str(), "" | "Standard" | "CopperCraft" | "Compact"))
         .s("SHEETNUMBERSPACESIZE", 4)
         .s("AREACOLOR", 16_317_695)
@@ -994,6 +977,9 @@ fn sheet_doc(sheet: &Sheet, images: &BTreeMap<String, Vec<u8>>, file: &str, rena
     c.streams.push(coppercraft_altium::ole::Stream { path: "/Storage".into(), data: storage });
     c.to_bytes()
 }
+
+mod libs;
+pub use libs::{export_library, render_library};
 
 fn kind_name(k: &Kind) -> &'static str {
     match k {
@@ -1250,6 +1236,14 @@ mod tests {
         let e = render_new(&p).unwrap_err().to_string();
         assert!(e.contains("border_color"), "{e}");
         sheet.frame.border_color = None;
+        // A Design Item ID is written, so it is not refused.
+        let Kind::Component(c) = &mut sheet.items[0].kind else { unreachable!() };
+        c.attrs.design_item_id = "RES-1K-0603".into();
+        p.sheets[0] = sheet.clone().into();
+        let (files, _) = render_new(&p).unwrap();
+        let doc = coppercraft_altium::sch::SchDoc::from_compound(coppercraft_altium::ole::Compound::from_bytes(&files.iter().find(|f| f.0.ends_with(".SchDoc")).unwrap().1).unwrap()).unwrap();
+        let ids: Vec<_> = doc.objects().iter().filter_map(|r| r.get_str("DESIGNITEMID")).collect();
+        assert_eq!(ids, ["RES-1K-0603"]);
         let Kind::Component(c) = &mut sheet.items[0].kind else { unreachable!() };
         c.attrs.locked = true;
         p.sheets[0] = sheet.into();
@@ -1443,5 +1437,16 @@ mod tests {
         assert_eq!(doc.header.records, before, "nothing was written for the refused port");
         assert_eq!(report.warnings.len(), 1, "{:?}", report.warnings);
         assert!(report.warnings[0].contains("port CLK") && report.warnings[0].contains("not written back"), "{:?}", report.warnings);
+    }
+
+    #[test]
+    fn sheet_templates_round_trip_through_the_border_flags() {
+        for template in ["Standard", "Edge Border", "None"] {
+            let sheet = Sheet { name: "Main".into(), file: "Main.SchDoc".into(), size: pt(279_400_000, 215_900_000), template: template.into(), ..Default::default() };
+            let bytes = sheet_doc(&sheet, &BTreeMap::new(), "Main.SchDoc", &BTreeMap::new(), &mut BTreeMap::new(), &mut Report::default()).unwrap();
+            let doc = coppercraft_altium::sch::SchDoc::from_compound(coppercraft_altium::ole::Compound::from_bytes(&bytes).unwrap()).unwrap();
+            let back = crate::sch::sheet(&mut Project::new("scratch"), &doc, "Main.SchDoc", &mut vec![]);
+            assert_eq!(back.template, template, "the border style survives export and import");
+        }
     }
 }
