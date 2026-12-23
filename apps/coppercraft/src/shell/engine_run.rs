@@ -118,6 +118,7 @@ impl Shell {
                 match id {
                     "export.altium" | "export.kicad" | "export.gerbers" => self.transfer_warnings("Exported", title, &v),
                     "library.import.kicad" | "library.import.altium" => self.transfer_warnings("Imported", title, &v),
+                    "project.add_existing_to_project" | "sch.place.add_sheet_from_file" => self.transfer_warnings("Added", title, &v),
                     "project.save_as" | "project.save_copy" => {
                         if let Some(w) = file_menu::left_behind_note(&v) {
                             self.messages.note(msgs::Sev::Warning, msgs::Kind::General, "", w).source = title.to_string();

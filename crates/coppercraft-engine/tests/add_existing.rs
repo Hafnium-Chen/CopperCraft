@@ -255,3 +255,33 @@ fn stripped_pads_unions_and_pictures_come_along() {
     assert!(vias.iter().all(|v| *v != b.unions[0].id));
     assert!(s.project.images.contains_key(&picture));
 }
+
+#[test]
+fn what_an_added_project_leaves_behind_is_named() {
+    let t = Temp::new("left-out");
+    let mut o = design("Other", "R10", "OTHER");
+    let png = t.0.join("dot.png");
+    std::fs::write(&png, [&b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR"[..], &[0, 0, 0, 1, 0, 0, 0, 1]].concat()).unwrap();
+    run(&mut o, "project.logo", json!({"path": png}));
+    run(&mut o, "project.variant.add", json!({"name": "No LED"}));
+    run(&mut o, "sch.sheet.template.apply", json!({"company": "Acme", "rev": "A"}));
+    let path = t.save(&mut o);
+    let mut s = host();
+    // The same value here is nothing lost.
+    run(&mut s, "sch.sheet.template.apply", json!({"rev": "A"}));
+    let r = run(&mut s, "project.add_existing_to_project", json!({"path": path}));
+    let said: Vec<&str> = r["warnings"].as_array().unwrap().iter().map(|w| w.as_str().unwrap()).collect();
+    assert_eq!(said.len(), 3, "{said:?}");
+    for (line, names) in said.iter().zip([["variants", "No LED", "project.variant.add"], ["parameters", "Company", "sch.sheet.template.apply"], ["logo", "logo.png", "project.logo"]]) {
+        assert!(names.iter().all(|n| line.contains(n)), "{line}");
+    }
+    assert!(!said[1].contains("Revision"), "{}", said[1]);
+    assert_eq!(s.project.variants.len(), 1);
+    let r = run(&mut s, "sch.place.add_sheet_from_file", json!({"sheet": 0, "at": ["3000mil", "3000mil"], "path": path}));
+    assert_eq!(r["warnings"].as_array().unwrap().len(), 3);
+    // A project with nothing more than its documents leaves nothing out.
+    let plain = Temp::new("left-out-none");
+    let path = plain.save(&mut design("Plain", "R20", "PLAIN"));
+    let r = run(&mut s, "project.add_existing_to_project", json!({"path": path}));
+    assert_eq!(r["warnings"], json!([]));
+}

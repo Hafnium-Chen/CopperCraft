@@ -1,172 +1,121 @@
-//! Coppercraft's own tool icons, painted in code on a 16 x 16 grid. Same meaning and position as
-//! the Altium tools they stand for, our own drawing.
+//! Coppercraft's own tool icons, drawn from `ui/icons.txt` on a 16 x 16 grid. Same meaning and
+//! position as the Altium tools they stand for, our own drawing.
 
-use egui::{Color32, Painter, Pos2, Rect, Shape, Stroke, pos2, vec2};
+use coppercraft_model::geom::Point;
+use coppercraft_model::sch::{PowerPort, PowerStyle};
+use egui::{Align2, Color32, FontId, Painter, Pos2, Rect, Shape, Stroke, StrokeKind, Vec2, pos2, vec2};
+use std::collections::HashMap;
+use std::sync::LazyLock;
 
+/// The drawings of `ui/icons.txt` by name.
+static ICONS: LazyLock<HashMap<&str, Vec<Step>>> = LazyLock::new(|| {
+    let lines = include_str!("../../ui/icons.txt").lines().filter(|l| !l.starts_with('#'));
+    lines.filter_map(|l| l.split_once(' ')).map(|(name, steps)| (name, steps.split(';').filter_map(|s| Step::read(s.trim())).collect())).collect()
+});
+
+/// One step of an icon: what to draw, its points, and the single numbers and the words after them.
+struct Step {
+    draw: char,
+    points: Vec<Vec2>,
+    numbers: Vec<f32>,
+    text: &'static str,
+}
+
+impl Step {
+    fn read(s: &'static str) -> Option<Step> {
+        let mut step = Step { draw: s.chars().next()?, points: vec![], numbers: vec![], text: "" };
+        for word in s[1..].split_whitespace() {
+            if step.draw == 't' && !step.numbers.is_empty() {
+                step.text = word;
+            } else if let Some((x, y)) = word.split_once(',') {
+                step.points.push(vec2(x.parse().ok()?, y.parse().ok()?));
+            } else {
+                step.numbers.push(word.parse().ok()?);
+            }
+        }
+        Some(step)
+    }
+
+    /// Paint the step with (0, 0) at `origin` and `s` points to a grid step; `width` is of its lines.
+    fn paint(&self, p: &Painter, origin: Pos2, s: f32, width: f32, ink: Color32) {
+        let stroke = |w: f32| Stroke::new(w * s.max(1.0), ink);
+        let thin = stroke(width);
+        let at: Vec<Pos2> = self.points.iter().map(|q| origin + *q * s).collect();
+        let n = |i: usize| self.numbers.get(i).copied().unwrap_or(0.0);
+        let Some(&first) = at.first() else { return };
+        let corners = || Rect::from_min_max(first, at[at.len() - 1]);
+        let arc = |from: f32, to: f32| (0..=24).map(|i| first + Vec2::angled(-(from + (to - from) * i as f32 / 24.0).to_radians()) * n(0) * s).collect();
+        let shape = match self.draw {
+            'l' => Shape::line(at, thin),
+            'L' => Shape::line(at, stroke(2.4)),
+            'd' => Shape::Vec(Shape::dashed_line(&at, thin, 1.5 * s, 1.5 * s)),
+            'p' => Shape::closed_line(at, thin),
+            'f' => Shape::convex_polygon(at, ink, Stroke::NONE),
+            's' => Shape::convex_polygon(at, ink.gamma_multiply(0.35), Stroke::NONE),
+            'r' => Shape::rect_stroke(corners(), n(0) * s, thin, StrokeKind::Middle),
+            'R' => Shape::rect_filled(corners(), n(0) * s, ink),
+            'e' => Shape::ellipse_stroke(first, self.points[1] * s, thin),
+            'o' => Shape::circle_stroke(first, n(0) * s, thin),
+            'O' => Shape::circle_filled(first, n(0) * s, ink),
+            'a' => Shape::line(arc(n(1), n(2)), thin),
+            'b' => egui::epaint::CubicBezierShape::from_points_stroke([at[0], at[1], at[2], at[3]], false, Color32::TRANSPARENT, thin).into(),
+            't' => {
+                p.text(first, Align2::CENTER_CENTER, self.text, FontId::proportional(n(0) * s), ink);
+                return;
+            }
+            _ => return,
+        };
+        p.add(shape);
+    }
+}
+
+/// Paint icon `name`; a plain box stands for a name with no drawing.
 pub fn paint(p: &Painter, r: Rect, name: &str, ink: Color32) {
     let s = r.width() / 16.0;
-    let at = |x: f32, y: f32| -> Pos2 { r.min + vec2(x * s, y * s) };
-    let thin = Stroke::new(1.2 * s.max(1.0), ink);
-    let thick = Stroke::new(2.4 * s.max(1.0), ink);
-    let line = |pts: &[(f32, f32)], st: Stroke| p.add(Shape::line(pts.iter().map(|&(x, y)| at(x, y)).collect(), st));
-    match name {
-        "select" => {
-            for (a, b) in [((2., 2.), (10., 2.)), ((10., 2.), (10., 10.)), ((10., 10.), (2., 10.)), ((2., 10.), (2., 2.))] {
-                p.add(Shape::dashed_line(&[at(a.0, a.1), at(b.0, b.1)], thin, 1.5 * s, 1.5 * s));
-            }
-            line(&[(8., 8.), (14., 14.)], thin);
-            p.add(Shape::convex_polygon(vec![at(7., 7.), at(12., 8.5), at(8.5, 12.)], ink, Stroke::NONE));
-        }
-        "move" => {
-            line(&[(8., 1.), (8., 15.)], thin);
-            line(&[(1., 8.), (15., 8.)], thin);
-            for (a, b, c) in [((8., 1.), (6., 3.5), (10., 3.5)), ((8., 15.), (6., 12.5), (10., 12.5)), ((1., 8.), (3.5, 6.), (3.5, 10.)), ((15., 8.), (12.5, 6.), (12.5, 10.))] {
-                p.add(Shape::convex_polygon(vec![at(a.0, a.1), at(b.0, b.1), at(c.0, c.1)], ink, Stroke::NONE));
-            }
-        }
-        "align" => {
-            line(&[(2., 1.), (2., 15.)], thin);
-            p.rect_filled(Rect::from_min_max(at(3.5, 3.), at(13., 6.)), 0.0, ink);
-            p.rect_filled(Rect::from_min_max(at(3.5, 9.), at(9., 12.)), 0.0, ink);
-        }
-        "wire" | "track" => {
-            line(&[(1., 13.), (6., 13.), (11., 4.), (15., 4.)], if name == "track" { thick } else { thin });
-        }
-        "bus" => {
-            line(&[(1., 12.), (15., 12.)], thick);
-            line(&[(4., 12.), (4., 5.)], thin);
-            line(&[(10., 12.), (10., 5.)], thin);
-        }
-        "power" => {
-            line(&[(8., 1.), (8., 8.)], thin);
-            line(&[(3., 8.), (13., 8.)], thick);
-            line(&[(5., 11.), (11., 11.)], thin);
-            line(&[(7., 14.), (9., 14.)], thin);
-        }
-        "power-arrow" | "power-bar" | "power-wave" | "power-circle" | "power-signal" | "power-earth" => {
-            use coppercraft_model::sch::{PowerPort, PowerStyle};
-            let style = match name {
-                "power-arrow" => PowerStyle::Arrow,
-                "power-wave" => PowerStyle::Wave,
-                "power-circle" => PowerStyle::Circle,
-                "power-signal" => PowerStyle::SignalGround,
-                "power-earth" => PowerStyle::Earth,
-                _ => PowerStyle::Bar,
-            };
-            let ground = matches!(style, PowerStyle::SignalGround | PowerStyle::Earth);
-            let power = PowerPort { style, angle: if ground { 270.0 } else { 90.0 }, ..Default::default() };
-            let geometry = coppercraft_model::sch_look::power_port(&power);
-            let scale = 0.055 / 25_400.0;
-            let origin_y = if ground { 3.0 } else { 13.0 };
-            let screen = |q: coppercraft_model::geom::Point| at(8.0 + q.x as f32 * scale, origin_y - q.y as f32 * scale);
-            for [a, b] in geometry.lines {
-                p.line_segment([screen(a), screen(b)], thin);
-            }
-            if let Some((centre, radius)) = geometry.ring {
-                p.circle_stroke(screen(centre), radius as f32 * scale * s, thin);
-            }
-        }
-        "part" | "component" => {
-            p.rect_stroke(Rect::from_min_max(at(4., 2.), at(12., 14.)), 1.0, thin, egui::StrokeKind::Middle);
-            for y in [5., 8., 11.] {
-                line(&[(1., y), (4., y)], thin);
-                line(&[(12., y), (15., y)], thin);
-            }
-        }
-        "net" => {
-            line(&[(1., 12.), (15., 12.)], thin);
-            p.text(at(8., 7.), egui::Align2::CENTER_CENTER, "N", egui::FontId::proportional(9.0 * s), ink);
-        }
-        "port" => {
-            p.add(Shape::convex_polygon(vec![at(1., 5.), at(11., 5.), at(15., 8.), at(11., 11.), at(1., 11.)], Color32::TRANSPARENT, thin));
-        }
-        "text" | "string" => {
-            p.text(at(8., 8.5), egui::Align2::CENTER_CENTER, "A", egui::FontId::proportional(13.0 * s), ink);
-        }
-        "route" => {
-            line(&[(1., 14.), (5., 14.), (11., 8.), (11., 2.)], thick);
-            p.circle_stroke(at(13., 13.), 2.0 * s, thin);
-        }
-        "via" => {
-            p.circle_stroke(at(8., 8.), 5.5 * s, thick);
-            p.circle_filled(at(8., 8.), 1.8 * s, ink);
-        }
-        "pad" => {
-            p.rect_filled(Rect::from_min_max(at(3., 4.), at(13., 12.)), 2.0 * s, ink);
-        }
-        "polygon" => {
-            let pts = vec![at(8., 1.5), at(14.5, 6.), at(12., 14.5), at(4., 14.5), at(1.5, 6.)];
-            p.add(Shape::convex_polygon(pts, ink.gamma_multiply(0.35), thin));
-        }
-        "fill" => {
-            p.rect_filled(Rect::from_min_max(at(2., 3.), at(14., 13.)), 0.0, ink);
-        }
-        "dimension" => {
-            line(&[(1., 4.), (1., 13.)], thin);
-            line(&[(15., 4.), (15., 13.)], thin);
-            line(&[(2., 9.), (14., 9.)], thin);
-            p.add(Shape::convex_polygon(vec![at(2., 9.), at(5., 7.), at(5., 11.)], ink, Stroke::NONE));
-            p.add(Shape::convex_polygon(vec![at(14., 9.), at(11., 7.), at(11., 11.)], ink, Stroke::NONE));
-        }
-        "sheet" => {
-            p.rect_stroke(Rect::from_min_max(at(3., 1.), at(13., 15.)), 1.0, thin, egui::StrokeKind::Middle);
-            line(&[(5., 5.), (11., 5.)], thin);
-            line(&[(5., 8.), (11., 8.)], thin);
-        }
-        "job" | "notes" | "drawing" | "schematic" => {
-            // A page with a folded corner, marked by what is on it.
-            line(&[(3., 1.), (10., 1.), (13., 4.), (13., 15.), (3., 15.), (3., 1.)], thin);
-            line(&[(10., 1.), (10., 4.), (13., 4.)], thin);
-            match name {
-                "job" => {
-                    for y in [6., 9.5, 13.] {
-                        line(&[(4.8, y - 0.8), (5.8, y + 0.2), (7.3, y - 1.6)], thin);
-                        line(&[(8.5, y - 0.5), (11.5, y - 0.5)], thin);
-                    }
-                }
-                "notes" => {
-                    for (y, x) in [(6., 11.), (8.5, 11.), (11., 11.), (13.5, 8.)] {
-                        line(&[(5., y), (x, y)], thin);
-                    }
-                }
-                "drawing" => {
-                    p.rect_stroke(Rect::from_min_max(at(5., 5.), at(11., 10.)), 0.0, thin, egui::StrokeKind::Middle);
-                    line(&[(5., 12.5), (11., 12.5)], thin);
-                    line(&[(5., 11.5), (5., 13.5)], thin);
-                    line(&[(11., 11.5), (11., 13.5)], thin);
-                }
-                _ => {
-                    line(&[(4.5, 9.), (5.5, 9.), (6.2, 7.), (7.4, 11.), (8.6, 7.), (9.8, 11.), (10.5, 9.), (11.5, 9.)], thin);
-                }
-            }
-        }
-        "table" => {
-            p.rect_stroke(Rect::from_min_max(at(1.5, 2.5), at(14.5, 13.5)), 1.0, thin, egui::StrokeKind::Middle);
-            p.rect_filled(Rect::from_min_max(at(1.5, 2.5), at(14.5, 5.5)), 1.0, ink.gamma_multiply(0.5));
-            for y in [5.5, 9.5] {
-                line(&[(1.5, y), (14.5, y)], thin);
-            }
-            line(&[(6., 2.5), (6., 13.5)], thin);
-        }
-        "board" => {
-            p.rect_stroke(Rect::from_min_max(at(1., 3.), at(15., 13.)), 1.0, thin, egui::StrokeKind::Middle);
-            line(&[(4., 6.), (8., 6.), (11., 10.)], thin);
-            p.circle_filled(at(12., 10.), 1.5 * s, ink);
-        }
-        "panel-menu" => {
-            for y in [4., 8., 12.] {
-                line(&[(3., y), (13., y)], thin);
-            }
-        }
-        "panel-close" => {
-            line(&[(4., 4.), (12., 12.)], thin);
-            line(&[(12., 4.), (4., 12.)], thin);
-        }
-        _ => {
-            p.rect_stroke(Rect::from_center_size(r.center(), r.size() * 0.6), 2.0, thin, egui::StrokeKind::Middle);
+    if let Some(style) = power_style(name) {
+        return power(p, r, style, ink);
+    }
+    let Some(steps) = ICONS.get(name) else {
+        p.rect_stroke(Rect::from_center_size(r.center(), r.size() * 0.6), 2.0, Stroke::new(1.2 * s.max(1.0), ink), StrokeKind::Middle);
+        return;
+    };
+    let mut width = 1.2;
+    for step in steps {
+        match step.draw {
+            'w' => width = step.numbers[0],
+            _ => step.paint(p, r.min, s, width, ink),
         }
     }
-    let _ = pos2;
+}
+
+fn power_style(name: &str) -> Option<PowerStyle> {
+    Some(match name {
+        "power-arrow" => PowerStyle::Arrow,
+        "power-bar" => PowerStyle::Bar,
+        "power-wave" => PowerStyle::Wave,
+        "power-circle" => PowerStyle::Circle,
+        "power-signal" => PowerStyle::SignalGround,
+        "power-earth" => PowerStyle::Earth,
+        _ => return None,
+    })
+}
+
+/// A power port as the sheet draws it.
+fn power(p: &Painter, r: Rect, style: PowerStyle, ink: Color32) {
+    let s = r.width() / 16.0;
+    let thin = Stroke::new(1.2 * s.max(1.0), ink);
+    let ground = matches!(style, PowerStyle::SignalGround | PowerStyle::Earth);
+    let port = PowerPort { style, angle: if ground { 270.0 } else { 90.0 }, ..Default::default() };
+    let geometry = coppercraft_model::sch_look::power_port(&port);
+    let scale = 0.055 / 25_400.0;
+    let origin = vec2(8.0, if ground { 3.0 } else { 13.0 });
+    let screen = |q: Point| r.min + (origin + vec2(q.x as f32, -q.y as f32) * scale) * s;
+    for [a, b] in geometry.lines {
+        p.line_segment([screen(a), screen(b)], thin);
+    }
+    if let Some((centre, radius)) = geometry.ring {
+        p.circle_stroke(screen(centre), radius as f32 * scale * s, thin);
+    }
 }
 
 /// Document type icons, in colour, from `assets/doctypes` (made by `scripts/doctype_icons.py`, which
@@ -203,7 +152,7 @@ pub fn doc_type(file: &str) -> &'static str {
 
 /// Paints document icon `name` (see [`doc_type`]) filling `r`; 16 x 16 points is the usual size.
 pub fn doc(p: &Painter, r: Rect, name: &str) {
-    use std::{cell::RefCell, collections::HashMap};
+    use std::cell::RefCell;
     thread_local!(static TEX: RefCell<HashMap<&'static str, egui::TextureHandle>> = RefCell::new(HashMap::new()));
     let Some(&(key, png)) = DOC_PNGS.iter().find(|(n, _)| *n == name).or(DOC_PNGS.last()) else { return };
     let id = TEX.with(|t| {
@@ -230,7 +179,6 @@ pub fn button(ui: &mut egui::Ui, name: &str, size: f32) -> egui::Response {
     resp
 }
 
-
 /// A vector chevron, independent of the UI font's supported characters.
 pub fn chevron_button(ui: &mut egui::Ui) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(vec2(12.0, 26.0), egui::Sense::click());
@@ -245,4 +193,53 @@ pub fn chevron_button(ui: &mut egui::Ui) -> egui::Response {
         Stroke::new(1.5, visuals.fg_stroke.color),
     ));
     response
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::shell::outline::{Node, Ui};
+
+    /// What `name` draws, so two names for one drawing count as one icon.
+    fn drawing(name: &str) -> Option<String> {
+        if power_style(name).is_some() {
+            return Some(name.into());
+        }
+        include_str!("../../ui/icons.txt").lines().filter(|l| !l.starts_with('#')).filter_map(|l| l.split_once(' ')).find(|l| l.0 == name).map(|l| l.1.trim().into())
+    }
+
+    #[test]
+    fn every_active_bar_tool_has_its_own_icon() {
+        let ui = Ui::load();
+        let mut wrong = vec![];
+        let mut seen: HashMap<String, &Node> = HashMap::new();
+        for tool in [&ui.sch_bar, &ui.pcb_bar, &ui.plan_bar].into_iter().flatten().flat_map(|g| &g.children).filter(|n| !n.separator) {
+            let name = tool.attr("icon").unwrap_or_default();
+            let Some(drawing) = drawing(name) else {
+                wrong.push(format!("{} has no drawing called {name:?}", tool.label));
+                continue;
+            };
+            // One tool can be in two bars, under a command of each editor.
+            let same = |a: &str, b: &str| a.trim_end_matches("...") == b.trim_end_matches("...") || [["String", "Text String"], ["Part...", "Component..."]].iter().any(|s| s.contains(&a) && s.contains(&b));
+            match seen.get(&drawing) {
+                Some(other) if other.command != tool.command && !same(&other.label, &tool.label) => wrong.push(format!("{} and {} share {name:?}", other.label, tool.label)),
+                _ => drop(seen.insert(drawing, tool)),
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    #[test]
+    fn every_drawing_reads_and_stays_on_its_grid() {
+        for line in include_str!("../../ui/icons.txt").lines().filter(|l| !l.starts_with('#') && !l.is_empty()) {
+            let (name, steps) = line.split_once(' ').unwrap();
+            let read = &ICONS[name];
+            assert_eq!(read.len(), steps.split(';').count(), "{name} has a step that does not read");
+            for s in read {
+                assert!("lLdpfsrReoOabtw".contains(s.draw), "{name}: {}", s.draw);
+                assert!(s.points.len() >= match s.draw { 'w' => 0, 'b' => 4, 'e' | 'r' | 'R' | 'l' | 'L' | 'd' => 2, _ => 1 }, "{name}: {}", s.draw);
+                assert!(s.points.iter().all(|p| (0.0..=16.0).contains(&p.x) && (0.0..=16.0).contains(&p.y)), "{name}");
+            }
+        }
+    }
 }

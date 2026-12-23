@@ -202,8 +202,6 @@
   {"command": "sch.place.text", "params": {"sheet": 0, "at": ["6500mil", "9150mil"], "text": "Decoupling per RP2040 hardware design guide:"}},
   {"command": "sch.place.text", "params": {"sheet": 0, "at": ["6500mil", "9000mil"], "text": "100n per supply pin (48 and 49 share one), 1u on VREG_IN and VREG_VOUT"}},
   {"command": "sch.place.net_label", "params": {"sheet": 0, "at": ["4800mil", "5300mil"], "text": "XIN"}},
-  {"command": "sch.label.move", "params": {"designator": "U1", "dx": "-700mil", "dy": "0mil"}},
-  {"command": "sch.label.move", "params": {"designator": "U1", "which": "comment", "dx": "-600mil", "dy": "0mil"}},
   {"command": "sch.erc", "params": {}},
   {"command": "pcb.board.add", "params": {"name": "RP2040 minimal"}},
   {"command": "pcb.stackup", "params": {"board": 0, "layers": 2, "thickness": "1.6mm", "copper": "1oz", "finish": "HASL", "mask": "green"}},

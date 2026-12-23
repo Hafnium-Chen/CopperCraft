@@ -36,7 +36,8 @@ fn find(s: &Session, sheet: Option<usize>, id: Option<u64>, designator: Option<&
     }))
 }
 
-fn justify_of(anchor: (f64, f64)) -> Justify {
+/// The justification whose anchor (0 to 1 across and up the text) is nearest `anchor`.
+pub(super) fn justify_of(anchor: (f64, f64)) -> Justify {
     let col = if anchor.0 < 0.25 { 0 } else if anchor.0 > 0.75 { 2 } else { 1 };
     let row = if anchor.1 < 0.25 { 0 } else if anchor.1 > 0.75 { 2 } else { 1 };
     [[Justify::BottomLeft, Justify::BottomCentre, Justify::BottomRight], [Justify::MiddleLeft, Justify::MiddleCentre, Justify::MiddleRight], [Justify::TopLeft, Justify::TopCentre, Justify::TopRight]][row][col]
