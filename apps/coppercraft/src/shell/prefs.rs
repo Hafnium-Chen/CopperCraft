@@ -9,9 +9,9 @@
 //! `COPPERCRAFT_THEME=light` starts in the light theme; dev runs never write the file.
 
 mod schematic;
-pub use schematic::reset_designators;
+pub use schematic::{Show, break_gap, break_show, reset_designators};
 #[cfg(test)]
-pub use schematic::set_reset_designators;
+pub use schematic::{Cut, set_break_wire, set_reset_designators};
 
 use super::presets::{self, Preset};
 use super::Shell;
@@ -68,7 +68,7 @@ pub struct Prefs {
     pub device_sheets: Vec<String>,
     /// What the Agents panel's agent may do without asking (a `coppercraft_agent::gate::Setting` id).
     pub agent_setting: String,
-    /// Schematic editing: Reset Parts Designators On Paste.
+    /// Schematic editing: Reset Parts Designators On Paste and the Break Wire page.
     pub sch: schematic::SchEdit,
 }
 
@@ -692,8 +692,11 @@ impl Shell {
             }
             Page::Sch(SchPage::Grids) => {
                 title(ui, "Schematic - Grids", "Parts, wires and labels snap to this grid. Part pins sit on 100 mil, so finer grids are for drawing and text.");
-                schematic::controls(ui, p, "grids");
-                return;
+                return schematic::controls(ui, p, "grids");
+            }
+            Page::Sch(SchPage::BreakWire) => {
+                title(ui, "Schematic - Break Wire", "How much wire Edit > Break Wire cuts out, and what it shows while you aim.");
+                return schematic::controls(ui, p, "break_wire");
             }
             Page::Sch(SchPage::Graphical) => {
                 title(ui, "Schematic - Graphical Editing", "How objects are grabbed and edited on a sheet.");
@@ -999,7 +1002,7 @@ impl Shell {
     }
 }
 
-fn choose(ui: &mut egui::Ui, id: &str, value: &mut Coord, options: &[(Coord, &str)]) {
+fn choose<T: PartialEq + Copy>(ui: &mut egui::Ui, id: &str, value: &mut T, options: &[(T, &str)]) {
     let shown = options.iter().find(|o| o.0 == *value).map_or("", |o| o.1);
     egui::ComboBox::from_id_salt(id).selected_text(shown).width(160.0).show_ui(ui, |ui| {
         for (v, label) in options {
@@ -1070,7 +1073,7 @@ mod tests {
             auto_secondary: 5,
             page: coppercraft_outjob::SchematicPdfSettings { paper: coppercraft_outjob::Paper::A3, margin_mm: 12.5, ..Default::default() },
             device_sheets: vec!["/tmp/Device Sheets".into()],
-            sch: schematic::SchEdit { reset_designators: true },
+            sch: schematic::SchEdit { reset_designators: true, break_length: Cut::Fixed, break_multiple: 7, break_fixed: 25, break_box: Show::Always, break_ends: Show::Never },
         };
         save_to(&f, &p).unwrap();
         let back = load_from(&f);
