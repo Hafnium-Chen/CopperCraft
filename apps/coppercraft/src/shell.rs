@@ -60,6 +60,7 @@ mod checks;
 mod smart_pdf;
 mod page_setup;
 mod eco;
+mod engine_run;
 mod findbox;
 mod font_pick;
 mod areas;
@@ -532,64 +533,6 @@ impl Shell {
         self.active = active.unwrap_or(self.active.min(self.docs.len().saturating_sub(1)));
     }
 
-    /// Run an engine command and report the outcome in Messages.
-    fn engine(&mut self, id: &str, params: serde_json::Value) -> Option<serde_json::Value> {
-        let previous_generation = self.session.project_generation();
-        let previous_replacement = self.session.project_replacement();
-        let result = self.session.run(id, params);
-        self.refresh_project_references(previous_generation, previous_replacement);
-        if id.starts_with("part.") || id.starts_with("library.") {
-            self.pn_library_changed();
-        }
-        // These have no dialog or tab of their own that says why they were refused.
-        let transfer = id.starts_with("export.") || id.starts_with("library.import.") || ["rules.import", "rules.export", "reports.export_csv", "reports.export_xlsx", "reports.test_point_report"].contains(&id);
-        let save = ["project.save", "project.save_as", "project.save_copy"].contains(&id);
-        match result {
-            Ok(v) => {
-                if save {
-                    self.save_succeeded();
-                }
-                if transfer || id == "outjob.run" {
-                    self.transfer_succeeded();
-                }
-                let title = self.session.command(id).map(|c| c.title).unwrap_or(id);
-                let m = self.messages.note(msgs::Sev::Info, msgs::Kind::General, "", short(&v));
-                m.source = title.to_string();
-                self.rebuild_docs();
-                match id {
-                    "export.altium" | "export.kicad" | "export.gerbers" => self.transfer_warnings("Exported", title, &v),
-                    "library.import.kicad" | "library.import.altium" => self.transfer_warnings("Imported", title, &v),
-                    "project.save_as" | "project.save_copy" => {
-                        if let Some(w) = file_menu::left_behind_note(&v) {
-                            self.messages.note(msgs::Sev::Warning, msgs::Kind::General, "", w).source = title.to_string();
-                        }
-                    }
-                    "pcb.tools.update_from_pcb_libraries" | "pcb.tools.update_footprint_from_library" => {
-                        for w in v["warnings"].as_array().into_iter().flatten().filter_map(|w| w.as_str()) {
-                            self.messages.note(msgs::Sev::Warning, msgs::Kind::General, "", w.to_string()).source = title.to_string();
-                        }
-                    }
-                    _ => {}
-                }
-                Some(v)
-            }
-            Err(e) => {
-                let title = self.session.command(id).map(|c| c.title).unwrap_or(id);
-                let m = self.messages.note(msgs::Sev::Error, msgs::Kind::General, "", e.to_string());
-                m.source = title.to_string();
-                if save {
-                    self.transfer_failed(msgs::SAVE, &e.to_string());
-                } else if transfer {
-                    // Named as the menu item that was picked; a panel's button has only the command.
-                    let menu = !self.messages.source.is_empty() && !id.starts_with("reports.export");
-                    let name = if menu { self.messages.source.clone() } else { title.to_string() };
-                    self.transfer_failed(&name, &e.to_string());
-                }
-                None
-            }
-        }
-    }
-
     fn kind(&self) -> DocKind {
         self.docs.get(self.active).map(|d| d.kind).unwrap_or(DocKind::Schematic)
     }
@@ -655,7 +598,7 @@ impl Shell {
             "sch.tools.annotation.back_annotate_schematics" => return self.show_back_annotate(false),
             "sch.tools.annotation.import_component_designators" => return self.show_back_annotate(true),
             "sch.tools.annotate_schematic_quietly" => {
-                self.engine("sch.tools.annotate", json!({}));
+                self.engine_start("sch.tools.annotate", json!({}));
                 return;
             }
             "sch.design.update_pcb" | "pcb.design.import_changes" => {
@@ -722,7 +665,7 @@ impl Shell {
             "app.smart_pdf" => return self.smart_pdf(board),
             "app.export.gerber_files" | "pcb.fabrication.gerber_files" => {
                 if let Some(dir) = crate::shell::dialog::FileDialog::new().set_title("Folder for Gerber and drill files").pick_folder() {
-                    self.engine("export.gerbers", json!({"board": board, "dir": dir}));
+                    self.engine_start("export.gerbers", json!({"board": board, "dir": dir}));
                 }
                 return;
             }
@@ -742,7 +685,7 @@ impl Shell {
                     if let Some(source) = source {
                         params["source"] = json!(source);
                     }
-                    self.engine("export.altium", params);
+                    self.engine_start("export.altium", params);
                 }
                 return;
             }

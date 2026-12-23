@@ -186,6 +186,7 @@ pub fn run_with(job: &OutJob, project: &Project, board_index: usize, out_root: &
     let variant = job.variant.as_deref().or(project.active_variant().map(|v| v.name.as_str()));
     let ctx = Ctx { project: &project.name, board: &board.name, variant: variant.unwrap_or(""), date: today() };
     let mut report = Report::default();
+    let (mut number, total) = (0usize.., job.containers.iter().flat_map(|c| c.outputs.iter().filter(move |o| selected(c, o, only))).count());
     for c in &job.containers {
         let chosen: Vec<&Output> = c.outputs.iter().filter(|o| selected(c, o, only)).collect();
         if chosen.is_empty() {
@@ -205,6 +206,7 @@ pub fn run_with(job: &OutJob, project: &Project, board_index: usize, out_root: &
         let folder = out_root.join(rel);
         let mut generated: Vec<Generated> = vec![];
         for o in chosen {
+            coppercraft_model::progress::report(&format!("Making {}", o.name), number.next().unwrap_or(0), total);
             let mut warnings = vec![];
             // An output that names its own variant builds that one instead of the job's.
             let variant = o.variant.as_deref().or(variant);

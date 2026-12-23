@@ -417,7 +417,7 @@ impl Shell {
                         self.messages.push(format!("Copy: {} object{}", v["count"], if v["count"] == 1 { "" } else { "s" }));
                         match command {
                             "edit.cut" => {
-                                self.engine("edit.delete", json!({}));
+                                self.engine_start("edit.delete", json!({}));
                             }
                             "edit.rubber_stamp" => self.paste_tool(),
                             _ => {}
@@ -433,7 +433,7 @@ impl Shell {
             }
             "edit.paste" => self.paste_tool(),
             "edit.duplicate" => {
-                self.engine("edit.duplicate", json!({}));
+                self.engine_start("edit.duplicate", json!({}));
             }
             "edit.move.rotate_selection_clockwise" => {
                 if self.session.selection.is_empty() {
@@ -446,7 +446,7 @@ impl Shell {
                 self.engine(command, json!({}));
             }
             "edit.mirror_x" | "edit.mirror_y" => {
-                self.engine("edit.mirror", json!({"axis": &command[command.len() - 1..]}));
+                self.engine_start("edit.mirror", json!({"axis": &command[command.len() - 1..]}));
             }
             "edit.find" => self.open_find(false),
             "edit.replace_text" => self.open_find(true),
@@ -539,22 +539,22 @@ impl Shell {
             "edit.select.connected_copper" => {
                 self.engine("pcb.select_connected", json!({}));
             }
-            "edit.align.align_left" => { self.engine("edit.align", align("left")); }
-            "edit.align.align_right" => { self.engine("edit.align", align("right")); }
-            "edit.align.align_top" => { self.engine("edit.align", align("top")); }
-            "edit.align.align_bottom" => { self.engine("edit.align", align("bottom")); }
-            "edit.align.align_horizontal_centers" => { self.engine("edit.align", align("hcenter")); }
-            "edit.align.align_vertical_centers" => { self.engine("edit.align", align("vcenter")); }
-            "edit.align.distribute_horizontally" => { self.engine("edit.align", align("distribute_h")); }
-            "edit.align.distribute_vertically" => { self.engine("edit.align", align("distribute_v")); }
+            "edit.align.align_left" => { self.engine_start("edit.align", align("left")); }
+            "edit.align.align_right" => { self.engine_start("edit.align", align("right")); }
+            "edit.align.align_top" => { self.engine_start("edit.align", align("top")); }
+            "edit.align.align_bottom" => { self.engine_start("edit.align", align("bottom")); }
+            "edit.align.align_horizontal_centers" => { self.engine_start("edit.align", align("hcenter")); }
+            "edit.align.align_vertical_centers" => { self.engine_start("edit.align", align("vcenter")); }
+            "edit.align.distribute_horizontally" => { self.engine_start("edit.align", align("distribute_h")); }
+            "edit.align.distribute_vertically" => { self.engine_start("edit.align", align("distribute_v")); }
             "edit.align.increase_horizontal_spacing" | "edit.align.decrease_horizontal_spacing" | "edit.align.increase_vertical_spacing" | "edit.align.decrease_vertical_spacing" => {
                 let (mode, axis) = command.trim_start_matches("edit.align.").split_once('_').map_or(("increase", "h"), |(m, rest)| (m, if rest.starts_with("horizontal") { "h" } else { "v" }));
                 // One grid step, as Altium does; a board with no grid on falls back to 0.25 mm.
                 let step = if self.board_index().is_some() { super::board_props::step() } else { super::viewcmds::sheet_step() };
                 let step = if step < 10_000 { coppercraft_model::geom::mm(0.25) } else { step };
-                self.engine("edit.spacing", json!({"axis": axis, "mode": mode, "step": step}));
+                self.engine_start("edit.spacing", json!({"axis": axis, "mode": mode, "step": step}));
             }
-            "pcb.tools.component_placement.arrange_within_room" => { self.engine("pcb.arrange.by_sheet", json!({})); }
+            "pcb.tools.component_placement.arrange_within_room" => { self.engine_start("pcb.arrange.by_sheet", json!({})); }
             "pcb.tools.component_placement.lock" => { self.engine("pcb.lock", json!({})); }
             "pcb.tools.component_placement.unlock" => { self.engine("pcb.unlock", json!({})); }
             _ => return false,

@@ -157,9 +157,9 @@ impl Shell {
                     let (lo, hi) = ([a.x.min(at.x), a.y.min(at.y)], [a.x.max(at.x), a.y.max(at.y)]);
                     if kind == Area::Fill {
                         let net = self.areas.net.clone().filter(|_| self.layers.get(self.active_layer).is_some_and(|l| l.id.is_copper()));
-                        self.engine("pcb.place.fill", json!({"board": board, "a": lo, "b": hi, "layer": layer, "net": net}));
+                        self.engine_start("pcb.place.fill", json!({"board": board, "a": lo, "b": hi, "layer": layer, "net": net}));
                     } else {
-                        self.engine("pcb.place.keepout", json!({"board": board, "a": lo, "b": hi, "layer": layer}));
+                        self.engine_start("pcb.place.keepout", json!({"board": board, "a": lo, "b": hi, "layer": layer}));
                     }
                     self.tool = Tool::Area { kind, points: vec![] };
                 }
@@ -185,6 +185,15 @@ impl Shell {
         true
     }
 
+    /// Place a cutout, then pour the board around it.
+    fn cutout_place(&mut self, board: usize, region: serde_json::Value) {
+        self.engine_job("pcb.place.region", region, move |shell, placed| {
+            if placed.is_some() {
+                shell.engine_start("pcb.pour.repour", json!({"board": board}));
+            }
+        });
+    }
+
     /// Finish the area in progress (Esc or a closing click). Too few points does nothing.
     pub(super) fn area_finish(&mut self) {
         let Tool::Area { kind, points } = self.tool.clone() else { return };
@@ -194,25 +203,21 @@ impl Shell {
         let p = xy(&points);
         match kind {
             Area::KeepoutTrack if points.len() >= 2 => {
-                self.engine("pcb.place.keepout_track", json!({"board": board, "points": p, "width": self.areas.keepout_width, "layer": layer}));
+                self.engine_start("pcb.place.keepout_track", json!({"board": board, "points": p, "width": self.areas.keepout_width, "layer": layer}));
             }
             _ if points.len() < 3 || kind.rect() || kind == Area::KeepoutTrack => {}
             Area::Region => {
                 let net = self.areas.net.clone().filter(|_| self.layers.get(self.active_layer).is_some_and(|l| l.id.is_copper()));
-                self.engine("pcb.place.region", json!({"board": board, "points": p, "layer": layer, "net": net}));
+                self.engine_start("pcb.place.region", json!({"board": board, "points": p, "layer": layer, "net": net}));
             }
             Area::PourCutout => {
-                if self.engine("pcb.place.region", json!({"board": board, "points": p, "layer": layer, "kind": "pour_cutout"})).is_some() {
-                    self.engine("pcb.pour.repour", json!({"board": board}));
-                }
+                self.cutout_place(board, json!({"board": board, "points": p, "layer": layer, "kind": "pour_cutout"}));
             }
             Area::BoardCutout => {
-                if self.engine("pcb.place.region", json!({"board": board, "points": p, "kind": "board_cutout"})).is_some() {
-                    self.engine("pcb.pour.repour", json!({"board": board}));
-                }
+                self.cutout_place(board, json!({"board": board, "points": p, "kind": "board_cutout"}));
             }
             Area::Keepout => {
-                self.engine("pcb.place.region", json!({"board": board, "points": p, "layer": layer, "kind": "keepout"}));
+                self.engine_start("pcb.place.region", json!({"board": board, "points": p, "layer": layer, "kind": "keepout"}));
             }
             _ => {}
         }

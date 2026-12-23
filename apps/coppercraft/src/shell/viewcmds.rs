@@ -235,7 +235,7 @@ impl Shell {
                 let name = format!("{} copy.ccprj", self.session.project.name);
                 if let Some(path) = crate::shell::dialog::FileDialog::new().set_title("Save a copy of the project (you keep working on this one)").add_filter("CopperCraft project", &["ccprj"]).set_file_name(name).save_file() {
                     let path = copy_destination(self.session.path.as_deref(), path);
-                    self.engine("project.save_copy", json!({"path": path, "overwrite": super::file_menu::confirmed(&path)}));
+                    self.engine_start("project.save_copy", json!({"path": path, "overwrite": super::file_menu::confirmed(&path)}));
                 }
             }
             "app.recent_documents.clear_recent_documents" => self.home.clear_recent(),
@@ -246,7 +246,7 @@ impl Shell {
             }
             "app.export.kicad" => {
                 if let Some(dir) = crate::shell::dialog::FileDialog::new().set_title("Folder for the KiCad project").pick_folder() {
-                    self.engine("export.kicad", json!({"dir": dir}));
+                    self.engine_start("export.kicad", json!({"dir": dir}));
                 }
             }
             _ => return false,

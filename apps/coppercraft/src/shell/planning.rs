@@ -222,7 +222,7 @@ impl Shell {
                     }
                     PlanTool::Move { from: None } => PlanTool::Move { from: Some(at) },
                     PlanTool::Move { from: Some(f) } => {
-                        self.engine("pcb.design.board_shape.move_board_shape", json!({"board": bi, "by": [at.x - f.x, at.y - f.y]}));
+                        self.engine_start("pcb.design.board_shape.move_board_shape", json!({"board": bi, "by": [at.x - f.x, at.y - f.y]}));
                         if let Some(Some(q)) = st().on.get_mut(&bi) {
                             *q = *q + (at - f);
                         }

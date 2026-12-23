@@ -247,34 +247,30 @@ impl Shell {
                 if let Some(l) = l.filter(|l| matches!(l, pcb::Layer::Copper(_)) == to_tracks) {
                     p["layer"] = json!(l);
                 }
-                self.engine(command, p);
+                self.engine_start(command, p);
             }
             "pcb.tools.convert.convert_selected_arcs_to_tracks" | "pcb.tools.convert.explode_component_to_free_primitives" | "pcb.tools.convert.create_union_from_selected_objects" | "pcb.tools.convert.break_union" => {
-                self.engine(command, json!({"board": b}));
+                self.engine_start(command, json!({"board": b}));
             }
             "pcb.tools.outline_selected_objects" => {
                 let l = self.layers.get(self.active_layer).map_or(pcb::Layer::Mechanical(1), |l| l.id);
-                self.engine(command, json!({"board": b, "layer": l}));
+                self.engine_start(command, json!({"board": b, "layer": l}));
             }
-            "pcb.tools.remove_unused_pad_shapes" => {
+            "pcb.tools.remove_unused_pad_shapes" | "pcb.tools.legacy_tools.convert_to_standard_via" => {
                 let none = !self.session.selection.iter().any(|x| matches!(x, Sel::Board { board: sb, .. } if *sb == b));
-                self.engine(command, json!({"board": b, "all": none}));
+                self.engine_start(command, json!({"board": b, "all": none}));
             }
             "pcb.tools.convert_via_style" => {
-                self.engine(command, json!({"board": b, "diameter": self.opts.via_diameter, "hole": self.opts.via_hole}));
-            }
-            "pcb.tools.legacy_tools.convert_to_standard_via" => {
-                let none = !self.session.selection.iter().any(|x| matches!(x, Sel::Board { board: sb, .. } if *sb == b));
-                self.engine(command, json!({"board": b, "all": none}));
+                self.engine_start(command, json!({"board": b, "diameter": self.opts.via_diameter, "hole": self.opts.via_hole}));
             }
             "pcb.tools.equalize_net_lengths" => {
-                self.engine("pcb.tools.equalize_net_lengths", json!({"board": b}));
+                self.engine_start("pcb.tools.equalize_net_lengths", json!({"board": b}));
             }
             "edit.origin.reset" => {
                 self.engine("pcb.board.options", json!({"board": b, "origin": null}));
             }
             "pcb.route.unroute.all" => {
-                self.engine("pcb.route.unroute", json!({"board": b}));
+                self.engine_start("pcb.route.unroute", json!({"board": b}));
             }
             "pcb.route.unroute.net" => self.be_set_tool(Edit::UnrouteNet),
             "pcb.route.unroute.connection" => self.be_set_tool(Edit::UnrouteConnection),
@@ -336,7 +332,7 @@ impl Shell {
             (Draw::Room, [a, e]) => ("pcb.place.room", json!({"board": b, "a": pt2(*a), "b": pt2(*e)})),
             _ => return,
         };
-        self.engine(id, p);
+        self.engine_start(id, p);
     }
 
     /// A click with one of these tools. False when the tool is not one.
@@ -360,7 +356,7 @@ impl Shell {
                     Some(h) => p["hole"] = json!(h),
                     None => p["layer"] = super::areas::layer_arg(if layer.is_copper() { layer } else { pcb::Layer::Copper(0) }),
                 }
-                self.engine("pcb.place.pad", p);
+                self.engine_start("pcb.place.pad", p);
             }
             Edit::Arc { centre: None, .. } => self.tool = Tool::Edit(Edit::Arc { centre: Some(at), start: None }),
             Edit::Arc { centre: Some(c), start: None } if at != c => self.tool = Tool::Edit(Edit::Arc { centre: Some(c), start: Some(at) }),
@@ -368,7 +364,7 @@ impl Shell {
                 let r = s.distance(c).round() as Coord;
                 let net = if layer.is_copper() { self.be_net_at(s, tol) } else { None };
                 let p = json!({"board": b, "layer": super::areas::layer_arg(layer), "centre": [c.x, c.y], "radius": r, "start": angle(c, s), "end": angle(c, at), "width": self.be.arc_width, "net": net});
-                self.engine("pcb.place.arc", p);
+                self.engine_start("pcb.place.arc", p);
                 self.tool = Tool::Edit(Edit::Arc { centre: None, start: None });
             }
             Edit::Arc { .. } => {}
@@ -399,12 +395,12 @@ impl Shell {
             },
             Edit::FanPad => match self.be_pad_at(raw, tol) {
                 Some(pad) => {
-                    self.engine("pcb.route.fanout.fan_out_pad", json!({"board": b, "pad": pad}));
+                    self.engine_start("pcb.route.fanout.fan_out_pad", json!({"board": b, "pad": pad}));
                 }
                 None => self.messages.push("Fanout Pad: click an SMD pad".into()),
             },
             Edit::FanConnection => {
-                self.engine("pcb.route.fanout.fan_out_connection", json!({"board": b, "at": [raw.x, raw.y]}));
+                self.engine_start("pcb.route.fanout.fan_out_connection", json!({"board": b, "at": [raw.x, raw.y]}));
             }
             Edit::SelectNet | Edit::UnrouteNet => match self.be_net_at(raw, tol) {
                 Some(net) if e == Edit::SelectNet => {
@@ -412,7 +408,7 @@ impl Shell {
                     self.tool = Tool::Select;
                 }
                 Some(net) => {
-                    self.engine("pcb.route.unroute", json!({"board": b, "net": net}));
+                    self.engine_start("pcb.route.unroute", json!({"board": b, "net": net}));
                 }
                 None => self.messages.push(format!("{}: no copper on a net here", e.name())),
             },
@@ -420,7 +416,7 @@ impl Shell {
                 let hit = self.be_board().and_then(|x| view::pick_board(x, raw, tol));
                 match hit {
                     Some(id) => {
-                        self.engine("pcb.route.unroute", json!({"board": b, "item": id}));
+                        self.engine_start("pcb.route.unroute", json!({"board": b, "item": id}));
                     }
                     None => self.messages.push("Unroute Connection: click a track or via".into()),
                 }
@@ -432,7 +428,7 @@ impl Shell {
                 });
                 match des {
                     Some(d) => {
-                        self.engine("pcb.route.unroute", json!({"board": b, "component": d}));
+                        self.engine_start("pcb.route.unroute", json!({"board": b, "component": d}));
                     }
                     None => self.messages.push("Unroute Component: click a component".into()),
                 }
@@ -449,7 +445,7 @@ impl Shell {
                 }
             }
             Edit::Shape { held: Some((i, split)) } => {
-                self.engine("pcb.outline.vertex", json!({"board": b, "index": i, "to": [at.x, at.y], "split": split}));
+                self.engine_start("pcb.outline.vertex", json!({"board": b, "index": i, "to": [at.x, at.y], "split": split}));
                 self.tool = Tool::Edit(Edit::Shape { held: None });
             }
         }
@@ -460,7 +456,7 @@ impl Shell {
     pub(super) fn edit_tool_delete(&mut self) -> bool {
         let (Tool::Edit(Edit::Shape { held: Some((i, false)) }), Some(b)) = (&self.tool, self.board_index()) else { return false };
         let i = *i;
-        self.engine("pcb.outline.vertex", json!({"board": b, "index": i, "delete": true}));
+        self.engine_start("pcb.outline.vertex", json!({"board": b, "index": i, "delete": true}));
         self.tool = Tool::Edit(Edit::Shape { held: None });
         true
     }
@@ -681,9 +677,7 @@ impl Shell {
         if go {
             let unit = |t: &str| super::panels::with_unit(t, self.units_mm);
             let (dx, dy) = (unit(&self.be.dx), unit(&self.be.dy));
-            if self.engine("edit.move", json!({"dx": dx, "dy": dy})).is_some() {
-                self.be.move_open = false;
-            }
+            self.engine_job("edit.move", json!({"dx": dx, "dy": dy}), |shell, moved| shell.be.move_open &= moved.is_none());
         }
     }
 

@@ -198,11 +198,19 @@ impl Shell {
             self.messages.push("there is no PCB in this project yet: add one with File > New > PCB first".into());
             return;
         }
-        let (Preview { changes, notes }, error) = match preview(&self.session, board, back) {
-            Ok(p) => (p, None),
-            Err(e) => (Preview::default(), Some(e)),
-        };
-        self.eco = Eco { open: true, board, back, changes, notes, error, validated: false, done: false };
+        self.eco_preview(board, back, move |shell, found| {
+            let (Preview { changes, notes }, error) = match found {
+                Ok(p) => (p, None),
+                Err(e) => (Preview::default(), Some(e)),
+            };
+            shell.eco = Eco { open: true, board, back, changes, notes, error, validated: false, done: false };
+        });
+    }
+
+    /// Work out what the update would change, off the window's thread: it is the whole update, on a copy.
+    fn eco_preview(&mut self, board: usize, back: bool, then: impl FnOnce(&mut Shell, Result<Preview, String>) + 'static) {
+        let session = self.session.clone();
+        self.run_job("Comparing Schematic and Board", true, move |worker| worker.watch(|| preview(&session, board, back)), move |shell, found| then(shell, found.and_then(|p| p)));
     }
 
     /// Draw the dialog and act on its buttons.
@@ -271,9 +279,11 @@ impl Shell {
             });
         });
         if annotate {
-            if self.engine("sch.tools.annotate", json!({})).is_some() {
-                self.open_eco_dir(self.eco.board, self.eco.back);
-            }
+            self.engine_job("sch.tools.annotate", json!({}), |shell, done| {
+                if done.is_some() {
+                    shell.open_eco_dir(shell.eco.board, shell.eco.back);
+                }
+            });
         }
         if validate {
             self.eco_validate();
@@ -287,11 +297,10 @@ impl Shell {
     }
 
     pub(super) fn eco_validate(&mut self) {
-        let board = self.eco.board;
-        match preview(&self.session, board, self.eco.back) {
-            Ok(p) => (self.eco.changes, self.eco.notes, self.eco.validated) = (p.changes, p.notes, true),
-            Err(err) => self.eco.error = Some(err),
-        }
+        self.eco_preview(self.eco.board, self.eco.back, |shell, found| match found {
+            Ok(p) => (shell.eco.changes, shell.eco.notes, shell.eco.validated) = (p.changes, p.notes, true),
+            Err(err) => shell.eco.error = Some(err),
+        });
     }
 
     pub(super) fn eco_execute(&mut self) {
@@ -301,16 +310,19 @@ impl Shell {
         }
         let board = self.eco.board;
         let id = if self.eco.back { "sch.update_from_pcb" } else { "pcb.update_from_schematic" };
-        if self.engine(id, json!({"board": board})).is_some() {
-            self.eco.done = true;
-            if self.eco.back {
+        self.engine_job(id, json!({"board": board}), move |shell, done| {
+            if done.is_none() {
                 return;
             }
-            if let Some(i) = self.docs.iter().position(|d| d.kind == DocKind::Pcb && d.index == board) {
-                self.active = i;
-                self.docs[i].fit = Some(Fit::Objects);
+            shell.eco.done = true;
+            if shell.eco.back {
+                return;
             }
-        }
+            if let Some(i) = shell.docs.iter().position(|d| d.kind == DocKind::Pcb && d.index == board) {
+                shell.active = i;
+                shell.docs[i].fit = Some(Fit::Objects);
+            }
+        });
     }
 }
 

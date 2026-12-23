@@ -57,15 +57,15 @@ impl Shell {
         match command {
             "edit.align.align_to_grid" => {
                 let grid = if board.is_some() { super::prefs::board_grid() } else { super::prefs::sheet_grid() };
-                self.engine("edit.align.align_to_grid", json!({"grid": grid}));
+                self.engine_start("edit.align.align_to_grid", json!({"grid": grid}));
             }
             "edit.align.move_all_components_origin_to_grid" => {
                 let Some(b) = board else { return false };
-                self.engine("edit.align.move_all_components_origin_to_grid", json!({"board": b, "grid": super::prefs::board_grid()}));
+                self.engine_start("edit.align.move_all_components_origin_to_grid", json!({"board": b, "grid": super::prefs::board_grid()}));
             }
             "pcb.designators.tidy" => {
                 let Some(b) = board else { return false };
-                self.engine("pcb.designators.tidy", json!({"board": b}));
+                self.engine_start("pcb.designators.tidy", json!({"board": b}));
             }
             "edit.align.align" | "pcb.tools.component_placement.align_components" => self.align.win = Some(Win::Align),
             "edit.align.position_component_text" => {
@@ -161,9 +161,7 @@ impl Shell {
                     Axis::Spread => Some("distribute_v"),
                     Axis::Keep => None,
                 };
-                for m in [hm, vm].into_iter().flatten() {
-                    self.engine("edit.align", json!({"mode": m}));
-                }
+                self.engine_each([hm, vm].into_iter().flatten().map(|m| ("edit.align", json!({"mode": m}))));
             }
             Win::Text => {
                 let Some(b) = board else { return };
@@ -178,7 +176,7 @@ impl Shell {
                     self.messages.push("Position Component Text: pick a spot for the designator or the comment".into());
                     return;
                 }
-                self.engine("edit.align.position_component_text", p);
+                self.engine_start("edit.align.position_component_text", p);
             }
         }
         self.align.win = None;

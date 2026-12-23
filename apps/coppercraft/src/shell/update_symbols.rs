@@ -129,22 +129,28 @@ impl Shell {
         d
     }
 
-    /// Update the ticked parts in one undo step. True when done.
-    fn usym_apply(&mut self, d: &mut UpdateSymbols) -> bool {
+    /// Update the ticked parts in one undo step. The dialog closes when it is done.
+    fn usym_apply(&mut self) {
+        let Some(d) = &self.pn.usym else { return };
         let ticked: Vec<&Row> = d.rows.iter().filter(|r| r.on).collect();
         let wiring = ticked.iter().any(|r| r.wiring);
         if ticked.is_empty() || wiring && !d.allow {
-            return false;
+            return;
         }
         let designators: Vec<&str> = ticked.iter().map(|r| r.designator.as_str()).collect();
-        if self.engine("library.update_symbols", json!({"designators": designators, "apply": true, "allow_pin_changes": wiring})).is_none() {
-            d.error = Some(self.notice.clone());
-            return false;
-        }
-        if wiring {
-            self.messages.push("Update Symbols From Libraries: pins changed; run Project > Compile Document to find wires left unconnected".into());
-        }
-        true
+        let params = json!({"designators": designators, "apply": true, "allow_pin_changes": wiring});
+        self.engine_job("library.update_symbols", params, move |shell, done| {
+            if done.is_none() {
+                if let Some(d) = &mut shell.pn.usym {
+                    d.error = Some(shell.notice.clone());
+                }
+                return;
+            }
+            shell.pn.usym = None;
+            if wiring {
+                shell.messages.push("Update Symbols From Libraries: pins changed; run Project > Compile Document to find wires left unconnected".into());
+            }
+        });
     }
 
     pub(super) fn usym_window(&mut self, ctx: &egui::Context) {
@@ -217,11 +223,11 @@ impl Shell {
                 cancel = ui.button(if d.rows.is_empty() { "Close" } else { "Cancel" }).clicked();
             });
         });
-        if ok && self.usym_apply(&mut d) {
-            return;
-        }
         if open && !cancel {
             self.pn.usym = Some(d);
+        }
+        if ok {
+            self.usym_apply();
         }
     }
 }
@@ -249,14 +255,15 @@ mod tests {
         let r1 = shell.session.project.sheets[sheet].items.iter().find(|i| matches!(&i.kind, coppercraft_model::sch::Kind::Component(c) if c.designator == "R1")).unwrap().id.0;
         shell.session.run("edit.select", json!({"items": [coppercraft_engine::Sel::Sheet { sheet, id: r1 }]})).unwrap();
         shell.dispatch(COMMAND);
-        let mut d = shell.pn.usym.take().unwrap();
+        let d = shell.pn.usym.as_ref().unwrap();
         assert_eq!(d.rows.iter().map(|r| (r.designator.as_str(), r.on, r.wiring)).collect::<Vec<_>>(), [("R1", true, true), ("R2", false, true)]);
 
         let before = shell.session.project.clone();
-        assert!(!shell.usym_apply(&mut d), "moved pins wait for the confirmation");
-        assert_eq!(shell.session.project, before);
-        d.allow = true;
-        assert!(shell.usym_apply(&mut d));
+        shell.usym_apply();
+        assert_eq!(shell.session.project, before, "moved pins wait for the confirmation");
+        shell.pn.usym.as_mut().unwrap().allow = true;
+        shell.usym_apply();
+        assert!(shell.pn.usym.is_none());
         assert_eq!(shell.usym_rows().rows.len(), 1, "only R1 was updated");
         shell.session.run("edit.undo", json!({})).unwrap();
         assert_eq!(shell.session.project, before);

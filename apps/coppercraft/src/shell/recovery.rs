@@ -142,6 +142,10 @@ impl Shell {
     }
 
     fn finish_guard_if_ready(&mut self, ctx: &egui::Context) {
+        // Files half written are worth nothing: close once they are done.
+        if self.job_writing() {
+            return;
+        }
         let Some(after) = self.rec.closing.clone() else { return };
         let needs_save = self.needs_save(&after);
         if (!needs_save || automated()) && let Some(after) = self.rec.closing.take() {
@@ -183,9 +187,12 @@ impl Shell {
         }
         self.title(ctx);
 
-        if ctx.input(|i| i.viewport().close_requested()) && !self.rec.may_close && self.unsaved() && !super::native_menu::close_swallowed() {
+        if ctx.input(|i| i.viewport().close_requested()) && !self.rec.may_close && (self.job_writing() || self.unsaved()) && !super::native_menu::close_swallowed() {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
             self.guard(After::Window);
+        }
+        if self.job_writing() {
+            return;
         }
         let choice = if let Some(after) = &self.rec.closing {
             let name = self.display_name();

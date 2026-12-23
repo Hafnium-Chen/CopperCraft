@@ -383,17 +383,26 @@ pub fn check(board: &Board) -> Vec<Violation> {
 
 /// Run every check with exactly `rules` (no fallbacks).
 pub fn check_rules(board: &Board, rules: &[Rule]) -> Vec<Violation> {
+    let step = |n, what| _ = coppercraft_model::progress::report(what, n, 8);
+    step(0, "Checking sizes");
     let mut cx = Ctx::flatten(board, rules);
     cx.unsupported_scopes();
+    step(1, "Checking clearances");
     cx.pairs(board);
+    step(2, "Checking the board edge");
     cx.edges(board);
+    step(3, "Checking what the fab can make");
     cx.fab(board);
     cx.mfg(board);
+    step(4, "Checking for open connections");
     cx.routing(board);
     cx.vias();
+    step(5, "Checking part placement");
     cx.placement(board);
+    step(6, "Checking parallel tracks and pad entries");
     cx.parallel();
     cx.smd_entry();
+    step(7, "Checking high-speed nets");
     cx.hispeed(board);
     names::rewrite(board, &mut cx.out);
     cx.out

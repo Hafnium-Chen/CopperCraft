@@ -355,9 +355,7 @@ impl Shell {
         let hl_now = self.net_hl;
         let cells = &mut self.pn.cells;
         egui::ScrollArea::vertical().show(ui, |ui| class_list(ui, b, bi, hl_now, &mut act, &mut hl, Some((cells, &mut ops))));
-        for (c, p) in ops {
-            self.engine(c, p);
-        }
+        self.engine_each(ops);
         self.pn_go(bi, act, hl);
     }
 
@@ -592,7 +590,14 @@ impl Shell {
     }
 
     pub(super) fn pn_run_drc(&mut self, board: usize) {
-        let Some(v) = self.engine("pcb.drc", json!({"board": board})) else { return };
+        self.engine_job("pcb.drc", json!({"board": board}), move |shell, v| {
+            if let Some(v) = v {
+                shell.pn_drc_done(board, &v);
+            }
+        });
+    }
+
+    fn pn_drc_done(&mut self, board: usize, v: &Value) {
         let found = v.get("violations").and_then(Value::as_array).cloned().unwrap_or_default();
         let text = |v: &Value| v.as_str().map(String::from).unwrap_or_else(|| v.to_string());
         self.pn.drc = Some((
@@ -608,7 +613,7 @@ impl Shell {
             v["count"].as_u64().unwrap_or(found.len() as u64) as usize,
         ));
         // The same markers Tools > Design Rule Check leaves on the board.
-        self.drc = Some((board, super::super::checks::drc_markers(&v)));
+        self.drc = Some((board, super::super::checks::drc_markers(v)));
     }
 
     pub(super) fn pn_rules(&mut self, ui: &mut Ui) {

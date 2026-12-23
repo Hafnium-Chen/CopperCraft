@@ -39,7 +39,7 @@ impl Shell {
 
     fn via_put(&mut self, board: usize, at: Point, net: String) {
         let p = json!({"board": board, "at": [at.x, at.y], "diameter": self.opts.via_diameter, "hole": self.opts.via_hole, "net": net});
-        self.engine("pcb.place.via", p);
+        self.engine_start("pcb.place.via", p);
     }
 
     /// The rows the list shows: the nets, then No Net.

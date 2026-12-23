@@ -79,7 +79,7 @@ impl Shell {
         }
         let id = ids.remove(from);
         ids.insert(to, id);
-        self.engine("pcb.pour.reorder", json!({"board": board, "ids": ids}));
+        self.engine_start("pcb.pour.reorder", json!({"board": board, "ids": ids}));
     }
 
     /// Tick or untick pour `id`.
@@ -97,16 +97,16 @@ impl Shell {
         let (on, off) = (ticked(false), ticked(true));
         match what {
             "repour" if !on.is_empty() => {
-                self.engine("pcb.pour.repour", json!({"board": board, "ids": on}));
+                self.engine_start("pcb.pour.repour", json!({"board": board, "ids": on}));
             }
             "repour_all" => {
-                self.engine("pcb.pour.repour", json!({"board": board}));
+                self.engine_start("pcb.pour.repour", json!({"board": board}));
             }
             "shelve" if !on.is_empty() => {
-                self.engine("pcb.tools.polygon_pours.shelve_selected", json!({"board": board, "ids": on}));
+                self.engine_start("pcb.tools.polygon_pours.shelve_selected", json!({"board": board, "ids": on}));
             }
             "restore" if !off.is_empty() => {
-                self.engine("pcb.tools.polygon_pours.restore_selected", json!({"board": board, "ids": off}));
+                self.engine_start("pcb.tools.polygon_pours.restore_selected", json!({"board": board, "ids": off}));
             }
             "select" if !on.is_empty() => {
                 let items: Vec<Value> = on.iter().map(|id| json!({"in": "board", "board": board, "id": id})).collect();

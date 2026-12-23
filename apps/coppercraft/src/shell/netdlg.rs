@@ -85,10 +85,12 @@ impl Shell {
         let Some(mut p) = act else { return };
         p["board"] = json!(bi);
         let renamed = p.get("rename").is_some() || p.get("add").is_some();
-        if self.engine("pcb.design.netlist.edit_nets", p).is_some() {
-            let d = &mut self.align.nets;
-            d.sel = if renamed { Some(d.name.trim().to_string()) } else { None };
-        }
+        self.engine_job("pcb.design.netlist.edit_nets", p, move |shell, done| {
+            if done.is_some() {
+                let d = &mut shell.align.nets;
+                d.sel = if renamed { Some(d.name.trim().to_string()) } else { None };
+            }
+        });
     }
 
     /// Screenshot hooks: `nets:open`, `nets:sel=NAME`, `nets:name=TEXT`.
