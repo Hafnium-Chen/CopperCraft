@@ -100,6 +100,7 @@ mod place_more;
 mod docs;
 mod drag;
 mod drag_push;
+mod drag_via;
 mod guides;
 mod drawing;
 mod blanket;
