@@ -49,6 +49,10 @@ impl Shell {
         if self.sheet_index() != Some(p.sheet) || self.session.edits != p.edits || !self.session.selection.is_empty() {
             return None;
         }
+        self.shown_text(p)
+    }
+
+    fn shown_text(&self, p: &Picked) -> Option<Shown> {
         let sheet = self.session.project.sheets.get(p.sheet)?;
         let (kind, name) = p.label.split_once(':')?;
         let (designator, unit) = name.split_once('#').map_or((name, None), |(a, b)| (a, b.parse::<u32>().ok()));
@@ -84,6 +88,32 @@ impl Shell {
             picked.edits = self.session.edits;
             self.st.part_text = Some(picked);
         }
+    }
+
+    /// Space on a part's text, held or selected: turn it by `by` degrees where it is. False when
+    /// neither is there.
+    pub(in crate::shell) fn turn_part_text(&mut self, by: f64) -> bool {
+        let Some(label) = self.opts.drag_text.clone().filter(|_| self.drag.is_some()) else {
+            let Some(t) = self.picked_text() else { return false };
+            self.set_part_text(&t, ("rotation", json!((t.rotation + by).rem_euclid(360.0))));
+            return true;
+        };
+        let Some(sheet) = self.sheet_index() else { return false };
+        if let Some((id, name)) = label.strip_prefix("P:").and_then(|l| l.split_once('|')) {
+            let angle = self.session.project.sheets[sheet].items.iter().find_map(|i| match &i.kind {
+                sch::Kind::Component(c) if i.id.0.to_string() == id => c.shown.iter().flatten().find(|t| t.name.eq_ignore_ascii_case(name)).map(|t| c.placement.angle(t.angle)),
+                _ => None,
+            });
+            let Some(angle) = angle else { return false };
+            self.engine("sch.component.set_param", json!({"sheet": sheet, "id": id.parse::<u64>().unwrap_or(0), "name": name, "angle": (angle + by).rem_euclid(360.0)}));
+        } else {
+            let p = Picked { sheet, label, edits: self.session.edits };
+            let Some(t) = self.shown_text(&p) else { return false };
+            self.st.part_text = Some(p);
+            self.set_part_text(&t, ("rotation", json!((t.rotation + by).rem_euclid(360.0))));
+        }
+        self.redo_drag_preview();
+        true
     }
 
     pub(in crate::shell) fn pn_part_text_props(&mut self, ui: &mut Ui) -> bool {

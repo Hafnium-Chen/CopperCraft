@@ -5,7 +5,7 @@ use super::{cell, len_text};
 use crate::shell::{Shell, font_pick};
 use crate::view;
 use coppercraft_engine::Sel;
-use coppercraft_model::pcb;
+use coppercraft_model::{part_text, pcb};
 use egui::{Ui, vec2};
 use serde_json::{Map, Value, json};
 
@@ -31,6 +31,20 @@ impl Shell {
         };
         let all: Option<Vec<_>> = self.session.selection.iter().map(text).collect();
         all.filter(|t| !t.is_empty())
+    }
+
+    /// Whether automatic placement still has all the selected texts. None when one of them is not a
+    /// part's designator or comment.
+    pub(in crate::shell) fn texts_autoposition(&self) -> Option<bool> {
+        let auto = |s: &Sel| {
+            let Sel::Part { board, id, item } = *s else { return None };
+            let c = self.session.project.boards.get(board)?.components.iter().find(|c| c.id.0 == id)?;
+            let i = c.footprint.items.iter().find(|i| i.id.0 == item)?;
+            let pcb::Kind::Text(t) = &i.kind else { return None };
+            Some(!part_text::by_hand(c, part_text::board_text(c, t)?))
+        };
+        let all: Vec<bool> = self.session.selection.iter().map(auto).collect::<Option<_>>()?;
+        (!all.is_empty()).then(|| all.iter().all(|a| *a))
     }
 
     /// Change the selected texts together: one `pcb.text.set`, so one undo step.
@@ -77,7 +91,8 @@ impl Shell {
             ("Text Height", "height", shared(&texts, |t| len_text(t.height, mm))),
             ("Stroke Width", "stroke", shared(&texts, |t| len_text(t.stroke, mm))),
         ];
-        let (mut set, mut words, mut layer) = (None, None, None);
+        let auto = self.texts_autoposition();
+        let (mut set, mut words, mut layer, mut place) = (None, None, None, None);
         let cells = &mut self.pn.cells;
         egui::Grid::new("pn_board_text").num_columns(2).spacing(vec2(10.0, 3.0)).show(ui, |ui| {
             if let Some(d) = &owner {
@@ -110,12 +125,21 @@ impl Shell {
                 }
                 ui.end_row();
             }
+            if let Some(mut on) = auto {
+                ui.label("Autoposition");
+                if ui.checkbox(&mut on, "").on_hover_text("On: Tidy Designators may move this text. Off: it stays where you put it. Turn it on to put it back beside its part.").changed() {
+                    place = Some(on);
+                }
+                ui.end_row();
+            }
         });
         let mixed = texts.iter().any(|t| t.font != texts[0].font);
         let font = font_pick::picker_mixed(ui, "board_text_font", &texts[0].font, "Stroke", font_pick::STROKE_HOVER, mixed);
         ui.add_space(8.0);
         if let Some((key, typed)) = set {
             self.set_board_texts(key, &typed);
+        } else if let Some(on) = place {
+            self.engine("pcb.text.set", json!({"autoposition": on}));
         } else if let Some(l) = layer {
             self.engine("pcb.text.set", json!({"layer": l}));
         } else if let Some(f) = font {

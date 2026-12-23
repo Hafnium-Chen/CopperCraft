@@ -655,12 +655,11 @@ pub(crate) fn transform(s: &mut Session, sel: Sel, f: &dyn Fn(Point) -> Point, t
             if !matches!(i.kind, pcb::Kind::Text(_)) {
                 return Err(owned(c, &i.kind));
             }
-            let pl = c.placement;
-            let texts = board_mut(s, board)?.components.iter_mut().filter(|c| c.id == Id(id)).flat_map(|c| &mut c.footprint.items);
-            for t in texts.filter(|i| i.id == Id(item)).filter_map(|i| if let pcb::Kind::Text(t) = &mut i.kind { Some(t) } else { None }) {
+            texts::edit(s, board, id, item, |t, pl| {
                 t.at = pl.unapply(f(pl.apply(t.at)));
                 t.angle = (t.angle + if pl.mirror { -turn } else { turn }).rem_euclid(360.0);
-            }
+                Ok(true)
+            })?;
         }
     }
     Ok(())
