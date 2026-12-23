@@ -17,23 +17,31 @@ fn part(id: &str) -> LibPart {
     p
 }
 
+/// A part of the library, drawn otherwise than those of the project.
+fn team(id: &str) -> LibPart {
+    let mut p = part(id);
+    p.symbol.pins[0].name = "T".into();
+    p.footprint.name = "R_TEAM".into();
+    p
+}
+
 /// A saved project with AMP, REG and BARE (which has no footprint), and `team`, a git library
 /// made for the test that has TEAM-R.
-struct Bench { s: Shell, ctx: egui::Context, dir: PathBuf }
+pub(in crate::shell) struct Bench { pub(in crate::shell) s: Shell, ctx: egui::Context, dir: PathBuf }
 
 impl Drop for Bench {
     fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.dir); }
 }
 
 impl Bench {
-    fn new(name: &str, shared: bool) -> Bench {
+    pub(in crate::shell) fn new(name: &str, shared: bool) -> Bench {
         let dir = std::env::temp_dir().join(format!("coppercraft-contribwin-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let bare = dir.join("team.git");
         std::fs::create_dir_all(&bare).unwrap();
         sh(&bare, &["init", "-q", "--bare", "-b", "main"]);
         sh(&dir, &["clone", "-q", "team.git", "work"]);
-        cclib::save(&dir.join("work/parts.cclib"), &[part("TEAM-R")]).unwrap();
+        cclib::save(&dir.join("work/parts.cclib"), &[team("TEAM-R")]).unwrap();
         for args in [&["add", "."][..], &["commit", "-q", "-m", "start"], &["push", "-q", "origin", "HEAD:main"]] { sh(&dir.join("work"), args); }
         cclib::write(&dir.join("kestrel.cclib"), &[part("AMP"), part("REG"), LibPart { footprint: Default::default(), ..part("BARE") }], &[]).unwrap();
         let ctx = egui::Context::default();
@@ -93,7 +101,17 @@ impl Bench {
         self.settle()
     }
 
-    fn log(&self) -> String {
+    /// Point `team` at a place nobody on this computer agreed to, which a project can do: it has
+    /// what the library had.
+    pub(in crate::shell) fn move_library(&mut self) -> String {
+        let to = self.dir.join("elsewhere.git");
+        std::fs::rename(self.dir.join("team.git"), &to).unwrap();
+        let at = to.to_string_lossy().into_owned();
+        self.s.session.project.libraries[0].url.clone_from(&at);
+        at
+    }
+
+    pub(in crate::shell) fn log(&self) -> String {
         sh(&self.dir.join("team.git"), &["log", "--format=%an <%ae> %s", "main"])
     }
 }
@@ -106,7 +124,7 @@ fn says(texts: &[String], what: &str) {
 fn a_finished_part_is_sent_with_enter() {
     let mut b = Bench::new("send", true);
     let texts = b.open(&["AMP"]);
-    for what in ["CopperCraft parts", "Soon", "team", "2 pins", "every pin has a pad", "has a link", "not yet", "Check Now...", "no part with this number", "Sent as not verified until checked", "Test Sender <sender@example.com>"] {
+    for what in ["CopperCraft parts", "Soon", "team", "2 pins", "every pin has a pad", "has a link", "not yet", "Check Now...", "no part with this number", "Sent as not verified", "Test Sender <sender@example.com>", "main", "Add AMP", "team.git", "AMP-9", "https://example.com/ds.pdf", "Name of a pad", "1   2"] {
         says(&texts, what);
     }
     assert!(b.ready());
@@ -129,7 +147,7 @@ fn the_preview_shows_the_texts_and_what_stays() {
     b.open(&["AMP", "REG"]);
     assert!(b.ready());
     let texts = b.act(Act::Preview);
-    for what in ["AMP-9", "https://example.com/ds.pdf", "Text on its footprint", "its 2 pads"] { says(&texts, what) }
+    for what in ["AMP-9", "https://example.com/ds.pdf", "Text on its footprint", "with 2 pins and 2 pads"] { says(&texts, what) }
     says(&b.act(Act::Preview), "every pin has a pad");
 }
 
@@ -161,10 +179,27 @@ fn a_send_that_fails_says_why_and_stays_open() {
     b.open(&["AMP"]);
     std::fs::rename(b.dir.join("team.git"), b.dir.join("away.git")).unwrap();
     says(&b.enter(), "nothing was sent");
-    assert!(b.s.align.contribute.is_some());
+    assert!(b.s.align.contribute.is_some() && !b.ready());
+    says(&b.frame(vec![]), "cannot be reached");
     std::fs::rename(b.dir.join("away.git"), b.dir.join("team.git")).unwrap();
+    says(&b.settle(), "Try Again");
+    b.act(Act::Again);
     b.enter();
     assert!(b.s.align.contribute.is_none(), "and it can be sent again");
+}
+
+/// Enter sends what is on screen. When the library moved on since, it is shown anew first.
+#[test]
+fn only_what_the_window_shows_is_sent() {
+    let mut b = Bench::new("shown", true);
+    b.open(&["AMP"]);
+    let work = b.dir.join("work");
+    cclib::save(&work.join("parts.cclib"), &[team("TEAM-R"), team("TEAM-S")]).unwrap();
+    for args in [&["add", "."][..], &["commit", "-q", "-m", "theirs"], &["push", "-q", "origin", "HEAD:main"]] { sh(&work, args); }
+    says(&b.enter(), "check again");
+    assert!(b.log().starts_with("t <t@example.com> theirs"));
+    b.enter();
+    assert!(b.log().contains("Add AMP") && b.s.align.contribute.is_none());
 }
 
 #[test]
@@ -174,4 +209,28 @@ fn a_project_with_no_git_library_offers_to_add_one() {
     says(&texts, "no shared git library yet");
     says(&texts, "Add Git Library...");
     assert!(!b.ready());
+}
+
+/// The project names the address, so the first check of a new one waits for a yes.
+#[test]
+fn a_new_address_is_asked_about_in_the_window_before_anything_goes_there() {
+    let mut b = Bench::new("address", true);
+    let at = b.move_library();
+    let texts = b.open(&["AMP"]);
+    for what in ["Is this address right?", "Use This Address", at.as_str()] { says(&texts, what) }
+    assert!(!b.ready() && !texts.iter().any(|t| t == "Preview" || t == "What is sent" || t == "Ready to share?"), "{texts:?}");
+    b.enter();
+    assert!(b.s.align.contribute.is_some(), "Enter does not say yes");
+    says(&b.act(Act::Approve(at)), "Ready to share?");
+    assert!(b.ready());
+    // It is not asked again on this computer.
+    says(&b.open(&["AMP"]), "Ready to share?");
+}
+
+#[test]
+fn a_text_that_may_be_a_price_has_a_note_beside_it() {
+    let mut b = Bench::new("doubt", true);
+    b.s.session.library.parts.iter_mut().find(|p| p.id == "AMP").unwrap().description = "AUD 1 / AUD 2".into();
+    says(&b.open(&["AMP"]), "\"AUD 1 / AUD 2\" may hold a price");
+    assert!(b.ready());
 }

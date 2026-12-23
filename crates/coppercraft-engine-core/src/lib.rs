@@ -493,12 +493,14 @@ impl Session {
     /// own (the caller's undo step and snapshot cover it).
     pub fn run_within(&mut self, id: &str, params: Value) -> Result<Value> {
         let cmd = self.command(id).ok_or_else(|| Error::Unknown(id.into()))?;
+        by_name(cmd, &params)?;
         (cmd.run)(self, params)
     }
 
     /// Run one command. On error the project is left as it was.
     pub fn run(&mut self, id: &str, params: Value) -> Result<Value> {
         let cmd = self.command(id).ok_or_else(|| Error::Unknown(id.into()))?;
+        by_name(cmd, &params)?;
         // Each result gets a `message` sentence for the Messages panel (messages.rs).
         let said = if messages::wants_params(id) { params.clone() } else { Value::Null };
         let picked = params.get("items").and_then(Value::as_array).map_or(self.selection.len(), Vec::len);
@@ -548,6 +550,7 @@ impl Session {
     /// but the project, so putting it back leaves no trace (no file written, no history moved).
     pub fn preview(&mut self, id: &str, params: Value) -> Result<Project> {
         let cmd = self.command(id).ok_or_else(|| Error::Unknown(id.into()))?;
+        by_name(cmd, &params)?;
         if !cmd.edits || !PREVIEWS.contains(&id) {
             return Err(Error::Refused(format!("{id} cannot be previewed (only {} can); run it instead", PREVIEWS.join(", "))));
         }
@@ -626,6 +629,13 @@ impl Session {
         self.redo.clear();
         self.dirty = false;
     }
+}
+
+/// Refuse params that are not given by name. A list in the order of the fields would be read as
+/// well, but what asks a person before a command runs looks a parameter up by its name.
+fn by_name(cmd: &Command, params: &Value) -> Result<()> {
+    if params.is_object() || params.is_null() { return Ok(()) }
+    Err(Error::Params { command: cmd.id.into(), msg: format!("give each parameter by name in an object, such as {}, not as a list or a single value. Nothing was run", (cmd.example)()) })
 }
 
 /// Parse a command's params into its own type, with a message that names the command.

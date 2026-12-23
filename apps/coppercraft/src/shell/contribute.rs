@@ -5,6 +5,7 @@
 use super::fp_choose::Target;
 use super::jobs::Job;
 use super::{Shell, dialog, msgs, soon};
+use coppercraft_engine::commands::contribute::address;
 use coppercraft_engine::commands::libs::is_folder;
 use coppercraft_engine::{Session, cclib_files};
 use dialog::{Mark, Part, Popup, Size, button, main_button, mark};
@@ -21,6 +22,8 @@ pub struct Contribute {
     /// The file of a pinned folder the parts go into, when the user chose one.
     file: Option<String>,
     project_name_ok: bool,
+    /// The address the user said yes to here.
+    approve: String,
     preview: bool,
     seen: Option<Seen>,
     job: Option<Job<Result<Value, String>>>,
@@ -44,6 +47,9 @@ enum Act {
     CheckNow(String),
     Save(String),
     NameOk,
+    /// Use the address the library has.
+    Approve(String),
+    Again,
     Preview,
     Send,
     Close,
@@ -114,7 +120,7 @@ fn lines(found: &Value) -> Vec<Line> {
     let open = parts.iter().find(|p| p["verified"] != true);
     let checked = parts.iter().filter(|p| p["verified"] == true).count();
     let detail = match one {
-        Some(_) if checked == 1 => "yes".into(),
+        Some(_) if checked == 1 => "yes, but others get it as not verified, as a check names who made it".into(),
         Some(_) => "not yet".into(),
         None => format!("{checked} of {all}"),
     };
@@ -123,7 +129,7 @@ fn lines(found: &Value) -> Vec<Line> {
     let held = |what: &str| parts.iter().filter(|p| p["in_library"] == what).count();
     let twin = parts.iter().find(|p| p["same_number"].is_string());
     let (sign, detail) = match (held("different"), held("same"), twin) {
-        _ if held("not_checked") > 0 => (Sign::Note, "looked up when it is sent".into()),
+        _ if held("not_checked") > 0 => (Sign::Stop, "not known until the library answers".into()),
         (0, 0, None) => (Sign::Fine, if one.is_some_and(|p| p["mpn"] == "") { "no part with this name" } else { "no part with this number" }.into()),
         (0, 0, Some(p)) => (Sign::Note, format!("{} has the number {}", text(&p["same_number"]), text(&p["mpn"]))),
         (0, n, _) if n == all => (Sign::Stop, "the same is there, so there is nothing to send".into()),
@@ -142,6 +148,7 @@ fn lines(found: &Value) -> Vec<Line> {
         let button = match kind {
             _ if footprint => Some(("Choose Footprint...", Act::ChooseFootprint(id.clone()))),
             "unsaved" => Some(("Save", Act::Save(id.clone()))),
+            "unreachable" => Some(("Try Again", Act::Again)),
             "project_name" => Some(("It Is an Ordinary Word", Act::NameOk)),
             _ => None,
         };
@@ -151,9 +158,56 @@ fn lines(found: &Value) -> Vec<Line> {
             "pins_without_pad" => "its footprint has no pad for some pins".into(),
             _ => text(&p["text"]),
         };
-        out.push(line(Sign::Stop, &id, why, button));
+        let name = if id.is_empty() { text(&found["library"]) } else { id };
+        out.push(line(Sign::Stop, &name, why, button));
+    }
+    // What a row above does not say already.
+    for w in list(found, "warnings").filter_map(Value::as_str).filter(|w| !w.contains("no datasheet link is sent; ") && !w.contains("same maker's part number")) {
+        let (name, why) = w.split_once(": ").filter(|(id, _)| parts.iter().any(|p| p["part"] == *id)).unwrap_or(("Please check", w));
+        out.push(line(Sign::Note, name, why.split("; part.set").next().unwrap_or(why).into(), None));
     }
     out
+}
+
+/// The texts of one part, exactly as they go out. Those of the same kind, such as the names of its
+/// pins, are one row.
+fn texts(part: &Value) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = vec![];
+    for pair in list(part, "sent") {
+        let (what, words) = (capital(pair[0].as_str().unwrap_or_default()), pair[1].as_str().unwrap_or_default());
+        match out.iter_mut().find(|r| r.0 == what) {
+            Some(r) => r.1 = format!("{}   {words}", r.1),
+            None => out.push((what, words.into())),
+        }
+    }
+    out
+}
+
+/// What a check found would be sent, as text: for the question about an agent's send.
+pub(super) fn described(found: &Value) -> String {
+    let commit = &found["commit"];
+    let mut out = vec![
+        format!("Library: {}", text(&found["library"])),
+        format!("Address: {}", text(&found["url"])),
+        format!("Branch: {}", text(&commit["branch"])),
+        format!("Files: {}", list(found, "files").map(|f| text(&f["path"])).collect::<Vec<_>>().join(", ")),
+        format!("From: {}", text(&commit["author"])),
+        format!("Message: {}", text(&commit["message"])),
+    ];
+    out.extend(list(found, "project_name_in").map(|n| format!("HOLDS THIS PROJECT'S NAME: {} {} \"{}\"", text(&n["part"]), text(&n["what"]), text(&n["text"])).replace(":  ", ": ")));
+    out.extend(list(found, "warnings").map(|w| format!("Note: {}", text(w))));
+    for p in list(found, "parts").filter(|p| list(p, "sent").next().is_some()) {
+        out.push(format!("\n{}, every text that is sent:", text(&p["part"])));
+        out.extend(texts(p).into_iter().map(|(what, words)| format!("  {what}: {words}")));
+    }
+    out.join("\n")
+}
+
+/// Where a check of `library` goes, for the question about an agent's.
+pub(super) fn going(s: &Session, library: &str) -> Option<String> {
+    let (at, known) = address(s, library).ok()?;
+    let about = if known { "Git reads the library there. Nothing is sent." } else { "NEW ADDRESS: it came with the project and has not been used on this computer. Git may give it a sign-in saved here, so allow this only if you know it. Nothing is sent." };
+    Some(format!("Library: {library}\nAddress: {at}\n{about}"))
 }
 
 /// What goes and what stays, in a sentence each.
@@ -166,14 +220,15 @@ fn summary(found: &Value) -> String {
     if list(found, "parts").flat_map(|p| list(p, "sent")).any(|s| s[0].as_str().is_some_and(|n| n.starts_with("parameter"))) { what.push("electrical values") }
     if any("datasheet", json!("")) { what.push("datasheet link") }
     let last = what.pop().unwrap_or_default();
-    format!("The {} and {last}. Your project name, prices, notes and file locations stay here.", what.join(", "))
+    let stays = if list(found, "project_name_in").next().is_some() { "Prices" } else { "Your project name, prices" };
+    format!("The {} and {last}, with no text but these. {stays}, notes and file locations stay here.", what.join(", "))
 }
 
 impl Shell {
     /// Open the window on these library parts.
     pub(super) fn contribute_open(&mut self, parts: Vec<String>) {
         let library = self.contribute_places().first().map(|p| p.name.clone()).unwrap_or_default();
-        self.align.contribute = Some(Contribute { parts, library, file: None, project_name_ok: false, preview: false, seen: None, job: None, found: None, refused: String::new() });
+        self.align.contribute = Some(Contribute { parts, library, file: None, project_name_ok: false, approve: String::new(), preview: false, seen: None, job: None, found: None, refused: String::new() });
     }
 
     /// A part or library changed: look again.
@@ -207,9 +262,11 @@ impl Shell {
     fn contribute_act(&mut self, act: Act) {
         let Some(c) = &mut self.align.contribute else { return };
         match act {
-            Act::To(name) => (c.library, c.file, c.seen) = (name, None, None),
+            Act::To(name) => (c.library, c.file, c.found, c.seen) = (name, None, None, None),
+            Act::Approve(address) => (c.approve, c.found, c.seen) = (address, None, None),
             Act::File(file) => (c.file, c.seen) = (Some(file), None),
             Act::NameOk => (c.project_name_ok, c.seen) = (true, None),
+            Act::Again => (c.refused, c.seen) = (String::new(), None),
             Act::Preview => c.preview ^= true,
             Act::Close => self.align.contribute = None,
             Act::AddLibrary => {
@@ -229,7 +286,10 @@ impl Shell {
     /// goes on as it is whatever comes of it.
     fn contribute_send(&mut self) {
         let Some(c) = &self.align.contribute else { return };
-        let (params, library, mut copy) = (c.params(), c.library.clone(), self.session.clone());
+        let (mut params, library, mut copy) = (c.params(), c.library.clone(), self.session.clone());
+        // Only what this window shows is sent: anything else has another digest.
+        let Some(digest) = c.settled().map(|f| f["digest"].clone()) else { return };
+        params["digest"] = digest;
         let work = move |_: &super::jobs::Worker<Result<Value, String>>| copy.run("library.contribute", params).map_err(|e| e.to_string());
         self.run_job_writing("Contribute Part", true, work, move |shell, got| match got.and_then(|r| r) {
             Ok(v) => {
@@ -246,12 +306,13 @@ impl Shell {
         });
     }
 
-    /// Screenshot hooks: `contrib:open=ID,ID`, `contrib:to=LIBRARY`, `contrib:preview`, `contrib:send`.
+    /// Screenshot hooks: `contrib:open=ID,ID`, `contrib:to=LIBRARY`, `contrib:approve=ADDRESS`, `contrib:preview`, `contrib:send`.
     pub(super) fn contribute_dev(&mut self, c: &str) -> bool {
         let Some(c) = c.strip_prefix("contrib:") else { return false };
         match c.split_once('=').unwrap_or((c, "")) {
             ("open", ids) => self.contribute_open(ids.split(',').map(String::from).collect()),
             ("to", name) => self.contribute_act(Act::To(name.into())),
+            ("approve", at) => self.contribute_act(Act::Approve(at.into())),
             ("preview", _) => self.contribute_act(Act::Preview),
             ("send", _) => self.contribute_act(Act::Send),
             _ => return false,
@@ -269,7 +330,7 @@ impl Shell {
 
 impl Contribute {
     fn params(&self) -> Value {
-        json!({"parts": self.parts, "library": self.library, "file": self.file, "project_name_ok": self.project_name_ok})
+        json!({"parts": self.parts, "library": self.library, "file": self.file, "project_name_ok": self.project_name_ok, "approve_address": self.approve})
     }
 
     /// Take what the check found, and start it again when something changed since.
@@ -285,12 +346,17 @@ impl Contribute {
         self.seen = Some(now);
         let (mut copy, mut params) = (s.clone(), self.params());
         params["lines"] = json!(true);
-        self.job = Some(Job::start("Checking the parts", ctx, move |_| copy.run("library.contribute.check", params).map_err(|e| e.to_string())));
+        self.job = Some(Job::start("Checking the parts", ctx, move |_| {
+            let (at, known) = address(&copy, params["library"].as_str().unwrap_or("")).map_err(|e| e.to_string())?;
+            // Ask before anything goes there.
+            if !known && params["approve_address"] != at.as_str() { return Ok(json!({"new_address": at})) }
+            copy.run("library.contribute.check", params).map_err(|e| e.to_string())
+        }));
     }
 
     /// The check of the parts as they are now, if it is done.
     fn settled(&self) -> Option<&Value> {
-        self.found.as_ref().filter(|_| self.job.is_none() && self.seen.is_some())?.as_ref().ok()
+        self.found.as_ref().filter(|_| self.job.is_none() && self.seen.is_some())?.as_ref().ok().filter(|f| f["new_address"].is_null())
     }
 
     fn ready(&self) -> bool {
@@ -302,17 +368,19 @@ fn show(ctx: &egui::Context, c: &Contribute, places: &[Place], s: &Session) -> O
     let mut act = None;
     let subtitle = if c.parts.len() > 3 { count(c.parts.len(), "part") } else { c.parts.join(", ") };
     let title = if c.parts.len() > 1 { "Contribute Parts" } else { "Contribute Part" };
-    let shown = Popup { id: "contribute", title, subtitle: &subtitle, size: Size::Tall(620) }.show(ctx, |ui, at| match at {
+    let shown = Popup { id: "contribute", title, subtitle: &subtitle, size: Size::Large }.show(ctx, |ui, at| match at {
         Part::Body if c.preview => preview(ui, c, s),
-        Part::Body => act = act.take().or(body(ui, c, places)),
+        Part::Body => ui.columns_const(|[left, right]| {
+            act = act.take().or(body(left, c, places));
+            if let Some(Ok(found)) = &c.found && found["new_address"].is_null() { outgoing(right, c, found) }
+        }),
         Part::Buttons => {
             if main_button(ui, "Send", c.ready()).clicked() { act = Some(Act::Send) }
             if button(ui, "Cancel").clicked() { act = Some(Act::Close) }
             if c.settled().is_some() && button(ui, if c.preview { "Back" } else { "Preview" }).on_hover_text("Everything that is sent, and what stays here").clicked() { act = Some(Act::Preview) }
         }
         Part::Status => {
-            let unchecked = c.found.as_ref().and_then(|f| f.as_ref().ok()).is_some_and(|f| list(f, "parts").any(|p| p["verified"] != true));
-            let text = if c.job.is_some() { "Checking..." } else if unchecked { "Sent as not verified until checked" } else { "" };
+            let text = if c.job.is_some() { "Checking..." } else if c.ready() { "Sent as not verified" } else { "" };
             ui.add(Label::new(text).truncate());
         }
     });
@@ -376,6 +444,15 @@ fn body(ui: &mut Ui, c: &Contribute, places: &[Place]) -> Option<Act> {
     let t = Tokens::get();
     if !c.refused.is_empty() { ui.add(Label::new(RichText::new(&c.refused).color(t.error)).wrap()); }
     ui.add_space(4.0);
+    if let Some(Ok(at)) = c.found.as_ref().map(|f| f.as_ref().map(|f| &f["new_address"])) && let Some(at) = at.as_str() {
+        heading(ui, "Is this address right?");
+        ui.add(Label::new(format!("The project says {} is at this address. It has not been used on this computer.", c.library)).wrap());
+        // Not justified: stretched letters would make the address hard to compare.
+        ui.with_layout(Layout::top_down(Align::Min), |ui| ui.add(Label::new(RichText::new(at).monospace()).wrap()));
+        ui.add(Label::new(RichText::new("Nothing has gone there yet. Git may give it a sign-in saved on this computer, so go on only if you know it.").color(t.text_dim)).wrap());
+        if button(ui, "Use This Address").clicked() { act = Some(Act::Approve(at.to_string())) }
+        return act;
+    }
     heading(ui, "Ready to share?");
     match &c.found {
         None => drop(ui.weak("Looking at the parts")),
@@ -384,13 +461,26 @@ fn body(ui: &mut Ui, c: &Contribute, places: &[Place]) -> Option<Act> {
             for l in lines(found) {
                 if row(ui, &l) { act = l.button.map(|b| b.1) }
             }
-            ui.add_space(4.0);
-            heading(ui, "What is sent");
-            ui.add(Label::new(RichText::new(summary(found)).color(t.text_dim)).wrap());
-            ui.add(Label::new(RichText::new(format!("The library's history shows the name your git uses: {}.", text(&found["commit"]["author"]))).color(t.text_dim)).wrap());
         }
     }
     act
+}
+
+/// What leaves this computer, beside the rest so that it is seen before Send without a click.
+fn outgoing(ui: &mut Ui, c: &Contribute, found: &Value) {
+    let t = Tokens::get();
+    heading(ui, "What is sent");
+    ui.add(Label::new(RichText::new(summary(found)).color(t.text_dim)).wrap());
+    for p in list(found, "parts").filter(|p| list(p, "sent").next().is_some()) {
+        ui.add_space(4.0);
+        if c.parts.len() > 1 { ui.label(RichText::new(text(&p["part"])).strong()); }
+        rows(ui, found, &text(&p["part"]), texts(p));
+    }
+    let commit = &found["commit"];
+    if commit["author"] == "" { return } // the library did not answer
+    ui.add_space(4.0);
+    heading(ui, "Everyone with the library sees");
+    rows(ui, found, "", vec![("From".into(), text(&commit["author"])), ("Message".into(), text(&commit["message"])), ("Branch".into(), text(&commit["branch"])), ("Address".into(), text(&found["url"]))]);
 }
 
 /// Its sign, name and detail, and its button at the right: true when that was pressed.
@@ -406,6 +496,26 @@ fn row(ui: &mut Ui, l: &Line) -> bool {
         });
         pressed
     }).inner
+}
+
+/// Texts under what they are, word for word, and what the check is not sure about beside them.
+fn rows(ui: &mut Ui, found: &Value, id: &str, texts: Vec<(String, String)>) {
+    let t = Tokens::get();
+    egui::Grid::new(("contribute", id)).num_columns(2).spacing(vec2(16.0, 6.0)).show(ui, |ui| {
+        for (what, words) in texts {
+            ui.add(Label::new(RichText::new(&what).color(t.text_dim)).extend());
+            ui.vertical(|ui| {
+                ui.add(Label::new(words).wrap());
+                for d in list(found, "doubtful").filter(|d| d["part"] == id && capital(d["what"].as_str().unwrap_or("")) == what) {
+                    ui.horizontal(|ui| {
+                        mark(ui, Mark::Warning, 14.0);
+                        ui.add(Label::new(RichText::new(format!("\"{}\" {}", text(&d["text"]), text(&d["why"]))).color(t.text_dim)).wrap());
+                    });
+                }
+            });
+            ui.end_row();
+        }
+    });
 }
 
 /// Everything that is sent, as the check gives it, then what stays.
@@ -424,14 +534,8 @@ fn preview(ui: &mut Ui, c: &Contribute, s: &Session) {
                 if !part.symbol_only() { super::panels::footprint_preview(ui, &part.footprint, size); }
             });
         }
-        egui::Grid::new(("contribute", &id)).num_columns(2).spacing(vec2(16.0, 6.0)).show(ui, |ui| {
-            for pair in list(p, "sent") {
-                ui.label(RichText::new(capital(pair[0].as_str().unwrap_or_default())).color(t.text_dim));
-                ui.add(Label::new(pair[1].as_str().unwrap_or_default()).wrap());
-                ui.end_row();
-            }
-        });
-        dim(ui, format!("And the number, name, type and place of its {}, and its {}.", count(p["pins"].as_u64().unwrap_or(0) as usize, "pin"), count(p["pads"].as_u64().unwrap_or(0) as usize, "pad")));
+        rows(ui, found, &id, texts(p));
+        dim(ui, format!("And its drawing, with {} and {}.", count(p["pins"].as_u64().unwrap_or(0) as usize, "pin"), count(p["pads"].as_u64().unwrap_or(0) as usize, "pad")));
         ui.add_space(4.0);
     }
     heading(ui, "Written to the library");
@@ -457,4 +561,4 @@ fn capital(s: &str) -> String {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
