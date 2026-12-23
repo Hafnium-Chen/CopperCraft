@@ -729,6 +729,15 @@ pub fn save(project: &Project, path: &Path) -> Result<PathBuf, Error> {
     let dir = dir_of(&header);
     let prev = std::fs::read(&header).ok().map(|b| previous(&String::from_utf8_lossy(&b))).unwrap_or_default();
     let rendered = render(project, &prev)?;
+    // Where names ignore case (macOS, Windows), `Main` and `main` are one file: rename it to the
+    // new spelling first, and never remove it below as a document the project no longer has.
+    let kept: BTreeSet<String> = rendered.files.keys().map(|k| k.to_lowercase()).collect();
+    for old in &prev.files {
+        if let Some(new) = rendered.files.keys().find(|k| *k != old && k.to_lowercase() == old.to_lowercase()) {
+            // Nothing there to rename is fine: the file is written below.
+            let _ = std::fs::rename(dir.join(relative(old)?), dir.join(relative(new)?));
+        }
+    }
     for (rel, bytes) in &rendered.files {
         write_atomic(&dir.join(relative(rel)?), bytes)?;
     }
@@ -736,7 +745,7 @@ pub fn save(project: &Project, path: &Path) -> Result<PathBuf, Error> {
     // Only our own kinds of file: a hand-edited `.ccprj` cannot make a save delete anything else.
     let ours = |p: &str| has_ext(Path::new(p), SHEET_EXT) || has_ext(Path::new(p), BOARD_EXT) || (p.starts_with("models/") && has_ext(Path::new(p), "step")) || p == LOGO_FILE || (p.starts_with("images/") && has_ext(Path::new(p), "png"));
     for old in prev.files {
-        if ours(&old) && !rendered.files.contains_key(&old) {
+        if ours(&old) && !kept.contains(&old.to_lowercase()) {
             remove_if_present(&dir.join(relative(&old)?))?;
         }
     }
@@ -745,6 +754,18 @@ pub fn save(project: &Project, path: &Path) -> Result<PathBuf, Error> {
 
 fn save_lone(project: &Project, path: &Path) -> Result<PathBuf, Error> {
     let lone = |what: &str| format_err(format!("{} holds one {what}; this project has {} sheets, {} boards and {} models, so save it as a .{PROJECT_EXT}", path.display(), project.sheets.len(), project.boards.len(), project.models.len()));
+    // What a lone document has no place for. The library a save writes beside the file is kept there.
+    let lost: Vec<&str> = [
+        ("parameters", !project.params.is_empty()),
+        ("variants", !project.variants.is_empty()),
+        ("harness types", !project.harness_types.is_empty()),
+        ("libraries", project.libraries.iter().any(|l| !(l.name == "project" && l.url.is_empty()))),
+        ("a logo", !project.logo.is_empty()),
+        ("images", !project.images.is_empty()),
+    ].into_iter().filter_map(|(what, there)| there.then_some(what)).collect();
+    if !lost.is_empty() {
+        return Err(format_err(format!("{} holds only one document and would lose this project's {}; nothing was saved. Save it as a project (.{PROJECT_EXT})", path.display(), lost.join(", "))));
+    }
     let text = if has_ext(path, SHEET_EXT) {
         match (project.sheets.as_slice(), project.boards.is_empty(), project.models.is_empty()) {
             ([sheet], true, true) => sheet_text(sheet)?,

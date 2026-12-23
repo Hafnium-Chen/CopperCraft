@@ -453,7 +453,7 @@ fn a_lone_document_that_would_lose_project_data_is_refused() {
     add("variants", &|p| p.variants.push(Default::default()));
     add("harness types", &|p| p.harness_types = full.harness_types.clone());
     add("libraries", &|p| p.libraries.push(crate::LibraryPin { name: "vendor".into(), url: "git:x".into(), rev: String::new(), path: String::new() }));
-    add("logo", &|p| p.logo = full.logo.clone());
+    add("a logo", &|p| p.logo = full.logo.clone());
     add("images", &|p| drop(p.add_image(vec![1, 2, 3])));
     for (what, p) in &all {
         let e = save(p, &file).unwrap_err().to_string();

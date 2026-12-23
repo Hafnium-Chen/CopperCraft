@@ -99,7 +99,7 @@
   {"command": "sch.erc", "params": {}},
   {"command": "design.check", "params": {"board": 0}},
   {"command": "pcb.stackup", "params": {"board": 0, "thickness": "1.6mm", "copper": "1oz", "finish": "HASL lead-free", "mask": "green", "silk": "white"}},
-  {"command": "project.save", "params": {"path": "usb_led_board/usb_led_board.ccprj"}},
+  {"command": "project.save", "params": {"path": "usb_led_board/usb_led_board.ccprj", "overwrite": true}},
   {"command": "project.add_template", "params": {"kind": "outjob", "name": "JLCPCB"}},
   {"command": "outjob.run", "params": {"board": 0, "dir": "Project Outputs", "job": "JLCPCB.ccoutjob"}}
 ]

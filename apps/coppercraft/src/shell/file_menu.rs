@@ -81,7 +81,9 @@ impl Shell {
             self.session.path.clone()
         };
         let Some(path) = path else { return false };
-        if self.engine("project.save", json!({"path": path})).is_none() {
+        // A path just picked in the Save dialog was confirmed there, replacing included.
+        let picked = self.session.path.as_ref() != Some(&path);
+        if self.engine("project.save", json!({"path": path, "overwrite": picked})).is_none() {
             return false;
         }
         self.home.remember(&path);
@@ -167,7 +169,8 @@ impl Shell {
     }
 
     fn save_as(&mut self, path: PathBuf) {
-        if let Some(v) = self.engine("project.save_as", json!({"path": path})) {
+        // The Save dialog asked before offering an existing file.
+        if let Some(v) = self.engine("project.save_as", json!({"path": path, "overwrite": true})) {
             let saved = v["path"].as_str().map(PathBuf::from).unwrap_or(path);
             self.home.remember(&saved);
         }

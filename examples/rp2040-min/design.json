@@ -377,7 +377,7 @@
   {"command": "pcb.text.move", "params": {"board": 0, "designator": "C15", "at": ["24.7mm", "14.9mm"], "rotation": 90}},
   {"command": "pcb.drc", "params": {"board": 0}},
   {"command": "design.check", "params": {"board": 0}},
-  {"command": "project.save", "params": {"path": "rp2040-min/rp2040-min.ccprj"}},
+  {"command": "project.save", "params": {"path": "rp2040-min/rp2040-min.ccprj", "overwrite": true}},
   {"command": "project.add_template", "params": {"kind": "outjob", "name": "JLCPCB"}},
   {"command": "outjob.run", "params": {"board": 0, "dir": "Project Outputs", "job": "JLCPCB.ccoutjob"}}
 ]

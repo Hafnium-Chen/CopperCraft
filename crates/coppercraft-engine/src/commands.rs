@@ -309,11 +309,11 @@ cmd!(PROJECT_OPEN, "project.open", "Open Project", "Open a .ccprj project, or a 
         Ok(out)
     });
 
-cmd!(PROJECT_SAVE, "project.save", "Save Project", "Save as text files for git: the .ccprj and its .ccsch/.ccpcb documents beside it, to `path` (a .ccprj, or a folder for <name>.ccprj) or where it was opened from. An Untitled project takes its name from the file (or folder) it is first saved to. Each project needs a folder of its own: a `path` to a new place in a folder that holds another project is refused. The first save of a new project outside any git repository makes one there (see vcs.commit).", edits: false,
+cmd!(PROJECT_SAVE, "project.save", "Save Project", "Save as text files for git: the .ccprj and its .ccsch/.ccpcb documents beside it, to `path` (a .ccprj, or a folder for <name>.ccprj) or where it was opened from. An Untitled project takes its name from the file (or folder) it is first saved to. Each project needs a folder of its own: a `path` to a new place in a folder that holds another project is refused. A `path` to an existing file that this project was not opened from is refused unless `overwrite` is true. The first save of a new project outside any git repository makes one there (see vcs.commit).", edits: false,
     example: json!({"path": "/path/to/design.ccprj"}),
     run: |s, v| {
         #[derive(Deserialize)]
-        struct A { path: Option<std::path::PathBuf> }
+        struct A { path: Option<std::path::PathBuf>, #[serde(default)] overwrite: bool }
         let a: A = params("project.save", v)?;
         let (first, old) = (s.path.is_none(), s.path.clone());
         let new_place = a.path.is_some();
@@ -323,7 +323,7 @@ cmd!(PROJECT_SAVE, "project.save", "Save Project", "Save as text files for git: 
         name_from_path(s, &path);
         let checked = coppercraft_model::file::destination(&s.project, &path).map_err(|e| Error::Refused(e.to_string())).and_then(|to| {
             if new_place {
-                save_as::check_folder(s, &to)?;
+                save_as::check_folder(s, &to, a.overwrite)?;
             }
             s.project_lib_parts(&to.with_extension(coppercraft_parts::cclib::EXT))
         });

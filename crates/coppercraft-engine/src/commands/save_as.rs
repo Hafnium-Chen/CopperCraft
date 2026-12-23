@@ -45,16 +45,34 @@ fn projects_in(dir: &Path) -> Vec<PathBuf> {
     }).collect()
 }
 
+/// The file this session's project was opened from or last saved to.
+fn current(s: &crate::Session) -> Option<PathBuf> {
+    s.path.as_deref().and_then(|p| coppercraft_model::file::locate(p).ok()).and_then(|p| p.canonicalize().ok())
+}
+
+/// Refuse to replace a file that is not this project's own unless `overwrite` asks for it: from
+/// the CLI or MCP nothing else asks first, and the other project's documents are removed.
+fn check_replace(s: &crate::Session, dest: &Path, overwrite: bool) -> crate::Result<()> {
+    if overwrite || !dest.is_file() || dest.canonicalize().ok() == current(s) {
+        return Ok(());
+    }
+    Err(Error::Refused(format!(
+        "nothing was saved: {} already exists and this project was not opened from it. Choose another name or folder, open it with project.open to work on it, or pass \"overwrite\": true to replace it and its sheets and boards",
+        dest.display()
+    )))
+}
+
 /// Refuse a save to a new place in a folder that holds another project: sheets and boards are
 /// named after themselves, so the two projects would write to the same files. `dest` is the
 /// file the save would write; saving to the project's current file is always allowed.
-pub(super) fn check_folder(s: &crate::Session, dest: &Path) -> crate::Result<()> {
+pub(super) fn check_folder(s: &crate::Session, dest: &Path, overwrite: bool) -> crate::Result<()> {
+    check_replace(s, dest, overwrite)?;
     if !dest.extension().is_some_and(|x| x.eq_ignore_ascii_case("ccprj")) {
         return Ok(());
     }
     let real = |p: &Path| p.canonicalize().ok();
-    let (dest_real, current) = (real(dest), s.path.as_deref().and_then(|p| coppercraft_model::file::locate(p).ok()).and_then(|p| real(&p)));
-    if dest_real.is_some() && dest_real == current {
+    let dest_real = real(dest);
+    if dest_real.is_some() && dest_real == current(s) {
         return Ok(());
     }
     let dir = dest.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
@@ -72,13 +90,13 @@ pub(super) fn check_folder(s: &crate::Session, dest: &Path) -> crate::Result<()>
 /// Refuse, before anything is written, a save to `to` that would lose library parts: the library
 /// there (or one copied there from the old folder) must take the design's parts, and the old
 /// project's own library must be readable, or its parts would be left behind.
-fn check_libs(s: &mut crate::Session, to: &Path, old_dir: Option<&Path>, old_lib: Option<&Path>) -> crate::Result<()> {
+fn check_libs(s: &mut crate::Session, to: &Path, old_dir: Option<&Path>, old_lib: Option<&Path>, overwrite: bool) -> crate::Result<()> {
     let name = s.project.name.clone();
     super::name_from_path(s, to);
     let dest = coppercraft_model::file::destination(&s.project, to).map_err(|e| Error::Refused(e.to_string()));
     s.project.name = name;
     let dest = dest?;
-    check_folder(s, &dest)?;
+    check_folder(s, &dest, overwrite)?;
     let new_lib = dest.with_extension(coppercraft_parts::cclib::EXT);
     if let Some(old) = old_lib.filter(|f| *f != new_lib && f.is_file()) {
         coppercraft_parts::cclib::load(old).map_err(|e| Error::Refused(format!("nothing was saved: cannot read {}: {e}, so its parts would be left behind. Mend the file or move it elsewhere, then save again", old.display())))?;
@@ -89,16 +107,16 @@ fn check_libs(s: &mut crate::Session, to: &Path, old_dir: Option<&Path>, old_lib
     Ok(())
 }
 
-cmd!(PROJECT_SAVE_AS, "project.save_as", "Save Project As", "Save the project under a new name or in a new folder (`path`: a .ccprj, or a folder for <name>.ccprj) and carry on working there. A folder holds one project, so a folder that already has another is refused. Everything else in the old project folder (libraries, notes, output job settings) is copied along, except its git history, autosaves and Project Outputs; files already at the new place are kept. A new folder outside any git repository becomes one.", edits: false,
+cmd!(PROJECT_SAVE_AS, "project.save_as", "Save Project As", "Save the project under a new name or in a new folder (`path`: a .ccprj, or a folder for <name>.ccprj) and carry on working there. A folder holds one project, so a folder that already has another is refused, and so is a file that already exists unless `overwrite` is true. Everything else in the old project folder (libraries, notes, output job settings) is copied along, except its git history, autosaves and Project Outputs; files already at the new place are kept. A new folder outside any git repository becomes one.", edits: false,
     example: json!({"path": "/path/to/copy/design.ccprj"}),
     run: |s, v| {
         #[derive(Deserialize)]
-        struct A { path: PathBuf }
+        struct A { path: PathBuf, #[serde(default)] overwrite: bool }
         let a: A = params("project.save_as", v)?;
         let old_dir = s.path.as_deref().and_then(|p| coppercraft_model::file::locate(p).ok()).and_then(|f| f.parent().map(Path::to_path_buf)).and_then(|d| d.canonicalize().ok());
         let old = s.path.clone();
         let old_lib = s.project_lib_path();
-        check_libs(s, &a.path, old_dir.as_deref(), old_lib.as_deref())?;
+        check_libs(s, &a.path, old_dir.as_deref(), old_lib.as_deref(), a.overwrite)?;
         s.project.libraries.retain(|l| !(l.name == "project" && l.url.is_empty()));
         if let Some(dir) = a.path.parent().filter(|d| !d.as_os_str().is_empty() && a.path.extension().is_some()) {
             std::fs::create_dir_all(dir).map_err(|e| Error::Refused(format!("could not make the folder {}: {e}", dir.display())))?;
