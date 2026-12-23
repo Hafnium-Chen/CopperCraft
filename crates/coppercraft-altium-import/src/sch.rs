@@ -232,12 +232,12 @@ const SHEETS: [(i64, i64); 18] = [
 /// leaves out a flag that is off) just Altium's border, or plain paper when BORDERON is off too, as
 /// the sheet's own template graphics are imported as items.
 fn template(head: Option<&Record>) -> String {
-    let Some(h) = head else { return "Altium Border".into() };
+    let Some(h) = head else { return "Edge Border".into() };
     let on = |k| h.get_bool(k) == Some(true);
     if on("TITLEBLOCKON") {
         "Standard".into()
     } else if on("BORDERON") {
-        "Altium Border".into()
+        "Edge Border".into()
     } else {
         "None".into()
     }
@@ -694,7 +694,7 @@ mod tests {
         assert_eq!(sheet_size(Some(&rec("|RECORD=31|USECUSTOMSHEET=T|CUSTOMX=1000|CUSTOMY=800|"))), pt(mil(10_000.0), mil(8_000.0)));
         assert_eq!(template(Some(&rec("|RECORD=31|TITLEBLOCKON=T|"))), "Standard");
         // Altium leaves out a false TITLEBLOCKON.
-        assert_eq!(template(Some(&rec("|RECORD=31|BORDERON=T|"))), "Altium Border");
+        assert_eq!(template(Some(&rec("|RECORD=31|BORDERON=T|"))), "Edge Border");
         assert_eq!(template(Some(&rec("|RECORD=31|"))), "None");
     }
 

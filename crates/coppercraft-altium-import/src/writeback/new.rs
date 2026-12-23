@@ -952,7 +952,7 @@ fn sheet_doc(sheet: &Sheet, images: &BTreeMap<String, Vec<u8>>, file: &str, rena
         .s("HOTSPOTGRIDSIZE", 4)
         .s("SYSTEMFONT", 1)
         .flag("BORDERON", sheet.template != "None")
-        // Templates with a title block; Border, Altium Border and None have none.
+        // Templates with a title block; Border, Edge Border and None have none.
         .flag("TITLEBLOCKON", matches!(sheet.template.as_str(), "" | "Standard" | "CopperCraft" | "Compact"))
         .s("SHEETNUMBERSPACESIZE", 4)
         .s("AREACOLOR", 16_317_695)
@@ -1437,5 +1437,16 @@ mod tests {
         assert_eq!(doc.header.records, before, "nothing was written for the refused port");
         assert_eq!(report.warnings.len(), 1, "{:?}", report.warnings);
         assert!(report.warnings[0].contains("port CLK") && report.warnings[0].contains("not written back"), "{:?}", report.warnings);
+    }
+
+    #[test]
+    fn sheet_templates_round_trip_through_the_border_flags() {
+        for template in ["Standard", "Edge Border", "None"] {
+            let sheet = Sheet { name: "Main".into(), file: "Main.SchDoc".into(), size: pt(279_400_000, 215_900_000), template: template.into(), ..Default::default() };
+            let bytes = sheet_doc(&sheet, &BTreeMap::new(), "Main.SchDoc", &BTreeMap::new(), &mut BTreeMap::new(), &mut Report::default()).unwrap();
+            let doc = coppercraft_altium::sch::SchDoc::from_compound(coppercraft_altium::ole::Compound::from_bytes(&bytes).unwrap()).unwrap();
+            let back = crate::sch::sheet(&mut Project::new("scratch"), &doc, "Main.SchDoc", &mut vec![]);
+            assert_eq!(back.template, template, "the border style survives export and import");
+        }
     }
 }
