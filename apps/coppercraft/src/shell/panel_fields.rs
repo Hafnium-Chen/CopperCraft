@@ -233,8 +233,8 @@ impl Shell {
                     draw_toolbar(ui, k);
                 }
             }
-            // The board's own fields draw their Soon rows in place (board_props).
-            Some("pcb.board") => {}
+            // These draw their Soon rows themselves (board_props, sheet_panel).
+            Some("pcb.board" | "sch.document") => {}
             Some(k) if !top => draw(ui, k),
             _ => {}
         }

@@ -46,6 +46,8 @@ mod schlib_tools;
 mod sch_snap;
 mod wire_grips;
 mod sheet_frame;
+mod sheet_panel;
+mod prop_rows;
 mod soon;
 #[cfg(test)]
 mod dead_buttons;
@@ -787,6 +789,11 @@ impl Shell {
             ui.weak("No document is open. Open a sheet or board from the Projects panel.");
             return;
         };
+        // The sheet's options only with no tool in hand: they would push the tool's fields out of sight.
+        if self.sheet_idle() {
+            self.sheet_panel(ui);
+            return;
+        }
         ui.label(if doc.kind == DocKind::Schematic { "Document Options" } else { "Board" });
         egui::Grid::new("props").num_columns(2).show(ui, |ui| {
             ui.label("Units");
@@ -812,13 +819,6 @@ impl Shell {
         ui.add_space(8.0);
         if !self.tool_active() && self.st.tool.is_none() && (self.pn_sheet_entry_props(ui) || self.pn_part_text_props(ui)) {
             return;
-        }
-        // The sheet's options only with no tool in hand: they would push the tool's fields out of sight.
-        if self.docs[self.active].kind == DocKind::Schematic && self.session.selection.is_empty() && !self.tool_active() && self.st.tool.is_none() {
-            self.sch_doc_props(ui);
-            ui.add_space(8.0);
-            self.sheet_props(ui);
-            ui.add_space(8.0);
         }
         if !self.sch_tool_props(ui) && !self.pn_object_props(ui) {
             self.pn_component_props(ui);

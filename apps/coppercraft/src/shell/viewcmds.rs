@@ -276,7 +276,7 @@ impl Shell {
 
     /// The snap grid of the active editor: a board with its own grid (Board Options) keeps it
     /// there, otherwise the preferences hold it.
-    fn vw_set_grid(&mut self, nm: Coord) {
+    pub(super) fn vw_set_grid(&mut self, nm: Coord) {
         let pcb = self.kind() == DocKind::Pcb;
         match self.board_index().filter(|_| pcb && super::board_edit::grid().is_some()) {
             Some(b) => {
