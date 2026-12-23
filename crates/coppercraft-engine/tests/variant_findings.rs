@@ -269,7 +269,8 @@ fn undo_and_redo_keep_the_entry_on_its_part() {
     let mut s = flat();
     rename(&mut s, "R1", "R5");
     update(&mut s, 0);
-    put(&mut s, 0, &[("R5", 10)]);
+    assert_eq!(off_at(&mut s, 0), [10], "a renamed part keeps its place");
+    put(&mut s, 0, &[("R5", 30)]);
     let after = s.project.clone();
     for _ in 0..3 {
         s.undo();
@@ -279,7 +280,7 @@ fn undo_and_redo_keep_the_entry_on_its_part() {
         s.redo();
     }
     assert!(after == s.project);
-    assert_eq!(off_at(&mut s, 0), [10]);
+    assert_eq!(off_at(&mut s, 0), [30]);
 }
 
 /// Every file of the project saved as `dir/a.ccprj`, by name.
