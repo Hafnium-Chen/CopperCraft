@@ -141,7 +141,7 @@ pub mod fake {
         }
     }
 
-    fn text(shapes: &[egui::epaint::ClippedShape]) -> Vec<(String, Rect)> {
+    pub fn text(shapes: &[egui::epaint::ClippedShape]) -> Vec<(String, Rect)> {
         let mut out = Vec::new();
         shapes.iter().for_each(|s| collect(&s.shape, &mut out));
         out
