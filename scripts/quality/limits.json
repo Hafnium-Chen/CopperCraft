@@ -51,10 +51,10 @@
     "clippy::unnecessary_sort_by": 2,
     "clippy::unwrap_used": 56,
     "clippy::wrong_self_convention": 2,
-    "dead_code": 9,
+    "dead_code": 5,
     "deprecated": 15,
     "private_interfaces": 1,
-    "unused_imports": 4,
+    "unused_imports": 0,
     "unused_variables": 1
   },
   "crate_dependencies": [
