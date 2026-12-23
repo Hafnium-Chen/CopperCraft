@@ -612,7 +612,7 @@ fn fill_of(board: &Board, idx: usize, layer: usize, s: &Settings, cu: &[Cu]) -> 
         }).collect();
         splits.sort_by(|a, b| a.0.total_cmp(&b.0));
         let here: Vec<&Cu> = cu.iter().filter(|c| c.layer == layer && c.item.is_none_or(|i| !later(i))).collect();
-        let fill = plane::fill(board, &here, &plane::On { layers: layers.count(), net, splits: &splits }, s, &p.settings, allowed, tolf);
+        let fill = plane::fill(board, &here, &plane::On { layers: layers.count(), net, splits: &splits }, s, &p.settings, &allowed, tolf);
         return fill.into_iter().filter(|sh| geo::area(sh) > 0.0).map(to_polygon).collect();
     }
     let rules = of_kind(&board.rules, &RuleKind::PolygonConnect);

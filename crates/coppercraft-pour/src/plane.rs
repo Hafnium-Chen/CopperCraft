@@ -66,7 +66,7 @@ impl On<'_> {
     }
 }
 
-pub(crate) fn fill(board: &Board, cu: &[&Cu], on: &On, s: &Settings, o: &PourSettings, allowed: Shapes, tol: f64) -> Shapes {
+pub(crate) fn fill(board: &Board, cu: &[&Cu], on: &On, s: &Settings, o: &PourSettings, allowed: &Shapes, tol: f64) -> Shapes {
     let (net, layers) = (on.net, on.layers);
     let clear_rules = of_kind(&board.rules, &RuleKind::PlaneClearance);
     let connect_rules = of_kind(&board.rules, &RuleKind::PlaneConnect);
@@ -121,7 +121,7 @@ pub(crate) fn fill(board: &Board, cu: &[&Cu], on: &On, s: &Settings, o: &PourSet
             }
         }
     }
-    let mut fill = geo::op(&allowed, &geo::union(&obstacles), OverlayRule::Difference);
+    let mut fill = geo::op(allowed, &geo::union(&obstacles), OverlayRule::Difference);
     fill = geo::op(&fill, &geo::union(&gaps), OverlayRule::Difference);
     if !holed.is_empty() {
         fill = geo::op(&fill, &holed, OverlayRule::Difference);
