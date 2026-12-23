@@ -23,6 +23,7 @@ cargo clippy --workspace --all-targets
 - Units are integer nanometres, Y up, angles in degrees counter-clockwise. Never store floats for positions.
 - The desktop app takes headless screenshots for checking UI work: `COPPERCRAFT_SHOT=out.png [COPPERCRAFT_DOC=1] [COPPERCRAFT_KEYS="P,W"] [COPPERCRAFT_CLICKS="x,y;r"] ./target/debug/coppercraft <project or script>`. Look at the picture before saying a UI change works. Automated runs (any of those variables, or `COPPERCRAFT_NO_PROMPT=1`) skip autosave, crash recovery and the unsaved-changes prompt.
 - Commit messages describe the change. Do not add AI attribution lines.
+- Look for an existing function before writing one, and share code instead of copying it. CI checks size, copies, structure and Clippy: see [code health](docs/code-health.md).
 - Customer design files used as a test corpus (`COPPERCRAFT_CORPUS`) never go into the repo, and tests print only counts and pass/fail, never their contents.
 
 ## The rules that make CopperCraft agent-friendly
