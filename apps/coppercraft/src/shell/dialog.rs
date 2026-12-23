@@ -391,7 +391,8 @@ fn styled_button(ui: &mut egui::Ui, button: egui::Button<'_>, enabled: bool) -> 
 
 /// A popup's ordinary button.
 pub fn button(ui: &mut egui::Ui, text: &str) -> egui::Response {
-    styled_button(ui, egui::Button::new(text), true)
+    let edge = egui::Stroke::new(1.0, solidcraft_theme::Tokens::get().control_border);
+    styled_button(ui, egui::Button::new(text).stroke(edge), true)
 }
 
 /// The popup's main action, filled with the accent colour. Say what it will do ("Place 10 Pads").
@@ -402,7 +403,12 @@ pub fn main_button(ui: &mut egui::Ui, text: &str, enabled: bool) -> egui::Respon
 
 /// A one-line text field.
 pub fn field(ui: &mut egui::Ui, text: &mut String, width: f32) -> egui::Response {
-    ui.add(egui::TextEdit::singleline(text).desired_width(width).margin(egui::Margin::symmetric(8, 5)))
+    let edge = egui::Stroke::new(1.0, solidcraft_theme::Tokens::get().control_border);
+    ui.scope(|ui| {
+        ui.visuals_mut().widgets.inactive.bg_stroke = edge;
+        ui.add(egui::TextEdit::singleline(text).desired_width(width).margin(egui::Margin::symmetric(8, 5)))
+    })
+    .inner
 }
 
 /// Either/or: the choices side by side, the chosen one filled. True when it changed.
