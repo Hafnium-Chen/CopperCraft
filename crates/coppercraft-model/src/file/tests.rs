@@ -32,7 +32,7 @@ fn component(id: u64, designator: &str, x: i64) -> pcb::Component {
                     layer: pcb::Layer::Copper(0),
                     shape: pcb::PadShape::RoundRect(25),
                     size: pt(mil(30.0), mil(35.0)),
-                    bottom: None, expansion: Default::default(),
+                    bottom: None, mid: None, expansion: Default::default(),
                     hole: None,
                     net: Some(pcb::NetId(0)),
                 }),

@@ -245,6 +245,10 @@ pub struct Pad {
     /// Different shape or size on the bottom side, when the pad has one.
     #[serde(default)]
     pub bottom: Option<(PadShape, Point)>,
+    /// Different shape or size on the inner copper layers of a through-hole pad (Altium's
+    /// Top-Middle-Bottom stack), when the pad has one; unset is the same as the top.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mid: Option<(PadShape, Point)>,
     /// Manual solder mask and paste expansions; unset follows the board rules.
     #[serde(default, skip_serializing_if = "Expansion::is_empty")]
     pub expansion: Expansion,

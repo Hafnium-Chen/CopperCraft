@@ -123,6 +123,9 @@ fn pad(cx: &Ctx, a: &ap::Pad) -> Pad {
     let size = |x: i32, y: i32| if turned { p(y, x) } else { p(x, y) };
     let top = (shape(a.top_shape(), raw), size(a.top_size_x(), a.top_size_y()));
     let bot = (shape(a.bottom_shape(), &[]), size(a.bottom_size_x(), a.bottom_size_y()));
+    // The inner layers' own size counts only in a top, middle, bottom stack; elsewhere it is stale.
+    let mid = (shape(a.mid_shape(), &[]), size(a.mid_size_x(), a.mid_size_y()));
+    let own_mid = a.stack_mode() == 1 && mid.1.x > 0 && mid.1.y > 0 && mid != (shape(a.top_shape(), &[]), top.1);
     let layer = cx.layer(a.layer());
     let i32_at = |o: usize| main.get(o..o + 4).map(|b| i32::from_le_bytes([b[0], b[1], b[2], b[3]]));
     // Expansion modes (offsets 101, 102): 2 is a manual value (paste at 86, mask at 90).
@@ -140,6 +143,7 @@ fn pad(cx: &Ctx, a: &ap::Pad) -> Pad {
         shape: top.0,
         size: top.1,
         bottom: (layer == Layer::MultiLayer && bot != (shape(a.top_shape(), &[]), top.1)).then_some(bot),
+        mid: (layer == Layer::MultiLayer && own_mid).then_some(mid),
         expansion: Expansion { mask: manual(102, 90), paste: manual(101, 86) },
         hole,
         net: net(a.net()),
@@ -843,7 +847,7 @@ mod tests {
         b.nets = vec![Net { name: "GND".into() }, Net { name: "SIG".into() }];
         let mut project = Project::default();
         for (at, n) in [(pt(mm(5.0), mm(5.0)), 0), (pt(mm(15.0), mm(15.0)), 1)] {
-            let pad = Pad { name: "1".into(), at, angle: 0.0, layer: Layer::MultiLayer, shape: PadShape::Round, size: pt(mm(1.6), mm(1.6)), bottom: None, expansion: Default::default(), hole: Some(Hole { diameter: mm(0.8), slot: None, plated: true }), net: Some(NetId(n)) };
+            let pad = Pad { name: "1".into(), at, angle: 0.0, layer: Layer::MultiLayer, shape: PadShape::Round, size: pt(mm(1.6), mm(1.6)), bottom: None, mid: None, expansion: Default::default(), hole: Some(Hole { diameter: mm(0.8), slot: None, plated: true }), net: Some(NetId(n)) };
             b.items.push(Item { id: id(&mut project), origin: None, net: Some(NetId(n)), kind: Kind::Pad(pad) }.into());
         }
         // A split line across the plane at y = 10mm.
@@ -886,7 +890,7 @@ mod tests {
             // Two SIG pads whose 0.2 mm clearances leave an 0.08 mm neck of plane between them (the
             // hole is the pad's size, so the anti-pad is the same whether it follows the pad or the hole).
             for y in [mm(8.0), mm(8.0) + mm(2.08)] {
-                let pad = Pad { name: "1".into(), at: pt(mm(10.0), y), angle: 0.0, layer: Layer::MultiLayer, shape: PadShape::Round, size: pt(mm(1.6), mm(1.6)), bottom: None, expansion: Default::default(), hole: Some(Hole { diameter: mm(1.6), slot: None, plated: true }), net: Some(NetId(1)) };
+                let pad = Pad { name: "1".into(), at: pt(mm(10.0), y), angle: 0.0, layer: Layer::MultiLayer, shape: PadShape::Round, size: pt(mm(1.6), mm(1.6)), bottom: None, mid: None, expansion: Default::default(), hole: Some(Hole { diameter: mm(1.6), slot: None, plated: true }), net: Some(NetId(1)) };
                 b.items.push(Item { id: id(&mut project), origin: None, net: Some(NetId(1)), kind: Kind::Pad(pad) }.into());
             }
             let settings = PourSettings { clearance: Some(mm(0.2)), edge_clearance: Some(mm(0.5)), min_width, ..Default::default() };

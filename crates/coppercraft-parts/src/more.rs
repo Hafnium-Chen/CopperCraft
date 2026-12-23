@@ -57,6 +57,7 @@ pub fn tb002_500_02() -> Part {
             shape: if i == 0 { PadShape::Rect } else { PadShape::Round },
             size: pt(mm(2.6), mm(2.6)),
             bottom: None,
+            mid: None,
             expansion: Default::default(),
             hole: Some(Hole { diameter: mm(1.3), slot: None, plated: true }),
             net: None,

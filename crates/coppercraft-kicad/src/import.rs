@@ -565,7 +565,7 @@ fn pad(c: &Node, ids: &mut Ids, items: &mut Vec<Item>, warnings: &mut Vec<String
         if layer != Layer::MultiLayer && !paste {
             expansion.paste = none;
         }
-        items.push(ids.item(Kind::Pad(Pad { name: c.arg(0).unwrap_or("").into(), at: origin, angle, layer, shape, size, bottom: None, expansion, hole, net: None })));
+        items.push(ids.item(Kind::Pad(Pad { name: c.arg(0).unwrap_or("").into(), at: origin, angle, layer, shape, size, bottom: None, mid: None, expansion, hole, net: None })));
     }
     // A custom pad is its anchor plus drawn shapes, which come in the pad's own frame.
     if let Some(prims) = c.find("primitives") {

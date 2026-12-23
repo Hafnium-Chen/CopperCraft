@@ -389,7 +389,7 @@ fn designator(at: Point) -> pcb::Kind {
 }
 
 fn smd(name: &str, at: Point, size: Point) -> pcb::Kind {
-    pcb::Kind::Pad(Pad { name: name.into(), at, angle: 0.0, layer: Layer::Copper(0), shape: PadShape::RoundRect(25), size, bottom: None, expansion: Default::default(), hole: None, net: None })
+    pcb::Kind::Pad(Pad { name: name.into(), at, angle: 0.0, layer: Layer::Copper(0), shape: PadShape::RoundRect(25), size, bottom: None, mid: None, expansion: Default::default(), hole: None, net: None })
 }
 
 fn tht(name: &str, at: Point, size: Coord, drill: Coord, square: bool) -> pcb::Kind {
@@ -400,7 +400,7 @@ fn tht(name: &str, at: Point, size: Coord, drill: Coord, square: bool) -> pcb::K
         layer: Layer::MultiLayer,
         shape: if square { PadShape::Rect } else { PadShape::Round },
         size: pt(size, size),
-        bottom: None, expansion: Default::default(),
+        bottom: None, mid: None, expansion: Default::default(),
         hole: Some(Hole { diameter: drill, slot: None, plated: true }),
         net: None,
     })
