@@ -454,7 +454,7 @@ fn a_through_hole_custom_pads_shapes_are_on_every_copper_layer() {
     assert!(!p.warnings.iter().any(|w| w.contains("every copper layer")), "{:?}", p.warnings);
     // KiCad has no all-layers graphic: written back, each shape is drawn on each copper layer.
     let lm = crate::layers::LayerMap::new(&Board::default());
-    let text = crate::pcb::footprint_file(&lm, &p.footprint, "TAB").to_text();
+    let text = crate::pcb::footprint_file(&lm, &p.footprint, "TAB", &Default::default()).to_text();
     for l in ["F.Cu", "B.Cu"] {
         assert_eq!(text.matches(&format!("(layer \"{l}\")")).count(), if l == "F.Cu" { 3 } else { 2 }, "{text}");
     }
