@@ -173,8 +173,14 @@ impl Shell {
         egui::ScrollArea::vertical().id_salt("lib_list").max_height(list_h).auto_shrink([false, true]).show(ui, |ui| {
             for (folder, parts) in &found {
                 if tree {
-                    let shut = self.pn.lib_closed.contains(folder);
-                    if ui.selectable_label(false, RichText::new(format!("{} {folder} ({})", if shut { "\u{25b6}" } else { "\u{25bc}" }, parts.len())).strong()).clicked() && !self.pn.lib_closed.remove(folder) {
+                    // The arrow is painted: the font has no triangle glyph.
+                    let open = if self.pn.lib_closed.contains(folder) { 0.0 } else { 1.0 };
+                    let toggled = ui.horizontal(|ui| {
+                        let arrow = ui.allocate_response(vec2(12.0, 12.0), Sense::click());
+                        egui::collapsing_header::paint_default_icon(ui, open, &arrow);
+                        ui.selectable_label(false, RichText::new(format!("{folder} ({})", parts.len())).strong()).clicked() || arrow.clicked()
+                    });
+                    if toggled.inner && !self.pn.lib_closed.remove(folder) {
                         self.pn.lib_closed.insert(folder.clone());
                     }
                     if self.pn.lib_closed.contains(folder) {
@@ -190,15 +196,18 @@ impl Shell {
                             let (dot, resp) = ui.allocate_exact_size(vec2(10.0, 10.0), Sense::hover());
                             ui.painter().circle_filled(dot.center(), 4.0, colour);
                             resp.on_hover_text(format!("{badge}: {why}"));
-                            if ui.add(egui::Label::new(RichText::new(&part.footprint.name).weak()).sense(Sense::click())).on_hover_text("Double-click to edit this footprint").double_clicked() {
-                                edit_fp = Some(part.id.clone());
-                            }
-                            if self.pn.lib_dups.as_ref().is_some_and(|d| repeats_mpn(part, &d.1)) {
-                                ui.label(RichText::new("dup MPN").small().color(Color32::from_rgb(0xe0, 0x90, 0x30))).on_hover_text("Another part with a different id has this MPN");
-                            }
-                            let src = self.session.part_source(&part.id);
+                            // The tags keep the right edge, and a long footprint name is cut before them.
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                ui.label(RichText::new(src).small().weak());
+                                ui.label(RichText::new(self.session.part_source(&part.id)).small().weak());
+                                if self.pn.lib_dups.as_ref().is_some_and(|d| repeats_mpn(part, &d.1)) {
+                                    ui.label(RichText::new("dup MPN").small().color(Color32::from_rgb(0xe0, 0x90, 0x30))).on_hover_text("Another part with a different id has this MPN");
+                                }
+                                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                                    let name = egui::Label::new(RichText::new(&part.footprint.name).weak()).truncate().sense(Sense::click());
+                                    if ui.add(name).on_hover_text("Double-click to edit this footprint").double_clicked() {
+                                        edit_fp = Some(part.id.clone());
+                                    }
+                                });
                             });
                             r
                         })
@@ -335,7 +344,7 @@ impl Shell {
         egui::Grid::new("lib_details").num_columns(2).striped(true).show(ui, |ui| {
             let mut row = |k: &str, v: &str| {
                 ui.label(k);
-                ui.label(v);
+                ui.add(egui::Label::new(v).truncate());
                 ui.end_row();
             };
             row("Part", &part.id);
