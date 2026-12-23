@@ -538,7 +538,12 @@ impl Component {
 
     /// A net tie joins the nets on its pads on purpose, so copper inside it may touch across them.
     pub fn is_net_tie(&self) -> bool {
-        crate::param(&self.params, COMPONENT_KIND).and_then(crate::sch::PartType::named).is_some_and(crate::sch::PartType::is_net_tie)
+        self.kind().is_some_and(crate::sch::PartType::is_net_tie)
+    }
+
+    /// Its schematic part's Type, when that is not Standard.
+    pub fn kind(&self) -> Option<crate::sch::PartType> {
+        crate::param(&self.params, COMPONENT_KIND).and_then(crate::sch::PartType::named)
     }
 }
 

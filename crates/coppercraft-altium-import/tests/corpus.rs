@@ -190,7 +190,9 @@ fn variant_bom_drops_exactly_the_not_fitted_parts() {
             let mut w = vec![];
             let bom: std::collections::BTreeSet<String> = coppercraft_outjob::bom_table(&p, b, variant, &s, &mut w).1.into_iter().map(|r| r[0].clone()).collect();
             let pnp: std::collections::BTreeSet<String> = coppercraft_outjob::pnp_table(&p, b, variant, &coppercraft_outjob::PnpSettings::default(), &mut w).1.into_iter().map(|r| r[0].clone()).collect();
-            assert_eq!(bom, pnp, "BOM and pick-and-place list the same parts");
+            // A part Altium marks No BOM (a test point, say) is still placed.
+            let no_bom = |d: &str| p.sch_components().any(|(_, c)| c.designator == d && !c.attrs.kind.in_bom());
+            assert_eq!(bom, pnp.into_iter().filter(|d| !no_bom(d)).collect(), "BOM and pick-and-place list the same parts, but for the No BOM ones");
             bom
         };
         let base = designators(None);

@@ -77,7 +77,7 @@ pub fn wire(id: u64, a: Point, b: Point) -> sch::Item {
 }
 
 pub fn label(id: u64, at: Point, text: &str) -> sch::Item {
-    item(id, sch::Kind::NetLabel(sch::Label { at, text: text.into(), angle: 0.0, size: 0, font: Default::default() }))
+    item(id, sch::Kind::NetLabel(sch::Label { at, text: text.into(), angle: 0.0, size: 0, justify: Default::default(), font: Default::default() }))
 }
 
 /// Run kicad-cli and return its output, panicking on spawn failure only.

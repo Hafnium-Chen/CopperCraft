@@ -417,7 +417,16 @@ pub struct FrameStyle {
     /// instead of running past it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub clip: bool,
+    /// The text is underlined.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub underline: bool,
+    /// A note folded away to a small marker at its upper left corner (Altium's Collapsed).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub collapsed: bool,
 }
+
+/// The side of the marker a collapsed note is drawn as (200 mil).
+const COLLAPSED_NOTE: i64 = 5_080_000;
 
 impl FrameStyle {
     pub fn is_default(&self) -> bool {
@@ -430,6 +439,39 @@ impl TextFrame {
     pub fn corners(&self) -> (Point, Point) {
         let (a, b) = (self.a, self.b);
         (Point { x: a.x.min(b.x), y: a.y.min(b.y) }, Point { x: a.x.max(b.x), y: a.y.max(b.y) })
+    }
+
+    /// Whether this is a note folded away to its marker, so its text is not drawn.
+    pub fn is_collapsed(&self) -> bool {
+        self.note && self.style.collapsed
+    }
+
+    /// The box it covers on the sheet, lower left and upper right: its own, or the marker of a
+    /// collapsed note.
+    pub fn shown_box(&self) -> (Point, Point) {
+        let (lo, hi) = self.corners();
+        if !self.is_collapsed() {
+            return (lo, hi);
+        }
+        (Point { x: lo.x, y: lo.y.max(hi.y - COLLAPSED_NOTE) }, Point { x: hi.x.min(lo.x + COLLAPSED_NOTE), y: hi.y })
+    }
+
+    /// The outline to fill and draw, and the turned-down corner of a note.
+    pub fn outline(&self) -> (Vec<Point>, Option<[Point; 3]>) {
+        let (lo, hi) = self.shown_box();
+        let p = |x, y| Point { x, y };
+        if !self.note {
+            return (vec![lo, p(hi.x, lo.y), hi, p(lo.x, hi.y)], None);
+        }
+        let fold = (hi.x - lo.x).min(hi.y - lo.y).min(2_540_000) / 2;
+        (vec![lo, p(hi.x - fold, lo.y), p(hi.x, lo.y + fold), hi, p(lo.x, hi.y)], Some([p(hi.x - fold, lo.y), p(hi.x - fold, lo.y + fold), p(hi.x, lo.y + fold)]))
+    }
+
+    /// The fill and border colours: the chosen ones, else a note's yellow paper or `plain`, the
+    /// sheet's drawing colours.
+    pub fn box_colours(&self, plain: (u32, u32)) -> (u32, u32) {
+        let usual = if self.note { (0xFF_F5A8, 0x8A_7A00) } else { plain };
+        (self.style.fill_color.unwrap_or(usual.0), self.style.border_color.unwrap_or(usual.1))
     }
 
     /// The margin beside and above the text: a third of its size, less when the box is so low
@@ -822,6 +864,13 @@ pub struct Label {
     /// The font: `Stroke` is the schematic's default look, or a bundled TrueType family.
     #[serde(default, skip_serializing_if = "crate::pcb::TextFont::is_default")]
     pub font: crate::pcb::TextFont,
+    /// Which point of the text sits on `at` (Altium's Justification).
+    #[serde(default, skip_serializing_if = "is_bottom_left")]
+    pub justify: Justify,
+}
+
+pub(crate) fn is_bottom_left(j: &Justify) -> bool {
+    *j == Justify::BottomLeft
 }
 
 /// Default height of net label text.
@@ -839,12 +888,13 @@ impl Label {
     /// from it, so a label on a left-facing pin stays clear of the part.
     pub fn readable(&self) -> (f64, (f64, f64)) {
         let a = self.angle.rem_euclid(360.0);
+        let (x, y) = justify_anchor(self.justify);
         if (a - 180.0).abs() < 1.0 {
-            (0.0, (1.0, 0.0))
+            (0.0, (1.0 - x, y))
         } else if (a - 270.0).abs() < 1.0 {
-            (90.0, (1.0, 0.0))
+            (90.0, (1.0 - x, y))
         } else {
-            (a, (0.0, 0.0))
+            (a, (x, y))
         }
     }
 
@@ -852,14 +902,21 @@ impl Label {
     /// stands it on the connection point, as Altium does (imported labels are these). The
     /// default stroke font lifts it just over half a wire's width, so that underscores, which
     /// reach the bottom of the box, stay clear of the wire. The canvas and the PDF both place
-    /// labels from here and from [`Self::baseline`].
+    /// labels from here and from [`Self::baseline`]. Text justified by its middle or top is
+    /// centred on, or hangs from, the point itself.
     pub fn box_bottom(&self) -> Point {
+        if self.readable().1.1 > 0.0 {
+            return self.at;
+        }
         let gap = if self.font.is_stroke() { 190_500 } else { 0 };
         self.at + Point { x: 0, y: gap }.rotated(self.readable().0)
     }
 
     /// Where the text's baseline sits, a descent above [`Self::box_bottom`].
     pub fn baseline(&self) -> Point {
+        if self.readable().1.1 > 0.0 {
+            return self.at;
+        }
         let descent = (self.height() as f64 * EM * DESCENT).round() as i64;
         self.box_bottom() + Point { x: 0, y: descent }.rotated(self.readable().0)
     }
@@ -2146,7 +2203,7 @@ mod tests {
 
     #[test]
     fn indexed_text_overlaps_match_the_single_query_scan() {
-        let label = |text: &str, x| Label { at: pt(x, 0), text: text.into(), angle: 0.0, size: NET_LABEL_H, font: Default::default() };
+        let label = |text: &str, x| Label { at: pt(x, 0), text: text.into(), angle: 0.0, size: NET_LABEL_H, justify: Default::default(), font: Default::default() };
         let a = label("A", -150_000);
         let row = a.rect().centre().y;
         let mut sheet = wires(&[(pt(-300_000_000, row), pt(300_000_000, row)), (pt(-500_000, row), pt(500_000, row))]);

@@ -157,7 +157,6 @@ cmd!(SCH_LABEL_SET, "sch.label.set", "Part Text Properties", "Set how a part's d
         Ok(json!({"designator": a.designator, "autoposition": style.at.is_none()}))
     });
 
-
 cmd!(SCH_LABELS_TIDY, "sch.labels.tidy", "Tidy Designators", "Move each part's designator and value text to the nearest spot that is clear of other text, part bodies and wires (the default spot first, then above, below and to the sides, nearest first), turning Autoposition back on for text placed by hand. `sheet` limits it to one sheet and `designators` to some parts. Text that finds no clear spot is listed in `stuck` and left where it is; move the power port or wire in its way.", edits: true,
     example: json!({"sheet": 0}),
     run: |s, v| {

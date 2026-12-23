@@ -20,7 +20,7 @@ pub struct PartText {
     /// Degrees in the symbol's frame (with `at`).
     #[serde(default, skip_serializing_if = "is_zero")]
     pub angle: f64,
-    #[serde(default, skip_serializing_if = "is_bottom_left")]
+    #[serde(default, skip_serializing_if = "crate::sch::is_bottom_left")]
     pub justify: Justify,
     /// Autoposition turned on for a part that came with fixed text places (an Altium import).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -41,10 +41,6 @@ fn is_zero(a: &f64) -> bool {
 
 fn is_default_size(s: &i64) -> bool {
     *s == 0
-}
-
-fn is_bottom_left(j: &Justify) -> bool {
-    *j == Justify::BottomLeft
 }
 
 pub fn get(c: &Component, name: &str) -> PartText {

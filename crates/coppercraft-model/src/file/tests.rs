@@ -298,7 +298,7 @@ fn text_fonts_round_trip_and_stroke_text_writes_no_font() {
 fn schematic_text_fonts_round_trip_and_the_default_writes_none() {
     let mut p = sample();
     let tt = pcb::TextFont::TrueType { family: "Liberation Sans".into(), bold: true, italic: false };
-    let label = |font| sch::Kind::NetLabel(sch::Label { at: pt(0, 0), text: "SDA".into(), angle: 0.0, size: 0, font });
+    let label = |font| sch::Kind::NetLabel(sch::Label { at: pt(0, 0), text: "SDA".into(), angle: 0.0, size: 0, justify: Default::default(), font });
     let text = |font| sch::Kind::Text(sch::Text { at: pt(0, 0), text: "Note".into(), size: 1_270_000, angle: 0.0, justify: sch::Justify::BottomLeft, font });
     for kind in [label(pcb::TextFont::Stroke), label(tt.clone()), text(pcb::TextFont::Stroke), text(tt.clone())] {
         let id = p.new_id();

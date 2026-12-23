@@ -389,6 +389,15 @@ fn part_texts(doc: &mut SchDoc, i: usize, a: &Component, b: &Component) -> Resul
     Ok(())
 }
 
+/// Write a part's Type. A sheet imported before the Type was read has Standard for every part, so
+/// going back to Standard is refused: it would wipe a type set in Altium.
+fn put_part_type(r: &mut Record, kind: coppercraft_model::sch::PartType) -> Result<(), &'static str> {
+    let (key, n) = crate::part_type::field(kind)?.ok_or("part Types set back to Standard (set the Type the part has in Altium, or make it Standard there)")?;
+    crate::part_type::FIELDS.iter().for_each(|f| r.remove(f));
+    r.set(key, n.to_string().into_bytes());
+    Ok(())
+}
+
 fn component(doc: &mut SchDoc, kids: &[Vec<usize>], i: usize, a: &Component, b: &Component) -> Result<(), &'static str> {
     // A Design Item ID set on the part is written. An empty one leaves the record's own alone:
     // a sheet imported before the ID was read has none, and must not wipe Altium's.
@@ -397,8 +406,12 @@ fn component(doc: &mut SchDoc, kids: &[Vec<usize>], i: usize, a: &Component, b: 
     if let Some(id) = id {
         put_text(&mut doc.objects_mut()[i], "DESIGNITEMID", id)?;
     }
+    if a.attrs.kind != b.attrs.kind {
+        put_part_type(&mut doc.objects_mut()[i], b.attrs.kind)?;
+    }
+    let a = &Component { attrs: coppercraft_model::sch::PartAttrs { kind: b.attrs.kind, ..a.attrs.clone() }, ..a.clone() };
     if a.attrs != b.attrs {
-        return Err("part Type and lock (set them back, or edit the SchDoc in Altium)");
+        return Err("part locks (unlock them, or edit the SchDoc in Altium)");
     }
     if !same_part(a, b) {
         return Err("part symbols, footprints and parameter lists");
@@ -519,6 +532,7 @@ pub(super) fn write_item(doc: &mut SchDoc, kids: &[Vec<usize>], i: usize, was: &
             move_at(r, b.at - a.at);
             set_text(r, "TEXT", &a.text, &b.text)?;
             set_orientation(r, a.angle, b.angle)?;
+            set_int(r, "JUSTIFICATION", super::new::justification(b.justify));
         }
         (Kind::PowerPort(a), Kind::PowerPort(b)) => {
             if a.label != b.label {
@@ -560,8 +574,11 @@ pub(super) fn write_item(doc: &mut SchDoc, kids: &[Vec<usize>], i: usize, was: &
         }
         (Kind::Text(_), Kind::Text(_)) => return Err("text frame edits other than moves"),
         (Kind::TextFrame(a), Kind::TextFrame(b)) => {
-            if (a.size, a.note, &a.font) != (b.size, b.note, &b.font) {
+            if (a.size, a.note, &a.font, a.style.underline) != (b.size, b.note, &b.font, b.style.underline) {
                 return Err("text frame sizes, fonts and note status");
+            }
+            if a.style.collapsed != b.style.collapsed {
+                set_flag(r, "COLLAPSED", b.style.collapsed);
             }
             move_at(r, b.a - a.a);
             move_pair(r, "CORNER.X", "CORNER.Y", b.b - a.b);
@@ -699,7 +716,7 @@ fn pattern(t: &Kind, k: &Kind) -> bool {
         (Kind::PowerPort(a), Kind::PowerPort(b)) => a.style == b.style,
         (Kind::Port(a), Kind::Port(b)) => a.vertical == b.vertical,
         (Kind::Text(a), Kind::Text(b)) => (a.size, a.justify) == (b.size, b.justify),
-        (Kind::TextFrame(a), Kind::TextFrame(b)) => (a.size, a.note) == (b.size, b.note),
+        (Kind::TextFrame(a), Kind::TextFrame(b)) => (a.size, a.note, a.style.underline) == (b.size, b.note, b.style.underline),
         _ => std::mem::discriminant(t) == std::mem::discriminant(k),
     }
 }
@@ -794,6 +811,7 @@ fn add(doc: &mut SchDoc, kids: &[Vec<usize>], refs: &[(usize, &Item)], it: &Kind
             set_at(&mut r, l.at);
             put_text(&mut r, "TEXT", &l.text)?;
             set_int(&mut r, "ORIENTATION", quarter(l.angle)?);
+            set_int(&mut r, "JUSTIFICATION", super::new::justification(l.justify));
         }
         Kind::PowerPort(p) => {
             if p.label != Point::default() {
@@ -842,6 +860,7 @@ fn add(doc: &mut SchDoc, kids: &[Vec<usize>], refs: &[(usize, &Item)], it: &Kind
             if f.style.no_wrap {
                 set_flag(&mut r, "WORDWRAP", false);
             }
+            set_flag(&mut r, "COLLAPSED", f.is_collapsed());
         }
         _ => return Err("new objects of this kind"),
     }

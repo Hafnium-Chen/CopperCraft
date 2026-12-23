@@ -259,7 +259,7 @@ fn only_hidden_power_pins_join_by_name() {
         for (from, to, name) in [((x, 5.08), (x, 12.7), "DRAIN"), ((x - 5.08, 0.0), (x - 12.7, 0.0), "OTHER")] {
             let (a, b) = (pt(mm(from.0), mm(from.1)), pt(mm(to.0), mm(to.1)));
             add(S::Wire { points: vec![a, b], style: Default::default() });
-            add(S::NetLabel(Label { at: b, text: format!("{name}_{designator}"), angle: 0.0, size: 0, font: Default::default() }));
+            add(S::NetLabel(Label { at: b, text: format!("{name}_{designator}"), angle: 0.0, size: 0, justify: Default::default(), font: Default::default() }));
         }
     }
     let mut project = coppercraft_model::Project::new("stacked");

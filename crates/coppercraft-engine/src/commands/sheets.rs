@@ -542,7 +542,7 @@ fn val<T: serde::de::DeserializeOwned>(name: &str, v: &Value) -> Result<T> {
     serde_json::from_value(v.clone()).map_err(|e| Error::Refused(format!("`{name}`: {e}")))
 }
 
-cmd!(SCH_SET_PROPERTY, "sch.set_property", "Set Property", "Change one property of the item `id` on `sheet`. Net label: text, angle, at, font, bold, italic. Power port: net, style, angle, show_net, at. Port: name, io, width, height, vertical, style, align, border_color and fill_color (#RRGGBB, empty for the usual colour), at. Sheet symbol: name, file, width, height, at. Text: text, size, angle, at, justify, font, bold, italic. Text frame: text, size, border, fill, note, author, align (left, centre, right), word_wrap, border_color and fill_color (#RRGGBB), x1, y1, x2, y2 (its corners), font, bold, italic. Harness connector: type, side, width, height, at, rename_entry ([from, to]). Signal harness: name, at. Junction and no-ERC marker: at. Component: designator, footprint, description, type (Standard, Mechanical, Graphical, Net Tie, Standard (No BOM), Jumper), locked, at, rotation, mirror, or any parameter name (Value, MPN, Manufacturer...). Any item: x, y move it so its Location lands there. Several items at once: `ids` instead of `id`, or `items` of form {in: \"sheet\", sheet, id} across sheets; several properties at once: `props` ({name: value}) instead of `name` and `value`. Either way it is one undo step, and nothing changes when any item refuses.", edits: true,
+cmd!(SCH_SET_PROPERTY, "sch.set_property", "Set Property", "Change one property of the item `id` on `sheet`. Net label: text, angle, at, justify (bottom_left, middle_centre, top_right...), font, bold, italic. Power port: net, style, angle, show_net, at. Port: name, io, width, height, vertical, style, align, border_color and fill_color (#RRGGBB, empty for the usual colour), at. Sheet symbol: name, file, width, height, at. Text: text, size, angle, at, justify, font, bold, italic. Text frame: text, size, border, fill, note, author, align (left, centre, right), word_wrap, border_color and fill_color (#RRGGBB), x1, y1, x2, y2 (its corners), border_width, clip, font, bold, italic, underline; `collapsed` folds a note away to a small marker. Harness connector: type, side, width, height, at, rename_entry ([from, to]). Signal harness: name, at. Junction and no-ERC marker: at. Component: designator, footprint, description, type (Standard, Mechanical, Graphical, Net Tie, Net Tie (in BOM), Standard (No BOM), Jumper), locked, at, rotation, mirror, or any parameter name (Value, MPN, Manufacturer...). Any item: x, y move it so its Location lands there. Several items at once: `ids` instead of `id`, or `items` of form {in: \"sheet\", sheet, id} across sheets; several properties at once: `props` ({name: value}) instead of `name` and `value`. Either way it is one undo step, and nothing changes when any item refuses.", edits: true,
     example: json!({"sheet": 0, "id": 12, "name": "text", "value": "SDA"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -616,8 +616,9 @@ fn set_one(item: &mut sch::Item, name: &str, val_: &Value) -> Result<()> {
                 "text" | "name" => l.text = val("text", val_)?,
                 "angle" => l.angle = val("angle", val_)?,
                 "at" => l.at = at_of(val_)?,
+                "justify" | "justification" => l.justify = val("justify", val_)?,
                 k if set_font(&mut l.font, k, val_)? => {}
-                _ => return Err(unknown("net label", "text, angle, at, font, bold, italic")),
+                _ => return Err(unknown("net label", "text, angle, at, justify, font, bold, italic")),
             },
             sch::Kind::PowerPort(p) => match key.as_str() {
                 "net" | "name" | "text" => p.net = val("net", val_)?,
@@ -725,6 +726,8 @@ fn set_one(item: &mut sch::Item, name: &str, val_: &Value) -> Result<()> {
                 }
                 "border_width" => f.style.border_width = line_width(val_)?.filter(|w| *w != sch::LineWidth::Small),
                 "clip" | "clip_to_area" => f.style.clip = val("clip", val_)?,
+                "underline" => f.style.underline = val("underline", val_)?,
+                "collapsed" => f.style.collapsed = val("collapsed", val_)?,
                 "word_wrap" | "wrap" => f.style.no_wrap = !val::<bool>("word_wrap", val_)?,
                 "border_color" | "border_colour" => f.style.border_color = colour(val_)?,
                 "fill_color" | "fill_colour" => f.style.fill_color = colour(val_)?,
@@ -738,7 +741,7 @@ fn set_one(item: &mut sch::Item, name: &str, val_: &Value) -> Result<()> {
                     }
                 }
                 k if set_font(&mut f.font, k, val_)? => {}
-                _ => return Err(unknown("text frame", "text, size, border, border_width, fill, note, author, align, word_wrap, clip, border_color, fill_color, x1, y1, x2, y2, font, bold, italic")),
+                _ => return Err(unknown("text frame", "text, size, border, border_width, fill, note, author, align, word_wrap, clip, border_color, fill_color, x1, y1, x2, y2, font, bold, italic, underline, collapsed (a note only)")),
             },
             sch::Kind::ParameterSet(p) => match key.as_str() {
                 "name" | "text" => p.name = val("name", val_)?,

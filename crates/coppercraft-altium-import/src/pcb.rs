@@ -429,6 +429,11 @@ pub fn board(project: &mut Project, d: &PcbDoc, file: &str, warnings: &mut Vec<S
         if let Some(v) = c.get("SOURCEDESCRIPTION").filter(|v| !v.is_empty()) {
             params.push(Param { name: "Description".into(), value: v });
         }
+        if let Ok(kind) = crate::part_type::read(|k| c.get(k)?.trim().parse().ok())
+            && kind != Default::default()
+        {
+            params.push(Param { name: coppercraft_model::pcb::COMPONENT_KIND.into(), value: kind.label().into() });
+        }
         b.components.push(Component { part: Default::default(),
             id: id(project),
             origin: origin(file, "Components6", i),
