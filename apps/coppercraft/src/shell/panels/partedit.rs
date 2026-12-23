@@ -917,7 +917,7 @@ impl Shell {
                             view::symbol_ghost(&p, &xf, sym, &Placement::default());
                             let side = |a: f64| sym.pins.iter().filter(|x| x.angle == a).count();
                             ui.label(format!("{} pins: {} left, {} right, {} top, {} bottom", sym.pins.len(), side(180.0), side(0.0), side(90.0), side(270.0)));
-                            ui.weak("300 mil pins on the 100 mil grid, grouped by type.");
+                            ui.weak("200 mil pins on the 100 mil grid, grouped by type.");
                         }
                         Err(e) if text.trim().is_empty() => drop(ui.weak(e)),
                         Err(e) => drop(ui.colored_label(solidcraft_theme::Tokens::get().error, e)),

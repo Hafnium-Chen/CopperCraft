@@ -683,7 +683,7 @@ cmd!(PART_PIN_ADD, "part.pin.add", "Place Pin", "Add a pin to an open part's sym
         if p.pins().any(|q| q.number == number) {
             return Err(Error::Refused(format!("`{}` already has pin {number}; give another `number` or change that pin with part.pin.set", p.id)));
         }
-        let length = a.length.map_or(mm(5.08), |l| l.0);
+        let length = a.length.map_or(coppercraft_parts::pintable::PIN_LENGTH, |l| l.0);
         if length <= 0 {
             return Err(Error::Refused("a pin's `length` must be more than 0, such as \"200mil\"".into()));
         }
@@ -1226,7 +1226,7 @@ cmd!(PART_FOOTPRINT_GENERATE, "part.footprint.generate", "Footprint Wizard", "Re
         Ok(out)
     });
 
-cmd!(PART_SYMBOL_FROM_PINS, "part.symbol.from_pins", "Symbol From Pin Table", "Replace an open part's symbol with a box laid out from its pin table, at the usual size (300 mil pins on the 100 mil grid): supply pins on top, ground pins (GND, VSS, V-) at the bottom, inputs on the left, outputs on the right, the rest filling the shorter side. Each side is grouped by type (inputs, outputs, open collector and tristate, bidirectional, passive) with an empty pitch between groups, in table order within a group. Give `pins` as [{number, name, type, side}] (type in, out, bidir, power, passive, open_collector, hiz; side left, right, top or bottom overrides the layout), or `table` as CSV or TSV pasted from a datasheet or spreadsheet, one pin a line: number, name, type, side (a header row and quotes are fine). If the footprint already has pads, `warning` names pins with no pad and pads with no pin.", edits: true,
+cmd!(PART_SYMBOL_FROM_PINS, "part.symbol.from_pins", "Symbol From Pin Table", "Replace an open part's symbol with a box laid out from its pin table, at the usual size (200 mil pins on the 100 mil grid): supply pins on top, ground pins (GND, VSS, V-) at the bottom, inputs on the left, outputs on the right, the rest filling the shorter side. Each side is grouped by type (inputs, outputs, open collector and tristate, bidirectional, passive) with an empty pitch between groups, in table order within a group. Give `pins` as [{number, name, type, side}] (type in, out, bidir, power, passive, open_collector, hiz; side left, right, top or bottom overrides the layout), or `table` as CSV or TSV pasted from a datasheet or spreadsheet, one pin a line: number, name, type, side (a header row and quotes are fine). If the footprint already has pads, `warning` names pins with no pad and pads with no pin.", edits: true,
     example: json!({"part": "RES-0603-WIDE", "pins": [{"number": "1", "name": "OUT", "type": "out"}, {"number": "2", "name": "V-", "type": "power"}, {"number": "3", "name": "IN+", "type": "in"}, {"number": "4", "name": "IN-", "type": "in"}, {"number": "5", "name": "V+", "type": "power"}]}),
     run: |s, v| {
         #[derive(Deserialize)]
