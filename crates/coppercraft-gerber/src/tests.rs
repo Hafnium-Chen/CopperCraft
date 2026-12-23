@@ -601,3 +601,32 @@ fn vias_outside_the_stack_are_refused() {
     assert!(check_vias(&b).is_ok());
     assert_eq!(via_span(&b, &Via { at: pt(0, 0), diameter: mm(0.6), hole: mm(0.3), from: Layer::Copper(0), to: Layer::Copper(1) }), Some((0, 1)));
 }
+
+#[test]
+fn an_internal_plane_has_no_pad_or_via_flashes() {
+    let sl = |layer, kind| StackLayer { layer: Some(layer), name: format!("{layer:?}"), kind, thickness: 35_000, material: String::new(), dielectric_constant: None, ply: None };
+    let mut b = board();
+    b.stack = LayerStack { layers: vec![sl(Layer::Copper(0), StackKind::Signal), sl(Layer::Plane(0), StackKind::Plane), sl(Layer::Copper(2), StackKind::Signal)] };
+    b.items = vec![
+        item(Kind::Via(Via { at: pt(mm(25.0), mm(15.0)), diameter: mm(0.8), hole: mm(0.4), from: Layer::Copper(0), to: Layer::Copper(2) })).into(),
+        pad("1", pt(mm(5.0), mm(15.0)), Layer::MultiLayer, PadShape::Round, pt(mm(1.6), mm(1.6)), Some(Hole { diameter: mm(0.9), slot: None, plated: true })).into(),
+    ];
+    b.components.clear();
+    let f = render(&b, &Options::default());
+    let flashes = |n: &str| f.iter().find(|(k, _)| k.contains(n)).map(|(_, t)| parse(t).ev.iter().filter(|e| matches!(e, Ev::Flash { .. })).count());
+    assert_eq!(flashes("In1"), Some(0), "{:?}", f.iter().map(|x| &x.0).collect::<Vec<_>>());
+    assert_eq!(flashes("F_Cu"), Some(2));
+}
+
+#[test]
+fn coordinates_are_relative_to_the_user_origin_unless_absolute() {
+    let mut b = board();
+    b.items = vec![pad("MH", pt(mm(3.0), mm(3.0)), Layer::MultiLayer, PadShape::Round, pt(mm(3.2), mm(3.2)), Some(Hole { diameter: mm(3.2), slot: None, plated: false })).into()];
+    b.components.clear();
+    b.options = Some(BoardOptions { origin: pt(mm(1.0), mm(2.0)), ..Default::default() });
+    let f: HashMap<_, _> = render(&b, &Options::default()).into_iter().collect();
+    assert!(f["demo-NPTH.drl"].contains("X2.0Y1.0"), "{}", f["demo-NPTH.drl"]);
+    assert!(parse(&f["demo-Edge_Cuts.gbr"]).ev.iter().any(|e| matches!(e, Ev::Draw { from, .. } if *from == (-1_000_000, -2_000_000))));
+    let f: HashMap<_, _> = render(&b, &Options { absolute: true, ..Options::default() }).into_iter().collect();
+    assert!(f["demo-NPTH.drl"].contains("X3.0Y3.0"));
+}

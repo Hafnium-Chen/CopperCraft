@@ -43,6 +43,8 @@ pub enum Error {
 pub struct Imported {
     pub project: Project,
     pub warnings: Vec<String>,
+    /// Things worth knowing about the import that need no action.
+    pub info: Vec<String>,
 }
 
 pub(crate) fn origin(file: &str, stream: &str, index: usize) -> Option<Origin> {
@@ -60,7 +62,7 @@ fn ext(p: &Path) -> String {
 /// Import a `.PrjPcb` (with every SchDoc and PcbDoc it lists) or a single `.SchDoc`/`.PcbDoc`.
 pub fn import(path: &Path) -> Result<Imported, Error> {
     let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "Imported".into());
-    let mut out = Imported { project: Project::new(&stem), warnings: vec![] };
+    let mut out = Imported { project: Project::new(&stem), ..Imported::default() };
     let mut unique_ids = std::collections::BTreeMap::new();
     let docs: Vec<PathBuf> = match ext(path).as_str() {
         "prjpcb" => {
@@ -109,6 +111,10 @@ pub fn import(path: &Path) -> Result<Imported, Error> {
             let m = std::time::Instant::now();
             spent[2] += m - t;
             let b = board(&mut out.project, &doc, &name, &mut out.warnings);
+            match pcb::planes_filled(&b) {
+                0 => {}
+                n => out.info.push(format!("{name}: {n} internal plane{} filled from the plane rules (Altium stores no fill for planes)", if n == 1 { " was" } else { "s were" })),
+            }
             out.project.boards.push(b.into());
             spent[3] += m.elapsed();
         }
