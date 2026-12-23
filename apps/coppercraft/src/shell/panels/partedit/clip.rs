@@ -100,7 +100,7 @@ impl Shell {
         let list = |k: &str| v[k].as_array().cloned().unwrap_or_default();
         let pins = list("pins").into_iter().filter_map(|q| Some(PeSel::Pin { part: part.id.clone(), unit, index: q["index"].as_u64()? as usize, number: q["pin"].as_str()?.into() }));
         let shapes = list("shapes").into_iter().filter_map(|i| Some(PeSel::Shape(i.as_u64()? as usize)));
-        let pads = list("pads").into_iter().filter_map(|n| Some(PeSel::Pad(n.as_str()?.into())));
+        let pads = list("pads").into_iter().filter_map(|n| Some(PeSel::pad(n.as_str()?, None)));
         let ids = list("ids").into_iter().filter_map(|i| Some(PeSel::Item(i.as_u64()?)));
         self.pn.pe.sel = pins.chain(shapes).chain(pads).chain(ids).collect();
     }
