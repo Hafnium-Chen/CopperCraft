@@ -357,10 +357,20 @@ fn unwritten(a: Option<&Component>, b: &Component) -> Vec<&'static str> {
     out
 }
 
+/// The project part `b` was imported before pins kept their Connect To net, or placed from a
+/// library without it: Altium's own copy keeps it, so it is no difference.
+fn without_unread_nets(a: &Component, b: &Component) -> Component {
+    let mut a = a.clone();
+    for (p, q) in a.symbol.pins.iter_mut().zip(&b.symbol.pins).filter(|(_, q)| q.hidden_net.is_none()) {
+        p.hidden_net.clone_from(&q.hidden_net);
+    }
+    a
+}
+
 /// `b` is `a` with only its placement, designator, parameter values, unique id and CopperCraft's
 /// own parameters (with the footprint list a footprint choice rewrites) changed.
 fn same_part(a: &Component, b: &Component) -> bool {
-    let mut same = a.clone();
+    let mut same = without_unread_nets(a, b);
     same.placement = b.placement;
     same.designator.clone_from(&b.designator);
     same.unique_id.clone_from(&b.unique_id);
@@ -396,6 +406,9 @@ fn component(doc: &mut SchDoc, kids: &[Vec<usize>], i: usize, a: &Component, b: 
     let a = &Component { attrs: coppercraft_model::sch::PartAttrs { design_item_id: b.attrs.design_item_id.clone(), ..a.attrs.clone() }, ..a.clone() };
     if let Some(id) = id {
         put_text(&mut doc.objects_mut()[i], "DESIGNITEMID", id)?;
+    }
+    if without_unread_nets(a, b) == *b {
+        return Ok(());
     }
     if a.attrs != b.attrs {
         return Err("part Type and lock (set them back, or edit the SchDoc in Altium)");
@@ -508,7 +521,7 @@ pub(super) fn write_item(doc: &mut SchDoc, kids: &[Vec<usize>], i: usize, was: &
             }
         }
         (Kind::Junction { at: a }, Kind::Junction { at: b }) | (Kind::NoErc { at: a, violation: None }, Kind::NoErc { at: b, violation: None }) => move_at(r, *b - *a),
-        (Kind::BusEntry { a, b }, Kind::BusEntry { a: c, b: d }) => {
+        (Kind::BusEntry { a, b }, Kind::BusEntry { a: c, b: d }) | (Kind::CompileMask { a, b }, Kind::CompileMask { a: c, b: d }) => {
             move_at(r, *c - *a);
             move_pair(r, "CORNER.X", "CORNER.Y", *d - *b);
         }
@@ -723,6 +736,12 @@ fn add(doc: &mut SchDoc, kids: &[Vec<usize>], refs: &[(usize, &Item)], it: &Kind
         if pics.named.insert(m.hash.clone(), name.clone()).is_none() {
             pics.blocks.push(super::new::storage_block(&name, png));
         }
+        return Ok(());
+    }
+    if let Kind::CompileMask { a, b } = it {
+        let mut r = super::new::mask_record(*a, *b);
+        fresh(&mut r, ids, seed);
+        doc.header.records.push(r);
         return Ok(());
     }
     let like = |want: Option<T>| {
@@ -986,7 +1005,11 @@ pub(super) fn write_sheet(project: &Project, imported: &Project, sheet: &Sheet, 
             }
         }
     }
-    let gone: Vec<usize> = old.keys().filter(|k| !seen.contains(*k)).filter(|k| k.0 == "FileHeader").map(|k| k.1).collect();
+    let (masks, gone): (Vec<usize>, Vec<usize>) = old.iter().filter(|(k, _)| !seen.contains(*k) && k.0 == "FileHeader").map(|(k, _)| k.1).partition(|&i| doc.objects()[i].kind() == Some(T::CompileMask));
+    if !masks.is_empty() {
+        // A project imported before masks were read has none, and must not wipe Altium's.
+        report.warnings.push(format!("{file}: {} compile masks that are not in this project are still in the SchDoc: if you deleted them, delete them in Altium too", masks.len()));
+    }
     let harness_gone = old.keys().filter(|k| !seen.contains(*k) && k.0 != "FileHeader").count();
     // Kept records sit first, in their old order, whether or not deletions renumbered them.
     let changed_among = |doc: &SchDoc, del: &BTreeSet<usize>| (0..count).filter(|i| !del.contains(i)).enumerate().filter(|&(n, i)| doc.header.records[n + 1] != before[i + 1]).count();

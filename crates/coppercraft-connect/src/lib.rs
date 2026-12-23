@@ -7,6 +7,7 @@
 //! label, then a power port, a port, a sheet entry, or the first pin.
 
 pub mod channels;
+pub mod directives;
 pub mod erc_options;
 pub mod harness;
 pub mod variants;
@@ -309,6 +310,7 @@ pub fn netlist_of(design: &channels::Design) -> Netlist {
         let mut junctions = vec![];
         let mut bsegs: Vec<(usize, Point, Point)> = vec![];
         let mut bends: Vec<(usize, Point)> = vec![];
+        let mut tips: Vec<(usize, Point)> = vec![]; // of the directives, also in `points`
         let mut sheet_ports: Vec<(usize, String, Vec<Point>)> = vec![];
         let mut sheet_entries: Vec<(usize, usize, String, Vec<Point>)> = vec![];
         for (ii, item) in sheet.items.iter().enumerate() {
@@ -349,21 +351,18 @@ pub fn netlist_of(design: &channels::Design) -> Netlist {
                         }
                         let n = uf.add();
                         let at = c.placement.apply(pin.hot());
-                        // A hidden pin with no name is not connected to anything.
-                        if pin.hidden && pin.name.is_empty() {
+                        // A hidden pin with no net to join is not connected to anything.
+                        if pin.hidden && pin.power_net().is_none() {
                             pins.push((n, PinRef { designator: c.designator.clone(), pin: pin.number.clone() }));
                             continue;
                         }
-                        if pin.hidden {
-                            // Hidden power pins join the net named after them, as in Altium.
-                            let key = if scope == NetScope::StrictHierarchical {
-                                (Strength::Power, format!("/{}", pin.name))
-                            } else {
-                                (Strength::Power, pin.name.clone())
-                            };
+                        if let Some(net) = pin.power_net() {
+                            // Hidden power pins join their Connect To net, or the net named
+                            // after them, as in Altium.
+                            let key = if scope == NetScope::StrictHierarchical { (Strength::Power, format!("/{net}")) } else { (Strength::Power, net.to_string()) };
                             let g = group(&mut uf, &mut global, key);
                             uf.join(n, g);
-                            names.push((n, Strength::Power, pin.name.clone(), si));
+                            names.push((n, Strength::Power, net.to_string(), si));
                         }
                         pins.push((n, PinRef { designator: c.designator.clone(), pin: pin.number.clone() }));
                         pin_nodes.insert(n);
@@ -422,8 +421,8 @@ pub fn netlist_of(design: &channels::Design) -> Netlist {
                     points.push((n, p.at));
                     psets.push((n, p.params.clone()));
                     pset_items.push((si, item.id, n));
-                    let on_edge = sheet.items.iter().any(|b| matches!(&b.kind, Kind::Blanket(bl) if (0..bl.points.len()).any(|i| coppercraft_model::geom::distance_to_segment(p.at, bl.points[i], bl.points[(i + 1) % bl.points.len()]) < 1.0)));
-                    if on_edge {
+                    tips.push((n, p.at));
+                    if directives::sets_a_blanket(sheet, p.at) {
                         on_blanket.insert(n);
                     }
                 }
@@ -487,6 +486,7 @@ pub fn netlist_of(design: &channels::Design) -> Netlist {
                 }
             }
         }
+        directives::join_near_wires(&tips, &points, &segs, |n, m| uf.join(n, m));
         // A label on bare sheet, or only on another label or a parameter set, names nothing here.
         let notes: HashSet<usize> = psets.iter().map(|p| p.0).collect();
         let mut others: HashMap<Point, bool> = HashMap::new();

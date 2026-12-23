@@ -163,9 +163,9 @@
 # Text Frame
 + Word Wrap
 + Show Border
-- Clip To Area
++ Clip To Area
 + Fill Colour
-- Border Width
++ Border Width
 
 [pcb.board]
 # Search

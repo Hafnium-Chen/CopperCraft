@@ -323,6 +323,7 @@ pub fn sheet(project: &mut Project, d: &SchDoc, file: &str, warnings: &mut Vec<S
     let system_font = fonts.nth(0);
     let mut sh = Sheet { id: id(project), name, file: file.into(), size, items: vec![], params: vec![], template: template(head), system_font, frame: sheet_frame(head), port_xrefs: false, imported: IMPORT_REV, guides: vec![] };
     let mut skipped = 0;
+    let mut masks_off = 0;
     let mut linked = 0;
     let pictures = d.compound.stream("/Storage").map(pictures::storage).unwrap_or_default();
     let mut templates = vec![];
@@ -405,6 +406,12 @@ pub fn sheet(project: &mut Project, d: &SchDoc, file: &str, warnings: &mut Vec<S
                 params: children[i].iter().map(|&k| &objs[k]).filter(|k| k.kind() == Some(T::Parameter)).map(|k| Param { name: text(k, "NAME"), value: text(k, "TEXT") }).collect(),
                 hidden: children[i].iter().map(|&k| &objs[k]).filter(|k| k.kind() == Some(T::Parameter) && flag(k, "ISHIDDEN")).map(|k| text(k, "NAME")).collect(),
             }),
+            // A collapsed mask is switched off in Altium, so it hides nothing.
+            Some(T::CompileMask) if flag(r, "COLLAPSED") => {
+                masks_off += 1;
+                continue;
+            }
+            Some(T::CompileMask) => Kind::CompileMask { a: at(r), b: corner(r) },
             Some(T::Blanket) => Kind::Blanket(Blanket { points: vertices(r), ..Default::default() }),
             Some(T::Template) => {
                 templates.push(i);
@@ -517,10 +524,28 @@ pub fn sheet(project: &mut Project, d: &SchDoc, file: &str, warnings: &mut Vec<S
     if skipped > 0 {
         warnings.push(format!("{file}: {skipped} objects of kinds CopperCraft does not draw yet were left out"));
     }
+    warnings.extend(mask_warnings(file, &sh, masks_off));
     if linked > 0 {
         warnings.push(format!("{file}: {linked} images linked to a file on disk, or in a format CopperCraft cannot read (it reads embedded PNG, BMP and JPEG), were left out"));
     }
     sh
+}
+
+/// What the user should know of the compile masks (record 211): no real Altium file with one was
+/// found to check the record against, so what they leave out is worth a look.
+fn mask_warnings(file: &str, sh: &Sheet, off: usize) -> Vec<String> {
+    let on = sh.items.iter().filter(|i| matches!(i.kind, Kind::CompileMask { .. })).count();
+    let mut out = vec![];
+    if on > 0 {
+        let mut parts: Vec<String> = coppercraft_model::sch::masked(sh).iter().filter_map(|id| sh.items.iter().find(|i| i.id == *id)).filter_map(|i| if let Kind::Component(c) = &i.kind { Some(c.designator.clone()) } else { None }).collect();
+        parts.sort();
+        let parts = if parts.is_empty() { "no parts".into() } else { parts.join(", ") };
+        out.push(format!("{file}: {on} compile masks leave {parts} out of the netlist and the board. Check that against Altium: this part of the file format has not been checked against a real design yet"));
+    }
+    if off > 0 {
+        out.push(format!("{file}: {off} collapsed compile masks are switched off in Altium, so they were left out and what is under them stays in the design"));
+    }
+    out
 }
 
 /// The parts whose record gives them another type than Standard. Which number is which type is not
@@ -659,6 +684,62 @@ mod tests {
             _ => None,
         }).unwrap();
         assert_eq!(power, &sheet.system_font);
+    }
+
+    fn doc_of(records: &[&str]) -> coppercraft_altium::sch::SchDoc {
+        use coppercraft_altium::{ole::{Compound, Stream}, sch::{RecordStream, SchDoc}};
+        let records = std::iter::once("|HEADER=Protel for Windows - Schematic Capture Binary File Version 5.0|").chain(records.iter().copied()).map(rec).collect();
+        let data = RecordStream { records, trailing: vec![] }.encode().unwrap();
+        SchDoc::from_compound(Compound { streams: vec![Stream { path: "/FileHeader".into(), data }], ..Compound::default() }).unwrap()
+    }
+
+    /// The nets of a sheet made of `records`, each with its pins, and the import's warnings.
+    fn nets_of(records: &[&str]) -> (Vec<(String, Vec<String>)>, Vec<String>) {
+        let mut project = Project::new("Test");
+        let mut warnings = vec![];
+        let sheet = sheet(&mut project, &doc_of(records), "Main.SchDoc", &mut warnings);
+        project.sheets.push(sheet.into());
+        (coppercraft_connect::netlist(&project).nets.into_iter().map(|n| (n.name, n.pins.iter().map(|p| format!("{}.{}", p.designator, p.pin)).collect())).collect(), warnings)
+    }
+
+    /// A made-up hidden supply pin whose net is not its name, as Altium stores it: a parameter of
+    /// the pin. A visible pin with the same parameter stays where it is.
+    #[test]
+    fn a_hidden_pin_joins_the_net_it_names_not_its_own_name() {
+        let (nets, _) = nets_of(&[
+            "|RECORD=31|",
+            "|RECORD=1|LOCATION.X=100|LOCATION.Y=100|CURRENTPARTID=1|",
+            "|RECORD=34|OWNERINDEX=1|TEXT=U1|NAME=Designator|",
+            "|RECORD=2|OWNERINDEX=1|OWNERPARTID=1|LOCATION.X=100|LOCATION.Y=100|PINLENGTH=10|PINCONGLOMERATE=4|NAME=VDD|DESIGNATOR=1|",
+            "|RECORD=41|OWNERINDEX=3|OWNERPARTID=-1|COLOR=8388608|FONTID=1|TEXT=+3V3|NAME=HiddenNetName|",
+            "|RECORD=2|OWNERINDEX=1|OWNERPARTID=1|LOCATION.X=100|LOCATION.Y=110|PINLENGTH=10|PINCONGLOMERATE=4|NAME=GND|DESIGNATOR=2|",
+            "|RECORD=2|OWNERINDEX=1|OWNERPARTID=1|LOCATION.X=100|LOCATION.Y=120|PINLENGTH=10|PINCONGLOMERATE=0|NAME=IN|DESIGNATOR=3|",
+            "|RECORD=41|OWNERINDEX=6|OWNERPARTID=-1|TEXT=OTHER|NAME=HiddenNetName|",
+        ]);
+        let of = |pin: &str| nets.iter().find(|n| n.1.iter().any(|p| p == pin)).map(|n| n.0.as_str());
+        assert_eq!((of("U1.1"), of("U1.2")), (Some("+3V3"), Some("GND")), "{nets:?}");
+        assert!(nets.iter().all(|n| n.0 != "OTHER" && n.0 != "VDD"), "{nets:?}");
+    }
+
+    #[test]
+    fn a_compile_mask_keeps_what_it_covers_out_of_the_netlist_unless_collapsed() {
+        let nets = |mask: &str| {
+            nets_of(&[
+                "|RECORD=31|",
+                mask,
+                "|RECORD=25|LOCATION.X=110|LOCATION.Y=100|TEXT=MASKED|",
+                "|RECORD=27|LOCATIONCOUNT=2|X1=100|Y1=100|X2=140|Y2=100|",
+                "|RECORD=1|LOCATION.X=100|LOCATION.Y=100|CURRENTPARTID=1|",
+                "|RECORD=34|OWNERINDEX=4|TEXT=R1|NAME=Designator|",
+                "|RECORD=2|OWNERINDEX=4|OWNERPARTID=1|LOCATION.X=100|LOCATION.Y=100|PINLENGTH=10|NAME=1|DESIGNATOR=1|",
+            ])
+        };
+        let (masked, warned) = nets("|RECORD=211|LOCATION.X=50|LOCATION.Y=50|CORNER.X=200|CORNER.Y=200|");
+        assert!(masked.is_empty(), "{masked:?}");
+        assert!(warned.iter().any(|w| w.contains("compile masks leave R1 out")), "{warned:?}");
+        let (open, warned) = nets("|RECORD=211|LOCATION.X=50|LOCATION.Y=50|CORNER.X=200|CORNER.Y=200|COLLAPSED=T|");
+        assert_eq!(open[0].1, ["R1.1"], "{open:?}");
+        assert!(warned.iter().any(|w| w.contains("1 collapsed compile masks")), "{warned:?}");
     }
 
     /// A made-up SPI connector with two entries and a harness leaving it, in Altium's records.
@@ -836,6 +917,9 @@ fn pin_font(r: &Record, fonts: &Fonts, conglom: &str, id: &str) -> i64 {
     if int(r, conglom) & 16 == 0 { 0 } else { fonts.nth(int(r, id)).size }
 }
 
+/// The name of the parameter a pin owns for its Connect To net (used only while the pin is hidden).
+pub(crate) const HIDDEN_NET: &str = "HiddenNetName";
+
 /// Component record `i` with its children, drawing part `part` (default: the one placed).
 pub(crate) fn component(objs: &[Record], children: &[Vec<usize>], i: usize, fonts: &Fonts, part: Option<i64>) -> Component {
     let r = &objs[i];
@@ -876,6 +960,8 @@ pub(crate) fn component(objs: &[Record], children: &[Vec<usize>], i: usize, font
                     part: owner_part.max(0) as u32,
                     number_size: pin_font(o, fonts, "PINDESIGNATOR_POSITIONCONGLOMERATE", "DESIGNATOR_CUSTOMFONTID"),
                     name_size: pin_font(o, fonts, "PINNAME_POSITIONCONGLOMERATE", "NAME_CUSTOMFONTID"),
+                    // The Connect To net is a parameter owned by the pin, not a field of it.
+                    hidden_net: children[k].iter().map(|&m| &objs[m]).find(|p| p.kind() == Some(T::Parameter) && text(p, "NAME").eq_ignore_ascii_case(HIDDEN_NET)).map(|p| text(p, "TEXT")),
                 });
             }
             Some(T::Designator) => {
