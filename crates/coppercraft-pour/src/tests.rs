@@ -1,6 +1,6 @@
 use super::*;
 use coppercraft_geom::{pt, segment_distance};
-use coppercraft_model::pcb::{Item, NetId, Pour, Text, TextFont};
+use coppercraft_model::pcb::{Item, NetId, Pour, RegionKind, Text, TextFont};
 use crate::flat::Geo;
 
 fn led() -> Board {
