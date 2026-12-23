@@ -284,13 +284,13 @@ fn erc_marked(p: &Project, honour_markers: bool) -> Vec<ErcViolation> {
             near.dedup();
             near.retain(|&i| points.windows(2).any(|w| distance_to_segment(here[i].1.at, w[0], w[1]) < 1.0));
             let ends = |i: usize| points.iter().any(|v| v.distance(here[i].1.at) <= WIRE_REACH);
-            // A bigger part's pins the wire runs past join its net too. Pins it ends on, and pins that
-            // share a name (a row of GND), are meant.
+            // A bigger part's pins the wire runs past join its net too. Pins it ends on, pins a marker
+            // waives, and pins that share a name (a row of GND), are meant.
             for part in near.chunk_by(|&x, &y| here[x].0.0 == here[y].0.0) {
                 let d = &here[part[0]].0.0;
-                let over: Vec<_> = part.iter().filter(|&&i| !ends(i)).map(|&i| here[i]).collect();
+                let over: Vec<_> = part.iter().filter(|&&i| !ends(i) && !waived_pin(here[i].1, "wire_over_pin")).map(|&i| here[i]).collect();
                 let one_name = part.len() > 1 && !here[part[0]].1.name.is_empty() && part.iter().all(|&i| here[i].1.name == here[part[0]].1.name);
-                if over.is_empty() || one_name || pins.keys().filter(|k| k.0 == *d).count() < 3 || over.iter().any(|(_, pi)| waived_pin(pi, "wire_over_pin")) {
+                if over.is_empty() || one_name || pins.keys().filter(|k| k.0 == *d).count() < 3 {
                     continue;
                 }
                 let names: Vec<String> = over.iter().map(|((_, n), _)| format!("{d}.{n}")).collect();
