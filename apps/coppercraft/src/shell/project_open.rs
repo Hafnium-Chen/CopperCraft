@@ -1,48 +1,14 @@
 //! Opening a project, or importing an Altium one, without freezing the window: the files are read
-//! into a new session on a thread of their own while a popup says "Opening <name>…". The project
-//! on screen stays as it is until the new one is ready, and Cancel keeps it. A project that is
-//! read within [`PATIENCE`] opens in the same frame, with no popup.
+//! into a new session as a background task (shell/jobs.rs), whose popup says "Opening <name>". The
+//! project on screen stays as it is until the new one is ready, and Cancel keeps it.
 
 use super::Shell;
-use super::background::{Job, Poll};
-use super::dialog::{Part, Popup, Size, button};
 use coppercraft_engine::Session;
 use serde_json::{Value, json};
-use std::path::{Path, PathBuf};
-use std::time::Duration;
-
-const PATIENCE: Duration = Duration::from_millis(60);
+use std::path::Path;
 
 /// The session a file was read into and what the command that read it said.
 pub(super) type Read = Result<(Session, Value), String>;
-
-pub(super) struct ProjectOpen {
-    now: Option<Opening>,
-    patience: Duration,
-}
-
-struct Opening {
-    path: PathBuf,
-    /// Home > Import Altium Project, which says how it went on the Home page.
-    import: bool,
-    /// The edit count of the project on screen when the reading began.
-    edits: u64,
-    job: Job<Read>,
-}
-
-impl Default for ProjectOpen {
-    fn default() -> Self {
-        // Tests look at the opened project straight away, so they wait for it in place.
-        Self { now: None, patience: if cfg!(test) { Duration::from_secs(120) } else { PATIENCE } }
-    }
-}
-
-impl ProjectOpen {
-    /// Whether a project is being read (the popup is up and the one on screen may not change).
-    pub(super) fn busy(&self) -> bool {
-        self.now.is_some()
-    }
-}
 
 /// An Altium project or document, which is imported.
 fn is_altium(path: &Path) -> bool {
@@ -82,39 +48,21 @@ impl Shell {
     }
 
     fn project_open_start(&mut self, path: &Path, import: bool) {
-        let from = path.to_path_buf();
-        let edits = self.session.edits;
-        match Job::start("project-open", move || read(&from)) {
-            Ok(job) => match job.wait(self.project_open.patience) {
-                Poll::Running => self.project_open.now = Some(Opening { path: path.to_path_buf(), import, edits, job }),
-                Poll::Done(read) => self.project_open_done(path, import, read),
-                Poll::Died => self.project_open_done(path, import, Err(DIED.into())),
-            },
-            Err(_) => self.project_open_done(path, import, read(path)),
-        }
+        let (from, path, edits) = (path.to_path_buf(), path.to_path_buf(), self.session.edits);
+        let title = title(&path);
+        let work = move |w: &super::jobs::Worker<Read>| {
+            w.step("Reading the files");
+            read(&from)
+        };
+        self.run_job(&title, true, work, move |shell, got| shell.project_open_ready(&path, import, edits, got.and_then(|read| read)));
     }
 
-    /// Once a frame, last: the popup while a project is read, then the project.
-    pub(super) fn project_open_frame(&mut self, ctx: &egui::Context) {
-        let Some(o) = &self.project_open.now else { return };
-        let read = match o.job.poll(ctx) {
-            Poll::Running => {
-                if popup(ctx, &o.path) {
-                    self.project_open.now = None;
-                    ctx.request_repaint();
-                }
-                return;
-            }
-            Poll::Done(read) => read,
-            Poll::Died => Err(DIED.into()),
-        };
-        let Some(Opening { path, import, edits, .. }) = self.project_open.now.take() else { return };
-        ctx.request_repaint();
+    /// The project has been read; `edits` is the edit count of the one on screen when that began.
+    fn project_open_ready(&mut self, path: &Path, import: bool, edits: u64, read: Read) {
         // An agent on the control channel can still edit the project on screen: keep its work.
-        if read.is_ok() && self.session.dirty && self.session.edits != edits {
-            return self.project_open_done(&path, import, Err("the open project was changed meanwhile; save it, then open this one again".into()));
-        }
-        self.project_open_done(&path, import, read);
+        let changed = read.is_ok() && self.session.dirty && self.session.edits != edits;
+        let read = if changed { Err("the open project was changed meanwhile; save it, then open this one again".into()) } else { read };
+        self.project_open_done(path, import, read);
     }
 
     fn project_open_done(&mut self, path: &Path, import: bool, read: Read) {
@@ -166,38 +114,16 @@ impl Shell {
     }
 }
 
-const DIED: &str = "reading it stopped unexpectedly";
-
-/// "Opening <name>…" over the window, so nothing behind it can be used; true on Cancel.
-fn popup(ctx: &egui::Context, path: &Path) -> bool {
+/// "Opening <name>", or "Importing <name>" for an Altium design.
+fn title(path: &Path) -> String {
     let name = path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned());
-    let (title, doing) = if is_altium(path) { ("Import Altium Project", "Importing") } else { ("Open Project", "Opening") };
-    let mut cancel = false;
-    let shown = Popup { id: "project_open", title, subtitle: "", size: Size::Small }.show_modal(ctx, |ui, part| match part {
-        Part::Body => {
-            ui.horizontal(|ui| {
-                ui.spinner();
-                ui.add(egui::Label::new(format!("{doing} {name}…")).wrap());
-            });
-        }
-        Part::Buttons => cancel |= button(ui, "Cancel").clicked(),
-        Part::Status => {}
-    });
-    // A click beside the popup is not an answer: only Cancel, Esc and the close button stop it.
-    let beside = ctx.input(|i| i.pointer.any_click() && i.pointer.interact_pos().is_some_and(|p| !shown.rect.contains(p)));
-    cancel || (shown.close && !beside)
+    format!("{} {name}", if is_altium(path) { "Importing" } else { "Opening" })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn shell() -> (egui::Context, Shell) {
-        let ctx = egui::Context::default();
-        let mut shell = Shell::new(&ctx, None);
-        shell.project_open.patience = Duration::ZERO;
-        (ctx, shell)
-    }
+    use std::path::PathBuf;
 
     /// A script that builds a project called `name`, in a folder of its own.
     fn script(name: &str) -> PathBuf {
@@ -211,46 +137,45 @@ mod tests {
     /// Draw frames until nothing is being opened.
     fn finish(ctx: &egui::Context, shell: &mut Shell) {
         let start = std::time::Instant::now();
-        while shell.project_open.busy() {
+        while shell.job_running() {
             assert!(start.elapsed().as_secs() < 60, "the project never opened");
-            ctx.run_ui(egui::RawInput::default(), |ui| shell.project_open_frame(ui.ctx())).textures_delta.clear();
-            std::thread::sleep(Duration::from_millis(2));
+            ctx.run_ui(egui::RawInput::default(), |ui| shell.jobs_frame(ui.ctx())).textures_delta.clear();
+            std::thread::sleep(std::time::Duration::from_millis(2));
         }
     }
 
-    #[test]
-    fn a_project_opens_in_the_background_and_the_old_one_stays_until_it_is_read() {
-        let (ctx, mut shell) = shell();
-        let before = shell.session.project.name.clone();
-        shell.open_reporting(&script("Later"));
-        // With no patience the reading is (nearly) always still going; either way nothing blocked.
-        if shell.project_open.busy() {
-            assert_eq!(shell.session.project.name, before);
-            let sheets = shell.session.project.sheets.len();
-            shell.dispatch("app.new.schematic");
-            assert_eq!(shell.session.project.sheets.len(), sheets, "a shortcut cannot change the project that is going away");
-        }
-        finish(&ctx, &mut shell);
-        assert_eq!(shell.session.project.name, "Later");
-    }
-
-    /// A job that has not answered, so the test decides what happens first.
+    /// Opening `name`, held until the test lets it go on.
     fn held(shell: &mut Shell, name: &str) -> std::sync::mpsc::Sender<()> {
         let (go, gate) = std::sync::mpsc::channel::<()>();
-        let path = script(name);
+        let (path, edits) = (script(name), shell.session.edits);
         let from = path.clone();
-        let job = Job::start("test", move || {
+        let work = move |_: &super::super::jobs::Worker<Read>| {
             let _ = gate.recv();
             read(&from)
-        })
-        .unwrap();
-        shell.project_open.now = Some(Opening { path, import: false, edits: shell.session.edits, job });
+        };
+        assert!(shell.start_job(&title(&path), true, work, move |shell, got| shell.project_open_ready(&path, false, edits, got.and_then(|read| read))));
         go
     }
 
     #[test]
+    fn a_project_opens_in_the_background_and_the_old_one_stays_until_it_is_read() {
+        let ctx = egui::Context::default();
+        let mut shell = Shell::new(&ctx, None);
+        let before = shell.session.project.name.clone();
+        let go = held(&mut shell, "Later");
+        assert_eq!(shell.session.project.name, before);
+        let sheets = shell.session.project.sheets.len();
+        shell.dispatch("app.new.schematic");
+        assert_eq!(shell.session.project.sheets.len(), sheets, "a shortcut cannot change the project that is going away");
+        go.send(()).unwrap();
+        finish(&ctx, &mut shell);
+        assert_eq!(shell.session.project.name, "Later");
+    }
+
+    #[test]
     fn work_done_while_a_project_opens_is_not_lost() {
-        let (ctx, mut shell) = shell();
+        let ctx = egui::Context::default();
+        let mut shell = Shell::new(&ctx, None);
         let before = shell.session.project.name.clone();
         let go = held(&mut shell, "Other");
         shell.session.run("sch.sheet.add", json!({"name": "FromAnAgent"})).unwrap();
@@ -262,33 +187,10 @@ mod tests {
     }
 
     #[test]
-    fn esc_keeps_the_open_project_and_a_click_beside_the_popup_does_nothing() {
-        let (ctx, mut shell) = shell();
-        let before = shell.session.project.name.clone();
-        let _go = held(&mut shell, "Unwanted");
-        let screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 800.0)));
-        let mut frame = |shell: &mut Shell, events: Vec<egui::Event>| {
-            ctx.run_ui(egui::RawInput { screen_rect, events, ..Default::default() }, |ui| shell.project_open_frame(ui.ctx())).textures_delta.clear();
-        };
-        let pos = egui::pos2(5.0, 5.0);
-        let press = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
-        frame(&mut shell, vec![]);
-        frame(&mut shell, vec![egui::Event::PointerMoved(pos), press(true)]);
-        frame(&mut shell, vec![press(false)]);
-        frame(&mut shell, vec![]);
-        assert!(shell.project_open.busy(), "a click beside the popup is not Cancel");
-        let esc = egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() };
-        frame(&mut shell, vec![esc]);
-        assert!(!shell.project_open.busy());
-        assert_eq!(shell.session.project.name, before);
-    }
-
-    #[test]
     fn a_file_that_is_not_there_is_refused_and_the_project_stays() {
-        let (ctx, mut shell) = shell();
+        let mut shell = Shell::new(&egui::Context::default(), None);
         let before = shell.session.project.name.clone();
         shell.open_reporting(Path::new("/nowhere/none.ccprj"));
-        finish(&ctx, &mut shell);
         assert_eq!(shell.session.project.name, before);
         assert!(shell.messages.last().is_some_and(|m| m.starts_with("could not open")));
     }

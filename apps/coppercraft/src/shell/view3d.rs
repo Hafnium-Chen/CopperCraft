@@ -4,13 +4,14 @@
 //! Keys: 2 back to 2D, 3 into 3D, 0 the top view, V,B flips the board over.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, MutexGuard, mpsc};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Instant;
 
 use coppercraft_3d::{Board3d, BodyCache, Camera};
 use coppercraft_model::{Project, pcb};
 use egui::{Align2, Color32, FontId, Rect, Sense, TextureHandle, TextureOptions, Ui, pos2};
 
+use super::jobs::{Job, Update};
 use super::{DocKind, Shell};
 use coppercraft_engine::Sel;
 
@@ -30,34 +31,30 @@ enum SceneBuild {
 struct PendingScene {
     board: usize,
     key: BuildKey,
-    result: mpsc::Receiver<SceneBuild>,
+    job: Job<SceneBuild>,
     timing_note: &'static str,
     discard: bool,
 }
 
 impl PendingScene {
+    /// Build the board's scene as a background job: a quick preview first when asked, then
+    /// the whole scene.
     fn start(
         index: usize, key: BuildKey, board: coppercraft_model::Shared<pcb::Board>, project: Project, mut cache: BodyCache,
-        ctx: egui::Context, preview_started: Option<Instant>, timing_note: &'static str,
-    ) -> std::io::Result<Self> {
-        let (tx, result) = mpsc::channel();
-        std::thread::Builder::new().name("coppercraft-3d-scene".into()).spawn(move || {
+        ctx: &egui::Context, preview_started: Option<Instant>, timing_note: &'static str,
+    ) -> Self {
+        let job = Job::start("Building the 3D view", ctx, move |worker| {
             if let Some(started) = preview_started {
-                let scene = coppercraft_3d::preview(&board);
-                if tx.send(SceneBuild::Preview(scene, started)).is_err() {
-                    return;
-                }
-                ctx.request_repaint();
+                worker.part(SceneBuild::Preview(coppercraft_3d::preview(&board), started));
             }
             let t = Instant::now();
             cache.limits = Some(coppercraft_3d::Limits::VIEW);
             // Parts with a STEP model appear once it has been read in the background.
             let scene = coppercraft_3d::build_display_cached(&board, &models().models(&project), &mut cache);
             let elapsed_ms = t.elapsed().as_secs_f64() * 1000.0;
-            let _ = tx.send(SceneBuild::Complete { scene, cache, elapsed_ms });
-            ctx.request_repaint();
-        })?;
-        Ok(Self { board: index, key, result, timing_note, discard: false })
+            SceneBuild::Complete { scene, cache, elapsed_ms }
+        });
+        Self { board: index, key, job, timing_note, discard: false }
     }
 }
 
@@ -134,27 +131,29 @@ impl State {
     }
 
     fn poll_scene(&mut self, key: BuildKey) {
-        while let Some(job) = &self.pending {
-            let result = job.result.try_recv();
-            match result {
-                Err(mpsc::TryRecvError::Empty) => return,
-                Ok(SceneBuild::Preview(scene, started)) => {
-                    if !job.discard && job.key == key && let Some(board) = self.on.get_mut(&job.board) {
-                        board.preview = Some((key, Arc::new(scene), started));
-                        board.rev += 1;
-                    }
+        while let Some(job) = &mut self.pending {
+            let Some(update) = job.job.poll() else { return };
+            // A build nobody shows any more (the project was replaced, or its view closed) keeps
+            // the slot until it ends, so two large builds never run together.
+            let Some(board) = self.on.get_mut(&job.board).filter(|_| !job.discard) else {
+                if matches!(update, Update::Done(_)) {
+                    self.pending = None;
                 }
-                result => {
-                    let job = self.pending.take().unwrap();
-                    if job.discard {
-                        return;
-                    }
-                    let Some(board) = self.on.get_mut(&job.board) else { return };
+                continue;
+            };
+            let current = job.key == key;
+            match update {
+                Update::Part(SceneBuild::Preview(scene, started)) if current => {
+                    board.preview = Some((key, Arc::new(scene), started));
+                    board.rev += 1;
+                }
+                Update::Part(_) => {}
+                Update::Done(result) => {
                     board.preview = None;
                     match result {
                         Ok(SceneBuild::Complete { scene, cache, elapsed_ms }) => {
                             board.cache = cache;
-                            if job.key == key {
+                            if current {
                                 board.built = Some((key, Arc::new(scene)));
                                 board.built_at = Some(std::time::Instant::now());
                                 board.rev += 1;
@@ -163,9 +162,10 @@ impl State {
                                 }
                             }
                         }
-                        Err(_) if job.key == key => board.failed = Some(key),
+                        Err(_) if current => board.failed = Some(key),
                         _ => {}
                     }
+                    self.pending = None;
                 }
             }
         }
@@ -329,10 +329,7 @@ impl Shell {
             let preview_started = (!rebuild && !arrived).then(Instant::now);
             let project = Project { models: self.session.project.models.clone(), ..Default::default() };
             let note = if cold { " (all parts)" } else if rebuild { " (cached parts)" } else { "" };
-            match PendingScene::start(bi, key, board.clone(), project, cache, ui.ctx().clone(), preview_started, note) {
-                Ok(job) => s.pending = Some(job),
-                Err(_) => v.failed = Some(key),
-            }
+            s.pending = Some(PendingScene::start(bi, key, board.clone(), project, cache, ui.ctx(), preview_started, note));
         }
         // Time orbit frames separately from the background builds the benchmark requests.
         let timing = timing_enabled && !s.pending.as_ref().is_some_and(|job| job.board == bi && !job.discard);
@@ -602,28 +599,34 @@ fn cam_aspect() -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::shell::jobs::Worker;
+
+    /// A build in the worker slot that the test feeds by hand.
+    fn pend(state: &mut State, board: usize, key: BuildKey) -> Worker<SceneBuild> {
+        let (worker, job) = Job::pair("Building the 3D view", &egui::Context::default());
+        state.pending = Some(PendingScene { board, key, job, timing_note: "", discard: false });
+        worker
+    }
 
     #[test]
     fn pending_scene_yields_and_delivers_only_the_current_board_revision() {
         let mut state = State::default();
         state.on.insert(0, Board::default());
         let key = (0, 1);
-        let (tx, result) = mpsc::channel();
-        state.pending = Some(PendingScene { board: 0, key, result, timing_note: "", discard: false });
+        let tx = pend(&mut state, 0, key);
         state.poll_scene(key);
         assert!(state.pending.is_some());
         assert!(state.on[&0].built.is_none());
 
         let scene = coppercraft_3d::build(&pcb::Board::default(), &coppercraft_3d::NoModels);
-        assert!(tx.send(SceneBuild::Complete { scene: scene.clone(), cache: BodyCache::default(), elapsed_ms: 0.0 }).is_ok());
+        tx.finish(SceneBuild::Complete { scene: scene.clone(), cache: BodyCache::default(), elapsed_ms: 0.0 });
         let edited = (0, 2);
         state.poll_scene(edited);
         assert!(state.pending.is_none());
         assert!(state.on[&0].built.is_none());
 
-        let (tx, result) = mpsc::channel();
-        state.pending = Some(PendingScene { board: 0, key: edited, result, timing_note: "", discard: false });
-        assert!(tx.send(SceneBuild::Complete { scene, cache: BodyCache::default(), elapsed_ms: 0.0 }).is_ok());
+        let tx = pend(&mut state, 0, edited);
+        tx.finish(SceneBuild::Complete { scene, cache: BodyCache::default(), elapsed_ms: 0.0 });
         state.poll_scene(edited);
         assert_eq!(state.on[&0].built.as_ref().unwrap().0, edited);
         assert_eq!(state.on[&0].rev, 1);
@@ -634,24 +637,22 @@ mod tests {
         let mut state = State::default();
         state.on.insert(0, Board::default());
         let key = (0, 1);
-        let (tx, result) = mpsc::channel();
-        state.pending = Some(PendingScene { board: 0, key, result, timing_note: "", discard: false });
+        let tx = pend(&mut state, 0, key);
         let source = pcb::Board::default();
-        assert!(tx.send(SceneBuild::Preview(coppercraft_3d::preview(&source), Instant::now())).is_ok());
+        assert!(tx.part(SceneBuild::Preview(coppercraft_3d::preview(&source), Instant::now())));
         state.poll_scene(key);
         assert!(state.pending.is_some());
         assert_eq!(state.on[&0].preview.as_ref().unwrap().0, key);
         assert!(state.on[&0].built.is_none());
         let scene = coppercraft_3d::build(&source, &coppercraft_3d::NoModels);
-        assert!(tx.send(SceneBuild::Complete { scene, cache: BodyCache::default(), elapsed_ms: 0.0 }).is_ok());
+        tx.finish(SceneBuild::Complete { scene, cache: BodyCache::default(), elapsed_ms: 0.0 });
         state.poll_scene(key);
         assert!(state.on[&0].preview.is_none());
         assert_eq!(state.on[&0].built.as_ref().unwrap().0, key);
         assert_eq!(state.on[&0].rev, 2);
 
-        let (tx, result) = mpsc::channel();
-        state.pending = Some(PendingScene { board: 0, key, result, timing_note: "", discard: false });
-        assert!(tx.send(SceneBuild::Preview(coppercraft_3d::preview(&source), Instant::now())).is_ok());
+        let tx = pend(&mut state, 0, key);
+        assert!(tx.part(SceneBuild::Preview(coppercraft_3d::preview(&source), Instant::now())));
         state.poll_scene((0, 2));
         assert!(state.on[&0].preview.is_none());
     }
@@ -660,14 +661,13 @@ mod tests {
     fn replacing_the_project_keeps_the_worker_slot_until_the_old_build_finishes() {
         let mut state = State::default();
         let key = (0, 0);
-        let (tx, result) = mpsc::channel();
-        state.pending = Some(PendingScene { board: 0, key, result, timing_note: "", discard: false });
+        let tx = pend(&mut state, 0, key);
         state.clear_views();
         state.on.insert(0, Board::default());
         state.poll_scene(key);
         assert!(state.pending.as_ref().unwrap().discard);
         let scene = coppercraft_3d::build(&pcb::Board::default(), &coppercraft_3d::NoModels);
-        assert!(tx.send(SceneBuild::Complete { scene, cache: BodyCache::default(), elapsed_ms: 0.0 }).is_ok());
+        tx.finish(SceneBuild::Complete { scene, cache: BodyCache::default(), elapsed_ms: 0.0 });
         state.poll_scene(key);
         assert!(state.pending.is_none());
         assert!(state.on[&0].built.is_none());
@@ -677,17 +677,15 @@ mod tests {
     fn leaving_3d_discards_the_finished_scene_and_a_disconnected_worker_can_be_retried() {
         let mut state = State::default();
         let key = (0, 1);
-        let (tx, result) = mpsc::channel();
-        state.pending = Some(PendingScene { board: 0, key, result, timing_note: "", discard: false });
+        let tx = pend(&mut state, 0, key);
         let scene = coppercraft_3d::build(&pcb::Board::default(), &coppercraft_3d::NoModels);
-        assert!(tx.send(SceneBuild::Complete { scene, cache: BodyCache::default(), elapsed_ms: 0.0 }).is_ok());
+        tx.finish(SceneBuild::Complete { scene, cache: BodyCache::default(), elapsed_ms: 0.0 });
         state.poll_scene(key);
         assert!(state.pending.is_none());
         assert!(state.on.is_empty());
 
         state.on.insert(0, Board::default());
-        let (tx, result) = mpsc::channel();
-        state.pending = Some(PendingScene { board: 0, key, result, timing_note: "", discard: false });
+        let tx = pend(&mut state, 0, key);
         drop(tx);
         state.poll_scene(key);
         assert!(state.pending.is_none());
@@ -703,8 +701,7 @@ mod tests {
         let board = shell.v3_board().unwrap();
         let key = shell.v3_key();
         shell.v3_command("view.3d_layout_mode");
-        let (_tx, result) = mpsc::channel();
-        st().pending = Some(PendingScene { board, key, result, timing_note: "", discard: false });
+        let _tx = pend(&mut st(), board, key);
         let mut frame = ctx.run_ui(egui::RawInput::default(), |ui| {
             egui::CentralPanel::default().show(ui, |ui| assert!(shell.v3_canvas(ui, false)));
         });

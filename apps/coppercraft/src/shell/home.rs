@@ -5,7 +5,6 @@
 //! Recent projects live in the app data folder (recent.txt, one `unix seconds<TAB>path` per line). Dev runs
 //! (`COPPERCRAFT_SHOT`) start in the editor unless `COPPERCRAFT_HOME=1`, and never touch Recent.
 
-use super::background::{Job, Poll};
 use super::{Shell, new_project, release_notes};
 use egui::{Align2, Color32, FontId, Rect, RichText, Sense, Stroke, StrokeKind, TextureHandle, Vec2, pos2, vec2};
 use std::collections::HashMap;
@@ -63,14 +62,12 @@ pub struct State {
     /// What's new lists every release instead of the running one.
     all_notes: bool,
     pub(super) error: Option<String>,
-    /// An example being built on another thread (the big ones take a while): its name and result.
-    building: Option<(&'static str, Job<Result<coppercraft_engine::Session, String>>)>,
 }
 
 impl State {
     pub fn new(show: bool) -> Self {
         let (recent, opened) = load_recent();
-        Self { active: show, recent, opened, logo: None, pictures: vec![], all_notes: false, error: None, building: None }
+        Self { active: show, recent, opened, logo: None, pictures: vec![], all_notes: false, error: None }
     }
 
     /// Recent projects, newest first.
@@ -202,7 +199,6 @@ impl Shell {
 
     /// The Home tab at the start of the document tabs.
     pub(super) fn home_tab(&mut self, ui: &mut egui::Ui) {
-        self.home_poll_example(ui.ctx());
         let r = ui.selectable_label(self.home.active, "Home");
         if r.clicked() {
             self.home.active = true;
@@ -229,7 +225,6 @@ impl Shell {
         self.doc_tab_strip(ui);
         let ctx = ui.ctx().clone();
         self.recovery(&ctx);
-        self.project_open_frame(&ctx);
         let t = solidcraft_theme::Tokens::get();
         let mut act = None;
         egui::CentralPanel::default().frame(egui::Frame::NONE.fill(t.file_background)).show(ui, |ui| {
@@ -261,36 +256,15 @@ impl Shell {
         true
     }
 
-    /// Build the example on another thread so a big board never freezes the window.
+    /// Build the example as a background task so a big board never freezes the window.
     pub(super) fn open_home_example(&mut self, index: usize) {
-        if self.home.building.is_some() {
-            return;
-        }
         let Example { name, source, .. } = EXAMPLES[index];
         self.home.error = None;
-        // Tests build in place so they can look at the result straight away.
-        if cfg!(test) {
-            let built = new_project::session_from(&new_project::script(source)).map_err(|e| e.to_string());
-            return self.home_example_built(name, built);
-        }
-        let job = Job::start("example", move || new_project::session_from(&new_project::script(source)).map_err(|e| e.to_string()));
-        match job {
-            Ok(job) => self.home.building = Some((name, job)),
-            Err(e) => self.home.error = Some(format!("The {name} example did not build: {e}")),
-        }
-    }
-
-    /// Open the example once its thread has built it.
-    fn home_poll_example(&mut self, ctx: &egui::Context) {
-        let Some((name, job)) = &self.home.building else { return };
-        let name = *name;
-        let built = match job.poll(ctx) {
-            Poll::Running => return,
-            Poll::Done(built) => built,
-            Poll::Died => Err("it stopped unexpectedly".into()),
+        let build = move |w: &super::jobs::Worker<_>| {
+            w.step("Building the schematic and the board");
+            new_project::session_from(&new_project::script(source)).map_err(|e| e.to_string())
         };
-        self.home.building = None;
-        self.home_example_built(name, built);
+        self.run_job(&format!("Opening the {name} example"), true, build, move |shell, built| shell.home_example_built(name, built.and_then(|b| b)));
     }
 
     fn home_example_built(&mut self, name: &str, built: Result<coppercraft_engine::Session, String>) {
@@ -323,14 +297,6 @@ impl Shell {
             });
         });
         ui.add_space(26.0);
-        if let Some((name, _)) = &self.home.building {
-            ui.horizontal(|ui| {
-                ui.add_space(margin);
-                ui.spinner();
-                ui.label(RichText::new(format!("Building the {name} example, it opens when it is ready...")).color(t.file_dim));
-            });
-            ui.add_space(12.0);
-        }
         if let Some(e) = &self.home.error {
             ui.horizontal(|ui| {
                 ui.add_space(margin);

@@ -25,6 +25,7 @@ pub(super) use partedit::{PART_DOC, PeTool};
 mod project;
 mod project_libs;
 mod supplier;
+pub(super) use supplier::SupplierJob;
 mod tables;
 
 use super::{DocKind, Shell, soon};
@@ -144,7 +145,7 @@ pub struct State {
     sup_result: Option<Result<serde_json::Value, String>>,
     sup_pick: Option<usize>,
     /// The running background search (its answer arrives here) and the query it was started for.
-    pub(super) sup_job: Option<std::sync::mpsc::Receiver<Result<(), String>>>,
+    pub(super) sup_job: Option<supplier::SupplierJob>,
     sup_asked: String,
     sup_out: Option<Result<String, String>>,
     /// Tools > Footprint Manager, while it is open.

@@ -3,7 +3,7 @@
 //! planes. A board that heavy is prepared on its own thread while the canvas says "Opening
 //! <name>…"; a small board, and an edit to the board on screen, is prepared in the frame.
 
-use super::background::{Job, Poll};
+use super::jobs::Job;
 use crate::view::BoardCache;
 use coppercraft_drc::Rat;
 use coppercraft_model::pcb;
@@ -63,19 +63,18 @@ impl BoardOpen {
         if cache.fits(key, shown) {
             return Some(false);
         }
-        if let Some((_, job)) = self.job.as_ref().filter(|j| j.0 == key) {
-            return match job.poll(ctx) {
-                Poll::Running => None,
-                Poll::Done((built, lines)) => {
+        if let Some((_, job)) = self.job.as_mut().filter(|j| j.0 == key) {
+            return job.poll_done().map(|built| match built {
+                Ok((built, lines)) => {
                     *cache = built;
                     if let (Some(rats), Some(lines)) = (rats, lines) {
                         *rats = Some(lines);
                     }
-                    Some(true)
+                    true
                 }
                 // Do the work here, where a failure is seen.
-                Poll::Died => Some(cache.update(key, shown)),
-            };
+                Err(_) => cache.update(key, shown),
+            });
         }
         // An edit to the board on screen is drawn in its own frame, never blanked.
         let on_screen = self.drawn.is_some_and(|(id, frame)| id == board.id.0 && frame + 1 >= ctx.cumulative_frame_nr());
@@ -83,7 +82,7 @@ impl BoardOpen {
             return Some(cache.update(key, shown));
         }
         let (drawn, whole) = (shown.clone(), rats.is_some().then(|| board.clone()));
-        let work = move || {
+        let work = move |_: &super::jobs::Worker<Built>| {
             // The ratsnest is one long sum on one core: work it out beside the cache.
             let (built, lines) = std::thread::scope(|scope| {
                 let lines = scope.spawn(|| whole.as_ref().map(coppercraft_drc::ratsnest));
@@ -91,13 +90,8 @@ impl BoardOpen {
             });
             (built, whole.zip(lines))
         };
-        match Job::start("board-open", work) {
-            Ok(job) => {
-                self.job = Some((key, job));
-                None
-            }
-            Err(_) => Some(cache.update(key, shown)),
-        }
+        self.job = Some((key, Job::start(&format!("Opening {}", board.name), ctx, work)));
+        None
     }
 }
 

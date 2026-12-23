@@ -10,7 +10,6 @@ mod component_links;
 mod component_mgmt;
 mod stack_doc;
 mod back_annotate;
-mod background;
 mod board_open;
 mod project_open;
 mod param_manager;
@@ -87,6 +86,7 @@ mod cross;
 mod live_route;
 mod help;
 mod home;
+mod jobs;
 mod release_notes;
 mod new_project;
 pub(crate) mod prefs;
@@ -249,7 +249,6 @@ pub struct Shell {
     /// The last board the ratsnest was worked out for, and its connections.
     rats: board_open::Rats,
     board_open: board_open::BoardOpen,
-    project_open: project_open::ProjectOpen,
     /// Violation markers from the last Design Rule Check, by board.
     drc: Option<(usize, Vec<checks::DrcMarker>)>,
     check_reports: Vec<drc_doc::Report>,
@@ -296,6 +295,8 @@ pub struct Shell {
     fm: file_menu::State,
     /// The Home page tab (shell/home.rs) and File > New > Project (shell/new_project.rs).
     home: home::State,
+    /// The one task the window waits for, and its progress popup.
+    jobs: jobs::Jobs,
     np: new_project::Dialog,
     /// Schematic annotation preview.
     annotation: Option<annotation::Annotation>,
@@ -352,7 +353,6 @@ impl Shell {
             tiles: tiles::Tiles::default(),
             rats: None,
             board_open: Default::default(),
-            project_open: Default::default(),
             drc: None,
             check_reports: vec![],
             pn: Default::default(),
@@ -378,6 +378,7 @@ impl Shell {
             cmp: Default::default(),
             fm: Default::default(),
             home: home::State::new(home::at_start(open.is_some())),
+            jobs: jobs::Jobs::new(ctx),
             np: Default::default(),
             annotation: None,
             back_annotate: None,
@@ -606,7 +607,7 @@ impl Shell {
     /// logged until the engine (day 8) owns them.
     pub fn dispatch(&mut self, command: &str) {
         // The project on screen is about to be replaced: a menu or shortcut must not change it.
-        if self.project_open.busy() && command != "app.exit" {
+        if self.job_running() && command != "app.exit" {
             return;
         }
         self.messages.source = self.label_of(command).unwrap_or_else(|| keys::humanize(command));
@@ -1315,7 +1316,8 @@ impl eframe::App for Shell {
         self.agents_frame(&ctx);
         self.cross_frame();
         self.auto_panels();
-        if !self.home.active && self.annotation.is_none() && !self.project_open.busy() {
+        self.jobs_frame(&ctx);
+        if !self.home.active && self.annotation.is_none() && !self.job_running() {
             self.handle_keys(&ctx);
         }
         self.sync_recent_menus();
@@ -1382,7 +1384,6 @@ impl eframe::App for Shell {
         self.find_window(&ctx);
         self.file_menu_ui(&ctx);
         self.recovery(&ctx);
-        self.project_open_frame(&ctx);
         self.edit_windows(&ctx);
         self.reports_windows(&ctx);
         self.jump_window(&ctx);
