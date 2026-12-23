@@ -844,7 +844,7 @@ mod tests {
         // Two units of U1; the pin on the right belongs to both.
         for (unit, y) in [(1, 1000.0), (2, 2000.0)] {
             place(&mut s, "RES-0603", "U1", (1500.0, y), 0.0); // (1300,y) (1700,y)
-            let item = std::sync::Arc::make_mut(s.items.last_mut().unwrap());
+            let item = s.items.last_mut().unwrap();
             let Kind::Component(c) = &mut item.kind else { unreachable!() };
             (c.part, c.part_count) = (unit, 2);
             let mut left = c.symbol.pins[0].clone();
@@ -858,7 +858,7 @@ mod tests {
         power(&mut s, "VCC", (1800.0, 2000.0));
         p.sheets.push(s.clone().into());
         assert_eq!(netlist(&p).warnings, Vec::<String>::new(), "the same net on both units is fine");
-        let item = std::sync::Arc::make_mut(s.items.last_mut().unwrap());
+        let item = s.items.last_mut().unwrap();
         let Kind::PowerPort(port) = &mut item.kind else { unreachable!() };
         port.net = "GND".into();
         p.sheets = vec![s.into()];
