@@ -12,7 +12,9 @@ mod bus;
 mod floating;
 mod harness;
 mod hierarchy;
+pub(super) mod library;
 mod pairs;
+mod ports;
 mod symbols;
 #[cfg(test)]
 mod tests;
@@ -73,6 +75,10 @@ pub const NO_ERC_RULES: &[(&str, &str)] = &[
     ("harness_on_bus", "Signal harness ending on a bus"),
     ("harness_invalid_connection", "Wire on a harness connector's exit"),
     ("harness_unconnected_entry", "Harness entry connected to nothing"),
+    ("port_no_match", "Port name used once"),
+    ("unconnected_object", "Port or sheet entry wired to nothing"),
+    ("connection_problem", "Port type against what shares its net"),
+    ("invalid_pin_mapping", "Pin with no pad on the footprint"),
 ];
 
 /// What a `connections` marker covers: the pin and wiring violations.
@@ -229,9 +235,11 @@ pub(super) fn run(c: &Ctx) -> Vec<ErcViolation> {
     harness::issues(c, &mut out);
     hierarchy::entries(c, &mut out);
     netlist_warnings(c, &mut out);
+    let port_names = ports::names(c);
     for (si, sheet) in c.drawing.sheets.iter().enumerate() {
         let v = View::new(si, sheet);
         bus::check(&v, &mut out);
+        ports::check(c, &v, &port_names, &mut out);
         floating::check(c, &v, &mut out);
         harness::check(c, &v, &mut out);
         hierarchy::symbols(c, &v, &mut out);

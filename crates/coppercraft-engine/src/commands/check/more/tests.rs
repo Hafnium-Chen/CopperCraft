@@ -86,6 +86,25 @@ fn child(s: &mut Session) -> Value {
     sym
 }
 
+fn port(s: &mut Session, x: i64, io: &str, name: &str) {
+    s.run("sch.place.port", json!({"sheet": 0, "at": [x * MIL, 1000 * MIL], "io": io, "name": name})).unwrap();
+}
+
+/// An input and an unspecified port named SIG on one wire, with the check of port types asked for.
+fn two_ports(s: &mut Session) {
+    port(s, 1000, "input", "SIG");
+    port(s, 2000, "unspecified", "SIG");
+    wire(s, (900, 1000), (2500, 1000));
+    s.run("sch.erc.set_level", json!({"kind": "connection_problem", "level": "Warning"})).unwrap();
+}
+
+/// R1 from a library part whose footprint has lost pad 2.
+fn no_pad_2(s: &mut Session) {
+    s.run("sch.place.part", json!({"sheet": 0, "at": ["5000mil", "2000mil"], "part": "RES-0603", "designator": "R1"})).unwrap();
+    let part = s.library.parts.iter_mut().rev().find(|p| p.id == "RES-0603").unwrap();
+    part.footprint.items.retain(|i| !matches!(&i.kind, coppercraft_model::pcb::Kind::Pad(p) if p.name == "2"));
+}
+
 type Fixture = fn(&mut Session);
 
 /// One sheet per kind a No ERC marker can waive.
@@ -233,6 +252,10 @@ fn waivable() -> Vec<(&'static str, Fixture)> {
         ("harness_unconnected_entry", |s| {
             spi(s);
         }),
+        ("port_no_match", |s| port(s, 3000, "input", "LONE")),
+        ("unconnected_object", |s| port(s, 3000, "input", "LONE")),
+        ("connection_problem", two_ports),
+        ("invalid_pin_mapping", no_pad_2),
     ]
 }
 
@@ -430,4 +453,102 @@ fn waived_violations_are_listed_on_request_and_not_counted() {
     assert_eq!(waived[0]["title"], "Net label on nothing");
     assert_eq!(all["violations"], plain["violations"], "waived rows are apart from the live ones");
     assert_eq!((&all["errors"], &all["warnings"]), (&plain["errors"], &plain["warnings"]));
+}
+
+#[test]
+fn a_lone_port_is_unmatched_and_unconnected_at_the_level_the_project_sets() {
+    let mut s = top();
+    port(&mut s, 3000, "input", "LONE");
+    let (lone, loose) = (violations(&mut s, "port_no_match"), violations(&mut s, "unconnected_object"));
+    assert_eq!((lone.len(), loose.len()), (1, 1), "{:?}", kinds(&mut s));
+    assert!(lone[0]["message"].as_str().unwrap().contains("port LONE on Top") && lone[0]["fix"].as_str().unwrap().contains("sch.place.port"), "{}", lone[0]);
+    // An input port against Unconnected is a warning in the connection matrix; an output port is not reported.
+    assert_eq!(loose[0]["severity"], "warning");
+    port(&mut s, 6000, "output", "OUT");
+    assert_eq!(violations(&mut s, "unconnected_object").len(), 1);
+    s.run("sch.erc.set_level", json!({"kind": "port_no_match", "level": "Error"})).unwrap();
+    assert_eq!(violations(&mut s, "port_no_match")[0]["severity"], "error");
+    // The fix names the matrix cell that stops it for every input port, and that command runs.
+    assert!(loose[0]["fix"].as_str().unwrap().contains(r#"sch.erc.set_matrix {"a": "Input Port", "b": "Unconnected", "level": "No Report"}"#), "{}", loose[0]);
+    s.run("sch.erc.set_matrix", json!({"a": "Input Port", "b": "Unconnected", "level": "No Report"})).unwrap();
+    assert!(violations(&mut s, "unconnected_object").is_empty());
+    s.run("sch.erc.set_matrix", json!({"a": "Output Port", "b": "Unconnected", "level": "Error"})).unwrap();
+    assert_eq!(violations(&mut s, "unconnected_object")[0]["severity"], "error");
+    s.run("sch.erc.set_level", json!({"kind": "unconnected_object", "level": "No Report"})).unwrap();
+    assert!(violations(&mut s, "unconnected_object").is_empty());
+    // A second port of the name answers the first, and a wire on a port connects it.
+    let mut s = top();
+    port(&mut s, 1000, "input", "SIG");
+    port(&mut s, 2000, "output", "SIG");
+    wire(&mut s, (900, 1000), (2500, 1000));
+    s.run("sch.erc.set_level", json!({"kind": "connection_problem", "level": "Warning"})).unwrap();
+    let k = kinds(&mut s);
+    assert!(!k.iter().any(|k| ["port_no_match", "unconnected_object", "connection_problem"].contains(&k.as_str())), "{k:?}");
+}
+
+#[test]
+fn port_types_are_compared_on_one_sheet_only_and_by_the_connection_matrix() {
+    // Off until the project sets a level for it: an input port feeding supply pins is common.
+    let mut s = top();
+    two_ports(&mut s);
+    s.run("sch.erc.reset", json!({"section": "error_reporting"})).unwrap();
+    assert!(violations(&mut s, "connection_problem").is_empty());
+    s.run("sch.erc.set_level", json!({"kind": "connection_problem", "level": "Error"})).unwrap();
+    let bad = violations(&mut s, "connection_problem");
+    assert_eq!(bad.len(), 1, "{bad:?}");
+    assert_eq!(bad[0]["severity"], "error");
+    assert!(bad[0]["message"].as_str().unwrap().contains("input port SIG on Top") && bad[0]["message"].as_str().unwrap().contains("unspecified port SIG"), "{}", bad[0]);
+    assert_eq!(bad[0]["items"].as_array().unwrap().len(), 2);
+    // A pair the connection matrix does not report is left out.
+    s.run("sch.erc.set_matrix", json!({"a": "Input Port", "b": "Unspecified Port", "level": "No Report"})).unwrap();
+    assert!(violations(&mut s, "connection_problem").is_empty());
+    // An output pin on the sheet of an input port drives what the port brings in.
+    let mut s = top();
+    pin_wire(&mut s);
+    components(&mut s, |_, c| c.symbol.pins.iter_mut().for_each(|p| p.electrical = sch::PinType::Output));
+    let p = pin(&s, "1");
+    s.run("sch.place.port", json!({"sheet": 0, "at": [p.0 - 3000 * MIL, p.1], "io": "input", "name": "IN"})).unwrap();
+    s.run("sch.erc.set_level", json!({"kind": "connection_problem", "level": "Warning"})).unwrap();
+    let bad = violations(&mut s, "connection_problem");
+    assert_eq!(bad.len(), 1, "{:?}", kinds(&mut s));
+    assert!(bad[0]["message"].as_str().unwrap().contains("Output pin R1.1"), "{}", bad[0]);
+    assert!(bad[0]["objects"].as_array().unwrap().iter().any(|o| o == "Pin R1.1"), "{}", bad[0]);
+    // The same two port types on two sheets are how a signal leaves one and enters the other.
+    let mut s = top();
+    s.run("sch.sheet.add", json!({"name": "Other"})).unwrap();
+    port(&mut s, 1000, "input", "SIG");
+    s.run("sch.place.port", json!({"sheet": 1, "at": [1000 * MIL, 1000 * MIL], "io": "unspecified", "name": "SIG"})).unwrap();
+    s.run("sch.erc.set_level", json!({"kind": "connection_problem", "level": "Warning"})).unwrap();
+    assert!(violations(&mut s, "connection_problem").is_empty());
+}
+
+#[test]
+fn a_sheet_entry_with_no_wire_is_unconnected() {
+    let mut s = top();
+    child(&mut s);
+    let loose = violations(&mut s, "unconnected_object");
+    let entries: Vec<&Value> = loose.iter().filter(|v| v["message"].as_str().unwrap().starts_with("sheet entry ")).collect();
+    assert!(!entries.is_empty() && entries.iter().all(|v| v["severity"] == "warning" && v["fix"].as_str().unwrap().contains("sch.place.wire")), "{loose:?}");
+    let at = entries[0]["at"].clone();
+    let (x, y) = (at["x"].as_i64().unwrap(), at["y"].as_i64().unwrap());
+    s.run("sch.place.wire", json!({"sheet": 0, "points": [[x, y], [x - 500 * MIL, y]]})).unwrap();
+    assert_eq!(violations(&mut s, "unconnected_object").iter().filter(|v| v["at"] == at).count(), 0);
+}
+
+#[test]
+fn a_pin_with_no_pad_is_reported_once_for_the_footprint_the_part_goes_on_the_board_with() {
+    let mut s = top();
+    s.run("sch.place.part", json!({"sheet": 0, "at": ["5000mil", "2000mil"], "part": "RES-0603", "designator": "R1"})).unwrap();
+    assert!(violations(&mut s, "invalid_pin_mapping").is_empty());
+    let mut s = top();
+    no_pad_2(&mut s);
+    let found = violations(&mut s, "invalid_pin_mapping");
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(found[0]["message"].as_str().unwrap().starts_with("R1 has pins with no pad") && found[0]["message"].as_str().unwrap().ends_with(": 2"), "{}", found[0]);
+    assert!(found[0]["severity"] == "error" && found[0]["fix"].as_str().unwrap().contains("sch.tools.footprint_manager.set"), "{}", found[0]);
+    s.run("sch.erc.set_level", json!({"kind": "invalid_pin_mapping", "level": "Warning"})).unwrap();
+    assert_eq!(violations(&mut s, "invalid_pin_mapping")[0]["severity"], "warning");
+    // A part in no library has no footprint to read here, so nothing is said about its pads.
+    components(&mut s, |_, c| c.lib_ref = "NOT-IN-A-LIBRARY".into());
+    assert!(violations(&mut s, "invalid_pin_mapping").is_empty());
 }

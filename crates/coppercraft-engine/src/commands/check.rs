@@ -351,6 +351,7 @@ fn no_footprints(s: &Session) -> Vec<ErcViolation> {
 fn erc_with_library(s: &Session) -> Vec<ErcViolation> {
     let mut v = erc(&s.project);
     v.extend(no_footprints(s));
+    v.extend(more::library::pin_mappings(s));
     v
 }
 
@@ -415,29 +416,16 @@ cmd!(SCH_ERC_SET_LEVEL, "sch.erc.set_level", "Set ERC Level", "Choose how a kind
         Ok(json!({"kind": a.kind, "level": level.map_or("Default", Level::name)}))
     });
 
-cmd!(SCH_ERC_SET_MATRIX, "sch.erc.set_matrix", "Set ERC Connection Matrix Cell", "Choose how two pin types sharing a net are reported (`a`, `b`: Input, IO, Output, Open Collector, Passive, HiZ, Open Emitter, Power (a supply input) or Power Output (a supply's output); `level`: No Report, Warning, Error or Fatal Error).", edits: true,
+cmd!(SCH_ERC_SET_MATRIX, "sch.erc.set_matrix", "Set ERC Connection Matrix Cell", "Choose how two types sharing a net are reported (`a`, `b`: Input, IO, Output, Open Collector, Passive, HiZ, Open Emitter, Power (a supply input) or Power Output (a supply's output) for pins; Input Port, Output Port, Bidirectional Port, Unspecified Port, and the same four with Sheet Entry; Unconnected, against a port or sheet entry type, for one wired to nothing; `level`: No Report, Warning, Error or Fatal Error).", edits: true,
     example: json!({"a": "Output", "b": "Power", "level": "No Report"}),
     run: |s, v| {
         #[derive(Deserialize)]
         struct A { a: String, b: String, level: String }
         let a: A = params("sch.erc.set_matrix", v)?;
-        let pin = |n: &str| -> Result<PinType, Error> {
-            Ok(match n.trim().to_ascii_lowercase().replace([' ', '_', '/', '-'], "").as_str() {
-                "input" => PinType::Input,
-                "io" | "bidirectional" => PinType::Io,
-                "output" => PinType::Output,
-                "opencollector" => PinType::OpenCollector,
-                "passive" => PinType::Passive,
-                "hiz" => PinType::HiZ,
-                "openemitter" => PinType::OpenEmitter,
-                "power" => PinType::Power,
-                "poweroutput" | "powerout" => PinType::PowerOutput,
-                _ => return Err(Error::Refused(format!("`{n}` is not a pin type (Input, IO, Output, Open Collector, Passive, HiZ, Open Emitter, Power, Power Output)"))),
-            })
-        };
+        let slot = |n: &str| coppercraft_connect::erc_options::slot_named(n).ok_or_else(|| Error::Refused(format!("`{n}` is not a type (Input, IO, Output, Open Collector, Passive, HiZ, Open Emitter, Power, Power Output; Input Port, Output Port, Bidirectional Port, Unspecified Port; the same four with Sheet Entry; Unconnected)")));
         let level = Level::parse(&a.level).ok_or_else(|| Error::Refused(format!("`{}` is not a level (No Report, Warning, Error or Fatal Error)", a.level)))?;
         let mut o = ErcOptions::from_params(&s.project.params);
-        o.set_pins(pin(&a.a)?, pin(&a.b)?, level);
+        o.set_slots(slot(&a.a)?, slot(&a.b)?, level);
         o.store(&mut s.project.params);
         Ok(json!({"a": a.a, "b": a.b, "level": level.name()}))
     });

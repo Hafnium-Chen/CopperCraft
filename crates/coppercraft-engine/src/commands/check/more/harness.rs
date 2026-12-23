@@ -80,7 +80,7 @@ fn connector(c: &Ctx, v: &View, item: &sch::Item, hc: &sch::HarnessConnector, ou
 }
 
 /// Whether a pin end, port end or sheet entry of another object is at `at`.
-fn touches(v: &View, own: &sch::Item, at: Point) -> bool {
+pub(super) fn touches(v: &View, own: &sch::Item, at: Point) -> bool {
     v.sheet.items.iter().filter(|i| i.id != own.id).any(|i| match &i.kind {
         sch::Kind::Port(x) => coppercraft_connect::port_ends(x).contains(&at),
         sch::Kind::Component(c) => c.symbol.pins.iter().any(|pin| (pin.part == 0 || pin.part == c.part) && c.placement.apply(pin.hot()) == at),

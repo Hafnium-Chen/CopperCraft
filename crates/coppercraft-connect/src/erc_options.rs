@@ -175,7 +175,25 @@ pub const KINDS: &[(&str, &str, Option<Level>)] = &[
     ("harness_on_bus", "Signal harness ending on a bus", Some(Level::Warning)),
     ("harness_invalid_connection", "Wire on a harness connector's exit", Some(Level::Warning)),
     ("harness_unconnected_entry", "Harness entry connected to nothing", Some(Level::Warning)),
+    ("port_no_match", "Port name used once", Some(Level::Warning)),
+    ("unconnected_object", "Port or sheet entry wired to nothing", None),
+    ("connection_problem", "Port type against what shares its net", Some(Level::NoReport)),
+    ("invalid_pin_mapping", "Pin with no pad on the footprint", Some(Level::Error)),
 ];
+
+/// The matrix slot a name means: a pin type (`Input`, `IO`, `Open Collector`, `Power Output`...),
+/// a port or sheet entry type (`Input Port`, `Unspecified Sheet Entry`) or `Unconnected`.
+/// Spaces, case and `_ / -` do not matter.
+pub fn slot_named(name: &str) -> Option<usize> {
+    const NAMES: [&str; SLOTS] = ["input", "io", "output", "opencollector", "passive", "hiz", "openemitter", "power", "inputport", "outputport", "bidirectionalport", "unspecifiedport", "inputsheetentry", "outputsheetentry", "bidirectionalsheetentry", "unspecifiedsheetentry", "unconnected", "poweroutput"];
+    let n = name.trim().to_ascii_lowercase().replace([' ', '_', '/', '-'], "");
+    let n = match n.as_str() {
+        "bidirectional" => "io",
+        "powerout" => "poweroutput",
+        n => n,
+    };
+    NAMES.iter().position(|x| *x == n)
+}
 
 pub const MATRIX_PARAM: &str = "ErcMatrix";
 pub const LEVEL_PREFIX: &str = "ErcLevel.";
@@ -259,6 +277,12 @@ impl ErcOptions {
     pub fn set_pins(&mut self, a: PinType, b: PinType, l: Level) {
         self.matrix[slot(a)][slot(b)] = l;
         self.matrix[slot(b)][slot(a)] = l;
+    }
+
+    /// Sets the cell of two matrix slots, as [`slot_named`] finds them.
+    pub fn set_slots(&mut self, a: usize, b: usize, l: Level) {
+        self.matrix[a][b] = l;
+        self.matrix[b][a] = l;
     }
 
     /// The level a kind of violation is reported at: the one set for it, else `default`.
