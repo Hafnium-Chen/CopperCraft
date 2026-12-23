@@ -38,6 +38,7 @@ mod project_files;
 mod project_lib;
 mod recover;
 mod route;
+mod route_replay;
 mod rp2040_min;
 mod rules;
 mod save_as;
