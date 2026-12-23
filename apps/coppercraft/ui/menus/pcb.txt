@@ -13,6 +13,7 @@ File
     Output Job from Template
       JLCPCB                                    template.outjob.jlcpcb
       PCBWay                                    template.outjob.pcbway
+      Custom...                                 template.outjob.custom
     Draftsman Document                          app.new.draftsman_document
     Text Document                               app.new.text_document
     CAM Document                                app.new.cam_document

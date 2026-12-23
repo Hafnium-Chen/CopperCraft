@@ -237,6 +237,7 @@ pub fn unwritten(project: &Project) -> Vec<String> {
         "is a Repeat sheet symbol, written as one sheet; draw each channel in KiCad",
     ];
     let mut named: [Vec<String>; 5] = Default::default();
+    let off = coppercraft_connect::variants::view(project, None, None).map(|v| v.not_fitted).unwrap_or_default();
     let mut note = |k: usize, who: &str| {
         if !named[k].iter().any(|n| n == who) {
             named[k].push(who.into());
@@ -248,7 +249,7 @@ pub fn unwritten(project: &Project) -> Vec<String> {
         for item in &sheet.items {
             match &item.kind {
                 Kind::Component(c) => {
-                    if !project.fitted(&c.designator) {
+                    if off.contains(&c.designator) {
                         note(0, &c.designator);
                     }
                     if masked.contains(&item.id) {

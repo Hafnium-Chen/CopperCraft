@@ -168,6 +168,7 @@ fn an_output_builds_its_own_variant_over_the_jobs() {
     let mut p = led_project();
     let d = p.boards[0].components[0].designator.clone();
     p.variants.push(serde_json::from_value(serde_json::json!({"name": "Lite", "not_fitted": [d]})).unwrap());
+    coppercraft_connect::variants::load(&mut p);
     let root = scratch("outvariant");
     let mut job = OutJob::new("t");
     let pnp = |file: &str| Kind::PickAndPlace(PnpSettings { file: file.into(), ..Default::default() });
@@ -230,7 +231,8 @@ fn boardless_bom_resolves_a_renamed_value_with_variant_overrides() {
         name: "Alt".into(),
         overrides: vec![("R1".into(), Param { name: "Nominal".into(), value: "20k".into() })],
         ..Variant::default()
-    });
+    }.into());
+    coppercraft_connect::variants::load(&mut s.project);
     let settings = BomSettings { format: BomFormat::Csv, columns: vec!["Designator".into(), "Value".into()], ..Default::default() };
     for (variant, expected) in [(None, "R1,10k"), (Some("Alt"), "R1,20k")] {
         let csv = crate::outputs::bom(&s.project, None, variant, &settings, &mut vec![]).unwrap();
@@ -601,6 +603,7 @@ fn the_schematic_pdf_follows_its_job_options_and_variant() {
     let mut p = led_project();
     let d = p.sch_components().next().unwrap().1.designator.clone();
     p.variants.push(serde_json::from_value(serde_json::json!({"name": "Lite", "not_fitted": [d]})).unwrap());
+    coppercraft_connect::variants::load(&mut p);
     let text = |settings, variant| coppercraft_render::pdf::text(&crate::pdfs::schematic_variant(&p, "2026-12-21", settings, variant).unwrap());
     let base = text(SchematicPdfSettings::default(), None);
     assert!(base.contains("/Type /OCG /Name (Components)") && base.contains("/Type /OCG /Name (Wires)"), "layers");
@@ -700,6 +703,7 @@ fn a_dnp_part_is_not_fitted_in_ipc2581_step_and_assembly_pdf() {
     // The assembly drawing draws it as a variant that leaves it off does.
     let mut lite = led_project();
     lite.variants.push(serde_json::from_value(serde_json::json!({"name": "Lite", "not_fitted": ["D1"]})).unwrap());
+    coppercraft_connect::variants::load(&mut lite);
     let pdf = |p: &coppercraft_model::Project, v| coppercraft_render::pdf::text(&crate::pdfs::assembly(p, 0, v, "2026-12-23", &mut vec![]).unwrap());
     assert!(pdf(&dnp, None) == pdf(&lite, Some("Lite")));
 }
@@ -761,7 +765,8 @@ fn the_schematic_pdf_crosses_out_dnp_parts_and_names_the_channel_of_a_repeated_o
     // A variant entry from before the sheet was repeated counts for both, with no board yet.
     p.boards.clear();
     assert!(!crossed(&pdf(&p)));
-    p.variants.push(coppercraft_model::Variant { name: "Lite".into(), not_fitted: vec!["R1".into()], active: true, ..Default::default() });
+    p.variants.push(coppercraft_model::Variant { name: "Lite".into(), not_fitted: vec!["R1".into()], active: true, ..Default::default() }.into());
+    coppercraft_connect::variants::load(&mut p);
     let t = pdf(&p);
     assert!(crossed(&t) && !t.contains("not fitted: "));
 }

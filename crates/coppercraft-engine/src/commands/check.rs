@@ -595,29 +595,49 @@ cmd!(DESIGN_CHECK, "design.check", "Check Design for Fabrication", "One verdict 
 
         // Nobody orders a part whose Type keeps it out of the BOM.
         let no_bom: std::collections::HashSet<&str> = parts.sch_components().filter(|(_, c)| !c.attrs.kind.in_bom()).map(|(_, c)| c.designator.as_str()).collect();
-        let active = parts.active_variant();
+        let index = coppercraft_connect::variants::Index::new(&coppercraft_connect::channels::parts(p));
+        let view = p.active_variant().map(|v| index.view(p, v, Some(b)));
+        let active = view.as_ref();
+        // Variant entries go by part: say which apply to nothing, and which parts they cannot find.
+        let (mut broken, mut dormant) = (vec![], vec![]);
+        if p.variants.iter().any(|v| !v.not_fitted.is_empty() || !v.overrides.is_empty()) {
+            let unkeyed = coppercraft_connect::variants::unkeyed(&index, &p.variants, b);
+            if !unkeyed.is_empty() {
+                broken.push(json!(format!("no variant entry applies to {}: the board does not say which schematic part it is (pcb.update_from_schematic)", unkeyed.join(", "))));
+            }
+            for v in &p.variants {
+                for r in index.dormant(p, v) {
+                    let key = serde_json::to_string(r).unwrap_or_default();
+                    let live = index.key(r.was()).is_some() || b.components.iter().any(|c| c.designator == r.was());
+                    let line = json!(format!("variant {}: the entry for {} applies to no part of the schematic{}; drop it with project.variant.exclude {{\"designators\": [{key}]}}{}", v.name, r.was(), if live { format!(", and the {} there is now is fitted", r.was()) } else { String::new() }, if live { format!(", then mark {} if the variant should leave it off (project.variant.fit)", r.was()) } else { String::new() }));
+                    if live || matches!(r, coppercraft_model::PartRef::Name { .. }) { broken.push(line) } else { dormant.push(line) }
+                }
+            }
+        }
+        checks.push(check("variants", true, broken, "fix each listed entry; project.variant.list shows every variant's entries"));
+        checks.push(check("dormant_variant_entries", false, dormant, "drop entries for parts that are gone with project.variant.exclude"));
         // The parameters its BOM line is made from. The BOM drops a part with a DNP parameter.
         let sch_parts = coppercraft_outjob::schematic_parts(&parts);
-        let built = |c: &pcb::Component| coppercraft_outjob::built_params(&sch_name(&c.designator), &c.params, coppercraft_outjob::schematic_part(&sch_parts, &c.designator), active);
+        let built = |c: &pcb::Component| coppercraft_outjob::built_params(&c.designator, &c.params, coppercraft_outjob::schematic_part(&sch_parts, &c.designator), active);
         let ordered = |c: &pcb::Component| {
             let d = sch_name(&c.designator);
-            !no_bom.contains(d.as_str()) && active.is_none_or(|v| !v.not_fitted.contains(&d)) && !coppercraft_outjob::is_dnp(&built(c))
+            !no_bom.contains(d.as_str()) && active.is_none_or(|v| !v.not_fitted.contains(&c.designator)) && !coppercraft_outjob::is_dnp(&built(c))
         };
         // The parts the active variant changes, with the parameters its BOM gives them.
         let changed: HashMap<&str, Vec<coppercraft_model::Param>> = active.map(|v| b.components.iter().filter_map(|c| {
-            let d = sch_name(&c.designator);
-            v.overrides.iter().any(|(x, _)| *x == d).then(|| {
+            let d = &c.designator;
+            v.overrides.iter().any(|(x, _)| x == d).then(|| {
                 let mut params = c.params.clone();
-                v.apply(&d, &mut params);
+                v.apply(d, &mut params);
                 (c.designator.as_str(), params)
             })
         }).collect()).unwrap_or_default();
         let filled = |params: &[coppercraft_model::Param], n: &str| param(params, n).is_some_and(|v| !v.trim().is_empty());
         let has = |c: &pcb::Component, n: &str| filled(changed.get(c.designator.as_str()).unwrap_or(&c.params), n);
         // The variant whose field it is when `c` lacks `n`: it fits an alternate, or empties the part's own.
-        let lacks_in = |c: &pcb::Component, n: &str| active.filter(|v| v.alternate(&sch_name(&c.designator)).is_some() || filled(&c.params, n));
+        let lacks_in = |c: &pcb::Component, n: &str| active.filter(|v| v.alternate(&c.designator).is_some() || filled(&c.params, n));
         let named = |c: &pcb::Component, n: &str| match lacks_in(c, n) {
-            Some(v) => v.alternate(&sch_name(&c.designator)).map_or_else(|| format!("{} (emptied in variant {})", c.designator, v.name), |id| format!("{} ({id}, the alternate in variant {})", c.designator, v.name)),
+            Some(v) => v.alternate(&c.designator).map_or_else(|| format!("{} (emptied in variant {})", c.designator, v.name), |id| format!("{} ({id}, the alternate in variant {})", c.designator, v.name)),
             None => c.designator.clone(),
         };
         // Those are set in the variant, not on the schematic part.
@@ -730,7 +750,8 @@ cmd!(DESIGN_CHECK, "design.check", "Check Design for Fabrication", "One verdict 
         let mut by_part: BTreeMap<(String, String), Vec<String>> = BTreeMap::new();
         let mut gone: Vec<Value> = vec![];
         // The active variant's alternates are checked in place of the parts they replace.
-        let active = active.filter(|v| v.overrides.iter().any(|(_, q)| q.name.eq_ignore_ascii_case("LibReference")));
+        let view = p.active_variant().map(|v| index.view(p, v, None));
+        let active = view.as_ref().filter(|v| v.overrides.iter().any(|(_, q)| q.name.eq_ignore_ascii_case("LibReference")));
         let channels = active.map(|_| coppercraft_connect::channels::expand(p).channels_of()).unwrap_or_default();
         for (_, c) in p.sch_components() {
             if let Some(id) = super::choosefp::chosen_id(c).filter(|id| s.library.get(id).is_none()) {
