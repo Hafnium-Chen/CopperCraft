@@ -76,7 +76,6 @@ fn a_public_altium_library_imports_exports_and_reimports_the_same_parts() {
     let out = run(&mut s, "library.export.altium", json!({"library": one, "dir": d.join("altium")}));
     assert_eq!(out["files"], json!(["Lime.SchLib", "Lime.PcbLib"]), "{}", out["files"]);
     let second = run(&mut s, "library.import.altium", json!({"files": [d.join("altium/Lime.SchLib"), d.join("altium/Lime.PcbLib")], "out": two}));
-
     let (a, b) = (coppercraft_parts::cclib::load(&one).unwrap(), coppercraft_parts::cclib::load(&two).unwrap());
     let symbol_only = a.iter().filter(|p| p.symbol_only()).count();
     let with_model = a.iter().filter(|p| !p.model3d.is_empty()).count();
@@ -107,7 +106,9 @@ fn a_public_altium_library_imports_exports_and_reimports_the_same_parts() {
         diff("pads", pads(&p.footprint) == pads(&q.footprint));
         diff("footprint drawing", drawing(&p.footprint) == drawing(&q.footprint));
         diff("body heights", p.footprint.bodies.iter().map(|b| (b.standoff, b.height)).collect::<Vec<_>>() == q.footprint.bodies.iter().map(|b| (b.standoff, b.height)).collect::<Vec<_>>());
-        diff("3D model placement", p.footprint.bodies.iter().map(|b| b.placement).collect::<Vec<_>>() == q.footprint.bodies.iter().map(|b| b.placement).collect::<Vec<_>>());
+        // A part links one STEP file, so only the body that carries it keeps a placement (#458).
+        let placed = |f: &Footprint| f.bodies.iter().find_map(|b| b.placement);
+        diff("3D model placement", placed(&p.footprint) == placed(&q.footprint));
         diff("3D model link", p.model3d.is_empty() == q.model3d.is_empty());
         if !p.model3d.is_empty() && !q.model3d.is_empty() {
             diff("3D model bytes", std::fs::read(d.join("one").join(&p.model3d)).unwrap() == std::fs::read(d.join("two").join(&q.model3d)).unwrap());

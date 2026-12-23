@@ -1573,9 +1573,9 @@ fn add_new(board: &Board, doc: &mut PcbDoc, cv: &Conv, report: &mut Report, file
         *report.added.entry("Components6".into()).or_default() += 1;
         let owner = Owner { index: ci as u16, c };
         for it in &c.footprint.items {
-            // A filled silk shape of a footprint is its pin 1 mark: it goes with the part.
-            if let Kind::Region { layer: layer @ (Layer::TopOverlay | Layer::BottomOverlay), polygon, kind: RegionKind::Copper } = &it.kind
-                && add_silk_region(doc, owner, *layer, polygon, file)
+            // Filled shapes go with the part: a pin 1 mark, a thermal pad's paste windows, copper, a pour cutout.
+            if let Kind::Region { layer, polygon, kind } = &it.kind
+                && add_footprint_region(doc, owner, *layer, polygon, *kind, cv.net(it.net), file)
             {
                 *report.added.entry("Regions6".into()).or_default() += 1;
                 continue;
@@ -1599,9 +1599,20 @@ fn add_new(board: &Board, doc: &mut PcbDoc, cv: &Conv, report: &mut Report, file
     unflagged
 }
 
-/// Write a filled silk shape of a new component, both ways Altium keeps regions (Regions6 points,
-/// ShapeBasedRegions6 vertices). `false` when the file has no such layer.
-fn add_silk_region(doc: &mut PcbDoc, owner: Owner, layer: Layer, polygon: &Polygon, file: &str) -> bool {
+/// Write a filled shape or pour cutout of a new component, both ways Altium keeps regions
+/// (Regions6 points, ShapeBasedRegions6 vertices). `false` when the file has no such layer or the
+/// shape is one a new region cannot say yet: one with holes, a board cutout, or a keepout off the
+/// keepout layer.
+fn add_footprint_region(doc: &mut PcbDoc, owner: Owner, layer: Layer, polygon: &Polygon, kind: RegionKind, net: Option<f64>, file: &str) -> bool {
+    let code = match kind {
+        RegionKind::Copper => "0",
+        RegionKind::KeepOut if layer == Layer::KeepOut => "0",
+        RegionKind::Cutout => "1",
+        _ => return false,
+    };
+    if !polygon.holes.is_empty() {
+        return false;
+    }
     let pl = owner.c.placement.xf();
     let Some((id, v7)) = footprint_layer(doc, file, pl, layer) else { return false };
     let verts: Vec<ap::OutlineVertex> = polygon.outline.iter().map(|&p| pl.apply(p)).map(|p| ap::OutlineVertex { x: ap::nm_to_units(p.x), y: ap::nm_to_units(p.y), arc: None }).collect();
@@ -1609,7 +1620,7 @@ fn add_silk_region(doc: &mut PcbDoc, owner: Owner, layer: Layer, polygon: &Polyg
         let props = PropRecord::from_pairs(&[
             ("V7_LAYER", v7.as_str()),
             ("NAME", " "),
-            ("KIND", "0"),
+            ("KIND", code),
             ("SUBPOLYINDEX", "-1"),
             ("UNIONINDEX", "0"),
             ("ARCRESOLUTION", "0.5mil"),
@@ -1618,6 +1629,9 @@ fn add_silk_region(doc: &mut PcbDoc, owner: Owner, layer: Layer, polygon: &Polyg
         ]);
         let mut region = ap::build::region(id, &props, &verts, shape);
         region.set_component(Some(owner.index));
+        if let Some(v) = net {
+            set_net(&mut region, v);
+        }
         if shape { doc.shape_regions_mut() } else { doc.regions_mut() }.push(region);
     }
     true
