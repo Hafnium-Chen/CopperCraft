@@ -135,7 +135,7 @@ pub fn key_board(d: &Design, board: &mut pcb::Board) {
 }
 
 /// How the unique id of a channel's board part starts, so it is not taken for an Altium one.
-const LINK: &str = "channel:";
+pub const LINK: &str = "channel:";
 
 fn link(path: &str, id: Id) -> String {
     format!("{LINK}{path}/{}", id.0)

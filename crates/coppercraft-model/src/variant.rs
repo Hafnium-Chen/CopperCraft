@@ -66,6 +66,16 @@ pub fn key_names(key: &str, ids: impl Fn(u64) -> bool) -> bool {
     key.split('/').any(|step| step.split(':').next().and_then(|id| id.parse().ok()).is_some_and(&ids))
 }
 
+/// The key with each item id in it replaced: the part's own and the sheet symbols', whose channel
+/// numbers stay.
+pub fn map_key(key: &str, mut id: impl FnMut(u64) -> Id) -> String {
+    let step = |step: &str| {
+        let (of, channel) = step.split_at(step.find(':').unwrap_or(step.len()));
+        of.parse().map_or_else(|_| step.to_string(), |of| format!("{}{channel}", id(of).0))
+    };
+    key.split('/').map(step).collect::<Vec<_>>().join("/")
+}
+
 /// A design variant: which parts are not fitted, and parameter overrides.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct StoredVariant {
