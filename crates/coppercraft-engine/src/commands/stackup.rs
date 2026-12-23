@@ -575,7 +575,7 @@ mod tests {
     fn a_layer_used_by_a_shelved_pour_is_not_dropped() {
         let mut s = shelved_pour(4, 2);
         let e = s.run("pcb.stackup", json!({"board": 0, "layers": 2})).unwrap_err().to_string();
-        assert!(e.contains("pours") && e.contains("restore"), "{e}");
+        assert!(e.contains("pours") && e.contains("unshelve"), "{e}");
         assert_eq!(s.project.boards[0].stack.copper_count(), 4);
     }
 
