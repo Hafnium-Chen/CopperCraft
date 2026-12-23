@@ -157,7 +157,14 @@ impl Shell {
                 return;
             }
         }
-        let Some(v) = self.engine("part.save", json!({"part": id})) else { return };
+        if let Some(v) = self.engine("part.save", json!({"part": id})) {
+            self.lib_saved(id, &v);
+        }
+    }
+
+    /// After part `id` was saved: say which others took its footprint too, and offer it to the
+    /// placed ones. `v` is the answer of part.save.
+    pub(super) fn lib_saved(&mut self, id: &str, v: &serde_json::Value) {
         let fp = v["footprint"].as_str().unwrap_or_default().to_string();
         let ids: Vec<&str> = ["shared_updated", "parts_updated"].iter().filter_map(|k| v[k].as_array()).flatten().filter_map(|x| x.as_str()).collect();
         if !ids.is_empty() {

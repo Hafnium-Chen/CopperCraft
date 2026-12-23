@@ -1,198 +1,351 @@
-//! Choose Footprint: pick a footprint from the library for the part open in the editor
-//! (part.footprint.use) or for a placed component (sch.tools.footprint_manager.set). Pins and pads
-//! are compared before OK.
+//! Choose Footprint: one window that searches every library for the footprint a part links to
+//! (part.footprint.use), or a placed component uses (sch.tools.footprint_manager.set). It shows
+//! the pads, how they match the pins, and who else uses the footprint.
+//!
+//! Any window opens it with [`Shell::choose_footprint`]: which part or component it is for, and
+//! what to do with the choice.
 
-use super::Shell;
-use coppercraft_engine::commands::choosefp::{mismatch_text, pairing};
+mod list;
+mod land;
+mod view;
+
+use super::footprint_tools::names;
+use super::{DocKind, Shell, panels};
+use coppercraft_engine::Session;
+use coppercraft_engine::commands::{choosefp, footprint, part_fp};
 use coppercraft_model::pcb;
-use coppercraft_parts::Trust;
-use serde_json::json;
+use list::{Found, List, Only, Row};
+use serde_json::{Value, json};
+use std::collections::HashSet;
+use std::path::PathBuf;
+use std::sync::Arc;
 
-/// Rows drawn at most; the search narrows a longer list.
-const ROWS: usize = 200;
-
-pub enum Target {
-    /// A part open in the symbol and footprint editor.
+/// What the footprint is for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum Target {
+    /// A part, by id: one open in the editor, or one of a library.
     Part(String),
     /// A placed component, by designator.
     Component(String),
 }
 
-struct Row {
-    part: String,
-    name: String,
-    pads: usize,
-    trust: &'static str,
-    /// What the search looks in, lower case.
-    text: String,
+/// What to do with the choice.
+pub(super) enum Then {
+    /// Link the part, or the component, to it.
+    Link,
+    /// Give it to the caller, which may use [`Shell::link_footprint`] now or later.
+    #[allow(dead_code, reason = "the missing-footprint window uses this next")]
+    Give(Box<dyn FnOnce(&mut Shell, Choice)>),
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct Choice {
+    /// The footprint's name; blank for "No Footprint".
+    pub name: String,
+    /// `from`, and `library` where the name alone could mean another one.
+    params: Value,
+}
+
+/// The selected footprint, looked up once when it is selected.
+struct Detail {
+    row: u32,
+    library: String,
+    footprint: pcb::Footprint,
+    /// It is in the library the part is saved in, so linking copies nothing.
+    here: bool,
+    /// That library has another footprint of this name, which linking may not replace.
+    clash: bool,
+    /// The other parts that link to it.
+    parts: Vec<String>,
+    no_pad: Vec<String>,
+    no_pin: Vec<String>,
+    /// Another footprint with its name, and how this one differs.
+    twin: Option<(pcb::Footprint, String)>,
+    dims: land::Dims,
+    params: Value,
 }
 
 pub struct Chooser {
     target: Target,
+    then: Then,
+    pins: HashSet<String>,
     search: String,
-    sel: Option<String>,
-    rows: Vec<Row>,
-    /// Set by the `fpc:ok` screenshot hook: press OK on the next frame.
+    /// None until the first list is there: then what fits, if anything does.
+    only: Option<Only>,
+    list: Option<Arc<List>>,
+    found: Found,
+    job: Option<list::Work>,
+    sel: Option<u32>,
+    detail: Option<Detail>,
+    /// Scroll to the selected row on the next frame.
+    reveal: bool,
+    /// The keyboard goes to the search box on the first frame.
+    focus: bool,
+    /// The other footprint of that name is outlined over this one.
+    compare: bool,
+    /// Set by the `fpc:ok` screenshot hook: press the main button on the next frame.
     ok: bool,
 }
 
-fn trust_name(t: Trust) -> &'static str {
-    match t {
-        Trust::Verified => "Verified",
-        Trust::ReferenceChecked => "Reference-checked",
-        Trust::Unverified => "Unverified",
-    }
+/// What was asked for in the window this frame.
+#[derive(Default)]
+struct Asked {
+    close: bool,
+    link: bool,
+    none: bool,
+    draw: bool,
+    sizes: bool,
+    file: bool,
 }
 
 fn pads(f: &pcb::Footprint) -> impl Iterator<Item = &pcb::Pad> {
     f.items.iter().filter_map(|i| if let pcb::Kind::Pad(p) = &i.kind { Some(p) } else { None })
 }
 
-fn mismatch_text_of(pins: &[String], fp: &pcb::Footprint) -> Option<String> {
-    let (no_pad, no_pin) = pairing(pins.iter().map(String::as_str), fp);
-    mismatch_text(&no_pad, &no_pin)
+/// Has every pin a pad, and every named pad a pin?
+fn fits(pins: &HashSet<String>, fp: &pcb::Footprint) -> bool {
+    let mut seen: Vec<&str> = vec![];
+    for p in pads(fp).filter(|p| !p.name.is_empty()) {
+        if !pins.contains(&p.name) { return false }
+        seen.push(&p.name);
+    }
+    seen.sort_unstable();
+    seen.dedup();
+    seen.len() == pins.len()
+}
+
+impl Target {
+    fn name(&self) -> &str {
+        match self { Target::Part(n) | Target::Component(n) => n }
+    }
+
+    /// The library part it is, and its pin numbers.
+    fn part(&self, s: &Session) -> (String, HashSet<String>) {
+        let numbers = |p: &coppercraft_parts::Part| p.pins().map(|p| p.number.clone()).filter(|n| !n.is_empty()).collect();
+        match self {
+            Target::Part(id) => (id.clone(), s.editing.iter().find(|p| p.id == *id).or_else(|| s.library.get(id)).map(numbers).unwrap_or_default()),
+            Target::Component(d) => {
+                let c = s.project.sch_components().map(|(_, c)| c).find(|c| c.designator == *d);
+                let from = c.map(|c| choosefp::chosen_part(c).unwrap_or(&c.lib_ref).to_string()).unwrap_or_default();
+                (from, choosefp::component_pins(s, d).unwrap_or_default().into_iter().collect())
+            }
+        }
+    }
+}
+
+impl Chooser {
+    fn new(s: &Session, target: Target, then: Then, ctx: &egui::Context) -> Chooser {
+        let (part, pins) = target.part(s);
+        let name = s.editing.iter().find(|p| p.id == part).map(|p| p.footprint.name.as_str());
+        let rows = list::rows(s, &part, name, |f| !pins.is_empty() && fits(&pins, f));
+        Chooser { target, then, pins, search: String::new(), only: None, list: None, found: Found::default(), job: Some(list::Work::first(ctx, rows)), sel: None, detail: None, reveal: true, focus: true, compare: false, ok: false }
+    }
+
+    /// The filter in force.
+    fn only(&self) -> Only {
+        self.only.unwrap_or(Only::All)
+    }
+
+    /// Take what the search thread found, and start it again when the question changed since.
+    fn work(&mut self, ctx: &egui::Context) {
+        if let Some(done) = self.job.as_mut().and_then(|j| j.poll()) {
+            self.job = None;
+            if self.list.is_none() {
+                self.only = Some(if done.1.fits > 0 { Only::Fits } else { Only::All });
+                self.sel = done.0.rows.iter().position(|r| r.current).map(|i| i as u32);
+                // It may be one that does not fit.
+                if self.sel.is_some_and(|i| !done.0.rows[i as usize].fits) { self.only = Some(Only::All) }
+            }
+            self.list = Some(done.0);
+            self.found = done.1;
+        }
+        let Some(list) = &self.list else { return };
+        if self.job.is_none() && !self.found.answers(&self.search, self.only()) {
+            self.job = Some(list::Work::next(ctx, list.clone(), &self.search, self.only()));
+        }
+        if self.job.is_none() && !self.sel.is_some_and(|i| self.found.shown.contains(&i)) {
+            self.sel = self.found.shown.first().copied();
+        }
+    }
+
+    /// Select the row `step` further down.
+    fn step(&mut self, step: isize) {
+        let shown = &self.found.shown;
+        let at = self.sel.and_then(|i| shown.iter().position(|&s| s == i)).unwrap_or(0);
+        self.sel = shown.get(at.saturating_add_signed(step).min(shown.len().saturating_sub(1))).copied();
+        self.reveal = true;
+    }
+
+    fn row(&self) -> Option<&Row> {
+        self.list.as_ref()?.rows.get(self.sel? as usize)
+    }
+
+    /// Look up the selected footprint, if that is another one now.
+    fn look(&mut self, s: &Session) {
+        if self.detail.as_ref().map(|d| d.row) == self.sel { return }
+        self.detail = self.sel.zip(self.row()).and_then(|(row, r)| self.detail(s, row, r));
+        self.compare = false;
+    }
+
+    fn detail(&self, s: &Session, row: u32, r: &Row) -> Option<Detail> {
+        let own = s.project_lib_path();
+        let same = footprint::listed(s, own.as_deref(), true, |n| n.eq_ignore_ascii_case(&r.name));
+        let at = same.iter().position(|e| e.library == r.library && e.parts.first().copied() == r.part.as_deref())?;
+        let e = &same[at];
+        let from = e.parts.iter().rev().find(|id| s.library.get(id).is_some_and(|p| p.footprint == *e.footprint));
+        let params = from.map_or_else(|| json!({"from": r.name, "library": e.library}), |id| json!({"from": id}));
+        let id = self.target.name();
+        let file = match &self.target { Target::Part(_) => part_fp::save_path(s, id), Target::Component(_) => own.clone() };
+        let home = |e: &footprint::Listed| e.library != "Built-in" && e.file == file.as_deref();
+        let here = home(e);
+        // One that only this part links to is replaced.
+        let clash = !here && same.iter().any(|o| home(o) && o.footprint != e.footprint && !(matches!(self.target, Target::Part(_)) && o.parts == [id]));
+        let twin = (0..same.len()).filter(|&i| i != at).min_by_key(|&i| same[i].footprint == e.footprint)
+            .map(|i| (same[i].footprint.clone(), land::twins(&r.name, same.len(), e.footprint, same[i].footprint, same[i].library)));
+        let (no_pad, no_pin) = choosefp::pairing(self.pins.iter().map(String::as_str), e.footprint);
+        Some(Detail {
+            row, here, clash, no_pad, no_pin, twin, params,
+            library: e.library.into(),
+            parts: e.parts.iter().filter(|p| **p != id).map(|p| p.to_string()).collect(),
+            footprint: e.footprint.clone(),
+            dims: land::Dims::of(e.footprint),
+        })
+    }
+
+    /// The main button's words, and whether it can be pressed.
+    fn action(&self) -> (String, bool) {
+        let verb = if matches!(self.then, Then::Link) && matches!(self.target, Target::Part(_)) { "Link" } else { "Use" };
+        // While a search runs, the selection is about to change.
+        let settled = self.job.is_none() && self.found.answers(&self.search, self.only());
+        let Some(d) = self.detail.as_ref().filter(|_| settled) else { return (format!("{verb} Footprint"), false) };
+        // A part being made may be unfinished; a placed component must match to stay wired.
+        (format!("{verb} {}", d.footprint.name), !d.clash && (matches!(self.target, Target::Part(_)) || d.no_pad.is_empty() && d.no_pin.is_empty()))
+    }
+
+    /// What the main button will do, in the footer.
+    fn status(&self) -> String {
+        let Some(d) = &self.detail else { return String::new() };
+        let to = if d.here { "Nothing is copied." } else { "A copy of it goes into the project library." };
+        match &self.target {
+            Target::Part(_) if d.clash => format!("The part's library has another {}. Link to that one, or rename one of them first.", d.footprint.name),
+            Target::Component(_) if d.clash => format!("The project library has another {}. Use that one, or rename one of them first.", d.footprint.name),
+            Target::Part(_) if d.here => format!("The part will link to it. {to}"),
+            Target::Part(_) => "A copy goes into the part's library when it is saved, and the part links to that.".into(),
+            Target::Component(c) if !self.action().1 => format!("Its pads must match the pins of {c}"),
+            Target::Component(c) => format!("{c} will use it. {to}"),
+        }
+    }
 }
 
 impl Shell {
-    pub(super) fn choose_footprint(&mut self, target: Target) {
-        // One row for each distinct footprint: many parts share one.
-        let mut seen: Vec<(&str, Vec<pcb::Pad>)> = vec![];
-        let mut rows = vec![];
-        for p in &self.session.library.parts {
-            if p.symbol_only() {
-                continue;
-            }
-            let land: Vec<pcb::Pad> = pads(&p.footprint).cloned().collect();
-            if seen.iter().any(|(n, l)| *n == p.footprint.name && *l == land) {
-                continue;
-            }
-            let package = coppercraft_model::param(&p.params, "Package").unwrap_or_default();
-            rows.push(Row {
-                part: p.id.clone(),
-                name: p.footprint.name.clone(),
-                pads: land.len(),
-                trust: trust_name(p.trust()),
-                text: format!("{} {} {package} {}", p.footprint.name, p.id, p.description).to_lowercase(),
-            });
-            seen.push((&p.footprint.name, land));
-        }
-        rows.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
-        self.align.footprint = Some(Chooser { target, search: String::new(), sel: None, rows, ok: false });
+    /// Open the Choose Footprint window for `target`; `then` says what becomes of the choice.
+    /// Nothing happens when the user cancels.
+    pub(super) fn choose_footprint(&mut self, target: Target, then: Then) {
+        self.align.footprint = Some(Chooser::new(&self.session, target, then, self.jobs.ctx()));
     }
 
-    /// The pin numbers the chosen footprint has to serve.
-    fn chooser_pins(&self, target: &Target) -> Vec<String> {
-        match target {
-            Target::Part(id) => self.session.editing.iter().find(|p| p.id == *id).map(|p| p.pins().map(|p| p.number.clone()).collect()),
-            Target::Component(d) => self.session.project.sch_components().map(|(_, c)| c).find(|c| c.designator == *d).map(|c| match self.session.library.get(&c.lib_ref) {
-                Some(p) => p.pins().map(|p| p.number.clone()).collect(),
-                None => c.symbol.pins.iter().map(|p| p.number.clone()).collect(),
-            }),
+    /// Give `target` the footprint chosen. A part open in the editor is changed there, and saved
+    /// with it; another one is changed in its library at once. False, with the reason in
+    /// Messages, when it was refused.
+    pub(super) fn link_footprint(&mut self, target: &Target, choice: &Choice) -> bool {
+        let mut params = choice.params.clone();
+        let done = match target {
+            Target::Part(id) => {
+                params["part"] = json!(id);
+                self.engine("part.footprint.use", params)
+            }
+            Target::Component(d) => {
+                params["designators"] = json!([d]);
+                params["footprint"] = params["from"].take();
+                self.engine("sch.tools.footprint_manager.set", params)
+            }
+        };
+        let Some(out) = done else { return false };
+        for w in out["warnings"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+            self.messages.push(w.to_string());
         }
-        .unwrap_or_default()
+        if let (Target::Part(id), Some(path)) = (target, out["path"].as_str()) {
+            self.messages.push(format!("{id} {} (saved in {path})", if choice.name.is_empty() { "has no footprint now".into() } else { format!("links to {}", choice.name) }));
+            self.lib_saved(id, &out);
+        }
+        true
     }
 
     pub(super) fn footprint_window(&mut self, ctx: &egui::Context) {
         let Some(mut c) = self.align.footprint.take() else { return };
-        let pins = self.chooser_pins(&c.target);
-        let title = match &c.target {
-            Target::Part(id) => format!("Choose Footprint: {id}"),
-            Target::Component(d) => format!("Choose Footprint: {d}"),
+        c.work(ctx);
+        c.look(&self.session);
+        let mut asked = view::show(ctx, &mut c);
+        asked.link |= std::mem::take(&mut c.ok);
+        let choice = if asked.none {
+            Some(Choice { name: String::new(), params: json!({"from": ""}) })
+        } else if asked.link && c.action().1 {
+            c.detail.as_ref().map(|d| Choice { name: d.footprint.name.clone(), params: d.params.clone() })
+        } else if asked.file {
+            let file: Option<PathBuf> = super::dialog::FileDialog::new().set_title("Choose a footprint").add_filter("KiCad footprint", &["kicad_mod"]).pick_file();
+            file.map(|f| Choice { name: f.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), params: json!({"from": f}) })
+        } else {
+            None
         };
-        let (mut open, mut ok, mut cancel, mut file) = (true, std::mem::take(&mut c.ok), false, None);
-        // A part being made may be unfinished; a placed component must match to stay wired.
-        let fits = c.sel.as_deref().and_then(|id| self.session.library.get(id)).is_some_and(|p| matches!(c.target, Target::Part(_)) || mismatch_text_of(&pins, &p.footprint).is_none());
-        let words: Vec<String> = c.search.split_whitespace().map(str::to_lowercase).collect();
-        super::dialog::window(ctx, title, super::dialog::Size::Large).id(egui::Id::unique("fp_choose")).open(&mut open).show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                ui.label("Search");
-                ui.add(egui::TextEdit::singleline(&mut c.search).hint_text("name or package, such as 0805 or SOT-23").desired_width(280.0));
-            });
-            ui.horizontal_top(|ui| {
-                // The separator would otherwise take the whole screen and push OK off it.
-                ui.set_max_height(350.0);
-                ui.vertical(|ui| {
-                    ui.set_width(440.0);
-                    let found: Vec<&Row> = c.rows.iter().filter(|r| words.iter().all(|w| r.text.contains(w))).collect();
-                    egui::ScrollArea::vertical().max_height(320.0).auto_shrink([false, false]).show(ui, |ui| {
-                        egui::Grid::new("fp_choose_rows").striped(true).num_columns(3).show(ui, |ui| {
-                            for r in found.iter().take(ROWS) {
-                                if ui.selectable_label(c.sel.as_ref() == Some(&r.part), &r.name).on_hover_text(format!("From {}", r.part)).clicked() {
-                                    c.sel = Some(r.part.clone());
-                                }
-                                ui.weak(format!("{} pads", r.pads));
-                                ui.weak(r.trust);
-                                ui.end_row();
-                            }
-                        });
-                    });
-                    ui.weak(if found.len() > ROWS { format!("{} footprints, the first {ROWS} shown: search to narrow", found.len()) } else { format!("{} footprints", found.len()) });
-                });
-                ui.separator();
-                ui.vertical(|ui| {
-                    ui.set_width(260.0);
-                    let Some(part) = c.sel.as_deref().and_then(|id| self.session.library.get(id)) else {
-                        ui.weak("Pick a footprint to see it.");
-                        return;
-                    };
-                    super::panels::footprint_preview(ui, &part.footprint, egui::vec2(260.0, 180.0));
-                    ui.strong(&part.footprint.name);
-                    ui.label(format!("{} pads, {}, from {}", pads(&part.footprint).count(), trust_name(part.trust()), part.id));
-                    match mismatch_text_of(&pins, &part.footprint) {
-                        Some(w) => ui.colored_label(solidcraft_theme::Tokens::get().error, format!("Does not match: {w}")),
-                        None => ui.label("Every pin has a pad and every pad a pin. Check the numbering against the datasheet."),
-                    };
-                });
-            });
-            ui.separator();
-            ui.horizontal(|ui| {
-                ok |= ui.add_enabled(fits, egui::Button::new("OK")).clicked();
-                cancel = ui.button("Cancel").clicked();
-                if matches!(c.target, Target::Part(_)) && ui.button("From a .kicad_mod file...").clicked() {
-                    file = super::dialog::FileDialog::new().set_title("Choose a footprint").add_filter("KiCad footprint", &["kicad_mod"]).pick_file();
-                }
-            });
-        });
-        let from = file.map(|f| f.to_string_lossy().into_owned()).or_else(|| c.sel.clone().filter(|_| ok));
-        if let Some(from) = from {
-            let done = match &c.target {
-                Target::Part(id) => self.engine("part.footprint.use", json!({"part": id, "from": from})),
-                Target::Component(d) => self.engine("sch.tools.footprint_manager.set", json!({"designators": [d], "footprint": from})),
-            };
-            if let Some(out) = done {
-                for w in out["warnings"].as_array().into_iter().flatten().filter_map(|w| w.as_str()) {
-                    self.messages.push(w.to_string());
-                }
-                return;
-            }
-        }
-        if open && !cancel {
-            self.align.footprint = Some(c);
+        match (choice, c.then) {
+            (Some(choice), Then::Give(give)) => give(self, choice),
+            (Some(choice), Then::Link) if self.link_footprint(&c.target, &choice) => {}
+            _ if asked.draw || asked.sizes => self.make_footprint(&c.target, asked.sizes),
+            (_, then) if !asked.close => self.align.footprint = Some(Chooser { then, ..c }),
+            _ => {}
         }
     }
 
-    /// Screenshot hooks: `fpc:open=R1` (a component) or `fpc:open` (the part being edited),
-    /// `fpc:search=TEXT`, `fpc:sel=PARTID`, `fpc:ok`.
-    pub(super) fn footprint_dev(&mut self, c: &str) -> bool {
-        if c == "fpc:open" {
-            if let Some(part) = self.session.editing.last().map(|p| p.id.clone()) {
-                self.choose_footprint(Target::Part(part));
+    /// New Footprint, or From Datasheet Sizes: in the part's own tab when it is open, since that
+    /// is where its footprint is made, else a footprint on its own.
+    fn make_footprint(&mut self, target: &Target, sizes: bool) {
+        match target {
+            Target::Part(id) if sizes && self.session.editing.iter().any(|p| p.id == *id) => self.lib_show(id, DocKind::Pcb),
+            _ => {
+                self.fp_new(None);
+                self.messages.push(format!("When it is saved, choose it for {}", target.name()));
             }
-        } else if let Some(d) = c.strip_prefix("fpc:open=") {
-            self.choose_footprint(Target::Component(d.to_string()));
-        } else if let Some(d) = self.align.footprint.as_mut() {
-            if let Some(v) = c.strip_prefix("fpc:search=") {
-                d.search = v.to_string();
-            } else if let Some(v) = c.strip_prefix("fpc:sel=") {
-                d.sel = Some(v.to_string());
-            } else if c == "fpc:ok" {
-                d.ok = true;
-            } else {
-                return false;
-            }
-        } else {
-            return false;
         }
+        if sizes {
+            self.pn.pe.wizard = Some(panels::Wizard::pick());
+        }
+    }
+
+    /// Screenshot hooks: `fpc:open` (the part being edited), `fpc:open=R1` (a component),
+    /// `fpc:part=ID` (a library part), `fpc:search=TEXT`, `fpc:sel=NAME@LIBRARY`, `fpc:compare`, `fpc:ok`.
+    pub(super) fn footprint_dev(&mut self, c: &str) -> bool {
+        let Some(c) = c.strip_prefix("fpc:") else { return false };
+        let (what, value) = c.split_once('=').unwrap_or((c, ""));
+        let target = match what {
+            "open" if value.is_empty() => self.session.editing.last().map(|p| Target::Part(p.id.clone())),
+            "open" => Some(Target::Component(value.into())),
+            "part" => Some(Target::Part(value.into())),
+            _ => None,
+        };
+        if let Some(target) = target {
+            self.choose_footprint(target, Then::Link);
+        }
+        let ctx = self.jobs.ctx().clone();
+        let Some(d) = self.align.footprint.as_mut() else { return false };
+        match what {
+            "search" => d.search = value.into(),
+            "compare" => d.compare = true,
+            "ok" => d.ok = true,
+            _ => {}
+        }
+        // The next hook, and the picture, find the list done.
+        while { d.work(&ctx); d.job.is_some() } {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        if what == "sel" {
+            let (name, library) = value.split_once('@').unwrap_or((value, ""));
+            d.sel = d.list.iter().flat_map(|l| &l.rows).position(|r| r.name == name && (library.is_empty() || r.library == library)).map(|i| i as u32);
+        }
+        d.look(&self.session);
+        d.compare |= what == "compare";
         true
     }
 }
+
+#[cfg(test)]
+mod tests;

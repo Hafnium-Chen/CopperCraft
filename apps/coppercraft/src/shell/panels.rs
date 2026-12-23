@@ -8,6 +8,7 @@ mod dimprops;
 pub(super) use board::layer_looks;
 mod files;
 mod fp_wizard;
+pub(super) use fp_wizard::{Wizard, draw_land};
 mod impedance;
 mod libfilter;
 mod library;

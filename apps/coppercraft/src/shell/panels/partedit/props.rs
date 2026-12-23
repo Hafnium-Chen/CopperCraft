@@ -312,7 +312,7 @@ impl Shell {
             if !alone {
                 rows::row(ui, "Footprint", "The pads this part lands on. Use one from the library or a .kicad_mod file.", |ui| {
                     if rows::opener(ui, ui.available_width(), if part.symbol_only() { "Choose" } else { &part.footprint.name }).clicked() {
-                        self.choose_footprint(fp_choose::Target::Part(part.id.clone()));
+                        self.choose_footprint(fp_choose::Target::Part(part.id.clone()), fp_choose::Then::Link);
                     }
                 });
             }

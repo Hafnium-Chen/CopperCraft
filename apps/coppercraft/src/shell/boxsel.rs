@@ -96,7 +96,7 @@ fn ring_hits(ring: &[Point], r: Rect, solid: bool) -> bool {
 }
 
 /// The layer an item is drawn on, vias on Multi-Layer: what can be seen can be boxed.
-fn layers(k: &pcb::Kind) -> Vec<pcb::Layer> {
+pub(super) fn layers(k: &pcb::Kind) -> Vec<pcb::Layer> {
     match k {
         pcb::Kind::Track { layer, .. } | pcb::Kind::Arc { layer, .. } | pcb::Kind::Fill { layer, .. } | pcb::Kind::Region { layer, .. } => vec![*layer],
         pcb::Kind::Via(_) => vec![pcb::Layer::MultiLayer],

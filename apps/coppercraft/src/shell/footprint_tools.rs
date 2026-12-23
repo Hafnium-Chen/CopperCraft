@@ -52,7 +52,7 @@ impl Ask {
 }
 
 /// "A, B and C", up to six names.
-fn names(parts: &[String]) -> String {
+pub(super) fn names(parts: &[String]) -> String {
     match parts {
         [] => "no part".into(),
         [one] => one.clone(),

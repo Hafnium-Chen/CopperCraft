@@ -5,6 +5,7 @@
 
 use super::project_find::holds;
 use super::project_tree::{Fold, Glyph, NOTE, Row, heading};
+use crate::shell::fp_choose::{Target, Then};
 use crate::shell::footprint_tools::{Ask, What, parts_text};
 use crate::shell::{DocKind, Shell};
 use coppercraft_engine::commands::{footprint, part_fp};
@@ -77,6 +78,7 @@ pub struct Tree {
 pub(super) enum LibDo {
     Open(String, DocKind),
     Place(String),
+    ChooseFootprint(String),
     Remove(String),
     Command(&'static str),
     /// Start one in this library (None: the project's own).
@@ -354,6 +356,10 @@ fn part_menu(ui: &mut Ui, part: &PartRow, todo: &mut Option<LibDo>) {
             ui.close();
         }
     }
+    if ui.button("Choose Footprint...").clicked() {
+        *todo = Some(LibDo::ChooseFootprint(part.id.clone()));
+        ui.close();
+    }
     if ui.add_enabled(!part.unsaved, egui::Button::new("Place")).on_disabled_hover_text("Save the part first").clicked() {
         *todo = Some(LibDo::Place(part.id.clone()));
         ui.close();
@@ -366,6 +372,7 @@ impl Shell {
             LibDo::Open(id, DocKind::Pcb) => self.lib_edit_footprint(&id),
             LibDo::Open(id, kind) => self.lib_open_part(&id, kind),
             LibDo::Place(id) => self.pn_place(id),
+            LibDo::ChooseFootprint(id) => self.choose_footprint(Target::Part(id), Then::Link),
             LibDo::Remove(name) => {
                 self.engine("library.remove", json!({"name": name}));
             }
