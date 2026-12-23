@@ -1568,8 +1568,7 @@ mod overbar_tests {
                 let &(from, to) = bars[0];
                 assert!((from.1 - to.1).abs() < 0.01 && from.1 > p.words.iter().find(|w| w.0 == "FAULT_NOTFAULT").unwrap().1.1, "{what}: over the text");
                 // FAULT is 39% of the width of FAULT_NOTFAULT, not 5 letters in 14.
-                let h = if matches!(what.split('(').next(), Some("NetLabel")) { 100.0 } else { 80.0 };
-                let fault = sch::text_ems("FAULT") * sch::EM * h;
+                let fault = sch::text_ems("FAULT") * sch::EM * look::TEXT_H as f64 / 25_400.0;
                 assert!((f64::from(to.0 - from.0) - fault).abs() < 1.0, "{what}: {} for {fault}", to.0 - from.0);
             }
         }
