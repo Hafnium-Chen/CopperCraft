@@ -38,6 +38,10 @@ pub(super) fn as_read(was: &Item, now: &Item, r: &Record, kept: &mut BTreeSet<St
             }
             format!("{} \"{}\"", if a.note { "note" } else { "text frame" }, a.text.lines().next().unwrap_or_default())
         }
+        (Kind::Component(a), Kind::Component(b)) => {
+            hidden.push(("Type", unread(&mut a.attrs.kind, &b.attrs.kind)));
+            format!("part {}", b.designator)
+        }
         _ => return was,
     };
     let hidden: Vec<&str> = hidden.into_iter().filter(|h| h.1).map(|h| h.0).collect();
@@ -55,7 +59,7 @@ pub(super) fn template_changed(now: &str, sheet: &Sheet) -> bool {
 
 pub(super) fn warning(file: &str, kept: &BTreeSet<String>) -> Option<String> {
     let kept: Vec<&str> = kept.iter().map(String::as_str).collect();
-    (!kept.is_empty()).then(|| format!("{file}: this sheet was imported by an older CopperCraft that did not read how these look, so the SchDoc keeps its own: {}. If you meant to change one to the default, change it in Altium", kept.join("; ")))
+    (!kept.is_empty()).then(|| format!("{file}: this sheet was imported by an older CopperCraft that did not read all of these, so the SchDoc keeps its own: {}. If you meant to change one to the default, change it in Altium", kept.join("; ")))
 }
 
 #[cfg(test)]
@@ -67,7 +71,7 @@ mod tests {
     use coppercraft_model::Project;
     use coppercraft_model::sch::Justify;
 
-    const RECORDS: [&str; 9] = [
+    const RECORDS: [&str; 11] = [
         "|HEADER=Protel for Windows - Schematic Capture Binary File Version 5.0|",
         "|RECORD=31|FONTIDCOUNT=2|SIZE1=10|FONTNAME1=Arial|SIZE2=10|FONTNAME2=Arial|UNDERLINE2=T|BORDERON=T|",
         "|RECORD=25|LOCATION.X=100|LOCATION.Y=100|FONTID=1|JUSTIFICATION=2|TEXT=SDA|",
@@ -78,6 +82,8 @@ mod tests {
         "|RECORD=25|LOCATION.X=100|LOCATION.Y=500|FONTID=1|TEXT=SCL|",
         "|RECORD=18|LOCATION.X=100|LOCATION.Y=600|WIDTH=60|HEIGHT=10|STYLE=3|COLOR=128|AREACOLOR=8454143|TEXTCOLOR=128|NAME=CLK|",
         "|RECORD=28|LOCATION.X=100|LOCATION.Y=700|CORNER.X=200|CORNER.Y=750|COLOR=128|AREACOLOR=65535|FONTID=1|ISSOLID=T|SHOWBORDER=T|WORDWRAP=T|TEXT=Plain|",
+        "|RECORD=1|LIBREFERENCE=X|PARTCOUNT=2|CURRENTPARTID=1|LOCATION.X=500|LOCATION.Y=100|COMPONENTKIND=4|",
+        "|RECORD=34|OWNERINDEX=8|LOCATION.X=500|LOCATION.Y=110|FONTID=1|NAME=Designator|TEXT=R3|",
     ];
 
     fn doc() -> SchDoc {
@@ -96,6 +102,7 @@ mod tests {
             let it = &mut **it;
             match &mut it.kind {
                 Kind::NetLabel(l) => l.justify = Justify::default(),
+                Kind::Component(c) => c.attrs.kind = Default::default(),
                 Kind::Port(q) => (q.text_color, it.style.fill) = (None, None),
                 Kind::TextFrame(f) => {
                     (f.style.underline, f.style.collapsed) = (false, false);
@@ -126,7 +133,7 @@ mod tests {
         let (after, warnings) = write(&p, &s);
         assert_eq!(after, doc().objects());
         assert_eq!(warnings.len(), 1, "{warnings:?}");
-        for name in ["net label SDA (justification)", "port SIG (name colour, fill colour)", "note \"Check\" (collapsed)", "text frame \"Title\" (underline)"] {
+        for name in ["net label SDA (justification)", "port SIG (name colour, fill colour)", "note \"Check\" (collapsed)", "text frame \"Title\" (underline)", "part R3 (Type)"] {
             assert!(warnings[0].contains(name), "{name}: {warnings:?}");
         }
         assert!(["SCL", "CLK", "Plain"].iter().all(|n| !warnings[0].contains(n)), "{warnings:?}");
@@ -145,6 +152,7 @@ mod tests {
                 Kind::Port(_) => it.style.fill = Some(0x00_00FF),
                 Kind::TextFrame(f) if f.note => (f.a, f.b, f.style.fill_color) = (f.a + by, f.b + by, Some(0x00_00FF)),
                 Kind::TextFrame(f) if f.text == "Title" => (f.a, f.b) = (f.a + by, f.b + by),
+                Kind::Component(c) => (c.placement.at, c.designator) = (c.placement.at + by, "R33".into()),
                 _ => {}
             }
         }
@@ -155,6 +163,7 @@ mod tests {
         assert_eq!((field(&r, 6, "AREACOLOR"), field(&r, 6, "TEXTCOLOR")), (Some(0xFF_0000), Some(128)), "a port filled since");
         assert_eq!((field(&r, 3, "LOCATION.X"), field(&r, 3, "AREACOLOR"), field(&r, 3, "COLOR"), r[3].get_bool("COLLAPSED")), (Some(110), Some(0xFF_0000), Some(128), Some(true)), "a note moved and filled since");
         assert_eq!((field(&r, 4, "LOCATION.X"), field(&r, 4, "FONTID")), (Some(110), Some(2)), "a moved underlined frame");
+        assert_eq!((field(&r, 8, "LOCATION.X"), field(&r, 8, "COMPONENTKIND"), r[9].get_str("TEXT").as_deref()), (Some(510), Some(4), Some("R33")), "a part moved and renamed since");
         assert_eq!(warnings.len(), 1, "{warnings:?}");
         assert!(warnings[0].contains("port SIG (fill colour)") && !warnings[0].contains("CLK"), "{warnings:?}");
     }
