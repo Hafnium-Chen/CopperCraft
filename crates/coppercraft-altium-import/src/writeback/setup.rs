@@ -3,7 +3,7 @@
 //! key the file keeps it under; what has no place in the file is reported.
 
 use super::{Report, letters};
-use crate::pcb::{BOARD_REV, Ctx, checked_kinds, stack_rev1, stack_rows};
+use crate::pcb::{STACK_REV, Ctx, checked_kinds, stack_rev1, stack_rows};
 use coppercraft_altium::pcb::stack::{CORE, PREPREG};
 use coppercraft_altium::pcb::{PcbDoc, PropRec, Record, RuleRecord, build::mil, nm_to_units, units};
 use coppercraft_model::pcb::{Board, Layer, Ply, StackKind, StackLayer};
@@ -90,7 +90,7 @@ pub(super) fn write_rules(board: &Board, reference: &Board, renamed: impl Fn(&st
     let profiles = doc.board().map(crate::impedance::read_profiles).unwrap_or_default();
     let checked = checked_kinds(doc);
     // Imports before revision 2 may lack a property of ours; that is not an edit.
-    let first_import = board.imported < BOARD_REV;
+    let first_import = board.imported < STACK_REV;
     let mut unwritten: Vec<(String, String)> = vec![];
     let pairs = pair_rules(&board.rules, was);
     let mut rules = board.rules.clone();
@@ -274,7 +274,7 @@ pub(super) fn write_stack(board: &Board, doc: &mut PcbDoc, file: &str, report: &
     let read = stack_rows(doc, &cx);
     let (now, was) = (&board.stack.layers, &read.stack.layers);
     // A project from an older import has the stack as that import read it.
-    let old = (board.imported < BOARD_REV).then(|| stack_rev1(doc, &cx).layers);
+    let old = (board.imported < STACK_REV).then(|| stack_rev1(doc, &cx).layers);
     if now == was || old.as_ref() == Some(now) {
         return;
     }
@@ -351,7 +351,7 @@ pub(super) fn write_stack(board: &Board, doc: &mut PcbDoc, file: &str, report: &
 /// Impedance profiles live with the Altium stack and are solved there.
 pub(super) fn check_profiles(board: &Board, reference: &Board, file: &str, report: &mut Report) {
     let list = |b: &Board| b.impedance.iter().map(|p| (p.name.clone(), p.differential, p.target.to_bits())).collect::<Vec<_>>();
-    if list(board) != list(reference) && !(board.imported < BOARD_REV && board.impedance.is_empty()) {
+    if list(board) != list(reference) && !(board.imported < STACK_REV && board.impedance.is_empty()) {
         report.lost(file, "the impedance profiles (change these in Altium under Design > Layer Stack Manager > Impedance)", vec![("Impedance profiles".into(), "the changes to them".into())]);
     }
 }

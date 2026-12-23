@@ -79,6 +79,19 @@ impl Pad {
         ok
     }
 
+    /// How far the slot is turned from the pad's X axis, 0 up to 180 degrees, when the hole is a
+    /// slot (longer than it is wide).
+    pub fn slot_angle(&self) -> Option<f64> {
+        let s = self.size_and_shape()?;
+        (s.hole_shape() == 2 && s.slot_size() > self.hole()).then(|| s.slot_rotation().rem_euclid(180.0))
+    }
+
+    /// Whether the slot runs along the pad's Y axis. The model's slots run along X, so such a
+    /// pad is read turned a quarter with its sizes swapped, and written back the same way.
+    pub fn slot_along_y(&self) -> bool {
+        self.slot_angle() == Some(90.0)
+    }
+
     /// The optional size-and-shape block (per layer sizes, hole shape, slot).
     pub fn size_and_shape(&self) -> Option<PadSizeShape<'_>> {
         let s = self.0.sub(5);

@@ -1566,7 +1566,10 @@ fn removed_via_pads_are_written_into_the_via_records() {
             v.patch(203, &[9]);
         }
         if k < 4 {
-            v.patch(299, &[0; 9]);
+            // The long form: the builder's record with nine more bytes.
+            let mut m = v.main().to_vec();
+            m.resize(308, 0);
+            v.prim_mut().replace_sub(0, &m);
         }
         doc.vias_mut().push(v);
     }
