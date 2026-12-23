@@ -66,6 +66,13 @@ pub fn start(salt: impl Hash) {
     with(|s| (s.target, s.picked, s.hover, s.at) = (Some(id), None, None, None));
 }
 
+/// Hand `net` to the box `salt`, as a click on the canvas does.
+#[cfg(test)]
+pub fn set_picked(salt: impl Hash, net: &str) {
+    let id = key(salt);
+    with(|s| s.picked = Some((id, net.into())));
+}
+
 /// The net picked for box `salt`, once.
 pub fn take(salt: impl Hash) -> Option<String> {
     let id = key(salt);

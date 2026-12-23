@@ -60,6 +60,16 @@ fn entry_offset(at: Coord, length: Coord, step: Coord) -> Coord {
 }
 
 impl Tool {
+    /// Whether a tool that takes two points has its first; None for any other tool.
+    pub(super) fn two_point(&self) -> Option<bool> {
+        match self {
+            Self::Draw { kind, points } if DRAWS[*kind].2 == 2 => Some(!points.is_empty()),
+            Self::Area { kind, first } if AREAS[*kind].2 != "click" => Some(first.is_some()),
+            Self::Graphic { first, .. } => Some(first.is_some()),
+            _ => None,
+        }
+    }
+
     pub(super) fn has_directive_name_field(&self) -> bool {
         matches!(self, Self::Draw { kind, .. } if matches!(DRAWS[*kind].0, "sch.place.directives.blanket" | "sch.place.directives.parameter_set" | "sch.place.directives.net_class"))
     }
@@ -693,12 +703,16 @@ impl Shell {
             return false;
         }
         let raw = self.pointer(resp, &xf);
+        if self.two_points() {
+            self.canvas_drag(resp, &xf, raw, (super::tools::PICK_PX / xf.zoom * view::NM_PER_MIL) as Coord);
+        }
+        let right = self.right_clicked(resp);
         if let Some(raw) = raw {
             let click = if resp.double_clicked() {
                 Some(Click::Double)
             } else if resp.clicked() {
                 Some(Click::Left)
-            } else if resp.secondary_clicked() {
+            } else if right {
                 Some(Click::Right)
             } else {
                 None
@@ -1056,9 +1070,9 @@ impl Shell {
                         3 if id.ends_with("elliptical_arc") => "Click the centre, the corner of the radii box, then the end of the arc (counter-clockwise from the right)",
                         3 => "Click the centre, the start, then the end (counter-clockwise)",
                         _ if id.ends_with("circle") || id.ends_with("ellipse") => "Click the centre, then the edge",
-                        _ if id.ends_with("blanket") => "Click two corners: every net with a wire or label inside gets the class, pairs and impedance",
-                        _ if id.ends_with("compile_mask") => "Click two corners: parts wholly inside are left out of the netlist and PCB",
-                        _ => "Click two corners",
+                        _ if id.ends_with("blanket") => "Click two corners, or drag: every net with a wire or label inside gets the class, pairs and impedance",
+                        _ if id.ends_with("compile_mask") => "Click two corners, or drag: parts wholly inside are left out of the netlist and PCB",
+                        _ => "Click two corners, or drag",
                     });
                 }
                 Tool::SmartPaste => st.smart.ui(ui),

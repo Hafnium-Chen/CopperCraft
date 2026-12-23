@@ -193,7 +193,7 @@ impl Shell {
         let nets: Vec<String> = self.board_index().and_then(|b| self.session.project.boards.get(b)).map(|b| b.nets.iter().map(|n| n.name.clone()).collect()).unwrap_or_default();
         let layer = self.layers[self.active_layer].name;
         let (title, hint) = match &self.tool {
-            Tool::Shape { rect: true, .. } => ("Board Shape", "Click two opposite corners"),
+            Tool::Shape { rect: true, .. } => ("Board Shape", "Click two opposite corners, or drag from one to the other"),
             Tool::Shape { .. } => ("Board Shape", "Click each corner; click the first again, or right click, to close"),
             Tool::Pour { .. } => ("Polygon Pour", "Click each corner; click the first again, press Enter or right click to pour"),
             Tool::Arrange { .. } => ("Arrange Within Rectangle", "Select the parts first, then click two opposite corners of the area"),

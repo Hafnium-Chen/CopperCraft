@@ -306,7 +306,8 @@ fn a_channels_old_name_is_not_carried_back_to_the_drawn_part() {
     }
     delete(&mut s, &ids[1..]);
     let r = s.run("sch.update_from_pcb", json!({})).unwrap();
-    assert_eq!(r["changes"], json!([{"action": "Change Designator", "object": "R3", "detail": "R3 to R7"}]), "{r}");
+    let c = &r["changes"][0];
+    assert_eq!((r["changes"].as_array().unwrap().len(), &c["action"], &c["object"], &c["detail"]), (1, &json!("Change Designator"), &json!("R3"), &json!("R3 to R7")), "{r}");
 }
 
 #[test]

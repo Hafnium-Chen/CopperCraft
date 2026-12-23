@@ -475,6 +475,23 @@ fn silk_over_a_pad_is_cleared_and_warned_about() {
 }
 
 #[test]
+fn silk_inside_a_hole_of_a_mask_opening_is_kept() {
+    let mut b = board();
+    let square = |r: f64| vec![pt(mm(10.0 - r), mm(10.0 - r)), pt(mm(10.0 + r), mm(10.0 - r)), pt(mm(10.0 + r), mm(10.0 + r)), pt(mm(10.0 - r), mm(10.0 + r))];
+    let ring = Polygon { outline: square(4.0), holes: vec![square(2.0)] };
+    b.components.clear();
+    b.items = vec![
+        item(Kind::Region { layer: Layer::TopSolder, polygon: ring, kind: RegionKind::Copper }).into(),
+        item(Kind::Track { layer: Layer::TopOverlay, a: pt(mm(4.0), mm(10.0)), b: pt(mm(16.0), mm(10.0)), width: mm(0.2) }).into(),
+    ];
+    let f: HashMap<_, _> = render(&b, &Options::default()).into_iter().collect();
+    let silk = read::read_text("demo-F_Silkscreen.gbr", &f["demo-F_Silkscreen.gbr"]);
+    let dark = |x: f64| silk.dark_at(pt(mm(x), mm(10.0)));
+    // Outside the opening, over it, and on the mask left inside it.
+    assert_eq!([dark(5.0), dark(7.0), dark(10.0), dark(13.0), dark(15.0)], [true, false, true, false, true]);
+}
+
+#[test]
 fn mechanical_layers_in_use_are_plotted_unless_left_out() {
     let mut b = board();
     let track = |layer, y| item(Kind::Track { layer, a: pt(0, mm(y)), b: pt(mm(5.0), mm(y)), width: mm(0.1) });
@@ -580,6 +597,24 @@ fn blind_and_buried_vias_get_their_own_drill_files() {
         assert!(f[name].contains(&format!("TF.FileFunction,{function}\n")) && f[name].contains(hole), "{}", f[name]);
         assert!(f["demo-job.gbrjob"].contains(&format!("{function},Drill")) && f["demo-job.gbrjob"].contains(name));
     }
+}
+
+#[test]
+fn a_blind_via_in_a_bottom_part_is_drilled_from_the_bottom() {
+    let mut b = board();
+    b.stack.layers = (0..4).map(|i| StackLayer { name: format!("L{i}"), kind: StackKind::Signal, layer: Some(Layer::Copper(i)), thickness: 35_000, dielectric_constant: None, material: String::new(), ply: None }).collect();
+    let via = item(Kind::Via(Via { at: pt(0, 0), diameter: mm(0.6), hole: mm(0.3), from: Layer::Copper(0), to: Layer::Copper(1) }));
+    b.items.clear();
+    b.components = vec![comp("U1", Placement { at: pt(mm(10.0), mm(10.0)), rotation: 0.0, mirror: true }, vec![via]).into()];
+    let f: HashMap<_, _> = render(&b, &Options::default()).into_iter().collect();
+    assert!(f.keys().any(|k| k.contains("-L3-L4")) && !f.keys().any(|k| k.contains("-L1-L2")), "{:?}", f.keys());
+    let on: Vec<bool> = ["F_Cu", "In1_Cu", "In2_Cu", "B_Cu"].iter().map(|l| !parse(&f[&format!("demo-{l}.gbr")]).ev.is_empty()).collect();
+    assert_eq!(on, [false, false, true, true]);
+    let w = blind_warning(&b).unwrap();
+    assert!(w.contains("L3-L4") && !w.contains("import it again"), "{w}");
+    // An older import kept the board's layers there.
+    b.imported = VIA_REV - 1;
+    assert!(blind_warning(&b).unwrap().contains("import it again"));
 }
 
 /// A via on a layer the stack lacks is refused by name; a plane stack is read by position.

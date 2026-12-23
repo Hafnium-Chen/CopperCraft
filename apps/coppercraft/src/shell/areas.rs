@@ -42,13 +42,13 @@ impl Area {
 
     fn hint(self) -> &'static str {
         match self {
-            Area::Fill | Area::KeepoutFill => "Click two opposite corners",
+            Area::Fill | Area::KeepoutFill => "Click two opposite corners, or drag from one to the other",
             Area::KeepoutTrack => "Click each point of the line; right click or double click ends it",
             _ => "Click each corner; click the first again, or right click, to close",
         }
     }
 
-    fn rect(self) -> bool {
+    pub(super) fn rect(self) -> bool {
         matches!(self, Area::Fill | Area::KeepoutFill)
     }
 }

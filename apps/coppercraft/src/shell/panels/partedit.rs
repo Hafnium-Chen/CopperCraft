@@ -147,9 +147,7 @@ pub(in crate::shell) struct PeState {
     /// The clipboard follows the cursor until a click puts it down.
     paste: bool,
     /// The two-point shape being drawn by a drag.
-    draw: Option<draw::Draw>,
-    /// A right click ended a drag: the click it makes on release does nothing more.
-    cancelled: bool,
+    draw: Option<crate::shell::two_points::Press>,
     /// The part and side (symbol or not) `sel` was made on: another tab starts with none.
     on: (String, bool),
     /// Direction new pins point out of the body (Space turns it).
@@ -191,7 +189,6 @@ impl Default for PeState {
             grab: None,
             paste: false,
             draw: None,
-            cancelled: false,
             on: Default::default(),
             pin_angle: 180.0,
             pin_type: "passive".into(),
@@ -698,9 +695,7 @@ impl Shell {
         let tol = (6.0 / xf.zoom * view::NM_PER_MIL) as Coord;
         self.read_modifiers(&resp);
         self.canvas_drag(&resp, &xf, hover, tol);
-        if ui.input(|i| i.pointer.button_pressed(egui::PointerButton::Secondary)) && self.pn.pe.draw.is_some() {
-            self.pn.pe.cancelled = self.pn.pe.drop_drag();
-        }
+        let right = self.right_clicked(&resp);
         if let Some(h) = hover {
             self.pe_box_frame(&p, &xf, &part, symbol, h);
         }
@@ -717,12 +712,9 @@ impl Shell {
         if let Some(h) = resp.interact_pointer_pos().map(|s| xf.world(s)) {
             if resp.clicked() {
                 self.pe_click(h, true, tol);
-            } else if resp.secondary_clicked() && !self.pn.pe.cancelled {
+            } else if right {
                 self.pe_click(h, false, tol);
             }
-        }
-        if !ui.input(|i| i.pointer.any_down()) {
-            self.pn.pe.cancelled = false;
         }
         if let Some(h) = hover {
             self.pe_preview(&p, &xf, symbol, snap(h, step(symbol)));

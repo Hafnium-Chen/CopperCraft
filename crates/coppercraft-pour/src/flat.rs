@@ -185,7 +185,7 @@ impl Flat<'_> {
             }
             Kind::Via(v) => {
                 let at = xf.p(v.at);
-                if let Some((a, b)) = self.copper.via(v) {
+                if let Some((a, b)) = self.copper.via(v, xf) {
                     let bare = self.removed.item(item.id);
                     for layer in a..=b {
                         let size = if bare.contains(&self.copper.0[layer]) { v.hole } else { v.diameter };

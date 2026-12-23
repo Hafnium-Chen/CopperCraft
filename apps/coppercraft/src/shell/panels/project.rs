@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 
 impl Shell {
     /// The project's file names, cached until a document or the save path changes.
-    pub(super) fn pn_names(&mut self) -> DocNames {
+    pub(in crate::shell) fn pn_names(&mut self) -> DocNames {
         let p = &self.session.project;
         let key: Vec<(u64, String)> = p.sheets.iter().map(|s| (s.id.0, s.name.clone())).chain(p.boards.iter().map(|b| (b.id.0, b.name.clone()))).collect();
         let key = (self.session.path.clone(), key);

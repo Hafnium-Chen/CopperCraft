@@ -67,16 +67,18 @@ impl Copper {
         }
     }
 
-    /// The first and last positions a via joins; none when it uses a layer the stack does not have.
-    pub fn via(&self, v: &Via) -> Option<(usize, usize)> {
-        let (a, b) = (self.pos(v.from)?, self.pos(v.to)?);
+    /// The first and last positions a via joins, on the board: a via in a bottom-side part counts
+    /// from the bottom, like the part's other copper. None when it uses a layer the stack does not
+    /// have.
+    pub fn via(&self, v: &Via, place: Place) -> Option<(usize, usize)> {
+        let (a, b) = (self.flip(self.pos(v.from)?, place.mirror()), self.flip(self.pos(v.to)?, place.mirror()));
         Some((a.min(b), a.max(b)))
     }
 
     /// The positions a via is drilled between when it does not go right through: a blind or
     /// buried via.
-    pub fn blind(&self, v: &Via) -> Option<(u8, u8)> {
-        let (a, b) = self.via(v)?;
+    pub fn blind(&self, v: &Via, place: Place) -> Option<(u8, u8)> {
+        let (a, b) = self.via(v, place)?;
         (a != 0 || b + 1 != self.count()).then_some((a as u8, b as u8))
     }
 

@@ -3,6 +3,31 @@
 # (dated version) shows the newest entry. Describe only what is in the app.
 
 [[release]]
+version = "0.1.2"
+date = "2026-12-24"
+title = "More fixes from the testers"
+
+[[release.item]]
+title = "A new Design Rules window"
+about = "Rules are in a tree by category as in Altium, with room to read them, and the window can be moved off the main window so that you can work on the board beside it."
+
+[[release.item]]
+title = "Choose between things on top of each other"
+about = "Click the same spot again on the board and a list with small pictures shows everything under the pointer."
+
+[[release.item]]
+title = "See what an update will change"
+about = "The Engineering Change Order window groups changes by type as in Altium. Untick what you do not want, and it says why a change cannot be made."
+
+[[release.item]]
+title = "Drag your way"
+about = "Two-click tools also draw by dragging. Hold Ctrl (Cmd on a Mac) while you drag on a board or footprint to leave the grid."
+
+[[release.item]]
+title = "A proper test point symbol"
+about = "Test points are a small circle on one pin instead of a chip body."
+
+[[release]]
 version = "0.1.1"
 date = "2026-12-24"
 title = "Fixes from the first testers"

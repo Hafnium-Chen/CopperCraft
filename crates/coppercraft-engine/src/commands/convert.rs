@@ -133,7 +133,7 @@ pub(super) fn placed(k: &pcb::Kind, pl: &Placement, last: u8, designator: &str) 
     match &mut k {
         pcb::Kind::Track { layer, a, b, .. } => (*layer, *a, *b) = (side(*layer), pl.apply(*a), pl.apply(*b)),
         pcb::Kind::Arc { layer, arc: x, .. } => (*layer, *x) = (side(*layer), arc(x)),
-        pcb::Kind::Via(v) => v.at = pl.apply(v.at),
+        pcb::Kind::Via(v) => *v = pcb::Via { at: pl.apply(v.at), ..if pl.mirror { v.flipped(side) } else { v.clone() } },
         pcb::Kind::Pad(p) => {
             p.at = pl.apply(p.at);
             p.angle = pl.angle(p.angle).rem_euclid(360.0);

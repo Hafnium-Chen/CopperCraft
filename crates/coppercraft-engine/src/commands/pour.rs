@@ -368,13 +368,15 @@ pub(crate) fn follow(before: &coppercraft_model::Project, project: &mut coppercr
         let area = area.inflate(coppercraft_model::geom::mm(2.0));
         let set = coppercraft_pour::Settings::from_board(b);
         // The poured pours the edit comes near and, as a new fill is new copper, the later ones beside those.
-        let mut near: Vec<(Id, pcb::Layer, Rect)> = vec![];
+        let stack = coppercraft_model::copper::layers(b);
+        let mut near: Vec<(Id, Option<usize>, Rect)> = vec![];
         for id in coppercraft_pour::pour_ids(b) {
             let Some(pcb::Kind::Pour(p)) = b.items.iter().find(|i| i.id == id).map(|i| &i.kind) else { continue };
             let on = p.outline.iter().copied().collect::<Rect>();
-            let beside = || near.iter().any(|(_, layer, r)| *layer == p.layer && r.inflate(coppercraft_model::geom::mm(2.0)).intersects(&on));
+            let pos = coppercraft_model::copper::position(&stack, p.layer);
+            let beside = || near.iter().any(|(_, layer, r)| *layer == pos && r.inflate(coppercraft_model::geom::mm(2.0)).intersects(&on));
             if !p.fill.is_empty() && (on.intersects(&area) || beside()) {
-                near.push((id, p.layer, on));
+                near.push((id, pos, on));
             }
         }
         let near: Vec<Id> = near.into_iter().map(|n| n.0).collect();
@@ -682,6 +684,49 @@ mod tests {
             }
         }
         assert!(pads >= 1, "the LED board has a GND pad on top");
+    }
+
+    /// A layer number places a pour on the plane an imported stack lists there, and the split it
+    /// makes is right in the fill, the DRC and the Gerber alike (#816).
+    #[test]
+    fn a_pour_added_by_layer_number_splits_an_internal_plane() {
+        use coppercraft_model::geom::{mm, pt};
+        use coppercraft_model::pcb::{Kind, Layer, LayerStack, StackKind, StackLayer};
+        let mut s = crate::session();
+        s.run("pcb.board.add", json!({"name": "B"})).unwrap();
+        s.run("pcb.outline.rect", json!({"board": 0, "a": [0, 0], "b": ["10mm", "10mm"]})).unwrap();
+        let sl = |layer, kind| StackLayer { layer: Some(layer), name: format!("{layer:?}"), kind, thickness: 35_000, material: String::new(), dielectric_constant: None, ply: None };
+        s.project.boards[0].stack = LayerStack { layers: vec![sl(Layer::Copper(0), StackKind::Signal), sl(Layer::Plane(0), StackKind::Plane), sl(Layer::Plane(1), StackKind::Plane), sl(Layer::Copper(3), StackKind::Signal)] };
+        for (net, at) in [("GND", ["2mm", "5mm"]), ("VCC", ["6.5mm", "5mm"]), ("VCC", ["8.5mm", "5mm"])] {
+            s.run("pcb.place.via", json!({"board": 0, "net": net, "at": at, "diameter": "0.6mm", "hole": "0.3mm"})).unwrap();
+        }
+        let whole = s.run("pcb.pour.add", json!({"board": 0, "net": "GND", "layer": 2, "points": [[0, 0], ["10mm", 0], ["10mm", "10mm"], [0, "10mm"]]})).unwrap();
+        // As the import stores the plane itself.
+        for i in s.project.boards[0].items.iter_mut() {
+            if let Kind::Pour(p) = &mut i.kind {
+                p.layer = Layer::Plane(1);
+            }
+        }
+        let split = s.run("pcb.pour.add", json!({"board": 0, "net": "VCC", "layer": 2, "points": [["5mm", 0], ["10mm", 0], ["10mm", "10mm"], ["5mm", "10mm"]]})).unwrap();
+        assert!(split.get("warning").is_none(), "{split}");
+        s.run("pcb.pour.repour", json!({"board": 0})).unwrap();
+        let drc = s.run("pcb.drc", json!({"board": 0})).unwrap();
+        assert_eq!(drc["count"], 0, "{}", drc["violations"]);
+        let b = &s.project.boards[0];
+        let fills: Vec<_> = [&whole, &split].iter().map(|v| {
+            let id = v["id"].as_u64().unwrap();
+            b.items.iter().find_map(|i| match &i.kind { Kind::Pour(p) if i.id.0 == id => Some(p.fill.clone()), _ => None }).unwrap()
+        }).collect();
+        let files = coppercraft_gerber::render(b, &coppercraft_gerber::Options::default());
+        let (name, text) = files.iter().find(|(n, _)| n.contains("In2")).unwrap_or_else(|| panic!("{:?}", files.iter().map(|f| &f.0).collect::<Vec<_>>()));
+        let cu = coppercraft_gerber::read::read_text(name, text);
+        for i in 0..400 {
+            let q = pt(mm(0.26) + mm(0.5) * (i % 20), mm(0.26) + mm(0.5) * (i / 20));
+            let on: Vec<bool> = fills.iter().map(|f| f.iter().any(|g| g.contains(q))).collect();
+            assert!(on != [true, true], "both nets fill {q:?}");
+            assert_eq!(cu.dark_at(q), on.contains(&true), "the Gerber and the fills disagree at {q:?}");
+        }
+        assert!(fills[1].iter().any(|g| g.contains(pt(mm(7.5), mm(2.0)))) && fills[0].iter().any(|g| g.contains(pt(mm(2.0), mm(2.0)))));
     }
 
     #[test]

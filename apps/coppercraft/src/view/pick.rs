@@ -93,7 +93,8 @@ fn hit(k: &Kind, text: Option<&Outline>, q: Point, tol: Coord) -> bool {
     match k {
         Kind::Track { a, b, width, .. } => seg_dist(q, *a, *b) <= (width / 2 + tol) as f64,
         Kind::Via(v) => q.distance(v.at) <= (v.diameter / 2 + tol) as f64,
-        Kind::Region { .. } => false,
+        // Not in its holes, but near their edges.
+        Kind::Region { polygon, .. } => shape::near(&polygon.outline, q, tol) && !polygon.holes.iter().any(|h| shape::contains(h, q) && !shape::at_edge(h, q, tol)),
         Kind::Pour(p) => shape::contains(&p.outline, q),
         Kind::Arc { arc, width, .. } if !arc.is_circle() => shape::contains(&shape::arc_band(arc, width / 2 + tol), q),
         Kind::Arc { arc, width, .. } => (q.distance(arc.centre) - arc.radius as f64).abs() <= (width / 2 + tol) as f64,
@@ -126,7 +127,8 @@ struct Scan<'a> {
 impl Scan<'_> {
     fn rank(&self, k: &Kind) -> u8 {
         match (k, layer_of(k)) {
-            (Kind::Pour(_), _) => 3,
+            (Kind::Pour(_), _) => 4,
+            (Kind::Region { .. }, _) => 3,
             _ if self.look.active.is_some_and(|l| on_layer(k, l)) => 0,
             (_, l @ (Layer::TopOverlay | Layer::BottomOverlay)) => self.near_side(l == Layer::BottomOverlay),
             _ => 2,
@@ -173,7 +175,7 @@ impl Scan<'_> {
 
 /// Everything under `q` within `tol`, in the order clicks take it, as in Altium. Things on the
 /// active layer come first, then parts and silkscreen on its side of the board, then the other
-/// layers, and pours last; among those the smallest first, and of equals the newest. A part's own
+/// layers, then regions, and pours last, so that neither hides what lies on it; among those the smallest first, and of equals the newest. A part's own
 /// lines come straight after the part. Nothing on a hidden layer is listed.
 pub fn under(b: &Board, q: Point, tol: Coord, look: &Look) -> Vec<Under> {
     let copper = b.stack.copper_count();
@@ -207,8 +209,8 @@ pub fn under(b: &Board, q: Point, tol: Coord, look: &Look) -> Vec<Under> {
 mod tests {
     use super::*;
     use coppercraft_model::Id;
-    use coppercraft_model::geom::{BoardPlacement, pt};
-    use coppercraft_model::pcb::{Footprint, Item, Pad, PadShape, Pour, Text, Via};
+    use coppercraft_model::geom::{BoardPlacement, Polygon, pt};
+    use coppercraft_model::pcb::{Footprint, Item, Pad, PadShape, Pour, RegionKind, Text, Via};
 
     const MM: i64 = 1_000_000;
 
@@ -255,6 +257,38 @@ mod tests {
         let silk = at_origin(&b, Layer::Copper(0), &|l| l == Layer::TopOverlay);
         assert_eq!(silk, [(9, Some(2)), (9, None), (9, Some(3))]);
         assert_eq!(at_origin(&b, Layer::Copper(0), &|l| l == Layer::Copper(1)), [(21, None)], "a part with every layer hidden is not there");
+    }
+
+    fn region(id: u64, kind: RegionKind, layer: Layer, half: i64) -> Item {
+        let square = |h: i64| vec![pt(-h, -h), pt(h, -h), pt(h, h), pt(-h, h)];
+        let hole = square(MM).into_iter().map(|q| q + pt(3 * MM, 3 * MM)).collect();
+        item(id, Kind::Region { layer, kind, polygon: Polygon { outline: square(half), holes: vec![hole] } })
+    }
+
+    #[test]
+    fn regions_come_after_everything_on_them_smallest_first() {
+        let mut b = board();
+        b.items.push(region(30, RegionKind::Copper, Layer::Copper(0), 7 * MM).into());
+        b.items.push(region(31, RegionKind::KeepOut, Layer::KeepOut, 6 * MM).into());
+        b.items.push(region(32, RegionKind::Cutout, Layer::Copper(1), 5 * MM).into());
+        for active in [Layer::Copper(0), Layer::KeepOut, Layer::TopOverlay] {
+            let list = at_origin(&b, active, &|_| true);
+            assert_eq!(list[list.len() - 4..], [(32, None), (31, None), (30, None), (22, None)], "{active:?}");
+            assert_eq!(list.len(), 10);
+        }
+        assert!(!at_origin(&b, Layer::Copper(0), &|l| l != Layer::KeepOut).contains(&(31, None)), "hidden");
+        // Alone it is taken by a click inside or near its edge, but not in its hole or outside.
+        let mut b = Board { items: [region(30, RegionKind::Copper, Layer::Copper(0), 7 * MM)].map(Into::into).into(), ..Default::default() };
+        let hit = |b: &Board, q: Point| {
+            let mut cache = BoardPickCache::default();
+            cache.update(0, 0, b);
+            under(b, q, MM / 10, &Look { cache: &cache, active: None, shown: &|_| true, on: &|_| true }).len()
+        };
+        for (x, y, want) in [(0, 0, 1), (7 * MM + MM / 20, 0, 1), (8 * MM, 0, 0), (3 * MM, 3 * MM, 0), (4 * MM - MM / 20, 3 * MM, 1)] {
+            assert_eq!(hit(&b, pt(x, y)), want, "{x}, {y}");
+        }
+        b.items.clear();
+        assert_eq!(hit(&b, pt(0, 0)), 0);
     }
 
     #[test]
