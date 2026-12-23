@@ -59,14 +59,14 @@ cmd!(VCS_INIT, "vcs.init", "Start Version Control", "Make the project's folder (
         Ok(json!({"root": r.root()}))
     });
 
-cmd!(VCS_STATUS, "vcs.status", "Changes", "List the files in the project's folder that differ from the last revision (added, modified, deleted): what vcs.commit would record. Other files in the same git repository are left out. `unsaved` is true when there are edits not yet saved to disk.", edits: false, effect: Reads,
+cmd!(VCS_STATUS, "vcs.status", "Changes", "List the files in the project's folder that differ from the last revision (added, modified, deleted): what vcs.commit would record. Other files in the same git repository are left out. `unsaved` is true when there are edits not yet saved to disk, open parts and footprints included.", edits: false, effect: Reads,
     example: json!({}),
     run: |s, _| {
         let r = repo(s)?;
-        Ok(json!({"root": r.root(), "branch": r.branch(), "files": r.status().map_err(refused)?, "unsaved": s.dirty}))
+        Ok(json!({"root": r.root(), "branch": r.branch(), "files": r.status().map_err(refused)?, "unsaved": s.dirty || !s.unsaved_parts().is_empty()}))
     });
 
-cmd!(VCS_COMMIT, "vcs.commit", "Save Revision", "Save the project, then record every file in its folder as a new revision with `message` saying what changed. The rest of a larger git repository, submodules and other repositories inside the folder are left as they are. The author is git's user.name and user.email, or \"CopperCraft user\".", edits: false, effect: Files,
+cmd!(VCS_COMMIT, "vcs.commit", "Save Revision", "Save the parts and footprints open in the editor with edits (`parts_saved`; one that cannot be saved stops the commit and is named) and the project, then record every file in its folder as a new revision with `message` saying what changed. The rest of a larger git repository, submodules and other repositories inside the folder are left as they are. The author is git's user.name and user.email, or \"CopperCraft user\".", edits: false, effect: Files,
     example: json!({"message": "Move R1 next to the LED"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -75,12 +75,17 @@ cmd!(VCS_COMMIT, "vcs.commit", "Save Revision", "Save the project, then record e
         if a.message.trim().is_empty() {
             return Err(Error::Refused("vcs.commit needs a `message` saying what changed".into()));
         }
+        project_file(s)?;
+        // The parts first, as the project then lists a library they make.
+        let parts = super::part::save_open(s).map_err(|e| Error::Refused(format!("nothing was committed, as an open part or footprint could not be saved: {e}. Mend it, or drop its edits with part.close {{\"part\": its name}}, then commit again")))?;
         s.run("project.save", json!({}))?;
         let mut r = repo(s)?;
         r.install_merge_driver().map_err(refused)?;
         let c = r.commit_all(&a.message).map_err(refused)?;
         s.refresh_stamp();
-        Ok(serde_json::to_value(c).unwrap_or_default())
+        let mut out = serde_json::to_value(c).unwrap_or_default();
+        out["parts_saved"] = json!(parts);
+        Ok(out)
     });
 
 cmd!(VCS_LOG, "vcs.log", "History", "The newest `limit` revisions (default 20), newest first, each with its id, message, author, date and the files it changed.", edits: false, effect: Reads,

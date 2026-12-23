@@ -189,3 +189,83 @@ fn a_project_saved_inside_an_existing_repository_gets_the_merge_driver() {
     let _ = std::fs::remove_dir_all(&dir);
     let _ = std::fs::remove_dir_all(&clone);
 }
+
+/// A saved project whose own library has parts A and B sharing one footprint, both open.
+fn open_parts(tag: &str) -> (PathBuf, Session) {
+    let dir = scratch(tag);
+    let mut s = led();
+    let mut a = s.library.get("RES-0603").unwrap().clone();
+    (a.id, a.mpn, a.footprint.name) = ("A".into(), String::new(), "SHARED".into());
+    let b = coppercraft_parts::Part { id: "B".into(), ..a.clone() };
+    s.run("project.save", json!({"path": dir.join("p.ccprj")})).unwrap();
+    coppercraft_parts::cclib::merge_into(&dir.join("p.cclib"), [a, b]).unwrap();
+    s.load_project_parts();
+    s.run("vcs.commit", json!({"message": "First"})).unwrap();
+    for id in ["A", "B"] {
+        s.run("part.open", json!({"part": id})).unwrap();
+    }
+    (dir, s)
+}
+
+fn part_in(dir: &Path, id: &str) -> coppercraft_parts::Part {
+    coppercraft_parts::cclib::load(&dir.join("p.cclib")).unwrap().into_iter().find(|p| p.id == id).unwrap()
+}
+
+/// #573: a revision holds the symbol and footprint edits still open in the editor.
+#[test]
+fn a_commit_saves_the_open_part_edits() {
+    let (dir, mut s) = open_parts("open-parts");
+    s.run("part.pin.set", json!({"part": "A", "pin": "1", "name": "IN"})).unwrap();
+    s.run("footprint.open", json!({"footprint": "SHARED"})).unwrap();
+    s.run("part.pad.set", json!({"part": "footprint:SHARED", "pad": "1", "at": ["-3mm", 0]})).unwrap();
+    assert_eq!(s.run("vcs.status", json!({})).unwrap()["unsaved"], true);
+    let c = s.run("vcs.commit", json!({"message": "Edit A"})).unwrap();
+    assert_eq!(c["parts_saved"], json!(["A", "footprint:SHARED"]), "{c}");
+    let (a, b) = (part_in(&dir, "A"), part_in(&dir, "B"));
+    assert_eq!(a.symbol.pins[0].name, "IN");
+    assert_eq!(a.footprint, s.editing[2].footprint);
+    assert_eq!(b.footprint, a.footprint, "the part that shares it");
+    let status = s.run("vcs.status", json!({})).unwrap();
+    assert_eq!((&status["files"], &status["unsaved"]), (&json!([]), &json!(false)), "the edits are in the revision");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// An open part that cannot be saved stops the commit, and the error names it.
+#[test]
+fn a_part_that_cannot_be_saved_stops_the_commit() {
+    let (dir, mut s) = open_parts("open-stuck");
+    nudge(&mut s, "R1", 2);
+    s.run("part.new", json!({"id": "NO-PINS"})).unwrap();
+    let e = s.run("vcs.commit", json!({"message": "Second"})).unwrap_err().to_string();
+    assert!(e.contains("NO-PINS") && e.contains("part.close"), "{e}");
+    assert_eq!(s.run("vcs.log", json!({})).unwrap()["commits"].as_array().unwrap().len(), 1);
+    s.run("part.close", json!({"part": "NO-PINS"})).unwrap();
+    s.run("vcs.commit", json!({"message": "Second"})).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Parts left open without edits are not written: neither over a newer file (a pull), nor over
+/// the footprint another part's save has just changed.
+#[test]
+fn a_commit_leaves_open_parts_without_edits_alone() {
+    for tracked in [false, true] {
+        let (dir, mut s) = open_parts(if tracked { "open-clean-app" } else { "open-clean" });
+        if tracked {
+            s.track_document_saves();
+        }
+        s.run("part.pad.set", json!({"part": "A", "pad": "1", "at": ["-3mm", 0]})).unwrap();
+        s.run("part.save", json!({"part": "A"})).unwrap();
+        let edited = part_in(&dir, "A").footprint;
+        assert_eq!(edited, s.editing[0].footprint);
+        let c = s.run("vcs.commit", json!({"message": "Wider"})).unwrap();
+        assert_eq!(c["parts_saved"], json!([]), "{c}");
+        assert_eq!((part_in(&dir, "A").footprint, part_in(&dir, "B").footprint), (edited.clone(), edited));
+
+        let theirs = coppercraft_parts::Part { description: "From a pull".into(), ..part_in(&dir, "B") };
+        coppercraft_parts::cclib::merge_into(&dir.join("p.cclib"), [theirs]).unwrap();
+        s.load_project_parts();
+        s.run("vcs.commit", json!({"message": "Pulled"})).unwrap();
+        assert_eq!(part_in(&dir, "B").description, "From a pull");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
