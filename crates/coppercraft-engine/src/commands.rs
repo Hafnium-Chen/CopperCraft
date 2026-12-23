@@ -335,7 +335,12 @@ cmd!(PROJECT_SAVE, "project.save", "Save Project", "Save as text files for git: 
         let path = save_as::save_to(s, &path)?;
         s.path = Some(path.clone());
         save_project_lib(s, &path)?;
-        let repo = if first { vcs::ensure_repo(&path)? } else { None };
+        let repo = if first {
+            vcs::ensure_repo(&path)?
+        } else {
+            vcs::keep_driver(&path);
+            None
+        };
         crate::autosave::clear(old.as_deref());
         crate::autosave::clear(Some(&path));
         s.dirty = false;

@@ -61,6 +61,11 @@ pub fn covers(entry: &str, key: &str) -> bool {
         }
 }
 
+/// Whether a part's key goes through one of these item ids: its own or a sheet symbol's.
+pub fn key_names(key: &str, ids: impl Fn(u64) -> bool) -> bool {
+    key.split('/').any(|step| step.split(':').next().and_then(|id| id.parse().ok()).is_some_and(&ids))
+}
+
 /// A design variant: which parts are not fitted, and parameter overrides.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct StoredVariant {
@@ -76,6 +81,16 @@ pub struct StoredVariant {
 }
 
 impl StoredVariant {
+    /// Entries whose key goes through one of these item ids become the name they were made with,
+    /// which opening the project resolves again: after a merge two parts can have had one id.
+    pub fn by_name(&mut self, ids: impl Fn(u64) -> bool) {
+        for r in self.not_fitted.iter_mut().chain(self.overrides.iter_mut().map(|(r, _)| r)) {
+            if let PartRef::Part { part, was } = r && !was.is_empty() && key_names(part, &ids) {
+                *r = PartRef::Legacy(std::mem::take(was));
+            }
+        }
+    }
+
     /// The variant by the names its entries were made with, for listing what was written. What is
     /// fitted is `coppercraft_connect::variants::view`.
     pub fn as_written(&self) -> Variant {
