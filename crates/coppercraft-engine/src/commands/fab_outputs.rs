@@ -23,6 +23,8 @@ struct A {
     board: usize,
     dir: Option<PathBuf>,
     units: Option<String>,
+    #[serde(default)]
+    absolute: bool,
 }
 
 /// The folder outputs go to: `dir` (relative to the project's folder), else `Project Outputs`.
@@ -45,19 +47,19 @@ fn one(project: &Project, board: usize, dir: PathBuf, name: &str, kind: coppercr
     Ok(json!({"dir": dir, "files": files, "warnings": warnings}))
 }
 
-cmd!(EXPORT_NC_DRILL, "export.nc_drill", "NC Drill Files", "Write the NC drill files of board `board` (Excellon, plated and non-plated holes in separate files, slots as routed slots) into `dir`, relative to the project's folder; default `Project Outputs`. The same files the Output Job puts in the fabrication zip.", edits: false, effect: Files,
+cmd!(EXPORT_NC_DRILL, "export.nc_drill", "NC Drill Files", "Write the NC drill files of board `board` (Excellon, plated and non-plated holes in separate files, slots as routed slots) into `dir`, relative to the project's folder; default `Project Outputs`. Coordinates are relative to the board's user origin; `absolute: true` writes them from the board's absolute zero. The same files the Output Job puts in the fabrication zip.", edits: false, effect: Files,
     example: json!({"board": 0, "dir": "Project Outputs"}),
     run: |s, v| {
         let a: A = params("export.nc_drill", v)?;
         let p = document_project(s);
-        one(&p, a.board, out_dir(s, a.dir), "NC Drill", coppercraft_outjob::Kind::NcDrill(Default::default()))
+        one(&p, a.board, out_dir(s, a.dir), "NC Drill", coppercraft_outjob::Kind::NcDrill(coppercraft_outjob::GerberSettings { absolute: a.absolute, ..Default::default() }))
     });
 
-cmd!(EXPORT_PICK_AND_PLACE, "export.pick_and_place", "Pick and Place Files", "Write the pick and place file of board `board` (CSV, one line per fitted part: designator, comment, layer, footprint, centre X and Y from the board's user origin as the Gerbers are, rotation, description) for the assembler's machines into `dir`, relative to the project's folder; default `Project Outputs`. `units` is mm (default) or mil. Fab specific layouts (JLCPCB) come from Output Job templates.", edits: false, effect: Files,
+cmd!(EXPORT_PICK_AND_PLACE, "export.pick_and_place", "Pick and Place Files", "Write the pick and place file of board `board` (CSV, one line per fitted part: designator, comment, layer, footprint, centre X and Y from the board's user origin as the Gerbers are, rotation, description) for the assembler's machines into `dir`, relative to the project's folder; default `Project Outputs`. `units` is mm (default) or mil. `absolute: true` measures from the board's absolute zero, for Gerbers written that way. Fab specific layouts (JLCPCB) come from Output Job templates.", edits: false, effect: Files,
     example: json!({"board": 0, "dir": "Project Outputs", "units": "mm"}),
     run: |s, v| {
         let a: A = params("export.pick_and_place", v)?;
-        let mut set = coppercraft_outjob::PnpSettings::default();
+        let mut set = coppercraft_outjob::PnpSettings { absolute: a.absolute, ..Default::default() };
         set.units = match a.units.as_deref().map(str::to_ascii_lowercase).as_deref() {
             None | Some("mm") => coppercraft_outjob::Units::Mm,
             Some("mil") | Some("mils") => coppercraft_outjob::Units::Mil,
@@ -89,7 +91,7 @@ fn is_test_point(c: &coppercraft_model::pcb::Component) -> bool {
     (d.starts_with("TP") && d[2..].starts_with(|ch: char| ch.is_ascii_digit())) || c.footprint.name.to_ascii_lowercase().starts_with("testpoint")
 }
 
-cmd!(TEST_POINT_REPORT, "reports.test_point_report", "Test Point Report", "Write the test point report of board `board` for the bed-of-nails or flying probe tester: every pad of a test point part (designator TP1, TP2, ... or a TestPoint footprint) with its net, centre X and Y in mm, the side it is probed from (Top, Bottom or Both for through-hole), pad size and hole. Saved as `<project>-TestPoints.csv` in `dir` (relative to the project's folder; default `Project Outputs`). The result also lists the nets with two or more pads that have no test point.", edits: false, effect: Files,
+cmd!(TEST_POINT_REPORT, "reports.test_point_report", "Test Point Report", "Write the test point report of board `board` for the bed-of-nails or flying probe tester: every pad of a test point part (designator TP1, TP2, ... or a TestPoint footprint) with its net, centre X and Y in mm from the board's user origin as the Gerbers are (`absolute: true` measures from the board's absolute zero, for Gerbers written that way), the side it is probed from (Top, Bottom or Both for through-hole), pad size and hole. Saved as `<project>-TestPoints.csv` in `dir` (relative to the project's folder; default `Project Outputs`). The result also lists the nets with two or more pads that have no test point.", edits: false, effect: Files,
     example: json!({"board": 0, "dir": "Project Outputs"}),
     run: |s, v| {
         let a: A = params("reports.test_point_report", v)?;
@@ -97,6 +99,7 @@ cmd!(TEST_POINT_REPORT, "reports.test_point_report", "Test Point Report", "Write
         let flat = coppercraft_model::panel::flatten_project(&p, a.board).map_err(Error::Refused)?;
         let b = flat.boards.get(a.board).map(|x| &**x).ok_or_else(|| Error::Refused(format!("the project has no board {}", a.board)))?;
         let mm = |n: i64| n as f64 / 1e6;
+        let origin = b.options.as_ref().map(|o| o.origin).filter(|_| !a.absolute).unwrap_or_default();
         let top = Layer::Copper(0);
         let mut rows = vec![];
         let mut probed = std::collections::BTreeSet::new();
@@ -111,7 +114,7 @@ cmd!(TEST_POINT_REPORT, "reports.test_point_report", "Test Point Report", "Write
                 if !is_test_point(c) {
                     continue;
                 }
-                let at = c.placement.apply(pad.at);
+                let at = c.placement.apply(pad.at) - origin;
                 let side = match (pad.hole.is_some() || pad.layer == Layer::MultiLayer, (pad.layer == top) != c.bottom()) {
                     (true, _) => "Both",
                     (false, true) => "Top",
@@ -301,6 +304,51 @@ mod tests {
         assert_eq!(r["test_points"], 1, "{r}");
         let text = std::fs::read_to_string(r["path"].as_str().unwrap()).unwrap();
         assert!(text.lines().nth(1).unwrap().contains(",1,5.0000,5.0000,Top,"), "{text}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The probe positions share the Gerbers' origin, so the two line up on the fixture.
+    #[test]
+    fn test_points_are_measured_from_the_user_origin_as_the_gerbers_are() {
+        let dir = std::env::temp_dir().join(format!("coppercraft-tp-origin-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut s = crate::session();
+        s.run_script(&serde_json::from_str(include_str!("../../../../examples/led-board/design.json")).unwrap()).unwrap();
+        s.run("project.save", json!({"path": dir.join("led.ccprj")})).unwrap();
+        s.run("pcb.place.footprint", json!({"part": "TP-1.5", "designator": "TP1", "at": ["5mm", "5mm"]})).unwrap();
+        s.run("pcb.board.options", json!({"origin": ["2mm", "1mm"]})).unwrap();
+        for (params, at) in [(json!({}), ",1,3.0000,4.0000,Top,"), (json!({"absolute": true}), ",1,5.0000,5.0000,Top,")] {
+            let r = s.run("reports.test_point_report", params).unwrap();
+            let text = std::fs::read_to_string(r["path"].as_str().unwrap()).unwrap();
+            assert!(text.lines().nth(1).unwrap().contains(at), "{text}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Absolute Gerbers say which files are measured elsewhere, and those can be written to match.
+    #[test]
+    fn absolute_gerbers_name_the_files_that_need_absolute_too() {
+        let dir = std::env::temp_dir().join(format!("coppercraft-abs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut s = crate::session();
+        s.run_script(&serde_json::from_str(include_str!("../../../../examples/led-board/design.json")).unwrap()).unwrap();
+        s.run("project.save", json!({"path": dir.join("led.ccprj")})).unwrap();
+        let warned = |s: &mut crate::Session, absolute: bool| {
+            let r = s.run("export.gerbers", json!({"dir": "gerbers", "absolute": absolute})).unwrap();
+            r["warnings"].as_array().unwrap().iter().any(|w| w.as_str().unwrap().contains("export.pick_and_place"))
+        };
+        let table = |s: &mut crate::Session, absolute: bool| s.run("reports.pick_place", json!({"absolute": absolute})).unwrap()["rows"].clone();
+        let file = |s: &mut crate::Session, absolute: bool| {
+            let r = s.run("export.pick_and_place", json!({"absolute": absolute})).unwrap();
+            let text = std::fs::read_to_string(r["files"][0].as_str().unwrap()).unwrap();
+            text.lines().filter(|l| !l.contains("Date:") && !l.contains("Time:")).collect::<Vec<_>>().join("\n")
+        };
+        assert!(!warned(&mut s, true), "the user origin is absolute zero");
+        let zero = (table(&mut s, false), file(&mut s, false));
+        s.run("pcb.board.options", json!({"origin": ["2mm", "1mm"]})).unwrap();
+        assert!(warned(&mut s, true) && !warned(&mut s, false));
+        assert_eq!((table(&mut s, true), file(&mut s, true)), zero);
+        assert!(table(&mut s, false) != zero.0 && file(&mut s, false) != zero.1);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

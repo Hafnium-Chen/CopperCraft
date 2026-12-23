@@ -8,10 +8,11 @@
 //! a footprint tab (P,P pad, P,L line, P,A arc, E,F,C / E,F,1 / E,F,L Set Reference), Tab while
 //! placing, the shared-footprint warning and Update From Library for placed copies after a save.
 
-use super::{DocKind, Fit, Shell, panels::PART_DOC, tools::Tool};
+use super::{DocKind, Fit, Shell, panels::PART_DOC, prop_rows as rows, tools::Tool};
 use coppercraft_engine::commands::{libupdate::{part_to_edit, saved_users}, part_fp};
 use coppercraft_model::geom::{Coord, Point, pt};
 use egui::{Color32, RichText, Ui, vec2};
+use solidcraft_theme::Tokens;
 use serde_json::json;
 use std::sync::Mutex;
 
@@ -161,28 +162,11 @@ impl Shell {
         state(|s| s.prompt = prompt);
     }
 
-    /// Update From Library for the parts the last save offered: they take the saved part's footprint.
+    /// Update From Library for the parts the last save offered: the change order that gives them
+    /// the saved part's footprint.
     fn lib_update_placed(&mut self) {
         let Some(p) = state(|s| s.prompt.take()) else { return };
-        let placed: Vec<_> = p.placed.iter().map(|(board, d)| json!({"board": board, "designator": d})).collect();
-        match self.session.run("pcb.tools.update_footprint_from_library", json!({"part": p.part, "placed": placed})) {
-            Ok(v) => {
-                self.transfer_succeeded();
-                let done: Vec<&str> = v["updated"].as_array().into_iter().flatten().filter_map(|x| x.as_str()).collect();
-                self.messages.push(if done.is_empty() {
-                    format!("Placed {} footprints were already up to date", p.footprint)
-                } else {
-                    format!("Updated {} to the footprint of {} ({}); their pads keep their nets", done.join(", "), p.part, p.scope())
-                });
-                for w in v["warnings"].as_array().into_iter().flatten().filter_map(|w| w.as_str()) {
-                    self.messages.push(w.to_string());
-                }
-            }
-            Err(e) => {
-                self.transfer_failed("Update From Library", &e.to_string());
-                state(|s| s.prompt = Some(p));
-            }
-        }
+        self.open_eco_library(super::update_symbols::Job::Footprints { part: Some(p.part), placed: p.placed });
     }
 
     /// The library editor's commands, run before the part editor's own (pe_command). True when handled.
@@ -314,10 +298,10 @@ impl Shell {
         state(|s| std::mem::take(&mut s.focus))
     }
 
-    /// A click on a part canvas, before the part editor's tools: Tab's pause ends, and Set
+    /// A click on a part canvas, before the part editor's tools: nothing while paused by Tab, and Set
     /// Reference takes its point. False to let the part editor have it.
     pub(super) fn lib_click(&mut self, raw: Point, left: bool) -> bool {
-        if left && std::mem::take(&mut self.opts.paused) {
+        if self.opts.paused {
             return true;
         }
         if !state(|s| s.origin_pick) {
@@ -373,7 +357,7 @@ impl Shell {
                 false => format!("{}. The updated pads keep their nets.", p.scope()),
             });
             ui.horizontal(|ui| {
-                if ui.button("Update").on_hover_text("pcb.tools.update_footprint_from_library").clicked() {
+                if ui.button("Update...").on_hover_text("List the changes first (pcb.tools.update_footprint_from_library)").clicked() {
                     choice = Some("part.update_placed");
                 }
                 if ui.button("Not Now").clicked() {
@@ -390,26 +374,20 @@ impl Shell {
     pub(super) fn lib_fp_info(&mut self, ui: &mut Ui, part: &coppercraft_parts::Part) {
         let shared = self.lib_shared(part);
         let placed = part_fp::placed(&self.session, &part.footprint.name);
-        egui::Grid::new("lib_fp_info").num_columns(2).show(ui, |ui| {
-            ui.label("Shared with");
-            if shared.is_empty() {
-                ui.weak("no other part");
-            } else {
-                ui.label(RichText::new(shared.join(", ")).color(Color32::from_rgb(0xE8, 0xA0, 0x30))).on_hover_text("Parts in the same library naming this footprint: saving changes them too. Rename the footprint to change this part only.");
-            }
-            ui.end_row();
-            ui.label("Placed");
-            ui.label(if placed.is_empty() { "on no board".to_string() } else { placed.iter().map(|p| p.1.as_str()).collect::<Vec<_>>().join(", ") });
-            ui.end_row();
+        rows::row(ui, "Shared with", "Parts in the same library naming this footprint: saving changes them too. Rename the footprint to change this part only.", |ui| {
+            let colour = if shared.is_empty() { Tokens::get().text } else { Tokens::get().warning };
+            ui.add(egui::Label::new(RichText::new(if shared.is_empty() { "No other part".into() } else { shared.join(", ") }).color(colour)).wrap());
         });
-        ui.horizontal(|ui| {
-            ui.label("Set Reference");
-            for (label, c) in [("Pin 1", SET_REFERENCE[0]), ("Center", SET_REFERENCE[1]), ("Location", SET_REFERENCE[2])] {
-                if ui.small_button(label).clicked() {
-                    self.lib_command(c);
-                }
-            }
+        rows::row(ui, "Placed", "The board components that use this footprint", |ui| {
+            ui.add(egui::Label::new(if placed.is_empty() { "On no board".to_string() } else { placed.iter().map(|p| p.1.as_str()).collect::<Vec<_>>().join(", ") }).wrap());
         });
+        let to = rows::row(ui, "Reference", "Set Reference: move the footprint's origin", |ui| {
+            let choices = [("Pin 1", "The origin goes to pin 1"), ("Centre", "The origin goes to the middle of the pads"), ("Pick", "Click the point that becomes the origin (Location)")];
+            rows::segmented(ui, ui.available_width(), usize::MAX, &[0, 1, 2].map(|i| (i, choices[i].0, choices[i].1)))
+        });
+        if let Some(i) = to {
+            self.lib_command(SET_REFERENCE[i]);
+        }
     }
 
     /// Right-click on a board component with the select tool: Edit Footprint, as Altium's
@@ -473,12 +451,12 @@ mod tests {
         s.pe_click(pt(0, 0), true, 10_000);
         s.pe_click(pt(2_000_000, 0), true, 10_000);
         assert_eq!(pads(&s).iter().map(|p| p.0.as_str()).collect::<Vec<_>>(), ["1", "2"]);
-        // Tab pauses placing for Properties; a click carries on without placing.
+        // Tab pauses placing for Properties: a click then places nothing.
         assert!(s.lib_tab());
         assert!(s.opts.paused);
         s.pe_click(pt(4_000_000, 0), true, 10_000);
         assert_eq!(pads(&s).len(), 2);
-        assert!(!s.opts.paused);
+        s.resume_tool();
         // P,L draws an overlay line; P,A an arc by centre, start and end.
         s.dispatch("pcb.place.line");
         s.pe_click(pt(-1_000_000, 1_000_000), true, 10_000);
@@ -649,9 +627,11 @@ mod tests {
         assert!(["R1, R2 still use", "RES-0603-EDIT"].iter().all(|w| s.messages.last().unwrap().contains(w)), "{:?}", s.messages.last());
         s.active = part_tab;
         s.dispatch("part.update_placed");
+        assert_eq!(widths(&s), old, "the change order lists it first");
+        let listed: Vec<_> = s.eco.changes.iter().map(|c| (c.0.as_str(), c.1.as_str())).collect();
+        assert!([("Set Footprint", "R1 on the schematic"), ("Change Pad", "R1.1"), ("Change Pad", "R2.1")].iter().all(|w| listed.contains(w)), "{listed:?}");
+        s.eco_execute();
         assert_eq!(widths(&s), [1_700_000, 1_700_000]);
-        let said = s.messages.last().unwrap();
-        assert!(["R1", "R2", "RES-0603-EDIT", "every part"].iter().all(|w| said.contains(w)), "{said}");
         // The built-in itself, opened again: the saved copy, not a fresh one.
         s.session.editing.clear();
         s.lib_edit_footprint("RES-0603");

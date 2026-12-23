@@ -31,21 +31,21 @@ impl Shell {
             "pcb.place.string" => Tool::Text,
             "pcb.place.hole" => Tool::Hole,
             "pcb.tools.repour_all" | "pcb.tools.polygon_pours.repour_selected" => {
-                self.engine("pcb.pour.repour", json!({"board": board}));
+                self.engine_start("pcb.pour.repour", json!({"board": board}));
                 return true;
             }
             "pcb.tools.convert.create_region_from_selected_primitives" | "pcb.tools.convert.create_board_cutout_from_selected_primitives" | "pcb.tools.convert.create_polygon_from_selected_primitives" | "pcb.tools.polygon_pours.repour_modified" | "pcb.tools.polygon_pours.shelve_selected" | "pcb.tools.polygon_pours.shelve_all_polygons" | "pcb.tools.polygon_pours.restore_all_polygons" => {
-                self.engine(command, json!({"board": board}));
+                self.engine_start(command, json!({"board": board}));
                 return true;
             }
             "pcb.tools.polygon_pours.restore_selected" => {
-                // Shelved pours are not drawn, so they cannot be selected: restore them all, or list them.
+                // Shelved pours are not drawn, so they cannot be selected: unshelve them all, or list them.
                 let n = self.session.project.boards.get(board).map_or(0, |b| b.shelved.len());
                 match n {
-                    0 => self.messages.push("Restore Selected: no polygon pours are shelved".into()),
+                    0 => self.messages.push("Unshelve Selected: no polygon pours are shelved".into()),
                     _ => {
                         let ids: Vec<u64> = self.session.project.boards[board].shelved.iter().map(|i| i.id.0).collect();
-                        self.engine("pcb.tools.polygon_pours.restore_selected", json!({"board": board, "ids": ids}));
+                        self.engine_start("pcb.tools.polygon_pours.restore_selected", json!({"board": board, "ids": ids}));
                     }
                 }
                 return true;
@@ -57,7 +57,7 @@ impl Shell {
 
     /// Where a board tool puts a point: shapes and pours on the grid, the rest as other tools.
     pub(super) fn board_tool_point(&self, raw: Point) -> Option<Point> {
-        matches!(self.tool, Tool::Shape { .. } | Tool::Pour { .. } | Tool::Text | Tool::Hole | Tool::Arrange { .. } | Tool::Area { .. } | Tool::Reference { .. } | Tool::Array { .. } | Tool::StitchArea { .. } | Tool::PadArray | Tool::Dimension { .. } | Tool::Track { .. }).then(|| snap(raw, super::board_props::step()))
+        matches!(self.tool, Tool::Shape { .. } | Tool::Pour { .. } | Tool::Text | Tool::Hole | Tool::Arrange { .. } | Tool::Area { .. } | Tool::StitchArea { .. } | Tool::PadArray | Tool::Dimension { .. } | Tool::Track { .. }).then(|| snap(raw, super::board_props::step()))
     }
 
     /// A click with a board tool. False when the tool is not one of these.
@@ -69,8 +69,9 @@ impl Shell {
                 (Click::Left, None) => self.tool = Tool::Shape { points: vec![at], rect: true },
                 (Click::Left, Some(&a)) => {
                     points.clear();
-                    let ok = self.engine("pcb.outline.rect", json!({"board": board, "a": [a.x, a.y], "b": [at.x, at.y], "corner_radius": self.opts.corner_radius})).is_some();
-                    self.tool = if ok { Tool::Select } else { Tool::Shape { points, rect: true } };
+                    self.engine_job("pcb.outline.rect", json!({"board": board, "a": [a.x, a.y], "b": [at.x, at.y], "corner_radius": self.opts.corner_radius}), |shell, done| {
+                        shell.tool = if done.is_some() { Tool::Select } else { Tool::Shape { points, rect: true } };
+                    });
                 }
                 _ => self.tool = Tool::Select,
             },
@@ -93,17 +94,18 @@ impl Shell {
                 (Click::Left, None) => self.tool = Tool::Arrange { corner: Some(at) },
                 (Click::Left, Some(a)) => {
                     let (lo, hi) = (Point { x: a.x.min(at.x), y: a.y.min(at.y) }, Point { x: a.x.max(at.x), y: a.y.max(at.y) });
-                    let ok = self.engine("pcb.arrange.within_rectangle", json!({"board": board, "x": lo.x, "y": lo.y, "width": hi.x - lo.x, "height": hi.y - lo.y})).is_some();
-                    self.tool = if ok { Tool::Select } else { Tool::Arrange { corner: None } };
+                    self.engine_job("pcb.arrange.within_rectangle", json!({"board": board, "x": lo.x, "y": lo.y, "width": hi.x - lo.x, "height": hi.y - lo.y}), |shell, done| {
+                        shell.tool = if done.is_some() { Tool::Select } else { Tool::Arrange { corner: None } };
+                    });
                 }
                 _ => self.tool = Tool::Select,
             },
             Tool::Text if click == Click::Left => {
                 let silk = if matches!(active, pcb::Layer::BottomOverlay) || active == pcb::Layer::Copper(self.copper_count() as u8 - 1) { "bottom_silk" } else { "top_silk" };
-                self.engine("pcb.place.text", json!({"board": board, "at": [at.x, at.y], "text": self.opts.text, "height": self.opts.text_height, "layer": silk, "rotation": self.opts.text_rotation}));
+                self.engine_start("pcb.place.text", json!({"board": board, "at": [at.x, at.y], "text": self.opts.text, "height": self.opts.text_height, "layer": silk, "rotation": self.opts.text_rotation}));
             }
             Tool::Hole if click == Click::Left => {
-                self.engine("pcb.place.hole", json!({"board": board, "at": [at.x, at.y], "diameter": self.opts.hole}));
+                self.engine_start("pcb.place.hole", json!({"board": board, "at": [at.x, at.y], "diameter": self.opts.hole}));
             }
             Tool::Text | Tool::Hole => self.tool = Tool::Select,
             _ => return false,
@@ -115,15 +117,15 @@ impl Shell {
     pub(super) fn board_finish(&mut self) {
         let board = self.board_index().unwrap_or(0);
         let layer = match self.layers[self.active_layer].id {
-            pcb::Layer::Copper(n) => n,
-            _ => 0,
+            l @ (pcb::Layer::Copper(_) | pcb::Layer::Plane(_)) => self.layer_arg(l),
+            _ => json!(0),
         };
         match std::mem::replace(&mut self.tool, Tool::Select) {
             Tool::Shape { points, rect: false } if points.len() >= 3 => {
-                self.engine("pcb.outline.polygon", json!({"board": board, "points": xy(&points), "corner_radius": self.opts.corner_radius}));
+                self.engine_start("pcb.outline.polygon", json!({"board": board, "points": xy(&points), "corner_radius": self.opts.corner_radius}));
             }
             Tool::Pour { points } if points.len() >= 3 => {
-                self.engine("pcb.pour.add", json!({"board": board, "layer": layer, "net": self.opts.pour_net, "points": xy(&points), "settings": self.areas.pour_settings()}));
+                self.engine_start("pcb.pour.add", json!({"board": board, "layer": layer, "net": self.opts.pour_net, "points": xy(&points), "settings": self.areas.pour_settings()}));
                 self.tool = Tool::Pour { points: vec![] };
             }
             Tool::Pour { .. } => self.tool = Tool::Pour { points: vec![] },
@@ -284,6 +286,8 @@ impl Shell {
                 self.live_restyle();
             }
             ("pcb.route.cycle_conflict_mode", _) if board.is_some() => self.cycle_route_mode(),
+            ("pcb.route.choose_width", _) if board.is_some() => self.size_pick_open(false),
+            ("pcb.route.choose_via_size", _) if board.is_some() => self.size_pick_open(true),
             ("place.backspace", Tool::Route { points, .. }) if !points.is_empty() => self.live_back(),
             ("pcb.layer.next_signal", Tool::Route { points, .. }) if !points.is_empty() => self.route_layer_switch(),
             ("pcb.layer.flip", Tool::Route { points, .. }) if !points.is_empty() => self.route_layer_flip(),
@@ -301,13 +305,16 @@ impl Shell {
             }
             _ if (self.drag.is_some() && self.opts.drag_text.is_none()) || (board.is_some() && command == "pcb.layer.flip") => {
                 // While a drag is held (or on a selection, for L), act on the selection.
-                let preview_at = self.drag.zip(self.drag_view.as_ref()).map(|(start, preview)| start + preview.0);
                 let has_parts = board.and_then(|b| self.session.project.boards.get(b)).is_some_and(|b| self.session.selection.iter().any(|s| matches!(s, Sel::Board { id, .. } if b.components.iter().any(|c| c.id.0 == *id))));
                 match command {
                     "edit.rotate" | "edit.move.rotate_selection_clockwise" => {
                         let angle = if command == "edit.rotate" { 90 } else { 270 };
                         self.engine("edit.rotate", json!({"angle": angle}));
                     }
+                    "pcb.layer.flip" if has_parts && self.drag.is_none() => {
+                        self.engine_start("pcb.flip", json!({}));
+                    }
+                    // The held parts go on following the pointer, so this one is waited for.
                     "pcb.layer.flip" if has_parts => {
                         self.engine("pcb.flip", json!({}));
                     }
@@ -316,12 +323,7 @@ impl Shell {
                     }
                     _ => return false,
                 }
-                self.drag_view = None;
-                self.opts.drag_refused = None;
-                if let Some(at) = preview_at {
-                    // Canvas painting precedes the next pointer frame.
-                    self.drag_preview(at);
-                }
+                self.redo_drag_preview();
             }
             _ => return false,
         }
@@ -329,6 +331,18 @@ impl Shell {
     }
 }
 
+
+impl Shell {
+    /// Draw a held drag again after a command changed what is held.
+    pub(super) fn redo_drag_preview(&mut self) {
+        let at = self.drag.zip(self.drag_view.take()).map(|(start, preview)| start + preview.0);
+        self.opts.drag_refused = None;
+        if let Some(at) = at {
+            // Canvas painting precedes the next pointer frame.
+            self.drag_preview(at);
+        }
+    }
+}
 
 #[cfg(test)]
 mod rotation_tests {
@@ -356,6 +370,39 @@ mod rotation_tests {
         assert_eq!(preview.rotation, 90.0);
         shell.drag_end(end);
         assert_eq!(shell.session.project.boards[0].components[0].placement, preview);
+    }
+
+    #[test]
+    fn space_turns_a_board_designator_selected_or_held() {
+        use super::super::part_item::tests::{board_with_covered_designator, designator};
+        let (mut s, board, part) = board_with_covered_designator();
+        let (_, id, item) = designator(&s, 0);
+        let text = |s: &Shell| match crate::view::part_item(&s.session.project.boards[board], id, item).unwrap().1 {
+            coppercraft_model::pcb::Kind::Text(t) => (t.at, t.angle.rem_euclid(360.0)),
+            _ => unreachable!(),
+        };
+        let at = text(&s).0;
+        s.session.run("edit.select", json!({"items": [Sel::Part { board, id, item }]})).unwrap();
+        s.dispatch("edit.rotate");
+        assert_eq!(text(&s).1, 90.0);
+        s.dispatch("edit.move.rotate_selection_clockwise");
+        assert_eq!(text(&s).1, 0.0);
+        s.session.run("edit.select", json!({"items": []})).unwrap();
+        let (from, d) = (at + pt(400_000, 400_000), pt(mm(2.0), 0));
+        s.drag_begin(from, 50_000);
+        s.drag_preview(from + d);
+        s.dispatch("edit.rotate");
+        assert!(s.drag_view.is_some(), "still held");
+        s.drag_end(from + d);
+        assert_eq!(text(&s).1, 90.0);
+        assert_ne!(text(&s).0, at);
+        // Placed by hand: Autoposition shows off, and turning it on puts the text back upright.
+        s.session.run("edit.select", json!({"items": [Sel::Part { board, id, item }]})).unwrap();
+        assert_eq!(s.texts_autoposition(), Some(false));
+        s.engine("pcb.text.set", json!({"autoposition": true}));
+        assert_eq!((s.texts_autoposition(), text(&s).1), (Some(true), 0.0));
+        s.session.run("edit.select", json!({"items": [part]})).unwrap();
+        assert_eq!(s.texts_autoposition(), None);
     }
 
     #[test]

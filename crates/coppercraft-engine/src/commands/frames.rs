@@ -5,7 +5,7 @@ use super::sheets::{SheetFields, apply_sheet_fields};
 use crate::{Command, Error, params};
 use coppercraft_model::frame::{self, Fields, Orientation, Stamp};
 use coppercraft_model::geom::to_mm;
-use coppercraft_model::sch;
+use coppercraft_model::{Param, sch};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::path::Path;
@@ -55,6 +55,43 @@ pub(crate) fn sheet_json(sh: &sch::Sheet) -> Value {
     })
 }
 
+/// One row of a title block's revision history.
+#[derive(Deserialize)]
+pub(crate) struct Revision {
+    rev: String,
+    #[serde(default)]
+    date: String,
+    #[serde(default, alias = "description")]
+    note: String,
+    #[serde(default)]
+    by: String,
+}
+
+/// Set the subtitle, the drawing notes (`Note1`...) and the revision history (`Rev1`, `Rev1 Date`,
+/// `Rev1 Note`, `Rev1 By`...) in a sheet's or the project's parameters. A list replaces the one
+/// before it, however long that was.
+pub(crate) fn set_lists(params: &mut Vec<Param>, subtitle: Option<String>, notes: Option<Vec<String>>, revisions: Option<Vec<Revision>>) {
+    if let Some(v) = subtitle {
+        super::sheets::set_param(params, "Subtitle", v);
+    }
+    if let Some(notes) = notes {
+        params.retain(|p| !frame::in_list(&p.name, "note"));
+        for (i, note) in notes.into_iter().filter(|n| !n.trim().is_empty()).enumerate() {
+            params.push(Param { name: format!("Note{}", i + 1), value: note });
+        }
+    }
+    if let Some(revisions) = revisions {
+        params.retain(|p| !frame::in_list(&p.name, "rev"));
+        for (i, r) in revisions.into_iter().enumerate() {
+            for (field, value) in [("", r.rev), (" Date", r.date), (" Note", r.note), (" By", r.by)] {
+                if !value.trim().is_empty() {
+                    params.push(Param { name: format!("Rev{}{field}", i + 1), value });
+                }
+            }
+        }
+    }
+}
+
 /// The day of Unix time `secs` where this computer is.
 fn local_date(secs: i64) -> String {
     let offset = jiff::Timestamp::from_second(secs).map_or(0, |t| jiff::tz::TimeZone::system().to_offset(t).seconds());
@@ -83,8 +120,8 @@ pub(crate) fn stamp(path: Option<&Path>, unsaved: bool) -> Stamp {
     st
 }
 
-cmd!(SCH_SHEET_TEMPLATE_APPLY, "sch.sheet.template.apply", "Apply Sheet Template", "Give every sheet the same `template` (border and title block), and optionally the same `size` (A4 A3 A2 A1 A0, ANSI A B C D E) and `orientation` (landscape or portrait). Title block parameters given here (`title`, `number`, `rev`, `drawn_by`, `checked_by`, `company`, `params`) are set on the project, so every sheet shows them.", edits: true,
-    example: json!({"template": "Standard", "size": "A3", "orientation": "landscape", "company": "Acme Ltd"}),
+cmd!(SCH_SHEET_TEMPLATE_APPLY, "sch.sheet.template.apply", "Apply Sheet Template", "Give every sheet the same `template` (border and title block), and optionally the same `size` (A4 A3 A2 A1 A0, ANSI A B C D E) and `orientation` (landscape or portrait). Title block parameters given here (`title`, `subtitle`, `number`, `rev`, `drawn_by`, `checked_by`, `company`, `notes`: [\"text\", ...], `revisions`: [{rev, date, note, by}] oldest first, `params`) are set on the project, so every sheet shows them. A new list replaces the old one and [] clears it; a sheet with its own notes or revisions (sch.sheet.set) shows those instead.", edits: true,
+    example: json!({"template": "Column", "size": "A3", "orientation": "landscape", "company": "Acme Ltd", "notes": ["All resistors 1%, 0402 unless marked."], "revisions": [{"rev": "A", "date": "2026-12-02", "note": "First release", "by": "TH"}]}),
     run: |s, v| {
         let f: SheetFields = params("sch.sheet.template.apply", v)?;
         if s.project.sheets.is_empty() {
@@ -100,6 +137,7 @@ cmd!(SCH_SHEET_TEMPLATE_APPLY, "sch.sheet.template.apply", "Apply Sheet Template
                 super::sheets::set_param(&mut s.project.params, name, v);
             }
         }
+        set_lists(&mut s.project.params, f.subtitle, f.notes, f.revisions);
         for p in f.params {
             super::sheets::set_param(&mut s.project.params, &p.name, p.value);
         }
@@ -112,10 +150,10 @@ cmd!(SCH_SHEET_TEMPLATE_LIST, "sch.sheet.template.list", "Sheet Templates", "The
         let own: Vec<&str> = s.project.templates.iter().map(|t| t.name.as_str()).collect();
         let templates: Vec<Value> = frame::templates(&s.project).iter().map(|t| json!({"name": t.name, "description": t.description, "from": if own.contains(&t.name.as_str()) { "project" } else { "built-in" }})).collect();
         let papers: Vec<Value> = frame::PAPERS.iter().map(|p| json!({"size": p.name, "label": p.label, "landscape_mm": [to_mm(p.width), to_mm(p.height)]})).collect();
-        Ok(json!({"templates": templates, "papers": papers, "default": frame::DEFAULT}))
+        Ok(json!({"templates": templates, "papers": papers, "default": frame::NEW}))
     });
 
-cmd!(SCH_SHEET_FRAME, "sch.sheet.frame", "Sheet Frame", "What sheet `sheet`'s border and title block show: its paper and template, every title block field as filled in (from the sheet's parameters, then the project's, then version control and the last save), and the drawing area inside the border, in mm.", edits: false, effect: Reads,
+cmd!(SCH_SHEET_FRAME, "sch.sheet.frame", "Sheet Frame", "What sheet `sheet`'s border and title block show: its paper and template, every title block field as filled in (from the sheet's parameters, then the project's, then version control and the last save), the drawing area and the title block in mm, and `cut`: what the title block had to shorten or leave out because the sheet has no room for it (use a bigger `size`, or shorter text).", edits: false, effect: Reads,
     example: json!({"sheet": 0}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -123,7 +161,7 @@ cmd!(SCH_SHEET_FRAME, "sch.sheet.frame", "Sheet Frame", "What sheet `sheet`'s bo
         let a: A = params("sch.sheet.frame", v)?;
         let sh = s.project.sheets.get(a.sheet).map(|x| &**x).ok_or_else(|| Error::Refused(format!("no sheet {} (the project has {})", a.sheet, s.project.sheets.len())))?;
         let f = Fields::of(&s.project, a.sheet);
-        let names = ["Title", "DocumentNumber", "Revision", "DrawnBy", "CheckedBy", "Company", "Date", "SheetNumber", "SheetTotal", "DocumentName", "ProjectName"];
+        let names = ["Title", "Subtitle", "DocumentNumber", "Revision", "CurrentRevision", "DrawnBy", "CheckedBy", "Company", "Date", "SheetNumber", "SheetTotal", "DocumentName", "ProjectName"];
         let fields: serde_json::Map<String, Value> = names.iter().map(|n| (n.to_string(), json!(f.get(n).unwrap_or("")))).collect();
         let mm = |r: coppercraft_model::geom::Rect| if r.is_empty() { Value::Null } else { json!({"min": [to_mm(r.min.x), to_mm(r.min.y)], "max": [to_mm(r.max.x), to_mm(r.max.y)]}) };
         let (area, block) = frame::drawing_area(&s.project, sh).map_or((Value::Null, Value::Null), |(a, b)| (mm(a), mm(b)));
@@ -131,11 +169,12 @@ cmd!(SCH_SHEET_FRAME, "sch.sheet.frame", "Sheet Frame", "What sheet `sheet`'s bo
         out["fields"] = Value::Object(fields);
         out["drawing_area_mm"] = area;
         out["title_block_mm"] = block;
+        out["cut"] = json!(frame::cuts(&s.project, a.sheet));
         out["logo"] = json!(!s.project.logo.is_empty());
         Ok(out)
     });
 
-cmd!(PROJECT_LOGO, "project.logo", "Company Logo", "Set the company logo every title block shows from the PNG file at `path` (saved with the project as logo.png), or remove it with `clear`: true. The CopperCraft template has a built-in logo. An uploaded PNG replaces it, and clearing the upload restores it.", edits: true,
+cmd!(PROJECT_LOGO, "project.logo", "Company Logo", "Set the company logo every title block shows from the PNG file at `path` (saved with the project as logo.png), or remove it with `clear`: true. The Column and CopperCraft templates show the CopperCraft logo until then, and clearing the upload restores it.", edits: true,
     example: json!({"path": "/path/to/logo.png"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -196,6 +235,37 @@ mod tests {
         let list = s.run("sch.sheet.template.list", json!({})).unwrap();
         assert_eq!(list["papers"].as_array().unwrap().len(), 10);
         assert!(s.run("project.logo", json!({"path": "/no/such/logo.png"})).is_err());
+    }
+
+    #[test]
+    fn notes_and_revisions_are_lists_and_cuts_are_reported() {
+        let mut s = crate::session();
+        s.run("sch.sheet.add", json!({"name": "Main"})).unwrap();
+        s.run("sch.sheet.add", json!({"name": "Other", "notes": ["Own note"]})).unwrap();
+        assert!(s.project.sheets.iter().all(|x| x.template == coppercraft_model::frame::NEW));
+        let shown = |s: &crate::Session, i: usize| -> Vec<String> {
+            coppercraft_model::frame::draw(&s.project, i).into_iter().filter_map(|p| if let coppercraft_model::frame::Prim::Text { text, .. } = p { Some(text) } else { None }).collect()
+        };
+        s.run("sch.sheet.template.apply", json!({"subtitle": "Buck", "notes": ["One", " ", "Two"], "revisions": [{"rev": "A", "note": "First"}, {"rev": "B", "date": "2026-12-02", "description": "Second", "by": "TH"}]})).unwrap();
+        let (main, other) = (shown(&s, 0), shown(&s, 1));
+        for t in ["Buck", "One", "Two", "Second", "2026-12-02"] {
+            assert!(main.iter().any(|m| m == t), "{t}: {main:?}");
+        }
+        assert!(other.iter().any(|t| t == "Own note") && !other.iter().any(|t| t == "One") && other.iter().any(|t| t == "Second"), "{other:?}");
+        let f = s.run("sch.sheet.frame", json!({"sheet": 0})).unwrap();
+        assert_eq!((f["fields"]["CurrentRevision"].as_str(), f["cut"].as_array().map(Vec::len)), (Some("B"), Some(0)), "{f}");
+        // A shorter list replaces all of a longer one, and an empty list leaves nothing.
+        s.run("sch.sheet.template.apply", json!({"notes": ["Three"], "revisions": []})).unwrap();
+        assert_eq!(s.project.params.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["Subtitle", "Note1"]);
+        assert!(!shown(&s, 0).iter().any(|t| t == "Revisions"));
+        let long: Vec<String> = (0..60).map(|i| format!("Long note {i} that goes on for a while and then some more")).collect();
+        s.run("sch.sheet.set", json!({"sheet": 0, "notes": long})).unwrap();
+        let f = s.run("sch.sheet.frame", json!({"sheet": 0})).unwrap();
+        assert!(f["cut"][0].as_str().is_some_and(|c| c.contains("do not fit")), "{f}");
+        // A sheet made from a symbol looks like its parent.
+        s.run("sch.sheet.set", json!({"sheet": 0, "template": "Compact"})).unwrap();
+        s.run("sch.place.sheet_symbol", json!({"sheet": 0, "at": ["3000mil", "5000mil"], "name": "Child", "create_child": true})).unwrap();
+        assert_eq!(s.project.sheets[2].template, "Compact");
     }
 
     #[test]

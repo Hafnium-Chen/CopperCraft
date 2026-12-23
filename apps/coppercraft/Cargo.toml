@@ -59,4 +59,5 @@ winit = { version = "0.30", default-features = false }
 hidapi = { version = "2.6.7", default-features = false, features = ["windows-native"] }
 
 [dev-dependencies]
+coppercraft-pour = { path = "../../crates/coppercraft-pour" }
 solidcraft-mcp-server = { git = "https://github.com/tangency-labs/solidcraft", rev = "feb7a6ceaafe7c436fd439ac3932cfeb60b3b636" }

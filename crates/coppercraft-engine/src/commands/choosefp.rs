@@ -35,6 +35,15 @@ pub fn mismatch_text(pins_without_pad: &[String], pads_without_pin: &[String]) -
     (!out.is_empty()).then(|| out.join("; "))
 }
 
+/// Give the copy of `part` open in the editor the same trust, unless it has been edited since.
+pub(super) fn trust_open(s: &mut Session, part: &coppercraft_parts::Part) {
+    for p in s.editing.iter_mut().filter(|p| p.id == part.id && p.symbol == part.symbol && p.units == part.units && p.footprint == part.footprint) {
+        p.verified.clone_from(&part.verified);
+        p.datasheet.clone_from(&part.datasheet);
+        p.datasheet_rev.clone_from(&part.datasheet_rev);
+    }
+}
+
 /// The pin numbers of every component on the sheets, by designator, with all units of a part together.
 pub(super) fn pin_numbers(p: &coppercraft_model::Project) -> HashMap<String, BTreeSet<String>> {
     let mut out: HashMap<String, BTreeSet<String>> = HashMap::new();
@@ -256,11 +265,11 @@ mod tests {
     }
 
     /// The new symbol's VBUS pins, wired by hand: its pins are further out than the old ones, so
-    /// the old wires do not reach them.
+    /// the old VBUS wire does not touch them.
     fn update_and_wire(s: &mut Session) {
         s.run("library.update_symbols", json!({"designators": ["J1"], "apply": true, "allow_pin_changes": true})).unwrap();
         s.run("pcb.update_from_schematic", json!({})).unwrap();
-        assert_eq!((pad_net(s, "A4B9"), pad_net(s, "A5")), (None, None));
+        assert_eq!(pad_net(s, "A4B9"), None);
         for y in ["3300mil", "3200mil"] {
             s.run("sch.place.power_port", json!({"sheet": 0, "at": ["1400mil", y], "net": "VBUS"})).unwrap();
         }

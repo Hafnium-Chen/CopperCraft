@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 
 /// How a field is edited.
 #[derive(Clone, Copy, PartialEq)]
-enum Ed {
+pub(super) enum Ed {
     Text,
     /// Text of several lines: Enter starts a new line, clicking away commits.
     Lines,
@@ -26,15 +26,15 @@ enum Ed {
 /// One row: its section, label, the sch.set_property name, editor and current value (text for
 /// Text, Len and Info, "true"/"false" for Check, the JSON literal for Pick).
 #[derive(Clone)]
-struct Field {
-    section: &'static str,
-    label: String,
-    prop: String,
-    ed: Ed,
-    now: String,
+pub(super) struct Field {
+    pub section: &'static str,
+    pub label: String,
+    pub prop: String,
+    pub ed: Ed,
+    pub now: String,
 }
 
-const MIXED: &str = "*";
+pub(super) const MIXED: &str = "*";
 
 const ROTATIONS: &[(&str, &str)] = &[("0 Degrees", "0"), ("90 Degrees", "90"), ("180 Degrees", "180"), ("270 Degrees", "270")];
 const PORT_STYLE: &[(&str, &str)] = &[("Automatic", "\"auto\""), ("None", "\"none\""), ("Left", "\"left\""), ("Right", "\"right\""), ("Left & Right", "\"left_right\"")];
@@ -163,7 +163,7 @@ fn fields(item: &sch::Item, mm: bool) -> Vec<Field> {
             f(g, "Net", "net", Ed::Text, p.net.clone());
             f(g, "Style", "style", Ed::Pick(POWER_STYLES), lit(json!(p.style)));
             f(g, "Show Net Name", "show_net", Ed::Check, p.show_net.to_string());
-            f(g, "Font Size", "font_size", Ed::Len, len(p.font.height(coppercraft_model::sch_look::POWER_TEXT_H)));
+            f(g, "Font Size", "font_size", Ed::Len, len(p.font.height()));
             f(g, "Colour", "colour", Ed::Text, hex(item.style.color));
             turn = Some((angle(p.angle), "angle"));
         }
@@ -175,7 +175,7 @@ fn fields(item: &sch::Item, mm: bool) -> Vec<Field> {
             f(g, "Vertical", "vertical", Ed::Check, p.vertical.to_string());
             f(g, "Style", "style", Ed::Pick(PORT_STYLE), lit(json!(p.style)));
             f(g, "Alignment", "align", Ed::Pick(PORT_ALIGN), lit(json!(p.align)));
-            f(g, "Font Size", "font_size", Ed::Len, len(p.font.height(coppercraft_model::sch_look::PORT_TEXT_H)));
+            f(g, "Font Size", "font_size", Ed::Len, len(p.font.height()));
             f(g, "Border Colour", "border_colour", Ed::Text, hex(item.style.color));
             f(g, "Fill Colour", "fill_colour", Ed::Text, hex(item.style.fill));
             f(g, "Text Colour", "text_colour", Ed::Text, hex(p.text_color));
@@ -278,9 +278,13 @@ fn fields(item: &sch::Item, mm: bool) -> Vec<Field> {
 
 /// The rows the selected items share; a value they disagree on becomes `*`.
 fn shared(items: &[&sch::Item], mm: bool) -> Vec<Field> {
-    let mut rows = fields(items[0], mm);
-    for other in &items[1..] {
-        let theirs = fields(other, mm);
+    merged(items.iter().map(|i| fields(i, mm)))
+}
+
+/// The rows every object has, from each one's own; a value they disagree on becomes `*`.
+pub(super) fn merged(mut each: impl Iterator<Item = Vec<Field>>) -> Vec<Field> {
+    let mut rows = each.next().unwrap_or_default();
+    for theirs in each {
         rows.retain_mut(|r| match theirs.iter().find(|t| t.section == r.section && t.label == r.label && t.prop == r.prop) {
             Some(t) => {
                 if t.now != r.now {
@@ -292,6 +296,47 @@ fn shared(items: &[&sch::Item], mm: bool) -> Vec<Field> {
         });
     }
     rows
+}
+
+/// Draw rows as label and editor, and return what was set. `id` names the grid and `key` the
+/// objects, so a half-typed value stays with them; bare lengths are mm or mil.
+pub(super) fn field_grid(ui: &mut Ui, cells: &mut std::collections::HashMap<String, String>, id: &str, key: &str, mm: bool, rows: &[Field]) -> Vec<(String, Value)> {
+    let mut set = vec![];
+    egui::Grid::new(id).num_columns(2).spacing(vec2(10.0, 3.0)).show(ui, |ui| {
+        for r in rows {
+            ui.label(&r.label);
+            match r.ed {
+                Ed::Info => {
+                    ui.label(&r.now);
+                }
+                Ed::Text | Ed::Lines | Ed::Len => {
+                    let edit = if r.ed == Ed::Lines { cell_lines } else { cell };
+                    if let Some(t) = edit(ui, cells, format!("{key}:{}", r.prop), &r.now, 170.0).filter(|t| t != MIXED) {
+                        set.push((r.prop.clone(), json!(if r.ed == Ed::Len { with_unit(&t, mm) } else { t })));
+                    }
+                }
+                Ed::Check => {
+                    let mut on = r.now == "true";
+                    let c = ui.checkbox(&mut on, if r.now == MIXED { MIXED } else { "" });
+                    if c.changed() {
+                        set.push((r.prop.clone(), json!(on)));
+                    }
+                }
+                Ed::Pick(opts) => {
+                    let shown = opts.iter().find(|o| o.1 == r.now).map_or(r.now.as_str(), |o| o.0);
+                    egui::ComboBox::from_id_salt(format!("{key}:{}", r.prop)).width(160.0).selected_text(shown).show_ui(ui, |ui| {
+                        for (label, v) in opts.iter() {
+                            if ui.selectable_label(*v == r.now, *label).clicked() && *v != r.now {
+                                set.push((r.prop.clone(), serde_json::from_str(v).unwrap_or(Value::Null)));
+                            }
+                        }
+                    });
+                }
+            }
+            ui.end_row();
+        }
+    });
+    set
 }
 
 impl Shell {
@@ -379,40 +424,7 @@ impl Shell {
         for (n, rows) in grid_rows.iter().enumerate() {
             ui.add_space(4.0);
             ui.label(egui::RichText::new(rows[0].section).strong());
-            egui::Grid::new(format!("pn_sch_{n}")).num_columns(2).spacing(vec2(10.0, 3.0)).show(ui, |ui| {
-                for r in rows {
-                    ui.label(&r.label);
-                    match r.ed {
-                        Ed::Info => {
-                            ui.label(&r.now);
-                        }
-                        Ed::Text | Ed::Lines | Ed::Len => {
-                            let edit = if r.ed == Ed::Lines { cell_lines } else { cell };
-                            if let Some(t) = edit(ui, cells, format!("{key}:{}", r.prop), &r.now, 170.0).filter(|t| t != MIXED) {
-                                set.push((r.prop.clone(), json!(if r.ed == Ed::Len { with_unit(&t, mm) } else { t })));
-                            }
-                        }
-                        Ed::Check => {
-                            let mut on = r.now == "true";
-                            let c = ui.checkbox(&mut on, if r.now == MIXED { MIXED } else { "" });
-                            if c.changed() {
-                                set.push((r.prop.clone(), json!(on)));
-                            }
-                        }
-                        Ed::Pick(opts) => {
-                            let shown = opts.iter().find(|o| o.1 == r.now).map_or(r.now.as_str(), |o| o.0);
-                            egui::ComboBox::from_id_salt(format!("{key}:{}", r.prop)).width(160.0).selected_text(shown).show_ui(ui, |ui| {
-                                for (label, v) in opts.iter() {
-                                    if ui.selectable_label(*v == r.now, *label).clicked() && *v != r.now {
-                                        set.push((r.prop.clone(), serde_json::from_str(v).unwrap_or(Value::Null)));
-                                    }
-                                }
-                            });
-                        }
-                    }
-                    ui.end_row();
-                }
-            });
+            set.extend(field_grid(ui, cells, &format!("pn_sch_{n}"), &key, mm, rows));
             // The font picker sits under General, as Altium's Font row.
             if !font_done && rows[0].section == "General" {
                 font_done = true;

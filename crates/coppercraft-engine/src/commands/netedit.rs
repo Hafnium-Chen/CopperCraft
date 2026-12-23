@@ -206,11 +206,16 @@ pub(super) fn left_out(b: &pcb::Board, was: &PadNets, did: &Followed, same: &BTr
     out
 }
 
-/// A part's pad, written "U1.3".
-fn pad_mut<'a>(b: &'a mut pcb::Board, pin: &str) -> Result<&'a mut pcb::Item> {
+/// Put a part's pad, written "U1.3", on `net`: every pad of that name, such as the halves of a tab.
+fn set_pad_net(b: &mut pcb::Board, pin: &str, net: Option<NetId>) -> Result<()> {
     let (d, n) = pin.rsplit_once('.').ok_or_else(|| Error::Refused(format!("`{pin}` is not a pad: write it as designator.pad, such as U1.3")))?;
     let k = super::channels::part_index(b, d, n)?;
-    b.components[k].footprint.items.iter_mut().find(|i| matches!(&i.kind, pcb::Kind::Pad(p) if p.name == n)).ok_or_else(|| Error::Refused(format!("{d} has no pad {n}")))
+    let named = |i: &pcb::Item| matches!(&i.kind, pcb::Kind::Pad(p) if p.name == n);
+    if !b.components[k].footprint.items.iter().any(named) {
+        return Err(Error::Refused(format!("{d} has no pad {n}")));
+    }
+    b.components[k].footprint.items.iter_mut().filter(|i| named(i)).for_each(|i| set_net(i, net));
+    Ok(())
 }
 
 #[derive(Deserialize)]
@@ -263,7 +268,7 @@ cmd!(EDIT_NETS, "pcb.design.netlist.edit_nets", "Edit Nets", "Change the board's
                 Some(n) => Some(b.net(n).ok_or_else(|| Error::Refused(format!("the board has no net {n} (add it with `add`)")))?),
                 None => None,
             };
-            set_net(pad_mut(b, pin)?, id);
+            set_pad_net(b, pin, id)?;
         }
         let mut gone = BTreeSet::new();
         for n in &a.delete {
@@ -425,6 +430,7 @@ cmd!(FROM_COPPER, "pcb.design.netlist.create_netlist_from_connected_copper", "Cr
 #[cfg(test)]
 mod tests {
     use crate::Session;
+    use coppercraft_model::pcb;
     use serde_json::json;
 
     fn board() -> Session {
@@ -448,6 +454,29 @@ mod tests {
 
     fn net_names(s: &Session) -> Vec<String> {
         s.project.boards[0].nets.iter().map(|n| n.name.clone()).collect()
+    }
+
+    /// A tab drawn as several pads of one name is one pin: all of it moves.
+    #[test]
+    fn every_pad_of_a_name_moves() {
+        let mut s = board();
+        s.run("sch.sheet.add", json!({"name": "S"})).unwrap();
+        s.run("sch.place.part", json!({"sheet": 0, "part": "RES-0603", "at": ["1000mil", "1000mil"], "designator": "R1"})).unwrap();
+        s.run("pcb.update_from_schematic", json!({"board": 0})).unwrap();
+        let items = &mut s.project.boards[0].components[0].footprint.items;
+        let mut half = items.iter().find(|i| matches!(&i.kind, pcb::Kind::Pad(p) if p.name == "1")).unwrap().clone();
+        half.id = coppercraft_model::Id(9000);
+        items.push(half);
+        s.run("pcb.design.netlist.edit_nets", json!({"add": ["TAB"], "pads": {"R1.1": "TAB"}})).unwrap();
+        let on = |s: &Session, name: &str| {
+            let b = &s.project.boards[0];
+            b.components[0].footprint.items.iter().filter(|i| matches!(&i.kind, pcb::Kind::Pad(p) if p.name == name)).map(|i| super::net_of(i).and_then(|n| b.net_name(n)).map(str::to_string)).collect::<Vec<_>>()
+        };
+        assert_eq!(on(&s, "1"), [Some("TAB".to_string()), Some("TAB".to_string())]);
+        assert!(on(&s, "2").iter().all(|n| n.as_deref() != Some("TAB")));
+        s.run("pcb.design.netlist.edit_nets", json!({"pads": {"R1.1": null}})).unwrap();
+        assert_eq!(on(&s, "1"), [None, None]);
+        assert!(s.run("pcb.design.netlist.edit_nets", json!({"pads": {"R1.9": "TAB"}})).unwrap_err().to_string().contains("no pad 9"));
     }
 
     #[test]

@@ -70,8 +70,7 @@ pub(super) fn usbc(d: &mut Dims) -> Result<Footprint, String> {
     let name = d.text("name").unwrap_or_else(|| "USB_C_Receptacle_16P".into());
     d.note("name", json!(name));
     let desc = format!("USB-C receptacle, USB 2.0, 16 pin, {pitch} mm pitch, shell {body_w} x {body_l} mm, board edge {} mm from the contacts; from the manufacturer's recommended land", round(edge_y));
-    let top = (y0 + pad_len).max(hl);
-    Ok(it.finish(&name, &desc, top + 0.9))
+    Ok(it.finish(&name, &desc))
 }
 
 /// The two families laid out from the manufacturer's recommended land as drawn.
@@ -136,7 +135,7 @@ pub(super) fn drawn_land(d: &mut Dims, family: Drawn) -> Result<Footprint, Strin
     };
     let name = d.text("name").unwrap_or(name);
     d.note("name", json!(name));
-    Ok(it.finish(&name, &desc, by + 0.9))
+    Ok(it.finish(&name, &desc))
 }
 
 #[cfg(test)]

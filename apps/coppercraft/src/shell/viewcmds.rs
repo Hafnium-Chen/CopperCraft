@@ -74,6 +74,11 @@ fn vw() -> MutexGuard<'static, View> {
     VIEW.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// Whether Zoom Area, Pan, Highlight Nets and the like wait for a click on the canvas.
+pub fn picking() -> bool {
+    vw().pick.is_some()
+}
+
 fn mils(p: Point) -> Pos2 {
     pos2(p.x as f32 / view::NM_PER_MIL, p.y as f32 / view::NM_PER_MIL)
 }
@@ -235,7 +240,7 @@ impl Shell {
                 let name = format!("{} copy.ccprj", self.session.project.name);
                 if let Some(path) = crate::shell::dialog::FileDialog::new().set_title("Save a copy of the project (you keep working on this one)").add_filter("CopperCraft project", &["ccprj"]).set_file_name(name).save_file() {
                     let path = copy_destination(self.session.path.as_deref(), path);
-                    self.engine("project.save_copy", json!({"path": path, "overwrite": super::file_menu::confirmed(&path)}));
+                    self.engine_start("project.save_copy", json!({"path": path, "overwrite": super::file_menu::confirmed(&path)}));
                 }
             }
             "app.recent_documents.clear_recent_documents" => self.home.clear_recent(),
@@ -246,7 +251,7 @@ impl Shell {
             }
             "app.export.kicad" => {
                 if let Some(dir) = crate::shell::dialog::FileDialog::new().set_title("Folder for the KiCad project").pick_folder() {
-                    self.engine("export.kicad", json!({"dir": dir}));
+                    self.engine_start("export.kicad", json!({"dir": dir}));
                 }
             }
             _ => return false,
@@ -271,7 +276,7 @@ impl Shell {
 
     /// The snap grid of the active editor: a board with its own grid (Board Options) keeps it
     /// there, otherwise the preferences hold it.
-    fn vw_set_grid(&mut self, nm: Coord) {
+    pub(super) fn vw_set_grid(&mut self, nm: Coord) {
         let pcb = self.kind() == DocKind::Pcb;
         match self.board_index().filter(|_| pcb && super::board_edit::grid().is_some()) {
             Some(b) => {

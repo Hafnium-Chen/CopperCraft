@@ -112,7 +112,7 @@ pub(super) fn build_part_on(s: &Session, a: &Value, drawn: Option<coppercraft_mo
     Ok((part, guessed))
 }
 
-cmd!(LIB_CREATE_PART, "library.create_part", "Make Part", "Make a part that is not in the library (an MCU, a connector, any IC) and add it to the project's library (<project>.cclib beside the .ccprj), where library.search and sch.place.part find it. Give the pins as a table (`pins`, or `pins_csv` pasted from the datasheet) and the footprint as a generator (`{\"generator\": \"soic\", \"pins\": 8}`; soic, tssop, sot23, chip, pin_header, jst_ph, qfn, dfn, qfp) or the id of a library part to copy it from. With the datasheet's package numbers, give `{\"ipc\": kind, \"dims\": {...}, \"density\": \"B\"}` instead: the IPC-7351B equations of part.footprint.generate (chip, soic, tssop, msop, sot23, sot223, qfn, dfn, qfp, header, bga; ranges as [min, max] in mm), or usbc with the numbers of a USB-C receptacle's land drawing as drawn; osccc and sodfl take a crystal's or flat-lead diode's recommended land as drawn. With `library` (a pinned library's name, and `file` for one that pins a folder) the part goes into that library's checkout instead, ready for library.commit to share it. Refused when pin numbers and pad names differ; the error lists which. Save the project first.", edits: false, effect: Files,
+cmd!(LIB_CREATE_PART, "library.create_part", "Make Part", "Make a part that is not in the library (an MCU, a connector, any IC) and add it to the project's library (<project>.cclib beside the .ccprj), where library.search and sch.place.part find it. Give the pins as a table (`pins`, or `pins_csv` pasted from the datasheet) and the footprint as a generator (`{\"generator\": \"soic\", \"pins\": 8}`; soic, tssop, sot23, chip, pin_header, jst_ph, qfn, dfn, qfp) or the id of a library part to copy it from. With the datasheet's package numbers, give `{\"ipc\": kind, \"dims\": {...}, \"density\": \"B\"}` instead: the IPC-7351B equations of part.footprint.generate (chip, soic, tssop, msop, sot23, sot223, qfn, dfn, qfp, header, bga; ranges as [min, max] in mm), or usbc with the numbers of a USB-C receptacle's land drawing as drawn; osccc and sodfl take a crystal's or flat-lead diode's recommended land as drawn. With `library` (a pinned library's name, and `file` for one that pins a folder) the part goes into that library's checkout instead, ready for library.commit to share it. A pin name can carry an overbar: `~{CS}`, `~CS`, `C\\S\\` or `/C/S`. Refused when pin numbers and pad names differ; the error lists which. Save the project first.", edits: false, effect: Files,
     example: json!({"mpn": "ATTINY85-20SU", "manufacturer": "Microchip", "description": "8-bit AVR MCU, 8 KB flash, SOIC-8", "prefix": "U", "datasheet": "https://ww1.microchip.com/downloads/en/DeviceDoc/ATtiny25-45-85-DataSheet-DS40002196G.pdf",
         "pins": [{"number": "1", "name": "PB5", "type": "bidir"}, {"number": "2", "name": "PB3", "type": "bidir"}, {"number": "3", "name": "PB4", "type": "bidir"}, {"number": "4", "name": "GND", "type": "power_in"},
                  {"number": "5", "name": "PB0", "type": "bidir"}, {"number": "6", "name": "PB1", "type": "bidir"}, {"number": "7", "name": "PB2", "type": "bidir"}, {"number": "8", "name": "VCC", "type": "power_in"}],
@@ -448,8 +448,8 @@ fn project_part(s: &Session, id: &str) -> Result<coppercraft_parts::Part> {
 
 /// Save a changed project part and refresh the `Verified` parameter of every placed instance of it.
 fn store_trust(s: &mut Session, part: coppercraft_parts::Part) -> Result<Value> {
-    let lib = project_lib(s)?;
-    coppercraft_parts::cclib::merge_into(&lib, [part.clone()]).map_err(|e| Error::Refused(e.to_string()))?;
+    coppercraft_parts::cclib::merge_into(&project_lib(s)?, [part.clone()]).map_err(|e| Error::Refused(e.to_string()))?;
+    super::choosefp::trust_open(s, &part);
     let label = part.trust().label();
     let set = |ps: &mut Vec<Param>| match ps.iter_mut().find(|p| p.name.eq_ignore_ascii_case("Verified")) {
         Some(p) => p.value = label.into(),
@@ -906,11 +906,11 @@ mod tests {
             let pins = net["pins"].as_array().unwrap();
             assert!(!(pins.iter().any(|p| p["pin"] == "2") && pins.iter().any(|p| p["pin"] == "4")) && !(pins.iter().any(|p| p["pin"] == "3") && pins.iter().any(|p| p["pin"] == "4")), "shorted: {net}");
         }
-        // A hand-drawn wire straight over pin 3's end (not stopping at it) does not connect it, and ERC warns.
+        // A hand-drawn wire straight over pin 3's end connects it, as in Altium.
         let h = at("3");
         s.run("sch.place.wire", json!({"sheet": 0, "points": [[h.0, h.1 - 1_000_000], [h.0, h.1 + 1_000_000]]})).unwrap();
-        let erc = s.run("sch.erc", json!({})).unwrap();
-        assert!(erc["violations"].as_array().unwrap().iter().any(|v| v["kind"] == "wire_through_pin" && v["severity"] == "warning" && v["message"].as_str().unwrap().contains("U1.3")), "{erc}");
+        s.run("sch.place.power_port", json!({"sheet": 0, "at": [h.0, h.1 + 1_000_000], "net": "OVER"})).unwrap();
+        assert_eq!(coppercraft_connect::netlist(&s.project).net_of("U1", "3"), Some("OVER"));
         // Nothing clean to do: refuse with a hint.
         let e = s.run("sch.connect", json!({"from": "U1.1", "to": "U1.1"})).unwrap_err().to_string();
         assert!(e.contains("same point"), "{e}");

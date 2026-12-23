@@ -265,6 +265,10 @@ impl Boot {
             let ctx = ctx.clone();
             inbox.set_wake(move || ctx.request_repaint());
         }
+        if headless() {
+            // One invisible window: nothing may leave it (shell/popout.rs).
+            ctx.set_embed_viewports(true);
+        }
         let about = std::env::var_os("COPPERCRAFT_ABOUT").is_some();
         let mut boot = Self {
             shell: None,

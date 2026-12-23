@@ -168,7 +168,7 @@ struct U {
     allow_pin_changes: bool,
 }
 
-cmd!(UPDATE_SYMBOLS, "library.update_symbols", "Update Symbols From Libraries", "Bring schematic components up to date with their library parts (Tools > Update From Libraries). Each component keeps its own copy of the symbol, so editing the part does not change the sheets by itself. Without `apply` this only lists what would change per component (`pins_added`, `pins_removed`, `pins_changed`, `graphics_changed`); with `apply: true` the symbol, unit count and description are replaced. Position, designator and parameters stay. Refused, naming the pins, when a pin number the sheet may have wired is removed, or when pins are swapped against the library (as after sch.update_from_pcb carries back a board pin swap), unless `allow_pin_changes: true`. A moved pin leaves its wire where it was: run sch.check (ERC) afterwards. `designators` limits it; the default is every component whose part is in the library.", edits: true,
+cmd!(UPDATE_SYMBOLS, "library.update_symbols", "Update Symbols From Libraries", "Bring schematic components up to date with their library parts (Tools > Update From Libraries). Each component keeps its own copy of the symbol, so editing the part does not change the sheets by itself. Without `apply` this only lists what would change per component (`pins_added`, `pins_removed`, `pins_changed`, `graphics_changed`, `description_changed`, `units_changed`, and the `part` and `library` it comes from); with `apply: true` the symbol, unit count and description are replaced. Position, designator and parameters stay. Refused, naming the pins, when a pin number the sheet may have wired is removed, or when pins are swapped against the library (as after sch.update_from_pcb carries back a board pin swap), unless `allow_pin_changes: true`. A moved pin leaves its wire where it was: run sch.check (ERC) afterwards. `designators` limits it; the default is every component whose part is in the library.", edits: true,
     example: json!({"designators": ["R1"], "apply": false}),
     run: |s, v| {
         let a: U = params("library.update_symbols", v)?;
@@ -201,6 +201,9 @@ cmd!(UPDATE_SYMBOLS, "library.update_symbols", "Update Symbols From Libraries", 
                 }
                 e["designator"] = json!(c.designator);
                 e["part"] = json!(part.id);
+                e["library"] = json!(s.part_source(&part.id));
+                e["description_changed"] = json!(c.description != part.description);
+                e["units_changed"] = json!(c.part_count != part.unit_count());
                 e["sheet"] = json!(sh.name);
                 if let Some(h) = e.get("pins_changed").and_then(Value::as_array).filter(|p| p.iter().any(|x| x["changes"].as_array().is_some_and(|w| w.iter().any(|y| y == "moved")))) {
                     let _ = h;
@@ -390,6 +393,23 @@ mod tests {
         assert_eq!(s.project, before);
         let r = s.run("library.update_symbols", json!({"apply": true, "allow_pin_changes": true})).unwrap();
         assert_eq!(r["count"], 2, "{r}");
+        s.run("edit.undo", json!({})).unwrap();
+        assert_eq!(s.project, before);
+    }
+
+    #[test]
+    fn the_preview_names_the_library_and_apply_does_what_it_lists() {
+        let mut s = placed();
+        let lib = s.library.parts.iter_mut().rev().find(|p| p.id == "RES-0603").unwrap();
+        lib.description = "another".into();
+        let (before, undo) = (s.project.clone(), s.undo.len());
+        let p = s.run("library.update_symbols", json!({})).unwrap();
+        assert_eq!((&s.project, s.undo.len()), (&before, undo), "a preview changes nothing");
+        let e = &p["changes"][0];
+        assert_eq!((&e["library"], &e["description_changed"], &e["units_changed"], &e["graphics_changed"]), (&json!("Built-in"), &json!(true), &json!(false), &json!(null)), "{p}");
+        let a = s.run("library.update_symbols", json!({"apply": true})).unwrap();
+        assert_eq!(a["changes"], p["changes"]);
+        assert_eq!(s.undo.len(), undo + 1);
         s.run("edit.undo", json!({})).unwrap();
         assert_eq!(s.project, before);
     }

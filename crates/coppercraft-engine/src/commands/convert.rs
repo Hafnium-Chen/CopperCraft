@@ -110,7 +110,7 @@ cmd!(ARCS_TO_TRACKS, "pcb.tools.convert.convert_selected_arcs_to_tracks", "Conve
     });
 
 /// The same layer on the other side of the board, for a part flipped to the bottom.
-fn other_side(l: pcb::Layer, last: u8) -> pcb::Layer {
+pub(super) fn other_side(l: pcb::Layer, last: u8) -> pcb::Layer {
     use pcb::Layer as L;
     match l {
         L::Copper(n) => L::Copper(last.saturating_sub(n)),

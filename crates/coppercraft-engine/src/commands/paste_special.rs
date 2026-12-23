@@ -105,6 +105,7 @@ fn restore_designators(s: &mut Session, new: &[Sel], names: &[String]) {
                     c.designator = names.next().cloned().unwrap_or_default();
                 }
             }
+            Sel::Part { .. } => {}
         }
     }
 }

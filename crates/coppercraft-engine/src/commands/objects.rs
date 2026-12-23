@@ -48,6 +48,10 @@ cmd!(PCB_ITEMS_SET, "pcb.items.set", "Set Object Properties", "Change free board
         let mut changed = 0;
         let mut warnings = vec![];
         for sel in items {
+            if let Sel::Part { board, id, item } = sel {
+                let (c, i) = super::part_item(s, board, id, item)?;
+                return Err(super::owned(c, &i.kind));
+            }
             let Sel::Board { board, id } = sel else { return Err(Error::Refused("pcb.items.set works on board items; for schematic items use sch.set_property".into())) };
             let b = board_mut(s, board)?;
             let l = a.layer.as_ref().map(|l| layer(b, l)).transpose()?;
@@ -236,7 +240,7 @@ fn yes() -> bool {
 fn objects(s: &Session, item: Sel, sheets: Option<Vec<usize>>) -> Vec<(Sel, Map<String, Value>)> {
     let mut out = vec![];
     match item {
-        Sel::Board { board, .. } => {
+        Sel::Board { board, .. } | Sel::Part { board, .. } => {
             let Some(b) = s.project.boards.get(board) else { return out };
             let last = b.stack.copper_count().max(2) as u8 - 1;
             let net = |n: Option<pcb::NetId>| n.and_then(|n| b.net_name(n)).unwrap_or("No Net").to_string();
@@ -421,16 +425,16 @@ cmd!(REPORTS_BOM, "reports.bill_of_materials", "Bill of Materials", "The bill of
         Ok(json!({"columns": columns, "rows": rows, "warnings": warnings, "variant": variant, "not_fitted": not_fitted, "available": available}))
     });
 
-cmd!(REPORTS_PICK_PLACE, "reports.pick_place", "Pick and Place", "The pick-and-place (centroid) table of board `board`: each fitted component's designator, value, package, centre X and Y in `units` (mm or mil), rotation and side, as `columns` and `rows`, for `variant` (default the active variant).", edits: false, effect: Reads,
+cmd!(REPORTS_PICK_PLACE, "reports.pick_place", "Pick and Place", "The pick-and-place (centroid) table of board `board`: each fitted component's designator, value, package, centre X and Y in `units` (mm or mil), rotation and side, as `columns` and `rows`, for `variant` (default the active variant). Positions are from the board's user origin, as the Gerbers are; `absolute: true` measures from the board's absolute zero.", edits: false, effect: Reads,
     example: json!({"board": 0, "units": "mm"}),
     run: |s, v| {
         #[derive(Deserialize)]
-        struct A { #[serde(default)] board: usize, variant: Option<String>, units: Option<coppercraft_outjob::Units> }
+        struct A { #[serde(default)] board: usize, variant: Option<String>, units: Option<coppercraft_outjob::Units>, #[serde(default)] absolute: bool }
         let a: A = params("reports.pick_place", v)?;
         let variant = variant_or_active(&s.project, a.variant);
         let project = coppercraft_model::panel::flatten_project(&s.project, a.board).map_err(Error::Refused)?;
         let b = project.boards.get(a.board).map(|x| &**x).ok_or_else(|| Error::Refused(format!("there is no board {} (add one with pcb.board.add)", a.board)))?;
-        let set = coppercraft_outjob::PnpSettings { units: a.units.unwrap_or(coppercraft_outjob::Units::Mm), ..Default::default() };
+        let set = coppercraft_outjob::PnpSettings { units: a.units.unwrap_or(coppercraft_outjob::Units::Mm), absolute: a.absolute, ..Default::default() };
         let mut warnings = vec![];
         let (columns, rows) = coppercraft_outjob::pnp_table(&project, b, variant.as_deref(), &set, &mut warnings);
         Ok(json!({"columns": columns, "rows": rows, "warnings": warnings, "variant": variant}))

@@ -28,11 +28,7 @@ fn place(s: &mut Session, board: usize, part: &str, placement: BoardPlacement, d
     let b = board_mut(s, board)?;
     let mut fp = part.footprint.clone();
     super::stackup::onto_board(&mut fp, b)?;
-    for item in &mut fp.items {
-        if let pcb::Kind::Text(t) = &mut item.kind {
-            t.text = t.text.replace(".Designator", &designator);
-        }
-    }
+    coppercraft_parts::label::name_texts(&mut fp, &designator, &placement.xf());
     let mut params = part.params.clone();
     let value = part.default_value();
     if !value.is_empty() && !params.iter().any(|p| p.name.eq_ignore_ascii_case("Value")) { params.push(coppercraft_model::Param { name: "Value".into(), value }) }

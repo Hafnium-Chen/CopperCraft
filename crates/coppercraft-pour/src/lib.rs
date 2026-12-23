@@ -12,11 +12,12 @@ use coppercraft_geom::{Coord, Point, Polygon, mil, mm};
 use coppercraft_model::{Id, Project};
 use coppercraft_model::pcb::{Board, Component, Edge, Item, Kind, Layer, PourConnect, PourSettings, Rule, RuleKind};
 use coppercraft_shapes::Copper;
-use coppercraft_model::rules::{ObjectInfo, ObjectKind, of_kind, values::{ConnectStyle, RuleValues}};
+use coppercraft_model::rules::{ObjectInfo, ObjectKind, board_wide, of_kind, values::{ConnectStyle, RuleValues}};
 use flat::{Cu, Role};
 use geo::{Contour, Shapes};
 use i_overlay::core::overlay_rule::OverlayRule;
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
 
 /// How a same-net pad or via joins the pour.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -249,6 +250,8 @@ fn connection_for(board: &Board, c: &Cu, layers: usize, settings: &Settings, ove
 pub enum Error {
     NoPour(Id),
     NotCopper(Id),
+    /// Whoever waited for it does not any more (see [`coppercraft_model::progress`]).
+    Stopped,
 }
 
 impl std::fmt::Display for Error {
@@ -256,6 +259,7 @@ impl std::fmt::Display for Error {
         match self {
             Error::NoPour(id) => write!(f, "no pour with id {} on the board (list the board items to find it)", id.0),
             Error::NotCopper(id) => write!(f, "pour {} is not on a copper layer of the board stack (move it to a copper layer)", id.0),
+            Error::Stopped => write!(f, "repouring was stopped, nothing was changed"),
         }
     }
 }
@@ -340,10 +344,11 @@ fn repour_on(board: &mut Board, ids: &[Id], s: &Settings, changed: bool, threads
         (layer, pours, copper.remove(&layer).unwrap_or_default())
     }).collect();
     let threads = threads.clamp(1, jobs.len());
+    let watch = Watch::new(board, jobs.iter().map(|j| j.1.len()).sum());
     let jobs = std::sync::Mutex::new(jobs.into_iter());
     let next = || jobs.lock().unwrap_or_else(std::sync::PoisonError::into_inner).next();
     let work = |board: &Board| -> Vec<Poured> {
-        std::iter::from_fn(next).flat_map(|(layer, pours, cu)| repour_layer(board, layer, &pours, cu, s, changed)).collect()
+        std::iter::from_fn(next).flat_map(|(layer, pours, cu)| repour_layer(board, layer, &pours, cu, s, changed, &watch)).collect()
     };
     let shared = &*board;
     let mut done: Vec<Poured> = if threads == 1 {
@@ -354,6 +359,9 @@ fn repour_on(board: &mut Board, ids: &[Id], s: &Settings, changed: bool, threads
             running.into_iter().flat_map(|t| t.join().unwrap_or_else(|e| std::panic::resume_unwind(e))).collect()
         })
     };
+    if watch.stopped.load(Relaxed) {
+        return Err(Error::Stopped);
+    }
     FILLS.with(|n| n.set(n.get() + done.len()));
     done.sort_unstable_by_key(|(idx, ..)| match &board.items[*idx].kind {
         Kind::Pour(p) => (p.order, *idx),
@@ -368,11 +376,39 @@ fn repour_on(board: &mut Board, ids: &[Id], s: &Settings, changed: bool, threads
     }).collect())
 }
 
+/// Tells whoever waits which pour is next and how many are done.
+struct Watch {
+    to: Option<coppercraft_model::progress::Sink>,
+    copper: Copper,
+    done: AtomicUsize,
+    total: usize,
+    stopped: AtomicBool,
+}
+
+impl Watch {
+    fn new(board: &Board, total: usize) -> Watch {
+        Watch { to: coppercraft_model::progress::sink(), copper: Copper::of(board), done: AtomicUsize::new(0), total, stopped: AtomicBool::new(false) }
+    }
+
+    /// The pour at item `idx` begins. False when the fills are not wanted any more.
+    fn begin(&self, board: &Board, idx: usize) -> bool {
+        let (Some(to), Kind::Pour(p)) = (&self.to, &board.items[idx].kind) else { return true };
+        let name = p.net.and_then(|n| board.net_name(n)).unwrap_or(&p.name);
+        let step = format!("Pouring {name} on {}", self.copper.name(p.layer, false).unwrap_or_default());
+        let go = !self.stopped.load(Relaxed) && to(&step, self.done.load(Relaxed), self.total);
+        if !go {
+            self.stopped.store(true, Relaxed);
+        }
+        go
+    }
+}
+
 /// Pour the pours `pours` (order and item index, sorted) of one layer. `cu` is the copper on that
 /// layer; each new fill replaces the old one in it, where [`flat::flatten`] would put it. With
 /// `changed`, pours whose hash still matches are left out.
-fn repour_layer(board: &Board, layer: usize, pours: &[(u32, usize)], mut cu: Vec<Cu>, s: &Settings, changed: bool) -> Vec<Poured> {
-    pours.iter().filter_map(|&(_, idx)| {
+fn repour_layer(board: &Board, layer: usize, pours: &[(u32, usize)], mut cu: Vec<Cu>, s: &Settings, changed: bool, watch: &Watch) -> Vec<Poured> {
+    pours.iter().take_while(|p| watch.begin(board, p.1)).filter_map(|&(_, idx)| {
+        watch.done.fetch_add(1, Relaxed);
         if changed && matches!(&board.items[idx].kind, Kind::Pour(p) if stamp(board, idx, &p.fill, s, &cu) == Some(p.poured)) {
             return None;
         }
@@ -555,6 +591,20 @@ fn stamp(board: &Board, idx: usize, fill: &[Polygon], s: &Settings, cu: &[Cu]) -
                 q.net.or(it.net).hash(&mut h);
             }
         }
+        // Marks a fill that leaves its smaller splits free; one saved before it did is out of date.
+        let splits = plane::splits(board, p.layer);
+        let on = plane::On { layers: layers.count(), net: p.net.or(item.net), splits: &splits, idx };
+        for split in plane::taken(&splits, idx, on.net) {
+            split.2.hash(&mut h);
+        }
+        // A scoped rule reaches a hole through its net class or part, which the rule's text does
+        // not show. Only the holes it changes count, so other boards' planes stay up to date.
+        let rules = plane::Rules::of(board);
+        for c in cu.iter().filter(|c| rules.scoped() && c.layer == layer && matches!(c.role, Role::Hole(_))) {
+            if let Some(how) = rules.special(c, &on, &s, &p.settings) {
+                format!("{:?}{how:?}", c.at).hash(&mut h);
+            }
+        }
     }
     let rules = of_kind(&board.rules, &RuleKind::PolygonConnect);
     let near = Near::new(&p.outline, &s, &rules);
@@ -607,15 +657,9 @@ fn fill_of(board: &Board, idx: usize, layer: usize, s: &Settings, cu: &[Cu]) -> 
     }
 
     if matches!(p.layer, Layer::Plane(_)) {
-        // Altium splits a plane with polygons on its layer: a hole belongs to the net of the
-        // smallest pour on the layer around it (this one included).
-        let mut splits: Vec<plane::Split> = board.items.iter().filter_map(|it| match &it.kind {
-            Kind::Pour(q) if q.layer == p.layer => Some((coppercraft_geom::ring_area(&q.outline).abs(), Polygon::new(q.outline.clone()), q.net.or(it.net))),
-            _ => None,
-        }).collect();
-        splits.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let splits = plane::splits(board, p.layer);
         let here: Vec<&Cu> = cu.iter().filter(|c| c.layer == layer && c.item.is_none_or(|i| !later(i))).collect();
-        let fill = plane::fill(board, &here, &plane::On { layers: layers.count(), net, splits: &splits }, s, &p.settings, &allowed, tolf);
+        let fill = plane::fill(board, &here, &plane::On { layers: layers.count(), net, splits: &splits, idx }, s, &p.settings, &allowed, tolf);
         return fill.into_iter().filter(|sh| geo::area(sh) > 0.0).map(to_polygon).collect();
     }
     let rules = of_kind(&board.rules, &RuleKind::PolygonConnect);

@@ -514,7 +514,7 @@ fn restore(b: &mut pcb::Board, only: Option<&[u64]>) -> Result<Vec<u64>> {
     Ok(ids.iter().map(|i| i.0).collect())
 }
 
-cmd!(RESTORE_ALL, "pcb.tools.polygon_pours.restore_all_polygons", "Restore All Polygons", "Bring every shelved polygon pour back onto the board and refill it.", edits: true,
+cmd!(RESTORE_ALL, "pcb.tools.polygon_pours.restore_all_polygons", "Unshelve All Polygons", "Bring every shelved polygon pour back onto the board and refill it.", edits: true,
     example: json!({"board": 0}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -527,14 +527,14 @@ cmd!(RESTORE_ALL, "pcb.tools.polygon_pours.restore_all_polygons", "Restore All P
         Ok(json!({"restored": restore(b, None)?}))
     });
 
-cmd!(RESTORE_SELECTED, "pcb.tools.polygon_pours.restore_selected", "Restore Selected", "Bring the shelved polygon pours listed in `ids` back onto the board and refill them. Shelved pours cannot be selected (they are not drawn), so the refusal for a missing `ids` lists what is on the shelf.", edits: true,
+cmd!(RESTORE_SELECTED, "pcb.tools.polygon_pours.restore_selected", "Unshelve Selected", "Bring the shelved polygon pours listed in `ids` back onto the board and refill them. Shelved pours cannot be selected (they are not drawn), so the refusal for a missing `ids` lists what is on the shelf.", edits: true,
     example: json!({"board": 0, "ids": [12]}),
     run: |s, v| {
         let a: Ids = params("pcb.tools.polygon_pours.restore_selected", v)?;
         let b = board_mut(s, a.board)?;
         let shelf: Vec<String> = b.shelved.iter().map(|i| match &i.kind { pcb::Kind::Pour(p) => format!("{} (id {})", p.name, i.id.0), _ => format!("id {}", i.id.0) }).collect();
         let Some(ids) = a.ids else {
-            return Err(Error::Refused(if shelf.is_empty() { "no polygon pours are shelved".into() } else { format!("say which to restore with `ids`; shelved: {}. Restore All Polygons brings back every one", shelf.join(", ")) }));
+            return Err(Error::Refused(if shelf.is_empty() { "no polygon pours are shelved".into() } else { format!("say which to unshelve with `ids`; shelved: {}. Unshelve All Polygons brings back every one", shelf.join(", ")) }));
         };
         if let Some(bad) = ids.iter().find(|i| !b.shelved.iter().any(|x| x.id.0 == **i)) {
             return Err(Error::Refused(format!("id {bad} is not a shelved pour; shelved: {}", if shelf.is_empty() { "none".into() } else { shelf.join(", ") })));

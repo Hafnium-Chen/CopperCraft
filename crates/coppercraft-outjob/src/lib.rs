@@ -257,11 +257,15 @@ pub struct PnpSettings {
     /// per-package offsets in [`jlc`] and bottom-side parts are turned the way JLCPCB reads them.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub jlcpcb: bool,
+    /// Positions from the board's absolute zero instead of its user origin. A job whose Gerbers
+    /// are all absolute does this by itself.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub absolute: bool,
 }
 
 impl Default for PnpSettings {
     fn default() -> Self {
-        PnpSettings { units: Units::Mm, columns: Self::generic_columns(), file: String::new(), jlcpcb: false }
+        PnpSettings { units: Units::Mm, columns: Self::generic_columns(), file: String::new(), jlcpcb: false, absolute: false }
     }
 }
 

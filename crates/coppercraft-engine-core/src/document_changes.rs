@@ -5,7 +5,7 @@ use coppercraft_model::{Id, Project, Shared, pcb, sch};
 use coppercraft_parts::Part;
 use std::collections::HashMap;
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Baseline {
     // Shared copies: taking a baseline copies nothing, and an unchanged document compares by pointer.
     sheets: HashMap<Id, Shared<sch::Sheet>>,

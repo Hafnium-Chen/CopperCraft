@@ -30,8 +30,11 @@ impl Shell {
                 None => return true,
             },
         };
-        let Some(v) = self.engine(id, json!({"board": board.unwrap_or(0), folder_key: dir})) else { return true };
-        self.report_outputs(&v);
+        self.engine_job(id, json!({"board": board.unwrap_or(0), folder_key: dir}), |shell, v| {
+            if let Some(v) = v {
+                shell.report_outputs(&v);
+            }
+        });
         true
     }
 

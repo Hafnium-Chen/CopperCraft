@@ -3,7 +3,7 @@
 use super::{Len, P, board_mut};
 use crate::{Command, Error, Result, Session, params};
 use coppercraft_model::geom::{Arc, Coord, Point, Polygon, Rect, mm, pt};
-use coppercraft_model::{Id, pcb};
+use coppercraft_model::{Id, part_text, pcb};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -205,7 +205,7 @@ cmd!(PCB_PLACE_HOLE, "pcb.place.hole", "Mounting Hole", "Place a mounting hole. 
 // ---- text
 
 /// 15% of the height, and never under 0.15 mm (the thinnest line fabs promise to print).
-fn default_stroke(height: Coord) -> Coord {
+pub(super) fn default_stroke(height: Coord) -> Coord {
     (height * 3 / 20).max(mm(0.15))
 }
 
@@ -319,19 +319,23 @@ cmd!(PCB_SET_TEXT, "pcb.set_text", "Edit String", "Change a free board text item
         Ok(json!({}))
     });
 
-cmd!(PCB_TEXT_MOVE, "pcb.text.move", "Move Designator", "Move a component's designator (or `which: \"comment\"` for its value text) on the silkscreen: to `at`, or by `dx`, `dy`, with an optional `rotation` as seen on the board.", edits: true,
+cmd!(PCB_TEXT_MOVE, "pcb.text.move", "Move Designator", "Move a component's designator (or `which: \"comment\"` for its value text) on the silkscreen: to `at`, or by `dx`, `dy`, with an optional `rotation` as seen on the board. Automatic placement then leaves it alone, until `reset: true` puts it back beside its part.", edits: true,
     example: json!({"board": 0, "designator": "R1", "dx": 0, "dy": "1mm"}),
     run: |s, v| {
         #[derive(Deserialize)]
-        struct A { #[serde(default)] board: usize, designator: String, #[serde(default)] which: Option<String>, at: Option<P>, dx: Option<Len>, dy: Option<Len>, rotation: Option<f64> }
+        struct A { #[serde(default)] board: usize, designator: String, #[serde(default)] which: Option<String>, at: Option<P>, dx: Option<Len>, dy: Option<Len>, rotation: Option<f64>, #[serde(default)] reset: bool }
         let a: A = params("pcb.text.move", v)?;
         let b = board_mut(s, a.board)?;
         let c = b.components.iter_mut().find(|c| c.designator == a.designator).ok_or_else(|| Error::Refused(format!("no component {} on the board (update the PCB first)", a.designator)))?;
         let comment = a.which.as_deref().is_some_and(|w| w.eq_ignore_ascii_case("comment") || w.eq_ignore_ascii_case("value"));
-        let value = coppercraft_model::param(&c.params, "Value").unwrap_or("").to_string();
+        if a.reset {
+            let id = c.id;
+            super::texts::reset(b, id, comment)?;
+            return Ok(json!({"autoposition": true}));
+        }
         let pl = c.placement;
-        let wanted = if comment { value.clone() } else { c.designator.clone() };
-        let item = c.footprint.items.iter_mut().find(|i| matches!(&i.kind, pcb::Kind::Text(t) if t.text == wanted || (!comment && t.text == ".Designator") || (comment && t.text == ".Comment")))
+        let at = c.footprint.items.iter().position(|i| matches!(&i.kind, pcb::Kind::Text(t) if part_text::board_text(c, t) == Some(comment)));
+        let item = at.map(|i| &mut c.footprint.items[i])
             .ok_or_else(|| Error::Refused(format!("{} has no {} text on its footprint", a.designator, if comment { "comment" } else { "designator" })))?;
         let pcb::Kind::Text(t) = &mut item.kind else { unreachable!() };
         let world = pl.apply(t.at);
@@ -345,6 +349,7 @@ cmd!(PCB_TEXT_MOVE, "pcb.text.move", "Move Designator", "Move a component's desi
             let d = r - pl.rotation;
             t.angle = (if pl.mirror { 180.0 - d } else { d }).rem_euclid(360.0);
         }
+        part_text::set_by_hand(c, comment, true);
         Ok(json!({"at": to}))
     });
 
@@ -417,7 +422,7 @@ mod tests {
             for command in ["pcb.text.move", "edit.align.position_component_text"] {
                 let params = match command {
                     "pcb.text.move" => serde_json::json!({"board": 0, "designator": "R1", "rotation": 0}),
-                    _ => serde_json::json!({"board": 0, "designator": "top"}),
+                    _ => serde_json::json!({"board": 0, "designators": ["R1"], "designator": "top"}),
                 };
                 s.run(command, params).unwrap();
                 let c = &s.project.boards[0].components[0];

@@ -170,6 +170,17 @@ keys = "Shift+R"
 command = "pcb.route.cycle_conflict_mode"
 context = "pcb"
 
+# While routing: pick the track width, or the via size, from a list.
+[[bind]]
+keys = "Shift+W"
+command = "pcb.route.choose_width"
+context = "pcb"
+
+[[bind]]
+keys = "Shift+V"
+command = "pcb.route.choose_via_size"
+context = "pcb"
+
 # While routing with an arc corner style: a smaller or larger arc.
 [[bind]]
 keys = "Comma"
@@ -701,6 +712,11 @@ context = "pcb"
 [[bind]]
 keys = "T,G,M"
 command = "pcb.tools.polygon_pours.polygon_manager"
+context = "pcb"
+
+[[bind]]
+keys = "T,G,E"
+command = "pcb.tools.polygon_pours.restore_all_polygons"
 context = "pcb"
 
 # Altium applies bare X, Y and L only while an object is being dragged or placed (when = "active").

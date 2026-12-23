@@ -270,7 +270,7 @@ fn a_new_port_never_joins_another_symbols_net_and_stays_on_the_sheet() {
     assert!(err.to_string().contains("Child on Main"), "{err}");
 
     // On a short custom sheet the new port still lies inside the drawing area.
-    s.run("sch.sheet.set", json!({"sheet": child, "width": "3000mil", "height": "1500mil"})).unwrap();
+    s.run("sch.sheet.set", json!({"sheet": child, "width": "3000mil", "height": "1500mil", "template": "Standard"})).unwrap();
     s.run("sch.place.sheet_entry", json!({"sheet": 0, "id": id, "name": "K", "side": "left", "offset": "400mil"})).unwrap();
     s.run("sch.design.sheet_sync.apply", json!({"sheet": 0, "id": id, "actions": [{"action": "add_port", "entry": "K"}]})).unwrap();
     let size = s.project.sheets[child].size;

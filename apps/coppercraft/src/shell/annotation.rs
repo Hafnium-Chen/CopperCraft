@@ -163,7 +163,7 @@ impl Shell {
         });
         accept |= shown.enter && count(&dialog) > 0;
         if accept {
-            self.engine(dialog.scope.command(), dialog.options.params(self.session.project.sheets.len()));
+            self.engine_start(dialog.scope.command(), dialog.options.params(self.session.project.sheets.len()));
         } else if !cancel && !shown.close {
             self.annotation = Some(dialog);
         }

@@ -201,3 +201,25 @@ fn untitled_project_is_named_by_its_first_save() {
     assert_eq!(s.project.name, "fresh");
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// A Save As that fails part way leaves the open project as it was: its name, libraries and place.
+#[test]
+fn a_failed_save_as_leaves_the_open_project_alone() {
+    let (a, b) = (temp("save-as-fails-a"), temp("save-as-fails-b"));
+    let mut s = led();
+    s.project.name = "Untitled".into();
+    busy_folder(&mut s, &a);
+    s.project.name = "Untitled".into();
+    let (project, path) = (s.project.clone(), s.path.clone());
+    assert!(project.libraries.iter().any(|l| l.name == "project" && l.url.is_empty()), "the case under test");
+    // The folder the sheet templates go in is a file there, so the copy stops.
+    std::fs::write(b.join("templates"), "in the way").unwrap();
+    let e = s.run("project.save_as", json!({"path": b.join("new.ccprj")})).unwrap_err().to_string();
+    assert!(e.contains("stopped"), "{e}");
+    assert_eq!((&s.project.name, &s.project.libraries, &s.path), (&project.name, &project.libraries, &path));
+    assert!(s.project == project);
+    s.run("project.save", json!({})).unwrap();
+    for d in [a, b] {
+        std::fs::remove_dir_all(d).ok();
+    }
+}

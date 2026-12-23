@@ -41,7 +41,7 @@ pub fn counterparts(p: &Project, sel: &[Sel]) -> Vec<Sel> {
                     names.extend(drawn.iter().filter(|(_, d)| **d == c.designator).map(|(n, _)| (true, n.as_str())));
                 }
             }
-            Sel::Board { board, id } => {
+            Sel::Board { board, id } | Sel::Part { board, id, .. } => {
                 if let Some(c) = p.boards.get(board).and_then(|b| b.components.iter().find(|c| c.id.0 == id)) {
                     names.push((false, drawn.get(&c.designator).unwrap_or(&c.designator)));
                 }
@@ -72,7 +72,7 @@ impl Shell {
     fn on_doc(&self, doc: usize, s: &Sel) -> bool {
         match (self.docs.get(doc), s) {
             (Some(d), Sel::Sheet { sheet, .. }) => d.kind == DocKind::Schematic && d.index == *sheet,
-            (Some(d), Sel::Board { board, .. }) => d.kind == DocKind::Pcb && d.index == *board,
+            (Some(d), Sel::Board { board, .. } | Sel::Part { board, .. }) => d.kind == DocKind::Pcb && d.index == *board,
             _ => false,
         }
     }
