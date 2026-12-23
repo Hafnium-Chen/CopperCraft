@@ -122,7 +122,7 @@ fn record(s: &Statement, records: &HashSet<&str>, values: &HashSet<&str>, out: &
             out.push_str(match date {
                 "" => &code[start..i],
                 "CALENDAR_DATE" => if out.ends_with("DATE(") { "2000" } else { "1" },
-                "LOCAL_TIME" => if out.ends_with("(0,0,") { "0." } else { "0" },
+                "LOCAL_TIME" if out.ends_with("(0,0,") => "0.",
                 _ => "0",
             });
         } else if c == '\'' {
