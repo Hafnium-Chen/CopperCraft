@@ -80,6 +80,7 @@ mod outputs;
 mod cross;
 mod live_route;
 mod home;
+mod jobs;
 mod release_notes;
 mod new_project;
 pub(crate) mod prefs;
@@ -286,6 +287,8 @@ pub struct Shell {
     fm: file_menu::State,
     /// The Home page tab (shell/home.rs) and File > New > Project (shell/new_project.rs).
     home: home::State,
+    /// The one task the window waits for, and its progress popup.
+    jobs: jobs::Jobs,
     np: new_project::Dialog,
     /// Schematic annotation preview.
     annotation: Option<annotation::Annotation>,
@@ -365,6 +368,7 @@ impl Shell {
             cmp: Default::default(),
             fm: Default::default(),
             home: home::State::new(home::at_start(open.is_some())),
+            jobs: jobs::Jobs::new(ctx),
             np: Default::default(),
             annotation: None,
             back_annotate: None,
@@ -1355,7 +1359,8 @@ impl eframe::App for Shell {
         self.agents_frame(&ctx);
         self.cross_frame();
         self.auto_panels();
-        if !self.home.active && self.annotation.is_none() {
+        self.jobs_frame(&ctx);
+        if !self.home.active && self.annotation.is_none() && !self.job_running() {
             self.handle_keys(&ctx);
         }
         self.sync_recent_menus();

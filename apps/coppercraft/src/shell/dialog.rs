@@ -223,6 +223,12 @@ fn modal(id: egui::Id) -> egui::Modal {
     egui::Modal::new(id).area(egui::Modal::default_area(id).fade_in(false))
 }
 
+/// Nothing in the window takes the pointer this frame, and nothing is drawn: a task has begun
+/// and its popup is not due yet.
+pub fn block_input(ctx: &egui::Context, id: &str) {
+    modal(egui::Id::unique(("block", id))).backdrop_color(egui::Color32::TRANSPARENT).frame(egui::Frame::NONE).show(ctx, |_| {});
+}
+
 const HEADER: f32 = 44.0;
 const FOOTER: f32 = 54.0;
 
@@ -286,8 +292,18 @@ impl Popup<'_> {
         shown
     }
 
-    /// A modal: nothing behind it can be used until it is answered.
+    /// A modal: nothing behind it can be used until it is answered. A click beside it closes it.
     pub fn show_modal(&self, ctx: &egui::Context, content: impl FnMut(&mut egui::Ui, Part)) -> Shown {
+        self.modal(ctx, true, content)
+    }
+
+    /// A modal that a click beside it does not close: for a running task, which only its own
+    /// Cancel may stop.
+    pub fn show_blocking(&self, ctx: &egui::Context, content: impl FnMut(&mut egui::Ui, Part)) -> Shown {
+        self.modal(ctx, false, content)
+    }
+
+    fn modal(&self, ctx: &egui::Context, beside_closes: bool, content: impl FnMut(&mut egui::Ui, Part)) -> Shown {
         let s = self.size.of(ctx);
         let keys = Keys::read(ctx);
         let r = modal(egui::Id::unique(("popup", self.id))).frame(frame()).show(ctx, |ui| {
@@ -297,7 +313,7 @@ impl Popup<'_> {
             }
             self.contents(ui, s, content)
         });
-        let mut shown = Shown { close: r.inner || r.backdrop_response.clicked(), enter: false, rect: r.response.rect };
+        let mut shown = Shown { close: r.inner || (beside_closes && r.backdrop_response.clicked()), enter: false, rect: r.response.rect };
         if r.is_top_modal {
             keys.apply(ctx, &mut shown);
         }
