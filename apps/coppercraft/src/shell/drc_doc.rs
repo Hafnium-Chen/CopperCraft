@@ -4,7 +4,7 @@
 //! here from the same rows the HTML report (`pcb.drc.report`) is written from.
 
 use super::{DocKind, Shell, panels::PART_DOC};
-use coppercraft_engine::commands::drc_report::{Obj, Row, erc_rows, evaluated, full_summary, rows};
+use coppercraft_engine::commands::drc_report::{Obj, Row, erc_rows, evaluated, full_summary, rows, totals};
 use coppercraft_engine::Sel;
 use coppercraft_model::Id;
 use coppercraft_model::geom::Point;
@@ -27,8 +27,34 @@ pub(super) struct Report {
     pub erc: bool,
     /// The rules the run checked (empty for ERC, and when a run checked none).
     pub evaluated: Vec<String>,
+    /// True counts per rule, when the check listed only some (empty: `rows` is everything).
+    totals: Vec<(String, usize)>,
     /// Map an ERC row's sheet index at report time to its stable ID.
     sheet_ids: Vec<Id>,
+}
+
+impl Report {
+    /// How many violations the check found, listed or not.
+    fn found(&self) -> usize {
+        if self.totals.is_empty() { self.rows.len() } else { self.totals.iter().map(|x| x.1).sum() }
+    }
+
+    /// "12", or "500+ (736 found)" when the list stopped early.
+    fn count_label(&self) -> String {
+        let (listed, found) = (self.rows.len(), self.found());
+        if listed < found { format!("{listed}+ ({found} found)") } else { found.to_string() }
+    }
+
+    fn summary(&self) -> Vec<(String, usize)> {
+        let mut rules = full_summary(&self.rows, &self.evaluated);
+        for (rule, n) in &self.totals {
+            match rules.iter_mut().find(|q| q.0 == *rule) {
+                Some(q) => q.1 = *n,
+                None => rules.push((rule.clone(), *n)),
+            }
+        }
+        rules
+    }
 }
 
 /// The objects of a violation as selections in the current project.
@@ -79,6 +105,7 @@ impl Shell {
             rows: rows(drc),
             erc: false,
             evaluated: evaluated(drc).unwrap_or_default(),
+            totals: if drc["capped"] == true { totals(drc) } else { vec![] },
             sheet_ids: vec![],
         };
         self.add_check_report(report);
@@ -94,6 +121,7 @@ impl Shell {
             rows: erc_rows(erc),
             erc: true,
             evaluated: vec![],
+            totals: vec![],
             sheet_ids: self.session.project.sheets.iter().map(|s| s.id).collect(),
         };
         self.add_check_report(report);
@@ -126,10 +154,10 @@ impl Shell {
         let mut show = None;
         for (i, report) in self.check_reports.iter().enumerate() {
             let name = if report.erc { "ERC" } else { "DRC" };
-            let n = report.rows.len();
+            let n = report.found();
             ui.separator();
             let colour = if n == 0 { Color32::from_rgb(0x2E, 0x9E, 0x4F) } else { t.error };
-            let resp = ui.add(egui::Label::new(RichText::new(format!("{name}: {n}")).monospace().color(colour)).sense(Sense::click())).on_hover_text(format!("{n} violation(s) in the last {name} run. Click to open the report"));
+            let resp = ui.add(egui::Label::new(RichText::new(format!("{name}: {}", report.count_label())).monospace().color(colour)).sense(Sense::click())).on_hover_text(format!("{n} violation(s) in the last {name} run. Click to open the report"));
             if resp.clicked() {
                 show = Some(i);
             }
@@ -189,8 +217,10 @@ impl Shell {
         let ui = &mut ui.new_child(egui::UiBuilder::new().max_rect(area));
         let warn = Color32::from_rgb(0xB5, 0x7F, 0x00);
         let pass = Color32::from_rgb(0x2E, 0x9E, 0x4F);
-        let total = report.rows.len();
-        let rules = full_summary(&report.rows, &report.evaluated);
+        let total = report.found();
+        let label = report.count_label();
+        let rules = report.summary();
+        let listed = report.rows.len();
         let mut jump = None;
         egui::ScrollArea::vertical().id_salt("drc-report").auto_shrink([false, false]).show(ui, |ui| {
             ui.spacing_mut().item_spacing = vec2(t.space_8, t.space_6);
@@ -204,7 +234,10 @@ impl Shell {
                 } else if total == 0 {
                     ui.label(RichText::new(if report.erc { "ERC passed: 0 violations".to_string() } else { format!("DRC passed: {} rule(s) checked, 0 violations", rules.len()) }).strong().color(pass));
                 } else {
-                    ui.label(RichText::new(format!("{} finished: {total} violation(s) in {} rule(s)", if report.erc { "ERC" } else { "DRC" }, rules.len())).strong().color(t.error));
+                    ui.label(RichText::new(format!("{} finished: {label} violation(s) in {} rule(s)", if report.erc { "ERC" } else { "DRC" }, rules.len())).strong().color(t.error));
+                }
+                if listed < total {
+                    ui.label(RichText::new(format!("Stopped listing early: showing {listed} of {total}. Board Options sets the limit; Reports > Design Rule Check writes them all.")).color(warn));
                 }
             });
             ui.add_space(t.space_8);
