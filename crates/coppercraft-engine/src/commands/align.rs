@@ -92,7 +92,7 @@ fn position(name: &str) -> Option<(i8, i8)> {
     })
 }
 
-fn world_rect(pl: &Placement, r: Rect) -> Rect {
+pub(super) fn world_rect(pl: &Placement, r: Rect) -> Rect {
     [r.min, pt(r.max.x, r.min.y), r.max, pt(r.min.x, r.max.y)].into_iter().map(|p| pl.apply(p)).collect()
 }
 

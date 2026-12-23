@@ -143,7 +143,7 @@ cmd!(SCH_DRAG, "sch.drag", "Drag", "Move `items` (or the selection) by dx, dy, d
             Some(other) => return Err(Error::Refused(format!("mirror `{other}` is not x or y (x swaps left and right)"))),
         };
         if (a.angle.is_some() || horiz.is_some()) && a.about.is_none() {
-            return Err(Error::Refused("a turn or flip needs `about`, the point it turns about (the grabbed pin end)".into()));
+            return Err(Error::Refused("a turn or flip needs `about`, the point it turns about (for example the middle of the part)".into()));
         }
         let d = pt(a.dx.map_or(0, |l| l.0), a.dy.map_or(0, |l| l.0));
         let f = move |p: Point| match horiz {

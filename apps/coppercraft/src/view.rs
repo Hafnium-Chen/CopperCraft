@@ -212,6 +212,10 @@ impl Xf {
         let (x, y) = (q.x as f32 / NM_PER_MIL, q.y as f32 / NM_PER_MIL);
         self.screen + vec2(x - self.centre.x, self.centre.y - y) * self.zoom
     }
+    /// The view that draws everything moved by `delta`.
+    fn shifted(&self, delta: Point) -> Xf {
+        Xf { centre: self.centre - vec2(delta.x as f32 / NM_PER_MIL, delta.y as f32 / NM_PER_MIL), ..*self }
+    }
     /// A length in nm to pixels.
     pub fn len(&self, l: Coord) -> f32 {
         l as f32 / NM_PER_MIL * self.zoom
@@ -700,7 +704,7 @@ impl SheetGhost {
 
     /// Draw faintly, every object moved by `delta`: the view is shifted rather than the objects.
     pub fn draw(&self, p: &egui::Painter, xf: &Xf, delta: Point) {
-        let xf = Xf { centre: xf.centre - vec2(delta.x as f32 / NM_PER_MIL, delta.y as f32 / NM_PER_MIL), ..*xf };
+        let xf = xf.shifted(delta);
         let mut p = p.clone();
         p.multiply_opacity(0.6);
         sheet_cached(&p, &xf, &self.cache, &self.sheet);
@@ -2476,14 +2480,35 @@ pub fn component_ghost(p: &egui::Painter, xf: &Xf, c: &sch::Component, pins: &sc
 pub fn footprint_ghost(p: &egui::Painter, xf: &Xf, fp: &pcb::Footprint, pl: &coppercraft_model::geom::Placement, designator: &str) {
     let c = pcb::Component { part: Default::default(), id: coppercraft_model::Id(0), origin: None, designator: String::new(), placement: coppercraft_model::geom::BoardPlacement { at: pl.at, rotation: pl.rotation, mirror: pl.mirror }, footprint: fp.clone(), params: vec![], unique_id: String::new(), locked: false };
     let b = pcb::Board { components: vec![c].into_iter().map(Into::into).collect(), ..Default::default() };
-    let mut sink = Sink::new(p);
-    for (l, mut k, _) in primitives(&b, show_special()) {
-        if let pcb::Kind::Text(t) = &mut k {
+    let mut ghost = BoardGhost::new(&b);
+    for (_, k) in &mut ghost.prims {
+        if let pcb::Kind::Text(t) = k {
             t.text = t.text.replace(".Designator", designator);
         }
-        prim(&mut sink, xf, &k, None, layer_color(l, 2), 0.6);
     }
-    sink.flush(p);
+    ghost.draw(p, xf, Point::ZERO);
+}
+
+/// Copied board objects drawn as they will land, for the paste tool: built once per clipboard.
+pub struct BoardGhost {
+    prims: Vec<(pcb::Layer, pcb::Kind)>,
+    copper: usize,
+}
+
+impl BoardGhost {
+    pub fn new(b: &pcb::Board) -> Self {
+        Self { prims: primitives(b, show_special()).into_iter().map(|(l, k, _)| (l, k)).collect(), copper: b.stack.copper_count().max(2) }
+    }
+
+    /// Draw faintly, every object moved by `delta`: the view is shifted rather than the objects.
+    pub fn draw(&self, p: &egui::Painter, xf: &Xf, delta: Point) {
+        let xf = xf.shifted(delta);
+        let mut sink = Sink::new(p);
+        for (l, k) in &self.prims {
+            prim(&mut sink, &xf, k, None, layer_color(*l, self.copper), 0.6);
+        }
+        sink.flush(p);
+    }
 }
 
 #[cfg(test)]
