@@ -78,6 +78,10 @@ Then describe the board you want. The agent gets:
 
 To watch the agent work in the open app, and undo what it does, use `mcp --attach`.
 
+Or work with it inside the app: **View > Panels > Agents** talks to the Claude Code already installed and signed in on your
+computer. It sees the open document and selection, asks before it changes anything (you can change that), and everything it
+does for one request undoes as one step. The conversation, with the design data the agent reads, goes to your Claude Code provider.
+
 ## The desktop app
 
 ```sh
@@ -164,6 +168,7 @@ Start with [CONTRIBUTING.md](CONTRIBUTING.md) and [AGENTS.md](AGENTS.md), which 
 | `coppercraft-kicad` | KiCad project export |
 | `coppercraft-vcs` | Git revisions and object-level diffs |
 | `coppercraft-mcp` | MCP server for agents |
+| `coppercraft-agent` | The Agents panel's connection to the installed agent, and what it may do |
 | `coppercraft-keymap` | Shortcut chords |
 | `coppercraft-macos-update` | Updates for the packaged Mac app |
 
