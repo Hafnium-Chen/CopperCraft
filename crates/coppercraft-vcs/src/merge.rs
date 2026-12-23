@@ -211,6 +211,7 @@ fn renumber(o: &[(Key, String)], a: &[(Key, String)], b: Vec<(Key, String)>) -> 
                     None => (Key::Id(kind, id), line),
                 }
             }
+            Key::Header if !to.is_empty() => (Key::Header, with_held(line, |i| to.get(&(0, i)).copied())),
             k => (k, line),
         }
     }).collect()
@@ -255,6 +256,19 @@ fn with_members(line: &str, to: impl Fn(u64) -> Option<u64>) -> String {
         }
     }
     if any { v.to_string() } else { line.to_string() }
+}
+
+/// A sheet's header with new ids for the objects it has from a device sheet's file; the same line
+/// when none of them has one.
+fn with_held(line: String, to: impl Fn(u64) -> Option<u64>) -> String {
+    let mut v: serde_json::Value = serde_json::from_str(&line).unwrap_or_default();
+    let Some(held) = v.get_mut("device_items").and_then(|h| h.as_object_mut()) else { return line };
+    let fresh = |k: &String| to(k.parse().ok()?).map(|n| n.to_string());
+    if !held.keys().any(|k| fresh(k).is_some()) {
+        return line;
+    }
+    *held = std::mem::take(held).into_iter().map(|(k, d)| (fresh(&k).unwrap_or(k), d)).collect();
+    v.to_string()
 }
 
 /// Sheets and boards both sides added at one path are one file: they meet in one line, whatever

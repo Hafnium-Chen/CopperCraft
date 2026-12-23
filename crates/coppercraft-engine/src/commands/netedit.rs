@@ -44,6 +44,17 @@ pub(super) fn pad_nets(b: &pcb::Board) -> PadNets {
     out
 }
 
+/// The same after some parts got new footprints: what is on the board now, and the pads of the
+/// parts that are gone.
+pub(super) fn repad(b: &pcb::Board, was: &mut PadNets) {
+    let now = pad_nets(b);
+    let here: BTreeSet<Id> = b.components.iter().map(|c| c.id).collect();
+    was.values_mut().for_each(|pads| pads.retain(|(c, _)| !here.contains(c)));
+    for (n, pads) in now {
+        was.entry(n).or_default().extend(pads);
+    }
+}
+
 /// The net classes, differential pairs and rules that name a net, as "class Power".
 fn constraints_on(b: &pcb::Board, net: &str) -> Vec<String> {
     let classes = b.classes.iter().filter(|c| c.nets.iter().any(|n| n == net)).map(|c| format!("class {}", c.name));

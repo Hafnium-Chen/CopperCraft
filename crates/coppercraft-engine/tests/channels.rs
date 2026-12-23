@@ -659,6 +659,8 @@ fn altium_names() -> Session {
             None => String::new(),
         };
         c.designator = c.designator.replace(".1", "A").replace(".2", "B");
+        // The importer cannot tell which channel's part it is.
+        c.part.clear();
     }
     s
 }
