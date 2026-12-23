@@ -113,10 +113,13 @@ pub struct BodyCache {
     board: Option<(pcb::Board, bool, Vec<Piece>)>,
     parts: HashMap<coppercraft_model::Id, Part>,
     /// The models in use by the address of their mesh, each with its meshes by colour, so parts that share one share them.
-    painted: HashMap<usize, (Arc<Mesh>, Vec<(Option<Rgb>, Arc<Mesh>)>)>,
+    painted: HashMap<usize, Painted>,
     /// No limits unless set: exports and checks see every model.
     pub limits: Option<Limits>,
 }
+
+/// A model's mesh and the same mesh split by colour (None is the part's own colour).
+type Painted = (Arc<Mesh>, Vec<(Option<Rgb>, Arc<Mesh>)>);
 
 /// A part as last built: its component, the board thickness it sits on, its body, its pieces
 /// and whether its generated body stands in for its model.

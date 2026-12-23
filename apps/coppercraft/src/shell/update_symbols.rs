@@ -222,14 +222,14 @@ impl Shell {
             }
             _ => return false,
         };
-        self.open_eco_library(job);
+        self.open_eco_library(&job);
         true
     }
 
     /// The change order with only the components placed from part `id`.
     pub(super) fn usym_for_part(&mut self, id: &str) {
         let placed = self.session.project.sch_components().filter(|(_, c)| c.lib_ref.eq_ignore_ascii_case(id)).map(|(_, c)| c.designator.clone()).collect();
-        self.open_eco_library(Job::Symbols(Some(placed)));
+        self.open_eco_library(&Job::Symbols(Some(placed)));
     }
 
     fn say(&mut self, line: &str) {
@@ -238,12 +238,12 @@ impl Shell {
     }
 
     /// List what `job` would change and wait for Execute Changes; when nothing differs, say so.
-    pub(super) fn open_eco_library(&mut self, job: Job) {
-        let found = preview(&mut self.session, &job);
+    pub(super) fn open_eco_library(&mut self, job: &Job) {
+        let found = preview(&mut self.session, job);
         if let Ok((changes, notes, _)) = &found
             && changes.is_empty()
         {
-            let line = match &job {
+            let line = match job {
                 Job::Symbols(None) => "Nothing to update: every symbol already matches its library part",
                 Job::Symbols(Some(_)) => "Nothing to update: the symbols of the chosen parts already match the library",
                 Job::Footprints { .. } => "Nothing to update: the footprints already match the library",

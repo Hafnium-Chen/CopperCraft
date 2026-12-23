@@ -165,7 +165,7 @@ impl Shell {
     /// the saved part's footprint.
     fn lib_update_placed(&mut self) {
         let Some(p) = state(|s| s.prompt.take()) else { return };
-        self.open_eco_library(super::update_symbols::Job::Footprints { part: Some(p.part), placed: p.placed });
+        self.open_eco_library(&super::update_symbols::Job::Footprints { part: Some(p.part), placed: p.placed });
     }
 
     /// The library editor's commands, run before the part editor's own (pe_command). True when handled.
