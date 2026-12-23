@@ -26,6 +26,7 @@ mod erc_options;
 mod example_sheets;
 mod footprint_bottom;
 mod footprint_cutout;
+mod footprints;
 mod hierarchy;
 mod hole_keepout;
 mod no_footprint;

@@ -38,7 +38,7 @@ fn source<'a>(s: &'a Session, sheet: Option<&sch::Component>, name: &str) -> std
         if c.footprints.first().is_some_and(|f| f.eq_ignore_ascii_case(name))
             && let Some(id) = super::choosefp::chosen_id(c)
         {
-            return s.library.get(id).filter(|p| !p.symbol_only()).map(Some).ok_or_else(|| id.to_string());
+            return s.footprint_source(id).filter(|p| !p.symbol_only()).map(Some).ok_or_else(|| id.to_string());
         }
         if let Some(own) = s.library.get(&c.lib_ref).filter(|p| p.footprint.name.eq_ignore_ascii_case(name)) {
             return Ok(Some(own));

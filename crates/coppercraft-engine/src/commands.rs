@@ -131,6 +131,7 @@ pub(crate) mod variants;
 mod paste;
 pub use paste::{PASTE_ARRAY_LIMIT, paste_array_copies, paste_array_position};
 pub mod part;
+pub mod footprint;
 pub mod part_fp;
 pub mod part_3d;
 pub mod libsync;
@@ -237,6 +238,7 @@ pub fn all() -> Vec<&'static Command> {
     v.extend(netreports::all());
     v.extend(variants::all());
     v.extend(part::all());
+    v.extend(footprint::all());
     v.extend(part_fp::all());
     v.extend(part_3d::all());
     v.extend(libsync::all());

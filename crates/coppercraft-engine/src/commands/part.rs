@@ -301,8 +301,8 @@ cmd!(PART_NEW, "part.new", "New Component", "Start a new, empty part in the symb
         struct A { id: String, #[serde(default)] prefix: Option<String>, #[serde(default)] description: String, #[serde(default)] mpn: String }
         let a: A = params("part.new", v)?;
         let id = a.id.trim().to_string();
-        if id.is_empty() || id.contains(['/', '\\']) {
-            return Err(Error::Refused("give the part an `id` without slashes, such as \"MY-SENSOR\"".into()));
+        if id.is_empty() || id.contains(['/', '\\']) || super::footprint::is_footprint(&id) {
+            return Err(Error::Refused("give the part an `id` without slashes (or a `footprint:` in front), such as \"MY-SENSOR\"".into()));
         }
         if s.editing.iter().any(|p| p.id.eq_ignore_ascii_case(&id)) || s.library.get(&id).is_some() {
             return Err(Error::Refused(format!("a part `{id}` already exists; part.open it to edit it, or choose another id")));
@@ -396,16 +396,20 @@ cmd!(PART_GET, "part.get", "Component Details", "An open part as JSON: its pins,
         Ok(serde_json::to_value(&*p).unwrap_or_default())
     });
 
-cmd!(PART_SET, "part.set", "Component Properties", "Change an open part's fields: `id` (renames it), `prefix` (R, C, U), `value`, `mpn`, `manufacturer`, `description`, `datasheet`, `footprint` (the footprint's name). Only the fields you give change.", edits: true,
+cmd!(PART_SET, "part.set", "Component Properties", "Change an open part's fields: `id` (renames it), `prefix` (R, C, U), `value`, `mpn`, `manufacturer`, `description`, `datasheet`, `footprint` (a new name for this part's footprint, which then is its own copy; footprint.rename renames the one in the library for every part). Only the fields you give change.", edits: true,
     example: json!({"part": "RES-0603-WIDE", "description": "Resistor, 0603, wide pads", "value": "10k"}),
     run: |s, v| {
         #[derive(Deserialize)]
         struct A { part: String, id: Option<String>, prefix: Option<String>, value: Option<String>, mpn: Option<String>, manufacturer: Option<String>, description: Option<String>, datasheet: Option<String>, footprint: Option<String> }
         let a: A = params("part.set", v)?;
+        super::footprint::needs_part(&a.part)?;
         if let Some(id) = &a.id
             && (s.library.get(id).is_some() || s.editing.iter().any(|p| p.id.eq_ignore_ascii_case(id)))
         {
             return Err(Error::Refused(format!("a part `{id}` already exists; choose another id")));
+        }
+        if a.id.as_deref().is_some_and(super::footprint::is_footprint) {
+            return Err(Error::Refused("a part's id cannot start with `footprint:`, which names a footprint on its own; choose another id".into()));
         }
         if let Some(name) = &a.footprint {
             let p = open_part(s, &a.part)?;
@@ -459,6 +463,7 @@ cmd!(PART_PARAM_SET, "part.param.set", "Component Parameter", "Set a parameter o
         #[derive(Deserialize)]
         struct A { part: String, name: Option<String>, value: Option<String>, params: Option<std::collections::BTreeMap<String, String>> }
         let a: A = params("part.param.set", v)?;
+        super::footprint::needs_part(&a.part)?;
         let mut pairs: Vec<(String, String)> = a.params.unwrap_or_default().into_iter().collect();
         match (a.name, a.value) {
             (Some(n), Some(v)) => pairs.push((n, v)),
@@ -500,6 +505,7 @@ cmd!(PART_PARAM_REMOVE, "part.param.remove", "Remove Component Parameter", "Remo
         #[derive(Deserialize)]
         struct A { part: String, name: String }
         let a: A = params("part.param.remove", v)?;
+        super::footprint::needs_part(&a.part)?;
         let p = open_part(s, &a.part)?;
         let Some(i) = p.params.iter().position(|q| q.name.eq_ignore_ascii_case(a.name.trim())) else {
             let names: Vec<&str> = p.params.iter().map(|q| q.name.as_str()).collect();
@@ -511,13 +517,16 @@ cmd!(PART_PARAM_REMOVE, "part.param.remove", "Remove Component Parameter", "Remo
         Ok(out)
     });
 
-cmd!(PART_SAVE, "part.save", "Save Component", "Save an open part into a .cclib library: the file it was opened from, `path` if given, or the project's own library (<project>.cclib). The library then holds the saved version, so the next sch.place.part uses it. Edited parts are saved Unverified. Other parts in that library naming the same footprint share it, so they take the saved footprint too and turn Unverified (`shared_updated`; part.footprint.users lists them first, and renaming the footprint with part.set keeps the change to this part). Components already placed keep their copy until pcb.tools.update_footprint_from_library. Refuses when saving would give that file a second part with the same MPN (the library would hold one component twice; `allow_duplicate_mpn: true` saves anyway, for variants such as two packages under one MPN). Re-saving a part that already shared its MPN there, and a match in another library, only warn (`duplicate_mpn`).", edits: false,
+cmd!(PART_SAVE, "part.save", "Save Component", "Save an open part into a .cclib library: the file it was opened from, `path` if given, or the project's own library (<project>.cclib). The library then holds the saved version, so the next sch.place.part uses it. Edited parts are saved Unverified. Other parts in that library naming the same footprint share it, so they take the saved footprint too and turn Unverified (`shared_updated`; part.footprint.users lists them first, and part.footprint.copy keeps the change to this part). A footprint this part no longer uses stays in the library for other parts (`left_in_library`; footprint.delete removes it). Components already placed keep their copy until pcb.tools.update_footprint_from_library. Refuses when saving would give that file a second part with the same MPN (the library would hold one component twice; `allow_duplicate_mpn: true` saves anyway, for variants such as two packages under one MPN). Re-saving a part that already shared its MPN there, and a match in another library, only warn (`duplicate_mpn`).", edits: false,
     example: json!({"part": "RES-0603-WIDE"}),
     run: |s, v| {
         #[derive(Deserialize)]
         struct A { part: String, path: Option<std::path::PathBuf>, #[serde(default)] allow_duplicate_mpn: bool }
         let a: A = params("part.save", v)?;
         let part = open_part(s, &a.part)?.clone();
+        if super::footprint::is_footprint(&part.id) {
+            return super::footprint::save(s, &part.id, false);
+        }
         if part.pins().next().is_none() {
             return Err(Error::Refused(format!("`{}` has no pins; add some with part.pin.add before saving", part.id)));
         }
@@ -553,7 +562,7 @@ cmd!(PART_SAVE, "part.save", "Save Component", "Save an open part into a .cclib 
             q.checked_against.clear();
             q
         }).collect();
-        coppercraft_parts::cclib::merge_into(&path, std::iter::once(part.clone()).chain(shared.iter().cloned())).map_err(|e| Error::Refused(format!("cannot write {}: {e}", path.display())))?;
+        let left = super::footprint::write_part(&path, &part, &shared)?;
         if pinned.is_some() || super::libs::is_added_file(s, &path) {
             // Edited in place in an added library or a pinned library's checkout: reload it, and commit there to review the change.
             s.load_project_parts();
@@ -563,6 +572,7 @@ cmd!(PART_SAVE, "part.save", "Save Component", "Save an open part into a .cclib 
             for q in listed {
                 s.add_project_part(q);
             }
+            s.set_project_footprints(&path);
         }
         s.record_part_file(&part.id, &path);
         let mut out = summary(&part);
@@ -573,6 +583,9 @@ cmd!(PART_SAVE, "part.save", "Save Component", "Save an open part into a .cclib 
         }
         if !shared.is_empty() {
             out["shared_updated"] = json!(shared.iter().map(|q| &q.id).collect::<Vec<_>>());
+        }
+        if let Some(name) = left {
+            out["left_in_library"] = json!(name);
         }
         if !elsewhere.is_empty() {
             out["duplicate_mpn"] = json!(format!("MPN {} is also the MPN of {} in the library; search for it (library.search) before placing, so one component is not two parts", part.mpn, elsewhere.join(", ")));
@@ -647,6 +660,7 @@ cmd!(PART_PIN_ADD, "part.pin.add", "Place Pin", "Add a pin to an open part's sym
         #[derive(Deserialize)]
         struct A { part: String, at: P, angle: Option<f64>, side: Option<String>, number: Option<String>, #[serde(default)] name: String, #[serde(rename = "type", default)] kind: String, length: Option<Len>, #[serde(default)] hidden: bool, unit: Option<u32>, increment: Option<i64> }
         let a: A = params("part.pin.add", v)?;
+        super::footprint::needs_part(&a.part)?;
         let electrical = pin_type(&a.kind)?;
         let angle = match (&a.side, a.angle) {
             (Some(side), None) => side_angle(side)?,
@@ -689,6 +703,7 @@ cmd!(PART_PIN_SET, "part.pin.set", "Pin Properties", "Change one pin of an open 
         #[derive(Deserialize)]
         struct A { part: String, pin: String, number: Option<String>, name: Option<String>, #[serde(rename = "type")] kind: Option<String>, at: Option<P>, angle: Option<f64>, side: Option<String>, length: Option<Len>, hidden: Option<bool>, unit: Option<u32>, index: Option<usize> }
         let mut a: A = params("part.pin.set", v)?;
+        super::footprint::needs_part(&a.part)?;
         let electrical = a.kind.as_deref().map(pin_type).transpose()?;
         if let Some(angle) = a.side.as_deref().map(side_angle).transpose()? {
             a.angle = Some(angle);
@@ -741,6 +756,7 @@ cmd!(PART_PIN_REMOVE, "part.pin.remove", "Delete Pin", "Remove a pin from an ope
         #[derive(Deserialize)]
         struct A { part: String, pin: String, unit: Option<u32>, index: Option<usize> }
         let a: A = params("part.pin.remove", v)?;
+        super::footprint::needs_part(&a.part)?;
         let p = edit(s, &a.part)?;
         if let Some(unit) = a.unit {
             let id = p.id.clone();
@@ -774,6 +790,7 @@ cmd!(PART_SHAPE_ADD, "part.shape.add", "Place Symbol Graphic", "Draw on an open 
             360.0
         }
         let a: A = params("part.shape.add", v)?;
+        super::footprint::needs_part(&a.part)?;
         let width = a.width.map_or(254_000, |w| w.0);
         let ends = || match (a.a, a.b) {
             (Some(x), Some(y)) if x.pt() != y.pt() => Ok((x.pt(), y.pt())),
@@ -834,6 +851,7 @@ cmd!(PART_SHAPE_REMOVE, "part.shape.remove", "Delete Symbol Graphic", "Remove a 
         #[derive(Deserialize)]
         struct A { part: String, index: usize, unit: Option<u32> }
         let a: A = params("part.shape.remove", v)?;
+        super::footprint::needs_part(&a.part)?;
         let p = edit(s, &a.part)?;
         let id = p.id.clone();
         let left = on_unit(p, a.unit, |u| {
@@ -852,6 +870,7 @@ cmd!(PART_UNIT_ADD, "part.unit.add", "Add Part", "Add a unit to an open part, as
         #[derive(Deserialize)]
         struct A { part: String, copy: Option<u32> }
         let a: A = params("part.unit.add", v)?;
+        super::footprint::needs_part(&a.part)?;
         let p = edit(s, &a.part)?;
         if p.units.is_empty() {
             p.units.push(p.symbol.clone());
@@ -871,6 +890,7 @@ cmd!(PART_UNIT_REMOVE, "part.unit.remove", "Remove Part", "Remove unit `unit` (f
         #[derive(Deserialize)]
         struct A { part: String, unit: u32 }
         let a: A = params("part.unit.remove", v)?;
+        super::footprint::needs_part(&a.part)?;
         let p = edit(s, &a.part)?;
         if p.units.len() < 2 {
             return Err(Error::Refused(format!("`{}` has one unit, which is its symbol; it cannot be removed", p.id)));
@@ -1133,6 +1153,10 @@ cmd!(PART_FOOTPRINT_GENERATE, "part.footprint.generate", "Footprint Wizard", "Re
         super::part_3d::add_estimated_body(&mut fp);
         let p = edit(s, &a.part)?;
         let count = pads(&fp).count();
+        // A footprint open on its own keeps its name: the parts that link to it go by that.
+        if super::footprint::is_footprint(&p.id) {
+            fp.name = p.footprint.name.clone();
+        }
         p.footprint = fp;
         p.footprint_source = Some(record.clone());
         let (no_pad, no_pin, warning) = pin_pad_mismatch(p);
@@ -1151,6 +1175,7 @@ cmd!(PART_SYMBOL_FROM_PINS, "part.symbol.from_pins", "Symbol From Pin Table", "R
         #[derive(Deserialize)]
         struct A { part: String, #[serde(default)] pins: Vec<Row>, table: Option<String> }
         let a: A = params("part.symbol.from_pins", v)?;
+        super::footprint::needs_part(&a.part)?;
         let rows = match (&a.table, a.pins.is_empty()) {
             (Some(t), true) => coppercraft_parts::pintable::parse_table(t).map_err(Error::Refused)?,
             (None, false) => a.pins.iter().map(|r| {
@@ -1508,6 +1533,7 @@ cmd!(PART_COMPARE_LAND_PATTERN, "part.compare_land_pattern", "Compare Land Patte
         #[derive(Deserialize)]
         struct A { part: String }
         let a: A = params("part.compare_land_pattern", v)?;
+        super::footprint::needs_part(&a.part)?;
         let id = match s.editing.iter().find(|p| p.id.eq_ignore_ascii_case(&a.part)) {
             Some(p) => p.id.clone(),
             None => (PART_OPEN.run)(s, json!({"part": a.part}))?["part"].as_str().unwrap_or_default().to_string(),

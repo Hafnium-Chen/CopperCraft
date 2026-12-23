@@ -793,7 +793,7 @@ cmd!(DESIGN_CHECK, "design.check", "Check Design for Fabrication", "One verdict 
         let active = view.as_ref().filter(|v| v.overrides.iter().any(|(_, q)| q.name.eq_ignore_ascii_case("LibReference")));
         let channels = active.map(|_| coppercraft_connect::channels::expand(p).channels_of()).unwrap_or_default();
         for (_, c) in p.sch_components() {
-            if let Some(id) = super::choosefp::chosen_id(c).filter(|id| s.library.get(id).is_none()) {
+            if let Some(id) = super::choosefp::chosen_id(c).filter(|id| s.footprint_source(id).is_none()) {
                 gone.push(json!(format!("{}: its footprint was chosen from `{id}`, which is not in the library; add the library that has it (library.add), or choose another footprint (sch.tools.footprint_manager.set)", c.designator)));
                 continue;
             }
