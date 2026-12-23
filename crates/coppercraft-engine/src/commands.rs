@@ -703,7 +703,7 @@ cmd!(SCH_WIRE, "sch.place.wire", "Wire", "Place a wire through `points`. Optiona
         push_sch(s, a.sheet, sch::Kind::Wire { points: a.points.into_iter().map(P::pt).collect(), style })
     });
 
-cmd!(SCH_NET_LABEL, "sch.place.net_label", "Net Label", "Place a net label: `text` names the net of the wire or pin end at `at`. `angle` (0, 90, 180 or 270, counter-clockwise) points the label away from that end: 0 reads to the right, 180 suits a pin on a part's left side and still reads left to right, ending at `at`. `font` is \"stroke\" (the schematic default) or a bundled family (Inter, JetBrains Mono, Liberation Sans), with `bold` and `italic`. `justify` says which point of the text sits on `at`: \"bottom_left\" (the default), \"bottom_centre\", \"middle_left\", \"top_right\" and so on.", edits: true,
+cmd!(SCH_NET_LABEL, "sch.place.net_label", "Net Label", "Place a net label: `text` names the net of the wire or pin end at `at`. `angle` (0, 90, 180 or 270, counter-clockwise) points the label away from that end: 0 reads to the right, 180 suits a pin on a part's left side and still reads left to right, ending at `at`. `font` is \"stroke\" (the schematic default) or a bundled family (Inter, JetBrains Mono, Liberation Sans), with `bold` and `italic`. `justify` says which point of the text sits on `at`: \"bottom_left\" (the default), \"bottom_centre\", \"middle_left\", \"top_right\" and so on. An overbar (active low) is written `~{FAULT}`, `~FAULT` for the whole name, or Altium's `F\\A\\U\\L\\T\\` or `/F/A/U/L/T`. The bar is drawn over the text; the net keeps the name as typed, so spell it the same way everywhere.", edits: true,
     example: json!({"sheet": 0, "at": ["1200mil", "1000mil"], "text": "SDA", "angle": 0}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -713,7 +713,7 @@ cmd!(SCH_NET_LABEL, "sch.place.net_label", "Net Label", "Place a net label: `tex
         push_sch(s, a.sheet, sch::Kind::NetLabel(sch::Label { at: a.at.pt(), text: a.text, angle: a.angle, size: 0, justify: a.justify, font }))
     });
 
-cmd!(SCH_POWER, "sch.place.power_port", "Power Port", "Place a power port on net `net`.", edits: true,
+cmd!(SCH_POWER, "sch.place.power_port", "Power Port", "Place a power port on net `net`. An overbar (active low) is written `~{FAULT}`, `~FAULT` for the whole name, or Altium's `F\\A\\U\\L\\T\\` or `/F/A/U/L/T`.", edits: true,
     example: json!({"sheet": 0, "at": ["1000mil", "900mil"], "net": "GND", "style": "power_ground"}),
     run: |s, v| {
         #[derive(Deserialize)]
