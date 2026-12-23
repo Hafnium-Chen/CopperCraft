@@ -141,13 +141,11 @@ pub fn write(s: &Session) -> Result<PathBuf, String> {
             let _ = std::fs::write(ignore, "*\n");
         }
     }
-    if s.path.is_none() {
-        if !locked(&dir) {
-            let lock = std::fs::File::create(dir.join(LOCK)).map_err(failed(&dir))?;
-            // Without a lock the folder only looks abandoned to the next session, which then offers it.
-            let _ = lock.try_lock();
-            locks().push((dir.clone(), lock));
-        }
+    if s.path.is_none() && !locked(&dir) {
+        let lock = std::fs::File::create(dir.join(LOCK)).map_err(failed(&dir))?;
+        // Without a lock the folder only looks abandoned to the next session, which then offers it.
+        let _ = lock.try_lock();
+        locks().push((dir.clone(), lock));
     }
     if s.dirty {
         coppercraft_model::file::save(&s.project, &dir.join(PROJECT)).map_err(|e| format!("autosave to {}: {e}", dir.display()))?;
