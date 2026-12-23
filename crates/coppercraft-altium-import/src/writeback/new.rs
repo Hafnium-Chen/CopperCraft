@@ -5,7 +5,7 @@
 use super::{Report, altium_id, letters, write_board};
 use crate::Error;
 use coppercraft_altium::pcb::build::{self, CopperLayer, Dielectric};
-use coppercraft_altium::pcb::{OutlineArc, OutlineVertex, PcbDoc, PropRecord, RuleRecord, nm_to_units};
+use coppercraft_altium::pcb::{OutlineArc, OutlineVertex, PcbDoc, PropRecord, nm_to_units};
 use coppercraft_altium::sch::{Record, RecordType as T};
 use coppercraft_model::{Param, Project};
 use coppercraft_model::geom::{Placement, Point};
@@ -105,7 +105,7 @@ pub fn render_new(project: &Project) -> Result<(Vec<(String, Vec<u8>)>, Report),
 
 /// The copper layers of `b`'s stack as Altium layers: the first is Top (1), the last signal layer
 /// Bottom (32), signal layers between them Mid-Layer 1, 2, ... and planes Internal Plane 1, 2, ...
-fn copper(b: &Board) -> Result<Vec<CopperLayer>, String> {
+fn copper(b: &Board, joined: &mut Vec<String>) -> Result<Vec<CopperLayer>, String> {
     let ls = &b.stack.layers;
     let cu: Vec<usize> = (0..ls.len()).filter(|&i| matches!(ls[i].kind, StackKind::Signal | StackKind::Plane)).collect();
     if cu.len() < 2 {
@@ -131,11 +131,17 @@ fn copper(b: &Board) -> Result<Vec<CopperLayer>, String> {
         } else {
             next(&mut mid, 31, "signal layers")?
         };
-        let dielectric = ls.get(i + 1).filter(|d| d.kind == StackKind::Dielectric).map_or_else(Dielectric::default, |d| Dielectric {
-            height: nm_to_units(d.thickness),
+        // Altium's older keys hold one dielectric a gap: several plies go as one of their height.
+        let plies: Vec<_> = ls[i + 1..].iter().take_while(|d| d.kind == StackKind::Dielectric).collect();
+        let dielectric = plies.first().map_or_else(Dielectric::default, |d| Dielectric {
+            height: nm_to_units(plies.iter().map(|d| d.thickness).sum()),
             constant: d.dielectric_constant.unwrap_or(4.8),
             material: if d.material.is_empty() { "FR-4".into() } else { d.material.clone() },
+            ply: d.ply.map(super::setup::ply_code),
         });
+        if plies.len() > 1 {
+            joined.push(l.name.clone());
+        }
         out.push(CopperLayer { id, name: l.name.clone(), thickness: nm_to_units(l.thickness), dielectric });
     }
     Ok(out)
@@ -167,6 +173,7 @@ fn planes_to_signal(b: &mut Board, file: &str, report: &mut Report) {
             *l = new;
         }
     };
+    b.stripped.iter_mut().flat_map(|s| &mut s.layers).for_each(&to);
     for it in b.items.iter_mut().chain(&mut b.shelved) {
         match &mut it.kind {
             PcbKind::Track { layer, .. } | PcbKind::Arc { layer, .. } | PcbKind::Fill { layer, .. } | PcbKind::Region { layer, .. } => to(layer),
@@ -215,7 +222,12 @@ fn board_doc(b: &Board, models: &[coppercraft_model::Model], file: &str, links: 
     let mut nb = b.clone();
     nb.file = file.into();
     planes_to_signal(&mut nb, file, report);
-    let mut record = build::board_record(&copper(&nb)?, &outline(&b.outline));
+    let mut joined = vec![];
+    let mut record = build::board_record(&copper(&nb, &mut joined)?, &outline(&b.outline));
+    if !joined.is_empty() {
+        report.warnings.push(format!("{file}: the dielectric plies below {} are written as one of their total thickness, with the first one's material and Dk: split them in Altium under Design > Layer Stack Manager", joined.join(", ")));
+    }
+    super::setup::mask_keys(b, &mut record);
     crate::impedance::write_profiles(&mut record, &b.impedance);
     let mut doc = PcbDoc::blank(record);
     cutouts(b, &mut doc, report);
@@ -233,7 +245,7 @@ fn board_doc(b: &Board, models: &[coppercraft_model::Model], file: &str, links: 
             it.origin = None;
         }
     }
-    write_board(&nb, &[], &mut doc, file, report);
+    write_board(&nb, &[], &mut doc, file, false, report);
     bodies(&nb, models, &mut doc, file, report);
     doc.to_bytes().map_err(|e| e.to_string())
 }
@@ -429,6 +441,7 @@ fn rules(b: &Board, doc: &mut PcbDoc, file: &str, report: &mut Report) {
     let mut skipped = BTreeSet::new();
     let mut all = b.rules.clone();
     crate::impedance::to_altium(&mut all, &b.impedance);
+    let mut unwritten = Vec::new();
     for (i, r) in all.iter().enumerate() {
         let Some(code) = r.kind().rules6_code() else {
             skipped.insert(r.kind().name().to_string());
@@ -438,10 +451,14 @@ fn rules(b: &Board, doc: &mut PcbDoc, file: &str, report: &mut Report) {
         if r.unique_id().is_empty() {
             r.set_unique_id(&letters(&format!("{file}/rule/{i}/{}", r.name()), 0));
         }
-        let mut raw = code.to_le_bytes().to_vec();
-        raw.extend_from_slice(coppercraft_altium::pcb::Record::raw(&PropRecord::from_pairs(r.props())));
-        doc.rules_mut().push(<RuleRecord as coppercraft_altium::pcb::Record>::from_raw(raw));
+        if super::setup::by_boundary(&r) {
+            unwritten.push((r.name().into(), super::setup::BOUNDARY_LOST.into()));
+        }
+        r.remove(super::setup::BOUNDARY);
+        doc.rules_mut().push(super::setup::rule_record(code, &r));
     }
+    report.lost(file, "the design rules", unwritten);
+    super::setup::missing_nets(doc, b, &Board::default(), file, report);
     if !skipped.is_empty() {
         let kinds: Vec<String> = skipped.into_iter().collect();
         report.warnings.push(format!("{file}: rules of kind {} have no Altium rule number and are not written", kinds.join(", ")));
@@ -1035,7 +1052,7 @@ mod tests {
     #[test]
     fn an_imported_internal_plane_is_written_as_a_signal_layer() {
         use coppercraft_model::pcb::{LayerStack, RegionKind, StackLayer};
-        let layer = |l, kind| StackLayer { layer: Some(l), name: "L".into(), kind, thickness: 35_000, material: String::new(), dielectric_constant: None };
+        let layer = |l, kind| StackLayer { layer: Some(l), name: "L".into(), kind, thickness: 35_000, material: String::new(), dielectric_constant: None, ply: None };
         let region = coppercraft_model::pcb::Item { id: Default::default(), origin: None, net: None, kind: PcbKind::Region { layer: Layer::Plane(0), polygon: Default::default(), kind: RegionKind::Copper } };
         let stack = LayerStack { layers: vec![layer(Layer::Copper(0), StackKind::Signal), layer(Layer::Plane(0), StackKind::Plane), layer(Layer::Copper(2), StackKind::Signal)] };
         let mut b = Board { stack, items: vec![region.into()], ..Default::default() };

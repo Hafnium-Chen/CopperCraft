@@ -78,12 +78,16 @@ impl Layer {
     }
 
     /// From a V7 layer id as found in `Board6` (`...LAYERID` keys). Ids up to 0xFFFF are the
-    /// legacy numbers; `0x0101_00nn` are mechanical layers `nn` (17..=32); `0x0103_00kk` is the
-    /// legacy id `kk + 27` (inferred from the ids Altium writes for the non copper layers).
+    /// legacy numbers; `0x0100_00nn` is signal layer `nn`, with `0x0100_FFFF` the bottom;
+    /// `0x0101_00nn` internal plane `nn`; `0x0102_00nn` mechanical layer `nn`; `0x0103_00kk` the
+    /// legacy id `kk + 27`. All read off real files, which name the layer next to its id.
     pub fn from_v7_id(id: u32) -> Layer {
         match id {
             0..=0xFFFF => Layer::from_id(id as u8),
-            0x0101_0001..=0x0101_0020 => Layer::Mechanical((id & 0xFF) as u8),
+            0x0100_0001..=0x0100_001F => Layer::from_id((id & 0xFF) as u8),
+            0x0100_FFFF => Layer::Bottom,
+            0x0101_0001..=0x0101_0010 => Layer::Plane((id & 0xFF) as u8),
+            0x0102_0001..=0x0102_0020 => Layer::Mechanical((id & 0xFF) as u8),
             0x0103_0006..=0x0103_002F => Layer::from_id(((id & 0xFF) + 27) as u8),
             _ => Layer::Unknown(0),
         }
@@ -171,7 +175,11 @@ mod tests {
 
     #[test]
     fn v7() {
-        assert_eq!(Layer::from_v7_id(0x0101_0011), Layer::Mechanical(17));
+        assert_eq!(Layer::from_v7_id(0x0100_0001), Layer::Top);
+        assert_eq!(Layer::from_v7_id(0x0100_0003), Layer::Mid(2));
+        assert_eq!(Layer::from_v7_id(0x0100_FFFF), Layer::Bottom);
+        assert_eq!(Layer::from_v7_id(0x0101_0002), Layer::Plane(2));
+        assert_eq!(Layer::from_v7_id(0x0102_0011), Layer::Mechanical(17));
         assert_eq!(Layer::from_v7_id(16_973_832), Layer::TopPaste);
         assert_eq!(Layer::from_v7_id(16_973_830), Layer::TopOverlay);
         assert_eq!(Layer::from_v7_name("MID1"), Some(Layer::Mid(1)));

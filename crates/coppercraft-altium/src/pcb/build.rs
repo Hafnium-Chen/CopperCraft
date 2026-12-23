@@ -238,11 +238,13 @@ pub struct Dielectric {
     pub height: i32,
     pub constant: f64,
     pub material: String,
+    /// Altium's `DIELTYPE` (1 core, 2 prepreg); by position when it is not known.
+    pub ply: Option<u8>,
 }
 
 impl Default for Dielectric {
     fn default() -> Self {
-        Dielectric { height: 126_000, constant: 4.8, material: "FR-4".into() }
+        Dielectric { height: 126_000, constant: 4.8, material: "FR-4".into(), ply: None }
     }
 }
 
@@ -280,7 +282,8 @@ pub fn board_record(copper: &[CopperLayer], outline: &[OutlineVertex]) -> PropRe
         let c = pos.map(|k| &copper[k]);
         kv.push((format!("{l}COPTHICK"), mil(c.map_or(14_000, |c| c.thickness))));
         let d = c.map(|c| c.dielectric.clone()).unwrap_or_default();
-        kv.push((format!("{l}DIELTYPE"), if pos.is_some_and(|k| k + 1 < copper.len()) { if pos == Some(0) { "1" } else { "2" } } else { "0" }.into()));
+        let ply = pos.filter(|k| k + 1 < copper.len()).map_or(0, |k| d.ply.unwrap_or(if k == 0 { 1 } else { 2 }));
+        kv.push((format!("{l}DIELTYPE"), ply.to_string()));
         kv.push((format!("{l}DIELCONST"), format!("{:.3}", d.constant)));
         kv.push((format!("{l}DIELHEIGHT"), mil(d.height)));
         kv.push((format!("{l}DIELMATERIAL"), d.material));

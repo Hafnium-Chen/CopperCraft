@@ -470,6 +470,11 @@ fn net_refs(src: &str) -> Vec<(std::ops::Range<usize>, String)> {
     }).collect()
 }
 
+/// The nets a query names (`InNet('GND')`, `Net = 'GND'`), not its wildcards.
+pub fn nets_named(src: &str) -> Vec<String> {
+    net_refs(src).into_iter().map(|(_, n)| n.trim().to_string()).collect()
+}
+
 /// Whether a query names this net, compared as the query itself would.
 pub fn names_net(src: &str, net: &str) -> bool {
     net_refs(src).iter().any(|(_, n)| eq_ci(n, net))
@@ -832,6 +837,7 @@ mod tests {
             assert_eq!(rename_nets(q, to).as_deref(), want, "{q}");
             assert!(want.is_none_or(|w| Query::parse(w).is_ok()), "{q}");
         }
+        assert_eq!(nets_named("InNet('A') or Net = ' b ' or InNetClass('C') or Net Like 'D*'"), ["A", "b"]);
         assert!(names_net("IsVia and Net = 'gnd'", "GND") && !names_net("InNetClass('GND')", "GND"));
     }
 
