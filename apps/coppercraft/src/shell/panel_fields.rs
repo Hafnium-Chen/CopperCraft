@@ -10,6 +10,7 @@ use coppercraft_model::{pcb, sch};
 use std::sync::OnceLock;
 
 /// Every kind the data file may name.
+#[cfg(test)]
 pub const KINDS: &[&str] = &[
     "sch.document", "sch.component", "sch.wire", "sch.net_label", "sch.port", "sch.power_port", "sch.sheet_symbol", "sch.sheet_entry", "sch.text",
     "pcb.board", "pcb.component", "pcb.track", "pcb.arc", "pcb.via", "pcb.pad", "pcb.polygon", "pcb.region", "pcb.text",

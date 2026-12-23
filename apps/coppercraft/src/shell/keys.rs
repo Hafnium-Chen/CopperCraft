@@ -5,7 +5,7 @@ use super::{DocKind, Shell};
 use serde_json::json;
 use coppercraft_engine::Sel;
 use coppercraft_model::pcb::{Kind, Layer};
-use coppercraft_keymap::{ChordState, Context, Keymap, Outcome, Stroke, When};
+use coppercraft_keymap::{ChordState, Context, Keymap, Outcome, Stroke};
 
 #[cfg(test)]
 pub use super::presets::ALTIUM;
@@ -741,6 +741,7 @@ pub fn humanize(command: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use coppercraft_keymap::When;
 
     fn resolves(k: &mut Keys, stroke: &str, ctx: Context) -> Option<String> {
         k.press_text(stroke, ctx, false)
