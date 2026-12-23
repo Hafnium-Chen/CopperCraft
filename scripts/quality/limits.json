@@ -23,7 +23,7 @@
   "alert_assignees": ["impedanceworks"],
   "clippy": {
     "clippy::assign_op_pattern": 2,
-    "clippy::cognitive_complexity": 30,
+    "clippy::cognitive_complexity": 29,
     "clippy::collapsible_if": 14,
     "clippy::collapsible_match": 1,
     "clippy::empty_line_after_doc_comments": 1,
