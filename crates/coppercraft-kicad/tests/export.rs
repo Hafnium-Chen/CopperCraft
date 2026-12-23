@@ -429,16 +429,18 @@ fn rules_are_written_so_that_the_same_one_wins_in_kicad() {
     let tie = gap("Tie", 2, "InNet('SIG')", "0.3mm");
     let all = |priority| gap("Everywhere", priority, "All", "0.1mm");
     let dir = temp_dir("order");
-    for (rules, want) in [
-        (vec![near.clone(), far.clone(), tie.clone(), all(3)], vec!["Tie", "Far", "Near"]),
-        (vec![all(3), tie.clone(), far.clone(), near.clone()], vec!["Far", "Tie", "Near"]),
+    for (rules, want, too_close) in [
+        (vec![near.clone(), far.clone(), tie.clone(), all(3)], vec!["Tie", "Far", "Near"], false),
+        (vec![all(3), tie.clone(), far.clone(), near.clone()], vec!["Far", "Tie", "Near"], false),
         // A board-wide rule that outranks the rest is written too, after them.
-        (vec![all(1), far.clone()], vec!["Far", "Everywhere"]),
+        (vec![all(1), far.clone()], vec!["Far", "Everywhere"], false),
+        (vec![gap("First", 1, "InNetClass('Power')", "2mm"), tie.clone(), all(3)], vec!["Tie", "First"], true),
     ] {
         let mut p = project();
         let b = &mut p.boards[0];
         b.rules = rules;
-        // Two nets 0.75 mm apart: a violation of `Far` alone.
+        b.components.clear();
+        // Two nets 0.75 mm apart: too close for the 2 mm rules alone.
         b.items = vec![
             free_track(0, Layer::Copper(0), pt(mm(25.0), mm(24.0)), pt(mm(35.0), mm(24.0))).into(),
             free_track(1, Layer::Copper(0), pt(mm(25.0), mm(25.0)), pt(mm(35.0), mm(25.0))).into(),
@@ -447,7 +449,7 @@ fn rules_are_written_so_that_the_same_one_wins_in_kicad() {
         assert_eq!(rule_names(files.rules.as_ref().unwrap()), want);
         if let Some(cli) = kicad_cli() {
             let types = drc_types(&cli, &files.boards[0], &dir);
-            assert!(!types.iter().any(|t| t == "clearance"), "{want:?}: {types:?}");
+            assert_eq!(types.iter().any(|t| t == "clearance"), too_close, "{want:?}: {types:?}");
         }
     }
     std::fs::remove_dir_all(&dir).ok();
