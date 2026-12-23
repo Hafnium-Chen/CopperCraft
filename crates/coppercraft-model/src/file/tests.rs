@@ -483,6 +483,21 @@ fn a_sheet_replaced_by_one_differing_only_in_case_is_not_deleted() {
     assert_eq!(names, ["main.ccsch"]);
 }
 
+/// macOS also takes a letter with its accent built in or added on as the same file name.
+#[test]
+fn a_sheet_replaced_by_one_with_the_accent_encoded_differently_is_not_deleted() {
+    let dir = scratch("accent");
+    let mut p = Project::new("Demo");
+    let mut sheet = (*sample().sheets[0]).clone();
+    (sheet.id, sheet.name) = (p.new_id(), "Caf\u{e9}".into());
+    p.sheets.push(sheet.clone().into());
+    let file = save(&p, &dir.join("demo.ccprj")).unwrap();
+    (sheet.id, sheet.name) = (p.new_id(), "Cafe\u{301}".into());
+    p.sheets = vec![sheet.into()];
+    save(&p, &file).unwrap();
+    assert_eq!(open(&file).unwrap().sheets[0].name, "Cafe\u{301}");
+}
+
 /// A lone sheet or board has nowhere to keep what belongs to the project, so saving it as one
 /// is refused and writes nothing.
 #[test]

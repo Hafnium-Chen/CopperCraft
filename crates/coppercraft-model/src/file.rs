@@ -755,8 +755,7 @@ fn write_project(project: &Project, path: &Path, keep_names: bool) -> Result<Pat
     let fresh = Previous::default();
     let rendered = render(project, if keep_names { &prev } else { &fresh })?;
     // Where names ignore case (macOS, Windows), `Main` and `main` are one file: rename it to the
-    // new spelling first, and never remove it below as a document the project no longer has.
-    let kept: BTreeSet<String> = rendered.files.keys().map(|k| k.to_lowercase()).collect();
+    // new spelling first.
     for old in &prev.files {
         if let Some(new) = rendered.files.keys().find(|k| *k != old && k.to_lowercase() == old.to_lowercase()) {
             // Nothing there to rename is fine: the file is written below.
@@ -769,9 +768,16 @@ fn write_project(project: &Project, path: &Path, keep_names: bool) -> Result<Pat
     write_atomic(&header, rendered.header.as_bytes())?;
     // Only our own kinds of file: a hand-edited `.ccprj` cannot make a save delete anything else.
     let ours = |p: &str| has_ext(Path::new(p), SHEET_EXT) || has_ext(Path::new(p), BOARD_EXT) || (p.starts_with("models/") && has_ext(Path::new(p), "step")) || p == LOGO_FILE || (p.starts_with("images/") && has_ext(Path::new(p), "png"));
-    for old in prev.files {
-        if ours(&old) && !kept.contains(&old.to_lowercase()) {
-            remove_if_present(&dir.join(relative(&old)?))?;
+    let gone: Vec<String> = prev.files.into_iter().filter(|old| ours(old) && !rendered.files.contains_key(old)).collect();
+    if !gone.is_empty() {
+        // An old name can still be a file just written, on a disk that ignores case or accents'
+        // encoding: compare the files themselves, not their names.
+        let written: BTreeSet<PathBuf> = rendered.files.keys().filter_map(|k| dir.join(relative(k).ok()?).canonicalize().ok()).collect();
+        for old in gone {
+            let path = dir.join(relative(&old)?);
+            if !path.canonicalize().is_ok_and(|p| written.contains(&p)) {
+                remove_if_present(&path)?;
+            }
         }
     }
     Ok(header)

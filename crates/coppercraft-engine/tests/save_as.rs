@@ -46,6 +46,40 @@ fn busy_folder(s: &mut Session, a: &std::path::Path) {
     }
 }
 
+/// A library's 3D models live beside it and it names them by path, so they come along with it;
+/// other files among them stay and are listed.
+#[test]
+fn save_as_brings_the_models_its_libraries_name() {
+    let (a, b) = (temp("save-as-models-a"), temp("save-as-models-b"));
+    let mut s = led();
+    s.run("project.save", json!({"path": a.join("p.ccprj")})).unwrap();
+    let own = a.join("p.cclib");
+    let mut parts = coppercraft_parts::cclib::load(&own).unwrap();
+    parts[0].model3d = "models/box.step".into();
+    coppercraft_parts::cclib::write(&own, &parts, &[]).unwrap();
+    parts[0].model3d = "3d/team.step".into();
+    parts[1].model3d = "../secret.step".into();
+    std::fs::create_dir_all(a.join("libs/3d")).unwrap();
+    coppercraft_parts::cclib::write(&a.join("libs/team.cclib"), &parts, &[]).unwrap();
+    std::fs::create_dir_all(a.join("models")).unwrap();
+    for f in ["models/box.step", "models/unused.step", "libs/3d/team.step", "secret.step"] {
+        std::fs::write(a.join(f), format!("ISO-10303-21; {f}")).unwrap();
+    }
+    let mut s = coppercraft_engine::session();
+    s.run("project.open", json!({"path": a.join("p.ccprj")})).unwrap();
+    s.run("library.add", json!({"name": "team", "path": "libs/team.cclib", "use_library": true})).unwrap();
+    let out = s.run("project.save_as", json!({"path": b.join("q/q.ccprj")})).unwrap();
+    let copy = b.join("q");
+    for f in ["models/box.step", "libs/3d/team.step", "libs/team.cclib"] {
+        assert_eq!(std::fs::read(copy.join(f)).ok(), std::fs::read(a.join(f)).ok(), "{f}: {out}");
+        assert!(copy.join(f).is_file(), "{f}: {out}");
+    }
+    assert!(!copy.join("models/unused.step").exists() && !copy.join("secret.step").exists());
+    assert_eq!(out["left_behind"], json!(["models/unused.step", "secret.step"]), "{out}");
+    let _ = std::fs::remove_dir_all(&a);
+    let _ = std::fs::remove_dir_all(&b);
+}
+
 fn tree(dir: &std::path::Path, base: &std::path::Path, out: &mut Vec<String>) {
     for e in std::fs::read_dir(dir).unwrap().flatten() {
         if e.file_name() == ".git" {

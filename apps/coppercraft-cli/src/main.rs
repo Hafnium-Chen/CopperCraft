@@ -206,7 +206,8 @@ fn run(mut args: Vec<String>) -> Result<(), String> {
             if to.is_file() && !overwrite {
                 return Err(format!("{} already exists: choose another folder, or add --overwrite to replace that project", to.display()));
             }
-            let written = coppercraft_model::file::save(&s.project, std::path::Path::new(out)).map_err(|e| format!("{out}: {e}"))?;
+            let save = if to.is_file() { coppercraft_model::file::save_replacing } else { coppercraft_model::file::save };
+            let written = save(&s.project, std::path::Path::new(out)).map_err(|e| format!("{out}: {e}"))?;
             timing("save", t);
             for w in r["warnings"].as_array().into_iter().flatten() {
                 eprintln!("warning: {}", w.as_str().unwrap_or_default());

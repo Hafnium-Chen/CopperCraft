@@ -24,14 +24,30 @@ fn files_in(dir: &Path) -> Vec<PathBuf> {
     all
 }
 
+/// A path that stays inside the folder it is relative to.
+fn stays_inside(p: &Path) -> bool {
+    p.components().all(|c| matches!(c, std::path::Component::Normal(_)))
+}
+
+/// The 3D model files the parts of `lib` name beside it.
+fn library_models(lib: &Path) -> Vec<PathBuf> {
+    let parts = coppercraft_parts::cclib::load(lib).unwrap_or_default();
+    parts.iter().map(|p| p.model3d.as_str()).filter(|m| !m.is_empty() && !m.starts_with("${") && stays_inside(Path::new(m))).map(|m| lib.with_file_name(m)).collect()
+}
+
 /// The files of the old project folder that Save As brings along, as paths inside it: part
-/// libraries, Output Job and rules files, git's ignore and attributes lists, sheet templates, and the libraries
-/// the project lists by a path inside its folder. Nothing else: the folder may be Documents.
-fn carried(s: &crate::Session, old_dir: &Path) -> Vec<PathBuf> {
+/// libraries with the 3D models their parts name, Output Job and rules files, git's ignore and
+/// attributes lists, sheet templates, and the libraries the project lists by a path inside its
+/// folder. Nothing else: the folder may be Documents. The project's own library (`own_lib`) is
+/// left out, as it is written again under the new name, but its models are in.
+fn carried(s: &crate::Session, old_dir: &Path, own_lib: Option<&Path>) -> Vec<PathBuf> {
     let top = files_in(old_dir).into_iter().filter(|f| ext_is(f, &[coppercraft_parts::cclib::EXT, "ccoutjob", "outjob", "ccrules"]) || f.file_name().is_some_and(|n| n == ".gitignore" || n == ".gitattributes"));
     let templates = files_in(&old_dir.join("templates")).into_iter().filter(|f| ext_is(f, &[coppercraft_model::frame::EXT]));
-    let listed = s.project.libraries.iter().filter(|l| l.url.is_empty()).map(|l| Path::new(&l.path)).filter(|p| p.components().all(|c| matches!(c, std::path::Component::Normal(_)))).map(|p| old_dir.join(p));
-    let mut all: Vec<PathBuf> = top.chain(templates).chain(listed).filter(|f| f.is_file()).filter_map(|f| f.strip_prefix(old_dir).ok().map(Path::to_path_buf)).collect();
+    let listed = s.project.libraries.iter().filter(|l| l.url.is_empty()).map(|l| Path::new(&l.path)).filter(|p| stays_inside(p)).map(|p| old_dir.join(p));
+    let mut files: Vec<PathBuf> = top.chain(templates).chain(listed).collect();
+    let models: Vec<PathBuf> = files.iter().filter(|f| ext_is(f, &[coppercraft_parts::cclib::EXT])).flat_map(|f| library_models(f)).collect();
+    files.extend(models);
+    let mut all: Vec<PathBuf> = files.into_iter().filter(|f| f.is_file() && Some(f.as_path()) != own_lib).filter_map(|f| f.strip_prefix(old_dir).ok().map(Path::to_path_buf)).collect();
     all.sort();
     all.dedup();
     all
@@ -58,21 +74,19 @@ fn copy_carried(from: &Path, to: &Path, carried: &[PathBuf]) -> std::io::Result<
 /// that the new place did not get. Folders are named with a `/` and not read; git's data,
 /// autosaves, outputs and the old project file (saved under the new name) are not news.
 fn left_behind(old_dir: &Path, new_dir: &Path, carried: &[PathBuf], renamed: &[&Path]) -> Vec<String> {
-    let folders: std::collections::BTreeSet<&Path> = carried.iter().flat_map(|c| c.ancestors().skip(1)).collect();
+    let mut folders: std::collections::BTreeSet<&Path> = carried.iter().flat_map(|c| c.ancestors().skip(1)).collect();
+    // The save writes these two itself, with only what the project uses.
+    folders.extend(["", "models", "images"].map(Path::new).into_iter().filter(|f| new_dir.join(f).is_dir()));
     let mut left = vec![];
-    for folder in folders {
+    for folder in &folders {
         for path in files_in(&old_dir.join(folder)) {
             let Ok(rel) = path.strip_prefix(old_dir) else { continue };
             let name = rel.to_string_lossy().replace('\\', "/");
             let ours = folder.as_os_str().is_empty() && (matches!(name.as_str(), ".git" | ".coppercraft" | "Project Outputs" | ".DS_Store") || renamed.contains(&path.as_path()));
-            if ours || new_dir.join(rel).is_file() || carried.iter().any(|c| c.starts_with(rel)) {
+            if ours || new_dir.join(rel).is_file() || folders.contains(rel) {
                 continue;
             }
-            // A folder the save wrote too (models, images) holds only what the project uses.
-            let dir = path.is_dir();
-            if !(dir && new_dir.join(rel).is_dir() && matches!(name.as_str(), "models" | "images")) {
-                left.push(if dir { format!("{name}/") } else { name });
-            }
+            left.push(if path.is_dir() { format!("{name}/") } else { name });
         }
     }
     left.sort();
@@ -161,7 +175,7 @@ fn check_libs(s: &mut crate::Session, to: &Path, old_dir: Option<&Path>, old_lib
     Ok(())
 }
 
-cmd!(PROJECT_SAVE_AS, "project.save_as", "Save Project As", "Save the project under a new name or in a new folder (`path`: a .ccprj, or a folder for <name>.ccprj) and carry on working there. A folder holds one project, so a folder that already has another is refused, and so is a file that already exists unless `overwrite` is true. Only the project's own files come along from the old folder: its sheets, boards and 3D models, part libraries (.cclib), Output Job and rules files, sheet templates and git's ignore list. Notes, datasheets, git history, autosaves, Project Outputs and anything else there stay where they are: `left_behind` names them (the first 100, folders ending in `/`; `left_behind_count` is how many), so copy by hand what you still want. Files already at the new place are kept. A new folder outside any git repository becomes one.", edits: false,
+cmd!(PROJECT_SAVE_AS, "project.save_as", "Save Project As", "Save the project under a new name or in a new folder (`path`: a .ccprj, or a folder for <name>.ccprj) and carry on working there. A folder holds one project, so a folder that already has another is refused, and so is a file that already exists unless `overwrite` is true. Only the project's own files come along from the old folder: its sheets, boards and 3D models, part libraries (.cclib) with the 3D models their parts name, Output Job and rules files, sheet templates and git's ignore list. Notes, datasheets, git history, autosaves, Project Outputs and anything else there stay where they are: `left_behind` names them (the first 100, folders ending in `/`; `left_behind_count` is how many), so copy by hand what you still want. Files already at the new place are kept. A new folder outside any git repository becomes one.", edits: false,
     example: json!({"path": "/path/to/copy/design.ccprj"}),
     run: |s, v| {
         #[derive(Deserialize)]
@@ -184,8 +198,7 @@ cmd!(PROJECT_SAVE_AS, "project.save_as", "Save Project As", "Save the project un
         let own_lib = old_lib.as_deref().map(|l| l.canonicalize().unwrap_or_else(|_| l.to_path_buf()));
         let (mut copied, mut left) = (vec![], vec![]);
         if let Some(old_dir) = old_dir.filter(|d| *d != new_dir) {
-            let mut carried = carried(s, &old_dir);
-            carried.retain(|c| Some(old_dir.join(c)) != own_lib);
+            let carried = carried(s, &old_dir, own_lib.as_deref());
             copied = copy_carried(&old_dir, &new_dir, &carried)
                 .map_err(|e| Error::Refused(format!("saved to {}, but copying the project's other files from {} stopped: {e}", path.display(), old_dir.display())))?;
             let old_file = current(s);

@@ -1,6 +1,6 @@
 //! File and Edit menu commands about the project as a whole: Open (a .ccprj or a project folder),
-//! Save As (the project with its libraries and job files, `project.save_as`), Recent Projects, Close (asking about unsaved
-//! changes first, see `recovery`), and the Undo History window (`edit.history`, `edit.undo`).
+//! Save As (the project with its libraries and job files, `project.save_as`), Recent Projects,
+//! Close (asking about unsaved changes first, see `recovery`), and the Undo History window (`edit.history`, `edit.undo`).
 
 use super::recovery::After;
 use super::{Shell, outline};
@@ -81,6 +81,12 @@ pub(super) fn left_behind_note(result: &serde_json::Value) -> Option<String> {
     Some(format!("{count} other {} in the old folder {} not copied (only the project, its libraries and job files are): {shown}{more}. Copy by hand any you want with the new project", if count == 1 { "item" } else { "items" }, if count == 1 { "was" } else { "were" }))
 }
 
+/// Whether the Save dialog that gave `path` already asked "replace?": only when `path` is itself
+/// a file, not a folder (or a name with no extension) that a project would be found or made in.
+pub(super) fn confirmed(path: &std::path::Path) -> bool {
+    path.is_file()
+}
+
 impl Shell {
     /// Save the schematic and PCB project, asking for a path on its first save.
     pub(super) fn save_design(&mut self, ask: bool) -> bool {
@@ -93,9 +99,8 @@ impl Shell {
             self.session.path.clone()
         };
         let Some(path) = path else { return false };
-        // A path just picked in the Save dialog was confirmed there, replacing included.
         let picked = self.session.path.as_ref() != Some(&path);
-        if self.engine("project.save", json!({"path": path, "overwrite": picked})).is_none() {
+        if self.engine("project.save", json!({"path": path, "overwrite": picked && confirmed(&path)})).is_none() {
             return false;
         }
         self.home.remember(&path);
@@ -181,8 +186,7 @@ impl Shell {
     }
 
     fn save_as(&mut self, path: PathBuf) {
-        // The Save dialog asked before offering an existing file.
-        if let Some(v) = self.engine("project.save_as", json!({"path": path, "overwrite": true})) {
+        if let Some(v) = self.engine("project.save_as", json!({"path": path, "overwrite": confirmed(&path)})) {
             let saved = v["path"].as_str().map(PathBuf::from).unwrap_or(path);
             self.home.remember(&saved);
         }
@@ -267,5 +271,26 @@ mod left_behind_tests {
         let names: Vec<String> = (0..100).map(|n| format!("f{n}")).collect();
         let many = left_behind_note(&json!({"left_behind": names, "left_behind_count": 300})).unwrap();
         assert!(many.starts_with("300 other items") && many.contains("f7 and 292 more") && !many.contains("f8"), "{many}");
+    }
+
+    /// The Save dialog asks "replace?" about a file, never about a folder a project sits in.
+    #[test]
+    fn a_picked_file_is_replaced_and_a_folder_with_a_project_is_not() {
+        let dir = std::env::temp_dir().join(format!("coppercraft-confirmed-{}", std::process::id()));
+        std::fs::remove_dir_all(&dir).ok();
+        let shell = |sheet: &str| {
+            let mut s = crate::shell::Shell::new(&egui::Context::default(), None);
+            s.engine("sch.sheet.add", json!({"name": sheet})).unwrap();
+            s
+        };
+        let file = dir.join("a/one.ccprj");
+        shell("Theirs").save_as(file.clone());
+        assert!(dir.join("a/Theirs.ccsch").exists());
+        let mut mine = shell("Mine");
+        mine.save_as(dir.join("a"));
+        assert!(dir.join("a/Theirs.ccsch").exists() && mine.session.path.is_none());
+        mine.save_as(file);
+        assert!(!dir.join("a/Theirs.ccsch").exists() && dir.join("a/Mine.ccsch").exists());
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

@@ -532,7 +532,7 @@ every copper neck as Altium does (also on repour). `info` in the result lists no
     them) and tags the revision `release/v1.0`. `vcs.releases {}` lists them with their folders. In the app:
     Project > Version Control > Release, or Storage Manager > Releases.
     `project.save_as {"path": "copy/Copy.ccprj"}` saves the project to a new place with its own files only (sheets,
-    boards, 3D models, .cclib libraries, Output Job and rules files, sheet templates) and starts a fresh repository
+    boards, 3D models, .cclib libraries and their models, Output Job and rules files, sheet templates) and starts a fresh repository
     there; the session then works on the copy. Notes, datasheets, outputs and git history stay in the old folder:
     `left_behind` in the result names them (first 100; `left_behind_count` is the total), so copy what you need.
     `project.save_copy {"path": "snapshot/Snap.ccprj"}` writes the same copy but keeps the session on the original.
